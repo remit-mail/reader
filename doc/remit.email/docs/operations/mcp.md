@@ -56,7 +56,7 @@ It prints a short code and a URL. Open the URL on any device, sign in, and enter
 
 ## Other MCP clients
 
-Add the URL `https://mcp.example.com/mcp` as a custom connector and leave any OAuth client ID and secret empty. The client registers itself, then opens the remit sign-in page. A client's redirect URI must use `https`, or `http` on `localhost`, `127.0.0.1` or `[::1]`.
+Add the URL `https://mcp.example.com/mcp` as a custom connector and leave any OAuth client ID and secret empty. The client registers itself, then opens the remit sign-in page. A client's redirect URI must use `https`, a private-use scheme such as `cursor://`, or `http` on `localhost`, `127.0.0.1` or `[::1]`.
 
 ## Cloudflare settings for the MCP host
 

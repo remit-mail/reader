@@ -57,13 +57,19 @@ export const DEVICE_TOKEN_TTL_SECONDS = 90 * 24 * 60 * 60;
 export const BROWSER_TOKEN_TTL_SECONDS = 60 * 60;
 
 const LOOPBACK_HOSTS = new Set(["127.0.0.1", "localhost", "[::1]"]);
+const REFUSED_REDIRECT_SCHEMES = new Set([
+	"javascript:",
+	"data:",
+	"file:",
+	"vbscript:",
+]);
 
 const isPermittedRedirectUri = (uri: string): boolean => {
 	if (!URL.canParse(uri) || uri.includes("#")) return false;
 	const url = new URL(uri);
 	if (url.username !== "" || url.password !== "") return false;
-	if (url.protocol === "https:") return true;
-	return url.protocol === "http:" && LOOPBACK_HOSTS.has(url.hostname);
+	if (url.protocol === "http:") return LOOPBACK_HOSTS.has(url.hostname);
+	return !REFUSED_REDIRECT_SCHEMES.has(url.protocol);
 };
 
 export interface McpAuthConfig {
@@ -538,7 +544,7 @@ const remitMcpBridge = (
 							throw new APIError("BAD_REQUEST", {
 								error: "invalid_redirect_uri",
 								error_description:
-									"redirect_uris must be absolute https URIs, or http on localhost, 127.0.0.1 or [::1], with no fragment",
+									"redirect_uris must be absolute https or private-use scheme URIs, or http on localhost, 127.0.0.1 or [::1], with no fragment or credentials",
 							});
 						}
 					}),

@@ -714,20 +714,42 @@ describe("the MCP authorization server", () => {
 		);
 	});
 
-	it("registers an https redirect of a client other than Claude", async () => {
-		const response = await register([
+	it("registers https and private-use redirects of clients other than Claude", async (t) => {
+		const previousAddress = callerAddress;
+		callerAddress = "203.0.113.63";
+		t.after(() => {
+			callerAddress = previousAddress;
+		});
+		for (const uri of [
 			"https://callback.mistral.ai/v1/integrations_auth/oauth2_callback",
-		]);
-		assert.equal(response.status, 201, await response.clone().text());
+			"cursor://anysphere.cursor-mcp/oauth/callback",
+		]) {
+			const response = await register([uri]);
+			assert.equal(response.status, 201, await response.clone().text());
+		}
 	});
 
-	it("refuses to register a plain http redirect off loopback", async () => {
-		const response = await register(["http://mail.example/callback"]);
-		assert.equal(response.status, 400);
-		assert.equal(
-			((await response.json()) as { error: string }).error,
-			"invalid_redirect_uri",
-		);
+	it("refuses to register an unsafe redirect", async (t) => {
+		const previousAddress = callerAddress;
+		callerAddress = "203.0.113.64";
+		t.after(() => {
+			callerAddress = previousAddress;
+		});
+		for (const uri of [
+			"http://mail.example/callback",
+			"https://mail.example/callback#fragment",
+			"https://user:secret@mail.example/callback",
+			"javascript://mail.example/callback",
+			"file:///etc/callback",
+		]) {
+			const response = await register([uri]);
+			assert.equal(response.status, 400, uri);
+			assert.equal(
+				((await response.json()) as { error: string }).error,
+				"invalid_redirect_uri",
+				uri,
+			);
+		}
 	});
 
 	it("registers a loopback redirect", async () => {
