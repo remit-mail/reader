@@ -1,11 +1,11 @@
 ---
 title: MCP connector
-description: Let claude.ai and Claude Code read your mail, on a host of its own.
+description: Let an MCP client such as claude.ai, Claude Code or Le Chat read your mail, on a host of its own.
 ---
 
 # MCP connector
 
-The connector lets an MCP client read your mail on your own instance. claude.ai and Claude Code are the two clients set up below. A client signs in with your remit password, you allow it, and it gets a token that works on the connector and nowhere else.
+The connector lets an MCP client read your mail on your own instance. Any client that supports OAuth dynamic client registration can connect. claude.ai and Claude Code are set up below, and other clients follow the same steps. A client signs in with your remit password, you allow it, and it gets a token that works on the connector and nowhere else.
 
 The connector is off by default. It runs in its own container and answers on its own origin, such as `https://mcp.example.com`. That origin can be a different domain from your instance. While it is off, nothing answers there.
 
@@ -20,7 +20,7 @@ The connector is off by default. It runs in its own container and answers on its
 
    This sets `MCP_PUBLIC_ORIGIN`, generates `MCP_AUTH_SECRET`, adds `mcp` to `COMPOSE_PROFILES` and restarts. Caddy gets a certificate for the new name in the `acme` and `internal` modes. Under `tunnel` the certificate stays at Cloudflare.
 
-The origin must be `https://` in every mode except `off`. claude.ai connects from Anthropic's servers, so for claude.ai the host must also be reachable from the internet.
+The origin must be `https://` in every mode except `off`. A hosted client such as claude.ai or Le Chat connects from its vendor's servers, so for a hosted client the host must also be reachable from the internet.
 
 To turn it off:
 
@@ -54,6 +54,10 @@ remit mcp login
 
 It prints a short code and a URL. Open the URL on any device, sign in, and enter the code. The command then prints a `claude mcp add --header` line carrying the token. Run that line on the headless machine.
 
+## Other MCP clients
+
+Add the URL `https://mcp.example.com/mcp` as a custom connector and leave any OAuth client ID and secret empty. The client registers itself, then opens the remit sign-in page. A client's redirect URI must use `https`, or `http` on `localhost`, `127.0.0.1` or `[::1]`.
+
 ## Cloudflare settings for the MCP host
 
 Cloudflare sits between the client and the connector when the host is proxied through it, and always under `--tls-mode tunnel`. Its defaults break the OAuth flow and the MCP transport in several ways. Set these for the MCP hostname only. The instance's own hostname keeps its own settings.
@@ -61,7 +65,7 @@ Cloudflare sits between the client and the connector when the host is proxied th
 | Setting | Value | Why |
 |---|---|---|
 | Caching | A Cache Rule that bypasses the cache for the hostname | The metadata documents, tokens and tool results are per-request. A cached answer hands one client another client's response. |
-| Bot Fight Mode, Super Bot Fight Mode, challenges | Off for the hostname, or a WAF skip rule for it | claude.ai calls from Anthropic's servers and Claude Code calls from a terminal. Neither can solve a challenge page. |
+| Bot Fight Mode, Super Bot Fight Mode, challenges | Off for the hostname, or a WAF skip rule for it | A hosted client calls from its vendor's servers and Claude Code calls from a terminal. Neither can solve a challenge page. |
 | Cloudflare Access | No Access application on the hostname | Access answers with its own login page. The connector does its own sign-in with OAuth, which a client cannot complete behind Access. |
 | WAF | No managed or custom rule that blocks `POST` with a JSON body | Every MCP request is a JSON `POST` to `/mcp`, and registration and token exchange are `POST`s too. |
 | Request and response headers | No Transform Rule that removes `Authorization` or `WWW-Authenticate` | `Authorization` carries the token. `WWW-Authenticate` on a 401 tells the client where to sign in. |

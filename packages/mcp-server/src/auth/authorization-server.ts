@@ -53,27 +53,17 @@ export const DEVICE_CODE_PATH = "/device/code";
 export const DEVICE_APPROVE_PATH = "/device/approve";
 export const DEVICE_DENY_PATH = "/device/deny";
 
-export const ALLOWED_REDIRECT_URIS = [
-	"https://claude.ai/api/mcp/auth_callback",
-	"https://claude.com/api/mcp/auth_callback",
-] as const;
-
 export const DEVICE_TOKEN_TTL_SECONDS = 90 * 24 * 60 * 60;
 export const BROWSER_TOKEN_TTL_SECONDS = 60 * 60;
 
 const LOOPBACK_HOSTS = new Set(["127.0.0.1", "localhost", "[::1]"]);
 
-export const isAllowedRedirectUri = (uri: string): boolean => {
-	if ((ALLOWED_REDIRECT_URIS as readonly string[]).includes(uri)) return true;
-	if (!URL.canParse(uri)) return false;
+const isPermittedRedirectUri = (uri: string): boolean => {
+	if (!URL.canParse(uri) || uri.includes("#")) return false;
 	const url = new URL(uri);
-	return (
-		url.protocol === "http:" &&
-		LOOPBACK_HOSTS.has(url.hostname) &&
-		url.username === "" &&
-		url.password === "" &&
-		url.hash === ""
-	);
+	if (url.username !== "" || url.password !== "") return false;
+	if (url.protocol === "https:") return true;
+	return url.protocol === "http:" && LOOPBACK_HOSTS.has(url.hostname);
 };
 
 export interface McpAuthConfig {
@@ -541,13 +531,14 @@ const remitMcpBridge = (
 					handler: createAuthMiddleware(async (ctx) => {
 						const uris = redirectUrisOf(ctx.body);
 						const refused = uris.find(
-							(uri) => typeof uri !== "string" || !isAllowedRedirectUri(uri),
+							(uri) => typeof uri !== "string" || !isPermittedRedirectUri(uri),
 						);
 						const missing = uris.length === 0 && !isDeviceOnlyClient(ctx.body);
 						if (missing || refused !== undefined) {
 							throw new APIError("BAD_REQUEST", {
 								error: "invalid_redirect_uri",
-								error_description: `redirect_uris must be ${ALLOWED_REDIRECT_URIS.join(" or ")}, or a loopback address`,
+								error_description:
+									"redirect_uris must be absolute https URIs, or http on localhost, 127.0.0.1 or [::1], with no fragment",
 							});
 						}
 					}),

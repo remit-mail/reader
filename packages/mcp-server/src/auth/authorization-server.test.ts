@@ -714,8 +714,15 @@ describe("the MCP authorization server", () => {
 		);
 	});
 
-	it("refuses to register a redirect outside the allow-list", async () => {
-		const response = await register(["https://evil.example/callback"]);
+	it("registers an https redirect of a client other than Claude", async () => {
+		const response = await register([
+			"https://callback.mistral.ai/v1/integrations_auth/oauth2_callback",
+		]);
+		assert.equal(response.status, 201, await response.clone().text());
+	});
+
+	it("refuses to register a plain http redirect off loopback", async () => {
+		const response = await register(["http://mail.example/callback"]);
 		assert.equal(response.status, 400);
 		assert.equal(
 			((await response.json()) as { error: string }).error,
