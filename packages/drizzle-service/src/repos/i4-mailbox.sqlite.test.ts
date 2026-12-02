@@ -4,7 +4,7 @@ import { after, before, describe, test } from "node:test";
 import { MailboxSyncStatus } from "@remit/domain-enums";
 import { NODE_SQLITE_LIMITS } from "../bound-parameters.js";
 import { mailboxTable } from "../schema.js";
-import { openTestSqlite } from "../sqlite.js";
+import { openMemorySqlite } from "../sqlite.js";
 import { createSqliteRepositories } from "../sqlite-repositories.js";
 import { createSqliteTestDb } from "../test-db-sqlite.js";
 import { failedWith } from "../test-error.js";
@@ -214,7 +214,7 @@ describe("MailboxRepo (sqlite, shipped migrations)", () => {
 	let repo: MailboxRepo;
 
 	before(() => {
-		const sqlite = openTestSqlite();
+		const sqlite = openMemorySqlite();
 		applyMigrationSet(sqlite, "mail");
 		repo = createSqliteRepositories(
 			sharedDatabases(sqlite),

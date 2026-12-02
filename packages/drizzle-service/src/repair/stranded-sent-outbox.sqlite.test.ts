@@ -11,7 +11,7 @@ import type { SqliteRepairClient } from "./client.js";
 import assert from "node:assert/strict";
 import { after, before, describe, test } from "node:test";
 import {
-	openTestSqlite,
+	openMemorySqlite,
 	type SqliteConnection,
 	type SqliteHandle,
 } from "../sqlite.js";
@@ -83,7 +83,7 @@ describe("outbox rows stranded at sent", () => {
 		).n;
 
 	before(() => {
-		handle = openTestSqlite();
+		handle = openMemorySqlite();
 		sqlite = handle.sqlite;
 		applyMigrationSet(handle, "mail");
 	});

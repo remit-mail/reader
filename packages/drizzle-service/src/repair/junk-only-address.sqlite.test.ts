@@ -7,7 +7,7 @@ import { AccountSettingRepo } from "../repos/i4-account-setting.js";
 import type { MailboxSpecialUseRepo } from "../repos/i4-mailbox-special-use.js";
 import { messageObjectsInMemory } from "../repos/message-objects.js";
 import {
-	openTestSqlite,
+	openMemorySqlite,
 	type SqliteConnection,
 	type SqliteHandle,
 } from "../sqlite.js";
@@ -187,7 +187,7 @@ describe("addresses standing only on mail in Junk", () => {
 		).n;
 
 	before(() => {
-		handle = openTestSqlite();
+		handle = openMemorySqlite();
 		sqlite = handle.sqlite;
 		const { db } = handle;
 		specialUse = createSqliteRepositories(

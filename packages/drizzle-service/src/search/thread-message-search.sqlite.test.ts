@@ -5,7 +5,7 @@ import { NODE_SQLITE_LIMITS } from "../bound-parameters.js";
 import { syncStore } from "../databases.js";
 import { messageObjectsInMemory } from "../repos/message-objects.js";
 import { messageSearchTextTable } from "../schema/message-data.js";
-import { openTestSqlite } from "../sqlite.js";
+import { openMemorySqlite } from "../sqlite.js";
 import { createSqliteRepositories } from "../sqlite-repositories.js";
 import { applyMigrationSet } from "../test-shipped-sqlite-schema.js";
 import {
@@ -39,7 +39,7 @@ const input = (
 });
 
 const open = (set: "mail" | "search") => {
-	const handle = openTestSqlite();
+	const handle = openMemorySqlite();
 	applyMigrationSet(handle, set);
 	return handle;
 };

@@ -67,6 +67,9 @@ const statement = (prepared: StatementSync): SqliteStatement => ({
 	iterate: (...params) => plainRows(prepared.iterate(...params)),
 });
 
+// Cloudflare's SQLite refuses a LIKE or GLOB pattern over 50 bytes (reader#1705).
+const CLOUDFLARE_LIKE_PATTERN_LENGTH = 50;
+
 // A writable database runs in WAL mode, and every handle waits up to 5 s on a
 // lock another connection holds, from the open on, so a second process
 // switching the file to WAL at startup waits instead of failing busy. node:sqlite
@@ -80,6 +83,7 @@ export function openSqlite(options: OpenSqliteOptions): SqliteHandle {
 		readOnly: options.mode === "readonly",
 		timeout: 5000,
 	});
+	sqlite.limits.likePatternLength = CLOUDFLARE_LIKE_PATTERN_LENGTH;
 	if (options.mode !== "readonly") sqlite.exec("PRAGMA journal_mode = WAL");
 	sqlite.exec(`PRAGMA synchronous = ${options.synchronous ?? "NORMAL"}`);
 
@@ -101,7 +105,7 @@ export function openSqlite(options: OpenSqliteOptions): SqliteHandle {
 	return handle;
 }
 
-export function openTestSqlite(logger?: Logger): SqliteHandle {
+export function openMemorySqlite(logger?: Logger): SqliteHandle {
 	return openSqlite({
 		filename: ":memory:",
 		mode: "create",
