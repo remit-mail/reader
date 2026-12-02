@@ -101,13 +101,19 @@ export function openSqlite(options: OpenSqliteOptions): SqliteHandle {
 	return handle;
 }
 
+// Cloudflare's SQLite refuses a LIKE or GLOB pattern over 50 bytes (reader#1705).
+const CLOUDFLARE_LIKE_PATTERN_LENGTH = 50;
+
 export function openTestSqlite(logger?: Logger): SqliteHandle {
-	return openSqlite({
+	const handle = openSqlite({
 		filename: ":memory:",
 		mode: "create",
 		synchronous: "OFF",
 		...(logger && { logger }),
 	});
+	const sqlite = drivers.get(handle) as DatabaseSync;
+	sqlite.limits.likePatternLength = CLOUDFLARE_LIKE_PATTERN_LENGTH;
+	return handle;
 }
 
 export function migrateSqlite(
