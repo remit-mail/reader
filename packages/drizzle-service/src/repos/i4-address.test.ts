@@ -301,6 +301,38 @@ describe("AddressRepo", () => {
 		await repo.deleteManyAddresses(accountConfigId, created);
 	});
 
+	test("listByAccountConfig finds a sender by a term longer than Cloudflare's 50 byte LIKE pattern cap, and reads % and _ literally", async () => {
+		const accountConfigId = randomId();
+		const email = `${"a_b".repeat(20)}@example.com`;
+		const created = await repo.createAddress(
+			makeAddressInput(accountConfigId, email),
+		);
+		const other = await repo.createAddress(
+			makeAddressInput(accountConfigId, `${"axb".repeat(20)}@example.com`),
+		);
+
+		const long = await repo.listByAccountConfig({
+			accountConfigId,
+			search: email.toUpperCase(),
+		});
+		assert.deepEqual(
+			long.items.map((a) => a.addressId),
+			[created.addressId],
+			"a 70 byte term resolves its row, and `_` is not a wildcard",
+		);
+
+		const percent = await repo.listByAccountConfig({
+			accountConfigId,
+			search: "%",
+		});
+		assert.deepEqual(percent.items, [], "`%` matches nothing but itself");
+
+		await repo.deleteManyAddresses(accountConfigId, [
+			created.addressId,
+			other.addressId,
+		]);
+	});
+
 	test("listByAccountConfig resolves a search by exact email even when the sender has a display name", async () => {
 		const accountConfigId = randomId();
 		const created = await repo.createAddress({
