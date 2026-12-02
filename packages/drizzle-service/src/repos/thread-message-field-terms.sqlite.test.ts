@@ -171,10 +171,10 @@ describe("DrizzleThreadMessageRepository.listByFieldTerms (sqlite, #459)", () =>
 		]);
 	});
 
-	// A field term is the folded LIKE, and sqlite's lower() folds ASCII only —
-	// `é` never matches a stored `CAFÉ`. Applying it anyway would drop a row
-	// the caller's own matcher accepts, which is #459 again for that clause
-	// shape, so a non-ASCII term narrows nothing.
+	// A field term is the folded substring match, and sqlite's lower() folds
+	// ASCII only — `é` never matches a stored `CAFÉ`. Applying it anyway would
+	// drop a row the caller's own matcher accepts, which is #459 again for that
+	// clause shape, so a non-ASCII term narrows nothing.
 	test("drops a short accented term rather than missing the row it should match", async () => {
 		const result = await repo.listByFieldTerms(
 			ACCOUNT,
@@ -232,6 +232,66 @@ describe("DrizzleThreadMessageRepository.listByFieldTerms (sqlite, #459)", () =>
 			result.items.map((item) => item.messageId),
 			["quiet-sender"],
 		);
+	});
+
+	// Cloudflare's SQLite refuses a LIKE pattern over 50 bytes (#1706), so each
+	// term below is longer than that.
+	describe("terms past the 50-byte LIKE pattern cap", () => {
+		const LONG_SUBJECT =
+			"Quarterly infrastructure maintenance window for the eu-west region";
+		const LONG_SENDER =
+			"infrastructure-maintenance-notifications@status.provider.example";
+		const LONG_LIST_ID =
+			"infrastructure-maintenance.announce.providers.example";
+		const LITERAL_SUBJECT =
+			"Flash sale: 50% off_everything in the warehouse clearance event";
+
+		before(async () => {
+			await repo.create(
+				makeInput({
+					messageId: "long-fields",
+					subject: LONG_SUBJECT,
+					fromEmail: LONG_SENDER,
+					listId: LONG_LIST_ID,
+				}),
+			);
+			await repo.create(
+				makeInput({ messageId: "literal", subject: LITERAL_SUBJECT }),
+			);
+			await repo.create(
+				makeInput({
+					messageId: "wildcard-lookalike",
+					subject: LITERAL_SUBJECT.replace("%", "x").replace("_", "y"),
+				}),
+			);
+		});
+
+		const matching = async (
+			field: "subject" | "sender" | "listId",
+			contains: string,
+		) =>
+			(await repo.listByFieldTerms(ACCOUNT, [{ field, contains }])).items.map(
+				(item) => item.messageId,
+			);
+
+		test("a long subject: term", async () => {
+			assert.deepEqual(await matching("subject", LONG_SUBJECT.toUpperCase()), [
+				"long-fields",
+			]);
+		});
+
+		test("a long from: term", async () => {
+			assert.deepEqual(await matching("sender", LONG_SENDER), ["long-fields"]);
+		});
+
+		test("a 53-byte List-Id", async () => {
+			assert.equal(Buffer.byteLength(LONG_LIST_ID), 53);
+			assert.deepEqual(await matching("listId", LONG_LIST_ID), ["long-fields"]);
+		});
+
+		test("reads % and _ literally", async () => {
+			assert.deepEqual(await matching("subject", LITERAL_SUBJECT), ["literal"]);
+		});
 	});
 
 	test("no terms narrows nothing", async () => {
