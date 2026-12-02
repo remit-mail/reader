@@ -19,8 +19,6 @@ import {
 	eq,
 	getTableColumns,
 	gt,
-	like,
-	or,
 	type SQL,
 	sql,
 } from "drizzle-orm";
@@ -799,6 +797,7 @@ export class AddressRepo implements IAddressRepository {
 		accountConfigId: string,
 		registrableDomain: string,
 	): Promise<number> {
+		const suffix = `.${registrableDomain}`;
 		const [row] = await this.db
 			.select({
 				count: sql<number>`cast(coalesce(sum(${addressTable.inboundCount}), 0) as int)`,
@@ -807,10 +806,12 @@ export class AddressRepo implements IAddressRepository {
 			.where(
 				and(
 					eq(addressTable.accountConfigId, accountConfigId),
-					or(
-						eq(addressTable.domain, registrableDomain),
-						like(addressTable.domain, `%.${registrableDomain}`),
-					),
+					// The domain or any subdomain of it: `domain` dotted in front ends
+					// with the dotted registrable domain. ASCII folded, since `domain`
+					// keeps the envelope's spelling and the caller passes lowercase
+					// (tldts). A suffix compare, not `like`, for the reason in
+					// ./contains-folded.ts: a legal registrable domain overruns the cap.
+					sql`substr('.' || lower(${addressTable.domain}), -length(${suffix})) = ${suffix}`,
 				),
 			);
 		return row.count;

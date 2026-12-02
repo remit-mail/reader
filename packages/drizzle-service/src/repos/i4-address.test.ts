@@ -333,6 +333,39 @@ describe("AddressRepo", () => {
 		]);
 	});
 
+	test("countInboundForDomain counts a registrable domain longer than Cloudflare's 50 byte LIKE pattern cap", async () => {
+		const accountConfigId = randomId();
+		const domain = `${"a".repeat(63)}.example`;
+		const apex = await repo.createAddress(
+			makeAddressInput(accountConfigId, `info@${domain}`),
+		);
+		const sub = await repo.createAddress(
+			makeAddressInput(accountConfigId, `news@Mail.${domain.toUpperCase()}`),
+		);
+		const mixedApex = await repo.createAddress(
+			makeAddressInput(accountConfigId, `sales@${domain.toUpperCase()}`),
+		);
+		const lookalike = await repo.createAddress(
+			makeAddressInput(accountConfigId, `spoof@x${domain}`),
+		);
+		for (const { addressId } of [apex, sub, mixedApex, lookalike]) {
+			await repo.incrementInboundCount(accountConfigId, addressId, Date.now());
+		}
+
+		assert.equal(
+			await repo.countInboundForDomain(accountConfigId, domain),
+			3,
+			"the apex and a subdomain count in any ASCII case; a lookalike does not",
+		);
+
+		await repo.deleteManyAddresses(accountConfigId, [
+			apex.addressId,
+			sub.addressId,
+			mixedApex.addressId,
+			lookalike.addressId,
+		]);
+	});
+
 	test("listByAccountConfig resolves a search by exact email even when the sender has a display name", async () => {
 		const accountConfigId = randomId();
 		const created = await repo.createAddress({

@@ -1,10 +1,13 @@
 import { domainToASCII } from "node:url";
 import { eq, or, type SQL, sql } from "drizzle-orm";
 import { addressTable } from "../schema/i4-address.js";
+import { containsFolded, foldedPosition } from "./contains-folded.js";
 
 // The address search seam. A term is matched as a substring of the display name,
 // the local part, the domain and the whole address, and the order it comes back
-// in is decided by which of those matched and where (#704).
+// in is decided by which of those matched and where (#704). Substring scan,
+// ASCII fold (C10). Every term reaches the scan already folded by JavaScript
+// (`punyVariants`), so the SQL `lower()` on it changes nothing.
 
 const SEARCH_COLUMNS = [
 	sql`${addressTable.normalizedEmail}`,
@@ -14,8 +17,8 @@ const SEARCH_COLUMNS = [
 ] as const;
 
 /**
- * SQL `lower()` and `like` both fold ASCII only, so a column read through them
- * can never meet a term folded by JavaScript: `Öz` would miss `Özcan Bakker`.
+ * SQL `lower()` folds ASCII only, so a column read through it can never meet
+ * a term folded by JavaScript: `Öz` would miss `Özcan Bakker`.
  * `normalizedCompound` is written already folded by JavaScript, on the same
  * rules as the term, so matching it raw is what keeps a name outside ASCII
  * findable. It carries no column identity — the name and the address are
@@ -23,19 +26,6 @@ const SEARCH_COLUMNS = [
  * last, which is where a fallback belongs.
  */
 const FOLDED_FALLBACK = sql`${addressTable.normalizedCompound}`;
-
-/**
- * `instr` rather than `like`: Cloudflare's SQLite (Durable Objects and D1)
- * refuses a `like` pattern over 50 bytes, so `%term%` fails for any term past
- * 48 bytes, a full address with a long local part among them, and the search
- * answered 500. `instr` takes the term as a plain string with no pattern and
- * no wildcard to escape, and folds ASCII the way `like` did.
- */
-const contains = (column: SQL, term: string): SQL =>
-	sql`instr(lower(${column}), ${term.toLowerCase()}) > 0`;
-
-const startsWith = (column: SQL, term: string): SQL =>
-	sql`instr(lower(${column}), ${term.toLowerCase()}) = 1`;
 
 /**
  * The envelope delivers internationalized domains in punycode, so every column
@@ -69,7 +59,7 @@ export const addressSearchMatch = (term: string): SQL => {
 	const matched = or(
 		...variants.flatMap((variant) => {
 			return [...SEARCH_COLUMNS, FOLDED_FALLBACK].map((column) =>
-				contains(column, variant),
+				containsFolded(column, variant),
 			);
 		}),
 	);
@@ -103,12 +93,12 @@ export const addressMatchRank = (term: string | undefined): SQL<number> => {
 
 const rankOneTerm = (term: string): SQL<number> => {
 	const tiers = [
-		eq(addressTable.normalizedEmail, term.toLowerCase()),
+		eq(addressTable.normalizedEmail, term),
 		// `domain` is stored as the envelope spelled it, so `Ischen.NL` only meets
-		// a folded term through `lower()`; `like` folds ASCII on its own.
-		sql`lower(${addressTable.domain}) = ${term.toLowerCase()}`,
-		...SEARCH_COLUMNS.map((column) => startsWith(column, term)),
-		...SEARCH_COLUMNS.map((column) => contains(column, term)),
+		// a folded term through `lower()`.
+		sql`lower(${addressTable.domain}) = ${term}`,
+		...SEARCH_COLUMNS.map((column) => sql`${foldedPosition(column, term)} = 1`),
+		...SEARCH_COLUMNS.map((column) => containsFolded(column, term)),
 	];
 	const arms = tiers.map(
 		(condition, index) => sql`when ${condition} then ${tiers.length - index}`,
@@ -143,8 +133,7 @@ export const addressListable = (term: string | undefined): SQL => {
 	if (!term) return sql`(${shown})`;
 	const exact = or(
 		...punyVariants(term).map(
-			(variant) =>
-				sql`${addressTable.normalizedEmail} = ${variant.toLowerCase()}`,
+			(variant) => sql`${addressTable.normalizedEmail} = ${variant}`,
 		),
 	);
 	return sql`(${shown} or ${exact})`;

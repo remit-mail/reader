@@ -171,7 +171,7 @@ function toItem(row: Row): ThreadMessageItem {
 
 // The accent-/case-insensitive word-prefix predicates are the one
 // engine-specific text-search seam; they live in ./thread-search-predicates.ts
-// (the FTS5 unicode61 index, with a folded LIKE scan for substring field terms,
+// (the FTS5 unicode61 index, with a substring scan for substring field terms,
 // RFC 036 D4).
 
 /**

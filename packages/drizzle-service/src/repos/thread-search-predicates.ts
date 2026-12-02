@@ -1,5 +1,6 @@
-import { type SQL, type SQLWrapper, sql } from "drizzle-orm";
+import { type SQL, sql } from "drizzle-orm";
 import { threadMessageSearchTable as fts } from "../search/thread-message-search.js";
+import { containsFolded } from "./contains-folded.js";
 
 // Every predicate here is a condition over `thread_message_fts`, the FTS5 index
 // in the tenant search database (#1420), tokenized `unicode61
@@ -10,11 +11,8 @@ import { threadMessageSearchTable as fts } from "../search/thread-message-search
 // combine with AND and OR like any other condition.
 //
 // A term with no letter or digit has no word to match and falls back to a
-// folded substring scan of the index's own copy of the text, as do the
-// field-term narrowings, whose contract is substring: `instr` over lower() of
-// both sides. `instr`, not `like`: Cloudflare's SQLite refuses a `like` pattern
-// over 50 bytes, and `instr` reads the term as a plain string, so `%` and `_`
-// need no escaping. The scan folds ASCII case only (contract C10).
+// substring scan of the index's own copy of the text, as do the field-term
+// narrowings, whose contract is substring. Substring scan, ASCII fold (C10).
 
 // Quoted, so the term is tokenized as a phrase rather than read as FTS5 query
 // grammar; the trailing `*` makes its last word a prefix.
@@ -37,13 +35,10 @@ export const isNarrowableTerm = (term: string): boolean => isAscii(term);
 const ftsRowidMatch = (matchExpr: string): SQL =>
 	sql`${fts}.rowid in (select rowid from ${fts} where ${fts} match ${matchExpr})`;
 
-const folded = (column: SQLWrapper, term: string): SQL =>
-	sql`instr(lower(${column}), lower(${term})) > 0`;
-
 const wordMatch = (column: "subject" | "sender" | "body", term: string): SQL =>
 	hasWord(term)
 		? ftsRowidMatch(`${column} : ${ftsPrefixPhrase(term)}`)
-		: folded(fts[column], term);
+		: containsFolded(fts[column], term);
 
 export const subjectMatch = (term: string): SQL => wordMatch("subject", term);
 
@@ -51,13 +46,16 @@ export const fromMatch = (term: string): SQL => wordMatch("sender", term);
 
 export const bodyMatch = (term: string): SQL => wordMatch("body", term);
 
-export const subjectContains = (term: string): SQL => folded(fts.subject, term);
+export const subjectContains = (term: string): SQL =>
+	containsFolded(fts.subject, term);
 
-export const fromContains = (term: string): SQL => folded(fts.sender, term);
+export const fromContains = (term: string): SQL =>
+	containsFolded(fts.sender, term);
 
 // The List-Id is carried unindexed, so a List-Id term is always the folded
 // substring scan. It is the narrowing half of a rule back-apply (#459).
-export const listIdMatch = (term: string): SQL => folded(fts.listId, term);
+export const listIdMatch = (term: string): SQL =>
+	containsFolded(fts.listId, term);
 
 export const senderMatchRank = (terms: readonly string[]): SQL<number> =>
 	terms.length === 0
