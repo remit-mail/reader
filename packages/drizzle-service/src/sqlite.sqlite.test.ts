@@ -7,7 +7,7 @@ import { sql } from "drizzle-orm";
 import { integer, sqliteTable, text } from "drizzle-orm/sqlite-core";
 import { NODE_SQLITE_LIMITS } from "./bound-parameters.js";
 import { isUniqueViolation } from "./error.js";
-import { openSqlite, openTestSqlite } from "./sqlite.js";
+import { openMemorySqlite, openSqlite } from "./sqlite.js";
 import { failedWith } from "./test-error.js";
 
 const counters = sqliteTable("counters", { value: integer("value") });
@@ -72,7 +72,7 @@ describe("a node:sqlite handle", () => {
 	});
 
 	const withPeople = () => {
-		const handle = openTestSqlite();
+		const handle = openMemorySqlite();
 		handle.exec(
 			"CREATE TABLE people (person_id TEXT PRIMARY KEY, email TEXT NOT NULL UNIQUE)",
 		);
@@ -171,7 +171,7 @@ describe("a node:sqlite handle", () => {
 	});
 
 	test("a statement binds the full bound-parameter limit", () => {
-		const handle = openTestSqlite();
+		const handle = openMemorySqlite();
 		const limit = NODE_SQLITE_LIMITS.maxBoundParameters;
 		const params = Array.from({ length: limit }, (_, index) => index);
 		const placeholders = params.map(() => "?").join(",");

@@ -2,8 +2,8 @@ import { existsSync, statSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import {
 	migrateSqlite,
+	openMemorySqlite,
 	openSqlite,
-	openTestSqlite,
 	type SqliteConnection,
 	type SqliteHandle,
 	type SqliteMode,
@@ -113,7 +113,7 @@ const baselineTables = (
 	root: string,
 	database: "app" | "mail",
 ): Set<string> => {
-	const memory = openTestSqlite();
+	const memory = openMemorySqlite();
 	try {
 		const [baseline] = migrationsOf(root, setOf(database).migrationsFolder);
 		applyStatements(memory, baseline.sql);
@@ -369,8 +369,8 @@ const adoptBaselines = (
 		const [first] = migrationsOf(root, set.migrationsFolder);
 		return { table: set.migrationsTable, migration: first };
 	});
-	const mcpTables = openTestSqlite();
-	const expected = openTestSqlite();
+	const mcpTables = openMemorySqlite();
+	const expected = openMemorySqlite();
 	try {
 		for (const set of MIGRATION_SETS) {
 			if (set.migrationsTable !== "__drizzle_migrations_mcp") continue;

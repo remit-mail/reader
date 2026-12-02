@@ -14,7 +14,7 @@ import { after, describe, test } from "node:test";
 import { fileURLToPath } from "node:url";
 import {
 	migrateSqlite,
-	openTestSqlite,
+	openMemorySqlite,
 	type SqliteHandle,
 } from "@remit/drizzle-service/sqlite";
 import { type MigrationMeta, readMigrationFiles } from "drizzle-orm/migrator";
@@ -591,9 +591,9 @@ const shape = (sqlite: Handle): Map<string, string[]> =>
 
 describe("the spec's delta table", () => {
 	test("names every table and column the v0.9.22 and v0.10 schemas differ in", () => {
-		const old = openTestSqlite();
+		const old = openMemorySqlite();
 		old.exec(fixture("remit-v0.9.22.sql"));
-		const fresh = openTestSqlite();
+		const fresh = openMemorySqlite();
 		applyMigrationSets(
 			{
 				app: fresh,
@@ -644,7 +644,7 @@ describe("the spec's delta table", () => {
 	});
 
 	test("applies only the legacy tail to a v0.9.22 file: entities 0040 to 0044 and auth 0001", () => {
-		const sqlite = openTestSqlite();
+		const sqlite = openMemorySqlite();
 		sqlite.exec(fixture("remit-v0.9.22.sql"));
 		journalRows(sqlite);
 		for (const set of LEGACY_SETS) {

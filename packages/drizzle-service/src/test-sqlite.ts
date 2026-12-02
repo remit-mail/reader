@@ -4,7 +4,7 @@ import {
 	type SqliteDatabasePaths,
 	type SqliteDatabases,
 } from "./databases.js";
-import { openSqlite, openTestSqlite, type SqliteHandle } from "./sqlite.js";
+import { openMemorySqlite, openSqlite, type SqliteHandle } from "./sqlite.js";
 import { statementLog } from "./test-query-plan.js";
 import {
 	applyMigrationSet,
@@ -32,7 +32,7 @@ export const applyShippedMigrations = (
  * wants one repo and no file to clean up.
  */
 export const createShippedSqliteDb = (): SqliteHandle => {
-	const handle = openTestSqlite(statementLog);
+	const handle = openMemorySqlite(statementLog);
 	applyShippedMigrations(handle);
 	return handle;
 };

@@ -1,8 +1,8 @@
 import { pushSchema } from "drizzle-kit/payload/sqlite";
 import type { Db } from "./db.js";
 import {
+	openMemorySqlite,
 	openSqlite,
-	openTestSqlite,
 	type SqliteConnection,
 	type SqliteHandle,
 } from "./sqlite.js";
@@ -30,7 +30,7 @@ export async function createSqliteTestDb(
 				synchronous: "OFF",
 				logger: statementLog,
 			})
-		: openTestSqlite(statementLog);
+		: openMemorySqlite(statementLog);
 
 	// pushSchema derives the CREATE statements from the table objects by
 	// diffing them against the live database through this client.

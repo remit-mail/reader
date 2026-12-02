@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { after, before, describe, test } from "node:test";
 import { storedDisplayName } from "@remit/data-ports/display-name";
 import {
-	openTestSqlite,
+	openMemorySqlite,
 	type SqliteConnection,
 	type SqliteHandle,
 } from "../sqlite.js";
@@ -87,7 +87,7 @@ describe("rewriting display names that claim another address", () => {
 	let client: SqliteRepairClient;
 
 	before(() => {
-		handle = openTestSqlite();
+		handle = openMemorySqlite();
 		sqlite = handle.sqlite;
 		seed(handle);
 		client = clientOver(sqlite);
@@ -229,7 +229,7 @@ describe("rewriting display names that claim another address", () => {
 
 describe("the SQL narrowing is a superset of the rule", () => {
 	test("selects every name the rule rewrites", () => {
-		const handle = openTestSqlite();
+		const handle = openMemorySqlite();
 		handle.exec("CREATE TABLE probe (name text)");
 		const { sqlite } = handle;
 		const insert = sqlite.prepare("INSERT INTO probe VALUES (?)");
