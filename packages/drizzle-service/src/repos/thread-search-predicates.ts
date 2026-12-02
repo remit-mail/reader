@@ -10,12 +10,11 @@ import { threadMessageSearchTable as fts } from "../search/thread-message-search
 // combine with AND and OR like any other condition.
 //
 // A term with no letter or digit has no word to match and falls back to a
-// folded LIKE scan of the index's own copy of the text, as do the field-term
-// narrowings, whose contract is substring: lower() both sides,
-// substring-match, `escape '\'` making the JS-escaped metacharacters literal.
-// The scan folds ASCII case only (contract C10).
-
-const escapeLike = (term: string): string => term.replace(/[\\%_]/g, "\\$&");
+// folded substring scan of the index's own copy of the text, as do the
+// field-term narrowings, whose contract is substring: `instr` over lower() of
+// both sides. `instr`, not `like`: Cloudflare's SQLite refuses a `like` pattern
+// over 50 bytes, and `instr` reads the term as a plain string, so `%` and `_`
+// need no escaping. The scan folds ASCII case only (contract C10).
 
 // Quoted, so the term is tokenized as a phrase rather than read as FTS5 query
 // grammar; the trailing `*` makes its last word a prefix.
@@ -29,7 +28,7 @@ const isAscii = (term: string): boolean =>
 
 /**
  * Whether a field term can be pushed into the query without dropping a row the
- * caller's own matcher would accept. The narrowing is a substring LIKE, and
+ * caller's own matcher would accept. The narrowing is a substring match, and
  * SQLite's `lower()` folds ASCII only: `é` never matches a stored `CAFÉ`, so a
  * non-ASCII term is not narrowable and the caller widens instead (#459).
  */
@@ -38,11 +37,8 @@ export const isNarrowableTerm = (term: string): boolean => isAscii(term);
 const ftsRowidMatch = (matchExpr: string): SQL =>
 	sql`${fts}.rowid in (select rowid from ${fts} where ${fts} match ${matchExpr})`;
 
-const likePattern = (term: string): SQL =>
-	sql`'%' || lower(${escapeLike(term)}) || '%'`;
-
 const folded = (column: SQLWrapper, term: string): SQL =>
-	sql`lower(${column}) like ${likePattern(term)} escape '\\'`;
+	sql`instr(lower(${column}), lower(${term})) > 0`;
 
 const wordMatch = (column: "subject" | "sender" | "body", term: string): SQL =>
 	hasWord(term)
@@ -59,8 +55,8 @@ export const subjectContains = (term: string): SQL => folded(fts.subject, term);
 
 export const fromContains = (term: string): SQL => folded(fts.sender, term);
 
-// The List-Id is carried unindexed, so a List-Id term is always the folded LIKE
-// scan. It is the narrowing half of a rule back-apply (#459).
+// The List-Id is carried unindexed, so a List-Id term is always the folded
+// substring scan. It is the narrowing half of a rule back-apply (#459).
 export const listIdMatch = (term: string): SQL => folded(fts.listId, term);
 
 export const senderMatchRank = (terms: readonly string[]): SQL<number> =>
