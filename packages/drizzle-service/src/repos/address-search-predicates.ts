@@ -93,10 +93,10 @@ export const addressMatchRank = (term: string | undefined): SQL<number> => {
 
 const rankOneTerm = (term: string): SQL<number> => {
 	const tiers = [
-		eq(addressTable.normalizedEmail, term.toLowerCase()),
+		eq(addressTable.normalizedEmail, term),
 		// `domain` is stored as the envelope spelled it, so `Ischen.NL` only meets
 		// a folded term through `lower()`.
-		sql`lower(${addressTable.domain}) = ${term.toLowerCase()}`,
+		sql`lower(${addressTable.domain}) = ${term}`,
 		...SEARCH_COLUMNS.map((column) => sql`${foldedPosition(column, term)} = 1`),
 		...SEARCH_COLUMNS.map((column) => containsFolded(column, term)),
 	];
@@ -133,8 +133,7 @@ export const addressListable = (term: string | undefined): SQL => {
 	if (!term) return sql`(${shown})`;
 	const exact = or(
 		...punyVariants(term).map(
-			(variant) =>
-				sql`${addressTable.normalizedEmail} = ${variant.toLowerCase()}`,
+			(variant) => sql`${addressTable.normalizedEmail} = ${variant}`,
 		),
 	);
 	return sql`(${shown} or ${exact})`;

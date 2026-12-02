@@ -342,22 +342,26 @@ describe("AddressRepo", () => {
 		const sub = await repo.createAddress(
 			makeAddressInput(accountConfigId, `news@Mail.${domain.toUpperCase()}`),
 		);
+		const mixedApex = await repo.createAddress(
+			makeAddressInput(accountConfigId, `sales@${domain.toUpperCase()}`),
+		);
 		const lookalike = await repo.createAddress(
 			makeAddressInput(accountConfigId, `spoof@x${domain}`),
 		);
-		for (const { addressId } of [apex, sub, lookalike]) {
+		for (const { addressId } of [apex, sub, mixedApex, lookalike]) {
 			await repo.incrementInboundCount(accountConfigId, addressId, Date.now());
 		}
 
 		assert.equal(
 			await repo.countInboundForDomain(accountConfigId, domain),
-			2,
-			"the apex and a subdomain in any ASCII case count; a lookalike does not",
+			3,
+			"the apex and a subdomain count in any ASCII case; a lookalike does not",
 		);
 
 		await repo.deleteManyAddresses(accountConfigId, [
 			apex.addressId,
 			sub.addressId,
+			mixedApex.addressId,
 			lookalike.addressId,
 		]);
 	});

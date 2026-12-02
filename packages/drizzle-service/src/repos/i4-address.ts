@@ -19,7 +19,6 @@ import {
 	eq,
 	getTableColumns,
 	gt,
-	or,
 	type SQL,
 	sql,
 } from "drizzle-orm";
@@ -807,13 +806,12 @@ export class AddressRepo implements IAddressRepository {
 			.where(
 				and(
 					eq(addressTable.accountConfigId, accountConfigId),
-					or(
-						eq(addressTable.domain, registrableDomain),
-						// A subdomain, ASCII folded since `domain` keeps the envelope's
-						// spelling. A suffix compare, not `like`, for the reason in
-						// ./contains-folded.ts: a legal registrable domain overruns the cap.
-						sql`substr(lower(${addressTable.domain}), -length(${suffix})) = lower(${suffix})`,
-					),
+					// The domain or any subdomain of it: `domain` dotted in front ends
+					// with the dotted registrable domain. ASCII folded, since `domain`
+					// keeps the envelope's spelling and the caller passes lowercase
+					// (tldts). A suffix compare, not `like`, for the reason in
+					// ./contains-folded.ts: a legal registrable domain overruns the cap.
+					sql`substr('.' || lower(${addressTable.domain}), -length(${suffix})) = ${suffix}`,
 				),
 			);
 		return row.count;
