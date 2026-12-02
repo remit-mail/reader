@@ -810,8 +810,8 @@ export class AddressRepo implements IAddressRepository {
 					or(
 						eq(addressTable.domain, registrableDomain),
 						// A subdomain, ASCII folded since `domain` keeps the envelope's
-						// spelling. A suffix compare, not `like`: Cloudflare caps a
-						// `like` pattern at 50 bytes, short of a legal registrable domain.
+						// spelling. A suffix compare, not `like`, for the reason in
+						// ./contains-folded.ts: a legal registrable domain overruns the cap.
 						sql`substr(lower(${addressTable.domain}), -length(${suffix})) = lower(${suffix})`,
 					),
 				),

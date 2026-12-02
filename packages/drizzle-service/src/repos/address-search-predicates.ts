@@ -1,10 +1,13 @@
 import { domainToASCII } from "node:url";
 import { eq, or, type SQL, sql } from "drizzle-orm";
 import { addressTable } from "../schema/i4-address.js";
+import { containsFolded, foldedPosition } from "./contains-folded.js";
 
 // The address search seam. A term is matched as a substring of the display name,
 // the local part, the domain and the whole address, and the order it comes back
-// in is decided by which of those matched and where (#704).
+// in is decided by which of those matched and where (#704). Substring scan,
+// ASCII fold (C10). Every term reaches the scan already folded by JavaScript
+// (`punyVariants`), so the SQL `lower()` on it changes nothing.
 
 const SEARCH_COLUMNS = [
 	sql`${addressTable.normalizedEmail}`,
@@ -23,15 +26,6 @@ const SEARCH_COLUMNS = [
  * last, which is where a fallback belongs.
  */
 const FOLDED_FALLBACK = sql`${addressTable.normalizedCompound}`;
-
-/**
- * Where the term first occurs in the column, ASCII folded, 1-based, 0 when it
- * does not. `instr`, not `like`: Cloudflare's SQLite caps a `like` pattern at
- * 50 bytes, and `instr` takes the term as a plain string, with no wildcard to
- * escape.
- */
-const position = (column: SQL, term: string): SQL =>
-	sql`instr(lower(${column}), ${term.toLowerCase()})`;
 
 /**
  * The envelope delivers internationalized domains in punycode, so every column
@@ -64,8 +58,8 @@ export const addressSearchMatch = (term: string): SQL => {
 	const variants = punyVariants(term);
 	const matched = or(
 		...variants.flatMap((variant) => {
-			return [...SEARCH_COLUMNS, FOLDED_FALLBACK].map(
-				(column) => sql`${position(column, variant)} > 0`,
+			return [...SEARCH_COLUMNS, FOLDED_FALLBACK].map((column) =>
+				containsFolded(column, variant),
 			);
 		}),
 	);
@@ -103,8 +97,8 @@ const rankOneTerm = (term: string): SQL<number> => {
 		// `domain` is stored as the envelope spelled it, so `Ischen.NL` only meets
 		// a folded term through `lower()`.
 		sql`lower(${addressTable.domain}) = ${term.toLowerCase()}`,
-		...SEARCH_COLUMNS.map((column) => sql`${position(column, term)} = 1`),
-		...SEARCH_COLUMNS.map((column) => sql`${position(column, term)} > 0`),
+		...SEARCH_COLUMNS.map((column) => sql`${foldedPosition(column, term)} = 1`),
+		...SEARCH_COLUMNS.map((column) => containsFolded(column, term)),
 	];
 	const arms = tiers.map(
 		(condition, index) => sql`when ${condition} then ${tiers.length - index}`,
