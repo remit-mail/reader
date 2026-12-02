@@ -19,7 +19,6 @@ import {
 	eq,
 	getTableColumns,
 	gt,
-	like,
 	or,
 	type SQL,
 	sql,
@@ -799,6 +798,7 @@ export class AddressRepo implements IAddressRepository {
 		accountConfigId: string,
 		registrableDomain: string,
 	): Promise<number> {
+		const suffix = `.${registrableDomain}`;
 		const [row] = await this.db
 			.select({
 				count: sql<number>`cast(coalesce(sum(${addressTable.inboundCount}), 0) as int)`,
@@ -809,7 +809,10 @@ export class AddressRepo implements IAddressRepository {
 					eq(addressTable.accountConfigId, accountConfigId),
 					or(
 						eq(addressTable.domain, registrableDomain),
-						like(addressTable.domain, `%.${registrableDomain}`),
+						// A subdomain, ASCII folded since `domain` keeps the envelope's
+						// spelling. A suffix compare, not `like`: Cloudflare caps a
+						// `like` pattern at 50 bytes, short of a legal registrable domain.
+						sql`substr(lower(${addressTable.domain}), -length(${suffix})) = lower(${suffix})`,
 					),
 				),
 			);

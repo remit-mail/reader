@@ -14,8 +14,8 @@ const SEARCH_COLUMNS = [
 ] as const;
 
 /**
- * SQL `lower()` and `like` both fold ASCII only, so a column read through them
- * can never meet a term folded by JavaScript: `Öz` would miss `Özcan Bakker`.
+ * SQL `lower()` folds ASCII only, so a column read through it can never meet
+ * a term folded by JavaScript: `Öz` would miss `Özcan Bakker`.
  * `normalizedCompound` is written already folded by JavaScript, on the same
  * rules as the term, so matching it raw is what keeps a name outside ASCII
  * findable. It carries no column identity — the name and the address are
@@ -25,17 +25,13 @@ const SEARCH_COLUMNS = [
 const FOLDED_FALLBACK = sql`${addressTable.normalizedCompound}`;
 
 /**
- * `instr` rather than `like`: Cloudflare's SQLite (Durable Objects and D1)
- * refuses a `like` pattern over 50 bytes, so `%term%` fails for any term past
- * 48 bytes, a full address with a long local part among them, and the search
- * answered 500. `instr` takes the term as a plain string with no pattern and
- * no wildcard to escape, and folds ASCII the way `like` did.
+ * Where the term first occurs in the column, ASCII folded, 1-based, 0 when it
+ * does not. `instr`, not `like`: Cloudflare's SQLite caps a `like` pattern at
+ * 50 bytes, and `instr` takes the term as a plain string, with no wildcard to
+ * escape.
  */
-const contains = (column: SQL, term: string): SQL =>
-	sql`instr(lower(${column}), ${term.toLowerCase()}) > 0`;
-
-const startsWith = (column: SQL, term: string): SQL =>
-	sql`instr(lower(${column}), ${term.toLowerCase()}) = 1`;
+const position = (column: SQL, term: string): SQL =>
+	sql`instr(lower(${column}), ${term.toLowerCase()})`;
 
 /**
  * The envelope delivers internationalized domains in punycode, so every column
@@ -68,8 +64,8 @@ export const addressSearchMatch = (term: string): SQL => {
 	const variants = punyVariants(term);
 	const matched = or(
 		...variants.flatMap((variant) => {
-			return [...SEARCH_COLUMNS, FOLDED_FALLBACK].map((column) =>
-				contains(column, variant),
+			return [...SEARCH_COLUMNS, FOLDED_FALLBACK].map(
+				(column) => sql`${position(column, variant)} > 0`,
 			);
 		}),
 	);
@@ -105,10 +101,10 @@ const rankOneTerm = (term: string): SQL<number> => {
 	const tiers = [
 		eq(addressTable.normalizedEmail, term.toLowerCase()),
 		// `domain` is stored as the envelope spelled it, so `Ischen.NL` only meets
-		// a folded term through `lower()`; `like` folds ASCII on its own.
+		// a folded term through `lower()`.
 		sql`lower(${addressTable.domain}) = ${term.toLowerCase()}`,
-		...SEARCH_COLUMNS.map((column) => startsWith(column, term)),
-		...SEARCH_COLUMNS.map((column) => contains(column, term)),
+		...SEARCH_COLUMNS.map((column) => sql`${position(column, term)} = 1`),
+		...SEARCH_COLUMNS.map((column) => sql`${position(column, term)} > 0`),
 	];
 	const arms = tiers.map(
 		(condition, index) => sql`when ${condition} then ${tiers.length - index}`,
