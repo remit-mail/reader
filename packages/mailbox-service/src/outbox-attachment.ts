@@ -52,6 +52,12 @@ export interface OutboxAttachmentReservation {
 	uploadExpiresAt: number;
 }
 
+/** An inline write has no upload to make, so it carries no URL. */
+export type InlineOutboxAttachmentReservation = Omit<
+	OutboxAttachmentReservation,
+	"uploadUrl"
+>;
+
 export interface OutboxAttachmentRejectionDetail {
 	reason: OutboxAttachmentRejectionReasonValue;
 	message: string;
@@ -71,6 +77,13 @@ export type MintOutboxAttachmentOutcome =
 	  }
 	| Refused;
 
+export type StoreInlineOutboxAttachmentOutcome =
+	| {
+			readonly outcome: "Minted";
+			readonly reservation: InlineOutboxAttachmentReservation;
+	  }
+	| Refused;
+
 export type CompleteOutboxAttachmentOutcome =
 	| { readonly outcome: "Completed"; readonly attachment: OutboxAttachmentItem }
 	| Refused;
@@ -81,6 +94,14 @@ export interface MintOutboxAttachmentInput {
 	filename: string;
 	contentType: string;
 	sizeBytes: number;
+}
+
+export interface StoreInlineOutboxAttachmentInput {
+	accountConfigId: string;
+	outboxMessageId: string;
+	filename: string;
+	contentType: string;
+	content: Buffer;
 }
 
 export interface RenewOutboxAttachmentInput {
@@ -226,6 +247,37 @@ export class OutboxAttachmentService {
 	mint = async (
 		input: MintOutboxAttachmentInput,
 	): Promise<MintOutboxAttachmentOutcome> => {
+		const reserved = await this.reserve(input);
+		return "outcome" in reserved ? reserved : this.uploadReservation(reserved);
+	};
+
+	/**
+	 * Reserve room exactly as `mint` does, then write the bytes through the
+	 * storage port instead of handing out a URL. For callers that already hold
+	 * the file and run where an upload URL is not reachable, such as the MCP
+	 * server inside the host. `complete` still confirms the stored size.
+	 */
+	storeInline = async (
+		input: StoreInlineOutboxAttachmentInput,
+	): Promise<StoreInlineOutboxAttachmentOutcome> => {
+		const row = await this.reserve({
+			...input,
+			sizeBytes: input.content.byteLength,
+		});
+		if ("outcome" in row) return row;
+		await this.storage.storeOutboxAttachment({
+			accountConfigId: row.accountConfigId,
+			accountId: row.accountId,
+			outboxMessageId: row.outboxMessageId,
+			outboxAttachmentId: row.outboxAttachmentId,
+			content: input.content,
+		});
+		return { outcome: "Minted", reservation: this.reservationOf(row) };
+	};
+
+	private reserve = async (
+		input: MintOutboxAttachmentInput,
+	): Promise<OutboxAttachmentItem | Refused> => {
 		const outbox = await this.getWritableDraft(
 			input.accountConfigId,
 			input.outboxMessageId,
@@ -288,7 +340,7 @@ export class OutboxAttachmentService {
 		if (reserved.outcome !== "Reserved")
 			return this.reservationRefusal(reserved, filename, input.sizeBytes);
 
-		return this.uploadReservation(reserved.item);
+		return reserved.item;
 	};
 
 	renew = async (
@@ -326,18 +378,21 @@ export class OutboxAttachmentService {
 		});
 		return {
 			outcome: "Minted",
-			reservation: {
-				outboxAttachmentId: row.outboxAttachmentId,
-				outboxMessageId: row.outboxMessageId,
-				filename: row.filename,
-				contentType: row.contentType,
-				sizeBytes: row.sizeBytes,
-				contentId: outboxAttachmentContentId(row.outboxAttachmentId),
-				uploadUrl: target.uploadUrl,
-				uploadExpiresAt: row.reservationExpiresAt,
-			},
+			reservation: { ...this.reservationOf(row), uploadUrl: target.uploadUrl },
 		};
 	};
+
+	private reservationOf = (
+		row: OutboxAttachmentItem,
+	): InlineOutboxAttachmentReservation => ({
+		outboxAttachmentId: row.outboxAttachmentId,
+		outboxMessageId: row.outboxMessageId,
+		filename: row.filename,
+		contentType: row.contentType,
+		sizeBytes: row.sizeBytes,
+		contentId: outboxAttachmentContentId(row.outboxAttachmentId),
+		uploadExpiresAt: row.reservationExpiresAt,
+	});
 
 	/**
 	 * Turn an upload into an attachment, on storage's word rather than the

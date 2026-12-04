@@ -442,72 +442,60 @@ describe("oversized MCP requests", () => {
 	}
 });
 
-describe("mint_outbox_attachment upload refusals", () => {
-	const cases = [
-		{
-			name: "names the self-hosted server's reason",
-			body: "size-mismatch",
-			status: 400,
-			expected: "The attachment size does not match its reservation",
-		},
-		{
-			name: "names storage's reason without echoing signed request details",
-			body: "<Error><Code>SignatureDoesNotMatch</Code><Message>Rejected credential: secret</Message><SignatureProvided>secret</SignatureProvided></Error>",
-			status: 403,
-			expected: "The upload URL signature is invalid",
-		},
-		{
-			name: "does not echo unrecognized response text or a reason header",
-			body: '{"message":"Rejected password: secret"}',
-			status: 403,
-			expected: "The storage server refused the upload",
-			headers: new Headers({ "x-remit-upload-reason": "rejected secret" }),
-		},
-	];
-	for (const { name, body, status, expected, headers } of cases) {
-		it(name, async (t) => {
-			const draft = await store.outboxMessage.create({
-				accountId: mine.account.accountId,
-				accountConfigId: mine.account.accountConfigId,
-				fromAddress: "mine@example.com",
-				toAddresses: ["recipient@example.com"],
-				messageIdValue: "<draft@example.com>",
-				status: OutboxMessageStatus.draft,
-			});
-			const client = {
-				...deps.client,
-				outboxAttachment: new OutboxAttachmentService({
-					outboxMessageService: store.outboxMessage,
-					outboxAttachmentService: store.outboxAttachment,
-					storage,
-				}),
-			};
-			t.mock.method(globalThis, "fetch", async (url: string) => {
-				assert.ok(new URL(url).searchParams.has("sig"));
-				return new Response(body, { status, headers });
-			});
-			const handler = createMcpHandler(
-				{ userId: USER_ID, scopes: [MCP_SEND_SCOPE] },
-				{ ...deps, client },
-				false,
-			);
-			const result = (
-				await rpc(handler, "tools/call", {
-					name: "mint_outbox_attachment",
-					arguments: {
-						outboxMessageId: draft.outboxMessageId,
-						filename: "attachment.txt",
-						contentType: "text/plain",
-						contentBase64: "YQ==",
-					},
-				})
-			).result as ToolResult;
-			assert.equal(result.isError, true);
-			assert.equal(
-				result.content[0].text,
-				`Attachment upload failed with status ${status}: ${expected}`,
-			);
-			assert.ok(!JSON.stringify(result).includes("secret"));
+describe("mint_outbox_attachment", () => {
+	it("stores the inline bytes that complete then confirms", async () => {
+		const draft = await store.outboxMessage.create({
+			accountId: mine.account.accountId,
+			accountConfigId: mine.account.accountConfigId,
+			fromAddress: "mine@example.com",
+			toAddresses: ["recipient@example.com"],
+			messageIdValue: "<draft@example.com>",
+			status: OutboxMessageStatus.draft,
 		});
-	}
+		const outboxAttachment = new OutboxAttachmentService({
+			outboxMessageService: store.outboxMessage,
+			outboxAttachmentService: store.outboxAttachment,
+			storage,
+		});
+		const handler = createMcpHandler(
+			{ userId: USER_ID, scopes: [MCP_SEND_SCOPE] },
+			{
+				...deps,
+				apiConfig: {
+					contentDeliveryDomain: "content.remit.test",
+					auth: { mode: "GatewayAuthorizer" },
+				} as never,
+				client: { ...deps.client, outboxAttachment },
+			},
+			false,
+		);
+		const call = async (name: string, args: Record<string, unknown>) => {
+			const result = (
+				await rpc(handler, "tools/call", { name, arguments: args })
+			).result as ToolResult;
+			assert.equal(result.isError, undefined, result.content[0].text);
+			return JSON.parse(result.content[0].text);
+		};
+		const content = Buffer.from("quarterly figures\n");
+
+		const minted = await call("mint_outbox_attachment", {
+			outboxMessageId: draft.outboxMessageId,
+			filename: "figures.txt",
+			contentType: "text/plain",
+			contentBase64: content.toString("base64"),
+		});
+		assert.equal(minted.uploadUrl, undefined);
+		const completed = await call("complete_outbox_attachment", {
+			outboxMessageId: draft.outboxMessageId,
+			outboxAttachmentId: minted.outboxAttachmentId,
+		});
+
+		assert.equal(completed.state, "Stored");
+		const [sent] = await outboxAttachment.contentsFor(
+			mine.account.accountConfigId,
+			mine.account.accountId,
+			draft.outboxMessageId,
+		);
+		assert.deepEqual(sent.content, content);
+	});
 });

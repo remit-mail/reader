@@ -779,3 +779,35 @@ describe("a reservation that lapses without ever completing", () => {
 		);
 	});
 });
+
+describe("storing an attachment inline", () => {
+	it("writes nothing when the draft has no room left", async () => {
+		const { service, storage } = await build();
+		assert.equal(
+			(await mint(service, { sizeBytes: OUTBOX_ATTACHMENT_MAX_TOTAL_BYTES }))
+				.outcome,
+			"Minted",
+		);
+
+		const result = await service.storeInline({
+			accountConfigId: ACCOUNT_CONFIG_ID,
+			outboxMessageId: draftId,
+			filename: "extra.txt",
+			contentType: "text/plain",
+			content: Buffer.from("one more"),
+		});
+
+		assert.equal(
+			result.outcome === "Rejected" && result.rejection.reason,
+			OutboxAttachmentRejectionReason.MessageTooLarge,
+		);
+		assert.deepEqual(
+			await storage.listOutboxAttachments(
+				ACCOUNT_CONFIG_ID,
+				ACCOUNT_ID,
+				draftId,
+			),
+			[],
+		);
+	});
+});
