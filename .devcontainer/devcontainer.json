@@ -1,5 +1,4 @@
 {
-	"name": "reader",
-	"image": "mcr.microsoft.com/devcontainers/javascript-node:24",
+	"image": "node:24",
 	"postCreateCommand": "npm ci"
 }
