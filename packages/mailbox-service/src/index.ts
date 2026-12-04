@@ -306,6 +306,7 @@ export {
 export {
 	type CompleteOutboxAttachmentInput,
 	type CompleteOutboxAttachmentOutcome,
+	type InlineOutboxAttachmentReservation,
 	type MintOutboxAttachmentInput,
 	type MintOutboxAttachmentOutcome,
 	OUTBOX_ATTACHMENT_MAX_COUNT,

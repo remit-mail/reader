@@ -14,6 +14,7 @@ import type {
 import { ForbiddenError } from "@remit/data-ports/errors";
 import { OutboxAttachmentRejectionReason } from "@remit/domain-enums";
 import type {
+	InlineOutboxAttachmentReservation,
 	OutboxAttachmentRejectionDetail,
 	OutboxAttachmentRejectionReasonValue,
 } from "@remit/mailbox-service";
@@ -227,6 +228,24 @@ export const mintOutboxAttachmentFor = async (
 		filename: input.filename,
 		contentType: input.contentType,
 		sizeBytes: input.sizeBytes,
+	});
+	return result.outcome === "Rejected"
+		? refuseAttachment(result.rejection)
+		: result.reservation;
+};
+
+export const storeOutboxAttachmentFor = async (
+	client: RemitClient<never>,
+	accountConfigId: string,
+	outboxMessageId: string,
+	input: { filename: string; contentType: string; content: Buffer },
+): Promise<
+	InlineOutboxAttachmentReservation | OutboxAttachmentRejectionResponse
+> => {
+	const result = await client.outboxAttachment.storeInline({
+		accountConfigId,
+		outboxMessageId,
+		...input,
 	});
 	return result.outcome === "Rejected"
 		? refuseAttachment(result.rejection)
