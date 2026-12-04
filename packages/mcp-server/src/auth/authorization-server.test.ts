@@ -394,7 +394,11 @@ const claimsOf = async (accessToken: string): Promise<AccessClaims> =>
 		body: { token: accessToken },
 	}) as unknown as Promise<AccessClaims>;
 
-const listTools = (bearer: string | undefined): Promise<Response> =>
+const mcpCall = (
+	bearer: string | undefined,
+	method: string,
+	params?: unknown,
+): Promise<Response> =>
 	call("/mcp", {
 		method: "POST",
 		headers: {
@@ -402,8 +406,11 @@ const listTools = (bearer: string | undefined): Promise<Response> =>
 			accept: "application/json, text/event-stream",
 			...(bearer ? { authorization: `Bearer ${bearer}` } : {}),
 		},
-		body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list" }),
+		body: JSON.stringify({ jsonrpc: "2.0", id: 1, method, params }),
 	});
+
+const listTools = (bearer: string | undefined): Promise<Response> =>
+	mcpCall(bearer, "tools/list");
 
 describe("the MCP authorization server", () => {
 	let clientId: string;
@@ -483,6 +490,20 @@ describe("the MCP authorization server", () => {
 			"search_addresses",
 			"search_threads",
 		]);
+
+		const send = (await (
+			await mcpCall(accessToken, "tools/call", {
+				name: "send_outbox_message",
+				arguments: { outboxMessageId: "any-draft" },
+			})
+		).json()) as {
+			result: { isError?: boolean; content: { text: string }[] };
+		};
+		assert.equal(send.result.isError, true);
+		assert.match(
+			send.result.content[0].text,
+			/tool send_outbox_message not found/i,
+		);
 		assert.deepEqual(sharedRows(), shared);
 	});
 

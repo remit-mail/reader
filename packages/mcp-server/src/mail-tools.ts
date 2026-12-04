@@ -160,7 +160,8 @@ export const registerMailTools = (
 	server.registerTool(
 		"send_outbox_message",
 		{
-			description: "Queue a draft message for sending.",
+			description:
+				"Queue a draft message for sending. Success means the message is queued; get_outbox_message later shows sent, blocked (SMTP is disabled or has no usable credential), failed (the send failed), unfiled (delivery is uncertain, or the message was delivered but could not be filed to Sent), or the message is gone once it is filed to Sent. blocked, failed and unfiled carry the reason in lastError.",
 			inputSchema: { outboxMessageId },
 			annotations: { ...WRITE, openWorldHint: true },
 		},

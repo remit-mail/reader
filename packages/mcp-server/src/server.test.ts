@@ -84,6 +84,8 @@ const seedUser = async (userId: string, label: string): Promise<Seeded> => {
 		inbox,
 		{
 			"Message-ID": `<invoice-${label}@example.com>`,
+			"In-Reply-To": "<grandparent@example.com>",
+			References: `<root@example.com> <invoice-${label}@example.com> <grandparent@example.com>`,
 			From: `Billing <billing@${label}.example>`,
 			Subject: `${label} quarterly invoice`,
 		},
@@ -407,6 +409,20 @@ describe("get_message", () => {
 		assert.equal(message.bodyAvailable, false);
 		assert.equal(message.bodyText, undefined);
 		assert.deepEqual(rearmed, [messageId]);
+	});
+
+	it("gives a reply to a reply the whole References chain once, in order", async () => {
+		const { reply } = await callToolJson<{
+			reply: { inReplyTo: string; references: string[] };
+		}>("get_message", { messageId: mine.invoiceId });
+		assert.deepEqual(reply, {
+			inReplyTo: "<invoice-mine@example.com>",
+			references: [
+				"root@example.com",
+				"grandparent@example.com",
+				"invoice-mine@example.com",
+			],
+		});
 	});
 
 	it("refuses another user's message as not found", async () => {
