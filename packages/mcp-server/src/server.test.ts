@@ -176,8 +176,9 @@ const reader = () =>
 const callTool = async (
 	name: string,
 	args: Record<string, unknown> = {},
+	handler: McpRequestHandler = reader(),
 ): Promise<ToolResult> => {
-	const body = await rpc(reader(), "tools/call", { name, arguments: args });
+	const body = await rpc(handler, "tools/call", { name, arguments: args });
 	assert.equal(body.error, undefined, JSON.stringify(body.error));
 	return body.result as unknown as ToolResult;
 };
@@ -185,8 +186,9 @@ const callTool = async (
 const callToolJson = async <T>(
 	name: string,
 	args: Record<string, unknown> = {},
+	handler: McpRequestHandler = reader(),
 ): Promise<T> => {
-	const result = await callTool(name, args);
+	const result = await callTool(name, args, handler);
 	assert.notEqual(result.isError, true, result.content[0]?.text);
 	return JSON.parse(result.content[0].text) as T;
 };
@@ -469,26 +471,49 @@ describe("mint_outbox_attachment", () => {
 			},
 			false,
 		);
-		const call = async (name: string, args: Record<string, unknown>) => {
-			const result = (
-				await rpc(handler, "tools/call", { name, arguments: args })
-			).result as ToolResult;
-			assert.equal(result.isError, undefined, result.content[0].text);
-			return JSON.parse(result.content[0].text);
-		};
 		const content = Buffer.from("quarterly figures\n");
 
-		const minted = await call("mint_outbox_attachment", {
-			outboxMessageId: draft.outboxMessageId,
-			filename: "figures.txt",
-			contentType: "text/plain",
-			contentBase64: content.toString("base64"),
-		});
+		const malformed = await callTool(
+			"mint_outbox_attachment",
+			{
+				outboxMessageId: draft.outboxMessageId,
+				filename: "figures.txt",
+				contentType: "text/plain",
+				contentBase64: "YWJj=ZGVm",
+			},
+			handler,
+		);
+		assert.equal(malformed.isError, true);
+		assert.deepEqual(
+			await outboxAttachment.listFor(
+				mine.account.accountConfigId,
+				draft.outboxMessageId,
+			),
+			[],
+		);
+
+		const minted = await callToolJson<{
+			outboxAttachmentId: string;
+			uploadUrl?: string;
+		}>(
+			"mint_outbox_attachment",
+			{
+				outboxMessageId: draft.outboxMessageId,
+				filename: "figures.txt",
+				contentType: "text/plain",
+				contentBase64: content.toString("base64"),
+			},
+			handler,
+		);
 		assert.equal(minted.uploadUrl, undefined);
-		const completed = await call("complete_outbox_attachment", {
-			outboxMessageId: draft.outboxMessageId,
-			outboxAttachmentId: minted.outboxAttachmentId,
-		});
+		const completed = await callToolJson<{ state: string }>(
+			"complete_outbox_attachment",
+			{
+				outboxMessageId: draft.outboxMessageId,
+				outboxAttachmentId: minted.outboxAttachmentId,
+			},
+			handler,
+		);
 
 		assert.equal(completed.state, "Stored");
 		const [sent] = await outboxAttachment.contentsFor(

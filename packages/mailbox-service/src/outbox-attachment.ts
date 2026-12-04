@@ -52,7 +52,6 @@ export interface OutboxAttachmentReservation {
 	uploadExpiresAt: number;
 }
 
-/** An inline write has no upload to make, so it carries no URL. */
 export type InlineOutboxAttachmentReservation = Omit<
 	OutboxAttachmentReservation,
 	"uploadUrl"
@@ -251,12 +250,6 @@ export class OutboxAttachmentService {
 		return "outcome" in reserved ? reserved : this.uploadReservation(reserved);
 	};
 
-	/**
-	 * Reserve room exactly as `mint` does, then write the bytes through the
-	 * storage port instead of handing out a URL. For callers that already hold
-	 * the file and run where an upload URL is not reachable, such as the MCP
-	 * server inside the host. `complete` still confirms the stored size.
-	 */
 	storeInline = async (
 		input: StoreInlineOutboxAttachmentInput,
 	): Promise<StoreInlineOutboxAttachmentOutcome> => {

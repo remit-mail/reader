@@ -164,7 +164,7 @@ export const registerMailTools = (
 			annotations: WRITE,
 		},
 		async ({ outboxMessageId, filename, contentType, contentBase64 }) => {
-			const content = Buffer.from(contentBase64, "base64");
+			const content = Buffer.from(atob(contentBase64), "latin1");
 			if (content.byteLength > MCP_ATTACHMENT_MAX_BYTES) {
 				return toolError("Attachment exceeds the 5 MiB inline size limit.");
 			}
