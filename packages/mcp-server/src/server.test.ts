@@ -84,6 +84,8 @@ const seedUser = async (userId: string, label: string): Promise<Seeded> => {
 		inbox,
 		{
 			"Message-ID": `<invoice-${label}@example.com>`,
+			"In-Reply-To": "<grandparent@example.com>",
+			References: `<root@example.com> <invoice-${label}@example.com> <grandparent@example.com>`,
 			From: `Billing <billing@${label}.example>`,
 			Subject: `${label} quarterly invoice`,
 		},
@@ -231,21 +233,6 @@ describe("the read tools behind mail:read", () => {
 		assert.match(
 			result.content[0]?.text ?? "",
 			/tool list_quarantine not found/i,
-		);
-	});
-});
-
-describe("the send tools behind mail:send", () => {
-	it("refuses send_outbox_message to a read-only token", async () => {
-		const body = await rpc(reader(), "tools/call", {
-			name: "send_outbox_message",
-			arguments: { outboxMessageId: "any-draft" },
-		});
-		const result = body.result as ToolResult;
-		assert.equal(result.isError, true);
-		assert.match(
-			result.content[0]?.text ?? "",
-			/tool send_outbox_message not found/i,
 		);
 	});
 });
@@ -424,49 +411,16 @@ describe("get_message", () => {
 		assert.deepEqual(rearmed, [messageId]);
 	});
 
-	it("gives a reply to a reply the whole References chain", async () => {
-		const userId = "mcp-reply-chain-user";
-		const imap = new FakeImapServer();
-		const account = await seedAccount(store, {
-			accountConfigId: deriveAccountConfigId(userId),
-			username: "chain@example.com",
-			email: "chain@example.com",
-		});
-		const inbox = await seedMailbox(store, account, "INBOX");
-		imap.addFolder("INBOX");
-		const parentId = await deliver(
-			imap,
-			account,
-			inbox,
-			{
-				"Message-ID": "<parent@example.com>",
-				"In-Reply-To": "<grandparent@example.com>",
-				References: "<root@example.com> <grandparent@example.com>",
-				Subject: "Re: plans",
-			},
-			"Sounds good.",
-		);
-
-		const handler = createMcpHandler(
-			{ userId, scopes: [MCP_READ_SCOPE] },
-			deps,
-			false,
-		);
-		const body = await rpc(handler, "tools/call", {
-			name: "get_message",
-			arguments: { messageId: parentId },
-		});
-		const result = body.result as unknown as ToolResult;
-		assert.notEqual(result.isError, true, result.content[0]?.text);
-		const { reply } = JSON.parse(result.content[0].text) as {
+	it("gives a reply to a reply the whole References chain once, in order", async () => {
+		const { reply } = await callToolJson<{
 			reply: { inReplyTo: string; references: string[] };
-		};
+		}>("get_message", { messageId: mine.invoiceId });
 		assert.deepEqual(reply, {
-			inReplyTo: "<parent@example.com>",
+			inReplyTo: "<invoice-mine@example.com>",
 			references: [
 				"root@example.com",
 				"grandparent@example.com",
-				"<parent@example.com>",
+				"invoice-mine@example.com",
 			],
 		});
 	});

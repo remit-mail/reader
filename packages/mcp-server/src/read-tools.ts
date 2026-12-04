@@ -10,7 +10,7 @@ import type {
 	ThreadMessageItem,
 } from "@remit/data-ports";
 import { NotFoundError } from "@remit/data-ports/errors";
-import { deriveAddressId } from "@remit/data-ports/id";
+import { bareMessageId, deriveAddressId } from "@remit/data-ports/id";
 import {
 	AddressRole,
 	ContentDisposition,
@@ -281,11 +281,6 @@ const readPlainText = async (
 	return truncateUtf8(stored.map((text) => text.toString("utf8")).join("\n\n"));
 };
 
-/**
- * The headers a reply to this message carries, built as the web composer
- * builds them: the parent's References, or its In-Reply-To when it has none,
- * then the parent's own Message-ID once.
- */
 const replyHeaders = (
 	messageIdValue: string | undefined,
 	rows: MessageReferenceItem[],
@@ -294,15 +289,17 @@ const replyHeaders = (
 		rows
 			.filter((row) => row.referenceType === type)
 			.sort((a, b) => a.referenceOrder - b.referenceOrder)
-			.map((row) => row.messageIdValue);
+			.map((row) => bareMessageId(row.messageIdValue));
 	const parentReferences = ofType(ReferenceType.References);
-	const references =
+	const inherited =
 		parentReferences.length > 0
 			? parentReferences
 			: ofType(ReferenceType.InReplyTo);
-	if (messageIdValue && !references.includes(messageIdValue)) {
-		references.push(messageIdValue);
-	}
+	const parent = messageIdValue ? bareMessageId(messageIdValue) : "";
+	const references = [...new Set(inherited)].filter(
+		(id) => id !== "" && id !== parent,
+	);
+	if (parent !== "") references.push(parent);
 	return { inReplyTo: messageIdValue, references };
 };
 
