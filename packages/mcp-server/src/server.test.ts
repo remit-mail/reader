@@ -235,6 +235,21 @@ describe("the read tools behind mail:read", () => {
 	});
 });
 
+describe("the send tools behind mail:send", () => {
+	it("refuses send_outbox_message to a read-only token", async () => {
+		const body = await rpc(reader(), "tools/call", {
+			name: "send_outbox_message",
+			arguments: { outboxMessageId: "any-draft" },
+		});
+		const result = body.result as ToolResult;
+		assert.equal(result.isError, true);
+		assert.match(
+			result.content[0]?.text ?? "",
+			/tool send_outbox_message not found/i,
+		);
+	});
+});
+
 describe("the operator tools", () => {
 	it("registers them only when the scope and current operator check both hold", async () => {
 		const names = async (scopes: string[], operator: boolean) => {
@@ -407,6 +422,53 @@ describe("get_message", () => {
 		assert.equal(message.bodyAvailable, false);
 		assert.equal(message.bodyText, undefined);
 		assert.deepEqual(rearmed, [messageId]);
+	});
+
+	it("gives a reply to a reply the whole References chain", async () => {
+		const userId = "mcp-reply-chain-user";
+		const imap = new FakeImapServer();
+		const account = await seedAccount(store, {
+			accountConfigId: deriveAccountConfigId(userId),
+			username: "chain@example.com",
+			email: "chain@example.com",
+		});
+		const inbox = await seedMailbox(store, account, "INBOX");
+		imap.addFolder("INBOX");
+		const parentId = await deliver(
+			imap,
+			account,
+			inbox,
+			{
+				"Message-ID": "<parent@example.com>",
+				"In-Reply-To": "<grandparent@example.com>",
+				References: "<root@example.com> <grandparent@example.com>",
+				Subject: "Re: plans",
+			},
+			"Sounds good.",
+		);
+
+		const handler = createMcpHandler(
+			{ userId, scopes: [MCP_READ_SCOPE] },
+			deps,
+			false,
+		);
+		const body = await rpc(handler, "tools/call", {
+			name: "get_message",
+			arguments: { messageId: parentId },
+		});
+		const result = body.result as unknown as ToolResult;
+		assert.notEqual(result.isError, true, result.content[0]?.text);
+		const { reply } = JSON.parse(result.content[0].text) as {
+			reply: { inReplyTo: string; references: string[] };
+		};
+		assert.deepEqual(reply, {
+			inReplyTo: "<parent@example.com>",
+			references: [
+				"root@example.com",
+				"grandparent@example.com",
+				"<parent@example.com>",
+			],
+		});
 	});
 
 	it("refuses another user's message as not found", async () => {

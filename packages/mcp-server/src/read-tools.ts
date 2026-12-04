@@ -6,6 +6,7 @@ import type {
 	BodyPartItem,
 	EnvelopeAddressItem,
 	MessageItem,
+	MessageReferenceItem,
 	ThreadMessageItem,
 } from "@remit/data-ports";
 import { NotFoundError } from "@remit/data-ports/errors";
@@ -14,6 +15,7 @@ import {
 	AddressRole,
 	ContentDisposition,
 	MediaType,
+	ReferenceType,
 } from "@remit/domain-enums";
 import {
 	materializeBodyParts,
@@ -279,6 +281,31 @@ const readPlainText = async (
 	return truncateUtf8(stored.map((text) => text.toString("utf8")).join("\n\n"));
 };
 
+/**
+ * The headers a reply to this message carries, built as the web composer
+ * builds them: the parent's References, or its In-Reply-To when it has none,
+ * then the parent's own Message-ID once.
+ */
+const replyHeaders = (
+	messageIdValue: string | undefined,
+	rows: MessageReferenceItem[],
+): { inReplyTo?: string; references: string[] } => {
+	const ofType = (type: string): string[] =>
+		rows
+			.filter((row) => row.referenceType === type)
+			.sort((a, b) => a.referenceOrder - b.referenceOrder)
+			.map((row) => row.messageIdValue);
+	const parentReferences = ofType(ReferenceType.References);
+	const references =
+		parentReferences.length > 0
+			? parentReferences
+			: ofType(ReferenceType.InReplyTo);
+	if (messageIdValue && !references.includes(messageIdValue)) {
+		references.push(messageIdValue);
+	}
+	return { inReplyTo: messageIdValue, references };
+};
+
 export const registerReadTools = (
 	server: McpServer,
 	deps: McpDeps,
@@ -477,7 +504,7 @@ export const registerReadTools = (
 	server.registerTool(
 		"get_message",
 		{
-			description: `Read one message: envelope, flags, attachment metadata, its plain-text body up to ${MAX_BODY_BYTES / 1024} KB, and ${PLACEMENT_FIELDS}.`,
+			description: `Read one message: envelope, flags, attachment metadata, its plain-text body up to ${MAX_BODY_BYTES / 1024} KB, and ${PLACEMENT_FIELDS}. \`reply\` holds the inReplyTo and references to pass to create_outbox_message to reply in this message's thread.`,
 			inputSchema: {
 				messageId: z.string().min(1).describe("Message to read"),
 			},
@@ -525,6 +552,10 @@ export const registerReadTools = (
 				to: addressesByRole(addresses, AddressRole.To),
 				cc: addressesByRole(addresses, AddressRole.Cc),
 				replyTo: addressesByRole(addresses, AddressRole.ReplyTo),
+				reply: replyHeaders(
+					envelope?.messageIdValue,
+					description.messageReference,
+				),
 				flags: description.messageFlag.map((flag) => flag.flagName),
 				attachments: description.bodyPart
 					.filter(
