@@ -21,6 +21,7 @@ const MAILBOX = "mbx-inbox";
 type Row = {
 	threadMessageId: string;
 	messageIdHeader?: string;
+	sentDate: number;
 	createdAt: number;
 };
 
@@ -28,7 +29,8 @@ const row = (
 	threadMessageId: string,
 	messageIdHeader: string | undefined,
 	createdAt: number,
-): Row => ({ threadMessageId, messageIdHeader, createdAt });
+	sentDate = 0,
+): Row => ({ threadMessageId, messageIdHeader, sentDate, createdAt });
 
 const ownership = {
 	account: {
@@ -73,7 +75,15 @@ describe("dedupeThreadMessages", () => {
 		assert.deepEqual(dedupeThreadMessages(rows), rows);
 	});
 
-	it("collapses a copied message to the original", () => {
+	it("shows two mails that share a Message-ID but not a Date", () => {
+		const rows = [
+			row("tm-1", "<a@example.test>", 10, 1000),
+			row("tm-2", "<a@example.test>", 20, 2000),
+		];
+		assert.deepEqual(dedupeThreadMessages(rows), rows);
+	});
+
+	it("collapses a copied message to the original, as it does a sent mail and its copy in the Inbox", () => {
 		const original = row("tm-1", "<a@example.test>", 10);
 		const copy = row("tm-2", "<a@example.test>", 50);
 		assert.deepEqual(dedupeThreadMessages([original, copy]), [original]);
