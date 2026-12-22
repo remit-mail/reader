@@ -17,16 +17,22 @@ before(async () => {
 
 after(() => store.close());
 
+class Killed extends Error {}
+
 /** Kills the round once `steps` calls to a repository, the mail server or the queue have finished. */
 const cutAfter = (steps: number) => {
 	let done = 0;
+	let killed = false;
 	const step = <T extends object>(port: T): T =>
 		new Proxy(port, {
 			get: (target, key) => {
 				const member = Reflect.get(target, key);
 				if (typeof member !== "function") return member;
 				return (...args: unknown[]) => {
-					if (done >= steps) throw new Error("the process was killed");
+					if (done >= steps) {
+						killed = true;
+						throw new Killed("the process was killed");
+					}
 					const result = Reflect.apply(member, target, args);
 					if (!(result instanceof Promise)) return result;
 					return result.finally(() => {
@@ -35,9 +41,10 @@ const cutAfter = (steps: number) => {
 				};
 			},
 		});
-	return { step, reached: () => done >= steps };
+	return { step, wasKilled: () => killed };
 };
 
+/** One round cut off after `steps` steps. Resolves `false` when it got to its end. */
 const round = (w: World, mailboxId: string, steps: number) => {
 	const cut = cutAfter(steps);
 	const ctx = w.ctx({ log: capturingLogger([]) });
@@ -83,23 +90,33 @@ const round = (w: World, mailboxId: string, steps: number) => {
 				};
 			}),
 		},
-	).then(
-		() => cut.reached(),
-		() => true,
-	);
+	).then(cut.wasKilled, (error: unknown) => {
+		if (error instanceof Killed) return true;
+		throw error;
+	});
 };
 
-/** Message rows of the folder that no body job was queued for. */
-const withoutBodyJob = async (w: World, mailboxId: string) => {
+const isBodyJob = (job: Record<string, unknown>) =>
+	job.type === "SYNC_MESSAGE_BODY";
+
+/** The mails the server holds in the folder that are not listed with a body job. */
+const lostUids = async (w: World, mailboxId: string): Promise<number[]> => {
 	const queued = new Set(
 		w
 			.queued()
-			.filter((job) => job.type === "SYNC_MESSAGE_BODY")
+			.filter(isBodyJob)
 			.flatMap((job) => job.messageIds as string[]),
 	);
-	return (await w.client.message.listAllByMailbox(mailboxId)).filter(
-		(row) => !queued.has(row.messageId),
+	const { fullPath } = await w.client.mailbox.get(
+		w.account.accountId,
+		mailboxId,
 	);
+	const listed = new Set(
+		(await w.client.message.listAllByMailbox(mailboxId))
+			.filter((row) => queued.has(row.messageId))
+			.map((row) => row.uid),
+	);
+	return w.imap.uids(fullPath).filter((uid) => !listed.has(uid));
 };
 
 const rounds: Record<string, (w: World) => Promise<string>> = {
@@ -170,7 +187,7 @@ describe("a folder job cut off after any step", () => {
 				const mailboxId = await arrange(w);
 				const cut = await round(w, mailboxId, steps);
 				for (let next = 0; next < 4; next += 1) await w.sync(mailboxId);
-				if ((await withoutBodyJob(w, mailboxId)).length > 0) lost.push(steps);
+				if ((await lostUids(w, mailboxId)).length > 0) lost.push(steps);
 				if (!cut) break;
 			}
 			assert.deepEqual(lost, []);
@@ -180,21 +197,49 @@ describe("a folder job cut off after any step", () => {
 			const w = await store.world();
 			const mailboxId = await arrange(w);
 			let refused = 0;
+			const refusal = new Error("the queue refused the job");
 			w.queue.answer(async () => {
-				if (refused > 0 || w.queued().at(-1)?.type !== "SYNC_MESSAGE_BODY") {
-					return;
-				}
+				const job = w.queued().at(-1);
+				if (refused > 0 || !job || !isBodyJob(job)) return;
 				refused += 1;
 				w.queue.sent.pop();
-				throw new Error("the queue refused the job");
+				throw refusal;
 			});
 			for (let next = 0; next < 4; next += 1) {
-				await w.sync(mailboxId).catch(() => {});
+				await w.sync(mailboxId).catch((error: unknown) => {
+					if (error !== refusal) throw error;
+				});
 			}
 			assert.equal(refused, 1);
-			assert.deepEqual(await withoutBodyJob(w, mailboxId), []);
+			assert.deepEqual(await lostUids(w, mailboxId), []);
 		});
 	}
+});
+
+it("leaves the cursor alone when another round took the folder while it waited for the queue", async () => {
+	const w = await store.world();
+	const { mailboxId } = await w.folder("INBOX");
+	w.imap.deliver("INBOX", mail("<a@example.com>"));
+	const { accountId } = w.account;
+	const lock = w.client.mailboxLock;
+	w.queue.answer(async () => {
+		const held = await lock.get(accountId, mailboxId, "SYNC_MESSAGES");
+		assert.ok(held);
+		await lock.releaseLock(accountId, mailboxId, "SYNC_MESSAGES", held.lockId);
+		await lock.tryAcquireLock(
+			mailboxId,
+			"SYNC_MESSAGES",
+			accountId,
+			"successor",
+			60,
+		);
+	});
+
+	await w.sync(mailboxId);
+
+	assert.equal(w.queued().filter(isBodyJob).length, 1);
+	const { highWaterMarkUid } = await w.client.mailbox.get(accountId, mailboxId);
+	assert.equal(highWaterMarkUid, 0);
 });
 
 /**
@@ -219,10 +264,7 @@ const heldFolder = async (w: World, phase: "Listing" | "Changes") => {
 const bodyJobs = async (w: World, mailboxId: string, rounds: number) => {
 	const before = w.queued().length;
 	for (let next = 0; next < rounds; next += 1) await w.sync(mailboxId);
-	return w
-		.queued()
-		.slice(before)
-		.filter((job) => job.type === "SYNC_MESSAGE_BODY").length;
+	return w.queued().slice(before).filter(isBodyJob).length;
 };
 
 describe("a folder whose cursor is held by one mail", () => {
@@ -244,7 +286,7 @@ describe("a folder whose cursor is held by one mail", () => {
 			assert.equal(await bodyJobs(w, mailboxId, 3), 0);
 			w.imap.addFolder("Work", { uidValidity: 1 });
 			await bodyJobs(w, mailboxId, 1);
-			assert.deepEqual(await withoutBodyJob(w, mailboxId), []);
+			assert.deepEqual(await lostUids(w, mailboxId), []);
 			assert.equal(await bodyJobs(w, mailboxId, 3), 0);
 		});
 	}

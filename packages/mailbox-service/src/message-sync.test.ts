@@ -1062,6 +1062,42 @@ describe("a UIDVALIDITY change", () => {
 		);
 	});
 
+	it("queues no body job for a mail whose body is stored when it lists the folder again", async () => {
+		imap.deliver("INBOX", eml({ "Message-ID": "<kept@example.com>" }));
+		await settle(inbox);
+		const kept = await messageAtUid(store, inbox, 1);
+		await store.message.update(kept.messageId, { bodyStorageKey: "stored" });
+		imap.renumber("INBOX", 777);
+		const arrived = imap.deliver(
+			"INBOX",
+			eml({ "Message-ID": "<new@example.com>" }),
+		);
+
+		const queued: number[] = [];
+		for (let round = 0; round < 4; round += 1) {
+			await sync(inbox, 50, async (messages) => {
+				queued.push(...messages.map((message) => message.uid));
+			});
+		}
+
+		assert.deepEqual(queued, [arrived]);
+	});
+
+	it("returns a very large folder to normal", async () => {
+		await store.mailbox.update(account.accountId, inbox.mailboxId, {
+			cursorState: MailboxCursorState.cursor_invalid,
+		});
+		connection.search = async () =>
+			Array.from({ length: 300_000 }, (_, index) => index + 1);
+
+		await sync(inbox);
+
+		const rebuilt = await stored(inbox);
+		assert.equal(rebuilt.cursorState, MailboxCursorState.normal);
+		assert.equal(rebuilt.highWaterMarkUid, 300_000);
+		assert.equal(rebuilt.lastSyncUid, 300_001);
+	});
+
 	it("lists a mail the rebuild's snapshot missed", async () => {
 		for (const id of ["a", "b", "c"]) {
 			imap.deliver("INBOX", eml({ "Message-ID": `<${id}@example.com>` }));

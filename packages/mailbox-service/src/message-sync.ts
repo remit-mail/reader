@@ -162,7 +162,8 @@ export interface SyncedMessage {
  * Wrapper outcome for a single message in the batch. A `failed` outcome means
  * the save threw (and was caught) — its UID must NOT advance the watermark, so
  * the message is re-fetched and retried on the next cycle. A `saved` outcome
- * names the rows the mail was written to. One without rows is a UID this round
+ * names the rows the mail was written to, and in `bodyless` the rows that need a
+ * body job. One without rows is a UID this round
  * finished with but has no body to sync for: a mail whose row stands in another
  * folder, a change applied to an existing row, or a mail that left the folder
  * since it was fetched.
@@ -174,7 +175,13 @@ export interface SyncedMessage {
  * holds that no row lists is invisible.
  */
 type BatchOutcome =
-	| { kind: "saved"; uid: number; rows: SyncedMessage[]; isNew: boolean }
+	| {
+			kind: "saved";
+			uid: number;
+			rows: SyncedMessage[];
+			bodyless: SyncedMessage[];
+			isNew: boolean;
+	  }
 	| { kind: "waiting"; uid: number }
 	| { kind: "failed"; uid: number };
 
@@ -222,7 +229,7 @@ const syncedUidsOf = (outcomes: BatchOutcome[]): number[] =>
 		outcome.kind === "saved" ? [outcome.uid] : [],
 	);
 
-/** What body sync has work for: rows this round saved, and listed ones without a body. */
+/** The rows this round saved into this folder. */
 const syncedMessagesOf = (outcomes: BatchOutcome[]): SyncedMessage[] =>
 	outcomes.flatMap((outcome) => (outcome.kind === "saved" ? outcome.rows : []));
 
@@ -236,11 +243,10 @@ const bodiesToQueue = (
 	outcomes: BatchOutcome[],
 	isPassed: (uid: number) => boolean,
 ): SyncedMessage[] =>
-	syncedMessagesOf(
-		outcomes.filter(
-			(outcome) =>
-				outcome.kind === "saved" && (outcome.isNew || isPassed(outcome.uid)),
-		),
+	outcomes.flatMap((outcome) =>
+		outcome.kind === "saved" && (outcome.isNew || isPassed(outcome.uid))
+			? outcome.bodyless
+			: [],
 	);
 
 const saveFailedUidsOf = (outcomes: BatchOutcome[]): number[] =>
@@ -283,6 +289,10 @@ export const selectUidsToSync = (
 	// watermark and below the other.
 	return [...new Set([...newUids, ...backfillUids])];
 };
+
+/** A folder can hold more UIDs than one call takes arguments, so no `Math.max(...uids)`. */
+const highestOf = (uids: number[]): number =>
+	uids.reduce((highest, uid) => Math.max(highest, uid), 0);
 
 /** A FETCH row that names a message: everything downstream needs the envelope. */
 const hasEnvelope = <T extends { envelope?: ImapEnvelope }>(
@@ -580,8 +590,8 @@ export class MessageSyncService {
 			serverUids: { kind: "Listed", uids: allUids },
 		});
 
-		// Without CONDSTORE every round lists the folder, and all it saved is
-		// queued again while the watermark is held (#1749).
+		// Without CONDSTORE every round lists the folder, and a body that is not
+		// stored yet is queued again while the watermark is held (#1749).
 		await queueBodies(
 			bodiesToQueue(
 				outcomes,
@@ -737,13 +747,17 @@ export class MessageSyncService {
 			...allUids.filter((uid) => !snapshotUids.has(uid)),
 		];
 		const complete = leftUids.length === 0;
-		const lowestUid = allUids.length > 0 ? Math.min(...allUids) : 0;
+		const highestUid = highestOf(allUids);
+		const lowestUid = allUids.reduce(
+			(lowest, uid) => Math.min(lowest, uid),
+			highestUid,
+		);
 
 		await this.mailboxService.update(accountId, mailboxId, {
 			cursorState: MailboxCursorState.normal,
 			uidValidity: box.uidvalidity,
-			highWaterMarkUid: Math.max(0, ...allUids),
-			lastSyncUid: complete ? lowestUid : Math.max(...leftUids) + 1,
+			highWaterMarkUid: highestUid,
+			lastSyncUid: complete ? lowestUid : highestOf(leftUids) + 1,
 			highestModseq: complete ? status.highestModseq : "0",
 			uidNext: complete ? status.uidNext : 1,
 			lastMessageSyncAt: Date.now(),
@@ -1061,28 +1075,29 @@ export class MessageSyncService {
 		known: "Rewrite" | "FlagsOnly",
 	): Promise<BatchOutcome> {
 		const { uid } = msg;
-		const landed = (messageId: string, saved: boolean): BatchOutcome =>
-			saved
-				? { kind: "saved", uid, rows: [{ messageId, uid }], isNew: true }
-				: { kind: "waiting", uid };
+		const landed = (messageId: string, saved: boolean): BatchOutcome => {
+			if (!saved) return { kind: "waiting", uid };
+			const rows = [{ messageId, uid }];
+			return { kind: "saved", uid, rows, bodyless: rows, isNew: true };
+		};
 
 		switch (identity.kind) {
 			case "NotYet":
 				return { kind: "waiting", uid };
 			case "Left":
-				return { kind: "saved", uid, rows: [], isNew: false };
+				return { kind: "saved", uid, rows: [], bodyless: [], isNew: false };
 			case "ListedElsewhere":
 				await this.applyFlagsTo(round, identity.messageId, msg.flags);
-				return { kind: "saved", uid, rows: [], isNew: false };
+				return { kind: "saved", uid, rows: [], bodyless: [], isNew: false };
 			case "Known": {
 				const written: SyncedMessage[] = [];
+				const bodyless = identity.rows
+					.filter((row) => !row.bodyStorageKey)
+					.map(({ messageId }) => ({ messageId, uid }));
 				let waiting = false;
-				for (const { messageId, status, bodyStorageKey } of identity.rows) {
+				for (const { messageId, status } of identity.rows) {
 					const listed = await this.applyFlagsTo(round, messageId, msg.flags);
-					if (listed && known === "FlagsOnly") {
-						if (!bodyStorageKey) written.push({ messageId, uid });
-						continue;
-					}
+					if (listed && known === "FlagsOnly") continue;
 					// A permanent delete of the release before took its row off the list.
 					// The worker gives that delete back, and only then it is listed again.
 					if (!listed && status === MessageStatus.deleting) continue;
@@ -1094,7 +1109,7 @@ export class MessageSyncService {
 				}
 				return waiting
 					? { kind: "waiting", uid }
-					: { kind: "saved", uid, rows: written, isNew: false };
+					: { kind: "saved", uid, rows: written, bodyless, isNew: false };
 			}
 			case "Moved": {
 				const { messageId, status, mailboxId, uid: from } = identity.row;

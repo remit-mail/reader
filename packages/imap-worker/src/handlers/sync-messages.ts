@@ -358,6 +358,9 @@ const syncMailboxMessages = async (
 			},
 			{ concurrency: EVENT_EMIT_CONCURRENCY },
 		);
+		// The cursor moves next. A round that lost its lease while it waited for the
+		// queue must not write over the cursor of the round that took over.
+		await lease.renew();
 	};
 
 	const result = await (async () => {
