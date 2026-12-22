@@ -142,15 +142,8 @@ export class MessageFlagPushRepo {
 			);
 	};
 
-	listByAccountId = async (
-		accountId: string,
-	): Promise<MessageFlagPushItem[]> => {
-		const rows = await this.db
-			.select()
-			.from(messageFlagPushTable)
-			.where(eq(messageFlagPushTable.accountId, accountId));
-		return rows.map(rowToItem);
-	};
+	listByAccountId = (accountId: string): Promise<MessageFlagPushItem[]> =>
+		this.listByAccountIds([accountId]);
 
 	listByAccountIds = async (
 		accountIds: readonly string[],

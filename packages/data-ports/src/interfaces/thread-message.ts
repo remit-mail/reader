@@ -1,5 +1,6 @@
 import type {
 	CreateThreadMessageInput,
+	LabelScope,
 	PositionedThreadMessage,
 	ResultList,
 	SearchOptions,
@@ -201,7 +202,7 @@ export interface IThreadMessageRepository {
 	 */
 	countUnreadThreadsByLabel(
 		accountConfigId: string,
-		labelIds: readonly string[],
+		labels: readonly LabelScope[],
 		mailboxIds: ReadonlySet<string>,
 	): Promise<Map<string, number>>;
 	/**

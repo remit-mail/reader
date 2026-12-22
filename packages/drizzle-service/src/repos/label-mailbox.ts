@@ -75,11 +75,7 @@ export class LabelMailboxRepo implements ILabelMailboxRepository {
 	}
 
 	async listByLabel(labelId: string): Promise<LabelMailboxItem[]> {
-		const rows = await this.db
-			.select()
-			.from(labelMailboxTable)
-			.where(eq(labelMailboxTable.labelId, labelId));
-		return rows.map(rowToLabelMailbox);
+		return this.listByLabels([labelId]);
 	}
 
 	async listByLabels(labelIds: readonly string[]): Promise<LabelMailboxItem[]> {

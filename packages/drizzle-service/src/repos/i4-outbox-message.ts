@@ -6,12 +6,13 @@ import type {
 	ResultList,
 	UpdateOutboxMessageInput,
 } from "@remit/data-ports";
+import { decodeToken } from "@remit/data-ports/continuation-token";
 import { base36uuid } from "@remit/data-ports/id";
 import { and, desc, eq, lt, or } from "drizzle-orm";
 import type { WriteBatch } from "../batch.js";
 import type { RepositoryDb } from "../db.js";
 import { ForbiddenError, NotFoundError } from "../error.js";
-import { decodeToken, resultList } from "../pagination.js";
+import { resultList } from "../pagination.js";
 import { outboxMessageTable } from "../schema/i4-outbox-message.js";
 import { outboxSchedulingPartTable } from "../schema.js";
 import { inList } from "./in-list.js";

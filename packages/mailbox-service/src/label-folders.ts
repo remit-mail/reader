@@ -7,6 +7,7 @@ import type {
 	LabelItem,
 	LabelMailboxItem,
 	MailboxItem,
+	MailboxSummary,
 } from "@remit/data-ports";
 import { isReservedFolderName } from "@remit/data-ports/folder-role";
 import { LabelFolderState, MailboxSyncStatus } from "@remit/domain-enums";
@@ -79,7 +80,7 @@ const isInbox = (mailbox: Pick<MailboxItem, "fullPath">): boolean =>
 
 export const labelFolderOf = (
 	accountId: string,
-	mailbox: MailboxItem | undefined,
+	mailbox: MailboxSummary | undefined,
 ): LabelFolder => {
 	if (mailbox === undefined) {
 		return { accountId, state: LabelFolderState.Missing };
@@ -309,7 +310,7 @@ export const labelFoldersFor = async (
 export const joinLabelFolders = (
 	labels: readonly LabelItem[],
 	accounts: readonly Pick<AccountItem, "accountId">[],
-	mailboxes: readonly MailboxItem[],
+	mailboxes: readonly MailboxSummary[],
 	mappings: readonly LabelMailboxItem[],
 ): LabelWithFolders[] => {
 	const mailboxById = new Map(

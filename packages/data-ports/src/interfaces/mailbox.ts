@@ -3,6 +3,7 @@ import type {
 	CreateMailboxResult,
 	MailboxItem,
 	MailboxSubtreeTransitionIntent,
+	MailboxSummary,
 	MailboxTransitionIntent,
 	ResultList,
 	UpdateMailboxInput,
@@ -94,7 +95,9 @@ export interface IMailboxRepository {
 		options?: { limit?: number; continuationToken?: string },
 	): Promise<ResultList<MailboxItem>>;
 	listAllByAccount(accountId: string): Promise<MailboxItem[]>;
-	listAllByAccounts(accountIds: readonly string[]): Promise<MailboxItem[]>;
+	listSummariesByAccounts(
+		accountIds: readonly string[],
+	): Promise<MailboxSummary[]>;
 	/**
 	 * Up to `limit` folders of `accountIds`, by account id and then path,
 	 * starting after `after`. An `after` whose account is not in `accountIds`

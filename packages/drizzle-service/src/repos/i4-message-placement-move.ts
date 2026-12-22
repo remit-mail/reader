@@ -119,15 +119,8 @@ export class MessagePlacementMoveRepo {
 			.where(eq(messagePlacementMoveTable.messageId, messageId));
 	};
 
-	listByAccountId = async (
-		accountId: string,
-	): Promise<MessagePlacementMoveItem[]> => {
-		const rows = await this.db
-			.select()
-			.from(messagePlacementMoveTable)
-			.where(eq(messagePlacementMoveTable.accountId, accountId));
-		return rows.map(rowToItem);
-	};
+	listByAccountId = (accountId: string): Promise<MessagePlacementMoveItem[]> =>
+		this.listByAccountIds([accountId]);
 
 	listByAccountIds = async (
 		accountIds: readonly string[],

@@ -69,18 +69,26 @@ const labelRows = async (
 	settings: AccountSettingItem[],
 ): Promise<SidebarLabelRow[]> => {
 	if (labels.length === 0) return [];
-	const labelIds = labels.map(({ labelId }) => labelId);
 	// A deleted account's folders are not listed, but its mail counts until it is
 	// purged, as it does in the label's own list.
 	const [mailboxes, mappings] = await Promise.all([
-		client.mailbox.listAllByAccounts(
+		client.mailbox.listSummariesByAccounts(
 			accounts.map(({ accountId }) => accountId),
 		),
-		client.labelMailbox.listByLabels(labelIds),
+		client.labelMailbox.listByLabels(labels.map(({ labelId }) => labelId)),
 	]);
+	const foldersByLabel = new Map<string, string[]>(
+		labels.map(({ labelId }) => [labelId, []]),
+	);
+	for (const { labelId, mailboxId } of mappings) {
+		foldersByLabel.get(labelId)?.push(mailboxId);
+	}
 	const unread = await client.threadMessage.countUnreadThreadsByLabel(
 		accountConfigId,
-		labelIds,
+		[...foldersByLabel].map(([labelId, folderMailboxIds]) => ({
+			labelId,
+			folderMailboxIds,
+		})),
 		searchableMailboxIds(mailboxes, settings),
 	);
 	return joinLabelFolders(

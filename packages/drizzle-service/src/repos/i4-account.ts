@@ -9,12 +9,13 @@ import type {
 	ResultList,
 	UpdateAccountInput,
 } from "@remit/data-ports";
+import { decodeToken, encodeToken } from "@remit/data-ports/continuation-token";
 import { AccountService, SyncPhase } from "@remit/domain-enums";
 import { and, asc, eq, gt, like, or, sql } from "drizzle-orm";
 import type { RepositoryDb } from "../db.js";
 import { NotFoundError } from "../error.js";
 import { randomId } from "../id.js";
-import { decodeToken, encodeToken, resultList } from "../pagination.js";
+import { resultList } from "../pagination.js";
 import { accountTable } from "../schema/i4-account-config.js";
 import { inList } from "./in-list.js";
 

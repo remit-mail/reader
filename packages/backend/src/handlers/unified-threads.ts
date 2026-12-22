@@ -8,6 +8,7 @@ import type {
 	IAccountSettingRepository,
 	ILabelMailboxRepository,
 	MailboxItem,
+	MailboxSummary,
 	ResultList,
 	SearchOptions,
 	SentDateRange,
@@ -100,7 +101,7 @@ const SEARCH_EXCLUDED_SPECIAL_USE: readonly string[] = [
 	MailboxSpecialUse.Trash,
 ];
 
-const isExcludedFromSearch = (mailbox: MailboxItem): boolean =>
+const isExcludedFromSearch = (mailbox: MailboxSummary): boolean =>
 	mailbox.specialUse?.some((use) =>
 		SEARCH_EXCLUDED_SPECIAL_USE.includes(use),
 	) === true ||
@@ -128,7 +129,7 @@ const mutedTargets = (
  * the `searchMailboxIds` of {@link buildInboxMailboxMap}.
  */
 export const searchableMailboxIds = (
-	mailboxes: readonly MailboxItem[],
+	mailboxes: readonly MailboxSummary[],
 	settings: AccountSettingItem[],
 ): Set<string> => {
 	const isMuted = mutedTargets(settings);

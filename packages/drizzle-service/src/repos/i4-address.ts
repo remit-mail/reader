@@ -9,6 +9,7 @@ import type {
 	ResultList,
 	UpdateAddressInput,
 } from "@remit/data-ports";
+import { decodeToken } from "@remit/data-ports/continuation-token";
 import { BadRequestError } from "@remit/data-ports/errors";
 import type { JunkRoleMailboxes } from "@remit/data-ports/folder-role";
 import { shouldPromoteWellknown } from "@remit/data-ports/wellknown";
@@ -25,7 +26,7 @@ import {
 import type { RepositoryDb } from "../db.js";
 import { NotFoundError } from "../error.js";
 import { envelopeAddressId } from "../id.js";
-import { decodeToken, resultList } from "../pagination.js";
+import { resultList } from "../pagination.js";
 import {
 	type BoundSql,
 	JUNK_ONLY_FLAG,

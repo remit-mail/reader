@@ -12,6 +12,7 @@ import {
 	readStoredSpamVerdict,
 	SPAM_SCORE_BAND_WIDTH,
 } from "@remit/data-ports";
+import { decodeToken } from "@remit/data-ports/continuation-token";
 import {
 	and,
 	asc,
@@ -45,7 +46,7 @@ import {
 	messageReferenceId as deriveMessageReferenceId,
 	rootBodyPartId as deriveRootBodyPartId,
 } from "../id.js";
-import { decodeToken, resultList } from "../pagination.js";
+import { resultList } from "../pagination.js";
 import {
 	bodyPartParameterTable,
 	bodyPartTable,

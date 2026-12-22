@@ -6,7 +6,7 @@ import type {
 } from "@remit/api-openapi-types";
 import type { AccountItem, CreateMailboxInput } from "@remit/data-ports";
 import { encodeToken } from "@remit/data-ports/continuation-token";
-import { base36uuid } from "@remit/data-ports/id";
+import { base36uuid, deriveAccountConfigId } from "@remit/data-ports/id";
 import {
 	AccountAuthType,
 	AccountService,
@@ -16,18 +16,21 @@ import {
 } from "@remit/domain-enums";
 import type { composeSqliteRepositories } from "@remit/drizzle-service";
 import { selectsIssuedDuring } from "@remit/drizzle-service/test-query-plan";
-import type { Context } from "openapi-backend";
-import type { HandlerContext } from "../types.js";
+import type { APIGatewayProxyEvent, Context } from "aws-lambda";
+import { OpenAPIBackend } from "openapi-backend";
+import { OpenAPISpec } from "../api.js";
+import { lambdaHandler } from "../api-fixture.js";
+import { testApiConfig } from "../config/test-config.js";
+import type { RemitClient } from "../service/data-client.js";
 import {
 	applyMailboxOverrideChanges,
 	writeAccountMuted,
 } from "./account-overrides.js";
-import { LabelOperations } from "./label.js";
-import { MailboxOperations } from "./mailbox.js";
-import { sidebarPage } from "./sidebar.js";
-import { executeUnifiedThreadListing } from "./unified-threads.js";
 
 type Repositories = ReturnType<typeof composeSqliteRepositories>;
+
+type SidebarRow = SidebarLabelRow | SidebarFolderRow;
+type SidebarPage = { items: SidebarRow[]; continuationToken?: string };
 
 type OpenSidebar = () => Promise<{
 	repos: Repositories;
@@ -50,7 +53,6 @@ const PAGE_PLAN = [
 	"SEARCH label_mailbox USING INDEX label_mailbox_by_label_id (label_id=?)",
 	"SEARCH message_label USING INDEX message_label_by_label_id (account_config_id=? AND label_id=?)",
 	"SEARCH thread_message USING INDEX thread_message_by_message_id (message_id=?)",
-	"SEARCH label_mailbox USING INDEX label_mailbox_by_label_id (label_id=?)",
 	"SEARCH thread_message USING INDEX thread_message_by_mailbox_and_read_status (account_config_id=? AND mailbox_id=? AND is_read=?)",
 	"SEARCH message_placement_move USING INDEX message_placement_move_by_account_id (account_id=?)",
 	"SEARCH message_flag_push USING INDEX message_flag_push_by_account_id (account_id=?)",
@@ -64,12 +66,51 @@ export const sidebarSuite = (engine: string, open: OpenSidebar): void => {
 		let repos: Repositories;
 		let queryPlan: (statements: string[]) => Promise<string[]>;
 		let close: () => Promise<void>;
+		let handler: ReturnType<typeof lambdaHandler>;
 
 		before(async () => {
 			({ repos, queryPlan, close } = await open());
+			handler = lambdaHandler(
+				async () => repos as unknown as RemitClient,
+				testApiConfig(),
+			);
 		});
 
 		after(() => close());
+
+		const send = async (
+			sub: string,
+			path: string,
+			query: Record<string, string> = {},
+		) => {
+			const { statusCode, body } = await handler(
+				{
+					httpMethod: "GET",
+					path,
+					body: null,
+					queryStringParameters: query,
+					headers: {},
+					requestContext: {
+						authorizer: { claims: { sub, email: "caller@example.com" } },
+					},
+				} as unknown as APIGatewayProxyEvent,
+				{ awsRequestId: "sidebar-test" } as Context,
+			);
+			return { statusCode, body: JSON.parse(body) };
+		};
+
+		const get = async <T>(...request: Parameters<typeof send>): Promise<T> => {
+			const { statusCode, body } = await send(...request);
+			assert.equal(statusCode, 200);
+			return body;
+		};
+
+		const sidebar = (sub: string, continuationToken?: string) =>
+			get<SidebarPage>(
+				sub,
+				"/sidebar",
+				continuationToken ? { continuationToken } : {},
+			);
 
 		const seedAccount = (accountConfigId: string): Promise<AccountItem> => {
 			const name = `${base36uuid()}@example.com`;
@@ -158,32 +199,27 @@ export const sidebarSuite = (engine: string, open: OpenSidebar): void => {
 		): Promise<string> =>
 			(await repos.label.create({ accountConfigId, name })).labelId;
 
-		const isLabel = (
-			row: SidebarLabelRow | SidebarFolderRow,
-		): row is SidebarLabelRow => row.kind === "Label";
+		const isLabel = (row: SidebarRow): row is SidebarLabelRow =>
+			row.kind === "Label";
 
-		const pagesOf = async (accountConfigId: string) => {
-			const pages: (SidebarLabelRow | SidebarFolderRow)[][] = [];
-			let continuationToken: string | undefined;
-			do {
-				const page = await sidebarPage(
-					repos,
-					accountConfigId,
-					continuationToken,
-				);
-				pages.push(page.items);
-				continuationToken = page.continuationToken;
-			} while (continuationToken);
-			return pages;
+		const threePagesOf = async (sub: string): Promise<SidebarRow[][]> => {
+			const first = await sidebar(sub);
+			assert.ok(first.continuationToken);
+			const second = await sidebar(sub, first.continuationToken);
+			assert.ok(second.continuationToken);
+			const third = await sidebar(sub, second.continuationToken);
+			assert.equal(third.continuationToken, undefined);
+			return [first.items, second.items, third.items];
 		};
 
-		const placesOf = (rows: (SidebarLabelRow | SidebarFolderRow)[]) =>
+		const placesOf = (rows: SidebarRow[]) =>
 			rows.map((row) =>
 				isLabel(row) ? row.labelId : `${row.accountId} ${row.fullPath}`,
 			);
 
 		test("a label counts what its own list counts", async () => {
-			const config = base36uuid();
+			const sub = base36uuid();
+			const config = deriveAccountConfigId(sub);
 			const [open, muted, deleted] = [
 				await seedAccount(config),
 				await seedAccount(config),
@@ -231,7 +267,7 @@ export const sidebarSuite = (engine: string, open: OpenSidebar): void => {
 			}
 			await seedMail(base36uuid(), inbox, { labelId: work });
 
-			const { items } = await sidebarPage(repos, config);
+			const { items } = await sidebar(sub);
 			const counts = new Map(
 				items.filter(isLabel).map((row) => [row.labelId, row.unreadCount]),
 			);
@@ -245,19 +281,19 @@ export const sidebarSuite = (engine: string, open: OpenSidebar): void => {
 				] as const),
 			);
 			for (const [labelId, unreadCount] of counts) {
-				const { count } = await executeUnifiedThreadListing(repos, config, {
-					starredOnly: false,
+				const { count } = await get<{ count: number }>(sub, "/threads", {
 					labelId,
-					unread: true,
-					count: true,
-					results: false,
+					unread: "true",
+					count: "true",
+					results: "false",
 				});
 				assert.equal(unreadCount, count);
 			}
 		});
 
 		test("a row carries what the label list and the folder list answer", async () => {
-			const config = base36uuid();
+			const sub = base36uuid();
+			const config = deriveAccountConfigId(sub);
 			const accounts = [await seedAccount(config), await seedAccount(config)];
 			const [{ accountId }] = accounts;
 			const labelId = await seedLabel(config, "Work");
@@ -293,33 +329,26 @@ export const sidebarSuite = (engine: string, open: OpenSidebar): void => {
 				});
 			}
 
-			const { items } = await sidebarPage(repos, config);
+			const { items } = await sidebar(sub);
 
-			const ctx = {
-				client: repos,
-				identity: { accountConfigId: config },
-			} as unknown as HandlerContext;
-			const listed = async (
-				list: (context: Context, ctx: HandlerContext) => Promise<unknown>,
-				account: AccountItem,
-			) => {
-				const context = {
-					request: { params: { accountId: account.accountId }, query: {} },
-				} as unknown as Context;
-				const page = await list(context, ctx);
-				return (page as { items: Record<string, unknown>[] }).items;
-			};
-			const labels = await listed(
-				LabelOperations.LabelOperations_listLabels,
-				accounts[0],
+			const spec = new OpenAPIBackend({ definition: OpenAPISpec, quick: true });
+			await spec.init();
+			const { valid, errors } = spec.validateResponse(
+				{ items },
+				"SidebarOperations_listSidebar",
 			);
+			assert.ok(valid, JSON.stringify(errors));
+
+			const listed = async (account: AccountItem, what: string) =>
+				(
+					await get<{ items: Record<string, unknown>[] }>(
+						sub,
+						`/accounts/${account.accountId}/${what}`,
+					)
+				).items;
+			const labels = await listed(accounts[0], "labels");
 			const folders = await Promise.all(
-				accounts.map((account) =>
-					listed(
-						MailboxOperations.MailboxOperations_listMailboxes as never,
-						account,
-					),
-				),
+				accounts.map((account) => listed(account, "mailboxes")),
 			);
 			const byId = (rows: Record<string, unknown>[]) =>
 				new Map(rows.map((row) => [row.labelId ?? row.mailboxId, row]));
@@ -341,7 +370,8 @@ export const sidebarSuite = (engine: string, open: OpenSidebar): void => {
 		});
 
 		test("the pages of a large sidebar return every row once, in order", async () => {
-			const config = base36uuid();
+			const sub = base36uuid();
+			const config = deriveAccountConfigId(sub);
 			const times = <T>(count: number, seed: (i: number) => Promise<T>) =>
 				Promise.all(Array.from({ length: count }, (_, i) => seed(i)));
 			const labelIds = await times(501, (i) => seedLabel(config, `label ${i}`));
@@ -359,7 +389,7 @@ export const sidebarSuite = (engine: string, open: OpenSidebar): void => {
 				...folders.toSorted(byBinary),
 			];
 
-			const pages = await pagesOf(config);
+			const pages = await threePagesOf(sub);
 			assert.deepEqual(placesOf(pages.flat()), expected());
 			assert.deepEqual(
 				pages.map((page) => page.length),
@@ -368,11 +398,12 @@ export const sidebarSuite = (engine: string, open: OpenSidebar): void => {
 
 			// Labels that fill the first page exactly, with every folder after it.
 			await repos.label.delete(config, labelIds.pop() ?? "");
-			assert.deepEqual(placesOf((await pagesOf(config)).flat()), expected());
+			assert.deepEqual(placesOf((await threePagesOf(sub)).flat()), expected());
 		});
 
 		test("a token resumes after its place, and only among the caller's own accounts", async () => {
-			const config = base36uuid();
+			const sub = base36uuid();
+			const config = deriveAccountConfigId(sub);
 			const foreign = await seedAccount(base36uuid());
 			await seedFolder(foreign.accountId, "INBOX");
 			const [first, second] = [
@@ -384,7 +415,7 @@ export const sidebarSuite = (engine: string, open: OpenSidebar): void => {
 				await seedFolder(accountId, "C");
 			}
 			const after = async (place: Record<string, string>) =>
-				placesOf((await sidebarPage(repos, config, encodeToken(place))).items);
+				placesOf((await sidebar(sub, encodeToken(place))).items);
 
 			assert.deepEqual(await after({ accountId: first, fullPath: "B" }), [
 				`${first} C`,
@@ -401,19 +432,25 @@ export const sidebarSuite = (engine: string, open: OpenSidebar): void => {
 					.filter((accountId) => accountId > foreign.accountId)
 					.flatMap((accountId) => [`${accountId} A`, `${accountId} C`]),
 			);
-			await assert.rejects(after({ accountId: first }), { statusCode: 400 });
+			const halfAPlace = encodeToken({ accountId: first });
+			assert.equal(
+				(await send(sub, "/sidebar", { continuationToken: halfAPlace }))
+					.statusCode,
+				400,
+			);
 		});
 
 		test("a page runs the same statements, each on its index, for one of everything as for fifty", async () => {
 			const statementsFor = async (size: number): Promise<string[]> => {
-				const config = base36uuid();
+				const sub = base36uuid();
+				const config = deriveAccountConfigId(sub);
 				for (let i = 0; i < size; i++) {
 					const { accountId } = await seedAccount(config);
 					const mailboxId = await seedFolder(accountId, "INBOX");
 					const labelId = await seedLabel(config, `label ${i}`);
 					await repos.labelMailbox.put({ labelId, accountId, mailboxId });
 				}
-				return selectsIssuedDuring(() => sidebarPage(repos, config));
+				return selectsIssuedDuring(() => sidebar(sub));
 			};
 
 			const statements = await statementsFor(1);
@@ -424,7 +461,9 @@ export const sidebarSuite = (engine: string, open: OpenSidebar): void => {
 				plan.filter(
 					(step) =>
 						/^(SCAN|SEARCH|USE TEMP B-TREE FOR ORDER BY)/.test(step) &&
-						!/^SCAN (json_each|in_first|in_later|labelled)\b/.test(step),
+						!/^SCAN (json_each|label_folder|labelled|drizzle_union)\b/.test(
+							step,
+						),
 				),
 				PAGE_PLAN,
 			);

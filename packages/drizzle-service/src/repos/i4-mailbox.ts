@@ -5,11 +5,13 @@ import type {
 	MailboxItem,
 	MailboxStatePredicate,
 	MailboxSubtreeTransitionIntent,
+	MailboxSummary,
 	MailboxTransitionIntent,
 	MailboxTransitionWrite,
 	ResultList,
 	UpdateMailboxInput,
 } from "@remit/data-ports";
+import { decodeToken } from "@remit/data-ports/continuation-token";
 import { base36uuid } from "@remit/data-ports/id";
 import { MailboxCursorState } from "@remit/domain-enums";
 import {
@@ -30,7 +32,7 @@ import { unionAll } from "drizzle-orm/sqlite-core";
 import type { WriteBatch } from "../batch.js";
 import type { RepositoryDb, SqliteStore } from "../db.js";
 import { NotFoundError } from "../error.js";
-import { decodeToken, resultList } from "../pagination.js";
+import { resultList } from "../pagination.js";
 import {
 	mailboxAttributeTable,
 	mailboxFlagTable,
@@ -458,20 +460,31 @@ export class MailboxRepo implements IMailboxRepository {
 		return rows.map(rowToMailbox);
 	}
 
-	async listAllByAccounts(
+	async listSummariesByAccounts(
 		accountIds: readonly string[],
-	): Promise<MailboxItem[]> {
+	): Promise<MailboxSummary[]> {
 		const rows = await this.db
-			.select()
+			.select({
+				mailboxId: mailboxTable.mailboxId,
+				accountId: mailboxTable.accountId,
+				fullPath: mailboxTable.fullPath,
+				specialUse: mailboxTable.specialUse,
+				syncStatus: mailboxTable.syncStatus,
+			})
 			.from(mailboxTable)
 			.where(inList(mailboxTable.accountId, accountIds));
-		return rows.map(rowToMailbox);
+		return rows.map((row) => ({
+			...row,
+			syncStatus: row.syncStatus as MailboxItem["syncStatus"],
+			specialUse: (row.specialUse as MailboxItem["specialUse"]) ?? undefined,
+		}));
 	}
 
 	/**
 	 * One read of the account the page starts in and one of the accounts after
-	 * it, in one statement. A row comparison `(account_id, full_path) > (…)` over
-	 * every account would read each folder before the page again.
+	 * it. The index holds both in page order, so SQLite merges them and stops at
+	 * the limit. A row comparison `(account_id, full_path) > (…)` over every
+	 * account would read each folder before the page again.
 	 */
 	async listInPathOrder(
 		accountIds: readonly string[],
@@ -485,26 +498,23 @@ export class MailboxRepo implements IMailboxRepository {
 			.sort();
 		if (first === undefined) return [];
 		const path = first === after?.accountId ? after.fullPath : "";
-		const inFirst = this.db
-			.select()
-			.from(mailboxTable)
-			.where(
-				and(eq(mailboxTable.accountId, first), gt(mailboxTable.fullPath, path)),
-			)
-			.orderBy(asc(mailboxTable.fullPath))
-			.limit(limit)
-			.as("in_first");
-		const inLater = this.db
-			.select()
-			.from(mailboxTable)
-			.where(inList(mailboxTable.accountId, later))
-			.orderBy(asc(mailboxTable.accountId), asc(mailboxTable.fullPath))
-			.limit(limit)
-			.as("in_later");
 		const rows = await unionAll(
-			this.db.select().from(inFirst),
-			this.db.select().from(inLater),
-		).limit(limit);
+			this.db
+				.select()
+				.from(mailboxTable)
+				.where(
+					and(
+						eq(mailboxTable.accountId, first),
+						gt(mailboxTable.fullPath, path),
+					),
+				),
+			this.db
+				.select()
+				.from(mailboxTable)
+				.where(inList(mailboxTable.accountId, later)),
+		)
+			.orderBy(asc(mailboxTable.accountId), asc(mailboxTable.fullPath))
+			.limit(limit);
 		return rows.map(rowToMailbox);
 	}
 

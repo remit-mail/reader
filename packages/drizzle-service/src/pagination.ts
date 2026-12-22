@@ -1,11 +1,6 @@
 import type { ResultList } from "@remit/data-ports";
 import { encodeToken } from "@remit/data-ports/continuation-token";
 
-export {
-	decodeToken,
-	encodeToken,
-} from "@remit/data-ports/continuation-token";
-
 export function resultList<T>(
 	items: T[],
 	limit: number | undefined,
