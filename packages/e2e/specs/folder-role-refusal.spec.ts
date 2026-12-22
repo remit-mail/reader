@@ -144,6 +144,7 @@ test.describe("A delete whose appointed Trash folder is gone", () => {
 
 test.describe("Erasing inside a name-matched Trash", () => {
 	const subject = `Named trash expunge ${STAMP}`;
+	const erasedSubject = `Named trash permanent ${STAMP}`;
 	const barrierSubject = `Named trash barrier ${STAMP}`;
 	const otherTrash = "INBOX/Prullenbak";
 	let run: IsolatedRun;
@@ -162,7 +163,11 @@ test.describe("Erasing inside a name-matched Trash", () => {
 		);
 		api = new ApiClient(run);
 		await createServerMailbox(run.imapUser, otherTrash);
-		await appendMessages(run.imapUser, [{ subject }], NAMED_TRASH);
+		await appendMessages(
+			run.imapUser,
+			[{ subject }, { subject: erasedSubject }],
+			NAMED_TRASH,
+		);
 		await appendMessages(run.imapUser, [{ subject: barrierSubject }]);
 		await api.triggerSync(run.accountId);
 	});
@@ -200,7 +205,10 @@ test.describe("Erasing inside a name-matched Trash", () => {
 		);
 		expect(uidsBefore).toHaveLength(1);
 
-		const response = await api.attemptEmptyTrash(run.accountId);
+		const response = await api.request(
+			"POST",
+			`/accounts/${run.accountId}/trash/empty`,
+		);
 		expect(response.status).toBe(409);
 		const body = (await response.json()) as ApiErrorBody;
 		expect(body.code).toBe("folder_role_unresolved");
@@ -213,6 +221,15 @@ test.describe("Erasing inside a name-matched Trash", () => {
 		expect(await api.deleteMessages([messageId])).toEqual({
 			successCount: 0,
 			failureCount: 1,
+		});
+
+		const erasedId = await api.messageIdForSubject(
+			namedTrash.mailboxId,
+			erasedSubject,
+		);
+		expect(await api.deleteMessages([erasedId], { permanent: true })).toEqual({
+			successCount: 1,
+			failureCount: 0,
 		});
 
 		// A delete of a message outside that folder is allowed on the same
@@ -241,19 +258,13 @@ test.describe("Erasing inside a name-matched Trash", () => {
 			await serverUidsForSubject(run.imapUser, NAMED_TRASH, subject),
 		).toEqual(uidsBefore);
 
-		expect(await api.deleteMessages([messageId], { permanent: true })).toEqual({
-			successCount: 1,
-			failureCount: 0,
-		});
-		await waitForServerMailbox(
-			run.imapUser,
-			NAMED_TRASH,
-			(subjects) => !subjects.includes(subject),
-			{ timeoutMs: 90_000, what: "the permanently deleted message to be gone" },
-		);
+		// The permanent delete ran ahead of the barrier, so it is done as well.
+		expect(
+			await serverUidsForSubject(run.imapUser, NAMED_TRASH, erasedSubject),
+		).toEqual([]);
 
 		// Removing the other candidate makes the same folder Detected, so Empty
-		// Trash may now expunge the barrier without an appointment.
+		// Trash may now expunge what is left without an appointment.
 		await deleteServerMailbox(run.imapUser, otherTrash);
 		await api.triggerSync(run.accountId);
 		await waitFor(

@@ -777,11 +777,6 @@ export class ApiClient {
 		return this.json("POST", `/accounts/${accountId}/trash/empty`);
 	}
 
-	/** The same call, answered rather than thrown, for its coded 409. */
-	attemptEmptyTrash(accountId: string): Promise<Response> {
-		return this.request("POST", `/accounts/${accountId}/trash/empty`);
-	}
-
 	/**
 	 * Every message currently matching a free-text query in one mailbox, paged
 	 * to exhaustion at the write side's own 100-id cap — the same page size

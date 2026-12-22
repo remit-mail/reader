@@ -1,16 +1,12 @@
 import assert from "node:assert/strict";
 import { describe, it, type TestContext } from "node:test";
+import { deriveMessageId } from "@remit/data-ports/id";
 import { recordingQueue } from "@remit/data-ports/recording-queue";
 import {
-	eml,
-	FakeImapServer,
-} from "@remit/mailbox-service/test-helpers/fake-imap";
-import {
-	arriveAt,
 	openStore,
 	seedAccount,
 	seedMailbox,
-	syncFolder,
+	seedMessage,
 } from "@remit/mailbox-service/test-helpers/test-store";
 import { testApiConfig } from "../config/test-config.js";
 import { serveApi } from "../serve.js";
@@ -22,29 +18,21 @@ const api = serveApi({ handlers: MessageBulkOperations, publicHandlers: {} });
 
 /**
  * A message the browser still lists in the inbox, after another mail client
- * moved it to Trash and a sync recorded that.
+ * moved it to Trash and a sync recorded that. The request carries ids alone, so
+ * the stored placement is all the server has to go on.
  */
 const staleInboxRow = async (t: TestContext) => {
 	const store = await openStore();
 	t.after(store.close);
 	const queue = recordingQueue();
 	const account = await seedAccount(store);
-	const inbox = await seedMailbox(store, account, "INBOX");
 	const trash = await seedMailbox(store, account, "Trash", {
 		specialUse: "Trash",
 	});
-	const imap = new FakeImapServer();
-	imap.addFolder("INBOX", { uidValidity: inbox.uidValidity });
-	imap.addFolder("Trash", { uidValidity: trash.uidValidity });
-
-	const raw = eml({ "Message-ID": "<stale-row@example.com>" });
-	const messageId = await arriveAt(store, imap, account, inbox, raw);
-	const { uid } = await store.message.get(messageId);
-	imap.expunge("INBOX", uid);
-	imap.deliver("Trash", raw);
-	await syncFolder(store, account, trash, imap);
-	const trashed = await store.message.get(messageId);
-	assert.equal(trashed.mailboxId, trash.mailboxId);
+	const messageId = deriveMessageId(account.accountId, "<stale@example.com>");
+	const { message: trashed } = await seedMessage(store, account, trash, 5, {
+		message: { messageId },
+	});
 
 	const client = createRemitClient({
 		...buildSharedDeps(
