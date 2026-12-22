@@ -16,7 +16,7 @@ import {
 	FilterScope,
 	FilterState,
 } from "@remit/domain-enums";
-import { and, asc, eq, exists, gt, or, sql } from "drizzle-orm";
+import { and, asc, eq, exists, gt, or, type SQL, sql } from "drizzle-orm";
 import type { SqliteBatchItem, WriteBatch } from "../batch.js";
 import type { RepositoryDb } from "../db.js";
 import { NotFoundError } from "../error.js";
@@ -146,6 +146,7 @@ export class FilterRepo implements IFilterRepository {
 		accountConfigId: string,
 		filterId: string,
 		awaitedFolder: AwaitedFilterFolder | null | undefined,
+		condition?: SQL,
 	): SqliteBatchItem[] {
 		if (awaitedFolder === undefined) return [];
 		const forgotten = this.db
@@ -155,6 +156,7 @@ export class FilterRepo implements IFilterRepository {
 				and(
 					eq(configImportTable.accountConfigId, accountConfigId),
 					holdsRef(isFilterRef(filterId)),
+					condition,
 				),
 			);
 		if (awaitedFolder === null) return [forgotten];
@@ -174,7 +176,7 @@ export class FilterRepo implements IFilterRepository {
 						},
 					]),
 				)
-				.where(eq(configImportTable.importId, importId)),
+				.where(and(eq(configImportTable.importId, importId), condition)),
 		];
 	}
 
@@ -278,6 +280,37 @@ export class FilterRepo implements IFilterRepository {
 			throw new NotFoundError(`Filter not found: ${filterId}`);
 		}
 		return rowToFilter(row);
+	}
+
+	/**
+	 * The references go first: they and the filter are written on the same
+	 * condition, the filter as it still stands before its own write.
+	 */
+	async updateUnchanged(
+		read: FilterItem,
+		input: UpdateFilterInput,
+		awaitedFolder: AwaitedFilterFolder | null,
+	): Promise<boolean> {
+		const isStillAsRead = exists(
+			this.db
+				.select({ held: sql`1` })
+				.from(filterTable)
+				.where(isUnchanged(read)),
+		);
+		const results = await this.batch([
+			...this.awaitFolder(
+				read.accountConfigId,
+				read.filterId,
+				awaitedFolder,
+				isStillAsRead,
+			),
+			this.db
+				.update(filterTable)
+				.set(changedColumns(input))
+				.where(isUnchanged(read))
+				.returning({ filterId: filterTable.filterId }),
+		] as const);
+		return results[results.length - 1].length > 0;
 	}
 
 	/**

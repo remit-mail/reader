@@ -766,6 +766,55 @@ export const filterRepoSuite = (open: OpenTestStores): void => {
 				assert.deepEqual((await awaited(importId)).folders, ["Invoices"]);
 			});
 
+			test("an update of a filter that changed since writes neither the filter nor its reference", async () => {
+				const { filter, importId, startImport, stored, awaited } =
+					await given();
+				const later = await startImport();
+				const bound = await repo.update(
+					filter.accountConfigId,
+					filter.filterId,
+					{ ...RUNNING, actionMailboxId: "mbx-invoices" },
+				);
+				const receipts = {
+					importId: later,
+					accountId: "acc",
+					folderPath: "Receipts",
+				};
+				const change = { ...AWAITING, actionMailboxId: "None", priority: 1 };
+
+				assert.equal(
+					await repo.updateUnchanged(filter, change, receipts),
+					false,
+				);
+				assert.deepEqual(await stored(), bound);
+				assert.deepEqual((await awaited(importId)).folders, ["Invoices"]);
+				assert.deepEqual(await awaited(later), NOTHING);
+
+				assert.equal(await repo.updateUnchanged(bound, change, receipts), true);
+				assert.equal((await stored()).priority, 1);
+				assert.deepEqual(await awaited(importId), NOTHING);
+				assert.deepEqual((await awaited(later)).folders, ["Receipts"]);
+			});
+
+			test("a filter another import made wait keeps that folder, even when it looks as this update would leave it", async () => {
+				const { filter, importId, startImport, stored, awaited } =
+					await given();
+				const later = await startImport();
+				const change = { ...AWAITING, actionMailboxId: "None", priority: 1 };
+
+				assert.equal(
+					await repo.updateUnchanged({ ...filter, ...RUNNING }, change, {
+						importId: later,
+						accountId: "acc",
+						folderPath: "Receipts",
+					}),
+					false,
+				);
+				assert.deepEqual(await stored(), filter);
+				assert.deepEqual((await awaited(importId)).folders, ["Invoices"]);
+				assert.deepEqual(await awaited(later), NOTHING);
+			});
+
 			test("a stale replacement never puts a removed reference back", async () => {
 				const { imports, importId, awaited } = await given();
 				await imports.addRefs(importId, [ROLE]);

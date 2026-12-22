@@ -592,8 +592,8 @@ const applyDocument = async (
 
 	for (const filter of document.filters) {
 		const held = existingFilterByName.get(filter.name);
-		const landing = landFilter(filter, held, foldersOf);
-		const shape = {
+		const fields = {
+			name: filter.name,
 			scope: filter.scope,
 			expiresAt: filter.expiresAt ?? undefined,
 			ttl: deriveFilterTtl(filter.scope, filter.expiresAt ?? undefined),
@@ -604,31 +604,53 @@ const applyDocument = async (
 				filter.actionLabelName === null
 					? NO_ACTION
 					: (labelIdByName.get(filter.actionLabelName) ?? NO_ACTION),
-			actionMailboxId: landing.actionMailboxId,
-			state: landing.state,
-			disabledReason: landing.disabledReason,
 		};
-
-		const { pendingFolder } = landing;
-		const awaitedFolder = pendingFolder && {
-			importId,
-			accountId:
-				liveAccountId.get(pendingFolder.accountId) ?? pendingFolder.accountId,
-			folderPath: pendingFolder.folderPath,
+		const landOn = (current: FilterItem | undefined) => {
+			const landing = landFilter(filter, current, foldersOf);
+			const { pendingFolder, ...landed } = landing;
+			return {
+				landing,
+				input: { ...fields, ...landed },
+				awaitedFolder: pendingFolder && {
+					importId,
+					accountId:
+						liveAccountId.get(pendingFolder.accountId) ??
+						pendingFolder.accountId,
+					folderPath: pendingFolder.folderPath,
+				},
+			};
 		};
-
-		await write(ConfigImportSection.Filters, filter.name, () =>
-			held
-				? repositories.filter.update(
-						accountConfigId,
-						held.filterId,
-						{ name: filter.name, ...shape },
-						awaitedFolder,
-					)
-				: repositories.filter.create(
-						{ accountConfigId, name: filter.name, ...shape },
-						awaitedFolder ?? undefined,
-					),
+		const create = async (): Promise<FilterLanding> => {
+			const { landing, input, awaitedFolder } = landOn(undefined);
+			await repositories.filter.create(
+				{ accountConfigId, ...input },
+				awaitedFolder ?? undefined,
+			);
+			return landing;
+		};
+		const writeOver = async (
+			current: FilterItem,
+		): Promise<FilterLanding | undefined> => {
+			const { landing, input, awaitedFolder } = landOn(current);
+			const written = await repositories.filter.updateUnchanged(
+				current,
+				input,
+				awaitedFolder,
+			);
+			return written ? landing : undefined;
+		};
+		/** Lands on the filter as stored, read once more when it changed in between. */
+		const merge = async (read: FilterItem): Promise<FilterLanding> => {
+			const landing =
+				(await writeOver(read)) ??
+				(await writeOver(
+					await repositories.filter.get(accountConfigId, read.filterId),
+				));
+			if (!landing) throw new Error("it kept changing while it was merged");
+			return landing;
+		};
+		const landing = await write(ConfigImportSection.Filters, filter.name, () =>
+			held ? merge(held) : create(),
 		);
 
 		const { reason, warnings: folderWarnings } = filterReport(
