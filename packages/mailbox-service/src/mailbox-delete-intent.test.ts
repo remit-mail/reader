@@ -50,13 +50,16 @@ const current = () => store.mailbox.get(account.accountId, receipts.mailboxId);
 const management = () => new MailboxManagementService(store.mailbox);
 
 describe("MailboxQueueService.deleteMailbox records the intent", () => {
-	it("records deleting and enqueues one DELETE naming the server's path", async () => {
+	it("records deleting and enqueues one DELETE naming the server's folder", async () => {
 		await requestDelete();
 
 		assert.equal((await current()).syncStatus, MailboxSyncStatus.deleting);
 		assert.deepEqual(
-			queue.map((event) => event.body.path),
-			["Receipts"],
+			queue.map(({ body }) => ({
+				path: body.path,
+				uidValidity: body.uidValidity,
+			})),
+			[{ path: "Receipts", uidValidity: receipts.uidValidity }],
 		);
 	});
 

@@ -51,6 +51,12 @@ export interface MailboxDeleteEvent {
 	accountId: string;
 	mailboxId: string;
 	path: string;
+	/**
+	 * UIDVALIDITY of the folder the person asked to delete, taken when the intent
+	 * was recorded. The row's own value can move on to a folder recreated at the
+	 * path, because a sync that started before the intent still writes it.
+	 */
+	uidValidity: number;
 	/** Refuse the delete while the mail server still holds mail in the folder. */
 	requireEmpty: boolean;
 	/** Move everything the server holds in the folder here before the delete. */
@@ -350,16 +356,17 @@ export class MailboxQueueService {
 			moveMailTo: null,
 		},
 	): Promise<void> => {
-		// Get current mailbox to capture path
 		const mailbox = await this.mailboxService.get(accountId, mailboxId);
 
+		// The event names the folder from this one write, because a rename can
+		// settle between the read above and here.
 		const recorded = await this.mailboxService.transition(
 			accountId,
 			mailboxId,
 			{ from: INTENT_RECORDABLE_FROM, to: MailboxSyncStatus.deleting },
 		);
 		if (!recorded) {
-			await refuseContestedIntent(
+			return refuseContestedIntent(
 				this.mailboxService,
 				accountId,
 				mailboxId,
@@ -374,7 +381,7 @@ export class MailboxQueueService {
 				intent: "delete",
 				from: mailbox.syncStatus,
 				to: MailboxSyncStatus.deleting,
-				path: mailbox.fullPath,
+				path: recorded.fullPath,
 			},
 			"Recorded delete intent",
 		);
@@ -386,7 +393,8 @@ export class MailboxQueueService {
 			timestamp: Date.now(),
 			accountId,
 			mailboxId,
-			path: mailbox.fullPath,
+			path: recorded.fullPath,
+			uidValidity: recorded.uidValidity,
 			requireEmpty,
 			moveMailTo,
 		});

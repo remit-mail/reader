@@ -91,6 +91,8 @@ export interface MailboxDeleteEvent extends BaseEvent {
 	type: "MAILBOX_DELETE";
 	mailboxId: string;
 	path: string;
+	/** UIDVALIDITY of the folder the person asked to delete. */
+	uidValidity: number;
 	/** Refuse the delete while the mail server still holds mail in the folder. */
 	requireEmpty: boolean;
 	/** Move everything the server holds in the folder here before the delete. */

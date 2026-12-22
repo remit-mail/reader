@@ -2,9 +2,11 @@ import assert from "node:assert/strict";
 import { after, before, describe, it } from "node:test";
 import type { MailboxItem } from "@remit/data-ports";
 import { MailboxSyncStatus } from "@remit/domain-enums";
+import { sqliteDatabasePathsFromEnv } from "@remit/drizzle-service";
+import { openSqlite } from "@remit/drizzle-service/sqlite";
 import { imapError } from "@remit/mailbox-service/test-helpers/fake-imap";
-import type { MailboxManagementEvent } from "../events.js";
-import { openStore, type World } from "../test-helpers/test-world.js";
+import type { MailboxDeleteEvent, MailboxManagementEvent } from "../events.js";
+import { mail, openStore, type World } from "../test-helpers/test-world.js";
 import { processMailboxManagement } from "./mailbox-management.js";
 
 let store: Awaited<ReturnType<typeof openStore>>;
@@ -348,7 +350,7 @@ describe("deleting a folder", () => {
 
 	it("takes an explicit refusal over a listing that hides the folder", async () => {
 		const { w, old, message, event } = await arrange();
-		w.imap.removeFolder("Old");
+		w.imap.hiddenFromList.add("Old");
 		w.imap.failNext.DELETE = imapError("NOPERM", "Permission denied");
 
 		await run(w, event);
@@ -396,23 +398,144 @@ describe("deleting a folder", () => {
 		assert.equal(await w.row(message.messageId), undefined);
 	});
 
-	it("finishes on redelivery when the local removal fails after the DELETE", async (t) => {
-		const { w, old, message, event } = await arrange();
-		t.mock.method(
-			w.client.mailbox,
-			"deleteMailboxWithMail",
-			async () => {
-				throw new Error("database is locked");
-			},
-			{ times: 1 },
-		);
-		await assert.rejects(run(w, event), /local removal did not finish/);
+	const unidentified: Array<{ outcome: string; inject: (w: World) => void }> = [
+		{
+			outcome: "the server refuses STATUS",
+			inject: (w) => w.imap.refusesStatus.add("Old"),
+		},
+		{
+			outcome: "the server leaves UIDVALIDITY out",
+			inject: (w) => w.imap.setUidValidity("Old", 0),
+		},
+	];
+	for (const { outcome, inject } of unidentified) {
+		it(`keeps a folder when ${outcome}, even when its mail may go`, async () => {
+			const { w, old, message, event } = await arrange();
+			inject(w);
 
-		await run(w, event);
+			await run(w, event);
+
+			assert.equal(
+				(await mailbox(w, old.mailboxId))?.syncStatus,
+				MailboxSyncStatus.failed,
+			);
+			assert.ok(await w.row(message.messageId));
+			assert.deepEqual(w.imap.commands("DELETE"), []);
+		});
+	}
+
+	it("keeps a folder when the delete was queued before its event carried a UIDVALIDITY", async () => {
+		const { w, old, event } = await arrange();
+		const { uidValidity: _, ...older } = event as MailboxDeleteEvent;
+
+		await run(w, older as MailboxManagementEvent);
+
+		assert.equal(
+			(await mailbox(w, old.mailboxId))?.syncStatus,
+			MailboxSyncStatus.failed,
+		);
+		assert.deepEqual(w.imap.commands("DELETE"), []);
+	});
+
+	it("leaves a folder alone that takes the path while the mail is moved out", async () => {
+		const w = await store.world();
+		await w.folder("Trash");
+		const old = await w.folder("Old");
+		await w.message(old);
+		await w.client.mailboxQueue.deleteMailbox(
+			old.mailboxId,
+			w.account.accountId,
+			{ requireEmpty: true, moveMailTo: "Trash" },
+		);
+		const connection = w.imap.connection();
+		const { moveAllMessages } = connection;
+		connection.moveAllMessages = async (destination) => {
+			await moveAllMessages(destination);
+			w.imap.removeFolder("Old");
+			w.imap.addFolder("Old", { uidValidity: old.uidValidity + 1 });
+		};
+		const { disconnect } = w.scope();
+
+		await processMailboxManagement(
+			lastEvent(w, "MAILBOX_DELETE"),
+			w.ctx({
+				pool: w.connectVia(() => ({
+					getConnection: async () => connection,
+					disconnect,
+				})),
+			}),
+		);
 
 		assert.equal(await mailbox(w, old.mailboxId), undefined);
-		assert.equal(await w.row(message.messageId), undefined);
+		assert.deepEqual(w.imap.commands("DELETE"), []);
+		assert.ok(w.imap.hasFolder("Old"));
 	});
+
+	// The mailbox row is the last thing the local removal deletes, so its mail is
+	// already gone when this write fails.
+	const withFailingRowDelete = async (
+		work: () => Promise<void>,
+	): Promise<void> => {
+		const database = openSqlite({
+			filename: sqliteDatabasePathsFromEnv().mail,
+			mode: "open",
+		});
+		database.exec(
+			"CREATE TRIGGER fail_row_delete BEFORE DELETE ON mailbox BEGIN SELECT RAISE(ABORT, 'disk I/O error'); END",
+		);
+		await work().finally(() => {
+			database.exec("DROP TRIGGER fail_row_delete");
+			database.close();
+		});
+	};
+
+	const redeliveries = [
+		{
+			request: "a delete that may take mail",
+			requireEmpty: false,
+			moveMailTo: null,
+		},
+		{
+			request: "a delete that moves the mail first",
+			requireEmpty: true,
+			moveMailTo: "Trash",
+		},
+	];
+	for (const { request, requireEmpty, moveMailTo } of redeliveries) {
+		it(`finishes ${request} on redelivery and leaves a folder recreated at its path alone`, async () => {
+			const w = await store.world();
+			await w.folder("Trash");
+			const old = await w.folder("Old");
+			const message = await w.message(old);
+			await w.client.mailboxQueue.deleteMailbox(
+				old.mailboxId,
+				w.account.accountId,
+				{ requireEmpty, moveMailTo },
+			);
+			const event = lastEvent(w, "MAILBOX_DELETE");
+			await withFailingRowDelete(() =>
+				assert.rejects(run(w, event), /local removal did not finish/),
+			);
+			assert.equal(await w.row(message.messageId), undefined);
+			assert.equal(
+				(await mailbox(w, old.mailboxId))?.syncStatus,
+				MailboxSyncStatus.deleting,
+			);
+			const uidValidity = old.uidValidity + 1;
+			w.imap.addFolder("Old", { uidValidity });
+			w.imap.deliver("Old", mail("<recreated@example.com>"));
+			// A sync that started before the delete still writes what it read.
+			await w.client.mailbox.update(w.account.accountId, old.mailboxId, {
+				uidValidity,
+			});
+
+			await run(w, event);
+
+			assert.equal(await mailbox(w, old.mailboxId), undefined);
+			assert.deepEqual(w.imap.commands("DELETE"), ["DELETE Old"]);
+			assert.equal(w.imap.messages("Old").length, 1);
+		});
+	}
 
 	it("issues no DELETE for a folder that is not being deleted", async () => {
 		const w = await store.world();
