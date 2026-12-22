@@ -11,9 +11,12 @@ inputs:
 runs:
   using: composite
   steps:
+    # The oldest Node 26 without CVE-2026-143945. `.nvmrc` names only the major
+    # version, because a Tumpel prebuild refuses a version its guest image does
+    # not carry, and a bare major can resolve to an older release on the runner.
     - uses: actions/setup-node@v4
       with:
-        node-version-file: .nvmrc
+        node-version-file: .github/node-version
 
     # Keyed on the lockfile, but a stale entry still holds nearly every tarball,
     # so the restore-keys fallback keeps a lockfile change off the network.
