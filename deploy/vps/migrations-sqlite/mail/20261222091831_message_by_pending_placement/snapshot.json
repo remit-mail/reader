@@ -1,7 +1,7 @@
 {
   "version": "7",
   "dialect": "sqlite",
-  "id": "0da6b71b-e020-4ad9-b36f-cca82713bb33",
+  "id": "39d44439-a280-4e1e-9c72-062f822e3fd4",
   "prevIds": [
     "d8ba77c9-0c71-490d-af0e-9d0958aa3637"
   ],
@@ -4038,28 +4038,6 @@
         }
       ],
       "isUnique": true,
-      "where": null,
-      "origin": "manual",
-      "entityType": "indexes"
-    },
-    {
-      "table": "message_flag_push",
-      "name": "message_flag_push_by_mailbox_id",
-      "columns": [
-        {
-          "value": "mailbox_id",
-          "isExpression": false
-        },
-        {
-          "value": "message_id",
-          "isExpression": false
-        },
-        {
-          "value": "flag_name",
-          "isExpression": false
-        }
-      ],
-      "isUnique": false,
       "where": null,
       "origin": "manual",
       "entityType": "indexes"

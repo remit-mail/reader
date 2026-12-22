@@ -683,6 +683,28 @@ describe("CHANGEDSINCE picks up what another client changed", () => {
 		);
 	});
 
+	it("moves no watermark when the fetch dropped a row, then applies it", async () => {
+		await seeded();
+		const before = await stored(inbox);
+		const [dropped, usable] = ["dropped", "usable"].map((id) =>
+			imap.deliver("INBOX", eml({ "Message-ID": `<${id}@example.com>` })),
+		);
+		imap.dropsFromNextFetch.add(dropped);
+
+		await sync(inbox);
+
+		const held = await stored(inbox);
+		assert.equal(held.highestModseq, before.highestModseq);
+		assert.equal(held.highWaterMarkUid, before.highWaterMarkUid);
+
+		await settle(inbox);
+
+		const uids = (await store.message.listAllByMailbox(inbox.mailboxId)).map(
+			(row) => row.uid,
+		);
+		assert.ok(uids.includes(dropped) && uids.includes(usable));
+	});
+
 	it("splits one bulk change across rounds without losing its tail", async () => {
 		const { uids, messages } = await seeded(60);
 		imap.store("INBOX", uids, [MessageSystemFlag.Seen]);

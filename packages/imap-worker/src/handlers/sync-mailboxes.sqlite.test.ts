@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { after, before, describe, it, type TestContext } from "node:test";
+import { describe, it, type TestContext } from "node:test";
 import {
 	AccountAuthType,
 	ConnectionState,
@@ -8,10 +8,10 @@ import {
 import { RefreshTokenError } from "@remit/mail-oauth-service";
 import { encryptRefreshToken } from "@remit/mailbox-service/account-credentials";
 import { MailConnectionError } from "@remit/mailbox-service/types";
-import { emitFrom } from "../emit.js";
-import type { SyncMailboxesEvent } from "../events.js";
+import { type EmitEvent, emitFrom } from "../emit.js";
+import type { SyncMailboxesEvent, SyncMessagesEvent } from "../events.js";
 import { mail, openStore, type World } from "../test-helpers/test-world.js";
-import { drainPendingFlagPushes, syncMailboxes } from "./sync-mailboxes.js";
+import { syncMailboxes } from "./sync-mailboxes.js";
 import { syncMessages } from "./sync-messages.js";
 
 const discoveryEvent = (accountId: string): SyncMailboxesEvent => ({
@@ -259,60 +259,60 @@ describe("mailbox discovery round identity", () => {
 	});
 });
 
-const syncEveryFolder = async (world: World): Promise<void> => {
-	const { accountId } = world.account;
-	for (const { mailboxId } of await world.client.mailbox.listAllByAccount(
-		accountId,
-	)) {
-		await syncMessages(
-			{
-				type: "SYNC_MESSAGES",
-				eventId: `evt-${mailboxId}`,
-				timestamp: Date.now(),
-				accountId,
-				mailboxId,
-			},
-			world.ctx(),
-		);
+const runQueuedFolderJobs = async (world: World): Promise<void> => {
+	const jobs = world.queued().filter((body) => body.type === "SYNC_MESSAGES");
+	world.queue.sent.length = 0;
+	for (const job of jobs) {
+		await syncMessages(job as unknown as SyncMessagesEvent, world.ctx());
 	}
+	world.queue.sent.length = 0;
+};
+
+const settledWorld = async (
+	t: TestContext,
+	{ condstore = true }: { condstore?: boolean } = {},
+): Promise<World> => {
+	const store = await openStore();
+	t.after(store.close);
+	const world = await store.world();
+	world.imap.condstore = condstore;
+	for (const path of ["INBOX", "Sent", "Archive"]) {
+		await world.folder(path);
+		world.imap.deliver(path, mail(`<${path}@example.com>`));
+	}
+	await syncMailboxes(discoveryEvent(world.account.accountId), world.ctx());
+	await runQueuedFolderJobs(world);
+	return world;
+};
+
+const folderAt = async (world: World, fullPath: string) => {
+	const found = await world.client.mailbox.findByPath(
+		world.account.accountId,
+		fullPath,
+	);
+	if (!found) throw new Error(`no row at ${fullPath}`);
+	return found;
+};
+
+const enqueuedPaths = async (world: World) => {
+	const folders = await world.client.mailbox.listAllByAccount(
+		world.account.accountId,
+	);
+	return world
+		.queued()
+		.filter((body) => body.type === "SYNC_MESSAGES")
+		.map(
+			(body) =>
+				folders.find((folder) => folder.mailboxId === body.mailboxId)?.fullPath,
+		);
 };
 
 describe("which folders a round enqueues", () => {
 	for (const condstore of [true, false]) {
 		const server = condstore ? "with CONDSTORE" : "without CONDSTORE";
 
-		const settledWorld = async (t: TestContext): Promise<World> => {
-			const store = await openStore();
-			t.after(store.close);
-			const world = await store.world();
-			world.imap.condstore = condstore;
-			for (const path of ["INBOX", "Sent", "Archive"]) {
-				await world.folder(path);
-				world.imap.deliver(path, mail(`<${path}@example.com>`));
-			}
-			await syncEveryFolder(world);
-			await syncMailboxes(discoveryEvent(world.account.accountId), world.ctx());
-			await syncEveryFolder(world);
-			world.queue.sent.length = 0;
-			return world;
-		};
-
-		const enqueuedPaths = async (world: World) => {
-			const folders = await world.client.mailbox.listAllByAccount(
-				world.account.accountId,
-			);
-			return world
-				.queued()
-				.filter((body) => body.type === "SYNC_MESSAGES")
-				.map(
-					(body) =>
-						folders.find((folder) => folder.mailboxId === body.mailboxId)
-							?.fullPath,
-				);
-		};
-
 		it(`none when every STATUS is equal, and completes the round (${server})`, async (t) => {
-			const world = await settledWorld(t);
+			const world = await settledWorld(t, { condstore });
 			const { accountId } = world.account;
 
 			await syncMailboxes(discoveryEvent(accountId), world.ctx());
@@ -324,7 +324,7 @@ describe("which folders a round enqueues", () => {
 		});
 
 		it(`only the folder with a higher uidNext (${server})`, async (t) => {
-			const world = await settledWorld(t);
+			const world = await settledWorld(t, { condstore });
 			world.imap.deliver("Archive", mail("<new@example.com>"));
 
 			await syncMailboxes(discoveryEvent(world.account.accountId), world.ctx());
@@ -332,80 +332,96 @@ describe("which folders a round enqueues", () => {
 			assert.deepEqual(await enqueuedPaths(world), ["Archive"]);
 		});
 	}
+
+	it("a quiet folder with a queued structure repair", async (t) => {
+		const world = await settledWorld(t);
+		const sent = await folderAt(world, "Sent");
+		t.mock.method(
+			world.client.envelope,
+			"listStructureRefetchMailboxIds",
+			async () => [sent.mailboxId],
+		);
+
+		await syncMailboxes(discoveryEvent(world.account.accountId), world.ctx());
+
+		assert.deepEqual(await enqueuedPaths(world), ["Sent"]);
+	});
+
+	it("leaves a folder with a job still queued outstanding, without a second job", async (t) => {
+		const world = await settledWorld(t);
+		const { accountId } = world.account;
+		const sent = await folderAt(world, "Sent");
+		await emitFrom(world.ctx())({
+			type: "SYNC_MESSAGES",
+			accountId,
+			mailboxId: sent.mailboxId,
+		} as Parameters<EmitEvent>[0]);
+		world.imap.deliver("Archive", mail("<new@example.com>"));
+
+		await syncMailboxes(discoveryEvent(accountId), world.ctx());
+
+		assert.deepEqual(await enqueuedPaths(world), ["Sent", "Archive"]);
+		const account = await world.client.account.get(accountId);
+		assert.equal(account.mailboxCountSynced, 1);
+		assert.equal(account.mailboxCountTotal, 3);
+	});
 });
 
-describe("drainPendingFlagPushes (issue #1273)", () => {
-	let store: Awaited<ReturnType<typeof openStore>>;
+describe("flag pushes whose wake-up never landed", () => {
+	const markers = async (world: World, messageIds: string[]) => {
+		const { mailboxId } = await folderAt(world, "INBOX");
+		for (const messageId of messageIds) {
+			await world.client.flagPush.put({
+				messageId,
+				flagName: "\\Seen",
+				accountId: world.account.accountId,
+				accountConfigId: world.account.accountConfigId,
+				mailboxId,
+				operation: "add",
+			});
+		}
+	};
 
-	before(async () => {
-		store = await openStore();
+	const rearmed = (world: World) =>
+		world
+			.queued()
+			.filter((body) => body.type === "FLAG_PUSH")
+			.map((body) => body.messageId);
+
+	it("are re-armed by a quiet round, which leaves the ones a driver owns", async (t) => {
+		const world = await settledWorld(t);
+		await markers(world, ["msg-pending", "msg-queued", "msg-processing"]);
+		for (const state of ["queued", "processing"] as const) {
+			await world.client.flagPush.updateState(`msg-${state}`, "\\Seen", state);
+		}
+
+		await syncMailboxes(discoveryEvent(world.account.accountId), world.ctx());
+
+		assert.deepEqual(rearmed(world), ["msg-pending"]);
 	});
 
-	after(() => store.close());
-
-	const marker = (w: World, mailboxId: string, messageId: string) =>
-		w.client.flagPush.put({
-			messageId,
-			flagName: "\\Seen",
-			accountId: w.account.accountId,
-			accountConfigId: w.account.accountConfigId,
-			mailboxId,
-			operation: "add",
+	it("are each tried when one send fails, loudly and without failing the round", async (t) => {
+		const world = await settledWorld(t);
+		const { accountId } = world.account;
+		await markers(world, ["msg-a", "msg-b"]);
+		let sends = 0;
+		world.queue.answer(async () => {
+			sends += 1;
+			if (sends === 1) throw new Error("queue down");
 		});
 
-	it("re-arms the markers stuck before their wake-up and leaves the ones a driver owns", async () => {
-		const w = await store.world();
-		const inbox = await w.folder("INBOX");
-		await marker(w, inbox.mailboxId, "msg-pending");
-		await marker(w, inbox.mailboxId, "msg-queued");
-		await w.client.flagPush.updateState("msg-queued", "\\Seen", "queued");
-		await marker(w, inbox.mailboxId, "msg-processing");
-		await w.client.flagPush.updateState(
-			"msg-processing",
-			"\\Seen",
-			"processing",
-		);
+		await syncMailboxes(discoveryEvent(accountId), world.ctx());
 
-		await drainPendingFlagPushes(
-			w.client.flagPush,
-			w.account,
-			w.log,
-			emitFrom(w.ctx()),
-		);
-
-		assert.deepEqual(
-			w
-				.queued()
-				.filter((body) => body.type === "FLAG_PUSH")
-				.map((body) => body.messageId),
-			["msg-pending"],
-		);
-	});
-
-	it("keeps re-arming the others when one re-arm fails, and says so loudly", async () => {
-		const w = await store.world();
-		const inbox = await w.folder("INBOX");
-		await marker(w, inbox.mailboxId, "will-fail");
-		await marker(w, inbox.mailboxId, "will-succeed");
-		const armed: string[] = [];
-
-		await drainPendingFlagPushes(
-			w.client.flagPush,
-			w.account,
-			w.log,
-			async (event) => {
-				const { messageId } = event as unknown as { messageId: string };
-				if (messageId === "will-fail") throw new Error("queue down");
-				armed.push(messageId);
-			},
-		);
-
-		assert.deepEqual(armed, ["will-succeed"]);
+		assert.deepEqual(rearmed(world).sort(), ["msg-a", "msg-b"]);
 		assert.equal(
-			w.logs.filter(
+			world.logs.filter(
 				(line) => line.fields.alert === "flag_push_drain_rearm_failed",
 			).length,
 			1,
+		);
+		assert.equal(
+			(await world.client.account.get(accountId)).syncPhase,
+			SyncPhase.complete,
 		);
 	});
 });

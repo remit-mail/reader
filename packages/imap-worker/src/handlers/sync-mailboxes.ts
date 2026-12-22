@@ -32,7 +32,7 @@ import {
 } from "../account-check.js";
 import type { ConnectionPool } from "../connection-pool.js";
 import type { ProcessContext } from "../context.js";
-import { type EmitEvent, emitFrom } from "../emit.js";
+import { type EmitEvent, emitFrom, SYNC_MESSAGES_PENDING } from "../emit.js";
 import type {
 	FlagPushEvent,
 	SyncMailboxesEvent,
@@ -137,7 +137,7 @@ export const syncMailboxes = async (
 					accountService,
 					binder,
 					remitFolders,
-					client.flagPush,
+					client,
 					log,
 					emitFrom(ctx),
 					ctx.pool,
@@ -171,7 +171,11 @@ const syncMailboxesForAccount = async (
 	accountService: IAccountRepository,
 	binder: ConfigBinderDeps,
 	remitFolders: RemitFolderDeps,
-	flagPushMarkerService: IMessageFlagPushRepository,
+	{
+		flagPush,
+		envelope,
+		mailboxLock,
+	}: Pick<ProcessContext["client"], "flagPush" | "envelope" | "mailboxLock">,
 	log: Logger,
 	emit: EmitEvent,
 	pool: ConnectionPool,
@@ -179,9 +183,7 @@ const syncMailboxesForAccount = async (
 ): Promise<void> => {
 	const { accountId } = account;
 
-	// No connection needed, just a re-arm, so it runs whatever this round's
-	// sync comes to, and for folders whose STATUS did not change.
-	await drainPendingFlagPushes(flagPushMarkerService, account, log, emit);
+	await drainPendingFlagPushes(flagPush, account, log, emit);
 
 	const borrowed = pool.borrow(account, credentials);
 	const { unsyncedMailboxIds, ...result } = await (async () => {
@@ -248,17 +250,34 @@ const syncMailboxesForAccount = async (
 	}
 
 	// The STATUS sweep above already asked the server about every folder, so
-	// only a folder it found something new in gets a job. A side-effect trigger
+	// only a folder it found something new in, or one with a queued structure
+	// repair, gets a job. A side-effect trigger
 	// also skips mailboxes synced inside the freshness window; a sync asked for
 	// by name skips that gate, or a refresh right after a side-effect sync would
 	// do nothing (issue #37).
 	const now = Date.now();
-	const unsynced = new Set(unsyncedMailboxIds);
+	const unsynced = new Set([
+		...unsyncedMailboxIds,
+		...(await envelope.listStructureRefetchMailboxIds()),
+	]);
+	// A folder whose job from an earlier round has not started is outstanding in
+	// this one too: that job counts towards this round when it completes. The
+	// emit below queues no second job for it.
+	const queuedAlready = new Set(
+		(await mailboxLock.listByAccount(accountId))
+			.filter(
+				(lock) =>
+					lock.eventName === SYNC_MESSAGES_PENDING &&
+					lock.ttl >= Math.floor(now / 1000),
+			)
+			.map((lock) => lock.mailboxId),
+	);
 	const mailboxes = allMailboxes.filter(
 		(mailbox) =>
-			unsynced.has(mailbox.mailboxId) &&
-			(event.explicitRequest ||
-				isStale(mailbox.lastMessageSyncAt, now, freshnessMs)),
+			queuedAlready.has(mailbox.mailboxId) ||
+			(unsynced.has(mailbox.mailboxId) &&
+				(event.explicitRequest ||
+					isStale(mailbox.lastMessageSyncAt, now, freshnessMs))),
 	);
 
 	const skipped = allMailboxes.length - mailboxes.length;
@@ -316,31 +335,17 @@ const syncMailboxesForAccount = async (
 };
 
 /**
- * Re-arm this account's pending flag-push markers (issue #1273, epic #1281).
- *
- * The enqueue in `FlagPushService.flip` is only a wake-up hint and may fail
- * freely — a marker left `state: "pending"` means that hint never landed
- * (queue down, or a crash between the local write and the enqueue). Every
- * mailbox sync round sends such a marker a fresh `FLAG_PUSH` event, so the
- * caller never has to retry.
- *
- * Markers already `queued`/`processing` are left alone: a live SQS message
- * (or the single-marker handler currently running) already owns driving them
- * forward, and re-arming them too would just duplicate work.
- *
- * A re-arm failure (the SQS send itself) is caught per-marker and logged
- * loudly — it must never fail the surrounding mailbox sync. The marker stays
- * durable regardless; the next round tries again.
+ * Re-arm the flag pushes whose wake-up never reached the queue. The round does
+ * this rather than message sync, because an unchanged folder skips message sync.
  */
-export const drainPendingFlagPushes = async (
+const drainPendingFlagPushes = async (
 	flagPushMarkerService: IMessageFlagPushRepository,
 	account: AccountItem,
 	log: Logger,
 	emit: EmitEvent,
 ): Promise<void> => {
 	const { accountId, accountConfigId } = account;
-	const markers = await flagPushMarkerService.listByAccountId(accountId);
-	const stuck = markers.filter((marker) => marker.state === "pending");
+	const stuck = await flagPushMarkerService.listPendingByAccountId(accountId);
 	if (stuck.length === 0) return;
 
 	log.info(

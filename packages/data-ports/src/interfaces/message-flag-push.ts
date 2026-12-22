@@ -13,5 +13,5 @@ export interface IMessageFlagPushRepository {
 	): Promise<MessageFlagPushItem>;
 	delete(messageId: string, flagName: string): Promise<void>;
 	listByAccountId(accountId: string): Promise<MessageFlagPushItem[]>;
-	listByMailboxId(mailboxId: string): Promise<MessageFlagPushItem[]>;
+	listPendingByAccountId(accountId: string): Promise<MessageFlagPushItem[]>;
 }

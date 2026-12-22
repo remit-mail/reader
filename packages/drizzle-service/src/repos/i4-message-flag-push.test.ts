@@ -189,22 +189,4 @@ describe("MessageFlagPushRepo (relational counterpart to MessageFlagPushService)
 		const markers = await repo.listByAccountId(randomId());
 		assert.deepEqual(markers, []);
 	});
-
-	test("listByMailboxId returns every pending marker for the mailbox, none for another", async () => {
-		const mailboxId = randomId();
-		const otherMailboxId = randomId();
-
-		const first = seedInput({ mailboxId });
-		const second = seedInput({ mailboxId, flagName: "\\Flagged" });
-		const foreign = seedInput({ mailboxId: otherMailboxId });
-
-		await repo.put(first);
-		await repo.put(second);
-		await repo.put(foreign);
-
-		const markers = await repo.listByMailboxId(mailboxId);
-		const messageIds = markers.map((m) => m.messageId).sort();
-
-		assert.deepEqual(messageIds, [first.messageId, second.messageId].sort());
-	});
 });

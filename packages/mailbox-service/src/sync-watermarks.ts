@@ -143,10 +143,7 @@ export const dropAppliedPrefix = (
 export interface ChangeCursorAdvanceInput {
 	/** The cursor this round started from. */
 	cursor: ChangeCursor;
-	/**
-	 * HIGHESTMODSEQ the server reported before this round fetched anything, or 0
-	 * when the round cannot vouch for every change below it.
-	 */
+	/** HIGHESTMODSEQ the server reported before this round fetched anything. */
 	serverModseq: bigint;
 	/** The changed set still to apply, in {@link orderByModseq} order. */
 	ordered: ImapMessage[];

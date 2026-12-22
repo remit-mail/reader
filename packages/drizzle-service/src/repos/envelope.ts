@@ -358,6 +358,17 @@ export class DrizzleEnvelopeRepository implements IEnvelopeRepository {
 			.limit(limit);
 	}
 
+	async listStructureRefetchMailboxIds(): Promise<string[]> {
+		const rows = await this.db
+			.selectDistinct({ mailboxId: messageTable.mailboxId })
+			.from(bodyStructureRefetchTable)
+			.innerJoin(
+				messageTable,
+				eq(messageTable.messageId, bodyStructureRefetchTable.messageId),
+			);
+		return rows.map((row) => row.mailboxId);
+	}
+
 	async clearStructureRefetches(messageIds: string[]): Promise<void> {
 		if (messageIds.length === 0) return;
 		await this.db

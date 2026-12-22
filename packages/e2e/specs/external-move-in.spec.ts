@@ -39,11 +39,9 @@ test.describe("A move another client makes into a synced folder", () => {
 		);
 
 		// The round that enumerates the resident message seeds the folder's
-		// mod-sequence; the round after it is a CHANGEDSINCE round. Both have run
-		// before the move, so the move is seen by the incremental path only.
-		await api.syncPastMailbox(run.accountId, FOLDER_PATH);
+		// mod-sequence, so the move is seen by the incremental path only.
+		await api.completeSyncRound(run.accountId);
 		await api.messageIdForSubject(folderId, RESIDENT_SUBJECT);
-		await api.syncPastMailbox(run.accountId, FOLDER_PATH);
 	});
 
 	test("shows the message in the folder it was moved to and nowhere else", async () => {
@@ -57,8 +55,8 @@ test.describe("A move another client makes into a synced folder", () => {
 			MOVED_SUBJECT,
 		);
 
-		await api.syncPastMailbox(run.accountId, FOLDER_PATH);
-		await api.syncPastMailbox(run.accountId, FOLDER_PATH);
+		await api.completeSyncRound(run.accountId);
+		await api.completeSyncRound(run.accountId);
 
 		const inFolder = (await api.listThreads(folderId)).filter(
 			(thread) => thread.subject === MOVED_SUBJECT,
