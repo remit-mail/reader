@@ -8,11 +8,7 @@ import {
 } from "@remit/data-ports/id";
 import { STRANDED_PLACEMENT_AFTER_MILLIS } from "@remit/data-ports/message-settlement";
 import { PATHLESS_MUTATION_EVENT_SCHEMA_VERSION } from "@remit/data-ports/mutation-events";
-import {
-	MessageMutation,
-	MessageStatus,
-	MessageSyncStatus,
-} from "@remit/domain-enums";
+import { MessageStatus, MessageSyncStatus } from "@remit/domain-enums";
 import type { Logger } from "@remit/logger";
 import { isCursorRebuildNeeded } from "@remit/mailbox-service";
 import type {
@@ -21,6 +17,7 @@ import type {
 	MessageMoveEventV3,
 	PlacementMovePushEvent,
 } from "../events.js";
+import { giveBackDelete } from "../handlers/give-back-delete.js";
 
 export { STRANDED_PLACEMENT_AFTER_MILLIS };
 
@@ -138,19 +135,6 @@ const eventFor = async (
 	const { accountId, accountConfigId } = account;
 	const { messageId } = row;
 
-	if (row.status === MessageStatus.deleting) {
-		// No `uidValidity`: the row does not say which one its uid was confirmed
-		// under, so the handler gives the message back instead of erasing it.
-		return {
-			type: "MESSAGE_DELETE",
-			schemaVersion: PATHLESS_MUTATION_EVENT_SCHEMA_VERSION,
-			accountId,
-			messageId,
-			mailboxId: row.mailboxId,
-			uid: row.uid,
-			operation: "permanent_delete",
-		};
-	}
 	if (
 		typeof row.originalMailboxId !== "string" ||
 		typeof row.originalUid !== "number"
@@ -190,11 +174,50 @@ const eventFor = async (
 	};
 };
 
-/** The claim restarts the row's clock; a folder awaiting a cursor rebuild waits until it is normal. */
+/**
+ * An erase whose event was lost is never sent again: the row does not say which
+ * UIDVALIDITY its uid was confirmed under. The mail comes back instead.
+ */
+const giveBackErase = async (
+	{ client, log }: StrandedPlacementRedriveDeps,
+	account: AccountItem,
+	row: MessageItem,
+	now: number,
+): Promise<void> => {
+	const { messageId, status, abandonedMutation, mailboxId, uid } = row;
+	const { accountId, accountConfigId } = account;
+	const outcome = await giveBackDelete(client, {
+		accountId,
+		accountConfigId,
+		messageId,
+		mailboxId,
+		uid,
+		expected: { status, abandonedMutation, mailboxId, uid },
+		syncStatus: MessageSyncStatus.abandoned,
+	});
+	log.warn(
+		{
+			metric: "stranded_erase_given_back",
+			accountId,
+			messageId,
+			mailboxId,
+			outcome,
+			untouchedForMs: now - row.updatedAt,
+		},
+		"An erase had no event left to settle it; the mail was given back",
+	);
+};
+
+/**
+ * The claim restarts the row's clock; a folder awaiting a cursor rebuild waits
+ * until it is normal. Giving back an erase needs neither the folder nor the
+ * server, so an account that cannot connect gets that much.
+ */
 export const redriveStrandedPlacements = async (
 	deps: StrandedPlacementRedriveDeps,
 	account: AccountItem,
 	now: number,
+	canConnect: boolean,
 ): Promise<number> => {
 	const { client, emit, log } = deps;
 	const { accountId } = account;
@@ -205,17 +228,23 @@ export const redriveStrandedPlacements = async (
 			.filter((mailbox) => isCursorRebuildNeeded(mailbox.cursorState))
 			.map((mailbox) => mailbox.mailboxId),
 	);
-	const stranded = (
-		await client.message.listStrandedPlacements(
-			mailboxes.map((mailbox) => mailbox.mailboxId),
-			now - STRANDED_PLACEMENT_AFTER_MILLIS,
-		)
-	).filter(
+	const untouched = await client.message.listStrandedPlacements(
+		mailboxes.map((mailbox) => mailbox.mailboxId),
+		now - STRANDED_PLACEMENT_AFTER_MILLIS,
+	);
+	const erases = untouched.filter(
+		(row) => row.status === MessageStatus.deleting,
+	);
+	for (const row of erases) await giveBackErase(deps, account, row, now);
+
+	const stranded = untouched.filter(
 		(row) =>
+			canConnect &&
+			row.status === MessageStatus.moving &&
 			!paused.has(row.mailboxId) &&
 			!(row.originalMailboxId && paused.has(row.originalMailboxId)),
 	);
-	if (stranded.length === 0) return 0;
+	if (stranded.length === 0) return erases.length;
 
 	const trash = trashMailboxAt(
 		await client.mailboxSpecialUse.resolveTrashRole(accountId),
@@ -223,7 +252,7 @@ export const redriveStrandedPlacements = async (
 	);
 	const trashMailboxId = trash.allowed ? trash.mailbox.mailboxId : undefined;
 
-	let redriven = 0;
+	let redriven = erases.length;
 	for (const row of stranded) {
 		const copy = isStrandedCopy(row)
 			? await copyRedriveFor(client, account, row)
@@ -249,10 +278,6 @@ export const redriveStrandedPlacements = async (
 			{ status: row.status, mailboxId: row.mailboxId, uid: row.uid },
 			{
 				syncStatus: copy ? MessageSyncStatus.failed : MessageSyncStatus.pending,
-				// A mark Empty Trash left behind is this delete's from here on.
-				...(row.status === MessageStatus.deleting
-					? { abandonedMutation: MessageMutation.delete }
-					: {}),
 			},
 		);
 		if (!claimed) continue;

@@ -296,12 +296,8 @@ describe("moving a message", () => {
 		await world();
 		const stranded = await midMove();
 		await restoreSourcePlacement(
+			{ messageService: store.message },
 			{
-				messageService: store.message,
-				threadMessageService: store.threadMessage,
-			},
-			{
-				accountConfigId: account.accountConfigId,
 				messageId: stranded,
 				sourceMailboxId: inbox.mailboxId,
 				uid: 42,

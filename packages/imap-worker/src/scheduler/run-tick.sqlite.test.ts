@@ -175,6 +175,29 @@ describe("a scheduler tick", () => {
 		assert.ok(logs.some((line) => line.level === "error"));
 	});
 
+	it("lets an account that needs a sign-in give back its lost erases", async () => {
+		const live = await account("live");
+		const reauth = await account("reauth", {
+			connectionState: ConnectionState.ReauthRequired,
+		});
+		const connects = new Map<string, boolean>();
+
+		await tick({
+			redriveStrandedPlacements: async ({ accountId }, _now, canConnect) => {
+				connects.set(accountId, canConnect);
+				return 0;
+			},
+		});
+
+		assert.deepEqual(
+			connects,
+			new Map([
+				[live.accountId, true],
+				[reauth.accountId, false],
+			]),
+		);
+	});
+
 	it("counts what each account re-drove and keeps enqueuing past one that fails", async () => {
 		const live = await account("live");
 		const busy = await account("busy");

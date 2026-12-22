@@ -1,10 +1,12 @@
 import type { MessageItem } from "@remit/data-ports";
 import { trashMailboxAt } from "@remit/data-ports/folder-role";
 import { isAcceptedSchemaVersion } from "@remit/data-ports/mutation-events";
-import { MessageStatus, MessageSyncStatus } from "@remit/domain-enums";
 import {
-	awaitsOwnErase,
-	buildThreadMessageUndelete,
+	MessageMutation,
+	MessageStatus,
+	MessageSyncStatus,
+} from "@remit/domain-enums";
+import {
 	carriesForeignUid,
 	ExpungeRefusedError,
 	guardConnectionCursor,
@@ -70,8 +72,6 @@ export const handleEmptyTrash = async (
 		let revertedCount = 0;
 		for (const message of rows) {
 			if (message.status !== MessageStatus.deleting) continue;
-			// A permanent delete of its own settles this row (imap-mutations R3).
-			if (awaitsOwnErase(message)) continue;
 
 			// A message with no listing row has nothing to show again, so handing
 			// it back would only leave a row that no list carries.
@@ -85,34 +85,28 @@ export const handleEmptyTrash = async (
 			// (imap-mutations R3), because the snapshot it walks holds nothing:
 			// between the listing and here another lane can settle the row onto a
 			// placement of its own, and writing `active` + `synced` over that would
-			// declare a mutation settled that nobody confirmed.
+			// declare a mutation settled that nobody confirmed. A row that a
+			// permanent delete marked is that delete's to settle.
 			const restored = await messageService.transitionPlacement(
 				message.messageId,
 				{
 					status: MessageStatus.deleting,
+					abandonedMutation: MessageMutation.none,
 					mailboxId: message.mailboxId,
 					uid: message.uid,
 				},
 				{
 					status: MessageStatus.active,
 					syncStatus: MessageSyncStatus.synced,
+					listedAt: { mailboxId: message.mailboxId, uid: message.uid },
 				},
 			);
 			if (!restored) {
 				log.info(
 					{ accountId, messageId: message.messageId },
-					"Empty Trash left a row alone: its placement changed after the sweep read it",
+					"Empty Trash left a row alone: another mutation holds it",
 				);
 				continue;
-			}
-			for (const threadMessage of threadMessages) {
-				const args = buildThreadMessageUndelete(threadMessage);
-				await threadMessageService.update(
-					threadMessage.accountConfigId,
-					threadMessage.threadMessageId,
-					args.set,
-					{ composites: args.composites },
-				);
 			}
 			revertedCount += 1;
 		}

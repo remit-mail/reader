@@ -11,7 +11,6 @@ import type { IImapConnection } from "./types.js";
 export interface ResolveExhaustedPlacementMoveDeps {
 	messageService: Pick<IMessageRepository, "deleteIfPlacement"> &
 		RestoreSourcePlacementDeps["messageService"];
-	threadMessageService: RestoreSourcePlacementDeps["threadMessageService"];
 	markerService: { delete(messageId: string): Promise<void> };
 	log: PlacementMoveLogger;
 }
@@ -116,7 +115,6 @@ export const resolveExhaustedPlacementMoveFailure = async (
 	// means a restore that throws leaves the row stuck `moving` with nothing
 	// left to say why.
 	await restoreSourcePlacement(deps, {
-		accountConfigId,
 		messageId,
 		sourceMailboxId,
 		uid,

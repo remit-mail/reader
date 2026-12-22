@@ -64,6 +64,7 @@ export interface RunSchedulerTickDeps {
 	redriveStrandedPlacements: (
 		account: AccountItem,
 		now: number,
+		canConnect: boolean,
 	) => Promise<number>;
 }
 
@@ -213,12 +214,12 @@ export const runSchedulerTick = async (
 		}
 
 		// Contained like the sweep, and for the same reason: a failed re-drive
-		// costs one account this tick, never the scheduler. Eligible accounts
-		// only, since a re-driven event needs a connection to settle anything.
+		// costs one account this tick, never the scheduler. A re-driven event needs
+		// a connection to settle anything; giving back a lost erase does not.
 		const redrives = await pMap(
-			page.items.filter(isEligible),
+			page.items.filter((account) => !isAccountDeleted(account, silentLogger)),
 			(account) =>
-				deps.redriveStrandedPlacements(account, now).then(
+				deps.redriveStrandedPlacements(account, now, isEligible(account)).then(
 					(count) => count,
 					(error: unknown) => {
 						log.error(

@@ -552,7 +552,7 @@ export class MessageMoveService {
 			// list shows a message that is on its way out (issue #212). The rows
 			// stay because the erase can still find that the mail has left: they
 			// are what shows it again, and what the cursor rebuild finds it by.
-			await this.updateThreadMessagesDeleted(accountConfigId, messageId, true);
+			await this.hideThreadMessages(accountConfigId, messageId);
 
 			events.push({
 				event: {
@@ -1078,6 +1078,7 @@ export class MessageMoveService {
 				message.messageId,
 				{
 					status: message.status,
+					abandonedMutation: message.abandonedMutation,
 					mailboxId: message.mailboxId,
 					uid: message.uid,
 				},
@@ -1095,32 +1096,27 @@ export class MessageMoveService {
 				continue;
 			}
 			messages.push(marked);
-			const wasDeleted = await this.updateThreadMessagesDeleted(
+			const wasDeleted = await this.hideThreadMessages(
 				accountConfigId,
 				message.messageId,
-				true,
 			);
 			undo.push(async () => {
-				const restored = await this.messageService.transitionPlacement(
+				const { mailboxId, uid } = message;
+				await this.messageService.transitionPlacement(
 					message.messageId,
 					{
 						status: MessageStatus.deleting,
-						mailboxId: message.mailboxId,
-						uid: message.uid,
+						abandonedMutation: MessageMutation.none,
+						mailboxId,
+						uid,
 					},
 					{
 						status: message.status,
 						syncStatus: message.syncStatus,
 						abandonedMutation: message.abandonedMutation,
+						...(wasDeleted ? {} : { listedAt: { mailboxId, uid } }),
 					},
 				);
-				if (restored && !wasDeleted) {
-					await this.updateThreadMessagesDeleted(
-						accountConfigId,
-						message.messageId,
-						false,
-					);
-				}
 			});
 		}
 
@@ -1249,8 +1245,8 @@ export class MessageMoveService {
 	};
 
 	/**
-	 * Hide or show every ThreadMessage row that points at this messageId, and
-	 * answer whether they were all hidden before.
+	 * Hide every ThreadMessage row that points at this messageId, and answer
+	 * whether they were all hidden before.
 	 *
 	 * A row is keyed by (threadId, messageId), so this is one row in practice —
 	 * a message filed in several folders keeps a single row, because its
@@ -1258,10 +1254,9 @@ export class MessageMoveService {
 	 * The query stays a list because the key permits more than one thread per
 	 * message and nothing enforces otherwise.
 	 */
-	private updateThreadMessagesDeleted = async (
+	private hideThreadMessages = async (
 		accountConfigId: string,
 		messageId: string,
-		isDeleted: boolean,
 	): Promise<boolean> => {
 		const rows = await this.threadMessageService.findAllByMessageId(
 			accountConfigId,
@@ -1271,7 +1266,7 @@ export class MessageMoveService {
 			await this.threadMessageService.update(
 				row.accountConfigId,
 				row.threadMessageId,
-				{ isDeleted },
+				{ isDeleted: true },
 				{
 					// Composites contain CURRENT values for condition checking
 					composites: {
@@ -1286,8 +1281,8 @@ export class MessageMoveService {
 			);
 		}
 		this.log.info(
-			{ messageId, rows: rows.length, isDeleted },
-			"Updated ThreadMessage.isDeleted",
+			{ messageId, rows: rows.length },
+			"Hid the message's ThreadMessage rows",
 		);
 		return rows.every((row) => row.isDeleted);
 	};
@@ -1368,12 +1363,8 @@ export class MessageMoveService {
 		uid: number,
 	): Promise<void> => {
 		await restoreSourcePlacement(
+			{ messageService: this.messageService },
 			{
-				messageService: this.messageService,
-				threadMessageService: this.threadMessageService,
-			},
-			{
-				accountConfigId,
 				messageId,
 				sourceMailboxId,
 				uid,
