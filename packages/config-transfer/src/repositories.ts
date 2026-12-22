@@ -3,6 +3,7 @@ import type {
 	IAccountRepository,
 	IAccountSettingRepository,
 	IAddressRepository,
+	IConfigImportRepository,
 	IFilterRepository,
 	ILabelRepository,
 	IMailboxRepository,
@@ -23,6 +24,7 @@ export interface ConfigExportRepositories {
 	mailbox: Pick<IMailboxRepository, "listAllByAccount">;
 	label: Pick<ILabelRepository, "listByAccountConfig">;
 	filter: Pick<IFilterRepository, "listByAccountConfig">;
+	configImport: Pick<IConfigImportRepository, "listByAccountConfig">;
 	/**
 	 * Not the suggest listing: that one hides an address the machine marked
 	 * `junkOnly` unless the account has corresponded with it, which is right for

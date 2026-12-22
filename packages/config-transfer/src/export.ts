@@ -16,12 +16,17 @@ import type {
 	AccountItem,
 	AddressFlags,
 	AddressItem,
+	ConfigImportItem,
 	FilterItem,
 	LabelItem,
 	MailboxItem,
 } from "@remit/data-ports";
 import { NotFoundError } from "@remit/data-ports/errors";
-import { AccountAuthType } from "@remit/domain-enums";
+import {
+	AccountAuthType,
+	ConfigImportRefKind,
+	ConfigImportState,
+} from "@remit/domain-enums";
 import type {
 	ConfigExportIdentity,
 	ConfigExportRepositories,
@@ -244,36 +249,72 @@ const toConfigLabel = (label: LabelItem): ConfigLabel => ({
 	color: label.color,
 });
 
+type AwaitedFolders = ReadonlyMap<
+	string,
+	NonNullable<ConfigFilter["actionFolder"]>
+>;
+
+/**
+ * The folder a filter moves mail into. A filter still waiting for its folder
+ * holds no mailbox id, so its folder is the one the pending import recorded.
+ */
+const actionFolderOf = (
+	filter: FilterItem,
+	index: MailboxIndex,
+	awaitedFolders: AwaitedFolders,
+): ConfigFilter["actionFolder"] => {
+	if (filter.actionMailboxId === NO_ACTION)
+		return awaitedFolders.get(filter.filterId) ?? null;
+	const accountId = index.accountOf(filter.actionMailboxId);
+	const folderPath = index.pathOf(filter.actionMailboxId);
+	return accountId === undefined || folderPath === undefined
+		? null
+		: { accountId, folderPath };
+};
+
+/** Filter id to the folder it waits for. The newest import wins, as it does in the binder. */
+const awaitedFoldersOf = (
+	imports: readonly ConfigImportItem[],
+	accounts: readonly AccountItem[],
+): AwaitedFolders => {
+	const accountIds = new Set(accounts.map((account) => account.accountId));
+	return new Map(
+		imports
+			.filter((row) => row.state === ConfigImportState.Pending)
+			.sort((a, b) => a.createdAt - b.createdAt)
+			.flatMap((row) => row.unresolvedRefs)
+			.filter(
+				(ref) =>
+					ref.kind === ConfigImportRefKind.FilterAction &&
+					accountIds.has(ref.accountId),
+			)
+			.map(
+				({ target, accountId, folderPath }) =>
+					[target, { accountId, folderPath }] as const,
+			),
+	);
+};
+
 const toConfigFilter = (
 	filter: FilterItem,
 	labelNames: ReadonlyMap<string, string>,
 	index: MailboxIndex,
-): ConfigFilter => {
-	const actionAccountId =
-		filter.actionMailboxId === NO_ACTION
-			? undefined
-			: index.accountOf(filter.actionMailboxId);
-	const actionPath =
-		filter.actionMailboxId === NO_ACTION
-			? undefined
-			: index.pathOf(filter.actionMailboxId);
-	return {
-		name: filter.name,
-		scope: filter.scope,
-		expiresAt: filter.expiresAt ?? null,
-		rule: filter.rule,
-		priority: filter.priority,
-		stop: filter.stop,
-		actionLabelName:
-			filter.actionLabelId === NO_ACTION
-				? null
-				: (labelNames.get(filter.actionLabelId) ?? null),
-		actionFolder:
-			actionAccountId === undefined || actionPath === undefined
-				? null
-				: { accountId: actionAccountId, folderPath: actionPath },
-	};
-};
+	awaitedFolders: AwaitedFolders,
+): ConfigFilter => ({
+	name: filter.name,
+	scope: filter.scope,
+	expiresAt: filter.expiresAt ?? null,
+	state: filter.state,
+	disabledReason: filter.disabledReason,
+	rule: filter.rule,
+	priority: filter.priority,
+	stop: filter.stop,
+	actionLabelName:
+		filter.actionLabelId === NO_ACTION
+			? null
+			: (labelNames.get(filter.actionLabelId) ?? null),
+	actionFolder: actionFolderOf(filter, index, awaitedFolders),
+});
 
 /**
  * The flags a user set, named one at a time. `wellknown` and `junkOnly` have no
@@ -354,7 +395,7 @@ const accountSettingsOf = (
 	settings.byAccount.get(accountId) ?? emptyAccountSettings();
 
 /**
- * Read one configuration out as a v1 document: every decision its owner made,
+ * Read one configuration out as a document: every decision its owner made,
  * no credential, and no fact IMAP will hand back on the next resync.
  *
  * The result is parsed by the format's own schema before it is returned, so a
@@ -366,7 +407,7 @@ export const readConfigForExport = async (
 	accountConfigId: string,
 	identity: ConfigExportIdentity,
 ): Promise<ReaderConfigDocument> => {
-	const [accountConfig, accounts, settingRows, labels, filters] =
+	const [accountConfig, accounts, settingRows, labels, filters, imports] =
 		await Promise.all([
 			// A configuration nobody has added an account to yet holds no row. That
 			// is an empty export, not a failure: the file is the migration safety
@@ -381,6 +422,7 @@ export const readConfigForExport = async (
 			repositories.accountSetting.listByAccountConfig(accountConfigId),
 			repositories.label.listByAccountConfig(accountConfigId),
 			repositories.filter.listByAccountConfig(accountConfigId),
+			repositories.configImport.listByAccountConfig(accountConfigId),
 		]);
 
 	const liveAccounts = accounts.filter(
@@ -402,6 +444,7 @@ export const readConfigForExport = async (
 	const labelNames = new Map(
 		labels.map((label) => [label.labelId, label.name] as const),
 	);
+	const awaitedFolders = awaitedFoldersOf(imports, liveAccounts);
 	const addresses = await readAddresses(repositories, accountConfigId);
 
 	const document: ReaderConfigDocument = {
@@ -432,7 +475,9 @@ export const readConfigForExport = async (
 			),
 		),
 		labels: labels.map(toConfigLabel),
-		filters: filters.map((filter) => toConfigFilter(filter, labelNames, index)),
+		filters: filters.map((filter) =>
+			toConfigFilter(filter, labelNames, index, awaitedFolders),
+		),
 		addressFlags: addresses
 			.filter((address) => carriesUserFlag(address.flags))
 			.map(toConfigAddressFlags),

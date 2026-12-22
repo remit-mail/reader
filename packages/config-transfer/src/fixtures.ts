@@ -3,6 +3,7 @@ import {
 	type AccountItem,
 	type AccountSettingItem,
 	type AddressItem,
+	type ConfigImportItem,
 	type FilterClauses,
 	type FilterItem,
 	filterRuleFromClauses,
@@ -26,6 +27,7 @@ export interface ConfigFixture {
 	labels: LabelItem[];
 	filters: FilterItem[];
 	addresses: AddressItem[];
+	imports?: ConfigImportItem[];
 	/** Page size for the address listing, so paging is exercised. */
 	addressPageSize?: number;
 }
@@ -277,6 +279,9 @@ export const asRepositories = (
 	},
 	filter: {
 		listByAccountConfig: async () => fixture.filters,
+	},
+	configImport: {
+		listByAccountConfig: async () => fixture.imports ?? [],
 	},
 	address: asAddressRepository(fixture),
 });
