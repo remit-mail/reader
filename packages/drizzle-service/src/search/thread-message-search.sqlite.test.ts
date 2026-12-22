@@ -1,17 +1,16 @@
 import assert from "node:assert/strict";
 import { after, before, describe, test } from "node:test";
 import type { CreateThreadMessageInput } from "@remit/data-ports";
+import { sql } from "drizzle-orm";
 import { NODE_SQLITE_LIMITS } from "../bound-parameters.js";
 import { syncStore } from "../databases.js";
 import { messageObjectsInMemory } from "../repos/message-objects.js";
-import { deriveThreadMessageId } from "../repos/thread-message.js";
 import { messageSearchTextTable } from "../schema/message-data.js";
 import { openMemorySqlite } from "../sqlite.js";
 import { createSqliteRepositories } from "../sqlite-repositories.js";
 import { applyMigrationSet } from "../test-shipped-sqlite-schema.js";
 import {
 	SearchIndex,
-	searchRowid,
 	threadMessageSearchTable,
 } from "./thread-message-search.js";
 
@@ -209,108 +208,69 @@ describe("the thread-message search index in its own database", () => {
 		assert.deepEqual(await found("zygomorphic"), [created.threadMessageId]);
 	});
 
-	// Messages of one moment whose ids pick the same slot, so all but the first
-	// indexed sit in the ones after it.
-	const createSharingSlot = async (
-		subject: string,
-		sentDate: number,
-		amount: number,
-		isWanted: (rowid: number) => boolean = () => true,
-	): Promise<string[]> => {
-		const slots = new Map<number, string[]>();
-		let messageIds: string[] = [];
-		for (let i = 0; messageIds.length < amount; i++) {
-			const messageId = `${subject}-${i}`;
-			const rowid = searchRowid(
-				sentDate,
-				deriveThreadMessageId(subject, messageId),
-			);
-			if (!isWanted(rowid)) continue;
-			messageIds = [...(slots.get(rowid) ?? []), messageId];
-			slots.set(rowid, messageIds);
-		}
+	const createAt = async (subject: string, dates: readonly number[]) => {
 		const created: string[] = [];
-		for (const messageId of messageIds) {
-			const message = await repo.create(
-				input({ threadId: subject, messageId, subject, sentDate }),
-			);
+		for (const sentDate of dates) {
+			const message = await repo.create(input({ subject, sentDate }));
 			created.push(message.threadMessageId);
 		}
 		return created;
 	};
 
-	const isLastSlot = (rowid: number) => rowid % 2048 === 2047;
+	for (const order of ["asc", "desc"] as const) {
+		test(`pages ${order} through one second by date and id while its mail is written`, async () => {
+			const subject = `steady${order}`;
+			const early = await createAt(subject, Array(4).fill(5000));
+			const late = await createAt(subject, Array(4).fill(5900));
+			const pages: string[][] = [];
+			let continuationToken: string | undefined;
+			do {
+				const page = await repo.searchByDate(
+					ACCOUNT,
+					{ query: subject },
+					{ limit: 3, order, continuationToken },
+				);
+				pages.push(page.items.map((item) => item.threadMessageId));
+				continuationToken = page.continuationToken;
+				await index.sync([...early, ...late].reverse());
+				await index.rebuild();
+			} while (continuationToken);
 
-	const onePage = async (
-		query: string,
-		order: "asc" | "desc",
-		continuationToken?: string,
-	) => {
-		const page = await repo.searchByDate(
-			ACCOUNT,
-			{ query },
-			{ limit: 1, order, continuationToken },
-		);
-		return {
-			id: page.items.at(0)?.threadMessageId,
-			next: page.continuationToken,
-		};
-	};
-
-	test("resumes past a match that is deleted between two pages", async () => {
-		const [first, second] = await createSharingSlot("anchored", 5000, 2);
-		const page = await onePage("anchored", "desc");
-		assert.equal(page.id, second);
-		await repo.delete(ACCOUNT, second);
-
-		assert.equal((await onePage("anchored", "desc", page.next)).id, first);
-	});
-
-	test("keeps a match ahead of the reader when it is written between two pages", async () => {
-		const [first, second, third] = await createSharingSlot("steady", 6000, 3);
-		const one = await onePage("steady", "asc");
-		assert.equal(one.id, first);
-		await repo.delete(ACCOUNT, first);
-		await repo.update(ACCOUNT, third, { mailboxId: "mbx-moved" });
-
-		const two = await onePage("steady", "asc", one.next);
-		const three = await onePage("steady", "asc", two.next);
-		assert.deepEqual([two.id, three.id], [second, third]);
-	});
-
-	test("resumes from a position an earlier version handed out", async () => {
-		const older = await repo.create(
-			input({ subject: "Legacy token", sentDate: 7000 }),
-		);
-		await repo.create(input({ subject: "Legacy token", sentDate: 9000 }));
-		const token = Buffer.from(
-			JSON.stringify({ v: 2, r: 0, s: 8000, id: "gone" }),
-		).toString("base64");
-
-		assert.equal(
-			(await onePage("legacy", "desc", token)).id,
-			older.threadMessageId,
-		);
-	});
-
-	test("finds a message pushed past the end of its date range", async () => {
-		const sentDate = 1_700_000_000_000;
-		const ids = await createSharingSlot("edge", sentDate, 3, isLastSlot);
-		const { items } = await repo.searchByDate(ACCOUNT, {
-			query: "edge",
-			sentBefore: sentDate + 1,
+			const seconds = [early.sort(), late.sort()];
+			assert.deepEqual(
+				pages.flat(),
+				(order === "asc" ? seconds : seconds.reverse()).flat(),
+			);
 		});
+	}
 
+	test("keeps a rowid inside its second, and refuses a second that is full", async () => {
+		const second = 1_700_000_000;
+		const hold = (number: number) =>
+			search.db.insert(threadMessageSearchTable).values({
+				rowid: sql`cast(${second * 2 ** 20 + number} as integer)`,
+				threadMessageId: `holder${number}`,
+				accountConfigId: ACCOUNT,
+				mailboxId: MAILBOX,
+				sentDate: second * 1000,
+				listId: "",
+				subject: "",
+				sender: "",
+				body: "",
+			});
+		await hold(2 ** 20 - 1);
+		const [wrapped] = await createAt("brimful", [second * 1000 + 999]);
+		const { items } = await repo.searchByDate(ACCOUNT, {
+			query: "brimful",
+			sentAfter: second * 1000,
+			sentBefore: (second + 1) * 1000,
+		});
 		assert.deepEqual(
 			items.map((item) => item.threadMessageId),
-			[...ids].reverse(),
+			[wrapped],
 		);
-	});
 
-	test("finds messages pushed past the last date a rowid carries", async () => {
-		const ids = await createSharingSlot("faraway", 2 ** 43, 3, isLastSlot);
-
-		assert.deepEqual(await found("faraway"), [...ids].reverse());
+		await assert.rejects(createAt("overfull", [second * 1000]));
 	});
 
 	test("finds mail dated before 1970 and past the last rowid", async () => {

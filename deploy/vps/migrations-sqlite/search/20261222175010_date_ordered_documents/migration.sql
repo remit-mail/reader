@@ -1,6 +1,6 @@
--- A search streams one page of matches in date order. A document's rowid
--- follows its message's sent date, so FTS5 reads matches in that order without
--- sorting them. The prefix index makes a term of up to three characters one
+-- A search streams one page of matches in date order. A document's rowid starts
+-- with the second its message was sent in, so FTS5 reads matches in that order
+-- without sorting them. The prefix index makes a term of up to three characters one
 -- lookup, where it was a merge of every word that starts with it. The ids of
 -- the thread message, the account config and the mailbox are indexed, so a
 -- search is scoped and a document found by MATCH.

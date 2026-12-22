@@ -78,46 +78,45 @@ export const clampThreadSearchLimit = (limit?: number): number => {
 
 // ─── Cursor ──────────────────────────────────────────────────────────────────
 
-// `d` is the row's place in the search index, for a page a text search read.
-type DateCursor = { s: number; id: string; d?: number };
+type DateCursor = { s: number; id: string };
 type AccountCursor = { id: string };
-type RankedDateCursor = DateCursor & { v: 2; r: number };
+type RankedDateCursor = { v: 2; r: number; s: number; id: string };
 
-type CursorRow = Pick<Row, "sentDate" | "threadMessageId"> & { rowid?: number };
-
-const encodeCursor = (cursor: DateCursor | RankedDateCursor): string =>
-	Buffer.from(JSON.stringify(cursor)).toString("base64");
-
-const encodeRankedDateCursor = (row: CursorRow & { rank: number }): string =>
-	encodeCursor({
-		v: 2,
-		r: row.rank,
-		s: row.sentDate,
-		id: row.threadMessageId,
-		d: row.rowid,
-	});
-
-const encodeDateCursor = (row: CursorRow): string =>
-	encodeCursor({ s: row.sentDate, id: row.threadMessageId, d: row.rowid });
-
-function decodeDateCursor(token: string): DateCursor {
-	const { s, id, d } = decodeToken(token, "base64");
-	if (
-		typeof s !== "number" ||
-		typeof id !== "string" ||
-		(d !== undefined && typeof d !== "number")
-	) {
-		throw new BadRequestError("Invalid continuationToken");
-	}
-	return { s, id, d };
+function encodeRankedDateCursor(
+	rank: number,
+	sentDate: number,
+	threadMessageId: string,
+): string {
+	return Buffer.from(
+		JSON.stringify({ v: 2, r: rank, s: sentDate, id: threadMessageId }),
+	).toString("base64");
 }
 
 function decodeSearchCursor(token: string): RankedDateCursor {
-	const { v, r } = decodeToken(token, "base64");
-	if (v !== 2 || typeof r !== "number") {
+	const decoded = decodeToken(token, "base64");
+	if (
+		decoded.v !== 2 ||
+		typeof decoded.r !== "number" ||
+		typeof decoded.s !== "number" ||
+		typeof decoded.id !== "string"
+	) {
 		throw new BadRequestError("Invalid continuationToken");
 	}
-	return { v, r, ...decodeDateCursor(token) };
+	return { v: 2, r: decoded.r, s: decoded.s, id: decoded.id };
+}
+
+function encodeDateCursor(sentDate: number, threadMessageId: string): string {
+	return Buffer.from(
+		JSON.stringify({ s: sentDate, id: threadMessageId }),
+	).toString("base64");
+}
+
+function decodeDateCursor(token: string): DateCursor {
+	const decoded = decodeToken(token, "base64");
+	if (typeof decoded.s !== "number" || typeof decoded.id !== "string") {
+		throw new BadRequestError("Invalid continuationToken");
+	}
+	return { s: decoded.s, id: decoded.id };
 }
 
 function encodeAccountCursor(threadMessageId: string): string {
@@ -357,7 +356,7 @@ interface PageQuery {
 	perFolder?: boolean;
 }
 
-type RankedRow = Row & { rank: number; rowid?: number };
+type RankedRow = Row & { rank: number };
 
 type RowQuery = Pick<
 	PageQuery,
@@ -427,7 +426,6 @@ const positionOf = (cursor: DateCursor | RankedDateCursor | null) =>
 				rank: "r" in cursor ? cursor.r : 0,
 				sentDate: cursor.s,
 				threadMessageId: cursor.id,
-				rowid: cursor.d,
 			}
 		: null;
 
@@ -558,9 +556,9 @@ export class DrizzleThreadMessageRepository
 		})) {
 			const rows = await this.matchedRows(query, matches);
 			const byId = new Map(rows.map((row) => [row.threadMessageId, row]));
-			for (const { threadMessageId, rank, rowid } of matches) {
+			for (const { threadMessageId, rank } of matches) {
 				const row = byId.get(threadMessageId);
-				if (row) page.push({ ...row, rank, rowid });
+				if (row) page.push({ ...row, rank });
 				if (page.length === limit) return page;
 			}
 		}
@@ -970,7 +968,9 @@ export class DrizzleThreadMessageRepository
 		return {
 			items: rows.map(toItem),
 			continuationToken:
-				hasMore && lastRow ? encodeDateCursor(lastRow) : undefined,
+				hasMore && lastRow
+					? encodeDateCursor(lastRow.sentDate, lastRow.threadMessageId)
+					: undefined,
 		};
 	}
 
@@ -1022,7 +1022,11 @@ export class DrizzleThreadMessageRepository
 			items: rows.map(toItem),
 			continuationToken:
 				rows.length === limit && lastRow
-					? encodeRankedDateCursor(lastRow)
+					? encodeRankedDateCursor(
+							lastRow.rank,
+							lastRow.sentDate,
+							lastRow.threadMessageId,
+						)
 					: undefined,
 		};
 	}
@@ -1071,11 +1075,14 @@ export class DrizzleThreadMessageRepository
 		return {
 			items: rows.map((row) => ({
 				...toItem(row),
-				position: encodeDateCursor(row),
+				position: encodeDateCursor(row.sentDate, row.threadMessageId),
 			})),
 			continuationToken:
 				rows.length === limit && rows.at(-1)
-					? encodeDateCursor(rows[rows.length - 1])
+					? encodeDateCursor(
+							rows[rows.length - 1].sentDate,
+							rows[rows.length - 1].threadMessageId,
+						)
 					: undefined,
 		};
 	}
@@ -1225,7 +1232,10 @@ export class DrizzleThreadMessageRepository
 			items: rows.map(toItem),
 			continuationToken:
 				rows.length === limit && rows.at(-1)
-					? encodeDateCursor(rows[rows.length - 1])
+					? encodeDateCursor(
+							rows[rows.length - 1].sentDate,
+							rows[rows.length - 1].threadMessageId,
+						)
 					: undefined,
 		};
 	}
@@ -1290,7 +1300,9 @@ export class DrizzleThreadMessageRepository
 		return {
 			items: rows.map(toItem),
 			continuationToken:
-				hasMore && lastRow ? encodeDateCursor(lastRow) : undefined,
+				hasMore && lastRow
+					? encodeDateCursor(lastRow.sentDate, lastRow.threadMessageId)
+					: undefined,
 		};
 	}
 
@@ -1444,7 +1456,9 @@ export class DrizzleThreadMessageRepository
 		return {
 			items: rows.map(toItem),
 			continuationToken:
-				hasMore && lastRow ? encodeDateCursor(lastRow) : undefined,
+				hasMore && lastRow
+					? encodeDateCursor(lastRow.sentDate, lastRow.threadMessageId)
+					: undefined,
 		};
 	}
 
@@ -1502,7 +1516,10 @@ export class DrizzleThreadMessageRepository
 			items: rows.map(toItem),
 			continuationToken:
 				rows.length === limit && rows.at(-1)
-					? encodeDateCursor(rows[rows.length - 1])
+					? encodeDateCursor(
+							rows[rows.length - 1].sentDate,
+							rows[rows.length - 1].threadMessageId,
+						)
 					: undefined,
 		};
 	}
@@ -1557,7 +1574,10 @@ export class DrizzleThreadMessageRepository
 			items: rows.map(toItem),
 			continuationToken:
 				rows.length === limit && rows.at(-1)
-					? encodeDateCursor(rows[rows.length - 1])
+					? encodeDateCursor(
+							rows[rows.length - 1].sentDate,
+							rows[rows.length - 1].threadMessageId,
+						)
 					: undefined,
 		};
 	}

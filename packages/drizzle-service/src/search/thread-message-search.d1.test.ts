@@ -66,12 +66,14 @@ describe("a search for a term every message holds", () => {
 					}),
 				);
 			const first = await page();
+			assert.ok(first.result.continuationToken);
 			const next = await page(first.result.continuationToken);
+			const ids = new Set<string>();
 			for (const { result, rows } of [first, next]) {
-				assert.equal(result.items.length, PAGE);
-				assert.ok(result.continuationToken);
+				for (const item of result.items) ids.add(item.threadMessageId);
 				assert.ok(rows <= PAGE * ROWS_PER_RESULT, `${rows} rows read`);
 			}
+			assert.equal(ids.size, 2 * PAGE);
 		});
 	}
 
