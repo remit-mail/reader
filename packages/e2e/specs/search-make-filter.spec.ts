@@ -150,6 +150,15 @@ test.describe("Make this a filter", () => {
 		await expect(makeFilter(page)).toBeEnabled();
 		await expectNoBlockedReason(page, NOTHING_TO_CONVERT);
 
+		// The open suggestions sit above the button. A press takes focus from the
+		// field, the list closes and the button moves out from under the pointer.
+		const suggestions = page.getByRole("listbox", {
+			name: "Search suggestions",
+		});
+		await expect(suggestions).toBeVisible();
+		await searchField(page).press("Escape");
+		await expect(suggestions).toBeHidden();
+
 		await makeFilter(page).click();
 
 		await expectBlockedReason(page, NOTHING_TO_CONVERT);

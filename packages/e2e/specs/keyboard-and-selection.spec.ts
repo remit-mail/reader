@@ -175,10 +175,10 @@ test.describe("Keyboard navigation", () => {
 	});
 });
 
-test.describe("Multi-select", () => {
-	const selectionCount = (page: Page): Locator =>
-		page.locator("[data-selection-count]");
+const selectionCount = (page: Page): Locator =>
+	page.locator("[data-selection-count]");
 
+test.describe("Multi-select", () => {
 	test("shift-click selects the range between two rows", async ({ page }) => {
 		await rows(page).nth(0).click();
 		await page.waitForURL(MAILBOX_THREAD_URL);
@@ -357,14 +357,16 @@ test.describe("Delete confirmation", () => {
 		await page.keyboard.press("x");
 		await page.keyboard.press("ControlOrMeta+a");
 
-		await expect(page.getByText(/\d+ messages? selected/)).toBeHidden();
+		await expect(selectionCount(page)).toBeHidden();
 		await expect(erasableRow(page)).toBeVisible();
 
 		// Cancelling hands the keyboard back, still pointed at the same row.
 		await page.getByRole("button", { name: "Cancel" }).click();
 		await expect(confirmation(page)).toBeHidden();
 		await page.keyboard.press("x");
-		await expect(page.getByText("1 message selected")).toBeVisible();
+		await expect(
+			erasableRow(page).getByRole("button", { name: "Deselect message" }),
+		).toBeVisible();
 	});
 
 	// Last of the cases on this message: it is gone afterwards.
