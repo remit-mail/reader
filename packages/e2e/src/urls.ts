@@ -2,26 +2,26 @@
  * URL shapes the specs wait on.
  *
  * The four lists are siblings under `/mail`, so a bare `\/mail\/[a-z0-9]+`
- * matches `/mail/brief` as readily as a folder — a wait written that way is
- * already satisfied on the brief and lets a spec go on clicking rows in the
+ * matches `/mail/inbox` as readily as a folder — a wait written that way is
+ * already satisfied there and lets a spec go on clicking rows in the
  * wrong list. These exclude the literal lists.
  */
 
 /**
  * A folder: `/mail/<mailboxId>`, never one of the named lists. The lookahead
- * spans a whole segment, so a folder genuinely named `briefing` still counts.
+ * spans a whole segment, so a folder genuinely named `inboxes` still counts.
  */
 export const MAILBOX_URL =
-	/\/mail\/(?!(?:brief|flagged|outbox)(?:[/?#]|$))[^/?#]+/;
+	/\/mail\/(?!(?:inbox|flagged|outbox)(?:[/?#]|$))[^/?#]+/;
 
-/** The daily brief, where `/mail` and `/` both land. */
-export const BRIEF_URL = /\/mail\/brief(\?|$)/;
+/** The unified inbox, where `/mail` and `/` both land. */
+export const UNIFIED_INBOX_URL = /\/mail\/inbox(\?|$)/;
 
 /**
- * A conversation open in the brief. The thread is a path segment, so "is a
- * thread open" is a question about the address rather than about a param.
+ * A conversation open in the unified inbox. The thread is a path segment, so
+ * "is a thread open" is a question about the address rather than about a param.
  */
-export const BRIEF_THREAD_URL = /\/mail\/brief\/[^/?#]+/;
+export const UNIFIED_INBOX_THREAD_URL = /\/mail\/inbox\/[^/?#]+/;
 
 /** The same, for a conversation open in the flagged list. */
 export const FLAGGED_THREAD_URL = /\/mail\/flagged\/[^/?#]+/;
@@ -55,7 +55,7 @@ export const OUTBOX_URL = /\/mail\/outbox(\?|$)/;
 
 /** A conversation open in a folder: the folder, then the thread under it. */
 export const MAILBOX_THREAD_URL =
-	/\/mail\/(?!(?:brief|flagged|outbox)(?:[/?#]|$))[^/?#]+\/[^/?#]+/;
+	/\/mail\/(?!(?:inbox|flagged|outbox)(?:[/?#]|$))[^/?#]+\/[^/?#]+/;
 
 /**
  * A folder's rows, which are the only rows in the app rendered as real anchors.

@@ -13,7 +13,7 @@
  * the organize matcher will not read message bodies, and an empty sample that
  * claims nothing matches is worse than one that says why it cannot say.
  *
- * Driven on the daily brief, the one view whose scope is nothing — a route that
+ * Driven on the unified inbox, the one view whose scope is nothing — a route that
  * already reads one mailbox answers "which folder" itself, so a typed `in:`
  * stays ordinary words there. Tablet width, where the list header owns the
  * search field, so the field and the affordance are on one surface.
@@ -41,8 +41,7 @@ const UNCOUNTABLE =
 
 /**
  * A query of facets alone has nothing to convert, and the reason names the
- * facets rather than only the gap — the brief's chips write their terms into the
- * query, so this is the state a user reaches by ticking chips.
+ * facets rather than only the gap.
  */
 const NOTHING_TO_CONVERT =
 	"Unread isn't a filter condition — add a sender or words to filter on";
@@ -59,7 +58,7 @@ const makeFilter = (page: Page): Locator =>
 const clauseChips = (page: Page): Locator =>
 	page.getByRole("button", { name: /^Edit .+ clause$/ });
 
-const openBrief = async (page: Page): Promise<void> => {
+const openUnifiedInbox = async (page: Page): Promise<void> => {
 	await page.goto("/mail");
 	await expect(listHeader(page)).toBeVisible({ timeout: 30_000 });
 };
@@ -74,7 +73,7 @@ test.describe("Make this a filter", () => {
 	test("a scoped, facetted search walks the wizard from its converted clauses", async ({
 		page,
 	}) => {
-		await openBrief(page);
+		await openUnifiedInbox(page);
 		await search(page, "in:Archive is:unread npm");
 
 		// The folder name resolves against the loaded mailboxes, which is what
@@ -141,7 +140,7 @@ test.describe("Make this a filter", () => {
 	test("a facets-only search says what is missing instead of going dead", async ({
 		page,
 	}) => {
-		await openBrief(page);
+		await openUnifiedInbox(page);
 		await search(page, "is:unread");
 
 		// Nothing disables (#477 1.7): the affordance stays pressable, and the

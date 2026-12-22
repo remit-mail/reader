@@ -421,26 +421,6 @@ test.describe("Folder lifecycle against the IMAP server", () => {
 			.getByRole("button", { name: "Delete folder and emails" })
 			.click();
 
-		// The pinned web client does not send `permanent` yet, so the server takes
-		// this as the delete that must not lose mail and keeps both.
-		await waitFor(
-			() => api.listMailboxes(run.accountId),
-			(list) =>
-				list.some(
-					(box) =>
-						box.mailboxId === folder.mailboxId && box.syncStatus === "failed",
-				),
-			{ timeoutMs: 90_000, what: `"${folderName}" to be kept` },
-		);
-		expect(await listServerSubjects(run.imapUser, folderName)).toHaveLength(
-			subjects.length,
-		);
-
-		const response = await api.deleteMailbox(run.accountId, folder.mailboxId, {
-			permanent: true,
-		});
-		expect(response.status).toBe(204);
-
 		// Folder and its mail are gone from the server — a deleted mailbox holds
 		// nothing to list, so its absence is the whole assertion.
 		await waitFor(

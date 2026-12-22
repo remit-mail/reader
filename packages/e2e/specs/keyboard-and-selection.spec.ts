@@ -10,8 +10,8 @@
 import type { Locator, Page } from "@playwright/test";
 import { ApiClient, waitFor } from "../src/api.js";
 import { expect, test } from "../src/fixtures.js";
-import { appendMessages } from "../src/imap.js";
-import { INBOX_LIST, listOnScreen } from "../src/lists.js";
+import { appendMessages, waitForServerMailbox } from "../src/imap.js";
+import { INBOX_LINK, INBOX_LIST, listOnScreen } from "../src/lists.js";
 import { readRunState } from "../src/state.js";
 import { MAILBOX_THREAD_URL, MAILBOX_URL } from "../src/urls.js";
 
@@ -52,7 +52,7 @@ const sidebar = (page: Page): Locator =>
 test.beforeEach(async ({ page, run }) => {
 	await page.goto("/mail");
 	await expect(sidebar(page)).toBeVisible({ timeout: 20_000 });
-	await sidebar(page).getByRole("link", { name: /inbox/i }).click();
+	await sidebar(page).getByRole("link", { name: INBOX_LINK }).click();
 	await page.waitForURL(MAILBOX_URL);
 	await listOnScreen(page, INBOX_LIST);
 	await expect(rows(page)).toHaveCount(run.seededSubjects.length, {
@@ -126,7 +126,7 @@ test.describe("Keyboard navigation", () => {
 			1,
 		);
 
-		await sidebar(page).getByRole("link", { name: /inbox/i }).focus();
+		await sidebar(page).getByRole("link", { name: INBOX_LINK }).focus();
 
 		for (let i = 0; i < 20; i++) {
 			if ((await focusedRowId(page)) !== null) break;
@@ -148,7 +148,7 @@ test.describe("Keyboard navigation", () => {
 			page.locator("[data-message-row] button:not([tabindex='-1'])"),
 		).toHaveCount(0);
 
-		await sidebar(page).getByRole("link", { name: /inbox/i }).focus();
+		await sidebar(page).getByRole("link", { name: INBOX_LINK }).focus();
 
 		// Walk far enough to cross the whole list. Every stop is either outside the
 		// rows entirely or a row element itself — never a control within one.
@@ -365,6 +365,26 @@ test.describe("Delete confirmation", () => {
 		await expect(confirmation(page)).toBeHidden();
 		await page.keyboard.press("x");
 		await expect(page.getByText("1 message selected")).toBeVisible();
+	});
+
+	// Last of the cases on this message: it is gone afterwards.
+	test("accepting the confirmation erases the message from the mail server", async ({
+		page,
+		run,
+	}) => {
+		await askToErase(page);
+
+		await page
+			.getByRole("button", { name: "Delete permanently", exact: true })
+			.click();
+
+		await expect(confirmation(page)).toBeHidden();
+		await waitForServerMailbox(
+			run.imapUser,
+			"Trash",
+			(subjects) => !subjects.includes(subject),
+			{ what: `"${subject}" to be erased from Trash` },
+		);
 	});
 
 	test("a delete that only moves to Trash runs at once and offers Undo", async ({
