@@ -4,6 +4,7 @@ import type { AccountItem, MailboxItem } from "@remit/data-ports";
 import type { StorageService } from "@remit/storage-service";
 import { contentHashOf } from "./content-hash.js";
 import { mailFinderFor } from "./find-mail.js";
+import { MAX_COMPARED_BYTES } from "./identify-sightings.js";
 import { eml, FakeImapServer } from "./test-helpers/fake-imap.js";
 import {
 	arriveAt,
@@ -233,11 +234,12 @@ describe("finding a stored mail in a folder", () => {
 			});
 		});
 
-		it("never when the server only sends the one that looks the same whole", async () => {
-			imap.deliver("Archive", eml({ Date: DATE }, "too large to hold"));
-			imap.sendsOnlyWhole = true;
+		it("never when the one that looks the same is too large to compare", async () => {
+			const mail = eml({ Date: DATE }, "a".repeat(MAX_COMPARED_BYTES));
+			imap.deliver("Archive", mail);
+			imap.onFetchBody = async () => assert.fail("a body was read");
 
-			assert.deepEqual(await find(eml({ Date: DATE }), { stored: true }), {
+			assert.deepEqual(await find(mail, { stored: true }), {
 				kind: "Unclear",
 			});
 		});
@@ -269,6 +271,22 @@ describe("finding a stored mail in a folder", () => {
 		imap.deliver("Archive", mail, { internalDate: new Date(0) });
 
 		assert.deepEqual(await find(mail, { stored: true }), { kind: "Unclear" });
+	});
+
+	it("asks for the envelopes of 1,200 matches 500 at a time", async () => {
+		const other = eml({ Date: DATE, Subject: "Other" });
+		for (let count = 0; count < 1200; count++) imap.deliver("Archive", other);
+
+		assert.deepEqual(await find(eml({ Date: DATE }), { stored: true }), {
+			kind: "Absent",
+		});
+		assert.deepEqual(
+			imap
+				.commands("FETCH")
+				.filter((line) => line.startsWith("FETCH Archive "))
+				.map((line) => line.split(",").length),
+			[500, 500, 200],
+		);
 	});
 
 	it("never asks for a mail without a Message-ID whose body was never stored", async () => {

@@ -22,11 +22,7 @@ import type {
 	MailboxStatusRead,
 	MailCredentials,
 } from "./types.js";
-import {
-	AnswerTooLargeError,
-	ExpungeRefusedError,
-	MailConnectionError,
-} from "./types.js";
+import { ExpungeRefusedError, MailConnectionError } from "./types.js";
 
 /**
  * Convert an envelope date into an ISO string, tolerating non-Date values.
@@ -73,19 +69,6 @@ export const toInternalDate = (value: unknown): Date | null => {
 	}
 	return new Date();
 };
-
-/**
- * How much of a body one FETCH asks for. imapflow's own 64 KiB takes a round trip
- * for each piece, so a large mail on a distant server would outlast the lock of
- * the sync round that reads it.
- */
-const BODY_PIECE_BYTES = 1024 * 1024;
-
-/** One piece, and the line that announces it. */
-const MAX_BODY_ANSWER_BYTES = BODY_PIECE_BYTES + 64 * 1024;
-
-const errorCode = (error: unknown): unknown =>
-	error instanceof Error && "code" in error ? error.code : undefined;
 
 const FLAG_CRITERIA: Record<string, Record<string, boolean>> = {
 	ALL: {},
@@ -201,9 +184,6 @@ export class ImapFlowConnection {
 	private config: ImapConnectionConfig;
 	private currentMailbox: string | null = null;
 	private currentMailboxReadOnly = true;
-	private refusedAnswer = false;
-	/** Opened for the first body that is compared, and closed with this connection. */
-	private bodyReader: ImapFlowConnection | null = null;
 
 	constructor(config: ImapConnectionConfig) {
 		this.config = config;
@@ -274,7 +254,6 @@ export class ImapFlowConnection {
 	 */
 	private attemptConnect = async (): Promise<void> => {
 		this._state = "connecting";
-		this.refusedAnswer = false;
 
 		// Determine TLS options
 		// When secure is false, STARTTLS may still be used, so we need to handle self-signed certs
@@ -305,7 +284,6 @@ export class ImapFlowConnection {
 			// Disable auto IDLE to work around servers that don't handle IDLE correctly
 			// This is equivalent to node-imap's forceNoop: true
 			disableAutoIdle: true,
-			maxResponseSize: this.config.maxAnswerBytes,
 			logger: false, // Disable verbose logging
 		});
 
@@ -315,9 +293,8 @@ export class ImapFlowConnection {
 			this.currentMailbox = null;
 		});
 
-		this.client.on("error", (error: unknown) => {
+		this.client.on("error", () => {
 			this._state = "error";
-			this.refusedAnswer = errorCode(error) === "ResponseTooLarge";
 		});
 
 		await this.client.connect();
@@ -346,9 +323,6 @@ export class ImapFlowConnection {
 	 * Disconnect from the IMAP server
 	 */
 	disconnect = async (): Promise<void> => {
-		await this.bodyReader?.disconnect();
-		this.bodyReader = null;
-
 		if (!this.client) {
 			return;
 		}
@@ -774,92 +748,6 @@ export class ImapFlowConnection {
 	 * @returns The raw message body, or null when the UID FETCH matched no message
 	 */
 	fetchMessageBody = async (uid: number): Promise<Buffer | null> => {
-		const content = await this.downloadBody(uid);
-		if (!content) return null;
-		const chunks: Buffer[] = [];
-		for await (const chunk of content) {
-			chunks.push(chunk);
-		}
-		return Buffer.concat(chunks);
-	};
-
-	/**
-	 * See {@link IImapConnection}. imapflow holds each answer whole, and refuses one
-	 * that is too large only by ending the connection. So bodies are read here over a
-	 * second connection with a limit, and the first one keeps its folder open.
-	 */
-	streamMessageBody = async (
-		uid: number,
-	): Promise<AsyncIterable<Buffer> | null> => {
-		this.ensureConnected();
-		const { currentMailbox, client } = this;
-
-		if (!currentMailbox || !client?.mailbox) {
-			throw new Error("No mailbox selected");
-		}
-		const uidValidity = Number(client.mailbox.uidValidity);
-
-		this.bodyReader ??= new ImapFlowConnection({
-			...this.config,
-			maxAnswerBytes: MAX_BODY_ANSWER_BYTES,
-		});
-		const reader = this.bodyReader;
-		if (!reader.isConnected) {
-			await reader.connect().catch((error: unknown) => {
-				throw this.secondLoginFailure(error);
-			});
-		}
-		const box = await reader.openBox(currentMailbox, true, true);
-		if (box.uidvalidity !== uidValidity) {
-			throw new Error(
-				`UIDVALIDITY of ${currentMailbox} changed while a mail in it was compared`,
-			);
-		}
-		return reader.downloadInPieces(uid);
-	};
-
-	/**
-	 * A pooled connection outlives the access token it was opened with, so a refused
-	 * second login says nothing about the account. This connection closes too, and
-	 * the retry of the queue opens a new one with new credentials.
-	 */
-	private secondLoginFailure = (error: unknown): unknown => {
-		if (!(error instanceof MailConnectionError) || error.kind !== "auth") {
-			return error;
-		}
-		this.client?.close();
-		return new MailConnectionError(
-			"network",
-			"The mail server refused a second login with the credentials of an open connection",
-			error,
-		);
-	};
-
-	private downloadInPieces = async (
-		uid: number,
-	): Promise<AsyncIterable<Buffer> | null> => {
-		// A mail of exactly one piece looks like the first of many. A server that
-		// ignores the range sends it again until imapflow sees an overflow.
-		const explain = (error: unknown): unknown =>
-			this.refusedAnswer || errorCode(error) === "DownloadOverflow"
-				? new AnswerTooLargeError(uid)
-				: error;
-		const content = await this.downloadBody(uid).catch((error: unknown) => {
-			throw explain(error);
-		});
-		if (!content) return null;
-		return (async function* () {
-			try {
-				yield* content;
-			} catch (error) {
-				throw explain(error);
-			}
-		})();
-	};
-
-	private downloadBody = async (
-		uid: number,
-	): Promise<AsyncIterable<Buffer> | null> => {
 		this.ensureConnected();
 		const { client } = this;
 
@@ -871,16 +759,13 @@ export class ImapFlowConnection {
 			throw new Error("No mailbox selected");
 		}
 
-		const result = await client.download(String(uid), undefined, {
-			uid: true,
-			chunkSize: BODY_PIECE_BYTES,
-		});
+		const message = await client.fetchOne(
+			String(uid),
+			{ uid: true, source: true },
+			{ uid: true },
+		);
+		if (message && message.source) return message.source;
 
-		return result?.content ?? this.noBody(client, uid);
-	};
-
-	/** An empty answer means that the mail is gone, unless the connection is. */
-	private noBody = (client: ImapFlow, uid: number): null => {
 		if (!client.usable || !client.mailbox) {
 			throw new MailConnectionError(
 				"network",

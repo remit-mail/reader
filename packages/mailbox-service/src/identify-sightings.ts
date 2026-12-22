@@ -10,7 +10,7 @@ import {
 	isStorageNotFoundError,
 	type StorageService,
 } from "@remit/storage-service";
-import { contentHashOf, contentHashOfStream } from "./content-hash.js";
+import { contentHashOf } from "./content-hash.js";
 import {
 	confirmDepartures,
 	type Departures,
@@ -27,7 +27,7 @@ import {
 	resolveSighting,
 	type SightedMail,
 } from "./mail-identity.js";
-import { AnswerTooLargeError, type IImapConnection } from "./types.js";
+import type { IImapConnection } from "./types.js";
 
 /** A stored mail whose content can be held against that of a mail on the server. */
 export type StoredMail = MailFacts &
@@ -71,32 +71,22 @@ export const storedHashOf = async (
 	return contentHash;
 };
 
-export type ServedHash =
-	| { kind: "Hash"; hash: string }
-	/** The server sent more than the piece it was asked for, so nothing was compared. */
-	| { kind: "Unreadable" }
-	/** The server no longer holds the mail. */
-	| { kind: "MailGone" };
+/**
+ * The largest mail whose content is compared. It is held whole for that, and the
+ * hosted worker has 128 MiB for everything it does.
+ */
+export const MAX_COMPARED_BYTES = 10 * 1024 * 1024;
 
-/** The content hash of a mail in the open folder, taken while the mail arrives. */
-export const servedHashOf = async (
-	connection: Pick<IImapConnection, "streamMessageBody">,
-	uid: number,
-): Promise<ServedHash> => {
-	try {
-		const body = await connection.streamMessageBody(uid);
-		if (body === null) return { kind: "MailGone" };
-		return { kind: "Hash", hash: await contentHashOfStream(body) };
-	} catch (error) {
-		if (error instanceof AnswerTooLargeError) return { kind: "Unreadable" };
-		throw error;
-	}
-};
+/** By the size in the envelope. A size of 0 means that the server did not say it. */
+export const isTooLargeToCompare = ({
+	rfc822Size,
+}: Pick<MailFacts, "rfc822Size">): boolean =>
+	rfc822Size === 0 || rfc822Size > MAX_COMPARED_BYTES;
 
 export type ContentMatch<T extends StoredMail> =
 	| { kind: "Same"; row: T }
 	| { kind: "Different" }
-	/** The content could not be read, so any of the rows may hold this mail. */
+	/** The mail is too large to compare, so any of the rows may hold it. */
 	| { kind: "Undecided" }
 	/** The server no longer holds the mail that was to be compared. */
 	| { kind: "MailGone" };
@@ -106,13 +96,24 @@ export type ContentMatch<T extends StoredMail> =
  * is downloaded only when a row has a hash to hold it against. A row that has
  * neither a hash nor a stored body is the same mail when the envelopes and sizes
  * are equal.
+ *
+ * The size is checked before a stored body is read or the server is asked.
  */
 export const matchContent = async <T extends StoredMail>(
 	deps: ContentComparisonDeps,
 	mail: MailFacts,
 	rows: readonly T[],
-	readServedHash: () => Promise<ServedHash>,
+	download: () => Promise<Buffer | null>,
 ): Promise<ContentMatch<T>> => {
+	const stored = rows.filter((row) => row.contentHash ?? row.bodyStorageKey);
+	if (stored.length > 0 && isTooLargeToCompare(mail)) {
+		deps.log.warn(
+			{ messageIds: stored.map((row) => row.messageId) },
+			"A mail is too large to compare with these rows",
+		);
+		return { kind: "Undecided" };
+	}
+
 	const hashes = new Map<string, string>();
 	for (const row of rows) {
 		const hash = await storedHashOf(deps, row);
@@ -120,16 +121,10 @@ export const matchContent = async <T extends StoredMail>(
 	}
 
 	if (hashes.size > 0) {
-		const served = await readServedHash();
-		if (served.kind === "MailGone") return served;
-		if (served.kind === "Unreadable") {
-			deps.log.warn(
-				{ messageIds: [...hashes.keys()] },
-				"The server sent more of a mail than it was asked for, so it was not compared with these rows",
-			);
-			return { kind: "Undecided" };
-		}
-		const same = rows.find((row) => hashes.get(row.messageId) === served.hash);
+		const raw = await download();
+		if (raw === null) return { kind: "MailGone" };
+		const hash = contentHashOf(raw);
+		const same = rows.find((row) => hashes.get(row.messageId) === hash);
 		if (same) return { kind: "Same", row: same };
 	}
 
@@ -170,7 +165,7 @@ export type SightingIdentity =
 	| { kind: "NotYet" };
 
 export interface IdentifySightingsDeps {
-	connection: Pick<IImapConnection, "openBox" | "search" | "streamMessageBody">;
+	connection: Pick<IImapConnection, "openBox" | "search" | "fetchMessageBody">;
 	mailboxService: Pick<IMailboxRepository, "get">;
 	messageService: Pick<
 		IMessageRepository,
@@ -282,9 +277,9 @@ export const identifySightings = async (
 	const unknown = unlisted.filter((mail) => !identities.has(mail.uid));
 
 	let bodiesDownloaded = 0;
-	const readServedHash = (uid: number) => async () => {
+	const download = (uid: number) => async () => {
 		bodiesDownloaded += 1;
-		return servedHashOf(deps.connection, uid);
+		return deps.connection.fetchMessageBody(uid);
 	};
 
 	// A row is one mail: once a sighting took it, no other one can. A view of
@@ -319,7 +314,7 @@ export const identifySightings = async (
 						deps,
 						mail,
 						verdict.rows,
-						readServedHash(mail.uid),
+						download(mail.uid),
 					);
 					if (match.kind === "MailGone") return { kind: "NotYet" };
 					if (match.kind === "Same") {

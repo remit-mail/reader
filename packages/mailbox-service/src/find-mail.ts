@@ -4,10 +4,11 @@ import type {
 	MailboxItem,
 } from "@remit/data-ports";
 import { isValidMessageId } from "@remit/data-ports/id";
+import { contentHashOf } from "./content-hash.js";
 import {
 	type ContentComparisonDeps,
+	isTooLargeToCompare,
 	matchContent,
-	servedHashOf,
 	storedBodyOf,
 	storedHashOf,
 } from "./identify-sightings.js";
@@ -23,7 +24,7 @@ export type MailSearch =
 	| { kind: "Found"; uid: number }
 	/**
 	 * The folder may hold the mail. Either it holds one that looks the same and has
-	 * other content, or content that could not be read. Or the mail has nothing the
+	 * other content, or is too large to compare. Or the mail has nothing the
 	 * server can search for, so finding none says nothing. There is no UID here,
 	 * because nothing proves it and a row bound to it would later delete that mail.
 	 * The row stays as well.
@@ -81,6 +82,12 @@ const storedRowOf = async (
 };
 
 const DAY_MS = 24 * 60 * 60 * 1000;
+
+/**
+ * A search by arrival day can match thousands of mails, and Dovecot refuses a
+ * FETCH that names 15,000 of them.
+ */
+const ENVELOPES_PER_FETCH = 500;
 
 const SPACES = /[ \t\r\n]+/;
 
@@ -154,7 +161,7 @@ export const isStoredMailAt = async (
 	deps: FindMailDeps,
 	account: AccountScope,
 	messageId: string,
-	connection: Pick<IImapConnection, "fetchMessages" | "streamMessageBody">,
+	connection: Pick<IImapConnection, "fetchMessages" | "fetchMessageBody">,
 	uid: number,
 ): Promise<"Yes" | "No" | "Unrecognisable"> => {
 	const row = await storedRowOf(deps, account, messageId);
@@ -166,12 +173,13 @@ export const isStoredMailAt = async (
 
 	const [served] = await connection.fetchMessages([uid]);
 	if (!served?.envelope) return "No";
-	if (named && isSameEnvelopeAndSize(sightedMailOf(served), row)) return "Yes";
+	const mail = sightedMailOf(served);
+	if (named && isSameEnvelopeAndSize(mail, row)) return "Yes";
 	const contentHash = await storedHashOf(deps, row);
 	if (contentHash === undefined) return "No";
-	const content = await servedHashOf(connection, uid);
-	if (content.kind === "Unreadable") return "Unrecognisable";
-	return content.kind === "Hash" && content.hash === contentHash ? "Yes" : "No";
+	if (isTooLargeToCompare(mail)) return "Unrecognisable";
+	const body = await connection.fetchMessageBody(uid);
+	return body !== null && contentHashOf(body) === contentHash ? "Yes" : "No";
 };
 
 /**
@@ -224,16 +232,20 @@ export const mailFinderFor = (
 		const uids = await searchLikely(connection, row, dateText);
 		if (uids.length === 0 && named && isFindable) return { kind: "Absent" };
 
-		const hits = await connection.fetchEnvelopeSnapshots(uids);
-		if (hits.filter((hit) => hit.envelope).length < uids.length) {
-			throw new Error(
-				`FETCH returned no envelope for some of the mail found in ${fullPath}`,
+		const likely: SightedMail[] = [];
+		for (let start = 0; start < uids.length; start += ENVELOPES_PER_FETCH) {
+			const asked = uids.slice(start, start + ENVELOPES_PER_FETCH);
+			const hits = await connection.fetchEnvelopeSnapshots(asked);
+			if (hits.filter((hit) => hit.envelope).length < asked.length) {
+				throw new Error(
+					`FETCH returned no envelope for some of the mail found in ${fullPath}`,
+				);
+			}
+			likely.push(
+				...hits.map(sightedMailOf).filter((mail) => couldBeSameMail(mail, row)),
 			);
 		}
-		const likely = hits
-			.map(sightedMailOf)
-			.filter((mail) => couldBeSameMail(mail, row))
-			.sort((a, b) => b.uid - a.uid);
+		likely.sort((a, b) => b.uid - a.uid);
 
 		const others =
 			likely.length > 0 &&
@@ -268,7 +280,7 @@ export const mailFinderFor = (
 				return { kind: "Found", uid: mail.uid };
 			}
 			const match = await matchContent(deps, mail, [row], () =>
-				servedHashOf(connection, mail.uid),
+				connection.fetchMessageBody(mail.uid),
 			);
 			if (match.kind === "Same") return { kind: "Found", uid: mail.uid };
 			if (match.kind === "MailGone") {

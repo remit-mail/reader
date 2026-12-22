@@ -1,4 +1,3 @@
-import { Readable } from "node:stream";
 import { simpleParser } from "mailparser";
 import { statusOrThrow } from "../mailbox-status.js";
 import type {
@@ -16,7 +15,6 @@ import type {
 	ImapNamespaces,
 	MailboxStatusRead,
 } from "../types.js";
-import { AnswerTooLargeError } from "../types.js";
 
 interface StoredMessage {
 	raw: Buffer;
@@ -147,8 +145,6 @@ export class FakeImapServer {
 	uidplus = true;
 	namespacePrefix = "";
 	connections = 0;
-	/** Whether the server ignores the range of a FETCH, and every mail is large. */
-	sendsOnlyWhole = false;
 	onFetchBody: (uid: number) => Promise<void> = async () => {};
 
 	addFolder(
@@ -600,16 +596,6 @@ export class FakeImapConnection implements IImapConnection {
 		this.server.run("BODY", `${this.selected} ${uid}`);
 		await this.server.onFetchBody(uid);
 		return this.open().messages.get(uid)?.raw ?? null;
-	};
-
-	streamMessageBody = async (
-		uid: number,
-	): Promise<AsyncIterable<Buffer> | null> => {
-		if (this.server.sendsOnlyWhole && this.open().messages.has(uid)) {
-			throw new AnswerTooLargeError(uid);
-		}
-		const raw = await this.fetchMessageBody(uid);
-		return raw && Readable.from([raw.subarray(0, 50), raw.subarray(50)]);
 	};
 
 	async *fetchMessageBodies(

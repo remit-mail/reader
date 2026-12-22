@@ -47,6 +47,7 @@ const arrange = async (
 		permanent?: boolean;
 		olderCopyInTrash?: boolean;
 		unnamed?: boolean;
+		body?: string;
 	} = {},
 ): Promise<Arranged> => {
 	const w = await store.world();
@@ -55,7 +56,7 @@ const arrange = async (
 		specialUse: MailboxSpecialUse.Trash,
 	});
 	const seeded = options.unnamed
-		? await w.unnamedMessage(inbox)
+		? await w.unnamedMessage(inbox, options.body)
 		: await w.message(inbox);
 	if (options.olderCopyInTrash)
 		w.imap.deliver("Trash", mail(seeded.messageIdHeader));
@@ -738,9 +739,12 @@ describe("a permanent delete", () => {
 		});
 	});
 
-	it("gives back a mail without a Message-ID that the server only sends whole", async () => {
-		const a = await arrange({ permanent: true, unnamed: true });
-		a.w.imap.sendsOnlyWhole = true;
+	it("gives back a mail without a Message-ID that is too large to compare", async () => {
+		const a = await arrange({
+			permanent: true,
+			unnamed: true,
+			body: "a".repeat(10 * 1024 * 1024),
+		});
 
 		await run(a);
 

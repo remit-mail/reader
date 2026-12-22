@@ -47,16 +47,6 @@ export class ExpungeRefusedError extends Error {
 	}
 }
 
-/** The mail server answered with more than it was asked for, and the answer was refused. */
-export class AnswerTooLargeError extends Error {
-	constructor(uid: number) {
-		super(
-			`The mail server sent more of message UID ${uid} than it was asked for`,
-		);
-		this.name = "AnswerTooLargeError";
-	}
-}
-
 /**
  * IMAP connection configuration
  */
@@ -73,11 +63,6 @@ export interface ImapConnectionConfig {
 	};
 	/** Connection and greeting timeout in milliseconds */
 	connTimeout?: number;
-	/**
-	 * The largest answer to accept. A larger one is refused when the server
-	 * announces it, before any of it is held, and that ends the connection.
-	 */
-	maxAnswerBytes?: number;
 }
 
 /**
@@ -311,14 +296,6 @@ export interface IImapConnection {
 	 */
 	fetchEnvelopeSnapshots(uids: number[]): Promise<ImapEnvelopeSnapshot[]>;
 	fetchMessageBody(uid: number): Promise<Buffer | null>;
-	/**
-	 * The same body in pieces, each fetched once the one before it was taken, so a
-	 * large mail passes through without being held. Null when the UID matches no
-	 * message. Throws {@link AnswerTooLargeError}, here or at a later piece, when the
-	 * server sends more than the piece it is asked for. This connection and its open
-	 * folder stay usable then.
-	 */
-	streamMessageBody(uid: number): Promise<AsyncIterable<Buffer> | null>;
 	/**
 	 * Fetch full message bodies for many UIDs in ONE pipelined ranged UID FETCH.
 	 * Yields `{ uid, source }` per message. Requires a mailbox to be open (one
