@@ -84,6 +84,16 @@ export const openStore = async () => {
 			NODE_SQLITE_LIMITS,
 			messageObjectsInMemory(),
 		),
+		/** What the forwarded-message repair leaves for a message it has to read again. */
+		queueStructureRefetch: (messageId: string): void => {
+			const mail = openSqlite({ filename, mode: "open" });
+			mail.sqlite
+				.prepare(
+					"INSERT INTO body_structure_refetch (message_id, created_at, updated_at) VALUES (?, 1, 1)",
+				)
+				.run(messageId);
+			mail.close();
+		},
 		storage: (): StorageService =>
 			createFilesystemStorageService(
 				join(dir, `storage-${++storages}`),
@@ -287,6 +297,7 @@ export const syncFolder = async (
 	account: Pick<AccountItem, "accountId" | "accountConfigId">,
 	mailbox: Pick<MailboxItem, "mailboxId">,
 	imap: FakeImapServer,
+	storage: StorageService = store.storage(),
 ): Promise<string[]> => {
 	const connection = imap.connection();
 	const service = new MessageSyncService(
@@ -298,6 +309,7 @@ export const syncFolder = async (
 		store.address,
 		store.threadMessage,
 		new SyncWarningService(store.syncWarning),
+		storage,
 		silentLog,
 		store.flagPush,
 		store.messageFlag,

@@ -234,31 +234,36 @@ export const buildListThreadMessagesOptions = (query: {
 	excludeDeleted: true,
 });
 
+const sameMailKey = (
+	row: Pick<ThreadMessageItem, "messageIdHeader" | "sentDate">,
+): string | undefined =>
+	row.messageIdHeader !== undefined && isValidMessageId(row.messageIdHeader)
+		? `${row.sentDate} ${row.messageIdHeader.trim()}`
+		: undefined;
+
 /**
  * Collapse rows that are the same piece of mail to one entry.
  *
- * A ThreadMessage row is keyed by (threadId, messageId), and a messageId is
- * derived from the account plus the RFC 5322 Message-ID, so the same mail
- * synced from two folders is one row — the mailbox a thread spans is not what
- * duplicates it. `MessageMoveService.copyMessage` is the exception: a copy is a
- * per-folder placement with its own derived id (`deriveCopyMessageId`), so a
- * copied message is a second row in the same thread carrying the same
- * `messageIdHeader`. Reading the whole thread rather than one mailbox of it
- * (#46) is what makes both rows visible at once, and two entries for one message
- * is never what a conversation should show.
+ * A mail has a row per folder that holds it — a copy, a mail filed twice, a mail
+ * you sent to yourself — and reading the whole thread rather than one mailbox of
+ * it (#46) makes them all visible at once. Two entries for one message is never
+ * what a conversation should show.
+ *
+ * One mail is one Message-ID and one Date. Two different mails can share a
+ * Message-ID, and both are shown; a mailing list that sends a mail back with a
+ * changed subject keeps the Date, and that shows once.
  *
  * The oldest row wins, so the original outlives the copy, with `threadMessageId`
  * breaking ties. Both are independent of sort order, so `asc` and `desc` keep
  * the same message rather than each keeping a different copy of it.
  *
- * A row without a usable `messageIdHeader` is never merged: the fallback
- * identity for headerless mail is per-row by construction, so two such rows are
- * two distinct messages.
+ * A row without a usable `messageIdHeader` is never merged: a Date alone does
+ * not make two rows one mail.
  */
 export const dedupeThreadMessages = <
 	T extends Pick<
 		ThreadMessageItem,
-		"threadMessageId" | "messageIdHeader" | "createdAt"
+		"threadMessageId" | "messageIdHeader" | "sentDate" | "createdAt"
 	>,
 >(
 	rows: T[],
@@ -266,22 +271,22 @@ export const dedupeThreadMessages = <
 	const winners = new Map<string, T>();
 
 	for (const row of rows) {
-		if (!isValidMessageId(row.messageIdHeader)) continue;
-		const header = (row.messageIdHeader as string).trim();
-		const held = winners.get(header);
+		const key = sameMailKey(row);
+		if (key === undefined) continue;
+		const held = winners.get(key);
 		if (
 			!held ||
 			row.createdAt < held.createdAt ||
 			(row.createdAt === held.createdAt &&
 				row.threadMessageId < held.threadMessageId)
 		) {
-			winners.set(header, row);
+			winners.set(key, row);
 		}
 	}
 
 	return rows.filter((row) => {
-		if (!isValidMessageId(row.messageIdHeader)) return true;
-		return winners.get((row.messageIdHeader as string).trim()) === row;
+		const key = sameMailKey(row);
+		return key === undefined || winners.get(key) === row;
 	});
 };
 

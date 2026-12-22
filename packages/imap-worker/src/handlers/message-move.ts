@@ -5,11 +5,16 @@ import {
 	MessageSyncStatus,
 } from "@remit/domain-enums";
 import {
+	awaitsMoveBetween,
 	guardConnectionCursor,
 	type IImapConnection,
 	isCursorRebuildNeeded,
+	isMessageGoneFromOpenMailbox,
 	MailboxCursorPausedError,
+	type MailFinder,
+	mailFinderFor,
 	restoreSourcePlacement,
+	type SearchedFolder,
 } from "@remit/mailbox-service";
 import { isAccountDeleted } from "../account-check.js";
 import type { ProcessContext } from "../context.js";
@@ -18,8 +23,8 @@ import type { MessageMoveEvent, SyncMessagesEvent } from "../events.js";
 import { findMailboxRow } from "../mailbox-row.js";
 import { withOAuthLifecycle } from "../with-oauth-lifecycle.js";
 import { buildLifecycleDeps } from "../with-oauth-lifecycle-deps.js";
+import { mayStillExist } from "./departed-message.js";
 import { resolveExhaustedMessageMoveFailure } from "./message-move-terminal.js";
-import { probeableMessageIdHeader } from "./probe-message-id.js";
 
 type EmitSyncMessages = (
 	event: Omit<SyncMessagesEvent, "eventId" | "timestamp">,
@@ -60,54 +65,16 @@ export const emitMailboxResync = async (
 };
 
 /**
- * SEARCH a mailbox for copies of a message identified by its RFC822 Message-ID
- * header and answer the HIGHEST matching uid. Read-only (EXAMINE, not SELECT) —
- * this is a verification probe, never a write. `null` when nothing matched.
- *
- * The highest uid is the freshly delivered copy only when one exists; deciding
- * that it does is the caller's job, not this function's. Every probe in this
- * package wants the highest: uids ascend with arrival inside a UIDVALIDITY, so a
- * copy that has just landed outranks every copy of the same Message-ID the
- * folder already held. Where nothing was delivered, the highest is simply the
- * newest pre-existing copy, and a caller that has not ruled that case out binds
- * itself to unrelated mail.
- * One Message-ID can have several server copies in one account (a sieve
- * `fileinto` + `keep`, a resend, a repeated COPY — `deriveCopyMessageId` reuses
- * the row, so the second copy is a second server COPY), while `deriveMessageId`
- * is folder-independent and gives them one local row. Taking the lowest bound
- * the fresh copy's row to an older copy's uid and orphaned the fresh one, which
- * a later delete or Empty Trash then expunged by the wrong uid (issue #1122).
- *
- * The maximum is computed rather than read off the tail: RFC 3501 leaves the
- * order of a SEARCH response unspecified, so "last returned" is not "highest".
- */
-export const searchMailboxForHighestMessageIdUid = async (
-	connection: IImapConnection,
-	mailboxPath: string,
-	messageIdHeader: string,
-): Promise<number | null> => {
-	await connection.openBox(mailboxPath, true);
-	const uids = await connection.search([
-		["HEADER", "Message-ID", messageIdHeader],
-	]);
-	if (uids.length === 0) return null;
-	return uids.reduce((highest, uid) => (uid > highest ? uid : highest));
-};
-
-/**
- * Which side of a paused mutation the server actually holds the message on.
- * `gone` is an answer both folders gave; `unprobeable` is the row that carries
- * no Message-ID header, where the server was never asked and its silence says
- * nothing.
+ * What the server says about a mutation that a paused cursor interrupted.
+ * `gone` is an answer both folders gave.
  */
 export type PausedPlacement =
 	| { kind: "at-source" }
-	| { kind: "at-destination"; uid: number }
 	| { kind: "gone" }
-	| { kind: "unprobeable" };
+	| { kind: "unproven"; reason: string };
 
 /**
- * Ask the server, by Message-ID, which folder holds a message whose mutation a
+ * Ask the server which folder holds a message whose mutation a
  * paused cursor interrupted (issue #1203).
  *
  * Reached only on a redelivery, where "the command never left" has stopped
@@ -118,21 +85,21 @@ export type PausedPlacement =
  *
  * The SOURCE is asked first and a hit ends it, the gate `confirmTrashMoveUid`
  * documents (#1122): where the mutation never ran, every hit at the destination
- * is an older copy of the same Message-ID — a sieve `fileinto` + `keep`, a
- * multi-label store, a resend — that `deriveMessageId` folds into this one local
- * row, and binding to it hands a later delete somebody else's uid.
+ * is an older copy of the same mail — a sieve `fileinto` + `keep`, a multi-label
+ * store — and binding to it hands a later delete that copy's uid.
  *
  * The source's silence, however, is not the mirror image of its hit. Every
  * caller here reaches this on a paused cursor, which means the source's
  * UIDVALIDITY has moved and the folder may have been recreated holding nothing
  * it held before — so "not at the source" is an answer about the folder, not
- * about our mutation, and `at-destination` is a sighting rather than a
- * confirmation. Callers settle it as unproven; see `settlePausedMove`.
+ * about our mutation, and a hit at the destination is a sighting rather than a
+ * confirmation. That is `unproven`, and so is the row nothing can be searched by,
+ * where the server was never asked and its silence says nothing.
  *
  * Identity, not position, is what makes this askable at all: a paused cursor
  * means the source's UIDVALIDITY has moved, so every stored uid for it names
- * something else, but a SEARCH by header is independent of the axis and answers
- * the same question the cursor rebuild itself matches rows by. For that reason
+ * something else, but a search for the mail itself is independent of the axis and
+ * answers the same question the cursor rebuild matches rows by. For that reason
  * the caller passes the UNGUARDED connection — a `guardConnectionCursor` wrap
  * refuses to open the mailbox at all, and it is bound to the source's snapshot
  * anyway, so opening the destination through it would trip that mailbox too.
@@ -140,31 +107,37 @@ export type PausedPlacement =
 export const probePausedPlacement = async (
 	connection: IImapConnection,
 	input: {
-		messageIdHeader: string | undefined;
-		sourceMailboxPath: string;
-		destinationMailboxPath: string | undefined;
+		findMail: MailFinder;
+		source: SearchedFolder;
+		destination: SearchedFolder;
 	},
 ): Promise<PausedPlacement> => {
-	const { messageIdHeader, sourceMailboxPath, destinationMailboxPath } = input;
-	if (!messageIdHeader) return { kind: "unprobeable" };
+	const { findMail, source, destination } = input;
 
-	const atSource = await searchMailboxForHighestMessageIdUid(
-		connection,
-		sourceMailboxPath,
-		messageIdHeader,
-	);
-	if (atSource !== null) return { kind: "at-source" };
+	const atSource = await findMail(connection, source);
+	switch (atSource.kind) {
+		case "Found":
+			return { kind: "at-source" };
+		case "Unsearchable":
+			return {
+				kind: "unproven",
+				reason: "no Message-ID and no stored body to ask either folder with",
+			};
+		case "Unclear":
+			return {
+				kind: "unproven",
+				reason: "the source holds this mail with other content",
+			};
+	}
 
-	if (!destinationMailboxPath) return { kind: "gone" };
-
-	const atDestination = await searchMailboxForHighestMessageIdUid(
-		connection,
-		destinationMailboxPath,
-		messageIdHeader,
-	);
-	return atDestination === null
+	const atDestination = await findMail(connection, destination);
+	return atDestination.kind === "Absent"
 		? { kind: "gone" }
-		: { kind: "at-destination", uid: atDestination };
+		: {
+				kind: "unproven",
+				reason:
+					"the destination holds this mail but the source's uid axis has moved, so the sighting does not prove this mutation ran",
+			};
 };
 
 /**
@@ -243,11 +216,11 @@ export const handleMessageMove = async (
 		message: messageService,
 		threadMessage: threadMessageService,
 		mailbox: mailboxService,
+		storage: storageService,
 		secrets,
 	} = ctx.client;
 
-	const { accountId, messageId, sourceMailboxId, destinationMailboxId, uid } =
-		event;
+	const { accountId, messageId, sourceMailboxId, destinationMailboxId } = event;
 
 	log.info(
 		{
@@ -269,6 +242,14 @@ export const handleMessageMove = async (
 		return;
 	}
 
+	// The folder before the row: a cursor rebuild renumbers the rows before it
+	// returns the folder to normal, so a row read after a normal folder never
+	// carries a UID of the axis before it.
+	const source = await findMailboxRow(
+		mailboxService,
+		accountId,
+		sourceMailboxId,
+	);
 	const [message] = await messageService.get([messageId]);
 
 	// The message row is already gone — some other reconciliation path deleted
@@ -288,17 +269,19 @@ export const handleMessageMove = async (
 	// marker to find missing (unlike FLAG_PUSH and PLACEMENT_MOVE_PUSH), so the
 	// row's own pending marker is what stands in for one.
 	//
-	// `moving` specifically, not the shared unsettled predicate: the question is
-	// whether THIS move is still outstanding, and a row a delete has since
-	// claimed is `deleting` — work that belongs to MESSAGE_DELETE, and a state
-	// this move must not read as its own to finish.
-	if (message.status !== MessageStatus.moving) {
+	// THIS move, not any: a row a delete has since claimed is `deleting`, and one
+	// a later move claimed names other folders. Neither is this move's to finish.
+	if (!awaitsMoveBetween(message, sourceMailboxId, destinationMailboxId)) {
 		log.info(
 			{ accountId, messageId, uid: message.uid, status: message.status },
-			"Skipping MESSAGE_MOVE: the move already settled against confirmed IMAP state",
+			"Skipping MESSAGE_MOVE: the row no longer waits for this move",
 		);
 		return;
 	}
+
+	// The row's own UID, never the event's: a cursor rebuild since the enqueue
+	// gave the mail another one, and the event's names another mail now.
+	const { uid } = message;
 
 	await withOAuthLifecycle(
 		buildLifecycleDeps(secrets, accountService, ctx.oauth),
@@ -313,11 +296,6 @@ export const handleMessageMove = async (
 			// names the destination with a uid from a folder that no longer exists,
 			// and nothing else settles it. It is reconciled away, and the destination
 			// resync re-projects the message if the MOVE did land there.
-			const source = await findMailboxRow(
-				mailboxService,
-				accountId,
-				sourceMailboxId,
-			);
 			if (source.kind === "gone") {
 				const reconciled = await messageService.deleteIfPlacement(messageId, {
 					status: message.status,
@@ -346,6 +324,12 @@ export const handleMessageMove = async (
 				mailboxService,
 				accountId,
 				destinationMailboxId,
+			);
+
+			const findMail = mailFinderFor(
+				{ messageService, storageService, log },
+				account,
+				messageId,
 			);
 
 			const settleMoved = async (newUid: number): Promise<void> => {
@@ -433,6 +417,18 @@ export const handleMessageMove = async (
 				);
 			};
 
+			/**
+			 * Nothing proves which mail is the row's, and no retry changes that. The
+			 * row goes back with its labels and is bound to nothing: a row bound to
+			 * another mail would later delete it. Sync finds the mail by content.
+			 */
+			const giveUpUnproven = (reason: string): Promise<void> =>
+				handBackToSource(
+					MessageSyncStatus.abandoned,
+					{ alert: "message_move_unproven" },
+					reason,
+				);
+
 			if (destination.kind === "gone") {
 				await handBackToSource(
 					MessageSyncStatus.synced,
@@ -489,38 +485,22 @@ export const handleMessageMove = async (
 
 				const placement: PausedPlacement = mayHaveIssued
 					? await probePausedPlacement(await scope.getConnection(), {
-							messageIdHeader: await probeableMessageIdHeader(
-								threadMessageService,
-								account.accountConfigId,
-								messageId,
-							),
-							sourceMailboxPath,
-							destinationMailboxPath,
+							findMail,
+							source: mailbox,
+							destination: destination.mailbox,
 						})
 					: { kind: "at-source" };
 
-				// A sighting at the destination is not proof this move ran. The pause
-				// means the source's UIDVALIDITY has moved, so its "no" can be a
-				// recreated folder answering about mail it never held, and the hit can
-				// be an older copy of the same Message-ID that `deriveMessageId` folds
-				// into this row — settling `moved` on it points the row at mail a
-				// later permanent delete would expunge. `unprobeable` is silence, and
-				// silence settles nothing either (the rule `message-copy.ts` already
-				// applies). Both hand the row back on the source pair carrying
-				// `failed`: that is the set the source's own cursor rebuild walks and
-				// adjudicates by Message-ID, which is the reconcile path (R2) the
-				// destination — not paused, no rebuild coming — does not have.
-				const unproven =
-					placement.kind === "at-destination" ||
-					placement.kind === "unprobeable";
-
-				if (unproven) {
+				// Settling `moved` on an unproven sighting points the row at mail a
+				// later permanent delete would expunge. The row goes back on the source
+				// pair carrying `abandoned`: that is the set the source's own cursor
+				// rebuild walks and adjudicates by envelope, which is the reconcile path
+				// (R2) the destination — not paused, no rebuild coming — does not have.
+				if (placement.kind === "unproven") {
 					await handBackToSource(
 						MessageSyncStatus.abandoned,
 						{ alert: "message_move_paused_placement_unproven" },
-						placement.kind === "at-destination"
-							? "destination holds this Message-ID but the source's uid axis has moved, so the sighting does not prove this move ran"
-							: "no Message-ID header to ask either folder with",
+						placement.reason,
 					);
 				} else {
 					// `gone` lands here with `at-source`: the source pair is the set the
@@ -571,44 +551,67 @@ export const handleMessageMove = async (
 					);
 					return moveThenResync(
 						async () => {
+							// A cursor rebuild could not tell which mail is the row's own, so
+							// no command can name it.
+							if (uid === 0) {
+								const search = {
+									connection: rawConnection,
+									mailboxService,
+									findMail,
+								};
+								if (await mayStillExist(search, accountId)) {
+									await giveUpUnproven(
+										"a cursor rebuild left the row without a UID",
+									);
+								} else {
+									await messageService.deleteIfPlacement(messageId, {
+										status: message.status,
+										mailboxId: message.mailboxId,
+										uid,
+									});
+								}
+								return;
+							}
+
 							// Open source mailbox (not read-only)
 							await connection.openBox(sourceMailboxPath, false);
 
-							// Execute IMAP MOVE
 							commandIssued = true;
 							const result = await connection.moveMessages(
 								[uid],
 								destinationMailboxPath,
 							);
+							let newUid = result.uidMap.get(uid);
 
-							// Get new UID from COPYUID response. A server without UIDPLUS
-							// answers a perfectly successful MOVE with no COPYUID entry,
-							// so an empty map is UNCONFIRMED, never evidence the message
-							// is gone: the destination is asked by Message-ID before any
-							// verdict, exactly as `attemptMove` does. Marking the row
-							// `failed` and returning (the behaviour issue #655 opens on)
-							// left it `moving`/`failed` with no DLQ entry and no metric,
-							// because a handler that returns never redelivers.
-							const newUid =
-								result.uidMap.get(uid) ??
-								(await probeableMessageIdHeader(
-									threadMessageService,
-									account.accountConfigId,
-									messageId,
-								).then((messageIdHeader) =>
-									messageIdHeader
-										? searchMailboxForHighestMessageIdUid(
-												rawConnection,
-												destinationMailboxPath,
-												messageIdHeader,
-											)
-										: null,
-								));
-
+							// A server without UIDPLUS answers a perfectly successful MOVE
+							// with no COPYUID entry, so an empty map is UNCONFIRMED, never
+							// evidence the message is gone. The source is asked first: while
+							// it holds the mail the MOVE did not happen, and every hit at the
+							// destination is an older copy (#1122). Then the destination is
+							// asked for the mail before any verdict, exactly as `attemptMove`
+							// does. Marking the row `failed` and returning (the behaviour
+							// issue #655 opens on) left it `moving`/`failed` with no DLQ entry
+							// and no metric, because a handler that returns never redelivers.
 							if (!newUid) {
-								throw new Error(
-									`Message move unconfirmed (no COPYUID entry, not found at ${destinationMailboxPath}) — retrying`,
-								);
+								await connection.openBox(sourceMailboxPath, true);
+								const found = (await isMessageGoneFromOpenMailbox(
+									connection,
+									uid,
+								))
+									? await findMail(rawConnection, destination.mailbox)
+									: undefined;
+								if (found?.kind === "Unclear") {
+									await giveUpUnproven(
+										"the destination holds a mail with the same Message-ID and Date and other content",
+									);
+									return;
+								}
+								if (found?.kind !== "Found") {
+									throw new Error(
+										`Message move unconfirmed (no COPYUID entry, not found at ${destinationMailboxPath}) — retrying`,
+									);
+								}
+								newUid = found.uid;
 							}
 
 							await settleMoved(newUid);
@@ -677,7 +680,7 @@ export const handleMessageMove = async (
 							placement: {
 								status: message.status,
 								mailboxId: message.mailboxId,
-								uid: message.uid,
+								uid,
 							},
 							accountId,
 							accountConfigId: account.accountConfigId,
@@ -692,8 +695,8 @@ export const handleMessageMove = async (
 						// Nothing may be settled off a uid on a dead axis, and the pause
 						// is the routine skip `guardMailboxCursor` documents, not a fault
 						// to re-throw out of this catch. The row is still settled, on the
-						// identity axis instead: `settlePausedMove` asks by Message-ID,
-						// which a UIDVALIDITY change does not invalidate.
+						// identity axis instead: `settlePausedMove` asks for the mail
+						// itself, which a UIDVALIDITY change does not invalidate.
 						if (settleError instanceof MailboxCursorPausedError) {
 							log.info(
 								{
@@ -702,7 +705,7 @@ export const handleMessageMove = async (
 									mailboxId: sourceMailboxId,
 									cursorState: settleError.state,
 								},
-								"Mailbox cursor not normal; settling the exhausted move against the server by Message-ID",
+								"Mailbox cursor not normal; settling the exhausted move by asking the server for the mail",
 							);
 							await settlePausedMove(commandIssued);
 							return null;

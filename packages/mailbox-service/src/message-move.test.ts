@@ -15,6 +15,7 @@ import {
 	SenderTrust,
 } from "@remit/domain-enums";
 import { BodySyncService } from "./body-sync.js";
+import { contentHashOf } from "./content-hash.js";
 import { decidePlacement } from "./heuristics/classifyPlacement.js";
 import {
 	MessageMoveService,
@@ -564,6 +565,7 @@ describe("copying a message", () => {
 			copied.classificationState,
 			MessageClassificationState.Examined,
 		);
+		assert.equal(copied.contentHash, contentHashOf(COPIED));
 		assert.equal((await threads(copyId))[0].listId, "invitations.linkedin.com");
 		assert.deepEqual(
 			queue.map((event) => event.body.type),
@@ -721,7 +723,7 @@ describe("emptying the Trash", () => {
 	it("marks settled and sync-pending rows but leaves a move into Trash alone", async () => {
 		await world("flagged");
 		const bin = trash as MailboxItem;
-		const settled = await rowIn(bin, 1);
+		const settled = await rowIn(bin, 5);
 		const pending = await arriveAt(store, imap, account, bin, eml({}));
 		const arriving = await rowIn(inbox, 10);
 		await service().moveMessage(

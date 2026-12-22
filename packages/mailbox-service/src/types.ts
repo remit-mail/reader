@@ -203,15 +203,13 @@ export interface ImapBodyStructure {
 
 /**
  * One server message from the cheap envelope-only FETCH the UIDVALIDITY
- * cursor rebuild uses (#1272): UID + Message-ID + INTERNALDATE, nothing
+ * cursor rebuild uses (#1272): UID, ENVELOPE, size and INTERNALDATE, nothing
  * else — no flags, no BODYSTRUCTURE, no body fetch.
  */
-export interface ImapEnvelopeSnapshot {
-	uid: number;
-	/** Raw RFC 822 Message-ID header; empty string when absent/unparseable. */
-	messageId: string;
-	internalDate: Date;
-}
+export type ImapEnvelopeSnapshot = Pick<
+	ImapMessage,
+	"uid" | "envelope" | "internalDate" | "size"
+>;
 
 export interface ImapMessage {
 	uid: number;
@@ -293,7 +291,7 @@ export interface IImapConnection {
 	fetchMessagesChangedSince(sinceModseq: bigint): Promise<ImapChangedMessages>;
 	/**
 	 * Cheap envelope-only pass for the UIDVALIDITY cursor rebuild (#1272): UID
-	 * + Message-ID + INTERNALDATE for every UID, no BODYSTRUCTURE, no flags,
+	 * + ENVELOPE + size + INTERNALDATE for every UID, no BODYSTRUCTURE, no flags,
 	 * no body. Requires a mailbox to be open.
 	 */
 	fetchEnvelopeSnapshots(uids: number[]): Promise<ImapEnvelopeSnapshot[]>;

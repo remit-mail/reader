@@ -1,5 +1,5 @@
 /**
- * The two doors, proved by the compiler.
+ * The doors to a placement, proved by the compiler.
  *
  * `docs/architecture/imap-mutations.md` R3 says a placement is written only as
  * a conditional write. A rule like that is worth exactly as much as the thing
@@ -7,10 +7,10 @@
  * this branch each reached for the general-purpose `update()` and nobody
  * noticed, because nothing stopped them.
  *
- * So the placement fields are gone from every input type but the two that are
- * allowed to carry them — `transitionPlacement`, which takes a predicate, and
- * the settle in `updateUid`, which takes no input object at all and writes what
- * the mail server confirmed. Every `@ts-expect-error` below is a door that is
+ * So the general-purpose input type has no placement fields. The writers that
+ * may set one are `transitionPlacement`, `saveSighted` and `renumberUids`, which
+ * hold only while the row is where the caller read it, and the settle in
+ * `updateUid`, which writes what the mail server confirmed. Every `@ts-expect-error` below is a door that is
  * shut: delete the omission from `UpdateMessageInput` and these stop erroring,
  * which fails the build.
  *

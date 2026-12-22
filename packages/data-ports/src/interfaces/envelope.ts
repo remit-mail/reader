@@ -1,16 +1,13 @@
 import type {
 	BodyPartItem,
-	BodyPartUpsertInput,
 	CreateEnvelopeInput,
 	EnvelopeItem,
 	MessageData,
-	MessageReferenceInput,
 	UpdateEnvelopeInput,
 } from "../types.js";
 
 export interface IEnvelopeRepository {
 	createEnvelope(input: CreateEnvelopeInput): Promise<EnvelopeItem>;
-	upsertEnvelope(input: CreateEnvelopeInput): Promise<EnvelopeItem>;
 	getEnvelope(envelopeId: string): Promise<EnvelopeItem>;
 	getEnvelope(envelopeIds: string[]): Promise<EnvelopeItem[]>;
 	updateEnvelope(
@@ -19,14 +16,6 @@ export interface IEnvelopeRepository {
 	): Promise<EnvelopeItem>;
 	deleteEnvelope(envelopeId: string): Promise<void>;
 	deleteManyEnvelopes(envelopeIds: string[]): Promise<void>;
-	upsertBodyParts(
-		messageId: string,
-		parts: BodyPartUpsertInput[],
-	): Promise<void>;
-	replaceMessageReferences(
-		messageId: string,
-		references: MessageReferenceInput[],
-	): Promise<void>;
 	getMessageData(messageId: string): Promise<MessageData>;
 	listBodyParts(messageId: string): Promise<BodyPartItem[]>;
 	/**

@@ -77,6 +77,7 @@ export {
 	type ImapTestConfig,
 	testImapConnection,
 } from "./connection-test.js";
+export { contentHashOf } from "./content-hash.js";
 export { type DateFacet, sentDateRange } from "./date-facet.js";
 export {
 	type CreatedFilter,
@@ -107,6 +108,14 @@ export {
 	type RuleNarrowing,
 	ruleNarrowing,
 } from "./filters/rule.js";
+export {
+	type FindMailDeps,
+	isStoredMailAt,
+	type MailFinder,
+	type MailSearch,
+	mailFinderFor,
+	type SearchedFolder,
+} from "./find-mail.js";
 export {
 	type FlagPushConfig,
 	type FlagPushEvent,
@@ -201,9 +210,7 @@ export {
 	MailboxCursorPausedError,
 } from "./mailbox-cursor.js";
 export {
-	type CursorRebuildMatch,
 	type CursorRebuildMatchResult,
-	type CursorRebuildRow,
 	type CursorRebuildSnapshot,
 	matchCursorRebuild,
 } from "./mailbox-cursor-rebuild.js";
@@ -354,9 +361,11 @@ export {
 	resolveExhaustedPlacementMoveFailure,
 } from "./placement-move-terminal.js";
 export {
+	awaitsMoveBetween,
 	awaitsOwnErase,
 	carriesForeignUid,
 	isPlacementUnsettled,
+	lacksSource,
 	type PlacementBinding,
 	placementBindingOf,
 	uidMailboxIdOf,

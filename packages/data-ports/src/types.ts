@@ -95,6 +95,26 @@ export type CreateOutboxSchedulingPartInput = Pick<
 	"calendarObjectId" | "recipient" | "method" | "sequence" | "icalData"
 >;
 export type MessageItem = z.infer<typeof MessageRecordSchema>;
+/** A stored mail a sighting may turn out to be: what identifies it, and where its row stands. */
+export type IdentityCandidate = Pick<
+	MessageItem,
+	| "messageId"
+	| "mailboxId"
+	| "uid"
+	| "status"
+	| "originalMailboxId"
+	| "originalUid"
+	| "internalDate"
+	| "rfc822Size"
+	| "contentHash"
+	| "bodyStorageKey"
+> &
+	Partial<
+		Pick<
+			ThreadMessageItem,
+			"messageIdHeader" | "sentDate" | "fromEmail" | "subject"
+		>
+	>;
 export type ClassifierScoreItem = MessageItem["classifierScores"][number];
 export type MessageSpamVerdict = MessageItem["spamVerdict"];
 export type MessageFlagItem = z.infer<typeof MessageFlagSchema>;
@@ -421,6 +441,38 @@ export type CreateEnvelopeInput = Omit<
 	"envelopeId" | "createdAt" | "updatedAt"
 > & { envelopeId: string };
 
+/** What a sighting writes about one mail, all of it or none of it. */
+export interface SightedMailWrite {
+	/** The row the mail was identified as, at the folder and UID it was sighted at. */
+	message: CreateMessageInput;
+	/**
+	 * How the row comes to stand there: it is new, it already does, or it moves
+	 * there from the placement the caller read.
+	 */
+	claim:
+		| { kind: "Create" }
+		| { kind: "Keep" }
+		| { kind: "Move"; from: PlacementPredicate };
+	envelope: Omit<CreateEnvelopeInput, "envelopeId" | "messageId">;
+	/** Replaces the stored references, unless it is empty. */
+	references: MessageReferenceInput[];
+	addresses: Omit<CreateEnvelopeAddressInput, "messageId">[];
+	bodyParts: BodyPartUpsertInput[];
+}
+
+/** A row whose UID was given out by the folder a rebuild runs on, and what identifies its mail. */
+export type RowToRebuild = Pick<
+	IdentityCandidate,
+	| "messageId"
+	| "uid"
+	| "internalDate"
+	| "rfc822Size"
+	| "messageIdHeader"
+	| "sentDate"
+	| "fromEmail"
+	| "subject"
+> & { isListed: boolean };
+
 export type UpdateEnvelopeInput = Partial<
 	Omit<CreateEnvelopeInput, "messageId">
 >;
@@ -573,8 +625,8 @@ export type CreateMessageInput = Omit<
  * (docs/architecture/imap-mutations.md R3): where they are gone from the only
  * general-purpose writer, a placement written without a predicate is a type
  * error rather than a convention someone has to remember. `transitionPlacement`,
- * `repointIfPlacement` and the settle in `updateUid` are the doors, and they
- * are the whole set.
+ * `saveSighted`, `renumberUids` and the settle in `updateUid` are the doors, and
+ * they are the whole set.
  */
 export type UpdateMessageInput = Partial<
 	Omit<
@@ -622,16 +674,6 @@ export type PlacementTransitionInput = {
 	 * between the row and its listing would leave mail that no list shows.
 	 */
 	listedAt?: { mailboxId: string; uid: number };
-};
-
-export type MessageIdSource = {
-	messageId?: string;
-	uid: number;
-	mailboxId: string;
-	date?: string;
-	subject?: string;
-	fromMailbox?: string;
-	fromHost?: string;
 };
 
 export type CreateMessageFlagInput = Omit<

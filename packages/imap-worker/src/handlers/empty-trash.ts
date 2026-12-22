@@ -7,11 +7,11 @@ import {
 	MessageSyncStatus,
 } from "@remit/domain-enums";
 import {
-	carriesForeignUid,
 	ExpungeRefusedError,
 	guardConnectionCursor,
 	isCursorRebuildNeeded,
 	MailboxCursorPausedError,
+	uidMailboxIdOf,
 } from "@remit/mailbox-service";
 import { isAccountDeleted } from "../account-check.js";
 import type { ProcessContext } from "../context.js";
@@ -247,15 +247,15 @@ export const handleEmptyTrash = async (
 					// here and can settle a row mid-sweep. That is why the writes
 					// below are transitions rather than snapshot writes (R3).
 					//
-					// `carriesForeignUid`, not the placement binding: the binding reads
-					// `status`, and `status` is exactly what an operation marking this
-					// folder overwrites. This is the same predicate `emptyTrash`
-					// applies before it marks anything — one gate, one answer, now
-					// asked once and honoured on both sides of the expunge.
+					// `uidMailboxIdOf`, not the placement binding: the binding reads
+					// `status` of a row that knows its source, and `status` is exactly
+					// what an operation marking this folder overwrites. `emptyTrash`
+					// asks the same before it marks anything — one gate, one answer,
+					// now asked once and honoured on both sides of the expunge.
 					const localMessages =
 						await messageService.listAllByMailbox(trashMailboxId);
 					const sweepable = localMessages.filter(
-						(message) => !carriesForeignUid(message),
+						(message) => uidMailboxIdOf(message) === trashMailboxId,
 					);
 
 					// A refused row spares its uid only where no row the sweep will
@@ -270,11 +270,8 @@ export const handleEmptyTrash = async (
 					);
 					const refusedUids = new Set(
 						localMessages
-							.filter(
-								(message) =>
-									carriesForeignUid(message) && !sweepableUids.has(message.uid),
-							)
-							.map((message) => message.uid),
+							.map((message) => message.uid)
+							.filter((uid) => !sweepableUids.has(uid)),
 					);
 
 					const uids = (await connection.search(["ALL"])).filter(

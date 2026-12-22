@@ -25,6 +25,7 @@ import {
 	type SyncedMessage,
 	SyncWarningService,
 } from "@remit/mailbox-service";
+import type { StorageService } from "@remit/storage-service";
 import pMap from "p-map";
 import {
 	isAccountDeleted,
@@ -83,6 +84,7 @@ export const syncMessages = async (
 		syncWarning: syncWarningRepository,
 		flagPush: flagPushMarkerService,
 		messageFlag: messageFlagService,
+		storage,
 		secrets,
 	} = ctx.client;
 
@@ -195,6 +197,7 @@ export const syncMessages = async (
 								syncWarningRepository,
 								flagPushMarkerService,
 								messageFlagService,
+								storage,
 								emit: emitFrom(ctx),
 								metrics,
 								config,
@@ -290,6 +293,7 @@ interface SyncDeps {
 	syncWarningRepository: ISyncWarningRepository;
 	flagPushMarkerService: IMessageFlagPushRepository;
 	messageFlagService: IMessageFlagRepository;
+	storage: StorageService;
 	emit: EmitEvent;
 	metrics: WorkerMetrics;
 	config: ImapWorkerConfig;
@@ -321,6 +325,7 @@ const syncMailboxMessages = async (
 		emit,
 		metrics,
 		config,
+		storage,
 	} = deps;
 
 	// Get the mailbox - it must exist (should have been created by mailbox sync)
@@ -340,6 +345,7 @@ const syncMailboxMessages = async (
 			addressService,
 			threadMessageService,
 			new SyncWarningService(syncWarningRepository),
+			storage,
 			log,
 			flagPushMarkerService,
 			messageFlagService,

@@ -859,36 +859,6 @@ export class AddressRepo implements IAddressRepository {
 		return rowToEnvelopeAddress(row);
 	}
 
-	async upsertEnvelopeAddress(
-		input: CreateEnvelopeAddressInput,
-	): Promise<EnvelopeAddressItem> {
-		const now = Date.now();
-		const rowId = envelopeAddressId(
-			input.messageId,
-			input.addressRole,
-			input.addressOrder,
-		);
-		const [row] = await this.db
-			.insert(envelopeAddressTable)
-			.values({
-				envelopeAddressId: rowId,
-				messageId: input.messageId,
-				addressId: input.addressId,
-				displayName: input.displayName,
-				normalizedEmail: input.normalizedEmail,
-				addressRole: input.addressRole,
-				addressOrder: input.addressOrder,
-				createdAt: now,
-				updatedAt: now,
-			})
-			.onConflictDoNothing()
-			.returning();
-		if (!row) {
-			return this.getEnvelopeAddress(rowId);
-		}
-		return rowToEnvelopeAddress(row);
-	}
-
 	async getEnvelopeAddress(
 		envelopeAddressId: string,
 	): Promise<EnvelopeAddressItem>;

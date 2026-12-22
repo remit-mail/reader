@@ -133,6 +133,8 @@ export class FakeImapServer {
 	readonly log: string[] = [];
 	readonly failNext: Partial<Record<FakeImapVerb, Error>> = {};
 	readonly ignoreNext = new Set<FakeImapVerb>();
+	/** What another client does just before the server gets a command, once, by the line `log` has for it. */
+	readonly justBefore = new Map<string, () => void>();
 	/** UIDs the client library drops from the next FETCH, as it does a row without an INTERNALDATE. */
 	readonly dropsFromNextFetch = new Set<number>();
 	/** Folders the server LISTs but answers NO to STATUS on, as a shared folder without read rights does. */
@@ -298,7 +300,11 @@ export class FakeImapServer {
 	}
 
 	run(verb: FakeImapVerb, detail: string): void {
-		this.log.push(`${verb} ${detail}`);
+		const command = `${verb} ${detail}`;
+		this.log.push(command);
+		const meanwhile = this.justBefore.get(command);
+		this.justBefore.delete(command);
+		meanwhile?.();
 		const failure = this.failNext[verb];
 		if (failure) {
 			delete this.failNext[verb];
@@ -446,6 +452,19 @@ export class FakeImapConnection implements IImapConnection {
 					first[2],
 			);
 		}
+		const [larger, smaller] = rest;
+		if (
+			rest.length === 2 &&
+			Array.isArray(larger) &&
+			Array.isArray(smaller) &&
+			larger[0] === "LARGER" &&
+			smaller[0] === "SMALLER"
+		) {
+			return all.filter((uid) => {
+				const size = folder.messages.get(uid)?.raw.length ?? 0;
+				return size > Number(larger[1]) && size < Number(smaller[1]);
+			});
+		}
 		throw new Error(
 			`the fake server does not answer SEARCH ${JSON.stringify(criteria)}`,
 		);
@@ -550,10 +569,11 @@ export class FakeImapConnection implements IImapConnection {
 	): Promise<ImapEnvelopeSnapshot[]> => {
 		this.server.run("FETCH", `${this.selected} ${this.uidList(uids)} ENVELOPE`);
 		const rows = await this.fetchRows(uids);
-		return rows.map((row) => ({
-			uid: row.uid,
-			messageId: row.envelope?.messageId ?? "",
-			internalDate: row.internalDate,
+		return rows.map(({ uid, envelope, internalDate, size }) => ({
+			uid,
+			envelope,
+			internalDate,
+			size,
 		}));
 	};
 
