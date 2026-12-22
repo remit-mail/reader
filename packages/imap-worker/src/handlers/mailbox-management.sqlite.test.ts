@@ -269,44 +269,137 @@ describe("deleting a folder", () => {
 		assert.ok(w.imap.hasFolder("Old"));
 	});
 
-	// An error on the emptiness check carries the folder's name, so a name that
-	// reads like "gone" must not count as the server saying so.
-	const arrangeNamedNotFound = async () => {
+	// Errors quote the folder's name, so a name that reads like "gone" must not
+	// count as the server saying so.
+	const emptinessChecks: Array<{
+		outcome: string;
+		inject: (w: World) => void;
+		rejects?: RegExp;
+	}> = [
+		{
+			outcome: "the server refuses the emptiness check",
+			inject: (w) => w.imap.refusesStatus.add("Not Found"),
+		},
+		{
+			outcome: "the connection drops during the emptiness check",
+			inject: (w) => {
+				w.imap.failNext.STATUS = new Error(
+					"IMAP connection lost during STATUS of Not Found",
+				);
+			},
+			rejects: /connection lost/,
+		},
+	];
+	for (const { outcome, inject, rejects } of emptinessChecks) {
+		it(`keeps a folder named "Not Found" and its mail when ${outcome}`, async () => {
+			const w = await store.world();
+			const folder = await w.folder("Not Found");
+			const message = await w.message(folder);
+			await w.client.mailboxQueue.deleteMailbox(
+				folder.mailboxId,
+				w.account.accountId,
+				{ requireEmpty: true, moveMailTo: null },
+			);
+			inject(w);
+
+			const handled = run(w, lastEvent(w, "MAILBOX_DELETE"));
+			await (rejects ? assert.rejects(handled, rejects) : handled);
+
+			const kept = await mailbox(w, folder.mailboxId);
+			assert.equal(kept?.syncStatus, MailboxSyncStatus.failed);
+			assert.ok(await w.row(message.messageId));
+			assert.deepEqual(w.imap.commands("DELETE"), []);
+		});
+	}
+
+	it('keeps a folder named "Not Found" and its mail when the server refuses the DELETE without a code', async () => {
 		const w = await store.world();
 		const folder = await w.folder("Not Found");
 		const message = await w.message(folder);
 		await w.client.mailboxQueue.deleteMailbox(
 			folder.mailboxId,
 			w.account.accountId,
-			{ requireEmpty: true, moveMailTo: null },
 		);
-		const assertKept = async () => {
-			const kept = await mailbox(w, folder.mailboxId);
-			assert.equal(kept?.syncStatus, MailboxSyncStatus.failed);
-			assert.ok(await w.row(message.messageId));
-			assert.deepEqual(w.imap.commands("DELETE"), []);
-		};
-		return { w, event: lastEvent(w, "MAILBOX_DELETE"), assertKept };
-	};
+		w.imap.failNext.DELETE = Object.assign(new Error("Command failed"), {
+			responseText: "Cannot delete Not Found",
+		});
 
-	it("keeps the folder and its mail when the server refuses the emptiness check", async () => {
-		const { w, event, assertKept } = await arrangeNamedNotFound();
-		w.imap.refusesStatus.add("Not Found");
+		await assert.rejects(
+			run(w, lastEvent(w, "MAILBOX_DELETE")),
+			/Command failed/,
+		);
+
+		const kept = await mailbox(w, folder.mailboxId);
+		assert.equal(kept?.syncStatus, MailboxSyncStatus.failed);
+		assert.ok(await w.row(message.messageId));
+	});
+
+	it("takes an explicit refusal over a listing that hides the folder", async () => {
+		const { w, old, message, event } = await arrange();
+		w.imap.removeFolder("Old");
+		w.imap.failNext.DELETE = imapError("NOPERM", "Permission denied");
 
 		await run(w, event);
 
-		await assertKept();
+		const kept = await mailbox(w, old.mailboxId);
+		assert.equal(kept?.syncStatus, MailboxSyncStatus.failed);
+		assert.ok(await w.row(message.messageId));
 	});
 
-	it("keeps the folder and its mail when the connection drops during the emptiness check", async () => {
-		const { w, event, assertKept } = await arrangeNamedNotFound();
-		w.imap.failNext.STATUS = new Error(
-			"IMAP connection lost during STATUS of Not Found",
+	for (const moveMailTo of [null, "Archive"]) {
+		it(`settles a redelivery that finds the folder gone before the DELETE, moving mail to ${moveMailTo}`, async () => {
+			const w = await store.world();
+			const old = await w.folder("Old");
+			const message = await w.message(old);
+			await w.client.mailboxQueue.deleteMailbox(
+				old.mailboxId,
+				w.account.accountId,
+				{ requireEmpty: true, moveMailTo },
+			);
+			w.imap.removeFolder("Old");
+
+			await run(w, lastEvent(w, "MAILBOX_DELETE"));
+
+			assert.equal(await mailbox(w, old.mailboxId), undefined);
+			assert.equal(await w.row(message.messageId), undefined);
+		});
+	}
+
+	it("settles a redelivery that finds only the name the folder left for its children", async () => {
+		const w = await store.world();
+		const old = await w.folder("Old");
+		const message = await w.message(old);
+		await w.client.mailboxQueue.deleteMailbox(
+			old.mailboxId,
+			w.account.accountId,
+			{ requireEmpty: true, moveMailTo: null },
 		);
+		w.imap.removeFolder("Old");
+		w.imap.addFolder("Old", { attributes: ["\\Noselect"] });
+		w.imap.refusesStatus.add("Old");
 
-		await assert.rejects(run(w, event), /connection lost/);
+		await run(w, lastEvent(w, "MAILBOX_DELETE"));
 
-		await assertKept();
+		assert.equal(await mailbox(w, old.mailboxId), undefined);
+		assert.equal(await w.row(message.messageId), undefined);
+	});
+
+	it("finishes on redelivery when the local removal fails after the DELETE", async (t) => {
+		const { w, old, message, event } = await arrange();
+		t.mock.method(
+			w.client.mailbox,
+			"deleteMailboxWithMail",
+			async () => {
+				throw new Error("database is locked");
+			},
+			{ times: 1 },
+		);
+		await assert.rejects(run(w, event), /local removal did not finish/);
+
+		await run(w, event);
+
+		assert.equal(await mailbox(w, old.mailboxId), undefined);
+		assert.equal(await w.row(message.messageId), undefined);
 	});
 
 	it("issues no DELETE for a folder that is not being deleted", async () => {

@@ -3,6 +3,7 @@ import type { IMailboxRepository } from "@remit/data-ports";
 import { isNotFoundError, NotFoundError } from "@remit/data-ports/errors";
 import { MailboxSyncStatus } from "@remit/domain-enums";
 import {
+	FolderDeleteSettleError,
 	FolderGoneUpstreamError,
 	FolderRenameSettleError,
 	isMailboxPresentUpstream,
@@ -414,6 +415,16 @@ const handleDelete = async (
 						}
 					})
 					.catch(async (error) => {
+						// The folder is gone from the server and only the local removal
+						// did not finish. Marking the row `failed` would make the
+						// redelivery skip it and strand the mail still indexed.
+						if (error instanceof FolderDeleteSettleError) {
+							log.error(
+								{ accountId, mailboxId, path, error },
+								"Delete landed on the server; the settle will finish on redelivery",
+							);
+							throw error;
+						}
 						// T9, INBOX included. The API refuses a delete of INBOX, so the
 						// worker's backstop is unreachable from it; if something else
 						// reaches it, the honest outcome is `failed`, not `synced` —
