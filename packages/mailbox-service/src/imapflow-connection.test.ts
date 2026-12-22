@@ -617,3 +617,38 @@ describe("ImapFlowConnection.openBox on a connection reused across operations", 
 		assert.deepStrictEqual(opens, [{ path: "INBOX", readOnly: false }]);
 	});
 });
+
+describe("ImapFlowConnection.deleteMessages", () => {
+	const deleting = (held: number[], accepted = true) => {
+		const calls: string[] = [];
+		const connection = buildConnectionWithClient({
+			noop: async () => calls.push("NOOP"),
+			search: async () => {
+				calls.push("SEARCH");
+				return held;
+			},
+			messageDelete: async (range: string) => {
+				calls.push(`EXPUNGE ${range}`);
+				return accepted;
+			},
+		});
+		Object.assign(connection as unknown as Record<string, unknown>, {
+			currentMailbox: "Trash",
+		});
+		return { connection, calls };
+	};
+
+	// Dovecot keeps finding a moved message in a session that had the folder
+	// open already, until that session sends a NOOP.
+	it("counts what the server still holds once it is up to date", async () => {
+		const { connection, calls } = deleting([7]);
+
+		assert.equal(await connection.deleteMessages([5, 7]), 1);
+		assert.deepEqual(calls, ["NOOP", "SEARCH", "EXPUNGE 7"]);
+	});
+
+	it("throws when the server refuses, so 0 only means nothing was left", async () => {
+		await assert.rejects(deleting([5], false).connection.deleteMessages([5]));
+		assert.equal(await deleting([]).connection.deleteMessages([5]), 0);
+	});
+});
