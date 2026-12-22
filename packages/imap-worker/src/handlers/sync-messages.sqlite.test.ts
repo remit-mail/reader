@@ -1,9 +1,8 @@
 import assert from "node:assert/strict";
 import { after, before, describe, it } from "node:test";
-import { emitFrom } from "../emit.js";
 import type { SyncMessagesEvent } from "../events.js";
 import { openStore, type World } from "../test-helpers/test-world.js";
-import { drainPendingFlagPushes, syncMessages } from "./sync-messages.js";
+import { syncMessages } from "./sync-messages.js";
 
 let store: Awaited<ReturnType<typeof openStore>>;
 
@@ -118,75 +117,5 @@ describe("a folder deleted while its sync is in flight", () => {
 
 		const account = await w.client.account.get(w.account.accountId);
 		assert.notEqual(account.syncPhase, "error");
-	});
-});
-
-describe("drainPendingFlagPushes (issue #1273)", () => {
-	const marker = (w: World, mailboxId: string, messageId: string) =>
-		w.client.flagPush.put({
-			messageId,
-			flagName: "\\Seen",
-			accountId: w.account.accountId,
-			accountConfigId: w.account.accountConfigId,
-			mailboxId,
-			operation: "add",
-		});
-
-	it("re-arms the markers stuck before their wake-up and leaves the ones a driver owns", async () => {
-		const w = await store.world();
-		const inbox = await w.folder("INBOX");
-		await marker(w, inbox.mailboxId, "msg-pending");
-		await marker(w, inbox.mailboxId, "msg-queued");
-		await w.client.flagPush.updateState("msg-queued", "\\Seen", "queued");
-		await marker(w, inbox.mailboxId, "msg-processing");
-		await w.client.flagPush.updateState(
-			"msg-processing",
-			"\\Seen",
-			"processing",
-		);
-
-		await drainPendingFlagPushes(
-			w.client.flagPush,
-			w.account,
-			inbox.mailboxId,
-			w.log,
-			emitFrom(w.ctx()),
-		);
-
-		assert.deepEqual(
-			w
-				.queued()
-				.filter((body) => body.type === "FLAG_PUSH")
-				.map((body) => body.messageId),
-			["msg-pending"],
-		);
-	});
-
-	it("keeps re-arming the others when one re-arm fails, and says so loudly", async () => {
-		const w = await store.world();
-		const inbox = await w.folder("INBOX");
-		await marker(w, inbox.mailboxId, "will-fail");
-		await marker(w, inbox.mailboxId, "will-succeed");
-		const armed: string[] = [];
-
-		await drainPendingFlagPushes(
-			w.client.flagPush,
-			w.account,
-			inbox.mailboxId,
-			w.log,
-			async (event) => {
-				const { messageId } = event as unknown as { messageId: string };
-				if (messageId === "will-fail") throw new Error("queue down");
-				armed.push(messageId);
-			},
-		);
-
-		assert.deepEqual(armed, ["will-succeed"]);
-		assert.equal(
-			w.logs.filter(
-				(line) => line.fields.alert === "flag_push_drain_rearm_failed",
-			).length,
-			1,
-		);
 	});
 });

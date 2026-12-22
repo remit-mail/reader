@@ -123,7 +123,7 @@ export class FlagPushService {
 		// per the issue's own words. This send is only a wake-up hint: a
 		// queue-down failure must NOT fail the caller's flip (intent is
 		// already durable) and must NOT be silent either (standing rule: our
-		// infra failing is never a quiet blip). The periodic per-mailbox
+		// infra failing is never a quiet blip). The periodic
 		// drain (issue #1273) still finds and pushes the marker regardless.
 		await this.queue
 			.send({
@@ -134,7 +134,7 @@ export class FlagPushService {
 			.then(async () => {
 				// Only advance past `pending` once the hint is CONFIRMED sent — a
 				// marker still `pending` is exactly the periodic drain's query
-				// target (`sync-messages.ts`'s `drainPendingFlagPushes`), so a
+				// target (`sync-mailboxes.ts`'s `drainPendingFlagPushes`), so a
 				// failed send below must leave it there, never here.
 				await this.markerService
 					.updateState(params.messageId, params.flagName, "queued")

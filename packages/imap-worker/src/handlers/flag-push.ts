@@ -127,9 +127,8 @@ export const handleFlagPush = async (
 		}
 
 		// Reset to `pending` rather than advancing: `drainPendingFlagPushes`
-		// only re-arms markers in that state, scoped by the marker's own
-		// `mailboxId` (the push destination), so the next periodic sync tick
-		// of that mailbox picks this back up once the move has settled.
+		// only re-arms markers in that state, so the account's next mailbox
+		// sync picks this back up once the move has settled.
 		await markerService.updateState(messageId, flagName, "pending");
 		log.info(
 			{ messageId, flagName, accountId, deferredForMs },

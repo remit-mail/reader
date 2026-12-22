@@ -6,6 +6,7 @@ import type {
 	ImapAddress,
 	ImapBodyStructure,
 	ImapBoxStatus,
+	ImapChangedMessages,
 	ImapConnectionState,
 	ImapEnvelopeSnapshot,
 	ImapMailboxStatus,
@@ -29,6 +30,7 @@ interface StoredMessage {
 interface Folder {
 	uidValidity: number;
 	uidNext: number;
+	highestModseq: bigint;
 	attributes: string[];
 	subscribed: boolean;
 	messages: Map<number, StoredMessage>;
@@ -125,11 +127,13 @@ const inUidSet = (set: string, uid: number, highest: number): boolean =>
  */
 export class FakeImapServer {
 	private readonly folders = new Map<string, Folder>();
-	private modseq = 1n;
+	private modseq = 2n;
 	private nextUidValidity = 1000;
 	readonly log: string[] = [];
 	readonly failNext: Partial<Record<FakeImapVerb, Error>> = {};
 	readonly ignoreNext = new Set<FakeImapVerb>();
+	/** UIDs the client library drops from the next CHANGEDSINCE, as it does a row without an INTERNALDATE. */
+	readonly dropsFromNextFetch = new Set<number>();
 	/** Folders the server LISTs but answers NO to STATUS on, as a shared folder without read rights does. */
 	readonly refusesStatus = new Set<string>();
 	condstore = true;
@@ -146,6 +150,7 @@ export class FakeImapServer {
 		this.folders.set(path, {
 			uidValidity: options.uidValidity ?? 7,
 			uidNext: 1,
+			highestModseq: 1n,
 			attributes: options.attributes ?? [],
 			subscribed: true,
 			messages: new Map(),
@@ -193,7 +198,7 @@ export class FakeImapServer {
 		folder.messages.set(uid, {
 			raw,
 			flags: new Set(options.flags ?? []),
-			modseq: this.modseq++,
+			modseq: this.bumpModseq(folder),
 			internalDate:
 				options.internalDate ?? new Date(1_700_000_000_000 + uid * 1000),
 			bodyStructure: options.bodyStructure,
@@ -203,19 +208,23 @@ export class FakeImapServer {
 
 	/** Another client expunged the message. */
 	expunge(path: string, uid: number): void {
-		if (!this.folder(path).messages.delete(uid)) {
+		const folder = this.folder(path);
+		if (!folder.messages.delete(uid)) {
 			throw new Error(`no uid ${uid} in ${path}`);
 		}
+		this.bumpModseq(folder);
 	}
 
 	/** Another client expunged everything in the folder. */
 	empty(path: string): void {
-		this.folder(path).messages.clear();
+		const folder = this.folder(path);
+		folder.messages.clear();
+		this.bumpModseq(folder);
 	}
 
 	/** One STORE from another client: every message it touches shares the new mod-sequence. */
 	store(path: string, uids: number[], flags: string[]): void {
-		const modseq = this.modseq++;
+		const modseq = this.bumpModseq(this.folder(path));
 		for (const uid of uids) {
 			const message = this.folder(path).messages.get(uid);
 			if (!message) throw new Error(`no uid ${uid} in ${path}`);
@@ -271,12 +280,14 @@ export class FakeImapServer {
 		return this.folder(path).uidValidity;
 	}
 
-	highestModseq(): bigint {
-		return this.modseq - 1n;
+	highestModseq(path: string): bigint {
+		return this.folder(path).highestModseq;
 	}
 
-	bumpModseq(): bigint {
-		return this.modseq++;
+	/** Every change to a folder, an expunge included, moves its HIGHESTMODSEQ. */
+	bumpModseq(folder: Folder): bigint {
+		folder.highestModseq = this.modseq++;
+		return folder.highestModseq;
 	}
 
 	commands(verb: FakeImapVerb): string[] {
@@ -503,7 +514,7 @@ export class FakeImapConnection implements IImapConnection {
 
 	fetchMessagesChangedSince = async (
 		sinceModseq: bigint,
-	): Promise<ImapMessage[]> => {
+	): Promise<ImapChangedMessages> => {
 		this.server.run(
 			"FETCH",
 			`${this.selected} 1:* CHANGEDSINCE ${sinceModseq}`,
@@ -513,12 +524,16 @@ export class FakeImapConnection implements IImapConnection {
 		}
 		const folder = this.open();
 		const rows: ImapMessage[] = [];
+		let complete = true;
 		for (const [uid, stored] of folder.messages) {
-			if (stored.modseq > sinceModseq) {
-				rows.push(await this.toImapMessage(uid, stored));
+			if (stored.modseq <= sinceModseq) continue;
+			if (this.server.dropsFromNextFetch.delete(uid)) {
+				complete = false;
+				continue;
 			}
+			rows.push(await this.toImapMessage(uid, stored));
 		}
-		return rows;
+		return { messages: rows, complete };
 	};
 
 	fetchEnvelopeSnapshots = async (
@@ -560,7 +575,7 @@ export class FakeImapConnection implements IImapConnection {
 			`${this.selected} ${this.uidList(uids)} ${detail}`,
 		);
 		const folder = this.writable();
-		const modseq = this.server.bumpModseq();
+		const modseq = this.server.bumpModseq(folder);
 		for (const uid of uids) {
 			const stored = folder.messages.get(uid);
 			if (!stored) continue;
@@ -644,9 +659,12 @@ export class FakeImapConnection implements IImapConnection {
 			target.messages.set(next, {
 				...stored,
 				flags: new Set(stored.flags),
-				modseq: this.server.bumpModseq(),
+				modseq: this.server.bumpModseq(target),
 			});
-			if (verb === "MOVE") source.messages.delete(uid);
+			if (verb === "MOVE") {
+				source.messages.delete(uid);
+				this.server.bumpModseq(source);
+			}
 			if (this.server.uidplus) uidMap.set(uid, next);
 		}
 		return { destination, uidValidity: target.uidValidity, uidMap };
@@ -667,7 +685,9 @@ export class FakeImapConnection implements IImapConnection {
 		const folder = this.writable();
 		let deleted = 0;
 		for (const uid of uids) {
-			if (folder.messages.delete(uid)) deleted++;
+			if (!folder.messages.delete(uid)) continue;
+			this.server.bumpModseq(folder);
+			deleted++;
 		}
 		return deleted;
 	};
@@ -690,7 +710,7 @@ export class FakeImapConnection implements IImapConnection {
 				uidNext: folder.uidNext,
 				uidValidity: folder.uidValidity,
 				highestModseq: this.server.condstore
-					? this.server.highestModseq().toString()
+					? folder.highestModseq.toString()
 					: "0",
 				deletedCount: messages.filter((message) =>
 					message.flags.has("\\Deleted"),

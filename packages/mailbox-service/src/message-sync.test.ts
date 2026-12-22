@@ -679,8 +679,30 @@ describe("CHANGEDSINCE picks up what another client changed", () => {
 		assert.equal((await stored(inbox)).highWaterMarkUid, uid);
 		assert.equal(
 			(await stored(inbox)).highestModseq,
-			imap.highestModseq().toString(),
+			imap.highestModseq("INBOX").toString(),
 		);
+	});
+
+	it("moves no watermark when the fetch dropped a row, then applies it", async () => {
+		await seeded();
+		const before = await stored(inbox);
+		const [dropped, usable] = ["dropped", "usable"].map((id) =>
+			imap.deliver("INBOX", eml({ "Message-ID": `<${id}@example.com>` })),
+		);
+		imap.dropsFromNextFetch.add(dropped);
+
+		await sync(inbox);
+
+		const held = await stored(inbox);
+		assert.equal(held.highestModseq, before.highestModseq);
+		assert.equal(held.highWaterMarkUid, before.highWaterMarkUid);
+
+		await settle(inbox);
+
+		const uids = (await store.message.listAllByMailbox(inbox.mailboxId)).map(
+			(row) => row.uid,
+		);
+		assert.ok(uids.includes(dropped) && uids.includes(usable));
 	});
 
 	it("splits one bulk change across rounds without losing its tail", async () => {
@@ -702,7 +724,7 @@ describe("CHANGEDSINCE picks up what another client changed", () => {
 		}
 		assert.equal(
 			(await stored(inbox)).highestModseq,
-			imap.highestModseq().toString(),
+			imap.highestModseq("INBOX").toString(),
 		);
 	});
 });
@@ -730,7 +752,7 @@ describe("a server without CONDSTORE", () => {
 		await settle(inbox);
 		assert.equal(
 			(await stored(inbox)).highestModseq,
-			imap.highestModseq().toString(),
+			imap.highestModseq("INBOX").toString(),
 		);
 	});
 });
@@ -753,7 +775,7 @@ describe("a UIDVALIDITY change", () => {
 		const rebuilt = await stored(inbox);
 		assert.equal(rebuilt.cursorState, MailboxCursorState.normal);
 		assert.equal(rebuilt.uidValidity, 777);
-		assert.equal(rebuilt.highestModseq, imap.highestModseq().toString());
+		assert.equal(rebuilt.highestModseq, imap.highestModseq("INBOX").toString());
 	});
 
 	it("saves a folder's missing rows one batch per round", async () => {
@@ -778,7 +800,7 @@ describe("a UIDVALIDITY change", () => {
 		assert.equal(rows.length, 6);
 		assert.equal(
 			(await stored(inbox)).highestModseq,
-			imap.highestModseq().toString(),
+			imap.highestModseq("INBOX").toString(),
 		);
 	});
 

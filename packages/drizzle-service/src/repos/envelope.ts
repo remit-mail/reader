@@ -358,6 +358,17 @@ export class DrizzleEnvelopeRepository implements IEnvelopeRepository {
 			.limit(limit);
 	}
 
+	async listStructureRefetchMailboxIds(): Promise<string[]> {
+		// SQLite never reorders a CROSS JOIN, and an inner join here scans every
+		// message to look for the few that are queued.
+		const rows = await this.db
+			.select({ mailboxId: messageTable.mailboxId })
+			.from(bodyStructureRefetchTable)
+			.crossJoin(messageTable)
+			.where(eq(messageTable.messageId, bodyStructureRefetchTable.messageId));
+		return [...new Set(rows.map((row) => row.mailboxId))];
+	}
+
 	async clearStructureRefetches(messageIds: string[]): Promise<void> {
 		if (messageIds.length === 0) return;
 		await this.db

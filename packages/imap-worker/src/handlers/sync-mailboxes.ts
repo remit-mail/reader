@@ -9,6 +9,7 @@ import type {
 	IAccountRepository,
 	IMailboxRepository,
 	IMailboxSpecialUseRepository,
+	IMessageFlagPushRepository,
 	MailboxItem,
 } from "@remit/data-ports";
 import type { CanonicalMailboxRoleValue } from "@remit/data-ports/folder-role";
@@ -31,8 +32,12 @@ import {
 } from "../account-check.js";
 import type { ConnectionPool } from "../connection-pool.js";
 import type { ProcessContext } from "../context.js";
-import { type EmitEvent, emitFrom } from "../emit.js";
-import type { SyncMailboxesEvent, SyncMessagesEvent } from "../events.js";
+import { type EmitEvent, emitFrom, SYNC_MESSAGES_PENDING } from "../emit.js";
+import type {
+	FlagPushEvent,
+	SyncMailboxesEvent,
+	SyncMessagesEvent,
+} from "../events.js";
 import { isStale } from "../freshness.js";
 import { withOAuthLifecycle } from "../with-oauth-lifecycle.js";
 import { buildLifecycleDeps } from "../with-oauth-lifecycle-deps.js";
@@ -40,6 +45,10 @@ import { createImportedFolder } from "./imported-folder.js";
 import { orderMailboxesForSync } from "./mailbox-sync-order.js";
 
 const EVENT_EMIT_CONCURRENCY = 20;
+
+// Bounds concurrent SQS sends while re-arming stuck flag-push markers —
+// markers are expected to be few, but never unbounded (coding-standards.md).
+const FLAG_PUSH_DRAIN_CONCURRENCY = 5;
 
 type RemitFolderDeps = RemitRootDeps & AdoptLabelFolderDeps;
 
@@ -128,6 +137,7 @@ export const syncMailboxes = async (
 					accountService,
 					binder,
 					remitFolders,
+					client,
 					log,
 					emitFrom(ctx),
 					ctx.pool,
@@ -161,6 +171,11 @@ const syncMailboxesForAccount = async (
 	accountService: IAccountRepository,
 	binder: ConfigBinderDeps,
 	remitFolders: RemitFolderDeps,
+	{
+		flagPush,
+		envelope,
+		mailboxLock,
+	}: Pick<ProcessContext["client"], "flagPush" | "envelope" | "mailboxLock">,
 	log: Logger,
 	emit: EmitEvent,
 	pool: ConnectionPool,
@@ -168,8 +183,10 @@ const syncMailboxesForAccount = async (
 ): Promise<void> => {
 	const { accountId } = account;
 
+	await drainPendingFlagPushes(flagPush, account, log, emit);
+
 	const borrowed = pool.borrow(account, credentials);
-	const result = await (async () => {
+	const { unsyncedMailboxIds, ...result } = await (async () => {
 		const connection = await borrowed.getConnection();
 
 		await accountService.markAuthenticated(accountId);
@@ -232,23 +249,40 @@ const syncMailboxesForAccount = async (
 		);
 	}
 
-	// One SEARCH per mailbox per event, on a queue every account shares. A
-	// side-effect trigger skips mailboxes synced inside the freshness window; a
-	// sync asked for by name skips the gate outright, or a refresh right after
-	// a side-effect sync would do nothing (issue #37).
+	// The STATUS sweep above already asked the server about every folder, so
+	// only a folder it found something new in, or one with a queued structure
+	// repair, gets a job. A side-effect trigger
+	// also skips mailboxes synced inside the freshness window; a sync asked for
+	// by name skips that gate, or a refresh right after a side-effect sync would
+	// do nothing (issue #37).
 	const now = Date.now();
+	const unsynced = new Set([
+		...unsyncedMailboxIds,
+		...(await envelope.listStructureRefetchMailboxIds()),
+	]);
+	// A folder whose job from an earlier round has not started is outstanding in
+	// this one too: that job counts towards this round when it completes. The
+	// emit below queues no second job for it.
+	const queuedAlready = new Set(
+		(await mailboxLock.listByAccount(accountId))
+			.filter(
+				(lock) =>
+					lock.eventName === SYNC_MESSAGES_PENDING &&
+					lock.ttl >= Math.floor(now / 1000),
+			)
+			.map((lock) => lock.mailboxId),
+	);
 	const mailboxes = allMailboxes.filter(
 		(mailbox) =>
-			event.explicitRequest ||
-			isStale(mailbox.lastMessageSyncAt, now, freshnessMs),
+			queuedAlready.has(mailbox.mailboxId) ||
+			(unsynced.has(mailbox.mailboxId) &&
+				(event.explicitRequest ||
+					isStale(mailbox.lastMessageSyncAt, now, freshnessMs))),
 	);
 
 	const skipped = allMailboxes.length - mailboxes.length;
 	if (skipped > 0) {
-		log.info(
-			{ accountId, skipped },
-			"Skipped recently-synced mailboxes for a side-effect trigger",
-		);
+		log.info({ accountId, skipped }, "Skipped mailboxes with nothing to sync");
 	}
 
 	if (allMailboxes.length === 0) {
@@ -262,7 +296,7 @@ const syncMailboxesForAccount = async (
 	}
 
 	if (mailboxes.length === 0) {
-		log.info({ accountId }, "Every mailbox is fresh; nothing to sync");
+		log.info({ accountId }, "No mailbox changed; nothing to sync");
 		await accountService.update(accountId, {
 			syncPhase: SyncPhase.complete,
 			mailboxCountTotal: allMailboxes.length,
@@ -298,6 +332,52 @@ const syncMailboxesForAccount = async (
 	});
 
 	await emitSyncMessagesEvents(accountId, mailboxes, emit);
+};
+
+/**
+ * Re-arm the flag pushes whose wake-up never reached the queue. The round does
+ * this rather than message sync, because an unchanged folder skips message sync.
+ */
+const drainPendingFlagPushes = async (
+	flagPushMarkerService: IMessageFlagPushRepository,
+	account: AccountItem,
+	log: Logger,
+	emit: EmitEvent,
+): Promise<void> => {
+	const { accountId, accountConfigId } = account;
+	const stuck = await flagPushMarkerService.listPendingByAccountId(accountId);
+	if (stuck.length === 0) return;
+
+	log.info(
+		{ accountId, count: stuck.length },
+		"Found flag-push marker(s) stuck before their wake-up hint; re-arming",
+	);
+
+	await pMap(
+		stuck,
+		(marker) => {
+			const rearmEvent: Omit<FlagPushEvent, "eventId" | "timestamp"> = {
+				type: "FLAG_PUSH",
+				accountId,
+				accountConfigId,
+				messageId: marker.messageId,
+				flagName: marker.flagName,
+			};
+			return emit(rearmEvent).catch((error: unknown) => {
+				log.error(
+					{
+						alert: "flag_push_drain_rearm_failed",
+						mailboxId: marker.mailboxId,
+						messageId: marker.messageId,
+						flagName: marker.flagName,
+						error: error instanceof Error ? error.message : String(error),
+					},
+					"Failed to re-arm a stuck pending flag-push marker during the periodic drain",
+				);
+			});
+		},
+		{ concurrency: FLAG_PUSH_DRAIN_CONCURRENCY },
+	);
 };
 
 type SyncMessagesInput = Omit<SyncMessagesEvent, "eventId" | "timestamp">;

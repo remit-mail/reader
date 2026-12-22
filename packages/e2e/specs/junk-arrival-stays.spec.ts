@@ -26,7 +26,7 @@ test.describe("A Junk arrival no spam judge cleared", () => {
 		const junk = mailboxes.find((mailbox) => mailbox.fullPath === "Junk");
 		if (!junk) throw new Error("unreachable: Junk was matched but not found");
 		junkId = junk.mailboxId;
-		await api.syncPastMailbox(run.accountId, "Junk");
+		await api.completeSyncRound(run.accountId);
 
 		await appendMessages(
 			run.imapUser,
@@ -45,7 +45,7 @@ test.describe("A Junk arrival no spam judge cleared", () => {
 			],
 			"Junk",
 		);
-		await api.syncPastMailbox(run.accountId, "Junk");
+		await api.completeSyncRound(run.accountId);
 	});
 
 	test("stays in Junk", async () => {

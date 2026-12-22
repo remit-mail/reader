@@ -23,9 +23,11 @@ import {
 	isFolderMutationInFlight,
 	isMailboxMutationInFlight,
 } from "./mailbox-presence.js";
+import { parseChangeCursor, parseModseq } from "./sync-watermarks.js";
 import type {
 	FlatMailboxInfo,
 	IImapConnection,
+	ImapMailboxStatus,
 	ImapNamespaces,
 	MailboxSyncResult,
 } from "./types.js";
@@ -51,6 +53,29 @@ const areSpecialUseSetsEqual = (
 		if (!aSet.has(value)) return false;
 	}
 	return true;
+};
+
+/**
+ * Whether the server holds something message sync has not applied to this row.
+ *
+ * `uidNext` and `highestModseq` on the row are message sync's own cursors, so a
+ * round that failed, or that held a message back, leaves them behind and the
+ * folder stays due. A server without mod-sequences answers 0, and there message
+ * sync only ever finds new UIDs, which `uidNext` names.
+ */
+const isBehindServer = (
+	mailbox: MailboxItem,
+	status: ImapMailboxStatus,
+): boolean => {
+	const completedAt = mailbox.initialSyncCompletedAt ?? 0;
+	return (
+		completedAt === 0 ||
+		completedAt < mailbox.lastMessageSyncAt ||
+		isCursorRebuildNeeded(mailbox.cursorState) ||
+		mailbox.uidNext !== status.uidNext ||
+		parseChangeCursor(mailbox.highestModseq).modseq <
+			parseModseq(status.highestModseq)
+	);
 };
 
 /**
@@ -116,6 +141,7 @@ export class MailboxSyncService {
 			created: 0,
 			updated: 0,
 			deleted: 0,
+			unsyncedMailboxIds: [],
 		};
 
 		// Get existing mailboxes from database
@@ -209,7 +235,7 @@ export class MailboxSyncService {
 					// per-account FIFO queue, for the whole visibility window (issue
 					// #339). One folder leaving is not a failed account sync. Anything
 					// else still propagates.
-					const updated = await this.updateMailbox(
+					const swept = await this.updateMailbox(
 						account.accountId,
 						existing,
 						mailboxInfo,
@@ -222,11 +248,12 @@ export class MailboxSyncService {
 							account.accountId,
 							existing.mailboxId,
 						).catch(() => false);
-						if (gone) return null;
+						if (gone) return { updated: false, unsynced: false };
 						throw error;
 					});
-					if (updated) {
-						result.updated++;
+					if (swept.updated) result.updated++;
+					if (swept.unsynced) {
+						result.unsyncedMailboxIds.push(existing.mailboxId);
 					}
 				} else if (!claimedByPendingRename.has(mailboxInfo.fullPath)) {
 					const created = await this.createMailbox(
@@ -235,7 +262,10 @@ export class MailboxSyncService {
 						namespaces,
 						connection,
 					);
-					if (created) result.created++;
+					if (created) {
+						result.created++;
+						result.unsyncedMailboxIds.push(created.mailboxId);
+					}
 				}
 			},
 			{ concurrency: 3 },
@@ -271,37 +301,6 @@ export class MailboxSyncService {
 		}
 
 		return result;
-	};
-
-	/**
-	 * Sync metadata for a specific mailbox
-	 *
-	 * Opens the mailbox to get current UID validity, counts, etc.
-	 */
-	syncMailboxMetadata = async (
-		accountId: string,
-		mailboxId: string,
-		connection: IImapConnection,
-	): Promise<MailboxItem> => {
-		const mailbox = await this.mailboxService.get(accountId, mailboxId);
-		const boxStatus = await connection.openBox(mailbox.fullPath, true);
-
-		// See `updateMailbox` above for why this trips (not skips) on a
-		// UIDVALIDITY change instead of silently overwriting the stored value.
-		const uidValidityChanged = mailbox.uidValidity !== boxStatus.uidvalidity;
-		const cursorTrip =
-			uidValidityChanged && !isCursorRebuildNeeded(mailbox.cursorState)
-				? { cursorState: MailboxCursorState.cursor_invalid }
-				: {};
-
-		return this.mailboxService
-			.update(accountId, mailboxId, {
-				uidValidity: boxStatus.uidvalidity,
-				uidNext: boxStatus.uidnext,
-				messageCount: boxStatus.messages.total,
-				...cursorTrip,
-			})
-			.finally(() => connection.closeBox(false));
 	};
 
 	/**
@@ -425,13 +424,13 @@ export class MailboxSyncService {
 			hierarchyDelimiter: mailboxInfo.delimiter,
 			fullPath: mailboxInfo.fullPath,
 			uidValidity: status.uidValidity,
-			uidNext: status.uidNext,
-			// The message-sync cursor, not a status projection: it records how
+			// The message-sync cursors, not a status projection: they record how
 			// far THIS mailbox's messages have been applied, and nothing has
 			// been. Seeding it from the server's current HIGHESTMODSEQ would
 			// declare an unsynced folder already caught up and skip every
 			// message in it. Message sync seeds it once it has enumerated the
 			// folder.
+			uidNext: 1,
 			highestModseq: "0",
 			messageCount: status.messages,
 			unseenCount: status.unseen,
@@ -489,19 +488,17 @@ export class MailboxSyncService {
 	/**
 	 * Update an existing mailbox with fresh data.
 	 * Skips DB write if nothing has changed.
-	 *
-	 * @returns The updated mailbox, or null if skipped due to no changes
 	 */
 	private updateMailbox = async (
 		accountId: string,
 		existing: MailboxItem,
 		mailboxInfo: FlatMailboxInfo,
 		connection: IImapConnection,
-	): Promise<MailboxItem | null> => {
+	): Promise<{ updated: boolean; unsynced: boolean }> => {
 		// Fetch mailbox status using STATUS command (doesn't require SELECT/EXAMINE)
 		const read = await connection.readMailboxStatus(mailboxInfo.fullPath);
 		if (read.outcome === "Refused") {
-			if (existing.statusRefused) return null;
+			if (existing.statusRefused) return { updated: false, unsynced: false };
 			this.log.info(
 				{
 					mailboxId: existing.mailboxId,
@@ -510,9 +507,10 @@ export class MailboxSyncService {
 				},
 				"Updating mailbox",
 			);
-			return this.mailboxService.update(accountId, existing.mailboxId, {
+			await this.mailboxService.update(accountId, existing.mailboxId, {
 				statusRefused: true,
 			});
+			return { updated: true, unsynced: false };
 		}
 		const { status } = read;
 
@@ -537,7 +535,6 @@ export class MailboxSyncService {
 
 		// Check if anything actually changed
 		const hasChanges =
-			existing.uidNext !== status.uidNext ||
 			existing.uidValidity !== status.uidValidity ||
 			existing.messageCount !== status.messages ||
 			existing.unseenCount !== status.unseen ||
@@ -549,13 +546,11 @@ export class MailboxSyncService {
 		await this.syncSpecialUseAttributes(existing.mailboxId, mailboxInfo);
 
 		if (!hasChanges) {
-			return null;
+			return { updated: false, unsynced: isBehindServer(existing, status) };
 		}
 
 		// Debug: log what changed
 		const changes: string[] = [];
-		if (existing.uidNext !== status.uidNext)
-			changes.push(`uidNext: ${existing.uidNext} -> ${status.uidNext}`);
 		if (existing.uidValidity !== status.uidValidity)
 			changes.push(
 				`uidValidity: ${existing.uidValidity} -> ${status.uidValidity}`,
@@ -587,14 +582,13 @@ export class MailboxSyncService {
 
 		// Update mailbox with fresh status. ElectroDB rejects empty sets, so we
 		// pass undefined when no flags are present rather than [].
-		return this.mailboxService.update(accountId, existing.mailboxId, {
+		await this.mailboxService.update(accountId, existing.mailboxId, {
 			hierarchyDelimiter: mailboxInfo.delimiter,
 			uidValidity: status.uidValidity,
-			uidNext: status.uidNext,
-			// `highestModseq` is deliberately absent: it is message sync's
-			// cursor over this mailbox's own applied changes, and overwriting it
-			// with the server's current value here would step it over every
-			// change message sync had not yet applied.
+			// `uidNext` and `highestModseq` are deliberately absent: they are
+			// message sync's cursors over this mailbox's own applied changes, and
+			// overwriting them with the server's current values here would step
+			// them over every change message sync had not yet applied.
 			messageCount: status.messages,
 			unseenCount: status.unseen,
 			deletedCount: status.deletedCount,
@@ -602,6 +596,7 @@ export class MailboxSyncService {
 			statusRefused: false,
 			...cursorTrip,
 		});
+		return { updated: true, unsynced: true };
 	};
 
 	/**

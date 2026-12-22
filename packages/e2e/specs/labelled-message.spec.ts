@@ -78,14 +78,14 @@ test.describe("A message in two folders at once", () => {
 			SUBJECT,
 		);
 
-		await api.syncPastMailbox(run.accountId, LABEL_PATH);
+		await api.completeSyncRound(run.accountId);
 
 		const afterLabel = await api.listThreads(run.inboxId);
 		expect(afterLabel.map((thread) => thread.subject)).toContain(SUBJECT);
 
 		// "The next sync": a second round over the label folder, which is where
 		// the re-point was reported.
-		await api.syncPastMailbox(run.accountId, LABEL_PATH);
+		await api.completeSyncRound(run.accountId);
 
 		const afterNextSync = await api.listThreads(run.inboxId);
 		expect(afterNextSync.map((thread) => thread.subject)).toContain(SUBJECT);

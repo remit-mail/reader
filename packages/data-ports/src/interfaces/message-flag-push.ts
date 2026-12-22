@@ -16,5 +16,5 @@ export interface IMessageFlagPushRepository {
 	listByAccountIds(
 		accountIds: readonly string[],
 	): Promise<MessageFlagPushItem[]>;
-	listByMailboxId(mailboxId: string): Promise<MessageFlagPushItem[]>;
+	listPendingByAccountId(accountId: string): Promise<MessageFlagPushItem[]>;
 }

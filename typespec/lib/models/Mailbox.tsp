@@ -78,7 +78,7 @@ model Mailbox {
   @minValue(1)
   uidValidity: int64;
 
-  @doc("Next UID to assign to a new message")
+  @doc("The server's next UID when message sync last applied everything below it. A cursor, like `highestModseq`: the mailbox sweep compares it with the server's answer and never writes it.")
   @visibility(Lifecycle.Read)
   @minValue(1)
   uidNext: int64;

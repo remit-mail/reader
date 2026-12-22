@@ -347,7 +347,6 @@ export class MailboxManagementService {
 			// classification settles it. Settling first would be the unsafe order.
 			await this.mailboxService.update(accountId, mailboxId, {
 				uidValidity: status.uidvalidity,
-				uidNext: status.uidnext,
 				messageCount: status.messages.total,
 			});
 			await this.settleCreate(accountId, mailboxId, confirmedPath);
