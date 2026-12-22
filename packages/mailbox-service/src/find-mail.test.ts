@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { afterEach, beforeEach, describe, it } from "node:test";
 import type { AccountItem, MailboxItem } from "@remit/data-ports";
 import type { StorageService } from "@remit/storage-service";
+import { contentHashOf } from "./content-hash.js";
 import { mailFinderFor } from "./find-mail.js";
 import { eml, FakeImapServer } from "./test-helpers/fake-imap.js";
 import {
@@ -38,13 +39,8 @@ beforeEach(async () => {
 
 afterEach(() => store.close());
 
-/** Looks in the Archive for a mail that arrived in the Inbox. */
-const find = async (raw: Buffer, options: { stored: boolean }) => {
-	const messageId = await arriveAt(store, imap, account, inbox, raw);
-	if (options.stored) {
-		await storeBody(store, storage, account, messageId, raw);
-	}
-	return mailFinderFor(
+const finderFor = (messageId: string) =>
+	mailFinderFor(
 		{
 			messageService: store.message,
 			storageService: storage,
@@ -52,7 +48,15 @@ const find = async (raw: Buffer, options: { stored: boolean }) => {
 		},
 		account,
 		messageId,
-	)(imap.connection(), archive);
+	);
+
+/** Looks in the Archive for a mail that arrived in the Inbox. */
+const find = async (raw: Buffer, options: { stored: boolean }) => {
+	const messageId = await arriveAt(store, imap, account, inbox, raw);
+	if (options.stored) {
+		await storeBody(store, storage, account, messageId, raw);
+	}
+	return finderFor(messageId)(imap.connection(), archive);
 };
 
 describe("finding a stored mail in a folder", () => {
@@ -126,7 +130,38 @@ describe("finding a stored mail in a folder", () => {
 		]);
 	});
 
-	it("finds a mail without a Message-ID by the day it arrived when the server cannot read its Date", async () => {
+	// Dovecot 2.3.21 reads the days of a sent-date search with its own parser, and
+	// does not find these. The client reads a day in all of them.
+	for (const [form, date, text] of [
+		["an ISO", "2023-11-14T22:13:20Z", "2023-11-14T22:13:20Z"],
+		["a folded", "Tue, 14 Nov\r\n 2023 22:13:20 +0000", "2023 22:13:20 +0000"],
+		[
+			"a non-ASCII",
+			"2023-11-14T22:13:20Z (\u00e9t\u00e9)",
+			"2023-11-14T22:13:20Z (",
+		],
+	]) {
+		it(`asks for ${form} Date as it stands in a mail without a Message-ID`, async () => {
+			await find(eml({ Date: date }), { stored: true });
+
+			assert.equal(
+				imap.commands("SEARCH").at(-2),
+				`SEARCH Archive ${JSON.stringify([["HEADER", "Date", text]])}`,
+			);
+		});
+	}
+
+	it("finds a mail without a Message-ID by its Date after it was filed under another arrival day", async () => {
+		const mail = eml({ Date: "2023-11-14T22:13:20Z" });
+		imap.deliver("Archive", mail, { internalDate: new Date(0) });
+
+		assert.deepEqual(await find(mail, { stored: true }), {
+			kind: "Found",
+			uid: 1,
+		});
+	});
+
+	it("finds a mail with neither a Message-ID nor a Date by the day it arrived", async () => {
 		const mail = eml({ Date: "" });
 		imap.deliver("Archive", mail);
 
@@ -149,6 +184,27 @@ describe("finding a stored mail in a folder", () => {
 			imap.deliver("Archive", eml({ Date: DATE }, "rewritten"));
 
 			assert.deepEqual(await find(eml({ Date: DATE }), { stored: true }), {
+				kind: "Unclear",
+			});
+		});
+
+		it("never when the server only sends the one that looks the same whole", async () => {
+			imap.deliver("Archive", eml({ Date: DATE }, "too large to hold"));
+			imap.sendsOnlyWhole = true;
+
+			assert.deepEqual(await find(eml({ Date: DATE }), { stored: true }), {
+				kind: "Unclear",
+			});
+		});
+
+		it("never when its stored body is gone, so its Date as written is not known", async () => {
+			const mail = eml({ Date: DATE });
+			const messageId = await arriveAt(store, imap, account, inbox, mail);
+			await store.message.update(messageId, {
+				contentHash: contentHashOf(mail),
+			});
+
+			assert.deepEqual(await finderFor(messageId)(imap.connection(), archive), {
 				kind: "Unclear",
 			});
 		});

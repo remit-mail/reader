@@ -298,10 +298,13 @@ export interface IImapConnection {
 	fetchMessageBody(uid: number): Promise<Buffer | null>;
 	/**
 	 * The same body in pieces, each fetched once the one before it was taken, so a
-	 * mail of any size passes through without being held. Null when the UID
-	 * matches no message.
+	 * large mail passes through without being held. `OnlyWhole` for a large mail
+	 * on a server that ignores the range it is asked for: it would send all of it
+	 * at once, so it is not asked. Null when the UID matches no message.
 	 */
-	streamMessageBody(uid: number): Promise<AsyncIterable<Buffer> | null>;
+	streamMessageBody(
+		uid: number,
+	): Promise<AsyncIterable<Buffer> | "OnlyWhole" | null>;
 	/**
 	 * Fetch full message bodies for many UIDs in ONE pipelined ranged UID FETCH.
 	 * Yields `{ uid, source }` per message. Requires a mailbox to be open (one

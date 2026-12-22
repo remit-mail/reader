@@ -39,6 +39,19 @@ export interface ContentComparisonDeps {
 	log: ExternalMoveLogger;
 }
 
+export const storedBodyOf = async (
+	deps: Pick<ContentComparisonDeps, "storageService">,
+	{ bodyStorageKey }: Pick<StoredMail, "bodyStorageKey">,
+): Promise<Buffer | undefined> => {
+	if (bodyStorageKey === undefined) return undefined;
+	return deps.storageService
+		.retrieve(bodyStorageKey)
+		.catch((error: unknown) => {
+			if (isStorageNotFoundError(error)) return undefined;
+			throw error;
+		});
+};
+
 /**
  * The content hash of a stored mail. A row from before the hash existed has its
  * stored body hashed once, and keeps the result; one with no stored body has none.
@@ -47,36 +60,37 @@ export const storedHashOf = async (
 	deps: ContentComparisonDeps,
 	row: StoredMail,
 ): Promise<string | undefined> => {
-	if (row.contentHash !== undefined || row.bodyStorageKey === undefined) {
-		return row.contentHash;
-	}
-	const raw = await deps.storageService
-		.retrieve(row.bodyStorageKey)
-		.catch((error: unknown) => {
-			if (isStorageNotFoundError(error)) return undefined;
-			throw error;
-		});
+	if (row.contentHash !== undefined) return row.contentHash;
+	const raw = await storedBodyOf(deps, row);
 	if (raw === undefined) return undefined;
 	const contentHash = contentHashOf(raw);
 	await deps.messageService.update(row.messageId, { contentHash });
 	return contentHash;
 };
 
-/**
- * The content hash of a mail in the open folder; null when the server no longer
- * holds it. The mail is hashed while it arrives, so its size does not matter.
- */
+export type ServedHash =
+	| { kind: "Hash"; hash: string }
+	/** The server sends this mail only whole, and it is too large to hold. */
+	| { kind: "Unreadable" }
+	/** The server no longer holds the mail. */
+	| { kind: "MailGone" };
+
+/** The content hash of a mail in the open folder, taken while the mail arrives. */
 export const servedHashOf = async (
 	connection: Pick<IImapConnection, "streamMessageBody">,
 	uid: number,
-): Promise<string | null> => {
+): Promise<ServedHash> => {
 	const body = await connection.streamMessageBody(uid);
-	return body === null ? null : contentHashOfStream(body);
+	if (body === null) return { kind: "MailGone" };
+	if (body === "OnlyWhole") return { kind: "Unreadable" };
+	return { kind: "Hash", hash: await contentHashOfStream(body) };
 };
 
 export type ContentMatch<T extends StoredMail> =
 	| { kind: "Same"; row: T }
 	| { kind: "Different" }
+	/** The content could not be read, so any of the rows may hold this mail. */
+	| { kind: "Undecided" }
 	/** The server no longer holds the mail that was to be compared. */
 	| { kind: "MailGone" };
 
@@ -90,7 +104,7 @@ export const matchContent = async <T extends StoredMail>(
 	deps: ContentComparisonDeps,
 	mail: MailFacts,
 	rows: readonly T[],
-	readServedHash: () => Promise<string | null>,
+	readServedHash: () => Promise<ServedHash>,
 ): Promise<ContentMatch<T>> => {
 	const hashes = new Map<string, string>();
 	for (const row of rows) {
@@ -99,9 +113,16 @@ export const matchContent = async <T extends StoredMail>(
 	}
 
 	if (hashes.size > 0) {
-		const hash = await readServedHash();
-		if (hash === null) return { kind: "MailGone" };
-		const same = rows.find((row) => hashes.get(row.messageId) === hash);
+		const served = await readServedHash();
+		if (served.kind === "MailGone") return served;
+		if (served.kind === "Unreadable") {
+			deps.log.warn(
+				{ messageIds: [...hashes.keys()] },
+				"The server sends a large mail only whole, so it was not compared with these rows",
+			);
+			return { kind: "Undecided" };
+		}
+		const same = rows.find((row) => hashes.get(row.messageId) === served.hash);
 		if (same) return { kind: "Same", row: same };
 	}
 
@@ -298,6 +319,9 @@ export const identifySightings = async (
 						open.delete(match.row);
 						return { kind: "Moved", row: match.row };
 					}
+					// An `Undecided` mail gets a row of its own too, and the rows it could
+					// be stay as they are. No later round knows more, so `NotYet` would
+					// hold the folder at this mail for good.
 					for (const row of verdict.rows) rejected.add(row);
 				}
 			}

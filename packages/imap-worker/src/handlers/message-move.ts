@@ -126,7 +126,7 @@ export const probePausedPlacement = async (
 		case "Unclear":
 			return {
 				kind: "unproven",
-				reason: "the source holds this mail with other content",
+				reason: "the source may hold this mail",
 			};
 	}
 

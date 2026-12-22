@@ -98,8 +98,6 @@ const VALUE_CRITERIA: Record<string, string> = {
 	SUBJECT: "subject",
 	SINCE: "since",
 	BEFORE: "before",
-	SENTSINCE: "sentSince",
-	SENTBEFORE: "sentBefore",
 };
 
 const unsupported = (criterion: unknown): Error =>
@@ -757,7 +755,7 @@ export class ImapFlowConnection {
 	 * @returns The raw message body, or null when the UID FETCH matched no message
 	 */
 	fetchMessageBody = async (uid: number): Promise<Buffer | null> => {
-		const content = await this.streamMessageBody(uid);
+		const content = await this.downloadBody(uid);
 		if (!content) return null;
 		const chunks: Buffer[] = [];
 		for await (const chunk of content) {
@@ -766,8 +764,39 @@ export class ImapFlowConnection {
 		return Buffer.concat(chunks);
 	};
 
-	/** The body in the pieces the server sends it in; see {@link IImapConnection}. */
+	/**
+	 * See {@link IImapConnection}. imapflow holds each answer whole before anyone
+	 * sees it, so a server that ignores the range has to be found out before a
+	 * large body is asked for. One byte of the header tells: such a server sends
+	 * all of the header.
+	 */
 	streamMessageBody = async (
+		uid: number,
+	): Promise<AsyncIterable<Buffer> | "OnlyWhole" | null> => {
+		this.ensureConnected();
+		const { client } = this;
+
+		if (!client) {
+			throw new Error("Not connected to IMAP server");
+		}
+
+		const mail = await client.fetchOne(
+			String(uid),
+			{
+				uid: true,
+				size: true,
+				bodyParts: [{ key: "header", start: 0, maxLength: 1 }],
+			},
+			{ uid: true },
+		);
+		if (!mail) return this.noBody(client, uid);
+
+		const fitsOnePiece = mail.size ? mail.size < BODY_PIECE_BYTES : false;
+		if (!fitsOnePiece && mail.headers?.length !== 1) return "OnlyWhole";
+		return this.downloadBody(uid);
+	};
+
+	private downloadBody = async (
 		uid: number,
 	): Promise<AsyncIterable<Buffer> | null> => {
 		this.ensureConnected();
@@ -786,8 +815,11 @@ export class ImapFlowConnection {
 			chunkSize: BODY_PIECE_BYTES,
 		});
 
-		if (result?.content) return result.content;
+		return result?.content ?? this.noBody(client, uid);
+	};
 
+	/** An empty answer means that the mail is gone, unless the connection is. */
+	private noBody = (client: ImapFlow, uid: number): null => {
 		if (!client.usable || !client.mailbox) {
 			throw new MailConnectionError(
 				"network",

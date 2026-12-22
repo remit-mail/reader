@@ -6,7 +6,6 @@ import {
 	capturingLogger,
 	mail,
 	openStore,
-	unnamedMail,
 	type World,
 } from "./test-helpers/test-world.js";
 
@@ -103,7 +102,7 @@ const isBodyJob = (job: Record<string, unknown>) =>
 const bodyJobsFor = (w: World, mailboxId: string) =>
 	w.queued().filter((job) => isBodyJob(job) && job.mailboxId === mailboxId);
 
-/** The mails the server holds in the folder that are not listed with a stored body or a body job. */
+/** The mails the server holds in the folder that are not listed with a body job. */
 const lostUids = async (w: World, mailboxId: string): Promise<number[]> => {
 	const queued = new Set(
 		bodyJobsFor(w, mailboxId).flatMap((job) => job.messageIds as string[]),
@@ -114,7 +113,7 @@ const lostUids = async (w: World, mailboxId: string): Promise<number[]> => {
 	);
 	const listed = new Set(
 		(await w.client.message.listAllByMailbox(mailboxId))
-			.filter((row) => row.bodyStorageKey || queued.has(row.messageId))
+			.filter((row) => queued.has(row.messageId))
 			.map((row) => row.uid),
 	);
 	return w.imap.uids(fullPath).filter((uid) => !listed.has(uid));
@@ -125,16 +124,6 @@ const rounds: Record<string, (w: World) => Promise<string>> = {
 		const { mailboxId } = await w.folder("INBOX");
 		w.imap.deliver("INBOX", mail("<a@example.com>"));
 		w.imap.deliver("INBOX", mail("<b@example.com>"));
-		return mailboxId;
-	},
-	"comparing mails that the host cannot hold in memory": async (w) => {
-		const inbox = await w.folder("INBOX");
-		const { mailboxId } = await w.folder("Archive");
-		const { uid } = await w.unnamedMessage(inbox);
-		w.imap.expunge("INBOX", uid);
-		w.imap.deliver("Archive", unnamedMail());
-		w.imap.deliver("Archive", unnamedMail("another"));
-		w.imap.hostMemory = 10;
 		return mailboxId;
 	},
 	"asking the server what changed": async (w) => {

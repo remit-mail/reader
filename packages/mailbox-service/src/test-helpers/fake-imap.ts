@@ -146,8 +146,8 @@ export class FakeImapServer {
 	uidplus = true;
 	namespacePrefix = "";
 	connections = 0;
-	/** The largest body, in bytes, that the host of the client can hold whole. */
-	hostMemory = Number.POSITIVE_INFINITY;
+	/** Whether the server ignores the range of a FETCH, and every mail is large. */
+	sendsOnlyWhole = false;
 	onFetchBody: (uid: number) => Promise<void> = async () => {};
 
 	addFolder(
@@ -455,22 +455,29 @@ export class FakeImapConnection implements IImapConnection {
 					first[2],
 			);
 		}
+		if (
+			rest.length === 1 &&
+			Array.isArray(first) &&
+			first.length === 3 &&
+			first[0] === "HEADER" &&
+			String(first[1]).toLowerCase() === "date"
+		) {
+			return all.filter((uid) => {
+				const raw = folder.messages.get(uid)?.raw.toString("latin1") ?? "";
+				const [header] = raw.split("\r\n\r\n", 1);
+				return /^date:.*$/im.exec(header)?.[0].includes(String(first[2]));
+			});
+		}
 		const [since, before] = rest;
 		if (
 			rest.length === 2 &&
 			Array.isArray(since) &&
 			Array.isArray(before) &&
-			((since[0] === "SENTSINCE" && before[0] === "SENTBEFORE") ||
-				(since[0] === "SINCE" && before[0] === "BEFORE"))
+			since[0] === "SINCE" &&
+			before[0] === "BEFORE"
 		) {
-			const dayOf = async (uid: number): Promise<Date | undefined> => {
-				const stored = folder.messages.get(uid);
-				if (!stored || since[0] === "SINCE") return stored?.internalDate;
-				return (await simpleParser(stored.raw)).date;
-			};
-			const days = await Promise.all(all.map(dayOf));
-			return all.filter((_, i) => {
-				const day = days[i];
+			return all.filter((uid) => {
+				const day = folder.messages.get(uid)?.internalDate;
 				return day !== undefined && day >= since[1] && day < before[1];
 			});
 		}
@@ -587,24 +594,19 @@ export class FakeImapConnection implements IImapConnection {
 	};
 
 	fetchMessageBody = async (uid: number): Promise<Buffer | null> => {
-		const raw = await this.bodyOf(uid);
-		if (raw && raw.length > this.server.hostMemory) {
-			throw new Error("the host ran out of memory");
-		}
-		return raw;
+		this.server.run("BODY", `${this.selected} ${uid}`);
+		await this.server.onFetchBody(uid);
+		return this.open().messages.get(uid)?.raw ?? null;
 	};
 
 	streamMessageBody = async (
 		uid: number,
-	): Promise<AsyncIterable<Buffer> | null> => {
-		const raw = await this.bodyOf(uid);
+	): Promise<AsyncIterable<Buffer> | "OnlyWhole" | null> => {
+		if (this.server.sendsOnlyWhole && this.open().messages.has(uid)) {
+			return "OnlyWhole";
+		}
+		const raw = await this.fetchMessageBody(uid);
 		return raw && Readable.from([raw.subarray(0, 50), raw.subarray(50)]);
-	};
-
-	private bodyOf = async (uid: number): Promise<Buffer | null> => {
-		this.server.run("BODY", `${this.selected} ${uid}`);
-		await this.server.onFetchBody(uid);
-		return this.open().messages.get(uid)?.raw ?? null;
 	};
 
 	async *fetchMessageBodies(

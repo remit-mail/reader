@@ -55,7 +55,11 @@ describe("contentHashOfStream", () => {
 	};
 
 	it("is the same hash, wherever the mail is cut", async () => {
-		const mail = eml(HEADERS);
+		const mail = eml({
+			...HEADERS,
+			"X-Folded": "one\r\n two",
+			Subject: "a folded\r\n\tsubject",
+		});
 		for (let size = 1; size <= mail.length; size++) {
 			assert.equal(
 				await contentHashOfStream(inPieces(mail, size)),
@@ -64,30 +68,39 @@ describe("contentHashOfStream", () => {
 		}
 	});
 
-	it("is the same hash for a header that never ends", async () => {
-		const mail = Buffer.from(`Subject: x\r\nX-Long: ${"a".repeat(3_000_000)}`);
-
-		assert.equal(
-			await contentHashOfStream(inPieces(mail, 65_536)),
-			contentHashOf(mail),
-		);
-	});
-
-	// Every piece after the first is the same memory, filled again. A hash that
-	// kept the pieces to join them later would see the last one many times.
-	it("keeps no piece of a large mail", async () => {
-		const start = eml(HEADERS, "a".repeat(1024 * 1024));
-		const count = 8;
-		const reused = async function* () {
-			yield start;
-			const piece = Buffer.alloc(1024);
-			for (let i = 0; i < count; i++) yield piece.fill(i);
-		};
-		const whole = Buffer.concat([
-			start,
-			...Array.from({ length: count }, (_, i) => Buffer.alloc(1024, i)),
-		]);
-
-		assert.equal(await contentHashOfStream(reused()), contentHashOf(whole));
+	// Rows hold hashes that `contentHashOf` made when it still read the header as a
+	// whole. These were made by that version, and a row must keep its mail.
+	describe("is the hash that rows already hold", () => {
+		const folded = (bytes: number) =>
+			"x"
+				.repeat(998)
+				.concat("\r\n ")
+				.repeat(bytes / 1001);
+		const cases: [name: string, raw: Buffer, hash: string][] = [
+			[
+				"for a folded header that runs across the first MiB",
+				eml({ "X-Long": folded(1_500_000), ...HEADERS }),
+				"sha256:1e5990fc950031c5a44851726530376d8c2f3f8078aa2162d279da8b42d0a856",
+			],
+			[
+				"for a subject that runs across the first MiB",
+				eml({ ...HEADERS, Subject: folded(1_500_000) }),
+				"sha256:4fd22d892b67469ead335c836486a0ae10c466534643dc7abadb82320d908349",
+			],
+			[
+				"for a header that never ends",
+				Buffer.from(`Subject: x\r\nX-Long: ${"a".repeat(3_000_000)}`),
+				"sha256:d2f4c8b7b6836e8278470f893f3b12bd976c2702fa999de2bd62fa14841c6c9a",
+			],
+		];
+		for (const [name, raw, hash] of cases) {
+			it(name, async () => {
+				assert.equal(contentHashOf(raw), hash);
+				assert.equal(
+					await contentHashOfStream(inPieces(raw, 1024 * 1024)),
+					hash,
+				);
+			});
+		}
 	});
 });

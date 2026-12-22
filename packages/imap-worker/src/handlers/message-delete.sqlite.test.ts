@@ -738,14 +738,14 @@ describe("a permanent delete", () => {
 		});
 	});
 
-	it("erases a mail without a Message-ID that the host cannot hold in memory", async () => {
+	it("gives back a mail without a Message-ID that the server only sends whole", async () => {
 		const a = await arrange({ permanent: true, unnamed: true });
-		a.w.imap.hostMemory = 10;
+		a.w.imap.sendsOnlyWhole = true;
 
 		await run(a);
 
-		assert.deepEqual(a.w.imap.uids("INBOX"), []);
-		assert.equal(await a.w.row(a.messageId), undefined);
+		assert.deepEqual(a.w.imap.uids("INBOX"), [a.uid]);
+		await assertNotDeleted(a);
 	});
 
 	it("erases no mail without a Message-ID that differs in its body alone", async () => {
