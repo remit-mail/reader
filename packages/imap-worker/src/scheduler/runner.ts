@@ -103,7 +103,7 @@ const runLoop = async (): Promise<void> => {
 				client,
 				log,
 			),
-			redriveStrandedPlacements: (stranded, now, canConnect) =>
+			redriveStrandedPlacements: (stranded, now) =>
 				redriveStrandedPlacements(
 					{
 						client,
@@ -112,7 +112,6 @@ const runLoop = async (): Promise<void> => {
 					},
 					stranded,
 					now,
-					canConnect,
 				),
 		},
 		heartbeat: createHeartbeat("tick"),

@@ -227,11 +227,10 @@ export const handleMessageDelete = async (
 
 	/**
 	 * Re-read the folders this delete touched. A move to trash has two; a
-	 * permanent delete has only the source, and it is owed one just as much —
-	 * the local rows are gone while the server copy survives, so with no resync
-	 * the mail is invisible until the next scheduled sync. SYNC_MESSAGES on a
-	 * mailbox whose cursor is not normal routes to the rebuild, which is what
-	 * re-projects the rows this handler removed (`message-sync.ts`).
+	 * permanent delete has only the source, and it is owed one just as much:
+	 * the mail may have left it, and only a sync says where it is. SYNC_MESSAGES
+	 * on a mailbox whose cursor is not normal routes to the rebuild, which lists
+	 * a row again that had lost its place (`message-sync.ts`).
 	 */
 	const emitSettleResync = async (): Promise<void> => {
 		if (destinationMailboxId) {
@@ -255,8 +254,7 @@ export const handleMessageDelete = async (
 	 * `alert` is a refusal or a placement the server never settled, both of
 	 * which an operator adjudicates. `metric` is the routine pause the guard doc
 	 * calls never-a-fault: the user's delete was silently dropped, worth
-	 * counting and not worth waking anyone for. Either way `localRowsRemoved`
-	 * keeps the disappearance of local mail visible.
+	 * counting and not worth waking anyone for.
 	 */
 	const handBackDelete = async (
 		syncStatus: MessageItem["syncStatus"],
@@ -283,7 +281,6 @@ export const handleMessageDelete = async (
 			receiveCount,
 			reason,
 			outcome,
-			localRowsRemoved: outcome === "removed",
 		};
 		const summary =
 			"Delete given up; the local rows were settled without the server";
@@ -750,11 +747,13 @@ export const handleMessageDelete = async (
 
 						// An earlier renumbering can have left the row a uid that some other
 						// mail has now, and a FETCH can lose its answer (#408). Only the
-						// Message-ID the user's mail carries allows the erase, and only a
+						// Message-ID and the size of the user's mail together allow the
+						// erase: another delivery can carry the same Message-ID. Only a
 						// SEARCH says the uid is gone. Anything else is for a rebuild.
 						const [served] = await connection.fetchMessages([uid]);
 						const isConfirmedMail =
-							served?.envelope?.messageId === messageIdHeader;
+							served?.envelope?.messageId === messageIdHeader &&
+							served.size === message.rfc822Size;
 						if (
 							!isConfirmedMail &&
 							!(await isMessageGoneFromOpenMailbox(connection, uid))

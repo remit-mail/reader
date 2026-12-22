@@ -354,6 +354,7 @@ export {
 	resolveExhaustedPlacementMoveFailure,
 } from "./placement-move-terminal.js";
 export {
+	awaitsOwnErase,
 	carriesForeignUid,
 	isPlacementUnsettled,
 	type PlacementBinding,

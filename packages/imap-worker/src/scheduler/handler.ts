@@ -54,7 +54,7 @@ export const buildScheduledHandler = (queues: WorkerQueues): ScheduledHandler =>
 				client,
 				log,
 			),
-			redriveStrandedPlacements: (account, tickNow, canConnect) =>
+			redriveStrandedPlacements: (account, tickNow) =>
 				redriveStrandedPlacements(
 					{
 						client,
@@ -63,7 +63,6 @@ export const buildScheduledHandler = (queues: WorkerQueues): ScheduledHandler =>
 					},
 					account,
 					tickNow,
-					canConnect,
 				),
 		});
 	});
