@@ -43,6 +43,7 @@ import {
 	waitForPlacementToSettle,
 } from "./placement-settled.js";
 import { restoreSourcePlacement } from "./restore-source-placement.js";
+import { buildThreadMessageHide } from "./thread-message-rows.js";
 
 /**
  * What a delete batch left alone: a row whose placement changed between the
@@ -230,6 +231,8 @@ export const requireTrashMailbox = <T>(
 export interface DeleteOptions {
 	/** Erase the messages, whichever folder they are in, instead of moving them to Trash. Default: false */
 	permanent?: boolean;
+	/** The folder the caller decided the delete in. A message that has left it is refused. */
+	expectedMailboxId?: string;
 }
 
 /**
@@ -271,7 +274,7 @@ export class MessageMoveService {
 	 *
 	 * @param messageId - Message to delete
 	 * @param accountId - Account ID
-	 * @param options - Delete options (permanent)
+	 * @param options - Delete options (permanent, expectedMailboxId)
 	 */
 	deleteMessage = async (
 		accountConfigId: string,
@@ -291,7 +294,7 @@ export class MessageMoveService {
 	 *
 	 * @param messageIds - Messages to delete
 	 * @param accountId - Account ID
-	 * @param options - Delete options (permanent)
+	 * @param options - Delete options (permanent, expectedMailboxId)
 	 */
 	deleteMessages = async (
 		accountConfigId: string,
@@ -369,6 +372,18 @@ export class MessageMoveService {
 				this.log.info(
 					{ accountId, messageId: message.messageId },
 					"Refused delete: this message's folder does not belong to this account",
+				);
+				continue;
+			}
+
+			if (
+				options.expectedMailboxId !== undefined &&
+				message.mailboxId !== options.expectedMailboxId
+			) {
+				refused.push(message.messageId);
+				this.log.info(
+					{ accountId, messageId: message.messageId },
+					"Refused delete: this message left the folder the delete was decided in",
 				);
 				continue;
 			}
@@ -472,7 +487,7 @@ export class MessageMoveService {
 						destinationMailboxId: trashMailbox.mailboxId,
 					},
 					handBack: () =>
-						this.handBackUnsentMove(
+						this.handBackUnsentMutation(
 							accountConfigId,
 							messageId,
 							sourceMailbox.mailboxId,
@@ -527,12 +542,11 @@ export class MessageMoveService {
 				continue;
 			}
 
-			// Delete ThreadMessage rows up-front (one row per mailbox copy).
-			// The IMAP worker also deletes them once the IMAP DELETE succeeds —
-			// doing it eagerly here closes the visibility window where the inbox
-			// list shows a row whose backing Message is being deleted, leading
-			// to "Message not found: <id>" on click. See issue #212.
-			await this.deleteThreadMessagesForMessage(accountConfigId, messageId);
+			// Hidden here and removed by the worker once the mail is erased, so no
+			// list shows a message that is on its way out (issue #212). The rows
+			// stay because the erase can still find that the mail has left: they
+			// are what shows it again, and what the cursor rebuild finds it by.
+			await this.hideThreadMessagesForMessage(accountConfigId, messageId);
 
 			events.push({
 				event: {
@@ -546,20 +560,13 @@ export class MessageMoveService {
 					uid: message.uid,
 					operation: "permanent_delete",
 				},
-				// The listing rows went above, so the local removal finishes, as the
-				// worker's `handBackDelete` does; the folder's next sync re-projects it.
-				handBack: async () => {
-					const claimed = await this.messageService.transitionPlacement(
+				handBack: () =>
+					this.handBackUnsentMutation(
+						accountConfigId,
 						messageId,
-						{
-							status: MessageStatus.deleting,
-							mailboxId: message.mailboxId,
-							uid: message.uid,
-						},
-						{ status: MessageStatus.deleted },
-					);
-					if (claimed) await this.messageService.delete(messageId);
-				},
+						sourceMailbox.mailboxId,
+						message.uid,
+					),
 			});
 		}
 
@@ -736,7 +743,7 @@ export class MessageMoveService {
 		};
 
 		await this.enqueueEvent(event, () =>
-			this.handBackUnsentMove(
+			this.handBackUnsentMutation(
 				accountConfigId,
 				messageId,
 				sourceMailbox.mailboxId,
@@ -1226,18 +1233,15 @@ export class MessageMoveService {
 	};
 
 	/**
-	 * Delete every ThreadMessage row that points at this messageId.
+	 * Hide every ThreadMessage row that points at this messageId.
 	 *
 	 * A row is keyed by (threadId, messageId), so this is one row in practice —
 	 * a message filed in several folders keeps a single row, because its
 	 * messageId is derived from the Message-ID header and not from the mailbox.
 	 * The query stays a list because the key permits more than one thread per
 	 * message and nothing enforces otherwise.
-	 *
-	 * Deleting up-front in the permanent-delete optimistic step prevents stale
-	 * rows from leaking into mailbox listings while IMAP catches up (#212).
 	 */
-	private deleteThreadMessagesForMessage = async (
+	private hideThreadMessagesForMessage = async (
 		accountConfigId: string,
 		messageId: string,
 	): Promise<void> => {
@@ -1246,14 +1250,17 @@ export class MessageMoveService {
 			messageId,
 		);
 		for (const row of rows) {
-			await this.threadMessageService.delete(
+			const args = buildThreadMessageHide(row);
+			await this.threadMessageService.update(
 				row.accountConfigId,
 				row.threadMessageId,
+				args.set,
+				{ composites: args.composites },
 			);
 		}
 		this.log.info(
-			{ messageId, deletedRows: rows.length },
-			"Deleted ThreadMessage rows for permanent-delete",
+			{ messageId, hiddenRows: rows.length },
+			"Hid ThreadMessage rows for permanent-delete",
 		);
 	};
 
@@ -1367,7 +1374,7 @@ export class MessageMoveService {
 		return { outcome: "sent" };
 	};
 
-	private handBackUnsentMove = async (
+	private handBackUnsentMutation = async (
 		accountConfigId: string,
 		messageId: string,
 		sourceMailboxId: string,

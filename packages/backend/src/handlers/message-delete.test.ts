@@ -74,7 +74,8 @@ const staleInboxRow = async (t: TestContext) => {
 		assert.equal(response.status, 200);
 		return response.json();
 	};
-	return { store, queue, messageId, trashed, postDelete };
+	const { mailboxId: inboxId } = await seedMailbox(store, account, "INBOX");
+	return { store, queue, messageId, trashed, inboxId, postDelete };
 };
 
 describe("POST /messages/delete on a message another client moved to Trash", () => {
@@ -103,5 +104,24 @@ describe("POST /messages/delete on a message another client moved to Trash", () 
 			queue.sent.map(({ body }) => [body.operation, body.mailboxId, body.uid]),
 			[["permanent_delete", trashed.mailboxId, trashed.uid]],
 		);
+	});
+
+	it("erases it only from the folder the request expects it in", async (t) => {
+		const { store, queue, messageId, trashed, inboxId, postDelete } =
+			await staleInboxRow(t);
+		const erase = { messageIds: [messageId], permanent: true };
+
+		assert.deepEqual(
+			await postDelete({ ...erase, expectedMailboxId: inboxId }),
+			{ successCount: 0, failureCount: 1 },
+		);
+		assert.deepEqual(queue.sent, []);
+		assert.deepEqual(await store.message.get(messageId), trashed);
+
+		assert.deepEqual(
+			await postDelete({ ...erase, expectedMailboxId: trashed.mailboxId }),
+			{ successCount: 1, failureCount: 0 },
+		);
+		assert.equal(queue.sent.length, 1);
 	});
 });

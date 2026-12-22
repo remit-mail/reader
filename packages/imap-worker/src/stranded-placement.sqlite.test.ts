@@ -272,7 +272,7 @@ describe("a move whose event dies leaves no row moving", () => {
 		assert.deepEqual(await placementOf(a), backIn(a, a.inbox));
 	});
 
-	it("finishes the local removal of a permanent delete whose batch send failed", async () => {
+	it("hands back a permanent delete whose batch send failed", async () => {
 		const a = await arrange();
 		queueRefuses(a.w);
 
@@ -286,7 +286,7 @@ describe("a move whose event dies leaves no row moving", () => {
 			/queue unreachable/,
 		);
 
-		assert.deepEqual(await placementOf(a), gone);
+		assert.deepEqual(await placementOf(a), backIn(a, a.inbox));
 		assert.deepEqual(await redriveLater(a), [], "nothing is left deleting");
 	});
 

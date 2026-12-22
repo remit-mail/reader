@@ -63,6 +63,14 @@ export const buildThreadMessageMoveRevert = (
 	composites: currentComposites(threadMessage),
 });
 
+/** Keep a row out of every listing while its message waits to be erased. */
+export const buildThreadMessageHide = (
+	threadMessage: ThreadMessageRowState,
+) => ({
+	set: { isDeleted: true },
+	composites: currentComposites(threadMessage),
+});
+
 /**
  * Hand a row back after an abandoned expunge. The mail never left Trash, so
  * only the deletion mark reverts — the uid and mailbox on the row are still

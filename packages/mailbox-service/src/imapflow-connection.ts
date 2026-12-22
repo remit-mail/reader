@@ -1247,14 +1247,16 @@ export class ImapFlowConnection {
 			return 0;
 		}
 
-		const uidRange = uids.join(",");
-		const result = await client.messageDelete(uidRange, { uid: true });
+		// A session that already had the folder open keeps answering for mail
+		// another client has moved out since. NOOP is where the server tells it.
+		await client.noop();
+		const held = await this.search([["UID", uids.join(",")]]);
+		if (held.length === 0) return 0;
 
-		// messageDelete returns boolean or deleted count
-		if (typeof result === "number") {
-			return result;
+		if (!(await client.messageDelete(held.join(","), { uid: true }))) {
+			throw new Error(`IMAP EXPUNGE refused in ${this.currentMailbox}`);
 		}
-		return result ? uids.length : 0;
+		return held.length;
 	};
 
 	/**
