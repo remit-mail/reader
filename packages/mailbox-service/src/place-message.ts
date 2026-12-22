@@ -5,6 +5,7 @@ import type {
 	UpdateMessageInput,
 } from "@remit/data-ports";
 import { isValidMessageId } from "@remit/data-ports/id";
+import { PlacementReason } from "@remit/domain-enums";
 import type { FolderRoleMailboxes } from "./folder-placement.js";
 import {
 	decidePlacement,
@@ -48,10 +49,16 @@ export type PlaceMessageResult =
 	| { state: "Decided"; update: PlacementUpdate };
 
 /**
- * Moves a message where {@link decidePlacement} says. It leaves Junk at most
- * once: mail that something else puts back in Junk stays there. The rescue is
- * recorded after its move is filed, so a move that was not filed is tried
- * again. A message without a Message-ID header is never recorded.
+ * Moves a message where {@link decidePlacement} says. Once Remit has recorded
+ * that it rescued a Message-ID header from Junk, it leaves that mail there when
+ * something else puts it back. The rescue is recorded after its move is filed,
+ * so a move that was not filed is tried again. Suppression is therefore
+ * eventual: copies with one header that arrive at the same time can each move
+ * before the first record lands, and later arrivals stay.
+ *
+ * A sender marked Never in Spam is the owner's standing rule, so that mail
+ * leaves Junk on every arrival. Mail without a Message-ID header does too: it
+ * has no identity to record.
  */
 export const placeMessage = async (
 	deps: PlaceMessageDeps,
@@ -91,6 +98,7 @@ export const placeMessage = async (
 
 	const rescuedHeader =
 		verdict.action === "move-to-inbox" &&
+		!verdict.reasons.includes(PlacementReason.SenderNeverSpam) &&
 		isValidMessageId(input.messageIdHeader)
 			? input.messageIdHeader
 			: undefined;

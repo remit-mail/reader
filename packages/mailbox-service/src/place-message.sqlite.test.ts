@@ -7,6 +7,7 @@ import {
 	SenderOverride,
 	SenderTrust,
 } from "@remit/domain-enums";
+import type { JunkExit } from "./heuristics/classifyPlacement.js";
 import { placeMessage } from "./place-message.js";
 import { PlacementMoveService } from "./placement-move.js";
 import {
@@ -38,10 +39,11 @@ afterEach(async () => {
 	await store.close();
 });
 
-/** A trusted sender's message shows up in Junk as a new row; returns its folder after placement. */
+/** A cleared message shows up in Junk as a new row; returns its folder after placement. */
 const arriveInJunk = async (
 	uid: number,
 	messageIdHeader: string | undefined,
+	cleared: JunkExit["cleared"] = PlacementReason.SenderWellknown,
 ): Promise<string> => {
 	const { message } = await seedMessage(store, account, junk, uid);
 	await placeMessage(
@@ -74,7 +76,7 @@ const arriveInJunk = async (
 			},
 			junk: false,
 			move: true,
-			junkExit: { state: "Arrival", cleared: PlacementReason.SenderWellknown },
+			junkExit: { state: "Arrival", cleared },
 			now: 1,
 		},
 	);
@@ -90,8 +92,20 @@ describe("placeMessage", () => {
 		assert.equal(queue.sent.length, 1);
 	});
 
-	it("moves every message without a Message-ID header", async () => {
-		assert.equal(await arriveInJunk(1, undefined), inbox.mailboxId);
-		assert.equal(await arriveInJunk(2, "<>"), inbox.mailboxId);
+	it("moves a recorded message out of Junk again under a Never in Spam rule", async () => {
+		const header = "<newsletter@example.com>";
+		await arriveInJunk(1, header);
+
+		assert.equal(
+			await arriveInJunk(2, header, PlacementReason.SenderNeverSpam),
+			inbox.mailboxId,
+		);
 	});
+
+	for (const header of [undefined, "<>"]) {
+		it(`moves mail out of Junk on every arrival when its Message-ID is ${header}`, async () => {
+			assert.equal(await arriveInJunk(1, header), inbox.mailboxId);
+			assert.equal(await arriveInJunk(2, header), inbox.mailboxId);
+		});
+	}
 });
