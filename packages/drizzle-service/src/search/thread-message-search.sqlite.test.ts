@@ -5,11 +5,13 @@ import { NODE_SQLITE_LIMITS } from "../bound-parameters.js";
 import { syncStore } from "../databases.js";
 import { messageObjectsInMemory } from "../repos/message-objects.js";
 import { messageSearchTextTable } from "../schema/message-data.js";
+import { threadMessageTable } from "../schema/thread-message.js";
 import { openMemorySqlite } from "../sqlite.js";
 import { createSqliteRepositories } from "../sqlite-repositories.js";
 import { applyMigrationSet } from "../test-shipped-sqlite-schema.js";
 import {
 	SearchIndex,
+	searchRowid,
 	threadMessageSearchTable,
 } from "./thread-message-search.js";
 
@@ -205,5 +207,55 @@ describe("the thread-message search index in its own database", () => {
 
 		await index.rebuild();
 		assert.deepEqual(await found("zygomorphic"), [created.threadMessageId]);
+	});
+
+	test("keeps messages of one moment that pick the same slot apart", async () => {
+		const sentDate = 1_700_000_000_000;
+		const slots = new Map<number, string[]>();
+		let sharing: string[] = [];
+		for (let i = 0; sharing.length < 3; i++) {
+			const slot = searchRowid(sentDate, `same${i}`);
+			sharing = [...(slots.get(slot) ?? []), `same${i}`];
+			slots.set(slot, sharing);
+		}
+		await mail.db.insert(threadMessageTable).values(
+			sharing.map((threadMessageId) => ({
+				...input({ subject: "Simultaneous", sentDate }),
+				threadMessageId,
+				star: "none" as const,
+				category: "uncategorized" as const,
+				createdAt: 0,
+				updatedAt: 0,
+			})),
+		);
+		await index.sync(sharing);
+		await index.sync([sharing[0]]);
+
+		const paged: string[] = [];
+		let continuationToken: string | undefined;
+		do {
+			const page = await repo.searchByDate(
+				ACCOUNT,
+				{ query: "simultaneous" },
+				{ limit: 1, continuationToken },
+			);
+			paged.push(...page.items.map((item) => item.threadMessageId));
+			continuationToken = page.continuationToken;
+		} while (continuationToken);
+		assert.deepEqual(paged.sort(), [...sharing].sort());
+	});
+
+	test("finds mail dated before 1970 and past the last rowid", async () => {
+		const early = await repo.create(
+			input({ subject: "Misdated mail", sentDate: -86_400_000 }),
+		);
+		const late = await repo.create(
+			input({ subject: "Misdated mail", sentDate: 2 ** 43 }),
+		);
+
+		assert.deepEqual(await found("misdated"), [
+			late.threadMessageId,
+			early.threadMessageId,
+		]);
 	});
 });

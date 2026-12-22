@@ -1,3 +1,4 @@
+import type { SentDateRange } from "@remit/data-ports";
 import {
 	and,
 	asc,
@@ -7,14 +8,15 @@ import {
 	gt,
 	inArray,
 	lt,
-	or,
 	type SQL,
 	sql,
 } from "drizzle-orm";
 import { integer, sqliteTable, text } from "drizzle-orm/sqlite-core";
-import type { SqliteBatchItem, WriteBatch } from "../batch.js";
-import { chunkRows } from "../bound-parameters.js";
+import type { WriteBatch } from "../batch.js";
+import { chunk } from "../bound-parameters.js";
 import type { RepositoryDb, SqliteStore } from "../db.js";
+import { inList } from "../repos/in-list.js";
+import type { TextCondition } from "../repos/thread-search-predicates.js";
 import { messageSearchTextTable } from "../schema/message-data.js";
 import { threadMessageTable } from "../schema/thread-message.js";
 
@@ -36,27 +38,59 @@ export const threadMessageSearchTable = sqliteTable("thread_message_fts", {
 
 type AnyDb = RepositoryDb;
 
-type SearchDocument = typeof threadMessageSearchTable.$inferInsert;
-
 const DOCUMENTS_PER_REBUILD_PAGE = 300;
 
-// The document's rowid, derived from its thread message id so a write or a
-// removal finds the document without a lookup. 53 bits, the integers a number
-// carries exactly on every driver.
-export const searchRowid = (threadMessageId: string): number => {
-	let h1 = 0xdeadbeef;
-	let h2 = 0x41c6ce57;
+// A walk that a page does not satisfy reads twice as many matches each time, so
+// a filter that rejects nearly all of them repeats the query a few times and
+// not once per page. A statement's ids stay well under D1's 2 MB a parameter.
+const MAX_MATCHES_PER_READ = 8000;
+
+const SLOTS_PER_MILLISECOND = 2 ** 11;
+const LAST_MILLISECOND = 2 ** 42 - 1;
+
+const firstRowidAt = (sentDate: number): number =>
+	Math.min(Math.max(Math.trunc(sentDate), 0), LAST_MILLISECOND) *
+	SLOTS_PER_MILLISECOND;
+
+/**
+ * The rowid a document asks for: its sent date, then a slot its id picks, in
+ * the 53 bits a number carries exactly on every driver. A rowid that follows the
+ * date is what lets FTS5 return matches in date order, and one derived from the
+ * id is what keeps a document in place when it is written again.
+ */
+export const searchRowid = (
+	sentDate: number,
+	threadMessageId: string,
+): number => {
+	let hash = 0;
 	for (let index = 0; index < threadMessageId.length; index++) {
-		const code = threadMessageId.charCodeAt(index);
-		h1 = Math.imul(h1 ^ code, 2654435761);
-		h2 = Math.imul(h2 ^ code, 1597334677);
+		hash = Math.imul(hash ^ threadMessageId.charCodeAt(index), 2654435761);
+		hash ^= hash >>> 15;
 	}
-	h1 = Math.imul(h1 ^ (h1 >>> 16), 2246822507);
-	h1 ^= Math.imul(h2 ^ (h2 >>> 13), 3266489909);
-	h2 = Math.imul(h2 ^ (h2 >>> 16), 2246822507);
-	h2 ^= Math.imul(h1 ^ (h1 >>> 13), 3266489909);
-	return 4294967296 * (2097151 & h2) + (h1 >>> 0);
+	return firstRowidAt(sentDate) + ((hash >>> 0) % SLOTS_PER_MILLISECOND);
 };
+
+// Every driver binds a number as a float, and FTS5 looks a rowid up only when it
+// is an integer; it reads every document otherwise.
+const asRowid = (rowid: number): SQL => sql`cast(${rowid} as integer)`;
+
+// The rowid asked for, or the next free one when another document holds it.
+const freeRowid = (rowid: number): SQL<number> =>
+	sql<number>`case when exists (select 1 from ${threadMessageSearchTable} where rowid = ${asRowid(rowid)}) then (select held.rowid + 1 from ${threadMessageSearchTable} held where held.rowid >= ${asRowid(rowid)} and not exists (select 1 from ${threadMessageSearchTable} following where following.rowid = held.rowid + 1) order by held.rowid limit 1) else ${asRowid(rowid)} end`;
+
+// An id is one word to the tokenizer, or a run of words when it holds a
+// separator, which a longer id can hold too: the ids are compared as well.
+const anyId = (
+	column: "thread_message_id" | "account_config_id" | "mailbox_id",
+	ids: readonly string[],
+): string =>
+	`${column} : (${ids.map((id) => `"${id.replaceAll('"', '""')}"`).join(" OR ")})`;
+
+const allOf = (expressions: readonly string[]): string =>
+	expressions.map((expression) => `(${expression})`).join(" AND ");
+
+const matching = (expression: string): SQL =>
+	sql`${threadMessageSearchTable} match ${expression}`;
 
 const indexedColumns = {
 	threadMessageId: threadMessageTable.threadMessageId,
@@ -82,8 +116,8 @@ interface IndexedRow {
 	searchText: string | null;
 }
 
-const toDocument = (row: IndexedRow): SearchDocument => ({
-	rowid: searchRowid(row.threadMessageId),
+const toDocument = (row: IndexedRow) => ({
+	rowid: freeRowid(searchRowid(row.sentDate, row.threadMessageId)),
 	threadMessageId: row.threadMessageId,
 	accountConfigId: row.accountConfigId,
 	mailboxId: row.mailboxId,
@@ -94,26 +128,32 @@ const toDocument = (row: IndexedRow): SearchDocument => ({
 	body: row.searchText ?? "",
 });
 
-/** Where a page of candidates resumes: the last one the previous page held. */
+/** Where a page of a search resumes: the last match the previous page held. */
 export interface SearchPosition {
 	rank: number;
 	sentDate: number;
 	threadMessageId: string;
 }
 
-export type SearchCandidate = SearchPosition;
+export interface SearchMatch {
+	threadMessageId: string;
+	/** 1 for a match `first` puts ahead, 0 for the rest. */
+	rank: number;
+}
 
-export interface CandidateQuery {
+export interface MatchQuery {
 	accountConfigId: string;
 	/** The mailboxes in scope; every mailbox of the config when absent. */
 	mailboxIds?: readonly string[];
-	/** The text condition, over the columns of {@link threadMessageSearchTable}. */
-	where: SQL;
-	/** Ranks first, highest first, when given. */
-	rank?: SQL<number>;
+	text: TextCondition;
+	/** An FTS5 expression whose matches come before the others. */
+	first?: string;
+	/** Narrows what is read; the caller still checks each row's own date. */
+	sent?: SentDateRange;
 	order: "asc" | "desc";
 	after: SearchPosition | null;
-	limit: number;
+	/** How many matches the caller expects to need. */
+	expected: number;
 }
 
 /**
@@ -124,14 +164,14 @@ export interface CandidateQuery {
  * and makes the index match them, so repeating one is harmless and a missed one
  * is repaired by the next write to that row or by {@link rebuild}.
  *
- * A search is answered here — matched, scoped to its mailboxes, ordered and
- * cut to a page — and the mail database is then asked for that page's rows
- * only, so no statement carries more ids than a page holds.
+ * A search is answered here, matched, scoped to its mailboxes and in date
+ * order, and the mail database is then asked for the rows of the matches read.
+ * The matches come off the index in that order, so a search reads as many as it
+ * returns, however many there are.
  */
 export class SearchIndex {
 	private readonly search: AnyDb;
 	private readonly batch: WriteBatch;
-	private readonly maxBoundParameters: number;
 
 	constructor(
 		private readonly mail: AnyDb,
@@ -139,16 +179,13 @@ export class SearchIndex {
 	) {
 		this.search = store.db;
 		this.batch = store.batch;
-		this.maxBoundParameters = store.maxBoundParameters;
 	}
 
 	/** Make the index match the mail database for these thread messages. */
 	async sync(threadMessageIds: readonly string[]): Promise<void> {
-		const ids = [...new Set(threadMessageIds)];
-		for (const slice of chunkRows(
-			threadMessageSearchTable,
-			ids,
-			this.maxBoundParameters,
+		for (const ids of chunk(
+			[...new Set(threadMessageIds)],
+			DOCUMENTS_PER_REBUILD_PAGE,
 		)) {
 			const rows = await this.mail
 				.select(indexedColumns)
@@ -157,23 +194,39 @@ export class SearchIndex {
 					messageSearchTextTable,
 					eq(messageSearchTextTable.messageId, threadMessageTable.messageId),
 				)
-				.where(inArray(threadMessageTable.threadMessageId, slice));
-			const items: SqliteBatchItem[] = [
-				this.search
-					.delete(threadMessageSearchTable)
-					.where(
-						inArray(threadMessageSearchTable.rowid, slice.map(searchRowid)),
-					),
-			];
-			if (rows.length > 0) {
-				items.push(
-					this.search
-						.insert(threadMessageSearchTable)
-						.values(rows.map(toDocument)),
-				);
-			}
-			await this.batch(items);
+				.where(inList(threadMessageTable.threadMessageId, ids));
+			await this.replace(ids, rows);
 		}
+	}
+
+	private documentsOf(threadMessageIds: readonly string[]): SQL | undefined {
+		return and(
+			matching(anyId("thread_message_id", threadMessageIds)),
+			inList(threadMessageSearchTable.threadMessageId, threadMessageIds),
+		);
+	}
+
+	// One insert a document, so each finds its free rowid after the ones before.
+	private async replace(
+		threadMessageIds: readonly string[],
+		rows: readonly IndexedRow[],
+	): Promise<void> {
+		await this.batch([
+			this.search
+				.delete(threadMessageSearchTable)
+				.where(
+					inArray(
+						threadMessageSearchTable.rowid,
+						this.search
+							.select({ rowid: threadMessageSearchTable.rowid })
+							.from(threadMessageSearchTable)
+							.where(this.documentsOf(threadMessageIds)),
+					),
+				),
+			...rows.map((row) =>
+				this.search.insert(threadMessageSearchTable).values(toDocument(row)),
+			),
+		]);
 	}
 
 	async removeAccount(accountConfigId: string): Promise<void> {
@@ -182,58 +235,84 @@ export class SearchIndex {
 			.where(eq(threadMessageSearchTable.accountConfigId, accountConfigId));
 	}
 
-	/** One page of matching thread messages, in the query's order. */
-	async candidates(query: CandidateQuery): Promise<SearchCandidate[]> {
+	/**
+	 * Every match in the query's order, in reads that start at `expected` and
+	 * grow. The caller stops iterating once it has enough.
+	 */
+	async *matches(query: MatchQuery): AsyncGenerator<SearchMatch[]> {
+		const { first, after } = query;
+		if (query.mailboxIds?.length === 0) return;
+		const all = allOf([
+			anyId("account_config_id", [query.accountConfigId]),
+			...(query.mailboxIds ? [anyId("mailbox_id", query.mailboxIds)] : []),
+			...query.text.words,
+		]);
+		const tiers = first
+			? [
+					{ rank: 1, expression: allOf([all, first]) },
+					{ rank: 0, expression: `(${all}) NOT (${first})` },
+				]
+			: [{ rank: 0, expression: all }];
+		const resumed = after && (await this.rowidOf(after));
+		let limit = query.expected;
+		for (const { rank, expression } of tiers) {
+			if (after && rank > after.rank) continue;
+			let past = after?.rank === rank ? resumed : null;
+			for (;;) {
+				const found = await this.read(query, expression, past, limit);
+				const last = found.at(-1);
+				if (last) {
+					yield found.map(({ threadMessageId }) => ({ threadMessageId, rank }));
+				}
+				if (!last || found.length < limit) break;
+				past = last.rowid;
+				limit = Math.min(limit * 2, MAX_MATCHES_PER_READ);
+			}
+		}
+	}
+
+	private async rowidOf(position: SearchPosition): Promise<number> {
+		const [document] = await this.search
+			.select({ rowid: threadMessageSearchTable.rowid })
+			.from(threadMessageSearchTable)
+			.where(this.documentsOf([position.threadMessageId]));
+		return (
+			document?.rowid ??
+			searchRowid(position.sentDate, position.threadMessageId)
+		);
+	}
+
+	// FTS5 takes one bound a side, so the position and the date range share it.
+	// The second after the range covers a document that found its slot taken and
+	// sits past its own millisecond.
+	private read(
+		query: MatchQuery,
+		expression: string,
+		past: number | null,
+		limit: number,
+	) {
 		const table = threadMessageSearchTable;
-		// The rank is computed once, in the inner select, and read by name
-		// after it: written out in the keyset and the ordering it would bind
-		// every term's parameters four times.
-		const matches = this.search
-			.select({
-				threadMessageId: table.threadMessageId,
-				sentDate: table.sentDate,
-				rank: (query.rank ?? sql<number>`0`).as("sender_rank"),
-			})
+		const { sentAfter = 0, sentBefore = LAST_MILLISECOND } = query.sent ?? {};
+		const oldest = firstRowidAt(sentAfter) - 1;
+		const newest = firstRowidAt(sentBefore + 1000) + SLOTS_PER_MILLISECOND;
+		const descending = query.order === "desc";
+		return this.search
+			.select({ rowid: table.rowid, threadMessageId: table.threadMessageId })
 			.from(table)
 			.where(
 				and(
+					matching(expression),
+					gt(table.rowid, asRowid(descending ? oldest : (past ?? oldest))),
+					lt(table.rowid, asRowid(descending ? (past ?? newest) : newest)),
 					eq(table.accountConfigId, query.accountConfigId),
 					query.mailboxIds
-						? sql`${table.mailboxId} in (select value from json_each(${JSON.stringify(query.mailboxIds)}))`
+						? inList(table.mailboxId, query.mailboxIds)
 						: undefined,
-					query.where,
+					query.text.scan,
 				),
 			)
-			.as("matches");
-		const { after } = query;
-		const dateAfter = after
-			? or(
-					query.order === "desc"
-						? lt(matches.sentDate, after.sentDate)
-						: gt(matches.sentDate, after.sentDate),
-					and(
-						eq(matches.sentDate, after.sentDate),
-						gt(matches.threadMessageId, after.threadMessageId),
-					),
-				)
-			: undefined;
-		const keyset =
-			after && query.rank
-				? or(
-						lt(matches.rank, after.rank),
-						and(eq(matches.rank, after.rank), dateAfter),
-					)
-				: dateAfter;
-		return this.search
-			.select()
-			.from(matches)
-			.where(keyset)
-			.orderBy(
-				...(query.rank ? [desc(matches.rank)] : []),
-				query.order === "desc" ? desc(matches.sentDate) : asc(matches.sentDate),
-				asc(matches.threadMessageId),
-			)
-			.limit(query.limit);
+			.orderBy(descending ? desc(table.rowid) : asc(table.rowid))
+			.limit(limit);
 	}
 
 	/**
@@ -253,41 +332,40 @@ export class SearchIndex {
 	async rebuild(): Promise<number> {
 		await this.search.delete(threadMessageSearchTable);
 		let indexed = 0;
-		let after = "";
-		for (;;) {
-			const rows = await this.mail
-				.select(indexedColumns)
-				.from(threadMessageTable)
-				.leftJoin(
-					messageSearchTextTable,
-					eq(messageSearchTextTable.messageId, threadMessageTable.messageId),
-				)
-				.where(gt(threadMessageTable.threadMessageId, after))
-				.orderBy(asc(threadMessageTable.threadMessageId))
-				.limit(DOCUMENTS_PER_REBUILD_PAGE);
-			const last = rows.at(-1);
-			if (!last) return indexed;
-			// A live writer may index one of these messages after the delete
-			// above, so each page replaces its documents the way sync does.
-			await this.batch(
-				chunkRows(
-					threadMessageSearchTable,
-					rows,
-					this.maxBoundParameters,
-				).flatMap((slice) => [
-					this.search.delete(threadMessageSearchTable).where(
-						inArray(
-							threadMessageSearchTable.rowid,
-							slice.map((row) => searchRowid(row.threadMessageId)),
-						),
-					),
-					this.search
-						.insert(threadMessageSearchTable)
-						.values(slice.map(toDocument)),
-				]),
-			);
-			indexed += rows.length;
-			after = last.threadMessageId;
+		let after: string | null = "";
+		while (after !== null) {
+			const page = await this.rebuildPage(after);
+			indexed += page.indexed;
+			after = page.next;
 		}
+		return indexed;
+	}
+
+	/**
+	 * Index one page of the mail database and say where the next one starts,
+	 * null after the last. A host that cannot hold its database for a whole
+	 * rebuild runs these between its other work. A page replaces the documents
+	 * it writes, so a live writer or a repeated page does no harm.
+	 */
+	async rebuildPage(
+		after: string,
+	): Promise<{ indexed: number; next: string | null }> {
+		const rows = await this.mail
+			.select(indexedColumns)
+			.from(threadMessageTable)
+			.leftJoin(
+				messageSearchTextTable,
+				eq(messageSearchTextTable.messageId, threadMessageTable.messageId),
+			)
+			.where(gt(threadMessageTable.threadMessageId, after))
+			.orderBy(asc(threadMessageTable.threadMessageId))
+			.limit(DOCUMENTS_PER_REBUILD_PAGE);
+		const last = rows.at(-1);
+		if (!last) return { indexed: 0, next: null };
+		await this.replace(
+			rows.map((row) => row.threadMessageId),
+			rows,
+		);
+		return { indexed: rows.length, next: last.threadMessageId };
 	}
 }
