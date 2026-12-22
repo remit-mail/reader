@@ -319,6 +319,15 @@ function buildSearchConditions(
 	return { text, row, label: search.label, sent: search };
 }
 
+// With text a count looks at the matches alone, as a page does.
+const countConditions = (
+	accountConfigId: string,
+	search: SearchOptions,
+): SearchConditions =>
+	buildSearchConditions(search, (text) =>
+		text ? mutedSender() : mutedSenderOf(accountConfigId),
+	);
+
 const fieldTermCondition = (term: ThreadMessageFieldTerm): SQL => {
 	if (term.field === "subject") return subjectContains(term.contains);
 	if (term.field === "listId") return listIdMatch(term.contains);
@@ -1161,10 +1170,7 @@ export class DrizzleThreadMessageRepository
 			excludeDeleted?: boolean;
 		},
 	): Promise<number> {
-		// With text the count looks up the matches alone, as a page does.
-		const conditions = buildSearchConditions(search, (text) =>
-			text ? mutedSender() : mutedSenderOf(accountConfigId),
-		);
+		const conditions = countConditions(accountConfigId, search);
 		return this.countMatches(
 			{
 				accountConfigId,
@@ -1194,10 +1200,7 @@ export class DrizzleThreadMessageRepository
 			{
 				accountConfigId,
 				mailboxIds: [...mailboxIds],
-				row: [
-					eq(threadMessageTable.isDeleted, false),
-					isRead(false),
-				],
+				row: [eq(threadMessageTable.isDeleted, false), isRead(false)],
 				order: "desc",
 				after: null,
 			},
@@ -1615,10 +1618,7 @@ export class DrizzleThreadMessageRepository
 			order?: "asc" | "desc";
 		},
 	): Promise<number> {
-		// With text the count looks up the matches alone, as a page does.
-		const conditions = buildSearchConditions(search, (text) =>
-			text ? mutedSender() : mutedSenderOf(accountConfigId),
-		);
+		const conditions = countConditions(accountConfigId, search);
 		return this.countMatches(
 			{
 				accountConfigId,
