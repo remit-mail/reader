@@ -7,6 +7,7 @@ import {
 	type MailboxItem,
 } from "@remit/data-ports";
 import {
+	ConfigImportRefKind,
 	FilterDisabledReason,
 	FilterMatchOperator,
 	FilterScope,
@@ -51,6 +52,7 @@ const deps = () => ({
 	label: store.label,
 	labelMailbox: store.labelMailbox,
 	filter: store.filter,
+	configImport: store.configImport,
 	organizeJobRequest: store.organizeJobRequest,
 	queue: capture,
 	logger: { info: () => {} },
@@ -250,6 +252,40 @@ describe("updateFilter", () => {
 		);
 		assert.equal(stored.state, FilterState.Disabled);
 		assert.equal(stored.disabledReason, FilterDisabledReason.UserDisabled);
+	});
+
+	it("forgets the folder an import waits for once the user picks another", async () => {
+		const filter = await storedFilter({
+			state: FilterState.Disabled,
+			disabledReason: FilterDisabledReason.AwaitingFolder,
+		});
+		await store.configImport.create({
+			accountConfigId: account.accountConfigId,
+			schemaVersion: 4,
+			document: {},
+			unresolvedRefs: [
+				{
+					kind: ConfigImportRefKind.FilterAction,
+					accountId: account.accountId,
+					folderPath: "Invoices",
+					target: filter.filterId,
+					mailboxId: "None",
+				},
+			],
+		});
+		const folder = await seedMailbox(store, account, "Receipts");
+		const pick = async (actionMailboxId: string) => {
+			const outcome = await updateFilter(deps(), account.accountConfigId, {
+				accountId: account.accountId,
+				filterId: filter.filterId,
+				patch: { actionMailboxId },
+			});
+			assert.equal(outcome.ok, true);
+			return store.configImport.listPendingRefs(account.accountConfigId);
+		};
+
+		assert.equal((await pick("None")).length, 1);
+		assert.deepEqual(await pick(folder.mailboxId), []);
 	});
 
 	it("refuses to bind to a folder the mail server has not confirmed", async () => {

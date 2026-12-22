@@ -4,9 +4,11 @@ import {
 	type CreateConfigImportInput,
 	FILTER_NO_ACTION,
 	type IConfigImportRepository,
+	type PendingConfigImportRefs,
 	type UpdateConfigImportInput,
 } from "@remit/data-ports";
-import { desc, eq } from "drizzle-orm";
+import { ConfigImportRefKind, ConfigImportState } from "@remit/domain-enums";
+import { and, desc, eq } from "drizzle-orm";
 import type { RepositoryDb } from "../db.js";
 import { NotFoundError } from "../error.js";
 import { randomId } from "../id.js";
@@ -116,5 +118,48 @@ export class ConfigImportRepo implements IConfigImportRepository {
 			.where(eq(configImportTable.accountConfigId, accountConfigId))
 			.orderBy(desc(configImportTable.createdAt));
 		return rows.map(rowToConfigImport);
+	}
+
+	async listPendingRefs(
+		accountConfigId: string,
+	): Promise<PendingConfigImportRefs[]> {
+		const rows = await this.db
+			.select({
+				importId: configImportTable.importId,
+				unresolvedRefs: configImportTable.unresolvedRefs,
+			})
+			.from(configImportTable)
+			.where(
+				and(
+					eq(configImportTable.accountConfigId, accountConfigId),
+					eq(configImportTable.state, ConfigImportState.Pending),
+				),
+			)
+			.orderBy(desc(configImportTable.createdAt));
+		return rows.map((row) => ({
+			importId: row.importId,
+			unresolvedRefs: refsOf(row.unresolvedRefs),
+		}));
+	}
+
+	async dropFilterRefs(
+		accountConfigId: string,
+		filterIds: readonly string[],
+	): Promise<void> {
+		const targets = new Set(filterIds);
+		for (const row of await this.listPendingRefs(accountConfigId)) {
+			const unresolvedRefs = row.unresolvedRefs.filter(
+				(ref) =>
+					ref.kind !== ConfigImportRefKind.FilterAction ||
+					!targets.has(ref.target),
+			);
+			if (unresolvedRefs.length === row.unresolvedRefs.length) continue;
+			await this.update(row.importId, {
+				unresolvedRefs,
+				...(unresolvedRefs.length === 0
+					? { state: ConfigImportState.Complete, completedAt: Date.now() }
+					: {}),
+			});
+		}
 	}
 }

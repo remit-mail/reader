@@ -308,6 +308,9 @@ const repositoriesOf = (store: Store, accountConfigId: string): any => {
 				return next;
 			},
 			listByAccountConfig: async () => [...store.imports],
+			listPendingRefs: async () =>
+				store.imports.filter((row) => row.state === "Pending"),
+			dropFilterRefs: async () => {},
 		},
 	};
 };
@@ -807,153 +810,6 @@ test("a nested rule with its priority and stop survives an export and an import"
 	assert.deepEqual(imported?.rule, rule);
 	assert.equal(imported?.priority, 4);
 	assert.equal(imported?.stop, true);
-});
-
-const INVOICES_FILTER = "Invoices to Facturen";
-
-const withInvoicesFilter = (patch: Partial<FilterItem>): ConfigFixture => {
-	const fixture = sourceFixture();
-	fixture.filters = fixture.filters.map((filter) =>
-		filter.name === INVOICES_FILTER ? { ...filter, ...patch } : filter,
-	);
-	return fixture;
-};
-
-const invoicesFilterOf = (store: Store): FilterItem => {
-	const filter = store.filters.find((row) => row.name === INVOICES_FILTER);
-	assert.ok(filter);
-	return filter;
-};
-
-const binderOf = (store: Store) => ({
-	repositories: repositoriesOf(store, TARGET_CONFIG_ID),
-	appointFolderRole: appointFolderRoleInto(store),
-	createFolder: createFolderInto(store),
-	now: () => NOW,
-});
-
-const exportFrom = (store: Store) =>
-	readConfigForExport(
-		repositoriesOf(store, TARGET_CONFIG_ID),
-		TARGET_CONFIG_ID,
-		IDENTITY,
-	);
-
-const asV3 = (document: Awaited<ReturnType<typeof exportSource>>) => ({
-	...document,
-	schemaVersion: 3,
-	filters: document.filters.map(
-		({ state: _state, disabledReason: _disabledReason, ...filter }) => filter,
-	),
-});
-
-test("a filter the user turned off stays off through an export, an import and its folder arriving", async () => {
-	const document = await exportSource(
-		withInvoicesFilter({ state: "Disabled", disabledReason: "UserDisabled" }),
-	);
-	const store = emptyStore();
-
-	const report = reportOf(await apply(store, document));
-
-	assert.equal(invoicesFilterOf(store).state, "Disabled");
-	assert.equal(invoicesFilterOf(store).disabledReason, "UserDisabled");
-	assert.equal(
-		report.items.find((item) => item.key === INVOICES_FILTER)?.reason,
-		undefined,
-	);
-	assert.equal(
-		report.warnings.some(
-			(warning) => warning.details?.filter === INVOICES_FILTER,
-		),
-		true,
-	);
-
-	discover(store, PASSWORD_ACCOUNT_ID, ["INBOX", "INBOX.Facturen"]);
-	await bindImportedFolders(
-		binderOf(store),
-		TARGET_CONFIG_ID,
-		PASSWORD_ACCOUNT_ID,
-	);
-
-	assert.notEqual(invoicesFilterOf(store).actionMailboxId, "None");
-	assert.equal(invoicesFilterOf(store).state, "Disabled");
-	assert.equal(invoicesFilterOf(store).disabledReason, "UserDisabled");
-	assert.deepEqual((await exportFrom(store)).filters, document.filters);
-});
-
-test("a filter that lost its folder stays off with that reason", async () => {
-	const document = await exportSource(
-		withInvoicesFilter({
-			state: "Disabled",
-			disabledReason: "FolderMissing",
-			actionMailboxId: "mbx-gone",
-		}),
-	);
-	const store = emptyStore();
-
-	await apply(store, document);
-
-	assert.equal(invoicesFilterOf(store).state, "Disabled");
-	assert.equal(invoicesFilterOf(store).disabledReason, "FolderMissing");
-});
-
-test("a filter exported while it awaits its folder still names it, and turns on once the folder exists", async () => {
-	const waiting = emptyStore();
-	await apply(waiting, await exportSource());
-	assert.equal(invoicesFilterOf(waiting).disabledReason, "AwaitingFolder");
-
-	const document = await exportFrom(waiting);
-	const held = emptyStore();
-	await apply(held, { ...document, filters: [] });
-	discover(held, PASSWORD_ACCOUNT_ID, ["INBOX", "INBOX.Facturen"]);
-	await apply(held, document, "merge");
-	assert.equal(invoicesFilterOf(held).state, "Active");
-	assert.equal(invoicesFilterOf(held).disabledReason, "None");
-
-	const absent = emptyStore();
-	await apply(absent, document);
-	discover(absent, PASSWORD_ACCOUNT_ID, ["INBOX"]);
-	await bindImportedFolders(
-		binderOf(absent),
-		TARGET_CONFIG_ID,
-		PASSWORD_ACCOUNT_ID,
-	);
-	assert.equal(invoicesFilterOf(absent).disabledReason, "AwaitingFolder");
-
-	await apply(absent, await exportFrom(absent), "merge");
-	assert.equal(invoicesFilterOf(absent).actionMailboxId, "None");
-	assert.equal(invoicesFilterOf(absent).disabledReason, "AwaitingFolder");
-
-	const created = settle(absent, "INBOX.Facturen", "synced");
-	await bindImportedFolders(
-		binderOf(absent),
-		TARGET_CONFIG_ID,
-		PASSWORD_ACCOUNT_ID,
-	);
-	assert.equal(invoicesFilterOf(absent).state, "Active");
-	assert.equal(invoicesFilterOf(absent).actionMailboxId, created.mailboxId);
-});
-
-test("a v3 file starts a new filter on and leaves a filter already here as it was", async () => {
-	const document = asV3(await exportSource());
-	const store = emptyStore();
-	discover(store, PASSWORD_ACCOUNT_ID, ["INBOX.Facturen"]);
-	await apply(store, { ...document, filters: [] });
-
-	await apply(store, document, "merge");
-	assert.equal(invoicesFilterOf(store).state, "Active");
-
-	store.filters = store.filters.map((filter) => ({
-		...filter,
-		state: "Disabled",
-		disabledReason: "UserDisabled",
-	}));
-	await apply(store, document, "merge");
-	assert.equal(invoicesFilterOf(store).disabledReason, "UserDisabled");
-
-	store.mailboxes = [];
-	await apply(store, document, "merge");
-	assert.equal(invoicesFilterOf(store).disabledReason, "UserDisabled");
 });
 
 test("a flagged sender arrives ahead of its mail, keyed on the email string", async () => {

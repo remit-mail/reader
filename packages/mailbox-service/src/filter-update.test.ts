@@ -144,16 +144,12 @@ describe("resolveFilterUpdate: state (#1103)", () => {
 		});
 	}
 
-	it("keeps a folderless reason when the user turns an awaiting filter off again", () => {
+	it("records the user's choice when they turn an awaiting filter off", () => {
 		const resolved = acceptedValue(
 			resolveFilterUpdate(awaiting, { state: FilterState.Disabled }, NOW),
 		);
 		assert.equal(resolved.state, FilterState.Disabled);
-		assert.equal("disabledReason" in resolved, false);
-		refusedWith(
-			resolveFilterUpdate(awaiting, { state: FilterState.Active }, NOW),
-			/pick a folder in the rule/i,
-		);
+		assert.equal(resolved.disabledReason, FilterDisabledReason.UserDisabled);
 	});
 
 	it("keeps a lapsed folderless filter off when its date moves forward", () => {

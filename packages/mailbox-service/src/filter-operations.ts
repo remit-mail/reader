@@ -9,6 +9,7 @@ import {
 	filterRuleHasClauses,
 	filterRuleLimitRefusal,
 	type IAccountRepository,
+	type IConfigImportRepository,
 	type IFilterRepository,
 	type ILabelMailboxRepository,
 	type ILabelRepository,
@@ -302,11 +303,11 @@ export const resolveFilterUpdate = (
 		return accept({
 			...merged,
 			state: FilterState.Disabled,
-			...(folderless
-				? pickedReason
-				: patch.state === FilterState.Disabled
-					? { disabledReason: FilterDisabledReason.UserDisabled }
-					: {}),
+			// AwaitingFolder turns itself on when the folder arrives, so it cannot
+			// stand for a filter the user turned off.
+			...(picked || patch.state === FilterState.Disabled
+				? { disabledReason: FilterDisabledReason.UserDisabled }
+				: {}),
 		});
 	}
 	if (lapsed) {
@@ -518,6 +519,7 @@ export const updateFilter = async (
 		ActionLabelDeps &
 		LabelFolderDeps & {
 			filter: Pick<IFilterRepository, "get" | "update">;
+			configImport: Pick<IConfigImportRepository, "dropFilterRefs">;
 		},
 	accountConfigId: string,
 	input: { accountId: string; filterId: string; patch: FilterPatch },
@@ -563,7 +565,15 @@ export const updateFilter = async (
 		if (!existing.ok) return existing;
 	}
 
-	return accept(
-		await deps.filter.update(accountConfigId, filterId, resolved.value),
+	const updated = await deps.filter.update(
+		accountConfigId,
+		filterId,
+		resolved.value,
 	);
+	// An unchanged "None" is no decision: the web client sends it with every rule
+	// edit, and a filter still awaiting its folder reads as "None" until then.
+	if (updated.actionMailboxId !== current.actionMailboxId) {
+		await deps.configImport.dropFilterRefs(accountConfigId, [filterId]);
+	}
+	return accept(updated);
 };

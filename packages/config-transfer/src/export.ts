@@ -16,16 +16,17 @@ import type {
 	AccountItem,
 	AddressFlags,
 	AddressItem,
-	ConfigImportItem,
 	FilterItem,
 	LabelItem,
 	MailboxItem,
+	PendingConfigImportRefs,
 } from "@remit/data-ports";
 import { NotFoundError } from "@remit/data-ports/errors";
 import {
 	AccountAuthType,
 	ConfigImportRefKind,
-	ConfigImportState,
+	FilterDisabledReason,
+	FilterState,
 } from "@remit/domain-enums";
 import type {
 	ConfigExportIdentity,
@@ -274,14 +275,13 @@ const actionFolderOf = (
 
 /** Filter id to the folder it waits for. The newest import wins, as it does in the binder. */
 const awaitedFoldersOf = (
-	imports: readonly ConfigImportItem[],
+	pendingNewestFirst: readonly PendingConfigImportRefs[],
 	accounts: readonly AccountItem[],
 ): AwaitedFolders => {
 	const accountIds = new Set(accounts.map((account) => account.accountId));
 	return new Map(
-		imports
-			.filter((row) => row.state === ConfigImportState.Pending)
-			.sort((a, b) => a.createdAt - b.createdAt)
+		[...pendingNewestFirst]
+			.reverse()
 			.flatMap((row) => row.unresolvedRefs)
 			.filter(
 				(ref) =>
@@ -295,6 +295,19 @@ const awaitedFoldersOf = (
 	);
 };
 
+const statusOf = ({
+	name,
+	state,
+	disabledReason,
+}: FilterItem): ConfigFilter["status"] => {
+	if (state !== FilterState.Disabled) return { state };
+	if (disabledReason === FilterDisabledReason.None)
+		throw new ConfigExportRefusedError([
+			`filter "${name}" is Disabled without a reason`,
+		]);
+	return { state, disabledReason };
+};
+
 const toConfigFilter = (
 	filter: FilterItem,
 	labelNames: ReadonlyMap<string, string>,
@@ -304,8 +317,7 @@ const toConfigFilter = (
 	name: filter.name,
 	scope: filter.scope,
 	expiresAt: filter.expiresAt ?? null,
-	state: filter.state,
-	disabledReason: filter.disabledReason,
+	status: statusOf(filter),
 	rule: filter.rule,
 	priority: filter.priority,
 	stop: filter.stop,
@@ -407,7 +419,7 @@ export const readConfigForExport = async (
 	accountConfigId: string,
 	identity: ConfigExportIdentity,
 ): Promise<ReaderConfigDocument> => {
-	const [accountConfig, accounts, settingRows, labels, filters, imports] =
+	const [accountConfig, accounts, settingRows, labels, filters, pendingRefs] =
 		await Promise.all([
 			// A configuration nobody has added an account to yet holds no row. That
 			// is an empty export, not a failure: the file is the migration safety
@@ -422,7 +434,7 @@ export const readConfigForExport = async (
 			repositories.accountSetting.listByAccountConfig(accountConfigId),
 			repositories.label.listByAccountConfig(accountConfigId),
 			repositories.filter.listByAccountConfig(accountConfigId),
-			repositories.configImport.listByAccountConfig(accountConfigId),
+			repositories.configImport.listPendingRefs(accountConfigId),
 		]);
 
 	const liveAccounts = accounts.filter(
@@ -444,7 +456,7 @@ export const readConfigForExport = async (
 	const labelNames = new Map(
 		labels.map((label) => [label.labelId, label.name] as const),
 	);
-	const awaitedFolders = awaitedFoldersOf(imports, liveAccounts);
+	const awaitedFolders = awaitedFoldersOf(pendingRefs, liveAccounts);
 	const addresses = await readAddresses(repositories, accountConfigId);
 
 	const document: ReaderConfigDocument = {

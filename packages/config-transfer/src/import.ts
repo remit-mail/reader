@@ -13,8 +13,8 @@ import {
 	deriveFilterTtl,
 	type FilterItem,
 	filterRuleLimitRefusal,
+	isSettledFolderStatus,
 	type LabelItem,
-	type MailboxItem,
 	narrowFromDomainRule,
 } from "@remit/data-ports";
 import { ensureAccountConfig } from "@remit/data-ports/account-config";
@@ -31,7 +31,6 @@ import {
 	ConnectionState,
 	FilterDisabledReason,
 	FilterState,
-	MailboxSyncStatus,
 } from "@remit/domain-enums";
 import { carriesUserFlag } from "./export.js";
 import type { ConfigImportDeps } from "./import-repositories.js";
@@ -56,10 +55,10 @@ export interface ImportConfigInput {
 const normalize = (value: string): string => value.trim().toLowerCase();
 
 const filterFolderPendingMessage = (name: string, folderPath: string): string =>
-	`Filter "${name}" files mail into "${folderPath}", which this account does not hold yet. The folder is created on the mail server when the account next syncs, and the filter stays off until the server confirms it.`;
+	`Filter "${name}" files mail into "${folderPath}", which is not ready on the mail server yet. If it is missing, it is created when the account next syncs, and the filter stays off until the server confirms it.`;
 
 const folderPendingMessage = (folderPath: string): string =>
-	`"${folderPath}" is not a folder this account holds yet. It is created on the mail server when the account next syncs, and the setting is bound once the server confirms it.`;
+	`"${folderPath}" is not ready on the mail server yet. If it is missing, it is created when the account next syncs, and it is bound once the server confirms it.`;
 
 const awaitingFolderReason = (folderPath: string): string =>
 	`Off until "${folderPath}" exists on the mail server.`;
@@ -104,14 +103,9 @@ interface ExistingConfig {
 	filters: FilterItem[];
 	flaggedAddresses: number;
 	addressEmails: Set<string>;
-	/** accountId → its folders by IMAP path. Empty for an account that has never synced. */
+	/** accountId → its settled folders by IMAP path. Empty for an account that has never synced. */
 	mailboxPaths: Map<string, Map<string, string>>;
 }
-
-/** The server has not confirmed this folder, so nothing binds to it yet (imap-mutations R2: wait). */
-const isBeingCreated = (mailbox: MailboxItem): boolean =>
-	mailbox.syncStatus === MailboxSyncStatus.pending &&
-	mailbox.pendingPath === undefined;
 
 const readExisting = async (
 	deps: ConfigImportDeps,
@@ -150,7 +144,7 @@ const readExisting = async (
 					account.accountId,
 					new Map(
 						(await repositories.mailbox.listAllByAccount(account.accountId))
-							.filter((mailbox) => !isBeingCreated(mailbox))
+							.filter((mailbox) => isSettledFolderStatus(mailbox.syncStatus))
 							.map((mailbox) => [mailbox.fullPath, mailbox.mailboxId] as const),
 					),
 				],
@@ -337,14 +331,17 @@ const FOLDER_REASONS: ReadonlySet<FilterItem["disabledReason"]> = new Set([
 	FilterDisabledReason.FolderMissing,
 ]);
 
-const NEW_FILTER: Pick<FilterItem, "state" | "disabledReason"> = {
+type FilterStatus = Pick<FilterItem, "state" | "disabledReason">;
+
+const RUNNING: FilterStatus = {
 	state: FilterState.Active,
 	disabledReason: FilterDisabledReason.None,
 };
 
 interface FilterLanding
-	extends Pick<FilterItem, "actionMailboxId" | "state" | "disabledReason"> {
-	/** The folder the file names and this account does not hold yet. */
+	extends FilterStatus,
+		Pick<FilterItem, "actionMailboxId"> {
+	/** The folder the file names that is not ready to bind to yet. */
 	pendingFolder: ConfigFilter["actionFolder"];
 }
 
@@ -368,23 +365,30 @@ const landFilter = (
 		actionMailboxId: mailboxId ?? NO_ACTION,
 		pendingFolder: mailboxId === undefined ? actionFolder : null,
 	};
-	const { state, disabledReason } =
-		filter.state === null
-			? (held ?? NEW_FILTER)
-			: { state: filter.state, disabledReason: filter.disabledReason };
+	const { state, disabledReason }: FilterStatus =
+		filter.status === null
+			? (held ?? RUNNING)
+			: { disabledReason: FilterDisabledReason.None, ...filter.status };
 
-	const answered = actionFolder !== null && FOLDER_REASONS.has(disabledReason);
-	if (state === FilterState.Disabled && !answered)
-		return { ...folder, state, disabledReason };
-	if (folder.pendingFolder !== null)
+	const runs =
+		state === FilterState.Active ||
+		(actionFolder !== null && FOLDER_REASONS.has(disabledReason));
+	if (runs)
+		return folder.pendingFolder === null
+			? { ...folder, ...RUNNING }
+			: {
+					...folder,
+					state: FilterState.Disabled,
+					disabledReason: FilterDisabledReason.AwaitingFolder,
+				};
+	// Nothing names the folder it waited for, so nothing would ever turn it on.
+	if (disabledReason === FilterDisabledReason.AwaitingFolder)
 		return {
 			...folder,
-			state: FilterState.Disabled,
-			disabledReason: FilterDisabledReason.AwaitingFolder,
+			state,
+			disabledReason: FilterDisabledReason.UserDisabled,
 		};
-	return answered
-		? { ...folder, ...NEW_FILTER }
-		: { ...folder, state, disabledReason };
+	return { ...folder, state, disabledReason };
 };
 
 const filterReport = (
@@ -571,6 +575,17 @@ const applyDocument = async (
 	// ---- filters --------------------------------------------------------
 	const existingFilterByName = new Map(
 		existing.filters.map((filter) => [filter.name, filter] as const),
+	);
+
+	// The file now says where each of these files mail, so a folder an earlier
+	// import still waits for must not come back over it.
+	await write(ConfigImportSection.Filters, "awaited folders", () =>
+		repositories.configImport.dropFilterRefs(
+			accountConfigId,
+			document.filters.flatMap(
+				(filter) => existingFilterByName.get(filter.name)?.filterId ?? [],
+			),
+		),
 	);
 
 	for (const filter of document.filters) {
