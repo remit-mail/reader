@@ -196,6 +196,11 @@ export const handleMessageDelete = async (
 		mailboxId,
 		uid,
 	};
+	/** What the row must still say when this delete settles it (R3). */
+	const outstanding: PlacementPredicate =
+		operation === "permanent_delete"
+			? ownErase
+			: { status: [MessageStatus.moving, MessageStatus.deleting] };
 	const isOutstanding =
 		operation === "move_to_trash"
 			? message.status === MessageStatus.moving
@@ -219,12 +224,6 @@ export const handleMessageDelete = async (
 		);
 		return;
 	}
-
-	/** What the row must still say when this delete settles it (R3). */
-	const outstanding: PlacementPredicate =
-		operation === "permanent_delete"
-			? ownErase
-			: { status: [MessageStatus.moving, MessageStatus.deleting] };
 
 	/**
 	 * Re-read the folders this delete touched. A move to trash has two; a
