@@ -21,6 +21,8 @@ export const openD1TestStore = async (
 	store: SqliteStore<Record<string, unknown>>;
 	/** The query plan D1 makes for each statement, one line per step. */
 	queryPlan: (statements: string[]) => Promise<string[]>;
+	/** The rows D1 reads for the selects `run` issues, as it bills them. */
+	rowsRead: (run: () => Promise<unknown>) => Promise<number>;
 	close: () => Promise<void>;
 }> => {
 	const miniflare = new Miniflare({
@@ -34,17 +36,34 @@ export const openD1TestStore = async (
 		.flatMap(migrationStatements)
 		.filter((statement) => statement.trim() !== "");
 	await d1.batch(statements.map((statement) => d1.prepare(statement)));
-	const db = drizzle(d1, { logger: statementLog });
+	let issued: { query: string; params: unknown[] }[] = [];
+	const db = drizzle(d1, {
+		logger: {
+			logQuery: (query, params) => {
+				statementLog.logQuery(query, params);
+				issued.push({ query, params });
+			},
+		},
+	});
 	return {
 		store: { db, batch: asyncBatch(db), ...CLOUDFLARE_LIMITS },
-		queryPlan: async (issued) => {
+		queryPlan: async (queries) => {
 			const plans: { results: { detail: string }[] }[] = await d1.batch(
-				issued.map((statement) => {
+				queries.map((statement) => {
 					const { source, parameters } = explainQueryPlan(statement);
 					return d1.prepare(source).bind(...parameters);
 				}),
 			);
 			return plans.flatMap(({ results }) => results.map((row) => row.detail));
+		},
+		rowsRead: async (run) => {
+			issued = [];
+			await run();
+			const selects = issued.filter(({ query }) => /^\s*select/i.test(query));
+			const results: { meta: { rows_read: number } }[] = await d1.batch(
+				selects.map(({ query, params }) => d1.prepare(query).bind(...params)),
+			);
+			return results.reduce((total, { meta }) => total + meta.rows_read, 0);
 		},
 		close: () => miniflare.dispose(),
 	};

@@ -70,9 +70,13 @@ export const searchRowid = (
 	return firstRowidAt(sentDate) + ((hash >>> 0) % SLOTS_PER_MILLISECOND);
 };
 
+// Every driver binds a number as a float, and FTS5 looks a rowid up only when it
+// is an integer; it reads every document otherwise.
+const asRowid = (rowid: number): SQL => sql`cast(${rowid} as integer)`;
+
 // The rowid asked for, or the next free one when another document holds it.
 const freeRowid = (rowid: number): SQL<number> =>
-	sql<number>`case when exists (select 1 from ${threadMessageSearchTable} where rowid = ${rowid}) then (select held.rowid + 1 from ${threadMessageSearchTable} held where held.rowid >= ${rowid} and not exists (select 1 from ${threadMessageSearchTable} following where following.rowid = held.rowid + 1) order by held.rowid limit 1) else ${rowid} end`;
+	sql<number>`case when exists (select 1 from ${threadMessageSearchTable} where rowid = ${asRowid(rowid)}) then (select held.rowid + 1 from ${threadMessageSearchTable} held where held.rowid >= ${asRowid(rowid)} and not exists (select 1 from ${threadMessageSearchTable} following where following.rowid = held.rowid + 1) order by held.rowid limit 1) else ${asRowid(rowid)} end`;
 
 // An id is one word to the tokenizer, or a run of words when it holds a
 // separator, which a longer id can hold too: the ids are compared as well.
@@ -84,10 +88,6 @@ const anyId = (
 
 const allOf = (expressions: readonly string[]): string =>
 	expressions.map((expression) => `(${expression})`).join(" AND ");
-
-// Every driver binds a number as a float, and FTS5 starts at a bound only when it
-// is an integer; it reads from the first match otherwise.
-const boundRowid = (value: number): SQL => sql`cast(${value} as integer)`;
 
 const matching = (expression: string): SQL =>
 	sql`${threadMessageSearchTable} match ${expression}`;
@@ -283,8 +283,8 @@ export class SearchIndex {
 	}
 
 	// FTS5 takes one bound a side, so the position and the date range share it.
-	// A second of slack around the range covers a document that found its slot
-	// taken and sits past its own millisecond.
+	// The second after the range covers a document that found its slot taken and
+	// sits past its own millisecond.
 	private read(
 		query: MatchQuery,
 		expression: string,
@@ -293,7 +293,7 @@ export class SearchIndex {
 	) {
 		const table = threadMessageSearchTable;
 		const { sentAfter = 0, sentBefore = LAST_MILLISECOND } = query.sent ?? {};
-		const oldest = firstRowidAt(sentAfter - 1000) - 1;
+		const oldest = firstRowidAt(sentAfter) - 1;
 		const newest = firstRowidAt(sentBefore + 1000) + SLOTS_PER_MILLISECOND;
 		const descending = query.order === "desc";
 		return this.search
@@ -302,8 +302,8 @@ export class SearchIndex {
 			.where(
 				and(
 					matching(expression),
-					gt(table.rowid, boundRowid(descending ? oldest : (past ?? oldest))),
-					lt(table.rowid, boundRowid(descending ? (past ?? newest) : newest)),
+					gt(table.rowid, asRowid(descending ? oldest : (past ?? oldest))),
+					lt(table.rowid, asRowid(descending ? (past ?? newest) : newest)),
 					eq(table.accountConfigId, query.accountConfigId),
 					query.mailboxIds
 						? inList(table.mailboxId, query.mailboxIds)

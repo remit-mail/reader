@@ -554,10 +554,7 @@ export class DrizzleThreadMessageRepository
 			text,
 			expected: limit,
 		})) {
-			const rows = await this.db
-				.select()
-				.from(threadMessageTable)
-				.where(this.matchedRows(query, matches));
+			const rows = await this.matchedRows(query, matches);
 			const byId = new Map(rows.map((row) => [row.threadMessageId, row]));
 			for (const { threadMessageId, rank } of matches) {
 				const row = byId.get(threadMessageId);
@@ -571,26 +568,31 @@ export class DrizzleThreadMessageRepository
 	/**
 	 * The mail rows behind the matches of one read, kept to the query's folder
 	 * scope and row conditions: a match the index still holds for a row
-	 * that has since moved folders, or gone, does not come back. The unary plus
-	 * keeps the folder out of the planner's sight. Without it SQLite reads every
-	 * row of those folders and leaves the ids for last.
+	 * that has since moved folders, or gone, does not come back. The matches come
+	 * first in a CROSS JOIN, an order SQLite keeps, so each row is looked up by
+	 * its id. Given the choice, SQLite reads whole folders or date ranges and
+	 * compares the ids last.
 	 */
 	private matchedRows(
 		query: Omit<PageQuery, "limit" | "text" | "after" | "order">,
 		matches: readonly SearchMatch[],
-	) {
-		return and(
-			eq(threadMessageTable.accountConfigId, query.accountConfigId),
-			inList(
-				threadMessageTable.threadMessageId,
-				matches.map((match) => match.threadMessageId),
-			),
-			query.mailboxIds
-				? sql`+${inList(threadMessageTable.mailboxId, query.mailboxIds)}`
-				: undefined,
-			query.label ? inLabel(query.label) : undefined,
-			...query.row,
-		);
+	): PromiseLike<Row[]> {
+		const ids = matches.map((match) => match.threadMessageId);
+		return this.db
+			.select(getTableColumns(threadMessageTable))
+			.from(sql`json_each(${JSON.stringify(ids)}) matched`)
+			.crossJoin(threadMessageTable)
+			.where(
+				and(
+					eq(threadMessageTable.accountConfigId, query.accountConfigId),
+					eq(threadMessageTable.threadMessageId, sql`matched.value`),
+					query.mailboxIds
+						? inList(threadMessageTable.mailboxId, query.mailboxIds)
+						: undefined,
+					query.label ? inLabel(query.label) : undefined,
+					...query.row,
+				),
+			);
 	}
 
 	/**
@@ -648,8 +650,8 @@ export class DrizzleThreadMessageRepository
 
 	/**
 	 * How many rows a search accepts, or how many conversations they belong to.
-	 * Without a text condition it is one COUNT; with one it walks the matches,
-	 * reading only their thread ids, and stops at {@link TEXT_SEARCH_COUNT_CAP}.
+	 * Without a text condition it is one COUNT; with one it walks the matches and
+	 * stops at {@link TEXT_SEARCH_COUNT_CAP}.
 	 */
 	private async countMatches(
 		query: Omit<PageQuery, "limit" | "after" | "order"> & {
@@ -697,10 +699,7 @@ export class DrizzleThreadMessageRepository
 			after: query.after ?? null,
 			expected: MATCHES_PER_COUNT_READ,
 		})) {
-			const matched = await this.db
-				.select({ threadId: threadMessageTable.threadId })
-				.from(threadMessageTable)
-				.where(this.matchedRows(query, matches));
+			const matched = await this.matchedRows(query, matches);
 			rows += matched.length;
 			for (const row of matched) threads.add(row.threadId);
 			const counted = unit === "threads" ? threads.size : rows;
