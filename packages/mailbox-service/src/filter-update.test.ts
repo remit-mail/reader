@@ -3,6 +3,7 @@ import { describe, it } from "node:test";
 import {
 	type FilterRuleV1Item,
 	filterRuleFromClauses,
+	type UpdateFilterInput,
 } from "@remit/data-ports";
 import {
 	FilterClauseField,
@@ -64,6 +65,11 @@ const refusedWith = <T>(outcome: Refusable<T>, message: RegExp): void => {
 	assert.match(outcome.refusal.message, message);
 };
 
+const assertStateUntouched = (resolved: UpdateFilterInput): void => {
+	assert.equal("state" in resolved, false);
+	assert.equal("disabledReason" in resolved, false);
+};
+
 describe("resolveFilterUpdate: state (#1103)", () => {
 	it("records UserDisabled when the user turns a filter off", () => {
 		assert.deepEqual(
@@ -102,7 +108,7 @@ describe("resolveFilterUpdate: state (#1103)", () => {
 		});
 	}
 
-	it("keeps a disabled filter disabled, with its reason, through an expiry edit", () => {
+	it("leaves the state and reason of a disabled filter alone in an expiry edit", () => {
 		const resolved = acceptedValue(
 			resolveFilterUpdate(
 				{ ...standing, state: FilterState.Disabled },
@@ -113,8 +119,7 @@ describe("resolveFilterUpdate: state (#1103)", () => {
 				NOW,
 			),
 		);
-		assert.equal(resolved.state, FilterState.Disabled);
-		assert.equal("disabledReason" in resolved, false);
+		assertStateUntouched(resolved);
 	});
 
 	for (const reason of [
@@ -169,8 +174,7 @@ describe("resolveFilterUpdate: state (#1103)", () => {
 				NOW,
 			),
 		);
-		assert.equal(resolved.state, FilterState.Disabled);
-		assert.equal("disabledReason" in resolved, false);
+		assertStateUntouched(resolved);
 		refusedWith(
 			resolveFilterUpdate(
 				{ ...lapsed, expiresAt: "2027-01-01T00:00:00+00:00" },
@@ -181,13 +185,14 @@ describe("resolveFilterUpdate: state (#1103)", () => {
 		);
 	});
 
-	it("marks a folderless filter UserDisabled once the user picks a folder", () => {
+	it("turns a folderless filter off as UserDisabled once the user picks a folder", () => {
 		assert.deepEqual(
 			resolveFilterUpdate(awaiting, { actionMailboxId: "mbx-picked" }, NOW),
 			{
 				ok: true,
 				value: {
 					actionMailboxId: "mbx-picked",
+					state: FilterState.Disabled,
 					disabledReason: FilterDisabledReason.UserDisabled,
 				},
 			},
@@ -235,7 +240,7 @@ describe("resolveFilterUpdate: scope and expiry (reader #266)", () => {
 		);
 		assert.equal(resolved.scope, FilterScope.Temporary);
 		assert.equal(resolved.expiresAt, "2099-01-01T00:00:00+00:00");
-		assert.equal(resolved.state, FilterState.Active);
+		assertStateUntouched(resolved);
 		assert.ok(resolved.ttl && resolved.ttl > 0);
 	});
 
@@ -269,6 +274,7 @@ describe("resolveFilterUpdate: scope and expiry (reader #266)", () => {
 		assert.equal(resolved.expiresAt, undefined);
 		assert.equal(resolved.ttl, undefined);
 		assert.equal(resolved.state, FilterState.Active);
+		assert.equal(resolved.disabledReason, FilterDisabledReason.None);
 	});
 
 	it("recomputes ttl for an expiresAt-only change on an already-Temporary filter", () => {
@@ -288,7 +294,7 @@ describe("resolveFilterUpdate: scope and expiry (reader #266)", () => {
 			resolved.ttl,
 			Math.floor(new Date("2099-06-01T00:00:00+00:00").getTime() / 1000),
 		);
-		assert.equal(resolved.state, FilterState.Active);
+		assertStateUntouched(resolved);
 	});
 
 	it("reactivates a lapsed filter extended into the future", () => {
@@ -304,6 +310,7 @@ describe("resolveFilterUpdate: scope and expiry (reader #266)", () => {
 			),
 		);
 		assert.equal(resolved.state, FilterState.Active);
+		assert.equal(resolved.disabledReason, FilterDisabledReason.None);
 	});
 
 	it("reads Expired immediately when the new expiresAt is already in the past", () => {
@@ -318,6 +325,7 @@ describe("resolveFilterUpdate: scope and expiry (reader #266)", () => {
 			),
 		);
 		assert.equal(resolved.state, FilterState.Expired);
+		assert.equal(resolved.disabledReason, FilterDisabledReason.None);
 	});
 
 	it("rejects an unparseable expiresAt", () => {

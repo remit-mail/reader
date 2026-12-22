@@ -20,7 +20,6 @@ import {
 	ConfigImportState,
 	FilterDisabledReason,
 	FilterState,
-	MailboxSyncStatus,
 } from "@remit/domain-enums";
 import type { AppointFolderRole } from "./import-repositories.js";
 
@@ -74,10 +73,12 @@ type RefState =
  * discovery. A path discovery did not produce is a folder the account lacks,
  * so the binder creates it through the folder-create mutation and waits for
  * the server to confirm it (imap-mutations R1, R2: wait), binding to that row
- * by id because the server may have normalized its path. A create the server
- * refused, or a created folder that vanished, drops the reference and turns
- * its filter off with the reason, unless the filter was already off. A folder
- * whose rename or delete the server refused is still there, so it binds.
+ * by id because the server may have normalized its path. Only a created row
+ * that is gone means the server refused the folder: that drops the reference
+ * and turns its filter off with the reason, unless the filter was already off.
+ * A row that failed and that nothing yet shows to be on the server waits for the
+ * next discovery, which confirms the folder or removes the row. A folder whose
+ * rename or delete the server refused is still there, so it binds.
  *
  * Idempotent and replayable: every write is an upsert or an update onto a row
  * the import already created, and a create is recorded on the reference before
@@ -280,12 +281,6 @@ const refStateOf = (
 	if (created) {
 		if (isFolderOnServer(created)) {
 			return { kind: "Ready", mailboxId: created.mailboxId };
-		}
-		if (created.syncStatus === MailboxSyncStatus.failed) {
-			return {
-				kind: "Refused",
-				reason: FilterDisabledReason.FolderCreateFailed,
-			};
 		}
 		return { kind: "Waiting", mailboxId: created.mailboxId };
 	}

@@ -144,6 +144,70 @@ describe("a filter imported before its folder exists", () => {
 		});
 	}
 
+	it("turns off with FolderCreateFailed when it was on and the server refuses the folder", async () => {
+		const w = await importedFilter(ACTIVE);
+
+		await discover(w);
+		w.imap.failNext.CREATE = imapError("NOPERM", "Permission denied");
+		await runCreate(w);
+		await discover(w);
+
+		const filter = await filterOf(w);
+		assert.equal(filter.state, "Disabled");
+		assert.equal(filter.disabledReason, "FolderCreateFailed");
+	});
+
+	it("waits one more sync when a delete of its folder fails before that folder was identified", async (t) => {
+		const w = await importedFilter(ACTIVE);
+		await discover(w);
+		w.imap.addFolder("Invoices", { uidValidity: 7 });
+		w.imap.failNext.CREATE = imapError("ALREADYEXISTS", "Mailbox exists");
+		await runCreate(w);
+		const folderId = await folderIdOf(w, "Invoices");
+		await w.client.mailboxQueue.deleteMailbox(folderId, w.account.accountId);
+		const failDelete = async (): Promise<void> => {
+			const event = w.queued().find((body) => body.type === "MAILBOX_DELETE");
+			assert.ok(event);
+			await processMailboxManagement(
+				event as unknown as MailboxManagementEvent,
+				w.ctx(),
+			);
+			const { syncStatus, uidValidity } = await w.client.mailbox.get(
+				w.account.accountId,
+				folderId,
+			);
+			assert.deepEqual(
+				{ syncStatus, uidValidity },
+				{ syncStatus: "failed", uidValidity: 0 },
+			);
+		};
+
+		// The binder's first read, so the sync has already read the server.
+		const { configImport } = w.client;
+		const listImports = configImport.listByAccountConfig.bind(configImport);
+		t.mock.method(
+			configImport,
+			"listByAccountConfig",
+			async (accountConfigId: string) => {
+				await failDelete();
+				return listImports(accountConfigId);
+			},
+			{ times: 1 },
+		);
+		await discover(w);
+
+		const waiting = await filterOf(w);
+		assert.equal(waiting.state, "Disabled");
+		assert.equal(waiting.disabledReason, "AwaitingFolder");
+
+		await discover(w);
+
+		const bound = await filterOf(w);
+		assert.equal(bound.state, "Active");
+		assert.equal(bound.disabledReason, "None");
+		assert.equal(bound.actionMailboxId, folderId);
+	});
+
 	it("turns on once, when its own export is merged back while the folder is being created", async () => {
 		const w = await importedFilter(ACTIVE);
 		await discover(w);

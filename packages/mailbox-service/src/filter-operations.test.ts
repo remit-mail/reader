@@ -287,22 +287,30 @@ describe("updateFilter", () => {
 		assert.deepEqual(await pick(folder.mailboxId), []);
 	});
 
-	it("keeps the folder a filter was given while its rule was being edited", async () => {
+	/** Edit a waiting filter that a folder sync turns on after the edit read it. */
+	const editDuringBind = async (
+		patchFor: (picked: MailboxItem) => FilterPatch,
+	): Promise<{
+		stored: FilterItem;
+		bound: MailboxItem;
+		picked: MailboxItem;
+	}> => {
 		const filter = await storedFilter({
 			state: FilterState.Disabled,
 			disabledReason: FilterDisabledReason.AwaitingFolder,
 		});
-		const folder = await seedMailbox(store, account, "Invoices");
+		const bound = await seedMailbox(store, account, "Invoices");
+		const picked = await seedMailbox(store, account, "Receipts");
 		const { filter: filters, ...rest } = deps();
 
-		await updateFilter(
+		const outcome = await updateFilter(
 			{
 				...rest,
 				filter: {
 					get: async (accountConfigId, filterId) => {
 						const read = await filters.get(accountConfigId, filterId);
 						await filters.update(accountConfigId, filterId, {
-							actionMailboxId: folder.mailboxId,
+							actionMailboxId: bound.mailboxId,
 							state: FilterState.Active,
 							disabledReason: FilterDisabledReason.None,
 						});
@@ -315,16 +323,45 @@ describe("updateFilter", () => {
 			{
 				accountId: account.accountId,
 				filterId: filter.filterId,
-				patch: { name: "Renamed", actionMailboxId: "None" },
+				patch: patchFor(picked),
 			},
 		);
-
+		assert.equal(outcome.ok, true);
 		const stored = await store.filter.get(
 			account.accountConfigId,
 			filter.filterId,
 		);
-		assert.equal(stored.name, "Renamed");
-		assert.equal(stored.actionMailboxId, folder.mailboxId);
+		return { stored, bound, picked };
+	};
+
+	for (const [edit, patch] of Object.entries({
+		rule: { name: "Renamed", actionMailboxId: "None" },
+		scope: { scope: FilterScope.Standing },
+		expiry: {
+			scope: FilterScope.Temporary,
+			expiresAt: "2099-01-01T00:00:00+00:00",
+		},
+	} satisfies Record<string, FilterPatch>)) {
+		it(`keeps a filter on in the folder it was given during a ${edit} edit`, async () => {
+			const { stored, bound } = await editDuringBind(() => patch);
+
+			assert.partialDeepStrictEqual(stored, {
+				...patch,
+				state: FilterState.Active,
+				disabledReason: FilterDisabledReason.None,
+				actionMailboxId: bound.mailboxId,
+			});
+		});
+	}
+
+	it("leaves a filter off in the folder the user picked while another arrived", async () => {
+		const { stored, picked } = await editDuringBind((folder) => ({
+			actionMailboxId: folder.mailboxId,
+		}));
+
+		assert.equal(stored.state, FilterState.Disabled);
+		assert.equal(stored.disabledReason, FilterDisabledReason.UserDisabled);
+		assert.equal(stored.actionMailboxId, picked.mailboxId);
 	});
 
 	it("refuses to bind to a folder the mail server has not confirmed", async () => {

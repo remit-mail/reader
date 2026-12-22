@@ -381,6 +381,13 @@ const settle = (
 	return next;
 };
 
+/** What the sweep does to a row the server lists no folder for. */
+const dropFolder = (store: Store, fullPath: string): void => {
+	store.mailboxes = store.mailboxes.filter(
+		(mailbox) => mailbox.fullPath !== fullPath,
+	);
+};
+
 const depsOf = (store: Store, accountConfigId: string): ConfigImportDeps => ({
 	repositories: repositoriesOf(store, accountConfigId),
 	appointFolderRole: appointFolderRoleInto(store),
@@ -997,7 +1004,7 @@ test("an imported filter turns on once the folder the binder created settles, un
 	assert.equal(bound?.actionMailboxId, created.mailboxId);
 });
 
-test("a folder the server refused to create turns its filter off with FolderCreateFailed", async () => {
+test("a folder whose create failed is waited for while its row exists, and turns its filter off once the row is gone", async () => {
 	const document = await exportSource();
 	const store = emptyStore();
 	await apply(store, document);
@@ -1007,11 +1014,15 @@ test("a folder the server refused to create turns its filter off with FolderCrea
 	await bindImportedFolders(binder, TARGET_CONFIG_ID, PASSWORD_ACCOUNT_ID);
 	settle(store, "INBOX.Facturen", "failed");
 
-	const result = await bindImportedFolders(
-		binder,
-		TARGET_CONFIG_ID,
-		PASSWORD_ACCOUNT_ID,
-	);
+	const bind = () =>
+		bindImportedFolders(binder, TARGET_CONFIG_ID, PASSWORD_ACCOUNT_ID);
+
+	assert.equal((await bind()).disabled, 0);
+	assert.equal((await invoicesOf(store)).disabledReason, "AwaitingFolder");
+	assert.ok((await pendingFoldersOf(store)).includes("INBOX.Facturen"));
+
+	dropFolder(store, "INBOX.Facturen");
+	const result = await bind();
 
 	assert.equal(result.disabled, 1);
 	const refused = await invoicesOf(store);
@@ -1031,9 +1042,7 @@ test("a created folder that disappears before it settles means the create never 
 	discover(store, PASSWORD_ACCOUNT_ID, ["INBOX", "INBOX.Sent"]);
 	const binder = binderOf(store);
 	await bindImportedFolders(binder, TARGET_CONFIG_ID, PASSWORD_ACCOUNT_ID);
-	store.mailboxes = store.mailboxes.filter(
-		(mailbox) => mailbox.fullPath !== "INBOX.Facturen",
-	);
+	dropFolder(store, "INBOX.Facturen");
 
 	const result = await bindImportedFolders(
 		binder,
@@ -1235,6 +1244,7 @@ test("a filter the user already turned on with their own folder survives the imp
 		disabledReason: "None",
 	});
 	settle(store, "INBOX.Facturen", "failed");
+	dropFolder(store, "INBOX.Facturen");
 
 	const result = await bindImportedFolders(
 		binder,
