@@ -2,9 +2,11 @@ import assert from "node:assert/strict";
 import { after, before, describe, it } from "node:test";
 import type { MailboxItem } from "@remit/data-ports";
 import { MailboxSyncStatus } from "@remit/domain-enums";
+import { sqliteDatabasePathsFromEnv } from "@remit/drizzle-service";
+import { openSqlite } from "@remit/drizzle-service/sqlite";
 import { imapError } from "@remit/mailbox-service/test-helpers/fake-imap";
 import type { MailboxManagementEvent } from "../events.js";
-import { openStore, type World } from "../test-helpers/test-world.js";
+import { mail, openStore, type World } from "../test-helpers/test-world.js";
 import { processMailboxManagement } from "./mailbox-management.js";
 
 let store: Awaited<ReturnType<typeof openStore>>;
@@ -348,7 +350,7 @@ describe("deleting a folder", () => {
 
 	it("takes an explicit refusal over a listing that hides the folder", async () => {
 		const { w, old, message, event } = await arrange();
-		w.imap.removeFolder("Old");
+		w.imap.hiddenFromList.add("Old");
 		w.imap.failNext.DELETE = imapError("NOPERM", "Permission denied");
 
 		await run(w, event);
@@ -396,23 +398,80 @@ describe("deleting a folder", () => {
 		assert.equal(await w.row(message.messageId), undefined);
 	});
 
-	it("finishes on redelivery when the local removal fails after the DELETE", async (t) => {
+	it("keeps a folder whose UIDVALIDITY the server will not say, even when its mail may go", async () => {
 		const { w, old, message, event } = await arrange();
-		t.mock.method(
-			w.client.mailbox,
-			"deleteMailboxWithMail",
-			async () => {
-				throw new Error("database is locked");
-			},
-			{ times: 1 },
-		);
-		await assert.rejects(run(w, event), /local removal did not finish/);
+		w.imap.refusesStatus.add("Old");
 
 		await run(w, event);
 
-		assert.equal(await mailbox(w, old.mailboxId), undefined);
-		assert.equal(await w.row(message.messageId), undefined);
+		assert.equal(
+			(await mailbox(w, old.mailboxId))?.syncStatus,
+			MailboxSyncStatus.failed,
+		);
+		assert.ok(await w.row(message.messageId));
+		assert.deepEqual(w.imap.commands("DELETE"), []);
 	});
+
+	// The mailbox row is the last thing the local removal deletes, so its mail is
+	// already gone when this write fails.
+	const withFailingRowDelete = async (
+		work: () => Promise<void>,
+	): Promise<void> => {
+		const database = openSqlite({
+			filename: sqliteDatabasePathsFromEnv().mail,
+			mode: "open",
+		});
+		database.exec(
+			"CREATE TRIGGER fail_row_delete BEFORE DELETE ON mailbox BEGIN SELECT RAISE(ABORT, 'disk I/O error'); END",
+		);
+		await work().finally(() => {
+			database.exec("DROP TRIGGER fail_row_delete");
+			database.close();
+		});
+	};
+
+	const redeliveries = [
+		{
+			request: "a delete that may take mail",
+			requireEmpty: false,
+			moveMailTo: null,
+		},
+		{
+			request: "a delete that moves the mail first",
+			requireEmpty: true,
+			moveMailTo: "Trash",
+		},
+	];
+	for (const { request, requireEmpty, moveMailTo } of redeliveries) {
+		it(`finishes ${request} on redelivery and leaves a folder recreated at its path alone`, async () => {
+			const w = await store.world();
+			await w.folder("Trash");
+			const old = await w.folder("Old");
+			const message = await w.message(old);
+			await w.client.mailboxQueue.deleteMailbox(
+				old.mailboxId,
+				w.account.accountId,
+				{ requireEmpty, moveMailTo },
+			);
+			const event = lastEvent(w, "MAILBOX_DELETE");
+			await withFailingRowDelete(() =>
+				assert.rejects(run(w, event), /local removal did not finish/),
+			);
+			assert.equal(await w.row(message.messageId), undefined);
+			assert.equal(
+				(await mailbox(w, old.mailboxId))?.syncStatus,
+				MailboxSyncStatus.deleting,
+			);
+			w.imap.addFolder("Old", { uidValidity: old.uidValidity + 1 });
+			w.imap.deliver("Old", mail("<recreated@example.com>"));
+
+			await run(w, event);
+
+			assert.equal(await mailbox(w, old.mailboxId), undefined);
+			assert.deepEqual(w.imap.commands("DELETE"), ["DELETE Old"]);
+			assert.equal(w.imap.messages("Old").length, 1);
+		});
+	}
 
 	it("issues no DELETE for a folder that is not being deleted", async () => {
 		const w = await store.world();

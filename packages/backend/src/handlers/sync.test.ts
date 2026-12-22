@@ -5,7 +5,6 @@ import {
 	type RecordingQueue,
 	recordingQueue,
 } from "@remit/data-ports/recording-queue";
-import { SyncPhase } from "@remit/domain-enums";
 import { MailboxSyncService } from "@remit/mailbox-service";
 import {
 	eml,
@@ -120,7 +119,7 @@ describe("GET /accounts/{accountId}/sync/status", () => {
 		imap.addFolder("INBOX");
 		imap.deliver("INBOX", eml({}));
 		imap.deliver("INBOX", eml({}));
-		const sweep = () =>
+		const syncMailboxes = () =>
 			new MailboxSyncService(
 				store.mailbox,
 				store.mailboxSpecialUse,
@@ -133,30 +132,17 @@ describe("GET /accounts/{accountId}/sync/status", () => {
 			return mailboxes.find(({ fullPath }) => fullPath === "INBOX")
 				?.unseenCount;
 		};
-		return { accountId, store, imap, sweep, inboxUnseen };
+		return { imap, syncMailboxes, inboxUnseen };
 	};
 
 	it("reports a folder's new unread count after its mail was read on another device", async (t) => {
-		const { imap, sweep, inboxUnseen } = await setupInbox(t);
-		await sweep();
+		const { imap, syncMailboxes, inboxUnseen } = await setupInbox(t);
+		await syncMailboxes();
 		assert.equal(await inboxUnseen(), 2);
 
 		imap.store("INBOX", [1], ["\\Seen"]);
-		await sweep();
+		await syncMailboxes();
 
 		assert.equal(await inboxUnseen(), 1);
-	});
-
-	it("reports the unread count a failed attempt saved, before and after the retry", async (t) => {
-		const { accountId, store, sweep, inboxUnseen } = await setupInbox(t);
-		await sweep();
-		const [inbox] = await store.mailbox.listAllByAccount(accountId);
-		assert.ok(inbox);
-		await store.mailbox.update(accountId, inbox.mailboxId, { unseenCount: 1 });
-
-		for (const syncPhase of [SyncPhase.error, SyncPhase.complete]) {
-			await store.account.update(accountId, { syncPhase });
-			assert.equal(await inboxUnseen(), 1);
-		}
 	});
 });

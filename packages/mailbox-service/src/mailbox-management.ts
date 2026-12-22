@@ -792,6 +792,10 @@ export class MailboxManagementService {
 	/**
 	 * Take the folder off the server, or say why it stays. An `undefined` answer
 	 * means it is gone.
+	 *
+	 * The event carries a path, and a path can name another folder by the time a
+	 * redelivery runs. UIDVALIDITY tells the two apart, so nothing is moved or
+	 * deleted until the server has confirmed it.
 	 */
 	private issueDelete = async (
 		connection: IImapConnection,
@@ -800,10 +804,28 @@ export class MailboxManagementService {
 		requireEmpty: boolean,
 		moveMailTo: string | null,
 	): Promise<string | undefined> => {
-		if (
-			moveMailTo !== null &&
-			(await connection.getMailboxStatus(path)).messages > 0
-		) {
+		const found = await connection.readMailboxStatus(path);
+		if (found.outcome === "Refused") {
+			return (await this.isGoneUpstream(connection, standing, path))
+				? undefined
+				: "The mail server did not say which folder this is, so it was not deleted";
+		}
+		const { uidValidity, messages } = found.status;
+		if (uidValidity !== standing.uidValidity) {
+			this.log.info(
+				{
+					mailboxId: standing.mailboxId,
+					intent: "delete",
+					path,
+					stored: standing.uidValidity,
+					served: uidValidity,
+				},
+				"Another folder has taken the path, left it alone",
+			);
+			return undefined;
+		}
+
+		if (moveMailTo !== null && messages > 0) {
 			const moveFailure = await this.moveAllMail(
 				connection,
 				path,
@@ -819,14 +841,7 @@ export class MailboxManagementService {
 		// DELETE takes whatever the folder holds, including mail Remit never
 		// synced, so a delete that must not lose mail asks the server first.
 		if (requireEmpty) {
-			const read = await connection.readMailboxStatus(path);
-			if (
-				read.outcome === "Refused" &&
-				(await this.isGoneUpstream(connection, standing, path))
-			) {
-				return undefined;
-			}
-			const reason = reasonToKeepMail(read);
+			const reason = reasonToKeepMail(await connection.readMailboxStatus(path));
 			if (reason !== undefined) return reason;
 		}
 

@@ -136,6 +136,8 @@ export class FakeImapServer {
 	readonly dropsFromNextFetch = new Set<number>();
 	/** Folders the server LISTs but answers NO to STATUS on, as a shared folder without read rights does. */
 	readonly refusesStatus = new Set<string>();
+	/** Folders the server holds but leaves out of LIST, as a folder without lookup rights is. */
+	readonly hiddenFromList = new Set<string>();
 	condstore = true;
 	uidplus = true;
 	namespacePrefix = "";
@@ -373,7 +375,10 @@ export class FakeImapConnection implements IImapConnection {
 
 	listMailboxes = async (): Promise<FlatMailboxInfo[]> => {
 		this.server.run("LIST", "");
-		return this.server.paths().map((fullPath) => {
+		const listed = this.server
+			.paths()
+			.filter((path) => !this.server.hiddenFromList.has(path));
+		return listed.map((fullPath) => {
 			const separator = fullPath.lastIndexOf("/");
 			return {
 				fullPath,
