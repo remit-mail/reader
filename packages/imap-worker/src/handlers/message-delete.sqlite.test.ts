@@ -382,6 +382,29 @@ describe("a permanent delete", () => {
 		assert.equal(await a.w.row(a.messageId), undefined);
 	});
 
+	it("gives back and lists again a row without a UID whose mail cannot be searched for", async () => {
+		const a = await arrange({ permanent: true, unnamed: true });
+		await client().message.clearBodyStorageKey(a.messageId);
+		a.w.imap.empty("INBOX");
+		a.w.imap.deliver("INBOX", unnamedMail());
+		a.w.imap.deliver("INBOX", unnamedMail());
+		await rebuildSource(a);
+		assert.equal((await a.w.row(a.messageId))?.uid, 0);
+
+		await run(a);
+		await a.w.sync(a.inboxId);
+
+		assert.deepEqual(a.w.imap.commands("EXPUNGE"), []);
+		const listed = await a.w.client.message.listAllByMailbox(a.inboxId);
+		assert.deepEqual(
+			listed.map(({ uid }) => uid).sort(),
+			a.w.imap.uids("INBOX").sort(),
+		);
+		const [listing] = await a.w.threadRows(a.messageId);
+		assert.equal(listing?.isDeleted, false);
+		assert.ok(listing?.uid);
+	});
+
 	it("erases nothing for a row without a UID, and drops the row once sync lists the other mail", async () => {
 		const a = await arrange({ permanent: true });
 		a.w.imap.empty("INBOX");
