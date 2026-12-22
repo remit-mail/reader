@@ -36,6 +36,7 @@ import {
 	classifyParsedMessage,
 	extractPrimaryFromEmail,
 } from "../classify-message.js";
+import { contentHashOf } from "../content-hash.js";
 import type { FilterDecision } from "../filters/pipeline.js";
 import { resolveFolderRoleMailboxes } from "../folder-placement.js";
 import {
@@ -279,7 +280,7 @@ export class RescanService {
 							deps: deps.placement,
 							row: { ...message, ...classification },
 							parsed,
-							raw,
+							contentHash: contentHashOf(raw),
 							roles: await resolveFolderRoleMailboxes(
 								deps.placement.mailboxSpecialUseService,
 								account.accountId,

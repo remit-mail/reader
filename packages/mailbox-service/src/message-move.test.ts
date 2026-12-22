@@ -15,6 +15,7 @@ import {
 	SenderTrust,
 } from "@remit/domain-enums";
 import { BodySyncService } from "./body-sync.js";
+import { contentHashOf } from "./content-hash.js";
 import { decidePlacement } from "./heuristics/classifyPlacement.js";
 import {
 	MessageMoveService,
@@ -568,6 +569,7 @@ describe("copying a message", () => {
 			copied.classificationState,
 			MessageClassificationState.Examined,
 		);
+		assert.equal(copied.contentHash, contentHashOf(COPIED));
 		assert.equal((await threads(copyId))[0].listId, "invitations.linkedin.com");
 		assert.deepEqual(
 			queue.map((event) => event.body.type),

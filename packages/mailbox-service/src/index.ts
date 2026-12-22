@@ -77,6 +77,7 @@ export {
 	type ImapTestConfig,
 	testImapConnection,
 } from "./connection-test.js";
+export { contentHashOf } from "./content-hash.js";
 export { type DateFacet, sentDateRange } from "./date-facet.js";
 export {
 	type CreatedFilter,

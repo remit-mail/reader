@@ -252,9 +252,9 @@ export const quarantineMessageIdHash = (
 /** Identity of a message Remit moved out of spam, the same on every sighting. */
 export const deriveJunkRescueId = (
 	accountId: string,
-	messageIdHeader: string,
+	identity: string,
 ): string =>
-	base36uuidv5(`junkrescue:${accountId}:${messageIdHeader}`, REMIT_NAMESPACE);
+	base36uuidv5(`junkrescue:${accountId}:${identity}`, REMIT_NAMESPACE);
 
 export const deriveSyncWarningId = (
 	accountId: string,

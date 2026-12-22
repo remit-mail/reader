@@ -68,6 +68,7 @@ import {
 	classifyParsedMessage,
 	extractPrimaryFromEmail,
 } from "./classify-message.js";
+import { contentHashOf } from "./content-hash.js";
 import { extractListId } from "./filters/list-id.js";
 import {
 	type FilterConfig,
@@ -804,6 +805,7 @@ export class BodySyncService {
 		// feed happens later, alongside the Message write (see below), once the
 		// write-once category is decided.
 		const parsed = await parseMessageBody(body);
+		const contentHash = contentHashOf(body);
 
 		await this.messageService.setSearchText(
 			messageId,
@@ -840,6 +842,7 @@ export class BodySyncService {
 			}
 			await this.messageService.update(messageId, {
 				bodyStorageKey: bodyRef.uri,
+				contentHash,
 			});
 			this.log.info(
 				{ messageId, storageKey: bodyRef.uri },
@@ -996,7 +999,7 @@ export class BodySyncService {
 						deps: { ...this.placementConfig, log: this.log },
 						row: { ...decidedRow, ...classification },
 						parsed,
-						raw: body,
+						contentHash,
 						roles: await lookups.roleMailboxes(),
 						sender: await senderPlacement(),
 						move: !filterDecision.move,
@@ -1059,6 +1062,7 @@ export class BodySyncService {
 		// UpdateItem as the answer it gave (issue #331).
 		const update: UpdateMessageInput = {
 			bodyStorageKey: bodyRef.uri,
+			contentHash,
 			...decided,
 			...(filterMoved ? { movedByRemit: true } : {}),
 			...(filterMove ? { filterMove } : {}),
