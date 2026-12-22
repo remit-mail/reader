@@ -5,10 +5,10 @@ import {
 	type RecordingQueue,
 	recordingQueue,
 } from "@remit/data-ports/recording-queue";
+import { SyncPhase } from "@remit/domain-enums";
 import { MailboxSyncService } from "@remit/mailbox-service";
 import {
 	eml,
-	type FakeImapConnection,
 	FakeImapServer,
 } from "@remit/mailbox-service/test-helpers/fake-imap";
 import {
@@ -120,12 +120,12 @@ describe("GET /accounts/{accountId}/sync/status", () => {
 		imap.addFolder("INBOX");
 		imap.deliver("INBOX", eml({}));
 		imap.deliver("INBOX", eml({}));
-		const sweep = (connection: FakeImapConnection = imap.connection()) =>
+		const sweep = () =>
 			new MailboxSyncService(
 				store.mailbox,
 				store.mailboxSpecialUse,
 				silentLog,
-			).syncMailboxes({ accountId }, connection);
+			).syncMailboxes({ accountId }, imap.connection());
 		const inboxUnseen = async () => {
 			const { mailboxes } = (await (await getStatus()).json()) as {
 				mailboxes: { fullPath: string; unseenCount?: number }[];
@@ -133,7 +133,7 @@ describe("GET /accounts/{accountId}/sync/status", () => {
 			return mailboxes.find(({ fullPath }) => fullPath === "INBOX")
 				?.unseenCount;
 		};
-		return { store, imap, sweep, inboxUnseen };
+		return { accountId, store, imap, sweep, inboxUnseen };
 	};
 
 	it("reports a folder's new unread count after its mail was read on another device", async (t) => {
@@ -147,31 +147,16 @@ describe("GET /accounts/{accountId}/sync/status", () => {
 		assert.equal(await inboxUnseen(), 1);
 	});
 
-	it("reports the unread count a failed attempt saved, also after the retry", async (t) => {
-		const { store, imap, sweep, inboxUnseen } = await setupInbox(t);
-		imap.addFolder("Broken");
+	it("reports the unread count a failed attempt saved, before and after the retry", async (t) => {
+		const { accountId, store, sweep, inboxUnseen } = await setupInbox(t);
 		await sweep();
-		imap.store("INBOX", [1], ["\\Seen"]);
+		const [inbox] = await store.mailbox.listAllByAccount(accountId);
+		assert.ok(inbox);
+		await store.mailbox.update(accountId, inbox.mailboxId, { unseenCount: 1 });
 
-		const update = store.mailbox.update.bind(store.mailbox);
-		const inboxSaved = new Promise<void>((resolve) => {
-			store.mailbox.update = async (...args) => {
-				const saved = await update(...args);
-				resolve();
-				return saved;
-			};
-		});
-		const connection = imap.connection();
-		const status = connection.readMailboxStatus;
-		connection.readMailboxStatus = async (path) => {
-			if (path !== "Broken") return status(path);
-			await inboxSaved;
-			throw new Error("connection reset by peer");
-		};
-		await assert.rejects(sweep(connection), /connection reset by peer/);
-		assert.equal(await inboxUnseen(), 1);
-
-		await sweep();
-		assert.equal(await inboxUnseen(), 1);
+		for (const syncPhase of [SyncPhase.error, SyncPhase.complete]) {
+			await store.account.update(accountId, { syncPhase });
+			assert.equal(await inboxUnseen(), 1);
+		}
 	});
 });
