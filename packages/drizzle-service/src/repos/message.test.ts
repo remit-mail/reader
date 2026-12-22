@@ -94,7 +94,7 @@ describe("DrizzleMessageRepository", () => {
 
 	describe("describe — MessageDescription shape (10 members)", () => {
 		before(async () => {
-			await envelopeRepo.upsertEnvelope({
+			await envelopeRepo.createEnvelope({
 				envelopeId: ENVELOPE_ID,
 				messageId: MESSAGE_ID,
 				dateValue: NOW,
@@ -268,7 +268,7 @@ describe("DrizzleMessageRepository", () => {
 				status: "active",
 				syncStatus: "synced",
 			});
-			await envelopeRepo.upsertEnvelope({
+			await envelopeRepo.createEnvelope({
 				envelopeId: DEL_ENVELOPE_ID,
 				messageId: DEL_MESSAGE_ID,
 				dateValue: NOW,

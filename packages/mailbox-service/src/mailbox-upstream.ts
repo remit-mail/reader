@@ -42,6 +42,14 @@ export const isMailboxRefusedUpstream = (error: unknown): boolean =>
 	error instanceof Error &&
 	PERMANENT_REFUSALS.has(stringField(error, "serverResponseCode"));
 
+/**
+ * The server said for good that this folder cannot be opened: it is gone, or the
+ * account may not read it. A NO without such a code can be temporary.
+ */
+export const isFolderClosedUpstream = (error: unknown): boolean =>
+	stringField(error, "serverResponseCode") === "NONEXISTENT" ||
+	isMailboxRefusedUpstream(error);
+
 export const upstreamFailureReason = (error: unknown): string => {
 	const serverText = stringField(error, "responseText").trim();
 	if (serverText.length > 0) return serverText;

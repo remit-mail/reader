@@ -11,6 +11,7 @@ import type {
 	ThreadMessageItem,
 } from "@remit/data-ports";
 import { MessageCategory, MessageSystemFlag } from "@remit/domain-enums";
+import type { StorageService } from "@remit/storage-service";
 import { MessageSyncService } from "./message-sync.js";
 import { SyncWarningService } from "./sync-warning.js";
 import { noFolderRoles } from "./test-helpers/folder-roles.js";
@@ -94,6 +95,7 @@ const createThreadWithFlags = async (
 		stub<IAddressRepository>(),
 		stub<IThreadMessageRepository>(),
 		new SyncWarningService(stub<ISyncWarningRepository>()),
+		stub<StorageService>(),
 	);
 	const { repo, inputs } = captureCreate();
 	const now = Date.now();

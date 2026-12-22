@@ -66,4 +66,62 @@ describe("message lookups without sqlite_stat1", () => {
 			"message_by_pending_placement",
 		);
 	});
+
+	test("listByUids searches the folder by UID", async () => {
+		const plan = queryPlan(
+			sqlite,
+			await selectsIssuedDuring(() =>
+				repos.message.listByUids("folder", [1, 2, 3]),
+			),
+		);
+
+		assertPlanSearches(
+			plan.filter((detail) => /^(SCAN|SEARCH) message\b/.test(detail)),
+			"message_by_mailbox_id",
+		);
+	});
+
+	test("listRowsToRebuild reads the folder's rows and the pending ones, never all mail", async () => {
+		const plan = queryPlan(
+			sqlite,
+			await selectsIssuedDuring(() =>
+				repos.message.listRowsToRebuild("folder"),
+			),
+		);
+
+		assert.deepEqual(
+			plan.filter((detail) => /^SCAN /.test(detail)),
+			["SCAN message USING INDEX message_by_pending_placement"],
+		);
+	});
+
+	test("listIdentityCandidates searches by date and by id, and never walks the mail", async () => {
+		const plan = queryPlan(
+			sqlite,
+			await selectsIssuedDuring(() =>
+				repos.message.listIdentityCandidates(
+					"config",
+					"account",
+					[1, 2, 3],
+					["a", "b"],
+				),
+			),
+		);
+
+		assert.deepEqual(
+			plan.filter((detail) =>
+				/^(SCAN|SEARCH) (thread_message|message|envelope|mailbox)\b/.test(
+					detail,
+				),
+			),
+			[
+				"SEARCH thread_message USING INDEX thread_message_by_date (account_config_id=? AND sent_date=?)",
+				"SEARCH message USING COVERING INDEX sqlite_autoindex_message_1 (message_id=?)",
+				"SEARCH message USING INDEX sqlite_autoindex_message_1 (message_id=?)",
+				"SEARCH mailbox USING INDEX sqlite_autoindex_mailbox_1 (mailbox_id=?)",
+				"SEARCH thread_message USING INDEX thread_message_by_message_id (message_id=?) LEFT-JOIN",
+				"SEARCH envelope USING INDEX envelope_by_message_id (message_id=?) LEFT-JOIN",
+			],
+		);
+	});
 });

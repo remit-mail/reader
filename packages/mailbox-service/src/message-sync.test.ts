@@ -7,6 +7,7 @@ import {
 	MessageKeywordFlag,
 	MessageSystemFlag,
 } from "@remit/domain-enums";
+import type { StorageService } from "@remit/storage-service";
 import { FlagPushService } from "./flag-push.js";
 import { FlagQueueService } from "./flag-queue.js";
 import { MessageMoveService } from "./message-move.js";
@@ -46,10 +47,12 @@ let trash: MailboxItem;
 let receipts: MailboxItem;
 let allMail: MailboxItem;
 let logMark: number;
+let storage: StorageService;
 
 beforeEach(async () => {
 	capture = recordingQueue();
 	store = await openStore();
+	storage = store.storage();
 	imap = new FakeImapServer();
 	account = await seedAccount(store);
 	inbox = await seedMailbox(store, account, "INBOX");
@@ -75,9 +78,9 @@ const flagPushService = () =>
 		queue: capture.fifo,
 	});
 
-const syncService = () =>
+const syncService = (on = connection) =>
 	new MessageSyncService(
-		connection,
+		on,
 		store.mailbox,
 		store.mailboxSpecialUse,
 		store.message,
@@ -85,6 +88,7 @@ const syncService = () =>
 		store.address,
 		store.threadMessage,
 		new SyncWarningService(store.syncWarning),
+		storage,
 		silentLog,
 		store.flagPush,
 		store.messageFlag,
@@ -351,9 +355,8 @@ describe("a message the database already holds, sighted in another folder", () =
 
 		const result = await sync(receipts);
 
-		const copyId = deriveCopyMessageId(message.messageId, receipts.mailboxId);
-		const copy = await messageAtUid(store, receipts, filed);
-		assert.equal(copy.messageId, copyId);
+		const { messageId: copyId } = await messageAtUid(store, receipts, filed);
+		assert.notEqual(copyId, message.messageId);
 		const listing = await threadOf(copyId);
 		assert.equal(listing.mailboxId, receipts.mailboxId);
 		assert.equal(listing.uid, filed);
@@ -375,9 +378,9 @@ describe("a message the database already holds, sighted in another folder", () =
 
 		await sync(receipts);
 
-		assert.equal(
+		assert.notEqual(
 			(await messageAtUid(store, receipts, filed)).messageId,
-			deriveCopyMessageId(message.messageId, receipts.mailboxId),
+			message.messageId,
 		);
 		assert.equal(
 			(await store.message.get(message.messageId)).mailboxId,
@@ -413,11 +416,9 @@ describe("a message the database already holds, sighted in another folder", () =
 		const row = await store.message.get(message.messageId);
 		assert.equal(row.mailboxId, receipts.mailboxId);
 		assert.equal(row.uid, filed);
-		assert.deepEqual(
-			await store.message.get([
-				deriveCopyMessageId(message.messageId, receipts.mailboxId),
-			]),
-			[],
+		assert.equal(
+			(await store.message.listAllByMailbox(receipts.mailboxId)).length,
+			1,
 		);
 	});
 
@@ -501,6 +502,237 @@ describe("a message the database already holds, sighted in another folder", () =
 		assert.equal(row.mailboxId, receipts.mailboxId);
 		assert.equal(row.status, "moving");
 		assert.equal((await stored(junk)).highWaterMarkUid, 0);
+	});
+});
+
+describe("a sighting that is out of date by the time it is applied", () => {
+	/** Runs `change` once, right after the round has fetched from the folder. */
+	const afterFetch = (change: () => Promise<void>) => {
+		const { fetchMessages, fetchMessagesChangedSince } = connection;
+		const once = async () => {
+			connection.fetchMessages = fetchMessages;
+			connection.fetchMessagesChangedSince = fetchMessagesChangedSince;
+			await change();
+		};
+		connection.fetchMessages = async (uids) => {
+			const rows = await fetchMessages(uids);
+			await once();
+			return rows;
+		};
+		connection.fetchMessagesChangedSince = async (modseq) => {
+			const changed = await fetchMessagesChangedSince(modseq);
+			await once();
+			return changed;
+		};
+	};
+
+	/** A message both folders have synced, with a change the inbox has not seen. */
+	const changedInInbox = async () => {
+		const { uid, message } = await arrive(inbox);
+		await settle(inbox);
+		await settle(receipts);
+		imap.store("INBOX", [uid], [MessageSystemFlag.Seen]);
+		return { uid, messageId: message.messageId };
+	};
+
+	const userMovesToReceipts = (messageId: string) =>
+		userMoves().moveMessages(
+			account.accountConfigId,
+			[messageId],
+			receipts.mailboxId,
+			account.accountId,
+		);
+
+	const settleMove = (messageId: string, filed: number) =>
+		store.message.updateUid(messageId, filed, receipts.mailboxId);
+
+	const rowsOf = async (mailbox: MailboxItem) =>
+		(await store.message.listAllByMailbox(mailbox.mailboxId)).map(
+			({ messageId, uid }) => ({ messageId, uid }),
+		);
+
+	for (const settled of [true, false]) {
+		it(`keeps the flags the destination synced after a move that has ${settled ? "" : "not "}settled`, async () => {
+			const { uid, messageId } = await changedInInbox();
+			let filed = 0;
+			afterFetch(async () => {
+				await userMovesToReceipts(messageId);
+				filed = await serverMove(inbox, uid, receipts);
+				if (settled) await settleMove(messageId, filed);
+				imap.store("Receipts", [filed], [MessageSystemFlag.Flagged]);
+				await syncService(imap.connection()).syncMessages(
+					receipts.mailboxId,
+					account.accountId,
+					account.accountConfigId,
+				);
+			});
+
+			const result = await sync(inbox);
+
+			assert.equal((await threadOf(messageId)).isRead, false);
+			assert.deepEqual(await rowsOf(inbox), []);
+			assert.equal(result.cursorStalled, false);
+			// A row in flight binds to nothing, so its star comes after the move.
+			if (!settled) {
+				await settleMove(messageId, filed);
+				await sync(receipts);
+			}
+			const thread = await threadOf(messageId);
+			assert.equal(thread.isRead, false);
+			assert.equal(thread.hasStars, true);
+		});
+	}
+
+	it("takes no other mail at a reused uid for the message that moved", async () => {
+		const { uid, messageId } = await changedInInbox();
+		const before = await stored(inbox);
+		afterFetch(async () => {
+			await userMovesToReceipts(messageId);
+			await settleMove(messageId, await serverMove(inbox, uid, receipts));
+			imap.setUidValidity("INBOX", 99);
+			imap.deliver("INBOX", eml({ "Message-ID": "<other@example.com>" }), {
+				uid,
+			});
+		});
+
+		await assert.rejects(sync(inbox), /was recreated while a sync round ran/);
+
+		assert.deepEqual(await rowsOf(inbox), []);
+		assert.equal((await threadOf(messageId)).isRead, false);
+		assert.equal((await stored(inbox)).highestModseq, before.highestModseq);
+
+		await sync(inbox);
+		await settle(inbox);
+
+		const listed = await rowsOf(inbox);
+		assert.deepEqual(
+			listed.map((row) => row.uid),
+			[uid],
+		);
+		assert.notEqual(
+			listed[0].messageId,
+			deriveCopyMessageId(messageId, inbox.mailboxId),
+		);
+	});
+
+	it("adds no copy of a message moved by copy and \\Deleted", async () => {
+		const { uid, messageId } = await changedInInbox();
+		afterFetch(async () => {
+			await userMovesToReceipts(messageId);
+			await settleMove(messageId, imap.deliver("Receipts", SPAMMER));
+			imap.store("INBOX", [uid], [MessageSystemFlag.Deleted]);
+		});
+
+		const result = await sync(inbox);
+
+		assert.deepEqual(await rowsOf(inbox), []);
+		assert.equal((await threadOf(messageId)).isRead, false);
+		assert.equal(result.cursorStalled, false);
+	});
+
+	it("lists only the delivery that stayed when two share a Message-ID", async () => {
+		const { uid, messageId } = await changedInInbox();
+		const stayed = imap.deliver("INBOX", SPAMMER);
+		afterFetch(async () => {
+			await userMovesToReceipts(messageId);
+			await settleMove(messageId, await serverMove(inbox, uid, receipts));
+		});
+
+		const result = await sync(inbox);
+
+		const listed = await rowsOf(inbox);
+		assert.deepEqual(
+			listed.map((row) => row.uid),
+			[stayed],
+		);
+		assert.notEqual(listed[0].messageId, messageId);
+		assert.equal((await threadOf(messageId)).isRead, false);
+		assert.equal(result.cursorStalled, false);
+	});
+
+	it("does not point a row at a folder the message has moved on from", async () => {
+		imap.condstore = false;
+		const { uid, message } = await arrive(receipts);
+		const passing = await serverMove(receipts, uid, inbox);
+		afterFetch(async () => {
+			await serverMove(inbox, passing, junk);
+		});
+
+		await sync(inbox);
+
+		assert.deepEqual(await rowsOf(inbox), []);
+		assert.equal((await stored(inbox)).highWaterMarkUid, passing);
+
+		await sync(junk);
+
+		assert.equal(
+			(await store.message.get(message.messageId)).mailboxId,
+			junk.mailboxId,
+		);
+	});
+
+	it("keeps a structure repair queued for a message that moved meanwhile", async () => {
+		const { uid, message } = await arrive(inbox);
+		await settle(receipts);
+		store.queueStructureRefetch(message.messageId);
+		afterFetch(async () => {
+			await userMovesToReceipts(message.messageId);
+			await settleMove(
+				message.messageId,
+				await serverMove(inbox, uid, receipts),
+			);
+		});
+
+		await sync(inbox);
+		assert.deepEqual(await store.envelope.listStructureRefetchMailboxIds(), [
+			receipts.mailboxId,
+		]);
+
+		await sync(receipts);
+		assert.deepEqual(await store.envelope.listStructureRefetchMailboxIds(), []);
+	});
+
+	describe("in a folder recreated meanwhile", () => {
+		const recreateInbox = async (messageId: string, uid: number) => {
+			await userMovesToReceipts(messageId);
+			await settleMove(messageId, await serverMove(inbox, uid, receipts));
+			imap.setUidValidity("INBOX", 99);
+		};
+
+		const assertNothingSaved = async (before: MailboxItem) => {
+			assert.deepEqual(await rowsOf(inbox), []);
+			const after = await stored(inbox);
+			assert.equal(after.highWaterMarkUid, before.highWaterMarkUid);
+			assert.equal(after.highestModseq, before.highestModseq);
+		};
+
+		it("saves nothing of a round that also holds an ordinary new mail", async () => {
+			const { uid, messageId } = await changedInInbox();
+			imap.deliver("INBOX", eml({ "Message-ID": "<new@example.com>" }));
+			const before = await stored(inbox);
+			afterFetch(() => recreateInbox(messageId, uid));
+
+			await assert.rejects(sync(inbox), /was recreated while a sync round ran/);
+
+			await assertNothingSaved(before);
+		});
+
+		it("saves nothing when the structure repair is what finds it", async () => {
+			const { uid, messageId } = await changedInInbox();
+			imap.deliver("INBOX", eml({ "Message-ID": "<new@example.com>" }));
+			const before = await stored(inbox);
+			store.queueStructureRefetch(messageId);
+			logMark = imap.log.length;
+			afterFetch(() => recreateInbox(messageId, uid));
+
+			await assert.rejects(sync(inbox), /was recreated while a sync round ran/);
+
+			await assertNothingSaved(before);
+			assert.equal(sent("FETCH", "CHANGEDSINCE"), 0);
+			assert.deepEqual(await store.envelope.listStructureRefetchMailboxIds(), [
+				receipts.mailboxId,
+			]);
+		});
 	});
 });
 

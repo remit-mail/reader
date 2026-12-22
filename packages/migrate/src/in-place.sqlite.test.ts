@@ -363,6 +363,7 @@ describe("a v0.9.22 remit.db migrated in place", () => {
 					classifier_scores: "[]",
 					spam_verdict: JSON.stringify({ state: "NotChecked" }),
 					spam_cleared: 0,
+					content_hash: null,
 				}),
 			),
 		);

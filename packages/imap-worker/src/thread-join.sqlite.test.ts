@@ -5,7 +5,7 @@ import type {
 	IMailboxSpecialUseRepository,
 	MailboxItem,
 } from "@remit/data-ports";
-import { deriveThreadId } from "@remit/data-ports/id";
+import { deriveMessageId, deriveThreadId } from "@remit/data-ports/id";
 import {
 	createSqliteRepositories,
 	messageObjectsInMemory,
@@ -78,20 +78,26 @@ const syncInOrder = async (
 		repos.address,
 		repos.threadMessage,
 		new SyncWarningService(repos.syncWarning),
+		{} as never,
 	);
 	const save = (
 		service as unknown as {
-			trySaveMessage: (...args: unknown[]) => Promise<{ kind: string }>;
+			saveMessage: (...args: unknown[]) => Promise<boolean>;
 		}
-	).trySaveMessage.bind(service);
-	for (const msg of messages) {
-		const outcome = await save(MAILBOX, ACCOUNT, CONFIG, msg, ROLES, {
-			departed: new Set(),
-			held: new Set(),
-			settled: new Set(),
-			needsSave: new Set(),
-		});
-		assert.equal(outcome.kind, "saved");
+	).saveMessage.bind(service);
+	for (const [i, msg] of messages.entries()) {
+		const saved = await save(
+			{
+				mailbox: MAILBOX,
+				accountId: ACCOUNT,
+				accountConfigId: CONFIG,
+				roles: ROLES,
+			},
+			msg,
+			deriveMessageId(ACCOUNT, msg.envelope?.messageId ?? ""),
+			{ kind: messages.indexOf(msg) === i ? "Create" : "Keep" },
+		);
+		assert.equal(saved, true);
 	}
 	return {
 		threadIds: (messageIdHeader) =>

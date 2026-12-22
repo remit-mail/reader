@@ -1,4 +1,3 @@
-import { createHash } from "node:crypto";
 import type {
 	IJunkRescueRepository,
 	IMailboxSpecialUseRepository,
@@ -32,7 +31,7 @@ export interface PlaceMessageInput {
 	account: { accountId: string; accountConfigId: string };
 	message: MessageItem;
 	parsed: ParsedMail;
-	raw: Buffer;
+	contentHash: string;
 	placement: FolderPlacement;
 	roles: FolderRoleMailboxes;
 	sender: SenderPlacement;
@@ -51,28 +50,14 @@ export type PlaceMessageResult =
 	| { state: "Skipped" }
 	| { state: "Decided"; update: PlacementUpdate };
 
-const IDENTITY_HEADERS = ["date", "from", "subject"];
-const BLANK_LINE = /\r?\n\r?\n/;
-
-/**
- * What stays the same about a message when something puts it back in Junk: its
- * Message-ID header, or a hash of its content when it has none. The hash reads
- * the header lines as sent, because mailparser answers the current time for a
- * date it cannot read, and skips the other headers, because a server may add
- * its own when it files the mail.
- */
-const rescueIdentityOf = (parsed: ParsedMail, raw: Buffer): string => {
-	const { messageId, headerLines } = parsed;
-	if (messageId && isValidMessageId(messageId)) return messageId;
-
-	const hash = createHash("sha256");
-	for (const { key, line } of headerLines) {
-		if (IDENTITY_HEADERS.includes(key)) hash.update(`${line}\r\n`);
-	}
-	const bodyStart = raw.toString("latin1").search(BLANK_LINE);
-	if (bodyStart !== -1) hash.update(raw.subarray(bodyStart));
-	return `sha256:${hash.digest("hex")}`;
-};
+/** A rescue is recorded by content hash; older records hold the Message-ID header. */
+const recordedIdentitiesOf = (
+	contentHash: string,
+	{ messageId }: ParsedMail,
+): string[] =>
+	messageId && isValidMessageId(messageId)
+		? [contentHash, messageId]
+		: [contentHash];
 
 /**
  * Moves a message where {@link decidePlacement} says. Once Remit has recorded
@@ -121,14 +106,15 @@ export const placeMessage = async (
 		return { state: "Decided", update: decided };
 	}
 
-	const rescueIdentity =
+	const isRescue =
 		verdict.action === "move-to-inbox" &&
-		!verdict.reasons.includes(PlacementReason.SenderNeverSpam)
-			? rescueIdentityOf(input.parsed, input.raw)
-			: undefined;
+		!verdict.reasons.includes(PlacementReason.SenderNeverSpam);
 	if (
-		rescueIdentity &&
-		(await deps.junkRescueService.isRecorded(account.accountId, rescueIdentity))
+		isRescue &&
+		(await deps.junkRescueService.isRecorded(
+			account.accountId,
+			recordedIdentitiesOf(input.contentHash, input.parsed),
+		))
 	) {
 		deps.log.info(
 			{ messageId: message.messageId, accountId: account.accountId },
@@ -158,8 +144,8 @@ export const placeMessage = async (
 		message.mailboxId,
 	);
 	if (outcome !== "filed") return { state: "Skipped" };
-	if (rescueIdentity) {
-		await deps.junkRescueService.record(account.accountId, rescueIdentity);
+	if (isRescue) {
+		await deps.junkRescueService.record(account.accountId, input.contentHash);
 	}
 	return { state: "Decided", update: { ...decided, movedByRemit: true } };
 };

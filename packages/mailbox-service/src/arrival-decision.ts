@@ -76,7 +76,7 @@ export interface ArrivalPlacement {
 	deps: PlaceMessageDeps;
 	row: MessageItem;
 	parsed: ParsedMail;
-	raw: Buffer;
+	contentHash: string;
 	roles: FolderRoleMailboxes;
 	sender: SenderPlacement;
 	move: boolean;
@@ -105,7 +105,7 @@ const place = async (
 		account: input.account,
 		message: placement.row,
 		parsed: placement.parsed,
-		raw: placement.raw,
+		contentHash: placement.contentHash,
 		placement: placementOf(placement.row.mailboxId, placement.roles),
 		roles: placement.roles,
 		sender: placement.sender,

@@ -1,6 +1,6 @@
 import type {
 	IMessageRepository,
-	IThreadMessageRepository,
+	MailboxItem,
 	MessageItem,
 	PlacementPredicate,
 } from "@remit/data-ports";
@@ -12,12 +12,16 @@ import {
 	MessageSyncStatus,
 } from "@remit/domain-enums";
 import {
+	awaitsMoveBetween,
 	buildThreadMessageTrashUpdate,
 	guardConnectionCursor,
 	type IImapConnection,
 	isCursorRebuildNeeded,
 	isMessageGoneFromOpenMailbox,
+	isStoredMailAt,
 	MailboxCursorPausedError,
+	type MailFinder,
+	mailFinderFor,
 } from "@remit/mailbox-service";
 import { isAccountDeleted } from "../account-check.js";
 import type { ProcessContext } from "../context.js";
@@ -34,13 +38,11 @@ import {
 	emitMoveResync,
 	type PausedPlacement,
 	probePausedPlacement,
-	searchMailboxForHighestMessageIdUid,
 } from "./message-move.js";
-import { probeableMessageIdHeader } from "./probe-message-id.js";
 
-interface FolderPaths {
-	source: string;
-	destination: string | undefined;
+interface Folders {
+	source: MailboxItem;
+	readonly destination: MailboxItem | undefined;
 }
 
 /**
@@ -55,32 +57,32 @@ interface FolderPaths {
  * gate survives #1122's switch to the highest matching uid and is not made
  * redundant by it — highest picks the fresh copy out of several only once a
  * fresh copy exists, and where the MOVE never ran every hit at the destination
- * is an older copy of the same Message-ID (a sieve `fileinto` + `keep`, a
- * multi-label store, a resend) that `deriveMessageId` folds into this one local
- * row. An ungated probe hands back that copy's uid, and Empty Trash then
+ * is an older copy of the same mail (a sieve `fileinto` + `keep`, a multi-label
+ * store). An ungated probe hands back that copy's uid, and Empty Trash then
  * expunges by it. The gate also closes the second half of #912: an empty
  * `uidMap` can mean the MOVE matched nothing at all.
  *
- * A row with no `messageIdHeader`, and a row that is already deleted, have
- * nothing to probe with; they are distinct verdicts because no redelivery can
- * change either answer.
+ * A row with neither a Message-ID nor a stored body, and a row that is already
+ * deleted, have nothing to probe with. `unclear` is a Trash that holds a mail
+ * nothing proves to be this one. All three are distinct verdicts because no
+ * redelivery can change the answer.
  */
 export type TrashMoveConfirmation =
 	| { outcome: "confirmed"; uid: number }
 	| { outcome: "still-at-source" }
 	| { outcome: "row-gone" }
 	| { outcome: "unprobeable" }
+	| { outcome: "unclear" }
 	| { outcome: "unconfirmed" };
 
 const confirmTrashMoveUid = async (
 	sourceConnection: IImapConnection,
 	destinationConnection: IImapConnection,
 	messageService: Pick<IMessageRepository, "get">,
-	threadMessageService: Pick<IThreadMessageRepository, "findByMessageId">,
-	accountConfigId: string,
+	findMail: MailFinder,
 	messageId: string,
 	sourceMailboxPath: string,
-	destinationMailboxPath: string,
+	destination: MailboxItem,
 	uid: number,
 ): Promise<TrashMoveConfirmation> => {
 	await sourceConnection.openBox(sourceMailboxPath, true);
@@ -90,21 +92,18 @@ const confirmTrashMoveUid = async (
 
 	const [message] = await messageService.get([messageId]);
 	if (!message) return { outcome: "row-gone" };
-	const messageIdHeader = await probeableMessageIdHeader(
-		threadMessageService,
-		accountConfigId,
-		messageId,
-	);
-	if (!messageIdHeader) return { outcome: "unprobeable" };
 
-	const probedUid = await searchMailboxForHighestMessageIdUid(
-		destinationConnection,
-		destinationMailboxPath,
-		messageIdHeader,
-	);
-	return probedUid === null
-		? { outcome: "unconfirmed" }
-		: { outcome: "confirmed", uid: probedUid };
+	const search = await findMail(destinationConnection, destination);
+	switch (search.kind) {
+		case "Found":
+			return { outcome: "confirmed", uid: search.uid };
+		case "Unclear":
+			return { outcome: "unclear" };
+		case "Absent":
+			return { outcome: "unconfirmed" };
+		case "Unsearchable":
+			return { outcome: "unprobeable" };
+	}
 };
 
 /**
@@ -128,17 +127,12 @@ export const handleMessageDelete = async (
 		message: messageService,
 		threadMessage: threadMessageService,
 		mailbox: mailboxService,
+		storage: storageService,
 		secrets,
 	} = ctx.client;
 
-	const {
-		accountId,
-		messageId,
-		mailboxId,
-		uid,
-		operation,
-		destinationMailboxId,
-	} = event;
+	const { accountId, messageId, mailboxId, operation, destinationMailboxId } =
+		event;
 
 	log.info(
 		{ event: event.type, accountId, messageId, mailboxId, operation },
@@ -154,6 +148,9 @@ export const handleMessageDelete = async (
 		return;
 	}
 
+	// The folder before the row, as in MESSAGE_MOVE: a row read after a normal
+	// folder never carries a UID from before a cursor rebuild.
+	const source = await findMailboxRow(mailboxService, accountId, mailboxId);
 	const [message] = await messageService.get([messageId]);
 
 	// The row is gone — a permanent delete that already ran, or a
@@ -181,12 +178,20 @@ export const handleMessageDelete = async (
 	// An operation this build does not recognise gets no verdict here: it falls
 	// through to `abandonDelete` below, which is the designed refusal. Skipping
 	// it as "already settled" would swallow the very event the refusal exists to
-	// report.
+	// report. So does a move to Trash that names no Trash.
 	//
 	// Empty Trash marks its rows `deleting` too, so a permanent delete asks for
 	// its own mark, at the folder and uid it was asked for: a newer delete of the
-	// same message has its own event. One queued by the release before this mark
-	// existed carries no UIDVALIDITY, and its mark reads as Empty Trash's.
+	// same message has its own event. A cursor rebuild since gave the row another
+	// uid, and the checks below then give the mail back at that one. One queued by
+	// the release before this mark existed carries no UIDVALIDITY, and its mark
+	// reads as Empty Trash's.
+	const { uid } = message;
+	const isRenumbered =
+		event.uidValidity !== undefined &&
+		source.kind === "present" &&
+		(isCursorRebuildNeeded(source.mailbox.cursorState) ||
+			source.mailbox.uidValidity !== event.uidValidity);
 	const ownErase = {
 		status: MessageStatus.deleting,
 		abandonedMutation:
@@ -194,21 +199,25 @@ export const handleMessageDelete = async (
 				? MessageMutation.none
 				: MessageMutation.delete,
 		mailboxId,
-		uid,
+		uid: isRenumbered ? uid : event.uid,
 	};
 	/** What the row must still say when this delete settles it (R3). */
 	const outstanding: PlacementPredicate =
 		operation === "permanent_delete"
 			? ownErase
-			: { status: [MessageStatus.moving, MessageStatus.deleting] };
+			: { status: [MessageStatus.moving, MessageStatus.deleting], uid };
 	const isOutstanding =
 		operation === "move_to_trash"
-			? message.status === MessageStatus.moving
+			? awaitsMoveBetween(
+					message,
+					mailboxId,
+					destinationMailboxId ?? message.mailboxId,
+				)
 			: operation === "permanent_delete"
 				? message.status === ownErase.status &&
 					message.abandonedMutation === ownErase.abandonedMutation &&
 					message.mailboxId === mailboxId &&
-					message.uid === uid
+					uid === ownErase.uid
 				: true;
 	if (!isOutstanding) {
 		log.info(
@@ -224,6 +233,9 @@ export const handleMessageDelete = async (
 		);
 		return;
 	}
+
+	const mailDeps = { messageService, storageService, log };
+	const findMail = mailFinderFor(mailDeps, account, messageId);
 
 	/**
 	 * Re-read the folders this delete touched. A move to trash has two; a
@@ -305,11 +317,14 @@ export const handleMessageDelete = async (
 		handBackDelete(MessageSyncStatus.abandoned, { alert }, reason);
 
 	/**
-	 * Give up a permanent delete without erasing: the mail goes back to its
-	 * folder and shows there as not deleted. Where it is by now is for sync to
-	 * say (R2, reconcile).
+	 * Give up a delete without touching the mail: it goes back to its folder and
+	 * shows there as not deleted. Where it is by now is for sync to say (R2,
+	 * reconcile).
 	 */
-	const refuseErase = async (metric: string, reason: string): Promise<void> => {
+	const refuseDelete = async (
+		metric: string,
+		reason: string,
+	): Promise<void> => {
 		await handBackDelete(MessageSyncStatus.abandoned, { metric }, reason);
 		await emitSettleResync();
 	};
@@ -367,49 +382,32 @@ export const handleMessageDelete = async (
 	const settlePausedDelete = async (
 		getRawConnection: () => Promise<IImapConnection>,
 		commandIssued: boolean,
-		paths: FolderPaths,
+		folders: Folders,
 	): Promise<void> => {
 		const mayHaveIssued = commandIssued || receiveCount > 1;
-		const destinationMailboxPath = paths.destination;
 		const isProbeableTrashMove =
 			mayHaveIssued &&
 			operation === "move_to_trash" &&
-			destinationMailboxId !== undefined &&
-			destinationMailboxPath !== undefined;
+			folders.destination !== undefined;
 
 		const placement: PausedPlacement = isProbeableTrashMove
 			? await probePausedPlacement(await getRawConnection(), {
-					messageIdHeader: await probeableMessageIdHeader(
-						threadMessageService,
-						account.accountConfigId,
-						messageId,
-					),
-					sourceMailboxPath: paths.source,
-					destinationMailboxPath,
+					findMail,
+					source: folders.source,
+					destination: folders.destination,
 				})
 			: { kind: "at-source" };
 
-		// A sighting in Trash is not proof this delete ran. The pause means the
-		// source's UIDVALIDITY has moved, so its "no" can be a recreated folder
-		// answering about mail it never held, and the hit can be an older copy of
-		// the same Message-ID — a sieve `fileinto` + `keep`, a resend — that
-		// `deriveMessageId` folds into this row; settling `moved` on it hands
-		// Empty Trash a stranger's uid. `unprobeable` is silence, and silence
-		// settles nothing either (the rule `message-copy.ts` already applies).
-		// Both hand the row back on the source pair carrying `failed`: that is the
-		// set the source's own cursor rebuild walks and adjudicates by Message-ID,
-		// which is the reconcile path (R2) Trash — not paused, no rebuild coming —
-		// does not have.
-		const unproven =
-			placement.kind === "at-destination" || placement.kind === "unprobeable";
-
-		if (unproven) {
+		// Settling an unproven sighting in Trash hands Empty Trash a stranger's uid.
+		// The row goes back on the source pair carrying `abandoned`: that is the set
+		// the source's own cursor rebuild walks and adjudicates by envelope, which
+		// is the reconcile path (R2) Trash — not paused, no rebuild coming — does
+		// not have.
+		if (placement.kind === "unproven") {
 			await handBackDelete(
 				MessageSyncStatus.abandoned,
 				{ alert: "message_delete_paused_placement_unproven" },
-				placement.kind === "at-destination"
-					? "the destination holds this Message-ID but the source's uid axis has moved, so the sighting does not prove this delete ran"
-					: "no Message-ID header to ask either folder with",
+				placement.reason,
 			);
 		} else {
 			// `gone` lands here with `at-source`: the source pair is the set the
@@ -437,7 +435,7 @@ export const handleMessageDelete = async (
 				placement: {
 					status: message.status,
 					mailboxId: message.mailboxId,
-					uid: message.uid,
+					uid,
 				},
 				accountId,
 				accountConfigId,
@@ -452,12 +450,12 @@ export const handleMessageDelete = async (
 			// may be settled off a uid on a dead axis, and the pause is the routine
 			// skip `guardMailboxCursor` documents, not a fault to re-throw out of
 			// the caller's catch. The delete is still settled, on the identity axis
-			// instead: the paused settle asks by Message-ID, which a UIDVALIDITY
-			// change does not invalidate.
+			// instead: the paused settle asks for the mail itself, which a
+			// UIDVALIDITY change does not invalidate.
 			if (settleError instanceof MailboxCursorPausedError) {
 				log.info(
 					{ accountId, messageId, mailboxId, cursorState: settleError.state },
-					"Mailbox cursor not normal; settling the exhausted delete against the server by Message-ID",
+					"Mailbox cursor not normal; settling the exhausted delete by asking the server for the mail",
 				);
 				await settlePaused();
 				return null;
@@ -483,7 +481,7 @@ export const handleMessageDelete = async (
 	/**
 	 * Decide what an unconfirmed move to Trash does with this delivery. The
 	 * settle itself is `resolveExhaustedMessageDeleteFailure`, reached through
-	 * the attempt budget in the catch below — the two verdicts handled here are
+	 * the attempt budget in the catch below — the three verdicts handled here are
 	 * the ones a redelivery could never answer.
 	 */
 	const settleUnconfirmedTrashMove = async (
@@ -511,11 +509,22 @@ export const handleMessageDelete = async (
 			return;
 		}
 
+		// A row bound to a mail nothing proves to be its own would let Empty Trash
+		// expunge that mail.
+		if (confirmation.outcome === "unclear") {
+			await abandonDelete(
+				"Trash holds a mail with the same Message-ID and Date and other content",
+				"message_delete_unproven",
+			);
+			await emitSettleResync();
+			return;
+		}
+
 		if (confirmation.outcome === "unprobeable") {
 			metrics.imapFailure("MESSAGE_DELETE_TRASH_MOVE_UNCONFIRMED", "other", 1);
 			log.info(
 				context,
-				"Move to trash carries no Message-ID header to probe the destination with; settling on the source's answer alone",
+				"Move to trash has no Message-ID and no stored body to probe the destination with; settling on the source's answer alone",
 			);
 			await settleExhaustedDelete(
 				accountConfigId,
@@ -539,24 +548,11 @@ export const handleMessageDelete = async (
 		return;
 	}
 
-	// What the worker holds the server's mail against before it erases. Without
-	// it no answer from the server could allow the erase, so none is asked for.
-	const messageIdHeader =
-		operation === "permanent_delete"
-			? await probeableMessageIdHeader(
-					threadMessageService,
-					account.accountConfigId,
-					messageId,
-				)
-			: undefined;
-	if (
-		operation === "permanent_delete" &&
-		(event.uidValidity === undefined || !messageIdHeader)
-	) {
+	if (operation === "permanent_delete" && event.uidValidity === undefined) {
 		await handBackDelete(
 			MessageSyncStatus.abandoned,
 			{ metric: "message_delete_unidentifiable" },
-			"the event names no UIDVALIDITY or the message has no Message-ID, so the mail to erase cannot be recognised",
+			"the event names no UIDVALIDITY, so its uid names no mail",
 		);
 		return;
 	}
@@ -571,7 +567,6 @@ export const handleMessageDelete = async (
 			// NotFoundError forever, and on the account's per-group FIFO that head
 			// message stalls the whole pipeline (issues #287, #289, #290). A deleted
 			// mailbox makes the delete moot: ack with a WARN.
-			const source = await findMailboxRow(mailboxService, accountId, mailboxId);
 			if (source.kind === "gone") {
 				log.warn(
 					{ accountId, messageId, mailboxId },
@@ -600,9 +595,9 @@ export const handleMessageDelete = async (
 
 			const mailboxPath = mailbox.fullPath;
 			const destinationMailboxPath = destination?.mailbox.fullPath;
-			const paths: FolderPaths = {
-				source: mailboxPath,
-				destination: destinationMailboxPath,
+			const folders: Folders = {
+				source: mailbox,
+				destination: destination?.mailbox,
 			};
 
 			const scope = pool.borrow(account, credentials);
@@ -623,7 +618,7 @@ export const handleMessageDelete = async (
 				);
 
 			const settlePaused = (commandIssued: boolean): Promise<void> =>
-				settlePausedDelete(scope.getConnection, commandIssued, paths);
+				settlePausedDelete(scope.getConnection, commandIssued, folders);
 
 			// Flipped the instant the MOVE leaves, so every settle downstream of it
 			// knows the server was asked.
@@ -666,7 +661,7 @@ export const handleMessageDelete = async (
 						);
 					} else if (
 						operation === "move_to_trash" &&
-						(!destinationMailboxPath || !destinationMailboxId)
+						(!destination || !destinationMailboxPath || !destinationMailboxId)
 					) {
 						// Defence in depth. `MessageMoveService` always sets both fields,
 						// so nothing mints such an event today; the guard exists so that
@@ -675,8 +670,25 @@ export const handleMessageDelete = async (
 							"Refused to delete: move to trash carries no destination mailbox",
 							"message_delete_missing_destination",
 						);
+					} else if (uid === 0) {
+						// A cursor rebuild could not tell which mail is the row's own, so no
+						// command can name it.
+						const search = {
+							connection: rawConnection,
+							mailboxService,
+							findMail,
+						};
+						if (await mayStillExist(search, accountId)) {
+							await refuseDelete(
+								"message_delete_without_uid",
+								"a cursor rebuild left the row without a UID",
+							);
+							return;
+						}
+						await messageService.deleteIfPlacement(messageId, outstanding);
 					} else if (
 						operation === "move_to_trash" &&
+						destination &&
 						destinationMailboxPath &&
 						destinationMailboxId
 					) {
@@ -691,8 +703,8 @@ export const handleMessageDelete = async (
 						// perfectly successful MOVE with no COPYUID entry, so an empty
 						// map is UNCONFIRMED, never evidence the move failed: the server
 						// is asked before any verdict, exactly as `handleMessageMove` and
-						// `attemptMove` do (issues #979, #665). A probe the server refused
-						// says nothing either way and counts as unconfirmed.
+						// `attemptMove` do (issues #979, #665). A probe that fails is no
+						// answer, and goes to the redelivery below.
 						const copyUid = result.uidMap.get(uid);
 						const confirmation: TrashMoveConfirmation = copyUid
 							? { outcome: "confirmed", uid: copyUid }
@@ -700,25 +712,12 @@ export const handleMessageDelete = async (
 									connection,
 									rawConnection,
 									messageService,
-									threadMessageService,
-									account.accountConfigId,
+									findMail,
 									messageId,
 									mailboxPath,
-									destinationMailboxPath,
+									destination.mailbox,
 									uid,
-								).catch((probeError: unknown) => {
-									log.warn(
-										{
-											messageId,
-											uid,
-											mailboxPath,
-											destinationMailboxPath,
-											probeError,
-										},
-										"Could not confirm the move to trash; keeping local rows",
-									);
-									return { outcome: "unconfirmed" } as const;
-								});
+								);
 
 						if (confirmation.outcome === "confirmed") {
 							await settleTrashMoveConfirmed(
@@ -735,10 +734,10 @@ export const handleMessageDelete = async (
 							getGuardedConnection,
 							() => settlePaused(true),
 						);
-					} else if (messageIdHeader) {
-						// Permanent delete. One without a Message-ID was handed back above.
+					} else {
+						// Permanent delete.
 						if (box.uidvalidity !== event.uidValidity) {
-							await refuseErase(
+							await refuseDelete(
 								"message_delete_uidvalidity_mismatch",
 								"the folder's UIDVALIDITY is not the one this delete was asked for under",
 							);
@@ -747,13 +746,23 @@ export const handleMessageDelete = async (
 
 						// An earlier renumbering can have left the row a uid that some other
 						// mail has now, and a FETCH can lose its answer (#408). Only the
-						// Message-ID and the size of the user's mail together allow the
-						// erase: another delivery can carry the same Message-ID. Only a
-						// SEARCH says the uid is gone. Anything else is for a rebuild.
-						const [served] = await connection.fetchMessages([uid]);
-						const isConfirmedMail =
-							served?.envelope?.messageId === messageIdHeader &&
-							served.size === message.rfc822Size;
+						// user's own mail at this uid allows the erase. Only a SEARCH says
+						// the uid is gone. Anything else is for a rebuild.
+						const isOwnMail = await isStoredMailAt(
+							mailDeps,
+							account,
+							messageId,
+							connection,
+							uid,
+						);
+						if (isOwnMail === "Unrecognisable") {
+							await refuseDelete(
+								"message_delete_unidentifiable",
+								"the message has no Message-ID and no stored body, so the mail to erase cannot be recognised",
+							);
+							return;
+						}
+						const isConfirmedMail = isOwnMail === "Yes";
 						if (
 							!isConfirmedMail &&
 							!(await isMessageGoneFromOpenMailbox(connection, uid))
@@ -761,7 +770,7 @@ export const handleMessageDelete = async (
 							await mailboxService.update(accountId, mailboxId, {
 								cursorState: MailboxCursorState.cursor_invalid,
 							});
-							await refuseErase(
+							await refuseDelete(
 								"message_delete_mail_not_confirmed",
 								"the server did not show the confirmed mail at this uid",
 							);
@@ -788,13 +797,11 @@ export const handleMessageDelete = async (
 						if (
 							!isErased &&
 							(await mayStillExist(
-								{ connection: rawConnection, mailboxService, messageService },
+								{ connection: rawConnection, mailboxService, findMail },
 								accountId,
-								messageId,
-								messageIdHeader,
 							))
 						) {
-							await refuseErase(
+							await refuseDelete(
 								"message_delete_left_folder",
 								"the message left the folder its delete was confirmed for",
 							);

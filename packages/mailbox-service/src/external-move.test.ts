@@ -1,13 +1,8 @@
 import assert from "node:assert/strict";
 import { afterEach, beforeEach, describe, it } from "node:test";
-import type { AccountItem, MailboxItem, MessageItem } from "@remit/data-ports";
-import { MessageStatus, MessageSyncStatus } from "@remit/domain-enums";
-import {
-	confirmDepartures,
-	placementKey,
-	sightingContestsPlacement,
-} from "./external-move.js";
-import { eml, FakeImapServer } from "./test-helpers/fake-imap.js";
+import type { AccountItem, MailboxItem } from "@remit/data-ports";
+import { confirmDepartures, stillHeld } from "./external-move.js";
+import { eml, FakeImapServer, imapError } from "./test-helpers/fake-imap.js";
 import {
 	openStore,
 	type Store,
@@ -16,30 +11,6 @@ import {
 	seedMessage,
 	silentLog,
 } from "./test-helpers/test-store.js";
-
-const mailboxAt = (fullPath: string): MailboxItem =>
-	({
-		mailboxId: `mbx-${fullPath}`,
-		fullPath,
-		uidValidity: 1,
-		hierarchyDelimiter: "/",
-	}) as MailboxItem;
-
-const INBOX = mailboxAt("INBOX");
-const JUNK = mailboxAt("INBOX/Rubbish");
-
-const storedIn = (
-	mailbox: MailboxItem,
-	overrides: Partial<MessageItem> = {},
-): MessageItem =>
-	({
-		messageId: "msg-1",
-		mailboxId: mailbox.mailboxId,
-		uid: 7,
-		status: MessageStatus.active,
-		syncStatus: MessageSyncStatus.pending,
-		...overrides,
-	}) as MessageItem;
 
 let store: Store;
 let imap: FakeImapServer;
@@ -82,12 +53,11 @@ const probe = async (sightedIn: MailboxItem, messageIds: string[]) => {
 		{
 			connection,
 			mailboxService: store.mailbox,
-			messageService: store.message,
 			log: silentLog,
 		},
 		account.accountId,
 		sightedIn,
-		messageIds,
+		await store.message.get(messageIds),
 	);
 	const asked = imap.log.slice(before);
 	return {
@@ -97,8 +67,8 @@ const probe = async (sightedIn: MailboxItem, messageIds: string[]) => {
 	};
 };
 
-describe("whether a sighting in a second folder is a move", () => {
-	it("asks each source folder once, about the contested uids only", async () => {
+describe("whether a mail left the folder its row points at", () => {
+	it("asks each source folder once, about the rows' uids only", async () => {
 		const ids = await rowsIn(inbox, 3);
 		imap.expunge("INBOX", 2);
 
@@ -108,19 +78,32 @@ describe("whether a sighting in a second folder is a move", () => {
 		assert.equal(observed.searched.length, 1);
 		const [, uids] = /"UID","([\d,]+)"/.exec(observed.searched[0]) ?? [];
 		assert.deepEqual(uids?.split(",").sort(), ["1", "2", "3"]);
-		assert.deepEqual(
-			[...observed.departed],
-			[placementKey(ids[1], inbox.mailboxId, 2)],
-		);
-		assert.equal(observed.settled.size, 3);
+		assert.deepEqual([...observed.departed], [ids[1]]);
+		assert.equal(observed.held.size, 2);
 	});
 
-	it("asks nothing when no row is contested", async () => {
-		const ids = await rowsIn(inbox, 1);
+	it("asks the folder the mail was sighted in too", async () => {
+		const ids = await rowsIn(inbox, 2);
+		imap.expunge("INBOX", 1);
 
 		const observed = await probe(inbox, ids);
 
+		assert.deepEqual([...observed.departed], [ids[0]]);
+		assert.deepEqual([...observed.held], [ids[1]]);
+	});
+
+	it("asks nothing about a row whose own move is in flight", async () => {
+		const ids = await rowsIn(inbox, 1);
+		await store.message.transitionPlacement(
+			ids[0],
+			{ status: "active" },
+			{ status: "moving" },
+		);
+
+		const observed = await probe(receipts, ids);
+
 		assert.deepEqual(observed.opened, []);
+		assert.equal(observed.departed.size + observed.held.size, 0);
 	});
 
 	it("frees a row whose source copies every message, without asking it", async () => {
@@ -129,32 +112,42 @@ describe("whether a sighting in a second folder is a move", () => {
 		const observed = await probe(receipts, ids);
 
 		assert.deepEqual(observed.opened, []);
-		assert.deepEqual(
-			[...observed.departed],
-			[placementKey(ids[0], allMail.mailboxId, 1)],
-		);
+		assert.deepEqual([...observed.departed], [ids[0]]);
 	});
 
-	it("leaves a source it cannot reach undecided rather than failing the round", async () => {
+	it("leaves a source folder the server no longer has undecided", async () => {
 		const ids = await rowsIn(inbox, 1);
 		imap.removeFolder("INBOX");
 
 		const observed = await probe(receipts, ids);
 
 		assert.equal(observed.departed.size, 0);
-		assert.equal(observed.settled.size, 0);
+		assert.equal(observed.held.size, 0);
 	});
 
-	it("asks for a save only where the placement changes or is undecided", async () => {
-		const [held, gone] = await rowsIn(inbox, 2);
-		imap.expunge("INBOX", 2);
+	it("fails when the server does not answer, so that the queue tries again", async () => {
+		const ids = await rowsIn(inbox, 1);
+		for (const [verb, error] of [
+			["EXAMINE", new Error("connection lost")],
+			["EXAMINE", imapError("UNAVAILABLE", "try again later")],
+			["EXAMINE", imapError("", "try again later")],
+			["SEARCH", new Error("connection lost")],
+		] as const) {
+			imap.failNext[verb] = error;
+			await assert.rejects(probe(receipts, ids), error);
+		}
+	});
 
-		const decided = await probe(receipts, [held, gone]);
-		imap.removeFolder("INBOX");
-		const undecided = await probe(receipts, [held]);
+	it("counts a row without a UID as gone from its folder, without asking", async () => {
+		const ids = await rowsIn(inbox, 1);
+		await store.message.renumberUids(inbox.mailboxId, [
+			{ messageId: ids[0], uid: 1, newUid: 0 },
+		]);
 
-		assert.deepEqual([...decided.needsSave], [gone]);
-		assert.deepEqual([...undecided.needsSave], [held]);
+		const observed = await probe(receipts, ids);
+
+		assert.deepEqual(observed.opened, []);
+		assert.deepEqual([...observed.departed], ids);
 	});
 
 	it("refuses a source folder re-keyed under it", async () => {
@@ -165,98 +158,29 @@ describe("whether a sighting in a second folder is a move", () => {
 		const observed = await probe(receipts, ids);
 
 		assert.equal(observed.departed.size, 0);
-		assert.equal(observed.settled.size, 0);
+		assert.equal(observed.held.size, 0);
 	});
 });
 
-describe("sightingContestsPlacement", () => {
-	it("refuses a Gmail virtual folder the server never flagged", () => {
-		assert.equal(
-			sightingContestsPlacement(mailboxAt("[Gmail]/All Mail"), storedIn(INBOX)),
-			false,
-		);
-	});
+describe("whether a fetched mail is still in its folder", () => {
+	// An open session need not have heard that a mail left, so the answer of one
+	// that is only opened again may be old.
+	it("selects the folder again, though it is the open one", async () => {
+		const connection = imap.connection();
+		await connection.openBox("INBOX");
+		const { openBox } = connection;
+		const reselected: unknown[] = [];
+		connection.openBox = async (path, readOnly, reselect?: boolean) => {
+			reselected.push(reselect);
+			return openBox(path, readOnly);
+		};
+		const stays = imap.deliver("INBOX", eml({}));
+		const leaves = imap.deliver("INBOX", eml({}));
+		imap.expunge("INBOX", leaves);
 
-	it("accepts a folder the user named after a virtual one", () => {
-		assert.equal(
-			sightingContestsPlacement(mailboxAt("Starred ideas"), storedIn(INBOX)),
-			true,
-		);
-	});
+		const held = await stillHeld(connection, inbox, [stays, leaves]);
 
-	it("accepts an ordinary inbound row the sync path left pending", () => {
-		assert.equal(
-			sightingContestsPlacement(
-				JUNK,
-				storedIn(INBOX, { syncStatus: MessageSyncStatus.pending }),
-			),
-			true,
-		);
-	});
-
-	it("accepts a row a settled mutation marked synced", () => {
-		assert.equal(
-			sightingContestsPlacement(
-				JUNK,
-				storedIn(INBOX, { syncStatus: MessageSyncStatus.synced }),
-			),
-			true,
-		);
-	});
-
-	/**
-	 * The row `abandonDelete` hands back: reader refused the delete, put the
-	 * message back where the server still has it, and nothing else is coming
-	 * for the row. Reader shares its mailboxes, so the user moving that same
-	 * message in another client is ordinary — and before R3 the sighting was
-	 * refused on `syncStatus` alone and the row never followed the move.
-	 */
-	it("accepts a row whose delete was abandoned, so a move made elsewhere still lands", () => {
-		assert.equal(
-			sightingContestsPlacement(
-				JUNK,
-				storedIn(INBOX, {
-					status: MessageStatus.active,
-					syncStatus: MessageSyncStatus.abandoned,
-				}),
-			),
-			true,
-		);
-	});
-
-	it("accepts a row left `failed` by a transient attempt that has since settled", () => {
-		assert.equal(
-			sightingContestsPlacement(
-				JUNK,
-				storedIn(INBOX, { syncStatus: MessageSyncStatus.failed }),
-			),
-			true,
-		);
-	});
-
-	it("refuses a row whose own move is still in flight", () => {
-		assert.equal(
-			sightingContestsPlacement(
-				JUNK,
-				storedIn(INBOX, {
-					status: MessageStatus.moving,
-					syncStatus: MessageSyncStatus.pending,
-				}),
-			),
-			false,
-		);
-	});
-
-	it("refuses a row whose own delete is still in flight", () => {
-		assert.equal(
-			sightingContestsPlacement(
-				JUNK,
-				storedIn(INBOX, {
-					status: MessageStatus.deleting,
-					syncStatus: MessageSyncStatus.pending,
-				}),
-			),
-			false,
-		);
+		assert.deepEqual([...held], [stays]);
+		assert.deepEqual(reselected, [true]);
 	});
 });

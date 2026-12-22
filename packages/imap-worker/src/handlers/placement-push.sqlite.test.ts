@@ -10,13 +10,17 @@ import type { MailboxItem } from "@remit/data-ports";
 import {
 	MailboxCursorState,
 	MailboxSpecialUse,
+	MessageMutation,
 	MessageStatus,
+	MessageSyncStatus,
 } from "@remit/domain-enums";
 import { PlacementMoveService } from "@remit/mailbox-service";
 import type { FlagPushEvent, PlacementMovePushEvent } from "../events.js";
 import {
+	mail,
 	openStore,
 	type SeededMessage,
+	unnamedMail,
 	type World,
 } from "../test-helpers/test-world.js";
 import { FLAG_PUSH_DEFER_MAX_MS, handleFlagPush } from "./flag-push.js";
@@ -40,11 +44,15 @@ interface Arranged {
 	placement: PlacementMoveService;
 }
 
-const arrange = async (): Promise<Arranged> => {
+const arrange = async (
+	options: { unnamed?: boolean; messageIdHeader?: string } = {},
+): Promise<Arranged> => {
 	const w = await store.world();
 	const inbox = await w.folder("INBOX");
 	const junk = await w.folder("Junk", { specialUse: MailboxSpecialUse.Junk });
-	const message = await w.message(inbox);
+	const message = options.unnamed
+		? await w.unnamedMessage(inbox)
+		: await w.message(inbox, { messageIdHeader: options.messageIdHeader });
 	const placement = new PlacementMoveService({
 		messageService: w.client.message,
 		threadMessageService: w.client.threadMessage,
@@ -221,6 +229,34 @@ describe("a flag push", () => {
 		assert.ok(await a.w.client.flagPush.find(a.message.messageId, SEEN));
 	});
 
+	// The rebuild renumbers the row between the two reads of this push.
+	it("waits when a rebuild gave the message another UID while the push was read", async () => {
+		const a = await arrange();
+		const event = await markAsRead(a);
+		const readMailbox = a.w.client.mailbox.get.bind(a.w.client.mailbox);
+		const mailbox = Object.assign(Object.create(a.w.client.mailbox), {
+			get: async (accountId: string, mailboxId: string) => {
+				await a.w.client.message.renumberUids(mailboxId, [
+					{ messageId: a.message.messageId, uid: a.message.uid, newUid: 9 },
+				]);
+				return readMailbox(accountId, mailboxId);
+			},
+		});
+		const ctx = a.w.ctx();
+
+		await handleFlagPush(
+			event,
+			{ ...ctx, client: { ...ctx.client, mailbox } },
+			1,
+		);
+
+		assert.deepEqual(a.w.imap.commands("STORE"), []);
+		assert.equal(
+			(await a.w.client.flagPush.find(a.message.messageId, SEEN))?.state,
+			"pending",
+		);
+	});
+
 	it("keeps the marker and redelivers when the connection drops", async () => {
 		const a = await arrange();
 		const event = await markAsRead(a);
@@ -244,6 +280,177 @@ describe("a placement move push", () => {
 		assert.equal(row?.mailboxId, a.junk.mailboxId);
 		assert.equal(row?.uid, junkUid);
 		assert.equal(row?.status, MessageStatus.active);
+		assert.equal(
+			await a.w.client.placementMove.find(a.message.messageId),
+			null,
+		);
+	});
+
+	it("finds a mail without a Message-ID when the server sends no COPYUID", async () => {
+		const a = await arrange({ unnamed: true });
+		const event = await moveToJunk(a);
+		a.w.imap.uidplus = false;
+		a.w.imap.deliver("Junk", unnamedMail("another"), { uid: 7 });
+
+		await pushMove(a, event);
+
+		const row = await a.w.row(a.message.messageId);
+		assert.deepEqual(a.w.imap.uids("Junk"), [7, 8]);
+		assert.equal(row?.uid, 8);
+		assert.equal(row?.mailboxId, a.junk.mailboxId);
+		assert.equal(row?.status, MessageStatus.active);
+	});
+
+	// Issue #1122: the destination already held an older copy, and the row must
+	// bind to the one this MOVE delivered.
+	it("binds to the copy this move delivered when the server sends no COPYUID", async () => {
+		const a = await arrange();
+		const event = await moveToJunk(a);
+		a.w.imap.uidplus = false;
+		a.w.imap.deliver("Junk", mail(a.message.messageIdHeader));
+
+		await pushMove(a, event);
+
+		const copies = a.w.imap.uids("Junk", a.message.messageIdHeader);
+		assert.equal(copies.length, 2);
+		const row = await a.w.row(a.message.messageId);
+		assert.equal(row?.uid, Math.max(...copies));
+		assert.equal(row?.status, MessageStatus.active);
+	});
+
+	it("settles a move that landed although the server answers NONEXISTENT", async () => {
+		const a = await arrange();
+		const event = await moveToJunk(a);
+		a.w.imap.empty("INBOX");
+		const junkUid = a.w.imap.deliver("Junk", mail(a.message.messageIdHeader));
+		a.w.imap.failNext.MOVE = new Error(
+			"Command failed: NONEXISTENT no such message",
+		);
+
+		await pushMove(a, event);
+
+		const row = await a.w.row(a.message.messageId);
+		assert.equal(row?.uid, junkUid);
+		assert.equal(row?.status, MessageStatus.active);
+	});
+
+	it("creates a destination the server does not have and redelivers", async () => {
+		const a = await arrange();
+		const event = await moveToJunk(a);
+		a.w.imap.removeFolder("Junk");
+
+		await assert.rejects(pushMove(a, event), /did not exist/);
+
+		assert.deepEqual(a.w.imap.commands("CREATE"), ["CREATE Junk"]);
+		assert.ok(await a.w.client.placementMove.find(a.message.messageId));
+	});
+
+	it("keeps the marker and redelivers when the connection drops", async () => {
+		const a = await arrange();
+		const event = await moveToJunk(a);
+		a.w.imap.failNext.MOVE = new Error("Connection reset");
+
+		await assert.rejects(pushMove(a, event), /Connection reset/);
+
+		assert.ok(await a.w.client.placementMove.find(a.message.messageId));
+	});
+
+	it("binds to no older copy while the source still holds the message", async () => {
+		const a = await arrange();
+		const event = await moveToJunk(a);
+		a.w.imap.uidplus = false;
+		a.w.imap.ignoreNext.add("MOVE");
+		a.w.imap.deliver("Junk", mail(a.message.messageIdHeader));
+
+		await assert.rejects(pushMove(a, event), /unresolved/);
+
+		const row = await a.w.row(a.message.messageId);
+		assert.equal(row?.uid, a.message.uid);
+		assert.equal(row?.status, MessageStatus.moving);
+	});
+
+	it("trusts the source's list of UIDs over a FETCH that leaves the message out", async () => {
+		const a = await arrange();
+		const event = await moveToJunk(a);
+		a.w.imap.uidplus = false;
+		a.w.imap.ignoreNext.add("MOVE");
+		const connection = a.w.imap.connection();
+		connection.fetchMessages = async () => [];
+		const pool = a.w.connectVia(() => ({
+			getConnection: async () => connection,
+			disconnect: async () => {},
+		}));
+
+		await assert.rejects(
+			handlePlacementMovePush(event, a.w.ctx({ pool }), 1),
+			/unresolved/,
+		);
+	});
+
+	it("reconciles the row away once neither folder holds the message", async () => {
+		const a = await arrange();
+		const event = await moveToJunk(a);
+		a.w.imap.uidplus = false;
+		a.w.imap.empty("INBOX");
+
+		await pushMove(a, event);
+
+		assert.equal(await a.w.row(a.message.messageId), undefined);
+		assert.equal(
+			await a.w.client.placementMove.find(a.message.messageId),
+			null,
+		);
+	});
+
+	it("asks the source alone about a mail with nothing to search by", async () => {
+		const held = await arrange({ messageIdHeader: "" });
+		const heldEvent = await moveToJunk(held);
+		held.w.imap.uidplus = false;
+		held.w.imap.ignoreNext.add("MOVE");
+		await assert.rejects(pushMove(held, heldEvent), /unresolved/);
+
+		const gone = await arrange({ messageIdHeader: "" });
+		const goneEvent = await moveToJunk(gone);
+		gone.w.imap.uidplus = false;
+		gone.w.imap.empty("INBOX");
+		await pushMove(gone, goneEvent);
+		assert.equal(await gone.w.row(gone.message.messageId), undefined);
+	});
+
+	it("gives the move up when the destination holds the mail with other content", async () => {
+		const a = await arrange();
+		const event = await moveToJunk(a);
+		a.w.imap.uidplus = false;
+		a.w.imap.empty("INBOX");
+		a.w.imap.deliver("Junk", mail(a.message.messageIdHeader, "[SPAM] test"));
+
+		await pushMove(a, event);
+
+		const row = await a.w.row(a.message.messageId);
+		assert.equal(row?.mailboxId, a.inbox.mailboxId);
+		assert.equal(row?.status, MessageStatus.active);
+		assert.equal(row?.syncStatus, MessageSyncStatus.abandoned);
+		assert.equal(row?.abandonedMutation, MessageMutation.none);
+		assert.equal(
+			await a.w.client.placementMove.find(a.message.messageId),
+			null,
+		);
+	});
+
+	// A worker that stops between settling the row and dropping the marker.
+	it("moves nothing for a marker whose move has settled", async () => {
+		const a = await arrange();
+		const event = await moveToJunk(a);
+		a.w.imap.deliver("INBOX", mail("<other@example.com>"));
+		await a.w.client.message.updateUid(
+			a.message.messageId,
+			2,
+			a.junk.mailboxId,
+		);
+
+		await pushMove(a, event);
+
+		assert.equal(a.w.imap.connections, 0);
 		assert.equal(
 			await a.w.client.placementMove.find(a.message.messageId),
 			null,
