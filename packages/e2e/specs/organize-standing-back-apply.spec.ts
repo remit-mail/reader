@@ -65,8 +65,8 @@ const SUBJECTS = [1, 2, 3].map((n) => `E2E Keep ${STAMP} #${n}`);
  */
 const SELECTED = SUBJECTS.slice(0, 2);
 
-/** The folder list the create's confirmation poll re-reads. */
-const MAILBOX_LIST = /\/mailboxes(\?.*)?$/;
+/** The one folder the create's confirmation poll re-reads. */
+const CREATED_MAILBOX = /\/mailboxes\/[^/?]+(\?.*)?$/;
 
 /** How many of those polls are held back, so the wait is observable. */
 const STALLED_POLLS = 3;
@@ -156,7 +156,7 @@ test.describe("Standing filter back-applies over existing mail", () => {
 			// while a delayed poll is still in flight is what "Route is already
 			// handled" means.
 			let stalled = 0;
-			await page.route(MAILBOX_LIST, async (route) => {
+			await page.route(CREATED_MAILBOX, async (route) => {
 				if (route.request().method() !== "GET") return route.continue();
 				if (stalled < STALLED_POLLS) {
 					stalled += 1;

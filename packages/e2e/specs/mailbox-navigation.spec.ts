@@ -4,7 +4,7 @@
  * now come from a real sync rather than rows written into the database.
  */
 import { expect, test } from "../src/fixtures.js";
-import { INBOX_LIST, listOnScreen } from "../src/lists.js";
+import { INBOX_LINK, INBOX_LIST, listOnScreen } from "../src/lists.js";
 import { MAILBOX_ROW_LINK, MAILBOX_URL } from "../src/urls.js";
 
 const openInbox = async (page: import("@playwright/test").Page) => {
@@ -14,7 +14,7 @@ const openInbox = async (page: import("@playwright/test").Page) => {
 		exact: true,
 	});
 	await expect(sidebar).toBeVisible({ timeout: 20_000 });
-	const inbox = sidebar.getByRole("link", { name: /inbox/i });
+	const inbox = sidebar.getByRole("link", { name: INBOX_LINK });
 	await expect(inbox).toBeVisible({ timeout: 10_000 });
 	return { sidebar, inbox };
 };

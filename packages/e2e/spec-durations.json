@@ -3,9 +3,6 @@
 	"account-services.spec.ts": 1,
 	"adversarial-mime.spec.ts": 17.2,
 	"attachment-download.spec.ts": 6.9,
-	"brief-filter-search.spec.ts": 9.1,
-	"brief-filter.spec.ts": 2.6,
-	"brief-selection.spec.ts": 9.2,
 	"calendar-advanced-sidebar.spec.ts": 4.6,
 	"calendar-change-first.spec.ts": 6.4,
 	"calendar-collections.spec.ts": 5.2,
@@ -101,5 +98,7 @@
 	"thread-cross-account.spec.ts": 10.2,
 	"thread-reply-brackets.spec.ts": 19.5,
 	"thread-sent-messages.spec.ts": 10.1,
-	"toolbar-controls.spec.ts": 5.9
+	"toolbar-controls.spec.ts": 5.9,
+	"unified-inbox-filter.spec.ts": 2.6,
+	"unified-inbox-selection.spec.ts": 9.2
 }

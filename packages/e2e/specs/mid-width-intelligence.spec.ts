@@ -7,12 +7,12 @@
  */
 import type { Locator, Page } from "@playwright/test";
 import { expect, test } from "../src/fixtures.js";
-import { INBOX_LIST, listOnScreen } from "../src/lists.js";
+import { INBOX_LINK, INBOX_LIST, listOnScreen } from "../src/lists.js";
 import {
-	BRIEF_THREAD_URL,
 	MAILBOX_ROW_LINK,
 	MAILBOX_THREAD_URL,
 	MAILBOX_URL,
+	UNIFIED_INBOX_THREAD_URL,
 } from "../src/urls.js";
 
 const SHOW_INFO = "Show intelligence sidebar";
@@ -57,7 +57,7 @@ test.describe("Intelligence where the rail does not fit", () => {
 			exact: true,
 		});
 		await expect(sidebar).toBeVisible({ timeout: 20_000 });
-		await sidebar.getByRole("link", { name: /inbox/i }).click();
+		await sidebar.getByRole("link", { name: INBOX_LINK }).click();
 		await page.waitForURL(MAILBOX_URL);
 		await listOnScreen(page, INBOX_LIST);
 	});
@@ -236,13 +236,11 @@ test.describe("Intelligence on a phone", () => {
 });
 
 /**
- * The same width on the daily brief, which is where `/mail` lands — so this is
- * the default view, not a corner of the app. The brief read the rail's own
- * width gate as its answer for both tiers and wired no drawer at all, so the
- * toolbar's control was greyed out here and the banner's "Why?" was absent at
- * every desktop width (#817).
+ * The same width on the unified inbox, which is where `/mail` lands — so this is
+ * the default view, not a corner of the app. Its toolbar control opens the
+ * drawer here, as a mailbox's does (#817).
  */
-test.describe("Intelligence on the brief where the rail does not fit", () => {
+test.describe("Intelligence on the unified inbox where the rail does not fit", () => {
 	test.use({ viewport: { width: 1100, height: 900 } });
 
 	test.beforeEach(async ({ page, run }) => {
@@ -255,7 +253,7 @@ test.describe("Intelligence on the brief where the rail does not fit", () => {
 			await expect(row).toBeVisible({ timeout: 5_000 });
 		}).toPass({ timeout: 60_000 });
 		await row.click();
-		await page.waitForURL(BRIEF_THREAD_URL);
+		await page.waitForURL(UNIFIED_INBOX_THREAD_URL);
 		await expect(
 			page.getByRole("article").getByRole("heading", {
 				name: run.dkimMismatchSubject,
@@ -282,9 +280,7 @@ test.describe("Intelligence on the brief where the rail does not fit", () => {
 		);
 	});
 
-	test("closing intelligence gives the brief message back", async ({
-		page,
-	}) => {
+	test("closing intelligence gives the message back", async ({ page }) => {
 		await page.getByRole("button", { name: SHOW_INFO }).click();
 
 		const drawer = intelligenceDrawer(page);

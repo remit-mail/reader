@@ -3,19 +3,24 @@
  * made the window appear.
  */
 import { expect, test } from "../src/fixtures.js";
-import { FLAGGED_LIST, INBOX_LIST, listOnScreen } from "../src/lists.js";
 import {
-	BRIEF_URL,
+	FLAGGED_LIST,
+	INBOX_LINK,
+	INBOX_LIST,
+	listOnScreen,
+} from "../src/lists.js";
+import {
 	COMPOSE_URL,
 	FLAGGED_URL,
 	MAILBOX_ROW_LINK,
 	MAILBOX_THREAD_URL,
 	MAILBOX_URL,
 	OUTBOX_URL,
+	UNIFIED_INBOX_URL,
 } from "../src/urls.js";
 
-/** The brief's own compose surface, so a spec can say which list mounted it. */
-const BRIEF_COMPOSE_URL = /\/mail\/brief\/compose(\?|$)/;
+/** The unified inbox's compose surface, so a spec can say which list mounted it. */
+const UNIFIED_INBOX_COMPOSE_URL = /\/mail\/inbox\/compose(\?|$)/;
 
 /** Same, for Flagged and the outbox. */
 const FLAGGED_COMPOSE_URL = /\/mail\/flagged\/compose(\?|$)/;
@@ -31,7 +36,7 @@ test.describe("Compose over an open message", () => {
 			exact: true,
 		});
 		await expect(sidebar).toBeVisible({ timeout: 20_000 });
-		await sidebar.getByRole("link", { name: /inbox/i }).click();
+		await sidebar.getByRole("link", { name: INBOX_LINK }).click();
 		await page.waitForURL(MAILBOX_URL);
 		await listOnScreen(page, INBOX_LIST);
 
@@ -89,32 +94,32 @@ test.describe("Compose over an open message", () => {
 });
 
 /**
- * Every list mounts the surface now, so a compose started on the brief stays on
- * the brief. What is left to pin is what the old carry-to-a-mailbox workaround
- * was hiding: nothing survives the navigation away from it.
+ * Every list mounts the surface now, so a compose started on the unified inbox
+ * stays there. What is left to pin is what the old carry-to-a-mailbox
+ * workaround was hiding: nothing survives the navigation away from it.
  */
-test.describe("Compose off the daily brief", () => {
+test.describe("Compose off the unified inbox", () => {
 	test.setTimeout(120_000);
 
-	const brief = async (page: import("@playwright/test").Page) => {
+	const openUnifiedInbox = async (page: import("@playwright/test").Page) => {
 		await page.goto("/mail");
 		const sidebar = page.getByRole("navigation", {
 			name: "Mailboxes",
 			exact: true,
 		});
 		await expect(sidebar).toBeVisible({ timeout: 20_000 });
-		await expect(sidebar.getByRole("link", { name: /inbox/i })).toBeVisible({
+		await expect(sidebar.getByRole("link", { name: INBOX_LINK })).toBeVisible({
 			timeout: 30_000,
 		});
 		return sidebar;
 	};
 
 	test("c opens the surface where it was pressed", async ({ page }) => {
-		await brief(page);
+		await openUnifiedInbox(page);
 
 		await page.keyboard.press("c");
 
-		await page.waitForURL(BRIEF_COMPOSE_URL);
+		await page.waitForURL(UNIFIED_INBOX_COMPOSE_URL);
 		await expect(page.getByPlaceholder("Recipients")).toBeVisible({
 			timeout: 30_000,
 		});
@@ -124,17 +129,17 @@ test.describe("Compose off the daily brief", () => {
 	// cannot show it, and it then appeared unannounced on the next mailbox the
 	// user opened. Leaving the route is now the whole of closing it.
 	test("walking off it leaves nothing queued", async ({ page }) => {
-		const sidebar = await brief(page);
+		const sidebar = await openUnifiedInbox(page);
 		const recipients = page.getByPlaceholder("Recipients");
 
 		await page.keyboard.press("c");
 		await expect(recipients).toBeVisible({ timeout: 30_000 });
 
 		await page.goBack();
-		await page.waitForURL(BRIEF_URL);
+		await page.waitForURL(UNIFIED_INBOX_URL);
 		await expect(recipients).toHaveCount(0);
 
-		await sidebar.getByRole("link", { name: /inbox/i }).click();
+		await sidebar.getByRole("link", { name: INBOX_LINK }).click();
 		await page.waitForURL(MAILBOX_URL);
 		await listOnScreen(page, INBOX_LIST);
 		await expect(page.locator(MAILBOX_ROW_LINK).first()).toBeVisible({
@@ -145,7 +150,7 @@ test.describe("Compose off the daily brief", () => {
 });
 
 /**
- * The brief's own coverage above pins the wiring for one list. Flagged and the
+ * The coverage above pins the wiring for one list. Flagged and the
  * outbox carry the same wiring (#767) but nothing presses `c` on either.
  */
 test.describe("Compose off Flagged and the outbox", () => {
