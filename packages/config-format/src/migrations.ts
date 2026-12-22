@@ -1,5 +1,6 @@
 import {
 	FilterClauseField,
+	FilterDisabledReason,
 	FilterMatchOperator,
 	FilterRuleAddressPart,
 	FilterRuleHeader,
@@ -133,6 +134,23 @@ const filterClausesToRule: ConfigMigration = {
 	}),
 };
 
+const V3FiltersSchema = z.array(z.looseObject({}));
+
+/** A v3 file never said which filters were off, so the lift says it is unknown. */
+const markFilterStateUnknown: ConfigMigration = {
+	from: 3,
+	to: 4,
+	migrate: (document) => ({
+		...document,
+		schemaVersion: 4,
+		filters: V3FiltersSchema.parse(document.filters).map((filter) => ({
+			...filter,
+			state: null,
+			disabledReason: FilterDisabledReason.None,
+		})),
+	}),
+};
+
 /**
  * The golden v1 fixture is the seed that keeps the chain honest: every step
  * has a committed v1 document to lift, so the chain is exercised by the same
@@ -141,6 +159,7 @@ const filterClausesToRule: ConfigMigration = {
 export const configMigrations: readonly ConfigMigration[] = [
 	dropFilterAnchors,
 	filterClausesToRule,
+	markFilterStateUnknown,
 ];
 
 /**

@@ -89,6 +89,8 @@ test("a filter names its label by name and its folder by account and path", () =
 		name: "keep",
 		scope: "Standing",
 		expiresAt: null,
+		state: "Disabled",
+		disabledReason: "UserDisabled",
 		rule: {
 			version: 1,
 			test: {

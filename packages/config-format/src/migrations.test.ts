@@ -73,6 +73,20 @@ test("v2 lifts to v3 by turning each filter's clauses into a rule", () => {
 	});
 });
 
+test("v3 lifts to v4 by marking each filter's state unknown", () => {
+	const lifted = liftToCurrentVersion(
+		{ schemaVersion: 3, filters: [{ name: "GitHub" }] },
+		3,
+		configMigrations,
+		4,
+	);
+
+	assert.deepEqual(lifted, {
+		schemaVersion: 4,
+		filters: [{ name: "GitHub", state: null, disabledReason: "None" }],
+	});
+});
+
 test("a document already at the current version passes through untouched", () => {
 	const source = readGoldenConfigDocument() as Record<string, unknown>;
 
