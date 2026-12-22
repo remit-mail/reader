@@ -247,7 +247,7 @@ describe("removing a message's last row removes its stored objects", () => {
 		await assertKept(w, kept);
 	});
 
-	it("a permanent delete handed back when its event cannot be queued removes the objects", async () => {
+	it("a permanent delete handed back when its event cannot be queued keeps the objects", async () => {
 		const w = await store.world();
 		const inbox = await w.folder("INBOX");
 		const deleted = await w.message(inbox);
@@ -266,7 +266,7 @@ describe("removing a message's last row removes its stored objects", () => {
 			/ECONNREFUSED/,
 		);
 
-		await assertGone(w, deleted);
+		await assertKept(w, deleted);
 		await assertKept(w, kept);
 	});
 	it("a copy keeps its parts, envelope and shared body after its source is deleted", async () => {

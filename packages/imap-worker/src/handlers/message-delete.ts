@@ -25,6 +25,7 @@ import type { MessageDeleteEvent } from "../events.js";
 import { findMailboxRow } from "../mailbox-row.js";
 import { withOAuthLifecycle } from "../with-oauth-lifecycle.js";
 import { buildLifecycleDeps } from "../with-oauth-lifecycle-deps.js";
+import { findDepartedMessage } from "./departed-message.js";
 import { resolveExhaustedMessageDeleteFailure } from "./message-delete-terminal.js";
 import {
 	emitMailboxResync,
@@ -152,6 +153,8 @@ export const handleMessageDelete = async (
 		message: messageService,
 		threadMessage: threadMessageService,
 		mailbox: mailboxService,
+		mailboxSpecialUse: mailboxSpecialUseService,
+		address: addressService,
 		secrets,
 	} = ctx.client;
 
@@ -254,14 +257,14 @@ export const handleMessageDelete = async (
 	 * server never heard of — but the way back is one rule, and it is the
 	 * listing rows that pick it.
 	 *
-	 * Rows still there is the ordinary move to trash: the row goes back on the
-	 * source pair, which is also the set the cursor rebuild adjudicates.
+	 * Rows still there is the ordinary delete: the row goes back on the source
+	 * pair, which is also the set the cursor rebuild adjudicates.
 	 *
-	 * No rows left is a permanent delete, which drops them at enqueue; they are
-	 * denormalized off an envelope only the sync path shapes and cannot be
-	 * rebuilt from here, so restoring the Message alone would leave mail nothing
-	 * can list — the silent vanish rather than a visible failure. The local
-	 * removal finishes instead. Nothing was expunged, so the server copy
+	 * No rows left is a permanent delete marked before they were kept until the
+	 * erase; they are denormalized off an envelope only the sync path shapes and
+	 * cannot be rebuilt from here, so restoring the Message alone would leave
+	 * mail nothing can list — the silent vanish rather than a visible failure.
+	 * The local removal finishes instead. Nothing was expunged, so the server copy
 	 * survives and the mailbox's own sync re-projects it.
 	 *
 	 * `alert` is a refusal or a placement the server never settled, both of
@@ -356,6 +359,63 @@ export const handleMessageDelete = async (
 	const abandonDelete = (reason: string, alert: string): Promise<void> =>
 		handBackDelete(MessageSyncStatus.abandoned, { alert }, reason);
 
+	/**
+	 * A permanent delete that found nothing to erase, because the mail had left
+	 * the folder it was confirmed for. Where another client moved it, the row
+	 * goes there and carries the give-up, so the user sees it was not deleted.
+	 * `false` when no folder holds it: then it is gone, as the user asked.
+	 */
+	const settleDeparted = async (
+		connection: IImapConnection,
+	): Promise<boolean> => {
+		const messageIdHeader = await probeableMessageIdHeader(
+			threadMessageService,
+			account.accountConfigId,
+			messageId,
+		);
+		if (!messageIdHeader) return false;
+		const found = await findDepartedMessage(
+			{ connection, mailboxService, messageService, log },
+			{
+				accountId,
+				messageId,
+				messageIdHeader,
+				leftMailboxId: mailboxId,
+				originalMailboxId: message.originalMailboxId,
+			},
+		);
+		if (!found) return false;
+
+		await restoreSourcePlacement(
+			{ messageService, threadMessageService },
+			{
+				accountConfigId: account.accountConfigId,
+				messageId,
+				sourceMailboxId: found.mailboxId,
+				uid: found.uid,
+				syncStatus: MessageSyncStatus.abandoned,
+				abandonedMutation: MessageMutation.delete,
+			},
+		);
+		await addressService.reconcileJunkOnlyForMessage(
+			messageId,
+			await mailboxSpecialUseService.resolveJunkRolesForConfig(
+				account.accountConfigId,
+			),
+		);
+		log.warn(
+			{
+				metric: "message_delete_left_folder",
+				accountId,
+				messageId,
+				mailboxId,
+				foundMailboxId: found.mailboxId,
+			},
+			"Nothing erased: the message left the folder its permanent delete was confirmed for",
+		);
+		return true;
+	};
+
 	const settleTrashMoveConfirmed = async (
 		newUid: number,
 		trashMailboxId: string,
@@ -403,8 +463,8 @@ export const handleMessageDelete = async (
 	 * with the MOVE already issued and the source already saying it no longer
 	 * holds the message. Where either says the server may have been asked, it is
 	 * asked again — {@link probePausedPlacement}, on the unguarded handle. A
-	 * permanent delete has nothing to ask: its answer is the same either way,
-	 * since the row is unlistable and goes.
+	 * permanent delete has no second folder to ask: its row goes back on the
+	 * source, and the source's rebuild removes it if the erase had landed.
 	 */
 	const settlePausedDelete = async (
 		getRawConnection: () => Promise<IImapConnection>,
@@ -757,8 +817,25 @@ export const handleMessageDelete = async (
 						);
 					} else {
 						// Permanent delete — reached only by `operation === "permanent_delete"`.
+						// Claimed with the folder open, so on the numbering this session
+						// erases by. A folder renumbered since the request moved the row off
+						// this uid, which names some other mail by now (imap-mutations R3).
+						const claimed = await messageService.transitionPlacement(
+							messageId,
+							{ status: MessageStatus.deleting, mailboxId, uid },
+							{ syncStatus: MessageSyncStatus.pending },
+						);
+						if (!claimed) {
+							log.warn(
+								{ accountId, messageId, mailboxId, uid },
+								"Nothing erased: the row no longer names the mail this delete was confirmed for",
+							);
+							return;
+						}
+
 						commandIssued = true;
-						await connection.deleteMessages([uid]);
+						const erased = await connection.deleteMessages([uid]);
+						if (erased === 0 && (await settleDeparted(rawConnection))) return;
 
 						// Delete ThreadMessage rows BEFORE the Message row to collapse the
 						// visibility window where the inbox lists a row whose backing

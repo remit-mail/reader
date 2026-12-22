@@ -373,7 +373,8 @@ export interface IImapConnection {
 	 * Requires mailbox to be open.
 	 *
 	 * @param uids - Array of message UIDs to delete
-	 * @returns Number of messages deleted
+	 * @returns How many of them the mailbox still held. Throws when the server
+	 *   refuses, so 0 only ever means there was nothing left to delete.
 	 */
 	deleteMessages(uids: number[]): Promise<number>;
 	/**

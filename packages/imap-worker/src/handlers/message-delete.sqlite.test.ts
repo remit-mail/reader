@@ -11,6 +11,7 @@ import {
 import type { MessageDeleteEvent } from "../events.js";
 import { mail, openStore, type World } from "../test-helpers/test-world.js";
 import { handleMessageDelete } from "./message-delete.js";
+import { syncMessages } from "./sync-messages.js";
 
 let store: Awaited<ReturnType<typeof openStore>>;
 
@@ -301,5 +302,87 @@ describe("a permanent delete", () => {
 
 		assert.equal((await a.w.row(a.messageId))?.status, MessageStatus.deleting);
 		assert.deepEqual(a.w.imap.uids("INBOX"), [a.uid]);
+	});
+
+	// Issue #1734. Another client takes the message out of its folder while the
+	// erase waits in the queue.
+	it("erases nothing and shows the message where it went when it left the folder", async () => {
+		const a = await arrange({ permanent: true });
+		await a.w.folder("Archive");
+		const projects = await a.w.folder("Projects");
+		a.w.imap.expunge("INBOX", a.uid);
+		const movedTo = a.w.imap.deliver("Projects", mail(a.messageIdHeader));
+
+		await run(a);
+		await run(a);
+
+		assert.deepEqual(a.w.imap.uids("Projects"), [movedTo]);
+		const row = await a.w.row(a.messageId);
+		assert.equal(row?.mailboxId, projects.mailboxId);
+		assert.equal(row?.uid, movedTo);
+		assert.equal(row?.status, MessageStatus.active);
+		assert.equal(row?.syncStatus, MessageSyncStatus.abandoned);
+		assert.equal(row?.abandonedMutation, MessageMutation.delete);
+		assert.deepEqual(await a.w.threadRows(a.messageId), [
+			{ mailboxId: projects.mailboxId, uid: movedTo, isDeleted: false },
+		]);
+	});
+
+	it("finishes the delete when only another row's copy of the mail is left", async () => {
+		const w = await store.world();
+		const inbox = await w.folder("INBOX");
+		await w.folder("Trash", { specialUse: MailboxSpecialUse.Trash });
+		const projects = await w.folder("Projects");
+		const { messageId, uid, messageIdHeader } = await w.message(inbox);
+		const copy = await w.message(projects, { messageIdHeader });
+		assert.notEqual(copy.messageId, messageId);
+		await w.client.messageMove.deleteMessage(
+			w.account.accountConfigId,
+			messageId,
+			w.account.accountId,
+			{ permanent: true },
+		);
+		w.imap.expunge("INBOX", uid);
+
+		await handleMessageDelete(
+			w.queued().at(-1) as unknown as MessageDeleteEvent,
+			w.ctx(),
+			1,
+		);
+
+		assert.equal(await w.row(messageId), undefined);
+		assert.equal((await w.row(copy.messageId))?.uid, copy.uid);
+	});
+
+	// The server renumbered the folder and a sync took the new numbers over, so
+	// the uid this erase was queued with is some other mail's by now.
+	it("erases nothing by a uid from before the folder was renumbered", async () => {
+		const a = await arrange({ permanent: true });
+		a.w.imap.expunge("INBOX", a.uid);
+		const other = "<another-mail@example.com>";
+		a.w.imap.deliver("INBOX", mail(other));
+		a.w.imap.deliver("INBOX", mail(a.messageIdHeader));
+		a.w.imap.renumber("INBOX", 2);
+		assert.deepEqual(a.w.imap.uids("INBOX", other), [a.uid]);
+		for (let round = 0; round < 2; round++) {
+			await syncMessages(
+				{
+					type: "SYNC_MESSAGES",
+					eventId: `renumbered-${round}`,
+					timestamp: Date.now(),
+					accountId: a.w.account.accountId,
+					mailboxId: a.inboxId,
+				},
+				a.w.ctx(),
+			);
+		}
+
+		await run(a);
+
+		assert.deepEqual(a.w.imap.commands("EXPUNGE"), []);
+		const [uid] = a.w.imap.uids("INBOX", a.messageIdHeader);
+		assert.deepEqual(await a.w.threadRows(a.messageId), [
+			{ mailboxId: a.inboxId, uid, isDeleted: false },
+		]);
 	});
 });

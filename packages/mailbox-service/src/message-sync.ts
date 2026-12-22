@@ -802,7 +802,9 @@ export class MessageSyncService {
 					await this.threadMessageService.update(
 						threadMessage.accountConfigId,
 						threadMessage.threadMessageId,
-						{ uid: newUid },
+						// `updateUid` settled the row, so a delete that was waiting on the
+						// old uid is off, and the listing shows the message again.
+						{ uid: newUid, isDeleted: false },
 						{
 							composites: {
 								sentDate: threadMessage.sentDate,

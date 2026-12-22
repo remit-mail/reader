@@ -72,10 +72,8 @@ export const handleEmptyTrash = async (
 		for (const message of rows) {
 			if (message.status !== MessageStatus.deleting) continue;
 
-			// Empty Trash only flips `isDeleted` on the listing rows; a permanent
-			// delete removes them up front. So a `deleting` row with no listing row
-			// was marked by some other in-flight operation, and reverting the
-			// Message under it would resurrect what that one is about to remove.
+			// A message with no listing row has nothing to show again, so handing
+			// it back would only leave a row that no list carries.
 			const threadMessages = await threadMessageService.findAllByMessageId(
 				account.accountConfigId,
 				message.messageId,
