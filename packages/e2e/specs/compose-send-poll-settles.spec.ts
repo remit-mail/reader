@@ -184,7 +184,7 @@ test.describe("A send settled by its outbox row disappearing (#921)", () => {
 		// The draft is a path segment, so this address is what Back after a send
 		// lands on, and what a restored tab reopens.
 		const page = await context.newPage();
-		await page.goto(`/mail/brief/compose/${outboxMessageId}`);
+		await page.goto(`/mail/inbox/compose/${outboxMessageId}`);
 
 		await expect(page).not.toHaveURL(COMPOSE_URL, { timeout: 30_000 });
 		await expectNoFatalOverlay(page);

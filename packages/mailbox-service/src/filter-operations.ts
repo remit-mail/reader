@@ -60,7 +60,6 @@ interface ResolvedScopeExpiry {
 	scope: FilterItem["scope"];
 	expiresAt?: string;
 	ttl?: number;
-	state: FilterItem["state"];
 }
 
 export interface FilterPage {
@@ -148,12 +147,7 @@ const resolveFilterScopeExpiry = (
 				"expiresAt only applies to a Temporary filter — switch scope to Temporary to set one.",
 			);
 		}
-		return accept({
-			scope,
-			expiresAt: undefined,
-			ttl: undefined,
-			state: FilterState.Active,
-		});
+		return accept({ scope, expiresAt: undefined, ttl: undefined });
 	}
 
 	const expiresAt = Object.hasOwn(patch, "expiresAt")
@@ -165,13 +159,7 @@ const resolveFilterScopeExpiry = (
 		);
 	}
 
-	const ttl = deriveFilterTtl(scope, expiresAt);
-	const state =
-		new Date(expiresAt).getTime() > Date.now()
-			? FilterState.Active
-			: FilterState.Expired;
-
-	return accept({ scope, expiresAt, ttl, state });
+	return accept({ scope, expiresAt, ttl: deriveFilterTtl(scope, expiresAt) });
 };
 
 const hasLapsed = (
@@ -243,6 +231,12 @@ export const newFilterRule = (
 	);
 };
 
+/**
+ * What an edit writes. `state` and `disabledReason` are in it only when the edit
+ * itself changes them, and then both: a folder sync can turn the filter on
+ * between the read of `current` and the write, and an edit that repeated the
+ * state it read would undo that.
+ */
 export const resolveFilterUpdate = (
 	current: Pick<
 		FilterItem,
@@ -256,8 +250,8 @@ export const resolveFilterUpdate = (
 	clausePatch: FilterPatch,
 	now: number = Date.now(),
 ): Refusable<UpdateFilterInput> => {
-	const { matchOperator, literalClauses, ...patch } = clausePatch;
-	if (patch.state === FilterState.Expired) {
+	const { matchOperator, literalClauses, state, ...patch } = clausePatch;
+	if (state === FilterState.Expired) {
 		return invalid(
 			"A filter expires through its date, not its state. Set it Active or Disabled, or change its expiry.",
 		);
@@ -266,62 +260,59 @@ export const resolveFilterUpdate = (
 		current.state === FilterState.Disabled &&
 		FOLDERLESS_REASONS.has(current.disabledReason);
 	const folder = patch.actionMailboxId ?? current.actionMailboxId;
-	const picked = folderless && folder !== FILTER_NO_ACTION;
-	const pickedReason = picked
-		? { disabledReason: FilterDisabledReason.UserDisabled }
-		: {};
+	const picked =
+		folderless &&
+		patch.actionMailboxId !== undefined &&
+		folder !== FILTER_NO_ACTION;
 
 	const ruled = patchedRule(current, clausePatch);
 	if (!ruled.ok) return ruled;
-	const clauses = ruled.value;
 	const touchesTiming =
 		Object.hasOwn(patch, "scope") || Object.hasOwn(patch, "expiresAt");
-	if (!touchesTiming && patch.state === undefined) {
-		return accept({ ...patch, ...clauses, ...pickedReason });
-	}
-
 	let timing: ResolvedScopeExpiry | undefined;
 	if (touchesTiming) {
 		const resolved = resolveFilterScopeExpiry(current, patch);
 		if (!resolved.ok) return resolved;
 		timing = resolved.value;
 	}
-	const lapsed = timing
-		? timing.state === FilterState.Expired
-		: hasLapsed(current, now);
+	const lapsed = hasLapsed(timing ?? current, now);
+	const edited = { ...patch, ...ruled.value, ...timing };
 
-	if (patch.state === FilterState.Active && lapsed) {
-		return invalid(
-			"This filter has expired. Move its date forward or make it Standing to turn it back on.",
-		);
-	}
-
-	const wanted = patch.state ?? current.state;
-	const merged = { ...patch, ...clauses, ...timing };
-	if (wanted === FilterState.Disabled) {
+	// AwaitingFolder turns itself on when the folder arrives, so it cannot stand
+	// for a filter the user turned off or picked a folder for.
+	if (state === FilterState.Disabled || (picked && state === undefined)) {
 		return accept({
-			...merged,
+			...edited,
 			state: FilterState.Disabled,
-			...(folderless
-				? pickedReason
-				: patch.state === FilterState.Disabled
-					? { disabledReason: FilterDisabledReason.UserDisabled }
-					: {}),
+			disabledReason: FilterDisabledReason.UserDisabled,
 		});
 	}
-	if (lapsed) {
+	if (state === FilterState.Active) {
+		if (lapsed) {
+			return invalid(
+				"This filter has expired. Move its date forward or make it Standing to turn it back on.",
+			);
+		}
+		if (folderless && folder === FILTER_NO_ACTION) {
+			return invalid(folderlessMessage(current.disabledReason));
+		}
 		return accept({
-			...merged,
-			state: FilterState.Expired,
+			...edited,
+			state: FilterState.Active,
 			disabledReason: FilterDisabledReason.None,
 		});
 	}
-	if (folderless && folder === FILTER_NO_ACTION) {
-		return invalid(folderlessMessage(current.disabledReason));
+	const timed = lapsed ? FilterState.Expired : FilterState.Active;
+	if (
+		!touchesTiming ||
+		current.state === FilterState.Disabled ||
+		current.state === timed
+	) {
+		return accept(edited);
 	}
 	return accept({
-		...merged,
-		state: FilterState.Active,
+		...edited,
+		state: timed,
 		disabledReason: FilterDisabledReason.None,
 	});
 };
@@ -530,20 +521,24 @@ export const updateFilter = async (
 	);
 	if (!owned.ok) return owned;
 
-	const patch = pickFilterUpdate(input.patch);
-	const target = await settledActionFolder(
-		deps,
-		accountId,
-		patch.actionMailboxId,
-	);
+	const { actionMailboxId: folder, ...rest } = pickFilterUpdate(input.patch);
+	const target = await settledActionFolder(deps, accountId, folder);
 	if (!target.ok) return target;
 	const label = await existingActionLabel(
 		deps,
 		accountConfigId,
-		patch.actionLabelId,
+		rest.actionLabelId,
 	);
 	if (!label.ok) return label;
 	const current = await deps.filter.get(accountConfigId, filterId);
+	// A repeated "None" is no decision: the web client sends it with every rule
+	// edit, and a filter still awaiting its folder reads as "None" until then.
+	const decided =
+		folder !== undefined &&
+		(folder !== FILTER_NO_ACTION || current.actionMailboxId !== folder);
+	const patch: FilterPatch = decided
+		? { ...rest, actionMailboxId: folder }
+		: rest;
 	const single = await singleMove(deps, {
 		actionLabelId: patch.actionLabelId ?? current.actionLabelId,
 		actionMailboxId: patch.actionMailboxId ?? current.actionMailboxId,
@@ -563,7 +558,11 @@ export const updateFilter = async (
 		if (!existing.ok) return existing;
 	}
 
-	return accept(
-		await deps.filter.update(accountConfigId, filterId, resolved.value),
+	const updated = await deps.filter.update(
+		accountConfigId,
+		filterId,
+		resolved.value,
+		decided ? null : undefined,
 	);
+	return accept(updated);
 };

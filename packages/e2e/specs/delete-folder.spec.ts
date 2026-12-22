@@ -1,13 +1,14 @@
 /**
  * Deleting a folder from Settings › Folder roles. A folder is created from the UI,
  * then removed through the delete wizard reached from its own row in the tree:
- * an empty folder is a single destructive confirm that calls the real
- * delete-mailbox endpoint and drops the folder from the tree. The wizard's
- * move-and-delete path needs a folder that already holds synced mail; this
- * stack only syncs mail appended before the account is connected (see the
- * annotated defect in `sync.spec.ts`), and the pre-seeded mail lives only in
- * role-appointed INBOX/Junk/Sent folders, which the wizard guards from deletion
- * — so the batched-move path is exercised by the unit and render tests instead.
+ * an empty folder is checked on the mail server and deleted without a confirm,
+ * which calls the real delete-mailbox endpoint and drops the folder from the
+ * tree. The wizard's move-and-delete path needs a folder that already holds
+ * synced mail; this stack only syncs mail appended before the account is
+ * connected (see the annotated defect in `sync.spec.ts`), and the pre-seeded
+ * mail lives only in role-appointed INBOX/Junk/Sent folders, which the wizard
+ * guards from deletion — so the batched-move path is exercised by the unit and
+ * render tests instead.
  *
  * Runs as its own throwaway user (see `src/provision.ts`), not the shared
  * onboarded account. Mailbox management and `SYNC_MAILBOXES` share one FIFO
@@ -20,7 +21,7 @@
  * Two waits here are the mail server's, not the browser's. The folder is
  * deletable once its own create has settled — one intent at a time, so a delete
  * asked for while the create is in flight is refused — and it is gone when the
- * worker has removed the row, not when the confirm is pressed. A `deleting` row
+ * worker has removed the row, not when Delete is pressed. A `deleting` row
  * is listed now (`folder-rename-and-delete.md` D11): hiding it made a delete
  * that never settled look like a folder that silently vanished while the server
  * still held it, so the tree goes on showing the folder until the listing is
@@ -97,12 +98,6 @@ test.describe("Delete folder from settings", () => {
 		);
 
 		await page.getByRole("button", { name: `Delete ${name}` }).click();
-
-		const confirm = page.getByRole("button", { name: "Delete folder" });
-		await expect(confirm).toBeVisible({ timeout: 10_000 });
-		await confirm.click();
-
-		await expect(confirm).toBeHidden({ timeout: 20_000 });
 
 		// The folder is gone when the mail server says so. A `deleting` row is
 		// listed now, so the tree keeps showing it — labelled — from the refetch

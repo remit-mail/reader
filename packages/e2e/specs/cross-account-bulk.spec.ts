@@ -1,6 +1,6 @@
 /**
- * Delete and Mark read over a brief selection that spans two accounts, read
- * back off the mail servers (#884).
+ * Delete and Mark read over a unified inbox selection that spans two accounts,
+ * read back off the mail servers (#884).
  *
  * The bulk endpoints refuse a batch spanning accounts before applying any of
  * it, so #880 split a cross-account selection into one call per account. What
@@ -46,7 +46,6 @@ import {
 	provisionIsolatedRun,
 } from "../src/provision.js";
 import {
-	advanceTo,
 	barDelete,
 	commitButton,
 	dismissRun,
@@ -55,7 +54,7 @@ import {
 
 /** Single-pane (< 1024px) and wide enough (≥ 640px) that each row lays out its
  *  own selection toggle, so selection is entered with a tap rather than a long
- *  press — the width `brief-selection.spec.ts` drives the brief at. */
+ *  press — the width `unified-inbox-selection.spec.ts` drives this list at. */
 const TABLET = { width: 800, height: 1106 };
 
 /** Dovecot gives every maildir a `\Trash`-flagged `Trash`, at the root. */
@@ -90,13 +89,13 @@ const barMarkRead = async (page: Page): Promise<void> => {
 	await page.getByRole("menuitem", { name: "Mark read" }).click();
 };
 
-const openBrief = async (
+const openUnifiedInbox = async (
 	context: BrowserContext,
 	subjects: string[],
 ): Promise<Page> => {
 	const page = await context.newPage();
 	await page.goto("/mail");
-	// The brief is fed by a sync that is still running when the page opens, so
+	// The list is fed by a sync that is still running when the page opens, so
 	// the rows are waited for across reloads rather than in one render.
 	await expect(async () => {
 		await page.reload();
@@ -115,7 +114,7 @@ const selectRows = async (page: Page, subjects: string[]): Promise<void> => {
 	}
 	// The bar words a selection covering every loaded row differently from a
 	// partial one — "All 2 loaded selected" against "2 messages selected" — and
-	// which it is depends on what else the brief happens to hold. The rows above
+	// which it is depends on what else the list happens to hold. The rows above
 	// are what carries the claim; this only checks the bar counted them all.
 	await expect(selectionStatus(page)).toHaveText(
 		new RegExp(`\\b${subjects.length}\\b`),
@@ -170,7 +169,7 @@ const expectUnseen = async (
 	expect(flags).not.toContain("\\Seen");
 };
 
-test.describe("A brief selection spanning two accounts", () => {
+test.describe("A unified inbox selection spanning two accounts", () => {
 	let run: IsolatedRun;
 	let second: IsolatedAccount;
 	let api: ApiClient;
@@ -201,14 +200,13 @@ test.describe("A brief selection spanning two accounts", () => {
 	test("Delete moves every account's own messages into its own Trash", async () => {
 		test.setTimeout(600_000);
 		const selected = [...FIRST_DELETED, ...SECOND_DELETED];
-		const page = await openBrief(context, selected);
+		const page = await openUnifiedInbox(context, selected);
 
 		await selectRows(page, selected);
 		await barDelete(page).click();
 		await expect(wizardStep(page)).toHaveText(/ · Apply to$/, {
 			timeout: 20_000,
 		});
-		await advanceTo(page, "Review");
 		await commitButton(page, "Delete").click();
 		await expectRunOutcome(page, `Deleted ${selected.length}`);
 		await dismissRun(page);
@@ -233,7 +231,7 @@ test.describe("A brief selection spanning two accounts", () => {
 	test("Mark read sets \\Seen on every account's own messages", async () => {
 		test.setTimeout(600_000);
 		const selected = [...FIRST_READ, ...SECOND_READ];
-		const page = await openBrief(context, selected);
+		const page = await openUnifiedInbox(context, selected);
 
 		// Neither server holds the flag before the verb runs, so the assertions
 		// after it cannot be satisfied by mail that arrived already seen.
@@ -245,7 +243,6 @@ test.describe("A brief selection spanning two accounts", () => {
 		await expect(wizardStep(page)).toHaveText(/ · Apply to$/, {
 			timeout: 20_000,
 		});
-		await advanceTo(page, "Review");
 		await commitButton(page, "Mark read").click();
 		await expectRunOutcome(page, `Marked read ${selected.length}`);
 		await dismissRun(page);

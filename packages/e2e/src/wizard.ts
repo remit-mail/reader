@@ -73,7 +73,10 @@ export const createFolderInPicker = async (
 	await page.getByRole("button", { name: "Create folder" }).click();
 };
 
-/** The review screen's commit control, named for what it commits. */
+/**
+ * The commit control, named for what it commits. It sits on the review screen,
+ * or on the last step of a reversible verb over ticked rows, which has none.
+ */
 export const commitButton = (page: Page, label: string): Locator =>
 	page.getByRole("button", { name: label, exact: true });
 

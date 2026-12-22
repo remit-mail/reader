@@ -23,16 +23,16 @@ test.describe("The outbox mounts its own shell", () => {
 		await page.goto("/mail/outbox");
 		await expect(sidebar(page)).toBeVisible({ timeout: 20_000 });
 
-		// The address is a list of its own: no redirect on to the brief.
+		// The address is a list of its own: no redirect on to the unified inbox.
 		expect(new URL(page.url()).pathname).toBe("/mail/outbox");
 		await expect(readingPane(page)).toBeVisible({ timeout: 30_000 });
 
 		// Walk off the list and back. The reading pane belongs to the route, so it
 		// arrives again rather than only on the load that mounted it once.
 		await sidebar(page)
-			.getByRole("link", { name: /daily brief/i })
+			.getByRole("link", { name: /unified inbox/i })
 			.click();
-		await page.waitForURL(/\/mail\/brief/);
+		await page.waitForURL(/\/mail\/inbox/);
 		await expect(readingPane(page)).toHaveCount(0);
 
 		await sidebar(page)

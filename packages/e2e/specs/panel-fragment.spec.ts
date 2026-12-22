@@ -9,12 +9,12 @@
  */
 import type { Locator, Page } from "@playwright/test";
 import { expect, test } from "../src/fixtures.js";
-import { INBOX_LIST, listOnScreen } from "../src/lists.js";
+import { INBOX_LINK, INBOX_LIST, listOnScreen } from "../src/lists.js";
 import {
-	BRIEF_URL,
 	MAILBOX_ROW_LINK,
 	MAILBOX_THREAD_URL,
 	MAILBOX_URL,
+	UNIFIED_INBOX_URL,
 } from "../src/urls.js";
 
 const shortcutsSheet = (page: Page): Locator =>
@@ -52,7 +52,7 @@ const openInbox = async (page: Page): Promise<void> => {
 		exact: true,
 	});
 	await expect(sidebar).toBeVisible({ timeout: 20_000 });
-	await sidebar.getByRole("link", { name: /inbox/i }).click();
+	await sidebar.getByRole("link", { name: INBOX_LINK }).click();
 	await page.waitForURL(MAILBOX_URL);
 	await listOnScreen(page, INBOX_LIST);
 };
@@ -173,9 +173,9 @@ test.describe("The nav slide-over on a phone", () => {
 		// Going somewhere is what closes it: the slide-over is not a panel a
 		// reader takes with them.
 		await navSlideOver(page)
-			.getByRole("link", { name: /daily brief/i })
+			.getByRole("link", { name: /unified inbox/i })
 			.click();
-		await page.waitForURL(BRIEF_URL);
+		await page.waitForURL(UNIFIED_INBOX_URL);
 		await expect(navSlideOver(page)).toHaveCount(0);
 		await expect(page).not.toHaveURL(/#nav/);
 	});

@@ -16,7 +16,7 @@ Microsoft and Google both separate mail from calendar at the scope level, so an 
 
 ## D5 - the mail surfaces read only mail-syncing accounts
 
-The mail list, the brief and search read their accounts through `listMailSourcesByAccountConfig`, which selects only accounts whose `syncedServices` hold `Mail`. A calendar-only account and an account that stopped syncing mail both drop out of those surfaces. The stopped account keeps the rows it holds, those rows stop changing, and its mailboxes still open when addressed directly.
+The mail list, the unified inbox and search read their accounts through `listMailSourcesByAccountConfig`, which selects only accounts whose `syncedServices` hold `Mail`. A calendar-only account and an account that stopped syncing mail both drop out of those surfaces. The stopped account keeps the rows it holds, those rows stop changing, and its mailboxes still open when addressed directly.
 
 The mail sync worker skips an account without `Mail`, and the send path refuses one with `mail_sync_off`, naming the toggle rather than the SMTP configuration.
 

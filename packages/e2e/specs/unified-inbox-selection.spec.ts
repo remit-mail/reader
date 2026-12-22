@@ -1,13 +1,10 @@
 /**
- * Selection in the Daily brief (#203).
+ * Selection in the unified inbox (#203).
  *
- * The brief renders its own rows through the kit's section components, a
- * different surface from the mailbox list's virtualizer. The phone brief used
- * to mount those rows without the bulk verbs, so a selection could be made but
- * raised no action bar — selectable, and nothing to do with it. The brief now
- * mounts the mailbox list's selection surface, so these assert the brief's
- * selection behaves exactly as the inbox's does: the header carries the count
- * and the verbs from the first ticked row, and its Delete acts on the selection.
+ * The list spans accounts and renders its own rows, a different surface from the
+ * mailbox list's virtualizer. These assert its selection behaves exactly as the
+ * mailbox's does: the header carries the count and the verbs from the first
+ * ticked row, and its Delete acts on the selection.
  *
  * Driven at the tablet width the bug was reported on (800×1106): still a
  * single-pane layout (< 1024px), and wide enough (≥ 640px) that the row's
@@ -19,9 +16,8 @@
 import type { Locator, Page } from "@playwright/test";
 import { expect, test } from "../src/fixtures.js";
 import { appendMessages, waitForServerMailbox } from "../src/imap.js";
-import { BRIEF_THREAD_URL } from "../src/urls.js";
+import { UNIFIED_INBOX_THREAD_URL } from "../src/urls.js";
 import {
-	advanceTo,
 	barDelete,
 	commitButton,
 	dismissRun,
@@ -32,7 +28,7 @@ const TABLET = { width: 800, height: 1106 };
 const DESKTOP = { width: 1512, height: 864 };
 test.use({ viewport: TABLET });
 
-const briefRow = (page: Page, subject: string): Locator =>
+const inboxRow = (page: Page, subject: string): Locator =>
 	page.locator("[data-message-row]").filter({ hasText: subject });
 
 /**
@@ -49,11 +45,11 @@ const rowToggle = (row: Locator): Locator =>
 const selectionStatus = (page: Page): Locator =>
 	page.locator("[data-selection-count]");
 
-test.describe("Daily brief selection (#203)", () => {
-	const tag = `briefsel${Date.now()}`;
+test.describe("Unified inbox selection (#203)", () => {
+	const tag = `unifiedsel${Date.now()}`;
 	const subjects = [
-		`Brief selection alpha ${tag}`,
-		`Brief selection beta ${tag}`,
+		`Unified selection alpha ${tag}`,
+		`Unified selection beta ${tag}`,
 	];
 
 	test.beforeEach(async ({ page, run, api }) => {
@@ -67,7 +63,7 @@ test.describe("Daily brief selection (#203)", () => {
 		await expect(async () => {
 			await page.reload();
 			for (const subject of subjects) {
-				await expect(briefRow(page, subject)).toBeVisible({ timeout: 5_000 });
+				await expect(inboxRow(page, subject)).toBeVisible({ timeout: 5_000 });
 			}
 		}).toPass({ timeout: 60_000 });
 	});
@@ -88,42 +84,41 @@ test.describe("Daily brief selection (#203)", () => {
 		);
 	});
 
-	test("selecting in the brief raises the action bar and Delete acts on the selection", async ({
+	test("selecting in the unified inbox raises the action bar and Delete acts on the selection", async ({
 		page,
 		run,
 		api,
 	}) => {
-		await rowToggle(briefRow(page, subjects[0])).click();
+		await rowToggle(inboxRow(page, subjects[0])).click();
 		// The bar takes the header's place from the first ticked row.
-		await expect(rowToggle(briefRow(page, subjects[0]))).toHaveAccessibleName(
+		await expect(rowToggle(inboxRow(page, subjects[0]))).toHaveAccessibleName(
 			"Deselect message",
 		);
 		await expect(selectionStatus(page)).toBeVisible();
 		await expect(selectionStatus(page)).toHaveText("1 message selected");
 
-		await rowToggle(briefRow(page, subjects[1])).click();
+		await rowToggle(inboxRow(page, subjects[1])).click();
 		// The action bar exists at all — the whole of #203.
 		await expect(selectionStatus(page)).toHaveText("2 messages selected");
-		await expect(page).not.toHaveURL(BRIEF_THREAD_URL);
+		await expect(page).not.toHaveURL(UNIFIED_INBOX_THREAD_URL);
 
 		// Delete opens the wizard, the same surface every other verb opens, and
-		// ends on a review screen naming what it covers (#477 1.4).
+		// names what it covers before it commits (#477 1.4).
 		await barDelete(page).click();
-		await expect(wizardStep(page)).toHaveText(/^Step 1 of 3 · Apply to$/, {
+		await expect(wizardStep(page)).toHaveText(/^Step 1 of 2 · Apply to$/, {
 			timeout: 20_000,
 		});
-		await advanceTo(page, "Review");
-		await expect(page.getByText(/Delete 2 messages/)).toBeVisible();
+		await expect(page.getByText("These 2 messages")).toBeVisible();
 		await commitButton(page, "Delete").click();
 		await expect(page.getByText("Deleted 2")).toBeVisible({ timeout: 30_000 });
 		await dismissRun(page);
 
-		// The brief stays on the list — no message opens — and the selected rows
+		// The list stays up — no message opens — and the selected rows
 		// leave it.
-		await expect(page).not.toHaveURL(BRIEF_THREAD_URL);
+		await expect(page).not.toHaveURL(UNIFIED_INBOX_THREAD_URL);
 		await expect(selectionStatus(page)).toBeHidden();
-		await expect(briefRow(page, subjects[0])).toBeHidden();
-		await expect(briefRow(page, subjects[1])).toBeHidden();
+		await expect(inboxRow(page, subjects[0])).toBeHidden();
+		await expect(inboxRow(page, subjects[1])).toBeHidden();
 
 		// The backend agrees the two scratch messages are gone, not just the UI.
 		await expect(async () => {
@@ -134,30 +129,29 @@ test.describe("Daily brief selection (#203)", () => {
 });
 
 /**
- * A committed search does not stop the brief's rows from being selectable.
+ * A committed search does not stop the rows from being selectable.
  *
- * `MailListHeader` swaps the whole list body for the read-only two-engine
- * results panel unless the view opts out with `searchResultsInBody` — the
- * brief now does, so a query committed to `?q=` hands the body back to the
- * brief's own (already query-narrowed) rows, the same as the mailbox list.
+ * `MailListHeader` shows a read-only results panel while a query is being typed.
+ * Once the query is committed to `?q=` the body is the list's own rows again,
+ * narrowed by the query, the same as the mailbox list.
  *
  * Driven at desktop width, where the search field lives in the app top bar
  * rather than the list header's own magnifier.
  */
-test.describe("Daily brief selection under a committed search (#527)", () => {
+test.describe("Unified inbox selection under a committed search (#527)", () => {
 	test.use({ viewport: DESKTOP });
 
-	const tag = `briefsearchsel${Date.now()}`;
+	const tag = `unifiedsearchsel${Date.now()}`;
 	const subjects = [
-		`Brief search selection alpha ${tag}`,
-		`Brief search selection beta ${tag}`,
+		`Unified search selection alpha ${tag}`,
+		`Unified search selection beta ${tag}`,
 	];
 	// A third row that matches the query but stays unticked, so selecting the
 	// other two lands on "2 messages selected" rather than "All N loaded
 	// selected" — ticking every loaded row is a real, distinct state the bar
 	// reports differently (`SelectionTopBar`'s `selectAll.checked`), and this
 	// test is asserting the plain count, not that state.
-	const untickedSubject = `Brief search selection gamma ${tag}`;
+	const untickedSubject = `Unified search selection gamma ${tag}`;
 
 	test.beforeEach(async ({ run, api }) => {
 		await appendMessages(
@@ -185,7 +179,7 @@ test.describe("Daily brief selection under a committed search (#527)", () => {
 		await expect(async () => {
 			await page.reload();
 			for (const subject of [...subjects, untickedSubject]) {
-				await expect(briefRow(page, subject)).toBeVisible({ timeout: 5_000 });
+				await expect(inboxRow(page, subject)).toBeVisible({ timeout: 5_000 });
 			}
 		}).toPass({ timeout: 60_000 });
 
@@ -193,29 +187,27 @@ test.describe("Daily brief selection under a committed search (#527)", () => {
 		await field.fill(tag);
 		await page.waitForURL(new RegExp(`[?&]q=${tag}`));
 
-		await expect(briefRow(page, subjects[0])).toBeVisible();
-		await expect(briefRow(page, subjects[1])).toBeVisible();
-		await expect(briefRow(page, untickedSubject)).toBeVisible();
+		await expect(inboxRow(page, subjects[0])).toBeVisible();
+		await expect(inboxRow(page, subjects[1])).toBeVisible();
+		await expect(inboxRow(page, untickedSubject)).toBeVisible();
 
-		await rowToggle(briefRow(page, subjects[0])).click();
+		await rowToggle(inboxRow(page, subjects[0])).click();
 		await expect(selectionStatus(page)).toHaveText("1 message selected");
 
-		await rowToggle(briefRow(page, subjects[1])).click();
+		await rowToggle(inboxRow(page, subjects[1])).click();
 		await expect(selectionStatus(page)).toHaveText("2 messages selected");
 	});
 });
 
 /**
- * A committed brief search holds Spam out the same way the read-only panel
- * does (#527).
+ * A committed search holds Spam out the same way the read-only panel does
+ * (#527).
  *
- * The brief is the one global-scope search: its widened query reaches every
- * folder, Spam included, and used to rely on the read-only panel to hold Spam
- * matches out and offer a way to them instead. Handing the body back to the
- * brief's own rows on commit must not drop that hold-out — a search that
- * matches only Spam mail shows nothing inline and the same "Go to Spam" offer.
+ * The unified inbox is the one global-scope search: its widened query reaches
+ * every folder, Spam included. A search that matches only Spam mail shows
+ * nothing inline and offers "Go to Spam".
  */
-test.describe("Daily brief search holds Spam out (#527)", () => {
+test.describe("Unified inbox search holds Spam out (#527)", () => {
 	test.use({ viewport: DESKTOP });
 
 	test("a committed search does not surface Spam rows inline", async ({
@@ -225,7 +217,7 @@ test.describe("Daily brief search holds Spam out (#527)", () => {
 		await page.goto("/mail");
 		await expect(async () => {
 			await page.reload();
-			await expect(briefRow(page, run.seededSubjects[0])).toBeVisible({
+			await expect(inboxRow(page, run.seededSubjects[0])).toBeVisible({
 				timeout: 5_000,
 			});
 		}).toPass({ timeout: 60_000 });
@@ -242,27 +234,21 @@ test.describe("Daily brief search holds Spam out (#527)", () => {
 		).toBeVisible();
 
 		// Held out of the body, never rendered inline as an ordinary row.
-		await expect(briefRow(page, run.spamSubject)).toHaveCount(0);
+		await expect(inboxRow(page, run.spamSubject)).toHaveCount(0);
 	});
 });
 
 /**
- * A brief search hit from another folder opens (#635).
+ * A search hit from another folder opens (#635).
  *
- * The brief's list is the unified INBOX; the search behind a committed query
- * reaches every other folder and merges what it finds into the same body. Those
- * rows used to be opened by message alone, and the reading pane resolves a bare
- * message against the loaded inbox listing — which by definition does not hold
- * them. The row highlighted, the URL changed, and the pane stayed on "Select a
- * thread to read". The same shape as #70 in the Flagged view.
- *
- * The address carries the thread now, so this row opens by the same route every
- * other row does; `detail-routes.spec.ts` loads one cold.
+ * The list is the inbox mail of every account; a search from it reaches every
+ * other folder too. The row carries its thread, so it opens by the same route
+ * every other row does; `detail-routes.spec.ts` loads one cold.
  *
  * The fixture is the starred message filed in Sent, seeded pre-onboarding: mail
- * outside INBOX that the widened search reaches and the brief list cannot.
+ * outside INBOX that the widened search reaches and the unsearched list cannot.
  */
-test.describe("Daily brief opens a search hit from another folder (#635)", () => {
+test.describe("Unified inbox opens a search hit from another folder (#635)", () => {
 	test.use({ viewport: DESKTOP });
 
 	test("a row found outside the inbox opens in the reading pane", async ({
@@ -280,7 +266,7 @@ test.describe("Daily brief opens a search hit from another folder (#635)", () =>
 		await page.goto("/mail");
 		await expect(async () => {
 			await page.reload();
-			await expect(briefRow(page, run.seededSubjects[0])).toBeVisible({
+			await expect(inboxRow(page, run.seededSubjects[0])).toBeVisible({
 				timeout: 5_000,
 			});
 		}).toPass({ timeout: 60_000 });
@@ -289,7 +275,7 @@ test.describe("Daily brief opens a search hit from another folder (#635)", () =>
 		await field.fill("Filed");
 		await page.waitForURL(/[?&]q=Filed/);
 
-		const hit = briefRow(page, subject);
+		const hit = inboxRow(page, subject);
 		await expect(hit).toBeVisible({ timeout: 30_000 });
 		await expect(page.getByText("Select a thread to read")).toBeVisible();
 
@@ -297,7 +283,7 @@ test.describe("Daily brief opens a search hit from another folder (#635)", () =>
 
 		// The address names the thread, which is what makes a row from another
 		// folder openable at all — its folder comes from the thread's own data.
-		await page.waitForURL(BRIEF_THREAD_URL);
+		await page.waitForURL(UNIFIED_INBOX_THREAD_URL);
 
 		const article = page.getByRole("article").first();
 		await expect(article).toBeVisible({ timeout: 20_000 });
@@ -313,21 +299,19 @@ test.describe("Daily brief opens a search hit from another folder (#635)", () =>
 });
 
 /**
- * A token-only search that matches nothing is a no-results state, not "caught
- * up" (#527).
+ * A token-only search that matches nothing says what it looked for (#527).
  *
- * `caughtUp` used to require only empty free text, so a facet-only query
- * (`from:`, `is:unread`, …) that matched nothing still read "You're caught
- * up" — a claim about the whole mailbox, when the real reason is the search.
+ * A facet-only query (`from:`, `is:unread`, …) has no free text, so an empty
+ * state that reads only the free text would call the whole inbox empty.
  */
-test.describe("Daily brief token-only search with no matches (#527)", () => {
+test.describe("Unified inbox token-only search with no matches (#527)", () => {
 	test.use({ viewport: DESKTOP });
 
-	test("does not read as caught up", async ({ page, run }) => {
+	test("names the search, not an empty inbox", async ({ page, run }) => {
 		await page.goto("/mail");
 		await expect(async () => {
 			await page.reload();
-			await expect(briefRow(page, run.seededSubjects[0])).toBeVisible({
+			await expect(inboxRow(page, run.seededSubjects[0])).toBeVisible({
 				timeout: 5_000,
 			});
 		}).toPass({ timeout: 60_000 });
@@ -336,9 +320,10 @@ test.describe("Daily brief token-only search with no matches (#527)", () => {
 		await field.fill("from:nobody-e2e-nomatch@remit.test");
 		await page.waitForURL(/[?&]q=/);
 
-		await expect(page.getByText("No threads match these filters.")).toBeVisible(
-			{ timeout: 20_000 },
-		);
-		await expect(page.getByText("You're caught up")).toHaveCount(0);
+		await expect(
+			page.getByText(
+				"No mail from nobody-e2e-nomatch@remit.test in Unified inbox",
+			),
+		).toBeVisible({ timeout: 20_000 });
 	});
 });
