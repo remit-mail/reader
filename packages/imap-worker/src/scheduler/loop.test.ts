@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
+import { setImmediate } from "node:timers/promises";
 import { runSchedulerLoop, type SchedulerLoopOptions } from "./loop.js";
 import type { RunSchedulerTickDeps, SchedulerTickResult } from "./run-tick.js";
 
@@ -120,16 +121,16 @@ describe("runSchedulerLoop", () => {
 
 	// The default is the only one production uses, so it is the one a wrong unit
 	// or a dropped argument would ship in.
-	it("sleeps the real timer when no wait is injected", async () => {
+	it("waits one tick interval on the timer when no wait is injected", async (t) => {
+		t.mock.timers.enable({ apis: ["setTimeout"] });
 		let rounds = 0;
-		const started = Date.now();
-		await assert.rejects(
+		const stopped = assert.rejects(
 			runSchedulerLoop({
 				...buildLoop({
-					tickIntervalMs: 25,
+					tickIntervalMs: 300_000,
 					tick: () => {
 						rounds += 1;
-						return rounds > 2
+						return rounds > 1
 							? Promise.reject(new Error("done"))
 							: Promise.resolve(RESULT);
 					},
@@ -138,6 +139,14 @@ describe("runSchedulerLoop", () => {
 			}),
 			/done/,
 		);
-		assert.ok(Date.now() - started >= 50);
+		await setImmediate();
+
+		t.mock.timers.tick(299_999);
+		await setImmediate();
+		assert.equal(rounds, 1);
+
+		t.mock.timers.tick(1);
+		await stopped;
+		assert.equal(rounds, 2);
 	});
 });
