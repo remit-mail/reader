@@ -309,18 +309,6 @@ const enqueuedPaths = async (world: World) => {
 		);
 };
 
-/** Nothing in reader writes this queue any more, so the test writes the row. */
-const queueStructureRepair = (messageId: string): void => {
-	const store = openSqlite({
-		filename: sqliteDatabasePathsFromEnv().mail,
-		mode: "open",
-	});
-	store.sqlite
-		.prepare("INSERT INTO body_structure_refetch VALUES (?, 1, 1)")
-		.run(messageId);
-	store.close();
-};
-
 describe("which folders a round enqueues", () => {
 	for (const condstore of [true, false]) {
 		const server = condstore ? "with CONDSTORE" : "without CONDSTORE";
@@ -359,7 +347,16 @@ describe("which folders a round enqueues", () => {
 		const [message] = await world.client.message.listAllByMailbox(
 			sent.mailboxId,
 		);
-		queueStructureRepair(message.messageId);
+		const store = openSqlite({
+			filename: sqliteDatabasePathsFromEnv().mail,
+			mode: "open",
+		});
+		store.sqlite
+			.prepare(
+				"INSERT INTO body_structure_refetch (message_id, created_at, updated_at) VALUES (?, 1, 1)",
+			)
+			.run(message.messageId);
+		store.close();
 
 		await syncMailboxes(
 			{ ...discoveryEvent(accountId), explicitRequest: false },
