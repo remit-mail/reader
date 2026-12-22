@@ -5,6 +5,10 @@ import type {
 } from "@remit/data-ports";
 import { isVirtualCopyMailbox } from "@remit/data-ports/virtual-copy";
 import { MessageStatus } from "@remit/domain-enums";
+import {
+	isFolderClosedUpstream,
+	upstreamFailureReason,
+} from "./mailbox-upstream.js";
 import type { IImapConnection } from "./types.js";
 
 export interface ExternalMoveLogger {
@@ -14,10 +18,13 @@ export interface ExternalMoveLogger {
 
 /**
  * What the folders these rows point at said about them, by message id. A row in
- * neither set was not decided: its folder could not be asked.
+ * neither set was not decided: its folder is closed to us or was renumbered.
  */
 export interface Departures {
-	/** The folder no longer holds the row's UID, so the mail has left it. */
+	/**
+	 * The folder no longer holds the row's UID, so the mail has left it. A row
+	 * that a cursor rebuild left without a UID stands nowhere either.
+	 */
 	departed: Set<string>;
 	/** The folder still holds it, so a sighting elsewhere is another copy. */
 	held: Set<string>;
@@ -75,8 +82,11 @@ export const confirmDepartures = async (
 	const departures: Departures = { departed: new Set(), held: new Set() };
 	const bySource = new Map<string, IdentityCandidate[]>();
 	for (const row of rows) {
-		// A row carrying no uid names no placement its folder can be asked about.
-		if (row.status !== MessageStatus.active || row.uid === 0) continue;
+		if (row.status !== MessageStatus.active) continue;
+		if (row.uid === 0) {
+			departures.departed.add(row.messageId);
+			continue;
+		}
 		bySource.set(row.mailboxId, [...(bySource.get(row.mailboxId) ?? []), row]);
 	}
 	for (const [sourceMailboxId, group] of bySource) {
@@ -101,7 +111,7 @@ type SourceAnswer =
 	| { kind: "holds"; path: string; held: Set<number> }
 	| { kind: "copiesEverything"; path: string }
 	| { kind: "rekeyed"; path: string; stored: number; served: number }
-	| { kind: "unreachable"; reason: string };
+	| { kind: "closed"; path: string; reason: string };
 
 const readSource = async (
 	deps: DepartureProbeDeps,
@@ -122,7 +132,19 @@ const readSource = async (
 		return { kind: "copiesEverything", path: source.fullPath };
 	}
 
-	const box = await deps.connection.openBox(source.fullPath, true);
+	// Another client renaming or deleting the folder between the row being
+	// written and now is ordinary — reader shares its mailboxes — and the sync of
+	// the folder that sighted these messages must survive it. Any other failure
+	// says nothing about the folder and fails the round, which the queue retries.
+	const box = await deps.connection
+		.openBox(source.fullPath, true)
+		.catch((error: unknown) => {
+			if (isFolderClosedUpstream(error)) return upstreamFailureReason(error);
+			throw error;
+		});
+	if (typeof box === "string") {
+		return { kind: "closed", path: source.fullPath, reason: box };
+	}
 
 	// A source folder on a different UIDVALIDITY axis holds no uid these rows can
 	// be compared against, so its message set is evidence of nothing (RFC 9051
@@ -152,20 +174,13 @@ const askSource = async (
 	rows: IdentityCandidate[],
 	departures: Departures,
 ): Promise<void> => {
-	// A source folder reader cannot reach decides nothing, and does not fail the
-	// round either. Another client renaming or deleting it between the row being
-	// written and now is ordinary — reader shares its mailboxes — and the sync of
-	// the unrelated folder that sighted these messages must survive it.
 	const answer = await readSource(
 		deps,
 		accountId,
 		sightedIn,
 		sourceMailboxId,
 		rows,
-	).catch<SourceAnswer>((error: unknown) => ({
-		kind: "unreachable",
-		reason: error instanceof Error ? error.message : String(error),
-	}));
+	);
 
 	const observed = {
 		sourceMailboxId,
@@ -173,10 +188,10 @@ const askSource = async (
 		asked: rows.length,
 	};
 
-	if (answer.kind === "unreachable") {
+	if (answer.kind === "closed") {
 		deps.log.warn(
-			{ ...observed, error: answer.reason },
-			"Could not ask the source folder whether it still holds these messages; leaving them undecided this round",
+			{ ...observed, sourceMailboxPath: answer.path, error: answer.reason },
+			"The server does not open the source folder; leaving its messages undecided this round",
 		);
 		return;
 	}

@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { afterEach, beforeEach, describe, it } from "node:test";
 import type { AccountItem, MailboxItem } from "@remit/data-ports";
 import { confirmDepartures } from "./external-move.js";
-import { eml, FakeImapServer } from "./test-helpers/fake-imap.js";
+import { eml, FakeImapServer, imapError } from "./test-helpers/fake-imap.js";
 import {
 	openStore,
 	type Store,
@@ -115,7 +115,7 @@ describe("whether a mail left the folder its row points at", () => {
 		assert.deepEqual([...observed.departed], [ids[0]]);
 	});
 
-	it("leaves a source it cannot reach undecided rather than failing the round", async () => {
+	it("leaves a source folder the server no longer has undecided", async () => {
 		const ids = await rowsIn(inbox, 1);
 		imap.removeFolder("INBOX");
 
@@ -123,6 +123,30 @@ describe("whether a mail left the folder its row points at", () => {
 
 		assert.equal(observed.departed.size, 0);
 		assert.equal(observed.held.size, 0);
+	});
+
+	it("fails when the server does not answer, so that the queue tries again", async () => {
+		const ids = await rowsIn(inbox, 1);
+		for (const [verb, error] of [
+			["EXAMINE", new Error("connection lost")],
+			["EXAMINE", imapError("UNAVAILABLE", "try again later")],
+			["SEARCH", new Error("connection lost")],
+		] as const) {
+			imap.failNext[verb] = error;
+			await assert.rejects(probe(receipts, ids), error);
+		}
+	});
+
+	it("counts a row without a UID as gone from its folder, without asking", async () => {
+		const ids = await rowsIn(inbox, 1);
+		await store.message.renumberUids(inbox.mailboxId, [
+			{ messageId: ids[0], uid: 1, newUid: 0 },
+		]);
+
+		const observed = await probe(receipts, ids);
+
+		assert.deepEqual(observed.opened, []);
+		assert.deepEqual([...observed.departed], ids);
 	});
 
 	it("refuses a source folder re-keyed under it", async () => {

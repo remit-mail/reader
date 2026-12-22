@@ -120,13 +120,20 @@ export const isSameEnvelopeAndSize = (a: MailFacts, b: MailFacts): boolean =>
 	isSameEnvelope(a, b) && a.rfc822Size === b.rfc822Size;
 
 /**
- * Whether two mails could be the same one: the same Message-ID and Date, or,
- * when neither has a usable Message-ID, the same Date, From and Subject.
+ * What two mails that could be the same one have in common: the Message-ID and
+ * Date, or, without a usable Message-ID, the Date, From and Subject.
  */
+export const likenessOf = (mail: MailFacts): string =>
+	JSON.stringify([
+		bareMessageId(mail.messageIdHeader ?? ""),
+		mail.sentDate,
+		...(isValidMessageId(mail.messageIdHeader)
+			? []
+			: [mail.fromEmail ?? "", mail.subject ?? ""]),
+	]);
+
 export const couldBeSameMail = (a: MailFacts, b: MailFacts): boolean =>
-	isValidMessageId(a.messageIdHeader)
-		? sameMessageId(a, b) && a.sentDate === b.sentDate
-		: isSameEnvelope(a, b);
+	likenessOf(a) === likenessOf(b);
 
 export interface SightingFolder {
 	mailboxId: string;
@@ -141,16 +148,16 @@ export interface SightingFolder {
  *
  * - `ThisRow`: the row is this mail and stays where it stands.
  * - `Moved`: the row's old folder let go of the mail, and this is it.
- * - `Arriving`: a move of our own is bringing the row here and writes the UID.
  * - `InDoubt`: the old folder let go of these rows, and only a comparison of
  *   the content says whether one of them is this mail.
- * - `NotYet`: a mutation in flight or a folder that could not be asked leaves
- *   it open, so the UID waits for the next round.
+ * - `NotYet`: one of the rows has a move, copy or delete of our own in flight, or
+ *   stands in a folder that could not be asked. Until that settles nobody knows
+ *   whether this is that mail or another client's copy of it, so the UID waits
+ *   for the next round.
  */
 export type SightingVerdict =
 	| { kind: "ThisRow"; row: IdentityCandidate }
 	| { kind: "Moved"; row: IdentityCandidate }
-	| { kind: "Arriving"; row: IdentityCandidate }
 	| { kind: "InDoubt"; rows: IdentityCandidate[] }
 	| { kind: "NewMail" }
 	| { kind: "NotYet" };
@@ -177,34 +184,23 @@ export const resolveSighting = (
 		row.rfc822Size === mail.rfc822Size;
 
 	if (folder.holdsEverything) {
-		const [known] = isValidMessageId(mail.messageIdHeader)
-			? [...candidates.filter(sameSize), ...candidates]
-			: candidates.filter(sameSize);
+		const known = candidates.find(sameSize);
 		return known ? { kind: "ThisRow", row: known } : { kind: "NewMail" };
 	}
 
-	const inFlight = candidates.filter(isPlacementUnsettled);
-	const standing = candidates.filter((row) => !isPlacementUnsettled(row));
-	const departed = standing.filter((row) =>
+	if (candidates.some(isPlacementUnsettled)) return { kind: "NotYet" };
+
+	const departed = candidates.filter((row) =>
 		departures.departed.has(row.messageId),
 	);
-	const held = standing.filter((row) => departures.held.has(row.messageId));
+	const held = candidates.filter((row) => departures.held.has(row.messageId));
 
-	const arriving = inFlight.find(
-		(row) =>
-			row.mailboxId === folder.mailboxId && isSameEnvelopeAndSize(mail, row),
-	);
-	if (arriving && departed.length === 0) {
-		return { kind: "Arriving", row: arriving };
-	}
+	const [moved, ...others] = isValidMessageId(mail.messageIdHeader)
+		? departed.filter((row) => isSameEnvelopeAndSize(mail, row))
+		: [];
+	if (moved && others.length === 0) return { kind: "Moved", row: moved };
 
-	const moved =
-		!arriving && isValidMessageId(mail.messageIdHeader)
-			? departed.find((row) => isSameEnvelopeAndSize(mail, row))
-			: undefined;
-	if (moved) return { kind: "Moved", row: moved };
-
-	if (inFlight.length > 0 || departed.length + held.length < standing.length) {
+	if (departed.length + held.length < candidates.length) {
 		return { kind: "NotYet" };
 	}
 	if (departed.length > 0) return { kind: "InDoubt", rows: departed };

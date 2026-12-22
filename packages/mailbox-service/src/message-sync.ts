@@ -9,13 +9,13 @@ import type {
 	IMessageRepository,
 	IThreadMessageRepository,
 	MailboxItem,
+	SightedMailWrite,
 	ThreadMessageItem,
 } from "@remit/data-ports";
 import { storedDisplayName } from "@remit/data-ports/display-name";
 import type { JunkRoleMailboxes } from "@remit/data-ports/folder-role";
 import {
 	deriveAddressId,
-	deriveEnvelopeId,
 	deriveMessageId,
 	deriveThreadId,
 	isValidMessageId,
@@ -26,6 +26,7 @@ import {
 	AddressRole,
 	MailboxCursorState,
 	MessageKeywordFlag,
+	MessageStatus,
 	MessageSystemFlag,
 	StarColor,
 	SyncWarningStage,
@@ -44,12 +45,10 @@ import {
 } from "./mail-identity.js";
 import { guardMailboxCursor, isCursorRebuildNeeded } from "./mailbox-cursor.js";
 import {
-	type CursorRebuildRow,
 	type CursorRebuildSnapshot,
 	matchCursorRebuild,
 } from "./mailbox-cursor-rebuild.js";
 import { walkMimeStructure } from "./mime-walker.js";
-import { carriesForeignUid } from "./placement-settled.js";
 import type { QuarantineService } from "./quarantine.js";
 import type { SyncWarningRound, SyncWarningService } from "./sync-warning.js";
 import {
@@ -164,8 +163,8 @@ export interface SyncedMessage {
  * the save threw (and was caught) — its UID must NOT advance the watermark, so
  * the message is re-fetched and retried on the next cycle. A `saved` outcome
  * with a `null` result is a UID this round finished with but has no body to
- * sync for: a mail whose row stands in another folder, a change applied to an
- * existing row, or a mail a move of our own is bringing here.
+ * sync for: a mail whose row stands in another folder, or a change applied to an
+ * existing row.
  *
  * A `waiting` outcome left this folder without a row for a mail it holds: the
  * identity of the mail was not decided, or the row changed between that
@@ -270,8 +269,9 @@ export const selectUidsToSync = (
 };
 
 /** A FETCH row that names a message: everything downstream needs the envelope. */
-const hasEnvelope = (msg: ImapMessage): msg is EnvelopedMessage =>
-	msg.envelope !== undefined;
+const hasEnvelope = <T extends { envelope?: ImapEnvelope }>(
+	msg: T,
+): msg is T & { envelope: ImapEnvelope } => msg.envelope !== undefined;
 
 export class MessageSyncService {
 	private log: SyncLogger;
@@ -634,19 +634,26 @@ export class MessageSyncService {
 	 * Re-key a mailbox's stored UIDs against a new UIDVALIDITY axis (#1272).
 	 *
 	 * One envelope-level pass (UID, envelope, size and INTERNALDATE, no body
-	 * fetches — {@link matchCursorRebuild}) matched against the rows already
-	 * stored for this mailbox:
-	 * - Match → rewrite the row's UID mapping in place; bodies and threads are
-	 *   untouched.
+	 * fetches — {@link matchCursorRebuild}) matched against the rows whose UID
+	 * this mailbox gave out, the ones a move or delete of our own is taking out of
+	 * it included:
+	 * - Match → rewrite the row's UID in place, and nothing else: a mutation in
+	 *   flight stays in flight and goes to the server with the new UID.
 	 * - Server message with no row → normal new-message sync (the same
 	 *   `trySaveMessage` pipeline the regular batch sync uses), newest first and
 	 *   at most `batchSize` of them. The rest stay below `lastSyncUid`, so the
 	 *   regular enumeration backfills them one batch per round: a folder that
 	 *   lost most of its rows would otherwise be saved in one CPU-bound pass.
+	 * - Row that a server message could be, without proof → left without a UID.
+	 *   The sync of that message settles it by content.
 	 * - Row with no counterpart → expunged; removed through `deleteIfPlacement`
 	 *   on the uid the rebuild read (#1283 — the exact same "gone upstream"
 	 *   outcome as a body-sync retry exhaustion finding a stale row), so a row
-	 *   a move re-pointed in the meantime is left alone.
+	 *   a move re-pointed in the meantime is left alone. A row on its way to
+	 *   another folder stays, without a UID: its handler asks that folder.
+	 *
+	 * Every write is conditional on the UID the rebuild read, so a mutation that
+	 * starts in between is neither undone nor left with a UID of the old axis.
 	 *
 	 * Idempotent by construction: re-entering mid-rebuild (crash recovery —
 	 * the mailbox was left `rebuilding`) simply redoes the same match/rewrite
@@ -684,57 +691,27 @@ export class MessageSyncService {
 			}),
 		);
 
-		const existingRows = await this.listExistingCursorRows(
-			accountConfigId,
-			mailboxId,
-		);
-
-		const { matched, newUids, staleMessageIds } = matchCursorRebuild(
+		const { matched, newUids, inDoubt, gone } = matchCursorRebuild(
 			serverSnapshots,
-			existingRows,
+			await this.messageService.listRowsToRebuild(mailboxId),
 		);
+		// A mail the snapshot left out could be any of the rows that found none.
+		const everyMailSeen =
+			snapshots.filter(hasEnvelope).length === allUids.length;
 
-		// Bounded concurrency (mirrors MESSAGE_SAVE_CONCURRENCY below) — a
-		// sequential loop over a large mailbox's full match set risked the
-		// Lambda timeout on its own, independent of the fetch-size question
-		// (#1272 review, non-blocking finding).
-		await pMap(
-			matched,
-			async ({ messageId, newUid, threadMessage }) => {
-				await this.messageService.updateUid(messageId, newUid, mailboxId);
-				// Rewrite the denormalized ThreadMessage.uid alongside Message.uid —
-				// a normal move keeps both in sync (see buildThreadMessageMoveUpdate
-				// in message-move.ts), and the rebuild must too, or a resumed
-				// rebuild re-emits a no-op rewrite forever (listExistingCursorRows
-				// reads uid from ThreadMessage) and any reader of the list
-				// projection sees a stale UID.
-				if (threadMessage) {
-					await this.threadMessageService.update(
-						threadMessage.accountConfigId,
-						threadMessage.threadMessageId,
-						{ uid: newUid },
-						{
-							composites: {
-								sentDate: threadMessage.sentDate,
-								mailboxId: threadMessage.mailboxId,
-								isRead: threadMessage.isRead,
-								isDeleted: threadMessage.isDeleted,
-								hasStars: threadMessage.hasStars,
-								hasAttachment: threadMessage.hasAttachment,
-							},
-						},
-					);
-				}
-			},
-			{ concurrency: MESSAGE_SAVE_CONCURRENCY },
-		);
-
-		const stale = new Set(staleMessageIds);
+		await this.messageService.renumberUids(mailboxId, [
+			...matched.filter((row) => row.uid !== row.newUid),
+			...inDoubt.map((row) => ({ ...row, newUid: 0 })),
+		]);
 		await this.messageService.deleteManyIfPlacement(
 			mailboxId,
-			existingRows
-				.filter((row) => stale.has(row.messageId))
-				.map((row) => ({ messageId: row.messageId, uid: row.uid })),
+			everyMailSeen ? gone : [],
+		);
+		// What is left of these is on its way out of the folder, and the mail server
+		// must not be asked for it by a UID that names another mail now.
+		await this.messageService.renumberUids(
+			mailboxId,
+			gone.map((row) => ({ ...row, newUid: 0 })),
 		);
 
 		const newestFirst = [...newUids].sort((a, b) => b - a);
@@ -833,7 +810,8 @@ export class MessageSyncService {
 				matched: matched.length,
 				newMessages: syncedMessages.length,
 				deferred: deferredUids.length,
-				stale: staleMessageIds.length,
+				inDoubt: inDoubt.length,
+				gone: gone.length,
 				bodiesDownloaded,
 			},
 			"Mailbox cursor rebuild complete; returned to normal",
@@ -847,84 +825,6 @@ export class MessageSyncService {
 			remainingCount: deferredUids.length,
 			cursorStalled: false,
 		};
-	}
-
-	/**
-	 * Every row whose UID is one of this mailbox's, projecting just the fields
-	 * {@link matchCursorRebuild} needs. ThreadMessage holds all of them but the
-	 * size, so this needs no per-row Envelope lookup.
-	 *
-	 * A row our own move or copy is still bringing here carries no UID of this
-	 * folder, so the new axis says nothing about it and it stays as it is: the
-	 * move writes the UID (imap-mutations R2, reconcile).
-	 */
-	private async listExistingCursorRows(
-		accountConfigId: string,
-		mailboxId: string,
-	): Promise<CursorRebuildRow[]> {
-		const placed = new Map(
-			(await this.messageService.listAllByMailbox(mailboxId))
-				.filter((row) => row.uid > 0 && !carriesForeignUid(row))
-				.map((row) => [row.messageId, row]),
-		);
-		const rows: CursorRebuildRow[] = [];
-		let continuationToken: string | undefined;
-
-		do {
-			const result = await this.threadMessageService.listByMailbox(
-				accountConfigId,
-				mailboxId,
-				{
-					continuationToken,
-					attributes: [
-						"messageId",
-						"messageIdHeader",
-						"fromEmail",
-						"subject",
-						"internalDate",
-						"uid",
-						"accountConfigId",
-						"threadMessageId",
-						"sentDate",
-						"mailboxId",
-						"isRead",
-						"isDeleted",
-						"hasStars",
-						"hasAttachment",
-					],
-				},
-			);
-			for (const row of result.items) {
-				const message = placed.get(row.messageId);
-				if (!message) continue;
-				rows.push({
-					messageId: row.messageId,
-					messageIdHeader: row.messageIdHeader,
-					sentDate: row.sentDate,
-					fromEmail: row.fromEmail,
-					subject: row.subject,
-					rfc822Size: message.rfc822Size,
-					internalDate: row.internalDate,
-					uid: row.uid,
-					// Carried so a match can also rewrite ThreadMessage.uid (a normal
-					// move keeps both in sync — the rebuild must too, or #1271's
-					// push-time UID resolution can read a stale projection).
-					threadMessage: {
-						accountConfigId: row.accountConfigId,
-						threadMessageId: row.threadMessageId,
-						sentDate: row.sentDate,
-						mailboxId: row.mailboxId,
-						isRead: row.isRead,
-						isDeleted: row.isDeleted,
-						hasStars: row.hasStars,
-						hasAttachment: row.hasAttachment,
-					},
-				});
-			}
-			continuationToken = result.continuationToken;
-		} while (continuationToken);
-
-		return rows;
 	}
 
 	/**
@@ -1219,35 +1119,39 @@ export class MessageSyncService {
 		switch (identity.kind) {
 			case "NotYet":
 				return { kind: "waiting", uid };
-			case "Arriving":
-				return { kind: "saved", uid, result: null };
 			case "ListedElsewhere":
 				await this.applyFlagsTo(round, identity.messageId, msg.flags);
 				return { kind: "saved", uid, result: null };
 			case "Known": {
 				let outcome: BatchOutcome = { kind: "saved", uid, result: null };
-				for (const { messageId } of identity.rows) {
+				for (const { messageId, status } of identity.rows) {
 					const listed = await this.applyFlagsTo(round, messageId, msg.flags);
 					if (listed && known === "FlagsOnly") continue;
+					// A permanent delete takes the row off the list first. Listing it
+					// again would undo that before the mail server heard of it.
+					if (!listed && status === MessageStatus.deleting) continue;
 					outcome = landed(
 						messageId,
-						await this.saveMessage(round, msg, messageId, identity),
+						await this.saveMessage(round, msg, messageId, { kind: "Keep" }),
 					);
 				}
 				return outcome;
 			}
 			case "Moved": {
-				const { messageId } = identity.row;
-				await this.applyFlagsTo(round, messageId, msg.flags);
-				return landed(
-					messageId,
-					await this.saveMessage(round, msg, messageId, identity),
-				);
+				const { messageId, status, mailboxId, uid: from } = identity.row;
+				const saved = await this.saveMessage(round, msg, messageId, {
+					kind: "Move",
+					from: { status, mailboxId, uid: from },
+				});
+				if (saved) await this.applyFlagsTo(round, messageId, msg.flags);
+				return landed(messageId, saved);
 			}
 			case "NewMail":
 				return landed(
 					identity.messageId,
-					await this.saveMessage(round, msg, identity.messageId, identity),
+					await this.saveMessage(round, msg, identity.messageId, {
+						kind: "Create",
+					}),
 				);
 		}
 	}
@@ -1533,13 +1437,12 @@ export class MessageSyncService {
 		round: SyncRound,
 		msg: EnvelopedMessage,
 		messageId: string,
-		identity: SightingIdentity,
+		claim: SightedMailWrite["claim"],
 	): Promise<boolean> {
 		const { mailbox, accountId, accountConfigId, roles } = round;
 		const mailboxId = mailbox.mailboxId;
 		const sighting = addressSightingIn(mailboxId, roles);
 		const envelope = msg.envelope;
-		const envelopeId = deriveEnvelopeId(messageId);
 
 		const internalDateMs = msg.internalDate.getTime();
 		const { value: sentDate, usedFallback: dateFellBack } = parseHeaderDate(
@@ -1557,103 +1460,53 @@ export class MessageSyncService {
 			);
 		}
 
-		// Prepare all address save operations
-		const addressOps: Array<{
-			addresses: ImapAddress[] | undefined;
-			role: (typeof AddressRole)[keyof typeof AddressRole];
-		}> = [
-			{ addresses: envelope.from, role: AddressRole.From },
-			{ addresses: envelope.sender, role: AddressRole.Sender },
-			{ addresses: envelope.replyTo, role: AddressRole.ReplyTo },
-			{ addresses: envelope.to, role: AddressRole.To },
-			{ addresses: envelope.cc, role: AddressRole.Cc },
-			{ addresses: envelope.bcc, role: AddressRole.Bcc },
-		];
-
 		const bodyParts = buildBodyPartUpserts(msg.bodyStructure);
 		const hasAttachment = bodyParts.some(
 			(p) => !p.isMultipart && p.disposition === "attachment",
 		);
 
-		// Every write below is an idempotent upsert keyed on a derived id, so a
-		// save that fails part-way is repaired by the next round repeating it: the
-		// UID's watermark only moves once the save returns. The order is the
-		// guarantee a reader gets in between: the Envelope lands before the
-		// Message (#1072), and the ThreadMessage is written last so the list path
-		// never anchors on a ThreadMessage whose Message does not yet exist
-		// (#1209).
-		await this.envelopeService.upsertEnvelope({
-			envelopeId,
-			messageId,
-			dateValue: sentDate,
-			dateRaw: envelope.date,
-			subject: envelope.subject,
-			messageIdValue: envelope.messageId,
-		});
-
-		const messageReferences = messageReferencesOf(envelope, msg.references);
-		if (messageReferences.length > 0) {
-			await this.envelopeService.replaceMessageReferences(
+		// The address book first: what this folder says about a sender is true
+		// whichever round stores the mail. Then the row with everything stored about
+		// the mail, in one commit that writes nothing when the row is no longer
+		// where it was identified, so two rounds never mix two mails on one row. The
+		// ThreadMessage last, so the list path never anchors on a ThreadMessage
+		// whose Message does not yet exist (#1209).
+		//
+		// Every write is idempotent and keyed on a derived id, so a save that fails
+		// part-way is repaired by the next round repeating it: the UID's watermark
+		// only moves once the save returns.
+		const stored = await this.messageService.saveSighted({
+			message: {
 				messageId,
-				messageReferences,
-			);
-		}
-
-		for (const { addresses, role } of addressOps) {
-			await this.saveAddresses(
-				this.addressService,
-				messageId,
+				mailboxId,
+				uid: msg.uid,
+				sequenceNumber: msg.seq,
+				rfc822Size: msg.size ?? 0,
+				internalDate: internalDateMs,
+			},
+			claim,
+			envelope: {
+				dateValue: sentDate,
+				dateRaw: envelope.date,
+				subject: envelope.subject,
+				messageIdValue: envelope.messageId,
+			},
+			references: messageReferencesOf(envelope, msg.references),
+			addresses: await this.harvestAddresses(
 				accountConfigId,
-				addresses,
-				role,
+				envelope,
 				sighting,
-			);
-		}
-
-		// IMAP returns BODYSTRUCTURE in the same FETCH that returns the
-		// envelope, so persisting BodyParts here is "free" — no extra round-trip.
-		if (bodyParts.length > 0) {
-			await this.envelopeService.upsertBodyParts(messageId, bodyParts);
-		}
-
-		const { item, created } = await this.messageService.upsertWithStatus({
-			messageId,
-			mailboxId,
-			uid: msg.uid,
-			sequenceNumber: msg.seq,
-			rfc822Size: msg.size ?? 0,
-			internalDate: msg.internalDate.getTime(),
+			),
+			bodyParts,
 		});
-
-		if (identity.kind === "NewMail" && !created) return false;
-
-		// The server has just named this folder and this UID for a mail whose row
-		// stands elsewhere, and that place no longer holds it (#1146). Mailbox and
-		// UID are repaired together, because a UID only means anything inside the
-		// folder that issued it. A user move landing since the row was read wins:
-		// the re-point names the placement it read, writes nothing when the row
-		// has moved, and the UID waits for the next round.
-		if (identity.kind === "Moved") {
-			const { status, mailboxId: from, uid } = identity.row;
-			const repointed = await this.messageService.repointIfPlacement(
-				messageId,
-				{ status, mailboxId: from, uid },
-				{
-					mailboxId,
-					uid: msg.uid,
-					rfc822Size: msg.size ?? 0,
-					isDeleted: false,
-				},
-			);
-			if (!repointed) return false;
-		}
+		if (!stored) return false;
 
 		// Withholding reads the pointer, so it is re-derived whenever the
 		// pointer could have changed the answer: a save into Junk, and a
 		// re-point in either direction. The reconcile both applies and lifts,
 		// so a sender whose only mail was moved out of Junk is restored by the
 		// same call that would have withheld them (#859).
-		if (sighting === "junk" || identity.kind === "Moved") {
+		if (sighting === "junk" || claim.kind === "Move") {
 			await this.addressService.reconcileJunkOnlyForMessage(
 				messageId,
 				roles.configJunkRoles,
@@ -1679,7 +1532,7 @@ export class MessageSyncService {
 			// re-saved under different `References` mints a second threadId and so
 			// a second row — not on a second mailbox, which resolves to the row
 			// that already exists (issue #320).
-			item.category,
+			stored.category,
 			msg.references,
 			hasAttachment,
 		);
@@ -1687,74 +1540,67 @@ export class MessageSyncService {
 		return true;
 	}
 
-	private async saveAddresses(
-		addressService: IAddressRepository,
-		messageId: string,
+	/**
+	 * Add what this folder says about every address on the envelope to the address
+	 * book, and return the addresses to store with the mail.
+	 *
+	 * An unusable address is dropped and the message is written anyway, and that
+	 * stays deliberate under the quarantine rules (issue #72). What is lost is one
+	 * envelope address, not the message: it is stored, listed and readable, and
+	 * its body is untouched. Setting the whole message aside over a malformed From
+	 * would take readable mail out of the mailbox to protect a display name.
+	 */
+	private async harvestAddresses(
 		accountConfigId: string,
-		addresses: ImapAddress[] | undefined,
-		role: (typeof AddressRole)[keyof typeof AddressRole],
+		envelope: ImapEnvelope,
 		sighting: AddressSighting,
-	) {
-		if (!addresses) return;
-
-		// Pre-compute address data with order indices, filtering valid addresses
-		const addressData: Array<{
-			localPart: string;
-			domain: string;
-			displayName: string;
-			order: number;
-		}> = [];
-
-		// An unusable address is dropped and the message is written anyway, and
-		// that stays deliberate under the quarantine rules (issue #72). What is
-		// lost is one envelope address, not the message: it is stored, listed and
-		// readable, and its body is untouched. Setting the whole message aside
-		// over a malformed From would take readable mail out of the mailbox to
-		// protect a display name.
-		for (let i = 0; i < addresses.length; i++) {
-			const addr = addresses[i];
-			if (!isParseableEmailAddress(addr)) continue;
-			addressData.push({
-				localPart: addr.mailbox,
-				domain: addr.host,
-				displayName: harvestedDisplayName(addr),
-				order: i,
-			});
-		}
-
-		for (const { localPart, domain, displayName, order } of addressData) {
-			const normalizedEmail = `${localPart}@${domain}`.toLowerCase();
-			const normalizedCompound =
-				`${displayName.toLowerCase()} ${normalizedEmail}`.trim();
-
-			const addressId = deriveAddressId(accountConfigId, normalizedEmail);
-
-			const addressInput = {
-				addressId,
-				accountConfigId,
-				localPart,
-				domain,
-				normalizedEmail,
-				normalizedCompound,
-				displayName,
-			};
-			if (sighting === "junk") {
-				await addressService.upsertJunkAddress(addressInput);
-			} else if (sighting === "discarded") {
-				await addressService.upsertAddress(addressInput);
-			} else {
-				await addressService.upsertCorrespondentAddress(addressInput);
+	): Promise<SightedMailWrite["addresses"]> {
+		const roles: [
+			(typeof AddressRole)[keyof typeof AddressRole],
+			ImapAddress[] | undefined,
+		][] = [
+			[AddressRole.From, envelope.from],
+			[AddressRole.Sender, envelope.sender],
+			[AddressRole.ReplyTo, envelope.replyTo],
+			[AddressRole.To, envelope.to],
+			[AddressRole.Cc, envelope.cc],
+			[AddressRole.Bcc, envelope.bcc],
+		];
+		const harvested: SightedMailWrite["addresses"] = [];
+		for (const [addressRole, addresses] of roles) {
+			for (const [addressOrder, address] of (addresses ?? []).entries()) {
+				if (!isParseableEmailAddress(address)) continue;
+				const { mailbox: localPart, host: domain } = address;
+				const displayName = harvestedDisplayName(address);
+				const normalizedEmail = `${localPart}@${domain}`.toLowerCase();
+				const addressId = deriveAddressId(accountConfigId, normalizedEmail);
+				const addressInput = {
+					addressId,
+					accountConfigId,
+					localPart,
+					domain,
+					normalizedEmail,
+					normalizedCompound:
+						`${displayName.toLowerCase()} ${normalizedEmail}`.trim(),
+					displayName,
+				};
+				if (sighting === "junk") {
+					await this.addressService.upsertJunkAddress(addressInput);
+				} else if (sighting === "discarded") {
+					await this.addressService.upsertAddress(addressInput);
+				} else {
+					await this.addressService.upsertCorrespondentAddress(addressInput);
+				}
+				harvested.push({
+					addressId,
+					displayName,
+					normalizedEmail,
+					addressRole,
+					addressOrder,
+				});
 			}
-
-			await addressService.upsertEnvelopeAddress({
-				messageId,
-				addressId,
-				displayName,
-				normalizedEmail,
-				addressRole: role,
-				addressOrder: order,
-			});
 		}
+		return harvested;
 	}
 
 	/**
@@ -1942,7 +1788,7 @@ export class MessageSyncService {
 
 /**
  * Translate the IMAP BODYSTRUCTURE for a single message into a list of
- * `BodyPartUpsertInput`s ready for `EnvelopeService.upsertBodyParts`.
+ * `BodyPartUpsertInput`s, ready to save with the message.
  * Returns an empty list when the server didn't return BODYSTRUCTURE
  * (some unusual messages, or older test fixtures).
  */

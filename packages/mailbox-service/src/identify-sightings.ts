@@ -27,6 +27,10 @@ import {
 } from "./mail-identity.js";
 import type { IImapConnection } from "./types.js";
 
+/** A stored mail whose content can be held against that of a mail on the server. */
+export type StoredMail = MailFacts &
+	Pick<MessageItem, "messageId" | "contentHash" | "bodyStorageKey">;
+
 export interface ContentComparisonDeps {
 	messageService: Pick<IMessageRepository, "update">;
 	storageService: Pick<StorageService, "retrieve">;
@@ -39,7 +43,7 @@ export interface ContentComparisonDeps {
  */
 export const storedHashOf = async (
 	deps: ContentComparisonDeps,
-	row: IdentityCandidate,
+	row: StoredMail,
 ): Promise<string | undefined> => {
 	if (row.contentHash !== undefined || row.bodyStorageKey === undefined) {
 		return row.contentHash;
@@ -56,8 +60,8 @@ export const storedHashOf = async (
 	return contentHash;
 };
 
-export type ContentMatch =
-	| { kind: "Same"; row: IdentityCandidate }
+export type ContentMatch<T extends StoredMail> =
+	| { kind: "Same"; row: T }
 	| { kind: "Different" }
 	/** The server no longer holds the mail that was to be compared. */
 	| { kind: "MailGone" };
@@ -67,12 +71,12 @@ export type ContentMatch =
  * is downloaded only when a row has a hash to hold it against. A row that has
  * neither a hash nor a stored body is the same mail when the sizes are equal.
  */
-export const matchContent = async (
+export const matchContent = async <T extends StoredMail>(
 	deps: ContentComparisonDeps,
 	mail: MailFacts,
-	rows: readonly IdentityCandidate[],
+	rows: readonly T[],
 	download: () => Promise<Buffer | null>,
-): Promise<ContentMatch> => {
+): Promise<ContentMatch<T>> => {
 	const hashes = new Map<string, string>();
 	for (const row of rows) {
 		const hash = await storedHashOf(deps, row);
@@ -111,7 +115,6 @@ export const matchContent = async (
  *   split left two rows for one mail.
  * - `ListedElsewhere`: the mail has its row in another folder and keeps it there.
  * - `Moved`: this row's mail is here now.
- * - `Arriving`: a move of our own brings the row here and writes the UID.
  * - `NewMail`: no row holds it; it takes this id.
  * - `NotYet`: the UID waits for the next round.
  */
@@ -119,7 +122,6 @@ export type SightingIdentity =
 	| { kind: "Known"; rows: MessageItem[] }
 	| { kind: "ListedElsewhere"; messageId: string }
 	| { kind: "Moved"; row: IdentityCandidate }
-	| { kind: "Arriving" }
 	| { kind: "NewMail"; messageId: string }
 	| { kind: "NotYet" };
 
@@ -163,7 +165,11 @@ const groupByUid = (rows: MessageItem[]): Map<number, MessageItem[]> => {
  * out before the first is saved.
  *
  * It reconciles and never waits (imap-mutations R2): a mail whose row has a
- * mutation in flight is stepped over or left for the next round.
+ * mutation in flight is left for the next round.
+ *
+ * An error of the store, the storage or the mail server fails the batch, and the
+ * queue retries it. `NotYet` is only for a mail that was looked at and is still
+ * undecided.
  *
  * It runs between the batch FETCH and the save, in that position on purpose: it
  * SELECTs other folders on the one connection this sync has, and opens this one
@@ -251,9 +257,6 @@ export const identifySightings = async (
 				case "Moved":
 					open.delete(verdict.row);
 					return verdict;
-				case "Arriving":
-					open.delete(verdict.row);
-					return { kind: "Arriving" };
 				case "NotYet":
 					return verdict;
 				case "NewMail":
@@ -284,19 +287,7 @@ export const identifySightings = async (
 		...unknown.filter((mail) => !inDoubt(mail)),
 		...unknown.filter(inDoubt),
 	]) {
-		const identity = await settle(mail).catch(
-			(error: unknown): SightingIdentity => {
-				deps.log.warn(
-					{
-						mailboxId,
-						uid: mail.uid,
-						error: error instanceof Error ? error.message : String(error),
-					},
-					"Could not compare a mail with its stored row; it waits for the next round",
-				);
-				return { kind: "NotYet" };
-			},
-		);
+		const identity = await settle(mail);
 		if (identity === null) created.push(mail);
 		else identities.set(mail.uid, identity);
 	}

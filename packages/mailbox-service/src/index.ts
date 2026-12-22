@@ -208,9 +208,7 @@ export {
 	MailboxCursorPausedError,
 } from "./mailbox-cursor.js";
 export {
-	type CursorRebuildMatch,
 	type CursorRebuildMatchResult,
-	type CursorRebuildRow,
 	type CursorRebuildSnapshot,
 	matchCursorRebuild,
 } from "./mailbox-cursor-rebuild.js";

@@ -127,10 +127,20 @@ describe("what a sighting of a mail is", () => {
 		);
 	});
 
+	it("is in doubt when two rows left without a trace and both look like it", () => {
+		const twin = row({ messageId: "twin" });
+		const verdict = resolve(mail(), [row(), twin], {
+			departed: ["row", "twin"],
+		});
+		assert.deepEqual(verdict, { kind: "InDoubt", rows: [row(), twin] });
+	});
+
 	it("is listed where it is filed when the folder shows a copy of everything", () => {
+		const allMail = { ...ARCHIVE, holdsEverything: true };
+		assert.equal(resolve(mail(), [row()], {}, allMail).kind, "ThisRow");
 		assert.equal(
-			resolve(mail(), [row()], {}, { ...ARCHIVE, holdsEverything: true }).kind,
-			"ThisRow",
+			resolve(mail({ rfc822Size: 101 }), [row()], {}, allMail).kind,
+			"NewMail",
 		);
 	});
 
@@ -138,14 +148,14 @@ describe("what a sighting of a mail is", () => {
 		assert.equal(resolve(mail(), [row()]).kind, "NotYet");
 	});
 
-	it("steps over a mail our own move is bringing here", () => {
+	it("waits for a mail our own move is bringing here", () => {
 		const moving = row({
 			status: "moving",
 			mailboxId: "archive",
 			originalMailboxId: "inbox",
 			originalUid: 5,
 		});
-		assert.equal(resolve(mail(), [moving]).kind, "Arriving");
+		assert.equal(resolve(mail(), [moving]).kind, "NotYet");
 		assert.equal(resolve(mail({ rfc822Size: 101 }), [moving]).kind, "NotYet");
 	});
 

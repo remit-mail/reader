@@ -1,5 +1,6 @@
-import { bareMessageId } from "@remit/data-ports/id";
-import type { MailFacts, SightedMail } from "./mail-identity.js";
+import type { RowToRebuild } from "@remit/data-ports";
+import { isValidMessageId } from "@remit/data-ports/id";
+import { likenessOf, type SightedMail } from "./mail-identity.js";
 
 /**
  * Pure matching logic for the UIDVALIDITY cursor rebuild (issue #1272).
@@ -17,145 +18,77 @@ export interface CursorRebuildSnapshot extends SightedMail {
 	internalDate: number;
 }
 
-/**
- * ThreadMessage identity + every composite-key attribute ElectroDB needs to
- * run a conditional update against the row (see `buildThreadMessageMoveUpdate`
- * in `message-move.ts` for the same pattern on a normal move). Carried
- * alongside a {@link CursorRebuildRow} purely so a match can rewrite
- * ThreadMessage.uid together with Message.uid — matching itself never reads
- * these fields.
- */
-export interface CursorRebuildThreadMessageRef {
-	accountConfigId: string;
-	threadMessageId: string;
-	sentDate: number;
-	mailboxId: string;
-	isRead: boolean;
-	isDeleted: boolean;
-	hasStars: boolean;
-	hasAttachment: boolean;
-}
-
-/** One existing row for the mailbox, as needed to match it against a snapshot. */
-export interface CursorRebuildRow extends MailFacts {
-	/** Our internal messageId (the Message row's primary key). */
-	messageId: string;
-	/** INTERNALDATE in epoch milliseconds. */
-	internalDate: number;
-	/** The row's currently-stored UID (on the old, invalid axis). */
-	uid: number;
-	/** Present when the caller wants a match to also rewrite ThreadMessage.uid. */
-	threadMessage?: CursorRebuildThreadMessageRef;
-}
-
-export interface CursorRebuildMatch {
-	messageId: string;
-	oldUid: number;
-	newUid: number;
-	/** Carried through from the matched row so the caller can rewrite
-	 * ThreadMessage.uid alongside Message.uid without a second lookup. */
-	threadMessage?: CursorRebuildThreadMessageRef;
-}
-
 export interface CursorRebuildMatchResult {
-	/** Rows matched to a server message under a different UID — rewrite in place. */
-	matched: CursorRebuildMatch[];
-	/** Server UIDs with no matching row — run through normal new-message sync. */
+	/** Rows whose mail is certain, with the UID it has now. */
+	matched: { messageId: string; uid: number; newUid: number }[];
+	/** Server UIDs with no certain row — run through normal new-message sync. */
 	newUids: number[];
-	/** Rows with no matching server message — expunged; reconcile (#1283). */
-	staleMessageIds: string[];
+	/** Rows one of the `newUids` could be; sync settles them by content. */
+	inDoubt: RowToRebuild[];
+	/** Rows no mail on the server could be — expunged (#1283). */
+	gone: RowToRebuild[];
 }
 
-const pickClosestByInternalDate = (
-	snapshot: CursorRebuildSnapshot,
-	candidates: CursorRebuildRow[],
-	consumed: Set<string>,
-): CursorRebuildRow | undefined => {
-	const available = candidates.filter((row) => !consumed.has(row.messageId));
-	if (available.length === 0) return undefined;
-	if (available.length === 1) return available[0];
-	return available.reduce((best, row) =>
-		Math.abs(row.internalDate - snapshot.internalDate) <
-		Math.abs(best.internalDate - snapshot.internalDate)
-			? row
-			: best,
-	);
-};
+type Dated = CursorRebuildSnapshot | RowToRebuild;
 
-type Dated = MailFacts & { internalDate: number };
-
-const envelopeAndSizeKey = (mail: Dated): string =>
+const envelopeAndSizeOf = (mail: Dated): string =>
 	JSON.stringify([
-		bareMessageId(mail.messageIdHeader ?? ""),
-		mail.sentDate,
+		likenessOf(mail),
 		mail.fromEmail ?? "",
 		mail.subject ?? "",
 		mail.rfc822Size,
 	]);
 
-const messageIdOrArrivalKey = (mail: Dated): string =>
-	JSON.stringify([
-		bareMessageId(mail.messageIdHeader ?? "") || mail.internalDate,
-	]);
+/**
+ * What proves that a row and a mail are the same one, the strongest first. The
+ * arrival time tells look-alikes apart. Without it, only a Message-ID proves
+ * anything.
+ */
+const PROOFS: ((mail: Dated) => string | undefined)[] = [
+	(mail) => JSON.stringify([envelopeAndSizeOf(mail), mail.internalDate]),
+	(mail) =>
+		isValidMessageId(mail.messageIdHeader)
+			? envelopeAndSizeOf(mail)
+			: undefined,
+];
 
 /**
- * Match a fresh server snapshot against the mailbox's existing rows, on the
- * envelope and size first, so two mails that share a Message-ID each keep their
- * own row. The rest is matched on the Message-ID, or on the exact INTERNALDATE
- * for a mail without one. Among equals the closest INTERNALDATE wins.
+ * Match a fresh server snapshot against the mailbox's existing rows. A proof
+ * counts only when exactly one row and one mail share it; anything less stays in
+ * doubt, because a row bound to another mail would later delete that mail.
  *
- * Pure and side-effect free: the caller is responsible for acting on the
- * three outcomes (rewrite / new-message sync / reconcile).
+ * Pure and side-effect free: the caller is responsible for acting on the outcome.
  */
 export const matchCursorRebuild = (
 	serverSnapshots: CursorRebuildSnapshot[],
-	existingRows: CursorRebuildRow[],
+	existingRows: RowToRebuild[],
 ): CursorRebuildMatchResult => {
-	const consumed = new Set<string>();
-	const rowByUid = new Map<number, CursorRebuildRow>();
+	const mails = new Set(serverSnapshots);
+	const rows = new Set(existingRows);
+	const matched: CursorRebuildMatchResult["matched"] = [];
 
-	for (const keyOf of [envelopeAndSizeKey, messageIdOrArrivalKey]) {
-		const rowsByKey = new Map<string, CursorRebuildRow[]>();
-		for (const row of existingRows) {
-			if (consumed.has(row.messageId)) continue;
-			const key = keyOf(row);
-			const rows = rowsByKey.get(key);
-			if (rows) rows.push(row);
-			else rowsByKey.set(key, [row]);
-		}
-		for (const snapshot of serverSnapshots) {
-			if (rowByUid.has(snapshot.uid)) continue;
-			const row = pickClosestByInternalDate(
-				snapshot,
-				rowsByKey.get(keyOf(snapshot)) ?? [],
-				consumed,
-			);
-			if (!row) continue;
-			consumed.add(row.messageId);
-			rowByUid.set(snapshot.uid, row);
+	for (const proofOf of PROOFS) {
+		const rowsByProof = Map.groupBy(rows, proofOf);
+		for (const [proof, sameMails] of Map.groupBy(mails, proofOf)) {
+			const sameRows = proof === undefined ? [] : rowsByProof.get(proof);
+			if (sameMails.length !== 1 || sameRows?.length !== 1) continue;
+			const [mail] = sameMails;
+			const [row] = sameRows;
+			mails.delete(mail);
+			rows.delete(row);
+			matched.push({
+				messageId: row.messageId,
+				uid: row.uid,
+				newUid: mail.uid,
+			});
 		}
 	}
 
+	const unmatched = new Set([...mails].map(likenessOf));
 	return {
-		matched: [...rowByUid].flatMap(([newUid, row]) =>
-			row.uid === newUid
-				? []
-				: [
-						{
-							messageId: row.messageId,
-							oldUid: row.uid,
-							newUid,
-							...(row.threadMessage
-								? { threadMessage: row.threadMessage }
-								: {}),
-						},
-					],
-		),
-		newUids: serverSnapshots
-			.map((snapshot) => snapshot.uid)
-			.filter((uid) => !rowByUid.has(uid)),
-		staleMessageIds: existingRows
-			.map((row) => row.messageId)
-			.filter((messageId) => !consumed.has(messageId)),
+		matched,
+		newUids: [...mails].map((mail) => mail.uid),
+		inDoubt: [...rows].filter((row) => unmatched.has(likenessOf(row))),
+		gone: [...rows].filter((row) => !unmatched.has(likenessOf(row))),
 	};
 };
