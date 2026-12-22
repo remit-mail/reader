@@ -502,6 +502,7 @@ export class MessageSyncService {
 				uidValidity: box.uidvalidity,
 				messageCount: status.messages,
 				highestModseq: status.highestModseq,
+				uidNext: status.uidNext,
 				unseenCount,
 				deletedCount,
 			});
@@ -668,7 +669,9 @@ export class MessageSyncService {
 			lastMessageSyncAt: Date.now(),
 			uidValidity: box.uidvalidity,
 			messageCount: status.messages,
-			...(enumerationComplete ? { highestModseq: status.highestModseq } : {}),
+			...(enumerationComplete
+				? { highestModseq: status.highestModseq, uidNext: status.uidNext }
+				: {}),
 			unseenCount,
 			deletedCount,
 		});
@@ -922,6 +925,7 @@ export class MessageSyncService {
 			highWaterMarkUid: coveredUids.length > 0 ? Math.max(...coveredUids) : 0,
 			lastSyncUid: backfillFrom,
 			highestModseq: complete ? status.highestModseq : "0",
+			uidNext: complete ? status.uidNext : 1,
 			lastMessageSyncAt: Date.now(),
 			messageCount: status.messages,
 			unseenCount: status.unseen,
@@ -1055,7 +1059,7 @@ export class MessageSyncService {
 		// then dropped by position, without a lookup.
 		const changed = await connection.fetchMessagesChangedSince(cursor.modseq);
 
-		const ordered = dropAppliedPrefix(orderByModseq(changed), cursor);
+		const ordered = dropAppliedPrefix(orderByModseq(changed.messages), cursor);
 		const batch = ordered.slice(0, batchSize);
 
 		// A quarantined UID stays in `batch`, so the cursor still advances over
@@ -1140,12 +1144,13 @@ export class MessageSyncService {
 
 		const { cursor: nextCursor, hasMore } = advanceChangeCursor({
 			cursor,
-			serverModseq: parseModseq(status.highestModseq),
+			serverModseq: changed.complete ? parseModseq(status.highestModseq) : 0n,
 			ordered,
 			batch,
 			failedUids,
 		});
 		const highestModseq = formatChangeCursor(nextCursor);
+		const caughtUp = changed.complete && !hasMore && failedUids.size === 0;
 
 		await this.settleHeaderWarnings(accountConfigId, mailbox, box.uidvalidity, {
 			failedUids: [...saveFailedUids, ...unusableUids],
@@ -1169,6 +1174,7 @@ export class MessageSyncService {
 
 		await this.mailboxService.update(accountId, mailboxId, {
 			highestModseq,
+			...(caughtUp ? { uidNext: status.uidNext } : {}),
 			highWaterMarkUid: newHighWaterMark,
 			lastMessageSyncAt: Date.now(),
 			uidValidity: box.uidvalidity,

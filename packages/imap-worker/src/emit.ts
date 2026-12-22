@@ -61,7 +61,7 @@ const senderFor = (type: ImapEvent["type"], queues: WorkerQueues): Send => {
 		case "PLACEMENT_MOVE_PUSH":
 			return standard(queues.messageManagement);
 		// Rides the existing flags queue (issue #1273) — this is imap-worker's OWN
-		// re-arm hint (the periodic per-mailbox sync tick catching up a marker
+		// re-arm hint (the periodic mailbox sync catching up a marker
 		// stuck `pending`), distinct from `FlagPushService`'s user-facing hint
 		// sent from the API onto the sync queue. Both land on a queue this worker
 		// already consumes; dispatch is by `type`, not by which queue delivered

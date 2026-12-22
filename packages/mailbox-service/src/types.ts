@@ -223,6 +223,15 @@ export interface MailboxSyncResult {
 	created: number;
 	updated: number;
 	deleted: number;
+	/** Folders holding something message sync has not applied yet. */
+	unsyncedMailboxIds: string[];
+}
+
+/** What CHANGEDSINCE returned. */
+export interface ImapChangedMessages {
+	messages: ImapMessage[];
+	/** False when a row came back unusable, so a change exists that `messages` does not hold. */
+	complete: boolean;
 }
 
 /**
@@ -255,7 +264,7 @@ export interface IImapConnection {
 	 * modifier in that case, which would silently turn the call into a fetch of
 	 * the entire mailbox.
 	 */
-	fetchMessagesChangedSince(sinceModseq: bigint): Promise<ImapMessage[]>;
+	fetchMessagesChangedSince(sinceModseq: bigint): Promise<ImapChangedMessages>;
 	/**
 	 * Cheap envelope-only pass for the UIDVALIDITY cursor rebuild (#1272): UID
 	 * + Message-ID + INTERNALDATE for every UID, no BODYSTRUCTURE, no flags,
