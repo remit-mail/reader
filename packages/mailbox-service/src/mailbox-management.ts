@@ -5,6 +5,7 @@ import { MailboxSyncStatus } from "@remit/domain-enums";
 import { isNoSelect } from "./attribute-mapper.js";
 import { recordedByRename } from "./mailbox-intent.js";
 import { isNotFoundError } from "./mailbox-presence.js";
+import type { MailboxDeleteEvent } from "./mailbox-queue.js";
 import {
 	FolderDeleteSettleError,
 	FolderGoneUpstreamError,
@@ -12,21 +13,13 @@ import {
 	mayBeAbsentUpstream,
 	upstreamFailureReason,
 } from "./mailbox-upstream.js";
-import type {
-	FlatMailboxInfo,
-	IImapConnection,
-	MailboxStatusRead,
-} from "./types.js";
+import type { FlatMailboxInfo, IImapConnection } from "./types.js";
 
-/** Why a delete that must not lose mail keeps the folder, if it does. */
-const reasonToKeepMail = (read: MailboxStatusRead): string | undefined => {
-	if (read.outcome === "Refused") {
-		return "The mail server did not say whether the folder is empty, so it was not deleted";
-	}
-	const { messages } = read.status;
-	if (messages === 0) return undefined;
-	return `The folder still holds ${messages} ${messages === 1 ? "message" : "messages"} on the mail server, so it was not deleted`;
-};
+/** The folder a recorded delete names, and what the delete may do to its mail. */
+export type FolderDelete = Pick<
+	MailboxDeleteEvent,
+	"path" | "uidValidity" | "requireEmpty" | "moveMailTo"
+>;
 
 /**
  * Input for creating a mailbox
@@ -739,17 +732,16 @@ export class MailboxManagementService {
 	 *
 	 * @param accountId - Account that owns the mailbox (tenant scope)
 	 * @param mailboxId - ID of the mailbox to delete
-	 * @param path - Path of the mailbox to delete
+	 * @param folder - The folder the delete was recorded for
 	 * @param getConnection - Factory to get IMAP connection
 	 */
 	syncDelete = async (
 		accountId: string,
 		mailboxId: string,
-		path: string,
+		folder: FolderDelete,
 		getConnection: () => Promise<IImapConnection>,
-		requireEmpty: boolean,
-		moveMailTo: string | null,
 	): Promise<MailboxManagementSyncResult> => {
+		const { path } = folder;
 		const standing = await this.deleteIntentStanding(accountId, mailboxId);
 		if (!standing) return { success: true };
 
@@ -764,9 +756,7 @@ export class MailboxManagementService {
 		const reasonKept = await this.issueDelete(
 			connection,
 			standing,
-			path,
-			requireEmpty,
-			moveMailTo,
+			folder,
 		).catch(async (error: unknown) => {
 			if (!mayBeAbsentUpstream(error)) throw error;
 			if (!(await this.isGoneUpstream(connection, standing, path))) throw error;
@@ -793,39 +783,18 @@ export class MailboxManagementService {
 	 * Take the folder off the server, or say why it stays. An `undefined` answer
 	 * means it is gone.
 	 *
-	 * The event carries a path, and a path can name another folder by the time a
-	 * redelivery runs. UIDVALIDITY tells the two apart, so nothing is moved or
-	 * deleted until the server has confirmed it.
+	 * DELETE takes a path, and whatever the folder there holds, including mail
+	 * Remit never synced. So the last read before it settles both which folder
+	 * that is and how much mail it holds.
 	 */
 	private issueDelete = async (
 		connection: IImapConnection,
 		standing: MailboxItem,
-		path: string,
-		requireEmpty: boolean,
-		moveMailTo: string | null,
+		folder: FolderDelete,
 	): Promise<string | undefined> => {
-		const found = await connection.readMailboxStatus(path);
-		if (found.outcome === "Refused") {
-			return (await this.isGoneUpstream(connection, standing, path))
-				? undefined
-				: "The mail server did not say which folder this is, so it was not deleted";
-		}
-		const { uidValidity, messages } = found.status;
-		if (uidValidity !== standing.uidValidity) {
-			this.log.info(
-				{
-					mailboxId: standing.mailboxId,
-					intent: "delete",
-					path,
-					stored: standing.uidValidity,
-					served: uidValidity,
-				},
-				"Another folder has taken the path, left it alone",
-			);
-			return undefined;
-		}
-
-		if (moveMailTo !== null && messages > 0) {
+		const { path, requireEmpty, moveMailTo } = folder;
+		let found = await this.findFolder(connection, standing, folder);
+		if (found.outcome === "Present" && found.messages > 0 && moveMailTo) {
 			const moveFailure = await this.moveAllMail(
 				connection,
 				path,
@@ -836,17 +805,59 @@ export class MailboxManagementService {
 					`Moving the mail in “${path}” to “${moveMailTo}” failed: ${upstreamFailureReason(error)}`,
 			);
 			if (moveFailure !== undefined) return moveFailure;
+			found = await this.findFolder(connection, standing, folder);
 		}
 
-		// DELETE takes whatever the folder holds, including mail Remit never
-		// synced, so a delete that must not lose mail asks the server first.
-		if (requireEmpty) {
-			const reason = reasonToKeepMail(await connection.readMailboxStatus(path));
-			if (reason !== undefined) return reason;
+		if (found.outcome === "Gone") return undefined;
+		if (found.outcome === "Unknown") {
+			return "The mail server did not say which folder this is, so it was not deleted";
+		}
+		const { messages } = found;
+		if (requireEmpty && messages > 0) {
+			return `The folder still holds ${messages} ${messages === 1 ? "message" : "messages"} on the mail server, so it was not deleted`;
 		}
 
 		await connection.deleteMailbox(path);
 		return undefined;
+	};
+
+	/**
+	 * Whether the path still names the folder the delete was recorded for.
+	 * Another client can create a new one there between a DELETE that landed and
+	 * the redelivery that finishes its settle, and only UIDVALIDITY tells the two
+	 * apart. 0 is not a UIDVALIDITY: the folder was never identified.
+	 */
+	private findFolder = async (
+		connection: IImapConnection,
+		standing: MailboxItem,
+		{ path, uidValidity }: FolderDelete,
+	): Promise<
+		| { outcome: "Present"; messages: number }
+		| { outcome: "Gone" }
+		| { outcome: "Unknown" }
+	> => {
+		const read = await connection.readFolderIdentity(path);
+		if (read.outcome === "Refused") {
+			const gone = await this.isGoneUpstream(connection, standing, path);
+			return { outcome: gone ? "Gone" : "Unknown" };
+		}
+		if (read.outcome === "Incomplete" || uidValidity === 0) {
+			return { outcome: "Unknown" };
+		}
+		if (read.uidValidity === uidValidity) {
+			return { outcome: "Present", messages: read.messages };
+		}
+		this.log.info(
+			{
+				mailboxId: standing.mailboxId,
+				intent: "delete",
+				path,
+				recorded: uidValidity,
+				served: read.uidValidity,
+			},
+			"Another folder has taken the path, left it alone",
+		);
+		return { outcome: "Gone" };
 	};
 
 	/**

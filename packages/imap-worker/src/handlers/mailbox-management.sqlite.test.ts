@@ -398,18 +398,76 @@ describe("deleting a folder", () => {
 		assert.equal(await w.row(message.messageId), undefined);
 	});
 
-	it("keeps a folder whose UIDVALIDITY the server will not say, even when its mail may go", async () => {
-		const { w, old, message, event } = await arrange();
-		w.imap.refusesStatus.add("Old");
+	const unidentified: Array<{ outcome: string; inject: (w: World) => void }> = [
+		{
+			outcome: "the server refuses STATUS",
+			inject: (w) => w.imap.refusesStatus.add("Old"),
+		},
+		{
+			outcome: "the server leaves UIDVALIDITY out",
+			inject: (w) => w.imap.setUidValidity("Old", 0),
+		},
+	];
+	for (const { outcome, inject } of unidentified) {
+		it(`keeps a folder when ${outcome}, even when its mail may go`, async () => {
+			const { w, old, message, event } = await arrange();
+			inject(w);
 
-		await run(w, event);
+			await run(w, event);
+
+			assert.equal(
+				(await mailbox(w, old.mailboxId))?.syncStatus,
+				MailboxSyncStatus.failed,
+			);
+			assert.ok(await w.row(message.messageId));
+			assert.deepEqual(w.imap.commands("DELETE"), []);
+		});
+	}
+
+	it("keeps a folder when the delete was queued without a UIDVALIDITY", async () => {
+		const { w, old, event } = await arrange();
+
+		await run(w, { ...event, uidValidity: 0 } as MailboxManagementEvent);
 
 		assert.equal(
 			(await mailbox(w, old.mailboxId))?.syncStatus,
 			MailboxSyncStatus.failed,
 		);
-		assert.ok(await w.row(message.messageId));
 		assert.deepEqual(w.imap.commands("DELETE"), []);
+	});
+
+	it("leaves a folder alone that takes the path while the mail is moved out", async () => {
+		const w = await store.world();
+		await w.folder("Trash");
+		const old = await w.folder("Old");
+		await w.message(old);
+		await w.client.mailboxQueue.deleteMailbox(
+			old.mailboxId,
+			w.account.accountId,
+			{ requireEmpty: true, moveMailTo: "Trash" },
+		);
+		const connection = w.imap.connection();
+		const { moveAllMessages } = connection;
+		connection.moveAllMessages = async (destination) => {
+			await moveAllMessages(destination);
+			w.imap.removeFolder("Old");
+			w.imap.addFolder("Old", { uidValidity: old.uidValidity + 1 });
+		};
+		const { disconnect } = w.scope();
+
+		await processMailboxManagement(
+			lastEvent(w, "MAILBOX_DELETE"),
+			w.ctx({
+				pool: w.connectVia(() => ({
+					getConnection: async () => connection,
+					disconnect,
+				})),
+			}),
+		);
+
+		assert.equal(await mailbox(w, old.mailboxId), undefined);
+		assert.deepEqual(w.imap.commands("DELETE"), []);
+		assert.ok(w.imap.hasFolder("Old"));
 	});
 
 	// The mailbox row is the last thing the local removal deletes, so its mail is
@@ -462,8 +520,13 @@ describe("deleting a folder", () => {
 				(await mailbox(w, old.mailboxId))?.syncStatus,
 				MailboxSyncStatus.deleting,
 			);
-			w.imap.addFolder("Old", { uidValidity: old.uidValidity + 1 });
+			const uidValidity = old.uidValidity + 1;
+			w.imap.addFolder("Old", { uidValidity });
 			w.imap.deliver("Old", mail("<recreated@example.com>"));
+			// A sync that started before the delete still writes what it read.
+			await w.client.mailbox.update(w.account.accountId, old.mailboxId, {
+				uidValidity,
+			});
 
 			await run(w, event);
 

@@ -130,6 +130,16 @@ export type MailboxStatusRead =
 	| { outcome: "Refused" };
 
 /**
+ * Which folder a path names and how much mail it holds, both from one STATUS
+ * reply. `Refused` is a server NO. `Incomplete` is a reply that leaves either
+ * value out: the folder is there, but nothing says which one it is.
+ */
+export type FolderIdentityRead =
+	| { outcome: "Read"; uidValidity: number; messages: number }
+	| { outcome: "Incomplete" }
+	| { outcome: "Refused" };
+
+/**
  * Flattened mailbox info for processing
  */
 export interface FlatMailboxInfo {
@@ -379,6 +389,8 @@ export interface IImapConnection {
 	 * than an error, for the mailbox sync that skips such a folder.
 	 */
 	readMailboxStatus(mailboxPath: string): Promise<MailboxStatusRead>;
+	/** Read which folder the path names, for a caller about to delete it. */
+	readFolderIdentity(mailboxPath: string): Promise<FolderIdentityRead>;
 	/**
 	 * Append a message to a mailbox via IMAP APPEND command.
 	 *

@@ -140,7 +140,7 @@ if (values.type === "MAILBOX_RENAME" && (!values.oldPath || !values.newPath)) {
 }
 
 // Build the event based on type
-const buildEvent = () => {
+const buildEvent = async () => {
 	switch (values.type) {
 		case "SYNC_MAILBOXES":
 			return {
@@ -189,24 +189,30 @@ const buildEvent = () => {
 				// biome-ignore lint/style/noNonNullAssertion: value is guaranteed by caller contract
 				newPath: values.newPath!,
 			};
-		case "MAILBOX_DELETE":
+		case "MAILBOX_DELETE": {
+			// biome-ignore lint/style/noNonNullAssertion: value is guaranteed by caller contract
+			const accountId = values.accountId!;
+			// biome-ignore lint/style/noNonNullAssertion: value is guaranteed by caller contract
+			const mailboxId = values.mailboxId!;
+			const client = await getClient();
+			const { uidValidity } = await client.mailbox.get(accountId, mailboxId);
 			return {
 				type: "MAILBOX_DELETE" as const,
-				// biome-ignore lint/style/noNonNullAssertion: value is guaranteed by caller contract
-				accountId: values.accountId!,
-				// biome-ignore lint/style/noNonNullAssertion: value is guaranteed by caller contract
-				mailboxId: values.mailboxId!,
+				accountId,
+				mailboxId,
 				// biome-ignore lint/style/noNonNullAssertion: value is guaranteed by caller contract
 				path: values.path!,
+				uidValidity,
 				requireEmpty: true,
 				moveMailTo: null,
 			};
+		}
 		default:
 			throw new Error(`Unknown event type: ${values.type}`);
 	}
 };
 
-const event = buildEvent();
+const event = await buildEvent();
 
 console.log(`Enqueueing ${event.type} event for account ${event.accountId}...`);
 

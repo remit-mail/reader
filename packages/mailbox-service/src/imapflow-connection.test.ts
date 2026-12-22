@@ -543,6 +543,36 @@ describe("ImapFlowConnection.getMailboxStatus", () => {
 	});
 });
 
+describe("ImapFlowConnection.readFolderIdentity", () => {
+	const answers = [
+		{
+			reply: "both values",
+			status: { path: "Old", messages: 0, uidValidity: 7n },
+			read: { outcome: "Read", uidValidity: 7, messages: 0 },
+		},
+		{
+			reply: "no UIDVALIDITY",
+			status: { path: "Old", messages: 0 },
+			read: { outcome: "Incomplete" },
+		},
+		{
+			reply: "no message count",
+			status: { path: "Old", uidValidity: 7n },
+			read: { outcome: "Incomplete" },
+		},
+	];
+	for (const { reply, status, read } of answers) {
+		it(`reads a STATUS reply with ${reply} as ${read.outcome}`, async () => {
+			const connection = buildConnectionWithClient({
+				usable: true,
+				status: async () => status,
+			});
+
+			assert.deepEqual(await connection.readFolderIdentity("Old"), read);
+		});
+	}
+});
+
 describe("ImapFlowConnection.openBox on a connection reused across operations", () => {
 	const recordingClient = () => {
 		const opens: Array<{ path: string; readOnly: boolean }> = [];

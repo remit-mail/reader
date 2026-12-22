@@ -5,10 +5,11 @@
  * Provides the same interface but uses ImapFlow under the hood.
  */
 
-import type { ImapFlow } from "imapflow";
+import type { ImapFlow, StatusQuery } from "imapflow";
 import { statusOrThrow } from "./mailbox-status.js";
 import type {
 	FlatMailboxInfo,
+	FolderIdentityRead,
 	ImapAddress,
 	ImapBoxStatus,
 	ImapChangedMessages,
@@ -1271,9 +1272,7 @@ export class ImapFlowConnection {
 	getMailboxStatus = async (mailboxPath: string): Promise<ImapMailboxStatus> =>
 		statusOrThrow(await this.readMailboxStatus(mailboxPath), mailboxPath);
 
-	readMailboxStatus = async (
-		mailboxPath: string,
-	): Promise<MailboxStatusRead> => {
+	private queryStatus = async (mailboxPath: string, query: StatusQuery) => {
 		this.ensureConnected();
 		const { client } = this;
 
@@ -1281,7 +1280,40 @@ export class ImapFlowConnection {
 			throw new Error("Not connected to IMAP server");
 		}
 
-		const status = await client.status(mailboxPath, {
+		const status = await client.status(mailboxPath, query);
+		// imapflow answers a server NO and a lost socket alike. Only a
+		// connection still usable afterwards heard a refusal.
+		if (status === false && !client.usable) {
+			throw new MailConnectionError(
+				"network",
+				`IMAP connection lost during STATUS of ${mailboxPath}`,
+			);
+		}
+		return status;
+	};
+
+	readFolderIdentity = async (
+		mailboxPath: string,
+	): Promise<FolderIdentityRead> => {
+		const status = await this.queryStatus(mailboxPath, {
+			messages: true,
+			uidValidity: true,
+		});
+		if (status === false) return { outcome: "Refused" };
+		if (!status.uidValidity || status.messages === undefined) {
+			return { outcome: "Incomplete" };
+		}
+		return {
+			outcome: "Read",
+			uidValidity: Number(status.uidValidity),
+			messages: status.messages,
+		};
+	};
+
+	readMailboxStatus = async (
+		mailboxPath: string,
+	): Promise<MailboxStatusRead> => {
+		const status = await this.queryStatus(mailboxPath, {
 			messages: true,
 			recent: true,
 			unseen: true,
@@ -1289,17 +1321,7 @@ export class ImapFlowConnection {
 			uidValidity: true,
 			highestModseq: true,
 		});
-		if (status === false) {
-			// imapflow answers a server NO and a lost socket alike. Only a
-			// connection still usable afterwards heard a refusal.
-			if (!client.usable) {
-				throw new MailConnectionError(
-					"network",
-					`IMAP connection lost during STATUS of ${mailboxPath}`,
-				);
-			}
-			return { outcome: "Refused" };
-		}
+		if (status === false) return { outcome: "Refused" };
 
 		const deletedCount = await this.countDeleted(mailboxPath);
 

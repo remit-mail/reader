@@ -2,6 +2,7 @@ import { simpleParser } from "mailparser";
 import { statusOrThrow } from "../mailbox-status.js";
 import type {
 	FlatMailboxInfo,
+	FolderIdentityRead,
 	IImapConnection,
 	ImapAddress,
 	ImapBodyStructure,
@@ -273,7 +274,7 @@ export class FakeImapServer {
 		}));
 	}
 
-	/** The server changed UIDVALIDITY without renumbering what it serves. */
+	/** The server changed UIDVALIDITY without renumbering what it serves. 0 is a server that leaves it out. */
 	setUidValidity(path: string, uidValidity: number): void {
 		this.folder(path).uidValidity = uidValidity;
 	}
@@ -699,6 +700,14 @@ export class FakeImapConnection implements IImapConnection {
 
 	getMailboxStatus = async (path: string): Promise<ImapMailboxStatus> =>
 		statusOrThrow(await this.readMailboxStatus(path), path);
+
+	readFolderIdentity = async (path: string): Promise<FolderIdentityRead> => {
+		this.server.run("STATUS", path);
+		const { uidValidity, messages } = this.server.folder(path);
+		if (this.server.refusesStatus.has(path)) return { outcome: "Refused" };
+		if (uidValidity === 0) return { outcome: "Incomplete" };
+		return { outcome: "Read", uidValidity, messages: messages.size };
+	};
 
 	readMailboxStatus = async (path: string): Promise<MailboxStatusRead> => {
 		this.server.run("STATUS", path);

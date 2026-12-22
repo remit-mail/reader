@@ -51,6 +51,12 @@ export interface MailboxDeleteEvent {
 	accountId: string;
 	mailboxId: string;
 	path: string;
+	/**
+	 * UIDVALIDITY of the folder the person asked to delete, taken when the intent
+	 * was recorded. The row's own value can move on to a folder recreated at the
+	 * path, because a sync that started before the intent still writes it.
+	 */
+	uidValidity: number;
 	/** Refuse the delete while the mail server still holds mail in the folder. */
 	requireEmpty: boolean;
 	/** Move everything the server holds in the folder here before the delete. */
@@ -359,7 +365,7 @@ export class MailboxQueueService {
 			{ from: INTENT_RECORDABLE_FROM, to: MailboxSyncStatus.deleting },
 		);
 		if (!recorded) {
-			await refuseContestedIntent(
+			return refuseContestedIntent(
 				this.mailboxService,
 				accountId,
 				mailboxId,
@@ -387,6 +393,7 @@ export class MailboxQueueService {
 			accountId,
 			mailboxId,
 			path: mailbox.fullPath,
+			uidValidity: recorded.uidValidity,
 			requireEmpty,
 			moveMailTo,
 		});
