@@ -30,12 +30,12 @@ export interface SqliteStores {
 
 export const syncStore = (
 	db: Db,
-	{ maxBoundParameters }: SqliteLimits,
+	limits: SqliteLimits,
 	run: TransactionRunner,
 ): SqliteStore<Record<string, unknown>> => ({
+	...limits,
 	db,
 	batch: syncBatch(run),
-	maxBoundParameters,
 });
 
 export const syncStores = (

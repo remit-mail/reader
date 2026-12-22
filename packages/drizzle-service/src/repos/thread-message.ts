@@ -41,18 +41,18 @@ import { threadMessageTable } from "../schema/thread-message.js";
 import { messageLabelTable } from "../schema.js";
 import type {
 	SearchIndex,
+	SearchMatch,
 	SearchPosition,
 } from "../search/thread-message-search.js";
 import { inList } from "./in-list.js";
 import {
-	bodyMatch,
 	fromContains,
-	fromMatch,
 	isNarrowableTerm,
 	listIdMatch,
-	senderMatchRank,
+	senderMatch,
 	subjectContains,
-	subjectMatch,
+	type TextCondition,
+	textCondition,
 } from "./thread-search-predicates.js";
 
 type DB = RepositoryDb;
@@ -234,10 +234,13 @@ const queryTerms = (query: string | undefined): string[] =>
 // conditions over the thread message row itself, and the label, which decides
 // where a read without text starts.
 interface SearchConditions {
-	text: SQL | undefined;
+	text: TextCondition | undefined;
 	row: SQL[];
 	label?: LabelScope;
+	sent: SentDateRange;
 }
+
+const NO_SEARCH: SearchConditions = { text: undefined, row: [], sent: {} };
 
 const sentDateConditions = (range: SentDateRange): SQL[] => [
 	...(range.sentAfter === undefined
@@ -254,14 +257,18 @@ const sentDateConditions = (range: SentDateRange): SQL[] => [
 // appears in the subject, the from fields or the body preview (AND across
 // tokens, OR across fields) — the same shape as the DynamoDB model.
 function buildSearchConditions(search: SearchOptions): SearchConditions {
-	const text: SQL[] = [];
-	if (search.subject) text.push(subjectMatch(search.subject));
-	if (search.from) text.push(fromMatch(search.from));
-	for (const token of queryTerms(search.query)) {
-		text.push(
-			sql`(${subjectMatch(token)} or ${fromMatch(token)} or ${bodyMatch(token)})`,
-		);
-	}
+	const text = textCondition([
+		...(search.subject
+			? [{ columns: ["subject"] as const, term: search.subject }]
+			: []),
+		...(search.from
+			? [{ columns: ["sender"] as const, term: search.from }]
+			: []),
+		...queryTerms(search.query).map((term) => ({
+			columns: ["subject", "sender", "body"] as const,
+			term,
+		})),
+	]);
 
 	const row: SQL[] = [];
 	if (search.muted !== undefined) {
@@ -293,11 +300,7 @@ function buildSearchConditions(search: SearchOptions): SearchConditions {
 	}
 	row.push(...sentDateConditions(search));
 
-	return {
-		text: text.length > 0 ? and(...text) : undefined,
-		row,
-		label: search.label,
-	};
+	return { text, row, label: search.label, sent: search };
 }
 
 const fieldTermCondition = (term: ThreadMessageFieldTerm): SQL => {
@@ -316,15 +319,18 @@ const fieldTermCondition = (term: ThreadMessageFieldTerm): SQL => {
 function buildFieldTermCondition(
 	terms: readonly ThreadMessageFieldTerm[],
 	operator: "and" | "or",
-): SQL | undefined {
+): TextCondition | undefined {
 	const narrowable = terms.filter((term) => isNarrowableTerm(term.contains));
 	if (operator === "or" && narrowable.length !== terms.length) return undefined;
 	const conditions = narrowable.map(fieldTermCondition);
 	if (conditions.length === 0) return undefined;
-	return operator === "or" ? or(...conditions) : and(...conditions);
+	return {
+		words: [],
+		scan: operator === "or" ? or(...conditions) : and(...conditions),
+	};
 }
 
-const CANDIDATES_PER_READ = 500;
+const MATCHES_PER_COUNT_READ = 500;
 
 /**
  * Where a count over a text search stops. Without text a count is one
@@ -336,8 +342,11 @@ export const TEXT_SEARCH_COUNT_CAP = 1000;
 interface PageQuery {
 	accountConfigId: string;
 	mailboxIds?: readonly string[];
-	text: SQL | undefined;
-	rank?: SQL<number>;
+	text: TextCondition | undefined;
+	/** The matches to list before the others, in the search index's terms. */
+	first?: string;
+	/** The range `row` holds, for the search index to start and stop at. */
+	sent: SentDateRange;
 	row: Array<SQL | undefined>;
 	label?: LabelScope;
 	order: "asc" | "desc";
@@ -529,9 +538,8 @@ export class DrizzleThreadMessageRepository
 	/**
 	 * One page of rows in date order (ranked first when asked). Without a text
 	 * condition it reads the mail database alone. With one, the search
-	 * index finds, scopes and orders the matches and hands over a page of ids at
-	 * a time; the mail database keeps the ones its own conditions accept, until
-	 * the page is full or the matches run out.
+	 * index hands over the matches in order and the mail database keeps the ones
+	 * its own conditions accept, until the page is full or the matches run out.
 	 */
 	private async page(query: PageQuery): Promise<RankedRow[]> {
 		if (!query.text) {
@@ -540,76 +548,51 @@ export class DrizzleThreadMessageRepository
 		}
 
 		const page: RankedRow[] = [];
-		await this.eachMatch({ ...query, text: query.text }, (rows) => {
-			page.push(...rows.slice(0, query.limit - page.length));
-			return page.length < query.limit;
-		});
+		const { text, limit } = query;
+		for await (const matches of this.search.matches({
+			...query,
+			text,
+			expected: limit,
+		})) {
+			const rows = await this.matchedRows(query, matches);
+			const byId = new Map(rows.map((row) => [row.threadMessageId, row]));
+			for (const { threadMessageId, rank } of matches) {
+				const row = byId.get(threadMessageId);
+				if (row) page.push({ ...row, rank });
+				if (page.length === limit) return page;
+			}
+		}
 		return page;
 	}
 
 	/**
-	 * Walk every match of a text query in order, a page of candidates at a
-	 * time, handing each page's accepted rows to `visit` until it returns false.
-	 */
-	/**
-	 * The mail rows behind one page of candidates, kept to the query's folder
-	 * scope and row conditions: a candidate the index still holds for a row
-	 * that has since moved folders, or gone, does not come back.
+	 * The mail rows behind the matches of one read, kept to the query's folder
+	 * scope and row conditions: a match the index still holds for a row
+	 * that has since moved folders, or gone, does not come back. The matches come
+	 * first in a CROSS JOIN, an order SQLite keeps, so each row is looked up by
+	 * its id. Given the choice, SQLite reads whole folders or date ranges and
+	 * compares the ids last.
 	 */
 	private matchedRows(
 		query: Omit<PageQuery, "limit" | "text" | "after" | "order">,
-		ids: readonly string[],
-	) {
-		return and(
-			eq(threadMessageTable.accountConfigId, query.accountConfigId),
-			inList(threadMessageTable.threadMessageId, ids),
-			query.mailboxIds
-				? inList(threadMessageTable.mailboxId, query.mailboxIds)
-				: undefined,
-			query.label ? inLabel(query.label) : undefined,
-			...query.row,
-		);
-	}
-
-	/**
-	 * Walk every match of a text query in order, a page of candidates at a
-	 * time, handing each page's accepted rows to `visit` until it returns false.
-	 */
-	private async eachMatch(
-		query: Omit<PageQuery, "limit" | "text"> & { text: SQL },
-		visit: (rows: RankedRow[]) => boolean,
-	): Promise<void> {
-		let after = query.after;
-		for (;;) {
-			const candidates = await this.search.candidates({
-				accountConfigId: query.accountConfigId,
-				mailboxIds: query.mailboxIds,
-				where: query.text,
-				rank: query.rank,
-				order: query.order,
-				after,
-				limit: CANDIDATES_PER_READ,
-			});
-			const last = candidates.at(-1);
-			if (!last) return;
-			const rows = await this.db
-				.select()
-				.from(threadMessageTable)
-				.where(
-					this.matchedRows(
-						query,
-						candidates.map((candidate) => candidate.threadMessageId),
-					),
-				);
-			const byId = new Map(rows.map((row) => [row.threadMessageId, row]));
-			const accepted = candidates.flatMap((candidate) => {
-				const row = byId.get(candidate.threadMessageId);
-				return row ? [{ ...row, rank: candidate.rank }] : [];
-			});
-			if (!visit(accepted)) return;
-			if (candidates.length < CANDIDATES_PER_READ) return;
-			after = last;
-		}
+		matches: readonly SearchMatch[],
+	): PromiseLike<Row[]> {
+		const ids = matches.map((match) => match.threadMessageId);
+		return this.db
+			.select(getTableColumns(threadMessageTable))
+			.from(sql`json_each(${JSON.stringify(ids)}) matched`)
+			.crossJoin(threadMessageTable)
+			.where(
+				and(
+					eq(threadMessageTable.accountConfigId, query.accountConfigId),
+					eq(threadMessageTable.threadMessageId, sql`matched.value`),
+					query.mailboxIds
+						? inList(threadMessageTable.mailboxId, query.mailboxIds)
+						: undefined,
+					query.label ? inLabel(query.label) : undefined,
+					...query.row,
+				),
+			);
 	}
 
 	/**
@@ -667,8 +650,8 @@ export class DrizzleThreadMessageRepository
 
 	/**
 	 * How many rows a search accepts, or how many conversations they belong to.
-	 * Without a text condition it is one COUNT; with one it walks the matches,
-	 * reading only their thread ids, and stops at {@link TEXT_SEARCH_COUNT_CAP}.
+	 * Without a text condition it is one COUNT; with one it walks the matches and
+	 * stops at {@link TEXT_SEARCH_COUNT_CAP}.
 	 */
 	private async countMatches(
 		query: Omit<PageQuery, "limit" | "after" | "order"> & {
@@ -709,33 +692,18 @@ export class DrizzleThreadMessageRepository
 		}
 		const threads = new Set<string>();
 		let rows = 0;
-		let after: SearchPosition | null = query.after ?? null;
-		for (;;) {
-			const candidates = await this.search.candidates({
-				accountConfigId: query.accountConfigId,
-				mailboxIds: query.mailboxIds,
-				where: query.text,
-				order: "desc",
-				after,
-				limit: CANDIDATES_PER_READ,
-			});
-			const last = candidates.at(-1);
-			if (!last) break;
-			const matched = await this.db
-				.select({ threadId: threadMessageTable.threadId })
-				.from(threadMessageTable)
-				.where(
-					this.matchedRows(
-						query,
-						candidates.map((candidate) => candidate.threadMessageId),
-					),
-				);
+		for await (const matches of this.search.matches({
+			...query,
+			text: query.text,
+			order: "desc",
+			after: query.after ?? null,
+			expected: MATCHES_PER_COUNT_READ,
+		})) {
+			const matched = await this.matchedRows(query, matches);
 			rows += matched.length;
 			for (const row of matched) threads.add(row.threadId);
 			const counted = unit === "threads" ? threads.size : rows;
 			if (counted >= TEXT_SEARCH_COUNT_CAP) return TEXT_SEARCH_COUNT_CAP;
-			if (candidates.length < CANDIDATES_PER_READ) break;
-			after = last;
 		}
 		return unit === "threads" ? threads.size : rows;
 	}
@@ -969,7 +937,7 @@ export class DrizzleThreadMessageRepository
 	): Promise<ResultList<ThreadMessageItem>> {
 		const search = options?.search
 			? buildSearchConditions(options.search)
-			: { text: undefined, row: [], label: undefined };
+			: NO_SEARCH;
 		const rows = await this.page({
 			accountConfigId,
 			mailboxIds: options?.inboxMailboxIds?.size
@@ -977,6 +945,7 @@ export class DrizzleThreadMessageRepository
 				: undefined,
 			text: search.text,
 			label: search.label,
+			sent: search.sent,
 			row: [
 				options?.excludeDeleted
 					? eq(threadMessageTable.isDeleted, false)
@@ -1026,7 +995,6 @@ export class DrizzleThreadMessageRepository
 		const cursor = options?.continuationToken
 			? decodeSearchCursor(options.continuationToken)
 			: null;
-		const terms = queryTerms(search.query);
 		const conditions = buildSearchConditions(search);
 
 		const rows = await this.page({
@@ -1036,7 +1004,8 @@ export class DrizzleThreadMessageRepository
 				: undefined,
 			text: conditions.text,
 			label: conditions.label,
-			rank: terms.length > 0 ? senderMatchRank(terms) : undefined,
+			sent: conditions.sent,
+			first: senderMatch(queryTerms(search.query)),
 			row: [
 				options?.excludeDeleted
 					? eq(threadMessageTable.isDeleted, false)
@@ -1087,6 +1056,7 @@ export class DrizzleThreadMessageRepository
 			accountConfigId,
 			mailboxIds: options?.mailboxIds,
 			text: buildFieldTermCondition(terms, options?.operator ?? "and"),
+			sent: options ?? {},
 			row: [
 				options?.excludeDeleted
 					? eq(threadMessageTable.isDeleted, false)
@@ -1138,6 +1108,7 @@ export class DrizzleThreadMessageRepository
 				accountConfigId,
 				mailboxIds: options.mailboxIds,
 				text: buildFieldTermCondition(terms, options.operator ?? "and"),
+				sent: options,
 				row: [
 					options.excludeDeleted
 						? eq(threadMessageTable.isDeleted, false)
@@ -1183,6 +1154,7 @@ export class DrizzleThreadMessageRepository
 					: undefined,
 				text: conditions.text,
 				label: conditions.label,
+				sent: conditions.sent,
 				row: [
 					options?.excludeDeleted
 						? eq(threadMessageTable.isDeleted, false)
@@ -1231,7 +1203,7 @@ export class DrizzleThreadMessageRepository
 		const limit = options?.limit ?? DEFAULT_LIST_LIMIT;
 		const search = options?.search
 			? buildSearchConditions(options.search)
-			: { text: undefined, row: [], label: undefined };
+			: NO_SEARCH;
 		const rows = await this.page({
 			accountConfigId,
 			mailboxIds: options?.mailboxIds?.size
@@ -1239,6 +1211,7 @@ export class DrizzleThreadMessageRepository
 				: undefined,
 			text: search.text,
 			label: search.label,
+			sent: search.sent,
 			row: [
 				eq(threadMessageTable.hasStars, true),
 				options?.excludeDeleted
@@ -1523,6 +1496,7 @@ export class DrizzleThreadMessageRepository
 			mailboxIds: [mailboxId],
 			text: conditions.text,
 			label: conditions.label,
+			sent: conditions.sent,
 			row: [
 				options?.excludeDeleted
 					? eq(threadMessageTable.isDeleted, false)
@@ -1580,6 +1554,7 @@ export class DrizzleThreadMessageRepository
 			mailboxIds: [mailboxId],
 			text: conditions.text,
 			label: conditions.label,
+			sent: conditions.sent,
 			row: [
 				options?.excludeDeleted
 					? eq(threadMessageTable.isDeleted, false)
@@ -1628,6 +1603,7 @@ export class DrizzleThreadMessageRepository
 				mailboxIds: [mailboxId],
 				text: conditions.text,
 				label: conditions.label,
+				sent: conditions.sent,
 				row: [
 					options?.excludeDeleted
 						? eq(threadMessageTable.isDeleted, false)

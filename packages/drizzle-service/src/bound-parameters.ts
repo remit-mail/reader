@@ -3,10 +3,16 @@ import { getTableColumns, type Table } from "drizzle-orm";
 export interface SqliteLimits {
 	/** The most parameters the host's SQLite binds in one statement: 32766 on node:sqlite, 100 on D1 and Durable Object storage. */
 	maxBoundParameters: number;
+	/** The most matches one read of the search index returns; their ids travel to the mail database in one parameter, about 30 bytes each. */
+	searchMatchesPerRead: number;
+	/** How many documents one write to the search index replaces, all in one batch. */
+	searchDocumentsPerWrite: number;
 }
 
 export const NODE_SQLITE_LIMITS: SqliteLimits = {
 	maxBoundParameters: 32766,
+	searchMatchesPerRead: 8000,
+	searchDocumentsPerWrite: 300,
 };
 
 export const chunk = <T>(items: readonly T[], size: number): T[][] => {
