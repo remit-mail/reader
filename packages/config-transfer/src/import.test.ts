@@ -1899,25 +1899,43 @@ test("a filter that changes before every write stops the merge and is named", as
 	const store = emptyStore();
 	const file = await exportSource();
 	await apply(store, file);
+	const { filterId, name, priority } = await invoicesOf(store);
+	const changes = [
+		{ state: "Active", disabledReason: "None" },
+		{ state: "Disabled", disabledReason: "UserDisabled" },
+	] as const;
 	const deps = depsOf(store, TARGET_CONFIG_ID);
+	const { filter } = deps.repositories;
 	let writes = 0;
+	let last: FilterItem | undefined;
 	const outcome = await importConfig(
 		{
 			...deps,
 			repositories: {
 				...deps.repositories,
 				filter: {
-					...deps.repositories.filter,
-					updateUnchanged: async () => {
-						writes++;
-						return false;
+					...filter,
+					updateUnchanged: async (...args) => {
+						const change = changes[writes++];
+						assert.ok(change, "a third write");
+						last = await store.sql.filter.update(
+							TARGET_CONFIG_ID,
+							filterId,
+							change,
+						);
+						return filter.updateUnchanged(...args);
 					},
 				},
 			},
 		},
 		{
 			accountConfigId: TARGET_CONFIG_ID,
-			document: file,
+			document: {
+				...file,
+				filters: file.filters
+					.filter((entry) => entry.name === name)
+					.map((entry) => ({ ...entry, priority: priority + 7 })),
+			},
 			mode: "apply",
 			onExisting: "merge",
 		},
@@ -1925,8 +1943,10 @@ test("a filter that changes before every write stops the merge and is named", as
 
 	const [error] = reportOf(outcome).errors;
 	assert.equal(error?.code, "import_write_failed");
-	assert.match(error?.message ?? "", /kept changing/);
-	assert.equal(writes, 10);
+	assert.ok(error?.message.includes(`"${name}"`));
+	assert.equal(writes, 2);
+	assert.equal(last?.disabledReason, "UserDisabled");
+	assert.deepEqual(await invoicesOf(store), last);
 });
 
 /** Merge a version 3 file, and run `between` right before it writes a filter. */

@@ -45,13 +45,6 @@ import {
 /** The named sentinel a Filter carries for "no action of this kind". */
 const NO_ACTION = "None";
 
-/** How often a merge reads a filter again that changes before it is written. */
-const MERGE_ATTEMPTS = 10;
-const MERGE_BACKOFF_MS = 10;
-
-const delay = (ms: number): Promise<void> =>
-	new Promise((resolve) => setTimeout(resolve, ms));
-
 export interface ImportConfigInput {
 	accountConfigId: string;
 	document: unknown;
@@ -635,25 +628,26 @@ const applyDocument = async (
 			);
 			return landing;
 		};
-		/** Lands on the filter as stored, read again when it changed in between. */
-		const merge = async (read: FilterItem): Promise<FilterLanding> => {
-			let current = read;
-			for (let attempt = 1; attempt <= MERGE_ATTEMPTS; attempt++) {
-				const { landing, input, awaitedFolder } = landOn(current);
-				if (
-					await repositories.filter.updateUnchanged(
-						current,
-						input,
-						awaitedFolder,
-					)
-				)
-					return landing;
-				await delay(attempt * MERGE_BACKOFF_MS);
-				current = await repositories.filter.get(accountConfigId, read.filterId);
-			}
-			throw new Error(
-				`the filter kept changing while it was merged, ${MERGE_ATTEMPTS} times`,
+		const writeOver = async (
+			current: FilterItem,
+		): Promise<FilterLanding | undefined> => {
+			const { landing, input, awaitedFolder } = landOn(current);
+			const written = await repositories.filter.updateUnchanged(
+				current,
+				input,
+				awaitedFolder,
 			);
+			return written ? landing : undefined;
+		};
+		/** Lands on the filter as stored, read once more when it changed in between. */
+		const merge = async (read: FilterItem): Promise<FilterLanding> => {
+			const landing =
+				(await writeOver(read)) ??
+				(await writeOver(
+					await repositories.filter.get(accountConfigId, read.filterId),
+				));
+			if (!landing) throw new Error("it kept changing while it was merged");
+			return landing;
 		};
 		const landing = await write(ConfigImportSection.Filters, filter.name, () =>
 			held ? merge(held) : create(),
