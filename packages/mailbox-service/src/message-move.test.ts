@@ -40,13 +40,7 @@ import {
 	syncFolder,
 } from "./test-helpers/test-store.js";
 
-type TrashSetup =
-	| "flagged"
-	| "detected"
-	| "proposed"
-	| "none"
-	| "appointed"
-	| "stale";
+type TrashSetup = "flagged" | "proposed" | "none" | "appointed" | "stale";
 
 let store: Store;
 let capture: RecordingQueue;
@@ -90,10 +84,9 @@ const world = async (setup: TrashSetup = "flagged") => {
 			specialUse: "Trash",
 		});
 	}
-	if (setup === "proposed" || setup === "detected") {
+	if (setup === "proposed") {
 		trash = await seedMailbox(store, account, "Trash");
-		if (setup === "proposed")
-			await seedMailbox(store, account, "INBOX/Prullenbak");
+		await seedMailbox(store, account, "INBOX/Prullenbak");
 	}
 	if (setup === "appointed") {
 		await seedMailbox(store, account, "Deleted");
@@ -440,39 +433,20 @@ describe("deleting a message", () => {
 		);
 	});
 
-	it("expunges a message already in a confirmed Trash", async () => {
+	it("moves the rest of a batch and leaves the message already in Trash", async () => {
 		await world("flagged");
-		const messageId = await rowIn(trash as MailboxItem, 5);
+		const listed = await rowIn(inbox, 5);
+		const trashed = await rowIn(trash as MailboxItem, 5);
+		const before = await row(trashed);
 
-		await remove([messageId]);
+		const { refusedMessageIds } = await remove([listed, trashed]);
 
+		assert.deepEqual(refusedMessageIds, [trashed]);
+		assert.deepEqual(await row(trashed), before);
 		assert.deepEqual(
-			queue.map((event) => event.body.operation),
-			["permanent_delete"],
+			queue.map((event) => [event.body.operation, event.body.messageId]),
+			[["move_to_trash", listed]],
 		);
-	});
-
-	it("expunges a message already in a Detected Trash", async () => {
-		await world("detected");
-		const messageId = await rowIn(trash as MailboxItem, 5);
-		await remove([messageId]);
-		assert.deepEqual(
-			queue.map((event) => event.body.operation),
-			["permanent_delete"],
-		);
-	});
-
-	it("refuses to expunge from an ambiguous Proposed Trash", async () => {
-		await world("proposed");
-		const messageId = await rowIn(trash as MailboxItem, 5);
-
-		await assert.rejects(
-			remove([messageId]),
-			(thrown: unknown) =>
-				thrown instanceof UnconfirmedTrashMailboxError &&
-				thrown.publicApiError?.details?.reason === "unconfirmed",
-		);
-		assert.equal(queue.length, 0);
 	});
 
 	it("withholds a sender whose only other mail is in Junk once this one is in Trash", async () => {

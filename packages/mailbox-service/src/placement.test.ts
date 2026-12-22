@@ -261,16 +261,13 @@ describe("a user mutation writes only against the placement it read", () => {
 	for (const source of ["INBOX", "Trash"] as const) {
 		it(`reports a delete out of ${source} it could not claim`, async () => {
 			const messageId = await rowIn(source === "Trash" ? trash : inbox, 42);
-			beforeNext(
-				store.mailboxSpecialUse,
-				"resolveTrashRole",
-				settleElsewhere(messageId),
-			);
+			beforeNext(store.mailbox, "get", settleElsewhere(messageId));
 
 			const { refusedMessageIds } = await userMoves().deleteMessages(
 				account.accountConfigId,
 				[messageId],
 				account.accountId,
+				{ permanent: source === "Trash" },
 			);
 
 			assert.deepEqual(refusedMessageIds, [messageId]);
