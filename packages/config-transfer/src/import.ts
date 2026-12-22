@@ -45,6 +45,13 @@ import {
 /** The named sentinel a Filter carries for "no action of this kind". */
 const NO_ACTION = "None";
 
+/** How often a merge reads a filter again that changes before it is written. */
+const MERGE_ATTEMPTS = 10;
+const MERGE_BACKOFF_MS = 10;
+
+const delay = (ms: number): Promise<void> =>
+	new Promise((resolve) => setTimeout(resolve, ms));
+
 export interface ImportConfigInput {
 	accountConfigId: string;
 	document: unknown;
@@ -592,51 +599,64 @@ const applyDocument = async (
 
 	for (const filter of document.filters) {
 		const held = existingFilterByName.get(filter.name);
-		const writeOver = async (
-			current: FilterItem | undefined,
-		): Promise<FilterLanding> => {
+		const fields = {
+			name: filter.name,
+			scope: filter.scope,
+			expiresAt: filter.expiresAt ?? undefined,
+			ttl: deriveFilterTtl(filter.scope, filter.expiresAt ?? undefined),
+			rule: narrowFromDomainRule(filter.rule),
+			priority: filter.priority,
+			stop: filter.stop,
+			actionLabelId:
+				filter.actionLabelName === null
+					? NO_ACTION
+					: (labelIdByName.get(filter.actionLabelName) ?? NO_ACTION),
+		};
+		const landOn = (current: FilterItem | undefined) => {
 			const landing = landFilter(filter, current, foldersOf);
 			const { pendingFolder, ...landed } = landing;
-			const fields = {
-				name: filter.name,
-				scope: filter.scope,
-				expiresAt: filter.expiresAt ?? undefined,
-				ttl: deriveFilterTtl(filter.scope, filter.expiresAt ?? undefined),
-				rule: narrowFromDomainRule(filter.rule),
-				priority: filter.priority,
-				stop: filter.stop,
-				actionLabelId:
-					filter.actionLabelName === null
-						? NO_ACTION
-						: (labelIdByName.get(filter.actionLabelName) ?? NO_ACTION),
-				...landed,
+			return {
+				landing,
+				input: { ...fields, ...landed },
+				awaitedFolder: pendingFolder && {
+					importId,
+					accountId:
+						liveAccountId.get(pendingFolder.accountId) ??
+						pendingFolder.accountId,
+					folderPath: pendingFolder.folderPath,
+				},
 			};
-			const awaitedFolder = pendingFolder && {
-				importId,
-				accountId:
-					liveAccountId.get(pendingFolder.accountId) ?? pendingFolder.accountId,
-				folderPath: pendingFolder.folderPath,
-			};
-			if (!current) {
-				await repositories.filter.create(
-					{ accountConfigId, ...fields },
-					awaitedFolder ?? undefined,
-				);
-				return landing;
-			}
-			const written = await repositories.filter.updateUnchanged(
-				current,
-				fields,
-				awaitedFolder,
+		};
+		const create = async (): Promise<FilterLanding> => {
+			const { landing, input, awaitedFolder } = landOn(undefined);
+			await repositories.filter.create(
+				{ accountConfigId, ...input },
+				awaitedFolder ?? undefined,
 			);
-			if (written) return landing;
-			// The user or a folder sync changed it in between: land on what is there now.
-			return writeOver(
-				await repositories.filter.get(accountConfigId, current.filterId),
+			return landing;
+		};
+		/** Lands on the filter as stored, read again when it changed in between. */
+		const merge = async (read: FilterItem): Promise<FilterLanding> => {
+			let current = read;
+			for (let attempt = 1; attempt <= MERGE_ATTEMPTS; attempt++) {
+				const { landing, input, awaitedFolder } = landOn(current);
+				if (
+					await repositories.filter.updateUnchanged(
+						current,
+						input,
+						awaitedFolder,
+					)
+				)
+					return landing;
+				await delay(attempt * MERGE_BACKOFF_MS);
+				current = await repositories.filter.get(accountConfigId, read.filterId);
+			}
+			throw new Error(
+				`the filter kept changing while it was merged, ${MERGE_ATTEMPTS} times`,
 			);
 		};
 		const landing = await write(ConfigImportSection.Filters, filter.name, () =>
-			writeOver(held),
+			held ? merge(held) : create(),
 		);
 
 		const { reason, warnings: folderWarnings } = filterReport(

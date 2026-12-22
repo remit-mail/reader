@@ -180,16 +180,6 @@ export class FilterRepo implements IFilterRepository {
 		];
 	}
 
-	/** Holds once a write of `input` over `read` has landed. */
-	private isWritten(read: FilterItem, input: UpdateFilterInput): SQL {
-		return exists(
-			this.db
-				.select({ held: sql`1` })
-				.from(filterTable)
-				.where(isUnchanged({ ...read, ...input })),
-		);
-	}
-
 	/**
 	 * `ruleChangedAt` and `actionChangedAt` are both set to the same instant as
 	 * creation: a new filter's predicate/action (and its scope/expiry) are, by
@@ -292,25 +282,35 @@ export class FilterRepo implements IFilterRepository {
 		return rowToFilter(row);
 	}
 
+	/**
+	 * The references go first: they and the filter are written on the same
+	 * condition, the filter as it still stands before its own write.
+	 */
 	async updateUnchanged(
 		read: FilterItem,
 		input: UpdateFilterInput,
 		awaitedFolder: AwaitedFilterFolder | null,
 	): Promise<boolean> {
-		const [written] = await this.batch([
+		const isStillAsRead = exists(
+			this.db
+				.select({ held: sql`1` })
+				.from(filterTable)
+				.where(isUnchanged(read)),
+		);
+		const results = await this.batch([
+			...this.awaitFolder(
+				read.accountConfigId,
+				read.filterId,
+				awaitedFolder,
+				isStillAsRead,
+			),
 			this.db
 				.update(filterTable)
 				.set(changedColumns(input))
 				.where(isUnchanged(read))
 				.returning({ filterId: filterTable.filterId }),
-			...this.awaitFolder(
-				read.accountConfigId,
-				read.filterId,
-				awaitedFolder,
-				this.isWritten(read, input),
-			),
-		]);
-		return written.length > 0;
+		] as const);
+		return results[results.length - 1].length > 0;
 	}
 
 	/**
@@ -352,7 +352,12 @@ export class FilterRepo implements IFilterRepository {
 						eq(configImportTable.accountConfigId, read.accountConfigId),
 						holdsRef(isRefOfFilter),
 						isAwaited,
-						this.isWritten(read, input),
+						exists(
+							this.db
+								.select({ held: sql`1` })
+								.from(filterTable)
+								.where(isUnchanged({ ...read, ...input })),
+						),
 					),
 				),
 		] as const);

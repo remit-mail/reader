@@ -1895,6 +1895,40 @@ test("a filter the user turned off while a discovery ran gets its folder and sta
 	assert.deepEqual(await awaitedFoldersOf(store, filterId), []);
 });
 
+test("a filter that changes before every write stops the merge and is named", async () => {
+	const store = emptyStore();
+	const file = await exportSource();
+	await apply(store, file);
+	const deps = depsOf(store, TARGET_CONFIG_ID);
+	let writes = 0;
+	const outcome = await importConfig(
+		{
+			...deps,
+			repositories: {
+				...deps.repositories,
+				filter: {
+					...deps.repositories.filter,
+					updateUnchanged: async () => {
+						writes++;
+						return false;
+					},
+				},
+			},
+		},
+		{
+			accountConfigId: TARGET_CONFIG_ID,
+			document: file,
+			mode: "apply",
+			onExisting: "merge",
+		},
+	);
+
+	const [error] = reportOf(outcome).errors;
+	assert.equal(error?.code, "import_write_failed");
+	assert.match(error?.message ?? "", /kept changing/);
+	assert.equal(writes, 10);
+});
+
 /** Merge a version 3 file, and run `between` right before it writes a filter. */
 const mergeOlderAround = async (
 	store: Store,
