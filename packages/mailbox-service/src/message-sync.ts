@@ -503,6 +503,7 @@ export class MessageSyncService {
 			accountId,
 			accountConfigId,
 			applicable,
+			"Rewrite",
 		);
 
 		const syncedMessages = syncedMessagesOf(outcomes);
@@ -825,7 +826,7 @@ export class MessageSyncService {
 			accountId,
 			accountConfigId,
 			applicable,
-			mailbox.highWaterMarkUid || 0,
+			"FlagsOnly",
 		);
 
 		const saveFailedUids = saveFailedUidsOf(outcomes);
@@ -968,18 +969,18 @@ export class MessageSyncService {
 	 * guardrail that stops a single unsaveable message from permanently freezing
 	 * the mailbox (#817).
 	 *
-	 * A mail this folder lists at a UID up to `finishedUid` gets its flags and
-	 * nothing else: its envelope, structure and addresses are immutable, so
-	 * writing them again for a read-state change would be pure waste. No round has
-	 * finished with a mail above it, so that one is saved and gets its body even
-	 * when an earlier round already wrote its row.
+	 * A CHANGEDSINCE round passes `FlagsOnly`: the envelope, structure and
+	 * addresses of a mail this folder already lists are immutable, so writing
+	 * them again for a read-state change would be pure waste. A listed mail
+	 * without a stored body is still saved and gets its body job, because the
+	 * round that wrote its row may have stopped before it queued one.
 	 */
 	private async applyBatch(
 		mailbox: MailboxItem,
 		accountId: string,
 		accountConfigId: string,
 		messages: EnvelopedMessage[],
-		finishedUid = 0,
+		known: "Rewrite" | "FlagsOnly",
 	): Promise<{ outcomes: BatchOutcome[]; bodiesDownloaded: number }> {
 		const roles = await this.folderRolesFor(accountId, accountConfigId);
 		const { identities, bodiesDownloaded } = await identifySightings(
@@ -1006,7 +1007,7 @@ export class MessageSyncService {
 					round,
 					msg,
 					identities.get(msg.uid) ?? { kind: "NotYet" },
-					finishedUid,
+					known,
 				).catch((error): BatchOutcome => {
 					this.log.warn(
 						{
@@ -1027,7 +1028,7 @@ export class MessageSyncService {
 		round: SyncRound,
 		msg: EnvelopedMessage,
 		identity: SightingIdentity,
-		finishedUid: number,
+		known: "Rewrite" | "FlagsOnly",
 	): Promise<BatchOutcome> {
 		const { uid } = msg;
 		const landed = (messageId: string, saved: boolean): BatchOutcome =>
@@ -1046,9 +1047,9 @@ export class MessageSyncService {
 			case "Known": {
 				const written: SyncedMessage[] = [];
 				let waiting = false;
-				for (const { messageId, status } of identity.rows) {
+				for (const { messageId, status, bodyStorageKey } of identity.rows) {
 					const listed = await this.applyFlagsTo(round, messageId, msg.flags);
-					if (listed && uid <= finishedUid) continue;
+					if (listed && known === "FlagsOnly" && bodyStorageKey) continue;
 					// A permanent delete of the release before took its row off the list.
 					// The worker gives that delete back, and only then it is listed again.
 					if (!listed && status === MessageStatus.deleting) continue;
@@ -1297,6 +1298,7 @@ export class MessageSyncService {
 			accountId,
 			accountConfigId,
 			applicable,
+			"Rewrite",
 		);
 		const served = new Set(applicable.map(({ uid }) => uid));
 		const saved = new Set(

@@ -102,9 +102,6 @@ const withoutBodyJob = async (w: World, mailboxId: string) => {
 	);
 };
 
-const seen = (w: World, path: string) =>
-	w.imap.store(path, w.imap.uids(path), ["\\Seen"]);
-
 const rounds: Record<string, (w: World) => Promise<string>> = {
 	"listing the folder": async (w) => {
 		const { mailboxId } = await w.folder("INBOX");
@@ -179,4 +176,21 @@ describe("a folder job cut off after any step", () => {
 			assert.deepEqual(lost, []);
 		});
 	}
+});
+
+it("queues a waiting body once while another mail holds the cursor", async () => {
+	const w = await store.world();
+	const inbox = await w.folder("INBOX");
+	const work = await w.folder("Work");
+	await w.message(inbox);
+	await w.sync(inbox.mailboxId);
+	await w.message(work, { messageIdHeader: "<held@example.com>" });
+	w.imap.removeFolder("Work");
+	w.imap.deliver("INBOX", mail("<held@example.com>"));
+	w.imap.deliver("INBOX", mail("<a@example.com>"));
+	w.queue.sent.length = 0;
+
+	for (let round = 0; round < 3; round += 1) await w.sync(inbox.mailboxId);
+
+	assert.equal(w.queued().length, 1);
 });
