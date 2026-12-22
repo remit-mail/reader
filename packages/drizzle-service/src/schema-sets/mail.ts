@@ -10,6 +10,7 @@ export {
 	domainRegistrations,
 	envelopeAddresses,
 	envelopes,
+	junkRescues,
 	labelMailboxes,
 	mailboxAttributeEntries,
 	mailboxes,
