@@ -571,7 +571,9 @@ export class DrizzleThreadMessageRepository
 	/**
 	 * The mail rows behind the matches of one read, kept to the query's folder
 	 * scope and row conditions: a match the index still holds for a row
-	 * that has since moved folders, or gone, does not come back.
+	 * that has since moved folders, or gone, does not come back. The unary plus
+	 * keeps the folder out of the planner's sight. Without it SQLite reads every
+	 * row of those folders and leaves the ids for last.
 	 */
 	private matchedRows(
 		query: Omit<PageQuery, "limit" | "text" | "after" | "order">,
@@ -584,7 +586,7 @@ export class DrizzleThreadMessageRepository
 				matches.map((match) => match.threadMessageId),
 			),
 			query.mailboxIds
-				? inList(threadMessageTable.mailboxId, query.mailboxIds)
+				? sql`+${inList(threadMessageTable.mailboxId, query.mailboxIds)}`
 				: undefined,
 			query.label ? inLabel(query.label) : undefined,
 			...query.row,

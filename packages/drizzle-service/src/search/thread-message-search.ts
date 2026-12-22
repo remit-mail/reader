@@ -85,6 +85,10 @@ const anyId = (
 const allOf = (expressions: readonly string[]): string =>
 	expressions.map((expression) => `(${expression})`).join(" AND ");
 
+// Every driver binds a number as a float, and FTS5 starts at a bound only when it
+// is an integer; it reads from the first match otherwise.
+const boundRowid = (value: number): SQL => sql`cast(${value} as integer)`;
+
 const matching = (expression: string): SQL =>
 	sql`${threadMessageSearchTable} match ${expression}`;
 
@@ -298,8 +302,8 @@ export class SearchIndex {
 			.where(
 				and(
 					matching(expression),
-					gt(table.rowid, descending ? oldest : (past ?? oldest)),
-					lt(table.rowid, descending ? (past ?? newest) : newest),
+					gt(table.rowid, boundRowid(descending ? oldest : (past ?? oldest))),
+					lt(table.rowid, boundRowid(descending ? (past ?? newest) : newest)),
 					eq(table.accountConfigId, query.accountConfigId),
 					query.mailboxIds
 						? inList(table.mailboxId, query.mailboxIds)
