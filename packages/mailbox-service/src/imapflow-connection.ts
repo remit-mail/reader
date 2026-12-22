@@ -91,8 +91,6 @@ const VALUE_CRITERIA: Record<string, string> = {
 	SUBJECT: "subject",
 	SINCE: "since",
 	BEFORE: "before",
-	LARGER: "larger",
-	SMALLER: "smaller",
 };
 
 const unsupported = (criterion: unknown): Error =>
@@ -761,17 +759,12 @@ export class ImapFlowConnection {
 			throw new Error("No mailbox selected");
 		}
 
-		const result = await client.download(String(uid), undefined, {
-			uid: true,
-		});
-
-		if (result?.content) {
-			const chunks: Buffer[] = [];
-			for await (const chunk of result.content) {
-				chunks.push(chunk);
-			}
-			return Buffer.concat(chunks);
-		}
+		const message = await client.fetchOne(
+			String(uid),
+			{ uid: true, source: true },
+			{ uid: true },
+		);
+		if (message && message.source) return message.source;
 
 		if (!client.usable || !client.mailbox) {
 			throw new MailConnectionError(

@@ -2,6 +2,8 @@ import { ApiClient, waitFor } from "../src/api.js";
 import { expect, test } from "../src/fixtures.js";
 import {
 	appendMessages,
+	appendRawMessage,
+	expungeServerMessage,
 	moveServerMessage,
 	serverUidsForSubject,
 	waitForServerMailbox,
@@ -13,6 +15,8 @@ const STAMP = Date.now();
 const SYNCED_SUBJECT = `Rescued before the request ${STAMP}`;
 const QUEUED_SUBJECT = `Rescued before the erase ${STAMP}`;
 const ERASED_SUBJECT = `Still in Trash ${STAMP}`;
+const REFILED_SUBJECT = `Filed again before the erase ${STAMP}`;
+const ERASED_LATER_SUBJECT = `Still in Trash after that ${STAMP}`;
 
 /** Issue #1734: the user confirms an erase in Trash, and another client moves the mail out. */
 test.describe("A permanent delete of a message that has left Trash", () => {
@@ -93,5 +97,54 @@ test.describe("A permanent delete of a message that has left Trash", () => {
 				await serverUidsForSubject(run.imapUser, "INBOX", subject),
 			).toHaveLength(1);
 		}
+	});
+
+	// The server decodes a header before it searches, so it does not find this Date
+	// as it was written. Nor by its day of arrival, which is another one now.
+	test("keeps a message without a Message-ID that another client filed again on another day", async () => {
+		test.setTimeout(300_000);
+
+		const raw = [
+			"From: Correspondent <sender@remit.test>",
+			`To: ${run.imapUser}`,
+			`Subject: ${REFILED_SUBJECT}`,
+			"Date: Tue, 14 Nov 2023 22:13:20 +0000 (=?utf-8?Q?heure_d=27=C3=A9t=C3=A9_de_Paris?=)",
+			"",
+			"Moved with an APPEND and an EXPUNGE.",
+			"",
+		].join("\r\n");
+		await appendRawMessage(run.imapUser, raw, TRASH);
+		await appendMessages(
+			run.imapUser,
+			[{ subject: ERASED_LATER_SUBJECT }],
+			TRASH,
+		);
+		await api.completeSyncRound(run.accountId);
+		for (const subject of [REFILED_SUBJECT, ERASED_LATER_SUBJECT]) {
+			ids.set(subject, await api.messageIdForSubject(trashId, subject));
+		}
+		// Reading it stores its body, which is all that tells it from another mail.
+		await api.getRawMessage(ids.get(REFILED_SUBJECT) ?? "");
+
+		await appendRawMessage(
+			run.imapUser,
+			raw,
+			"INBOX",
+			new Date("2024-02-01T12:00:00Z"),
+		);
+		await expungeServerMessage(run.imapUser, TRASH, REFILED_SUBJECT);
+		await erase(REFILED_SUBJECT);
+		await erase(ERASED_LATER_SUBJECT);
+		await waitForServerMailbox(
+			run.imapUser,
+			TRASH,
+			(subjects) => !subjects.includes(ERASED_LATER_SUBJECT),
+			{ timeoutMs: 120_000, what: "the message behind it to be erased" },
+		);
+
+		await api.completeSyncRound(run.accountId);
+		expect(await api.messageIdForSubject(run.inboxId, REFILED_SUBJECT)).toBe(
+			ids.get(REFILED_SUBJECT),
+		);
 	});
 });

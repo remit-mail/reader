@@ -39,32 +39,55 @@ export interface ContentComparisonDeps {
 	log: ExternalMoveLogger;
 }
 
-/**
- * The content hash of a stored mail. A row from before the hash existed has its
- * stored body hashed once, and keeps the result; one with no stored body has none.
- */
-export const storedHashOf = async (
-	deps: ContentComparisonDeps,
-	row: StoredMail,
-): Promise<string | undefined> => {
-	if (row.contentHash !== undefined || row.bodyStorageKey === undefined) {
-		return row.contentHash;
-	}
-	const raw = await deps.storageService
-		.retrieve(row.bodyStorageKey)
+export const storedBodyOf = async (
+	deps: Pick<ContentComparisonDeps, "storageService">,
+	{ bodyStorageKey }: Pick<StoredMail, "bodyStorageKey">,
+): Promise<Buffer | undefined> => {
+	if (bodyStorageKey === undefined) return undefined;
+	return deps.storageService
+		.retrieve(bodyStorageKey)
 		.catch((error: unknown) => {
 			if (isStorageNotFoundError(error)) return undefined;
 			throw error;
 		});
+};
+
+/**
+ * The content hash of a stored mail. A row from before the hash existed has its
+ * stored body hashed once, and keeps the result, in the store and on the object
+ * given; one with no stored body has none.
+ */
+export const storedHashOf = async (
+	deps: ContentComparisonDeps,
+	row: StoredMail,
+	readBody = () => storedBodyOf(deps, row),
+): Promise<string | undefined> => {
+	if (row.contentHash !== undefined) return row.contentHash;
+	const raw = await readBody();
 	if (raw === undefined) return undefined;
 	const contentHash = contentHashOf(raw);
 	await deps.messageService.update(row.messageId, { contentHash });
+	row.contentHash = contentHash;
 	return contentHash;
 };
+
+/**
+ * The largest mail whose content is compared. It is held whole for that, and the
+ * hosted worker has 128 MiB for everything it does.
+ */
+export const MAX_COMPARED_BYTES = 10 * 1024 * 1024;
+
+/** By the size in the envelope. A size of 0 means that the server did not say it. */
+export const isTooLargeToCompare = ({
+	rfc822Size,
+}: Pick<MailFacts, "rfc822Size">): boolean =>
+	rfc822Size === 0 || rfc822Size > MAX_COMPARED_BYTES;
 
 export type ContentMatch<T extends StoredMail> =
 	| { kind: "Same"; row: T }
 	| { kind: "Different" }
+	/** The mail is too large to compare, so any of the rows may hold it. */
+	| { kind: "Undecided" }
 	/** The server no longer holds the mail that was to be compared. */
 	| { kind: "MailGone" };
 
@@ -73,6 +96,8 @@ export type ContentMatch<T extends StoredMail> =
  * is downloaded only when a row has a hash to hold it against. A row that has
  * neither a hash nor a stored body is the same mail when the envelopes and sizes
  * are equal.
+ *
+ * The size is checked before a stored body is read or the server is asked.
  */
 export const matchContent = async <T extends StoredMail>(
 	deps: ContentComparisonDeps,
@@ -80,6 +105,15 @@ export const matchContent = async <T extends StoredMail>(
 	rows: readonly T[],
 	download: () => Promise<Buffer | null>,
 ): Promise<ContentMatch<T>> => {
+	const stored = rows.filter((row) => row.contentHash ?? row.bodyStorageKey);
+	if (stored.length > 0 && isTooLargeToCompare(mail)) {
+		deps.log.warn(
+			{ messageIds: stored.map((row) => row.messageId) },
+			"A mail is too large to compare with these rows",
+		);
+		return { kind: "Undecided" };
+	}
+
 	const hashes = new Map<string, string>();
 	for (const row of rows) {
 		const hash = await storedHashOf(deps, row);
@@ -287,6 +321,9 @@ export const identifySightings = async (
 						open.delete(match.row);
 						return { kind: "Moved", row: match.row };
 					}
+					// An `Undecided` mail gets a row of its own too, and the rows it could
+					// be stay as they are. No later round knows more, so `NotYet` would
+					// hold the folder at this mail for good.
 					for (const row of verdict.rows) rejected.add(row);
 				}
 			}

@@ -758,7 +758,7 @@ export const handleMessageDelete = async (
 						if (isOwnMail === "Unrecognisable") {
 							await refuseDelete(
 								"message_delete_unidentifiable",
-								"the message has no Message-ID and no stored body, so the mail to erase cannot be recognised",
+								"nothing Remit stored or could read tells the mail to erase from another",
 							);
 							return;
 						}

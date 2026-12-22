@@ -47,6 +47,7 @@ const arrange = async (
 		permanent?: boolean;
 		olderCopyInTrash?: boolean;
 		unnamed?: boolean;
+		body?: string;
 	} = {},
 ): Promise<Arranged> => {
 	const w = await store.world();
@@ -55,7 +56,7 @@ const arrange = async (
 		specialUse: MailboxSpecialUse.Trash,
 	});
 	const seeded = options.unnamed
-		? await w.unnamedMessage(inbox)
+		? await w.unnamedMessage(inbox, options.body)
 		: await w.message(inbox);
 	if (options.olderCopyInTrash)
 		w.imap.deliver("Trash", mail(seeded.messageIdHeader));
@@ -701,6 +702,54 @@ describe("a permanent delete", () => {
 
 		assert.deepEqual(a.w.imap.uids("INBOX"), []);
 		assert.equal(await a.w.row(a.messageId), undefined);
+	});
+
+	describe("of a mail without a Message-ID that left its folder before the delete ran", () => {
+		it("keeps the row when another client moved the mail and the server added a header", async () => {
+			const a = await arrange({ permanent: true, unnamed: true });
+			await client().message.update(a.messageId, {
+				category: MessageCategory.newsletter,
+			});
+			await a.w.folder("Archive");
+			const [{ raw }] = a.w.imap.messages("INBOX");
+			a.w.imap.expunge("INBOX", a.uid);
+			a.w.imap.deliver(
+				"Archive",
+				Buffer.concat([Buffer.from("X-Filed-By: server\r\n"), raw]),
+			);
+
+			await run(a);
+
+			assert.deepEqual(a.w.imap.commands("EXPUNGE"), []);
+			await assertNotDeleted(a);
+			assert.equal(
+				(await a.w.row(a.messageId))?.category,
+				MessageCategory.newsletter,
+			);
+		});
+
+		it("removes the row when no folder holds the mail", async () => {
+			const a = await arrange({ permanent: true, unnamed: true });
+			await a.w.folder("Archive");
+			a.w.imap.expunge("INBOX", a.uid);
+
+			await run(a);
+
+			assert.equal(await a.w.row(a.messageId), undefined);
+		});
+	});
+
+	it("gives back a mail without a Message-ID that is too large to compare", async () => {
+		const a = await arrange({
+			permanent: true,
+			unnamed: true,
+			body: "a".repeat(10 * 1024 * 1024),
+		});
+
+		await run(a);
+
+		assert.deepEqual(a.w.imap.uids("INBOX"), [a.uid]);
+		await assertNotDeleted(a);
 	});
 
 	it("erases no mail without a Message-ID that differs in its body alone", async () => {

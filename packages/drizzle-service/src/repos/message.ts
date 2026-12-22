@@ -356,6 +356,7 @@ const mailFacts = {
 	subject: sql<
 		string | null
 	>`coalesce(${threadMessageTable.subject}, ${envelopeTable.subject})`,
+	dateRaw: sql<string | null>`${envelopeTable.dateRaw}`,
 };
 
 const toMailFacts = (
@@ -367,6 +368,7 @@ const toMailFacts = (
 	sentDate: (row.sentDate as number | null) ?? undefined,
 	fromEmail: (row.fromEmail as string | null) ?? undefined,
 	subject: (row.subject as string | null) ?? undefined,
+	dateRaw: (row.dateRaw as string | null) ?? undefined,
 });
 
 const RENUMBER_BATCH_SIZE = 500;
