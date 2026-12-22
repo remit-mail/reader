@@ -284,6 +284,68 @@ export const handleMessageMove = async (
 	// gave the mail another one, and the event's names another mail now.
 	const { uid } = message;
 
+	/**
+	 * Put the row back on the pair it was moved off, and say so once.
+	 *
+	 * `metric` is the routine give-up the guard doc calls never-a-fault:
+	 * the user's move was silently dropped, which is worth counting and
+	 * not worth waking anyone for. `alert` is the give-up the server did
+	 * not settle — the row carries `failed` and an operator adjudicates.
+	 */
+	const handBackToSource = async (
+		syncStatus: MessageItem["syncStatus"],
+		signal: { alert: string } | { metric: string },
+		reason: string,
+	): Promise<void> => {
+		const context = {
+			...signal,
+			accountId,
+			messageId,
+			uid,
+			sourceMailboxId,
+			destinationMailboxId,
+			receiveCount,
+			reason,
+		};
+		if ("alert" in signal) {
+			log.error(
+				context,
+				"Move given up without a settled placement; row handed back to its source for adjudication",
+			);
+		} else {
+			log.warn(
+				context,
+				"Move not pushed to the server; row handed back to its source",
+			);
+		}
+
+		await restoreSourcePlacement(
+			{ messageService },
+			{
+				messageId,
+				sourceMailboxId,
+				uid,
+				syncStatus,
+				// Every hand-back this handler makes is a move's. Naming it on
+				// the row is what stops the reading pane calling a move that
+				// gave up a failed delete (issue #1229).
+				abandonedMutation:
+					syncStatus === MessageSyncStatus.abandoned
+						? MessageMutation.move
+						: MessageMutation.none,
+			},
+		);
+	};
+
+	if (!isAcceptedSchemaVersion(event.schemaVersion)) {
+		await handBackToSource(
+			MessageSyncStatus.abandoned,
+			{ alert: "message_move_unknown_schema_version" },
+			"event was minted under an unknown contract",
+		);
+		return;
+	}
+
 	await withOAuthLifecycle(
 		buildLifecycleDeps(secrets, accountService, ctx.oauth),
 		account,
@@ -366,59 +428,6 @@ export const handleMessageMove = async (
 			};
 
 			/**
-			 * Put the row back on the pair it was moved off, and say so once.
-			 *
-			 * `metric` is the routine give-up the guard doc calls never-a-fault:
-			 * the user's move was silently dropped, which is worth counting and
-			 * not worth waking anyone for. `alert` is the give-up the server did
-			 * not settle — the row carries `failed` and an operator adjudicates.
-			 */
-			const handBackToSource = async (
-				syncStatus: MessageItem["syncStatus"],
-				signal: { alert: string } | { metric: string },
-				reason: string,
-			): Promise<void> => {
-				const context = {
-					...signal,
-					accountId,
-					messageId,
-					uid,
-					sourceMailboxId,
-					destinationMailboxId,
-					receiveCount,
-					reason,
-				};
-				if ("alert" in signal) {
-					log.error(
-						context,
-						"Move given up without a settled placement; row handed back to its source for adjudication",
-					);
-				} else {
-					log.warn(
-						context,
-						"Move not pushed to the server; row handed back to its source",
-					);
-				}
-
-				await restoreSourcePlacement(
-					{ messageService },
-					{
-						messageId,
-						sourceMailboxId,
-						uid,
-						syncStatus,
-						// Every hand-back this handler makes is a move's. Naming it on
-						// the row is what stops the reading pane calling a move that
-						// gave up a failed delete (issue #1229).
-						abandonedMutation:
-							syncStatus === MessageSyncStatus.abandoned
-								? MessageMutation.move
-								: MessageMutation.none,
-					},
-				);
-			};
-
-			/**
 			 * Nothing proves which mail is the row's, and no retry changes that. The
 			 * row goes back with its labels and is bound to nothing: a row bound to
 			 * another mail would later delete it. Sync finds the mail by content.
@@ -429,15 +438,6 @@ export const handleMessageMove = async (
 					{ alert: "message_move_unproven" },
 					reason,
 				);
-
-			if (!isAcceptedSchemaVersion(event.schemaVersion)) {
-				await handBackToSource(
-					MessageSyncStatus.abandoned,
-					{ alert: "message_move_unknown_schema_version" },
-					"event was minted under an unknown contract",
-				);
-				return;
-			}
 
 			if (destination.kind === "gone") {
 				await handBackToSource(

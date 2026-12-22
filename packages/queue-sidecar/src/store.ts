@@ -147,7 +147,6 @@ export class QueueStore {
 		});
 		this.db = this.handle.db;
 		this.migrate();
-		this.upgradeFolderJobs();
 		this.sequenceCounter = this.readMaxSequence();
 	}
 
@@ -192,39 +191,6 @@ export class QueueStore {
 				release TEXT NOT NULL
 			);
 		`);
-	}
-
-	/**
-	 * Releases up to v0.12.1 queued a move or copy without a version, and a
-	 * delete or Empty Trash as version 2. Those are version 3 jobs plus folder
-	 * paths nobody reads, and the worker accepts version 3 only, so a job still
-	 * stored here gets that version. A delete without a version is older than the
-	 * UIDVALIDITY check and stays refused.
-	 */
-	private upgradeFolderJobs(): void {
-		const older = this.db
-			.select({ id: messages.id, body: messages.body })
-			.from(messages)
-			.where(
-				sql`CASE WHEN json_valid(${messages.body}) THEN
-					(${messages.body} ->> '$.type' IN ('MESSAGE_MOVE', 'MESSAGE_COPY')
-						AND ${messages.body} ->> '$.schemaVersion' IS NULL)
-					OR (${messages.body} ->> '$.type' IN ('MESSAGE_DELETE', 'EMPTY_TRASH')
-						AND ${messages.body} ->> '$.schemaVersion' = 2)
-				END`,
-			)
-			.all();
-		for (const { id, body } of older) {
-			const upgraded = JSON.stringify({
-				...JSON.parse(body),
-				schemaVersion: 3,
-			});
-			this.db
-				.update(messages)
-				.set({ body: upgraded, md5Body: md5Hex(upgraded) })
-				.where(eq(messages.id, id))
-				.run();
-		}
 	}
 
 	private readMaxSequence(): bigint {
@@ -582,6 +548,32 @@ export class QueueStore {
 				.values({ id: 1, release })
 				.onConflictDoUpdate({ target: releaseRedrive.id, set: { release } })
 				.run();
+		}, IMMEDIATE);
+	}
+
+	/**
+	 * Replace the body of every message in one queue for which `rewrite` returns
+	 * a new one. Order, receive count and receipt handle stay as they were.
+	 */
+	rewriteBodies(
+		queueName: string,
+		rewrite: (body: string) => string | undefined,
+	): void {
+		this.db.transaction((): void => {
+			const rows = this.db
+				.select({ id: messages.id, body: messages.body })
+				.from(messages)
+				.where(eq(messages.queueName, queueName))
+				.all();
+			for (const row of rows) {
+				const body = rewrite(row.body);
+				if (body === undefined) continue;
+				this.db
+					.update(messages)
+					.set({ body, md5Body: md5Hex(body) })
+					.where(eq(messages.id, row.id))
+					.run();
+			}
 		}, IMMEDIATE);
 	}
 

@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { after, before, describe, it } from "node:test";
 import {
+	ConnectionState,
 	MailboxCursorState,
 	MessageMutation,
 	MessageStatus,
@@ -98,9 +99,12 @@ describe("a message copy", () => {
 		assert.equal((await a.w.row(a.sourceMessageId))?.mailboxId, a.inboxId);
 	});
 
-	it("refuses a job without version 3 and settles the copy row as failed", async () => {
+	it("refuses a job without version 3 and settles the copy row as failed, also while the account must sign in again", async () => {
 		const a = await arrange();
 		const { schemaVersion: _, ...unversioned } = a.event;
+		await a.w.client.account.update(a.w.account.accountId, {
+			connectionState: ConnectionState.ReauthRequired,
+		});
 
 		await handleMessageCopy(
 			unversioned as unknown as MessageCopyEvent,

@@ -128,6 +128,46 @@ export const handleMessageCopy = async (
 	const earlierAttempt =
 		receiveCount > 1 || copyRow.syncStatus === MessageSyncStatus.failed;
 
+	// The server never answered where the copy is, so nothing here may
+	// delete a row that might describe real mail. The row is settled out of
+	// `moving` instead — `status: deleted` is the state this handler already
+	// writes for a copy that will not happen. If that COPY did land, the next
+	// sync of the destination lists it as a mail of its own, since a `deleted`
+	// row names no mail.
+	const settleBroken = async (reason: string): Promise<void> => {
+		// A transition, not a plain update (imap-mutations R3): the copy row
+		// is only this handler's to settle while its own placement is still
+		// unsettled. The row it leaves is `deleted`, so no listing carries it
+		// and the marker is read by nothing — it is written anyway, because a
+		// give-up that does not name itself is the gap #1229 came from.
+		await messageService.transitionPlacement(
+			newMessageId,
+			{ status: MessageStatus.moving },
+			{
+				status: MessageStatus.deleted,
+				syncStatus: MessageSyncStatus.abandoned,
+				abandonedMutation: MessageMutation.copy,
+			},
+		);
+		log.error(
+			{
+				alert: "message_copy_unconfirmed",
+				accountId,
+				sourceMessageId,
+				newMessageId,
+				sourceMailboxId,
+				destinationMailboxId,
+				reason,
+			},
+			"Copy could not be bound to a destination UID; row settled failed for operator investigation",
+		);
+	};
+
+	if (!isAcceptedSchemaVersion(event.schemaVersion)) {
+		await settleBroken("event was minted under an unknown contract");
+		return;
+	}
+
 	await withOAuthLifecycle(
 		buildLifecycleDeps(secrets, accountService, ctx.oauth),
 		account,
@@ -268,46 +308,6 @@ export const handleMessageCopy = async (
 					"Copy absent from its destination; optimistic copy row reconciled away",
 				);
 			};
-
-			// The server never answered where the copy is, so nothing here may
-			// delete a row that might describe real mail. The row is settled out of
-			// `moving` instead — `status: deleted` is the state this handler already
-			// writes for a copy that will not happen. If that COPY did land, the next
-			// sync of the destination lists it as a mail of its own, since a `deleted`
-			// row names no mail.
-			const settleBroken = async (reason: string): Promise<void> => {
-				// A transition, not a plain update (imap-mutations R3): the copy row
-				// is only this handler's to settle while its own placement is still
-				// unsettled. The row it leaves is `deleted`, so no listing carries it
-				// and the marker is read by nothing — it is written anyway, because a
-				// give-up that does not name itself is the gap #1229 came from.
-				await messageService.transitionPlacement(
-					newMessageId,
-					{ status: MessageStatus.moving },
-					{
-						status: MessageStatus.deleted,
-						syncStatus: MessageSyncStatus.abandoned,
-						abandonedMutation: MessageMutation.copy,
-					},
-				);
-				log.error(
-					{
-						alert: "message_copy_unconfirmed",
-						accountId,
-						sourceMessageId,
-						newMessageId,
-						uid,
-						destination: destinationMailboxPath,
-						reason,
-					},
-					"Copy could not be bound to a destination UID; row settled failed for operator investigation",
-				);
-			};
-
-			if (!isAcceptedSchemaVersion(event.schemaVersion)) {
-				await settleBroken("event was minted under an unknown contract");
-				return;
-			}
 
 			const scope = pool.borrow(account, credentials);
 

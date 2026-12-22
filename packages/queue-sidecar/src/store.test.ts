@@ -1,5 +1,4 @@
 import assert from "node:assert/strict";
-import { createHash } from "node:crypto";
 import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { after, beforeEach, describe, it } from "node:test";
@@ -54,49 +53,6 @@ describe("QueueStore", () => {
 
 	after(() => {
 		rmSync(tmpRoot, { recursive: true, force: true });
-	});
-
-	it("upgrades the folder jobs an older release left behind when it opens", () => {
-		const job = { type: "MESSAGE_MOVE", messageId: "m-1", uid: 7 };
-		const send = (queueName: string, body: unknown): void => {
-			store.sendMessage({
-				queueName,
-				body: JSON.stringify(body),
-				groupId: "account-1",
-				deduplicationId: JSON.stringify(body),
-			});
-		};
-		send("orders.fifo", { ...job, sourceMailboxPath: "INBOX" });
-		send("orders-dlq.fifo", { ...job, type: "EMPTY_TRASH", schemaVersion: 2 });
-		send("jobs", { ...job, schemaVersion: 4 });
-		send("jobs", { ...job, type: "MESSAGE_DELETE" });
-		send("jobs", { type: "FLAG_PUSH", messageId: "m-1" });
-		store.sendMessage({ queueName: "jobs", body: "not json" });
-		store.close();
-
-		store = new QueueStore(join(dir, "queue.db"));
-
-		const stored = (queueName: string) =>
-			store
-				.receiveMessages({ queueName, maxMessages: 10 })
-				.map(({ body, md5OfBody }) => {
-					assert.equal(md5OfBody, createHash("md5").update(body).digest("hex"));
-					return body;
-				});
-		assert.deepEqual(
-			stored("orders.fifo").map((body) => JSON.parse(body)),
-			[{ ...job, sourceMailboxPath: "INBOX", schemaVersion: 3 }],
-		);
-		assert.deepEqual(
-			stored("orders-dlq.fifo").map((body) => JSON.parse(body)),
-			[{ ...job, type: "EMPTY_TRASH", schemaVersion: 3 }],
-		);
-		assert.deepEqual(stored("jobs"), [
-			JSON.stringify({ ...job, schemaVersion: 4 }),
-			JSON.stringify({ ...job, type: "MESSAGE_DELETE" }),
-			JSON.stringify({ type: "FLAG_PUSH", messageId: "m-1" }),
-			"not json",
-		]);
 	});
 
 	it("round-trips a standard message and computes its md5", () => {

@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { after, before, describe, it } from "node:test";
 import {
+	ConnectionState,
 	MailboxCursorState,
 	MailboxSpecialUse,
 	MessageCategory,
@@ -122,9 +123,12 @@ describe("a message move", () => {
 		assert.deepEqual(resyncs(a.w), [a.inboxId, a.archiveId]);
 	});
 
-	it("refuses a job without version 3 and hands the row back as not moved", async () => {
+	it("refuses a job without version 3 and hands the row back as not moved, also while the account must sign in again", async () => {
 		const a = await arrange();
 		const { schemaVersion: _, ...unversioned } = a.event;
+		await a.w.client.account.update(a.w.account.accountId, {
+			connectionState: ConnectionState.ReauthRequired,
+		});
 
 		await handleMessageMove(
 			unversioned as unknown as MessageMoveEvent,
