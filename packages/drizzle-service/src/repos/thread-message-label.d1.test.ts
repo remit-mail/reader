@@ -1,14 +1,17 @@
-import { openD1TestStore, openD1TestStores } from "../test-d1.js";
+import { syncStore } from "../databases.js";
+import { openD1TestStore } from "../test-d1.js";
+import { createShippedSqliteDb } from "../test-sqlite.js";
 import { threadMessageLabelSuite } from "./thread-message-label.suite.js";
 
 threadMessageLabelSuite(async () => {
-	const { stores, close } = await openD1TestStores();
 	const mail = await openD1TestStore("mail");
+	const search = createShippedSqliteDb();
 	return {
-		stores: { ...stores, mail: mail.store },
+		mail: mail.store,
+		search: syncStore(search.db, mail.store, search.immediate),
 		close: async () => {
+			search.close();
 			await mail.close();
-			await close();
 		},
 	};
 });

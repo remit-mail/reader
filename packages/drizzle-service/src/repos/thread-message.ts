@@ -26,7 +26,6 @@ import {
 	not,
 	or,
 	type SQL,
-	type SQLWrapper,
 	sql,
 } from "drizzle-orm";
 import { unionAll } from "drizzle-orm/sqlite-core";
@@ -335,10 +334,6 @@ const CANDIDATES_PER_READ = 500;
  */
 export const TEXT_SEARCH_COUNT_CAP = 1000;
 
-// A list of ids bound as one JSON parameter, however long it is.
-const inJson = (column: SQLWrapper, values: readonly string[]): SQL =>
-	sql`${column} in (select value from json_each(${JSON.stringify(values)}))`;
-
 interface PageQuery {
 	accountConfigId: string;
 	mailboxIds?: readonly string[];
@@ -398,7 +393,7 @@ const appliedLabelRows = (
 		eq(threadMessageTable.messageId, messageLabelTable.messageId),
 		sql`+${threadMessageTable.accountConfigId} = ${query.accountConfigId}`,
 		query.mailboxIds
-			? inJson(threadMessageTable.mailboxId, query.mailboxIds)
+			? inList(threadMessageTable.mailboxId, query.mailboxIds)
 			: undefined,
 		rowConditions(query),
 	);
@@ -508,9 +503,9 @@ export class DrizzleThreadMessageRepository
 				.flat()
 				.map((row) => [row.threadMessageId, row]),
 		);
-		return [...rows.values()]
-			.sort(bySentDate(query.order))
-			.slice(0, query.limit);
+		const merged = [...rows.values()].sort(bySentDate(query.order));
+		// A negative limit is no limit, as it is to SQLite in the reads above.
+		return query.limit < 0 ? merged : merged.slice(0, query.limit);
 	}
 
 	private async rowsWithoutText(query: PageQuery): Promise<Row[]> {
@@ -565,9 +560,9 @@ export class DrizzleThreadMessageRepository
 	) {
 		return and(
 			eq(threadMessageTable.accountConfigId, query.accountConfigId),
-			inJson(threadMessageTable.threadMessageId, ids),
+			inList(threadMessageTable.threadMessageId, ids),
 			query.mailboxIds
-				? inJson(threadMessageTable.mailboxId, query.mailboxIds)
+				? inList(threadMessageTable.mailboxId, query.mailboxIds)
 				: undefined,
 			query.label ? inLabel(query.label) : undefined,
 			...query.row,
@@ -640,7 +635,7 @@ export class DrizzleThreadMessageRepository
 				.where(
 					rowsInFolders(
 						query,
-						inJson(
+						inList(
 							threadMessageTable.mailboxId,
 							labelFolders(label, query.mailboxIds),
 						),

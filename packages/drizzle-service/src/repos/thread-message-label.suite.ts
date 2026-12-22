@@ -1,8 +1,8 @@
 import assert from "node:assert/strict";
 import { after, before, describe, test } from "node:test";
 import type { CreateThreadMessageInput } from "@remit/data-ports";
+import type { SqliteStores } from "../databases.js";
 import { SearchIndex } from "../search/thread-message-search.js";
-import type { OpenTestStores } from "../test-stores.js";
 import { MessageLabelRepo } from "./message-label.js";
 import { DrizzleThreadMessageRepository } from "./thread-message.js";
 
@@ -14,7 +14,11 @@ const TRASH = "mbx-trash";
 const SCOPE = new Set([FOLDER, INBOX]);
 const SEARCH = { label: { labelId: LABEL, folderMailboxIds: [FOLDER] } };
 
-export const threadMessageLabelSuite = (open: OpenTestStores): void => {
+type OpenMailStores = () => Promise<
+	Pick<SqliteStores, "mail" | "search"> & { close: () => Promise<void> }
+>;
+
+export const threadMessageLabelSuite = (open: OpenMailStores): void => {
 	describe("thread messages in a label", () => {
 		let repo: DrizzleThreadMessageRepository;
 		let close: () => Promise<void>;
@@ -22,7 +26,7 @@ export const threadMessageLabelSuite = (open: OpenTestStores): void => {
 		before(async () => {
 			const opened = await open();
 			close = opened.close;
-			const { mail, search } = opened.stores;
+			const { mail, search } = opened;
 			repo = new DrizzleThreadMessageRepository(
 				mail,
 				new SearchIndex(mail.db, search),
@@ -62,11 +66,12 @@ export const threadMessageLabelSuite = (open: OpenTestStores): void => {
 				}
 			};
 
-			await seed("folder", 80, { mailboxId: FOLDER });
+			await seed("reply", 80, { applied: true, threadId: "t-folder" });
+			// One date across a page boundary; their ids sort applied, both, folder.
+			await seed("folder", 70, { mailboxId: FOLDER });
+			await seed("both", 70, { mailboxId: FOLDER, applied: true });
 			await seed("applied", 70, { applied: true });
-			await seed("both", 60, { mailboxId: FOLDER, applied: true });
-			await seed("reply", 50, { applied: true, threadId: "t-folder" });
-			await seed("read", 40, { applied: true, isRead: true });
+			await seed("read", 50, { applied: true, isRead: true });
 			await seed("unlabelled", 90, {});
 			await seed("trashed", 90, { mailboxId: TRASH, applied: true });
 			await seed("deleted", 90, { mailboxId: FOLDER, isDeleted: true });
@@ -102,27 +107,43 @@ export const threadMessageLabelSuite = (open: OpenTestStores): void => {
 			);
 		});
 
+		const list = async (
+			order: "asc" | "desc",
+			limit: number,
+			continuationToken?: string,
+		) => {
+			const page = await repo.listByDate(ACCOUNT, {
+				search: SEARCH,
+				inboxMailboxIds: SCOPE,
+				excludeDeleted: true,
+				order,
+				limit,
+				continuationToken,
+			});
+			return {
+				ids: page.items.map((item) => item.messageId),
+				next: page.continuationToken,
+			};
+		};
+
 		for (const [order, expected] of [
-			["desc", ["folder", "applied", "both", "reply", "read"]],
-			["asc", ["read", "reply", "both", "applied", "folder"]],
+			["desc", [["reply", "applied"], ["both", "folder"], ["read"]]],
+			["asc", [["read", "applied"], ["both", "folder"], ["reply"]]],
 		] as const) {
 			test(`the listing pages through both in ${order} date order`, async () => {
-				const listed: string[] = [];
-				let continuationToken: string | undefined;
-				do {
-					const page = await repo.listByDate(ACCOUNT, {
-						search: SEARCH,
-						inboxMailboxIds: SCOPE,
-						excludeDeleted: true,
-						order,
-						limit: 2,
-						continuationToken,
-					});
-					listed.push(...page.items.map((item) => item.messageId));
-					continuationToken = page.continuationToken;
-				} while (continuationToken);
-				assert.deepEqual(listed, expected);
+				const first = await list(order, 2);
+				const second = await list(order, 2, first.next);
+				const third = await list(order, 2, second.next);
+				assert.deepEqual([first.ids, second.ids, third.ids], expected);
+				assert.equal(third.next, undefined);
 			});
 		}
+
+		test("a negative limit lists every match", async () => {
+			assert.deepEqual(await list("desc", -1), {
+				ids: ["reply", "applied", "both", "folder", "read"],
+				next: undefined,
+			});
+		});
 	});
 };
