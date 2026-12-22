@@ -52,6 +52,23 @@ const PROOFS: ((mail: Dated) => string | undefined)[] = [
 			: undefined,
 ];
 
+/** By proof, the items that share theirs with no other. */
+const onlyOnesBy = <T extends Dated>(
+	items: Iterable<T>,
+	proofOf: (item: T) => string | undefined,
+): Map<string, T> => {
+	const found = new Map<string, T>();
+	const shared = new Set<string>();
+	for (const item of items) {
+		const proof = proofOf(item);
+		if (proof === undefined) continue;
+		if (found.has(proof)) shared.add(proof);
+		found.set(proof, item);
+	}
+	for (const proof of shared) found.delete(proof);
+	return found;
+};
+
 /**
  * Match a fresh server snapshot against the mailbox's existing rows. A proof
  * counts only when exactly one row and one mail share it; anything less stays in
@@ -68,12 +85,10 @@ export const matchCursorRebuild = (
 	const matched: CursorRebuildMatchResult["matched"] = [];
 
 	for (const proofOf of PROOFS) {
-		const rowsByProof = Map.groupBy(rows, proofOf);
-		for (const [proof, sameMails] of Map.groupBy(mails, proofOf)) {
-			const sameRows = proof === undefined ? [] : rowsByProof.get(proof);
-			if (sameMails.length !== 1 || sameRows?.length !== 1) continue;
-			const [mail] = sameMails;
-			const [row] = sameRows;
+		const rowByProof = onlyOnesBy(rows, proofOf);
+		for (const [proof, mail] of onlyOnesBy(mails, proofOf)) {
+			const row = rowByProof.get(proof);
+			if (!row) continue;
 			mails.delete(mail);
 			rows.delete(row);
 			matched.push({
