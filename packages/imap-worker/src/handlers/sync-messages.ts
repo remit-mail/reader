@@ -338,6 +338,7 @@ const syncMailboxMessages = async (
 	// FETCH per batch without re-resolving UIDs. messageIds stays populated for
 	// backward compat.
 	const queueBodies = async (messages: SyncedMessage[]): Promise<void> => {
+		if (messages.length === 0) return;
 		const batches = batchSyncedMessages(messages, config.bodyBatchSize);
 		log.info(
 			{ count: messages.length, batches: batches.length },

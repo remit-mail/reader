@@ -174,7 +174,7 @@ export interface SyncedMessage {
  * holds that no row lists is invisible.
  */
 type BatchOutcome =
-	| { kind: "saved"; uid: number; rows: SyncedMessage[] }
+	| { kind: "saved"; uid: number; rows: SyncedMessage[]; isNew: boolean }
 	| { kind: "waiting"; uid: number }
 	| { kind: "failed"; uid: number };
 
@@ -222,9 +222,26 @@ const syncedUidsOf = (outcomes: BatchOutcome[]): number[] =>
 		outcome.kind === "saved" ? [outcome.uid] : [],
 	);
 
-/** What body sync has work for: the rows this round saved into this folder. */
+/** What body sync has work for: rows this round saved, and listed ones without a body. */
 const syncedMessagesOf = (outcomes: BatchOutcome[]): SyncedMessage[] =>
 	outcomes.flatMap((outcome) => (outcome.kind === "saved" ? outcome.rows : []));
+
+/**
+ * The rows to queue a body job for now. A mail that is new gets its job at once.
+ * One that an earlier round already listed gets it only when the cursor moves
+ * past it: a held cursor serves the same mails every round, and each round would
+ * queue them again although nothing changed.
+ */
+const bodiesToQueue = (
+	outcomes: BatchOutcome[],
+	isPassed: (uid: number) => boolean,
+): SyncedMessage[] =>
+	syncedMessagesOf(
+		outcomes.filter(
+			(outcome) =>
+				outcome.kind === "saved" && (outcome.isNew || isPassed(outcome.uid)),
+		),
+	);
 
 const saveFailedUidsOf = (outcomes: BatchOutcome[]): number[] =>
 	outcomes.flatMap((outcome) =>
@@ -243,29 +260,28 @@ const emptySyncResult = (): SyncMessagesResult => ({
 });
 
 /**
- * Pick the UIDs a full-enumeration round should sync, newest first.
+ * Pick the UIDs a full-enumeration round should sync, in the order it takes them.
  *
- * 1. New messages: UIDs above the forward watermark.
- * 2. Backfill: UIDs below the lowest one synced so far.
- * 3. A mailbox with no watermarks at all syncs everything.
+ * 1. New messages: UIDs above the forward watermark, oldest first. The watermark
+ *    moves to the highest UID of a batch, so a batch of the newest ones would
+ *    step over the rest for good (#1738).
+ * 2. Backfill: UIDs below the lowest one synced so far, newest first.
+ * 3. A mailbox with no watermarks at all syncs everything, newest first.
  */
 export const selectUidsToSync = (
 	allUids: number[],
 	lastSyncUid: number,
 	highWaterMarkUid: number,
 ): number[] => {
-	const newUids = allUids.filter((uid) => uid > highWaterMarkUid);
-	const backfillUids =
-		lastSyncUid > 1 ? allUids.filter((uid) => uid < lastSyncUid) : [];
+	const newestFirst = [...allUids].sort((a, b) => b - a);
+	if (highWaterMarkUid === 0 && lastSyncUid === 0) return newestFirst;
 
-	const isFreshSync = highWaterMarkUid === 0 && lastSyncUid === 0;
+	const newUids = newestFirst.filter((uid) => uid > highWaterMarkUid).reverse();
+	const backfillUids =
+		lastSyncUid > 1 ? newestFirst.filter((uid) => uid < lastSyncUid) : [];
 	// A first round that settled nothing leaves a UID both above the one
 	// watermark and below the other.
-	const uidsToSync = isFreshSync
-		? allUids
-		: [...new Set([...newUids, ...backfillUids])];
-
-	return [...uidsToSync].sort((a, b) => b - a);
+	return [...new Set([...newUids, ...backfillUids])];
 };
 
 /** A FETCH row that names a message: everything downstream needs the envelope. */
@@ -333,7 +349,7 @@ export class MessageSyncService {
 	 * @param mailboxId - The database mailbox ID
 	 * @param accountId - The account ID (scopes message/thread identity)
 	 * @param accountConfigId - The account config ID (used for address linking)
-	 * @param queueBodies - Called before a cursor moves. A round that stops
+	 * @param queueBodies - Called before the cursor moves. A round that stops
 	 *   earlier is repeated from the same cursor, so no saved mail misses its job.
 	 * @param batchSize - Number of messages to process per batch
 	 */
@@ -506,8 +522,7 @@ export class MessageSyncService {
 			"Rewrite",
 		);
 
-		const syncedMessages = syncedMessagesOf(outcomes);
-		const syncedMessageIds = syncedMessages.map((m) => m.messageId);
+		const syncedMessageIds = syncedMessagesOf(outcomes).map((m) => m.messageId);
 
 		// UIDs whose save threw. They must stay inside the next cycle's fetch
 		// window, so the watermark may not advance past them (no silent loss).
@@ -565,7 +580,16 @@ export class MessageSyncService {
 			serverUids: { kind: "Listed", uids: allUids },
 		});
 
-		await queueBodies(syncedMessages);
+		// Without CONDSTORE every round lists the folder, and all it saved is
+		// queued again while the watermark is held (#1749).
+		await queueBodies(
+			bodiesToQueue(
+				outcomes,
+				(uid) =>
+					!connection.supportsCondstore() ||
+					(uid <= newHighWaterMark && uid >= newLastSyncUid),
+			),
+		);
 		await this.mailboxService.update(accountId, mailboxId, {
 			lastSyncUid: newLastSyncUid,
 			highWaterMarkUid: newHighWaterMark,
@@ -705,19 +729,21 @@ export class MessageSyncService {
 			gone.map((row) => ({ ...row, newUid: 0 })),
 		);
 
-		// A UID the snapshot FETCH returned no row for is left to them as well.
+		// The snapshot FETCH can drop a row, and a UID nobody accounts for would be
+		// lost once the mod-sequence is seeded. So that one is left as well.
 		const snapshotUids = new Set(serverSnapshots.map(({ uid }) => uid));
 		const leftUids = [
 			...newUids,
 			...allUids.filter((uid) => !snapshotUids.has(uid)),
 		];
 		const complete = leftUids.length === 0;
+		const lowestUid = allUids.length > 0 ? Math.min(...allUids) : 0;
 
 		await this.mailboxService.update(accountId, mailboxId, {
 			cursorState: MailboxCursorState.normal,
 			uidValidity: box.uidvalidity,
 			highWaterMarkUid: Math.max(0, ...allUids),
-			lastSyncUid: Math.max(0, ...leftUids) + 1,
+			lastSyncUid: complete ? lowestUid : Math.max(...leftUids) + 1,
 			highestModseq: complete ? status.highestModseq : "0",
 			uidNext: complete ? status.uidNext : 1,
 			lastMessageSyncAt: Date.now(),
@@ -849,12 +875,15 @@ export class MessageSyncService {
 			...unresolvedUids,
 		]);
 
-		const syncedMessages = syncedMessagesOf(outcomes);
-		const syncedMessageIds = syncedMessages.map((m) => m.messageId);
+		const syncedMessageIds = syncedMessagesOf(outcomes).map((m) => m.messageId);
 
 		// A dropped row carries no mod-sequence to stop below, so an incomplete
 		// fetch moves neither watermark and the next round asks for it all again.
-		const { cursor: nextCursor, hasMore } = changed.complete
+		const {
+			cursor: nextCursor,
+			passed,
+			hasMore,
+		} = changed.complete
 			? advanceChangeCursor({
 					cursor,
 					serverModseq: parseModseq(status.highestModseq),
@@ -862,7 +891,7 @@ export class MessageSyncService {
 					batch,
 					failedUids,
 				})
-			: { cursor, hasMore: false };
+			: { cursor, passed: [], hasMore: false };
 		const highestModseq = formatChangeCursor(nextCursor);
 		const caughtUp = changed.complete && !hasMore && failedUids.size === 0;
 
@@ -886,7 +915,8 @@ export class MessageSyncService {
 			highWaterMarkUid: mailbox.highWaterMarkUid || 0,
 		});
 
-		await queueBodies(syncedMessages);
+		const passedUids = new Set(passed.map((msg) => msg.uid));
+		await queueBodies(bodiesToQueue(outcomes, (uid) => passedUids.has(uid)));
 		await this.mailboxService.update(accountId, mailboxId, {
 			highestModseq,
 			...(caughtUp ? { uidNext: status.uidNext } : {}),
@@ -972,8 +1002,8 @@ export class MessageSyncService {
 	 * A CHANGEDSINCE round passes `FlagsOnly`: the envelope, structure and
 	 * addresses of a mail this folder already lists are immutable, so writing
 	 * them again for a read-state change would be pure waste. A listed mail
-	 * without a stored body is still saved and gets its body job, because the
-	 * round that wrote its row may have stopped before it queued one.
+	 * without a stored body still needs a body job, because the round that wrote
+	 * its row may have stopped before it queued one.
 	 */
 	private async applyBatch(
 		mailbox: MailboxItem,
@@ -1033,23 +1063,26 @@ export class MessageSyncService {
 		const { uid } = msg;
 		const landed = (messageId: string, saved: boolean): BatchOutcome =>
 			saved
-				? { kind: "saved", uid, rows: [{ messageId, uid }] }
+				? { kind: "saved", uid, rows: [{ messageId, uid }], isNew: true }
 				: { kind: "waiting", uid };
 
 		switch (identity.kind) {
 			case "NotYet":
 				return { kind: "waiting", uid };
 			case "Left":
-				return { kind: "saved", uid, rows: [] };
+				return { kind: "saved", uid, rows: [], isNew: false };
 			case "ListedElsewhere":
 				await this.applyFlagsTo(round, identity.messageId, msg.flags);
-				return { kind: "saved", uid, rows: [] };
+				return { kind: "saved", uid, rows: [], isNew: false };
 			case "Known": {
 				const written: SyncedMessage[] = [];
 				let waiting = false;
 				for (const { messageId, status, bodyStorageKey } of identity.rows) {
 					const listed = await this.applyFlagsTo(round, messageId, msg.flags);
-					if (listed && known === "FlagsOnly" && bodyStorageKey) continue;
+					if (listed && known === "FlagsOnly") {
+						if (!bodyStorageKey) written.push({ messageId, uid });
+						continue;
+					}
 					// A permanent delete of the release before took its row off the list.
 					// The worker gives that delete back, and only then it is listed again.
 					if (!listed && status === MessageStatus.deleting) continue;
@@ -1061,7 +1094,7 @@ export class MessageSyncService {
 				}
 				return waiting
 					? { kind: "waiting", uid }
-					: { kind: "saved", uid, rows: written };
+					: { kind: "saved", uid, rows: written, isNew: false };
 			}
 			case "Moved": {
 				const { messageId, status, mailboxId, uid: from } = identity.row;

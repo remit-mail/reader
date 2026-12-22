@@ -11,7 +11,7 @@ import type { StorageService } from "@remit/storage-service";
 import { FlagPushService } from "./flag-push.js";
 import { FlagQueueService } from "./flag-queue.js";
 import { MessageMoveService } from "./message-move.js";
-import { MessageSyncService } from "./message-sync.js";
+import { MessageSyncService, type QueueBodies } from "./message-sync.js";
 import { QuarantineService } from "./quarantine.js";
 import { SyncWarningService } from "./sync-warning.js";
 import {
@@ -118,11 +118,16 @@ const flagQueue = () =>
 		flagPushService: flagPushService(),
 	});
 
-const sync = (mailbox: MailboxItem, batchSize = 50) =>
+const sync = (
+	mailbox: MailboxItem,
+	batchSize = 50,
+	queueBodies: QueueBodies = async () => {},
+) =>
 	syncService().syncMessages(
 		mailbox.mailboxId,
 		account.accountId,
 		account.accountConfigId,
+		queueBodies,
 		batchSize,
 	);
 
@@ -564,6 +569,7 @@ describe("a sighting that is out of date by the time it is applied", () => {
 					receipts.mailboxId,
 					account.accountId,
 					account.accountConfigId,
+					async () => {},
 				);
 			});
 
@@ -901,13 +907,13 @@ describe("CHANGEDSINCE picks up what another client changed", () => {
 			eml({ "Message-ID": "<new@example.com>" }),
 		);
 
-		const result = await sync(inbox);
+		const queued: number[] = [];
+		await sync(inbox, 50, async (messages) => {
+			queued.push(...messages.map((message) => message.uid));
+		});
 
 		assert.equal(sent("SEARCH"), 0);
-		assert.deepEqual(
-			result.syncedMessages.map((message) => message.uid),
-			[uid],
-		);
+		assert.deepEqual(queued, [uid]);
 		assert.equal((await stored(inbox)).highWaterMarkUid, uid);
 		assert.equal(
 			(await stored(inbox)).highestModseq,
@@ -996,7 +1002,7 @@ describe("a UIDVALIDITY change", () => {
 		imap.renumber("INBOX", 777);
 
 		const tripped = await sync(inbox);
-		assert.deepEqual(tripped.syncedMessages, []);
+		assert.deepEqual(tripped.syncedMessageIds, []);
 		assert.equal(
 			(await stored(inbox)).cursorState,
 			MailboxCursorState.cursor_invalid,
@@ -1029,7 +1035,7 @@ describe("a UIDVALIDITY change", () => {
 		);
 	});
 
-	it("saves a folder's missing rows one batch per round", async () => {
+	it("leaves a folder's missing rows to the rounds after the rebuild", async () => {
 		imap.deliver("INBOX", eml({ "Message-ID": "<kept@example.com>" }));
 		await settle(inbox);
 		for (const id of ["a", "b", "c", "d", "e"]) {
@@ -1041,9 +1047,10 @@ describe("a UIDVALIDITY change", () => {
 
 		const first = await sync(inbox, 2);
 
-		assert.equal(first.syncedCount, 2);
+		assert.equal(first.syncedCount, 0);
 		assert.equal(first.hasMore, true);
 		assert.equal((await stored(inbox)).highestModseq, "0");
+		assert.equal((await sync(inbox, 2)).syncedCount, 2);
 
 		await settle(inbox);
 
@@ -1055,7 +1062,7 @@ describe("a UIDVALIDITY change", () => {
 		);
 	});
 
-	it("withholds the seed and the watermark when the rebuild missed a UID", async () => {
+	it("lists a mail the rebuild's snapshot missed", async () => {
 		for (const id of ["a", "b", "c"]) {
 			imap.deliver("INBOX", eml({ "Message-ID": `<${id}@example.com>` }));
 		}
@@ -1066,15 +1073,18 @@ describe("a UIDVALIDITY change", () => {
 			eml({ "Message-ID": "<d@example.com>" }),
 		);
 		await sync(inbox);
-		const fetch = connection.fetchMessages;
-		connection.fetchMessages = async (uids) =>
-			(await fetch(uids)).filter((row) => row.uid !== arrived);
+		const snapshot = connection.fetchEnvelopeSnapshots;
+		connection.fetchEnvelopeSnapshots = async (uids) =>
+			(await snapshot(uids)).filter((row) => row.uid !== arrived);
 
 		await sync(inbox);
+		assert.equal((await stored(inbox)).highestModseq, "0");
+		await settle(inbox);
 
-		const rebuilt = await stored(inbox);
-		assert.equal(rebuilt.highestModseq, "0");
-		assert.ok(rebuilt.highWaterMarkUid < arrived);
+		const uids = (await store.message.listAllByMailbox(inbox.mailboxId)).map(
+			(row) => row.uid,
+		);
+		assert.deepEqual(uids, imap.uids("INBOX"));
 	});
 });
 

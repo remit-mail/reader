@@ -204,7 +204,11 @@ describe("advanceChangeCursor", () => {
 			failedUids: noFailures,
 		});
 
-		assert.deepEqual(result, { cursor: boundary(20n), hasMore: false });
+		assert.deepEqual(result, {
+			cursor: boundary(20n),
+			passed: ordered,
+			hasMore: false,
+		});
 	});
 
 	it("jumps to the server HIGHESTMODSEQ when an expunge left nothing to serve", () => {
@@ -216,7 +220,11 @@ describe("advanceChangeCursor", () => {
 			failedUids: noFailures,
 		});
 
-		assert.deepEqual(result, { cursor: boundary(20n), hasMore: false });
+		assert.deepEqual(result, {
+			cursor: boundary(20n),
+			passed: [],
+			hasMore: false,
+		});
 	});
 
 	it("records which group it stopped inside, and where", () => {
@@ -233,6 +241,7 @@ describe("advanceChangeCursor", () => {
 
 		assert.deepEqual(result, {
 			cursor: { modseq: 899n, group: 900n, uid: 59 },
+			passed: ordered.slice(0, 50),
 			hasMore: true,
 		});
 	});
@@ -248,7 +257,11 @@ describe("advanceChangeCursor", () => {
 			failedUids: noFailures,
 		});
 
-		assert.deepEqual(result, { cursor: boundary(900n), hasMore: false });
+		assert.deepEqual(result, {
+			cursor: boundary(900n),
+			passed: ordered,
+			hasMore: false,
+		});
 	});
 
 	it("stops on the boundary when the next change starts a new group", () => {
@@ -262,7 +275,11 @@ describe("advanceChangeCursor", () => {
 			failedUids: noFailures,
 		});
 
-		assert.deepEqual(result, { cursor: boundary(900n), hasMore: true });
+		assert.deepEqual(result, {
+			cursor: boundary(900n),
+			passed: ordered.slice(0, 2),
+			hasMore: true,
+		});
 	});
 
 	it("stops below a failure inside a group", () => {
@@ -277,6 +294,7 @@ describe("advanceChangeCursor", () => {
 		});
 
 		assert.deepEqual(result.cursor, { modseq: 899n, group: 900n, uid: 11 });
+		assert.deepEqual(result.passed, ordered.slice(0, 2));
 	});
 
 	it("does not move when the very first change fails", () => {

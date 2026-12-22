@@ -320,6 +320,7 @@ export const syncFolder = async (
 			mailbox.mailboxId,
 			account.accountId,
 			account.accountConfigId,
+			async () => {},
 		);
 		synced.push(...result.syncedMessageIds);
 		if (!result.hasMore) return synced;
