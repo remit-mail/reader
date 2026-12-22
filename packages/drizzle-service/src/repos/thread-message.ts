@@ -197,6 +197,19 @@ const senderFlag = (name: "muted" | "vip" | "wellknown"): SQL =>
 
 const mutedSender = (): SQL => senderAddressWith(senderFlag("muted"));
 
+/**
+ * The same question as {@link mutedSender}, with the muted senders read once. A
+ * count asks it of every row it covers; a page stops after its own few rows, so
+ * it looks each sender up.
+ */
+const mutedSenderOf = (accountConfigId: string): SQL =>
+	sql`lower(coalesce(${threadMessageTable.fromEmail}, '')) in (select ${addressTable.normalizedEmail} from ${addressTable} where ${addressTable.accountConfigId} = ${accountConfigId} and ${senderFlag("muted")})`;
+
+// Written out, not bound: SQLite uses the partial index
+// `thread_message_unread_by_mailbox` only for a query that states its condition.
+const isRead = (read: boolean): SQL =>
+	sql`${threadMessageTable.isRead} = ${sql.raw(String(read))}`;
+
 const senderTrustIs = (
 	trust: NonNullable<SearchOptions["senderTrust"]>[number],
 ): SQL => {
@@ -256,7 +269,10 @@ const sentDateConditions = (range: SentDateRange): SQL[] => [
 // column equalities. A multi-word `query` matches rows where every token
 // appears in the subject, the from fields or the body preview (AND across
 // tokens, OR across fields) — the same shape as the DynamoDB model.
-function buildSearchConditions(search: SearchOptions): SearchConditions {
+function buildSearchConditions(
+	search: SearchOptions,
+	muted: (text: TextCondition | undefined) => SQL = mutedSender,
+): SearchConditions {
 	const text = textCondition([
 		...(search.subject
 			? [{ columns: ["subject"] as const, term: search.subject }]
@@ -272,10 +288,10 @@ function buildSearchConditions(search: SearchOptions): SearchConditions {
 
 	const row: SQL[] = [];
 	if (search.muted !== undefined) {
-		row.push(search.muted ? mutedSender() : sql`not ${mutedSender()}`);
+		row.push(search.muted ? muted(text) : sql`not ${muted(text)}`);
 	}
 	if (search.unread !== undefined) {
-		row.push(eq(threadMessageTable.isRead, !search.unread));
+		row.push(isRead(!search.unread));
 	}
 	if (search.starred !== undefined) {
 		row.push(eq(threadMessageTable.hasStars, search.starred));
@@ -1145,7 +1161,10 @@ export class DrizzleThreadMessageRepository
 			excludeDeleted?: boolean;
 		},
 	): Promise<number> {
-		const conditions = buildSearchConditions(search);
+		// With text the count looks up the matches alone, as a page does.
+		const conditions = buildSearchConditions(search, (text) =>
+			text ? mutedSender() : mutedSenderOf(accountConfigId),
+		);
 		return this.countMatches(
 			{
 				accountConfigId,
@@ -1177,7 +1196,7 @@ export class DrizzleThreadMessageRepository
 				mailboxIds: [...mailboxIds],
 				row: [
 					eq(threadMessageTable.isDeleted, false),
-					eq(threadMessageTable.isRead, false),
+					isRead(false),
 				],
 				order: "desc",
 				after: null,
@@ -1596,7 +1615,10 @@ export class DrizzleThreadMessageRepository
 			order?: "asc" | "desc";
 		},
 	): Promise<number> {
-		const conditions = buildSearchConditions(search);
+		// With text the count looks up the matches alone, as a page does.
+		const conditions = buildSearchConditions(search, (text) =>
+			text ? mutedSender() : mutedSenderOf(accountConfigId),
+		);
 		return this.countMatches(
 			{
 				accountConfigId,
