@@ -622,16 +622,19 @@ test("a configuration survives an export, an import and a discovery unchanged", 
 });
 
 /**
- * Provenance records where a file came from and is never applied, and an import
- * deliberately parks every account inactive until its credential is back. Those
- * two aside, the document that comes back out is the document that went in.
+ * Provenance records where a file came from and is never applied, an import
+ * deliberately parks every account inactive until its credential is back, and
+ * the store lists filters in no fixed order. Those three aside, the document
+ * that comes back out is the document that went in.
  */
 const withoutProvenance = (document: {
 	provenance: unknown;
 	accounts: { isActive: boolean }[];
+	filters: { name: string }[];
 }): unknown => ({
 	...document,
 	provenance: null,
+	filters: document.filters.toSorted((a, b) => a.name.localeCompare(b.name)),
 	accounts: document.accounts.map((account) => ({
 		...account,
 		isActive: null,
