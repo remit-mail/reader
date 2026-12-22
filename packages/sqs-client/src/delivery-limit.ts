@@ -3,8 +3,8 @@ import { createSqsClient } from "./producer.js";
 
 /**
  * How often the queue delivers a message before it moves it to the dead-letter
- * queue, from the queue's own redrive policy. A queue without one delivers
- * without end.
+ * queue, from the queue's own redrive policy. A queue without one would deliver
+ * without end, so it is refused.
  */
 export const readDeliveryLimit = async (queueUrl: string): Promise<number> => {
 	const { Attributes } = await createSqsClient({ queueUrl }).send(
@@ -14,6 +14,6 @@ export const readDeliveryLimit = async (queueUrl: string): Promise<number> => {
 		}),
 	);
 	const policy = Attributes?.RedrivePolicy;
-	if (!policy) return Number.POSITIVE_INFINITY;
+	if (!policy) throw new Error(`${queueUrl} has no redrive policy`);
 	return Number(JSON.parse(policy).maxReceiveCount);
 };

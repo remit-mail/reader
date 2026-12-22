@@ -41,7 +41,7 @@ const mailboxEvents = (): MailboxEvent[] =>
 		.map((body) => body as unknown as MailboxEvent);
 
 const runWorker = (event: MailboxEvent, receiveCount = 1): Promise<void> =>
-	processMailboxManagement(event, mine.ctx(), receiveCount, 3);
+	processMailboxManagement(event, mine.ctx(), receiveCount, async () => 3);
 
 const drainQueue = async (): Promise<void> => {
 	for (const event of mailboxEvents()) await runWorker(event);
@@ -71,7 +71,12 @@ beforeEach(async () => {
 			await runWorker(last as unknown as MailboxEvent);
 		}
 		if (worker === "settles" && last?.type === "MESSAGE_MOVE") {
-			await processEvent(last as unknown as WorkerEvent, mine.ctx(), 1, 3);
+			await processEvent(
+				last as unknown as WorkerEvent,
+				mine.ctx(),
+				1,
+				async () => 3,
+			);
 		}
 		return {};
 	});

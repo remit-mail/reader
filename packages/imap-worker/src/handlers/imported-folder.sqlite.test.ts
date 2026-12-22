@@ -99,7 +99,7 @@ const creates = (w: World): MailboxManagementEvent[] =>
 const runCreate = async (w: World, receiveCount = 1): Promise<void> => {
 	const [event] = creates(w);
 	assert.ok(event);
-	await processMailboxManagement(event, w.ctx(), receiveCount, 3);
+	await processMailboxManagement(event, w.ctx(), receiveCount, async () => 3);
 };
 
 const folderIdOf = async (w: World, path: string): Promise<string> => {
@@ -190,7 +190,7 @@ describe("a filter imported before its folder exists", () => {
 				event as unknown as MailboxManagementEvent,
 				w.ctx(),
 				1,
-				3,
+				async () => 3,
 			);
 			const { syncStatus, uidValidity } = await w.client.mailbox.get(
 				w.account.accountId,

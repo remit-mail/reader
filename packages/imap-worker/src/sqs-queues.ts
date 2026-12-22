@@ -31,20 +31,17 @@ export const sqsWorkerQueues = (urls: WorkerQueueUrls): WorkerQueues => ({
 	}),
 });
 
-let limits: Promise<ReadonlyMap<string, number>> | undefined;
+const deliveryLimits = new Map<string, number>();
 
-/**
- * Every worker queue's delivery limit, by queue name. The poller reads them
- * before its first receive, so no delivery is taken without its limit known. A
- * queue server that restarts with other limits also ends the open receives, and
- * the worker restarts with it.
- */
-export const queueDeliveryLimits = (): Promise<ReadonlyMap<string, number>> => {
-	limits ??= Promise.all(
-		Object.values(workerQueueUrlsFromEnv()).map(
-			async (url) =>
-				[queueNameFromEventSource(url), await readDeliveryLimit(url)] as const,
-		),
-	).then((entries) => new Map(entries));
-	return limits;
+/** The delivery limit of the worker queue with this name, read once. */
+export const deliveryLimitOf = async (queueName: string): Promise<number> => {
+	const known = deliveryLimits.get(queueName);
+	if (known !== undefined) return known;
+	const queueUrl = Object.values(workerQueueUrlsFromEnv()).find(
+		(url) => queueNameFromEventSource(url) === queueName,
+	);
+	if (!queueUrl) throw new Error(`${queueName} is not a queue of this worker`);
+	const limit = await readDeliveryLimit(queueUrl);
+	deliveryLimits.set(queueName, limit);
+	return limit;
 };

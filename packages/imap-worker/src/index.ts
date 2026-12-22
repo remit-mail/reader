@@ -12,7 +12,7 @@ import type { WorkerEvent } from "./events.js";
 import { imapFailureKind } from "./failure-kind.js";
 import { lambdaProcessContext } from "./lambda-context.js";
 import { processEvent } from "./processor.js";
-import { queueDeliveryLimits } from "./sqs-queues.js";
+import { deliveryLimitOf } from "./sqs-queues.js";
 
 installNodeLogger();
 
@@ -39,7 +39,6 @@ export const handler: SQSHandler = withTelemetry(
 	async (event: SQSEvent): Promise<SQSBatchResponse> => {
 		const batchItemFailures: { itemIdentifier: string }[] = [];
 		const ctx = await lambdaProcessContext(log);
-		const deliveryLimits = await queueDeliveryLimits();
 
 		for (const record of event.Records) {
 			const imapEvent: WorkerEvent = JSON.parse(record.body);
@@ -64,15 +63,9 @@ export const handler: SQSHandler = withTelemetry(
 			}
 
 			const queue = queueNameFromEventSource(record.eventSourceARN);
-			const maxReceiveCount = deliveryLimits.get(queue);
-			if (maxReceiveCount === undefined)
-				throw new Error(`Queue ${queue} is not one of this worker's queues`);
 			const opStart = Date.now();
-			const failed = await processEvent(
-				imapEvent,
-				ctx,
-				receiveCount,
-				maxReceiveCount,
+			const failed = await processEvent(imapEvent, ctx, receiveCount, () =>
+				deliveryLimitOf(queue),
 			)
 				.then(() => {
 					recordQueueEvent({

@@ -1,4 +1,4 @@
-import type { ProcessContext } from "./context.js";
+import type { DeliveryLimit, ProcessContext } from "./context.js";
 import type { WorkerEvent } from "./events.js";
 import { handleAppendSentMessage } from "./handlers/append-sent-message.js";
 import { handleDeleteAccountObjects } from "./handlers/delete-account-objects.js";
@@ -13,15 +13,11 @@ import { syncMailboxes } from "./handlers/sync-mailboxes.js";
 import { syncMessageBody } from "./handlers/sync-message-body.js";
 import { syncMessages } from "./handlers/sync-messages.js";
 
-/**
- * `maxReceiveCount` is how often the queue that delivered this event delivers it
- * before it dead-letters it: that queue's own redrive policy, never a setting.
- */
 export const processEvent = async (
 	event: WorkerEvent,
 	ctx: ProcessContext,
 	receiveCount: number,
-	maxReceiveCount: number,
+	deliveryLimit: DeliveryLimit,
 ): Promise<void> => {
 	switch (event.type) {
 		case "SYNC_MAILBOXES":
@@ -33,12 +29,7 @@ export const processEvent = async (
 		case "MAILBOX_CREATE":
 		case "MAILBOX_RENAME":
 		case "MAILBOX_DELETE":
-			return processMailboxManagement(
-				event,
-				ctx,
-				receiveCount,
-				maxReceiveCount,
-			);
+			return processMailboxManagement(event, ctx, receiveCount, deliveryLimit);
 		case "MESSAGE_DELETE":
 			return handleMessageDelete(event, ctx, receiveCount);
 		case "MESSAGE_MOVE":

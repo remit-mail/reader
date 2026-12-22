@@ -31,7 +31,13 @@ const run = (
 	event: MailboxManagementEvent,
 	receiveCount = 1,
 	maxReceiveCount = 3,
-) => processMailboxManagement(event, w.ctx(), receiveCount, maxReceiveCount);
+) =>
+	processMailboxManagement(
+		event,
+		w.ctx(),
+		receiveCount,
+		async () => maxReceiveCount,
+	);
 
 const mailbox = (
 	w: World,
@@ -175,15 +181,18 @@ describe("creating a folder", () => {
 		assert.equal(row?.syncStatus, MailboxSyncStatus.failed);
 	});
 
-	it("stops after ten attempts on a queue that would go on, and acks", async () => {
+	it("sends no CREATE when the limit of its queue cannot be read", async () => {
 		const w = await store.world();
-		const { mailboxId, event } = await requestCreate(w, "Receipts");
-		w.imap.failNext.CREATE = new Error("Connection reset");
+		const { event } = await requestCreate(w, "Receipts");
 
-		await run(w, event, 10, Number.POSITIVE_INFINITY);
+		await assert.rejects(
+			processMailboxManagement(event, w.ctx(), 1, async () => {
+				throw new Error("no redrive policy");
+			}),
+			/no redrive policy/,
+		);
 
-		const row = await mailbox(w, mailboxId);
-		assert.equal(row?.syncStatus, MailboxSyncStatus.failed);
+		assert.deepEqual(w.imap.commands("CREATE"), []);
 	});
 
 	it("marks the folder failed when the account has to sign in again, because that create is not retried", async () => {
@@ -531,7 +540,7 @@ describe("deleting a folder", () => {
 				})),
 			}),
 			1,
-			3,
+			async () => 3,
 		);
 
 		assert.equal(await mailbox(w, old.mailboxId), undefined);

@@ -12,7 +12,7 @@ import {
 	upstreamFailureReason,
 } from "@remit/mailbox-service";
 import { isAccountDeleted } from "../account-check.js";
-import type { ProcessContext } from "../context.js";
+import type { DeliveryLimit, ProcessContext } from "../context.js";
 import type {
 	MailboxCreateEvent,
 	MailboxDeleteEvent,
@@ -150,12 +150,6 @@ const attemptCreate = async (
 };
 
 /**
- * A queue may deliver more often than this, or without end when it has no
- * redrive policy, as in `elasticmq.conf`. The create then stops here.
- */
-const MAX_CREATE_ATTEMPTS = 10;
-
-/**
  * Handle MAILBOX_CREATE event
  *
  * The row stays `pending` for as long as the queue will redeliver the event, so
@@ -167,18 +161,17 @@ const handleCreate = async (
 	event: MailboxCreateEvent,
 	ctx: ProcessContext,
 	receiveCount: number,
-	maxReceiveCount: number,
+	deliveryLimit: DeliveryLimit,
 ): Promise<void> => {
 	const { log } = ctx;
 	const { accountId, mailboxId, path } = event;
 
 	log.info({ event: event.type, accountId, mailboxId, path }, "Handling event");
 
+	const lastDelivery = receiveCount >= (await deliveryLimit());
 	await attemptCreate(event, ctx).catch(async (error: unknown) => {
 		const refused = isMailboxRefusedUpstream(error);
-		const lastDelivery = receiveCount >= maxReceiveCount;
-		if (!refused && !lastDelivery && receiveCount < MAX_CREATE_ATTEMPTS)
-			throw error;
+		if (!refused && !lastDelivery) throw error;
 		await recordCreateOutcome(
 			ctx.client.mailbox,
 			accountId,
@@ -186,10 +179,10 @@ const handleCreate = async (
 			MailboxSyncStatus.failed,
 			upstreamFailureReason(error),
 		);
-		if (!refused && lastDelivery) throw error;
+		if (!refused) throw error;
 		log.error(
-			{ accountId, mailboxId, path, intent: "create", receiveCount, error },
-			"Folder create failed and will not be tried again",
+			{ accountId, mailboxId, path, intent: "create", error },
+			"Mail server refused the create",
 		);
 	});
 };
@@ -493,11 +486,11 @@ export const processMailboxManagement = async (
 	event: MailboxManagementEvent,
 	ctx: ProcessContext,
 	receiveCount: number,
-	maxReceiveCount: number,
+	deliveryLimit: DeliveryLimit,
 ): Promise<void> => {
 	switch (event.type) {
 		case "MAILBOX_CREATE":
-			return handleCreate(event, ctx, receiveCount, maxReceiveCount);
+			return handleCreate(event, ctx, receiveCount, deliveryLimit);
 		case "MAILBOX_RENAME":
 			return handleRename(event, ctx);
 		case "MAILBOX_DELETE":

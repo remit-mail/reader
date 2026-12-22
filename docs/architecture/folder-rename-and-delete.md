@@ -56,9 +56,9 @@ The row stays `pending` for as long as the queue will redeliver the create, so a
 
 A `failed` create row lasts until the next sweep, which removes the row of a folder the server does not hold. A dependent that waited by `mailboxId` reads that missing row as the refusal. If the sweep does find the folder, because the last attempt reached the server and only its answer was lost, the row keeps `failed` until the user dismisses it, and an import binds to it. The sweep leaves a `pending` row alone, so it never removes one between two attempts.
 
-The worker does not have a setting for the number of attempts. Each event comes with the limit of the queue that delivered it, because two queues carry creates and their limits can differ. Everything that can fail in an attempt, the account read included, counts as a failed attempt. A create stops after ten attempts even when its queue would go on.
+The queue's own policy is the only limit on attempts. Two queues carry creates and their limits can differ, so the worker asks for the limit of the queue that delivered the event. A create does not run when that queue has no limit. Everything that can fail in an attempt, the account read included, counts as a failed attempt.
 
-A worker that dies during the last attempt leaves the row `pending`, because nothing is left running to write the outcome. The dead-letter alarm owns that, as in D8, and sending the event again settles the row.
+When the worker dies during the last attempt, or the outcome itself cannot be written, the row stays `pending` and the event is dead-lettered, so the create does not run again. The dead-letter alarm owns that, as in D8, and sending the event again settles the row.
 
 ### D8. A confirmed delete removes the folder's local mail
 
