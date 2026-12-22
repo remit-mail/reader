@@ -1,6 +1,6 @@
 import { refreshFolderAppointmentLabels } from "@remit/backend/folder-role-labels";
 import type { IMailboxRepository } from "@remit/data-ports";
-import { isNotFoundError, NotFoundError } from "@remit/data-ports/errors";
+import { isNotFoundError } from "@remit/data-ports/errors";
 import { MailboxSyncStatus } from "@remit/domain-enums";
 import {
 	FolderDeleteSettleError,
@@ -26,7 +26,8 @@ import { buildLifecycleDeps } from "../with-oauth-lifecycle-deps.js";
  * The outcome of a create, written against the state a create in flight is:
  * `pending` with no recorded rename target (D3, D10). Without the absence
  * check, a create redelivered after a lost acknowledgement settles a row a
- * rename has since claimed and kills the rename silently.
+ * rename has since claimed and kills the rename silently. A row that is gone or
+ * that moved on is left as it is: there is no create left to record.
  */
 const recordCreateOutcome = async (
 	mailboxService: Pick<IMailboxRepository, "transition">,
@@ -35,14 +36,15 @@ const recordCreateOutcome = async (
 	to: (typeof MailboxSyncStatus)[keyof typeof MailboxSyncStatus],
 	syncFailureReason = "",
 ): Promise<void> => {
-	const written = await mailboxService.transition(accountId, mailboxId, {
+	await mailboxService.transition(accountId, mailboxId, {
 		from: [MailboxSyncStatus.pending],
 		wherePendingPath: null,
 		to,
 		set: { syncFailureReason },
 	});
-	if (!written) throw new NotFoundError(`Mailbox not found: ${mailboxId}`);
 };
+
+const SIGN_IN_NEEDED = "The account has to sign in to its mail server again";
 
 /**
  * Pinned invariant for the whole-chain terminal guards below.
@@ -65,12 +67,18 @@ const recordCreateOutcome = async (
 
 /**
  * Handle MAILBOX_CREATE event
+ *
+ * The row stays `pending` for as long as the queue will redeliver the event, so
+ * everything that waits for the folder keeps waiting. It turns `failed` once
+ * nothing will try again: the server refused the folder, the attempts ran out,
+ * or the account cannot sign in, which acks the event.
  */
 const handleCreate = async (
 	event: MailboxCreateEvent,
 	ctx: ProcessContext,
+	receiveCount: number,
 ): Promise<void> => {
-	const { log, pool } = ctx;
+	const { log, pool, config } = ctx;
 	const {
 		account: accountService,
 		mailbox: mailboxService,
@@ -90,7 +98,7 @@ const handleCreate = async (
 		return;
 	}
 
-	await withOAuthLifecycle(
+	const ran = await withOAuthLifecycle(
 		buildLifecycleDeps(secrets, accountService, ctx.oauth),
 		account,
 		log,
@@ -141,23 +149,20 @@ const handleCreate = async (
 								mailboxId,
 								MailboxSyncStatus.synced,
 							);
-						} else {
-							await recordCreateOutcome(
-								mailboxService,
-								accountId,
-								mailboxId,
-								MailboxSyncStatus.failed,
-								upstreamFailureReason(error),
-							);
-							if (isMailboxRefusedUpstream(error)) {
-								log.error(
-									{ accountId, mailboxId, path, intent: "create", error },
-									"Mail server refused the create",
-								);
-								return;
-							}
-							throw error;
+							return;
 						}
+						if (!isMailboxRefusedUpstream(error)) throw error;
+						await recordCreateOutcome(
+							mailboxService,
+							accountId,
+							mailboxId,
+							MailboxSyncStatus.failed,
+							upstreamFailureReason(error),
+						);
+						log.error(
+							{ accountId, mailboxId, path, intent: "create", error },
+							"Mail server refused the create",
+						);
 					})
 					.finally(() => scope.release());
 			} catch (error) {
@@ -177,7 +182,30 @@ const handleCreate = async (
 				throw error;
 			}
 		},
-	);
+	).catch(async (error: unknown) => {
+		if (receiveCount < config.attempts.mailboxCreate) throw error;
+		await recordCreateOutcome(
+			mailboxService,
+			accountId,
+			mailboxId,
+			MailboxSyncStatus.failed,
+			upstreamFailureReason(error),
+		);
+		log.error(
+			{ accountId, mailboxId, path, intent: "create", receiveCount, error },
+			"Folder create ran out of attempts",
+		);
+		throw error;
+	});
+	if (!ran) {
+		await recordCreateOutcome(
+			mailboxService,
+			accountId,
+			mailboxId,
+			MailboxSyncStatus.failed,
+			SIGN_IN_NEEDED,
+		);
+	}
 };
 
 /**
@@ -478,10 +506,11 @@ const handleDelete = async (
 export const processMailboxManagement = async (
 	event: MailboxManagementEvent,
 	ctx: ProcessContext,
+	receiveCount: number,
 ): Promise<void> => {
 	switch (event.type) {
 		case "MAILBOX_CREATE":
-			return handleCreate(event, ctx);
+			return handleCreate(event, ctx, receiveCount);
 		case "MAILBOX_RENAME":
 			return handleRename(event, ctx);
 		case "MAILBOX_DELETE":

@@ -28,7 +28,7 @@ export const processEvent = async (
 		case "MAILBOX_CREATE":
 		case "MAILBOX_RENAME":
 		case "MAILBOX_DELETE":
-			return processMailboxManagement(event, ctx);
+			return processMailboxManagement(event, ctx, receiveCount);
 		case "MESSAGE_DELETE":
 			return handleMessageDelete(event, ctx, receiveCount);
 		case "MESSAGE_MOVE":

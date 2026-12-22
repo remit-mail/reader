@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { after, before, describe, it } from "node:test";
 import type { MailboxItem } from "@remit/data-ports";
-import { MailboxSyncStatus } from "@remit/domain-enums";
+import { ConnectionState, MailboxSyncStatus } from "@remit/domain-enums";
 import { sqliteDatabasePathsFromEnv } from "@remit/drizzle-service";
 import { openSqlite } from "@remit/drizzle-service/sqlite";
 import { imapError } from "@remit/mailbox-service/test-helpers/fake-imap";
@@ -26,8 +26,8 @@ const lastEvent = (w: World, type: string): MailboxManagementEvent => {
 	return event;
 };
 
-const run = (w: World, event: MailboxManagementEvent) =>
-	processMailboxManagement(event, w.ctx());
+const run = (w: World, event: MailboxManagementEvent, receiveCount = 1) =>
+	processMailboxManagement(event, w.ctx(), receiveCount);
 
 const mailbox = (
 	w: World,
@@ -121,17 +121,45 @@ describe("creating a folder", () => {
 		assert.equal(row?.syncFailureReason, "Permission denied");
 	});
 
-	it("marks the folder failed and redelivers when the create fails for another reason", async () => {
+	it("keeps the folder pending until a retry creates it", async () => {
 		const w = await store.world();
 		const { mailboxId, event } = await requestCreate(w, "Receipts");
 		w.imap.failNext.CREATE = new Error("Connection reset");
 
-		await assert.rejects(run(w, event), /Connection reset/);
+		await assert.rejects(run(w, event, 1), /Connection reset/);
+		const waiting = await mailbox(w, mailboxId);
+		assert.equal(waiting?.syncStatus, MailboxSyncStatus.pending);
 
-		assert.equal(
-			(await mailbox(w, mailboxId))?.syncStatus,
-			MailboxSyncStatus.failed,
-		);
+		await run(w, event, 2);
+		const created = await mailbox(w, mailboxId);
+		assert.equal(created?.syncStatus, MailboxSyncStatus.synced);
+		assert.equal(created?.uidValidity, w.imap.uidValidityOf("Receipts"));
+	});
+
+	it("marks the folder failed when the last attempt fails, and dead-letters the create", async () => {
+		const w = await store.world();
+		const { mailboxId, event } = await requestCreate(w, "Receipts");
+		w.imap.failNext.CREATE = new Error("Connection reset");
+
+		await assert.rejects(run(w, event, 3), /Connection reset/);
+
+		const row = await mailbox(w, mailboxId);
+		assert.equal(row?.syncStatus, MailboxSyncStatus.failed);
+		assert.equal(row?.syncFailureReason, "Connection reset");
+	});
+
+	it("marks the folder failed when the account has to sign in again, because that create is not retried", async () => {
+		const w = await store.world();
+		const { mailboxId, event } = await requestCreate(w, "Receipts");
+		await w.client.account.update(w.account.accountId, {
+			connectionState: ConnectionState.ReauthRequired,
+		});
+
+		await run(w, event);
+
+		const row = await mailbox(w, mailboxId);
+		assert.equal(row?.syncStatus, MailboxSyncStatus.failed);
+		assert.match(row?.syncFailureReason ?? "", /has to sign in/);
 	});
 
 	it("acks when the folder row was deleted before the create ran", async () => {
@@ -464,6 +492,7 @@ describe("deleting a folder", () => {
 					disconnect,
 				})),
 			}),
+			1,
 		);
 
 		assert.equal(await mailbox(w, old.mailboxId), undefined);

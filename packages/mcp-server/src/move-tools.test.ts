@@ -48,6 +48,7 @@ beforeEach(async () => {
 			await processMailboxManagement(
 				last as unknown as MailboxEvent,
 				mine.ctx(),
+				1,
 			);
 		}
 		return {};
