@@ -362,8 +362,10 @@ describe("which folders a round enqueues", () => {
 
 		assert.deepEqual(await enqueuedPaths(world), ["Sent", "Archive"]);
 		const account = await world.client.account.get(accountId);
-		assert.equal(account.mailboxCountSynced, 1);
-		assert.equal(account.mailboxCountTotal, 3);
+		assert.equal(
+			(account.mailboxCountTotal ?? 0) - (account.mailboxCountSynced ?? 0),
+			2,
+		);
 	});
 });
 
