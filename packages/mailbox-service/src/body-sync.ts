@@ -444,8 +444,13 @@ export class BodySyncService {
 			const message = rows.get(messageId);
 
 			// A row deleted since the batch was cut, or moved out of this folder
-			// for good, has no uid here; its new uid would fetch another message.
-			if (!message || uidMailboxIdOf(message) !== folder.mailboxId) {
+			// for good, has no uid here; its new uid would fetch another message. Nor
+			// has a row that a cursor rebuild left without one.
+			if (
+				!message ||
+				message.uid === 0 ||
+				uidMailboxIdOf(message) !== folder.mailboxId
+			) {
 				skippedCount++;
 				continue;
 			}

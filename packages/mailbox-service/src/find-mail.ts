@@ -1,7 +1,4 @@
-import type {
-	IMessageRepository,
-	IThreadMessageRepository,
-} from "@remit/data-ports";
+import type { IMessageRepository, MailboxItem } from "@remit/data-ports";
 import { isValidMessageId } from "@remit/data-ports/id";
 import {
 	type ContentComparisonDeps,
@@ -18,12 +15,12 @@ import type { IImapConnection } from "./types.js";
 export type MailSearch =
 	| { kind: "Found"; uid: number }
 	/**
-	 * A mail with the Message-ID and Date of the one searched for, and other
-	 * content: the server rewrote it, or it is another mail. A caller whose own
-	 * MOVE took the mail there follows it, because to call it absent would remove
-	 * the row with its labels over a hash that differs.
+	 * The folder holds a mail with the Message-ID and Date of the one searched
+	 * for, and other content: the server rewrote it, or it is another mail. It has
+	 * no UID here, because nothing proves it and a row bound to it would later
+	 * delete it. The row stays as well: no row goes over a hash that differs.
 	 */
-	| { kind: "Rewritten"; uid: number }
+	| { kind: "Unclear" }
 	/** The folder answered, and holds no such mail. */
 	| { kind: "Absent" }
 	/**
@@ -32,15 +29,23 @@ export type MailSearch =
 	 */
 	| { kind: "Unsearchable" };
 
+/** A folder to search, with the UIDVALIDITY its rows were stored under. */
+export type SearchedFolder = Pick<
+	MailboxItem,
+	"mailboxId" | "fullPath" | "uidValidity"
+>;
+
 /** Asks a folder, on the connection given, which UID one stored mail has there. */
 export type MailFinder = (
 	connection: IImapConnection,
-	mailboxPath: string,
+	folder: SearchedFolder,
 ) => Promise<MailSearch>;
 
 export interface FindMailDeps extends ContentComparisonDeps {
-	messageService: Pick<IMessageRepository, "get" | "update">;
-	threadMessageService: Pick<IThreadMessageRepository, "findByMessageId">;
+	messageService: Pick<
+		IMessageRepository,
+		"listIdentityCandidates" | "listByUids" | "update"
+	>;
 }
 
 /**
@@ -50,35 +55,37 @@ export interface FindMailDeps extends ContentComparisonDeps {
  * leaves doubt. Read-only (EXAMINE, not SELECT) — a verification probe, never a
  * write.
  *
- * It answers the HIGHEST matching uid: uids ascend with arrival inside a
- * UIDVALIDITY, so a copy that has just landed outranks every copy of the same
- * mail the folder already held (issue #1122). Where nothing was delivered, the
- * highest is simply the newest copy that was there before, and a caller that has
- * not ruled that case out binds itself to that one.
+ * A UID that another row lists is another copy, and is never the answer. Of the
+ * rest it answers the HIGHEST: uids ascend with arrival inside a UIDVALIDITY, so
+ * a copy that has just landed outranks every copy of the same mail the folder
+ * already held (issue #1122). Where nothing was delivered, the highest is simply
+ * the newest copy that was there before, and a caller that has not ruled that
+ * case out binds itself to that one.
  */
 export const mailFinderFor =
 	(
 		deps: FindMailDeps,
-		accountConfigId: string,
+		account: { accountConfigId: string; accountId: string },
 		messageId: string,
 	): MailFinder =>
-	async (connection, mailboxPath) => {
-		const [message] = await deps.messageService.get([messageId]);
-		const listing = await deps.threadMessageService.findByMessageId(
-			accountConfigId,
-			messageId,
+	async (connection, { mailboxId, fullPath, uidValidity }) => {
+		const [stored] = await deps.messageService.listIdentityCandidates(
+			account.accountConfigId,
+			account.accountId,
+			[],
+			[messageId],
 		);
-		if (!message || !listing) return { kind: "Unsearchable" };
+		if (stored?.sentDate === undefined) return { kind: "Unsearchable" };
 
-		const { messageIdHeader, sentDate, fromEmail, subject } = listing;
-		let row = { ...message, messageIdHeader, sentDate, fromEmail, subject };
+		const { messageIdHeader } = stored;
 		const named = isValidMessageId(messageIdHeader);
-		if (!named) {
-			row = { ...row, contentHash: await storedHashOf(deps, row) };
-			if (row.contentHash === undefined) return { kind: "Unsearchable" };
-		}
+		const contentHash = named
+			? stored.contentHash
+			: await storedHashOf(deps, stored);
+		if (!named && contentHash === undefined) return { kind: "Unsearchable" };
+		const row = { ...stored, contentHash };
 
-		await connection.openBox(mailboxPath, true);
+		const box = await connection.openBox(fullPath, true);
 		const uids = await connection.search(
 			named
 				? [["HEADER", "Message-ID", messageIdHeader]]
@@ -87,29 +94,36 @@ export const mailFinderFor =
 						["SMALLER", row.rfc822Size + 1],
 					],
 		);
-		if (uids.length === 0) return { kind: "Absent" };
+		const listed =
+			box.uidvalidity === uidValidity && uids.length > 0
+				? await deps.messageService.listByUids(mailboxId, uids)
+				: [];
+		const others = new Set(
+			listed.flatMap((other) =>
+				other.messageId === messageId ? [] : [other.uid],
+			),
+		);
+		const unlisted = uids.filter((uid) => !others.has(uid));
+		if (unlisted.length === 0) return { kind: "Absent" };
 
-		const hits = await connection.fetchEnvelopeSnapshots(uids);
-		if (hits.filter((hit) => hit.envelope).length < uids.length) {
+		const hits = await connection.fetchEnvelopeSnapshots(unlisted);
+		if (hits.filter((hit) => hit.envelope).length < unlisted.length) {
 			throw new Error(
-				`FETCH returned no envelope for some of the mail found in ${mailboxPath}`,
+				`FETCH returned no envelope for some of the mail found in ${fullPath}`,
 			);
 		}
-		let rewritten: number | undefined;
+		let unclear = false;
 		for (const hit of hits.sort((a, b) => b.uid - a.uid)) {
 			const mail = sightedMailOf(hit);
+			if (!couldBeSameMail(mail, row)) continue;
 			if (named && isSameEnvelopeAndSize(mail, row)) {
 				return { kind: "Found", uid: hit.uid };
 			}
-			if (!named && !couldBeSameMail(mail, row)) continue;
-			row = { ...row, contentHash: await storedHashOf(deps, row) };
 			const match = await matchContent(deps, mail, [row], () =>
 				connection.fetchMessageBody(hit.uid),
 			);
 			if (match.kind === "Same") return { kind: "Found", uid: hit.uid };
-			if (named && couldBeSameMail(mail, row)) rewritten ??= hit.uid;
+			if (named && match.kind === "Different") unclear = true;
 		}
-		return rewritten === undefined
-			? { kind: "Absent" }
-			: { kind: "Rewritten", uid: rewritten };
+		return unclear ? { kind: "Unclear" } : { kind: "Absent" };
 	};

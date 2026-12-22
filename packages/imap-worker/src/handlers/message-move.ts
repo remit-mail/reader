@@ -1,4 +1,9 @@
-import type { MessageItem, ThreadMessageItem } from "@remit/data-ports";
+import type {
+	IMessageRepository,
+	MailboxItem,
+	MessageItem,
+	ThreadMessageItem,
+} from "@remit/data-ports";
 import {
 	MessageMutation,
 	MessageStatus,
@@ -8,10 +13,13 @@ import {
 	guardConnectionCursor,
 	type IImapConnection,
 	isCursorRebuildNeeded,
+	isMessageGoneFromOpenMailbox,
 	MailboxCursorPausedError,
 	type MailFinder,
 	mailFinderFor,
 	restoreSourcePlacement,
+	type SearchedFolder,
+	uidMailboxIdOf,
 } from "@remit/mailbox-service";
 import { isAccountDeleted } from "../account-check.js";
 import type { ProcessContext } from "../context.js";
@@ -61,15 +69,51 @@ export const emitMailboxResync = async (
 };
 
 /**
- * Which side of a paused mutation the server actually holds the message on.
- * `gone` is an answer both folders gave; `unprobeable` is the row nothing can be
- * searched by, where the server was never asked and its silence says nothing.
+ * A folder holds a mail that may be the row's, and nothing proves that it is. No
+ * retry changes that, so the mutation gives up: the row goes back to its source
+ * with its labels, marked `abandoned`, and is bound to no mail.
+ */
+export class UnprovenMailError extends Error {
+	name = "UnprovenMailError";
+
+	constructor(mailboxPath: string) {
+		super(
+			`${mailboxPath} holds a mail with the same Message-ID and Date and other content`,
+		);
+	}
+}
+
+/**
+ * The UID to send a mutation for. A cursor rebuild leaves a row without one when
+ * nothing proves which mail is its own; its mail is looked up by content then,
+ * and the row gets that UID first. `0` when the source holds no such mail:
+ * nothing is sent for the row, and the destination says whether it got there.
+ */
+export const uidAtSource = async (
+	messageService: Pick<IMessageRepository, "renumberUids">,
+	findMail: MailFinder,
+	connection: IImapConnection,
+	source: MailboxItem,
+	{ messageId, uid }: Pick<MessageItem, "messageId" | "uid">,
+): Promise<number> => {
+	if (uid > 0) return uid;
+	const found = await findMail(connection, source);
+	if (found.kind === "Unclear") throw new UnprovenMailError(source.fullPath);
+	if (found.kind !== "Found") return 0;
+	await messageService.renumberUids(source.mailboxId, [
+		{ messageId, uid, newUid: found.uid },
+	]);
+	return found.uid;
+};
+
+/**
+ * What the server says about a mutation that a paused cursor interrupted.
+ * `gone` is an answer both folders gave.
  */
 export type PausedPlacement =
 	| { kind: "at-source" }
-	| { kind: "at-destination"; uid: number }
 	| { kind: "gone" }
-	| { kind: "unprobeable" };
+	| { kind: "unproven"; reason: string };
 
 /**
  * Ask the server which folder holds a message whose mutation a
@@ -90,8 +134,9 @@ export type PausedPlacement =
  * caller here reaches this on a paused cursor, which means the source's
  * UIDVALIDITY has moved and the folder may have been recreated holding nothing
  * it held before — so "not at the source" is an answer about the folder, not
- * about our mutation, and `at-destination` is a sighting rather than a
- * confirmation. Callers settle it as unproven; see `settlePausedMove`.
+ * about our mutation, and a hit at the destination is a sighting rather than a
+ * confirmation. That is `unproven`, and so is the row nothing can be searched by,
+ * where the server was never asked and its silence says nothing.
  *
  * Identity, not position, is what makes this askable at all: a paused cursor
  * means the source's UIDVALIDITY has moved, so every stored uid for it names
@@ -105,22 +150,38 @@ export const probePausedPlacement = async (
 	connection: IImapConnection,
 	input: {
 		findMail: MailFinder;
-		sourceMailboxPath: string;
-		destinationMailboxPath: string | undefined;
+		source: SearchedFolder;
+		destination: SearchedFolder | undefined;
 	},
 ): Promise<PausedPlacement> => {
-	const { findMail, sourceMailboxPath, destinationMailboxPath } = input;
+	const { findMail, source, destination } = input;
 
-	const atSource = await findMail(connection, sourceMailboxPath);
-	if (atSource.kind === "Unsearchable") return { kind: "unprobeable" };
-	if ("uid" in atSource) return { kind: "at-source" };
+	const atSource = await findMail(connection, source);
+	switch (atSource.kind) {
+		case "Found":
+			return { kind: "at-source" };
+		case "Unsearchable":
+			return {
+				kind: "unproven",
+				reason: "no Message-ID and no stored body to ask either folder with",
+			};
+		case "Unclear":
+			return {
+				kind: "unproven",
+				reason: "the source holds this mail with other content",
+			};
+	}
 
-	if (!destinationMailboxPath) return { kind: "gone" };
+	if (!destination) return { kind: "gone" };
 
-	const atDestination = await findMail(connection, destinationMailboxPath);
-	return "uid" in atDestination
-		? { kind: "at-destination", uid: atDestination.uid }
-		: { kind: "gone" };
+	const atDestination = await findMail(connection, destination);
+	return atDestination.kind === "Absent"
+		? { kind: "gone" }
+		: {
+				kind: "unproven",
+				reason:
+					"the destination holds this mail but the source's uid axis has moved, so the sighting does not prove this mutation ran",
+			};
 };
 
 /**
@@ -203,8 +264,7 @@ export const handleMessageMove = async (
 		secrets,
 	} = ctx.client;
 
-	const { accountId, messageId, sourceMailboxId, destinationMailboxId, uid } =
-		event;
+	const { accountId, messageId, sourceMailboxId, destinationMailboxId } = event;
 
 	log.info(
 		{
@@ -226,6 +286,14 @@ export const handleMessageMove = async (
 		return;
 	}
 
+	// The folder before the row: a cursor rebuild renumbers the rows before it
+	// returns the folder to normal, so a row read after a normal folder never
+	// carries a UID of the axis before it.
+	const source = await findMailboxRow(
+		mailboxService,
+		accountId,
+		sourceMailboxId,
+	);
 	const [message] = await messageService.get([messageId]);
 
 	// The message row is already gone — some other reconciliation path deleted
@@ -257,6 +325,17 @@ export const handleMessageMove = async (
 		return;
 	}
 
+	// The row's own UID, never the event's: a cursor rebuild since the enqueue
+	// gave the mail another one, and the event's names another mail now.
+	let { uid } = message;
+	if (uidMailboxIdOf(message) !== sourceMailboxId) {
+		log.info(
+			{ accountId, messageId, uid, sourceMailboxId },
+			"Skipping MESSAGE_MOVE: the row is being moved out of another folder by a later move",
+		);
+		return;
+	}
+
 	await withOAuthLifecycle(
 		buildLifecycleDeps(secrets, accountService, ctx.oauth),
 		account,
@@ -270,11 +349,6 @@ export const handleMessageMove = async (
 			// names the destination with a uid from a folder that no longer exists,
 			// and nothing else settles it. It is reconciled away, and the destination
 			// resync re-projects the message if the MOVE did land there.
-			const source = await findMailboxRow(
-				mailboxService,
-				accountId,
-				sourceMailboxId,
-			);
 			if (source.kind === "gone") {
 				const reconciled = await messageService.deleteIfPlacement(messageId, {
 					status: message.status,
@@ -306,8 +380,8 @@ export const handleMessageMove = async (
 			);
 
 			const findMail = mailFinderFor(
-				{ messageService, threadMessageService, storageService, log },
-				account.accountConfigId,
+				{ messageService, storageService, log },
+				account,
 				messageId,
 			);
 
@@ -454,32 +528,21 @@ export const handleMessageMove = async (
 				const placement: PausedPlacement = mayHaveIssued
 					? await probePausedPlacement(await scope.getConnection(), {
 							findMail,
-							sourceMailboxPath,
-							destinationMailboxPath,
+							source: mailbox,
+							destination: destination.mailbox,
 						})
 					: { kind: "at-source" };
 
-				// A sighting at the destination is not proof this move ran. The pause
-				// means the source's UIDVALIDITY has moved, so its "no" can be a
-				// recreated folder answering about mail it never held, and the hit can
-				// be an older copy of the same mail — settling `moved` on it points the row at mail a
-				// later permanent delete would expunge. `unprobeable` is silence, and
-				// silence settles nothing either (the rule `message-copy.ts` already
-				// applies). Both hand the row back on the source pair carrying
-				// `failed`: that is the set the source's own cursor rebuild walks and
-				// adjudicates by envelope, which is the reconcile path (R2) the
-				// destination — not paused, no rebuild coming — does not have.
-				const unproven =
-					placement.kind === "at-destination" ||
-					placement.kind === "unprobeable";
-
-				if (unproven) {
+				// Settling `moved` on an unproven sighting points the row at mail a
+				// later permanent delete would expunge. The row goes back on the source
+				// pair carrying `abandoned`: that is the set the source's own cursor
+				// rebuild walks and adjudicates by envelope, which is the reconcile path
+				// (R2) the destination — not paused, no rebuild coming — does not have.
+				if (placement.kind === "unproven") {
 					await handBackToSource(
 						MessageSyncStatus.abandoned,
 						{ alert: "message_move_paused_placement_unproven" },
-						placement.kind === "at-destination"
-							? "destination holds this mail but the source's uid axis has moved, so the sighting does not prove this move ran"
-							: "no Message-ID and no stored body to ask either folder with",
+						placement.reason,
 					);
 				} else {
 					// `gone` lands here with `at-source`: the source pair is the set the
@@ -530,37 +593,53 @@ export const handleMessageMove = async (
 					);
 					return moveThenResync(
 						async () => {
+							uid = await uidAtSource(
+								messageService,
+								findMail,
+								connection,
+								mailbox,
+								message,
+							);
+
 							// Open source mailbox (not read-only)
 							await connection.openBox(sourceMailboxPath, false);
 
-							// Execute IMAP MOVE
-							commandIssued = true;
-							const result = await connection.moveMessages(
-								[uid],
-								destinationMailboxPath,
-							);
-
-							// Get new UID from COPYUID response. A server without UIDPLUS
-							// answers a perfectly successful MOVE with no COPYUID entry,
-							// so an empty map is UNCONFIRMED, never evidence the message
-							// is gone: the destination is asked for the mail before any
-							// verdict, exactly as `attemptMove` does. Marking the row
-							// `failed` and returning (the behaviour issue #655 opens on)
-							// left it `moving`/`failed` with no DLQ entry and no metric,
-							// because a handler that returns never redelivers.
-							let newUid = result.uidMap.get(uid);
-							if (!newUid) {
-								const found = await findMail(
-									rawConnection,
+							let newUid: number | undefined;
+							if (uid > 0) {
+								commandIssued = true;
+								const result = await connection.moveMessages(
+									[uid],
 									destinationMailboxPath,
 								);
-								if ("uid" in found) newUid = found.uid;
+								newUid = result.uidMap.get(uid);
 							}
 
+							// A server without UIDPLUS answers a perfectly successful MOVE
+							// with no COPYUID entry, so an empty map is UNCONFIRMED, never
+							// evidence the message is gone. The source is asked first: while
+							// it holds the mail the MOVE did not happen, and every hit at the
+							// destination is an older copy (#1122). Then the destination is
+							// asked for the mail before any verdict, exactly as `attemptMove`
+							// does. Marking the row `failed` and returning (the behaviour
+							// issue #655 opens on) left it `moving`/`failed` with no DLQ entry
+							// and no metric, because a handler that returns never redelivers.
 							if (!newUid) {
-								throw new Error(
-									`Message move unconfirmed (no COPYUID entry, not found at ${destinationMailboxPath}) — retrying`,
-								);
+								await connection.openBox(sourceMailboxPath, true);
+								const found = (await isMessageGoneFromOpenMailbox(
+									connection,
+									uid,
+								))
+									? await findMail(rawConnection, destination.mailbox)
+									: undefined;
+								if (found?.kind === "Unclear") {
+									throw new UnprovenMailError(destinationMailboxPath);
+								}
+								if (found?.kind !== "Found") {
+									throw new Error(
+										`Message move unconfirmed (no COPYUID entry, not found at ${destinationMailboxPath}) — retrying`,
+									);
+								}
+								newUid = found.uid;
 							}
 
 							await settleMoved(newUid);
@@ -574,6 +653,20 @@ export const handleMessageMove = async (
 					);
 				})
 				.catch(async (error: unknown) => {
+					if (error instanceof UnprovenMailError) {
+						await handBackToSource(
+							MessageSyncStatus.abandoned,
+							{ alert: "message_move_unproven" },
+							error.message,
+						);
+						await emitMoveResync(emit, {
+							accountId,
+							sourceMailboxId,
+							destinationMailboxId,
+						});
+						return;
+					}
+
 					if (error instanceof MailboxCursorPausedError) {
 						log.info(
 							{
@@ -629,7 +722,7 @@ export const handleMessageMove = async (
 							placement: {
 								status: message.status,
 								mailboxId: message.mailboxId,
-								uid: message.uid,
+								uid,
 							},
 							accountId,
 							accountConfigId: account.accountConfigId,

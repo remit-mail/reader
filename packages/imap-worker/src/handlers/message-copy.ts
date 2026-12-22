@@ -8,8 +8,10 @@ import {
 	type IImapConnection,
 	isCursorRebuildNeeded,
 	MailboxCursorPausedError,
+	type MailFinder,
 	type MailSearch,
 	mailFinderFor,
+	uidMailboxIdOf,
 } from "@remit/mailbox-service";
 import { isAccountDeleted } from "../account-check.js";
 import type { ProcessContext } from "../context.js";
@@ -18,7 +20,11 @@ import type { MessageCopyEvent } from "../events.js";
 import { findMailboxRow } from "../mailbox-row.js";
 import { withOAuthLifecycle } from "../with-oauth-lifecycle.js";
 import { buildLifecycleDeps } from "../with-oauth-lifecycle-deps.js";
-import { emitMoveResync } from "./message-move.js";
+import {
+	emitMoveResync,
+	UnprovenMailError,
+	uidAtSource,
+} from "./message-move.js";
 
 /**
  * Handle MESSAGE_COPY events.
@@ -65,7 +71,6 @@ export const handleMessageCopy = async (
 		newMessageId,
 		sourceMailboxId,
 		destinationMailboxId,
-		uid,
 	} = event;
 
 	log.info(
@@ -152,6 +157,12 @@ export const handleMessageCopy = async (
 			const mailbox = source.mailbox;
 			const sourceMailboxPath = mailbox.fullPath;
 
+			// The original's own UID, read after its folder, never the event's: that
+			// names another mail after a cursor rebuild. An original that has left the
+			// folder has none here.
+			const [original] = await messageService.get([sourceMessageId]);
+			let uid = 0;
+
 			const destination = await findMailboxRow(
 				mailboxService,
 				accountId,
@@ -182,20 +193,16 @@ export const handleMessageCopy = async (
 			// UNGUARDED handle: a `guardConnectionCursor` wrap is bound to the SOURCE
 			// mailbox snapshot alone, and opening the destination through it trips
 			// that mailbox into a rebuild.
-			const findMail = mailFinderFor(
-				{ messageService, threadMessageService, storageService, log },
-				account.accountConfigId,
-				newMessageId,
-			);
-			//
-			// A copy leaves the original alone, so a mail there with other content is
-			// another mail, never this copy.
-			const probeDestination = async (
+			const finderFor = (messageId: string): MailFinder =>
+				mailFinderFor(
+					{ messageService, storageService, log },
+					account,
+					messageId,
+				);
+			const probeDestination = (
 				connection: IImapConnection,
-			): Promise<MailSearch> => {
-				const search = await findMail(connection, destinationMailboxPath);
-				return search.kind === "Rewritten" ? { kind: "Absent" } : search;
-			};
+			): Promise<MailSearch> =>
+				finderFor(newMessageId)(connection, destination.mailbox);
 
 			const settleCopied = async (newUid: number): Promise<void> => {
 				// `updateUid` writes the confirmed uid, `active` and `synced` in one
@@ -344,7 +351,7 @@ export const handleMessageCopy = async (
 						);
 					} else {
 						await settleBroken(
-							"redelivered onto a paused source cursor with no Message-ID and no stored body to ask the destination with",
+							`redelivered onto a paused source cursor, and the destination answers ${probe.kind}`,
 						);
 					}
 				}
@@ -391,20 +398,36 @@ export const handleMessageCopy = async (
 					// mean its COPY failed — the tagged OK can be lost with the
 					// connection. Ask before copying again, or the retry is what
 					// duplicates the mail. `Absent` is an answer the server gave, so
-					// copying again is safe; `Unsearchable` is silence, and copying on
-					// silence is the duplicate this guard exists to prevent.
+					// copying again is safe. `Unsearchable` is silence and `Unclear` is no
+					// proof, and copying on either is the duplicate this guard exists to
+					// prevent.
 					if (earlierAttempt) {
 						const earlier = await probeDestination(rawConnection);
 						if (earlier.kind === "Found") {
 							await settleCopied(earlier.uid);
 							return;
 						}
-						if (earlier.kind === "Unsearchable") {
+						if (earlier.kind !== "Absent") {
 							await settleBroken(
-								"redelivered with no Message-ID and no stored body to ask the destination with",
+								`redelivered, and the destination answers ${earlier.kind}`,
 							);
 							return;
 						}
+					}
+
+					uid =
+						original && uidMailboxIdOf(original) === sourceMailboxId
+							? await uidAtSource(
+									messageService,
+									finderFor(sourceMessageId),
+									connection,
+									mailbox,
+									original,
+								)
+							: 0;
+					if (uid === 0) {
+						await settleNeverLanded("the original has left its folder");
+						return;
 					}
 
 					// Open source mailbox (read-only is fine for COPY)
@@ -439,10 +462,15 @@ export const handleMessageCopy = async (
 						return;
 					}
 					await settleBroken(
-						"no COPYUID entry, and no Message-ID or stored body to probe with",
+						`no COPYUID entry, and the destination answers ${probe.kind}`,
 					);
 				})
 				.catch(async (error: unknown) => {
+					if (error instanceof UnprovenMailError) {
+						await settleBroken(error.message);
+						return;
+					}
+
 					if (error instanceof MailboxCursorPausedError) {
 						log.info(
 							{

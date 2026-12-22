@@ -103,7 +103,10 @@ export const handleFlagPush = async (
 	// is the wait half of the wait-or-reconcile decision
 	// (docs/architecture/imap-mutations.md R2) — the push blocks until the move
 	// it depends on settles.
-	if (isPlacementUnsettled(message)) {
+	//
+	// A row without a UID waits too: a cursor rebuild could not tell which mail is
+	// its own, and sync settles that.
+	if (isPlacementUnsettled(message) || message.uid === 0) {
 		const deferredForMs = Date.now() - marker.createdAt;
 
 		if (deferredForMs > FLAG_PUSH_DEFER_MAX_MS) {

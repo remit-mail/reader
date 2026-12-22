@@ -113,6 +113,7 @@ export {
 	type MailFinder,
 	type MailSearch,
 	mailFinderFor,
+	type SearchedFolder,
 } from "./find-mail.js";
 export {
 	type FlagPushConfig,

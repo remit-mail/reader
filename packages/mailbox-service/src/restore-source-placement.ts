@@ -117,7 +117,7 @@ export const restoreSourcePlacement = async (
 
 	const restored = await deps.messageService.transitionPlacement(
 		messageId,
-		{ status: [MessageStatus.moving, MessageStatus.deleting] },
+		{ status: [MessageStatus.moving, MessageStatus.deleting], uid },
 		{
 			mailboxId: sourceMailboxId,
 			uid,
