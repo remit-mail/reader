@@ -103,7 +103,10 @@ export const handleFlagPush = async (
 	// is the wait half of the wait-or-reconcile decision
 	// (docs/architecture/imap-mutations.md R2) — the push blocks until the move
 	// it depends on settles.
-	if (isPlacementUnsettled(message)) {
+	//
+	// A row without a UID waits too: a cursor rebuild could not tell which mail is
+	// its own, and sync settles that.
+	if (isPlacementUnsettled(message) || message.uid === 0) {
 		const deferredForMs = Date.now() - marker.createdAt;
 
 		if (deferredForMs > FLAG_PUSH_DEFER_MAX_MS) {
@@ -170,6 +173,18 @@ export const handleFlagPush = async (
 		log.info(
 			{ messageId, flagName, accountId, cursorState: mailbox.cursorState },
 			"Mailbox cursor not normal; pausing outbound flag push this round",
+		);
+		return;
+	}
+
+	// The row again, after its folder: a cursor rebuild in between gave it another
+	// UID, and the one read first names another mail now.
+	const [current] = await messageService.get([messageId]);
+	if (current?.uid !== message.uid || current.mailboxId !== message.mailboxId) {
+		await markerService.updateState(messageId, flagName, "pending");
+		log.info(
+			{ messageId, flagName, accountId },
+			"Message changed place while its flag push was read; pausing the push until the next sync",
 		);
 		return;
 	}

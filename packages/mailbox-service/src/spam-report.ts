@@ -9,7 +9,12 @@ import type {
 	SenderNeverSpamBackApplyEvent,
 } from "@remit/data-ports";
 import { deriveAddressId } from "@remit/data-ports/id";
-import { AddressRole, MessageKeywordFlag, SpamKind } from "@remit/domain-enums";
+import {
+	AddressRole,
+	MessageKeywordFlag,
+	MessageStatus,
+	SpamKind,
+} from "@remit/domain-enums";
 import type { FlagPushService } from "./flag-push.js";
 import type { MessageMoveService } from "./message-move.js";
 import { removeSpamLabels } from "./spam/spam-labels.js";
@@ -227,13 +232,13 @@ export class SpamReportService {
 			// move would otherwise survive and send a later notSpam to the wrong
 			// folder. This report-spam action established no move of its own.
 			//
-			// A transition off the row this call read (imap-mutations R3): the pair
-			// being cleared belongs to a placement, and a lane that has claimed the
-			// row since keeps its own — its settle manages the pair.
+			// A transition off the settled row this call read (imap-mutations R3): a
+			// row that a move has claimed since needs the pair, because it says which
+			// folder the uid belongs to.
 			await this.messageService.transitionPlacement(
 				messageId,
 				{
-					status: before.status,
+					status: MessageStatus.active,
 					mailboxId: before.mailboxId,
 					uid: before.uid,
 				},
@@ -275,10 +280,13 @@ export class SpamReportService {
 		}
 
 		const message = await this.messageService.get(messageId);
+		const junkMailbox =
+			await this.mailboxSpecialUseService.findJunkMailbox(accountId);
 		const overrulesJunkVerdict =
-			!message.spamReport && (await this.isInJunk(message, accountId));
+			!message.spamReport && message.mailboxId === junkMailbox?.mailboxId;
 		const destinationMailboxId = await this.notSpamDestination(
 			message,
+			junkMailbox?.mailboxId,
 			overrulesJunkVerdict,
 			accountId,
 		);
@@ -290,21 +298,6 @@ export class SpamReportService {
 				destinationMailboxId,
 				accountId,
 				message.mailboxId,
-			);
-
-			// Re-read, then clear against what was read. The move just wrote a
-			// placement, so the row here is not the one above; predicating on it is
-			// what keeps this from erasing a pair some other lane is relying on
-			// (imap-mutations R3).
-			const moved = await this.messageService.get(messageId);
-			await this.messageService.transitionPlacement(
-				messageId,
-				{
-					status: moved.status,
-					mailboxId: moved.mailboxId,
-					uid: moved.uid,
-				},
-				{ originalMailboxId: null, originalUid: null },
 			);
 		}
 
@@ -348,21 +341,23 @@ export class SpamReportService {
 		return grant;
 	};
 
-	private isInJunk = async (
-		message: MessageItem,
-		accountId: string,
-	): Promise<boolean> => {
-		const junkMailbox =
-			await this.mailboxSpecialUseService.findJunkMailbox(accountId);
-		return junkMailbox?.mailboxId === message.mailboxId;
-	};
-
+	/**
+	 * Where "not spam" puts a message; nowhere when it stays. The folder it was
+	 * moved out of, unless that is Junk: the row still names Junk after an undo,
+	 * and a second press must not file the message there again.
+	 */
 	private notSpamDestination = async (
 		message: MessageItem,
+		junkMailboxId: string | undefined,
 		overrulesJunkVerdict: boolean,
 		accountId: string,
 	): Promise<string | undefined> => {
-		if (message.originalMailboxId) return message.originalMailboxId;
+		if (
+			message.originalMailboxId &&
+			message.originalMailboxId !== junkMailboxId
+		) {
+			return message.originalMailboxId;
+		}
 		if (!overrulesJunkVerdict) return undefined;
 		const inboxMailbox =
 			await this.mailboxSpecialUseService.findInboxMailbox(accountId);

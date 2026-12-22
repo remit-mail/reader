@@ -1,15 +1,18 @@
 import {
 	type CreateMessageInput,
+	type IdentityCandidate,
 	type IMessageRepository,
 	type MessageDescription,
 	type MessageItem,
 	NOT_CHECKED,
 	type PlacementPredicate,
+	type RowToRebuild,
 	readClassifierLabelCounts,
 	readSpamDayCounts,
 	readSpamScoreBands,
 	readStoredClassifierScores,
 	readStoredSpamVerdict,
+	type SightedMailWrite,
 	SPAM_SCORE_BAND_WIDTH,
 } from "@remit/data-ports";
 import { decodeToken } from "@remit/data-ports/continuation-token";
@@ -26,10 +29,13 @@ import {
 	isNotNull,
 	isNull,
 	lt,
+	ne,
+	not,
 	or,
 	type SQL,
 	sql,
 } from "drizzle-orm";
+import { union, unionAll } from "drizzle-orm/sqlite-core";
 import type { SqliteBatchItem, WriteBatch } from "../batch.js";
 import { chunk, chunkRows } from "../bound-parameters.js";
 import type { RepositoryDb, SqliteStore } from "../db.js";
@@ -47,6 +53,7 @@ import {
 	rootBodyPartId as deriveRootBodyPartId,
 } from "../id.js";
 import { resultList } from "../pagination.js";
+import { mailboxTable } from "../schema/i4-mailbox.js";
 import {
 	bodyPartParameterTable,
 	bodyPartTable,
@@ -71,6 +78,7 @@ import {
 	toRawMessageStorageItem,
 } from "./mappers.js";
 import type { MessageObjects } from "./message-objects.js";
+import { sightedMailStatements } from "./sighted-mail.js";
 
 type DB = RepositoryDb;
 
@@ -99,6 +107,7 @@ function toMessageItem(row: typeof messageTable.$inferSelect): MessageItem {
 		...(row.bodyStorageKey !== null
 			? { bodyStorageKey: row.bodyStorageKey }
 			: {}),
+		...(row.contentHash !== null ? { contentHash: row.contentHash } : {}),
 		...(row.originalMailboxId !== null
 			? { originalMailboxId: row.originalMailboxId }
 			: {}),
@@ -293,6 +302,75 @@ const placementTerms = (expected: PlacementPredicate): SQL[] => {
 	return terms;
 };
 
+/** `lacksSource` of the mailbox service: a move that does not say which folder it left. */
+const lacksSource = and(
+	eq(messageTable.status, "moving"),
+	isNull(messageTable.originalMailboxId),
+) as SQL;
+
+/**
+ * The row's UID is one of its own folder, not of the folder it is moving out of,
+ * and not one of a folder nobody knows.
+ */
+const ownsItsUid = and(
+	not(lacksSource),
+	or(
+		isNull(messageTable.originalUid),
+		ne(messageTable.originalUid, messageTable.uid),
+		isNull(messageTable.originalMailboxId),
+		eq(messageTable.originalMailboxId, messageTable.mailboxId),
+	),
+) as SQL;
+
+export const standsIn = (mailboxId: string) =>
+	and(eq(messageTable.mailboxId, mailboxId), ownsItsUid);
+
+/**
+ * A move or delete of our own is taking the row out of this folder, and its UID
+ * is still one of this folder. The states are literals so that SQLite can read
+ * the partial index on pending placements.
+ */
+const isLeaving = (mailboxId: string) =>
+	and(
+		sql`${messageTable.status} IN ('moving', 'deleting')`,
+		eq(messageTable.originalMailboxId, mailboxId),
+		eq(messageTable.originalUid, messageTable.uid),
+		ne(messageTable.mailboxId, mailboxId),
+	);
+
+/**
+ * What identifies a stored mail. A row that a save left half-way, or that a
+ * permanent delete of an earlier release took off the list, has its envelope and
+ * no listing.
+ */
+const mailFacts = {
+	messageIdHeader: sql<
+		string | null
+	>`coalesce(${threadMessageTable.messageIdHeader}, ${envelopeTable.messageIdValue})`,
+	sentDate: sql<
+		number | null
+	>`coalesce(${threadMessageTable.sentDate}, ${envelopeTable.dateValue})`,
+	fromEmail: sql<
+		string | null
+	>`coalesce(${threadMessageTable.fromEmail}, (select ${envelopeAddressTable.normalizedEmail} from ${envelopeAddressTable} where ${envelopeAddressTable.messageId} = ${messageTable.messageId} and ${envelopeAddressTable.addressRole} = 'from' and ${envelopeAddressTable.addressOrder} = 0))`,
+	subject: sql<
+		string | null
+	>`coalesce(${threadMessageTable.subject}, ${envelopeTable.subject})`,
+};
+
+const toMailFacts = (
+	row: {
+		[Fact in keyof typeof mailFacts]: string | number | null;
+	},
+) => ({
+	messageIdHeader: (row.messageIdHeader as string | null) ?? undefined,
+	sentDate: (row.sentDate as number | null) ?? undefined,
+	fromEmail: (row.fromEmail as string | null) ?? undefined,
+	subject: (row.subject as string | null) ?? undefined,
+});
+
+const RENUMBER_BATCH_SIZE = 500;
+
 const unplacedJunkTerms = (junkMailboxId: string): SQL[] => [
 	eq(messageTable.mailboxId, junkMailboxId),
 	eq(messageTable.status, "active"),
@@ -323,12 +401,7 @@ export const strandedPlacementCondition = (
 				eq(messageTable.status, "deleting"),
 				inList(messageTable.mailboxId, mailboxIds),
 			),
-			and(
-				eq(messageTable.status, "moving"),
-				eq(messageTable.uid, 0),
-				isNull(messageTable.originalUid),
-				inList(messageTable.mailboxId, mailboxIds),
-			),
+			and(lacksSource, inList(messageTable.mailboxId, mailboxIds)),
 		),
 	) ?? sql`0`;
 
@@ -369,6 +442,7 @@ export class DrizzleMessageRepository implements IMessageRepository {
 			spamVerdict: input.spamVerdict ?? NOT_CHECKED,
 			spamCleared: input.spamCleared ?? false,
 			bodyStorageKey: input.bodyStorageKey ?? null,
+			contentHash: input.contentHash ?? null,
 			originalMailboxId: input.originalMailboxId ?? null,
 			originalUid: input.originalUid ?? null,
 			authenticity: input.authenticity ?? null,
@@ -574,6 +648,9 @@ export class DrizzleMessageRepository implements IMessageRepository {
 		const setValues = {
 			...(input.bodyStorageKey !== undefined
 				? { bodyStorageKey: input.bodyStorageKey }
+				: {}),
+			...(input.contentHash !== undefined
+				? { contentHash: input.contentHash }
 				: {}),
 			...(input.category !== undefined ? { category: input.category } : {}),
 			...(input.classificationState !== undefined
@@ -901,6 +978,7 @@ export class DrizzleMessageRepository implements IMessageRepository {
 			.where(
 				and(
 					eq(messageTable.mailboxId, mailboxId),
+					ownsItsUid,
 					pairInList(
 						messageTable.messageId,
 						messageTable.uid,
@@ -1002,6 +1080,170 @@ export class DrizzleMessageRepository implements IMessageRepository {
 			.where(eq(messageTable.mailboxId, mailboxId))
 			.orderBy(asc(messageTable.uid), asc(messageTable.messageId));
 		return rows.map(toMessageItem);
+	}
+
+	async listByUids(mailboxId: string, uids: number[]): Promise<MessageItem[]> {
+		const rows = await this.db
+			.select()
+			.from(messageTable)
+			.where(
+				and(
+					eq(messageTable.mailboxId, mailboxId),
+					inList(messageTable.uid, uids),
+					ne(messageTable.status, "deleted"),
+					ownsItsUid,
+				),
+			);
+		return rows.map(toMessageItem);
+	}
+
+	async listIdentityCandidates(
+		accountConfigId: string,
+		accountId: string,
+		sentDates: number[],
+		messageIds: string[],
+	): Promise<IdentityCandidate[]> {
+		// The wanted values come first in a CROSS JOIN: SQLite keeps that order, and
+		// with an IN list it walks every row of the config instead.
+		const wanted = (values: readonly (string | number)[]) =>
+			sql`json_each(${JSON.stringify(values)}) wanted`;
+		const found = union(
+			this.db
+				.select({ messageId: threadMessageTable.messageId })
+				.from(wanted(sentDates))
+				.crossJoin(threadMessageTable)
+				.where(
+					and(
+						eq(threadMessageTable.accountConfigId, accountConfigId),
+						sql`${threadMessageTable.sentDate} = wanted.value`,
+					),
+				),
+			this.db
+				.select({ messageId: messageTable.messageId })
+				.from(wanted(messageIds))
+				.crossJoin(messageTable)
+				.where(sql`${messageTable.messageId} = wanted.value`),
+		).as("found");
+		const rows = await this.db
+			.select({ message: messageTable, facts: mailFacts })
+			.from(found)
+			.crossJoin(messageTable)
+			.innerJoin(
+				mailboxTable,
+				eq(mailboxTable.mailboxId, messageTable.mailboxId),
+			)
+			.leftJoin(
+				threadMessageTable,
+				eq(threadMessageTable.messageId, messageTable.messageId),
+			)
+			.leftJoin(
+				envelopeTable,
+				eq(envelopeTable.messageId, messageTable.messageId),
+			)
+			.where(
+				and(
+					eq(messageTable.messageId, found.messageId),
+					eq(mailboxTable.accountId, accountId),
+				),
+			);
+		const byId = new Map(
+			rows.map(({ message, facts }) => [
+				message.messageId,
+				{ ...toMessageItem(message), ...toMailFacts(facts) },
+			]),
+		);
+		return [...byId.values()];
+	}
+
+	async listRowsToRebuild(mailboxId: string): Promise<RowToRebuild[]> {
+		// One OR over both halves reads every message; each half has an index.
+		const numberedHere = unionAll(
+			this.db
+				.select({ messageId: messageTable.messageId })
+				.from(messageTable)
+				.where(standsIn(mailboxId)),
+			this.db
+				.select({ messageId: messageTable.messageId })
+				.from(messageTable)
+				.where(isLeaving(mailboxId)),
+		).as("numbered_here");
+		const rows = await this.db
+			.select({
+				messageId: messageTable.messageId,
+				uid: messageTable.uid,
+				internalDate: messageTable.internalDate,
+				rfc822Size: messageTable.rfc822Size,
+				listing: threadMessageTable.threadMessageId,
+				facts: mailFacts,
+			})
+			.from(numberedHere)
+			.crossJoin(messageTable)
+			.leftJoin(
+				threadMessageTable,
+				eq(threadMessageTable.messageId, messageTable.messageId),
+			)
+			.leftJoin(
+				envelopeTable,
+				eq(envelopeTable.messageId, messageTable.messageId),
+			)
+			.where(
+				and(
+					eq(messageTable.messageId, numberedHere.messageId),
+					gt(messageTable.uid, 0),
+					ne(messageTable.status, "deleted"),
+				),
+			);
+		const byId = new Map(
+			rows.map(({ facts, listing, ...row }) => [
+				row.messageId,
+				{ ...row, ...toMailFacts(facts), isListed: listing !== null },
+			]),
+		);
+		return [...byId.values()];
+	}
+
+	async renumberUids(
+		mailboxId: string,
+		rows: ReadonlyArray<{ messageId: string; uid: number; newUid: number }>,
+	): Promise<void> {
+		const now = Date.now();
+		for (const batch of chunk(rows, RENUMBER_BATCH_SIZE)) {
+			const renumbered = sql`(select value->>0 as message_id, value->>1 as uid, value->>2 as new_uid from json_each(${JSON.stringify(
+				batch.map(({ messageId, uid, newUid }) => [messageId, uid, newUid]),
+			)})) as renumbered`;
+			const newUid = sql`renumbered.new_uid`;
+			const stillCarriesUid = and(
+				sql`${messageTable.messageId} = renumbered.message_id`,
+				sql`${messageTable.uid} = renumbered.uid`,
+				or(standsIn(mailboxId), isLeaving(mailboxId)),
+			);
+			await this.batch([
+				this.db
+					.update(threadMessageTable)
+					.set({ uid: newUid, updatedAt: now })
+					.from(renumbered)
+					.where(
+						and(
+							sql`${threadMessageTable.messageId} = renumbered.message_id`,
+							exists(
+								this.db
+									.select({ one: sql`1` })
+									.from(messageTable)
+									.where(stillCarriesUid),
+							),
+						),
+					),
+				this.db
+					.update(messageTable)
+					.set({
+						uid: newUid,
+						originalUid: sql`case when ${messageTable.originalUid} = renumbered.uid then renumbered.new_uid else ${messageTable.originalUid} end`,
+						updatedAt: now,
+					})
+					.from(renumbered)
+					.where(stillCarriesUid),
+			]);
+		}
 	}
 
 	async listStrandedPlacements(
@@ -1132,59 +1374,73 @@ export class DrizzleMessageRepository implements IMessageRepository {
 		return rows;
 	}
 
-	async repointIfPlacement(
-		messageId: string,
-		expected: PlacementPredicate,
-		to: { mailboxId: string; uid: number; isDeleted: boolean },
-	): Promise<boolean> {
+	async saveSighted(write: SightedMailWrite): Promise<MessageItem | undefined> {
+		const { message, claim } = write;
+		const { messageId, mailboxId, uid, rfc822Size } = message;
 		const now = Date.now();
-		const landed = exists(
-			this.db
-				.select({ messageId: messageTable.messageId })
-				.from(messageTable)
-				.where(
-					and(
-						eq(messageTable.messageId, messageId),
-						eq(messageTable.mailboxId, to.mailboxId),
-						eq(messageTable.uid, to.uid),
-					),
+		const row = this.db
+			.select()
+			.from(messageTable)
+			.where(
+				and(
+					eq(messageTable.messageId, messageId),
+					eq(messageTable.mailboxId, mailboxId),
+					eq(messageTable.uid, uid),
 				),
-		);
-		const listings = await this.db
-			.select({ threadMessageId: threadMessageTable.threadMessageId })
-			.from(threadMessageTable)
-			.where(eq(threadMessageTable.messageId, messageId));
-		const [moved] = await this.batch([
-			this.db
-				.update(messageTable)
-				.set({
-					uid: to.uid,
-					mailboxId: to.mailboxId,
-					originalUid: null,
-					status: "active",
-					syncStatus: "synced",
-					abandonedMutation: "none",
-					updatedAt: now,
-				})
-				.where(
-					and(
-						eq(messageTable.messageId, messageId),
-						...placementTerms(expected),
+			);
+		const standsHere = exists(row);
+		const listings =
+			claim.kind === "Move"
+				? await this.db
+						.select({ threadMessageId: threadMessageTable.threadMessageId })
+						.from(threadMessageTable)
+						.where(eq(threadMessageTable.messageId, messageId))
+				: [];
+
+		const claims: SqliteBatchItem[] = [];
+		if (claim.kind === "Create") {
+			claims.push(
+				this.db
+					.insert(messageTable)
+					.values(this.rowOf(message))
+					.onConflictDoNothing({ target: messageTable.messageId }),
+			);
+		}
+		if (claim.kind === "Move") {
+			claims.push(
+				this.db
+					.update(messageTable)
+					.set({
+						uid,
+						mailboxId,
+						rfc822Size,
+						originalUid: null,
+						status: "active",
+						syncStatus: "synced",
+						abandonedMutation: "none",
+						updatedAt: now,
+					})
+					.where(
+						and(
+							eq(messageTable.messageId, messageId),
+							...placementTerms(claim.from),
+						),
 					),
-				)
-				.returning({ messageId: messageTable.messageId }),
-			this.db
-				.update(threadMessageTable)
-				.set({
-					mailboxId: to.mailboxId,
-					uid: to.uid,
-					isDeleted: to.isDeleted,
-					updatedAt: now,
-				})
-				.where(and(eq(threadMessageTable.messageId, messageId), landed)),
-		] as const);
-		await this.search.sync(listings.map((row) => row.threadMessageId));
-		return moved.length > 0;
+				this.db
+					.update(threadMessageTable)
+					.set({ mailboxId, uid, isDeleted: false, updatedAt: now })
+					.where(and(eq(threadMessageTable.messageId, messageId), standsHere)),
+			);
+		}
+		const [stored] = await this.batch([
+			...claims,
+			...sightedMailStatements(this.db, write, standsHere, now),
+			row,
+		]).then(
+			(results) => results.at(-1) as (typeof messageTable.$inferSelect)[],
+		);
+		await this.search.sync(listings.map((listing) => listing.threadMessageId));
+		return stored && toMessageItem(stored);
 	}
 
 	async updateUid(

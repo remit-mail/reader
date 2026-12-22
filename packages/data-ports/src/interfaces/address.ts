@@ -126,9 +126,6 @@ export interface IAddressRepository {
 	createEnvelopeAddress(
 		input: CreateEnvelopeAddressInput,
 	): Promise<EnvelopeAddressItem>;
-	upsertEnvelopeAddress(
-		input: CreateEnvelopeAddressInput,
-	): Promise<EnvelopeAddressItem>;
 	getEnvelopeAddress(envelopeAddressId: string): Promise<EnvelopeAddressItem>;
 	getEnvelopeAddress(
 		envelopeAddressIds: string[],

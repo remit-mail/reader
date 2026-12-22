@@ -7,6 +7,8 @@ import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { after, before, describe, it } from "node:test";
 import type { MailboxItem, MessageItem } from "@remit/data-ports";
+import { deriveCopyMessageId } from "@remit/data-ports/id";
+import { PATHLESS_MUTATION_EVENT_SCHEMA_VERSION } from "@remit/data-ports/mutation-events";
 import {
 	MailboxCursorState,
 	MailboxSpecialUse,
@@ -25,6 +27,7 @@ import { handleMessageCopy } from "./handlers/message-copy.js";
 import { handleMessageDelete } from "./handlers/message-delete.js";
 import { handleMessageMove } from "./handlers/message-move.js";
 import { handlePlacementMovePush } from "./handlers/placement-move-push.js";
+import { syncMessageBody } from "./handlers/sync-message-body.js";
 import {
 	redriveStrandedPlacements,
 	STRANDED_PLACEMENT_AFTER_MILLIS,
@@ -34,6 +37,7 @@ import {
 	mail,
 	openStore,
 	type SeededMessage,
+	unnamedMail,
 	type World,
 } from "./test-helpers/test-world.js";
 
@@ -57,6 +61,7 @@ interface Arranged {
 
 const arrange = async (
 	seedIn: "inbox" | "trash" = "inbox",
+	options: { unnamed?: boolean } = {},
 ): Promise<Arranged> => {
 	const w = await store.world();
 	const inbox = await w.folder("INBOX");
@@ -65,7 +70,8 @@ const arrange = async (
 		specialUse: MailboxSpecialUse.Trash,
 	});
 	const siblingTravel = await w.siblingFolder("INBOX/Travel");
-	const message = await w.message(seedIn === "inbox" ? inbox : trash);
+	const seed = options.unnamed ? w.unnamedMessage : w.message;
+	const message = await seed(seedIn === "inbox" ? inbox : trash);
 	const seeded = await w.row(message.messageId);
 	return {
 		w,
@@ -755,6 +761,19 @@ describe("a uid-0 copy whose event is gone", () => {
 		]);
 	});
 
+	it("binds the landed copy of a mail without a Message-ID", async () => {
+		const a = await arrange("inbox", { unnamed: true });
+		const copyId = await strandCopy(a);
+		const landedUid = a.w.imap.deliver(a.notifications.fullPath, unnamedMail());
+
+		await redriveCopy(a);
+
+		const copy = await a.w.row(copyId);
+		assert.equal(copy?.status, MessageStatus.active);
+		assert.equal(copy?.uid, landedUid);
+		assert.deepEqual(a.w.imap.uids(a.notifications.fullPath), [landedUid]);
+	});
+
 	it("finds the source of a copy in a thread longer than a page", async () => {
 		const a = await arrange();
 		const source = await a.w.client.threadMessage.getByMessageId(
@@ -865,5 +884,190 @@ describe("a uid-0 copy whose event is gone", () => {
 		const copy = await a.w.row(copyId);
 		assert.equal(copy?.status, MessageStatus.moving);
 		assert.equal(copy?.uid, 0);
+	});
+});
+
+/**
+ * The release before cleared the source of a move when a spam report was undone
+ * while the undo still waited, so the row says neither where its mail is nor
+ * which folder its UID belongs to.
+ */
+describe("an undo of a spam report that lost its source", () => {
+	const lose = async () => {
+		const w = await store.world();
+		const inbox = await w.folder("INBOX");
+		const projects = await w.folder("Projects");
+		const junk = await w.folder("Junk", { specialUse: MailboxSpecialUse.Junk });
+		await w.message(junk);
+		const own = await w.message(junk);
+		await w.client.message.transitionPlacement(
+			own.messageId,
+			{},
+			{
+				status: MessageStatus.moving,
+				syncStatus: MessageSyncStatus.pending,
+				mailboxId: inbox.mailboxId,
+				originalMailboxId: null,
+				originalUid: null,
+				listedAt: { mailboxId: inbox.mailboxId, uid: own.uid },
+			},
+		);
+		/** Another mail, at the number the row has from Junk. */
+		const deliverOther = (path: string) =>
+			w.imap.deliver(path, mail("<other@example.com>", "other"), {
+				uid: own.uid,
+			});
+		return { w, inbox, projects, junk, own, deliverOther };
+	};
+
+	type Lost = Awaited<ReturnType<typeof lose>>;
+
+	const redrive = ({ w }: Lost): Promise<number> =>
+		redriveStrandedPlacements(
+			{ client: w.client, emit: async () => assert.fail(), log: w.log },
+			w.account,
+			Date.now() + STRANDED_PLACEMENT_AFTER_MILLIS + 60_000,
+		);
+
+	/** It read the folder and the UID off the row and queued a copy of what is there. */
+	const copyOfTheReleaseBefore = async ({
+		w,
+		inbox,
+		projects,
+		own,
+	}: Lost): Promise<MessageCopyEvent> => {
+		const { internalDate, rfc822Size } = await w.client.message.get(
+			own.messageId,
+		);
+		const copy = await w.client.message.create({
+			messageId: deriveCopyMessageId(own.messageId, projects.mailboxId),
+			mailboxId: projects.mailboxId,
+			uid: 0,
+			sequenceNumber: 0,
+			rfc822Size,
+			internalDate,
+			status: MessageStatus.moving,
+			syncStatus: MessageSyncStatus.pending,
+		});
+		return {
+			type: "MESSAGE_COPY",
+			eventId: `evt-${own.messageId}`,
+			timestamp: Date.now(),
+			schemaVersion: PATHLESS_MUTATION_EVENT_SCHEMA_VERSION,
+			accountId: w.account.accountId,
+			sourceMessageId: own.messageId,
+			newMessageId: copy.messageId,
+			sourceMailboxId: inbox.mailboxId,
+			destinationMailboxId: projects.mailboxId,
+			uid: own.uid,
+		};
+	};
+
+	it("sends no MOVE for an older event from another folder", async () => {
+		const lost = await lose();
+		const { w, inbox, projects, own, deliverOther } = lost;
+		const other = deliverOther("Projects");
+		const before = await w.row(own.messageId);
+
+		await handleMessageMove(
+			{
+				type: "MESSAGE_MOVE",
+				eventId: `evt-${own.messageId}`,
+				timestamp: Date.now(),
+				schemaVersion: PATHLESS_MUTATION_EVENT_SCHEMA_VERSION,
+				accountId: w.account.accountId,
+				messageId: own.messageId,
+				sourceMailboxId: projects.mailboxId,
+				destinationMailboxId: inbox.mailboxId,
+				uid: other,
+			},
+			w.ctx(),
+			1,
+		);
+
+		assert.deepEqual(w.imap.commands("MOVE"), []);
+		assert.deepEqual(w.imap.uids("Projects"), [other]);
+		assert.deepEqual(await w.row(own.messageId), before);
+	});
+
+	it("takes nothing from the other mail that has its number in the folder of the row", async () => {
+		const lost = await lose();
+		const { w, inbox, own, deliverOther } = lost;
+		const other = deliverOther("INBOX");
+		const shown = () =>
+			Promise.all([
+				w.row(own.messageId),
+				w.client.envelope.getMessageData(own.messageId),
+				w.client.threadMessage.getByMessageId(
+					w.account.accountConfigId,
+					own.messageId,
+				),
+			]);
+		const before = await shown();
+
+		await handleMessageCopy(await copyOfTheReleaseBefore(lost), w.ctx(), 1);
+		await syncMessageBody(
+			{
+				type: "SYNC_MESSAGE_BODY",
+				eventId: `evt-${own.messageId}`,
+				timestamp: Date.now(),
+				accountId: w.account.accountId,
+				mailboxId: inbox.mailboxId,
+				messageIds: [own.messageId],
+				messages: [{ messageId: own.messageId, uid: own.uid }],
+			},
+			w.ctx(),
+			1,
+		);
+		await w.sync(inbox.mailboxId);
+
+		assert.deepEqual(w.imap.commands("COPY"), []);
+		assert.deepEqual(w.imap.commands("BODY"), []);
+		assert.deepEqual(w.imap.uids("INBOX"), [other]);
+		assert.deepEqual(await shown(), before);
+		const listed = await w.client.message.listAllByMailbox(inbox.mailboxId);
+		assert.equal(
+			listed.filter(
+				({ messageId, uid }) => messageId !== own.messageId && uid === other,
+			).length,
+			1,
+		);
+	});
+
+	it("settles in Junk when its mail is still there", async () => {
+		const lost = await lose();
+		const { w, inbox, junk, own, deliverOther } = lost;
+		deliverOther("INBOX");
+
+		assert.equal(await redrive(lost), 1);
+		await w.sync(junk.mailboxId);
+		await w.sync(inbox.mailboxId);
+
+		const row = await w.row(own.messageId);
+		assert.equal(row?.status, MessageStatus.active);
+		assert.deepEqual(await w.threadRows(own.messageId), [
+			{ mailboxId: junk.mailboxId, uid: own.uid, isDeleted: false },
+		]);
+		assert.equal(await redrive(lost), 0);
+	});
+
+	it("settles in the inbox when its mail had reached it", async () => {
+		const lost = await lose();
+		const { w, inbox, junk, own, deliverOther } = lost;
+		deliverOther("INBOX");
+		w.imap.expunge("Junk", own.uid);
+		const reached = w.imap.deliver("INBOX", mail(own.messageIdHeader));
+		await w.sync(inbox.mailboxId);
+
+		assert.equal(await redrive(lost), 1);
+		await w.sync(junk.mailboxId);
+		await w.sync(inbox.mailboxId);
+
+		const row = await w.row(own.messageId);
+		assert.equal(row?.status, MessageStatus.active);
+		assert.deepEqual(await w.threadRows(own.messageId), [
+			{ mailboxId: inbox.mailboxId, uid: reached, isDeleted: false },
+		]);
+		assert.equal(await redrive(lost), 0);
 	});
 });

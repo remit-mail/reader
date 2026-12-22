@@ -72,15 +72,30 @@ export const capturingLogger = (lines: LogLine[]): Logger => {
 };
 
 /** A message the way a correspondent sends one, naming it by its Message-ID. */
-export const mail = (messageIdHeader: string): Buffer =>
+export const mail = (messageIdHeader: string, subject = "test"): Buffer =>
 	eml({
 		"Message-ID": messageIdHeader,
 		From: "Friend <friend@example.com>",
 		To: "Person <person@example.com>",
 		Date: "Tue, 14 Nov 2023 22:13:20 +0000",
-		Subject: "test",
+		Subject: subject,
 		"Content-Type": "text/plain; charset=utf-8",
 	});
+
+/**
+ * A message from a sender that gives it no Message-ID. Two bodies of one length
+ * make two mails that only their content tells apart.
+ */
+export const unnamedMail = (body = "the one"): Buffer =>
+	eml(
+		{
+			From: "Friend <friend@example.com>",
+			To: "Person <person@example.com>",
+			Date: "Tue, 14 Nov 2023 22:13:20 +0000",
+			Subject: "test",
+		},
+		body,
+	);
 
 export interface FolderOptions {
 	specialUse?: MailboxSpecialUseValue;
@@ -172,6 +187,10 @@ export interface World {
 		mailbox: MailboxItem,
 		options?: { messageIdHeader?: string; internalDate?: Date },
 	) => Promise<SeededMessage>;
+	/** A message without a Message-ID, synced and with its body stored. */
+	unnamedMessage: (mailbox: MailboxItem) => Promise<SeededMessage>;
+	/** One SYNC_MESSAGES round of a folder. */
+	sync: (mailboxId: string) => Promise<void>;
 	row: (messageId: string) => Promise<MessageItem | undefined>;
 	threadRows: (
 		messageId: string,
@@ -298,29 +317,44 @@ const createWorld = async (
 		return created.mailbox;
 	};
 
-	const message = async (
-		mailbox: MailboxItem,
-		options: { messageIdHeader?: string; internalDate?: Date } = {},
-	): Promise<SeededMessage> => {
+	const message: World["message"] = (mailbox, options = {}) => {
 		const messageIdHeader =
 			options.messageIdHeader ?? `<${randomUUID()}@example.com>`;
-		const uid = imap.deliver(mailbox.fullPath, mail(messageIdHeader), {
+		return arrive(mailbox, mail(messageIdHeader), {
+			messageIdHeader,
 			internalDate: options.internalDate,
 		});
+	};
+
+	const unnamedMessage: World["unnamedMessage"] = async (mailbox) => {
+		const raw = unnamedMail();
+		const seeded = await arrive(mailbox, raw, { messageIdHeader: "" });
+		const stored = await client.storage.storeMessageBody({
+			accountConfigId,
+			accountId: account.accountId,
+			messageId: seeded.messageId,
+			content: raw,
+		});
+		await client.message.update(seeded.messageId, {
+			bodyStorageKey: stored.uri,
+		});
+		return seeded;
+	};
+
+	const arrive = async (
+		mailbox: MailboxItem,
+		raw: Buffer,
+		{
+			messageIdHeader,
+			internalDate,
+		}: { messageIdHeader: string; internalDate?: Date },
+	): Promise<SeededMessage> => {
+		const uid = imap.deliver(mailbox.fullPath, raw, { internalDate });
 		const baseline = {
 			connections: imap.connections,
 			commands: imap.log.length,
 		};
-		await syncMessages(
-			{
-				type: "SYNC_MESSAGES",
-				eventId: randomUUID(),
-				timestamp: Date.now(),
-				accountId: account.accountId,
-				mailboxId: mailbox.mailboxId,
-			},
-			ctx({ log: capturingLogger([]) }),
-		);
+		await sync(mailbox.mailboxId);
 		imap.connections = baseline.connections;
 		imap.log.length = baseline.commands;
 		const synced = (
@@ -341,6 +375,18 @@ const createWorld = async (
 			threadMessageId: threadMessage.threadMessageId,
 		};
 	};
+
+	const sync = (mailboxId: string): Promise<void> =>
+		syncMessages(
+			{
+				type: "SYNC_MESSAGES",
+				eventId: randomUUID(),
+				timestamp: Date.now(),
+				accountId: account.accountId,
+				mailboxId,
+			},
+			ctx({ log: capturingLogger([]) }),
+		);
 
 	const row = async (messageId: string): Promise<MessageItem | undefined> =>
 		(await client.message.get([messageId]))[0];
@@ -437,6 +483,8 @@ const createWorld = async (
 		folder,
 		siblingFolder,
 		message,
+		unnamedMessage,
+		sync,
 		row,
 		threadRows,
 		queued,

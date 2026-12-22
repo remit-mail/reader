@@ -20,7 +20,7 @@ model JunkRescue {
   @visibility(Lifecycle.Read)
   accountId: UUID;
 
-  @doc("RFC 5322 Message-ID header of the rescued message, or `sha256:` and a hash of its content when it has none")
+  @doc("Content hash of the rescued mail. Records written before the content hash hold its RFC 5322 Message-ID header.")
   @visibility(Lifecycle.Read)
   messageIdHeader: string;
 

@@ -10,6 +10,7 @@ import {
 } from "@remit/domain-enums";
 import { FlagPushService } from "./flag-push.js";
 import { MessageMoveService } from "./message-move.js";
+import { uidMailboxIdOf } from "./placement-settled.js";
 import { NoJunkMailboxError, SpamReportService } from "./spam-report.js";
 import { eml, FakeImapServer } from "./test-helpers/fake-imap.js";
 import {
@@ -189,7 +190,7 @@ describe("SpamReportService.reportSpam", () => {
 
 	it("refuses to mint an address row for a sender with no @", async () => {
 		const { message } = await seedMessage(store, account, inbox, 9);
-		await store.address.upsertEnvelopeAddress({
+		await store.address.createEnvelopeAddress({
 			messageId: message.messageId,
 			addressId: deriveAddressId(account.accountConfigId, "no-at-sign"),
 			displayName: "",
@@ -304,11 +305,13 @@ describe("SpamReportService.notSpam", () => {
 		await report(messageId);
 
 		await undo(messageId);
+		const moving = await row(messageId);
+		assert.equal(moving.status, MessageStatus.moving);
+		assert.equal(uidMailboxIdOf(moving), junk?.mailboxId);
 		await undo(messageId);
 
 		const restored = await row(messageId);
 		assert.equal(restored.mailboxId, inbox.mailboxId);
-		assert.equal(restored.originalMailboxId, undefined);
 		assert.equal(moves().length, 2);
 	});
 
@@ -351,7 +354,6 @@ describe("SpamReportService.notSpam", () => {
 
 		const restored = await row(messageId);
 		assert.equal(restored.mailboxId, inbox.mailboxId);
-		assert.equal(restored.originalMailboxId, undefined);
 		assert.equal(moves().length, 1);
 	});
 
@@ -371,7 +373,6 @@ describe("SpamReportService.notSpam", () => {
 
 		const restored = await row(messageId);
 		assert.equal(restored.mailboxId, inbox.mailboxId);
-		assert.equal(restored.originalMailboxId, undefined);
 		assert.equal(moves().length, 1);
 		assert.equal((await sender()).flags.neverSpam?.value, true);
 	});

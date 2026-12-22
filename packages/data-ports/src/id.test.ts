@@ -13,12 +13,11 @@ import {
 	deriveEnvelopeId,
 	deriveJunkRescueId,
 	deriveMessageId,
-	deriveMessageIdFromSource,
 	deriveQuarantineId,
+	deriveSightedMessageId,
 	deriveSyncWarningId,
 	deriveThreadId,
 	normalizeCalendarUrlSegment,
-	normalizeMessageIdHeader,
 	quarantineMessageIdHash,
 	REMIT_NAMESPACE,
 	ROOT_PART_PATH,
@@ -234,16 +233,6 @@ describe("derived ids are stored primary keys: a changed value orphans every row
 	const ACCOUNT_CONFIG = "account-config-golden";
 	const MESSAGE = "message-golden";
 	const MAILBOX = "mailbox-golden";
-	const ABSENT_HEADER_SOURCE = {
-		messageId: undefined,
-		mailboxId: MAILBOX,
-		uid: 40217,
-		date: "2026-08-23T00:00:00Z",
-		subject: "Golden",
-		fromMailbox: "golden",
-		fromHost: "example.com",
-	};
-
 	it("REMIT_NAMESPACE is the seed of every derived id and can never change", () => {
 		assert.equal(REMIT_NAMESPACE, "9e89694d-214b-4d9b-99f5-214b4d9b99f5");
 	});
@@ -276,17 +265,10 @@ describe("derived ids are stored primary keys: a changed value orphans every row
 		);
 	});
 
-	it("normalizeMessageIdHeader pins the synthetic header that seeds a Message-ID-less message", () => {
+	it("deriveSightedMessageId pins the key of a message its Message-ID cannot name", () => {
 		assert.equal(
-			normalizeMessageIdHeader(ABSENT_HEADER_SOURCE),
-			"generated:mailbox-golden:40217:2026-08-23T00:00:00Z:Golden:golden:example.com",
-		);
-	});
-
-	it("deriveMessageIdFromSource pins the key of a message that declared no Message-ID", () => {
-		assert.equal(
-			deriveMessageIdFromSource(ACCOUNT, ABSENT_HEADER_SOURCE),
-			"0rae70onzy4ufhlnndqe7lwml",
+			deriveSightedMessageId(ACCOUNT, MAILBOX, 1_700_000_000, 40217),
+			"8c2ct30xb90986g7daj9mr8a5",
 		);
 	});
 

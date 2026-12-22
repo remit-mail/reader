@@ -96,6 +96,7 @@ export const restoreSourcePlacement = async (
 		messageId,
 		input.expected ?? {
 			status: [MessageStatus.moving, MessageStatus.deleting],
+			uid,
 		},
 		{
 			mailboxId: sourceMailboxId,

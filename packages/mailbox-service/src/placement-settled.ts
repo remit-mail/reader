@@ -71,17 +71,48 @@ export const carriesForeignUid = <
 	message.originalMailboxId !== message.mailboxId;
 
 /**
+ * A `moving` row that does not say which folder it left. Its uid is one of no
+ * folder: it may be the source's, and nobody knows the source.
+ *
+ * A fresh copy is one, at `uid: 0` until COPYUID lands (#1387). So is a row of
+ * the release before, whose undo of a spam report cleared the source while the
+ * move still waited. `redriveStrandedPlacements` settles the second kind.
+ */
+export const lacksSource = (
+	message: Pick<MessageItem, "status" | "originalMailboxId">,
+): boolean =>
+	message.status === MessageStatus.moving && !message.originalMailboxId;
+
+/**
  * The folder the row's `uid` is a uid in: the source while a move has not
- * confirmed, otherwise the folder the row is in. A fetch by uid is only safe
- * from this folder; from any other the same number names a different message.
+ * confirmed, otherwise the folder the row is in, and none for a row that lost
+ * its source. A command by uid is only safe in this folder; in any other the
+ * same number names a different message.
  */
 export const uidMailboxIdOf = (
 	message: Pick<
 		MessageItem,
-		"mailboxId" | "uid" | "originalMailboxId" | "originalUid"
+		"status" | "mailboxId" | "uid" | "originalMailboxId" | "originalUid"
 	>,
-): string =>
-	carriesForeignUid(message) ? message.originalMailboxId : message.mailboxId;
+): string | undefined => {
+	if (lacksSource(message)) return undefined;
+	return carriesForeignUid(message)
+		? message.originalMailboxId
+		: message.mailboxId;
+};
+
+/**
+ * Whether the move the row waits for is the one between these two folders. An
+ * event that finds another move, or none, is a redelivery and has nothing to do.
+ */
+export const awaitsMoveBetween = (
+	message: Pick<MessageItem, "status" | "mailboxId" | "originalMailboxId">,
+	sourceMailboxId: string,
+	destinationMailboxId: string,
+): boolean =>
+	message.status === MessageStatus.moving &&
+	message.mailboxId === destinationMailboxId &&
+	message.originalMailboxId === sourceMailboxId;
 
 export const bindsForeignUid = (
 	message: Pick<
@@ -90,18 +121,13 @@ export const bindsForeignUid = (
 	>,
 ): boolean => isPlacementUnsettled(message) && carriesForeignUid(message);
 
-/** A copy at `uid: 0`, which names nothing on the server until COPYUID lands (#1387). */
-const awaitsCopiedUid = (
-	message: Pick<MessageItem, "status" | "uid">,
-): boolean => message.status === MessageStatus.moving && message.uid === 0;
-
 /**
  * `in_flight` — a mutation is still working on the row, so waiting resolves it.
  * That includes a row mid-retry: `message-move`, `message-delete` and
  * `message-copy` write `syncStatus: failed` on an ordinary transient attempt
  * and re-throw for redelivery, so a failed attempt is a mutation about to
  * succeed and the settle ceiling is exactly what it is for (imap-mutations R3).
- * It also includes a fresh copy, whose uid names nothing until COPYUID lands.
+ * It also includes a row that has no uid in any folder, such as a fresh copy.
  *
  * There is no give-up member, because a give-up cannot reach here: `abandoned`
  * is written only alongside `status: active` (a hand-back) or `deleted` (a copy
@@ -118,9 +144,7 @@ export const placementBindingOf = (
 		"status" | "mailboxId" | "uid" | "originalMailboxId" | "originalUid"
 	>,
 ): PlacementBinding =>
-	bindsForeignUid(message) || awaitsCopiedUid(message)
-		? "in_flight"
-		: "consistent";
+	bindsForeignUid(message) || lacksSource(message) ? "in_flight" : "consistent";
 
 export interface PlacementSettleOptions {
 	timeoutMs: number;

@@ -168,34 +168,6 @@ describe("AddressRepo", () => {
 		await repo.deleteAddress(addr.accountConfigId, addr.addressId);
 	});
 
-	test("upsertEnvelopeAddress keys the row on messageId, role and order", async () => {
-		const messageId = randomUUID();
-		const input = {
-			messageId,
-			addressId: randomUUID(),
-			normalizedEmail: "x@example.com",
-			addressRole: "to" as const,
-			addressOrder: 1,
-		};
-		const first = await repo.upsertEnvelopeAddress(input);
-		const second = await repo.upsertEnvelopeAddress({
-			...input,
-			addressId: randomUUID(),
-			normalizedEmail: "y@example.com",
-		});
-		assert.equal(second.envelopeAddressId, first.envelopeAddressId);
-		assert.equal(second.normalizedEmail, "x@example.com");
-
-		const reordered = await repo.upsertEnvelopeAddress({
-			...input,
-			addressOrder: 2,
-		});
-		assert.notEqual(reordered.envelopeAddressId, first.envelopeAddressId);
-
-		await repo.deleteEnvelopeAddress(first.envelopeAddressId);
-		await repo.deleteEnvelopeAddress(reordered.envelopeAddressId);
-	});
-
 	test("deleteManyEnvelopeAddresses removes in batch", async () => {
 		const messageId = randomUUID();
 		const ea1 = {

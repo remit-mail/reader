@@ -1,6 +1,5 @@
 import assert from "node:assert/strict";
 import { after, before, describe, test } from "node:test";
-import type { BodyPartUpsertInput } from "@remit/data-ports";
 import { NODE_SQLITE_LIMITS } from "../bound-parameters.js";
 import type { Db } from "../db.js";
 import { envelopeId as deriveEnvelopeId } from "../id.js";
@@ -31,7 +30,7 @@ describe("DrizzleEnvelopeRepository", () => {
 			messageObjectsInMemory(),
 		).envelope;
 
-		await repo.upsertEnvelope({
+		await repo.createEnvelope({
 			envelopeId: ENVELOPE_ID,
 			messageId: MESSAGE_ID,
 			dateValue: NOW,
@@ -78,85 +77,12 @@ describe("DrizzleEnvelopeRepository", () => {
 		});
 	});
 
-	describe("upsertBodyParts — idempotent single-transaction write", () => {
-		const PART: BodyPartUpsertInput = {
-			partPath: "1",
-			parentPartPath: null,
-			mediaType: "TEXT",
-			mediaSubtype: "plain",
-			transferEncoding: "7BIT",
-			sizeOctets: 42,
-			isMultipart: false,
-			parameters: [{ parameterName: "charset", parameterValue: "utf-8" }],
-		};
-
-		test("upserts body parts and parameters", async () => {
-			await repo.upsertBodyParts(MESSAGE_ID, [PART]);
-			const parts = await repo.listBodyParts(MESSAGE_ID);
-			assert.equal(parts.length, 1);
-			assert.equal(parts[0].partPath, "1");
-			assert.equal(parts[0].mediaType, "TEXT");
-		});
-
-		test("idempotent — second upsert does not duplicate", async () => {
-			await repo.upsertBodyParts(MESSAGE_ID, [PART]);
-			await repo.upsertBodyParts(MESSAGE_ID, [PART]);
-			const parts = await repo.listBodyParts(MESSAGE_ID);
-			assert.equal(
-				parts.length,
-				1,
-				"should still have exactly 1 body part after re-upsert",
-			);
-		});
-
-		test("duplicate partPath in one call does not throw and writes one row", async () => {
-			// The MIME walker can hand back two nodes with the same synthetic
-			// partPath (e.g. the inner body of a message/rfc822 attachment),
-			// yielding duplicate bodyPartIds in a single insert. A single
-			// INSERT ... ON CONFLICT DO UPDATE would raise SQLSTATE 21000 unless
-			// we dedupe first.
-			const DUP_MSG_ID = "00000000-0000-0000-0000-000000000077";
-			const duped: BodyPartUpsertInput[] = [
-				{
-					partPath: "2",
-					parentPartPath: null,
-					mediaType: "MESSAGE",
-					mediaSubtype: "rfc822",
-					transferEncoding: "7BIT",
-					sizeOctets: 10,
-					isMultipart: false,
-					parameters: [{ parameterName: "charset", parameterValue: "utf-8" }],
-				},
-				{
-					partPath: "2",
-					parentPartPath: null,
-					mediaType: "TEXT",
-					mediaSubtype: "plain",
-					transferEncoding: "7BIT",
-					sizeOctets: 20,
-					isMultipart: false,
-					parameters: [{ parameterName: "charset", parameterValue: "latin1" }],
-				},
-			];
-
-			await assert.doesNotReject(() => repo.upsertBodyParts(DUP_MSG_ID, duped));
-
-			const parts = await repo.listBodyParts(DUP_MSG_ID);
-			const matching = parts.filter((p) => p.partPath === "2");
-			assert.equal(
-				matching.length,
-				1,
-				"duplicate partPath must collapse to exactly one row",
-			);
-		});
-	});
-
 	describe("deleteManyEnvelopes — single-transaction delete", () => {
 		const DEL_MSG_ID = "00000000-0000-0000-0000-000000000099";
 		const DEL_ENV_ID = deriveEnvelopeId(DEL_MSG_ID);
 
 		before(async () => {
-			await repo.upsertEnvelope({
+			await repo.createEnvelope({
 				envelopeId: DEL_ENV_ID,
 				messageId: DEL_MSG_ID,
 				dateValue: NOW,

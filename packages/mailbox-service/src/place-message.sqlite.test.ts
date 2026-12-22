@@ -8,6 +8,7 @@ import {
 	SenderTrust,
 } from "@remit/domain-enums";
 import { parseMessageBody } from "./body-parse.js";
+import { contentHashOf } from "./content-hash.js";
 import type { JunkExit } from "./heuristics/classifyPlacement.js";
 import { placeMessage } from "./place-message.js";
 import { PlacementMoveService } from "./placement-move.js";
@@ -68,7 +69,7 @@ const arriveInJunk = async (
 			account,
 			message,
 			parsed: await parseMessageBody(raw),
-			raw,
+			contentHash: contentHashOf(raw),
 			placement: FromPlacement.Junk,
 			roles: { inboxMailbox: inbox, junkMailbox: junk },
 			sender: {
@@ -94,6 +95,13 @@ describe("placeMessage", () => {
 		assert.equal(await arriveInJunk(1, header), inbox.mailboxId);
 		assert.equal(await arriveInJunk(2, header), junk.mailboxId);
 		assert.equal(queue.sent.length, 1);
+	});
+
+	it("leaves a message whose rescue was recorded by its Message-ID header", async () => {
+		const header = "<newsletter@example.com>";
+		await store.junkRescue.record(account.accountId, header);
+
+		assert.equal(await arriveInJunk(1, header), junk.mailboxId);
 	});
 
 	it("moves a recorded message out of Junk again under a Never in Spam rule", async () => {

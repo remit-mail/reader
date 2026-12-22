@@ -30,6 +30,7 @@ import {
 } from "@remit/domain-enums";
 import type { StorageService } from "@remit/storage-service";
 import { type BodySyncFolder, BodySyncService } from "./body-sync.js";
+import { contentHashOf } from "./content-hash.js";
 import { FlagPushService } from "./flag-push.js";
 import { FlagQueueService } from "./flag-queue.js";
 import { PlacementMoveService } from "./placement-move.js";
@@ -367,6 +368,7 @@ describe("classification is decided on the pass that first stores a body", () =>
 		assert.equal(row.category, MessageCategory.social);
 		assert.equal(row.classificationState, MessageClassificationState.Examined);
 		assert.ok(row.bodyStorageKey);
+		assert.equal(row.contentHash, contentHashOf(LINKEDIN));
 		const rows = await threadRows(messageId);
 		assert.equal(rows.length, 2);
 		for (const thread of rows) {
@@ -477,6 +479,7 @@ describe("a re-store re-fetches bytes and re-decides nothing", () => {
 
 			const row = await messageRow(messageId);
 			assert.notEqual(row.bodyStorageKey, MISSING_BODY);
+			assert.equal(row.contentHash, contentHashOf(DEMOTE));
 			assert.equal(row.category, MessageCategory.marketing);
 			assert.equal(row.mailboxId, world.inbox.mailboxId);
 			assert.equal(row.movedByRemit, false);
@@ -837,6 +840,33 @@ describe("reading a message the mail server no longer holds", () => {
 		assert.ok(outcome instanceof MessagePlacementUnsettledError);
 		assert.equal(outcome.statusCode, 409);
 		assert.equal((await threadRows(messageId)).length, 1);
+	});
+
+	it("answers 409 and stores nothing of the mail that has its number in the folder it moves to", async () => {
+		const messageId = await arrive(FROM_SOMEONE);
+		const { uid } = await messageRow(messageId);
+		world.imap.deliver("Travel", PERSONAL, { uid });
+		await world.store.message.transitionPlacement(
+			messageId,
+			{ status: "active" },
+			{
+				status: "moving",
+				mailboxId: world.travel.mailboxId,
+				originalMailboxId: world.inbox.mailboxId,
+				originalUid: uid,
+			},
+		);
+
+		await assert.rejects(
+			read(bodySync(), messageId, world.travel),
+			(error: unknown) =>
+				error instanceof MessagePlacementUnsettledError &&
+				error.statusCode === 409,
+		);
+
+		const row = await messageRow(messageId);
+		assert.equal(row.bodyStorageKey, undefined);
+		assert.equal(row.contentHash, undefined);
 	});
 
 	it("answers 409 when another writer moved the row while the server was asked", async () => {

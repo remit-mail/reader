@@ -1,171 +1,134 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
+import type { RowToRebuild } from "@remit/data-ports";
 import {
-	type CursorRebuildRow,
 	type CursorRebuildSnapshot,
 	matchCursorRebuild,
 } from "./mailbox-cursor-rebuild.js";
 
-const row = (over: Partial<CursorRebuildRow>): CursorRebuildRow => ({
+const ARRIVED = 1_700_000_000_000;
+
+const row = (over: Partial<RowToRebuild> = {}): RowToRebuild => ({
 	messageId: "msg-1",
 	messageIdHeader: "<a@example.com>",
-	internalDate: 1_700_000_000_000,
+	sentDate: ARRIVED,
+	rfc822Size: 100,
+	internalDate: ARRIVED,
 	uid: 10,
+	isListed: true,
 	...over,
 });
 
 const snapshot = (
-	over: Partial<CursorRebuildSnapshot>,
+	over: Partial<CursorRebuildSnapshot> = {},
 ): CursorRebuildSnapshot => ({
 	uid: 10,
-	messageId: "<a@example.com>",
-	internalDate: 1_700_000_000_000,
+	messageIdHeader: "<a@example.com>",
+	sentDate: ARRIVED,
+	rfc822Size: 100,
+	internalDate: ARRIVED,
 	...over,
 });
 
+const match = (snapshots: CursorRebuildSnapshot[], rows: RowToRebuild[]) => {
+	const { matched, newUids, inDoubt, gone } = matchCursorRebuild(
+		snapshots,
+		rows,
+	);
+	return {
+		matched: Object.fromEntries(
+			matched.map(({ messageId, newUid }) => [messageId, newUid]),
+		),
+		newUids,
+		inDoubt: inDoubt.map(({ messageId }) => messageId),
+		gone: gone.map(({ messageId }) => messageId),
+	};
+};
+
 describe("matchCursorRebuild", () => {
-	it("matches by Message-ID and rewrites the UID mapping when the UID changed", () => {
-		const existingRows = [row({ messageId: "msg-1", uid: 10 })];
-		const serverSnapshots = [snapshot({ uid: 55 })];
-
-		const result = matchCursorRebuild(serverSnapshots, existingRows);
-
-		assert.deepEqual(result.matched, [
-			{ messageId: "msg-1", oldUid: 10, newUid: 55 },
-		]);
-		assert.deepEqual(result.newUids, []);
-		assert.deepEqual(result.staleMessageIds, []);
+	it("tells the rows that moved from new mail and from mail that is gone", () => {
+		assert.deepEqual(
+			match(
+				[
+					snapshot({ uid: 105, messageIdHeader: "<keep@example.com>" }),
+					snapshot({ uid: 200, messageIdHeader: "<new@example.com>" }),
+				],
+				[
+					row({ messageId: "keep", messageIdHeader: "<keep@example.com>" }),
+					row({ messageId: "gone", messageIdHeader: "<gone@example.com>" }),
+				],
+			),
+			{ matched: { keep: 105 }, newUids: [200], inDoubt: [], gone: ["gone"] },
+		);
 	});
 
-	it("does not emit a rewrite when the matched UID is unchanged (frugal — no-op write)", () => {
-		const existingRows = [row({ messageId: "msg-1", uid: 10 })];
-		const serverSnapshots = [snapshot({ uid: 10 })];
-
-		const result = matchCursorRebuild(serverSnapshots, existingRows);
-
-		assert.deepEqual(result.matched, []);
-		assert.deepEqual(result.staleMessageIds, []);
+	it("has sync list a row again that lost its listing", () => {
+		assert.deepEqual(
+			match([snapshot({ uid: 55 })], [row({ isListed: false })]),
+			{
+				matched: { "msg-1": 55 },
+				newUids: [55],
+				inDoubt: [],
+				gone: [],
+			},
+		);
 	});
 
-	it("classifies a server message with no matching row as new — normal new-message sync", () => {
-		const existingRows: CursorRebuildRow[] = [];
-		const serverSnapshots = [
-			snapshot({ uid: 99, messageId: "<never-seen@example.com>" }),
-		];
-
-		const result = matchCursorRebuild(serverSnapshots, existingRows);
-
-		assert.deepEqual(result.matched, []);
-		assert.deepEqual(result.newUids, [99]);
-		assert.deepEqual(result.staleMessageIds, []);
+	it("knows a mail by its Message-ID, envelope and size when the arrival time changed", () => {
+		assert.deepEqual(
+			match([snapshot({ uid: 55, internalDate: 1 })], [row()]).matched,
+			{ "msg-1": 55 },
+		);
 	});
 
-	it("classifies a row with no matching server message as stale — expunged, reconcile", () => {
-		const existingRows = [
-			row({ messageId: "msg-gone", messageIdHeader: "<gone@example.com>" }),
-		];
-		const serverSnapshots: CursorRebuildSnapshot[] = [];
-
-		const result = matchCursorRebuild(serverSnapshots, existingRows);
-
-		assert.deepEqual(result.matched, []);
-		assert.deepEqual(result.newUids, []);
-		assert.deepEqual(result.staleMessageIds, ["msg-gone"]);
+	it("needs the arrival time too for a mail without a Message-ID", () => {
+		const bare = { messageIdHeader: "" };
+		assert.deepEqual(match([snapshot({ uid: 77, ...bare })], [row(bare)]), {
+			matched: { "msg-1": 77 },
+			newUids: [],
+			inDoubt: [],
+			gone: [],
+		});
+		assert.deepEqual(
+			match([snapshot({ uid: 77, internalDate: 1, ...bare })], [row(bare)]),
+			{ matched: {}, newUids: [77], inDoubt: ["msg-1"], gone: [] },
+		);
 	});
 
-	it("handles a mixed batch: one match, one new, one stale", () => {
-		const existingRows = [
-			row({
-				messageId: "msg-keep",
-				messageIdHeader: "<keep@example.com>",
-				uid: 5,
-			}),
-			row({
-				messageId: "msg-gone",
-				messageIdHeader: "<gone@example.com>",
-				uid: 6,
-			}),
-		];
-		const serverSnapshots = [
-			snapshot({ uid: 105, messageId: "<keep@example.com>" }),
-			snapshot({ uid: 200, messageId: "<new@example.com>" }),
-		];
-
-		const result = matchCursorRebuild(serverSnapshots, existingRows);
-
-		assert.deepEqual(result.matched, [
-			{ messageId: "msg-keep", oldUid: 5, newUid: 105 },
-		]);
-		assert.deepEqual(result.newUids, [200]);
-		assert.deepEqual(result.staleMessageIds, ["msg-gone"]);
+	it("leaves a row in doubt when a mail has its Message-ID and another size", () => {
+		assert.deepEqual(match([snapshot({ uid: 50, rfc822Size: 101 })], [row()]), {
+			matched: {},
+			newUids: [50],
+			inDoubt: ["msg-1"],
+			gone: [],
+		});
 	});
 
-	it("falls back to an exact INTERNALDATE match for headerless messages on both sides", () => {
-		const existingRows = [
-			row({
-				messageId: "msg-headerless",
-				messageIdHeader: "",
-				internalDate: 42,
-				uid: 3,
-			}),
-		];
-		const serverSnapshots = [
-			snapshot({ uid: 77, messageId: "", internalDate: 42 }),
-		];
-
-		const result = matchCursorRebuild(serverSnapshots, existingRows);
-
-		assert.deepEqual(result.matched, [
-			{ messageId: "msg-headerless", oldUid: 3, newUid: 77 },
-		]);
-		assert.deepEqual(result.staleMessageIds, []);
+	it("tells two mails with one Message-ID apart by size, and by arrival time", () => {
+		assert.deepEqual(
+			match(
+				[
+					snapshot({ uid: 50, rfc822Size: 200 }),
+					snapshot({ uid: 51 }),
+					snapshot({ uid: 52, internalDate: ARRIVED + 1 }),
+				],
+				[
+					row({ messageId: "small" }),
+					row({ messageId: "large", rfc822Size: 200 }),
+					row({ messageId: "late", internalDate: ARRIVED + 1 }),
+				],
+			).matched,
+			{ small: 51, large: 50, late: 52 },
+		);
 	});
 
-	it("picks the closest INTERNALDATE among multiple rows sharing one Message-ID (legitimate resends)", () => {
-		const existingRows = [
-			row({ messageId: "msg-early", internalDate: 1000, uid: 1 }),
-			row({ messageId: "msg-late", internalDate: 5000, uid: 2 }),
-		];
-		const serverSnapshots = [snapshot({ uid: 50, internalDate: 4900 })];
-
-		const result = matchCursorRebuild(serverSnapshots, existingRows);
-
-		assert.deepEqual(result.matched, [
-			{ messageId: "msg-late", oldUid: 2, newUid: 50 },
-		]);
-		assert.deepEqual(result.staleMessageIds, ["msg-early"]);
-	});
-
-	it("carries the row's threadMessage ref through to the match, so the caller can rewrite ThreadMessage.uid alongside Message.uid", () => {
-		const threadMessage = {
-			accountConfigId: "acfg-1",
-			threadMessageId: "tm-1",
-			sentDate: 1_700_000_000_000,
-			mailboxId: "mbx-1",
-			isRead: true,
-			isDeleted: false,
-			hasStars: false,
-			hasAttachment: false,
-		};
-		const existingRows = [row({ messageId: "msg-1", uid: 10, threadMessage })];
-		const serverSnapshots = [snapshot({ uid: 99 })];
-
-		const result = matchCursorRebuild(serverSnapshots, existingRows);
-
-		assert.deepEqual(result.matched, [
-			{ messageId: "msg-1", oldUid: 10, newUid: 99, threadMessage },
-		]);
-	});
-
-	it("omits threadMessage from the match when the row carries none (test fixtures that don't need it)", () => {
-		const existingRows = [row({ messageId: "msg-1", uid: 10 })];
-		const serverSnapshots = [snapshot({ uid: 99 })];
-
-		const result = matchCursorRebuild(serverSnapshots, existingRows);
-
-		assert.deepEqual(result.matched, [
-			{ messageId: "msg-1", oldUid: 10, newUid: 99 },
-		]);
-		assert.equal("threadMessage" in result.matched[0], false);
+	it("never picks one of two rows that look the same", () => {
+		assert.deepEqual(
+			match(
+				[snapshot({ uid: 50 })],
+				[row({ messageId: "one" }), row({ messageId: "two" })],
+			),
+			{ matched: {}, newUids: [50], inDoubt: ["one", "two"], gone: [] },
+		);
 	});
 });
