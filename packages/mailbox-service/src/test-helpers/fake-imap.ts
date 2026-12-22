@@ -352,10 +352,10 @@ export class FakeImapConnection implements IImapConnection {
 	private selected: string | null = null;
 	private selectedReadOnly = true;
 
-	constructor(private readonly server: FakeImapServer) {}
+	readonly host: string;
 
-	get host(): string {
-		return this.server.host;
+	constructor(private readonly server: FakeImapServer) {
+		this.host = server.host;
 	}
 
 	private open(): Folder {

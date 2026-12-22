@@ -26,7 +26,11 @@ const BODY_WORD_LIMIT = 1_500;
 
 const SENT_HEADERS = new Set(["from", "to", "subject", "date"]);
 
+/** RFC 5322, section 3.6.8: printable ASCII without a colon. */
+const FIELD_NAME = /^[!-9;-~]+$/;
+
 const isSentHeader = (name: string): boolean => {
+	if (!FIELD_NAME.test(name)) return false;
 	const lower = name.toLowerCase();
 	return SENT_HEADERS.has(lower) || lower.startsWith("list-");
 };
@@ -68,9 +72,12 @@ const bodySlice = (text: string): string => {
 export const countWords = (text: string): number =>
 	text.match(/\S+/g)?.length ?? 0;
 
-/** One line per header: an encoded line break in a value can't start another. */
+/** The sender's text without line breaks, so that it can't start a line of its own. */
+export const oneLine = (text: string): string =>
+	text.replace(/[\s\p{Cc}]+/gu, " ");
+
 const headerLine = ({ name, value }: ClassifierHeader): string =>
-	`${name}: ${value.replace(/\s+/g, " ")}`;
+	`${name}: ${oneLine(value)}`;
 
 export const classifierRequestText = (message: ClassifierMessage): string => {
 	const headerLines = message.headers

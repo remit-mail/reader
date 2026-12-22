@@ -79,10 +79,11 @@ const classificationOf = (message: MessageItem, detail: ScoreDetail) => ({
 			: message.classifierScores.filter((score) => score.confident),
 });
 
-const authOf = (message: MessageItem) =>
-	message.authResult === undefined
-		? { state: "NotParsed" as const }
-		: { state: "Parsed" as const, ...message.authResult };
+const authOf = ({ authResult }: MessageItem) => {
+	if (authResult === undefined) return { state: "NotParsed" as const };
+	const { dmarc, spf, dkim } = authResult;
+	return { state: "Parsed" as const, dmarc, spf, dkim };
+};
 
 const toThreadRow = (
 	row: ThreadMessageItem,

@@ -488,6 +488,23 @@ describe("a re-store re-fetches bytes and re-decides nothing", () => {
 			assert.deepEqual(world.queue.sent, []);
 		});
 
+		it(`records the host the new bytes came from through ${path}`, async () => {
+			const messageId = await arrive(
+				PERSONAL,
+				world.inbox,
+				decidedRow({
+					authResult: { dmarc: "Pass", imapHost: "imap.gmail.com" },
+				}),
+			);
+
+			await restore(bodySync(), messageId);
+
+			assert.deepEqual((await messageRow(messageId)).authResult, {
+				dmarc: "Pass",
+				imapHost: "imap.example.com",
+			});
+		});
+
 		it(`does not re-fire a standing filter through ${path}`, async () => {
 			await addFilter(
 				[{ field: FilterClauseField.Subject, value: "invitation" }],

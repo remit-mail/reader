@@ -206,52 +206,80 @@ describe("rescan", () => {
 		);
 	});
 
-	it("reads the results as body sync does, and clears them once nothing counts", async () => {
-		const { store, storage, account } = world;
+	describe("reads the results for the host the mail was fetched from", () => {
+		const PASS = "mx.google.com; dkim=pass header.i=@shop.example; dmarc=pass";
+
+		const arriveFrom = (host: string): Promise<string> => {
+			world.imap.host = host;
+			return arriveAndSync(
+				eml({
+					From: "Shop <deals@shop.example>",
+					"Authentication-Results": PASS,
+				}),
+			);
+		};
+		const accountMovesTo = (imapHost: string) =>
+			world.store.account.update(world.account.accountId, { imapHost });
 		const resultsOf = async (messageId: string) => {
-			const { authResult, authenticity } = await store.message.get(messageId);
+			const { authResult, authenticity } =
+				await world.store.message.get(messageId);
 			return { authResult, authenticity };
 		};
-		const rescan = (messageId: string) =>
-			rescanServiceFor(store, storage, recordingQueue()).rescan(account, {
-				messageIds: [messageId],
-				move: false,
+		const rescan = async (messageId: string) => {
+			const { successful } = await rescanServiceFor(
+				world.store,
+				world.storage,
+				recordingQueue(),
+			).rescan(world.account, { messageIds: [messageId], move: false });
+			assert.equal(successful.length, 1);
+			return resultsOf(messageId);
+		};
+
+		it("keeps a provider's pass after the account moved elsewhere", async () => {
+			const messageId = await arriveFrom("imap.gmail.com");
+			const synced = await resultsOf(messageId);
+			assert.deepEqual(synced, {
+				authResult: {
+					dmarc: "Pass",
+					dkim: "Pass",
+					imapHost: "imap.gmail.com",
+				},
+				authenticity: {
+					fromDomain: "shop.example",
+					dkimMismatch: false,
+					signerDomain: "shop.example",
+				},
 			});
-		await store.account.update(account.accountId, {
-			imapHost: "imap.gmail.com",
-		});
-		world.imap.host = "imap.gmail.com";
-		const messageId = await arriveAndSync(
-			eml({
-				From: "Shop <deals@shop.example>",
-				"Authentication-Results":
-					"mx.google.com; dkim=pass header.i=@shop.example; dmarc=pass",
-			}),
-		);
-		const synced = await resultsOf(messageId);
-		assert.deepEqual(synced, {
-			authResult: { dmarc: "Pass", dkim: "Pass" },
-			authenticity: {
-				fromDomain: "shop.example",
-				dkimMismatch: false,
-				signerDomain: "shop.example",
-			},
+
+			await accountMovesTo("imap.example.com");
+
+			assert.deepEqual(await rescan(messageId), synced);
 		});
 
-		await store.message.update(messageId, {
-			authResult: { dmarc: "Fail" },
-			authenticity: null,
-		});
-		await rescan(messageId);
-		assert.deepEqual(await resultsOf(messageId), synced);
+		it("gives no pass after the account moved to the provider it names", async () => {
+			const messageId = await arriveFrom("imap.example.com");
+			const synced = await resultsOf(messageId);
+			assert.deepEqual(synced, {
+				authResult: { imapHost: "imap.example.com" },
+				authenticity: undefined,
+			});
 
-		await store.account.update(account.accountId, {
-			imapHost: "imap.example.com",
+			await accountMovesTo("imap.gmail.com");
+
+			assert.deepEqual(await rescan(messageId), synced);
 		});
-		await rescan(messageId);
-		assert.deepEqual(await resultsOf(messageId), {
-			authResult: {},
-			authenticity: undefined,
+
+		it("clears a pass stored without the host", async () => {
+			const messageId = await arriveFrom("imap.gmail.com");
+			await accountMovesTo("imap.gmail.com");
+			await world.store.message.update(messageId, {
+				authResult: { dmarc: "Pass" },
+			});
+
+			assert.deepEqual(await rescan(messageId), {
+				authResult: {},
+				authenticity: undefined,
+			});
 		});
 	});
 

@@ -11,7 +11,7 @@ import type {
 	RescanSuccessItem,
 } from "@remit/data-ports";
 import { readResolvedSpamSettings } from "@remit/data-ports";
-import { isNotFoundError, NotFoundError } from "@remit/data-ports/errors";
+import { isNotFoundError } from "@remit/data-ports/errors";
 import {
 	AuthResultVerdict,
 	ClassificationFailureKind,
@@ -90,7 +90,6 @@ interface RescanCall {
 	move: boolean;
 	gate: ClassifierGate;
 	ownAddresses: string[];
-	imapHost: string;
 }
 
 type Outcome =
@@ -154,21 +153,12 @@ export class RescanService {
 			this.deps.classifier,
 			account.accountConfigId,
 		);
-		const accounts = await this.deps.spam.accountService.listAllByAccountConfig(
-			account.accountConfigId,
-		);
-		const own = accounts.find(
-			({ accountId }) => accountId === account.accountId,
-		);
-		if (!own) {
-			throw new NotFoundError(`Account not found: ${account.accountId}`);
-		}
-		const call: RescanCall = {
-			move: input.move,
-			gate,
-			ownAddresses: accounts.map((owned) => owned.email),
-			imapHost: own.imapHost,
-		};
+		const ownAddresses = (
+			await this.deps.spam.accountService.listAllByAccountConfig(
+				account.accountConfigId,
+			)
+		).map((owned) => owned.email);
+		const call: RescanCall = { move: input.move, gate, ownAddresses };
 		const outcomes = await Promise.all(
 			[...new Set(input.messageIds)].map((messageId) =>
 				this.rescanOne(account, call, messageId),
@@ -190,7 +180,7 @@ export class RescanService {
 		messageId: string,
 	): Promise<Outcome> {
 		const { deps } = this;
-		const { move, gate, ownAddresses, imapHost } = call;
+		const { move, gate, ownAddresses } = call;
 		const message = await deps.message
 			.get(messageId)
 			.catch((error: unknown) => {
@@ -224,7 +214,7 @@ export class RescanService {
 				deps.address,
 				accountConfigId,
 				parsed,
-				imapHost,
+				message.authResult?.imapHost,
 			);
 		const consulted = await consultClassifier(
 			deps.classifier,

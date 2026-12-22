@@ -21,6 +21,7 @@ import type {
 	ClassifierConfig,
 	ClassifierGate,
 } from "../classifier/classifier-gate.js";
+import { oneLine } from "../classifier/classifier-request.js";
 import { UNVERIFIED } from "./evidence.js";
 import { byThresholds, kindOf } from "./judge.js";
 import type { Judgement, ModelJudged, SpamJudge } from "./pipeline.js";
@@ -86,7 +87,7 @@ const findingsOf = (reasons: readonly SpamReason[]): string => {
 	const lines = reasons.map((reason) =>
 		reason.options.length === 0
 			? `- ${reason.name}`
-			: `- ${reason.name}: ${reason.options.join(", ")}`,
+			: `- ${reason.name}: ${oneLine(reason.options.join(", "))}`,
 	);
 	return `Findings:\n${lines.length === 0 ? "- none" : lines.join("\n")}`;
 };

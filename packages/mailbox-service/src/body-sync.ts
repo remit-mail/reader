@@ -853,9 +853,11 @@ export class BodySyncService {
 					body,
 				);
 			}
+			const { authResult } = await this.messageService.get(messageId);
 			await this.messageService.update(messageId, {
 				bodyStorageKey: bodyRef.uri,
 				contentHash,
+				authResult: { ...authResult, imapHost: lookups.imapHost },
 			});
 			this.log.info(
 				{ messageId, storageKey: bodyRef.uri },

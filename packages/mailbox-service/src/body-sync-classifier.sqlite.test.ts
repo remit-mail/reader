@@ -825,7 +825,7 @@ describe("body sync judges a Junk arrival as an Inbox arrival", () => {
 				await assertLeftInJunk(messageId);
 				const row = await world.store.message.get(messageId);
 				assert.equal(row.spamVerdict?.state, "Checked");
-				assert.deepEqual(row.authResult, {});
+				assert.deepEqual(row.authResult, { imapHost });
 			}
 		});
 	}

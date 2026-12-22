@@ -56,6 +56,9 @@ model MessageAuthResult {
 
   @doc("DKIM verdict (dkim=)")
   dkim?: AuthResultVerdict;
+
+  @doc("IMAP host of the connection that fetched the stored body. It decides whose results count when the message is checked again. Absent on mail fetched before this was written, where no pass counts.")
+  imapHost?: string;
 }
 
 @doc("One label the classification provider scored for a message, as body sync stored it.")
