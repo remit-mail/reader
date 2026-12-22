@@ -10,7 +10,6 @@ import {
 	exportConfigFor,
 	getConfigFor,
 	importConfigFor,
-	triggerConfigLoadSyncs,
 } from "../service/config-operations.js";
 import type { QueueName } from "../service/queues.js";
 import type {
@@ -19,15 +18,13 @@ import type {
 	OperationHandler,
 } from "../types.js";
 
-export { triggerConfigLoadSyncs };
-
 export const configOperations = (
 	exportIdentity: (config: HandlerContext["config"]) => ConfigExportIdentity,
 ) =>
 	({
 		ConfigOperations_getConfig: async (
 			_context: Context,
-			ctx: HandlerContext<"sync">,
+			ctx: HandlerContext,
 		): Promise<ConfigDescriptionResponse> =>
 			getConfigFor(ctx.client, ctx.identity.accountConfigId, ctx.config.commit),
 		ConfigOperations_exportConfig: async (
