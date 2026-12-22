@@ -809,6 +809,7 @@ describe("a permanent delete", () => {
 		assert.equal(givenBack?.status, MessageStatus.active);
 		assert.equal(givenBack?.syncStatus, MessageSyncStatus.abandoned);
 		await sync(a, a.inboxId);
+		await sync(a, a.inboxId);
 		await listedAt(a);
 		const listed = await a.w.row(a.messageId);
 		assert.equal(listed?.category, MessageCategory.newsletter);

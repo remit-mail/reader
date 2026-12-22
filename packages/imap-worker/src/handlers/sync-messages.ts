@@ -334,6 +334,31 @@ const syncMailboxMessages = async (
 
 	const isInbox = mailbox.fullPath.toUpperCase() === "INBOX";
 
+	// Each event carries messageId+uid pairs so the consumer issues one ranged
+	// FETCH per batch without re-resolving UIDs. messageIds stays populated for
+	// backward compat.
+	const queueBodies = async (messages: SyncedMessage[]): Promise<void> => {
+		const batches = batchSyncedMessages(messages, config.bodyBatchSize);
+		log.info(
+			{ count: messages.length, batches: batches.length },
+			"Emitting SYNC_MESSAGE_BODY events",
+		);
+		await pMap(
+			batches,
+			(batch) => {
+				const bodyEvent: Omit<SyncMessageBodyEvent, "eventId" | "timestamp"> = {
+					type: "SYNC_MESSAGE_BODY",
+					accountId: event.accountId,
+					mailboxId,
+					messageIds: batch.map((m) => m.messageId),
+					messages: batch.map((m) => ({ messageId: m.messageId, uid: m.uid })),
+				};
+				return emit(bodyEvent);
+			},
+			{ concurrency: EVENT_EMIT_CONCURRENCY },
+		);
+	};
+
 	const result = await (async () => {
 		const connection = await borrowed.getConnection();
 		const syncService = new MessageSyncService(
@@ -360,6 +385,7 @@ const syncMailboxMessages = async (
 			mailboxId,
 			account.accountId,
 			account.accountConfigId,
+			queueBodies,
 			config.headerBatchSize,
 		);
 	})().finally(() => borrowed.release());
@@ -380,36 +406,6 @@ const syncMailboxMessages = async (
 	// that looks healthy. Per-mailbox detail is in the accompanying ERROR log.
 	if (result.cursorStalled) {
 		metrics.imapFailure("SYNC_MESSAGES_CURSOR_STALLED", "other", 1);
-	}
-
-	// Emit body sync events for the messages we just synced. Each event carries
-	// messageId+uid pairs so the consumer issues one ranged FETCH per batch
-	// without re-resolving UIDs. messageIds stays populated for backward compat.
-	if (result.syncedMessages.length > 0) {
-		const batches = batchSyncedMessages(
-			result.syncedMessages,
-			config.bodyBatchSize,
-		);
-
-		log.info(
-			{ count: result.syncedMessages.length, batches: batches.length },
-			"Emitting SYNC_MESSAGE_BODY events",
-		);
-
-		await pMap(
-			batches,
-			(batch) => {
-				const bodyEvent: Omit<SyncMessageBodyEvent, "eventId" | "timestamp"> = {
-					type: "SYNC_MESSAGE_BODY",
-					accountId: event.accountId,
-					mailboxId,
-					messageIds: batch.map((m) => m.messageId),
-					messages: batch.map((m) => ({ messageId: m.messageId, uid: m.uid })),
-				};
-				return emit(bodyEvent);
-			},
-			{ concurrency: EVENT_EMIT_CONCURRENCY },
-		);
 	}
 
 	// If there are more messages to sync, emit another SYNC_MESSAGES event

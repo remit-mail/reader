@@ -188,10 +188,12 @@ interface SyncRound {
 
 type EnvelopedMessage = ImapMessage & { envelope: ImapEnvelope };
 
+/** Queues the job that fetches the bodies of these rows. */
+export type QueueBodies = (messages: SyncedMessage[]) => Promise<void>;
+
 export interface SyncMessagesResult {
 	syncedCount: number;
 	syncedMessageIds: string[];
-	syncedMessages: SyncedMessage[];
 	hasMore: boolean;
 	remainingCount: number;
 	/**
@@ -235,7 +237,6 @@ const envelopeLessUidsOf = (messages: ImapMessage[]): number[] =>
 const emptySyncResult = (): SyncMessagesResult => ({
 	syncedCount: 0,
 	syncedMessageIds: [],
-	syncedMessages: [],
 	hasMore: false,
 	remainingCount: 0,
 	cursorStalled: false,
@@ -332,12 +333,15 @@ export class MessageSyncService {
 	 * @param mailboxId - The database mailbox ID
 	 * @param accountId - The account ID (scopes message/thread identity)
 	 * @param accountConfigId - The account config ID (used for address linking)
+	 * @param queueBodies - Called before a cursor moves. A round that stops
+	 *   earlier is repeated from the same cursor, so no saved mail misses its job.
 	 * @param batchSize - Number of messages to process per batch
 	 */
 	async syncMessages(
 		mailboxId: string,
 		accountId: string,
 		accountConfigId: string,
+		queueBodies: QueueBodies,
 		batchSize = 50,
 	): Promise<SyncMessagesResult> {
 		const mailbox = await this.mailboxService.get(accountId, mailboxId);
@@ -349,13 +353,7 @@ export class MessageSyncService {
 		// variant of sync, not a special wipe path, so it runs here under the
 		// same mailbox lock the caller already holds.
 		if (isCursorRebuildNeeded(mailbox.cursorState)) {
-			return this.rebuildCursor(
-				mailbox,
-				accountId,
-				accountConfigId,
-				mailboxId,
-				batchSize,
-			);
+			return this.rebuildCursor(mailbox, accountId);
 		}
 
 		const lastSyncUid = mailbox.lastSyncUid || 0;
@@ -401,6 +399,7 @@ export class MessageSyncService {
 				cursor,
 				box,
 				status,
+				queueBodies,
 				batchSize,
 			});
 		}
@@ -504,7 +503,6 @@ export class MessageSyncService {
 			accountId,
 			accountConfigId,
 			applicable,
-			"Rewrite",
 		);
 
 		const syncedMessages = syncedMessagesOf(outcomes);
@@ -566,6 +564,7 @@ export class MessageSyncService {
 			serverUids: { kind: "Listed", uids: allUids },
 		});
 
+		await queueBodies(syncedMessages);
 		await this.mailboxService.update(accountId, mailboxId, {
 			lastSyncUid: newLastSyncUid,
 			highWaterMarkUid: newHighWaterMark,
@@ -618,7 +617,6 @@ export class MessageSyncService {
 		return {
 			syncedCount: syncedMessageIds.length,
 			syncedMessageIds,
-			syncedMessages,
 			hasMore,
 			remainingCount,
 			cursorStalled: stalled,
@@ -635,11 +633,10 @@ export class MessageSyncService {
 	 * - Match → rewrite the row's UID in place, and nothing else: a mutation in
 	 *   flight stays in flight and goes to the server with the new UID. A row
 	 *   that lost its listing is synced as well, which lists it again.
-	 * - Server message with no row → normal new-message sync (the same
-	 *   `trySaveMessage` pipeline the regular batch sync uses), newest first and
-	 *   at most `batchSize` of them. The rest stay below `lastSyncUid`, so the
-	 *   regular enumeration backfills them one batch per round: a folder that
-	 *   lost most of its rows would otherwise be saved in one CPU-bound pass.
+	 * - Server message with no row → left below `lastSyncUid`, where the regular
+	 *   enumeration saves it and queues its body, one batch per round. A rebuild
+	 *   that saved it itself would, when cut off and started again, find the row
+	 *   and take the mail for one it already knew.
 	 * - Row that a server message could be, without proof → left without a UID.
 	 *   The sync of that message settles it by content.
 	 * - Row with no counterpart → expunged; removed through `deleteIfPlacement`
@@ -661,11 +658,8 @@ export class MessageSyncService {
 	private async rebuildCursor(
 		mailbox: MailboxItem,
 		accountId: string,
-		accountConfigId: string,
-		mailboxId: string,
-		batchSize: number,
 	): Promise<SyncMessagesResult> {
-		const mailboxPath = mailbox.fullPath;
+		const { mailboxId, fullPath: mailboxPath } = mailbox;
 
 		await this.mailboxService.update(accountId, mailboxId, {
 			cursorState: MailboxCursorState.rebuilding,
@@ -710,87 +704,19 @@ export class MessageSyncService {
 			gone.map((row) => ({ ...row, newUid: 0 })),
 		);
 
-		const newestFirst = [...newUids].sort((a, b) => b - a);
-		const batchUids = newestFirst.slice(0, batchSize);
-		const deferredUids = newestFirst.slice(batchSize);
-		const newMessages =
-			batchUids.length > 0 ? await this.fetchMessageBatch(batchUids) : [];
-		const applicable = newMessages.filter(hasEnvelope);
-		const { outcomes, bodiesDownloaded } = await this.applyBatch(
-			{ ...mailbox, uidValidity: box.uidvalidity },
-			accountId,
-			accountConfigId,
-			applicable,
-			"Rewrite",
-		);
-		const syncedMessages = syncedMessagesOf(outcomes);
-
-		const serverUids = serverSnapshots.map((s) => s.uid);
-
-		// A UID this pass could not account for, in any of the three ways it can
-		// go missing: the snapshot FETCH never returned a row for it, the
-		// message FETCH never returned one, or the row it returned carried no
-		// ENVELOPE. None of the three is the message's fault and none can be
-		// quarantined, so each has to keep the UID selectable.
-		//
-		// This matters more here than on the enumeration path, not less. The
-		// covered region is computed from `serverUids` rather than from what was
-		// applied, so a UID missing anywhere inside its span is silently inside
-		// it; and this round seeds the mod-sequence and returns the mailbox to
-		// `normal`, so the next round takes CHANGEDSINCE, which never
-		// enumerates. A UID lost here is lost for good.
-		const savedUids = new Set(applicable.map((msg) => msg.uid));
-		const snapshotUids = new Set(serverUids);
-		const unusableUids = [
+		// A UID the snapshot FETCH returned no row for is left to them as well.
+		const snapshotUids = new Set(serverSnapshots.map(({ uid }) => uid));
+		const leftUids = [
+			...newUids,
 			...allUids.filter((uid) => !snapshotUids.has(uid)),
-			...batchUids.filter((uid) => !savedUids.has(uid)),
 		];
-		if (unusableUids.length > 0) {
-			this.log.warn(
-				{ mailboxId, mailboxPath, unusableUids },
-				"Cursor rebuild could not account for some UIDs; holding the watermark below them",
-			);
-		}
-
-		// A new message whose save threw must stay selectable, so the forward
-		// watermark stops below it and every UID above it is re-enumerated next
-		// round. The mod-sequence seed is withheld entirely in that case: the
-		// old value is meaningless on this axis (RFC 7162 requires discarding
-		// it on a UIDVALIDITY change) and the new one would sit above the
-		// message that failed, so the mailbox goes back to enumeration until a
-		// clean round seeds it.
-		const failedUids = new Set([
-			...outcomes.flatMap((o) => (o.kind === "failed" ? [o.uid] : [])),
-			...unusableUids,
-			...unresolvedSightingUids(outcomes),
-		]);
-		const lowestFailure = failedUids.size
-			? Math.min(...failedUids)
-			: Number.POSITIVE_INFINITY;
-		const coveredUids = serverUids.filter((uid) => uid < lowestFailure);
-
-		await this.settleHeaderWarnings(accountConfigId, mailbox, box.uidvalidity, {
-			failedUids: [
-				...saveFailedUidsOf(outcomes),
-				...envelopeLessUidsOf(newMessages),
-			],
-			syncedUids: syncedUidsOf(outcomes),
-			serverUids: { kind: "Listed", uids: allUids },
-		});
-
-		const backfillFrom =
-			deferredUids.length > 0
-				? Math.max(...deferredUids) + 1
-				: serverUids.length > 0
-					? Math.min(...serverUids)
-					: 0;
-		const complete = failedUids.size === 0 && deferredUids.length === 0;
+		const complete = leftUids.length === 0;
 
 		await this.mailboxService.update(accountId, mailboxId, {
 			cursorState: MailboxCursorState.normal,
 			uidValidity: box.uidvalidity,
-			highWaterMarkUid: coveredUids.length > 0 ? Math.max(...coveredUids) : 0,
-			lastSyncUid: backfillFrom,
+			highWaterMarkUid: Math.max(0, ...allUids),
+			lastSyncUid: Math.max(0, ...leftUids) + 1,
 			highestModseq: complete ? status.highestModseq : "0",
 			uidNext: complete ? status.uidNext : 1,
 			lastMessageSyncAt: Date.now(),
@@ -804,22 +730,17 @@ export class MessageSyncService {
 				mailboxId,
 				mailboxPath,
 				matched: matched.length,
-				newMessages: syncedMessages.length,
-				deferred: deferredUids.length,
+				left: leftUids.length,
 				inDoubt: inDoubt.length,
 				gone: gone.length,
-				bodiesDownloaded,
 			},
 			"Mailbox cursor rebuild complete; returned to normal",
 		);
 
 		return {
-			syncedCount: syncedMessages.length,
-			syncedMessageIds: syncedMessages.map((m) => m.messageId),
-			syncedMessages,
-			hasMore: deferredUids.length > 0,
-			remainingCount: deferredUids.length,
-			cursorStalled: false,
+			...emptySyncResult(),
+			hasMore: !complete,
+			remainingCount: leftUids.length,
 		};
 	}
 
@@ -845,6 +766,7 @@ export class MessageSyncService {
 		cursor: ChangeCursor;
 		box: { uidvalidity: number };
 		status: ImapMailboxStatus;
+		queueBodies: QueueBodies;
 		batchSize: number;
 	}): Promise<SyncMessagesResult> {
 		const {
@@ -854,6 +776,7 @@ export class MessageSyncService {
 			cursor,
 			box,
 			status,
+			queueBodies,
 			batchSize,
 		} = params;
 		const mailboxId = mailbox.mailboxId;
@@ -902,7 +825,7 @@ export class MessageSyncService {
 			accountId,
 			accountConfigId,
 			applicable,
-			"FlagsOnly",
+			mailbox.highWaterMarkUid || 0,
 		);
 
 		const saveFailedUids = saveFailedUidsOf(outcomes);
@@ -925,8 +848,6 @@ export class MessageSyncService {
 			...unresolvedUids,
 		]);
 
-		// Body sync only concerns messages this round created — a metadata
-		// change has no new body to fetch.
 		const syncedMessages = syncedMessagesOf(outcomes);
 		const syncedMessageIds = syncedMessages.map((m) => m.messageId);
 
@@ -964,6 +885,7 @@ export class MessageSyncService {
 			highWaterMarkUid: mailbox.highWaterMarkUid || 0,
 		});
 
+		await queueBodies(syncedMessages);
 		await this.mailboxService.update(accountId, mailboxId, {
 			highestModseq,
 			...(caughtUp ? { uidNext: status.uidNext } : {}),
@@ -1015,7 +937,6 @@ export class MessageSyncService {
 		return {
 			syncedCount: syncedMessageIds.length,
 			syncedMessageIds,
-			syncedMessages,
 			hasMore,
 			remainingCount: ordered.length - batch.length,
 			cursorStalled: stalled,
@@ -1047,16 +968,18 @@ export class MessageSyncService {
 	 * guardrail that stops a single unsaveable message from permanently freezing
 	 * the mailbox (#817).
 	 *
-	 * A CHANGEDSINCE round passes `FlagsOnly`: the envelope, structure and
-	 * addresses of a mail this folder already lists are immutable, so writing
-	 * them again for a read-state change would be pure waste.
+	 * A mail this folder lists at a UID up to `finishedUid` gets its flags and
+	 * nothing else: its envelope, structure and addresses are immutable, so
+	 * writing them again for a read-state change would be pure waste. No round has
+	 * finished with a mail above it, so that one is saved and gets its body even
+	 * when an earlier round already wrote its row.
 	 */
 	private async applyBatch(
 		mailbox: MailboxItem,
 		accountId: string,
 		accountConfigId: string,
 		messages: EnvelopedMessage[],
-		known: "Rewrite" | "FlagsOnly",
+		finishedUid = 0,
 	): Promise<{ outcomes: BatchOutcome[]; bodiesDownloaded: number }> {
 		const roles = await this.folderRolesFor(accountId, accountConfigId);
 		const { identities, bodiesDownloaded } = await identifySightings(
@@ -1083,7 +1006,7 @@ export class MessageSyncService {
 					round,
 					msg,
 					identities.get(msg.uid) ?? { kind: "NotYet" },
-					known,
+					finishedUid,
 				).catch((error): BatchOutcome => {
 					this.log.warn(
 						{
@@ -1104,7 +1027,7 @@ export class MessageSyncService {
 		round: SyncRound,
 		msg: EnvelopedMessage,
 		identity: SightingIdentity,
-		known: "Rewrite" | "FlagsOnly",
+		finishedUid: number,
 	): Promise<BatchOutcome> {
 		const { uid } = msg;
 		const landed = (messageId: string, saved: boolean): BatchOutcome =>
@@ -1125,7 +1048,7 @@ export class MessageSyncService {
 				let waiting = false;
 				for (const { messageId, status } of identity.rows) {
 					const listed = await this.applyFlagsTo(round, messageId, msg.flags);
-					if (listed && known === "FlagsOnly") continue;
+					if (listed && uid <= finishedUid) continue;
 					// A permanent delete of the release before took its row off the list.
 					// The worker gives that delete back, and only then it is listed again.
 					if (!listed && status === MessageStatus.deleting) continue;
@@ -1374,7 +1297,6 @@ export class MessageSyncService {
 			accountId,
 			accountConfigId,
 			applicable,
-			"Rewrite",
 		);
 		const served = new Set(applicable.map(({ uid }) => uid));
 		const saved = new Set(
