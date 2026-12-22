@@ -133,6 +133,8 @@ export class FakeImapServer {
 	readonly log: string[] = [];
 	readonly failNext: Partial<Record<FakeImapVerb, Error>> = {};
 	readonly ignoreNext = new Set<FakeImapVerb>();
+	/** What another client does just before the server gets a command, once, by the line `log` has for it. */
+	readonly justBefore = new Map<string, () => void>();
 	/** UIDs the client library drops from the next FETCH, as it does a row without an INTERNALDATE. */
 	readonly dropsFromNextFetch = new Set<number>();
 	/** Folders the server LISTs but answers NO to STATUS on, as a shared folder without read rights does. */
@@ -298,7 +300,11 @@ export class FakeImapServer {
 	}
 
 	run(verb: FakeImapVerb, detail: string): void {
-		this.log.push(`${verb} ${detail}`);
+		const command = `${verb} ${detail}`;
+		this.log.push(command);
+		const meanwhile = this.justBefore.get(command);
+		this.justBefore.delete(command);
+		meanwhile?.();
 		const failure = this.failNext[verb];
 		if (failure) {
 			delete this.failNext[verb];

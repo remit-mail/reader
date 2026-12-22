@@ -444,9 +444,39 @@ describe("a permanent delete", () => {
 
 		assert.equal(await a.w.row(a.messageId), undefined);
 		assert.deepEqual(a.w.imap.commands("EXAMINE"), [
+			// What arrived before the search, and the search, which finds it open.
+			"EXAMINE INBOX",
+			"EXAMINE INBOX",
+			"EXAMINE Trash",
+			"EXAMINE Trash",
+			// Whether a mail arrived since.
 			"EXAMINE INBOX",
 			"EXAMINE Trash",
 		]);
+	});
+
+	// The mail is in no folder at the moment that folder is asked.
+	it("keeps the row and its category when the mail moves to a folder already asked", async () => {
+		const a = await arrange({ permanent: true });
+		await client().message.update(a.messageId, {
+			category: MessageCategory.newsletter,
+		});
+		await a.w.folder("Archive");
+		await a.w.folder("Projects");
+		a.w.imap.expunge("INBOX", a.uid);
+		const passing = a.w.imap.deliver("Projects", mail(a.messageIdHeader));
+		a.w.imap.justBefore.set("EXAMINE Projects", () => {
+			a.w.imap.expunge("Projects", passing);
+			a.w.imap.deliver("Archive", mail(a.messageIdHeader));
+		});
+
+		await run(a);
+
+		await assertNotDeleted(a);
+		assert.equal(
+			(await a.w.row(a.messageId))?.category,
+			MessageCategory.newsletter,
+		);
 	});
 
 	it("keeps the row when the server still holds the message after a failed expunge", async () => {

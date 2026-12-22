@@ -152,12 +152,15 @@ export const mailFinderFor =
 			mailboxId !== undefined && box.uidvalidity === uidValidity
 				? await deps.messageService.listByUids(mailboxId, uids)
 				: [];
-		const facts = await deps.messageService.listIdentityCandidates(
-			account.accountConfigId,
-			account.accountId,
-			[],
-			others.map((other) => other.messageId),
-		);
+		const facts =
+			others.length === 0
+				? []
+				: await deps.messageService.listIdentityCandidates(
+						account.accountConfigId,
+						account.accountId,
+						[],
+						others.map((other) => other.messageId),
+					);
 		const isOthersMail = (mail: SightedMail): boolean =>
 			facts.some(
 				(other) =>

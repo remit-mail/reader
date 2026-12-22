@@ -3,6 +3,7 @@ import { after, before, describe, it } from "node:test";
 import {
 	MailboxCursorState,
 	MailboxSpecialUse,
+	MessageCategory,
 	MessageMutation,
 	MessageStatus,
 	MessageSyncStatus,
@@ -455,6 +456,30 @@ describe("a message move", () => {
 		await run(a);
 
 		assert.equal(await a.w.row(a.messageId), undefined);
+	});
+
+	it("keeps a row without a UID, and its category, when the mail moves to a folder already asked", async () => {
+		const a = await arrange();
+		await a.w.client.message.update(a.messageId, {
+			category: MessageCategory.newsletter,
+		});
+		await a.w.client.message.renumberUids(a.inboxId, [
+			{ messageId: a.messageId, uid: a.uid, newUid: 0 },
+		]);
+		a.w.imap.empty("INBOX");
+		a.w.imap.addFolder("Projects");
+		const passing = a.w.imap.deliver("Projects", mail(a.messageIdHeader));
+		a.w.imap.justBefore.set("EXAMINE Projects", () => {
+			a.w.imap.expunge("Projects", passing);
+			a.w.imap.deliver("INBOX", mail(a.messageIdHeader));
+		});
+
+		await run(a);
+
+		const row = await a.w.row(a.messageId);
+		assert.equal(row?.status, MessageStatus.active);
+		assert.equal(row?.abandonedMutation, MessageMutation.move);
+		assert.equal(row?.category, MessageCategory.newsletter);
 	});
 
 	it("keeps a row without a UID when a folder could not be asked", async () => {
