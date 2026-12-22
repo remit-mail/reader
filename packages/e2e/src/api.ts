@@ -934,11 +934,19 @@ export class ApiClient {
 		);
 	}
 
-	/** Delete a folder by id — the same endpoint the delete wizard calls. Specs use it to sweep scratch folders in cleanup. */
-	deleteMailbox(accountId: string, mailboxId: string): Promise<Response> {
+	/**
+	 * Delete a folder by id — the same endpoint the delete wizard calls. Specs
+	 * use it to sweep scratch folders in cleanup. Without `permanent` the server
+	 * keeps a folder that holds mail.
+	 */
+	deleteMailbox(
+		accountId: string,
+		mailboxId: string,
+		{ permanent = false }: { permanent?: boolean } = {},
+	): Promise<Response> {
 		return this.request(
 			"DELETE",
-			`/accounts/${accountId}/mailboxes/${mailboxId}`,
+			`/accounts/${accountId}/mailboxes/${mailboxId}${permanent ? "?permanent=true" : ""}`,
 		);
 	}
 

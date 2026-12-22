@@ -331,12 +331,13 @@ export const MailboxDetailOperations = {
 			accountId: string;
 			mailboxId: string;
 		};
+		const { permanent } = context.request.query as { permanent?: boolean };
 
 		unwrap(
 			await deleteFolder(ctx.client, accountConfigId, {
 				accountId,
 				mailboxId,
-				requireEmpty: false,
+				requireEmpty: !permanent,
 				moveMailTo: null,
 			}),
 		);

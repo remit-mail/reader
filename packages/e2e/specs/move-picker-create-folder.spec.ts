@@ -56,7 +56,9 @@ test.describe("Create folder from the move picker", () => {
 	test.afterAll(async () => {
 		const boxes = await api.listMailboxes(run.accountId);
 		for (const box of boxes.filter((b) => b.fullPath === FOLDER_NAME)) {
-			await api.deleteMailbox(run.accountId, box.mailboxId);
+			await api.deleteMailbox(run.accountId, box.mailboxId, {
+				permanent: true,
+			});
 		}
 		await context.close();
 	});

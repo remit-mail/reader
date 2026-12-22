@@ -65,7 +65,9 @@ test.describe("Deleting a folder", () => {
 			{ timeoutMs: 120_000, what: `a search to find "${subject}"` },
 		);
 
-		const response = await api.deleteMailbox(run.accountId, folder.mailboxId);
+		const response = await api.deleteMailbox(run.accountId, folder.mailboxId, {
+			permanent: true,
+		});
 		expect(response.status).toBe(204);
 
 		// The row stays, marked, until the mail server confirms (D11). Hiding it
@@ -92,6 +94,43 @@ test.describe("Deleting a folder", () => {
 		expect(
 			await api.listAllThreads({ query: subject, accountId: run.accountId }),
 		).toHaveLength(0);
+	});
+
+	test("keeps a folder that got mail after it was seen empty", async () => {
+		test.setTimeout(240_000);
+
+		const path = `Late ${STAMP}`;
+		const subject = `Arrived before the delete ${STAMP}`;
+
+		// The folder is empty when the person asks. The mail lands and a sync
+		// records it before the delete reaches the server.
+		const folder = await api.createSettledMailbox(run.accountId, path);
+		await appendMessages(run.imapUser, [{ subject }], path);
+		await api.triggerSync(run.accountId);
+		await waitFor(
+			() => api.listThreads(folder.mailboxId),
+			(threads) => threads.length > 0,
+			{ timeoutMs: 120_000, what: `"${path}" to hold its message locally` },
+		);
+
+		const response = await api.deleteMailbox(run.accountId, folder.mailboxId);
+		expect(response.status).toBe(204);
+
+		const settled = await waitFor(
+			() => api.listMailboxes(run.accountId),
+			(list) =>
+				list.every(
+					(box) =>
+						box.mailboxId !== folder.mailboxId || box.syncStatus !== "deleting",
+				),
+			{ timeoutMs: 120_000, what: `the delete of "${path}" to settle` },
+		);
+		const row = settled.find((box) => box.mailboxId === folder.mailboxId);
+		expect(row?.syncStatus).toBe("failed");
+		expect(row?.syncFailureReason).toContain("still holds 1 message");
+
+		expect(await listServerSubjects(run.imapUser, path)).toContain(subject);
+		expect((await api.listThreads(folder.mailboxId)).length).toBeGreaterThan(0);
 	});
 
 	test("refuses while a filter is bound to it, and leaves both standing", async () => {
@@ -146,7 +185,9 @@ test.describe("Deleting a folder", () => {
 
 		await setServerMailboxOwnerRights(run.imapUser, path, "lrwstipeka");
 
-		const refused = await api.deleteMailbox(run.accountId, folder.mailboxId);
+		const refused = await api.deleteMailbox(run.accountId, folder.mailboxId, {
+			permanent: true,
+		});
 		expect(refused.status).toBe(204);
 
 		const failed = await waitFor(
@@ -169,7 +210,9 @@ test.describe("Deleting a folder", () => {
 
 		await setServerMailboxOwnerRights(run.imapUser, path, "lrwstipekxa");
 
-		const retried = await api.deleteMailbox(run.accountId, folder.mailboxId);
+		const retried = await api.deleteMailbox(run.accountId, folder.mailboxId, {
+			permanent: true,
+		});
 		expect(retried.status).toBe(204);
 
 		await waitFor(
