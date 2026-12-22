@@ -30,6 +30,15 @@ export interface IFilterRepository {
 		awaitedFolder?: AwaitedFilterFolder | null,
 	): Promise<FilterItem>;
 	/**
+	 * `update`, only while the filter's state and folder are as in `read`. Writes
+	 * nothing and answers `false` otherwise, so the caller can read it again.
+	 */
+	updateUnchanged(
+		read: FilterItem,
+		input: UpdateFilterInput,
+		awaitedFolder: AwaitedFilterFolder | null,
+	): Promise<boolean>;
+	/**
 	 * End a filter's wait for a folder: write `input` and drop its references, in
 	 * one write. Writes nothing and answers `false` when `importId` no longer
 	 * holds the reference, or the filter's state or folder changed since `read`.

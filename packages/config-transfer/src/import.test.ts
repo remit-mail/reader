@@ -261,9 +261,15 @@ const repositoriesOf = (store: Store, accountConfigId: string): any => {
 				fail("filter");
 				return store.sql.filter.create(...args);
 			},
-			update: async (...args: Parameters<IFilterRepository["update"]>) => {
-				fail(`filter ${args[2].name}`);
-				return store.sql.filter.update(...args);
+			get: (...args: Parameters<IFilterRepository["get"]>) =>
+				store.sql.filter.get(...args),
+			update: (...args: Parameters<IFilterRepository["update"]>) =>
+				store.sql.filter.update(...args),
+			updateUnchanged: async (
+				...args: Parameters<IFilterRepository["updateUnchanged"]>
+			) => {
+				fail(`filter ${args[1].name}`);
+				return store.sql.filter.updateUnchanged(...args);
 			},
 			settleAwaitedFolder: (
 				...args: Parameters<IFilterRepository["settleAwaitedFolder"]>
@@ -1810,7 +1816,10 @@ const movingTo = async (folderPath: string | null) => {
 				? filter
 				: {
 						...filter,
-						actionFolder: folderPath && { ...filter.actionFolder, folderPath },
+						actionFolder:
+							folderPath === null
+								? null
+								: { ...filter.actionFolder, folderPath },
 					},
 		),
 	};
@@ -1883,52 +1892,98 @@ test("a filter the user turned off while a discovery ran gets its folder and sta
 	assert.deepEqual(await awaitedFoldersOf(store, filterId), []);
 });
 
-test("a filter the user turns off while an older file merges stays off", async () => {
-	const store = emptyStore();
-	const { filters, ...document } = await exportSource();
-	const older = {
-		...document,
-		schemaVersion: 3,
-		filters: filters.map(({ status, ...filter }) => filter),
-	};
-	await apply(store, older);
-	discover(store, PASSWORD_ACCOUNT_ID, ["INBOX", "INBOX.Facturen"]);
-	await bindImportedFolders(
-		binderOf(store),
-		TARGET_CONFIG_ID,
-		PASSWORD_ACCOUNT_ID,
-	);
-	const { filterId, state: before } = await invoicesOf(store);
-	assert.equal(before, "Active");
-	const off = { state: "Disabled", disabledReason: "UserDisabled" } as const;
-
+/** Merge a version 3 file, and run `between` right before it writes a filter. */
+const mergeOlderAround = async (
+	store: Store,
+	file: Awaited<ReturnType<typeof exportSource>>,
+	between: () => Promise<unknown>,
+) => {
 	const deps = depsOf(store, TARGET_CONFIG_ID);
-	const { label } = deps.repositories;
+	const { filter } = deps.repositories;
+	let ran = false;
 	const outcome = await importConfig(
 		{
 			...deps,
 			repositories: {
 				...deps.repositories,
-				label: {
-					...label,
-					update: async (...args) => {
-						await store.sql.filter.update(TARGET_CONFIG_ID, filterId, off);
-						return label.update(...args);
+				filter: {
+					...filter,
+					updateUnchanged: async (...args) => {
+						if (!ran) {
+							ran = true;
+							await between();
+						}
+						return filter.updateUnchanged(...args);
 					},
 				},
 			},
 		},
 		{
 			accountConfigId: TARGET_CONFIG_ID,
-			document: older,
+			document: {
+				...file,
+				schemaVersion: 3,
+				filters: file.filters.map(({ status, ...rest }) => rest),
+			},
 			mode: "apply",
 			onExisting: "merge",
 		},
 	);
-
 	assert.equal(reportOf(outcome).applied, true);
-	const { state, disabledReason } = await invoicesOf(store);
-	assert.deepEqual({ state, disabledReason }, off);
+};
+
+for (const folderPath of ["INBOX.Facturen", "INBOX.Later"]) {
+	test(`a filter the user turns off while an older file moves it to ${folderPath} stays off`, async () => {
+		const store = emptyStore();
+		await apply(store, await exportSource());
+		discover(store, PASSWORD_ACCOUNT_ID, ["INBOX", "INBOX.Facturen"]);
+		await bindImportedFolders(
+			binderOf(store),
+			TARGET_CONFIG_ID,
+			PASSWORD_ACCOUNT_ID,
+		);
+		const { filterId, state: before } = await invoicesOf(store);
+		assert.equal(before, "Active");
+		const off = { state: "Disabled", disabledReason: "UserDisabled" } as const;
+
+		const file = await movingTo(folderPath);
+		await mergeOlderAround(
+			store,
+			{
+				...file,
+				filters: file.filters.map((filter) => ({ ...filter, priority: 7 })),
+			},
+			() => store.sql.filter.update(TARGET_CONFIG_ID, filterId, off),
+		);
+
+		const { state, disabledReason, priority } = await invoicesOf(store);
+		assert.deepEqual(
+			{ state, disabledReason, priority },
+			{ ...off, priority: 7 },
+		);
+	});
+}
+
+test("a filter whose folder arrives while an older file moves it elsewhere waits for the new folder", async () => {
+	const store = emptyStore();
+	await apply(store, await exportSource());
+	discover(store, PASSWORD_ACCOUNT_ID, ["INBOX", "INBOX.Facturen"]);
+
+	await mergeOlderAround(store, await movingTo("INBOX.Later"), () =>
+		bindImportedFolders(binderOf(store), TARGET_CONFIG_ID, PASSWORD_ACCOUNT_ID),
+	);
+
+	const { filterId, state, disabledReason, actionMailboxId } =
+		await invoicesOf(store);
+	assert.deepEqual(
+		{ state, disabledReason, actionMailboxId },
+		{
+			state: "Disabled",
+			disabledReason: "AwaitingFolder",
+			actionMailboxId: "None",
+		},
+	);
+	assert.deepEqual(await awaitedFoldersOf(store, filterId), ["INBOX.Later"]);
 });
 
 test("a merge that stops part-way leaves the filters it did not reach waiting for their folders", async () => {

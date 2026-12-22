@@ -592,51 +592,51 @@ const applyDocument = async (
 
 	for (const filter of document.filters) {
 		const held = existingFilterByName.get(filter.name);
-		const landing = landFilter(filter, held, foldersOf);
-		const shape = {
-			scope: filter.scope,
-			expiresAt: filter.expiresAt ?? undefined,
-			ttl: deriveFilterTtl(filter.scope, filter.expiresAt ?? undefined),
-			rule: narrowFromDomainRule(filter.rule),
-			priority: filter.priority,
-			stop: filter.stop,
-			actionLabelId:
-				filter.actionLabelName === null
-					? NO_ACTION
-					: (labelIdByName.get(filter.actionLabelName) ?? NO_ACTION),
-			actionMailboxId: landing.actionMailboxId,
+		const writeOver = async (
+			current: FilterItem | undefined,
+		): Promise<FilterLanding> => {
+			const landing = landFilter(filter, current, foldersOf);
+			const { pendingFolder, ...landed } = landing;
+			const fields = {
+				name: filter.name,
+				scope: filter.scope,
+				expiresAt: filter.expiresAt ?? undefined,
+				ttl: deriveFilterTtl(filter.scope, filter.expiresAt ?? undefined),
+				rule: narrowFromDomainRule(filter.rule),
+				priority: filter.priority,
+				stop: filter.stop,
+				actionLabelId:
+					filter.actionLabelName === null
+						? NO_ACTION
+						: (labelIdByName.get(filter.actionLabelName) ?? NO_ACTION),
+				...landed,
+			};
+			const awaitedFolder = pendingFolder && {
+				importId,
+				accountId:
+					liveAccountId.get(pendingFolder.accountId) ?? pendingFolder.accountId,
+				folderPath: pendingFolder.folderPath,
+			};
+			if (!current) {
+				await repositories.filter.create(
+					{ accountConfigId, ...fields },
+					awaitedFolder ?? undefined,
+				);
+				return landing;
+			}
+			const written = await repositories.filter.updateUnchanged(
+				current,
+				fields,
+				awaitedFolder,
+			);
+			if (written) return landing;
+			// The user or a folder sync changed it in between: land on what is there now.
+			return writeOver(
+				await repositories.filter.get(accountConfigId, current.filterId),
+			);
 		};
-		const status = {
-			state: landing.state,
-			disabledReason: landing.disabledReason,
-		};
-		// A file silent on the status leaves it out of the write, so a filter the
-		// user turns off during the merge stays off.
-		const keepsStatus =
-			filter.status === null &&
-			held?.state === status.state &&
-			held.disabledReason === status.disabledReason;
-
-		const { pendingFolder } = landing;
-		const awaitedFolder = pendingFolder && {
-			importId,
-			accountId:
-				liveAccountId.get(pendingFolder.accountId) ?? pendingFolder.accountId,
-			folderPath: pendingFolder.folderPath,
-		};
-
-		await write(ConfigImportSection.Filters, filter.name, () =>
-			held
-				? repositories.filter.update(
-						accountConfigId,
-						held.filterId,
-						{ name: filter.name, ...shape, ...(keepsStatus ? {} : status) },
-						awaitedFolder,
-					)
-				: repositories.filter.create(
-						{ accountConfigId, name: filter.name, ...shape, ...status },
-						awaitedFolder ?? undefined,
-					),
+		const landing = await write(ConfigImportSection.Filters, filter.name, () =>
+			writeOver(held),
 		);
 
 		const { reason, warnings: folderWarnings } = filterReport(
