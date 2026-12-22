@@ -486,8 +486,12 @@ export class MailboxSyncService {
 	};
 
 	/**
-	 * Update an existing mailbox with fresh data.
-	 * Skips DB write if nothing has changed.
+	 * Bring an existing row in line with the server's STATUS.
+	 *
+	 * A folder with nothing new gets no message-sync job, so its round ends here
+	 * and this writes what that job would have: the count, and the stamps that
+	 * say when it was read. The web client deletes a folder it shows as empty
+	 * only once that stamp has moved.
 	 */
 	private updateMailbox = async (
 		accountId: string,
@@ -496,6 +500,7 @@ export class MailboxSyncService {
 		connection: IImapConnection,
 	): Promise<{ updated: boolean; unsynced: boolean }> => {
 		// Fetch mailbox status using STATUS command (doesn't require SELECT/EXAMINE)
+		const askedAt = Date.now();
 		const read = await connection.readMailboxStatus(mailboxInfo.fullPath);
 		if (read.outcome === "Refused") {
 			if (existing.statusRefused) return { updated: false, unsynced: false };
@@ -541,13 +546,27 @@ export class MailboxSyncService {
 			existing.deletedCount !== status.deletedCount ||
 			existing.statusRefused ||
 			specialUseChanged;
+		const unsynced = hasChanges || isBehindServer(existing, status);
+
+		if (!unsynced) {
+			// The counts go with the stamps because `existing` was read before the
+			// sweep began: a job that finished since may have left another count on
+			// the row, and a fresh stamp on that count would vouch for it. The
+			// stamps are equal because an older `initialSyncCompletedAt` reads as an
+			// unfinished sync.
+			await this.mailboxService.update(accountId, existing.mailboxId, {
+				messageCount: status.messages,
+				unseenCount: status.unseen,
+				deletedCount: status.deletedCount,
+				lastMessageSyncAt: askedAt,
+				initialSyncCompletedAt: askedAt,
+			});
+		}
 
 		// Sync special-use attributes (handles migration of existing mailboxes)
 		await this.syncSpecialUseAttributes(existing.mailboxId, mailboxInfo);
 
-		if (!hasChanges) {
-			return { updated: false, unsynced: isBehindServer(existing, status) };
-		}
+		if (!hasChanges) return { updated: false, unsynced };
 
 		// Debug: log what changed
 		const changes: string[] = [];

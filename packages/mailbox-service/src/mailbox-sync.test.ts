@@ -148,6 +148,55 @@ describe("the STATUS sweep and the mailbox cursor", () => {
 	});
 });
 
+describe("a folder with nothing new", () => {
+	const settled = (path: string, overrides: Partial<MailboxItem> = {}) =>
+		seedMailbox(store, account, path, {
+			overrides: {
+				highestModseq: imap.highestModseq(path).toString(),
+				lastMessageSyncAt: 1,
+				initialSyncCompletedAt: 1,
+				...overrides,
+			},
+		});
+
+	it("is stamped as fully synced by the sweep itself", async () => {
+		imap.addFolder("INBOX");
+		imap.addFolder("Empty");
+		const empty = await settled("Empty");
+
+		await sweep();
+
+		const after = await row(empty);
+		assert.ok(after.lastMessageSyncAt > empty.lastMessageSyncAt);
+		assert.equal(after.initialSyncCompletedAt, after.lastMessageSyncAt);
+	});
+
+	it("is stamped with the server's count when the row changed mid-sweep", async () => {
+		imap.addFolder("INBOX");
+		imap.addFolder("Receipts");
+		imap.deliver("Receipts", eml({}));
+		const receipts = await settled("Receipts", {
+			uidNext: 2,
+			messageCount: 1,
+			unseenCount: 1,
+		});
+		const connection = imap.connection();
+		const status = connection.readMailboxStatus;
+		connection.readMailboxStatus = async (path) => {
+			if (path === "Receipts") {
+				await store.mailbox.update(account.accountId, receipts.mailboxId, {
+					messageCount: 0,
+				});
+			}
+			return status(path);
+		};
+
+		await sweep(connection);
+
+		assert.equal((await row(receipts)).messageCount, 1);
+	});
+});
+
 describe("reconciling the folder list", () => {
 	for (const syncStatus of [
 		MailboxSyncStatus.pending,

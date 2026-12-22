@@ -562,9 +562,8 @@ export class ApiClient {
 
 	/**
 	 * Ask for a sync and wait until that round, or a later one, has completed.
-	 * Every folder that had something to sync is drained by then; an unchanged
-	 * folder gets no job of its own, so its `lastSyncedAt` does not move. A round
-	 * that ends in an error is asked for again.
+	 * Every folder that had something to sync is drained by then. A round that
+	 * ends in an error is asked for again.
 	 */
 	async completeSyncRound(
 		accountId: string,
