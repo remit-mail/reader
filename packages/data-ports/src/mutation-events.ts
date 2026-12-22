@@ -1,5 +1,3 @@
-export const MUTATION_EVENT_SCHEMA_VERSION = 2;
-
 export const PATHLESS_MUTATION_EVENT_SCHEMA_VERSION = 3;
 
 interface MutationEventBase {
@@ -64,5 +62,4 @@ export interface MessageCopyEventV3 extends MutationEventBase {
  * including any future producer that forgets the field.
  */
 export const isAcceptedSchemaVersion = (value: unknown): boolean =>
-	value === MUTATION_EVENT_SCHEMA_VERSION ||
 	value === PATHLESS_MUTATION_EVENT_SCHEMA_VERSION;

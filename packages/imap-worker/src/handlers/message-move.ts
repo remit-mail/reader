@@ -1,4 +1,5 @@
 import type { MessageItem, ThreadMessageItem } from "@remit/data-ports";
+import { isAcceptedSchemaVersion } from "@remit/data-ports/mutation-events";
 import {
 	MessageMutation,
 	MessageStatus,
@@ -428,6 +429,15 @@ export const handleMessageMove = async (
 					{ alert: "message_move_unproven" },
 					reason,
 				);
+
+			if (!isAcceptedSchemaVersion(event.schemaVersion)) {
+				await handBackToSource(
+					MessageSyncStatus.abandoned,
+					{ alert: "message_move_unknown_schema_version" },
+					"event was minted under an unknown contract",
+				);
+				return;
+			}
 
 			if (destination.kind === "gone") {
 				await handBackToSource(

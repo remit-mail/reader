@@ -98,6 +98,28 @@ describe("a message copy", () => {
 		assert.equal((await a.w.row(a.sourceMessageId))?.mailboxId, a.inboxId);
 	});
 
+	it("refuses a job without version 3 and settles the copy row as failed", async () => {
+		const a = await arrange();
+		const { schemaVersion: _, ...unversioned } = a.event;
+
+		await handleMessageCopy(
+			unversioned as unknown as MessageCopyEvent,
+			a.w.ctx(),
+			1,
+		);
+
+		assert.equal(a.w.imap.connections, 0);
+		const row = await a.w.row(a.copyId);
+		assert.equal(row?.status, MessageStatus.deleted);
+		assert.equal(row?.abandonedMutation, MessageMutation.copy);
+		assert.equal(
+			a.w.logs.filter(
+				(line) => line.fields.alert === "message_copy_unconfirmed",
+			).length,
+			1,
+		);
+	});
+
 	it("settles on the copy this event made when the server sends no COPYUID", async () => {
 		const a = await arrange({ olderCopyInProjects: true });
 		a.w.imap.uidplus = false;

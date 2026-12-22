@@ -348,7 +348,7 @@ describe("a move to Trash", () => {
 
 		await run(a, 1, {
 			...a.event,
-			schemaVersion: 99,
+			schemaVersion: 2,
 		} as unknown as MessageDeleteEvent);
 
 		assert.equal(a.w.imap.connections, 0);

@@ -122,6 +122,28 @@ describe("a message move", () => {
 		assert.deepEqual(resyncs(a.w), [a.inboxId, a.archiveId]);
 	});
 
+	it("refuses a job without version 3 and hands the row back as not moved", async () => {
+		const a = await arrange();
+		const { schemaVersion: _, ...unversioned } = a.event;
+
+		await handleMessageMove(
+			unversioned as unknown as MessageMoveEvent,
+			a.w.ctx(),
+			1,
+		);
+
+		assert.equal(a.w.imap.connections, 0);
+		const row = await a.w.row(a.messageId);
+		assert.equal(row?.mailboxId, a.inboxId);
+		assert.equal(row?.uid, a.uid);
+		assert.equal(row?.syncStatus, MessageSyncStatus.abandoned);
+		assert.equal(row?.abandonedMutation, MessageMutation.move);
+		assert.equal(
+			logged(a.w, "alert", "message_move_unknown_schema_version"),
+			1,
+		);
+	});
+
 	// Issue #1122: without COPYUID the destination is asked by Message-ID, and
 	// an older copy already there must not take the row.
 	it("binds to the copy this move delivered when the server sends no COPYUID", async () => {

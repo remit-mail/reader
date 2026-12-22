@@ -1,17 +1,16 @@
 import type {
-	EmptyTrashEventV3,
-	MessageCopyEventV3,
-	MessageDeleteEventV3,
-	MessageMoveEventV3,
-	MUTATION_EVENT_SCHEMA_VERSION,
+	EmptyTrashEventV3 as EmptyTrashEvent,
+	MessageCopyEventV3 as MessageCopyEvent,
+	MessageDeleteEventV3 as MessageDeleteEvent,
+	MessageMoveEventV3 as MessageMoveEvent,
 } from "@remit/data-ports/mutation-events";
 
 export type {
-	EmptyTrashEventV3,
-	MessageCopyEventV3,
-	MessageDeleteEventV3,
-	MessageMoveEventV3,
-} from "@remit/data-ports/mutation-events";
+	EmptyTrashEvent,
+	MessageCopyEvent,
+	MessageDeleteEvent,
+	MessageMoveEvent,
+};
 
 export interface BaseEvent {
 	accountId: string;
@@ -103,53 +102,6 @@ export type MailboxManagementEvent =
 	| MailboxCreateEvent
 	| MailboxRenameEvent
 	| MailboxDeleteEvent;
-
-/**
- * Event for deleting a message (move to trash or permanent delete).
- */
-export interface MessageDeleteEventV2
-	extends Omit<MessageDeleteEventV3, "schemaVersion"> {
-	schemaVersion: typeof MUTATION_EVENT_SCHEMA_VERSION;
-	mailboxPath: string;
-	destinationMailboxPath?: string;
-}
-
-export type MessageDeleteEvent = MessageDeleteEventV2 | MessageDeleteEventV3;
-
-/**
- * Event for moving a message to another mailbox.
- */
-export interface MessageMoveEventV1
-	extends Omit<MessageMoveEventV3, "schemaVersion"> {
-	schemaVersion?: undefined;
-	sourceMailboxPath: string;
-	destinationMailboxPath: string;
-}
-
-export type MessageMoveEvent = MessageMoveEventV1 | MessageMoveEventV3;
-
-/**
- * Event for emptying the Trash mailbox.
- */
-export interface EmptyTrashEventV2
-	extends Omit<EmptyTrashEventV3, "schemaVersion"> {
-	schemaVersion: typeof MUTATION_EVENT_SCHEMA_VERSION;
-	trashMailboxPath: string;
-}
-
-export type EmptyTrashEvent = EmptyTrashEventV2 | EmptyTrashEventV3;
-
-/**
- * Event for copying a message to another mailbox.
- */
-export interface MessageCopyEventV1
-	extends Omit<MessageCopyEventV3, "schemaVersion"> {
-	schemaVersion?: undefined;
-	sourceMailboxPath: string;
-	destinationMailboxPath: string;
-}
-
-export type MessageCopyEvent = MessageCopyEventV1 | MessageCopyEventV3;
 
 /**
  * Event for appending a sent message to the Sent mailbox via IMAP APPEND.

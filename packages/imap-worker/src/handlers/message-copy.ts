@@ -1,3 +1,4 @@
+import { isAcceptedSchemaVersion } from "@remit/data-ports/mutation-events";
 import {
 	MessageMutation,
 	MessageStatus,
@@ -302,6 +303,11 @@ export const handleMessageCopy = async (
 					"Copy could not be bound to a destination UID; row settled failed for operator investigation",
 				);
 			};
+
+			if (!isAcceptedSchemaVersion(event.schemaVersion)) {
+				await settleBroken("event was minted under an unknown contract");
+				return;
+			}
 
 			const scope = pool.borrow(account, credentials);
 
