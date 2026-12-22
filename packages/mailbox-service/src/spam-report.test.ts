@@ -189,7 +189,7 @@ describe("SpamReportService.reportSpam", () => {
 
 	it("refuses to mint an address row for a sender with no @", async () => {
 		const { message } = await seedMessage(store, account, inbox, 9);
-		await store.address.upsertEnvelopeAddress({
+		await store.address.createEnvelopeAddress({
 			messageId: message.messageId,
 			addressId: deriveAddressId(account.accountConfigId, "no-at-sign"),
 			displayName: "",

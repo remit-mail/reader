@@ -1,28 +1,19 @@
 import type {
 	BodyPartItem,
-	BodyPartUpsertInput,
 	CreateEnvelopeInput,
 	EnvelopeItem,
 	IEnvelopeRepository,
 	MessageData,
-	MessageReferenceInput,
 	UpdateEnvelopeInput,
 } from "@remit/data-ports";
 import { eq } from "drizzle-orm";
-import type { SqliteBatchItem, WriteBatch } from "../batch.js";
-import { chunkRows } from "../bound-parameters.js";
 import type { RepositoryDb, SqliteStore } from "../db.js";
 import {
 	CreateFailedConflictError,
 	isUniqueViolation,
 	NotFoundError,
 } from "../error.js";
-import {
-	bodyPartId as deriveBodyPartId,
-	bodyPartParameterId as deriveBodyPartParameterId,
-	envelopeId as deriveEnvelopeId,
-	messageReferenceId as deriveMessageReferenceId,
-} from "../id.js";
+import { envelopeId as deriveEnvelopeId } from "../id.js";
 import {
 	bodyPartParameterTable,
 	bodyPartTable,
@@ -45,23 +36,11 @@ import {
 
 type DB = RepositoryDb;
 
-function dedupeById<T>(rows: T[], getId: (row: T) => string): T[] {
-	const byId = new Map<string, T>();
-	for (const row of rows) {
-		byId.set(getId(row), row);
-	}
-	return [...byId.values()];
-}
-
 export class DrizzleEnvelopeRepository implements IEnvelopeRepository {
 	private readonly db: DB;
-	private readonly batch: WriteBatch;
-	private readonly maxBoundParameters: number;
 
 	constructor(store: SqliteStore<Record<string, unknown>>) {
 		this.db = store.db;
-		this.batch = store.batch;
-		this.maxBoundParameters = store.maxBoundParameters;
 	}
 
 	async getMessageData(messageId: string): Promise<MessageData> {
@@ -113,132 +92,6 @@ export class DrizzleEnvelopeRepository implements IEnvelopeRepository {
 		};
 	}
 
-	async upsertBodyParts(
-		messageId: string,
-		parts: BodyPartUpsertInput[],
-	): Promise<void> {
-		if (parts.length === 0) return;
-
-		const now = Date.now();
-
-		const bodyPartRows = parts.map((part) => ({
-			bodyPartId: deriveBodyPartId(messageId, part.partPath),
-			messageId,
-			partPath: part.partPath,
-			mediaType: part.mediaType,
-			mediaSubtype: part.mediaSubtype,
-			transferEncoding: part.transferEncoding,
-			sizeOctets: part.sizeOctets,
-			isMultipart: part.isMultipart,
-			parentBodyPartId:
-				part.parentPartPath !== null
-					? deriveBodyPartId(messageId, part.parentPartPath)
-					: null,
-			contentId: part.contentId ?? null,
-			contentDescription: part.contentDescription ?? null,
-			lineCount: part.lineCount ?? null,
-			md5Hash: part.md5Hash ?? null,
-			disposition: part.disposition ?? null,
-			dispositionFilename: part.dispositionFilename ?? null,
-			language: part.language ?? null,
-			location: part.location ?? null,
-			multipartSubtype: part.multipartSubtype ?? null,
-			createdAt: now,
-			updatedAt: now,
-		}));
-
-		const parameterRows = parts.flatMap((part) =>
-			part.parameters.map((param) => ({
-				bodyPartParameterId: deriveBodyPartParameterId(
-					messageId,
-					part.partPath,
-					param.parameterName,
-				),
-				messageId,
-				bodyPartId: deriveBodyPartId(messageId, part.partPath),
-				parameterName: param.parameterName,
-				parameterValue: param.parameterValue,
-				createdAt: now,
-				updatedAt: now,
-			})),
-		);
-
-		// The MIME walker assigns synthetic partPaths for nodes imapflow returns
-		// without a `part` field (e.g. the inner body of a message/rfc822
-		// attachment), which can produce duplicate ids. A single
-		// INSERT ... ON CONFLICT DO UPDATE fails (SQLSTATE 21000) if the same
-		// conflict-target id appears twice, so dedupe first (last-write-wins),
-		// matching the ElectroDB `seen` guard.
-		const dedupedBodyPartRows = dedupeById(bodyPartRows, (r) => r.bodyPartId);
-		const dedupedParameterRows = dedupeById(
-			parameterRows,
-			(r) => r.bodyPartParameterId,
-		);
-
-		const upsertUpdatedAt = 1;
-		const insertParts: SqliteBatchItem[] = chunkRows(
-			bodyPartTable,
-			dedupedBodyPartRows,
-			this.maxBoundParameters,
-			upsertUpdatedAt,
-		).map((slice) =>
-			this.db
-				.insert(bodyPartTable)
-				.values(slice)
-				.onConflictDoUpdate({
-					target: bodyPartTable.bodyPartId,
-					set: { updatedAt: now },
-				}),
-		);
-		const insertParameters: SqliteBatchItem[] = chunkRows(
-			bodyPartParameterTable,
-			dedupedParameterRows,
-			this.maxBoundParameters,
-			upsertUpdatedAt,
-		).map((slice) =>
-			this.db
-				.insert(bodyPartParameterTable)
-				.values(slice)
-				.onConflictDoUpdate({
-					target: bodyPartParameterTable.bodyPartParameterId,
-					set: {
-						parameterValue: bodyPartParameterTable.parameterValue,
-						updatedAt: now,
-					},
-				}),
-		);
-		await this.batch([...insertParts, ...insertParameters]);
-	}
-
-	async replaceMessageReferences(
-		messageId: string,
-		references: MessageReferenceInput[],
-	): Promise<void> {
-		const now = Date.now();
-		const envelopeId = deriveEnvelopeId(messageId);
-		const clear = this.db
-			.delete(messageReferenceTable)
-			.where(eq(messageReferenceTable.messageId, messageId));
-		const rows = references.map((reference) => ({
-			...reference,
-			messageReferenceId: deriveMessageReferenceId(
-				messageId,
-				reference.referenceType,
-				reference.referenceOrder,
-			),
-			messageId,
-			envelopeId,
-			createdAt: now,
-			updatedAt: now,
-		}));
-		await this.batch([
-			clear,
-			...chunkRows(messageReferenceTable, rows, this.maxBoundParameters).map(
-				(slice) => this.db.insert(messageReferenceTable).values(slice),
-			),
-		]);
-	}
-
 	async deleteManyEnvelopes(envelopeIds: string[]): Promise<void> {
 		if (envelopeIds.length === 0) return;
 
@@ -265,30 +118,6 @@ export class DrizzleEnvelopeRepository implements IEnvelopeRepository {
 			}
 			throw error;
 		}
-		return toEnvelopeItem(row as typeof envelopeTable.$inferSelect);
-	}
-
-	async upsertEnvelope(input: CreateEnvelopeInput): Promise<EnvelopeItem> {
-		const now = Date.now();
-		const row = {
-			...input,
-			envelopeId: deriveEnvelopeId(input.messageId),
-			subject: input.subject ?? null,
-			messageIdValue: input.messageIdValue ?? null,
-			createdAt: now,
-			updatedAt: now,
-		};
-		await this.db
-			.insert(envelopeTable)
-			.values(row)
-			.onConflictDoUpdate({
-				target: envelopeTable.envelopeId,
-				set: {
-					subject: row.subject,
-					messageIdValue: row.messageIdValue,
-					updatedAt: now,
-				},
-			});
 		return toEnvelopeItem(row as typeof envelopeTable.$inferSelect);
 	}
 

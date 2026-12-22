@@ -81,6 +81,20 @@ describe("message lookups without sqlite_stat1", () => {
 		);
 	});
 
+	test("listRowsToRebuild reads the folder's rows and the pending ones, never all mail", async () => {
+		const plan = queryPlan(
+			sqlite,
+			await selectsIssuedDuring(() =>
+				repos.message.listRowsToRebuild("folder"),
+			),
+		);
+
+		assert.deepEqual(
+			plan.filter((detail) => /^SCAN /.test(detail)),
+			["SCAN message USING INDEX message_by_pending_placement"],
+		);
+	});
+
 	test("listIdentityCandidates searches by date and by id, and never walks the mail", async () => {
 		const plan = queryPlan(
 			sqlite,

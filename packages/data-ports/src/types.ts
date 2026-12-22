@@ -441,6 +441,38 @@ export type CreateEnvelopeInput = Omit<
 	"envelopeId" | "createdAt" | "updatedAt"
 > & { envelopeId: string };
 
+/** What a sighting writes about one mail, all of it or none of it. */
+export interface SightedMailWrite {
+	/** The row the mail was identified as, at the folder and UID it was sighted at. */
+	message: CreateMessageInput;
+	/**
+	 * How the row comes to stand there: it is new, it already does, or it moves
+	 * there from the placement the caller read.
+	 */
+	claim:
+		| { kind: "Create" }
+		| { kind: "Keep" }
+		| { kind: "Move"; from: PlacementPredicate };
+	envelope: Omit<CreateEnvelopeInput, "envelopeId" | "messageId">;
+	/** Replaces the stored references, unless it is empty. */
+	references: MessageReferenceInput[];
+	addresses: Omit<CreateEnvelopeAddressInput, "messageId">[];
+	bodyParts: BodyPartUpsertInput[];
+}
+
+/** A row whose UID was given out by the folder a rebuild runs on, and what identifies its mail. */
+export type RowToRebuild = Pick<
+	IdentityCandidate,
+	| "messageId"
+	| "uid"
+	| "internalDate"
+	| "rfc822Size"
+	| "messageIdHeader"
+	| "sentDate"
+	| "fromEmail"
+	| "subject"
+>;
+
 export type UpdateEnvelopeInput = Partial<
 	Omit<CreateEnvelopeInput, "messageId">
 >;

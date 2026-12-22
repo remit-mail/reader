@@ -129,7 +129,7 @@ describe("finding the row of a sighted mail", () => {
 	});
 
 	test("listIdentityCandidates finds a row whose save broke off before it was listed", async () => {
-		await repos.envelope.upsertEnvelope({
+		await repos.envelope.createEnvelope({
 			envelopeId: "ignored",
 			messageId: "unlisted",
 			dateValue: SENT + 20,

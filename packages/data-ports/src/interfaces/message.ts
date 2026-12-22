@@ -7,6 +7,8 @@ import type {
 	PlacementPredicate,
 	PlacementTransitionInput,
 	ResultList,
+	RowToRebuild,
+	SightedMailWrite,
 	UpdateMessageInput,
 } from "../types.js";
 
@@ -43,7 +45,10 @@ export interface IMessageRepository {
 		messageId: string,
 		expected: PlacementPredicate,
 	): Promise<boolean>;
-	/** {@link deleteIfPlacement} for many rows of one folder, each still at its uid. */
+	/**
+	 * {@link deleteIfPlacement} for many rows of one folder, each still at its
+	 * uid and with that uid its own.
+	 */
 	deleteManyIfPlacement(
 		mailboxId: string,
 		placements: ReadonlyArray<{ messageId: string; uid: number }>,
@@ -55,7 +60,7 @@ export interface IMessageRepository {
 	listAllByMailbox(mailboxId: string): Promise<MessageItem[]>;
 	/**
 	 * Rows whose own UID is one of these in this folder. Skips a row whose UID
-	 * still belongs to the folder it is moving out of.
+	 * still belongs to the folder it is moving out of, and a `deleted` row.
 	 */
 	listByUids(mailboxId: string, uids: number[]): Promise<MessageItem[]>;
 	/**
@@ -117,8 +122,8 @@ export interface IMessageRepository {
 	 * decided on, as one conditional write (imap-mutations R3). The only writer
 	 * of `mailboxId`, `status`, `syncStatus`, `abandonedMutation`,
 	 * `originalMailboxId` and `originalUid`, apart from the settle in
-	 * {@link updateUid} — so a placement written without a predicate is a type
-	 * error rather than a convention.
+	 * {@link updateUid} and the claim in {@link saveSighted} — so a placement
+	 * written without a predicate is a type error rather than a convention.
 	 *
 	 * Resolves with the written row when the predicate matched, and with
 	 * `undefined` when it did not — someone else won, or the row is gone. The
@@ -131,21 +136,29 @@ export interface IMessageRepository {
 		next: PlacementTransitionInput,
 	): Promise<MessageItem | undefined>;
 	/**
-	 * Re-point a row at the placement the mail server named for it, settled,
-	 * only while it still sits where the caller read it (imap-mutations R1/R3):
-	 * a user move landing in between wins and this writes nothing. The row's
-	 * thread listings follow in the same batch, so the listing never shows the
-	 * message in a folder its row has left. Resolves `false` when the
-	 * predicate did not match.
+	 * Store a sighted mail on the row it was identified as: the row's placement
+	 * and everything stored about the mail, in one commit. The claim goes first
+	 * and every other write holds only while the row stands where the mail was
+	 * sighted, so a round that lost the row to another writes nothing of its mail
+	 * on it. A row that moves takes its thread listings along.
+	 *
+	 * Resolves `undefined` when the row is elsewhere and nothing was written.
 	 */
-	repointIfPlacement(
-		messageId: string,
-		expected: PlacementPredicate,
-		to: {
-			mailboxId: string;
-			uid: number;
-			rfc822Size: number;
-			isDeleted: boolean;
-		},
-	): Promise<boolean>;
+	saveSighted(write: SightedMailWrite): Promise<MessageItem | undefined>;
+	/**
+	 * Every row whose UID this folder gave out: the rows that stand in it, and
+	 * the rows a move or delete of our own is taking out of it.
+	 */
+	listRowsToRebuild(mailboxId: string): Promise<RowToRebuild[]>;
+	/**
+	 * Give rows the UIDs their mail has now in this folder, each only while it
+	 * still carries the UID the caller read, in the message row and its listings.
+	 * It changes no other part of the placement, so a move or delete in flight
+	 * stays in flight. `newUid: 0` leaves a row without a UID: nobody could tell
+	 * which mail in the folder is its own.
+	 */
+	renumberUids(
+		mailboxId: string,
+		rows: ReadonlyArray<{ messageId: string; uid: number; newUid: number }>,
+	): Promise<void>;
 }

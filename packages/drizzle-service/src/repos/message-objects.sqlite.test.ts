@@ -9,6 +9,7 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, before, describe, test } from "node:test";
+import type { CreateMessageInput, SightedMailWrite } from "@remit/data-ports";
 import type { StorageService } from "@remit/storage-service";
 import { createFilesystemStorageService } from "@remit/storage-service/filesystem";
 import { NODE_SQLITE_LIMITS } from "../bound-parameters.js";
@@ -24,15 +25,24 @@ import { mailboxCreated } from "./test-helpers.js";
 
 const ACCOUNT_CONFIG_ID = "cfg-objects";
 
-const bodyPart = (partPath: string) => ({
-	partPath,
-	parentPartPath: null,
-	mediaType: "TEXT" as const,
-	mediaSubtype: "plain",
-	transferEncoding: "7BIT" as const,
-	sizeOctets: 4,
-	isMultipart: false,
-	parameters: [],
+const withOnePart = (message: CreateMessageInput): SightedMailWrite => ({
+	message,
+	claim: { kind: "Create" },
+	envelope: { dateValue: message.internalDate, dateRaw: "" },
+	references: [],
+	addresses: [],
+	bodyParts: [
+		{
+			partPath: "1",
+			parentPartPath: null,
+			mediaType: "TEXT",
+			mediaSubtype: "plain",
+			transferEncoding: "7BIT",
+			sizeOctets: 4,
+			isMultipart: false,
+			parameters: [],
+		},
+	],
 });
 
 describe("message objects follow the last row that references them", () => {
@@ -116,16 +126,17 @@ describe("message objects follow the last row that references them", () => {
 			partPath: "1",
 			content: Buffer.from("part"),
 		});
-		await repos.message.create({
-			messageId,
-			mailboxId,
-			uid,
-			sequenceNumber: uid,
-			rfc822Size: 10,
-			internalDate: 1700000000000,
-			bodyStorageKey: stored.uri,
-		});
-		await repos.envelope.upsertBodyParts(messageId, [bodyPart("1")]);
+		await repos.message.saveSighted(
+			withOnePart({
+				messageId,
+				mailboxId,
+				uid,
+				sequenceNumber: uid,
+				rfc822Size: 10,
+				internalDate: 1700000000000,
+				bodyStorageKey: stored.uri,
+			}),
+		);
 		return { messageId, accountId, bodyStorageKey: stored.uri };
 	};
 
@@ -190,16 +201,17 @@ describe("message objects follow the last row that references them", () => {
 		mkdirSync(join(legacy, "parts"), { recursive: true });
 		writeFileSync(join(legacy, "body.eml"), "legacy");
 		writeFileSync(join(legacy, "parts", "1"), "part");
-		await repos.message.create({
-			messageId,
-			mailboxId: inbox.mailboxId,
-			uid: 1,
-			sequenceNumber: 1,
-			rfc822Size: 10,
-			internalDate: 1700000000000,
-			bodyStorageKey: `file://${join(legacy, "body.eml")}`,
-		});
-		await repos.envelope.upsertBodyParts(messageId, [bodyPart("1")]);
+		await repos.message.saveSighted(
+			withOnePart({
+				messageId,
+				mailboxId: inbox.mailboxId,
+				uid: 1,
+				sequenceNumber: 1,
+				rfc822Size: 10,
+				internalDate: 1700000000000,
+				bodyStorageKey: `file://${join(legacy, "body.eml")}`,
+			}),
+		);
 
 		await repos.message.delete(messageId);
 
