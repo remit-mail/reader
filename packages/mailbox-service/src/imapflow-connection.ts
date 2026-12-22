@@ -22,7 +22,7 @@ import type {
 	MailboxStatusRead,
 	MailCredentials,
 } from "./types.js";
-import { MailConnectionError } from "./types.js";
+import { ExpungeRefusedError, MailConnectionError } from "./types.js";
 
 /**
  * Convert an envelope date into an ISO string, tolerating non-Date values.
@@ -427,6 +427,7 @@ export class ImapFlowConnection {
 	openBox = async (
 		mailboxPath: string,
 		readOnly = true,
+		reselect = false,
 	): Promise<ImapBoxStatus> => {
 		this.ensureConnected();
 
@@ -436,7 +437,12 @@ export class ImapFlowConnection {
 		// what lets a batch issue one SELECT and many fetches on the same box. A
 		// read-only open does not cover a read-write request: a pooled connection
 		// a sync left EXAMINEd must SELECT before a STORE, MOVE or EXPUNGE.
+		//
+		// A reselect asks anyway. A session that already had the folder open keeps
+		// answering for mail another client has moved out since, and imapflow's
+		// noop() drops its own failure where a SELECT throws.
 		if (
+			!reselect &&
 			this.currentMailbox === mailboxPath &&
 			this.client?.mailbox &&
 			(readOnly || !this.currentMailboxReadOnly)
@@ -1233,13 +1239,13 @@ export class ImapFlowConnection {
 	 */
 	deleteMessages = async (uids: number[]): Promise<number> => {
 		this.ensureConnected();
-		const { client } = this;
+		const { client, currentMailbox } = this;
 
 		if (!client) {
 			throw new Error("Not connected to IMAP server");
 		}
 
-		if (!this.currentMailbox) {
+		if (!currentMailbox) {
 			throw new Error("No mailbox selected");
 		}
 
@@ -1247,15 +1253,15 @@ export class ImapFlowConnection {
 			return 0;
 		}
 
-		// A session that already had the folder open keeps answering for mail
-		// another client has moved out since. NOOP is where the server tells it.
-		await client.noop();
 		const held = await this.search([["UID", uids.join(",")]]);
 		if (held.length === 0) return 0;
 
-		if (!(await client.messageDelete(held.join(","), { uid: true }))) {
-			throw new Error(`IMAP EXPUNGE refused in ${this.currentMailbox}`);
-		}
+		// What the server still holds decides, not the answer: imapflow answers
+		// `false` for a refusal and for a lost connection alike, and Dovecot
+		// answers OK to an erase the folder's rights do not allow.
+		await client.messageDelete(held.join(","), { uid: true });
+		const left = await this.search([["UID", held.join(",")]]);
+		if (left.length > 0) throw new ExpungeRefusedError(currentMailbox);
 		return held.length;
 	};
 

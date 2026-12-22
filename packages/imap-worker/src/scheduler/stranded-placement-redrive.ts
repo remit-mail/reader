@@ -8,7 +8,11 @@ import {
 } from "@remit/data-ports/id";
 import { STRANDED_PLACEMENT_AFTER_MILLIS } from "@remit/data-ports/message-settlement";
 import { PATHLESS_MUTATION_EVENT_SCHEMA_VERSION } from "@remit/data-ports/mutation-events";
-import { MessageStatus, MessageSyncStatus } from "@remit/domain-enums";
+import {
+	MessageMutation,
+	MessageStatus,
+	MessageSyncStatus,
+} from "@remit/domain-enums";
 import type { Logger } from "@remit/logger";
 import { isCursorRebuildNeeded } from "@remit/mailbox-service";
 import type {
@@ -135,6 +139,8 @@ const eventFor = async (
 	const { messageId } = row;
 
 	if (row.status === MessageStatus.deleting) {
+		// No `uidValidity`: the row does not say which one its uid was confirmed
+		// under, so the handler gives the message back instead of erasing it.
 		return {
 			type: "MESSAGE_DELETE",
 			schemaVersion: PATHLESS_MUTATION_EVENT_SCHEMA_VERSION,
@@ -243,6 +249,10 @@ export const redriveStrandedPlacements = async (
 			{ status: row.status, mailboxId: row.mailboxId, uid: row.uid },
 			{
 				syncStatus: copy ? MessageSyncStatus.failed : MessageSyncStatus.pending,
+				// A mark Empty Trash left behind is this delete's from here on.
+				...(row.status === MessageStatus.deleting
+					? { abandonedMutation: MessageMutation.delete }
+					: {}),
 			},
 		);
 		if (!claimed) continue;

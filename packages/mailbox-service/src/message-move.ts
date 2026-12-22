@@ -38,12 +38,12 @@ import {
 	MessageSyncStatus,
 } from "@remit/domain-enums";
 import {
+	awaitsOwnErase,
 	carriesForeignUid,
 	placementBindingOf,
 	waitForPlacementToSettle,
 } from "./placement-settled.js";
 import { restoreSourcePlacement } from "./restore-source-placement.js";
-import { buildThreadMessageHide } from "./thread-message-rows.js";
 
 /**
  * What a delete batch left alone: a row whose placement changed between the
@@ -349,7 +349,11 @@ export class MessageMoveService {
 		type DeleteEntry = {
 			messageId: string;
 			message: { mailboxId: string; uid: number };
-			sourceMailbox: { mailboxId: string; fullPath: string };
+			sourceMailbox: {
+				mailboxId: string;
+				fullPath: string;
+				uidValidity: number;
+			};
 		};
 		const moveToTrashMessages: DeleteEntry[] = [];
 		const permanentDeleteMessages: DeleteEntry[] = [];
@@ -403,6 +407,7 @@ export class MessageMoveService {
 				sourceMailbox: {
 					mailboxId: sourceMailbox.mailboxId,
 					fullPath: sourceMailbox.fullPath,
+					uidValidity: sourceMailbox.uidValidity,
 				},
 			};
 
@@ -530,7 +535,8 @@ export class MessageMoveService {
 				{
 					status: MessageStatus.deleting,
 					syncStatus: MessageSyncStatus.pending,
-					abandonedMutation: MessageMutation.none,
+					// Tells this mark from Empty Trash's, which carries `none`.
+					abandonedMutation: MessageMutation.delete,
 				},
 			);
 			if (!marked) {
@@ -546,7 +552,7 @@ export class MessageMoveService {
 			// list shows a message that is on its way out (issue #212). The rows
 			// stay because the erase can still find that the mail has left: they
 			// are what shows it again, and what the cursor rebuild finds it by.
-			await this.hideThreadMessagesForMessage(accountConfigId, messageId);
+			await this.updateThreadMessagesDeleted(accountConfigId, messageId, true);
 
 			events.push({
 				event: {
@@ -559,6 +565,7 @@ export class MessageMoveService {
 					mailboxId: sourceMailbox.mailboxId,
 					uid: message.uid,
 					operation: "permanent_delete",
+					uidValidity: sourceMailbox.uidValidity,
 				},
 				handBack: () =>
 					this.handBackUnsentMutation(
@@ -1051,7 +1058,11 @@ export class MessageMoveService {
 		// The binding form reads `status` too, and `status` is exactly what this
 		// mark is about to overwrite, so the two halves of one gate would have
 		// disagreed the moment the mark landed.
-		const candidates = rows.filter((message) => !carriesForeignUid(message));
+		//
+		// A message with a permanent delete of its own keeps that delete's mark.
+		const candidates = rows.filter(
+			(message) => !carriesForeignUid(message) && !awaitsOwnErase(message),
+		);
 
 		// Each mark is a transition off the row as it was just read
 		// (imap-mutations R3), not a blind write onto a snapshot. The rows are
@@ -1073,6 +1084,7 @@ export class MessageMoveService {
 				{
 					status: MessageStatus.deleting,
 					syncStatus: MessageSyncStatus.pending,
+					abandonedMutation: MessageMutation.none,
 				},
 			);
 			if (!marked) {
@@ -1083,7 +1095,7 @@ export class MessageMoveService {
 				continue;
 			}
 			messages.push(marked);
-			const wasDeleted = await this.updateThreadMessageDeleted(
+			const wasDeleted = await this.updateThreadMessagesDeleted(
 				accountConfigId,
 				message.messageId,
 				true,
@@ -1096,10 +1108,14 @@ export class MessageMoveService {
 						mailboxId: message.mailboxId,
 						uid: message.uid,
 					},
-					{ status: message.status, syncStatus: message.syncStatus },
+					{
+						status: message.status,
+						syncStatus: message.syncStatus,
+						abandonedMutation: message.abandonedMutation,
+					},
 				);
 				if (restored && !wasDeleted) {
-					await this.updateThreadMessageDeleted(
+					await this.updateThreadMessagesDeleted(
 						accountConfigId,
 						message.messageId,
 						false,
@@ -1233,7 +1249,8 @@ export class MessageMoveService {
 	};
 
 	/**
-	 * Hide every ThreadMessage row that points at this messageId.
+	 * Hide or show every ThreadMessage row that points at this messageId, and
+	 * answer whether they were all hidden before.
 	 *
 	 * A row is keyed by (threadId, messageId), so this is one row in practice —
 	 * a message filed in several folders keeps a single row, because its
@@ -1241,68 +1258,38 @@ export class MessageMoveService {
 	 * The query stays a list because the key permits more than one thread per
 	 * message and nothing enforces otherwise.
 	 */
-	private hideThreadMessagesForMessage = async (
+	private updateThreadMessagesDeleted = async (
 		accountConfigId: string,
 		messageId: string,
-	): Promise<void> => {
+		isDeleted: boolean,
+	): Promise<boolean> => {
 		const rows = await this.threadMessageService.findAllByMessageId(
 			accountConfigId,
 			messageId,
 		);
 		for (const row of rows) {
-			const args = buildThreadMessageHide(row);
 			await this.threadMessageService.update(
 				row.accountConfigId,
 				row.threadMessageId,
-				args.set,
-				{ composites: args.composites },
+				{ isDeleted },
+				{
+					// Composites contain CURRENT values for condition checking
+					composites: {
+						sentDate: row.sentDate,
+						mailboxId: row.mailboxId,
+						isRead: row.isRead,
+						isDeleted: row.isDeleted,
+						hasStars: row.hasStars,
+						hasAttachment: row.hasAttachment,
+					},
+				},
 			);
 		}
 		this.log.info(
-			{ messageId, hiddenRows: rows.length },
-			"Hid ThreadMessage rows for permanent-delete",
-		);
-	};
-
-	/**
-	 * Update ThreadMessage.isDeleted flag only.
-	 */
-	private updateThreadMessageDeleted = async (
-		accountConfigId: string,
-		messageId: string,
-		isDeleted: boolean,
-	): Promise<boolean> => {
-		const threadMessage = await this.threadMessageService.getByMessageId(
-			accountConfigId,
-			messageId,
-		);
-
-		await this.threadMessageService.update(
-			threadMessage.accountConfigId,
-			threadMessage.threadMessageId,
-			{ isDeleted },
-			{
-				// Composites contain CURRENT values for condition checking
-				composites: {
-					sentDate: threadMessage.sentDate,
-					mailboxId: threadMessage.mailboxId,
-					isRead: threadMessage.isRead,
-					isDeleted: threadMessage.isDeleted,
-					hasStars: threadMessage.hasStars,
-					hasAttachment: threadMessage.hasAttachment,
-				},
-			},
-		);
-
-		this.log.info(
-			{
-				messageId,
-				threadMessageId: threadMessage.threadMessageId,
-				isDeleted,
-			},
+			{ messageId, rows: rows.length, isDeleted },
 			"Updated ThreadMessage.isDeleted",
 		);
-		return threadMessage.isDeleted;
+		return rows.every((row) => row.isDeleted);
 	};
 
 	/**

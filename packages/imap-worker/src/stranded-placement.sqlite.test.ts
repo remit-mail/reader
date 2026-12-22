@@ -17,10 +17,12 @@ import {
 import { PlacementMoveService } from "@remit/mailbox-service";
 import type {
 	MessageCopyEvent,
+	MessageDeleteEvent,
 	MessageMoveEvent,
 	PlacementMovePushEvent,
 } from "./events.js";
 import { handleMessageCopy } from "./handlers/message-copy.js";
+import { handleMessageDelete } from "./handlers/message-delete.js";
 import { handleMessageMove } from "./handlers/message-move.js";
 import { handlePlacementMovePush } from "./handlers/placement-move-push.js";
 import {
@@ -551,7 +553,7 @@ describe("the reconcile re-drives a move or delete already stranded", () => {
 		]);
 	});
 
-	it("re-sends the expunge for a permanent delete whose event was lost", async () => {
+	it("gives back a permanent delete whose event was lost, without erasing", async () => {
 		const a = await arrange();
 		queueTakes(a.w);
 		await a.w.client.messageMove.deleteMessages(
@@ -561,17 +563,32 @@ describe("the reconcile re-drives a move or delete already stranded", () => {
 			{ permanent: true },
 		);
 
-		assert.deepEqual(await redriveLater(a), [
-			{
-				type: "MESSAGE_DELETE",
-				schemaVersion: 3,
-				accountId: a.w.account.accountId,
-				messageId: a.message.messageId,
-				mailboxId: a.inbox.mailboxId,
-				uid: a.message.uid,
-				operation: "permanent_delete",
-			},
-		]);
+		const [erase] = await redriveLater(a);
+		await handleMessageDelete(stamped<MessageDeleteEvent>(erase), a.w.ctx(), 1);
+
+		assert.deepEqual(a.w.imap.commands("EXPUNGE"), []);
+		assert.deepEqual(await placementOf(a), {
+			...backIn(a, a.inbox),
+			syncStatus: MessageSyncStatus.abandoned,
+		});
+	});
+
+	it("gives back what a lost Empty Trash left marked, without erasing", async () => {
+		const a = await arrange("trash");
+		queueTakes(a.w);
+		await a.w.client.messageMove.emptyTrash(
+			a.w.account.accountConfigId,
+			a.w.account.accountId,
+		);
+
+		const [erase] = await redriveLater(a);
+		await handleMessageDelete(stamped<MessageDeleteEvent>(erase), a.w.ctx(), 1);
+
+		assert.deepEqual(a.w.imap.commands("EXPUNGE"), []);
+		assert.deepEqual(await placementOf(a), {
+			...backIn(a, a.trash),
+			syncStatus: MessageSyncStatus.abandoned,
+		});
 	});
 
 	it("passes over a move while a folder it touches awaits a cursor rebuild", async () => {

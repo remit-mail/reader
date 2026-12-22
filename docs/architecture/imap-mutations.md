@@ -52,6 +52,10 @@ The lanes are genuinely concurrent, which is what makes this load-bearing. User 
 
 **A give-up names the mutation it gave up on.** `abandonedMutation` carries it, and is read only while `syncStatus` is `abandoned` — outside that gate it is `none` and says nothing, the way `originalUid` says nothing once a placement has settled. It exists because the hand-back erases the evidence: restoring the row sets `status` back to `active`, and `status` was the only field naming the mutation that was outstanding. Without it a surface can see that something was abandoned and not what, which is how a move that handed back came to be reported to the user as a failed delete, under a button that deleted the message.
 
+**A `deleting` row says whose mark it carries.** A permanent delete of one message and Empty Trash both write `deleting`, and each settles only its own rows. The permanent delete also writes `abandonedMutation: delete`; Empty Trash writes `none`.
+
+**An erase names the folder's UIDVALIDITY.** A uid names the mail the user confirmed only under the UIDVALIDITY it was read with. Both erase events carry it, and the worker sends nothing to a folder that serves another one. An event without it erases nothing: the message goes back to its folder and shows as not deleted.
+
 Two give-ups deliberately carry no marker. `flag-push` never writes a placement at all — its give-up lives on its own marker row and in an operator alert. `placement-move-push` does write one: an exhausted push restores the row to the source the server confirmed and drops its marker, so the message stops being stuck. It leaves `abandonedMutation` at `none` all the same, because Remit's own classification filing is not a mutation the user asked for, and a per-message treatment would report a failure against an intent nobody formed. The alert is that give-up's whole surface.
 
 Three consequences every reader gets from this:

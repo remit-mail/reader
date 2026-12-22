@@ -16,6 +16,13 @@ export interface MessageDeleteEventV3 extends MutationEventBase {
 	uid: number;
 	operation: "move_to_trash" | "permanent_delete";
 	destinationMailboxId?: string;
+	/**
+	 * The folder's UIDVALIDITY when a permanent delete was asked for. The uid
+	 * names the mail the user confirmed only under this value, so an event
+	 * without it erases nothing: one queued before the field existed, or one
+	 * re-sent for a row whose own event was lost.
+	 */
+	uidValidity?: number;
 }
 
 export interface MessageMoveEventV3 extends MutationEventBase {

@@ -70,18 +70,6 @@ test.describe("A permanent delete of a message that has left Trash", () => {
 			successCount: 1,
 			failureCount: 0,
 		});
-		const shown = await waitFor(
-			() => api.listThreads(run.inboxId),
-			(threads) => threads.some((thread) => thread.subject === QUEUED_SUBJECT),
-			{ timeoutMs: 120_000, what: "the rescued message to show in the inbox" },
-		);
-		expect(
-			shown.find((thread) => thread.subject === QUEUED_SUBJECT),
-		).toMatchObject({
-			messageId: ids.get(QUEUED_SUBJECT),
-			syncStatus: "abandoned",
-			abandonedMutation: "delete",
-		});
 
 		// Last in the account's queue: once it is erased, the others had their turn.
 		expect(await erase(ERASED_SUBJECT)).toEqual({
@@ -93,6 +81,12 @@ test.describe("A permanent delete of a message that has left Trash", () => {
 			TRASH,
 			(subjects) => !subjects.includes(ERASED_SUBJECT),
 			{ timeoutMs: 120_000, what: "the message left in Trash to be erased" },
+		);
+
+		// The same row, so what Remit knew about the message is still there.
+		await api.completeSyncRound(run.accountId);
+		expect(await api.messageIdForSubject(run.inboxId, QUEUED_SUBJECT)).toBe(
+			ids.get(QUEUED_SUBJECT),
 		);
 		for (const subject of [SYNCED_SUBJECT, QUEUED_SUBJECT]) {
 			expect(

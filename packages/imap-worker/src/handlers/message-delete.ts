@@ -5,11 +5,13 @@ import type {
 } from "@remit/data-ports";
 import { isAcceptedSchemaVersion } from "@remit/data-ports/mutation-events";
 import {
+	MailboxCursorState,
 	MessageMutation,
 	MessageStatus,
 	MessageSyncStatus,
 } from "@remit/domain-enums";
 import {
+	awaitsOwnErase,
 	buildThreadMessageTrashUpdate,
 	guardConnectionCursor,
 	type IImapConnection,
@@ -25,7 +27,7 @@ import type { MessageDeleteEvent } from "../events.js";
 import { findMailboxRow } from "../mailbox-row.js";
 import { withOAuthLifecycle } from "../with-oauth-lifecycle.js";
 import { buildLifecycleDeps } from "../with-oauth-lifecycle-deps.js";
-import { findDepartedMessage } from "./departed-message.js";
+import { mayStillExist } from "./departed-message.js";
 import { resolveExhaustedMessageDeleteFailure } from "./message-delete-terminal.js";
 import {
 	emitMailboxResync,
@@ -153,8 +155,6 @@ export const handleMessageDelete = async (
 		message: messageService,
 		threadMessage: threadMessageService,
 		mailbox: mailboxService,
-		mailboxSpecialUse: mailboxSpecialUseService,
-		address: addressService,
 		secrets,
 	} = ctx.client;
 
@@ -209,13 +209,19 @@ export const handleMessageDelete = async (
 	// through to `abandonDelete` below, which is the designed refusal. Skipping
 	// it as "already settled" would swallow the very event the refusal exists to
 	// report.
-	const outstandingStatus =
+	//
+	// Empty Trash marks its rows `deleting` too, so a permanent delete asks for
+	// its own mark. One queued before that mark existed passes on the status, and
+	// is refused below for the UIDVALIDITY it lacks.
+	const isOutstanding =
 		operation === "move_to_trash"
-			? MessageStatus.moving
+			? message.status === MessageStatus.moving
 			: operation === "permanent_delete"
-				? MessageStatus.deleting
-				: undefined;
-	if (outstandingStatus !== undefined && message.status !== outstandingStatus) {
+				? awaitsOwnErase(message) ||
+					(event.uidValidity === undefined &&
+						message.status === MessageStatus.deleting)
+				: true;
+	if (!isOutstanding) {
 		log.info(
 			{
 				accountId,
@@ -265,7 +271,8 @@ export const handleMessageDelete = async (
 	 * cannot be rebuilt from here, so restoring the Message alone would leave
 	 * mail nothing can list — the silent vanish rather than a visible failure.
 	 * The local removal finishes instead. Nothing was expunged, so the server copy
-	 * survives and the mailbox's own sync re-projects it.
+	 * survives, and the folder's cursor is tripped because only a rebuild lists
+	 * mail from below the sync watermark again.
 	 *
 	 * `alert` is a refusal or a placement the server never settled, both of
 	 * which an operator adjudicates. `metric` is the routine pause the guard doc
@@ -324,6 +331,9 @@ export const handleMessageDelete = async (
 				return;
 			}
 			await messageService.delete(messageId);
+			await mailboxService.update(accountId, mailboxId, {
+				cursorState: MailboxCursorState.cursor_invalid,
+			});
 			return;
 		}
 
@@ -360,60 +370,13 @@ export const handleMessageDelete = async (
 		handBackDelete(MessageSyncStatus.abandoned, { alert }, reason);
 
 	/**
-	 * A permanent delete that found nothing to erase, because the mail had left
-	 * the folder it was confirmed for. Where another client moved it, the row
-	 * goes there and carries the give-up, so the user sees it was not deleted.
-	 * `false` when no folder holds it: then it is gone, as the user asked.
+	 * Give up a permanent delete without erasing: the mail goes back to its
+	 * folder and shows there as not deleted. Where it is by now is for sync to
+	 * say (R2, reconcile).
 	 */
-	const settleDeparted = async (
-		connection: IImapConnection,
-	): Promise<boolean> => {
-		const messageIdHeader = await probeableMessageIdHeader(
-			threadMessageService,
-			account.accountConfigId,
-			messageId,
-		);
-		if (!messageIdHeader) return false;
-		const found = await findDepartedMessage(
-			{ connection, mailboxService, messageService, log },
-			{
-				accountId,
-				messageId,
-				messageIdHeader,
-				leftMailboxId: mailboxId,
-				originalMailboxId: message.originalMailboxId,
-			},
-		);
-		if (!found) return false;
-
-		await restoreSourcePlacement(
-			{ messageService, threadMessageService },
-			{
-				accountConfigId: account.accountConfigId,
-				messageId,
-				sourceMailboxId: found.mailboxId,
-				uid: found.uid,
-				syncStatus: MessageSyncStatus.abandoned,
-				abandonedMutation: MessageMutation.delete,
-			},
-		);
-		await addressService.reconcileJunkOnlyForMessage(
-			messageId,
-			await mailboxSpecialUseService.resolveJunkRolesForConfig(
-				account.accountConfigId,
-			),
-		);
-		log.warn(
-			{
-				metric: "message_delete_left_folder",
-				accountId,
-				messageId,
-				mailboxId,
-				foundMailboxId: found.mailboxId,
-			},
-			"Nothing erased: the message left the folder its permanent delete was confirmed for",
-		);
-		return true;
+	const refuseErase = async (metric: string, reason: string): Promise<void> => {
+		await handBackDelete(MessageSyncStatus.abandoned, { metric }, reason);
+		await emitSettleResync();
 	};
 
 	const settleTrashMoveConfirmed = async (
@@ -734,7 +697,7 @@ export const handleMessageDelete = async (
 						accountId,
 						mailbox,
 					);
-					await connection.openBox(mailboxPath, false);
+					const box = await connection.openBox(mailboxPath, false, true);
 
 					if (
 						operation !== "move_to_trash" &&
@@ -817,25 +780,55 @@ export const handleMessageDelete = async (
 						);
 					} else {
 						// Permanent delete — reached only by `operation === "permanent_delete"`.
-						// Claimed with the folder open, so on the numbering this session
-						// erases by. A folder renumbered since the request moved the row off
-						// this uid, which names some other mail by now (imap-mutations R3).
-						const claimed = await messageService.transitionPlacement(
+						if (box.uidvalidity !== event.uidValidity) {
+							await refuseErase(
+								"message_delete_uidvalidity_mismatch",
+								"the folder's UIDVALIDITY is not the one this delete was asked for under",
+							);
+							return;
+						}
+
+						// An earlier renumbering can have left the row a uid that some other
+						// mail has now. Only a rebuild finds the right one again.
+						const messageIdHeader = await probeableMessageIdHeader(
+							threadMessageService,
+							account.accountConfigId,
 							messageId,
-							{ status: MessageStatus.deleting, mailboxId, uid },
-							{ syncStatus: MessageSyncStatus.pending },
 						);
-						if (!claimed) {
-							log.warn(
-								{ accountId, messageId, mailboxId, uid },
-								"Nothing erased: the row no longer names the mail this delete was confirmed for",
+						const [served] = await connection.fetchMessages([uid]);
+						const servedHeader = served?.envelope?.messageId;
+						if (
+							messageIdHeader &&
+							servedHeader &&
+							servedHeader !== messageIdHeader
+						) {
+							await mailboxService.update(accountId, mailboxId, {
+								cursorState: MailboxCursorState.cursor_invalid,
+							});
+							await refuseErase(
+								"message_delete_other_mail_at_uid",
+								"the uid names another mail on the server",
 							);
 							return;
 						}
 
 						commandIssued = true;
 						const erased = await connection.deleteMessages([uid]);
-						if (erased === 0 && (await settleDeparted(rawConnection))) return;
+						if (
+							erased === 0 &&
+							(!messageIdHeader ||
+								(await mayStillExist(
+									{ connection: rawConnection, mailboxService, messageService },
+									accountId,
+									messageIdHeader,
+								)))
+						) {
+							await refuseErase(
+								"message_delete_left_folder",
+								"the message left the folder its delete was confirmed for",
+							);
+							return;
+						}
 
 						// Delete ThreadMessage rows BEFORE the Message row to collapse the
 						// visibility window where the inbox lists a row whose backing
@@ -870,44 +863,6 @@ export const handleMessageDelete = async (
 					const errorMessage =
 						error instanceof Error ? error.message : String(error);
 
-					// Reconcile a permanent delete the server already applied (#212).
-					// The error text only nominates a candidate — the source box
-					// decides, since a landed move-to-trash reports that same text from
-					// a LOCAL lookup (#845) — and a probe that cannot answer counts as
-					// not-confirmed, leaving the original error to the rethrow below.
-					const isGoneFromSource =
-						operation === "permanent_delete" &&
-						(errorMessage.includes("not found") ||
-							errorMessage.includes("NONEXISTENT")) &&
-						(await scope
-							.getConnection()
-							.then((connection) =>
-								isMessageGoneFromOpenMailbox(connection, uid),
-							)
-							.catch((probeError: unknown) => {
-								log.warn(
-									{ messageId, uid, mailboxPath, probeError },
-									"Could not confirm whether the message is gone; keeping local rows",
-								);
-								return false;
-							}));
-
-					if (isGoneFromSource) {
-						log.info(
-							{ messageId, uid },
-							"Message confirmed gone from IMAP, cleaning up local",
-						);
-						// Clean up local entities. Multi-mailbox copies are handled by the
-						// helper so we don't leave orphan rows (see issue #212).
-						await messageService.delete(messageId);
-						await deleteAllThreadMessagesForMessage(
-							threadMessageService,
-							account.accountConfigId,
-							messageId,
-						);
-						return;
-					}
-
 					// TRYCREATE — the destination this event names is not on the
 					// server. Creating it would resurrect an empty `Trash` beside the
 					// real one and hand the name-hint rule two folders to choose
@@ -932,7 +887,19 @@ export const handleMessageDelete = async (
 						throw error;
 					}
 
-					// Budget exhausted. Settling here is what keeps a throwing
+					// Budget exhausted. A permanent delete that failed says nothing about
+					// where the mail is, so the row stays and shows as not deleted.
+					if (operation === "permanent_delete") {
+						metrics.imapFailure("MESSAGE_DELETE_EXHAUSTED", "other", 1);
+						await abandonDelete(
+							`Delete retry exhausted: ${errorMessage}`,
+							"message_delete_failed",
+						);
+						await emitSettleResync();
+						return;
+					}
+
+					// Settling here is what keeps a throwing
 					// `moveMessages` inside the ceiling: re-MOVEing a uid the source no
 					// longer holds fails identically on every redelivery, which is the
 					// failure this budget exists for.

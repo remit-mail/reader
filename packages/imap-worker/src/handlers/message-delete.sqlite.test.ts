@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
 import { after, before, describe, it } from "node:test";
 import type { RemitClient } from "@remit/backend/client";
 import {
@@ -82,6 +83,29 @@ const resyncs = (w: World): unknown[] =>
 		.map((body) => body.mailboxId);
 
 const client = (): RemitClient => store.client;
+
+const sync = (a: Arranged, mailboxId: string) =>
+	syncMessages(
+		{
+			type: "SYNC_MESSAGES",
+			eventId: randomUUID(),
+			timestamp: Date.now(),
+			accountId: a.w.account.accountId,
+			mailboxId,
+		},
+		a.w.ctx(),
+	);
+
+/** Back in the folder it was deleted from, visible, with the "Not deleted" mark. */
+const assertNotDeleted = async (a: Arranged): Promise<void> => {
+	const row = await a.w.row(a.messageId);
+	assert.equal(row?.status, MessageStatus.active);
+	assert.equal(row?.syncStatus, MessageSyncStatus.abandoned);
+	assert.equal(row?.abandonedMutation, MessageMutation.delete);
+	assert.deepEqual(await a.w.threadRows(a.messageId), [
+		{ mailboxId: a.inboxId, uid: a.uid, isDeleted: false },
+	]);
+};
 
 describe("a move to Trash", () => {
 	it("lands in Trash and settles the row on the uid the server gave it", async () => {
@@ -287,7 +311,6 @@ describe("a permanent delete", () => {
 	it("cleans up locally when another client already expunged it", async () => {
 		const a = await arrange({ permanent: true });
 		a.w.imap.empty("INBOX");
-		a.w.imap.failNext.EXPUNGE = new Error("Message not found (NONEXISTENT)");
 
 		await run(a);
 
@@ -306,7 +329,7 @@ describe("a permanent delete", () => {
 
 	// Issue #1734. Another client takes the message out of its folder while the
 	// erase waits in the queue.
-	it("erases nothing and shows the message where it went when it left the folder", async () => {
+	it("erases nothing when the message left the folder, and sync shows it where it went", async () => {
 		const a = await arrange({ permanent: true });
 		await a.w.folder("Archive");
 		const projects = await a.w.folder("Projects");
@@ -317,15 +340,26 @@ describe("a permanent delete", () => {
 		await run(a);
 
 		assert.deepEqual(a.w.imap.uids("Projects"), [movedTo]);
-		const row = await a.w.row(a.messageId);
-		assert.equal(row?.mailboxId, projects.mailboxId);
-		assert.equal(row?.uid, movedTo);
-		assert.equal(row?.status, MessageStatus.active);
-		assert.equal(row?.syncStatus, MessageSyncStatus.abandoned);
-		assert.equal(row?.abandonedMutation, MessageMutation.delete);
+		await assertNotDeleted(a);
+
+		await sync(a, projects.mailboxId);
 		assert.deepEqual(await a.w.threadRows(a.messageId), [
 			{ mailboxId: projects.mailboxId, uid: movedTo, isDeleted: false },
 		]);
+	});
+
+	it("keeps the row when a folder cannot be asked for the message, on every attempt", async () => {
+		const a = await arrange({ permanent: true });
+		await a.w.folder("Projects");
+		a.w.imap.expunge("INBOX", a.uid);
+
+		a.w.imap.failNext.EXAMINE = new Error("NONEXISTENT");
+		await assert.rejects(run(a), /NONEXISTENT/);
+		assert.equal((await a.w.row(a.messageId))?.status, MessageStatus.deleting);
+
+		a.w.imap.failNext.EXAMINE = new Error("NONEXISTENT");
+		await run(a, 3);
+		await assertNotDeleted(a);
 	});
 
 	it("finishes the delete when only another row's copy of the mail is left", async () => {
@@ -356,33 +390,115 @@ describe("a permanent delete", () => {
 
 	// The server renumbered the folder and a sync took the new numbers over, so
 	// the uid this erase was queued with is some other mail's by now.
-	it("erases nothing by a uid from before the folder was renumbered", async () => {
-		const a = await arrange({ permanent: true });
+	const renumbered = async (a: Arranged): Promise<string> => {
 		a.w.imap.expunge("INBOX", a.uid);
 		const other = "<another-mail@example.com>";
 		a.w.imap.deliver("INBOX", mail(other));
 		a.w.imap.deliver("INBOX", mail(a.messageIdHeader));
 		a.w.imap.renumber("INBOX", 2);
 		assert.deepEqual(a.w.imap.uids("INBOX", other), [a.uid]);
-		for (let round = 0; round < 2; round++) {
-			await syncMessages(
-				{
-					type: "SYNC_MESSAGES",
-					eventId: `renumbered-${round}`,
-					timestamp: Date.now(),
-					accountId: a.w.account.accountId,
-					mailboxId: a.inboxId,
-				},
-				a.w.ctx(),
-			);
-		}
+		await sync(a, a.inboxId);
+		await sync(a, a.inboxId);
+		return other;
+	};
+
+	const listedAt = async (a: Arranged): Promise<void> =>
+		assert.deepEqual(await a.w.threadRows(a.messageId), [
+			{
+				mailboxId: a.inboxId,
+				uid: a.w.imap.uids("INBOX", a.messageIdHeader)[0],
+				isDeleted: false,
+			},
+		]);
+
+	it("erases nothing by a uid from before the folder was renumbered", async () => {
+		const a = await arrange({ permanent: true });
+		await renumbered(a);
 
 		await run(a);
 
 		assert.deepEqual(a.w.imap.commands("EXPUNGE"), []);
-		const [uid] = a.w.imap.uids("INBOX", a.messageIdHeader);
-		assert.deepEqual(await a.w.threadRows(a.messageId), [
-			{ mailboxId: a.inboxId, uid, isDeleted: false },
-		]);
+		await listedAt(a);
+	});
+
+	it("erases nothing for a row the renumbering missed", async () => {
+		const a = await arrange({ permanent: true });
+		await renumbered(a);
+		await client().message.transitionPlacement(
+			a.messageId,
+			{},
+			{
+				uid: a.uid,
+				status: MessageStatus.deleting,
+				abandonedMutation: MessageMutation.delete,
+			},
+		);
+
+		await run(a);
+
+		assert.deepEqual(a.w.imap.commands("EXPUNGE"), []);
+		await assertNotDeleted(a);
+	});
+
+	// Asked for after the renumbering, so the UIDVALIDITY matches.
+	it("erases nothing when the row's uid names another mail, and finds the right uid again", async () => {
+		const a = await arrange({ permanent: true });
+		await renumbered(a);
+		const stale = { uid: a.uid };
+		await client().message.transitionPlacement(a.messageId, {}, stale);
+		const listing = await client().threadMessage.getByMessageId(
+			a.w.account.accountConfigId,
+			a.messageId,
+		);
+		await client().threadMessage.update(
+			listing.accountConfigId,
+			listing.threadMessageId,
+			stale,
+			{ composites: listing },
+		);
+		await a.w.client.messageMove.deleteMessage(
+			a.w.account.accountConfigId,
+			a.messageId,
+			a.w.account.accountId,
+			{ permanent: true },
+		);
+		const event = a.w
+			.queued()
+			.findLast(
+				(body) => body.type === "MESSAGE_DELETE",
+			) as unknown as MessageDeleteEvent;
+		assert.equal(event.uidValidity, 2);
+
+		await run(a, 1, event);
+
+		assert.deepEqual(a.w.imap.commands("EXPUNGE"), []);
+		await assertNotDeleted(a);
+		await sync(a, a.inboxId);
+		await listedAt(a);
+	});
+
+	// Before this release a permanent delete dropped the listing rows at once and
+	// its event did not name the UIDVALIDITY.
+	it("erases nothing for an event queued by the release before, and lists the mail again", async () => {
+		const a = await arrange({ permanent: true });
+		const { uidValidity: _, ...event } = a.event;
+		await client().message.transitionPlacement(
+			a.messageId,
+			{},
+			{ abandonedMutation: MessageMutation.none },
+		);
+		await client().threadMessage.deleteMany(
+			await client().threadMessage.findAllByMessageId(
+				a.w.account.accountConfigId,
+				a.messageId,
+			),
+		);
+
+		await run(a, 1, event as MessageDeleteEvent);
+
+		assert.deepEqual(a.w.imap.commands("EXPUNGE"), []);
+		assert.deepEqual(resyncs(a.w), [a.inboxId]);
+		await sync(a, a.inboxId);
+		await listedAt(a);
 	});
 });

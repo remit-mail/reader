@@ -354,6 +354,7 @@ export {
 	resolveExhaustedPlacementMoveFailure,
 } from "./placement-move-terminal.js";
 export {
+	awaitsOwnErase,
 	carriesForeignUid,
 	isPlacementUnsettled,
 	type PlacementBinding,
@@ -448,4 +449,4 @@ export type {
 	MailConnectionErrorKind,
 	MailCredentials,
 } from "./types.js";
-export { MailConnectionError } from "./types.js";
+export { ExpungeRefusedError, MailConnectionError } from "./types.js";

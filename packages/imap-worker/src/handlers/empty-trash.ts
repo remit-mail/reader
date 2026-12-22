@@ -3,8 +3,10 @@ import { trashMailboxAt } from "@remit/data-ports/folder-role";
 import { isAcceptedSchemaVersion } from "@remit/data-ports/mutation-events";
 import { MessageStatus, MessageSyncStatus } from "@remit/domain-enums";
 import {
+	awaitsOwnErase,
 	buildThreadMessageUndelete,
 	carriesForeignUid,
+	ExpungeRefusedError,
 	guardConnectionCursor,
 	isCursorRebuildNeeded,
 	MailboxCursorPausedError,
@@ -63,14 +65,13 @@ export const handleEmptyTrash = async (
 	// an unsettled move is rewritten by its own MESSAGE_DELETE. Not `failed`:
 	// the mail is intact, and saying otherwise about a whole folder is a lie.
 	const handBackMarkedRows = async (
-		rows: readonly Pick<
-			MessageItem,
-			"messageId" | "status" | "mailboxId" | "uid"
-		>[],
+		rows: readonly MessageItem[],
 	): Promise<number> => {
 		let revertedCount = 0;
 		for (const message of rows) {
 			if (message.status !== MessageStatus.deleting) continue;
+			// A permanent delete of its own settles this row (imap-mutations R3).
+			if (awaitsOwnErase(message)) continue;
 
 			// A message with no listing row has nothing to show again, so handing
 			// it back would only leave a row that no list carries.
@@ -208,7 +209,11 @@ export const handleEmptyTrash = async (
 						accountId,
 						mailbox,
 					);
-					const boxStatus = await connection.openBox(mailbox.fullPath, false);
+					const boxStatus = await connection.openBox(
+						mailbox.fullPath,
+						false,
+						true,
+					);
 
 					// The path is not the folder. A third-party client that renames
 					// Trash and creates a fresh one leaves this event pointing at a
@@ -324,6 +329,13 @@ export const handleEmptyTrash = async (
 							"Abandoned empty trash: mailbox cursor is not normal",
 							"empty_trash_cursor_paused",
 							{ cursorState: error.state },
+						);
+						return;
+					}
+					if (error instanceof ExpungeRefusedError) {
+						await abandonEmptyTrash(
+							"Abandoned empty trash: the mail server refused to erase the mail",
+							"empty_trash_refused",
 						);
 						return;
 					}

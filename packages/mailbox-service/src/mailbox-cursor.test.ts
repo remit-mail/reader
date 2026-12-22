@@ -96,6 +96,25 @@ describe("guardConnectionCursor", () => {
 		);
 	});
 
+	it("passes a reselect on", async () => {
+		const connection = imap.connection();
+		const { openBox } = connection;
+		const asked: unknown[][] = [];
+		connection.openBox = (...args) => {
+			asked.push(args);
+			return openBox(...args);
+		};
+
+		await guardConnectionCursor(
+			connection,
+			{ mailboxService: store.mailbox },
+			account.accountId,
+			await stored(),
+		).openBox("INBOX", false, true);
+
+		assert.deepEqual(asked, [["INBOX", false, true]]);
+	});
+
 	it("refuses to open a mailbox already paused", async () => {
 		await pause(MailboxCursorState.cursor_invalid);
 		const connection = await guarded();
