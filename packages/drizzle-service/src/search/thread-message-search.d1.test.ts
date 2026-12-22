@@ -92,7 +92,7 @@ describe("a search for a term every message holds", () => {
 			),
 		);
 		assert.deepEqual(result.items, []);
-		assert.ok(rows <= MESSAGES * ROWS_PER_RESULT, `${rows} rows read`);
+		assert.ok(rows <= MESSAGES * 5, `${rows} rows read`);
 	});
 
 	test("lists sender matches first, newest first, and every match once", async () => {
