@@ -15,6 +15,7 @@ import type {
 	IDomainRegistrationRepository,
 	IEnvelopeRepository,
 	IFilterRepository,
+	IJunkRescueRepository,
 	ILabelMailboxRepository,
 	ILabelRepository,
 	IMailboxLockRepository,
@@ -158,6 +159,7 @@ export interface RemitClientCore {
 	// body-sync path through this `placementMove`, so the placement producer
 	// runs on whatever backend is active — DynamoDB or SQLite.
 	placementMove: IMessagePlacementMoveRepository;
+	junkRescue: IJunkRescueRepository;
 
 	// Pending flag-push markers (issue #1273). Present on both backends
 	// (`MessageFlagPushService` on DynamoDB, `MessageFlagPushRepo` on
@@ -249,6 +251,7 @@ export interface RemitClientRepositories {
 	syncWarning: ISyncWarningRepository;
 	organizeJobRequest: IOrganizeJobRequestRepository;
 	placementMove: IMessagePlacementMoveRepository;
+	junkRescue: IJunkRescueRepository;
 	flagPush: IMessageFlagPushRepository;
 	filter: IFilterRepository;
 	label: ILabelRepository;
@@ -392,6 +395,7 @@ export const createRemitCore = (
 		storage,
 		secrets,
 		placementMove: repositories.placementMove,
+		junkRescue: repositories.junkRescue,
 		flagPush: repositories.flagPush,
 		// One instance, shared with the outbox queue service: the per-draft chain
 		// that makes the attachment cap safe under concurrency lives on it, and a
@@ -549,6 +553,7 @@ export const composeReadPathServices = (
 					mailboxService: core.mailbox,
 					queue: queues.messageManagement,
 				}),
+				junkRescueService: core.junkRescue,
 				log: logger,
 			},
 		}),

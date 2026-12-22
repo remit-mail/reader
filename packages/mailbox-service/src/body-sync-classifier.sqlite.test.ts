@@ -204,6 +204,7 @@ const bodySync = (
 			? {
 					mailboxSpecialUseService: store.mailboxSpecialUse,
 					placementMoveService,
+					junkRescueService: store.junkRescue,
 				}
 			: undefined,
 		filters

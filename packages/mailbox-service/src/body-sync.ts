@@ -15,6 +15,7 @@ import {
 	type ICalendarSuggestionRepository,
 	type IEnvelopeRepository,
 	type IFilterRepository,
+	type IJunkRescueRepository,
 	type IMailboxSpecialUseRepository,
 	type IMessageRepository,
 	type IThreadMessageRepository,
@@ -250,6 +251,7 @@ export interface BodySyncRoundFolder extends BodySyncFolder {
 export interface PlacementConfig {
 	mailboxSpecialUseService: IMailboxSpecialUseRepository;
 	placementMoveService: PlacementMoveService;
+	junkRescueService: IJunkRescueRepository;
 }
 
 /**
@@ -993,6 +995,7 @@ export class BodySyncService {
 				? {
 						deps: { ...this.placementConfig, log: this.log },
 						row: { ...decidedRow, ...classification },
+						messageIdHeader: parsed.messageId,
 						roles: await lookups.roleMailboxes(),
 						sender: await senderPlacement(),
 						move: !filterDecision.move,

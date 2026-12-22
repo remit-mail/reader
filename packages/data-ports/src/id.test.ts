@@ -11,6 +11,7 @@ import {
 	deriveCalendarSuggestionId,
 	deriveCopyMessageId,
 	deriveEnvelopeId,
+	deriveJunkRescueId,
 	deriveMessageId,
 	deriveMessageIdFromSource,
 	deriveQuarantineId,
@@ -319,6 +320,13 @@ describe("derived ids are stored primary keys: a changed value orphans every row
 		assert.equal(
 			deriveQuarantineId(ACCOUNT, MAILBOX, 1_700_000_000, 40217),
 			"4xg2y7x2j7nmvy0wtwgdq8b8p",
+		);
+	});
+
+	it("deriveJunkRescueId pins the junk_rescue primary key", () => {
+		assert.equal(
+			deriveJunkRescueId(ACCOUNT, "<golden@example.com>"),
+			"apyffrsl122oyn03sl1xv5tok",
 		);
 	});
 

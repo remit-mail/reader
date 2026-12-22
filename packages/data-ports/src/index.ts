@@ -63,6 +63,7 @@ export type { IConfigImportRepository } from "./interfaces/config-import.js";
 export type { IDomainRegistrationRepository } from "./interfaces/domain-registration.js";
 export type { IEnvelopeRepository } from "./interfaces/envelope.js";
 export type { IFilterRepository } from "./interfaces/filter.js";
+export type { IJunkRescueRepository } from "./interfaces/junk-rescue.js";
 export type { ILabelRepository } from "./interfaces/label.js";
 export type { ILabelMailboxRepository } from "./interfaces/label-mailbox.js";
 export type { IMailboxRepository } from "./interfaces/mailbox.js";
