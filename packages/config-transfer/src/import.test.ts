@@ -1883,6 +1883,54 @@ test("a filter the user turned off while a discovery ran gets its folder and sta
 	assert.deepEqual(await awaitedFoldersOf(store, filterId), []);
 });
 
+test("a filter the user turns off while an older file merges stays off", async () => {
+	const store = emptyStore();
+	const { filters, ...document } = await exportSource();
+	const older = {
+		...document,
+		schemaVersion: 3,
+		filters: filters.map(({ status, ...filter }) => filter),
+	};
+	await apply(store, older);
+	discover(store, PASSWORD_ACCOUNT_ID, ["INBOX", "INBOX.Facturen"]);
+	await bindImportedFolders(
+		binderOf(store),
+		TARGET_CONFIG_ID,
+		PASSWORD_ACCOUNT_ID,
+	);
+	const { filterId, state: before } = await invoicesOf(store);
+	assert.equal(before, "Active");
+	const off = { state: "Disabled", disabledReason: "UserDisabled" } as const;
+
+	const deps = depsOf(store, TARGET_CONFIG_ID);
+	const { label } = deps.repositories;
+	const outcome = await importConfig(
+		{
+			...deps,
+			repositories: {
+				...deps.repositories,
+				label: {
+					...label,
+					update: async (...args) => {
+						await store.sql.filter.update(TARGET_CONFIG_ID, filterId, off);
+						return label.update(...args);
+					},
+				},
+			},
+		},
+		{
+			accountConfigId: TARGET_CONFIG_ID,
+			document: older,
+			mode: "apply",
+			onExisting: "merge",
+		},
+	);
+
+	assert.equal(reportOf(outcome).applied, true);
+	const { state, disabledReason } = await invoicesOf(store);
+	assert.deepEqual({ state, disabledReason }, off);
+});
+
 test("a merge that stops part-way leaves the filters it did not reach waiting for their folders", async () => {
 	const waitingFor = async (folderPaths: readonly (string | null)[]) => {
 		const document = await exportSource();

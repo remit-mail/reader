@@ -419,6 +419,19 @@ test("a filter action naming something that is gone exports as no action", async
 	assert.equal(document.filters[0]?.actionFolder, null);
 });
 
+test("a filter stored as off without a reason exports as turned off by the user", async () => {
+	const document = await exportFixture({
+		...fullFixture(),
+		filters: [
+			makeFilter({ filterId: "flt-off", name: "Off", state: "Disabled" }),
+		],
+	});
+	assert.deepEqual(document.filters[0]?.status, {
+		state: "Disabled",
+		disabledReason: "UserDisabled",
+	});
+});
+
 test("labels export by name and colour", async () => {
 	const document = await exportFixture(fullFixture());
 

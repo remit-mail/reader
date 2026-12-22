@@ -295,17 +295,23 @@ const awaitedFoldersOf = (
 	);
 };
 
+/**
+ * An edit that raced a folder's arrival could store Disabled without a reason,
+ * before #1731. Such a filter is off and waits for nothing, so it travels as
+ * turned off by the user.
+ */
 const statusOf = ({
-	name,
 	state,
 	disabledReason,
 }: FilterItem): ConfigFilter["status"] => {
 	if (state !== FilterState.Disabled) return { state };
-	if (disabledReason === FilterDisabledReason.None)
-		throw new ConfigExportRefusedError([
-			`filter "${name}" is Disabled without a reason`,
-		]);
-	return { state, disabledReason };
+	return {
+		state,
+		disabledReason:
+			disabledReason === FilterDisabledReason.None
+				? FilterDisabledReason.UserDisabled
+				: disabledReason,
+	};
 };
 
 const toConfigFilter = (

@@ -605,9 +605,17 @@ const applyDocument = async (
 					? NO_ACTION
 					: (labelIdByName.get(filter.actionLabelName) ?? NO_ACTION),
 			actionMailboxId: landing.actionMailboxId,
+		};
+		const status = {
 			state: landing.state,
 			disabledReason: landing.disabledReason,
 		};
+		// A file silent on the status leaves it out of the write, so a filter the
+		// user turns off during the merge stays off.
+		const keepsStatus =
+			filter.status === null &&
+			held?.state === status.state &&
+			held.disabledReason === status.disabledReason;
 
 		const { pendingFolder } = landing;
 		const awaitedFolder = pendingFolder && {
@@ -622,11 +630,11 @@ const applyDocument = async (
 				? repositories.filter.update(
 						accountConfigId,
 						held.filterId,
-						{ name: filter.name, ...shape },
+						{ name: filter.name, ...shape, ...(keepsStatus ? {} : status) },
 						awaitedFolder,
 					)
 				: repositories.filter.create(
-						{ accountConfigId, name: filter.name, ...shape },
+						{ accountConfigId, name: filter.name, ...shape, ...status },
 						awaitedFolder ?? undefined,
 					),
 		);
