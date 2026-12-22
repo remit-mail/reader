@@ -5,6 +5,7 @@
 			"prebuild": {
 				"cacheKey": {
 					"files": [
+						".devcontainer/devcontainer.json",
 						"package.json",
 						"package-lock.json",
 						"packages/*/package.json",
