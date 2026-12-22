@@ -1,5 +1,7 @@
 import {
+	type AwaitedFilterFolder,
 	type CreateFilterInput,
+	FILTER_NO_ACTION,
 	type FilterClauses,
 	type FilterItem,
 	type IFilterRepository,
@@ -9,16 +11,20 @@ import {
 } from "@remit/data-ports";
 import { decodeToken } from "@remit/data-ports/continuation-token";
 import {
+	ConfigImportRefKind,
 	FilterDisabledReason,
 	FilterScope,
 	FilterState,
 } from "@remit/domain-enums";
-import { and, asc, eq, gt, or } from "drizzle-orm";
+import { and, asc, eq, exists, gt, or, type SQL, sql } from "drizzle-orm";
+import type { SqliteBatchItem, WriteBatch } from "../batch.js";
 import type { RepositoryDb } from "../db.js";
 import { NotFoundError } from "../error.js";
 import { randomId } from "../id.js";
 import { resultList } from "../pagination.js";
+import { configImportTable } from "../schema/i4-config-import.js";
 import { filterTable } from "../schema.js";
+import { holdsRef, isFilterRef, swapRefs } from "./config-import-refs.js";
 
 type DB = RepositoryDb;
 
@@ -94,21 +100,102 @@ function rowToFilter(row: typeof filterTable.$inferSelect): FilterItem {
 	};
 }
 
+const isUnchanged = (
+	filter: Pick<
+		FilterItem,
+		| "accountConfigId"
+		| "filterId"
+		| "state"
+		| "disabledReason"
+		| "actionMailboxId"
+	>,
+) =>
+	and(
+		eq(filterTable.accountConfigId, filter.accountConfigId),
+		eq(filterTable.filterId, filter.filterId),
+		eq(filterTable.state, filter.state),
+		eq(filterTable.disabledReason, filter.disabledReason),
+		eq(filterTable.actionMailboxId, filter.actionMailboxId),
+	);
+
+const changedColumns = (
+	input: UpdateFilterInput,
+): Partial<typeof filterTable.$inferInsert> => {
+	const changedAt = nowSeconds();
+	const updates: Partial<typeof filterTable.$inferInsert> = {
+		...input,
+		...(changesRuleAssertion(input) ? { ruleChangedAt: changedAt } : {}),
+		...(changesActionAssertion(input) ? { actionChangedAt: changedAt } : {}),
+		updatedAt: Date.now(),
+	};
+	if (input.rule !== undefined) updates.literalClauses = [];
+	if (input.scope === FilterScope.Standing) {
+		updates.expiresAt = null;
+		updates.ttl = null;
+	}
+	return updates;
+};
+
 export class FilterRepo implements IFilterRepository {
-	constructor(private db: DB) {}
+	constructor(
+		private db: DB,
+		private batch: WriteBatch,
+	) {}
+
+	private awaitFolder(
+		accountConfigId: string,
+		filterId: string,
+		awaitedFolder: AwaitedFilterFolder | null | undefined,
+		condition?: SQL,
+	): SqliteBatchItem[] {
+		if (awaitedFolder === undefined) return [];
+		const forgotten = this.db
+			.update(configImportTable)
+			.set(swapRefs(isFilterRef(filterId), []))
+			.where(
+				and(
+					eq(configImportTable.accountConfigId, accountConfigId),
+					holdsRef(isFilterRef(filterId)),
+					condition,
+				),
+			);
+		if (awaitedFolder === null) return [forgotten];
+		const { importId, accountId, folderPath } = awaitedFolder;
+		return [
+			forgotten,
+			this.db
+				.update(configImportTable)
+				.set(
+					swapRefs(null, [
+						{
+							kind: ConfigImportRefKind.FilterAction,
+							accountId,
+							folderPath,
+							target: filterId,
+							mailboxId: FILTER_NO_ACTION,
+						},
+					]),
+				)
+				.where(and(eq(configImportTable.importId, importId), condition)),
+		];
+	}
 
 	/**
 	 * `ruleChangedAt` and `actionChangedAt` are both set to the same instant as
 	 * creation: a new filter's predicate/action (and its scope/expiry) are, by
 	 * definition, freshly asserted (RFC 034 Decision 3.2).
 	 */
-	async create(input: CreateFilterInput): Promise<FilterItem> {
+	async create(
+		input: CreateFilterInput,
+		awaitedFolder?: AwaitedFilterFolder,
+	): Promise<FilterItem> {
 		const now = Date.now();
 		const createdRuleChangedAt = nowSeconds();
-		const [row] = await this.db
+		const filterId = randomId();
+		const inserted = this.db
 			.insert(filterTable)
 			.values({
-				filterId: randomId(),
+				filterId,
 				accountConfigId: input.accountConfigId,
 				name: input.name,
 				scope: input.scope,
@@ -128,6 +215,10 @@ export class FilterRepo implements IFilterRepository {
 				updatedAt: now,
 			})
 			.returning();
+		const [[row]] = await this.batch([
+			inserted,
+			...this.awaitFolder(input.accountConfigId, filterId, awaitedFolder),
+		]);
 		return rowToFilter(row);
 	}
 
@@ -169,25 +260,11 @@ export class FilterRepo implements IFilterRepository {
 		accountConfigId: string,
 		filterId: string,
 		input: UpdateFilterInput,
+		awaitedFolder?: AwaitedFilterFolder | null,
 	): Promise<FilterItem> {
-		const changedAt = nowSeconds();
-		const patch = {
-			...input,
-			...(changesRuleAssertion(input) ? { ruleChangedAt: changedAt } : {}),
-			...(changesActionAssertion(input) ? { actionChangedAt: changedAt } : {}),
-		};
-		const updates: Partial<typeof filterTable.$inferInsert> = {
-			...patch,
-			updatedAt: Date.now(),
-		};
-		if (input.rule !== undefined) updates.literalClauses = [];
-		if (patch.scope === FilterScope.Standing) {
-			updates.expiresAt = null;
-			updates.ttl = null;
-		}
-		const [row] = await this.db
+		const updated = this.db
 			.update(filterTable)
-			.set(updates)
+			.set(changedColumns(input))
 			.where(
 				and(
 					eq(filterTable.accountConfigId, accountConfigId),
@@ -195,10 +272,96 @@ export class FilterRepo implements IFilterRepository {
 				),
 			)
 			.returning();
+		const [[row]] = await this.batch([
+			updated,
+			...this.awaitFolder(accountConfigId, filterId, awaitedFolder),
+		]);
 		if (!row) {
 			throw new NotFoundError(`Filter not found: ${filterId}`);
 		}
 		return rowToFilter(row);
+	}
+
+	/**
+	 * The references go first: they and the filter are written on the same
+	 * condition, the filter as it still stands before its own write.
+	 */
+	async updateUnchanged(
+		read: FilterItem,
+		input: UpdateFilterInput,
+		awaitedFolder: AwaitedFilterFolder | null,
+	): Promise<boolean> {
+		const isStillAsRead = exists(
+			this.db
+				.select({ held: sql`1` })
+				.from(filterTable)
+				.where(isUnchanged(read)),
+		);
+		const results = await this.batch([
+			...this.awaitFolder(
+				read.accountConfigId,
+				read.filterId,
+				awaitedFolder,
+				isStillAsRead,
+			),
+			this.db
+				.update(filterTable)
+				.set(changedColumns(input))
+				.where(isUnchanged(read))
+				.returning({ filterId: filterTable.filterId }),
+		] as const);
+		return results[results.length - 1].length > 0;
+	}
+
+	/**
+	 * The second statement runs after the first, so it finds the filter as this
+	 * settle leaves it, and never drops a reference for a filter that was not
+	 * settled.
+	 */
+	async settleAwaitedFolder(
+		read: FilterItem,
+		importId: string,
+		input: Pick<
+			UpdateFilterInput,
+			"state" | "disabledReason" | "actionMailboxId"
+		>,
+	): Promise<boolean> {
+		const isRefOfFilter = isFilterRef(read.filterId);
+		const isAwaited = exists(
+			this.db
+				.select({ held: sql`1` })
+				.from(configImportTable)
+				.where(
+					and(
+						eq(configImportTable.importId, importId),
+						holdsRef(isRefOfFilter),
+					),
+				),
+		);
+		const [settled] = await this.batch([
+			this.db
+				.update(filterTable)
+				.set(changedColumns(input))
+				.where(and(isUnchanged(read), isAwaited))
+				.returning({ filterId: filterTable.filterId }),
+			this.db
+				.update(configImportTable)
+				.set(swapRefs(isRefOfFilter, []))
+				.where(
+					and(
+						eq(configImportTable.accountConfigId, read.accountConfigId),
+						holdsRef(isRefOfFilter),
+						isAwaited,
+						exists(
+							this.db
+								.select({ held: sql`1` })
+								.from(filterTable)
+								.where(isUnchanged({ ...read, ...input })),
+						),
+					),
+				),
+		] as const);
+		return settled.length > 0;
 	}
 
 	async delete(accountConfigId: string, filterId: string): Promise<void> {

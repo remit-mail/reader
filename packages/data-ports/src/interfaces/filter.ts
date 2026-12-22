@@ -1,18 +1,56 @@
 import type {
+	ConfigImportItem,
+	ConfigImportUnresolvedRefItem,
 	CreateFilterInput,
 	FilterItem,
 	ResultList,
 	UpdateFilterInput,
 } from "../types.js";
 
+/** The folder a filter waits for, and the import that names it. */
+export type AwaitedFilterFolder = Pick<ConfigImportItem, "importId"> &
+	Pick<ConfigImportUnresolvedRefItem, "accountId" | "folderPath">;
+
+/**
+ * A filter an import could not give its folder yet is waited for by a reference
+ * on that import. `awaitedFolder` replaces every such reference in the same
+ * write as the filter: with the folder it waits for now, or with none when it is
+ * `null`. Leaving it out leaves the references alone.
+ */
 export interface IFilterRepository {
-	create(input: CreateFilterInput): Promise<FilterItem>;
+	create(
+		input: CreateFilterInput,
+		awaitedFolder?: AwaitedFilterFolder,
+	): Promise<FilterItem>;
 	get(accountConfigId: string, filterId: string): Promise<FilterItem>;
 	update(
 		accountConfigId: string,
 		filterId: string,
 		input: UpdateFilterInput,
+		awaitedFolder?: AwaitedFilterFolder | null,
 	): Promise<FilterItem>;
+	/**
+	 * `update`, only while the filter's state and folder are as in `read`. Writes
+	 * nothing and answers `false` otherwise, so the caller can read it again.
+	 */
+	updateUnchanged(
+		read: FilterItem,
+		input: UpdateFilterInput,
+		awaitedFolder: AwaitedFilterFolder | null,
+	): Promise<boolean>;
+	/**
+	 * End a filter's wait for a folder: write `input` and drop its references, in
+	 * one write. Writes nothing and answers `false` when `importId` no longer
+	 * holds the reference, or the filter's state or folder changed since `read`.
+	 */
+	settleAwaitedFolder(
+		read: FilterItem,
+		importId: string,
+		input: Pick<
+			UpdateFilterInput,
+			"state" | "disabledReason" | "actionMailboxId"
+		>,
+	): Promise<boolean>;
 	delete(accountConfigId: string, filterId: string): Promise<void>;
 	listByAccountConfig(accountConfigId: string): Promise<FilterItem[]>;
 	/**

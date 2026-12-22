@@ -1,8 +1,4 @@
-import type {
-	IMessageRepository,
-	IThreadMessageRepository,
-	MessageItem,
-} from "@remit/data-ports";
+import type { IMessageRepository, MessageItem } from "@remit/data-ports";
 import { MessageMutation, MessageSyncStatus } from "@remit/domain-enums";
 import {
 	type IImapConnection,
@@ -19,10 +15,6 @@ export interface ResolveExhaustedMessageMoveDeps {
 	messageService: Pick<
 		IMessageRepository,
 		"deleteIfPlacement" | "transitionPlacement"
-	>;
-	threadMessageService: Pick<
-		IThreadMessageRepository,
-		"findAllByMessageId" | "deleteMany" | "update"
 	>;
 	log: MessageMoveTerminalLogger;
 }
@@ -146,7 +138,6 @@ export const resolveExhaustedMessageMoveFailure = async (
 	);
 
 	await restoreSourcePlacement(deps, {
-		accountConfigId,
 		messageId,
 		sourceMailboxId,
 		uid,

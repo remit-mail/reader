@@ -10,7 +10,7 @@ import { STRANDED_PLACEMENT_AFTER_MILLIS } from "@remit/data-ports/message-settl
 import { PATHLESS_MUTATION_EVENT_SCHEMA_VERSION } from "@remit/data-ports/mutation-events";
 import { MessageStatus, MessageSyncStatus } from "@remit/domain-enums";
 import type { Logger } from "@remit/logger";
-import { isCursorRebuildNeeded } from "@remit/mailbox-service";
+import { awaitsOwnErase, isCursorRebuildNeeded } from "@remit/mailbox-service";
 import type {
 	MessageCopyEventV3,
 	MessageDeleteEventV3,
@@ -130,6 +130,7 @@ const eventFor = async (
 	account: AccountItem,
 	row: MessageItem,
 	trashMailboxId: string | undefined,
+	uidValidity: number | undefined,
 ): Promise<StrandedPlacementEvent | undefined> => {
 	const { accountId, accountConfigId } = account;
 	const { messageId } = row;
@@ -143,6 +144,10 @@ const eventFor = async (
 			mailboxId: row.mailboxId,
 			uid: row.uid,
 			operation: "permanent_delete",
+			// A rebuild re-keys or settles every listed row, so a row that still
+			// waits has a uid from the folder's UIDVALIDITY of today. What Empty
+			// Trash marked goes without one, and the worker gives it back.
+			...(awaitsOwnErase(row) ? { uidValidity } : {}),
 		};
 	}
 	if (
@@ -232,7 +237,14 @@ export const redriveStrandedPlacements = async (
 		const event =
 			copy?.kind === "redrive"
 				? copy.event
-				: await eventFor(client, account, row, trashMailboxId);
+				: await eventFor(
+						client,
+						account,
+						row,
+						trashMailboxId,
+						mailboxes.find(({ mailboxId }) => mailboxId === row.mailboxId)
+							?.uidValidity,
+					);
 		if (!event) continue;
 
 		// A copy's earlier COPY may have landed with its answer lost, so the

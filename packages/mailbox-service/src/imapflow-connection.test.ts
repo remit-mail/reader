@@ -7,7 +7,11 @@ import {
 	toIsoDateString,
 } from "./imapflow-connection.js";
 import { nodeTransport } from "./node-transport.js";
-import { type ImapMessage, MailConnectionError } from "./types.js";
+import {
+	ExpungeRefusedError,
+	type ImapMessage,
+	MailConnectionError,
+} from "./types.js";
 
 describe("toIsoDateString", () => {
 	it("converts a Date to an ISO string", () => {
@@ -615,5 +619,50 @@ describe("ImapFlowConnection.openBox on a connection reused across operations", 
 		await connection.openBox("INBOX", true);
 
 		assert.deepStrictEqual(opens, [{ path: "INBOX", readOnly: false }]);
+	});
+
+	// Dovecot keeps finding a moved message in a session that had the folder
+	// open already.
+	it("selects an open mailbox again when asked what it holds now", async () => {
+		const { client, opens } = recordingClient();
+		const connection = buildConnectionWithClient(client);
+
+		await connection.openBox("INBOX", false);
+		await connection.openBox("INBOX", false, true);
+
+		assert.strictEqual(opens.length, 2);
+	});
+});
+
+describe("ImapFlowConnection.deleteMessages", () => {
+	/** `holds` answers each SEARCH in turn. */
+	const deleting = (...holds: Array<number[] | false>) => {
+		const erased: string[] = [];
+		const connection = buildConnectionWithClient({
+			search: async () => holds.shift(),
+			messageDelete: async (range: string) => {
+				erased.push(range);
+			},
+		});
+		Object.assign(connection as unknown as Record<string, unknown>, {
+			currentMailbox: "Trash",
+		});
+		return { connection, erased };
+	};
+
+	it("counts what the mailbox still held", async () => {
+		const { connection, erased } = deleting([7], []);
+
+		assert.equal(await connection.deleteMessages([5, 7]), 1);
+		assert.deepEqual(erased, ["7"]);
+		assert.equal(await deleting([]).connection.deleteMessages([5]), 0);
+	});
+
+	it("takes an erase as done only when the server no longer holds the mail", async () => {
+		const refused = deleting([5], [5]).connection;
+		await assert.rejects(refused.deleteMessages([5]), ExpungeRefusedError);
+
+		const unknown = deleting([5], false).connection;
+		await assert.rejects(unknown.deleteMessages([5]), /SEARCH failed/);
 	});
 });

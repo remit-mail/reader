@@ -9,7 +9,7 @@ Reader classifies and indexes your mail on the machine it runs on. No third part
 
 ## Classification
 
-Every synced message gets a category: `personal`, `newsletter`, `marketing`, `automated`, `transactional`, `social`, or `uncategorized` when nothing matches. The daily brief groups on these, and the inbox filters on them.
+Every synced message gets a category: `personal`, `newsletter`, `marketing`, `automated`, `transactional`, `social`, or `uncategorized` when nothing matches. The unified inbox and each folder filter on these.
 
 The classifier is a set of header heuristics. It reads list headers, sender patterns and the provider's own spam verdict. A list of common transactional and social domains rounds it out. It runs during body sync, on the box. Each message records whether the classifier reached it.
 

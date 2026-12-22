@@ -8,9 +8,11 @@
  * assertions are all about what a keyboard and a modifier-click can reach.
  */
 import type { Locator, Page } from "@playwright/test";
+import { ApiClient, waitFor } from "../src/api.js";
 import { expect, test } from "../src/fixtures.js";
-import { appendMessages } from "../src/imap.js";
-import { INBOX_LIST, listOnScreen } from "../src/lists.js";
+import { appendMessages, waitForServerMailbox } from "../src/imap.js";
+import { INBOX_LINK, INBOX_LIST, listOnScreen } from "../src/lists.js";
+import { readRunState } from "../src/state.js";
 import { MAILBOX_THREAD_URL, MAILBOX_URL } from "../src/urls.js";
 
 const rows = (page: Page): Locator => page.locator("[data-message-row]");
@@ -50,7 +52,7 @@ const sidebar = (page: Page): Locator =>
 test.beforeEach(async ({ page, run }) => {
 	await page.goto("/mail");
 	await expect(sidebar(page)).toBeVisible({ timeout: 20_000 });
-	await sidebar(page).getByRole("link", { name: /inbox/i }).click();
+	await sidebar(page).getByRole("link", { name: INBOX_LINK }).click();
 	await page.waitForURL(MAILBOX_URL);
 	await listOnScreen(page, INBOX_LIST);
 	await expect(rows(page)).toHaveCount(run.seededSubjects.length, {
@@ -124,7 +126,7 @@ test.describe("Keyboard navigation", () => {
 			1,
 		);
 
-		await sidebar(page).getByRole("link", { name: /inbox/i }).focus();
+		await sidebar(page).getByRole("link", { name: INBOX_LINK }).focus();
 
 		for (let i = 0; i < 20; i++) {
 			if ((await focusedRowId(page)) !== null) break;
@@ -146,7 +148,7 @@ test.describe("Keyboard navigation", () => {
 			page.locator("[data-message-row] button:not([tabindex='-1'])"),
 		).toHaveCount(0);
 
-		await sidebar(page).getByRole("link", { name: /inbox/i }).focus();
+		await sidebar(page).getByRole("link", { name: INBOX_LINK }).focus();
 
 		// Walk far enough to cross the whole list. Every stop is either outside the
 		// rows entirely or a row element itself — never a control within one.
@@ -173,10 +175,10 @@ test.describe("Keyboard navigation", () => {
 	});
 });
 
-test.describe("Multi-select", () => {
-	const selectionCount = (page: Page): Locator =>
-		page.locator("[data-selection-count]");
+const selectionCount = (page: Page): Locator =>
+	page.locator("[data-selection-count]");
 
+test.describe("Multi-select", () => {
 	test("shift-click selects the range between two rows", async ({ page }) => {
 		await rows(page).nth(0).click();
 		await page.waitForURL(MAILBOX_THREAD_URL);
@@ -287,58 +289,111 @@ test.describe("Multi-select", () => {
 });
 
 test.describe("Delete confirmation", () => {
+	const subject = `Erase me ${Date.now()}`;
+	let trashId: string;
+	let messageId: string;
+
 	const confirmation = (page: Page): Locator =>
-		page.getByRole("dialog", { name: /trash/i });
+		page.getByRole("dialog", { name: "Permanently delete 1 message?" });
 
-	test("Delete asks before it trashes anything", async ({ page, run }) => {
-		await page.keyboard.press("j");
-		await page.keyboard.press("Delete");
+	const erasableRow = (page: Page): Locator =>
+		page.locator(`[data-message-row][data-message-id="${messageId}"]`);
 
-		await expect(confirmation(page)).toBeVisible();
-		await expect(rows(page)).toHaveCount(run.seededSubjects.length);
+	test.beforeAll(async () => {
+		test.setTimeout(180_000);
+		const run = readRunState();
+		const api = new ApiClient(run);
+		await appendMessages(run.imapUser, [{ subject }], "Trash");
+		await api.triggerSync(run.accountId);
+		const mailboxes = await waitFor(
+			() => api.listMailboxes(run.accountId),
+			(list) => list.some((box) => box.fullPath === "Trash"),
+			{ timeoutMs: 60_000, what: "the Trash folder to sync" },
+		);
+		const trash = mailboxes.find((box) => box.fullPath === "Trash");
+		if (!trash) throw new Error("unreachable: matched but not found");
+		trashId = trash.mailboxId;
+		messageId = await api.messageIdForSubject(trashId, subject);
 	});
 
-	test("a second Delete does not trash the message behind the dialog", async ({
+	// Only a delete inside Trash asks first; any other delete moves to Trash.
+	const askToErase = async (page: Page): Promise<void> => {
+		await page.goto(`/mail/${trashId}`);
+		await expect(erasableRow(page)).toBeVisible({ timeout: 30_000 });
+		// Other specs delete into this Trash too, so the row need not be the first.
+		const listed = await rows(page).evaluateAll((elements) =>
+			elements.map((element) => element.getAttribute("data-message-id")),
+		);
+		for (const id of listed.slice(0, listed.indexOf(messageId) + 1)) {
+			await page.keyboard.press("j");
+			expect(await focusedRowId(page)).toBe(id);
+		}
+		await page.keyboard.press("Delete");
+		await expect(confirmation(page)).toBeVisible();
+	};
+
+	test("a second Delete does not act on the message behind the dialog", async ({
 		page,
-		run,
 	}) => {
 		// The keypress that opens a confirmation must not also be able to answer
 		// it. Pressing Delete again used to fall through to an unconfirmed delete
-		// and move the message to Trash with the dialog still on screen.
-		await page.keyboard.press("j");
-		await page.keyboard.press("Delete");
-		await expect(confirmation(page)).toBeVisible();
+		// with the dialog still on screen.
+		await askToErase(page);
+		await expect(erasableRow(page)).toBeVisible();
 
 		await page.keyboard.press("Delete");
 		await page.keyboard.press("Delete");
 
 		await expect(confirmation(page)).toBeVisible();
-		await expect(rows(page)).toHaveCount(run.seededSubjects.length);
+		await expect(erasableRow(page)).toBeVisible();
 	});
 
 	test("no shortcut acts on the list while the confirmation is open", async ({
 		page,
-		run,
 	}) => {
-		await page.keyboard.press("j");
-		await page.keyboard.press("Delete");
-		await expect(confirmation(page)).toBeVisible();
+		await askToErase(page);
 
 		await page.keyboard.press("j");
 		await page.keyboard.press("x");
 		await page.keyboard.press("ControlOrMeta+a");
 
-		await expect(page.getByText(/\d+ messages? selected/)).toBeHidden();
-		await expect(rows(page)).toHaveCount(run.seededSubjects.length);
+		await expect(selectionCount(page)).toBeHidden();
+		await expect(erasableRow(page)).toBeVisible();
 
 		// Cancelling hands the keyboard back, still pointed at the same row.
 		await page.getByRole("button", { name: "Cancel" }).click();
 		await expect(confirmation(page)).toBeHidden();
 		await page.keyboard.press("x");
-		await expect(page.getByText("1 message selected")).toBeVisible();
+		await expect(
+			erasableRow(page).getByRole("button", { name: "Deselect message" }),
+		).toBeVisible();
 	});
 
-	test("confirming is what deletes", async ({ page, api, run }) => {
+	// Last of the cases on this message: it is gone afterwards.
+	test("accepting the confirmation erases the message from the mail server", async ({
+		page,
+		run,
+	}) => {
+		await askToErase(page);
+
+		await page
+			.getByRole("button", { name: "Delete permanently", exact: true })
+			.click();
+
+		await expect(confirmation(page)).toBeHidden();
+		await waitForServerMailbox(
+			run.imapUser,
+			"Trash",
+			(subjects) => !subjects.includes(subject),
+			{ what: `"${subject}" to be erased from Trash` },
+		);
+	});
+
+	test("a delete that only moves to Trash runs at once and offers Undo", async ({
+		page,
+		api,
+		run,
+	}) => {
 		// Deletes a message this test appends rather than one of the seeded three,
 		// so the inbox is back to the set every other spec expects by the end. The
 		// suite runs serially over one shared mailbox.
@@ -355,13 +410,13 @@ test.describe("Delete confirmation", () => {
 		await page.getByText(subject, { exact: true }).first().click();
 		await page.waitForURL(MAILBOX_THREAD_URL);
 		await page.keyboard.press("Delete");
-		await expect(confirmation(page)).toBeVisible();
 
-		await confirmation(page)
-			.getByRole("button", { name: "Move to Trash" })
-			.click();
-
-		await expect(confirmation(page)).toBeHidden();
+		await expect(
+			page.getByText("Moved to Trash", { exact: true }),
+		).toBeVisible();
+		await expect(
+			page.getByRole("button", { name: "Undo", exact: true }),
+		).toBeVisible();
 		await expect(rows(page)).toHaveCount(run.seededSubjects.length);
 		await expect(page.getByText(subject, { exact: true })).toBeHidden();
 	});

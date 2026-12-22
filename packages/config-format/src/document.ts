@@ -3,10 +3,12 @@ import {
 	CanonicalMailboxRole,
 	ClassificationLabel,
 	FilterClauseField,
+	FilterDisabledReason,
 	FilterRuleAddressPart,
 	FilterRuleHeader,
 	FilterRuleMatch,
 	FilterScope,
+	FilterState,
 	LabelColor,
 	MessageCategory,
 } from "@remit/domain-enums";
@@ -278,11 +280,26 @@ export const FilterRuleSchema = z.strictObject({
 	test: FilterTestSchema,
 });
 
+export const FilterStatusSchema = z.discriminatedUnion("state", [
+	z.strictObject({
+		state: z.enum(FilterState).exclude([FilterState.Disabled]),
+	}),
+	z.strictObject({
+		state: z.literal(FilterState.Disabled),
+		disabledReason: z
+			.enum(FilterDisabledReason)
+			.exclude([FilterDisabledReason.None]),
+	}),
+]);
+
 export const FilterSchema = z.strictObject({
 	name: z.string().min(1).max(256),
 	scope: z.enum(FilterScope),
 	/** ISO 8601 with offset when the scope is Temporary, otherwise null. */
 	expiresAt: IsoDateTime.nullable(),
+	status: FilterStatusSchema.nullable().describe(
+		"Whether the filter runs, and why not when it is Disabled. Null means the file does not say, because it was written before v4 recorded it.",
+	),
 	rule: FilterRuleSchema,
 	priority: z.int(),
 	stop: z.boolean(),

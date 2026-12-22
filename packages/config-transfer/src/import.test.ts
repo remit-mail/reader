@@ -5,8 +5,8 @@ import type {
 	AccountItem,
 	AccountSettingItem,
 	AddressItem,
-	ConfigImportItem,
 	FilterItem,
+	IFilterRepository,
 	LabelItem,
 	MailboxItem,
 } from "@remit/data-ports";
@@ -17,7 +17,18 @@ import {
 } from "@remit/data-ports/folder-role";
 import { deriveAddressId } from "@remit/data-ports/id";
 import {
+	createSqliteRepositories,
+	messageObjectsInMemory,
+	NODE_SQLITE_LIMITS,
+	type SqliteRepositories,
+} from "@remit/drizzle-service";
+import {
+	createShippedSqliteDb,
+	sharedDatabases,
+} from "@remit/drizzle-service/test-sqlite";
+import {
 	bindImportedFolders,
+	type ConfigBinderDeps,
 	disableFiltersMissingFolders,
 	pendingImportOf,
 } from "./binder.js";
@@ -58,9 +69,10 @@ const LISTS_ID = "mbx-lists";
 const OAUTH_INBOX_ID = "mbx-oauth-inbox";
 
 // ---------------------------------------------------------------------------
-// An in-memory configuration, behind the repositories both halves take. What is
-// under test is which decisions cross and which never do, and a store is not
-// what decides either.
+// A configuration behind the repositories both halves take. Filters and imports
+// live in the real store, because what a filter waits for is decided there. The
+// rest is in memory: what is under test is which decisions cross and which never
+// do, and a store is not what decides either.
 // ---------------------------------------------------------------------------
 
 interface Store {
@@ -69,10 +81,9 @@ interface Store {
 	settings: Map<string, AccountSettingItem>;
 	mailboxes: MailboxItem[];
 	labels: LabelItem[];
-	filters: FilterItem[];
 	addresses: AddressItem[];
-	imports: ConfigImportItem[];
-	/** Set to make the next write of this kind fail, for the abort path. */
+	sql: Pick<SqliteRepositories, "filter" | "configImport">;
+	/** Set to make the write of this kind or this filter fail, for the abort path. */
 	failOn?: string;
 }
 
@@ -80,15 +91,21 @@ const NOW = 1756281600000;
 let ids = 0;
 const nextId = (prefix: string): string => `${prefix}-${++ids}`;
 
+const openSql = (): Store["sql"] =>
+	createSqliteRepositories(
+		sharedDatabases(createShippedSqliteDb()),
+		NODE_SQLITE_LIMITS,
+		messageObjectsInMemory(),
+	);
+
 const emptyStore = (): Store => ({
 	accountConfigs: new Map(),
 	accounts: [],
 	settings: new Map(),
 	mailboxes: [],
 	labels: [],
-	filters: [],
 	addresses: [],
-	imports: [],
+	sql: openSql(),
 });
 
 const storeFromFixture = (fixture: ConfigFixture): Store => ({
@@ -101,10 +118,38 @@ const storeFromFixture = (fixture: ConfigFixture): Store => ({
 	),
 	mailboxes: [...fixture.mailboxes],
 	labels: [...fixture.labels],
-	filters: [...fixture.filters],
 	addresses: [...fixture.addresses],
-	imports: [],
+	sql: openSql(),
 });
+
+const filtersOf = (store: Store): Promise<FilterItem[]> =>
+	store.sql.filter.listByAccountConfig(TARGET_CONFIG_ID);
+
+const importsOf = (store: Store) =>
+	store.sql.configImport.listByAccountConfig(TARGET_CONFIG_ID);
+
+const pendingFoldersOf = async (store: Store): Promise<string[]> =>
+	pendingImportOf(await importsOf(store))?.folderPaths ?? [];
+
+/** The one filter of the source fixture that moves mail. */
+const invoicesOf = async (store: Store): Promise<FilterItem> => {
+	const invoices = (await filtersOf(store)).find(
+		(filter) => filter.name === "Invoices to Facturen",
+	);
+	assert.ok(invoices);
+	return invoices;
+};
+
+const awaitedFoldersOf = async (
+	store: Store,
+	filterId: string,
+): Promise<string[]> =>
+	(await store.sql.configImport.listPendingRefs(TARGET_CONFIG_ID)).flatMap(
+		(row) =>
+			row.unresolvedRefs
+				.filter((ref) => ref.target === filterId)
+				.map((ref) => ref.folderPath),
+	);
 
 // biome-ignore lint/suspicious/noExplicitAny: one fake standing in for every port
 const repositoriesOf = (store: Store, accountConfigId: string): any => {
@@ -210,32 +255,25 @@ const repositoriesOf = (store: Store, accountConfigId: string): any => {
 			},
 		},
 		filter: {
-			listByAccountConfig: async () => [...store.filters],
-			create: async (input: Partial<FilterItem> & { name: string }) => {
+			listByAccountConfig: (id: string) =>
+				store.sql.filter.listByAccountConfig(id),
+			create: async (...args: Parameters<IFilterRepository["create"]>) => {
 				fail("filter");
-				const row = makeFilter({
-					...input,
-					accountConfigId,
-					filterId: nextId("flt"),
-				});
-				store.filters.push(row);
-				return row;
+				return store.sql.filter.create(...args);
 			},
-			update: async (
-				_configId: string,
-				filterId: string,
-				patch: Partial<FilterItem>,
+			get: (...args: Parameters<IFilterRepository["get"]>) =>
+				store.sql.filter.get(...args),
+			update: (...args: Parameters<IFilterRepository["update"]>) =>
+				store.sql.filter.update(...args),
+			updateUnchanged: async (
+				...args: Parameters<IFilterRepository["updateUnchanged"]>
 			) => {
-				const at = store.filters.findIndex(
-					(filter) => filter.filterId === filterId,
-				);
-				if (at === -1) {
-					throw new NotFoundError(`Filter not found: ${filterId}`);
-				}
-				const next = { ...store.filters[at], ...patch };
-				store.filters[at] = next;
-				return next;
+				fail(`filter ${args[1].name}`);
+				return store.sql.filter.updateUnchanged(...args);
 			},
+			settleAwaitedFolder: (
+				...args: Parameters<IFilterRepository["settleAwaitedFolder"]>
+			) => store.sql.filter.settleAwaitedFolder(...args),
 		},
 		address: {
 			// Both reads, so the stub can tell them apart: the suggest listing
@@ -284,31 +322,7 @@ const repositoriesOf = (store: Store, accountConfigId: string): any => {
 				return next;
 			},
 		},
-		configImport: {
-			create: async (input: Partial<ConfigImportItem>) => {
-				const row = {
-					importId: nextId("imp"),
-					accountConfigId,
-					schemaVersion: 1,
-					state: "Pending",
-					document: {},
-					unresolvedRefs: [],
-					createdAt: NOW,
-					completedAt: 0,
-					updatedAt: NOW,
-					...input,
-				} as ConfigImportItem;
-				store.imports.push(row);
-				return row;
-			},
-			update: async (importId: string, patch: Partial<ConfigImportItem>) => {
-				const at = store.imports.findIndex((row) => row.importId === importId);
-				const next = { ...store.imports[at], ...patch };
-				store.imports[at] = next;
-				return next;
-			},
-			listByAccountConfig: async () => [...store.imports],
-		},
+		configImport: store.sql.configImport,
 	};
 };
 
@@ -351,6 +365,7 @@ const createFolderInto =
 			accountId,
 			fullPath,
 			syncStatus: "pending",
+			uidValidity: 0,
 		});
 		store.mailboxes.push(row);
 		return { outcome: "Created", mailbox: row };
@@ -372,10 +387,23 @@ const settle = (
 	return next;
 };
 
+/** What the sweep does to a row the server lists no folder for. */
+const dropFolder = (store: Store, fullPath: string): void => {
+	store.mailboxes = store.mailboxes.filter(
+		(mailbox) => mailbox.fullPath !== fullPath,
+	);
+};
+
 const depsOf = (store: Store, accountConfigId: string): ConfigImportDeps => ({
 	repositories: repositoriesOf(store, accountConfigId),
 	appointFolderRole: appointFolderRoleInto(store),
 	now: () => NOW,
+});
+
+const binderOf = (store: Store): ConfigBinderDeps => ({
+	repositories: repositoriesOf(store, TARGET_CONFIG_ID),
+	appointFolderRole: appointFolderRoleInto(store),
+	createFolder: createFolderInto(store),
 });
 
 // ---------------------------------------------------------------------------
@@ -580,12 +608,7 @@ test("a configuration survives an export, an import and a discovery unchanged", 
 	]);
 	discover(store, OAUTH_ACCOUNT_ID, ["INBOX"]);
 
-	const binder = {
-		repositories: repositoriesOf(store, TARGET_CONFIG_ID),
-		appointFolderRole: appointFolderRoleInto(store),
-		createFolder: createFolderInto(store),
-		now: () => NOW,
-	};
+	const binder = binderOf(store);
 	await bindImportedFolders(binder, TARGET_CONFIG_ID, PASSWORD_ACCOUNT_ID);
 	await bindImportedFolders(binder, TARGET_CONFIG_ID, OAUTH_ACCOUNT_ID);
 
@@ -599,16 +622,19 @@ test("a configuration survives an export, an import and a discovery unchanged", 
 });
 
 /**
- * Provenance records where a file came from and is never applied, and an import
- * deliberately parks every account inactive until its credential is back. Those
- * two aside, the document that comes back out is the document that went in.
+ * Provenance records where a file came from and is never applied, an import
+ * deliberately parks every account inactive until its credential is back, and
+ * the store lists filters in no fixed order. Those three aside, the document
+ * that comes back out is the document that went in.
  */
 const withoutProvenance = (document: {
 	provenance: unknown;
 	accounts: { isActive: boolean }[];
+	filters: { name: string }[];
 }): unknown => ({
 	...document,
 	provenance: null,
+	filters: document.filters.toSorted((a, b) => a.name.localeCompare(b.name)),
 	accounts: document.accounts.map((account) => ({
 		...account,
 		isActive: null,
@@ -663,7 +689,7 @@ test("validate writes nothing and still says what an apply would do", async () =
 	);
 	assert.deepEqual(store.accounts, []);
 	assert.deepEqual(store.labels, []);
-	assert.deepEqual(store.imports, []);
+	assert.deepEqual(await importsOf(store), []);
 });
 
 test("a configuration that already holds something refuses the default import", async () => {
@@ -750,9 +776,7 @@ test("a filter's label travels by name, and the imported filter points at the ne
 	await apply(store, document);
 
 	const label = store.labels.find((row) => row.name === "Facturen");
-	const filter = store.filters.find(
-		(row) => row.name === "Invoices to Facturen",
-	);
+	const filter = await invoicesOf(store);
 	assert.notEqual(label?.labelId, "lbl-facturen");
 	assert.equal(filter?.actionLabelId, label?.labelId);
 });
@@ -803,7 +827,7 @@ test("a nested rule with its priority and stop survives an export and an import"
 	const report = reportOf(await apply(store, document));
 
 	assert.deepEqual(report.errors, []);
-	const [imported] = store.filters;
+	const [imported] = await filtersOf(store);
 	assert.deepEqual(imported?.rule, rule);
 	assert.equal(imported?.priority, 4);
 	assert.equal(imported?.stop, true);
@@ -869,20 +893,15 @@ test("a folder discovery did not produce is created, and bound once the server c
 		true,
 	);
 
-	const row = store.imports[0];
+	const row = (await importsOf(store))[0];
 	assert.equal(row.state, "Pending");
 	assert.equal(
-		pendingImportOf(store.imports)?.folderPaths.includes("INBOX.Facturen"),
+		(await pendingFoldersOf(store)).includes("INBOX.Facturen"),
 		true,
 	);
 
 	discover(store, PASSWORD_ACCOUNT_ID, ["INBOX", "INBOX.Facturen"]);
-	const binder = {
-		repositories: repositoriesOf(store, TARGET_CONFIG_ID),
-		appointFolderRole: appointFolderRoleInto(store),
-		createFolder: createFolderInto(store),
-		now: () => NOW,
-	};
+	const binder = binderOf(store);
 	const first = await bindImportedFolders(
 		binder,
 		TARGET_CONFIG_ID,
@@ -895,11 +914,7 @@ test("a folder discovery did not produce is created, and bound once the server c
 	const invoices = store.mailboxes.find(
 		(mailbox) => mailbox.fullPath === "INBOX.Facturen",
 	);
-	assert.equal(
-		store.filters.find((filter) => filter.name === "Invoices to Facturen")
-			?.actionMailboxId,
-		invoices?.mailboxId,
-	);
+	assert.equal((await invoicesOf(store)).actionMailboxId, invoices?.mailboxId);
 
 	// Replayable: a second discovery over the same folders creates nothing again.
 	const again = await bindImportedFolders(
@@ -914,7 +929,7 @@ test("a folder discovery did not produce is created, and bound once the server c
 			.length,
 		1,
 	);
-	assert.equal(store.imports[0].state, "Pending");
+	assert.equal((await importsOf(store))[0].state, "Pending");
 
 	settle(store, "INBOX.Sent", "synced");
 	const lists = settle(
@@ -926,9 +941,9 @@ test("a folder discovery did not produce is created, and bound once the server c
 	discover(store, OAUTH_ACCOUNT_ID, ["INBOX"]);
 	await bindImportedFolders(binder, TARGET_CONFIG_ID, PASSWORD_ACCOUNT_ID);
 
-	assert.equal(store.imports[0].state, "Complete");
-	assert.equal(store.imports[0].completedAt, NOW);
-	assert.equal(pendingImportOf(store.imports), undefined);
+	assert.equal((await importsOf(store))[0].state, "Complete");
+	assert.notEqual((await importsOf(store))[0].completedAt, 0);
+	assert.equal(pendingImportOf(await importsOf(store)), undefined);
 	assert.equal(
 		store.settings.get(
 			composeFolderRoleAppointmentName(PASSWORD_ACCOUNT_ID, "Sent"),
@@ -947,9 +962,7 @@ test("a filter whose folder is missing lands disabled, awaiting the folder, and 
 
 	const report = reportOf(await apply(store, document));
 
-	const invoices = store.filters.find(
-		(filter) => filter.name === "Invoices to Facturen",
-	);
+	const invoices = await invoicesOf(store);
 	assert.equal(invoices?.state, "Disabled");
 	assert.equal(invoices?.disabledReason, "AwaitingFolder");
 	assert.match(
@@ -983,17 +996,10 @@ test("an imported filter turns on once the folder the binder created settles, un
 	await apply(store, document);
 
 	discover(store, PASSWORD_ACCOUNT_ID, ["INBOX", "INBOX.Sent"]);
-	const binder = {
-		repositories: repositoriesOf(store, TARGET_CONFIG_ID),
-		appointFolderRole: appointFolderRoleInto(store),
-		createFolder: createFolderInto(store),
-		now: () => NOW,
-	};
+	const binder = binderOf(store);
 	await bindImportedFolders(binder, TARGET_CONFIG_ID, PASSWORD_ACCOUNT_ID);
 
-	const waiting = store.filters.find(
-		(filter) => filter.name === "Invoices to Facturen",
-	);
+	const waiting = await invoicesOf(store);
 	assert.equal(waiting?.state, "Disabled");
 	assert.equal(waiting?.disabledReason, "AwaitingFolder");
 	assert.equal(waiting?.actionMailboxId, "None");
@@ -1001,44 +1007,38 @@ test("an imported filter turns on once the folder the binder created settles, un
 	const created = settle(store, "INBOX.Facturen", "synced", "INBOX/Facturen");
 	await bindImportedFolders(binder, TARGET_CONFIG_ID, PASSWORD_ACCOUNT_ID);
 
-	const bound = store.filters.find(
-		(filter) => filter.name === "Invoices to Facturen",
-	);
+	const bound = await invoicesOf(store);
 	assert.equal(bound?.state, "Active");
 	assert.equal(bound?.disabledReason, "None");
 	assert.equal(bound?.actionMailboxId, created.mailboxId);
 });
 
-test("a folder the server refused to create turns its filter off with FolderCreateFailed", async () => {
+test("a folder whose create failed is waited for while its row exists, and turns its filter off once the row is gone", async () => {
 	const document = await exportSource();
 	const store = emptyStore();
 	await apply(store, document);
 
 	discover(store, PASSWORD_ACCOUNT_ID, ["INBOX", "INBOX.Sent"]);
-	const binder = {
-		repositories: repositoriesOf(store, TARGET_CONFIG_ID),
-		appointFolderRole: appointFolderRoleInto(store),
-		createFolder: createFolderInto(store),
-		now: () => NOW,
-	};
+	const binder = binderOf(store);
 	await bindImportedFolders(binder, TARGET_CONFIG_ID, PASSWORD_ACCOUNT_ID);
 	settle(store, "INBOX.Facturen", "failed");
 
-	const result = await bindImportedFolders(
-		binder,
-		TARGET_CONFIG_ID,
-		PASSWORD_ACCOUNT_ID,
-	);
+	const bind = () =>
+		bindImportedFolders(binder, TARGET_CONFIG_ID, PASSWORD_ACCOUNT_ID);
+
+	assert.equal((await bind()).disabled, 0);
+	assert.equal((await invoicesOf(store)).disabledReason, "AwaitingFolder");
+	assert.ok((await pendingFoldersOf(store)).includes("INBOX.Facturen"));
+
+	dropFolder(store, "INBOX.Facturen");
+	const result = await bind();
 
 	assert.equal(result.disabled, 1);
-	const refused = store.filters.find(
-		(filter) => filter.name === "Invoices to Facturen",
-	);
+	const refused = await invoicesOf(store);
 	assert.equal(refused?.state, "Disabled");
 	assert.equal(refused?.disabledReason, "FolderCreateFailed");
 	assert.equal(
-		pendingImportOf(store.imports)?.folderPaths.includes("INBOX.Facturen") ??
-			false,
+		(await pendingFoldersOf(store)).includes("INBOX.Facturen"),
 		false,
 	);
 });
@@ -1049,16 +1049,9 @@ test("a created folder that disappears before it settles means the create never 
 	await apply(store, document);
 
 	discover(store, PASSWORD_ACCOUNT_ID, ["INBOX", "INBOX.Sent"]);
-	const binder = {
-		repositories: repositoriesOf(store, TARGET_CONFIG_ID),
-		appointFolderRole: appointFolderRoleInto(store),
-		createFolder: createFolderInto(store),
-		now: () => NOW,
-	};
+	const binder = binderOf(store);
 	await bindImportedFolders(binder, TARGET_CONFIG_ID, PASSWORD_ACCOUNT_ID);
-	store.mailboxes = store.mailboxes.filter(
-		(mailbox) => mailbox.fullPath !== "INBOX.Facturen",
-	);
+	dropFolder(store, "INBOX.Facturen");
 
 	const result = await bindImportedFolders(
 		binder,
@@ -1067,9 +1060,7 @@ test("a created folder that disappears before it settles means the create never 
 	);
 
 	assert.equal(result.disabled, 1);
-	const refused = store.filters.find(
-		(filter) => filter.name === "Invoices to Facturen",
-	);
+	const refused = await invoicesOf(store);
 	assert.equal(refused?.state, "Disabled");
 	assert.equal(refused?.disabledReason, "FolderCreateFailed");
 });
@@ -1084,7 +1075,6 @@ test("a create that finds its path already taken binds the existing folder on th
 		repositories: repositoriesOf(store, TARGET_CONFIG_ID),
 		appointFolderRole: appointFolderRoleInto(store),
 		createFolder: async () => ({ outcome: "PathTaken" as const }),
-		now: () => NOW,
 	};
 	const first = await bindImportedFolders(
 		binder,
@@ -1094,7 +1084,7 @@ test("a create that finds its path already taken binds the existing folder on th
 
 	assert.equal(first.created, 0);
 	assert.equal(
-		store.imports[0].unresolvedRefs.find(
+		(await importsOf(store))[0].unresolvedRefs.find(
 			(ref) => ref.folderPath === "INBOX.Facturen",
 		)?.mailboxId,
 		"None",
@@ -1106,9 +1096,7 @@ test("a create that finds its path already taken binds the existing folder on th
 	const existing = store.mailboxes.find(
 		(mailbox) => mailbox.fullPath === "INBOX.Facturen",
 	);
-	const bound = store.filters.find(
-		(filter) => filter.name === "Invoices to Facturen",
-	);
+	const bound = await invoicesOf(store);
 	assert.equal(bound?.state, "Active");
 	assert.equal(bound?.actionMailboxId, existing?.mailboxId);
 });
@@ -1152,12 +1140,7 @@ test("a folder the account already holds under its namespace is bound, not creat
 
 	discoverUnderInbox(store, ["INBOX.Facturen", "INBOX.Sent"]);
 	const result = await bindImportedFolders(
-		{
-			repositories: repositoriesOf(store, TARGET_CONFIG_ID),
-			appointFolderRole: appointFolderRoleInto(store),
-			createFolder: createFolderInto(store),
-			now: () => NOW,
-		},
+		binderOf(store),
 		TARGET_CONFIG_ID,
 		PASSWORD_ACCOUNT_ID,
 	);
@@ -1173,9 +1156,7 @@ test("a folder the account already holds under its namespace is bound, not creat
 		false,
 	);
 	assert.equal(result.disabled, 0);
-	const bound = store.filters.find(
-		(filter) => filter.name === "Invoices to Facturen",
-	);
+	const bound = await invoicesOf(store);
 	assert.equal(bound?.state, "Active");
 	assert.equal(bound?.actionMailboxId, facturen?.mailboxId);
 	assert.equal(
@@ -1191,12 +1172,7 @@ test("a created folder the worker folds into one the server already held binds t
 	await apply(store, await withUnprefixedPaths());
 
 	discoverUnderInbox(store, ["INBOX.Sent"]);
-	const binder = {
-		repositories: repositoriesOf(store, TARGET_CONFIG_ID),
-		appointFolderRole: appointFolderRoleInto(store),
-		createFolder: createFolderInto(store),
-		now: () => NOW,
-	};
+	const binder = binderOf(store);
 	const first = await bindImportedFolders(
 		binder,
 		TARGET_CONFIG_ID,
@@ -1222,9 +1198,7 @@ test("a created folder the worker folds into one the server already held binds t
 	);
 
 	assert.equal(second.disabled, 0);
-	const bound = store.filters.find(
-		(filter) => filter.name === "Invoices to Facturen",
-	);
+	const bound = await invoicesOf(store);
 	assert.equal(bound?.state, "Active");
 	assert.equal(bound?.disabledReason, "None");
 	assert.equal(bound?.actionMailboxId, holder.mailboxId);
@@ -1235,11 +1209,10 @@ test("a filter the user pointed at a folder keeps it when the imported folder ap
 	const store = emptyStore();
 	await apply(store, document);
 
-	const invoices = store.filters.find(
-		(filter) => filter.name === "Invoices to Facturen",
-	);
-	assert.ok(invoices);
-	invoices.actionMailboxId = "mbx-picked";
+	const invoices = await invoicesOf(store);
+	await store.sql.filter.update(TARGET_CONFIG_ID, invoices.filterId, {
+		actionMailboxId: "mbx-picked",
+	});
 
 	discover(store, PASSWORD_ACCOUNT_ID, [
 		"INBOX",
@@ -1247,24 +1220,17 @@ test("a filter the user pointed at a folder keeps it when the imported folder ap
 		"INBOX.Facturen",
 	]);
 	await bindImportedFolders(
-		{
-			repositories: repositoriesOf(store, TARGET_CONFIG_ID),
-			appointFolderRole: appointFolderRoleInto(store),
-			createFolder: createFolderInto(store),
-			now: () => NOW,
-		},
+		binderOf(store),
 		TARGET_CONFIG_ID,
 		PASSWORD_ACCOUNT_ID,
 	);
 
-	const picked = store.filters.find(
-		(filter) => filter.name === "Invoices to Facturen",
-	);
+	const picked = await invoicesOf(store);
 	assert.equal(picked?.actionMailboxId, "mbx-picked");
 	assert.equal(picked?.state, "Disabled");
 	assert.equal(picked?.disabledReason, "UserDisabled");
 	assert.equal(
-		store.imports[0].unresolvedRefs.some(
+		(await importsOf(store))[0].unresolvedRefs.some(
 			(ref) => ref.target === invoices.filterId,
 		),
 		false,
@@ -1277,24 +1243,17 @@ test("a filter the user already turned on with their own folder survives the imp
 	await apply(store, document);
 
 	discover(store, PASSWORD_ACCOUNT_ID, ["INBOX", "INBOX.Sent"]);
-	const binder = {
-		repositories: repositoriesOf(store, TARGET_CONFIG_ID),
-		appointFolderRole: appointFolderRoleInto(store),
-		createFolder: createFolderInto(store),
-		now: () => NOW,
-	};
+	const binder = binderOf(store);
 	await bindImportedFolders(binder, TARGET_CONFIG_ID, PASSWORD_ACCOUNT_ID);
 
-	const invoices = store.filters.find(
-		(filter) => filter.name === "Invoices to Facturen",
-	);
-	assert.ok(invoices);
-	Object.assign(invoices, {
+	const invoices = await invoicesOf(store);
+	await store.sql.filter.update(TARGET_CONFIG_ID, invoices.filterId, {
 		actionMailboxId: "mbx-picked",
 		state: "Active",
 		disabledReason: "None",
 	});
 	settle(store, "INBOX.Facturen", "failed");
+	dropFolder(store, "INBOX.Facturen");
 
 	const result = await bindImportedFolders(
 		binder,
@@ -1303,47 +1262,87 @@ test("a filter the user already turned on with their own folder survives the imp
 	);
 
 	assert.equal(result.disabled, 0);
-	const kept = store.filters.find(
-		(filter) => filter.name === "Invoices to Facturen",
-	);
+	const kept = await invoicesOf(store);
 	assert.equal(kept?.state, "Active");
 	assert.equal(kept?.actionMailboxId, "mbx-picked");
 });
 
-test("a failed rename of the created folder is not read as a failed create", async () => {
-	const document = await exportSource();
-	const store = emptyStore();
-	await apply(store, document);
+const REFUSED_CHANGES = {
+	rename: { syncStatus: "failed", pendingPath: "INBOX.Elsewhere" },
+	delete: { syncStatus: "failed" },
+} as const satisfies Record<string, Partial<MailboxItem>>;
 
-	discover(store, PASSWORD_ACCOUNT_ID, ["INBOX", "INBOX.Sent"]);
-	const binder = {
-		repositories: repositoriesOf(store, TARGET_CONFIG_ID),
-		appointFolderRole: appointFolderRoleInto(store),
-		createFolder: createFolderInto(store),
-		now: () => NOW,
-	};
-	await bindImportedFolders(binder, TARGET_CONFIG_ID, PASSWORD_ACCOUNT_ID);
-	const created = settle(store, "INBOX.Facturen", "failed");
-	Object.assign(created, { pendingPath: "INBOX.Invoices" });
+const REFUSED_PATHS = ["INBOX.Facturen", "INBOX.Sent", "INBOX.Lists.dev-null"];
 
-	const result = await bindImportedFolders(
-		binder,
-		TARGET_CONFIG_ID,
-		PASSWORD_ACCOUNT_ID,
+/** The folders the file names, each left as the server's refusal leaves it. */
+const discoverRefused = (
+	store: Store,
+	refused: Partial<MailboxItem>,
+): string[] =>
+	REFUSED_PATHS.map((fullPath) => {
+		const mailboxId = nextId("mbx");
+		store.mailboxes.push(
+			makeMailbox({
+				mailboxId,
+				accountId: PASSWORD_ACCOUNT_ID,
+				fullPath,
+				...refused,
+			}),
+		);
+		return mailboxId;
+	});
+
+const assertBoundTo = async (
+	store: Store,
+	[invoicesId, sentId, listsId]: string[],
+): Promise<void> => {
+	const { state, actionMailboxId } = await invoicesOf(store);
+	assert.deepEqual(
+		{ state, actionMailboxId },
+		{ state: "Active", actionMailboxId: invoicesId },
 	);
-
-	assert.equal(result.disabled, 0);
-	const waiting = store.filters.find(
-		(filter) => filter.name === "Invoices to Facturen",
-	);
-	assert.equal(waiting?.disabledReason, "AwaitingFolder");
 	assert.equal(
-		store.imports[0].unresolvedRefs.some(
-			(ref) => ref.mailboxId === created.mailboxId,
-		),
-		true,
+		store.settings.get(
+			composeFolderRoleAppointmentName(PASSWORD_ACCOUNT_ID, "Sent"),
+		)?.value.value,
+		sentId,
 	);
-});
+	assert.equal(
+		store.settings.get(`MailboxDisplayName#${listsId}`)?.value.value,
+		"dev/null",
+	);
+};
+
+for (const [change, refused] of Object.entries(REFUSED_CHANGES)) {
+	test(`a folder whose ${change} the server refused is bound by the discovery after the import`, async () => {
+		const store = emptyStore();
+		await apply(store, await exportSource());
+		const folders = discoverRefused(store, refused);
+
+		await bindImportedFolders(
+			binderOf(store),
+			TARGET_CONFIG_ID,
+			PASSWORD_ACCOUNT_ID,
+		);
+
+		await assertBoundTo(store, folders);
+	});
+
+	test(`a folder whose ${change} the server refused is bound by the import itself`, async () => {
+		const store = emptyStore();
+		store.accounts.push(
+			makeAccount({
+				accountId: PASSWORD_ACCOUNT_ID,
+				accountConfigId: TARGET_CONFIG_ID,
+			}),
+		);
+		const folders = discoverRefused(store, refused);
+
+		await apply(store, await exportSource(), "merge");
+
+		await assertBoundTo(store, folders);
+	});
+}
 
 test("a folder still pending on the server is waited for, never bound", async () => {
 	const document = await exportSource();
@@ -1360,12 +1359,7 @@ test("a folder still pending on the server is waited for, never bound", async ()
 	);
 	discover(store, PASSWORD_ACCOUNT_ID, ["INBOX", "INBOX.Sent"]);
 	const result = await bindImportedFolders(
-		{
-			repositories: repositoriesOf(store, TARGET_CONFIG_ID),
-			appointFolderRole: appointFolderRoleInto(store),
-			createFolder: createFolderInto(store),
-			now: () => NOW,
-		},
+		binderOf(store),
 		TARGET_CONFIG_ID,
 		PASSWORD_ACCOUNT_ID,
 	);
@@ -1376,11 +1370,7 @@ test("a folder still pending on the server is waited for, never bound", async ()
 		1,
 	);
 	assert.equal(result.stillPending > 0, true);
-	assert.equal(
-		store.filters.find((filter) => filter.name === "Invoices to Facturen")
-			?.actionMailboxId,
-		"None",
-	);
+	assert.equal((await invoicesOf(store)).actionMailboxId, "None");
 });
 
 test("a running filter whose folder another client deleted turns off with FolderMissing", async () => {
@@ -1392,25 +1382,22 @@ test("a running filter whose folder another client deleted turns off with Folder
 			fullPath: "INBOX.Facturen",
 		}),
 	);
-	store.filters.push(
-		makeFilter({
-			filterId: "flt-live",
-			name: "Live",
-			actionMailboxId: INVOICES_ID,
-		}),
-		makeFilter({
-			filterId: "flt-gone",
-			name: "Gone",
-			actionMailboxId: LISTS_ID,
-		}),
-		makeFilter({
-			filterId: "flt-off",
-			name: "Off",
-			state: "Disabled",
-			disabledReason: "UserDisabled",
-			actionMailboxId: SENT_ID,
-		}),
-	);
+	const { rule } = makeFilter({ filterId: "flt", name: "any" });
+	const land = (input: Pick<FilterItem, "name"> & Partial<FilterItem>) =>
+		store.sql.filter.create({
+			accountConfigId: TARGET_CONFIG_ID,
+			scope: "Standing",
+			rule,
+			...input,
+		});
+	await land({ name: "Live", actionMailboxId: INVOICES_ID });
+	await land({ name: "Gone", actionMailboxId: LISTS_ID });
+	await land({
+		name: "Off",
+		state: "Disabled",
+		disabledReason: "UserDisabled",
+		actionMailboxId: SENT_ID,
+	});
 
 	const disabled = await disableFiltersMissingFolders(
 		repositoriesOf(store, TARGET_CONFIG_ID),
@@ -1418,13 +1405,13 @@ test("a running filter whose folder another client deleted turns off with Folder
 	);
 
 	assert.equal(disabled, 1);
-	const byId = new Map(
-		store.filters.map((filter) => [filter.filterId, filter]),
+	const byName = new Map(
+		(await filtersOf(store)).map((filter) => [filter.name, filter]),
 	);
-	assert.equal(byId.get("flt-live")?.state, "Active");
-	assert.equal(byId.get("flt-gone")?.state, "Disabled");
-	assert.equal(byId.get("flt-gone")?.disabledReason, "FolderMissing");
-	assert.equal(byId.get("flt-off")?.disabledReason, "UserDisabled");
+	assert.equal(byName.get("Live")?.state, "Active");
+	assert.equal(byName.get("Gone")?.state, "Disabled");
+	assert.equal(byName.get("Gone")?.disabledReason, "FolderMissing");
+	assert.equal(byName.get("Off")?.disabledReason, "UserDisabled");
 });
 
 test("an import with no folders to wait for is complete the moment it lands", async () => {
@@ -1454,7 +1441,7 @@ test("an import with no folders to wait for is complete the moment it lands", as
 	const report = reportOf(await apply(store, document, "merge"));
 
 	assert.deepEqual(report.warnings, []);
-	assert.equal(store.imports[0].state, "Complete");
+	assert.equal((await importsOf(store))[0].state, "Complete");
 	assert.equal(
 		report.items.filter((item) => item.section === "accounts")[0]?.verdict,
 		"updated",
@@ -1542,11 +1529,10 @@ test("two filters whose names differ only in case survive an export and an impor
 
 	assert.deepEqual(report.errors, []);
 	assert.equal(report.applied, true);
-	assert.deepEqual(store.filters.map((filter) => filter.name).sort(), [
-		"Invoices to Facturen",
-		"Release notes",
-		"release notes",
-	]);
+	assert.deepEqual(
+		(await filtersOf(store)).map((filter) => filter.name).sort(),
+		["Invoices to Facturen", "Release notes", "release notes"],
+	);
 });
 
 test("a filter pointing at a label no one has is refused", async () => {
@@ -1644,15 +1630,18 @@ test("a stopped import imported again with merge reaches what one clean import h
 	const report = reportOf(await apply(store, document, "merge"));
 
 	assert.deepEqual(report.errors, []);
-	const held = (target: Store) => ({
+	const held = async (target: Store) => ({
 		accounts: target.accounts.map((account) => account.email).sort(),
 		labels: target.labels.map((label) => label.name).sort(),
-		filters: target.filters.length,
+		filters: (await filtersOf(target)).length,
 		addresses: target.addresses.length,
 		settings: [...target.settings.keys()].sort(),
 	});
-	assert.deepEqual(held(store), held(clean));
-	assert.ok(held(clean).filters > 0, "the file carries filters to land");
+	assert.deepEqual(await held(store), await held(clean));
+	assert.ok(
+		(await held(clean)).filters > 0,
+		"the file carries filters to land",
+	);
 });
 
 test("the configuration row is created when the database holds none, and named from the file", async () => {
@@ -1688,13 +1677,13 @@ test("a second import of the same file over the same configuration changes nothi
 	await apply(store, document);
 	const accounts = store.accounts.length;
 	const labels = store.labels.length;
-	const filters = store.filters.length;
+	const filters = (await filtersOf(store)).length;
 
 	const report = reportOf(await apply(store, document, "merge"));
 
 	assert.equal(store.accounts.length, accounts);
 	assert.equal(store.labels.length, labels);
-	assert.equal(store.filters.length, filters);
+	assert.equal((await filtersOf(store)).length, filters);
 	assert.equal(
 		report.items.every((item) => item.verdict === "updated"),
 		true,
@@ -1704,12 +1693,7 @@ test("a second import of the same file over the same configuration changes nothi
 test("a binder run on a configuration with no import does nothing", async () => {
 	const store = emptyStore();
 	const result = await bindImportedFolders(
-		{
-			repositories: repositoriesOf(store, TARGET_CONFIG_ID),
-			appointFolderRole: appointFolderRoleInto(store),
-			createFolder: createFolderInto(store),
-			now: () => NOW,
-		},
+		binderOf(store),
 		TARGET_CONFIG_ID,
 		PASSWORD_ACCOUNT_ID,
 	);
@@ -1728,13 +1712,8 @@ test("a filter deleted before its folder is discovered drops its reference inste
 	const store = emptyStore();
 	await apply(store, document);
 
-	const invoices = store.filters.find(
-		(filter) => filter.name === "Invoices to Facturen",
-	);
-	assert.ok(invoices);
-	store.filters = store.filters.filter(
-		(filter) => filter.filterId !== invoices.filterId,
-	);
+	const invoices = await invoicesOf(store);
+	await store.sql.filter.delete(TARGET_CONFIG_ID, invoices.filterId);
 
 	discover(store, PASSWORD_ACCOUNT_ID, [
 		"INBOX",
@@ -1743,12 +1722,7 @@ test("a filter deleted before its folder is discovered drops its reference inste
 		"INBOX.Lists.dev-null",
 	]);
 	discover(store, OAUTH_ACCOUNT_ID, ["INBOX"]);
-	const binder = {
-		repositories: repositoriesOf(store, TARGET_CONFIG_ID),
-		appointFolderRole: appointFolderRoleInto(store),
-		createFolder: createFolderInto(store),
-		now: () => NOW,
-	};
+	const binder = binderOf(store);
 
 	const first = await bindImportedFolders(
 		binder,
@@ -1759,12 +1733,12 @@ test("a filter deleted before its folder is discovered drops its reference inste
 
 	assert.equal(first.dropped, 1);
 	assert.equal(
-		store.imports[0].unresolvedRefs.some(
+		(await importsOf(store))[0].unresolvedRefs.some(
 			(ref) => ref.target === invoices.filterId,
 		),
 		false,
 	);
-	assert.equal(store.imports[0].state, "Complete");
+	assert.equal((await importsOf(store))[0].state, "Complete");
 
 	const again = await bindImportedFolders(
 		binder,
@@ -1785,35 +1759,319 @@ test("a deleted filter's reference is dropped even when its folder never appears
 	const store = emptyStore();
 	await apply(store, document);
 
-	const invoices = store.filters.find(
-		(filter) => filter.name === "Invoices to Facturen",
-	);
-	assert.ok(invoices);
-	store.filters = store.filters.filter(
-		(filter) => filter.filterId !== invoices.filterId,
-	);
+	const invoices = await invoicesOf(store);
+	await store.sql.filter.delete(TARGET_CONFIG_ID, invoices.filterId);
 
 	discover(store, PASSWORD_ACCOUNT_ID, ["INBOX"]);
 	const result = await bindImportedFolders(
-		{
-			repositories: repositoriesOf(store, TARGET_CONFIG_ID),
-			appointFolderRole: appointFolderRoleInto(store),
-			createFolder: createFolderInto(store),
-			now: () => NOW,
-		},
+		binderOf(store),
 		TARGET_CONFIG_ID,
 		PASSWORD_ACCOUNT_ID,
 	);
 
 	assert.equal(result.dropped, 1);
 	assert.equal(
-		store.imports[0].unresolvedRefs.some(
+		(await importsOf(store))[0].unresolvedRefs.some(
 			(ref) => ref.target === invoices.filterId,
 		),
 		false,
 	);
 	assert.equal(
-		pendingImportOf(store.imports)?.folderPaths.includes("INBOX.Facturen"),
+		(await pendingFoldersOf(store)).includes("INBOX.Facturen"),
 		false,
 	);
+});
+
+/** Run a discovery that reads the filters and imports, and `between` before it writes. */
+const discoverAround = async (
+	store: Store,
+	between: () => Promise<unknown>,
+): Promise<void> => {
+	const binder = binderOf(store);
+	const { filter } = binder.repositories;
+	await bindImportedFolders(
+		{
+			...binder,
+			repositories: {
+				...binder.repositories,
+				filter: {
+					...filter,
+					listByAccountConfig: async (id) => {
+						const read = await filter.listByAccountConfig(id);
+						await between();
+						return read;
+					},
+				},
+			},
+		},
+		TARGET_CONFIG_ID,
+		PASSWORD_ACCOUNT_ID,
+	);
+};
+
+/** The source file with its moving filter pointed elsewhere, or nowhere. */
+const movingTo = async (folderPath: string | null) => {
+	const document = await exportSource();
+	return {
+		...document,
+		filters: document.filters.map((filter) =>
+			filter.actionFolder === null
+				? filter
+				: {
+						...filter,
+						actionFolder:
+							folderPath === null
+								? null
+								: { ...filter.actionFolder, folderPath },
+					},
+		),
+	};
+};
+
+test("a discovery that read a folder choice a merge then removed does not bring it back", async () => {
+	const store = emptyStore();
+	await apply(store, await exportSource());
+	discover(store, PASSWORD_ACCOUNT_ID, ["INBOX", "INBOX.Facturen"]);
+
+	await discoverAround(store, async () =>
+		apply(store, await movingTo(null), "merge"),
+	);
+
+	const invoices = await invoicesOf(store);
+	assert.equal(invoices.actionMailboxId, "None");
+	assert.equal(invoices.state, "Active");
+	assert.deepEqual(await awaitedFoldersOf(store, invoices.filterId), []);
+});
+
+test("a discovery that read an older folder choice leaves the newer one waiting", async () => {
+	const store = emptyStore();
+	await apply(store, await exportSource());
+	discover(store, PASSWORD_ACCOUNT_ID, ["INBOX", "INBOX.Facturen"]);
+
+	await discoverAround(store, async () =>
+		apply(store, await movingTo("INBOX.Later"), "merge"),
+	);
+
+	const waiting = await invoicesOf(store);
+	assert.equal(waiting.actionMailboxId, "None");
+	assert.equal(waiting.disabledReason, "AwaitingFolder");
+	assert.deepEqual(await awaitedFoldersOf(store, waiting.filterId), [
+		"INBOX.Later",
+	]);
+
+	discover(store, PASSWORD_ACCOUNT_ID, ["INBOX.Later"]);
+	await bindImportedFolders(
+		binderOf(store),
+		TARGET_CONFIG_ID,
+		PASSWORD_ACCOUNT_ID,
+	);
+
+	const later = store.mailboxes.find(
+		(mailbox) => mailbox.fullPath === "INBOX.Later",
+	);
+	assert.equal((await invoicesOf(store)).actionMailboxId, later?.mailboxId);
+});
+
+test("a filter the user turned off while a discovery ran gets its folder and stays off", async () => {
+	const store = emptyStore();
+	await apply(store, await exportSource());
+	const { filterId } = await invoicesOf(store);
+	discover(store, PASSWORD_ACCOUNT_ID, ["INBOX", "INBOX.Facturen"]);
+	const off = { state: "Disabled", disabledReason: "UserDisabled" } as const;
+
+	await discoverAround(store, () =>
+		store.sql.filter.update(TARGET_CONFIG_ID, filterId, off),
+	);
+	assert.deepEqual(await awaitedFoldersOf(store, filterId), ["INBOX.Facturen"]);
+	await bindImportedFolders(
+		binderOf(store),
+		TARGET_CONFIG_ID,
+		PASSWORD_ACCOUNT_ID,
+	);
+
+	const { state, disabledReason, actionMailboxId } = await invoicesOf(store);
+	assert.deepEqual({ state, disabledReason }, off);
+	assert.notEqual(actionMailboxId, "None");
+	assert.deepEqual(await awaitedFoldersOf(store, filterId), []);
+});
+
+test("a filter that changes before every write stops the merge and is named", async () => {
+	const store = emptyStore();
+	const file = await exportSource();
+	await apply(store, file);
+	const { filterId, name, priority } = await invoicesOf(store);
+	const changes = [
+		{ state: "Active", disabledReason: "None" },
+		{ state: "Disabled", disabledReason: "UserDisabled" },
+	] as const;
+	const deps = depsOf(store, TARGET_CONFIG_ID);
+	const { filter } = deps.repositories;
+	let writes = 0;
+	let last: FilterItem | undefined;
+	const outcome = await importConfig(
+		{
+			...deps,
+			repositories: {
+				...deps.repositories,
+				filter: {
+					...filter,
+					updateUnchanged: async (...args) => {
+						const change = changes[writes++];
+						assert.ok(change, "a third write");
+						last = await store.sql.filter.update(
+							TARGET_CONFIG_ID,
+							filterId,
+							change,
+						);
+						return filter.updateUnchanged(...args);
+					},
+				},
+			},
+		},
+		{
+			accountConfigId: TARGET_CONFIG_ID,
+			document: {
+				...file,
+				filters: file.filters
+					.filter((entry) => entry.name === name)
+					.map((entry) => ({ ...entry, priority: priority + 7 })),
+			},
+			mode: "apply",
+			onExisting: "merge",
+		},
+	);
+
+	const [error] = reportOf(outcome).errors;
+	assert.equal(error?.code, "import_write_failed");
+	assert.ok(error?.message.includes(`"${name}"`));
+	assert.equal(writes, 2);
+	assert.equal(last?.disabledReason, "UserDisabled");
+	assert.deepEqual(await invoicesOf(store), last);
+});
+
+/** Merge a version 3 file, and run `between` right before it writes a filter. */
+const mergeOlderAround = async (
+	store: Store,
+	file: Awaited<ReturnType<typeof exportSource>>,
+	between: () => Promise<unknown>,
+) => {
+	const deps = depsOf(store, TARGET_CONFIG_ID);
+	const { filter } = deps.repositories;
+	let ran = false;
+	const outcome = await importConfig(
+		{
+			...deps,
+			repositories: {
+				...deps.repositories,
+				filter: {
+					...filter,
+					updateUnchanged: async (...args) => {
+						if (!ran) {
+							ran = true;
+							await between();
+						}
+						return filter.updateUnchanged(...args);
+					},
+				},
+			},
+		},
+		{
+			accountConfigId: TARGET_CONFIG_ID,
+			document: {
+				...file,
+				schemaVersion: 3,
+				filters: file.filters.map(({ status, ...rest }) => rest),
+			},
+			mode: "apply",
+			onExisting: "merge",
+		},
+	);
+	assert.equal(reportOf(outcome).applied, true);
+};
+
+for (const folderPath of ["INBOX.Facturen", "INBOX.Later"]) {
+	test(`a filter the user turns off while an older file moves it to ${folderPath} stays off`, async () => {
+		const store = emptyStore();
+		await apply(store, await exportSource());
+		discover(store, PASSWORD_ACCOUNT_ID, ["INBOX", "INBOX.Facturen"]);
+		await bindImportedFolders(
+			binderOf(store),
+			TARGET_CONFIG_ID,
+			PASSWORD_ACCOUNT_ID,
+		);
+		const { filterId, state: before } = await invoicesOf(store);
+		assert.equal(before, "Active");
+		const off = { state: "Disabled", disabledReason: "UserDisabled" } as const;
+
+		const file = await movingTo(folderPath);
+		await mergeOlderAround(
+			store,
+			{
+				...file,
+				filters: file.filters.map((filter) => ({ ...filter, priority: 7 })),
+			},
+			() => store.sql.filter.update(TARGET_CONFIG_ID, filterId, off),
+		);
+
+		const { state, disabledReason, priority } = await invoicesOf(store);
+		assert.deepEqual(
+			{ state, disabledReason, priority },
+			{ ...off, priority: 7 },
+		);
+	});
+}
+
+test("a filter whose folder arrives while an older file moves it elsewhere waits for the new folder", async () => {
+	const store = emptyStore();
+	await apply(store, await exportSource());
+	discover(store, PASSWORD_ACCOUNT_ID, ["INBOX", "INBOX.Facturen"]);
+
+	await mergeOlderAround(store, await movingTo("INBOX.Later"), () =>
+		bindImportedFolders(binderOf(store), TARGET_CONFIG_ID, PASSWORD_ACCOUNT_ID),
+	);
+
+	const { filterId, state, disabledReason, actionMailboxId } =
+		await invoicesOf(store);
+	assert.deepEqual(
+		{ state, disabledReason, actionMailboxId },
+		{
+			state: "Disabled",
+			disabledReason: "AwaitingFolder",
+			actionMailboxId: "None",
+		},
+	);
+	assert.deepEqual(await awaitedFoldersOf(store, filterId), ["INBOX.Later"]);
+});
+
+test("a merge that stops part-way leaves the filters it did not reach waiting for their folders", async () => {
+	const waitingFor = async (folderPaths: readonly (string | null)[]) => {
+		const document = await exportSource();
+		const [first, second] = document.filters;
+		return {
+			...document,
+			filters: [first, second].map((filter, at) => ({
+				...filter,
+				actionFolder: folderPaths[at]
+					? { accountId: PASSWORD_ACCOUNT_ID, folderPath: folderPaths[at] }
+					: null,
+			})),
+		};
+	};
+	const store = emptyStore();
+	await apply(store, await waitingFor(["INBOX.One", "INBOX.Two"]));
+	const file = await waitingFor([null, null]);
+
+	store.failOn = `filter ${file.filters[1]?.name}`;
+	const report = reportOf(await apply(store, file, "merge"));
+
+	assert.equal(report.errors[0]?.code, "import_write_failed");
+	const byName = new Map(
+		(await filtersOf(store)).map((filter) => [filter.name, filter.filterId]),
+	);
+	const awaited = await Promise.all(
+		file.filters.map((filter) =>
+			awaitedFoldersOf(store, byName.get(filter.name) ?? ""),
+		),
+	);
+	assert.deepEqual(awaited, [[], ["INBOX.Two"]]);
 });

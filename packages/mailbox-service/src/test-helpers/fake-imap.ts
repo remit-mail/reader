@@ -133,7 +133,7 @@ export class FakeImapServer {
 	readonly log: string[] = [];
 	readonly failNext: Partial<Record<FakeImapVerb, Error>> = {};
 	readonly ignoreNext = new Set<FakeImapVerb>();
-	/** UIDs the client library drops from the next CHANGEDSINCE, as it does a row without an INTERNALDATE. */
+	/** UIDs the client library drops from the next FETCH, as it does a row without an INTERNALDATE. */
 	readonly dropsFromNextFetch = new Set<number>();
 	/** Folders the server LISTs but answers NO to STATUS on, as a shared folder without read rights does. */
 	readonly refusesStatus = new Set<string>();
@@ -513,7 +513,10 @@ export class FakeImapConnection implements IImapConnection {
 
 	fetchMessages = async (uids: number[]): Promise<ImapMessage[]> => {
 		this.server.run("FETCH", `${this.selected} ${this.uidList(uids)}`);
-		return this.fetchRows(uids);
+		const { dropsFromNextFetch } = this.server;
+		return this.fetchRows(
+			uids.filter((uid) => !dropsFromNextFetch.delete(uid)),
+		);
 	};
 
 	supportsCondstore = (): boolean => this.server.condstore;

@@ -10,6 +10,7 @@ import {
 	AccountSchema,
 	AddressFlagsEntrySchema,
 	FilterSchema,
+	FilterStatusSchema,
 	FolderOverrideSchema,
 	LabelSchema,
 	MessageDecisionsSchema,
@@ -89,6 +90,7 @@ test("a filter names its label by name and its folder by account and path", () =
 		name: "keep",
 		scope: "Standing",
 		expiresAt: null,
+		status: { state: "Disabled", disabledReason: "UserDisabled" },
 		rule: {
 			version: 1,
 			test: {
@@ -119,6 +121,20 @@ test("a filter names its label by name and its folder by account and path", () =
 		}).success,
 		false,
 	);
+});
+
+test("a filter names a disabled reason exactly when it is Disabled", () => {
+	const accepts = (status: unknown) =>
+		FilterStatusSchema.safeParse(status).success;
+
+	assert.equal(accepts({ state: "Active" }), true);
+	assert.equal(accepts({ state: "Expired" }), true);
+	assert.equal(
+		accepts({ state: "Active", disabledReason: "UserDisabled" }),
+		false,
+	);
+	assert.equal(accepts({ state: "Disabled" }), false);
+	assert.equal(accepts({ state: "Disabled", disabledReason: "None" }), false);
 });
 
 test("an address flag keeps its whole payload", () => {

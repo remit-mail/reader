@@ -9,7 +9,9 @@ import {
 	type IConfigImportRepository,
 	type IFilterRepository,
 	type IMailboxRepository,
+	isFolderOnServer,
 	type MailboxItem,
+	type UpdateFilterInput,
 } from "@remit/data-ports";
 import { composeSettingName } from "@remit/data-ports/account-settings";
 import {
@@ -18,14 +20,19 @@ import {
 	ConfigImportState,
 	FilterDisabledReason,
 	FilterState,
-	MailboxSyncStatus,
 } from "@remit/domain-enums";
 import type { AppointFolderRole } from "./import-repositories.js";
 
 export interface ConfigBinderRepositories {
-	configImport: Pick<IConfigImportRepository, "listByAccountConfig" | "update">;
+	configImport: Pick<
+		IConfigImportRepository,
+		"listByAccountConfig" | "replaceRef"
+	>;
 	accountSetting: Pick<IAccountSettingRepository, "upsert">;
-	filter: Pick<IFilterRepository, "listByAccountConfig" | "update">;
+	filter: Pick<
+		IFilterRepository,
+		"listByAccountConfig" | "settleAwaitedFolder" | "update"
+	>;
 	mailbox: Pick<IMailboxRepository, "listAllByAccount" | "resolveAccountId">;
 }
 
@@ -38,7 +45,6 @@ export interface ConfigBinderDeps {
 	repositories: ConfigBinderRepositories;
 	appointFolderRole: AppointFolderRole;
 	createFolder: CreateImportedFolder;
-	now?: () => number;
 }
 
 /**
@@ -54,7 +60,6 @@ export interface BindResult {
 }
 
 type RefState =
-	| { kind: "TargetGone" }
 	| { kind: "Waiting"; mailboxId: string }
 	| { kind: "Ready"; mailboxId: string }
 	| { kind: "Absent" }
@@ -68,14 +73,18 @@ type RefState =
  * discovery. A path discovery did not produce is a folder the account lacks,
  * so the binder creates it through the folder-create mutation and waits for
  * the server to confirm it (imap-mutations R1, R2: wait), binding to that row
- * by id because the server may have normalized its path. A create the server
- * refused, or a created folder that vanished, drops the reference and turns
- * its filter off with the reason.
+ * by id because the server may have normalized its path. Only a created row
+ * that is gone means the server refused the folder: that drops the reference
+ * and turns its filter off with the reason, unless the filter was already off.
+ * A row that failed and that nothing yet shows to be on the server waits for the
+ * next discovery, which confirms the folder or removes the row. A folder whose
+ * rename or delete the server refused is still there, so it binds.
  *
  * Idempotent and replayable: every write is an upsert or an update onto a row
  * the import already created, and a create is recorded on the reference before
  * the next run, so a second discovery finds nothing to do rather than doing it
- * again differently.
+ * again differently. A filter or reference that changed since this run read it
+ * is left as it is, for the next discovery to read again.
  */
 export const bindImportedFolders = async (
 	deps: ConfigBinderDeps,
@@ -83,7 +92,6 @@ export const bindImportedFolders = async (
 	accountId: string,
 ): Promise<BindResult> => {
 	const { repositories } = deps;
-	const now = deps.now ?? Date.now;
 	const result: BindResult = {
 		bound: 0,
 		dropped: 0,
@@ -122,77 +130,66 @@ export const bindImportedFolders = async (
 		return created.mailbox.mailboxId;
 	};
 
-	for (const row of imports) {
-		const document = readConfigDocument(row.document);
-		const remaining: ConfigImportUnresolvedRefItem[] = [];
-		let changed = false;
+	// Newest import first, so an older one never speaks over it for a filter.
+	const spokenFor = new Set<string>();
+	for (const { importId, document: file, unresolvedRefs } of imports) {
+		const document = readConfigDocument(file);
 
-		for (const ref of row.unresolvedRefs) {
-			const state = refStateOf(ref, accountId, byPath, byId, filtersById);
-			if (
-				(state.kind === "Ready" || state.kind === "Refused") &&
-				!movesIntoNothing(ref, filtersById)
-			) {
-				await settlePickedFolder(
-					repositories,
-					accountConfigId,
-					filtersById.get(ref.target),
-				);
+		for (const ref of unresolvedRefs) {
+			const replaceRef = (next: ConfigImportUnresolvedRefItem | null) =>
+				repositories.configImport.replaceRef(importId, ref, next);
+			const isFilter = ref.kind === ConfigImportRefKind.FilterAction;
+			const filter = isFilter ? filtersById.get(ref.target) : undefined;
+
+			if (isFilter && !filter) {
+				await replaceRef(null);
 				result.dropped++;
-				changed = true;
 				continue;
 			}
-			if (state.kind === "TargetGone") {
-				result.dropped++;
-				changed = true;
-				continue;
+			if (filter) {
+				if (spokenFor.has(filter.filterId)) continue;
+				spokenFor.add(filter.filterId);
 			}
+
+			const state = refStateOf(ref, accountId, byPath, byId);
 			if (state.kind === "Waiting") {
-				if (state.mailboxId !== ref.mailboxId) changed = true;
-				remaining.push({ ...ref, mailboxId: state.mailboxId });
+				if (state.mailboxId !== ref.mailboxId) {
+					await replaceRef({ ...ref, mailboxId: state.mailboxId });
+				}
+				result.stillPending++;
 				continue;
 			}
 			if (state.kind === "Absent") {
-				remaining.push({
+				await replaceRef({
 					...ref,
 					mailboxId: await createFolder(ref.folderPath),
 				});
-				changed = true;
+				result.stillPending++;
+				continue;
+			}
+
+			if (filter) {
+				const change = settledFilter(filter, state);
+				const settled = await repositories.filter.settleAwaitedFolder(
+					filter,
+					importId,
+					change,
+				);
+				if (!settled) result.stillPending++;
+				else if (change.actionMailboxId !== undefined) result.bound++;
+				else result.dropped++;
+				if (settled && change.state === FilterState.Disabled) result.disabled++;
 				continue;
 			}
 			if (state.kind === "Refused") {
-				if (ref.kind === ConfigImportRefKind.FilterAction) {
-					await repositories.filter.update(accountConfigId, ref.target, {
-						state: FilterState.Disabled,
-						disabledReason: state.reason,
-					});
-					result.disabled++;
-				}
+				await replaceRef(null);
 				result.dropped++;
-				changed = true;
 				continue;
 			}
-			await bindRef(
-				deps,
-				accountConfigId,
-				ref,
-				state.mailboxId,
-				document,
-				filtersById,
-			);
+			await bindSetting(deps, accountConfigId, ref, state.mailboxId, document);
+			await replaceRef(null);
 			result.bound++;
-			changed = true;
 		}
-
-		result.stillPending += remaining.length;
-		if (!changed) continue;
-
-		await repositories.configImport.update(row.importId, {
-			unresolvedRefs: remaining,
-			...(remaining.length === 0
-				? { state: ConfigImportState.Complete, completedAt: now() }
-				: {}),
-		});
 	}
 
 	return result;
@@ -231,24 +228,34 @@ const FOLDERLESS_REASONS: ReadonlySet<FilterItem["disabledReason"]> = new Set([
 	FilterDisabledReason.FolderCreateFailed,
 ]);
 
-const settlePickedFolder = async (
-	repositories: ConfigBinderRepositories,
-	accountConfigId: string,
-	filter: FilterItem | undefined,
-): Promise<void> => {
-	if (!filter || filter.state !== FilterState.Disabled) return;
-	if (!FOLDERLESS_REASONS.has(filter.disabledReason)) return;
-	await repositories.filter.update(accountConfigId, filter.filterId, {
-		disabledReason: FilterDisabledReason.UserDisabled,
-	});
+/**
+ * What a filter becomes once the folder it waited for is there or refused. A
+ * folder picked since then stays, and a filter that is off for another reason,
+ * or has expired, keeps that.
+ */
+const settledFilter = (
+	filter: FilterItem,
+	outcome: Extract<RefState, { kind: "Ready" | "Refused" }>,
+): Pick<UpdateFilterInput, "state" | "disabledReason" | "actionMailboxId"> => {
+	const awaiting =
+		filter.disabledReason === FilterDisabledReason.AwaitingFolder;
+	if (filter.actionMailboxId !== FILTER_NO_ACTION) {
+		return FOLDERLESS_REASONS.has(filter.disabledReason)
+			? { disabledReason: FilterDisabledReason.UserDisabled }
+			: {};
+	}
+	if (outcome.kind === "Refused") {
+		return awaiting || filter.state === FilterState.Active
+			? { state: FilterState.Disabled, disabledReason: outcome.reason }
+			: {};
+	}
+	return {
+		actionMailboxId: outcome.mailboxId,
+		...(awaiting
+			? { state: FilterState.Active, disabledReason: FilterDisabledReason.None }
+			: {}),
+	};
 };
-
-const movesIntoNothing = (
-	ref: ConfigImportUnresolvedRefItem,
-	filtersById: ReadonlyMap<string, FilterItem>,
-): boolean =>
-	ref.kind !== ConfigImportRefKind.FilterAction ||
-	filtersById.get(ref.target)?.actionMailboxId === FILTER_NO_ACTION;
 
 const findByPath = (
 	folderPath: string,
@@ -266,35 +273,19 @@ const refStateOf = (
 	accountId: string,
 	byPath: ReadonlyMap<string, MailboxItem>,
 	byId: ReadonlyMap<string, MailboxItem>,
-	filtersById: ReadonlyMap<string, FilterItem>,
 ): RefState => {
-	if (
-		ref.kind === ConfigImportRefKind.FilterAction &&
-		!filtersById.has(ref.target)
-	) {
-		return { kind: "TargetGone" };
-	}
 	if (ref.accountId !== accountId) {
 		return { kind: "Waiting", mailboxId: ref.mailboxId };
 	}
 	const created = byId.get(ref.mailboxId);
 	if (created) {
-		if (created.syncStatus === MailboxSyncStatus.synced) {
+		if (isFolderOnServer(created)) {
 			return { kind: "Ready", mailboxId: created.mailboxId };
-		}
-		if (
-			created.syncStatus === MailboxSyncStatus.failed &&
-			created.pendingPath === undefined
-		) {
-			return {
-				kind: "Refused",
-				reason: FilterDisabledReason.FolderCreateFailed,
-			};
 		}
 		return { kind: "Waiting", mailboxId: created.mailboxId };
 	}
 	const found = findByPath(ref.folderPath, byPath);
-	if (found?.syncStatus === MailboxSyncStatus.synced) {
+	if (found && isFolderOnServer(found)) {
 		return { kind: "Ready", mailboxId: found.mailboxId };
 	}
 	if (found) return { kind: "Waiting", mailboxId: FILTER_NO_ACTION };
@@ -307,31 +298,14 @@ const refStateOf = (
 	return { kind: "Absent" };
 };
 
-const bindRef = async (
+const bindSetting = async (
 	deps: ConfigBinderDeps,
 	accountConfigId: string,
 	ref: ConfigImportUnresolvedRefItem,
 	mailboxId: string,
 	document: BoundDocument,
-	filtersById: ReadonlyMap<string, FilterItem>,
 ): Promise<void> => {
 	const { repositories } = deps;
-	if (ref.kind === ConfigImportRefKind.FilterAction) {
-		const awaiting =
-			filtersById.get(ref.target)?.disabledReason ===
-			FilterDisabledReason.AwaitingFolder;
-		await repositories.filter.update(accountConfigId, ref.target, {
-			actionMailboxId: mailboxId,
-			...(awaiting
-				? {
-						state: FilterState.Active,
-						disabledReason: FilterDisabledReason.None,
-					}
-				: {}),
-		});
-		return;
-	}
-
 	if (ref.kind === ConfigImportRefKind.FolderRole) {
 		await deps.appointFolderRole(
 			accountConfigId,

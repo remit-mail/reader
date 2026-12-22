@@ -1,7 +1,11 @@
 import assert from "node:assert/strict";
 import { afterEach, beforeEach, describe, it } from "node:test";
-import type { ConfigDescriptionResponse } from "@remit/api-openapi-types";
+import type {
+	ConfigDescriptionResponse,
+	ConfigImportReport,
+} from "@remit/api-openapi-types";
 import { CONFIG_KIND, CURRENT_SCHEMA_VERSION } from "@remit/config-format";
+import type { CreateFilterInput, FilterItem } from "@remit/data-ports";
 import { ensureAccountConfig } from "@remit/data-ports/account-config";
 import { deriveAccountConfigId } from "@remit/data-ports/id";
 import { recordingQueue } from "@remit/data-ports/recording-queue";
@@ -108,4 +112,256 @@ describe("the account config an import creates", () => {
 		);
 		assert.equal(held.userId, ACCOUNT_CONFIG_ID);
 	});
+});
+
+const ACCOUNT_ID = "6f4c2c309a2c4a7f9f9f1f2c3";
+
+interface ExportedFilter {
+	name: string;
+	status: unknown;
+	actionFolder: { accountId: string; folderPath: string } | null;
+}
+
+type ExportedDocument = Record<string, unknown> & { filters: ExportedFilter[] };
+
+const exportDocument = async (): Promise<ExportedDocument> => {
+	const exported = await ConfigOperations.ConfigOperations_exportConfig(
+		context(),
+		caller(),
+	);
+	return exported.document as unknown as ExportedDocument;
+};
+
+const importDocument = (source: unknown): Promise<ConfigImportReport> =>
+	ConfigOperations.ConfigOperations_importConfig(
+		context({ mode: "apply", onExisting: "merge", document: source }),
+		caller(),
+	);
+
+const storedFilter = async (): Promise<FilterItem> => {
+	const [filter, ...rest] =
+		await repos.filter.listByAccountConfig(ACCOUNT_CONFIG_ID);
+	assert.ok(filter);
+	assert.equal(rest.length, 0);
+	return filter;
+};
+
+const givenAccount = async (): Promise<void> => {
+	await ensureAccountConfig(repos.accountConfig, ACCOUNT_CONFIG_ID);
+	await repos.account.create({
+		accountId: ACCOUNT_ID,
+		accountConfigId: ACCOUNT_CONFIG_ID,
+		username: "person@example.com",
+		email: "person@example.com",
+		authType: "password",
+		imapHost: "imap.example.com",
+		imapPort: 993,
+		imapTls: true,
+		imapStartTls: false,
+		isActive: false,
+		connectionState: "credentials_missing",
+	});
+};
+
+const givenFilter = (
+	patch: Partial<CreateFilterInput> = {},
+): Promise<FilterItem> =>
+	repos.filter.create({
+		accountConfigId: ACCOUNT_CONFIG_ID,
+		name: "Invoices",
+		scope: "Standing",
+		rule: { version: 1, test: { test: "hasWords", words: ["invoice"] } },
+		...patch,
+	});
+
+const givenFolder = async (
+	fullPath: string,
+	syncStatus: "synced" | "pending" | "deleting" = "synced",
+): Promise<string> => {
+	const created = await repos.mailbox.create({
+		accountId: ACCOUNT_ID,
+		namespacePrefix: "",
+		hierarchyDelimiter: "/",
+		fullPath,
+		uidValidity: 1,
+		uidNext: 1,
+		highestModseq: "0",
+		messageCount: 0,
+		unseenCount: 0,
+		deletedCount: 0,
+		totalSize: 0,
+		lastSyncUid: 0,
+		highWaterMarkUid: 0,
+		lastMessageSyncAt: 0,
+		statusRefused: false,
+		syncStatus,
+	});
+	assert.equal(created.outcome, "Created");
+	if (created.outcome !== "Created") throw new Error("path taken");
+	return created.mailbox.mailboxId;
+};
+
+const movingInto = (
+	source: ExportedDocument,
+	folderPath: string | null,
+	status: unknown = { state: "Active" },
+): ExportedDocument => ({
+	...source,
+	filters: source.filters.map((filter) => ({
+		...filter,
+		status,
+		actionFolder:
+			folderPath === null ? null : { accountId: ACCOUNT_ID, folderPath },
+	})),
+});
+
+/** The file as a reader from before v4 wrote it. */
+const asV3 = (source: ExportedDocument) => ({
+	...source,
+	schemaVersion: 3,
+	filters: source.filters.map(({ status: _status, ...filter }) => filter),
+});
+
+describe("a filter's state across an export and an import", () => {
+	beforeEach(givenAccount);
+
+	const states: Partial<CreateFilterInput>[] = [
+		{ state: "Active", disabledReason: "None" },
+		{ state: "Disabled", disabledReason: "UserDisabled" },
+		{ state: "Disabled", disabledReason: "FolderCreateFailed" },
+		{
+			state: "Disabled",
+			disabledReason: "FolderMissing",
+			actionMailboxId: "mbx-gone",
+		},
+		{
+			state: "Expired",
+			disabledReason: "None",
+			scope: "Temporary",
+			expiresAt: "2026-01-01T00:00:00+00:00",
+		},
+	];
+	for (const stored of states) {
+		it(`restores ${stored.state} with the reason ${stored.disabledReason}`, async () => {
+			const { filterId } = await givenFilter(stored);
+			const exported = await exportDocument();
+			await repos.filter.delete(ACCOUNT_CONFIG_ID, filterId);
+
+			await importDocument(exported);
+
+			const restored = await storedFilter();
+			assert.equal(restored.state, stored.state);
+			assert.equal(restored.disabledReason, stored.disabledReason);
+		});
+	}
+
+	it("starts a v3 file's new filter on and leaves one the user turned off", async () => {
+		const { filterId } = await givenFilter();
+		const old = asV3(movingInto(await exportDocument(), "Invoices"));
+		await repos.filter.delete(ACCOUNT_CONFIG_ID, filterId);
+		await givenFolder("Invoices");
+
+		await importDocument(old);
+		const started = await storedFilter();
+		assert.equal(started.state, "Active");
+
+		await repos.filter.update(ACCOUNT_CONFIG_ID, started.filterId, {
+			state: "Disabled",
+			disabledReason: "UserDisabled",
+		});
+		await importDocument(old);
+		assert.equal((await storedFilter()).disabledReason, "UserDisabled");
+	});
+
+	it("reports an old file it cannot read instead of failing", async () => {
+		const report = await importDocument({
+			...(await exportDocument()),
+			schemaVersion: 3,
+			filters: null,
+		});
+
+		assert.equal(report.valid, false);
+		assert.equal(report.errors[0]?.code, "Malformed");
+	});
+});
+
+describe("the folder an imported filter moves mail into", () => {
+	beforeEach(givenAccount);
+
+	it("travels with a filter still waiting for it, and turns the filter on where it exists", async () => {
+		await givenFilter();
+		await importDocument(movingInto(await exportDocument(), "Invoices"));
+		assert.equal((await storedFilter()).disabledReason, "AwaitingFolder");
+
+		const waiting = await exportDocument();
+		assert.deepEqual(waiting.filters[0]?.actionFolder, {
+			accountId: ACCOUNT_ID,
+			folderPath: "Invoices",
+		});
+
+		const folderId = await givenFolder("Invoices");
+		await importDocument(waiting);
+		const bound = await storedFilter();
+		assert.equal(bound.state, "Active");
+		assert.equal(bound.actionMailboxId, folderId);
+	});
+
+	it("is the one the newest import names, or none when that removed it", async () => {
+		await givenFilter();
+		const source = await exportDocument();
+		const folderOf = async () =>
+			(await exportDocument()).filters[0]?.actionFolder;
+
+		await importDocument(movingInto(source, "Old"));
+		await importDocument(movingInto(source, "New"));
+		assert.equal((await folderOf())?.folderPath, "New");
+
+		await importDocument(movingInto(source, null));
+		assert.equal(await folderOf(), null);
+		assert.equal((await storedFilter()).state, "Active");
+		assert.deepEqual(
+			await repos.configImport.listPendingRefs(ACCOUNT_CONFIG_ID),
+			[],
+		);
+	});
+
+	it("leaves a filter off, not waiting, when the file no longer names its folder", async () => {
+		await givenFilter();
+		const source = await exportDocument();
+		await importDocument(movingInto(source, "Invoices"));
+
+		await importDocument(asV3(movingInto(source, null)));
+
+		const filter = await storedFilter();
+		assert.equal(filter.state, "Disabled");
+		assert.equal(filter.disabledReason, "UserDisabled");
+	});
+
+	for (const syncStatus of ["pending", "deleting"] as const) {
+		it(`is not bound while the folder is ${syncStatus}`, async () => {
+			await givenFilter();
+			const source = movingInto(await exportDocument(), "Invoices");
+			await givenFolder("Invoices", syncStatus);
+
+			await importDocument({
+				...source,
+				accounts: (source.accounts as Record<string, unknown>[]).map(
+					(account) => ({
+						...account,
+						folderRoles: [{ role: "Archive", folderPath: "Invoices" }],
+					}),
+				),
+			});
+
+			const filter = await storedFilter();
+			assert.equal(filter.actionMailboxId, "None");
+			assert.equal(filter.disabledReason, "AwaitingFolder");
+			const [pending] =
+				await repos.configImport.listPendingRefs(ACCOUNT_CONFIG_ID);
+			assert.deepEqual(pending?.unresolvedRefs.map((ref) => ref.kind).sort(), [
+				"FilterAction",
+				"FolderRole",
+			]);
+		});
+	}
 });

@@ -70,6 +70,7 @@ import type {
 } from "./types.js";
 
 const MESSAGE_SAVE_CONCURRENCY = 10;
+const CURSOR_REBUILD_PAGE_SIZE = 100;
 
 // Some IMAP servers (e.g. Hostnet) emit these literal placeholders in the
 // ENVELOPE when they cannot parse a From header, instead of leaving the
@@ -802,7 +803,9 @@ export class MessageSyncService {
 					await this.threadMessageService.update(
 						threadMessage.accountConfigId,
 						threadMessage.threadMessageId,
-						{ uid: newUid },
+						// `updateUid` settled the row, so a delete that was waiting on the
+						// old uid is off, and the listing shows the message again.
+						{ uid: newUid, isDeleted: false },
 						{
 							composites: {
 								sentDate: threadMessage.sentDate,
@@ -973,6 +976,8 @@ export class MessageSyncService {
 				accountConfigId,
 				mailboxId,
 				{
+					// Without a limit the store answers one page and no token.
+					limit: CURSOR_REBUILD_PAGE_SIZE,
 					continuationToken,
 					attributes: [
 						"messageId",

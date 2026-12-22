@@ -95,7 +95,7 @@ test.describe("Create folder from the move picker", () => {
 			.click({ modifiers: ["ControlOrMeta"] });
 
 		await barMove(page).click();
-		await expect(wizardStep(page)).toHaveText(/^Step 1 of 4 · Apply to$/, {
+		await expect(wizardStep(page)).toHaveText(/^Step 1 of 3 · Apply to$/, {
 			timeout: 20_000,
 		});
 		await advanceTo(page, "Folder");
@@ -111,7 +111,6 @@ test.describe("Create folder from the move picker", () => {
 			timeout: 60_000,
 		});
 
-		await advanceTo(page, "Review");
 		await commitButton(page, "Move").click();
 		await expect(page.getByText("Moved 1")).toBeVisible({ timeout: 60_000 });
 		await dismissRun(page);

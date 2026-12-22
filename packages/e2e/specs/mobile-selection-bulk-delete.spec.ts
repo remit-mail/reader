@@ -481,13 +481,13 @@ test.describe("Confirm dialog", () => {
 		await selectTwoFromTop(page);
 
 		await deleteButton(page).click();
-		await expect(wizardStep(page)).toHaveText(/^Step 1 of 3 · Apply to$/, {
+		await expect(wizardStep(page)).toHaveText(/^Step 1 of 2 · Apply to$/, {
 			timeout: 20_000,
 		});
-		await advanceTo(page, "Review");
-		// A named match is never an unseen bulk action: the review states it as
-		// one sentence and closes with the messages themselves.
-		await expect(page.getByText(/Delete 2 messages/)).toBeVisible();
+		// A named match is never an unseen bulk action: the step states it and
+		// closes with the messages themselves.
+		await expect(page.getByText("These 2 messages")).toBeVisible();
+		await expect(commitButton(page, "Delete")).toBeVisible();
 
 		// The wizard's own Cancel, not the selection bar's "Cancel selection"
 		// behind it: the wizard is a modal, and this names only its control.
@@ -533,7 +533,6 @@ test.describe("Confirm dialog", () => {
 		await expect(selectionStatus(page)).toHaveText("2 messages selected");
 
 		await deleteButton(page).click();
-		await advanceTo(page, "Review");
 		await commitButton(page, "Delete").click();
 		await expect(page.getByText("Deleted 2")).toBeVisible({ timeout: 30_000 });
 		await dismissRun(page);

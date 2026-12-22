@@ -8,7 +8,7 @@
  * anything that mangles it by appending.
  */
 import { expect, test } from "../src/fixtures.js";
-import { INBOX_LIST, listOnScreen } from "../src/lists.js";
+import { INBOX_LINK, INBOX_LIST, listOnScreen } from "../src/lists.js";
 import {
 	MAILBOX_ROW_LINK,
 	MAILBOX_THREAD_URL,
@@ -22,7 +22,7 @@ test.beforeEach(async ({ page }) => {
 		exact: true,
 	});
 	await expect(sidebar).toBeVisible({ timeout: 20_000 });
-	await sidebar.getByRole("link", { name: /inbox/i }).click();
+	await sidebar.getByRole("link", { name: INBOX_LINK }).click();
 	await page.waitForURL(MAILBOX_URL);
 	await listOnScreen(page, INBOX_LIST);
 	await expect(page.locator(MAILBOX_ROW_LINK).first()).toBeVisible({

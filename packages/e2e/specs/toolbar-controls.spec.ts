@@ -3,28 +3,26 @@
  * and leave the bar as the view or the selection changes; a button that cannot
  * act right now is disabled and still there.
  *
- * The daily brief is the view that regressed: it never rendered the (i) button
- * at all, so it is asserted here alongside a mailbox to show the two views
- * agree.
+ * The unified inbox is asserted alongside a mailbox to show the two agree.
  */
 import type { Locator, Page } from "@playwright/test";
 import { expect, test } from "../src/fixtures.js";
-import { INBOX_LIST, listOnScreen } from "../src/lists.js";
+import { INBOX_LINK, INBOX_LIST, listOnScreen } from "../src/lists.js";
 import {
-	BRIEF_THREAD_URL,
 	MAILBOX_ROW_LINK,
 	MAILBOX_THREAD_URL,
 	MAILBOX_URL,
+	UNIFIED_INBOX_THREAD_URL,
 } from "../src/urls.js";
 
 const SHOW_INFO = "Show intelligence sidebar";
 const HIDE_INFO = "Hide intelligence sidebar";
 
 /**
- * Brief rows are buttons, not links — their accessible name is the sender,
- * subject and snippet the row renders. Addressing them by subject is what makes
- * a failure here mean "the row did not open" rather than "the selector was
- * written against markup that never existed".
+ * The unified inbox's rows are buttons, not links — their accessible name is
+ * the sender, subject and snippet the row renders. Addressing them by subject
+ * is what makes a failure here mean "the row did not open" rather than "the
+ * selector was written against markup that never existed".
  */
 /**
  * The page carries two `complementary` landmarks — the mailbox sidebar and this
@@ -36,13 +34,14 @@ const infoPanel = (page: Page): Locator =>
 		.getByRole("complementary")
 		.filter({ has: page.getByText("Intelligence", { exact: true }) });
 
-const openBriefMessage = async (page: Page, subject: string): Promise<void> => {
+const openUnifiedInboxMessage = async (
+	page: Page,
+	subject: string,
+): Promise<void> => {
 	const row = page.getByRole("button").filter({ hasText: subject }).first();
 	await expect(row).toBeVisible({ timeout: 30_000 });
 	await row.click();
-	// The brief's open thread is a path segment (#718); the other lists still
-	// carry theirs in the query.
-	await page.waitForURL(BRIEF_THREAD_URL);
+	await page.waitForURL(UNIFIED_INBOX_THREAD_URL);
 };
 
 const openInboxMessage = async (page: Page): Promise<void> => {
@@ -51,7 +50,7 @@ const openInboxMessage = async (page: Page): Promise<void> => {
 		exact: true,
 	});
 	await expect(sidebar).toBeVisible({ timeout: 20_000 });
-	await sidebar.getByRole("link", { name: /inbox/i }).click();
+	await sidebar.getByRole("link", { name: INBOX_LINK }).click();
 	await page.waitForURL(MAILBOX_URL);
 	await listOnScreen(page, INBOX_LIST);
 	const row = page.locator(MAILBOX_ROW_LINK).first();
@@ -66,7 +65,7 @@ test.describe("Reading-pane toolbar", () => {
 	test.describe("wide enough for the rail", () => {
 		test.use({ viewport: { width: 1440, height: 900 } });
 
-		test("the daily brief offers the info button with nothing selected, disabled", async ({
+		test("the unified inbox offers the info button with nothing selected, disabled", async ({
 			page,
 		}) => {
 			await page.goto("/mail");
@@ -76,7 +75,7 @@ test.describe("Reading-pane toolbar", () => {
 			await expect(info).toBeDisabled();
 		});
 
-		test("opening a message from the daily brief enables the info button and its panel", async ({
+		test("opening a message from the unified inbox enables the info button and its panel", async ({
 			page,
 			run,
 		}) => {
@@ -86,7 +85,7 @@ test.describe("Reading-pane toolbar", () => {
 			await expect(info).toBeVisible({ timeout: 20_000 });
 			await expect(info).toBeDisabled();
 
-			await openBriefMessage(page, run.seededSubjects[0]);
+			await openUnifiedInboxMessage(page, run.seededSubjects[0]);
 
 			// The rail opens with the thread on this tier and every list agrees on
 			// that (#722), so the control reports it up and the panel is on screen.
@@ -111,7 +110,7 @@ test.describe("Reading-pane toolbar", () => {
 				exact: true,
 			});
 			await expect(sidebar).toBeVisible({ timeout: 20_000 });
-			await sidebar.getByRole("link", { name: /inbox/i }).click();
+			await sidebar.getByRole("link", { name: INBOX_LINK }).click();
 			await page.waitForURL(MAILBOX_URL);
 			await listOnScreen(page, INBOX_LIST);
 
@@ -129,12 +128,12 @@ test.describe("Reading-pane toolbar", () => {
 	test.describe("too narrow for the rail", () => {
 		test.use({ viewport: { width: 1100, height: 900 } });
 
-		test("an open message in the daily brief leaves the info button enabled and unpressed", async ({
+		test("an open message in the unified inbox leaves the info button enabled and unpressed", async ({
 			page,
 			run,
 		}) => {
 			await page.goto("/mail");
-			await openBriefMessage(page, run.seededSubjects[0]);
+			await openUnifiedInboxMessage(page, run.seededSubjects[0]);
 
 			const info = page.getByRole("button", { name: SHOW_INFO });
 			await expect(info).toBeVisible({ timeout: 20_000 });

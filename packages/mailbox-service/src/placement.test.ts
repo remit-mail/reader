@@ -302,7 +302,6 @@ describe("a filing that exhausted its retries", () => {
 		resolveExhaustedPlacementMoveFailure(
 			{
 				messageService: store.message,
-				threadMessageService: store.threadMessage,
 				markerService: store.placementMove,
 				log: silentLog,
 			},
@@ -368,7 +367,6 @@ describe("a filing that exhausted its retries", () => {
 		const { outcome } = await resolveExhaustedPlacementMoveFailure(
 			{
 				messageService: store.message,
-				threadMessageService: store.threadMessage,
 				markerService: store.placementMove,
 				log: silentLog,
 			},

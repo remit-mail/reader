@@ -262,8 +262,7 @@ const openDeleteWizard = async (
 /**
  * Drive a folder's deletion to completion. The move-then-delete pass may have
  * removed it already, or deferred the removal until the move reflects — in which
- * case re-opening finds the now-empty folder and its plain confirm finishes the
- * job.
+ * case pressing Delete again finds the now-empty folder and finishes the job.
  */
 const deleteFolderCompletely = async (
 	page: Page,
@@ -285,17 +284,11 @@ const deleteFolderCompletely = async (
 	if (!boxes.some((b) => b.fullPath === name)) return;
 
 	// The folder is empty but still here — the wizard deferred its removal. Finish
-	// through the same wizard, now a single empty-folder confirm.
+	// through the same wizard, which deletes an empty folder without a confirm.
 	await page.goto("/settings/folders");
 	const row = folderRow(page, run.imapUser, name);
 	await expect(row).toBeVisible({ timeout: 30_000 });
 	await page.getByRole("button", { name: `Delete ${name}` }).click();
-	const confirmEmpty = page.getByRole("button", {
-		name: "Delete folder",
-		exact: true,
-	});
-	await expect(confirmEmpty).toBeVisible({ timeout: 10_000 });
-	await confirmEmpty.click();
 	await expect(row).toHaveCount(0, { timeout: 30_000 });
 };
 
@@ -427,26 +420,6 @@ test.describe("Folder lifecycle against the IMAP server", () => {
 		await page
 			.getByRole("button", { name: "Delete folder and emails" })
 			.click();
-
-		// The pinned web client does not send `permanent` yet, so the server takes
-		// this as the delete that must not lose mail and keeps both.
-		await waitFor(
-			() => api.listMailboxes(run.accountId),
-			(list) =>
-				list.some(
-					(box) =>
-						box.mailboxId === folder.mailboxId && box.syncStatus === "failed",
-				),
-			{ timeoutMs: 90_000, what: `"${folderName}" to be kept` },
-		);
-		expect(await listServerSubjects(run.imapUser, folderName)).toHaveLength(
-			subjects.length,
-		);
-
-		const response = await api.deleteMailbox(run.accountId, folder.mailboxId, {
-			permanent: true,
-		});
-		expect(response.status).toBe(204);
 
 		// Folder and its mail are gone from the server — a deleted mailbox holds
 		// nothing to list, so its absence is the whole assertion.

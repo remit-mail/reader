@@ -1,4 +1,8 @@
-import type { AccountItem, MailboxItem } from "@remit/data-ports";
+import {
+	type AccountItem,
+	isSettledFolderStatus,
+	type MailboxItem,
+} from "@remit/data-ports";
 import { MailboxSyncStatus } from "@remit/domain-enums";
 import {
 	type AccessMode,
@@ -58,8 +62,9 @@ export const folderInAccount = <
 	});
 };
 
-const UNSETTLED_REASON: Partial<
-	Record<MailboxItem["syncStatus"], (path: string) => string>
+const UNSETTLED_REASON: Record<
+	Exclude<MailboxItem["syncStatus"], typeof MailboxSyncStatus.synced>,
+	(path: string) => string
 > = {
 	[MailboxSyncStatus.pending]: (path) =>
 		`“${path}” isn’t ready yet — the mail server hasn’t confirmed it.`,
@@ -76,13 +81,13 @@ export const settledFolder = <
 >(
 	target: M,
 ): Refusable<M> => {
-	const reason = UNSETTLED_REASON[target.syncStatus];
-	if (!reason) return accept(target);
+	const { mailboxId, fullPath, syncStatus } = target;
+	if (isSettledFolderStatus(syncStatus)) return accept(target);
 	return refuse({
 		kind: "NotSettled",
-		message: reason(target.fullPath),
-		mailboxId: target.mailboxId,
-		syncStatus: target.syncStatus,
+		message: UNSETTLED_REASON[syncStatus](fullPath),
+		mailboxId,
+		syncStatus,
 	});
 };
 

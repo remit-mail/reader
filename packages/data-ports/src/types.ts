@@ -364,10 +364,6 @@ export type CreateConfigImportInput = Omit<
 	completedAt?: ConfigImportItem["completedAt"];
 };
 
-export type UpdateConfigImportInput = Partial<
-	Pick<ConfigImportItem, "state" | "unresolvedRefs" | "completedAt">
->;
-
 export type UpsertAccountSettingInput = {
 	accountConfigId: string;
 	name: string;
@@ -603,6 +599,8 @@ export type UpdateMessageInput = Partial<
 export type PlacementPredicate = {
 	status?: MessageItem["status"] | readonly MessageItem["status"][];
 	syncStatus?: MessageItem["syncStatus"] | readonly MessageItem["syncStatus"][];
+	/** Whose `deleting` mark the row carries. */
+	abandonedMutation?: MessageItem["abandonedMutation"];
 	mailboxId?: string;
 	uid?: number;
 };
@@ -619,6 +617,11 @@ export type PlacementTransitionInput = {
 	uid?: number;
 	originalMailboxId?: string | null;
 	originalUid?: number | null;
+	/**
+	 * Lists the message there again, in the same batch: a hand-back that stopped
+	 * between the row and its listing would leave mail that no list shows.
+	 */
+	listedAt?: { mailboxId: string; uid: number };
 };
 
 export type MessageIdSource = {
