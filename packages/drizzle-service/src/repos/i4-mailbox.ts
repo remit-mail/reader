@@ -296,6 +296,25 @@ export class MailboxRepo implements IMailboxRepository {
 		return rowToMailbox(row);
 	}
 
+	async stampUnchanged(seen: MailboxItem, at: number): Promise<void> {
+		await this.db
+			.update(mailboxTable)
+			.set({
+				lastMessageSyncAt: at,
+				initialSyncCompletedAt: at,
+				updatedAt: Date.now(),
+			})
+			.where(
+				and(
+					eq(mailboxTable.accountId, seen.accountId),
+					eq(mailboxTable.mailboxId, seen.mailboxId),
+					eq(mailboxTable.fullPath, seen.fullPath),
+					eq(mailboxTable.cursorState, seen.cursorState),
+					eq(mailboxTable.lastMessageSyncAt, seen.lastMessageSyncAt),
+				),
+			);
+	}
+
 	async transition(
 		accountId: string,
 		mailboxId: string,

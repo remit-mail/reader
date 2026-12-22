@@ -149,20 +149,16 @@ describe("the STATUS sweep and the mailbox cursor", () => {
 });
 
 describe("a folder with nothing new", () => {
-	const settled = (path: string, overrides: Partial<MailboxItem> = {}) =>
-		seedMailbox(store, account, path, {
-			overrides: {
-				highestModseq: imap.highestModseq(path).toString(),
-				lastMessageSyncAt: 1,
-				initialSyncCompletedAt: 1,
-				...overrides,
-			},
-		});
-
 	it("is stamped as fully synced by the sweep itself", async () => {
 		imap.addFolder("INBOX");
 		imap.addFolder("Empty");
-		const empty = await settled("Empty");
+		const empty = await seedMailbox(store, account, "Empty", {
+			overrides: {
+				highestModseq: imap.highestModseq("Empty").toString(),
+				lastMessageSyncAt: 1,
+				initialSyncCompletedAt: 1,
+			},
+		});
 
 		await sweep();
 
@@ -171,30 +167,40 @@ describe("a folder with nothing new", () => {
 		assert.equal(after.initialSyncCompletedAt, after.lastMessageSyncAt);
 	});
 
-	it("is stamped with the server's count when the row changed mid-sweep", async () => {
-		imap.addFolder("INBOX");
-		imap.addFolder("Receipts");
-		imap.deliver("Receipts", eml({}));
-		const receipts = await settled("Receipts", {
-			uidNext: 2,
-			messageCount: 1,
-			unseenCount: 1,
-		});
-		const connection = imap.connection();
-		const status = connection.readMailboxStatus;
-		connection.readMailboxStatus = async (path) => {
-			if (path === "Receipts") {
-				await store.mailbox.update(account.accountId, receipts.mailboxId, {
-					messageCount: 0,
+	for (const order of ["before", "after"]) {
+		it(`keeps what message sync saved just ${order} the server answered STATUS`, async () => {
+			imap.addFolder("INBOX");
+			imap.addFolder("Empty");
+			const empty = await seedMailbox(store, account, "Empty", {
+				overrides: {
+					highestModseq: imap.highestModseq("Empty").toString(),
+					lastMessageSyncAt: 1,
+					initialSyncCompletedAt: 1,
+				},
+			});
+			const saveBatch = () =>
+				store.mailbox.update(account.accountId, empty.mailboxId, {
+					messageCount: 3,
+					highWaterMarkUid: 3,
+					lastSyncUid: 2,
+					lastMessageSyncAt: 2,
 				});
-			}
-			return status(path);
-		};
+			const connection = imap.connection();
+			const status = connection.readMailboxStatus;
+			let saved: MailboxItem | undefined;
+			connection.readMailboxStatus = async (path) => {
+				if (path !== "Empty") return status(path);
+				if (order === "before") saved = await saveBatch();
+				const answer = await status(path);
+				if (order === "after") saved = await saveBatch();
+				return answer;
+			};
 
-		await sweep(connection);
+			await sweep(connection);
 
-		assert.equal((await row(receipts)).messageCount, 1);
-	});
+			assert.deepEqual(await row(empty), saved);
+		});
+	}
 });
 
 describe("reconciling the folder list", () => {

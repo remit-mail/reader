@@ -486,12 +486,9 @@ export class MailboxSyncService {
 	};
 
 	/**
-	 * Bring an existing row in line with the server's STATUS.
-	 *
-	 * A folder with nothing new gets no message-sync job, so its round ends here
-	 * and this writes what that job would have: the count, and the stamps that
-	 * say when it was read. The web client deletes a folder it shows as empty
-	 * only once that stamp has moved.
+	 * Bring an existing row in line with the server's STATUS. A STATUS with
+	 * nothing new confirms the stored count and stamps the folder as synced, which
+	 * is what the web client's empty-folder delete waits for.
 	 */
 	private updateMailbox = async (
 		accountId: string,
@@ -549,18 +546,7 @@ export class MailboxSyncService {
 		const unsynced = hasChanges || isBehindServer(existing, status);
 
 		if (!unsynced) {
-			// The counts go with the stamps because `existing` was read before the
-			// sweep began: a job that finished since may have left another count on
-			// the row, and a fresh stamp on that count would vouch for it. The
-			// stamps are equal because an older `initialSyncCompletedAt` reads as an
-			// unfinished sync.
-			await this.mailboxService.update(accountId, existing.mailboxId, {
-				messageCount: status.messages,
-				unseenCount: status.unseen,
-				deletedCount: status.deletedCount,
-				lastMessageSyncAt: askedAt,
-				initialSyncCompletedAt: askedAt,
-			});
+			await this.mailboxService.stampUnchanged(existing, askedAt);
 		}
 
 		// Sync special-use attributes (handles migration of existing mailboxes)
