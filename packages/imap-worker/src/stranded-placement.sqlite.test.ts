@@ -32,6 +32,7 @@ import {
 	mail,
 	openStore,
 	type SeededMessage,
+	unnamedMail,
 	type World,
 } from "./test-helpers/test-world.js";
 
@@ -55,6 +56,7 @@ interface Arranged {
 
 const arrange = async (
 	seedIn: "inbox" | "trash" = "inbox",
+	options: { unnamed?: boolean } = {},
 ): Promise<Arranged> => {
 	const w = await store.world();
 	const inbox = await w.folder("INBOX");
@@ -63,7 +65,8 @@ const arrange = async (
 		specialUse: MailboxSpecialUse.Trash,
 	});
 	const siblingTravel = await w.siblingFolder("INBOX/Travel");
-	const message = await w.message(seedIn === "inbox" ? inbox : trash);
+	const seed = options.unnamed ? w.unnamedMessage : w.message;
+	const message = await seed(seedIn === "inbox" ? inbox : trash);
 	const seeded = await w.row(message.messageId);
 	return {
 		w,
@@ -672,6 +675,19 @@ describe("a uid-0 copy whose event is gone", () => {
 				isDeleted: false,
 			},
 		]);
+	});
+
+	it("binds the landed copy of a mail without a Message-ID", async () => {
+		const a = await arrange("inbox", { unnamed: true });
+		const copyId = await strandCopy(a);
+		const landedUid = a.w.imap.deliver(a.notifications.fullPath, unnamedMail());
+
+		await redriveCopy(a);
+
+		const copy = await a.w.row(copyId);
+		assert.equal(copy?.status, MessageStatus.active);
+		assert.equal(copy?.uid, landedUid);
+		assert.deepEqual(a.w.imap.uids(a.notifications.fullPath), [landedUid]);
 	});
 
 	it("finds the source of a copy in a thread longer than a page", async () => {

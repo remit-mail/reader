@@ -1,11 +1,7 @@
 import type { RemitClient } from "@remit/backend/client";
 import type { AccountItem, MessageItem } from "@remit/data-ports";
 import { trashMailboxAt } from "@remit/data-ports/folder-role";
-import {
-	deriveCopyMessageId,
-	deriveMessageId,
-	isValidMessageId,
-} from "@remit/data-ports/id";
+import { deriveCopyMessageId } from "@remit/data-ports/id";
 import { STRANDED_PLACEMENT_AFTER_MILLIS } from "@remit/data-ports/message-settlement";
 import { PATHLESS_MUTATION_EVENT_SCHEMA_VERSION } from "@remit/data-ports/mutation-events";
 import { MessageStatus, MessageSyncStatus } from "@remit/domain-enums";
@@ -52,8 +48,8 @@ type CopyRedrive =
 	| { kind: "wait" };
 
 /**
- * The message a uid-0 copy was made from: its id derives from the Message-ID
- * the copy's listing row carries, and the copy's own id derives from it.
+ * The message a uid-0 copy was made from: the copy's own id derives from it,
+ * and the copy carries its Date, so it is among the rows with that Date.
  */
 const copyRedriveFor = async (
 	client: StrandedPlacementRedriveDeps["client"],
@@ -65,18 +61,17 @@ const copyRedriveFor = async (
 		copy.messageId,
 	);
 	if (!listing) return { kind: "unresolvable", reason: "listing row missing" };
-	const header = listing.messageIdHeader;
-	if (!header || !isValidMessageId(header)) {
-		return { kind: "unresolvable", reason: "listing row has no Message-ID" };
-	}
-	const sourceId = deriveMessageId(account.accountId, header);
-	if (deriveCopyMessageId(sourceId, copy.mailboxId) !== copy.messageId) {
-		return {
-			kind: "unresolvable",
-			reason: "copy was not made from the message its Message-ID names",
-		};
-	}
-	const [source] = await client.message.get([sourceId]);
+	const source = (
+		await client.message.listIdentityCandidates(
+			account.accountConfigId,
+			account.accountId,
+			[listing.sentDate],
+			[],
+		)
+	).find(
+		(row) =>
+			deriveCopyMessageId(row.messageId, copy.mailboxId) === copy.messageId,
+	);
 	if (!source) return { kind: "unresolvable", reason: "source row missing" };
 	if (source.status === MessageStatus.deleted) {
 		return { kind: "unresolvable", reason: "source row deleted" };

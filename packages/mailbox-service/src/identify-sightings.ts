@@ -37,7 +37,7 @@ export interface ContentComparisonDeps {
  * The content hash of a stored mail. A row from before the hash existed has its
  * stored body hashed once, and keeps the result; one with no stored body has none.
  */
-const storedHashOf = async (
+export const storedHashOf = async (
 	deps: ContentComparisonDeps,
 	row: IdentityCandidate,
 ): Promise<string | undefined> => {

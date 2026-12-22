@@ -8,7 +8,12 @@ import {
 	MessageSyncStatus,
 } from "@remit/domain-enums";
 import type { MessageMoveEvent } from "../events.js";
-import { mail, openStore, type World } from "../test-helpers/test-world.js";
+import {
+	mail,
+	openStore,
+	unnamedMail,
+	type World,
+} from "../test-helpers/test-world.js";
 import { handleMessageMove } from "./message-move.js";
 
 let store: Awaited<ReturnType<typeof openStore>>;
@@ -31,14 +36,16 @@ interface Arranged {
 
 /** A message in INBOX, moved to Archive through the service the API calls. */
 const arrange = async (
-	options: { olderCopyInArchive?: boolean } = {},
+	options: { olderCopyInArchive?: boolean; unnamed?: boolean } = {},
 ): Promise<Arranged> => {
 	const w = await store.world();
 	const inbox = await w.folder("INBOX");
 	const archive = await w.folder("Archive", {
 		specialUse: MailboxSpecialUse.Archive,
 	});
-	const seeded = await w.message(inbox);
+	const seeded = options.unnamed
+		? await w.unnamedMessage(inbox)
+		: await w.message(inbox);
 	if (options.olderCopyInArchive) {
 		w.imap.deliver("Archive", mail(seeded.messageIdHeader));
 	}
@@ -109,6 +116,20 @@ describe("a message move", () => {
 		const copies = a.w.imap.uids("Archive", a.messageIdHeader);
 		assert.equal(copies.length, 2);
 		assert.equal((await a.w.row(a.messageId))?.uid, Math.max(...copies));
+	});
+
+	it("finds a mail without a Message-ID when the server sends no COPYUID", async () => {
+		const a = await arrange({ unnamed: true });
+		a.w.imap.uidplus = false;
+		a.w.imap.deliver("Archive", unnamedMail("another"), { uid: 7 });
+
+		await run(a);
+
+		const row = await a.w.row(a.messageId);
+		assert.deepEqual(a.w.imap.uids("Archive"), [7, 8]);
+		assert.equal(row?.uid, 8);
+		assert.equal(row?.mailboxId, a.archiveId);
+		assert.equal(row?.status, MessageStatus.active);
 	});
 
 	it("issues nothing when a redelivery finds the move already settled", async () => {

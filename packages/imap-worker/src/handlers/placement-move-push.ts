@@ -5,6 +5,8 @@ import {
 	isCursorRebuildNeeded,
 	isMessageGoneFromOpenMailbox,
 	MailboxCursorPausedError,
+	type MailFinder,
+	mailFinderFor,
 	resolveExhaustedPlacementMoveFailure,
 	restoreSourcePlacement,
 } from "@remit/mailbox-service";
@@ -19,9 +21,7 @@ import {
 	buildThreadMessageMoveUpdate,
 	emitMailboxResync,
 	emitMoveResync,
-	searchMailboxForHighestMessageIdUid,
 } from "./message-move.js";
-import { probeableMessageIdHeader } from "./probe-message-id.js";
 
 interface MoveOutcome {
 	kind: "moved" | "not-found" | "trycreate";
@@ -54,7 +54,7 @@ interface MoveOutcome {
  *   non-UIDPLUS server is a plausible SUCCESS, not evidence the message is
  *   gone (PR #1289 review finding 2) — deleting the local row on that
  *   ambiguity would be data loss. `not-found` is only returned once BOTH a
- *   destination Message-ID search (when the header is known) misses AND
+ *   destination search for the mail misses AND
  *   {@link isMessageGoneFromOpenMailbox} confirms the message absent from the
  *   source — a FETCH returning no row does not, on its own, confirm anything.
  */
@@ -64,7 +64,7 @@ export const attemptMove = async (
 	sourceMailboxPath: string,
 	destinationMailboxPath: string,
 	uid: number,
-	messageIdHeader: string | undefined,
+	findMail: MailFinder,
 ): Promise<MoveOutcome> => {
 	await sourceConnection.openBox(sourceMailboxPath, false);
 
@@ -91,21 +91,15 @@ export const attemptMove = async (
 
 	// Unconfirmed: either no COPYUID entry, or the server explicitly claimed
 	// "not found" — never trust either without independent verification. A
-	// message this MOVE delivered is the newest copy of that Message-ID at the
+	// message this MOVE delivered is the newest copy of that mail at the
 	// destination, so the probe binds to the highest matching uid (#1122).
 	// Unlike `confirmTrashMoveUid`, this probe is ungated: where the MOVE never
 	// ran and an older copy filed there earlier is the only match, the marker
-	// binds to that unrelated mail. Pre-existing, and not narrowed by taking the
+	// binds to that copy. Pre-existing, and not narrowed by taking the
 	// highest — the source is not asked first here, so nothing rules the case
 	// out.
-	if (messageIdHeader) {
-		const destinationUid = await searchMailboxForHighestMessageIdUid(
-			destinationConnection,
-			destinationMailboxPath,
-			messageIdHeader,
-		);
-		if (destinationUid) return { kind: "moved", newUid: destinationUid };
-	}
+	const search = await findMail(destinationConnection, destinationMailboxPath);
+	if ("uid" in search) return { kind: "moved", newUid: search.uid };
 
 	await sourceConnection.openBox(sourceMailboxPath, true);
 	if (!(await isMessageGoneFromOpenMailbox(sourceConnection, uid))) {
@@ -152,6 +146,7 @@ export const handlePlacementMovePush = async (
 		message: messageService,
 		threadMessage: threadMessageService,
 		placementMove: markerService,
+		storage: storageService,
 		secrets,
 	} = ctx.client;
 
@@ -312,8 +307,8 @@ export const handlePlacementMovePush = async (
 						sourceMailbox.fullPath,
 						destinationMailbox.fullPath,
 						message.uid,
-						await probeableMessageIdHeader(
-							threadMessageService,
+						mailFinderFor(
+							{ messageService, threadMessageService, storageService, log },
 							accountConfigId,
 							messageId,
 						),

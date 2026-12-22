@@ -1,6 +1,7 @@
 import assert from "node:assert";
 import { describe, it } from "node:test";
 import type { ThreadMessageItem } from "@remit/data-ports";
+import type { MailFinder } from "@remit/mailbox-service";
 import {
 	eml,
 	FakeImapServer,
@@ -8,7 +9,6 @@ import {
 import {
 	buildThreadMessageMoveUpdate,
 	probePausedPlacement,
-	searchMailboxForHighestMessageIdUid,
 } from "./message-move.js";
 
 const sourceMailboxId = "source-mailbox-id-aaaaaaaaa";
@@ -102,12 +102,20 @@ describe("probePausedPlacement — which folder a paused mutation left the messa
 			.filter((line) => /^(SELECT|EXAMINE) /.test(line))
 			.map((line) => line.split(" ")[1] ?? "");
 
+	const findMail: MailFinder = async (connection, path) => {
+		await connection.openBox(path, true);
+		const uids = await connection.search([["HEADER", "Message-ID", HEADER]]);
+		return uids.length === 0
+			? { kind: "Absent" }
+			: { kind: "Found", uid: Math.max(...uids) };
+	};
+
 	const probe = (
 		server: FakeImapServer,
 		input: Partial<Parameters<typeof probePausedPlacement>[1]> = {},
 	) =>
 		probePausedPlacement(server.connection(), {
-			messageIdHeader: HEADER,
+			findMail,
 			sourceMailboxPath: "INBOX",
 			destinationMailboxPath: "Archive",
 			...input,
@@ -147,70 +155,19 @@ describe("probePausedPlacement — which folder a paused mutation left the messa
 		assert.deepStrictEqual(opened(server), ["INBOX"]);
 	});
 
-	// A row with no Message-ID header cannot be asked about, and the server's
+	// A row nothing can be searched by cannot be asked about, and the server's
 	// silence is not an answer. `unprobeable` keeps that distinct from `gone`.
-	it("asks nothing at all when the row carries no Message-ID header", async () => {
+	it("says so when the row carries nothing to search by", async () => {
 		const server = serverHolding({ INBOX: [4] });
 
 		assert.deepStrictEqual(
-			await probe(server, { messageIdHeader: undefined }),
+			await probe(server, {
+				findMail: async () => ({ kind: "Unsearchable" }),
+			}),
 			{
 				kind: "unprobeable",
 			},
 		);
 		assert.deepStrictEqual(server.log, []);
-	});
-});
-
-describe("searchMailboxForHighestMessageIdUid — the probe that binds a move to a UID (#912)", () => {
-	const archiveHolding = (messages: Array<[uid: number, header: string]>) => {
-		const server = new FakeImapServer();
-		server.addFolder("Archive");
-		for (const [uid, header] of messages)
-			server.deliver("Archive", eml({ "Message-ID": header }), { uid: uid });
-		return server;
-	};
-
-	const search = (server: FakeImapServer, header: string) =>
-		searchMailboxForHighestMessageIdUid(server.connection(), "Archive", header);
-
-	it("asks the folder by Message-ID rather than by an interpolated string", async () => {
-		const server = archiveHolding([]);
-		const hostile = '<a"b@example.com>\r\nUID 1';
-
-		await search(server, hostile);
-
-		assert.deepStrictEqual(server.commands("SEARCH"), [
-			`SEARCH Archive ${JSON.stringify([["HEADER", "Message-ID", hostile]])}`,
-		]);
-	});
-
-	it("answers null, not another message's UID, when the folder holds no such message", async () => {
-		const server = archiveHolding([
-			[11, "<stranger-a@example.com>"],
-			[12, "<stranger-b@example.com>"],
-		]);
-
-		assert.strictEqual(await search(server, "<moved@example.com>"), null);
-	});
-
-	it("answers the UID of the message carrying that Message-ID", async () => {
-		const server = archiveHolding([
-			[11, "<stranger-a@example.com>"],
-			[12, "<moved@example.com>"],
-		]);
-
-		assert.strictEqual(await search(server, "<moved@example.com>"), 12);
-	});
-
-	// RFC 3501 does not order a SEARCH response, so the fresh copy is the
-	// highest uid returned rather than the last one returned.
-	it("takes the highest match whatever order the server lists them in", async () => {
-		const server = archiveHolding([
-			[40, "<moved@example.com>"],
-			[12, "<moved@example.com>"],
-		]);
-
-		assert.strictEqual(await search(server, "<moved@example.com>"), 40);
 	});
 });

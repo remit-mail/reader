@@ -16,6 +16,8 @@ import {
 	isCursorRebuildNeeded,
 	isMessageGoneFromOpenMailbox,
 	MailboxCursorPausedError,
+	type MailFinder,
+	mailFinderFor,
 	restoreSourcePlacement,
 } from "@remit/mailbox-service";
 import { isAccountDeleted } from "../account-check.js";
@@ -31,9 +33,7 @@ import {
 	emitMoveResync,
 	type PausedPlacement,
 	probePausedPlacement,
-	searchMailboxForHighestMessageIdUid,
 } from "./message-move.js";
-import { probeableMessageIdHeader } from "./probe-message-id.js";
 
 interface FolderPaths {
 	source: string;
@@ -79,14 +79,13 @@ export const deleteAllThreadMessagesForMessage = async (
  * gate survives #1122's switch to the highest matching uid and is not made
  * redundant by it — highest picks the fresh copy out of several only once a
  * fresh copy exists, and where the MOVE never ran every hit at the destination
- * is an older copy of the same Message-ID (a sieve `fileinto` + `keep`, a
- * multi-label store, a resend) that `deriveMessageId` folds into this one local
- * row. An ungated probe hands back that copy's uid, and Empty Trash then
+ * is an older copy of the same mail (a sieve `fileinto` + `keep`, a multi-label
+ * store). An ungated probe hands back that copy's uid, and Empty Trash then
  * expunges by it. The gate also closes the second half of #912: an empty
  * `uidMap` can mean the MOVE matched nothing at all.
  *
- * A row with no `messageIdHeader`, and a row that is already deleted, have
- * nothing to probe with; they are distinct verdicts because no redelivery can
+ * A row with neither a Message-ID nor a stored body, and a row that is already
+ * deleted, have nothing to probe with; they are distinct verdicts because no redelivery can
  * change either answer.
  */
 export type TrashMoveConfirmation =
@@ -100,8 +99,7 @@ const confirmTrashMoveUid = async (
 	sourceConnection: IImapConnection,
 	destinationConnection: IImapConnection,
 	messageService: Pick<IMessageRepository, "get">,
-	threadMessageService: Pick<IThreadMessageRepository, "findByMessageId">,
-	accountConfigId: string,
+	findMail: MailFinder,
 	messageId: string,
 	sourceMailboxPath: string,
 	destinationMailboxPath: string,
@@ -114,21 +112,17 @@ const confirmTrashMoveUid = async (
 
 	const [message] = await messageService.get([messageId]);
 	if (!message) return { outcome: "row-gone" };
-	const messageIdHeader = await probeableMessageIdHeader(
-		threadMessageService,
-		accountConfigId,
-		messageId,
-	);
-	if (!messageIdHeader) return { outcome: "unprobeable" };
 
-	const probedUid = await searchMailboxForHighestMessageIdUid(
-		destinationConnection,
-		destinationMailboxPath,
-		messageIdHeader,
-	);
-	return probedUid === null
-		? { outcome: "unconfirmed" }
-		: { outcome: "confirmed", uid: probedUid };
+	const search = await findMail(destinationConnection, destinationMailboxPath);
+	switch (search.kind) {
+		case "Found":
+		case "Rewritten":
+			return { outcome: "confirmed", uid: search.uid };
+		case "Absent":
+			return { outcome: "unconfirmed" };
+		case "Unsearchable":
+			return { outcome: "unprobeable" };
+	}
 };
 
 /**
@@ -152,6 +146,7 @@ export const handleMessageDelete = async (
 		message: messageService,
 		threadMessage: threadMessageService,
 		mailbox: mailboxService,
+		storage: storageService,
 		secrets,
 	} = ctx.client;
 
@@ -226,6 +221,12 @@ export const handleMessageDelete = async (
 		);
 		return;
 	}
+
+	const findMail = mailFinderFor(
+		{ messageService, threadMessageService, storageService, log },
+		account.accountConfigId,
+		messageId,
+	);
 
 	/**
 	 * Re-read the folders this delete touched. A move to trash has two; a
@@ -421,11 +422,7 @@ export const handleMessageDelete = async (
 
 		const placement: PausedPlacement = isProbeableTrashMove
 			? await probePausedPlacement(await getRawConnection(), {
-					messageIdHeader: await probeableMessageIdHeader(
-						threadMessageService,
-						account.accountConfigId,
-						messageId,
-					),
+					findMail,
 					sourceMailboxPath: paths.source,
 					destinationMailboxPath,
 				})
@@ -434,12 +431,11 @@ export const handleMessageDelete = async (
 		// A sighting in Trash is not proof this delete ran. The pause means the
 		// source's UIDVALIDITY has moved, so its "no" can be a recreated folder
 		// answering about mail it never held, and the hit can be an older copy of
-		// the same Message-ID — a sieve `fileinto` + `keep`, a resend — that
-		// `deriveMessageId` folds into this row; settling `moved` on it hands
+		// the same mail — a sieve `fileinto` + `keep`; settling `moved` on it hands
 		// Empty Trash a stranger's uid. `unprobeable` is silence, and silence
 		// settles nothing either (the rule `message-copy.ts` already applies).
 		// Both hand the row back on the source pair carrying `failed`: that is the
-		// set the source's own cursor rebuild walks and adjudicates by Message-ID,
+		// set the source's own cursor rebuild walks and adjudicates by envelope,
 		// which is the reconcile path (R2) Trash — not paused, no rebuild coming —
 		// does not have.
 		const unproven =
@@ -450,8 +446,8 @@ export const handleMessageDelete = async (
 				MessageSyncStatus.abandoned,
 				{ alert: "message_delete_paused_placement_unproven" },
 				placement.kind === "at-destination"
-					? "the destination holds this Message-ID but the source's uid axis has moved, so the sighting does not prove this delete ran"
-					: "no Message-ID header to ask either folder with",
+					? "the destination holds this mail but the source's uid axis has moved, so the sighting does not prove this delete ran"
+					: "no Message-ID and no stored body to ask either folder with",
 			);
 		} else {
 			// `gone` lands here with `at-source`: the source pair is the set the
@@ -557,7 +553,7 @@ export const handleMessageDelete = async (
 			metrics.imapFailure("MESSAGE_DELETE_TRASH_MOVE_UNCONFIRMED", "other", 1);
 			log.info(
 				context,
-				"Move to trash carries no Message-ID header to probe the destination with; settling on the source's answer alone",
+				"Move to trash has no Message-ID and no stored body to probe the destination with; settling on the source's answer alone",
 			);
 			await settleExhaustedDelete(
 				accountConfigId,
@@ -720,8 +716,7 @@ export const handleMessageDelete = async (
 									connection,
 									rawConnection,
 									messageService,
-									threadMessageService,
-									account.accountConfigId,
+									findMail,
 									messageId,
 									mailboxPath,
 									destinationMailboxPath,

@@ -8,6 +8,8 @@ import {
 	type IImapConnection,
 	isCursorRebuildNeeded,
 	MailboxCursorPausedError,
+	type MailSearch,
+	mailFinderFor,
 } from "@remit/mailbox-service";
 import { isAccountDeleted } from "../account-check.js";
 import type { ProcessContext } from "../context.js";
@@ -16,22 +18,7 @@ import type { MessageCopyEvent } from "../events.js";
 import { findMailboxRow } from "../mailbox-row.js";
 import { withOAuthLifecycle } from "../with-oauth-lifecycle.js";
 import { buildLifecycleDeps } from "../with-oauth-lifecycle-deps.js";
-import {
-	emitMoveResync,
-	searchMailboxForHighestMessageIdUid,
-} from "./message-move.js";
-import { probeableMessageIdHeader } from "./probe-message-id.js";
-
-/**
- * Where the destination says this copy is. `unprobeable` is the row that
- * carries no usable Message-ID header (drafts, automated senders and bounces
- * do arrive without one): the server was never
- * asked, so its silence says nothing.
- */
-export type CopyProbe =
-	| { kind: "confirmed"; uid: number }
-	| { kind: "absent" }
-	| { kind: "unprobeable" };
+import { emitMoveResync } from "./message-move.js";
 
 /**
  * Handle MESSAGE_COPY events.
@@ -68,6 +55,7 @@ export const handleMessageCopy = async (
 		message: messageService,
 		threadMessage: threadMessageService,
 		mailbox: mailboxService,
+		storage: storageService,
 		secrets,
 	} = ctx.client;
 
@@ -189,28 +177,24 @@ export const handleMessageCopy = async (
 			}
 			const destinationMailboxPath = destination.mailbox.fullPath;
 
-			// The copy row carries the source's Message-ID header, so the
-			// destination can be asked where this copy is. Always on the UNGUARDED
-			// handle: a `guardConnectionCursor` wrap is bound to the SOURCE mailbox
-			// snapshot alone, and opening the destination through it trips that
-			// mailbox into a rebuild.
+			// The copy row carries the source's envelope, size and content hash, so
+			// the destination can be asked where this copy is. Always on the
+			// UNGUARDED handle: a `guardConnectionCursor` wrap is bound to the SOURCE
+			// mailbox snapshot alone, and opening the destination through it trips
+			// that mailbox into a rebuild.
+			const findMail = mailFinderFor(
+				{ messageService, threadMessageService, storageService, log },
+				account.accountConfigId,
+				newMessageId,
+			);
+			//
+			// A copy leaves the original alone, so a mail there with other content is
+			// another mail, never this copy.
 			const probeDestination = async (
 				connection: IImapConnection,
-			): Promise<CopyProbe> => {
-				const messageIdHeader = await probeableMessageIdHeader(
-					threadMessageService,
-					account.accountConfigId,
-					newMessageId,
-				);
-				if (!messageIdHeader) return { kind: "unprobeable" };
-				const probedUid = await searchMailboxForHighestMessageIdUid(
-					connection,
-					destinationMailboxPath,
-					messageIdHeader,
-				);
-				return probedUid === null
-					? { kind: "absent" }
-					: { kind: "confirmed", uid: probedUid };
+			): Promise<MailSearch> => {
+				const search = await findMail(connection, destinationMailboxPath);
+				return search.kind === "Rewritten" ? { kind: "Absent" } : search;
 			};
 
 			const settleCopied = async (newUid: number): Promise<void> => {
@@ -284,19 +268,9 @@ export const handleMessageCopy = async (
 			// The server never answered where the copy is, so nothing here may
 			// delete a row that might describe real mail. The row is settled out of
 			// `moving` instead — `status: deleted` is the state this handler already
-			// writes for a copy that will not happen, and it keeps `holdsCopyOf`
-			// answering true so a sighting at the destination cannot drag the SOURCE
-			// row out of the folder it was copied from.
-			//
-			// The cost, paid deliberately: if that COPY did land, this row is the
-			// only one the copy will ever have — `holdsCopyOf` tests row existence
-			// alone (`message-sync.ts`), so no sync creates a second one — and
-			// `deleted` hides it. Real mail then sits at the destination on the
-			// server and invisible in the product until an operator acts on the
-			// alert. `settleNeverLanded` has the opposite property: it deletes only
-			// what the server denied holding, and a later sync re-projects anything
-			// that turns out to be there. Silence buys the safer half of one pair
-			// and the worse half of the other.
+			// writes for a copy that will not happen. If that COPY did land, the next
+			// sync of the destination lists it as a mail of its own, since a `deleted`
+			// row names no mail.
 			const settleBroken = async (reason: string): Promise<void> => {
 				// A transition, not a plain update (imap-mutations R3): the copy row
 				// is only this handler's to settle while its own placement is still
@@ -362,15 +336,15 @@ export const handleMessageCopy = async (
 					);
 				} else {
 					const probe = await probeDestination(await scope.getConnection());
-					if (probe.kind === "confirmed") {
+					if (probe.kind === "Found") {
 						await settleCopied(probe.uid);
-					} else if (probe.kind === "absent") {
+					} else if (probe.kind === "Absent") {
 						await settleNeverLanded(
 							"redelivered onto a paused source cursor, absent from destination",
 						);
 					} else {
 						await settleBroken(
-							"redelivered onto a paused source cursor with no Message-ID to ask the destination with",
+							"redelivered onto a paused source cursor with no Message-ID and no stored body to ask the destination with",
 						);
 					}
 				}
@@ -416,18 +390,18 @@ export const handleMessageCopy = async (
 					// A redelivery means the previous attempt threw, which does not
 					// mean its COPY failed — the tagged OK can be lost with the
 					// connection. Ask before copying again, or the retry is what
-					// duplicates the mail. `absent` is an answer the server gave, so
-					// copying again is safe; `unprobeable` is silence, and copying on
+					// duplicates the mail. `Absent` is an answer the server gave, so
+					// copying again is safe; `Unsearchable` is silence, and copying on
 					// silence is the duplicate this guard exists to prevent.
 					if (earlierAttempt) {
 						const earlier = await probeDestination(rawConnection);
-						if (earlier.kind === "confirmed") {
+						if (earlier.kind === "Found") {
 							await settleCopied(earlier.uid);
 							return;
 						}
-						if (earlier.kind === "unprobeable") {
+						if (earlier.kind === "Unsearchable") {
 							await settleBroken(
-								"redelivered with no Message-ID to ask the destination with",
+								"redelivered with no Message-ID and no stored body to ask the destination with",
 							);
 							return;
 						}
@@ -454,18 +428,18 @@ export const handleMessageCopy = async (
 					// evidence the server matched nothing (#1097). The destination is
 					// asked before any verdict, as `message-move.ts` does (#912, #979).
 					const probe = await probeDestination(rawConnection);
-					if (probe.kind === "confirmed") {
+					if (probe.kind === "Found") {
 						await settleCopied(probe.uid);
 						return;
 					}
-					if (probe.kind === "absent") {
+					if (probe.kind === "Absent") {
 						await settleNeverLanded(
 							"no COPYUID entry, absent from destination",
 						);
 						return;
 					}
 					await settleBroken(
-						"no COPYUID entry and no Message-ID to probe with",
+						"no COPYUID entry, and no Message-ID or stored body to probe with",
 					);
 				})
 				.catch(async (error: unknown) => {
@@ -542,11 +516,11 @@ export const handleMessageCopy = async (
 					// reached reaches no verdict: the probe throws and the record
 					// dead-letters with the row untouched.
 					const probe = await probeDestination(await scope.getConnection());
-					if (probe.kind === "confirmed") {
+					if (probe.kind === "Found") {
 						await settleCopied(probe.uid);
 						return;
 					}
-					if (probe.kind === "absent") {
+					if (probe.kind === "Absent") {
 						await settleNeverLanded(`retry exhausted: ${errorMessage}`);
 						return;
 					}

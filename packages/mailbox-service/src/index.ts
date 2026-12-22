@@ -109,6 +109,12 @@ export {
 	ruleNarrowing,
 } from "./filters/rule.js";
 export {
+	type FindMailDeps,
+	type MailFinder,
+	type MailSearch,
+	mailFinderFor,
+} from "./find-mail.js";
+export {
 	type FlagPushConfig,
 	type FlagPushEvent,
 	type FlagPushLogger,

@@ -11,7 +11,12 @@ import type {
 	MessageDeleteEvent,
 	MessageMoveEvent,
 } from "../events.js";
-import { mail, openStore, type World } from "../test-helpers/test-world.js";
+import {
+	mail,
+	openStore,
+	unnamedMail,
+	type World,
+} from "../test-helpers/test-world.js";
 import { handleMessageCopy } from "./message-copy.js";
 import { handleMessageDelete } from "./message-delete.js";
 import { handleMessageMove } from "./message-move.js";
@@ -37,12 +42,14 @@ interface Arranged {
 
 /** A message in INBOX, copied to Projects through the service the API calls. */
 const arrange = async (
-	options: { olderCopyInProjects?: boolean } = {},
+	options: { olderCopyInProjects?: boolean; unnamed?: boolean } = {},
 ): Promise<Arranged> => {
 	const w = await store.world();
 	const inbox = await w.folder("INBOX");
 	const projects = await w.folder("Projects");
-	const seeded = await w.message(inbox);
+	const seeded = options.unnamed
+		? await w.unnamedMessage(inbox)
+		: await w.message(inbox);
 	if (options.olderCopyInProjects) {
 		w.imap.deliver("Projects", mail(seeded.messageIdHeader));
 	}
@@ -129,6 +136,19 @@ describe("a message copy", () => {
 		assert.deepEqual(a.w.imap.commands("COPY"), []);
 		assert.equal(a.w.imap.uids("Projects", a.messageIdHeader).length, 1);
 		assert.equal((await a.w.row(a.copyId))?.status, MessageStatus.active);
+	});
+
+	it("finds the copy of a mail without a Message-ID after the server's answer was lost", async () => {
+		const a = await arrange({ unnamed: true });
+		a.w.imap.deliver("Projects", unnamedMail(), { uid: 7 });
+		a.w.imap.deliver("Projects", unnamedMail("another"), { uid: 8 });
+
+		await run(a, 2);
+
+		assert.deepEqual(a.w.imap.commands("COPY"), []);
+		const row = await a.w.row(a.copyId);
+		assert.equal(row?.uid, 7);
+		assert.equal(row?.status, MessageStatus.active);
 	});
 
 	it("issues nothing when a redelivery finds the copy already settled", async () => {

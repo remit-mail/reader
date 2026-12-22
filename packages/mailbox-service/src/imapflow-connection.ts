@@ -91,6 +91,8 @@ const VALUE_CRITERIA: Record<string, string> = {
 	SUBJECT: "subject",
 	SINCE: "since",
 	BEFORE: "before",
+	LARGER: "larger",
+	SMALLER: "smaller",
 };
 
 const unsupported = (criterion: unknown): Error =>

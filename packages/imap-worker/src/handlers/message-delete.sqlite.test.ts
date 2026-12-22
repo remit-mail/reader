@@ -9,7 +9,12 @@ import {
 	MessageSyncStatus,
 } from "@remit/domain-enums";
 import type { MessageDeleteEvent } from "../events.js";
-import { mail, openStore, type World } from "../test-helpers/test-world.js";
+import {
+	mail,
+	openStore,
+	unnamedMail,
+	type World,
+} from "../test-helpers/test-world.js";
 import { handleMessageDelete } from "./message-delete.js";
 
 let store: Awaited<ReturnType<typeof openStore>>;
@@ -36,14 +41,20 @@ interface Arranged {
  * leaves behind.
  */
 const arrange = async (
-	options: { permanent?: boolean; olderCopyInTrash?: boolean } = {},
+	options: {
+		permanent?: boolean;
+		olderCopyInTrash?: boolean;
+		unnamed?: boolean;
+	} = {},
 ): Promise<Arranged> => {
 	const w = await store.world();
 	const inbox = await w.folder("INBOX");
 	const trash = await w.folder("Trash", {
 		specialUse: MailboxSpecialUse.Trash,
 	});
-	const seeded = await w.message(inbox);
+	const seeded = options.unnamed
+		? await w.unnamedMessage(inbox)
+		: await w.message(inbox);
 	if (options.olderCopyInTrash)
 		w.imap.deliver("Trash", mail(seeded.messageIdHeader));
 
@@ -111,6 +122,20 @@ describe("a move to Trash", () => {
 		const copies = a.w.imap.uids("Trash", a.messageIdHeader);
 		assert.equal(copies.length, 2);
 		assert.equal((await a.w.row(a.messageId))?.uid, Math.max(...copies));
+	});
+
+	it("finds a mail without a Message-ID when the server sends no COPYUID", async () => {
+		const a = await arrange({ unnamed: true });
+		a.w.imap.uidplus = false;
+		a.w.imap.deliver("Trash", unnamedMail("another"), { uid: 7 });
+
+		await run(a);
+
+		const row = await a.w.row(a.messageId);
+		assert.deepEqual(a.w.imap.uids("Trash"), [7, 8]);
+		assert.equal(row?.uid, 8);
+		assert.equal(row?.mailboxId, a.trashId);
+		assert.equal(row?.status, MessageStatus.active);
 	});
 
 	// One Message-ID can have several server copies. A source that still holds

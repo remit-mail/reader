@@ -82,6 +82,21 @@ export const mail = (messageIdHeader: string): Buffer =>
 		"Content-Type": "text/plain; charset=utf-8",
 	});
 
+/**
+ * A message from a sender that gives it no Message-ID. Two bodies of one length
+ * make two mails that only their content tells apart.
+ */
+export const unnamedMail = (body = "the one"): Buffer =>
+	eml(
+		{
+			From: "Friend <friend@example.com>",
+			To: "Person <person@example.com>",
+			Date: "Tue, 14 Nov 2023 22:13:20 +0000",
+			Subject: "test",
+		},
+		body,
+	);
+
 export interface FolderOptions {
 	specialUse?: MailboxSpecialUseValue;
 	uidValidity?: number;
@@ -172,6 +187,8 @@ export interface World {
 		mailbox: MailboxItem,
 		options?: { messageIdHeader?: string; internalDate?: Date },
 	) => Promise<SeededMessage>;
+	/** A message without a Message-ID, synced and with its body stored. */
+	unnamedMessage: (mailbox: MailboxItem) => Promise<SeededMessage>;
 	row: (messageId: string) => Promise<MessageItem | undefined>;
 	threadRows: (
 		messageId: string,
@@ -298,15 +315,39 @@ const createWorld = async (
 		return created.mailbox;
 	};
 
-	const message = async (
-		mailbox: MailboxItem,
-		options: { messageIdHeader?: string; internalDate?: Date } = {},
-	): Promise<SeededMessage> => {
+	const message: World["message"] = (mailbox, options = {}) => {
 		const messageIdHeader =
 			options.messageIdHeader ?? `<${randomUUID()}@example.com>`;
-		const uid = imap.deliver(mailbox.fullPath, mail(messageIdHeader), {
+		return arrive(mailbox, mail(messageIdHeader), {
+			messageIdHeader,
 			internalDate: options.internalDate,
 		});
+	};
+
+	const unnamedMessage: World["unnamedMessage"] = async (mailbox) => {
+		const raw = unnamedMail();
+		const seeded = await arrive(mailbox, raw, { messageIdHeader: "" });
+		const stored = await client.storage.storeMessageBody({
+			accountConfigId,
+			accountId: account.accountId,
+			messageId: seeded.messageId,
+			content: raw,
+		});
+		await client.message.update(seeded.messageId, {
+			bodyStorageKey: stored.uri,
+		});
+		return seeded;
+	};
+
+	const arrive = async (
+		mailbox: MailboxItem,
+		raw: Buffer,
+		{
+			messageIdHeader,
+			internalDate,
+		}: { messageIdHeader: string; internalDate?: Date },
+	): Promise<SeededMessage> => {
+		const uid = imap.deliver(mailbox.fullPath, raw, { internalDate });
 		const baseline = {
 			connections: imap.connections,
 			commands: imap.log.length,
@@ -437,6 +478,7 @@ const createWorld = async (
 		folder,
 		siblingFolder,
 		message,
+		unnamedMessage,
 		row,
 		threadRows,
 		queued,

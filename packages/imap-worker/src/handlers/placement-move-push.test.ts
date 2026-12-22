@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
+import type { MailFinder } from "@remit/mailbox-service";
 import {
 	eml,
 	FakeImapServer,
@@ -21,11 +22,21 @@ const arrange = (
 	return server;
 };
 
+/** Finds the mail by its Message-ID; one with nothing to search by is never looked for. */
+const findMail: MailFinder = async (connection, path) => {
+	await connection.openBox(path, true);
+	const uids = await connection.search([["HEADER", "Message-ID", HEADER]]);
+	return uids.length === 0
+		? { kind: "Absent" }
+		: { kind: "Found", uid: Math.max(...uids) };
+};
+const unsearchable: MailFinder = async () => ({ kind: "Unsearchable" });
+
 const move = (
 	server: FakeImapServer,
-	header: string | undefined = HEADER,
+	finder = findMail,
 	source = server.connection(),
-) => attemptMove(source, server.connection(), "Junk", "INBOX", 42, header);
+) => attemptMove(source, server.connection(), "Junk", "INBOX", 42, finder);
 
 describe("attemptMove — the IMAP push (issue #1271)", () => {
 	it("moves the message and returns the uid from the COPYUID map", async () => {
@@ -110,7 +121,7 @@ describe("attemptMove — the IMAP push (issue #1271)", () => {
 		const source = server.connection();
 		source.fetchMessages = async () => [];
 
-		await assert.rejects(move(server, HEADER, source), /unresolved/);
+		await assert.rejects(move(server, findMail, source), /unresolved/);
 	});
 
 	it("answers not-found once neither folder holds the message", async () => {
@@ -120,18 +131,18 @@ describe("attemptMove — the IMAP push (issue #1271)", () => {
 		assert.equal((await move(server)).kind, "not-found");
 	});
 
-	it("falls back to the source alone without a Message-ID, and still never settles while it holds the message", async () => {
+	it("falls back to the source alone with nothing to search by, and still never settles while it holds the message", async () => {
 		const server = arrange();
 		server.uidplus = false;
 		server.ignoreNext.add("MOVE");
 
-		await assert.rejects(move(server, undefined));
+		await assert.rejects(move(server, unsearchable));
 	});
 
-	it("answers not-found without a Message-ID once the source no longer holds the message", async () => {
+	it("answers not-found with nothing to search by once the source no longer holds the message", async () => {
 		const server = arrange({ inJunk: false });
 		server.uidplus = false;
 
-		assert.equal((await move(server, undefined)).kind, "not-found");
+		assert.equal((await move(server, unsearchable)).kind, "not-found");
 	});
 });

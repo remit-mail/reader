@@ -17,6 +17,7 @@ import type { FlagPushEvent, PlacementMovePushEvent } from "../events.js";
 import {
 	openStore,
 	type SeededMessage,
+	unnamedMail,
 	type World,
 } from "../test-helpers/test-world.js";
 import { FLAG_PUSH_DEFER_MAX_MS, handleFlagPush } from "./flag-push.js";
@@ -40,11 +41,15 @@ interface Arranged {
 	placement: PlacementMoveService;
 }
 
-const arrange = async (): Promise<Arranged> => {
+const arrange = async (
+	options: { unnamed?: boolean } = {},
+): Promise<Arranged> => {
 	const w = await store.world();
 	const inbox = await w.folder("INBOX");
 	const junk = await w.folder("Junk", { specialUse: MailboxSpecialUse.Junk });
-	const message = await w.message(inbox);
+	const message = options.unnamed
+		? await w.unnamedMessage(inbox)
+		: await w.message(inbox);
 	const placement = new PlacementMoveService({
 		messageService: w.client.message,
 		threadMessageService: w.client.threadMessage,
@@ -248,6 +253,21 @@ describe("a placement move push", () => {
 			await a.w.client.placementMove.find(a.message.messageId),
 			null,
 		);
+	});
+
+	it("finds a mail without a Message-ID when the server sends no COPYUID", async () => {
+		const a = await arrange({ unnamed: true });
+		const event = await moveToJunk(a);
+		a.w.imap.uidplus = false;
+		a.w.imap.deliver("Junk", unnamedMail("another"), { uid: 7 });
+
+		await pushMove(a, event);
+
+		const row = await a.w.row(a.message.messageId);
+		assert.deepEqual(a.w.imap.uids("Junk"), [7, 8]);
+		assert.equal(row?.uid, 8);
+		assert.equal(row?.mailboxId, a.junk.mailboxId);
+		assert.equal(row?.status, MessageStatus.active);
 	});
 
 	it("drops the marker without connecting when a newer move took the message elsewhere", async () => {

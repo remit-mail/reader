@@ -446,6 +446,19 @@ export class FakeImapConnection implements IImapConnection {
 					first[2],
 			);
 		}
+		const [larger, smaller] = rest;
+		if (
+			rest.length === 2 &&
+			Array.isArray(larger) &&
+			Array.isArray(smaller) &&
+			larger[0] === "LARGER" &&
+			smaller[0] === "SMALLER"
+		) {
+			return all.filter((uid) => {
+				const size = folder.messages.get(uid)?.raw.length ?? 0;
+				return size > Number(larger[1]) && size < Number(smaller[1]);
+			});
+		}
 		throw new Error(
 			`the fake server does not answer SEARCH ${JSON.stringify(criteria)}`,
 		);
