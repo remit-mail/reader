@@ -15,6 +15,7 @@ import {
 	confirmDepartures,
 	type Departures,
 	type ExternalMoveLogger,
+	stillHeld,
 } from "./external-move.js";
 import {
 	canonicalRowId,
@@ -118,6 +119,7 @@ export const matchContent = async <T extends StoredMail>(
  * - `ListedElsewhere`: the mail has its row in another folder and keeps it there.
  * - `Moved`: this row's mail is here now.
  * - `NewMail`: no row holds it; it takes this id.
+ * - `Left`: the mail is no longer in this folder, so there is nothing to write.
  * - `NotYet`: the UID waits for the next round.
  */
 export type SightingIdentity =
@@ -125,6 +127,7 @@ export type SightingIdentity =
 	| { kind: "ListedElsewhere"; messageId: string }
 	| { kind: "Moved"; row: IdentityCandidate }
 	| { kind: "NewMail"; messageId: string }
+	| { kind: "Left" }
 	| { kind: "NotYet" };
 
 export interface IdentifySightingsDeps {
@@ -174,8 +177,8 @@ const groupByUid = (rows: MessageItem[]): Map<number, MessageItem[]> => {
  * undecided.
  *
  * It runs between the batch FETCH and the save, in that position on purpose: it
- * SELECTs other folders on the one connection this sync has, and opens this one
- * again before it returns.
+ * SELECTs other folders on the one connection this sync has. This folder is
+ * asked last, so it is the open one when this returns.
  */
 export const identifySightings = async (
 	deps: IdentifySightingsDeps,
@@ -197,16 +200,16 @@ export const identifySightings = async (
 
 	// Newest first, so of two equal mails the one a move just brought is taken
 	// for it.
-	const unknown = batch
+	const unlisted = batch
 		.filter((mail) => !known.has(mail.uid))
 		.sort((a, b) => b.uid - a.uid);
-	if (unknown.length === 0) return { identities, bodiesDownloaded: 0 };
+	if (unlisted.length === 0) return { identities, bodiesDownloaded: 0 };
 
 	const candidates = await deps.messageService.listIdentityCandidates(
 		accountConfigId,
 		accountId,
-		unknown.map((mail) => mail.sentDate),
-		unknown.flatMap((mail) => canonicalRowId(accountId, mail) ?? []),
+		unlisted.map((mail) => mail.sentDate),
+		unlisted.flatMap((mail) => canonicalRowId(accountId, mail) ?? []),
 	);
 	const knownIds = new Set(
 		[...known.values()].flat().map((row) => row.messageId),
@@ -220,15 +223,24 @@ export const identifySightings = async (
 		candidates.filter(
 			(row) =>
 				!knownIds.has(row.messageId) &&
-				unknown.some((mail) => couldBeSameMail(mail, row)),
+				unlisted.some((mail) => couldBeSameMail(mail, row)),
 		),
 	);
 
 	let departures: Departures = { departed: new Set(), held: new Set() };
 	if (open.size > 0 && !folder.holdsEverything) {
 		departures = await confirmDepartures(deps, accountId, mailbox, [...open]);
-		await deps.connection.openBox(mailbox.fullPath);
 	}
+	if (open.size > 0) {
+		const contested = unlisted
+			.filter((mail) => [...open].some((row) => couldBeSameMail(mail, row)))
+			.map((mail) => mail.uid);
+		const held = await stillHeld(deps.connection, mailbox, contested);
+		for (const uid of contested) {
+			if (!held.has(uid)) identities.set(uid, { kind: "Left" });
+		}
+	}
+	const unknown = unlisted.filter((mail) => !identities.has(mail.uid));
 
 	let bodiesDownloaded = 0;
 	const download = (uid: number) => async () => {

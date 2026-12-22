@@ -162,9 +162,10 @@ export interface SyncedMessage {
  * Wrapper outcome for a single message in the batch. A `failed` outcome means
  * the save threw (and was caught) — its UID must NOT advance the watermark, so
  * the message is re-fetched and retried on the next cycle. A `saved` outcome
- * with a `null` result is a UID this round finished with but has no body to
- * sync for: a mail whose row stands in another folder, or a change applied to an
- * existing row.
+ * names the rows the mail was written to. One without rows is a UID this round
+ * finished with but has no body to sync for: a mail whose row stands in another
+ * folder, a change applied to an existing row, or a mail that left the folder
+ * since it was fetched.
  *
  * A `waiting` outcome left this folder without a row for a mail it holds: the
  * identity of the mail was not decided, or the row changed between that
@@ -173,7 +174,7 @@ export interface SyncedMessage {
  * holds that no row lists is invisible.
  */
 type BatchOutcome =
-	| { kind: "saved"; uid: number; result: SyncedMessage | null }
+	| { kind: "saved"; uid: number; rows: SyncedMessage[] }
 	| { kind: "waiting"; uid: number }
 	| { kind: "failed"; uid: number };
 
@@ -221,9 +222,7 @@ const syncedUidsOf = (outcomes: BatchOutcome[]): number[] =>
 
 /** What body sync has work for: the rows this round saved into this folder. */
 const syncedMessagesOf = (outcomes: BatchOutcome[]): SyncedMessage[] =>
-	outcomes.flatMap((outcome) =>
-		outcome.kind === "saved" && outcome.result !== null ? [outcome.result] : [],
-	);
+	outcomes.flatMap((outcome) => (outcome.kind === "saved" ? outcome.rows : []));
 
 const saveFailedUidsOf = (outcomes: BatchOutcome[]): number[] =>
 	outcomes.flatMap((outcome) =>
@@ -386,16 +385,12 @@ export class MessageSyncService {
 			return emptySyncResult();
 		}
 
-		if (
-			await this.restoreMissingStructure(
-				{ ...mailbox, uidValidity: box.uidvalidity },
-				accountId,
-				accountConfigId,
-				batchSize,
-			)
-		) {
-			await connection.openBox(mailboxPath);
-		}
+		await this.restoreMissingStructure(
+			{ ...mailbox, uidValidity: box.uidvalidity },
+			accountId,
+			accountConfigId,
+			batchSize,
+		);
 
 		const cursor = parseChangeCursor(mailbox.highestModseq);
 		if (hasChangeCursor(cursor) && connection.supportsCondstore()) {
@@ -1114,29 +1109,35 @@ export class MessageSyncService {
 		const { uid } = msg;
 		const landed = (messageId: string, saved: boolean): BatchOutcome =>
 			saved
-				? { kind: "saved", uid, result: { messageId, uid } }
+				? { kind: "saved", uid, rows: [{ messageId, uid }] }
 				: { kind: "waiting", uid };
 
 		switch (identity.kind) {
 			case "NotYet":
 				return { kind: "waiting", uid };
+			case "Left":
+				return { kind: "saved", uid, rows: [] };
 			case "ListedElsewhere":
 				await this.applyFlagsTo(round, identity.messageId, msg.flags);
-				return { kind: "saved", uid, result: null };
+				return { kind: "saved", uid, rows: [] };
 			case "Known": {
-				let outcome: BatchOutcome = { kind: "saved", uid, result: null };
+				const written: SyncedMessage[] = [];
+				let waiting = false;
 				for (const { messageId, status } of identity.rows) {
 					const listed = await this.applyFlagsTo(round, messageId, msg.flags);
 					if (listed && known === "FlagsOnly") continue;
 					// A permanent delete of the release before took its row off the list.
 					// The worker gives that delete back, and only then it is listed again.
 					if (!listed && status === MessageStatus.deleting) continue;
-					outcome = landed(
-						messageId,
-						await this.saveMessage(round, msg, messageId, { kind: "Keep" }),
-					);
+					if (await this.saveMessage(round, msg, messageId, { kind: "Keep" })) {
+						written.push({ messageId, uid });
+					} else {
+						waiting = true;
+					}
 				}
-				return outcome;
+				return waiting
+					? { kind: "waiting", uid }
+					: { kind: "saved", uid, rows: written };
 			}
 			case "Moved": {
 				const { messageId, status, mailboxId, uid: from } = identity.row;
@@ -1348,22 +1349,22 @@ export class MessageSyncService {
 	 * the lost row only on the mail server — are fetched again by UID and saved
 	 * through the same path as any other sighting, which writes their parts. No
 	 * watermark moves: these UIDs are already behind them. Each leaves the queue
-	 * once saved or once the server returns no usable row for it, whatever
-	 * parts came back; only a failed save keeps it for the next round. Resolves
-	 * `true` when it touched the connection, which the probe of departures may
-	 * have left on another folder.
+	 * once its own row was saved or once the server returns no usable row for it,
+	 * whatever parts came back. A repair whose save failed, whose row has to wait
+	 * or whose mail moved meanwhile stays queued, and the queue follows a message
+	 * to its new folder.
 	 */
 	private async restoreMissingStructure(
 		mailbox: MailboxItem,
 		accountId: string,
 		accountConfigId: string,
 		batchSize: number,
-	): Promise<boolean> {
+	): Promise<void> {
 		const queued = await this.envelopeService.listQueuedStructureRefetches(
 			mailbox.mailboxId,
 			batchSize,
 		);
-		if (queued.length === 0) return false;
+		if (queued.length === 0) return;
 
 		const applicable = (
 			await this.fetchMessageBatch(queued.map(({ uid }) => uid))
@@ -1375,26 +1376,22 @@ export class MessageSyncService {
 			applicable,
 			"Rewrite",
 		);
-		const failedUids = new Set(
-			outcomes.flatMap((outcome) =>
-				outcome.kind === "failed" ? [outcome.uid] : [],
-			),
+		const served = new Set(applicable.map(({ uid }) => uid));
+		const saved = new Set(
+			syncedMessagesOf(outcomes).map(({ messageId }) => messageId),
 		);
-		await this.envelopeService.clearStructureRefetches(
-			queued
-				.filter(({ uid }) => !failedUids.has(uid))
-				.map(({ messageId }) => messageId),
-		);
+		const settled = queued
+			.filter(({ messageId, uid }) => saved.has(messageId) || !served.has(uid))
+			.map(({ messageId }) => messageId);
+		await this.envelopeService.clearStructureRefetches(settled);
 		this.log.info(
 			{
 				mailboxId: mailbox.mailboxId,
 				requested: queued.length,
-				saved: outcomes.length - failedUids.size,
-				failed: failedUids.size,
+				settled: settled.length,
 			},
 			"Re-read the structure of messages the forwarded-message repair queued",
 		);
-		return true;
 	}
 
 	/**

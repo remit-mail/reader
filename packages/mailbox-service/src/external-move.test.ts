@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { afterEach, beforeEach, describe, it } from "node:test";
 import type { AccountItem, MailboxItem } from "@remit/data-ports";
-import { confirmDepartures } from "./external-move.js";
+import { confirmDepartures, stillHeld } from "./external-move.js";
 import { eml, FakeImapServer, imapError } from "./test-helpers/fake-imap.js";
 import {
 	openStore,
@@ -159,5 +159,28 @@ describe("whether a mail left the folder its row points at", () => {
 
 		assert.equal(observed.departed.size, 0);
 		assert.equal(observed.held.size, 0);
+	});
+});
+
+describe("whether a fetched mail is still in its folder", () => {
+	// An open session need not have heard that a mail left, so the answer of one
+	// that is only opened again may be old.
+	it("selects the folder again, though it is the open one", async () => {
+		const connection = imap.connection();
+		await connection.openBox("INBOX");
+		const { openBox } = connection;
+		const reselected: unknown[] = [];
+		connection.openBox = async (path, readOnly, reselect?: boolean) => {
+			reselected.push(reselect);
+			return openBox(path, readOnly);
+		};
+		const stays = imap.deliver("INBOX", eml({}));
+		const leaves = imap.deliver("INBOX", eml({}));
+		imap.expunge("INBOX", leaves);
+
+		const held = await stillHeld(connection, inbox, [stays, leaves]);
+
+		assert.deepEqual([...held], [stays]);
+		assert.deepEqual(reselected, [true]);
 	});
 });

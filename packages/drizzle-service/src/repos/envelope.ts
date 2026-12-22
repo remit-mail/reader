@@ -33,6 +33,7 @@ import {
 	toMessageReferenceItem,
 	toRawMessageStorageItem,
 } from "./mappers.js";
+import { standsIn } from "./message.js";
 
 type DB = RepositoryDb;
 
@@ -182,7 +183,7 @@ export class DrizzleEnvelopeRepository implements IEnvelopeRepository {
 				messageTable,
 				eq(messageTable.messageId, bodyStructureRefetchTable.messageId),
 			)
-			.where(eq(messageTable.mailboxId, mailboxId))
+			.where(standsIn(mailboxId))
 			.orderBy(messageTable.uid)
 			.limit(limit);
 	}

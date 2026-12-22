@@ -108,10 +108,59 @@ export const confirmDepartures = async (
  * its own reason and each leaving the sightings to come back next round.
  */
 type SourceAnswer =
-	| { kind: "holds"; path: string; held: Set<number> }
+	| FolderAnswer
 	| { kind: "copiesEverything"; path: string }
-	| { kind: "rekeyed"; path: string; stored: number; served: number }
 	| { kind: "closed"; path: string; reason: string };
+
+type FolderAnswer =
+	| { kind: "holds"; path: string; held: Set<number> }
+	| { kind: "rekeyed"; path: string; stored: number; served: number };
+
+/**
+ * Which of these uids the folder holds now. It is selected again even when it is
+ * open, because an open session keeps answering for mail that has left.
+ *
+ * A folder on a different UIDVALIDITY axis holds no uid these can be compared
+ * against, so its message set is evidence of nothing (RFC 9051 2.3.1.1).
+ */
+const askFolder = async (
+	connection: DepartureProbeDeps["connection"],
+	{ fullPath: path, uidValidity }: MailboxItem,
+	uids: readonly number[],
+): Promise<FolderAnswer> => {
+	const { uidvalidity: served } = await connection.openBox(path, true, true);
+	if (served !== uidValidity) {
+		return { kind: "rekeyed", path, stored: uidValidity, served };
+	}
+	const held = await connection.search(["UNDELETED", ["UID", uids.join(",")]]);
+	return { kind: "holds", path, held: new Set(held) };
+};
+
+/**
+ * Which of these fetched uids are still in the folder they were fetched from.
+ *
+ * A move can land between a round's FETCH and its read of the rows. The row then
+ * says the mail is elsewhere, and the mail in hand is not there any more. So the
+ * folder is asked again after the rows were read, and it is left open.
+ *
+ * `folder` has the UIDVALIDITY the FETCH ran on. A folder that was recreated
+ * since then says nothing about the mail in hand, and neither does any other
+ * mail of the round have a uid there. The error fails the round before it writes,
+ * the queue sends it again, and its cursor check starts the rebuild.
+ */
+export const stillHeld = async (
+	connection: DepartureProbeDeps["connection"],
+	folder: MailboxItem,
+	uids: readonly number[],
+): Promise<Set<number>> => {
+	const answer = await askFolder(connection, folder, uids);
+	if (answer.kind === "rekeyed") {
+		throw new Error(
+			`Mailbox ${folder.mailboxId} was recreated while a sync round ran: its UIDVALIDITY went from ${answer.stored} to ${answer.served}`,
+		);
+	}
+	return answer.held;
+};
 
 const readSource = async (
 	deps: DepartureProbeDeps,
@@ -136,34 +185,18 @@ const readSource = async (
 	// written and now is ordinary — reader shares its mailboxes — and the sync of
 	// the folder that sighted these messages must survive it. Any other failure
 	// says nothing about the folder and fails the round, which the queue retries.
-	const box = await deps.connection
-		.openBox(source.fullPath, true)
-		.catch((error: unknown) => {
-			if (isFolderClosedUpstream(error)) return upstreamFailureReason(error);
-			throw error;
-		});
-	if (typeof box === "string") {
-		return { kind: "closed", path: source.fullPath, reason: box };
-	}
-
-	// A source folder on a different UIDVALIDITY axis holds no uid these rows can
-	// be compared against, so its message set is evidence of nothing (RFC 9051
-	// 2.3.1.1). The cursor rebuild re-keys that folder; until it has, the
-	// rows stay undecided and the sightings come back next round.
-	if (box.uidvalidity !== source.uidValidity) {
+	return askFolder(
+		deps.connection,
+		source,
+		rows.map((row) => row.uid),
+	).catch((error: unknown): SourceAnswer => {
+		if (!isFolderClosedUpstream(error)) throw error;
 		return {
-			kind: "rekeyed",
+			kind: "closed",
 			path: source.fullPath,
-			stored: source.uidValidity,
-			served: box.uidvalidity,
+			reason: upstreamFailureReason(error),
 		};
-	}
-
-	const held = await deps.connection.search([
-		"UNDELETED",
-		["UID", rows.map((row) => row.uid).join(",")],
-	]);
-	return { kind: "holds", path: source.fullPath, held: new Set(held) };
+	});
 };
 
 const askSource = async (
