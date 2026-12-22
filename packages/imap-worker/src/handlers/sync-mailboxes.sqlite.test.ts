@@ -5,6 +5,8 @@ import {
 	ConnectionState,
 	SyncPhase,
 } from "@remit/domain-enums";
+import { sqliteDatabasePathsFromEnv } from "@remit/drizzle-service";
+import { openSqlite } from "@remit/drizzle-service/sqlite";
 import { RefreshTokenError } from "@remit/mail-oauth-service";
 import { encryptRefreshToken } from "@remit/mailbox-service/account-credentials";
 import { MailConnectionError } from "@remit/mailbox-service/types";
@@ -342,11 +344,19 @@ describe("which folders a round enqueues", () => {
 			lastMessageSyncAt: 1,
 			initialSyncCompletedAt: 1,
 		});
-		t.mock.method(
-			world.client.envelope,
-			"listStructureRefetchMailboxIds",
-			async () => [sent.mailboxId],
+		const [message] = await world.client.message.listAllByMailbox(
+			sent.mailboxId,
 		);
+		const store = openSqlite({
+			filename: sqliteDatabasePathsFromEnv().mail,
+			mode: "open",
+		});
+		store.sqlite
+			.prepare(
+				"INSERT INTO body_structure_refetch (message_id, created_at, updated_at) VALUES (?, 1, 1)",
+			)
+			.run(message.messageId);
+		store.close();
 
 		await syncMailboxes(
 			{ ...discoveryEvent(accountId), explicitRequest: false },
