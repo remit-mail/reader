@@ -65,14 +65,13 @@ export interface DepartureVerdicts {
 	 */
 	departed: Set<string>;
 	/**
-	 * Placements the source folder still holds while the sighted folder holds the
-	 * message too. A sighting elsewhere of one of these is the same message living
-	 * in a second folder, not a move.
+	 * Placements the source folder still holds. A sighting elsewhere of one of
+	 * these is the same message living in a second folder, not a move.
 	 */
 	held: Set<string>;
 	/**
-	 * Placements a verdict was reached for at all: departed, still held, or held
-	 * behind a sighting that has since gone. A contested sighting outside this set was not decided — the source could not
+	 * Placements a verdict was reached for at all, departed or still held. A
+	 * contested sighting outside this set was not decided — the source could not
 	 * be asked, or the row has moved since it was — and its uid is held back from
 	 * the watermark so the next round serves the sighting again. Without that a
 	 * single unanswerable round would leave the row mispointed until a cursor
@@ -84,6 +83,14 @@ export interface DepartureVerdicts {
 	 * or contested with no verdict. Every other sighting changes no placement.
 	 */
 	needsSave: Set<string>;
+	/**
+	 * Fetched uids of messages whose row names another folder, that the sighted
+	 * folder did not vouch for when it was asked again. Such a sighting touches no
+	 * row. `gone` has left the folder, so the round is finished with it. `rekeyed`
+	 * means the folder is on another UIDVALIDITY axis than the FETCH, so the uid
+	 * is held back.
+	 */
+	stale: Map<number, "gone" | "rekeyed">;
 }
 
 /** A message the round fetched, and its uid in the folder it was fetched from. */
@@ -126,19 +133,22 @@ export interface DepartureProbeDeps {
  * UNDELETED uids only: a client that moves by COPY plus `\Deleted` leaves the
  * original flagged until an expunge, and that original has already left.
  *
- * One SEARCH per source folder per batch, and no IMAP at all when nothing is
- * contested — which is every round on an account whose folders do not overlap.
+ * One SEARCH per source folder per batch and one for the sighted folder, and no
+ * IMAP at all when every row names the sighted folder — which is every round on
+ * an account whose folders do not overlap and that has no move under way.
  *
- * "Still here" makes a copy only while the sighted folder holds the message too.
- * Reader's own move can land between this round's FETCH and the read of the row:
- * the row then names the destination, which does hold the message, and the
- * sighting is of the uid the move took away. So the sighted folder is asked
- * again, after the row was read, before anything is called a copy.
+ * The sighting itself can be out of date too. A move can land between this
+ * round's FETCH and the read of the row: the row then names the destination, and
+ * the sighting is of a uid the message no longer has. So the sighted folder is
+ * asked the same question, after the row was read, about every fetched uid whose
+ * row names another folder. The answer is kept per uid, because one folder can
+ * hold two deliveries that share a Message-ID.
  */
 export const confirmDepartures = async (
 	deps: DepartureProbeDeps,
 	accountId: string,
 	sightedIn: MailboxItem,
+	fetchedUidValidity: number,
 	sightings: Sighting[],
 ): Promise<DepartureVerdicts> => {
 	const verdicts: DepartureVerdicts = {
@@ -146,8 +156,11 @@ export const confirmDepartures = async (
 		held: new Set<string>(),
 		settled: new Set<string>(),
 		needsSave: new Set<string>(),
+		stale: new Map<number, "gone" | "rekeyed">(),
 	};
-	if (sightings.length === 0) return verdicts;
+	if (sightings.length === 0 || isVirtualCopyMailbox(sightedIn)) {
+		return verdicts;
+	}
 
 	const stored = await deps.messageService.get(
 		sightings.map((sighting) => sighting.messageId),
@@ -160,7 +173,6 @@ export const confirmDepartures = async (
 	const contested = stored.filter(
 		(row) => row.uid > 0 && sightingContestsPlacement(sightedIn, row),
 	);
-	if (contested.length === 0) return verdicts;
 
 	const bySource = new Map<string, MessageItem[]>();
 	for (const row of contested) {
@@ -190,38 +202,60 @@ export const confirmDepartures = async (
 		}
 	}
 
-	await dropGoneSightings(deps, sightedIn, sightings, contested, verdicts);
+	const elsewhere = new Set(
+		stored
+			.filter((row) => row.mailboxId !== sightedIn.mailboxId)
+			.map((row) => row.messageId),
+	);
+	const uids = sightings.flatMap(({ messageId, uid }) =>
+		elsewhere.has(messageId) ? [uid] : [],
+	);
+	if (uids.length === 0) return verdicts;
+
+	const answer = await askFolder(
+		deps.connection,
+		sightedIn.fullPath,
+		fetchedUidValidity,
+		uids,
+	);
+	for (const uid of uids) {
+		if (answer.kind === "rekeyed") verdicts.stale.set(uid, "rekeyed");
+		else if (!answer.held.has(uid)) verdicts.stale.set(uid, "gone");
+	}
 	return verdicts;
 };
 
-const dropGoneSightings = async (
-	deps: DepartureProbeDeps,
-	sightedIn: MailboxItem,
-	sightings: Sighting[],
-	contested: MessageItem[],
-	verdicts: DepartureVerdicts,
-): Promise<void> => {
-	const heldKeys = new Map(
-		contested
-			.map((row): [string, string] => [
-				row.messageId,
-				placementKey(row.messageId, row.mailboxId, row.uid),
-			])
-			.filter(([, key]) => verdicts.held.has(key)),
-	);
-	if (heldKeys.size === 0) return;
+type FolderAnswer =
+	| { kind: "holds"; path: string; held: Set<number> }
+	| { kind: "rekeyed"; path: string; stored: number; served: number };
 
-	const asked = sightings.filter(({ messageId }) => heldKeys.has(messageId));
-	await deps.connection.openBox(sightedIn.fullPath, true);
-	const present = new Set(
-		await deps.connection.search([
-			["UID", asked.map(({ uid }) => uid).join(",")],
-		]),
-	);
-	for (const { messageId, uid } of asked) {
-		if (present.has(uid)) heldKeys.delete(messageId);
+/**
+ * Which of these uids a folder holds now. It is selected again even when it is
+ * open already, because an open session keeps answering for mail that has left.
+ */
+const askFolder = async (
+	connection: DepartureProbeDeps["connection"],
+	path: string,
+	uidValidity: number,
+	uids: number[],
+): Promise<FolderAnswer> => {
+	const box = await connection.openBox(path, true, true);
+
+	// A folder on a different UIDVALIDITY axis holds no uid these can be compared
+	// against, so its message set is evidence of nothing (RFC 9051 2.3.1.1). The
+	// cursor rebuild re-keys that folder; until it has, the sightings stay
+	// unsettled and come back next round.
+	if (box.uidvalidity !== uidValidity) {
+		return {
+			kind: "rekeyed",
+			path,
+			stored: uidValidity,
+			served: box.uidvalidity,
+		};
 	}
-	for (const key of heldKeys.values()) verdicts.held.delete(key);
+
+	const held = await connection.search(["UNDELETED", ["UID", uids.join(",")]]);
+	return { kind: "holds", path, held: new Set(held) };
 };
 
 /**
@@ -230,9 +264,8 @@ const dropGoneSightings = async (
  * its own reason and each leaving the sightings to come back next round.
  */
 type SourceAnswer =
-	| { kind: "holds"; path: string; held: Set<number> }
+	| FolderAnswer
 	| { kind: "copiesEverything"; path: string }
-	| { kind: "rekeyed"; path: string; stored: number; served: number }
 	| { kind: "unreachable"; reason: string };
 
 const readSource = async (
@@ -250,26 +283,12 @@ const readSource = async (
 		return { kind: "copiesEverything", path: source.fullPath };
 	}
 
-	const box = await deps.connection.openBox(source.fullPath, true);
-
-	// A source folder on a different UIDVALIDITY axis holds no uid these rows can
-	// be compared against, so its message set is evidence of nothing (RFC 9051
-	// 2.3.1.1). The cursor rebuild re-keys that folder; until it has, the
-	// sightings stay unsettled and come back next round.
-	if (box.uidvalidity !== source.uidValidity) {
-		return {
-			kind: "rekeyed",
-			path: source.fullPath,
-			stored: source.uidValidity,
-			served: box.uidvalidity,
-		};
-	}
-
-	const held = await deps.connection.search([
-		"UNDELETED",
-		["UID", rows.map((row) => row.uid).join(",")],
-	]);
-	return { kind: "holds", path: source.fullPath, held: new Set(held) };
+	return askFolder(
+		deps.connection,
+		source.fullPath,
+		source.uidValidity,
+		rows.map((row) => row.uid),
+	);
 };
 
 const askSource = async (

@@ -70,7 +70,7 @@ Three consequences every reader gets from this:
 
 - A dependent mutation blocked on an unsettled placement waits on any in-flight or retrying state and refuses only `abandoned`. A mid-retry row is about to succeed; that is what the settle ceiling is for.
 - A sighting from the server repairs any `active` row, whatever its `syncStatus`. `active` is exactly the set nothing else is coming for.
-- Sync waits on a row that is mid-move or mid-delete: a sighting it cannot place because the row is in flight holds the folder's UID cursor below it until the mutation settles, so the next round serves it again.
+- Sync waits on a row that is mid-move or mid-delete: a sighting it cannot place because the row is in flight holds the folder's UID cursor below it until the mutation settles, so the next round serves it again. Mail that has left the folder since the round fetched it is no sighting: the round writes nothing for it and moves its cursor on.
 
 ## FAQ
 

@@ -92,6 +92,7 @@ const probe = async (sightedIn: MailboxItem, messageIds: string[]) => {
 		},
 		account.accountId,
 		sightedIn,
+		imap.uidValidityOf(sightedIn.fullPath),
 		sightings,
 	);
 	const asked = imap.log.slice(before);
@@ -133,7 +134,7 @@ describe("whether a sighting in a second folder is a move", () => {
 
 		const observed = await probe(receipts, ids);
 
-		assert.deepEqual(observed.opened, []);
+		assert.deepEqual(observed.opened, ["EXAMINE Receipts"]);
 		assert.deepEqual(
 			[...observed.departed],
 			[placementKey(ids[0], allMail.mailboxId, 1)],

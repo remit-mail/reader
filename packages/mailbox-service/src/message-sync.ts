@@ -232,11 +232,13 @@ interface SaveMessageResult extends SyncedMessage {
  * with a `null` result is a UID this round finished with but created no row
  * for: a cross-mailbox collision, a change applied to an existing row, or a
  * message quarantined instead of applied (issue #72). Its watermark advances
- * either way, because there is nothing left to retry.
+ * either way, because there is nothing left to retry. A `stale` outcome touched
+ * no row, because the folder no longer vouched for the UID after the FETCH.
  */
 type BatchOutcome =
 	| { kind: "saved"; uid: number; result: SaveMessageResult | null }
-	| { kind: "failed"; uid: number };
+	| { kind: "failed"; uid: number }
+	| { kind: "stale"; uid: number; reason: "gone" | "rekeyed" };
 
 export interface SyncMessagesResult {
 	syncedCount: number;
@@ -262,9 +264,8 @@ export interface SyncMessagesResult {
  */
 const unresolvedSightingUids = (outcomes: BatchOutcome[]): number[] =>
 	outcomes.flatMap((outcome) =>
-		outcome.kind === "saved" &&
-		outcome.result !== null &&
-		outcome.result.unresolvedSighting
+		(outcome.kind === "saved" && outcome.result?.unresolvedSighting) ||
+		(outcome.kind === "stale" && outcome.reason === "rekeyed")
 			? [outcome.uid]
 			: [],
 	);
@@ -449,16 +450,13 @@ export class MessageSyncService {
 			return emptySyncResult();
 		}
 
-		if (
-			await this.restoreMissingStructure(
-				mailbox,
-				accountId,
-				accountConfigId,
-				batchSize,
-			)
-		) {
-			await connection.openBox(mailboxPath);
-		}
+		await this.restoreMissingStructure(
+			mailbox,
+			accountId,
+			accountConfigId,
+			box,
+			batchSize,
+		);
 
 		const cursor = parseChangeCursor(mailbox.highestModseq);
 		if (hasChangeCursor(cursor) && connection.supportsCondstore()) {
@@ -576,6 +574,7 @@ export class MessageSyncService {
 		const departures = await this.probeDepartures(
 			mailbox,
 			accountId,
+			box.uidvalidity,
 			applicable,
 		);
 		const outcomes = await pMap(
@@ -840,6 +839,7 @@ export class MessageSyncService {
 		const departures = await this.probeDepartures(
 			mailbox,
 			accountId,
+			box.uidvalidity,
 			applicable,
 		);
 		const outcomes = await pMap(
@@ -1100,6 +1100,7 @@ export class MessageSyncService {
 		const departures = await this.probeDepartures(
 			mailbox,
 			accountId,
+			box.uidvalidity,
 			applicable,
 		);
 		const outcomes = await pMap(
@@ -1269,6 +1270,8 @@ export class MessageSyncService {
 		roles: AccountFolderRoles,
 		departures: DepartureVerdicts,
 	): Promise<BatchOutcome> {
+		const stale = departures.stale.get(msg.uid);
+		if (stale) return { kind: "stale", uid: msg.uid, reason: stale };
 		const mailboxId = mailbox.mailboxId;
 		return this.applyChange(
 			mailbox,
@@ -1517,21 +1520,21 @@ export class MessageSyncService {
 	 * through the same path as any other sighting, which writes their parts. No
 	 * watermark moves: these UIDs are already behind them. Each leaves the queue
 	 * once saved or once the server returns no usable row for it, whatever
-	 * parts came back; only a failed save keeps it for the next round. Resolves
-	 * `true` when it touched the connection, which the probe of departures may
-	 * have left on another folder.
+	 * parts came back; a failed save or a stale sighting keeps it, and the queue
+	 * follows a message that moved to its new folder.
 	 */
 	private async restoreMissingStructure(
 		mailbox: MailboxItem,
 		accountId: string,
 		accountConfigId: string,
+		box: { uidvalidity: number },
 		batchSize: number,
-	): Promise<boolean> {
+	): Promise<void> {
 		const queued = await this.envelopeService.listQueuedStructureRefetches(
 			mailbox.mailboxId,
 			batchSize,
 		);
-		if (queued.length === 0) return false;
+		if (queued.length === 0) return;
 
 		const applicable = (
 			await this.fetchMessageBatch(queued.map(({ uid }) => uid))
@@ -1540,6 +1543,7 @@ export class MessageSyncService {
 		const departures = await this.probeDepartures(
 			mailbox,
 			accountId,
+			box.uidvalidity,
 			applicable,
 		);
 		const outcomes = await pMap(
@@ -1555,26 +1559,25 @@ export class MessageSyncService {
 				),
 			{ concurrency: MESSAGE_SAVE_CONCURRENCY },
 		);
-		const failedUids = new Set(
+		const unsavedUids = new Set(
 			outcomes.flatMap((outcome) =>
-				outcome.kind === "failed" ? [outcome.uid] : [],
+				outcome.kind === "saved" ? [] : [outcome.uid],
 			),
 		);
 		await this.envelopeService.clearStructureRefetches(
 			queued
-				.filter(({ uid }) => !failedUids.has(uid))
+				.filter(({ uid }) => !unsavedUids.has(uid))
 				.map(({ messageId }) => messageId),
 		);
 		this.log.info(
 			{
 				mailboxId: mailbox.mailboxId,
 				requested: queued.length,
-				saved: outcomes.length - failedUids.size,
-				failed: failedUids.size,
+				saved: outcomes.length - unsavedUids.size,
+				unsaved: unsavedUids.size,
 			},
 			"Re-read the structure of messages the forwarded-message repair queued",
 		);
-		return true;
 	}
 
 	/**
@@ -1618,19 +1621,19 @@ export class MessageSyncService {
 
 	/**
 	 * Ask the folders this batch's rows point at whether they still hold them
-	 * (#1146).
+	 * (#1146), and this folder whether it still holds what the FETCH returned.
 	 *
 	 * Between the batch FETCH and the save pass, in all three rounds, and in that
 	 * position on purpose. It SELECTs another folder on the one connection this
 	 * sync has, so it may not run while this mailbox's own fetches are still
 	 * outstanding; and the save pass has to have the answer already, because the
-	 * transaction that re-points a row is where the answer is spent. Nothing
-	 * after the save pass touches IMAP, so leaving another folder selected costs
-	 * the round nothing.
+	 * transaction that re-points a row is where the answer is spent. This folder
+	 * is asked last, so it is the one selected again when the probe returns.
 	 */
 	private async probeDepartures(
 		mailbox: MailboxItem,
 		accountId: string,
+		fetchedUidValidity: number,
 		applicable: Array<ImapMessage & { envelope: ImapEnvelope }>,
 	): Promise<DepartureVerdicts> {
 		return confirmDepartures(
@@ -1642,6 +1645,7 @@ export class MessageSyncService {
 			},
 			accountId,
 			mailbox,
+			fetchedUidValidity,
 			applicable.map((msg) => ({
 				messageId: messageIdForSighting(accountId, mailbox.mailboxId, msg),
 				uid: msg.uid,
@@ -1657,6 +1661,8 @@ export class MessageSyncService {
 		roles: AccountFolderRoles,
 		departures: DepartureVerdicts,
 	): Promise<BatchOutcome> {
+		const stale = departures.stale.get(msg.uid);
+		if (stale) return { kind: "stale", uid: msg.uid, reason: stale };
 		const mailboxId = mailbox.mailboxId;
 		return this.rowIdForSighting(
 			mailbox,

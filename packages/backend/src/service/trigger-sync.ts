@@ -32,11 +32,11 @@ interface TriggerAccountSyncInput {
 	 * Override the queue deduplication id. Defaults to the event's own
 	 * id, so the queue suppresses a re-send of one event and nothing else —
 	 * every manual call site (POST /sync, OAuth connect, pull-to-refresh, the
-	 * client's online-poll) always enqueues. A shared, time-bucketed id instead turned SQS's 5-minute window into a rate limiter
-	 * and silently discarded a sync the user asked for whenever one had run
-	 * recently (issue #37). What a trigger costs is bounded in the worker's
-	 * fan-out, by skipping mailboxes not worth
-	 * re-enumerating — never by dropping the trigger.
+	 * client's online-poll) always enqueues. A shared, time-bucketed id instead
+	 * turned SQS's 5-minute window into a rate limiter and silently discarded a
+	 * sync the user asked for whenever one had run recently (issue #37). What a
+	 * trigger costs is bounded in the worker's fan-out, by skipping mailboxes not
+	 * worth re-enumerating — never by dropping the trigger.
 	 *
 	 * The scheduled-sync tick (#1247) passes `buildScheduledSyncDedupId()`,
 	 * which is bucketed by the tick's own cadence: there it collapses a
