@@ -356,9 +356,10 @@ export class MailboxQueueService {
 			moveMailTo: null,
 		},
 	): Promise<void> => {
-		// Get current mailbox to capture path
 		const mailbox = await this.mailboxService.get(accountId, mailboxId);
 
+		// The event names the folder from this one write, because a rename can
+		// settle between the read above and here.
 		const recorded = await this.mailboxService.transition(
 			accountId,
 			mailboxId,
@@ -380,7 +381,7 @@ export class MailboxQueueService {
 				intent: "delete",
 				from: mailbox.syncStatus,
 				to: MailboxSyncStatus.deleting,
-				path: mailbox.fullPath,
+				path: recorded.fullPath,
 			},
 			"Recorded delete intent",
 		);
@@ -392,7 +393,7 @@ export class MailboxQueueService {
 			timestamp: Date.now(),
 			accountId,
 			mailboxId,
-			path: mailbox.fullPath,
+			path: recorded.fullPath,
 			uidValidity: recorded.uidValidity,
 			requireEmpty,
 			moveMailTo,

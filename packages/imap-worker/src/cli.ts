@@ -22,7 +22,7 @@ OPTIONS:
   -m, --mailboxId <id>      Mailbox ID (required for some event types)
       --messageIds <ids>    Comma-separated message IDs (required for SYNC_MESSAGE_BODY)
       --fullSync            Force full sync, ignoring lastSyncUid (SYNC_MESSAGES only)
-      --path <path>         Mailbox path (required for MAILBOX_CREATE, MAILBOX_DELETE)
+      --path <path>         Mailbox path (required for MAILBOX_CREATE)
       --oldPath <path>      Old mailbox path (required for MAILBOX_RENAME)
       --newPath <path>      New mailbox path (required for MAILBOX_RENAME)
       --subscribe           Subscribe to mailbox after creation (MAILBOX_CREATE only)
@@ -56,7 +56,7 @@ EXAMPLES:
   remit-worker -t MAILBOX_RENAME -a account-123 -m mailbox-id --oldPath Work/Projects --newPath Archive/Projects
 
   # Delete a mailbox
-  remit-worker -t MAILBOX_DELETE -a account-123 -m mailbox-id --path Work/Projects
+  remit-worker -t MAILBOX_DELETE -a account-123 -m mailbox-id
 `;
 
 const { values } = parseArgs({
@@ -114,10 +114,7 @@ if (values.type === "SYNC_MESSAGE_BODY" && !values.messageIds) {
 }
 
 // Validation for mailbox management events
-if (
-	["MAILBOX_CREATE", "MAILBOX_DELETE"].includes(values.type) &&
-	!values.path
-) {
+if (values.type === "MAILBOX_CREATE" && !values.path) {
 	console.error(`Error: --path is required for ${values.type}\n`);
 	process.exit(1);
 }
@@ -139,8 +136,20 @@ if (values.type === "MAILBOX_RENAME" && (!values.oldPath || !values.newPath)) {
 	process.exit(1);
 }
 
+// The queue service records the intent on the folder row, and its event names the
+// folder that intent was recorded for.
+if (values.type === "MAILBOX_DELETE" && values.mailboxId) {
+	const { mailboxQueue } = await getClient();
+	await mailboxQueue.deleteMailbox(values.mailboxId, values.accountId, {
+		requireEmpty: true,
+		moveMailTo: null,
+	});
+	console.log("Delete enqueued successfully");
+	process.exit(0);
+}
+
 // Build the event based on type
-const buildEvent = async () => {
+const buildEvent = () => {
 	switch (values.type) {
 		case "SYNC_MAILBOXES":
 			return {
@@ -189,30 +198,12 @@ const buildEvent = async () => {
 				// biome-ignore lint/style/noNonNullAssertion: value is guaranteed by caller contract
 				newPath: values.newPath!,
 			};
-		case "MAILBOX_DELETE": {
-			// biome-ignore lint/style/noNonNullAssertion: value is guaranteed by caller contract
-			const accountId = values.accountId!;
-			// biome-ignore lint/style/noNonNullAssertion: value is guaranteed by caller contract
-			const mailboxId = values.mailboxId!;
-			const client = await getClient();
-			const { uidValidity } = await client.mailbox.get(accountId, mailboxId);
-			return {
-				type: "MAILBOX_DELETE" as const,
-				accountId,
-				mailboxId,
-				// biome-ignore lint/style/noNonNullAssertion: value is guaranteed by caller contract
-				path: values.path!,
-				uidValidity,
-				requireEmpty: true,
-				moveMailTo: null,
-			};
-		}
 		default:
 			throw new Error(`Unknown event type: ${values.type}`);
 	}
 };
 
-const event = await buildEvent();
+const event = buildEvent();
 
 console.log(`Enqueueing ${event.type} event for account ${event.accountId}...`);
 

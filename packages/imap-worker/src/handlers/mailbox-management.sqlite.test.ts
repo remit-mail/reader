@@ -5,7 +5,7 @@ import { MailboxSyncStatus } from "@remit/domain-enums";
 import { sqliteDatabasePathsFromEnv } from "@remit/drizzle-service";
 import { openSqlite } from "@remit/drizzle-service/sqlite";
 import { imapError } from "@remit/mailbox-service/test-helpers/fake-imap";
-import type { MailboxManagementEvent } from "../events.js";
+import type { MailboxDeleteEvent, MailboxManagementEvent } from "../events.js";
 import { mail, openStore, type World } from "../test-helpers/test-world.js";
 import { processMailboxManagement } from "./mailbox-management.js";
 
@@ -424,10 +424,11 @@ describe("deleting a folder", () => {
 		});
 	}
 
-	it("keeps a folder when the delete was queued without a UIDVALIDITY", async () => {
+	it("keeps a folder when the delete was queued before its event carried a UIDVALIDITY", async () => {
 		const { w, old, event } = await arrange();
+		const { uidValidity: _, ...older } = event as MailboxDeleteEvent;
 
-		await run(w, { ...event, uidValidity: 0 } as MailboxManagementEvent);
+		await run(w, older as MailboxManagementEvent);
 
 		assert.equal(
 			(await mailbox(w, old.mailboxId))?.syncStatus,
