@@ -75,7 +75,12 @@ const rowsIn = async (mailbox: MailboxItem, count: number) => {
 	return ids;
 };
 
+/** Each message is also delivered to `sightedIn`, where the round sees it. */
 const probe = async (sightedIn: MailboxItem, messageIds: string[]) => {
+	const sightings = messageIds.map((messageId) => ({
+		messageId,
+		uid: imap.deliver(sightedIn.fullPath, eml({})),
+	}));
 	const connection = imap.connection();
 	const before = imap.log.length;
 	const verdicts = await confirmDepartures(
@@ -87,7 +92,7 @@ const probe = async (sightedIn: MailboxItem, messageIds: string[]) => {
 		},
 		account.accountId,
 		sightedIn,
-		messageIds,
+		sightings,
 	);
 	const asked = imap.log.slice(before);
 	return {
@@ -104,8 +109,8 @@ describe("whether a sighting in a second folder is a move", () => {
 
 		const observed = await probe(receipts, ids);
 
-		assert.deepEqual(observed.opened, ["EXAMINE INBOX"]);
-		assert.equal(observed.searched.length, 1);
+		assert.deepEqual(observed.opened, ["EXAMINE INBOX", "EXAMINE Receipts"]);
+		assert.equal(observed.searched.length, 2);
 		const [, uids] = /"UID","([\d,]+)"/.exec(observed.searched[0]) ?? [];
 		assert.deepEqual(uids?.split(",").sort(), ["1", "2", "3"]);
 		assert.deepEqual(

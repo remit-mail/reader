@@ -1642,9 +1642,10 @@ export class MessageSyncService {
 			},
 			accountId,
 			mailbox,
-			applicable.map((msg) =>
-				messageIdForSighting(accountId, mailbox.mailboxId, msg),
-			),
+			applicable.map((msg) => ({
+				messageId: messageIdForSighting(accountId, mailbox.mailboxId, msg),
+				uid: msg.uid,
+			})),
 		);
 	}
 

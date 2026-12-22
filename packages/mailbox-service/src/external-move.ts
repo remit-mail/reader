@@ -65,13 +65,14 @@ export interface DepartureVerdicts {
 	 */
 	departed: Set<string>;
 	/**
-	 * Placements the source folder still holds. A sighting elsewhere of one of
-	 * these is the same message living in a second folder, not a move.
+	 * Placements the source folder still holds while the sighted folder holds the
+	 * message too. A sighting elsewhere of one of these is the same message living
+	 * in a second folder, not a move.
 	 */
 	held: Set<string>;
 	/**
-	 * Placements a verdict was reached for at all, departed or still held. A
-	 * contested sighting outside this set was not decided — the source could not
+	 * Placements a verdict was reached for at all: departed, still held, or held
+	 * behind a sighting that has since gone. A contested sighting outside this set was not decided — the source could not
 	 * be asked, or the row has moved since it was — and its uid is held back from
 	 * the watermark so the next round serves the sighting again. Without that a
 	 * single unanswerable round would leave the row mispointed until a cursor
@@ -83,6 +84,12 @@ export interface DepartureVerdicts {
 	 * or contested with no verdict. Every other sighting changes no placement.
 	 */
 	needsSave: Set<string>;
+}
+
+/** A message the round fetched, and its uid in the folder it was fetched from. */
+export interface Sighting {
+	messageId: string;
+	uid: number;
 }
 
 export interface DepartureProbeDeps {
@@ -121,12 +128,18 @@ export interface DepartureProbeDeps {
  *
  * One SEARCH per source folder per batch, and no IMAP at all when nothing is
  * contested — which is every round on an account whose folders do not overlap.
+ *
+ * "Still here" makes a copy only while the sighted folder holds the message too.
+ * Reader's own move can land between this round's FETCH and the read of the row:
+ * the row then names the destination, which does hold the message, and the
+ * sighting is of the uid the move took away. So the sighted folder is asked
+ * again, after the row was read, before anything is called a copy.
  */
 export const confirmDepartures = async (
 	deps: DepartureProbeDeps,
 	accountId: string,
 	sightedIn: MailboxItem,
-	messageIds: string[],
+	sightings: Sighting[],
 ): Promise<DepartureVerdicts> => {
 	const verdicts: DepartureVerdicts = {
 		departed: new Set<string>(),
@@ -134,9 +147,11 @@ export const confirmDepartures = async (
 		settled: new Set<string>(),
 		needsSave: new Set<string>(),
 	};
-	if (messageIds.length === 0) return verdicts;
+	if (sightings.length === 0) return verdicts;
 
-	const stored = await deps.messageService.get(messageIds);
+	const stored = await deps.messageService.get(
+		sightings.map((sighting) => sighting.messageId),
+	);
 	// A row carrying no uid names no placement the source can be asked about, so
 	// it reaches no verdict here and its sighting is served again next round. It
 	// is not reachable from a sync — `upsertWithStatus` writes the uid the FETCH
@@ -175,7 +190,38 @@ export const confirmDepartures = async (
 		}
 	}
 
+	await dropGoneSightings(deps, sightedIn, sightings, contested, verdicts);
 	return verdicts;
+};
+
+const dropGoneSightings = async (
+	deps: DepartureProbeDeps,
+	sightedIn: MailboxItem,
+	sightings: Sighting[],
+	contested: MessageItem[],
+	verdicts: DepartureVerdicts,
+): Promise<void> => {
+	const heldKeys = new Map(
+		contested
+			.map((row): [string, string] => [
+				row.messageId,
+				placementKey(row.messageId, row.mailboxId, row.uid),
+			])
+			.filter(([, key]) => verdicts.held.has(key)),
+	);
+	if (heldKeys.size === 0) return;
+
+	const asked = sightings.filter(({ messageId }) => heldKeys.has(messageId));
+	await deps.connection.openBox(sightedIn.fullPath, true);
+	const present = new Set(
+		await deps.connection.search([
+			["UID", asked.map(({ uid }) => uid).join(",")],
+		]),
+	);
+	for (const { messageId, uid } of asked) {
+		if (present.has(uid)) heldKeys.delete(messageId);
+	}
+	for (const key of heldKeys.values()) verdicts.held.delete(key);
 };
 
 /**

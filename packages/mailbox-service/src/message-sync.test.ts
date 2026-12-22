@@ -385,6 +385,38 @@ describe("a message the database already holds, sighted in another folder", () =
 		);
 	});
 
+	it("adds no copy row for a message its own move took away during the round", async () => {
+		const { uid, message } = await arrive(inbox);
+		await settle(inbox);
+		imap.store("INBOX", [uid], ["\\Seen"]);
+		const fetchChanges = connection.fetchMessagesChangedSince;
+		connection.fetchMessagesChangedSince = async (modseq) => {
+			const changed = await fetchChanges(modseq);
+			await userMoves().moveMessages(
+				account.accountConfigId,
+				[message.messageId],
+				receipts.mailboxId,
+				account.accountId,
+			);
+			const filed = await serverMove(inbox, uid, receipts);
+			await store.message.updateUid(
+				message.messageId,
+				filed,
+				receipts.mailboxId,
+			);
+			return changed;
+		};
+
+		const result = await sync(inbox);
+
+		assert.deepEqual(await store.message.listAllByMailbox(inbox.mailboxId), []);
+		assert.equal(
+			(await threadOf(message.messageId)).mailboxId,
+			receipts.mailboxId,
+		);
+		assert.equal(result.cursorStalled, false);
+	});
+
 	it("keeps one row for a message under a second Gmail label", async () => {
 		await seedAllMail();
 		const { message } = await arrive(inbox);
