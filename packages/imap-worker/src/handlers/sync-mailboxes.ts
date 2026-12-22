@@ -179,11 +179,11 @@ const syncMailboxesForAccount = async (
 ): Promise<void> => {
 	const { accountId } = account;
 
-	const borrowed = pool.borrow(account, credentials);
 	// No connection needed, just a re-arm, so it runs whatever this round's
 	// sync comes to, and for folders whose STATUS did not change.
 	await drainPendingFlagPushes(flagPushMarkerService, account, log, emit);
 
+	const borrowed = pool.borrow(account, credentials);
 	const { unsyncedMailboxIds, ...result } = await (async () => {
 		const connection = await borrowed.getConnection();
 
