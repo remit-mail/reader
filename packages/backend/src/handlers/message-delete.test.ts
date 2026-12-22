@@ -1,6 +1,5 @@
 import assert from "node:assert/strict";
 import { describe, it, type TestContext } from "node:test";
-import { deriveMessageId } from "@remit/data-ports/id";
 import { recordingQueue } from "@remit/data-ports/recording-queue";
 import {
 	openStore,
@@ -29,10 +28,8 @@ const staleInboxRow = async (t: TestContext) => {
 	const trash = await seedMailbox(store, account, "Trash", {
 		specialUse: "Trash",
 	});
-	const messageId = deriveMessageId(account.accountId, "<stale@example.com>");
-	const { message: trashed } = await seedMessage(store, account, trash, 5, {
-		message: { messageId },
-	});
+	const { message: trashed } = await seedMessage(store, account, trash, 5);
+	const { messageId } = trashed;
 
 	const client = createRemitClient({
 		...buildSharedDeps(

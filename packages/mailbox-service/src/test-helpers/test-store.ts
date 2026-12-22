@@ -1,4 +1,3 @@
-import { randomUUID } from "node:crypto";
 import { copyFileSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -12,6 +11,7 @@ import type {
 	ThreadMessageItem,
 } from "@remit/data-ports";
 import { DEFAULT_SPAM_PIPELINE } from "@remit/data-ports";
+import { base36uuid } from "@remit/data-ports/id";
 import type { RecordingQueue } from "@remit/data-ports/recording-queue";
 import { AccountAuthType, ConnectionState } from "@remit/domain-enums";
 import {
@@ -183,7 +183,7 @@ export const seedMessage = async (
 		threadMessage?: Partial<CreateThreadMessageInput>;
 	} = {},
 ): Promise<SeededMessage> => {
-	const messageId = overrides.message?.messageId ?? randomUUID();
+	const messageId = overrides.message?.messageId ?? base36uuid();
 	const message = await store.message.create({
 		messageId,
 		mailboxId: mailbox.mailboxId,

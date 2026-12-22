@@ -16,7 +16,12 @@
  * one lives on the mail server that flags no folder `\Trash` at all, which is
  * the only way to reach a Trash reader resolved from a name and nothing else.
  */
-import { ApiClient, type ApiErrorBody, waitFor } from "../src/api.js";
+import {
+	ApiClient,
+	type ApiErrorBody,
+	type Thread,
+	waitFor,
+} from "../src/api.js";
 import { drainWithBarrier } from "../src/barrier.js";
 import { namedTrashImapLane } from "../src/env.js";
 import { expect, test } from "../src/fixtures.js";
@@ -42,6 +47,12 @@ const FLAGGED_TRASH = "Trash";
  * evidence reader has (`namedTrashImapLane`).
  */
 const NAMED_TRASH = "Deleted Messages";
+
+const idOf = (threads: Thread[], subject: string): string => {
+	const match = threads.find((thread) => thread.subject === subject);
+	if (!match) throw new Error(`"${subject}" has not synced`);
+	return match.messageId;
+};
 
 test.describe("A delete whose appointed Trash folder is gone", () => {
 	const appointedPath = `INBOX/Bak ${STAMP}`;
@@ -194,10 +205,19 @@ test.describe("Erasing inside a name-matched Trash", () => {
 		const namedTrash = mailboxes.find((box) => box.fullPath === NAMED_TRASH);
 		if (!namedTrash) throw new Error("unreachable: matched but not found");
 
-		const messageId = await api.messageIdForSubject(
-			namedTrash.mailboxId,
-			subject,
-		);
+		let messageId = "";
+		let erasedId = "";
+		// The waits add up to the timeout, so this reads the listing ten times at most.
+		await expect(async () => {
+			const threads = await api.listThreads(namedTrash.mailboxId);
+			messageId = idOf(threads, subject);
+			erasedId = idOf(threads, erasedSubject);
+		}).toPass({
+			intervals: [
+				1_000, 2_000, 4_000, 8_000, 15_000, 15_000, 15_000, 15_000, 15_000,
+			],
+			timeout: 90_000,
+		});
 		const uidsBefore = await serverUidsForSubject(
 			run.imapUser,
 			NAMED_TRASH,
@@ -223,10 +243,6 @@ test.describe("Erasing inside a name-matched Trash", () => {
 			failureCount: 1,
 		});
 
-		const erasedId = await api.messageIdForSubject(
-			namedTrash.mailboxId,
-			erasedSubject,
-		);
 		expect(await api.deleteMessages([erasedId], { permanent: true })).toEqual({
 			successCount: 1,
 			failureCount: 0,
