@@ -88,7 +88,7 @@ const settledMatchIds = async (
 };
 
 /**
- * Delete every match of `query` in one mailbox once no match is under a move
+ * Erase every match of `query` in one mailbox once no match is under a move
  * the mail server has not confirmed, paged at the write side's cap. Answers
  * with the ids it removed.
  */
@@ -100,7 +100,9 @@ export const deleteSettledMatches = async (
 ): Promise<string[]> => {
 	const ids = await settledMatchIds(api, mailboxId, query, timeoutMs);
 	for (let i = 0; i < ids.length; i += DELETE_PAGE_SIZE) {
-		await api.deleteMessages(ids.slice(i, i + DELETE_PAGE_SIZE));
+		await api.deleteMessages(ids.slice(i, i + DELETE_PAGE_SIZE), {
+			permanent: true,
+		});
 	}
 	return ids;
 };

@@ -316,7 +316,7 @@ test.describe("Delete confirmation", () => {
 		messageId = await api.messageIdForSubject(trashId, subject);
 	});
 
-	// Only a delete inside Trash erases mail, so only that one asks.
+	// Only a delete inside Trash asks first; any other delete moves to Trash.
 	const askToErase = async (page: Page): Promise<void> => {
 		await page.goto(`/mail/${trashId}`);
 		await expect(erasableRow(page)).toBeVisible({ timeout: 30_000 });
@@ -332,7 +332,7 @@ test.describe("Delete confirmation", () => {
 		await expect(confirmation(page)).toBeVisible();
 	};
 
-	test("a second Delete does not erase the message behind the dialog", async ({
+	test("a second Delete does not act on the message behind the dialog", async ({
 		page,
 	}) => {
 		// The keypress that opens a confirmation must not also be able to answer

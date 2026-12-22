@@ -115,7 +115,7 @@ model Mailbox {
   @visibility(Lifecycle.Read)
   highWaterMarkUid: int64;
 
-  @doc("Timestamp of the last successful message sync")
+  @doc("When a sync round last read this mailbox from the server: a message sync, or a mailbox sweep that found nothing new in it")
   @visibility(Lifecycle.Read)
   lastMessageSyncAt: int64;
 

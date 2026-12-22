@@ -96,8 +96,7 @@ export const deleteFolder = async (
 	const deletable = await deletableFolder(deps, accountConfigId, target);
 	if (!deletable.ok) return deletable;
 	await deps.mailboxQueue.deleteMailbox(target.mailboxId, target.accountId, {
-		// Nobody agreed to lose mail from a folder that counts as empty (D13).
-		requireEmpty: target.requireEmpty || deletable.value.messageCount === 0,
+		requireEmpty: target.requireEmpty,
 		moveMailTo: target.moveMailTo,
 	});
 	return deletable;

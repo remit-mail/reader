@@ -12,7 +12,7 @@ export type MailboxSyncFields = Pick<
 
 /** A mailbox row, as far as the sync-status projection reads it. */
 export type MailboxProgressFields = MailboxSyncFields &
-	Pick<MailboxItem, "mailboxId" | "fullPath">;
+	Pick<MailboxItem, "mailboxId" | "fullPath" | "unseenCount">;
 
 /** The per-mailbox entry `getSyncStatus` returns. */
 export interface MailboxSyncProgress {
@@ -20,6 +20,7 @@ export interface MailboxSyncProgress {
 	fullPath: string;
 	phase: string;
 	messagesTotal: number;
+	unseenCount: number;
 	messagesSynced: number;
 	highWaterMarkUid: number;
 	lastSyncedAt: number | undefined;
@@ -93,6 +94,7 @@ export const toMailboxSyncProgress = (
 	fullPath: mailbox.fullPath,
 	phase: deriveMailboxPhase(mailbox),
 	messagesTotal: mailbox.messageCount ?? 0,
+	unseenCount: mailbox.unseenCount,
 	messagesSynced: computeMessagesSynced(mailbox),
 	highWaterMarkUid: mailbox.highWaterMarkUid ?? 0,
 	lastSyncedAt: mailbox.lastMessageSyncAt || undefined,

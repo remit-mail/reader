@@ -1,4 +1,19 @@
 {
-	"image": "node:24",
-	"postCreateCommand": "npm ci"
+	"postCreateCommand": "npm ci",
+	"customizations": {
+		"tumpel": {
+			"prebuild": {
+				"cacheKey": {
+					"files": [
+						".devcontainer/devcontainer.json",
+						"package.json",
+						"package-lock.json",
+						"packages/*/package.json",
+						"doc/*/package.json",
+						".nvmrc"
+					]
+				}
+			}
+		}
+	}
 }

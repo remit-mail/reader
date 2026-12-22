@@ -184,7 +184,9 @@ test.describe("A send with no Sent folder to file into (#824)", () => {
 		const sent = mailboxes.find((box) => box.fullPath === SENT_FOLDER);
 		if (!sent) throw new Error(`the account has no ${SENT_FOLDER} folder`);
 
-		const deleted = await api.deleteMailbox(run.accountId, sent.mailboxId);
+		const deleted = await api.deleteMailbox(run.accountId, sent.mailboxId, {
+			permanent: true,
+		});
 		expect(deleted.status).toBe(204);
 		await waitFor(
 			() => mailboxRowStatus(api, run.accountId, sent.mailboxId),

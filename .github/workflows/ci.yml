@@ -65,7 +65,7 @@ jobs:
       # only a pinned interpreter.
       - uses: actions/setup-node@v4
         with:
-          node-version-file: .nvmrc
+          node-version-file: .github/node-version
 
       - name: Installer — shell syntax
         run: bash -n install.sh
@@ -307,7 +307,7 @@ jobs:
           fetch-depth: 0
       - uses: actions/setup-node@v4
         with:
-          node-version-file: .nvmrc
+          node-version-file: .github/node-version
           cache: npm
       - run: npm ci --no-audit --no-fund --loglevel=error
       - run: make

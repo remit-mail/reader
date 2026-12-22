@@ -5,11 +5,20 @@ const stringField = (value: unknown, key: string): string => {
 };
 
 /**
- * Read a tagged-NO outcome out of an IMAP failure.
+ * Whether a failed DELETE, RENAME or STATUS leaves open that the folder is gone.
  *
- * The two outcomes below are each a folder operation finding the server already
- * in the state it was asked for — the operation having happened, not failing.
- * Reading them as failures marks the row `failed` and rethrows, and since folder
+ * It never confirms it: only the server's own listing does, and the caller reads
+ * that next. A response code other than `NONEXISTENT` is a refusal and settles
+ * the question. The text settles nothing, because a refusal can quote a folder
+ * whose name reads like "gone".
+ */
+export const mayBeAbsentUpstream = (error: unknown): boolean =>
+	["", "NONEXISTENT"].includes(stringField(error, "serverResponseCode"));
+
+/**
+ * The folder is already on the server: a create has nothing left to do.
+ *
+ * Reading that as a failure marks the row `failed` and rethrows, and since folder
  * management shares the account's per-account FIFO group with mailbox sync, that
  * un-acked rethrow holds back every later sync for the account.
  *
@@ -19,21 +28,12 @@ const stringField = (value: unknown, key: string): string => {
  * with the code on the error, which is why matching the message alone never
  * caught a real Dovecot answer.
  */
-const saidByServer = (error: Error): string =>
-	`${error.message} ${stringField(error, "responseText")}`;
-
-/** The folder is not on the server: a delete has nothing left to do. */
-export const isMailboxAbsentUpstream = (error: unknown): boolean => {
-	if (!(error instanceof Error)) return false;
-	if (stringField(error, "serverResponseCode") === "NONEXISTENT") return true;
-	return /not found|does ?n.?t exist/i.test(saidByServer(error));
-};
-
-/** The folder is already on the server: a create has nothing left to do. */
 export const isMailboxPresentUpstream = (error: unknown): boolean => {
 	if (!(error instanceof Error)) return false;
 	if (stringField(error, "serverResponseCode") === "ALREADYEXISTS") return true;
-	return /already exists/i.test(saidByServer(error));
+	return /already exists/i.test(
+		`${error.message} ${stringField(error, "responseText")}`,
+	);
 };
 
 const PERMANENT_REFUSALS = new Set(["NOPERM", "CANNOT"]);
@@ -89,6 +89,23 @@ export class FolderRenameSettleError extends Error {
 	constructor(mailboxId: string, confirmedPath: string, cause: unknown) {
 		super(
 			`Folder ${mailboxId} was renamed to "${confirmedPath}" but the local settle did not finish`,
+		);
+		this.cause = cause;
+	}
+}
+
+/**
+ * The folder is gone from the server and only the local removal failed. It is
+ * rethrown rather than marked `failed`: the row is still `deleting`, so the
+ * redelivery's guard passes and the removal resumes where it stopped.
+ */
+export class FolderDeleteSettleError extends Error {
+	name = "FolderDeleteSettleError";
+	readonly cause: unknown;
+
+	constructor(mailboxId: string, cause: unknown) {
+		super(
+			`Folder ${mailboxId} is gone from the mail server but the local removal did not finish`,
 		);
 		this.cause = cause;
 	}

@@ -51,7 +51,7 @@ const arrange = async (
 		w.account.accountConfigId,
 		seeded.messageId,
 		w.account.accountId,
-		options.permanent ? { permanent: true } : { toTrash: true },
+		{ permanent: options.permanent },
 	);
 	const event = w
 		.queued()
@@ -127,6 +127,20 @@ describe("a move to Trash", () => {
 		assert.equal(row?.uid, a.uid);
 		assert.equal(row?.status, MessageStatus.moving);
 		assert.equal(row?.syncStatus, MessageSyncStatus.failed);
+	});
+
+	it("follows a message another client moved to Trash before the sync saw it", async () => {
+		const a = await arrange();
+		a.w.imap.expunge("INBOX", a.uid);
+		const trashUid = a.w.imap.deliver("Trash", mail(a.messageIdHeader));
+
+		await run(a);
+
+		assert.deepEqual(a.w.imap.uids("Trash", a.messageIdHeader), [trashUid]);
+		const row = await a.w.row(a.messageId);
+		assert.equal(row?.mailboxId, a.trashId);
+		assert.equal(row?.uid, trashUid);
+		assert.equal(row?.status, MessageStatus.active);
 	});
 
 	it("issues nothing when a redelivery finds the delete already settled", async () => {

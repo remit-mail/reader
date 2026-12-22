@@ -63,7 +63,7 @@ const sweep = (connection: FakeImapConnection = imap.connection()) =>
 		store.mailbox,
 		store.mailboxSpecialUse,
 		silentLog,
-	).syncMailboxes({ accountId: account.accountId }, connection);
+	).syncMailboxes({ accountId: account.accountId }, connection, new Set());
 
 const rows = async () =>
 	(await store.mailbox.listAllByAccount(account.accountId)).sort((a, b) =>
@@ -145,6 +145,57 @@ describe("the STATUS sweep and the mailbox cursor", () => {
 		await sweep();
 
 		assert.deepEqual(await row(inbox), inbox);
+	});
+});
+
+describe("a folder with nothing new", () => {
+	it("is stamped as fully synced by the sweep itself", async () => {
+		imap.addFolder("INBOX");
+		imap.addFolder("Empty");
+		const empty = await seedMailbox(store, account, "Empty", {
+			overrides: {
+				highestModseq: imap.highestModseq("Empty").toString(),
+				lastMessageSyncAt: 1,
+				initialSyncCompletedAt: 1,
+			},
+		});
+
+		await sweep();
+
+		const after = await row(empty);
+		assert.ok(after.lastMessageSyncAt > empty.lastMessageSyncAt);
+		assert.equal(after.initialSyncCompletedAt, after.lastMessageSyncAt);
+	});
+
+	it("keeps what message sync saved after the server answered STATUS", async () => {
+		imap.addFolder("INBOX");
+		imap.addFolder("Empty");
+		const empty = await seedMailbox(store, account, "Empty", {
+			overrides: {
+				highestModseq: imap.highestModseq("Empty").toString(),
+				lastMessageSyncAt: 1,
+				initialSyncCompletedAt: 1,
+			},
+		});
+		const connection = imap.connection();
+		const status = connection.readMailboxStatus;
+		let saved: MailboxItem | undefined;
+		connection.readMailboxStatus = async (path) => {
+			const answer = await status(path);
+			if (path === "Empty") {
+				saved = await store.mailbox.update(account.accountId, empty.mailboxId, {
+					messageCount: 3,
+					highWaterMarkUid: 3,
+					lastSyncUid: 2,
+					lastMessageSyncAt: 2,
+				});
+			}
+			return answer;
+		};
+
+		await sweep(connection);
+
+		assert.deepEqual(await row(empty), saved);
 	});
 });
 

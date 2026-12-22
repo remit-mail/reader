@@ -315,6 +315,9 @@ model MailboxSyncProgress {
   @doc("Total messages in mailbox (refreshed each batch)")
   messagesTotal: int32;
 
+  @doc("Stored unread count before adjusting for pending read marks")
+  unseenCount?: int32;
+
   @doc("Approximate number of messages synced. Computed as highWaterMarkUid − lastSyncUid (UID-range approximation; UIDs are sparse so this may undercount). Clamped to messagesTotal.")
   messagesSynced: int32;
 

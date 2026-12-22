@@ -185,6 +185,10 @@ const syncMailboxesForAccount = async (
 
 	await drainPendingFlagPushes(flagPush, account, log, emit);
 
+	const repairMailboxIds = new Set(
+		await envelope.listStructureRefetchMailboxIds(),
+	);
+
 	const borrowed = pool.borrow(account, credentials);
 	const { unsyncedMailboxIds, ...result } = await (async () => {
 		const connection = await borrowed.getConnection();
@@ -202,7 +206,11 @@ const syncMailboxesForAccount = async (
 			log,
 		);
 
-		return mailboxSyncService.syncMailboxes({ accountId }, connection);
+		return mailboxSyncService.syncMailboxes(
+			{ accountId },
+			connection,
+			repairMailboxIds,
+		);
 	})().finally(() => borrowed.release());
 
 	await accountService.update(accountId, { lastSyncAt: Date.now() });
@@ -256,10 +264,7 @@ const syncMailboxesForAccount = async (
 	// by name skips that gate, or a refresh right after a side-effect sync would
 	// do nothing (issue #37).
 	const now = Date.now();
-	const unsynced = new Set([
-		...unsyncedMailboxIds,
-		...(await envelope.listStructureRefetchMailboxIds()),
-	]);
+	const unsynced = new Set(unsyncedMailboxIds);
 	// A folder whose job from an earlier round has not started is outstanding in
 	// this one too: that job counts towards this round when it completes. The
 	// emit below queues no second job for it.

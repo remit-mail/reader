@@ -55,7 +55,9 @@ test.describe("Create folder from the rule editor", () => {
 		await Promise.all(
 			boxes
 				.filter((b) => b.fullPath === FOLDER_NAME)
-				.map((b) => api.deleteMailbox(run.accountId, b.mailboxId)),
+				.map((b) =>
+					api.deleteMailbox(run.accountId, b.mailboxId, { permanent: true }),
+				),
 		);
 	});
 
