@@ -145,6 +145,7 @@ export class FakeImapServer {
 	uidplus = true;
 	namespacePrefix = "";
 	connections = 0;
+	host = "imap.example.com";
 	onFetchBody: (uid: number) => Promise<void> = async () => {};
 
 	addFolder(
@@ -352,6 +353,10 @@ export class FakeImapConnection implements IImapConnection {
 	private selectedReadOnly = true;
 
 	constructor(private readonly server: FakeImapServer) {}
+
+	get host(): string {
+		return this.server.host;
+	}
 
 	private open(): Folder {
 		if (this.selected === null) throw new Error("No mailbox selected");

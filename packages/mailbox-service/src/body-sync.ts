@@ -67,7 +67,6 @@ import type { ClassifierVerdict } from "./classifier/classifier-precedence.js";
 import {
 	classifyParsedMessage,
 	extractPrimaryFromEmail,
-	imapHostOf,
 } from "./classify-message.js";
 import { contentHashOf } from "./content-hash.js";
 import { extractListId } from "./filters/list-id.js";
@@ -355,7 +354,8 @@ interface BatchLookups {
 	usableFilters: () => Promise<PreparedFilters>;
 	classifierGate: () => Promise<ClassifierGate>;
 	ownAddresses: () => Promise<string[]>;
-	imapHost: () => Promise<string>;
+	/** Of the connection that fetched the mail: the mail's own provider. */
+	imapHost: string;
 	spamSettings: () => Promise<SpamSettingsItem>;
 }
 
@@ -504,7 +504,11 @@ export class BodySyncService {
 		// connection already on this mailbox skips the SELECT entirely.
 		await connection.openBox(folder.fullPath);
 
-		const lookups = this.batchLookups(accountConfigId, accountId);
+		const lookups = this.batchLookups(
+			accountConfigId,
+			accountId,
+			connection.host,
+		);
 		const log = this.log;
 		const stream: {
 			lost: boolean;
@@ -875,7 +879,7 @@ export class BodySyncService {
 			this.addressService,
 			accountConfigId,
 			parsed,
-			await lookups.imapHost(),
+			lookups.imapHost,
 		);
 
 		const senderPlacement = once(() =>
@@ -1131,14 +1135,12 @@ export class BodySyncService {
 	): Promise<FetchBodyResult> {
 		const message = await this.messageService.get(messageId);
 
-		let body: Buffer;
-		let needsStore = false;
-
+		let stored: Buffer | undefined;
 		if (message.bodyStorageKey) {
 			// Body already stored, try to retrieve from storage
 			this.log.debug?.({ messageId }, "Retrieving body from storage");
 			try {
-				body = await this.storageService.retrieve(message.bodyStorageKey);
+				stored = await this.storageService.retrieve(message.bodyStorageKey);
 			} catch (err) {
 				// Only a genuinely-missing object (NoSuchKey) is a safe IMAP
 				// fallback — that's the cross-environment / never-stored case.
@@ -1161,28 +1163,21 @@ export class BodySyncService {
 					{ messageId, error: (err as Error).message },
 					"Body object missing (NoSuchKey), falling back to IMAP",
 				);
-				needsStore = true;
-				body = await this.fetchFromImap(
-					message,
-					accountId,
-					folder,
-					getConnection,
-				);
 			}
+		}
+
+		let parsed: ParsedMail;
+
+		if (stored) {
+			const { simpleParser } = await import("mailparser");
+			parsed = await simpleParser(stored);
 		} else {
-			// Fetch from IMAP and store
-			needsStore = true;
-			body = await this.fetchFromImap(
+			const { body, imapHost } = await this.fetchFromImap(
 				message,
 				accountId,
 				folder,
 				getConnection,
 			);
-		}
-
-		let parsed: ParsedMail;
-
-		if (needsStore) {
 			const ref = await this.storageService.storeMessageBody({
 				accountConfigId,
 				accountId,
@@ -1207,11 +1202,8 @@ export class BodySyncService {
 					folderCreatedAt: folder.createdAt,
 				},
 				message.bodyStorageKey != null,
-				this.batchLookups(accountConfigId, accountId),
+				this.batchLookups(accountConfigId, accountId, imapHost),
 			);
-		} else {
-			const { simpleParser } = await import("mailparser");
-			parsed = await simpleParser(body);
 		}
 
 		return {
@@ -1231,7 +1223,7 @@ export class BodySyncService {
 		accountId: string,
 		{ mailboxId, fullPath: mailboxPath }: BodySyncFolder,
 		getConnection: ConnectionGetter,
-	): Promise<Buffer> {
+	): Promise<{ body: Buffer; imapHost: string }> {
 		const { messageId, uid } = message;
 		if (!hasUidIn(message, mailboxId)) {
 			throw new MessagePlacementUnsettledError(
@@ -1245,7 +1237,7 @@ export class BodySyncService {
 		const connection = await getConnection();
 		await connection.openBox(mailboxPath);
 		const body = await connection.fetchMessageBody(uid);
-		if (body) return body;
+		if (body) return { body, imapHost: connection.host };
 
 		if (!(await isMessageGoneFromOpenMailbox(connection, uid))) {
 			throw new Error(
@@ -1653,6 +1645,7 @@ export class BodySyncService {
 	private batchLookups(
 		accountConfigId: string,
 		accountId: string,
+		imapHost: string,
 	): BatchLookups {
 		const { filterPipeline, classifierConfig } = this;
 		const filterService =
@@ -1664,9 +1657,6 @@ export class BodySyncService {
 						FilterState.Active,
 					)
 				: [],
-		);
-		const accounts = once(() =>
-			this.spamConfig.accountService.listAllByAccountConfig(accountConfigId),
 		);
 		return {
 			roleMailboxes: once(() =>
@@ -1688,9 +1678,14 @@ export class BodySyncService {
 					? readClassifierGate(classifierConfig, accountConfigId)
 					: CLASSIFIER_OFF,
 			),
-			ownAddresses: async () =>
-				(await accounts()).map((account) => account.email),
-			imapHost: async () => imapHostOf(await accounts(), accountId),
+			ownAddresses: once(async () =>
+				(
+					await this.spamConfig.accountService.listAllByAccountConfig(
+						accountConfigId,
+					)
+				).map((account) => account.email),
+			),
+			imapHost,
 			spamSettings: once(() =>
 				readResolvedSpamSettings(this.spamConfig, accountConfigId),
 			),

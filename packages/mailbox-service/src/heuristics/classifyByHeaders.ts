@@ -158,10 +158,14 @@ const leastFavourableVerdict = (
 	return VERDICT_BY_RESULT.get(RESULTS_BY_FAVOURABILITY[worst]);
 };
 
+const DNS_NAME =
+	/^(?=.{1,253}$)[a-z0-9_](?:[a-z0-9_-]{0,61}[a-z0-9_])?(?:\.[a-z0-9_](?:[a-z0-9_-]{0,61}[a-z0-9_])?)+$/;
+
+/** The value as a DNS name, or `null`: it goes into text the models read. */
 const normaliseDomain = (value: string | undefined): string | null => {
 	if (value === undefined) return null;
 	const domain = value.trim().toLowerCase().replace(/\.$/, "");
-	return /^\S+$/.test(domain) ? domain : null;
+	return DNS_NAME.test(domain) ? domain : null;
 };
 
 const identityDomain = (value: string | undefined): string | null => {
@@ -173,8 +177,10 @@ const identityDomain = (value: string | undefined): string | null => {
 
 const dkimSigningDomain = (result: AuthenticationResult): string | null => {
 	const signing = normaliseDomain(result.properties.get("header.d"));
+	const hasSigning = result.properties.has("header.d");
 	const hasIdentity = result.properties.has("header.i");
 	const identity = identityDomain(result.properties.get("header.i"));
+	if (hasSigning && signing === null) return null;
 	if (hasIdentity && identity === null) return null;
 	if (signing === null) return identity;
 	if (identity === null) return signing;

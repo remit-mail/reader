@@ -68,10 +68,14 @@ const bodySlice = (text: string): string => {
 export const countWords = (text: string): number =>
 	text.match(/\S+/g)?.length ?? 0;
 
+/** One line per header: an encoded line break in a value can't start another. */
+const headerLine = ({ name, value }: ClassifierHeader): string =>
+	`${name}: ${value.replace(/\s+/g, " ")}`;
+
 export const classifierRequestText = (message: ClassifierMessage): string => {
 	const headerLines = message.headers
 		.filter((header) => isSentHeader(header.name))
-		.map((header) => `${header.name}: ${header.value}`);
+		.map(headerLine);
 	const lines = [
 		...headerLines,
 		...authenticationLines(message.authentication),

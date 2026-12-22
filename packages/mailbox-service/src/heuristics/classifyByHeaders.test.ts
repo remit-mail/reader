@@ -369,11 +369,6 @@ describe("which Authentication-Results count", () => {
 	for (const [imapHost, header] of [
 		["IMAP.Gmail.com", "mx.google.com; dmarc=pass"],
 		["imap.googlemail.com", "mx.google.com; dmarc=pass"],
-		[
-			MICROSOFT,
-			"spf=pass (sender IP is 192.0.2.1) smtp.mailfrom=acme.example; dmarc=pass action=none header.from=acme.example",
-		],
-		["imap-mail.outlook.com", "mx.microsoft.com 1; dmarc=pass"],
 		["imap.mail.yahoo.com", "atlas.mail.yahoo.com; dmarc=pass"],
 		["imap.aol.com", "atlas.mail.yahoo.com; dmarc=pass"],
 		["imap.fastmail.com", "mx1.messagingengine.com; dmarc=pass"],
@@ -393,11 +388,16 @@ describe("which Authentication-Results count", () => {
 			"mx.example.com; dmarc=pass; spf=pass; dkim=pass header.d=acme.example; arc=pass",
 		],
 		["a lookalike name", GMAIL, "mx.notgoogle.com; dmarc=pass; arc=pass"],
-		["a name that ends in a dot", MICROSOFT, "mx.example.com.; dmarc=pass"],
+		["no name", GMAIL, "spf=pass; dmarc=pass"],
 		[
-			"a header without a name outside Microsoft",
-			GMAIL,
-			"spf=pass; dmarc=pass",
+			"no name at Microsoft",
+			MICROSOFT,
+			"spf=pass (sender IP is 192.0.2.1) smtp.mailfrom=acme.example; dkim=pass header.d=acme.example; dmarc=pass action=none header.from=acme.example",
+		],
+		[
+			"Microsoft's name at Microsoft",
+			MICROSOFT,
+			"mx.microsoft.com 1; dmarc=pass",
 		],
 		[
 			"a host outside the table",
@@ -424,8 +424,12 @@ describe("which Authentication-Results count", () => {
 	}
 
 	it("keeps a fail under any name when the provider wrote no header", async () => {
-		const header = "mx.example.com; dmarc=fail; spf=softfail; dkim=fail";
-		for (const imapHost of [UNLISTED, GMAIL]) {
+		const results = "dmarc=fail; spf=softfail; dkim=fail";
+		for (const [imapHost, header] of [
+			[UNLISTED, `mx.example.com; ${results}`],
+			[GMAIL, `mx.example.com; ${results}`],
+			[MICROSOFT, results],
+		] as const) {
 			const counted = await countedFor(imapHost, header);
 			assert.equal(counted.dmarc, "Fail");
 			assert.equal(counted.spf, "Softfail");

@@ -220,6 +220,7 @@ describe("rescan", () => {
 		await store.account.update(account.accountId, {
 			imapHost: "imap.gmail.com",
 		});
+		world.imap.host = "imap.gmail.com";
 		const messageId = await arriveAndSync(
 			eml({
 				From: "Shop <deals@shop.example>",

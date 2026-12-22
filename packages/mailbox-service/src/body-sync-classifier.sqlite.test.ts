@@ -124,6 +124,7 @@ beforeEach(async () => {
 	const store = await openStore();
 	const account = await seedAccount(store, { imapHost: "imap.gmail.com" });
 	const imap = new FakeImapServer();
+	imap.host = account.imapHost;
 	for (const path of ["INBOX", "Junk"]) imap.addFolder(path);
 	const inbox = await seedMailbox(store, account, "INBOX");
 	const junk = await seedMailbox(store, account, "Junk", {
@@ -363,30 +364,46 @@ describe("body sync with a saved classification provider", () => {
 		assert.match(sent, /sign the contract/);
 	});
 
-	it("sends the counted results and never the raw header", async () => {
-		await saveProvider();
-		world.reply = decision([[ClassificationLabel.Personal, 0.9]]);
-		const from = "Alex <alex@example.com>";
-		const sentFor = async (...headers: string[]): Promise<string> => {
-			const raw = Buffer.concat([
+	for (const { name, headers, line } of [
+		{
+			name: "the provider's results beside a forged header",
+			headers: [
+				"Authentication-Results: mx.example.com; dmarc=pass",
+				"Authentication-Results: mx.google.com; dmarc=fail; spf=pass",
+			],
+			line: ["Authentication-Results: dmarc=fail; spf=pass"],
+		},
+		{
+			name: "no results when the only header is forged",
+			headers: ["Authentication-Results: mx.example.com; dmarc=pass"],
+			line: [],
+		},
+	]) {
+		it(`sends ${name}`, async () => {
+			await saveProvider();
+			world.reply = decision([[ClassificationLabel.Personal, 0.9]]);
+			const messageId = await arrive(
 				Buffer.from(
-					headers.map((h) => `Authentication-Results: ${h}\r\n`).join(""),
+					[
+						...headers,
+						"From: Alex <alex@example.com>",
+						"Subject: Contract due today",
+						"",
+						"Please sign the contract.",
+					].join("\r\n"),
 				),
-				eml({ From: from, Subject: "Contract due today" }),
-			]);
-			await sync(bodySync(), [await arrive(raw)]);
-			return JSON.parse(world.provider.requests.at(-1)?.body ?? "{}").state;
-		};
+			);
 
-		const forged = "mx.example.com; dmarc=pass";
-		const counted = await sentFor(
-			forged,
-			"mx.google.com; dmarc=fail; spf=pass",
-		);
-		assert.match(counted, /^Authentication-Results: dmarc=fail; spf=pass$/m);
-		assert.doesNotMatch(counted, /mx\./);
-		assert.doesNotMatch(await sentFor(forged), /Authentication-Results/);
-	});
+			await sync(bodySync(), [messageId]);
+
+			const [request] = world.provider.requests;
+			const sent: string = JSON.parse(request?.body ?? "{}").state;
+			assert.deepEqual(
+				sent.split("\n").filter((l) => /authentication-results|mx\./i.test(l)),
+				line,
+			);
+		});
+	}
 
 	it("stores every score with whether it was confident, and files cold outreach", async () => {
 		await saveProvider();
@@ -775,7 +792,7 @@ describe("body sync judges a Junk arrival as an Inbox arrival", () => {
 		],
 	] as const) {
 		it(`leaves a newsletter and a known sender in Junk when ${label}`, async () => {
-			await world.store.account.update(world.account.accountId, { imapHost });
+			world.imap.host = imapHost;
 			const known = "alex@example.com";
 			await subscribe(NEWSLETTER_SENDER);
 			await flagSender(known, {});

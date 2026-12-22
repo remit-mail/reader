@@ -11,7 +11,7 @@ import type {
 	RescanSuccessItem,
 } from "@remit/data-ports";
 import { readResolvedSpamSettings } from "@remit/data-ports";
-import { isNotFoundError } from "@remit/data-ports/errors";
+import { isNotFoundError, NotFoundError } from "@remit/data-ports/errors";
 import {
 	AuthResultVerdict,
 	ClassificationFailureKind,
@@ -35,7 +35,6 @@ import {
 import {
 	classifyParsedMessage,
 	extractPrimaryFromEmail,
-	imapHostOf,
 } from "../classify-message.js";
 import { contentHashOf } from "../content-hash.js";
 import type { FilterDecision } from "../filters/pipeline.js";
@@ -158,11 +157,17 @@ export class RescanService {
 		const accounts = await this.deps.spam.accountService.listAllByAccountConfig(
 			account.accountConfigId,
 		);
+		const own = accounts.find(
+			({ accountId }) => accountId === account.accountId,
+		);
+		if (!own) {
+			throw new NotFoundError(`Account not found: ${account.accountId}`);
+		}
 		const call: RescanCall = {
 			move: input.move,
 			gate,
 			ownAddresses: accounts.map((owned) => owned.email),
-			imapHost: imapHostOf(accounts, account.accountId),
+			imapHost: own.imapHost,
 		};
 		const outcomes = await Promise.all(
 			[...new Set(input.messageIds)].map((messageId) =>

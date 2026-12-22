@@ -1,5 +1,4 @@
 import type {
-	AccountItem,
 	IAddressRepository,
 	ThreadMessageItem,
 	UpdateMessageInput,
@@ -55,16 +54,6 @@ const resolveCategoryOverride = async (
 		if (!(err instanceof NotFoundError)) throw err;
 		return undefined;
 	}
-};
-
-/** The IMAP host of one account, out of the accounts of its configuration. */
-export const imapHostOf = (
-	accounts: readonly Pick<AccountItem, "accountId" | "imapHost">[],
-	accountId: string,
-): string => {
-	const account = accounts.find((owned) => owned.accountId === accountId);
-	if (!account) throw new NotFoundError(`Account not found: ${accountId}`);
-	return account.imapHost;
 };
 
 export interface ParsedMessageClassification {
