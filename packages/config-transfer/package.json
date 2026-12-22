@@ -28,5 +28,8 @@
 		"@remit/config-format": "*",
 		"@remit/data-ports": "*",
 		"@remit/domain-enums": "*"
+	},
+	"devDependencies": {
+		"@remit/drizzle-service": "*"
 	}
 }

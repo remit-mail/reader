@@ -88,7 +88,7 @@ export const composeSqliteRepositories = (
 		placementMove: new MessagePlacementMoveRepo(mail.db),
 		junkRescue: new JunkRescueRepo(mail.db),
 		flagPush: new MessageFlagPushRepo(mail.db),
-		filter: new FilterRepo(app.db),
+		filter: new FilterRepo(app.db, app.batch),
 		label: new LabelRepo(app.db),
 		labelMailbox: new LabelMailboxRepo(mail.db),
 		messageLabel: new MessageLabelRepo(mail.db),

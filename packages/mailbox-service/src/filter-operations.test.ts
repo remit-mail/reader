@@ -52,7 +52,6 @@ const deps = () => ({
 	label: store.label,
 	labelMailbox: store.labelMailbox,
 	filter: store.filter,
-	configImport: store.configImport,
 	organizeJobRequest: store.organizeJobRequest,
 	queue: capture,
 	logger: { info: () => {} },
@@ -286,6 +285,46 @@ describe("updateFilter", () => {
 
 		assert.equal((await pick("None")).length, 1);
 		assert.deepEqual(await pick(folder.mailboxId), []);
+	});
+
+	it("keeps the folder a filter was given while its rule was being edited", async () => {
+		const filter = await storedFilter({
+			state: FilterState.Disabled,
+			disabledReason: FilterDisabledReason.AwaitingFolder,
+		});
+		const folder = await seedMailbox(store, account, "Invoices");
+		const { filter: filters, ...rest } = deps();
+
+		await updateFilter(
+			{
+				...rest,
+				filter: {
+					get: async (accountConfigId, filterId) => {
+						const read = await filters.get(accountConfigId, filterId);
+						await filters.update(accountConfigId, filterId, {
+							actionMailboxId: folder.mailboxId,
+							state: FilterState.Active,
+							disabledReason: FilterDisabledReason.None,
+						});
+						return read;
+					},
+					update: (...args) => filters.update(...args),
+				},
+			},
+			account.accountConfigId,
+			{
+				accountId: account.accountId,
+				filterId: filter.filterId,
+				patch: { name: "Renamed", actionMailboxId: "None" },
+			},
+		);
+
+		const stored = await store.filter.get(
+			account.accountConfigId,
+			filter.filterId,
+		);
+		assert.equal(stored.name, "Renamed");
+		assert.equal(stored.actionMailboxId, folder.mailboxId);
 	});
 
 	it("refuses to bind to a folder the mail server has not confirmed", async () => {

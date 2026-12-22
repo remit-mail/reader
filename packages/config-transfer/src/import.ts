@@ -13,7 +13,7 @@ import {
 	deriveFilterTtl,
 	type FilterItem,
 	filterRuleLimitRefusal,
-	isSettledFolderStatus,
+	isFolderOnServer,
 	type LabelItem,
 	narrowFromDomainRule,
 } from "@remit/data-ports";
@@ -144,7 +144,7 @@ const readExisting = async (
 					account.accountId,
 					new Map(
 						(await repositories.mailbox.listAllByAccount(account.accountId))
-							.filter((mailbox) => isSettledFolderStatus(mailbox.syncStatus))
+							.filter(isFolderOnServer)
 							.map((mailbox) => [mailbox.fullPath, mailbox.mailboxId] as const),
 					),
 				],
@@ -276,14 +276,12 @@ interface ApplyProgress {
 	items: ConfigImportItemReport[];
 	warnings: ConfigImportProblem[];
 	accountsNeedingCredentials: string[];
-	unresolvedRefs: ConfigImportUnresolvedRefItem[];
 }
 
 const emptyProgress = (): ApplyProgress => ({
 	items: [],
 	warnings: [],
 	accountsNeedingCredentials: [],
-	unresolvedRefs: [],
 });
 
 /**
@@ -440,8 +438,7 @@ const applyDocument = async (
 	const now = deps.now ?? Date.now;
 	const { accountConfigId } = input;
 
-	const { items, warnings, accountsNeedingCredentials, unresolvedRefs } =
-		progress;
+	const { items, warnings, accountsNeedingCredentials } = progress;
 
 	const record = (
 		section: ConfigImportItemReport["section"],
@@ -465,6 +462,22 @@ const applyDocument = async (
 	// row for an account to reference until this has run.
 	await write(ConfigImportSection.Settings, "accountConfig", () =>
 		nameAccountConfig(deps, input, document),
+	);
+
+	// The record comes before the filters, so each filter lands together with the
+	// folder it waits for. An import that stops part-way keeps both or neither.
+	const { importId } = await write(
+		ConfigImportSection.Settings,
+		"import record",
+		() =>
+			repositories.configImport.create({
+				accountConfigId,
+				schemaVersion: document.schemaVersion,
+				state: ConfigImportState.Complete,
+				document: document as unknown as Record<string, unknown>,
+				unresolvedRefs: [],
+				completedAt: now(),
+			}),
 	);
 
 	// ---- accounts -------------------------------------------------------
@@ -577,17 +590,6 @@ const applyDocument = async (
 		existing.filters.map((filter) => [filter.name, filter] as const),
 	);
 
-	// The file now says where each of these files mail, so a folder an earlier
-	// import still waits for must not come back over it.
-	await write(ConfigImportSection.Filters, "awaited folders", () =>
-		repositories.configImport.dropFilterRefs(
-			accountConfigId,
-			document.filters.flatMap(
-				(filter) => existingFilterByName.get(filter.name)?.filterId ?? [],
-			),
-		),
-	);
-
 	for (const filter of document.filters) {
 		const held = existingFilterByName.get(filter.name);
 		const landing = landFilter(filter, held, foldersOf);
@@ -607,24 +609,27 @@ const applyDocument = async (
 			disabledReason: landing.disabledReason,
 		};
 
-		const filterId = held
-			? (
-					await write(ConfigImportSection.Filters, filter.name, () =>
-						repositories.filter.update(accountConfigId, held.filterId, {
-							name: filter.name,
-							...shape,
-						}),
+		const { pendingFolder } = landing;
+		const awaitedFolder = pendingFolder && {
+			importId,
+			accountId:
+				liveAccountId.get(pendingFolder.accountId) ?? pendingFolder.accountId,
+			folderPath: pendingFolder.folderPath,
+		};
+
+		await write(ConfigImportSection.Filters, filter.name, () =>
+			held
+				? repositories.filter.update(
+						accountConfigId,
+						held.filterId,
+						{ name: filter.name, ...shape },
+						awaitedFolder,
 					)
-				).filterId
-			: (
-					await write(ConfigImportSection.Filters, filter.name, () =>
-						repositories.filter.create({
-							accountConfigId,
-							name: filter.name,
-							...shape,
-						}),
-					)
-				).filterId;
+				: repositories.filter.create(
+						{ accountConfigId, name: filter.name, ...shape },
+						awaitedFolder ?? undefined,
+					),
+		);
 
 		const { reason, warnings: folderWarnings } = filterReport(
 			filter.name,
@@ -637,18 +642,6 @@ const applyDocument = async (
 			...(reason === undefined ? {} : { reason }),
 		});
 		warnings.push(...folderWarnings);
-
-		if (landing.pendingFolder !== null) {
-			unresolvedRefs.push({
-				kind: ConfigImportRefKind.FilterAction,
-				accountId:
-					liveAccountId.get(landing.pendingFolder.accountId) ??
-					landing.pendingFolder.accountId,
-				folderPath: landing.pendingFolder.folderPath,
-				target: filterId,
-				mailboxId: NO_ACTION,
-			});
-		}
 	}
 
 	// ---- address flags --------------------------------------------------
@@ -690,6 +683,7 @@ const applyDocument = async (
 		);
 	}
 
+	const unresolvedRefs: ConfigImportUnresolvedRefItem[] = [];
 	for (const account of document.accounts) {
 		const accountId = liveAccountId.get(account.accountId) ?? account.accountId;
 		await write(ConfigImportSection.Settings, account.email, () =>
@@ -708,7 +702,6 @@ const applyDocument = async (
 	}
 
 	for (const ref of unresolvedRefs) {
-		if (ref.kind === ConfigImportRefKind.FilterAction) continue;
 		warnings.push(
 			problem("folder_not_found_yet", folderPendingMessage(ref.folderPath), {
 				folderPath: ref.folderPath,
@@ -717,21 +710,11 @@ const applyDocument = async (
 		);
 	}
 
-	const pendingFolders = unresolvedRefs.length > 0;
-	const row = await write(ConfigImportSection.Settings, "import record", () =>
-		repositories.configImport.create({
-			accountConfigId,
-			schemaVersion: document.schemaVersion,
-			state: pendingFolders
-				? ConfigImportState.Pending
-				: ConfigImportState.Complete,
-			document: document as unknown as Record<string, unknown>,
-			unresolvedRefs,
-			completedAt: pendingFolders ? 0 : now(),
-		}),
+	await write(ConfigImportSection.Settings, "import record", () =>
+		repositories.configImport.addRefs(importId, unresolvedRefs),
 	);
 
-	return row.importId;
+	return importId;
 };
 
 /**

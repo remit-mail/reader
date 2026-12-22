@@ -162,7 +162,7 @@ describe("a filter imported before its folder exists", () => {
 		assert.equal(creates(w).length, 1);
 	});
 
-	it("moves into the folder the newest import names when two still wait", async () => {
+	it("moves into the folder the newest import names when two still wait", async (t) => {
 		const w = await importedFilter(ACTIVE);
 		await w.folder("Invoices");
 		await w.folder("Receipts");
@@ -170,7 +170,7 @@ describe("a filter imported before its folder exists", () => {
 			w.account.accountConfigId,
 		);
 		assert.ok(older);
-		await new Promise((resolve) => setTimeout(resolve, 2));
+		t.mock.timers.enable({ apis: ["Date"], now: older.createdAt + 1000 });
 		await w.client.configImport.create({
 			accountConfigId: older.accountConfigId,
 			schemaVersion: older.schemaVersion,
@@ -179,6 +179,7 @@ describe("a filter imported before its folder exists", () => {
 				.filter((ref) => ref.kind === ConfigImportRefKind.FilterAction)
 				.map((ref) => ({ ...ref, folderPath: "Receipts" })),
 		});
+		t.mock.timers.reset();
 
 		await discover(w);
 

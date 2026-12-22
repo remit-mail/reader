@@ -9,7 +9,6 @@ import {
 	filterRuleHasClauses,
 	filterRuleLimitRefusal,
 	type IAccountRepository,
-	type IConfigImportRepository,
 	type IFilterRepository,
 	type ILabelMailboxRepository,
 	type ILabelRepository,
@@ -519,7 +518,6 @@ export const updateFilter = async (
 		ActionLabelDeps &
 		LabelFolderDeps & {
 			filter: Pick<IFilterRepository, "get" | "update">;
-			configImport: Pick<IConfigImportRepository, "dropFilterRefs">;
 		},
 	accountConfigId: string,
 	input: { accountId: string; filterId: string; patch: FilterPatch },
@@ -532,20 +530,24 @@ export const updateFilter = async (
 	);
 	if (!owned.ok) return owned;
 
-	const patch = pickFilterUpdate(input.patch);
-	const target = await settledActionFolder(
-		deps,
-		accountId,
-		patch.actionMailboxId,
-	);
+	const { actionMailboxId: folder, ...rest } = pickFilterUpdate(input.patch);
+	const target = await settledActionFolder(deps, accountId, folder);
 	if (!target.ok) return target;
 	const label = await existingActionLabel(
 		deps,
 		accountConfigId,
-		patch.actionLabelId,
+		rest.actionLabelId,
 	);
 	if (!label.ok) return label;
 	const current = await deps.filter.get(accountConfigId, filterId);
+	// A repeated "None" is no decision: the web client sends it with every rule
+	// edit, and a filter still awaiting its folder reads as "None" until then.
+	const decided =
+		folder !== undefined &&
+		(folder !== FILTER_NO_ACTION || current.actionMailboxId !== folder);
+	const patch: FilterPatch = decided
+		? { ...rest, actionMailboxId: folder }
+		: rest;
 	const single = await singleMove(deps, {
 		actionLabelId: patch.actionLabelId ?? current.actionLabelId,
 		actionMailboxId: patch.actionMailboxId ?? current.actionMailboxId,
@@ -569,11 +571,7 @@ export const updateFilter = async (
 		accountConfigId,
 		filterId,
 		resolved.value,
+		decided ? null : undefined,
 	);
-	// An unchanged "None" is no decision: the web client sends it with every rule
-	// edit, and a filter still awaiting its folder reads as "None" until then.
-	if (updated.actionMailboxId !== current.actionMailboxId) {
-		await deps.configImport.dropFilterRefs(accountConfigId, [filterId]);
-	}
 	return accept(updated);
 };
