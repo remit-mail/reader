@@ -1,5 +1,5 @@
 import type { MessageItem } from "@remit/data-ports";
-import { MessageStatus } from "@remit/domain-enums";
+import { MessageMutation, MessageStatus } from "@remit/domain-enums";
 
 /**
  * Whether the message row's placement is still an unconfirmed local write
@@ -26,6 +26,17 @@ export const isPlacementUnsettled = (
 ): boolean =>
 	message.status === MessageStatus.moving ||
 	message.status === MessageStatus.deleting;
+
+/**
+ * Whether a permanent delete of this one message is what the row waits for.
+ * Empty Trash marks its rows `deleting` too, with `none`, and neither may take
+ * over or undo the other's mark (imap-mutations R3).
+ */
+export const awaitsOwnErase = (
+	message: Pick<MessageItem, "status" | "abandonedMutation">,
+): boolean =>
+	message.status === MessageStatus.deleting &&
+	message.abandonedMutation === MessageMutation.delete;
 
 /**
  * Whether the row's `uid` belongs to a folder other than the one `mailboxId`

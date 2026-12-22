@@ -354,6 +354,7 @@ export {
 	resolveExhaustedPlacementMoveFailure,
 } from "./placement-move-terminal.js";
 export {
+	awaitsOwnErase,
 	carriesForeignUid,
 	isPlacementUnsettled,
 	type PlacementBinding,
@@ -430,9 +431,7 @@ export {
 	SyncWarningService,
 } from "./sync-warning.js";
 export {
-	buildThreadMessageMoveRevert,
 	buildThreadMessageTrashUpdate,
-	buildThreadMessageUndelete,
 	type ThreadMessageRowState,
 } from "./thread-message-rows.js";
 export type {
@@ -448,4 +447,4 @@ export type {
 	MailConnectionErrorKind,
 	MailCredentials,
 } from "./types.js";
-export { MailConnectionError } from "./types.js";
+export { ExpungeRefusedError, MailConnectionError } from "./types.js";

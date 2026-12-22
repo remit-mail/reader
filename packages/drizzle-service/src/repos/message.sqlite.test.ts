@@ -234,6 +234,16 @@ describe("DrizzleMessageRepository (sqlite)", () => {
 			assert.equal(written?.syncStatus, "synced");
 		});
 
+		test("a mark another mutation made does not match", async () => {
+			const lost = await repo.transitionPlacement(
+				LOCK_ID,
+				{ status: "active", abandonedMutation: "delete" },
+				{ status: "deleting" },
+			);
+
+			assert.equal(lost, undefined);
+		});
+
 		test("a row that no longer exists loses like any other predicate", async () => {
 			const lost = await repo.transitionPlacement(
 				"00000000-0000-0000-2222-0000000000ff",

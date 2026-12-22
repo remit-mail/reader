@@ -237,9 +237,8 @@ export const handlePlacementMovePush = async (
 			return;
 		}
 		await restoreSourcePlacement(
-			{ messageService, threadMessageService },
+			{ messageService },
 			{
-				accountConfigId,
 				messageId,
 				sourceMailboxId: marker.sourceMailboxId,
 				uid: message.uid,
@@ -425,7 +424,7 @@ export const handlePlacementMovePush = async (
 					// terminal outcomes (epic invariant 3) instead of dead-lettering
 					// with no diagnosis.
 					const { outcome } = await resolveExhaustedPlacementMoveFailure(
-						{ markerService, messageService, threadMessageService, log },
+						{ markerService, messageService, log },
 						{
 							placement: {
 								status: message.status,

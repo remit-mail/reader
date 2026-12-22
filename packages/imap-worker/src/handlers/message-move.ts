@@ -416,9 +416,8 @@ export const handleMessageMove = async (
 				}
 
 				await restoreSourcePlacement(
-					{ messageService, threadMessageService },
+					{ messageService },
 					{
-						accountConfigId: account.accountConfigId,
 						messageId,
 						sourceMailboxId,
 						uid,
@@ -673,7 +672,7 @@ export const handleMessageMove = async (
 					// terminal outcomes instead of dead-lettering with no diagnosis,
 					// and never by inferring the server's state from our own failures.
 					const settled = await resolveExhaustedMessageMoveFailure(
-						{ messageService, threadMessageService, log },
+						{ messageService, log },
 						{
 							placement: {
 								status: message.status,
