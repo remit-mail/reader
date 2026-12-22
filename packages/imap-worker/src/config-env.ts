@@ -54,11 +54,6 @@ export const imapWorkerConfigFromEnv = (
 				attempts.messageCopy,
 				env,
 			),
-			mailboxCreate: attemptBudget(
-				"MAILBOX_CREATE_MAX_ATTEMPTS",
-				attempts.mailboxCreate,
-				env,
-			),
 		},
 		headerBatchSize,
 		bodyBatchSize: BODY_BATCH_SIZE,

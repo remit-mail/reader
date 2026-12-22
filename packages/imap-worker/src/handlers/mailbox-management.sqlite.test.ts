@@ -26,8 +26,12 @@ const lastEvent = (w: World, type: string): MailboxManagementEvent => {
 	return event;
 };
 
-const run = (w: World, event: MailboxManagementEvent, receiveCount = 1) =>
-	processMailboxManagement(event, w.ctx(), receiveCount);
+const run = (
+	w: World,
+	event: MailboxManagementEvent,
+	receiveCount = 1,
+	maxReceiveCount = 3,
+) => processMailboxManagement(event, w.ctx(), receiveCount, maxReceiveCount);
 
 const mailbox = (
 	w: World,
@@ -136,16 +140,50 @@ describe("creating a folder", () => {
 		assert.equal(created?.uidValidity, w.imap.uidValidityOf("Receipts"));
 	});
 
-	it("marks the folder failed when the last attempt fails, and dead-letters the create", async () => {
+	// The two queues that carry creates can have different limits.
+	for (const limit of [2, 4]) {
+		it(`marks the folder failed on delivery ${limit} of ${limit}, and not before`, async () => {
+			const w = await store.world();
+			const { mailboxId, event } = await requestCreate(w, "Receipts");
+
+			w.imap.failNext.CREATE = new Error("Connection reset");
+			await assert.rejects(run(w, event, limit - 1, limit), /Connection reset/);
+			const waiting = await mailbox(w, mailboxId);
+			assert.equal(waiting?.syncStatus, MailboxSyncStatus.pending);
+
+			w.imap.failNext.CREATE = new Error("Connection reset");
+			await assert.rejects(run(w, event, limit, limit), /Connection reset/);
+			const row = await mailbox(w, mailboxId);
+			assert.equal(row?.syncStatus, MailboxSyncStatus.failed);
+			assert.equal(row?.syncFailureReason, "Connection reset");
+		});
+	}
+
+	it("marks the folder failed when the last attempt cannot read the account", async (t) => {
+		const w = await store.world();
+		const { mailboxId, event } = await requestCreate(w, "Receipts");
+		t.mock.method(w.client.account, "get", async () => {
+			throw new Error("database is locked");
+		});
+
+		await assert.rejects(run(w, event, 2), /database is locked/);
+		const waiting = await mailbox(w, mailboxId);
+		assert.equal(waiting?.syncStatus, MailboxSyncStatus.pending);
+
+		await assert.rejects(run(w, event, 3), /database is locked/);
+		const row = await mailbox(w, mailboxId);
+		assert.equal(row?.syncStatus, MailboxSyncStatus.failed);
+	});
+
+	it("stops after ten attempts on a queue that would go on, and acks", async () => {
 		const w = await store.world();
 		const { mailboxId, event } = await requestCreate(w, "Receipts");
 		w.imap.failNext.CREATE = new Error("Connection reset");
 
-		await assert.rejects(run(w, event, 3), /Connection reset/);
+		await run(w, event, 10, Number.POSITIVE_INFINITY);
 
 		const row = await mailbox(w, mailboxId);
 		assert.equal(row?.syncStatus, MailboxSyncStatus.failed);
-		assert.equal(row?.syncFailureReason, "Connection reset");
 	});
 
 	it("marks the folder failed when the account has to sign in again, because that create is not retried", async () => {
@@ -493,6 +531,7 @@ describe("deleting a folder", () => {
 				})),
 			}),
 			1,
+			3,
 		);
 
 		assert.equal(await mailbox(w, old.mailboxId), undefined);

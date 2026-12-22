@@ -4,6 +4,7 @@ import { installNodeLogger } from "@remit/logger-lambda/node";
 import { runQueuePoller } from "@remit/sqs-client/poller";
 import { env } from "expect-env";
 import { handler } from "./index.js";
+import { queueDeliveryLimits } from "./sqs-queues.js";
 
 installNodeLogger();
 
@@ -17,6 +18,8 @@ const log = createLogger();
 // D2). No health route on it: worker liveness is a heartbeat file, which keeps
 // answering when this server does not.
 startMetricsServer();
+
+await queueDeliveryLimits();
 
 await runQueuePoller({
 	log,

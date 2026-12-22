@@ -56,7 +56,9 @@ The row stays `pending` for as long as the queue will redeliver the create, so a
 
 A `failed` create row lasts until the next sweep, which removes the row of a folder the server does not hold. A dependent that waited by `mailboxId` reads that missing row as the refusal. If the sweep does find the folder, because the last attempt reached the server and only its answer was lost, the row keeps `failed` until the user dismisses it, and an import binds to it. The sweep leaves a `pending` row alone, so it never removes one between two attempts.
 
-The worker takes the number of attempts from `attempts.mailboxCreate`, which has to equal the queue's own limit. A worker that dies during the last attempt leaves the row `pending`. The dead-letter alarm owns that, as in D8, and sending the event again settles the row.
+The worker does not have a setting for the number of attempts. Each event comes with the limit of the queue that delivered it, because two queues carry creates and their limits can differ. Everything that can fail in an attempt, the account read included, counts as a failed attempt. A create stops after ten attempts even when its queue would go on.
+
+A worker that dies during the last attempt leaves the row `pending`, because nothing is left running to write the outcome. The dead-letter alarm owns that, as in D8, and sending the event again settles the row.
 
 ### D8. A confirmed delete removes the folder's local mail
 

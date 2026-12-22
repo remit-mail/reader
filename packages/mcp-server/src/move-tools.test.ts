@@ -49,6 +49,7 @@ beforeEach(async () => {
 				last as unknown as MailboxEvent,
 				mine.ctx(),
 				1,
+				3,
 			);
 		}
 		return {};

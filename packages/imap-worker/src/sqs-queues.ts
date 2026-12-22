@@ -1,3 +1,5 @@
+import { queueNameFromEventSource } from "@remit/logger-lambda/metrics";
+import { readDeliveryLimit } from "@remit/sqs-client/delivery-limit";
 import {
 	createFifoQueueProducer,
 	createStandardQueueProducer,
@@ -28,3 +30,21 @@ export const sqsWorkerQueues = (urls: WorkerQueueUrls): WorkerQueues => ({
 		queueUrl: urls.messageManagement,
 	}),
 });
+
+let limits: Promise<ReadonlyMap<string, number>> | undefined;
+
+/**
+ * Every worker queue's delivery limit, by queue name. The poller reads them
+ * before its first receive, so no delivery is taken without its limit known. A
+ * queue server that restarts with other limits also ends the open receives, and
+ * the worker restarts with it.
+ */
+export const queueDeliveryLimits = (): Promise<ReadonlyMap<string, number>> => {
+	limits ??= Promise.all(
+		Object.values(workerQueueUrlsFromEnv()).map(
+			async (url) =>
+				[queueNameFromEventSource(url), await readDeliveryLimit(url)] as const,
+		),
+	).then((entries) => new Map(entries));
+	return limits;
+};

@@ -13,10 +13,15 @@ import { syncMailboxes } from "./handlers/sync-mailboxes.js";
 import { syncMessageBody } from "./handlers/sync-message-body.js";
 import { syncMessages } from "./handlers/sync-messages.js";
 
+/**
+ * `maxReceiveCount` is how often the queue that delivered this event delivers it
+ * before it dead-letters it: that queue's own redrive policy, never a setting.
+ */
 export const processEvent = async (
 	event: WorkerEvent,
 	ctx: ProcessContext,
 	receiveCount: number,
+	maxReceiveCount: number,
 ): Promise<void> => {
 	switch (event.type) {
 		case "SYNC_MAILBOXES":
@@ -28,7 +33,12 @@ export const processEvent = async (
 		case "MAILBOX_CREATE":
 		case "MAILBOX_RENAME":
 		case "MAILBOX_DELETE":
-			return processMailboxManagement(event, ctx, receiveCount);
+			return processMailboxManagement(
+				event,
+				ctx,
+				receiveCount,
+				maxReceiveCount,
+			);
 		case "MESSAGE_DELETE":
 			return handleMessageDelete(event, ctx, receiveCount);
 		case "MESSAGE_MOVE":

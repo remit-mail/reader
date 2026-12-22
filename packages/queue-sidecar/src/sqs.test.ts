@@ -412,6 +412,10 @@ describe("SQS wire protocol via the AWS SDK", () => {
 		);
 		assert.equal(attributes.Attributes?.ApproximateNumberOfMessages, "1");
 		assert.equal(attributes.Attributes?.FifoQueue, "true");
+		assert.equal(
+			JSON.parse(attributes.Attributes?.RedrivePolicy ?? "{}").maxReceiveCount,
+			3,
+		);
 	});
 
 	it("keeps enqueued messages across a sidecar restart", async () => {

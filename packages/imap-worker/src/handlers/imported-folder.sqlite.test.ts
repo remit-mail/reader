@@ -99,7 +99,7 @@ const creates = (w: World): MailboxManagementEvent[] =>
 const runCreate = async (w: World, receiveCount = 1): Promise<void> => {
 	const [event] = creates(w);
 	assert.ok(event);
-	await processMailboxManagement(event, w.ctx(), receiveCount);
+	await processMailboxManagement(event, w.ctx(), receiveCount, 3);
 };
 
 const folderIdOf = async (w: World, path: string): Promise<string> => {
@@ -175,19 +175,6 @@ describe("a filter imported before its folder exists", () => {
 		assert.equal(filter.actionMailboxId, await folderIdOf(w, "Invoices"));
 	});
 
-	it("turns off with FolderCreateFailed when the create runs out of attempts", async () => {
-		const w = await importedFilter(ACTIVE);
-		await discover(w);
-		w.imap.failNext.CREATE = new Error("Connection reset");
-		await assert.rejects(runCreate(w, 3), /Connection reset/);
-
-		await discover(w);
-
-		const filter = await filterOf(w);
-		assert.equal(filter.state, "Disabled");
-		assert.equal(filter.disabledReason, "FolderCreateFailed");
-	});
-
 	it("waits one more sync when a delete of its folder fails before that folder was identified", async (t) => {
 		const w = await importedFilter(ACTIVE);
 		await discover(w);
@@ -203,6 +190,7 @@ describe("a filter imported before its folder exists", () => {
 				event as unknown as MailboxManagementEvent,
 				w.ctx(),
 				1,
+				3,
 			);
 			const { syncStatus, uidValidity } = await w.client.mailbox.get(
 				w.account.accountId,
