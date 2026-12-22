@@ -229,6 +229,34 @@ describe("a flag push", () => {
 		assert.ok(await a.w.client.flagPush.find(a.message.messageId, SEEN));
 	});
 
+	// The rebuild renumbers the row between the two reads of this push.
+	it("waits when a rebuild gave the message another UID while the push was read", async () => {
+		const a = await arrange();
+		const event = await markAsRead(a);
+		const readMailbox = a.w.client.mailbox.get.bind(a.w.client.mailbox);
+		const mailbox = Object.assign(Object.create(a.w.client.mailbox), {
+			get: async (accountId: string, mailboxId: string) => {
+				await a.w.client.message.renumberUids(mailboxId, [
+					{ messageId: a.message.messageId, uid: a.message.uid, newUid: 9 },
+				]);
+				return readMailbox(accountId, mailboxId);
+			},
+		});
+		const ctx = a.w.ctx();
+
+		await handleFlagPush(
+			event,
+			{ ...ctx, client: { ...ctx.client, mailbox } },
+			1,
+		);
+
+		assert.deepEqual(a.w.imap.commands("STORE"), []);
+		assert.equal(
+			(await a.w.client.flagPush.find(a.message.messageId, SEEN))?.state,
+			"pending",
+		);
+	});
+
 	it("keeps the marker and redelivers when the connection drops", async () => {
 		const a = await arrange();
 		const event = await markAsRead(a);

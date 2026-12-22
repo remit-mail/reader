@@ -20,6 +20,7 @@ import {
 	canonicalRowId,
 	couldBeSameMail,
 	isSameEnvelope,
+	isSameEnvelopeAndSize,
 	type MailFacts,
 	newRowIds,
 	resolveSighting,
@@ -69,7 +70,8 @@ export type ContentMatch<T extends StoredMail> =
 /**
  * Which of these rows holds the same content as the mail on the server. The body
  * is downloaded only when a row has a hash to hold it against. A row that has
- * neither a hash nor a stored body is the same mail when the sizes are equal.
+ * neither a hash nor a stored body is the same mail when the envelopes and sizes
+ * are equal.
  */
 export const matchContent = async <T extends StoredMail>(
 	deps: ContentComparisonDeps,
@@ -91,10 +93,10 @@ export const matchContent = async <T extends StoredMail>(
 		if (same) return { kind: "Same", row: same };
 	}
 
-	const sameSize = rows.find(
-		(row) => !hashes.has(row.messageId) && row.rfc822Size === mail.rfc822Size,
+	const unread = rows.find(
+		(row) => !hashes.has(row.messageId) && isSameEnvelopeAndSize(mail, row),
 	);
-	if (sameSize) return { kind: "Same", row: sameSize };
+	if (unread) return { kind: "Same", row: unread };
 
 	const rewritten = rows.filter(
 		(row) => hashes.has(row.messageId) && isSameEnvelope(mail, row),

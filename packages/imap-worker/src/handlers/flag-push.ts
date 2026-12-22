@@ -177,6 +177,18 @@ export const handleFlagPush = async (
 		return;
 	}
 
+	// The row again, after its folder: a cursor rebuild in between gave it another
+	// UID, and the one read first names another mail now.
+	const [current] = await messageService.get([messageId]);
+	if (current?.uid !== message.uid || current.mailboxId !== message.mailboxId) {
+		await markerService.updateState(messageId, flagName, "pending");
+		log.info(
+			{ messageId, flagName, accountId },
+			"Message changed place while its flag push was read; pausing the push until the next sync",
+		);
+		return;
+	}
+
 	await withOAuthLifecycle(
 		buildLifecycleDeps(secrets, accountService, ctx.oauth),
 		account,
