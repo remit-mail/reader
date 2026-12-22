@@ -42,7 +42,7 @@ afterEach(async () => {
 /** A cleared message shows up in Junk as a new row; returns its folder after placement. */
 const arriveInJunk = async (
 	uid: number,
-	messageIdHeader: string | undefined,
+	rescueIdentity: string,
 	cleared: JunkExit["cleared"] = PlacementReason.SenderWellknown,
 ): Promise<string> => {
 	const { message } = await seedMessage(store, account, junk, uid);
@@ -64,7 +64,7 @@ const arriveInJunk = async (
 		{
 			account,
 			message,
-			messageIdHeader,
+			rescueIdentity,
 			placement: FromPlacement.Junk,
 			roles: { inboxMailbox: inbox, junkMailbox: junk },
 			sender: {
@@ -101,11 +101,4 @@ describe("placeMessage", () => {
 			inbox.mailboxId,
 		);
 	});
-
-	for (const header of [undefined, "<>"]) {
-		it(`moves mail out of Junk on every arrival when its Message-ID is ${header}`, async () => {
-			assert.equal(await arriveInJunk(1, header), inbox.mailboxId);
-			assert.equal(await arriveInJunk(2, header), inbox.mailboxId);
-		});
-	}
 });
