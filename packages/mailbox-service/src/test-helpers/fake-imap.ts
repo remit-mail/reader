@@ -2,6 +2,7 @@ import { simpleParser } from "mailparser";
 import { statusOrThrow } from "../mailbox-status.js";
 import type {
 	FlatMailboxInfo,
+	FolderIdentityRead,
 	IImapConnection,
 	ImapAddress,
 	ImapBodyStructure,
@@ -136,6 +137,8 @@ export class FakeImapServer {
 	readonly dropsFromNextFetch = new Set<number>();
 	/** Folders the server LISTs but answers NO to STATUS on, as a shared folder without read rights does. */
 	readonly refusesStatus = new Set<string>();
+	/** Folders the server holds but leaves out of LIST, as a folder without lookup rights is. */
+	readonly hiddenFromList = new Set<string>();
 	condstore = true;
 	uidplus = true;
 	namespacePrefix = "";
@@ -271,7 +274,7 @@ export class FakeImapServer {
 		}));
 	}
 
-	/** The server changed UIDVALIDITY without renumbering what it serves. */
+	/** The server changed UIDVALIDITY without renumbering what it serves. 0 is a server that leaves it out. */
 	setUidValidity(path: string, uidValidity: number): void {
 		this.folder(path).uidValidity = uidValidity;
 	}
@@ -373,7 +376,10 @@ export class FakeImapConnection implements IImapConnection {
 
 	listMailboxes = async (): Promise<FlatMailboxInfo[]> => {
 		this.server.run("LIST", "");
-		return this.server.paths().map((fullPath) => {
+		const listed = this.server
+			.paths()
+			.filter((path) => !this.server.hiddenFromList.has(path));
+		return listed.map((fullPath) => {
 			const separator = fullPath.lastIndexOf("/");
 			return {
 				fullPath,
@@ -694,6 +700,14 @@ export class FakeImapConnection implements IImapConnection {
 
 	getMailboxStatus = async (path: string): Promise<ImapMailboxStatus> =>
 		statusOrThrow(await this.readMailboxStatus(path), path);
+
+	readFolderIdentity = async (path: string): Promise<FolderIdentityRead> => {
+		this.server.run("STATUS", path);
+		const { uidValidity, messages } = this.server.folder(path);
+		if (this.server.refusesStatus.has(path)) return { outcome: "Refused" };
+		if (uidValidity === 0) return { outcome: "Incomplete" };
+		return { outcome: "Read", uidValidity, messages: messages.size };
+	};
 
 	readMailboxStatus = async (path: string): Promise<MailboxStatusRead> => {
 		this.server.run("STATUS", path);
