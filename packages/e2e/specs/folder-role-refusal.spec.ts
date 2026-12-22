@@ -142,7 +142,7 @@ test.describe("A delete whose appointed Trash folder is gone", () => {
 	});
 });
 
-test.describe("A delete that would expunge inside an ambiguous name-matched Trash", () => {
+test.describe("Erasing inside a name-matched Trash", () => {
 	const subject = `Named trash expunge ${STAMP}`;
 	const barrierSubject = `Named trash barrier ${STAMP}`;
 	const otherTrash = "INBOX/Prullenbak";
@@ -167,11 +167,11 @@ test.describe("A delete that would expunge inside an ambiguous name-matched Tras
 		await api.triggerSync(run.accountId);
 	});
 
-	test("refuses an ambiguous Trash and expunges once its name is unique", async () => {
+	test("only Empty Trash on a unique name or an explicit permanent delete erases", async () => {
 		test.setTimeout(240_000);
 
 		// The fixture is only worth something if the server really advertises no
-		// SPECIAL-USE for the folder the delete would expunge inside.
+		// SPECIAL-USE for the folder Empty Trash would expunge.
 		const onServer = await describeServerMailboxes(run.imapUser);
 		expect(
 			onServer.find((box) => box.path === NAMED_TRASH)?.specialUse,
@@ -200,13 +200,20 @@ test.describe("A delete that would expunge inside an ambiguous name-matched Tras
 		);
 		expect(uidsBefore).toHaveLength(1);
 
-		const response = await api.attemptDeleteMessages([messageId]);
+		const response = await api.attemptEmptyTrash(run.accountId);
 		expect(response.status).toBe(409);
 		const body = (await response.json()) as ApiErrorBody;
 		expect(body.code).toBe("folder_role_unresolved");
 		expect(body.details?.role).toBe("Trash");
 		expect(body.details?.reason).toBe("unconfirmed");
 		expect(body.details?.accountId).toBe(run.accountId);
+
+		// The message is in Trash already and this asks for nothing more, so it
+		// stays: a client whose list still shows it in the inbox sends the same.
+		expect(await api.deleteMessages([messageId])).toEqual({
+			successCount: 0,
+			failureCount: 1,
+		});
 
 		// A delete of a message outside that folder is allowed on the same
 		// evidence — the name guess files mail somewhere retrievable, it just may
@@ -228,14 +235,25 @@ test.describe("A delete that would expunge inside an ambiguous name-matched Tras
 			},
 		);
 
-		// The refusal's claim, read off Dovecot once the queue behind it has
+		// Both refusals' claim, read off Dovecot once the queue behind them has
 		// drained: same mailbox, same UID, so the message was never expunged.
 		expect(
 			await serverUidsForSubject(run.imapUser, NAMED_TRASH, subject),
 		).toEqual(uidsBefore);
 
-		// Removing the other candidate makes the same folder Detected, so a
-		// delete in place may now expunge the message without an appointment.
+		expect(await api.deleteMessages([messageId], { permanent: true })).toEqual({
+			successCount: 1,
+			failureCount: 0,
+		});
+		await waitForServerMailbox(
+			run.imapUser,
+			NAMED_TRASH,
+			(subjects) => !subjects.includes(subject),
+			{ timeoutMs: 90_000, what: "the permanently deleted message to be gone" },
+		);
+
+		// Removing the other candidate makes the same folder Detected, so Empty
+		// Trash may now expunge the barrier without an appointment.
 		await deleteServerMailbox(run.imapUser, otherTrash);
 		await api.triggerSync(run.accountId);
 		await waitFor(
@@ -246,16 +264,12 @@ test.describe("A delete that would expunge inside an ambiguous name-matched Tras
 				),
 			{ timeoutMs: 90_000, what: "the unique Trash to become Detected" },
 		);
-		const detectedDelete = await api.attemptDeleteMessages([messageId]);
-		expect(detectedDelete.status).toBe(200);
+		await api.emptyTrash(run.accountId);
 		await waitForServerMailbox(
 			run.imapUser,
 			NAMED_TRASH,
-			(subjects) => !subjects.includes(subject),
-			{
-				timeoutMs: 90_000,
-				what: "the message in Detected Trash to be expunged",
-			},
+			(subjects) => subjects.length === 0,
+			{ timeoutMs: 90_000, what: "the Detected Trash to end up empty" },
 		);
 	});
 });

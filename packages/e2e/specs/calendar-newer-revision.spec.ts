@@ -140,7 +140,7 @@ test.afterAll(async () => {
 	}
 	for (const mailbox of await api.listMailboxes(run.accountId)) {
 		const ids = await api.searchMatchingMessageIds(mailbox.mailboxId, TAG);
-		if (ids.length > 0) await api.deleteMessages(ids);
+		if (ids.length > 0) await api.deleteMessages(ids, { permanent: true });
 	}
 });
 

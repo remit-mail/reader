@@ -746,13 +746,17 @@ export class ApiClient {
 
 	/**
 	 * Delete messages the same way the bulk-delete toolbar does. Specs use it to
-	 * clean up scratch fixtures a UI-driven delete didn't reach.
+	 * clean up scratch fixtures a UI-driven delete didn't reach. `permanent`
+	 * erases them instead of moving them to Trash.
 	 */
-	deleteMessages(messageIds: string[]): Promise<{
+	deleteMessages(
+		messageIds: string[],
+		options: { permanent?: boolean } = {},
+	): Promise<{
 		successCount: number;
 		failureCount: number;
 	}> {
-		return this.json("POST", "/messages/delete", { messageIds });
+		return this.json("POST", "/messages/delete", { messageIds, ...options });
 	}
 
 	/**
@@ -771,6 +775,11 @@ export class ApiClient {
 	 */
 	emptyTrash(accountId: string): Promise<{ deletedCount: number }> {
 		return this.json("POST", `/accounts/${accountId}/trash/empty`);
+	}
+
+	/** The same call, answered rather than thrown, for its coded 409. */
+	attemptEmptyTrash(accountId: string): Promise<Response> {
+		return this.request("POST", `/accounts/${accountId}/trash/empty`);
 	}
 
 	/**
