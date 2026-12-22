@@ -191,6 +191,18 @@ describe("renaming a folder", () => {
 		assert.ok(w.imap.hasFolder("Work"));
 	});
 
+	it("keeps the folder at its path when a rename onto an existing folder fails without a code", async () => {
+		const { w, work, event } = await arrange();
+		w.imap.addFolder("Projects");
+		w.imap.failNext.RENAME = new Error("Command failed");
+
+		await assert.rejects(run(w, event), /Command failed/);
+
+		const row = await mailbox(w, work.mailboxId);
+		assert.equal(row?.fullPath, "Work");
+		assert.equal(row?.syncStatus, MailboxSyncStatus.failed);
+	});
+
 	it("issues no RENAME when a redelivery finds the rename already settled", async () => {
 		const { w, event } = await arrange();
 		await run(w, event);

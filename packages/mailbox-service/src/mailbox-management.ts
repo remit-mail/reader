@@ -481,6 +481,7 @@ export class MailboxManagementService {
 				if (!listed) throw error;
 
 				const onServer = new Set(listed.map((mailbox) => mailbox.fullPath));
+				if (holdsPath(onServer, standing, oldPath)) throw error;
 				if (holdsPath(onServer, standing, newPath)) {
 					this.log.info(
 						{ accountId, mailboxId, intent: "rename", oldPath, newPath },
@@ -488,7 +489,6 @@ export class MailboxManagementService {
 					);
 					return undefined;
 				}
-				if (holdsPath(onServer, standing, oldPath)) throw error;
 
 				throw new FolderGoneUpstreamError(mailboxId, oldPath, error);
 			});
