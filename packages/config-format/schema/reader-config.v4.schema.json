@@ -421,32 +421,56 @@
 							}
 						]
 					},
-					"state": {
+					"status": {
 						"anyOf": [
 							{
-								"type": "string",
-								"enum": [
-									"Active",
-									"Expired",
-									"Disabled"
+								"oneOf": [
+									{
+										"type": "object",
+										"properties": {
+											"state": {
+												"type": "string",
+												"enum": [
+													"Active",
+													"Expired"
+												]
+											}
+										},
+										"required": [
+											"state"
+										],
+										"additionalProperties": false
+									},
+									{
+										"type": "object",
+										"properties": {
+											"state": {
+												"type": "string",
+												"const": "Disabled"
+											},
+											"disabledReason": {
+												"type": "string",
+												"enum": [
+													"UserDisabled",
+													"AwaitingFolder",
+													"FolderCreateFailed",
+													"FolderMissing"
+												]
+											}
+										},
+										"required": [
+											"state",
+											"disabledReason"
+										],
+										"additionalProperties": false
+									}
 								]
 							},
 							{
 								"type": "null"
 							}
 						],
-						"description": "Whether the filter runs. Null means the file does not say, because it was written before v4 recorded it."
-					},
-					"disabledReason": {
-						"type": "string",
-						"enum": [
-							"None",
-							"UserDisabled",
-							"AwaitingFolder",
-							"FolderCreateFailed",
-							"FolderMissing"
-						],
-						"description": "Why the filter is Disabled. None for every other state."
+						"description": "Whether the filter runs, and why not when it is Disabled. Null means the file does not say, because it was written before v4 recorded it."
 					},
 					"rule": {
 						"type": "object",
@@ -517,8 +541,7 @@
 					"name",
 					"scope",
 					"expiresAt",
-					"state",
-					"disabledReason",
+					"status",
 					"rule",
 					"priority",
 					"stop",

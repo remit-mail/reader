@@ -1,6 +1,5 @@
 import {
 	FilterClauseField,
-	FilterDisabledReason,
 	FilterMatchOperator,
 	FilterRuleAddressPart,
 	FilterRuleHeader,
@@ -9,7 +8,7 @@ import {
 import { getDomain } from "tldts";
 import { z } from "zod";
 import { type ConfigFilterTest, FilterClauseSchema } from "./document.js";
-import { ConfigVersionError } from "./errors.js";
+import { ConfigMalformedError, ConfigVersionError } from "./errors.js";
 import { CURRENT_SCHEMA_VERSION } from "./version.js";
 
 export type ConfigDocumentShape = Record<string, unknown>;
@@ -26,6 +25,15 @@ export type ConfigMigration = {
 	migrate(document: ConfigDocumentShape): ConfigDocumentShape;
 };
 
+const filtersOf = <TFilters>(
+	schema: z.ZodType<TFilters>,
+	document: ConfigDocumentShape,
+): TFilters => {
+	const parsed = z.looseObject({ filters: schema }).safeParse(document);
+	if (parsed.success) return parsed.data.filters;
+	throw new ConfigMalformedError(parsed.error.issues);
+};
+
 const V1FiltersSchema = z.array(
 	z.looseObject({ literalClauses: z.array(z.unknown()), anchor: z.unknown() }),
 );
@@ -37,7 +45,7 @@ const dropFilterAnchors: ConfigMigration = {
 	migrate: (document) => ({
 		...document,
 		schemaVersion: 2,
-		filters: V1FiltersSchema.parse(document.filters)
+		filters: filtersOf(V1FiltersSchema, document)
 			.filter((filter) => filter.literalClauses.length > 0)
 			.map(({ anchor: _anchor, ...filter }) => filter),
 	}),
@@ -114,7 +122,7 @@ const filterClausesToRule: ConfigMigration = {
 	migrate: (document) => ({
 		...document,
 		schemaVersion: 3,
-		filters: V2FiltersSchema.parse(document.filters).map(
+		filters: filtersOf(V2FiltersSchema, document).map(
 			({ matchOperator, literalClauses, ...filter }) => {
 				const tests = literalClauses.map(clauseTest);
 				return {
@@ -137,16 +145,15 @@ const filterClausesToRule: ConfigMigration = {
 const V3FiltersSchema = z.array(z.looseObject({}));
 
 /** A v3 file never said which filters were off, so the lift says it is unknown. */
-const markFilterStateUnknown: ConfigMigration = {
+const markFilterStatusUnknown: ConfigMigration = {
 	from: 3,
 	to: 4,
 	migrate: (document) => ({
 		...document,
 		schemaVersion: 4,
-		filters: V3FiltersSchema.parse(document.filters).map((filter) => ({
+		filters: filtersOf(V3FiltersSchema, document).map((filter) => ({
 			...filter,
-			state: null,
-			disabledReason: FilterDisabledReason.None,
+			status: null,
 		})),
 	}),
 };
@@ -159,7 +166,7 @@ const markFilterStateUnknown: ConfigMigration = {
 export const configMigrations: readonly ConfigMigration[] = [
 	dropFilterAnchors,
 	filterClausesToRule,
-	markFilterStateUnknown,
+	markFilterStatusUnknown,
 ];
 
 /**
