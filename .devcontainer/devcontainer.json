@@ -1,5 +1,7 @@
 {
-	"postCreateCommand": "npm ci",
+	// `npm ci` deletes the prebuilt node_modules and runs out of memory in a 1 GB
+	// box. Its dry run still refuses a lockfile that does not match package.json.
+	"postCreateCommand": "npm ci --dry-run && npm install --no-save",
 	"customizations": {
 		"tumpel": {
 			"prebuild": {
