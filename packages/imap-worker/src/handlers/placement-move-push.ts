@@ -441,7 +441,8 @@ export const handlePlacementMovePush = async (
 					}
 
 					// The row before the marker, as in the terminal resolver: the marker is
-					// what says the move still owed the server a push.
+					// what says the move still owed the server a push. The row names no
+					// abandoned mutation, because the user asked for none.
 					if (error instanceof UnprovenMailError) {
 						await restoreSourcePlacement(
 							{ messageService, threadMessageService },
@@ -451,7 +452,7 @@ export const handlePlacementMovePush = async (
 								sourceMailboxId: marker.sourceMailboxId,
 								uid,
 								syncStatus: MessageSyncStatus.abandoned,
-								abandonedMutation: MessageMutation.move,
+								abandonedMutation: MessageMutation.none,
 							},
 						);
 						await markerService.delete(messageId);

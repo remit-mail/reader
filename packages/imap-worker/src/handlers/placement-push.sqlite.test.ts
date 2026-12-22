@@ -402,7 +402,7 @@ describe("a placement move push", () => {
 		assert.equal(row?.mailboxId, a.inbox.mailboxId);
 		assert.equal(row?.status, MessageStatus.active);
 		assert.equal(row?.syncStatus, MessageSyncStatus.abandoned);
-		assert.equal(row?.abandonedMutation, MessageMutation.move);
+		assert.equal(row?.abandonedMutation, MessageMutation.none);
 		assert.equal(
 			await a.w.client.placementMove.find(a.message.messageId),
 			null,
