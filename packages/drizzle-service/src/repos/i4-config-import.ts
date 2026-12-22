@@ -4,13 +4,15 @@ import {
 	type CreateConfigImportInput,
 	FILTER_NO_ACTION,
 	type IConfigImportRepository,
-	type UpdateConfigImportInput,
+	type PendingConfigImportRefs,
 } from "@remit/data-ports";
-import { desc, eq } from "drizzle-orm";
+import { ConfigImportState } from "@remit/domain-enums";
+import { and, desc, eq } from "drizzle-orm";
 import type { RepositoryDb } from "../db.js";
 import { NotFoundError } from "../error.js";
 import { randomId } from "../id.js";
 import { configImportTable } from "../schema/i4-config-import.js";
+import { holdsRef, isRef, swapRefs } from "./config-import-refs.js";
 
 type DB = RepositoryDb;
 
@@ -85,28 +87,6 @@ export class ConfigImportRepo implements IConfigImportRepository {
 		return rowToConfigImport(row);
 	}
 
-	async update(
-		importId: string,
-		input: UpdateConfigImportInput,
-	): Promise<ConfigImportItem> {
-		const updates: Partial<typeof configImportTable.$inferInsert> = {
-			updatedAt: Date.now(),
-		};
-		if (input.state !== undefined) updates.state = input.state;
-		if (input.unresolvedRefs !== undefined)
-			updates.unresolvedRefs = input.unresolvedRefs as never;
-		if (input.completedAt !== undefined)
-			updates.completedAt = input.completedAt;
-
-		const [row] = await this.db
-			.update(configImportTable)
-			.set(updates)
-			.where(eq(configImportTable.importId, importId))
-			.returning();
-		if (!row) throw new NotFoundError(`ConfigImport not found: ${importId}`);
-		return rowToConfigImport(row);
-	}
-
 	async listByAccountConfig(
 		accountConfigId: string,
 	): Promise<ConfigImportItem[]> {
@@ -116,5 +96,51 @@ export class ConfigImportRepo implements IConfigImportRepository {
 			.where(eq(configImportTable.accountConfigId, accountConfigId))
 			.orderBy(desc(configImportTable.createdAt));
 		return rows.map(rowToConfigImport);
+	}
+
+	async listPendingRefs(
+		accountConfigId: string,
+	): Promise<PendingConfigImportRefs[]> {
+		const rows = await this.db
+			.select({
+				importId: configImportTable.importId,
+				unresolvedRefs: configImportTable.unresolvedRefs,
+			})
+			.from(configImportTable)
+			.where(
+				and(
+					eq(configImportTable.accountConfigId, accountConfigId),
+					eq(configImportTable.state, ConfigImportState.Pending),
+				),
+			)
+			.orderBy(desc(configImportTable.createdAt));
+		return rows.map((row) => ({
+			importId: row.importId,
+			unresolvedRefs: refsOf(row.unresolvedRefs),
+		}));
+	}
+
+	async addRefs(
+		importId: string,
+		refs: readonly ConfigImportUnresolvedRefItem[],
+	): Promise<void> {
+		if (refs.length === 0) return;
+		await this.db
+			.update(configImportTable)
+			.set(swapRefs(null, refs))
+			.where(eq(configImportTable.importId, importId));
+	}
+
+	async replaceRef(
+		importId: string,
+		ref: ConfigImportUnresolvedRefItem,
+		next: ConfigImportUnresolvedRefItem | null,
+	): Promise<void> {
+		await this.db
+			.update(configImportTable)
+			.set(swapRefs(isRef(ref), next === null ? [] : [next]))
+			.where(
+				and(eq(configImportTable.importId, importId), holdsRef(isRef(ref))),
+			);
 	}
 }

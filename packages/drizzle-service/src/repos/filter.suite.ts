@@ -6,19 +6,23 @@ import {
 	filterRuleFromClauses,
 } from "@remit/data-ports";
 import {
+	ConfigImportRefKind,
+	ConfigImportState,
 	FilterClauseField,
 	FilterDisabledReason,
 	FilterMatchOperator,
 	FilterScope,
 	FilterState,
 } from "@remit/domain-enums";
-import { eq } from "drizzle-orm";
+import { eq, sql } from "drizzle-orm";
 import type { RepositoryDb } from "../db.js";
 import { NotFoundError } from "../error.js";
 import { randomId } from "../id.js";
+import { configImportTable } from "../schema/i4-config-import.js";
 import { filterTable } from "../schema.js";
 import type { OpenTestStores } from "../test-stores.js";
 import { FilterRepo } from "./filter.js";
+import { ConfigImportRepo } from "./i4-config-import.js";
 
 const CLAUSES = [{ field: FilterClauseField.Subject, value: "booking" }];
 const RULE = filterRuleFromClauses({
@@ -47,7 +51,7 @@ export const filterRepoSuite = (open: OpenTestStores): void => {
 			const opened = await open();
 			close = opened.close;
 			db = opened.stores.app.db;
-			repo = new FilterRepo(db);
+			repo = new FilterRepo(db, opened.stores.app.batch);
 		});
 
 		after(async () => {
@@ -601,6 +605,179 @@ export const filterRepoSuite = (open: OpenTestStores): void => {
 				created.length,
 				"every filter is paged exactly once",
 			);
+		});
+
+		describe("a filter that waits for its folder (#1337)", () => {
+			const AWAITING = {
+				state: FilterState.Disabled,
+				disabledReason: FilterDisabledReason.AwaitingFolder,
+			} as const;
+			const RUNNING = {
+				state: FilterState.Active,
+				disabledReason: FilterDisabledReason.None,
+			} as const;
+			const ROLE = {
+				kind: ConfigImportRefKind.FolderRole,
+				accountId: "acc",
+				folderPath: "Sent",
+				target: "Sent",
+				mailboxId: "None",
+			} as const;
+
+			const given = async () => {
+				const imports = new ConfigImportRepo(db);
+				const accountConfigId = randomId();
+				const startImport = async () =>
+					(
+						await imports.create({
+							accountConfigId,
+							schemaVersion: 4,
+							state: ConfigImportState.Complete,
+							document: {},
+							unresolvedRefs: [],
+							completedAt: 1,
+						})
+					).importId;
+				const importId = await startImport();
+				const filter = await repo.create(
+					{
+						accountConfigId,
+						name: "Invoices",
+						scope: FilterScope.Standing,
+						rule: RULE,
+						...AWAITING,
+					},
+					{ importId, accountId: "acc", folderPath: "Invoices" },
+				);
+				return {
+					imports,
+					startImport,
+					importId,
+					filter,
+					stored: () => repo.get(accountConfigId, filter.filterId),
+					awaited: async (id: string) => {
+						const { state, unresolvedRefs } = await imports.get(id);
+						return {
+							state,
+							folders: unresolvedRefs.map((ref) => ref.folderPath),
+						};
+					},
+				};
+			};
+
+			const NOTHING = { state: ConfigImportState.Complete, folders: [] };
+
+			test("a later folder choice replaces the earlier one", async () => {
+				const { filter, importId, startImport, awaited } = await given();
+				assert.deepEqual(await awaited(importId), {
+					state: ConfigImportState.Pending,
+					folders: ["Invoices"],
+				});
+
+				const later = await startImport();
+				await repo.update(
+					filter.accountConfigId,
+					filter.filterId,
+					{ priority: 1 },
+					{ importId: later, accountId: "acc", folderPath: "Receipts" },
+				);
+				assert.deepEqual(await awaited(importId), NOTHING);
+				assert.deepEqual((await awaited(later)).folders, ["Receipts"]);
+
+				await repo.update(
+					filter.accountConfigId,
+					filter.filterId,
+					{ actionMailboxId: "mbx-picked" },
+					null,
+				);
+				assert.deepEqual(await awaited(later), NOTHING);
+			});
+
+			test("the filter stays as it was when its reference cannot be written", async () => {
+				const { filter, importId, stored } = await given();
+				await db
+					.update(configImportTable)
+					.set({ unresolvedRefs: sql`'not json'` })
+					.where(eq(configImportTable.importId, importId));
+
+				await assert.rejects(
+					repo.update(
+						filter.accountConfigId,
+						filter.filterId,
+						{ actionMailboxId: "mbx-picked" },
+						null,
+					),
+				);
+				assert.deepEqual(await stored(), filter);
+			});
+
+			test("settling writes the filter and drops only its own reference", async () => {
+				const { filter, imports, importId, stored, awaited } = await given();
+				await imports.addRefs(importId, [ROLE]);
+
+				const change = { ...RUNNING, actionMailboxId: "mbx-invoices" };
+				assert.equal(
+					await repo.settleAwaitedFolder(filter, importId, change),
+					true,
+				);
+
+				const { state, disabledReason, actionMailboxId } = await stored();
+				assert.deepEqual({ state, disabledReason, actionMailboxId }, change);
+				assert.deepEqual(await awaited(importId), {
+					state: ConfigImportState.Pending,
+					folders: ["Sent"],
+				});
+			});
+
+			test("settling a reference that was removed writes nothing", async () => {
+				const { filter, importId, stored, awaited } = await given();
+				const kept = await repo.update(
+					filter.accountConfigId,
+					filter.filterId,
+					{ name: "Invoices 2" },
+					null,
+				);
+
+				assert.equal(
+					await repo.settleAwaitedFolder(filter, importId, {
+						...RUNNING,
+						actionMailboxId: "mbx-invoices",
+					}),
+					false,
+				);
+				assert.deepEqual(await stored(), kept);
+				assert.deepEqual(await awaited(importId), NOTHING);
+			});
+
+			test("settling a filter that was turned off since writes nothing and keeps the wait", async () => {
+				const { filter, importId, stored, awaited } = await given();
+				const off = await repo.update(filter.accountConfigId, filter.filterId, {
+					disabledReason: FilterDisabledReason.UserDisabled,
+				});
+
+				assert.equal(
+					await repo.settleAwaitedFolder(filter, importId, {
+						...RUNNING,
+						actionMailboxId: "mbx-invoices",
+					}),
+					false,
+				);
+				assert.deepEqual(await stored(), off);
+				assert.deepEqual((await awaited(importId)).folders, ["Invoices"]);
+			});
+
+			test("a stale replacement never puts a removed reference back", async () => {
+				const { imports, importId, awaited } = await given();
+				await imports.addRefs(importId, [ROLE]);
+				await imports.replaceRef(importId, ROLE, null);
+
+				await imports.replaceRef(importId, ROLE, {
+					...ROLE,
+					mailboxId: "mbx-created",
+				});
+
+				assert.deepEqual((await awaited(importId)).folders, ["Invoices"]);
+			});
 		});
 
 		describe("continuation token rejection (#172)", () => {

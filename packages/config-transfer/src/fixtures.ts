@@ -278,5 +278,8 @@ export const asRepositories = (
 	filter: {
 		listByAccountConfig: async () => fixture.filters,
 	},
+	configImport: {
+		listPendingRefs: async () => [],
+	},
 	address: asAddressRepository(fixture),
 });

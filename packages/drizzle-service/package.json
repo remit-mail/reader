@@ -39,7 +39,6 @@
   },
   "devDependencies": {
     "@remit/calendar-service": "*",
-    "@remit/config-transfer": "*",
     "drizzle-kit": "1.0.0-rc.5",
     "miniflare": "^4.20260730.0",
     "tsx": "*"
