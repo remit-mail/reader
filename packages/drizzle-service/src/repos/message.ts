@@ -289,6 +289,9 @@ const placementTerms = (expected: PlacementPredicate): SQL[] => {
 	if (expected.syncStatus !== undefined) {
 		terms.push(inArray(messageTable.syncStatus, oneOf(expected.syncStatus)));
 	}
+	if (expected.abandonedMutation !== undefined) {
+		terms.push(eq(messageTable.abandonedMutation, expected.abandonedMutation));
+	}
 	if (expected.mailboxId !== undefined) {
 		terms.push(eq(messageTable.mailboxId, expected.mailboxId));
 	}
@@ -934,11 +937,8 @@ export class DrizzleMessageRepository implements IMessageRepository {
 		await this.deleteMany([messageId]);
 	}
 
-	async deleteIfPlacement(
-		messageId: string,
-		expected: PlacementPredicate,
-	): Promise<boolean> {
-		const placed = exists(
+	private isPlaced(messageId: string, expected: PlacementPredicate): SQL {
+		return exists(
 			this.db
 				.select({ messageId: messageTable.messageId })
 				.from(messageTable)
@@ -949,6 +949,13 @@ export class DrizzleMessageRepository implements IMessageRepository {
 					),
 				),
 		);
+	}
+
+	async deleteIfPlacement(
+		messageId: string,
+		expected: PlacementPredicate,
+	): Promise<boolean> {
+		const placed = this.isPlaced(messageId, expected);
 		return (await this.removeMessages([messageId], () => placed)) > 0;
 	}
 
@@ -1157,6 +1164,7 @@ export class DrizzleMessageRepository implements IMessageRepository {
 				uid: messageTable.uid,
 				internalDate: messageTable.internalDate,
 				rfc822Size: messageTable.rfc822Size,
+				listing: threadMessageTable.threadMessageId,
 				facts: mailFacts,
 			})
 			.from(numberedHere)
@@ -1177,9 +1185,9 @@ export class DrizzleMessageRepository implements IMessageRepository {
 				),
 			);
 		const byId = new Map(
-			rows.map(({ facts, ...row }) => [
+			rows.map(({ facts, listing, ...row }) => [
 				row.messageId,
-				{ ...row, ...toMailFacts(facts) },
+				{ ...row, ...toMailFacts(facts), isListed: listing !== null },
 			]),
 		);
 		return [...byId.values()];
@@ -1317,15 +1325,44 @@ export class DrizzleMessageRepository implements IMessageRepository {
 			updatedAt: Date.now(),
 		};
 
-		const rows = await this.db
+		const transition = this.db
 			.update(messageTable)
 			.set(setValues)
 			.where(
 				and(eq(messageTable.messageId, messageId), ...placementTerms(expected)),
 			)
 			.returning();
-		if (rows.length === 0) return undefined;
-		return toMessageItem(rows[0]);
+		const [row] = next.listedAt
+			? await this.listWith(transition, messageId, expected, next.listedAt)
+			: await transition;
+		return row && toMessageItem(row);
+	}
+
+	/** The listing goes first, while the row still answers to the predicate. */
+	private async listWith<T extends SqliteBatchItem>(
+		transition: T,
+		messageId: string,
+		expected: PlacementPredicate,
+		listedAt: { mailboxId: string; uid: number },
+	) {
+		const listings = await this.db
+			.select({ threadMessageId: threadMessageTable.threadMessageId })
+			.from(threadMessageTable)
+			.where(eq(threadMessageTable.messageId, messageId));
+		const [, rows] = await this.batch([
+			this.db
+				.update(threadMessageTable)
+				.set({ ...listedAt, isDeleted: false, updatedAt: Date.now() })
+				.where(
+					and(
+						eq(threadMessageTable.messageId, messageId),
+						this.isPlaced(messageId, expected),
+					),
+				),
+			transition,
+		] as const);
+		await this.search.sync(listings.map((row) => row.threadMessageId));
+		return rows;
 	}
 
 	async saveSighted(write: SightedMailWrite): Promise<MessageItem | undefined> {

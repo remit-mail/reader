@@ -500,9 +500,11 @@ export const MessageBulkOperations = {
 		ctx: HandlerContext<"sync">,
 	) => {
 		const accountConfigId = ctx.identity.accountConfigId;
-		const { messageIds, permanent } = context.request.requestBody as {
+		const { messageIds, permanent, expectedMailboxId } = context.request
+			.requestBody as {
 			messageIds: string[];
 			permanent?: boolean;
+			expectedMailboxId?: string;
 		};
 
 		if (messageIds.length === 0) {
@@ -521,6 +523,7 @@ export const MessageBulkOperations = {
 			accountId,
 			{
 				permanent,
+				expectedMailboxId,
 			},
 		);
 

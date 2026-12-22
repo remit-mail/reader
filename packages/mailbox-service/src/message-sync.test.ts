@@ -779,6 +779,25 @@ describe("a UIDVALIDITY change", () => {
 		assert.equal(rebuilt.highestModseq, imap.highestModseq("INBOX").toString());
 	});
 
+	it("gives every row its new UID in a folder longer than a page", async () => {
+		for (let n = 0; n <= 101; n += 1) {
+			imap.deliver("INBOX", eml({ "Message-ID": `<${n}@example.com>` }));
+		}
+		await settle(inbox);
+		imap.expunge("INBOX", 1);
+		imap.renumber("INBOX", 777);
+
+		await sync(inbox);
+		await sync(inbox);
+
+		assert.deepEqual(
+			(await store.message.listAllByMailbox(inbox.mailboxId)).map(
+				(row) => row.uid,
+			),
+			imap.uids("INBOX"),
+		);
+	});
+
 	it("saves a folder's missing rows one batch per round", async () => {
 		imap.deliver("INBOX", eml({ "Message-ID": "<kept@example.com>" }));
 		await settle(inbox);

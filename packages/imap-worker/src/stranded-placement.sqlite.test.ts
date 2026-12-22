@@ -17,10 +17,12 @@ import {
 import { PlacementMoveService } from "@remit/mailbox-service";
 import type {
 	MessageCopyEvent,
+	MessageDeleteEvent,
 	MessageMoveEvent,
 	PlacementMovePushEvent,
 } from "./events.js";
 import { handleMessageCopy } from "./handlers/message-copy.js";
+import { handleMessageDelete } from "./handlers/message-delete.js";
 import { handleMessageMove } from "./handlers/message-move.js";
 import { handlePlacementMovePush } from "./handlers/placement-move-push.js";
 import {
@@ -275,7 +277,7 @@ describe("a move whose event dies leaves no row moving", () => {
 		assert.deepEqual(await placementOf(a), backIn(a, a.inbox));
 	});
 
-	it("finishes the local removal of a permanent delete whose batch send failed", async () => {
+	it("hands back a permanent delete whose batch send failed", async () => {
 		const a = await arrange();
 		queueRefuses(a.w);
 
@@ -289,7 +291,7 @@ describe("a move whose event dies leaves no row moving", () => {
 			/queue unreachable/,
 		);
 
-		assert.deepEqual(await placementOf(a), gone);
+		assert.deepEqual(await placementOf(a), backIn(a, a.inbox));
 		assert.deepEqual(await redriveLater(a), [], "nothing is left deleting");
 	});
 
@@ -554,27 +556,106 @@ describe("the reconcile re-drives a move or delete already stranded", () => {
 		]);
 	});
 
-	it("re-sends the expunge for a permanent delete whose event was lost", async () => {
-		const a = await arrange();
+	const permanentlyDeleted = (a: Arranged) => {
 		queueTakes(a.w);
-		await a.w.client.messageMove.deleteMessages(
+		return a.w.client.messageMove.deleteMessages(
 			a.w.account.accountConfigId,
 			[a.message.messageId],
 			a.w.account.accountId,
 			{ permanent: true },
 		);
+	};
 
-		assert.deepEqual(await redriveLater(a), [
-			{
-				type: "MESSAGE_DELETE",
-				schemaVersion: 3,
-				accountId: a.w.account.accountId,
-				messageId: a.message.messageId,
-				mailboxId: a.inbox.mailboxId,
-				uid: a.message.uid,
-				operation: "permanent_delete",
-			},
+	const eraseEvent = (a: Arranged, mailbox: MailboxItem) => ({
+		type: "MESSAGE_DELETE",
+		schemaVersion: 3,
+		accountId: a.w.account.accountId,
+		messageId: a.message.messageId,
+		mailboxId: mailbox.mailboxId,
+		uid: a.message.uid,
+		operation: "permanent_delete",
+	});
+
+	it("erases by the re-sent event of a permanent delete whose own was lost", async () => {
+		const a = await arrange();
+		await permanentlyDeleted(a);
+
+		const events = await redriveLater(a);
+		assert.deepEqual(events, [
+			{ ...eraseEvent(a, a.inbox), uidValidity: a.inbox.uidValidity },
 		]);
+		await handleMessageDelete(
+			stamped<MessageDeleteEvent>(events[0]),
+			a.w.ctx(),
+			1,
+		);
+
+		assert.deepEqual(a.w.imap.uids("INBOX"), []);
+		assert.deepEqual(await placementOf(a), gone);
+	});
+
+	it("lets the worker finish an erase it re-sends in the middle of", async () => {
+		const a = await arrange();
+		await permanentlyDeleted(a);
+		const scope = a.w.scope();
+		const connection = await scope.getConnection();
+		const expunge = connection.deleteMessages;
+		let events: StrandedPlacementEvent[] = [];
+		connection.deleteMessages = async (uids) => {
+			events = await redriveLater(a);
+			return expunge(uids);
+		};
+
+		await handleMessageDelete(
+			a.w.queued().at(-1) as unknown as MessageDeleteEvent,
+			a.w.ctx({ pool: a.w.connectVia(() => scope) }),
+			1,
+		);
+		assert.equal(events.length, 1);
+		await handleMessageDelete(
+			stamped<MessageDeleteEvent>(events[0]),
+			a.w.ctx(),
+			1,
+		);
+
+		assert.deepEqual(a.w.imap.uids("INBOX"), []);
+		assert.deepEqual(await placementOf(a), gone);
+	});
+
+	it("gives back what a lost Empty Trash left marked, without erasing", async () => {
+		const a = await arrange("trash");
+		queueTakes(a.w);
+		await a.w.client.messageMove.emptyTrash(
+			a.w.account.accountConfigId,
+			a.w.account.accountId,
+		);
+
+		const events = await redriveLater(a);
+		assert.deepEqual(events, [eraseEvent(a, a.trash)]);
+		await handleMessageDelete(
+			stamped<MessageDeleteEvent>(events[0]),
+			a.w.ctx(),
+			1,
+		);
+
+		assert.equal(a.w.imap.connections, 0);
+		assert.deepEqual(a.w.imap.uids("Trash"), [a.message.uid]);
+		assert.deepEqual(await placementOf(a), {
+			...backIn(a, a.trash),
+			syncStatus: MessageSyncStatus.abandoned,
+		});
+	});
+
+	it("keeps a lost permanent delete waiting while its folder awaits a cursor rebuild", async () => {
+		const a = await arrange();
+		await permanentlyDeleted(a);
+		await a.w.client.mailbox.update(a.w.account.accountId, a.inbox.mailboxId, {
+			cursorState: MailboxCursorState.cursor_invalid,
+		});
+
+		assert.deepEqual(await redriveLater(a), []);
+
+		assert.equal((await placementOf(a)).status, MessageStatus.deleting);
 	});
 
 	it("passes over a move while a folder it touches awaits a cursor rebuild", async () => {

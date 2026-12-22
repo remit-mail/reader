@@ -1,6 +1,7 @@
 import type { MailboxItem } from "@remit/data-ports";
 import { MessageMutation, MessageSyncStatus } from "@remit/domain-enums";
 import {
+	awaitsMoveBetween,
 	guardConnectionCursor,
 	type IImapConnection,
 	isCursorRebuildNeeded,
@@ -10,7 +11,6 @@ import {
 	mailFinderFor,
 	resolveExhaustedPlacementMoveFailure,
 	restoreSourcePlacement,
-	uidMailboxIdOf,
 } from "@remit/mailbox-service";
 import { isAccountDeleted } from "../account-check.js";
 import type { ProcessContext } from "../context.js";
@@ -19,16 +19,15 @@ import type { PlacementMovePushEvent } from "../events.js";
 import { findMailboxRow } from "../mailbox-row.js";
 import { withOAuthLifecycle } from "../with-oauth-lifecycle.js";
 import { buildLifecycleDeps } from "../with-oauth-lifecycle-deps.js";
+import { mayStillExist } from "./departed-message.js";
 import {
 	buildThreadMessageMoveUpdate,
 	emitMailboxResync,
 	emitMoveResync,
-	UnprovenMailError,
-	uidAtSource,
 } from "./message-move.js";
 
 interface MoveOutcome {
-	kind: "moved" | "not-found" | "trycreate";
+	kind: "moved" | "not-found" | "trycreate" | "unproven";
 	newUid?: number;
 }
 
@@ -50,6 +49,8 @@ interface MoveOutcome {
  * - `not-found` — confirmed absent from BOTH source and destination. Only
  *   this outcome supersedes the pending-move marker (drops it, reconciles
  *   the row as an external delete).
+ * - `unproven` — the destination holds a mail that may be this one, and nothing
+ *   proves that it is.
  * - Any other case throws (propagates for SQS retry, or as
  *   `MailboxCursorPausedError` for the caller's cursor-pause handling) —
  *   including an UNCONFIRMED move (no COPYUID, or an explicit "not
@@ -61,9 +62,6 @@ interface MoveOutcome {
  *   {@link isMessageGoneFromOpenMailbox} confirms the message absent from the
  *   source AND a destination search for the mail misses — a FETCH returning no
  *   row does not, on its own, confirm anything.
- *
- * A destination that holds a mail nothing proves to be this one throws
- * {@link UnprovenMailError}.
  */
 const attemptMove = async (
 	sourceConnection: IImapConnection,
@@ -75,11 +73,8 @@ const attemptMove = async (
 ): Promise<MoveOutcome> => {
 	await sourceConnection.openBox(source.fullPath, false);
 
-	const moved =
-		uid > 0
-			? sourceConnection.moveMessages([uid], destination.fullPath)
-			: Promise.resolve({ uidMap: new Map<number, number>() });
-	const resolved = await moved
+	const resolved = await sourceConnection
+		.moveMessages([uid], destination.fullPath)
 		.then((result) => ({ ok: true as const, newUid: result.uidMap.get(uid) }))
 		.catch((error: unknown) => {
 			const message = error instanceof Error ? error.message : String(error);
@@ -112,9 +107,7 @@ const attemptMove = async (
 
 	const search = await findMail(destinationConnection, destination);
 	if (search.kind === "Found") return { kind: "moved", newUid: search.uid };
-	if (search.kind === "Unclear") {
-		throw new UnprovenMailError(destination.fullPath);
-	}
+	if (search.kind === "Unclear") return { kind: "unproven" };
 
 	return { kind: "not-found" };
 };
@@ -184,12 +177,12 @@ export const handlePlacementMovePush = async (
 		findMailboxRow(mailboxService, accountId, marker.destinationMailboxId),
 	]);
 	const message = await messageService.get(messageId);
-	let { uid } = message;
-	const placementRead = () => ({
+	const { uid } = message;
+	const placementRead = {
 		status: message.status,
 		mailboxId: message.mailboxId,
 		uid,
-	});
+	};
 
 	// A newer local action (drag-and-drop move, auto-moved Undo) already
 	// changed the message's location away from what this marker still
@@ -211,7 +204,13 @@ export const handlePlacementMovePush = async (
 
 	// The move settled and only its marker is left. The row's UID is one of the
 	// destination now, and at the source it names another mail.
-	if (uidMailboxIdOf(message) !== marker.sourceMailboxId) {
+	if (
+		!awaitsMoveBetween(
+			message,
+			marker.sourceMailboxId,
+			marker.destinationMailboxId,
+		)
+	) {
 		await markerService.delete(messageId);
 		log.info(
 			{ messageId, accountId, uid },
@@ -238,7 +237,7 @@ export const handlePlacementMovePush = async (
 		if (source.kind === "gone") {
 			const reconciled = await messageService.deleteIfPlacement(
 				messageId,
-				placementRead(),
+				placementRead,
 			);
 			await markerService.delete(messageId);
 			log.error(
@@ -254,9 +253,8 @@ export const handlePlacementMovePush = async (
 			return;
 		}
 		await restoreSourcePlacement(
-			{ messageService, threadMessageService },
+			{ messageService },
 			{
-				accountConfigId,
 				messageId,
 				sourceMailboxId: marker.sourceMailboxId,
 				uid,
@@ -328,21 +326,23 @@ export const handlePlacementMovePush = async (
 						account,
 						messageId,
 					);
-					uid = await uidAtSource(
-						messageService,
-						findMail,
-						sourceConnection,
-						sourceMailbox,
-						message,
-					);
-					const outcome = await attemptMove(
-						sourceConnection,
-						destinationConnection,
-						sourceMailbox,
-						destinationMailbox,
-						uid,
-						findMail,
-					);
+					const attempt = (): Promise<MoveOutcome> =>
+						attemptMove(
+							sourceConnection,
+							destinationConnection,
+							sourceMailbox,
+							destinationMailbox,
+							uid,
+							findMail,
+						);
+					// A row that a cursor rebuild left without a UID has no command to send.
+					const search = { connection: rawConnection, mailboxService, findMail };
+					const outcome: MoveOutcome =
+						uid > 0
+							? await attempt()
+							: (await mayStillExist(search, accountId))
+								? { kind: "unproven" }
+								: { kind: "not-found" };
 
 					if (outcome.kind === "trycreate") {
 						await destinationConnection.createMailbox(
@@ -358,7 +358,7 @@ export const handlePlacementMovePush = async (
 						await markerService.delete(messageId);
 						const reconciled = await messageService.deleteIfPlacement(
 							messageId,
-							placementRead(),
+							placementRead,
 						);
 						log.info(
 							{
@@ -369,6 +369,38 @@ export const handlePlacementMovePush = async (
 								reconciled,
 							},
 							"Message no longer at its pending-move source (external delete or moved away); marker dropped, stale row reconciled",
+						);
+						await emitMoveResync(emit, {
+							accountId,
+							sourceMailboxId: marker.sourceMailboxId,
+							destinationMailboxId: marker.destinationMailboxId,
+						});
+						return;
+					}
+
+					// The row before the marker, as in the terminal resolver: the marker is
+					// what says the move still owed the server a push. The row names no
+					// abandoned mutation, because the user asked for none.
+					if (outcome.kind === "unproven") {
+						await restoreSourcePlacement(
+							{ messageService },
+							{
+								messageId,
+								sourceMailboxId: marker.sourceMailboxId,
+								uid,
+								syncStatus: MessageSyncStatus.abandoned,
+								abandonedMutation: MessageMutation.none,
+							},
+						);
+						await markerService.delete(messageId);
+						log.error(
+							{
+								alert: "placement_move_unproven",
+								messageId,
+								accountId,
+								uid,
+							},
+							"Placement move given up: nothing proves which mail is this one; the row was handed back to its source",
 						);
 						await emitMoveResync(emit, {
 							accountId,
@@ -440,40 +472,6 @@ export const handlePlacementMovePush = async (
 						return;
 					}
 
-					// The row before the marker, as in the terminal resolver: the marker is
-					// what says the move still owed the server a push. The row names no
-					// abandoned mutation, because the user asked for none.
-					if (error instanceof UnprovenMailError) {
-						await restoreSourcePlacement(
-							{ messageService, threadMessageService },
-							{
-								accountConfigId,
-								messageId,
-								sourceMailboxId: marker.sourceMailboxId,
-								uid,
-								syncStatus: MessageSyncStatus.abandoned,
-								abandonedMutation: MessageMutation.none,
-							},
-						);
-						await markerService.delete(messageId);
-						log.error(
-							{
-								alert: "placement_move_unproven",
-								messageId,
-								accountId,
-								uid,
-								reason: error.message,
-							},
-							"Placement move given up: nothing proves which mail is this one; the row was handed back to its source",
-						);
-						await emitMoveResync(emit, {
-							accountId,
-							sourceMailboxId: marker.sourceMailboxId,
-							destinationMailboxId: marker.destinationMailboxId,
-						});
-						return;
-					}
-
 					if (receiveCount < config.attempts.placementMove) {
 						// Transient push failure — expected (connections drop). No alarm;
 						// SQS redelivery retries from the still-durable marker.
@@ -484,9 +482,9 @@ export const handlePlacementMovePush = async (
 					// terminal outcomes (epic invariant 3) instead of dead-lettering
 					// with no diagnosis.
 					const { outcome } = await resolveExhaustedPlacementMoveFailure(
-						{ markerService, messageService, threadMessageService, log },
+						{ markerService, messageService, log },
 						{
-							placement: placementRead(),
+							placement: placementRead,
 							accountId,
 							accountConfigId,
 							messageId,

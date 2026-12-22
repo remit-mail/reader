@@ -1,5 +1,10 @@
-import type { IMessageRepository, MailboxItem } from "@remit/data-ports";
+import type {
+	IdentityCandidate,
+	IMessageRepository,
+	MailboxItem,
+} from "@remit/data-ports";
 import { isValidMessageId } from "@remit/data-ports/id";
+import { contentHashOf } from "./content-hash.js";
 import {
 	type ContentComparisonDeps,
 	matchContent,
@@ -29,11 +34,12 @@ export type MailSearch =
 	 */
 	| { kind: "Unsearchable" };
 
-/** A folder to search, with the UIDVALIDITY its rows were stored under. */
-export type SearchedFolder = Pick<
-	MailboxItem,
-	"mailboxId" | "fullPath" | "uidValidity"
->;
+/**
+ * A folder to search. One that Remit has a row for comes with that row's id and
+ * the UIDVALIDITY its messages were stored under.
+ */
+export type SearchedFolder = Pick<MailboxItem, "fullPath"> &
+	Partial<Pick<MailboxItem, "mailboxId" | "uidValidity">>;
 
 /** Asks a folder, on the connection given, which UID one stored mail has there. */
 export type MailFinder = (
@@ -47,6 +53,65 @@ export interface FindMailDeps extends ContentComparisonDeps {
 		"listIdentityCandidates" | "listByUids" | "update"
 	>;
 }
+
+interface AccountScope {
+	accountConfigId: string;
+	accountId: string;
+}
+
+/**
+ * The stored mail, with what tells it from any other mail on the server. A mail
+ * that has neither a Message-ID nor a stored body cannot be told from another.
+ */
+const recognisableMail = async (
+	deps: FindMailDeps,
+	account: AccountScope,
+	messageId: string,
+): Promise<IdentityCandidate | undefined> => {
+	const [stored] = await deps.messageService.listIdentityCandidates(
+		account.accountConfigId,
+		account.accountId,
+		[],
+		[messageId],
+	);
+	if (stored?.sentDate === undefined) return undefined;
+	if (isValidMessageId(stored.messageIdHeader)) return stored;
+	const contentHash = await storedHashOf(deps, stored);
+	return contentHash === undefined ? undefined : { ...stored, contentHash };
+};
+
+/**
+ * Whether the mail at this UID of the open folder is the stored one. The only
+ * answer that allows an erase, because it is about one number and never about
+ * the best match in a folder.
+ *
+ * An equal envelope and size prove it for a mail with a Message-ID. Anything
+ * else needs equal content: mail from a template can share its sender, subject
+ * and size with the mail next to it.
+ */
+export const isStoredMailAt = async (
+	deps: FindMailDeps,
+	account: AccountScope,
+	messageId: string,
+	connection: Pick<IImapConnection, "fetchMessages" | "fetchMessageBody">,
+	uid: number,
+): Promise<"Yes" | "No" | "Unrecognisable"> => {
+	const row = await recognisableMail(deps, account, messageId);
+	if (row === undefined) return "Unrecognisable";
+
+	const [served] = await connection.fetchMessages([uid]);
+	if (!served?.envelope) return "No";
+	if (
+		isValidMessageId(row.messageIdHeader) &&
+		isSameEnvelopeAndSize(sightedMailOf(served), row)
+	) {
+		return "Yes";
+	}
+	const contentHash = await storedHashOf(deps, row);
+	if (contentHash === undefined) return "No";
+	const body = await connection.fetchMessageBody(uid);
+	return body !== null && contentHashOf(body) === contentHash ? "Yes" : "No";
+};
 
 /**
  * Finds a stored mail in a folder after the server moved or copied it without
@@ -65,25 +130,14 @@ export interface FindMailDeps extends ContentComparisonDeps {
 export const mailFinderFor =
 	(
 		deps: FindMailDeps,
-		account: { accountConfigId: string; accountId: string },
+		account: AccountScope,
 		messageId: string,
 	): MailFinder =>
 	async (connection, { mailboxId, fullPath, uidValidity }) => {
-		const [stored] = await deps.messageService.listIdentityCandidates(
-			account.accountConfigId,
-			account.accountId,
-			[],
-			[messageId],
-		);
-		if (stored?.sentDate === undefined) return { kind: "Unsearchable" };
-
-		const { messageIdHeader } = stored;
+		const row = await recognisableMail(deps, account, messageId);
+		if (row === undefined) return { kind: "Unsearchable" };
+		const { messageIdHeader } = row;
 		const named = isValidMessageId(messageIdHeader);
-		const contentHash = named
-			? stored.contentHash
-			: await storedHashOf(deps, stored);
-		if (!named && contentHash === undefined) return { kind: "Unsearchable" };
-		const row = { ...stored, contentHash };
 
 		const box = await connection.openBox(fullPath, true);
 		const uids = await connection.search(
@@ -95,12 +149,26 @@ export const mailFinderFor =
 					],
 		);
 		const listed =
-			box.uidvalidity === uidValidity && uids.length > 0
-				? await deps.messageService.listByUids(mailboxId, uids)
+			mailboxId !== undefined &&
+			box.uidvalidity === uidValidity &&
+			uids.length > 0
+				? (await deps.messageService.listByUids(mailboxId, uids)).filter(
+						(other) => other.messageId !== messageId,
+					)
+				: [];
+		// A row with another mail's envelope has a stale UID, and lists no copy.
+		const copies =
+			listed.length > 0
+				? await deps.messageService.listIdentityCandidates(
+						account.accountConfigId,
+						account.accountId,
+						[],
+						listed.map((other) => other.messageId),
+					)
 				: [];
 		const others = new Set(
-			listed.flatMap((other) =>
-				other.messageId === messageId ? [] : [other.uid],
+			copies.flatMap((copy) =>
+				isSameEnvelopeAndSize(copy, row) ? [copy.uid] : [],
 			),
 		);
 		const unlisted = uids.filter((uid) => !others.has(uid));

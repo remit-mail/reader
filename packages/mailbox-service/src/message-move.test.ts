@@ -297,12 +297,8 @@ describe("moving a message", () => {
 		await world();
 		const stranded = await midMove();
 		await restoreSourcePlacement(
+			{ messageService: store.message },
 			{
-				messageService: store.message,
-				threadMessageService: store.threadMessage,
-			},
-			{
-				accountConfigId: account.accountConfigId,
 				messageId: stranded,
 				sourceMailboxId: inbox.mailboxId,
 				uid: 42,
@@ -624,8 +620,10 @@ describe("copying a message", () => {
 			{ permanent: true },
 		);
 
-		assert.deepEqual(await threads(copyId), []);
-		assert.equal((await threads(original)).length, 1);
+		const hidden = async (messageId: string) =>
+			(await threads(messageId)).map((row) => row.isDeleted);
+		assert.deepEqual(await hidden(copyId), [true]);
+		assert.deepEqual(await hidden(original), [false]);
 	});
 
 	it("binds the confirmed pair once an in-flight move settles, and refuses a batch until then", async () => {

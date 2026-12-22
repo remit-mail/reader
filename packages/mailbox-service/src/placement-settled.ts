@@ -1,5 +1,5 @@
 import type { MessageItem } from "@remit/data-ports";
-import { MessageStatus } from "@remit/domain-enums";
+import { MessageMutation, MessageStatus } from "@remit/domain-enums";
 
 /**
  * Whether the message row's placement is still an unconfirmed local write
@@ -26,6 +26,17 @@ export const isPlacementUnsettled = (
 ): boolean =>
 	message.status === MessageStatus.moving ||
 	message.status === MessageStatus.deleting;
+
+/**
+ * Whether a permanent delete of this one message is what the row waits for.
+ * Empty Trash marks its rows `deleting` too, with `none`, and neither may take
+ * over or undo the other's mark (imap-mutations R3).
+ */
+export const awaitsOwnErase = (
+	message: Pick<MessageItem, "status" | "abandonedMutation">,
+): boolean =>
+	message.status === MessageStatus.deleting &&
+	message.abandonedMutation === MessageMutation.delete;
 
 /**
  * Whether the row's `uid` belongs to a folder other than the one `mailboxId`
@@ -71,6 +82,23 @@ export const uidMailboxIdOf = (
 	>,
 ): string =>
 	carriesForeignUid(message) ? message.originalMailboxId : message.mailboxId;
+
+/**
+ * Whether the move the row waits for is the one between these two folders. An
+ * event that finds another move, or none, is a redelivery and has nothing to do.
+ *
+ * An undo of a spam report used to clear the source folder off a row that was
+ * still moving. Such a row has the destination alone to go by.
+ */
+export const awaitsMoveBetween = (
+	message: Pick<MessageItem, "status" | "mailboxId" | "originalMailboxId">,
+	sourceMailboxId: string,
+	destinationMailboxId: string,
+): boolean =>
+	message.status === MessageStatus.moving &&
+	message.mailboxId === destinationMailboxId &&
+	(message.originalMailboxId === undefined ||
+		message.originalMailboxId === sourceMailboxId);
 
 export const bindsForeignUid = (
 	message: Pick<

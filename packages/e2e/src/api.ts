@@ -746,11 +746,12 @@ export class ApiClient {
 	/**
 	 * Delete messages the same way the bulk-delete toolbar does. Specs use it to
 	 * clean up scratch fixtures a UI-driven delete didn't reach. `permanent`
-	 * erases them instead of moving them to Trash.
+	 * erases them instead of moving them to Trash, and `expectedMailboxId` leaves
+	 * alone any that is not in that folder.
 	 */
 	deleteMessages(
 		messageIds: string[],
-		options: { permanent?: boolean } = {},
+		options: { permanent?: boolean; expectedMailboxId?: string } = {},
 	): Promise<{
 		successCount: number;
 		failureCount: number;

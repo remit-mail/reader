@@ -4,6 +4,7 @@ import type { RemitClient } from "@remit/backend/client";
 import {
 	MailboxCursorState,
 	MailboxSpecialUse,
+	MessageCategory,
 	MessageMutation,
 	MessageStatus,
 	MessageSyncStatus,
@@ -16,6 +17,7 @@ import {
 	type World,
 } from "../test-helpers/test-world.js";
 import { handleMessageDelete } from "./message-delete.js";
+import { syncMessages } from "./sync-messages.js";
 
 let store: Awaited<ReturnType<typeof openStore>>;
 
@@ -99,6 +101,29 @@ const resyncs = (w: World): unknown[] =>
 		.map((body) => body.mailboxId);
 
 const client = (): RemitClient => store.client;
+
+const sync = (a: Arranged, mailboxId: string) =>
+	syncMessages(
+		{
+			type: "SYNC_MESSAGES",
+			eventId: `sync-${mailboxId}`,
+			timestamp: Date.now(),
+			accountId: a.w.account.accountId,
+			mailboxId,
+		},
+		a.w.ctx(),
+	);
+
+/** Back in the folder it was deleted from, visible, with the "Not deleted" mark. */
+const assertNotDeleted = async (a: Arranged): Promise<void> => {
+	const row = await a.w.row(a.messageId);
+	assert.equal(row?.status, MessageStatus.active);
+	assert.equal(row?.syncStatus, MessageSyncStatus.abandoned);
+	assert.equal(row?.abandonedMutation, MessageMutation.delete);
+	assert.deepEqual(await a.w.threadRows(a.messageId), [
+		{ mailboxId: a.inboxId, uid: a.uid, isDeleted: false },
+	]);
+};
 
 describe("a move to Trash", () => {
 	it("lands in Trash and settles the row on the uid the server gave it", async () => {
@@ -372,11 +397,15 @@ describe("a permanent delete", () => {
 	it("cleans up locally when another client already expunged it", async () => {
 		const a = await arrange({ permanent: true });
 		a.w.imap.empty("INBOX");
-		a.w.imap.failNext.EXPUNGE = new Error("Message not found (NONEXISTENT)");
+		a.w.imap.addFolder("[Gmail]", { attributes: ["\\Noselect"] });
 
 		await run(a);
 
 		assert.equal(await a.w.row(a.messageId), undefined);
+		assert.deepEqual(a.w.imap.commands("EXAMINE"), [
+			"EXAMINE INBOX",
+			"EXAMINE Trash",
+		]);
 	});
 
 	it("keeps the row when the server still holds the message after a failed expunge", async () => {
@@ -387,5 +416,319 @@ describe("a permanent delete", () => {
 
 		assert.equal((await a.w.row(a.messageId))?.status, MessageStatus.deleting);
 		assert.deepEqual(a.w.imap.uids("INBOX"), [a.uid]);
+	});
+
+	// Issue #1734. Another client takes the message out of its folder while the
+	// erase waits in the queue.
+	it("erases nothing when the message left the folder, and sync shows it where it went", async () => {
+		const a = await arrange({ permanent: true });
+		await a.w.folder("Archive");
+		const projects = await a.w.folder("Projects");
+		a.w.imap.expunge("INBOX", a.uid);
+		const movedTo = a.w.imap.deliver("Projects", mail(a.messageIdHeader));
+
+		await run(a);
+		await run(a);
+
+		assert.deepEqual(a.w.imap.uids("Projects"), [movedTo]);
+		await assertNotDeleted(a);
+
+		await sync(a, projects.mailboxId);
+		assert.deepEqual(await a.w.threadRows(a.messageId), [
+			{ mailboxId: projects.mailboxId, uid: movedTo, isDeleted: false },
+		]);
+	});
+
+	it("keeps the row when the mail went to a folder Remit has no row for", async () => {
+		const a = await arrange({ permanent: true });
+		a.w.imap.expunge("INBOX", a.uid);
+		a.w.imap.addFolder("Projects");
+		const movedTo = a.w.imap.deliver("Projects", mail(a.messageIdHeader));
+
+		await run(a);
+
+		assert.deepEqual(a.w.imap.uids("Projects"), [movedTo]);
+		await assertNotDeleted(a);
+	});
+
+	it("keeps the row when the mail landed on the uid of another mail's stale row", async () => {
+		const a = await arrange({ permanent: true });
+		const projects = await a.w.folder("Projects");
+		const other = await a.w.message(projects);
+		a.w.imap.expunge("INBOX", a.uid);
+		const movedTo = a.w.imap.deliver("Projects", mail(a.messageIdHeader));
+		await client().message.transitionPlacement(
+			other.messageId,
+			{},
+			{ uid: movedTo },
+		);
+
+		await run(a);
+
+		await assertNotDeleted(a);
+	});
+
+	it("keeps the row when a folder cannot be asked for the message, on every attempt", async () => {
+		const a = await arrange({ permanent: true });
+		await a.w.folder("Projects");
+		a.w.imap.expunge("INBOX", a.uid);
+
+		a.w.imap.failNext.EXAMINE = new Error("NONEXISTENT");
+		await assert.rejects(run(a), /NONEXISTENT/);
+		assert.equal((await a.w.row(a.messageId))?.status, MessageStatus.deleting);
+
+		a.w.imap.failNext.EXAMINE = new Error("NONEXISTENT");
+		await run(a, 3);
+		await assertNotDeleted(a);
+	});
+
+	it("finishes the delete when only another row's copy of the mail is left", async () => {
+		const w = await store.world();
+		const inbox = await w.folder("INBOX");
+		await w.folder("Trash", { specialUse: MailboxSpecialUse.Trash });
+		const projects = await w.folder("Projects");
+		const { messageId, uid, messageIdHeader } = await w.message(inbox);
+		const copy = await w.message(projects, { messageIdHeader });
+		assert.notEqual(copy.messageId, messageId);
+		await w.client.messageMove.deleteMessage(
+			w.account.accountConfigId,
+			messageId,
+			w.account.accountId,
+			{ permanent: true },
+		);
+		w.imap.expunge("INBOX", uid);
+
+		await handleMessageDelete(
+			w.queued().at(-1) as unknown as MessageDeleteEvent,
+			w.ctx(),
+			1,
+		);
+
+		assert.equal(await w.row(messageId), undefined);
+		assert.equal((await w.row(copy.messageId))?.uid, copy.uid);
+	});
+
+	// The server renumbered the folder and a sync took the new numbers over, so
+	// the uid this erase was queued with is some other mail's by now.
+	const renumbered = async (a: Arranged): Promise<string> => {
+		a.w.imap.expunge("INBOX", a.uid);
+		const other = "<another-mail@example.com>";
+		a.w.imap.deliver("INBOX", mail(other));
+		a.w.imap.deliver("INBOX", mail(a.messageIdHeader));
+		a.w.imap.renumber("INBOX", 2);
+		assert.deepEqual(a.w.imap.uids("INBOX", other), [a.uid]);
+		await sync(a, a.inboxId);
+		await sync(a, a.inboxId);
+		return other;
+	};
+
+	const listedAt = async (a: Arranged): Promise<void> =>
+		assert.deepEqual(await a.w.threadRows(a.messageId), [
+			{
+				mailboxId: a.inboxId,
+				uid: a.w.imap.uids("INBOX", a.messageIdHeader)[0],
+				isDeleted: false,
+			},
+		]);
+
+	it("erases nothing by a uid from before the folder was renumbered", async () => {
+		const a = await arrange({ permanent: true });
+		await renumbered(a);
+
+		await run(a);
+
+		assert.deepEqual(a.w.imap.commands("EXPUNGE"), []);
+		await listedAt(a);
+	});
+
+	it("erases nothing for a row the renumbering missed", async () => {
+		const a = await arrange({ permanent: true });
+		await renumbered(a);
+		await client().message.transitionPlacement(
+			a.messageId,
+			{},
+			{
+				uid: a.uid,
+				status: MessageStatus.deleting,
+				abandonedMutation: MessageMutation.delete,
+			},
+		);
+
+		await run(a);
+
+		assert.deepEqual(a.w.imap.commands("EXPUNGE"), []);
+		await assertNotDeleted(a);
+	});
+
+	// Asked for after the renumbering, so the UIDVALIDITY matches.
+	it("erases nothing when the row's uid names another mail, and finds the right uid again", async () => {
+		const a = await arrange({ permanent: true });
+		await renumbered(a);
+		const stale = { uid: a.uid };
+		await client().message.transitionPlacement(a.messageId, {}, stale);
+		const listing = await client().threadMessage.getByMessageId(
+			a.w.account.accountConfigId,
+			a.messageId,
+		);
+		await client().threadMessage.update(
+			listing.accountConfigId,
+			listing.threadMessageId,
+			stale,
+			{ composites: listing },
+		);
+		await a.w.client.messageMove.deleteMessage(
+			a.w.account.accountConfigId,
+			a.messageId,
+			a.w.account.accountId,
+			{ permanent: true },
+		);
+		const event = a.w
+			.queued()
+			.findLast(
+				(body) => body.type === "MESSAGE_DELETE",
+			) as unknown as MessageDeleteEvent;
+		assert.equal(event.uidValidity, 2);
+
+		await run(a, 1, event);
+
+		assert.deepEqual(a.w.imap.commands("EXPUNGE"), []);
+		await assertNotDeleted(a);
+		await sync(a, a.inboxId);
+		await listedAt(a);
+	});
+
+	it("erases nothing when the uid holds another delivery with the same Message-ID", async () => {
+		const a = await arrange({ permanent: true });
+		a.w.imap.expunge("INBOX", a.uid);
+		const longer = Buffer.concat([mail(a.messageIdHeader), Buffer.from("!")]);
+		a.w.imap.deliver("INBOX", longer, { uid: a.uid });
+
+		await run(a);
+
+		assert.deepEqual(a.w.imap.commands("EXPUNGE"), []);
+		assert.deepEqual(a.w.imap.uids("INBOX"), [a.uid]);
+		await assertNotDeleted(a);
+	});
+
+	it("erases nothing when the server does not show the mail it still holds", async () => {
+		const a = await arrange({ permanent: true });
+		a.w.imap.dropsFromNextFetch.add(a.uid);
+
+		await run(a);
+
+		assert.deepEqual(a.w.imap.commands("EXPUNGE"), []);
+		await assertNotDeleted(a);
+		const inbox = await client().mailbox.get(a.w.account.accountId, a.inboxId);
+		assert.equal(inbox.cursorState, MailboxCursorState.cursor_invalid);
+	});
+
+	it("gives back a mail without a Message-ID without connecting", async () => {
+		const a = await arrange({ permanent: true });
+		const listing = await client().threadMessage.getByMessageId(
+			a.w.account.accountConfigId,
+			a.messageId,
+		);
+		await client().threadMessage.update(
+			listing.accountConfigId,
+			listing.threadMessageId,
+			{ messageIdHeader: "" },
+			{ composites: listing },
+		);
+
+		await run(a);
+
+		assert.equal(a.w.imap.connections, 0);
+		await assertNotDeleted(a);
+	});
+
+	describe("when a newer delete of the same message has the row", () => {
+		const NEWER_UID = 77;
+		const takeOver = (a: Arranged) =>
+			client().message.transitionPlacement(
+				a.messageId,
+				{},
+				{
+					mailboxId: a.trashId,
+					uid: NEWER_UID,
+					status: MessageStatus.deleting,
+					syncStatus: MessageSyncStatus.pending,
+					abandonedMutation: MessageMutation.delete,
+				},
+			);
+
+		const assertNewerKept = async (a: Arranged): Promise<void> => {
+			assert.deepEqual(a.w.imap.commands("EXPUNGE"), []);
+			const row = await a.w.row(a.messageId);
+			assert.equal(row?.status, MessageStatus.deleting);
+			assert.equal(row?.syncStatus, MessageSyncStatus.pending);
+			assert.equal(row?.mailboxId, a.trashId);
+			assert.equal(row?.uid, NEWER_UID);
+		};
+
+		it("does nothing on a redelivery", async () => {
+			const a = await arrange({ permanent: true });
+			await takeOver(a);
+
+			await run(a, 2);
+
+			assert.equal(a.w.imap.connections, 0);
+			await assertNewerKept(a);
+		});
+
+		it("erases nothing when it lost the row after it asked for the mail", async () => {
+			const a = await arrange({ permanent: true });
+			const scope = a.w.scope();
+			const connection = await scope.getConnection();
+			const fetch = connection.fetchMessages;
+			connection.fetchMessages = async (uids) => {
+				const rows = await fetch(uids);
+				await takeOver(a);
+				return rows;
+			};
+
+			await handleMessageDelete(
+				a.event,
+				a.w.ctx({ pool: a.w.connectVia(() => scope) }),
+				1,
+			);
+
+			await assertNewerKept(a);
+		});
+	});
+
+	// Before this release a permanent delete dropped the listing rows at once and
+	// its event did not name the UIDVALIDITY.
+	it("erases nothing for an event queued by the release before, and lists the same row again", async () => {
+		const a = await arrange({ permanent: true });
+		const { uidValidity: _, ...event } = a.event;
+		await client().message.update(a.messageId, {
+			category: MessageCategory.newsletter,
+		});
+		await client().message.transitionPlacement(
+			a.messageId,
+			{},
+			{
+				abandonedMutation: MessageMutation.none,
+				originalMailboxId: a.trashId,
+			},
+		);
+		await client().threadMessage.deleteMany(
+			await client().threadMessage.findAllByMessageId(
+				a.w.account.accountConfigId,
+				a.messageId,
+			),
+		);
+
+		await run(a, 1, event as MessageDeleteEvent);
+
+		assert.equal(a.w.imap.connections, 0);
+		const givenBack = await a.w.row(a.messageId);
+		assert.equal(givenBack?.status, MessageStatus.active);
+		assert.equal(givenBack?.syncStatus, MessageSyncStatus.abandoned);
+		await sync(a, a.inboxId);
+		await listedAt(a);
+		const listed = await a.w.row(a.messageId);
+		assert.equal(listed?.category, MessageCategory.newsletter);
+		assert.equal(listed?.originalMailboxId, a.trashId);
 	});
 });

@@ -41,6 +41,10 @@ describe("isMessageGoneFromOpenMailbox", () => {
 		assert.equal(gone, true);
 	});
 
+	it("concludes nothing for a row a rebuild left without a uid", async () => {
+		assert.equal(await isMessageGoneFromOpenMailbox(buildProbe([], []), 0), false);
+	});
+
 	it("asks the server for the uid it is about to reconcile", async () => {
 		const searchCalls: unknown[][] = [];
 		await isMessageGoneFromOpenMailbox(buildProbe([], [], searchCalls), 42);

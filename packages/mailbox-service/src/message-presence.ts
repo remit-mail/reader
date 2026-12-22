@@ -21,14 +21,14 @@ import type { IImapConnection } from "./types.js";
  * hands this function a deletion authority it cannot tell apart from a genuine
  * miss.
  *
- * UID 0 is no UID: a cursor rebuild leaves it on a row when nothing in the folder
- * is proven to be its mail.
+ * UID 0 is no UID: a cursor rebuild leaves it on a row when nothing proves which
+ * mail is its own. The server was not asked about that mail, so it is not gone.
  */
 export const isMessageGoneFromOpenMailbox = async (
 	connection: Pick<IImapConnection, "fetchMessages" | "search">,
 	uid: number,
 ): Promise<boolean> => {
-	if (uid === 0) return true;
+	if (uid === 0) return false;
 
 	const found = await connection.fetchMessages([uid]);
 	if (found.length > 0) {

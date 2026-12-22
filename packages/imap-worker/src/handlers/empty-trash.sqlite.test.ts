@@ -4,15 +4,19 @@ import type { MailboxItem } from "@remit/data-ports";
 import {
 	MailboxCursorState,
 	MailboxSpecialUse,
+	MessageMutation,
 	MessageStatus,
+	MessageSyncStatus,
 } from "@remit/domain-enums";
-import type { EmptyTrashEvent } from "../events.js";
+import { ExpungeRefusedError } from "@remit/mailbox-service";
+import type { EmptyTrashEvent, MessageDeleteEvent } from "../events.js";
 import {
 	openStore,
 	type SeededMessage,
 	type World,
 } from "../test-helpers/test-world.js";
 import { handleEmptyTrash } from "./empty-trash.js";
+import { handleMessageDelete } from "./message-delete.js";
 
 let store: Awaited<ReturnType<typeof openStore>>;
 
@@ -206,5 +210,84 @@ describe("Empty Trash", () => {
 		await assert.rejects(run(a, event), /Connection reset/);
 
 		assert.equal(a.w.imap.uids("Trash").length, 2);
+	});
+
+	it("hands the rows back when the server refuses to erase", async () => {
+		const a = await arrange();
+		const event = await emptyTrash(a);
+		a.w.imap.failNext.EXPUNGE = new ExpungeRefusedError("Trash");
+
+		await run(a, event);
+
+		assert.deepEqual(await visible(a), [true, true]);
+	});
+
+	describe("beside a permanent delete of one message", () => {
+		const deleteOne = (a: Arranged, message: SeededMessage) =>
+			a.w.client.messageMove.deleteMessage(
+				a.w.account.accountConfigId,
+				message.messageId,
+				a.w.account.accountId,
+				{ permanent: true },
+			);
+		const markOf = async (a: Arranged, message: SeededMessage) => ({
+			status: (await a.w.row(message.messageId))?.status,
+			hidden: (await a.w.threadRows(message.messageId)).map(
+				(row) => row.isDeleted,
+			),
+		});
+		const waiting = { status: MessageStatus.deleting, hidden: [true] };
+
+		it("leaves the mark of a delete that came after it", async () => {
+			const a = await arrange();
+			const event = await emptyTrash(a);
+			const later = await a.w.message(a.trash);
+			await deleteOne(a, later);
+			a.w.imap.failNext.EXPUNGE = new ExpungeRefusedError("Trash");
+
+			await run(a, event);
+
+			assert.deepEqual(await visible(a), [true, true]);
+			assert.deepEqual(await markOf(a, later), waiting);
+			await handleMessageDelete(
+				a.w.queued().at(-1) as unknown as MessageDeleteEvent,
+				a.w.ctx(),
+				1,
+			);
+			assert.equal(await a.w.row(later.messageId), undefined);
+			assert.equal(a.w.imap.uids("Trash").length, 2);
+		});
+
+		it("does not take over the mark of a delete that came before it", async () => {
+			const a = await arrange();
+			const [first] = a.trashed as [SeededMessage, SeededMessage];
+			await deleteOne(a, first);
+			const event = await emptyTrash(a);
+			a.w.imap.failNext.EXPUNGE = new ExpungeRefusedError("Trash");
+
+			await run(a, event);
+
+			assert.deepEqual(await visible(a), [false, true]);
+			assert.deepEqual(await markOf(a, first), waiting);
+		});
+
+		it("empties a message whose own delete was given up before", async () => {
+			const a = await arrange(1);
+			const [first] = a.trashed as [SeededMessage];
+			await a.w.client.message.transitionPlacement(
+				first.messageId,
+				{},
+				{
+					syncStatus: MessageSyncStatus.abandoned,
+					abandonedMutation: MessageMutation.delete,
+				},
+			);
+			const event = await emptyTrash(a);
+			a.w.imap.failNext.EXPUNGE = new ExpungeRefusedError("Trash");
+
+			await run(a, event);
+
+			assert.deepEqual(await visible(a), [true]);
+		});
 	});
 });

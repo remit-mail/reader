@@ -11,9 +11,12 @@ namespace RemitImap;
   was outstanding. Without this the client can see that something was
   abandoned and cannot see what, which is how a move that gave up came to be
   explained to the user as a failed delete.
+  
+  On a `deleting` row it tells the two marks apart that share that status:
+  `delete` for a permanent delete of that one message, `none` for Empty Trash.
   """)
 enum MessageMutation {
-  @doc("No mutation has been abandoned. The ordinary value, on every settled and every in-flight row alike.")
+  @doc("No mutation has been abandoned. The ordinary value on a settled row, and on an in-flight one that is not a permanent delete of its own.")
   none: "none",
 
   @doc("A move the user asked for. The row is back on the folder the server holds it in; the destination is not recorded, so a retry asks for one again.")

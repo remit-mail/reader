@@ -1,26 +1,18 @@
 import type {
 	IMessageRepository,
-	IThreadMessageRepository,
 	MessageItem,
-	ThreadMessageItem,
+	PlacementPredicate,
 } from "@remit/data-ports";
-import { isNotFoundError } from "@remit/data-ports/errors";
 import { MessageStatus } from "@remit/domain-enums";
-import { buildThreadMessageMoveRevert } from "./thread-message-rows.js";
 
 export interface RestoreSourcePlacementDeps {
 	messageService: Pick<IMessageRepository, "transitionPlacement">;
-	threadMessageService: Pick<
-		IThreadMessageRepository,
-		"findAllByMessageId" | "update"
-	>;
 }
 
 /** Whether the row was still owed a restore when this ran. */
 export type RestoreSourcePlacementOutcome = "restored" | "superseded";
 
 export interface RestoreSourcePlacementInput {
-	accountConfigId: string;
 	messageId: string;
 	sourceMailboxId: string;
 	uid: number;
@@ -41,10 +33,10 @@ export interface RestoreSourcePlacementInput {
 	 */
 	abandonedMutation: MessageItem["abandonedMutation"];
 	/**
-	 * The listing rows, where the caller has already read them to pick this
-	 * outcome. Omitted, they are read here.
+	 * What the row must still say, for a caller that settles only the mark it
+	 * made itself. Omitted, any outstanding mutation is given back.
 	 */
-	threadMessages?: ThreadMessageItem[];
+	expected?: PlacementPredicate;
 }
 
 /**
@@ -91,63 +83,29 @@ export interface RestoreSourcePlacementInput {
  *
  * A row another path deleted while the probe was in flight has nothing left to
  * restore, and it fails the predicate like any other row that is no longer
- * owed one. A listing row that other path has already rewritten is its to
- * finish; the update for it comes back `NotFoundError`, and that is a settled
- * state here rather than a fault. Throwing on it would escape the caller's
- * `.catch()` and cost the record its ack and its resync, which is the contract
- * the terminal resolvers state: never re-thrown.
+ * owed one.
  */
 export const restoreSourcePlacement = async (
 	deps: RestoreSourcePlacementDeps,
 	input: RestoreSourcePlacementInput,
 ): Promise<RestoreSourcePlacementOutcome> => {
-	const {
-		accountConfigId,
-		messageId,
-		sourceMailboxId,
-		uid,
-		syncStatus,
-		abandonedMutation,
-	} = input;
-
-	const skipNotFound = (error: unknown): void => {
-		if (isNotFoundError(error)) return;
-		throw error;
-	};
+	const { messageId, sourceMailboxId, uid, syncStatus, abandonedMutation } =
+		input;
 
 	const restored = await deps.messageService.transitionPlacement(
 		messageId,
-		{ status: [MessageStatus.moving, MessageStatus.deleting], uid },
+		input.expected ?? {
+			status: [MessageStatus.moving, MessageStatus.deleting],
+			uid,
+		},
 		{
 			mailboxId: sourceMailboxId,
 			uid,
 			status: MessageStatus.active,
 			syncStatus,
 			abandonedMutation,
+			listedAt: { mailboxId: sourceMailboxId, uid },
 		},
 	);
-	if (!restored) return "superseded";
-
-	const threadMessages =
-		input.threadMessages ??
-		(await deps.threadMessageService.findAllByMessageId(
-			accountConfigId,
-			messageId,
-		));
-	for (const threadMessage of threadMessages) {
-		const args = buildThreadMessageMoveRevert(
-			threadMessage,
-			uid,
-			sourceMailboxId,
-		);
-		await deps.threadMessageService
-			.update(
-				threadMessage.accountConfigId,
-				threadMessage.threadMessageId,
-				args.set,
-				{ composites: args.composites },
-			)
-			.catch(skipNotFound);
-	}
-	return "restored";
+	return restored ? "restored" : "superseded";
 };

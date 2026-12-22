@@ -145,6 +145,7 @@ export const guardConnectionCursor = (
 	const guardedOpenBox = async (
 		mailboxPath: string,
 		readOnly?: boolean,
+		reselect?: boolean,
 	): Promise<ImapBoxStatus> => {
 		if (!isNormal(mailbox.cursorState)) {
 			throw new MailboxCursorPausedError(
@@ -154,7 +155,7 @@ export const guardConnectionCursor = (
 			);
 		}
 
-		const boxStatus = await connection.openBox(mailboxPath, readOnly);
+		const boxStatus = await connection.openBox(mailboxPath, readOnly, reselect);
 		const check = await guardMailboxCursor(
 			deps,
 			accountId,

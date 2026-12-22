@@ -1,15 +1,11 @@
-import type {
-	IMessageRepository,
-	MailboxItem,
-	MessageItem,
-	ThreadMessageItem,
-} from "@remit/data-ports";
+import type { MessageItem, ThreadMessageItem } from "@remit/data-ports";
 import {
 	MessageMutation,
 	MessageStatus,
 	MessageSyncStatus,
 } from "@remit/domain-enums";
 import {
+	awaitsMoveBetween,
 	guardConnectionCursor,
 	type IImapConnection,
 	isCursorRebuildNeeded,
@@ -19,7 +15,6 @@ import {
 	mailFinderFor,
 	restoreSourcePlacement,
 	type SearchedFolder,
-	uidMailboxIdOf,
 } from "@remit/mailbox-service";
 import { isAccountDeleted } from "../account-check.js";
 import type { ProcessContext } from "../context.js";
@@ -28,6 +23,7 @@ import type { MessageMoveEvent, SyncMessagesEvent } from "../events.js";
 import { findMailboxRow } from "../mailbox-row.js";
 import { withOAuthLifecycle } from "../with-oauth-lifecycle.js";
 import { buildLifecycleDeps } from "../with-oauth-lifecycle-deps.js";
+import { mayStillExist } from "./departed-message.js";
 import { resolveExhaustedMessageMoveFailure } from "./message-move-terminal.js";
 
 type EmitSyncMessages = (
@@ -66,44 +62,6 @@ export const emitMailboxResync = async (
 	params: { accountId: string; mailboxId: string },
 ): Promise<void> => {
 	await emit({ type: "SYNC_MESSAGES", ...params });
-};
-
-/**
- * A folder holds a mail that may be the row's, and nothing proves that it is. No
- * retry changes that, so the mutation gives up: the row goes back to its source
- * with its labels, marked `abandoned`, and is bound to no mail.
- */
-export class UnprovenMailError extends Error {
-	name = "UnprovenMailError";
-
-	constructor(mailboxPath: string) {
-		super(
-			`${mailboxPath} holds a mail with the same Message-ID and Date and other content`,
-		);
-	}
-}
-
-/**
- * The UID to send a mutation for. A cursor rebuild leaves a row without one when
- * nothing proves which mail is its own; its mail is looked up by content then,
- * and the row gets that UID first. `0` when the source holds no such mail:
- * nothing is sent for the row, and the destination says whether it got there.
- */
-export const uidAtSource = async (
-	messageService: Pick<IMessageRepository, "renumberUids">,
-	findMail: MailFinder,
-	connection: IImapConnection,
-	source: MailboxItem,
-	{ messageId, uid }: Pick<MessageItem, "messageId" | "uid">,
-): Promise<number> => {
-	if (uid > 0) return uid;
-	const found = await findMail(connection, source);
-	if (found.kind === "Unclear") throw new UnprovenMailError(source.fullPath);
-	if (found.kind !== "Found") return 0;
-	await messageService.renumberUids(source.mailboxId, [
-		{ messageId, uid, newUid: found.uid },
-	]);
-	return found.uid;
 };
 
 /**
@@ -311,28 +269,19 @@ export const handleMessageMove = async (
 	// marker to find missing (unlike FLAG_PUSH and PLACEMENT_MOVE_PUSH), so the
 	// row's own pending marker is what stands in for one.
 	//
-	// `moving` specifically, not the shared unsettled predicate: the question is
-	// whether THIS move is still outstanding, and a row a delete has since
-	// claimed is `deleting` — work that belongs to MESSAGE_DELETE, and a state
-	// this move must not read as its own to finish.
-	if (message.status !== MessageStatus.moving) {
+	// THIS move, not any: a row a delete has since claimed is `deleting`, and one
+	// a later move claimed names other folders. Neither is this move's to finish.
+	if (!awaitsMoveBetween(message, sourceMailboxId, destinationMailboxId)) {
 		log.info(
 			{ accountId, messageId, uid: message.uid, status: message.status },
-			"Skipping MESSAGE_MOVE: the move already settled against confirmed IMAP state",
+			"Skipping MESSAGE_MOVE: the row no longer waits for this move",
 		);
 		return;
 	}
 
 	// The row's own UID, never the event's: a cursor rebuild since the enqueue
 	// gave the mail another one, and the event's names another mail now.
-	let { uid } = message;
-	if (uidMailboxIdOf(message) !== sourceMailboxId) {
-		log.info(
-			{ accountId, messageId, uid, sourceMailboxId },
-			"Skipping MESSAGE_MOVE: the row is being moved out of another folder by a later move",
-		);
-		return;
-	}
+	const { uid } = message;
 
 	await withOAuthLifecycle(
 		buildLifecycleDeps(secrets, accountService, ctx.oauth),
@@ -451,9 +400,8 @@ export const handleMessageMove = async (
 				}
 
 				await restoreSourcePlacement(
-					{ messageService, threadMessageService },
+					{ messageService },
 					{
-						accountConfigId: account.accountConfigId,
 						messageId,
 						sourceMailboxId,
 						uid,
@@ -468,6 +416,18 @@ export const handleMessageMove = async (
 					},
 				);
 			};
+
+			/**
+			 * Nothing proves which mail is the row's, and no retry changes that. The
+			 * row goes back with its labels and is bound to nothing: a row bound to
+			 * another mail would later delete it. Sync finds the mail by content.
+			 */
+			const giveUpUnproven = (reason: string): Promise<void> =>
+				handBackToSource(
+					MessageSyncStatus.abandoned,
+					{ alert: "message_move_unproven" },
+					reason,
+				);
 
 			if (destination.kind === "gone") {
 				await handBackToSource(
@@ -591,26 +551,37 @@ export const handleMessageMove = async (
 					);
 					return moveThenResync(
 						async () => {
-							uid = await uidAtSource(
-								messageService,
-								findMail,
-								connection,
-								mailbox,
-								message,
-							);
+							// A cursor rebuild could not tell which mail is the row's own, so
+							// no command can name it.
+							if (uid === 0) {
+								const search = {
+									connection: rawConnection,
+									mailboxService,
+									findMail,
+								};
+								if (await mayStillExist(search, accountId)) {
+									await giveUpUnproven(
+										"a cursor rebuild left the row without a UID",
+									);
+								} else {
+									await messageService.deleteIfPlacement(messageId, {
+										status: message.status,
+										mailboxId: message.mailboxId,
+										uid,
+									});
+								}
+								return;
+							}
 
 							// Open source mailbox (not read-only)
 							await connection.openBox(sourceMailboxPath, false);
 
-							let newUid: number | undefined;
-							if (uid > 0) {
-								commandIssued = true;
-								const result = await connection.moveMessages(
-									[uid],
-									destinationMailboxPath,
-								);
-								newUid = result.uidMap.get(uid);
-							}
+							commandIssued = true;
+							const result = await connection.moveMessages(
+								[uid],
+								destinationMailboxPath,
+							);
+							let newUid = result.uidMap.get(uid);
 
 							// A server without UIDPLUS answers a perfectly successful MOVE
 							// with no COPYUID entry, so an empty map is UNCONFIRMED, never
@@ -630,7 +601,10 @@ export const handleMessageMove = async (
 									? await findMail(rawConnection, destination.mailbox)
 									: undefined;
 								if (found?.kind === "Unclear") {
-									throw new UnprovenMailError(destinationMailboxPath);
+									await giveUpUnproven(
+										"the destination holds a mail with the same Message-ID and Date and other content",
+									);
+									return;
 								}
 								if (found?.kind !== "Found") {
 									throw new Error(
@@ -651,20 +625,6 @@ export const handleMessageMove = async (
 					);
 				})
 				.catch(async (error: unknown) => {
-					if (error instanceof UnprovenMailError) {
-						await handBackToSource(
-							MessageSyncStatus.abandoned,
-							{ alert: "message_move_unproven" },
-							error.message,
-						);
-						await emitMoveResync(emit, {
-							accountId,
-							sourceMailboxId,
-							destinationMailboxId,
-						});
-						return;
-					}
-
 					if (error instanceof MailboxCursorPausedError) {
 						log.info(
 							{
@@ -715,7 +675,7 @@ export const handleMessageMove = async (
 					// terminal outcomes instead of dead-lettering with no diagnosis,
 					// and never by inferring the server's state from our own failures.
 					const settled = await resolveExhaustedMessageMoveFailure(
-						{ messageService, threadMessageService, log },
+						{ messageService, log },
 						{
 							placement: {
 								status: message.status,

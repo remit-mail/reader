@@ -21,7 +21,10 @@ export interface CursorRebuildSnapshot extends SightedMail {
 export interface CursorRebuildMatchResult {
 	/** Rows whose mail is certain, with the UID it has now. */
 	matched: { messageId: string; uid: number; newUid: number }[];
-	/** Server UIDs with no certain row — run through normal new-message sync. */
+	/**
+	 * Server UIDs with no certain row, or whose row lost its place in the list —
+	 * run through normal new-message sync, which lists them.
+	 */
 	newUids: number[];
 	/** Rows one of the `newUids` could be; sync settles them by content. */
 	inDoubt: RowToRebuild[];
@@ -83,6 +86,7 @@ export const matchCursorRebuild = (
 	const mails = new Set(serverSnapshots);
 	const rows = new Set(existingRows);
 	const matched: CursorRebuildMatchResult["matched"] = [];
+	const unlisted: number[] = [];
 
 	for (const proofOf of PROOFS) {
 		const rowByProof = onlyOnesBy(rows, proofOf);
@@ -96,13 +100,14 @@ export const matchCursorRebuild = (
 				uid: row.uid,
 				newUid: mail.uid,
 			});
+			if (!row.isListed) unlisted.push(mail.uid);
 		}
 	}
 
 	const unmatched = new Set([...mails].map(likenessOf));
 	return {
 		matched,
-		newUids: [...mails].map((mail) => mail.uid),
+		newUids: [...unlisted, ...[...mails].map((mail) => mail.uid)],
 		inDoubt: [...rows].filter((row) => unmatched.has(likenessOf(row))),
 		gone: [...rows].filter((row) => !unmatched.has(likenessOf(row))),
 	};
