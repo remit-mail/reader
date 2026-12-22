@@ -5,7 +5,6 @@ import { MailboxSyncStatus } from "@remit/domain-enums";
 import {
 	FolderGoneUpstreamError,
 	FolderRenameSettleError,
-	isMailboxAbsentUpstream,
 	isMailboxPresentUpstream,
 	isMailboxRefusedUpstream,
 	MailboxManagementService,
@@ -415,45 +414,34 @@ const handleDelete = async (
 						}
 					})
 					.catch(async (error) => {
-						// The folder is already gone from the server, so the delete has
-						// happened. Its mail still goes with it (D8), which is the whole
-						// point of the settle.
-						if (isMailboxAbsentUpstream(error)) {
-							log.info(
+						// T9, INBOX included. The API refuses a delete of INBOX, so the
+						// worker's backstop is unreachable from it; if something else
+						// reaches it, the honest outcome is `failed`, not `synced` —
+						// the folder was never deleted and nothing was undone.
+						await managementService.failDelete(
+							accountId,
+							mailboxId,
+							upstreamFailureReason(error),
+						);
+						if (
+							error instanceof Error &&
+							error.message.includes("Cannot delete INBOX")
+						) {
+							log.error(
 								{ accountId, mailboxId, path, intent: "delete" },
-								"Mailbox not found on IMAP, removing the local folder and its mail",
+								"Cannot delete INBOX",
 							);
-							await managementService.settleDelete(accountId, mailboxId);
-						} else {
-							// T9, INBOX included. The API refuses a delete of INBOX, so the
-							// worker's backstop is unreachable from it; if something else
-							// reaches it, the honest outcome is `failed`, not `synced` —
-							// the folder was never deleted and nothing was undone.
-							await managementService.failDelete(
-								accountId,
-								mailboxId,
-								upstreamFailureReason(error),
-							);
-							if (
-								error instanceof Error &&
-								error.message.includes("Cannot delete INBOX")
-							) {
-								log.error(
-									{ accountId, mailboxId, path, intent: "delete" },
-									"Cannot delete INBOX",
-								);
-								// Don't rethrow — no retry can make this succeed.
-								return;
-							}
-							if (isMailboxRefusedUpstream(error)) {
-								log.error(
-									{ accountId, mailboxId, path, intent: "delete", error },
-									"Mail server refused the delete",
-								);
-								return;
-							}
-							throw error;
+							// Don't rethrow — no retry can make this succeed.
+							return;
 						}
+						if (isMailboxRefusedUpstream(error)) {
+							log.error(
+								{ accountId, mailboxId, path, intent: "delete", error },
+								"Mail server refused the delete",
+							);
+							return;
+						}
+						throw error;
 					})
 					.finally(() => scope.release());
 			} catch (error) {

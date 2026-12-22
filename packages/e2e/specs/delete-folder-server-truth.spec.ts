@@ -96,22 +96,16 @@ test.describe("Deleting a folder", () => {
 		).toHaveLength(0);
 	});
 
-	test("keeps a folder that got mail after it was seen empty", async () => {
+	test("keeps a folder that got mail the app has not seen", async () => {
 		test.setTimeout(240_000);
 
 		const path = `Late ${STAMP}`;
 		const subject = `Arrived before the delete ${STAMP}`;
 
-		// The folder is empty when the person asks. The mail lands and a sync
-		// records it before the delete reaches the server.
+		// No sync is asked for after the append, so only the mail server knows.
 		const folder = await api.createSettledMailbox(run.accountId, path);
+		expect(folder.messageCount).toBe(0);
 		await appendMessages(run.imapUser, [{ subject }], path);
-		await api.triggerSync(run.accountId);
-		await waitFor(
-			() => api.listThreads(folder.mailboxId),
-			(threads) => threads.length > 0,
-			{ timeoutMs: 120_000, what: `"${path}" to hold its message locally` },
-		);
 
 		const response = await api.deleteMailbox(run.accountId, folder.mailboxId);
 		expect(response.status).toBe(204);
@@ -130,7 +124,6 @@ test.describe("Deleting a folder", () => {
 		expect(row?.syncFailureReason).toContain("still holds 1 message");
 
 		expect(await listServerSubjects(run.imapUser, path)).toContain(subject);
-		expect((await api.listThreads(folder.mailboxId)).length).toBeGreaterThan(0);
 	});
 
 	test("refuses while a filter is bound to it, and leaves both standing", async () => {

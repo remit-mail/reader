@@ -269,6 +269,46 @@ describe("deleting a folder", () => {
 		assert.ok(w.imap.hasFolder("Old"));
 	});
 
+	// An error on the emptiness check carries the folder's name, so a name that
+	// reads like "gone" must not count as the server saying so.
+	const arrangeNamedNotFound = async () => {
+		const w = await store.world();
+		const folder = await w.folder("Not Found");
+		const message = await w.message(folder);
+		await w.client.mailboxQueue.deleteMailbox(
+			folder.mailboxId,
+			w.account.accountId,
+			{ requireEmpty: true, moveMailTo: null },
+		);
+		const assertKept = async () => {
+			const kept = await mailbox(w, folder.mailboxId);
+			assert.equal(kept?.syncStatus, MailboxSyncStatus.failed);
+			assert.ok(await w.row(message.messageId));
+			assert.deepEqual(w.imap.commands("DELETE"), []);
+		};
+		return { w, event: lastEvent(w, "MAILBOX_DELETE"), assertKept };
+	};
+
+	it("keeps the folder and its mail when the server refuses the emptiness check", async () => {
+		const { w, event, assertKept } = await arrangeNamedNotFound();
+		w.imap.refusesStatus.add("Not Found");
+
+		await run(w, event);
+
+		await assertKept();
+	});
+
+	it("keeps the folder and its mail when the connection drops during the emptiness check", async () => {
+		const { w, event, assertKept } = await arrangeNamedNotFound();
+		w.imap.failNext.STATUS = new Error(
+			"IMAP connection lost during STATUS of Not Found",
+		);
+
+		await assert.rejects(run(w, event), /connection lost/);
+
+		await assertKept();
+	});
+
 	it("issues no DELETE for a folder that is not being deleted", async () => {
 		const w = await store.world();
 		const kept = await w.folder("Kept");

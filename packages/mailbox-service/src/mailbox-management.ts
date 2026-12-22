@@ -10,7 +10,21 @@ import {
 	isMailboxAbsentUpstream,
 	upstreamFailureReason,
 } from "./mailbox-upstream.js";
-import type { FlatMailboxInfo, IImapConnection } from "./types.js";
+import type {
+	FlatMailboxInfo,
+	IImapConnection,
+	MailboxStatusRead,
+} from "./types.js";
+
+/** Why a delete that must not lose mail keeps the folder, if it does. */
+const reasonToKeepMail = (read: MailboxStatusRead): string | undefined => {
+	if (read.outcome === "Refused") {
+		return "The mail server did not say whether the folder is empty, so it was not deleted";
+	}
+	const { messages } = read.status;
+	if (messages === 0) return undefined;
+	return `The folder still holds ${messages} ${messages === 1 ? "message" : "messages"} on the mail server, so it was not deleted`;
+};
 
 /**
  * Input for creating a mailbox
@@ -762,19 +776,29 @@ export class MailboxManagementService {
 		// DELETE takes whatever the folder holds, including mail Remit never
 		// synced, so a delete that must not lose mail asks the server first.
 		if (requireEmpty) {
-			const { messages } = await connection.getMailboxStatus(path);
-			if (messages > 0) {
-				const reason = `The folder still holds ${messages} ${messages === 1 ? "message" : "messages"} on the mail server, so it was not deleted`;
+			const read = await connection.readMailboxStatus(path);
+			const reason = reasonToKeepMail(read);
+			if (reason !== undefined) {
 				await this.failDelete(accountId, mailboxId, reason);
 				return { success: false, error: reason };
 			}
 		}
 
-		await connection.deleteMailbox(path);
+		// Only the answer to DELETE says the folder is gone. An error from any
+		// step before it can carry the folder's name, so its text proves nothing.
+		const deleted = await connection.deleteMailbox(path).then(
+			() => true,
+			(error: unknown) => {
+				if (!isMailboxAbsentUpstream(error)) throw error;
+				return false;
+			},
+		);
 
 		this.log.info(
 			{ accountId, mailboxId, intent: "delete", path },
-			"Deleted mailbox on IMAP server",
+			deleted
+				? "Deleted mailbox on IMAP server"
+				: "Mailbox not found on IMAP, removing the local folder and its mail",
 		);
 
 		await this.settleDelete(accountId, mailboxId);
