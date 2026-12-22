@@ -842,6 +842,33 @@ describe("reading a message the mail server no longer holds", () => {
 		assert.equal((await threadRows(messageId)).length, 1);
 	});
 
+	it("answers 409 and stores nothing of the mail that has its number in the folder it moves to", async () => {
+		const messageId = await arrive(FROM_SOMEONE);
+		const { uid } = await messageRow(messageId);
+		world.imap.deliver("Travel", PERSONAL, { uid });
+		await world.store.message.transitionPlacement(
+			messageId,
+			{ status: "active" },
+			{
+				status: "moving",
+				mailboxId: world.travel.mailboxId,
+				originalMailboxId: world.inbox.mailboxId,
+				originalUid: uid,
+			},
+		);
+
+		await assert.rejects(
+			read(bodySync(), messageId, world.travel),
+			(error: unknown) =>
+				error instanceof MessagePlacementUnsettledError &&
+				error.statusCode === 409,
+		);
+
+		const row = await messageRow(messageId);
+		assert.equal(row.bodyStorageKey, undefined);
+		assert.equal(row.contentHash, undefined);
+	});
+
 	it("answers 409 when another writer moved the row while the server was asked", async () => {
 		const messageId = await arrive(FROM_SOMEONE);
 		const { uid } = await messageRow(messageId);

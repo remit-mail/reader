@@ -313,6 +313,14 @@ interface Arrival {
 	folderCreatedAt: number;
 }
 
+/**
+ * Whether the row's UID names its mail in this folder. It does not once the row
+ * was moved, and not while a move waits. A row that a cursor rebuild left
+ * without a UID has none anywhere.
+ */
+const hasUidIn = (message: MessageItem, mailboxId: string): boolean =>
+	message.uid > 0 && uidMailboxIdOf(message) === mailboxId;
+
 const folderSynced = (folder: BodySyncFolder): boolean =>
 	(folder.initialSyncCompletedAt ?? 0) > 0;
 
@@ -443,14 +451,7 @@ export class BodySyncService {
 		for (const messageId of messageIds) {
 			const message = rows.get(messageId);
 
-			// A row deleted since the batch was cut, or moved out of this folder
-			// for good, has no uid here; its new uid would fetch another message. Nor
-			// has a row that a cursor rebuild left without one.
-			if (
-				!message ||
-				message.uid === 0 ||
-				uidMailboxIdOf(message) !== folder.mailboxId
-			) {
+			if (!message || !hasUidIn(message, folder.mailboxId)) {
 				skippedCount++;
 				continue;
 			}
@@ -946,7 +947,8 @@ export class BodySyncService {
 			// undo to stay derivable. A redelivery after a failed enqueue finds
 			// the move already applied locally, so the source is the folder the
 			// uid still names, not the one the row now points at.
-			const sourceMailboxId = uidMailboxIdOf(decidedRow);
+			const sourceMailboxId =
+				uidMailboxIdOf(decidedRow) ?? decidedRow.mailboxId;
 			const filed = await this.filterConfig?.placementMoveService.moveMessage(
 				accountConfigId,
 				messageId,
@@ -1142,8 +1144,7 @@ export class BodySyncService {
 				body = await this.fetchFromImap(
 					message,
 					accountId,
-					accountConfigId,
-					folder.fullPath,
+					folder,
 					getConnection,
 				);
 			}
@@ -1153,8 +1154,7 @@ export class BodySyncService {
 			body = await this.fetchFromImap(
 				message,
 				accountId,
-				accountConfigId,
-				folder.fullPath,
+				folder,
 				getConnection,
 			);
 		}
@@ -1200,14 +1200,26 @@ export class BodySyncService {
 		};
 	}
 
+	/**
+	 * The body is stored with its hash, which says from then on which mail this
+	 * is. So it is fetched only from the folder the row's UID belongs to. A row
+	 * that has no UID there waits for a move of our own or for the next sync (409).
+	 */
 	private async fetchFromImap(
 		message: MessageItem,
 		accountId: string,
-		accountConfigId: string,
-		mailboxPath: string,
+		{ mailboxId, fullPath: mailboxPath }: BodySyncFolder,
 		getConnection: ConnectionGetter,
 	): Promise<Buffer> {
-		const { uid } = message;
+		const { messageId, uid } = message;
+		if (!hasUidIn(message, mailboxId)) {
+			throw new MessagePlacementUnsettledError(
+				`Message ${messageId} has no UID in ${mailboxPath} to fetch its body by`,
+				accountId,
+				messageId,
+				"in_flight",
+			);
+		}
 		this.log.debug?.({ uid }, "Fetching body from IMAP");
 		const connection = await getConnection();
 		await connection.openBox(mailboxPath);
