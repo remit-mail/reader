@@ -109,9 +109,11 @@ export type IdentityCandidate = Pick<
 	| "contentHash"
 	| "bodyStorageKey"
 > &
-	Pick<
-		ThreadMessageItem,
-		"messageIdHeader" | "sentDate" | "fromEmail" | "subject"
+	Partial<
+		Pick<
+			ThreadMessageItem,
+			"messageIdHeader" | "sentDate" | "fromEmail" | "subject"
+		>
 	>;
 export type ClassifierScoreItem = MessageItem["classifierScores"][number];
 export type MessageSpamVerdict = MessageItem["spamVerdict"];
@@ -637,16 +639,6 @@ export type PlacementTransitionInput = {
 	uid?: number;
 	originalMailboxId?: string | null;
 	originalUid?: number | null;
-};
-
-export type MessageIdSource = {
-	messageId?: string;
-	uid: number;
-	mailboxId: string;
-	date?: string;
-	subject?: string;
-	fromMailbox?: string;
-	fromHost?: string;
 };
 
 export type CreateMessageFlagInput = Omit<

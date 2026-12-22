@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { v5 as uuidv5 } from "uuid";
-import type { MessageIdSource, SyncWarningItem } from "./types.js";
+import type { SyncWarningItem } from "./types.js";
 
 export const base36FromUUID = (uuid: string): string =>
 	BigInt(`0x${uuid.replace(/-/g, "")}`)
@@ -123,34 +123,28 @@ export const wireMessageId = (value: string): string =>
 export const isValidMessageId = (messageId: string | undefined): boolean =>
 	messageId !== undefined && bareMessageId(messageId) !== "";
 
-export const normalizeMessageIdHeader = (source: MessageIdSource): string => {
-	if (isValidMessageId(source.messageId)) {
-		return source.messageId as string;
-	}
-
-	const parts = [
-		"generated",
-		source.mailboxId,
-		source.uid.toString(),
-		source.date || "",
-		source.subject || "",
-		source.fromMailbox || "",
-		source.fromHost || "",
-	];
-
-	return parts.join(":");
-};
-
 export const deriveMessageId = (
 	accountId: string,
 	messageIdHeader: string,
 ): string =>
 	base36uuidv5(`message:${accountId}:${messageIdHeader}`, REMIT_NAMESPACE);
 
-export const deriveMessageIdFromSource = (
+/**
+ * Identity of a mail whose Message-ID cannot name its row: it has none, or
+ * another row holds the id that one derives. Named after the place the server
+ * first showed it, which no other mail ever takes (RFC 9051 section 2.3.1.1), so a
+ * round that repeats its save lands on the same row.
+ */
+export const deriveSightedMessageId = (
 	accountId: string,
-	source: MessageIdSource,
-): string => deriveMessageId(accountId, normalizeMessageIdHeader(source));
+	mailboxId: string,
+	uidValidity: number,
+	uid: number,
+): string =>
+	base36uuidv5(
+		`messagesighted:${accountId}:${mailboxId}:${uidValidity}:${uid}`,
+		REMIT_NAMESPACE,
+	);
 
 /**
  * Identity of a message copied into another folder (issue #75). Derived from
@@ -161,10 +155,9 @@ export const deriveMessageIdFromSource = (
  * gave every attempt a new identity that no later sync or delete could reach.
  *
  * The destination mailbox is part of the name so a copy of one mail into two
- * folders is two rows, one per folder. It also keeps this id out of the space
- * sync assigns: sync keys a message on `deriveMessageId(accountId,
- * messageIdHeader)`, which is folder-independent, so the copy row can never
- * collide with, or be overwritten by, the canonical synced row.
+ * folders is two rows, one per folder. It also keeps this id apart from the
+ * ones sync gives a new row, so the copy row can never collide with, or be
+ * overwritten by, a synced row.
  */
 export const deriveCopyMessageId = (
 	sourceMessageId: string,

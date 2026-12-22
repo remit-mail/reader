@@ -216,7 +216,6 @@ export type {
 	MessageDescription,
 	MessageFlagItem,
 	MessageFlagPushItem,
-	MessageIdSource,
 	MessageItem,
 	MessageLabelItem,
 	MessagePlacementMoveItem,

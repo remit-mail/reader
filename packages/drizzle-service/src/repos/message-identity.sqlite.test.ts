@@ -127,4 +127,33 @@ describe("finding the row of a sighted mail", () => {
 		assert.equal(found.sentDate, SENT + 10);
 		assert.equal(found.rfc822Size, 100);
 	});
+
+	test("listIdentityCandidates finds a row whose save broke off before it was listed", async () => {
+		await repos.envelope.upsertEnvelope({
+			envelopeId: "ignored",
+			messageId: "unlisted",
+			dateValue: SENT + 20,
+			dateRaw: "",
+			messageIdValue: "<unlisted@example.com>",
+			subject: "Hello",
+		});
+		await repos.message.create({
+			messageId: "unlisted",
+			mailboxId: folders.inbox,
+			uid: 20,
+			sequenceNumber: 20,
+			rfc822Size: 100,
+			internalDate: SENT,
+		});
+
+		const [found] = await repos.message.listIdentityCandidates(
+			CONFIG,
+			"account-1",
+			[],
+			["unlisted"],
+		);
+
+		assert.equal(found.messageIdHeader, "<unlisted@example.com>");
+		assert.equal(found.sentDate, SENT + 20);
+	});
 });

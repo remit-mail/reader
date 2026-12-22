@@ -1031,40 +1031,46 @@ export class DrizzleMessageRepository implements IMessageRepository {
 		sentDates: number[],
 		messageIds: string[],
 	): Promise<IdentityCandidate[]> {
-		// The values come first in a CROSS JOIN, one index per branch: SQLite keeps
-		// that order, and with IN lists it walks every row of the config instead.
-		const listedBy = (column: Column, values: readonly (string | number)[]) =>
+		// The wanted values come first in a CROSS JOIN: SQLite keeps that order, and
+		// with an IN list it walks every row of the config instead.
+		const wanted = (values: readonly (string | number)[]) =>
+			sql`json_each(${JSON.stringify(values)}) wanted`;
+		const found = union(
 			this.db
 				.select({ messageId: threadMessageTable.messageId })
-				.from(sql`json_each(${JSON.stringify(values)}) wanted`)
+				.from(wanted(sentDates))
 				.crossJoin(threadMessageTable)
 				.where(
 					and(
 						eq(threadMessageTable.accountConfigId, accountConfigId),
-						sql`${column} = wanted.value`,
+						sql`${threadMessageTable.sentDate} = wanted.value`,
 					),
-				);
-		const found = union(
-			listedBy(threadMessageTable.sentDate, sentDates),
-			listedBy(threadMessageTable.messageId, messageIds),
+				),
+			this.db
+				.select({ messageId: messageTable.messageId })
+				.from(wanted(messageIds))
+				.crossJoin(messageTable)
+				.where(sql`${messageTable.messageId} = wanted.value`),
 		).as("found");
 		const rows = await this.db
 			.select({
 				message: messageTable,
-				messageIdHeader: threadMessageTable.messageIdHeader,
-				sentDate: threadMessageTable.sentDate,
-				fromEmail: threadMessageTable.fromEmail,
-				subject: threadMessageTable.subject,
+				listing: threadMessageTable,
+				envelope: envelopeTable,
 			})
 			.from(found)
 			.crossJoin(messageTable)
 			.innerJoin(
+				mailboxTable,
+				eq(mailboxTable.mailboxId, messageTable.mailboxId),
+			)
+			.leftJoin(
 				threadMessageTable,
 				eq(threadMessageTable.messageId, messageTable.messageId),
 			)
-			.innerJoin(
-				mailboxTable,
-				eq(mailboxTable.mailboxId, messageTable.mailboxId),
+			.leftJoin(
+				envelopeTable,
+				eq(envelopeTable.messageId, messageTable.messageId),
 			)
 			.where(
 				and(
@@ -1072,15 +1078,17 @@ export class DrizzleMessageRepository implements IMessageRepository {
 					eq(mailboxTable.accountId, accountId),
 				),
 			);
+		// A save that broke off left a row with its envelope and no listing.
 		const byId = new Map(
-			rows.map(({ message, ...listing }) => [
+			rows.map(({ message, listing, envelope }) => [
 				message.messageId,
 				{
 					...toMessageItem(message),
-					messageIdHeader: listing.messageIdHeader ?? undefined,
-					sentDate: listing.sentDate,
-					fromEmail: listing.fromEmail ?? undefined,
-					subject: listing.subject ?? undefined,
+					messageIdHeader:
+						listing?.messageIdHeader ?? envelope?.messageIdValue ?? undefined,
+					sentDate: listing?.sentDate ?? envelope?.dateValue,
+					fromEmail: listing?.fromEmail ?? undefined,
+					subject: listing?.subject ?? envelope?.subject ?? undefined,
 				},
 			]),
 		);

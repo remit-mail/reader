@@ -287,6 +287,7 @@ export const syncFolder = async (
 	account: Pick<AccountItem, "accountId" | "accountConfigId">,
 	mailbox: Pick<MailboxItem, "mailboxId">,
 	imap: FakeImapServer,
+	storage: StorageService = store.storage(),
 ): Promise<string[]> => {
 	const connection = imap.connection();
 	const service = new MessageSyncService(
@@ -298,6 +299,7 @@ export const syncFolder = async (
 		store.address,
 		store.threadMessage,
 		new SyncWarningService(store.syncWarning),
+		storage,
 		silentLog,
 		store.flagPush,
 		store.messageFlag,

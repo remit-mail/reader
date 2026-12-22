@@ -3,7 +3,6 @@ import type {
 	CreateMessageInput,
 	IdentityCandidate,
 	MessageDescription,
-	MessageIdSource,
 	MessageItem,
 	PlacementPredicate,
 	PlacementTransitionInput,
@@ -150,5 +149,3 @@ export interface IMessageRepository {
 		},
 	): Promise<boolean>;
 }
-
-export type { MessageIdSource };

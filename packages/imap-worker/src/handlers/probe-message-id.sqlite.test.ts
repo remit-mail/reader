@@ -121,6 +121,7 @@ describe("the Message-ID the move, delete and copy probes ask with", () => {
 			repos.address,
 			threadMessages,
 			new SyncWarningService(repos.syncWarning),
+			{} as never,
 		).syncMessages(inbox.mailboxId, accountId, ACCOUNT_CONFIG_ID);
 		const [synced] = await messages.listAllByMailbox(inbox.mailboxId);
 		if (!synced) throw new Error("sync stored no message");

@@ -7,6 +7,7 @@ import {
 	MessageKeywordFlag,
 	MessageSystemFlag,
 } from "@remit/domain-enums";
+import type { StorageService } from "@remit/storage-service";
 import { FlagPushService } from "./flag-push.js";
 import { FlagQueueService } from "./flag-queue.js";
 import { MessageMoveService } from "./message-move.js";
@@ -46,10 +47,12 @@ let trash: MailboxItem;
 let receipts: MailboxItem;
 let allMail: MailboxItem;
 let logMark: number;
+let storage: StorageService;
 
 beforeEach(async () => {
 	capture = recordingQueue();
 	store = await openStore();
+	storage = store.storage();
 	imap = new FakeImapServer();
 	account = await seedAccount(store);
 	inbox = await seedMailbox(store, account, "INBOX");
@@ -85,6 +88,7 @@ const syncService = () =>
 		store.address,
 		store.threadMessage,
 		new SyncWarningService(store.syncWarning),
+		storage,
 		silentLog,
 		store.flagPush,
 		store.messageFlag,
@@ -351,9 +355,8 @@ describe("a message the database already holds, sighted in another folder", () =
 
 		const result = await sync(receipts);
 
-		const copyId = deriveCopyMessageId(message.messageId, receipts.mailboxId);
-		const copy = await messageAtUid(store, receipts, filed);
-		assert.equal(copy.messageId, copyId);
+		const { messageId: copyId } = await messageAtUid(store, receipts, filed);
+		assert.notEqual(copyId, message.messageId);
 		const listing = await threadOf(copyId);
 		assert.equal(listing.mailboxId, receipts.mailboxId);
 		assert.equal(listing.uid, filed);
@@ -375,9 +378,9 @@ describe("a message the database already holds, sighted in another folder", () =
 
 		await sync(receipts);
 
-		assert.equal(
+		assert.notEqual(
 			(await messageAtUid(store, receipts, filed)).messageId,
-			deriveCopyMessageId(message.messageId, receipts.mailboxId),
+			message.messageId,
 		);
 		assert.equal(
 			(await store.message.get(message.messageId)).mailboxId,
@@ -413,11 +416,9 @@ describe("a message the database already holds, sighted in another folder", () =
 		const row = await store.message.get(message.messageId);
 		assert.equal(row.mailboxId, receipts.mailboxId);
 		assert.equal(row.uid, filed);
-		assert.deepEqual(
-			await store.message.get([
-				deriveCopyMessageId(message.messageId, receipts.mailboxId),
-			]),
-			[],
+		assert.equal(
+			(await store.message.listAllByMailbox(receipts.mailboxId)).length,
+			1,
 		);
 	});
 
