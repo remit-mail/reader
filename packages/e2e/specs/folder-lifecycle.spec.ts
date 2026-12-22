@@ -262,8 +262,7 @@ const openDeleteWizard = async (
 /**
  * Drive a folder's deletion to completion. The move-then-delete pass may have
  * removed it already, or deferred the removal until the move reflects — in which
- * case re-opening finds the now-empty folder and its plain confirm finishes the
- * job.
+ * case pressing Delete again finds the now-empty folder and finishes the job.
  */
 const deleteFolderCompletely = async (
 	page: Page,
@@ -285,17 +284,11 @@ const deleteFolderCompletely = async (
 	if (!boxes.some((b) => b.fullPath === name)) return;
 
 	// The folder is empty but still here — the wizard deferred its removal. Finish
-	// through the same wizard, now a single empty-folder confirm.
+	// through the same wizard, which deletes an empty folder without a confirm.
 	await page.goto("/settings/folders");
 	const row = folderRow(page, run.imapUser, name);
 	await expect(row).toBeVisible({ timeout: 30_000 });
 	await page.getByRole("button", { name: `Delete ${name}` }).click();
-	const confirmEmpty = page.getByRole("button", {
-		name: "Delete folder",
-		exact: true,
-	});
-	await expect(confirmEmpty).toBeVisible({ timeout: 10_000 });
-	await confirmEmpty.click();
 	await expect(row).toHaveCount(0, { timeout: 30_000 });
 };
 

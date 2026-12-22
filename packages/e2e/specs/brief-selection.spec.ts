@@ -21,7 +21,6 @@ import { expect, test } from "../src/fixtures.js";
 import { appendMessages, waitForServerMailbox } from "../src/imap.js";
 import { BRIEF_THREAD_URL } from "../src/urls.js";
 import {
-	advanceTo,
 	barDelete,
 	commitButton,
 	dismissRun,
@@ -107,13 +106,12 @@ test.describe("Daily brief selection (#203)", () => {
 		await expect(page).not.toHaveURL(BRIEF_THREAD_URL);
 
 		// Delete opens the wizard, the same surface every other verb opens, and
-		// ends on a review screen naming what it covers (#477 1.4).
+		// names what it covers before it commits (#477 1.4).
 		await barDelete(page).click();
-		await expect(wizardStep(page)).toHaveText(/^Step 1 of 3 · Apply to$/, {
+		await expect(wizardStep(page)).toHaveText(/^Step 1 of 2 · Apply to$/, {
 			timeout: 20_000,
 		});
-		await advanceTo(page, "Review");
-		await expect(page.getByText(/Delete 2 messages/)).toBeVisible();
+		await expect(page.getByText("These 2 messages")).toBeVisible();
 		await commitButton(page, "Delete").click();
 		await expect(page.getByText("Deleted 2")).toBeVisible({ timeout: 30_000 });
 		await dismissRun(page);

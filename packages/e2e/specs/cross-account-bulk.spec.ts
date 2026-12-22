@@ -46,7 +46,6 @@ import {
 	provisionIsolatedRun,
 } from "../src/provision.js";
 import {
-	advanceTo,
 	barDelete,
 	commitButton,
 	dismissRun,
@@ -208,7 +207,6 @@ test.describe("A brief selection spanning two accounts", () => {
 		await expect(wizardStep(page)).toHaveText(/ · Apply to$/, {
 			timeout: 20_000,
 		});
-		await advanceTo(page, "Review");
 		await commitButton(page, "Delete").click();
 		await expectRunOutcome(page, `Deleted ${selected.length}`);
 		await dismissRun(page);
@@ -245,7 +243,6 @@ test.describe("A brief selection spanning two accounts", () => {
 		await expect(wizardStep(page)).toHaveText(/ · Apply to$/, {
 			timeout: 20_000,
 		});
-		await advanceTo(page, "Review");
 		await commitButton(page, "Mark read").click();
 		await expectRunOutcome(page, `Marked read ${selected.length}`);
 		await dismissRun(page);

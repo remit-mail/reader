@@ -73,13 +73,28 @@ export const createFolderInPicker = async (
 	await page.getByRole("button", { name: "Create folder" }).click();
 };
 
-/** The review screen's commit control, named for what it commits. */
+/**
+ * The commit control, named for what it commits. It sits on the review screen,
+ * or on the last step of a reversible verb over ticked rows, which has none.
+ */
 export const commitButton = (page: Page, label: string): Locator =>
 	page.getByRole("button", { name: label, exact: true });
 
 /** The run screen's way out, which also drops the selection. */
 export const dismissRun = async (page: Page, label = "Done"): Promise<void> => {
 	await page.getByRole("button", { name: label, exact: true }).click();
+};
+
+/**
+ * A reversible verb over ticked rows runs without a review and offers Undo in a
+ * banner instead. The banner stays until it is answered, over the selection bar
+ * on a phone.
+ */
+export const dismissUndo = async (page: Page): Promise<void> => {
+	await expect(
+		page.getByRole("button", { name: "Undo", exact: true }),
+	).toBeVisible();
+	await page.getByRole("button", { name: "Dismiss information" }).click();
 };
 
 /**

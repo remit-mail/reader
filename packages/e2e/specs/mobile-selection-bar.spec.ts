@@ -17,6 +17,7 @@ import {
 	advanceTo,
 	commitButton,
 	dismissRun,
+	dismissUndo,
 	pickFolder,
 	wizardStep,
 } from "../src/wizard.js";
@@ -146,15 +147,15 @@ test.describe("Mobile selection bar", () => {
 			await selectTwo(page, row(a), row(b));
 			// Delete opens the wizard, and the run screen is the signal it landed.
 			await deleteButton(page).click();
-			await expect(wizardStep(page)).toHaveText(/^Step 1 of 3 · Apply to$/, {
+			await expect(wizardStep(page)).toHaveText(/^Step 1 of 2 · Apply to$/, {
 				timeout: 20_000,
 			});
-			await advanceTo(page, "Review");
 			await commitButton(page, "Delete").click();
 			await expect(page.getByText("Deleted 2")).toBeVisible({
 				timeout: 30_000,
 			});
 			await dismissRun(page);
+			await dismissUndo(page);
 			await expect(selectionStatus(page)).toBeHidden();
 		};
 
@@ -203,13 +204,12 @@ test.describe("Mobile selection bar", () => {
 		await selectTwo(page, first, second);
 
 		await moveButton(page).click();
-		await expect(wizardStep(page)).toHaveText(/^Step 1 of 4 · Apply to$/, {
+		await expect(wizardStep(page)).toHaveText(/^Step 1 of 3 · Apply to$/, {
 			timeout: 20_000,
 		});
 		await advanceTo(page, "Folder");
 		// Archive is a standard destination in the picker on this account.
 		await pickFolder(page, "Archive");
-		await advanceTo(page, "Review");
 		await commitButton(page, "Move").click();
 		await expect(page.getByText("Moved 2")).toBeVisible({ timeout: 30_000 });
 		await dismissRun(page);
