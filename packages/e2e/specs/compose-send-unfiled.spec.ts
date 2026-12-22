@@ -21,15 +21,13 @@
  *
  * The removal only holds while nothing re-derives the folder list, because
  * Dovecot has a `Sent` folder again the moment anything logs in and a sync
- * would take it back into the account. Booting the app is one of those: reading
- * `/config` triggers a mailbox sync for every account the user has. So the app
- * is loaded first and its boot sync watched all the way in — a folder made
- * behind its back is what that is read off — and the folder is taken away after
- * it. The app reads `/config` more than once while it boots, and on a cold dev
- * server those reads land seconds apart, so the spec waits for the app to have
- * rendered and for the account to report no sync round running, both before
- * the folder is deleted and after. Nothing else syncs inside the window that
- * follows: the scheduler takes accounts a quarter of an hour past their last
+ * would take it back into the account. Booting the app is one of those: the
+ * client asks for a sync of every account the user has. So the app is loaded
+ * first and its boot sync watched all the way in — a folder made behind its
+ * back is what that is read off — and the folder is taken away after it. The
+ * spec waits for the app to have rendered and for the account to report no sync
+ * round running, both before the folder is deleted and after. Nothing else
+ * syncs inside the window that follows: the scheduler takes accounts a quarter of an hour past their last
  * sync. A sync that did land would file the copy and drop the row, which fails
  * this spec rather than quietly passing it.
  *

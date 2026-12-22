@@ -109,7 +109,7 @@ export const syncMailboxes = async (
 		return;
 	}
 
-	// A side-effect trigger, such as each GET /config, skips an account swept
+	// A side-effect trigger, such as an OAuth connect, skips an account swept
 	// inside the freshness window. A sync asked for by name always runs.
 	if (
 		!event.explicitRequest &&

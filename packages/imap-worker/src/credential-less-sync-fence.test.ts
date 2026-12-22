@@ -106,7 +106,7 @@ describe("a credential-less sync trigger (issue #1120)", () => {
 			},
 		};
 
-		// The GET /config poll while the user is still typing the password.
+		// A sync asked for while the user is still typing the password.
 		enqueueSync(store, T0);
 
 		const [received] = store.receiveMessages({

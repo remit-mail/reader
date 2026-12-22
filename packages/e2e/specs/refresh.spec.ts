@@ -70,9 +70,8 @@ test.describe("Mail refresh (#582)", () => {
 
 		// Two rounds can still be in flight here: the setup's own, whose gate only
 		// waited for the INBOX row to exist rather than for every folder to settle,
-		// and the one the load above triggered off `GET /config`, which the e2e
-		// freshness window is too short to gate. A refresh clicked while either is
-		// mid-flight can be "confirmed" by that round settling instead of by the
+		// and the one the client asks for when the app opens. A refresh clicked
+		// while either is mid-flight can be "confirmed" by that round settling instead of by the
 		// one the click enqueued: the control reports done, invalidates the list,
 		// and the list refetch lands before the appended message has synced — the
 		// row never arrives within the window (#761). Waiting here, after the load
