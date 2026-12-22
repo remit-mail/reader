@@ -725,7 +725,7 @@ describe("emptying the Trash", () => {
 	it("marks settled and sync-pending rows but leaves a move into Trash alone", async () => {
 		await world("flagged");
 		const bin = trash as MailboxItem;
-		const settled = await rowIn(bin, 1);
+		const settled = await rowIn(bin, 5);
 		const pending = await arriveAt(store, imap, account, bin, eml({}));
 		const arriving = await rowIn(inbox, 10);
 		await service().moveMessage(

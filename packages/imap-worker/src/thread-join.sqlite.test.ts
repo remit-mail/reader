@@ -85,7 +85,7 @@ const syncInOrder = async (
 			saveMessage: (...args: unknown[]) => Promise<boolean>;
 		}
 	).saveMessage.bind(service);
-	for (const msg of messages) {
+	for (const [i, msg] of messages.entries()) {
 		const saved = await save(
 			{
 				mailbox: MAILBOX,
@@ -95,7 +95,7 @@ const syncInOrder = async (
 			},
 			msg,
 			deriveMessageId(ACCOUNT, msg.envelope?.messageId ?? ""),
-			{ kind: "NewMail" },
+			{ kind: messages.indexOf(msg) === i ? "NewMail" : "Known" },
 		);
 		assert.equal(saved, true);
 	}
