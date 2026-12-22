@@ -36,7 +36,11 @@ interface Arranged {
 
 /** A message in INBOX, moved to Archive through the service the API calls. */
 const arrange = async (
-	options: { olderCopyInArchive?: boolean; unnamed?: boolean } = {},
+	options: {
+		olderCopyInArchive?: boolean;
+		unnamed?: boolean;
+		messageIdHeader?: string;
+	} = {},
 ): Promise<Arranged> => {
 	const w = await store.world();
 	const inbox = await w.folder("INBOX");
@@ -45,7 +49,7 @@ const arrange = async (
 	});
 	const seeded = options.unnamed
 		? await w.unnamedMessage(inbox)
-		: await w.message(inbox);
+		: await w.message(inbox, { messageIdHeader: options.messageIdHeader });
 	if (options.olderCopyInArchive) {
 		w.imap.deliver("Archive", mail(seeded.messageIdHeader));
 	}
@@ -77,6 +81,18 @@ const arrange = async (
 
 const run = (a: Arranged, receiveCount = 1) =>
 	handleMessageMove(a.event, a.w.ctx(), receiveCount);
+
+const pauseSource = (a: Arranged) =>
+	a.w.client.mailbox.update(a.w.account.accountId, a.inboxId, {
+		cursorState: MailboxCursorState.rebuilding,
+	});
+
+/** One round notices the new UIDVALIDITY, and the next renumbers the rows. */
+const rebuildSource = async (a: Arranged): Promise<void> => {
+	a.w.imap.setUidValidity("INBOX", 2);
+	await a.w.sync(a.inboxId);
+	await a.w.sync(a.inboxId);
+};
 
 const resyncs = (w: World): unknown[] =>
 	w
@@ -257,6 +273,153 @@ describe("a message move", () => {
 			logged(a.w, "alert", "message_move_paused_placement_unproven"),
 			1,
 		);
+	});
+
+	it("never asks the destination of a redelivered paused move while the source holds the mail", async () => {
+		const a = await arrange({ olderCopyInArchive: true });
+		await pauseSource(a);
+
+		await run(a, 2);
+
+		assert.deepEqual(
+			[...a.w.imap.commands("EXAMINE"), ...a.w.imap.commands("SELECT")],
+			["EXAMINE INBOX"],
+		);
+		const row = await a.w.row(a.messageId);
+		assert.equal(row?.mailboxId, a.inboxId);
+		assert.equal(row?.syncStatus, MessageSyncStatus.synced);
+	});
+
+	it("hands a redelivered paused move back when neither folder holds the mail", async () => {
+		const a = await arrange();
+		a.w.imap.empty("INBOX");
+		await pauseSource(a);
+
+		await run(a, 2);
+
+		const row = await a.w.row(a.messageId);
+		assert.equal(row?.mailboxId, a.inboxId);
+		assert.equal(row?.syncStatus, MessageSyncStatus.synced);
+		assert.equal(logged(a.w, "metric", "message_move_dropped_on_pause"), 1);
+	});
+
+	it("gives a redelivered paused move up when the source holds the mail with other content", async () => {
+		const a = await arrange();
+		a.w.imap.empty("INBOX");
+		a.w.imap.deliver("INBOX", mail(a.messageIdHeader, "[SPAM] test"));
+		await pauseSource(a);
+
+		await run(a, 2);
+
+		const row = await a.w.row(a.messageId);
+		assert.equal(row?.mailboxId, a.inboxId);
+		assert.equal(row?.uid, a.uid);
+		assert.equal(row?.syncStatus, MessageSyncStatus.abandoned);
+	});
+
+	it("asks no folder about a redelivered paused move of a mail with nothing to search by", async () => {
+		const a = await arrange({ messageIdHeader: "" });
+		await pauseSource(a);
+
+		await run(a, 2);
+
+		assert.deepEqual(a.w.imap.log, []);
+		const row = await a.w.row(a.messageId);
+		assert.equal(row?.mailboxId, a.inboxId);
+		assert.equal(row?.syncStatus, MessageSyncStatus.abandoned);
+	});
+
+	// Nothing says whether the server rewrote the mail on arrival or another
+	// client put another one there. A row bound to it would later delete it.
+	it("gives the move up, and keeps the row and its labels, when the destination holds the mail with other content", async () => {
+		const a = await arrange();
+		const label = await a.w.client.label.create({
+			accountConfigId: a.w.account.accountConfigId,
+			name: "Invoices",
+		});
+		await a.w.client.messageLabel.apply({
+			accountConfigId: a.w.account.accountConfigId,
+			messageId: a.messageId,
+			labelId: label.labelId,
+		});
+		a.w.imap.empty("INBOX");
+		const rewritten = a.w.imap.deliver(
+			"Archive",
+			mail(a.messageIdHeader, "[SPAM] test"),
+		);
+		a.w.imap.uidplus = false;
+
+		await run(a);
+
+		const row = await a.w.row(a.messageId);
+		assert.equal(row?.mailboxId, a.inboxId);
+		assert.equal(row?.status, MessageStatus.active);
+		assert.equal(row?.syncStatus, MessageSyncStatus.abandoned);
+		assert.equal(row?.abandonedMutation, MessageMutation.move);
+		assert.equal(logged(a.w, "alert", "message_move_unproven"), 1);
+		assert.deepEqual(resyncs(a.w), [a.inboxId, a.archiveId]);
+
+		await a.w.sync(a.archiveId);
+
+		const listed = await a.w.client.message.listAllByMailbox(a.archiveId);
+		assert.deepEqual(
+			listed.map((other) => other.uid),
+			[rewritten],
+		);
+		assert.notEqual(listed[0]?.messageId, a.messageId);
+		assert.equal(
+			(await a.w.client.messageLabel.listByMessageId(a.messageId)).length,
+			1,
+		);
+	});
+
+	it("binds to no older copy at the destination while the source still holds the mail", async () => {
+		const a = await arrange({ olderCopyInArchive: true });
+		a.w.imap.uidplus = false;
+		a.w.imap.ignoreNext.add("MOVE");
+
+		await assert.rejects(run(a), /unconfirmed/);
+
+		const row = await a.w.row(a.messageId);
+		assert.equal(row?.uid, a.uid);
+		assert.equal(row?.status, MessageStatus.moving);
+	});
+
+	// The rebuild gave the mail another UID, and the event still names the one
+	// that another mail has now.
+	it("moves its own mail when the folder was renumbered after the move was queued", async () => {
+		const a = await arrange();
+		a.w.imap.empty("INBOX");
+		const other = a.w.imap.deliver("INBOX", mail("<other@example.com>"), {
+			uid: a.uid,
+		});
+		const renumbered = a.w.imap.deliver("INBOX", mail(a.messageIdHeader));
+		await rebuildSource(a);
+		assert.equal((await a.w.row(a.messageId))?.uid, renumbered);
+
+		await run(a);
+
+		assert.deepEqual(a.w.imap.uids("INBOX"), [other]);
+		assert.equal(a.w.imap.uids("Archive", a.messageIdHeader).length, 1);
+		assert.equal((await a.w.row(a.messageId))?.status, MessageStatus.active);
+	});
+
+	it("finds its mail by content when a rebuild left the row without a UID", async () => {
+		const a = await arrange({ unnamed: true });
+		a.w.imap.empty("INBOX");
+		const other = a.w.imap.deliver("INBOX", unnamedMail("another"));
+		a.w.imap.deliver("INBOX", unnamedMail("the one"));
+		await rebuildSource(a);
+		assert.equal((await a.w.row(a.messageId))?.uid, 0);
+
+		await run(a);
+
+		assert.deepEqual(a.w.imap.uids("INBOX"), [other]);
+		const [archiveUid] = a.w.imap.uids("Archive");
+		const row = await a.w.row(a.messageId);
+		assert.equal(row?.uid, archiveUid);
+		assert.equal(row?.mailboxId, a.archiveId);
+		assert.equal(row?.status, MessageStatus.active);
 	});
 
 	it("moves nothing when the source's UIDVALIDITY changed under it", async () => {

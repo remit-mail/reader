@@ -151,6 +151,53 @@ describe("a message copy", () => {
 		assert.equal(row?.status, MessageStatus.active);
 	});
 
+	// The copy may have landed and been rewritten by the server. A second COPY
+	// would then be a duplicate, and binding to it could name another mail.
+	it("gives a redelivered copy up when the destination holds the mail with other content", async () => {
+		const a = await arrange();
+		a.w.imap.deliver("Projects", mail(a.messageIdHeader, "[SPAM] test"));
+
+		await run(a, 2);
+
+		assert.deepEqual(a.w.imap.commands("COPY"), []);
+		const row = await a.w.row(a.copyId);
+		assert.equal(row?.status, MessageStatus.deleted);
+		assert.equal(row?.syncStatus, MessageSyncStatus.abandoned);
+		assert.equal(row?.abandonedMutation, MessageMutation.copy);
+	});
+
+	// The rebuild gave the original another UID, and the event still names the
+	// one that another mail has now.
+	it("copies its own original when the folder was renumbered after the copy was queued", async () => {
+		const a = await arrange();
+		a.w.imap.empty("INBOX");
+		a.w.imap.deliver("INBOX", mail("<other@example.com>"), { uid: a.uid });
+		a.w.imap.deliver("INBOX", mail(a.messageIdHeader));
+		a.w.imap.setUidValidity("INBOX", 2);
+		// One round notices the new UIDVALIDITY, and the next renumbers the rows.
+		await a.w.sync(a.inboxId);
+		await a.w.sync(a.inboxId);
+
+		await run(a);
+
+		const copies = a.w.imap.messages("Projects");
+		assert.deepEqual(
+			copies.map((copy) => copy.messageIdHeader),
+			[a.messageIdHeader],
+		);
+		assert.equal((await a.w.row(a.copyId))?.uid, copies[0]?.uid);
+	});
+
+	it("copies nothing when the original has left its folder", async () => {
+		const a = await arrange();
+		await a.w.client.message.updateUid(a.sourceMessageId, 9, a.projectsId);
+
+		await run(a);
+
+		assert.deepEqual(a.w.imap.commands("COPY"), []);
+		assert.equal(await a.w.row(a.copyId), undefined);
+	});
+
 	it("issues nothing when a redelivery finds the copy already settled", async () => {
 		const a = await arrange();
 		await run(a);

@@ -151,7 +151,7 @@ export const probePausedPlacement = async (
 	input: {
 		findMail: MailFinder;
 		source: SearchedFolder;
-		destination: SearchedFolder | undefined;
+		destination: SearchedFolder;
 	},
 ): Promise<PausedPlacement> => {
 	const { findMail, source, destination } = input;
@@ -171,8 +171,6 @@ export const probePausedPlacement = async (
 				reason: "the source holds this mail with other content",
 			};
 	}
-
-	if (!destination) return { kind: "gone" };
 
 	const atDestination = await findMail(connection, destination);
 	return atDestination.kind === "Absent"

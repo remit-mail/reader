@@ -95,7 +95,7 @@ const syncInOrder = async (
 			},
 			msg,
 			deriveMessageId(ACCOUNT, msg.envelope?.messageId ?? ""),
-			{ kind: messages.indexOf(msg) === i ? "NewMail" : "Known" },
+			{ kind: messages.indexOf(msg) === i ? "Create" : "Keep" },
 		);
 		assert.equal(saved, true);
 	}

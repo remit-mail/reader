@@ -10,6 +10,7 @@ import {
 	type Store,
 	seedAccount,
 	seedMailbox,
+	seedMessage,
 	silentLog,
 	storeBody,
 } from "./test-helpers/test-store.js";
@@ -22,6 +23,7 @@ let storage: StorageService;
 let imap: FakeImapServer;
 let account: AccountItem;
 let inbox: MailboxItem;
+let archive: MailboxItem;
 
 beforeEach(async () => {
 	store = await openStore();
@@ -29,6 +31,7 @@ beforeEach(async () => {
 	imap = new FakeImapServer();
 	account = await seedAccount(store);
 	inbox = await seedMailbox(store, account, "INBOX");
+	archive = await seedMailbox(store, account, "Archive");
 	imap.addFolder("INBOX");
 	imap.addFolder("Archive");
 });
@@ -44,13 +47,12 @@ const find = async (raw: Buffer, options: { stored: boolean }) => {
 	return mailFinderFor(
 		{
 			messageService: store.message,
-			threadMessageService: store.threadMessage,
 			storageService: storage,
 			log: silentLog,
 		},
-		account.accountConfigId,
+		account,
 		messageId,
-	)(imap.connection(), "Archive");
+	)(imap.connection(), archive);
 };
 
 describe("finding a stored mail in a folder", () => {
@@ -78,11 +80,32 @@ describe("finding a stored mail in a folder", () => {
 		assert.deepEqual(imap.commands("BODY"), []);
 	});
 
-	it("says when the server holds the mail with other content", async () => {
+	// The server may have rewritten the mail, or another client may have put
+	// another one there. A UID would let a later delete hit that one.
+	it("names no UID when the folder holds the mail with other content", async () => {
 		imap.deliver("Archive", eml({ ...NAMED, Subject: "[SPAM] Hello" }));
 
 		assert.deepEqual(await find(eml(NAMED), { stored: true }), {
-			kind: "Rewritten",
+			kind: "Unclear",
+		});
+	});
+
+	it("takes a mail of the same size under a reused Message-ID for another mail", async () => {
+		const reused = { ...NAMED, Date: "Wed, 15 Nov 2023 22:13:20 +0000" };
+		imap.deliver("Archive", eml(reused));
+
+		assert.deepEqual(await find(eml(NAMED), { stored: false }), {
+			kind: "Absent",
+		});
+	});
+
+	it("passes over a copy that another row lists", async () => {
+		imap.deliver("Archive", eml(NAMED));
+		await seedMessage(store, account, archive, 2);
+		imap.deliver("Archive", eml(NAMED));
+
+		assert.deepEqual(await find(eml(NAMED), { stored: true }), {
+			kind: "Found",
 			uid: 1,
 		});
 	});

@@ -72,13 +72,13 @@ export const capturingLogger = (lines: LogLine[]): Logger => {
 };
 
 /** A message the way a correspondent sends one, naming it by its Message-ID. */
-export const mail = (messageIdHeader: string): Buffer =>
+export const mail = (messageIdHeader: string, subject = "test"): Buffer =>
 	eml({
 		"Message-ID": messageIdHeader,
 		From: "Friend <friend@example.com>",
 		To: "Person <person@example.com>",
 		Date: "Tue, 14 Nov 2023 22:13:20 +0000",
-		Subject: "test",
+		Subject: subject,
 		"Content-Type": "text/plain; charset=utf-8",
 	});
 
@@ -189,6 +189,8 @@ export interface World {
 	) => Promise<SeededMessage>;
 	/** A message without a Message-ID, synced and with its body stored. */
 	unnamedMessage: (mailbox: MailboxItem) => Promise<SeededMessage>;
+	/** One SYNC_MESSAGES round of a folder. */
+	sync: (mailboxId: string) => Promise<void>;
 	row: (messageId: string) => Promise<MessageItem | undefined>;
 	threadRows: (
 		messageId: string,
@@ -352,16 +354,7 @@ const createWorld = async (
 			connections: imap.connections,
 			commands: imap.log.length,
 		};
-		await syncMessages(
-			{
-				type: "SYNC_MESSAGES",
-				eventId: randomUUID(),
-				timestamp: Date.now(),
-				accountId: account.accountId,
-				mailboxId: mailbox.mailboxId,
-			},
-			ctx({ log: capturingLogger([]) }),
-		);
+		await sync(mailbox.mailboxId);
 		imap.connections = baseline.connections;
 		imap.log.length = baseline.commands;
 		const synced = (
@@ -382,6 +375,18 @@ const createWorld = async (
 			threadMessageId: threadMessage.threadMessageId,
 		};
 	};
+
+	const sync = (mailboxId: string): Promise<void> =>
+		syncMessages(
+			{
+				type: "SYNC_MESSAGES",
+				eventId: randomUUID(),
+				timestamp: Date.now(),
+				accountId: account.accountId,
+				mailboxId,
+			},
+			ctx({ log: capturingLogger([]) }),
+		);
 
 	const row = async (messageId: string): Promise<MessageItem | undefined> =>
 		(await client.message.get([messageId]))[0];
@@ -479,6 +484,7 @@ const createWorld = async (
 		siblingFolder,
 		message,
 		unnamedMessage,
+		sync,
 		row,
 		threadRows,
 		queued,

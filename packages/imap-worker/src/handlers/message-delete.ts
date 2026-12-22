@@ -41,7 +41,7 @@ import {
 
 interface Folders {
 	source: MailboxItem;
-	destination: MailboxItem | undefined;
+	readonly destination: MailboxItem | undefined;
 }
 
 /**
@@ -155,13 +155,8 @@ export const handleMessageDelete = async (
 		secrets,
 	} = ctx.client;
 
-	const {
-		accountId,
-		messageId,
-		mailboxId,
-		operation,
-		destinationMailboxId,
-	} = event;
+	const { accountId, messageId, mailboxId, operation, destinationMailboxId } =
+		event;
 
 	log.info(
 		{ event: event.type, accountId, messageId, mailboxId, operation },
@@ -232,7 +227,10 @@ export const handleMessageDelete = async (
 	// The row's own UID, never the event's: that names another mail after a
 	// cursor rebuild.
 	let { uid } = message;
-	if (outstandingStatus !== undefined && uidMailboxIdOf(message) !== mailboxId) {
+	if (
+		outstandingStatus !== undefined &&
+		uidMailboxIdOf(message) !== mailboxId
+	) {
 		log.info(
 			{ accountId, messageId, operation, uid, mailboxId },
 			"Skipping MESSAGE_DELETE: the row is being taken out of another folder by a later mutation",
@@ -439,7 +437,8 @@ export const handleMessageDelete = async (
 		const placement: PausedPlacement = isProbeableTrashMove
 			? await probePausedPlacement(await getRawConnection(), {
 					findMail,
-					...folders,
+					source: folders.source,
+					destination: folders.destination,
 				})
 			: { kind: "at-source" };
 

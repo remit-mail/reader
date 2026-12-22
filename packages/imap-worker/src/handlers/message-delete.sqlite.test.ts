@@ -85,6 +85,13 @@ const arrange = async (
 const run = (a: Arranged, receiveCount = 1, event = a.event) =>
 	handleMessageDelete(event, a.w.ctx(), receiveCount);
 
+/** One round notices the new UIDVALIDITY, and the next renumbers the rows. */
+const rebuildSource = async (a: Arranged): Promise<void> => {
+	a.w.imap.setUidValidity("INBOX", 2);
+	await a.w.sync(a.inboxId);
+	await a.w.sync(a.inboxId);
+};
+
 const resyncs = (w: World): unknown[] =>
 	w
 		.queued()
@@ -152,6 +159,25 @@ describe("a move to Trash", () => {
 		assert.equal(row?.uid, a.uid);
 		assert.equal(row?.status, MessageStatus.moving);
 		assert.equal(row?.syncStatus, MessageSyncStatus.failed);
+	});
+
+	// A row bound to a mail nothing proves to be its own would let Empty Trash
+	// expunge that mail.
+	it("gives the delete up when Trash holds the mail with other content", async () => {
+		const a = await arrange();
+		a.w.imap.empty("INBOX");
+		a.w.imap.deliver("Trash", mail(a.messageIdHeader, "[SPAM] test"));
+		a.w.imap.uidplus = false;
+
+		await run(a);
+
+		const row = await a.w.row(a.messageId);
+		assert.equal(row?.mailboxId, a.inboxId);
+		assert.equal(row?.uid, a.uid);
+		assert.equal(row?.status, MessageStatus.active);
+		assert.equal(row?.syncStatus, MessageSyncStatus.abandoned);
+		assert.equal(row?.abandonedMutation, MessageMutation.delete);
+		assert.deepEqual(resyncs(a.w), [a.inboxId, a.trashId]);
 	});
 
 	it("follows a message another client moved to Trash before the sync saw it", async () => {
@@ -306,6 +332,41 @@ describe("a permanent delete", () => {
 		assert.deepEqual(a.w.imap.uids("INBOX"), []);
 		assert.equal(await a.w.row(a.messageId), undefined);
 		assert.deepEqual(await a.w.threadRows(a.messageId), []);
+	});
+
+	// The rebuild gave the mail another UID, and the event still names the one
+	// that another mail has now.
+	it("expunges its own mail when the folder was renumbered after the delete was queued", async () => {
+		const a = await arrange({ permanent: true });
+		a.w.imap.empty("INBOX");
+		const other = a.w.imap.deliver("INBOX", mail("<other@example.com>"), {
+			uid: a.uid,
+		});
+		a.w.imap.deliver("INBOX", mail(a.messageIdHeader));
+		await rebuildSource(a);
+
+		await run(a);
+
+		assert.deepEqual(a.w.imap.uids("INBOX"), [other]);
+		assert.equal(await a.w.row(a.messageId), undefined);
+	});
+
+	it("expunges nothing when a rebuild left the row without a UID and the folder holds the mail with other content", async () => {
+		const a = await arrange({ permanent: true });
+		a.w.imap.empty("INBOX");
+		a.w.imap.deliver("INBOX", mail(a.messageIdHeader, "[SPAM] test"));
+		await rebuildSource(a);
+		assert.equal((await a.w.row(a.messageId))?.uid, 0);
+
+		await run(a);
+
+		assert.deepEqual(a.w.imap.commands("EXPUNGE"), []);
+		await a.w.sync(a.inboxId);
+		const listed = await a.w.client.message.listAllByMailbox(a.inboxId);
+		assert.deepEqual(
+			listed.map(({ uid }) => uid),
+			a.w.imap.uids("INBOX"),
+		);
 	});
 
 	it("cleans up locally when another client already expunged it", async () => {
