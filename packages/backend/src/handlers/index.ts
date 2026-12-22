@@ -109,7 +109,8 @@ export const handlers = {
 	...MessageCalendarSuggestionOperations,
 	...CalendarSuggestionActionOperations,
 } satisfies Record<
-	Exclude<OperationIds, PublicOperationIds>,
+	// The sidebar read has no handler yet, so a call answers 501.
+	Exclude<OperationIds, PublicOperationIds | "SidebarOperations_listSidebar">,
 	OperationHandler<OperationIds, QueueName>
 >;
 

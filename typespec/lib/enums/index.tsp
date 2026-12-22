@@ -59,6 +59,7 @@ import "./DisplayNameCorrespondence.tsp";
 
 // API Enums
 import "./SortOrder.tsp";
+import "./SidebarRowKind.tsp";
 
 // Smart Organize Enums (RFC 030, RFC 034)
 import "./FilterScope.tsp";
