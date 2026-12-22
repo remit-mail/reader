@@ -1,8 +1,10 @@
 import type {
+	IJunkRescueRepository,
 	IMailboxSpecialUseRepository,
 	MessageItem,
 	UpdateMessageInput,
 } from "@remit/data-ports";
+import { isValidMessageId } from "@remit/data-ports/id";
 import type { FolderRoleMailboxes } from "./folder-placement.js";
 import {
 	decidePlacement,
@@ -19,12 +21,14 @@ export interface PlaceMessageDeps {
 		"findArchiveMailbox"
 	>;
 	placementMoveService: Pick<PlacementMoveService, "moveMessage">;
+	junkRescueService: IJunkRescueRepository;
 	log: { info(obj: Record<string, unknown>, msg: string): void };
 }
 
 export interface PlaceMessageInput {
 	account: { accountId: string; accountConfigId: string };
 	message: MessageItem;
+	messageIdHeader: string | undefined;
 	placement: FolderPlacement;
 	roles: FolderRoleMailboxes;
 	sender: SenderPlacement;
@@ -43,6 +47,12 @@ export type PlaceMessageResult =
 	| { state: "Skipped" }
 	| { state: "Decided"; update: PlacementUpdate };
 
+/**
+ * Moves a message where {@link decidePlacement} says. It leaves Junk at most
+ * once: mail that something else puts back in Junk stays there. The rescue is
+ * recorded after its move is filed, so a move that was not filed is tried
+ * again. A message without a Message-ID header is never recorded.
+ */
 export const placeMessage = async (
 	deps: PlaceMessageDeps,
 	input: PlaceMessageInput,
@@ -79,6 +89,22 @@ export const placeMessage = async (
 		return { state: "Decided", update: decided };
 	}
 
+	const rescuedHeader =
+		verdict.action === "move-to-inbox" &&
+		isValidMessageId(input.messageIdHeader)
+			? input.messageIdHeader
+			: undefined;
+	if (
+		rescuedHeader &&
+		(await deps.junkRescueService.isRecorded(account.accountId, rescuedHeader))
+	) {
+		deps.log.info(
+			{ messageId: message.messageId, accountId: account.accountId },
+			"Left in Junk: Remit already moved this message out once",
+		);
+		return { state: "Decided", update: { placementDecidedAt: now } };
+	}
+
 	deps.log.info(
 		{
 			messageId: message.messageId,
@@ -100,5 +126,8 @@ export const placeMessage = async (
 		message.mailboxId,
 	);
 	if (outcome !== "filed") return { state: "Skipped" };
+	if (rescuedHeader) {
+		await deps.junkRescueService.record(account.accountId, rescuedHeader);
+	}
 	return { state: "Decided", update: { ...decided, movedByRemit: true } };
 };

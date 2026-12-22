@@ -109,7 +109,11 @@ const bodySync = (thresholds: SpamThresholds): BodySyncService => {
 			logger: silentLog,
 		},
 		silentLog,
-		{ mailboxSpecialUseService: store.mailboxSpecialUse, placementMoveService },
+		{
+			mailboxSpecialUseService: store.mailboxSpecialUse,
+			placementMoveService,
+			junkRescueService: store.junkRescue,
+		},
 	);
 };
 

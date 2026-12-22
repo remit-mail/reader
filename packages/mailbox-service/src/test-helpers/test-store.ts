@@ -277,6 +277,7 @@ export const rescanServiceFor = (
 				mailboxService: store.mailbox,
 				queue,
 			}),
+			junkRescueService: store.junkRescue,
 			log: silentLog,
 		},
 	});
