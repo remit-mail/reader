@@ -149,7 +149,10 @@ const callDelete = (
 		run: () =>
 			deleteMailbox(
 				{
-					request: { params: { accountId: ACCOUNT_ID, mailboxId: "mbx-1" } },
+					request: {
+						params: { accountId: ACCOUNT_ID, mailboxId: "mbx-1" },
+						query: {},
+					},
 				} as unknown as Context,
 				caller(),
 			),

@@ -2,15 +2,31 @@ import type { IMailboxRepository, MailboxItem } from "@remit/data-ports";
 import { NotFoundError } from "@remit/data-ports/errors";
 import { rebaseMailboxPath } from "@remit/data-ports/mailbox-name";
 import { MailboxSyncStatus } from "@remit/domain-enums";
+import { isNoSelect } from "./attribute-mapper.js";
 import { recordedByRename } from "./mailbox-intent.js";
 import { isNotFoundError } from "./mailbox-presence.js";
 import {
+	FolderDeleteSettleError,
 	FolderGoneUpstreamError,
 	FolderRenameSettleError,
-	isMailboxAbsentUpstream,
+	mayBeAbsentUpstream,
 	upstreamFailureReason,
 } from "./mailbox-upstream.js";
-import type { FlatMailboxInfo, IImapConnection } from "./types.js";
+import type {
+	FlatMailboxInfo,
+	IImapConnection,
+	MailboxStatusRead,
+} from "./types.js";
+
+/** Why a delete that must not lose mail keeps the folder, if it does. */
+const reasonToKeepMail = (read: MailboxStatusRead): string | undefined => {
+	if (read.outcome === "Refused") {
+		return "The mail server did not say whether the folder is empty, so it was not deleted";
+	}
+	const { messages } = read.status;
+	if (messages === 0) return undefined;
+	return `The folder still holds ${messages} ${messages === 1 ? "message" : "messages"} on the mail server, so it was not deleted`;
+};
 
 /**
  * Input for creating a mailbox
@@ -456,7 +472,7 @@ export class MailboxManagementService {
 		const result = await connection
 			.renameMailbox(oldPath, newPath)
 			.catch(async (error: unknown) => {
-				if (!isMailboxAbsentUpstream(error)) throw error;
+				if (!mayBeAbsentUpstream(error)) throw error;
 				const listed = await connection
 					.listMailboxes()
 					.catch((): FlatMailboxInfo[] | undefined => undefined);
@@ -465,6 +481,7 @@ export class MailboxManagementService {
 				if (!listed) throw error;
 
 				const onServer = new Set(listed.map((mailbox) => mailbox.fullPath));
+				if (holdsPath(onServer, standing, oldPath)) throw error;
 				if (holdsPath(onServer, standing, newPath)) {
 					this.log.info(
 						{ accountId, mailboxId, intent: "rename", oldPath, newPath },
@@ -472,7 +489,6 @@ export class MailboxManagementService {
 					);
 					return undefined;
 				}
-				if (holdsPath(onServer, standing, oldPath)) throw error;
 
 				throw new FolderGoneUpstreamError(mailboxId, oldPath, error);
 			});
@@ -734,12 +750,56 @@ export class MailboxManagementService {
 		requireEmpty: boolean,
 		moveMailTo: string | null,
 	): Promise<MailboxManagementSyncResult> => {
-		if (!(await this.deleteIntentStanding(accountId, mailboxId))) {
-			return { success: true };
-		}
+		const standing = await this.deleteIntentStanding(accountId, mailboxId);
+		if (!standing) return { success: true };
+
+		// Before anything is moved, and before a listing is read: a server may
+		// leave INBOX out of its listing, which must not read as gone.
+		validateMailboxOperation("delete", path);
 
 		const connection = await getConnection();
 
+		// Any step can find the folder already gone: another client deleted it, or
+		// this delete landed and only its settle was lost.
+		const reasonKept = await this.issueDelete(
+			connection,
+			standing,
+			path,
+			requireEmpty,
+			moveMailTo,
+		).catch(async (error: unknown) => {
+			if (!mayBeAbsentUpstream(error)) throw error;
+			if (!(await this.isGoneUpstream(connection, standing, path))) throw error;
+			return undefined;
+		});
+		if (reasonKept !== undefined) {
+			await this.failDelete(accountId, mailboxId, reasonKept);
+			return { success: false, error: reasonKept };
+		}
+
+		this.log.info(
+			{ accountId, mailboxId, intent: "delete", path },
+			"The folder is gone from the IMAP server",
+		);
+
+		await this.settleDelete(accountId, mailboxId).catch((error: unknown) => {
+			throw new FolderDeleteSettleError(mailboxId, error);
+		});
+
+		return { success: true };
+	};
+
+	/**
+	 * Take the folder off the server, or say why it stays. An `undefined` answer
+	 * means it is gone.
+	 */
+	private issueDelete = async (
+		connection: IImapConnection,
+		standing: MailboxItem,
+		path: string,
+		requireEmpty: boolean,
+		moveMailTo: string | null,
+	): Promise<string | undefined> => {
 		if (
 			moveMailTo !== null &&
 			(await connection.getMailboxStatus(path)).messages > 0
@@ -753,33 +813,48 @@ export class MailboxManagementService {
 				(error: unknown) =>
 					`Moving the mail in “${path}” to “${moveMailTo}” failed: ${upstreamFailureReason(error)}`,
 			);
-			if (moveFailure !== undefined) {
-				await this.failDelete(accountId, mailboxId, moveFailure);
-				return { success: false, error: moveFailure };
-			}
+			if (moveFailure !== undefined) return moveFailure;
 		}
 
 		// DELETE takes whatever the folder holds, including mail Remit never
 		// synced, so a delete that must not lose mail asks the server first.
 		if (requireEmpty) {
-			const { messages } = await connection.getMailboxStatus(path);
-			if (messages > 0) {
-				const reason = `The folder still holds ${messages} ${messages === 1 ? "message" : "messages"} on the mail server, so it was not deleted`;
-				await this.failDelete(accountId, mailboxId, reason);
-				return { success: false, error: reason };
+			const read = await connection.readMailboxStatus(path);
+			if (
+				read.outcome === "Refused" &&
+				(await this.isGoneUpstream(connection, standing, path))
+			) {
+				return undefined;
 			}
+			const reason = reasonToKeepMail(read);
+			if (reason !== undefined) return reason;
 		}
 
 		await connection.deleteMailbox(path);
+		return undefined;
+	};
 
-		this.log.info(
-			{ accountId, mailboxId, intent: "delete", path },
-			"Deleted mailbox on IMAP server",
+	/**
+	 * Whether the server's own listing holds no folder at the path. This is the
+	 * only evidence that removes a folder's local mail without a confirmed DELETE,
+	 * so a listing that cannot be read confirms nothing. A `\Noselect` entry is
+	 * the name a deleted folder with children leaves behind (D9), not the folder.
+	 */
+	private isGoneUpstream = async (
+		connection: IImapConnection,
+		standing: MailboxItem,
+		path: string,
+	): Promise<boolean> => {
+		const listed = await connection
+			.listMailboxes()
+			.catch((): FlatMailboxInfo[] | undefined => undefined);
+		if (!listed) return false;
+		const folders = listed.filter(({ attributes }) => !isNoSelect(attributes));
+		return !holdsPath(
+			new Set(folders.map(({ fullPath }) => fullPath)),
+			standing,
+			path,
 		);
-
-		await this.settleDelete(accountId, mailboxId);
-
-		return { success: true };
 	};
 
 	/**
@@ -810,14 +885,14 @@ export class MailboxManagementService {
 	private deleteIntentStanding = async (
 		accountId: string,
 		mailboxId: string,
-	): Promise<boolean> => {
+	): Promise<MailboxItem | undefined> => {
 		const row = await this.mailboxService
 			.get(accountId, mailboxId)
 			.catch((error: unknown) => {
 				if (isNotFoundError(error)) return undefined;
 				throw error;
 			});
-		if (row?.syncStatus === MailboxSyncStatus.deleting) return true;
+		if (row?.syncStatus === MailboxSyncStatus.deleting) return row;
 		this.log.info(
 			{
 				accountId,
@@ -828,7 +903,7 @@ export class MailboxManagementService {
 			},
 			"Skipping MAILBOX_DELETE: the recorded intent has moved on",
 		);
-		return false;
+		return undefined;
 	};
 
 	/**
