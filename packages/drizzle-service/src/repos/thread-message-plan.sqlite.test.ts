@@ -88,6 +88,82 @@ describe("thread-message lookups without sqlite_stat1", () => {
 		);
 	});
 
+	const FOLDERS = new Set(Array.from({ length: 22 }, (_, i) => `folder-${i}`));
+	const LABEL = { labelId: "label", folderMailboxIds: ["folder-0"] };
+	const CURSOR = Buffer.from('{"s":1,"id":"tm"}').toString("base64");
+
+	const mailSearches = (plan: string[]): string[] =>
+		plan.filter((detail) =>
+			/^(SCAN|SEARCH) (thread_message|message_label) /.test(detail),
+		);
+
+	const LABEL_ROWS = [
+		"SEARCH message_label USING INDEX message_label_by_label_id (account_config_id=? AND label_id=?)",
+		"SEARCH thread_message USING INDEX thread_message_by_message_id (message_id=?)",
+	];
+
+	test("a label's unread count reads the label's rows and its folders' unread rows", async () => {
+		const plan = await planDuring(() =>
+			repo.countThreadsInScope(
+				"acct",
+				{ label: LABEL, unread: true },
+				{ mailboxIds: FOLDERS, excludeDeleted: true },
+			),
+		);
+		assert.deepEqual(mailSearches(plan), [
+			...LABEL_ROWS,
+			"SEARCH thread_message USING INDEX thread_message_by_mailbox_and_read_status (account_config_id=? AND mailbox_id=? AND is_read=?)",
+		]);
+	});
+
+	for (const [page, continuationToken, bounds] of [
+		["first", undefined, ""],
+		["next", CURSOR, " AND sent_date<?"],
+	] as const) {
+		test(`a label's ${page} page reads its folder by date and the label's rows`, async () => {
+			const plan = await planDuring(() =>
+				repo.listByDate("acct", {
+					search: { label: LABEL },
+					inboxMailboxIds: FOLDERS,
+					excludeDeleted: true,
+					limit: 50,
+					continuationToken,
+				}),
+			);
+			assert.deepEqual(mailSearches(plan), [
+				`SEARCH thread_message USING INDEX thread_message_by_mailbox_id (account_config_id=? AND mailbox_id=?${bounds})`,
+				...LABEL_ROWS,
+			]);
+		});
+	}
+
+	test("the inbox list over two accounts reads each inbox by date", async () => {
+		const plan = await planDuring(() =>
+			repo.listByDate("acct", {
+				search: { muted: false },
+				inboxMailboxIds: new Set(["inbox-1", "inbox-2"]),
+				excludeDeleted: true,
+				limit: 50,
+			}),
+		);
+		const inbox =
+			"SEARCH thread_message USING INDEX thread_message_by_mailbox_id (account_config_id=? AND mailbox_id=?)";
+		assert.deepEqual(mailSearches(plan), [inbox, inbox]);
+	});
+
+	test("a search count without muted senders reads the folders it covers", async () => {
+		const plan = await planDuring(() =>
+			repo.countThreadsInScope(
+				"acct",
+				{ muted: false },
+				{ mailboxIds: FOLDERS, excludeDeleted: true },
+			),
+		);
+		assert.deepEqual(mailSearches(plan), [
+			"SEARCH thread_message USING INDEX tm_by_mailbox_category_date (account_config_id=? AND mailbox_id=?)",
+		]);
+	});
+
 	for (const order of ["asc", "desc"] as const) {
 		test(`listByThread ${order} searches thread_message_by_thread_id`, async () => {
 			assertPlanSearches(
