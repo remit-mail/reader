@@ -10,7 +10,7 @@ import {
 	isStorageNotFoundError,
 	type StorageService,
 } from "@remit/storage-service";
-import { contentHashOf } from "./content-hash.js";
+import { contentHashOf, contentHashOfStream } from "./content-hash.js";
 import {
 	confirmDepartures,
 	type Departures,
@@ -62,6 +62,18 @@ export const storedHashOf = async (
 	return contentHash;
 };
 
+/**
+ * The content hash of a mail in the open folder; null when the server no longer
+ * holds it. The mail is hashed while it arrives, so its size does not matter.
+ */
+export const servedHashOf = async (
+	connection: Pick<IImapConnection, "streamMessageBody">,
+	uid: number,
+): Promise<string | null> => {
+	const body = await connection.streamMessageBody(uid);
+	return body === null ? null : contentHashOfStream(body);
+};
+
 export type ContentMatch<T extends StoredMail> =
 	| { kind: "Same"; row: T }
 	| { kind: "Different" }
@@ -78,7 +90,7 @@ export const matchContent = async <T extends StoredMail>(
 	deps: ContentComparisonDeps,
 	mail: MailFacts,
 	rows: readonly T[],
-	download: () => Promise<Buffer | null>,
+	readServedHash: () => Promise<string | null>,
 ): Promise<ContentMatch<T>> => {
 	const hashes = new Map<string, string>();
 	for (const row of rows) {
@@ -87,9 +99,8 @@ export const matchContent = async <T extends StoredMail>(
 	}
 
 	if (hashes.size > 0) {
-		const raw = await download();
-		if (raw === null) return { kind: "MailGone" };
-		const hash = contentHashOf(raw);
+		const hash = await readServedHash();
+		if (hash === null) return { kind: "MailGone" };
 		const same = rows.find((row) => hashes.get(row.messageId) === hash);
 		if (same) return { kind: "Same", row: same };
 	}
@@ -131,7 +142,7 @@ export type SightingIdentity =
 	| { kind: "NotYet" };
 
 export interface IdentifySightingsDeps {
-	connection: Pick<IImapConnection, "openBox" | "search" | "fetchMessageBody">;
+	connection: Pick<IImapConnection, "openBox" | "search" | "streamMessageBody">;
 	mailboxService: Pick<IMailboxRepository, "get">;
 	messageService: Pick<
 		IMessageRepository,
@@ -243,9 +254,9 @@ export const identifySightings = async (
 	const unknown = unlisted.filter((mail) => !identities.has(mail.uid));
 
 	let bodiesDownloaded = 0;
-	const download = (uid: number) => async () => {
+	const readServedHash = (uid: number) => async () => {
 		bodiesDownloaded += 1;
-		return deps.connection.fetchMessageBody(uid);
+		return servedHashOf(deps.connection, uid);
 	};
 
 	// A row is one mail: once a sighting took it, no other one can. A view of
@@ -280,7 +291,7 @@ export const identifySightings = async (
 						deps,
 						mail,
 						verdict.rows,
-						download(mail.uid),
+						readServedHash(mail.uid),
 					);
 					if (match.kind === "MailGone") return { kind: "NotYet" };
 					if (match.kind === "Same") {

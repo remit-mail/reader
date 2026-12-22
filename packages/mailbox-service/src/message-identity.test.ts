@@ -178,6 +178,24 @@ describe("a mail without a Message-ID keeps its row", () => {
 	});
 });
 
+it("syncs a folder past mails the host cannot hold in memory, and still knows the one that moved", async () => {
+	const large = eml({ Date: DATE }, "a".repeat(10_000));
+	const { uid, messageId } = await arrive(inbox, large);
+	await storeBody(store, storage, account, messageId, large);
+	imap.hostMemory = 1_000;
+	imap.deliver("Archive", eml({ Date: DATE }, "b".repeat(10_000)));
+	const moved = await move(inbox, uid, archive);
+
+	await sync(archive);
+
+	assert.equal(
+		(await messageAtUid(store, archive, moved)).messageId,
+		messageId,
+	);
+	assert.equal((await rows()).length, 2);
+	assert.equal(await watermark(archive), moved);
+});
+
 describe("two mails that look alike", () => {
 	it("are told apart by content when one has left", async () => {
 		const first = await arrive(inbox, PLAIN);

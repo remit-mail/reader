@@ -70,6 +70,13 @@ export const toInternalDate = (value: unknown): Date | null => {
 	return new Date();
 };
 
+/**
+ * How much of a body one FETCH asks for. imapflow's own 64 KiB takes a round trip
+ * for each piece, so a large mail on a distant server would outlast the lock of
+ * the sync round that reads it.
+ */
+const BODY_PIECE_BYTES = 1024 * 1024;
+
 const FLAG_CRITERIA: Record<string, Record<string, boolean>> = {
 	ALL: {},
 	SEEN: { seen: true },
@@ -91,8 +98,8 @@ const VALUE_CRITERIA: Record<string, string> = {
 	SUBJECT: "subject",
 	SINCE: "since",
 	BEFORE: "before",
-	LARGER: "larger",
-	SMALLER: "smaller",
+	SENTSINCE: "sentSince",
+	SENTBEFORE: "sentBefore",
 };
 
 const unsupported = (criterion: unknown): Error =>
@@ -750,6 +757,19 @@ export class ImapFlowConnection {
 	 * @returns The raw message body, or null when the UID FETCH matched no message
 	 */
 	fetchMessageBody = async (uid: number): Promise<Buffer | null> => {
+		const content = await this.streamMessageBody(uid);
+		if (!content) return null;
+		const chunks: Buffer[] = [];
+		for await (const chunk of content) {
+			chunks.push(chunk);
+		}
+		return Buffer.concat(chunks);
+	};
+
+	/** The body in the pieces the server sends it in; see {@link IImapConnection}. */
+	streamMessageBody = async (
+		uid: number,
+	): Promise<AsyncIterable<Buffer> | null> => {
 		this.ensureConnected();
 		const { client } = this;
 
@@ -763,15 +783,10 @@ export class ImapFlowConnection {
 
 		const result = await client.download(String(uid), undefined, {
 			uid: true,
+			chunkSize: BODY_PIECE_BYTES,
 		});
 
-		if (result?.content) {
-			const chunks: Buffer[] = [];
-			for await (const chunk of result.content) {
-				chunks.push(chunk);
-			}
-			return Buffer.concat(chunks);
-		}
+		if (result?.content) return result.content;
 
 		if (!client.usable || !client.mailbox) {
 			throw new MailConnectionError(

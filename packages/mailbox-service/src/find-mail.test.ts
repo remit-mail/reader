@@ -110,19 +110,64 @@ describe("finding a stored mail in a folder", () => {
 		});
 	});
 
-	it("finds a mail without a Message-ID by its size and content", async () => {
-		const mail = eml({ Date: DATE }, "the one that moved");
-		imap.deliver("Archive", mail);
+	it("finds a mail without a Message-ID by its content, also when the server added a header", async () => {
+		const body = "the one that moved";
+		imap.deliver("Archive", eml({ "X-Filed-By": "server", Date: DATE }, body));
 		imap.deliver("Archive", eml({ Date: DATE }, "one of equal size!"));
-		imap.deliver(
-			"Archive",
-			eml({ Date: DATE }, "a longer one, never asked for"),
-		);
+		imap.deliver("Archive", eml({ Date: DATE, Subject: "Other" }, body));
+
+		assert.deepEqual(await find(eml({ Date: DATE }, body), { stored: true }), {
+			kind: "Found",
+			uid: 1,
+		});
+		assert.deepEqual(imap.commands("BODY"), [
+			"BODY Archive 2",
+			"BODY Archive 1",
+		]);
+	});
+
+	it("finds a mail without a Message-ID by the day it arrived when the server cannot read its Date", async () => {
+		const mail = eml({ Date: "" });
+		imap.deliver("Archive", mail);
 
 		assert.deepEqual(await find(mail, { stored: true }), {
 			kind: "Found",
 			uid: 1,
 		});
+	});
+
+	describe("says a mail without a Message-ID is absent", () => {
+		it("when the folder holds none that looks the same", async () => {
+			imap.deliver("Archive", eml({ Date: DATE, Subject: "Other" }));
+
+			assert.deepEqual(await find(eml({ Date: DATE }), { stored: true }), {
+				kind: "Absent",
+			});
+		});
+
+		it("never when one looks the same with other content", async () => {
+			imap.deliver("Archive", eml({ Date: DATE }, "rewritten"));
+
+			assert.deepEqual(await find(eml({ Date: DATE }), { stored: true }), {
+				kind: "Unclear",
+			});
+		});
+
+		it("never when it has no Date either, because the server may have given it another arrival day", async () => {
+			const mail = eml({ Date: "" });
+			imap.deliver("Archive", mail, { internalDate: new Date(0) });
+
+			assert.deepEqual(await find(mail, { stored: true }), {
+				kind: "Unclear",
+			});
+		});
+	});
+
+	it("does not say absent when a mail with the Message-ID and no Date arrived on another day", async () => {
+		const mail = eml({ Date: "", "Message-ID": "<undated@example.com>" });
+		imap.deliver("Archive", mail, { internalDate: new Date(0) });
+
+		assert.deepEqual(await find(mail, { stored: true }), { kind: "Unclear" });
 	});
 
 	it("never asks for a mail without a Message-ID whose body was never stored", async () => {

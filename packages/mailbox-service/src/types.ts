@@ -297,6 +297,12 @@ export interface IImapConnection {
 	fetchEnvelopeSnapshots(uids: number[]): Promise<ImapEnvelopeSnapshot[]>;
 	fetchMessageBody(uid: number): Promise<Buffer | null>;
 	/**
+	 * The same body in pieces, each fetched once the one before it was taken, so a
+	 * mail of any size passes through without being held. Null when the UID
+	 * matches no message.
+	 */
+	streamMessageBody(uid: number): Promise<AsyncIterable<Buffer> | null>;
+	/**
 	 * Fetch full message bodies for many UIDs in ONE pipelined ranged UID FETCH.
 	 * Yields `{ uid, source }` per message. Requires a mailbox to be open (one
 	 * SELECT for the whole batch).

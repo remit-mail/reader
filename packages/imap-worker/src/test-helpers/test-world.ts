@@ -380,7 +380,7 @@ const createWorld = async (
 		syncMessages(
 			{
 				type: "SYNC_MESSAGES",
-				eventId: randomUUID(),
+				eventId: `sync-${mailboxId}`,
 				timestamp: Date.now(),
 				accountId: account.accountId,
 				mailboxId,

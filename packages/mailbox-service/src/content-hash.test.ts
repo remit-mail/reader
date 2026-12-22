@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { contentHashOf } from "./content-hash.js";
+import { contentHashOf, contentHashOfStream } from "./content-hash.js";
 import { eml } from "./test-helpers/fake-imap.js";
 
 const HEADERS = {
@@ -45,4 +45,49 @@ describe("contentHashOf", () => {
 			);
 		});
 	}
+});
+
+describe("contentHashOfStream", () => {
+	const inPieces = async function* (raw: Buffer, size: number) {
+		for (let at = 0; at < raw.length; at += size) {
+			yield raw.subarray(at, at + size);
+		}
+	};
+
+	it("is the same hash, wherever the mail is cut", async () => {
+		const mail = eml(HEADERS);
+		for (let size = 1; size <= mail.length; size++) {
+			assert.equal(
+				await contentHashOfStream(inPieces(mail, size)),
+				contentHashOf(mail),
+			);
+		}
+	});
+
+	it("is the same hash for a header that never ends", async () => {
+		const mail = Buffer.from(`Subject: x\r\nX-Long: ${"a".repeat(3_000_000)}`);
+
+		assert.equal(
+			await contentHashOfStream(inPieces(mail, 65_536)),
+			contentHashOf(mail),
+		);
+	});
+
+	// Every piece after the first is the same memory, filled again. A hash that
+	// kept the pieces to join them later would see the last one many times.
+	it("keeps no piece of a large mail", async () => {
+		const start = eml(HEADERS, "a".repeat(1024 * 1024));
+		const count = 8;
+		const reused = async function* () {
+			yield start;
+			const piece = Buffer.alloc(1024);
+			for (let i = 0; i < count; i++) yield piece.fill(i);
+		};
+		const whole = Buffer.concat([
+			start,
+			...Array.from({ length: count }, (_, i) => Buffer.alloc(1024, i)),
+		]);
+
+		assert.equal(await contentHashOfStream(reused()), contentHashOf(whole));
+	});
 });

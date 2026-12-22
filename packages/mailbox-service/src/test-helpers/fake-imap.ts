@@ -1,3 +1,4 @@
+import { Readable } from "node:stream";
 import { simpleParser } from "mailparser";
 import { statusOrThrow } from "../mailbox-status.js";
 import type {
@@ -145,6 +146,8 @@ export class FakeImapServer {
 	uidplus = true;
 	namespacePrefix = "";
 	connections = 0;
+	/** The largest body, in bytes, that the host of the client can hold whole. */
+	hostMemory = Number.POSITIVE_INFINITY;
 	onFetchBody: (uid: number) => Promise<void> = async () => {};
 
 	addFolder(
@@ -452,17 +455,23 @@ export class FakeImapConnection implements IImapConnection {
 					first[2],
 			);
 		}
-		const [larger, smaller] = rest;
+		const [since, before] = rest;
 		if (
 			rest.length === 2 &&
-			Array.isArray(larger) &&
-			Array.isArray(smaller) &&
-			larger[0] === "LARGER" &&
-			smaller[0] === "SMALLER"
+			Array.isArray(since) &&
+			Array.isArray(before) &&
+			((since[0] === "SENTSINCE" && before[0] === "SENTBEFORE") ||
+				(since[0] === "SINCE" && before[0] === "BEFORE"))
 		) {
-			return all.filter((uid) => {
-				const size = folder.messages.get(uid)?.raw.length ?? 0;
-				return size > Number(larger[1]) && size < Number(smaller[1]);
+			const dayOf = async (uid: number): Promise<Date | undefined> => {
+				const stored = folder.messages.get(uid);
+				if (!stored || since[0] === "SINCE") return stored?.internalDate;
+				return (await simpleParser(stored.raw)).date;
+			};
+			const days = await Promise.all(all.map(dayOf));
+			return all.filter((_, i) => {
+				const day = days[i];
+				return day !== undefined && day >= since[1] && day < before[1];
 			});
 		}
 		throw new Error(
@@ -578,6 +587,21 @@ export class FakeImapConnection implements IImapConnection {
 	};
 
 	fetchMessageBody = async (uid: number): Promise<Buffer | null> => {
+		const raw = await this.bodyOf(uid);
+		if (raw && raw.length > this.server.hostMemory) {
+			throw new Error("the host ran out of memory");
+		}
+		return raw;
+	};
+
+	streamMessageBody = async (
+		uid: number,
+	): Promise<AsyncIterable<Buffer> | null> => {
+		const raw = await this.bodyOf(uid);
+		return raw && Readable.from([raw.subarray(0, 50), raw.subarray(50)]);
+	};
+
+	private bodyOf = async (uid: number): Promise<Buffer | null> => {
 		this.server.run("BODY", `${this.selected} ${uid}`);
 		await this.server.onFetchBody(uid);
 		return this.open().messages.get(uid)?.raw ?? null;

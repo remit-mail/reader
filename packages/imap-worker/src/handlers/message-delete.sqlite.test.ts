@@ -703,6 +703,51 @@ describe("a permanent delete", () => {
 		assert.equal(await a.w.row(a.messageId), undefined);
 	});
 
+	describe("of a mail without a Message-ID that left its folder before the delete ran", () => {
+		it("keeps the row when another client moved the mail and the server added a header", async () => {
+			const a = await arrange({ permanent: true, unnamed: true });
+			await client().message.update(a.messageId, {
+				category: MessageCategory.newsletter,
+			});
+			await a.w.folder("Archive");
+			const [{ raw }] = a.w.imap.messages("INBOX");
+			a.w.imap.expunge("INBOX", a.uid);
+			a.w.imap.deliver(
+				"Archive",
+				Buffer.concat([Buffer.from("X-Filed-By: server\r\n"), raw]),
+			);
+
+			await run(a);
+
+			assert.deepEqual(a.w.imap.commands("EXPUNGE"), []);
+			await assertNotDeleted(a);
+			assert.equal(
+				(await a.w.row(a.messageId))?.category,
+				MessageCategory.newsletter,
+			);
+		});
+
+		it("removes the row when no folder holds the mail", async () => {
+			const a = await arrange({ permanent: true, unnamed: true });
+			await a.w.folder("Archive");
+			a.w.imap.expunge("INBOX", a.uid);
+
+			await run(a);
+
+			assert.equal(await a.w.row(a.messageId), undefined);
+		});
+	});
+
+	it("erases a mail without a Message-ID that the host cannot hold in memory", async () => {
+		const a = await arrange({ permanent: true, unnamed: true });
+		a.w.imap.hostMemory = 10;
+
+		await run(a);
+
+		assert.deepEqual(a.w.imap.uids("INBOX"), []);
+		assert.equal(await a.w.row(a.messageId), undefined);
+	});
+
 	it("erases no mail without a Message-ID that differs in its body alone", async () => {
 		const a = await arrange({ permanent: true, unnamed: true });
 		a.w.imap.expunge("INBOX", a.uid);
