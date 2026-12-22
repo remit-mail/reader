@@ -11,18 +11,9 @@ import {
 	pendingImportOf,
 	readConfigForExport,
 } from "@remit/config-transfer";
-import type {
-	AccountConfigItem,
-	FifoQueueProducer,
-	MailboxItem,
-} from "@remit/data-ports";
+import type { AccountConfigItem, MailboxItem } from "@remit/data-ports";
 import { ConfigNotEmptyError, NotFoundError } from "@remit/data-ports/errors";
 import type { CanonicalMailboxRoleValue } from "@remit/data-ports/folder-role";
-import { logger } from "@remit/logger";
-import {
-	hasStoredCredential,
-	type StoredCredentialFields,
-} from "@remit/mailbox-service/account-credentials";
 import { toAccountResponse } from "../handlers/account-guards.js";
 import {
 	type AccountOverrides,
@@ -38,70 +29,6 @@ import {
 	writeFolderRoleAppointment,
 } from "../handlers/folder-role-appointments.js";
 import type { RemitClient } from "./data-client.js";
-import { fireAndForget } from "./fire-and-forget.js";
-import { type SyncMailboxesEvent, triggerAccountSync } from "./trigger-sync.js";
-
-type StructuredLog = (fields: Record<string, unknown>, message: string) => void;
-
-interface ConfigSyncTriggerDeps {
-	queue: FifoQueueProducer<SyncMailboxesEvent>;
-	logger: { info: StructuredLog; error: StructuredLog };
-}
-
-/**
- * Fire-and-forget sync trigger for the accounts surfaced by GET /config.
- *
- * GET /config is a READ: its response is already computed and does not depend
- * on the trigger succeeding. A failure here (the SQS queue unreachable in
- * smoke/e2e, an IAM/SQS misconfig in prod) must therefore never reach the read
- * response — but it also silently stops ALL sync, so it has to be loud and
- * alertable rather than swallowed.
- *
- * This helper is fully self-contained: it catches every per-account rejection
- * internally and resolves to void, so the caller can `void`-fire it with no
- * chance of an unhandled rejection escaping. The dev/Lambda runtime shares one
- * event loop, so an escaped rejection lands on whatever request is active when
- * the deferred SQS retry finally fails — which is how a `/config` enqueue
- * failure ended up 500-ing unrelated reads like `/outbox` and `/threads`.
- *
- * Each failure is logged as a distinct structured error carrying the SDK error
- * name/code on dedicated fields plus a stable `alert: "sync_trigger_failed"`
- * discriminator a CloudWatch metric filter / alarm can key off.
- *
- * An account storing no credential is not enqueued at all (issue #1120): the
- * import wizard lands accounts without a password by design, and the client
- * polls this read while the user is still typing one. The guard is the stored
- * credential rather than `connectionState`, which stays `credentials_missing`
- * until a connect succeeds — see `hasStoredCredential`.
- */
-export const triggerConfigLoadSyncs = async (
-	accountConfigId: string,
-	accounts: ReadonlyArray<{ accountId: string } & StoredCredentialFields>,
-	deps: ConfigSyncTriggerDeps,
-): Promise<void> => {
-	await Promise.all(
-		accounts.filter(hasStoredCredential).map(({ accountId }) =>
-			fireAndForget(
-				async () => {
-					const { eventId } = await triggerAccountSync({
-						queue: deps.queue,
-						accountId,
-					});
-					deps.logger.info(
-						{ accountId, eventId },
-						"Sync triggered on config load",
-					);
-				},
-				{
-					source: "config_load",
-					message: "Failed to trigger account sync on config load",
-					ids: { accountId, accountConfigId },
-					logger: deps.logger,
-				},
-			),
-		),
-	);
-};
 
 const toAccountConfigResponse = (
 	config: AccountConfigItem,
@@ -141,7 +68,7 @@ const emptyConfigResponse = (
 };
 
 export const getConfigFor = async (
-	client: RemitClient<"sync">,
+	client: RemitClient<never>,
 	accountConfigId: string,
 	commit: string,
 ): Promise<ConfigDescriptionResponse> => {
@@ -195,15 +122,6 @@ export const getConfigFor = async (
 			),
 		),
 	);
-
-	// Fire-and-forget: a failed sync enqueue must never fail this read.
-	// triggerConfigLoadSyncs swallows nothing — it logs each failure loudly
-	// with an alertable structured field — but it also never rejects, so the
-	// `void` here cannot leak an unhandled rejection into a later request.
-	void triggerConfigLoadSyncs(accountConfigId, activeAccounts, {
-		queue: client.queues.sync,
-		logger,
-	});
 
 	// An import that named folders IMAP had not produced yet rides the config
 	// read rather than a route of its own, so nothing has to poll for it.

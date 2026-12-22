@@ -58,8 +58,8 @@ describe("fireAndForget", () => {
 				throw econnrefused;
 			},
 			{
-				source: "config_load",
-				message: "Failed to trigger account sync on config load",
+				source: "account_create",
+				message: "Failed to trigger account sync for new account",
 				ids: { accountId: "acc-a", accountConfigId: "config-1" },
 				logger,
 			},
@@ -69,12 +69,15 @@ describe("fireAndForget", () => {
 		const call = error[0];
 		if (!call) throw new Error("expected an error log");
 		assert.equal(call.fields.alert, "sync_trigger_failed");
-		assert.equal(call.fields.source, "config_load");
+		assert.equal(call.fields.source, "account_create");
 		assert.equal(call.fields.accountId, "acc-a");
 		assert.equal(call.fields.accountConfigId, "config-1");
 		assert.equal(call.fields.errorName, "AggregateError");
 		assert.equal(call.fields.errorCode, "ECONNREFUSED");
-		assert.equal(call.message, "Failed to trigger account sync on config load");
+		assert.equal(
+			call.message,
+			"Failed to trigger account sync for new account",
+		);
 	});
 
 	it("reads the SDK error code from the .Code field when present", async () => {

@@ -8,7 +8,7 @@ export interface FireAndForgetLogger {
 
 export interface FireAndForgetContext {
 	/**
-	 * Stable discriminator for the originating call site (e.g. `"config_load"`,
+	 * Stable discriminator for the originating call site (e.g.
 	 * `"account_create"`). Surfaces on the log line as `source` so a CloudWatch
 	 * metric filter / alarm can attribute a leak to its origin.
 	 */

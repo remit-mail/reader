@@ -31,11 +31,6 @@ export const outboxSendRegistersWithSmtp: Registers<
 	"OutboxDetailOperations_sendOutboxMessage"
 > = true;
 
-export const configReadNeedsSync: Registers<
-	never,
-	"ConfigOperations_getConfig"
-> = false;
-
 export const messageReadNeedsReadPathQueues: Registers<
 	"sync" | "messageManagement",
 	"MessageOperations_describeMessage"
