@@ -161,6 +161,24 @@ export class LabelRepo implements ILabelRepository {
 		);
 	}
 
+	async listInIdOrder(
+		accountConfigId: string,
+		{ after, limit }: { after?: string; limit: number },
+	): Promise<LabelItem[]> {
+		const rows = await this.db
+			.select()
+			.from(labelTable)
+			.where(
+				and(
+					eq(labelTable.accountConfigId, accountConfigId),
+					after === undefined ? undefined : gt(labelTable.labelId, after),
+				),
+			)
+			.orderBy(asc(labelTable.labelId))
+			.limit(limit);
+		return rows.map(rowToLabel);
+	}
+
 	async findByNormalizedName(
 		accountConfigId: string,
 		normalizedName: string,

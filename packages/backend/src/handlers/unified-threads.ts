@@ -4,6 +4,7 @@ import type {
 } from "@remit/api-openapi-types";
 import type {
 	AccountItem,
+	AccountSettingItem,
 	IAccountSettingRepository,
 	ILabelMailboxRepository,
 	MailboxItem,
@@ -109,6 +110,41 @@ const isExcludedFromSearch = (mailbox: MailboxItem): boolean =>
 	mailbox.fullPath.toLowerCase() === "[gmail]/trash";
 
 /**
+ * Whether an account or a mailbox is muted. Mute flags live in per-target
+ * AccountSetting rows (RFC 032). A target is muted only when its MutedFlag
+ * exists and `value === true`.
+ */
+const mutedTargets = (
+	settings: AccountSettingItem[],
+): ((targetId: string) => boolean) => {
+	const accounts = groupAccountOverrides(settings);
+	const mailboxes = groupMailboxOverrides(settings);
+	return (targetId) =>
+		(accounts.get(targetId) ?? mailboxes.get(targetId))?.muted?.value === true;
+};
+
+/**
+ * The folders a search and a label reach, out of every folder of the config:
+ * the `searchMailboxIds` of {@link buildInboxMailboxMap}.
+ */
+export const searchableMailboxIds = (
+	mailboxes: readonly MailboxItem[],
+	settings: AccountSettingItem[],
+): Set<string> => {
+	const isMuted = mutedTargets(settings);
+	return new Set(
+		mailboxes
+			.filter(
+				(mailbox) =>
+					!isMuted(mailbox.accountId) &&
+					!isMuted(mailbox.mailboxId) &&
+					!isExcludedFromSearch(mailbox),
+			)
+			.map((mailbox) => mailbox.mailboxId),
+	);
+};
+
+/**
  * Build the read scope for the unified listing: a mailboxId→accountId map over
  * every non-muted mailbox of every non-muted account in a given
  * accountConfigId, plus three id sets — `inboxMailboxIds` (top-level INBOX
@@ -157,17 +193,9 @@ export const buildInboxMailboxMap = async (
 		client.accountSetting.listByAccountConfig(accountConfigId),
 	]);
 
-	// Mute flags live in per-target AccountSetting rows (RFC 032). A target is
-	// muted only when its MutedFlag exists and `value === true`.
-	const accountOverrides = groupAccountOverrides(settings);
-	const mailboxOverrides = groupMailboxOverrides(settings);
-	const isAccountMuted = (accountId: string): boolean =>
-		accountOverrides.get(accountId)?.muted?.value === true;
-	const isMailboxMuted = (mailboxId: string): boolean =>
-		mailboxOverrides.get(mailboxId)?.muted?.value === true;
-
+	const isMuted = mutedTargets(settings);
 	const activeAccounts = accounts.filter(
-		(account) => !isAccountMuted(account.accountId),
+		({ accountId }) => !isMuted(accountId),
 	);
 
 	const mailboxLists = await pMap(
@@ -179,20 +207,17 @@ export const buildInboxMailboxMap = async (
 	const mailboxIdToAccountId = new Map<string, string>();
 	const inboxMailboxIds = new Set<string>();
 	const starredMailboxIds = new Set<string>();
-	const searchMailboxIds = new Set<string>();
+	const searchMailboxIds = searchableMailboxIds(mailboxLists.flat(), settings);
 	const virtualCopyMailboxIds = new Set<string>();
 
 	const activeMailboxes = mailboxLists
 		.flat()
-		.filter((mailbox) => !isMailboxMuted(mailbox.mailboxId));
+		.filter((mailbox) => !isMuted(mailbox.mailboxId));
 
 	for (const mailbox of activeMailboxes) {
 		mailboxIdToAccountId.set(mailbox.mailboxId, mailbox.accountId);
 		if (!isExcludedFromStarred(mailbox)) {
 			starredMailboxIds.add(mailbox.mailboxId);
-		}
-		if (!isExcludedFromSearch(mailbox)) {
-			searchMailboxIds.add(mailbox.mailboxId);
 		}
 		if (isVirtualCopyMailbox(mailbox)) {
 			virtualCopyMailboxIds.add(mailbox.mailboxId);

@@ -290,29 +290,45 @@ export const labelFoldersFor = async (
 ): Promise<LabelWithFolders[]> => {
 	const accounts = await liveMailSources(deps, accountConfigId);
 	const perAccount = await Promise.all(
-		accounts.map(async (account) => {
-			const [mailboxes, mappings] = await Promise.all([
-				deps.mailbox.listAllByAccount(account.accountId),
-				deps.labelMailbox.listByAccount(account.accountId),
-			]);
-			const mailboxById = new Map(
-				mailboxes.map((mailbox) => [mailbox.mailboxId, mailbox]),
-			);
-			const mailboxIdByLabel = new Map(
-				mappings.map((mapping) => [mapping.labelId, mapping.mailboxId]),
-			);
-			return { accountId: account.accountId, mailboxById, mailboxIdByLabel };
-		}),
+		accounts.map(({ accountId }) =>
+			Promise.all([
+				deps.mailbox.listAllByAccount(accountId),
+				deps.labelMailbox.listByAccount(accountId),
+			]),
+		),
+	);
+	return joinLabelFolders(
+		labels,
+		accounts,
+		perAccount.flatMap(([mailboxes]) => mailboxes),
+		perAccount.flatMap(([, mappings]) => mappings),
+	);
+};
+
+/** Each label with its folder in every account, from rows already read. */
+export const joinLabelFolders = (
+	labels: readonly LabelItem[],
+	accounts: readonly Pick<AccountItem, "accountId">[],
+	mailboxes: readonly MailboxItem[],
+	mappings: readonly LabelMailboxItem[],
+): LabelWithFolders[] => {
+	const mailboxById = new Map(
+		mailboxes.map((mailbox) => [mailbox.mailboxId, mailbox]),
+	);
+	const folderByLabelAndAccount = new Map(
+		mappings.map(({ labelId, accountId, mailboxId }) => [
+			`${labelId}:${accountId}`,
+			mailboxById.get(mailboxId),
+		]),
 	);
 	return labels.map((label) => ({
 		label,
-		folders: perAccount.map(({ accountId, mailboxById, mailboxIdByLabel }) => {
-			const mailboxId = mailboxIdByLabel.get(label.labelId);
-			return labelFolderOf(
+		folders: accounts.map(({ accountId }) =>
+			labelFolderOf(
 				accountId,
-				mailboxId === undefined ? undefined : mailboxById.get(mailboxId),
-			);
-		}),
+				folderByLabelAndAccount.get(`${label.labelId}:${accountId}`),
+			),
+		),
 	}));
 };
 

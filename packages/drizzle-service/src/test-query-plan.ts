@@ -26,16 +26,22 @@ export const selectsIssuedDuring = async (
 	return selects;
 };
 
+/** The statement that explains `source`, with a null for each of its parameters. */
+export const explainQueryPlan = (
+	source: string,
+): { source: string; parameters: null[] } => ({
+	source: `EXPLAIN QUERY PLAN ${source}`,
+	parameters: new Array((source.match(/\?/g) ?? []).length).fill(null),
+});
+
 export const queryPlan = (
 	sqlite: SqliteConnection,
 	statements: string[],
 ): string[] =>
-	statements.flatMap((source) => {
-		const parameters = new Array((source.match(/\?/g) ?? []).length).fill(null);
+	statements.flatMap((statement) => {
+		const { source, parameters } = explainQueryPlan(statement);
 		return (
-			sqlite
-				.prepare(`EXPLAIN QUERY PLAN ${source}`)
-				.all(...parameters) as Array<{ detail: string }>
+			sqlite.prepare(source).all(...parameters) as Array<{ detail: string }>
 		).map((row) => row.detail);
 	});
 

@@ -5,6 +5,7 @@ import type {
 import { and, eq } from "drizzle-orm";
 import type { RepositoryDb } from "../db.js";
 import { messageFlagPushTable } from "../schema/i4-message-flag-push.js";
+import { inList } from "./in-list.js";
 
 type DB = RepositoryDb;
 
@@ -148,6 +149,16 @@ export class MessageFlagPushRepo {
 			.select()
 			.from(messageFlagPushTable)
 			.where(eq(messageFlagPushTable.accountId, accountId));
+		return rows.map(rowToItem);
+	};
+
+	listByAccountIds = async (
+		accountIds: readonly string[],
+	): Promise<MessageFlagPushItem[]> => {
+		const rows = await this.db
+			.select()
+			.from(messageFlagPushTable)
+			.where(inList(messageFlagPushTable.accountId, accountIds));
 		return rows.map(rowToItem);
 	};
 

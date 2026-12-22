@@ -3,7 +3,11 @@ import type {
 	MailboxResponse,
 	RenameMailboxInput,
 } from "@remit/api-openapi-types";
-import type { IAccountSettingRepository, MailboxItem } from "@remit/data-ports";
+import type {
+	IAccountSettingRepository,
+	MailboxItem,
+	MessageFlagPushItem,
+} from "@remit/data-ports";
 import { BadRequestError, ConflictError } from "@remit/data-ports/errors";
 import { MessageSystemFlag } from "@remit/domain-enums";
 import {
@@ -124,23 +128,26 @@ export const applyMailboxPatch = async (
 const loadPendingMoves = (client: RemitClient<never>, accountId: string) =>
 	client.placementMove.listByAccountId(accountId);
 
+/** The `\Seen` markers: a star (`\Flagged`) says nothing about `unseenCount`. */
+export const unseenFlagPushes = (
+	pushes: readonly MessageFlagPushItem[],
+): PendingUnseenFlagPush[] =>
+	pushes
+		.filter((push) => push.flagName === MessageSystemFlag.Seen)
+		.map((push) => ({ mailboxId: push.mailboxId, operation: push.operation }));
+
 /**
- * Every pending `\Seen` flag-push marker (issue #1273) for an account —
- * `\Flagged` (star) markers are excluded, since only read/unread state feeds
- * `unseenCount`'s prediction. `RemitClient.flagPush` is present and WRITTEN
- * on both backends, so this is a real signal on the self-host stack too.
+ * Every pending `\Seen` flag-push marker (issue #1273) for an account.
+ * `RemitClient.flagPush` is present and WRITTEN on both backends, so this is a
+ * real signal on the self-host stack too.
  */
 const loadPendingUnseenFlagPushes = async (
 	client: RemitClient<never>,
 	accountId: string,
-): Promise<PendingUnseenFlagPush[]> => {
-	const pushes = await client.flagPush.listByAccountId(accountId);
-	return pushes
-		.filter((push) => push.flagName === MessageSystemFlag.Seen)
-		.map((push) => ({ mailboxId: push.mailboxId, operation: push.operation }));
-};
+): Promise<PendingUnseenFlagPush[]> =>
+	unseenFlagPushes(await client.flagPush.listByAccountId(accountId));
 
-const toMailboxResponse = (
+export const toMailboxResponse = (
 	mailbox: MailboxItem,
 	overrides: MailboxOverrides = {},
 ): MailboxResponse => ({

@@ -18,6 +18,14 @@
       "types": "./src/test-sqlite.ts",
       "default": "./src/test-sqlite.ts"
     },
+    "./test-d1": {
+      "types": "./src/test-d1.ts",
+      "default": "./src/test-d1.ts"
+    },
+    "./test-query-plan": {
+      "types": "./src/test-query-plan.ts",
+      "default": "./src/test-query-plan.ts"
+    },
     "./schema-sets/mcp": {
       "types": "./src/schema-sets/mcp.ts",
       "default": "./src/schema-sets/mcp.ts"

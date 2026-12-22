@@ -94,6 +94,19 @@ export interface IMailboxRepository {
 		options?: { limit?: number; continuationToken?: string },
 	): Promise<ResultList<MailboxItem>>;
 	listAllByAccount(accountId: string): Promise<MailboxItem[]>;
+	listAllByAccounts(accountIds: readonly string[]): Promise<MailboxItem[]>;
+	/**
+	 * Up to `limit` folders of `accountIds`, by account id and then path,
+	 * starting after `after`. An `after` whose account is not in `accountIds`
+	 * starts at the next account that is.
+	 */
+	listInPathOrder(
+		accountIds: readonly string[],
+		options: {
+			after?: { accountId: string; fullPath: string };
+			limit: number;
+		},
+	): Promise<MailboxItem[]>;
 	findByPath(accountId: string, fullPath: string): Promise<MailboxItem | null>;
 	getOrCreateByPath(
 		accountId: string,

@@ -12,4 +12,7 @@ export interface IMessagePlacementMoveRepository {
 	): Promise<MessagePlacementMoveItem>;
 	delete(messageId: string): Promise<void>;
 	listByAccountId(accountId: string): Promise<MessagePlacementMoveItem[]>;
+	listByAccountIds(
+		accountIds: readonly string[],
+	): Promise<MessagePlacementMoveItem[]>;
 }

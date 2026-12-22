@@ -52,6 +52,7 @@ import {
 } from "./outbox.js";
 import { PeopleOperations } from "./people.js";
 import { AccountMessageOperations } from "./rescan.js";
+import { SidebarOperations } from "./sidebar.js";
 import { SyncOperations } from "./sync.js";
 import { SystemOperations } from "./system-update.js";
 import { ThreadDetailOperations, ThreadOperations } from "./thread.js";
@@ -80,6 +81,7 @@ export const handlers = {
 	...FilterDetailOperations,
 	...LabelOperations,
 	...LabelDetailOperations,
+	...SidebarOperations,
 	...OrganizeOperations,
 	...OrganizeJobDetailOperations,
 	...CalendarOperations,
@@ -109,8 +111,7 @@ export const handlers = {
 	...MessageCalendarSuggestionOperations,
 	...CalendarSuggestionActionOperations,
 } satisfies Record<
-	// The sidebar read has no handler yet, so a call answers 501.
-	Exclude<OperationIds, PublicOperationIds | "SidebarOperations_listSidebar">,
+	Exclude<OperationIds, PublicOperationIds>,
 	OperationHandler<OperationIds, QueueName>
 >;
 

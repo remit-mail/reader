@@ -69,6 +69,11 @@ export type LabelDetailOperationIds = MatchPrefix<
 	OperationIds
 >;
 
+export type SidebarOperationIds = MatchPrefix<
+	"SidebarOperations_",
+	OperationIds
+>;
+
 export type OrganizeOperationIds = MatchPrefix<
 	"OrganizeOperations_",
 	OperationIds

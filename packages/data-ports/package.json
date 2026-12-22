@@ -21,6 +21,10 @@
 			"types": "./src/errors.ts",
 			"default": "./src/errors.ts"
 		},
+		"./continuation-token": {
+			"types": "./src/continuation-token.ts",
+			"default": "./src/continuation-token.ts"
+		},
 		"./recording-queue": {
 			"types": "./src/recording-queue.ts",
 			"default": "./src/recording-queue.ts"

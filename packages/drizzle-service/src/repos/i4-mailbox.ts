@@ -26,6 +26,7 @@ import {
 	type SQL,
 	sql,
 } from "drizzle-orm";
+import { unionAll } from "drizzle-orm/sqlite-core";
 import type { WriteBatch } from "../batch.js";
 import type { RepositoryDb, SqliteStore } from "../db.js";
 import { NotFoundError } from "../error.js";
@@ -454,6 +455,56 @@ export class MailboxRepo implements IMailboxRepository {
 			.select()
 			.from(mailboxTable)
 			.where(eq(mailboxTable.accountId, accountId));
+		return rows.map(rowToMailbox);
+	}
+
+	async listAllByAccounts(
+		accountIds: readonly string[],
+	): Promise<MailboxItem[]> {
+		const rows = await this.db
+			.select()
+			.from(mailboxTable)
+			.where(inList(mailboxTable.accountId, accountIds));
+		return rows.map(rowToMailbox);
+	}
+
+	/**
+	 * One read of the account the page starts in and one of the accounts after
+	 * it, in one statement. A row comparison `(account_id, full_path) > (…)` over
+	 * every account would read each folder before the page again.
+	 */
+	async listInPathOrder(
+		accountIds: readonly string[],
+		{
+			after,
+			limit,
+		}: { after?: { accountId: string; fullPath: string }; limit: number },
+	): Promise<MailboxItem[]> {
+		const [first, ...later] = accountIds
+			.filter((accountId) => !after || accountId >= after.accountId)
+			.sort();
+		if (first === undefined) return [];
+		const path = first === after?.accountId ? after.fullPath : "";
+		const inFirst = this.db
+			.select()
+			.from(mailboxTable)
+			.where(
+				and(eq(mailboxTable.accountId, first), gt(mailboxTable.fullPath, path)),
+			)
+			.orderBy(asc(mailboxTable.fullPath))
+			.limit(limit)
+			.as("in_first");
+		const inLater = this.db
+			.select()
+			.from(mailboxTable)
+			.where(inList(mailboxTable.accountId, later))
+			.orderBy(asc(mailboxTable.accountId), asc(mailboxTable.fullPath))
+			.limit(limit)
+			.as("in_later");
+		const rows = await unionAll(
+			this.db.select().from(inFirst),
+			this.db.select().from(inLater),
+		).limit(limit);
 		return rows.map(rowToMailbox);
 	}
 

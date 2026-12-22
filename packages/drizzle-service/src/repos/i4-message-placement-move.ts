@@ -5,6 +5,7 @@ import type {
 import { eq } from "drizzle-orm";
 import type { RepositoryDb } from "../db.js";
 import { messagePlacementMoveTable } from "../schema/i4-message-placement-move.js";
+import { inList } from "./in-list.js";
 
 type DB = RepositoryDb;
 
@@ -125,6 +126,16 @@ export class MessagePlacementMoveRepo {
 			.select()
 			.from(messagePlacementMoveTable)
 			.where(eq(messagePlacementMoveTable.accountId, accountId));
+		return rows.map(rowToItem);
+	};
+
+	listByAccountIds = async (
+		accountIds: readonly string[],
+	): Promise<MessagePlacementMoveItem[]> => {
+		const rows = await this.db
+			.select()
+			.from(messagePlacementMoveTable)
+			.where(inList(messagePlacementMoveTable.accountId, accountIds));
 		return rows.map(rowToItem);
 	};
 }
