@@ -1,3 +1,5 @@
+import { isTrustedAuthservId } from "./trustedAuthservIds.js";
+
 export interface AuthenticationResult {
 	method: string;
 	result: string;
@@ -215,13 +217,27 @@ const isParsed = (
 	header: AuthenticationResults | null,
 ): header is AuthenticationResults => header !== null;
 
-export const trustedAuthenticationResults = (
+/** Under whose name the counted headers were written; `None` is no readable one. */
+export type AuthenticationSource = "Provider" | "Other" | "None";
+
+/**
+ * The headers that count for an account: every one under a trusted name, or
+ * without any, the topmost one and those that share its name.
+ */
+export const countedAuthenticationResults = (
 	values: readonly string[],
-): AuthenticationResults[] => {
-	const parsed = values.map(parseAuthenticationResults);
-	const top = parsed[0];
-	if (!top) return [];
-	return parsed
-		.filter(isParsed)
-		.filter((header) => header.authservId === top.authservId);
+	trusted: readonly string[],
+): { source: AuthenticationSource; headers: AuthenticationResults[] } => {
+	const read = values.map(parseAuthenticationResults);
+	const top = read[0];
+	const parsed = read.filter(isParsed);
+	const provider = parsed.filter((header) =>
+		isTrustedAuthservId(header.authservId, trusted),
+	);
+	if (provider.length > 0) return { source: "Provider", headers: provider };
+	if (!top) return { source: "None", headers: [] };
+	return {
+		source: "Other",
+		headers: parsed.filter((header) => header.authservId === top.authservId),
+	};
 };

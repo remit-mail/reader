@@ -68,8 +68,8 @@ const PERSONAL = eml(
 const DEMOTE = eml({
 	From: "Support <support@evil-mimic.example>",
 	Subject: "Verify your account",
-	"Authentication-Results": "mx.example.com; dmarc=fail",
-	"DKIM-Signature": "v=1; a=rsa-sha256; d=relay.example.net; s=sel; b=xxx",
+	"Authentication-Results":
+		"mx.example.com; dkim=pass header.d=relay.example.net; dmarc=fail",
 	"X-Spam-Status": "No, score=0.1",
 });
 

@@ -4,6 +4,8 @@ import type { SpamRequest } from "@remit/data-ports";
 import { SpamAction, SpamKind, SpamReasonName } from "@remit/domain-enums";
 import { simpleParser } from "mailparser";
 import * as tldts from "tldts";
+import { extractAuthResult } from "../heuristics/classifyByHeaders.js";
+import { trustedAuthservIds } from "../heuristics/trustedAuthservIds.js";
 import { looksGenerated, skeleton } from "./domains.js";
 import { buildSpamRequest } from "./evidence.js";
 import { actionOf, judge } from "./judge.js";
@@ -32,6 +34,7 @@ const request = (
 		dmarc: "Pass",
 		spf: "Pass",
 		dkim: "Pass",
+		arc: "None",
 		signerDomain: "shop.example",
 		envelopeDomain: "shop.example",
 	},
@@ -72,11 +75,16 @@ describe("the inline judge", () => {
 
 	const SET = { state: "Set", cleanBelow: 0.3, spamAt: 0.9 } as const;
 
-	const arrived = async (lines: string[]): Promise<SpamRequest> => {
+	const arrived = async (
+		lines: string[],
+		imapHost = "imap.gmail.com",
+	): Promise<SpamRequest> => {
 		const raw = Buffer.from([...lines, "", "body"].join("\r\n"));
+		const parsed = await simpleParser(raw);
 		return buildSpamRequest(
-			await simpleParser(raw),
+			parsed,
 			raw,
+			extractAuthResult(parsed, trustedAuthservIds(imapHost)),
 			{
 				rcpt: [],
 				receivedAt: Date.parse("2026-11-13T10:00:00Z"),
@@ -94,25 +102,20 @@ describe("the inline judge", () => {
 	const FROM = "From: Support <support@evil-mimic.example>";
 	const RELAY_SIGNATURE =
 		"DKIM-Signature: v=1; a=rsa-sha256; d=relay.example.net; s=sel; b=xxx";
-	const OWN_SIGNATURE =
-		"DKIM-Signature: v=1; a=rsa-sha256; d=evil-mimic.example; s=sel; b=xxx";
 	const FORGED =
 		"Authentication-Results: whatever; dkim=pass header.d=evil-mimic.example; dmarc=pass header.from=evil-mimic.example";
-	const REAL = "Authentication-Results: mx.example.com; dmarc=fail";
+	const REAL = "Authentication-Results: mx.google.com; dkim=fail; dmarc=fail";
 
 	const failing: Record<string, string[]> = {
 		"a failing DKIM signature": [
 			FROM,
-			OWN_SIGNATURE,
-			"Authentication-Results: mx.example.com; dkim=fail header.d=evil-mimic.example; dmarc=fail",
+			"Authentication-Results: mx.google.com; dkim=fail header.d=evil-mimic.example; dmarc=fail",
 		],
-		"a signature from another domain": [FROM, RELAY_SIGNATURE, REAL],
-		"a forged passing result after the receiver's": [
-			REAL,
-			FORGED,
+		"a checked signature from another domain": [
 			FROM,
-			RELAY_SIGNATURE,
+			"Authentication-Results: mx.google.com; dkim=pass header.i=@relay.example.net; dmarc=fail",
 		],
+		"a forged passing result after the receiver's": [REAL, FORGED, FROM],
 	};
 
 	for (const [label, lines] of Object.entries(failing)) {
@@ -129,20 +132,22 @@ describe("the inline judge", () => {
 	}
 
 	const passing: Record<string, string[]> = {
-		"a signature from another domain without a DMARC fail": [
+		"a DMARC fail without any DKIM result": [
 			FROM,
 			RELAY_SIGNATURE,
-			"Authentication-Results: mx.example.com; dkim=pass header.d=relay.example.net; dmarc=pass",
+			"Authentication-Results: mx.google.com; dmarc=fail",
+		],
+		"a signature from another domain without a DMARC fail": [
+			FROM,
+			"Authentication-Results: mx.google.com; dkim=pass header.d=relay.example.net; dmarc=pass",
 		],
 		"a failing DKIM signature without a DMARC fail": [
 			FROM,
-			OWN_SIGNATURE,
-			"Authentication-Results: mx.example.com; dkim=fail header.d=evil-mimic.example; dmarc=pass",
+			"Authentication-Results: mx.google.com; dkim=fail header.d=evil-mimic.example; dmarc=pass",
 		],
 		"a DMARC fail with the sender's own passing signature": [
 			FROM,
-			OWN_SIGNATURE,
-			"Authentication-Results: mx.example.com; dkim=pass header.d=evil-mimic.example; dmarc=fail",
+			"Authentication-Results: mx.google.com; dkim=pass header.d=evil-mimic.example; dmarc=fail",
 		],
 	};
 
@@ -227,10 +232,6 @@ describe("the inline judge", () => {
 	});
 
 	const LIST_FROM = "From: Author <author@writer.example>";
-	const LIST_SIGNATURE =
-		"DKIM-Signature: v=1; a=rsa-sha256; d=lists.example.org; s=sel; b=xxx";
-	const AUTHOR_SIGNATURE =
-		"DKIM-Signature: v=1; a=rsa-sha256; d=writer.example; s=sel; b=xxx";
 
 	const TRUSTED_SEAL =
 		"ARC-Seal: i=1; a=rsa-sha256; d=google.com; s=arc; cv=none; b=xxx";
@@ -244,7 +245,6 @@ describe("the inline judge", () => {
 				TRUSTED_SEAL,
 				TRUSTED_SEALER_RESULTS,
 				LIST_FROM,
-				AUTHOR_SIGNATURE,
 			]),
 		);
 		for (const name of [
@@ -259,10 +259,9 @@ describe("the inline judge", () => {
 
 	const forgedRelay: Record<string, string[]> = {
 		"a List-Id whose list signature fails": [
-			"Authentication-Results: mx.example.com; dkim=fail header.d=lists.example.org; dmarc=fail",
+			"Authentication-Results: mx.google.com; dkim=fail header.d=lists.example.org; dmarc=fail",
 			FROM,
 			"List-Id: <devs.lists.example.org>",
-			LIST_SIGNATURE,
 		],
 		"a forged ARC chain the receiver is silent about": [
 			"Authentication-Results: mx.google.com; dkim=fail header.d=writer.example; dmarc=fail",
@@ -270,15 +269,12 @@ describe("the inline judge", () => {
 			TRUSTED_SEAL,
 			TRUSTED_SEALER_RESULTS,
 			LIST_FROM,
-			AUTHOR_SIGNATURE,
 		],
 		"a self-run relay with a List-Id and its own DKIM": [
-			"Authentication-Results: mx.example.com; dkim=fail header.d=writer.example; dkim=pass header.d=lists.example.org; dmarc=fail",
+			"Authentication-Results: mx.google.com; dkim=fail header.d=writer.example; dkim=pass header.d=lists.example.org; dmarc=fail",
 			LIST_FROM,
 			"List-Id: Devs <devs.lists.example.org>",
 			"Reply-To: devs@lists.example.org",
-			LIST_SIGNATURE,
-			AUTHOR_SIGNATURE,
 		],
 	};
 
@@ -290,16 +286,40 @@ describe("the inline judge", () => {
 		});
 	}
 
-	const GMAIL_PASS = {
-		name: "Authentication-Results",
-		value: "mx.google.com; dkim=pass header.d=esp.example; dmarc=pass",
-	};
+	it("does not excuse a relay whose passing ARC the account's provider did not write", async () => {
+		const found = reasons(
+			await arrived(
+				[
+					"Authentication-Results: mx.google.com; arc=pass; dkim=fail header.d=writer.example; dmarc=fail",
+					TRUSTED_SEAL,
+					TRUSTED_SEALER_RESULTS,
+					LIST_FROM,
+				],
+				"imap.example.com",
+			),
+		);
+		assert.ok(found.includes(SpamReasonName.DkimDmarcFail));
+	});
+
+	it("goes easy on a sender with earlier mail only on a DMARC pass that counts", () => {
+		const uncounted = request({
+			headers: [
+				{
+					name: "Authentication-Results",
+					value: "mx.google.com; dmarc=pass",
+				},
+				{ name: "Reply-To", value: "payments@billing.example" },
+			],
+			context: { senderMessagesSeen: 1 },
+		});
+		uncounted.authentication.dmarc = "None";
+		assert.ok(reasons(uncounted).includes(SpamReasonName.ReplyToMismatch));
+	});
 
 	it("finds nothing to impersonation in a newsletter from a sender with earlier mail", () => {
 		const newsletter = request({
 			from: "Tech Weekly <communityupdates@techweekly.example>",
 			headers: [
-				GMAIL_PASS,
 				{ name: "List-Unsubscribe", value: "<https://esp.example/u/1>" },
 				{ name: "Reply-To", value: "redactie@support-desk.example" },
 			],
@@ -321,10 +341,7 @@ describe("the inline judge", () => {
 			reasons(
 				request({
 					from: "Ann <ann.first@gmail.com>",
-					headers: [
-						GMAIL_PASS,
-						{ name: "Reply-To", value: "payments@billing.example" },
-					],
+					headers: [{ name: "Reply-To", value: "payments@billing.example" }],
 					context: { senderMessagesSeen: 0, senderDomainMessagesSeen: 500 },
 				}),
 			).includes(SpamReasonName.ReplyToMismatch),

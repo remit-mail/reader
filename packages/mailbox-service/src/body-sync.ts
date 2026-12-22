@@ -67,6 +67,7 @@ import type { ClassifierVerdict } from "./classifier/classifier-precedence.js";
 import {
 	classifyParsedMessage,
 	extractPrimaryFromEmail,
+	imapHostOf,
 } from "./classify-message.js";
 import { contentHashOf } from "./content-hash.js";
 import { extractListId } from "./filters/list-id.js";
@@ -84,6 +85,7 @@ import {
 	type FolderRoleMailboxes,
 	resolveFolderRoleMailboxes,
 } from "./folder-placement.js";
+import type { AuthenticationEvidence } from "./heuristics/classifyByHeaders.js";
 import type { FolderPlacement } from "./heuristics/classifyPlacement.js";
 import { denormalizeMessageCategory } from "./message-category.js";
 import { isMessageGoneFromOpenMailbox } from "./message-presence.js";
@@ -353,6 +355,7 @@ interface BatchLookups {
 	usableFilters: () => Promise<PreparedFilters>;
 	classifierGate: () => Promise<ClassifierGate>;
 	ownAddresses: () => Promise<string[]>;
+	imapHost: () => Promise<string>;
 	spamSettings: () => Promise<SpamSettingsItem>;
 }
 
@@ -864,8 +867,16 @@ export class BodySyncService {
 		// `flags.category` override when one applies (issue #299). The derived
 		// fields are folded into the single Message update below — they are NOT
 		// written here.
-		const { fields: classification, categoryOverridden } =
-			await classifyParsedMessage(this.addressService, accountConfigId, parsed);
+		const {
+			fields: classification,
+			authentication,
+			categoryOverridden,
+		} = await classifyParsedMessage(
+			this.addressService,
+			accountConfigId,
+			parsed,
+			await lookups.imapHost(),
+		);
 
 		const senderPlacement = once(() =>
 			this.senderPlacementOf(accountConfigId, parsed),
@@ -877,6 +888,7 @@ export class BodySyncService {
 				{ accountId, accountConfigId },
 				messageId,
 				parsed,
+				authentication,
 				arrival,
 				categoryOverridden,
 				senderPlacement,
@@ -896,6 +908,7 @@ export class BodySyncService {
 							filterDecision,
 							classifierScores,
 							classification,
+							authentication,
 							classifier: this.classifierConfig,
 							gate: await lookups.classifierGate(),
 							ownAddresses: await lookups.ownAddresses(),
@@ -1004,7 +1017,7 @@ export class BodySyncService {
 			placement: this.placementConfig
 				? {
 						deps: { ...this.placementConfig, log: this.log },
-						row: { ...decidedRow, ...classification },
+						row: decidedRow,
 						parsed,
 						contentHash,
 						roles: await lookups.roleMailboxes(),
@@ -1019,7 +1032,7 @@ export class BodySyncService {
 								? spamClearsJunk(
 										spamVerdict,
 										this.spamConfig.spamPipeline,
-										classification.authResult?.dmarc,
+										authentication.dmarc,
 									)
 								: undefined,
 						},
@@ -1075,7 +1088,15 @@ export class BodySyncService {
 			...(filterMove ? { filterMove } : {}),
 		};
 		const storedMessage = await this.messageService.update(messageId, update);
-		this.log.info({ messageId, storageKey: bodyRef.uri }, "Body stored");
+		this.log.info(
+			{
+				messageId,
+				accountId,
+				storageKey: bodyRef.uri,
+				results: authentication.source,
+			},
+			"Body stored",
+		);
 
 		// From-Address engagement counter (Address entity, not Message). Use
 		// the resulting folder, including classifier/spam and filter moves:
@@ -1310,6 +1331,7 @@ export class BodySyncService {
 		account: { accountId: string; accountConfigId: string },
 		messageId: string,
 		parsed: ParsedMail,
+		authentication: AuthenticationEvidence,
 		arrival: Arrival,
 		categoryOverridden: boolean,
 		senderPlacement: () => Promise<SenderPlacement>,
@@ -1325,6 +1347,7 @@ export class BodySyncService {
 				lookups,
 				account,
 				parsed,
+				authentication,
 				arrival,
 				categoryOverridden,
 				senderPlacement,
@@ -1355,6 +1378,7 @@ export class BodySyncService {
 			lookups,
 			account,
 			parsed,
+			authentication,
 			arrival,
 			matched(filterDecision) || categoryOverridden,
 			senderPlacement,
@@ -1370,6 +1394,7 @@ export class BodySyncService {
 		lookups: BatchLookups,
 		account: { accountId: string; accountConfigId: string },
 		parsed: ParsedMail,
+		authentication: AuthenticationEvidence,
 		arrival: Arrival,
 		userRuleApplies: boolean,
 		senderPlacement: () => Promise<SenderPlacement>,
@@ -1387,6 +1412,7 @@ export class BodySyncService {
 			gate,
 			account,
 			parsed,
+			authentication,
 			(await senderPlacement()).senderOverride,
 			Date.now(),
 		);
@@ -1639,6 +1665,9 @@ export class BodySyncService {
 					)
 				: [],
 		);
+		const accounts = once(() =>
+			this.spamConfig.accountService.listAllByAccountConfig(accountConfigId),
+		);
 		return {
 			roleMailboxes: once(() =>
 				resolveFolderRoleMailboxes(this.folderLookup, accountId),
@@ -1659,13 +1688,9 @@ export class BodySyncService {
 					? readClassifierGate(classifierConfig, accountConfigId)
 					: CLASSIFIER_OFF,
 			),
-			ownAddresses: once(async () =>
-				(
-					await this.spamConfig.accountService.listAllByAccountConfig(
-						accountConfigId,
-					)
-				).map((account) => account.email),
-			),
+			ownAddresses: async () =>
+				(await accounts()).map((account) => account.email),
+			imapHost: async () => imapHostOf(await accounts(), accountId),
 			spamSettings: once(() =>
 				readResolvedSpamSettings(this.spamConfig, accountConfigId),
 			),

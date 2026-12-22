@@ -206,6 +206,54 @@ describe("rescan", () => {
 		);
 	});
 
+	it("reads the results as body sync does, and clears them once nothing counts", async () => {
+		const { store, storage, account } = world;
+		const resultsOf = async (messageId: string) => {
+			const { authResult, authenticity } = await store.message.get(messageId);
+			return { authResult, authenticity };
+		};
+		const rescan = (messageId: string) =>
+			rescanServiceFor(store, storage, recordingQueue()).rescan(account, {
+				messageIds: [messageId],
+				move: false,
+			});
+		await store.account.update(account.accountId, {
+			imapHost: "imap.gmail.com",
+		});
+		const messageId = await arriveAndSync(
+			eml({
+				From: "Shop <deals@shop.example>",
+				"Authentication-Results":
+					"mx.google.com; dkim=pass header.i=@shop.example; dmarc=pass",
+			}),
+		);
+		const synced = await resultsOf(messageId);
+		assert.deepEqual(synced, {
+			authResult: { dmarc: "Pass", dkim: "Pass" },
+			authenticity: {
+				fromDomain: "shop.example",
+				dkimMismatch: false,
+				signerDomain: "shop.example",
+			},
+		});
+
+		await store.message.update(messageId, {
+			authResult: { dmarc: "Fail" },
+			authenticity: null,
+		});
+		await rescan(messageId);
+		assert.deepEqual(await resultsOf(messageId), synced);
+
+		await store.account.update(account.accountId, {
+			imapHost: "imap.example.com",
+		});
+		await rescan(messageId);
+		assert.deepEqual(await resultsOf(messageId), {
+			authResult: {},
+			authenticity: undefined,
+		});
+	});
+
 	it("never labels a message the owner marked Not spam", async () => {
 		const cleared = await arriveAndSync(
 			from("desk@parcel-notice.example", "Your parcel"),

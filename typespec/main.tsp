@@ -1330,7 +1330,7 @@ namespace RemitApi {
       @query(#{ explode: true })
       category?: MessageCategory[],
 
-      @doc("Filter on the DKIM-alignment signal (true = DKIM mismatch). Applied as a SQL predicate over the whole mailbox; rows without an authenticity signal never match.")
+      @doc("Filter on the DKIM signal. `false` matches only mail whose checked signature matches the sender. Mail judged before `signerDomain` was written never matches `false`.")
       @query(#{ explode: true })
       dkimMismatch?: boolean,
 

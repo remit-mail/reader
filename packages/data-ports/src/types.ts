@@ -638,8 +638,12 @@ export type UpdateMessageInput = Partial<
 		| "abandonedMutation"
 		| "originalMailboxId"
 		| "originalUid"
+		| "authenticity"
 	>
->;
+> & {
+	/** `null` clears it: checking a message again can find no signature that counts. */
+	authenticity?: CreateMessageInput["authenticity"] | null;
+};
 
 /**
  * The placement a transition expects to find, as the caller read it
@@ -797,7 +801,8 @@ export type SearchOptions = {
 	senderTrust?: (typeof SenderTrust)[keyof typeof SenderTrust][];
 	/**
 	 * Matches the Message row authenticity `dkimMismatch` signal. A message
-	 * whose authenticity is not yet set matches neither value.
+	 * without one matches neither value, and `false` also needs the checked
+	 * `signerDomain`, which older rows lack.
 	 */
 	dkimMismatch?: boolean;
 	label?: LabelScope;

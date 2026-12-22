@@ -27,13 +27,13 @@ model MessageAuthenticity {
   @doc("Domain of the From header address")
   fromDomain: string;
 
-  @doc("DKIM signing domain (d=) that was compared, when a signature is present")
+  @doc("Retired: the unchecked `d=` of the DKIM-Signature header. Only mail judged before `signerDomain` was written carries it.")
   dkimDomain?: string;
 
-  @doc("True when DKIM signing domain(s) are present and none aligns with the From domain")
+  @doc("True when `signerDomain` does not match the From domain.")
   dkimMismatch: boolean;
 
-  @doc("Registrable domain of the first verified DKIM `header.d` in trusted Authentication-Results order, or the reserved literal `unverified` when no identity could be established. Unlike `dkimDomain`, which is the unverified `d=` claim the sender wrote, this is only set from a signature the trusted Authentication-Results reported as passing. Absent for messages classified before the field existed.")
+  @doc("Domain of a DKIM signature that the receiving server checked and passed: one that matches the From domain when there is one, else the first. Absent on mail judged before this was written.")
   signerDomain?: string;
 
   @doc("SPF-checked envelope-from domain (`smtp.mailfrom`, falling back to `smtp.helo`) from the trusted Authentication-Results. Absent when the trusted header carried no SPF clause, or for messages classified before the field existed.")
@@ -258,7 +258,7 @@ model MessageRecord {
   @visibility(Lifecycle.Read)
   classificationState: MessageClassificationState = MessageClassificationState.NotExamined;
 
-  @doc("Structured sender-authenticity signal derived from DKIM headers at classification time. Absent for messages classified before this field was introduced — absence means no signal.")
+  @doc("Structured sender-authenticity signal from a DKIM signature the receiving server checked. Absent when it reported none that passed — absence means no signal.")
   @visibility(Lifecycle.Read)
   authenticity?: MessageAuthenticity;
 

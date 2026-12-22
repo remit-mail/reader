@@ -13,7 +13,7 @@ Every synced message gets a category: `personal`, `newsletter`, `marketing`, `au
 
 The classifier is a set of header heuristics. It reads list headers, sender patterns and the provider's own spam verdict. A list of common transactional and social domains rounds it out. It runs during body sync, on the box. Each message records whether the classifier reached it.
 
-The same pass reads the DKIM, SPF and DMARC results. It compares the DKIM signing domain against the From domain. A mismatch surfaces in the intelligence sidebar as a phishing verdict. Absence of a signature means no signal, and the UI says so instead of guessing.
+The same pass reads the DKIM, SPF and DMARC results. They come from the `Authentication-Results` header. A result that helps the sender counts only when your own mail provider wrote it, which Reader knows for Gmail, Microsoft, iCloud, Yahoo, AOL, Fastmail and one.com. It then compares the domain of a DKIM signature that passed with the From domain. Without such a signature there is no signal.
 
 ## Full-text search
 

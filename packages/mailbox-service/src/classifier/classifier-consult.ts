@@ -17,6 +17,7 @@ import {
 	classifierVerdict,
 	storedClassifierScores,
 } from "./classifier-precedence.js";
+import type { ClassifierAuthentication } from "./classifier-request.js";
 import { CLASSIFIER_LABELS } from "./index.js";
 
 export type ClassifierConsultation =
@@ -54,6 +55,7 @@ export const consultClassifier = async (
 	gate: ClassifierGate,
 	account: { accountId: string; accountConfigId: string },
 	parsed: ParsedMail,
+	authentication: ClassifierAuthentication,
 	senderOverride: (typeof SenderOverride)[keyof typeof SenderOverride],
 	now: number,
 ): Promise<ClassifierConsultation> => {
@@ -67,7 +69,7 @@ export const consultClassifier = async (
 		{
 			provider: gate.provider,
 			labels: CLASSIFIER_LABELS,
-			message: classifierMessageOf(parsed),
+			message: classifierMessageOf(parsed, authentication),
 		},
 		{ logger: config.logger },
 	);

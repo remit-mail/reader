@@ -6,10 +6,7 @@ import {
 	ProviderSpamVerdict,
 	SpamReasonName,
 } from "@remit/domain-enums";
-import {
-	parseAuthenticationResults,
-	trustedAuthenticationResults,
-} from "../heuristics/authenticationResults.js";
+import { parseAuthenticationResults } from "../heuristics/authenticationResults.js";
 import {
 	classifyDisplayNameCorrespondence,
 	editDistance,
@@ -22,6 +19,7 @@ import {
 	looksGenerated,
 	skeleton,
 } from "./domains.js";
+import { UNVERIFIED } from "./evidence.js";
 import {
 	type HeaderAddress,
 	headerValue,
@@ -51,7 +49,6 @@ export interface CheckInput {
 }
 
 const MAX_OPTIONS = 10;
-const UNVERIFIED = "unverified";
 const RECENT_REGISTRATION_MS = 90 * 24 * 60 * 60 * 1000;
 const DOMAIN_IN_TEXT =
 	/(?:^|[^\p{L}\p{N}.-])((?:[\p{L}\p{N}-]+\.)+\p{L}{2,})(?![\p{L}\p{N}-])/iu;
@@ -90,24 +87,12 @@ const tagValue = (value: string, tag: string): string | undefined =>
 		.join("=")
 		.trim();
 
-const aligned = (signer: string, fromDomain: string): boolean =>
-	signer === fromDomain ||
-	fromDomain.endsWith(`.${signer}`) ||
-	signer.endsWith(`.${fromDomain}`);
-
-const signers = (input: CheckInput): string[] =>
-	input.request.message.headers.flatMap((header) => {
-		if (header.name.toLowerCase() !== "dkim-signature") return [];
-		const signer = tagValue(header.value, "d");
-		return signer ? [signer.toLowerCase()] : [];
-	});
-
-const signaturesMisaligned = (input: CheckInput): boolean => {
-	const fromDomain = input.from?.domain;
-	if (!fromDomain) return false;
-	const found = signers(input);
+const signedByAnother = (input: CheckInput): boolean => {
+	const signer = input.request.authentication.signerDomain;
 	return (
-		found.length > 0 && !found.some((signer) => aligned(signer, fromDomain))
+		signer !== UNVERIFIED &&
+		input.senderDomain !== undefined &&
+		registrable(input.tldts, signer) !== input.senderDomain
 	);
 };
 
@@ -118,21 +103,6 @@ const headerValues = (input: CheckInput, name: string): string[] =>
 
 const firstInstance = (input: CheckInput, name: string): string | undefined =>
 	headerValues(input, name).find((value) => tagValue(value, "i") === "1");
-
-const receiverResults = (input: CheckInput) =>
-	trustedAuthenticationResults(headerValues(input, "authentication-results"));
-
-const knownReceiver = (input: CheckInput): boolean => {
-	const authservId = receiverResults(input)[0]?.authservId;
-	return authservId !== undefined && isKnownProvider(authservId);
-};
-
-const receiverPassedArc = (input: CheckInput): boolean => {
-	const arc = receiverResults(input)
-		.flatMap((header) => header.results)
-		.filter((result) => result.method === "arc");
-	return arc.length > 0 && arc.every((result) => result.result === "pass");
-};
 
 const firstSealerPassedDmarc = (input: CheckInput): boolean => {
 	const fromDomain = input.from?.domain;
@@ -154,21 +124,19 @@ const firstSealerPassedDmarc = (input: CheckInput): boolean => {
 };
 
 /**
- * A forwarder broke the author's DKIM and with it DMARC. Only a chain a known
- * receiver verified, first sealed by a known provider that saw DMARC pass for
- * the From domain, says so.
+ * A forwarder broke the author's DKIM and with it DMARC. Only a chain the
+ * account's own provider verified, first sealed by a known provider that saw
+ * DMARC pass for the From domain, says so.
  */
 const relayed = (input: CheckInput): boolean =>
-	knownReceiver(input) &&
-	receiverPassedArc(input) &&
+	input.request.authentication.arc === AuthResultVerdict.Pass &&
 	firstSealerPassedDmarc(input);
 
 const establishedSender = (input: CheckInput): boolean =>
-	knownReceiver(input) &&
 	input.request.authentication.dmarc === AuthResultVerdict.Pass &&
 	input.request.context.senderMessagesSeen > 0;
 
-/** Check 1: DMARC failed, or a signature belongs to another domain. */
+/** Check 1: DMARC failed, or the checked signature belongs to another domain. */
 export const authenticationFails = (input: CheckInput): Finding[] => {
 	if (relayed(input)) return [];
 	const { authentication } = input.request;
@@ -176,24 +144,20 @@ export const authenticationFails = (input: CheckInput): Finding[] => {
 	const dmarcFailed = authentication.dmarc === AuthResultVerdict.Fail;
 	const dmarcDecided =
 		dmarcFailed || authentication.dmarc === AuthResultVerdict.Pass;
-	const signer = authentication.signerDomain;
-	const signerMismatch =
-		!dmarcDecided &&
-		signer !== UNVERIFIED &&
-		input.senderDomain !== undefined &&
-		registrable(input.tldts, signer) !== input.senderDomain;
 	if (dmarcFailed) {
 		findings.push({ name: SpamReasonName.DmarcFail, options: [] });
 	}
 	if (
 		dmarcFailed &&
-		(authentication.dkim === AuthResultVerdict.Fail ||
-			signaturesMisaligned(input))
+		(authentication.dkim === AuthResultVerdict.Fail || signedByAnother(input))
 	) {
 		findings.push({ name: SpamReasonName.DkimDmarcFail, options: [] });
 	}
-	if (signerMismatch) {
-		findings.push({ name: SpamReasonName.SignerMismatch, options: [signer] });
+	if (!dmarcDecided && signedByAnother(input)) {
+		findings.push({
+			name: SpamReasonName.SignerMismatch,
+			options: [authentication.signerDomain],
+		});
 	}
 	return findings;
 };

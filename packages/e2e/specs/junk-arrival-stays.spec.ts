@@ -35,12 +35,6 @@ test.describe("A Junk arrival no spam judge cleared", () => {
 					subject: SUBJECT,
 					from: `${SENDER_NAME} <notices@${SENDER_DOMAIN}>`,
 					body: "This one does not belong in Spam. Collect it at https://parcel-collect.test/track",
-					headers: [
-						[
-							"DKIM-Signature",
-							`v=1; a=rsa-sha256; d=${SENDER_DOMAIN}; s=s1; h=from:to; b=xxx`,
-						],
-					],
 				},
 			],
 			"Junk",
@@ -65,18 +59,15 @@ test.describe("A Junk arrival no spam judge cleared", () => {
 				items.some(
 					(item) =>
 						item.messageId === thread.messageId &&
-						item.authenticity !== undefined,
+						item.spamVerdict !== undefined &&
+						item.spamVerdict.state !== "NotChecked",
 				),
-			{
-				timeoutMs: 60_000,
-				what: `"${SUBJECT}" to be compared against its sender`,
-			},
+			{ timeoutMs: 60_000, what: `the spam check of "${SUBJECT}"` },
 		);
-		const authenticity = messages.find(
+		const verdict = messages.find(
 			(item) => item.messageId === thread.messageId,
-		)?.authenticity;
-		expect(authenticity?.fromDomain).toBe(SENDER_DOMAIN);
-		expect(authenticity?.dkimMismatch).toBe(false);
+		)?.spamVerdict;
+		expect(verdict).toMatchObject({ state: "Checked", action: "None" });
 
 		const inbox = await api.listThreads(run.inboxId);
 		expect(inbox.some((item) => item.subject === SUBJECT)).toBe(false);

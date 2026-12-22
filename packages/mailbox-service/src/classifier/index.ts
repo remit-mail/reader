@@ -1,4 +1,4 @@
-import { ClassificationLabel } from "@remit/domain-enums";
+import { AuthResultVerdict, ClassificationLabel } from "@remit/domain-enums";
 import type { ClassificationLabelValue } from "./classifier-adapter.js";
 import type { ClassifierMessage } from "./classifier-request.js";
 
@@ -26,10 +26,11 @@ export const CLASSIFIER_SAMPLE_MESSAGE: ClassifierMessage = {
 			name: "List-Unsubscribe",
 			value: "<https://fieldnotes.example/unsubscribe>",
 		},
-		{
-			name: "Authentication-Results",
-			value: "mx.example.com; dkim=pass header.d=fieldnotes.example; spf=pass",
-		},
 	],
+	authentication: {
+		dkim: AuthResultVerdict.Pass,
+		spf: AuthResultVerdict.Pass,
+		signerDomain: "fieldnotes.example",
+	},
 	text: "Hello reader,\n\nThis week we walked three stretches of the coast path and wrote up the best of them. Read on for routes, tide times and where to stop for lunch.\n\nYou receive this because you subscribed to Field Notes weekly.",
 };

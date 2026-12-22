@@ -122,7 +122,7 @@ let world: World;
 
 beforeEach(async () => {
 	const store = await openStore();
-	const account = await seedAccount(store);
+	const account = await seedAccount(store, { imapHost: "imap.gmail.com" });
 	const imap = new FakeImapServer();
 	for (const path of ["INBOX", "Junk"]) imap.addFolder(path);
 	const inbox = await seedMailbox(store, account, "INBOX");
@@ -361,6 +361,31 @@ describe("body sync with a saved classification provider", () => {
 		const sent = world.provider.requests[0].body;
 		assert.match(sent, /Contract due today/);
 		assert.match(sent, /sign the contract/);
+	});
+
+	it("sends the counted results and never the raw header", async () => {
+		await saveProvider();
+		world.reply = decision([[ClassificationLabel.Personal, 0.9]]);
+		const from = "Alex <alex@example.com>";
+		const sentFor = async (...headers: string[]): Promise<string> => {
+			const raw = Buffer.concat([
+				Buffer.from(
+					headers.map((h) => `Authentication-Results: ${h}\r\n`).join(""),
+				),
+				eml({ From: from, Subject: "Contract due today" }),
+			]);
+			await sync(bodySync(), [await arrive(raw)]);
+			return JSON.parse(world.provider.requests.at(-1)?.body ?? "{}").state;
+		};
+
+		const forged = "mx.example.com; dmarc=pass";
+		const counted = await sentFor(
+			forged,
+			"mx.google.com; dmarc=fail; spf=pass",
+		);
+		assert.match(counted, /^Authentication-Results: dmarc=fail; spf=pass$/m);
+		assert.doesNotMatch(counted, /mx\./);
+		assert.doesNotMatch(await sentFor(forged), /Authentication-Results/);
 	});
 
 	it("stores every score with whether it was confident, and files cold outreach", async () => {
@@ -615,7 +640,7 @@ const JUNK_NEWSLETTER = eml(
 		From: "Dutch Cycling Weekly <news@dutchcyclingweekly.nl>",
 		Subject: "This week in cycling",
 		"List-Unsubscribe": "<https://dutchcyclingweekly.nl/unsub>",
-		"Authentication-Results": "mx.example.com; dmarc=pass",
+		"Authentication-Results": "mx.google.com; dmarc=pass",
 		...PROVIDER_SPAM_HEADERS,
 	},
 	"Read about the spring classics.",
@@ -630,7 +655,7 @@ const JAVASCRIPT_WEEKLY = eml(
 		From: "JavaScript Weekly <jsw@peterc.org>",
 		Subject: "JavaScript Weekly",
 		"List-Unsubscribe": "<https://peterc.org/unsubscribe>",
-		"Authentication-Results": "mx.example.com; dmarc=pass",
+		"Authentication-Results": "mx.google.com; dmarc=pass",
 		...PROVIDER_SPAM_HEADERS,
 	},
 	"This week in JavaScript.",
@@ -641,7 +666,7 @@ const NODE_WEEKLY = eml(
 		From: "Node Weekly <node@cooperpress.com>",
 		Subject: "Node Weekly",
 		"List-Unsubscribe": "<https://cooperpress.com/unsubscribe>",
-		"Authentication-Results": "mx.example.com; dmarc=pass",
+		"Authentication-Results": "mx.google.com; dmarc=pass",
 		...PROVIDER_SPAM_HEADERS,
 	},
 	"This week in Node.js.",
@@ -655,7 +680,7 @@ const JUNK_PITCH = eml(
 	{
 		From: `Dana <${PITCH_SENDER}>`,
 		Subject: "Quick question about your website",
-		"Authentication-Results": "mx.example.com; dmarc=pass",
+		"Authentication-Results": "mx.google.com; dmarc=pass",
 		...PROVIDER_SPAM_HEADERS,
 	},
 	"I can get your site to page one of Google within 30 days. Interested?",
@@ -665,7 +690,7 @@ const JUNK_PHISHING = eml(
 	{
 		From: "Microsoft 365 <alert@micros0ft-secure-login.com>",
 		Subject: "Your mailbox is full",
-		"Authentication-Results": "mx.example.com; dmarc=fail",
+		"Authentication-Results": "mx.google.com; dmarc=fail",
 		...PROVIDER_SPAM_HEADERS,
 	},
 	"Verify your account now: https://micros0ft-secure-login.com/verify",
@@ -741,6 +766,53 @@ describe("body sync judges a Junk arrival as an Inbox arrival", () => {
 		assert.deepEqual(row.placementVerdict?.reasons, ["spam=clean"]);
 	});
 
+	for (const [label, imapHost, writer] of [
+		["the provider wrote no header", "imap.gmail.com", "mx.example.com"],
+		[
+			"the mail server is not a listed provider",
+			"imap.example.com",
+			"mx.google.com",
+		],
+	] as const) {
+		it(`leaves a newsletter and a known sender in Junk when ${label}`, async () => {
+			await world.store.account.update(world.account.accountId, { imapHost });
+			const known = "alex@example.com";
+			await subscribe(NEWSLETTER_SENDER);
+			await flagSender(known, {});
+			await world.store.address.incrementOutboundCount(
+				world.account.accountConfigId,
+				deriveAddressId(world.account.accountConfigId, known),
+				1,
+			);
+			const claimed = `${writer}; dmarc=pass`;
+			const messageIds = [
+				await arrive(
+					eml({
+						From: NEWSLETTER_SENDER,
+						"List-Unsubscribe": "<https://example.com/unsub>",
+						"Authentication-Results": claimed,
+					}),
+					undefined,
+					world.junk,
+				),
+				await arrive(
+					eml({ From: known, "Authentication-Results": claimed }),
+					undefined,
+					world.junk,
+				),
+			];
+
+			await sync(bodySync(false), messageIds, world.junk);
+
+			for (const messageId of messageIds) {
+				await assertLeftInJunk(messageId);
+				const row = await world.store.message.get(messageId);
+				assert.equal(row.spamVerdict?.state, "Checked");
+				assert.deepEqual(row.authResult, {});
+			}
+		});
+	}
+
 	it("keeps an unknown sender in Junk while no spam judge called it clean", async () => {
 		const messageId = await arrive(JUNK_NEWSLETTER, undefined, world.junk);
 
@@ -798,7 +870,7 @@ describe("body sync judges a Junk arrival as an Inbox arrival", () => {
 				{
 					From: senderEmail,
 					"List-Unsubscribe": "<https://example.com/unsubscribe>",
-					"Authentication-Results": "mx.example.com; dmarc=none",
+					"Authentication-Results": "mx.google.com; dmarc=none",
 				},
 				"Claim your prize now.",
 			);
