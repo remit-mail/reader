@@ -95,6 +95,7 @@ export const syncMessageBody = async (
 		address: addressService,
 		envelope: envelopeService,
 		placementMove: markerService,
+		junkRescue: junkRescueService,
 		filter: filterService,
 		messageLabel: messageLabelService,
 		storage,
@@ -182,6 +183,7 @@ export const syncMessageBody = async (
 			const placementConfig = {
 				mailboxSpecialUseService,
 				placementMoveService,
+				junkRescueService,
 			};
 
 			// A matched filter's actions (label upsert, exclusive move) apply on

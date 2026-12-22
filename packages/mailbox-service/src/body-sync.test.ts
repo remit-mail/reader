@@ -206,6 +206,7 @@ const bodySync = (wiring: Wiring = {}): BodySyncService => {
 			? {
 					mailboxSpecialUseService: store.mailboxSpecialUse,
 					placementMoveService,
+					junkRescueService: store.junkRescue,
 				}
 			: undefined,
 		wiring.filters

@@ -8,6 +8,7 @@ import { messageDataSchema } from "../schema/message-data.js";
 import {
 	accountTable,
 	envelopeTable,
+	junkRescueTable,
 	mailboxTable,
 	messageTable,
 	quarantineTable,
@@ -24,13 +25,14 @@ import {
 // this harness pushes must live on a real file (not the in-memory default) for
 // the deleter's own connection to see it. `deleteMessageSubtree` touches every
 // message-data child table, so push the full message-data schema plus the
-// account and mailbox containers, plus quarantine — the cascade deletes those
-// rows set-wise by account, so the table has to exist here too.
+// account and mailbox containers, plus the tables the cascade clears set-wise by
+// account.
 const CASCADE_SCHEMA = {
 	...messageDataSchema,
 	account: accountTable,
 	mailbox: mailboxTable,
 	quarantine: quarantineTable,
+	junkRescue: junkRescueTable,
 	syncWarning: syncWarningTable,
 };
 

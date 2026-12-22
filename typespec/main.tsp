@@ -518,6 +518,22 @@ namespace RemitApi {
   }
 
   // ============================================
+  // Sidebar Operations
+  // ============================================
+
+  @route("/sidebar")
+  namespace SidebarOperations {
+    @doc("The rows of the sidebar: the caller's labels, then the folders of every mail account of the caller, each with its unread count. Up to 500 rows a page. Pass the returned `continuationToken` to fetch the next page; keep paging until it is absent.")
+    @extension("x-amazon-apigateway-integration", APIGatewayIntegration)
+    @get
+    op listSidebar(
+      @query(#{ explode: true })
+      @continuationToken
+      continuationToken?: string,
+    ): ResultList<SidebarRow> | ValidationError | UnauthorizedError;
+  }
+
+  // ============================================
   // Smart Organize Back-Apply Operations (RFC 034 "all like these", #1278)
   // ============================================
 

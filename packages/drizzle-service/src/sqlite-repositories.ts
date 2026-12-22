@@ -29,6 +29,7 @@ import { OrganizeJobRequestRepo } from "./repos/i4-organize-job-request.js";
 import { OutboxAttachmentRepo } from "./repos/i4-outbox-attachment.js";
 import { OutboxMessageRepo } from "./repos/i4-outbox-message.js";
 import { SenderSignerStandingRepo } from "./repos/i4-sender-signer-standing.js";
+import { JunkRescueRepo } from "./repos/junk-rescue.js";
 import { LabelRepo } from "./repos/label.js";
 import { LabelMailboxRepo } from "./repos/label-mailbox.js";
 import { DrizzleMessageRepository } from "./repos/message.js";
@@ -85,6 +86,7 @@ export const composeSqliteRepositories = (
 		syncWarning: new SyncWarningRepo(mail),
 		organizeJobRequest: new OrganizeJobRequestRepo(mail.db),
 		placementMove: new MessagePlacementMoveRepo(mail.db),
+		junkRescue: new JunkRescueRepo(mail.db),
 		flagPush: new MessageFlagPushRepo(mail.db),
 		filter: new FilterRepo(app.db),
 		label: new LabelRepo(app.db),

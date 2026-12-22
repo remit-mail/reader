@@ -11,6 +11,7 @@ import {
 	addressTable,
 	bodyPartTable,
 	envelopeTable,
+	junkRescueTable,
 	mailboxLockTable,
 	mailboxTable,
 	messageFlagPushTable,
@@ -255,6 +256,12 @@ describe("runDrizzleCascadeDelete", () => {
 			createdAt: NOW,
 			updatedAt: NOW,
 		});
+		await db.insert(junkRescueTable).values({
+			junkRescueId: "junk-rescue-cascade-1",
+			accountId: ACCOUNT_ID,
+			messageIdHeader: "<rescued@example.com>",
+			createdAt: NOW,
+		});
 	});
 
 	after(async () => {
@@ -437,6 +444,13 @@ describe("runDrizzleCascadeDelete", () => {
 			).length,
 			0,
 			"quarantine rows carry the user's folder names and parser output, so account deletion must take them",
+		);
+		assert.deepEqual(
+			await db
+				.select()
+				.from(junkRescueTable)
+				.where(eq(junkRescueTable.accountId, ACCOUNT_ID)),
+			[],
 		);
 	});
 
