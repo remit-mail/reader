@@ -132,10 +132,12 @@ export class MailboxSyncService {
 	 *
 	 * @param account - Account info including accountId
 	 * @param connection - Active IMAP connection
+	 * @param repairMailboxIds - Folders that need message sync whatever STATUS says
 	 */
 	syncMailboxes = async (
 		account: SyncAccountInfo,
 		connection: IImapConnection,
+		repairMailboxIds: ReadonlySet<string>,
 	): Promise<MailboxSyncResult> => {
 		const result: MailboxSyncResult = {
 			created: 0,
@@ -240,6 +242,7 @@ export class MailboxSyncService {
 						existing,
 						mailboxInfo,
 						connection,
+						repairMailboxIds.has(existing.mailboxId),
 					).catch(async (error: unknown) => {
 						// The read only classifies the failure in hand; one that cannot
 						// answer must not replace it.
@@ -486,16 +489,19 @@ export class MailboxSyncService {
 	};
 
 	/**
-	 * Update an existing mailbox with fresh data.
-	 * Skips DB write if nothing has changed.
+	 * Bring an existing row in line with the server's STATUS. A STATUS with
+	 * nothing new confirms the stored count and stamps the folder as synced, which
+	 * is what the web client's empty-folder delete waits for.
 	 */
 	private updateMailbox = async (
 		accountId: string,
 		existing: MailboxItem,
 		mailboxInfo: FlatMailboxInfo,
 		connection: IImapConnection,
+		needsRepair: boolean,
 	): Promise<{ updated: boolean; unsynced: boolean }> => {
 		// Fetch mailbox status using STATUS command (doesn't require SELECT/EXAMINE)
+		const askedAt = Date.now();
 		const read = await connection.readMailboxStatus(mailboxInfo.fullPath);
 		if (read.outcome === "Refused") {
 			if (existing.statusRefused) return { updated: false, unsynced: false };
@@ -541,13 +547,17 @@ export class MailboxSyncService {
 			existing.deletedCount !== status.deletedCount ||
 			existing.statusRefused ||
 			specialUseChanged;
+		const unsynced =
+			hasChanges || needsRepair || isBehindServer(existing, status);
+
+		if (!unsynced) {
+			await this.mailboxService.stampUnchanged(existing, askedAt);
+		}
 
 		// Sync special-use attributes (handles migration of existing mailboxes)
 		await this.syncSpecialUseAttributes(existing.mailboxId, mailboxInfo);
 
-		if (!hasChanges) {
-			return { updated: false, unsynced: isBehindServer(existing, status) };
-		}
+		if (!hasChanges) return { updated: false, unsynced };
 
 		// Debug: log what changed
 		const changes: string[] = [];

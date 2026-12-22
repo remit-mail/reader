@@ -19,7 +19,12 @@ export interface AccountSyncAge {
  * per-mailbox fan-out that fetches messages, so a deployment whose message
  * handlers all throw keeps it fresh forever while no mail arrives.
  * `lastMessageSyncAt` is stamped at the end of a message-sync round, after the
- * fetch and the writes.
+ * fetch and the writes, or by the list sync for a folder the server has nothing
+ * new in. One quiet folder therefore keeps this fresh while another folder's
+ * job fails or waits. The doctor still reports a queue that stops delivering
+ * altogether (`queue_stalled`) and a job that reaches the dead-letter queue
+ * (`dead_letter_queue_not_empty`), but not a job waiting in a queue that still
+ * delivers other work.
  *
  * The value is the age of the newest such stamp across the account's mailboxes:
  * seconds since this account last completed a round trip that would have found
