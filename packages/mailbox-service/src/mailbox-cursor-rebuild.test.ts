@@ -9,6 +9,8 @@ import {
 const row = (over: Partial<CursorRebuildRow>): CursorRebuildRow => ({
 	messageId: "msg-1",
 	messageIdHeader: "<a@example.com>",
+	sentDate: 1_700_000_000_000,
+	rfc822Size: 100,
 	internalDate: 1_700_000_000_000,
 	uid: 10,
 	...over,
@@ -18,7 +20,9 @@ const snapshot = (
 	over: Partial<CursorRebuildSnapshot>,
 ): CursorRebuildSnapshot => ({
 	uid: 10,
-	messageId: "<a@example.com>",
+	messageIdHeader: "<a@example.com>",
+	sentDate: 1_700_000_000_000,
+	rfc822Size: 100,
 	internalDate: 1_700_000_000_000,
 	...over,
 });
@@ -50,7 +54,7 @@ describe("matchCursorRebuild", () => {
 	it("classifies a server message with no matching row as new — normal new-message sync", () => {
 		const existingRows: CursorRebuildRow[] = [];
 		const serverSnapshots = [
-			snapshot({ uid: 99, messageId: "<never-seen@example.com>" }),
+			snapshot({ uid: 99, messageIdHeader: "<never-seen@example.com>" }),
 		];
 
 		const result = matchCursorRebuild(serverSnapshots, existingRows);
@@ -87,8 +91,8 @@ describe("matchCursorRebuild", () => {
 			}),
 		];
 		const serverSnapshots = [
-			snapshot({ uid: 105, messageId: "<keep@example.com>" }),
-			snapshot({ uid: 200, messageId: "<new@example.com>" }),
+			snapshot({ uid: 105, messageIdHeader: "<keep@example.com>" }),
+			snapshot({ uid: 200, messageIdHeader: "<new@example.com>" }),
 		];
 
 		const result = matchCursorRebuild(serverSnapshots, existingRows);
@@ -110,7 +114,7 @@ describe("matchCursorRebuild", () => {
 			}),
 		];
 		const serverSnapshots = [
-			snapshot({ uid: 77, messageId: "", internalDate: 42 }),
+			snapshot({ uid: 77, messageIdHeader: "", internalDate: 42 }),
 		];
 
 		const result = matchCursorRebuild(serverSnapshots, existingRows);
@@ -134,6 +138,24 @@ describe("matchCursorRebuild", () => {
 			{ messageId: "msg-late", oldUid: 2, newUid: 50 },
 		]);
 		assert.deepEqual(result.staleMessageIds, ["msg-early"]);
+	});
+
+	it("keeps two mails that share a Message-ID on their own rows, by envelope and size", () => {
+		const existingRows = [
+			row({ messageId: "msg-small", uid: 1, rfc822Size: 100 }),
+			row({ messageId: "msg-large", uid: 2, rfc822Size: 200 }),
+		];
+		const serverSnapshots = [
+			snapshot({ uid: 50, rfc822Size: 200 }),
+			snapshot({ uid: 51, rfc822Size: 100 }),
+		];
+
+		const result = matchCursorRebuild(serverSnapshots, existingRows);
+
+		assert.deepEqual(result.matched, [
+			{ messageId: "msg-large", oldUid: 2, newUid: 50 },
+			{ messageId: "msg-small", oldUid: 1, newUid: 51 },
+		]);
 	});
 
 	it("carries the row's threadMessage ref through to the match, so the caller can rewrite ThreadMessage.uid alongside Message.uid", () => {

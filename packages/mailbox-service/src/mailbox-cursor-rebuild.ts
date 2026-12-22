@@ -1,18 +1,18 @@
+import { bareMessageId } from "@remit/data-ports/id";
+import type { MailFacts, SightedMail } from "./mail-identity.js";
+
 /**
  * Pure matching logic for the UIDVALIDITY cursor rebuild (issue #1272).
  *
- * Message identity is the Message-ID header; UIDs are cursor positions on
- * the server's axis. When UIDVALIDITY changes, the axis is gone but the
- * data isn't — this reconciles a fresh envelope-level snapshot (UID +
- * Message-ID + INTERNALDATE, no body fetch) against the rows already stored
- * for the mailbox, by identity rather than by position.
+ * UIDs are cursor positions on the server's axis. When UIDVALIDITY changes, the
+ * axis is gone but the data isn't — this reconciles a fresh envelope-level
+ * snapshot (UID, envelope, size and INTERNALDATE, no body fetch) against the
+ * rows already stored for the mailbox, by what the mail is rather than by
+ * position.
  */
 
 /** One server message from the cheap envelope-only rebuild FETCH. */
-export interface CursorRebuildSnapshot {
-	uid: number;
-	/** Raw RFC 822 Message-ID header; empty string when absent/unparseable. */
-	messageId: string;
+export interface CursorRebuildSnapshot extends SightedMail {
 	/** INTERNALDATE in epoch milliseconds. */
 	internalDate: number;
 }
@@ -37,11 +37,9 @@ export interface CursorRebuildThreadMessageRef {
 }
 
 /** One existing row for the mailbox, as needed to match it against a snapshot. */
-export interface CursorRebuildRow {
+export interface CursorRebuildRow extends MailFacts {
 	/** Our internal messageId (the Message row's primary key). */
 	messageId: string;
-	/** Raw RFC 822 Message-ID header the row was created with. */
-	messageIdHeader: string;
 	/** INTERNALDATE in epoch milliseconds. */
 	internalDate: number;
 	/** The row's currently-stored UID (on the old, invalid axis). */
@@ -60,7 +58,7 @@ export interface CursorRebuildMatch {
 }
 
 export interface CursorRebuildMatchResult {
-	/** Rows whose Message-ID matched a server message under a different UID — rewrite in place. */
+	/** Rows matched to a server message under a different UID — rewrite in place. */
 	matched: CursorRebuildMatch[];
 	/** Server UIDs with no matching row — run through normal new-message sync. */
 	newUids: number[];
@@ -84,11 +82,27 @@ const pickClosestByInternalDate = (
 	);
 };
 
+type Dated = MailFacts & { internalDate: number };
+
+const envelopeAndSizeKey = (mail: Dated): string =>
+	JSON.stringify([
+		bareMessageId(mail.messageIdHeader ?? ""),
+		mail.sentDate,
+		mail.fromEmail ?? "",
+		mail.subject ?? "",
+		mail.rfc822Size,
+	]);
+
+const messageIdOrArrivalKey = (mail: Dated): string =>
+	JSON.stringify([
+		bareMessageId(mail.messageIdHeader ?? "") || mail.internalDate,
+	]);
+
 /**
- * Match a fresh server snapshot against the mailbox's existing rows by
- * Message-ID, falling back to an exact INTERNALDATE match for the (rare)
- * messages with no usable Message-ID header on either side — mirrors the
- * same headerless fallback `message-sync.ts` already uses for threading.
+ * Match a fresh server snapshot against the mailbox's existing rows, on the
+ * envelope and size first, so two mails that share a Message-ID each keep their
+ * own row. The rest is matched on the Message-ID, or on the exact INTERNALDATE
+ * for a mail without one. Among equals the closest INTERNALDATE wins.
  *
  * Pure and side-effect free: the caller is responsible for acting on the
  * three outcomes (rewrite / new-message sync / reconcile).
@@ -97,50 +111,51 @@ export const matchCursorRebuild = (
 	serverSnapshots: CursorRebuildSnapshot[],
 	existingRows: CursorRebuildRow[],
 ): CursorRebuildMatchResult => {
-	const rowsByHeader = new Map<string, CursorRebuildRow[]>();
-	const rowsByInternalDateOnly = new Map<number, CursorRebuildRow[]>();
-
-	for (const row of existingRows) {
-		if (row.messageIdHeader) {
-			const list = rowsByHeader.get(row.messageIdHeader) ?? [];
-			list.push(row);
-			rowsByHeader.set(row.messageIdHeader, list);
-		} else {
-			const list = rowsByInternalDateOnly.get(row.internalDate) ?? [];
-			list.push(row);
-			rowsByInternalDateOnly.set(row.internalDate, list);
-		}
-	}
-
 	const consumed = new Set<string>();
-	const matched: CursorRebuildMatch[] = [];
-	const newUids: number[] = [];
+	const rowByUid = new Map<number, CursorRebuildRow>();
 
-	for (const snapshot of serverSnapshots) {
-		const candidates = snapshot.messageId
-			? (rowsByHeader.get(snapshot.messageId) ?? [])
-			: (rowsByInternalDateOnly.get(snapshot.internalDate) ?? []);
-		const row = pickClosestByInternalDate(snapshot, candidates, consumed);
-
-		if (!row) {
-			newUids.push(snapshot.uid);
-			continue;
+	for (const keyOf of [envelopeAndSizeKey, messageIdOrArrivalKey]) {
+		const rowsByKey = new Map<string, CursorRebuildRow[]>();
+		for (const row of existingRows) {
+			if (consumed.has(row.messageId)) continue;
+			const key = keyOf(row);
+			const rows = rowsByKey.get(key);
+			if (rows) rows.push(row);
+			else rowsByKey.set(key, [row]);
 		}
-
-		consumed.add(row.messageId);
-		if (row.uid !== snapshot.uid) {
-			matched.push({
-				messageId: row.messageId,
-				oldUid: row.uid,
-				newUid: snapshot.uid,
-				...(row.threadMessage ? { threadMessage: row.threadMessage } : {}),
-			});
+		for (const snapshot of serverSnapshots) {
+			if (rowByUid.has(snapshot.uid)) continue;
+			const row = pickClosestByInternalDate(
+				snapshot,
+				rowsByKey.get(keyOf(snapshot)) ?? [],
+				consumed,
+			);
+			if (!row) continue;
+			consumed.add(row.messageId);
+			rowByUid.set(snapshot.uid, row);
 		}
 	}
 
-	const staleMessageIds = existingRows
-		.filter((row) => !consumed.has(row.messageId))
-		.map((row) => row.messageId);
-
-	return { matched, newUids, staleMessageIds };
+	return {
+		matched: [...rowByUid].flatMap(([newUid, row]) =>
+			row.uid === newUid
+				? []
+				: [
+						{
+							messageId: row.messageId,
+							oldUid: row.uid,
+							newUid,
+							...(row.threadMessage
+								? { threadMessage: row.threadMessage }
+								: {}),
+						},
+					],
+		),
+		newUids: serverSnapshots
+			.map((snapshot) => snapshot.uid)
+			.filter((uid) => !rowByUid.has(uid)),
+		staleMessageIds: existingRows
+			.map((row) => row.messageId)
+			.filter((messageId) => !consumed.has(messageId)),
+	};
 };

@@ -547,10 +547,11 @@ export class FakeImapConnection implements IImapConnection {
 	): Promise<ImapEnvelopeSnapshot[]> => {
 		this.server.run("FETCH", `${this.selected} ${this.uidList(uids)} ENVELOPE`);
 		const rows = await this.fetchRows(uids);
-		return rows.map((row) => ({
-			uid: row.uid,
-			messageId: row.envelope?.messageId ?? "",
-			internalDate: row.internalDate,
+		return rows.map(({ uid, envelope, internalDate, size }) => ({
+			uid,
+			envelope,
+			internalDate,
+			size,
 		}));
 	};
 

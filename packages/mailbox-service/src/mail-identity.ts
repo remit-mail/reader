@@ -12,7 +12,7 @@ import {
 	carriesForeignUid,
 	isPlacementUnsettled,
 } from "./placement-settled.js";
-import type { ImapAddress, ImapEnvelope } from "./types.js";
+import type { ImapAddress, ImapEnvelope, ImapMessage } from "./types.js";
 
 // Some IMAP servers (e.g. Hostnet) emit these literal placeholders in the
 // ENVELOPE when they cannot parse a From header, instead of leaving the
@@ -40,8 +40,10 @@ export const isParseableEmailAddress = (
 };
 
 /** The sender address a mail is listed under; absent when the server could not parse one. */
-export const senderOf = (envelope: ImapEnvelope): string | undefined => {
-	const from = envelope.from?.[0];
+export const senderOf = (
+	envelope: ImapEnvelope | undefined,
+): string | undefined => {
+	const from = envelope?.from?.[0];
 	return isParseableEmailAddress(from)
 		? `${from?.mailbox}@${from?.host}`.toLowerCase()
 		: undefined;
@@ -84,19 +86,21 @@ export interface SightedMail extends MailFacts {
 	sentDate: number;
 }
 
-export const sightedMailOf = (msg: {
-	uid: number;
-	envelope: ImapEnvelope;
-	internalDate: Date;
-	size?: number;
-}): SightedMail => ({
-	uid: msg.uid,
-	messageIdHeader: msg.envelope.messageId,
-	sentDate: parseHeaderDate(msg.envelope.date, msg.internalDate.getTime())
-		.value,
-	fromEmail: senderOf(msg.envelope),
-	subject: msg.envelope.subject,
-	rfc822Size: msg.size ?? 0,
+export const sightedMailOf = ({
+	uid,
+	envelope,
+	internalDate,
+	size,
+}: Pick<
+	ImapMessage,
+	"uid" | "envelope" | "internalDate" | "size"
+>): SightedMail => ({
+	uid,
+	messageIdHeader: envelope?.messageId,
+	sentDate: parseHeaderDate(envelope?.date, internalDate.getTime()).value,
+	fromEmail: senderOf(envelope),
+	subject: envelope?.subject,
+	rfc822Size: size ?? 0,
 });
 
 const sameText = (a: string | undefined, b: string | undefined): boolean =>

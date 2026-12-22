@@ -18,7 +18,8 @@ import {
 const DATE = "Tue, 14 Nov 2023 22:13:20 +0000";
 const PLAIN = eml({ Date: DATE }, "the first body");
 const LOOKALIKE = eml({ Date: DATE }, "the other body");
-const NAMED = eml({ Date: DATE, "Message-ID": "<named@example.com>" });
+const SHARED = { Date: DATE, "Message-ID": "<named@example.com>" };
+const NAMED = eml(SHARED);
 
 let store: Store;
 let storage: StorageService;
@@ -189,7 +190,7 @@ describe("a Message-ID that two mails share", () => {
 				"Message-ID": "<named@example.com>",
 			}),
 		],
-		["the same Date", eml({ Date: DATE, "Message-ID": "<named@example.com>" })],
+		["the same Date", eml(SHARED, "another body")],
 	] as const) {
 		it(`gives each its own row and read state, with ${what}`, async () => {
 			const first = await arrive(inbox, NAMED);
@@ -276,4 +277,57 @@ it("leaves a mail for the next round when its body cannot be downloaded", async 
 	assert.deepEqual(await rows(), [
 		{ messageId, mailboxId: archive.mailboxId, uid: moved },
 	]);
+});
+
+describe("a UIDVALIDITY change", () => {
+	const renumber = async () => {
+		imap.renumber("INBOX", 777);
+		await sync(inbox);
+		await sync(inbox);
+	};
+
+	it("leaves every mail its row, and a flag change afterwards adds none", async () => {
+		imap.deliver(
+			"INBOX",
+			eml({ Date: DATE, "Message-ID": "<gone@example.com>" }),
+		);
+		const plain = await arrive(inbox, PLAIN);
+		const first = await arrive(inbox, NAMED);
+		const second = await arrive(inbox, eml(SHARED, "a longer body"));
+		imap.expunge("INBOX", 1);
+
+		await renumber();
+		imap.store("INBOX", [3], [MessageSystemFlag.Seen]);
+		await sync(inbox);
+
+		assert.deepEqual(
+			(await rows()).map(({ messageId, uid }) => [uid, messageId]).sort(),
+			[
+				[1, plain.messageId],
+				[2, first.messageId],
+				[3, second.messageId],
+			],
+		);
+		assert.equal(await isRead(first.messageId), false);
+		assert.equal(await isRead(second.messageId), true);
+		assert.equal(downloads(), 0);
+	});
+
+	it("leaves a mail its row while our own move is still bringing it here", async () => {
+		const { uid, messageId } = await arrive(archive, NAMED);
+		await store.message.transitionPlacement(
+			messageId,
+			{ status: "active" },
+			{
+				status: "moving",
+				mailboxId: inbox.mailboxId,
+				originalMailboxId: archive.mailboxId,
+				originalUid: uid,
+			},
+		);
+
+		await renumber();
+
+		assert.equal((await store.message.get(messageId)).status, "moving");
+	});
 });

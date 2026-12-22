@@ -673,7 +673,7 @@ export class ImapFlowConnection {
 
 	/**
 	 * Cheap envelope-only FETCH for the UIDVALIDITY cursor rebuild (#1272):
-	 * UID + Message-ID + INTERNALDATE only — no flags, no BODYSTRUCTURE, no
+	 * UID, ENVELOPE, size and INTERNALDATE only — no flags, no BODYSTRUCTURE, no
 	 * References header, no body. Deliberately lighter than {@link
 	 * fetchMessages} so a rebuild pass over a large mailbox stays cheap (epic
 	 * #1281 invariant 6).
@@ -700,7 +700,7 @@ export class ImapFlowConnection {
 
 		const fetchIterator = client.fetch(
 			uidRange,
-			{ uid: true, envelope: true, internalDate: true },
+			{ uid: true, envelope: true, internalDate: true, size: true },
 			{ uid: true },
 		);
 
@@ -726,8 +726,9 @@ export class ImapFlowConnection {
 
 			snapshots.push({
 				uid: msg.uid,
-				messageId: msg.envelope?.messageId ?? "",
+				envelope: this.convertEnvelope(msg.envelope),
 				internalDate,
+				size: msg.size ?? 0,
 			});
 		}
 

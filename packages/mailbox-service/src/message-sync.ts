@@ -49,6 +49,7 @@ import {
 	matchCursorRebuild,
 } from "./mailbox-cursor-rebuild.js";
 import { walkMimeStructure } from "./mime-walker.js";
+import { carriesForeignUid } from "./placement-settled.js";
 import type { QuarantineService } from "./quarantine.js";
 import type { SyncWarningRound, SyncWarningService } from "./sync-warning.js";
 import {
@@ -632,7 +633,7 @@ export class MessageSyncService {
 	/**
 	 * Re-key a mailbox's stored UIDs against a new UIDVALIDITY axis (#1272).
 	 *
-	 * One envelope-level pass (UID + Message-ID + INTERNALDATE, no body
+	 * One envelope-level pass (UID, envelope, size and INTERNALDATE, no body
 	 * fetches — {@link matchCursorRebuild}) matched against the rows already
 	 * stored for this mailbox:
 	 * - Match → rewrite the row's UID mapping in place; bodies and threads are
@@ -676,11 +677,12 @@ export class MessageSyncService {
 		const status = await connection.getMailboxStatus(mailboxPath);
 		const allUids = await connection.search(["ALL"]);
 		const snapshots = await connection.fetchEnvelopeSnapshots(allUids);
-		const serverSnapshots: CursorRebuildSnapshot[] = snapshots.map((s) => ({
-			uid: s.uid,
-			messageId: s.messageId,
-			internalDate: s.internalDate.getTime(),
-		}));
+		const serverSnapshots: CursorRebuildSnapshot[] = snapshots.map(
+			(snapshot) => ({
+				...sightedMailOf(snapshot),
+				internalDate: snapshot.internalDate.getTime(),
+			}),
+		);
 
 		const existingRows = await this.listExistingCursorRows(
 			accountConfigId,
@@ -848,16 +850,23 @@ export class MessageSyncService {
 	}
 
 	/**
-	 * Page through every ThreadMessage row for this mailbox, projecting just
-	 * the fields {@link matchCursorRebuild} needs. ThreadMessage (not
-	 * Message) is the read source: it already denormalizes `messageIdHeader`
-	 * and `internalDate` alongside `uid`, so this needs no per-row Envelope
-	 * lookup.
+	 * Every row whose UID is one of this mailbox's, projecting just the fields
+	 * {@link matchCursorRebuild} needs. ThreadMessage holds all of them but the
+	 * size, so this needs no per-row Envelope lookup.
+	 *
+	 * A row our own move or copy is still bringing here carries no UID of this
+	 * folder, so the new axis says nothing about it and it stays as it is: the
+	 * move writes the UID (imap-mutations R2, reconcile).
 	 */
 	private async listExistingCursorRows(
 		accountConfigId: string,
 		mailboxId: string,
 	): Promise<CursorRebuildRow[]> {
+		const placed = new Map(
+			(await this.messageService.listAllByMailbox(mailboxId))
+				.filter((row) => row.uid > 0 && !carriesForeignUid(row))
+				.map((row) => [row.messageId, row]),
+		);
 		const rows: CursorRebuildRow[] = [];
 		let continuationToken: string | undefined;
 
@@ -870,6 +879,8 @@ export class MessageSyncService {
 					attributes: [
 						"messageId",
 						"messageIdHeader",
+						"fromEmail",
+						"subject",
 						"internalDate",
 						"uid",
 						"accountConfigId",
@@ -884,9 +895,15 @@ export class MessageSyncService {
 				},
 			);
 			for (const row of result.items) {
+				const message = placed.get(row.messageId);
+				if (!message) continue;
 				rows.push({
 					messageId: row.messageId,
-					messageIdHeader: row.messageIdHeader ?? "",
+					messageIdHeader: row.messageIdHeader,
+					sentDate: row.sentDate,
+					fromEmail: row.fromEmail,
+					subject: row.subject,
+					rfc822Size: message.rfc822Size,
 					internalDate: row.internalDate,
 					uid: row.uid,
 					// Carried so a match can also rewrite ThreadMessage.uid (a normal
