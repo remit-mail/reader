@@ -1091,21 +1091,22 @@ export class MessageSyncService {
 				return { kind: "saved", uid, rows: [], bodyless: [], isNew: false };
 			case "Known": {
 				const written: SyncedMessage[] = [];
-				const bodyless = identity.rows
-					.filter((row) => !row.bodyStorageKey)
-					.map(({ messageId }) => ({ messageId, uid }));
+				const bodyless: SyncedMessage[] = [];
 				let waiting = false;
-				for (const { messageId, status } of identity.rows) {
+				for (const { messageId, status, bodyStorageKey } of identity.rows) {
 					const listed = await this.applyFlagsTo(round, messageId, msg.flags);
-					if (listed && known === "FlagsOnly") continue;
 					// A permanent delete of the release before took its row off the list.
 					// The worker gives that delete back, and only then it is listed again.
 					if (!listed && status === MessageStatus.deleting) continue;
-					if (await this.saveMessage(round, msg, messageId, { kind: "Keep" })) {
+					if (!listed || known === "Rewrite") {
+						const claim = { kind: "Keep" } as const;
+						if (!(await this.saveMessage(round, msg, messageId, claim))) {
+							waiting = true;
+							continue;
+						}
 						written.push({ messageId, uid });
-					} else {
-						waiting = true;
 					}
+					if (!bodyStorageKey) bodyless.push({ messageId, uid });
 				}
 				return waiting
 					? { kind: "waiting", uid }

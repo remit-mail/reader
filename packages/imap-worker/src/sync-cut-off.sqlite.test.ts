@@ -99,13 +99,13 @@ const round = (w: World, mailboxId: string, steps: number) => {
 const isBodyJob = (job: Record<string, unknown>) =>
 	job.type === "SYNC_MESSAGE_BODY";
 
+const bodyJobsFor = (w: World, mailboxId: string) =>
+	w.queued().filter((job) => isBodyJob(job) && job.mailboxId === mailboxId);
+
 /** The mails the server holds in the folder that are not listed with a body job. */
 const lostUids = async (w: World, mailboxId: string): Promise<number[]> => {
 	const queued = new Set(
-		w
-			.queued()
-			.filter(isBodyJob)
-			.flatMap((job) => job.messageIds as string[]),
+		bodyJobsFor(w, mailboxId).flatMap((job) => job.messageIds as string[]),
 	);
 	const { fullPath } = await w.client.mailbox.get(
 		w.account.accountId,
@@ -237,7 +237,7 @@ it("leaves the cursor alone when another round took the folder while it waited f
 
 	await w.sync(mailboxId);
 
-	assert.equal(w.queued().filter(isBodyJob).length, 1);
+	assert.equal(bodyJobsFor(w, mailboxId).length, 1);
 	const { highWaterMarkUid } = await w.client.mailbox.get(accountId, mailboxId);
 	assert.equal(highWaterMarkUid, 0);
 });
@@ -261,10 +261,11 @@ const heldFolder = async (w: World, phase: "Listing" | "Changes") => {
 	return mailboxId;
 };
 
+/** How many body jobs these rounds queued. */
 const bodyJobs = async (w: World, mailboxId: string, rounds: number) => {
-	const before = w.queued().length;
+	const before = bodyJobsFor(w, mailboxId).length;
 	for (let next = 0; next < rounds; next += 1) await w.sync(mailboxId);
-	return w.queued().slice(before).filter(isBodyJob).length;
+	return bodyJobsFor(w, mailboxId).length - before;
 };
 
 describe("a folder whose cursor is held by one mail", () => {

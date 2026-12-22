@@ -5,6 +5,7 @@ import { deriveAddressId, deriveCopyMessageId } from "@remit/data-ports/id";
 import {
 	MailboxCursorState,
 	MessageKeywordFlag,
+	MessageStatus,
 	MessageSystemFlag,
 } from "@remit/domain-enums";
 import type { StorageService } from "@remit/storage-service";
@@ -919,6 +920,27 @@ describe("CHANGEDSINCE picks up what another client changed", () => {
 			(await stored(inbox)).highestModseq,
 			imap.highestModseq("INBOX").toString(),
 		);
+	});
+
+	it("queues no body job for a mail that a permanent delete took off the list", async () => {
+		const {
+			uids: [uid],
+			messages: [message],
+		} = await seeded();
+		await store.message.transitionPlacement(
+			message.messageId,
+			{},
+			{ status: MessageStatus.deleting },
+		);
+		await store.threadMessage.deleteMany([await threadOf(message.messageId)]);
+		imap.store("INBOX", [uid], [MessageSystemFlag.Seen]);
+
+		const queued: number[] = [];
+		await sync(inbox, 50, async (messages) => {
+			queued.push(...messages.map((row) => row.uid));
+		});
+
+		assert.deepEqual(queued, []);
 	});
 
 	it("moves no watermark when the fetch dropped a row, then applies it", async () => {
