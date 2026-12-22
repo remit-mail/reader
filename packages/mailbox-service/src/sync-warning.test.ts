@@ -59,7 +59,12 @@ const syncHeaders = (
 		silentLog,
 		store.flagPush,
 		store.messageFlag,
-	).syncMessages(inbox.mailboxId, account.accountId, account.accountConfigId);
+	).syncMessages(
+		inbox.mailboxId,
+		account.accountId,
+		account.accountConfigId,
+		async () => {},
+	);
 
 const syncBody = (messageId: string, source: FakeImapConnection) =>
 	new BodySyncService(

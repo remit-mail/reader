@@ -286,6 +286,7 @@ export {
 export {
 	type ImapConnectionFactory,
 	MessageSyncService,
+	type QueueBodies,
 	type SyncedMessage,
 	type SyncMessagesResult,
 } from "./message-sync.js";

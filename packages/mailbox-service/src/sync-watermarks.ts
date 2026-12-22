@@ -155,6 +155,8 @@ export interface ChangeCursorAdvanceInput {
 
 export interface ChangeCursorAdvance {
 	cursor: ChangeCursor;
+	/** The changes the cursor moved past; no later round is served them again. */
+	passed: ImapMessage[];
 	/** True when changes remain that this round did not process. */
 	hasMore: boolean;
 }
@@ -202,6 +204,7 @@ export const advanceChangeCursor = ({
 		const caughtUp = ordered.length === 0 && serverModseq > cursor.modseq;
 		return {
 			cursor: caughtUp ? { modseq: serverModseq, group: 0n, uid: 0 } : cursor,
+			passed: applied,
 			hasMore,
 		};
 	}
@@ -216,13 +219,18 @@ export const advanceChangeCursor = ({
 				group: 0n,
 				uid: 0,
 			},
+			passed: applied,
 			hasMore,
 		};
 	}
 
 	const nextModseq = parseModseq(next.modseq);
 	if (nextModseq > lastModseq) {
-		return { cursor: { modseq: lastModseq, group: 0n, uid: 0 }, hasMore };
+		return {
+			cursor: { modseq: lastModseq, group: 0n, uid: 0 },
+			passed: applied,
+			hasMore,
+		};
 	}
 
 	// Stopped inside a group. Everything below it was applied — the round works
@@ -240,6 +248,7 @@ export const advanceChangeCursor = ({
 	const fetchFrom = nextModseq > 0n ? nextModseq - 1n : 0n;
 	return {
 		cursor: { modseq: fetchFrom, group: nextModseq, uid: last.uid },
+		passed: applied,
 		hasMore,
 	};
 };
