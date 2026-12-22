@@ -546,7 +546,11 @@ model DeleteMessagesInput {
   @maxItems(100)
   messageIds: UUID[];
 
-  @doc("Permanently delete instead of moving to Trash. Default: false")
+  @doc("""
+    Erase the messages for good, whichever folder they are in, instead of moving them to Trash. Default: false.
+    
+    Without it a message already in Trash stays there and counts in `failureCount`.
+    """)
   permanent?: boolean;
 }
 

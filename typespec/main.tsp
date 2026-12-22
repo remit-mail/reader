@@ -1549,7 +1549,7 @@ namespace RemitApi {
       | ForbiddenError
       | UnauthorizedError;
 
-    @doc("Delete messages (move to Trash or permanent delete)")
+    @doc("Move messages to Trash, or erase them when `permanent` is true")
     @extension("x-amazon-apigateway-integration", APIGatewayIntegration)
     @post
     @route("/delete")

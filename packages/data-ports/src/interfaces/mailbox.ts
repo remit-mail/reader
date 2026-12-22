@@ -32,6 +32,13 @@ export interface IMailboxRepository {
 		remove?: string[],
 	): Promise<MailboxItem>;
 	/**
+	 * Stamp a folder the mail server holds nothing new in as synced at `at`, as
+	 * one conditional write. Message sync runs beside the mailbox sweep, so this
+	 * writes nothing once the row has another path, cursor state or
+	 * `lastMessageSyncAt` than `seen`. Every message-sync result moves that stamp.
+	 */
+	stampUnchanged(seen: MailboxItem, at: number): Promise<void>;
+	/**
 	 * Move one folder's mutation state from the state the caller read to the
 	 * state it decided on, as one conditional write
 	 * (docs/architecture/folder-rename-and-delete.md D3). The only writer of

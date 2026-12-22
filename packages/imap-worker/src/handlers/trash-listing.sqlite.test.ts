@@ -33,7 +33,6 @@ const trashThroughReader = async (): Promise<{
 		w.account.accountConfigId,
 		messageId,
 		w.account.accountId,
-		{ toTrash: true },
 	);
 	const event = w.queued().find(isMessageDelete);
 	assert.ok(event, "the delete enqueued a MESSAGE_DELETE");

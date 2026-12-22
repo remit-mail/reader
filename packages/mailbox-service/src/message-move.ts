@@ -45,11 +45,12 @@ import {
 import { restoreSourcePlacement } from "./restore-source-placement.js";
 
 /**
- * What a delete batch did not claim. A row whose placement changed between the
- * read that decided this delete and the mark that recorded it belongs to
- * whoever changed it (docs/architecture/imap-mutations.md R3), so this delete
- * leaves it alone — and says which, because the client removed it optimistically
- * and a row that reappears unexplained is a failure the user cannot act on.
+ * What a delete batch left alone: a row whose placement changed between the
+ * read that decided this delete and the mark that recorded it, which belongs to
+ * whoever changed it (docs/architecture/imap-mutations.md R3), and a row
+ * already in Trash that the caller did not ask to erase. Named because the
+ * client removed it optimistically, and a row that reappears unexplained is a
+ * failure the user cannot act on.
  */
 export interface DeleteMessagesOutcome {
 	refusedMessageIds: string[];
@@ -175,8 +176,7 @@ export class StaleTrashAppointmentError extends FolderRoleUnresolvedError {
 
 /**
  * A folder resolves as Trash by its name alone. Enough to move mail into,
- * never enough to expunge — raised by Empty Trash and by a delete that would
- * expunge a message already sitting in that folder.
+ * never enough to empty — raised by Empty Trash.
  */
 export class UnconfirmedTrashMailboxError extends FolderRoleUnresolvedError {
 	name = "UnconfirmedTrashMailboxError";
@@ -228,9 +228,7 @@ export const requireTrashMailbox = <T>(
  * Options for delete operations
  */
 export interface DeleteOptions {
-	/** Move to Trash instead of permanent delete. Default: true */
-	toTrash?: boolean;
-	/** Permanently delete even if in Trash. Default: false */
+	/** Erase the messages, whichever folder they are in, instead of moving them to Trash. Default: false */
 	permanent?: boolean;
 }
 
@@ -273,29 +271,33 @@ export class MessageMoveService {
 	 *
 	 * @param messageId - Message to delete
 	 * @param accountId - Account ID
-	 * @param options - Delete options (toTrash, permanent)
+	 * @param options - Delete options (permanent)
 	 */
 	deleteMessage = async (
 		accountConfigId: string,
 		messageId: string,
 		accountId: string,
-		options: DeleteOptions = { toTrash: true },
+		options: DeleteOptions = {},
 	): Promise<DeleteMessagesOutcome> =>
 		this.deleteMessages(accountConfigId, [messageId], accountId, options);
 
 	/**
 	 * Delete multiple messages using batch operations.
-	 * By default moves to Trash, unless permanent is specified or already in Trash.
+	 *
+	 * Moves them to Trash unless `permanent` is set. A message already in Trash
+	 * is then refused, never erased: the caller's list can be older than the row,
+	 * so a message another client trashed still shows in the inbox it was deleted
+	 * from, and being in Trash says nothing about what the user asked for.
 	 *
 	 * @param messageIds - Messages to delete
 	 * @param accountId - Account ID
-	 * @param options - Delete options (toTrash, permanent)
+	 * @param options - Delete options (permanent)
 	 */
 	deleteMessages = async (
 		accountConfigId: string,
 		messageIds: string[],
 		accountId: string,
-		options: DeleteOptions = { toTrash: true },
+		options: DeleteOptions = {},
 	): Promise<DeleteMessagesOutcome> => {
 		if (messageIds.length === 0) return { refusedMessageIds: [] };
 
@@ -322,16 +324,13 @@ export class MessageMoveService {
 		// their mail instead is unrecoverable and answers a question nobody put
 		// to them. Thrown before any local write or event, so the server and the
 		// projection are both left untouched.
-		const wantsPermanentDelete =
-			options.permanent === true || options.toTrash === false;
-
-		const trashResolution = wantsPermanentDelete
-			? null
-			: await this.mailboxSpecialUseService.resolveTrashRole(accountId);
-
-		const trashGate = trashResolution
-			? trashMailboxAt(trashResolution, "resolved")
-			: null;
+		const trashGate =
+			options.permanent === true
+				? null
+				: trashMailboxAt(
+						await this.mailboxSpecialUseService.resolveTrashRole(accountId),
+						"resolved",
+					);
 
 		if (trashGate && !trashGate.allowed) {
 			this.log.error(
@@ -343,33 +342,6 @@ export class MessageMoveService {
 
 		const trashMailbox = trashGate ? trashGate.mailbox : null;
 
-		// A message already sitting in the folder resolved as Trash deletes by
-		// expunging it, not by moving it — the same unrecoverable act Empty
-		// Trash performs: appointment, flag or a unique detected name. An
-		// ambiguous proposal ("resolved") only permits filing retrievable mail.
-		// Checked once, before any local write, so a batch that touches such a message is refused whole rather
-		// than partially expunged.
-		if (!wantsPermanentDelete && trashResolution && trashMailbox) {
-			const deletesInPlace = messages.some(
-				(message) => message.mailboxId === trashMailbox.mailboxId,
-			);
-
-			if (deletesInPlace) {
-				const confirmedTrashGate = trashMailboxAt(trashResolution, "confirmed");
-				if (!confirmedTrashGate.allowed) {
-					this.log.error(
-						{
-							accountId,
-							messageCount: messages.length,
-							reason: confirmedTrashGate.reason,
-						},
-						"Refused to delete: this account's Trash is not confirmed",
-					);
-					throw trashRefusal(confirmedTrashGate.reason, accountId);
-				}
-			}
-		}
-
 		// Group messages by operation type
 		type DeleteEntry = {
 			messageId: string;
@@ -379,10 +351,9 @@ export class MessageMoveService {
 		const moveToTrashMessages: DeleteEntry[] = [];
 		const permanentDeleteMessages: DeleteEntry[] = [];
 
-		// Rows whose placement changed between the read above and the mark below,
-		// so this delete never claimed them. Reported rather than skipped in
-		// silence: the client removed them optimistically, and a row that
-		// reappears with nothing said is the dead-button failure again (#1229).
+		// Rows this delete never claimed. Reported rather than skipped in silence:
+		// the client removed them optimistically, and a row that reappears with
+		// nothing said is the dead-button failure again (#1229).
 		const refused: string[] = [];
 
 		for (const message of messages) {
@@ -402,9 +373,14 @@ export class MessageMoveService {
 				continue;
 			}
 
-			const isInTrash =
-				trashMailbox !== null && message.mailboxId === trashMailbox.mailboxId;
-			const shouldMoveToTrash = trashMailbox !== null && !isInTrash;
+			if (message.mailboxId === trashMailbox?.mailboxId) {
+				refused.push(message.messageId);
+				this.log.info(
+					{ accountId, messageId: message.messageId },
+					"Refused delete: this message is already in Trash and the request did not ask to erase it",
+				);
+				continue;
+			}
 
 			const entry = {
 				messageId: message.messageId,
@@ -415,7 +391,7 @@ export class MessageMoveService {
 				},
 			};
 
-			if (shouldMoveToTrash) {
+			if (trashMailbox) {
 				moveToTrashMessages.push(entry);
 			} else {
 				permanentDeleteMessages.push(entry);
