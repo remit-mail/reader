@@ -87,6 +87,7 @@ The folder list returns `deleting`, `pending` and `failed` rows with `syncStatus
 | Dependent | Choice | Why |
 | --- | --- | --- |
 | A filter, move or role appointment binding to a folder | **Wait** — the API refuses a target that is not `synced` (422) | A dangling reference is permanent; blocking costs seconds. |
+| A config import binding a filter, role or folder setting to a folder it names by path | **Wait** while the folder is `pending` or `deleting`; bind once it is `synced`, `failed-rename` or `failed-delete`. A `failed` row that no sync has read from the server yet waits for the next one. Only a missing row means the create was refused (D7) | Nobody is there to retry or dismiss a refused change for the import, and the server still holds the folder at `fullPath`. |
 | `MESSAGE_MOVE`, `MESSAGE_COPY`, `MESSAGE_DELETE`, `EMPTY_TRASH` | **Reconcile** — resolve the path from the row at execution time instead of the event payload | A rename settling between enqueue and execution would leave a payload path that has moved. Under D2 the row's path is always server-valid. |
 | `FLAG_PUSH`, `PLACEMENT_MOVE_PUSH`, `APPEND_SENT_MESSAGE` | **Immune** — resolve the path from the row | `APPEND_SENT_MESSAGE` can still append into a `deleting` folder; the mail is lost with the folder, which is the user's own instruction. |
 | `account-export` | **Immune** — keys export object paths on `fullPath`, which D2 keeps confirmed | An export taken mid-rename names the folder by the path the server held when it ran. |

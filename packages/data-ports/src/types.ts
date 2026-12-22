@@ -364,10 +364,6 @@ export type CreateConfigImportInput = Omit<
 	completedAt?: ConfigImportItem["completedAt"];
 };
 
-export type UpdateConfigImportInput = Partial<
-	Pick<ConfigImportItem, "state" | "unresolvedRefs" | "completedAt">
->;
-
 export type UpsertAccountSettingInput = {
 	accountConfigId: string;
 	name: string;

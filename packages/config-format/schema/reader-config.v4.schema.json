@@ -8,7 +8,7 @@
 		},
 		"schemaVersion": {
 			"type": "number",
-			"const": 3
+			"const": 4
 		},
 		"generator": {
 			"type": "object",
@@ -421,6 +421,57 @@
 							}
 						]
 					},
+					"status": {
+						"anyOf": [
+							{
+								"oneOf": [
+									{
+										"type": "object",
+										"properties": {
+											"state": {
+												"type": "string",
+												"enum": [
+													"Active",
+													"Expired"
+												]
+											}
+										},
+										"required": [
+											"state"
+										],
+										"additionalProperties": false
+									},
+									{
+										"type": "object",
+										"properties": {
+											"state": {
+												"type": "string",
+												"const": "Disabled"
+											},
+											"disabledReason": {
+												"type": "string",
+												"enum": [
+													"UserDisabled",
+													"AwaitingFolder",
+													"FolderCreateFailed",
+													"FolderMissing"
+												]
+											}
+										},
+										"required": [
+											"state",
+											"disabledReason"
+										],
+										"additionalProperties": false
+									}
+								]
+							},
+							{
+								"type": "null"
+							}
+						],
+						"description": "Whether the filter runs, and why not when it is Disabled. Null means the file does not say, because it was written before v4 recorded it."
+					},
 					"rule": {
 						"type": "object",
 						"properties": {
@@ -490,6 +541,7 @@
 					"name",
 					"scope",
 					"expiresAt",
+					"status",
 					"rule",
 					"priority",
 					"stop",
@@ -999,6 +1051,6 @@
 			]
 		}
 	},
-	"$id": "https://schemas.remit.email/reader-config.v3.schema.json",
-	"title": "reader configuration document, v3"
+	"$id": "https://schemas.remit.email/reader-config.v4.schema.json",
+	"title": "reader configuration document, v4"
 }

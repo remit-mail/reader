@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { ConfigVersionError } from "./errors.js";
+import { ConfigMalformedError, ConfigVersionError } from "./errors.js";
 import { readGoldenConfigDocument } from "./fixtures.js";
 import {
 	type ConfigMigration,
@@ -71,6 +71,36 @@ test("v2 lifts to v3 by turning each filter's clauses into a rule", () => {
 			},
 		],
 	});
+});
+
+test("v3 lifts to v4 by marking each filter's status unknown", () => {
+	const lifted = liftToCurrentVersion(
+		{ schemaVersion: 3, filters: [{ name: "GitHub" }] },
+		3,
+		configMigrations,
+		4,
+	);
+
+	assert.deepEqual(lifted, {
+		schemaVersion: 4,
+		filters: [{ name: "GitHub", status: null }],
+	});
+});
+
+test("a document whose filters no migration can read is malformed", () => {
+	for (const schemaVersion of [1, 2, 3]) {
+		assert.throws(
+			() =>
+				readConfigDocument({
+					...(readGoldenConfigDocument() as Record<string, unknown>),
+					schemaVersion,
+					filters: null,
+				}),
+			(error: unknown) =>
+				error instanceof ConfigMalformedError &&
+				error.message.includes("filters"),
+		);
+	}
 });
 
 test("a document already at the current version passes through untouched", () => {
