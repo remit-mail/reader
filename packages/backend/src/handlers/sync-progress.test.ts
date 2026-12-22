@@ -169,6 +169,7 @@ const mailboxRow = (
 	lastMessageSyncAt: 1_700_000_000_000,
 	initialSyncCompletedAt: 1_700_000_000_001,
 	messageCount: 10,
+	unseenCount: 4,
 	lastSyncUid: 1,
 	highWaterMarkUid: 100,
 	...overrides,

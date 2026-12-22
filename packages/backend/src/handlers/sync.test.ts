@@ -5,9 +5,16 @@ import {
 	type RecordingQueue,
 	recordingQueue,
 } from "@remit/data-ports/recording-queue";
+import { SyncPhase } from "@remit/domain-enums";
+import { MailboxSyncService } from "@remit/mailbox-service";
+import {
+	eml,
+	FakeImapServer,
+} from "@remit/mailbox-service/test-helpers/fake-imap";
 import {
 	openStore,
 	seedAccount,
+	silentLog,
 } from "@remit/mailbox-service/test-helpers/test-store";
 import { testApiConfig } from "../config/test-config.js";
 import { serveApi } from "../serve.js";
@@ -100,5 +107,56 @@ describe("POST /accounts/{accountId}/sync", () => {
 
 		assert.equal(response.status, 500);
 		assert.equal(queue.sent.length, 1);
+	});
+});
+
+describe("GET /accounts/{accountId}/sync/status", () => {
+	const setupInbox = async (t: TestContext) => {
+		const { accountId, store, getStatus } = await setupSync(
+			t,
+			recordingQueue(),
+		);
+		const imap = new FakeImapServer();
+		imap.addFolder("INBOX");
+		imap.deliver("INBOX", eml({}));
+		imap.deliver("INBOX", eml({}));
+		const sweep = () =>
+			new MailboxSyncService(
+				store.mailbox,
+				store.mailboxSpecialUse,
+				silentLog,
+			).syncMailboxes({ accountId }, imap.connection(), new Set());
+		const inboxUnseen = async () => {
+			const { mailboxes } = (await (await getStatus()).json()) as {
+				mailboxes: { fullPath: string; unseenCount?: number }[];
+			};
+			return mailboxes.find(({ fullPath }) => fullPath === "INBOX")
+				?.unseenCount;
+		};
+		return { accountId, store, imap, sweep, inboxUnseen };
+	};
+
+	it("reports a folder's new unread count after its mail was read on another device", async (t) => {
+		const { imap, sweep, inboxUnseen } = await setupInbox(t);
+		await sweep();
+		assert.equal(await inboxUnseen(), 2);
+
+		imap.store("INBOX", [1], ["\\Seen"]);
+		await sweep();
+
+		assert.equal(await inboxUnseen(), 1);
+	});
+
+	it("reports the unread count a failed attempt saved, before and after the retry", async (t) => {
+		const { accountId, store, sweep, inboxUnseen } = await setupInbox(t);
+		await sweep();
+		const [inbox] = await store.mailbox.listAllByAccount(accountId);
+		assert.ok(inbox);
+		await store.mailbox.update(accountId, inbox.mailboxId, { unseenCount: 1 });
+
+		for (const syncPhase of [SyncPhase.error, SyncPhase.complete]) {
+			await store.account.update(accountId, { syncPhase });
+			assert.equal(await inboxUnseen(), 1);
+		}
 	});
 });
