@@ -13,6 +13,7 @@ import {
 import {
 	couldBeSameMail,
 	isSameEnvelopeAndSize,
+	type SightedMail,
 	sightedMailOf,
 } from "./mail-identity.js";
 import type { IImapConnection } from "./types.js";
@@ -120,19 +121,16 @@ export const isStoredMailAt = async (
  * leaves doubt. Read-only (EXAMINE, not SELECT) — a verification probe, never a
  * write.
  *
- * A UID that another row lists is another copy, and is never the answer. Of the
- * rest it answers the HIGHEST: uids ascend with arrival inside a UIDVALIDITY, so
+ * A mail that another row lists is that row's, and is never the answer. A row
+ * that lists the UID of a mail it does not describe is stale, and lists nothing.
+ * Of the rest it answers the HIGHEST: uids ascend with arrival inside a UIDVALIDITY, so
  * a copy that has just landed outranks every copy of the same mail the folder
  * already held (issue #1122). Where nothing was delivered, the highest is simply
  * the newest copy that was there before, and a caller that has not ruled that
  * case out binds itself to that one.
  */
 export const mailFinderFor =
-	(
-		deps: FindMailDeps,
-		account: AccountScope,
-		messageId: string,
-	): MailFinder =>
+	(deps: FindMailDeps, account: AccountScope, messageId: string): MailFinder =>
 	async (connection, { mailboxId, fullPath, uidValidity }) => {
 		const row = await recognisableMail(deps, account, messageId);
 		if (row === undefined) return { kind: "Unsearchable" };
@@ -148,34 +146,28 @@ export const mailFinderFor =
 						["SMALLER", row.rfc822Size + 1],
 					],
 		);
-		const listed =
-			mailboxId !== undefined &&
-			box.uidvalidity === uidValidity &&
-			uids.length > 0
-				? (await deps.messageService.listByUids(mailboxId, uids)).filter(
-						(other) => other.messageId !== messageId,
-					)
-				: [];
-		// A row with another mail's envelope has a stale UID, and lists no copy.
-		const copies =
-			listed.length > 0
-				? await deps.messageService.listIdentityCandidates(
-						account.accountConfigId,
-						account.accountId,
-						[],
-						listed.map((other) => other.messageId),
-					)
-				: [];
-		const others = new Set(
-			copies.flatMap((copy) =>
-				isSameEnvelopeAndSize(copy, row) ? [copy.uid] : [],
-			),
-		);
-		const unlisted = uids.filter((uid) => !others.has(uid));
-		if (unlisted.length === 0) return { kind: "Absent" };
+		if (uids.length === 0) return { kind: "Absent" };
 
-		const hits = await connection.fetchEnvelopeSnapshots(unlisted);
-		if (hits.filter((hit) => hit.envelope).length < unlisted.length) {
+		const others =
+			mailboxId !== undefined && box.uidvalidity === uidValidity
+				? await deps.messageService.listByUids(mailboxId, uids)
+				: [];
+		const facts = await deps.messageService.listIdentityCandidates(
+			account.accountConfigId,
+			account.accountId,
+			[],
+			others.map((other) => other.messageId),
+		);
+		const isOthersMail = (mail: SightedMail): boolean =>
+			facts.some(
+				(other) =>
+					other.messageId !== messageId &&
+					other.uid === mail.uid &&
+					isSameEnvelopeAndSize(mail, other),
+			);
+
+		const hits = await connection.fetchEnvelopeSnapshots(uids);
+		if (hits.filter((hit) => hit.envelope).length < uids.length) {
 			throw new Error(
 				`FETCH returned no envelope for some of the mail found in ${fullPath}`,
 			);
@@ -183,7 +175,7 @@ export const mailFinderFor =
 		let unclear = false;
 		for (const hit of hits.sort((a, b) => b.uid - a.uid)) {
 			const mail = sightedMailOf(hit);
-			if (!couldBeSameMail(mail, row)) continue;
+			if (!couldBeSameMail(mail, row) || isOthersMail(mail)) continue;
 			if (named && isSameEnvelopeAndSize(mail, row)) {
 				return { kind: "Found", uid: hit.uid };
 			}
@@ -191,6 +183,9 @@ export const mailFinderFor =
 				connection.fetchMessageBody(hit.uid),
 			);
 			if (match.kind === "Same") return { kind: "Found", uid: hit.uid };
+			if (match.kind === "MailGone") {
+				throw new Error(`FETCH returned no body for a mail in ${fullPath}`);
+			}
 			if (named && match.kind === "Different") unclear = true;
 		}
 		return unclear ? { kind: "Unclear" } : { kind: "Absent" };

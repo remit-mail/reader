@@ -638,7 +638,8 @@ export class MessageSyncService {
 	 * this mailbox gave out, the ones a move or delete of our own is taking out of
 	 * it included:
 	 * - Match → rewrite the row's UID in place, and nothing else: a mutation in
-	 *   flight stays in flight and goes to the server with the new UID.
+	 *   flight stays in flight and goes to the server with the new UID. A row
+	 *   that lost its listing is synced as well, which lists it again.
 	 * - Server message with no row → normal new-message sync (the same
 	 *   `trySaveMessage` pipeline the regular batch sync uses), newest first and
 	 *   at most `batchSize` of them. The rest stay below `lastSyncUid`, so the
@@ -1127,8 +1128,8 @@ export class MessageSyncService {
 				for (const { messageId, status } of identity.rows) {
 					const listed = await this.applyFlagsTo(round, messageId, msg.flags);
 					if (listed && known === "FlagsOnly") continue;
-					// A permanent delete takes the row off the list first. Listing it
-					// again would undo that before the mail server heard of it.
+					// A permanent delete of the release before took its row off the list.
+					// The worker gives that delete back, and only then it is listed again.
 					if (!listed && status === MessageStatus.deleting) continue;
 					outcome = landed(
 						messageId,

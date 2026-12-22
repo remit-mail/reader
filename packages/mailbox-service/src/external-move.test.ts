@@ -130,6 +130,7 @@ describe("whether a mail left the folder its row points at", () => {
 		for (const [verb, error] of [
 			["EXAMINE", new Error("connection lost")],
 			["EXAMINE", imapError("UNAVAILABLE", "try again later")],
+			["EXAMINE", imapError("", "try again later")],
 			["SEARCH", new Error("connection lost")],
 		] as const) {
 			imap.failNext[verb] = error;

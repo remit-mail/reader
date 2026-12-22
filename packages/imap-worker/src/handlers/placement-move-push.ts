@@ -336,7 +336,11 @@ export const handlePlacementMovePush = async (
 							findMail,
 						);
 					// A row that a cursor rebuild left without a UID has no command to send.
-					const search = { connection: rawConnection, mailboxService, findMail };
+					const search = {
+						connection: rawConnection,
+						mailboxService,
+						findMail,
+					};
 					const outcome: MoveOutcome =
 						uid > 0
 							? await attempt()

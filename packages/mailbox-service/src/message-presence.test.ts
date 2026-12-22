@@ -42,7 +42,10 @@ describe("isMessageGoneFromOpenMailbox", () => {
 	});
 
 	it("concludes nothing for a row a rebuild left without a uid", async () => {
-		assert.equal(await isMessageGoneFromOpenMailbox(buildProbe([], []), 0), false);
+		assert.equal(
+			await isMessageGoneFromOpenMailbox(buildProbe([], []), 0),
+			false,
+		);
 	});
 
 	it("asks the server for the uid it is about to reconcile", async () => {

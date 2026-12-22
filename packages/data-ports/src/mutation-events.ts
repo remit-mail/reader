@@ -20,7 +20,7 @@ export interface MessageDeleteEventV3 extends MutationEventBase {
 	 * The folder's UIDVALIDITY when this event was sent. The uid names the mail
 	 * only under this value. A permanent delete whose event was lost is sent
 	 * again with the value the folder has by then, and the worker still erases
-	 * only a mail with the Message-ID and the size Remit stored. An event without
+	 * only the mail it recognises as the row's own. An event without
 	 * the value erases nothing: one queued before the field existed, or one
 	 * re-sent for a row that Empty Trash marked.
 	 */

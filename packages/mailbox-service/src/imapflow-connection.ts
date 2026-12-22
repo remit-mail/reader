@@ -381,8 +381,8 @@ export class ImapFlowConnection {
 		this.ensureConnected();
 
 		const mailboxes = await this.client?.list();
-		if (!mailboxes) {
-			return [];
+		if (!Array.isArray(mailboxes)) {
+			throw new Error("IMAP LIST failed");
 		}
 		const result: FlatMailboxInfo[] = [];
 

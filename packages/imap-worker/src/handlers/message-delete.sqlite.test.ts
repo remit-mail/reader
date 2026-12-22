@@ -156,6 +156,16 @@ describe("a move to Trash", () => {
 		assert.equal((await a.w.row(a.messageId))?.uid, Math.max(...copies));
 	});
 
+	it("concludes nothing from a search of Trash that failed, and redelivers", async () => {
+		const a = await arrange();
+		a.w.imap.uidplus = false;
+		a.w.imap.failNext.EXAMINE = new Error("Connection reset");
+
+		await assert.rejects(run(a), /Connection reset/);
+
+		assert.equal((await a.w.row(a.messageId))?.status, MessageStatus.moving);
+	});
+
 	it("finds a mail without a Message-ID when the server sends no COPYUID", async () => {
 		const a = await arrange({ unnamed: true });
 		a.w.imap.uidplus = false;
@@ -361,22 +371,18 @@ describe("a permanent delete", () => {
 
 	// The rebuild gave the mail another UID, and the event still names the one
 	// that another mail has now.
-	it("expunges its own mail when the folder was renumbered after the delete was queued", async () => {
+	it("erases its own mail at its new uid when the delete is sent again after a rebuild", async () => {
 		const a = await arrange({ permanent: true });
-		a.w.imap.empty("INBOX");
-		const other = a.w.imap.deliver("INBOX", mail("<other@example.com>"), {
-			uid: a.uid,
-		});
-		a.w.imap.deliver("INBOX", mail(a.messageIdHeader));
-		await rebuildSource(a);
+		const other = await renumbered(a);
 
-		await run(a);
+		const uid = (await a.w.row(a.messageId))?.uid as number;
+		await run(a, 1, { ...a.event, uid, uidValidity: 2 });
 
-		assert.deepEqual(a.w.imap.uids("INBOX"), [other]);
+		assert.deepEqual(a.w.imap.uids("INBOX"), a.w.imap.uids("INBOX", other));
 		assert.equal(await a.w.row(a.messageId), undefined);
 	});
 
-	it("expunges nothing when a rebuild left the row without a UID and the folder holds the mail with other content", async () => {
+	it("erases nothing for a row without a UID, and drops the row once sync lists the other mail", async () => {
 		const a = await arrange({ permanent: true });
 		a.w.imap.empty("INBOX");
 		a.w.imap.deliver("INBOX", mail(a.messageIdHeader, "[SPAM] test"));
@@ -385,8 +391,20 @@ describe("a permanent delete", () => {
 
 		await run(a);
 
-		assert.deepEqual(a.w.imap.commands("EXPUNGE"), []);
+		const row = await a.w.row(a.messageId);
+		assert.equal(row?.status, MessageStatus.active);
+		assert.equal(row?.abandonedMutation, MessageMutation.delete);
+
 		await a.w.sync(a.inboxId);
+		await a.w.client.messageMove.deleteMessage(
+			a.w.account.accountConfigId,
+			a.messageId,
+			a.w.account.accountId,
+			{ permanent: true },
+		);
+		await run(a, 1, a.w.queued().at(-1) as unknown as MessageDeleteEvent);
+
+		assert.deepEqual(a.w.imap.commands("EXPUNGE"), []);
 		const listed = await a.w.client.message.listAllByMailbox(a.inboxId);
 		assert.deepEqual(
 			listed.map(({ uid }) => uid),
@@ -564,6 +582,7 @@ describe("a permanent delete", () => {
 	it("erases nothing when the row's uid names another mail, and finds the right uid again", async () => {
 		const a = await arrange({ permanent: true });
 		await renumbered(a);
+		await run(a);
 		const stale = { uid: a.uid };
 		await client().message.transitionPlacement(a.messageId, {}, stale);
 		const listing = await client().threadMessage.getByMessageId(
@@ -622,22 +641,33 @@ describe("a permanent delete", () => {
 		assert.equal(inbox.cursorState, MailboxCursorState.cursor_invalid);
 	});
 
-	it("gives back a mail without a Message-ID without connecting", async () => {
-		const a = await arrange({ permanent: true });
-		const listing = await client().threadMessage.getByMessageId(
-			a.w.account.accountConfigId,
-			a.messageId,
-		);
-		await client().threadMessage.update(
-			listing.accountConfigId,
-			listing.threadMessageId,
-			{ messageIdHeader: "" },
-			{ composites: listing },
-		);
+	it("erases a mail without a Message-ID by its content", async () => {
+		const a = await arrange({ permanent: true, unnamed: true });
 
 		await run(a);
 
-		assert.equal(a.w.imap.connections, 0);
+		assert.deepEqual(a.w.imap.uids("INBOX"), []);
+		assert.equal(await a.w.row(a.messageId), undefined);
+	});
+
+	it("erases no mail without a Message-ID that differs in its body alone", async () => {
+		const a = await arrange({ permanent: true, unnamed: true });
+		a.w.imap.expunge("INBOX", a.uid);
+		a.w.imap.deliver("INBOX", unnamedMail("another"), { uid: a.uid });
+
+		await run(a);
+
+		assert.deepEqual(a.w.imap.commands("EXPUNGE"), []);
+		await assertNotDeleted(a);
+	});
+
+	it("gives back a mail without a Message-ID whose body was never stored", async () => {
+		const a = await arrange({ permanent: true, unnamed: true });
+		await client().message.clearBodyStorageKey(a.messageId);
+
+		await run(a);
+
+		assert.deepEqual(a.w.imap.commands("EXPUNGE"), []);
 		await assertNotDeleted(a);
 	});
 

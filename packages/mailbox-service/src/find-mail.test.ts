@@ -10,9 +10,9 @@ import {
 	type Store,
 	seedAccount,
 	seedMailbox,
-	seedMessage,
 	silentLog,
 	storeBody,
+	syncFolder,
 } from "./test-helpers/test-store.js";
 
 const DATE = "Tue, 14 Nov 2023 22:13:20 +0000";
@@ -100,13 +100,13 @@ describe("finding a stored mail in a folder", () => {
 	});
 
 	it("passes over a copy that another row lists", async () => {
-		imap.deliver("Archive", eml(NAMED));
-		await seedMessage(store, account, archive, 2);
-		imap.deliver("Archive", eml(NAMED));
+		imap.deliver("Archive", eml(NAMED), { uid: 40 });
+		await syncFolder(store, account, archive, imap);
+		imap.deliver("Archive", eml(NAMED), { uid: 12 });
 
 		assert.deepEqual(await find(eml(NAMED), { stored: true }), {
 			kind: "Found",
-			uid: 1,
+			uid: 12,
 		});
 	});
 

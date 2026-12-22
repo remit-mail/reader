@@ -327,7 +327,8 @@ const isLeaving = (mailboxId: string) =>
 
 /**
  * What identifies a stored mail. A row that a save left half-way, or that a
- * permanent delete already took off the list, has its envelope and no listing.
+ * permanent delete of an earlier release took off the list, has its envelope and
+ * no listing.
  */
 const mailFacts = {
 	messageIdHeader: sql<

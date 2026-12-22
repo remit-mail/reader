@@ -63,12 +63,15 @@ describe("matchCursorRebuild", () => {
 	});
 
 	it("has sync list a row again that lost its listing", () => {
-		assert.deepEqual(match([snapshot({ uid: 55 })], [row({ isListed: false })]), {
-			matched: { "msg-1": 55 },
-			newUids: [55],
-			inDoubt: [],
-			gone: [],
-		});
+		assert.deepEqual(
+			match([snapshot({ uid: 55 })], [row({ isListed: false })]),
+			{
+				matched: { "msg-1": 55 },
+				newUids: [55],
+				inDoubt: [],
+				gone: [],
+			},
+		);
 	});
 
 	it("knows a mail by its Message-ID, envelope and size when the arrival time changed", () => {

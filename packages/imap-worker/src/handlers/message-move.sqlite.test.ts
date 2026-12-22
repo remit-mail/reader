@@ -404,21 +404,124 @@ describe("a message move", () => {
 		assert.equal((await a.w.row(a.messageId))?.status, MessageStatus.active);
 	});
 
-	it("finds its mail by content when a rebuild left the row without a UID", async () => {
+	it("gives a move back when a rebuild left the row without a UID, and sync finds its mail", async () => {
 		const a = await arrange({ unnamed: true });
 		a.w.imap.empty("INBOX");
-		const other = a.w.imap.deliver("INBOX", unnamedMail("another"));
-		a.w.imap.deliver("INBOX", unnamedMail("the one"));
+		a.w.imap.deliver("INBOX", unnamedMail("another"));
+		const own = a.w.imap.deliver("INBOX", unnamedMail("the one"));
 		await rebuildSource(a);
 		assert.equal((await a.w.row(a.messageId))?.uid, 0);
 
 		await run(a);
 
-		assert.deepEqual(a.w.imap.uids("INBOX"), [other]);
-		const [archiveUid] = a.w.imap.uids("Archive");
+		assert.deepEqual(a.w.imap.commands("MOVE"), []);
+		const givenBack = await a.w.row(a.messageId);
+		assert.equal(givenBack?.mailboxId, a.inboxId);
+		assert.equal(givenBack?.status, MessageStatus.active);
+		assert.equal(givenBack?.abandonedMutation, MessageMutation.move);
+		await a.w.sync(a.inboxId);
+		assert.deepEqual(await a.w.threadRows(a.messageId), [
+			{ mailboxId: a.inboxId, uid: own, isDeleted: false },
+		]);
+	});
+
+	it("moves neither of two identical mails that a rebuild could not tell apart", async () => {
+		const a = await arrange();
+		const { internalDate: arrived } = await a.w.client.message.get(a.messageId);
+		const internalDate = new Date(arrived);
+		a.w.imap.deliver("INBOX", mail(a.messageIdHeader), { internalDate });
+		await rebuildSource(a);
+		assert.equal((await a.w.row(a.messageId))?.uid, 0);
+
+		await run(a);
+		await a.w.sync(a.inboxId);
+
+		assert.deepEqual(a.w.imap.commands("MOVE"), []);
+		const listed = await a.w.client.message.listAllByMailbox(a.inboxId);
+		assert.deepEqual(
+			listed.map(({ uid }) => uid).sort(),
+			a.w.imap.uids("INBOX").sort(),
+		);
+		assert.ok(listed.some(({ messageId }) => messageId === a.messageId));
+	});
+
+	it("removes a row without a UID once no folder holds its mail", async () => {
+		const a = await arrange();
+		await a.w.client.message.renumberUids(a.inboxId, [
+			{ messageId: a.messageId, uid: a.uid, newUid: 0 },
+		]);
+		a.w.imap.empty("INBOX");
+
+		await run(a);
+
+		assert.equal(await a.w.row(a.messageId), undefined);
+	});
+
+	it("keeps a row without a UID when a folder could not be asked", async () => {
+		const a = await arrange();
+		await a.w.client.message.renumberUids(a.inboxId, [
+			{ messageId: a.messageId, uid: a.uid, newUid: 0 },
+		]);
+		a.w.imap.empty("INBOX");
+		a.w.imap.failNext.SEARCH = new Error("Connection reset");
+
+		await assert.rejects(run(a), /Connection reset/);
+
+		assert.equal((await a.w.row(a.messageId))?.status, MessageStatus.moving);
+	});
+
+	it("leaves a later move to its own event", async () => {
+		const a = await arrange();
+		await run(a);
+		const records = await a.w.folder("Records");
+		await a.w.client.messageMove.moveMessage(
+			a.w.account.accountConfigId,
+			a.messageId,
+			records.mailboxId,
+			a.w.account.accountId,
+			a.archiveId,
+		);
+
+		await run(a, 2);
+
+		assert.equal(a.w.imap.commands("MOVE").length, 1);
 		const row = await a.w.row(a.messageId);
-		assert.equal(row?.uid, archiveUid);
-		assert.equal(row?.mailboxId, a.archiveId);
+		assert.equal(row?.mailboxId, records.mailboxId);
+		assert.equal(row?.status, MessageStatus.moving);
+	});
+
+	it("brings a mail back from Junk on the server when its spam report is undone", async () => {
+		const w = await store.world();
+		const inbox = await w.folder("INBOX");
+		await w.folder("Junk", { specialUse: MailboxSpecialUse.Junk });
+		const { messageId, messageIdHeader } = await w.message(inbox);
+		const press = {
+			accountConfigId: w.account.accountConfigId,
+			accountId: w.account.accountId,
+			messageId,
+			setBy: "user-1",
+		};
+		const deliver = () =>
+			handleMessageMove(
+				w
+					.queued()
+					.findLast(
+						(body) => body.type === "MESSAGE_MOVE",
+					) as unknown as MessageMoveEvent,
+				w.ctx(),
+				1,
+			);
+		await w.client.spamReport.reportSpam(press);
+		await deliver();
+		assert.equal(w.imap.uids("Junk", messageIdHeader).length, 1);
+
+		await w.client.spamReport.notSpam(press);
+		await deliver();
+
+		assert.deepEqual(w.imap.uids("Junk"), []);
+		const row = await w.row(messageId);
+		assert.equal(row?.mailboxId, inbox.mailboxId);
+		assert.deepEqual(w.imap.uids("INBOX"), [row?.uid]);
 		assert.equal(row?.status, MessageStatus.active);
 	});
 

@@ -139,8 +139,8 @@ const eventFor = async (
 			mailboxId: row.mailboxId,
 			uid: row.uid,
 			operation: "permanent_delete",
-			// A rebuild re-keys or settles every listed row, so a row that still
-			// waits has a uid from the folder's UIDVALIDITY of today. What Empty
+			// A rebuild gives every row the uid of today or none, so the folder's
+			// UIDVALIDITY of today is the one the row's uid belongs to. What Empty
 			// Trash marked goes without one, and the worker gives it back.
 			...(awaitsOwnErase(row) ? { uidValidity } : {}),
 		};

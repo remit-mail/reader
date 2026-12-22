@@ -321,7 +321,10 @@ export const handleMessageDelete = async (
 	 * shows there as not deleted. Where it is by now is for sync to say (R2,
 	 * reconcile).
 	 */
-	const refuseDelete = async (metric: string, reason: string): Promise<void> => {
+	const refuseDelete = async (
+		metric: string,
+		reason: string,
+	): Promise<void> => {
 		await handBackDelete(MessageSyncStatus.abandoned, { metric }, reason);
 		await emitSettleResync();
 	};
