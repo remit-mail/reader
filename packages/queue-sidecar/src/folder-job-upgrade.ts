@@ -1,27 +1,24 @@
+import { sql } from "drizzle-orm";
 import type { QueueStore } from "./store.js";
 
 /** The queue the backend sends move, copy, delete and Empty Trash jobs to. */
 const FOLDER_JOB_QUEUE = "remit-mailboxes.fifo";
 
-interface StoredJob {
-	type: string;
-	schemaVersion?: number;
-	operation?: string;
-}
-
-const isUpgradable = ({ type, schemaVersion, operation }: StoredJob) => {
-	switch (type) {
-		case "MESSAGE_MOVE":
-		case "MESSAGE_COPY":
-			return schemaVersion === undefined;
-		case "EMPTY_TRASH":
-			return schemaVersion === 2;
-		case "MESSAGE_DELETE":
-			return schemaVersion === 2 && operation === "move_to_trash";
-		default:
-			return false;
-	}
-};
+/**
+ * The queue takes any body, so SQLite selects and rewrites: a body it cannot
+ * read is no old job, and nothing here can throw on it and stop the start.
+ */
+const UPGRADED_BODY = sql<string | null>`CASE WHEN json_valid(body) THEN
+	CASE WHEN
+		(body ->> '$.type' IN ('MESSAGE_MOVE', 'MESSAGE_COPY')
+			AND body ->> '$.schemaVersion' IS NULL)
+		OR (body ->> '$.type' = 'EMPTY_TRASH'
+			AND body ->> '$.schemaVersion' = 2)
+		OR (body ->> '$.type' = 'MESSAGE_DELETE'
+			AND body ->> '$.schemaVersion' = 2
+			AND body ->> '$.operation' = 'move_to_trash')
+	THEN json_set(body, '$.schemaVersion', 3) END
+END`;
 
 /**
  * Releases up to v0.12.1 queued a move or copy without a version, and a delete
@@ -33,9 +30,4 @@ const isUpgradable = ({ type, schemaVersion, operation }: StoredJob) => {
  * nothing proves which mail its uid means, and the worker gives the mail back.
  */
 export const upgradeFolderJobs = (store: QueueStore): void =>
-	store.rewriteBodies(FOLDER_JOB_QUEUE, (body) => {
-		const job: StoredJob = JSON.parse(body);
-		return isUpgradable(job)
-			? JSON.stringify({ ...job, schemaVersion: 3 })
-			: undefined;
-	});
+	store.rewriteBodies(FOLDER_JOB_QUEUE, UPGRADED_BODY);

@@ -337,6 +337,37 @@ export const handleMessageMove = async (
 		);
 	};
 
+	// The source folder can be deleted between enqueue and this sync, leaving
+	// a queued event pointing at a gone row. The lookup then throws
+	// NotFoundError forever, and on the account's per-group FIFO that head
+	// message stalls the whole pipeline (issues #287, #289, #290). A deleted
+	// source mailbox makes the move moot, but not the row: left `moving`, it
+	// names the destination with a uid from a folder that no longer exists,
+	// and nothing else settles it. It is reconciled away, and the destination
+	// resync re-projects the message if the MOVE did land there.
+	if (source.kind === "gone") {
+		const reconciled = await messageService.deleteIfPlacement(messageId, {
+			status: message.status,
+			mailboxId: message.mailboxId,
+			uid: message.uid,
+		});
+		log.warn(
+			{
+				metric: "message_move_source_gone",
+				accountId,
+				messageId,
+				mailboxId: sourceMailboxId,
+				reconciled,
+			},
+			"MESSAGE_MOVE not pushed: source mailbox no longer exists (deleted); stale row reconciled",
+		);
+		await emitMailboxResync(emit, {
+			accountId,
+			mailboxId: destinationMailboxId,
+		});
+		return;
+	}
+
 	if (!isAcceptedSchemaVersion(event.schemaVersion)) {
 		await handBackToSource(
 			MessageSyncStatus.abandoned,
@@ -351,36 +382,6 @@ export const handleMessageMove = async (
 		account,
 		log,
 		async (credentials) => {
-			// The source folder can be deleted between enqueue and this sync, leaving
-			// a queued event pointing at a gone row. The lookup then throws
-			// NotFoundError forever, and on the account's per-group FIFO that head
-			// message stalls the whole pipeline (issues #287, #289, #290). A deleted
-			// source mailbox makes the move moot, but not the row: left `moving`, it
-			// names the destination with a uid from a folder that no longer exists,
-			// and nothing else settles it. It is reconciled away, and the destination
-			// resync re-projects the message if the MOVE did land there.
-			if (source.kind === "gone") {
-				const reconciled = await messageService.deleteIfPlacement(messageId, {
-					status: message.status,
-					mailboxId: message.mailboxId,
-					uid: message.uid,
-				});
-				log.warn(
-					{
-						metric: "message_move_source_gone",
-						accountId,
-						messageId,
-						mailboxId: sourceMailboxId,
-						reconciled,
-					},
-					"MESSAGE_MOVE not pushed: source mailbox no longer exists (deleted); stale row reconciled",
-				);
-				await emitMailboxResync(emit, {
-					accountId,
-					mailboxId: destinationMailboxId,
-				});
-				return;
-			}
 			const mailbox = source.mailbox;
 			const sourceMailboxPath = mailbox.fullPath;
 			const destination = await findMailboxRow(

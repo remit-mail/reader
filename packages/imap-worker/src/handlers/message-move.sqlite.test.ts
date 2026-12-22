@@ -259,6 +259,25 @@ describe("a message move", () => {
 		assert.equal(a.w.imap.connections, 0);
 	});
 
+	it("hands nothing back to a deleted source mailbox when it refuses a job, and syncs the destination", async () => {
+		const a = await arrange();
+		const { schemaVersion: _, ...unversioned } = a.event;
+		await a.w.client.account.update(a.w.account.accountId, {
+			connectionState: ConnectionState.ReauthRequired,
+		});
+		await a.w.client.mailbox.delete(a.w.account.accountId, a.inboxId);
+
+		await handleMessageMove(
+			unversioned as unknown as MessageMoveEvent,
+			a.w.ctx(),
+			1,
+		);
+
+		assert.equal(a.w.imap.connections, 0);
+		assert.equal(await a.w.row(a.messageId), undefined);
+		assert.deepEqual(resyncs(a.w), [a.archiveId]);
+	});
+
 	// Issue #1203: a paused cursor that acked left the row naming the
 	// destination with the source's uid, unmovable and undeletable for good.
 	it("hands the row back to its source without connecting while the cursor is rebuilding", async () => {

@@ -163,6 +163,30 @@ export const handleMessageCopy = async (
 		);
 	};
 
+	const destination = await findMailboxRow(
+		mailboxService,
+		accountId,
+		destinationMailboxId,
+	);
+	if (destination.kind === "gone") {
+		const reconciled = await messageService.deleteIfPlacement(
+			newMessageId,
+			copyPlacement,
+		);
+		log.warn(
+			{
+				metric: "message_copy_destination_gone",
+				accountId,
+				sourceMessageId,
+				newMessageId,
+				mailboxId: destinationMailboxId,
+				reconciled,
+			},
+			"Skipping MESSAGE_COPY: destination mailbox no longer exists (deleted); optimistic copy row reconciled away",
+		);
+		return;
+	}
+
 	if (!isAcceptedSchemaVersion(event.schemaVersion)) {
 		await settleBroken("event was minted under an unknown contract");
 		return;
@@ -202,29 +226,6 @@ export const handleMessageCopy = async (
 					? original.uid
 					: 0;
 
-			const destination = await findMailboxRow(
-				mailboxService,
-				accountId,
-				destinationMailboxId,
-			);
-			if (destination.kind === "gone") {
-				const reconciled = await messageService.deleteIfPlacement(
-					newMessageId,
-					copyPlacement,
-				);
-				log.warn(
-					{
-						metric: "message_copy_destination_gone",
-						accountId,
-						sourceMessageId,
-						newMessageId,
-						mailboxId: destinationMailboxId,
-						reconciled,
-					},
-					"Skipping MESSAGE_COPY: destination mailbox no longer exists (deleted); optimistic copy row reconciled away",
-				);
-				return;
-			}
 			const destinationMailboxPath = destination.mailbox.fullPath;
 
 			// The copy row carries the source's envelope, size and content hash, so

@@ -49,6 +49,16 @@ const jobs = [
 		received:
 			'{"type":"SYNC_MAILBOXES","eventId":"event-6","timestamp":1762819200000,"accountId":"account-6"}',
 	},
+	...[
+		"not JSON",
+		"null",
+		// SQLite reads this one up to the NUL and calls it valid. JSON.parse throws.
+		'{"type":"SYNC_MAILBOXES"}\0',
+	].map((body) => ({
+		name: `the opaque body ${JSON.stringify(body)}`,
+		stored: body,
+		received: body,
+	})),
 ];
 
 it("marks the folder jobs v0.12.1 left in the live queue as version 3, and nothing else", () => {

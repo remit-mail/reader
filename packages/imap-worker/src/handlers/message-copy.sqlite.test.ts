@@ -124,6 +124,25 @@ describe("a message copy", () => {
 		);
 	});
 
+	it("leaves no copy row in a deleted destination mailbox when it refuses a job", async () => {
+		const a = await arrange();
+		const { schemaVersion: _, ...unversioned } = a.event;
+		await a.w.client.account.update(a.w.account.accountId, {
+			connectionState: ConnectionState.ReauthRequired,
+		});
+		await a.w.client.mailbox.delete(a.w.account.accountId, a.projectsId);
+
+		await handleMessageCopy(
+			unversioned as unknown as MessageCopyEvent,
+			a.w.ctx(),
+			1,
+		);
+
+		assert.equal(a.w.imap.connections, 0);
+		assert.equal(await a.w.row(a.copyId), undefined);
+		assert.deepEqual(await a.w.threadRows(a.copyId), []);
+	});
+
 	it("settles on the copy this event made when the server sends no COPYUID", async () => {
 		const a = await arrange({ olderCopyInProjects: true });
 		a.w.imap.uidplus = false;
