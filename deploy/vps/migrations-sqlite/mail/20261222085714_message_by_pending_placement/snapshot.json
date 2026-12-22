@@ -1,9 +1,9 @@
 {
   "version": "7",
   "dialect": "sqlite",
-  "id": "ee76f3d5-e8fa-4289-8a9f-f80179e77370",
+  "id": "0da6b71b-e020-4ad9-b36f-cca82713bb33",
   "prevIds": [
-    "8af13d6d-e032-440e-8343-813033d3a6d6"
+    "d8ba77c9-0c71-490d-af0e-9d0958aa3637"
   ],
   "ddl": [
     {
@@ -36,6 +36,10 @@
     },
     {
       "name": "envelope",
+      "entityType": "tables"
+    },
+    {
+      "name": "junk_rescue",
       "entityType": "tables"
     },
     {
@@ -1009,6 +1013,46 @@
     {
       "table": "envelope",
       "name": "updated_at",
+      "type": "integer",
+      "notNull": true,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "entityType": "columns"
+    },
+    {
+      "table": "junk_rescue",
+      "name": "junk_rescue_id",
+      "type": "text",
+      "notNull": false,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "entityType": "columns"
+    },
+    {
+      "table": "junk_rescue",
+      "name": "account_id",
+      "type": "text",
+      "notNull": true,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "entityType": "columns"
+    },
+    {
+      "table": "junk_rescue",
+      "name": "message_id_header",
+      "type": "text",
+      "notNull": true,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "entityType": "columns"
+    },
+    {
+      "table": "junk_rescue",
+      "name": "created_at",
       "type": "integer",
       "notNull": true,
       "autoincrement": false,
@@ -4664,6 +4708,15 @@
       "name": "envelope_pk",
       "columns": [
         "envelope_id"
+      ],
+      "nameExplicit": false,
+      "entityType": "pks"
+    },
+    {
+      "table": "junk_rescue",
+      "name": "junk_rescue_pk",
+      "columns": [
+        "junk_rescue_id"
       ],
       "nameExplicit": false,
       "entityType": "pks"
