@@ -4,9 +4,18 @@ import { trashMailboxAt } from "@remit/data-ports/folder-role";
 import { deriveCopyMessageId } from "@remit/data-ports/id";
 import { STRANDED_PLACEMENT_AFTER_MILLIS } from "@remit/data-ports/message-settlement";
 import { PATHLESS_MUTATION_EVENT_SCHEMA_VERSION } from "@remit/data-ports/mutation-events";
-import { MessageStatus, MessageSyncStatus } from "@remit/domain-enums";
+import {
+	MailboxCursorState,
+	MessageMutation,
+	MessageStatus,
+	MessageSyncStatus,
+} from "@remit/domain-enums";
 import type { Logger } from "@remit/logger";
-import { awaitsOwnErase, isCursorRebuildNeeded } from "@remit/mailbox-service";
+import {
+	awaitsOwnErase,
+	isCursorRebuildNeeded,
+	lacksSource,
+} from "@remit/mailbox-service";
 import type {
 	MessageCopyEventV3,
 	MessageDeleteEventV3,
@@ -38,9 +47,11 @@ export interface StrandedPlacementRedriveDeps {
 }
 
 const isStrandedCopy = (row: MessageItem): boolean =>
-	row.status === MessageStatus.moving &&
-	row.uid === 0 &&
-	typeof row.originalUid !== "number";
+	lacksSource(row) && row.uid === 0;
+
+/** An undo of a spam report by the release before, which cleared where its mail was. */
+const lostItsSource = (row: MessageItem): boolean =>
+	lacksSource(row) && row.uid > 0;
 
 type CopyRedrive =
 	| { kind: "redrive"; event: Unstamped<MessageCopyEventV3> }
@@ -184,6 +195,52 @@ const eventFor = async (
 	};
 };
 
+/**
+ * Give up the undos that no longer say where their mail is. The rows go back
+ * without a UID, and sync binds each to its mail by content.
+ *
+ * The mail is in Junk below the watermark, or it reached the folder of the row,
+ * where a mail that could be a row in flight is served again. So Junk has to be
+ * rebuilt. The rebuild is asked for first: a failure in between leaves the rows
+ * waiting here rather than back in a folder that never lists their mail.
+ */
+const giveBackLostUndos = async (
+	{ client, log }: StrandedPlacementRedriveDeps,
+	accountId: string,
+	rows: readonly MessageItem[],
+	junkMailboxId: string | undefined,
+): Promise<number> => {
+	if (junkMailboxId !== undefined) {
+		await client.mailbox.update(accountId, junkMailboxId, {
+			cursorState: MailboxCursorState.cursor_invalid,
+		});
+	}
+	let givenBack = 0;
+	for (const row of rows) {
+		const { messageId } = row;
+		const mailboxId = junkMailboxId ?? row.mailboxId;
+		const restored = await client.message.transitionPlacement(
+			messageId,
+			{ status: row.status, mailboxId: row.mailboxId, uid: row.uid },
+			{
+				mailboxId,
+				uid: 0,
+				status: MessageStatus.active,
+				syncStatus: MessageSyncStatus.abandoned,
+				abandonedMutation: MessageMutation.move,
+				listedAt: { mailboxId, uid: 0 },
+			},
+		);
+		if (!restored) continue;
+		givenBack += 1;
+		log.warn(
+			{ metric: "stranded_undo_given_back", accountId, messageId, mailboxId },
+			"An undo of a spam report did not say where its mail is; the row was given back for sync to bind",
+		);
+	}
+	return givenBack;
+};
+
 /** The claim restarts the row's clock; a folder awaiting a cursor rebuild waits until it is normal. */
 export const redriveStrandedPlacements = async (
 	deps: StrandedPlacementRedriveDeps,
@@ -199,17 +256,31 @@ export const redriveStrandedPlacements = async (
 			.filter((mailbox) => isCursorRebuildNeeded(mailbox.cursorState))
 			.map((mailbox) => mailbox.mailboxId),
 	);
-	const stranded = (
-		await client.message.listStrandedPlacements(
-			mailboxes.map((mailbox) => mailbox.mailboxId),
-			now - STRANDED_PLACEMENT_AFTER_MILLIS,
-		)
-	).filter(
+	const untouched = await client.message.listStrandedPlacements(
+		mailboxes.map((mailbox) => mailbox.mailboxId),
+		now - STRANDED_PLACEMENT_AFTER_MILLIS,
+	);
+
+	let redriven = 0;
+	const lostUndos = untouched.filter(lostItsSource);
+	if (lostUndos.length > 0) {
+		const junk = await client.mailboxSpecialUse.findJunkMailbox(accountId);
+		redriven += await giveBackLostUndos(
+			deps,
+			accountId,
+			lostUndos,
+			junk?.mailboxId,
+		);
+		if (junk) paused.add(junk.mailboxId);
+	}
+
+	const stranded = untouched.filter(
 		(row) =>
+			!lostItsSource(row) &&
 			!paused.has(row.mailboxId) &&
 			!(row.originalMailboxId && paused.has(row.originalMailboxId)),
 	);
-	if (stranded.length === 0) return 0;
+	if (stranded.length === 0) return redriven;
 
 	const trash = trashMailboxAt(
 		await client.mailboxSpecialUse.resolveTrashRole(accountId),
@@ -217,7 +288,6 @@ export const redriveStrandedPlacements = async (
 	);
 	const trashMailboxId = trash.allowed ? trash.mailbox.mailboxId : undefined;
 
-	let redriven = 0;
 	for (const row of stranded) {
 		const copy = isStrandedCopy(row)
 			? await copyRedriveFor(client, account, row)

@@ -365,6 +365,7 @@ export {
 	awaitsOwnErase,
 	carriesForeignUid,
 	isPlacementUnsettled,
+	lacksSource,
 	type PlacementBinding,
 	placementBindingOf,
 	uidMailboxIdOf,

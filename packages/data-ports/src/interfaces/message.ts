@@ -60,7 +60,8 @@ export interface IMessageRepository {
 	listAllByMailbox(mailboxId: string): Promise<MessageItem[]>;
 	/**
 	 * Rows whose own UID is one of these in this folder. Skips a row whose UID
-	 * still belongs to the folder it is moving out of, and a `deleted` row.
+	 * still belongs to the folder it is moving out of, a move that names no source,
+	 * and a `deleted` row.
 	 */
 	listByUids(mailboxId: string, uids: number[]): Promise<MessageItem[]>;
 	/**
@@ -74,7 +75,11 @@ export interface IMessageRepository {
 		sentDates: number[],
 		messageIds: string[],
 	): Promise<IdentityCandidate[]>;
-	/** Rows `moving` or `deleting` that nothing has written since `untouchedSince`, uid-0 copies included. */
+	/**
+	 * Rows `moving` or `deleting` that nothing has written since `untouchedSince`.
+	 * They include the moves that name no source: uid-0 copies, and the rows whose
+	 * source an earlier release cleared.
+	 */
 	listStrandedPlacements(
 		mailboxIds: readonly string[],
 		untouchedSince: number,

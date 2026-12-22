@@ -30,6 +30,7 @@ import {
 	isNull,
 	lt,
 	ne,
+	not,
 	or,
 	type SQL,
 	sql,
@@ -301,15 +302,27 @@ const placementTerms = (expected: PlacementPredicate): SQL[] => {
 	return terms;
 };
 
-/** The row's UID is one of its own folder, not of the folder it is moving out of. */
-const ownsItsUid = or(
-	isNull(messageTable.originalUid),
-	ne(messageTable.originalUid, messageTable.uid),
+/** `lacksSource` of the mailbox service: a move that does not say which folder it left. */
+const lacksSource = and(
+	eq(messageTable.status, "moving"),
 	isNull(messageTable.originalMailboxId),
-	eq(messageTable.originalMailboxId, messageTable.mailboxId),
 ) as SQL;
 
-const standsIn = (mailboxId: string) =>
+/**
+ * The row's UID is one of its own folder, not of the folder it is moving out of,
+ * and not one of a folder nobody knows.
+ */
+const ownsItsUid = and(
+	not(lacksSource),
+	or(
+		isNull(messageTable.originalUid),
+		ne(messageTable.originalUid, messageTable.uid),
+		isNull(messageTable.originalMailboxId),
+		eq(messageTable.originalMailboxId, messageTable.mailboxId),
+	),
+) as SQL;
+
+export const standsIn = (mailboxId: string) =>
 	and(eq(messageTable.mailboxId, mailboxId), ownsItsUid);
 
 /**
@@ -388,12 +401,7 @@ export const strandedPlacementCondition = (
 				eq(messageTable.status, "deleting"),
 				inList(messageTable.mailboxId, mailboxIds),
 			),
-			and(
-				eq(messageTable.status, "moving"),
-				eq(messageTable.uid, 0),
-				isNull(messageTable.originalUid),
-				inList(messageTable.mailboxId, mailboxIds),
-			),
+			and(lacksSource, inList(messageTable.mailboxId, mailboxIds)),
 		),
 	) ?? sql`0`;
 

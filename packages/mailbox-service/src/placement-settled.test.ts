@@ -75,12 +75,12 @@ describe("placementBindingOf", () => {
 		);
 	});
 
-	test("a moving row that was never moved binds consistently", () => {
+	test("a moving row that does not say which folder it left is in flight", () => {
 		assert.equal(
 			placementBindingOf(
 				row({ originalUid: undefined, originalMailboxId: undefined }),
 			),
-			"consistent",
+			"in_flight",
 		);
 	});
 

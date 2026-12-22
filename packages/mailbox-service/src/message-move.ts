@@ -39,8 +39,8 @@ import {
 } from "@remit/domain-enums";
 import {
 	awaitsOwnErase,
-	carriesForeignUid,
 	placementBindingOf,
+	uidMailboxIdOf,
 	waitForPlacementToSettle,
 } from "./placement-settled.js";
 import { restoreSourcePlacement } from "./restore-source-placement.js";
@@ -1055,14 +1055,16 @@ export class MessageMoveService {
 		// the sweep reaches it and goes with the rest of this same press — only
 		// the count below is one short of what the sweep ends up removing.
 		//
-		// `carriesForeignUid`, the same predicate the sweep applies (#1217).
+		// `uidMailboxIdOf`, the same question the sweep asks (#1217).
 		// The binding form reads `status` too, and `status` is exactly what this
 		// mark is about to overwrite, so the two halves of one gate would have
 		// disagreed the moment the mark landed.
 		//
 		// A message with a permanent delete of its own keeps that delete's mark.
 		const candidates = rows.filter(
-			(message) => !carriesForeignUid(message) && !awaitsOwnErase(message),
+			(message) =>
+				uidMailboxIdOf(message) === trashMailbox.mailboxId &&
+				!awaitsOwnErase(message),
 		);
 
 		// Each mark is a transition off the row as it was just read
