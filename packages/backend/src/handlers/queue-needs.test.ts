@@ -11,7 +11,6 @@ type ReadPathOperationIds =
 	| "MailboxOperations_listMailboxes"
 	| "MailboxDetailOperations_getMailbox"
 	| "ConfigOperations_exportConfig"
-	| "ConfigOperations_getConfig"
 	| "SyncOperations_getSyncStatus"
 	| "AddressOperations_searchAddresses"
 	| "ThreadOperations_listThreads"

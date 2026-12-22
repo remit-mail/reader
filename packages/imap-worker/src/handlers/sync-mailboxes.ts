@@ -109,8 +109,6 @@ export const syncMailboxes = async (
 		return;
 	}
 
-	// A side-effect trigger, such as an OAuth connect, skips an account swept
-	// inside the freshness window. A sync asked for by name always runs.
 	if (
 		!event.explicitRequest &&
 		!isStale(account.lastSyncAt, Date.now(), ctx.config.mailboxFreshnessMs)

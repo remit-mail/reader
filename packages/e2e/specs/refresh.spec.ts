@@ -68,18 +68,8 @@ test.describe("Mail refresh (#582)", () => {
 			timeout: 20_000,
 		});
 
-		// Two rounds can still be in flight here: the setup's own, whose gate only
-		// waited for the INBOX row to exist rather than for every folder to settle,
-		// and the one the client asks for when the app opens. A refresh clicked
-		// while either is mid-flight can be "confirmed" by that round settling instead of by the
-		// one the click enqueued: the control reports done, invalidates the list,
-		// and the list refetch lands before the appended message has synced — the
-		// row never arrives within the window (#761). Waiting here, after the load
-		// and before the append, for the server to report no round in flight makes
-		// the click's round unambiguous; this is the explicit wait half of the
-		// wait-or-reconcile decision (docs/architecture/imap-mutations.md), taken
-		// here rather than in the client because the tab cannot distinguish rounds
-		// from the status endpoint alone.
+		// The setup's sync or the one the app opens with can still settle and make
+		// the refresh look done before its own round runs (#761).
 		await api.waitForSyncIdle(
 			run.accountId,
 			"any earlier sync round to settle before the click",
