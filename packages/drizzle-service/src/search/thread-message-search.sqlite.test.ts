@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { after, before, describe, test } from "node:test";
 import type { CreateThreadMessageInput } from "@remit/data-ports";
+import { sql } from "drizzle-orm";
 import { NODE_SQLITE_LIMITS } from "../bound-parameters.js";
 import { syncStore } from "../databases.js";
 import { messageObjectsInMemory } from "../repos/message-objects.js";
@@ -205,5 +206,84 @@ describe("the thread-message search index in its own database", () => {
 
 		await index.rebuild();
 		assert.deepEqual(await found("zygomorphic"), [created.threadMessageId]);
+	});
+
+	const createAt = async (subject: string, dates: readonly number[]) => {
+		const created: string[] = [];
+		for (const sentDate of dates) {
+			const message = await repo.create(input({ subject, sentDate }));
+			created.push(message.threadMessageId);
+		}
+		return created;
+	};
+
+	for (const order of ["asc", "desc"] as const) {
+		test(`pages ${order} through one second by date and id while its mail is written`, async () => {
+			const subject = `steady${order}`;
+			const early = await createAt(subject, Array(4).fill(5000));
+			const late = await createAt(subject, Array(4).fill(5900));
+			const pages: string[][] = [];
+			let continuationToken: string | undefined;
+			do {
+				const page = await repo.searchByDate(
+					ACCOUNT,
+					{ query: subject },
+					{ limit: 3, order, continuationToken },
+				);
+				pages.push(page.items.map((item) => item.threadMessageId));
+				continuationToken = page.continuationToken;
+				await index.sync([...early, ...late].reverse());
+				await index.rebuild();
+			} while (continuationToken);
+
+			const seconds = [early.sort(), late.sort()];
+			assert.deepEqual(
+				pages.flat(),
+				(order === "asc" ? seconds : seconds.reverse()).flat(),
+			);
+		});
+	}
+
+	test("keeps a rowid inside its second, and refuses a second that is full", async () => {
+		const second = 1_700_000_000;
+		const hold = (number: number) =>
+			search.db.insert(threadMessageSearchTable).values({
+				rowid: sql`cast(${second * 2 ** 20 + number} as integer)`,
+				threadMessageId: `holder${number}`,
+				accountConfigId: ACCOUNT,
+				mailboxId: MAILBOX,
+				sentDate: second * 1000,
+				listId: "",
+				subject: "",
+				sender: "",
+				body: "",
+			});
+		await hold(2 ** 20 - 1);
+		const [wrapped] = await createAt("brimful", [second * 1000 + 999]);
+		const { items } = await repo.searchByDate(ACCOUNT, {
+			query: "brimful",
+			sentAfter: second * 1000,
+			sentBefore: (second + 1) * 1000,
+		});
+		assert.deepEqual(
+			items.map((item) => item.threadMessageId),
+			[wrapped],
+		);
+
+		await assert.rejects(createAt("overfull", [second * 1000]));
+	});
+
+	test("finds mail dated before 1970 and past the last rowid", async () => {
+		const early = await repo.create(
+			input({ subject: "Misdated mail", sentDate: -86_400_000 }),
+		);
+		const late = await repo.create(
+			input({ subject: "Misdated mail", sentDate: 2 ** 43 }),
+		);
+
+		assert.deepEqual(await found("misdated"), [
+			late.threadMessageId,
+			early.threadMessageId,
+		]);
 	});
 });

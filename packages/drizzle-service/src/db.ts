@@ -1,5 +1,6 @@
 import type { SQLiteAsyncDatabase } from "drizzle-orm/sqlite-core";
 import type { WriteBatch } from "./batch.js";
+import type { SqliteLimits } from "./bound-parameters.js";
 
 /**
  * A synchronous SQLite handle: node:sqlite, or a Cloudflare Durable
@@ -19,8 +20,8 @@ export type RepositoryDb = Omit<
 	"transaction" | "batch"
 >;
 
-export interface SqliteStore<_TSchema extends Record<string, unknown>> {
+export interface SqliteStore<_TSchema extends Record<string, unknown>>
+	extends SqliteLimits {
 	db: RepositoryDb;
 	batch: WriteBatch;
-	maxBoundParameters: number;
 }

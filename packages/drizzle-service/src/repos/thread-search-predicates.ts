@@ -1,18 +1,28 @@
-import { type SQL, sql } from "drizzle-orm";
+import { and, or, type SQL } from "drizzle-orm";
 import { threadMessageSearchTable as fts } from "../search/thread-message-search.js";
 import { containsFolded } from "./contains-folded.js";
 
-// Every predicate here is a condition over `thread_message_fts`, the FTS5 index
-// in the tenant search database (#1420), tokenized `unicode61
-// remove_diacritics 2`: it indexes words, folding case and diacritics. A
-// search term matches words that start with it, so "matt" finds "Matthijs",
-// and a term the tokenizer splits ("ada@example") matches those words in a
-// row. The predicate is a `rowid IN (subquery)` over the same table, so terms
-// combine with AND and OR like any other condition.
+// Text conditions over `thread_message_fts`, the FTS5 index in the tenant
+// search database (#1420), tokenized `unicode61 remove_diacritics 2`: it
+// indexes words, folding case and diacritics. A search term matches words that
+// start with it, so "matt" finds "Matthijs", and a term the tokenizer splits
+// ("ada@example") matches those words in a row.
 //
 // A term with no letter or digit has no word to match and falls back to a
 // substring scan of the index's own copy of the text, as do the field-term
 // narrowings, whose contract is substring. Substring scan, ASCII fold (C10).
+
+/**
+ * The text a search asks for, every part of it required. `words` are FTS5 query
+ * expressions, which the index answers in date order. `scan` is read off each
+ * document those leave.
+ */
+export interface TextCondition {
+	words: readonly string[];
+	scan?: SQL;
+}
+
+type TextColumn = "subject" | "sender" | "body";
 
 // Quoted, so the term is tokenized as a phrase rather than read as FTS5 query
 // grammar; the trailing `*` makes its last word a prefix.
@@ -32,19 +42,33 @@ const isAscii = (term: string): boolean =>
  */
 export const isNarrowableTerm = (term: string): boolean => isAscii(term);
 
-const ftsRowidMatch = (matchExpr: string): SQL =>
-	sql`${fts}.rowid in (select rowid from ${fts} where ${fts} match ${matchExpr})`;
+/** Every term in at least one of its columns; undefined without a term. */
+export const textCondition = (
+	terms: readonly { columns: readonly TextColumn[]; term: string }[],
+): TextCondition | undefined => {
+	if (terms.length === 0) return undefined;
+	return {
+		words: terms
+			.filter(({ term }) => hasWord(term))
+			.map(
+				({ columns, term }) =>
+					`{${columns.join(" ")}} : ${ftsPrefixPhrase(term)}`,
+			),
+		scan: and(
+			...terms
+				.filter(({ term }) => !hasWord(term))
+				.map(({ columns, term }) =>
+					or(...columns.map((column) => containsFolded(fts[column], term))),
+				),
+		),
+	};
+};
 
-const wordMatch = (column: "subject" | "sender" | "body", term: string): SQL =>
-	hasWord(term)
-		? ftsRowidMatch(`${column} : ${ftsPrefixPhrase(term)}`)
-		: containsFolded(fts[column], term);
-
-export const subjectMatch = (term: string): SQL => wordMatch("subject", term);
-
-export const fromMatch = (term: string): SQL => wordMatch("sender", term);
-
-export const bodyMatch = (term: string): SQL => wordMatch("body", term);
+/** The documents whose sender matches one of the terms; undefined without a word. */
+export const senderMatch = (terms: readonly string[]): string | undefined => {
+	const words = terms.filter(hasWord).map(ftsPrefixPhrase);
+	return words.length > 0 ? `sender : (${words.join(" OR ")})` : undefined;
+};
 
 export const subjectContains = (term: string): SQL =>
 	containsFolded(fts.subject, term);
@@ -56,8 +80,3 @@ export const fromContains = (term: string): SQL =>
 // substring scan. It is the narrowing half of a rule back-apply (#459).
 export const listIdMatch = (term: string): SQL =>
 	containsFolded(fts.listId, term);
-
-export const senderMatchRank = (terms: readonly string[]): SQL<number> =>
-	terms.length === 0
-		? sql<number>`0`
-		: sql<number>`case when ${sql.join(terms.map(fromMatch), sql` or `)} then 1 else 0 end`;
