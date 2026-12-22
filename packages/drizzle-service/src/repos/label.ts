@@ -5,11 +5,12 @@ import type {
 	ResultList,
 	UpdateLabelInput,
 } from "@remit/data-ports";
+import { decodeToken } from "@remit/data-ports/continuation-token";
 import { and, asc, eq, gt, or } from "drizzle-orm";
 import type { RepositoryDb } from "../db.js";
 import { NotFoundError } from "../error.js";
 import { randomId } from "../id.js";
-import { decodeToken, resultList } from "../pagination.js";
+import { resultList } from "../pagination.js";
 import { labelTable } from "../schema.js";
 
 type DB = RepositoryDb;
@@ -159,6 +160,24 @@ export class LabelRepo implements ILabelRepository {
 				? { createdAt: lastItem.createdAt, labelId: lastItem.labelId }
 				: undefined,
 		);
+	}
+
+	async listInIdOrder(
+		accountConfigId: string,
+		{ after, limit }: { after?: string; limit: number },
+	): Promise<LabelItem[]> {
+		const rows = await this.db
+			.select()
+			.from(labelTable)
+			.where(
+				and(
+					eq(labelTable.accountConfigId, accountConfigId),
+					after === undefined ? undefined : gt(labelTable.labelId, after),
+				),
+			)
+			.orderBy(asc(labelTable.labelId))
+			.limit(limit);
+		return rows.map(rowToLabel);
 	}
 
 	async findByNormalizedName(

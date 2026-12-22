@@ -5,11 +5,12 @@ import type {
 	ResultList,
 	UpdateAccountExportRequestInput,
 } from "@remit/data-ports";
+import { decodeToken } from "@remit/data-ports/continuation-token";
 import { eq } from "drizzle-orm";
 import type { RepositoryDb } from "../db.js";
 import { NotFoundError } from "../error.js";
 import { randomId } from "../id.js";
-import { decodeToken, resultList } from "../pagination.js";
+import { resultList } from "../pagination.js";
 import { accountExportRequestTable } from "../schema/i4-account-export-request.js";
 
 type DB = RepositoryDb;

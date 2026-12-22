@@ -5,12 +5,13 @@ import type {
 	ResultList,
 	SettleCalendarSuggestionInput,
 } from "@remit/data-ports";
+import { decodeToken } from "@remit/data-ports/continuation-token";
 import { deriveCalendarSuggestionId } from "@remit/data-ports/id";
 import { CalendarSuggestionState } from "@remit/domain-enums";
 import { and, asc, desc, eq, gte, lt, or } from "drizzle-orm";
 import type { RepositoryDb } from "../db.js";
 import { NotFoundError } from "../error.js";
-import { decodeToken, resultList } from "../pagination.js";
+import { resultList } from "../pagination.js";
 import { calendarSuggestionTable } from "../schema.js";
 import { inList } from "./in-list.js";
 

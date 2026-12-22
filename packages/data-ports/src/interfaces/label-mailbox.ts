@@ -5,4 +5,5 @@ export interface ILabelMailboxRepository {
 	get(labelId: string, accountId: string): Promise<LabelMailboxItem | null>;
 	listByAccount(accountId: string): Promise<LabelMailboxItem[]>;
 	listByLabel(labelId: string): Promise<LabelMailboxItem[]>;
+	listByLabels(labelIds: readonly string[]): Promise<LabelMailboxItem[]>;
 }

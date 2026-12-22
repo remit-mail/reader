@@ -1,5 +1,6 @@
 import type {
 	CreateThreadMessageInput,
+	LabelScope,
 	PositionedThreadMessage,
 	ResultList,
 	SearchOptions,
@@ -194,6 +195,16 @@ export interface IThreadMessageRepository {
 			excludeDeleted?: boolean;
 		},
 	): Promise<number>;
+	/**
+	 * The unread conversations of each label within `mailboxIds`, in one read:
+	 * for every label the number `countThreadsInScope` answers with
+	 * `unread: true` and deleted mail left out. A label with none is absent.
+	 */
+	countUnreadThreadsByLabel(
+		accountConfigId: string,
+		labels: readonly LabelScope[],
+		mailboxIds: ReadonlySet<string>,
+	): Promise<Map<string, number>>;
 	/**
 	 * Every message of a thread, across all mailboxes of the account. A
 	 * conversation spans INBOX, Sent and any folder its messages were filed

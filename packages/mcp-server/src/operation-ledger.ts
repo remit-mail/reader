@@ -112,6 +112,7 @@ export const operationLedger = {
 		"clear_tenant_classification",
 	PersonSettingsOperations_getPersonSettings: "get_tenant_settings",
 	PersonSettingsOperations_updatePersonSettings: "update_tenant_settings",
+	SidebarOperations_listSidebar: "list_labels / list_mailboxes",
 	SyncOperations_getSyncStatus: "get_sync_status",
 	SyncOperations_triggerSync: "trigger_sync",
 	SystemOperations_applySystemUpdate: "applySystemUpdate",

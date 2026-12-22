@@ -7,11 +7,12 @@ import type {
 	ResultList,
 	UpdateAccountConfigInput,
 } from "@remit/data-ports";
+import { decodeToken } from "@remit/data-ports/continuation-token";
 import { and, asc, eq, gt, or } from "drizzle-orm";
 import type { RepositoryDb } from "../db.js";
 import { NotFoundError } from "../error.js";
 import { randomId } from "../id.js";
-import { decodeToken, resultList } from "../pagination.js";
+import { resultList } from "../pagination.js";
 import {
 	accountConfigTable,
 	accountTable,

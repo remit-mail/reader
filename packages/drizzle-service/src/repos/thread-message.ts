@@ -1,6 +1,7 @@
 import type {
 	CreateThreadMessageInput,
 	IThreadMessageRepository,
+	LabelScope,
 	PositionedThreadMessage,
 	ResultList,
 	SearchOptions,
@@ -9,6 +10,7 @@ import type {
 	ThreadMessageItem,
 	UpdateThreadMessageInput,
 } from "@remit/data-ports";
+import { decodeToken } from "@remit/data-ports/continuation-token";
 import { BadRequestError } from "@remit/data-ports/errors";
 import { SenderTrust } from "@remit/domain-enums";
 import {
@@ -33,7 +35,6 @@ import type { WriteBatch } from "../batch.js";
 import type { RepositoryDb, SqliteStore } from "../db.js";
 import { NotFoundError } from "../error.js";
 import { deterministicBase36Id } from "../id.js";
-import { decodeToken } from "../pagination.js";
 import { addressTable } from "../schema/i4-address.js";
 import { messageTable } from "../schema/message-data.js";
 import { threadMessageTable } from "../schema/thread-message.js";
@@ -211,8 +212,6 @@ const senderTrustIs = (
 const dkimMismatchIs = (mismatch: boolean): SQL =>
 	sql`exists (select 1 from ${messageTable} where ${messageTable.messageId} = ${threadMessageTable.messageId} and json_extract(${messageTable.authenticity}, '$.dkimMismatch') = ${mismatch ? 1 : 0})`;
 
-type LabelScope = NonNullable<SearchOptions["label"]>;
-
 const inLabel = (label: LabelScope): SQL =>
 	sql`(${inList(threadMessageTable.mailboxId, label.folderMailboxIds)} or exists (select 1 from ${messageLabelTable} where ${messageLabelTable.messageId} = ${threadMessageTable.messageId} and ${messageLabelTable.labelId} = ${label.labelId}))`;
 
@@ -378,18 +377,18 @@ const rowsInFolders = (
 		rowConditions(query),
 	);
 
-// The mail a label was applied to, for a read that names `message_label` first
-// in a CROSS JOIN: SQLite keeps that order, so it reads the label's rows and
-// looks each message up. The unary plus leaves `message_id` as the only column
+// The mail the labels were applied to, for a read that names `message_label`
+// first in a CROSS JOIN: SQLite keeps that order, so it reads the labels' rows
+// and looks each message up. The unary plus leaves `message_id` as the only column
 // that lookup can use an index on; every other index starts at the account and
 // would walk its mail once per labelled message.
 const appliedLabelRows = (
 	query: RowQuery,
-	label: LabelScope,
+	labelIds: readonly string[],
 ): SQL | undefined =>
 	and(
 		eq(messageLabelTable.accountConfigId, query.accountConfigId),
-		eq(messageLabelTable.labelId, label.labelId),
+		inList(messageLabelTable.labelId, labelIds),
 		eq(threadMessageTable.messageId, messageLabelTable.messageId),
 		sql`+${threadMessageTable.accountConfigId} = ${query.accountConfigId}`,
 		query.mailboxIds
@@ -400,10 +399,10 @@ const appliedLabelRows = (
 
 const labelFolders = (
 	label: LabelScope,
-	mailboxIds: readonly string[] | undefined,
+	mailboxIds: ReadonlySet<string> | undefined,
 ): string[] =>
 	label.folderMailboxIds.filter(
-		(mailboxId) => !mailboxIds || mailboxIds.includes(mailboxId),
+		(mailboxId) => !mailboxIds || mailboxIds.has(mailboxId),
 	);
 
 const bySentDate =
@@ -493,7 +492,7 @@ export class DrizzleThreadMessageRepository
 					.select(getTableColumns(threadMessageTable))
 					.from(messageLabelTable)
 					.crossJoin(threadMessageTable)
-					.where(appliedLabelRows(query, query.label))
+					.where(appliedLabelRows(query, [query.label.labelId]))
 					.orderBy(...sentDateOrder(query.order))
 					.limit(query.limit),
 			);
@@ -511,7 +510,10 @@ export class DrizzleThreadMessageRepository
 	private async rowsWithoutText(query: PageQuery): Promise<Row[]> {
 		const { label, mailboxIds } = query;
 		if (label) {
-			return this.mergedRowsByDate(query, labelFolders(label, mailboxIds));
+			return this.mergedRowsByDate(
+				query,
+				labelFolders(label, mailboxIds && new Set(mailboxIds)),
+			);
 		}
 		if (query.perFolder && mailboxIds) {
 			return this.mergedRowsByDate(query, mailboxIds);
@@ -611,43 +613,56 @@ export class DrizzleThreadMessageRepository
 	}
 
 	/**
-	 * A label's count, from the rows it was applied to and the mail in its
-	 * folders. A message that is both counts once.
+	 * Each label's count, from the rows it was applied to and the mail in its
+	 * folders. A message that is both counts once, and a label with no match has
+	 * no entry.
 	 */
-	private async countLabel(
+	private async countLabels(
 		query: RowQuery,
-		label: LabelScope,
+		labels: readonly LabelScope[],
 		unit: "rows" | "threads",
-	): Promise<number> {
+	): Promise<Map<string, number>> {
+		const mailboxIds = query.mailboxIds && new Set(query.mailboxIds);
+		const folders = labels.flatMap((label) =>
+			labelFolders(label, mailboxIds).map((folder) => [label.labelId, folder]),
+		);
 		const id =
 			unit === "threads"
 				? threadMessageTable.threadId
 				: threadMessageTable.threadMessageId;
 		const labelled = unionAll(
 			this.db
-				.select({ id })
+				.select({ labelId: messageLabelTable.labelId, id })
 				.from(messageLabelTable)
 				.crossJoin(threadMessageTable)
-				.where(appliedLabelRows(query, label)),
+				.where(
+					appliedLabelRows(
+						query,
+						labels.map(({ labelId }) => labelId),
+					),
+				),
 			this.db
-				.select({ id })
-				.from(threadMessageTable)
+				.select({
+					labelId: sql<string>`label_folder.value->>0`.as("label_id"),
+					id,
+				})
+				.from(sql`json_each(${JSON.stringify(folders)}) label_folder`)
+				.crossJoin(threadMessageTable)
 				.where(
 					rowsInFolders(
 						query,
-						inList(
-							threadMessageTable.mailboxId,
-							labelFolders(label, query.mailboxIds),
-						),
+						sql`${threadMessageTable.mailboxId} = label_folder.value->>1`,
 					),
 				),
 		).as("labelled");
-		const [{ count }] = await this.db
+		const rows = await this.db
 			.select({
+				labelId: labelled.labelId,
 				count: sql<number>`cast(count(distinct ${labelled.id}) as int)`,
 			})
-			.from(labelled);
-		return count;
+			.from(labelled)
+			.groupBy(labelled.labelId);
+		return new Map(rows.map(({ labelId, count }) => [labelId, count]));
 	}
 
 	/**
@@ -667,7 +682,10 @@ export class DrizzleThreadMessageRepository
 				order: "desc" as const,
 				after: query.after ?? null,
 			};
-			if (query.label) return this.countLabel(rowQuery, query.label, unit);
+			if (query.label) {
+				const counts = await this.countLabels(rowQuery, [query.label], unit);
+				return counts.get(query.label.labelId) ?? 0;
+			}
 			const [{ count }] = await this.db
 				.select({
 					// The unary plus hides the column from the planner. Without it
@@ -1172,6 +1190,27 @@ export class DrizzleThreadMessageRepository
 					...conditions.row,
 				],
 			},
+			"threads",
+		);
+	}
+
+	async countUnreadThreadsByLabel(
+		accountConfigId: string,
+		labels: readonly LabelScope[],
+		mailboxIds: ReadonlySet<string>,
+	): Promise<Map<string, number>> {
+		return this.countLabels(
+			{
+				accountConfigId,
+				mailboxIds: [...mailboxIds],
+				row: [
+					eq(threadMessageTable.isDeleted, false),
+					eq(threadMessageTable.isRead, false),
+				],
+				order: "desc",
+				after: null,
+			},
+			labels,
 			"threads",
 		);
 	}

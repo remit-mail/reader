@@ -7,6 +7,7 @@ import {
 	readStoredFilterRule,
 	type UpdateFilterInput,
 } from "@remit/data-ports";
+import { decodeToken } from "@remit/data-ports/continuation-token";
 import {
 	FilterDisabledReason,
 	FilterScope,
@@ -16,7 +17,7 @@ import { and, asc, eq, gt, or } from "drizzle-orm";
 import type { RepositoryDb } from "../db.js";
 import { NotFoundError } from "../error.js";
 import { randomId } from "../id.js";
-import { decodeToken, resultList } from "../pagination.js";
+import { resultList } from "../pagination.js";
 import { filterTable } from "../schema.js";
 
 type DB = RepositoryDb;

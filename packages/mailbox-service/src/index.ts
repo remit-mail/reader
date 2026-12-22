@@ -170,6 +170,7 @@ export {
 	type AdoptLabelFolderDeps,
 	type CreateLabelDeps,
 	createLabelWithFolders,
+	joinLabelFolders,
 	type LabelFolder,
 	type LabelFolderDeps,
 	type LabelFolderReadDeps,

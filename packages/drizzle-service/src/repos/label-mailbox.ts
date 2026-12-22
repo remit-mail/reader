@@ -7,6 +7,7 @@ import { eq } from "drizzle-orm";
 import type { RepositoryDb } from "../db.js";
 import { deterministicBase36Id } from "../id.js";
 import { labelMailboxTable } from "../schema.js";
+import { inList } from "./in-list.js";
 
 const rowToLabelMailbox = (
 	row: typeof labelMailboxTable.$inferSelect,
@@ -74,10 +75,14 @@ export class LabelMailboxRepo implements ILabelMailboxRepository {
 	}
 
 	async listByLabel(labelId: string): Promise<LabelMailboxItem[]> {
+		return this.listByLabels([labelId]);
+	}
+
+	async listByLabels(labelIds: readonly string[]): Promise<LabelMailboxItem[]> {
 		const rows = await this.db
 			.select()
 			.from(labelMailboxTable)
-			.where(eq(labelMailboxTable.labelId, labelId));
+			.where(inList(labelMailboxTable.labelId, labelIds));
 		return rows.map(rowToLabelMailbox);
 	}
 }

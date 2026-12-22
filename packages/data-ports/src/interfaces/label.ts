@@ -23,6 +23,11 @@ export interface ILabelRepository {
 		accountConfigId: string,
 		options?: { limit?: number; continuationToken?: string },
 	): Promise<ResultList<LabelItem>>;
+	/** Up to `limit` labels in id order, starting after the id `after`. */
+	listInIdOrder(
+		accountConfigId: string,
+		options: { after?: string; limit: number },
+	): Promise<LabelItem[]>;
 	findByNormalizedName(
 		accountConfigId: string,
 		normalizedName: string,

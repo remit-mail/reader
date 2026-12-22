@@ -72,6 +72,11 @@ export type ListOptions = {
 export type AccountItem = z.infer<typeof AccountSchema>;
 export type AccountConfigItem = z.infer<typeof AccountConfigSchema>;
 export type MailboxItem = z.infer<typeof MailboxSchema>;
+/** What a folder is, without its counts and sync state. */
+export type MailboxSummary = Pick<
+	MailboxItem,
+	"mailboxId" | "accountId" | "fullPath" | "specialUse" | "syncStatus"
+>;
 export type ThreadMessageItem = z.infer<typeof ThreadMessageSchema>;
 /** A listed row with the store position right after it, to resume from. */
 export type PositionedThreadMessage = ThreadMessageItem & { position: string };
@@ -704,6 +709,12 @@ export type ThreadMessageFieldTerm = {
 	contains: string;
 };
 
+/**
+ * One label: rows in the label's folders, or rows whose message carries the
+ * label (a MessageLabel row, applied by a filter or by Remit).
+ */
+export type LabelScope = { labelId: string; folderMailboxIds: string[] };
+
 export type SearchOptions = {
 	query?: string;
 	subject?: string;
@@ -744,11 +755,7 @@ export type SearchOptions = {
 	 * whose authenticity is not yet set matches neither value.
 	 */
 	dkimMismatch?: boolean;
-	/**
-	 * One label: rows in the label's folders, or rows whose message carries the
-	 * label (a MessageLabel row, applied by a filter or by Remit).
-	 */
-	label?: { labelId: string; folderMailboxIds: string[] };
+	label?: LabelScope;
 	/**
 	 * The message date facet, over the row's `sentDate` in epoch millis:
 	 * `sentAfter` is inclusive, `sentBefore` exclusive, and either alone is an
