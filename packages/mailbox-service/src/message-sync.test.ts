@@ -679,7 +679,7 @@ describe("CHANGEDSINCE picks up what another client changed", () => {
 		assert.equal((await stored(inbox)).highWaterMarkUid, uid);
 		assert.equal(
 			(await stored(inbox)).highestModseq,
-			imap.highestModseq().toString(),
+			imap.highestModseq("INBOX").toString(),
 		);
 	});
 
@@ -702,7 +702,7 @@ describe("CHANGEDSINCE picks up what another client changed", () => {
 		}
 		assert.equal(
 			(await stored(inbox)).highestModseq,
-			imap.highestModseq().toString(),
+			imap.highestModseq("INBOX").toString(),
 		);
 	});
 });
@@ -730,7 +730,7 @@ describe("a server without CONDSTORE", () => {
 		await settle(inbox);
 		assert.equal(
 			(await stored(inbox)).highestModseq,
-			imap.highestModseq().toString(),
+			imap.highestModseq("INBOX").toString(),
 		);
 	});
 });
@@ -753,7 +753,7 @@ describe("a UIDVALIDITY change", () => {
 		const rebuilt = await stored(inbox);
 		assert.equal(rebuilt.cursorState, MailboxCursorState.normal);
 		assert.equal(rebuilt.uidValidity, 777);
-		assert.equal(rebuilt.highestModseq, imap.highestModseq().toString());
+		assert.equal(rebuilt.highestModseq, imap.highestModseq("INBOX").toString());
 	});
 
 	it("saves a folder's missing rows one batch per round", async () => {
@@ -778,7 +778,7 @@ describe("a UIDVALIDITY change", () => {
 		assert.equal(rows.length, 6);
 		assert.equal(
 			(await stored(inbox)).highestModseq,
-			imap.highestModseq().toString(),
+			imap.highestModseq("INBOX").toString(),
 		);
 	});
 

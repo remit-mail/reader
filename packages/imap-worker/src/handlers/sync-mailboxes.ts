@@ -9,6 +9,7 @@ import type {
 	IAccountRepository,
 	IMailboxRepository,
 	IMailboxSpecialUseRepository,
+	IMessageFlagPushRepository,
 	MailboxItem,
 } from "@remit/data-ports";
 import type { CanonicalMailboxRoleValue } from "@remit/data-ports/folder-role";
@@ -32,7 +33,11 @@ import {
 import type { ConnectionPool } from "../connection-pool.js";
 import type { ProcessContext } from "../context.js";
 import { type EmitEvent, emitFrom } from "../emit.js";
-import type { SyncMailboxesEvent, SyncMessagesEvent } from "../events.js";
+import type {
+	FlagPushEvent,
+	SyncMailboxesEvent,
+	SyncMessagesEvent,
+} from "../events.js";
 import { isStale } from "../freshness.js";
 import { withOAuthLifecycle } from "../with-oauth-lifecycle.js";
 import { buildLifecycleDeps } from "../with-oauth-lifecycle-deps.js";
@@ -40,6 +45,10 @@ import { createImportedFolder } from "./imported-folder.js";
 import { orderMailboxesForSync } from "./mailbox-sync-order.js";
 
 const EVENT_EMIT_CONCURRENCY = 20;
+
+// Bounds concurrent SQS sends while re-arming stuck flag-push markers —
+// markers are expected to be few, but never unbounded (coding-standards.md).
+const FLAG_PUSH_DRAIN_CONCURRENCY = 5;
 
 type RemitFolderDeps = RemitRootDeps & AdoptLabelFolderDeps;
 
@@ -128,6 +137,7 @@ export const syncMailboxes = async (
 					accountService,
 					binder,
 					remitFolders,
+					client.flagPush,
 					log,
 					emitFrom(ctx),
 					ctx.pool,
@@ -161,6 +171,7 @@ const syncMailboxesForAccount = async (
 	accountService: IAccountRepository,
 	binder: ConfigBinderDeps,
 	remitFolders: RemitFolderDeps,
+	flagPushMarkerService: IMessageFlagPushRepository,
 	log: Logger,
 	emit: EmitEvent,
 	pool: ConnectionPool,
@@ -169,7 +180,11 @@ const syncMailboxesForAccount = async (
 	const { accountId } = account;
 
 	const borrowed = pool.borrow(account, credentials);
-	const result = await (async () => {
+	// No connection needed, just a re-arm, so it runs whatever this round's
+	// sync comes to, and for folders whose STATUS did not change.
+	await drainPendingFlagPushes(flagPushMarkerService, account, log, emit);
+
+	const { unsyncedMailboxIds, ...result } = await (async () => {
 		const connection = await borrowed.getConnection();
 
 		await accountService.markAuthenticated(accountId);
@@ -232,23 +247,23 @@ const syncMailboxesForAccount = async (
 		);
 	}
 
-	// One SEARCH per mailbox per event, on a queue every account shares. A
-	// side-effect trigger skips mailboxes synced inside the freshness window; a
-	// sync asked for by name skips the gate outright, or a refresh right after
-	// a side-effect sync would do nothing (issue #37).
+	// The STATUS sweep above already asked the server about every folder, so
+	// only a folder it found something new in gets a job. A side-effect trigger
+	// also skips mailboxes synced inside the freshness window; a sync asked for
+	// by name skips that gate, or a refresh right after a side-effect sync would
+	// do nothing (issue #37).
 	const now = Date.now();
+	const unsynced = new Set(unsyncedMailboxIds);
 	const mailboxes = allMailboxes.filter(
 		(mailbox) =>
-			event.explicitRequest ||
-			isStale(mailbox.lastMessageSyncAt, now, freshnessMs),
+			unsynced.has(mailbox.mailboxId) &&
+			(event.explicitRequest ||
+				isStale(mailbox.lastMessageSyncAt, now, freshnessMs)),
 	);
 
 	const skipped = allMailboxes.length - mailboxes.length;
 	if (skipped > 0) {
-		log.info(
-			{ accountId, skipped },
-			"Skipped recently-synced mailboxes for a side-effect trigger",
-		);
+		log.info({ accountId, skipped }, "Skipped mailboxes with nothing to sync");
 	}
 
 	if (allMailboxes.length === 0) {
@@ -262,7 +277,7 @@ const syncMailboxesForAccount = async (
 	}
 
 	if (mailboxes.length === 0) {
-		log.info({ accountId }, "Every mailbox is fresh; nothing to sync");
+		log.info({ accountId }, "No mailbox changed; nothing to sync");
 		await accountService.update(accountId, {
 			syncPhase: SyncPhase.complete,
 			mailboxCountTotal: allMailboxes.length,
@@ -298,6 +313,66 @@ const syncMailboxesForAccount = async (
 	});
 
 	await emitSyncMessagesEvents(accountId, mailboxes, emit);
+};
+
+/**
+ * Re-arm this account's pending flag-push markers (issue #1273, epic #1281).
+ *
+ * The enqueue in `FlagPushService.flip` is only a wake-up hint and may fail
+ * freely — a marker left `state: "pending"` means that hint never landed
+ * (queue down, or a crash between the local write and the enqueue). Every
+ * mailbox sync round sends such a marker a fresh `FLAG_PUSH` event, so the
+ * caller never has to retry.
+ *
+ * Markers already `queued`/`processing` are left alone: a live SQS message
+ * (or the single-marker handler currently running) already owns driving them
+ * forward, and re-arming them too would just duplicate work.
+ *
+ * A re-arm failure (the SQS send itself) is caught per-marker and logged
+ * loudly — it must never fail the surrounding mailbox sync. The marker stays
+ * durable regardless; the next round tries again.
+ */
+export const drainPendingFlagPushes = async (
+	flagPushMarkerService: IMessageFlagPushRepository,
+	account: AccountItem,
+	log: Logger,
+	emit: EmitEvent,
+): Promise<void> => {
+	const { accountId, accountConfigId } = account;
+	const markers = await flagPushMarkerService.listByAccountId(accountId);
+	const stuck = markers.filter((marker) => marker.state === "pending");
+	if (stuck.length === 0) return;
+
+	log.info(
+		{ accountId, count: stuck.length },
+		"Found flag-push marker(s) stuck before their wake-up hint; re-arming",
+	);
+
+	await pMap(
+		stuck,
+		(marker) => {
+			const rearmEvent: Omit<FlagPushEvent, "eventId" | "timestamp"> = {
+				type: "FLAG_PUSH",
+				accountId,
+				accountConfigId,
+				messageId: marker.messageId,
+				flagName: marker.flagName,
+			};
+			return emit(rearmEvent).catch((error: unknown) => {
+				log.error(
+					{
+						alert: "flag_push_drain_rearm_failed",
+						mailboxId: marker.mailboxId,
+						messageId: marker.messageId,
+						flagName: marker.flagName,
+						error: error instanceof Error ? error.message : String(error),
+					},
+					"Failed to re-arm a stuck pending flag-push marker during the periodic drain",
+				);
+			});
+		},
+		{ concurrency: FLAG_PUSH_DRAIN_CONCURRENCY },
+	);
 };
 
 type SyncMessagesInput = Omit<SyncMessagesEvent, "eventId" | "timestamp">;

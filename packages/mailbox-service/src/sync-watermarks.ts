@@ -143,7 +143,10 @@ export const dropAppliedPrefix = (
 export interface ChangeCursorAdvanceInput {
 	/** The cursor this round started from. */
 	cursor: ChangeCursor;
-	/** HIGHESTMODSEQ the server reported before this round fetched anything. */
+	/**
+	 * HIGHESTMODSEQ the server reported before this round fetched anything, or 0
+	 * when the round cannot vouch for every change below it.
+	 */
 	serverModseq: bigint;
 	/** The changed set still to apply, in {@link orderByModseq} order. */
 	ordered: ImapMessage[];
@@ -176,7 +179,9 @@ export interface ChangeCursorAdvance {
  * HIGHESTMODSEQ rather than the last message's mod-sequence. Those are not the
  * same number: a mod-sequence also moves for events that return no message (an
  * expunge, a change to a message the fetch filtered out), and stopping short
- * would re-deliver them on every subsequent round. That value is read before
+ * would re-deliver them on every subsequent round. The same holds for a round
+ * that was served nothing: an expunge alone moves HIGHESTMODSEQ, and a cursor
+ * left below it makes the folder look changed forever. That value is read before
  * the fetch, so anything changing while the round runs lands above it and
  * arrives next time.
  */
@@ -197,7 +202,11 @@ export const advanceChangeCursor = ({
 	const next = ordered[applied.length];
 
 	if (applied.length === 0) {
-		return { cursor, hasMore };
+		const caughtUp = ordered.length === 0 && serverModseq > cursor.modseq;
+		return {
+			cursor: caughtUp ? { modseq: serverModseq, group: 0n, uid: 0 } : cursor,
+			hasMore,
+		};
 	}
 
 	const last = applied[applied.length - 1];
