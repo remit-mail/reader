@@ -33,7 +33,7 @@ function rowToItem(
 /**
  * Relational counterpart to `MessageFlagPushService` (remit-electrodb-service).
  * Same public shape (`put`/`find`/`updateState`/`delete`/`listByAccountId`/
- * `listByMailboxId`) so both backends satisfy the same structural contract
+ * `listPendingByAccountId`) so both backends satisfy the same structural contract
  * for read-time unseenCount prediction (issue #1273, epic #1281 invariant 4)
  * and the account-worker cascade delete.
  *
@@ -151,13 +151,18 @@ export class MessageFlagPushRepo {
 		return rows.map(rowToItem);
 	};
 
-	listByMailboxId = async (
-		mailboxId: string,
+	listPendingByAccountId = async (
+		accountId: string,
 	): Promise<MessageFlagPushItem[]> => {
 		const rows = await this.db
 			.select()
 			.from(messageFlagPushTable)
-			.where(eq(messageFlagPushTable.mailboxId, mailboxId));
+			.where(
+				and(
+					eq(messageFlagPushTable.accountId, accountId),
+					eq(messageFlagPushTable.state, "pending"),
+				),
+			);
 		return rows.map(rowToItem);
 	};
 }

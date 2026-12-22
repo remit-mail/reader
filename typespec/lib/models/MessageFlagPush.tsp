@@ -40,21 +40,12 @@ namespace RemitImap;
     sk: [MessageFlagPush.messageId, MessageFlagPush.flagName],
   }
 )
-@doc("List every pending flag push whose LAST-KNOWN mailbox is this one — the candidate set the periodic per-mailbox sync tick drains using its already-open, already-locked connection (issue #1273). A hint only: the push always re-resolves the message's CURRENT mailbox fresh (epic invariant 1) rather than trusting this denormalized value, so a marker whose message moved mailboxes after the marker was written is still pushed correctly — just not necessarily by THIS mailbox's tick.")
-@index(
-  "byMailboxId",
-  {
-    index: "gsi1",
-    pk: [MessageFlagPush.mailboxId],
-    sk: [MessageFlagPush.messageId, MessageFlagPush.flagName],
-  }
-)
 model MessageFlagPush {
   @doc("The message this pending flag push applies to (our internal id, never a UID).")
   @visibility(Lifecycle.Read)
   messageId: UUID;
 
-  @doc("The flag field this marker owns (an RFC 9051 system flag, e.g. \\Seen or \\Flagged). A plain string, not the MessageFlagValue union used on MessageFlag — ElectroDB requires composite-key attributes to be string/number/boolean/enum, and this field participates in both the primary sort key and the byAccountId/byMailboxId GSI sort keys. Scopes 'later intent wins locally' to this field alone — a pending Seen marker and a pending Flagged marker for the same message are independent.")
+  @doc("The flag field this marker owns (an RFC 9051 system flag, e.g. \\Seen or \\Flagged). A plain string, not the MessageFlagValue union used on MessageFlag — ElectroDB requires composite-key attributes to be string/number/boolean/enum, and this field participates in both the primary sort key and the byAccountId GSI sort key. Scopes 'later intent wins locally' to this field alone — a pending Seen marker and a pending Flagged marker for the same message are independent.")
   @visibility(Lifecycle.Read)
   flagName: string;
 
@@ -66,7 +57,7 @@ model MessageFlagPush {
   @visibility(Lifecycle.Read)
   accountConfigId: UUID;
 
-  @doc("Mailbox the message was in when the flip was decided. A denormalized hint for the periodic drain's byMailboxId index only — the push always re-resolves the message's current mailbox fresh at push time (epic invariant 1), never trusts this field as authoritative.")
+  @doc("Mailbox the message was in when the flip was decided. A denormalized hint for the unseenCount prediction only — the push always re-resolves the message's current mailbox fresh at push time (epic invariant 1), never trusts this field as authoritative.")
   @visibility(Lifecycle.Read)
   mailboxId: UUID;
 

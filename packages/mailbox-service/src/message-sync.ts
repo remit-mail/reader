@@ -502,6 +502,7 @@ export class MessageSyncService {
 				uidValidity: box.uidvalidity,
 				messageCount: status.messages,
 				highestModseq: status.highestModseq,
+				uidNext: status.uidNext,
 				unseenCount,
 				deletedCount,
 			});
@@ -668,7 +669,9 @@ export class MessageSyncService {
 			lastMessageSyncAt: Date.now(),
 			uidValidity: box.uidvalidity,
 			messageCount: status.messages,
-			...(enumerationComplete ? { highestModseq: status.highestModseq } : {}),
+			...(enumerationComplete
+				? { highestModseq: status.highestModseq, uidNext: status.uidNext }
+				: {}),
 			unseenCount,
 			deletedCount,
 		});
@@ -922,6 +925,7 @@ export class MessageSyncService {
 			highWaterMarkUid: coveredUids.length > 0 ? Math.max(...coveredUids) : 0,
 			lastSyncUid: backfillFrom,
 			highestModseq: complete ? status.highestModseq : "0",
+			uidNext: complete ? status.uidNext : 1,
 			lastMessageSyncAt: Date.now(),
 			messageCount: status.messages,
 			unseenCount: status.unseen,
@@ -1055,7 +1059,7 @@ export class MessageSyncService {
 		// then dropped by position, without a lookup.
 		const changed = await connection.fetchMessagesChangedSince(cursor.modseq);
 
-		const ordered = dropAppliedPrefix(orderByModseq(changed), cursor);
+		const ordered = dropAppliedPrefix(orderByModseq(changed.messages), cursor);
 		const batch = ordered.slice(0, batchSize);
 
 		// A quarantined UID stays in `batch`, so the cursor still advances over
@@ -1138,14 +1142,19 @@ export class MessageSyncService {
 		);
 		const syncedMessageIds = syncedMessages.map((m) => m.messageId);
 
-		const { cursor: nextCursor, hasMore } = advanceChangeCursor({
-			cursor,
-			serverModseq: parseModseq(status.highestModseq),
-			ordered,
-			batch,
-			failedUids,
-		});
+		// A dropped row carries no mod-sequence to stop below, so an incomplete
+		// fetch moves neither watermark and the next round asks for it all again.
+		const { cursor: nextCursor, hasMore } = changed.complete
+			? advanceChangeCursor({
+					cursor,
+					serverModseq: parseModseq(status.highestModseq),
+					ordered,
+					batch,
+					failedUids,
+				})
+			: { cursor, hasMore: false };
 		const highestModseq = formatChangeCursor(nextCursor);
+		const caughtUp = changed.complete && !hasMore && failedUids.size === 0;
 
 		await this.settleHeaderWarnings(accountConfigId, mailbox, box.uidvalidity, {
 			failedUids: [...saveFailedUids, ...unusableUids],
@@ -1161,7 +1170,7 @@ export class MessageSyncService {
 		// back to enumeration must not find a failed UID already behind its
 		// forward watermark.
 		const { highWaterMarkUid: newHighWaterMark } = advanceUidWatermarks({
-			batchUids: batch.map((msg) => msg.uid),
+			batchUids: changed.complete ? batch.map((msg) => msg.uid) : [],
 			failedUids,
 			lastSyncUid: mailbox.lastSyncUid || 0,
 			highWaterMarkUid: mailbox.highWaterMarkUid || 0,
@@ -1169,6 +1178,7 @@ export class MessageSyncService {
 
 		await this.mailboxService.update(accountId, mailboxId, {
 			highestModseq,
+			...(caughtUp ? { uidNext: status.uidNext } : {}),
 			highWaterMarkUid: newHighWaterMark,
 			lastMessageSyncAt: Date.now(),
 			uidValidity: box.uidvalidity,
@@ -1182,7 +1192,8 @@ export class MessageSyncService {
 		// mailbox keeps changing. Nothing above this call fails, so nothing else
 		// would ever notice — the queue message is acked either way.
 		const stalled =
-			ordered.length > 0 && highestModseq === mailbox.highestModseq;
+			(ordered.length > 0 || !changed.complete) &&
+			highestModseq === mailbox.highestModseq;
 		if (stalled) {
 			this.log.error(
 				{

@@ -65,6 +65,7 @@ export interface AccountSyncStatus {
 	syncPhase?: string;
 	mailboxCountTotal?: number;
 	mailboxCountSynced?: number;
+	syncRequestedAt?: number;
 	mailboxes: MailboxSyncProgress[];
 }
 
@@ -520,7 +521,7 @@ export class ApiClient {
 		return this.json("GET", "/me/quarantine");
 	}
 
-	triggerSync(accountId: string): Promise<unknown> {
+	triggerSync(accountId: string): Promise<{ requestedAt: number }> {
 		return this.json("POST", `/accounts/${accountId}/sync`);
 	}
 
@@ -560,40 +561,43 @@ export class ApiClient {
 	}
 
 	/**
-	 * Sync until one folder's own message-sync round has run again. A trigger
-	 * that lands while a round is running is dropped as a duplicate (#37), so it
-	 * is re-issued until the folder's `lastSyncedAt` moves.
+	 * Ask for a sync and wait until that round, or a later one, has completed.
+	 * Every folder that had something to sync is drained by then; an unchanged
+	 * folder gets no job of its own, so its `lastSyncedAt` does not move. A round
+	 * that ends in an error is asked for again.
 	 */
-	async syncPastMailbox(
+	async completeSyncRound(
 		accountId: string,
-		fullPath: string,
 		{ timeoutMs = 120_000 }: { timeoutMs?: number } = {},
 	): Promise<void> {
-		const lastSyncedAt = (status: AccountSyncStatus): number =>
-			status.mailboxes.find((mailbox) => mailbox.fullPath === fullPath)
-				?.lastSyncedAt ?? 0;
-		const cursor = lastSyncedAt(await this.getSyncStatus(accountId));
 		const deadline = Date.now() + timeoutMs;
+		let askedAt: number | undefined;
 
 		while (Date.now() < deadline) {
-			await this.triggerSync(accountId).catch(() => undefined);
-			const advanced = await waitFor(
+			const triggered = await this.triggerSync(accountId).catch(
+				() => undefined,
+			);
+			askedAt ??= triggered?.requestedAt;
+			const since = askedAt ?? Number.POSITIVE_INFINITY;
+			const completed = await waitFor(
 				() => this.getSyncStatus(accountId),
-				(status) => lastSyncedAt(status) > cursor,
+				(status) =>
+					(status.syncRequestedAt ?? 0) >= since &&
+					status.syncPhase === "complete",
 				{
 					timeoutMs: Math.min(20_000, Math.max(deadline - Date.now(), 1_000)),
 					intervalMs: 1_000,
-					what: `a message-sync round over "${fullPath}"`,
+					what: "the requested sync round to complete",
 				},
 			).then(
 				() => true,
 				() => false,
 			);
-			if (advanced) return;
+			if (completed) return;
 		}
 
 		throw new Error(
-			`"${fullPath}" ran no message-sync round within ${timeoutMs}ms of being asked`,
+			`account ${accountId} completed no sync round within ${timeoutMs}ms of being asked`,
 		);
 	}
 

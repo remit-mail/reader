@@ -412,7 +412,7 @@ describe("ImapFlowConnection CONDSTORE (reader#20)", () => {
 			],
 		});
 
-		const messages = await connection.fetchMessagesChangedSince(500n);
+		const { messages } = await connection.fetchMessagesChangedSince(500n);
 
 		assert.deepStrictEqual(record, [
 			{ range: "1:*", options: { uid: true, changedSince: 500n } },

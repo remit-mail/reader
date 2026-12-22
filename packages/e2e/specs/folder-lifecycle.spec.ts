@@ -106,8 +106,8 @@ const observe = async (
  *
  * Explicit syncs must not overlap: the account's mailbox operations run on one
  * ordered queue, and two reconciles in flight at once can race — one removing a
- * row the other still expects. So each round waits for the folder's own sync to
- * run before the next is asked for.
+ * row the other still expects. So each round completes before the next is asked
+ * for.
  *
  * A wait that never settles reports the folder as the deployment last described
  * it — its phase, the count it read off the server, how far its messages got,
@@ -141,16 +141,9 @@ const nudgeUntil = async (
 			if (accept(observed)) return;
 		}
 
-		const fullPath =
-			"fullPath" in ref ? ref.fullPath : observed?.folder?.fullPath;
 		rounds += 1;
-		if (fullPath === undefined) {
-			await api.triggerSync(accountId).catch(() => undefined);
-			await new Promise((resolve) => setTimeout(resolve, 5_000));
-			continue;
-		}
 		await api
-			.syncPastMailbox(accountId, fullPath, {
+			.completeSyncRound(accountId, {
 				timeoutMs: Math.min(30_000, Math.max(deadline - Date.now(), 1_000)),
 			})
 			.catch((error: unknown) => {

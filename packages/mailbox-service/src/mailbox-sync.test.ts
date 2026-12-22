@@ -118,6 +118,26 @@ describe("the STATUS sweep and the mailbox cursor", () => {
 		assert.equal(after.highestModseq, inbox.highestModseq);
 	});
 
+	for (const condstore of [true, false]) {
+		it(`names a folder until message sync applies its new mail (condstore ${condstore})`, async () => {
+			imap.condstore = condstore;
+			const inbox = await swept();
+			await store.mailbox.update(account.accountId, inbox.mailboxId, {
+				uidNext: 2,
+				highestModseq: condstore ? imap.highestModseq("INBOX").toString() : "0",
+				lastMessageSyncAt: 1,
+				initialSyncCompletedAt: 1,
+			});
+			assert.deepEqual((await sweep()).unsyncedMailboxIds, []);
+			imap.deliver("INBOX", eml({}));
+
+			await sweep();
+			const second = await sweep();
+
+			assert.deepEqual(second.unsyncedMailboxIds, [inbox.mailboxId]);
+		});
+	}
+
 	it("writes nothing when only the server mod-sequence moved", async () => {
 		const inbox = await swept();
 		imap.store("INBOX", [1], ["\\Flagged"]);

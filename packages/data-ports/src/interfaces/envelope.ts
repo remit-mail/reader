@@ -37,6 +37,8 @@ export interface IEnvelopeRepository {
 		mailboxId: string,
 		limit: number,
 	): Promise<Array<{ messageId: string; uid: number }>>;
+	/** The folders, of every account, that queue names a message in. */
+	listStructureRefetchMailboxIds(): Promise<string[]>;
 	/** Take messages off that queue, once each. */
 	clearStructureRefetches(messageIds: string[]): Promise<void>;
 }

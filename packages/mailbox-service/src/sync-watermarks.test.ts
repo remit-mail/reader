@@ -207,6 +207,18 @@ describe("advanceChangeCursor", () => {
 		assert.deepEqual(result, { cursor: boundary(20n), hasMore: false });
 	});
 
+	it("jumps to the server HIGHESTMODSEQ when an expunge left nothing to serve", () => {
+		const result = advanceChangeCursor({
+			cursor: boundary(10n),
+			serverModseq: 20n,
+			ordered: [],
+			batch: [],
+			failedUids: noFailures,
+		});
+
+		assert.deepEqual(result, { cursor: boundary(20n), hasMore: false });
+	});
+
 	it("records which group it stopped inside, and where", () => {
 		// 60 messages marked read by one STORE; the round applies 50.
 		const ordered = tieGroup(60, "900", 10);

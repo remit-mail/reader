@@ -65,7 +65,7 @@ test.describe("A message whose body fails to sync", () => {
 		const noWarning = await api.listWarnings();
 		expect(noWarning.warnings).toEqual([]);
 
-		await api.syncPastMailbox(run.accountId, FOLDER);
+		await api.completeSyncRound(run.accountId);
 		await expungeServerMessage(run.imapUser, FOLDER, SUBJECT);
 		expect(await serverUidsForSubject(run.imapUser, FOLDER, SUBJECT)).toEqual(
 			[],
@@ -99,7 +99,7 @@ test.describe("A message whose body fails to sync", () => {
 		});
 		await expect(page.getByText("Gave up").first()).toBeVisible();
 
-		await api.syncPastMailbox(run.accountId, FOLDER);
+		await api.completeSyncRound(run.accountId);
 		const cleared = await api.listWarnings();
 		expect(cleared.warnings).toEqual([]);
 		expect(cleared.entries).toEqual([]);

@@ -11,6 +11,7 @@ import type {
 	FlatMailboxInfo,
 	ImapAddress,
 	ImapBoxStatus,
+	ImapChangedMessages,
 	ImapConnectionConfig,
 	ImapConnectionState,
 	ImapEnvelopeSnapshot,
@@ -545,7 +546,7 @@ export class ImapFlowConnection {
 			return [];
 		}
 
-		return this.runMessageFetch(uids.join(","), {});
+		return (await this.runMessageFetch(uids.join(","), {})).messages;
 	};
 
 	/**
@@ -574,7 +575,7 @@ export class ImapFlowConnection {
 	 */
 	fetchMessagesChangedSince = async (
 		sinceModseq: bigint,
-	): Promise<ImapMessage[]> => {
+	): Promise<ImapChangedMessages> => {
 		this.ensureConnected();
 
 		if (!this.supportsCondstore()) {
@@ -594,7 +595,7 @@ export class ImapFlowConnection {
 	private runMessageFetch = async (
 		range: string,
 		options: { changedSince?: bigint },
-	): Promise<ImapMessage[]> => {
+	): Promise<ImapChangedMessages> => {
 		const { client } = this;
 
 		if (!client) {
@@ -606,6 +607,7 @@ export class ImapFlowConnection {
 		}
 
 		const messages: ImapMessage[] = [];
+		let complete = true;
 
 		const fetchIterator = client.fetch(
 			range,
@@ -637,8 +639,10 @@ export class ImapFlowConnection {
 			// Dropping it is only safe because the caller treats a requested UID
 			// with no row as unconsumed and holds its watermark below it. It used
 			// to advance regardless, which is how a transient client glitch turned
-			// into a message never fetched again.
+			// into a message never fetched again. A CHANGEDSINCE names no UIDs to
+			// miss, so `complete` tells that caller instead.
 			if (msg.uid == null || msg.internalDate == null) {
+				complete = false;
 				continue;
 			}
 
@@ -663,7 +667,7 @@ export class ImapFlowConnection {
 			});
 		}
 
-		return messages;
+		return { messages, complete };
 	};
 
 	/**
