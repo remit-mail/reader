@@ -552,6 +552,13 @@ model DeleteMessagesInput {
     Without it a message already in Trash stays there and counts in `failureCount`.
     """)
   permanent?: boolean;
+
+  @doc("""
+    The folder the user saw the messages in when they confirmed. A message that is in another folder by now is left alone and counts in `failureCount`.
+    
+    Without it nothing says where the user saw them, so each message is deleted from the folder it is in when the request arrives.
+    """)
+  expectedMailboxId?: UUID;
 }
 
 // ============================================
