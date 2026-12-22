@@ -1,0 +1,1 @@
+CREATE INDEX `message_by_pending_placement` ON `message` (`updated_at`) WHERE status IN ('moving', 'deleting');

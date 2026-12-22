@@ -180,6 +180,12 @@ model AutoMovedInfo {
   }
 )
 @Drizzle.indexDef("message_by_body_storage_key", [MessageRecord.bodyStorageKey])
+@Drizzle.indexDef(
+  "message_by_pending_placement",
+  [MessageRecord.updatedAt],
+  false,
+  "status IN ('moving', 'deleting')"
+)
 model MessageRecord {
   @doc("Primary identifier (internal UUID)")
   @visibility(Lifecycle.Read)

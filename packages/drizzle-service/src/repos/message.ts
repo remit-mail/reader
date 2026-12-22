@@ -297,12 +297,17 @@ const unplacedJunkTerms = (junkMailboxId: string): SQL[] => [
 	eq(messageTable.movedByRemit, false),
 ];
 
-/** The rows `listStrandedPlacements` returns: `moving` or `deleting`, unwritten since `untouchedSince`. */
+/**
+ * The rows `listStrandedPlacements` returns: `moving` or `deleting`, unwritten since `untouchedSince`.
+ * SQLite reads the partial index `message_by_pending_placement` only when the
+ * query repeats the index's own predicate as literals, never as bound values.
+ */
 export const strandedPlacementCondition = (
 	mailboxIds: readonly string[],
 	untouchedSince: number,
 ): SQL =>
 	and(
+		sql`${messageTable.status} IN ('moving', 'deleting')`,
 		lt(messageTable.updatedAt, untouchedSince),
 		or(
 			and(
