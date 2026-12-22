@@ -226,6 +226,10 @@ model MessageRecord {
   @visibility(Lifecycle.Read)
   bodyStorageKey?: string;
 
+  @doc("Content hash that identifies this mail across folders and UIDs: `sha256:` and the SHA-256 of the Date, From, Subject and Message-ID lines as sent plus the raw body. Absent until the body is stored, and on older rows until a comparison needs it. Persistence-only: no response model exposes it.")
+  @visibility(Lifecycle.Read)
+  contentHash?: string;
+
   @doc("Message lifecycle status for move/delete operations. Defaults to `active` (normal, visible).")
   @visibility(Lifecycle.Read)
   status: MessageStatus = MessageStatus.active;

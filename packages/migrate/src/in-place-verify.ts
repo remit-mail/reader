@@ -31,6 +31,7 @@ export const ADDED_COLUMNS: ReadonlyMap<string, string> = new Map([
 	["auth_jwks.alg", "auth 0001"],
 	["auth_jwks.crv", "auth 0001"],
 	["account.sync_requested_at", "app 0006"],
+	["message.content_hash", "mail 0025"],
 ]);
 
 /** Columns the migration adds with a value on every row: never NULL. */

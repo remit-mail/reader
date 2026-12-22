@@ -99,6 +99,7 @@ function toMessageItem(row: typeof messageTable.$inferSelect): MessageItem {
 		...(row.bodyStorageKey !== null
 			? { bodyStorageKey: row.bodyStorageKey }
 			: {}),
+		...(row.contentHash !== null ? { contentHash: row.contentHash } : {}),
 		...(row.originalMailboxId !== null
 			? { originalMailboxId: row.originalMailboxId }
 			: {}),
@@ -366,6 +367,7 @@ export class DrizzleMessageRepository implements IMessageRepository {
 			spamVerdict: input.spamVerdict ?? NOT_CHECKED,
 			spamCleared: input.spamCleared ?? false,
 			bodyStorageKey: input.bodyStorageKey ?? null,
+			contentHash: input.contentHash ?? null,
 			originalMailboxId: input.originalMailboxId ?? null,
 			originalUid: input.originalUid ?? null,
 			authenticity: input.authenticity ?? null,
@@ -571,6 +573,9 @@ export class DrizzleMessageRepository implements IMessageRepository {
 		const setValues = {
 			...(input.bodyStorageKey !== undefined
 				? { bodyStorageKey: input.bodyStorageKey }
+				: {}),
+			...(input.contentHash !== undefined
+				? { contentHash: input.contentHash }
 				: {}),
 			...(input.category !== undefined ? { category: input.category } : {}),
 			...(input.classificationState !== undefined
