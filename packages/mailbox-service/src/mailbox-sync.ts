@@ -132,10 +132,12 @@ export class MailboxSyncService {
 	 *
 	 * @param account - Account info including accountId
 	 * @param connection - Active IMAP connection
+	 * @param repairMailboxIds - Folders that need message sync whatever STATUS says
 	 */
 	syncMailboxes = async (
 		account: SyncAccountInfo,
 		connection: IImapConnection,
+		repairMailboxIds: ReadonlySet<string>,
 	): Promise<MailboxSyncResult> => {
 		const result: MailboxSyncResult = {
 			created: 0,
@@ -240,6 +242,7 @@ export class MailboxSyncService {
 						existing,
 						mailboxInfo,
 						connection,
+						repairMailboxIds.has(existing.mailboxId),
 					).catch(async (error: unknown) => {
 						// The read only classifies the failure in hand; one that cannot
 						// answer must not replace it.
@@ -495,6 +498,7 @@ export class MailboxSyncService {
 		existing: MailboxItem,
 		mailboxInfo: FlatMailboxInfo,
 		connection: IImapConnection,
+		needsRepair: boolean,
 	): Promise<{ updated: boolean; unsynced: boolean }> => {
 		// Fetch mailbox status using STATUS command (doesn't require SELECT/EXAMINE)
 		const askedAt = Date.now();
@@ -543,7 +547,8 @@ export class MailboxSyncService {
 			existing.deletedCount !== status.deletedCount ||
 			existing.statusRefused ||
 			specialUseChanged;
-		const unsynced = hasChanges || isBehindServer(existing, status);
+		const unsynced =
+			hasChanges || needsRepair || isBehindServer(existing, status);
 
 		if (!unsynced) {
 			await this.mailboxService.stampUnchanged(existing, askedAt);

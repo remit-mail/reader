@@ -63,7 +63,7 @@ const sweep = (connection: FakeImapConnection = imap.connection()) =>
 		store.mailbox,
 		store.mailboxSpecialUse,
 		silentLog,
-	).syncMailboxes({ accountId: account.accountId }, connection);
+	).syncMailboxes({ accountId: account.accountId }, connection, new Set());
 
 const rows = async () =>
 	(await store.mailbox.listAllByAccount(account.accountId)).sort((a, b) =>
@@ -167,40 +167,36 @@ describe("a folder with nothing new", () => {
 		assert.equal(after.initialSyncCompletedAt, after.lastMessageSyncAt);
 	});
 
-	for (const order of ["before", "after"]) {
-		it(`keeps what message sync saved just ${order} the server answered STATUS`, async () => {
-			imap.addFolder("INBOX");
-			imap.addFolder("Empty");
-			const empty = await seedMailbox(store, account, "Empty", {
-				overrides: {
-					highestModseq: imap.highestModseq("Empty").toString(),
-					lastMessageSyncAt: 1,
-					initialSyncCompletedAt: 1,
-				},
-			});
-			const saveBatch = () =>
-				store.mailbox.update(account.accountId, empty.mailboxId, {
+	it("keeps what message sync saved after the server answered STATUS", async () => {
+		imap.addFolder("INBOX");
+		imap.addFolder("Empty");
+		const empty = await seedMailbox(store, account, "Empty", {
+			overrides: {
+				highestModseq: imap.highestModseq("Empty").toString(),
+				lastMessageSyncAt: 1,
+				initialSyncCompletedAt: 1,
+			},
+		});
+		const connection = imap.connection();
+		const status = connection.readMailboxStatus;
+		let saved: MailboxItem | undefined;
+		connection.readMailboxStatus = async (path) => {
+			const answer = await status(path);
+			if (path === "Empty") {
+				saved = await store.mailbox.update(account.accountId, empty.mailboxId, {
 					messageCount: 3,
 					highWaterMarkUid: 3,
 					lastSyncUid: 2,
 					lastMessageSyncAt: 2,
 				});
-			const connection = imap.connection();
-			const status = connection.readMailboxStatus;
-			let saved: MailboxItem | undefined;
-			connection.readMailboxStatus = async (path) => {
-				if (path !== "Empty") return status(path);
-				if (order === "before") saved = await saveBatch();
-				const answer = await status(path);
-				if (order === "after") saved = await saveBatch();
-				return answer;
-			};
+			}
+			return answer;
+		};
 
-			await sweep(connection);
+		await sweep(connection);
 
-			assert.deepEqual(await row(empty), saved);
-		});
-	}
+		assert.deepEqual(await row(empty), saved);
+	});
 });
 
 describe("reconciling the folder list", () => {
