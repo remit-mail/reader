@@ -458,15 +458,19 @@ export const waitForServerMailbox = (
 		what: `${what} on the mail server`,
 	});
 
-/** APPEND a complete message the caller already has as bytes, e.g. one read back off the wire. */
+/**
+ * APPEND a complete message the caller already has as bytes, e.g. one read back
+ * off the wire. `arrivedAt` is the arrival day the server files it under.
+ */
 export const appendRawMessage = async (
 	user: string,
 	raw: string,
 	mailbox = "INBOX",
+	arrivedAt?: Date,
 ): Promise<void> => {
 	const client = await connect(user);
 	try {
-		await client.append(mailbox, Buffer.from(raw));
+		await client.append(mailbox, Buffer.from(raw), [], arrivedAt);
 	} finally {
 		await client.logout();
 	}

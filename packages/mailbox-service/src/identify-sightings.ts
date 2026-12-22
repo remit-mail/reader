@@ -27,7 +27,7 @@ import {
 	resolveSighting,
 	type SightedMail,
 } from "./mail-identity.js";
-import type { IImapConnection } from "./types.js";
+import { AnswerTooLargeError, type IImapConnection } from "./types.js";
 
 /** A stored mail whose content can be held against that of a mail on the server. */
 export type StoredMail = MailFacts &
@@ -54,23 +54,26 @@ export const storedBodyOf = async (
 
 /**
  * The content hash of a stored mail. A row from before the hash existed has its
- * stored body hashed once, and keeps the result; one with no stored body has none.
+ * stored body hashed once, and keeps the result, in the store and on the object
+ * given; one with no stored body has none.
  */
 export const storedHashOf = async (
 	deps: ContentComparisonDeps,
 	row: StoredMail,
+	readBody = () => storedBodyOf(deps, row),
 ): Promise<string | undefined> => {
 	if (row.contentHash !== undefined) return row.contentHash;
-	const raw = await storedBodyOf(deps, row);
+	const raw = await readBody();
 	if (raw === undefined) return undefined;
 	const contentHash = contentHashOf(raw);
 	await deps.messageService.update(row.messageId, { contentHash });
+	row.contentHash = contentHash;
 	return contentHash;
 };
 
 export type ServedHash =
 	| { kind: "Hash"; hash: string }
-	/** The server sends this mail only whole, and it is too large to hold. */
+	/** The server sent more than the piece it was asked for, so nothing was compared. */
 	| { kind: "Unreadable" }
 	/** The server no longer holds the mail. */
 	| { kind: "MailGone" };
@@ -80,10 +83,14 @@ export const servedHashOf = async (
 	connection: Pick<IImapConnection, "streamMessageBody">,
 	uid: number,
 ): Promise<ServedHash> => {
-	const body = await connection.streamMessageBody(uid);
-	if (body === null) return { kind: "MailGone" };
-	if (body === "OnlyWhole") return { kind: "Unreadable" };
-	return { kind: "Hash", hash: await contentHashOfStream(body) };
+	try {
+		const body = await connection.streamMessageBody(uid);
+		if (body === null) return { kind: "MailGone" };
+		return { kind: "Hash", hash: await contentHashOfStream(body) };
+	} catch (error) {
+		if (error instanceof AnswerTooLargeError) return { kind: "Unreadable" };
+		throw error;
+	}
 };
 
 export type ContentMatch<T extends StoredMail> =
@@ -118,7 +125,7 @@ export const matchContent = async <T extends StoredMail>(
 		if (served.kind === "Unreadable") {
 			deps.log.warn(
 				{ messageIds: [...hashes.keys()] },
-				"The server sends a large mail only whole, so it was not compared with these rows",
+				"The server sent more of a mail than it was asked for, so it was not compared with these rows",
 			);
 			return { kind: "Undecided" };
 		}

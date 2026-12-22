@@ -1,5 +1,4 @@
-import { createHash } from "node:crypto";
-import { isValidMessageId } from "@remit/data-ports/id";
+import { createHash, type Hash } from "node:crypto";
 
 const IDENTITY_HEADERS = new Set(["date", "from", "subject", "message-id"]);
 const LONGEST_NAME = Math.max(...[...IDENTITY_HEADERS].map((n) => n.length));
@@ -12,75 +11,100 @@ const LINE_BREAK = /\r?\n(?![ \t])/;
 /** A line break at the end of a piece: what it means depends on what comes next. */
 const OPEN_BREAK = /(?:\r?\n)?\r?$/;
 
-/** Whether a header line is part of the identity; undefined while its start does not say so yet. */
-const isIdentityHeader = (start: string): boolean | undefined => {
-	const colon = start.indexOf(":");
-	if (colon === -1) {
-		return start.trim().length > LONGEST_NAME ? false : undefined;
-	}
-	const name = start.slice(0, colon).trim().toLowerCase();
-	if (!IDENTITY_HEADERS.has(name)) return false;
-	if (name !== "message-id") return true;
-	return isValidMessageId(start.slice(colon + 1)) || undefined;
+/** Finds what makes a Message-ID a valid one, by the rule of `isValidMessageId`. */
+const ID_TEXT = /[^\s<>]|>\s*</;
+
+/**
+ * Tells from a header line that arrives in parts whether it is part of the
+ * identity; undefined while the parts so far do not say so. It keeps a few
+ * characters, however long the line is.
+ */
+const identityHeaderReader = () => {
+	let isIdentity: boolean | undefined;
+	let name = "";
+	let inValue = false;
+	let closed = "";
+
+	const readName = (part: string): string => {
+		const colon = part.indexOf(":");
+		const start = (name + (colon === -1 ? part : part.slice(0, colon)))
+			.trimStart()
+			.toLowerCase();
+		const word = start.trimEnd();
+		if (word.length > LONGEST_NAME) isIdentity = false;
+		name = start.length > word.length ? `${word} ` : word;
+		if (colon === -1 || isIdentity === false) return "";
+		inValue = true;
+		if (!IDENTITY_HEADERS.has(word)) isIdentity = false;
+		else if (word !== "message-id") isIdentity = true;
+		return part.slice(colon + 1);
+	};
+
+	return (part: string): boolean | undefined => {
+		if (isIdentity !== undefined) return isIdentity;
+		const value = inValue ? part : readName(part);
+		if (isIdentity !== undefined) return isIdentity;
+		if (ID_TEXT.test(closed + value)) isIdentity = true;
+		else if (value.includes(">")) closed = ">";
+		return isIdentity;
+	};
 };
 
 /**
- * Hashes a mail that is given piece by piece. A header line that stays out of the
- * hash is dropped as it arrives and one that is in it is hashed as it arrives, so
- * neither a long header nor a long body is held.
+ * Hashes a mail that is given piece by piece, and holds none of it. A header line
+ * is hashed as it arrives. While it is not known whether the line counts, the hash
+ * from before it is kept, to go back to when it does not.
  */
 const contentHasher = () => {
-	const hash = createHash("sha256");
+	let hash = createHash("sha256");
 	let inHeader = true;
 	let openBreak = "";
-	let lineStart = "";
-	let isIdentity: boolean | undefined;
+	let readLine = identityHeaderReader();
+	let withoutLine: Hash | undefined;
 
-	const addToLine = (part: string): void => {
-		const text = part.replace(/\r?\n/g, "\r\n");
-		if (isIdentity === undefined) {
-			lineStart += text;
-			isIdentity = isIdentityHeader(lineStart);
-			if (isIdentity) hash.update(lineStart);
+	const addToLine = (part: string, ends: boolean): void => {
+		const isIdentity = readLine(part) ?? (ends ? false : undefined);
+		if (isIdentity === false) {
+			hash = withoutLine ?? hash;
+		} else {
+			if (isIdentity === undefined) withoutLine ??= hash.copy();
+			hash.update(part.replace(/\r?\n/g, "\r\n"));
+			if (ends) hash.update("\r\n");
+		}
+		if (isIdentity !== undefined) withoutLine = undefined;
+		if (ends) readLine = identityHeaderReader();
+	};
+	const addHeader = (text: string, ends: boolean): void => {
+		const parts = text.split(LINE_BREAK);
+		for (const [i, part] of parts.entries()) {
+			addToLine(part, ends || i < parts.length - 1);
+		}
+	};
+	const add = (piece: Buffer): void => {
+		if (!inHeader) {
+			hash.update(piece);
 			return;
 		}
-		if (isIdentity) hash.update(text);
-	};
-	const endLine = (): void => {
-		if (isIdentity) hash.update("\r\n");
-		lineStart = "";
-		isIdentity = undefined;
-	};
-	const addHeader = (text: string): void => {
-		for (const [i, part] of text.split(LINE_BREAK).entries()) {
-			if (i > 0) endLine();
-			addToLine(part);
+		const text = openBreak + piece.toString("latin1");
+		const end = HEADER_END.exec(text)?.index;
+		if (end === undefined) {
+			openBreak = OPEN_BREAK.exec(text)?.[0] ?? "";
+			addHeader(text.slice(0, text.length - openBreak.length), false);
+			return;
 		}
+		addHeader(text.slice(0, end), true);
+		inHeader = false;
+		hash.update(text.slice(end), "latin1");
 	};
 
 	return {
-		add: (piece: Buffer): void => {
-			if (!inHeader) {
-				hash.update(piece);
-				return;
+		add: (raw: Buffer): void => {
+			for (let at = 0; at < raw.length; at += PIECE_BYTES) {
+				add(raw.subarray(at, at + PIECE_BYTES));
 			}
-			const text = openBreak + piece.toString("latin1");
-			const end = HEADER_END.exec(text)?.index;
-			if (end === undefined) {
-				openBreak = OPEN_BREAK.exec(text)?.[0] ?? "";
-				addHeader(text.slice(0, text.length - openBreak.length));
-				return;
-			}
-			addHeader(text.slice(0, end));
-			endLine();
-			inHeader = false;
-			hash.update(text.slice(end), "latin1");
 		},
 		digest: (): string => {
-			if (inHeader) {
-				addHeader(openBreak);
-				endLine();
-			}
+			if (inHeader) addHeader(openBreak, true);
 			return `sha256:${hash.digest("hex")}`;
 		},
 	};
@@ -95,9 +119,7 @@ const contentHasher = () => {
  */
 export const contentHashOf = (raw: Buffer): string => {
 	const hasher = contentHasher();
-	for (let at = 0; at < raw.length; at += PIECE_BYTES) {
-		hasher.add(raw.subarray(at, at + PIECE_BYTES));
-	}
+	hasher.add(raw);
 	return hasher.digest();
 };
 

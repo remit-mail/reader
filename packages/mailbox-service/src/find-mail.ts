@@ -65,11 +65,7 @@ interface AccountScope {
 	accountId: string;
 }
 
-/**
- * The stored mail, with what tells it from any other mail on the server. A mail
- * that has neither a Message-ID nor a stored body cannot be told from another.
- */
-const recognisableMail = async (
+const storedRowOf = async (
 	deps: FindMailDeps,
 	account: AccountScope,
 	messageId: string,
@@ -81,33 +77,41 @@ const recognisableMail = async (
 		[messageId],
 	);
 	const { sentDate } = stored ?? {};
-	if (sentDate === undefined) return undefined;
-	if (isValidMessageId(stored.messageIdHeader)) return { ...stored, sentDate };
-	const contentHash = await storedHashOf(deps, stored);
-	return contentHash === undefined
-		? undefined
-		: { ...stored, sentDate, contentHash };
+	return sentDate === undefined ? undefined : { ...stored, sentDate };
 };
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 
+const SPACES = /[ \t\r\n]+/;
+
 /**
- * The Date of a mail as it was written, to search for as text. A server reads
- * dates with a parser of its own: Dovecot does not find an ISO date by its day.
- * The longest run of plain characters, because servers differ in how they join a
- * folded line and decode the other characters.
+ * Whether a server can find this text as it stands in a header. It may decode the
+ * header before it searches: join folded lines, change the spaces, and read encoded
+ * words and other character sets. One plain word stays the same through all of that.
+ */
+const isPlainWord = (text: string): boolean =>
+	/^[\x21-\x7e]+$/.test(text) && !text.includes("=?");
+
+/**
+ * The word with the time in the Date of a mail, as it was written, to search for
+ * as text. A server reads dates with a parser of its own: Dovecot does not find an
+ * ISO date by its day. There is none when a part of the Date is not plain, when the
+ * time is in a comment, which a server may drop, or when the mail has two Dates.
  */
 const dateTextOf = (raw: Buffer): string | undefined => {
 	const ends = [raw.indexOf("\n\n"), raw.indexOf("\n\r\n")].filter(
 		(index) => index !== -1,
 	);
 	const header = raw.toString("latin1", 0, Math.min(raw.length, ...ends));
-	const [, date = ""] =
-		/^date[ \t]*:(.*(?:\r?\n[ \t].*)*)/im.exec(header) ?? [];
-	const [longest] = (date.match(/[\x20-\x7e]+/g) ?? [])
-		.map((run) => run.trim())
-		.sort((a, b) => b.length - a.length);
-	return longest || undefined;
+	const [line, second] =
+		header.match(/^date[ \t]*:.*(?:\r?\n[ \t].*)*/gim) ?? [];
+	if (line === undefined || second !== undefined) return undefined;
+	if (!line.split(SPACES).filter(Boolean).every(isPlainWord)) return undefined;
+	const [beforeComment] = line.split("(");
+	return beforeComment
+		.replace(/^date:/i, "")
+		.split(SPACES)
+		.find((word) => /^\d[\w:./+-]{3,40}$/.test(word) && /:\d\d/.test(word));
 };
 
 /**
@@ -153,17 +157,16 @@ export const isStoredMailAt = async (
 	connection: Pick<IImapConnection, "fetchMessages" | "streamMessageBody">,
 	uid: number,
 ): Promise<"Yes" | "No" | "Unrecognisable"> => {
-	const row = await recognisableMail(deps, account, messageId);
+	const row = await storedRowOf(deps, account, messageId);
 	if (row === undefined) return "Unrecognisable";
+	const named = isValidMessageId(row.messageIdHeader);
+	if (!named && (await storedHashOf(deps, row)) === undefined) {
+		return "Unrecognisable";
+	}
 
 	const [served] = await connection.fetchMessages([uid]);
 	if (!served?.envelope) return "No";
-	if (
-		isValidMessageId(row.messageIdHeader) &&
-		isSameEnvelopeAndSize(sightedMailOf(served), row)
-	) {
-		return "Yes";
-	}
+	if (named && isSameEnvelopeAndSize(sightedMailOf(served), row)) return "Yes";
 	const contentHash = await storedHashOf(deps, row);
 	if (contentHash === undefined) return "No";
 	const content = await servedHashOf(connection, uid);
@@ -178,10 +181,10 @@ export const isStoredMailAt = async (
  * doubt. Read-only (EXAMINE, not SELECT) — a verification probe, never a write.
  *
  * `Absent` lets a caller remove the row, so it needs proof: the server was asked
- * for text that is in the mail itself, the Message-ID or the Date. A mail without
- * a Date is listed under the day it arrived, and that can change when it is filed
- * again. So for such a mail, only a search by Message-ID that finds nothing is
- * proof.
+ * for text that is in the mail itself, the Message-ID or the time in its Date, and
+ * that no server changes before it searches. A mail without a Date is listed under
+ * the day it arrived, and that can change when it is filed again. So for such a
+ * mail, only a search by Message-ID that finds nothing is proof.
  *
  * A mail that another row lists is that row's, and is never the answer. A row
  * that lists the UID of a mail it does not describe is stale, and lists nothing.
@@ -196,23 +199,30 @@ export const mailFinderFor = (
 	account: AccountScope,
 	messageId: string,
 ): MailFinder => {
-	/** Read once, however many folders are asked. */
+	/** From one read of the stored body, however many folders are asked. */
 	let storedDateText: Promise<string | undefined> | undefined;
+	/** Gives the row its hash as well, when it had none. */
 	const readDateText = async (row: IdentityCandidate) => {
 		const raw = await storedBodyOf(deps, row);
+		await storedHashOf(deps, row, async () => raw);
 		return raw && dateTextOf(raw);
 	};
 	return async (connection, { mailboxId, fullPath, uidValidity }) => {
-		const row = await recognisableMail(deps, account, messageId);
+		const row = await storedRowOf(deps, account, messageId);
 		if (row === undefined) return { kind: "Unsearchable" };
 		const named = isValidMessageId(row.messageIdHeader);
 		if (!named) storedDateText ??= readDateText(row);
 		const dateText = await storedDateText;
-		const isDated = Boolean(row.dateRaw) && (named || dateText !== undefined);
+		if (!named && row.contentHash === undefined) {
+			return { kind: "Unsearchable" };
+		}
+		const isFindable = named
+			? isPlainWord(row.messageIdHeader ?? "")
+			: dateText !== undefined;
 
 		const box = await connection.openBox(fullPath, true);
 		const uids = await searchLikely(connection, row, dateText);
-		if (uids.length === 0 && named) return { kind: "Absent" };
+		if (uids.length === 0 && named && isFindable) return { kind: "Absent" };
 
 		const hits = await connection.fetchEnvelopeSnapshots(uids);
 		if (hits.filter((hit) => hit.envelope).length < uids.length) {
@@ -251,7 +261,7 @@ export const mailFinderFor = (
 					isSameEnvelopeAndSize(mail, other),
 			);
 
-		let unclear = !isDated;
+		let unclear = !isFindable || !row.dateRaw;
 		for (const mail of likely) {
 			if (isOthersMail(mail)) continue;
 			if (named && isSameEnvelopeAndSize(mail, row)) {

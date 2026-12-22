@@ -16,6 +16,7 @@ import type {
 	ImapNamespaces,
 	MailboxStatusRead,
 } from "../types.js";
+import { AnswerTooLargeError } from "../types.js";
 
 interface StoredMessage {
 	raw: Buffer;
@@ -465,7 +466,9 @@ export class FakeImapConnection implements IImapConnection {
 			return all.filter((uid) => {
 				const raw = folder.messages.get(uid)?.raw.toString("latin1") ?? "";
 				const [header] = raw.split("\r\n\r\n", 1);
-				return /^date:.*$/im.exec(header)?.[0].includes(String(first[2]));
+				return /^date:.*(?:\r\n[ \t].*)*/im
+					.exec(header)?.[0]
+					.includes(String(first[2]));
 			});
 		}
 		const [since, before] = rest;
@@ -601,9 +604,9 @@ export class FakeImapConnection implements IImapConnection {
 
 	streamMessageBody = async (
 		uid: number,
-	): Promise<AsyncIterable<Buffer> | "OnlyWhole" | null> => {
+	): Promise<AsyncIterable<Buffer> | null> => {
 		if (this.server.sendsOnlyWhole && this.open().messages.has(uid)) {
-			return "OnlyWhole";
+			throw new AnswerTooLargeError(uid);
 		}
 		const raw = await this.fetchMessageBody(uid);
 		return raw && Readable.from([raw.subarray(0, 50), raw.subarray(50)]);

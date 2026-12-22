@@ -71,6 +71,16 @@ describe("finding a stored mail in a folder", () => {
 		]);
 	});
 
+	// Dovecot 2.3.21 decodes the header before it searches, and finds no such mail.
+	it("does not say absent for a Message-ID with an encoded word", async () => {
+		const id = "<=?utf-8?Q?abc=20d?=@example.com>";
+
+		assert.deepEqual(
+			await find(eml({ ...NAMED, "Message-ID": id }), { stored: true }),
+			{ kind: "Unclear" },
+		);
+	});
+
 	// RFC 3501 does not order a SEARCH response, so the fresh copy is the
 	// highest uid returned rather than the last one returned.
 	it("takes the highest match whatever order the server lists them in", async () => {
@@ -130,36 +140,71 @@ describe("finding a stored mail in a folder", () => {
 		]);
 	});
 
-	// Dovecot 2.3.21 reads the days of a sent-date search with its own parser, and
-	// does not find these. The client reads a day in all of them.
-	for (const [form, date, text] of [
-		["an ISO", "2023-11-14T22:13:20Z", "2023-11-14T22:13:20Z"],
-		["a folded", "Tue, 14 Nov\r\n 2023 22:13:20 +0000", "2023 22:13:20 +0000"],
-		[
-			"a non-ASCII",
-			"2023-11-14T22:13:20Z (\u00e9t\u00e9)",
-			"2023-11-14T22:13:20Z (",
-		],
-	]) {
-		it(`asks for ${form} Date as it stands in a mail without a Message-ID`, async () => {
-			await find(eml({ Date: date }), { stored: true });
+	describe("of a mail without a Message-ID that was filed under another arrival day", () => {
+		const findRefiled = (mail: Buffer) => {
+			imap.deliver("Archive", mail, { internalDate: new Date(0) });
+			return find(mail, { stored: true });
+		};
 
+		for (const [form, date] of [
+			["an ISO", "2023-11-14T22:13:20Z"],
+			["a folded", "Tue, 14 Nov 2023\r\n 22:13:20\r\n +0000"],
+			["a commented", 'Tue, 14 Nov 2023 22:13:20 +0000 (at 10:00 "UTC")'],
+		]) {
+			it(`finds it by ${form} Date`, async () => {
+				assert.deepEqual(await findRefiled(eml({ Date: date })), {
+					kind: "Found",
+					uid: 1,
+				});
+			});
+		}
+
+		// A server may decode a header before it searches, so these say nothing.
+		for (const [form, headers] of [
+			[
+				"an encoded comment",
+				{ Date: "Tue, 14 Nov 2023 22:13:20 +0000 (=?utf-8?Q?=C3=A9t=C3=A9?=)" },
+			],
+			["a non-ASCII comment", { Date: "2023-11-14T22:13:20Z (\u00e9t\u00e9)" }],
+			["its time in a comment", { Date: "14 Nov 2023 (at 22:13:20 )" }],
+			["no time", { Date: "14 Nov 2023" }],
+			["a second Date", { Date: DATE, date: DATE }],
+		] satisfies [string, Record<string, string>][]) {
+			it(`answers in doubt for a Date with ${form}`, async () => {
+				assert.deepEqual(await findRefiled(eml(headers)), { kind: "Unclear" });
+			});
+		}
+	});
+
+	for (const [kind, headers] of [
+		["without a Message-ID", { Date: DATE }],
+		["with one", NAMED],
+	] satisfies [string, Record<string, string>][]) {
+		it(`reads the stored body of a mail ${kind} and without a hash once`, async (t) => {
+			const mail = eml(headers);
+			for (const folder of ["Archive", "Other"]) {
+				if (folder === "Other") imap.addFolder(folder);
+				imap.deliver(folder, eml(headers, "rewritten"));
+				imap.deliver(folder, eml(headers, "rewritten again"));
+			}
+			const messageId = await arriveAt(store, imap, account, inbox, mail);
+			await storeBody(store, storage, account, messageId, mail);
+			const retrieve = t.mock.method(storage, "retrieve");
+
+			const finder = finderFor(messageId);
+			for (const fullPath of ["Archive", "Other"]) {
+				assert.deepEqual(await finder(imap.connection(), { fullPath }), {
+					kind: "Unclear",
+				});
+			}
+
+			assert.equal(retrieve.mock.callCount(), 1);
 			assert.equal(
-				imap.commands("SEARCH").at(-2),
-				`SEARCH Archive ${JSON.stringify([["HEADER", "Date", text]])}`,
+				(await store.message.get(messageId)).contentHash,
+				contentHashOf(mail),
 			);
 		});
 	}
-
-	it("finds a mail without a Message-ID by its Date after it was filed under another arrival day", async () => {
-		const mail = eml({ Date: "2023-11-14T22:13:20Z" });
-		imap.deliver("Archive", mail, { internalDate: new Date(0) });
-
-		assert.deepEqual(await find(mail, { stored: true }), {
-			kind: "Found",
-			uid: 1,
-		});
-	});
 
 	it("finds a mail with neither a Message-ID nor a Date by the day it arrived", async () => {
 		const mail = eml({ Date: "" });

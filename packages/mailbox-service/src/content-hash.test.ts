@@ -76,6 +76,7 @@ describe("contentHashOfStream", () => {
 				.repeat(998)
 				.concat("\r\n ")
 				.repeat(bytes / 1001);
+		const blankLines = "\r\n ".repeat(500_000);
 		const cases: [name: string, raw: Buffer, hash: string][] = [
 			[
 				"for a folded header that runs across the first MiB",
@@ -91,6 +92,19 @@ describe("contentHashOfStream", () => {
 				"for a header that never ends",
 				Buffer.from(`Subject: x\r\nX-Long: ${"a".repeat(3_000_000)}`),
 				"sha256:d2f4c8b7b6836e8278470f893f3b12bd976c2702fa999de2bd62fa14841c6c9a",
+			],
+			[
+				"for an empty Message-ID that runs across the first MiB",
+				eml({ Date: HEADERS.Date, "Message-ID": `<${blankLines}>` }),
+				"sha256:5b3d0caea4be66111ddf0c3b7b05ac027af7dbda676b70b8b2f314339636a516",
+			],
+			[
+				"for a Message-ID that starts after the first MiB",
+				eml({
+					Date: HEADERS.Date,
+					"Message-ID": `${blankLines}<report@example.com>`,
+				}),
+				"sha256:14d5aa66a87bc0f2f8c797235eb1f814cef5394897e391c02f6defc92dd7e2fb",
 			],
 		];
 		for (const [name, raw, hash] of cases) {
