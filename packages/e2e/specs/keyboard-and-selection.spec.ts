@@ -291,11 +291,12 @@ test.describe("Multi-select", () => {
 test.describe("Delete confirmation", () => {
 	const subject = `Erase me ${Date.now()}`;
 	let trashId: string;
+	let messageId: string;
 
 	const confirmation = (page: Page): Locator =>
 		page.getByRole("dialog", { name: "Permanently delete 1 message?" });
 
-	const rowById = (page: Page, messageId: string): Locator =>
+	const erasableRow = (page: Page): Locator =>
 		page.locator(`[data-message-row][data-message-id="${messageId}"]`);
 
 	test.beforeAll(async () => {
@@ -312,30 +313,24 @@ test.describe("Delete confirmation", () => {
 		const trash = mailboxes.find((box) => box.fullPath === "Trash");
 		if (!trash) throw new Error("unreachable: matched but not found");
 		trashId = trash.mailboxId;
-		await waitFor(
-			() => api.searchMatchingMessageIds(trashId, subject),
-			(ids) => ids.length === 1,
-			{ timeoutMs: 60_000, what: `"${subject}" to sync into Trash` },
-		);
+		messageId = await api.messageIdForSubject(trashId, subject);
 	});
 
 	// Only a delete inside Trash erases mail, so only that one asks.
-	const askToErase = async (page: Page): Promise<string> => {
+	const askToErase = async (page: Page): Promise<void> => {
 		await page.goto(`/mail/${trashId}`);
-		await expect(rows(page).first()).toBeVisible({ timeout: 30_000 });
-		await page.keyboard.press("j");
-		const messageId = await focusedRowId(page);
-		if (!messageId) throw new Error("j did not focus a row");
+		await expect(erasableRow(page)).toBeVisible({ timeout: 30_000 });
+		// Other specs delete into this Trash too, so the row need not be the first.
+		const listed = await rows(page).evaluateAll((elements) =>
+			elements.map((element) => element.getAttribute("data-message-id")),
+		);
+		for (const id of listed.slice(0, listed.indexOf(messageId) + 1)) {
+			await page.keyboard.press("j");
+			expect(await focusedRowId(page)).toBe(id);
+		}
 		await page.keyboard.press("Delete");
 		await expect(confirmation(page)).toBeVisible();
-		return messageId;
 	};
-
-	test("Delete asks before it erases anything", async ({ page }) => {
-		const messageId = await askToErase(page);
-
-		await expect(rowById(page, messageId)).toBeVisible();
-	});
 
 	test("a second Delete does not erase the message behind the dialog", async ({
 		page,
@@ -343,26 +338,27 @@ test.describe("Delete confirmation", () => {
 		// The keypress that opens a confirmation must not also be able to answer
 		// it. Pressing Delete again used to fall through to an unconfirmed delete
 		// with the dialog still on screen.
-		const messageId = await askToErase(page);
+		await askToErase(page);
+		await expect(erasableRow(page)).toBeVisible();
 
 		await page.keyboard.press("Delete");
 		await page.keyboard.press("Delete");
 
 		await expect(confirmation(page)).toBeVisible();
-		await expect(rowById(page, messageId)).toBeVisible();
+		await expect(erasableRow(page)).toBeVisible();
 	});
 
 	test("no shortcut acts on the list while the confirmation is open", async ({
 		page,
 	}) => {
-		const messageId = await askToErase(page);
+		await askToErase(page);
 
 		await page.keyboard.press("j");
 		await page.keyboard.press("x");
 		await page.keyboard.press("ControlOrMeta+a");
 
 		await expect(page.getByText(/\d+ messages? selected/)).toBeHidden();
-		await expect(rowById(page, messageId)).toBeVisible();
+		await expect(erasableRow(page)).toBeVisible();
 
 		// Cancelling hands the keyboard back, still pointed at the same row.
 		await page.getByRole("button", { name: "Cancel" }).click();

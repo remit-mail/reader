@@ -86,18 +86,6 @@ export const dismissRun = async (page: Page, label = "Done"): Promise<void> => {
 };
 
 /**
- * A reversible verb over ticked rows runs without a review and offers Undo in a
- * banner instead. The banner stays until it is answered, over the selection bar
- * on a phone.
- */
-export const dismissUndo = async (page: Page): Promise<void> => {
-	await expect(
-		page.getByRole("button", { name: "Undo", exact: true }),
-	).toBeVisible();
-	await page.getByRole("button", { name: "Dismiss information" }).click();
-};
-
-/**
  * The bar's verbs. Delete, Move and Organize carry a glyph; Junk and Mark read
  * live in the overflow menu.
  */

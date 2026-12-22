@@ -109,8 +109,13 @@ interface DeleteWorld {
 
 const callDelete = (
 	world: DeleteWorld,
-): { run: () => Promise<{ statusCode: number }>; deleted: string[] } => {
+): {
+	run: () => Promise<{ statusCode: number }>;
+	deleted: string[];
+	guarded: boolean[];
+} => {
 	const deleted: string[] = [];
+	const guarded: boolean[] = [];
 	client = {
 		account: {
 			get: async () => ({
@@ -138,14 +143,20 @@ const callDelete = (
 			},
 		},
 		mailboxQueue: {
-			deleteMailbox: async (mailboxId: string) => {
+			deleteMailbox: async (
+				mailboxId: string,
+				_accountId: string,
+				{ requireEmpty }: { requireEmpty: boolean },
+			) => {
 				deleted.push(mailboxId);
+				guarded.push(requireEmpty);
 			},
 		},
 	} as unknown as RemitClient;
 
 	return {
 		deleted,
+		guarded,
 		run: () =>
 			deleteMailbox(
 				{
@@ -238,6 +249,16 @@ describe("MailboxDetailOperations_deleteMailbox — what it refuses (D4, D16)", 
 
 		assert.deepEqual(await run(), { statusCode: 204 });
 		assert.deepEqual(deleted, ["mbx-1"]);
+	});
+
+	it("guards the delete of a folder that counts as empty, and only that one", async () => {
+		const empty = callDelete({ mailbox: folder({ messageCount: 0 }) });
+		await empty.run();
+		assert.deepEqual(empty.guarded, [true]);
+
+		const holdsMail = callDelete({ mailbox: folder({ messageCount: 3 }) });
+		await holdsMail.run();
+		assert.deepEqual(holdsMail.guarded, [false]);
 	});
 });
 

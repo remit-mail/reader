@@ -17,7 +17,6 @@ import {
 	advanceTo,
 	commitButton,
 	dismissRun,
-	dismissUndo,
 	pickFolder,
 	wizardStep,
 } from "../src/wizard.js";
@@ -155,7 +154,8 @@ test.describe("Mobile selection bar", () => {
 				timeout: 30_000,
 			});
 			await dismissRun(page);
-			await dismissUndo(page);
+			// The Undo banner covers the selection bar on a phone until it is answered.
+			await page.getByRole("button", { name: "Dismiss information" }).click();
 			await expect(selectionStatus(page)).toBeHidden();
 		};
 

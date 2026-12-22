@@ -98,7 +98,7 @@ A rename-pending folder is skipped by message sync even though its `fullPath` is
 
 D16's bindings check runs **before** the move stage, so a user is not told to edit a filter after moving thousands of messages.
 
-`messageCount` refreshes when the sweep runs STATUS on the folder, so the gate reads "the folder was empty as of the last completed sweep round". Mail delivered into the folder after that round is destroyed with the folder. IMAP has no atomic empty-and-delete, and no local state can prevent it.
+`messageCount` refreshes when the sweep runs STATUS on the folder, so the gate reads "the folder was empty as of the last completed sweep round". Mail can still arrive after that round. So a delete of a folder whose stored `messageCount` is zero **waits** on the mail server: the worker runs STATUS right before DELETE, and a folder that holds mail stays and settles as `failed` with the reason. A folder whose stored count is above zero is deleted with its mail. IMAP has no atomic empty-and-delete, so mail that lands between that STATUS and the DELETE is destroyed with the folder.
 
 ### D14. The sweep does not insert a row for a path a recorded rename already claims
 

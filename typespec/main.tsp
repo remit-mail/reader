@@ -365,7 +365,7 @@ namespace RemitApi {
       | ForbiddenError
       | UnauthorizedError;
 
-    @doc("Record a delete intent for a folder. The folder stays listed, marked as being deleted, until the mail server confirms it and its mail goes with it. Refused with 400 for INBOX, for a folder with folders inside it, and for a folder a filter or a canonical role is bound to — the message names each binding; with 409 when a mutation is already in flight on it.")
+    @doc("Record a delete intent for a folder. The folder stays listed, marked as being deleted, until the mail server confirms it and its mail goes with it. A folder with a `messageCount` of zero is deleted only while the mail server holds no mail in it either; otherwise it stays, marked as failed. Refused with 400 for INBOX, for a folder with folders inside it, and for a folder a filter or a canonical role is bound to — the message names each binding; with 409 when a mutation is already in flight on it.")
     @extension("x-amazon-apigateway-integration", APIGatewayIntegration)
     @delete
     op deleteMailbox(@path accountId: UUID, @path mailboxId: UUID):
