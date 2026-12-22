@@ -592,6 +592,42 @@ describe("placement follows the sender's flags", () => {
 		);
 	});
 
+	for (const { name, messageIdHeader, lineEnd } of [
+		{ name: "no Message-ID", messageIdHeader: "", lineEnd: "\r\n" },
+		{ name: "an empty Message-ID", messageIdHeader: "<>", lineEnd: "\r\n" },
+		{ name: "LF line ends", messageIdHeader: "", lineEnd: "\n" },
+	]) {
+		it(`leaves mail with ${name} in Junk when it is put back after a rescue`, async () => {
+			await flagSender("someone@example.com", {
+				wellknown: { value: true, setAt: 1_000 },
+			});
+			const headers = {
+				From: "Sender <someone@example.com>",
+				Date: "yesterday",
+				"Message-ID": messageIdHeader,
+			};
+			const arriveInJunk = async (mail: Buffer) => {
+				const raw = Buffer.from(mail.toString().replaceAll("\r\n", lineEnd));
+				const messageId = await arrive(raw, world.junk);
+				await sync(bodySync({ placement: true }), [messageId], {
+					mailbox: world.junk,
+				});
+				return messageRow(messageId);
+			};
+
+			const rescued = await arriveInJunk(eml(headers, "Report 1."));
+			const putBack = await arriveInJunk(
+				eml({ "X-Spam-Status": "Yes", ...headers }, "Report 1."),
+			);
+			const another = await arriveInJunk(eml(headers, "Report 2."));
+
+			assert.notEqual(putBack.messageId, rescued.messageId);
+			assert.equal(rescued.mailboxId, world.inbox.mailboxId);
+			assert.equal(putBack.mailboxId, world.junk.mailboxId);
+			assert.equal(another.mailboxId, world.inbox.mailboxId);
+		});
+	}
+
 	it("files an autoArchive sender's inbox mail to Archive", async () => {
 		await flagSender("someone@example.com", {
 			autoArchive: { value: true, setAt: 1_000 },

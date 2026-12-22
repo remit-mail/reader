@@ -995,7 +995,8 @@ export class BodySyncService {
 				? {
 						deps: { ...this.placementConfig, log: this.log },
 						row: { ...decidedRow, ...classification },
-						messageIdHeader: parsed.messageId,
+						parsed,
+						raw: body,
 						roles: await lookups.roleMailboxes(),
 						sender: await senderPlacement(),
 						move: !filterDecision.move,

@@ -278,7 +278,8 @@ export class RescanService {
 					? {
 							deps: deps.placement,
 							row: { ...message, ...classification },
-							messageIdHeader: parsed.messageId,
+							parsed,
+							raw,
 							roles: await resolveFolderRoleMailboxes(
 								deps.placement.mailboxSpecialUseService,
 								account.accountId,

@@ -913,7 +913,8 @@ describe("body sync judges a Junk arrival as an Inbox arrival", () => {
 			new Date(world.junk.createdAt - 60_000),
 			world.junk,
 		);
-		const arrival = await arrive(NODE_WEEKLY, undefined, world.junk);
+		const nextIssue = Buffer.concat([NODE_WEEKLY, Buffer.from(" Issue 2.")]);
+		const arrival = await arrive(nextIssue, undefined, world.junk);
 
 		await sync(bodySync(false), [backlog, arrival], world.junk);
 

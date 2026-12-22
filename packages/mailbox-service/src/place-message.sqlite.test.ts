@@ -7,9 +7,11 @@ import {
 	SenderOverride,
 	SenderTrust,
 } from "@remit/domain-enums";
+import { parseMessageBody } from "./body-parse.js";
 import type { JunkExit } from "./heuristics/classifyPlacement.js";
 import { placeMessage } from "./place-message.js";
 import { PlacementMoveService } from "./placement-move.js";
+import { eml } from "./test-helpers/fake-imap.js";
 import {
 	openStore,
 	type RecordingQueue,
@@ -42,9 +44,10 @@ afterEach(async () => {
 /** A cleared message shows up in Junk as a new row; returns its folder after placement. */
 const arriveInJunk = async (
 	uid: number,
-	messageIdHeader: string | undefined,
+	messageIdHeader: string,
 	cleared: JunkExit["cleared"] = PlacementReason.SenderWellknown,
 ): Promise<string> => {
+	const raw = eml({ "Message-ID": messageIdHeader });
 	const { message } = await seedMessage(store, account, junk, uid);
 	await placeMessage(
 		{
@@ -64,7 +67,8 @@ const arriveInJunk = async (
 		{
 			account,
 			message,
-			messageIdHeader,
+			parsed: await parseMessageBody(raw),
+			raw,
 			placement: FromPlacement.Junk,
 			roles: { inboxMailbox: inbox, junkMailbox: junk },
 			sender: {
@@ -101,11 +105,4 @@ describe("placeMessage", () => {
 			inbox.mailboxId,
 		);
 	});
-
-	for (const header of [undefined, "<>"]) {
-		it(`moves mail out of Junk on every arrival when its Message-ID is ${header}`, async () => {
-			assert.equal(await arriveInJunk(1, header), inbox.mailboxId);
-			assert.equal(await arriveInJunk(2, header), inbox.mailboxId);
-		});
-	}
 });

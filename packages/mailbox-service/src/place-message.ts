@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import type {
 	IJunkRescueRepository,
 	IMailboxSpecialUseRepository,
@@ -6,6 +7,7 @@ import type {
 } from "@remit/data-ports";
 import { isValidMessageId } from "@remit/data-ports/id";
 import { PlacementReason } from "@remit/domain-enums";
+import type { ParsedMail } from "mailparser";
 import type { FolderRoleMailboxes } from "./folder-placement.js";
 import {
 	decidePlacement,
@@ -29,7 +31,8 @@ export interface PlaceMessageDeps {
 export interface PlaceMessageInput {
 	account: { accountId: string; accountConfigId: string };
 	message: MessageItem;
-	messageIdHeader: string | undefined;
+	parsed: ParsedMail;
+	raw: Buffer;
 	placement: FolderPlacement;
 	roles: FolderRoleMailboxes;
 	sender: SenderPlacement;
@@ -48,17 +51,39 @@ export type PlaceMessageResult =
 	| { state: "Skipped" }
 	| { state: "Decided"; update: PlacementUpdate };
 
+const IDENTITY_HEADERS = ["date", "from", "subject"];
+const BLANK_LINE = /\r?\n\r?\n/;
+
+/**
+ * What stays the same about a message when something puts it back in Junk: its
+ * Message-ID header, or a hash of its content when it has none. The hash reads
+ * the header lines as sent, because mailparser answers the current time for a
+ * date it cannot read, and skips the other headers, because a server may add
+ * its own when it files the mail.
+ */
+const rescueIdentityOf = (parsed: ParsedMail, raw: Buffer): string => {
+	const { messageId, headerLines } = parsed;
+	if (messageId && isValidMessageId(messageId)) return messageId;
+
+	const hash = createHash("sha256");
+	for (const { key, line } of headerLines) {
+		if (IDENTITY_HEADERS.includes(key)) hash.update(`${line}\r\n`);
+	}
+	const bodyStart = raw.toString("latin1").search(BLANK_LINE);
+	if (bodyStart !== -1) hash.update(raw.subarray(bodyStart));
+	return `sha256:${hash.digest("hex")}`;
+};
+
 /**
  * Moves a message where {@link decidePlacement} says. Once Remit has recorded
- * that it rescued a Message-ID header from Junk, it leaves that mail there when
- * something else puts it back. The rescue is recorded after its move is filed,
+ * that it rescued a message from Junk, it leaves that mail there when something
+ * else puts it back. The rescue is recorded after its move is filed,
  * so a move that was not filed is tried again. Suppression is therefore
- * eventual: copies with one header that arrive at the same time can each move
+ * eventual: copies of one message that arrive at the same time can each move
  * before the first record lands, and later arrivals stay.
  *
  * A sender marked Never in Spam is the owner's standing rule, so that mail
- * leaves Junk on every arrival. Mail without a Message-ID header does too: it
- * has no identity to record.
+ * leaves Junk on every arrival.
  */
 export const placeMessage = async (
 	deps: PlaceMessageDeps,
@@ -96,15 +121,14 @@ export const placeMessage = async (
 		return { state: "Decided", update: decided };
 	}
 
-	const rescuedHeader =
+	const rescueIdentity =
 		verdict.action === "move-to-inbox" &&
-		!verdict.reasons.includes(PlacementReason.SenderNeverSpam) &&
-		isValidMessageId(input.messageIdHeader)
-			? input.messageIdHeader
+		!verdict.reasons.includes(PlacementReason.SenderNeverSpam)
+			? rescueIdentityOf(input.parsed, input.raw)
 			: undefined;
 	if (
-		rescuedHeader &&
-		(await deps.junkRescueService.isRecorded(account.accountId, rescuedHeader))
+		rescueIdentity &&
+		(await deps.junkRescueService.isRecorded(account.accountId, rescueIdentity))
 	) {
 		deps.log.info(
 			{ messageId: message.messageId, accountId: account.accountId },
@@ -134,8 +158,8 @@ export const placeMessage = async (
 		message.mailboxId,
 	);
 	if (outcome !== "filed") return { state: "Skipped" };
-	if (rescuedHeader) {
-		await deps.junkRescueService.record(account.accountId, rescuedHeader);
+	if (rescueIdentity) {
+		await deps.junkRescueService.record(account.accountId, rescueIdentity);
 	}
 	return { state: "Decided", update: { ...decided, movedByRemit: true } };
 };
