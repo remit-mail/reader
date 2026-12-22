@@ -75,7 +75,8 @@ export const spamArrivalOf = (input: {
 export interface ArrivalPlacement {
 	deps: PlaceMessageDeps;
 	row: MessageItem;
-	rescueIdentity: string;
+	parsed: ParsedMail;
+	raw: Buffer;
 	roles: FolderRoleMailboxes;
 	sender: SenderPlacement;
 	move: boolean;
@@ -103,7 +104,8 @@ const place = async (
 	const placed = await placeMessage(placement.deps, {
 		account: input.account,
 		message: placement.row,
-		rescueIdentity: placement.rescueIdentity,
+		parsed: placement.parsed,
+		raw: placement.raw,
 		placement: placementOf(placement.row.mailboxId, placement.roles),
 		roles: placement.roles,
 		sender: placement.sender,

@@ -592,8 +592,12 @@ describe("placement follows the sender's flags", () => {
 		);
 	});
 
-	for (const messageIdHeader of ["", "<>"]) {
-		it(`leaves mail with Message-ID "${messageIdHeader}" in Junk when it is put back after a rescue`, async () => {
+	for (const { name, messageIdHeader, lineEnd } of [
+		{ name: "no Message-ID", messageIdHeader: "", lineEnd: "\r\n" },
+		{ name: "an empty Message-ID", messageIdHeader: "<>", lineEnd: "\r\n" },
+		{ name: "LF line ends", messageIdHeader: "", lineEnd: "\n" },
+	]) {
+		it(`leaves mail with ${name} in Junk when it is put back after a rescue`, async () => {
 			await flagSender("someone@example.com", {
 				wellknown: { value: true, setAt: 1_000 },
 			});
@@ -602,7 +606,8 @@ describe("placement follows the sender's flags", () => {
 				Date: "yesterday",
 				"Message-ID": messageIdHeader,
 			};
-			const arriveInJunk = async (raw: Buffer) => {
+			const arriveInJunk = async (mail: Buffer) => {
+				const raw = Buffer.from(mail.toString().replaceAll("\r\n", lineEnd));
 				const messageId = await arrive(raw, world.junk);
 				await sync(bodySync({ placement: true }), [messageId], {
 					mailbox: world.junk,
@@ -610,11 +615,11 @@ describe("placement follows the sender's flags", () => {
 				return messageRow(messageId);
 			};
 
-			const rescued = await arriveInJunk(eml(headers, "Report 1"));
+			const rescued = await arriveInJunk(eml(headers, "Report 1."));
 			const putBack = await arriveInJunk(
-				eml({ "X-Spam-Status": "Yes", ...headers }, "Report 1"),
+				eml({ "X-Spam-Status": "Yes", ...headers }, "Report 1."),
 			);
-			const another = await arriveInJunk(eml(headers, "Report 2"));
+			const another = await arriveInJunk(eml(headers, "Report 2."));
 
 			assert.notEqual(putBack.messageId, rescued.messageId);
 			assert.equal(rescued.mailboxId, world.inbox.mailboxId);

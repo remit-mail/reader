@@ -86,7 +86,6 @@ import {
 import type { FolderPlacement } from "./heuristics/classifyPlacement.js";
 import { denormalizeMessageCategory } from "./message-category.js";
 import { isMessageGoneFromOpenMailbox } from "./message-presence.js";
-import { rescueIdentityOf } from "./place-message.js";
 import type { PlacementMoveService } from "./placement-move.js";
 import { isPlacementUnsettled, uidMailboxIdOf } from "./placement-settled.js";
 import { type QuarantineService, shapeFromMessageData } from "./quarantine.js";
@@ -996,7 +995,8 @@ export class BodySyncService {
 				? {
 						deps: { ...this.placementConfig, log: this.log },
 						row: { ...decidedRow, ...classification },
-						rescueIdentity: rescueIdentityOf(parsed, body),
+						parsed,
+						raw: body,
 						roles: await lookups.roleMailboxes(),
 						sender: await senderPlacement(),
 						move: !filterDecision.move,

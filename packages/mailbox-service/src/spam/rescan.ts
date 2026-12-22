@@ -42,7 +42,7 @@ import {
 	denormalizeMessageCategory,
 	type MessageCategoryDenormalizeDeps,
 } from "../message-category.js";
-import { type PlaceMessageDeps, rescueIdentityOf } from "../place-message.js";
+import type { PlaceMessageDeps } from "../place-message.js";
 import { isPlacementUnsettled } from "../placement-settled.js";
 import { readSenderPlacement } from "../sender-placement.js";
 import {
@@ -278,7 +278,8 @@ export class RescanService {
 					? {
 							deps: deps.placement,
 							row: { ...message, ...classification },
-							rescueIdentity: rescueIdentityOf(parsed, raw),
+							parsed,
+							raw,
 							roles: await resolveFolderRoleMailboxes(
 								deps.placement.mailboxSpecialUseService,
 								account.accountId,

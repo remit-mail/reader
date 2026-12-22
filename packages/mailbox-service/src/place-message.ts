@@ -31,7 +31,8 @@ export interface PlaceMessageDeps {
 export interface PlaceMessageInput {
 	account: { accountId: string; accountConfigId: string };
 	message: MessageItem;
-	rescueIdentity: string;
+	parsed: ParsedMail;
+	raw: Buffer;
 	placement: FolderPlacement;
 	roles: FolderRoleMailboxes;
 	sender: SenderPlacement;
@@ -51,7 +52,7 @@ export type PlaceMessageResult =
 	| { state: "Decided"; update: PlacementUpdate };
 
 const IDENTITY_HEADERS = ["date", "from", "subject"];
-const HEADER_END = "\r\n\r\n";
+const BLANK_LINE = /\r?\n\r?\n/;
 
 /**
  * What stays the same about a message when something puts it back in Junk: its
@@ -60,7 +61,7 @@ const HEADER_END = "\r\n\r\n";
  * date it cannot read, and skips the other headers, because a server may add
  * its own when it files the mail.
  */
-export const rescueIdentityOf = (parsed: ParsedMail, raw: Buffer): string => {
+const rescueIdentityOf = (parsed: ParsedMail, raw: Buffer): string => {
 	const { messageId, headerLines } = parsed;
 	if (messageId && isValidMessageId(messageId)) return messageId;
 
@@ -68,7 +69,8 @@ export const rescueIdentityOf = (parsed: ParsedMail, raw: Buffer): string => {
 	for (const { key, line } of headerLines) {
 		if (IDENTITY_HEADERS.includes(key)) hash.update(`${line}\r\n`);
 	}
-	hash.update(raw.subarray(raw.indexOf(HEADER_END)));
+	const bodyStart = raw.toString("latin1").search(BLANK_LINE);
+	if (bodyStart !== -1) hash.update(raw.subarray(bodyStart));
 	return `sha256:${hash.digest("hex")}`;
 };
 
@@ -119,15 +121,14 @@ export const placeMessage = async (
 		return { state: "Decided", update: decided };
 	}
 
-	const onlyOnce =
+	const rescueIdentity =
 		verdict.action === "move-to-inbox" &&
-		!verdict.reasons.includes(PlacementReason.SenderNeverSpam);
+		!verdict.reasons.includes(PlacementReason.SenderNeverSpam)
+			? rescueIdentityOf(input.parsed, input.raw)
+			: undefined;
 	if (
-		onlyOnce &&
-		(await deps.junkRescueService.isRecorded(
-			account.accountId,
-			input.rescueIdentity,
-		))
+		rescueIdentity &&
+		(await deps.junkRescueService.isRecorded(account.accountId, rescueIdentity))
 	) {
 		deps.log.info(
 			{ messageId: message.messageId, accountId: account.accountId },
@@ -157,11 +158,8 @@ export const placeMessage = async (
 		message.mailboxId,
 	);
 	if (outcome !== "filed") return { state: "Skipped" };
-	if (onlyOnce) {
-		await deps.junkRescueService.record(
-			account.accountId,
-			input.rescueIdentity,
-		);
+	if (rescueIdentity) {
+		await deps.junkRescueService.record(account.accountId, rescueIdentity);
 	}
 	return { state: "Decided", update: { ...decided, movedByRemit: true } };
 };
