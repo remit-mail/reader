@@ -95,6 +95,24 @@ export type CreateOutboxSchedulingPartInput = Pick<
 	"calendarObjectId" | "recipient" | "method" | "sequence" | "icalData"
 >;
 export type MessageItem = z.infer<typeof MessageRecordSchema>;
+/** A stored mail a sighting may turn out to be: what identifies it, and where its row stands. */
+export type IdentityCandidate = Pick<
+	MessageItem,
+	| "messageId"
+	| "mailboxId"
+	| "uid"
+	| "status"
+	| "originalMailboxId"
+	| "originalUid"
+	| "internalDate"
+	| "rfc822Size"
+	| "contentHash"
+	| "bodyStorageKey"
+> &
+	Pick<
+		ThreadMessageItem,
+		"messageIdHeader" | "sentDate" | "fromEmail" | "subject"
+	>;
 export type ClassifierScoreItem = MessageItem["classifierScores"][number];
 export type MessageSpamVerdict = MessageItem["spamVerdict"];
 export type MessageFlagItem = z.infer<typeof MessageFlagSchema>;

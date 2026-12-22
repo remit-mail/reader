@@ -1,5 +1,6 @@
 import {
 	type CreateMessageInput,
+	type IdentityCandidate,
 	type IMessageRepository,
 	type MessageDescription,
 	type MessageItem,
@@ -26,10 +27,12 @@ import {
 	isNotNull,
 	isNull,
 	lt,
+	ne,
 	or,
 	type SQL,
 	sql,
 } from "drizzle-orm";
+import { union } from "drizzle-orm/sqlite-core";
 import type { SqliteBatchItem, WriteBatch } from "../batch.js";
 import { chunk, chunkRows } from "../bound-parameters.js";
 import type { RepositoryDb, SqliteStore } from "../db.js";
@@ -47,6 +50,7 @@ import {
 	rootBodyPartId as deriveRootBodyPartId,
 } from "../id.js";
 import { resultList } from "../pagination.js";
+import { mailboxTable } from "../schema/i4-mailbox.js";
 import {
 	bodyPartParameterTable,
 	bodyPartTable,
@@ -1002,6 +1006,87 @@ export class DrizzleMessageRepository implements IMessageRepository {
 		return rows.map(toMessageItem);
 	}
 
+	async listByUids(mailboxId: string, uids: number[]): Promise<MessageItem[]> {
+		const rows = await this.db
+			.select()
+			.from(messageTable)
+			.where(
+				and(
+					eq(messageTable.mailboxId, mailboxId),
+					inList(messageTable.uid, uids),
+					or(
+						isNull(messageTable.originalUid),
+						ne(messageTable.originalUid, messageTable.uid),
+						isNull(messageTable.originalMailboxId),
+						eq(messageTable.originalMailboxId, messageTable.mailboxId),
+					),
+				),
+			);
+		return rows.map(toMessageItem);
+	}
+
+	async listIdentityCandidates(
+		accountConfigId: string,
+		accountId: string,
+		sentDates: number[],
+		messageIds: string[],
+	): Promise<IdentityCandidate[]> {
+		// The values come first in a CROSS JOIN, one index per branch: SQLite keeps
+		// that order, and with IN lists it walks every row of the config instead.
+		const listedBy = (column: Column, values: readonly (string | number)[]) =>
+			this.db
+				.select({ messageId: threadMessageTable.messageId })
+				.from(sql`json_each(${JSON.stringify(values)}) wanted`)
+				.crossJoin(threadMessageTable)
+				.where(
+					and(
+						eq(threadMessageTable.accountConfigId, accountConfigId),
+						sql`${column} = wanted.value`,
+					),
+				);
+		const found = union(
+			listedBy(threadMessageTable.sentDate, sentDates),
+			listedBy(threadMessageTable.messageId, messageIds),
+		).as("found");
+		const rows = await this.db
+			.select({
+				message: messageTable,
+				messageIdHeader: threadMessageTable.messageIdHeader,
+				sentDate: threadMessageTable.sentDate,
+				fromEmail: threadMessageTable.fromEmail,
+				subject: threadMessageTable.subject,
+			})
+			.from(found)
+			.crossJoin(messageTable)
+			.innerJoin(
+				threadMessageTable,
+				eq(threadMessageTable.messageId, messageTable.messageId),
+			)
+			.innerJoin(
+				mailboxTable,
+				eq(mailboxTable.mailboxId, messageTable.mailboxId),
+			)
+			.where(
+				and(
+					eq(messageTable.messageId, found.messageId),
+					eq(mailboxTable.accountId, accountId),
+				),
+			);
+		const byId = new Map(
+			rows.map(({ message, ...listing }) => [
+				message.messageId,
+				{
+					...toMessageItem(message),
+					messageIdHeader: listing.messageIdHeader ?? undefined,
+					sentDate: listing.sentDate,
+					fromEmail: listing.fromEmail ?? undefined,
+					subject: listing.subject ?? undefined,
+				},
+			]),
+		);
+		return [...byId.values()];
+	}
+
 	async listStrandedPlacements(
 		mailboxIds: readonly string[],
 		untouchedSince: number,
@@ -1104,7 +1189,7 @@ export class DrizzleMessageRepository implements IMessageRepository {
 	async repointIfPlacement(
 		messageId: string,
 		expected: PlacementPredicate,
-		to: { mailboxId: string; uid: number; isDeleted: boolean },
+		to: Parameters<IMessageRepository["repointIfPlacement"]>[2],
 	): Promise<boolean> {
 		const now = Date.now();
 		const landed = exists(
@@ -1129,6 +1214,7 @@ export class DrizzleMessageRepository implements IMessageRepository {
 				.set({
 					uid: to.uid,
 					mailboxId: to.mailboxId,
+					rfc822Size: to.rfc822Size,
 					originalUid: null,
 					status: "active",
 					syncStatus: "synced",

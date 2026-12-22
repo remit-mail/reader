@@ -1809,7 +1809,12 @@ export class MessageSyncService {
 			(await this.messageService.repointIfPlacement(
 				messageId,
 				{ status: item.status, mailboxId: item.mailboxId, uid: item.uid },
-				{ mailboxId, uid: msg.uid, isDeleted: false },
+				{
+					mailboxId,
+					uid: msg.uid,
+					rfc822Size: msg.size ?? 0,
+					isDeleted: false,
+				},
 			));
 
 		// Ownership of this messageId by the current mailbox: the row was created

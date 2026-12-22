@@ -66,4 +66,44 @@ describe("message lookups without sqlite_stat1", () => {
 			"message_by_pending_placement",
 		);
 	});
+
+	test("listByUids searches the folder by UID", async () => {
+		const plan = queryPlan(
+			sqlite,
+			await selectsIssuedDuring(() =>
+				repos.message.listByUids("folder", [1, 2, 3]),
+			),
+		);
+
+		assertPlanSearches(
+			plan.filter((detail) => /^(SCAN|SEARCH) message\b/.test(detail)),
+			"message_by_mailbox_id",
+		);
+	});
+
+	test("listIdentityCandidates searches by date and by id, and never walks the mail", async () => {
+		const plan = queryPlan(
+			sqlite,
+			await selectsIssuedDuring(() =>
+				repos.message.listIdentityCandidates(
+					"config",
+					"account",
+					[1, 2, 3],
+					["a", "b"],
+				),
+			),
+		);
+
+		assert.deepEqual(
+			plan.filter((detail) =>
+				/^(SCAN|SEARCH) (thread_)?message\b/.test(detail),
+			),
+			[
+				"SEARCH thread_message USING INDEX thread_message_by_date (account_config_id=? AND sent_date=?)",
+				"SEARCH thread_message USING COVERING INDEX thread_message_by_message_id (message_id=? AND account_config_id=?)",
+				"SEARCH message USING INDEX sqlite_autoindex_message_1 (message_id=?)",
+				"SEARCH thread_message USING INDEX thread_message_by_message_id (message_id=?)",
+			],
+		);
+	});
 });

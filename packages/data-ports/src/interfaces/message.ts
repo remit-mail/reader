@@ -1,6 +1,7 @@
 import type { ClassifierStatsItem } from "../classifier-scores.js";
 import type {
 	CreateMessageInput,
+	IdentityCandidate,
 	MessageDescription,
 	MessageIdSource,
 	MessageItem,
@@ -53,6 +54,22 @@ export interface IMessageRepository {
 		options?: { limit?: number; continuationToken?: string },
 	): Promise<ResultList<MessageItem>>;
 	listAllByMailbox(mailboxId: string): Promise<MessageItem[]>;
+	/**
+	 * Rows whose own UID is one of these in this folder. Skips a row whose UID
+	 * still belongs to the folder it is moving out of.
+	 */
+	listByUids(mailboxId: string, uids: number[]): Promise<MessageItem[]>;
+	/**
+	 * Rows of this account with one of these Date values, and the rows that hold
+	 * one of these ids whatever their Date, so one read also says which ids are
+	 * taken.
+	 */
+	listIdentityCandidates(
+		accountConfigId: string,
+		accountId: string,
+		sentDates: number[],
+		messageIds: string[],
+	): Promise<IdentityCandidate[]>;
 	/** Rows `moving` or `deleting` that nothing has written since `untouchedSince`, uid-0 copies included. */
 	listStrandedPlacements(
 		mailboxIds: readonly string[],
@@ -125,7 +142,12 @@ export interface IMessageRepository {
 	repointIfPlacement(
 		messageId: string,
 		expected: PlacementPredicate,
-		to: { mailboxId: string; uid: number; isDeleted: boolean },
+		to: {
+			mailboxId: string;
+			uid: number;
+			rfc822Size: number;
+			isDeleted: boolean;
+		},
 	): Promise<boolean>;
 }
 

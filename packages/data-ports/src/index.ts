@@ -198,6 +198,7 @@ export type {
 	FilterRuleV1Item,
 	FilterTestItem,
 	FlagsMergePatch,
+	IdentityCandidate,
 	LabelItem,
 	LabelMailboxItem,
 	LabelScope,

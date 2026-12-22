@@ -1,0 +1,130 @@
+import assert from "node:assert/strict";
+import { after, before, describe, test } from "node:test";
+import { NODE_SQLITE_LIMITS } from "../bound-parameters.js";
+import { createSqliteRepositories } from "../sqlite-repositories.js";
+import { createShippedSqliteDb, sharedDatabases } from "../test-sqlite.js";
+import { messageObjectsInMemory } from "./message-objects.js";
+
+const CONFIG = "config";
+const SENT = 1_700_000_000_000;
+
+describe("finding the row of a sighted mail", () => {
+	const { db, immediate, close } = createShippedSqliteDb();
+	after(close);
+	const repos = createSqliteRepositories(
+		sharedDatabases({ db, immediate }),
+		NODE_SQLITE_LIMITS,
+		messageObjectsInMemory(),
+	);
+	const folders: Record<string, string> = {};
+
+	const store = async (
+		messageId: string,
+		folder: string,
+		uid: number,
+		sentDate: number,
+	) => {
+		const mailboxId = folders[folder];
+		const internalDate = SENT;
+		await repos.message.create({
+			messageId,
+			mailboxId,
+			uid,
+			sequenceNumber: uid,
+			rfc822Size: 100,
+			internalDate,
+		});
+		await repos.threadMessage.create({
+			accountConfigId: CONFIG,
+			threadId: messageId,
+			messageId,
+			mailboxId,
+			uid,
+			messageIdHeader: `<${messageId}@example.com>`,
+			fromEmail: "sender@example.com",
+			subject: "Hello",
+			referenceOrder: 0,
+			internalDate,
+			sentDate,
+			isRead: false,
+			isDeleted: false,
+			hasAttachment: false,
+			hasStars: false,
+		});
+	};
+
+	before(async () => {
+		for (const [name, accountId] of [
+			["inbox", "account-1"],
+			["archive", "account-1"],
+			["other", "account-2"],
+		]) {
+			const created = await repos.mailbox.create({
+				accountId,
+				namespacePrefix: "",
+				hierarchyDelimiter: "/",
+				fullPath: name,
+				uidValidity: 7,
+				uidNext: 1,
+				highestModseq: "0",
+				messageCount: 0,
+				unseenCount: 0,
+				deletedCount: 0,
+				totalSize: 0,
+				lastSyncUid: 0,
+				highWaterMarkUid: 0,
+				lastMessageSyncAt: 0,
+				statusRefused: false,
+			});
+			assert.equal(created.outcome, "Created");
+			if (created.outcome === "Created")
+				folders[name] = created.mailbox.mailboxId;
+		}
+	});
+
+	test("listByUids leaves out a row still carrying the UID of the folder it leaves", async () => {
+		await store("settled", "archive", 5, SENT);
+		await store("leaving", "inbox", 5, SENT + 1);
+		await repos.message.transitionPlacement(
+			"leaving",
+			{ status: "active" },
+			{
+				status: "moving",
+				mailboxId: folders.archive,
+				originalMailboxId: folders.inbox,
+				originalUid: 5,
+			},
+		);
+
+		const rows = await repos.message.listByUids(folders.archive, [5, 6]);
+
+		assert.deepEqual(
+			rows.map((row) => row.messageId),
+			["settled"],
+		);
+	});
+
+	test("listIdentityCandidates finds rows of this account by Date, and by id whatever the Date", async () => {
+		await store("same-date", "inbox", 10, SENT + 10);
+		await store("same-id", "inbox", 11, SENT + 11);
+		await store("neither", "inbox", 12, SENT + 12);
+		await store("other-account", "other", 10, SENT + 10);
+
+		const rows = await repos.message.listIdentityCandidates(
+			CONFIG,
+			"account-1",
+			[SENT + 10],
+			["same-id"],
+		);
+
+		assert.deepEqual(rows.map((row) => row.messageId).sort(), [
+			"same-date",
+			"same-id",
+		]);
+		const [found] = rows.filter((row) => row.messageId === "same-date");
+		assert.equal(found.messageIdHeader, "<same-date@example.com>");
+		assert.equal(found.fromEmail, "sender@example.com");
+		assert.equal(found.sentDate, SENT + 10);
+		assert.equal(found.rfc822Size, 100);
+	});
+});
