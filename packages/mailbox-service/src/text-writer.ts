@@ -30,7 +30,7 @@ interface Block extends Required<BlockStyle> {
  * what is written.
  */
 export class TextWriter {
-	private readonly written = new JoinedText();
+	private readonly written: JoinedText;
 	private lineBreaks = 0;
 	private lineHasWords = false;
 	private space = false;
@@ -50,7 +50,10 @@ export class TextWriter {
 	constructor(
 		private readonly whitespace: RegExp,
 		private marginRoom: number,
-	) {}
+		onWrite?: (piece: string) => void,
+	) {
+		this.written = new JoinedText(onWrite);
+	}
 
 	openBlock({
 		before,

@@ -8,7 +8,10 @@ export class JoinedText {
 	private readonly joined: string[] = [];
 	private pieces: string[] = [];
 
+	constructor(private readonly onAdd?: (piece: string) => void) {}
+
 	add(piece: string): void {
+		this.onAdd?.(piece);
 		if (this.pieces.push(piece) < PIECES_HELD) return;
 		this.joined.push(this.pieces.join(""));
 		this.pieces = [];

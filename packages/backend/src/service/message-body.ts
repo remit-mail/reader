@@ -79,56 +79,10 @@ export const backfillMessageBody = async (
 		.finally(() => scope.disconnect());
 };
 
-/**
- * What a text costs in memory on its way to an answer, measured on Node 26 with
- * markup made to be expensive. A byte costs four: the stored part, the string
- * and the answer. A control character is six bytes in JSON, held twice. A line
- * break, a tab, a quote and a backslash are two, in an answer that takes two bytes
- * for every character once the text has one outside Latin-1. Turning
- * HTML into something else builds an object for every tag, attribute, word and
- * entity. A quote writes `"` and `>` as entities, in the text and the HTML of the
- * draft.
- */
+/** What a byte of a stored part costs: the part itself, and a string of it. */
 const BYTE_COST = 4;
-const CONTROL_COST = 12;
-const CONVERSION_COST = {
-	AsWritten: { tag: 0, attribute: 0, word: 0, escaped: 0, doubled: 4 },
-	HtmlToText: { tag: 260, attribute: 160, word: 20, escaped: 0, doubled: 4 },
-	Quote: { tag: 260, attribute: 160, word: 70, escaped: 40, doubled: 0 },
-};
-const DOUBLED = new Set(["\n", "\r", "\t", '"', "\\"]);
 
-export interface TextUse {
-	conversion: keyof typeof CONVERSION_COST;
-	/** The memory the host has for one text. */
-	memoryBytes: number;
-}
-
-const memoryNeeded = (
-	text: string,
-	conversion: TextUse["conversion"],
-): number => {
-	const { tag, attribute, word, escaped, doubled } =
-		CONVERSION_COST[conversion];
-	let needed = text.length * BYTE_COST;
-	let inTag = false;
-	for (let i = 0; i < text.length; i += 1) {
-		const char = text[i];
-		if (DOUBLED.has(char)) needed += doubled;
-		if (char === '"' || char === ">" || char === "\\") needed += escaped;
-		if (char === "<") {
-			needed += tag;
-			inTag = true;
-		} else if (char === ">") inTag = false;
-		else if (char === "&") needed += word;
-		else if (char === " " || char === "\n" || char === "\r" || char === "\t") {
-			needed += inTag ? attribute : word;
-		} else if (char < " ") needed += CONTROL_COST;
-	}
-	return needed;
-};
-
-const tooLargeForHost = () =>
+export const tooLargeForHost = () =>
 	new UnrecoverableBodyError(
 		"This message is too large for this server: reading its text takes more memory than the server has for it.",
 	);
@@ -242,7 +196,7 @@ export const describedText = async (
  * A message whose text can be read, with its description and the way to read its
  * parts, decoded and whole. Fetches and repairs what storage does not hold.
  * Throws 409 only while a later request can succeed, and 422 once none can,
- * which includes a text that needs more memory than the host has for it.
+ * which includes a part that takes more memory than the host has for a text.
  */
 export const openMessageText = async (
 	client: BodyClient,
@@ -251,7 +205,10 @@ export const openMessageText = async (
 	messageId: string,
 ): Promise<{
 	description: Description;
-	read: (partPaths: readonly string[], use: TextUse) => Promise<string[]>;
+	read: (
+		partPaths: readonly string[],
+		memoryBytes: number,
+	) => Promise<string[]>;
 }> => {
 	const description = await withFetchedBody(
 		client,
@@ -263,7 +220,7 @@ export const openMessageText = async (
 	if (!message.bodyStorageKey) throw new MessageTextPendingError(messageId);
 	return {
 		description,
-		read: async (partPaths, { conversion, memoryBytes }) => {
+		read: async (partPaths, memoryBytes) => {
 			const read = await readTexts(
 				client,
 				accountConfigId,
@@ -274,13 +231,6 @@ export const openMessageText = async (
 			);
 			switch (read.state) {
 				case "Ready":
-					if (
-						read.texts.some(
-							(text) => memoryNeeded(text, conversion) > memoryBytes,
-						)
-					) {
-						throw tooLargeForHost();
-					}
 					return read.texts;
 				case "Pending":
 					throw new MessageTextPendingError(messageId);

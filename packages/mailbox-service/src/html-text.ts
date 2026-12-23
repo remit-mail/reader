@@ -158,11 +158,17 @@ const nextMark = (list: List): string => {
 	return `${isNested ? "" : " "}${ordinal(next, type)}. `;
 };
 
-/**
- * The text of HTML, written while it is read.
- */
-const write = (html: string, layout: Layout): string => {
-	const writer = new TextWriter(WHITESPACE, html.length + SHORT_MAIL_MARGINS);
+/** The text of HTML, written while it is read. */
+const write = (
+	html: string,
+	layout: Layout,
+	onWrite?: (piece: string) => void,
+): string => {
+	const writer = new TextWriter(
+		WHITESPACE,
+		html.length + SHORT_MAIL_MARGINS,
+		onWrite,
+	);
 	const open: OpenElement[] = [];
 	const openByName = new Map<string, number>();
 	let hiddenBy: OpenElement | undefined;
@@ -317,9 +323,19 @@ const write = (html: string, layout: Layout): string => {
 	return writer.toString();
 };
 
-/** The text a person reads in the HTML of a mail, with the address of a link behind it. */
-export const htmlToText = (html: string): string =>
-	write(html, { skipsHidden: true, wordsOnly: false, namesPictures: false });
+/**
+ * The text a person reads in the HTML of a mail, with the address of a link behind
+ * it. `onWrite` gets every piece of it first, and may throw to stop there.
+ */
+export const htmlToText = (
+	html: string,
+	onWrite?: (piece: string) => void,
+): string =>
+	write(
+		html,
+		{ skipsHidden: true, wordsOnly: false, namesPictures: false },
+		onWrite,
+	);
 
 /** The text that search, filters and the spam check look at. It leaves nothing out. */
 export const htmlToIndexedText = (html: string): string =>

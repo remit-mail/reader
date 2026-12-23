@@ -22,21 +22,11 @@ export interface HtmlVisitor {
 }
 
 /**
- * What a browser takes for the start or end of a comment and the tokenizer does
- * not, written so that both agree on where the page goes on.
+ * Where a browser starts or ends a comment and the tokenizer does not: `<!>`,
+ * `<!-->`, `<![CDATA[` and `--!>`. The tokenizer reads another mark there, which it
+ * ends where a browser does, and which is as long, so that every index holds.
  */
-const COMMENT_MARKS: Readonly<Record<string, string>> = {
-	"<!-->": "<!---->",
-	"<!--->": "<!---->",
-	"--!>": "-->",
-	"<!>": "<!---->",
-	"<![CDATA[": "<!x",
-};
-const withPlainComments = (html: string): string =>
-	html.replace(
-		/<!(?:---?)?>|--!>|<!\[CDATA\[/gi,
-		(mark) => COMMENT_MARKS[mark.toUpperCase()],
-	);
+const COMMENT_MARK = /<!(?=(?:---?)?>|\[CDATA\[)|--!(?=>)/gi;
 
 /**
  * Tells the visitor of every tag and text of a mail's HTML, in the order they
@@ -44,8 +34,7 @@ const withPlainComments = (html: string): string =>
  * tree. A tag nobody closed is not made up for: the visitor sees what the sender
  * wrote.
  */
-export const scanHtml = (source: string, visitor: HtmlVisitor): void => {
-	const html = withPlainComments(source);
+export const scanHtml = (html: string, visitor: HtmlVisitor): void => {
 	let name = "";
 	let attributes: Record<string, string> = {};
 	let attribute = "";
@@ -104,6 +93,12 @@ export const scanHtml = (source: string, visitor: HtmlVisitor): void => {
 			onend() {},
 		},
 	);
-	tokenizer.write(html);
+	let read = 0;
+	for (const { 0: mark, index } of html.matchAll(COMMENT_MARK)) {
+		tokenizer.write(html.slice(read, index));
+		tokenizer.write(mark === "<!" ? "<?" : " --");
+		read = index + mark.length;
+	}
+	tokenizer.write(html.slice(read));
 	tokenizer.end();
 };

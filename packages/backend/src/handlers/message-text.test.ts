@@ -221,10 +221,10 @@ describe("GET /messages/{messageId}/text", () => {
 
 	it("refuses only the mail that needs more memory than the server has for it", async (t) => {
 		const config = testApiConfig({ textMemoryBytes: 1024 * 1024 });
-		const size = 100_000;
+		const size = 200_000;
 		const picture = `<p>Hi</p><img src="data:image/png;base64,${"A".repeat(size)}">`;
 		const answers = [];
-		for (const html of [picture, "<b>x</b>".repeat(size / 8)]) {
+		for (const html of [picture, "<p>word</p>".repeat(size / 11)]) {
 			const { messageId, call, land } = await mailIn(
 				t,
 				eml({ "Content-Type": "text/html; charset=utf-8" }, html),
@@ -241,12 +241,15 @@ describe("GET /messages/{messageId}/text", () => {
 
 	it("counts what a character takes in the answer", async (t) => {
 		const config = testApiConfig({ textMemoryBytes: 1024 * 1024 });
-		for (const type of ["text/plain", "text/html"]) {
+		for (const [type, size] of [
+			["text/plain", 200_000],
+			["text/html", 100_000],
+		] as const) {
 			const statuses = [];
 			for (const character of ["a", '"']) {
 				const { messageId, call, land } = await mailIn(
 					t,
-					eml({ "Content-Type": type }, character.repeat(200_000)),
+					eml({ "Content-Type": type }, character.repeat(size)),
 				);
 				await land();
 				const { status } = await call(
