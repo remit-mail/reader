@@ -55,8 +55,7 @@ test("More options opens the sidebar on the dashed draft and carries the fields"
 	);
 });
 
-// As in `calendar-quick-create.spec.ts`: the popup doesn't know its focused field.
-test.fail("More options carries the focus", async ({ page }) => {
+test("More options carries the focus", async ({ page }) => {
 	await expand(page, 3);
 	await expect(sidebar(page).getByLabel("Location")).toBeFocused();
 });
