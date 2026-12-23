@@ -312,7 +312,9 @@ if (CR) {
 		);
 		const site = Object.values(JSON.parse(adapted).apps.http.servers)
 			.flatMap((server) => server.routes)
-			.find((route) => route.match?.some((match) => match.host?.includes(host)));
+			.find((route) =>
+				route.match?.some((match) => match.host?.includes(host)),
+			);
 		assert.ok(site, `${mode}.caddy has no site for ${host}`);
 		return JSON.stringify(site);
 	};
