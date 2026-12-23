@@ -204,24 +204,27 @@ describe("the count of a text search", () => {
 		);
 	});
 
-	test("is one statement that looks each match's mail up by its id", async () => {
-		const statements = await selectsIssuedDuring(() =>
-			repo.countThreadsInScope(
-				ACCOUNT,
-				{ query: "every", muted: false, unread: true },
-				{ mailboxIds: new Set(FOLDERS), excludeDeleted: true },
-			),
-		);
-		assert.equal(statements.length, 1);
-		assert.deepEqual(
-			queryPlan(sqlite, statements).filter((step) =>
-				/^(SCAN|SEARCH) thread_message/.test(step),
-			),
-			[
-				"SCAN thread_message_fts VIRTUAL TABLE INDEX 0:M8><",
-				"SEARCH thread_message USING INDEX thread_message_primary (account_config_id=? AND thread_message_id=?)",
-			],
-		);
+	test("is one statement that looks each match's mail up by its id, whatever the filter", async () => {
+		for (const [name, filter] of Object.entries(filters)) {
+			const statements = await selectsIssuedDuring(() =>
+				repo.countThreadsInScope(
+					ACCOUNT,
+					{ query: "every", ...filter },
+					{ mailboxIds: new Set(FOLDERS), excludeDeleted: true },
+				),
+			);
+			assert.equal(statements.length, 1);
+			assert.deepEqual(
+				queryPlan(sqlite, statements).filter((step) =>
+					/^(SCAN|SEARCH) thread_message(_fts)? /.test(step),
+				),
+				[
+					"SCAN thread_message_fts VIRTUAL TABLE INDEX 0:M8><",
+					"SEARCH thread_message USING INDEX sqlite_autoindex_thread_message_1 (thread_message_id=?)",
+				],
+				name,
+			);
+		}
 	});
 });
 

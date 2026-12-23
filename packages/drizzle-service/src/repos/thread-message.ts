@@ -430,10 +430,12 @@ type MailScope = Pick<
 >;
 
 // What a search asks of the mail behind a match, which the index can be behind
-// on: the mail may have moved to another folder since.
+// on: the mail may have moved to another folder since. The unary plus leaves the
+// id as the only column the lookup can use an index on. With an unread or category
+// filter SQLite would otherwise read a whole folder for each match.
 const mailInScope = (query: MailScope): SQL | undefined =>
 	and(
-		eq(threadMessageTable.accountConfigId, query.accountConfigId),
+		sql`+${threadMessageTable.accountConfigId} = ${query.accountConfigId}`,
 		query.mailboxIds
 			? inList(threadMessageTable.mailboxId, query.mailboxIds)
 			: undefined,
@@ -721,8 +723,7 @@ export class DrizzleThreadMessageRepository
 			return count;
 		}
 		if (query.mailboxIds?.length === 0) return 0;
-		// CROSS JOIN keeps the matches first, so each mail is looked up by its id.
-		// Given the choice, SQLite walks the folders and searches once per mail.
+		// CROSS JOIN keeps the matches first, as in `matchedRows`.
 		const matched = (
 			unit === "threads"
 				? this.db.selectDistinct({ id: threadMessageTable.threadId })
