@@ -1,4 +1,5 @@
 import {
+	CONTENT_URL_SIGNING_LABEL,
 	type SignedPathFailure,
 	signStoragePath,
 	verifyStoragePath,
@@ -26,11 +27,10 @@ import type { ApiConfig } from "../config/api-config.js";
  * it expires, bounded by a short TTL.
  *
  * The HMAC itself lives in `@remit/storage-service/signed-path`, shared with the
- * write side (an attachment upload URL) under a different derivation label. This
- * module is the read side's label, TTL and public shape.
+ * write side (an attachment upload URL) under a different derivation label, and
+ * with the export archive link the storage backend mints under this one. This
+ * module is the read side's TTL and public shape.
  */
-
-const KEY_DERIVATION_LABEL = "remit-content-url-signing-v1";
 
 /**
  * Default validity window for a signed content URL. Long enough to cover a
@@ -59,9 +59,12 @@ export const createContentSigner = (
 		const exp = Math.floor(Date.now() / 1000) + ttlSeconds;
 		return {
 			exp,
-			sig: signStoragePath(masterSecret, KEY_DERIVATION_LABEL, relativePath, [
-				exp,
-			]),
+			sig: signStoragePath(
+				masterSecret,
+				CONTENT_URL_SIGNING_LABEL,
+				relativePath,
+				[exp],
+			),
 		};
 	};
 };
@@ -107,7 +110,7 @@ export const verifyContentSignature = (
 
 	return verifyStoragePath(
 		masterSecret,
-		KEY_DERIVATION_LABEL,
+		CONTENT_URL_SIGNING_LABEL,
 		relativePath,
 		[exp],
 		sig,

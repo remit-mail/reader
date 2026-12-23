@@ -16,6 +16,10 @@ import { createHmac, timingSafeEqual } from "node:crypto";
  * account's object cannot be presented for another's.
  */
 
+export const CONTENT_URL_SIGNING_LABEL = "remit-content-url-signing-v1";
+
+export const CONTENT_ROUTE_PREFIX = "/content/";
+
 const deriveSigningKey = (masterSecret: string, label: string): Buffer =>
 	createHmac("sha256", masterSecret).update(label).digest();
 

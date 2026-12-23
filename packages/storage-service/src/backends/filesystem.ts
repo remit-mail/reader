@@ -19,7 +19,11 @@ import {
 	UPLOAD_ROUTE_PREFIX,
 	UPLOAD_URL_SIGNING_LABEL,
 } from "../outbox-upload-url.js";
-import { signStoragePath } from "../signed-path.js";
+import {
+	CONTENT_ROUTE_PREFIX,
+	CONTENT_URL_SIGNING_LABEL,
+	signStoragePath,
+} from "../signed-path.js";
 import type {
 	OutboxAttachmentListItem,
 	ParsedBody,
@@ -62,20 +66,32 @@ interface StoreParams {
 }
 
 /**
- * Where a minted upload URL points, and what signs it. Absent on a process that
- * only reads storage; a mint then fails loud rather than handing out a URL
- * nothing can verify.
+ * Where a minted upload or download URL points, and what signs it. Absent on a
+ * process that only reads storage; a mint then fails loud rather than handing
+ * out a URL nothing can verify.
  */
-export interface FilesystemUploadUrlConfig {
-	/** Public origin of the deployment serving the upload route. */
+export interface FilesystemSignedUrlConfig {
+	/** Public origin of the deployment serving the upload and content routes. */
 	origin: string;
 	signingSecret: string;
 }
 
 export const createFilesystemStorageService = (
 	basePath: string,
-	uploadUrls?: FilesystemUploadUrlConfig,
+	signedUrls?: FilesystemSignedUrlConfig,
 ): StorageService => {
+	const requireSignedUrls = (): FilesystemSignedUrlConfig => {
+		if (!signedUrls) {
+			throw new Error(
+				"the filesystem storage backend cannot mint a URL without an origin and a signing secret",
+			);
+		}
+		return {
+			origin: signedUrls.origin.replace(/\/+$/, ""),
+			signingSecret: signedUrls.signingSecret,
+		};
+	};
+
 	const storeInternal = async (
 		params: StoreParams,
 	): Promise<StorageReference> => {
@@ -313,11 +329,7 @@ export const createFilesystemStorageService = (
 	// for one size.
 	const createOutboxAttachmentUploadUrl: StorageService["createOutboxAttachmentUploadUrl"] =
 		async (params) => {
-			if (!uploadUrls) {
-				throw new Error(
-					"the filesystem storage backend cannot mint an upload URL without an origin and a signing secret",
-				);
-			}
+			const { origin, signingSecret } = requireSignedUrls();
 			const key = buildOutboxAttachmentKey(
 				params.accountConfigId,
 				params.accountId,
@@ -325,12 +337,11 @@ export const createFilesystemStorageService = (
 				params.outboxAttachmentId,
 			);
 			const sig = signStoragePath(
-				uploadUrls.signingSecret,
+				signingSecret,
 				UPLOAD_URL_SIGNING_LABEL,
 				key,
 				[params.expiresAt, params.sizeBytes],
 			);
-			const origin = uploadUrls.origin.replace(/\/+$/, "");
 			const query = new URLSearchParams({
 				exp: String(params.expiresAt),
 				max: String(params.sizeBytes),
@@ -516,10 +527,17 @@ export const createFilesystemStorageService = (
 					force: true,
 				},
 			),
-		getPresignedDownloadUrl: (_key: string, _expiresInSeconds: number) => {
-			throw new Error(
-				"getPresignedDownloadUrl is not supported on the filesystem backend",
+		getPresignedDownloadUrl: async (key, expiresInSeconds) => {
+			const { origin, signingSecret } = requireSignedUrls();
+			const exp = Math.floor(Date.now() / 1000) + expiresInSeconds;
+			const sig = signStoragePath(
+				signingSecret,
+				CONTENT_URL_SIGNING_LABEL,
+				key,
+				[exp],
 			);
+			const query = new URLSearchParams({ exp: String(exp), sig });
+			return `${origin}${CONTENT_ROUTE_PREFIX}${key}?${query.toString()}`;
 		},
 	};
 };

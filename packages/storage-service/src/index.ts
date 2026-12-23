@@ -11,6 +11,8 @@ export {
 	UPLOAD_URL_TTL_SECONDS,
 } from "./outbox-upload-url.js";
 export {
+	CONTENT_ROUTE_PREFIX,
+	CONTENT_URL_SIGNING_LABEL,
 	type SignedPathFailure,
 	type SignedPathResult,
 	signStoragePath,
@@ -38,8 +40,10 @@ export {
 	type ParsedAttachmentMeta,
 	type ParsedBody,
 	type ParsedContentStorageKey,
+	type ParsedExportArchiveKey,
 	type ParsedOutboxAttachmentKey,
 	parseContentStorageKey,
+	parseExportArchiveKey,
 	parseOutboxAttachmentKey,
 	type StorageReference,
 	type StorageService,

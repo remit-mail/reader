@@ -60,7 +60,7 @@ model AccountExportRequest {
   @visibility(Lifecycle.Read)
   objectKey?: string;
 
-  @doc("Short-lived presigned S3 URL to download the ZIP archive, signed on demand at read time; present only when state is Ready")
+  @doc("Short-lived URL to download the ZIP archive, made on demand at read time; present only when state is Ready")
   @visibility(Lifecycle.Read)
   downloadUrl?: string;
 

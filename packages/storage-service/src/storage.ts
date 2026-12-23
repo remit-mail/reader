@@ -310,9 +310,9 @@ export interface StorageService {
 	): Promise<void>;
 
 	/**
-	 * Generate a presigned URL that grants temporary GET access to a raw S3 key.
-	 * Use for export archives — the key must already exist in the bucket.
-	 * Not supported on filesystem backends; throws if called there.
+	 * Mint a URL that grants temporary GET access to a raw storage key. Use for
+	 * export archives — the key must already exist. The backend decides what that
+	 * is: block storage direct, or this deployment's `/content` route.
 	 */
 	getPresignedDownloadUrl(
 		key: string,
@@ -500,6 +500,23 @@ export const buildExportArchiveKey = (
 	accountConfigId: string,
 	exportRequestId: string,
 ): string => `exports/${accountConfigId}/${exportRequestId}/export.zip`;
+
+const EXPORT_ARCHIVE_KEY =
+	/^exports\/([A-Za-z0-9_-]+)\/([A-Za-z0-9_-]+)\/export\.zip$/;
+
+export interface ParsedExportArchiveKey {
+	accountConfigId: string;
+	exportRequestId: string;
+}
+
+/** The inverse of `buildExportArchiveKey`; null for any other key. */
+export const parseExportArchiveKey = (
+	storageKey: string,
+): ParsedExportArchiveKey | null => {
+	const match = storageKey.match(EXPORT_ARCHIVE_KEY);
+	if (!match) return null;
+	return { accountConfigId: match[1], exportRequestId: match[2] };
+};
 
 export const isStorageNotFoundError = (error: unknown): boolean => {
 	if (typeof error !== "object" || error === null) return false;
