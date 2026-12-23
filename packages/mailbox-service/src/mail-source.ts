@@ -1,4 +1,5 @@
 import { Readable } from "node:stream";
+import { addressHeaderBound, type HeaderLine } from "./address-headers.js";
 
 /** What mailparser made of a part, in the tree it puts the text together from. */
 export interface TextPart {
@@ -12,6 +13,7 @@ export interface TextPart {
 /** The part of its parser that mailparser does not describe. */
 interface TextParser {
 	createNode: (part: unknown) => TextPart;
+	processHeaders: (lines: readonly HeaderLine[]) => unknown;
 	textToHtml: (text: string) => string;
 	tree: TextPart;
 	hasHtml: boolean;
@@ -129,8 +131,11 @@ export class MailSource extends Readable {
 	override pipe<T extends NodeJS.WritableStream>(target: T): T {
 		const parser = target as T & TextParser;
 		const createNode = parser.createNode.bind(parser);
+		const processHeaders = parser.processHeaders.bind(parser);
 		const convert = parser.textToHtml.bind(parser);
+		const withinBound = addressHeaderBound();
 		parser.createNode = (part) => readText(createNode(part));
+		parser.processHeaders = (lines) => processHeaders(withinBound(lines));
 		// Plain text is written into the HTML of a mail that has any. After that
 		// mailparser makes HTML of the text alone, which nothing reads.
 		parser.textToHtml = (text) =>

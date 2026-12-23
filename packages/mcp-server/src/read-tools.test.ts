@@ -106,11 +106,15 @@ before(async () => {
 
 after(() => store.close());
 
-const call = (name: string, args: Record<string, unknown> = {}) =>
+const call = (
+	name: string,
+	args: Record<string, unknown> = {},
+	from: McpDeps = deps,
+) =>
 	callTool(
 		createMcpHandler(
 			{ userId: USER_ID, scopes: [MCP_READ_SCOPE] },
-			deps,
+			from,
 			false,
 		),
 		name,
@@ -577,27 +581,35 @@ describe("opening an attachment", () => {
 		assert.ok(Buffer.from(first.blob + second.blob, "base64").equals(content));
 	});
 
-	it("reads a forwarded message as a message, and opens the file in it", async () => {
-		const forwarded = [
-			"From: Carol <carol@example.com>",
-			"To: dana@example.com",
-			"Subject: =?utf-8?Q?Caf=C3=A9?=",
-			"Date: Mon, 02 Feb 2026 10:00:00 +0000",
-			'Content-Type: multipart/mixed; boundary="i"',
-			"",
-			"--i",
-			"Content-Type: text/plain",
-			"",
-			"The menu is attached.",
-			"--i",
-			"Content-Type: text/plain",
-			'Content-Disposition: attachment; filename="menu.txt"',
-			"",
-			"Soup",
-			"--i--",
-			"",
-		].join("\r\n");
-		const messageId = await arrives(
+	const FORWARDED = {
+		From: "Carol <carol@example.com>",
+		To: "dana@example.com",
+		Subject: "=?utf-8?Q?Caf=C3=A9?=",
+		Date: "Mon, 02 Feb 2026 10:00:00 +0000",
+	};
+
+	/** A mail with a message forwarded in it, which carries `menu.txt`. */
+	const forwards = (
+		headers: Record<string, string>,
+		menu = "Soup",
+	): Promise<string> => {
+		const forwarded = eml(
+			{ ...headers, "Content-Type": 'multipart/mixed; boundary="i"' },
+			[
+				"--i",
+				"Content-Type: text/plain",
+				"",
+				"The menu is attached.",
+				"--i",
+				"Content-Type: text/plain",
+				'Content-Disposition: attachment; filename="menu.txt"',
+				"",
+				menu,
+				"--i--",
+				"",
+			].join("\r\n"),
+		);
+		return arrives(
 			eml(
 				{ "Content-Type": 'multipart/mixed; boundary="b"' },
 				[
@@ -608,7 +620,7 @@ describe("opening an attachment", () => {
 					"--b",
 					"Content-Type: message/rfc822",
 					"",
-					forwarded,
+					forwarded.toString(),
 					"--b--",
 					"",
 				].join("\r\n"),
@@ -627,7 +639,7 @@ describe("opening an attachment", () => {
 								type: "multipart/mixed",
 								childNodes: [
 									{ part: "2.1", type: "text/plain", size: 21 },
-									file("2.2", "text/plain", "menu.txt", 4),
+									file("2.2", "text/plain", "menu.txt", menu.length),
 								],
 							},
 						],
@@ -635,16 +647,23 @@ describe("opening an attachment", () => {
 				],
 			},
 		);
+	};
 
-		const { attachments } = await answerOf(call("get_message", { messageId }));
-		assert.equal(attachments.length, 1);
-		const opened = await answerOf(
-			call("get_attachment", {
-				messageId,
-				attachmentId: attachments[0].attachmentId,
-			}),
+	const openForwarded = async (messageId: string, from = deps) => {
+		const { attachments } = await answerOf(
+			call("get_message", { messageId }, from),
 		);
+		assert.equal(attachments.length, 1);
+		const { attachmentId } = attachments[0];
+		return answerOf(call("get_attachment", { messageId, attachmentId }, from));
+	};
 
+	it("reads a forwarded message as a message, and opens the file in it", async () => {
+		const messageId = await forwards(FORWARDED);
+
+		const opened = await openForwarded(messageId);
+
+		assert.equal(opened.headersLeftOut, undefined);
 		assert.equal(opened.subject, "Café");
 		assert.match(opened.from, /carol@example\.com/);
 		assert.equal(opened.date, "2026-02-02T10:00:00.000Z");
@@ -657,6 +676,35 @@ describe("opening an attachment", () => {
 			}),
 		);
 		assert.equal(inner.text.trim(), "Soup");
+	});
+
+	it("says which header of a forwarded message is too long to read", async () => {
+		const To = Array.from(
+			{ length: 3000 },
+			(_, index) => `person${index}@example.com`,
+		).join(",\r\n ");
+
+		const opened = await openForwarded(await forwards({ ...FORWARDED, To }));
+
+		assert.deepEqual(opened.headersLeftOut, ["to"]);
+		assert.equal(opened.to, undefined);
+		assert.equal(opened.subject, "Café");
+		assert.match(opened.from, /carol@example\.com/);
+		assert.equal(opened.text.trim(), "The menu is attached.");
+	});
+
+	it("says that the headers of a forwarded message too large to read are left out", async () => {
+		const messageId = await forwards(FORWARDED, "Soup ".repeat(10_000));
+
+		const opened = await openForwarded(messageId, {
+			...deps,
+			apiConfig: { ...deps.apiConfig, textMemoryBytes: 64 * 1024 },
+		});
+
+		assert.ok(opened.headersLeftOut.includes("from"));
+		assert.ok(opened.headersLeftOut.includes("subject"));
+		assert.ok(opened.headersLeftOut.includes("date"));
+		assert.equal(opened.text.trim(), "The menu is attached.");
 	});
 
 	it("opens nothing that is no attachment of a mail of the caller", async () => {
