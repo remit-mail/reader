@@ -463,11 +463,17 @@ fn head(mail: &DescribeMessageResponse) -> String {
         let all: Vec<_> = all.iter().map(person).collect();
         all.join(", ")
     };
+    let from = people(&envelope.from);
+    let mut reply_to = people(&envelope.reply_to);
+    // Many mail servers fill it in with the sender.
+    if reply_to == from {
+        reply_to.clear();
+    }
     let labels = message.labels.iter().flatten();
     let labels: Vec<_> = labels.map(|label| visible(&label.name.0)).collect();
     let lines = [
-        ("From", people(&envelope.from)),
-        ("Reply to", people(&envelope.reply_to)),
+        ("From", from),
+        ("Reply to", reply_to),
         ("To", people(&envelope.to)),
         ("Cc", people(&envelope.cc)),
         ("Bcc", people(&envelope.bcc)),
@@ -510,7 +516,8 @@ fn moment(milliseconds: i64) -> String {
 fn lines(text: &str, indent: &str) -> String {
     let line = |line: &str| {
         let parts: Vec<_> = line.split('\t').map(visible).collect();
-        format!("{indent}{}\n", parts.join("\t"))
+        let line = format!("{indent}{}", parts.join("\t"));
+        format!("{}\n", line.trim_end())
     };
     text.lines().map(line).collect()
 }

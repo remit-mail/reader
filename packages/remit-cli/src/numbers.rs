@@ -1,11 +1,14 @@
 //! The numbers a list gives its mail, so that a person can point at a mail without its id.
 //! They hold until the next list.
 
+use crate::api::runtime::visible;
 use std::collections::HashMap;
 use std::fs::{DirBuilder, File, OpenOptions};
 use std::io::{ErrorKind, Write};
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::path::PathBuf;
+
+const ID_LENGTH: usize = 25;
 
 #[derive(Clone, PartialEq, Eq, Hash)]
 pub struct Mail {
@@ -67,8 +70,7 @@ impl Numbers {
 
 /// The mail that a person points at: its number in the last list, its id, or its link.
 pub fn mail(text: &str) -> Result<Mail, String> {
-    // An id has 25 characters.
-    if text.len() < 25 && text.bytes().all(|byte| byte.is_ascii_digit()) {
+    if text.len() < ID_LENGTH && text.bytes().all(|byte| byte.is_ascii_digit()) {
         return numbered(text, last()?);
     }
     let address = text.split(['?', '#']).next().unwrap_or_default();
@@ -76,6 +78,13 @@ pub fn mail(text: &str) -> Result<Mail, String> {
     let message = ids.next().unwrap_or_default().to_owned();
     // An id by itself is the one that the command asks for.
     let thread = ids.next().unwrap_or(&message).to_owned();
+    let is_id = |id: &str| id.len() == ID_LENGTH && id.bytes().all(|b| b.is_ascii_alphanumeric());
+    if !is_id(&thread) || !is_id(&message) {
+        return Err(format!(
+            "\"{}\" doesn't point at a mail. Give its number in the last list, its link or its id.",
+            visible(text)
+        ));
+    }
     Ok(Mail { thread, message })
 }
 
@@ -127,6 +136,9 @@ mod tests {
         let found = mail(&link).unwrap();
         assert_eq!((found.thread, found.message), (thread, message.clone()));
         assert_eq!(mail(&message).unwrap().message, message);
+        for other in ["", "-1", "invoice", "https://mail.example.org/mail/inbox"] {
+            assert!(mail(other).is_err(), "{other}");
+        }
     }
 
     #[test]

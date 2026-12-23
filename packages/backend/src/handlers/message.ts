@@ -135,7 +135,11 @@ export const buildBodyPartResponses = (
 		sign?: ContentSigner;
 	},
 ): BodyPartResponse[] => {
-	return parts.map((part) => ({
+	// The database gives them in no order, and a person counts the attachments.
+	const inOrder = [...parts].sort((a, b) =>
+		a.partPath.localeCompare(b.partPath, "en", { numeric: true }),
+	);
+	return inOrder.map((part) => ({
 		bodyPartId: part.bodyPartId,
 		partPath: part.partPath,
 		mediaType: assertMediaType(part.mediaType, part.bodyPartId),
