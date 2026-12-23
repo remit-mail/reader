@@ -279,16 +279,12 @@ function buildSearchConditions(
 	muted: (text: TextCondition | undefined) => SQL = mutedSender,
 ): SearchConditions {
 	const text = textCondition([
-		...(search.subject
-			? [{ columns: ["subject"] as const, term: search.subject }]
-			: []),
-		...(search.from
-			? [{ columns: ["sender"] as const, term: search.from }]
-			: []),
-		...queryTerms(search.query).map((term) => ({
-			columns: ["subject", "sender", "body"] as const,
-			term,
-		})),
+		{ columns: ["subject"], terms: search.subject ? [search.subject] : [] },
+		{ columns: ["sender"], terms: search.from ? [search.from] : [] },
+		{
+			columns: ["subject", "sender", "body"],
+			terms: queryTerms(search.query),
+		},
 	]);
 
 	const row: SQL[] = [];

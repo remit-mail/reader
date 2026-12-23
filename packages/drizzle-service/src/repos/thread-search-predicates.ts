@@ -54,28 +54,23 @@ const containsEach = (
 
 /** Every term in at least one of its columns; undefined without a term. */
 export const textCondition = (
-	terms: readonly { columns: readonly TextColumn[]; term: string }[],
+	searches: readonly {
+		columns: readonly TextColumn[];
+		terms: readonly string[];
+	}[],
 ): TextCondition | undefined => {
-	if (terms.length === 0) return undefined;
+	if (searches.every(({ terms }) => terms.length === 0)) return undefined;
 	return {
-		words: terms
-			.filter(({ term }) => hasWord(term))
-			.map(
-				({ columns, term }) =>
-					`{${columns.join(" ")}} : ${ftsPrefixPhrase(term)}`,
-			),
+		words: searches.flatMap(({ columns, terms }) =>
+			terms
+				.filter(hasWord)
+				.map((term) => `{${columns.join(" ")}} : ${ftsPrefixPhrase(term)}`),
+		),
 		scan: and(
-			...[
-				...Map.groupBy(
-					terms.filter(({ term }) => !hasWord(term)),
-					({ columns }) => columns.join(),
-				).values(),
-			].map((group) =>
-				containsEach(
-					group[0].columns,
-					group.map(({ term }) => term),
-				),
-			),
+			...searches.map(({ columns, terms }) => {
+				const symbols = terms.filter((term) => !hasWord(term));
+				return symbols.length > 0 ? containsEach(columns, symbols) : undefined;
+			}),
 		),
 	};
 };
