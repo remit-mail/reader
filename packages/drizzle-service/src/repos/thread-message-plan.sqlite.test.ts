@@ -112,6 +112,37 @@ describe("thread-message lookups without sqlite_stat1", () => {
 		);
 		assert.deepEqual(mailSearches(plan), [
 			...LABEL_ROWS,
+			"SEARCH thread_message USING COVERING INDEX thread_message_unread_by_mailbox (account_config_id=? AND mailbox_id=?)",
+		]);
+	});
+
+	test("the unified inbox's unread count reads no mail row and the muted senders once", async () => {
+		const plan = await planDuring(() =>
+			repo.countThreadsInScope(
+				"acct",
+				{ muted: false, unread: true },
+				{ mailboxIds: new Set(["inbox-1", "inbox-2"]), excludeDeleted: true },
+			),
+		);
+		assert.deepEqual(mailSearches(plan), [
+			"SEARCH thread_message USING COVERING INDEX thread_message_unread_by_mailbox (account_config_id=? AND mailbox_id=?)",
+		]);
+		assert.ok(
+			!plan.some((detail) => detail.startsWith("CORRELATED")),
+			`the muted senders were read per message: ${plan.join(" | ")}`,
+		);
+	});
+
+	test("the unread filter still reads an inbox by date", async () => {
+		const plan = await planDuring(() =>
+			repo.listByDate("acct", {
+				search: { muted: false, unread: true },
+				inboxMailboxIds: new Set(["inbox-1"]),
+				excludeDeleted: true,
+				limit: 50,
+			}),
+		);
+		assert.deepEqual(mailSearches(plan), [
 			"SEARCH thread_message USING INDEX thread_message_by_mailbox_and_read_status (account_config_id=? AND mailbox_id=? AND is_read=?)",
 		]);
 	});
