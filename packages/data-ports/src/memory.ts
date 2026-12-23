@@ -48,8 +48,8 @@ export const costOf = (
 		else if (char === "&") cost += entity;
 		else if (char === " " || char === "\n" || char === "\r" || char === "\t") {
 			cost += inTag ? attribute : word;
-			if (char === "\n" || char === "\r") cost += line;
-			else if (char === "\t") cost += tab;
+			if (char === "\t") cost += tab;
+			else if (char !== " ") cost += line;
 		} else if (char < " ") cost += control;
 	}
 	return cost;
