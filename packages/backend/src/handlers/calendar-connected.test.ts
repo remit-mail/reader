@@ -1,0 +1,735 @@
+import assert from "node:assert/strict";
+import { after, afterEach, before, beforeEach, describe, it } from "node:test";
+import { prepareCalendarObject } from "@remit/calendar-service";
+import type {
+	CalendarChangeItem,
+	CalendarCollectionItem,
+	CalendarObjectItem,
+	ConnectCalendarWrite,
+	PutCalendarChangeInput,
+} from "@remit/data-ports";
+import type { PushCalendarChangeEvent } from "@remit/data-ports/calendar-events";
+import { base36uuid, deriveAccountConfigId } from "@remit/data-ports/id";
+import {
+	AccountAuthType,
+	AccountService,
+	CalendarChangeKind,
+	CalendarChangeState,
+	ConnectionState,
+} from "@remit/domain-enums";
+import type { Context } from "openapi-backend";
+import { testApiConfig } from "../config/test-config.js";
+import type { RemitClient } from "../service/data-client.js";
+import type { HandlerContext } from "../types.js";
+import {
+	CalendarEventDetailOperations,
+	CalendarEventOperations,
+} from "./calendar-event.js";
+import { createCalendarSqliteClient } from "./calendar-sqlite-fixture.js";
+
+/**
+ * What a person does to an event in a connected calendar, over the real store:
+ * the event and its change are saved together, and one job is queued.
+ */
+
+const OWN = "team-calendar@example.com";
+const GUEST = "guest@example.org";
+const ELSEWHERE = "somebody@example.org";
+const WINDOW = { from: "2026-09-01T00:00:00Z", to: "2026-09-08T00:00:00Z" };
+const DAY_1 = "2026-09-01T09:00:00Z";
+const DAY_2 = "2026-09-02T09:00:00Z";
+const DAY_3 = "2026-09-03T09:00:00Z";
+
+type Caller = HandlerContext<"smtp" | "messageManagement">;
+type Answer = Record<string, unknown> & {
+	statusCode?: number;
+	body?: { code: string };
+};
+
+let client: RemitClient;
+let cleanup: () => void;
+let caller: Caller;
+let accountId: string;
+let calendar: CalendarCollectionItem;
+let jobs: PushCalendarChangeEvent[];
+let mails: number;
+let isQueueDown: boolean;
+
+before(async () => {
+	({ client, cleanup } = await createCalendarSqliteClient());
+});
+
+after(() => cleanup());
+
+const connect = async (
+	settings: Partial<ConnectCalendarWrite["calendar"]> = {},
+): Promise<CalendarCollectionItem> => {
+	const remoteCalendarId = settings.remoteCalendarId ?? OWN;
+	const { accountConfigId } = caller.identity;
+	await client.calendarStore.commit([
+		{
+			kind: "ConnectCalendar",
+			calendar: {
+				accountConfigId,
+				accountId,
+				remoteCalendarId,
+				displayName: "Team",
+				color: "Cal2",
+				timezone: "Europe/Amsterdam",
+				readOnly: false,
+				subscriptionEnabled: true,
+				...settings,
+			},
+		},
+	]);
+	const held =
+		await client.calendarCollection.listByAccountConfig(accountConfigId);
+	const found = held.find((one) => one.remoteCalendarId === remoteCalendarId);
+	assert.ok(found);
+	return found;
+};
+
+beforeEach(async () => {
+	jobs = [];
+	mails = 0;
+	isQueueDown = false;
+	const sub = base36uuid();
+	const accountConfigId = deriveAccountConfigId(sub);
+	await client.accountConfig.create({ accountConfigId, userId: sub });
+	({ accountId } = await client.account.create({
+		accountConfigId,
+		username: "reader@example.com",
+		email: "reader@example.com",
+		authType: AccountAuthType.Oauth,
+		syncedServices: [AccountService.Mail, AccountService.Calendar],
+		imapHost: "imap.example.com",
+		imapPort: 993,
+		imapTls: true,
+		imapStartTls: false,
+		isActive: true,
+		connectionState: ConnectionState.Authenticated,
+	}));
+	caller = {
+		client: {
+			...client,
+			outboxQueue: {
+				...client.outboxQueue,
+				createAndSendScheduled: async () => {
+					mails += 1;
+					throw new Error("remit mails nobody about a connected calendar");
+				},
+			} as unknown as RemitClient["outboxQueue"],
+			queues: {
+				...client.queues,
+				messageManagement: {
+					kind: "Standard",
+					send: async ({ body }) => {
+						if (isQueueDown) throw new Error("the queue is down");
+						assert.equal(body.type, "PUSH_CALENDAR_CHANGE");
+						jobs.push(body as PushCalendarChangeEvent);
+					},
+					sendBatch: async () => assert.fail("one job at a time"),
+				},
+			},
+		},
+		config: testApiConfig(),
+		identity: { kind: "user", accountConfigId, sub, email: "r@example.com" },
+	};
+	calendar = await connect();
+});
+
+afterEach(() => assert.equal(mails, 0));
+
+const contextOf = (request: Record<string, unknown>): Context =>
+	({ request }) as unknown as Context;
+
+const create = (input: Record<string, unknown>): Promise<Answer> =>
+	CalendarEventOperations.CalendarEventOperations_createCalendarEvent(
+		contextOf({
+			requestBody: {
+				calendarId: calendar.calendarId,
+				summary: "Planning",
+				start: DAY_1,
+				end: "2026-09-01T10:00:00Z",
+				...input,
+			},
+		}),
+		caller,
+	) as Promise<Answer>;
+
+const onEvent =
+	(
+		operation:
+			| "CalendarEventDetailOperations_getCalendarEvent"
+			| "CalendarEventDetailOperations_updateCalendarEvent"
+			| "CalendarEventDetailOperations_deleteCalendarEvent",
+	) =>
+	(
+		object: CalendarObjectItem,
+		requestBody: Record<string, unknown> = {},
+		query: Record<string, string> = {},
+	): Promise<Answer> =>
+		CalendarEventDetailOperations[operation](
+			contextOf({
+				params: { calendarObjectId: object.calendarObjectId },
+				query: { calendarId: object.calendarId, ...query },
+				headers: {},
+				requestBody,
+			}),
+			caller,
+		) as Promise<Answer>;
+
+const read = onEvent("CalendarEventDetailOperations_getCalendarEvent");
+const update = onEvent("CalendarEventDetailOperations_updateCalendarEvent");
+const remove = onEvent("CalendarEventDetailOperations_deleteCalendarEvent");
+
+const on = (recurrenceId: string, scope = "This") => ({ scope, recurrenceId });
+
+const list = async (): Promise<Record<string, unknown>[]> => {
+	const answer =
+		(await CalendarEventOperations.CalendarEventOperations_listCalendarEvents(
+			contextOf({ query: WINDOW }),
+			caller,
+		)) as Answer;
+	return answer.items as Record<string, unknown>[];
+};
+
+const changeOf = (object: {
+	calendarObjectId: string;
+}): Promise<CalendarChangeItem | null> =>
+	client.calendarStore.repos.calendarChange.find(
+		caller.identity.accountConfigId,
+		object.calendarObjectId,
+	);
+
+const openChange = async (object: {
+	calendarObjectId: string;
+}): Promise<CalendarChangeItem> => {
+	const change = await changeOf(object);
+	assert.ok(change);
+	return change;
+};
+
+const storedIn = (
+	collection: CalendarCollectionItem,
+): Promise<CalendarObjectItem[]> =>
+	client.calendarObject.listByCalendar(collection.calendarId);
+
+const stored = async (object: {
+	calendarObjectId: string;
+}): Promise<CalendarObjectItem> => {
+	const found = (await storedIn(calendar)).find(
+		(one) => one.calendarObjectId === object.calendarObjectId,
+	);
+	assert.ok(found);
+	return found;
+};
+
+/** An event as the provider had it, in the calendar without a change. */
+const arrived = async (
+	lines: string[] = [],
+	collection = calendar,
+): Promise<CalendarObjectItem> => {
+	const resourceName = base36uuid();
+	const write = await prepareCalendarObject(collection, {
+		accountConfigId: collection.accountConfigId,
+		calendarId: collection.calendarId,
+		resourceName,
+		icalData: [
+			"BEGIN:VCALENDAR",
+			"VERSION:2.0",
+			"PRODID:-//Remit//Calendar Tests//EN",
+			"BEGIN:VEVENT",
+			`UID:${resourceName}@example.com`,
+			"DTSTAMP:20260801T090000Z",
+			"DTSTART:20260901T090000Z",
+			"DTEND:20260901T100000Z",
+			"SUMMARY:Planning",
+			...lines,
+			"END:VEVENT",
+			"END:VCALENDAR",
+			"",
+		].join("\r\n"),
+	});
+	assert.ok(write.ok);
+	await client.calendarStore.commit([
+		{ kind: "RequireConnectedCalendar", calendar: collection },
+		write.value,
+	]);
+	const found = (await storedIn(collection)).find(
+		(object) => object.resourceName === resourceName,
+	);
+	assert.ok(found);
+	return found;
+};
+
+/** A write that the sending job started. */
+const ATTEMPT = { writeId: "write-1", version: "7", icalData: "sent" };
+
+const DAILY = "RRULE:FREQ=DAILY;COUNT=5";
+const organizedBy = (email: string, ...guests: string[]) => [
+	`ORGANIZER:mailto:${email}`,
+	...guests.map(
+		(guest) => `ATTENDEE;PARTSTAT=NEEDS-ACTION;RSVP=TRUE:mailto:${guest}`,
+	),
+];
+
+/** Puts the open change where the sending job would leave it. */
+const settleAs = async (
+	object: CalendarObjectItem,
+	patch: Partial<PutCalendarChangeInput>,
+): Promise<void> => {
+	const { accountId: _account, ...change } = await openChange(object);
+	await client.calendarStore.commit([
+		{ kind: "RequireConnectedCalendar", calendar },
+		{ kind: "PutChange", change: { ...change, ...patch } },
+	]);
+};
+
+const assertQueued = async (object: {
+	calendarObjectId: string;
+}): Promise<void> => {
+	const { changeId } = await openChange(object);
+	const job = jobs.at(-1);
+	assert.ok(job);
+	assert.deepEqual(
+		{
+			accountId: job.accountId,
+			accountConfigId: job.accountConfigId,
+			calendarObjectId: job.calendarObjectId,
+			changeId: job.changeId,
+		},
+		{
+			accountId,
+			accountConfigId: caller.identity.accountConfigId,
+			calendarObjectId: object.calendarObjectId,
+			changeId,
+		},
+	);
+};
+
+/** Runs an edit that has to be refused, and proves that it left no trace. */
+const assertRefused = async (
+	edit: () => Promise<Answer>,
+	statusCode: number,
+	code: string,
+	collection = calendar,
+): Promise<void> => {
+	const { accountConfigId } = caller.identity;
+	const state = async () => ({
+		objects: await storedIn(collection),
+		changes:
+			await client.calendarStore.repos.calendarChange.list(accountConfigId),
+		jobs: jobs.length,
+	});
+	const earlier = await state();
+	const answer = await edit();
+	assert.deepEqual(
+		[answer.statusCode, answer.body?.code],
+		[statusCode, code],
+		JSON.stringify(answer),
+	);
+	assert.deepEqual(await state(), earlier);
+};
+
+const eventsIn = (icalData: string): number =>
+	icalData.split("BEGIN:VEVENT").length - 1;
+
+describe("a new event in a connected calendar", () => {
+	it("is saved with its change, and the calendar invites the guests", async () => {
+		const answer = await create({
+			attendees: [{ email: GUEST, displayName: "" }],
+		});
+		const object = await stored(answer as unknown as CalendarObjectItem);
+		const change = await openChange(object);
+
+		// The letters that every provider takes in an id of an event.
+		assert.match(object.resourceName, /^[0-9a-f]{32}$/);
+		assert.match(object.icalData, new RegExp(`ORGANIZER[^\r]*:mailto:${OWN}`));
+		assert.equal(change.baseIcalData, "");
+		assert.equal(change.icalData, object.icalData);
+		assert.deepEqual(
+			[change.kind, change.state, change.recurrenceId],
+			["Put", "Pending", ""],
+		);
+		assert.equal(jobs.length, 1);
+		await assertQueued(object);
+		assert.deepEqual(answer.sends, []);
+		assert.deepEqual(answer.change, {
+			changeId: change.changeId,
+			recurrenceId: "",
+			kind: "Put",
+			state: "Pending",
+			atProvider: false,
+			reason: "",
+		});
+	});
+
+	it("leaves nothing to send when it's deleted before the provider has it", async () => {
+		const object = await stored(
+			(await create({})) as unknown as CalendarObjectItem,
+		);
+
+		assert.equal((await remove(object)).statusCode, 200);
+
+		assert.deepEqual(await storedIn(calendar), []);
+		assert.equal(await changeOf(object), null);
+		assert.equal(jobs.length, 1);
+	});
+
+	it("is deleted at the provider too once a write is on its way", async () => {
+		const object = await stored(
+			(await create({})) as unknown as CalendarObjectItem,
+		);
+		await settleAs(object, { attempt: ATTEMPT });
+
+		await remove(object);
+
+		const change = await openChange(object);
+		assert.equal(change.kind, "Delete");
+		assert.deepEqual(change.attempt, ATTEMPT);
+		await assertQueued(object);
+	});
+
+	it("stays saved when the queue is down", async () => {
+		isQueueDown = true;
+
+		const answer = await create({});
+
+		assert.equal(answer.statusCode, undefined);
+		await openChange(answer as unknown as CalendarObjectItem);
+	});
+});
+
+describe("a changed event in a connected calendar", () => {
+	it("is saved with what the provider had and what it has to get", async () => {
+		const object = await arrived();
+
+		const answer = await update(object, { summary: "Retro" });
+
+		const change = await openChange(object);
+		const now = await stored(object);
+		assert.equal(now.summary, "Retro");
+		assert.match(change.baseIcalData, /SUMMARY:Planning/);
+		assert.equal(change.icalData, now.icalData);
+		assert.equal((answer.change as { atProvider: boolean }).atProvider, true);
+		await assertQueued(object);
+	});
+
+	it("takes a second edit into the open change", async () => {
+		const object = await arrived();
+		await update(object, { summary: "Retro" });
+		await settleAs(object, { attempt: ATTEMPT });
+		const first = await openChange(object);
+
+		await update(object, { location: "Room 4" });
+
+		const second = await openChange(object);
+		assert.notEqual(second.changeId, first.changeId);
+		assert.equal(second.baseIcalData, first.baseIcalData);
+		assert.deepEqual(second.attempt, ATTEMPT);
+		assert.match(second.icalData, /SUMMARY:Retro/);
+		assert.match(second.icalData, /LOCATION:Room 4/);
+		assert.equal(jobs.length, 2);
+		await assertQueued(object);
+	});
+
+	it("sends one date alone, with its own guests", async () => {
+		const object = await arrived([DAILY]);
+
+		await update(
+			object,
+			{ summary: "Retro", attendees: [{ email: GUEST, displayName: "" }] },
+			on(DAY_2),
+		);
+
+		const change = await openChange(object);
+		assert.equal(change.recurrenceId, DAY_2);
+		for (const part of [change.baseIcalData, change.icalData]) {
+			assert.equal(eventsIn(part), 1);
+			assert.match(part, /RECURRENCE-ID/);
+			assert.doesNotMatch(part, /RRULE/);
+		}
+		assert.match(change.baseIcalData, /SUMMARY:Planning/);
+		assert.match(change.icalData, /SUMMARY:Retro/);
+		assert.match(change.icalData, /ATTENDEE/);
+		const { icalData } = await stored(object);
+		assert.equal(icalData.split("ATTENDEE").length - 1, 1);
+
+		// Only this date shows that it's still on its way.
+		assert.deepEqual(
+			(await list())
+				.filter((instance) => instance.change)
+				.map((instance) => instance.recurrenceId),
+			[DAY_2],
+		);
+	});
+
+	it("shows a change of the whole series on each date", async () => {
+		const object = await arrived([DAILY]);
+
+		await update(object, { summary: "Retro" });
+
+		const shown = await list();
+		assert.equal(shown.length, 5);
+		assert.ok(shown.every((instance) => instance.change));
+		assert.equal((await openChange(object)).recurrenceId, "");
+	});
+
+	it("is decided again when it was overtaken", async () => {
+		const object = await arrived();
+		const { calendarStore } = client;
+		let commits = 0;
+		caller.client.calendarStore = {
+			...calendarStore,
+			repos: calendarStore.repos,
+			commit: async (writes) => {
+				commits += 1;
+				if (commits === 1) {
+					const write = await prepareCalendarObject(calendar, {
+						...object,
+						accountConfigId: calendar.accountConfigId,
+						icalData: object.icalData.replace("Planning", "Moved there"),
+					});
+					assert.ok(write.ok);
+					await calendarStore.commit([write.value]);
+				}
+				return calendarStore.commit(writes);
+			},
+		};
+
+		await update(object, { location: "Room 4" });
+
+		assert.equal(commits, 2);
+		const change = await openChange(object);
+		assert.match(change.baseIcalData, /SUMMARY:Moved there/);
+		assert.match(change.icalData, /SUMMARY:Moved there/);
+		assert.match(change.icalData, /LOCATION:Room 4/);
+		assert.equal(jobs.length, 1);
+	});
+});
+
+describe("a deleted event in a connected calendar", () => {
+	it("goes with a change that keeps what the provider had", async () => {
+		const object = await arrived();
+
+		await remove(object);
+
+		assert.deepEqual(await storedIn(calendar), []);
+		const change = await openChange(object);
+		assert.equal(change.kind, "Delete");
+		assert.equal(change.baseIcalData, object.icalData.trimEnd());
+		assert.equal(change.icalData, "");
+		await assertQueued(object);
+	});
+
+	it("leaves one date out of the series, with a change for that date alone", async () => {
+		const object = await arrived([DAILY]);
+
+		await remove(object, {}, on(DAY_2));
+
+		assert.match((await stored(object)).icalData, /EXDATE/);
+		const change = await openChange(object);
+		assert.deepEqual([change.kind, change.recurrenceId], ["Delete", DAY_2]);
+		assert.match(change.baseIcalData, /RECURRENCE-ID/);
+		assert.equal(change.icalData, "");
+		await assertQueued(object);
+	});
+
+	it("shortens the series when the later dates go", async () => {
+		const object = await arrived([DAILY]);
+
+		await remove(object, {}, on(DAY_3, "Following"));
+
+		assert.equal((await list()).length, 2);
+		const change = await openChange(object);
+		assert.deepEqual([change.kind, change.recurrenceId], ["Put", ""]);
+		assert.equal(change.icalData, (await stored(object)).icalData);
+		assert.notEqual(change.icalData, change.baseIcalData);
+	});
+});
+
+describe("an edit while another change is open", () => {
+	it("waits when it's for another part of the event", async () => {
+		const object = await arrived([DAILY]);
+		await update(object, { summary: "Retro" }, on(DAY_2));
+
+		for (const edit of [
+			() => update(object, { summary: "Demo" }, on(DAY_3)),
+			() => update(object, { summary: "Demo" }),
+			() => remove(object, {}, on(DAY_3)),
+		]) {
+			await assertRefused(edit, 409, "change_open");
+		}
+	});
+
+	it("waits while the change waits for the person", async () => {
+		const object = await arrived();
+		await update(object, { summary: "Retro" });
+		await settleAs(object, { state: CalendarChangeState.Refused });
+
+		await assertRefused(
+			() => update(object, { summary: "Demo" }),
+			409,
+			"change_open",
+		);
+	});
+
+	it("doesn't wait when the whole event is deleted", async () => {
+		const object = await arrived([DAILY]);
+		await update(object, { summary: "Retro" }, on(DAY_2));
+
+		await remove(object);
+
+		const change = await openChange(object);
+		assert.deepEqual([change.kind, change.recurrenceId], ["Delete", ""]);
+		assert.match(change.baseIcalData, /RRULE/);
+		await assertQueued(object);
+	});
+});
+
+describe("an event that somebody else organizes", () => {
+	const invited = (collection = calendar) =>
+		arrived(
+			[DAILY, ...organizedBy(ELSEWHERE, collection.remoteCalendarId, GUEST)],
+			collection,
+		);
+
+	it("takes the answer of the calendar, and mails nobody", async () => {
+		const object = await invited();
+
+		const answer = await update(object, { answer: "Accepted" });
+
+		assert.equal(answer.participation, "Accepted");
+		const change = await openChange(object);
+		const own = change.icalData
+			.replaceAll("\r\n ", "")
+			.split("\r\n")
+			.filter((line) => line.startsWith("ATTENDEE"));
+		assert.equal(own.length, 2);
+		assert.match(own.find((line) => line.includes(OWN)) ?? "", /ACCEPTED/);
+		assert.match(
+			own.find((line) => line.includes(GUEST)) ?? "",
+			/NEEDS-ACTION/,
+		);
+		await assertQueued(object);
+	});
+
+	it("takes the answer for one date", async () => {
+		const object = await invited();
+
+		await update(object, { answer: "Declined" }, on(DAY_2));
+
+		const change = await openChange(object);
+		assert.equal(change.recurrenceId, DAY_2);
+		assert.match(change.icalData, /DECLINED/);
+		assert.doesNotMatch(change.baseIcalData, /DECLINED/);
+	});
+
+	it("can be deleted", async () => {
+		const object = await invited();
+
+		await remove(object);
+
+		assert.equal((await openChange(object)).kind, CalendarChangeKind.Delete);
+	});
+
+	it("refuses every other edit and saves nothing, also in a shared calendar", async () => {
+		const shared = await connect({
+			remoteCalendarId: "shared-calendar@example.com",
+		});
+		for (const collection of [calendar, shared]) {
+			const object = await invited(collection);
+			for (const edit of [
+				() => update(object, { summary: "Retro" }),
+				() => update(object, { summary: "Retro" }, on(DAY_2)),
+				() => update(object, { attendees: [] }),
+				() => update(object, { location: "Room 4", answer: "Accepted" }),
+			]) {
+				await assertRefused(edit, 400, "not_organizer", collection);
+			}
+		}
+	});
+
+	it("says so beforehand, on exactly the events that refuse an edit", async () => {
+		const shared = await connect({
+			remoteCalendarId: "shared-calendar@example.com",
+		});
+		const objects = [
+			await arrived(),
+			await arrived(organizedBy(OWN, GUEST)),
+			await arrived(organizedBy(ELSEWHERE, OWN)),
+			await invited(),
+			// The person's own address organizes nothing in a calendar they share.
+			await arrived(organizedBy("reader@example.com", GUEST), shared),
+			await arrived(organizedBy("shared-calendar@example.com"), shared),
+		];
+		const shown = await list();
+		const marks: boolean[] = [];
+		for (const object of objects) {
+			const isMarked = (await read(object)).organizedElsewhere === true;
+			const dates = shown.filter(
+				(instance) => instance.calendarObjectId === object.calendarObjectId,
+			);
+			assert.ok(dates.length > 0);
+			for (const date of dates) {
+				assert.equal(date.organizedElsewhere === true, isMarked);
+			}
+			const { statusCode } = await update(object, { summary: "Retro" });
+			assert.equal(statusCode === 400, isMarked);
+			marks.push(isMarked);
+		}
+		assert.deepEqual(marks, [false, false, true, true, true, false]);
+	});
+});
+
+describe("a refused edit in a connected calendar", () => {
+	it("refuses a change of this and following", async () => {
+		const object = await arrived([DAILY]);
+
+		await assertRefused(
+			() => update(object, { summary: "Retro" }, on(DAY_3, "Following")),
+			400,
+			"scope_not_supported",
+		);
+	});
+
+	const refusesAll = async () => {
+		const object = (await storedIn(calendar))[0];
+		assert.ok(object);
+		for (const edit of [
+			() => create({}),
+			() => update(object, { summary: "Retro" }),
+			() => update(object, { answer: "Accepted" }),
+			() => remove(object),
+		]) {
+			await assertRefused(edit, 400, "read_only_calendar");
+		}
+	};
+
+	for (const [title, settings] of [
+		["that the person can only look at", { readOnly: true }],
+		["that is turned off", { subscriptionEnabled: false }],
+	] as const) {
+		it(`refuses all edits in a calendar ${title}`, async () => {
+			await arrived();
+			await client.calendarStore.commit([
+				{
+					kind: "UpdateCollection",
+					accountConfigId: calendar.accountConfigId,
+					calendarId: calendar.calendarId,
+					patch: settings,
+				},
+			]);
+			await refusesAll();
+		});
+	}
+
+	it("refuses all edits when the account no longer syncs calendars", async () => {
+		await arrived();
+		await client.account.update(accountId, {
+			syncedServices: [AccountService.Mail],
+		});
+		await refusesAll();
+	});
+});
