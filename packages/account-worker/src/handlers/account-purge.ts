@@ -18,14 +18,14 @@ export interface ProcessPurgeFanoutDeps {
  * worker's per-item `describe()` + batched delete for 100 subtrees fits well
  * inside its timeout.
  */
-const SUBTREE_BATCH_SIZE = 100;
+export const SUBTREE_BATCH_SIZE = 100;
 
 /**
  * Enqueue the destructive purge work onto the FIFO finalize queue, single
  * message group per account so the worker processes everything strictly in
  * order: every `subtrees` batch first, then exactly one `container` leftover
- * last. The FIFO ordering is the barrier — the container delete (mailboxes,
- * S3, CloudFront) cannot run until all subtree deletes have. The queue's
+ * last. The order only spreads the work: the container deletes the mail that is
+ * still there itself, whether or not the batches ran. The queue's
  * content-based deduplication makes a fanout replay idempotent within the dedup
  * window; beyond it, the worker's deletes are no-ops on already-gone rows.
  */

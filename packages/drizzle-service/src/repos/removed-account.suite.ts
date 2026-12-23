@@ -10,12 +10,16 @@ import type { SqliteStores } from "../databases.js";
 import { randomId } from "../id.js";
 import * as appTables from "../schema-sets/app.js";
 import * as mailTables from "../schema-sets/mail.js";
+import { threadMessageSearchTable } from "../search/thread-message-search.js";
 import {
 	composeSqliteRepositories,
 	type SqliteRepositories,
 } from "../sqlite-repositories.js";
 import type { OpenTestStores } from "../test-stores.js";
-import { runDrizzleCascadeDelete } from "./cascade-delete.js";
+import {
+	type CascadeEntity,
+	runDrizzleCascadeDelete,
+} from "./cascade-delete.js";
 import { messageObjectsInMemory } from "./message-objects.js";
 
 const log = { info: () => {} };
@@ -67,6 +71,7 @@ export const removedAccountSuite = (open: OpenTestStores): void => {
 			await stores.mail.batch(
 				Object.values(mailTables).map((table) => stores.mail.db.delete(table)),
 			);
+			await stores.search.db.delete(threadMessageSearchTable);
 		});
 
 		const folderOf = async (accountId: string): Promise<string> => {
@@ -262,6 +267,102 @@ export const removedAccountSuite = (open: OpenTestStores): void => {
 			assert.ok(!left.includes(SECRET), left);
 			assert.ok(!left.includes(removed.accountId), left);
 			assert.ok(!left.includes(removed.mailboxId), left);
+		});
+
+		/** A mail with an invitation, a label and its words in the search index. */
+		const mailIn = async (
+			accountConfigId: string,
+			mailboxId: string,
+			tag: string,
+		): Promise<CascadeEntity[]> => {
+			const messageId = randomId();
+			await repos.message.create({
+				messageId,
+				mailboxId,
+				uid: 1,
+				sequenceNumber: 1,
+				rfc822Size: 1,
+				internalDate: 1,
+			});
+			const { threadMessageId } = await repos.threadMessage.create({
+				accountConfigId,
+				threadId: randomId(),
+				messageId,
+				mailboxId,
+				uid: 1,
+				referenceOrder: 0,
+				internalDate: 1,
+				sentDate: 1,
+				subject: tag,
+				isRead: false,
+				isDeleted: false,
+				hasAttachment: false,
+				hasStars: false,
+			});
+			await repos.messageLabel.apply({
+				messageId,
+				labelId: randomId(),
+				accountConfigId,
+			});
+			await repos.calendarSuggestion.put({
+				accountConfigId,
+				messageId,
+				bodyPartId: randomId(),
+				icalUid: tag,
+				sequence: 0,
+				method: "Request",
+				source: "IcalendarPart",
+				summary: tag,
+				dtStart: "2026-01-01T10:00:00Z",
+				dtEnd: "2026-01-01T11:00:00Z",
+				endsAtUtc: "2026-01-01T11:00:00Z",
+				allDay: false,
+				location: "",
+				organizer: "",
+				zoneCertainty: "Explicit",
+				icalData: tag,
+			});
+			return [
+				{ entityType: "Message", key: { messageId } },
+				{ entityType: "ThreadMessage", key: { threadMessageId } },
+			];
+		};
+
+		const indexed = async (): Promise<string[]> =>
+			(
+				await stores.search.db
+					.select({ subject: threadMessageSearchTable.subject })
+					.from(threadMessageSearchTable)
+			).map(({ subject }) => subject);
+
+		test("a mail takes its invitation, its labels and its words in the search index along", async () => {
+			const accountConfigId = randomId();
+			const kept = await seedMailbox(accountConfigId, "kept");
+			await mailIn(accountConfigId, kept.mailboxId, "kept");
+			const before = await everything();
+			const removed = await seedMailbox(accountConfigId, SECRET);
+			const mail = await mailIn(accountConfigId, removed.mailboxId, SECRET);
+			assert.deepEqual((await indexed()).sort(), ["kept", SECRET]);
+
+			await repos.account.markRemoved(removed.accountId, Date.now() + 1);
+			// A stop after the mail is gone and before the index follows it.
+			const stopped = {
+				...stores,
+				search: {
+					...stores.search,
+					batch: async () => {
+						throw new Error("the box went away");
+					},
+				},
+			};
+			await assert.rejects(
+				runDrizzleCascadeDelete(stopped, mail, log),
+				/the box went away/,
+			);
+			await purge(removed.accountId, removed.mailboxId);
+
+			assert.equal(await everything(), before);
+			assert.deepEqual(await indexed(), ["kept"]);
 		});
 
 		test("everything of the mailbox beside it stays", async () => {

@@ -47,7 +47,10 @@ describe("createSqliteCascadeDeleter", () => {
 	before(async () => {
 		const dir = await mkdtemp(join(tmpdir(), "remit-sqlite-cascade-"));
 		filename = join(dir, "cascade.db");
-		const created = await createSqliteTestDb(CASCADE_SCHEMA, { filename });
+		const created = await createSqliteTestDb(CASCADE_SCHEMA, {
+			filename,
+			searchIndex: true,
+		});
 		close = created.close;
 		const { db } = created;
 

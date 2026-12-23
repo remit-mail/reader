@@ -24,16 +24,17 @@ export type AccountDataPurgeSubtreeItem = {
  * Destructive phase of the per-account purge. The fanout worker reads the
  * account's ThreadMessage manifest and emits a stream of these onto a FIFO
  * queue, single message group per account: a series of `subtrees` batches
- * followed by exactly one `container` leftover. FIFO ordering guarantees the
- * container runs only after every subtree delete — no fan-in counter and no
+ * followed by exactly one `container` leftover, with no fan-in counter and no
  * self-re-enqueue. The finalize worker consumes them and already holds the
- * S3-delete, CloudFront, and DDB batch-write grants.
+ * S3-delete, CloudFront, and DDB batch-write grants. It takes only an account
+ * that is marked as removed.
  *
  * - `subtrees`: delete each `{ threadMessageId, messageId }` subtree (the
  *   Message, its child entities, and the manifest row). Idempotent.
- * - `container`: the last message — delete the account-keyed container rows
- *   (mailboxes, outbox, locks), the S3 prefix, the CloudFront cache, and then the
- *   account row with its settings. The tenant-shared Address is never deleted.
+ * - `container`: the last message — delete the mail that is still in the
+ *   account's folders, the account-keyed container rows (mailboxes, outbox,
+ *   locks), the S3 prefix, the CloudFront cache, and then the account row with
+ *   its settings. The tenant-shared Address is never deleted.
  */
 export type AccountDataPurgeFinalizeEvent =
 	| {

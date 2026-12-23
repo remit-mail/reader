@@ -22,12 +22,16 @@ const messageDescription = {
 const fakeClient = (accountGone = false): RemitClient =>
 	({
 		account: {
-			describe: async () => {
-				if (accountGone) throw notFound();
-				return { mailbox: [{ mailboxId: "mbx-1" }] };
-			},
+			get: async () => (accountGone ? [] : [{ deletedAt: 1 }]),
+		},
+		mailbox: {
+			listAllByAccount: async () => [{ mailboxId: "mbx-1" }],
+		},
+		threadMessage: {
+			listByMailbox: async () => ({ items: [] }),
 		},
 		message: {
+			listByMailbox: async () => ({ items: [] }),
 			describe: async (messageId: string) => {
 				if (messageId === "msg-gone") throw notFound();
 				return messageDescription;
