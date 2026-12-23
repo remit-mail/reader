@@ -1,5 +1,6 @@
 export { createEmitEvent, type EmitDeps, type EmitEvent } from "../emit.js";
 export { buildAttachmentSweep } from "./attachment-sweep.js";
+export { buildCalendarSubscriptionRefresh } from "./calendar-subscriptions.js";
 export {
 	DEFAULT_OFFLINE_INTERVAL_MS,
 	DEFAULT_TICK_INTERVAL_MS,

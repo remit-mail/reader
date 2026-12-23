@@ -478,8 +478,24 @@ anything stopped, so it carries the writes still in the write-ahead log, and the
 restored files are left owned by `1000:1000`: a root-owned file on `sqlite_data`
 makes every app writer fail with `EACCES`.
 
-To go back deliberately, `remit update --tag <previous working tag>`. Practise
-it once before you need it.
+To go back deliberately, restore the copies the update made. After an update from
+the app they are on the updater's volume, in `/data/updater`. After `remit
+update` at a shell they are in `.update` beside `.env`. The databases are in
+`snapshots/<runId>/`, and the wrapper, compose file, `queues.json` and Caddy
+files in `host-files/<runId>/installed/`. Both stay until the next update
+succeeds or rolls back.
+
+1. Stop the stack with `remit down`.
+2. Restore the databases over `sqlite_data` as uid 1000, and remove any `-wal`
+   and `-shm` file beside the ones they replace.
+3. Copy the files from `installed/` back beside `.env`.
+4. Put the previous tag back in `.env` and run `remit restart`.
+
+Anything done in Remit after the update is not in the copy.
+
+Don't go back with `remit update --tag <previous tag>`. It installs the older
+version on the updated database, which that version may not be able to read, and
+it replaces the copies with ones of the updated version.
 
 If the updater is killed mid-run, it recovers on its next start: `remit update
 --recover` reads the breadcrumb on its volume and branches on the phase it

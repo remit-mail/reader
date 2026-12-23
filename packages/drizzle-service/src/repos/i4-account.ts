@@ -41,6 +41,8 @@ export function rowToAccount(
 		username: row.username,
 		email: row.email,
 		authType: row.authType as AccountItem["authType"],
+		provider: row.provider,
+		providerAccountId: row.providerAccountId,
 		syncedServices: row.syncedServices as AccountItem["syncedServices"],
 		grantedScopes: row.grantedScopes as AccountItem["grantedScopes"],
 		passwordHash: row.passwordHash ?? undefined,
@@ -89,6 +91,8 @@ export class AccountRepo implements IAccountRepository {
 				username: input.username,
 				email: input.email,
 				authType: input.authType ?? "password",
+				provider: input.provider,
+				providerAccountId: input.providerAccountId,
 				syncedServices: input.syncedServices ?? [AccountService.Mail],
 				grantedScopes: input.grantedScopes ?? [],
 				passwordHash: input.passwordHash,
@@ -178,6 +182,22 @@ export class AccountRepo implements IAccountRepository {
 			.returning();
 		if (!row) throw new NotFoundError(`Account not found: ${accountId}`);
 		return rowToAccount(row);
+	}
+
+	async markRemoved(accountId: string, deletedAt: number): Promise<void> {
+		await this.db
+			.update(accountTable)
+			.set({
+				deletedAt,
+				isActive: false,
+				passwordHash: null,
+				smtpPasswordHash: null,
+				oauthRefreshTokenHash: null,
+				oauthTokenUpdatedAt: null,
+				grantedScopes: [],
+				updatedAt: Date.now(),
+			})
+			.where(eq(accountTable.accountId, accountId));
 	}
 
 	async delete(accountId: string): Promise<void> {

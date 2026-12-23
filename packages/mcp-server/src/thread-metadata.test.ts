@@ -26,6 +26,7 @@ import {
 	seedMessage,
 	silentLog,
 	spamConfigFor,
+	storeBody,
 } from "@remit/mailbox-service/test-helpers/test-store";
 import { MCP_READ_SCOPE } from "./auth/scopes.js";
 import type { McpDeps } from "./deps.js";
@@ -112,7 +113,10 @@ before(async () => {
 		{ requestBodySync: async () => {} },
 	);
 	deps = {
-		apiConfig: undefined as never,
+		apiConfig: {
+			publicOrigin: "https://reader.test",
+			textMemoryBytes: 1024 * 1024,
+		} as never,
 		logger: silentLog,
 		...ruleDeps(client),
 	};
@@ -166,6 +170,13 @@ before(async () => {
 		threadMessage: { threadId: "thread-moved-by-filter" },
 	});
 	receiptsMessageId = filtered.message.messageId;
+	await storeBody(
+		store,
+		storage,
+		account,
+		receiptsMessageId,
+		Buffer.from("Subject: Receipt\r\n\r\nPaid."),
+	);
 
 	for (let uid = 1; uid <= PAGE; uid += 1) {
 		const withMetadata = uid % 2 === 0;

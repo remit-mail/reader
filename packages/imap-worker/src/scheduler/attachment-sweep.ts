@@ -21,10 +21,11 @@ export const buildAttachmentSweep =
 				// Reaps the draft's lapsed reservations first, so a row that has
 				// stopped holding room stops vouching for its bytes too and the
 				// object is collected on this same pass.
-				listKnownAttachmentIds: (accountConfigId, outboxMessageId) =>
+				listKnownAttachmentIds: (accountConfigId, outboxMessageId, storedIds) =>
 					client.outboxAttachment.reapAndListLive(
 						accountConfigId,
 						outboxMessageId,
+						storedIds,
 					),
 				onSkipped: (outboxMessageId, error) => {
 					log.error(

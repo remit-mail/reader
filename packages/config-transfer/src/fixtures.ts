@@ -55,6 +55,8 @@ export const makeAccount = (
 	username: "matthijs@ischen.nl",
 	email: "matthijs@ischen.nl",
 	authType: "password",
+	provider: "",
+	providerAccountId: "",
 	syncedServices: ["Mail"],
 	grantedScopes: [],
 	imapHost: "imap.ischen.nl",

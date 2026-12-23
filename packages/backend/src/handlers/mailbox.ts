@@ -25,7 +25,10 @@ import {
 } from "../derive/pendingMoveCounts.js";
 import type { RemitClient } from "../service/data-client.js";
 import { deleteFolder } from "../service/folder-delete.js";
-import { emptyTrashFor } from "../service/message-action-operations.js";
+import {
+	emptyTrashFor,
+	getTrashFor,
+} from "../service/message-action-operations.js";
 import type { QueueName } from "../service/queues.js";
 import { unwrap } from "../service/refusal.js";
 import type {
@@ -349,11 +352,21 @@ export const MailboxDetailOperations = {
 >;
 
 export const TrashOperations = {
+	TrashOperations_getTrash: async (context, ctx: HandlerContext<"sync">) => {
+		const { accountId } = context.request.params as { accountId: string };
+
+		return getTrashFor(ctx.client, ctx.identity.accountConfigId, accountId);
+	},
+
 	TrashOperations_emptyTrash: async (context, ctx: HandlerContext<"sync">) => {
 		const accountConfigId = ctx.identity.accountConfigId;
 		const { accountId } = context.request.params as { accountId: string };
 
-		return emptyTrashFor(ctx.client, accountConfigId, accountId);
+		const { confirmation } = context.request.query as {
+			confirmation?: string;
+		};
+
+		return emptyTrashFor(ctx.client, accountConfigId, accountId, confirmation);
 	},
 } satisfies Record<
 	TrashOperationIds,

@@ -10,7 +10,6 @@ import type {
 	UpdateMessageLabelsInput,
 } from "@remit/api-openapi-types";
 import { ForbiddenError } from "@remit/data-ports/errors";
-import { isEncapsulatedMessage } from "@remit/data-ports/message-parts";
 import {
 	ContentDisposition,
 	MediaType,
@@ -34,7 +33,7 @@ import type { ApiConfig } from "../config/api-config.js";
 import { deriveAutoMoved } from "../derive/autoMoved.js";
 import { getContentSigner } from "../derive/contentSignature.js";
 import { buildContentUrl } from "../derive/contentUrl.js";
-import { linkOfMessage, messageLink } from "../derive/messageLink.js";
+import { linkOfMessage, linkOfMoved } from "../derive/messageLink.js";
 import { deriveSenderTrust } from "../derive/senderTrust.js";
 import {
 	getRawMessageFor,
@@ -44,6 +43,7 @@ import {
 	updateMessageFlagsFor,
 	updateMessageLabelsFor,
 } from "../service/message-action-operations.js";
+import { responseFilename } from "../service/message-attachment-operations.js";
 import { describedText, withFetchedBody } from "../service/message-body.js";
 import { createMessageDraftFor } from "../service/message-draft-operations.js";
 import { getMessageTextFor } from "../service/message-text-operations.js";
@@ -123,13 +123,6 @@ const assertDisposition = (
 		);
 	}
 	return value;
-};
-
-export const FORWARDED_MESSAGE_FILENAME = "Forwarded message.eml";
-
-const responseFilename = (part: BodyPartLike): string | undefined => {
-	if (part.dispositionFilename !== undefined) return part.dispositionFilename;
-	return isEncapsulatedMessage(part) ? FORWARDED_MESSAGE_FILENAME : undefined;
 };
 
 export const buildBodyPartResponses = (
@@ -387,21 +380,11 @@ const movedOutcomes = (
 ): Pick<MessageBulkOperationResult, "messages" | "delayedMessageIds"> => ({
 	...(moved.length > 0
 		? {
-				messages: moved.map(
-					({ messageId, mailboxId, threadId, trashMailboxId }) => ({
-						messageId,
-						mailboxId,
-						...(threadId
-							? {
-									link: messageLink(
-										publicOrigin,
-										{ messageId, threadId },
-										trashMailboxId,
-									),
-								}
-							: {}),
-					}),
-				),
+				messages: moved.map((message) => ({
+					messageId: message.messageId,
+					mailboxId: message.mailboxId,
+					...linkOfMoved(publicOrigin, message),
+				})),
 			}
 		: {}),
 	...(delayedMessageIds.length > 0 ? { delayedMessageIds } : {}),

@@ -6,8 +6,7 @@ import type { EnvelopeAddressItem } from "@remit/data-ports";
 import { BadRequestError } from "@remit/data-ports/errors";
 import { costOf, memoryOf } from "@remit/data-ports/memory";
 import {
-	isEncapsulatedMessage,
-	ownParts,
+	attachmentParts,
 	renderablePart,
 } from "@remit/data-ports/message-parts";
 import {
@@ -23,15 +22,12 @@ import {
 	replySubject,
 	replyThread,
 } from "@remit/data-ports/reply-envelope";
-import {
-	AddressRole,
-	ContentDisposition,
-	MessageDraftKind,
-} from "@remit/domain-enums";
+import { AddressRole, MessageDraftKind } from "@remit/domain-enums";
 import { ownedMessages } from "@remit/mailbox-service";
 import type { ApiConfig } from "../config/api-config.js";
 import { loadSignatureForAccount } from "../handlers/account-signature.js";
 import type { RemitClient } from "./data-client.js";
+import { responseFilename } from "./message-attachment-operations.js";
 import { openMessageText } from "./message-body.js";
 import { createOutboxMessageFor } from "./outbox-operations.js";
 import { unwrap } from "./refusal.js";
@@ -101,17 +97,11 @@ const ORIGINAL_COST = 2;
 
 /** What a forward does not take along, by the name the reader sees. */
 const attachmentNames = ({ bodyPart }: Description): string[] =>
-	ownParts(bodyPart)
-		.filter(
-			(part) =>
-				part.disposition === ContentDisposition.Attachment ||
-				isEncapsulatedMessage(part),
-		)
-		.map(
-			(part) =>
-				part.dispositionFilename ??
-				`${part.mediaType}/${part.mediaSubtype}`.toLowerCase(),
-		);
+	attachmentParts(bodyPart).map(
+		(part) =>
+			responseFilename(part) ??
+			`${part.mediaType}/${part.mediaSubtype}`.toLowerCase(),
+	);
 
 export interface MessageDraft {
 	draft: OutboxMessageResponse;

@@ -2,10 +2,22 @@
  * Pointer and touch gestures on the calendar's time grid, in the grid's own
  * coordinates: a day column and a minute past midnight.
  */
-import type { Page } from "@playwright/test";
+import type { Locator, Page } from "@playwright/test";
 
-/** Height of one hour at the Detail density, which is the default. */
-const HOUR = 48;
+/** Height of one hour at the comfortable density, which is the default. */
+export const HOUR = 64;
+
+/** The blocks drawn on the calendar. What each one draws is marked inside it. */
+const blocks = (page: Page): Locator =>
+	page.locator('[data-slot="event-calendar-event"]');
+
+export const eventBlock = (page: Page, title: string): Locator =>
+	blocks(page)
+		.filter({ has: page.locator("[data-event-id]") })
+		.filter({ hasText: title });
+
+export const draftBlock = (page: Page): Locator =>
+	blocks(page).filter({ has: page.locator("[data-draft-block]") });
 
 export interface Point {
 	x: number;
@@ -19,13 +31,16 @@ export const slotPoint = async (
 	minute: number,
 	days = 7,
 ): Promise<Point> => {
-	await page.getByRole("grid", { name: "Time grid" }).evaluate(
+	const columns = page.getByRole("application", { name: "Time grid" });
+	await columns.evaluate(
 		(grid, top) => {
-			grid.scrollTop = top;
+			const viewport = grid.closest("[data-slot=scroll-area-viewport]");
+			if (!viewport) throw new Error("the time grid does not scroll");
+			viewport.scrollTop = top;
 		},
 		Math.max(0, (minute / 60) * HOUR - 120),
 	);
-	const box = await page.locator("[data-time-columns]").boundingBox();
+	const box = await columns.boundingBox();
 	if (!box) throw new Error("no time grid on screen");
 	return {
 		x: box.x + box.width * ((dayIndex + 0.5) / days),
