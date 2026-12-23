@@ -32,9 +32,16 @@ export type CalendarFeedFetcher = (
 	init: RequestInit,
 ) => Promise<Response>;
 
+export interface CalendarFeedFailure {
+	ok: false;
+	reason: string;
+	/** The host's limit, when the feed is larger than that. */
+	maxMegabytes?: string;
+}
+
 export type CalendarFeedFetch =
 	| { ok: true; value: string }
-	| { ok: false; reason: string };
+	| CalendarFeedFailure;
 
 export interface CalendarFeedResource {
 	uid: string;
@@ -162,7 +169,7 @@ export const fetchCalendarFeed = async (
 	const declared = Number(response.value.headers.get("content-length") ?? "0");
 	if (declared > maxBytes) {
 		await response.value.body?.cancel();
-		return { ok: false, reason: tooLarge(maxBytes) };
+		return feedTooLarge(maxBytes);
 	}
 
 	const { body } = response.value;
@@ -173,8 +180,17 @@ export const fetchCalendarFeed = async (
 	);
 };
 
+const megabytes = (bytes: number): string =>
+	String(Number((bytes / (1024 * 1024)).toFixed(1)));
+
 const tooLarge = (maxBytes: number): string =>
-	`the feed is larger than ${Number((maxBytes / (1024 * 1024)).toFixed(1))} MB`;
+	`the feed is larger than ${megabytes(maxBytes)} MB`;
+
+const feedTooLarge = (maxBytes: number): CalendarFeedFailure => ({
+	ok: false,
+	reason: tooLarge(maxBytes),
+	maxMegabytes: megabytes(maxBytes),
+});
 const TOO_MUCH_WORK = "the events in the feed take too long to work out";
 
 /**
@@ -196,7 +212,7 @@ const readCapped = async (
 		received += value.byteLength;
 		if (received > maxBytes) {
 			await reader.cancel();
-			return { ok: false, reason: tooLarge(maxBytes) };
+			return feedTooLarge(maxBytes);
 		}
 		text += decoder.decode(value, { stream: true });
 	}
@@ -573,9 +589,7 @@ export const readCalendarFeed = async (
 	url: string,
 	fetcher: CalendarFeedFetcher = fetch,
 	maxBytes?: number,
-): Promise<
-	{ ok: true; value: CalendarFeedSplit } | { ok: false; reason: string }
-> => {
+): Promise<{ ok: true; value: CalendarFeedSplit } | CalendarFeedFailure> => {
 	const fetched = await fetchCalendarFeed(url, fetcher, maxBytes);
 	if (!fetched.ok) return fetched;
 	const split = await splitCalendarFeed(fetched.value, maxBytes);

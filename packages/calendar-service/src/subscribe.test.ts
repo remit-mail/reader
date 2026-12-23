@@ -199,13 +199,18 @@ describe("fetchCalendarFeed", () => {
 		assert.deepEqual(fetched, {
 			ok: false,
 			reason: "the feed is larger than 10 MB",
+			maxMegabytes: "10",
 		});
 		assert.equal(cancelled, true);
 		assert.ok(pulled <= 12, `read ${pulled} MB of a feed capped at 10`);
 	});
 
 	it("takes the largest feed the host says", async () => {
-		const reason = "the feed is larger than 0.5 MB";
+		const refused = {
+			ok: false,
+			reason: "the feed is larger than 0.5 MB",
+			maxMegabytes: "0.5",
+		};
 		const read = (length: number, headers?: HeadersInit) =>
 			fetchCalendarFeed(
 				SECRET_URL,
@@ -214,11 +219,8 @@ describe("fetchCalendarFeed", () => {
 			);
 
 		assert.equal((await read(512 * 1024)).ok, true);
-		assert.deepEqual(await read(512 * 1024 + 1), { ok: false, reason });
-		assert.deepEqual(await read(1, { "content-length": "600000" }), {
-			ok: false,
-			reason,
-		});
+		assert.deepEqual(await read(512 * 1024 + 1), refused);
+		assert.deepEqual(await read(1, { "content-length": "600000" }), refused);
 	});
 
 	it("refuses a feed larger than it will store", async () => {
@@ -232,6 +234,7 @@ describe("fetchCalendarFeed", () => {
 		assert.deepEqual(fetched, {
 			ok: false,
 			reason: "the feed is larger than 10 MB",
+			maxMegabytes: "10",
 		});
 	});
 });
