@@ -103,17 +103,14 @@ test("a second drag while the popup is open moves it and keeps the typed fields"
 	await expect(block(page)).toContainText("Keep me");
 });
 
-// The client sets the focus before the popup's fields are on the page, so it
-// stays on the calendar. These fail once a client puts that right: drop the
-// `.fail` then.
-test.fail("the popup opens with the focus in the title", async ({ page }) => {
+test("the popup opens with the focus in the title", async ({ page }) => {
 	await page.goto(week);
-	await dragRange(page, 5, 11 * 60, 12 * 60);
+	await dragRange(page, 6, 11 * 60, 12 * 60);
 	await expect(quick(page)).toBeVisible();
 	await expect(title(page)).toBeFocused();
 });
 
-test.fail("a second drag keeps the focus in the field", async ({ page }) => {
+test("a second drag keeps the focus in the field", async ({ page }) => {
 	await page.goto(week);
 	await dragRange(page, 1, 9 * 60, 10 * 60);
 	const location = quick(page).getByLabel("Location");
