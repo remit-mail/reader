@@ -58,7 +58,9 @@ const emptyTrash = async (a: Arranged): Promise<EmptyTrashEvent> => {
 	);
 	const event = a.w
 		.queued()
-		.find((body) => body.type === "EMPTY_TRASH") as unknown as EmptyTrashEvent;
+		.findLast(
+			(body) => body.type === "EMPTY_TRASH",
+		) as unknown as EmptyTrashEvent;
 	assert.ok(event, "Empty Trash enqueued an EMPTY_TRASH");
 	return event;
 };
@@ -243,6 +245,14 @@ describe("Empty Trash", () => {
 			return a.w.queued().at(-1) as unknown as MessageMoveEvent;
 		};
 
+		const giveUp = async (
+			a: Arranged,
+			move: MessageMoveEvent,
+		): Promise<void> => {
+			a.w.imap.failNext.MOVE = new Error("connection dropped");
+			await handleMessageMove(move, a.w.ctx(), 3);
+		};
+
 		it("lets a mail arrive in its new folder when its move has not run yet", async () => {
 			const a = await arrange();
 			const [moved, other] = a.trashed as [SeededMessage, SeededMessage];
@@ -265,8 +275,7 @@ describe("Empty Trash", () => {
 			const [moved, other] = a.trashed as [SeededMessage, SeededMessage];
 			const move = await moveOut(a, moved);
 			const event = await emptyTrash(a);
-			a.w.imap.failNext.MOVE = new Error("connection dropped");
-			await handleMessageMove(move, a.w.ctx(), 3);
+			await giveUp(a, move);
 
 			await run(a, event);
 
@@ -282,12 +291,13 @@ describe("Empty Trash", () => {
 			assert.deepEqual(a.w.imap.uids("Trash"), []);
 		});
 
-		/** Runs the sweep, with `meanwhile` right after it has read the rows. */
+		/** Runs the sweep, with `meanwhile` right before or after it reads the rows. */
 		const runWhile = async (
 			t: TestContext,
 			a: Arranged,
 			event: EmptyTrashEvent,
 			meanwhile: () => Promise<unknown>,
+			when: "before" | "after" = "after",
 		): Promise<void> => {
 			const { message } = a.w.client;
 			const read = message.listAllInOrLeaving.bind(message);
@@ -295,8 +305,9 @@ describe("Empty Trash", () => {
 				message,
 				"listAllInOrLeaving",
 				async (mailboxId: string) => {
+					if (when === "before") await meanwhile();
 					const rows = await read(mailboxId);
-					await meanwhile();
+					if (when === "after") await meanwhile();
 					return rows;
 				},
 				{ times: 1 },
@@ -326,9 +337,7 @@ describe("Empty Trash", () => {
 			const late = await a.w.message(a.trash);
 
 			await runWhile(t, a, event, async () => {
-				const move = await moveOut(a, late);
-				a.w.imap.failNext.MOVE = new Error("connection dropped");
-				await handleMessageMove(move, a.w.ctx(), 3);
+				await giveUp(a, await moveOut(a, late));
 			});
 
 			assert.deepEqual(a.w.imap.uids("Trash"), [late.uid]);
@@ -359,6 +368,29 @@ describe("Empty Trash", () => {
 			assert.equal(a.w.imap.uids("INBOX", "<unlisted@example.com>").length, 1);
 		});
 
+		it("gives no row back whose mail arrived and was emptied before the rows were read", async (t) => {
+			const a = await arrange(1);
+			const older = await emptyTrash(a);
+			let late: SeededMessage | undefined;
+
+			await runWhile(
+				t,
+				a,
+				older,
+				async () => {
+					late = await a.w.message(a.trash);
+					await emptyTrash(a);
+				},
+				"before",
+			);
+
+			assert.ok(late);
+			assert.notEqual(
+				(await a.w.row(late.messageId))?.status,
+				MessageStatus.active,
+			);
+		});
+
 		// An older split left some mails two rows at one uid.
 		describe("when the mail has a second row in Trash", () => {
 			const addTwin = async (
@@ -374,7 +406,7 @@ describe("Empty Trash", () => {
 				return twin;
 			};
 
-			it("spares it while one row is on its way out, and shows the other again", async () => {
+			it("spares it while one row is on its way out, and keeps the other marked", async () => {
 				const a = await arrange();
 				const [moved, other] = a.trashed as [SeededMessage, SeededMessage];
 				const twin = await addTwin(a, moved);
@@ -384,13 +416,39 @@ describe("Empty Trash", () => {
 				await run(a, event);
 
 				assert.deepEqual(a.w.imap.uids("Trash"), [moved.uid]);
-				assert.deepEqual(await visible(a), [true, false]);
+				assert.equal(
+					(await a.w.row(moved.messageId))?.status,
+					MessageStatus.deleting,
+				);
 				assert.equal(await a.w.row(other.messageId), undefined);
-				await handleMessageMove(move, a.w.ctx(), 1);
-				assert.equal(a.w.imap.uids("INBOX", moved.messageIdHeader).length, 1);
+
+				await giveUp(a, move);
+				await run(a, await emptyTrash(a));
+				assert.deepEqual(a.w.imap.uids("Trash"), []);
+				assert.equal(await a.w.row(moved.messageId), undefined);
+				assert.equal(await a.w.row(twin.messageId), undefined);
 			});
 
-			it("gives back the row it claimed when the other one was moved out meanwhile", async (t) => {
+			it("gives no row back that a later press marked", async (t) => {
+				const a = await arrange(1);
+				const [first] = a.trashed as [SeededMessage];
+				const twin = await addTwin(a, first);
+				const move = await moveOut(a, twin);
+				const older = await emptyTrash(a);
+
+				await runWhile(t, a, older, async () => {
+					await giveUp(a, move);
+					await emptyTrash(a);
+				});
+
+				assert.equal(
+					(await a.w.row(first.messageId))?.status,
+					MessageStatus.deleting,
+				);
+				await assert.rejects(moveOut(a, first), /was not moved/);
+			});
+
+			it("keeps the row it claimed marked when the other one was moved out meanwhile", async (t) => {
 				const a = await arrange(0);
 				const event = await emptyTrash(a);
 				const late = await a.w.message(a.trash);
@@ -401,7 +459,7 @@ describe("Empty Trash", () => {
 				assert.deepEqual(a.w.imap.uids("Trash"), [late.uid]);
 				assert.equal(
 					(await a.w.row(late.messageId))?.status,
-					MessageStatus.active,
+					MessageStatus.deleting,
 				);
 			});
 
