@@ -180,17 +180,14 @@ export const fetchCalendarFeed = async (
 	);
 };
 
-const megabytes = (bytes: number): string =>
-	String(Number((bytes / (1024 * 1024)).toFixed(1)));
-
-const tooLarge = (maxBytes: number): string =>
-	`the feed is larger than ${megabytes(maxBytes)} MB`;
-
-const feedTooLarge = (maxBytes: number): CalendarFeedFailure => ({
-	ok: false,
-	reason: tooLarge(maxBytes),
-	maxMegabytes: megabytes(maxBytes),
-});
+const feedTooLarge = (maxBytes: number): CalendarFeedFailure => {
+	const maxMegabytes = String(Number((maxBytes / (1024 * 1024)).toFixed(1)));
+	return {
+		ok: false,
+		reason: `the feed is larger than ${maxMegabytes} MB`,
+		maxMegabytes,
+	};
+};
 const TOO_MUCH_WORK = "the events in the feed take too long to work out";
 
 /**
@@ -320,7 +317,10 @@ export const splitCalendarFeed = async (
 		].join("\r\n");
 		size += icalData.length;
 		if (size > SPLIT_GROWTH * maxBytes) {
-			return calendarFailure("MalformedIcalendar", tooLarge(maxBytes));
+			return calendarFailure(
+				"MalformedIcalendar",
+				"the feed grows too large when it is cut into events",
+			);
 		}
 		resources.push({ uid, resourceName: resourceNameOf(uid), icalData });
 	}

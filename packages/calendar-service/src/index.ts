@@ -134,7 +134,6 @@ export {
 export {
 	CALENDAR_SUBSCRIPTION_MAX_BYTES,
 	CALENDAR_SUBSCRIPTION_TIMEOUT_MS,
-	type CalendarFeedFailure,
 	type CalendarFeedFetch,
 	type CalendarFeedFetcher,
 	type CalendarFeedResource,
