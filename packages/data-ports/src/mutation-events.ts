@@ -43,6 +43,11 @@ export interface EmptyTrashEventV3 extends MutationEventBase {
 	 * and this is the only comparison the mutating connection cannot race.
 	 */
 	trashUidValidity: number;
+	/**
+	 * The user confirmed these messages by number, so the sweep erases only rows
+	 * marked before it runs. Absent: it also takes what reached Trash since.
+	 */
+	onlyMarked?: boolean;
 }
 
 export interface MessageCopyEventV3 extends MutationEventBase {

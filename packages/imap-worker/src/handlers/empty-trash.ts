@@ -114,13 +114,15 @@ export const handleEmptyTrash = async (
 	/**
 	 * The row, held against a move, or nothing when the user took its mail out.
 	 * The press marked what stood in Trash, and no move takes a marked row. Any
-	 * other row came after it and is claimed here.
+	 * other row came after it and is claimed here, unless the user confirmed only
+	 * what was marked.
 	 */
 	const hold = async (
 		message: MessageItem,
 	): Promise<MessageItem | undefined> => {
 		if (message.mailboxId !== trashMailboxId) return undefined;
 		if (message.status !== MessageStatus.active) return message;
+		if (event.onlyMarked) return undefined;
 		// Its move out gave up, so it was not in Trash at the press.
 		if (message.originalMailboxId === trashMailboxId) return undefined;
 		// Lost when the user took the mail out since the read, also when that move

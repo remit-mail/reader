@@ -135,6 +135,10 @@
       "types": "./src/service/message-draft-operations.ts",
       "default": "./src/service/message-draft-operations.ts"
     },
+    "./message-link": {
+      "types": "./src/derive/messageLink.ts",
+      "default": "./src/derive/messageLink.ts"
+    },
     "./outbox-operations": {
       "types": "./src/service/outbox-operations.ts",
       "default": "./src/service/outbox-operations.ts"
@@ -275,6 +279,10 @@
       "./message-draft-operations": {
         "types": "./dist/src/service/message-draft-operations.d.ts",
         "default": "./dist/src/service/message-draft-operations.js"
+      },
+      "./message-link": {
+        "types": "./dist/src/derive/messageLink.d.ts",
+        "default": "./dist/src/derive/messageLink.js"
       },
       "./outbox-operations": {
         "types": "./dist/src/service/outbox-operations.d.ts",
