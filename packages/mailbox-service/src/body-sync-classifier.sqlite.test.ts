@@ -1239,6 +1239,7 @@ describe("body sync on the deployment classification default", () => {
 			kind: "Map",
 			value: {
 				...serializeEncryptedPayload(await secrets.encrypt("sk-saved-key")),
+				baseUrl: world.provider.baseUrl,
 			},
 		});
 

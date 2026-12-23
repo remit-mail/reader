@@ -227,7 +227,7 @@ const sealWrite = async (
 	resolved: ClassificationChange["resolved"],
 ): Promise<SettingWrite> => {
 	if (write.action !== "Encrypt") return write;
-	const baseUrl = baseUrlOf(resolved);
+	const baseUrl = savedKeyBaseUrlOf(resolved);
 	if (baseUrl === undefined) {
 		throw new Error(
 			`A classification key was saved while ${resolved.state}, without a base URL`,
@@ -255,10 +255,12 @@ const applyWrites = (
 		return [...kept, { name: write.name, value: write.value, updatedAt: now }];
 	}, Array.from(rows));
 
-const baseUrlOf = <Saved>(
+const savedKeyBaseUrlOf = <Saved>(
 	known: KnownClassification<Saved>,
 ): string | undefined =>
-	known.state === "Configured" ? known.baseUrl.value : undefined;
+	known.state === "Configured" && known.apiKey.source === "Saved"
+		? known.baseUrl.value
+		: undefined;
 
 /** A saved key belongs to the base URL it was saved with, and goes when that changes. */
 const withoutStaleApiKey = (
@@ -269,7 +271,7 @@ const withoutStaleApiKey = (
 	if (writes.some((write) => write.action === "Encrypt")) return writes;
 	const rows = applyWrites(current.rows, writes, Date.now());
 	const next = knownOf(resolveClassification({ ...current, rows }));
-	if (baseUrlOf(next) === baseUrlOf(known)) return writes;
+	if (savedKeyBaseUrlOf(next) === savedKeyBaseUrlOf(known)) return writes;
 	return [
 		{ action: "Delete", name: AccountSettingName.ClassificationApiKey },
 		...writes,

@@ -116,18 +116,32 @@ const defaultBaseUrlOf = (
 		? undefined
 		: { value: defaultBaseUrl, source: ValueSource.Default };
 
+/** A key saved before keys carried a base URL is for the saved one, or else the preset's own. */
+const keyBaseUrlOf = (
+	ciphertext: ClassificationApiKeyCiphertext,
+	presetId: ClassificationPresetId,
+	baseUrl: Sourced<string>,
+): string | undefined =>
+	ciphertext.baseUrl ??
+	(baseUrl.source === ValueSource.Saved
+		? baseUrl.value
+		: CLASSIFICATION_PRESETS[presetId].defaultBaseUrl);
+
 const apiKeyOf = <Saved extends Partial<SavedClassificationApiKey>>(
 	saved: Saved | undefined,
 	deployed: Configured | undefined,
 	presetId: ClassificationPresetId,
-	baseUrl: string,
+	baseUrl: Sourced<string>,
 ): ResolvedClassificationApiKey<Saved> => {
-	// A key saved before keys carried a base URL stays in use.
-	const savedFor = saved?.ciphertext?.baseUrl ?? baseUrl;
-	if (saved !== undefined && savedFor === baseUrl) {
+	const ciphertext = saved?.ciphertext;
+	if (
+		saved !== undefined &&
+		(ciphertext === undefined ||
+			keyBaseUrlOf(ciphertext, presetId, baseUrl) === baseUrl.value)
+	) {
 		return { ...saved, source: ValueSource.Saved };
 	}
-	if (deployed?.presetId === presetId && deployed.baseUrl === baseUrl) {
+	if (deployed?.presetId === presetId && deployed.baseUrl === baseUrl.value) {
 		return {
 			source: ValueSource.Deployment,
 			apiKey: deployed.apiKey,
@@ -177,7 +191,7 @@ export const resolveClassificationWith = <
 			reason: UnrunnableReason.NoBaseUrl,
 		};
 	}
-	const apiKey = apiKeyOf(savedApiKey, deployed, presetId.value, baseUrl.value);
+	const apiKey = apiKeyOf(savedApiKey, deployed, presetId.value, baseUrl);
 	if (preset.needsKey && apiKey.source === ValueSource.Default) {
 		return {
 			state: "Unrunnable",

@@ -4,7 +4,10 @@ import {
 	AccountSettingName,
 	ClassificationPresetId,
 } from "@remit/domain-enums";
-import type { ClassificationDeploymentDefault } from "./classification-presets.js";
+import {
+	CLASSIFICATION_PRESETS,
+	type ClassificationDeploymentDefault,
+} from "./classification-presets.js";
 import {
 	type ResolvedClassification,
 	type ResolvedClassificationProvider,
@@ -201,14 +204,21 @@ describe("resolveClassification", () => {
 		);
 	});
 
-	it("keeps using a key that was saved without a base URL", () => {
+	it("uses a key saved without a base URL for the saved one, or else the preset's own", () => {
 		const saved = { source: "Saved", ciphertext: CIPHERTEXT };
+		const presetBaseUrl =
+			CLASSIFICATION_PRESETS[ClassificationPresetId.Mistral].defaultBaseUrl;
+		assert.ok(presetBaseUrl);
 
-		assert.deepEqual(configured([apiKey()]).apiKey, saved);
 		assert.deepEqual(
 			configured([baseUrl("https://own.example/v1"), apiKey()]).apiKey,
 			saved,
 		);
+		assert.deepEqual(
+			configured([apiKey()], { ...DEPLOYMENT, baseUrl: presetBaseUrl }).apiKey,
+			saved,
+		);
+		assert.equal(configured([apiKey()]).apiKey.source, "Deployment");
 	});
 
 	it("uses a saved key for the base URL it was saved with", () => {

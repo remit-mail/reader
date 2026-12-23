@@ -126,6 +126,17 @@ const storedKey = () =>
 		AccountSettingName.ClassificationApiKey,
 	);
 
+const storeKeyAsEarlierVersion = async (): Promise<void> => {
+	const stored = await storedKey();
+	assert.ok(stored?.value.kind === "Map");
+	const { baseUrl: _, ...earlier } = stored.value.value;
+	await repos.accountSetting.upsert({
+		accountConfigId: ACCOUNT_CONFIG_ID,
+		name: AccountSettingName.ClassificationApiKey,
+		value: { kind: "Map", value: earlier },
+	});
+};
+
 const classificationRows = async () =>
 	(await repos.accountSetting.listByAccountConfig(ACCOUNT_CONFIG_ID)).filter(
 		(row) => row.name.startsWith("Classification"),
@@ -277,14 +288,7 @@ describe("a saved classification provider", () => {
 
 	it("saved by an earlier version keeps working until its base URL changes", async () => {
 		await saveJev();
-		const stored = await storedKey();
-		assert.ok(stored?.value.kind === "Map");
-		const { baseUrl: _, ...earlier } = stored.value.value;
-		await repos.accountSetting.upsert({
-			accountConfigId: ACCOUNT_CONFIG_ID,
-			name: AccountSettingName.ClassificationApiKey,
-			value: { kind: "Map", value: earlier },
-		});
+		await storeKeyAsEarlierVersion();
 
 		const other = await patch({ classificationModel: "jev-2" });
 
@@ -403,6 +407,19 @@ describe("a deployment classification default", () => {
 
 		assert.equal(now.baseUrl, "https://moved.example/v1");
 		assert.equal(now.sources.apiKey, "Deployment");
+	});
+
+	it("keeps the key in use when its base URL is saved as your own", async () => {
+		await patch({ classificationApiKey: "sk-own" });
+		await storeKeyAsEarlierVersion();
+		assert.equal((await configured()).sources.apiKey, "Deployment");
+
+		const saved = await patch({
+			classificationBaseUrl: "https://mistral.example/v1",
+		});
+
+		assert.equal(saved.statusCode, 200, saved.body);
+		assert.equal((await configured()).sources.apiKey, "Deployment");
 	});
 
 	it("turns classification on and sets a daily limit with no saved provider", async () => {
