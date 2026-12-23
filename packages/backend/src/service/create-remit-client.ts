@@ -476,6 +476,7 @@ export const composeSmtpServices = (
 	outboxQueue: new OutboxQueueService({
 		outboxMessageService: core.outboxMessage,
 		outboxAttachmentService: core.outboxAttachment,
+		outboxSchedulingPartService: core.outboxSchedulingPart,
 		accountService: core.account,
 		queue: queues.smtp,
 		logger,
