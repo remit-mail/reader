@@ -18,3 +18,10 @@ test:
 # The program lands in target/release/remit.
 build:
     cargo build --locked --release
+
+# The program that others install, in dist. Its name says for which computer, and ends with its SHA-256.
+release target:
+    rustup target add {{target}}
+    cargo build --locked --release --target {{target}}
+    mkdir -p dist
+    cp target/{{target}}/release/remit "dist/remit-$(uname -s)-$(uname -m)-$(shasum -a 256 target/{{target}}/release/remit | cut -d ' ' -f 1)"

@@ -1,0 +1,39 @@
+# Temporary, only on this branch.
+name: Trial of the Keychain
+on:
+  push:
+    branches: [feat/remit-command-line-install]
+jobs:
+  trial:
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [macos-latest, macos-15-intel]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 20
+    defaults:
+      run:
+        working-directory: packages/remit-cli
+    steps:
+      - uses: actions/checkout@v7
+      - run: rustup toolchain install
+      - run: |
+          REMIT_VERSION=older cargo build --locked --release --example keychain && cp target/release/examples/keychain older
+          REMIT_VERSION=newer cargo build --locked --release --example keychain && cp target/release/examples/keychain newer
+          codesign -dvvv -r- older; codesign -dvvv -r- newer
+          limited() { perl -e 'alarm 15; exec @ARGV' "$@"; echo "ended with $?"; }
+          echo "== as the linker signs them, each at its own path"
+          limited ./older set; limited ./older get; limited ./newer get
+          screencapture -x prompt.png || true
+          limited ./older delete
+          echo "== the newer one in the place of the older one"
+          cp older remit; limited ./remit set; cp newer remit.new; mv -f remit.new remit; limited ./remit get; limited ./remit set; limited ./remit delete
+          limited ./newer delete
+          echo "== signed with one name"
+          for one in older newer; do cp $one $one-named; codesign -f -s - -i mail.remit.cli -r='designated => identifier "mail.remit.cli"' $one-named; done
+          limited ./older-named set; limited ./newer-named get; limited ./newer-named delete; limited ./older-named delete
+      - if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: prompt-${{ matrix.runner }}
+          path: packages/remit-cli/prompt.png
