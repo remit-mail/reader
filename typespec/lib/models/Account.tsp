@@ -442,6 +442,7 @@ model ConfigDescriptionResponse {
   accountConfig: AccountConfigResponse;
 
   @doc("Associated email accounts")
+  @pageItems
   accounts: AccountResponse[];
 
   @doc("The commit the serving build was made from, or `dev` for a build made outside CI and git")

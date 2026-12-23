@@ -1,4 +1,5 @@
 import "@kattebak/typespec-drizzle-orm-generator";
+import "@kattebak/typespec-rust-emitter";
 import "typespec-electrodb-emitter";
 
 import "../enums/AuthResultVerdict.tsp";
@@ -19,6 +20,8 @@ import "../enums/StarColor.tsp";
 import "../scalars/string.tsp";
 import "./Label.tsp";
 import "./Spam.tsp";
+
+using Kattebak.Rust;
 
 namespace RemitImap;
 
@@ -520,6 +523,7 @@ model MessageBulkOperationResult {
   successCount: int32;
 
   @doc("Number of items rejected before processing")
+  @failureCount
   failureCount: int32;
 }
 
