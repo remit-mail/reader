@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { afterEach, beforeEach, describe, it } from "node:test";
 import type { AccountItem, MailboxItem } from "@remit/data-ports";
+import { deriveBodyPartId } from "@remit/data-ports/id";
 import {
 	buildBodyPartKey,
 	MATERIALIZED_SENTINEL_PART_PATH,
@@ -27,6 +28,8 @@ import {
 } from "./test-helpers/test-store.js";
 import type { ImapBodyStructure } from "./types.js";
 
+const ACCOUNT_ID = "account-of-the-reader";
+
 let store: Store;
 let storage: StorageService;
 let imap: FakeImapServer;
@@ -38,7 +41,7 @@ beforeEach(async () => {
 	store = await openStore();
 	storage = store.storage();
 	imap = new FakeImapServer();
-	account = await seedAccount(store);
+	account = await seedAccount(store, { accountId: ACCOUNT_ID });
 	inbox = await seedMailbox(store, account, "INBOX");
 	imap.addFolder("INBOX");
 	bodySync = new BodySyncService(
@@ -282,11 +285,12 @@ describe("the text a description carries", () => {
 	});
 
 	const FILE = 'attachment; filename="notes.txt"';
-	const withTextFile = (subject: string) =>
+	const FILE_FIRST = "<text-file-4@example.com>";
+	const withTextFile = () =>
 		deferredBody(
 			eml(
 				{
-					Subject: subject,
+					"Message-ID": FILE_FIRST,
 					"Content-Type": 'multipart/mixed; boundary="b"',
 				},
 				[
@@ -326,21 +330,22 @@ describe("the text a description carries", () => {
 			)
 		)?.toString("utf8");
 
-	it("is the message's own, never the text file's, for any message id", async () => {
-		for (let n = 0; n < 8; n++) {
-			const messageId = await withTextFile(`text file ${n}`);
+	it("is the message's own when the index lists the text file first", async () => {
+		const messageId = await withTextFile();
+		assert.ok(
+			deriveBodyPartId(messageId, "2") < deriveBodyPartId(messageId, "1"),
+		);
 
-			assert.deepEqual((await describeBody(messageId)).body, {
-				state: "Ready",
-				partPath: "1",
-				content: "hello",
-			});
-			assert.equal(await storedText(messageId, "2"), "in notes.txt");
-		}
+		assert.deepEqual((await describeBody(messageId)).body, {
+			state: "Ready",
+			partPath: "1",
+			content: "hello",
+		});
+		assert.equal(await storedText(messageId, "2"), "in notes.txt");
 	});
 
 	it("is put right from the stored mail when the parts were stored wrong", async () => {
-		const messageId = await withTextFile("stored wrong");
+		const messageId = await withTextFile();
 		for (const [partPath, content] of [
 			["1", ""],
 			["2", "hello"],

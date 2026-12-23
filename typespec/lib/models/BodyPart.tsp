@@ -183,7 +183,7 @@ model BodyPartResponse {
   contentUrl: url;
 }
 
-@doc("The text of the part a mail client shows: the first HTML part, else the first plain text part. An attachment, a text file sent inline and a forwarded message never count.")
+@doc("The text of the part a mail client shows: the first HTML part, else the first plain text part. An attachment, a text file sent inline and a forwarded message never count. An empty part counts only when every text is empty.")
 model MessageBodyReady {
   state: "Ready";
   ...PickProperties<BodyPart, "partPath">;

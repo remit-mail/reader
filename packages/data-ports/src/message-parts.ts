@@ -67,6 +67,7 @@ export interface DisposedPart extends MessagePart {
 	isMultipart: boolean;
 	disposition?: string;
 	dispositionFilename?: string;
+	sizeOctets?: number;
 }
 
 /** Whether the part is plain text or HTML, as the text of a message is. */
@@ -75,36 +76,54 @@ export const isMailText = (part: DisposedPart): boolean =>
 	part.mediaType === "TEXT" &&
 	["PLAIN", "HTML"].includes(part.mediaSubtype.toUpperCase());
 
-const isAlternative = (
+const parentPathOf = ({ partPath }: DisposedPart): string | undefined => {
+	if (partPath === "0") return undefined;
+	const end = partPath.lastIndexOf(".");
+	return end === -1 ? "0" : partPath.slice(0, end);
+};
+
+const isShownText = (part: DisposedPart): boolean =>
+	isMailText(part) && part.disposition !== "attachment";
+
+/**
+ * Whether the part is what its place in the mail makes it show: an alternative
+ * of the text, or the page that a multipart/related puts its pictures in. Such
+ * a page, or the text a mixed branch opens with, stands for its whole branch.
+ */
+const isPresentation = (
 	parts: readonly DisposedPart[],
-	{ partPath }: DisposedPart,
+	part: DisposedPart,
 ): boolean => {
-	const parentPath = partPath.includes(".")
-		? partPath.slice(0, partPath.lastIndexOf("."))
-		: "0";
-	return parts.some(
-		(part) =>
-			part.partPath === parentPath &&
-			part.mediaSubtype.toUpperCase() === "ALTERNATIVE",
+	const parentPath = parentPathOf(part);
+	const parent = parts.find(
+		({ isMultipart, partPath }) => isMultipart && partPath === parentPath,
 	);
+	if (!parent) return false;
+	const kind = parent.mediaSubtype.toUpperCase();
+	if (kind === "ALTERNATIVE") return true;
+	const leads = !parts.some(
+		(other) =>
+			parentPathOf(other) === parentPath &&
+			(other.isMultipart || isShownText(other)) &&
+			byPartPath(other, part) < 0,
+	);
+	return leads && (kind === "RELATED" || isPresentation(parts, parent));
 };
 
 /**
  * The text and HTML files a message carries without calling them attachments,
  * for parts in mail order. A named text is such a file when the message has
- * another text to show: one without a name, or an alternative, whose name says
- * nothing. A name before that text counts only with an explicit `inline`,
+ * another text to show: one without a name, or one shown for its place, whose name
+ * says nothing. A name before that text counts only with an explicit `inline`,
  * because some senders name the text itself and a mailing list adds its footer
  * after it.
  */
 export const inlineTextFiles = <T extends DisposedPart>(
 	parts: readonly T[],
 ): T[] => {
-	const texts = ownParts(parts).filter(
-		(part) => isMailText(part) && part.disposition !== "attachment",
-	);
+	const texts = ownParts(parts).filter(isShownText);
 	const isNamed = (part: T): boolean =>
-		part.dispositionFilename !== undefined && !isAlternative(parts, part);
+		part.dispositionFilename !== undefined && !isPresentation(parts, part);
 	const shown = Math.max(
 		0,
 		texts.findIndex((part) => !isNamed(part)),
@@ -128,15 +147,16 @@ export const withTextFilesAttached = <T extends DisposedPart>(
 
 /**
  * The part a mail client shows as the text of the message: the first HTML part,
- * else the first plain text part, for parts in mail order.
+ * else the first plain text part, for parts in mail order. An empty part counts
+ * only when every text is empty.
  */
 export const renderablePart = <T extends DisposedPart>(
 	parts: readonly T[],
 ): T | undefined => {
-	const texts = ownParts(withTextFilesAttached(parts)).filter(
-		(part) => isMailText(part) && part.disposition !== "attachment",
-	);
+	const texts = ownParts(withTextFilesAttached(parts)).filter(isShownText);
+	const filled = texts.filter((part) => part.sizeOctets !== 0);
+	const candidates = filled.length > 0 ? filled : texts;
 	const ofSubtype = (subtype: string): T | undefined =>
-		texts.find((part) => part.mediaSubtype.toUpperCase() === subtype);
+		candidates.find((part) => part.mediaSubtype.toUpperCase() === subtype);
 	return ofSubtype("HTML") ?? ofSubtype("PLAIN");
 };

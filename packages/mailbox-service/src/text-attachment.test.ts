@@ -1,57 +1,48 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { renderablePart } from "@remit/data-ports/message-parts";
-import { mapMessagePartsToContent } from "./body-part-mapper.js";
+import {
+	mapMessagePartsToContent,
+	materializedSentinelOf,
+} from "./body-part-mapper.js";
 import { type MimeNode, walkMimeStructure } from "./mime-walker.js";
+import {
+	type LeafContentType,
+	type LeafNode,
+	type MimeTreeNode,
+	type MultipartNode,
+	renderEml,
+	treeToBodyParts,
+} from "./test-helpers/mime-tree-generator.js";
 
-interface Leaf {
-	type: string;
-	content: string | Buffer;
-	disposition?: string;
-	filename?: string;
-	charset?: string;
-}
-
-const text = (content: string): Leaf => ({ type: "text/plain", content });
-const html = (content: string): Leaf => ({ type: "text/html", content });
-const file = (
-	type: string,
-	disposition: string | undefined,
-	filename: string,
-): Leaf => ({ type, disposition, filename, content: `in ${filename}` });
-
-const mixed = (...leaves: Leaf[]): { source: string; structure: MimeNode } => ({
-	source: [
-		"Subject: made up",
-		"MIME-Version: 1.0",
-		'Content-Type: multipart/mixed; boundary="b"',
-		"",
-		...leaves.flatMap((leaf) => [
-			"--b",
-			`Content-Type: ${leaf.type}; charset=${leaf.charset ?? "utf-8"}${leaf.filename ? `; name="${leaf.filename}"` : ""}`,
-			"Content-Transfer-Encoding: base64",
-			...(leaf.disposition ? [`Content-Disposition: ${leaf.disposition}`] : []),
-			"",
-			Buffer.from(leaf.content).toString("base64"),
-		]),
-		"--b--",
-		"",
-	].join("\r\n"),
-	structure: {
-		type: "multipart/mixed",
-		childNodes: leaves.map((leaf, index) => ({
-			part: String(index + 1),
-			type: leaf.type,
-			size: leaf.content.length,
-			disposition: leaf.disposition,
-			parameters: leaf.filename ? { name: leaf.filename } : undefined,
-		})),
-	},
+const leaf = (
+	contentType: LeafContentType,
+	content: string,
+	rest: Partial<LeafNode> = {},
+): LeafNode => ({
+	kind: "leaf",
+	contentType,
+	bytes: Buffer.from(content),
+	...rest,
 });
+const text = (content: string) => leaf("text/plain", content);
+const html = (content: string) => leaf("text/html", content);
+const file = (
+	contentType: LeafContentType,
+	disposition: "attachment" | "inline",
+	filename: string,
+) => leaf(contentType, `in ${filename}`, { disposition, filename });
+const multipart = (
+	subtype: MultipartNode["subtype"],
+	...children: MimeTreeNode[]
+): MultipartNode => ({ kind: "multipart", subtype, children });
 
-const read = async ({ source, structure }: ReturnType<typeof mixed>) => {
-	const parts = walkMimeStructure(structure);
-	const pairs = await mapMessagePartsToContent(parts, Buffer.from(source));
+const read = async (tree: MultipartNode) => {
+	const parts = treeToBodyParts(tree);
+	const pairs = await mapMessagePartsToContent(
+		parts,
+		Buffer.from(renderEml(tree, { seed: 1 })),
+	);
 	const contents = pairs.map((pair) => pair.content.toString("utf8"));
 	const shownPath = renderablePart(parts)?.partPath;
 	return {
@@ -61,7 +52,7 @@ const read = async ({ source, structure }: ReturnType<typeof mixed>) => {
 };
 
 describe("a mail with text files", () => {
-	for (const disposition of ["attachment", "inline"]) {
+	for (const disposition of ["attachment", "inline"] as const) {
 		const notes = file("text/plain", disposition, "notes.txt");
 		const page = file("text/html", disposition, "page.html");
 		const log = file("text/plain", disposition, "log.txt");
@@ -73,36 +64,88 @@ describe("a mail with text files", () => {
 			["around HTML", [notes, page, html("hello"), log]],
 		] as const) {
 			it(`shows its own text and each ${disposition} file has its own content, ${name}`, async () => {
-				const { shown, contents } = await read(mixed(...leaves));
+				const { shown, contents } = await read(multipart("mixed", ...leaves));
 				assert.equal(shown, "hello");
 				assert.deepEqual(
 					contents,
-					leaves.map((leaf) => leaf.content),
+					leaves.map(({ bytes }) => bytes.toString("utf8")),
 				);
 			});
 		}
 	}
 
-	it("keeps the bytes of a file that is not UTF-8", async () => {
-		const bytes = Buffer.from("caf\u00e9", "latin1");
-		const { source, structure } = mixed(text("hello"), {
-			...file("text/plain", "inline", "notes.txt"),
-			charset: "iso-8859-1",
-			content: bytes,
-		});
-		const [, notes] = await mapMessagePartsToContent(
-			walkMimeStructure(structure),
-			Buffer.from(source),
+	it("keeps showing a named page with its pictures, beside a file", async () => {
+		const { shown, contents } = await read(
+			multipart(
+				"mixed",
+				multipart(
+					"alternative",
+					text("plain"),
+					multipart(
+						"related",
+						file("text/html", "inline", "body.html"),
+						file("image/png", "inline", "a.png"),
+					),
+				),
+				file("text/plain", "inline", "notes.txt"),
+			),
 		);
-		assert.deepEqual(notes.content, bytes);
+		assert.equal(shown, "in body.html");
+		assert.deepEqual(contents, [
+			"plain",
+			"in body.html",
+			"in a.png",
+			"in notes.txt",
+		]);
+	});
+
+	it("keeps the bytes of a file that is not UTF-8", async () => {
+		const source = [
+			"MIME-Version: 1.0",
+			'Content-Type: multipart/mixed; boundary="b"',
+			"",
+			"--b",
+			"Content-Type: text/plain",
+			"",
+			"hello",
+			"--b",
+			'Content-Type: text/plain; charset=iso-8859-1; name="notes.txt"',
+			"Content-Disposition: inline",
+			"",
+			"caf\u00e9",
+			"--b--",
+			"",
+		].join("\r\n");
+		const [, notes] = await mapMessagePartsToContent(
+			treeToBodyParts(
+				multipart(
+					"mixed",
+					text("hello"),
+					file("text/plain", "inline", "notes.txt"),
+				),
+			),
+			Buffer.from(source, "latin1"),
+		);
+		assert.deepEqual(notes.content, Buffer.from("caf\u00e9", "latin1"));
 	});
 
 	it("reads both kinds inside a forwarded message", async () => {
-		const inner = mixed(
-			file("text/plain", "attachment", "notes.txt"),
-			file("text/plain", "inline", "log.txt"),
-			text("forwarded"),
+		const inner = renderEml(
+			multipart(
+				"mixed",
+				file("text/plain", "attachment", "notes.txt"),
+				file("text/plain", "inline", "log.txt"),
+				text("forwarded"),
+			),
+			{ seed: 1 },
 		);
+		const named = (part: string, disposition: string): MimeNode => ({
+			part,
+			type: "text/plain",
+			size: 9,
+			disposition,
+			parameters: { name: "a.txt" },
+		});
 		const source = [
 			"MIME-Version: 1.0",
 			'Content-Type: multipart/mixed; boundary="outer"',
@@ -114,7 +157,7 @@ describe("a mail with text files", () => {
 			"--outer",
 			"Content-Type: message/rfc822",
 			"",
-			inner.source,
+			inner,
 			"--outer--",
 			"",
 		].join("\r\n");
@@ -126,15 +169,16 @@ describe("a mail with text files", () => {
 					{
 						part: "2",
 						type: "message/rfc822",
-						size: inner.source.length,
+						size: inner.length,
 						childNodes: [
 							{
-								...inner.structure,
 								part: "2",
-								childNodes: inner.structure.childNodes?.map((node) => ({
-									...node,
-									part: `2.${node.part}`,
-								})),
+								type: "multipart/mixed",
+								childNodes: [
+									named("2.1", "attachment"),
+									named("2.2", "inline"),
+									{ part: "2.3", type: "text/plain", size: 9 },
+								],
 							},
 						],
 					},
@@ -155,25 +199,83 @@ describe("a mail with text files", () => {
 		);
 	});
 
-	it("is not left without text by an empty first part", async () => {
-		const { shown } = await read(mixed(text(""), text("hello")));
-		assert.equal(shown, "hello");
+	it("keeps an empty first text empty and shows the one with text", async () => {
+		const { shown, contents } = await read(
+			multipart("mixed", text(""), text("hello")),
+		);
+		// The builder writes a line break for an empty part, which mailparser joins.
+		assert.equal(shown?.trim(), "hello");
+		assert.deepEqual(contents, ["", shown]);
 	});
 
 	it("keeps text that goes on after a picture", async () => {
-		const picture = file("image/png", "inline", "a.png");
-		const { shown } = await read(mixed(text("one"), picture, text("two")));
-		assert.equal(shown, "one\ntwo");
-	});
-
-	it("gives a file to no other part", async () => {
-		const { contents } = await read(
-			mixed(
-				text("hello"),
-				{ type: "message/delivery-status", content: "Status: 5.0.0" },
-				file("text/plain", "attachment", "notes.txt"),
+		const { shown } = await read(
+			multipart(
+				"mixed",
+				text("one"),
+				file("image/png", "inline", "a.png"),
+				text("two"),
 			),
 		);
-		assert.deepEqual(contents.slice(1), ["", "in notes.txt"]);
+		assert.equal(shown, "one\ntwo");
+	});
+});
+
+describe("a delivery report with a file", () => {
+	const structure: MimeNode = {
+		type: "multipart/report",
+		childNodes: [
+			{ part: "1", type: "text/plain", size: 5 },
+			{ part: "2", type: "message/delivery-status", size: 13 },
+			{
+				part: "3",
+				type: "application/pdf",
+				size: 8,
+				disposition: "attachment",
+			},
+		],
+	};
+
+	it("gives the file to no other part, and stores wrong parts again", async () => {
+		const parts = walkMimeStructure(structure);
+		const pairs = await mapMessagePartsToContent(
+			parts,
+			Buffer.from(
+				[
+					'Content-Type: multipart/report; boundary="b"',
+					"",
+					"--b",
+					"",
+					"hello",
+					"--b",
+					"Content-Type: message/delivery-status",
+					"",
+					"Status: 5.0.0",
+					"--b",
+					"Content-Type: application/pdf",
+					"Content-Disposition: attachment",
+					"",
+					"%PDF-1.4",
+					"--b--",
+					"",
+				].join("\r\n"),
+			),
+		);
+		assert.deepEqual(
+			pairs.slice(1).map((pair) => pair.content.toString("utf8")),
+			["", "%PDF-1.4"],
+		);
+		assert.equal(materializedSentinelOf(parts).overwrites, true);
+	});
+
+	it("leaves the stored parts of an ordinary mail alone", () => {
+		const parts = treeToBodyParts(
+			multipart(
+				"mixed",
+				multipart("alternative", text("a"), html("b")),
+				file("application/pdf", "attachment", "a.pdf"),
+			),
+		);
+		assert.equal(materializedSentinelOf(parts).overwrites, false);
 	});
 });

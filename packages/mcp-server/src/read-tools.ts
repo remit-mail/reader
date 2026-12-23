@@ -11,6 +11,7 @@ import type {
 } from "@remit/data-ports";
 import { NotFoundError } from "@remit/data-ports/errors";
 import { bareMessageId, deriveAddressId } from "@remit/data-ports/id";
+import { withTextFilesAttached } from "@remit/data-ports/message-parts";
 import {
 	AddressRole,
 	ContentDisposition,
@@ -534,6 +535,7 @@ export const registerReadTools = (
 				Boolean(message.bodyStorageKey) && materialized.ready;
 			const envelope = description.envelope[0];
 			const addresses = description.envelopeAddress;
+			const bodyParts = withTextFilesAttached(description.bodyPart);
 			const [placement] = await placementOf(deps, accountConfigId, [
 				{
 					message,
@@ -554,7 +556,7 @@ export const registerReadTools = (
 					description.messageReference,
 				),
 				flags: description.messageFlag.map((flag) => flag.flagName),
-				attachments: description.bodyPart
+				attachments: bodyParts
 					.filter(
 						(part) =>
 							!part.isMultipart &&
@@ -573,7 +575,7 @@ export const registerReadTools = (
 							accountConfigId,
 							accountId,
 							message.messageId,
-							description.bodyPart,
+							bodyParts,
 						)
 					: {}),
 			});

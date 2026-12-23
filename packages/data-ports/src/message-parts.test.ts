@@ -98,6 +98,7 @@ describe("the text files a message does not call attachments", () => {
 	});
 	const files = (
 		...parts: (ReturnType<typeof part> & {
+			isMultipart?: boolean;
 			disposition?: string;
 			dispositionFilename?: string;
 		})[]
@@ -124,10 +125,23 @@ describe("the text files a message does not call attachments", () => {
 		assert.deepEqual(files(named("1"), part("2", "TEXT", "plain")), []);
 	});
 
+	it("leave out a named text that opens a branch of the alternative", () => {
+		const branch = (subtype: string) => [
+			{ ...part("0", "MULTIPART", "alternative"), isMultipart: true },
+			part("1", "TEXT", "plain"),
+			{ ...part("2", "MULTIPART", subtype), isMultipart: true },
+			part("2.1", "IMAGE", "png"),
+			named("2.2", "inline"),
+			named("2.3", "inline"),
+		];
+		assert.deepEqual(files(...branch("related")), ["2.3"]);
+		assert.deepEqual(files(...branch("mixed")), ["2.3"]);
+	});
+
 	it("leave out a named alternative of the text", () => {
 		assert.deepEqual(
 			files(
-				part("1", "MULTIPART", "alternative"),
+				{ ...part("1", "MULTIPART", "alternative"), isMultipart: true },
 				part("1.1", "TEXT", "plain"),
 				named("1.2", "inline"),
 				part("2", "MESSAGE", "rfc822"),
@@ -143,6 +157,7 @@ describe("the part shown as the text of a message", () => {
 		...parts: (ReturnType<typeof part> & {
 			isMultipart?: boolean;
 			disposition?: string;
+			sizeOctets?: number;
 		})[]
 	) =>
 		renderablePart(parts.map((p) => ({ isMultipart: false, ...p })))?.partPath;
@@ -180,6 +195,12 @@ describe("the part shown as the text of a message", () => {
 			),
 			"3",
 		);
+	});
+
+	it("is an empty part only when every text is empty", () => {
+		const empty = { ...part("1", "TEXT", "html"), sizeOctets: 0 };
+		assert.equal(shown(empty, part("2", "TEXT", "plain")), "2");
+		assert.equal(shown(empty), "1");
 	});
 
 	it("is absent when no part carries text", () => {

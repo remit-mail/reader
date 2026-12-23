@@ -17,10 +17,11 @@
  * Per leaf in declaration order:
  *   1. An attachment whose `partId` is the leaf's `partPath` is the leaf's own
  *      content, whatever its type. No other leaf can take it.
- *   2. text/plain and text/html that are no attachment are the text of the
+ *   2. A leaf with `sizeOctets === 0` is empty and takes nothing.
+ *   3. text/plain and text/html that are no attachment are the text of the
  *      message. mailparser joins them, so the first of each kind gets
  *      `parsed.text` or `parsed.html`, and later ones get empty.
- *   3. Any other leaf tries the attachments no leaf owns, in order:
+ *   4. Any other leaf tries the attachments no leaf owns, in order:
  *      a. contentId match (case + angle-insensitive)
  *      b. dispositionFilename match (case-insensitive)
  *      c. content-type compatibility class: exact → binary-family
@@ -28,9 +29,7 @@
  *      d. positional fallback: next unconsumed attachment in declaration
  *         order. Logs at `debug` so operators can see "we guessed"
  *         pairings without spamming higher levels.
- *   4. Anything still unpaired → zero-byte Buffer + structured `warn` log.
- *
- * A leaf outside step 2 with `sizeOctets === 0` is empty and takes nothing.
+ *   5. Anything still unpaired → zero-byte Buffer + structured `warn` log.
  *
  * The mapper assumes well-formed input — malformed MIME is rejected
  * upstream in `mime-walker.ts`. If a leaf truly has no source bytes
@@ -298,14 +297,14 @@ export const mapBodyPartsToContent = (
 			continue;
 		}
 
-		if (contentType in messageText && part.disposition !== "attachment") {
-			pairs.push({ partPath, contentType, content: messageText[contentType] });
-			messageText[contentType] = EMPTY_BUFFER;
+		if (part.sizeOctets === 0) {
+			pairs.push({ partPath, contentType, content: EMPTY_BUFFER });
 			continue;
 		}
 
-		if (part.sizeOctets === 0) {
-			pairs.push({ partPath, contentType, content: EMPTY_BUFFER });
+		if (contentType in messageText && part.disposition !== "attachment") {
+			pairs.push({ partPath, contentType, content: messageText[contentType] });
+			messageText[contentType] = EMPTY_BUFFER;
 			continue;
 		}
 
@@ -395,7 +394,7 @@ export const mapMessagePartsToContent = async (
 	context: MapperContext = {},
 ): Promise<BodyPartContentPair[]> => {
 	const pairs = mapBodyPartsToContent(
-		ownParts(withTextFilesAttached(bodyParts)),
+		ownParts(bodyParts),
 		await parsePartSource(
 			source,
 			new Set(inlineTextFiles(bodyParts).map((part) => part.partPath)),
@@ -424,16 +423,23 @@ export const mapMessagePartsToContent = async (
 	return pairs;
 };
 
+const isDeliveryStatus = (part: MapperInput): boolean =>
+	buildContentType(part).toLowerCase() === "message/delivery-status";
+
 /**
  * Which sentinel vouches for the stored parts of a message, and whether parts
- * stored before it are to be overwritten.
+ * stored before it are to be overwritten. mailparser makes every leaf an
+ * attachment except the texts and a delivery status, so only a message with one
+ * of those could once have a leaf holding another leaf's bytes.
  */
 export const materializedSentinelOf = (
 	bodyParts: readonly MapperInput[],
 ): { partPath: string; overwrites: boolean } => {
 	const texts = withTextFilesAttached(bodyParts).filter(isMailText);
 	const onceStoredWrong =
-		bodyParts.some(isEncapsulatedMessage) ||
+		bodyParts.some(
+			(part) => isEncapsulatedMessage(part) || isDeliveryStatus(part),
+		) ||
 		texts.some((part) => part.disposition === "attachment") ||
 		new Set(texts.map(buildContentType)).size < texts.length;
 	return onceStoredWrong
