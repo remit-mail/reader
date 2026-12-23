@@ -17,6 +17,7 @@ use serde_json::{Value, json};
 use std::collections::BTreeSet;
 use std::ffi::OsString;
 use std::io::{IsTerminal, Write};
+use std::path::Path;
 use std::process::ExitCode;
 use store::{Place, SignIn};
 
@@ -125,7 +126,7 @@ fn run(matches: &ArgMatches) -> Result<(), Failure> {
         let run = |arguments: &ArgMatches| {
             wait(command.run(&client, arguments)).map_err(|error| session.explain(error))
         };
-        let Some(confirmation) = confirmation(&session, &client, command, arguments)? else {
+        let Some(confirmation) = confirmation(&session, command, arguments)? else {
             return run(arguments);
         };
         let typed = with_confirmation(std::env::args_os(), command.name.len(), &confirmation);
@@ -146,7 +147,6 @@ fn run(matches: &ArgMatches) -> Result<(), Failure> {
 /// the question that the command asks. A script has to say it with `--confirmation`.
 fn confirmation(
     session: &Session,
-    client: &Client,
     command: &api::cli::Command,
     arguments: &ArgMatches,
 ) -> Result<Option<String>, Failure> {
@@ -169,9 +169,13 @@ fn confirmation(
     if !is_asked || !std::io::stdin().is_terminal() {
         return Ok(None);
     }
+    // One of its own, because the connections of a client end with the runtime that made them.
+    let client = Client::new(&session.api, Some(&session.token));
     let (what, confirmation) = match command.name[0] {
         "messages" => {
             let input = arguments.get_one::<String>("input");
+            // A pipe can be read only once, and the command reads it.
+            let input = input.filter(|path| Path::new(path).is_file());
             let input = input.and_then(|path| std::fs::read_to_string(path).ok());
             // The command itself says what is wrong with the file.
             let body: Value = input
@@ -202,7 +206,7 @@ fn confirmation(
             let folder = folder.map_err(|error| session.explain(error))?;
             let what = format!(
                 "This deletes the folder \"{}\", and erases the {} in it from the mail server for good.",
-                visible(&folder.full_path),
+                visible(&folder.full_path.0),
                 messages(folder.message_count)
             );
             (what, folder.message_count.to_string())

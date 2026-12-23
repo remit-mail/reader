@@ -369,7 +369,7 @@ describe("deleting a folder", () => {
 			const old = await w.folder("Old");
 			const listed = await w.message(old);
 			// Remit never loaded this one, so only the server can count it.
-			w.imap.deliver("Old", "<unloaded@example.com>");
+			w.imap.deliver("Old", Buffer.from("Subject: not loaded\r\n\r\n"));
 			await w.client.mailboxQueue.deleteMailbox(
 				old.mailboxId,
 				w.account.accountId,
