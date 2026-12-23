@@ -90,7 +90,7 @@ model CalendarCollection {
   @unixTime("milliseconds", "never")
   subscriptionCheckedAt: int64 = 0;
 
-  @doc("When the subscription was last fetched and written. `0` when it never was. On a `Connected` collection every commit of a read moves it, also before the read is done, so that two reads at once can be told apart.")
+  @doc("When the subscription was last fetched and written. `0` when it never was. On a `Connected` collection it is no time to show: it only tells two reads apart, moves before a read is done, and can be above `0` before the first one. `subscriptionCheckedAt` says when that collection was last read.")
   @visibility(Lifecycle.Read)
   @unixTime("milliseconds", "never")
   subscriptionFetchedAt: int64 = 0;
