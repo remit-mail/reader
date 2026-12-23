@@ -52,11 +52,11 @@ let callerId: string;
 let target: Person;
 let handler: ReturnType<typeof createMcpHandler>;
 
-const rpcWith = async (
+const callTool = async (
 	mcpHandler: ReturnType<typeof createMcpHandler>,
 	name: string,
 	args: Record<string, unknown> = {},
-): Promise<unknown> => {
+): Promise<ToolResult> => {
 	const response = await mcpHandler(
 		new Request("https://mcp.remit.test/mcp", {
 			method: "POST",
@@ -77,8 +77,17 @@ const rpcWith = async (
 		error?: { code: number; message: string };
 	};
 	assert.ok(body.result, body.error?.message ?? "tool call failed");
-	assert.notEqual(body.result.isError, true, body.result.content[0]?.text);
-	return JSON.parse(body.result.content[0]?.text ?? "null");
+	return body.result;
+};
+
+const rpcWith = async (
+	mcpHandler: ReturnType<typeof createMcpHandler>,
+	name: string,
+	args: Record<string, unknown> = {},
+): Promise<unknown> => {
+	const result = await callTool(mcpHandler, name, args);
+	assert.notEqual(result.isError, true, result.content[0]?.text);
+	return JSON.parse(result.content[0]?.text ?? "null");
 };
 
 const rpc = (name: string, args: Record<string, unknown> = {}) =>
@@ -164,6 +173,22 @@ describe("the operator tools over sqlite dependencies", () => {
 		await rpc("enable_person", { userId: target.userId });
 		await rpc("sign_out_person", { userId: target.userId });
 		await rpc("list_audit");
+	});
+
+	it("names the field the API refuses, and not the key sent beside it", async () => {
+		const result = await callTool(handler, "set_classification_default", {
+			presetId: ClassificationPresetId.Local,
+			model: "model",
+			baseUrl: "http://localhost:11434/v1",
+			apiKey: "key-that-stays-private",
+			enabled: true,
+			dailyLimit: 2 ** 31,
+		});
+		assert.equal(result.isError, true);
+		assert.equal(
+			result.content[0]?.text,
+			'invalid_request: Invalid request: /requestBody/dailyLimit: must match format "int32"',
+		);
 	});
 
 	it("maps every tool to its generated API request", async () => {

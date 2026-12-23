@@ -24,6 +24,7 @@ import {
 	storeBody,
 } from "@remit/mailbox-service/test-helpers/test-store";
 import type { StorageService } from "@remit/storage-service";
+import { createClient } from "../../../build/remit-client/client/index.js";
 import {
 	MCP_ACCOUNT_SCOPE,
 	MCP_OPERATOR_SCOPE,
@@ -132,7 +133,7 @@ before(async () => {
 	deps = {
 		apiConfig: undefined as never,
 		logger: silentLog,
-		operatorClient: () => undefined as never,
+		operatorClient: () => createClient(),
 		...ruleDeps(client),
 	};
 	mine = await seedUser(USER_ID, "mine");
