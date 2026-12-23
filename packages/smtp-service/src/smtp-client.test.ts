@@ -1,7 +1,6 @@
 import assert from "node:assert/strict";
 import net from "node:net";
 import { after, describe, it } from "node:test";
-import { setTimeout } from "node:timers/promises";
 import type { MailMessage } from "./message-builder.js";
 import {
 	directSmtpSocket,
@@ -35,8 +34,6 @@ const configFor = (
 	getSocket: directSmtpSocket,
 });
 
-const inAMinute = (): number => Date.now() + 60_000;
-
 const testMessage: MailMessage = {
 	from: "user@example.com",
 	to: ["recipient@example.com"],
@@ -61,11 +58,7 @@ describe("sendMail", () => {
 
 	it("returns success with the SMTP response on delivery", async () => {
 		const server = await spawn();
-		const result = await sendMail(
-			configFor(server.port),
-			testMessage,
-			inAMinute(),
-		);
+		const result = await sendMail(configFor(server.port), testMessage);
 
 		assert.equal(result.success, true);
 		assert.equal(result.isTransient, false);
@@ -88,7 +81,6 @@ describe("sendMail", () => {
 				},
 			},
 			testMessage,
-			inAMinute(),
 		);
 
 		assert.equal(result.success, true);
@@ -97,27 +89,23 @@ describe("sendMail", () => {
 
 	it("sends attachments through the transport", async () => {
 		const server = await spawn();
-		const result = await sendMail(
-			configFor(server.port),
-			{
-				...testMessage,
-				html: "<p>hi</p>",
-				cc: ["cc@example.com"],
-				bcc: ["bcc@example.com"],
-				replyTo: "reply@example.com",
-				inReplyTo: "<parent@example.com>",
-				references: "<a@example.com> <b@example.com>",
-				attachments: [
-					{
-						filename: "note.txt",
-						content: Buffer.from("hello"),
-						contentType: "text/plain",
-						contentDisposition: "attachment",
-					},
-				],
-			},
-			inAMinute(),
-		);
+		const result = await sendMail(configFor(server.port), {
+			...testMessage,
+			html: "<p>hi</p>",
+			cc: ["cc@example.com"],
+			bcc: ["bcc@example.com"],
+			replyTo: "reply@example.com",
+			inReplyTo: "<parent@example.com>",
+			references: "<a@example.com> <b@example.com>",
+			attachments: [
+				{
+					filename: "note.txt",
+					content: Buffer.from("hello"),
+					contentType: "text/plain",
+					contentDisposition: "attachment",
+				},
+			],
+		});
 
 		assert.equal(result.success, true);
 	});
@@ -127,7 +115,6 @@ describe("sendMail", () => {
 		const result = await sendMail(
 			configFor(server.port, { kind: "accessToken", accessToken: "token-abc" }),
 			testMessage,
-			inAMinute(),
 		);
 
 		assert.equal(result.success, true);
@@ -147,7 +134,7 @@ describe("sendMail", () => {
 		});
 
 		await assert.rejects(
-			sendMail(configFor(server.port), testMessage, inAMinute()),
+			sendMail(configFor(server.port), testMessage),
 			(error: unknown) => {
 				assert.ok(error instanceof SmtpConnectionError);
 				assert.equal(error.kind, "auth");
@@ -161,11 +148,7 @@ describe("sendMail", () => {
 		const server = await spawn({
 			dataFinalResponse: "550 5.0.0 Rejected\r\n",
 		});
-		const result = await sendMail(
-			configFor(server.port),
-			testMessage,
-			inAMinute(),
-		);
+		const result = await sendMail(configFor(server.port), testMessage);
 
 		assert.equal(result.success, false);
 		assert.equal(result.smtpCode, 550);
@@ -177,11 +160,7 @@ describe("sendMail", () => {
 		const server = await spawn({
 			dataFinalResponse: "451 4.3.0 Try again later\r\n",
 		});
-		const result = await sendMail(
-			configFor(server.port),
-			testMessage,
-			inAMinute(),
-		);
+		const result = await sendMail(configFor(server.port), testMessage);
 
 		assert.equal(result.success, false);
 		assert.equal(result.smtpCode, 451);
@@ -192,7 +171,7 @@ describe("sendMail", () => {
 		const server = await spawn({ dropBeforeGreeting: true });
 
 		await assert.rejects(
-			() => sendMail(configFor(server.port), testMessage, inAMinute()),
+			() => sendMail(configFor(server.port), testMessage),
 			(error: unknown) =>
 				error instanceof SmtpConnectionError &&
 				error.kind === "network" &&
@@ -205,7 +184,7 @@ describe("sendMail", () => {
 			const server = await spawn({ dataFinalResponse: `${answer}\r\n` });
 
 			await assert.rejects(
-				() => sendMail(configFor(server.port), testMessage, inAMinute()),
+				() => sendMail(configFor(server.port), testMessage),
 				(error: unknown) =>
 					error instanceof SmtpConnectionError && error.afterData,
 			);
@@ -215,47 +194,18 @@ describe("sendMail", () => {
 	it("reads a refused recipient as a refusal, before any of the message left", async () => {
 		const server = await spawn({ rcptResponse: "550 5.1.1 No such user\r\n" });
 
-		const result = await sendMail(
-			configFor(server.port),
-			testMessage,
-			inAMinute(),
-		);
+		const result = await sendMail(configFor(server.port), testMessage);
 
 		assert.equal(result.success, false);
 		assert.equal(result.smtpCode, 550);
 		assert.equal(server.received.length, 0);
 	});
 
-	it("never ends a message after the deadline, also when the server asks for it later", async () => {
-		const server = await spawn({ rcptDelayMs: 200 });
-
-		await assert.rejects(
-			() => sendMail(configFor(server.port), testMessage, Date.now() + 100),
-			(error: unknown) =>
-				error instanceof SmtpConnectionError &&
-				!error.afterData &&
-				/took too long/.test(error.message),
-		);
-		await setTimeout(400);
-
-		assert.equal(server.received.join("").includes("\r\n.\r\n"), false);
-	});
-
-	it("says that the message may have arrived when the answer is not in at the deadline", async () => {
-		const server = await spawn({ silentAfterData: true });
-
-		await assert.rejects(
-			() => sendMail(configFor(server.port), testMessage, Date.now() + 300),
-			(error: unknown) =>
-				error instanceof SmtpConnectionError && error.afterData,
-		);
-	});
-
 	it("marks a drop after the whole message was written as after data", async () => {
 		const server = await spawn({ dropAfterData: true });
 
 		await assert.rejects(
-			() => sendMail(configFor(server.port), testMessage, inAMinute()),
+			() => sendMail(configFor(server.port), testMessage),
 			(error: unknown) =>
 				error instanceof SmtpConnectionError &&
 				error.kind === "network" &&

@@ -3,11 +3,7 @@ import net from "node:net";
 export interface FakeSmtpOptions {
 	authResponse?: string;
 	rcptResponse?: string;
-	/** How long the server thinks about each recipient. */
-	rcptDelayMs?: number;
 	dataFinalResponse?: string;
-	/** Takes the whole message and never answers. */
-	silentAfterData?: boolean;
 	dropBeforeGreeting?: boolean;
 	dropAfterData?: boolean;
 }
@@ -23,10 +19,7 @@ export const startFakeSmtp = (opts: FakeSmtpOptions = {}): Promise<FakeSmtp> =>
 	new Promise((resolve) => {
 		const authCommands: string[] = [];
 		const received: string[] = [];
-		const sockets = new Set<net.Socket>();
 		const server = net.createServer((socket) => {
-			sockets.add(socket);
-			socket.on("close", () => sockets.delete(socket));
 			if (opts.dropBeforeGreeting) {
 				socket.destroy();
 				return;
@@ -43,7 +36,6 @@ export const startFakeSmtp = (opts: FakeSmtpOptions = {}): Promise<FakeSmtp> =>
 							socket.destroy();
 							return;
 						}
-						if (opts.silentAfterData) return;
 						socket.write(opts.dataFinalResponse ?? "250 2.0.0 Ok\r\n");
 					}
 					return;
@@ -63,10 +55,7 @@ export const startFakeSmtp = (opts: FakeSmtpOptions = {}): Promise<FakeSmtp> =>
 					return;
 				}
 				if (command.startsWith("RCPT")) {
-					setTimeout(
-						() => socket.write(opts.rcptResponse ?? "250 2.1.0 Ok\r\n"),
-						opts.rcptDelayMs ?? 0,
-					);
+					socket.write(opts.rcptResponse ?? "250 2.1.0 Ok\r\n");
 					return;
 				}
 				if (command.startsWith("DATA")) {
@@ -89,10 +78,7 @@ export const startFakeSmtp = (opts: FakeSmtpOptions = {}): Promise<FakeSmtp> =>
 				port,
 				authCommands,
 				received,
-				close: () => {
-					server.close();
-					for (const socket of sockets) socket.destroy();
-				},
+				close: () => server.close(),
 			});
 		});
 	});

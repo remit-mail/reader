@@ -115,6 +115,4 @@ export interface IOutboxMessageRepository {
 		options?: { limit?: number; continuationToken?: string },
 	): Promise<ResultList<OutboxMessageItem>>;
 	listQueued(accountId: string): Promise<OutboxMessageItem[]>;
-	/** Every message at `sending` whose claim is from `claimedBefore` or earlier. */
-	listClaimed(claimedBefore: number): Promise<OutboxMessageItem[]>;
 }

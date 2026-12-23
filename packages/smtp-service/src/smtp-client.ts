@@ -178,50 +178,29 @@ const isRefusedMessage = ({ code, responseCode = 0 }: SmtpFailure): boolean =>
 /**
  * Send email via SMTP using Nodemailer.
  *
- * The end of the message never leaves after `deadline`, and without it no
- * server accepts a message. The check sits in the message stream and reads the
- * clock right there, so it also holds for a process that was frozen meanwhile.
+ * Once this settles without `afterData`, the message can no longer arrive:
+ * nodemailer takes the message off the socket before it reports a failure, and
+ * no server accepts a message without its end.
  */
 export const sendMail = async (
 	config: SmtpConfig,
 	message: MailMessage,
-	deadline: number,
 ): Promise<SendResult> => {
 	const transporter = transporterFor(config, 300_000);
-	let ended = false;
-	// Set together with the end of the message: from here the server may hold a copy.
+	// Set before the end of the message goes out: from here the server may hold a copy.
 	let afterData = false;
-	const outOfTime = () =>
-		new SmtpConnectionError(
-			"network",
-			"Sending the message to the outgoing server took too long",
-			undefined,
-			afterData,
-		);
-	const refuseWhenLate = (): void => {
-		if (ended || Date.now() >= deadline) throw outOfTime();
-	};
-	// Pulled by the connection, so it starts once the server asked for the message.
-	const untilDeadline = async function* (content: AsyncIterable<Buffer>) {
-		for await (const chunk of content) {
-			refuseWhenLate();
-			yield chunk;
-		}
-		refuseWhenLate();
+	const markEnd = async function* (content: AsyncIterable<Buffer>) {
+		yield* content;
 		afterData = true;
 	};
 	transporter.use("stream", (mail, done) => {
 		mail.message.processFunc((content: Readable) =>
-			Readable.from(untilDeadline(content)),
+			Readable.from(markEnd(content)),
 		);
 		done();
 	});
 
-	let timer: NodeJS.Timeout | undefined;
-	const timeUp = new Promise<never>((_resolve, reject) => {
-		timer = setTimeout(() => reject(outOfTime()), deadline - Date.now());
-	});
-	const sending = transporter
+	return transporter
 		.sendMail(toNodemailerOptions(message))
 		.then((info) => ({
 			success: true,
@@ -230,7 +209,6 @@ export const sendMail = async (
 			isTransient: false,
 		}))
 		.catch((error: SmtpFailure) => {
-			if (error instanceof SmtpConnectionError) throw error;
 			const classified = classifySmtpError(error, afterData);
 			if (classified) {
 				throw classified;
@@ -256,12 +234,8 @@ export const sendMail = async (
 				smtpCode,
 				isTransient,
 			};
-		});
-	return Promise.race([sending, timeUp]).finally(() => {
-		ended = true;
-		clearTimeout(timer);
-		transporter.close();
-	});
+		})
+		.finally(() => transporter.close());
 };
 
 export const verifySmtpConnection = async (

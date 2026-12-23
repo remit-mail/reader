@@ -189,25 +189,6 @@ describe("OutboxMessageRepo", () => {
 		await repo.delete(accountConfigId, queued.outboxMessageId);
 	});
 
-	test("listClaimed returns the claims from the given moment or earlier", async (t) => {
-		t.mock.timers.enable({ apis: ["Date"], now: 1_000 });
-		const accountConfigId = randomId();
-		const make = (status: "queued" | "sending" | "sent") =>
-			repo.create({ ...makeOutboxInput(randomId(), accountConfigId), status });
-		const old = await make("sending");
-		await make("queued");
-		await make("sent");
-		t.mock.timers.setTime(1_001);
-		await make("sending");
-
-		const claimed = await repo.listClaimed(1_000);
-
-		assert.deepEqual(
-			claimed.map((row) => row.outboxMessageId),
-			[old.outboxMessageId],
-		);
-	});
-
 	test("listByAccount returns messages in desc order", async () => {
 		const accountId = randomId();
 		const accountConfigId = randomId();

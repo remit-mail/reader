@@ -16,7 +16,6 @@ import {
 	buildAttachmentSweep,
 	redriveStrandedPlacements,
 	runSchedulerTick,
-	settleStoppedSends,
 } from "./tick.js";
 
 installNodeLogger();
@@ -114,7 +113,6 @@ const runLoop = async (): Promise<void> => {
 					stranded,
 					now,
 				),
-			settleStoppedSends: (now) => settleStoppedSends({ client, log }, now),
 		},
 		heartbeat: createHeartbeat("tick"),
 		onHeartbeatError: onBeatError,

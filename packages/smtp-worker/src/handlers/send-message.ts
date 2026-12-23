@@ -5,7 +5,6 @@ import type {
 } from "@remit/data-ports";
 import { isNotFoundError } from "@remit/data-ports/errors";
 import { deriveAddressId, deriveMessageId } from "@remit/data-ports/id";
-import { SEND_TIME_LIMIT_MILLIS } from "@remit/data-ports/send-claim";
 import {
 	AccountAuthType,
 	type ConnectionState,
@@ -47,6 +46,7 @@ import {
 	resolveSmtpConfig,
 	type SmtpCredentials,
 } from "./resolve-smtp-config.js";
+import { inTurn, type SendTurns } from "./send-turns.js";
 
 export interface SendMessageContext {
 	ports: SmtpDataPorts;
@@ -56,10 +56,16 @@ export interface SendMessageContext {
 	tokenService: Pick<MailOAuthService, "getAccessToken">;
 	getSocket: SmtpGetSocket;
 	maxAttempts: number;
+	turns: SendTurns;
 	recordSmtpFailure: (kind: MailFailureKind) => void;
 }
 
 const log = createLogger();
+
+const nullIfNotFound = (error: unknown): null => {
+	if (isNotFoundError(error)) return null;
+	throw error;
+};
 
 const credentialDeps = (ctx: SendMessageContext): AccountCredentialsDeps => ({
 	secrets: ctx.secrets,
@@ -149,13 +155,6 @@ const UNFILED_CONNECTION_LOST =
 	"The connection to the outgoing server dropped during the send, so this message may already have been delivered. Check with the recipient before sending it again.";
 
 /**
- * How long a worker may hold a job and still count on another delivery. Longer
- * than this, and the queue may have offered the job again and used up its
- * deliveries on a message that was still being sent.
- */
-const QUEUE_HIDES_A_JOB_MILLIS = 5 * 60 * 1000;
-
-/**
  * Why a message stopped at its files, in words the Outbox can show. A `failed`
  * row can be edited, sent again and discarded (#933), so the sentence names
  * the file and what to do about it.
@@ -165,14 +164,80 @@ const attachmentFailureReason = (error: unknown): string =>
 		? `${error.message}, so this message was not sent. Remove "${error.filename}", attach it again, and send.`
 		: `The files on this message could not be read (${error instanceof Error ? error.message : String(error)}), so it was not sent. Send it again.`;
 
-export const handleSendMessage = async (
+const UNFILED_SEND_STOPPED =
+	"Sending stopped before the result was stored, so this message may already have been delivered. Check with the recipient before sending it again.";
+
+const FAILED_BEFORE_SENDING =
+	"Something went wrong before this message could be sent, so it was not sent. Send it again.";
+
+/**
+ * Settle a claim nobody holds any more. Only inside the message's turn: there a
+ * row at `sending` means that its worker stopped, and only the person can find
+ * out whether the message arrived.
+ */
+const settleDeadClaim = async (
+	{ ports }: Pick<SendMessageContext, "ports">,
+	claim: OutboxMessageItem,
+): Promise<void> => {
+	await ports.outboxMessage.updateIfUnchanged(claim.accountConfigId, claim, {
+		status: OutboxMessageStatus.unfiled,
+		lastError: UNFILED_SEND_STOPPED,
+	});
+	log.warn(
+		{ outboxMessageId: claim.outboxMessageId },
+		"Sending stopped without a result; the message may have been delivered",
+	);
+};
+
+export const handleSendMessage = (
+	event: SendMessageEvent,
+	ctx: SendMessageContext,
+	receiveCount: number,
+): Promise<void> =>
+	inTurn(ctx.turns, event.outboxMessageId, () =>
+		sendQueued(event, ctx, receiveCount),
+	);
+
+/**
+ * Settle the message of a job the queue gave up on. No other delivery comes, so
+ * a message still waiting for one would wait for good.
+ */
+export const handleDeadSendMessage = (
+	event: SendMessageEvent,
+	ctx: Pick<SendMessageContext, "ports" | "turns">,
+): Promise<void> =>
+	inTurn(ctx.turns, event.outboxMessageId, async () => {
+		const { ports } = ctx;
+		const account = await ports.account
+			.get(event.accountId)
+			.catch(nullIfNotFound);
+		if (!account) return;
+		const outbox = await ports.outboxMessage
+			.get(account.accountConfigId, event.outboxMessageId)
+			.catch(nullIfNotFound);
+		if (outbox?.status === OutboxMessageStatus.sending) {
+			await settleDeadClaim(ctx, outbox);
+			return;
+		}
+		if (outbox?.status !== OutboxMessageStatus.queued) return;
+		await ports.outboxMessage.updateIfUnchanged(
+			account.accountConfigId,
+			outbox,
+			{ status: OutboxMessageStatus.failed, lastError: FAILED_BEFORE_SENDING },
+		);
+		log.warn(
+			{ outboxMessageId: outbox.outboxMessageId },
+			"The queue gave up on a message that was never sent; settling as failed",
+		);
+	});
+
+const sendQueued = async (
 	event: SendMessageEvent,
 	ctx: SendMessageContext,
 	receiveCount: number,
 ): Promise<void> => {
 	const { outboxMessageId, accountId } = event;
 	const { ports } = ctx;
-	const startedAt = Date.now();
 
 	log.info({ outboxMessageId, accountId }, "Processing send message event");
 
@@ -184,32 +249,14 @@ export const handleSendMessage = async (
 
 	const outbox = await ports.outboxMessage
 		.get(accountConfigId, outboxMessageId)
-		.catch((error: unknown) => {
-			if (isNotFoundError(error)) return null;
-			throw error;
-		});
+		.catch(nullIfNotFound);
 	if (!outbox) {
 		log.info({ outboxMessageId }, "Outbox row is already gone, skipping");
 		return;
 	}
 
-	// Another delivery holds the claim, and nothing here can tell whether its
-	// worker is still sending. That worker settles the row, and the scheduler does
-	// when the claim is dead. Below the budget the job stays in the queue, because
-	// the worker may give the message back.
-	const leaveToHolder = (): void => {
-		if (receiveCount < ctx.maxAttempts) {
-			throw new Error(
-				`Outbox message ${outboxMessageId} is claimed by another delivery`,
-			);
-		}
-		log.warn(
-			{ outboxMessageId, receiveCount },
-			"Message is claimed by another delivery, leaving it",
-		);
-	};
 	if (outbox.status === OutboxMessageStatus.sending) {
-		leaveToHolder();
+		await settleDeadClaim(ctx, outbox);
 		return;
 	}
 	// Only `queued` is an order to send. A row at `draft` is one the user pulled
@@ -362,16 +409,16 @@ export const handleSendMessage = async (
 		{ status: OutboxMessageStatus.sending },
 	);
 	if (!claim) {
-		leaveToHolder();
-		return;
+		throw new Error(
+			`Outbox message ${outboxMessageId} changed while its send was prepared`,
+		);
 	}
 	const settleClaim = (
 		input: UpdateOutboxMessageInput,
 	): Promise<OutboxMessageItem | null> =>
 		ports.outboxMessage.updateIfUnchanged(accountConfigId, claim, input);
-	const isOfferedAgain = (): boolean =>
-		receiveCount < ctx.maxAttempts &&
-		Date.now() - startedAt < QUEUE_HIDES_A_JOB_MILLIS;
+	// Below the budget the queue still owes this job a delivery.
+	const isOfferedAgain = receiveCount < ctx.maxAttempts;
 
 	log.info(
 		{ outboxMessageId, to: outbox.toAddresses, subject: outbox.subject },
@@ -379,11 +426,7 @@ export const handleSendMessage = async (
 	);
 	let result: SendResult;
 	try {
-		result = await sendMail(
-			smtpConfig,
-			message,
-			claim.updatedAt + SEND_TIME_LIMIT_MILLIS,
-		);
+		result = await sendMail(smtpConfig, message);
 	} catch (err) {
 		// A terminal SMTP auth rejection (e.g. expired OAuth token surfaced at
 		// connect time) flips the account to reauth_required and ACKs.
@@ -409,7 +452,7 @@ export const handleSendMessage = async (
 		// Once the whole message is written the server may hold a copy, so a
 		// redelivery or a Retry could deliver it twice.
 		if (err instanceof SmtpConnectionError) {
-			if (!err.afterData && isOfferedAgain()) {
+			if (!err.afterData && isOfferedAgain) {
 				await settleClaim({ status: OutboxMessageStatus.queued });
 				throw err;
 			}
@@ -446,8 +489,6 @@ export const handleSendMessage = async (
 			lastSmtpCode: null,
 		});
 		if (!sent) {
-			// The scheduler took the claim for dead. The row now says that the
-			// message may have arrived, and from there it is the person's.
 			log.warn(
 				{ outboxMessageId, smtpMessageId: result.messageId },
 				"Message sent, but its row was settled in the meantime",
@@ -495,7 +536,7 @@ export const handleSendMessage = async (
 		// connection failure is above; once the queue's own budget runs out
 		// this settles the row at `failed` rather than leaving it at `queued`
 		// forever once the record dead-letters (issue #951).
-		if (isOfferedAgain()) {
+		if (isOfferedAgain) {
 			log.warn(
 				{
 					outboxMessageId,
