@@ -4,17 +4,15 @@ import type {
 	IMessageRepository,
 } from "@remit/data-ports";
 import {
-	isEncapsulatedMessage,
 	type MessagePart,
 	renderablePart,
 } from "@remit/data-ports/message-parts";
 import {
 	buildBodyPartKey,
 	isStorageNotFoundError,
-	MATERIALIZED_SENTINEL_PART_PATH,
-	MATERIALIZED_SENTINEL_V2_PART_PATH,
 	type StorageService,
 } from "@remit/storage-service";
+import { materializedSentinelOf } from "./body-part-mapper.js";
 import { isMessageBodySyncBroken } from "./body-sync-terminal.js";
 
 /**
@@ -219,9 +217,7 @@ export const resolveBodyReadMiss = async (
 	);
 	if (!leaf) return "NotFound";
 	if (!message.bodyStorageKey) return "Pending";
-	const sentinel = bodyParts.some(isEncapsulatedMessage)
-		? MATERIALIZED_SENTINEL_V2_PART_PATH
-		: MATERIALIZED_SENTINEL_PART_PATH;
+	const { partPath: sentinel } = materializedSentinelOf(bodyParts);
 	if (
 		await deps.storage.bodyPartExists(
 			accountConfigId,

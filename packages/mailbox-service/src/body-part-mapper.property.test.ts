@@ -12,6 +12,7 @@
  *   2. Buffer-ness     — every `pair.content` is a Buffer (never undefined/null).
  *   3. No-throw        — wrapping the call site never escapes.
  *   4. PartPath cover  — every leaf's `partPath` appears exactly once in `pairs`.
+ *   5. Own content     — every attachment has the bytes its own leaf was given.
  *
  * Reproducibility: seed via `MAPPER_PROPERTY_SEED` env var. Defaults to
  * `0xC0DEC0DE` so CI runs are deterministic. The generator's per-iteration
@@ -104,6 +105,19 @@ describe("body-part-mapper property: random MIME trees", () => {
 				assert.ok(
 					Buffer.isBuffer(p.content),
 					`pair.content is not a Buffer for seed=${iterSeed} (iteration ${i}), partPath=${p.partPath}`,
+				);
+			}
+
+			// Assertion 5: an attachment has its own leaf's bytes, never another's.
+			for (const [index, leaf] of bodyParts
+				.filter((part) => !part.isMultipart)
+				.entries()) {
+				if (leaf.disposition !== "attachment" || leaf.sizeOctets === 0)
+					continue;
+				assert.equal(
+					pairs[index].content.toString("utf8"),
+					`leaf-${leaf.partPath}-${pairs[index].contentType}`,
+					`wrong content for seed=${iterSeed} (iteration ${i})`,
 				);
 			}
 
