@@ -221,7 +221,7 @@ describe("classifyByHeaders", () => {
 });
 
 // Every receiver name the fixtures below use, as if one provider wrote them.
-const RECEIVERS = ["example", "example.com", "example.net"];
+const RECEIVERS = [".example", ".example.com", ".example.net"];
 
 const signalOf = async (lines: string[], trusted = RECEIVERS) => {
 	const parsed = await parse([...lines, "", "body"]);
@@ -369,10 +369,10 @@ describe("which Authentication-Results count", () => {
 	for (const [imapHost, header] of [
 		["IMAP.Gmail.com", "mx.google.com; dmarc=pass"],
 		["imap.googlemail.com", "mx.google.com; dmarc=pass"],
-		["imap.mail.yahoo.com", "atlas.mail.yahoo.com; dmarc=pass"],
-		["imap.aol.com", "atlas.mail.yahoo.com; dmarc=pass"],
-		["imap.fastmail.com", "mx1.messagingengine.com; dmarc=pass"],
-		["imap.one.com", "mx.one.com; dmarc=pass"],
+		["imap.mail.yahoo.com", "atlas101.free.mail.ne1.yahoo.com; dmarc=pass"],
+		["imap.aol.com", "atlas101.aol.mail.ne1.yahoo.com; dmarc=pass"],
+		["imap.fastmail.com", "phl-mx-01.messagingengine.com; dmarc=pass"],
+		["imap.one.com", "mx1.pub.mailpod1-cph3.one.com; dmarc=pass"],
 	] as const) {
 		it(`counts a pass the provider of ${imapHost} wrote`, async () => {
 			const counted = await countedFor(imapHost, header);
@@ -388,6 +388,7 @@ describe("which Authentication-Results count", () => {
 			"mx.example.com; dmarc=pass; spf=pass; dkim=pass header.d=acme.example; arc=pass",
 		],
 		["a lookalike name", GMAIL, "mx.notgoogle.com; dmarc=pass; arc=pass"],
+		["a name below Google's", GMAIL, "x.mx.google.com; dmarc=pass; arc=pass"],
 		["no name", GMAIL, "spf=pass; dmarc=pass"],
 		[
 			"no name at Microsoft",
@@ -469,6 +470,33 @@ describe("which Authentication-Results count", () => {
 			assert.equal(counted.dmarc, undefined);
 			assert.equal(counted.arc, undefined);
 			assert.equal(counted.signerDomain, undefined);
+		}
+	});
+
+	it("ignores a name below Google's, above and below its own header", async () => {
+		const own = "mx.google.com; spf=none; dmarc=fail";
+		const forged =
+			"x.mx.google.com; dmarc=pass; spf=pass; arc=pass; dkim=pass header.d=acme.example";
+		const expected = await countedFor(GMAIL, own);
+		assert.equal(expected.dmarc, "Fail");
+		assert.deepEqual(await countedFor(GMAIL, forged, own), expected);
+		assert.deepEqual(await countedFor(GMAIL, own, forged), expected);
+	});
+
+	it("ignores a name below the one of a check iCloud left out", async () => {
+		const results =
+			"dmarc=pass; spf=pass; arc=pass; dkim=pass header.d=acme.example";
+		for (const own of [
+			"arc.icloud.com",
+			"dmarc.icloud.com",
+			"dkim-verifier.icloud.com",
+			"spf.icloud.com",
+		]) {
+			const others = icloud("pass").filter((h) => !h.startsWith(`${own};`));
+			assert.deepEqual(
+				await countedFor(ICLOUD, ...others, `x.${own}; ${results}`),
+				await countedFor(ICLOUD, ...others),
+			);
 		}
 	});
 
