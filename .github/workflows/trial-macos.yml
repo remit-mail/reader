@@ -1,0 +1,27 @@
+# Only for the branch of the command line, to try the Keychain. It goes before the pull request.
+name: Trial on macOS
+on:
+  push:
+    branches: [feat/remit-command-line]
+jobs:
+  trial:
+    runs-on: macos-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .github/node-version
+          cache: npm
+      - uses: extractions/setup-just@v4
+        with:
+          just-version: 1.60.0
+      - run: npm ci --no-audit --no-fund --loglevel=error
+      - run: make
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: packages/remit-cli
+      - run: just build
+        working-directory: packages/remit-cli
+      - run: npm run build -w @remit/mcp-server
+      - run: npm run test:command-line -w @remit/mcp-server

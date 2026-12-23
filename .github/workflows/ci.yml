@@ -190,12 +190,17 @@ jobs:
       - run: just lint
       - run: just test
       - run: just build
-      # Signs that program in at the connector of this commit, and out again.
+      # Signs that program in at the connector of this commit, and out again. The
+      # keyring is one that opens with an empty password.
       - name: Sign in at the real server
         working-directory: .
         run: |
+          sudo DEBIAN_FRONTEND=noninteractive apt-get install --yes --quiet gnome-keyring
           npm run build -w @remit/mcp-server
-          npm run test:command-line -w @remit/mcp-server
+          dbus-run-session -- bash -c '
+            echo | gnome-keyring-daemon --unlock --components=secrets >/dev/null
+            npm run test:command-line -w @remit/mcp-server
+          '
       - uses: actions/upload-artifact@v7
         with:
           name: remit-linux

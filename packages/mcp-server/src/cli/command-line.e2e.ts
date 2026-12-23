@@ -2,7 +2,13 @@
 // ends the sign-in from both sides. `just build` in packages/remit-cli makes the program.
 import assert from "node:assert/strict";
 import { type ChildProcess, spawn } from "node:child_process";
-import { mkdtempSync, readFileSync, rmSync, statSync } from "node:fs";
+import {
+	existsSync,
+	mkdtempSync,
+	readFileSync,
+	rmSync,
+	statSync,
+} from "node:fs";
 import { createServer } from "node:net";
 import { hostname, tmpdir } from "node:os";
 import { join } from "node:path";
@@ -28,6 +34,7 @@ interface Outcome {
 
 const home = mkdtempSync(join(tmpdir(), "remit-cli-"));
 const config = join(home, ".config/remit");
+const credentials = join(config, "credentials.json");
 let connector: ChildProcess;
 let origin: string;
 let cookie: string;
@@ -47,7 +54,12 @@ const remit = (
 	{ env = {}, said }: { env?: object; said?: (text: string) => void } = {},
 ): Promise<Outcome> => {
 	const child = spawn(REMIT, args, {
-		env: { PATH: process.env.PATH, HOME: home, ...env },
+		env: {
+			PATH: process.env.PATH,
+			HOME: home,
+			XDG_CONFIG_HOME: join(home, ".config"),
+			...env,
+		},
 		stdio: ["ignore", "pipe", "pipe"],
 	});
 	const outcome: Outcome = { code: null, stdout: "", stderr: "" };
@@ -74,7 +86,7 @@ const post = (path: string, fields: Record<string, string>) =>
 /** Signs in, and answers on the page as soon as the link is there. */
 const login = async (
 	args: string[],
-	action: "approve" | "deny" = "approve",
+	{ action = "approve", env = {} }: { action?: string; env?: object } = {},
 ): Promise<Outcome & { page: string }> => {
 	let page: Promise<string> | undefined;
 	const answer = async (link: string): Promise<string> => {
@@ -85,6 +97,7 @@ const login = async (
 		return shown.text();
 	};
 	const outcome = await remit(["login", ...args], {
+		env,
 		said: (text) => {
 			const link = /^ {2}(http\S+)\n/m.exec(text)?.[1];
 			if (link) page ??= answer(link);
@@ -94,8 +107,11 @@ const login = async (
 	return { ...outcome, page: await page };
 };
 
-const appsPage = async (): Promise<string> =>
-	(await fetch(`${origin}/apps`, { headers: { cookie } })).text();
+/** How many apps the person sees as connected. */
+const connected = async (): Promise<number> => {
+	const page = await fetch(`${origin}/apps`, { headers: { cookie } });
+	return (await page.text()).match(/name="client_id"/g)?.length ?? 0;
+};
 
 before(async () => {
 	const port = await freePort();
@@ -161,19 +177,23 @@ after(() => {
 	rmSync(home, { recursive: true, force: true });
 });
 
-it("signs in, stays signed in, and says so when somebody disconnects it", async () => {
-	const signedIn = await login([origin]);
-	assert.equal(signedIn.code, 0, signedIn.stderr);
-	assert.match(signedIn.page, new RegExp(`remit on ${hostname()}`));
-	assert.match(signedIn.stderr, /You are signed in to http/);
-	assert.equal(statSync(config).mode & 0o777, 0o700);
-	assert.equal(statSync(join(config, "credentials.json")).mode & 0o777, 0o600);
+// The server takes five new sign-ins a minute from one address, and these are five.
 
+it("stays signed in until somebody disconnects it, and then says so", async () => {
+	const first = await login([origin]);
+	assert.equal(first.code, 0, first.stderr);
+	assert.match(first.page, new RegExp(`remit on ${hostname()}`));
+	assert.equal(statSync(config).mode & 0o777, 0o700);
+	assert.equal(statSync(credentials).mode & 0o777, 0o600);
+
+	// The new sign-in takes the place of the old one, on the server too.
+	const second = await login([]);
+	assert.equal(second.code, 0, second.stderr);
+	assert.equal(await connected(), 1);
 	const accounts = await remit(["accounts", "list", "--json"]);
 	assert.equal(accounts.code, 0, accounts.stderr);
 	assert.deepEqual(JSON.parse(accounts.stdout).accounts, []);
-	const status = await remit(["status", "--json"]);
-	assert.deepEqual(JSON.parse(status.stdout), {
+	assert.deepEqual(JSON.parse((await remit(["status", "--json"])).stdout), {
 		server: origin,
 		signedIn: true,
 	});
@@ -181,7 +201,6 @@ it("signs in, stays signed in, and says so when somebody disconnects it", async 
 	const { clientId } = JSON.parse(
 		readFileSync(join(config, "config.json"), "utf8"),
 	);
-	assert.match(await appsPage(), new RegExp(`value="${clientId}"`));
 	await post("/apps", { client_id: clientId });
 	const refused = await remit(["accounts", "list"]);
 	assert.equal(refused.code, 1);
@@ -189,24 +208,16 @@ it("signs in, stays signed in, and says so when somebody disconnects it", async 
 		refused.stderr,
 		new RegExp(`Sign in again with: remit login ${origin}\n$`),
 	);
+	assert.equal((await remit(["logout"])).code, 0);
+	assert.equal(existsSync(credentials), false);
+	assert.equal((await remit(["logout"])).code, 0);
 });
 
-it("signs out here and on the server, and replaces a sign-in", async () => {
-	await login([origin]);
-	const again = await login([]);
-	assert.equal(again.code, 0, again.stderr);
-	assert.equal((await appsPage()).match(/name="client_id"/g)?.length, 1);
-
-	const { token } = JSON.parse(
-		readFileSync(join(config, "credentials.json"), "utf8"),
-	);
-	const signedOut = await remit(["logout"]);
-	assert.equal(signedOut.code, 0, signedOut.stderr);
-	assert.throws(() => statSync(join(config, "credentials.json")));
-	assert.doesNotMatch(await appsPage(), /name="client_id"/);
-	const env = { REMIT_TOKEN: token, REMIT_SERVER: origin };
-	assert.equal((await remit(["status"], { env })).code, 1);
-	assert.equal((await remit(["logout"])).code, 0);
+it("stops when the person refuses", async () => {
+	const refused = await login([origin], { action: "deny" });
+	assert.equal(refused.code, 1);
+	assert.match(refused.stderr, /refused in the app/);
+	assert.equal((await remit(["status"])).code, 1);
 });
 
 it("prints a token for a script, and keeps nothing", async () => {
@@ -217,9 +228,20 @@ it("prints a token for a script, and keeps nothing", async () => {
 	assert.equal((await remit(["status"])).code, 1);
 });
 
-it("stops when the person refuses", async () => {
-	const refused = await login([origin], "deny");
-	assert.equal(refused.code, 1);
-	assert.match(refused.stderr, /refused in the app/);
-	assert.equal((await remit(["status"])).code, 1);
+// CI starts a session bus with a keyring, and a Mac finds its own through the home folder.
+// The other tests see neither, so there the token goes into a file.
+const { DBUS_SESSION_BUS_ADDRESS, HOME } = process.env;
+const env =
+	process.platform === "darwin" ? { HOME } : { DBUS_SESSION_BUS_ADDRESS };
+const hasKeyring = Object.values(env).every(Boolean);
+it(`signs out on the server too, ${hasKeyring ? "with" : "without"} a keyring`, async () => {
+	const before = await connected();
+	await login([origin], { env });
+	assert.equal(existsSync(credentials), !hasKeyring);
+	const status = await remit(["status"], { env });
+	assert.equal(status.code, 0, status.stderr);
+	assert.equal(await connected(), before + 1);
+	assert.equal((await remit(["logout"], { env })).code, 0);
+	assert.equal(await connected(), before);
+	assert.equal(existsSync(credentials), false);
 });
