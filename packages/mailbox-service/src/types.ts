@@ -218,6 +218,8 @@ export interface ImapMessage {
 	internalDate: Date;
 	size: number;
 	envelope?: ImapEnvelope;
+	/** The message has more addresses than are read, so `envelope` holds the first. */
+	areAddressesCut?: boolean;
 	/**
 	 * References header from RFC 2822.
 	 * Contains Message-IDs of ancestor messages, with the first being the thread root.
@@ -243,10 +245,13 @@ export interface MailboxSyncResult {
 	unsyncedMailboxIds: string[];
 }
 
+/** A message that changed, and the mod-sequence of that change. */
+export type ImapChange = Pick<ImapMessage, "uid" | "modseq">;
+
 /** What CHANGEDSINCE returned. */
-export interface ImapChangedMessages {
-	messages: ImapMessage[];
-	/** False when a row came back unusable, so a change exists that `messages` does not hold. */
+export interface ImapChanges {
+	changes: ImapChange[];
+	/** False when a row came back unusable, so a change exists that `changes` does not hold. */
 	complete: boolean;
 }
 
@@ -282,15 +287,16 @@ export interface IImapConnection {
 	 */
 	supportsCondstore(): boolean;
 	/**
-	 * FETCH every message in the open mailbox whose MODSEQ is strictly greater
-	 * than `sinceModseq` (RFC 7162 CHANGEDSINCE) — both messages that arrived
-	 * and messages whose metadata changed. Requires a mailbox to be open.
+	 * The UID and MODSEQ of every message in the open mailbox whose MODSEQ is
+	 * strictly greater than `sinceModseq` (RFC 7162 CHANGEDSINCE) — both messages
+	 * that arrived and messages whose metadata changed. Requires a mailbox to be
+	 * open.
 	 *
 	 * Throws when CONDSTORE is unavailable: the underlying client drops the
 	 * modifier in that case, which would silently turn the call into a fetch of
 	 * the entire mailbox.
 	 */
-	fetchMessagesChangedSince(sinceModseq: bigint): Promise<ImapChangedMessages>;
+	fetchChangedSince(sinceModseq: bigint): Promise<ImapChanges>;
 	/**
 	 * Cheap envelope-only pass for the UIDVALIDITY cursor rebuild (#1272): UID
 	 * + ENVELOPE + size + INTERNALDATE for every UID, no BODYSTRUCTURE, no flags,

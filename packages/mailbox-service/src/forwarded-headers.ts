@@ -1,13 +1,23 @@
 import type { AddressObject } from "mailparser";
 import { parseMail } from "./body-parse.js";
 
-export interface ForwardedHeaders {
-	from?: string;
-	to?: string;
-	cc?: string;
-	subject?: string;
-	date?: string;
+const ADDRESS_HEADERS = ["from", "to", "cc"] as const;
+
+/** How long all headers of a forwarded message may be together. */
+const HEADER_BLOCK_BYTES = 256 * 1024;
+
+const HEADERS = [...ADDRESS_HEADERS, "subject", "date"] as const;
+
+type ForwardedHeader = (typeof HEADERS)[number];
+
+export interface ForwardedHeaders
+	extends Partial<Record<ForwardedHeader, string>> {
+	/** The headers that are too long to read. */
+	leftOut: readonly ForwardedHeader[];
 }
+
+/** What there is to say about a forwarded message that is too large to read. */
+export const NO_HEADERS_READ: ForwardedHeaders = { leftOut: HEADERS };
 
 const addressText = (
 	addresses: AddressObject | AddressObject[] | undefined,
@@ -34,12 +44,19 @@ const headerBlock = (source: Buffer): Buffer => {
 export const forwardedHeaders = async (
 	source: Buffer,
 ): Promise<ForwardedHeaders> => {
-	const { from, to, cc, subject, date } = await parseMail(headerBlock(source));
+	const block = headerBlock(source);
+	if (block.length > HEADER_BLOCK_BYTES) return NO_HEADERS_READ;
+	const { from, to, cc, subject, date, headers, headerLines } =
+		await parseMail(block);
 	return {
 		from: addressText(from),
 		to: addressText(to),
 		cc: addressText(cc),
 		subject,
 		date: date?.toISOString(),
+		leftOut: ADDRESS_HEADERS.filter(
+			(name) =>
+				!headers.has(name) && headerLines.some(({ key }) => key === name),
+		),
 	};
 };

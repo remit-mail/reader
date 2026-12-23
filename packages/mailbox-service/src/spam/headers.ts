@@ -15,7 +15,8 @@ export const headerValue = (
 	headers.find((header) => header.name.toLowerCase() === name.toLowerCase())
 		?.value;
 
-const ADDRESS = /([^\s<>"@,;:]+@([a-z0-9.-]+\.[a-z0-9-]+))/i;
+/** Starts where a word starts. */
+const ADDRESS = /(?<![^\s<>"@,;:])([^\s<>"@,;:]+@([a-z0-9.-]+\.[a-z0-9-]+))/i;
 
 /** The first mailbox of an address header: display name, address and domain. */
 export const parseAddressHeader = (

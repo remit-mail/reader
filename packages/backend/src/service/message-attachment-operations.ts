@@ -17,6 +17,7 @@ import { logger } from "@remit/logger";
 import {
 	type ForwardedHeaders,
 	forwardedHeaders,
+	NO_HEADERS_READ,
 	ownedMessages,
 	readStoredParts,
 } from "@remit/mailbox-service";
@@ -98,8 +99,7 @@ const textIn = (
 export type AttachmentContent =
 	| ({
 			kind: "Message";
-			/** Absent when the forwarded message is too large to read them from. */
-			headers?: ForwardedHeaders;
+			headers: ForwardedHeaders;
 			attachments: AttachmentSummary[];
 	  } & Pick<MessageTextResponse, "source" | "text">)
 	| { kind: "Text"; text: string }
@@ -176,7 +176,7 @@ export const openAttachmentFor = async (
 		if (inside.length > 0) {
 			return {
 				kind: "Message",
-				...(content && { headers: await forwardedHeaders(content) }),
+				headers: content ? await forwardedHeaders(content) : NO_HEADERS_READ,
 				...(await wholeText(inside, read, config.textMemoryBytes)),
 				attachments: attachmentsOf(inside),
 			};

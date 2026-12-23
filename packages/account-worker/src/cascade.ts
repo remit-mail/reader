@@ -187,7 +187,7 @@ export const enumerateCascadeEntities = async (
 				messageIds.push(message.messageId);
 				entities.push({
 					entityType: "Message",
-					key: { messageId: message.messageId },
+					key: { accountConfigId, messageId: message.messageId },
 				});
 
 				collectMessageChildEntities(

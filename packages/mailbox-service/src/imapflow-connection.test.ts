@@ -392,10 +392,7 @@ describe("ImapFlowConnection CONDSTORE (reader#20)", () => {
 	it("refuses CHANGEDSINCE without CONDSTORE rather than fetching the whole mailbox", async () => {
 		const connection = buildCondstoreConnection({ enabled: new Set() });
 
-		await assert.rejects(
-			() => connection.fetchMessagesChangedSince(500n),
-			/CONDSTORE/,
-		);
+		await assert.rejects(() => connection.fetchChangedSince(500n), /CONDSTORE/);
 	});
 
 	it("passes the mod-sequence through as a BigInt over the whole UID space", async () => {
@@ -416,13 +413,14 @@ describe("ImapFlowConnection CONDSTORE (reader#20)", () => {
 			],
 		});
 
-		const { messages } = await connection.fetchMessagesChangedSince(500n);
+		const { changes } = await connection.fetchChangedSince(500n);
 
 		assert.deepStrictEqual(record, [
 			{ range: "1:*", options: { uid: true, changedSince: 500n } },
 		]);
-		assert.strictEqual(messages[0].modseq, "18446744073709551615");
-		assert.deepStrictEqual(messages[0].flags, ["\\Seen"]);
+		assert.deepStrictEqual(changes, [
+			{ uid: 7, modseq: "18446744073709551615" },
+		]);
 	});
 });
 

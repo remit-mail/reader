@@ -17,7 +17,7 @@ import {
 	type DeletionCapabilities,
 	getDeletionCapabilities,
 } from "../deletion-capabilities.js";
-import type { AccountFanoutEvent } from "../events.js";
+import type { AccountFanoutEvent, AccountFinalizeEvent } from "../events.js";
 import { processAccountFanoutEvent } from "../process.js";
 import { processAccountDelete } from "./account-delete.js";
 import { processAccountExport } from "./account-export.js";
@@ -37,11 +37,13 @@ export const processAccountFanout = async (
 	deps: ProcessAccountFanoutDeps,
 ): Promise<void> => {
 	const services = deps.services ?? (await getCascadeServices());
+	const enqueueFinalize = (body: AccountFinalizeEvent): Promise<void> =>
+		deps.queues.accountFinalize.send({ body });
 
 	if (event.type === "AccountDataPurge") {
 		await processAccountDataPurge(event, log, {
 			services,
-			queue: deps.queues.accountPurgeDelete,
+			enqueueFinalize,
 		});
 		return;
 	}
@@ -67,8 +69,7 @@ export const processAccountFanout = async (
 	await processAccountDelete(event, log, {
 		services,
 		signOut: deps.signOut ?? (await getDeletionCapabilities()).signOut,
-		enqueueFinalize: (finalizeEvent) =>
-			deps.queues.accountFinalize.send({ body: finalizeEvent }),
+		enqueueFinalize,
 	});
 };
 

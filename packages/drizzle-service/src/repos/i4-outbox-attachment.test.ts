@@ -5,12 +5,14 @@ import { createSqliteRepositories } from "../sqlite-repositories.js";
 import { createTestDb, randomId } from "../test-db.js";
 import { sharedDatabases } from "../test-sqlite.js";
 import type { OutboxAttachmentRepo } from "./i4-outbox-attachment.js";
+import type { OutboxMessageRepo } from "./i4-outbox-message.js";
 import { messageObjectsInMemory } from "./message-objects.js";
 
 const CAP = { maxTotalBytes: 1000, maxCount: 3, nowSeconds: 1_000_000 };
 
 let harness: Awaited<ReturnType<typeof createTestDb>>;
 let repo: OutboxAttachmentRepo;
+let messages: OutboxMessageRepo;
 
 const input = (
 	accountConfigId: string,
@@ -31,11 +33,12 @@ const input = (
 
 before(async () => {
 	harness = await createTestDb();
-	repo = createSqliteRepositories(
-		sharedDatabases(harness),
-		NODE_SQLITE_LIMITS,
-		messageObjectsInMemory(),
-	).outboxAttachment;
+	({ outboxAttachment: repo, outboxMessage: messages } =
+		createSqliteRepositories(
+			sharedDatabases(harness),
+			NODE_SQLITE_LIMITS,
+			messageObjectsInMemory(),
+		));
 });
 
 after(async () => {
@@ -174,6 +177,39 @@ describe("OutboxAttachmentRepo.markStored", () => {
 			null,
 		);
 	});
+});
+
+describe("the message a file is added to", () => {
+	for (const [status, moves] of [
+		["draft", true],
+		["failed", true],
+		["queued", false],
+		["sending", false],
+	] as const) {
+		test(`${moves ? "changes with" : "is left to the worker by"} every step of the file at ${status}`, async () => {
+			const cfg = randomId();
+			const { outboxMessageId } = await messages.create({
+				accountId: "acc-1",
+				accountConfigId: cfg,
+				fromAddress: "me@example.com",
+				toAddresses: ["them@example.com"],
+				messageIdValue: "m1@example.com",
+				status,
+			});
+			const file = input(cfg, outboxMessageId, 10);
+			const { outboxAttachmentId } = file;
+			for (const step of [
+				() => repo.reserve(file, CAP),
+				() => repo.renew(file, CAP),
+				() => repo.markStored(cfg, outboxAttachmentId, 10, CAP),
+			]) {
+				const before = await messages.get(cfg, outboxMessageId);
+				await step();
+				const { updatedAt } = await messages.get(cfg, outboxMessageId);
+				assert.strictEqual(updatedAt > before.updatedAt, moves);
+			}
+		});
+	}
 });
 
 describe("OutboxAttachmentRepo deletion", () => {
