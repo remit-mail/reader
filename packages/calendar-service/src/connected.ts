@@ -40,8 +40,8 @@ export const selfIn = (
 
 /**
  * Whether an event sits in a connected calendar that isn't its organizer. Such
- * an event takes the person's answer and a delete, and no other edit. One
- * without an organizer is the calendar's own.
+ * an event takes the person's answer, and a delete of one date or of the whole
+ * event, and no other edit. One without an organizer is the calendar's own.
  */
 export const organizedElsewhere = (
 	collection: Pick<CalendarCollectionItem, "source" | "remoteCalendarId">,
