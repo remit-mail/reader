@@ -95,7 +95,6 @@ const writeFeed = async (
 	);
 };
 
-/** A feed that is stored in several parts. */
 describe("readSubscriptionUrl", () => {
 	it("reads webcal as the same address over https", () => {
 		const url = readSubscriptionUrl(
