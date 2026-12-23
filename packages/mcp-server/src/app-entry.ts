@@ -40,6 +40,7 @@ export {
 	type SignIn,
 } from "./auth/authorization-server.js";
 export {
+	type McpDatabase,
 	type McpSqliteDatabase,
 	type McpUserTables,
 	mcpDatabase,

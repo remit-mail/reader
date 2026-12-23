@@ -321,20 +321,6 @@ export const createMcpPages = ({
 		const form = await request.formData();
 		const userCode = formString(form, "user_code");
 		const approve = formString(form, "action") === "approve";
-		const claimed = await authRoutes.claimDeviceCode(request.headers, userCode);
-		if (!claimed.ok)
-			return deviceView(
-				{
-					kind: "enter",
-					userCode,
-					error: pageError(
-						await failureOf(claimed),
-						"Use the new code shown by the CLI if pairing expired.",
-					),
-				},
-				claimed.status,
-			);
-		await claimed.body?.cancel();
 		const response = await authRoutes.decideDeviceCode(
 			request.headers,
 			userCode,

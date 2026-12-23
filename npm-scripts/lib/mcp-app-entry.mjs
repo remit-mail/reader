@@ -14,6 +14,7 @@ export const FORBIDDEN_PACKAGES = [
 export const ALLOWED = new Set([
 	"@remit/auth-service/constants",
 	"@remit/auth-service/verifier",
+	"@remit/drizzle-service/batch",
 	"@remit/drizzle-service/schema-sets/mcp",
 ]);
 
