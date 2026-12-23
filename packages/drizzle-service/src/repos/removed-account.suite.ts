@@ -6,6 +6,7 @@ import {
 	ConnectionState,
 	OutboxMessageStatus,
 } from "@remit/domain-enums";
+import { sql } from "drizzle-orm";
 import type { SqliteStores } from "../databases.js";
 import { randomId } from "../id.js";
 import * as appTables from "../schema-sets/app.js";
@@ -14,9 +15,11 @@ import {
 	composeSqliteRepositories,
 	type SqliteRepositories,
 } from "../sqlite-repositories.js";
+import { statementsOfMigration } from "../test-shipped-sqlite-schema.js";
 import type { OpenTestStores } from "../test-stores.js";
 import { runDrizzleCascadeDelete } from "./cascade-delete.js";
 import { messageObjectsInMemory } from "./message-objects.js";
+import { dropSettingsOfGoneFolders } from "./removed-account.js";
 
 const log = { info: () => {} };
 
@@ -225,6 +228,21 @@ export const removedAccountSuite = (open: OpenTestStores): void => {
 				log,
 			);
 
+		const migrate = async (): Promise<void> => {
+			for (const statement of statementsOfMigration(
+				"app",
+				"empty_removed_mailboxes",
+			)) {
+				await stores.app.db.run(sql.raw(statement));
+			}
+			for (const statement of statementsOfMigration(
+				"mail",
+				"drop_rows_without_owner",
+			)) {
+				await stores.mail.db.run(sql.raw(statement));
+			}
+		};
+
 		test("nothing in any table, once the purge is done", async () => {
 			const accountConfigId = randomId();
 			const kept = await seedMailbox(accountConfigId, "kept");
@@ -283,6 +301,7 @@ export const removedAccountSuite = (open: OpenTestStores): void => {
 
 			await repos.account.markRemoved(removed.accountId, Date.now() + 1);
 			await purge(removed.accountId, removed.mailboxId);
+			await migrate();
 
 			assert.equal(await everything(), before);
 		});
@@ -310,5 +329,55 @@ export const removedAccountSuite = (open: OpenTestStores): void => {
 				[kept.accountId],
 			);
 		});
+
+		for (const { title, sibling } of [
+			{ title: "with another mailbox beside it", sibling: true },
+			{ title: "that was the only one", sibling: false },
+		]) {
+			test(`only a bare row for a mailbox ${title}, removed before the migration`, async () => {
+				const accountConfigId = randomId();
+				const kept = sibling
+					? await seedMailbox(accountConfigId, "kept")
+					: undefined;
+				const removed = await seedMailbox(accountConfigId, SECRET);
+				await put(
+					accountConfigId,
+					"DefaultInvitationSenderAccountId",
+					removed.accountId,
+				);
+				await importOf(accountConfigId, [
+					{ accountId: removed.accountId, tag: SECRET },
+				]);
+				await repos.account.update(removed.accountId, {
+					deletedAt: Date.now() + 1,
+					isActive: false,
+				});
+				await invitationOf(accountConfigId, removed.accountId, SECRET);
+				await folderEntriesOf(removed.mailboxId);
+				await repos.mailbox.delete(removed.accountId, removed.mailboxId);
+				await stores.mail.db.delete(mailTables.outboxMessages);
+
+				await migrate();
+				if (kept) await dropSettingsOfGoneFolders(stores, accountConfigId);
+
+				const left = await everything();
+				assert.ok(!left.includes(SECRET), left);
+				assert.ok(!left.includes(removed.mailboxId), left);
+				const [bare] = await repos.account.get([removed.accountId]);
+				assert.equal(bare?.imapHost, "");
+				assert.equal(left.split(removed.accountId).length, 2, left);
+				const [imported] =
+					await repos.configImport.listByAccountConfig(accountConfigId);
+				assert.equal(imported?.state, ConfigImportState.Complete);
+				if (!kept) return;
+				const [stillThere] = await repos.account.get([kept.accountId]);
+				assert.equal(stillThere?.passwordHash, "kept-password");
+				assert.equal(
+					(await repos.accountSetting.listByAccountConfig(accountConfigId))
+						.length,
+					5,
+				);
+			});
+		}
 	});
 };
