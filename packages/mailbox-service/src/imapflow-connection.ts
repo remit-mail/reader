@@ -168,6 +168,18 @@ export const convertSearchCriteria = (
 };
 
 /**
+ * imapflow's own way to send a command, which has no type. It throws on NO and
+ * BAD, except on a NO that says some messages no longer exist: it takes that for
+ * a partial FETCH, whatever the command was, and resolves.
+ */
+interface ImapExec {
+	exec(
+		command: string,
+		attributes: [],
+	): Promise<{ response: { command: string }; next: () => void }>;
+}
+
+/**
  * ImapFlow-based IMAP connection
  *
  * Drop-in replacement for ImapConnection using the ImapFlow library.
@@ -1282,6 +1294,19 @@ export class ImapFlowConnection {
 
 		if (!client) {
 			throw new Error("Not connected to IMAP server");
+		}
+
+		// RFC 3501 6.3.10: STATUS is no check for new mail in the open folder.
+		// Dovecot answers it with the counts of its last refresh, and NOOP is a
+		// refresh. Not CLOSE, which can erase mail marked \Deleted, and not
+		// imapflow's noop(), which hides a refusal: an old count of 0 is enough
+		// to delete a folder that holds mail.
+		if (this.currentMailbox === mailboxPath) {
+			const refreshed = await (client as ImapFlow & ImapExec).exec("NOOP", []);
+			refreshed.next();
+			if (refreshed.response.command.toUpperCase() !== "OK") {
+				throw new Error(`The mail server refused to refresh ${mailboxPath}`);
+			}
 		}
 
 		const status = await client.status(mailboxPath, query);
