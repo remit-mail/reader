@@ -11,7 +11,6 @@ import type {
 	OutboxAttachmentItem,
 	OutboxMessageItem,
 } from "@remit/data-ports";
-import { ForbiddenError } from "@remit/data-ports/errors";
 import { writtenAboveSignature } from "@remit/data-ports/quoted-message";
 import { OutboxAttachmentRejectionReason } from "@remit/domain-enums";
 import type {
@@ -70,23 +69,26 @@ export const toOutboxMessageResponse = (
 	updatedAt: item.updatedAt,
 });
 
+const senderOf = async (
+	client: RemitClient<never>,
+	accountConfigId: string,
+	accountId: string,
+) => {
+	const account = unwrap(
+		ownedAccount(await client.account.get(accountId), accountConfigId, "act"),
+	);
+	return { accountId, fromAddress: account.email };
+};
+
 export const createOutboxMessageFor = async (
 	client: RemitClient<"smtp">,
 	config: ApiConfig,
 	accountConfigId: string,
 	input: CreateOutboxMessageInput,
 ): Promise<OutboxMessageResponse> => {
-	const account = await client.account.get(input.accountId);
-	if (account.accountConfigId !== accountConfigId) {
-		throw new ForbiddenError(
-			`Account ${input.accountId} not in account config`,
-		);
-	}
-
 	const message = {
-		accountId: input.accountId,
+		...(await senderOf(client, accountConfigId, input.accountId)),
 		accountConfigId,
-		fromAddress: account.email,
 		toAddresses: input.toAddresses,
 		ccAddresses: input.ccAddresses,
 		bccAddresses: input.bccAddresses,
@@ -163,17 +165,6 @@ export const getOutboxMessageFor = async (
 	);
 };
 
-const senderOf = async (
-	client: RemitClient<never>,
-	accountConfigId: string,
-	accountId: string,
-) => {
-	const account = unwrap(
-		ownedAccount(await client.account.get(accountId), accountConfigId, "act"),
-	);
-	return { accountId, fromAddress: account.email };
-};
-
 export const updateOutboxMessageFor = async (
 	client: RemitClient<"smtp">,
 	config: ApiConfig,
@@ -189,6 +180,7 @@ export const updateOutboxMessageFor = async (
 			...(input.accountId !== undefined && {
 				sender: await senderOf(client, accountConfigId, input.accountId),
 			}),
+			attachmentIds: input.attachmentIds,
 			toAddresses: input.toAddresses,
 			ccAddresses: input.ccAddresses,
 			bccAddresses: input.bccAddresses,

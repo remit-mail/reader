@@ -508,6 +508,7 @@ export class OutboxAttachmentService {
 		accountConfigId: string,
 		accountId: string,
 		outboxMessageId: string,
+		keepIds?: readonly string[],
 	): Promise<void> => {
 		const held = await this.attachments.listByOutboxMessage(
 			accountConfigId,
@@ -515,7 +516,9 @@ export class OutboxAttachmentService {
 		);
 		// One at a time, so only one file is in memory.
 		for (const item of held) {
-			if (item.state === "Stored") await this.moveToAccount(item, accountId);
+			if (item.state !== "Stored") continue;
+			if (keepIds && !keepIds.includes(item.outboxAttachmentId)) continue;
+			await this.moveToAccount(item, accountId);
 		}
 	};
 

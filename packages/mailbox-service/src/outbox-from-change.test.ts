@@ -190,4 +190,23 @@ describe("changing the account a draft is sent from", () => {
 
 		assert.equal((await current()).accountId, draft.accountId);
 	});
+
+	it("goes through when the edit removes the file that can't be read", async () => {
+		const file = await reserve();
+		await upload(file);
+		await complete(file);
+		await storage.deleteOutboxAttachments(
+			draft.accountConfigId,
+			draft.accountId,
+			draft.outboxMessageId,
+		);
+
+		const updated = await queue.updateDraft(
+			draft.accountConfigId,
+			draft.outboxMessageId,
+			{ sender: SECOND, attachmentIds: [] },
+		);
+
+		assert.equal(updated.accountId, SECOND.accountId);
+	});
 });

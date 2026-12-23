@@ -62,6 +62,8 @@ export interface CreateDraftInput {
 export interface UpdateDraftInput {
 	/** The account to send from, checked to be the caller's own. */
 	sender?: { accountId: string; fromAddress: string };
+	/** The files the draft keeps; absent keeps them all. The rest is not moved. */
+	attachmentIds?: readonly string[];
 	toAddresses?: string[];
 	ccAddresses?: string[];
 	bccAddresses?: string[];
@@ -277,6 +279,7 @@ export class OutboxQueueService {
 				accountConfigId,
 				sender.accountId,
 				outboxMessageId,
+				input.attachmentIds,
 			);
 		}
 
@@ -365,8 +368,8 @@ export class OutboxQueueService {
 			);
 		}
 
-		// A From change that lost to an earlier send, or raced another one, can
-		// have left a file under the other account.
+		// An upload that completed while From changed can have left its file under
+		// the old account, and removing that account would take it from this send.
 		await this.outboxAttachmentService.moveAllToAccount(
 			accountConfigId,
 			existing.accountId,
