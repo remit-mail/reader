@@ -239,6 +239,28 @@ describe("GET /messages/{messageId}/text", () => {
 		assert.match(refused.body.message, /too large for this server/);
 	});
 
+	it("counts what a character takes in the answer", async (t) => {
+		const config = testApiConfig({ textMemoryBytes: 1024 * 1024 });
+		for (const type of ["text/plain", "text/html"]) {
+			const statuses = [];
+			for (const character of ["a", '"']) {
+				const { messageId, call, land } = await mailIn(
+					t,
+					eml({ "Content-Type": type }, character.repeat(200_000)),
+				);
+				await land();
+				const { status } = await call(
+					"GET",
+					`${messageId}/text`,
+					undefined,
+					config,
+				);
+				statuses.push(status);
+			}
+			assert.deepEqual(statuses, [200, 422], type);
+		}
+	});
+
 	it("gives the text without a link while the mail is in no conversation", async (t) => {
 		const { store, account, messageId, call, land } = await mailIn(t);
 		await land();

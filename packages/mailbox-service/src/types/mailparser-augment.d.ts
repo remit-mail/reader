@@ -10,6 +10,10 @@ declare module "mailparser" {
 	interface Attachment {
 		partId?: string;
 	}
+	interface ParsedMail {
+		/** Set when an HTML part was not converted to text. */
+		textConversionError?: Error;
+	}
 	/**
 	 * Not a mailparser option: mailparser hands its options to its MIME
 	 * splitter, mailsplit, whose `ignoreEmbedded` keeps a message/rfc822 part

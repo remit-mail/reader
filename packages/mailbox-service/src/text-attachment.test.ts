@@ -4,7 +4,6 @@ import { renderablePart } from "@remit/data-ports/message-parts";
 import {
 	mapMessagePartsToContent,
 	materializedSentinelOf,
-	parsePartSource,
 } from "./body-part-mapper.js";
 import { type MimeNode, walkMimeStructure } from "./mime-walker.js";
 import {
@@ -41,15 +40,18 @@ const multipart = (
 const contentsOf = async (
 	parts: Parameters<typeof mapMessagePartsToContent>[0],
 	source: string,
-) =>
-	new Map(
-		(
-			await mapMessagePartsToContent(
-				parts,
-				await parsePartSource(Buffer.from(source)),
-			)
-		).map((pair) => [pair.partPath, pair.content.toString("utf8")]),
-	);
+) => {
+	const contents = new Map<string, string>();
+	for await (const pairs of mapMessagePartsToContent(
+		parts,
+		Buffer.from(source),
+	)) {
+		for (const { partPath, content } of pairs) {
+			contents.set(partPath, content.toString("utf8"));
+		}
+	}
+	return contents;
+};
 
 /**
  * What a client shows and what each file holds, for parts listed in mail order

@@ -25,6 +25,53 @@ describe("parseMessageBody", () => {
 		assert.equal(parsed.subject, "hello");
 	});
 
+	it("gives an HTML mail a text, and leaves the plain text of one that has it", async () => {
+		const html = "Content-Type: text/html\r\n\r\n<h1>Hello</h1><p>there</p>";
+		const both = [
+			"Content-Type: multipart/alternative; boundary=b",
+			"",
+			"--b",
+			"Content-Type: text/plain",
+			"",
+			"as written",
+			"--b",
+			html,
+			"--b--",
+		].join("\r\n");
+
+		assert.equal(
+			(await parseMessageBody(Buffer.from(html))).text,
+			"HELLO\n\nthere",
+		);
+		assert.equal(
+			(await parseMessageBody(Buffer.from(both))).text,
+			"as written",
+		);
+	});
+
+	it("writes the pictures of a mail into its HTML", async () => {
+		const mail = [
+			"Content-Type: multipart/related; boundary=b",
+			"",
+			"--b",
+			"Content-Type: text/html",
+			"",
+			'<img src="cid:one">',
+			"--b",
+			"Content-Type: image/png",
+			"Content-ID: <one>",
+			"Content-Transfer-Encoding: base64",
+			"",
+			"AAAA",
+			"--b--",
+		].join("\r\n");
+
+		assert.equal(
+			(await parseMessageBody(Buffer.from(mail))).html,
+			'<img src="data:image/png;base64,AAAA">',
+		);
+	});
+
 	it("wraps a parser refusal so the catch site can attribute it", async () => {
 		const error = await parseMessageBody(
 			// A source the parser has to reject rather than tolerate.

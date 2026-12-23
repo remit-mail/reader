@@ -82,7 +82,9 @@ export const backfillMessageBody = async (
 /**
  * What a text costs in memory on its way to an answer, measured on Node 26 with
  * markup made to be expensive. A byte costs four: the stored part, the string
- * and the answer. A control character is six bytes in JSON, held twice. Turning
+ * and the answer. A control character is six bytes in JSON, held twice. A line
+ * break, a tab, a quote and a backslash are two, in an answer that takes two bytes
+ * for every character once the text has one outside Latin-1. Turning
  * HTML into something else builds an object for every tag, attribute, word and
  * entity. A quote writes `"` and `>` as entities, in the text and the HTML of the
  * draft.
@@ -90,10 +92,11 @@ export const backfillMessageBody = async (
 const BYTE_COST = 4;
 const CONTROL_COST = 12;
 const CONVERSION_COST = {
-	AsWritten: { tag: 0, attribute: 0, word: 0, escaped: 0 },
-	HtmlToText: { tag: 260, attribute: 160, word: 20, escaped: 0 },
-	Quote: { tag: 260, attribute: 160, word: 70, escaped: 40 },
+	AsWritten: { tag: 0, attribute: 0, word: 0, escaped: 0, doubled: 4 },
+	HtmlToText: { tag: 260, attribute: 160, word: 20, escaped: 0, doubled: 4 },
+	Quote: { tag: 260, attribute: 160, word: 70, escaped: 40, doubled: 0 },
 };
+const DOUBLED = new Set(["\n", "\r", "\t", '"', "\\"]);
 
 export interface TextUse {
 	conversion: keyof typeof CONVERSION_COST;
@@ -105,11 +108,13 @@ const memoryNeeded = (
 	text: string,
 	conversion: TextUse["conversion"],
 ): number => {
-	const { tag, attribute, word, escaped } = CONVERSION_COST[conversion];
+	const { tag, attribute, word, escaped, doubled } =
+		CONVERSION_COST[conversion];
 	let needed = text.length * BYTE_COST;
 	let inTag = false;
 	for (let i = 0; i < text.length; i += 1) {
 		const char = text[i];
+		if (DOUBLED.has(char)) needed += doubled;
 		if (char === '"' || char === ">" || char === "\\") needed += escaped;
 		if (char === "<") {
 			needed += tag;

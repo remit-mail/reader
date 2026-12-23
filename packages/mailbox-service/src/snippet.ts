@@ -6,6 +6,14 @@
  */
 
 import type { ParsedMail } from "mailparser";
+import { withoutTags } from "./html-scan.js";
+
+const startsQuote = (line: string): boolean =>
+	/^>/.test(line) ||
+	/^On .+ wrote:$/i.test(line) ||
+	/^-{3,}\s*Original Message\s*-{3,}$/i.test(line) ||
+	/^_{3,}$/.test(line) || // Outlook separator
+	/^From:(?:(?!Sent:).)*Sent:.*To:/i.test(line); // Outlook forward header
 
 /**
  * Remove quoted reply content from email body.
@@ -17,21 +25,15 @@ import type { ParsedMail } from "mailparser";
  * - Outlook-style underline separators
  */
 export const removeQuotedContent = (text: string): string => {
-	const lines = text.split("\n");
-	const result: string[] = [];
-
-	for (const line of lines) {
-		// Stop at quote indicators
-		if (/^>/.test(line)) break;
-		if (/^On .+ wrote:$/i.test(line)) break;
-		if (/^-{3,}\s*Original Message\s*-{3,}$/i.test(line)) break;
-		if (/^_{3,}$/.test(line)) break; // Outlook separator
-		if (/^From:.*Sent:.*To:/i.test(line)) break; // Outlook forward header
-
-		result.push(line);
+	for (let start = 0; start <= text.length; ) {
+		const lineEnd = text.indexOf("\n", start);
+		const end = lineEnd === -1 ? text.length : lineEnd;
+		if (startsQuote(text.slice(start, end))) {
+			return text.slice(0, Math.max(start - 1, 0));
+		}
+		start = end + 1;
 	}
-
-	return result.join("\n");
+	return text;
 };
 
 const flattenBody = (text: string): string =>
@@ -70,11 +72,7 @@ const emailPlainText = (
 ): string => {
 	if (textContent) return textContent;
 	if (!htmlContent) return "";
-	// Basic HTML tag stripping - for more robust handling, use html-to-text
-	return htmlContent
-		.replace(/<style[^>]*>[\s\S]*?<\/style>/gi, "")
-		.replace(/<script[^>]*>[\s\S]*?<\/script>/gi, "")
-		.replace(/<[^>]+>/g, " ")
+	return withoutTags(htmlContent)
 		.replace(/&nbsp;/g, " ")
 		.replace(/&amp;/g, "&")
 		.replace(/&lt;/g, "<")

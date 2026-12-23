@@ -1,6 +1,7 @@
 import type { QuarantineItem } from "@remit/data-ports";
 import { QuarantineFailureCode } from "@remit/domain-enums";
-import type { ParsedMail } from "mailparser";
+import type { MailParserOptions, ParsedMail } from "mailparser";
+import { htmlToIndexedText } from "./html-text.js";
 
 type FailureCode = QuarantineItem["failureCode"];
 
@@ -48,14 +49,35 @@ const classifyBodyParseFailure = (message: string): FailureCode =>
 		: QuarantineFailureCode.UnreadableBody;
 
 /**
+ * Parse a mail, with the text of an HTML part that has no plain text beside it.
+ * What comes out is in proportion to the mail. So mailparser is told to convert no
+ * HTML, and `textConversionError` then says that there was a part to convert. It
+ * writes no more pictures into the HTML than the mail holds: any other stays a
+ * `cid:` link, which a client resolves by the content id of the part.
+ */
+export const parseMail = async (
+	source: Buffer,
+	options: MailParserOptions = {},
+): Promise<ParsedMail> => {
+	const { simpleParser } = await import("mailparser");
+	const parsed = await simpleParser(source, {
+		...options,
+		maxHtmlLengthToParse: 0,
+		maxInlinedImagesSize: source.length,
+	});
+	const { html, textConversionError, ...mail } = parsed;
+	if (!textConversionError || !html) return parsed;
+	return { ...mail, html, text: htmlToIndexedText(html) };
+};
+
+/**
  * Parse a raw RFC822 body, distinguishing a message defect from everything
  * else. The try block is the parse call alone; nothing that touches storage,
  * the queue or the database may be moved inside it.
  */
 export const parseMessageBody = async (body: Buffer): Promise<ParsedMail> => {
-	const { simpleParser } = await import("mailparser");
 	try {
-		return await simpleParser(body);
+		return await parseMail(body);
 	} catch (error) {
 		throw new BodyParseError(error);
 	}
