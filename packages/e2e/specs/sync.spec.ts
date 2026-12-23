@@ -4,13 +4,15 @@
  * imap-worker's event fan-out, the SQLite writes — is exercised only here, and
  * only from outside.
  */
-import { waitFor } from "../src/api.js";
+import { ApiClient, waitFor } from "../src/api.js";
 import { expect, test } from "../src/fixtures.js";
 import {
 	appendMessages,
 	listServerMailboxes,
 	listServerSubjects,
 } from "../src/imap.js";
+import { provisionIsolatedRun } from "../src/provision.js";
+import { leaveFolderOpen } from "../src/queue.js";
 
 test.describe("Sync", () => {
 	// Global setup waits only for INBOX, so the rest of the folders may still be
@@ -87,5 +89,23 @@ test.describe("Sync", () => {
 			{ timeoutMs: 15_000, what: `the appended message "${subject}"` },
 		);
 		expect(threads.map((thread) => thread.subject)).toContain(subject);
+	});
+
+	// Dovecot counts mail in a folder a connection has open from the last time
+	// that connection looked, and a round skips a folder whose count stood still.
+	test("a message that arrives while the app has the folder open is found by the next round (#1766)", async () => {
+		test.setTimeout(240_000);
+
+		const run = await provisionIsolatedRun("E2E Sync Open Folder");
+		const api = new ApiClient(run);
+		await api.completeSyncRound(run.accountId);
+		await leaveFolderOpen(run.accountId, run.inboxId);
+
+		const subject = `Arrived while the inbox was open ${Date.now()}`;
+		await appendMessages(run.imapUser, [{ subject }]);
+		await api.completeSyncRound(run.accountId);
+
+		const threads = await api.listThreads(run.inboxId);
+		expect(threads.map((thread) => thread.subject)).toEqual([subject]);
 	});
 });

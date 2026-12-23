@@ -24,6 +24,7 @@ export const MESSAGE_MGMT_QUEUE = "remit-message-mgmt";
 /** Where a record that exhausts its redrive budget on that queue ends up. */
 export const MESSAGE_MGMT_DLQ = "remit-message-mgmt-dlq";
 
+/** Where a sync round and a folder create, rename or delete are delivered. */
 export const MAILBOXES_QUEUE = "remit-mailboxes.fifo";
 
 export const BODY_QUEUE = "remit-body";
@@ -112,6 +113,34 @@ export const enqueueBodySync = async (
 			timestamp: Date.now(),
 		}),
 	});
+};
+
+/**
+ * Sync one folder on the connection that serves the sync rounds and the folder
+ * deletes, which leaves the folder open there.
+ *
+ * The self-hosted worker serves every queue over the same connections, so any
+ * folder job does this. The source-built lane runs one process per queue, and
+ * there only a job on the same queue does.
+ */
+export const leaveFolderOpen = async (
+	accountId: string,
+	mailboxId: string,
+): Promise<void> => {
+	const eventId = randomUUID();
+	await sqs("SendMessage", {
+		QueueName: MAILBOXES_QUEUE,
+		MessageGroupId: accountId,
+		MessageDeduplicationId: eventId,
+		MessageBody: JSON.stringify({
+			type: "SYNC_MESSAGES",
+			accountId,
+			mailboxId,
+			eventId,
+			timestamp: Date.now(),
+		}),
+	});
+	await waitForQueueDrained(MAILBOXES_QUEUE);
 };
 
 /**

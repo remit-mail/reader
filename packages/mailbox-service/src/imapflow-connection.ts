@@ -167,6 +167,11 @@ export const convertSearchCriteria = (
 	return result;
 };
 
+/** imapflow's own way to send a command. It throws on NO and BAD, and has no type. */
+interface ImapExec {
+	exec(command: string, attributes: []): Promise<{ next: () => void }>;
+}
+
 /**
  * ImapFlow-based IMAP connection
  *
@@ -1286,8 +1291,13 @@ export class ImapFlowConnection {
 
 		// RFC 3501 6.3.10: STATUS is no check for new mail in the open folder.
 		// Dovecot answers it with the counts of its last refresh, and NOOP is a
-		// refresh. Not CLOSE, which can erase mail marked \Deleted.
-		if (this.currentMailbox === mailboxPath) await client.noop();
+		// refresh. Not CLOSE, which can erase mail marked \Deleted, and not
+		// imapflow's noop(), which hides a refusal: an old count of 0 is enough
+		// to delete a folder that holds mail.
+		if (this.currentMailbox === mailboxPath) {
+			const refreshed = await (client as ImapFlow & ImapExec).exec("NOOP", []);
+			refreshed.next();
+		}
 
 		const status = await client.status(mailboxPath, query);
 		// imapflow answers a server NO and a lost socket alike. Only a

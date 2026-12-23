@@ -23,8 +23,9 @@ const listen = (server: Server): Promise<number> =>
 		});
 	});
 
-const refusingLogin = async (refusal: string) => {
-	const state = { connections: 0 };
+/** Each answer is the server's reply to one command, `TAG` standing for its tag. */
+const imapServer = async (answers: Record<string, string>) => {
+	const state = { connections: 0, commands: [] as string[] };
 	const server = createServer((socket) => {
 		state.connections++;
 		sockets.push(socket);
@@ -37,15 +38,15 @@ const refusingLogin = async (refusal: string) => {
 				const line = buffered.slice(0, end);
 				buffered = buffered.slice(end + 2);
 				const [tag, command] = line.split(" ");
-				const verb = command?.toUpperCase();
+				const verb = command?.toUpperCase() ?? "";
+				state.commands.push(verb);
 				if (verb === "CAPABILITY") {
 					socket.write(`* CAPABILITY IMAP4rev1\r\n${tag} OK done\r\n`);
-				} else if (verb === "LOGIN") {
-					socket.write(`${tag} NO [AUTHENTICATIONFAILED] ${refusal}\r\n`);
 				} else if (verb === "LOGOUT") {
 					socket.end(`* BYE\r\n${tag} OK bye\r\n`);
 				} else {
-					socket.write(`${tag} BAD unknown\r\n`);
+					const answer = answers[verb] ?? "TAG BAD unknown";
+					socket.write(`${answer.replace("TAG", tag)}\r\n`);
 				}
 				end = buffered.indexOf("\r\n");
 			}
@@ -55,6 +56,9 @@ const refusingLogin = async (refusal: string) => {
 	return { port: await listen(server), state };
 };
 
+const refusingLogin = (refusal: string) =>
+	imapServer({ LOGIN: `TAG NO [AUTHENTICATIONFAILED] ${refusal}` });
+
 const closedPort = async (): Promise<number> => {
 	const server = createServer();
 	const port = await listen(server);
@@ -62,7 +66,10 @@ const closedPort = async (): Promise<number> => {
 	return port;
 };
 
-const connectTo = (port: number, transport: ImapTransport = nodeTransport()) =>
+const connectionTo = (
+	port: number,
+	transport: ImapTransport = nodeTransport(),
+) =>
 	new ImapFlowConnection({
 		host: "127.0.0.1",
 		port,
@@ -70,7 +77,10 @@ const connectTo = (port: number, transport: ImapTransport = nodeTransport()) =>
 		credentials: { kind: "password", password: "s3cr3t" },
 		tls: false,
 		transport,
-	}).connect();
+	});
+
+const connectTo = (port: number, transport?: ImapTransport) =>
+	connectionTo(port, transport).connect();
 
 const recordingTransport = (
 	opened: { host: string; port: number; secure: boolean }[],
@@ -126,5 +136,27 @@ describe("ImapFlowConnection.connect() retry policy", () => {
 
 		assert.deepEqual(opened, [{ host: "127.0.0.1", port, secure: false }]);
 		assert.equal(state.connections, 1);
+	});
+});
+
+describe("ImapFlowConnection.readFolderIdentity() on the open folder", () => {
+	it("fails before it asks for the counts when the server refuses the refresh (#1766)", async () => {
+		const { port, state } = await imapServer({
+			LOGIN: "TAG OK done",
+			LIST: '* LIST () "/" Old\r\nTAG OK done',
+			EXAMINE:
+				"* 0 EXISTS\r\n* OK [UIDVALIDITY 7] ok\r\nTAG OK [READ-ONLY] done",
+			NOOP: "TAG NO not now",
+			STATUS: "* STATUS Old (MESSAGES 0 UIDVALIDITY 7)\r\nTAG OK done",
+		});
+		const connection = connectionTo(port);
+		await connection.connect();
+		await connection.openBox("Old");
+
+		await assert.rejects(connection.readFolderIdentity("Old"), {
+			responseStatus: "NO",
+		});
+		assert.ok(state.commands.includes("NOOP"));
+		assert.ok(!state.commands.includes("STATUS"));
 	});
 });
