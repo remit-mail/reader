@@ -75,7 +75,9 @@ const stretchOf = (text: string, at: number): string => {
 	if (at + TEXT_HELD >= text.length) return stretch;
 	const end = stretch.lastIndexOf("\n") + 1 || stretch.lastIndexOf(" ") + 1;
 	if (end > 0) return stretch.slice(0, end);
-	return stretch.isWellFormed() ? stretch : stretch.slice(0, -1);
+	return /[\uD800-\uDBFF]/.test(stretch.slice(-1))
+		? stretch.slice(0, -1)
+		: stretch;
 };
 
 /**
