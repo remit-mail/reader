@@ -404,7 +404,7 @@ export const pickCalendarUpdate = (
  * again from its own stored bytes, which re-projects and re-expands it and
  * bumps the collection's sequence so a syncing client sees the change. The
  * rewrites are one commit. An event that is refused in the new zone keeps the
- * rows of the old one, so it never holds the rest of the calendar back.
+ * rows of the old one.
  */
 export const updateCalendarFor = async (
 	deps: CalendarDeps,

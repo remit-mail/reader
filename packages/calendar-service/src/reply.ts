@@ -20,9 +20,6 @@ import {
  */
 const APPLIED_REPLY_STAMP = "x-remit-reply-stamp";
 
-/** What a write answers when the event has no such occurrence. */
-const NO_SUCH_OCCURRENCE = new Set(["UnknownOccurrence", "NotRecurring"]);
-
 /** What looking an event up in one calendar costs. */
 const LOOKUP_WORK = 1_000;
 
@@ -124,7 +121,10 @@ const targetsOf = async (
 		{},
 	);
 	if (!written.ok) {
-		if (!NO_SUCH_OCCURRENCE.has(written.error.code)) throw new EventRefused();
+		const { code } = written.error;
+		if (code !== "UnknownOccurrence" && code !== "NotRecurring") {
+			throw new EventRefused();
+		}
 		return { calendar: stored, targets: [] };
 	}
 	if (written.value.kind !== "Replace") {
