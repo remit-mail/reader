@@ -59,9 +59,11 @@ UPDATE `config_import` SET `unresolved_refs` = (
 	WHERE `ref`.`value`->>'accountId' NOT IN (
 		SELECT `account_id` FROM `account` WHERE `deleted_at` IS NOT NULL
 	)
-) WHERE `state` = 'Pending';--> statement-breakpoint
+) WHERE `state` = 'Pending'
+	AND `account_config_id` IN (SELECT `account_config_id` FROM `account` WHERE `deleted_at` IS NOT NULL);--> statement-breakpoint
 UPDATE `config_import` SET `state` = 'Complete', `completed_at` = unixepoch() * 1000
-WHERE `state` = 'Pending' AND json_array_length(`unresolved_refs`) = 0;--> statement-breakpoint
+WHERE `state` = 'Pending' AND json_array_length(`unresolved_refs`) = 0
+	AND `account_config_id` IN (SELECT `account_config_id` FROM `account` WHERE `deleted_at` IS NOT NULL);--> statement-breakpoint
 UPDATE `account` SET
 	`username` = '',
 	`email` = '',

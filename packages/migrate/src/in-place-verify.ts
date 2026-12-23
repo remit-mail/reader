@@ -115,6 +115,8 @@ interface TableRule {
 	where?: string;
 }
 
+const OF_A_FOLDER = "mailbox_id IN (SELECT mailbox_id FROM mailbox)";
+
 /**
  * Rows the migration changes on purpose, left out of the row comparison and
  * checked on their own below: clause-less filters are deleted (entities 0043)
@@ -122,32 +124,39 @@ interface TableRule {
  * expunged (mail 0005). `mailbox.cursor_state` is tripped on a folder holding
  * fewer rows than the server reported, so its next sync rebuilds it (mail
  * 0019). A removed mailbox loses its sign-in and settings, also in the copy an
- * import keeps of its file, and so does a folder that is gone
- * (20261223100000_empty_removed_mailboxes).
+ * import keeps of its file (empty_removed_mailboxes), and the rows of a folder
+ * that is gone go too (drop_rows_without_owner).
  */
 const TABLE_RULES: Readonly<Record<string, TableRule>> = {
 	account: { where: "deleted_at IS NULL" },
 	account_setting: {
 		where: `NOT EXISTS (
 			SELECT 1 FROM account a
-			WHERE a.deleted_at IS NOT NULL AND (
-				instr(account_setting.name, '#' || a.account_id) > 0
-				OR account_setting.value->>'value' = a.account_id
-			)
-		) AND NOT (
-			name LIKE 'Mailbox%#%'
-			AND substr(name, instr(name, '#') + 1) NOT IN (
-				SELECT m.mailbox_id FROM mailbox m
-				JOIN account a ON a.account_id = m.account_id
-				WHERE a.deleted_at IS NULL
-			)
+			WHERE a.account_config_id = account_setting.account_config_id
+				AND a.deleted_at IS NOT NULL
+				AND (
+					instr(account_setting.name, '#' || a.account_id) > 0
+					OR account_setting.value->>'value' = a.account_id
+					OR (account_setting.name LIKE 'Mailbox%#%' AND NOT EXISTS (
+						SELECT 1 FROM account kept
+						WHERE kept.account_config_id = a.account_config_id
+							AND kept.deleted_at IS NULL
+					))
+				)
 		)`,
 	},
 	config_import: {
-		except: ["document", "unresolved_refs", "state", "completed_at"],
+		where: `NOT EXISTS (
+			SELECT 1 FROM account a
+			WHERE a.account_config_id = config_import.account_config_id
+				AND a.deleted_at IS NOT NULL
+		)`,
 	},
 	filter: { before: "literal_clauses <> '[]'" },
 	mailbox: { except: ["cursor_state"] },
+	mailbox_attribute_entry: { where: OF_A_FOLDER },
+	mailbox_flag: { where: OF_A_FOLDER },
+	mailbox_special_use_entry: { where: OF_A_FOLDER },
 	thread_message: { except: ["is_deleted"] },
 };
 

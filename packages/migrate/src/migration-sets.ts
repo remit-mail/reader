@@ -3,7 +3,6 @@ import {
 	migrateSqlite,
 	type SqliteHandle,
 } from "@remit/drizzle-service/sqlite";
-import { readMigrationFiles } from "drizzle-orm/migrator";
 import type { SqliteDatabasePaths } from "../../drizzle-service/src/databases.js";
 
 /**
@@ -47,50 +46,12 @@ export type MigrationDatabases = Record<
 	SqliteHandle
 >;
 
-/** The app migration that empties the mailboxes removed before it. */
-const EMPTY_REMOVED_MAILBOXES = "20261223100000_empty_removed_mailboxes";
-
-const hasTable = ({ sqlite }: SqliteHandle, table: string): boolean =>
-	sqlite
-		.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?")
-		.get(table) !== undefined;
-
-/**
- * The part of {@link EMPTY_REMOVED_MAILBOXES} that SQL on one database can't do:
- * a folder's settings carry only the folder's id, and the mail database knows
- * which folders are left. It runs just before that migration and so only once,
- * and again if the migration itself did not commit.
- */
-const dropSettingsOfGoneFolders = (
-	{ app, mail }: MigrationDatabases,
-	root: string,
-): void => {
-	const [set] = MIGRATION_SETS;
-	if (!hasTable(app, set.migrationsTable) || !hasTable(mail, "mailbox")) return;
-	const migration = readMigrationFiles({
-		migrationsFolder: join(root, set.migrationsFolder),
-	}).find(({ name }) => name === EMPTY_REMOVED_MAILBOXES);
-	if (!migration) throw new Error(`no migration ${EMPTY_REMOVED_MAILBOXES}`);
-	const applied = app.sqlite
-		.prepare(`SELECT 1 FROM "${set.migrationsTable}" WHERE hash = ?`)
-		.get(migration.hash);
-	if (applied !== undefined) return;
-	const folders = mail.sqlite.prepare("SELECT mailbox_id AS id FROM mailbox");
-	app.sqlite
-		.prepare(
-			`DELETE FROM account_setting WHERE name LIKE 'Mailbox%#%'
-				AND substr(name, instr(name, '#') + 1) NOT IN (SELECT value->>'id' FROM json_each(?))`,
-		)
-		.run(JSON.stringify(folders.all()));
-};
-
 /** Apply each database's committed migrations, forward only. */
 export const applyMigrationSets = (
 	databases: MigrationDatabases,
 	root: string,
 	log: (database: string) => void,
 ): void => {
-	dropSettingsOfGoneFolders(databases, root);
 	for (const set of MIGRATION_SETS) {
 		log(set.database);
 		migrateSqlite(databases[set.database], {

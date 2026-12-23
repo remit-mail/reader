@@ -4,6 +4,7 @@ import {
 	ConfigImportRefKind,
 	ConfigImportState,
 	ConnectionState,
+	OutboxMessageStatus,
 } from "@remit/domain-enums";
 import { sql } from "drizzle-orm";
 import type { SqliteStores } from "../databases.js";
@@ -164,10 +165,63 @@ export const removedAccountSuite = (open: OpenTestStores): void => {
 			(await contentOf(stores.app, appTables as never)) +
 			(await contentOf(stores.mail, mailTables as never));
 
-		const purge = (accountId: string, mailboxId: string) =>
+		/** An invitation that waits in the outbox, with its scheduling part. */
+		const invitationOf = async (
+			accountConfigId: string,
+			accountId: string,
+			tag: string,
+		): Promise<string> => {
+			const { outboxMessageId } = await repos.outboxMessage.create(
+				{
+					accountConfigId,
+					accountId,
+					fromAddress: `${tag}@example.com`,
+					toAddresses: [`${tag}@example.com`],
+					messageIdValue: `<${randomId()}@example.com>`,
+					status: OutboxMessageStatus.queued,
+				},
+				{
+					calendarObjectId: randomId(),
+					recipient: `${tag}@example.com`,
+					method: "Request",
+					sequence: 0,
+					icalData: tag,
+				},
+			);
+			return outboxMessageId;
+		};
+
+		const folderEntriesOf = async (mailboxId: string): Promise<void> => {
+			await stores.mail.db.insert(mailTables.mailboxSpecialUseEntries).values({
+				mailboxSpecialUseId: randomId(),
+				mailboxId,
+				specialUse: "Sent",
+			});
+			await stores.mail.db.insert(mailTables.mailboxAttributeEntries).values({
+				mailboxAttributeId: randomId(),
+				mailboxId,
+				attributeName: "\\HasChildren",
+			});
+			await stores.mail.db.insert(mailTables.mailboxFlags).values({
+				mailboxFlagId: randomId(),
+				mailboxId,
+				flagName: "x",
+				isPermanent: true,
+			});
+		};
+
+		const purge = (
+			accountId: string,
+			mailboxId: string,
+			outboxMessageIds: string[] = [],
+		) =>
 			runDrizzleCascadeDelete(
 				stores,
 				[
+					...outboxMessageIds.map((outboxMessageId) => ({
+						entityType: "OutboxMessage",
+						key: { outboxMessageId },
+					})),
 					{ entityType: "Mailbox", key: { mailboxId } },
 					{ entityType: "Account", key: { accountId } },
 				],
@@ -180,6 +234,12 @@ export const removedAccountSuite = (open: OpenTestStores): void => {
 				"empty_removed_mailboxes",
 			)) {
 				await stores.app.db.run(sql.raw(statement));
+			}
+			for (const statement of statementsOfMigration(
+				"mail",
+				"drop_rows_without_owner",
+			)) {
+				await stores.mail.db.run(sql.raw(statement));
 			}
 		};
 
@@ -205,10 +265,18 @@ export const removedAccountSuite = (open: OpenTestStores): void => {
 				updatedAt: 0,
 			});
 
+			const [listed, unlisted] = [
+				await invitationOf(accountConfigId, removed.accountId, SECRET),
+				await invitationOf(accountConfigId, removed.accountId, SECRET),
+			];
+			await folderEntriesOf(removed.mailboxId);
+
 			await repos.account.markRemoved(removed.accountId, Date.now() + 1);
-			await purge(removed.accountId, removed.mailboxId);
+			await purge(removed.accountId, removed.mailboxId, [listed]);
 
 			const left = await everything();
+			assert.ok(!left.includes(listed), left);
+			assert.ok(!left.includes(unlisted), left);
 			assert.ok(!left.includes(SECRET), left);
 			assert.ok(!left.includes(removed.accountId), left);
 			assert.ok(!left.includes(removed.mailboxId), left);
@@ -223,6 +291,8 @@ export const removedAccountSuite = (open: OpenTestStores): void => {
 				kept.accountId,
 			);
 			await put(accountConfigId, "Theme", "dark");
+			await invitationOf(accountConfigId, kept.accountId, "kept");
+			await folderEntriesOf(kept.mailboxId);
 			await importOf(accountConfigId, [
 				{ accountId: kept.accountId, tag: "kept" },
 			]);
@@ -282,7 +352,10 @@ export const removedAccountSuite = (open: OpenTestStores): void => {
 					deletedAt: Date.now() + 1,
 					isActive: false,
 				});
+				await invitationOf(accountConfigId, removed.accountId, SECRET);
+				await folderEntriesOf(removed.mailboxId);
 				await repos.mailbox.delete(removed.accountId, removed.mailboxId);
+				await stores.mail.db.delete(mailTables.outboxMessages);
 
 				await migrate();
 				if (kept) await dropSettingsOfGoneFolders(stores, accountConfigId);

@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
 import {
 	copyFileSync,
 	existsSync,
@@ -441,6 +442,23 @@ describe("the verification", () => {
 			sqlite.close();
 		}
 	});
+
+	test("fails when an import differs and nobody removed a mailbox", () => {
+		const path = freshPath();
+		seedV0922(path);
+		const sqlite = openFile(path, "create");
+		try {
+			insert(sqlite, "config_import", { import_id: "import-1" });
+			const before = captureBefore(sqlite.sqlite);
+			sqlite.exec("UPDATE config_import SET document = '{}'");
+			assert.throws(
+				() => verifyAfter(sqlite.sqlite, before, "remit.db"),
+				/config_import: 1 rows before and 1 after, and they differ/,
+			);
+		} finally {
+			sqlite.close();
+		}
+	});
 });
 
 describe("refusing a file it cannot migrate safely", () => {
@@ -552,6 +570,11 @@ describe("a mailbox removed before the file is migrated", () => {
 			password_hash: SECRET,
 			deleted_at: 1_700_000_000_000,
 		});
+		insert(handle, "mailbox_special_use_entry", {
+			mailbox_special_use_id: "use-1",
+			mailbox_id: "mbx-removed",
+			special_use: "Sent",
+		});
 		for (const name of settings) {
 			insert(handle, "account_setting", {
 				account_setting_id: name,
@@ -571,7 +594,6 @@ describe("a mailbox removed before the file is migrated", () => {
 			"AccountDisplayName#acc-1",
 			"AccountDisplayName#acc-removed",
 			"MailboxDisplayName#mbx-npm",
-			"MailboxDisplayName#mbx-removed",
 		]);
 
 		migrateSqliteFiles(sameFile(path), ROOT, quiet);
@@ -584,6 +606,7 @@ describe("a mailbox removed before the file is migrated", () => {
 			rows(path, "SELECT password_hash FROM account WHERE deleted_at > 0"),
 			[{ password_hash: null }],
 		);
+		assert.ok(!everyRow(path).includes("mbx-removed"));
 	});
 
 	test("leaves nothing when it was the only one and its folders are still there", () => {
@@ -602,46 +625,49 @@ describe("a mailbox removed before the file is migrated", () => {
 	});
 });
 
-describe("the settings of a folder that is gone", () => {
-	const paths = { app: freshPath(), mail: freshPath(), search: freshPath() };
-	const EMPTY_REMOVED = "20261223100000_empty_removed_mailboxes";
-	const put = (id: string): void => {
-		const app = openFile(paths.app, "open");
-		insert(app, "account_setting", {
-			account_setting_id: id,
-			name: `MailboxDisplayName#${id}`,
-			value: "{}",
-		});
-		app.close();
-	};
-	const settings = (): unknown[] =>
-		rows(
-			paths.app,
-			"SELECT account_setting_id AS id FROM account_setting ORDER BY 1",
-		);
-
-	test("go once, with the migration that empties removed mailboxes", () => {
+describe("the migrate one-shot", () => {
+	test("drops the settings of folders a mailbox removed earlier had", () => {
+		const paths = { app: freshPath(), mail: freshPath(), search: freshPath() };
 		migrateSqliteFiles(paths, ROOT, quiet);
-		const app = openFile(paths.app, "open");
-		app.sqlite
-			.prepare("DELETE FROM __drizzle_migrations_app WHERE name = ?")
-			.run(EMPTY_REMOVED);
-		app.close();
 		const mail = openFile(paths.mail, "open");
 		insert(mail, "mailbox", { mailbox_id: "mbx-kept" });
 		mail.close();
-		put("mbx-kept");
-		put("mbx-gone");
+		const app = openFile(paths.app, "open");
+		insert(app, "account", {
+			account_id: "acc-removed",
+			account_config_id: "cfg-1",
+			synced_services: "[]",
+			deleted_at: 1,
+		});
+		for (const mailboxId of ["mbx-kept", "mbx-gone"]) {
+			insert(app, "account_setting", {
+				account_setting_id: mailboxId,
+				account_config_id: "cfg-1",
+				name: `MailboxDisplayName#${mailboxId}`,
+				value: "{}",
+			});
+		}
+		app.close();
 
-		migrateSqliteFiles(paths, ROOT, quiet);
-		assert.deepEqual(settings(), [{ id: "mbx-kept" }]);
+		execFileSync(
+			process.execPath,
+			["--import", "tsx", join(import.meta.dirname, "run-migrate.ts")],
+			{
+				cwd: ROOT,
+				env: {
+					...process.env,
+					DATA_BACKEND: "sqlite",
+					SQLITE_APP_DB_PATH: paths.app,
+					SQLITE_MAIL_DB_PATH: paths.mail,
+					SQLITE_SEARCH_DB_PATH: paths.search,
+				},
+			},
+		);
 
-		put("mbx-gone-later");
-		migrateSqliteFiles(paths, ROOT, quiet);
-		assert.deepEqual(settings(), [
-			{ id: "mbx-gone-later" },
-			{ id: "mbx-kept" },
-		]);
+		assert.deepEqual(
+			rows(paths.app, "SELECT account_setting_id AS id FROM account_setting"),
+			[{ id: "mbx-kept" }],
+		);
 	});
 });
 

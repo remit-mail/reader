@@ -1,3 +1,4 @@
+import { inArray } from "drizzle-orm";
 import { getTableConfig } from "drizzle-orm/sqlite-core";
 import type { SqliteBatchItem } from "../batch.js";
 import { NODE_SQLITE_LIMITS } from "../bound-parameters.js";
@@ -16,6 +17,12 @@ import { messagePlacementMoveTable } from "../schema/i4-message-placement-move.j
 import { outboxMessageTable } from "../schema/i4-outbox-message.js";
 import { syncWarningTable } from "../schema/sync-warning.js";
 import { threadMessageTable } from "../schema/thread-message.js";
+import {
+	mailboxAttributeTable,
+	mailboxFlagTable,
+	mailboxSpecialUseTable,
+	outboxSchedulingPartTable,
+} from "../schema.js";
 import * as mailTables from "../schema-sets/mail.js";
 import { SearchIndex } from "../search/thread-message-search.js";
 import { inList, pairInList } from "./in-list.js";
@@ -124,6 +131,13 @@ export const runDrizzleCascadeDelete = async (
 
 	const mailboxIds = (grouped.get("Mailbox") ?? []).map((k) => k.mailboxId);
 	if (mailboxIds.length > 0) {
+		for (const table of [
+			mailboxSpecialUseTable,
+			mailboxAttributeTable,
+			mailboxFlagTable,
+		]) {
+			items.push(mail.delete(table).where(inList(table.mailboxId, mailboxIds)));
+		}
 		items.push(
 			mail
 				.delete(syncWarningTable)
@@ -140,6 +154,13 @@ export const runDrizzleCascadeDelete = async (
 		(k) => k.outboxMessageId,
 	);
 	if (outboxMessageIds.length > 0) {
+		items.push(
+			mail
+				.delete(outboxSchedulingPartTable)
+				.where(
+					inList(outboxSchedulingPartTable.outboxMessageId, outboxMessageIds),
+				),
+		);
 		items.push(
 			mail
 				.delete(outboxMessageTable)
@@ -184,8 +205,20 @@ export const runDrizzleCascadeDelete = async (
 	if (accountIds.length > 0) {
 		// Deleted set-wise by account rather than from an enumerated key, the way
 		// message subtrees are: once the account row is gone, nothing leads to a
-		// row that is left here.
+		// row that is left here. A scheduling part holds no account id, so it goes
+		// before the outbox rows that lead to it.
 		items.push(
+			mail
+				.delete(outboxSchedulingPartTable)
+				.where(
+					inArray(
+						outboxSchedulingPartTable.outboxMessageId,
+						mail
+							.select({ outboxMessageId: outboxMessageTable.outboxMessageId })
+							.from(outboxMessageTable)
+							.where(inList(outboxMessageTable.accountId, accountIds)),
+					),
+				),
 			...ACCOUNT_KEYED_MAIL_TABLES.map(({ table, accountId }) =>
 				mail.delete(table).where(inList(accountId, accountIds)),
 			),
