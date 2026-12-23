@@ -4,6 +4,7 @@ import {
 	buildQuotedBlock,
 	cleanQuotedHtml,
 	type QuotedSourceBody,
+	writtenAboveSignature,
 } from "./quoted-message.js";
 
 const envelope = {
@@ -44,6 +45,23 @@ describe("the quoted original a reply carries", () => {
 			buildQuotedBlock("reply", envelope, text("x"), { locale: "en-US" }).text,
 			/UTC|GMT/,
 		);
+	});
+});
+
+describe("a signature", () => {
+	it("stands under what was written, behind the mark mail clients cut at", () => {
+		assert.deepEqual(writtenAboveSignature("Yes.", "Dana\n<Sales>"), {
+			text: "Yes.\n\n-- \nDana\n<Sales>",
+			html: "<p>Yes.</p><p></p><p>-- </p><p>Dana</p><p>&lt;Sales&gt;</p>",
+		});
+		assert.equal(writtenAboveSignature("", "Dana").text, "-- \nDana");
+	});
+
+	it("leaves no mark when the account has none", () => {
+		assert.deepEqual(writtenAboveSignature("Yes.", ""), {
+			text: "Yes.",
+			html: "<p>Yes.</p>",
+		});
 	});
 });
 

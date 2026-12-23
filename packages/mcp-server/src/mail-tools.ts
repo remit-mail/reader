@@ -64,7 +64,7 @@ const WRITE = {
 const DELETE = { ...WRITE, destructiveHint: true } as const;
 
 const MAY_HAVE_ARRIVED =
-	"An unfiled message may already have arrived, or has. Tell the user why (lastError) and ask before it goes out a second time.";
+	"An unfiled message may already have arrived. Tell the user why (lastError) and ask before it goes out a second time.";
 
 /** A sent message leaves the outbox once it is filed, so its id stops working. */
 const orGone = (error: unknown) => {

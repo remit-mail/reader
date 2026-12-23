@@ -35,6 +35,7 @@ import { testApiConfig } from "../config/test-config.js";
 import { handleError } from "../error.js";
 import { formatResponse } from "../response.js";
 import type { RemitClient } from "../service/data-client.js";
+import { upsertAccountSignature } from "./account-signature.js";
 import { MessageOperations } from "./message.js";
 
 const SUB = "sub-message-draft";
@@ -266,6 +267,39 @@ describe("a draft made from a mail", () => {
 		);
 		assert.equal((await drafts()).length, 1);
 		assert.deepEqual(sends.sent, []);
+	});
+
+	it("carries the signature of the account it goes out from, above the quote", async () => {
+		const messageId = await arrive();
+		const { accountId: _, ...settings } = account;
+		const second = await store.account.create(settings);
+		await upsertAccountSignature(
+			store.accountSetting,
+			accountConfigId,
+			account.accountId,
+			{ plainText: "First account" },
+		);
+		await upsertAccountSignature(
+			store.accountSetting,
+			accountConfigId,
+			second.accountId,
+			{ plainText: "Second account" },
+		);
+
+		const { body } = await draft(messageId, {
+			kind: "Reply",
+			textBody: "Yes.",
+			accountId: second.accountId,
+		});
+
+		assert.match(
+			body.textBody,
+			/^Yes\.\n\n-- \nSecond account\n\nOn .+ wrote:\n/,
+		);
+		assert.match(
+			body.htmlBody,
+			/^<p>Yes\.<\/p><p><\/p><p>-- <\/p><p>Second account<\/p><p>On /,
+		);
 	});
 
 	it("forwards to whom it is told, outside the thread and without files", async () => {
