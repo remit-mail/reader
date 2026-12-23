@@ -292,6 +292,49 @@ describe("a move or delete that fails halfway", () => {
 		});
 	}
 
+	/** Runs `action` once the undo is written, before the service goes on. */
+	const afterUndo = (action: () => Promise<unknown>) => {
+		const undo = store.message.transitionPlacement;
+		store.message.transitionPlacement = async (...args) => {
+			store.message.transitionPlacement = undo;
+			const undone = await undo.apply(store.message, args);
+			await action();
+			return undone;
+		};
+	};
+	const rowCannotBeRead = async () => beforeNext(store.message, "get", fail);
+
+	for (const [name, next] of [
+		["the row can't be read after the undo", rowCannotBeRead],
+		[
+			"Empty Trash marks the mail after the undo",
+			async () => {
+				capture.answer(async () => ({}));
+				await service().emptyTrash(account.accountConfigId, account.accountId);
+			},
+		],
+		[
+			"the undo reports an error and the row can't be read",
+			async () => {
+				await rowCannotBeRead();
+				await fail();
+			},
+		],
+	] as const) {
+		it(`answers a move out of Trash with an error when ${name}`, async () => {
+			await world();
+			const messageId = await rowIn(trash as MailboxItem, 5);
+			capture.answer(async () => {
+				afterUndo(next);
+				throw new Error("queue down");
+			});
+
+			await assert.rejects(change("move", messageId), /queue down/);
+
+			assert.equal((await listing(messageId))?.mailboxId, trash?.mailboxId);
+		});
+	}
+
 	it("sends the deletes that were marked before one failed", async () => {
 		await world();
 		const messageIds = [await rowIn(inbox, 1), await rowIn(inbox, 2)];

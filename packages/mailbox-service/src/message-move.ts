@@ -50,8 +50,8 @@ import { restoreSourcePlacement } from "./restore-source-placement.js";
  * What a delete batch left alone: a row whose placement changed between the
  * read that decided this delete and the mark that recorded it, which belongs to
  * whoever changed it (docs/architecture/imap-mutations.md R3), a row already in
- * Trash that the caller did not ask to erase, and a row that is back where it
- * was after its delete failed. Named because the
+ * Trash that the caller did not ask to erase, and a row whose delete failed
+ * and was undone. Named because the
  * client removed it optimistically, and a row that reappears unexplained is a
  * failure the user cannot act on.
  */
@@ -85,19 +85,20 @@ interface MarkedRow {
 }
 
 /**
- * Where a row is after undoing its mark. `Elsewhere`: another process settled
- * it. `Stuck`: it still carries the mark, and no event is on its way.
+ * What became of a move or delete after undoing its mark. `Done`: another
+ * process carried it out or took it over. `Stuck`: the row still carries the
+ * mark, and no event is on its way.
  */
 type HandBack =
-	| { state: "Back" }
-	| { state: "Elsewhere" }
+	| { state: "NotDone" }
+	| { state: "Done" }
 	| { state: "Stuck"; fault: unknown };
 
-/** A move that failed while its message is not back where it was. */
+/** A move that failed on the way, while the message leaves its folder after all. */
 class MoveNotUndoneError extends AggregateError {
 	constructor(
 		readonly moved: MovedMessage,
-		readonly state: "Elsewhere" | "Stuck",
+		readonly state: "Done" | "Stuck",
 		faults: unknown[],
 	) {
 		super(
@@ -674,7 +675,7 @@ export class MessageMoveService {
 								mailboxId: event.destinationMailboxId,
 							},
 			});
-			if (undone.state === "Back") refused.push(event.messageId);
+			if (undone.state === "NotDone") refused.push(event.messageId);
 			if (undone.state === "Stuck") {
 				delayedMessageIds.push(event.messageId);
 				faults.push(undone.fault);
@@ -820,7 +821,7 @@ export class MessageMoveService {
 				},
 				movedByRemit: message.movedByRemit,
 			});
-			if (undone.state === "Back") throw fault;
+			if (undone.state === "NotDone") throw fault;
 			throw new MoveNotUndoneError(
 				moved,
 				undone.state,
@@ -899,7 +900,7 @@ export class MessageMoveService {
 
 	/**
 	 * Move multiple messages to another mailbox. A failure ends the batch. It
-	 * throws only when every message is back where it was: otherwise the caller
+	 * throws only when no message leaves its folder: otherwise the caller
 	 * has to learn which ones left and where each one came from.
 	 *
 	 * @param messageIds - Messages to move
@@ -1505,15 +1506,26 @@ export class MessageMoveService {
 	};
 
 	/**
-	 * Undo a mark whose event will not be sent. The row read afterwards decides
-	 * the answer, not an error on the way: the undo commits before it brings the
-	 * search index up to date, so it can fail with the message back in place.
+	 * Undo a mark whose event will not be sent. An undo that worked is the
+	 * answer: another request may mark the row right after it, and that is not
+	 * this request's change. Only an undo that did not work needs the row read,
+	 * which also shows an undo that committed before it failed.
+	 *
+	 * A row that can't be read counts as not done. A person who hears that a
+	 * message left Trash while it is still there loses it to Empty Trash.
 	 */
 	private handBack = async (
 		accountConfigId: string,
 		{ messageId, sourceMailboxId, uid, mark, movedByRemit }: MarkedRow,
 	): Promise<HandBack> => {
-		const undoFaults = await restoreSourcePlacement(
+		const logFault = (error: unknown): void => {
+			this.log.error(
+				{ messageId, error },
+				"Undoing a move or delete that failed did not go as it should",
+			);
+		};
+		const undoFaults: unknown[] = [];
+		const isRestored = await restoreSourcePlacement(
 			{ messageService: this.messageService },
 			{
 				messageId,
@@ -1524,28 +1536,42 @@ export class MessageMoveService {
 				expected: { ...mark, uid },
 			},
 		).then(
-			(): unknown[] => [],
-			(fault: unknown) => [fault],
-		);
-		const undone = await this.messageService.get([messageId]).then(
-			([row]): HandBack => {
-				if (
-					row?.status === MessageStatus.active &&
-					row.mailboxId === sourceMailboxId &&
-					row.uid === uid
-				) {
-					return { state: "Back" };
-				}
-				return undoFaults.length > 0
-					? { state: "Stuck", fault: asOneFault(undoFaults) }
-					: { state: "Elsewhere" };
+			(outcome) => outcome === "restored",
+			(fault: unknown) => {
+				undoFaults.push(fault);
+				logFault(fault);
+				return false;
 			},
-			(fault: unknown): HandBack => ({
-				state: "Stuck",
-				fault: asOneFault([...undoFaults, fault]),
-			}),
 		);
-		if (undone.state !== "Back") return undone;
+		if (!isRestored) {
+			const read = await this.messageService.get([messageId]).then(
+				([row]) => ({ row }),
+				(fault: unknown) => ({ fault }),
+			);
+			if ("fault" in read) {
+				logFault(read.fault);
+				return { state: "NotDone" };
+			}
+			const { row } = read;
+			const isMarked =
+				row?.status === mark.status &&
+				row.abandonedMutation === mark.abandonedMutation &&
+				row.mailboxId === mark.mailboxId &&
+				row.uid === uid;
+			if (isMarked && undoFaults.length > 0) {
+				return { state: "Stuck", fault: asOneFault(undoFaults) };
+			}
+			const isDone =
+				mark.status === MessageStatus.deleting
+					? !row || isMarked
+					: row?.mailboxId === mark.mailboxId;
+			if (isDone) return { state: "Done" };
+			const isBack =
+				row?.status === MessageStatus.active &&
+				row.mailboxId === sourceMailboxId &&
+				row.uid === uid;
+			if (!isBack) return { state: "NotDone" };
+		}
 
 		const refresh = async (): Promise<void> => {
 			if (movedByRemit) {
@@ -1558,14 +1584,7 @@ export class MessageMoveService {
 				),
 			);
 		};
-		const logStale = (error: unknown): void => {
-			this.log.error(
-				{ messageId, error },
-				"The message is back where it was, but what follows from its folder is not up to date",
-			);
-		};
-		undoFaults.forEach(logStale);
-		await refresh().catch(logStale);
-		return undone;
+		await refresh().catch(logFault);
+		return { state: "NotDone" };
 	};
 }
