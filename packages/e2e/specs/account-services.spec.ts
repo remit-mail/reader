@@ -1,7 +1,7 @@
 import { expect, test } from "../src/fixtures.js";
 
 test.describe("What an account syncs", () => {
-	test("the API refuses calendar on an IMAP account, and settings offers it no switch", async ({
+	test("the API refuses calendar on an IMAP account, and settings offers it no calendar", async ({
 		api,
 		page,
 		run,
@@ -21,8 +21,9 @@ test.describe("What an account syncs", () => {
 		await expect(
 			page.getByRole("button", { name: "Manage" }).first(),
 		).toBeVisible({ timeout: 30_000 });
+		await expect(page.getByRole("switch", { name: "Calendar" })).toHaveCount(0);
 		await expect(
-			page.getByRole("switch", { name: "Sync calendar" }),
+			page.getByRole("button", { name: /^Add .+ Calendar$/ }),
 		).toHaveCount(0);
 	});
 });
