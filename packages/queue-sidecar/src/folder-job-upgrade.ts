@@ -7,8 +7,10 @@ const FOLDER_JOB_QUEUE = "remit-mailboxes.fifo";
 /**
  * The queue takes any body, so SQLite selects and rewrites: a body it cannot
  * read is no old job, and nothing here can throw on it and stop the start.
+ * SQLite reads JSON up to a NUL, which the worker cannot, so a NUL counts too.
  */
-const UPGRADED_BODY = sql<string | null>`CASE WHEN json_valid(body) THEN
+const UPGRADED_BODY = sql<string | null>`CASE
+	WHEN json_valid(body) AND instr(body, char(0)) = 0 THEN
 	CASE WHEN
 		(body ->> '$.type' IN ('MESSAGE_MOVE', 'MESSAGE_COPY')
 			AND body ->> '$.schemaVersion' IS NULL)

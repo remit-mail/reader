@@ -163,12 +163,10 @@ export const handleMessageCopy = async (
 		);
 	};
 
-	const destination = await findMailboxRow(
-		mailboxService,
-		accountId,
-		destinationMailboxId,
-	);
-	if (destination.kind === "gone") {
+	const findDestination = () =>
+		findMailboxRow(mailboxService, accountId, destinationMailboxId);
+
+	const settleDestinationGone = async (): Promise<void> => {
 		const reconciled = await messageService.deleteIfPlacement(
 			newMessageId,
 			copyPlacement,
@@ -184,6 +182,10 @@ export const handleMessageCopy = async (
 			},
 			"Skipping MESSAGE_COPY: destination mailbox no longer exists (deleted); optimistic copy row reconciled away",
 		);
+	};
+
+	if ((await findDestination()).kind === "gone") {
+		await settleDestinationGone();
 		return;
 	}
 
@@ -226,6 +228,13 @@ export const handleMessageCopy = async (
 					? original.uid
 					: 0;
 
+			// Asked again: a rename runs on another queue and can land while the
+			// credentials are resolved.
+			const destination = await findDestination();
+			if (destination.kind === "gone") {
+				await settleDestinationGone();
+				return;
+			}
 			const destinationMailboxPath = destination.mailbox.fullPath;
 
 			// The copy row carries the source's envelope, size and content hash, so

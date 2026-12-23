@@ -53,7 +53,7 @@ const jobs = [
 		"not JSON",
 		"null",
 		// SQLite reads this one up to the NUL and calls it valid. JSON.parse throws.
-		'{"type":"SYNC_MAILBOXES"}\0',
+		'{"type":"MESSAGE_MOVE","accountId":"account-7","uid":15}\0',
 	].map((body) => ({
 		name: `the opaque body ${JSON.stringify(body)}`,
 		stored: body,

@@ -143,6 +143,32 @@ describe("a message copy", () => {
 		assert.deepEqual(await a.w.threadRows(a.copyId), []);
 	});
 
+	it("copies to the folder's current path when a rename lands while the credentials are resolved", async () => {
+		const a = await arrange();
+		const { accountId } = a.w.account;
+		const { secrets } = a.w.client;
+		const client = {
+			...a.w.client,
+			secrets: {
+				...secrets,
+				decrypt: async (payload: Parameters<typeof secrets.decrypt>[0]) => {
+					await a.w.imap.connection().renameMailbox("Projects", "Plans");
+					await a.w.client.mailbox.update(accountId, a.projectsId, {
+						fullPath: "Plans",
+					});
+					return secrets.decrypt(payload);
+				},
+			},
+		} as World["client"];
+
+		await handleMessageCopy(a.event, a.w.ctx({ client }), 1);
+
+		const [copyUid] = a.w.imap.uids("Plans", a.messageIdHeader);
+		assert.ok(copyUid);
+		assert.equal(a.w.imap.hasFolder("Projects"), false);
+		assert.equal((await a.w.row(a.copyId))?.uid, copyUid);
+	});
+
 	it("settles on the copy this event made when the server sends no COPYUID", async () => {
 		const a = await arrange({ olderCopyInProjects: true });
 		a.w.imap.uidplus = false;

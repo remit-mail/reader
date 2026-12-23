@@ -337,14 +337,9 @@ export const handleMessageMove = async (
 		);
 	};
 
-	// The source folder can be deleted between enqueue and this sync, leaving
-	// a queued event pointing at a gone row. The lookup then throws
-	// NotFoundError forever, and on the account's per-group FIFO that head
-	// message stalls the whole pipeline (issues #287, #289, #290). A deleted
-	// source mailbox makes the move moot, but not the row: left `moving`, it
-	// names the destination with a uid from a folder that no longer exists,
-	// and nothing else settles it. It is reconciled away, and the destination
-	// resync re-projects the message if the MOVE did land there.
+	// Nothing is left to move, and there is no folder to put the row back in. An
+	// earlier attempt may have landed, so the destination is synced: that lists
+	// the mail if it is there.
 	if (source.kind === "gone") {
 		const reconciled = await messageService.deleteIfPlacement(messageId, {
 			status: message.status,
