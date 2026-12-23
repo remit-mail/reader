@@ -99,14 +99,15 @@ let lastRefused = "";
 /**
  * Whether a TZID is the name of a zone this platform can be asked about.
  *
- * The platform's list leaves out `UTC` and the other names of a zone, such as
+ * The platform's list leaves out `UTC` and other names of a zone, such as
  * `Asia/Kolkata` beside `Asia/Calcutta`, so `Intl` is asked for those. It also
  * takes old short names, and reads `BST` as Dhaka and `AST` as Anchorage, so a
- * name without a region stays unknown. Such a name, a Windows zone name or a
+ * name without a region stays unknown, except `UTC` and `GMT`. Such a name, a Windows zone name or a
  * typo is a resource to read in the next fallback, never a crashed write.
  */
 const isKnownZone = (timeZone: string): boolean => {
-	if (timeZone === "UTC" || LISTED_ZONES.has(timeZone)) return true;
+	if (timeZone === "UTC" || timeZone === "GMT") return true;
+	if (LISTED_ZONES.has(timeZone)) return true;
 	if (!timeZone.includes("/") || timeZone === lastRefused) return false;
 	try {
 		clockIn(timeZone);
@@ -303,3 +304,19 @@ export const dtEndTzid = (component: ICAL.Component): string =>
 	component.hasProperty("dtend")
 		? tzidOf(component.getFirstProperty("dtend"))
 		: dtStartTzid(component);
+
+/**
+ * How long an event lasts. ical.js subtracts the clocks as written when the
+ * resource doesn't define the zone of the start, which is wrong for an end in
+ * another zone.
+ */
+export const durationOf = (component: ICAL.Component): ICAL.Duration => {
+	const event = new ICAL.Event(component);
+	const zone = undefinedZoneOf(component);
+	const endZone = dtEndTzid(component);
+	if (zone === "" || endZone === zone) return event.duration;
+	const end = resolveTime(event.endDate, endZone, "");
+	if (end.certainty !== ZoneCertainty.Explicit) return event.duration;
+	const start = resolveTime(event.startDate, zone, "");
+	return ICAL.Duration.fromSeconds((end.instantMs - start.instantMs) / 1000);
+};

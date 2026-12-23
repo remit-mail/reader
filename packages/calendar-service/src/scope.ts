@@ -2,14 +2,24 @@ import { RecurrenceScope } from "@remit/domain-enums";
 import ICAL from "ical.js";
 import { applyEventFields, type CalendarEventFields } from "./build.js";
 import { type CalendarResult, calendarFailure } from "./errors.js";
-import { CALENDAR_WINDOW_MAX_STEPS, overridesBySlot } from "./expand.js";
+import {
+	CALENDAR_WINDOW_MAX_STEPS,
+	occurrenceTimes,
+	overridesBySlot,
+} from "./expand.js";
 import {
 	type ParsedCalendar,
 	parseCalendar,
 	serializeCalendar,
 } from "./parse.js";
 import { hasRecurrence } from "./project.js";
-import { dtStartTzid, resolveTime, toUtcIso, tzidOf } from "./time.js";
+import {
+	dtStartTzid,
+	durationOf,
+	resolveTime,
+	toUtcIso,
+	tzidOf,
+} from "./time.js";
 import { type CalendarWork, nextDate, refusing, ruleIterator } from "./work.js";
 
 export type RecurrenceScopeValue =
@@ -49,7 +59,7 @@ interface FoundOccurrence {
 	slot: ICAL.Time;
 	slotUtc: string;
 	/** The occurrence as the series produces it; absent when only an override names the slot. */
-	details: ReturnType<ICAL.Event["getOccurrenceDetails"]> | null;
+	details: ReturnType<typeof occurrenceTimes> | null;
 	/** Position in the rule's own sequence, `-1` when the rule never reaches it. */
 	index: number;
 	override: ICAL.Component | null;
@@ -81,6 +91,9 @@ const setTimeValue = (
 	const existing = component.getFirstProperty(name);
 	if (existing) {
 		existing.setValue(time);
+		// An end can have another zone than the start, which this time is in.
+		if (time.isDate || tzid === "") existing.removeParameter("tzid");
+		else existing.setParameter("tzid", tzid);
 		return;
 	}
 	component.addProperty(timeProperty(name, time, tzid));
@@ -121,14 +134,20 @@ export const findOccurrence = (
 	while (next && index < CALENDAR_WINDOW_MAX_STEPS) {
 		const slot = resolveTime(next, masterStartTzid, collectionTimezone);
 		if (slot.isoUtc === targetUtc) {
+			const override = overrideBySlot.get(slot.isoUtc);
 			return {
 				ok: true,
 				value: {
 					slot: next.clone(),
 					slotUtc: slot.isoUtc,
-					details: event.getOccurrenceDetails(next),
+					details: occurrenceTimes(
+						event,
+						next,
+						override,
+						durationOf(calendar.master),
+					),
 					index,
-					override: overrideBySlot.get(slot.isoUtc) ?? null,
+					override: override ?? null,
 				},
 			};
 		}
@@ -356,7 +375,7 @@ const seriesShape = (master: ICAL.Component): SeriesShape | null => {
 		start: start.clone(),
 		tzid: dtStartTzid(master),
 		rule: rule instanceof ICAL.Recur ? rule.clone() : null,
-		durationSeconds: new ICAL.Event(master).duration.toSeconds(),
+		durationSeconds: durationOf(master).toSeconds(),
 	};
 };
 
@@ -709,7 +728,7 @@ const followSlots = (
 			start instanceof ICAL.Time &&
 			instantOf(start, dtStartTzid(override)) ===
 				instantOf(recurrenceId, tzidOf(property)) &&
-			new ICAL.Event(override).duration.toSeconds() === before.durationSeconds;
+			durationOf(override).toSeconds() === before.durationSeconds;
 		replaceTime(override, "recurrence-id", slot, after.tzid);
 		if (!untouched) continue;
 		const end = slot.clone();
@@ -933,7 +952,7 @@ const scopedUpdate = async (
 
 	const tzid = dtStartTzid(tail.value.master);
 	const tailEnd = occurrence.slot.clone();
-	tailEnd.addDuration(new ICAL.Event(tail.value.master).duration);
+	tailEnd.addDuration(durationOf(tail.value.master));
 	setTimeValue(tail.value.master, "dtstart", occurrence.slot, tzid);
 	if (tail.value.master.hasProperty("dtend")) {
 		setTimeValue(tail.value.master, "dtend", tailEnd, tzid);

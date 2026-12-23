@@ -729,6 +729,46 @@ const replaced = (
 	return write.value.icalData;
 };
 
+describe("a series that ends in another zone than it starts in", () => {
+	for (const scope of [RecurrenceScope.This, RecurrenceScope.Following]) {
+		for (const end of [
+			"DTEND:20260301T120000Z",
+			"DTEND;TZID=Europe/Amsterdam:20260301T130000",
+		]) {
+			it(`keeps its length under scope=${scope} with ${end}`, async () => {
+				const write = await applyScopedUpdate(
+					await read(
+						series(
+							"DTSTART;TZID=Asia/Tokyo:20260301T200000",
+							end,
+							"RRULE:FREQ=DAILY;COUNT=3",
+						),
+					),
+					"Europe/Amsterdam",
+					input(scope, "2026-03-02T11:00:00Z"),
+					{ summary: "Stand-up (changed)" },
+				);
+
+				assert.ok(write.ok);
+				assert.ok(write.value.kind !== "Delete");
+				const changed =
+					write.value.kind === "Split"
+						? write.value.following
+						: write.value.icalData;
+				const { occurrences } = expandCalendar(
+					await read(changed),
+					"Europe/Amsterdam",
+				);
+				assert.equal(
+					occurrences.find(({ startAt }) => startAt === "2026-03-02T11:00:00Z")
+						?.endAt,
+					"2026-03-02T12:00:00Z",
+				);
+			});
+		}
+	}
+});
+
 describe("a whole-series edit to another day", () => {
 	it("moves a weekly rule's weekday with a Monday series moved to Tuesday", async () => {
 		const calendar = await read(

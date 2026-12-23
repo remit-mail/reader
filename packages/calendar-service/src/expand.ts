@@ -10,6 +10,7 @@ import {
 import {
 	dtEndTzid,
 	dtStartTzid,
+	durationOf,
 	resolveTime,
 	toUtcIso,
 	tzidOf,
@@ -115,35 +116,40 @@ export const overridesBySlot = (
 };
 
 /**
- * What ical.js gets wrong in a series whose zone the resource names and doesn't
- * define, because it reads that series on a clock without a zone: a date taken
- * out in UTC, and an end in another zone than the start.
+ * The dates taken out of a series in another zone than its own. ical.js skips
+ * an EXDATE by its text, and misses these when the resource doesn't define the
+ * zone of the series.
  */
-const readAcrossZones = ({
-	master,
-}: ParsedCalendar): { removed: Set<string>; lengthMs: number | null } => {
+const removedAcrossZones = (master: ICAL.Component): Set<string> => {
 	const removed = new Set<string>();
-	const zone = undefinedZoneOf(master);
-	if (zone === "") return { removed, lengthMs: null };
+	if (undefinedZoneOf(master) === "") return removed;
 	for (const property of master.getAllProperties("exdate")) {
 		for (const value of property.getValues()) {
-			if (!(value instanceof ICAL.Time)) continue;
-			if (value.zone !== ICAL.Timezone.utcTimezone) continue;
-			removed.add(resolveTime(value, "", "").isoUtc);
+			if (!(value instanceof ICAL.Time) || value.isDate) continue;
+			const { isoUtc, certainty } = resolveTime(value, tzidOf(property), "");
+			if (certainty === ZoneCertainty.Explicit) removed.add(isoUtc);
 		}
 	}
-	const end = master.getFirstPropertyValue("dtend");
-	const endZone = dtEndTzid(master);
-	if (!(end instanceof ICAL.Time) || endZone === zone) {
-		return { removed, lengthMs: null };
-	}
-	const { instantMs, certainty } = resolveTime(end, endZone, "");
-	const start = resolveTime(new ICAL.Event(master).startDate, zone, "");
-	return {
-		removed,
-		lengthMs:
-			certainty === ZoneCertainty.Explicit ? instantMs - start.instantMs : null,
-	};
+	return removed;
+};
+
+/**
+ * When one date of a series starts and ends. A changed date says so itself:
+ * ical.js looks it up by the text of its slot, and misses one in another zone.
+ */
+export const occurrenceTimes = (
+	event: ICAL.Event,
+	slot: ICAL.Time,
+	override: ICAL.Component | undefined,
+	duration: ICAL.Duration,
+): { startDate: ICAL.Time; endDate: ICAL.Time } => {
+	if (override) return new ICAL.Event(override);
+	const details = event.getOccurrenceDetails(slot);
+	// Another item is a change to this date and all after it.
+	if (details.item !== event) return details;
+	const endDate = slot.clone();
+	endDate.addDuration(duration);
+	return { startDate: slot, endDate };
 };
 
 /** The window a walk collects occurrences in, and what bounds the walk. */
@@ -195,7 +201,8 @@ const walkOccurrences = (
 	const plain = { ...master, endTzid: master.startTzid };
 	const pay = ({ display }: OccurrenceSource): void =>
 		calendar.work.spend(calendar.occurrenceWork + display.summary.length);
-	const { removed, lengthMs } = readAcrossZones(calendar);
+	const removed = removedAcrossZones(calendar.master);
+	const duration = durationOf(calendar.master);
 	const occurrences: CalendarOccurrenceInput[] = [];
 	const claimed = new Set<string>();
 	const iterator = event.iterator();
@@ -224,20 +231,24 @@ const walkOccurrences = (
 		if (slot.instantMs >= bounds.fromMs) {
 			// An overridden slot hands back the override's own DTSTART and DTEND, so
 			// the zones to read them in are the override's.
-			const source = overrideBySlot.get(slot.isoUtc) ?? plain;
+			const override = overrideBySlot.get(slot.isoUtc);
+			const source = override ?? plain;
 			pay(source);
-			const details = event.getOccurrenceDetails(next);
-			const occurrence = occurrenceOf(
-				collectionTimezone,
-				slot.isoUtc,
-				source,
-				details.startDate,
-				details.endDate,
+			const { startDate, endDate } = occurrenceTimes(
+				event,
+				next,
+				override?.component,
+				duration,
 			);
-			if (source === plain && lengthMs !== null) {
-				occurrence.endAt = toUtcIso(slot.instantMs + lengthMs);
-			}
-			occurrences.push(occurrence);
+			occurrences.push(
+				occurrenceOf(
+					collectionTimezone,
+					slot.isoUtc,
+					source,
+					startDate,
+					endDate,
+				),
+			);
 			lastIteratedStart = occurrences[occurrences.length - 1]?.startAt ?? "";
 		}
 		next = nextDate(iterator);

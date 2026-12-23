@@ -119,13 +119,26 @@ describe("expandCalendar", () => {
 		}
 	});
 
-	it("reads a removed date and an end in another zone than the series", async () => {
+	it("reads an end and the dates removed or changed in another zone than the series", async () => {
 		const expansion = await expand(
-			singleEvent(
+			ical(
+				"BEGIN:VCALENDAR",
+				"VERSION:2.0",
+				"BEGIN:VEVENT",
+				"UID:daily@example.com",
 				"DTSTART;TZID=Asia/Tokyo:20260301T200000",
 				"DTEND:20260301T120000Z",
-				"RRULE:FREQ=DAILY;COUNT=3",
+				"RRULE:FREQ=DAILY;COUNT=5",
 				"EXDATE:20260302T110000Z",
+				"EXDATE;TZID=Europe/Amsterdam:20260303T120000",
+				"END:VEVENT",
+				"BEGIN:VEVENT",
+				"UID:daily@example.com",
+				"RECURRENCE-ID:20260304T110000Z",
+				"DTSTART;TZID=Asia/Tokyo:20260304T220000",
+				"DTEND;TZID=Asia/Tokyo:20260304T230000",
+				"END:VEVENT",
+				"END:VCALENDAR",
 			),
 		);
 
@@ -133,17 +146,19 @@ describe("expandCalendar", () => {
 			expansion.occurrences.map(({ startAt, endAt }) => [startAt, endAt]),
 			[
 				["2026-03-01T11:00:00Z", "2026-03-01T12:00:00Z"],
-				["2026-03-03T11:00:00Z", "2026-03-03T12:00:00Z"],
+				["2026-03-04T13:00:00Z", "2026-03-04T14:00:00Z"],
+				["2026-03-05T11:00:00Z", "2026-03-05T12:00:00Z"],
 			],
 		);
 	});
 
-	it("knows a zone by every name with a region, and by no short name", async () => {
+	it("knows a zone by every name with a region, and no short name but UTC and GMT", async () => {
 		const inCalendarZone = "2026-03-02T01:00:00Z";
 		for (const [zone, startAt] of [
 			["Asia/Kolkata", "2026-03-01T14:30:00Z"],
 			["Europe/Kyiv", "2026-03-01T18:00:00Z"],
 			["UTC", "2026-03-01T20:00:00Z"],
+			["GMT", "2026-03-01T20:00:00Z"],
 			["BST", inCalendarZone],
 			["IST", inCalendarZone],
 			["AST", inCalendarZone],

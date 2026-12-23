@@ -73,7 +73,7 @@ const timeProperty = (
 		}
 	}
 	// In UTC one time stays right without its zone, and a series doesn't.
-	if (recurs && timeZone !== undefined && !known && timeZone !== "GMT") {
+	if (recurs && timeZone !== undefined && !known) {
 		throw new Error(`no such time zone for ${name}: "${timeZone}"`);
 	}
 	property.setValue(ICAL.Time.fromJSDate(new Date(instant), true));
