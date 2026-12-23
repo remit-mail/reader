@@ -264,7 +264,7 @@ describe("updateFilter", () => {
 			document: {},
 		});
 		assert.ok(started);
-		await store.configImport.end(started.importId, [
+		await started.end([
 			{
 				kind: ConfigImportRefKind.FilterAction,
 				accountId: account.accountId,

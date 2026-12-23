@@ -10,17 +10,15 @@ import type {
 	UpdateAccountInput,
 } from "@remit/data-ports";
 import { decodeToken, encodeToken } from "@remit/data-ports/continuation-token";
-import { ImportTakenOverError } from "@remit/data-ports/errors";
 import { AccountService, SyncPhase } from "@remit/domain-enums";
 import { and, asc, eq, gt, like, or, sql } from "drizzle-orm";
+import type { WriteBatch } from "../batch.js";
 import type { RepositoryDb } from "../db.js";
 import { NotFoundError } from "../error.js";
 import { randomId } from "../id.js";
 import { resultList } from "../pagination.js";
 import { accountTable } from "../schema/i4-account-config.js";
-import { importRuns } from "./config-import-refs.js";
 import { inList } from "./in-list.js";
-import { rowWhere } from "./row-where.js";
 
 type DB = RepositoryDb;
 
@@ -79,57 +77,52 @@ export class AccountRepo implements IAccountRepository {
 	constructor(
 		private db: DB,
 		private mailboxes: Pick<IMailboxRepository, "listAllByAccount">,
+		private batch: WriteBatch,
 	) {}
 
-	async create(
-		input: CreateAccountInput,
-		runningImportId?: string,
-	): Promise<AccountItem> {
+	async create(input: CreateAccountInput): Promise<AccountItem> {
 		const now = Date.now();
 		const accountId = input.accountId ?? randomId();
-		const values: typeof accountTable.$inferInsert = {
-			accountId,
-			accountConfigId: input.accountConfigId,
-			username: input.username,
-			email: input.email,
-			authType: input.authType ?? "password",
-			syncedServices: input.syncedServices ?? [AccountService.Mail],
-			grantedScopes: input.grantedScopes ?? [],
-			passwordHash: input.passwordHash,
-			oauthRefreshTokenHash: input.oauthRefreshTokenHash,
-			oauthTokenUpdatedAt: input.oauthTokenUpdatedAt,
-			imapHost: input.imapHost,
-			imapPort: input.imapPort,
-			imapTls: input.imapTls,
-			imapStartTls: input.imapStartTls,
-			smtpEnabled: input.smtpEnabled ?? false,
-			smtpHost: input.smtpHost ?? "",
-			smtpPort: input.smtpPort ?? 587,
-			smtpTls: input.smtpTls ?? false,
-			smtpStartTls: input.smtpStartTls ?? false,
-			smtpUsername: input.smtpUsername ?? "",
-			smtpPasswordHash: input.smtpPasswordHash,
-			isActive: input.isActive,
-			connectionState: input.connectionState,
-			lastConnectedAt: input.lastConnectedAt,
-			lastSyncAt: input.lastSyncAt,
-			lastError: clampLastError(input.lastError),
-			syncPhase: input.syncPhase,
-			syncRequestedAt: input.syncRequestedAt,
-			mailboxCountTotal: input.mailboxCountTotal,
-			mailboxCountSynced: input.mailboxCountSynced,
-			deletedAt: input.deletedAt,
-			createdAt: now,
-			updatedAt: now,
-		};
-		const insert = this.db.insert(accountTable);
-		const [row] = await (runningImportId === undefined
-			? insert.values(values)
-			: insert.select(
-					rowWhere(accountTable, values, importRuns(this.db, runningImportId)),
-				)
-		).returning();
-		if (!row) throw new ImportTakenOverError();
+		const [[row]] = await this.batch([
+			this.db
+				.insert(accountTable)
+				.values({
+					accountId,
+					accountConfigId: input.accountConfigId,
+					username: input.username,
+					email: input.email,
+					authType: input.authType ?? "password",
+					syncedServices: input.syncedServices ?? [AccountService.Mail],
+					grantedScopes: input.grantedScopes ?? [],
+					passwordHash: input.passwordHash,
+					oauthRefreshTokenHash: input.oauthRefreshTokenHash,
+					oauthTokenUpdatedAt: input.oauthTokenUpdatedAt,
+					imapHost: input.imapHost,
+					imapPort: input.imapPort,
+					imapTls: input.imapTls,
+					imapStartTls: input.imapStartTls,
+					smtpEnabled: input.smtpEnabled ?? false,
+					smtpHost: input.smtpHost ?? "",
+					smtpPort: input.smtpPort ?? 587,
+					smtpTls: input.smtpTls ?? false,
+					smtpStartTls: input.smtpStartTls ?? false,
+					smtpUsername: input.smtpUsername ?? "",
+					smtpPasswordHash: input.smtpPasswordHash,
+					isActive: input.isActive,
+					connectionState: input.connectionState,
+					lastConnectedAt: input.lastConnectedAt,
+					lastSyncAt: input.lastSyncAt,
+					lastError: clampLastError(input.lastError),
+					syncPhase: input.syncPhase,
+					syncRequestedAt: input.syncRequestedAt,
+					mailboxCountTotal: input.mailboxCountTotal,
+					mailboxCountSynced: input.mailboxCountSynced,
+					deletedAt: input.deletedAt,
+					createdAt: now,
+					updatedAt: now,
+				})
+				.returning(),
+		]);
 		return rowToAccount(row);
 	}
 
@@ -166,11 +159,13 @@ export class AccountRepo implements IAccountRepository {
 		};
 		for (const field of remove ?? []) updates[field] = null;
 
-		const [row] = await this.db
-			.update(accountTable)
-			.set(updates)
-			.where(eq(accountTable.accountId, accountId))
-			.returning();
+		const [[row]] = await this.batch([
+			this.db
+				.update(accountTable)
+				.set(updates)
+				.where(eq(accountTable.accountId, accountId))
+				.returning(),
+		]);
 		if (!row) throw new NotFoundError(`Account not found: ${accountId}`);
 		return rowToAccount(row);
 	}

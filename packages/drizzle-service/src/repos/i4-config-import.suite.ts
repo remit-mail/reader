@@ -1,6 +1,7 @@
 import assert from "node:assert";
 import { after, before, describe, test } from "node:test";
 import {
+	type ConfigImportRun,
 	type CreateAccountInput,
 	filterRuleFromClauses,
 } from "@remit/data-ports";
@@ -14,11 +15,12 @@ import {
 	FilterScope,
 } from "@remit/domain-enums";
 import { randomId } from "../id.js";
+import {
+	composeSqliteRepositories,
+	type SqliteRepositories,
+} from "../sqlite-repositories.js";
 import type { OpenTestStores } from "../test-stores.js";
-import { FilterRepo } from "./filter.js";
-import { AccountRepo } from "./i4-account.js";
-import { ConfigImportRepo } from "./i4-config-import.js";
-import { LabelRepo } from "./label.js";
+import { messageObjectsInMemory } from "./message-objects.js";
 
 const RULE = filterRuleFromClauses({
 	matchOperator: FilterMatchOperator.And,
@@ -28,19 +30,17 @@ const RULE = filterRuleFromClauses({
 export const configImportRepoSuite = (open: OpenTestStores): void => {
 	describe("ConfigImportRepo", () => {
 		let close: () => Promise<void>;
-		let imports: ConfigImportRepo;
-		let labels: LabelRepo;
-		let filters: FilterRepo;
-		let accounts: AccountRepo;
+		let repos: SqliteRepositories;
+		let imports: SqliteRepositories["configImport"];
 
 		before(async () => {
 			const opened = await open();
 			close = opened.close;
-			const { db, batch } = opened.stores.app;
-			imports = new ConfigImportRepo(db, batch);
-			labels = new LabelRepo(db);
-			filters = new FilterRepo(db, batch);
-			accounts = new AccountRepo(db, { listAllByAccount: async () => [] });
+			repos = composeSqliteRepositories(
+				opened.stores,
+				messageObjectsInMemory(),
+			);
+			imports = repos.configImport;
 		});
 
 		after(() => close());
@@ -48,25 +48,23 @@ export const configImportRepoSuite = (open: OpenTestStores): void => {
 		const start = (accountConfigId: string) =>
 			imports.start({ accountConfigId, schemaVersion: 4, document: {} });
 
-		const started = async (accountConfigId: string): Promise<string> => {
+		const started = async (
+			accountConfigId: string,
+		): Promise<ConfigImportRun> => {
 			const run = await start(accountConfigId);
 			assert.ok(run);
-			return run.importId;
+			return run;
 		};
 
-		const labelIn = (accountConfigId: string, importId?: string) =>
-			labels.create({ accountConfigId, name: "Work" }, importId);
-
-		const filterIn = (accountConfigId: string, importId: string) =>
-			filters.create(
+		const filterIn = (accountConfigId: string, run: ConfigImportRun) =>
+			run.stores.filter.create(
 				{
 					accountConfigId,
 					name: "Bookings",
 					scope: FilterScope.Standing,
 					rule: RULE,
 				},
-				{ importId, accountId: "acc", folderPath: "Bookings" },
-				importId,
+				{ importId: run.importId, accountId: "acc", folderPath: "Bookings" },
 			);
 
 		const accountInput = (accountConfigId: string): CreateAccountInput => ({
@@ -97,15 +95,15 @@ export const configImportRepoSuite = (open: OpenTestStores): void => {
 			const running = await started(accountConfigId);
 			for (let attempt = 0; attempt < 3; attempt++) {
 				assert.equal(await start(accountConfigId), null);
-				await imports.keepRunning(running);
+				await running.keepRunning();
 			}
-			await imports.end(running, []);
+			await running.end([]);
 			assert.ok(await start(accountConfigId));
 		});
 
 		test("frees the configuration when an import is discarded", async () => {
 			const accountConfigId = randomId();
-			await imports.discard(await started(accountConfigId));
+			await (await started(accountConfigId)).discard();
 			assert.deepEqual(await imports.listByAccountConfig(accountConfigId), []);
 			assert.ok(await start(accountConfigId));
 		});
@@ -119,8 +117,8 @@ export const configImportRepoSuite = (open: OpenTestStores): void => {
 			const next = await started(accountConfigId);
 
 			assert.equal(await start(accountConfigId), null);
-			await imports.keepRunning(next);
-			assert.equal((await imports.get(cutOff)).completedAt, 0);
+			await next.keepRunning();
+			assert.equal((await imports.get(cutOff.importId)).completedAt, 0);
 		});
 
 		test("keeps what a running import waits for where every server reads it", async () => {
@@ -137,58 +135,80 @@ export const configImportRepoSuite = (open: OpenTestStores): void => {
 			assert.deepEqual(await awaited(), ["Bookings"]);
 		});
 
-		test("creates nothing more for an import that was taken over", async () => {
+		test("writes nothing more for an import that was taken over", async () => {
 			const accountConfigId = randomId();
 			const late = await started(accountConfigId);
+			const { stores } = late;
+			const account = await stores.account.create(
+				accountInput(accountConfigId),
+			);
+			const label = await stores.label.create({
+				accountConfigId,
+				name: "Work",
+			});
+			const filter = await filterIn(accountConfigId, late);
+			await stores.accountSetting.upsert({
+				accountConfigId,
+				name: "kept",
+				value: { kind: "Boolean", value: true },
+			});
+			const everything = async () => ({
+				accounts: await repos.account.listAllByAccountConfig(accountConfigId),
+				labels: await repos.label.listByAccountConfig(accountConfigId),
+				filters: await repos.filter.listByAccountConfig(accountConfigId),
+				settings:
+					await repos.accountSetting.listByAccountConfig(accountConfigId),
+				awaited: await imports.listPendingRefs(accountConfigId),
+			});
+
 			await start(accountConfigId);
 			const next = await started(accountConfigId);
+			const held = await everything();
 
-			await assert.rejects(imports.keepRunning(late), ImportTakenOverError);
-			await assert.rejects(
-				labelIn(accountConfigId, late),
-				ImportTakenOverError,
-			);
-			await assert.rejects(
-				filterIn(accountConfigId, late),
-				ImportTakenOverError,
-			);
-			await assert.rejects(
-				accounts.create(accountInput(accountConfigId), late),
-				ImportTakenOverError,
-			);
-			await imports.end(late, []);
+			const writes = {
+				accountConfig: () =>
+					stores.accountConfig.create({ accountConfigId, userId: randomId() }),
+				"account create": () =>
+					stores.account.create(accountInput(accountConfigId)),
+				"account update": () =>
+					stores.account.update(account.accountId, { isActive: true }),
+				"label create": () =>
+					stores.label.create({ accountConfigId, name: "Home" }),
+				"label update": () =>
+					stores.label.update(accountConfigId, label.labelId, { name: "Home" }),
+				"filter create": () => filterIn(accountConfigId, late),
+				"filter update": () =>
+					stores.filter.updateUnchanged(
+						filter,
+						{ name: "Receipts" },
+						{
+							importId: late.importId,
+							accountId: "acc",
+							folderPath: "Receipts",
+						},
+					),
+				"setting upsert": () =>
+					stores.accountSetting.upsert({
+						accountConfigId,
+						name: "kept",
+						value: { kind: "Boolean", value: false },
+					}),
+				"setting delete": () =>
+					stores.accountSetting.delete(accountConfigId, "kept"),
+				check: () => late.keepRunning(),
+				end: () => late.end([]),
+			};
+			for (const [name, write] of Object.entries(writes)) {
+				await assert.rejects(write(), ImportTakenOverError, name);
+			}
 
-			assert.deepEqual(await labels.listByAccountConfig(accountConfigId), []);
-			assert.deepEqual(await filters.listByAccountConfig(accountConfigId), []);
-			assert.deepEqual(
-				await accounts.listAllByAccountConfig(accountConfigId),
-				[],
-			);
-			assert.deepEqual((await imports.get(late)).unresolvedRefs, []);
-			await imports.keepRunning(next);
-		});
-
-		test("creates the same row for a running import as without one", async () => {
-			const accountConfigId = randomId();
-			const importId = await started(accountConfigId);
-			const input = accountInput(accountConfigId);
-			const plain = await accounts.create({ ...input, accountId: randomId() });
-			const imported = await accounts.create(input, importId);
-			assert.deepEqual(
-				{ ...imported, createdAt: 0, updatedAt: 0 },
-				{ ...plain, accountId: input.accountId, createdAt: 0, updatedAt: 0 },
-			);
-
-			const label = await labelIn(accountConfigId, importId);
-			assert.deepEqual(await labels.get(accountConfigId, label.labelId), label);
-			const filter = await filterIn(accountConfigId, importId);
-			assert.deepEqual(filter.rule, RULE);
-			assert.equal(filter.stop, false);
+			assert.deepEqual(await everything(), held);
+			await next.keepRunning();
 		});
 
 		test("ends Pending while a folder it named is not there", async () => {
-			const importId = await started(randomId());
-			await imports.end(importId, [
+			const run = await started(randomId());
+			await run.end([
 				{
 					kind: ConfigImportRefKind.FolderRole,
 					accountId: "acc",
@@ -197,7 +217,7 @@ export const configImportRepoSuite = (open: OpenTestStores): void => {
 					mailboxId: "None",
 				},
 			]);
-			const ended = await imports.get(importId);
+			const ended = await imports.get(run.importId);
 			assert.equal(ended.state, ConfigImportState.Pending);
 			assert.equal(ended.unresolvedRefs.length, 1);
 		});

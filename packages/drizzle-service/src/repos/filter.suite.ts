@@ -5,6 +5,7 @@ import {
 	type FilterRuleV1Item,
 	filterClausesFromRule,
 	filterRuleFromClauses,
+	type IConfigImportRepository,
 } from "@remit/data-ports";
 import {
 	ConfigImportRefKind,
@@ -16,15 +17,15 @@ import {
 	FilterState,
 } from "@remit/domain-enums";
 import { eq, sql } from "drizzle-orm";
-import type { WriteBatch } from "../batch.js";
 import type { RepositoryDb } from "../db.js";
 import { NotFoundError } from "../error.js";
 import { randomId } from "../id.js";
 import { configImportTable } from "../schema/i4-config-import.js";
 import { filterTable } from "../schema.js";
+import { composeSqliteRepositories } from "../sqlite-repositories.js";
 import type { OpenTestStores } from "../test-stores.js";
 import { FilterRepo } from "./filter.js";
-import { ConfigImportRepo } from "./i4-config-import.js";
+import { messageObjectsInMemory } from "./message-objects.js";
 
 const CLAUSES = [{ field: FilterClauseField.Subject, value: "booking" }];
 const RULE = filterRuleFromClauses({
@@ -37,7 +38,7 @@ export const filterRepoSuite = (open: OpenTestStores): void => {
 		let close: () => Promise<void>;
 		let repo: FilterRepo;
 		let db: RepositoryDb;
-		let batch: WriteBatch;
+		let imports: IConfigImportRepository;
 
 		const storedRule = async (filterId: string) => {
 			const [row] = await db
@@ -54,8 +55,11 @@ export const filterRepoSuite = (open: OpenTestStores): void => {
 			const opened = await open();
 			close = opened.close;
 			db = opened.stores.app.db;
-			batch = opened.stores.app.batch;
-			repo = new FilterRepo(db, batch);
+			repo = new FilterRepo(db, opened.stores.app.batch);
+			imports = composeSqliteRepositories(
+				opened.stores,
+				messageObjectsInMemory(),
+			).configImport;
 		});
 
 		after(async () => {
@@ -629,7 +633,6 @@ export const filterRepoSuite = (open: OpenTestStores): void => {
 			} as const;
 
 			const given = async (...refs: ConfigImportUnresolvedRefItem[]) => {
-				const imports = new ConfigImportRepo(db, batch);
 				const accountConfigId = randomId();
 				const endedImport = async (
 					...held: ConfigImportUnresolvedRefItem[]
@@ -640,7 +643,7 @@ export const filterRepoSuite = (open: OpenTestStores): void => {
 						document: {},
 					});
 					assert.ok(started);
-					await imports.end(started.importId, held);
+					await started.end(held);
 					return started.importId;
 				};
 				const importId = await endedImport(...refs);

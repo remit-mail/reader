@@ -1,4 +1,5 @@
 import { labelRepositoryConformance } from "@remit/data-ports/conformance";
+import { syncBatch } from "../batch.js";
 import { NotFoundError } from "../error.js";
 import { randomId } from "../id.js";
 import { labelTable } from "../schema.js";
@@ -9,11 +10,15 @@ let close: (() => Promise<void>) | undefined;
 
 labelRepositoryConformance({
 	async createRepository() {
-		const { db, close: closeDb } = await createSqliteTestDb({
+		const {
+			db,
+			immediate,
+			close: closeDb,
+		} = await createSqliteTestDb({
 			labels: labelTable,
 		});
 		close = closeDb;
-		return new LabelRepo(db as never);
+		return new LabelRepo(db, syncBatch(immediate));
 	},
 	teardown: async () => {
 		await close?.();

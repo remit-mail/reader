@@ -5,12 +5,14 @@ import type {
 	AccountItem,
 	AccountSettingItem,
 	AddressItem,
+	ConfigImportRun,
 	FilterItem,
+	IConfigImportRepository,
 	IFilterRepository,
 	LabelItem,
 	MailboxItem,
 } from "@remit/data-ports";
-import { NotFoundError } from "@remit/data-ports/errors";
+import { ImportTakenOverError, NotFoundError } from "@remit/data-ports/errors";
 import {
 	composeFolderRoleAppointmentLabelName,
 	composeFolderRoleAppointmentName,
@@ -156,7 +158,7 @@ const repositoriesOf = (store: Store, accountConfigId: string): any => {
 	const fail = (kind: string): void => {
 		if (store.failOn === kind) throw new Error(`store refused a ${kind} write`);
 	};
-	return {
+	const fakes = {
 		accountConfig: {
 			get: async (id: string) => {
 				const held = store.accountConfigs.get(id);
@@ -322,8 +324,20 @@ const repositoriesOf = (store: Store, accountConfigId: string): any => {
 				return next;
 			},
 		},
-		configImport: store.sql.configImport,
 	};
+	const imports = store.sql.configImport;
+	const configImport: IConfigImportRepository = {
+		start: async (input) => {
+			const run = await imports.start(input);
+			// biome-ignore lint/suspicious/noExplicitAny: the fakes cover what an import writes
+			return run && { ...run, stores: fakes as any };
+		},
+		get: (importId) => imports.get(importId),
+		listByAccountConfig: (id) => imports.listByAccountConfig(id),
+		listPendingRefs: (id) => imports.listPendingRefs(id),
+		replaceRef: (...args) => imports.replaceRef(...args),
+	};
+	return { ...fakes, configImport };
 };
 
 /**
@@ -396,7 +410,7 @@ const dropFolder = (store: Store, fullPath: string): void => {
 
 const depsOf = (store: Store, accountConfigId: string): ConfigImportDeps => ({
 	repositories: repositoriesOf(store, accountConfigId),
-	appointFolderRole: appointFolderRoleInto(store),
+	appointFolderRoleIn: () => appointFolderRoleInto(store),
 });
 
 const binderOf = (store: Store): ConfigBinderDeps => ({
@@ -1894,6 +1908,99 @@ test("a filter the user turned off while a discovery ran gets its folder and sta
 	assert.deepEqual(await awaitedFoldersOf(store, filterId), []);
 });
 
+/** An import whose run is replaced in part. */
+const depsWithRun = (
+	store: Store,
+	replaced: (run: ConfigImportRun) => Partial<ConfigImportRun>,
+): ConfigImportDeps => {
+	const deps = depsOf(store, TARGET_CONFIG_ID);
+	const { configImport } = deps.repositories;
+	return {
+		...deps,
+		repositories: {
+			...deps.repositories,
+			configImport: {
+				start: async (input) => {
+					const run = await configImport.start(input);
+					assert.ok(run);
+					return { ...run, ...replaced(run) };
+				},
+			},
+		},
+	};
+};
+
+const lost = () => Promise.reject(new Error("the database went away"));
+
+test("a merge that cannot let go of the configuration says so next to what stopped it", async () => {
+	const store = emptyStore();
+	store.failOn = "filter";
+	const outcome = await importConfig(
+		depsWithRun(store, () => ({ end: lost })),
+		{
+			accountConfigId: TARGET_CONFIG_ID,
+			document: await exportSource(),
+			mode: "apply",
+			onExisting: "merge",
+		},
+	);
+	const { errors } = reportOf(outcome);
+	assert.equal(errors.length, 1);
+	assert.match(errors[0]?.message ?? "", /store refused a filter write/);
+	assert.match(errors[0]?.message ?? "", /could not be marked as finished/);
+});
+
+test("a refusal stands when the import cannot let go of the configuration", async () => {
+	const store = emptyStore();
+	const file = await exportSource();
+	await apply(store, file);
+	const outcome = await importConfig(
+		depsWithRun(store, () => ({ discard: lost })),
+		{
+			accountConfigId: TARGET_CONFIG_ID,
+			document: file,
+			mode: "apply",
+			onExisting: "abort",
+		},
+	);
+	assert.equal(outcome.outcome, "conflict");
+});
+
+test("an import that was taken over flags no sender", async () => {
+	const store = emptyStore();
+	const outcome = await importConfig(
+		depsWithRun(store, () => ({
+			keepRunning: () => Promise.reject(new ImportTakenOverError()),
+		})),
+		{
+			accountConfigId: TARGET_CONFIG_ID,
+			document: await exportSource(),
+			mode: "apply",
+			onExisting: "merge",
+		},
+	);
+	assert.equal(reportOf(outcome).errors[0]?.details?.section, "addressFlags");
+	assert.deepEqual(store.addresses, []);
+});
+
+/** An import that runs `between` right before each write over a filter it holds. */
+const depsAround = (
+	store: Store,
+	between: () => Promise<unknown>,
+): ConfigImportDeps =>
+	depsWithRun(store, ({ stores }) => ({
+		stores: {
+			...stores,
+			filter: {
+				...stores.filter,
+				updateUnchanged: async (...args) => {
+					await between();
+					return stores.filter.updateUnchanged(...args);
+				},
+			},
+		},
+	}));
+
 test("a filter that changes before every write stops the merge and is named", async () => {
 	const store = emptyStore();
 	const file = await exportSource();
@@ -1903,30 +2010,14 @@ test("a filter that changes before every write stops the merge and is named", as
 		{ state: "Active", disabledReason: "None" },
 		{ state: "Disabled", disabledReason: "UserDisabled" },
 	] as const;
-	const deps = depsOf(store, TARGET_CONFIG_ID);
-	const { filter } = deps.repositories;
 	let writes = 0;
 	let last: FilterItem | undefined;
 	const outcome = await importConfig(
-		{
-			...deps,
-			repositories: {
-				...deps.repositories,
-				filter: {
-					...filter,
-					updateUnchanged: async (...args) => {
-						const change = changes[writes++];
-						assert.ok(change, "a third write");
-						last = await store.sql.filter.update(
-							TARGET_CONFIG_ID,
-							filterId,
-							change,
-						);
-						return filter.updateUnchanged(...args);
-					},
-				},
-			},
-		},
+		depsAround(store, async () => {
+			const change = changes[writes++];
+			assert.ok(change, "a third write");
+			last = await store.sql.filter.update(TARGET_CONFIG_ID, filterId, change);
+		}),
 		{
 			accountConfigId: TARGET_CONFIG_ID,
 			document: {
@@ -1954,26 +2045,13 @@ const mergeOlderAround = async (
 	file: Awaited<ReturnType<typeof exportSource>>,
 	between: () => Promise<unknown>,
 ) => {
-	const deps = depsOf(store, TARGET_CONFIG_ID);
-	const { filter } = deps.repositories;
 	let ran = false;
 	const outcome = await importConfig(
-		{
-			...deps,
-			repositories: {
-				...deps.repositories,
-				filter: {
-					...filter,
-					updateUnchanged: async (...args) => {
-						if (!ran) {
-							ran = true;
-							await between();
-						}
-						return filter.updateUnchanged(...args);
-					},
-				},
-			},
-		},
+		depsAround(store, async () => {
+			if (ran) return;
+			ran = true;
+			await between();
+		}),
 		{
 			accountConfigId: TARGET_CONFIG_ID,
 			document: {

@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { after, before, beforeEach, describe, test } from "node:test";
 import { composeFolderRoleAppointmentName } from "@remit/data-ports/folder-role";
 import { CanonicalMailboxRole } from "@remit/domain-enums";
+import { syncBatch } from "../batch.js";
 import { NODE_SQLITE_LIMITS } from "../bound-parameters.js";
 import { AccountSettingRepo } from "../repos/i4-account-setting.js";
 import type { MailboxSpecialUseRepo } from "../repos/i4-mailbox-special-use.js";
@@ -195,7 +196,10 @@ describe("addresses standing only on mail in Junk", () => {
 			NODE_SQLITE_LIMITS,
 			messageObjectsInMemory(),
 		).mailboxSpecialUse;
-		accountSetting = new AccountSettingRepo(db as never);
+		accountSetting = new AccountSettingRepo(
+			db as never,
+			syncBatch(handle.immediate),
+		);
 		applyMigrationSet(handle, "app");
 		applyMigrationSet(handle, "mail");
 	});

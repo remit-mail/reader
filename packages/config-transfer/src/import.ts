@@ -9,6 +9,7 @@ import { readConfigDocument } from "@remit/config-format/read";
 import {
 	type AccountItem,
 	type AccountSettingValue,
+	type ConfigImportRun,
 	type ConfigImportUnresolvedRefItem,
 	deriveFilterTtl,
 	type FilterItem,
@@ -22,6 +23,7 @@ import {
 	type AccountSettingNameValue,
 	composeSettingName,
 } from "@remit/data-ports/account-settings";
+import { ImportTakenOverError } from "@remit/data-ports/errors";
 import type { CanonicalMailboxRoleValue } from "@remit/data-ports/folder-role";
 import { deriveAddressId } from "@remit/data-ports/id";
 import {
@@ -40,6 +42,9 @@ import {
 	ConfigImportSection,
 	ConfigImportVerdict,
 } from "./report.js";
+
+/** How many flagged senders an import writes between two checks that it still runs. */
+const SENDERS_PER_CHECK = 100;
 
 /** The named sentinel a Filter carries for "no action of this kind". */
 const NO_ACTION = "None";
@@ -432,9 +437,9 @@ const applyDocument = async (
 	document: ReaderConfigDocument,
 	existing: ExistingConfig,
 	progress: ApplyProgress,
-	importId: string,
+	run: ConfigImportRun,
 ): Promise<void> => {
-	const { repositories } = deps;
+	const { importId, stores } = run;
 	const { accountConfigId } = input;
 
 	const { items, warnings, accountsNeedingCredentials } = progress;
@@ -447,7 +452,7 @@ const applyDocument = async (
 		items.push({ section, key, verdict });
 	};
 
-	const attempt = async <T>(
+	const write = async <T>(
 		section: ConfigImportItemReport["section"],
 		key: string,
 		run: () => Promise<T>,
@@ -456,20 +461,11 @@ const applyDocument = async (
 			throw new ImportWriteError(section, key, error);
 		});
 
-	const write = <T>(
-		section: ConfigImportItemReport["section"],
-		key: string,
-		run: () => Promise<T>,
-	): Promise<T> =>
-		attempt(section, key, () =>
-			repositories.configImport.keepRunning(importId).then(run),
-		);
-
 	// ---- the configuration row ------------------------------------------
 	// First: everything below hangs off it, and on a fresh instance there is no
 	// row for an account to reference until this has run.
 	await write(ConfigImportSection.Settings, "accountConfig", () =>
-		nameAccountConfig(deps, input, document),
+		nameAccountConfig(stores.accountConfig, input, document),
 	);
 
 	// ---- accounts -------------------------------------------------------
@@ -508,7 +504,7 @@ const applyDocument = async (
 			// The file carries no credential, so it cannot invalidate the one this
 			// account already has: `isActive` and `connectionState` are left alone.
 			await write(ConfigImportSection.Accounts, account.email, () =>
-				repositories.account.update(held.accountId, endpoints),
+				stores.account.update(held.accountId, endpoints),
 			);
 			liveAccountId.set(account.accountId, held.accountId);
 			record(
@@ -523,17 +519,14 @@ const applyDocument = async (
 			ConfigImportSection.Accounts,
 			account.email,
 			() =>
-				repositories.account.create(
-					{
-						// Verbatim: a resynced message id hashes from it.
-						accountId: account.accountId,
-						accountConfigId,
-						...endpoints,
-						isActive: false,
-						connectionState: landingState(account),
-					},
-					importId,
-				),
+				stores.account.create({
+					// Verbatim: a resynced message id hashes from it.
+					accountId: account.accountId,
+					accountConfigId,
+					...endpoints,
+					isActive: false,
+					connectionState: landingState(account),
+				}),
 		);
 		liveAccountId.set(account.accountId, created.accountId);
 		accountsNeedingCredentials.push(created.accountId);
@@ -557,7 +550,7 @@ const applyDocument = async (
 		const heldId = labelIdByName.get(key);
 		if (heldId) {
 			await write(ConfigImportSection.Labels, label.name, () =>
-				repositories.label.update(accountConfigId, heldId, {
+				stores.label.update(accountConfigId, heldId, {
 					name: label.name,
 					color: label.color,
 				}),
@@ -570,10 +563,11 @@ const applyDocument = async (
 			continue;
 		}
 		const created = await write(ConfigImportSection.Labels, label.name, () =>
-			repositories.label.create(
-				{ accountConfigId, name: label.name, color: label.color },
-				importId,
-			),
+			stores.label.create({
+				accountConfigId,
+				name: label.name,
+				color: label.color,
+			}),
 		);
 		labelIdByName.set(key, created.labelId);
 		record(ConfigImportSection.Labels, label.name, ConfigImportVerdict.Created);
@@ -616,10 +610,9 @@ const applyDocument = async (
 		};
 		const create = async (): Promise<FilterLanding> => {
 			const { landing, input, awaitedFolder } = landOn(undefined);
-			await repositories.filter.create(
+			await stores.filter.create(
 				{ accountConfigId, ...input },
 				awaitedFolder ?? undefined,
-				importId,
 			);
 			return landing;
 		};
@@ -627,7 +620,7 @@ const applyDocument = async (
 			current: FilterItem,
 		): Promise<FilterLanding | undefined> => {
 			const { landing, input, awaitedFolder } = landOn(current);
-			const written = await repositories.filter.updateUnchanged(
+			const written = await stores.filter.updateUnchanged(
 				current,
 				input,
 				awaitedFolder,
@@ -639,7 +632,7 @@ const applyDocument = async (
 			const landing =
 				(await writeOver(read)) ??
 				(await writeOver(
-					await repositories.filter.get(accountConfigId, read.filterId),
+					await stores.filter.get(accountConfigId, read.filterId),
 				));
 			if (!landing) throw new Error("it kept changing while it was merged");
 			return landing;
@@ -662,11 +655,16 @@ const applyDocument = async (
 	}
 
 	// ---- address flags --------------------------------------------------
-	// Not through `write`: a file can flag thousands of senders, and each lands on
-	// an id derived from its address, so no second import can double one.
-	for (const entry of document.addressFlags) {
-		await attempt(ConfigImportSection.AddressFlags, entry.normalizedEmail, () =>
-			writeAddressFlags(deps, accountConfigId, entry),
+	// Senders live in the mail store, which cannot commit together with the check
+	// that this import still runs, so the check goes ahead of every few of them.
+	for (const [at, entry] of document.addressFlags.entries()) {
+		await write(
+			ConfigImportSection.AddressFlags,
+			entry.normalizedEmail,
+			async () => {
+				if (at % SENDERS_PER_CHECK === 0) await run.keepRunning();
+				await writeAddressFlags(deps, accountConfigId, entry);
+			},
 		);
 		record(
 			ConfigImportSection.AddressFlags,
@@ -678,7 +676,11 @@ const applyDocument = async (
 	}
 
 	// ---- settings -------------------------------------------------------
-	const settings = new SettingWriter(deps, accountConfigId);
+	const settings = new SettingWriter(
+		deps,
+		stores.accountSetting,
+		accountConfigId,
+	);
 
 	const composerFormat = document.accountConfig.defaultComposerFormat;
 	if (composerFormat !== undefined) {
@@ -730,7 +732,7 @@ const applyDocument = async (
 	}
 
 	await write(ConfigImportSection.Settings, "import record", () =>
-		repositories.configImport.end(importId, unresolvedRefs),
+		run.end(unresolvedRefs),
 	);
 };
 
@@ -773,11 +775,10 @@ const writeAddressFlags = async (
  * does, before anything can hang off it.
  */
 const nameAccountConfig = async (
-	deps: ConfigImportDeps,
+	accountConfig: ConfigImportRun["stores"]["accountConfig"],
 	input: ImportConfigInput,
 	document: ReaderConfigDocument,
 ): Promise<void> => {
-	const { accountConfig } = deps.repositories;
 	const held = await ensureAccountConfig(accountConfig, input.accountConfigId);
 	const name = document.accountConfig.name;
 	if (name !== "" && name !== held.name) {
@@ -789,11 +790,12 @@ const nameAccountConfig = async (
 class SettingWriter {
 	constructor(
 		private readonly deps: ConfigImportDeps,
+		private readonly accountSetting: ConfigImportRun["stores"]["accountSetting"],
 		private readonly accountConfigId: string,
 	) {}
 
 	put(name: string, value: AccountSettingValue): Promise<unknown> {
-		return this.deps.repositories.accountSetting.upsert({
+		return this.accountSetting.upsert({
 			accountConfigId: this.accountConfigId,
 			name,
 			value,
@@ -860,7 +862,7 @@ class SettingWriter {
 				});
 				continue;
 			}
-			await this.deps.appointFolderRole(
+			await this.deps.appointFolderRoleIn(this.accountSetting)(
 				this.accountConfigId,
 				accountId,
 				role.role as CanonicalMailboxRoleValue,
@@ -948,6 +950,20 @@ const checkAgainstExisting = async (
 	return { existing };
 };
 
+/**
+ * Lets go of the configuration, and answers what to add for the reader when that
+ * failed. It never rejects: the caller already has a refusal or a failure to
+ * give, and an import that was not released is what the next one takes over.
+ */
+const releaseFailure = (released: Promise<void>): Promise<string> =>
+	released.then(
+		() => "",
+		(error: unknown) =>
+			error instanceof ImportTakenOverError
+				? ""
+				: " This import could not be marked as finished either, so the next try can be refused once; the one after it goes through.",
+	);
+
 const IMPORT_RUNNING: ConfigImportOutcome = {
 	outcome: "conflict",
 	conflict: {
@@ -1007,41 +1023,32 @@ export const importConfig = async (
 		};
 	}
 
-	const { configImport } = deps.repositories;
-	const started = await configImport.start({
+	const run = await deps.repositories.configImport.start({
 		accountConfigId: input.accountConfigId,
 		schemaVersion: document.schemaVersion,
 		document: document as unknown as Record<string, unknown>,
 	});
-	if (started === null) return IMPORT_RUNNING;
-	const { importId } = started;
+	if (run === null) return IMPORT_RUNNING;
 
 	const checked = await checkAgainstExisting(deps, input, document).catch(
 		async (error: unknown) => {
-			await configImport.discard(importId);
+			await releaseFailure(run.discard());
 			throw error;
 		},
 	);
 	if (checked.refusal) {
-		await configImport.discard(importId);
+		await releaseFailure(run.discard());
 		return checked.refusal;
 	}
 
 	const progress = emptyProgress();
 
 	try {
-		await applyDocument(
-			deps,
-			input,
-			document,
-			checked.existing,
-			progress,
-			importId,
-		);
+		await applyDocument(deps, input, document, checked.existing, progress, run);
 		return {
 			outcome: "report",
 			report: {
-				importId,
+				importId: run.importId,
 				valid: true,
 				schemaVersion: document.schemaVersion,
 				applied: true,
@@ -1053,9 +1060,7 @@ export const importConfig = async (
 		};
 	} catch (error) {
 		if (!(error instanceof ImportWriteError)) throw error;
-		// The report is owed even when this fails too: an import left running is
-		// what the next one takes over.
-		await configImport.end(importId, []).catch(() => undefined);
+		const unreleased = await releaseFailure(run.end([]));
 		// What the report owes the reader is where it stopped and what is now in
 		// the store: everything recorded up to the failure. Every write is keyed on
 		// a natural key, so importing the same file again with merge folds the
@@ -1079,7 +1084,7 @@ export const importConfig = async (
 				errors: [
 					problem(
 						"import_write_failed",
-						`${error.message} The items above it were written and remain; import the same file again with merge to finish.`,
+						`${error.message} The items above it were written and remain; import the same file again with merge to finish.${unreleased}`,
 						{ section: error.section, key: error.key },
 					),
 				],

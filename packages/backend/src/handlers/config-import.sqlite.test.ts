@@ -397,17 +397,24 @@ describe("two imports of the same configuration", () => {
 	});
 
 	it("finishes after one that was cut off, whose last write then lands nowhere", async () => {
-		const create = repos.label.create.bind(repos.label);
+		const start = repos.configImport.start.bind(repos.configImport);
 		const cut = Promise.withResolvers<void>();
 		const writing = Promise.withResolvers<void>();
-		repos.label.create = async (...args) => {
-			writing.resolve();
-			await cut.promise;
-			return create(...args);
+		repos.configImport.start = async (input) => {
+			const run = await start(input);
+			assert.ok(run);
+			const { label } = run.stores;
+			const create = label.create.bind(label);
+			label.create = async (...args) => {
+				writing.resolve();
+				await cut.promise;
+				return create(...args);
+			};
+			return run;
 		};
 		const late = importDocument(FILE);
 		await writing.promise;
-		repos.label.create = create;
+		repos.configImport.start = start;
 
 		await assert.rejects(importDocument(FILE), refused);
 		assert.equal((await importDocument(FILE)).applied, true);

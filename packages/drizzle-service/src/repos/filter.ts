@@ -10,7 +10,6 @@ import {
 	type UpdateFilterInput,
 } from "@remit/data-ports";
 import { decodeToken } from "@remit/data-ports/continuation-token";
-import { ImportTakenOverError } from "@remit/data-ports/errors";
 import {
 	ConfigImportRefKind,
 	FilterDisabledReason,
@@ -25,13 +24,7 @@ import { randomId } from "../id.js";
 import { resultList } from "../pagination.js";
 import { configImportTable } from "../schema/i4-config-import.js";
 import { filterTable } from "../schema.js";
-import {
-	holdsRef,
-	importRuns,
-	isFilterRef,
-	swapRefs,
-} from "./config-import-refs.js";
-import { rowWhere } from "./row-where.js";
+import { holdsRef, isFilterRef, swapRefs } from "./config-import-refs.js";
 
 type DB = RepositoryDb;
 
@@ -195,51 +188,37 @@ export class FilterRepo implements IFilterRepository {
 	async create(
 		input: CreateFilterInput,
 		awaitedFolder?: AwaitedFilterFolder,
-		runningImportId?: string,
 	): Promise<FilterItem> {
 		const now = Date.now();
 		const createdRuleChangedAt = nowSeconds();
 		const filterId = randomId();
-		const values: typeof filterTable.$inferInsert = {
-			filterId,
-			accountConfigId: input.accountConfigId,
-			name: input.name,
-			scope: input.scope,
-			expiresAt: input.expiresAt ?? null,
-			ttl: input.ttl ?? null,
-			state: input.state ?? FilterState.Active,
-			disabledReason: input.disabledReason ?? FilterDisabledReason.None,
-			ruleChangedAt: createdRuleChangedAt,
-			actionChangedAt: createdRuleChangedAt,
-			literalClauses: [],
-			rule: input.rule,
-			priority: input.priority ?? 0,
-			stop: input.stop ?? false,
-			actionLabelId: input.actionLabelId ?? "None",
-			actionMailboxId: input.actionMailboxId ?? "None",
-			createdAt: now,
-			updatedAt: now,
-		};
-		const insert = this.db.insert(filterTable);
-		const inserted = (
-			runningImportId === undefined
-				? insert.values(values)
-				: insert.select(
-						rowWhere(filterTable, values, importRuns(this.db, runningImportId)),
-					)
-		).returning();
+		const inserted = this.db
+			.insert(filterTable)
+			.values({
+				filterId,
+				accountConfigId: input.accountConfigId,
+				name: input.name,
+				scope: input.scope,
+				expiresAt: input.expiresAt ?? null,
+				ttl: input.ttl ?? null,
+				state: input.state ?? FilterState.Active,
+				disabledReason: input.disabledReason ?? FilterDisabledReason.None,
+				ruleChangedAt: createdRuleChangedAt,
+				actionChangedAt: createdRuleChangedAt,
+				literalClauses: [],
+				rule: input.rule,
+				priority: input.priority ?? 0,
+				stop: input.stop ?? false,
+				actionLabelId: input.actionLabelId ?? "None",
+				actionMailboxId: input.actionMailboxId ?? "None",
+				createdAt: now,
+				updatedAt: now,
+			})
+			.returning();
 		const [[row]] = await this.batch([
 			inserted,
-			...this.awaitFolder(
-				input.accountConfigId,
-				filterId,
-				awaitedFolder,
-				runningImportId === undefined
-					? undefined
-					: importRuns(this.db, runningImportId),
-			),
+			...this.awaitFolder(input.accountConfigId, filterId, awaitedFolder),
 		]);
-		if (!row) throw new ImportTakenOverError();
 		return rowToFilter(row);
 	}
 

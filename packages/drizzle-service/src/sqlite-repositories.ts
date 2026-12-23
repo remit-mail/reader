@@ -1,3 +1,4 @@
+import type { WriteBatch } from "./batch.js";
 import type { SqliteLimits } from "./bound-parameters.js";
 import {
 	type SqliteDatabases,
@@ -51,7 +52,6 @@ export const composeSqliteRepositories = (
 ) => {
 	const searchIndex = new SearchIndex(mail.db, search);
 	const messageObjects = new MessageObjects(mail.db, objects);
-	const accountSetting = new AccountSettingRepo(app.db);
 	const address = new AddressRepo(mail.db);
 	const message = new DrizzleMessageRepository(
 		mail,
@@ -59,12 +59,19 @@ export const composeSqliteRepositories = (
 		messageObjects,
 	);
 	const mailbox = new MailboxRepo(mail, message);
-	const account = new AccountRepo(app.db, mailbox);
+	// The ones an import writes, on the batch it writes them with.
+	const importedStoresOn = (batch: WriteBatch) => ({
+		accountConfig: new AccountConfigRepo(app.db, address, batch),
+		account: new AccountRepo(app.db, mailbox, batch),
+		accountSetting: new AccountSettingRepo(app.db, batch),
+		label: new LabelRepo(app.db, batch),
+		filter: new FilterRepo(app.db, batch),
+	});
+	const importedStores = importedStoresOn(app.batch);
+	const { account, accountSetting } = importedStores;
 	const calendarSuggestion = new CalendarSuggestionRepo(mail.db);
 	return {
-		accountConfig: new AccountConfigRepo(app.db, address),
-		account,
-		accountSetting,
+		...importedStores,
 		address,
 		mailbox,
 		mailboxSpecialUse: new MailboxSpecialUseRepo(
@@ -81,15 +88,13 @@ export const composeSqliteRepositories = (
 		threadMessage: new DrizzleThreadMessageRepository(mail, searchIndex),
 		envelope: new DrizzleEnvelopeRepository(mail),
 		accountExportRequest: new AccountExportRequestRepo(app.db),
-		configImport: new ConfigImportRepo(app.db, app.batch),
+		configImport: new ConfigImportRepo(app.db, app.batch, importedStoresOn),
 		quarantine: new QuarantineRepo(mail.db),
 		syncWarning: new SyncWarningRepo(mail),
 		organizeJobRequest: new OrganizeJobRequestRepo(mail.db),
 		placementMove: new MessagePlacementMoveRepo(mail.db),
 		junkRescue: new JunkRescueRepo(mail.db),
 		flagPush: new MessageFlagPushRepo(mail.db),
-		filter: new FilterRepo(app.db, app.batch),
-		label: new LabelRepo(app.db),
 		labelMailbox: new LabelMailboxRepo(mail.db),
 		messageLabel: new MessageLabelRepo(mail.db),
 		senderSignerStanding: new SenderSignerStandingRepo(mail.db),

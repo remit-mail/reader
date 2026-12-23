@@ -1,7 +1,6 @@
 import type { ConfigImportUnresolvedRefItem } from "@remit/data-ports";
 import { ConfigImportRefKind, ConfigImportState } from "@remit/domain-enums";
-import { and, eq, exists, lt, type SQL, sql } from "drizzle-orm";
-import type { RepositoryDb } from "../db.js";
+import { lt, type SQL, sql } from "drizzle-orm";
 import { configImportTable } from "../schema/i4-config-import.js";
 
 const refs = sql`json_each(${configImportTable.unresolvedRefs}) as ref`;
@@ -33,14 +32,6 @@ export const RUNNING = -1;
 export const QUESTIONED = -2;
 
 export const isRunning = lt(configImportTable.completedAt, 0);
-
-export const importRuns = (db: RepositoryDb, importId: string): SQL =>
-	exists(
-		db
-			.select({ held: sql`1` })
-			.from(configImportTable)
-			.where(and(eq(configImportTable.importId, importId), isRunning)),
-	);
 
 const changeRefs = (
 	match: SQL | null,

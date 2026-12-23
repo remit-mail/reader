@@ -6,8 +6,7 @@ import type {
 } from "../types.js";
 
 export interface ILabelRepository {
-	/** With `runningImportId`, only while that import runs (`IConfigImportRepository`). */
-	create(input: CreateLabelInput, runningImportId?: string): Promise<LabelItem>;
+	create(input: CreateLabelInput): Promise<LabelItem>;
 	get(accountConfigId: string, labelId: string): Promise<LabelItem>;
 	update(
 		accountConfigId: string,

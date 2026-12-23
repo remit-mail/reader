@@ -8,6 +8,7 @@ import type {
 	UpsertAccountSettingInput,
 } from "@remit/data-ports";
 import { and, eq, sql } from "drizzle-orm";
+import type { WriteBatch } from "../batch.js";
 import type { RepositoryDb } from "../db.js";
 import { accountSettingTable } from "../schema/i4-account-setting.js";
 import { inList } from "./in-list.js";
@@ -37,7 +38,10 @@ function rowToAccountSetting(
 }
 
 export class AccountSettingRepo implements IAccountSettingRepository {
-	constructor(private db: DB) {}
+	constructor(
+		private db: DB,
+		private batch: WriteBatch,
+	) {}
 
 	async get(
 		accountConfigId: string,
@@ -87,32 +91,36 @@ export class AccountSettingRepo implements IAccountSettingRepository {
 	async upsert(input: UpsertAccountSettingInput): Promise<AccountSettingItem> {
 		const now = Date.now();
 		const accountSettingId = deriveId(input.accountConfigId, input.name);
-		const [row] = await this.db
-			.insert(accountSettingTable)
-			.values({
-				accountSettingId,
-				accountConfigId: input.accountConfigId,
-				name: input.name,
-				value: input.value as never,
-				createdAt: now,
-				updatedAt: now,
-			})
-			.onConflictDoUpdate({
-				target: accountSettingTable.accountSettingId,
-				set: {
+		const [[row]] = await this.batch([
+			this.db
+				.insert(accountSettingTable)
+				.values({
+					accountSettingId,
+					accountConfigId: input.accountConfigId,
+					name: input.name,
 					value: input.value as never,
+					createdAt: now,
 					updatedAt: now,
-				},
-			})
-			.returning();
+				})
+				.onConflictDoUpdate({
+					target: accountSettingTable.accountSettingId,
+					set: {
+						value: input.value as never,
+						updatedAt: now,
+					},
+				})
+				.returning(),
+		]);
 		return rowToAccountSetting(row);
 	}
 
 	async delete(accountConfigId: string, name: string): Promise<void> {
 		const accountSettingId = deriveId(accountConfigId, name);
-		await this.db
-			.delete(accountSettingTable)
-			.where(eq(accountSettingTable.accountSettingId, accountSettingId));
+		await this.batch([
+			this.db
+				.delete(accountSettingTable)
+				.where(eq(accountSettingTable.accountSettingId, accountSettingId)),
+		]);
 	}
 
 	async claimDailyCount(input: ClaimDailyCountInput): Promise<DailyCountClaim> {
