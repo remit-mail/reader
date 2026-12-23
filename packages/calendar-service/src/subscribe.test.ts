@@ -837,6 +837,30 @@ describe("refreshCalendarSubscription on a feed it read before", () => {
 		assert.equal((await stored()).subscriptionError, missing);
 	});
 
+	it("states the limit when the feed grew too large, and still skips the old feed after that", async () => {
+		const { store, refresh, stored } = await subscribedTo(GOOGLE_FEED);
+		const before = await stored();
+
+		const refused = await refreshCalendarSubscription(
+			store,
+			before,
+			3_000,
+			answering(GOOGLE_FEED.padEnd(150_000)),
+			0.1 * 1024 * 1024,
+		);
+
+		assert.deepEqual(refused, {
+			ok: false,
+			reason: "the feed is larger than 0.1 MB",
+			maxMegabytes: "0.1",
+		});
+		const after = await stored();
+		assert.equal(after.subscriptionError, "the feed is larger than 0.1 MB");
+		assert.equal(after.syncSequence, before.syncSequence);
+		assert.deepEqual(await refresh(GOOGLE_FEED), SKIPPED);
+		assert.equal((await stored()).subscriptionError, "");
+	});
+
 	it("goes on after the refused events when they took all the work, and gets to the end", async () => {
 		const feed = ical(
 			"BEGIN:VCALENDAR",
