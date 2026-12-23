@@ -28,6 +28,7 @@ import {
 	materializeBodyParts,
 	moveMessagesTo,
 	ownedMessages,
+	readMessageBody,
 	resolveFolderPlacement,
 	settledFolder,
 } from "@remit/mailbox-service";
@@ -51,7 +52,6 @@ import {
 	updateMessageFlagsFor,
 	updateMessageLabelsFor,
 } from "../service/message-action-operations.js";
-import { readMessageBody } from "../service/message-body.js";
 import type { QueueName } from "../service/queues.js";
 import { unwrap } from "../service/refusal.js";
 import type {
@@ -425,30 +425,21 @@ export const MessageOperations = {
 		// A missing body object re-arms the SYNC_MESSAGE_BODY cue (so the worker
 		// (re)stores it) and leaves the contentUrls to surface a retryable 202 on
 		// the content route; any other error is rethrown and 500s loudly.
-		//
-		// The text is read beside that check, so an email that was opened before
-		// does not wait for one and then the other. When this request stored the
-		// parts itself, that read came too early and is done again.
-		const readBody = () =>
-			readMessageBody(
-				client.storage,
-				{ accountConfigId, accountId, messageId },
-				bodyPartRows,
-			);
-		const [{ stored }, storedBody] = await Promise.all([
-			materializeBodyParts(client.bodySync, {
-				accountConfigId,
-				accountId,
-				mailboxId: message.mailboxId,
-				messageId,
-				uid: message.uid,
-				bodyStorageKey,
-				cue: client.bodySyncQueue,
-				logger,
-			}),
-			readBody(),
-		]);
-		const body = stored > 0 ? await readBody() : storedBody;
+		const { ready } = await materializeBodyParts(client.bodySync, {
+			accountConfigId,
+			accountId,
+			mailboxId: message.mailboxId,
+			messageId,
+			uid: message.uid,
+			bodyStorageKey,
+			cue: client.bodySyncQueue,
+			logger,
+		});
+		const body = await readMessageBody(
+			client.storage,
+			{ accountConfigId, accountId, messageId, ready },
+			bodyPartRows,
+		);
 
 		const bodyParts = buildBodyPartResponses(bodyPartRows, {
 			contentDeliveryDomain: ctx.config.contentDeliveryDomain,

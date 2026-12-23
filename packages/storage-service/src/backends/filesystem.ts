@@ -15,6 +15,7 @@ import { pipeline } from "node:stream/promises";
 import { promisify } from "node:util";
 import { createGunzip, gunzipSync, gzip } from "node:zlib";
 import { ContentEncoding, StorageType } from "@remit/domain-enums";
+import { gunzipWithin } from "../gunzip-within.js";
 import {
 	UPLOAD_ROUTE_PREFIX,
 	UPLOAD_URL_SIGNING_LABEL,
@@ -157,6 +158,26 @@ export const createFilesystemStorageService = (
 			? gunzipSync(buffer)
 			: buffer;
 	};
+
+	const retrieveBodyPartWithin: StorageService["retrieveBodyPartWithin"] =
+		async (accountConfigId, accountId, messageId, partPath, maxBytes) => {
+			const fullPath = join(
+				basePath,
+				buildBodyPartKey(accountConfigId, accountId, messageId, partPath),
+			);
+			const file = await stat(fullPath).catch((error: unknown) => {
+				if (isStorageNotFoundError(error)) return null;
+				throw error;
+			});
+			if (!file) return { state: "Missing" };
+			if (file.size > maxBytes) return { state: "TooLarge" };
+			const buffer = await readFile(fullPath);
+			const content =
+				buffer[0] === 0x1f && buffer[1] === 0x8b
+					? gunzipWithin(buffer, maxBytes)
+					: buffer;
+			return content ? { state: "Stored", content } : { state: "TooLarge" };
+		};
 
 	const storeOutboxAttachment: StorageService["storeOutboxAttachment"] = (
 		params,
@@ -452,6 +473,7 @@ export const createFilesystemStorageService = (
 		storeBodyPart,
 		bodyPartExists,
 		retrieveBodyPart,
+		retrieveBodyPartWithin,
 		storeOutboxAttachment,
 		listOutboxAttachments,
 		listOutboxDraftsWithAttachments,

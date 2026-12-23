@@ -3,7 +3,11 @@ import type {
 	IMailboxRepository,
 	IMessageRepository,
 } from "@remit/data-ports";
-import { isEncapsulatedMessage } from "@remit/data-ports/message-parts";
+import {
+	isEncapsulatedMessage,
+	type MessagePart,
+	renderablePart,
+} from "@remit/data-ports/message-parts";
 import {
 	buildBodyPartKey,
 	isStorageNotFoundError,
@@ -23,7 +27,7 @@ export interface BodyPartMaterializer {
 		accountId: string,
 		messageId: string,
 		bodyStorageKey: string,
-	): Promise<{ stored: number }>;
+	): Promise<unknown>;
 }
 
 export interface MaterializeLogger {
@@ -47,8 +51,6 @@ export interface BodySyncCue {
 export interface MaterializeResult {
 	/** `false` when the body object was missing — the caller must not serve the body. */
 	ready: boolean;
-	/** How many parts this call stored: 0 when they were all there already. */
-	stored: number;
 }
 
 /**
@@ -79,16 +81,16 @@ export const materializeBodyParts = async (
 	},
 ): Promise<MaterializeResult> => {
 	const { accountConfigId, accountId, mailboxId, messageId, uid } = args;
-	if (!args.bodyStorageKey) return { ready: true, stored: 0 };
+	if (!args.bodyStorageKey) return { ready: true };
 
 	try {
-		const { stored } = await materializer.ensureBodyPartsStored(
+		await materializer.ensureBodyPartsStored(
 			accountConfigId,
 			accountId,
 			messageId,
 			args.bodyStorageKey,
 		);
-		return { ready: true, stored };
+		return { ready: true };
 	} catch (error: unknown) {
 		if (!isStorageNotFoundError(error)) throw error;
 
@@ -97,7 +99,67 @@ export const materializeBodyParts = async (
 			"Body object missing on read; re-arming body-sync cue and signalling retry",
 		);
 		await args.cue.requestBodySync({ accountId, mailboxId, messageId, uid });
-		return { ready: false, stored: 0 };
+		return { ready: false };
+	}
+};
+
+/**
+ * The most text a description carries. A larger one is read from its content
+ * URL, which streams it. Building the answer holds four to six times the text,
+ * against 128 MB on a Cloudflare host. JSON writes a control character as six
+ * bytes, and a Lambda proxy escapes that answer once more, so a byte of text can
+ * take seven: at most 5.25 MiB here, which leaves room under Lambda's 6 MB.
+ */
+export const MAX_DESCRIBED_BODY_BYTES = 768 * 1024;
+
+export type MessageBody =
+	| { state: "Ready"; partPath: string; content: string }
+	| { state: "Pending"; partPath: string }
+	| { state: "None" };
+
+/**
+ * The text of the part a client shows, read after `materializeBodyParts`, whose
+ * `ready` it takes. A read and nothing else: `Pending` starts no fetch.
+ * Undefined when the text is over `MAX_DESCRIBED_BODY_BYTES`; the stored size
+ * decides, because the pictures inside a mail are part of its stored HTML and
+ * `sizeOctets` leaves them out.
+ */
+export const readMessageBody = async (
+	storage: Pick<StorageService, "retrieveBodyPartWithin">,
+	args: {
+		accountConfigId: string;
+		accountId: string;
+		messageId: string;
+		ready: boolean;
+	},
+	parts: readonly (MessagePart & {
+		isMultipart: boolean;
+		disposition?: string;
+	})[],
+): Promise<MessageBody | undefined> => {
+	const part = renderablePart(parts);
+	if (!part) return { state: "None" };
+	const { partPath } = part;
+	if (!args.ready) return { state: "Pending", partPath };
+	const stored = await storage.retrieveBodyPartWithin(
+		args.accountConfigId,
+		args.accountId,
+		args.messageId,
+		partPath,
+		MAX_DESCRIBED_BODY_BYTES,
+	);
+	switch (stored.state) {
+		case "Missing":
+			return { state: "Pending", partPath };
+		case "TooLarge":
+			return undefined;
+		case "Stored":
+			// Decodes as a browser decodes the content URL: a byte order mark goes.
+			return {
+				state: "Ready",
+				partPath,
+				content: new TextDecoder().decode(stored.content),
+			};
 	}
 };
 
