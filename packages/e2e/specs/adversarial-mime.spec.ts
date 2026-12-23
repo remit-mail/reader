@@ -113,15 +113,19 @@ test.describe("Adversarial MIME read back through reader", () => {
 	});
 
 	for (const [name, expectation] of Object.entries(EXPECTATIONS)) {
-		test(`${name} syncs its attachments and renders its body`, async () => {
+		test(`${name} syncs its attachments and describes and renders its body`, async () => {
 			test.setTimeout(180_000);
 			const messageId = await api.messageIdForSubject(
 				run.inboxId,
 				expectation.subject,
 			);
 
-			const parts = await api.describeMessageParts(messageId);
-			const attached = parts.filter(
+			const { bodyParts, body } = await api.describeMessageContent(messageId);
+			expect(body?.state).toBe("Ready");
+			expect(body?.content?.toLowerCase()).toContain(
+				expectation.bodyContains.toLowerCase(),
+			);
+			const attached = bodyParts.filter(
 				(part) => part.disposition === "attachment",
 			);
 			expect(attached.map((part) => part.dispositionFilename)).toEqual(

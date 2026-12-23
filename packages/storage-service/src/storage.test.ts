@@ -1,5 +1,5 @@
 import assert from "node:assert";
-import { createHash } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import { rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -504,6 +504,40 @@ describe("createFilesystemStorageService", () => {
 			"nope",
 		);
 		assert.strictEqual(miss, null);
+	});
+
+	test("retrieveBodyPartWithin refuses a part over the limit, compressed or not", async () => {
+		const storage = createFilesystemStorageService(testBasePath);
+		const contents = {
+			"1": Buffer.alloc(4096, 0x61),
+			"2": Buffer.alloc(4097, 0x61),
+			"3": randomBytes(8192),
+		};
+		for (const [partPath, content] of Object.entries(contents)) {
+			await storage.storeBodyPart({
+				accountConfigId: "cfg1",
+				accountId: "acc123",
+				messageId: "msg-within-fs",
+				partPath,
+				content,
+			});
+		}
+		const read = (partPath: string) =>
+			storage.retrieveBodyPartWithin(
+				"cfg1",
+				"acc123",
+				"msg-within-fs",
+				partPath,
+				4096,
+			);
+
+		assert.deepStrictEqual(await read("1"), {
+			state: "Stored",
+			content: contents["1"],
+		});
+		assert.deepStrictEqual(await read("2"), { state: "TooLarge" });
+		assert.deepStrictEqual(await read("3"), { state: "TooLarge" });
+		assert.deepStrictEqual(await read("nope"), { state: "Missing" });
 	});
 
 	test("storeOutboxAttachment writes the bytes uncompressed so the size on disk is the size the cap counts", async () => {
