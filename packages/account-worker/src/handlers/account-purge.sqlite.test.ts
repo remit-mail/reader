@@ -34,6 +34,7 @@ describe("the purge of a removed mailbox, over SQLite", () => {
 	let repos: ReturnType<typeof composeSqliteRepositories>;
 	let queue: ReturnType<typeof recordingQueue>;
 	let cascadeDelete: DeletionCapabilities["cascadeDelete"];
+	let deleteStoragePrefix: DeletionCapabilities["deleteStoragePrefix"];
 
 	before(async () => {
 		directory = await mkdtemp(join(tmpdir(), "remit-account-purge-"));
@@ -51,6 +52,7 @@ describe("the purge of a removed mailbox, over SQLite", () => {
 		queue = recordingQueue();
 		cascadeDelete = (entities, log) =>
 			runDrizzleCascadeDelete(stores, entities, log);
+		deleteStoragePrefix = async () => {};
 	});
 
 	const deliver = (event: AccountPurgeEvent): Promise<void> =>
@@ -61,7 +63,7 @@ describe("the purge of a removed mailbox, over SQLite", () => {
 				assertReady: async () => {},
 				signOut: async () => {},
 				invalidateContent: async () => {},
-				deleteStoragePrefix: async () => {},
+				deleteStoragePrefix,
 				cascadeDelete,
 				eraseAccountConfig: async () => {},
 			},
@@ -279,26 +281,36 @@ describe("the purge of a removed mailbox, over SQLite", () => {
 		assert.equal(await messagesIn(mailboxId), 2);
 	});
 
-	it("leaves a mailbox alone that is imported again while a second delivery still runs", async () => {
-		await mailboxWith("overtaken", 1);
-		await repos.account.markRemoved("overtaken", 1);
-		const { container } = await jobsFor("overtaken");
-		const wholeDelete = cascadeDelete;
-		let imported: string[] = [];
-		cascadeDelete = async (entities, log) => {
-			await wholeDelete(entities, log);
-			if (!entities.some(({ entityType }) => entityType === "Mailbox")) return;
-			cascadeDelete = wholeDelete;
-			await deliver(container);
-			await mailboxWith("overtaken", 1);
-			imported = await heldOf("overtaken");
-		};
+	for (const step of ["folders", "files"] as const) {
+		it(`leaves a mailbox alone that is imported again while a second delivery deletes the ${step}`, async () => {
+			const accountId = `overtaken-${step}`;
+			await mailboxWith(accountId, 1);
+			await repos.account.markRemoved(accountId, 1);
+			const { container } = await jobsFor(accountId);
+			const [deleteRows, deleteFiles] = [cascadeDelete, deleteStoragePrefix];
+			let imported: string[] = [];
+			const finishAndImport = async () => {
+				[cascadeDelete, deleteStoragePrefix] = [deleteRows, deleteFiles];
+				await deliver(container);
+				await mailboxWith(accountId, 1);
+				imported = await heldOf(accountId);
+			};
+			if (step === "files") deleteStoragePrefix = finishAndImport;
+			else {
+				cascadeDelete = async (entities, log) => {
+					await deleteRows(entities, log);
+					if (entities.some(({ entityType }) => entityType === "Mailbox")) {
+						await finishAndImport();
+					}
+				};
+			}
 
-		await assert.rejects(deliver(container), /not marked as removed/);
+			await assert.rejects(deliver(container), /not marked as removed/);
 
-		assert.notDeepEqual(imported, []);
-		assert.deepEqual(await heldOf("overtaken"), imported);
-	});
+			assert.notDeepEqual(imported, []);
+			assert.deepEqual(await heldOf(accountId), imported);
+		});
+	}
 
 	it("waits for the mark when the job overtakes it", async () => {
 		const mailboxId = await mailboxWith("unmarked", 1);
