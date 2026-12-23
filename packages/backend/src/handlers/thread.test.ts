@@ -49,10 +49,7 @@ const row = (
 
 const ownership = {
 	mailboxSpecialUse: {
-		resolveJunkRolesForConfig: async () => ({
-			junkMailboxIds: [],
-			trashMailboxIds: [],
-		}),
+		findTrashMailboxIds: async () => [],
 	},
 	account: {
 		listAllByAccountConfig: async () =>

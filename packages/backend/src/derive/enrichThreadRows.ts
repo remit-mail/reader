@@ -189,7 +189,7 @@ export const enrichThreadRows = async (
 
 	const plan = planBatchFetch(rows);
 
-	const [messages, addresses, messageLabels, labels, linkTo] =
+	const [messages, addresses, messageLabels, labels, accountIdByMailboxId] =
 		await Promise.all([
 			plan.messageIds.length ? client.message.get(plan.messageIds) : [],
 			plan.addressIds.length
@@ -197,13 +197,11 @@ export const enrichThreadRows = async (
 				: [],
 			client.messageLabel.listByMessageIds(plan.messageIds),
 			client.label.listByAccountConfig(accountConfigId),
-			messageLinker(client, publicOrigin, accountConfigId),
+			resolveMailboxAccounts(client, accountConfigId, plan.mailboxIds),
 		]);
-	const accountIdByMailboxId = await resolveMailboxAccounts(
-		client,
-		accountConfigId,
-		plan.mailboxIds,
-	);
+	const linkTo = await messageLinker(client, publicOrigin, accountConfigId, [
+		...new Set(accountIdByMailboxId.values()),
+	]);
 
 	const labelById = new Map(labels.map((label) => [label.labelId, label]));
 	const labelsByMessageId = new Map<

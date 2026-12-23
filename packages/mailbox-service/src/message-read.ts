@@ -1,13 +1,13 @@
+import { constants } from "node:buffer";
 import type {
 	IEnvelopeRepository,
 	IMailboxRepository,
 	IMessageRepository,
+	MessageItem,
 } from "@remit/data-ports";
 import {
 	type DescribedPart,
-	htmlPart,
 	isEncapsulatedMessage,
-	plainTextPart,
 	renderablePart,
 } from "@remit/data-ports/message-parts";
 import {
@@ -18,7 +18,6 @@ import {
 	type StorageService,
 } from "@remit/storage-service";
 import { isMessageBodySyncBroken } from "./body-sync-terminal.js";
-import { htmlToText } from "./html-text.js";
 
 /**
  * The slice of `BodySyncService` the read path needs to lazily materialize
@@ -51,10 +50,13 @@ export interface BodySyncCue {
 	}): Promise<void>;
 }
 
-export interface MaterializeResult {
-	/** `false` when the body object was missing — the caller must not serve the body. */
-	ready: boolean;
-}
+export type MaterializeResult =
+	| { ready: true }
+	/**
+	 * The body object was missing — the caller must not serve the body. `broken`
+	 * once the worker has given up on fetching it again.
+	 */
+	| { ready: false; broken: boolean };
 
 /**
  * Materialize the deferred per-part storage objects for a message before any
@@ -63,7 +65,8 @@ export interface MaterializeResult {
  *
  * - Missing storage object (never synced or lost) — re-arm the SYNC_MESSAGE_BODY
  *   cue so the worker (re)stores the body, and report `ready: false`. Not a
- *   500: a retry succeeds once the worker catches up.
+ *   500: a retry succeeds once the worker catches up. Once the worker has given
+ *   up (`isMessageBodySyncBroken`), nothing is asked for again.
  * - Any other error — rethrow so the request 500s and the bug is observable.
  *   Never swallowed, never "best-effort".
  *
@@ -79,6 +82,7 @@ export const materializeBodyParts = async (
 		messageId: string;
 		uid?: number;
 		bodyStorageKey: string | undefined;
+		storage: Pick<StorageService, "bodyPartExists">;
 		cue: BodySyncCue;
 		logger: MaterializeLogger;
 	},
@@ -96,13 +100,23 @@ export const materializeBodyParts = async (
 		return { ready: true };
 	} catch (error: unknown) {
 		if (!isStorageNotFoundError(error)) throw error;
+		if (
+			await isMessageBodySyncBroken(
+				args.storage,
+				accountConfigId,
+				accountId,
+				messageId,
+			)
+		) {
+			return { ready: false, broken: true };
+		}
 
 		args.logger.warn(
 			{ messageId, accountId, mailboxId },
 			"Body object missing on read; re-arming body-sync cue and signalling retry",
 		);
 		await args.cue.requestBodySync({ accountId, mailboxId, messageId, uid });
-		return { ready: false };
+		return { ready: false, broken: false };
 	}
 };
 
@@ -114,9 +128,6 @@ export const materializeBodyParts = async (
  * take seven: at most 5.25 MiB here, which leaves room under Lambda's 6 MB.
  */
 export const MAX_DESCRIBED_BODY_BYTES = 768 * 1024;
-
-/** Decodes as a browser decodes the content URL: a byte order mark goes. */
-const decodePart = (stored: Buffer): string => new TextDecoder().decode(stored);
 
 export type MessageBody =
 	| { state: "Ready"; partPath: string; content: string }
@@ -157,50 +168,13 @@ export const readMessageBody = async (
 		case "TooLarge":
 			return undefined;
 		case "Stored":
+			// Decodes as a browser decodes the content URL: a byte order mark goes.
 			return {
 				state: "Ready",
 				partPath,
-				content: decodePart(stored.content),
+				content: new TextDecoder().decode(stored.content),
 			};
 	}
-};
-
-export type MessageText =
-	| { state: "Ready"; source: "Plain" | "Html" | "None"; text: string }
-	| { state: "Missing"; partPath: string };
-
-/**
- * The whole text of a message, read after `materializeBodyParts` said the parts
- * are ready. Plain text goes first, because it needs no conversion, and its
- * first part is stored with the text of the whole message. Blank plain text
- * beside HTML is a sender's placeholder, so the HTML answers instead.
- */
-export const readMessageText = async (
-	storage: Pick<StorageService, "retrieveBodyPart">,
-	ids: { accountConfigId: string; accountId: string; messageId: string },
-	parts: readonly DescribedPart[],
-): Promise<MessageText> => {
-	const sources = [
-		{ source: "Plain", part: plainTextPart(parts), toText: decodePart },
-		{
-			source: "Html",
-			part: htmlPart(parts),
-			toText: (stored: Buffer) => htmlToText(decodePart(stored)),
-		},
-	] as const;
-	for (const { source, part, toText } of sources) {
-		if (!part) continue;
-		const stored = await storage.retrieveBodyPart(
-			ids.accountConfigId,
-			ids.accountId,
-			ids.messageId,
-			part.partPath,
-		);
-		if (!stored) return { state: "Missing", partPath: part.partPath };
-		const text = toText(stored);
-		if (text.trim() !== "") return { state: "Ready", source, text };
-	}
-	return { state: "Ready", source: "None", text: "" };
 };
 
 export type BodyReadMiss = "NotFound" | "Broken" | "Pending";
@@ -275,4 +249,90 @@ export const resolveBodyReadMiss = async (
 		]);
 	}
 	return "Pending";
+};
+
+export interface StoredPartsDeps extends BodyReadMissDeps {
+	storage: Pick<
+		StorageService,
+		"bodyPartExists" | "deleteKeys" | "retrieveBodyPartWithin"
+	>;
+	bodySync: BodyPartMaterializer;
+	bodySyncQueue: BodySyncCue;
+}
+
+export type StoredParts =
+	| { state: "Ready"; contents: Buffer[] }
+	| { state: "TooLarge" }
+	| { state: BodyReadMiss };
+
+/**
+ * The stored bytes of some parts of a message, in the order asked for, and none
+ * of them when a part is over `maxBytes`. A part that went missing is made again from the stored mail before
+ * this answers. A stored mail that went missing is asked for again: `Pending`
+ * while the worker may still bring it, `Broken` once it has given up.
+ */
+export const readStoredParts = async (
+	deps: StoredPartsDeps,
+	args: {
+		accountConfigId: string;
+		accountId: string;
+		message: Pick<
+			MessageItem,
+			"messageId" | "mailboxId" | "uid" | "bodyStorageKey"
+		>;
+		logger: MaterializeLogger;
+		/** No part is refused for its size without it. */
+		maxBytes?: number;
+	},
+	partPaths: readonly string[],
+): Promise<StoredParts> => {
+	const { accountConfigId, accountId, message, logger } = args;
+	const { maxBytes = constants.MAX_LENGTH } = args;
+	const { messageId, mailboxId, uid, bodyStorageKey } = message;
+	if (!bodyStorageKey) return { state: "Pending" };
+	const ids = { accountConfigId, accountId, messageId };
+
+	const read = async (): Promise<
+		StoredParts | { state: "Missing"; partPath: string }
+	> => {
+		const materialized = await materializeBodyParts(deps.bodySync, {
+			...ids,
+			mailboxId,
+			uid,
+			bodyStorageKey,
+			storage: deps.storage,
+			cue: deps.bodySyncQueue,
+			logger,
+		});
+		if (!materialized.ready) {
+			return { state: materialized.broken ? "Broken" : "Pending" };
+		}
+		const contents: Buffer[] = [];
+		for (const partPath of partPaths) {
+			const part = await deps.storage.retrieveBodyPartWithin(
+				accountConfigId,
+				accountId,
+				messageId,
+				partPath,
+				maxBytes,
+			);
+			if (part.state === "Missing") return { state: "Missing", partPath };
+			if (part.state === "TooLarge") return { state: "TooLarge" };
+			contents.push(part.content);
+		}
+		return { state: "Ready", contents };
+	};
+
+	const first = await read();
+	if (first.state !== "Missing") return first;
+	const miss = await resolveBodyReadMiss(deps, {
+		...ids,
+		partPath: first.partPath,
+	});
+	if (miss !== "Pending") return { state: miss };
+	const repaired = await read();
+	if (repaired.state !== "Missing") return repaired;
+	throw new Error(
+		`Part ${repaired.partPath} of message ${messageId} is missing right after its parts were stored`,
+	);
 };

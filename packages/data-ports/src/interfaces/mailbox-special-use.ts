@@ -41,6 +41,11 @@ export interface IMailboxSpecialUseRepository {
 	resolveTrashRole(
 		accountId: string,
 	): Promise<RoleResolution<{ mailboxId: string; fullPath: string }>>;
+	/** The Trash folders of some accounts of one config, in a fixed number of reads. */
+	findTrashMailboxIds(
+		accountConfigId: string,
+		accountIds: readonly string[],
+	): Promise<string[]>;
 	findArchiveMailbox(
 		accountId: string,
 	): Promise<{ mailboxId: string; fullPath: string } | null>;

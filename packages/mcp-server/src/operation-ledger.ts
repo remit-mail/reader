@@ -80,6 +80,8 @@ export const operationLedger = {
 	MessageBulkOperations_updateMessageLabels: "update_message_labels",
 	MessageCalendarSuggestionOperations_listMessageCalendarSuggestions:
 		"list_message_calendar_suggestions",
+	MessageOperations_createMessageDraft:
+		"no tool yet; create_outbox_message takes a reply or a forward",
 	MessageOperations_describeMessage: "get_message",
 	MessageOperations_getMessageText: "get_message",
 	MessageOperations_getRawMessage: "get_raw_message",

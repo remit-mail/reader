@@ -153,6 +153,12 @@ const jobAction = (destination: MoveDestination): JobAction => ({
 		destination.kind === "Label" ? destination.labelId : FILTER_NO_ACTION,
 });
 
+/** Names the messages a failure left where they were, so the caller can send those again. */
+const notMoved = (asked: readonly string[], moved: readonly string[]) => {
+	const left = asked.filter((id) => !moved.includes(id));
+	return left.length > 0 ? { notMoved: left } : {};
+};
+
 export const registerMoveTools = (
 	server: McpServer,
 	deps: McpDeps,
@@ -211,8 +217,12 @@ export const registerMoveTools = (
 				target.value,
 			).catch(notFound);
 			if (!moved.ok) return refused(moved.refusal);
+			const movedIds = moved.value.flatMap((group) =>
+				group.moved.map(({ messageId }) => messageId),
+			);
 			return asJson({
-				moved: ids.length,
+				moved: movedIds.length,
+				...notMoved(ids, movedIds),
 				destinations: moved.value.map(
 					({ accountId, destinationMailboxId }) => ({
 						accountId,
@@ -338,7 +348,8 @@ export const registerMoveTools = (
 					messageIds: accountIds,
 				});
 			}
-			let trashed = 0;
+			const toTrash: string[] = [];
+			const trashed: string[] = [];
 			const alreadyInTrash: string[] = [];
 			for (const {
 				accountId,
@@ -352,16 +363,18 @@ export const registerMoveTools = (
 					return [];
 				});
 				if (toMove.length === 0) continue;
-				await deps.client.messageMove.moveMessages(
+				const { moved } = await deps.client.messageMove.moveMessages(
 					accountConfigId,
 					toMove,
 					trashMailboxId,
 					accountId,
 				);
-				trashed += toMove.length;
+				toTrash.push(...toMove);
+				trashed.push(...moved.map(({ messageId }) => messageId));
 			}
 			return asJson({
-				trashed,
+				trashed: trashed.length,
+				...notMoved(toTrash, trashed),
 				...(alreadyInTrash.length > 0 ? { alreadyInTrash } : {}),
 			});
 		},

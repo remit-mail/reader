@@ -72,10 +72,7 @@ const clientWithFailingFolderLookup = (opened: string[]): RemitClient =>
 		},
 		storage: { bodyPartExists: async () => false },
 		mailboxSpecialUse: {
-			resolveJunkRolesForConfig: async () => ({
-				junkMailboxIds: [],
-				trashMailboxIds: [],
-			}),
+			findTrashMailboxIds: async () => [],
 			findJunkMailbox: async () => {
 				throw new Error("special-use lookup timed out");
 			},

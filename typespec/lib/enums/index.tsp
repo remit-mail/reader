@@ -5,6 +5,7 @@ import "./AddressTrustFlag.tsp";
 import "./ReferenceType.tsp";
 
 // IMAP Enums
+import "./MessageDraftKind.tsp";
 import "./MessageFlag.tsp";
 import "./ConnectionState.tsp";
 import "./NamespaceType.tsp";

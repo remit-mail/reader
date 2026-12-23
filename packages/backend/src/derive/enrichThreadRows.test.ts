@@ -53,10 +53,7 @@ const ownership: Pick<
 	"account" | "mailbox" | "mailboxSpecialUse"
 > = {
 	mailboxSpecialUse: {
-		resolveJunkRolesForConfig: async () => ({
-			junkMailboxIds: [],
-			trashMailboxIds: ["mbx-trash"],
-		}),
+		findTrashMailboxIds: async () => ["mbx-trash"],
 	},
 	account: {
 		listAllByAccountConfig: async () =>

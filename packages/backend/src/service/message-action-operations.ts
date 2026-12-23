@@ -1,42 +1,23 @@
 import type {
 	BulkMessageInput,
 	BulkUpdateFlagsInput,
-	MessageTextResponse,
 	RawMessageResponse,
 	UpdateFlagsInput,
 	UpdateMessageLabelsInput,
 } from "@remit/api-openapi-types";
-import {
-	MessagePlacementUnsettledError,
-	MessageTextPendingError,
-	NotFoundError,
-	UnrecoverableBodyError,
-} from "@remit/data-ports/errors";
+import { MessagePlacementUnsettledError } from "@remit/data-ports/errors";
 import type { StarColor } from "@remit/domain-enums";
 import { logger } from "@remit/logger";
 import {
-	guardConnectionCursor,
-	isCursorRebuildNeeded,
-	isMessageBodySyncBroken,
-	MailboxCursorPausedError,
-	materializeBodyParts,
 	type NeverSpamGrant,
 	NoJunkMailboxError,
 	ownedAccount,
 	ownedMessages,
-	readMessageText,
-	resolveBodyReadMiss,
-	resolveFolderPlacement,
 } from "@remit/mailbox-service";
-import type { ApiConfig } from "../config/api-config.js";
-import { messageLinker } from "../derive/messageLink.js";
 import type { RemitClient } from "./data-client.js";
+import { backfillMessageBody } from "./message-body.js";
 import { requestNeverSpamBackApply } from "./never-spam.js";
 import { unwrap } from "./refusal.js";
-
-/** Shown when every attempt to read a message has failed. */
-export const UNREADABLE_BODY =
-	"This message's content could not be retrieved. Please report this issue.";
 
 type StarColorValue = (typeof StarColor)[keyof typeof StarColor];
 
@@ -51,67 +32,6 @@ export const emptyTrashFor = async (
 	return client.messageMove.emptyTrash(accountConfigId, accountId);
 };
 
-/** Fetch the body of a message that was never stored, and return the row as it is after that. */
-const withStoredBody = async (
-	client: RemitClient<"sync" | "messageManagement">,
-	accountConfigId: string,
-	accountId: string,
-	messageId: string,
-) => {
-	const message = await client.message.get(messageId);
-	if (!message.bodyStorageKey) {
-		const mailbox = await client.mailbox.get(accountId, message.mailboxId);
-		if (isCursorRebuildNeeded(mailbox.cursorState)) {
-			logger.debug(
-				{
-					accountId,
-					mailboxId: mailbox.mailboxId,
-					messageId,
-					cursorState: mailbox.cursorState,
-				},
-				"Mailbox cursor not normal; skipping IMAP body backfill for this request",
-			);
-		} else {
-			const folder = {
-				mailboxId: mailbox.mailboxId,
-				fullPath: mailbox.fullPath,
-				initialSyncCompletedAt: mailbox.initialSyncCompletedAt,
-				createdAt: mailbox.createdAt,
-				placement: await resolveFolderPlacement(
-					client.mailboxSpecialUse,
-					accountId,
-					mailbox.mailboxId,
-				),
-			};
-			const scope = await client.createConnectionScope(accountId);
-			const connection = guardConnectionCursor(
-				await scope.getConnection(),
-				{ mailboxService: client.mailbox },
-				accountId,
-				mailbox,
-			);
-			await client.bodySync
-				.fetchAndGetBody(messageId, accountId, accountConfigId, folder, () =>
-					Promise.resolve(connection),
-				)
-				.catch((error: unknown) => {
-					if (!(error instanceof MailboxCursorPausedError)) throw error;
-					logger.debug(
-						{
-							accountId,
-							mailboxId: mailbox.mailboxId,
-							messageId,
-							cursorState: error.state,
-						},
-						"Mailbox cursor not normal; skipping IMAP body backfill for this request",
-					);
-				})
-				.finally(() => scope.disconnect());
-		}
-	}
-	return client.message.get(messageId);
-};
-
 export const getRawMessageFor = async (
 	client: RemitClient<"sync" | "messageManagement">,
 	accountConfigId: string,
@@ -120,12 +40,12 @@ export const getRawMessageFor = async (
 	const accountId = unwrap(
 		await ownedMessages(client, [messageId], accountConfigId, "read"),
 	);
-	const stored = await withStoredBody(
-		client,
-		accountConfigId,
-		accountId,
-		messageId,
-	);
+	const message = await client.message.get(messageId);
+	if (!message.bodyStorageKey) {
+		const mailbox = await client.mailbox.get(accountId, message.mailboxId);
+		await backfillMessageBody(client, accountConfigId, mailbox, messageId);
+	}
+	const stored = await client.message.get(messageId);
 	if (!stored.bodyStorageKey) {
 		throw new Error(
 			`Raw source unavailable for message ${messageId}: no bodyStorageKey after backfill`,
@@ -135,87 +55,6 @@ export const getRawMessageFor = async (
 		raw: (await client.storage.retrieve(stored.bodyStorageKey)).toString(
 			"latin1",
 		),
-	};
-};
-
-export const getMessageTextFor = async (
-	client: RemitClient<"sync" | "messageManagement" | "body">,
-	config: Pick<ApiConfig, "publicOrigin">,
-	accountConfigId: string,
-	messageId: string,
-): Promise<MessageTextResponse> => {
-	const accountId = unwrap(
-		await ownedMessages(client, [messageId], accountConfigId, "read"),
-	);
-	const ids = { accountConfigId, accountId, messageId };
-	const row = await client.threadMessage.getByMessageId(
-		accountConfigId,
-		messageId,
-	);
-	// The worker marks a body it gave up on. Asking for it again cannot help.
-	const refuseGivenUp = async (): Promise<void> => {
-		if (
-			await isMessageBodySyncBroken(
-				client.storage,
-				accountConfigId,
-				accountId,
-				messageId,
-			)
-		) {
-			throw new UnrecoverableBodyError(UNREADABLE_BODY);
-		}
-	};
-	if (!(await client.message.get(messageId)).bodyStorageKey) {
-		await refuseGivenUp();
-	}
-	const message = await withStoredBody(
-		client,
-		accountConfigId,
-		accountId,
-		messageId,
-	);
-	const { ready } = await materializeBodyParts(client.bodySync, {
-		...ids,
-		mailboxId: message.mailboxId,
-		uid: message.uid,
-		bodyStorageKey: message.bodyStorageKey,
-		cue: {
-			requestBodySync: async (input) => {
-				await refuseGivenUp();
-				await client.bodySyncQueue.requestBodySync(input);
-			},
-		},
-		logger,
-	});
-	if (!message.bodyStorageKey || !ready) {
-		throw new MessageTextPendingError(messageId);
-	}
-	const read = await readMessageText(
-		client.storage,
-		ids,
-		await client.envelope.listBodyParts(messageId),
-	);
-	if (read.state === "Missing") {
-		const miss = await resolveBodyReadMiss(client, {
-			...ids,
-			partPath: read.partPath,
-		});
-		if (miss === "Broken") throw new UnrecoverableBodyError(UNREADABLE_BODY);
-		if (miss === "NotFound") {
-			throw new NotFoundError(`Message not found: ${messageId}`);
-		}
-		throw new MessageTextPendingError(messageId);
-	}
-	const linkTo = await messageLinker(
-		client,
-		config.publicOrigin,
-		accountConfigId,
-	);
-	return {
-		messageId,
-		link: linkTo(row),
-		source: read.source,
-		text: read.text,
 	};
 };
 

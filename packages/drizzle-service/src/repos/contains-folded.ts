@@ -6,8 +6,12 @@ import { type SQL, type SQLWrapper, sql } from "drizzle-orm";
  * `instr`, not `like`: Cloudflare's SQLite caps a `like` pattern at 50 bytes,
  * and `instr` reads the term as a plain string, so `%` and `_` need no escaping.
  */
-export const foldedPosition = (column: SQLWrapper, term: string): SQL =>
-	sql`instr(lower(${column}), lower(${term}))`;
+export const foldedPosition = (
+	column: SQLWrapper,
+	term: string | SQLWrapper,
+): SQL => sql`instr(lower(${column}), lower(${term}))`;
 
-export const containsFolded = (column: SQLWrapper, term: string): SQL =>
-	sql`${foldedPosition(column, term)} > 0`;
+export const containsFolded = (
+	column: SQLWrapper,
+	term: string | SQLWrapper,
+): SQL => sql`${foldedPosition(column, term)} > 0`;

@@ -81,6 +81,14 @@
 			"types": "./src/message-parts.ts",
 			"default": "./src/message-parts.ts"
 		},
+		"./quoted-message": {
+			"types": "./src/quoted-message.ts",
+			"default": "./src/quoted-message.ts"
+		},
+		"./reply-envelope": {
+			"types": "./src/reply-envelope.ts",
+			"default": "./src/reply-envelope.ts"
+		},
 		"./message-settlement": {
 			"types": "./src/message-settlement.ts",
 			"default": "./src/message-settlement.ts"
@@ -119,10 +127,11 @@
 	},
 	"dependencies": {
 		"@remit/api-openapi-types": "*",
+		"@remit/api-zod-schemas": "*",
 		"@remit/domain-enums": "*",
+		"parse5": "^8.1.1",
 		"tldts": "^7.4.9",
-		"uuid": "^13.0.2",
-		"@remit/api-zod-schemas": "*"
+		"uuid": "^13.0.2"
 	},
 	"peerDependencies": {
 		"zod": "^3.25.0 || ^4.6.7"

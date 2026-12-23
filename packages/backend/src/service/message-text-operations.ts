@@ -1,0 +1,71 @@
+import type { MessageTextResponse } from "@remit/api-openapi-types";
+import {
+	type DescribedPart,
+	htmlPart,
+	plainTextPart,
+} from "@remit/data-ports/message-parts";
+import { htmlToText, ownedMessages } from "@remit/mailbox-service";
+import type { ApiConfig } from "../config/api-config.js";
+import { linkOfMessage } from "../derive/messageLink.js";
+import type { RemitClient } from "./data-client.js";
+import { openMessageText, type TextUse } from "./message-body.js";
+import { unwrap } from "./refusal.js";
+
+/**
+ * Plain text goes first, because it needs no conversion, and its first part is
+ * stored with the text of the whole message. Blank plain text beside HTML is a
+ * sender's placeholder, so the HTML answers instead.
+ */
+const SOURCES = [
+	{
+		source: "Plain",
+		partOf: plainTextPart,
+		conversion: "AsWritten",
+		toText: (stored: string) => stored,
+	},
+	{
+		source: "Html",
+		partOf: htmlPart,
+		conversion: "HtmlToText",
+		toText: htmlToText,
+	},
+] as const;
+
+const wholeText = async (
+	parts: readonly DescribedPart[],
+	read: (partPaths: readonly string[], use: TextUse) => Promise<string[]>,
+	memoryBytes: number,
+): Promise<Pick<MessageTextResponse, "source" | "text">> => {
+	for (const { source, partOf, conversion, toText } of SOURCES) {
+		const part = partOf(parts);
+		if (!part) continue;
+		const [stored] = await read([part.partPath], { conversion, memoryBytes });
+		const text = toText(stored);
+		if (text.trim() !== "") return { source, text };
+	}
+	return { source: "None", text: "" };
+};
+
+export const getMessageTextFor = async (
+	client: RemitClient<"sync" | "messageManagement" | "body">,
+	config: Pick<ApiConfig, "publicOrigin" | "textMemoryBytes">,
+	accountConfigId: string,
+	messageId: string,
+): Promise<MessageTextResponse> => {
+	const accountId = unwrap(
+		await ownedMessages(client, [messageId], accountConfigId, "read"),
+	);
+	const { description, read } = await openMessageText(
+		client,
+		accountConfigId,
+		accountId,
+		messageId,
+	);
+	const [text, link] = await Promise.all([
+		wholeText(description.bodyPart, read, config.textMemoryBytes),
+		client.threadMessage
+			.findByMessageId(accountConfigId, messageId)
+			.then((row) => linkOfMessage(client, config.publicOrigin, accountId, row)),
+	]);
+	return { messageId, ...link, ...text };
+};

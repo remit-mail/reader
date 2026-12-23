@@ -173,6 +173,7 @@ export {
 } from "./heuristics/classifyPlacement.js";
 export { SOCIAL_DOMAINS } from "./heuristics/socialDomains.js";
 export { TRANSACTIONAL_DOMAINS } from "./heuristics/transactionalDomains.js";
+export { htmlToText } from "./html-text.js";
 // IMAP connection (ImapFlow-based)
 export { ImapFlowConnection } from "./imapflow-connection.js";
 export {
@@ -283,11 +284,12 @@ export {
 	type BodySyncCue,
 	type MaterializeLogger,
 	type MaterializeResult,
-	type MessageText,
 	materializeBodyParts,
 	readMessageBody,
-	readMessageText,
+	readStoredParts,
 	resolveBodyReadMiss,
+	type StoredParts,
+	type StoredPartsDeps,
 } from "./message-read.js";
 export {
 	type ImapConnectionFactory,

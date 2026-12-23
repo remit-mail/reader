@@ -132,14 +132,17 @@ export class MessagePlacementUnsettledError extends ConflictError {
 }
 
 /**
- * The message is there, but its body is not stored yet: its folder is being
- * read again, or the body is on the queue. The same request succeeds later.
+ * The text of the message is still on its way from the mail server, so a draft
+ * made now would leave without the original it claims to quote. Its own code,
+ * because the same request succeeds once the text is stored.
  */
 export class MessageTextPendingError extends ConflictError {
 	override name = "MessageTextPendingError";
 
 	constructor(messageId: string) {
-		super("The text of this message is not here yet. Try again in a moment.");
+		super(
+			"The text of this message has not been fetched yet, so it cannot be quoted. Try again in a moment.",
+		);
 		this.publicApiError = {
 			code: "message_text_pending",
 			details: { messageId },

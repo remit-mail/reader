@@ -46,7 +46,7 @@ import {
 import { restoreSourcePlacement } from "./restore-source-placement.js";
 
 /**
- * What a delete batch left alone: a row whose placement changed between the
+ * What a delete batch left alone: a row the queue did not take, a row whose placement changed between the
  * read that decided this delete and the mark that recorded it, which belongs to
  * whoever changed it (docs/architecture/imap-mutations.md R3), and a row
  * already in Trash that the caller did not ask to erase. Named because the
@@ -59,10 +59,15 @@ export interface DeleteMessagesOutcome {
 	trashed: MovedMessage[];
 }
 
-/** A message that changed folder, with the folder it was in before. */
+/** A message that changed folder. */
 export interface MovedMessage {
 	messageId: string;
+	/** The folder it was in before. */
 	mailboxId: string;
+	/** Absent for a message in no conversation. */
+	threadId?: string;
+	/** The Trash folder, when that is where the message is now. */
+	trashMailboxId?: string;
 }
 
 /** An event, and the undo of the local write it was enqueued for. */
@@ -489,7 +494,7 @@ export class MessageMoveService {
 				}
 
 				// Update ThreadMessage
-				await this.updateThreadMessageForMove(
+				const threadId = await this.updateThreadMessageForMove(
 					accountConfigId,
 					messageId,
 					trashMailbox.mailboxId,
@@ -499,7 +504,12 @@ export class MessageMoveService {
 					messageId,
 					configJunkRoles,
 				);
-				trashed.push({ messageId, mailboxId: sourceMailbox.mailboxId });
+				trashed.push({
+					messageId,
+					mailboxId: sourceMailbox.mailboxId,
+					threadId,
+					trashMailboxId: trashMailbox.mailboxId,
+				});
 
 				events.push({
 					event: {
@@ -607,9 +617,12 @@ export class MessageMoveService {
 			);
 		}
 
-		await this.enqueueEventsBatch(events);
+		const unsent = await this.enqueueEventsBatch(events);
 
-		return { refusedMessageIds: refused, trashed };
+		return {
+			refusedMessageIds: [...refused, ...unsent],
+			trashed: trashed.filter(({ messageId }) => !unsent.includes(messageId)),
+		};
 	};
 
 	/**
@@ -669,8 +682,8 @@ export class MessageMoveService {
 		message: MessageItem,
 		destinationMailboxId: string,
 		accountId: string,
-	): Promise<void> => {
-		const messageId = message.messageId;
+	): Promise<MovedMessage> => {
+		const { messageId, mailboxId } = message;
 
 		// IMAP has no same-mailbox MOVE: the server copies the message, expunges
 		// the original and hands back a fresh UID, so a request that asks for the
@@ -684,7 +697,18 @@ export class MessageMoveService {
 				{ messageId, mailboxId: destinationMailboxId },
 				"Skipping move: message is already in the destination mailbox",
 			);
-			return;
+			const [thread, trashMailboxIds] = await Promise.all([
+				this.threadMessageService.findByMessageId(accountConfigId, messageId),
+				this.mailboxSpecialUseService.findTrashMailboxIds(accountConfigId, [
+					accountId,
+				]),
+			]);
+			return {
+				messageId,
+				mailboxId,
+				threadId: thread?.threadId,
+				trashMailboxId: trashMailboxIds.find((id) => id === mailboxId),
+			};
 		}
 
 		const sourceMailbox = await this.mailboxService.get(
@@ -737,17 +761,19 @@ export class MessageMoveService {
 		}
 
 		// Update ThreadMessage
-		await this.updateThreadMessageForMove(
+		const threadId = await this.updateThreadMessageForMove(
 			accountConfigId,
 			messageId,
 			destinationMailboxId,
 		);
 
-		await this.addressService.reconcileJunkOnlyForMessage(
-			messageId,
+		const configJunkRoles =
 			await this.mailboxSpecialUseService.resolveJunkRolesForConfig(
 				accountConfigId,
-			),
+			);
+		await this.addressService.reconcileJunkOnlyForMessage(
+			messageId,
+			configJunkRoles,
 		);
 
 		this.log.info(
@@ -780,10 +806,20 @@ export class MessageMoveService {
 				message.uid,
 			),
 		);
+		return {
+			messageId,
+			mailboxId,
+			threadId,
+			trashMailboxId: configJunkRoles.trashMailboxIds.find(
+				(id) => id === destinationMailboxId,
+			),
+		};
 	};
 
 	/**
-	 * Move multiple messages to another mailbox.
+	 * Move multiple messages to another mailbox. A failure after the first
+	 * accepted move ends the batch and does not throw: the caller has to learn
+	 * which messages are on their way and where each one came from.
 	 *
 	 * @param messageIds - Messages to move
 	 * @param destinationMailboxId - Destination mailbox ID
@@ -820,16 +856,25 @@ export class MessageMoveService {
 				);
 				continue;
 			}
-			await this.moveSettledMessage(
+			const accepted = await this.moveSettledMessage(
 				accountConfigId,
 				source,
 				destinationMailboxId,
 				accountId,
-			);
-			moved.push({
-				messageId: source.messageId,
-				mailboxId: source.mailboxId,
+			).catch((error: unknown) => {
+				if (moved.length === 0) throw error;
+				this.log.error(
+					{
+						accountId,
+						messageId: source.messageId,
+						moved: moved.length,
+						error,
+					},
+					"Move ended early: the messages from this one on were not moved",
+				);
 			});
+			if (!accepted) break;
+			moved.push(accepted);
 		}
 
 		return { moved };
@@ -1247,7 +1292,7 @@ export class MessageMoveService {
 		accountConfigId: string,
 		messageId: string,
 		newMailboxId: string,
-	): Promise<void> => {
+	): Promise<string> => {
 		const threadMessage = await this.threadMessageService.getByMessageId(
 			accountConfigId,
 			messageId,
@@ -1290,6 +1335,7 @@ export class MessageMoveService {
 			},
 			"Updated ThreadMessage for move",
 		);
+		return threadMessage.threadId;
 	};
 
 	/**
@@ -1355,16 +1401,26 @@ export class MessageMoveService {
 
 	/**
 	 * Enqueue multiple events in batches of at most {@link QUEUE_BATCH_LIMIT}.
+	 * Answers the messages the queue did not take, after handing them back.
+	 * Throws only when it took none, because the others are deleted already.
 	 */
 	private enqueueEventsBatch = async (
 		events: UndoableEvent<MessageDeleteEvent>[],
-	): Promise<void> => {
+	): Promise<string[]> => {
 		const enqueued = await this.sendEventsBatch(events);
-		if (enqueued.outcome === "sent") return;
+		if (enqueued.outcome === "sent") return [];
+		const { fault, unsent } = enqueued;
 		await handBackThenThrow(
-			enqueued.fault,
-			enqueued.unsent.map(({ handBack }) => handBack),
-		);
+			fault,
+			unsent.map(({ handBack }) => handBack),
+		).catch((error: unknown) => {
+			if (unsent.length === events.length) throw error;
+			this.log.error(
+				{ unsent: unsent.length, events: events.length, error },
+				"Delete accepted in part: the queue did not take the rest",
+			);
+		});
+		return unsent.map(({ event }) => event.messageId);
 	};
 
 	// A batch send can succeed while refusing some of its entries.

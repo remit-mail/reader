@@ -11,7 +11,7 @@ import {
 	MAX_DESCRIBED_BODY_BYTES,
 	materializeBodyParts,
 	readMessageBody,
-	readMessageText,
+	readStoredParts,
 	resolveBodyReadMiss,
 } from "./message-read.js";
 import { SyncWarningService } from "./sync-warning.js";
@@ -128,6 +128,15 @@ const deletePart = (messageId: string, partPath: string) =>
 		),
 	]);
 
+const giveUpOn = (messageId: string) =>
+	storage.storeBodyPart({
+		accountConfigId: account.accountConfigId,
+		accountId: account.accountId,
+		messageId,
+		partPath: ".sync-failed",
+		content: Buffer.from("{}"),
+	});
+
 describe("a content read that found no object", () => {
 	it("is not found for a message the store does not hold", async () => {
 		assert.equal(await miss("no-such-message", "1"), "NotFound");
@@ -154,13 +163,7 @@ describe("a content read that found no object", () => {
 
 	it("is broken once the body sync marked the message failed", async () => {
 		const { messageId, partPath } = await syncedBody();
-		await storage.storeBodyPart({
-			accountConfigId: account.accountConfigId,
-			accountId: account.accountId,
-			messageId,
-			partPath: ".sync-failed",
-			content: Buffer.from("{}"),
-		});
+		await giveUpOn(messageId);
 		assert.equal(await miss(messageId, partPath), "Broken");
 	});
 
@@ -215,6 +218,7 @@ describe("the text a description carries", () => {
 			mailboxId: message.mailboxId,
 			uid: message.uid,
 			bodyStorageKey: message.bodyStorageKey,
+			storage,
 			cue: {
 				requestBodySync: async (input) => {
 					cued.push(input);
@@ -268,6 +272,9 @@ describe("the text a description carries", () => {
 
 		assert.deepEqual(body, { state: "Pending", partPath });
 		assert.equal(cued.length, 1);
+
+		await giveUpOn(messageId);
+		assert.deepEqual(await describeBody(messageId), { body, cued: [] });
 	});
 
 	it("is none for a mail with only an attachment", async () => {
@@ -290,62 +297,32 @@ describe("the text a description carries", () => {
 	});
 });
 
-describe("the whole text of a message", () => {
-	const ids = { accountConfigId: "cfg", accountId: "acc", messageId: "msg" };
-	const part = (partPath: string, mediaSubtype: string) => ({
-		partPath,
-		mediaType: "TEXT",
-		mediaSubtype,
-		isMultipart: false,
-	});
-
-	const textOf = async (plain: string | undefined, html: string) => {
-		const stored = new Map([
-			["1", plain],
-			["2", html],
-		]);
-		return readMessageText(
-			{
-				retrieveBodyPart: async (_config, _account, _message, partPath) => {
-					const content = stored.get(partPath);
-					return content === undefined ? null : Buffer.from(content);
+describe("the stored parts of a message", () => {
+	it("are given whole, or refused over the size the caller takes", async () => {
+		const messageId = await deferredBody(eml({}, "a".repeat(1000)));
+		const [{ partPath }] = await store.envelope.listBodyParts(messageId);
+		const read = async (maxBytes?: number) =>
+			readStoredParts(
+				{
+					...deps(),
+					bodySync,
+					bodySyncQueue: { requestBodySync: async () => assert.fail() },
 				},
-			},
-			ids,
-			[part("1", "plain"), part("2", "html")],
-		);
-	};
+				{
+					accountConfigId: account.accountConfigId,
+					accountId: account.accountId,
+					message: await store.message.get(messageId),
+					logger: silentLog,
+					maxBytes,
+				},
+				[partPath],
+			);
 
-	it("is the plain text as it was written, however long", async () => {
-		const long = `  indented\n${"a line of text\n".repeat(100_000)}`;
+		const whole = await read();
 
-		assert.deepEqual(await textOf(long, "<p>other</p>"), {
-			state: "Ready",
-			source: "Plain",
-			text: long,
-		});
-	});
-
-	it("comes from the HTML when the plain text is blank", async () => {
-		assert.deepEqual(await textOf(" \r\n", "<p>Hello<br>there</p>"), {
-			state: "Ready",
-			source: "Html",
-			text: "Hello\nthere",
-		});
-	});
-
-	it("is none when neither part says anything", async () => {
-		assert.deepEqual(await textOf("", '<img src="cid:one">'), {
-			state: "Ready",
-			source: "None",
-			text: "",
-		});
-	});
-
-	it("names the part that storage does not hold", async () => {
-		assert.deepEqual(await textOf(undefined, "<p>x</p>"), {
-			state: "Missing",
-			partPath: "1",
-		});
+		assert.equal(whole.state, "Ready");
+		const [{ byteLength }] = whole.contents;
+		assert.deepEqual(await read(byteLength), whole);
+		assert.deepEqual(await read(byteLength - 1), { state: "TooLarge" });
 	});
 });

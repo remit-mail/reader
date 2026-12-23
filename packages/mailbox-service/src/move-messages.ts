@@ -41,8 +41,6 @@ export interface MoveMessagesDeps extends DestinationDeps {
 export interface MovedGroup {
 	accountId: string;
 	destinationMailboxId: string;
-	messageIds: string[];
-	/** The same messages, each with the folder it was in before. */
 	moved: MovedMessage[];
 }
 
@@ -149,17 +147,13 @@ export const moveMessagesTo = async (
 			accountId,
 			options,
 		);
-		const movedIds = ids.filter((id) =>
-			moved.some(({ messageId }) => messageId === id),
-		);
 		groupsMoved.push({
 			accountId,
 			destinationMailboxId: destination.mailboxId,
-			messageIds: movedIds,
 			moved,
 		});
 		if (destination.kind !== "Label") continue;
-		for (const messageId of movedIds) {
+		for (const { messageId } of moved) {
 			await deps.messageLabel.apply({
 				accountConfigId,
 				messageId,

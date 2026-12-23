@@ -190,6 +190,28 @@ export class MailboxSpecialUseRepo implements IMailboxSpecialUseRepository {
 		);
 	}
 
+	async findTrashMailboxIds(
+		accountConfigId: string,
+		accountIds: readonly string[],
+	): Promise<string[]> {
+		const role = CanonicalMailboxRole.Trash;
+		const [candidates, appointments] = await Promise.all([
+			this.roleCandidatesFor(accountIds),
+			this.appointedMailboxIds(
+				accountIds.map((accountId) => ({ accountId, accountConfigId })),
+				[role],
+			),
+		]);
+		return accountIds.flatMap((accountId) => {
+			const trash = resolveMailboxForRole(
+				role,
+				candidates.get(accountId) ?? [],
+				appointments.get(appointmentKey(accountId, role)),
+			);
+			return trash ? [trash.mailboxId] : [];
+		});
+	}
+
 	findArchiveMailbox(
 		accountId: string,
 	): Promise<{ mailboxId: string; fullPath: string } | null> {

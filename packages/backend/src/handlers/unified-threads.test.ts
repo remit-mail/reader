@@ -487,10 +487,7 @@ describe("executeUnifiedThreadListing", () => {
 			},
 			accountSetting: { listByAccountConfig: async () => [] },
 			mailboxSpecialUse: {
-				resolveJunkRolesForConfig: async () => ({
-					junkMailboxIds: [],
-					trashMailboxIds: [],
-				}),
+				findTrashMailboxIds: async () => [],
 			},
 			message: { get: async () => [] },
 			address: { getAddress: async () => [] },

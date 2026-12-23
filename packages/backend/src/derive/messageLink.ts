@@ -4,30 +4,60 @@ import type {
 } from "@remit/data-ports";
 
 export interface MessageLinkClient {
-	mailboxSpecialUse: Pick<
-		IMailboxSpecialUseRepository,
-		"resolveJunkRolesForConfig"
-	>;
+	mailboxSpecialUse: Pick<IMailboxSpecialUseRepository, "findTrashMailboxIds">;
 }
-
-export type MessageLinker = (
-	row: Pick<ThreadMessageItem, "messageId" | "threadId" | "mailboxId">,
-) => string;
 
 /**
  * The address that opens a message in the app. Its first segment is only the
  * list shown beside the message, so the address keeps working after a move. A
  * message in Trash opens in that list, where deleting it means erasing it.
  */
+export const messageLink = (
+	publicOrigin: string,
+	{ messageId, threadId }: Pick<ThreadMessageItem, "messageId" | "threadId">,
+	trashMailboxId?: string,
+): string =>
+	new URL(
+		`/mail/${trashMailboxId ?? "inbox"}/${threadId}/${messageId}`,
+		publicOrigin,
+	).href;
+
+export type MessageLinker = (
+	row: Pick<ThreadMessageItem, "messageId" | "threadId" | "mailboxId">,
+) => string;
+
+/** Links for messages of these accounts, wherever each one is now. */
 export const messageLinker = async (
 	client: MessageLinkClient,
 	publicOrigin: string,
 	accountConfigId: string,
+	accountIds: readonly string[],
 ): Promise<MessageLinker> => {
-	const { trashMailboxIds } =
-		await client.mailboxSpecialUse.resolveJunkRolesForConfig(accountConfigId);
-	return ({ messageId, threadId, mailboxId }) => {
-		const list = trashMailboxIds.includes(mailboxId) ? mailboxId : "inbox";
-		return new URL(`/mail/${list}/${threadId}/${messageId}`, publicOrigin).href;
-	};
+	const trashMailboxIds = await client.mailboxSpecialUse.findTrashMailboxIds(
+		accountConfigId,
+		accountIds,
+	);
+	return (row) =>
+		messageLink(
+			publicOrigin,
+			row,
+			trashMailboxIds.find((id) => id === row.mailboxId),
+		);
+};
+
+/** The link of one message, or none while it is in no conversation. */
+export const linkOfMessage = async (
+	client: MessageLinkClient,
+	publicOrigin: string,
+	accountId: string,
+	row: ThreadMessageItem | null,
+): Promise<{ link?: string }> => {
+	if (!row) return {};
+	const linkTo = await messageLinker(
+		client,
+		publicOrigin,
+		row.accountConfigId,
+		[accountId],
+	);
+	return { link: linkTo(row) };
 };

@@ -1,5 +1,6 @@
 import "typespec-electrodb-emitter";
 
+import "../enums/MessageDraftKind.tsp";
 import "../enums/OutboxMessageStatus.tsp";
 import "../scalars/string.tsp";
 import "../util.tsp";
@@ -217,6 +218,21 @@ model CreateOutboxMessageInput {
 
   @doc("Whether to send immediately or save as draft")
   sendImmediately?: boolean;
+}
+
+@doc("Input for drafting a reply to a message, or a forward of it")
+model CreateMessageDraftInput {
+  @doc("Whether to answer the message or pass it on")
+  kind: MessageDraftKind;
+
+  @doc("What the person writes above the quote.")
+  textBody?: string;
+
+  @doc("Needed for a forward. Added to the recipients of a reply.")
+  toAddresses?: string[];
+
+  @doc("The account to send from. Absent: the account that received the mail.")
+  accountId?: UUID;
 }
 
 @doc("Input for updating a draft outbox message")

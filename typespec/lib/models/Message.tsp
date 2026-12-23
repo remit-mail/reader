@@ -490,8 +490,8 @@ model MessageTextResponse {
   @doc("The message the text belongs to")
   messageId: UUID;
 
-  @doc("Opens this message in the app, whichever folder it moves to later.")
-  link: string;
+  @doc("Opens this message in the app, whichever folder it moves to later. Absent while the message is in no conversation.")
+  link?: string;
 
   @doc("`Plain` when the sender wrote plain text, `Html` when the text is made from the HTML.")
   source: MessageTextSource;
@@ -547,8 +547,8 @@ model BulkMessageOutcome {
   @doc("The folder the message was in before the call. An undo moves it back here. The destination itself when the message was there already.")
   mailboxId: UUID;
 
-  @doc("Opens this message in the app, whichever folder it moves to later.")
-  link: string;
+  @doc("Opens this message in the app, whichever folder it moves to later. Absent while the message is in no conversation.")
+  link?: string;
 }
 
 @doc("Bulk operation result for message operations")

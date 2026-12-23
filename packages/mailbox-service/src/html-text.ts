@@ -14,15 +14,16 @@ const MAX_DEPTH = 1000;
  */
 const MAX_OPEN_TAGS = 20_000;
 
-const NEVER_CLOSED =
-	/^(?:area|base|br|col|embed|hr|img|input|link|meta|param|source|track|wbr)$/;
+/** Empty tags, and those that the next one of their kind closes. */
+const NEVER_NESTED =
+	/^(?:area|base|br|col|embed|hr|img|input|link|meta|param|source|track|wbr|p|li|dt|dd|tr|td|th)$/;
 
 const opensTooManyTags = (html: string): boolean => {
 	const openByName = new Map<string, number>();
 	let open = 0;
 	for (const [, slash, tag] of html.matchAll(/<(\/?)([a-z][^\s/>]*)/gi)) {
 		const name = tag.toLowerCase();
-		if (NEVER_CLOSED.test(name)) continue;
+		if (NEVER_NESTED.test(name)) continue;
 		const openHere = openByName.get(name) ?? 0;
 		if (slash && openHere === 0) continue;
 		const step = slash ? -1 : 1;

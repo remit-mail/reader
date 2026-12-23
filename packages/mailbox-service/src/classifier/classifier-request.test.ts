@@ -23,7 +23,7 @@ describe("the text both models read", () => {
 			assert.equal(
 				classifierRequestText({
 					headers: [],
-					authentication: extractAuthResult(parsed, ["google.com"]),
+					authentication: extractAuthResult(parsed, ["mx.google.com"]),
 					text: "",
 				}),
 				"Authentication-Results: dkim=pass\n\n",
