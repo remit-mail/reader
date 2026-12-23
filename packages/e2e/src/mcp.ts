@@ -182,7 +182,8 @@ export const connectAsClient = async (
 				code_challenge_method: "S256",
 				resource,
 			})}`,
-			{ redirect: "manual" },
+			// As the browser a client opens; a script gets JSON instead of a redirect.
+			{ redirect: "manual", headers: { accept: "text/html" } },
 		),
 		origin,
 	);
