@@ -76,6 +76,7 @@ before(async () => {
 		apiConfig: {
 			contentDeliveryDomain: "content.remit.test",
 			auth: { mode: "GatewayAuthorizer" },
+			textMemoryBytes: 1024 * 1024,
 		} as never,
 		logger: silentLog,
 		...ruleDeps({

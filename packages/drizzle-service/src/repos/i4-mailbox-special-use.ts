@@ -1,5 +1,6 @@
 import type {
 	AccountItem,
+	AccountSettingItem,
 	IAccountRepository,
 	IAccountSettingRepository,
 	IMailboxSpecialUseRepository,
@@ -188,6 +189,28 @@ export class MailboxSpecialUseRepo implements IMailboxSpecialUseRepository {
 		return projectResolution(
 			resolveRoleForAccount(role, candidates, appointedMailboxId),
 		);
+	}
+
+	async findTrashMailboxIds(
+		accountIds: readonly string[],
+		settings: readonly AccountSettingItem[],
+	): Promise<string[]> {
+		const role = CanonicalMailboxRole.Trash;
+		const candidates = await this.roleCandidatesFor(accountIds);
+		const valueByName = new Map(
+			settings.map(({ name, value }) => [name, value]),
+		);
+		return accountIds.flatMap((accountId) => {
+			const appointed = valueByName.get(
+				appointmentSettingName(accountId, role),
+			);
+			const trash = resolveMailboxForRole(
+				role,
+				candidates.get(accountId) ?? [],
+				appointed?.kind === "String" ? appointed.value : undefined,
+			);
+			return trash ? [trash.mailboxId] : [];
+		});
 	}
 
 	findArchiveMailbox(

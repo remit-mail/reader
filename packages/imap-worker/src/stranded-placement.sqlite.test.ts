@@ -17,6 +17,7 @@ import {
 	MessageSyncStatus,
 } from "@remit/domain-enums";
 import { PlacementMoveService } from "@remit/mailbox-service";
+import { beforeNext } from "@remit/mailbox-service/test-helpers/test-store";
 import type {
 	MessageCopyEvent,
 	MessageDeleteEvent,
@@ -596,6 +597,85 @@ describe("the reconcile re-drives a move or delete already stranded", () => {
 		assert.deepEqual(a.w.imap.uids("INBOX"), []);
 		assert.deepEqual(await placementOf(a), gone);
 	});
+
+	/** A local write fails after the mark, and so does taking the mark back. */
+	const databaseFailsHalfway = (a: Arranged): void => {
+		const { message, threadMessage } = a.w.client;
+		beforeNext(threadMessage, "update", async () => {
+			beforeNext(message, "transitionPlacement", async () => {
+				throw new Error("SQLITE_BUSY");
+			});
+			throw new Error("SQLITE_BUSY");
+		});
+	};
+
+	const changes = {
+		move: ({ w, message, notifications }: Arranged) =>
+			w.client.messageMove.moveMessages(
+				w.account.accountConfigId,
+				[message.messageId],
+				notifications.mailboxId,
+				w.account.accountId,
+			),
+		"move to Trash": ({ w, message }: Arranged) =>
+			w.client.messageMove.deleteMessages(
+				w.account.accountConfigId,
+				[message.messageId],
+				w.account.accountId,
+			),
+		erase: ({ w, message }: Arranged) =>
+			w.client.messageMove.deleteMessages(
+				w.account.accountConfigId,
+				[message.messageId],
+				w.account.accountId,
+				{ permanent: true },
+			),
+	};
+
+	for (const [name, change] of Object.entries(changes)) {
+		it(`still carries out the ${name} that a call reported as delayed`, async () => {
+			const a = await arrange();
+			queueTakes(a.w);
+			databaseFailsHalfway(a);
+			const queuedBefore = a.w.queued();
+
+			const { delayedMessageIds } = await change(a);
+			assert.deepEqual(delayedMessageIds, [a.message.messageId]);
+			assert.deepEqual(a.w.queued(), queuedBefore);
+			assert.equal(a.w.imap.uids("INBOX").length, 1);
+
+			const [event] = await redriveLater(a);
+			if (event?.type === "MESSAGE_MOVE") {
+				await handleMessageMove(stamped<MessageMoveEvent>(event), a.w.ctx(), 1);
+			} else {
+				await handleMessageDelete(
+					stamped<MessageDeleteEvent>(event),
+					a.w.ctx(),
+					1,
+				);
+			}
+
+			assert.deepEqual(a.w.imap.uids("INBOX"), []);
+			const { status, mailboxId, listedIn, listedDeleted } =
+				await placementOf(a);
+			if (name === "erase") {
+				assert.equal(status, undefined);
+				assert.equal(listedIn, undefined);
+				return;
+			}
+			const folder = name === "move" ? a.notifications : a.trash;
+			assert.equal(a.w.imap.uids(folder.fullPath).length, 1);
+			assert.deepEqual(
+				{ status, mailboxId, listedIn, listedDeleted },
+				{
+					status: MessageStatus.active,
+					mailboxId: folder.mailboxId,
+					listedIn: folder.mailboxId,
+					listedDeleted: false,
+				},
+			);
+		});
+	}
 
 	it("lets the worker finish an erase it re-sends in the middle of", async () => {
 		const a = await arrange();

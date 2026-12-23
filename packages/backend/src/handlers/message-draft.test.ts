@@ -179,9 +179,9 @@ const arrive = async (
 	return (await messageAtUid(store, inbox, uid)).messageId;
 };
 
-const contextOf = (sub: string) => ({
+const contextOf = (sub: string, config = testApiConfig()) => ({
 	client,
-	config: testApiConfig(),
+	config,
 	identity: {
 		kind: "user" as const,
 		accountConfigId: deriveAccountConfigId(sub),
@@ -202,11 +202,12 @@ const draft = (
 	messageId: string,
 	requestBody: Record<string, unknown>,
 	sub = SUB,
+	config = testApiConfig(),
 ) =>
 	answer(
 		MessageOperations.MessageOperations_createMessageDraft(
 			{ request: { params: { messageId }, requestBody } } as unknown as Context,
-			contextOf(sub),
+			contextOf(sub, config),
 		),
 	);
 
@@ -467,6 +468,25 @@ describe("a draft that cannot be made", () => {
 
 		assert.equal((await draft(messageId, { kind: "Reply" })).status, 422);
 		assert.equal((await describeMail(messageId)).status, 422);
+	});
+
+	it("is refused only for a text whose quote needs more memory than the server has", async () => {
+		const config = testApiConfig({ textMemoryBytes: 1024 * 1024 });
+		const statuses = [];
+		for (const character of ["a", '"']) {
+			const messageId = await arrive(
+				mail(
+					"Content-Type: text/plain; charset=utf-8",
+					"",
+					character.repeat(100_000),
+				),
+				{ type: "text/plain" },
+			);
+			const { status } = await draft(messageId, { kind: "Reply" }, SUB, config);
+			statuses.push(status);
+		}
+
+		assert.deepEqual(statuses, [200, 422]);
 	});
 
 	it("is refused for good for a mail the parser rejects", async () => {
