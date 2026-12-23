@@ -122,7 +122,8 @@ interface TableRule {
  * expunged (mail 0005). `mailbox.cursor_state` is tripped on a folder holding
  * fewer rows than the server reported, so its next sync rebuilds it (mail
  * 0019). A removed mailbox loses its sign-in and settings, also in the copy an
- * import keeps of its file, and so does a folder that is gone (app 0007).
+ * import keeps of its file, and so does a folder that is gone
+ * (20261223100000_empty_removed_mailboxes).
  */
 const TABLE_RULES: Readonly<Record<string, TableRule>> = {
 	account: { where: "deleted_at IS NULL" },
@@ -135,7 +136,11 @@ const TABLE_RULES: Readonly<Record<string, TableRule>> = {
 			)
 		) AND NOT (
 			name LIKE 'Mailbox%#%'
-			AND substr(name, instr(name, '#') + 1) NOT IN (SELECT mailbox_id FROM mailbox)
+			AND substr(name, instr(name, '#') + 1) NOT IN (
+				SELECT m.mailbox_id FROM mailbox m
+				JOIN account a ON a.account_id = m.account_id
+				WHERE a.deleted_at IS NULL
+			)
 		)`,
 	},
 	config_import: {

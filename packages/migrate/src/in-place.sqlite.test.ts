@@ -154,25 +154,6 @@ const seedV0922 = (path: string): void => {
 		account_id: "acc-1",
 		account_config_id: "cfg-1",
 	});
-	insert(sqlite, "account", {
-		account_id: "acc-removed",
-		account_config_id: "cfg-1",
-		password_hash: "removed-secret",
-		deleted_at: 1_700_000_000_000,
-	});
-	for (const [name, value] of [
-		["AccountDisplayName#acc-1", "kept"],
-		["AccountDisplayName#acc-removed", "removed-secret"],
-		["MailboxDisplayName#mbx-npm", "kept"],
-		["MailboxDisplayName#mbx-removed", "removed-secret"],
-	] as const) {
-		insert(sqlite, "account_setting", {
-			account_setting_id: name,
-			account_config_id: "cfg-1",
-			name,
-			value: JSON.stringify({ kind: "String", value }),
-		});
-	}
 	insert(sqlite, "label", { label_id: "lbl-1", account_config_id: "cfg-1" });
 	for (const [mailbox, path, uidNext] of [
 		["mbx-inbox", "INBOX", 42],
@@ -418,17 +399,6 @@ describe("a v0.9.22 remit.db migrated in place", () => {
 		);
 	});
 
-	test("leaves nothing of a mailbox removed before it, and every setting of the other", () => {
-		assert.ok(!everyRow(path).includes("removed-secret"));
-		assert.deepEqual(
-			rows(path, "SELECT name FROM account_setting ORDER BY name"),
-			[
-				{ name: "AccountDisplayName#acc-1" },
-				{ name: "MailboxDisplayName#mbx-npm" },
-			],
-		);
-	});
-
 	test("records each v0.10 set as applied, baselines included", () => {
 		for (const [table, folder] of [
 			["__drizzle_migrations_app", "app"],
@@ -568,6 +538,67 @@ describe("a fresh install on one file", () => {
 			]),
 		].sort();
 		assert.deepEqual(objects(one), union);
+	});
+});
+
+describe("a mailbox removed before the file is migrated", () => {
+	const SECRET = "removed-secret";
+	const seed = (path: string, settings: readonly string[]): void => {
+		seedV0922(path);
+		const handle = openFile(path, "open");
+		insert(handle, "account", {
+			account_id: "acc-removed",
+			account_config_id: "cfg-1",
+			password_hash: SECRET,
+			deleted_at: 1_700_000_000_000,
+		});
+		for (const name of settings) {
+			insert(handle, "account_setting", {
+				account_setting_id: name,
+				account_config_id: "cfg-1",
+				name,
+				value: JSON.stringify({ kind: "String", value: SECRET }),
+			});
+		}
+		handle.close();
+	};
+	const settingsOf = (path: string): unknown[] =>
+		rows(path, "SELECT name FROM account_setting ORDER BY name");
+
+	test("leaves nothing, and every setting of the other mailbox stays", () => {
+		const path = freshPath();
+		seed(path, [
+			"AccountDisplayName#acc-1",
+			"AccountDisplayName#acc-removed",
+			"MailboxDisplayName#mbx-npm",
+			"MailboxDisplayName#mbx-removed",
+		]);
+
+		migrateSqliteFiles(sameFile(path), ROOT, quiet);
+
+		assert.deepEqual(settingsOf(path), [
+			{ name: "AccountDisplayName#acc-1" },
+			{ name: "MailboxDisplayName#mbx-npm" },
+		]);
+		assert.deepEqual(
+			rows(path, "SELECT password_hash FROM account WHERE deleted_at > 0"),
+			[{ password_hash: null }],
+		);
+	});
+
+	test("leaves nothing when it was the only one and its folders are still there", () => {
+		const path = freshPath();
+		seed(path, ["MailboxDisplayName#mbx-npm"]);
+		const handle = openFile(path, "open");
+		handle.sqlite
+			.prepare("UPDATE account SET deleted_at = 1700000000000")
+			.run();
+		handle.close();
+
+		migrateSqliteFiles(sameFile(path), ROOT, quiet);
+
+		assert.deepEqual(settingsOf(path), []);
+		assert.ok(!everyRow(path).includes(SECRET));
 	});
 });
 
