@@ -91,7 +91,7 @@ import type { PlacementMoveService } from "./placement-move.js";
 import { isPlacementUnsettled, uidMailboxIdOf } from "./placement-settled.js";
 import { type QuarantineService, shapeFromMessageData } from "./quarantine.js";
 import {
-	readSenderPlacement,
+	readMailSenderPlacement,
 	type SenderPlacement,
 } from "./sender-placement.js";
 import { extractSearchText, extractSnippetFromEmail } from "./snippet.js";
@@ -901,7 +901,7 @@ export class BodySyncService {
 		);
 
 		const senderPlacement = once(() =>
-			this.senderPlacementOf(accountConfigId, parsed),
+			this.senderPlacementOf(accountConfigId, messageId, parsed),
 		);
 
 		const { filterDecision, verdict, classifierScores } =
@@ -1316,12 +1316,15 @@ export class BodySyncService {
 
 	private senderPlacementOf(
 		accountConfigId: string,
+		messageId: string,
 		parsed: ParsedMail,
 	): Promise<SenderPlacement> {
-		return readSenderPlacement(
+		return readMailSenderPlacement(
 			this.addressService,
+			this.threadMessageService,
 			accountConfigId,
-			extractPrimaryFromEmail(parsed),
+			messageId,
+			parsed,
 		);
 	}
 

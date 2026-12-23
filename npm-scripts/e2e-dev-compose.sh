@@ -140,7 +140,6 @@ e2e_dev_install_env() {
 		printf 'SQS_QUEUE_URL=%s/remit-mailboxes.fifo\n' "$queue"
 		printf 'SQS_QUEUE_URL_ACCOUNT_FANOUT=%s/remit-account-fanout\n' "$queue"
 		printf 'SQS_QUEUE_URL_ACCOUNT_FINALIZE=%s/remit-account-finalize\n' "$queue"
-		printf 'SQS_QUEUE_URL_ACCOUNT_PURGE_DELETE=%s/remit-account-purge-delete.fifo\n' "$queue"
 
 		# Absolute, because each process runs with its own package directory as
 		# cwd. The migrator is the exception — its drizzle folders are relative to

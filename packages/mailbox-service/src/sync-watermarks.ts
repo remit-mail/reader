@@ -1,4 +1,4 @@
-import type { ImapMessage } from "./types.js";
+import type { ImapChange } from "./types.js";
 
 /**
  * Cursor arithmetic for message sync.
@@ -41,7 +41,7 @@ export const parseModseq = (raw: string | undefined): bigint => {
  * off the front can advance the watermark to the last change it applied and
  * the next round resumes there.
  */
-export const orderByModseq = (messages: ImapMessage[]): ImapMessage[] =>
+export const orderByModseq = (messages: ImapChange[]): ImapChange[] =>
 	[...messages].sort((a, b) => {
 		const left = parseModseq(a.modseq);
 		const right = parseModseq(b.modseq);
@@ -130,9 +130,9 @@ export const hasChangeCursor = (cursor: ChangeCursor): boolean =>
  * is what makes a vanished remainder harmless instead of lossy.
  */
 export const dropAppliedPrefix = (
-	ordered: ImapMessage[],
+	ordered: ImapChange[],
 	cursor: ChangeCursor,
-): ImapMessage[] => {
+): ImapChange[] => {
 	if (cursor.group === 0n || cursor.uid === 0) return ordered;
 	return ordered.filter(
 		(message) =>
@@ -146,9 +146,9 @@ export interface ChangeCursorAdvanceInput {
 	/** HIGHESTMODSEQ the server reported before this round fetched anything. */
 	serverModseq: bigint;
 	/** The changed set still to apply, in {@link orderByModseq} order. */
-	ordered: ImapMessage[];
+	ordered: ImapChange[];
 	/** The prefix of `ordered` this round processed. */
-	batch: ImapMessage[];
+	batch: ImapChange[];
 	/** UIDs whose save threw and must be re-applied. */
 	failedUids: ReadonlySet<number>;
 }
@@ -156,7 +156,7 @@ export interface ChangeCursorAdvanceInput {
 export interface ChangeCursorAdvance {
 	cursor: ChangeCursor;
 	/** The changes the cursor moved past; no later round is served them again. */
-	passed: ImapMessage[];
+	passed: ImapChange[];
 	/** True when changes remain that this round did not process. */
 	hasMore: boolean;
 }
@@ -191,7 +191,7 @@ export const advanceChangeCursor = ({
 	batch,
 	failedUids,
 }: ChangeCursorAdvanceInput): ChangeCursorAdvance => {
-	const applied: ImapMessage[] = [];
+	const applied: ImapChange[] = [];
 	for (const message of batch) {
 		if (failedUids.has(message.uid)) break;
 		applied.push(message);

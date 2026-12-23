@@ -337,6 +337,25 @@ export class SearchIndex {
 			.where(eq(threadMessageSearchTable.accountConfigId, accountConfigId));
 	}
 
+	/** Drop the documents of these mailboxes, also those whose mail is gone. */
+	async removeMailboxes(mailboxIds: readonly string[]): Promise<void> {
+		const table = threadMessageSearchTable;
+		await this.search.delete(table).where(
+			inArray(
+				table.rowid,
+				this.search
+					.select({ rowid: table.rowid })
+					.from(table)
+					.where(
+						and(
+							matching(anyId("mailbox_id", mailboxIds)),
+							inList(table.mailboxId, mailboxIds),
+						),
+					),
+			),
+		);
+	}
+
 	/**
 	 * Every match in the query's order, in reads that start near `expected` and
 	 * double, so a filter that rejects nearly all of them repeats the query a few
