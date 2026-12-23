@@ -225,107 +225,63 @@ export const handleEmptyTrash = async (
 						return;
 					}
 
-					// The server's list first, then the rows: a mail that reaches Trash
-					// after the SEARCH is not erased, and one that leaves it after the
-					// SEARCH is known here as leaving.
-					const onServer = await connection.search(["ALL"]);
-					const rows = await messageService.listAllInOrLeaving(trashMailboxId);
+					// The server's list first: a mail that reaches Trash after it is
+					// left alone.
+					const onServer = new Set(await connection.search(["ALL"]));
+					const rows = await messageService.listAllByMailbox(trashMailboxId);
 
-					// Reconciles, never waits (imap-mutations R2). A mail the user took
-					// out of Trash is still here on the server until its move has run,
-					// and that move may only run after this returns. So its uid is
-					// spared, and its own move settles it. A move that gave up since the
-					// press put its row back in Trash without this Empty Trash's mark:
-					// the user did not see that mail here when they pressed, so it stays
-					// too, until they empty Trash again.
-					const takenOut = rows.filter(
-						(message) =>
-							message.mailboxId !== trashMailboxId ||
-							(message.status === MessageStatus.active &&
-								message.originalMailboxId === trashMailboxId),
-					);
-					const spared = new Set(takenOut.map((message) => message.uid));
-
-					// A cursor rebuild could not tell which mail this one is, so nothing
-					// here can say which uid to spare.
-					if (spared.has(0)) {
-						await abandonEmptyTrash(
-							"Abandoned empty trash: a mail on its way out of Trash has no uid",
-							"empty_trash_departing_mail_unknown",
-						);
-						return;
-					}
-
-					// What is erased on the server and what is removed locally is decided
-					// here, before the expunge, so no mail is erased whose row the sweep
-					// then declines to remove (issue #1230).
-					//
-					// `uidMailboxIdOf`, not the placement binding, as in `emptyTrash`: a
-					// row whose move into Trash has not settled carries the SOURCE
-					// folder's uid, and matching it here would answer for another mail.
-					const erasable = new Set(onServer);
-					const inTrash = rows.filter(
-						(message) => message.mailboxId === trashMailboxId,
-					);
+					// Reconciles, never waits (imap-mutations R2). Only a mail whose row
+					// this sweep holds is erased, so one on its way out of Trash, or one
+					// no list shows yet, stays on the server.
 					const swept: MessageItem[] = [];
-					for (const message of inTrash) {
+					for (const message of rows) {
+						// A row whose move INTO Trash has not settled carries a uid of the
+						// folder it left, and here that number names another mail.
 						if (uidMailboxIdOf(message) !== trashMailboxId) continue;
-						if (!erasable.has(message.uid) || spared.has(message.uid)) continue;
+						if (!onServer.has(message.uid)) continue;
 
-						// `emptyTrash` did not mark this row: the mail reached Trash since.
-						// Nothing holds an unmarked row, so it is claimed before its mail is
-						// erased (R3). A lost claim means the user just moved it out.
-						const claimed =
-							message.status === MessageStatus.active
-								? await messageService.transitionPlacement(
-										message.messageId,
-										{
-											status: MessageStatus.active,
-											mailboxId: message.mailboxId,
-											uid: message.uid,
-										},
-										{
-											status: MessageStatus.deleting,
-											syncStatus: MessageSyncStatus.pending,
-											abandonedMutation: MessageMutation.none,
-										},
-									)
-								: message;
-						if (claimed) swept.push(claimed);
-						else spared.add(message.uid);
+						if (message.status === MessageStatus.active) {
+							// `emptyTrash` marked every row in Trash. This one came after, and
+							// one whose move out gave up was not in Trash at the press.
+							if (message.originalMailboxId === trashMailboxId) continue;
+
+							// A lost claim means the user took the mail out since the read,
+							// also when that move has given up by now.
+							const claimed = await messageService.transitionPlacement(
+								message.messageId,
+								{
+									status: MessageStatus.active,
+									mailboxId: message.mailboxId,
+									uid: message.uid,
+									originalMailboxId: message.originalMailboxId ?? null,
+								},
+								{
+									status: MessageStatus.deleting,
+									syncStatus: MessageSyncStatus.pending,
+									abandonedMutation: MessageMutation.none,
+								},
+							);
+							if (!claimed) continue;
+						}
+						swept.push(message);
 					}
 
-					// A row on its way INTO Trash spares the number it borrowed only where
-					// no swept row owns it: sparing it there would strand the mail that
-					// does.
-					const sweptUids = new Set(swept.map((message) => message.uid));
-					for (const { uid } of inTrash) {
-						if (!sweptUids.has(uid)) spared.add(uid);
-					}
-					const uids = onServer.filter((uid) => !spared.has(uid));
-
-					if (uids.length > 0) {
-						await connection.deleteMessages(uids);
+					const deletedCount = swept.length;
+					if (deletedCount > 0) {
+						await connection.deleteMessages(swept.map(({ uid }) => uid));
 						log.info(
-							{ count: uids.length, spared: onServer.length - uids.length },
+							{ count: deletedCount, spared: onServer.size - deletedCount },
 							"Deleted messages from IMAP trash",
 						);
 					}
 
 					const sweptIds = new Set(swept.map((message) => message.messageId));
-					const deletedCount = swept.length;
-
 					await messageService.deleteMany([...sweptIds]);
 
-					// Everything this sweep did not carry through is still marked for a
-					// deletion that will never come: mail another client already
-					// emptied, a redelivery finishing a partial sweep, and a row whose uid
-					// the sweep would not bind. All of them must come back rather than sit
-					// invisible — the last one especially, since nothing else is coming to
-					// clear its mark, and a row hidden in a folder it never left is worse
-					// than one the next sync re-projects.
+					// A marked row this sweep did not carry through is hidden, and nothing
+					// else is coming to show it again.
 					const revertedCount = await handBackMarkedRows(
-						inTrash.filter((message) => !sweptIds.has(message.messageId)),
+						rows.filter((message) => !sweptIds.has(message.messageId)),
 					);
 
 					log.info(

@@ -59,11 +59,6 @@ export interface IMessageRepository {
 	): Promise<ResultList<MessageItem>>;
 	listAllByMailbox(mailboxId: string): Promise<MessageItem[]>;
 	/**
-	 * Every row in this folder, and every row a move or delete of our own is
-	 * taking out of it, as one read: a row that settles meanwhile is never missed.
-	 */
-	listAllInOrLeaving(mailboxId: string): Promise<MessageItem[]>;
-	/**
 	 * Rows whose own UID is one of these in this folder. Skips a row whose UID
 	 * still belongs to the folder it is moving out of, a move that names no source,
 	 * and a `deleted` row.

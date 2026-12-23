@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { after, before, describe, it } from "node:test";
+import { after, before, describe, it, type TestContext } from "node:test";
 import type { MailboxItem } from "@remit/data-ports";
 import {
 	MailboxCursorState,
@@ -15,6 +15,7 @@ import type {
 	MessageMoveEvent,
 } from "../events.js";
 import {
+	mail,
 	openStore,
 	type SeededMessage,
 	type World,
@@ -230,7 +231,7 @@ describe("Empty Trash", () => {
 	describe("beside a move out of Trash", () => {
 		const moveOut = async (
 			a: Arranged,
-			message: SeededMessage,
+			message: Pick<SeededMessage, "messageId">,
 		): Promise<MessageMoveEvent> => {
 			await a.w.client.messageMove.moveMessage(
 				a.w.account.accountConfigId,
@@ -281,20 +282,35 @@ describe("Empty Trash", () => {
 			assert.deepEqual(a.w.imap.uids("Trash"), []);
 		});
 
-		it("spares a mail moved out between the read of the rows and the expunge", async (t) => {
+		/** Runs the sweep, with `meanwhile` right after it has read the rows. */
+		const runWhile = async (
+			t: TestContext,
+			a: Arranged,
+			event: EmptyTrashEvent,
+			meanwhile: () => Promise<unknown>,
+		): Promise<void> => {
+			const { message } = a.w.client;
+			const read = message.listAllByMailbox.bind(message);
+			t.mock.method(
+				message,
+				"listAllByMailbox",
+				async (mailboxId: string) => {
+					const rows = await read(mailboxId);
+					await meanwhile();
+					return rows;
+				},
+				{ times: 1 },
+			);
+			await run(a, event);
+		};
+
+		it("spares a mail moved out after the rows were read", async (t) => {
 			const a = await arrange(1);
 			const event = await emptyTrash(a);
 			const late = await a.w.message(a.trash);
 			const later = await a.w.message(a.trash);
-			const { message } = a.w.client;
-			const read = message.listAllInOrLeaving.bind(message);
-			t.mock.method(message, "listAllInOrLeaving", async (id: string) => {
-				const rows = await read(id);
-				await moveOut(a, late);
-				return rows;
-			});
 
-			await run(a, event);
+			await runWhile(t, a, event, () => moveOut(a, late));
 
 			assert.deepEqual(a.w.imap.uids("Trash"), [late.uid]);
 			assert.equal(
@@ -304,9 +320,48 @@ describe("Empty Trash", () => {
 			assert.equal(await a.w.row(later.messageId), undefined);
 		});
 
-		it("erases nothing while a rebuild cannot say which mail is on its way out", async () => {
+		it("spares a mail whose move began and gave up after the rows were read", async (t) => {
+			const a = await arrange(1);
+			const event = await emptyTrash(a);
+			const late = await a.w.message(a.trash);
+
+			await runWhile(t, a, event, async () => {
+				const move = await moveOut(a, late);
+				a.w.imap.failNext.MOVE = new Error("connection dropped");
+				await handleMessageMove(move, a.w.ctx(), 3);
+			});
+
+			assert.deepEqual(a.w.imap.uids("Trash"), [late.uid]);
+			assert.equal(
+				(await a.w.row(late.messageId))?.syncStatus,
+				MessageSyncStatus.abandoned,
+			);
+		});
+
+		it("spares a mail that sync lists and the user moves out after the rows were read", async (t) => {
+			const a = await arrange(1);
+			const event = await emptyTrash(a);
+			const uid = a.w.imap.deliver("Trash", mail("<unlisted@example.com>"));
+			let move: MessageMoveEvent | undefined;
+
+			await runWhile(t, a, event, async () => {
+				await a.w.sync(a.trash.mailboxId);
+				const [row] = await a.w.client.message.listByUids(a.trash.mailboxId, [
+					uid,
+				]);
+				assert.ok(row, "sync listed the mail");
+				move = await moveOut(a, row);
+			});
+
+			assert.deepEqual(a.w.imap.uids("Trash"), [uid]);
+			assert.ok(move);
+			await handleMessageMove(move, a.w.ctx(), 1);
+			assert.equal(a.w.imap.uids("INBOX", "<unlisted@example.com>").length, 1);
+		});
+
+		it("spares a mail on its way out that a rebuild left without a uid", async () => {
 			const a = await arrange();
-			const [moved] = a.trashed as [SeededMessage];
+			const [moved, other] = a.trashed as [SeededMessage, SeededMessage];
 			await moveOut(a, moved);
 			const event = await emptyTrash(a);
 			await a.w.client.message.renumberUids(a.trash.mailboxId, [
@@ -315,8 +370,8 @@ describe("Empty Trash", () => {
 
 			await run(a, event);
 
-			assert.equal(a.w.imap.uids("Trash").length, 2);
-			assert.deepEqual(await visible(a), [false, true]);
+			assert.deepEqual(a.w.imap.uids("Trash"), [moved.uid]);
+			assert.equal(await a.w.row(other.messageId), undefined);
 		});
 	});
 
