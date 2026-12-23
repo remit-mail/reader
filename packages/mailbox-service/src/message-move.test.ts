@@ -4,6 +4,7 @@ import type {
 	AccountItem,
 	CreateMessageInput,
 	MailboxItem,
+	MessageItem,
 } from "@remit/data-ports";
 import { MessagePlacementUnsettledError } from "@remit/data-ports/errors";
 import { composeFolderRoleAppointmentName } from "@remit/data-ports/folder-role";
@@ -159,7 +160,15 @@ const row = (messageId: string) => store.message.get(messageId);
 const listing = (messageId: string) =>
 	store.threadMessage.findByMessageId(account.accountConfigId, messageId);
 
-const fail = async () => {
+/** Through the connection the repositories use: the store hands out no other. */
+const dropSearchTable = () => {
+	const { db } = store.message as unknown as {
+		db: { run: (statement: string) => void };
+	};
+	db.run("DROP TABLE thread_message_fts");
+};
+
+const fail = async (): Promise<never> => {
 	throw new Error("SQLITE_BUSY");
 };
 
@@ -219,6 +228,67 @@ describe("a move or delete that fails halfway", () => {
 				!("refusedMessageIds" in outcome) ||
 					outcome.refusedMessageIds.length === 0,
 			);
+		});
+	}
+
+	for (const [name, action, failAfterTheOther] of [
+		[
+			"the lookup before its move to Trash",
+			"trash",
+			(other: () => Promise<never>) =>
+				beforeNext(store.threadMessage, "findByMessageId", other),
+		],
+		[
+			"the mark of its move",
+			"move",
+			(other: () => Promise<never>) =>
+				beforeNext(store.message, "transitionPlacement", other),
+		],
+		[
+			"the mark of its erase",
+			"erase",
+			(other: () => Promise<never>) =>
+				beforeNext(store.message, "transitionPlacement", other),
+		],
+	] as const) {
+		it(`leaves the mark of another request alone when ${name} fails`, async () => {
+			await world();
+			const messageId = await rowIn(inbox, 5);
+			let marked: MessageItem | undefined;
+			failAfterTheOther(async () => {
+				await change(action, messageId);
+				marked = await row(messageId);
+				return fail();
+			});
+
+			await assert.rejects(change(action, messageId), /SQLITE_BUSY/);
+
+			assert.equal(marked?.status, action === "erase" ? "deleting" : "moving");
+			assert.deepEqual(await row(messageId), marked);
+			assert.deepEqual(
+				queue.map((event) => event.body.messageId),
+				[messageId],
+			);
+		});
+	}
+
+	for (const action of ["move", "trash"] as const) {
+		it(`answers a ${action} with an error, not as delayed, when only the search index is broken`, async () => {
+			await world();
+			const messageId = await rowIn(inbox, 5);
+			dropSearchTable();
+
+			await assert.rejects(change(action, messageId), (error: Error) =>
+				/no such table: thread_message_fts/.test(String(error.cause)),
+			);
+
+			const { status, mailboxId, uid } = await row(messageId);
+			assert.deepEqual(
+				{ status, mailboxId, uid },
+				{ status: "active", mailboxId: inbox.mailboxId, uid: 5 },
+			);
+			assert.equal((await listing(messageId))?.mailboxId, inbox.mailboxId);
+			assert.equal(queue.length, 0);
 		});
 	}
 

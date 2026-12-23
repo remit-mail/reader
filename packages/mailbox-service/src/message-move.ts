@@ -74,12 +74,13 @@ export interface MovedMessage {
 	trashMailboxId?: string;
 }
 
-/** A row marked for a move or delete, and what it said before. */
+/** A row this request marked for a move or delete, and what it said before. */
 interface MarkedRow {
 	messageId: string;
 	sourceMailboxId: string;
-	markedMailboxId: string;
 	uid: number;
+	/** What this request wrote, so that nobody else's mark is undone. */
+	mark: Pick<MessageItem, "status" | "abandonedMutation" | "mailboxId">;
 	movedByRemit?: boolean;
 }
 
@@ -476,28 +477,40 @@ export class MessageMoveService {
 		const broken: MessageDeleteEvent[] = [];
 		const faults: unknown[] = [];
 		// A row that fails leaves the others alone: a row marked before it still
-		// needs its event.
-		const mark = (
+		// needs its event. `claim` marks the row and answers with the writes that
+		// follow from the mark, or with nothing when the row was not there to
+		// mark. Only a failure in those writes leaves a mark of ours to undo.
+		const mark = async (
 			event: MessageDeleteEvent,
-			write: () => Promise<boolean>,
-		): Promise<void> =>
-			write().then(
-				(marked) => {
-					if (marked) {
-						events.push(event);
-						return;
-					}
-					refused.push(event.messageId);
-					this.log.info(
-						{ accountId, messageId: event.messageId },
-						"Refused delete: this message's placement changed after it was read",
-					);
+			claim: () => Promise<(() => Promise<void>) | undefined>,
+		): Promise<void> => {
+			const claimed = await claim().then(
+				(followUp) => ({ followUp }),
+				(fault: unknown) => ({ fault }),
+			);
+			if ("fault" in claimed) {
+				faults.push(claimed.fault);
+				refused.push(event.messageId);
+				return;
+			}
+			if (!claimed.followUp) {
+				refused.push(event.messageId);
+				this.log.info(
+					{ accountId, messageId: event.messageId },
+					"Refused delete: this message's placement changed after it was read",
+				);
+				return;
+			}
+			await claimed.followUp().then(
+				() => {
+					events.push(event);
 				},
 				(fault: unknown) => {
 					faults.push(fault);
 					broken.push(event);
 				},
 			);
+		};
 
 		// Process move to trash
 		if (trashMailbox && moveToTrashMessages.length > 0) {
@@ -558,13 +571,14 @@ export class MessageMoveService {
 							originalUid: message.uid,
 						},
 					);
-					if (!marked) return false;
-					if (thread) await this.relist(thread, trashMailbox.mailboxId);
-					await this.addressService.reconcileJunkOnlyForMessage(
-						messageId,
-						configJunkRoles,
-					);
-					return true;
+					if (!marked) return undefined;
+					return async () => {
+						if (thread) await this.relist(thread, trashMailbox.mailboxId);
+						await this.addressService.reconcileJunkOnlyForMessage(
+							messageId,
+							configJunkRoles,
+						);
+					};
 				});
 			}
 
@@ -619,13 +633,14 @@ export class MessageMoveService {
 						abandonedMutation: MessageMutation.delete,
 					},
 				);
-				if (!marked) return false;
+				if (!marked) return undefined;
 				// Hidden here and removed by the worker once the mail is erased, so no
 				// list shows a message that is on its way out (issue #212). The rows
 				// stay because the erase can still find that the mail has left: they
 				// are what shows it again, and what the cursor rebuild finds it by.
-				await this.hideThreadMessages(accountConfigId, messageId);
-				return true;
+				return async () => {
+					await this.hideThreadMessages(accountConfigId, messageId);
+				};
 			});
 		}
 
@@ -645,8 +660,19 @@ export class MessageMoveService {
 			const undone = await this.handBack(accountConfigId, {
 				messageId: event.messageId,
 				sourceMailboxId: event.mailboxId,
-				markedMailboxId: event.destinationMailboxId ?? event.mailboxId,
 				uid: event.uid,
+				mark:
+					event.destinationMailboxId === undefined
+						? {
+								status: MessageStatus.deleting,
+								abandonedMutation: MessageMutation.delete,
+								mailboxId: event.mailboxId,
+							}
+						: {
+								status: MessageStatus.moving,
+								abandonedMutation: MessageMutation.none,
+								mailboxId: event.destinationMailboxId,
+							},
 			});
 			if (undone.state === "Back") refused.push(event.messageId);
 			if (undone.state === "Stuck") {
@@ -786,8 +812,12 @@ export class MessageMoveService {
 			const undone = await this.handBack(accountConfigId, {
 				messageId,
 				sourceMailboxId: mailboxId,
-				markedMailboxId: destinationMailboxId,
 				uid: message.uid,
+				mark: {
+					status: MessageStatus.moving,
+					abandonedMutation: MessageMutation.none,
+					mailboxId: destinationMailboxId,
+				},
 				movedByRemit: message.movedByRemit,
 			});
 			if (undone.state === "Back") throw fault;
@@ -805,24 +835,22 @@ export class MessageMoveService {
 		// between. A blind write would stamp `moving` and the OLD uid over that
 		// placement, leaving a pair `carriesForeignUid` calls consistent, and the
 		// event below would send the worker after whatever now holds the old uid.
-		const marked = await this.messageService
-			.transitionPlacement(
-				messageId,
-				{
-					status: MessageStatus.active,
-					mailboxId: message.mailboxId,
-					uid: message.uid,
-				},
-				{
-					mailboxId: destinationMailboxId,
-					status: MessageStatus.moving,
-					syncStatus: MessageSyncStatus.pending,
-					abandonedMutation: MessageMutation.none,
-					originalMailboxId: sourceMailbox.mailboxId,
-					originalUid: message.uid,
-				},
-			)
-			.catch(undoThenThrow);
+		const marked = await this.messageService.transitionPlacement(
+			messageId,
+			{
+				status: MessageStatus.active,
+				mailboxId: message.mailboxId,
+				uid: message.uid,
+			},
+			{
+				mailboxId: destinationMailboxId,
+				status: MessageStatus.moving,
+				syncStatus: MessageSyncStatus.pending,
+				abandonedMutation: MessageMutation.none,
+				originalMailboxId: sourceMailbox.mailboxId,
+				originalUid: message.uid,
+			},
+		);
 		if (!marked) {
 			this.log.error(
 				{ accountId, messageId, destinationMailboxId },
@@ -1477,46 +1505,45 @@ export class MessageMoveService {
 	};
 
 	/**
-	 * Undo a mark whose event will not be sent. Only the row's own placement
-	 * decides the answer: what follows from it can be brought up to date later.
+	 * Undo a mark whose event will not be sent. The row read afterwards decides
+	 * the answer, not an error on the way: the undo commits before it brings the
+	 * search index up to date, so it can fail with the message back in place.
 	 */
 	private handBack = async (
 		accountConfigId: string,
-		{
-			messageId,
-			sourceMailboxId,
-			markedMailboxId,
-			uid,
-			movedByRemit,
-		}: MarkedRow,
+		{ messageId, sourceMailboxId, uid, mark, movedByRemit }: MarkedRow,
 	): Promise<HandBack> => {
-		const putBack = async (): Promise<boolean> => {
-			const outcome = await restoreSourcePlacement(
-				{ messageService: this.messageService },
-				{
-					messageId,
-					sourceMailboxId,
-					uid,
-					syncStatus: MessageSyncStatus.synced,
-					abandonedMutation: MessageMutation.none,
-					expected: {
-						status: [MessageStatus.moving, MessageStatus.deleting],
-						mailboxId: markedMailboxId,
-						uid,
-					},
-				},
-			);
-			if (outcome === "restored") return true;
-			const [row] = await this.messageService.get([messageId]);
-			return (
-				row?.status === MessageStatus.active &&
-				row.mailboxId === sourceMailboxId &&
-				row.uid === uid
-			);
-		};
-		const undone = await putBack().then(
-			(isBack): HandBack => ({ state: isBack ? "Back" : "Elsewhere" }),
-			(fault: unknown): HandBack => ({ state: "Stuck", fault }),
+		const undoFaults = await restoreSourcePlacement(
+			{ messageService: this.messageService },
+			{
+				messageId,
+				sourceMailboxId,
+				uid,
+				syncStatus: MessageSyncStatus.synced,
+				abandonedMutation: MessageMutation.none,
+				expected: { ...mark, uid },
+			},
+		).then(
+			(): unknown[] => [],
+			(fault: unknown) => [fault],
+		);
+		const undone = await this.messageService.get([messageId]).then(
+			([row]): HandBack => {
+				if (
+					row?.status === MessageStatus.active &&
+					row.mailboxId === sourceMailboxId &&
+					row.uid === uid
+				) {
+					return { state: "Back" };
+				}
+				return undoFaults.length > 0
+					? { state: "Stuck", fault: asOneFault(undoFaults) }
+					: { state: "Elsewhere" };
+			},
+			(fault: unknown): HandBack => ({
+				state: "Stuck",
+				fault: asOneFault([...undoFaults, fault]),
+			}),
 		);
 		if (undone.state !== "Back") return undone;
 
@@ -1531,12 +1558,14 @@ export class MessageMoveService {
 				),
 			);
 		};
-		await refresh().catch((error: unknown) => {
+		const logStale = (error: unknown): void => {
 			this.log.error(
 				{ messageId, error },
 				"The message is back where it was, but what follows from its folder is not up to date",
 			);
-		});
+		};
+		undoFaults.forEach(logStale);
+		await refresh().catch(logStale);
 		return undone;
 	};
 }
