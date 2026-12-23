@@ -19,15 +19,22 @@ export class NotImplementedError extends Error {
 // for a unique-index or primary-key collision (RFC 036 D1).
 const SQLITE_UNIQUE_VIOLATIONS = new Set([2067, 1555]);
 
-// Drizzle wraps the underlying driver error and carries the original (with its
-// `errcode`) on `.cause`, so walk the cause chain.
-export const isUniqueViolation = (error: unknown): boolean => {
+// Drizzle wraps the underlying driver error and carries the original on
+// `.cause`, so walk the cause chain.
+export const hasInChain = (
+	error: unknown,
+	matches: (error: Error) => boolean,
+): boolean => {
 	let current: unknown = error;
 	while (current instanceof Error) {
-		const errcode: unknown = Reflect.get(current, "errcode");
-		if (typeof errcode === "number" && SQLITE_UNIQUE_VIOLATIONS.has(errcode))
-			return true;
+		if (matches(current)) return true;
 		current = current.cause;
 	}
 	return false;
 };
+
+export const isUniqueViolation = (error: unknown): boolean =>
+	hasInChain(error, (current) => {
+		const errcode: unknown = Reflect.get(current, "errcode");
+		return typeof errcode === "number" && SQLITE_UNIQUE_VIOLATIONS.has(errcode);
+	});

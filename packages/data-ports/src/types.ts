@@ -4,6 +4,7 @@ import type {
 	AddressSchema,
 	BodyPartParameterSchema,
 	BodyPartSchema,
+	CalendarChangeSchema,
 	CalendarCollectionSchema,
 	CalendarEventIndexSchema,
 	CalendarFeedTokenSchema,
@@ -944,7 +945,32 @@ export type UpdateCalendarCollectionInput = Partial<
 		| "subscriptionFetchedAt"
 		| "subscriptionError"
 		| "syncCursor"
+		| "readOnly"
 	>
+>;
+
+/** A calendar the provider listed for an account. It starts without a cursor. */
+export type ConnectCalendarInput = Pick<
+	CalendarCollectionItem,
+	| "accountConfigId"
+	| "accountId"
+	| "remoteCalendarId"
+	| "displayName"
+	| "color"
+	| "timezone"
+	| "readOnly"
+	| "subscriptionEnabled"
+>;
+
+export type CalendarChangeItem = z.infer<typeof CalendarChangeSchema>;
+
+/**
+ * A whole change, `attempt` included: a field that is left out is stored as
+ * absent. The account is the one of the calendar, so it isn't given.
+ */
+export type PutCalendarChangeInput = Omit<
+	CalendarChangeItem,
+	"accountId" | "createdAt" | "updatedAt"
 >;
 
 export type CalendarFeedTokenItem = z.infer<typeof CalendarFeedTokenSchema>;
