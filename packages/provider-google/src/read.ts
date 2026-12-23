@@ -331,8 +331,10 @@ export const googleCalendarReader = (
 		let unreadable: UnreadablePart | null = null;
 		for (const event of events) {
 			const date = await readEvent(event, calendar, event.recurringEventId);
-			if (date.state === "Unreadable") unreadable = date;
-			else if (date.at.recurrenceId === recurrenceId) {
+			if (date.state === "Unreadable") {
+				// Its series isn't here, so the address is its own.
+				unreadable = { ...date, at: { ...date.at, eventId: event.id } };
+			} else if (date.at.recurrenceId === recurrenceId) {
 				return readEvent(event, calendar);
 			}
 		}

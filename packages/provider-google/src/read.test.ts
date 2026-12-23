@@ -587,6 +587,9 @@ describe("an invitation", () => {
 			"theirs@example.org",
 			"2026-03-02T12:00:00Z",
 		);
-		assert.equal(found?.state, "Unreadable");
+		assert.ok(found);
+		assert.deepEqual(listed([found]), [
+			["theirs_20260302T120000Z", "", "Unreadable"],
+		]);
 	});
 });
