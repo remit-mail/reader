@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { it } from "node:test";
+import { describe, it } from "node:test";
 import type { AddressObject } from "mailparser";
 import { ADDRESS_HEADER_BYTES, addressHeaderBound } from "./address-headers.js";
 import { parseMessageBody } from "./body-parse.js";
@@ -7,51 +7,99 @@ import { parseMessageBody } from "./body-parse.js";
 const people = (count: number): string[] =>
 	Array.from({ length: count }, (_, index) => `person${index}@example.com`);
 
-const mailTo = (recipients: string[]) =>
+const mailWith = (...headers: string[]) =>
 	parseMessageBody(
-		Buffer.from(
-			[
-				`To: ${recipients.join(",\r\n ")}`,
-				"From: Carol <carol@example.com>",
-				"Subject: Lunch",
-				"",
-				"See you at noon.",
-			].join("\r\n"),
-		),
+		Buffer.from([...headers, "Subject: Lunch", "", "See you."].join("\r\n")),
 	);
 
-const addressesOf = (to: AddressObject | AddressObject[] | undefined) =>
-	[to ?? []].flat().flatMap(({ value }) => value.map(({ address }) => address));
+const addressesOf = (header: AddressObject | AddressObject[] | undefined) =>
+	[header ?? []]
+		.flat()
+		.flatMap(({ value }) => value.map(({ address }) => address));
 
-it("reads every recipient of an ordinary long list", async () => {
-	const { to } = await mailTo(people(500));
+const LONG_LIST = people(3000).join(",\r\n ");
+const CAROL = "From: Carol <carol@example.com>";
 
-	assert.deepEqual(addressesOf(to), people(500));
+describe("the recipients of a mail", () => {
+	it("are read whole when there are a few hundred", async () => {
+		const { to } = await mailWith(`To: ${people(500).join(",\r\n ")}`, CAROL);
+
+		assert.deepEqual(addressesOf(to), people(500));
+	});
+
+	it("are left out whole when they don't fit, and the rest is read as ever", async () => {
+		const { to, cc, from, subject, text } = await mailWith(
+			`To: ${LONG_LIST}`,
+			CAROL,
+			"Cc: dana@example.com",
+		);
+
+		assert.equal(to, undefined);
+		assert.deepEqual(addressesOf(cc), ["dana@example.com"]);
+		assert.deepEqual(addressesOf(from), ["carol@example.com"]);
+		assert.equal(subject, "Lunch");
+		assert.equal(text, "See you.");
+	});
+
+	it("are left out whole when only the first of two headers fits", async () => {
+		const { to } = await mailWith(
+			"To: dana@example.com",
+			CAROL,
+			`To: ${LONG_LIST}`,
+		);
+
+		assert.equal(to, undefined);
+	});
 });
 
-it("reads a longer list up to the bound, and the rest of the mail as ever", async () => {
-	const { to, from, subject, text } = await mailTo(people(3000));
+describe("the sender of a mail", () => {
+	const LONG = "Support and more ".repeat(2500);
 
-	const read = addressesOf(to);
-	assert.ok(read.length > 500 && read.length < 3000, `${read.length} read`);
-	assert.deepEqual(read, people(read.length));
-	assert.deepEqual(addressesOf(from), ["carol@example.com"]);
-	assert.equal(subject, "Lunch");
-	assert.equal(text, "See you at noon.");
+	for (const [what, from] of [
+		["a long quoted name", `"${LONG}" <carol@example.com>`],
+		["a comma in a long quoted name", `"Support, ${LONG}" <carol@example.com>`],
+		[
+			"commas in a long name",
+			`${"Support, ".repeat(4000)} <carol@example.com>`,
+		],
+		["a long comment", `(${LONG}) carol@example.com`],
+		[
+			"another address in the name",
+			`"a@b.example ${LONG}" <carol@example.com>`,
+		],
+		["a long list after it", `Carol <carol@example.com>, ${LONG_LIST}`],
+	] as const) {
+		it(`keeps its address with ${what}`, async () => {
+			const { from: read } = await mailWith(`From: ${from}`);
+
+			assert.equal(read?.value[0]?.address, "carol@example.com");
+		});
+	}
+
+	it("keeps the start of a long name", async () => {
+		const { from } = await mailWith(`From: "${LONG}" <carol@example.com>`);
+
+		assert.match(from?.value[0]?.name ?? "", /^Support and more /);
+	});
+
+	it("is the first one of several", async () => {
+		const { from } = await mailWith(CAROL, `From: ${LONG_LIST}`);
+
+		assert.deepEqual(addressesOf(from), ["carol@example.com"]);
+	});
 });
 
 it("keeps one bound for all parts of a mail", () => {
 	const withinBound = addressHeaderBound();
-	const line = `Cc: ${people(1000).join(", ")}`;
 	const parts = Array.from({ length: 5 }, () =>
 		withinBound([
-			{ key: "cc", line },
+			{ key: "cc", line: `Cc: ${people(1000).join(", ")}` },
 			{ key: "subject", line: "Subject: Lunch" },
 		]),
-	);
+	).flat();
 
-	const read = parts.flat().filter(({ key }) => key === "cc");
-	const bytes = read.reduce((sum, header) => sum + header.line.length, 0);
+	const read = parts.filter(({ key }) => key === "cc");
+	const bytes = read.reduce((sum, { line }) => sum + line.length, 0);
 	assert.ok(bytes > 0 && bytes <= ADDRESS_HEADER_BYTES, `${bytes} read`);
-	assert.equal(parts.flat().length - read.length, 5);
+	assert.equal(parts.length - read.length, 5);
 });

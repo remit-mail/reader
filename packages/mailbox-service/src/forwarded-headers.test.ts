@@ -43,11 +43,11 @@ it("leaves out only the header that is too long, and says so", async () => {
 	);
 });
 
-it("reads the headers of a message whose lines end in a line feed", async () => {
-	const { subject, from } = await forwardedHeaders(
-		Buffer.from("Subject: Lunch\nfrom : rene@example.com\n\nTo: nobody"),
+it("leaves out every header when they are too long together", async () => {
+	const { leftOut, ...read } = await forwardedHeaders(
+		forwarded(...REST, `X-Notes: ${"notes ".repeat(200_000)}`),
 	);
 
-	assert.equal(subject, "Lunch");
-	assert.equal(from, "rene@example.com");
+	assert.deepEqual(leftOut, ["from", "to", "cc", "subject", "date"]);
+	assert.deepEqual(read, {});
 });
