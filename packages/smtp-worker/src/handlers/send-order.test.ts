@@ -249,6 +249,37 @@ for (const [way, prepare] of Object.entries(WAYS)) {
 			assert.equal(answer.status, OutboxMessageStatus.sent);
 			assert.equal(w.mails(), 1);
 		});
+
+		it("answers queued when the job is on the queue and the row can't be written", async (t) => {
+			const send = await prepare();
+			t.mock.method(
+				w.repos.outboxMessage,
+				"updateIfUnchanged",
+				() => Promise.reject(new Error("database is locked")),
+				{ times: 1 },
+			);
+
+			const answer = await send(w.service());
+
+			assert.equal(answer.status, OutboxMessageStatus.queued);
+			await w.deliver();
+			assert.equal((await w.row())?.status, OutboxMessageStatus.sent);
+			assert.equal(w.mails(), 1);
+		});
+
+		it("says that it was not sent when the job is a dead letter before the request wrote queued", async () => {
+			const send = await prepare();
+
+			await send(
+				w.service(async () => {
+					for (const job of w.jobs.splice(0))
+						await handleDeadSendMessage(job, w.ctx);
+				}),
+			);
+
+			assert.equal((await w.row())?.status, OutboxMessageStatus.failed);
+			assert.equal(w.mails(), 0);
+		});
 	});
 }
 

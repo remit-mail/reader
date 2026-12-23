@@ -590,22 +590,35 @@ export class OutboxQueueService {
 	 * The worker writes the same when its delivery comes first, and so does another
 	 * press on Send. Then this write does nothing, and the row says how far the
 	 * message got. Null when the row is gone.
+	 *
+	 * An error here is not the answer: the job is on the queue, so the message goes
+	 * out, and a caller that hears of a failure would send it a second time.
 	 */
 	private markQueued = async (
 		read: OutboxMessageItem,
 	): Promise<OutboxMessageItem | null> => {
 		const { accountConfigId, outboxMessageId } = read;
-		const queued = await this.outboxMessageService.updateIfUnchanged(
-			accountConfigId,
-			read,
-			{ status: OutboxMessageStatus.queued, lastError: null },
-		);
-		if (queued) return queued;
 		return this.outboxMessageService
-			.get(accountConfigId, outboxMessageId)
+			.updateIfUnchanged(accountConfigId, read, {
+				status: OutboxMessageStatus.queued,
+				lastError: null,
+			})
+			.then(
+				(queued) =>
+					queued ??
+					this.outboxMessageService.get(accountConfigId, outboxMessageId),
+			)
 			.catch((error: unknown) => {
 				if (isNotFoundError(error)) return null;
-				throw error;
+				this.log.error(
+					{ outboxMessageId, error: String(error) },
+					"The job is on the queue, but its row could not say so yet",
+				);
+				return {
+					...read,
+					status: OutboxMessageStatus.queued,
+					lastError: undefined,
+				};
 			});
 	};
 

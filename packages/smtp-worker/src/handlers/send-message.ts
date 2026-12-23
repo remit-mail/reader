@@ -216,9 +216,7 @@ export const handleDeadSendMessage = (
 			.get(event.accountId)
 			.catch(nullIfNotFound);
 		if (!account) return;
-		const outbox = await ports.outboxMessage
-			.get(account.accountConfigId, event.outboxMessageId)
-			.catch(nullIfNotFound);
+		const outbox = await readOrdered(event, account.accountConfigId, ports);
 		if (
 			outbox?.status === OutboxMessageStatus.sending ||
 			(outbox?.status === OutboxMessageStatus.queued &&
