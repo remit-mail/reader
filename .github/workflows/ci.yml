@@ -195,7 +195,8 @@ jobs:
       - name: Sign in at the real server
         working-directory: .
         run: |
-          sudo DEBIAN_FRONTEND=noninteractive apt-get install --yes --quiet gnome-keyring
+          sudo apt-get update --quiet
+          sudo DEBIAN_FRONTEND=noninteractive apt-get install --yes --quiet --no-install-recommends gnome-keyring dbus-daemon
           npm run build -w @remit/mcp-server
           dbus-run-session -- bash -c '
             echo | gnome-keyring-daemon --unlock --components=secrets >/dev/null
