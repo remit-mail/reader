@@ -225,73 +225,93 @@ export const handleEmptyTrash = async (
 						return;
 					}
 
-					// One read, before the expunge, decides both what is destroyed on
-					// the server and what is removed locally — so the two sets are the
-					// same set by construction and no message can be expunged that the
-					// sweep then declines to remove (issue #1230). Reading afterwards
-					// put the exclusion downstream of the destruction: a refused row
-					// had already lost its server copy, could not be refused into
-					// existence again, and nothing routine repaired it.
-					//
-					// Reconciles, never waits (imap-mutations R2). A row whose move
-					// into Trash has not settled names this folder while still
-					// carrying the SOURCE folder's uid, so matching it against the
-					// expunge answers for whatever Trash held at that uid — another
-					// message, deleted here in both its rows. Waiting is not open to
-					// this handler the way it is to the API-side mutators: a move on
-					// this account's own FIFO group cannot run until this returns, so
-					// the ceiling would be spent to reach the same answer. It buys
-					// nothing against the other lane either — PLACEMENT_MOVE_PUSH
-					// rides a standard queue with no group at all
-					// (`deploy/vps/queues.json`), so it is ordered against nothing
-					// here and can settle a row mid-sweep. That is why the writes
-					// below are transitions rather than snapshot writes (R3).
-					//
-					// `uidMailboxIdOf`, not the placement binding: the binding reads
-					// `status` of a row that knows its source, and `status` is exactly
-					// what an operation marking this folder overwrites. `emptyTrash`
-					// asks the same before it marks anything — one gate, one answer,
-					// now asked once and honoured on both sides of the expunge.
-					const localMessages =
-						await messageService.listAllByMailbox(trashMailboxId);
-					const sweepable = localMessages.filter(
-						(message) => uidMailboxIdOf(message) === trashMailboxId,
-					);
+					// The server's list first, then the rows: a mail that reaches Trash
+					// after the SEARCH is not erased, and one that leaves it after the
+					// SEARCH is known here as leaving.
+					const onServer = await connection.search(["ALL"]);
+					const rows = await messageService.listAllInOrLeaving(trashMailboxId);
 
-					// A refused row spares its uid only where no row the sweep will
-					// carry claims the same number. The two cases the predicate cannot
-					// tell apart part here: a row genuinely mid-move borrows a uid that
-					// belongs to a different message in this folder, and sparing that
-					// number would strand the message that owns it; a settled row whose
-					// `originalUid` a pre-#1217 build left behind owns its uid outright,
-					// and expunging it destroys mail the sweep then refuses to remove.
-					const sweepableUids = new Set(
-						sweepable.map((message) => message.uid),
+					// Reconciles, never waits (imap-mutations R2). A mail the user took
+					// out of Trash is still here on the server until its move has run,
+					// and that move may only run after this returns. So its uid is
+					// spared, and its own move settles it. A move that gave up since the
+					// press put its row back in Trash without this Empty Trash's mark:
+					// the user did not see that mail here when they pressed, so it stays
+					// too, until they empty Trash again.
+					const takenOut = rows.filter(
+						(message) =>
+							message.mailboxId !== trashMailboxId ||
+							(message.status === MessageStatus.active &&
+								message.originalMailboxId === trashMailboxId),
 					);
-					const refusedUids = new Set(
-						localMessages
-							.map((message) => message.uid)
-							.filter((uid) => !sweepableUids.has(uid)),
-					);
+					const spared = new Set(takenOut.map((message) => message.uid));
 
-					const uids = (await connection.search(["ALL"])).filter(
-						(uid) => !refusedUids.has(uid),
+					// A cursor rebuild could not tell which mail this one is, so nothing
+					// here can say which uid to spare.
+					if (spared.has(0)) {
+						await abandonEmptyTrash(
+							"Abandoned empty trash: a mail on its way out of Trash has no uid",
+							"empty_trash_departing_mail_unknown",
+						);
+						return;
+					}
+
+					// What is erased on the server and what is removed locally is decided
+					// here, before the expunge, so no mail is erased whose row the sweep
+					// then declines to remove (issue #1230).
+					//
+					// `uidMailboxIdOf`, not the placement binding, as in `emptyTrash`: a
+					// row whose move into Trash has not settled carries the SOURCE
+					// folder's uid, and matching it here would answer for another mail.
+					const erasable = new Set(onServer);
+					const inTrash = rows.filter(
+						(message) => message.mailboxId === trashMailboxId,
 					);
+					const swept: MessageItem[] = [];
+					for (const message of inTrash) {
+						if (uidMailboxIdOf(message) !== trashMailboxId) continue;
+						if (!erasable.has(message.uid) || spared.has(message.uid)) continue;
+
+						// `emptyTrash` did not mark this row: the mail reached Trash since.
+						// Nothing holds an unmarked row, so it is claimed before its mail is
+						// erased (R3). A lost claim means the user just moved it out.
+						const claimed =
+							message.status === MessageStatus.active
+								? await messageService.transitionPlacement(
+										message.messageId,
+										{
+											status: MessageStatus.active,
+											mailboxId: message.mailboxId,
+											uid: message.uid,
+										},
+										{
+											status: MessageStatus.deleting,
+											syncStatus: MessageSyncStatus.pending,
+											abandonedMutation: MessageMutation.none,
+										},
+									)
+								: message;
+						if (claimed) swept.push(claimed);
+						else spared.add(message.uid);
+					}
+
+					// A row on its way INTO Trash spares the number it borrowed only where
+					// no swept row owns it: sparing it there would strand the mail that
+					// does.
+					const sweptUids = new Set(swept.map((message) => message.uid));
+					for (const { uid } of inTrash) {
+						if (!sweptUids.has(uid)) spared.add(uid);
+					}
+					const uids = onServer.filter((uid) => !spared.has(uid));
 
 					if (uids.length > 0) {
 						await connection.deleteMessages(uids);
 						log.info(
-							{ count: uids.length, refused: refusedUids.size },
+							{ count: uids.length, spared: onServer.length - uids.length },
 							"Deleted messages from IMAP trash",
 						);
 					}
 
-					// What was expunged is a fact this connection observed, and only
-					// those rows go.
-					const expunged = new Set(uids);
-					const swept = sweepable.filter((message) =>
-						expunged.has(message.uid),
-					);
 					const sweptIds = new Set(swept.map((message) => message.messageId));
 					const deletedCount = swept.length;
 
@@ -299,14 +319,13 @@ export const handleEmptyTrash = async (
 
 					// Everything this sweep did not carry through is still marked for a
 					// deletion that will never come: mail another client already
-					// emptied, mail that reached Trash after the SEARCH, a redelivery
-					// finishing a partial sweep, and a row whose uid the sweep would
-					// not bind. All of them must come back rather than sit invisible —
-					// the last one especially, since nothing else is coming to clear
-					// its mark, and a row hidden in a folder it never left is worse
+					// emptied, a redelivery finishing a partial sweep, and a row whose uid
+					// the sweep would not bind. All of them must come back rather than sit
+					// invisible — the last one especially, since nothing else is coming to
+					// clear its mark, and a row hidden in a folder it never left is worse
 					// than one the next sync re-projects.
 					const revertedCount = await handBackMarkedRows(
-						localMessages.filter((message) => !sweptIds.has(message.messageId)),
+						inTrash.filter((message) => !sweptIds.has(message.messageId)),
 					);
 
 					log.info(

@@ -9,7 +9,11 @@ import {
 	MessageSyncStatus,
 } from "@remit/domain-enums";
 import { ExpungeRefusedError } from "@remit/mailbox-service";
-import type { EmptyTrashEvent, MessageDeleteEvent } from "../events.js";
+import type {
+	EmptyTrashEvent,
+	MessageDeleteEvent,
+	MessageMoveEvent,
+} from "../events.js";
 import {
 	openStore,
 	type SeededMessage,
@@ -17,6 +21,7 @@ import {
 } from "../test-helpers/test-world.js";
 import { handleEmptyTrash } from "./empty-trash.js";
 import { handleMessageDelete } from "./message-delete.js";
+import { handleMessageMove } from "./message-move.js";
 
 let store: Awaited<ReturnType<typeof openStore>>;
 
@@ -220,6 +225,99 @@ describe("Empty Trash", () => {
 		await run(a, event);
 
 		assert.deepEqual(await visible(a), [true, true]);
+	});
+
+	describe("beside a move out of Trash", () => {
+		const moveOut = async (
+			a: Arranged,
+			message: SeededMessage,
+		): Promise<MessageMoveEvent> => {
+			await a.w.client.messageMove.moveMessage(
+				a.w.account.accountConfigId,
+				message.messageId,
+				a.inbox.mailboxId,
+				a.w.account.accountId,
+				a.trash.mailboxId,
+			);
+			return a.w.queued().at(-1) as unknown as MessageMoveEvent;
+		};
+
+		it("lets a mail arrive in its new folder when its move has not run yet", async () => {
+			const a = await arrange();
+			const [moved, other] = a.trashed as [SeededMessage, SeededMessage];
+			const move = await moveOut(a, moved);
+			const event = await emptyTrash(a);
+
+			await run(a, event);
+
+			assert.deepEqual(a.w.imap.uids("Trash"), [moved.uid]);
+			assert.equal(await a.w.row(other.messageId), undefined);
+			await handleMessageMove(move, a.w.ctx(), 1);
+			assert.equal(a.w.imap.uids("INBOX", moved.messageIdHeader).length, 1);
+			const row = await a.w.row(moved.messageId);
+			assert.equal(row?.status, MessageStatus.active);
+			assert.equal(row?.mailboxId, a.inbox.mailboxId);
+		});
+
+		it("keeps a mail whose move gave up after the press, until Trash is emptied again", async () => {
+			const a = await arrange();
+			const [moved, other] = a.trashed as [SeededMessage, SeededMessage];
+			const move = await moveOut(a, moved);
+			const event = await emptyTrash(a);
+			a.w.imap.failNext.MOVE = new Error("connection dropped");
+			await handleMessageMove(move, a.w.ctx(), 3);
+
+			await run(a, event);
+
+			assert.deepEqual(a.w.imap.uids("Trash"), [moved.uid]);
+			assert.equal(await a.w.row(other.messageId), undefined);
+			assert.deepEqual(await visible(a), [true, false]);
+
+			await a.w.client.messageMove.emptyTrash(
+				a.w.account.accountConfigId,
+				a.w.account.accountId,
+			);
+			await run(a, a.w.queued().at(-1) as unknown as EmptyTrashEvent);
+			assert.deepEqual(a.w.imap.uids("Trash"), []);
+		});
+
+		it("spares a mail moved out between the read of the rows and the expunge", async (t) => {
+			const a = await arrange(1);
+			const event = await emptyTrash(a);
+			const late = await a.w.message(a.trash);
+			const later = await a.w.message(a.trash);
+			const { message } = a.w.client;
+			const read = message.listAllInOrLeaving.bind(message);
+			t.mock.method(message, "listAllInOrLeaving", async (id: string) => {
+				const rows = await read(id);
+				await moveOut(a, late);
+				return rows;
+			});
+
+			await run(a, event);
+
+			assert.deepEqual(a.w.imap.uids("Trash"), [late.uid]);
+			assert.equal(
+				(await a.w.row(late.messageId))?.status,
+				MessageStatus.moving,
+			);
+			assert.equal(await a.w.row(later.messageId), undefined);
+		});
+
+		it("erases nothing while a rebuild cannot say which mail is on its way out", async () => {
+			const a = await arrange();
+			const [moved] = a.trashed as [SeededMessage];
+			await moveOut(a, moved);
+			const event = await emptyTrash(a);
+			await a.w.client.message.renumberUids(a.trash.mailboxId, [
+				{ messageId: moved.messageId, uid: moved.uid, newUid: 0 },
+			]);
+
+			await run(a, event);
+
+			assert.equal(a.w.imap.uids("Trash").length, 2);
+			assert.deepEqual(await visible(a), [false, true]);
+		});
 	});
 
 	describe("beside a permanent delete of one message", () => {
