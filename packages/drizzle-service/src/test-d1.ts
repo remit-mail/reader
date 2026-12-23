@@ -21,13 +21,17 @@ const CLOUDFLARE_LIMITS: SqliteLimits = {
 /** Holds a statement until it settles, and refuses it when it rejects. */
 export type StatementGate = (query: string) => Promise<void>;
 
+type Statement = ReturnType<
+	Awaited<ReturnType<Miniflare["getD1Database"]>>["prepare"]
+>;
+
 const SENDS = new Set<string | symbol>(["all", "first", "raw", "run"]);
 
 const passing = (
 	gate: StatementGate,
 	query: string,
-	statement: D1PreparedStatement,
-): D1PreparedStatement =>
+	statement: Statement,
+): Statement =>
 	new Proxy(statement, {
 		get: (target, property) => {
 			if (property === "bind") {
