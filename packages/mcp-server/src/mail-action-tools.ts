@@ -21,7 +21,6 @@ import {
 } from "@remit/backend/address-operations";
 import { updateLabelFor } from "@remit/backend/label-operations";
 import {
-	emptyTrashFor,
 	getRawMessageFor,
 	notSpamFor,
 	reportSpamFor,
@@ -35,6 +34,7 @@ import { NotFoundError } from "@remit/data-ports/errors";
 import { ownedMessages } from "@remit/mailbox-service";
 import { z } from "zod";
 import type { McpDeps } from "./deps.js";
+import { readMessageRefs } from "./message-refs.js";
 import { asJson } from "./tool-result.js";
 
 const accountId = TestConnectionInputSchema.shape.accountId.unwrap();
@@ -50,12 +50,6 @@ const WRITE = {
 	openWorldHint: false,
 } as const;
 const ACTION_WRITE = { ...WRITE, idempotentHint: false } as const;
-const DESTRUCTIVE = {
-	readOnlyHint: false,
-	destructiveHint: true,
-	idempotentHint: false,
-	openWorldHint: false,
-} as const;
 
 export const registerMailActionReadTools = (
 	server: McpServer,
@@ -134,6 +128,16 @@ export const registerMailActionWriteTools = (
 	accountConfigId: string,
 	userId: string,
 ): void => {
+	/** The change, and the id and link of every message it was about. */
+	const naming = async <T extends object>(
+		messageIds: readonly string[],
+		change: () => Promise<T>,
+	) => {
+		const ids = [...new Set(messageIds)];
+		const { refOf } = await readMessageRefs(deps, accountConfigId, ids);
+		return asJson({ ...(await change()), messages: ids.map(refOf) });
+	};
+
 	server.registerTool(
 		"update_message_flags",
 		{
@@ -141,15 +145,20 @@ export const registerMailActionWriteTools = (
 			annotations: WRITE,
 			inputSchema: { messageId, ...UpdateFlagsInputSchema.shape },
 		},
-		async ({ messageId, ...input }) =>
-			asJson(
-				await updateMessageFlagsFor(
+		async ({ messageId, ...input }) => {
+			const { refOf } = await readMessageRefs(deps, accountConfigId, [
+				messageId,
+			]);
+			return asJson({
+				...refOf(messageId),
+				...(await updateMessageFlagsFor(
 					deps.client,
 					accountConfigId,
 					messageId,
 					input,
-				),
-			),
+				)),
+			});
+		},
 	);
 	server.registerTool(
 		"update_flags",
@@ -159,7 +168,9 @@ export const registerMailActionWriteTools = (
 			inputSchema: BulkUpdateFlagsInputSchema.shape,
 		},
 		async (input) =>
-			asJson(await updateFlagsFor(deps.client, accountConfigId, input)),
+			naming(input.messageIds, () =>
+				updateFlagsFor(deps.client, accountConfigId, input),
+			),
 	);
 	server.registerTool(
 		"update_message_labels",
@@ -169,7 +180,9 @@ export const registerMailActionWriteTools = (
 			inputSchema: UpdateMessageLabelsInputSchema.shape,
 		},
 		async (input) =>
-			asJson(await updateMessageLabelsFor(deps.client, accountConfigId, input)),
+			naming(input.messageIds, () =>
+				updateMessageLabelsFor(deps.client, accountConfigId, input),
+			),
 	);
 	server.registerTool(
 		"report_spam",
@@ -180,7 +193,9 @@ export const registerMailActionWriteTools = (
 			inputSchema: BulkMessageInputSchema.shape,
 		},
 		async (input) =>
-			asJson(await reportSpamFor(deps.client, accountConfigId, userId, input)),
+			naming(input.messageIds, () =>
+				reportSpamFor(deps.client, accountConfigId, userId, input),
+			),
 	);
 	server.registerTool(
 		"not_spam",
@@ -190,18 +205,9 @@ export const registerMailActionWriteTools = (
 			inputSchema: BulkMessageInputSchema.shape,
 		},
 		async (input) =>
-			asJson(await notSpamFor(deps.client, accountConfigId, userId, input)),
-	);
-	server.registerTool(
-		"empty_trash",
-		{
-			description:
-				"Permanently delete all messages in an account's Trash folder.",
-			annotations: DESTRUCTIVE,
-			inputSchema: { accountId },
-		},
-		async ({ accountId }) =>
-			asJson(await emptyTrashFor(deps.client, accountConfigId, accountId)),
+			naming(input.messageIds, () =>
+				notSpamFor(deps.client, accountConfigId, userId, input),
+			),
 	);
 	server.registerTool(
 		"appoint_folder_role",

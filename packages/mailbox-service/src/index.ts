@@ -275,6 +275,7 @@ export {
 	NoTrashMailboxError,
 	requireTrashMailbox,
 	StaleTrashAppointmentError,
+	type TrashContents,
 	UnconfirmedTrashMailboxError,
 } from "./message-move.js";
 export { isMessageGoneFromOpenMailbox } from "./message-presence.js";
@@ -304,6 +305,8 @@ export {
 	type MoveMessagesDeps,
 	type MoveTarget,
 	moveMessagesTo,
+	movePlanned,
+	type PlannedMove,
 	resolveMoveDestination,
 } from "./move-messages.js";
 export {
