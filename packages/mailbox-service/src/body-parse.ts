@@ -1,6 +1,8 @@
+import { Readable } from "node:stream";
 import type { QuarantineItem } from "@remit/data-ports";
 import { QuarantineFailureCode } from "@remit/domain-enums";
-import type { ParsedMail } from "mailparser";
+import type { MailParserOptions, ParsedMail } from "mailparser";
+import { htmlToIndexedText } from "./html-text.js";
 
 type FailureCode = QuarantineItem["failureCode"];
 
@@ -14,9 +16,9 @@ type FailureCode = QuarantineItem["failureCode"];
  * Recording the second as the first advances the cursor past mail that is
  * perfectly fine and never fetches it again.
  *
- * Only {@link parseMessageBody} constructs one, and its try block contains the
- * parse call and nothing else — so an instance of this type is proof that the
- * message, not the infrastructure, is what failed. Everything else propagates.
+ * Only {@link parseMessageBody} constructs one, and its catch covers reading the
+ * mail and nothing else — so an instance of this type is proof that the message,
+ * not the infrastructure, is what failed. Everything else propagates.
  */
 export class BodyParseError extends Error {
 	readonly failureCode: FailureCode;
@@ -47,16 +49,92 @@ const classifyBodyParseFailure = (message: string): FailureCode =>
 		? QuarantineFailureCode.UnknownCharset
 		: QuarantineFailureCode.UnreadableBody;
 
+/** What mailparser made of a part, in the tree it puts the text together from. */
+interface TextPart {
+	contentType?: string;
+	textContent?: string;
+	children: TextPart[];
+}
+
+/** The part of its parser that mailparser does not describe. */
+interface TextParser {
+	options: MailParserOptions;
+	tree: TextPart;
+	hasHtml: boolean;
+	hasText: boolean;
+	getTextContent: () => { text?: string };
+}
+
+/** simpleParser keeps its parser to itself, but pipes the mail into it. */
+class MailSource extends Readable {
+	parser?: TextParser;
+
+	constructor(private readonly source: Buffer) {
+		super();
+	}
+
+	override _read(): void {
+		this.push(this.source);
+		this.push(null);
+	}
+
+	override pipe<T extends NodeJS.WritableStream>(parser: T): T {
+		this.parser = parser as T & TextParser;
+		return super.pipe(parser);
+	}
+}
+
+/** Makes plain text of the HTML parts that say something the plain text does not. */
+const convertHtml = (part: TextPart, isAlternative = false): void => {
+	if (part.contentType === "text/html" && !isAlternative) {
+		part.textContent = htmlToIndexedText(part.textContent ?? "");
+		part.contentType = "text/plain";
+	}
+	const areAlternative =
+		isAlternative || part.contentType === "multipart/alternative";
+	for (const child of part.children) convertHtml(child, areAlternative);
+};
+
+/**
+ * Parse a mail into something in proportion to it. The plain text is as the sender
+ * wrote it, with the text of every HTML part that is no alternative to it in its
+ * place; mailparser converts no HTML itself. It writes no more pictures into the
+ * HTML than the mail holds: any other stays a `cid:` link, which a client resolves
+ * by the content id of the part.
+ */
+export const parseMail = async (
+	source: Buffer,
+	options: MailParserOptions = {},
+): Promise<ParsedMail> => {
+	const { simpleParser } = await import("mailparser");
+	const stream = new MailSource(source);
+	const parsed = await simpleParser(stream, {
+		...options,
+		skipHtmlToText: true,
+		maxInlinedImagesSize: source.length,
+	});
+	const { parser } = stream;
+	if (!parser?.hasText || !parser.hasHtml) return parsed;
+	convertHtml(parser.tree);
+	parser.hasHtml = false;
+	parser.options.skipTextToHtml = true;
+	return { ...parsed, text: parser.getTextContent().text };
+};
+
+/** A mail without plain text gets the text of its HTML. */
+const parseWithText = async (body: Buffer): Promise<ParsedMail> => {
+	const parsed = await parseMail(body);
+	const { html, text = "" } = parsed;
+	if (!html || text.trim() !== "") return parsed;
+	return { ...parsed, text: htmlToIndexedText(html), isTextFromHtml: true };
+};
+
 /**
  * Parse a raw RFC822 body, distinguishing a message defect from everything
- * else. The try block is the parse call alone; nothing that touches storage,
- * the queue or the database may be moved inside it.
+ * else. The catch covers the parse and the text made of the HTML; nothing that
+ * touches storage, the queue or the database may be moved inside it.
  */
-export const parseMessageBody = async (body: Buffer): Promise<ParsedMail> => {
-	const { simpleParser } = await import("mailparser");
-	try {
-		return await simpleParser(body);
-	} catch (error) {
+export const parseMessageBody = (body: Buffer): Promise<ParsedMail> =>
+	parseWithText(body).catch((error: unknown) => {
 		throw new BodyParseError(error);
-	}
-};
+	});

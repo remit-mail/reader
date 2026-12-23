@@ -25,6 +25,7 @@ export const operationLedger = {
 	CalendarFreeBusyOperations_listCalendarFreeBusy: "list_calendar_free_busy",
 	CalendarOperations_createCalendar: "create_calendar",
 	CalendarOperations_listCalendars: "list_calendars",
+	CalendarOperations_refreshCalendars: "refresh_calendars",
 	CalendarSuggestionActionOperations_acceptCalendarSuggestion:
 		"accept_calendar_suggestion",
 	CalendarSuggestionActionOperations_declineCalendarSuggestion:

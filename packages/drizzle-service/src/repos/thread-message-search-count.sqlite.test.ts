@@ -3,7 +3,11 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, before, describe, test } from "node:test";
-import type { ResultList, SearchOptions } from "@remit/data-ports";
+import {
+	type ResultList,
+	type SearchOptions,
+	TEXT_SEARCH_COUNT_CAP,
+} from "@remit/data-ports";
 import { sql } from "drizzle-orm";
 import { NODE_SQLITE_LIMITS } from "../bound-parameters.js";
 import { openSqliteDatabases, syncStores } from "../databases.js";
@@ -16,10 +20,7 @@ import {
 	createShippedSqliteFiles,
 	sharedDatabases,
 } from "../test-sqlite.js";
-import {
-	DrizzleThreadMessageRepository,
-	TEXT_SEARCH_COUNT_CAP,
-} from "./thread-message.js";
+import { DrizzleThreadMessageRepository } from "./thread-message.js";
 
 const ACCOUNT = "account";
 const FOLDERS = ["inbox", "archive", "junk"];

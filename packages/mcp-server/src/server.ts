@@ -7,6 +7,7 @@ import {
 	registerAccountTools,
 } from "./account-tools.js";
 import { withReadableRefusals } from "./api-refusal.js";
+import { registerAttachmentTool } from "./attachment-tools.js";
 import {
 	MCP_ACCOUNT_SCOPE,
 	MCP_ACTIONS_SCOPE,
@@ -70,6 +71,11 @@ const buildServer = (
 	);
 	if (principal.scopes.includes(MCP_READ_SCOPE)) {
 		registerReadTools(server, deps, deriveAccountConfigId(principal.userId));
+		registerAttachmentTool(
+			server,
+			deps,
+			deriveAccountConfigId(principal.userId),
+		);
 		registerAccountReadTools(
 			server,
 			deps,

@@ -5,6 +5,7 @@ import { parseCalendar } from "./parse.js";
 import { attendeesOf } from "./participation.js";
 import { provisionDefaultCalendar, putCalendarObject } from "./put.js";
 import { recordCalendarReply, replyOvertakes } from "./reply.js";
+import { CalendarWork } from "./work.js";
 
 const ACCOUNT_CONFIG_ID = "account-config-reply";
 const ME = "me@example.com";
@@ -69,11 +70,16 @@ const annOf = async (
 	)?.status;
 };
 
-const record = (store: MemoryCalendarStore, icalData: string) =>
+const record = (
+	store: MemoryCalendarStore,
+	icalData: string,
+	work?: CalendarWork,
+) =>
 	recordCalendarReply(store, {
 		accountConfigId: ACCOUNT_CONFIG_ID,
 		icalData,
 		selfAddresses: [ME],
+		work,
 	});
 
 describe("replyOvertakes", () => {
@@ -181,18 +187,84 @@ describe("recordCalendarReply", () => {
 		);
 	});
 
-	it("is not a reply when the part carries another method", async () => {
-		const { store } = await seeded(organized());
+	it("changes nothing for a reply it can't read or to an occurrence the event lacks", async () => {
+		const { store, object } = await seeded(organized());
 
+		assert.equal(await record(store, reply("ACCEPTED", "today")), "Unreadable");
 		assert.equal(
 			await record(
 				store,
 				reply("ACCEPTED", "20260902T100000Z").replace(
-					"METHOD:REPLY",
-					"METHOD:REQUEST",
+					"END:VCALENDAR",
+					[
+						"BEGIN:VEVENT",
+						"UID:meeting@test",
+						"RECURRENCE-ID:20270101T090000Z",
+						"DTSTART:20270101T090000Z",
+						"ATTENDEE;PARTSTAT=DECLINED:mailto:ann@example.com",
+						"END:VEVENT",
+						"END:VCALENDAR",
+					].join("\r\n"),
 				),
 			),
+			"Recorded",
+		);
+		assert.equal(
+			await annOf(store, object.calendarId, object.calendarObjectId),
+			"Accepted",
+		);
+	});
+
+	it("pays for storing the answer from the budget of the message", async () => {
+		const { store, object } = await seeded(
+			organized().replace("END:VEVENT", "RRULE:FREQ=DAILY\r\nEND:VEVENT"),
+		);
+		const answer = reply("ACCEPTED", "20260902T100000Z");
+
+		assert.equal(
+			await record(store, answer, new CalendarWork(10_000)),
+			"Unreadable",
+		);
+		assert.equal(
+			await annOf(store, object.calendarId, object.calendarObjectId),
+			"NeedsAction",
+		);
+		assert.equal(
+			await record(store, answer, new CalendarWork(200_000)),
+			"Recorded",
+		);
+	});
+
+	it("tells the reader's own invitation from somebody else's, and from a counter-proposal", async () => {
+		const { store } = await seeded(organized());
+
+		const answer = reply("ACCEPTED", "20260902T100000Z");
+		const invitation = answer.replace("METHOD:REPLY", "METHOD:REQUEST");
+		const counter = answer.replace("METHOD:REPLY", "METHOD:COUNTER");
+
+		assert.equal(await record(store, invitation), "OwnInvitation");
+		assert.equal(
+			await record(store, invitation.replaceAll(ME, "bob@example.com")),
 			"NotAReply",
+		);
+		assert.equal(await record(store, counter), "NotAReply");
+	});
+
+	it("takes the reader's invitation for their own only when a calendar holds that revision", async () => {
+		const { store } = await seeded(organized());
+		const request = (sequence: number) =>
+			reply("NEEDS-ACTION", "20260902T100000Z", sequence).replace(
+				"METHOD:REPLY",
+				"METHOD:REQUEST",
+			);
+		const elsewhere = request(1).replace("UID:meeting@test", "UID:other@test");
+
+		assert.equal(await record(store, request(0)), "OwnInvitation");
+		assert.equal(await record(store, request(2)), "NotAReply");
+		assert.equal(await record(store, elsewhere), "NotAReply");
+		assert.equal(
+			await record(store, elsewhere.replace("METHOD:REQUEST", "METHOD:CANCEL")),
+			"OwnInvitation",
 		);
 	});
 });

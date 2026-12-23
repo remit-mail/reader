@@ -596,6 +596,18 @@ namespace RemitApi {
       | CalendarResponse
       | ValidationError
       | UnauthorizedError;
+
+    @doc("""
+      Read the caller's calendars that come from somewhere else again. A client
+      asks for this when somebody opens or refreshes the calendar, and again
+      while it stays in view. It answers before anything is read, so the stored
+      events can show at once. Today it reads every `Subscribed` collection
+      whose `subscriptionEnabled` is on.
+      """)
+    @extension("x-amazon-apigateway-integration", APIGatewayIntegration)
+    @post
+    @route("/refresh")
+    op refreshCalendars(): RefreshCalendarsResponse | UnauthorizedError;
   }
 
   @route("/calendars/{calendarId}")

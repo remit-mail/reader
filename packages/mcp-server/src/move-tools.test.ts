@@ -159,7 +159,7 @@ describe("move_messages", () => {
 });
 
 describe("trash_messages", () => {
-	it("leaves a message already in Trash untouched", async () => {
+	it("leaves a message already in Trash untouched and names one that is gone", async () => {
 		const trash = await mine.folder("Trash", {
 			specialUse: MailboxSpecialUse.Trash,
 		});
@@ -167,10 +167,11 @@ describe("trash_messages", () => {
 		const trashed = await mine.message(trash);
 
 		const result = await callToolJson("trash_messages", {
-			messageIds: [fresh.messageId, trashed.messageId],
+			messageIds: [fresh.messageId, trashed.messageId, "msg-gone"],
 		});
 
 		assert.equal(result.trashed, 1);
+		assert.deepEqual(result.notMoved, ["msg-gone"]);
 		assert.deepEqual(result.alreadyInTrash, [trashed.messageId]);
 		assert.deepEqual(result.undo, [
 			{

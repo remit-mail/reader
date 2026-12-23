@@ -45,10 +45,6 @@ export interface LabelFolderDeps {
 	labelMailbox: Pick<ILabelMailboxRepository, "listByAccount">;
 }
 
-export interface LabelFolderReadDeps extends LabelFolderDeps {
-	label: Pick<ILabelRepository, "listByAccountConfig">;
-}
-
 export interface CreateLabelDeps extends RemitRootDeps {
 	account: Pick<IAccountRepository, "listMailSourcesByAccountConfig">;
 	mailbox: Pick<IMailboxRepository, "findByPath" | "listAllByAccount">;
@@ -270,18 +266,6 @@ export const createLabelWithFolders = async (
 		);
 	}
 	return accept({ label, folders });
-};
-
-export const listLabelsWithFolders = async (
-	deps: LabelFolderReadDeps,
-	accountConfigId: string,
-): Promise<LabelWithFolders[]> => {
-	const labels = await deps.label.listByAccountConfig(accountConfigId);
-	return labelFoldersFor(
-		deps,
-		accountConfigId,
-		[...labels].sort(byFoldedNameThenId),
-	);
 };
 
 export const labelFoldersFor = async (

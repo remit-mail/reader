@@ -69,17 +69,23 @@ describe("moveMessagesTo a label", () => {
 		return { first, label, folders, messages };
 	};
 
-	it("files each account's messages into that account's label folder", async () => {
+	it("files each account's messages into that account's label folder, without one that is gone", async () => {
 		const { first, label, folders, messages } = await seedLabelInTwoAccounts();
 
 		const moved = await moveMessagesTo(
 			depsOf(store),
 			first.accountConfigId,
-			messages,
+			["msg-gone", ...messages],
 			{ labelId: label.labelId },
 		);
 
-		assert.equal(moved.ok, true);
+		assert.ok(moved.ok);
+		assert.deepEqual(
+			moved.value
+				.flatMap((group) => group.moved.map((m) => m.messageId))
+				.sort(),
+			messages.toSorted(),
+		);
 		for (const messageId of messages) {
 			const row = await store.message.get(messageId);
 			assert.equal(row.mailboxId, folders.get(messageId));

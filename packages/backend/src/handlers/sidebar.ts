@@ -109,6 +109,19 @@ const labelRows = async (
 	}));
 };
 
+/** Every label, with its folder in each account and its unread conversations. */
+export const labelsWithUnread = async (
+	client: SidebarClient,
+	accountConfigId: string,
+): Promise<SidebarLabelRow[]> => {
+	const [accounts, settings, labels] = await Promise.all([
+		client.account.listMailSourcesByAccountConfig(accountConfigId),
+		client.accountSetting.listByAccountConfig(accountConfigId),
+		client.label.listByAccountConfig(accountConfigId),
+	]);
+	return labelRows(client, accountConfigId, labels, accounts, settings);
+};
+
 const folderRows = async (
 	client: SidebarClient,
 	mailboxes: readonly MailboxItem[],

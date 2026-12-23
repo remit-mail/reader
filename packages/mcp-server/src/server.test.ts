@@ -130,7 +130,10 @@ before(async () => {
 		},
 	);
 	deps = {
-		apiConfig: undefined as never,
+		apiConfig: {
+			publicOrigin: "https://reader.test",
+			textMemoryBytes: 1024 * 1024,
+		} as never,
 		logger: silentLog,
 		...ruleDeps(client),
 	};
@@ -205,6 +208,7 @@ describe("the read tools behind mail:read", () => {
 		const tools = (body.result as { tools: { name: string }[] }).tools;
 		assert.deepEqual(tools.map((tool) => tool.name).sort(), [
 			"classifier_stats",
+			"get_attachment",
 			"get_export",
 			"get_message",
 			"get_outbox_message",

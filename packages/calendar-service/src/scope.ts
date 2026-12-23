@@ -10,6 +10,7 @@ import {
 } from "./parse.js";
 import { hasRecurrence } from "./project.js";
 import { dtStartTzid, resolveTime, toUtcIso, tzidOf } from "./time.js";
+import { type CalendarWork, nextDate, refusing, ruleIterator } from "./work.js";
 
 export type RecurrenceScopeValue =
 	(typeof RecurrenceScope)[keyof typeof RecurrenceScope];
@@ -58,7 +59,7 @@ interface FoundOccurrence {
 const cloneCalendar = (
 	calendar: ParsedCalendar,
 ): Promise<CalendarResult<ParsedCalendar>> =>
-	parseCalendar(serializeCalendar(calendar.component));
+	parseCalendar(serializeCalendar(calendar.component), calendar.work);
 
 const timeProperty = (
 	name: string,
@@ -115,7 +116,7 @@ export const findOccurrence = (
 	}
 
 	const iterator = event.iterator();
-	let next = iterator.next();
+	let next = nextDate(iterator);
 	let index = 0;
 	while (next && index < CALENDAR_WINDOW_MAX_STEPS) {
 		const slot = resolveTime(next, masterStartTzid, collectionTimezone);
@@ -133,7 +134,7 @@ export const findOccurrence = (
 		}
 		if (slot.instantMs > targetMs) break;
 		index += 1;
-		next = iterator.next();
+		next = nextDate(iterator);
 	}
 
 	// An override the rule never reaches is still an occurrence somebody can
@@ -326,9 +327,12 @@ const reslot = (
 	value: ICAL.Time,
 	before: ICAL.Time,
 	after: ICAL.Time,
+	work: CalendarWork,
 ): ICAL.Time => {
+	const days = civilDay(value) - civilDay(before);
+	work.spend(Math.abs(days) / 30);
 	const moved = after.clone();
-	moved.adjust(civilDay(value) - civilDay(before), 0, 0, 0);
+	moved.adjust(days, 0, 0, 0);
 	return moved;
 };
 
@@ -359,12 +363,13 @@ const seriesShape = (master: ICAL.Component): SeriesShape | null => {
 const ruleSlots = (
 	shape: SeriesShape,
 	collectionTimezone: string,
+	work: CalendarWork,
 	stop: (instantMs: number, count: number) => boolean,
 ): SeriesSlot[] => {
 	if (!shape.rule) return [];
 	const slots: SeriesSlot[] = [];
-	const iterator = shape.rule.iterator(shape.start);
-	let next: ICAL.Time | null = iterator.next();
+	const iterator = ruleIterator(shape.rule, shape.start, work);
+	let next: ICAL.Time | null = nextDate(iterator);
 	while (next && slots.length < CALENDAR_WINDOW_MAX_STEPS) {
 		const instantMs = resolveTime(
 			next,
@@ -373,7 +378,7 @@ const ruleSlots = (
 		).instantMs;
 		if (stop(instantMs, slots.length)) break;
 		slots.push({ time: next.clone(), instantMs });
-		next = iterator.next();
+		next = nextDate(iterator);
 	}
 	return slots;
 };
@@ -608,6 +613,7 @@ const followUntil = (
 	master: ICAL.Component,
 	before: SeriesShape,
 	collectionTimezone: string,
+	work: CalendarWork,
 ): void => {
 	if (!before.rule || before.rule.until === null) return;
 	const property = master.getFirstProperty("rrule");
@@ -616,7 +622,7 @@ const followUntil = (
 	if (!property || !(rule instanceof ICAL.Recur) || !now) return;
 	if (rule.until === null) return;
 
-	const previous = ruleSlots(before, collectionTimezone, () => false);
+	const previous = ruleSlots(before, collectionTimezone, work, () => false);
 	if (previous.length === 0 || previous.length >= CALENDAR_WINDOW_MAX_STEPS) {
 		return;
 	}
@@ -625,6 +631,7 @@ const followUntil = (
 	const next = ruleSlots(
 		{ ...now, rule: open },
 		collectionTimezone,
+		work,
 		(_instantMs, count) => count >= previous.length,
 	);
 	const last = next[previous.length - 1];
@@ -672,6 +679,7 @@ const followSlots = (
 	const previous = ruleSlots(
 		before,
 		collectionTimezone,
+		calendar.work,
 		(instantMs) => instantMs > latest,
 	);
 	const indexByInstant = new Map(
@@ -680,12 +688,15 @@ const followSlots = (
 	const next = ruleSlots(
 		after,
 		collectionTimezone,
+		calendar.work,
 		(_instantMs, count) => count >= previous.length,
 	);
 	const moved = (value: ICAL.Time, tzid: string): ICAL.Time => {
 		const index = indexByInstant.get(instantOf(value, tzid));
 		const slot = index === undefined ? undefined : next[index];
-		return slot ? slot.time.clone() : reslot(value, before.start, after.start);
+		return slot
+			? slot.time.clone()
+			: reslot(value, before.start, after.start, calendar.work);
 	};
 
 	for (const override of calendar.overrides) {
@@ -720,7 +731,7 @@ const followSlots = (
 				const target =
 					name === "exdate"
 						? moved(value, tzid)
-						: reslot(value, before.start, after.start);
+						: reslot(value, before.start, after.start, calendar.work);
 				calendar.master.addProperty(timeProperty(name, target, after.tzid));
 			}
 		}
@@ -782,7 +793,7 @@ const applyToSeries = async (
 	if (patch.recurrenceRule === undefined) {
 		const followed = followRule(calendar.master, before, daysIn.value);
 		if (!followed.ok) return followed;
-		followUntil(calendar.master, before, collectionTimezone);
+		followUntil(calendar.master, before, collectionTimezone, calendar.work);
 	}
 
 	const after = seriesShape(calendar.master);
@@ -863,15 +874,7 @@ const overrideFor = async (
 	return { ok: true, value: override };
 };
 
-/**
- * Turns an edit of one drawing of a series into the resource writes it means.
- *
- * `All` rewrites the master, moved from the occurrence it names when it names
- * one. `This` writes a RECURRENCE-ID override, which is
- * the only thing iCalendar has for "this one is different". `Following` splits,
- * because a rule cannot change halfway through.
- */
-export const applyScopedUpdate = async (
+const scopedUpdate = async (
 	calendar: ParsedCalendar,
 	collectionTimezone: string,
 	input: ScopedWriteInput,
@@ -958,13 +961,22 @@ export const applyScopedUpdate = async (
 };
 
 /**
- * Turns a delete of one drawing of a series into the resource writes it means.
+ * Turns an edit of one drawing of a series into the resource writes it means.
  *
- * `This` is an EXDATE and `Following` truncates the rule; neither removes the
- * resource, because the rest of the series is still somebody's calendar. `All`
- * removes it.
+ * `All` rewrites the master, moved from the occurrence it names when it names
+ * one. `This` writes a RECURRENCE-ID override, which is
+ * the only thing iCalendar has for "this one is different". `Following` splits,
+ * because a rule cannot change halfway through.
  */
-export const applyScopedDelete = async (
+export const applyScopedUpdate = (
+	calendar: ParsedCalendar,
+	collectionTimezone: string,
+	input: ScopedWriteInput,
+	patch: Partial<CalendarEventFields>,
+): Promise<CalendarResult<ScopedWrite>> =>
+	refusing(() => scopedUpdate(calendar, collectionTimezone, input, patch));
+
+const scopedDelete = async (
 	calendar: ParsedCalendar,
 	collectionTimezone: string,
 	input: ScopedWriteInput,
@@ -1001,3 +1013,17 @@ export const applyScopedDelete = async (
 	);
 	return { ok: true, value: replaceWith(calendar) };
 };
+
+/**
+ * Turns a delete of one drawing of a series into the resource writes it means.
+ *
+ * `This` is an EXDATE and `Following` truncates the rule; neither removes the
+ * resource, because the rest of the series is still somebody's calendar. `All`
+ * removes it.
+ */
+export const applyScopedDelete = (
+	calendar: ParsedCalendar,
+	collectionTimezone: string,
+	input: ScopedWriteInput,
+): Promise<CalendarResult<ScopedWrite>> =>
+	refusing(() => scopedDelete(calendar, collectionTimezone, input));

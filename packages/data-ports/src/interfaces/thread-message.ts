@@ -10,6 +10,12 @@ import type {
 	UpdateThreadMessageInput,
 } from "../types.js";
 
+/**
+ * Where a count over a text search stops. A number past this is not worth
+ * reading more matches for. Without text a count has no limit.
+ */
+export const TEXT_SEARCH_COUNT_CAP = 1000;
+
 export interface IThreadMessageRepository {
 	create(input: CreateThreadMessageInput): Promise<ThreadMessageItem>;
 	get(
@@ -179,8 +185,7 @@ export interface IThreadMessageRepository {
 	 *
 	 * A page size bounds the rows a response carries and has no bearing on how
 	 * much matches, so a count returns no rows and is answered in full — except
-	 * that a count with search text stops at 1000, where walking the matches
-	 * further buys a number nobody reads.
+	 * that a count with search text stops at `TEXT_SEARCH_COUNT_CAP`.
 	 *
 	 * Distinct on `threadId`, unlike `countByMailbox`, because the cross-account
 	 * listing is collapsed by thread before it is rendered: a row is per mailbox,
@@ -285,8 +290,8 @@ export interface IThreadMessageRepository {
 	 *
 	 * The number is over the whole mailbox. No page size bounds it and no cursor
 	 * narrows it, so it does not shrink as the caller pages and does not change
-	 * when the page size does (#305). A count with search text stops at 1000,
-	 * as `countThreadsInScope` does.
+	 * when the page size does (#305). A count with search text stops
+	 * at `TEXT_SEARCH_COUNT_CAP`, as `countThreadsInScope` does.
 	 */
 	countByMailbox(
 		accountConfigId: string,

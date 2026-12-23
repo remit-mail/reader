@@ -11,7 +11,7 @@ import type { SmtpEvent } from "./events.js";
 import { smtpFailureKind } from "./failure-kind.js";
 import type { SendMessageContext } from "./handlers/send-message.js";
 import { buildLambdaSendContext } from "./lambda-context.js";
-import { processEvent } from "./processor.js";
+import { processDeadLetter, processEvent } from "./processor.js";
 
 installNodeLogger();
 
@@ -35,8 +35,14 @@ export const parseReceiveCount = (value: string | undefined): number => {
 	return Number.isFinite(parsed) && parsed > 0 ? parsed : 1;
 };
 
-export const handler = withTelemetry(
-	async (event: SQSEvent): Promise<SQSBatchResponse> => {
+const handlerOf = (
+	run: (
+		event: SmtpEvent,
+		ctx: SendMessageContext,
+		receiveCount: number,
+	) => Promise<void>,
+) =>
+	withTelemetry(async (event: SQSEvent): Promise<SQSBatchResponse> => {
 		const batchItemFailures: { itemIdentifier: string }[] = [];
 
 		for (const record of event.Records) {
@@ -53,7 +59,7 @@ export const handler = withTelemetry(
 			const queue = queueNameFromEventSource(record.eventSourceARN);
 			const sendStart = Date.now();
 			const failed = await lambdaSendContext()
-				.then((ctx) => processEvent(smtpEvent, log, ctx, receiveCount))
+				.then((ctx) => run(smtpEvent, ctx, receiveCount))
 				.then(() => {
 					recordQueueEvent({
 						queue,
@@ -84,5 +90,14 @@ export const handler = withTelemetry(
 		}
 
 		return { batchItemFailures };
-	},
+	});
+
+export const handler = handlerOf((event, ctx, receiveCount) =>
+	processEvent(event, log, ctx, receiveCount),
 );
+
+/**
+ * The consumer of the send queue's dead-letter queue. In the same process as
+ * `handler` on purpose: only there can it see which sends are still going on.
+ */
+export const deadLetterHandler = handlerOf(processDeadLetter);

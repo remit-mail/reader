@@ -6,7 +6,7 @@ import type {
 	ReserveOutboxAttachmentResult,
 } from "@remit/data-ports";
 import { holdsRoom } from "@remit/data-ports";
-import { ConflictError } from "@remit/data-ports/errors";
+import { ConflictError, isNotFoundError } from "@remit/data-ports/errors";
 import { base36uuid } from "@remit/data-ports/id";
 import { OutboxAttachmentRejectionReason } from "@remit/domain-enums";
 import type { StorageService } from "@remit/storage-service";
@@ -503,7 +503,10 @@ export class OutboxAttachmentService {
 	): Promise<boolean> => {
 		const row = await this.attachments
 			.get(accountConfigId, outboxAttachmentId)
-			.catch(() => null);
+			.catch((error: unknown) => {
+				if (isNotFoundError(error)) return null;
+				throw error;
+			});
 		// Pending only. A Stored row has already been confirmed at a size, and its
 		// URL stays signed for the rest of its window — accepting a second write
 		// would let the same-length bytes behind a confirmed attachment be

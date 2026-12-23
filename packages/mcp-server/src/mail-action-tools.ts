@@ -28,7 +28,10 @@ import {
 	updateMessageFlagsFor,
 	updateMessageLabelsFor,
 } from "@remit/backend/message-action-operations";
+import { linkOfMessage } from "@remit/backend/message-link";
 import { previewOrganizeFor } from "@remit/backend/organize";
+import { NotFoundError } from "@remit/data-ports/errors";
+import { ownedMessages } from "@remit/mailbox-service";
 import { z } from "zod";
 import type { McpDeps } from "./deps.js";
 import { readMessageRefs } from "./message-refs.js";
@@ -60,8 +63,30 @@ export const registerMailActionReadTools = (
 			annotations: READ_EXTERNAL,
 			inputSchema: { messageId },
 		},
-		async ({ messageId }) =>
-			asJson(await getRawMessageFor(deps.client, accountConfigId, messageId)),
+		async ({ messageId }) => {
+			const { client, apiConfig } = deps;
+			const owned = await ownedMessages(
+				client,
+				[messageId],
+				accountConfigId,
+				"read",
+			);
+			if (!owned.ok) {
+				throw new NotFoundError(`Message not found: ${messageId}`);
+			}
+			const { raw } = await getRawMessageFor(
+				client,
+				accountConfigId,
+				messageId,
+			);
+			const link = await linkOfMessage(
+				client,
+				apiConfig.publicOrigin,
+				owned.value,
+				await client.threadMessage.findByMessageId(accountConfigId, messageId),
+			);
+			return asJson({ messageId, ...link, raw });
+		},
 	);
 	server.registerTool(
 		"preview_organize",

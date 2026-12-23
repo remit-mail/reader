@@ -203,7 +203,7 @@ const undoOf = (groups: readonly MovedGroup[]): { undo?: UndoStep[] } => {
 	return steps.size > 0 ? { undo: [...steps.values()] } : {};
 };
 
-/** Names the messages a failure left where they were, so the caller can send those again. */
+/** Names the messages that did not move: a failure left them where they were, or they are gone. */
 const notMoved = (asked: readonly string[], moved: readonly string[]) => {
 	const left = asked.filter((id) => !moved.includes(id));
 	return left.length > 0 ? { notMoved: left } : {};
@@ -286,7 +286,7 @@ export const registerMoveTools = (
 		"move_messages",
 		{
 			description:
-				"Move messages into a folder, or into a label's folder, the way the mail app moves them. A folder takes messages of its own account; a label files each account's messages into that account's label folder. Returns once the moves are queued; the mail server confirms them shortly after. `undo` holds the folder each message came from: pass it to undo_move to put them back.",
+				"Move messages into a folder, or into a label's folder, the way the mail app moves them. A folder takes messages of its own account; a label files each account's messages into that account's label folder. `notMoved` names messages that stayed where they were or no longer exist. Returns once the moves are queued; the mail server confirms them shortly after. `undo` holds the folder each message came from: pass it to undo_move to put them back.",
 			inputSchema: {
 				messageIds: z
 					.array(z.string().min(1))
@@ -473,7 +473,7 @@ export const registerMoveTools = (
 		"trash_messages",
 		{
 			description:
-				"Move messages to Trash in their own account. A message already in Trash is left untouched and reported. Returns once the moves are recorded; the mail server confirms them shortly after. `undo` holds the folder each message came from: pass it to undo_move to put them back.",
+				"Move messages to Trash in their own account. A message already in Trash is left untouched and reported. `notMoved` names messages that stayed where they were or no longer exist. Returns once the moves are recorded; the mail server confirms them shortly after. `undo` holds the folder each message came from: pass it to undo_move to put them back.",
 			inputSchema: {
 				messageIds: z
 					.array(z.string().min(1))
@@ -515,7 +515,7 @@ export const registerMoveTools = (
 				.catch(unsettledRefusal);
 			if (!groups.ok) return refused(groups.refusal);
 			const report = movedReport(
-				planned.flatMap((plan) => plan.messageIds),
+				ids.filter((id) => !alreadyInTrash.includes(id)),
 				groups.value,
 			);
 			return asJson({
