@@ -519,6 +519,10 @@ function sandbox({
 		queuesInUse() {
 			return readFileSync(join(fake, "queue-bind"), "utf8");
 		},
+		// Every file the queue was started on during the run, one after the other.
+		queueStarts() {
+			return readFileSync(join(fake, "queue-starts"), "utf8");
+		},
 		assetLog() {
 			try {
 				return readFileSync(join(fake, "asset-log"), "utf8");
@@ -1302,6 +1306,7 @@ describe("remit update — the gate fails on a release with new queue settings",
 	it("puts the deployment's own file back and the queue on it", () => {
 		assert.equal(result.status, 0, result.stderr);
 		assert.equal(box.stateJson().run.outcome, "rolledBack");
+		assert.equal(box.queueStarts(), RELEASE_QUEUES + OWNER_QUEUES);
 		assert.equal(box.installedQueues(), OWNER_QUEUES);
 		assert.equal(box.queuesInUse(), OWNER_QUEUES);
 	});

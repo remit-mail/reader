@@ -515,6 +515,7 @@ compose_cmd() {
 			if [ "$_s" = "queue" ] && [ -f "$(dirname "$_compose_file")/queues.json" ] &&
 				{ [ ! -f "$S/up-queue" ] || [ "$(cat "$S/cid-queue")" != "$_cidbefore" ]; }; then
 				ln -f "$(dirname "$_compose_file")/queues.json" "$S/queue-bind"
+				cat "$S/queue-bind" >>"$S/queue-starts"
 			fi
 			: >"$S/up-$_s"
 		done
@@ -593,6 +594,11 @@ compose_cmd() {
 			# refusing it is the whole of what the update's pre-install validation
 			# rests on.
 			[ -f "$_compose_file" ] || exit 1
+			# Compose refuses a file that is not a project, queues.json for one.
+			if ! grep -q '^services:' "$_compose_file"; then
+				printf "validating %s: additional properties not allowed\n" "$_compose_file" >&2
+				exit 1
+			fi
 			# Split on the opening brace so every reference on a line is seen, not
 			# only the last one a greedy match would leave.
 			for _v in $(tr '{' '\n' <"$_compose_file" |
