@@ -507,7 +507,16 @@ compose_cmd() {
 				_failed=1
 				continue
 			fi
+			_cidbefore=$(cat "$S/cid-$_s" 2>/dev/null || printf '')
 			recreate "$_s"
+			# A file bind pins the inode the container started with, so the queue's
+			# view of queues.json moves only when it is started or recreated. A hard
+			# link is that: a rename over the deployment's file does not reach it.
+			if [ "$_s" = "queue" ] && [ -f "$(dirname "$_compose_file")/queues.json" ] &&
+				{ [ ! -f "$S/up-queue" ] || [ "$(cat "$S/cid-queue")" != "$_cidbefore" ]; }; then
+				ln -f "$(dirname "$_compose_file")/queues.json" "$S/queue-bind"
+				cat "$S/queue-bind" >>"$S/queue-starts"
+			fi
 			: >"$S/up-$_s"
 		done
 		if [ "$_failed" = "1" ]; then exit 1; fi
@@ -585,6 +594,11 @@ compose_cmd() {
 			# refusing it is the whole of what the update's pre-install validation
 			# rests on.
 			[ -f "$_compose_file" ] || exit 1
+			# Compose refuses a file that is not a project, queues.json for one.
+			if ! grep -q '^services:' "$_compose_file"; then
+				printf "validating %s: additional properties not allowed\n" "$_compose_file" >&2
+				exit 1
+			fi
 			# Split on the opening brace so every reference on a line is seen, not
 			# only the last one a greedy match would leave.
 			for _v in $(tr '{' '\n' <"$_compose_file" |
@@ -897,6 +911,22 @@ run_cmd() {
 		if [ "$_prev" = "-c" ]; then _script=$_a; fi
 		_prev=$_a
 	done
+	# The queues.json check, answered by the sidecar's own loader. Only the queue
+	# image carries the command. After the loop above, $_prev is the last argument.
+	case " $* " in
+	*" check-queues.mjs "*)
+		log "run queues-check image=$_image"
+		case "$_image" in
+		*/queue-sidecar:*) ;;
+		*)
+			printf "Error: Cannot find module 'check-queues.mjs'\n" >&2
+			exit 1
+			;;
+		esac
+		exec node -e 'import(process.argv[1]).then((m) => m.loadQueuesConfig(process.argv[2]))' \
+			"$FAKE_QUEUES_LOADER" "$_statesrc${_prev#/state}"
+		;;
+	esac
 	if [ "$_probe" = "1" ]; then
 		log "run probe entrypoint=$_entry"
 		_pv=$(pick probe ok)

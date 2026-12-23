@@ -5,8 +5,13 @@
  *
  * The unified inbox is asserted alongside a mailbox to show the two agree.
  */
-import type { Locator, Page } from "@playwright/test";
+import type { Page } from "@playwright/test";
 import { expect, test } from "../src/fixtures.js";
+import {
+	closeIntelligence,
+	openIntelligence,
+	SHOW_INTELLIGENCE,
+} from "../src/intelligence.js";
 import { INBOX_LINK, INBOX_LIST, listOnScreen } from "../src/lists.js";
 import {
 	MAILBOX_ROW_LINK,
@@ -15,7 +20,6 @@ import {
 	UNIFIED_INBOX_THREAD_URL,
 } from "../src/urls.js";
 
-const SHOW_INFO = "Show intelligence sidebar";
 const HIDE_INFO = "Hide intelligence sidebar";
 
 /**
@@ -24,16 +28,6 @@ const HIDE_INFO = "Hide intelligence sidebar";
  * is what makes a failure here mean "the row did not open" rather than "the
  * selector was written against markup that never existed".
  */
-/**
- * The page carries two `complementary` landmarks — the mailbox sidebar and this
- * panel — so the role alone is ambiguous. The panel is addressed by the header
- * it renders, which is the only thing distinguishing the two to a reader.
- */
-const infoPanel = (page: Page): Locator =>
-	page
-		.getByRole("complementary")
-		.filter({ has: page.getByText("Intelligence", { exact: true }) });
-
 const openUnifiedInboxMessage = async (
 	page: Page,
 	subject: string,
@@ -60,9 +54,7 @@ const openInboxMessage = async (page: Page): Promise<void> => {
 };
 
 test.describe("Reading-pane toolbar", () => {
-	// Wide enough for the intelligence rail (≥1280px), so "disabled" means the
-	// selection is missing rather than the window being too narrow.
-	test.describe("wide enough for the rail", () => {
+	test.describe("in a wide window", () => {
 		test.use({ viewport: { width: 1440, height: 900 } });
 
 		test("the unified inbox offers the info button with nothing selected, disabled", async ({
@@ -70,7 +62,7 @@ test.describe("Reading-pane toolbar", () => {
 		}) => {
 			await page.goto("/mail");
 
-			const info = page.getByRole("button", { name: SHOW_INFO });
+			const info = page.getByRole("button", { name: SHOW_INTELLIGENCE });
 			await expect(info).toBeVisible({ timeout: 20_000 });
 			await expect(info).toBeDisabled();
 		});
@@ -81,24 +73,16 @@ test.describe("Reading-pane toolbar", () => {
 		}) => {
 			await page.goto("/mail");
 
-			const info = page.getByRole("button", { name: SHOW_INFO });
+			const info = page.getByRole("button", { name: SHOW_INTELLIGENCE });
 			await expect(info).toBeVisible({ timeout: 20_000 });
 			await expect(info).toBeDisabled();
 
 			await openUnifiedInboxMessage(page, run.seededSubjects[0]);
 
-			// The rail opens with the thread on this tier and every list agrees on
-			// that (#722), so the control reports it up and the panel is on screen.
-			const hide = page.getByRole("button", { name: HIDE_INFO });
-			await expect(hide).toBeEnabled({ timeout: 15_000 });
-			await expect(infoPanel(page)).toBeVisible();
-
-			// A toggle, not a one-way door.
-			await hide.click();
-			await expect(infoPanel(page)).toHaveCount(0);
+			await expect(info).toBeEnabled({ timeout: 15_000 });
+			await openIntelligence(page);
+			await closeIntelligence(page);
 			await expect(info).toBeEnabled();
-			await info.click();
-			await expect(infoPanel(page)).toBeVisible();
 		});
 
 		test("a mailbox offers the info button with nothing selected, disabled", async ({
@@ -114,18 +98,15 @@ test.describe("Reading-pane toolbar", () => {
 			await page.waitForURL(MAILBOX_URL);
 			await listOnScreen(page, INBOX_LIST);
 
-			const info = page.getByRole("button", { name: SHOW_INFO });
+			const info = page.getByRole("button", { name: SHOW_INTELLIGENCE });
 			await expect(info).toBeVisible({ timeout: 20_000 });
 			await expect(info).toBeDisabled();
 		});
 	});
 
-	// 1024–1279: the reading pane is mounted but the rail is not. The drawer is
-	// the surface here, and every list has one (#817), so the control acts and
-	// says so — never sitting in the pressed "Hide" state before it is used.
-	// What it opens, and what closes it again, is
+	// What the control opens here, and what closes it again, is
 	// `mid-width-intelligence.spec.ts`.
-	test.describe("too narrow for the rail", () => {
+	test.describe("in a narrower window", () => {
 		test.use({ viewport: { width: 1100, height: 900 } });
 
 		test("an open message in the unified inbox leaves the info button enabled and unpressed", async ({
@@ -135,7 +116,7 @@ test.describe("Reading-pane toolbar", () => {
 			await page.goto("/mail");
 			await openUnifiedInboxMessage(page, run.seededSubjects[0]);
 
-			const info = page.getByRole("button", { name: SHOW_INFO });
+			const info = page.getByRole("button", { name: SHOW_INTELLIGENCE });
 			await expect(info).toBeVisible({ timeout: 20_000 });
 			await expect(info).toBeEnabled();
 			await expect(info).toHaveAttribute("aria-pressed", "false");
@@ -150,7 +131,7 @@ test.describe("Reading-pane toolbar", () => {
 			await page.goto("/mail");
 			await openInboxMessage(page);
 
-			const info = page.getByRole("button", { name: SHOW_INFO });
+			const info = page.getByRole("button", { name: SHOW_INTELLIGENCE });
 			await expect(info).toBeVisible({ timeout: 20_000 });
 			await expect(info).toBeEnabled();
 			await expect(info).toHaveAttribute("aria-pressed", "false");

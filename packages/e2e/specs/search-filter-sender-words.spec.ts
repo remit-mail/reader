@@ -22,6 +22,7 @@ import { type IsolatedRun, provisionIsolatedRun } from "../src/provision.js";
 import {
 	advanceTo,
 	commitButton,
+	expectRunFinished,
 	pickFolder,
 	wizardStep,
 } from "../src/wizard.js";
@@ -107,12 +108,7 @@ test.describe("Filter made from a free-text search", () => {
 			await advanceTo(page, "Review");
 
 			await commitButton(page, "Save rule").click();
-			await expect(page.getByText("Rule saved and applied")).toBeVisible({
-				timeout: 180_000,
-			});
-			await expect(
-				page.getByText(/^1 of 1 already in your mailbox organized\./),
-			).toBeVisible();
+			await expectRunFinished(page, 180_000);
 		} finally {
 			await context.close();
 		}

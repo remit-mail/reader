@@ -260,11 +260,12 @@ const createSubscribedCalendarFor = async (
 	collection: { urlSegment: string; timezone: string },
 	fetcher: CalendarFeedFetcher,
 	now: number,
+	maxFeedBytes?: number,
 ): Promise<CalendarOutcome<CalendarCollectionItem>> => {
 	const url = readSubscriptionUrl(input.subscriptionUrl);
 	if (!url.ok) return url;
 
-	const feed = await readCalendarFeed(url.value, fetcher);
+	const feed = await readCalendarFeed(url.value, fetcher, maxFeedBytes);
 	if (!feed.ok) {
 		return refuseCalendar(
 			"SubscriptionUnreachable",
@@ -291,7 +292,8 @@ const createSubscribedCalendarFor = async (
 	}
 	// A separate step from the create: a collection the feed write never
 	// reached is enabled and never checked, so the next refresh fills it from
-	// the same feed.
+	// the same feed. A refresh that meets this write halfway may take it over, and
+	// then stores the rest.
 	await writeCalendarFeed(deps.calendarStore, made, feed.value, now);
 	return {
 		ok: true,
@@ -305,6 +307,7 @@ export const createCalendarFor = async (
 	input: CreateCalendarInput,
 	fetcher: CalendarFeedFetcher = fetch,
 	now: number = Date.now(),
+	maxFeedBytes?: number,
 ): Promise<CalendarOutcome<CalendarCollectionItem>> => {
 	const urlSegment = normalizeCalendarUrlSegment(input.urlSegment);
 	if (urlSegment === "") {
@@ -326,6 +329,7 @@ export const createCalendarFor = async (
 			{ urlSegment, timezone: timezone.value },
 			fetcher,
 			now,
+			maxFeedBytes,
 		);
 	}
 
@@ -403,7 +407,8 @@ export const pickCalendarUpdate = (
  * from where the calendar now says it is. Each resource is therefore written
  * again from its own stored bytes, which re-projects and re-expands it and
  * bumps the collection's sequence so a syncing client sees the change. The
- * whole set is one unit: a half-converted calendar is worse than either zone.
+ * rewrites are one commit. An event that is refused in the new zone keeps the
+ * rows of the old one.
  */
 export const updateCalendarFor = async (
 	deps: CalendarDeps,
@@ -456,7 +461,6 @@ export const updateCalendarFor = async (
 					`the events in "${current.value.displayName}" take too long to work out in another time zone`,
 				);
 			}
-			// An event stored before a limit it is over stays as it is.
 			if (!rewritten.ok) continue;
 			rewrites.push({
 				...rewritten.value,
@@ -488,7 +492,14 @@ export const CalendarOperations = {
 		const input = context.request.requestBody as CreateCalendarInput;
 		const deps = calendarDepsOf(ctx.client);
 
-		const created = await createCalendarFor(deps, accountConfigId, input);
+		const created = await createCalendarFor(
+			deps,
+			accountConfigId,
+			input,
+			fetch,
+			Date.now(),
+			ctx.config.calendarFeedMaxBytes,
+		);
 		if (!created.ok) return badRequest(created.error);
 		return toCalendarResponse(created.value);
 	},

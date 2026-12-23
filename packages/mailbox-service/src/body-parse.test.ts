@@ -56,6 +56,44 @@ describe("parseMessageBody", () => {
 		);
 	});
 
+	it("keeps plain text in the HTML of a mail that has both", async () => {
+		const mail = multipart(
+			"mixed",
+			leaf("plain", "Hi,\r\nsee https://example.com/a\r\n\r\nJo"),
+			leaf("html", "<i>Footer</i>"),
+		);
+
+		assert.equal(
+			(await parseMessageBody(Buffer.from(mail))).html,
+			'<p>Hi,<br/>see <a href="https://example.com/a">https://example.com/a</a></p><p>Jo</p><br/>\n<i>Footer</i>',
+		);
+	});
+
+	it("ends every line of a text with a line feed alone", async () => {
+		const lines = "one\r\n\r\ntwo \r three\n".repeat(1000);
+		const written = lines.replaceAll("\r\n", "\n");
+
+		assert.equal(await textOf(leaf("plain", lines)), written);
+		assert.equal(
+			(await parseMessageBody(Buffer.from(leaf("html", lines)))).html,
+			written,
+		);
+	});
+
+	it("reads a text in the charset and the format its part names", async () => {
+		const plain = (type: string, content: string) =>
+			`Content-Type: text/plain; ${type}\r\nContent-Transfer-Encoding: quoted-printable\r\n\r\n${content}`;
+
+		assert.equal(
+			await textOf(plain("charset=iso-8859-1", "caf=E9\r\nno=EBl")),
+			"café\nnoël",
+		);
+		assert.equal(
+			await textOf(plain("format=flowed", "one =\r\n\r\ntwo\r\nthree")),
+			"one two\nthree",
+		);
+	});
+
 	it("gives a mail with only HTML the text of that, wherever it is", async () => {
 		const html = leaf("html", "<h1>Hello</h1><p>there</p>");
 		const blank = multipart("alternative", leaf("plain", " "), html);

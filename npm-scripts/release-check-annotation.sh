@@ -21,9 +21,13 @@
 # same validation release-tag.sh applies (lib/summary-check.sh), so the two
 # cannot disagree about what a valid summary is.
 #
+# The workflow can also be started by hand, on any branch or tag. Another tag
+# that has an annotation, or a branch that is called like a tag, would get as
+# far as `:latest`, so the full ref has to be a vX.Y.Z tag.
+#
 # Environment:
-#   TAG     tag being released (e.g. v1.4.1). Required.
-#   REMOTE  remote to fetch the tag object from. Default origin.
+#   GITHUB_REF  full ref being released (e.g. refs/tags/v1.4.1). Set by Actions.
+#   REMOTE      remote to fetch the tag object from. Default origin.
 set -euo pipefail
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -34,8 +38,14 @@ source "$(dirname "${BASH_SOURCE[0]}")/lib/tag-object-check.sh"
 # shellcheck source=npm-scripts/lib/summary-check.sh
 source "$(dirname "${BASH_SOURCE[0]}")/lib/summary-check.sh"
 
-TAG="${TAG:?TAG is required (e.g. v1.4.1)}"
+GITHUB_REF="${GITHUB_REF:?GITHUB_REF is required (e.g. refs/tags/v1.4.1)}"
 REMOTE="${REMOTE:-origin}"
+
+if ! [[ "$GITHUB_REF" =~ ^refs/tags/v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+	echo "release: ${GITHUB_REF} is not a vX.Y.Z tag; nothing is released from it" >&2
+	exit 1
+fi
+TAG="${GITHUB_REF#refs/tags/}"
 
 reject_unannotated() {
 	echo "release: ${TAG} is a lightweight tag and carries no annotation" >&2

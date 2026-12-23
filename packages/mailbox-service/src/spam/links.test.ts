@@ -10,6 +10,8 @@ it("finds the links a browser shows, with the text it shows", () => {
 		link.replace("</a>", ""),
 		`<a>${link}`,
 		`<!-- --!>${link}`,
+		`<!-- <!--!>${link}`,
+		`<!-- <!---!>${link}`,
 		`<!-->${link}`,
 		`<!--->${link}`,
 		`<![CDATA[>${link}`,

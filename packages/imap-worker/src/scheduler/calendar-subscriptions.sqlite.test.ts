@@ -5,7 +5,10 @@ import type { CalendarCollectionItem } from "@remit/data-ports";
 import { CalendarSource } from "@remit/domain-enums";
 import type { Logger } from "@remit/logger";
 import { openStore } from "../test-helpers/test-world.js";
-import { refreshDueCalendarSubscriptions } from "./calendar-subscriptions.js";
+import {
+	buildCalendarSubscriptionRefresh,
+	refreshDueCalendarSubscriptions,
+} from "./calendar-subscriptions.js";
 
 const INTERVAL_MS = 15 * 60 * 1000;
 const NOW = 1_800_000_000_000;
@@ -101,6 +104,24 @@ describe("refreshDueCalendarSubscriptions", () => {
 		assert.deepEqual(
 			objects.map((object) => object.summary),
 			["Ferry crossing"],
+		);
+	});
+
+	it("leaves out a feed larger than the host takes", async (t) => {
+		const { client, close } = await openStore();
+		t.after(close);
+		const large = await subscription(client, "large", 0);
+		const refresh = buildCalendarSubscriptionRefresh(client, logged().log, {
+			fetcher: recording([], () => new Response(FEED.padEnd(150_000))),
+			maxFeedBytes: 0.1 * 1024 * 1024,
+		});
+
+		const tally = await refresh(NOW, INTERVAL_MS);
+
+		assert.equal(tally.failed, 1);
+		assert.deepEqual(
+			await client.calendarObject.listByCalendar(large.calendarId),
+			[],
 		);
 	});
 
