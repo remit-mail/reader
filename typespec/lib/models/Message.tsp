@@ -556,7 +556,7 @@ model MessageBulkOperationResult {
   @doc("Number of items accepted for processing")
   successCount: int32;
 
-  @doc("Number of items rejected before processing")
+  @doc("Number of items rejected before processing. For `moveMessages` and `deleteMessages` this includes a message that no longer exists; the other messages still go through.")
   failureCount: int32;
 
   @doc("The messages that `moveMessages` moved, or `deleteMessages` moved to Trash. Absent from every other call, and when messages were erased.")

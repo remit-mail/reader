@@ -7,12 +7,15 @@ import type {
 } from "@remit/data-ports";
 import ICAL from "ical.js";
 import { type CalendarResult, calendarFailure } from "./errors.js";
-import { readCalendarComponent, serializeCalendar } from "./parse.js";
+import { nestsTooDeep, readCalendarComponent } from "./parse.js";
 import { deleteCalendarObjectWrite, prepareCalendarObject } from "./put.js";
+import { CALENDAR_WORK, CalendarWork } from "./work.js";
 
 export const CALENDAR_SUBSCRIPTION_TIMEOUT_MS = 30_000;
 
 export const CALENDAR_SUBSCRIPTION_MAX_BYTES = 10 * 1024 * 1024;
+/** The events of a feed once it is cut, each with the time zones it names. */
+const SPLIT_MAX_LENGTH = 10 * CALENDAR_SUBSCRIPTION_MAX_BYTES;
 
 const SUBSCRIPTION_ERROR_MAX_LENGTH = 512;
 
@@ -160,6 +163,7 @@ export const fetchCalendarFeed = async (
 };
 
 const TOO_LARGE = "the feed is larger than 10 MB";
+const TOO_MUCH_WORK = "the events in the feed take too long to work out";
 
 /**
  * Reads a body a chunk at a time and stops at the cap. A feed sent chunked
@@ -234,40 +238,56 @@ export const splitCalendarFeed = async (
 		);
 	}
 
-	const timezones = feed.getAllSubcomponents("vtimezone");
+	// Each part is written out once, however many resources it goes into.
+	const timezones = new Map<string, { position: number; text: string }[]>();
+	let position = 0;
+	for (const timezone of feed.getAllSubcomponents("vtimezone")) {
+		const tzid = timezone.getFirstPropertyValue("tzid");
+		if (typeof tzid !== "string" || nestsTooDeep(timezone)) continue;
+		const zone = { position, text: timezone.toString() };
+		position += 1;
+		const sameTzid = timezones.get(tzid);
+		if (sameTzid) sameTzid.push(zone);
+		else timezones.set(tzid, [zone]);
+	}
 	const byUid = new Map<string, ICAL.Component[]>();
 	let unreadable = 0;
 	for (const event of feed.getAllSubcomponents("vevent")) {
 		const uid = event.getFirstPropertyValue("uid");
-		if (typeof uid !== "string" || uid === "") {
+		if (typeof uid !== "string" || uid === "" || nestsTooDeep(event)) {
 			unreadable += 1;
 			continue;
 		}
-		byUid.set(uid, [...(byUid.get(uid) ?? []), event]);
+		const sameUid = byUid.get(uid);
+		if (sameUid) sameUid.push(event);
+		else byUid.set(uid, [event]);
 	}
 
-	const resources = [...byUid].map(([uid, events]) => {
-		const calendar = new ICAL.Component("vcalendar");
-		for (const property of feed.getAllProperties()) {
-			if (property.name === "method") continue;
-			calendar.addProperty(new ICAL.Property(property.toJSON()));
+	const heading = feed
+		.getAllProperties()
+		.filter((property) => property.name !== "method")
+		.map((property) =>
+			ICAL.stringify.property(property.toJSON(), ICAL.design.icalendar, false),
+		);
+	const resources: CalendarFeedResource[] = [];
+	let size = 0;
+	for (const [uid, events] of byUid) {
+		const icalData = [
+			"BEGIN:VCALENDAR",
+			...heading,
+			...[...zonesReferencedBy(events)]
+				.flatMap((tzid) => timezones.get(tzid) ?? [])
+				.sort((left, right) => left.position - right.position)
+				.map((zone) => zone.text),
+			...events.map((event) => event.toString()),
+			"END:VCALENDAR",
+		].join("\r\n");
+		size += icalData.length;
+		if (size > SPLIT_MAX_LENGTH) {
+			return calendarFailure("MalformedIcalendar", TOO_LARGE);
 		}
-		const zones = zonesReferencedBy(events);
-		for (const timezone of timezones) {
-			const tzid = timezone.getFirstPropertyValue("tzid");
-			if (typeof tzid === "string" && zones.has(tzid)) {
-				calendar.addSubcomponent(new ICAL.Component(timezone.toJSON()));
-			}
-		}
-		for (const event of events) {
-			calendar.addSubcomponent(new ICAL.Component(event.toJSON()));
-		}
-		return {
-			uid,
-			resourceName: resourceNameOf(uid),
-			icalData: serializeCalendar(calendar),
-		};
-	});
+		resources.push({ uid, resourceName: resourceNameOf(uid), icalData });
+	}
 
 	return { ok: true, value: { resources, unreadable } };
 };
@@ -349,6 +369,7 @@ export const writeCalendarFeed = async (
 		skipped: split.unreadable,
 	};
 
+	const work = new CalendarWork(CALENDAR_WORK);
 	for (const resource of split.resources) {
 		const existing = storedByName.get(resource.resourceName);
 		if (
@@ -359,12 +380,26 @@ export const writeCalendarFeed = async (
 			write.unchanged += 1;
 			continue;
 		}
-		const put = await prepareCalendarObject(current, {
-			accountConfigId: target.accountConfigId,
-			calendarId: target.calendarId,
-			resourceName: resource.resourceName,
-			icalData: resource.icalData,
-		});
+		const put = await prepareCalendarObject(
+			current,
+			{
+				accountConfigId: target.accountConfigId,
+				calendarId: target.calendarId,
+				resourceName: resource.resourceName,
+				icalData: resource.icalData,
+			},
+			new CalendarWork(undefined, work),
+		);
+		if (work.isSpent) {
+			await recordCalendarFeedFailure(store, target, TOO_MUCH_WORK, now);
+			return {
+				paused: false,
+				written: 0,
+				unchanged: 0,
+				removed: 0,
+				skipped: 0,
+			};
+		}
 		if (!put.ok) {
 			write.skipped += 1;
 			continue;
@@ -425,7 +460,7 @@ export const readCalendarFeed = async (
 };
 
 /**
- * One scheduled refresh of one subscription. A feed that cannot be read
+ * One refresh of one subscription. A feed that cannot be read
  * records its reason on the collection and removes nothing.
  */
 export const refreshCalendarSubscription = async (

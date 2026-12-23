@@ -69,10 +69,26 @@ export type SenderNeverSpamBackApplyEvent = {
 	normalizedEmail: string;
 };
 
+/**
+ * Somebody looked at their calendar: read the calendars of this person that
+ * come from somewhere else again. One event per person and not per calendar,
+ * because a host may work this queue one event at a time, and then a feed that
+ * hangs would hold up the calendars queued after it.
+ *
+ * `requestedAt` lets looks that pile up share one read: a calendar read since
+ * then is left alone.
+ */
+export type CalendarRefreshEvent = {
+	type: "CalendarRefresh";
+	accountConfigId: string;
+	requestedAt: number;
+};
+
 export type AccountFanoutEvent =
 	| AccountDeleteEvent
 	| AccountDataPurgeEvent
 	| AccountExportEvent
 	| OrganizeJobEvent
 	| SenderCategoryBackApplyEvent
-	| SenderNeverSpamBackApplyEvent;
+	| SenderNeverSpamBackApplyEvent
+	| CalendarRefreshEvent;
