@@ -106,6 +106,16 @@ describe("an HTML original", () => {
 		);
 	});
 
+	it("is quoted whole however deep it nests", () => {
+		const depth = 20_000;
+		const nested = `${"<div><font>".repeat(depth)}a${"</font></div>".repeat(depth)}`;
+		const block = buildQuotedBlock("forward", envelope, html(nested), UTC);
+		assert.ok(
+			block.html.endsWith(`${"<div>".repeat(depth)}a${"</div>".repeat(depth)}`),
+		);
+		assert.match(block.text, /\n\na$/);
+	});
+
 	for (const [name, source, expected] of [
 		["a script", "a<script>alert(1)</script>b", "ab"],
 		["an image", '<img src="https://t.example/p.gif">a', "a"],
