@@ -136,13 +136,9 @@ impl Door {
             .header("content-type", "application/json")
             .body(registration.to_string());
         let Registration { client_id } = read(request).await.map_err(sentence)?;
-        loop {
-            let code = self.code(&client_id).await?;
-            if let Some(token) = self.approval(&client_id, &code).await? {
-                return Ok((client_id, token));
-            }
-            eprintln!("\nThe code ran out. Here is a new one.\n");
-        }
+        let code = self.code(&client_id).await?;
+        let token = self.approval(&client_id, &code).await?;
+        Ok((client_id, token))
     }
 
     async fn code(&self, client_id: &str) -> Result<Code, String> {
@@ -168,8 +164,8 @@ impl Door {
         Ok(code)
     }
 
-    /// The token, or nothing when the code ran out.
-    async fn approval(&self, client_id: &str, code: &Code) -> Result<Option<String>, String> {
+    /// The token, once a person approves the code.
+    async fn approval(&self, client_id: &str, code: &Code) -> Result<String, String> {
         let mut interval = code.interval;
         loop {
             tokio::time::sleep(Duration::from_secs(interval)).await;
@@ -180,13 +176,19 @@ impl Door {
                 ("resource", &self.api),
             ]);
             let refusal = match read::<Token>(request).await {
-                Ok(token) => return Ok(Some(token.access_token)),
+                Ok(token) => return Ok(token.access_token),
                 Err(refusal) => refusal,
             };
             match refusal.error.as_str() {
                 "authorization_pending" => {}
                 "slow_down" => interval += SLOW_DOWN,
-                "expired_token" => return Ok(None),
+                "expired_token" => {
+                    return Err(
+                        "The code ran out before somebody approved it. Run the same command again \
+                         for a new one."
+                            .to_owned(),
+                    );
+                }
                 "access_denied" => {
                     return Err(
                         "The sign-in was refused in the app, so nothing changed here.".to_owned(),
@@ -251,13 +253,10 @@ fn causes(error: &reqwest::Error) -> String {
         reasons += &format!(": {error}");
         cause = error.source();
     }
-    match reasons.contains("invalid peer certificate") {
-        true => format!(
-            "This computer doesn't trust the certificate of {host}{reasons}\n\
-             If the server is yours, `remit login --help` says how to trust it."
-        ),
-        false => format!("Can't reach {host}{reasons}"),
-    }
+    format!(
+        "Can't reach {host}{reasons}\n\
+         If your server signs its own certificate, `remit login --help` says how to use it."
+    )
 }
 
 async fn read<T: DeserializeOwned>(request: RequestBuilder) -> Result<T, Refusal> {

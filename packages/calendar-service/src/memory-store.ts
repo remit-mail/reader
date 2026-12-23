@@ -21,7 +21,10 @@ import type {
 	SettleCalendarSuggestionInput,
 	UpdateCalendarCollectionInput,
 } from "@remit/data-ports";
-import { NotFoundError } from "@remit/data-ports/errors";
+import {
+	CalendarOvertakenError,
+	NotFoundError,
+} from "@remit/data-ports/errors";
 import {
 	deriveCalendarFeedTokenId,
 	deriveCalendarId,
@@ -40,7 +43,8 @@ export class MissingRow extends NotFoundError {}
 /**
  * The calendar store over plain maps. A commit applies its writes in order;
  * that they stand or fall together on a real database is proven in
- * drizzle-service's calendar-put.sqlite.test.ts.
+ * drizzle-service's calendar-put.sqlite.test.ts. It holds no connected calendars
+ * and no changes: a test of those runs on the real store.
  */
 export class MemoryCalendarStore implements ICalendarStore {
 	readonly collections = new Map<string, CalendarCollectionItem>();
@@ -396,6 +400,7 @@ export class MemoryCalendarStore implements ICalendarStore {
 			calendarEventIndex: this.eventIndexRepo,
 			calendarSuggestion: this.suggestionRepo,
 			calendarFeedToken: this.feedTokenRepo,
+			calendarChange: { find: async () => null, list: async () => [] },
 		};
 	}
 
@@ -487,7 +492,7 @@ export class MemoryCalendarStore implements ICalendarStore {
 					collection.syncSequence !== write.syncSequence ||
 					collection.subscriptionFetchedAt !== write.subscriptionFetchedAt
 				) {
-					throw new Error("the subscription is not the one that was read");
+					throw new CalendarOvertakenError();
 				}
 				return true;
 			}
@@ -514,6 +519,8 @@ export class MemoryCalendarStore implements ICalendarStore {
 				);
 				return true;
 			}
+			default:
+				throw new Error(`the store in memory has no ${write.kind}`);
 		}
 	}
 }

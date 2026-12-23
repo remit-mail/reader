@@ -43,6 +43,7 @@ export type {
 } from "./interfaces/account-fanout-events.js";
 export type { IAccountSettingRepository } from "./interfaces/account-setting.js";
 export type { IAddressRepository } from "./interfaces/address.js";
+export type { ICalendarChangeRepository } from "./interfaces/calendar-change.js";
 export type { ICalendarCollectionRepository } from "./interfaces/calendar-collection.js";
 export type { ICalendarEventIndexRepository } from "./interfaces/calendar-event-index.js";
 export type { ICalendarFeedTokenRepository } from "./interfaces/calendar-feed-token.js";
@@ -51,11 +52,17 @@ export type {
 	CalendarCommitReport,
 	CalendarRepositories,
 	CalendarWrite,
+	ConnectCalendarWrite,
+	DeleteCalendarChangeWrite,
 	DeleteCalendarCollectionWrite,
 	DeleteCalendarObjectWrite,
+	EmptySyncCursorWrite,
 	ICalendarStore,
+	PutCalendarChangeWrite,
 	PutCalendarObjectWrite,
 	ReprojectCalendarObjectWrite,
+	RequireConnectedCalendarWrite,
+	RequireEventWrite,
 	SettleCalendarSuggestionWrite,
 	UpdateCalendarCollectionWrite,
 } from "./interfaces/calendar-store.js";
@@ -174,6 +181,7 @@ export type {
 	BodyPartParameterItem,
 	BodyPartParameterUpsertInput,
 	BodyPartUpsertInput,
+	CalendarChangeItem,
 	CalendarCollectionItem,
 	CalendarEventIndexItem,
 	CalendarFeedTokenItem,
@@ -185,6 +193,7 @@ export type {
 	ClassifierScoreItem,
 	ConfigImportItem,
 	ConfigImportUnresolvedRefItem,
+	ConnectCalendarInput,
 	CreateAccountConfigInput,
 	CreateAccountExportRequestInput,
 	CreateAccountInput,
@@ -248,6 +257,7 @@ export type {
 	PlacementPredicate,
 	PlacementTransitionInput,
 	PositionedThreadMessage,
+	PutCalendarChangeInput,
 	PutCalendarFeedTokenInput,
 	PutCalendarObjectInput,
 	PutCalendarSuggestionInput,

@@ -60,6 +60,7 @@ export const toOutboxMessageResponse = (
 	subject: item.subject,
 	textBody: item.textBody,
 	htmlBody: item.htmlBody,
+	missingOriginalId: item.missingOriginalId,
 	inReplyTo: item.inReplyTo,
 	references: item.references ?? [],
 	status: item.status,
@@ -97,6 +98,7 @@ export const createOutboxMessageFor = async (
 		htmlBody: input.htmlBody,
 		inReplyTo: input.inReplyTo,
 		references: input.references,
+		missingOriginalId: input.missingOriginalId,
 	};
 	const outbox = input.sendImmediately
 		? await client.outboxQueue.createAndSend(message)
@@ -189,6 +191,7 @@ export const updateOutboxMessageFor = async (
 			htmlBody: input.htmlBody,
 			inReplyTo: input.inReplyTo,
 			references: input.references,
+			missingOriginalId: input.missingOriginalId,
 		},
 		mayHaveArrived,
 	);
@@ -224,6 +227,7 @@ export const sendOutboxMessageFor = async (
 	accountConfigId: string,
 	outboxMessageId: string,
 	mayHaveArrived?: "Send" | "Refuse",
+	withoutOriginal?: boolean,
 ): Promise<OutboxMessageResponse> =>
 	toOutboxMessageResponse(
 		config,
@@ -231,6 +235,7 @@ export const sendOutboxMessageFor = async (
 			accountConfigId,
 			outboxMessageId,
 			mayHaveArrived,
+			withoutOriginal,
 		),
 	);
 

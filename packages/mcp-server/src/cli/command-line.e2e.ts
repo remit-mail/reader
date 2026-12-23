@@ -203,6 +203,12 @@ it("stays signed in until somebody disconnects it, and then says so", async () =
 		signedIn: true,
 	});
 
+	// A script whose token didn't arrive must not go on with the sign-in on this computer.
+	const env = { REMIT_SERVER: "https://other.example.org" };
+	const tokenless = await remit(["accounts", "list"], { env });
+	assert.equal(tokenless.code, 1);
+	assert.match(tokenless.stderr, /^REMIT_SERVER needs a token/);
+
 	// A script can't erase mail for good, with or without a yes.
 	const id = "a".repeat(25);
 	for (const yes of [[], ["--yes"]]) {
@@ -212,7 +218,7 @@ it("stays signed in until somebody disconnects it, and then says so", async () =
 		]) {
 			const erased = await remit([...command, "--permanent", ...yes]);
 			assert.equal(erased.code, 2);
-			assert.match(erased.stderr, /a person has to say yes in a terminal/);
+			assert.match(erased.stderr, /A person has to confirm it in a terminal/);
 		}
 	}
 
