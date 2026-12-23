@@ -181,7 +181,7 @@ describe("Empty Trash", () => {
 		const a = await arrange();
 		const event = await emptyTrash(a);
 
-		await run(a, { ...event, schemaVersion: 99 } as unknown as EmptyTrashEvent);
+		await run(a, { ...event, schemaVersion: 2 } as unknown as EmptyTrashEvent);
 
 		assert.equal(a.w.imap.connections, 0);
 		assert.deepEqual(await visible(a), [true, true]);

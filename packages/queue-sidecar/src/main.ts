@@ -1,5 +1,6 @@
 import { mkdirSync } from "node:fs";
 import { dirname } from "node:path";
+import { upgradeFolderJobs } from "./folder-job-upgrade.js";
 import { bootstrapQueues, loadQueuesConfig } from "./queues-config.js";
 import { redriveOnRelease } from "./redrive.js";
 import { createSidecarServer, type SidecarLog } from "./server.js";
@@ -53,6 +54,10 @@ if (queuesConfigPath) {
 
 const release = process.env.QUEUE_SIDECAR_RELEASE;
 if (release) redriveOnRelease(store, release);
+
+// Before listen: a worker reads its jobs through this server, so it can only
+// ever receive an upgraded one.
+upgradeFolderJobs(store);
 
 const server = createSidecarServer({ store, accountId, log });
 
