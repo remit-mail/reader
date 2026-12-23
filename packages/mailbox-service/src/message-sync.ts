@@ -33,6 +33,7 @@ import {
 } from "@remit/domain-enums";
 import type { StorageService } from "@remit/storage-service";
 import pMap from "p-map";
+import { addressBytesOf, ROUND_ADDRESS_BYTES } from "./address-list-bound.js";
 import {
 	identifySightings,
 	type SightingIdentity,
@@ -73,6 +74,8 @@ import type {
 } from "./types.js";
 
 const MESSAGE_SAVE_CONCURRENCY = 10;
+/** Few enough that this many messages at their bound fit in memory beside a full round. */
+const MESSAGES_PER_FETCH = 50;
 
 export type AddressSighting = "junk" | "discarded" | "correspondent";
 
@@ -485,18 +488,22 @@ export class MessageSyncService {
 			"Starting message sync batch (newest first)",
 		);
 
-		// Process only the first batch
-		const batchUids = uids.slice(0, batchSize);
-
-		// A quarantined UID is not fetched again, but it stays in `batchUids` so
-		// the watermark still advances over it. Filtering it out of the selection
-		// instead would hold the watermark below a message that is already
-		// durably resolved, which is the stall by another route.
-		const fetchUids = batchUids.filter(
-			(uid) => !quarantined?.has(mailboxId, box.uidvalidity, uid),
+		// Process only the first batch. A quarantined UID is not fetched again,
+		// but it stays in `batchUids` so the watermark still advances over it.
+		// Filtering it out of the selection instead would hold the watermark below
+		// a message that is already durably resolved, which is the stall by another
+		// route.
+		const { batch, messages } = await this.fetchRound(
+			mailboxId,
+			uids.slice(0, batchSize).map((uid) => ({ uid })),
+			(uid) => quarantined?.has(mailboxId, box.uidvalidity, uid) ?? false,
 		);
-		const messages =
-			fetchUids.length > 0 ? await this.fetchMessageBatch(fetchUids) : [];
+		const batchUids = batch.map(({ uid }) => uid);
+
+		// Saved oldest first: the newest mail decides the name of an address.
+		const applicable = messages
+			.filter(hasEnvelope)
+			.sort((a, b) => a.uid - b.uid);
 
 		// A UID the round could not act on. Two shapes reach here and neither is
 		// the message's fault: the FETCH returned no row at all (the connection
@@ -511,7 +518,6 @@ export class MessageSyncService {
 		// stepped straight over — [23, 22, 21] with 22 missing still advances to
 		// 23 and loses 22 for good. A failure is the one thing a watermark is
 		// built to stop below.
-		const applicable = messages.filter(hasEnvelope);
 		const unusableUids = batchUids.filter(
 			(uid) =>
 				!applicable.some((msg) => msg.uid === uid) &&
@@ -789,13 +795,14 @@ export class MessageSyncService {
 	 * One CHANGEDSINCE round (issue #20).
 	 *
 	 * A single `FETCH ... (CHANGEDSINCE <modseq>)` over the whole UID space
-	 * returns both the messages that arrived and the messages whose metadata
+	 * lists both the messages that arrived and the messages whose metadata
 	 * changed since the stored watermark, so a flag flipped on another client
-	 * is picked up without enumerating the folder. Rows already present in
-	 * this folder take the metadata path — the envelope, body structure and
-	 * addresses are immutable, so re-writing them for a read-state change would
-	 * be pure waste; everything else, a row another client moved here from a
-	 * folder it points at included, takes the normal save pipeline (#1386).
+	 * is picked up without enumerating the folder. The round then fetches the
+	 * oldest of those changes. Rows already present in this folder take the
+	 * metadata path — the envelope, body structure and addresses are immutable,
+	 * so re-writing them for a read-state change would be pure waste; everything
+	 * else, a row another client moved here from a folder it points at included,
+	 * takes the normal save pipeline (#1386).
 	 *
 	 * Expunges are invisible here (CONDSTORE without QRESYNC never reports
 	 * them, RFC 7162 Section 3.1.2.1) — they remain the reconcile path's job.
@@ -827,37 +834,50 @@ export class MessageSyncService {
 		// Ask from the last COMPLETE mod-sequence, so a group left part-applied
 		// by an earlier round is served again in full; its applied members are
 		// then dropped by position, without a lookup.
-		const changed = await connection.fetchMessagesChangedSince(cursor.modseq);
+		const changed = await connection.fetchChangedSince(cursor.modseq);
 
-		const ordered = dropAppliedPrefix(orderByModseq(changed.messages), cursor);
-		const batch = ordered.slice(0, batchSize);
+		const ordered = dropAppliedPrefix(orderByModseq(changed.changes), cursor);
 
 		// A quarantined UID stays in `batch`, so the cursor still advances over
 		// it; only the work of re-applying it is skipped.
 		const quarantined = await this.quarantineService?.load(accountConfigId);
-		const applicable = batch
-			.filter((msg) => !quarantined?.has(mailboxId, box.uidvalidity, msg.uid))
-			.filter(hasEnvelope);
+		const { batch, messages } = await this.fetchRound(
+			mailboxId,
+			ordered.slice(0, batchSize),
+			(uid) => quarantined?.has(mailboxId, box.uidvalidity, uid) ?? false,
+		);
+		const applicable = messages.filter(hasEnvelope);
 
-		// A change row carrying no ENVELOPE holds the cursor and is retried; it
-		// is never set aside. On this path the message is usually one already
-		// stored — it demonstrably had a sender, a date and a Message-ID when it
-		// was first saved — so an envelope-less row is the FETCH glitching
+		// A mail can leave the folder between the list of changes and its fetch.
+		// Its change is over; one still in the folder is not (see
+		// `isMessageGoneFromOpenMailbox`).
+		const servedUids = new Set(messages.map((msg) => msg.uid));
+		const unservedUids = batch
+			.map(({ uid }) => uid)
+			.filter(
+				(uid) =>
+					!servedUids.has(uid) &&
+					!quarantined?.has(mailboxId, box.uidvalidity, uid),
+			);
+		const droppedUids =
+			unservedUids.length > 0
+				? await connection.search([["UID", unservedUids.join(",")]])
+				: [];
+
+		// A dropped row, or a row carrying no ENVELOPE, holds the cursor and is
+		// retried; it is never set aside. On this path the message is usually one
+		// already stored — it demonstrably had a sender, a date and a Message-ID
+		// when it was first saved — so an envelope-less row is the FETCH glitching
 		// (#408), not the message being defective. Quarantining it would filter
 		// that UID out of every later round, stopping its flag sync until a
 		// purge, and tell the user a message they can open and read "arrived
 		// without a sender". A transient glitch heals on the retry; a persistent
 		// one trips the stalled-cursor alert, which is what that alert is for.
-		const unusableUids = batch.flatMap((msg) =>
-			msg.envelope === undefined &&
-			!quarantined?.has(mailboxId, box.uidvalidity, msg.uid)
-				? [msg.uid]
-				: [],
-		);
+		const unusableUids = [...droppedUids, ...envelopeLessUidsOf(messages)];
 		if (unusableUids.length > 0) {
 			this.log.warn(
 				{ mailboxId, mailboxPath, unusableUids },
-				"Change rows carried no ENVELOPE; holding the sync cursor below them",
+				"FETCH returned no usable row for some changes; holding the sync cursor below them",
 			);
 		}
 
@@ -910,7 +930,7 @@ export class MessageSyncService {
 		const caughtUp = changed.complete && !hasMore && failedUids.size === 0;
 
 		await this.settleHeaderWarnings(accountConfigId, mailbox, box.uidvalidity, {
-			failedUids: [...saveFailedUids, ...unusableUids],
+			failedUids: [...saveFailedUids, ...envelopeLessUidsOf(messages)],
 			syncedUids: syncedUidsOf(outcomes),
 			serverUids: {
 				kind: "OnRequest",
@@ -1339,9 +1359,11 @@ export class MessageSyncService {
 		);
 		if (queued.length === 0) return;
 
-		const applicable = (
-			await this.fetchMessageBatch(queued.map(({ uid }) => uid))
-		).filter(hasEnvelope);
+		const { batch, messages } = await this.fetchRound(
+			mailbox.mailboxId,
+			queued,
+		);
+		const applicable = messages.filter(hasEnvelope);
 		const { outcomes } = await this.applyBatch(
 			mailbox,
 			accountId,
@@ -1353,14 +1375,14 @@ export class MessageSyncService {
 		const saved = new Set(
 			syncedMessagesOf(outcomes).map(({ messageId }) => messageId),
 		);
-		const settled = queued
+		const settled = batch
 			.filter(({ messageId, uid }) => saved.has(messageId) || !served.has(uid))
 			.map(({ messageId }) => messageId);
 		await this.envelopeService.clearStructureRefetches(settled);
 		this.log.info(
 			{
 				mailboxId: mailbox.mailboxId,
-				requested: queued.length,
+				requested: batch.length,
 				settled: settled.length,
 			},
 			"Re-read the structure of messages the forwarded-message repair queued",
@@ -1368,12 +1390,43 @@ export class MessageSyncService {
 	}
 
 	/**
-	 * Fetch a batch of messages using the managed connection.
-	 * Assumes mailbox is already open from fetchUidsToSync.
+	 * Fetch the selected messages in order, until their addresses fill a round:
+	 * storing those is what takes its time. `batch` is the part of the selection
+	 * this round covers, and the rest is left to the next one. A skipped UID is
+	 * covered without being fetched.
 	 */
-	private async fetchMessageBatch(uids: number[]): Promise<ImapMessage[]> {
-		const connection = this.connection;
-		return await connection.fetchMessages(uids);
+	private async fetchRound<T extends { uid: number }>(
+		mailboxId: string,
+		selected: T[],
+		isSkipped: (uid: number) => boolean = () => false,
+	): Promise<{ batch: T[]; messages: ImapMessage[] }> {
+		const messages: ImapMessage[] = [];
+		let addressBytes = 0;
+		for (let start = 0; start < selected.length; start += MESSAGES_PER_FETCH) {
+			const uids = selected
+				.slice(start, start + MESSAGES_PER_FETCH)
+				.map(({ uid }) => uid);
+			const wanted = uids.filter((uid) => !isSkipped(uid));
+			if (wanted.length === 0) continue;
+			const rows = await this.connection.fetchMessages(wanted);
+			const served = new Map(rows.map((row) => [row.uid, row]));
+			for (const [index, uid] of uids.entries()) {
+				const message = served.get(uid);
+				if (!message) continue;
+				addressBytes += addressBytesOf(message.envelope);
+				if (addressBytes > ROUND_ADDRESS_BYTES) {
+					return { batch: selected.slice(0, start + index), messages };
+				}
+				if (message.areAddressesCut) {
+					this.log.warn(
+						{ mailboxId, uid },
+						"A message has more addresses than are read; the last ones are left out",
+					);
+				}
+				messages.push(message);
+			}
+		}
+		return { batch: selected, messages };
 	}
 
 	/**

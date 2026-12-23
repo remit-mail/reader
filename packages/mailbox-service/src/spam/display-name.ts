@@ -48,7 +48,9 @@ export const editDistance = (a: string, b: string): number => {
 	return previous[b.length];
 };
 
-const ADDRESS_SHAPE = /[^\s<>@,;:"]+@([a-z0-9-]+(?:\.[a-z0-9-]+)+)/i;
+/** Starts where a word starts. */
+const ADDRESS_SHAPE =
+	/(?<![^\s<>@,;:"])[^\s<>@,;:"]+@([a-z0-9-]+(?:\.[a-z0-9-]+)+)/i;
 
 export const registrableDomain = (tldts: Tldts, host: string): string =>
 	tldts.getDomain(host) ?? host.toLowerCase();
