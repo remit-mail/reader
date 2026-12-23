@@ -7,6 +7,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import multiSemanticRelease from "@anolilab/multi-semantic-release";
 import { GENERATED_PACKAGES } from "./lib/generated-packages.mjs";
+import { needsRepair } from "./lib/publish-repairs.mjs";
 
 const repoRoot = join(dirname(fileURLToPath(import.meta.url)), "..");
 const dryRun = process.argv.includes("--dry-run");
@@ -146,7 +147,53 @@ const withDryRunBranch = async (fn) => {
 	}
 };
 
+const latestTaggedVersion = (name) => {
+	const [tag] = run("git", [
+		"tag",
+		"--merged=HEAD",
+		"--sort=-version:refname",
+		"--list",
+		`${name}@*`,
+	]).split("\n");
+	return tag.slice(name.length + 1);
+};
+
+// The version's own document, because npm serves the package's version list from
+// a cache that lags a publish by minutes.
+const publishedManifest = async (name, version) => {
+	const url = `https://registry.npmjs.org/${name}/${version}`;
+	const response = await fetch(url);
+	if (response.status === 404) return undefined;
+	if (!response.ok) throw new Error(`${url} answered ${response.status}`);
+	return await response.json();
+};
+
+const tagsToRepair = async (names) => {
+	const versions = new Map(
+		names
+			.map((name) => [name, latestTaggedVersion(name)])
+			.filter(([, version]) => version),
+	);
+	const tags = await Promise.all(
+		[...versions].map(async ([name, version]) =>
+			needsRepair(await publishedManifest(name, version), versions)
+				? [`${name}@${version}`]
+				: [],
+		),
+	);
+	return new Set(tags.flat());
+};
+
+const repairTags = await tagsToRepair([
+	...generated.map(({ name }) => name),
+	...workspacePackages().map((dir) => readManifest(dir).name),
+]);
+
 const plugins = [
+	{
+		analyzeCommits: (_config, { lastRelease }) =>
+			repairTags.has(lastRelease.gitTag) ? "patch" : null,
+	},
 	[
 		"@semantic-release/commit-analyzer",
 		{
@@ -207,6 +254,11 @@ const describe = ({ result }) => {
 	const { lastRelease, nextRelease } = result;
 	return `${lastRelease?.version ?? "none"} -> ${nextRelease.version} (${nextRelease.type})`;
 };
+
+for (const tag of repairTags)
+	console.log(
+		`${tag} is missing on npm or pins an old sibling; releasing again`,
+	);
 
 console.log("Checking publish closure...\n");
 run("node", ["npm-scripts/check-publish-closure.mjs"], { stdio: "inherit" });
