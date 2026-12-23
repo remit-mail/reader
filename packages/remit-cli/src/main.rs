@@ -181,6 +181,11 @@ fn environment(name: &str) -> Option<String> {
 
 fn session() -> Result<Option<Session>, Failure> {
     let Some(token) = environment("REMIT_TOKEN") else {
+        if environment("REMIT_SERVER").is_some() {
+            let text = "REMIT_SERVER needs a token. Put it in REMIT_TOKEN, or leave REMIT_SERVER \
+                        out to use the sign-in on this computer.";
+            return Err(text.to_owned().into());
+        }
         let Some(sign_in) = store::sign_in()? else {
             return Ok(None);
         };
@@ -284,7 +289,7 @@ fn logout() -> Result<(), Failure> {
     Ok(())
 }
 
-/// Ends a sign-in here, also when the server can't be told.
+/// Ends a sign-in on the server and here. When one of them fails it still does the other.
 fn sign_out(sign_in: &SignIn) -> Result<(), String> {
     let server = &sign_in.server;
     let told = store::token(sign_in).and_then(|found| match found {
@@ -294,13 +299,18 @@ fn sign_out(sign_in: &SignIn) -> Result<(), String> {
         }),
         None => Err("The token of your sign-in is gone from this computer.".to_owned()),
     });
-    store::forget(sign_in)?;
-    told.map_err(|reason| {
-        format!(
-            "{reason}\nThis computer has forgotten your sign-in, but {server} still has it. \
-             Disconnect it in the app, under Settings, Connected apps."
-        )
-    })
+    let forgotten = store::forget(sign_in);
+    let Err(reason) = told else {
+        return forgotten;
+    };
+    let here = match forgotten {
+        Ok(()) => "This computer has forgotten your sign-in.".to_owned(),
+        Err(reason) => reason,
+    };
+    Err(format!(
+        "{reason}\n{here}\n{server} still has your sign-in. \
+         Disconnect it in the app, under Settings, Connected apps."
+    ))
 }
 
 fn status(is_json: bool) -> Result<(), Failure> {
