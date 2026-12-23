@@ -168,6 +168,20 @@ describe("remit mcp enable without an origin", () => {
 			/It was at https:\/\/mcp\.example\.test\. .* connect again/,
 		);
 	});
+
+	it("says so too when it moves away from the instance's own address", () => {
+		const moved = sandbox(DEPLOYMENT);
+		moved.run(["mcp", "enable"]);
+		assert.match(
+			moved.run(["mcp", "enable", "https://mcp.example.test"]).stdout,
+			/It was at https:\/\/mail\.example\.test\. .* connect again/,
+		);
+	});
+
+	it("says nothing of the kind when it stays or was off", () => {
+		assert.doesNotMatch(result.stdout, /connect again/);
+		assert.doesNotMatch(box.run(["mcp", "enable"]).stdout, /connect again/);
+	});
 });
 
 describe("remit mcp enable refuses", () => {

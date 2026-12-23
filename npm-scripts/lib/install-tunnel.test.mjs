@@ -361,6 +361,12 @@ describe("what a tunnel install writes to .env", () => {
 		);
 	});
 
+	it("generates the connector's secret, which it does not start without", () => {
+		const secrets = run.value("MCP_AUTH_SECRET");
+		assert.equal(secrets.length, 1);
+		assert.match(secrets[0], /^[0-9a-f]{64}$/);
+	});
+
 	it("publishes caddy's http port on loopback and nowhere else", () => {
 		assert.deepEqual(run.value("CADDY_HTTP_BIND"), ["127.0.0.1:8080"]);
 	});

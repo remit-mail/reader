@@ -3786,6 +3786,11 @@ mcp_enable() {
 	mcp_origin_valid "$_mo" ||
 		die "mcp enable: '$_mo' is not an origin. Give the scheme and host only, e.g. https://mcp.example.com"
 	_was=$(get_var MCP_PUBLIC_ORIGIN)
+	if [ -z "$_was" ]; then
+		case ",$(current_profiles)," in
+		*",$MCP_PROFILE,"*) _was=$_pub ;;
+		esac
+	fi
 	_mode=$(get_var TLS_MODE)
 	case "$_mode:$_mo" in
 	off:* | :* | *:https://*) ;;
