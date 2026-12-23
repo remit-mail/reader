@@ -133,6 +133,20 @@ describe("thread-message lookups without sqlite_stat1", () => {
 		);
 	});
 
+	test("a label's unread count looks up the senders of its own mail", async () => {
+		const plan = await planDuring(() =>
+			repo.countThreadsInScope(
+				"acct",
+				{ muted: false, unread: true, label: LABEL },
+				{ mailboxIds: FOLDERS, excludeDeleted: true },
+			),
+		);
+		assert.ok(
+			plan.some((detail) => detail.startsWith("CORRELATED")),
+			`every address was read: ${plan.join(" | ")}`,
+		);
+	});
+
 	test("the unread filter still reads an inbox by date", async () => {
 		const plan = await planDuring(() =>
 			repo.listByDate("acct", {
