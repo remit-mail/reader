@@ -115,7 +115,7 @@ export const registerAccountTools = (
 			const result = await testClassificationProviderFor(
 				deps.client,
 				deriveAccountConfigId(userId),
-				input.apiKey === "" ? { ...input, baseUrl: "" } : input,
+				input,
 			);
 			if (!result.ok) throw new Error(result.error.message);
 			return asJson(result.value);

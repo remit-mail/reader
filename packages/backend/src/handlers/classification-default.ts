@@ -3,14 +3,16 @@ import type {
 	PutClassificationDefaultInput,
 } from "@remit/api-openapi-types";
 import {
-	CLASSIFICATION_PRESETS,
 	type ClassificationDeploymentDefault,
 	DEFAULT_CLASSIFICATION_DAILY_LIMIT,
 } from "@remit/data-ports/classification-presets";
 import { BadRequestError } from "@remit/data-ports/errors";
 import type { Context } from "openapi-backend";
 import { requireOperator } from "../auth.js";
-import { parseClassificationDefault } from "../config/classification-default.js";
+import {
+	classificationBaseUrlOf,
+	parseClassificationDefault,
+} from "../config/classification-default.js";
 import type {
 	ClassificationDefaultOperationIds,
 	HandlerContext,
@@ -47,8 +49,7 @@ const apiKeyOf = (
 	saved: ClassificationDeploymentDefault,
 ): string => {
 	if (input.apiKey !== "" || saved.state !== "Configured") return input.apiKey;
-	const baseUrl =
-		input.baseUrl || CLASSIFICATION_PRESETS[input.presetId].defaultBaseUrl;
+	const baseUrl = classificationBaseUrlOf(input.presetId, input.baseUrl);
 	return baseUrl === saved.baseUrl ? saved.apiKey : "";
 };
 
