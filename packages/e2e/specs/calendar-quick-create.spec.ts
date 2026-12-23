@@ -105,7 +105,7 @@ test("a second drag while the popup is open moves it and keeps the typed fields"
 
 test("the popup opens with the focus in the title", async ({ page }) => {
 	await page.goto(week);
-	await dragRange(page, 5, 11 * 60, 12 * 60);
+	await dragRange(page, 6, 11 * 60, 12 * 60);
 	await expect(quick(page)).toBeVisible();
 	await expect(title(page)).toBeFocused();
 });
