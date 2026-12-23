@@ -9,39 +9,31 @@ import { SearchIndex } from "./thread-message-search.js";
 const ACCOUNT = "account";
 const MESSAGES = 300;
 const PAGE = 5;
+// A term each: bound one by one, they fit in a listing and not in its count.
+const SYMBOLS = [..."!\"#$%&'()*+,-./:;<=>?@[\\]^_`{|}"].join(" ");
 // A result costs its match, its id and its mail row, and a page that loses one
 // to a filter reads on. A search that visits every message is far past this.
 const ROWS_PER_RESULT = 10;
 
 describe("a search for a term every message holds", () => {
-	type D1 = Awaited<ReturnType<typeof openD1TestStore>>;
-	let mail: D1;
-	let search: D1;
+	let d1: Awaited<ReturnType<typeof openD1TestStore>>;
 	let repo: DrizzleThreadMessageRepository;
 
-	const rowsRead = async <T>(run: () => Promise<T>) => {
-		const inMail = await mail.rowsRead(() => search.rowsRead(run));
-		return {
-			result: inMail.result.result,
-			rows: inMail.rows + inMail.result.rows,
-		};
-	};
-
 	before(async () => {
-		[mail, search] = await Promise.all([
-			openD1TestStore("mail"),
-			openD1TestStore("search"),
-		]);
-		const index = new SearchIndex(mail.store.db, search.store);
-		repo = new DrizzleThreadMessageRepository(mail.store, index);
-		await mail.store.db.run(sql`
+		d1 = await openD1TestStore("mail", "search");
+		const index = new SearchIndex(d1.store.db, d1.store);
+		repo = new DrizzleThreadMessageRepository(d1.store, index);
+		await d1.store.db.run(sql`
 			with recursive n(i) as (select 1 union all select i + 1 from n where i < ${MESSAGES})
 			insert into thread_message (thread_message_id, account_config_id, thread_id, message_id, mailbox_id, uid, reference_order, internal_date, sent_date, is_read, has_attachment, star, has_stars, is_deleted, category, from_name, subject, created_at, updated_at)
 			select 'row' || i, ${ACCOUNT}, 'thread' || i, 'message' || i, iif(i % 10 = 0, 'archive', 'inbox'), i, 0, i * 1000, i * 1000, 1, 0, 'none', 0, 0, 'uncategorized', iif(i % 2 = 0, 'Eve', 'Bob'), 'every edition ' || i, 0, 0 from n`);
+		await d1.store.db.run(
+			sql`update thread_message set subject = subject || ' ' || ${SYMBOLS} where thread_message_id = 'row10'`,
+		);
 		await index.rebuild();
 	});
 
-	after(() => Promise.all([mail.close(), search.close()]));
+	after(() => d1.close());
 
 	const searches: Record<string, [SearchOptions, string[]?]> = {
 		"over all mail": [{ query: "e" }],
@@ -57,7 +49,7 @@ describe("a search for a term every message holds", () => {
 	for (const [name, [options, mailboxIds]] of Object.entries(searches)) {
 		test(`reads a page of rows ${name}`, async () => {
 			const page = (continuationToken?: string) =>
-				rowsRead(() =>
+				d1.rowsRead(() =>
 					repo.searchByDate(ACCOUNT, options, {
 						limit: PAGE,
 						continuationToken,
@@ -78,7 +70,7 @@ describe("a search for a term every message holds", () => {
 	}
 
 	test("reads next to nothing for a date range that holds no mail", async () => {
-		const { result, rows } = await rowsRead(() =>
+		const { result, rows } = await d1.rowsRead(() =>
 			repo.searchByDate(ACCOUNT, { query: "e", sentAfter: 10_000_000 }),
 		);
 		assert.deepEqual(result.items, []);
@@ -86,7 +78,7 @@ describe("a search for a term every message holds", () => {
 	});
 
 	test("reads each match once when a filter rejects them all", async () => {
-		const { result, rows } = await rowsRead(() =>
+		const { result, rows } = await d1.rowsRead(() =>
 			repo.searchByDate(
 				ACCOUNT,
 				{ query: "e", starred: true },
@@ -95,6 +87,17 @@ describe("a search for a term every message holds", () => {
 		);
 		assert.deepEqual(result.items, []);
 		assert.ok(rows <= MESSAGES * 5, `${rows} rows read`);
+	});
+
+	test("lists and counts the one message that holds 31 terms without a word", async () => {
+		const search = { query: SYMBOLS };
+		const options = { mailboxIds: new Set(["archive"]), excludeDeleted: true };
+		const { items } = await repo.searchByDate(ACCOUNT, search, options);
+		assert.deepEqual(
+			items.map((item) => item.threadMessageId),
+			["row10"],
+		);
+		assert.equal(await repo.countThreadsInScope(ACCOUNT, search, options), 1);
 	});
 
 	test("lists sender matches first, newest first, and every match once", async () => {
