@@ -94,7 +94,6 @@ export const formatResponse = (
 	}
 
 	if (isRawApiResponse(body)) {
-		logger.debug({ statusCode: body.statusCode }, "response");
 		return {
 			statusCode: body.statusCode,
 			headers: body.headers,
@@ -105,8 +104,6 @@ export const formatResponse = (
 	if ("body" in body && body.body && typeof body.body === "object") {
 		body = body.body as Record<string, unknown>;
 	}
-
-	logger.debug({ statusCode }, "response");
 
 	return {
 		statusCode: statusCode,

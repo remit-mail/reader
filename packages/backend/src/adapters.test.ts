@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { after, before, describe, it } from "node:test";
 import { deriveAccountConfigId } from "@remit/data-ports/id";
+import { createJsonLogger, setLogger } from "@remit/logger";
 import type {
 	APIGatewayProxyEvent,
 	APIGatewayProxyResult,
@@ -11,7 +12,7 @@ import { testApiConfig } from "./config/test-config.js";
 import { createCalendarSqliteClient } from "./handlers/calendar-sqlite-fixture.js";
 import { handlers, publicHandlers } from "./handlers/index.js";
 import { createApiEventHandler } from "./lambda.js";
-import { type RequestHost, serveApi } from "./serve.js";
+import { type AccessLine, type RequestHost, serveApi } from "./serve.js";
 import type { RemitClient } from "./service/data-client.js";
 import type { QueueName } from "./service/queues.js";
 import type { HandlerIdentity } from "./types.js";
@@ -38,6 +39,7 @@ interface Sent {
 	body?: unknown;
 	signedIn: boolean;
 	config?: ApiConfig;
+	accessLine?: AccessLine;
 }
 
 interface Answer {
@@ -99,6 +101,7 @@ const throughFetch = async (request: Sent): Promise<Answer> => {
 	}
 	const host: RequestHost<QueueName> = {
 		config: request.config ?? testApiConfig(),
+		accessLine: request.accessLine,
 		client: async () => client,
 		identity: async () => (request.signedIn ? USER : { kind: "anonymous" }),
 		operator: async () => true,
@@ -225,5 +228,39 @@ describe("the API Gateway and Fetch adapters", () => {
 			code: "unauthorized",
 			message: "Unauthorized",
 		});
+	});
+});
+
+describe("the lines a request leaves", () => {
+	const messagesOf = async (accessLine?: AccessLine): Promise<string[]> => {
+		const messages: string[] = [];
+		setLogger(
+			createJsonLogger({
+				level: "debug",
+				write: (line) => messages.push(JSON.parse(line).msg),
+			}),
+		);
+		const answer = await throughFetch({
+			method: "POST",
+			path: "/calendars",
+			body: {},
+			signedIn: true,
+			accessLine,
+		}).finally(() => setLogger(createJsonLogger()));
+		assert.equal(answer.status, 400);
+		return messages;
+	};
+
+	it("mark its start and end when the host says nothing", async () => {
+		assert.deepEqual(await messagesOf(), [
+			"Request received",
+			"Validation failed",
+			"response",
+			"Request completed",
+		]);
+	});
+
+	it("are only its errors when the host writes the access line", async () => {
+		assert.deepEqual(await messagesOf("Host"), ["Validation failed"]);
 	});
 });
