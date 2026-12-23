@@ -166,7 +166,11 @@ const readTimes = (calendar: ParsedCalendar, recurs: boolean): void => {
 	for (const property of rdates) {
 		for (const time of property.getValues()) time.utcOffset();
 	}
-	for (const property of exdates) property.getValues();
+	for (const property of exdates) {
+		for (const value of property.getValues()) {
+			if (value instanceof ICAL.Time) value.utcOffset();
+		}
+	}
 	const { startDate } = new ICAL.Event(master);
 	for (const property of rules) {
 		const rule = property.getFirstValue();
