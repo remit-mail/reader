@@ -1053,13 +1053,28 @@ namespace RemitApi {
 
   @route("/accounts/{accountId}/trash")
   namespace TrashOperations {
-    @doc("Permanently delete all messages in the Trash mailbox")
+    @doc("Say how many messages emptying Trash would erase now, with the confirmation that stands for exactly those messages. Ask the user with this number, then hand the confirmation to `emptyTrash`. Changes nothing.")
+    @extension("x-amazon-apigateway-integration", APIGatewayIntegration)
+    @get
+    op getTrash(@path accountId: UUID):
+      | TrashResponse
+      | FolderRoleConflict
+      | NotFoundError
+      | UnauthorizedError;
+
+    @doc("Permanently delete the messages in the Trash mailbox. With `confirmation` only the messages it stands for are erased, and a message that reaches Trash later stays. Without it every message in Trash is erased, also one that arrives before the mail server is asked.")
     @extension("x-amazon-apigateway-integration", APIGatewayIntegration)
     @post
     @route("/empty")
-    op emptyTrash(@path accountId: UUID):
+    op emptyTrash(
+      @path accountId: UUID,
+
+      @doc("The `confirmation` of the `getTrash` answer the user agreed to. When Trash holds other messages by now, nothing is erased and the answer is 409 `trash_changed`.")
+      @query(#{ explode: true })
+      confirmation?: string,
+    ):
       | EmptyTrashResponse
-      | FolderRoleConflict
+      | EmptyTrashConflict
       | NotFoundError
       | ForbiddenError
       | UnauthorizedError;

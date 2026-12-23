@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import {
 	type FifoQueueMessage,
 	type FifoQueueProducer,
@@ -12,6 +12,7 @@ import {
 	type ThreadMessageItem,
 } from "@remit/data-ports";
 import {
+	ConflictError,
 	FolderRoleUnresolvedError,
 	isNotFoundError,
 	MessagePlacementUnsettledError,
@@ -227,6 +228,21 @@ export class UnconfirmedTrashMailboxError extends FolderRoleUnresolvedError {
 	}
 }
 
+/**
+ * The person agreed to erase other messages than Trash holds now. Nothing was
+ * marked or queued, and the caller puts the question again.
+ */
+export class TrashChangedError extends ConflictError {
+	name = "TrashChangedError";
+
+	constructor() {
+		super(
+			"Trash holds other messages than the ones that were confirmed, so nothing was erased",
+		);
+		this.publicApiError = { code: "trash_changed" };
+	}
+}
+
 const REFUSAL_BY_REASON: Record<
 	FolderRoleUnresolvedReason,
 	new (
@@ -278,8 +294,10 @@ export interface MoveOptions {
 /** What an Empty Trash would erase now. */
 export interface TrashContents {
 	trashMailboxId: string;
-	messageIds: string[];
-	/** Messages on their way into Trash. An Empty Trash that names its messages leaves them. */
+	messageCount: number;
+	/** Stands for exactly the counted messages. */
+	confirmation: string;
+	/** Messages on their way into Trash. A confirmed Empty Trash leaves them. */
 	arrivingCount: number;
 }
 
@@ -301,6 +319,15 @@ const isErasedByEmptyTrash = (
 	trashMailboxId: string,
 ): boolean =>
 	uidMailboxIdOf(message) === trashMailboxId && !awaitsOwnErase(message);
+
+/**
+ * Stands for exactly these messages, so that a yes about three messages never
+ * erases three others. Its length does not grow with their number.
+ */
+export const confirmationOf = (messageIds: readonly string[]): string => {
+	const hash = createHash("sha256").update([...messageIds].sort().join(" "));
+	return `${messageIds.length}-${hash.digest("hex").slice(0, 16)}`;
+};
 
 /**
  * Service for moving, copying, and deleting messages.
@@ -1200,8 +1227,8 @@ export class MessageMoveService {
 	};
 
 	/**
-	 * The messages an Empty Trash would erase now, so a caller can name them to
-	 * the person first. Changes nothing, and refuses as {@link emptyTrash} does.
+	 * What an Empty Trash would erase now, so a caller can ask the person about
+	 * it first. Changes nothing, and refuses as {@link emptyTrash} does.
 	 */
 	trashContents = async (accountId: string): Promise<TrashContents> => {
 		const { mailboxId } = requireTrashMailbox(
@@ -1210,11 +1237,13 @@ export class MessageMoveService {
 			accountId,
 		);
 		const rows = await this.messageService.listAllByMailbox(mailboxId);
+		const messageIds = rows
+			.filter((message) => isErasedByEmptyTrash(message, mailboxId))
+			.map(({ messageId }) => messageId);
 		return {
 			trashMailboxId: mailboxId,
-			messageIds: rows
-				.filter((message) => isErasedByEmptyTrash(message, mailboxId))
-				.map(({ messageId }) => messageId),
+			messageCount: messageIds.length,
+			confirmation: confirmationOf(messageIds),
 			arrivingCount: rows.filter(
 				(message) => uidMailboxIdOf(message) !== mailboxId,
 			).length,
@@ -1237,13 +1266,15 @@ export class MessageMoveService {
 	 * folder really does still hold them, and the second expunge finds nothing
 	 * to do.
 	 *
-	 * @param onlyMessageIds - The messages the person confirmed. Every other
-	 *   message stays, also one that reaches Trash before the worker runs.
+	 * @param confirmation - From {@link trashContents}: the messages the person
+	 *   agreed to erase. When Trash holds others by now, nothing changes and this
+	 *   throws {@link TrashChangedError}. Every other message stays, also one that
+	 *   reaches Trash before the worker runs.
 	 */
 	emptyTrash = async (
 		accountConfigId: string,
 		accountId: string,
-		onlyMessageIds?: readonly string[],
+		confirmation?: string,
 	): Promise<{ deletedCount: number }> => {
 		const trashMailbox = requireTrashMailbox(
 			await this.mailboxSpecialUseService.resolveTrashRole(accountId),
@@ -1270,9 +1301,10 @@ export class MessageMoveService {
 		// says so: its own MESSAGE_MOVE then reads the row as settled and returns
 		// without moving anything, and the worker's expunge binds that borrowed
 		// uid against whatever Trash really holds at it. Left as it stands, that
-		// move settles the row on its own, so the message is in Trash by the time
-		// the sweep reaches it and goes with the rest of this same press — only
-		// the count below is one short of what the sweep ends up removing.
+		// move settles the row on its own. With a confirmation the message then
+		// stays in Trash. Without one it goes with the rest of this same press when
+		// it is there by the time the sweep runs, and the count below is one short
+		// of what the sweep ends up removing.
 		//
 		// `uidMailboxIdOf`, the same question the sweep asks (#1217).
 		// The binding form reads `status` too, and `status` is exactly what this
@@ -1280,12 +1312,20 @@ export class MessageMoveService {
 		// disagreed the moment the mark landed.
 		//
 		// A message with a permanent delete of its own keeps that delete's mark.
-		const confirmed = onlyMessageIds && new Set(onlyMessageIds);
-		const candidates = rows.filter(
-			(message) =>
-				isErasedByEmptyTrash(message, trashMailbox.mailboxId) &&
-				(confirmed?.has(message.messageId) ?? true),
+		const candidates = rows.filter((message) =>
+			isErasedByEmptyTrash(message, trashMailbox.mailboxId),
 		);
+
+		// Compared with the read the marks below are taken from, so no message
+		// can slip in between.
+		const isConfirmed = confirmation !== undefined;
+		if (
+			isConfirmed &&
+			confirmation !==
+				confirmationOf(candidates.map(({ messageId }) => messageId))
+		) {
+			throw new TrashChangedError();
+		}
 
 		// Each mark is a transition off the row as it was just read
 		// (imap-mutations R3), not a blind write onto a snapshot. The rows are
@@ -1356,7 +1396,7 @@ export class MessageMoveService {
 		// Enqueue single event for worker to handle batch
 		const event: EmptyTrashEvent = {
 			type: "EMPTY_TRASH",
-			schemaVersion: confirmed
+			schemaVersion: isConfirmed
 				? CONFIRMED_EMPTY_TRASH_SCHEMA_VERSION
 				: PATHLESS_MUTATION_EVENT_SCHEMA_VERSION,
 			eventId: randomUUID(),
