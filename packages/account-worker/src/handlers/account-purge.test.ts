@@ -42,7 +42,7 @@ const baseDeps = (queue: RecordingQueue): ProcessPurgeFanoutDeps => ({
 		{ threadMessageId: "tm-1", messageId: "msg-1", mailboxId: "mbx-1" },
 		{ threadMessageId: "tm-2", messageId: "msg-2", mailboxId: "mbx-1" },
 	]),
-	queue: queue.grouped,
+	enqueueFinalize: (body) => queue.send({ body }),
 });
 
 describe("processAccountDataPurge", () => {
@@ -51,7 +51,6 @@ describe("processAccountDataPurge", () => {
 		await processAccountDataPurge(event, noopLogger, baseDeps(queue));
 
 		const finalize = queue.sent;
-		assert.ok(finalize.every((m) => m.groupId === "cfg-1"));
 		const kinds = finalize.map((m) => m.body.kind);
 		assert.deepEqual(kinds, ["subtrees", "container"]);
 		assert.equal(

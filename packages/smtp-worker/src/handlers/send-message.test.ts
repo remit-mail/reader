@@ -536,12 +536,22 @@ describe("handleSendMessage claims a message before it sends it (issue #1808)", 
 	it("settles `failed` from the dead letter what never got to its send", async () => {
 		const a = await arrange(w);
 
-		await handleDeadSendMessage(a.event, w.ctx);
+		await handleDeadSendMessage({ ...a.event, rowUpdatedAt: 1 }, w.ctx);
 
 		assert.deepEqual(w.requests, []);
 		const row = await outboxRow(w, a);
 		assert.equal(row.status, OutboxMessageStatus.failed);
 		assert.match(String(row.lastError), /was not sent/);
+	});
+
+	it("settles `unfiled` from the dead letter of an older version, which may have sent it", async () => {
+		const a = await arrange(w);
+
+		await handleDeadSendMessage(a.event, w.ctx);
+
+		const row = await outboxRow(w, a);
+		assert.equal(row.status, OutboxMessageStatus.unfiled);
+		assert.match(String(row.lastError), /may already have been delivered/);
 	});
 
 	it("leaves the claim to a worker that is still sending, whatever arrives meanwhile", async () => {

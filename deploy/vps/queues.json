@@ -49,15 +49,6 @@
 			"visibilityTimeoutSeconds": 60,
 			"deadLetter": { "name": "remit-account-finalize-dlq", "maxReceiveCount": 3 }
 		},
-		{
-			"name": "remit-account-purge-delete.fifo",
-			"fifo": true,
-			"visibilityTimeoutSeconds": 60,
-			"deadLetter": {
-				"name": "remit-account-purge-delete-dlq.fifo",
-				"maxReceiveCount": 3
-			}
-		},
 		{ "name": "remit-mailboxes-dlq.fifo", "fifo": true, "visibilityTimeoutSeconds": 60 },
 		{ "name": "remit-messages-dlq.fifo", "fifo": true, "visibilityTimeoutSeconds": 60 },
 		{ "name": "remit-flags-dlq.fifo", "fifo": true, "visibilityTimeoutSeconds": 60 },
@@ -71,11 +62,6 @@
 		},
 		{ "name": "remit-smtp-dlq-dlq", "visibilityTimeoutSeconds": 60 },
 		{ "name": "remit-account-fanout-dlq", "visibilityTimeoutSeconds": 60 },
-		{ "name": "remit-account-finalize-dlq", "visibilityTimeoutSeconds": 60 },
-		{
-			"name": "remit-account-purge-delete-dlq.fifo",
-			"fifo": true,
-			"visibilityTimeoutSeconds": 60
-		}
+		{ "name": "remit-account-finalize-dlq", "visibilityTimeoutSeconds": 60 }
 	]
 }

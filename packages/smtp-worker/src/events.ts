@@ -7,6 +7,8 @@ export interface BaseEvent {
 export interface SendMessageEvent extends BaseEvent {
 	type: "SEND_MESSAGE";
 	outboxMessageId: string;
+	/** The `updatedAt` of the row this job was ordered on. A job from before the field has none. */
+	rowUpdatedAt?: number;
 }
 
 export interface ProcessOutboxEvent extends BaseEvent {
