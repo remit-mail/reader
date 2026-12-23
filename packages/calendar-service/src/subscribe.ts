@@ -359,15 +359,13 @@ export const writeCalendarFeed = async (
 			write.unchanged += 1;
 			continue;
 		}
-		// ical.js reads a value when it is asked for, so one it can't read is a
-		// throw here, with that value in its message.
 		const put = await prepareCalendarObject(current, {
 			accountConfigId: target.accountConfigId,
 			calendarId: target.calendarId,
 			resourceName: resource.resourceName,
 			icalData: resource.icalData,
-		}).catch(() => null);
-		if (!put?.ok) {
+		});
+		if (!put.ok) {
 			write.skipped += 1;
 			continue;
 		}

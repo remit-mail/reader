@@ -56,6 +56,48 @@ describe("parseCalendar", () => {
 		);
 	});
 
+	it("refuses a time or a rule it can't read, and repeats none of it", async () => {
+		const start = "DTSTART:20260826T090000Z";
+		const weekly = "RRULE:FREQ=WEEKLY;COUNT=3";
+		const unreadable = [
+			["DTSTART:harbour"],
+			["DTSTART;VALUE=TEXT:harbour"],
+			[start, "DTEND:harbour"],
+			[start, "DURATION:harbour"],
+			[start, "RRULE:FREQ=WEEKLY;UNTIL=harbour"],
+			[start, "RRULE:FREQ=MONTHLY;BYYEARDAY=3"],
+			[start, "RDATE:harbour"],
+			[start, weekly, "EXDATE:20260902T090000Z,harbour"],
+			[
+				start,
+				weekly,
+				"END:VEVENT",
+				"BEGIN:VEVENT",
+				"UID:fixture@example.com",
+				"RECURRENCE-ID:20260902T090000Z",
+				"DTSTART:harbour",
+			],
+		];
+
+		for (const lines of unreadable) {
+			assert.deepEqual(await refusalCode(singleEvent(...lines)), {
+				code: "MalformedIcalendar",
+				message:
+					"the VEVENT has a date, a duration or a recurrence rule that can't be read",
+			});
+		}
+	});
+
+	it("reads an event whose unreadable value says nothing about when it is", async () => {
+		await parsed(
+			singleEvent(
+				"DTSTART:20260826T090000Z",
+				"CREATED:harbour",
+				"EXDATE:harbour",
+			),
+		);
+	});
+
 	it("refuses empty bytes as a value, naming nothing rather than crashing", async () => {
 		// A suggestion read out of prose carries no iCalendar at all, and the
 		// accept path reaches this with `""`. ical.js reads empty bytes as a

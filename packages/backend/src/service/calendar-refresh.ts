@@ -40,15 +40,6 @@ export const requestCalendarRefresh = async (
 	});
 };
 
-/**
- * The database's own error, without the query drizzle wraps it in: that one can
- * carry the parameters of the write, which are the events of the feed.
- */
-const rootCauseOf = (error: unknown): unknown =>
-	error instanceof Error && error.cause !== undefined
-		? rootCauseOf(error.cause)
-		: error;
-
 export interface SubscribedCalendarReads {
 	refreshed: number;
 	failed: number;
@@ -94,7 +85,7 @@ export const readSubscribedCalendars = async (
 			read(calendar).catch((error: unknown) => {
 				faults.push(
 					new Error(`Calendar ${calendar.calendarId} could not be stored`, {
-						cause: rootCauseOf(error),
+						cause: error,
 					}),
 				);
 				return false;

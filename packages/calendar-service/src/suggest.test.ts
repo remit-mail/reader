@@ -7,7 +7,7 @@ import {
 	CalendarSuggestionSource,
 	CalendarSuggestionState,
 } from "@remit/domain-enums";
-import { AMSTERDAM_VTIMEZONE, ical } from "./fixtures.js";
+import { AMSTERDAM_VTIMEZONE, ical, singleEvent } from "./fixtures.js";
 import { MemoryCalendarStore } from "./memory-store.js";
 import { projectSuggestion, recordCalendarSuggestion } from "./suggest.js";
 
@@ -136,6 +136,16 @@ describe("projectSuggestion", () => {
 
 		assert.equal(projected.ok, false);
 		assert.ok(!projected.ok && projected.error.code);
+	});
+
+	it("refuses an invitation whose length can't be read, not a throw", async () => {
+		const projected = await projectSuggestion(
+			singleEvent("DTSTART:20260826T090000Z", "DURATION:an hour or so"),
+			"UTC",
+		);
+
+		assert.ok(!projected.ok);
+		assert.equal(projected.error.code, "MalformedIcalendar");
 	});
 });
 

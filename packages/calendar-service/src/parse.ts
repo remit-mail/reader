@@ -1,5 +1,6 @@
 import ICAL from "ical.js";
 import { type CalendarResult, calendarFailure } from "./errors.js";
+import { hasRecurrence } from "./project.js";
 
 /** Components a VEVENT-only collection accepts at the top level of a resource. */
 const ACCEPTED_COMPONENTS = new Set(["vevent", "vtimezone"]);
@@ -48,6 +49,39 @@ export const readCalendarComponent = (
 				error instanceof Error ? error.message : "unreadable iCalendar data",
 			),
 	);
+
+/**
+ * Whether ical.js can read when the event happens.
+ *
+ * It parses a date, a duration or a rule only when it is asked for one, and
+ * throws at one it can't read, with the value in its message. Everything
+ * the projection and the expansion ask for is asked for here first. Only
+ * ical.js runs in the promise, so a rejection is about the event and never a
+ * fault of ours.
+ */
+const canReadTimes = (calendar: ParsedCalendar): Promise<boolean> => {
+	const { master, overrides } = calendar;
+	const recurs = hasRecurrence(calendar);
+	return new Promise<void>((resolve) => {
+		for (const component of [master, ...overrides]) {
+			const event = new ICAL.Event(component);
+			event.startDate.utcOffset();
+			event.endDate.utcOffset();
+		}
+		if (recurs) {
+			new ICAL.Event(master).iterator();
+			for (const name of ["rdate", "exdate"]) {
+				for (const property of master.getAllProperties(name)) {
+					for (const time of property.getValues()) time.utcOffset();
+				}
+			}
+		}
+		resolve();
+	}).then(
+		() => true,
+		() => false,
+	);
+};
 
 /**
  * Reads and validates a VCALENDAR carrying exactly one event.
@@ -126,13 +160,18 @@ export const parseCalendar = async (
 		return calendarFailure("MissingDtStart", "the VEVENT declares no DTSTART");
 	}
 
-	return {
-		ok: true,
-		value: {
-			component,
-			master,
-			overrides: events.filter((event) => event.hasProperty("recurrence-id")),
-			uid,
-		},
+	const calendar: ParsedCalendar = {
+		component,
+		master,
+		overrides: events.filter((event) => event.hasProperty("recurrence-id")),
+		uid,
 	};
+	if (!(await canReadTimes(calendar))) {
+		return calendarFailure(
+			"MalformedIcalendar",
+			"the VEVENT has a date, a duration or a recurrence rule that can't be read",
+		);
+	}
+
+	return { ok: true, value: calendar };
 };

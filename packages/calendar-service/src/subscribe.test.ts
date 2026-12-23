@@ -495,6 +495,34 @@ describe("writeCalendarFeed", () => {
 			["Kept"],
 		);
 	});
+
+	it("fails on a fault of its own and keeps every event", async () => {
+		const { store, collection } = await subscribed();
+		await writeFeed(store, collection, GOOGLE_FEED, 1_000);
+		const before = await drawn(store, collection);
+		const calendars = store.repos.calendarCollection;
+		const { findByUrlSegment } = calendars;
+		calendars.findByUrlSegment = async () => ({
+			...collection,
+			get timezone(): string {
+				throw new Error("a fault of ours");
+			},
+		});
+
+		await assert.rejects(
+			writeFeed(
+				store,
+				collection,
+				GOOGLE_FEED.replaceAll("SUMMARY:", "SUMMARY:Changed "),
+				2_000,
+			),
+			/a fault of ours/,
+		);
+
+		calendars.findByUrlSegment = findByUrlSegment;
+		assert.notEqual(before.length, 0);
+		assert.deepEqual(await drawn(store, collection), before);
+	});
 });
 
 describe("refreshCalendarSubscription", () => {

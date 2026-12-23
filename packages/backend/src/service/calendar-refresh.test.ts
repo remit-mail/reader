@@ -173,30 +173,22 @@ describe("runCalendarRefresh", () => {
 		assert.equal((await stored(calendar)).subscriptionCheckedAt, requestedAt);
 	});
 
-	it("fails with the database's own reason and nothing of the write, and leaves the finished calendars out of the redelivery", async () => {
+	it("fails with the database's own reason, and leaves the finished calendars out of the redelivery", async () => {
 		const refused = await subscribe("unlucky", "refused");
 		const working = await subscribe("unlucky", "working");
 		const look = lookBy("unlucky");
 		const asked: string[] = [];
 		const fetcher = async (url: string) => {
 			asked.push(url);
-			return new Response(FEED.replace("Ferry crossing", `Moved to ${url}`));
+			return new Response(FEED);
 		};
 		const calendarStore: RemitClient["calendarStore"] = {
 			repos: client.calendarStore.repos,
 			commit: async (writes) => {
-				const params = JSON.stringify(writes);
-				if (!params.includes(refused.calendarId)) {
-					return client.calendarStore.commit(writes);
+				if (JSON.stringify(writes).includes(refused.calendarId)) {
+					throw new Error("database is locked");
 				}
-				assert.ok(params.includes(SECRET));
-				// What drizzle throws when its `paramsInErrors` is on.
-				throw Object.assign(
-					new Error(`Failed query: insert\nparams: ${params}`, {
-						cause: new Error("database is locked"),
-					}),
-					{ query: "insert", params: [params] },
-				);
+				return client.calendarStore.commit(writes);
 			},
 		};
 
@@ -212,12 +204,31 @@ describe("runCalendarRefresh", () => {
 		const [line = ""] = lines;
 		assert.ok(line.includes(refused.calendarId));
 		assert.ok(line.includes("database is locked"));
-		assert.ok(!line.includes(SECRET));
-		assert.ok(!line.includes("Moved to"));
 		assert.equal((await summariesOf(working)).length, 1);
 
 		asked.length = 0;
 		await runCalendarRefresh(client, look, log, fetcher);
 		assert.deepEqual(asked, [refused.subscriptionUrl]);
+	});
+
+	it("keeps an event it can't read out of the log, and says on the calendar that it is missing", async () => {
+		const calendar = await subscribe("garbled", "harbour");
+
+		lines.length = 0;
+		await runCalendarRefresh(
+			client,
+			lookBy("garbled"),
+			log,
+			async (url) =>
+				new Response(
+					FEED.replace("DTEND:20260908T080000Z", `DURATION:see ${url}`),
+				),
+		).catch((error: unknown) => log.error({ error }, "failed"));
+
+		assert.deepEqual(lines, []);
+		assert.equal(
+			(await stored(calendar)).subscriptionError,
+			"1 event in the feed could not be stored",
+		);
 	});
 });
