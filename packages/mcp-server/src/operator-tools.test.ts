@@ -20,6 +20,7 @@ import { MCP_OPERATOR_SCOPE } from "./auth/scopes.js";
 import type { McpDeps } from "./deps.js";
 import { createOperatorClient } from "./operator-client.js";
 import { createMcpHandler } from "./server.js";
+import { callTool } from "./test-call-tool.js";
 
 const ORIGIN = "https://operator.remit.test";
 const PASSWORD = "correct horse battery staple";
@@ -45,8 +46,6 @@ const config: ApiConfig = {
 	textMemoryBytes: 256 * 1024 * 1024,
 };
 
-type ToolResult = { isError?: boolean; content: { text: string }[] };
-
 let directory: PeopleAdmin;
 let dir: string;
 let callerId: string;
@@ -58,28 +57,9 @@ const rpcWith = async (
 	name: string,
 	args: Record<string, unknown> = {},
 ): Promise<unknown> => {
-	const response = await mcpHandler(
-		new Request("https://mcp.remit.test/mcp", {
-			method: "POST",
-			headers: {
-				"content-type": "application/json",
-				accept: "application/json, text/event-stream",
-			},
-			body: JSON.stringify({
-				jsonrpc: "2.0",
-				id: 1,
-				method: "tools/call",
-				params: { name, arguments: args },
-			}),
-		}),
-	);
-	const body = (await response.json()) as {
-		result?: ToolResult;
-		error?: { code: number; message: string };
-	};
-	assert.ok(body.result, body.error?.message ?? "tool call failed");
-	assert.notEqual(body.result.isError, true, body.result.content[0]?.text);
-	return JSON.parse(body.result.content[0]?.text ?? "null");
+	const result = await callTool(mcpHandler, name, args);
+	assert.notEqual(result.isError, true, result.content[0]?.text);
+	return JSON.parse(result.content[0]?.text ?? "null");
 };
 
 const rpc = (name: string, args: Record<string, unknown> = {}) =>
@@ -165,6 +145,22 @@ describe("the operator tools over sqlite dependencies", () => {
 		await rpc("enable_person", { userId: target.userId });
 		await rpc("sign_out_person", { userId: target.userId });
 		await rpc("list_audit");
+	});
+
+	it("names the field the API refuses, and not the key sent beside it", async () => {
+		const result = await callTool(handler, "set_classification_default", {
+			presetId: ClassificationPresetId.Local,
+			model: "model",
+			baseUrl: "http://localhost:11434/v1",
+			apiKey: "key-that-stays-private",
+			enabled: true,
+			dailyLimit: 2 ** 31,
+		});
+		assert.equal(result.isError, true);
+		assert.equal(
+			result.content[0]?.text,
+			'invalid_request: Invalid request: /requestBody/dailyLimit: must match format "int32"',
+		);
 	});
 
 	it("maps every tool to its generated API request", async () => {
