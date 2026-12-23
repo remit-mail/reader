@@ -121,12 +121,17 @@ const caller = (): HandlerContext<QueueName> => ({
 const requestContext = (
 	request: {
 		params?: Record<string, string>;
+		query?: Record<string, unknown>;
 		requestBody?: unknown;
 	},
 	requestBody?: unknown,
 ): Context =>
 	({
-		request: requestBody === undefined ? request : { ...request, requestBody },
+		request: {
+			query: {},
+			...request,
+			...(requestBody !== undefined && { requestBody }),
+		},
 	}) as unknown as Context;
 
 type OutboxHandler = OperationHandler<OperationIds, "smtp">;
@@ -645,5 +650,42 @@ describe("sending from an account with mail off (#1181)", () => {
 		);
 
 		assertRefusal(response);
+	});
+});
+
+describe("sending a forward that has nothing of its original in it", () => {
+	it("answers 400 with the id of the original, and queues it when the send says so", async () => {
+		await installClient();
+		const missingOriginalId = "a".repeat(25);
+		const draft = await createDraft(
+			requestContext(
+				{},
+				{
+					accountId: ACCOUNT_ID,
+					toAddresses: ["recipient@example.com"],
+					missingOriginalId,
+				},
+			),
+			caller(),
+		);
+		assert.equal(draft.missingOriginalId, missingOriginalId);
+		const params = { outboxMessageId: String(draft.outboxMessageId) };
+
+		const refused = await respond(() =>
+			sendMessage(requestContext({ params }), caller()),
+		);
+		assert.equal(refused.statusCode, 400);
+		assert.deepEqual(JSON.parse(refused.body), {
+			code: "forward_original_missing",
+			message:
+				"Nothing of the forwarded mail is in this draft, so it was not sent.",
+			details: { messageId: missingOriginalId },
+		});
+
+		const sent = await sendMessage(
+			requestContext({ params, query: { withoutOriginal: true } }),
+			caller(),
+		);
+		assert.equal(sent.status, "queued");
 	});
 });

@@ -322,6 +322,53 @@ describe("sending over MCP", () => {
 			);
 		}
 	});
+
+	describe("a forward that has nothing of its original in it", () => {
+		const forward = async () => {
+			const { outboxMessageId } = await outgoing(OutboxMessageStatus.draft);
+			await store.outboxMessage.update(accountConfigId, outboxMessageId, {
+				missingOriginalId: messageId,
+			});
+			sends.sent.length = 0;
+			return outboxMessageId;
+		};
+
+		it("stays refused after new text, and goes out once null says the original is in it", async () => {
+			const outboxMessageId = await forward();
+
+			const edited = await answerOf(
+				call("update_outbox_message", { outboxMessageId, textBody: "FYI" }),
+			);
+			assert.equal(edited.missingOriginalId, messageId);
+			assert.match(
+				await refusalOf(call("send_outbox_message", { outboxMessageId })),
+				/Nothing of the forwarded mail is in this draft/,
+			);
+			assert.deepEqual(sends.sent, []);
+
+			const quoted = await answerOf(
+				call("update_outbox_message", {
+					outboxMessageId,
+					textBody: "FYI\n\n> Thursday?",
+					missingOriginalId: null,
+				}),
+			);
+			assert.equal(quoted.missingOriginalId, undefined);
+			await answerOf(call("send_outbox_message", { outboxMessageId }));
+			assert.equal(sends.sent.length, 1);
+		});
+
+		it("goes out without it when the person chose that", async () => {
+			const outboxMessageId = await forward();
+
+			const sent = await answerOf(
+				call("send_outbox_message", { outboxMessageId, withoutOriginal: true }),
+			);
+
+			assert.equal(sent.status, OutboxMessageStatus.queued);
+			assert.equal(sends.sent.length, 1);
+		});
+	});
 });
 
 describe("attaching a file larger than one call takes", () => {

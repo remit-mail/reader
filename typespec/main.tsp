@@ -1366,7 +1366,7 @@ namespace RemitApi {
 
   @route("/outbox")
   namespace OutboxOperations {
-    @doc("Create a new outbox message (draft or send immediately). A send-immediately create from an account whose syncedServices leave out Mail is refused with 400 `mail_sync_off`.")
+    @doc("Create a new outbox message (draft or send immediately). A send-immediately create from an account whose syncedServices leave out Mail is refused with 400 `mail_sync_off`, and one with a `missingOriginalId` with 400 `forward_original_missing`.")
     @extension("x-amazon-apigateway-integration", APIGatewayIntegration)
     @post
     op createOutboxMessage(@body input: CreateOutboxMessageInput):
@@ -1417,11 +1417,17 @@ namespace RemitApi {
       | ForbiddenError
       | UnauthorizedError;
 
-    @doc("Queue a draft message for sending. A draft on an account whose syncedServices leave out Mail is refused with 400 `mail_sync_off`, and stays a draft.")
+    @doc("Queue a draft message for sending. A draft on an account whose syncedServices leave out Mail is refused with 400 `mail_sync_off`, and one with a `missingOriginalId` with 400 `forward_original_missing` unless `withoutOriginal` is true. A refused draft stays a draft.")
     @extension("x-amazon-apigateway-integration", APIGatewayIntegration)
     @post
     @route("/send")
-    op sendOutboxMessage(@path outboxMessageId: UUID):
+    op sendOutboxMessage(
+      @path outboxMessageId: UUID,
+
+      @doc("Send a forward although nothing of its original is in it. Default: false")
+      @query(#{ explode: true })
+      withoutOriginal?: boolean,
+    ):
       | OutboxMessageResponse
       | ValidationError
       | NotFoundError

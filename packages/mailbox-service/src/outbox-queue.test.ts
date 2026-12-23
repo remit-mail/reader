@@ -18,7 +18,11 @@ import type {
 	OutboxAttachmentItem,
 	OutboxMessageItem,
 } from "@remit/data-ports";
-import { BadRequestError, MailSyncOffError } from "@remit/data-ports/errors";
+import {
+	BadRequestError,
+	ForwardOriginalMissingError,
+	MailSyncOffError,
+} from "@remit/data-ports/errors";
 import {
 	type RecordingQueue,
 	recordingQueue,
@@ -53,6 +57,7 @@ interface Harness {
 	queue: RecordingQueue;
 	created: number;
 	statusWrites: string[];
+	writes: Partial<OutboxMessageItem>[];
 }
 
 const createHarness = (
@@ -67,6 +72,7 @@ const createHarness = (
 		queue: recordingQueue(),
 		created: 0,
 		statusWrites: [],
+		writes: [],
 	};
 
 	const outboxMessageService = {
@@ -79,10 +85,11 @@ const createHarness = (
 			_configId: string,
 			_id: string,
 			_expected: OutboxMessageItem["status"],
-			input: { status?: OutboxMessageItem["status"] },
+			input: Partial<OutboxMessageItem>,
 		) => {
+			harness.writes.push(input);
 			if (input.status) harness.statusWrites.push(input.status);
-			return draft(input as Partial<OutboxMessageItem>);
+			return draft(input);
 		},
 	} as unknown as IOutboxMessageRepository;
 
@@ -277,6 +284,70 @@ describe("OutboxQueueService and an account with mail off", () => {
 		await harness.service.send(ACCOUNT_CONFIG_ID, OUTBOX_MESSAGE_ID);
 
 		assert.equal(harness.queue.sent.length, 1);
+	});
+});
+
+describe("OutboxQueueService and a forward without its original", () => {
+	const missingOriginalId = "msg-original";
+	const refusesWithTheOriginal = (error: unknown): boolean => {
+		assert.ok(error instanceof ForwardOriginalMissingError);
+		assert.equal(error.statusCode, 400);
+		assert.deepEqual(error.publicApiError, {
+			code: "forward_original_missing",
+			details: { messageId: missingOriginalId },
+		});
+		return true;
+	};
+
+	it("refuses to queue the draft and leaves it a draft", async () => {
+		const harness = createHarness(draft({ missingOriginalId }));
+
+		await assert.rejects(
+			() => harness.service.send(ACCOUNT_CONFIG_ID, OUTBOX_MESSAGE_ID),
+			refusesWithTheOriginal,
+		);
+
+		assert.deepEqual(harness.writes, []);
+		assert.deepEqual(harness.queue.sent, []);
+	});
+
+	it("queues it when the send says so, and keeps the field", async () => {
+		const harness = createHarness(draft({ missingOriginalId }));
+
+		await harness.service.send(
+			ACCOUNT_CONFIG_ID,
+			OUTBOX_MESSAGE_ID,
+			"Send",
+			true,
+		);
+
+		assert.deepEqual(harness.writes, [{ status: OutboxMessageStatus.queued }]);
+		assert.equal(harness.queue.sent.length, 1);
+	});
+
+	it("queues a failed one again without asking", async () => {
+		const harness = createHarness(
+			draft({ missingOriginalId, status: OutboxMessageStatus.failed }),
+		);
+
+		await harness.service.send(ACCOUNT_CONFIG_ID, OUTBOX_MESSAGE_ID);
+
+		assert.equal(harness.queue.sent.length, 1);
+	});
+
+	it("refuses a send-immediately create before writing a row", async () => {
+		const harness = createHarness(draft({}));
+
+		await assert.rejects(
+			() =>
+				harness.service.createAndSend(
+					sendInput({ toAddresses: ["them@example.com"], missingOriginalId }),
+				),
+			refusesWithTheOriginal,
+		);
+
+		assert.equal(harness.created, 0);
+		assert.deepEqual(harness.queue.sent, []);
 	});
 });
 
