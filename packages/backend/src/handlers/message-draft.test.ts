@@ -470,7 +470,7 @@ describe("a draft that cannot be made", () => {
 	});
 
 	it("is refused only for a text whose quote needs more memory than the server has", async () => {
-		const config = testApiConfig({ textMemoryBytes: 1024 * 1024 });
+		const config = testApiConfig({ textMemoryBytes: 2 * 1024 * 1024 });
 		const statuses = [];
 		for (const character of ["a", '"']) {
 			const messageId = await arrive(
