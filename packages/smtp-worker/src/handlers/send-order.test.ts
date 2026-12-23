@@ -179,11 +179,19 @@ const message = () => ({
 	textBody: "Hello Bob",
 });
 
+/** A forward that has nothing of its original in it. */
+const forward = () => ({ ...message(), missingOriginalId: "original" });
+
 /** Each way to send, as what is there before it and what the person sets off. */
 const WAYS: Record<string, () => Promise<Send>> = {
 	send: async () => {
 		const draft = await w.service().createDraft(message());
 		return (service) => service.send(ACCOUNT_CONFIG_ID, draft.outboxMessageId);
+	},
+	"send without the original": async () => {
+		const { outboxMessageId } = await w.service().createDraft(forward());
+		return (service) =>
+			service.send(ACCOUNT_CONFIG_ID, outboxMessageId, "Send", true);
 	},
 	createAndSend: async () => (service) => service.createAndSend(message()),
 	createAndSendScheduled: async () => (service) =>
@@ -282,6 +290,52 @@ for (const [way, prepare] of Object.entries(WAYS)) {
 		});
 	});
 }
+
+describe("a forward that has nothing of its original in it", () => {
+	const saved = async (): Promise<string> =>
+		(await w.service().createDraft(forward())).outboxMessageId;
+	const isRefused = { name: "ForwardOriginalMissingError" };
+
+	it("has no job after a refused send, and goes out once when the person chose that", async () => {
+		const id = await saved();
+
+		await assert.rejects(w.service().send(ACCOUNT_CONFIG_ID, id), isRefused);
+		assert.deepEqual(w.jobs, []);
+		await w.deliver();
+		assert.equal(w.mails(), 0);
+		assert.equal((await w.row())?.status, OutboxMessageStatus.draft);
+
+		await w.service().send(ACCOUNT_CONFIG_ID, id, "Send", true);
+		assert.equal(w.jobs.length, 1);
+		await w.deliver();
+		assert.equal(w.mails(), 1);
+		assert.equal((await w.row())?.status, OutboxMessageStatus.sent);
+	});
+
+	it("has no job and no row after a refused create", async () => {
+		await assert.rejects(w.service().createAndSend(forward()), isRefused);
+
+		assert.deepEqual(w.jobs, []);
+		assert.equal(await w.row(), undefined);
+	});
+
+	it("does not go out when the original goes missing while Send is pressed", async () => {
+		const { outboxMessageId } = await w.service().createDraft(message());
+		const edit = () =>
+			w.service().updateDraft(ACCOUNT_CONFIG_ID, outboxMessageId, {
+				missingOriginalId: "original",
+			});
+
+		await assert.rejects(
+			w.service(edit).send(ACCOUNT_CONFIG_ID, outboxMessageId),
+			/was not sent/,
+		);
+		await w.deliver();
+
+		assert.equal(w.mails(), 0);
+		assert.equal((await w.row())?.status, OutboxMessageStatus.draft);
+	});
+});
 
 describe("a job that was ordered on a row that has changed since", () => {
 	const draft = () => w.service().createDraft(message());

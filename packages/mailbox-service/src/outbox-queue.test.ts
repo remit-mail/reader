@@ -269,6 +269,7 @@ describe("OutboxQueueService and a forward without its original", () => {
 				outboxAttachmentService: store.outboxAttachment,
 				storage: store.storage(),
 			}),
+			outboxSchedulingPartService: store.outboxSchedulingPart,
 			accountService: store.account,
 			queue,
 		});
@@ -349,6 +350,19 @@ describe("OutboxQueueService and a forward without its original", () => {
 		await service.updateDraft(account.accountConfigId, id, {
 			textBody: "FYI",
 		});
+
+		await assert.rejects(send(id), refusesWithTheOriginal);
+
+		await assertStored(id, OutboxMessageStatus.draft);
+		assert.deepEqual(queue.sent, []);
+	});
+
+	it("still refuses it after a change of account", async () => {
+		const { outboxMessageId: id } = await service.updateDraft(
+			account.accountConfigId,
+			await savedForward(),
+			{ sender: { accountId: "acc-other", fromAddress: "other@example.com" } },
+		);
 
 		await assert.rejects(send(id), refusesWithTheOriginal);
 
