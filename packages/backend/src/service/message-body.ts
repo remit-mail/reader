@@ -4,7 +4,6 @@ import {
 	MessageTextPendingError,
 	UnrecoverableBodyError,
 } from "@remit/data-ports/errors";
-import { costOf } from "@remit/data-ports/memory";
 import { renderablePart } from "@remit/data-ports/message-parts";
 import { logger } from "@remit/logger";
 import {
@@ -80,38 +79,10 @@ export const backfillMessageBody = async (
 		.finally(() => scope.disconnect());
 };
 
-/**
- * What a text costs in memory on its way to an answer, measured on Node 26 with
- * markup made to be expensive. A byte costs four: the stored part, the string
- * and the answer. A control character is six bytes in JSON, held twice. Turning
- * HTML into something else builds an object for every tag, attribute, word and
- * entity. A quote is read as written: `buildQuotedBlock` counts what it takes to
- * make, and the draft what it takes to answer.
- */
+/** What a byte of a stored part costs: the part itself, and a string of it. */
 const BYTE_COST = 4;
-const CONTROL_COST = 12;
-const CONVERSION_COST = {
-	AsWritten: { tag: 0, attribute: 0, word: 0, escaped: 0 },
-	HtmlToText: { tag: 260, attribute: 160, word: 20, escaped: 0 },
-};
 
-export interface TextUse {
-	conversion: keyof typeof CONVERSION_COST;
-	/** The memory the host has for one text. */
-	memoryBytes: number;
-}
-
-const memoryNeeded = (
-	text: string,
-	conversion: TextUse["conversion"],
-): number =>
-	costOf(text, {
-		any: BYTE_COST,
-		control: CONTROL_COST,
-		...CONVERSION_COST[conversion],
-	});
-
-const tooLargeForHost = () =>
+export const tooLargeForHost = () =>
 	new UnrecoverableBodyError(
 		"This message is too large for this server: reading its text takes more memory than the server has for it.",
 	);
@@ -225,7 +196,7 @@ export const describedText = async (
  * A message whose text can be read, with its description and the way to read its
  * parts, decoded and whole. Fetches and repairs what storage does not hold.
  * Throws 409 only while a later request can succeed, and 422 once none can,
- * which includes a text that needs more memory than the host has for it.
+ * which includes a part that takes more memory than the host has for a text.
  */
 export const openMessageText = async (
 	client: BodyClient,
@@ -234,7 +205,10 @@ export const openMessageText = async (
 	messageId: string,
 ): Promise<{
 	description: Description;
-	read: (partPaths: readonly string[], use: TextUse) => Promise<string[]>;
+	read: (
+		partPaths: readonly string[],
+		memoryBytes: number,
+	) => Promise<string[]>;
 }> => {
 	const description = await withFetchedBody(
 		client,
@@ -246,7 +220,7 @@ export const openMessageText = async (
 	if (!message.bodyStorageKey) throw new MessageTextPendingError(messageId);
 	return {
 		description,
-		read: async (partPaths, { conversion, memoryBytes }) => {
+		read: async (partPaths, memoryBytes) => {
 			const read = await readTexts(
 				client,
 				accountConfigId,
@@ -257,13 +231,6 @@ export const openMessageText = async (
 			);
 			switch (read.state) {
 				case "Ready":
-					if (
-						read.texts.some(
-							(text) => memoryNeeded(text, conversion) > memoryBytes,
-						)
-					) {
-						throw tooLargeForHost();
-					}
 					return read.texts;
 				case "Pending":
 					throw new MessageTextPendingError(messageId);

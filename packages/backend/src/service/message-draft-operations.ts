@@ -150,10 +150,7 @@ export const createMessageDraftFor = async (
 		);
 	}
 	const [text] = part
-		? await read([part.partPath], {
-				conversion: "AsWritten",
-				memoryBytes: config.textMemoryBytes,
-			})
+		? await read([part.partPath], config.textMemoryBytes)
 		: [];
 	const quoted =
 		part &&
