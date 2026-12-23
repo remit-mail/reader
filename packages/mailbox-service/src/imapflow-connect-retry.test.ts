@@ -140,23 +140,29 @@ describe("ImapFlowConnection.connect() retry policy", () => {
 });
 
 describe("ImapFlowConnection.readFolderIdentity() on the open folder", () => {
-	it("fails before it asks for the counts when the server refuses the refresh (#1766)", async () => {
-		const { port, state } = await imapServer({
-			LOGIN: "TAG OK done",
-			LIST: '* LIST () "/" Old\r\nTAG OK done',
-			EXAMINE:
-				"* 0 EXISTS\r\n* OK [UIDVALIDITY 7] ok\r\nTAG OK [READ-ONLY] done",
-			NOOP: "TAG NO not now",
-			STATUS: "* STATUS Old (MESSAGES 0 UIDVALIDITY 7)\r\nTAG OK done",
-		});
-		const connection = connectionTo(port);
-		await connection.connect();
-		await connection.openBox("Old");
+	// imapflow resolves a NO with the second text, for any command.
+	for (const refusal of [
+		"not now",
+		"Some of the requested messages no longer exist",
+	]) {
+		it(`fails before it asks for the counts when the server answers the refresh with NO ${refusal} (#1766)`, async () => {
+			const { port, state } = await imapServer({
+				LOGIN: "TAG OK done",
+				LIST: '* LIST () "/" Old\r\nTAG OK done',
+				EXAMINE:
+					"* 0 EXISTS\r\n* OK [UIDVALIDITY 7] ok\r\nTAG OK [READ-ONLY] done",
+				NOOP: `TAG NO ${refusal}`,
+				STATUS: "* STATUS Old (MESSAGES 0 UIDVALIDITY 7)\r\nTAG OK done",
+			});
+			const connection = connectionTo(port);
+			await connection.connect();
+			await connection.openBox("Old");
 
-		await assert.rejects(connection.readFolderIdentity("Old"), {
-			responseStatus: "NO",
+			await assert.rejects(connection.readFolderIdentity("Old"));
+			assert.ok(state.commands.includes("NOOP"));
+			assert.ok(!state.commands.includes("STATUS"));
+			// The connection still takes commands.
+			await connection.openBox("Old", true, true);
 		});
-		assert.ok(state.commands.includes("NOOP"));
-		assert.ok(!state.commands.includes("STATUS"));
-	});
+	}
 });

@@ -167,9 +167,16 @@ export const convertSearchCriteria = (
 	return result;
 };
 
-/** imapflow's own way to send a command. It throws on NO and BAD, and has no type. */
+/**
+ * imapflow's own way to send a command, which has no type. It throws on NO and
+ * BAD, except on a NO that says some messages no longer exist: it takes that for
+ * a partial FETCH, whatever the command was, and resolves.
+ */
 interface ImapExec {
-	exec(command: string, attributes: []): Promise<{ next: () => void }>;
+	exec(
+		command: string,
+		attributes: [],
+	): Promise<{ response: { command: string }; next: () => void }>;
 }
 
 /**
@@ -1297,6 +1304,9 @@ export class ImapFlowConnection {
 		if (this.currentMailbox === mailboxPath) {
 			const refreshed = await (client as ImapFlow & ImapExec).exec("NOOP", []);
 			refreshed.next();
+			if (refreshed.response.command.toUpperCase() !== "OK") {
+				throw new Error(`The mail server refused to refresh ${mailboxPath}`);
+			}
 		}
 
 		const status = await client.status(mailboxPath, query);
