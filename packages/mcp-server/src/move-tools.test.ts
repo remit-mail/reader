@@ -57,7 +57,7 @@ beforeEach(async () => {
 
 	const { client } = mine;
 	deps = {
-		apiConfig: undefined as never,
+		apiConfig: { publicOrigin: "https://mail.example.com" } as never,
 		calendarClient: () => undefined as never,
 		client,
 		logger: silentLog,
@@ -170,10 +170,15 @@ describe("trash_messages", () => {
 			messageIds: [fresh.messageId, trashed.messageId],
 		});
 
-		assert.deepEqual(result, {
-			trashed: 1,
-			alreadyInTrash: [trashed.messageId],
-		});
+		assert.equal(result.trashed, 1);
+		assert.deepEqual(result.alreadyInTrash, [trashed.messageId]);
+		assert.deepEqual(result.undo, [
+			{
+				messageIds: [fresh.messageId],
+				fromMailboxId: inbox.mailboxId,
+				toMailboxId: trash.mailboxId,
+			},
+		]);
 		const kept = await mine.row(trashed.messageId);
 		assert.equal(kept?.mailboxId, trash.mailboxId);
 		assert.equal(kept?.uid, trashed.uid);

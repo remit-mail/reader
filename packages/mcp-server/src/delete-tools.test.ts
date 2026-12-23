@@ -66,7 +66,7 @@ beforeEach(async () => {
 
 	const { client } = mine;
 	deps = {
-		apiConfig: undefined as never,
+		apiConfig: { publicOrigin: "https://mail.example.com" } as never,
 		calendarClient: () => undefined as never,
 		client,
 		logger: silentLog,
