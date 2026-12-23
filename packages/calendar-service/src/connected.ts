@@ -1,0 +1,180 @@
+import type {
+	AccountItem,
+	CalendarChangeItem,
+	CalendarCollectionItem,
+	CalendarObjectItem,
+	CalendarWrite,
+	DeleteCalendarObjectWrite,
+	PutCalendarChangeInput,
+	PutCalendarObjectWrite,
+} from "@remit/data-ports";
+import { deriveCalendarObjectId } from "@remit/data-ports/id";
+import {
+	AccountService,
+	CalendarChangeKind,
+	CalendarChangeState,
+	CalendarSource,
+} from "@remit/domain-enums";
+import { type CalendarResult, calendarFailure } from "./errors.js";
+import type { ParsedCalendar } from "./parse.js";
+import { calendarAddressOf, organizerOf } from "./participation.js";
+import { eventPartOf } from "./scope.js";
+
+export const isConnected = ({
+	source,
+}: Pick<CalendarCollectionItem, "source">): boolean =>
+	source === CalendarSource.Connected;
+
+/**
+ * The addresses that are the reader in a calendar. At a provider the calendar
+ * itself organizes an event and answers an invitation, so in a connected one it
+ * is the calendar's own address, whatever other accounts the person has.
+ */
+export const selfIn = (
+	collection: Pick<CalendarCollectionItem, "source" | "remoteCalendarId">,
+	self: ReadonlySet<string>,
+): ReadonlySet<string> =>
+	isConnected(collection)
+		? new Set([calendarAddressOf(collection.remoteCalendarId)])
+		: self;
+
+/**
+ * Whether an event sits in a connected calendar that isn't its organizer. Such
+ * an event takes the person's answer and a delete, and no other edit. One
+ * without an organizer is the calendar's own.
+ */
+export const organizedElsewhere = (
+	collection: Pick<CalendarCollectionItem, "source" | "remoteCalendarId">,
+	{ master }: Pick<ParsedCalendar, "master">,
+): boolean => {
+	if (!isConnected(collection)) return false;
+	const organizer = organizerOf(master);
+	return (
+		organizer !== "" &&
+		organizer !== calendarAddressOf(collection.remoteCalendarId)
+	);
+};
+
+/**
+ * A connected calendar in the place of the account that organizes its events
+ * and answers for the person. It can always send: the provider does that.
+ */
+export const calendarAsAccount = ({
+	accountId,
+	remoteCalendarId,
+}: Pick<CalendarCollectionItem, "accountId" | "remoteCalendarId">): Pick<
+	AccountItem,
+	"accountId" | "email" | "syncedServices"
+> => ({
+	accountId,
+	email: remoteCalendarId,
+	syncedServices: [AccountService.Mail],
+});
+
+export interface ConnectedEdit {
+	collection: CalendarCollectionItem;
+	/** The event as it was read. Null for a new one. */
+	object: CalendarObjectItem | null;
+	/** The open change of the event as it was read. */
+	open: CalendarChangeItem | null;
+	write: PutCalendarObjectWrite | DeleteCalendarObjectWrite;
+	kind: CalendarChangeItem["kind"];
+	/** The date the edit is for. Empty for a single event or a whole series. */
+	recurrenceId: string;
+	changeId: string;
+}
+
+export interface PlannedConnectedEdit {
+	writes: CalendarWrite[];
+	/** Null when the provider has nothing of the event, so there is nothing to send. */
+	change: PutCalendarChangeInput | null;
+}
+
+/**
+ * The one commit that stores an edit in a connected calendar together with the
+ * change the provider still has to get. It holds only while the calendar, the
+ * event and its open change are as they were read.
+ *
+ * One event has one open change. A second edit of the same part goes into it,
+ * from the same starting point and with a write that is on its way. An edit of
+ * another part waits for it, and so does every edit while the change waits for
+ * the person. Only the delete of the whole event takes its place at once.
+ */
+export const planConnectedEdit = async ({
+	collection,
+	object,
+	open,
+	write,
+	kind,
+	recurrenceId,
+	changeId,
+}: ConnectedEdit): Promise<CalendarResult<PlannedConnectedEdit>> => {
+	const { accountConfigId, calendarId } = collection;
+	const calendarObjectId =
+		write.kind === "DeleteObject"
+			? write.calendarObjectId
+			: deriveCalendarObjectId(calendarId, write.object.resourceName);
+	const samePart = open?.recurrenceId === recurrenceId;
+	const isPending = open?.state === CalendarChangeState.Pending;
+	if (open && write.kind === "PutObject" && !(samePart && isPending)) {
+		return calendarFailure(
+			"ChangeOpen",
+			"Another change of this event comes first.",
+		);
+	}
+
+	const partOf = (icalData: string) =>
+		eventPartOf(icalData, collection.timezone, recurrenceId);
+	const seen = object
+		? await partOf(object.icalData)
+		: { ok: true as const, value: "" };
+	if (!seen.ok) return seen;
+	// A change that waits for the person shows the provider's version, so that is
+	// what they saw. Unless the provider has none: then it stays a new event.
+	const startsAt =
+		open && samePart && (isPending || open.baseIcalData === "")
+			? open.baseIcalData
+			: seen.value;
+	const left =
+		kind === CalendarChangeKind.Put && write.kind === "PutObject"
+			? await partOf(write.object.icalData)
+			: { ok: true as const, value: "" };
+	if (!left.ok) return left;
+
+	const attempt = samePart ? open?.attempt : undefined;
+	const change: PutCalendarChangeInput = {
+		calendarObjectId,
+		calendarId,
+		accountConfigId,
+		recurrenceId,
+		changeId,
+		kind,
+		state: CalendarChangeState.Pending,
+		baseIcalData: startsAt,
+		icalData: left.value,
+		reason: "",
+		...(attempt && { attempt }),
+	};
+	const isNowhere =
+		kind === CalendarChangeKind.Delete && startsAt === "" && !attempt;
+	return {
+		ok: true,
+		value: {
+			change: isNowhere ? null : change,
+			writes: [
+				{ kind: "RequireConnectedCalendar", calendar: collection },
+				{
+					kind: "RequireEvent",
+					accountConfigId,
+					calendarObjectId,
+					object,
+					change: open,
+				},
+				write,
+				isNowhere
+					? { kind: "DeleteChange", accountConfigId, calendarObjectId }
+					: { kind: "PutChange", change },
+			],
+		},
+	};
+};

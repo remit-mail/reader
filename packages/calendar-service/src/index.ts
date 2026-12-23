@@ -15,6 +15,15 @@ export {
 	readEventTime,
 	readRecurrenceRule,
 } from "./build.js";
+export {
+	type ConnectedEdit,
+	calendarAsAccount,
+	isConnected,
+	organizedElsewhere,
+	type PlannedConnectedEdit,
+	planConnectedEdit,
+	selfIn,
+} from "./connected.js";
 export { correctCalendarSuggestion } from "./correct.js";
 export type {
 	CalendarResult,
@@ -126,6 +135,7 @@ export {
 export {
 	applyScopedDelete,
 	applyScopedUpdate,
+	eventPartOf,
 	findOccurrence,
 	followingUidOf,
 	followingUidPrefix,

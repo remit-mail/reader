@@ -97,6 +97,7 @@ class CalendarAccount {
 			now: () => new Date("2026-08-29T00:00:00Z"),
 			queueScheduled: (input, part) =>
 				client.outboxQueue.createAndSendScheduled(input, part),
+			pushChange: async () => {},
 		};
 	}
 
