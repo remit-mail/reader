@@ -200,7 +200,7 @@ describe("moving a message", () => {
 	it("leaves a message alone that is not in the folder the move expects", async () => {
 		await world();
 		const there = await rowIn(archive, 1);
-		const left = await rowIn(trash, 2);
+		const left = await rowIn(junk, 2);
 		const back = await rowIn(inbox, 3);
 		const before = await row(left);
 

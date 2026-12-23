@@ -109,6 +109,7 @@ const world = (syncStatus: MailboxItem["syncStatus"]): Writes => {
 		messageMove: {
 			moveMessages: async (...args: unknown[]) => {
 				writes.moves.push(args);
+				return { refusedMessageIds: [] };
 			},
 			copyMessages: async (...args: unknown[]) => {
 				writes.copies.push(args);
