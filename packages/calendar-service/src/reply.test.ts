@@ -187,32 +187,39 @@ describe("recordCalendarReply", () => {
 		);
 	});
 
-	it("changes nothing for a reply it can't read or to an occurrence the event lacks", async () => {
-		const { store, object } = await seeded(organized());
+	it("changes nothing for a reply it can't read", async () => {
+		const { store } = await seeded(organized());
 
 		assert.equal(await record(store, reply("ACCEPTED", "today")), "Unreadable");
-		assert.equal(
-			await record(
-				store,
-				reply("ACCEPTED", "20260902T100000Z").replace(
-					"END:VCALENDAR",
-					[
-						"BEGIN:VEVENT",
-						"UID:meeting@test",
-						"RECURRENCE-ID:20270101T090000Z",
-						"DTSTART:20270101T090000Z",
-						"ATTENDEE;PARTSTAT=DECLINED:mailto:ann@example.com",
-						"END:VEVENT",
-						"END:VCALENDAR",
-					].join("\r\n"),
-				),
-			),
-			"Recorded",
+	});
+
+	it("records the main answer beside one to an occurrence the event lacks", async () => {
+		const once = organized();
+		const twice = once.replace(
+			"END:VEVENT",
+			"RRULE:FREQ=DAILY;COUNT=2\r\nEND:VEVENT",
 		);
-		assert.equal(
-			await annOf(store, object.calendarId, object.calendarObjectId),
-			"Accepted",
+		const answer = reply("ACCEPTED", "20260902T100000Z").replace(
+			"END:VCALENDAR",
+			[
+				"BEGIN:VEVENT",
+				"UID:meeting@test",
+				"RECURRENCE-ID:20270101T090000Z",
+				"DTSTART:20270101T090000Z",
+				"ATTENDEE;PARTSTAT=DECLINED:mailto:ann@example.com",
+				"END:VEVENT",
+				"END:VCALENDAR",
+			].join("\r\n"),
 		);
+
+		for (const icalData of [once, twice]) {
+			const { store, object } = await seeded(icalData);
+			assert.equal(await record(store, answer), "Recorded");
+			assert.equal(
+				await annOf(store, object.calendarId, object.calendarObjectId),
+				"Accepted",
+			);
+		}
 	});
 
 	it("pays for storing the answer from the budget of the message", async () => {
@@ -228,6 +235,33 @@ describe("recordCalendarReply", () => {
 		assert.equal(
 			await annOf(store, object.calendarId, object.calendarObjectId),
 			"NeedsAction",
+		);
+		assert.equal(
+			await record(store, answer, new CalendarWork(200_000)),
+			"Recorded",
+		);
+	});
+
+	it("says so when the budget runs out on the occurrence it answers", async () => {
+		const { store } = await seeded(
+			organized().replace("END:VEVENT", "RRULE:FREQ=DAILY\r\nEND:VEVENT"),
+		);
+		const answer = vcalendar(
+			"REPLY",
+			"DTSTART:20260907T090000Z",
+			"END:VEVENT",
+			"BEGIN:VEVENT",
+			"UID:meeting@test",
+			"DTSTAMP:20260902T100000Z",
+			"RECURRENCE-ID:20270907T090000Z",
+			"DTSTART:20270907T090000Z",
+			"SEQUENCE:1",
+			"ATTENDEE;PARTSTAT=DECLINED:mailto:ann@example.com",
+		);
+
+		assert.equal(
+			await record(store, answer, new CalendarWork(4_000)),
+			"Unreadable",
 		);
 		assert.equal(
 			await record(store, answer, new CalendarWork(200_000)),
