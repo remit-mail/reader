@@ -238,6 +238,11 @@ describe("the install script of the command line", {
 				readFileSync(join(place.home, profile)),
 				readFileSync(join(place.home, "once")),
 			);
+			const path = [bin];
+			rmSync(join(place.home, profile));
+			const found = await install("good", [], { ...place, shell, path });
+			assert.equal(found.code, 0, found.stderr);
+			assert.equal(existsSync(join(place.home, profile)), false);
 		}
 	});
 });

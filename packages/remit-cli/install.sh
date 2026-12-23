@@ -36,7 +36,7 @@ It stays as it is, and nothing was installed. Give the command line another name
 
 # Makes the shell of this person find the program, from the next terminal on.
 add_to_path() {
-	case ":$PATH:" in *":$folder:"*) return ;; esac
+	case ":$PATH:" in *":$folder:"*) return 0 ;; esac
 	line="export PATH=\"$folder:\$PATH\""
 	profile=$HOME/.profile
 	case "$(uname -s) ${SHELL:-}" in

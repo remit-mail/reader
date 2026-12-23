@@ -7,7 +7,7 @@ name: Release command line
 
 on:
   push:
-    branches: [main, feat/remit-command-line-install]
+    branches: [main]
     paths: &paths
       - .github/workflows/release-cli.yml
       - npm-scripts/release-cli.sh
@@ -134,16 +134,16 @@ jobs:
         with:
           name: release
           path: dist
-      - name: Install and upgrade
+      - name: Serve the release
         run: |
           python3 -m http.server --directory dist 8000 &
           curl --retry 20 --retry-delay 1 --retry-connrefused -fsS -o /dev/null http://localhost:8000
-          sh npm-scripts/try-cli-install.sh http://localhost:8000
+      - name: Install and upgrade
+        run: sh npm-scripts/try-cli-install.sh http://localhost:8000
       # As root, on a Linux with nothing on it but curl.
       - name: Install and upgrade in empty containers
         if: runner.os == 'Linux'
         run: |
-          python3 -m http.server --directory dist 8000 &
           try() {
             docker run --rm --network host --volume "$PWD/npm-scripts:/try:ro" "$1" \
               sh -euc "$2; sh /try/try-cli-install.sh http://localhost:8000"
@@ -151,23 +151,6 @@ jobs:
           try debian:stable-slim 'apt-get update -qq; apt-get install -qq curl >/dev/null'
           try alpine 'apk add --quiet curl'
           try fedora 'true'
-
-  # TEMPORARY: try-cli-arm-mac.yml only starts once it is on main.
-  try-arm-mac:
-    needs: pack
-    runs-on: macos-latest
-    env:
-      SHELL: /bin/zsh
-    steps:
-      - uses: actions/checkout@v7
-      - uses: actions/download-artifact@v8
-        with:
-          name: release
-          path: dist
-      - run: |
-          python3 -m http.server --directory dist 8000 &
-          curl --retry 20 --retry-delay 1 --retry-connrefused -fsS -o /dev/null http://localhost:8000
-          sh npm-scripts/try-cli-install.sh http://localhost:8000
 
   publish:
     if: github.ref == 'refs/heads/main'
