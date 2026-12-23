@@ -220,6 +220,48 @@ describe("a send that may not repeat a delivery", () => {
 		assert.equal(enqueued.length, 1);
 	});
 
+	it("keeps refusing after an edit that changes nothing", async () => {
+		const id = await mayHaveArrived();
+
+		const saved = await queue().updateDraft(account.accountConfigId, id, {
+			toAddresses: ["typo@exmaple.com"],
+			ccAddresses: [],
+			subject: "Invoice",
+			textBody: "Attached.",
+			htmlBody: "",
+			references: [],
+			attachmentIds: [],
+		});
+
+		assert.equal(saved.status, OutboxMessageStatus.unfiled);
+		assert.equal(saved.lastError, "The connection dropped during the send.");
+		await assert.rejects(sendOnce(id), isConflict);
+		assert.equal(enqueued.length, 0);
+	});
+
+	it("takes a file that was removed for a change", async () => {
+		const id = await mayHaveArrived();
+		await store.outboxAttachment.reserve(
+			{
+				outboxAttachmentId: "att-1",
+				outboxMessageId: id,
+				accountId: account.accountId,
+				accountConfigId: account.accountConfigId,
+				filename: "wrong.pdf",
+				contentType: "application/pdf",
+				sizeBytes: 1,
+				storageKey: "k",
+				reservationExpiresAt: Number.MAX_SAFE_INTEGER,
+			},
+			{ maxTotalBytes: 1, maxCount: 1, nowSeconds: 0 },
+		);
+		const save = (attachmentIds: string[]) =>
+			queue().updateDraft(account.accountConfigId, id, { attachmentIds });
+
+		assert.equal((await save(["att-1"])).status, OutboxMessageStatus.unfiled);
+		assert.equal((await save([])).status, OutboxMessageStatus.draft);
+	});
+
 	it("refuses one that turns unfiled while the send is being decided", async () => {
 		const { outboxMessageId } = await message(OutboxMessageStatus.draft);
 		beforeNext(store.outboxMessage, "updateIfStatus", () =>

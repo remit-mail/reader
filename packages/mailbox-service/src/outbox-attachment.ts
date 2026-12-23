@@ -6,7 +6,7 @@ import type {
 	ReserveOutboxAttachmentResult,
 } from "@remit/data-ports";
 import { holdsRoom } from "@remit/data-ports";
-import { BadRequestError, ConflictError } from "@remit/data-ports/errors";
+import { ConflictError } from "@remit/data-ports/errors";
 import { base36uuid } from "@remit/data-ports/id";
 import { OutboxAttachmentRejectionReason } from "@remit/domain-enums";
 import type { StorageService } from "@remit/storage-service";
@@ -110,18 +110,6 @@ export interface RenewOutboxAttachmentInput {
 }
 
 export type CompleteOutboxAttachmentInput = RenewOutboxAttachmentInput;
-
-export interface StoreOutboxAttachmentPartInput
-	extends RenewOutboxAttachmentInput {
-	offsetBytes: number;
-	content: Buffer;
-}
-
-export interface StoredOutboxAttachmentPart {
-	outboxAttachmentId: string;
-	storedBytes: number;
-	sizeBytes: number;
-}
 
 export interface OutboxAttachmentConfig {
 	outboxMessageService: IOutboxMessageRepository;
@@ -348,10 +336,9 @@ export class OutboxAttachmentService {
 		return reserved.item;
 	};
 
-	private pendingRow = async (
+	renew = async (
 		input: RenewOutboxAttachmentInput,
-		refusal: string,
-	): Promise<OutboxAttachmentItem> => {
+	): Promise<MintOutboxAttachmentOutcome> => {
 		await this.getWritableDraft(input.accountConfigId, input.outboxMessageId);
 		const row = await this.attachments.get(
 			input.accountConfigId,
@@ -361,76 +348,10 @@ export class OutboxAttachmentService {
 			row.outboxMessageId !== input.outboxMessageId ||
 			row.state !== "Pending"
 		) {
-			throw new ConflictError(refusal);
-		}
-		return row;
-	};
-
-	/**
-	 * Part of a reserved file, for a caller that cannot send it in one request.
-	 * Parts arrive in order, and one sent again writes the same bytes in the same
-	 * place, so a lost answer costs a repeat and never a damaged file.
-	 */
-	storePart = async (
-		input: StoreOutboxAttachmentPartInput,
-	): Promise<StoredOutboxAttachmentPart> => {
-		const row = await this.pendingRow(
-			input,
-			"Only a pending upload on this draft can take a part.",
-		);
-		const { offsetBytes, content } = input;
-		const end = offsetBytes + content.byteLength;
-		if (end > row.sizeBytes) {
-			throw new BadRequestError(
-				`This part ends at byte ${end}, past the ${row.sizeBytes} bytes reserved for "${row.filename}".`,
-			);
-		}
-		const key = [
-			row.accountConfigId,
-			row.accountId,
-			row.outboxMessageId,
-			row.outboxAttachmentId,
-		] as const;
-		const held =
-			(await this.storage.retrieveOutboxAttachment(...key)) ?? Buffer.alloc(0);
-		if (held.byteLength < offsetBytes) {
 			throw new ConflictError(
-				`${held.byteLength} bytes of "${row.filename}" are stored. Send the part that starts there.`,
+				"Only a pending upload on this draft can be renewed.",
 			);
 		}
-		const renewed = await this.renewReservation(row);
-		if (renewed.outcome !== "Reserved") {
-			throw new ConflictError(
-				this.reservationRefusal(renewed, row.filename, row.sizeBytes).rejection
-					.message,
-			);
-		}
-		const stored = Buffer.concat([
-			held.subarray(0, offsetBytes),
-			content,
-			held.subarray(end),
-		]);
-		await this.storage.storeOutboxAttachment({
-			accountConfigId: row.accountConfigId,
-			accountId: row.accountId,
-			outboxMessageId: row.outboxMessageId,
-			outboxAttachmentId: row.outboxAttachmentId,
-			content: stored,
-		});
-		return {
-			outboxAttachmentId: row.outboxAttachmentId,
-			storedBytes: stored.byteLength,
-			sizeBytes: row.sizeBytes,
-		};
-	};
-
-	renew = async (
-		input: RenewOutboxAttachmentInput,
-	): Promise<MintOutboxAttachmentOutcome> => {
-		const row = await this.pendingRow(
-			input,
-			"Only a pending upload on this draft can be renewed.",
-		);
 		const renewed = await this.renewReservation(row);
 		if (renewed.outcome !== "Reserved")
 			return this.reservationRefusal(renewed, row.filename, row.sizeBytes);

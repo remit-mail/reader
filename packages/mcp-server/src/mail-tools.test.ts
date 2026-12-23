@@ -146,7 +146,7 @@ const handlerFor = (...scopes: string[]) =>
 	createMcpHandler({ userId: USER_ID, scopes }, deps, false);
 
 const call = (name: string, args: Record<string, unknown>) =>
-	callTool(handlerFor(MCP_SEND_SCOPE), name, args);
+	callTool(handlerFor(MCP_READ_SCOPE, MCP_SEND_SCOPE), name, args);
 
 const answerOf = async (made: ReturnType<typeof callTool>) => {
 	const result = await made;
@@ -189,6 +189,17 @@ describe("writing over MCP", () => {
 		assert.deepEqual(sends.sent, []);
 	});
 
+	it("quotes no mail to a token that may only send", async () => {
+		const sender = handlerFor(MCP_SEND_SCOPE);
+
+		assert.match(
+			await refusalOf(
+				callTool(sender, "create_message_draft", { messageId, kind: "Reply" }),
+			),
+			/tool create_message_draft not found/i,
+		);
+	});
+
 	it("names the attachments a forward leaves behind", async () => {
 		const draft = await answerOf(
 			call("create_message_draft", {
@@ -222,6 +233,20 @@ describe("writing over MCP", () => {
 		);
 	});
 
+	it("signs a mail with only HTML in its HTML alone", async () => {
+		const signed = await answerOf(
+			call("create_outbox_message", {
+				accountId: account.accountId,
+				toAddresses: ["dana@example.com"],
+				htmlBody: "<p>Hello</p>",
+				addSignature: true,
+			}),
+		);
+
+		assert.equal(signed.textBody, undefined);
+		assert.match(signed.htmlBody, /<p>Me, Accounts<\/p>$/);
+	});
+
 	it("shows drafts to a token that may only read, and no way to change them", async () => {
 		const { outboxMessageId } = await outgoing(OutboxMessageStatus.draft);
 		const reader = handlerFor(MCP_READ_SCOPE);
@@ -251,6 +276,14 @@ describe("sending over MCP", () => {
 			await refusalOf(call("send_outbox_message", { outboxMessageId })),
 			/may already have arrived.+The connection dropped\./,
 		);
+
+		await answerOf(
+			call("update_outbox_message", {
+				outboxMessageId,
+				toAddresses: ["dana@example.com"],
+			}),
+		);
+		await refusalOf(call("send_outbox_message", { outboxMessageId }));
 		assert.deepEqual(sends.sent, []);
 	});
 
@@ -273,10 +306,11 @@ describe("sending over MCP", () => {
 });
 
 describe("attaching a file larger than one call takes", () => {
-	it("takes it in parts, or at an upload address", async () => {
+	it("reserves room and says where to upload it, whole", async () => {
 		const { outboxMessageId } = await outgoing(OutboxMessageStatus.draft);
 		const content = Buffer.alloc(MCP_ATTACHMENT_MAX_BYTES + 3, "ab");
-		const reserved = await answerOf(
+
+		const { outboxAttachmentId, uploadUrl } = await answerOf(
 			call("mint_outbox_attachment", {
 				outboxMessageId,
 				filename: "scan.pdf",
@@ -284,25 +318,17 @@ describe("attaching a file larger than one call takes", () => {
 				sizeBytes: content.byteLength,
 			}),
 		);
-		assert.match(reserved.uploadUrl, /^https?:/);
-
-		const { outboxAttachmentId } = reserved;
-		let offsetBytes = 0;
-		while (offsetBytes < content.byteLength) {
-			const part = content.subarray(
-				offsetBytes,
-				offsetBytes + MCP_ATTACHMENT_MAX_BYTES,
-			);
-			const { storedBytes } = await answerOf(
-				call("upload_outbox_attachment_part", {
-					outboxMessageId,
-					outboxAttachmentId,
-					offsetBytes,
-					contentBase64: part.toString("base64"),
-				}),
-			);
-			offsetBytes = storedBytes;
-		}
+		assert.equal(
+			new URL(uploadUrl).searchParams.get("max"),
+			String(content.byteLength),
+		);
+		await storage.storeOutboxAttachment({
+			accountConfigId,
+			accountId: account.accountId,
+			outboxMessageId,
+			outboxAttachmentId,
+			content,
+		});
 		const completed = await answerOf(
 			call("complete_outbox_attachment", {
 				outboxMessageId,
@@ -311,12 +337,24 @@ describe("attaching a file larger than one call takes", () => {
 		);
 
 		assert.equal(completed.state, "Stored");
-		const [sent] = await deps.client.outboxAttachment.contentsFor(
-			accountConfigId,
-			account.accountId,
-			outboxMessageId,
+		assert.equal(completed.sizeBytes, content.byteLength);
+	});
+
+	it("takes a file of 5 MiB in the call itself", async () => {
+		const { outboxMessageId } = await outgoing(OutboxMessageStatus.draft);
+
+		const stored = await answerOf(
+			call("mint_outbox_attachment", {
+				outboxMessageId,
+				filename: "scan.pdf",
+				contentType: "application/pdf",
+				contentBase64: Buffer.alloc(MCP_ATTACHMENT_MAX_BYTES).toString(
+					"base64",
+				),
+			}),
 		);
-		assert.ok(sent.content.equals(content));
+
+		assert.equal(stored.sizeBytes, MCP_ATTACHMENT_MAX_BYTES);
 	});
 
 	it("refuses content that is only part of the size it names", async () => {

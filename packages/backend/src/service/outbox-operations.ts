@@ -100,7 +100,10 @@ export const createOutboxMessageFor = async (
 	return toOutboxMessageResponse(config, outbox);
 };
 
-/** The input with the account's signature under what it says. */
+/**
+ * The input with the account's signature under what it says, in the formats it
+ * came in: a text made of the signature alone would hide an HTML-only message.
+ */
 export const withAccountSignature = async (
 	client: RemitClient<never>,
 	accountConfigId: string,
@@ -113,7 +116,9 @@ export const withAccountSignature = async (
 	);
 	return {
 		...input,
-		textBody: writtenAboveSignature(input.textBody ?? "", plainText).text,
+		...((input.textBody || !input.htmlBody) && {
+			textBody: writtenAboveSignature(input.textBody ?? "", plainText).text,
+		}),
 		...(input.htmlBody && {
 			htmlBody: `${input.htmlBody}${writtenAboveSignature("", plainText).html}`,
 		}),
@@ -175,6 +180,7 @@ export const updateOutboxMessageFor = async (
 			htmlBody: input.htmlBody,
 			inReplyTo: input.inReplyTo,
 			references: input.references,
+			attachmentIds: input.attachmentIds,
 		},
 	);
 	if (input.attachmentIds !== undefined) {

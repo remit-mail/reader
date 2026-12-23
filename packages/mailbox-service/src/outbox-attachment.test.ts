@@ -2,7 +2,6 @@ import assert from "node:assert/strict";
 import { afterEach, describe, it } from "node:test";
 import type { OutboxMessageItem } from "@remit/data-ports";
 import { ForbiddenError } from "@remit/data-ports/errors";
-import { ConflictError } from "@remit/data-ports/errors";
 import {
 	OutboxAttachmentRejectionReason,
 	OutboxMessageStatus,
@@ -810,60 +809,5 @@ describe("storing an attachment inline", () => {
 			),
 			[],
 		);
-	});
-});
-
-describe("a file that arrives in parts", () => {
-	const reserve = async (sizeBytes: number) => {
-		const { service, storage } = await build();
-		const minted = await mint(service, { sizeBytes });
-		assert.ok(minted.outcome === "Minted");
-		const { outboxAttachmentId } = minted.reservation;
-		return {
-			part: (offsetBytes: number, content: string) =>
-				service.storePart({
-					accountConfigId: ACCOUNT_CONFIG_ID,
-					outboxMessageId: draftId,
-					outboxAttachmentId,
-					offsetBytes,
-					content: Buffer.from(content),
-				}),
-			complete: () =>
-				service.complete({
-					accountConfigId: ACCOUNT_CONFIG_ID,
-					outboxMessageId: draftId,
-					outboxAttachmentId,
-				}),
-			stored: async () =>
-				String(
-					await storage.retrieveOutboxAttachment(
-						ACCOUNT_CONFIG_ID,
-						ACCOUNT_ID,
-						draftId,
-						outboxAttachmentId,
-					),
-				),
-		};
-	};
-
-	it("is whole when the parts are, also after one was sent again", async () => {
-		const file = await reserve(9);
-
-		assert.equal((await file.part(0, "abcd")).storedBytes, 4);
-		assert.equal((await file.part(4, "efghi")).storedBytes, 9);
-		assert.equal((await file.part(0, "abcd")).storedBytes, 9);
-
-		assert.equal(await file.stored(), "abcdefghi");
-		assert.equal((await file.complete()).outcome, "Completed");
-		await assert.rejects(file.part(0, "abcd"), ConflictError);
-	});
-
-	it("refuses a part that leaves a gap or runs past the reserved size", async () => {
-		const file = await reserve(9);
-		await file.part(0, "abcd");
-
-		await assert.rejects(file.part(5, "fg"), /4 bytes of .+ are stored/);
-		await assert.rejects(file.part(4, "efghij"), /ends at byte 10, past the 9/);
-		assert.equal(await file.stored(), "abcd");
 	});
 });

@@ -92,7 +92,7 @@ export const operationLedger = {
 	OutboxAttachmentOperations_completeOutboxAttachment:
 		"complete_outbox_attachment",
 	OutboxAttachmentOperations_renewOutboxAttachment:
-		"upload_outbox_attachment_part renews with every part",
+		"upload renewal stays in the API; mint_outbox_attachment reserves again",
 	OutboxDetailOperations_deleteOutboxMessage: "delete_outbox_message",
 	OutboxDetailOperations_getOutboxMessage: "get_outbox_message",
 	OutboxDetailOperations_mintOutboxAttachment: "mint_outbox_attachment",

@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { isDeepStrictEqual } from "node:util";
 import type {
 	CreateOutboxSchedulingPartInput,
 	IAccountRepository,
@@ -66,6 +67,8 @@ export interface UpdateDraftInput {
 	htmlBody?: string;
 	inReplyTo?: string;
 	references?: string[];
+	/** The files the message keeps. Read here, removed by the caller. */
+	attachmentIds?: string[];
 }
 
 const MAX_REFERENCES = 21;
@@ -230,38 +233,61 @@ export class OutboxQueueService {
 		// same row moves to Drafts carrying its content, recipients and
 		// attachments, so there is no copy to reconcile.
 		//
+		// Not so for an `unfiled` message saved as it was: that is still the message
+		// that may have arrived, so it keeps its status and its reason.
+		//
 		// Conditional on the status this decision was read from. A concurrent send
 		// can move the row to `queued` between the two, and an unconditional write
 		// would pull it back to `draft` with its event already on the wire — the
 		// worker's fence takes `draft`, so that row goes out and stays sendable.
+		const changes = {
+			...(input.toAddresses !== undefined && {
+				toAddresses: input.toAddresses,
+			}),
+			...(input.ccAddresses !== undefined && {
+				ccAddresses: input.ccAddresses,
+			}),
+			...(input.bccAddresses !== undefined && {
+				bccAddresses: input.bccAddresses,
+			}),
+			...(input.subject !== undefined && { subject: input.subject }),
+			...(input.textBody !== undefined && { textBody: input.textBody }),
+			...(input.htmlBody !== undefined && { htmlBody: input.htmlBody }),
+			...bareThreadingHeaders(input),
+		};
+		const stays =
+			existing.status === OutboxMessageStatus.unfiled &&
+			!(await this.changesWhatIsSent(existing, changes, input.attachmentIds));
 		const updated = await this.outboxMessageService.updateIfStatus(
 			accountConfigId,
 			outboxMessageId,
 			existing.status,
-			{
-				...(existing.status !== OutboxMessageStatus.draft && {
-					status: OutboxMessageStatus.draft,
-				}),
-				...(input.toAddresses !== undefined && {
-					toAddresses: input.toAddresses,
-				}),
-				...(input.ccAddresses !== undefined && {
-					ccAddresses: input.ccAddresses,
-				}),
-				...(input.bccAddresses !== undefined && {
-					bccAddresses: input.bccAddresses,
-				}),
-				...(input.subject !== undefined && { subject: input.subject }),
-				...(input.textBody !== undefined && { textBody: input.textBody }),
-				...(input.htmlBody !== undefined && { htmlBody: input.htmlBody }),
-				...bareThreadingHeaders(input),
-			},
+			stays ? changes : { ...changes, status: OutboxMessageStatus.draft },
 		);
 		if (!updated) throw new ConflictError(MOVED_WHILE_EDITING_MESSAGE);
 
 		this.log.info({ outboxMessageId }, "Updated draft outbox message");
 
 		return updated;
+	};
+
+	private changesWhatIsSent = async (
+		existing: OutboxMessageItem,
+		changes: Omit<UpdateDraftInput, "attachmentIds">,
+		keptFiles: string[] | undefined,
+	): Promise<boolean> => {
+		const before: Record<string, unknown> = { ...existing };
+		// An empty text and an absent one leave as the same message.
+		const rewritten = Object.entries(changes).some(
+			([field, value]) =>
+				!isDeepStrictEqual(value || undefined, before[field] || undefined),
+		);
+		if (rewritten || keptFiles === undefined) return rewritten;
+		const held = await this.outboxAttachmentService.listFor(
+			existing.accountConfigId,
+			existing.outboxMessageId,
+		);
+		return held.some((file) => !keptFiles.includes(file.outboxAttachmentId));
 	};
 
 	private refuseWithoutMail = async (accountId: string): Promise<void> => {

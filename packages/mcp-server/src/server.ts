@@ -32,6 +32,7 @@ import {
 import {
 	MCP_ATTACHMENT_MAX_BYTES,
 	registerMailTools,
+	registerMessageDraftTool,
 	registerOutboxReadTools,
 } from "./mail-tools.js";
 import { registerMoveTools } from "./move-tools.js";
@@ -118,6 +119,16 @@ const buildServer = (
 		principal.scopes.includes(MCP_SEND_SCOPE)
 	) {
 		registerOutboxReadTools(
+			server,
+			deps,
+			deriveAccountConfigId(principal.userId),
+		);
+	}
+	if (
+		principal.scopes.includes(MCP_READ_SCOPE) &&
+		principal.scopes.includes(MCP_SEND_SCOPE)
+	) {
+		registerMessageDraftTool(
 			server,
 			deps,
 			deriveAccountConfigId(principal.userId),
