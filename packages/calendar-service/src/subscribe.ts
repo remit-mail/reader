@@ -52,12 +52,15 @@ export interface CalendarFeedWrite {
 	skipped: number;
 }
 
-export interface CalendarSubscriptionTarget {
-	accountConfigId: string;
-	calendarId: string;
-	/** Tells the subscription that was fetched from a later one under the same id. */
-	createdAt: number;
-}
+/** The subscription a feed was fetched for, as it was before the fetch. */
+export type CalendarSubscriptionTarget = Pick<
+	CalendarCollectionItem,
+	| "accountConfigId"
+	| "calendarId"
+	| "urlSegment"
+	| "createdAt"
+	| "subscriptionUrl"
+>;
 
 export type CalendarSubscriptionRefresh =
 	| { ok: true; value: CalendarFeedWrite }
@@ -274,20 +277,24 @@ const feedErrorOf = (write: CalendarFeedWrite): string =>
 		? ""
 		: `${write.skipped} ${write.skipped === 1 ? "event" : "events"} in the feed could not be stored`;
 
-/** The subscription that was fetched, unless it was paused, removed or replaced since. */
+/**
+ * The subscription that was fetched, unless it was paused, removed or replaced
+ * since. The feed address is compared here and not in the commit: it is a
+ * password, so it stays out of the query.
+ */
 const findCurrent = async (
 	store: ICalendarStore,
 	target: CalendarSubscriptionTarget,
-): Promise<CalendarCollectionItem | undefined> => {
-	const collections = await store.repos.calendarCollection.listByAccountConfig(
+): Promise<CalendarCollectionItem | null> => {
+	const collection = await store.repos.calendarCollection.findByUrlSegment(
 		target.accountConfigId,
+		target.urlSegment,
 	);
-	return collections.find(
-		(collection) =>
-			collection.calendarId === target.calendarId &&
-			collection.createdAt === target.createdAt &&
-			collection.subscriptionEnabled,
-	);
+	return collection?.subscriptionEnabled &&
+		collection.createdAt === target.createdAt &&
+		collection.subscriptionUrl === target.subscriptionUrl
+		? collection
+		: null;
 };
 
 /** Commits what a fetch brought, or nothing when its subscription changed since. */

@@ -167,7 +167,6 @@ describe("refreshDueCalendarSubscriptions", () => {
 						const { calendarId, urlSegment } =
 							url === replaced.subscriptionUrl ? replaced : removed;
 						await calendarCollection.delete(accountConfigId, calendarId);
-						t.mock.timers.tick(1);
 						if (urlSegment === "replaced") {
 							await calendarCollection.create({
 								accountConfigId,
