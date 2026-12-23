@@ -26,7 +26,6 @@ export const trashRole = (
 export const noFolderRoles = {
 	findJunkMailbox: async () => null,
 	findTrashMailbox: async () => null,
-	findTrashMailboxIds: async () => [],
 	resolveTrashRole: async () => trashRole(null),
 	resolveJunkRolesForConfig: async () => NO_JUNK_ROLES,
 } as unknown as IMailboxSpecialUseRepository;
@@ -45,7 +44,6 @@ export const folderRoles = (roles: {
 				? { mailboxId: roles.junkMailboxId, fullPath: roles.junkMailboxId }
 				: null,
 		findTrashMailbox: async () => trash,
-		findTrashMailboxIds: async () => (trash ? [trash.mailboxId] : []),
 		resolveTrashRole: async () => trashRole(trash),
 		resolveJunkRolesForConfig: async () => ({
 			junkMailboxIds: roles.junkMailboxId ? [roles.junkMailboxId] : [],

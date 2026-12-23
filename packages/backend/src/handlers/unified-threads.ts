@@ -24,6 +24,7 @@ import {
 	enrichThreadRows,
 } from "../derive/enrichThreadRows.js";
 import { unwrap } from "../service/refusal.js";
+import { startRead } from "../service/start-read.js";
 import type {
 	HandlerContext,
 	OperationHandler,
@@ -188,6 +189,7 @@ export const buildInboxMailboxMap = async (
 	starredMailboxIds: Set<string>;
 	searchMailboxIds: Set<string>;
 	virtualCopyMailboxIds: Set<string>;
+	settings: AccountSettingItem[];
 }> => {
 	const [accounts, settings] = await Promise.all([
 		client.account.listMailSourcesByAccountConfig(accountConfigId),
@@ -234,6 +236,7 @@ export const buildInboxMailboxMap = async (
 		starredMailboxIds,
 		searchMailboxIds,
 		virtualCopyMailboxIds,
+		settings,
 	};
 };
 
@@ -505,12 +508,16 @@ export const executeUnifiedThreadListing = async (
 ): Promise<ThreadSearchResponse> => {
 	const searching =
 		params.searchText !== undefined && params.searchText.length > 0;
+	const labels = params.results
+		? startRead(client.label.listByAccountConfig(accountConfigId))
+		: undefined;
 	const {
 		mailboxIdToAccountId,
 		inboxMailboxIds: everyInboxMailboxId,
 		starredMailboxIds: everyStarredMailboxId,
 		searchMailboxIds: everySearchMailboxId,
 		virtualCopyMailboxIds,
+		settings,
 	} = await buildInboxMailboxMap(accountConfigId, client);
 
 	// A label matches the mail in its folders and the mail it was applied to,
@@ -602,6 +609,7 @@ export const executeUnifiedThreadListing = async (
 			client,
 			accountConfigId,
 			publicOrigin,
+			{ labels, accountIdByMailboxId: mailboxIdToAccountId, settings },
 		);
 		response.continuationToken = result.continuationToken;
 	}

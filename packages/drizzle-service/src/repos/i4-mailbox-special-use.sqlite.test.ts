@@ -225,9 +225,12 @@ describe("MailboxSpecialUseRepo role lookups (sqlite)", () => {
 			await mailboxes.create(makeMailboxInput(accountId, "Trash")),
 		);
 		await repo.create(flagged.mailboxId, "Trash");
-		const find = () => repo.findTrashMailboxIds(accountConfigId, [accountId]);
+		const find = async () =>
+			repo.findTrashMailboxIds(
+				[accountId],
+				await accountSettings.listByAccountConfig(accountConfigId),
+			);
 
-		assert.deepEqual(await repo.findTrashMailboxIds(accountConfigId, []), []);
 		assert.deepEqual(await find(), [flagged.mailboxId]);
 
 		const bin = mailboxCreated(

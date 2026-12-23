@@ -1,6 +1,7 @@
 import type { ThreadMessageResponse } from "@remit/api-openapi-types";
 import {
 	type AccountItem,
+	type AccountSettingItem,
 	type AddressItem,
 	type LabelItem,
 	type MailboxItem,
@@ -130,6 +131,14 @@ export const planBatchFetch = (rows: ThreadMessageItem[]): BatchPlan => {
 	};
 };
 
+/** What a caller has already asked the app database, so a page does not ask again. */
+export interface KnownToCaller {
+	labels?: Promise<LabelItem[]>;
+	/** Covers the mailbox of every row. */
+	accountIdByMailboxId?: ReadonlyMap<string, string>;
+	settings?: AccountSettingItem[];
+}
+
 const resolveMailboxAccounts = async (
 	client: Pick<EnrichClient, "account" | "mailbox">,
 	accountConfigId: string,
@@ -184,24 +193,32 @@ export const enrichThreadRows = async (
 	client: EnrichClient,
 	accountConfigId: string,
 	publicOrigin: string,
+	known: KnownToCaller = {},
 ) => {
 	if (rows.length === 0) return [];
 
 	const plan = planBatchFetch(rows);
 
-	const [messages, addresses, messageLabels, labels, accountIdByMailboxId] =
+	const [messages, addresses, messageLabels, labels, owners, settings] =
 		await Promise.all([
 			plan.messageIds.length ? client.message.get(plan.messageIds) : [],
 			plan.addressIds.length
 				? client.address.getAddress(accountConfigId, plan.addressIds)
 				: [],
 			client.messageLabel.listByMessageIds(plan.messageIds),
-			client.label.listByAccountConfig(accountConfigId),
-			resolveMailboxAccounts(client, accountConfigId, plan.mailboxIds),
+			known.labels ?? client.label.listByAccountConfig(accountConfigId),
+			known.accountIdByMailboxId ??
+				resolveMailboxAccounts(client, accountConfigId, plan.mailboxIds),
+			known.settings ??
+				client.accountSetting.listByAccountConfig(accountConfigId),
 		]);
-	const linkTo = await messageLinker(client, publicOrigin, accountConfigId, [
-		...new Set(accountIdByMailboxId.values()),
-	]);
+	const accountIds = plan.mailboxIds.flatMap((id) => owners.get(id) ?? []);
+	const linkTo = await messageLinker(
+		client,
+		publicOrigin,
+		[...new Set(accountIds)],
+		settings,
+	);
 
 	const labelById = new Map(labels.map((label) => [label.labelId, label]));
 	const labelsByMessageId = new Map<
@@ -260,7 +277,7 @@ export const enrichThreadRows = async (
 	);
 
 	return rows.map((row) => {
-		const accountId = accountIdByMailboxId.get(row.mailboxId);
+		const accountId = owners.get(row.mailboxId);
 		if (!accountId) {
 			throw new Error(
 				`Thread row ${row.threadMessageId} names mailbox ${row.mailboxId}, which no account of ${accountConfigId} owns`,

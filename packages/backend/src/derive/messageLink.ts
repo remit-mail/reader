@@ -1,10 +1,13 @@
 import type {
+	AccountSettingItem,
+	IAccountSettingRepository,
 	IMailboxSpecialUseRepository,
 	ThreadMessageItem,
 } from "@remit/data-ports";
 
 export interface MessageLinkClient {
 	mailboxSpecialUse: Pick<IMailboxSpecialUseRepository, "findTrashMailboxIds">;
+	accountSetting: Pick<IAccountSettingRepository, "listByAccountConfig">;
 }
 
 /**
@@ -28,14 +31,14 @@ export type MessageLinker = (
 
 /** Links for messages of these accounts, wherever each one is now. */
 export const messageLinker = async (
-	client: MessageLinkClient,
+	client: Pick<MessageLinkClient, "mailboxSpecialUse">,
 	publicOrigin: string,
-	accountConfigId: string,
 	accountIds: readonly string[],
+	settings: readonly AccountSettingItem[],
 ): Promise<MessageLinker> => {
 	const trashMailboxIds = await client.mailboxSpecialUse.findTrashMailboxIds(
-		accountConfigId,
 		accountIds,
+		settings,
 	);
 	return (row) =>
 		messageLink(
@@ -56,8 +59,8 @@ export const linkOfMessage = async (
 	const linkTo = await messageLinker(
 		client,
 		publicOrigin,
-		row.accountConfigId,
 		[accountId],
+		await client.accountSetting.listByAccountConfig(row.accountConfigId),
 	);
 	return { link: linkTo(row) };
 };

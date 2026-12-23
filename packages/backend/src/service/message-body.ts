@@ -1,9 +1,10 @@
-import type { MailboxItem } from "@remit/data-ports";
+import type { DescribeMessageResponse } from "@remit/api-openapi-types";
+import type { MailboxItem, MessageItem } from "@remit/data-ports";
 import {
 	MessageTextPendingError,
-	NotFoundError,
 	UnrecoverableBodyError,
 } from "@remit/data-ports/errors";
+import { renderablePart } from "@remit/data-ports/message-parts";
 import { logger } from "@remit/logger";
 import {
 	BodyParseError,
@@ -131,8 +132,8 @@ type Description = Awaited<ReturnType<BodyClient["message"]["describe"]>>;
 /**
  * The same description, or a new one when the body was never stored and has been
  * fetched now. It still has no `bodyStorageKey` when the mailbox cursor is
- * paused. 422 for a body the worker gave up on: checked only here, because a
- * stored body can be read whatever happened before.
+ * paused. 422 for a body that cannot be had: the worker gave up on it, or its
+ * mail cannot be parsed.
  */
 export const withFetchedBody = async (
 	client: RemitClient<"sync" | "messageManagement">,
@@ -159,8 +160,75 @@ export const withFetchedBody = async (
 		accountConfigId,
 		mailbox,
 		messageId,
-	);
+	).catch((error: unknown) => {
+		throw error instanceof BodyParseError ? unreadableBody() : error;
+	});
 	return fetched ? client.message.describe(messageId) : description;
+};
+
+const readTexts = async (
+	client: BodyClient,
+	accountConfigId: string,
+	accountId: string,
+	message: MessageItem,
+	partPaths: readonly string[],
+	maxBytes: number,
+): Promise<
+	{ state: "Ready"; texts: string[] } | { state: "TooLarge" | "Pending" }
+> => {
+	const stored = await readStoredParts(
+		client,
+		{ accountConfigId, accountId, message, logger, maxBytes },
+		partPaths,
+	);
+	if (stored.state === "Broken") throw unreadableBody();
+	if (stored.state !== "Ready") return stored;
+	// Decodes as a browser decodes the content URL: a byte order mark goes.
+	const texts = stored.contents.map((content) =>
+		new TextDecoder().decode(content),
+	);
+	return { state: "Ready", texts };
+};
+
+/**
+ * The most text a description carries. A larger one is read from its content
+ * URL, which streams it. Building the answer holds four to six times the text,
+ * against 128 MB on a Cloudflare host. JSON writes a control character as six
+ * bytes, and a Lambda proxy escapes that answer once more, so a byte of text can
+ * take seven: at most 5.25 MiB here, which leaves room under Lambda's 6 MB.
+ */
+const MAX_DESCRIBED_BODY_BYTES = 768 * 1024;
+
+/**
+ * The text a description carries, undefined when it is over the limit. The
+ * stored size decides, because the pictures inside a mail are part of its stored
+ * HTML and `sizeOctets` leaves them out.
+ */
+export const describedText = async (
+	client: BodyClient,
+	accountConfigId: string,
+	accountId: string,
+	{ message: [message], bodyPart }: Description,
+): Promise<DescribeMessageResponse["body"]> => {
+	const part = renderablePart(bodyPart);
+	const read = await readTexts(
+		client,
+		accountConfigId,
+		accountId,
+		message,
+		part ? [part.partPath] : [],
+		MAX_DESCRIBED_BODY_BYTES,
+	);
+	if (!part) return { state: "None" };
+	const { partPath } = part;
+	switch (read.state) {
+		case "Ready":
+			return { state: "Ready", partPath, content: read.texts[0] };
+		case "Pending":
+			return { state: "Pending", partPath };
+		case "TooLarge":
+			return undefined;
+	}
 };
 
 /**
@@ -183,43 +251,34 @@ export const openMessageText = async (
 		accountConfigId,
 		accountId,
 		await client.message.describe(messageId),
-	).catch((error: unknown) => {
-		throw error instanceof BodyParseError ? unreadableBody() : error;
-	});
+	);
 	const [message] = description.message;
 	if (!message.bodyStorageKey) throw new MessageTextPendingError(messageId);
 	return {
 		description,
 		read: async (partPaths, { conversion, memoryBytes }) => {
-			const stored = await readStoredParts(
+			const read = await readTexts(
 				client,
-				{
-					accountConfigId,
-					accountId,
-					message,
-					logger,
-					maxBytes: Math.floor(memoryBytes / BYTE_COST),
-				},
+				accountConfigId,
+				accountId,
+				message,
 				partPaths,
+				Math.floor(memoryBytes / BYTE_COST),
 			);
-			switch (stored.state) {
+			switch (read.state) {
 				case "Ready":
-					return stored.contents.map((content) => {
-						// Decodes as a browser decodes the content URL: a byte order mark goes.
-						const text = new TextDecoder().decode(content);
-						if (memoryNeeded(text, conversion) > memoryBytes) {
-							throw tooLargeForHost();
-						}
-						return text;
-					});
-				case "TooLarge":
-					throw tooLargeForHost();
-				case "Broken":
-					throw unreadableBody();
-				case "NotFound":
-					throw new NotFoundError(`Message not found: ${messageId}`);
+					if (
+						read.texts.some(
+							(text) => memoryNeeded(text, conversion) > memoryBytes,
+						)
+					) {
+						throw tooLargeForHost();
+					}
+					return read.texts;
 				case "Pending":
 					throw new MessageTextPendingError(messageId);
+				case "TooLarge":
+					throw tooLargeForHost();
 			}
 		},
 	};

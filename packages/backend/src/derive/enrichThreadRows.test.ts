@@ -50,8 +50,9 @@ const threadRow = (
 
 const ownership: Pick<
 	EnrichClient,
-	"account" | "mailbox" | "mailboxSpecialUse"
+	"account" | "accountSetting" | "mailbox" | "mailboxSpecialUse"
 > = {
+	accountSetting: { listByAccountConfig: async () => [] },
 	mailboxSpecialUse: {
 		findTrashMailboxIds: async () => ["mbx-trash"],
 	},

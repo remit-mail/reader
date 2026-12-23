@@ -1,5 +1,6 @@
 import type {
 	AccountItem,
+	AccountSettingItem,
 	IAccountRepository,
 	IAccountSettingRepository,
 	IMailboxSpecialUseRepository,
@@ -191,22 +192,22 @@ export class MailboxSpecialUseRepo implements IMailboxSpecialUseRepository {
 	}
 
 	async findTrashMailboxIds(
-		accountConfigId: string,
 		accountIds: readonly string[],
+		settings: readonly AccountSettingItem[],
 	): Promise<string[]> {
 		const role = CanonicalMailboxRole.Trash;
-		const [candidates, appointments] = await Promise.all([
-			this.roleCandidatesFor(accountIds),
-			this.appointedMailboxIds(
-				accountIds.map((accountId) => ({ accountId, accountConfigId })),
-				[role],
-			),
-		]);
+		const candidates = await this.roleCandidatesFor(accountIds);
+		const valueByName = new Map(
+			settings.map(({ name, value }) => [name, value]),
+		);
 		return accountIds.flatMap((accountId) => {
+			const appointed = valueByName.get(
+				appointmentSettingName(accountId, role),
+			);
 			const trash = resolveMailboxForRole(
 				role,
 				candidates.get(accountId) ?? [],
-				appointments.get(appointmentKey(accountId, role)),
+				appointed?.kind === "String" ? appointed.value : undefined,
 			);
 			return trash ? [trash.mailboxId] : [];
 		});

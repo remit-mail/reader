@@ -71,6 +71,7 @@ const clientWithFailingFolderLookup = (opened: string[]): RemitClient =>
 				Array.isArray(ids) ? [mailboxRow] : mailboxRow,
 		},
 		storage: { bodyPartExists: async () => false },
+		accountSetting: { listByAccountConfig: async () => [] },
 		mailboxSpecialUse: {
 			findTrashMailboxIds: async () => [],
 			findJunkMailbox: async () => {

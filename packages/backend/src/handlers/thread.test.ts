@@ -48,6 +48,7 @@ const row = (
 ): Row => ({ threadMessageId, messageIdHeader, sentDate, createdAt });
 
 const ownership = {
+	accountSetting: { listByAccountConfig: async () => [] },
 	mailboxSpecialUse: {
 		findTrashMailboxIds: async () => [],
 	},

@@ -3,7 +3,6 @@ import type {
 	BulkMessageInput,
 	BulkUpdateFlagsInput,
 	CreateMessageDraftInput,
-	DescribeMessageResponse,
 	EnvelopeAddressResponse,
 	EnvelopeResponse,
 	MessageBulkOperationResult,
@@ -18,13 +17,10 @@ import {
 	MessageCategory,
 	SenderTrust,
 } from "@remit/domain-enums";
-import { logger } from "@remit/logger";
 import {
 	type MovedMessage,
-	materializeBodyParts,
 	moveMessagesTo,
 	ownedMessages,
-	readMessageBody,
 	settledFolder,
 } from "@remit/mailbox-service";
 import { isStorageNotFoundError as isStorageNotFoundErrorFromService } from "@remit/storage-service";
@@ -46,7 +42,7 @@ import {
 	updateMessageFlagsFor,
 	updateMessageLabelsFor,
 } from "../service/message-action-operations.js";
-import { withFetchedBody } from "../service/message-body.js";
+import { describedText, withFetchedBody } from "../service/message-body.js";
 import { createMessageDraftFor } from "../service/message-draft-operations.js";
 import { getMessageTextFor } from "../service/message-text-operations.js";
 import type { QueueName } from "../service/queues.js";
@@ -190,16 +186,21 @@ export const MessageOperations = {
 		// Labels applied to this message (issue #26) — filter-, organize-, and
 		// manually-applied alike. A message rarely carries more than a handful, so
 		// a `get` per label id (not a batch fetch) is the whole cost.
-		const [messageLabelRows, link] = await Promise.all([
-			client.messageLabel.listByMessageId(message.messageId),
+		const [labels, link] = await Promise.all([
+			client.messageLabel.listByMessageId(message.messageId).then((rows) =>
+				Promise.all(
+					rows.map(async (row) => {
+						const label = await client.label.get(accountConfigId, row.labelId);
+						return {
+							labelId: label.labelId,
+							name: label.name,
+							color: label.color,
+						};
+					}),
+				),
+			),
 			linkOfMessage(client, ctx.config.publicOrigin, accountId, threadMessage),
 		]);
-		const labels = await Promise.all(
-			messageLabelRows.map(async (row) => {
-				const label = await client.label.get(accountConfigId, row.labelId);
-				return { labelId: label.labelId, name: label.name, color: label.color };
-			}),
-		);
 
 		// Not typed against the generated `MessageSummaryResponse`: `labels` is a
 		// new field on it in this same PR, and that package publishes separately
@@ -280,40 +281,24 @@ export const MessageOperations = {
 		const flags = description.messageFlag.map((f) => f.flagName);
 
 		// The body may land only now. The rest of the answer stays as it was read
-		// above, so only the parts and the key come from here.
-		const {
-			bodyPart: bodyPartRows,
-			message: [{ bodyStorageKey }],
-		} = await withFetchedBody(client, accountConfigId, accountId, description);
-
-		// Per-part storage objects are deferred during bulk sync (DEFER_BODY_PARTS)
-		// to cut write amplification. Content delivery serves each part straight
-		// from storage with no Lambda in the request path, so a deferred (missing)
-		// object would surface to the SPA as a hard failure. Materialize them here —
-		// idempotent, skips parts already stored — so every contentUrl below
-		// resolves on first open. No-op when parts were written eagerly.
-		//
-		// A missing body object re-arms the SYNC_MESSAGE_BODY cue (so the worker
-		// (re)stores it) and leaves the contentUrls to surface a retryable 202 on
-		// the content route; any other error is rethrown and 500s loudly.
-		const { ready } = await materializeBodyParts(client.bodySync, {
+		// above, so only the text and the parts come from here.
+		const withBody = await withFetchedBody(
+			client,
 			accountConfigId,
 			accountId,
-			mailboxId: message.mailboxId,
-			messageId,
-			uid: message.uid,
-			bodyStorageKey,
-			storage: client.storage,
-			cue: client.bodySyncQueue,
-			logger,
-		});
-		const body: DescribeMessageResponse["body"] = await readMessageBody(
-			client.storage,
-			{ accountConfigId, accountId, messageId, ready },
-			bodyPartRows,
+			description,
+		);
+		// Content delivery serves each part straight from storage, with no code in
+		// the request path. This read also stores the parts that sync deferred, so
+		// every contentUrl below resolves on first open.
+		const body = await describedText(
+			client,
+			accountConfigId,
+			accountId,
+			withBody,
 		);
 
-		const bodyParts = buildBodyPartResponses(bodyPartRows, {
+		const bodyParts = buildBodyPartResponses(withBody.bodyPart, {
 			contentDeliveryDomain: ctx.config.contentDeliveryDomain,
 			accountConfigId,
 			accountId,

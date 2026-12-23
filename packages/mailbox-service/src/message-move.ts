@@ -697,17 +697,15 @@ export class MessageMoveService {
 				{ messageId, mailboxId: destinationMailboxId },
 				"Skipping move: message is already in the destination mailbox",
 			);
-			const [thread, trashMailboxIds] = await Promise.all([
+			const [thread, trash] = await Promise.all([
 				this.threadMessageService.findByMessageId(accountConfigId, messageId),
-				this.mailboxSpecialUseService.findTrashMailboxIds(accountConfigId, [
-					accountId,
-				]),
+				this.mailboxSpecialUseService.findTrashMailbox(accountId),
 			]);
 			return {
 				messageId,
 				mailboxId,
 				threadId: thread?.threadId,
-				trashMailboxId: trashMailboxIds.find((id) => id === mailboxId),
+				trashMailboxId: trash?.mailboxId === mailboxId ? mailboxId : undefined,
 			};
 		}
 
