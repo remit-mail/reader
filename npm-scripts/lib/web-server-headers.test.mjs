@@ -121,3 +121,12 @@ describe("reading a licence in a browser", () => {
 		);
 	});
 });
+
+describe("asking for the MCP connector", () => {
+	it("answers 404 instead of the app's page", async () => {
+		const response = await fetch(
+			`${origin}/.well-known/oauth-protected-resource/mcp`,
+		);
+		assert.equal(response.status, 404);
+	});
+});

@@ -155,6 +155,13 @@ export const server = http.createServer(async (req, res) => {
 		return;
 	}
 
+	// The web client asks here whether this server has an MCP connector. The app's
+	// address names none, and the page below would read as a failed check.
+	if (req.url === "/.well-known/oauth-protected-resource/mcp") {
+		res.writeHead(404).end("not found");
+		return;
+	}
+
 	const requested = resolveSafePath(req.url ?? "/");
 	if (!requested) {
 		res.writeHead(400).end("bad request");
