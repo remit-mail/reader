@@ -194,9 +194,10 @@ const nobodyReads = sql`exists (
  * client.
  *
  * The select names no column of the address, so SQLite reads the Sent mail once
- * for a search and only when an address needs it. No index leads from an
- * address to its mail on every host. The cross joins keep the read starting at
- * the Sent folders.
+ * for a search, and only when an address needs it. A lookup for each address
+ * would need an index that starts at the address, which the shared schema does
+ * not have. SQLite never reorders a CROSS JOIN, so the read starts at the Sent
+ * folders and never walks the other mail.
  */
 const isRecipientOfSentMail = sql`${addressTable.addressId} in (
 	select ${envelopeAddressTable.addressId} from ${mailboxSpecialUseTable}
