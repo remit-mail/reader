@@ -146,7 +146,7 @@ export interface RecordedCalendarSuggestion {
 }
 
 /**
- * Every suggestion the account holds in one state. Drained rather than read as
+ * Every wanted suggestion the account holds in one state. Drained rather than read as
  * one page: the page size is a repository detail, and a supersession that
  * missed the older revision because it sat on page two would leave two live
  * cards for one event.
@@ -155,6 +155,7 @@ const listInState = async (
 	repo: ICalendarSuggestionRepository,
 	accountConfigId: string,
 	state: CalendarSuggestionItem["state"],
+	wanted: (candidate: CalendarSuggestionItem) => boolean,
 ): Promise<CalendarSuggestionItem[]> => {
 	const items: CalendarSuggestionItem[] = [];
 	let continuationToken: string | undefined;
@@ -163,7 +164,7 @@ const listInState = async (
 			endsAfter: EARLIEST_INSTANT,
 			continuationToken,
 		});
-		items.push(...page.items);
+		items.push(...page.items.filter(wanted));
 		continuationToken = page.continuationToken;
 	} while (continuationToken);
 	return items;
@@ -222,13 +223,12 @@ export const recordCalendarSuggestion = async (
 		candidate.suggestionId !== suggestion.suggestionId &&
 		candidate.sequence < suggestion.sequence;
 
-	const stale = (
-		await listInState(
-			repo,
-			input.accountConfigId,
-			CalendarSuggestionState.Pending,
-		)
-	).filter(olderRevision);
+	const stale = await listInState(
+		repo,
+		input.accountConfigId,
+		CalendarSuggestionState.Pending,
+		olderRevision,
+	);
 
 	const superseded: CalendarSuggestionItem[] = [];
 	for (const candidate of stale) {
@@ -240,13 +240,10 @@ export const recordCalendarSuggestion = async (
 		if (retired) superseded.push(retired);
 	}
 
-	const retiredEarlier = (
-		await listInState(
-			repo,
-			input.accountConfigId,
-			CalendarSuggestionState.Superseded,
-		)
-	).filter(
+	const retiredEarlier = await listInState(
+		repo,
+		input.accountConfigId,
+		CalendarSuggestionState.Superseded,
 		(candidate) =>
 			olderRevision(candidate) &&
 			candidate.supersededByMessageId !== suggestion.messageId,

@@ -20,6 +20,9 @@ import {
  */
 const APPLIED_REPLY_STAMP = "x-remit-reply-stamp";
 
+/** What looking an event up in one calendar costs. */
+const LOOKUP_WORK = 1_000;
+
 import { prepareCalendarObject } from "./put.js";
 import { applyScopedUpdate } from "./scope.js";
 import { inviteMethodOf } from "./suggest.js";
@@ -166,6 +169,7 @@ const applyReply = async (
 		input.accountConfigId,
 	);
 	for (const collection of collections) {
+		work.spend(LOOKUP_WORK);
 		const object = await store.repos.calendarObject.findByUid(
 			collection.calendarId,
 			reply.value.uid,
@@ -214,12 +218,16 @@ const applyReply = async (
 		}
 		if (!changed) return "Stale";
 
-		const write = await prepareCalendarObject(collection, {
-			accountConfigId: input.accountConfigId,
-			calendarId: collection.calendarId,
-			resourceName: object.resourceName,
-			icalData: serializeCalendar(calendar.component),
-		});
+		const write = await prepareCalendarObject(
+			collection,
+			{
+				accountConfigId: input.accountConfigId,
+				calendarId: collection.calendarId,
+				resourceName: object.resourceName,
+				icalData: serializeCalendar(calendar.component),
+			},
+			work,
+		);
 		if (!write.ok) return "Unreadable";
 		// Conditional on the version the reply was applied to. An edit that
 		// landed meanwhile is a conflict: the write is refused loudly, the

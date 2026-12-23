@@ -120,6 +120,21 @@ describe("parseCalendar", () => {
 		);
 	});
 
+	it("counts an event's properties in what its occurrences cost", async () => {
+		const costOf = async (...lines: string[]): Promise<number> => {
+			const parsed = await parseCalendar(
+				singleEvent("DTSTART:20260302T090000Z", ...lines),
+			);
+			assert.ok(parsed.ok);
+			return parsed.value.occurrenceWork;
+		};
+
+		assert.ok(
+			(await costOf(...Array.from({ length: 100 }, () => "COMMENT:note"))) >=
+				(await costOf()) + 10,
+		);
+	});
+
 	it("refuses empty bytes as a value, naming nothing rather than crashing", async () => {
 		// A suggestion read out of prose carries no iCalendar at all, and the
 		// accept path reaches this with `""`. ical.js reads empty bytes as a

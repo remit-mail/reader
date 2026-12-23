@@ -10,7 +10,7 @@ import {
 } from "./parse.js";
 import { hasRecurrence } from "./project.js";
 import { dtStartTzid, resolveTime, toUtcIso, tzidOf } from "./time.js";
-import { CalendarWork, nextDate, refusing, ruleIterator } from "./work.js";
+import { type CalendarWork, nextDate, refusing, ruleIterator } from "./work.js";
 
 export type RecurrenceScopeValue =
 	(typeof RecurrenceScope)[keyof typeof RecurrenceScope];
@@ -59,7 +59,7 @@ interface FoundOccurrence {
 const cloneCalendar = (
 	calendar: ParsedCalendar,
 ): Promise<CalendarResult<ParsedCalendar>> =>
-	parseCalendar(serializeCalendar(calendar.component));
+	parseCalendar(serializeCalendar(calendar.component), calendar.work);
 
 const timeProperty = (
 	name: string,
@@ -327,9 +327,12 @@ const reslot = (
 	value: ICAL.Time,
 	before: ICAL.Time,
 	after: ICAL.Time,
+	work: CalendarWork,
 ): ICAL.Time => {
+	const days = civilDay(value) - civilDay(before);
+	work.spend(Math.abs(days) / 30);
 	const moved = after.clone();
-	moved.adjust(civilDay(value) - civilDay(before), 0, 0, 0);
+	moved.adjust(days, 0, 0, 0);
 	return moved;
 };
 
@@ -360,11 +363,12 @@ const seriesShape = (master: ICAL.Component): SeriesShape | null => {
 const ruleSlots = (
 	shape: SeriesShape,
 	collectionTimezone: string,
+	work: CalendarWork,
 	stop: (instantMs: number, count: number) => boolean,
 ): SeriesSlot[] => {
 	if (!shape.rule) return [];
 	const slots: SeriesSlot[] = [];
-	const iterator = ruleIterator(shape.rule, shape.start, new CalendarWork());
+	const iterator = ruleIterator(shape.rule, shape.start, work);
 	let next: ICAL.Time | null = nextDate(iterator);
 	while (next && slots.length < CALENDAR_WINDOW_MAX_STEPS) {
 		const instantMs = resolveTime(
@@ -609,6 +613,7 @@ const followUntil = (
 	master: ICAL.Component,
 	before: SeriesShape,
 	collectionTimezone: string,
+	work: CalendarWork,
 ): void => {
 	if (!before.rule || before.rule.until === null) return;
 	const property = master.getFirstProperty("rrule");
@@ -617,7 +622,7 @@ const followUntil = (
 	if (!property || !(rule instanceof ICAL.Recur) || !now) return;
 	if (rule.until === null) return;
 
-	const previous = ruleSlots(before, collectionTimezone, () => false);
+	const previous = ruleSlots(before, collectionTimezone, work, () => false);
 	if (previous.length === 0 || previous.length >= CALENDAR_WINDOW_MAX_STEPS) {
 		return;
 	}
@@ -626,6 +631,7 @@ const followUntil = (
 	const next = ruleSlots(
 		{ ...now, rule: open },
 		collectionTimezone,
+		work,
 		(_instantMs, count) => count >= previous.length,
 	);
 	const last = next[previous.length - 1];
@@ -673,6 +679,7 @@ const followSlots = (
 	const previous = ruleSlots(
 		before,
 		collectionTimezone,
+		calendar.work,
 		(instantMs) => instantMs > latest,
 	);
 	const indexByInstant = new Map(
@@ -681,12 +688,15 @@ const followSlots = (
 	const next = ruleSlots(
 		after,
 		collectionTimezone,
+		calendar.work,
 		(_instantMs, count) => count >= previous.length,
 	);
 	const moved = (value: ICAL.Time, tzid: string): ICAL.Time => {
 		const index = indexByInstant.get(instantOf(value, tzid));
 		const slot = index === undefined ? undefined : next[index];
-		return slot ? slot.time.clone() : reslot(value, before.start, after.start);
+		return slot
+			? slot.time.clone()
+			: reslot(value, before.start, after.start, calendar.work);
 	};
 
 	for (const override of calendar.overrides) {
@@ -721,7 +731,7 @@ const followSlots = (
 				const target =
 					name === "exdate"
 						? moved(value, tzid)
-						: reslot(value, before.start, after.start);
+						: reslot(value, before.start, after.start, calendar.work);
 				calendar.master.addProperty(timeProperty(name, target, after.tzid));
 			}
 		}
@@ -783,7 +793,7 @@ const applyToSeries = async (
 	if (patch.recurrenceRule === undefined) {
 		const followed = followRule(calendar.master, before, daysIn.value);
 		if (!followed.ok) return followed;
-		followUntil(calendar.master, before, collectionTimezone);
+		followUntil(calendar.master, before, collectionTimezone, calendar.work);
 	}
 
 	const after = seriesShape(calendar.master);

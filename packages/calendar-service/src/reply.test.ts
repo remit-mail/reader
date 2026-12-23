@@ -5,6 +5,7 @@ import { parseCalendar } from "./parse.js";
 import { attendeesOf } from "./participation.js";
 import { provisionDefaultCalendar, putCalendarObject } from "./put.js";
 import { recordCalendarReply, replyOvertakes } from "./reply.js";
+import { CalendarWork } from "./work.js";
 
 const ACCOUNT_CONFIG_ID = "account-config-reply";
 const ME = "me@example.com";
@@ -69,11 +70,16 @@ const annOf = async (
 	)?.status;
 };
 
-const record = (store: MemoryCalendarStore, icalData: string) =>
+const record = (
+	store: MemoryCalendarStore,
+	icalData: string,
+	work?: CalendarWork,
+) =>
 	recordCalendarReply(store, {
 		accountConfigId: ACCOUNT_CONFIG_ID,
 		icalData,
 		selfAddresses: [ME],
+		work,
 	});
 
 describe("replyOvertakes", () => {
@@ -206,6 +212,26 @@ describe("recordCalendarReply", () => {
 		assert.equal(
 			await annOf(store, object.calendarId, object.calendarObjectId),
 			"Accepted",
+		);
+	});
+
+	it("pays for storing the answer from the budget of the message", async () => {
+		const { store, object } = await seeded(
+			organized().replace("END:VEVENT", "RRULE:FREQ=DAILY\r\nEND:VEVENT"),
+		);
+		const answer = reply("ACCEPTED", "20260902T100000Z");
+
+		assert.equal(
+			await record(store, answer, new CalendarWork(10_000)),
+			"Unreadable",
+		);
+		assert.equal(
+			await annOf(store, object.calendarId, object.calendarObjectId),
+			"NeedsAction",
+		);
+		assert.equal(
+			await record(store, answer, new CalendarWork(200_000)),
+			"Recorded",
 		);
 	});
 

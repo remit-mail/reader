@@ -1,7 +1,15 @@
 import ICAL from "ical.js";
 import { type CalendarResult, calendarFailure } from "./errors.js";
 import { hasRecurrence } from "./project.js";
-import { CalendarWork, EventRefused, payForRules, refusing } from "./work.js";
+import {
+	CalendarWork,
+	EventRefused,
+	payForRules,
+	payForText,
+	payForZones,
+	refusing,
+	unreadableEvent,
+} from "./work.js";
 
 /** Components a VEVENT-only collection accepts at the top level of a resource. */
 const ACCEPTED_COMPONENTS = new Set(["vevent", "vtimezone"]);
@@ -16,6 +24,8 @@ export interface ParsedCalendar {
 	uid: string;
 	/** What working this event out may still cost. */
 	work: CalendarWork;
+	/** What writing one occurrence out costs, its title not counted. */
+	occurrenceWork: number;
 }
 
 /**
@@ -75,6 +85,19 @@ export const nestsTooDeep = (
 		.getAllSubcomponents()
 		.some((child) => nestsTooDeep(child, left - 1));
 
+/** How long a duration is with every part of it counted up, in hours. */
+const hoursOf = (value: unknown): number =>
+	value instanceof ICAL.Duration
+		? Math.abs(value.weeks) * 168 +
+			Math.abs(value.days) * 24 +
+			Math.abs(value.hours) +
+			Math.abs(value.minutes) / 60 +
+			Math.abs(value.seconds) / 3600
+		: 0;
+
+const monthsBetween = (from: ICAL.Time, to: ICAL.Time): number =>
+	Math.abs(to.toUnixTime() - from.toUnixTime()) / (30 * 86_400);
+
 /**
  * Has ical.js read everything that says when the event happens, and pays for it.
  *
@@ -84,53 +107,62 @@ export const nestsTooDeep = (
  * and the payment run in here, so a throw is about the event and never a fault
  * of ours.
  */
-const readTimes = (
-	{ component, master, overrides, work }: ParsedCalendar,
-	recurs: boolean,
-): void => {
+const readTimes = (calendar: ParsedCalendar, recurs: boolean): void => {
+	const { component, master, overrides, work } = calendar;
 	if (nestsTooDeep(component)) throw new EventRefused();
 	const events = [master, ...overrides];
-	const zones = component.getAllSubcomponents("vtimezone");
-	const perDate = 10 + zones.length;
-	work.spend(events.length * (100 + perDate));
+	work.spend(events.length * 100);
+	payForZones(component, work);
 	payForRules(
-		[master, ...zones.flatMap((zone) => zone.getAllSubcomponents())],
+		[
+			master,
+			...component
+				.getAllSubcomponents("vtimezone")
+				.flatMap((zone) => zone.getAllSubcomponents()),
+		],
 		work,
 	);
+	let properties = 0;
+	let months = 0;
 	for (const vevent of events) {
-		if (!vevent.hasProperty("dtend")) {
-			const length = vevent.getFirstPropertyValue("duration");
-			if (length instanceof ICAL.Duration) {
-				work.spend(Math.abs(length.toSeconds()) / 3600);
-			}
+		if (recurs || !vevent.hasProperty("dtend")) {
+			work.spend(hoursOf(vevent.getFirstPropertyValue("duration")));
 		}
 		const event = new ICAL.Event(vevent);
 		event.startDate.utcOffset();
 		event.endDate.utcOffset();
 		if (event.endDate.year > LAST_YEAR) throw new EventRefused();
 		const slot = vevent.getFirstPropertyValue("recurrence-id");
-		if (slot instanceof ICAL.Time) slot.utcOffset();
+		if (slot instanceof ICAL.Time) {
+			months = Math.max(months, monthsBetween(slot, event.startDate));
+		}
+		if (recurs) months = Math.max(months, hoursOf(event.duration) / 720);
+		properties = Math.max(properties, vevent.jCal[1].length);
 	}
+	calendar.occurrenceWork = 30 + properties / 10 + months;
 	if (!recurs) return;
+
+	const rules = master.getAllProperties("rrule").length;
 	const rdates = master.getAllProperties("rdate");
-	for (const property of [...rdates, ...master.getAllProperties("exdate")]) {
-		work.spend(perDate * property.jCal.length);
-	}
+	const exdates =
+		rules + rdates.length > 0 ? master.getAllProperties("exdate") : [];
+	const dates = [...rdates, ...exdates].reduce(
+		(count, property) => count + property.jCal.length,
+		0,
+	);
+	// ical.js keeps the dates in order by moving the later ones up for each.
+	work.spend(dates * (10 + rules) + (dates * dates) / 2500);
 	for (const property of rdates) {
 		for (const time of property.getValues()) time.utcOffset();
 	}
+	for (const property of exdates) {
+		for (const value of property.getValues()) {
+			if (value instanceof ICAL.Period) {
+				work.spend(hoursOf(value.duration) * dates);
+			}
+		}
+	}
 	new ICAL.Event(master).iterator();
-};
-
-const canReadTimes = (calendar: ParsedCalendar): Promise<boolean> => {
-	const recurs = hasRecurrence(calendar);
-	return new Promise<void>((resolve) => {
-		readTimes(calendar, recurs);
-		resolve();
-	}).then(
-		() => true,
-		() => false,
-	);
 };
 
 /**
@@ -150,7 +182,7 @@ const readEvent = async (
 	icalData: string,
 	work: CalendarWork,
 ): Promise<CalendarResult<ParsedCalendar>> => {
-	work.spend(icalData.length / 10);
+	payForText(icalData, work);
 	const read = await readCalendarComponent(icalData);
 	if (!read.ok) return read;
 	const component = read.value;
@@ -224,8 +256,13 @@ const readEvent = async (
 		overrides: events.filter((event) => event.hasProperty("recurrence-id")),
 		uid,
 		work,
+		occurrenceWork: 0,
 	};
-	if (!(await canReadTimes(calendar))) throw new EventRefused();
-
+	const recurs = hasRecurrence(calendar);
+	try {
+		readTimes(calendar, recurs);
+	} catch {
+		return unreadableEvent();
+	}
 	return { ok: true, value: calendar };
 };

@@ -1534,6 +1534,13 @@ export class BodySyncService {
 				work,
 			});
 			if (replied === "NotAReply") offered.push(part);
+			if (replied === "Unreadable") {
+				this.log.info(
+					{ messageId, partPath: part.partPath },
+					"Message carries iCalendar this cannot read; nothing taken from it",
+				);
+			}
+			if (work.isSpent) break;
 		}
 		if (offered.length === 0) return;
 

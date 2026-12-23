@@ -472,6 +472,63 @@ describe("listCalendarInstances", () => {
 	});
 });
 
+describe("a window whose events cost more than one read may", () => {
+	const window = { from: "2026-03-02T00:00:00Z", to: "2026-03-03T00:00:00Z" };
+
+	const crowded = async () => {
+		const own = collection();
+		const feed = collection({
+			calendarId: "feed",
+			source: CalendarSource.Subscribed,
+		});
+		const large = await store(
+			feed,
+			"large.ics",
+			event(
+				"large@example.com",
+				"DTSTART:20260302T100000Z",
+				"DTEND:20260302T110000Z",
+				`DESCRIPTION:${",".repeat(850_000)}`,
+			),
+		);
+		const resources = Array.from({ length: 15 }, (_, index) => {
+			const calendarObjectId = `large-${index}`;
+			return {
+				object: { ...large.object, calendarObjectId },
+				rows: large.rows.map((row) => ({ ...row, calendarObjectId })),
+			};
+		});
+		resources.push(
+			await store(
+				own,
+				"own.ics",
+				event(
+					"own@example.com",
+					"DTSTART:20260302T120000Z",
+					"DTEND:20260302T130000Z",
+				),
+			),
+		);
+		return { resources, calendars: [feed, own] };
+	};
+
+	it("shares one budget and shows the reader's own calendars first", async () => {
+		const { resources, calendars } = await crowded();
+
+		const shown = (
+			await listCalendarInstances(
+				repositories(resources),
+				calendars,
+				window,
+				new Set(),
+			)
+		).map((instance) => instance.icalUid);
+
+		assert.ok(shown.includes("own@example.com"));
+		assert.ok(shown.length > 1 && shown.length < resources.length);
+	});
+});
+
 describe("listObjectInstances", () => {
 	const ownRows = (resource: StoredResource) => ({
 		calendarEventIndex: {
@@ -640,6 +697,47 @@ describe("listBusySpans", () => {
 			{
 				startMs: Date.parse("2026-09-14T14:00:00Z"),
 				endMs: Date.parse("2026-09-14T15:00:00Z"),
+			},
+		]);
+	});
+
+	it("counts an event it can no longer read from its stored rows", async () => {
+		const calendar = collection();
+		const unreadable = async (
+			start: string,
+			end: string,
+			...lines: string[]
+		): Promise<StoredResource> => {
+			const { object, rows } = await store(
+				calendar,
+				`${start}.ics`,
+				event(start, `DTSTART:${start}`, `DTEND:${end}`, ...lines),
+			);
+			return {
+				object: { ...object, icalData: event(start, "DTSTART:harbour") },
+				rows,
+			};
+		};
+
+		const spans = await listBusySpans(
+			repositories([
+				await unreadable("20260301T090000Z", "20260301T100000Z"),
+				await unreadable("20260302T090000Z", "20260302T100000Z"),
+				await unreadable(
+					"20260302T110000Z",
+					"20260302T120000Z",
+					"TRANSP:TRANSPARENT",
+				),
+			]),
+			[calendar],
+			{ from: "2026-03-02T00:00:00Z", to: "2026-03-03T00:00:00Z" },
+			new Set(),
+		);
+
+		assert.deepEqual(spans, [
+			{
+				startMs: Date.parse("2026-03-02T09:00:00Z"),
+				endMs: Date.parse("2026-03-02T10:00:00Z"),
 			},
 		]);
 	});

@@ -1,6 +1,9 @@
 import assert from "node:assert/strict";
 import { after, before, describe, it } from "node:test";
-import type { CalendarFeedFetcher } from "@remit/calendar-service";
+import {
+	type CalendarFeedFetcher,
+	prepareCalendarObject,
+} from "@remit/calendar-service";
 import type {
 	CalendarCollectionItem,
 	CalendarEventIndexItem,
@@ -743,6 +746,46 @@ describe("updateCalendarFor", () => {
 		assert.ok(
 			updated.value.syncSequence > calendar.syncSequence,
 			"a syncing client is told the calendar changed",
+		);
+	});
+
+	it("changes the timezone beside an event it can no longer read", async () => {
+		const account = anAccount();
+		const deps = account.eventDeps();
+		const [calendar] = await listCalendarsFor(deps, account.accountConfigId);
+		assert.ok(calendar);
+		const created = await createCalendarEventFor(
+			deps,
+			account.accountConfigId,
+			{ calendarId: calendar.calendarId, ...allDay },
+		);
+		assert.ok(created.ok);
+		const stored = {
+			accountConfigId: account.accountConfigId,
+			calendarId: calendar.calendarId,
+			resourceName: "unreadable.ics",
+			icalData: created.value.object.icalData,
+		};
+		const write = await prepareCalendarObject(calendar, stored);
+		assert.ok(write.ok);
+		await deps.calendarStore.commit([
+			{
+				...write.value,
+				object: { ...write.value.object, icalData: "BEGIN:VCALENDAR" },
+			},
+		]);
+
+		const updated = await updateCalendarFor(
+			deps,
+			account.accountConfigId,
+			calendar.calendarId,
+			{ timezone: "America/New_York" },
+		);
+
+		assert.ok(updated.ok, JSON.stringify(updated));
+		assert.equal(
+			(await account.occurrences(created.value.object))[0]?.startAt,
+			"2026-06-01T04:00:00Z",
 		);
 	});
 

@@ -187,4 +187,4 @@ export {
 	listObjectInstances,
 	mergeBusySpans,
 } from "./window.js";
-export { CalendarWork } from "./work.js";
+export { CALENDAR_WORK, CalendarWork } from "./work.js";

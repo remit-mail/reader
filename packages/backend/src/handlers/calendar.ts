@@ -4,7 +4,9 @@ import type {
 	UpdateCalendarInput,
 } from "@remit/api-openapi-types";
 import {
+	CALENDAR_WORK,
 	type CalendarFeedFetcher,
+	CalendarWork,
 	DEFAULT_CALENDAR_URL_SEGMENT,
 	isResolvableZone,
 	prepareCalendarObject,
@@ -434,20 +436,28 @@ export const updateCalendarFor = async (
 	const rewrites: CalendarWrite[] = [];
 	if (rezone) {
 		const zone = { timezone: patch.timezone ?? current.value.timezone };
+		const work = new CalendarWork(CALENDAR_WORK);
 		for (const object of await repos.calendarObject.listByCalendar(
 			calendarId,
 		)) {
-			const rewritten = await prepareCalendarObject(zone, {
-				accountConfigId,
-				calendarId,
-				resourceName: object.resourceName,
-				icalData: object.icalData,
-			});
-			if (!rewritten.ok) {
-				throw new Error(
-					`stored calendar object ${object.calendarObjectId} was refused on re-expansion: ${rewritten.error.code}`,
+			const rewritten = await prepareCalendarObject(
+				zone,
+				{
+					accountConfigId,
+					calendarId,
+					resourceName: object.resourceName,
+					icalData: object.icalData,
+				},
+				new CalendarWork(undefined, work),
+			);
+			if (work.isSpent) {
+				return refuseCalendar(
+					"CalendarTooLarge",
+					`the events in "${current.value.displayName}" take too long to work out in another time zone`,
 				);
 			}
+			// An event stored before a limit it is over stays as it is.
+			if (!rewritten.ok) continue;
 			rewrites.push({
 				...rewritten.value,
 				kind: "ReprojectObject",
