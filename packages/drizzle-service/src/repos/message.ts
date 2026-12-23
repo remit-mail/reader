@@ -1091,6 +1091,18 @@ export class DrizzleMessageRepository implements IMessageRepository {
 		return rows.map(toMessageItem);
 	}
 
+	async listAllInOrLeaving(mailboxId: string): Promise<MessageItem[]> {
+		// One OR over both halves reads every message; each half has an index.
+		const rows = await unionAll(
+			this.db
+				.select()
+				.from(messageTable)
+				.where(eq(messageTable.mailboxId, mailboxId)),
+			this.db.select().from(messageTable).where(isLeaving(mailboxId)),
+		);
+		return rows.map(toMessageItem);
+	}
+
 	async listByUids(mailboxId: string, uids: number[]): Promise<MessageItem[]> {
 		const rows = await this.db
 			.select()
