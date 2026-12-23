@@ -179,6 +179,28 @@ describe("sendMail", () => {
 		);
 	});
 
+	for (const answer of ["queued maybe", "650 queued", "354 go on"]) {
+		it(`does not read \`${answer}\` to the whole message as a refusal`, async () => {
+			const server = await spawn({ dataFinalResponse: `${answer}\r\n` });
+
+			await assert.rejects(
+				() => sendMail(configFor(server.port), testMessage),
+				(error: unknown) =>
+					error instanceof SmtpConnectionError && error.afterData,
+			);
+		});
+	}
+
+	it("reads a refused recipient as a refusal, before any of the message left", async () => {
+		const server = await spawn({ rcptResponse: "550 5.1.1 No such user\r\n" });
+
+		const result = await sendMail(configFor(server.port), testMessage);
+
+		assert.equal(result.success, false);
+		assert.equal(result.smtpCode, 550);
+		assert.equal(server.received.length, 0);
+	});
+
 	it("marks a drop after the whole message was written as after data", async () => {
 		const server = await spawn({ dropAfterData: true });
 

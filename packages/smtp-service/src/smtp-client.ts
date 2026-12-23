@@ -1,3 +1,4 @@
+import { Readable } from "node:stream";
 import type { TestResult } from "@remit/data-ports";
 import nodemailer from "nodemailer";
 import type { SMTPTransportGetSocket } from "nodemailer/lib/smtp-transport";
@@ -25,7 +26,7 @@ export type SmtpErrorKind = "auth" | "network";
  */
 export class SmtpConnectionError extends Error {
 	readonly kind: SmtpErrorKind;
-	/** The whole message, end-of-data included, was written before it failed. */
+	/** The whole message, end-of-data included, was handed over before it failed. */
 	readonly afterData: boolean;
 
 	constructor(
@@ -118,44 +119,9 @@ const NETWORK_ERROR_CODES = new Set([
 	"ETLS",
 ]);
 
-const noop = (): void => undefined;
-
-/**
- * A nodemailer logger that only records whether the whole message, end of
- * data included, was written to the socket: the one point after which the
- * server may hold a copy.
- */
-const dataWatch = () => {
-	const watch = {
-		afterData: false,
-		logger: {
-			trace: noop,
-			debug: noop,
-			warn: noop,
-			error: noop,
-			fatal: noop,
-			info: (entry: unknown) => {
-				if (
-					typeof entry === "object" &&
-					entry !== null &&
-					"tnx" in entry &&
-					entry.tnx === "message"
-				) {
-					watch.afterData = true;
-				}
-			},
-		},
-	};
-	return watch;
-};
-
 const VERIFY_TIMEOUT_MS = 12_000;
 
-const transporterFor = (
-	config: SmtpConfig,
-	socketTimeout: number,
-	logger: ReturnType<typeof dataWatch>["logger"] | false = false,
-) => {
+const transporterFor = (config: SmtpConfig, socketTimeout: number) => {
 	const timeout = config.connectionTimeout ?? 30_000;
 	return nodemailer.createTransport({
 		host: config.host,
@@ -167,7 +133,6 @@ const transporterFor = (
 		greetingTimeout: timeout,
 		socketTimeout,
 		getSocket: config.getSocket,
-		logger,
 	});
 };
 
@@ -206,15 +171,34 @@ const classifySmtpError = (
 	return null;
 };
 
+/** The server's own 4xx or 5xx on the message, the one proof it kept no copy. */
+const isRefusedMessage = ({ code, responseCode = 0 }: SmtpFailure): boolean =>
+	code === "EMESSAGE" && responseCode >= 400 && responseCode < 600;
+
 /**
- * Send email via SMTP using Nodemailer
+ * Send email via SMTP using Nodemailer.
+ *
+ * Once this settles without `afterData`, the message can no longer arrive:
+ * nodemailer takes the message off the socket before it reports a failure, and
+ * no server accepts a message without its end.
  */
 export const sendMail = async (
 	config: SmtpConfig,
 	message: MailMessage,
 ): Promise<SendResult> => {
-	const watch = dataWatch();
-	const transporter = transporterFor(config, 300_000, watch.logger);
+	const transporter = transporterFor(config, 300_000);
+	// Set before the end of the message goes out: from here the server may hold a copy.
+	let afterData = false;
+	const markEnd = async function* (content: AsyncIterable<Buffer>) {
+		yield* content;
+		afterData = true;
+	};
+	transporter.use("stream", (mail, done) => {
+		mail.message.processFunc((content: Readable) =>
+			Readable.from(markEnd(content)),
+		);
+		done();
+	});
 
 	return transporter
 		.sendMail(toNodemailerOptions(message))
@@ -225,9 +209,19 @@ export const sendMail = async (
 			isTransient: false,
 		}))
 		.catch((error: SmtpFailure) => {
-			const classified = classifySmtpError(error, watch.afterData);
+			const classified = classifySmtpError(error, afterData);
 			if (classified) {
 				throw classified;
+			}
+
+			// The server took in the whole message and gave neither a yes nor a no.
+			if (afterData && !isRefusedMessage(error)) {
+				throw new SmtpConnectionError(
+					"network",
+					`The outgoing server gave no clear answer: ${error.message}`,
+					error,
+					true,
+				);
 			}
 
 			// 4xx = transient (retry), 5xx = permanent (no retry)

@@ -19,7 +19,8 @@ const RESYNCED = new Set([
  * Which dead-letter queues are safe to replay. Body syncs, flag pushes and
  * filings re-read the row before they act, so a replay months later does the
  * right thing or nothing. A send does not: its outbox row may still read
- * `sending`, and the replay would deliver mail the user gave up on.
+ * `queued`, and the replay would deliver mail the user gave up on. The
+ * smtp-worker reads that queue itself and settles each row instead.
  */
 export const redriveVerdict = (deadLetterQueue: string): RedriveVerdict => {
 	if (REPLAYABLE.has(deadLetterQueue)) return { kind: "redrive" };
@@ -27,7 +28,7 @@ export const redriveVerdict = (deadLetterQueue: string): RedriveVerdict => {
 		return {
 			kind: "refuse",
 			reason:
-				"remit-smtp-dlq holds sends. Replaying one can deliver mail the user stopped expecting, possibly months old; read each message and delete it instead.",
+				"remit-smtp-dlq holds sends, and the smtp-worker settles them in the Outbox on its own. Replaying one can deliver mail the user stopped expecting; look in the smtp-worker's log for why one stays.",
 		};
 	}
 	if (RESYNCED.has(deadLetterQueue)) {
