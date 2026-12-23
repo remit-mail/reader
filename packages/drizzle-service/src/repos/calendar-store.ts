@@ -1,23 +1,47 @@
 import type {
+	CalendarCollectionItem,
 	CalendarCommitReport,
 	CalendarRepositories,
 	CalendarWrite,
 	ICalendarStore,
 	ICalendarSuggestionRepository,
+	RequireConnectedCalendarWrite,
 	SettleCalendarSuggestionWrite,
 } from "@remit/data-ports";
-import { deriveCalendarObjectId } from "@remit/data-ports/id";
-import { and, eq, exists, sql } from "drizzle-orm";
+import { CalendarOvertakenError } from "@remit/data-ports/errors";
+import {
+	connectedCalendarUrlSegment,
+	deriveCalendarId,
+	deriveCalendarObjectId,
+} from "@remit/data-ports/id";
+import { AccountService, CalendarSource } from "@remit/domain-enums";
+import {
+	and,
+	eq,
+	exists,
+	getColumns,
+	isNull,
+	like,
+	lt,
+	notExists,
+	type SQL,
+	type SQLWrapper,
+	sql,
+} from "drizzle-orm";
 import type { SqliteBatchItem, WriteBatch } from "../batch.js";
 import { chunkRows } from "../bound-parameters.js";
 import type { RepositoryDb, SqliteStore } from "../db.js";
+import { hasInChain } from "../error.js";
+import { accountTable } from "../schema/i4-account-config.js";
 import {
+	calendarChangeTable,
 	calendarEventIndexTable,
 	calendarFeedTokenTable,
 	calendarObjectTable,
 	calendarTable,
 	calendarTaskTable,
 } from "../schema.js";
+import { CalendarChangeRepo } from "./calendar-change.js";
 import { CalendarCollectionRepo } from "./calendar-collection.js";
 import { CalendarEventIndexRepo } from "./calendar-event-index.js";
 import { CalendarFeedTokenRepo } from "./calendar-feed-token.js";
@@ -33,6 +57,12 @@ const isSettlement = (
 
 const isBatchWrite = (write: CalendarWrite): write is CalendarBatchWrite =>
 	!isSettlement(write);
+
+/** What a guard writes when it doesn't hold: a change without a `changeId`. */
+const GUARD_FAILED = /NOT NULL constraint failed: calendar_change\.change_id/;
+
+const isGuardFailure = (error: unknown): boolean =>
+	hasInChain(error, ({ message }) => GUARD_FAILED.test(message));
 
 export class DrizzleCalendarStore implements ICalendarStore {
 	readonly repos: CalendarRepositories;
@@ -54,6 +84,7 @@ export class DrizzleCalendarStore implements ICalendarStore {
 			calendarEventIndex: new CalendarEventIndexRepo(store),
 			calendarSuggestion,
 			calendarFeedToken: new CalendarFeedTokenRepo(store.db),
+			calendarChange: new CalendarChangeRepo(store.db),
 		};
 	}
 
@@ -74,7 +105,11 @@ export class DrizzleCalendarStore implements ICalendarStore {
 				});
 			}
 		}
-		const results: readonly unknown[] = await this.batch(items);
+		const results: readonly unknown[] = await this.batch(items).catch(
+			(error: unknown) => {
+				throw isGuardFailure(error) ? new CalendarOvertakenError(error) : error;
+			},
+		);
 		const staleReprojections = reprojections
 			.filter(({ at }) => {
 				const written = results[at];
@@ -118,6 +153,96 @@ export class DrizzleCalendarStore implements ICalendarStore {
 				updatedAt: Date.now(),
 			})
 			.where(this.collection(accountConfigId, calendarId));
+	}
+
+	/** Writes nothing when the condition holds, and fails the batch otherwise. */
+	private guard(condition: SQL | undefined): SqliteBatchItem {
+		const values = Object.keys(getColumns(calendarChangeTable)).map((name) =>
+			name === "changeId" ? sql`null` : sql`''`,
+		);
+		return this.db
+			.insert(calendarChangeTable)
+			.select(
+				sql`select ${sql.join(values, sql`, `)} where not (${condition})`,
+			);
+	}
+
+	private syncingAccount(
+		accountConfigId: string,
+		accountId: string | SQLWrapper,
+	) {
+		return exists(
+			this.db
+				.select({ accountId: accountTable.accountId })
+				.from(accountTable)
+				.where(
+					and(
+						eq(accountTable.accountId, accountId),
+						eq(accountTable.accountConfigId, accountConfigId),
+						isNull(accountTable.deletedAt),
+						like(accountTable.syncedServices, `%"${AccountService.Calendar}"%`),
+					),
+				),
+		);
+	}
+
+	private changesOf({
+		accountConfigId,
+		calendarId,
+	}: Pick<CalendarCollectionItem, "accountConfigId" | "calendarId">) {
+		return and(
+			eq(calendarChangeTable.accountConfigId, accountConfigId),
+			eq(calendarChangeTable.calendarId, calendarId),
+		);
+	}
+
+	private change(accountConfigId: string, calendarObjectId: string) {
+		return and(
+			eq(calendarChangeTable.accountConfigId, accountConfigId),
+			eq(calendarChangeTable.calendarObjectId, calendarObjectId),
+		);
+	}
+
+	private asRead({
+		calendar,
+		fetchedAt,
+		withoutChanges,
+	}: RequireConnectedCalendarWrite) {
+		return exists(
+			this.db
+				.select({ calendarId: calendarTable.calendarId })
+				.from(calendarTable)
+				.where(
+					and(
+						this.collection(calendar.accountConfigId, calendar.calendarId),
+						eq(calendarTable.createdAt, calendar.createdAt),
+						eq(calendarTable.timezone, calendar.timezone),
+						eq(calendarTable.subscriptionEnabled, calendar.subscriptionEnabled),
+						this.syncingAccount(
+							calendar.accountConfigId,
+							calendarTable.accountId,
+						),
+						fetchedAt === undefined
+							? undefined
+							: and(
+									eq(calendarTable.syncCursor, calendar.syncCursor),
+									eq(
+										calendarTable.subscriptionFetchedAt,
+										calendar.subscriptionFetchedAt,
+									),
+									lt(calendarTable.subscriptionFetchedAt, fetchedAt),
+								),
+						withoutChanges
+							? notExists(
+									this.db
+										.select({ id: calendarChangeTable.changeId })
+										.from(calendarChangeTable)
+										.where(this.changesOf(calendar)),
+								)
+							: undefined,
+					),
+				),
+		);
 	}
 
 	private clearOccurrences(
@@ -276,26 +401,139 @@ export class DrizzleCalendarStore implements ICalendarStore {
 						.where(this.collection(write.accountConfigId, write.calendarId)),
 				];
 			case "RequireSubscription":
-				// NULL is refused by the NOT NULL column, which fails the batch. A
-				// collection that is gone matches no row and leaves nothing to write to.
+				return [
+					this.guard(
+						exists(
+							this.db
+								.select({ calendarId: calendarTable.calendarId })
+								.from(calendarTable)
+								.where(
+									and(
+										this.collection(write.accountConfigId, write.calendarId),
+										eq(calendarTable.createdAt, write.createdAt),
+										eq(calendarTable.subscriptionEnabled, true),
+										eq(calendarTable.syncSequence, write.syncSequence),
+										eq(
+											calendarTable.subscriptionFetchedAt,
+											write.subscriptionFetchedAt,
+										),
+									),
+								),
+						),
+					),
+				];
+			case "ConnectCalendar": {
+				const { accountConfigId, accountId, remoteCalendarId } = write.calendar;
+				const urlSegment = connectedCalendarUrlSegment(
+					accountId,
+					remoteCalendarId,
+				);
+				return [
+					this.guard(this.syncingAccount(accountConfigId, accountId)),
+					this.db
+						.insert(calendarTable)
+						.values({
+							...write.calendar,
+							calendarId: deriveCalendarId(accountConfigId, urlSegment),
+							urlSegment,
+							source: CalendarSource.Connected,
+							createdAt: now,
+							updatedAt: now,
+						})
+						.onConflictDoNothing({ target: calendarTable.calendarId }),
+				];
+			}
+			case "RequireConnectedCalendar": {
+				const { accountConfigId, calendarId } = write.calendar;
+				const guard = this.guard(this.asRead(write));
+				if (write.fetchedAt === undefined) return [guard];
+				return [
+					guard,
+					this.db
+						.update(calendarTable)
+						.set({ subscriptionFetchedAt: write.fetchedAt })
+						.where(this.collection(accountConfigId, calendarId)),
+				];
+			}
+			case "RequireEvent": {
+				const { accountConfigId, calendarObjectId, object, change } = write;
+				const storedObject = this.db
+					.select({ id: calendarObjectTable.calendarObjectId })
+					.from(calendarObjectTable)
+					.where(
+						and(
+							eq(calendarObjectTable.calendarObjectId, calendarObjectId),
+							object ? eq(calendarObjectTable.etag, object.etag) : undefined,
+						),
+					);
+				const storedChange = this.db
+					.select({ id: calendarChangeTable.calendarObjectId })
+					.from(calendarChangeTable)
+					.where(
+						and(
+							this.change(accountConfigId, calendarObjectId),
+							change
+								? and(
+										eq(calendarChangeTable.changeId, change.changeId),
+										eq(calendarChangeTable.updatedAt, change.updatedAt),
+									)
+								: undefined,
+						),
+					);
+				return [
+					this.guard(
+						and(
+							object ? exists(storedObject) : notExists(storedObject),
+							change ? exists(storedChange) : notExists(storedChange),
+						),
+					),
+				];
+			}
+			case "PutChange": {
+				const { accountConfigId, calendarId } = write.change;
+				// A calendar that is gone yields NULL here, which fails the batch.
+				const accountId = sql<string>`(${this.db
+					.select({ accountId: calendarTable.accountId })
+					.from(calendarTable)
+					.where(this.collection(accountConfigId, calendarId))})`;
+				const change = {
+					...write.change,
+					attempt: write.change.attempt ?? null,
+					accountId,
+				};
+				return [
+					this.db
+						.insert(calendarChangeTable)
+						.values({ ...change, createdAt: now, updatedAt: now })
+						.onConflictDoUpdate({
+							target: calendarChangeTable.calendarObjectId,
+							set: {
+								...change,
+								updatedAt: sql`max(${now}, ${calendarChangeTable.updatedAt} + 1)`,
+							},
+						}),
+				];
+			}
+			case "DeleteChange":
+				return [
+					this.db
+						.delete(calendarChangeTable)
+						.where(this.change(write.accountConfigId, write.calendarObjectId)),
+				];
+			case "EmptySyncCursor":
 				return [
 					this.db
 						.update(calendarTable)
 						.set({
-							syncSequence: sql`iif(${and(
-								eq(calendarTable.createdAt, write.createdAt),
-								eq(calendarTable.subscriptionEnabled, true),
-								eq(calendarTable.syncSequence, write.syncSequence),
-								eq(
-									calendarTable.subscriptionFetchedAt,
-									write.subscriptionFetchedAt,
-								),
-							)}, ${calendarTable.syncSequence}, null)`,
+							syncCursor: "",
+							subscriptionFetchedAt: sql`${calendarTable.subscriptionFetchedAt} + 1`,
+							updatedAt: now,
 						})
 						.where(this.collection(write.accountConfigId, write.calendarId)),
 				];
 			case "DeleteCollection":
 				return [
+					this.db.delete(calendarChangeTable).where(this.changesOf(write)),
 					this.db
 						.delete(calendarTaskTable)
 						.where(eq(calendarTaskTable.calendarId, write.calendarId)),
