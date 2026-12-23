@@ -494,7 +494,7 @@ model MoveMessagesInput {
   @doc("""
     The folder the messages have to be in for this move, such as the folder an undo takes them back out of. A message that is in another folder by now is left alone and counts in `failureCount`. One that is already in the destination counts as moved.
     
-    Without it each message is moved from the folder it is in when the request arrives.
+    Without it each message is moved from whichever folder it is in. Either way the server first waits for a move that is still running, and uses the folder the message is in after that.
     """)
   expectedMailboxId?: UUID;
 }

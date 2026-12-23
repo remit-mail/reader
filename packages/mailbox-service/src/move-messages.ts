@@ -37,7 +37,6 @@ export interface MoveMessagesDeps extends DestinationDeps {
 export interface MovedGroup {
 	accountId: string;
 	destinationMailboxId: string;
-	/** The messages that moved, without the ones `expectedMailboxId` refused. */
 	messageIds: string[];
 }
 
@@ -137,14 +136,14 @@ export const moveMessagesTo = async (
 	}
 	const groupsMoved: MovedGroup[] = [];
 	for (const { accountId, messageIds: ids, destination } of planned) {
-		const { refusedMessageIds } = await deps.messageMove.moveMessages(
+		const { movedMessageIds } = await deps.messageMove.moveMessages(
 			accountConfigId,
 			ids,
 			destination.mailboxId,
 			accountId,
 			options,
 		);
-		const moved = ids.filter((id) => !refusedMessageIds.includes(id));
+		const moved = ids.filter((id) => movedMessageIds.includes(id));
 		groupsMoved.push({
 			accountId,
 			destinationMailboxId: destination.mailboxId,

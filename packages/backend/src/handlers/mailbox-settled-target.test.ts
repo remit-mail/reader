@@ -48,7 +48,6 @@ interface Writes {
 	filters: unknown[];
 	filterPatches: unknown[];
 	appointments: unknown[];
-	moves: unknown[];
 	copies: unknown[];
 }
 
@@ -57,7 +56,6 @@ const world = (syncStatus: MailboxItem["syncStatus"]): Writes => {
 		filters: [],
 		filterPatches: [],
 		appointments: [],
-		moves: [],
 		copies: [],
 	};
 	const row = target(syncStatus);
@@ -107,10 +105,6 @@ const world = (syncStatus: MailboxItem["syncStatus"]): Writes => {
 			delete: async () => undefined,
 		},
 		messageMove: {
-			moveMessages: async (...args: unknown[]) => {
-				writes.moves.push(args);
-				return { refusedMessageIds: [] };
-			},
 			copyMessages: async (...args: unknown[]) => {
 				writes.copies.push(args);
 			},
@@ -158,12 +152,6 @@ const updateFilter = () =>
 		requestBody: { actionMailboxId: TARGET },
 	});
 
-const moveMessages = () =>
-	call(MessageBulkOperations.MessageBulkOperations_moveMessages, {
-		params: {},
-		requestBody: { messageIds: ["msg-1"], destinationMailboxId: TARGET },
-	});
-
 const copyMessages = () =>
 	call(MessageBulkOperations.MessageBulkOperations_copyMessages, {
 		params: {},
@@ -179,7 +167,6 @@ const SITES = [
 	["appointing a role", appoint, (w: Writes) => w.appointments],
 	["creating a filter", createFilter, (w: Writes) => w.filters],
 	["updating a filter", updateFilter, (w: Writes) => w.filterPatches],
-	["moving messages", moveMessages, (w: Writes) => w.moves],
 	["copying messages", copyMessages, (w: Writes) => w.copies],
 ] as const;
 

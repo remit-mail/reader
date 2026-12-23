@@ -241,7 +241,8 @@ export interface MoveOptions {
 }
 
 export interface MoveMessagesOutcome {
-	refusedMessageIds: string[];
+	/** The messages now in the destination, without any that was refused or is gone. */
+	movedMessageIds: string[];
 }
 
 /**
@@ -790,7 +791,7 @@ export class MessageMoveService {
 			await this.messageService.get(messageIds),
 			accountId,
 		);
-		const refusedMessageIds: string[] = [];
+		const movedMessageIds: string[] = [];
 
 		for (const source of sources) {
 			// A message already in the destination passes, so a request sent again
@@ -800,7 +801,6 @@ export class MessageMoveService {
 				source.mailboxId !== expectedMailboxId &&
 				source.mailboxId !== destinationMailboxId
 			) {
-				refusedMessageIds.push(source.messageId);
 				this.log.info(
 					{ accountId, messageId: source.messageId },
 					"Refused move: this message left the folder the move was decided in",
@@ -813,9 +813,10 @@ export class MessageMoveService {
 				destinationMailboxId,
 				accountId,
 			);
+			movedMessageIds.push(source.messageId);
 		}
 
-		return { refusedMessageIds };
+		return { movedMessageIds };
 	};
 
 	/**
