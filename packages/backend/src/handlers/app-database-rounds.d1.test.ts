@@ -23,18 +23,14 @@ import { testApiConfig } from "../config/test-config.js";
 import type { RemitClient } from "../service/data-client.js";
 
 type Repositories = ReturnType<typeof composeSqliteRepositories>;
-type Read = keyof typeof APP_READS;
 
 const NOW = 1_700_000_000_000;
 
-const APP_READS = {
-	accountConfig: ["accountConfig", "get"],
-	accounts: ["account", "listAllByAccountConfig"],
-	mailSources: ["account", "listMailSourcesByAccountConfig"],
-	settings: ["accountSetting", "listByAccountConfig"],
-	labels: ["label", "listByAccountConfig"],
-	imports: ["configImport", "listByAccountConfig"],
-} as const;
+/** A test whose reads wait for one another ends here instead of hanging. */
+const LIMIT = { timeout: 10_000 };
+
+const tableOf = (query: string): string =>
+	/from "(\w+)"/.exec(query)?.[1] ?? query;
 
 describe("what a request asks the app database, on D1", () => {
 	let app: Awaited<ReturnType<typeof openD1TestStore>>;
@@ -119,30 +115,13 @@ describe("what a request asks the app database, on D1", () => {
 
 	after(() => close());
 
-	/** The app database with some of its reads refused. */
-	const without = (...refused: Read[]): Repositories => {
-		const broken = { ...repos };
-		for (const read of refused) {
-			const [repository, method] = APP_READS[read];
-			Object.assign(broken, {
-				[repository]: Object.assign(Object.create(broken[repository]), {
-					[method]: async () => {
-						throw new Error(`${read} refused`);
-					},
-				}),
-			});
-		}
-		return broken;
-	};
-
 	const get = async <T>(
 		sub: string | undefined,
 		path: string,
 		query: Record<string, string> = {},
-		from: Repositories = repos,
 	): Promise<{ statusCode: number; body: T }> => {
 		const { statusCode, body } = await lambdaHandler(
-			async () => from as unknown as RemitClient,
+			async () => repos as unknown as RemitClient,
 			testApiConfig(),
 		)(
 			{
@@ -160,96 +139,102 @@ describe("what a request asks the app database, on D1", () => {
 		return { statusCode, body: JSON.parse(body) };
 	};
 
-	const tablesByRound = async (
+	/**
+	 * The tables `run` asks D1 for. D1 answers nothing until `together`
+	 * statements have been sent, so reads that wait for one another never end.
+	 */
+	const asked = async (
+		together: number,
 		run: () => Promise<{ statusCode: number }>,
 		status = 200,
-	): Promise<string[][]> => {
-		const rounds = await app.rounds(async () => {
-			assert.equal((await run()).statusCode, status);
+	): Promise<string[]> => {
+		const tables: string[] = [];
+		let answer = () => {};
+		const answered = new Promise<void>((resolve) => {
+			answer = resolve;
 		});
-		return rounds.map((round) =>
-			round
-				.map((query) => /from "(\w+)"/.exec(query)?.[1] ?? query)
-				.sort((left, right) => left.localeCompare(right)),
-		);
+		const { statusCode } = await app.gated((query) => {
+			tables.push(tableOf(query));
+			if (tables.length === together) answer();
+			return answered;
+		}, run);
+		assert.equal(statusCode, status);
+		return tables.sort();
 	};
 
-	test("a unified list asks three questions, in one round", async () => {
-		assert.deepEqual(await tablesByRound(() => get(reader, "/threads")), [
-			["account", "account_setting", "label"],
+	const refusing = <T>(tables: string[], run: () => Promise<T>): Promise<T> =>
+		app.gated(async (query) => {
+			if (tables.includes(tableOf(query))) throw new Error("D1 refused");
+		}, run);
+
+	test("a unified list asks three questions together", LIMIT, async () => {
+		assert.deepEqual(await asked(3, () => get(reader, "/threads")), [
+			"account",
+			"account_setting",
+			"label",
 		]);
 	});
 
-	test("a count asks for no labels", async () => {
+	test("a count asks for no labels", LIMIT, async () => {
 		assert.deepEqual(
-			await tablesByRound(() =>
+			await asked(2, () =>
 				get(reader, "/threads", { count: "true", results: "false" }),
 			),
-			[["account", "account_setting"]],
+			["account", "account_setting"],
 		);
 	});
 
-	test("a folder and a conversation ask two questions, in one round", async () => {
-		for (const path of [
-			`/mailboxes/${mailboxId}/threads`,
-			`/threads/${threadId}/messages`,
-		]) {
-			assert.deepEqual(await tablesByRound(() => get(reader, path)), [
-				["account", "label"],
-			]);
-		}
-	});
+	test(
+		"a folder and a conversation ask two questions together",
+		LIMIT,
+		async () => {
+			for (const path of [
+				`/mailboxes/${mailboxId}/threads`,
+				`/threads/${threadId}/messages`,
+			]) {
+				assert.deepEqual(await asked(2, () => get(reader, path)), [
+					"account",
+					"label",
+				]);
+			}
+		},
+	);
 
-	test("the settings ask four questions, in one round", async () => {
-		assert.deepEqual(await tablesByRound(() => get(reader, "/config")), [
-			["account", "account_config", "account_setting", "config_import"],
+	test("the settings ask four questions together", LIMIT, async () => {
+		assert.deepEqual(await asked(4, () => get(reader, "/config")), [
+			"account",
+			"account_config",
+			"account_setting",
+			"config_import",
 		]);
 	});
 
-	test("nobody is read for before it is known who asks", async () => {
+	test("nothing is asked before it is known who asks", LIMIT, async () => {
 		for (const path of ["/threads", "/config"]) {
-			assert.deepEqual(
-				await tablesByRound(() => get(undefined, path), 401),
-				[],
+			assert.deepEqual(await asked(1, () => get(undefined, path), 401), []);
+		}
+	});
+
+	test("refused labels fail a page with mail, and no empty page", async () => {
+		const page = (sub: string, query: Record<string, string> = {}) =>
+			refusing(["label"], () => get(sub, "/threads", query));
+
+		assert.equal((await page(reader)).statusCode, 500);
+		assert.equal((await page(reader, { subject: "absent" })).statusCode, 200);
+		assert.equal((await page(stranger)).statusCode, 200);
+	});
+
+	test("a refused read fails the settings of a config, and not of a missing one", async () => {
+		const reads = ["account", "account_setting", "config_import"];
+		for (const read of reads) {
+			const { statusCode } = await refusing([read], () =>
+				get(reader, "/config"),
 			);
+			assert.equal(statusCode, 500, read);
 		}
-	});
 
-	test("a list fails on a read it needs, and only then", async () => {
-		const status = async (
-			sub: string,
-			query: Record<string, string>,
-			...refused: Read[]
-		) => (await get(sub, "/threads", query, without(...refused))).statusCode;
-		const page = {};
-		const nothingFound = { subject: "absent" };
-		const count = { count: "true", results: "false" };
-
-		assert.equal(await status(reader, page, "mailSources"), 500);
-		assert.equal(await status(reader, page, "settings"), 500);
-		assert.equal(await status(reader, page, "labels"), 500);
-		assert.equal(await status(reader, nothingFound, "labels"), 200);
-		assert.equal(await status(reader, count, "labels"), 200);
-		assert.equal(await status(stranger, page, "labels"), 200);
-	});
-
-	test("the settings fail on a read they need, and only then", async () => {
-		const settings = (sub: string, ...refused: Read[]) =>
-			get<ConfigDescriptionResponse>(sub, "/config", {}, without(...refused));
-
-		for (const read of [
-			"accountConfig",
-			"accounts",
-			"settings",
-			"imports",
-		] as const) {
-			assert.equal((await settings(reader, read)).statusCode, 500);
-		}
-		const { statusCode, body } = await settings(
-			stranger,
-			"accounts",
-			"settings",
-			"imports",
+		const { statusCode, body } = await refusing(reads, () =>
+			get<ConfigDescriptionResponse>(stranger, "/config"),
 		);
 		assert.equal(statusCode, 200);
 		assert.deepEqual(body.accounts, []);

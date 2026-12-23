@@ -18,6 +18,31 @@ const CLOUDFLARE_LIMITS: SqliteLimits = {
 	searchDocumentsPerWrite: 300,
 };
 
+/** Holds a statement until it settles, and refuses it when it rejects. */
+export type StatementGate = (query: string) => Promise<void>;
+
+const SENDS = new Set<string | symbol>(["all", "first", "raw", "run"]);
+
+const passing = (
+	gate: StatementGate,
+	query: string,
+	statement: D1PreparedStatement,
+): D1PreparedStatement =>
+	new Proxy(statement, {
+		get: (target, property) => {
+			if (property === "bind") {
+				return (...params: unknown[]) =>
+					passing(gate, query, target.bind(...params));
+			}
+			const value = Reflect.get(target, property);
+			if (!SENDS.has(property)) return value;
+			return async (...args: unknown[]) => {
+				await gate(query);
+				return value.apply(target, args);
+			};
+		},
+	});
+
 /** One in-process D1 database migrated with the committed sets, written through `db.batch()`. */
 export const openD1TestStore = async (
 	...sets: MigrationSet[]
@@ -27,8 +52,8 @@ export const openD1TestStore = async (
 	queryPlan: (statements: string[]) => Promise<string[]>;
 	/** What `run` returns, and the rows D1 reads for the selects it issues. */
 	rowsRead: <T>(run: () => Promise<T>) => Promise<{ result: T; rows: number }>;
-	/** The statements `run` sends, by round: those of one round did not wait for an answer in between. */
-	rounds: (run: () => Promise<unknown>) => Promise<string[][]>;
+	/** What `run` returns while each statement passes `gate` on its way to D1. */
+	gated: <T>(gate: StatementGate, run: () => Promise<T>) => Promise<T>;
 	close: () => Promise<void>;
 }> => {
 	const miniflare = new Miniflare({
@@ -43,26 +68,19 @@ export const openD1TestStore = async (
 		.filter((statement) => statement.trim() !== "");
 	await d1.batch(statements.map((statement) => d1.prepare(statement)));
 	let issued: { query: string; params: unknown[] }[] = [];
-	let rounds: string[][] = [];
-	let round: string[] | undefined;
-	// An answer of D1 takes a turn of the event loop, so statements of one turn
-	// are sent side by side.
-	const joinRound = (query: string): void => {
-		if (!round) {
-			round = [];
-			rounds.push(round);
-			setImmediate(() => {
-				round = undefined;
-			});
-		}
-		round.push(query);
-	};
-	const db = drizzle(d1, {
+	let gate: StatementGate | undefined;
+	const binding: typeof d1 = new Proxy(d1, {
+		get: (target, property) => {
+			if (property !== "prepare" || !gate) return Reflect.get(target, property);
+			const current = gate;
+			return (query: string) => passing(current, query, target.prepare(query));
+		},
+	});
+	const db = drizzle(binding, {
 		logger: {
 			logQuery: (query, params) => {
 				statementLog.logQuery(query, params);
 				issued.push({ query, params });
-				joinRound(query);
 			},
 		},
 	});
@@ -94,10 +112,13 @@ export const openD1TestStore = async (
 				rows: results.reduce((total, { meta }) => total + meta.rows_read, 0),
 			};
 		},
-		rounds: async (run) => {
-			rounds = [];
-			await run();
-			return rounds;
+		gated: async (through, run) => {
+			gate = through;
+			try {
+				return await run();
+			} finally {
+				gate = undefined;
+			}
 		},
 		close: () => miniflare.dispose(),
 	};
