@@ -33,6 +33,15 @@ jobs:
       - run: make
       # @remit/spellcheck-engine is published from build/hunspell.
       - uses: ./.github/actions/hunspell
+      # The signing log can save npm's entry and lose the answer. npm then asks
+      # again, gets a 409 for its own entry and gives up, after the tag is pushed.
+      # Its signing library can recover from that, but npm keeps this off:
+      # https://github.com/npm/cli/issues/10078. The grep stops the run before
+      # any tag when an npm update changes the line.
+      - run: |
+          config=node_modules/npm/node_modules/sigstore/dist/config.js
+          grep -q 'fetchOnConflict: false' "$config"
+          sed -i 's/fetchOnConflict: false/fetchOnConflict: true/' "$config"
       - run: npm run release
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
