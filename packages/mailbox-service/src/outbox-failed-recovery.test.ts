@@ -189,6 +189,53 @@ describe("a row the worker settled", () => {
 	});
 });
 
+describe("a send that may not repeat a delivery", () => {
+	const mayHaveArrived = async () => {
+		const row = await message(OutboxMessageStatus.unfiled);
+		await store.outboxMessage.update(
+			account.accountConfigId,
+			row.outboxMessageId,
+			{ lastError: "The connection dropped during the send." },
+		);
+		return row.outboxMessageId;
+	};
+	const sendOnce = (outboxMessageId: string) =>
+		queue().send(account.accountConfigId, outboxMessageId, "Refuse");
+
+	it("refuses an unfiled message with its reason, until the person edits it", async () => {
+		const id = await mayHaveArrived();
+
+		await assert.rejects(sendOnce(id), (error: Error) => {
+			assert.match(
+				error.message,
+				/may already have arrived.+The connection dropped during the send\./,
+			);
+			return isConflict(error);
+		});
+		assert.equal((await current(id)).status, OutboxMessageStatus.unfiled);
+		assert.equal(enqueued.length, 0);
+
+		const edited = await queue().updateDraft(account.accountConfigId, id, {});
+		assert.equal(edited.status, OutboxMessageStatus.draft);
+		await sendOnce(id);
+		assert.equal(enqueued.length, 1);
+	});
+
+	it("refuses one that turns unfiled while the send is being decided", async () => {
+		const { outboxMessageId } = await message(OutboxMessageStatus.draft);
+		beforeNext(store.outboxMessage, "updateIfStatus", () =>
+			store.outboxMessage.updateStatus(
+				account.accountConfigId,
+				outboxMessageId,
+				OutboxMessageStatus.unfiled,
+			),
+		);
+
+		await assert.rejects(sendOnce(outboxMessageId), isConflict);
+		assert.equal(enqueued.length, 0);
+	});
+});
+
 describe("correcting a message that failed to send", () => {
 	it("accepts the edit, keeps the content and returns the row to draft", async () => {
 		const failed = await message(OutboxMessageStatus.failed);

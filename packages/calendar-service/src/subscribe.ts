@@ -390,12 +390,9 @@ export const readCalendarFeed = async (
 	const fetched = await fetchCalendarFeed(url, fetcher);
 	if (!fetched.ok) return fetched;
 	const split = await splitCalendarFeed(fetched.value);
-	if (!split.ok) {
-		return {
-			ok: false,
-			reason: `the feed is not a calendar: ${split.error.message}`,
-		};
-	}
+	// The parser's message quotes what the feed answered, and a page can name its
+	// own address, so none of it goes into the reason.
+	if (!split.ok) return { ok: false, reason: "the feed is not a calendar" };
 	return split;
 };
 

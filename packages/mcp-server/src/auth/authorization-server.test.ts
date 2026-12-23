@@ -330,7 +330,7 @@ const consent = async (toConsent: URL, cookie: string): Promise<URL> => {
 	assert.equal(consentPage.status, 200);
 	const html = await consentPage.text();
 	assert.match(html, /Claude/);
-	assert.match(html, /Read your mail/);
+	assert.match(html, /Read your mail, drafts and outbox/);
 
 	return locationOf(
 		await form(
@@ -497,10 +497,12 @@ describe("the MCP authorization server", () => {
 			"classifier_stats",
 			"get_export",
 			"get_message",
+			"get_outbox_message",
 			"get_raw_message",
 			"get_thread",
 			"list_labels",
 			"list_mailboxes",
+			"list_outbox_messages",
 			"list_quarantine",
 			"list_threads",
 			"list_vip_suggestions",
