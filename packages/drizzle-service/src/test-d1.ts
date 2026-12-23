@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from "node:async_hooks";
 import { drizzle } from "drizzle-orm/d1";
 import { Miniflare } from "miniflare";
 import { asyncBatch } from "./batch.js";
@@ -72,12 +73,12 @@ export const openD1TestStore = async (
 		.filter((statement) => statement.trim() !== "");
 	await d1.batch(statements.map((statement) => d1.prepare(statement)));
 	let issued: { query: string; params: unknown[] }[] = [];
-	let gate: StatementGate | undefined;
+	const gates = new AsyncLocalStorage<StatementGate>();
 	const binding: typeof d1 = new Proxy(d1, {
 		get: (target, property) => {
+			const gate = gates.getStore();
 			if (property !== "prepare" || !gate) return Reflect.get(target, property);
-			const current = gate;
-			return (query: string) => passing(current, query, target.prepare(query));
+			return (query: string) => passing(gate, query, target.prepare(query));
 		},
 	});
 	const db = drizzle(binding, {
@@ -116,14 +117,7 @@ export const openD1TestStore = async (
 				rows: results.reduce((total, { meta }) => total + meta.rows_read, 0),
 			};
 		},
-		gated: async (through, run) => {
-			gate = through;
-			try {
-				return await run();
-			} finally {
-				gate = undefined;
-			}
-		},
+		gated: (gate, run) => gates.run(gate, run),
 		close: () => miniflare.dispose(),
 	};
 };
