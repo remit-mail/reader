@@ -326,38 +326,22 @@ describe("repeat rules", () => {
 		}
 	});
 
-	it("is the same rule when it ends at the same last date", async () => {
-		const atLastDate = ":FREQ=WEEKLY;UNTIL=20261228T080000Z";
-		assert.ok(
-			await isSameRule(atLastDate, ":FREQ=WEEKLY;UNTIL=20261228T225959Z"),
-		);
-		assert.ok(
-			await isSameRule(atLastDate, ":FREQ=WEEKLY;UNTIL=20261228T090000"),
-		);
-		assert.equal(
-			await isSameRule(atLastDate, ":FREQ=WEEKLY;UNTIL=20261228T075959Z"),
-			false,
-		);
+	it("ends at one moment, however that is written", async () => {
+		const inUtc = ":FREQ=WEEKLY;UNTIL=20261228T080000Z";
+		assert.ok(await isSameRule(inUtc, ":FREQ=WEEKLY;UNTIL=20261228T090000"));
+		// Calendars disagree on whether a day as the end includes that day.
+		assert.equal(await isSameRule(inUtc, ":FREQ=WEEKLY;UNTIL=20261228"), false);
 	});
 
-	it("doesn't guess if a day as the end of a timed series counts", async () => {
-		assert.equal(
-			await isSameRule(
-				":FREQ=WEEKLY;UNTIL=20261228T080000Z",
-				":FREQ=WEEKLY;UNTIL=20261228",
+	it("asks when both sides changed the rule, also when only its end moved", async () => {
+		const base = { ...SERIES, RRULE: ":FREQ=WEEKLY;UNTIL=20261228T225959Z" };
+		assert.deepEqual(
+			await compare(
+				base,
+				{ RRULE: ":FREQ=WEEKLY;BYDAY=MO,WE;UNTIL=20261228T225959Z" },
+				{ RRULE: ":FREQ=WEEKLY;UNTIL=20261230T225959Z" },
 			),
-			false,
-		);
-	});
-
-	it("reads the last date of a series of whole days", async () => {
-		const days = { DTSTART: ";VALUE=DATE:20261207", DTEND: "" };
-		assert.ok(
-			await isSameRule(
-				":FREQ=WEEKLY;UNTIL=20261228",
-				":FREQ=WEEKLY;UNTIL=20261230",
-				{ ...SERIES, ...days },
-			),
+			{ RecurrenceRule: "Conflict" },
 		);
 	});
 

@@ -16,7 +16,7 @@ import {
 	resolveTime,
 	tzidOf,
 } from "./time.js";
-import { type CalendarWork, nextDate, refusing, ruleIterator } from "./work.js";
+import { refusing } from "./work.js";
 
 /**
  * What to do with a field the person changed. `Send`: the provider still has
@@ -87,33 +87,6 @@ const textOf = (event: ICAL.Component, name: string): string =>
 
 const WEEKDAYS = ["SU", "MO", "TU", "WE", "TH", "FR", "SA"];
 
-/** The last date of a rule with an UNTIL, because many UNTILs end at one date. */
-const lastDateOf = (
-	rule: ICAL.Recur,
-	until: ICAL.Time,
-	start: ICAL.Time,
-	tzid: string,
-	momentOf: MomentReader,
-	work: CalendarWork,
-): string => {
-	// Calendars disagree on whether a day as UNTIL includes that day, and in a
-	// zone nobody knows its last date is a guess.
-	if (until.isDate !== start.isDate || (tzid && !canonicalZone(tzid))) {
-		return until.toString();
-	}
-	const open = rule.clone();
-	open.until = null;
-	const dates = ruleIterator(open, start, work);
-	const end = momentOf(until, tzid).ms;
-	let last = "none";
-	for (let next = nextDate(dates); next; next = nextDate(dates)) {
-		const date = momentOf(next, tzid);
-		if (date.ms > end) break;
-		last = date.key;
-	}
-	return last;
-};
-
 /**
  * A rule with its parts in one order, what the start implies written out, and
  * what changes no date left out.
@@ -123,7 +96,6 @@ const ruleKey = (
 	start: ICAL.Time,
 	tzid: string,
 	momentOf: MomentReader,
-	work: CalendarWork,
 ): string => {
 	const parts: Record<string, (string | number)[]> = { ...rule.parts };
 	const weekday = WEEKDAYS[start.dayOfWeek() - 1] ?? "";
@@ -145,9 +117,7 @@ const ruleKey = (
 		`INTERVAL=${rule.interval}`,
 		...(weekStartCounts ? [`WKST=${rule.wkst}`] : []),
 		...(rule.count === null ? [] : [`COUNT=${rule.count}`]),
-		...(rule.until
-			? [`UNTIL=${lastDateOf(rule, rule.until, start, tzid, momentOf, work)}`]
-			: []),
+		...(rule.until ? [`UNTIL=${momentOf(rule.until, tzid).key}`] : []),
 		...Object.entries(parts)
 			.map(([name, values]) => {
 				const plain = values.map((value) => String(value).replace("+", ""));
@@ -177,7 +147,7 @@ const datesOf = (
 	);
 
 const valuesOf = (
-	{ master, work }: ParsedCalendar,
+	{ master }: ParsedCalendar,
 	timezone: string,
 	repeats: boolean,
 ): EventValues => {
@@ -191,7 +161,7 @@ const valuesOf = (
 		.getAllProperties("rrule")
 		.map((property) => property.getFirstValue())
 		.filter((rule) => rule instanceof ICAL.Recur)
-		.map((rule) => ruleKey(rule, event.startDate, startTzid, dateOf, work));
+		.map((rule) => ruleKey(rule, event.startDate, startTzid, dateOf));
 	const display = projectEventDisplay(master);
 	return {
 		fields: {
