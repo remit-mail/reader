@@ -610,6 +610,86 @@ describe("applyScopedDelete", () => {
 	});
 });
 
+describe("splitting a series that repeats a fixed number of times", () => {
+	const october = (day: number) => `2026-10-${day}T09:00:00Z`;
+	const starts = async (icalData: string) =>
+		expandCalendar(await read(icalData), "").occurrences.map(
+			(occurrence) => occurrence.startAt,
+		);
+	const twelveFromThe13th = (...lines: string[]) =>
+		ical(
+			"BEGIN:VCALENDAR",
+			"VERSION:2.0",
+			"BEGIN:VEVENT",
+			"UID:daily@example.com",
+			"DTSTART:20261013T090000Z",
+			"DTEND:20261013T100000Z",
+			"SUMMARY:Stand-up",
+			"RRULE:FREQ=DAILY;COUNT=12",
+			...lines,
+			"END:VEVENT",
+			"END:VCALENDAR",
+		);
+	const from17th = input(RecurrenceScope.Following, october(17));
+
+	for (const removed of [
+		[],
+		[14],
+		[16],
+		[13, 14],
+		[20],
+		[20, 24],
+		[14, 20],
+		[14, 16, 20, 24],
+	]) {
+		it(`keeps every date with ${removed.join(", ") || "none"} taken out`, async () => {
+			const icalData = twelveFromThe13th(
+				...removed.map((day) => `EXDATE:202610${day}T090000Z`),
+			);
+			const shown = [13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24].filter(
+				(day) => !removed.includes(day),
+			);
+			const before = shown.filter((day) => day < 17).map(october);
+			const after = shown.filter((day) => day >= 17).map(october);
+
+			const split = await applyScopedUpdate(
+				await read(icalData),
+				"",
+				from17th,
+				{ summary: "Renamed" },
+			);
+			assert.ok(split.ok && split.value.kind === "Split");
+			assert.deepEqual(await starts(split.value.icalData), before);
+			assert.deepEqual(await starts(split.value.following), after);
+
+			const cut = await applyScopedDelete(await read(icalData), "", from17th);
+			assert.ok(cut.ok && cut.value.kind === "Replace");
+			assert.deepEqual(await starts(cut.value.icalData), before);
+		});
+	}
+
+	it("doesn't count a date that was added", async () => {
+		const added = "2026-10-12T09:00:00Z";
+		const icalData = twelveFromThe13th("RDATE:20261012T090000Z");
+
+		for (const day of [13, 17]) {
+			const split = await applyScopedUpdate(
+				await read(icalData),
+				"",
+				input(RecurrenceScope.Following, october(day)),
+				{ summary: "Renamed" },
+			);
+			assert.ok(split.ok && split.value.kind === "Split");
+			const head = await starts(split.value.icalData);
+			const tail = await starts(split.value.following);
+			assert.deepEqual(
+				[head.length, head[0], tail.length, tail[0], tail.at(-1)],
+				[day - 12, added, 25 - day, october(day), october(24)],
+			);
+		}
+	});
+});
+
 describe("splitting a series whose DTSTART is not a UTC instant", () => {
 	const openEnded = (...dtLines: string[]) =>
 		ical(

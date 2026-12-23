@@ -62,7 +62,7 @@ interface FoundOccurrence {
 	slotUtc: string;
 	/** The occurrence as the series produces it; absent when only an override names the slot. */
 	details: ReturnType<typeof occurrenceTimes> | null;
-	/** Position in the rule's own sequence, `-1` when the rule never reaches it. */
+	/** Position among the dates that show, `-1` when only an override names it. */
 	index: number;
 	override: ICAL.Component | null;
 }
@@ -257,6 +257,26 @@ const untilBefore = (slot: ICAL.Time): ICAL.Time => {
 };
 
 /**
+ * How many dates the rule gives before an occurrence. COUNT counts a date that
+ * was taken out too, and doesn't count one that an RDATE adds.
+ */
+const ruleDatesBefore = (
+	calendar: ParsedCalendar,
+	collectionTimezone: string,
+	occurrence: FoundOccurrence,
+): number => {
+	const shape = seriesShape(calendar.master);
+	if (!shape?.rule?.count) return 0;
+	const splitMs = Date.parse(occurrence.slotUtc);
+	return ruleSlots(
+		shape,
+		collectionTimezone,
+		calendar.work,
+		(instantMs) => instantMs >= splitMs,
+	).length;
+};
+
+/**
  * Ends the master's rule just before an occurrence.
  *
  * A COUNT rule is truncated by count and an open or UNTIL rule by UNTIL,
@@ -267,14 +287,16 @@ const untilBefore = (slot: ICAL.Time): ICAL.Time => {
 const truncateRule = (
 	master: ICAL.Component,
 	occurrence: FoundOccurrence,
+	datesBefore: number,
 ): void => {
 	const property = master.getFirstProperty("rrule");
 	if (!property) return;
 	const rule = property.getFirstValue();
 	if (!(rule instanceof ICAL.Recur)) return;
 
-	if (rule.count !== null && occurrence.index >= 0) {
-		rule.count = occurrence.index;
+	// A COUNT of 0 would read as a series without an end.
+	if (rule.count !== null && datesBefore > 0) {
+		rule.count = datesBefore;
 		rule.until = null;
 	} else {
 		rule.until = untilBefore(occurrence.slot);
@@ -286,14 +308,14 @@ const truncateRule = (
 /** The rule the remainder of a split series carries. */
 const applyRemainderRule = (
 	master: ICAL.Component,
-	occurrence: FoundOccurrence,
+	datesBefore: number,
 ): void => {
 	const property = master.getFirstProperty("rrule");
 	if (!property) return;
 	const rule = property.getFirstValue();
 	if (!(rule instanceof ICAL.Recur)) return;
-	if (rule.count === null || occurrence.index < 0) return;
-	rule.count = Math.max(rule.count - occurrence.index, 1);
+	if (rule.count === null) return;
+	rule.count = Math.max(rule.count - datesBefore, 1);
 	property.setValue(rule);
 };
 
@@ -950,12 +972,13 @@ const scopedUpdate = async (
 	const before = (slotMs: number) => slotMs < splitMs;
 	const fromHere = (slotMs: number) => slotMs >= splitMs;
 
-	truncateRule(calendar.master, occurrence);
+	const datesBefore = ruleDatesBefore(calendar, collectionTimezone, occurrence);
+	truncateRule(calendar.master, occurrence, datesBefore);
 	keepOverrides(calendar, collectionTimezone, before);
 	keepDateValues(calendar.master, "rdate", collectionTimezone, before);
 	keepDateValues(calendar.master, "exdate", collectionTimezone, before);
 
-	applyRemainderRule(tail.value.master, occurrence);
+	applyRemainderRule(tail.value.master, datesBefore);
 	keepOverrides(tail.value, collectionTimezone, fromHere);
 	keepDateValues(tail.value.master, "rdate", collectionTimezone, fromHere);
 	keepDateValues(tail.value.master, "exdate", collectionTimezone, fromHere);
@@ -1020,7 +1043,11 @@ const scopedDelete = async (
 
 	if (input.scope === RecurrenceScope.Following) {
 		const before = (slotMs: number) => slotMs < splitMs;
-		truncateRule(calendar.master, occurrence);
+		truncateRule(
+			calendar.master,
+			occurrence,
+			ruleDatesBefore(calendar, collectionTimezone, occurrence),
+		);
 		keepOverrides(calendar, collectionTimezone, before);
 		keepDateValues(calendar.master, "rdate", collectionTimezone, before);
 		keepDateValues(calendar.master, "exdate", collectionTimezone, before);
