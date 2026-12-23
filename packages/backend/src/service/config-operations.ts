@@ -12,7 +12,10 @@ import {
 	readConfigForExport,
 } from "@remit/config-transfer";
 import type { AccountConfigItem, MailboxItem } from "@remit/data-ports";
-import { ConfigNotEmptyError } from "@remit/data-ports/errors";
+import {
+	ConfigImportRunningError,
+	ConfigNotEmptyError,
+} from "@remit/data-ports/errors";
 import type { CanonicalMailboxRoleValue } from "@remit/data-ports/folder-role";
 import { toAccountResponse } from "../handlers/account-guards.js";
 import {
@@ -177,6 +180,9 @@ export const importConfigFor = async (
 	);
 
 	if (outcome.outcome === "conflict") {
+		if (outcome.conflict.code === "config_import_running") {
+			throw new ConfigImportRunningError(outcome.conflict.message);
+		}
 		throw new ConfigNotEmptyError(
 			outcome.conflict.message,
 			outcome.conflict.details,

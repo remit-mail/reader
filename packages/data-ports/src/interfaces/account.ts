@@ -9,7 +9,11 @@ import type {
 } from "../types.js";
 
 export interface IAccountRepository {
-	create(input: CreateAccountInput): Promise<AccountItem>;
+	/** With `runningImportId`, only while that import runs (`IConfigImportRepository`). */
+	create(
+		input: CreateAccountInput,
+		runningImportId?: string,
+	): Promise<AccountItem>;
 	get(accountId: string): Promise<AccountItem>;
 	get(accountIds: string[]): Promise<AccountItem[]>;
 	update(

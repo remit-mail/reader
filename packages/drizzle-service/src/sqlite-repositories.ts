@@ -81,7 +81,7 @@ export const composeSqliteRepositories = (
 		threadMessage: new DrizzleThreadMessageRepository(mail, searchIndex),
 		envelope: new DrizzleEnvelopeRepository(mail),
 		accountExportRequest: new AccountExportRequestRepo(app.db),
-		configImport: new ConfigImportRepo(app.db),
+		configImport: new ConfigImportRepo(app.db, app.batch),
 		quarantine: new QuarantineRepo(mail.db),
 		syncWarning: new SyncWarningRepo(mail),
 		organizeJobRequest: new OrganizeJobRequestRepo(mail.db),

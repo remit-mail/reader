@@ -18,9 +18,11 @@ export type AwaitedFilterFolder = Pick<ConfigImportItem, "importId"> &
  * `null`. Leaving it out leaves the references alone.
  */
 export interface IFilterRepository {
+	/** With `runningImportId`, only while that import runs (`IConfigImportRepository`). */
 	create(
 		input: CreateFilterInput,
 		awaitedFolder?: AwaitedFilterFolder,
+		runningImportId?: string,
 	): Promise<FilterItem>;
 	get(accountConfigId: string, filterId: string): Promise<FilterItem>;
 	update(

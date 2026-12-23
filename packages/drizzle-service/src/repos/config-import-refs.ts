@@ -1,6 +1,7 @@
 import type { ConfigImportUnresolvedRefItem } from "@remit/data-ports";
 import { ConfigImportRefKind, ConfigImportState } from "@remit/domain-enums";
-import { type SQL, sql } from "drizzle-orm";
+import { and, eq, exists, inArray, type SQL, sql } from "drizzle-orm";
+import type { RepositoryDb } from "../db.js";
 import { configImportTable } from "../schema/i4-config-import.js";
 
 const refs = sql`json_each(${configImportTable.unresolvedRefs}) as ref`;
@@ -26,12 +27,20 @@ export const isFilterRef = (filterId: string): SQL =>
 export const holdsRef = (match: SQL): SQL =>
 	sql`exists (select 1 from ${refs} where ${match})`;
 
-/**
- * The columns that take the matching references out of an import and put `added`
- * in, computed from the list as stored when the write runs. An import is
- * Complete exactly when it holds none.
- */
-export const swapRefs = (
+export const isRunning = inArray(configImportTable.state, [
+	ConfigImportState.Running,
+	ConfigImportState.Questioned,
+]);
+
+export const importRuns = (db: RepositoryDb, importId: string): SQL =>
+	exists(
+		db
+			.select({ held: sql`1` })
+			.from(configImportTable)
+			.where(and(eq(configImportTable.importId, importId), isRunning)),
+	);
+
+const changeRefs = (
 	match: SQL | null,
 	added: readonly ConfigImportUnresolvedRefItem[],
 ) => {
@@ -45,3 +54,24 @@ export const swapRefs = (
 		updatedAt: now,
 	};
 };
+
+/**
+ * The columns that take the matching references out of an import and put `added`
+ * in, computed from the list as stored when the write runs. An import that
+ * stopped is Complete exactly when it holds none.
+ */
+export const swapRefs = (
+	match: SQL | null,
+	added: readonly ConfigImportUnresolvedRefItem[],
+) => {
+	const { state, completedAt, ...changed } = changeRefs(match, added);
+	return {
+		...changed,
+		state: sql`iif(${isRunning}, ${configImportTable.state}, ${state})`,
+		completedAt: sql`iif(${isRunning}, 0, ${completedAt})`,
+	};
+};
+
+/** The columns that stop an import, with `added` put to what it waits for. */
+export const stopWith = (added: readonly ConfigImportUnresolvedRefItem[]) =>
+	changeRefs(null, added);

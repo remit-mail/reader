@@ -397,7 +397,6 @@ const dropFolder = (store: Store, fullPath: string): void => {
 const depsOf = (store: Store, accountConfigId: string): ConfigImportDeps => ({
 	repositories: repositoriesOf(store, accountConfigId),
 	appointFolderRole: appointFolderRoleInto(store),
-	now: () => NOW,
 });
 
 const binderOf = (store: Store): ConfigBinderDeps => ({

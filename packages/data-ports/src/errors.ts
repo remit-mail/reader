@@ -167,6 +167,32 @@ export class ConfigNotEmptyError extends ConflictError {
 }
 
 /**
+ * A configuration import refused because another one of the same configuration
+ * has not finished. The same request goes through once that one has, or once it
+ * turns out to have been cut off.
+ */
+export class ConfigImportRunningError extends ConflictError {
+	override name = "ConfigImportRunningError";
+
+	constructor(message: string) {
+		super(message);
+		this.publicApiError = { code: "config_import_running" };
+	}
+}
+
+/**
+ * This import made no write between a refused import and the next one, which
+ * therefore took over, so this one must stop.
+ */
+export class ImportTakenOverError extends Error {
+	override name = "ImportTakenOverError";
+
+	constructor() {
+		super("another import of this configuration took over from this one");
+	}
+}
+
+/**
  * A message exists but its body could not be fetched/parsed after every
  * body-sync retry was spent (issue #1270 / epic #1281 invariant 3). This is
  * distinct from `NotFoundError`: the message is real, but its content is

@@ -49,7 +49,10 @@ export interface ConfigImportRepositories {
 		IAddressRepository,
 		"listAllByAccountConfigPage" | "upsertAddress" | "mergeFlags"
 	>;
-	configImport: Pick<IConfigImportRepository, "create" | "addRefs">;
+	configImport: Pick<
+		IConfigImportRepository,
+		"start" | "keepRunning" | "end" | "discard"
+	>;
 }
 
 /**
@@ -69,5 +72,4 @@ export type AppointFolderRole = (
 export interface ConfigImportDeps {
 	repositories: ConfigImportRepositories;
 	appointFolderRole: AppointFolderRole;
-	now?: () => number;
 }

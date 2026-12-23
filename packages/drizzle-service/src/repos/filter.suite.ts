@@ -1,6 +1,7 @@
 import assert from "node:assert";
 import { after, before, describe, test } from "node:test";
 import {
+	type ConfigImportUnresolvedRefItem,
 	type FilterRuleV1Item,
 	filterClausesFromRule,
 	filterRuleFromClauses,
@@ -15,6 +16,7 @@ import {
 	FilterState,
 } from "@remit/domain-enums";
 import { eq, sql } from "drizzle-orm";
+import type { WriteBatch } from "../batch.js";
 import type { RepositoryDb } from "../db.js";
 import { NotFoundError } from "../error.js";
 import { randomId } from "../id.js";
@@ -35,6 +37,7 @@ export const filterRepoSuite = (open: OpenTestStores): void => {
 		let close: () => Promise<void>;
 		let repo: FilterRepo;
 		let db: RepositoryDb;
+		let batch: WriteBatch;
 
 		const storedRule = async (filterId: string) => {
 			const [row] = await db
@@ -51,7 +54,8 @@ export const filterRepoSuite = (open: OpenTestStores): void => {
 			const opened = await open();
 			close = opened.close;
 			db = opened.stores.app.db;
-			repo = new FilterRepo(db, opened.stores.app.batch);
+			batch = opened.stores.app.batch;
+			repo = new FilterRepo(db, batch);
 		});
 
 		after(async () => {
@@ -624,21 +628,22 @@ export const filterRepoSuite = (open: OpenTestStores): void => {
 				mailboxId: "None",
 			} as const;
 
-			const given = async () => {
-				const imports = new ConfigImportRepo(db);
+			const given = async (...refs: ConfigImportUnresolvedRefItem[]) => {
+				const imports = new ConfigImportRepo(db, batch);
 				const accountConfigId = randomId();
-				const startImport = async () =>
-					(
-						await imports.create({
-							accountConfigId,
-							schemaVersion: 4,
-							state: ConfigImportState.Complete,
-							document: {},
-							unresolvedRefs: [],
-							completedAt: 1,
-						})
-					).importId;
-				const importId = await startImport();
+				const endedImport = async (
+					...held: ConfigImportUnresolvedRefItem[]
+				) => {
+					const started = await imports.start({
+						accountConfigId,
+						schemaVersion: 4,
+						document: {},
+					});
+					assert.ok(started);
+					await imports.end(started.importId, held);
+					return started.importId;
+				};
+				const importId = await endedImport(...refs);
 				const filter = await repo.create(
 					{
 						accountConfigId,
@@ -651,7 +656,7 @@ export const filterRepoSuite = (open: OpenTestStores): void => {
 				);
 				return {
 					imports,
-					startImport,
+					endedImport,
 					importId,
 					filter,
 					stored: () => repo.get(accountConfigId, filter.filterId),
@@ -668,13 +673,13 @@ export const filterRepoSuite = (open: OpenTestStores): void => {
 			const NOTHING = { state: ConfigImportState.Complete, folders: [] };
 
 			test("a later folder choice replaces the earlier one", async () => {
-				const { filter, importId, startImport, awaited } = await given();
+				const { filter, importId, endedImport, awaited } = await given();
 				assert.deepEqual(await awaited(importId), {
 					state: ConfigImportState.Pending,
 					folders: ["Invoices"],
 				});
 
-				const later = await startImport();
+				const later = await endedImport();
 				await repo.update(
 					filter.accountConfigId,
 					filter.filterId,
@@ -712,8 +717,7 @@ export const filterRepoSuite = (open: OpenTestStores): void => {
 			});
 
 			test("settling writes the filter and drops only its own reference", async () => {
-				const { filter, imports, importId, stored, awaited } = await given();
-				await imports.addRefs(importId, [ROLE]);
+				const { filter, importId, stored, awaited } = await given(ROLE);
 
 				const change = { ...RUNNING, actionMailboxId: "mbx-invoices" };
 				assert.equal(
@@ -767,9 +771,9 @@ export const filterRepoSuite = (open: OpenTestStores): void => {
 			});
 
 			test("an update of a filter that changed since writes neither the filter nor its reference", async () => {
-				const { filter, importId, startImport, stored, awaited } =
+				const { filter, importId, endedImport, stored, awaited } =
 					await given();
-				const later = await startImport();
+				const later = await endedImport();
 				const bound = await repo.update(
 					filter.accountConfigId,
 					filter.filterId,
@@ -797,9 +801,9 @@ export const filterRepoSuite = (open: OpenTestStores): void => {
 			});
 
 			test("a filter another import made wait keeps that folder, even when it looks as this update would leave it", async () => {
-				const { filter, importId, startImport, stored, awaited } =
+				const { filter, importId, endedImport, stored, awaited } =
 					await given();
-				const later = await startImport();
+				const later = await endedImport();
 				const change = { ...AWAITING, actionMailboxId: "None", priority: 1 };
 
 				assert.equal(
@@ -816,8 +820,7 @@ export const filterRepoSuite = (open: OpenTestStores): void => {
 			});
 
 			test("a stale replacement never puts a removed reference back", async () => {
-				const { imports, importId, awaited } = await given();
-				await imports.addRefs(importId, [ROLE]);
+				const { imports, importId, awaited } = await given(ROLE);
 				await imports.replaceRef(importId, ROLE, null);
 
 				await imports.replaceRef(importId, ROLE, {

@@ -6,12 +6,15 @@ import type {
 	UpdateLabelInput,
 } from "@remit/data-ports";
 import { decodeToken } from "@remit/data-ports/continuation-token";
+import { ImportTakenOverError } from "@remit/data-ports/errors";
 import { and, asc, eq, gt, or } from "drizzle-orm";
 import type { RepositoryDb } from "../db.js";
 import { NotFoundError } from "../error.js";
 import { randomId } from "../id.js";
 import { resultList } from "../pagination.js";
 import { labelTable } from "../schema.js";
+import { importRuns } from "./config-import-refs.js";
+import { rowWhere } from "./row-where.js";
 
 type DB = RepositoryDb;
 
@@ -32,20 +35,28 @@ function rowToLabel(row: typeof labelTable.$inferSelect): LabelItem {
 export class LabelRepo implements ILabelRepository {
 	constructor(private db: DB) {}
 
-	async create(input: CreateLabelInput): Promise<LabelItem> {
+	async create(
+		input: CreateLabelInput,
+		runningImportId?: string,
+	): Promise<LabelItem> {
 		const now = Date.now();
-		const [row] = await this.db
-			.insert(labelTable)
-			.values({
-				labelId: randomId(),
-				accountConfigId: input.accountConfigId,
-				name: input.name,
-				normalizedName: normalize(input.name),
-				color: input.color ?? "Default",
-				createdAt: now,
-				updatedAt: now,
-			})
-			.returning();
+		const values: typeof labelTable.$inferInsert = {
+			labelId: randomId(),
+			accountConfigId: input.accountConfigId,
+			name: input.name,
+			normalizedName: normalize(input.name),
+			color: input.color ?? "Default",
+			createdAt: now,
+			updatedAt: now,
+		};
+		const insert = this.db.insert(labelTable);
+		const [row] = await (runningImportId === undefined
+			? insert.values(values)
+			: insert.select(
+					rowWhere(labelTable, values, importRuns(this.db, runningImportId)),
+				)
+		).returning();
+		if (!row) throw new ImportTakenOverError();
 		return rowToLabel(row);
 	}
 

@@ -74,7 +74,7 @@ model ConfigImport {
   @visibility(Lifecycle.Read)
   schemaVersion: int32;
 
-  @doc("Whether every folder reference has been bound")
+  @doc("Whether the import still writes, and whether every folder reference has been bound")
   @visibility(Lifecycle.Read)
   state: ConfigImportState = ConfigImportState.Pending;
 
@@ -160,12 +160,16 @@ model ConfigImportReport {
 }
 
 @doc("""
-  The import was refused because this configuration is not empty. The body is
-  flat: `code`, `message` and `details` sit at the top level.
+  The import was refused, and wrote nothing. The body is flat: `code`,
+  `message` and `details` sit at the top level.
   
   `code: "config_not_empty"` — the configuration already holds an account, a
   label, a filter or an address flag. `details` names how many of each. Re-send
   with `onExisting: merge` to upsert instead.
+  
+  `code: "config_import_running"` — an apply was refused because another import
+  of this configuration has not finished. Send it again once that one has. If
+  that one was cut off, the first apply after this refusal takes over from it.
   """)
 model ConfigImportConflict {
   @statusCode statusCode: 409;

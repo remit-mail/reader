@@ -365,3 +365,68 @@ describe("the folder an imported filter moves mail into", () => {
 		});
 	}
 });
+
+describe("two imports of the same configuration", () => {
+	const FILE = {
+		...document,
+		labels: [{ name: "Work", color: "Default" }],
+	};
+	const labelNames = async () =>
+		(await repos.label.listByAccountConfig(ACCOUNT_CONFIG_ID)).map(
+			(label) => label.name,
+		);
+	const refused = {
+		statusCode: 409,
+		publicApiError: { code: "config_import_running" },
+	};
+
+	it("refuses the one that starts while the other writes", async () => {
+		const results = await Promise.allSettled([
+			importDocument(FILE),
+			importDocument(FILE),
+		]);
+
+		const [failure, ...rest] = results.filter(
+			(result) => result.status === "rejected",
+		);
+		assert.equal(rest.length, 0);
+		assert.throws(() => {
+			throw failure?.reason;
+		}, refused);
+		assert.deepEqual(await labelNames(), ["Work"]);
+	});
+
+	it("finishes after one that was cut off, whose last write then lands nowhere", async () => {
+		const create = repos.label.create.bind(repos.label);
+		const cut = Promise.withResolvers<void>();
+		const writing = Promise.withResolvers<void>();
+		repos.label.create = async (...args) => {
+			writing.resolve();
+			await cut.promise;
+			return create(...args);
+		};
+		const late = importDocument(FILE);
+		await writing.promise;
+		repos.label.create = create;
+
+		await assert.rejects(importDocument(FILE), refused);
+		assert.equal((await importDocument(FILE)).applied, true);
+
+		cut.resolve();
+		assert.equal((await late).errors[0]?.code, "import_write_failed");
+		assert.deepEqual(await labelNames(), ["Work"]);
+		assert.equal((await importDocument(await exportDocument())).valid, true);
+	});
+
+	it("goes ahead after one that was refused because the configuration is not empty", async () => {
+		await importDocument(FILE);
+		await assert.rejects(
+			ConfigOperations.ConfigOperations_importConfig(
+				context({ mode: "apply", onExisting: "abort", document: FILE }),
+				caller(),
+			),
+			{ name: "ConfigNotEmptyError" },
+		);
+		assert.equal((await importDocument(FILE)).applied, true);
+	});
+});
