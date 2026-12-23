@@ -108,7 +108,7 @@ export const registerCalendarTools = (
 		"refresh_calendars",
 		{
 			description:
-				"Read your subscribed calendars again. Returns before they are read: a calendar in list_calendars is up to date once its subscriptionCheckedAt is at or past the requestedAt returned here.",
+				"Read your subscribed calendars again. Returns before they are read: a calendar in list_calendars has been read once its subscriptionCheckedAt is at or past the requestedAt returned here, and its subscriptionError says what went wrong, if anything.",
 			annotations: EXTERNAL_WRITE,
 		},
 		async () =>

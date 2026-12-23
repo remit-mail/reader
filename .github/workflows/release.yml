@@ -96,7 +96,9 @@ jobs:
       - name: Create the GitHub release as a draft
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: gh release create "${{ github.ref_name }}" --draft --generate-notes
+        run: |
+          previous=$(gh release view --json tagName --jq .tagName)
+          gh release create "${{ github.ref_name }}" --draft --generate-notes --notes-start-tag "$previous"
 
       - name: Build and push the roster
         run: npm run images:publish

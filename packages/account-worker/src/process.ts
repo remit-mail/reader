@@ -46,6 +46,13 @@ export type ClientFanoutEvent =
 
 export interface AccountFanoutContext {
 	client: RemitClient<"messageManagement" | "accountFanout">;
+	/**
+	 * How many subscribed calendars of one person are read side by side, 4 unless
+	 * the host says otherwise.
+	 */
+	calendarReadsAtOnce?: number;
+	/** The same number as `ApiConfig.calendarFeedMaxBytes`. */
+	calendarFeedMaxBytes?: number;
 }
 
 export type AccountPurgeEvent =
@@ -89,7 +96,10 @@ export const processAccountFanoutEvent = (
 				},
 			);
 		case "CalendarRefresh":
-			return runCalendarRefresh(ctx.client, event, log);
+			return runCalendarRefresh(ctx.client, event, log, {
+				readsAtOnce: ctx.calendarReadsAtOnce,
+				maxFeedBytes: ctx.calendarFeedMaxBytes,
+			});
 	}
 };
 

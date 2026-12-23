@@ -6,7 +6,7 @@ import type {
 	MessageData,
 	UpdateEnvelopeInput,
 } from "@remit/data-ports";
-import { eq } from "drizzle-orm";
+import { and, eq } from "drizzle-orm";
 import type { RepositoryDb, SqliteStore } from "../db.js";
 import {
 	CreateFailedConflictError,
@@ -176,14 +176,18 @@ export class DrizzleEnvelopeRepository implements IEnvelopeRepository {
 		mailboxId: string,
 		limit: number,
 	): Promise<Array<{ messageId: string; uid: number }>> {
+		// SQLite never reorders a CROSS JOIN, and an inner join here reads every
+		// message of the folder to look for the few that are queued.
 		return this.db
 			.select({ messageId: messageTable.messageId, uid: messageTable.uid })
 			.from(bodyStructureRefetchTable)
-			.innerJoin(
-				messageTable,
-				eq(messageTable.messageId, bodyStructureRefetchTable.messageId),
+			.crossJoin(messageTable)
+			.where(
+				and(
+					eq(messageTable.messageId, bodyStructureRefetchTable.messageId),
+					standsIn(mailboxId),
+				),
 			)
-			.where(standsIn(mailboxId))
 			.orderBy(messageTable.uid)
 			.limit(limit);
 	}
