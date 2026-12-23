@@ -1,6 +1,7 @@
 export * from "./mail-oauth-service.js";
 export * from "./microsoft-errors.js";
 export * from "./microsoft-scopes.js";
+export type * from "./provider.js";
 export * from "./types.js";
 
 import { AccountService } from "@remit/domain-enums";

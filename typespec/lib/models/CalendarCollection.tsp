@@ -94,6 +94,22 @@ model CalendarCollection {
   @visibility(Lifecycle.Read)
   subscriptionError: String512 = "";
 
+  @doc("Account whose sign-in reads and writes this calendar. Empty for every source but `Connected`.")
+  @visibility(Lifecycle.Read)
+  accountId: String64 = "";
+
+  @doc("The provider's own id of the calendar. Empty for every source but `Connected`.")
+  @visibility(Lifecycle.Read)
+  remoteCalendarId: String1024 = "";
+
+  @doc("Where the next read of changes starts. Empty means a full read. Never leaves the server.")
+  @visibility(Lifecycle.Read)
+  syncCursor: String2048 = "";
+
+  @doc("The provider lets this person read the calendar and not change it.")
+  @visibility(Lifecycle.Read)
+  readOnly: boolean = false;
+
   @visibility(Lifecycle.Read)
   @createdAt
   createdAt: int64;

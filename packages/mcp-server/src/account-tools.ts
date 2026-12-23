@@ -196,7 +196,8 @@ export const registerAccountTools = (
 			annotations: WRITE,
 			inputSchema: {
 				accountId: accountIdSchema,
-				...UpdateAccountInputSchema.shape,
+				// Not offered before the server stores the answer.
+				...UpdateAccountInputSchema.omit({ outsideClassification: true }).shape,
 			},
 		},
 		async ({ accountId, ...input }) =>

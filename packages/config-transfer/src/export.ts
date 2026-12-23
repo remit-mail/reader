@@ -70,6 +70,16 @@ const credentialsFor = (account: AccountItem): ConfigAccount["credentials"] =>
 		? { required: "oauth", provider: "microsoft" }
 		: { required: "password" };
 
+const authTypeFor = ({
+	authType,
+	email,
+}: AccountItem): ConfigAccount["authType"] => {
+	if (authType !== AccountAuthType.Oauth) return authType;
+	throw new ConfigExportRefusedError([
+		`${email} signs in with a provider this version cannot name`,
+	]);
+};
+
 /**
  * A flag as the rows actually hold it. `setAt` arrived after the first flags
  * were written, so rows from before it carry none; the stored type says
@@ -213,7 +223,7 @@ const toConfigAccount = (
 	accountId: account.accountId,
 	email: account.email,
 	username: account.username,
-	authType: account.authType,
+	authType: authTypeFor(account),
 	credentials: credentialsFor(account),
 	isActive: account.isActive,
 	imap: {

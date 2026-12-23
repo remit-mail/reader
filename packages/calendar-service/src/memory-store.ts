@@ -71,6 +71,10 @@ export class MemoryCalendarStore implements ICalendarStore {
 				subscriptionCheckedAt: 0,
 				subscriptionFetchedAt: 0,
 				subscriptionError: "",
+				accountId: "",
+				remoteCalendarId: "",
+				syncCursor: "",
+				readOnly: false,
 				createdAt: now,
 				updatedAt: now,
 			};

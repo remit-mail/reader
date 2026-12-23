@@ -1,8 +1,11 @@
 import "typespec-electrodb-emitter";
+import "@kattebak/typespec-drizzle-orm-generator";
 import "@typespec/http";
 
 import "../enums/AccountAuthType.tsp";
 import "../enums/AccountService.tsp";
+import "../enums/AccountSignInState.tsp";
+import "../enums/OutsideClassification.tsp";
 import "../enums/ConnectionState.tsp";
 import "../enums/AccountConfigState.tsp";
 import "../enums/SyncPhase.tsp";
@@ -118,6 +121,13 @@ model AccountConfig {
     sk: [Account.accountId],
   }
 )
+// Two sign-ins at once make one row: the second insert is refused.
+@Drizzle.indexDef(
+  "account_by_provider_account",
+  [Account.accountConfigId, Account.provider, Account.providerAccountId],
+  true,
+  "provider_account_id <> '' AND deleted_at IS NULL"
+)
 model Account {
   @doc("Primary identifier")
   @visibility(Lifecycle.Read)
@@ -139,6 +149,14 @@ model Account {
   @doc("Authentication mechanism used by this account")
   @visibility(Lifecycle.Read)
   authType: AccountAuthType = AccountAuthType.Password;
+
+  @doc("Key of the provider this account signed in with. Empty when it never did, and on an `oauthMicrosoft` account.")
+  @visibility(Lifecycle.Read)
+  provider: String64 = "";
+
+  @doc("The provider's own id of the person's account, which stays the same when the address changes. Empty for Microsoft and for an account that never signed in.")
+  @visibility(Lifecycle.Read)
+  providerAccountId: String256 = "";
 
   @doc("Services this account syncs. Never empty. A password account holds `Mail` alone. Every account written before this field existed holds `#[AccountService.Mail]`.")
   @visibility(Lifecycle.Read)
@@ -352,6 +370,37 @@ model AccountSyncStatusResponse {
   mailboxes: MailboxSyncProgress[];
 }
 
+@doc("A provider a person can sign in with on this instance.")
+model SignInProvider {
+  @doc("Goes into the route, for example `google`.")
+  key: String64;
+
+  @doc("Goes on the button, for example `Google`.")
+  name: String64;
+
+  @doc("What the operator's client offers.")
+  services: AccountService[];
+}
+
+@doc("The sign-in an account holds with a provider.")
+model AccountSignIn {
+  @doc("The provider's key, as `SignInProvider.key`.")
+  provider: String64;
+
+  @doc("The provider's name, to show.")
+  name: String64;
+
+  state: AccountSignInState;
+
+  @doc("The services the person gave at the last sign-in.")
+  grantedServices: AccountService[];
+
+  outsideClassification: OutsideClassification;
+
+  @doc("Calendar changes the provider doesn't have yet.")
+  openChanges: int32;
+}
+
 @doc("Account configuration response")
 model AccountConfigResponse is PickProperties<
   AccountConfig,
@@ -415,6 +464,9 @@ model AccountResponse {
 
   @doc("Per-account appointment of each canonical role (Inbox, Drafts, Sent, Archive, Junk, Trash, All, Flagged) to at most one mailbox (RFC 032 exclusive-folder-appointment, issue #976). Always carries one entry per CanonicalMailboxRole member; an entry's `mailboxId` is a persisted user choice when set, or a server-proposed detection result when the user hasn't appointed that role yet. Write with PUT /accounts/{accountId}/folder-roles/{role}.")
   folderAppointments: FolderAppointment[];
+
+  @doc("The sign-in with a provider. Absent when the account never signed in with one.")
+  signIn?: AccountSignIn;
 }
 
 @doc("Address response for address book entries")
@@ -443,6 +495,9 @@ model ConfigDescriptionResponse {
 
   @doc("Associated email accounts")
   accounts: AccountResponse[];
+
+  @doc("The providers a person can sign in with here. Empty when this instance offers none.")
+  signInProviders: SignInProvider[];
 
   @doc("The commit the serving build was made from, or `dev` for a build made outside CI and git")
   buildCommit: string;
@@ -476,7 +531,7 @@ model CreateAccountInput {
   @doc("IMAP login username (defaults to email if not provided)")
   username?: string;
 
-  @doc("Authentication mechanism for this account. Defaults to `password`. Pass `oauthMicrosoft` only via the OAuth connect flow (POST /accounts/oauth/microsoft/start).")
+  @doc("Authentication mechanism for this account. Defaults to `password`. Every other value is refused with 400: such an account is made by its provider's OAuth connect flow.")
   authType?: AccountAuthType;
 
   @doc("Services this account syncs. Defaults to `#[Mail]`. Refused when empty, and refused for a password account unless it is exactly `#[Mail]`.")
@@ -590,6 +645,9 @@ model UpdateAccountInput {
 
   @doc("Account-level mute flag. Pass a MutedFlag object to mute; pass `null` to clear the mute.")
   muted?: MutedFlag | null;
+
+  @doc("The person's answer to sending this account's mail to the classification service that is set now.")
+  outsideClassification?: "Allowed" | "Refused";
 }
 
 // TODO(#471): OAuth accounts will omit password here; the worker will fetch the

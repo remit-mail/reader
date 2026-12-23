@@ -140,6 +140,9 @@ const toCalendarResponse = (
 	subscriptionCheckedAt: item.subscriptionCheckedAt,
 	subscriptionFetchedAt: item.subscriptionFetchedAt,
 	subscriptionError: item.subscriptionError,
+	accountId: item.accountId,
+	remoteCalendarId: item.remoteCalendarId,
+	readOnly: item.readOnly,
 	createdAt: item.createdAt,
 	updatedAt: item.updatedAt,
 });
