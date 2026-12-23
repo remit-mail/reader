@@ -3,7 +3,6 @@ import { describe, it } from "node:test";
 import {
 	ADDRESS_PART_BYTES,
 	AddressListBound,
-	ANSWER_ADDRESS_BYTES,
 	MAIL_ADDRESS_BYTES,
 } from "./address-list-bound.js";
 
@@ -56,19 +55,6 @@ describe("the addresses in the answer of a mail server", () => {
 		assert.equal(kept.at(-1), `person${kept.length - 1}`);
 		assert.ok(long.includes(CAROL));
 		assert.equal(`${next}\r\n`, row(people(3)));
-	});
-
-	it("are only a few per mail after many long lists, until the next answer", () => {
-		const list = people(MAIL_ADDRESS_BYTES / 200);
-		const long = row(list).repeat(
-			ANSWER_ADDRESS_BYTES / MAIL_ADDRESS_BYTES + 2,
-		);
-		const rows = read(`${long}A1 OK done\r\n${row(people(900))}`).split("\r\n");
-
-		const late = rows.at(-4) ?? "";
-		assert.ok(late.includes(CAROL));
-		assert.ok(peopleIn(late).length > 10 && peopleIn(late).length < 900);
-		assert.equal(peopleIn(rows.at(-2) ?? "").length, 900);
 	});
 
 	it("keep the address of a sender whose name is too long", () => {

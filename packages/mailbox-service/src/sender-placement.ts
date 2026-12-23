@@ -126,8 +126,9 @@ export const readMailSenderPlacement = async (
 		accountConfigId,
 		messageId,
 	);
-	const placement = await placementOf(listed?.fromEmail ?? null);
-	return placement.senderOverride === SenderOverride.Blocked
-		? placement
-		: placementOf(null);
+	const { senderOverride } = await placementOf(listed?.fromEmail ?? null);
+	const unknown = await placementOf(null);
+	return senderOverride === SenderOverride.Blocked
+		? { ...unknown, senderOverride }
+		: unknown;
 };

@@ -1,11 +1,11 @@
+import type { ImapEnvelope } from "./types.js";
+
 /** What an address takes beside its text, when it is read and when it is stored. */
 const ADDRESS_BYTES = 200;
 /** How much of the addresses of one mail is read: about 2,000 plain ones. */
 export const MAIL_ADDRESS_BYTES = 512 * 1024;
-/** How much is read for all the mails of one answer, before each keeps only a few. */
-export const ANSWER_ADDRESS_BYTES = 10 * 1024 * 1024;
-/** How much each mail keeps after that: more than one address can take. */
-const FEW_ADDRESSES_BYTES = 32 * 1024;
+/** How much one sync round stores: about 40,000 plain ones, or 20 mails at their bound. */
+export const ROUND_ADDRESS_BYTES = 10 * 1024 * 1024;
 /** How long one part of an address may be: its name, its mailbox or its host. */
 export const ADDRESS_PART_BYTES = 4 * 1024;
 
@@ -15,7 +15,6 @@ const SPACE = 0x20;
 const QUOTE = 0x22;
 const LIST_OPEN = 0x28;
 const LIST_CLOSE = 0x29;
-const ASTERISK = 0x2a;
 const DIGIT_0 = 0x30;
 const DIGIT_9 = 0x39;
 const BACKSLASH = 0x5c;
@@ -29,6 +28,23 @@ const LONGEST_ROW_START = "* 4294967295 FETCH (".length;
 const HOST = 4;
 const NO_VALUE = "NIL";
 const NO_HOST = /^(?:NIL|"")$/i;
+
+/** What the addresses of a mail take of a round. */
+export const addressBytesOf = (envelope: ImapEnvelope | undefined): number => {
+	if (!envelope) return 0;
+	const { from, sender, replyTo, to, cc, bcc } = envelope;
+	return [from, sender, replyTo, to, cc, bcc]
+		.flat()
+		.reduce(
+			(bytes, { name, mailbox, host }) =>
+				bytes +
+				ADDRESS_BYTES +
+				(name?.length ?? 0) +
+				mailbox.length +
+				host.length,
+			0,
+		);
+};
 
 interface List {
 	/** Its place in the list around it. */
@@ -44,7 +60,7 @@ interface List {
  * answers come in and before anything reads them. Everything else passes as it is.
  *
  * - The envelope of a mail keeps its first addresses up to the bound, the sender
- *   first. After many long lists in one answer, each mail keeps only a few.
+ *   first.
  * - A part of an address that is too long becomes NIL, so a sender with a very
  *   long name keeps its address.
  * - An address without a host is only the start or the end of a group. Nothing
@@ -53,6 +69,9 @@ interface List {
  *   Nothing reads their addresses, so they are left out.
  */
 export class AddressListBound {
+	/** The sequence numbers of the mails that lost an address to the bound. */
+	readonly cutRows = new Set<number>();
+
 	private line: "Start" | "Row" | "Other" = "Start";
 	private lineStart = "";
 	private lists: List[] = [];
@@ -73,7 +92,6 @@ export class AddressListBound {
 	private isPartTooLong = false;
 	private hasHost = false;
 	private mailBytesLeft = 0;
-	private answerBytesLeft = ANSWER_ADDRESS_BYTES;
 
 	read(chunk: Buffer): Buffer {
 		if (
@@ -128,16 +146,11 @@ export class AddressListBound {
 	}
 
 	private readLineStart(byte: number): void {
-		// The line that ends an answer starts with the tag of its command.
-		if (this.lineStart === "" && byte !== ASTERISK) {
-			this.answerBytesLeft = ANSWER_ADDRESS_BYTES;
-		}
 		this.lineStart += String.fromCharCode(byte);
 		if (ROW.test(this.lineStart)) {
 			this.line = "Row";
 			this.lists = [{ at: 0, items: 0, startsWithText: false, kind: "Plain" }];
-			this.mailBytesLeft =
-				this.answerBytesLeft > 0 ? MAIL_ADDRESS_BYTES : FEW_ADDRESSES_BYTES;
+			this.mailBytesLeft = MAIL_ADDRESS_BYTES;
 		} else if (this.lineStart.length >= LONGEST_ROW_START) {
 			this.line = "Other";
 		}
@@ -271,11 +284,13 @@ export class AddressListBound {
 		const start = this.addressStart ?? this.length;
 		const bytes = this.length - start + ADDRESS_BYTES;
 		const isOfThisMail = this.lists.length === 3;
-		if (isOfThisMail && this.hasHost && bytes <= this.mailBytesLeft) {
+		const isRead = isOfThisMail && this.hasHost;
+		if (isRead && bytes <= this.mailBytesLeft) {
 			this.mailBytesLeft -= bytes;
-			this.answerBytesLeft -= bytes;
 		} else {
 			this.length = start;
+			if (isRead)
+				this.cutRows.add(Number.parseInt(this.lineStart.slice(2), 10));
 		}
 		this.addressStart = undefined;
 	}

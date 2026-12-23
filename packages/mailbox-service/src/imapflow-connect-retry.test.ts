@@ -190,6 +190,8 @@ describe("ImapFlowConnection.fetchMessages()", () => {
 		const read = long.envelope?.to?.length ?? 0;
 		assert.ok(read > 500 && read < 4000, `${read} read`);
 		assert.equal(long.envelope?.from?.[0].mailbox, "carol");
+		assert.equal(long.areAddressesCut, true);
 		assert.equal(next.envelope?.to?.[0].mailbox, "dana");
+		assert.equal(next.areAddressesCut, undefined);
 	});
 });
