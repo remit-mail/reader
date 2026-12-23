@@ -73,7 +73,10 @@ const world = (syncStatus: MailboxItem["syncStatus"]): Writes => {
 			listAllByAccount: async () => [row],
 		},
 		message: {
-			get: async () => ({ mailboxId: "mbx-source" }),
+			get: async (id: string | string[]) =>
+				Array.isArray(id)
+					? id.map((messageId) => ({ messageId, mailboxId: "mbx-source" }))
+					: { mailboxId: "mbx-source" },
 		},
 		filter: {
 			get: async () => ({ filterId: "flt-1", scope: "Standing", rule: RULE }),
