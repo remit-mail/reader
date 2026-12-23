@@ -2,6 +2,7 @@ import type {
 	BodyPartResponse,
 	BulkMessageInput,
 	BulkUpdateFlagsInput,
+	DescribeMessageResponse,
 	EnvelopeAddressResponse,
 	EnvelopeResponse,
 	UpdateFlagsInput,
@@ -435,7 +436,7 @@ export const MessageOperations = {
 			cue: client.bodySyncQueue,
 			logger,
 		});
-		const body = await readMessageBody(
+		const body: DescribeMessageResponse["body"] = await readMessageBody(
 			client.storage,
 			{ accountConfigId, accountId, messageId, ready },
 			bodyPartRows,

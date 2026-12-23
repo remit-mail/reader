@@ -30,6 +30,7 @@ import {
 	buildParsedBodyKey,
 	computeChecksum,
 	isStorageNotFoundError,
+	wholeBodyPart,
 } from "../storage.js";
 import { parseStorageUri } from "../uri.js";
 
@@ -122,36 +123,6 @@ export const createS3StorageService = (
 			.catch(() => false);
 	};
 
-	const retrieveBodyPart: StorageService["retrieveBodyPart"] = async (
-		accountConfigId,
-		accountId,
-		messageId,
-		partPath,
-	) => {
-		const key = buildBodyPartKey(
-			accountConfigId,
-			accountId,
-			messageId,
-			partPath,
-		);
-
-		const response = await client
-			.send(new GetObjectCommand({ Bucket: bucketName, Key: key }))
-			.catch((error: unknown) => {
-				if (isStorageNotFoundError(error)) return null;
-				throw error;
-			});
-
-		if (!response) return null;
-		if (!response.Body) {
-			throw new Error(`Empty response body for body part: ${key}`);
-		}
-
-		const body = await response.Body.transformToByteArray();
-		const buffer = Buffer.from(body);
-		return response.ContentEncoding === "gzip" ? gunzipSync(buffer) : buffer;
-	};
-
 	const retrieveBodyPartWithin: StorageService["retrieveBodyPartWithin"] =
 		async (accountConfigId, accountId, messageId, partPath, maxBytes) => {
 			const key = buildBodyPartKey(
@@ -160,6 +131,7 @@ export const createS3StorageService = (
 				messageId,
 				partPath,
 			);
+
 			const response = await client
 				.send(new GetObjectCommand({ Bucket: bucketName, Key: key }))
 				.catch((error: unknown) => {
@@ -176,6 +148,7 @@ export const createS3StorageService = (
 				(response.Body as Readable).destroy();
 				return { state: "TooLarge" };
 			}
+
 			const buffer = Buffer.from(await response.Body.transformToByteArray());
 			const content =
 				response.ContentEncoding === "gzip"
@@ -624,7 +597,7 @@ export const createS3StorageService = (
 		storeMessageBody,
 		storeBodyPart,
 		bodyPartExists,
-		retrieveBodyPart,
+		retrieveBodyPart: wholeBodyPart(retrieveBodyPartWithin),
 		retrieveBodyPartWithin,
 		storeOutboxAttachment,
 		listOutboxAttachments,

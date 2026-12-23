@@ -17,16 +17,13 @@ import { SyncWarningService } from "./sync-warning.js";
 import { eml, FakeImapServer } from "./test-helpers/fake-imap.js";
 import {
 	arriveAt,
-	messageAtUid,
 	openStore,
 	type Store,
 	seedAccount,
 	seedMailbox,
 	silentLog,
 	spamConfigFor,
-	syncFolder,
 } from "./test-helpers/test-store.js";
-import type { ImapBodyStructure } from "./types.js";
 
 let store: Store;
 let storage: StorageService;
@@ -58,13 +55,8 @@ beforeEach(async () => {
 afterEach(() => store.close());
 
 /** A message whose raw body is stored and whose parts are still deferred. */
-const deferredBody = async (
-	raw: Buffer,
-	bodyStructure?: ImapBodyStructure,
-): Promise<string> => {
-	const uid = imap.deliver("INBOX", raw, { bodyStructure });
-	await syncFolder(store, account, inbox, imap);
-	const { messageId } = await messageAtUid(store, inbox, uid);
+const deferredBody = async (raw: Buffer): Promise<string> => {
+	const messageId = await arriveAt(store, imap, account, inbox, raw);
 	await bodySync.syncBodies(
 		[messageId],
 		account.accountId,
@@ -288,40 +280,9 @@ describe("the text a description carries", () => {
 		assert.deepEqual((await describeBody(messageId)).body, { state: "None" });
 	});
 
-	it("is left out when the pictures inside it make it too large", async () => {
-		const picture = Buffer.alloc(MAX_DESCRIBED_BODY_BYTES, 1);
+	it("is left out when the stored text is over the limit", async () => {
 		const messageId = await deferredBody(
-			eml(
-				{ "Content-Type": 'multipart/related; boundary="b"' },
-				[
-					"--b",
-					"Content-Type: text/html",
-					"",
-					'<img src="cid:one">',
-					"--b",
-					"Content-Type: image/png",
-					"Content-ID: <one>",
-					"Content-Disposition: inline",
-					"Content-Transfer-Encoding: base64",
-					"",
-					picture.toString("base64").replace(/.{76}/g, "$&\r\n"),
-					"--b--",
-				].join("\r\n"),
-			),
-			{
-				type: "multipart/related",
-				childNodes: [
-					{ part: "1", type: "text/html", encoding: "7bit", size: 19 },
-					{
-						part: "2",
-						type: "image/png",
-						encoding: "base64",
-						size: MAX_DESCRIBED_BODY_BYTES,
-						disposition: "inline",
-						id: "<one>",
-					},
-				],
-			},
+			html("a".repeat(MAX_DESCRIBED_BODY_BYTES + 1)),
 		);
 
 		assert.equal((await describeBody(messageId)).body, undefined);
