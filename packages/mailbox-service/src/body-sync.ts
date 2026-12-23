@@ -53,7 +53,6 @@ import { BodyParseError, parseMessageBody } from "./body-parse.js";
 import {
 	mapMessagePartsToContent,
 	materializedSentinelOf,
-	parsePartSource,
 } from "./body-part-mapper.js";
 import { calendarParts } from "./calendar-parts.js";
 import { consultClassifier } from "./classifier/classifier-consult.js";
@@ -167,7 +166,7 @@ const SNIPPET_LENGTH = 256;
  */
 export const extractSnippet = (parsed: ParsedMail): string =>
 	extractSnippetFromEmail(
-		parsed.text,
+		parsed.isTextFromHtml ? undefined : parsed.text,
 		typeof parsed.html === "string" ? parsed.html : undefined,
 		SNIPPET_LENGTH,
 	);
@@ -1175,8 +1174,7 @@ export class BodySyncService {
 		let parsed: ParsedMail;
 
 		if (stored) {
-			const { simpleParser } = await import("mailparser");
-			parsed = await simpleParser(stored);
+			parsed = await parseMessageBody(stored);
 		} else {
 			const { body, imapHost } = await this.fetchFromImap(
 				message,
@@ -1519,7 +1517,8 @@ export class BodySyncService {
 		// A guest answering the reader's own invitation moves their answer on the
 		// organizer's copy, whoever the reader muted. Local only: nothing goes
 		// back to the guest. A reply proposes nothing to add, so it is never
-		// offered as a card.
+		// offered as a card, and neither is the reader's own invitation to an
+		// event that is already in the calendar.
 		const selfAddresses = (
 			await accountService.listAllByAccountConfig(accountConfigId)
 		).map((account) => account.email);
@@ -1751,61 +1750,54 @@ export class BodySyncService {
 		const log = this.log;
 		// A parse of its own: classification and the snippet, which search reads,
 		// need an inline forwarded message's text, which `ignoreEmbedded` keeps out.
-		const pairs = await mapMessagePartsToContent(
-			bodyParts,
-			await parsePartSource(body),
-			{
-				messageId,
-				logger:
-					log.warn || log.debug
-						? {
-								warn: (obj, msg) => {
-									log.warn?.(obj, msg);
-								},
-								debug: (obj, msg) => {
-									log.debug?.(obj, msg);
-								},
-							}
-						: undefined,
-			},
-		);
+		const messages = mapMessagePartsToContent(bodyParts, body, {
+			messageId,
+			logger:
+				log.warn || log.debug
+					? {
+							warn: (obj, msg) => {
+								log.warn?.(obj, msg);
+							},
+							debug: (obj, msg) => {
+								log.debug?.(obj, msg);
+							},
+						}
+					: undefined,
+		});
 
-		if (pairs.length === 0) {
-			return { stored: 0 };
-		}
-
+		let partCount = 0;
 		let stored = 0;
-		await pMap(
-			pairs,
-			async (entry) => {
-				if (
-					options?.skipExisting &&
-					(await this.storageService.bodyPartExists(
+		for await (const pairs of messages) {
+			partCount += pairs.length;
+			await pMap(
+				pairs,
+				async (entry) => {
+					if (
+						options?.skipExisting &&
+						(await this.storageService.bodyPartExists(
+							accountConfigId,
+							accountId,
+							messageId,
+							entry.partPath,
+						))
+					) {
+						return;
+					}
+					await this.storageService.storeBodyPart({
 						accountConfigId,
 						accountId,
 						messageId,
-						entry.partPath,
-					))
-				) {
-					return;
-				}
-				await this.storageService.storeBodyPart({
-					accountConfigId,
-					accountId,
-					messageId,
-					partPath: entry.partPath,
-					content: entry.content,
-					contentType: entry.contentType,
-				});
-				stored++;
-			},
-			{ concurrency: BODY_PART_STORE_CONCURRENCY },
-		);
+						partPath: entry.partPath,
+						content: entry.content,
+						contentType: entry.contentType,
+					});
+					stored++;
+				},
+				{ concurrency: BODY_PART_STORE_CONCURRENCY },
+			);
+		}
 
-		this.log.info(
-			{ messageId, partCount: pairs.length, stored },
-			"Body parts stored",
-		);
+		this.log.info({ messageId, partCount, stored }, "Body parts stored");
 
 		return { stored };
 	}

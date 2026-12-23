@@ -58,14 +58,18 @@ export const costOf = (
 /** Takes memory before it is used, and refuses what is more than there is. */
 export type Take = (bytes: number) => void;
 
-export const memoryOf = (bytes: number): Take => {
+const tooLargeToQuote = () =>
+	new UnrecoverableBodyError(
+		"This message is too large to quote: that takes more memory than there is for it.",
+	);
+
+export const memoryOf = (
+	bytes: number,
+	refusal: () => Error = tooLargeToQuote,
+): Take => {
 	let left = bytes;
 	return (taken) => {
 		left -= taken;
-		if (left < 0) {
-			throw new UnrecoverableBodyError(
-				"This message is too large to quote: that takes more memory than there is for it.",
-			);
-		}
+		if (left < 0) throw refusal();
 	};
 };

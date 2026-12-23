@@ -269,18 +269,36 @@ describe("recordCalendarReply", () => {
 		);
 	});
 
-	it("is not a reply when the part carries another method", async () => {
+	it("tells the reader's own invitation from somebody else's, and from a counter-proposal", async () => {
 		const { store } = await seeded(organized());
 
+		const answer = reply("ACCEPTED", "20260902T100000Z");
+		const invitation = answer.replace("METHOD:REPLY", "METHOD:REQUEST");
+		const counter = answer.replace("METHOD:REPLY", "METHOD:COUNTER");
+
+		assert.equal(await record(store, invitation), "OwnInvitation");
 		assert.equal(
-			await record(
-				store,
-				reply("ACCEPTED", "20260902T100000Z").replace(
-					"METHOD:REPLY",
-					"METHOD:REQUEST",
-				),
-			),
+			await record(store, invitation.replaceAll(ME, "bob@example.com")),
 			"NotAReply",
+		);
+		assert.equal(await record(store, counter), "NotAReply");
+	});
+
+	it("takes the reader's invitation for their own only when a calendar holds that revision", async () => {
+		const { store } = await seeded(organized());
+		const request = (sequence: number) =>
+			reply("NEEDS-ACTION", "20260902T100000Z", sequence).replace(
+				"METHOD:REPLY",
+				"METHOD:REQUEST",
+			);
+		const elsewhere = request(1).replace("UID:meeting@test", "UID:other@test");
+
+		assert.equal(await record(store, request(0)), "OwnInvitation");
+		assert.equal(await record(store, request(2)), "NotAReply");
+		assert.equal(await record(store, elsewhere), "NotAReply");
+		assert.equal(
+			await record(store, elsewhere.replace("METHOD:REQUEST", "METHOD:CANCEL")),
+			"OwnInvitation",
 		);
 	});
 });
