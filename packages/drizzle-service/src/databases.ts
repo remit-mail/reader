@@ -1,6 +1,7 @@
 import { syncBatch, type TransactionRunner } from "./batch.js";
 import type { SqliteLimits } from "./bound-parameters.js";
 import type { Db, SqliteStore } from "./db.js";
+import type { OpenSqliteOptions } from "./sqlite.js";
 
 // The three databases an instance runs on (#1420), each on the file its
 // SQLITE_*_DB_PATH names; a self-host points all three at one remit.db. The app
@@ -89,11 +90,16 @@ export const sqliteDatabasePathsFromEnv = (
 
 export const openSqliteDatabases = async (
 	paths: SqliteDatabasePaths,
+	mailOptions: Pick<OpenSqliteOptions, "synchronous"> = {},
 ): Promise<SqliteDatabases & { close: () => Promise<void> }> => {
 	const { openSqlite } = await import("./sqlite.js");
 	const open = (filename: string) => openSqlite({ filename, mode: "create" });
 	const app = open(paths.app);
-	const mail = open(paths.mail);
+	const mail = openSqlite({
+		filename: paths.mail,
+		mode: "create",
+		...mailOptions,
+	});
 	const search = open(paths.search);
 	const joined =
 		paths.search === paths.mail
