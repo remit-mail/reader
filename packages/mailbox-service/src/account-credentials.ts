@@ -93,23 +93,32 @@ const readStoredCredential = (
 export const hasStoredCredential = (account: StoredCredentialFields): boolean =>
 	readStoredCredential(account).status !== "missing";
 
-/** What to tell a person about the connection. Without a credential, only that. */
+/**
+ * What to tell a person about the connection. Whether a credential is missing
+ * comes from the stored one: a sync or a send that read the account earlier can
+ * still write `credentials_missing` after the password was saved.
+ */
 export const shownConnection = (
 	account: StoredCredentialFields &
 		Pick<AccountItem, "connectionState" | "lastError">,
 ): Pick<AccountItem, "connectionState" | "lastError"> => {
 	const stored = readStoredCredential(account);
-	return stored.status === "missing"
-		? { connectionState: stored.terminalState, lastError: undefined }
-		: {
-				connectionState: account.connectionState,
-				lastError: account.lastError,
-			};
+	if (stored.status === "missing") {
+		return { connectionState: stored.terminalState, lastError: undefined };
+	}
+	return {
+		connectionState:
+			account.connectionState === ConnectionState.CredentialsMissing
+				? ConnectionState.NotAuthenticated
+				: account.connectionState,
+		lastError: account.lastError,
+	};
 };
 
 /**
  * Why a send stopped at an account without a password. The message stays
- * `blocked` with this reason, and saving the password orders its send.
+ * `blocked` with this reason, and saving the password orders its send. Stored
+ * messages carry this text, so another wording has to find the old one too.
  */
 export const PASSWORD_NEEDED_TO_SEND =
 	"This account needs its password before it can send. Open Settings → Accounts and enter it. This message then goes out by itself.";

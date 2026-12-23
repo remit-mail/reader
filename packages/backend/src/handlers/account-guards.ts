@@ -7,7 +7,8 @@ import type {
 import {
 	type AccountItem,
 	changedServers,
-	isSameHost,
+	sendsWithOwnLogin,
+	smtpLoginOf,
 } from "@remit/data-ports";
 import {
 	AccountPasswordRequiredError,
@@ -99,10 +100,6 @@ export const assertPasswordProvided = (
 	}
 };
 
-/** The SMTP server the app fills in on every save of an account without one. */
-const filledInSmtpHost = (imapHost: string): string =>
-	imapHost.trim().replace(/^imap\./i, "smtp.");
-
 type ServerSettings = Pick<
 	UpdateAccountInput,
 	| "imapHost"
@@ -124,31 +121,31 @@ export interface ServerUpdate {
 
 /**
  * The server settings an update saves. Another server needs its password in the
- * same update.
- *
- * The app sends every server on every save, and fills in an empty SMTP server
- * by itself. Without a password that isn't a wish to send, so the account goes
- * on without an SMTP server.
+ * same update. So does an account that waits for its password: when it sends
+ * with a login of its own, it needs both.
  */
 export const resolveServerUpdate = (
 	account: AccountItem,
 	input: UpdateAccountInput,
 ): ServerUpdate => {
+	// RFC 032 Tier 2: keep the explicit send-capability marker in sync. When a
+	// caller changes the SMTP host without passing smtpEnabled, derive it from
+	// host presence so the marker can't drift from the config.
+	const smtpEnabled =
+		input.smtpEnabled ??
+		(input.smtpHost === undefined ? undefined : Boolean(input.smtpHost));
 	const next = {
+		username: account.username,
 		imapHost: input.imapHost ?? account.imapHost,
 		imapPort: input.imapPort ?? account.imapPort,
 		imapTls: input.imapTls ?? account.imapTls,
+		smtpEnabled: smtpEnabled ?? account.smtpEnabled,
 		smtpHost: input.smtpHost ?? account.smtpHost,
 		smtpPort: input.smtpPort ?? account.smtpPort,
 		smtpTls: input.smtpTls ?? account.smtpTls,
+		smtpUsername: input.smtpUsername ?? account.smtpUsername,
 	};
 	const changed = changedServers(account, next);
-	const imap = {
-		imapHost: input.imapHost,
-		imapPort: input.imapPort,
-		imapTls: input.imapTls,
-		imapStartTls: input.imapStartTls,
-	};
 
 	if (
 		(account.authType ?? AccountAuthType.Password) !==
@@ -162,31 +159,28 @@ export const resolveServerUpdate = (
 	if (changed.imap && !input.password) {
 		throw new AccountPasswordRequiredError(account.email, next.imapHost);
 	}
-	const smtpUsername = (input.smtpUsername ?? account.smtpUsername).trim();
-	const hasOwnSmtpLogin =
-		smtpUsername !== "" && smtpUsername !== account.username;
+	const hasOwnLogin = sendsWithOwnLogin(next);
+	const needsSmtpPassword =
+		changed.smtp ||
+		(hasOwnLogin &&
+			Boolean(input.password) &&
+			!account.passwordHash &&
+			!account.smtpPasswordHash);
 	const smtpPassword =
-		input.smtpPassword || (hasOwnSmtpLogin ? undefined : input.password);
-	if (changed.smtp && !smtpPassword) {
-		const isFilledIn =
-			account.smtpHost === "" &&
-			input.smtpEnabled !== true &&
-			isSameHost(next.smtpHost, filledInSmtpHost(next.imapHost));
-		if (isFilledIn) return { settings: imap, dropsSmtpPassword: false };
+		input.smtpPassword || (hasOwnLogin ? undefined : input.password);
+	if (needsSmtpPassword && !smtpPassword) {
 		throw new AccountPasswordRequiredError(
-			hasOwnSmtpLogin ? smtpUsername : account.email,
+			hasOwnLogin ? smtpLoginOf(next) : account.email,
 			next.smtpHost,
 		);
 	}
 	return {
 		settings: {
-			...imap,
-			// RFC 032 Tier 2: keep the explicit send-capability marker in sync. When a
-			// caller changes the SMTP host without passing smtpEnabled, derive it from
-			// host presence so the marker can't drift from the config.
-			smtpEnabled:
-				input.smtpEnabled ??
-				(input.smtpHost === undefined ? undefined : Boolean(input.smtpHost)),
+			imapHost: input.imapHost,
+			imapPort: input.imapPort,
+			imapTls: input.imapTls,
+			imapStartTls: input.imapStartTls,
+			smtpEnabled,
 			smtpHost: input.smtpHost,
 			smtpPort: input.smtpPort,
 			smtpTls: input.smtpTls,

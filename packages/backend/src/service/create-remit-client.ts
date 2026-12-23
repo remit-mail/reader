@@ -38,7 +38,7 @@ import type {
 } from "@remit/data-ports";
 import type { ClassificationDeploymentDefault } from "@remit/data-ports/classification-presets";
 import { ConflictError } from "@remit/data-ports/errors";
-import { ConnectionState } from "@remit/domain-enums";
+import { AccountAuthType } from "@remit/domain-enums";
 import { logger } from "@remit/logger";
 import {
 	BodySyncQueueService,
@@ -60,7 +60,6 @@ import {
 	type SpamConfig,
 	SpamReportService,
 	SyncWarningService,
-	shownConnection,
 } from "@remit/mailbox-service";
 import { buildFilterConfig } from "@remit/mailbox-service/filter-config";
 import {
@@ -291,8 +290,8 @@ export const passwordConnectionScope =
 	async (accountId) => {
 		const account = await accountService.get(accountId);
 		if (
-			shownConnection(account).connectionState ===
-			ConnectionState.CredentialsMissing
+			!account.passwordHash &&
+			account.authType === AccountAuthType.Password
 		) {
 			throw new ConflictError(
 				"This account needs its password before its mail can be opened. Enter it in Settings → Accounts.",

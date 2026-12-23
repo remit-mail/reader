@@ -15,12 +15,14 @@ import {
 	AccountAuthType,
 	AccountService,
 	ConnectionState,
+	OutboxMessageStatus,
 } from "@remit/domain-enums";
 import {
 	type AccountRepo,
 	createSqliteRepositories,
 	messageObjectsInMemory,
 	NODE_SQLITE_LIMITS,
+	type SqliteRepositories,
 } from "@remit/drizzle-service";
 import {
 	createShippedSqliteDb,
@@ -28,10 +30,16 @@ import {
 } from "@remit/drizzle-service/test-sqlite";
 import { MICROSOFT_SERVICE_SCOPES } from "@remit/mail-oauth-service";
 import {
+	OutboxAttachmentService,
+	OutboxQueueService,
+} from "@remit/mailbox-service";
+import { PASSWORD_NEEDED_TO_SEND } from "@remit/mailbox-service/account-credentials";
+import {
 	createSecretsService,
 	deserializeEncryptedPayload,
 	type SecretsService,
 } from "@remit/secrets-service";
+import type { StorageService } from "@remit/storage-service";
 import type { APIGatewayProxyResult } from "aws-lambda";
 import type { Context } from "openapi-backend";
 import { testApiConfig } from "../config/test-config.js";
@@ -94,8 +102,8 @@ const secrets: SecretsService = createSecretsService({
 let accounts: AccountRepo;
 let close: () => void;
 let fanout: RecordingQueue;
-/** The accounts whose waiting mail was ordered. */
-let mailOrdered: string[];
+let sends: RecordingQueue;
+let outboxMessages: SqliteRepositories["outboxMessage"];
 let syncs: RecordingQueue;
 
 const seedAccount = (
@@ -137,7 +145,7 @@ const patchServices = (accountId: string, syncedServices: string[]) =>
 
 beforeEach(async () => {
 	fanout = recordingQueue();
-	mailOrdered = [];
+	sends = recordingQueue();
 	syncs = recordingQueue();
 	const store = createShippedSqliteDb();
 	close = store.close;
@@ -147,6 +155,7 @@ beforeEach(async () => {
 		messageObjectsInMemory(),
 	);
 	accounts = repos.account;
+	outboxMessages = repos.outboxMessage;
 	await repos.accountConfig.create({
 		accountConfigId: ACCOUNT_CONFIG_ID,
 		userId: SUB,
@@ -159,11 +168,17 @@ beforeEach(async () => {
 		configImport: repos.configImport,
 		secrets,
 		queues: { accountFanout: fanout, sync: syncs.fifo },
-		outboxQueue: {
-			sendWaitingForPassword: async (accountId: string) => {
-				mailOrdered.push(accountId);
-			},
-		},
+		outboxQueue: new OutboxQueueService({
+			outboxMessageService: repos.outboxMessage,
+			outboxAttachmentService: new OutboxAttachmentService({
+				outboxMessageService: repos.outboxMessage,
+				outboxAttachmentService: repos.outboxAttachment,
+				storage: {} as StorageService,
+			}),
+			outboxSchedulingPartService: repos.outboxSchedulingPart,
+			accountService: accounts,
+			queue: sends,
+		}),
 	} as unknown as RemitClient;
 });
 
@@ -484,25 +499,10 @@ describe("PATCH /accounts/{accountId} with mail servers", () => {
 		assert.equal(stored.passwordHash, "stored");
 	});
 
-	it("saves a display name for an account without an SMTP server, whatever the app fills in", async () => {
-		const account = await seed({ smtpEnabled: false, smtpHost: "" });
-
-		const response = await patch(account.accountId, appForm);
-
-		assert.equal(response.statusCode, 200);
-		assert.equal(bodyOf<AccountResponse>(response).displayName, "Person");
-		const stored = await accounts.get(account.accountId);
-		assert.equal(stored.smtpHost, "");
-		assert.equal(stored.smtpEnabled, false);
-	});
-
 	it("asks for the password when an account starts to send", async () => {
 		const account = await seed({ smtpEnabled: false, smtpHost: "" });
 
-		const response = await patch(account.accountId, {
-			...appForm,
-			smtpEnabled: true,
-		});
+		const response = await patch(account.accountId, appForm);
 
 		assert.equal(response.statusCode, 400);
 		assert.equal(
@@ -540,13 +540,25 @@ describe("PATCH /accounts/{accountId} with mail servers", () => {
 			connectionState: ConnectionState.Authenticated,
 			lastError: "Connection closed",
 		});
+		const blocked = (lastError: string) =>
+			outboxMessages.create({
+				accountId: account.accountId,
+				accountConfigId: ACCOUNT_CONFIG_ID,
+				fromAddress: "person@example.com",
+				toAddresses: ["them@example.com"],
+				messageIdValue: "<m1@example.com>",
+				status: OutboxMessageStatus.blocked,
+				lastError,
+			});
+		const mail = await blocked(PASSWORD_NEEDED_TO_SEND);
+		const other = await blocked("SMTP not configured for this account");
 
 		const waiting = bodyOf<AccountResponse>(
 			await patch(account.accountId, appForm),
 		);
 		assert.equal(waiting.connectionState, ConnectionState.CredentialsMissing);
 		assert.equal(waiting.lastError, undefined);
-		assert.deepEqual(mailOrdered, []);
+		assert.equal(sends.sent.length, 0);
 		assert.equal(syncs.sent.length, 0);
 
 		const ready = bodyOf<AccountResponse>(
@@ -554,10 +566,63 @@ describe("PATCH /accounts/{accountId} with mail servers", () => {
 		);
 		assert.equal(ready.connectionState, ConnectionState.NotAuthenticated);
 		assert.equal(ready.lastError, undefined);
-		assert.deepEqual(mailOrdered, [account.accountId]);
+		assert.deepEqual(
+			sends.sent.map(({ body }) => [body.type, body.outboxMessageId]),
+			[["SEND_MESSAGE", mail.outboxMessageId]],
+		);
+		const statusOf = async ({ outboxMessageId }: { outboxMessageId: string }) =>
+			(await outboxMessages.get(ACCOUNT_CONFIG_ID, outboxMessageId)).status;
+		assert.equal(await statusOf(mail), OutboxMessageStatus.queued);
+		assert.equal(await statusOf(other), OutboxMessageStatus.blocked);
 		assert.deepEqual(
 			syncs.sent.map(({ body }) => [body.type, body.accountId]),
 			[["SYNC_MAILBOXES", account.accountId]],
+		);
+
+		// A sync that read the account before the password was saved ends now.
+		await accounts.update(account.accountId, {
+			connectionState: ConnectionState.CredentialsMissing,
+		});
+		const { accounts: listed } = bodyOf<{ accounts: AccountResponse[] }>(
+			await respond(() => getConfig(context(), caller())),
+		);
+		assert.equal(listed[0]?.connectionState, ConnectionState.NotAuthenticated);
+	});
+
+	it("asks for both passwords when a waiting account sends with its own login", async () => {
+		const account = await seed({
+			passwordHash: undefined,
+			smtpUsername: "sender",
+		});
+
+		const refused = await patch(account.accountId, { password: "secret" });
+		assert.equal(refused.statusCode, 400);
+		assert.equal(
+			bodyOf<{ message: string }>(refused).message,
+			"Enter the password of sender for smtp.example.com. Nothing was saved.",
+		);
+		assert.deepEqual(await accounts.get(account.accountId), account);
+
+		const saved = await patch(account.accountId, {
+			password: "secret",
+			smtpPassword: "smtp-secret",
+		});
+		assert.equal(saved.statusCode, 200);
+	});
+
+	it("keeps the SMTP password that a waiting account still has", async () => {
+		const account = await seed({
+			passwordHash: undefined,
+			smtpUsername: "sender",
+			smtpPasswordHash: "stored-smtp",
+		});
+
+		const saved = await patch(account.accountId, { password: "secret" });
+
+		assert.equal(saved.statusCode, 200);
+		assert.equal(
+			(await accounts.get(account.accountId)).smtpPasswordHash,
+			"stored-smtp",
 		);
 	});
 });

@@ -1,7 +1,9 @@
 export {
 	changedServers,
-	isSameHost,
 	type MailServers,
+	type SmtpLogin,
+	sendsWithOwnLogin,
+	smtpLoginOf,
 } from "./account-servers.js";
 export {
 	type ClassifierStatsItem,

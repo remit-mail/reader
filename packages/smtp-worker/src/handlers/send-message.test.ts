@@ -761,13 +761,7 @@ describe("handleSendMessage OAuth reauth/ACK contract", () => {
 			},
 		};
 
-		await assert.rejects(
-			handleSendMessage(a.event, savedMeanwhile, 1),
-			/was saved during this send/,
-		);
-		assert.equal((await outboxRow(w, a)).status, OutboxMessageStatus.queued);
-
-		await handleSendMessage(a.event, w.ctx, 2);
+		await handleSendMessage(a.event, savedMeanwhile, MAX_ATTEMPTS);
 
 		assert.equal(w.requests.length, 1);
 		assert.equal((await outboxRow(w, a)).status, OutboxMessageStatus.sent);

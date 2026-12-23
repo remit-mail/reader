@@ -17,6 +17,8 @@ import {
 	isFolderOnServer,
 	type LabelItem,
 	narrowFromDomainRule,
+	sendsWithOwnLogin,
+	smtpLoginOf,
 } from "@remit/data-ports";
 import { ensureAccountConfig } from "@remit/data-ports/account-config";
 import {
@@ -208,16 +210,36 @@ const endpointsOf = (account: ConfigAccount) => ({
 const signsInWithProvider = (account: Pick<AccountItem, "authType">): boolean =>
 	account.authType !== AccountAuthType.Password;
 
+/** What goes with the credential of an account, `lastError` about it included. */
+const ACCOUNT_CREDENTIAL_FIELDS = [
+	"passwordHash",
+	"oauthRefreshTokenHash",
+	"oauthTokenUpdatedAt",
+	"lastError",
+] as const;
+
 /**
- * Whether the account goes on with the password or the sign-in it has. It needs
- * a new one with another server, or with another way to sign in.
+ * Which passwords or sign-ins an account loses to the file. Another server or
+ * another way to sign in needs a new one. A login of its own for sending waits
+ * for the password of the account too, because only that makes an account wait.
  */
-const keepsCredential = (
+const outdatedCredentials = (
 	held: AccountItem,
 	account: ConfigAccount,
-): boolean => {
-	const { imap, smtp } = changedServers(held, endpointsOf(account));
-	return !imap && !smtp && held.authType === account.authType;
+): { account: boolean; smtp: boolean } => {
+	const next = endpointsOf(account);
+	const changed = changedServers(held, next);
+	const signIn = held.authType !== next.authType;
+	const smtp =
+		signIn || changed.smtp || smtpLoginOf(held) !== smtpLoginOf(next);
+	return {
+		account:
+			signIn ||
+			changed.imap ||
+			changed.smtp ||
+			(smtp && !signsInWithProvider(next) && sendsWithOwnLogin(next)),
+		smtp,
+	};
 };
 
 /**
@@ -550,23 +572,21 @@ const applyDocument = async (
 		if (held) {
 			// `isActive` is left alone: once it has its password, the account goes on
 			// as before.
-			const keeps = keepsCredential(held, account);
+			const outdated = outdatedCredentials(held, account);
 			await write(ConfigImportSection.Accounts, account.email, () =>
-				keeps
-					? repositories.account.update(held.accountId, endpoints)
-					: repositories.account.update(
-							held.accountId,
-							{ ...endpoints, connectionState: landingState(account) },
-							[
-								"passwordHash",
-								"smtpPasswordHash",
-								"oauthRefreshTokenHash",
-								"oauthTokenUpdatedAt",
-								"lastError",
-							],
-						),
+				repositories.account.update(
+					held.accountId,
+					{
+						...endpoints,
+						...(outdated.account && { connectionState: landingState(account) }),
+					},
+					[
+						...(outdated.account ? ACCOUNT_CREDENTIAL_FIELDS : []),
+						...(outdated.smtp ? (["smtpPasswordHash"] as const) : []),
+					],
+				),
 			);
-			if (!keeps) accountsNeedingCredentials.push(held.accountId);
+			if (outdated.account) accountsNeedingCredentials.push(held.accountId);
 			liveAccountId.set(account.accountId, held.accountId);
 			record(
 				ConfigImportSection.Accounts,
@@ -1126,7 +1146,7 @@ const plan = (
 			verdict: verdict(held !== undefined),
 		});
 		// Exactly as `applyDocument` records it.
-		if (!held || !keepsCredential(held, account)) {
+		if (!held || outdatedCredentials(held, account).account) {
 			accountsNeedingCredentials.push(held?.accountId ?? account.accountId);
 		}
 	}

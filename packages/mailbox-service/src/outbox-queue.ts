@@ -458,22 +458,15 @@ export class OutboxQueueService {
 
 	/** Order the send of every message that waits for the account's password. */
 	sendWaitingForPassword = async (accountId: string): Promise<void> => {
-		let continuationToken: string | undefined;
-		do {
-			const page = await this.outboxMessageService.listByAccount(accountId, {
-				continuationToken,
-			});
-			const waiting = page.items.filter(
-				(message) =>
-					message.status === OutboxMessageStatus.blocked &&
-					message.lastError === PASSWORD_NEEDED_TO_SEND,
-			);
-			for (const message of waiting) {
-				await this.enqueueSend(message);
-				await this.markQueued(message);
-			}
-			continuationToken = page.continuationToken;
-		} while (continuationToken);
+		const blocked = await this.outboxMessageService.listByStatus(
+			accountId,
+			OutboxMessageStatus.blocked,
+		);
+		for (const message of blocked) {
+			if (message.lastError !== PASSWORD_NEEDED_TO_SEND) continue;
+			await this.enqueueSend(message);
+			await this.markQueued(message);
+		}
 	};
 
 	createAndSend = async (

@@ -546,7 +546,7 @@ export const updateAccountFor = async (
 		...(servers.dropsSmtpPassword ? (["smtpPasswordHash"] as const) : []),
 		...(getsMissingPassword ? (["lastError"] as const) : []),
 	]);
-	if (input.password)
+	if (input.password || input.smtpPassword)
 		await client.outboxQueue.sendWaitingForPassword(accountId);
 	if (getsMissingPassword) await triggerAccountSyncSafe(client, accountId);
 

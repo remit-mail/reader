@@ -29,7 +29,6 @@ import {
 	recordingQueue,
 } from "@remit/data-ports/recording-queue";
 import { OutboxMessageStatus } from "@remit/domain-enums";
-import { PASSWORD_NEEDED_TO_SEND } from "./account-credentials.js";
 import { OutboxAttachmentService } from "./outbox-attachment.js";
 import { OutboxQueueService } from "./outbox-queue.js";
 import {
@@ -416,7 +415,9 @@ describe("OutboxQueueService and mail that waits for a password", () => {
 		};
 		const waiting = await stored({
 			status: OutboxMessageStatus.blocked,
-			lastError: PASSWORD_NEEDED_TO_SEND,
+			// Written out, because stored messages carry this text.
+			lastError:
+				"This account needs its password before it can send. Open Settings → Accounts and enter it. This message then goes out by itself.",
 		});
 		const left = [
 			await stored({
