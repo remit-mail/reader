@@ -12,7 +12,13 @@ const repoRoot = join(dirname(fileURLToPath(import.meta.url)), "..");
 const dryRun = process.argv.includes("--dry-run");
 
 const repositoryUrl = "git+https://github.com/remit-mail/reader.git";
-const releaseBranch = "main";
+// This branch publishes prereleases under its own npm tag, so `latest` stays
+// with main. semantic-release wants a release branch in the list beside it.
+const releaseBranch = {
+	name: "release/inbox-first-rows",
+	prerelease: "inbox",
+	channel: "inbox-first-rows",
+};
 const dryRunBranch = "semantic-release-dry-run";
 
 // `peerDependencies` names the runtime libraries the built output imports but
@@ -173,7 +179,7 @@ const release = async ({ paths, rootFiles, branch, env }) =>
 		{ cwd: repoRoot, env },
 		{
 			dryRun,
-			branches: [branch],
+			branches: ["main", branch],
 			deps: { bump: "override" },
 			rootFiles,
 		},
@@ -243,7 +249,9 @@ const releaseEnv = { ...process.env, npm_config_workspaces_update: "false" };
 
 const packages = await withGeneratedWorkspaces(() =>
 	dryRun
-		? withDryRunBranch((branch) => releaseAll(branch, dryRunEnv))
+		? withDryRunBranch((name) =>
+				releaseAll({ ...releaseBranch, name }, dryRunEnv),
+			)
 		: releaseAll(releaseBranch, releaseEnv),
 );
 
