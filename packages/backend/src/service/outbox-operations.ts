@@ -195,14 +195,18 @@ export const updateOutboxMessageFor = async (
 	if (input.attachmentIds !== undefined) {
 		await client.outboxAttachment.retainOnly(
 			accountConfigId,
-			outboxMessageId,
+			updated.accountId,
+			updated.outboxMessageId,
 			input.attachmentIds,
 		);
 	}
 	return toOutboxMessageResponse(
 		config,
 		updated,
-		await client.outboxAttachment.listFor(accountConfigId, outboxMessageId),
+		await client.outboxAttachment.listFor(
+			accountConfigId,
+			updated.outboxMessageId,
+		),
 	);
 };
 

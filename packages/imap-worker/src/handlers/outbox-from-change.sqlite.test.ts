@@ -9,7 +9,15 @@
 
 import assert from "node:assert/strict";
 import net from "node:net";
-import { after, afterEach, before, beforeEach, describe, it } from "node:test";
+import {
+	after,
+	afterEach,
+	before,
+	beforeEach,
+	describe,
+	it,
+	type TestContext,
+} from "node:test";
 import {
 	createOutboxMessageFor,
 	sendOutboxMessageFor,
@@ -22,6 +30,10 @@ import {
 } from "@remit/data-ports/recording-queue";
 import { MailboxSpecialUse, OutboxMessageStatus } from "@remit/domain-enums";
 import {
+	createSqliteCascadeDeleter,
+	sqliteDatabasePathsFromEnv,
+} from "@remit/drizzle-service";
+import {
 	type FakeSmtp,
 	startFakeSmtp,
 } from "@remit/smtp-service/test-fake-smtp";
@@ -32,6 +44,7 @@ import {
 	type SendMessageEvent,
 } from "@remit/smtp-worker/process";
 import type { AppendSentMessageEvent } from "../events.js";
+import { buildAttachmentSweep } from "../scheduler/attachment-sweep.js";
 import { openStore, type World } from "../test-helpers/test-world.js";
 import { handleAppendSentMessage } from "./append-sent-message.js";
 
@@ -48,6 +61,7 @@ let worker: SendMessageContext;
 let first: World;
 let second: World;
 let runs = 0;
+let whileSending: () => Promise<unknown>;
 
 const openAccount = async (
 	accountConfigId: string,
@@ -74,6 +88,7 @@ after(() => store.close());
 
 beforeEach(async () => {
 	runs += 1;
+	whileSending = async () => {};
 	smtp = await startFakeSmtp();
 	filing = recordingQueue();
 	first = await openAccount(`cfg-${runs}`, "person@first.example");
@@ -87,9 +102,11 @@ beforeEach(async () => {
 			getAccessToken: () => Promise.reject(new Error("no OAuth account here")),
 		},
 		getSocket: (_request, callback) => {
-			const connection = net.connect(smtp.port, "127.0.0.1", () =>
-				callback(null, { connection }),
-			);
+			void whileSending().then(() => {
+				const connection = net.connect(smtp.port, "127.0.0.1", () =>
+					callback(null, { connection }),
+				);
+			});
 		},
 		maxAttempts: 3,
 		recordSmtpFailure: () => {},
@@ -97,6 +114,26 @@ beforeEach(async () => {
 });
 
 afterEach(() => smtp.close());
+
+const attach = async (
+	outboxMessageId: string,
+	filename: string,
+): Promise<string> => {
+	const draft = { ...first.account, outboxMessageId };
+	const stored = await first.client.outboxAttachment.storeInline({
+		...draft,
+		filename,
+		contentType: "text/csv",
+		content: FILE,
+	});
+	if (stored.outcome !== "Minted") throw new Error("the file was refused");
+	const { outboxAttachmentId } = stored.reservation;
+	await first.client.outboxAttachment.complete({
+		...draft,
+		outboxAttachmentId,
+	});
+	return outboxAttachmentId;
+};
 
 /** A draft with one file, saved on the first account. */
 const savedDraft = async (): Promise<OutboxMessageItem> => {
@@ -111,19 +148,7 @@ const savedDraft = async (): Promise<OutboxMessageItem> => {
 			textBody: "See you Thursday.",
 		},
 	);
-	const draft = { ...first.account, outboxMessageId };
-	const stored = await first.client.outboxAttachment.storeInline({
-		...draft,
-		filename: "numbers.csv",
-		contentType: "text/csv",
-		content: FILE,
-	});
-	assert.equal(stored.outcome, "Minted");
-	if (stored.outcome !== "Minted") throw new Error("the file was refused");
-	await first.client.outboxAttachment.complete({
-		...draft,
-		outboxAttachmentId: stored.reservation.outboxAttachmentId,
-	});
+	await attach(outboxMessageId, "numbers.csv");
 	return row(outboxMessageId);
 };
 
@@ -134,13 +159,17 @@ const row = (outboxMessageId: string) =>
 	);
 
 /** The save the composer makes, naming the account on the screen. */
-const saveFrom = (outboxMessageId: string, accountId: string) =>
+const saveFrom = (
+	outboxMessageId: string,
+	accountId: string | undefined,
+	attachmentIds?: string[],
+) =>
 	updateOutboxMessageFor(
 		first.client,
 		API_CONFIG,
 		first.account.accountConfigId,
 		outboxMessageId,
-		{ accountId, subject: "Quarterly numbers" },
+		{ accountId, attachmentIds, subject: "Quarterly numbers" },
 	);
 
 const send = (outboxMessageId: string) =>
@@ -160,6 +189,66 @@ const ordered = () =>
 
 const deliver = async (): Promise<void> => {
 	for (const event of ordered()) await handleSendMessage(event, worker, 1);
+};
+
+/** A send the first account reported as failed, with its job still on the way. */
+const jobLeftBehind = async (
+	outboxMessageId: string,
+): Promise<SendMessageEvent> => {
+	first.refuseSends(new Error("the answer of the queue was lost"));
+	await assert.rejects(send(outboxMessageId));
+	first.refuseSends(undefined);
+	const [job] = ordered();
+	assert.ok(job);
+	first.queue.sent.length = 0;
+	return job;
+};
+
+const purge = async (world: World, outboxMessageIds: string[]) => {
+	const cascadeDelete = await createSqliteCascadeDeleter(
+		sqliteDatabasePathsFromEnv(),
+	);
+	await cascadeDelete(
+		outboxMessageIds.map((outboxMessageId) => ({
+			entityType: "OutboxMessage",
+			key: { outboxMessageId },
+		})),
+		world.log,
+	);
+	await world.client.storage.deletePrefix(
+		`accounts/${world.account.accountConfigId}/${world.account.accountId}/`,
+	);
+};
+
+/** Runs `then` right after each file reaches the place of the new id. */
+const afterEachCopy = (t: TestContext, then: () => Promise<unknown>): void => {
+	const { storage } = first.client;
+	const store = storage.storeOutboxAttachment;
+	t.mock.method(storage, "storeOutboxAttachment", async (input: never) => {
+		const stored = await store(input);
+		await then();
+		return stored;
+	});
+};
+
+const assertUntouched = async (draft: OutboxMessageItem, files: number) => {
+	const { accountId, fromAddress, messageIdValue } = await row(
+		draft.outboxMessageId,
+	);
+	assert.deepEqual(
+		{ accountId, fromAddress, messageIdValue },
+		{
+			accountId: draft.accountId,
+			fromAddress: draft.fromAddress,
+			messageIdValue: draft.messageIdValue,
+		},
+	);
+	const held = await first.client.outboxAttachment.contentsFor(
+		draft.accountConfigId,
+		draft.accountId,
+		draft.outboxMessageId,
+	);
+	assert.equal(held.length, files);
 };
 
 const file = async (): Promise<void> => {
@@ -206,18 +295,22 @@ const assertSentFromSecond = async (outboxMessageId: string): Promise<void> => {
 
 describe("a saved message whose From is changed", () => {
 	it("goes out from that account, with its file and its copy in Sent", async () => {
-		const { outboxMessageId } = await savedDraft();
+		const draft = await savedDraft();
 
-		const saved = await saveFrom(outboxMessageId, second.account.accountId);
+		const saved = await saveFrom(
+			draft.outboxMessageId,
+			second.account.accountId,
+		);
+		assert.notEqual(saved.outboxMessageId, draft.outboxMessageId);
 		assert.equal(saved.accountId, second.account.accountId);
 		assert.equal(saved.fromAddress, second.account.email);
 		assert.equal(saved.attachments.length, 1);
 
-		await send(outboxMessageId);
+		await send(saved.outboxMessageId);
 		await deliver();
 		await file();
 
-		await assertSentFromSecond(outboxMessageId);
+		await assertSentFromSecond(saved.outboxMessageId);
 	});
 
 	it("goes out from that account after it failed on the first one", async () => {
@@ -234,53 +327,227 @@ describe("a saved message whose From is changed", () => {
 		smtp = await startFakeSmtp();
 		first.queue.sent.length = 0;
 
-		await saveFrom(outboxMessageId, second.account.accountId);
-		await send(outboxMessageId);
+		const saved = await saveFrom(outboxMessageId, second.account.accountId);
+		await send(saved.outboxMessageId);
 		await deliver();
 		await file();
 
-		await assertSentFromSecond(outboxMessageId);
+		await assertSentFromSecond(saved.outboxMessageId);
 	});
 
-	it("keeps its file when the first account's files are purged", async () => {
+	it("is not reachable under its old id", async () => {
 		const { outboxMessageId } = await savedDraft();
-		await saveFrom(outboxMessageId, second.account.accountId);
-		await first.client.storage.deletePrefix(
-			`accounts/${first.account.accountConfigId}/${first.account.accountId}/`,
+		const saved = await saveFrom(outboxMessageId, second.account.accountId);
+
+		await assert.rejects(saveFrom(outboxMessageId, undefined), {
+			statusCode: 404,
+		});
+		await assert.rejects(send(outboxMessageId), { statusCode: 404 });
+
+		assert.deepEqual(ordered(), []);
+		await send(saved.outboxMessageId);
+		await deliver();
+		await file();
+		await assertSentFromSecond(saved.outboxMessageId);
+	});
+
+	it("drops a file that the same save removes, also one that lost its bytes", async () => {
+		const { outboxMessageId, accountConfigId, accountId } = await savedDraft();
+		const [kept] = await first.client.outboxAttachment.listFor(
+			accountConfigId,
+			outboxMessageId,
+		);
+		assert.ok(kept);
+		const lost = await attach(outboxMessageId, "lost.csv");
+		await first.client.storage.deleteOutboxAttachment(
+			accountConfigId,
+			accountId,
+			outboxMessageId,
+			lost,
+		);
+		await assert.rejects(saveFrom(outboxMessageId, second.account.accountId), {
+			statusCode: 409,
+			message: /"lost.csv" is no longer stored/,
+		});
+
+		const saved = await saveFrom(outboxMessageId, second.account.accountId, [
+			kept.outboxAttachmentId,
+		]);
+
+		assert.deepEqual(
+			saved.attachments.map((item) => item.filename),
+			["numbers.csv"],
+		);
+	});
+});
+
+describe("a send from the first account that is still under way", () => {
+	for (const pressed of [false, true]) {
+		it(`sends nothing when From changes after its job was read, ${pressed ? "with" : "without"} a send from the new account`, async () => {
+			const { outboxMessageId } = await savedDraft();
+			const job = await jobLeftBehind(outboxMessageId);
+			await saveFrom(outboxMessageId, undefined);
+			const { outboxMessage } = worker.ports;
+			let moved = "";
+			const reading = Object.assign(Object.create(outboxMessage), {
+				get: async (config: string, id: string) => {
+					const read = await outboxMessage.get(config, id);
+					const saved = await saveFrom(id, second.account.accountId);
+					moved = saved.outboxMessageId;
+					if (pressed) await send(moved);
+					return read;
+				},
+			});
+
+			await handleSendMessage(
+				job,
+				{ ...worker, ports: { ...worker.ports, outboxMessage: reading } },
+				1,
+			).catch(() => {});
+			await handleSendMessage(job, worker, 2);
+
+			assert.deepEqual(smtp.received, []);
+			if (!pressed) await send(moved);
+			await deliver();
+			await file();
+			await assertSentFromSecond(moved);
+		});
+	}
+
+	it("leaves the draft visible when the mail turns out to have gone out", async () => {
+		const { outboxMessageId, accountConfigId } = await savedDraft();
+		await send(outboxMessageId);
+		const [job] = ordered();
+		assert.ok(job);
+		let moved = "";
+		whileSending = async () => {
+			await first.client.outboxMessage.updateIfStatus(
+				accountConfigId,
+				outboxMessageId,
+				OutboxMessageStatus.sending,
+				{ status: OutboxMessageStatus.failed },
+			);
+			const saved = await saveFrom(outboxMessageId, second.account.accountId);
+			moved = saved.outboxMessageId;
+		};
+
+		await handleSendMessage(job, worker, 1).catch(() => {});
+		await handleSendMessage(job, worker, 2);
+
+		assert.deepEqual(logins(), [first.account.email]);
+		assert.equal(mails().length, 1);
+		const { status, accountId } = await row(moved);
+		assert.deepEqual(
+			{ status, accountId },
+			{
+				status: OutboxMessageStatus.draft,
+				accountId: second.account.accountId,
+			},
+		);
+	});
+});
+
+describe("what happens to the files while From changes", () => {
+	it("a copy that stops halfway leaves them, also when the second account is removed", async (t) => {
+		const draft = await savedDraft();
+		await attach(draft.outboxMessageId, "more.csv");
+		afterEachCopy(t, () => Promise.reject(new Error("storage is down")));
+
+		await assert.rejects(
+			saveFrom(draft.outboxMessageId, second.account.accountId),
+			/storage is down/,
+		);
+		t.mock.restoreAll();
+		await purge(second, []);
+
+		await assertUntouched(draft, 2);
+		await send(draft.outboxMessageId);
+		await deliver();
+		assert.deepEqual(logins(), [first.account.email]);
+		assert.equal(mails().length, 1);
+	});
+
+	it("a file that is added during the copy refuses the change", async (t) => {
+		const draft = await savedDraft();
+		afterEachCopy(t, async () => {
+			t.mock.restoreAll();
+			await attach(draft.outboxMessageId, "late.csv");
+		});
+
+		await assert.rejects(
+			saveFrom(draft.outboxMessageId, second.account.accountId),
+			{ statusCode: 409 },
 		);
 
-		await send(outboxMessageId);
+		await assertUntouched(draft, 2);
+	});
+
+	it("a file that is still uploading refuses the change", async () => {
+		const draft = await savedDraft();
+		await first.client.outboxAttachment.mint({
+			accountConfigId: draft.accountConfigId,
+			outboxMessageId: draft.outboxMessageId,
+			filename: "slow.csv",
+			contentType: "text/csv",
+			sizeBytes: 5,
+		});
+
+		await assert.rejects(
+			saveFrom(draft.outboxMessageId, second.account.accountId),
+			{ statusCode: 409, message: /"slow.csv" has not finished uploading/ },
+		);
+	});
+
+	it("the sweep leaves the copies alone, before and after the change", async (t) => {
+		const sweep = () =>
+			Promise.all(
+				[first, second].map((world) =>
+					buildAttachmentSweep(world.client, world.log)(world.account),
+				),
+			);
+		const { outboxMessageId } = await savedDraft();
+		afterEachCopy(t, sweep);
+		const saved = await saveFrom(outboxMessageId, second.account.accountId);
+		t.mock.restoreAll();
+		await sweep();
+
+		await send(saved.outboxMessageId);
+		await deliver();
+		await file();
+		await assertSentFromSecond(saved.outboxMessageId);
+
+		await sweep();
+		for (const [{ account, client }, id] of [
+			[first, outboxMessageId],
+			[second, saved.outboxMessageId],
+		] as const) {
+			assert.deepEqual(
+				await client.storage.listOutboxAttachments(
+					account.accountConfigId,
+					account.accountId,
+					id,
+				),
+				[],
+			);
+		}
+	});
+
+	it("removing the first account, begun before the change, takes nothing along", async () => {
+		const { outboxMessageId } = await savedDraft();
+		const listed = await first.client.outboxMessage.listByAccount(
+			first.account.accountId,
+		);
+		const saved = await saveFrom(outboxMessageId, second.account.accountId);
+		await purge(
+			first,
+			listed.items.map((item) => item.outboxMessageId),
+		);
+
+		await send(saved.outboxMessageId);
 		await deliver();
 		await file();
 
-		await assertSentFromSecond(outboxMessageId);
-	});
-
-	it("is not touched by an event from before the change", async () => {
-		const { outboxMessageId } = await savedDraft();
-		first.refuseSends(new Error("the answer of the queue was lost"));
-		await assert.rejects(send(outboxMessageId));
-		first.refuseSends(undefined);
-		await saveFrom(outboxMessageId, second.account.accountId);
-		await send(outboxMessageId);
-
-		const [stale, own] = ordered();
-		assert.equal(stale?.accountId, first.account.accountId);
-		assert.equal(own?.accountId, second.account.accountId);
-		await handleSendMessage(stale as SendMessageEvent, worker, 1);
-		assert.deepEqual(smtp.received, []);
-		await handleSendMessage(own as SendMessageEvent, worker, 1);
-
-		const [filed] = filing.sent.map((sent) => sent.body);
-		await handleAppendSentMessage(
-			{ ...filed, accountId: first.account.accountId } as never,
-			first.ctx(),
-			1,
-		);
-		assert.deepEqual(first.imap.messages("Sent"), []);
-		await file();
-
-		await assertSentFromSecond(outboxMessageId);
+		await assertSentFromSecond(saved.outboxMessageId);
 	});
 });
 
@@ -293,11 +560,7 @@ describe("a From change that is refused", () => {
 		await assert.rejects(saveFrom(draft.outboxMessageId, accountId), {
 			statusCode,
 		});
-		const { accountId: kept, fromAddress } = await row(draft.outboxMessageId);
-		assert.deepEqual(
-			{ kept, fromAddress },
-			{ kept: draft.accountId, fromAddress: draft.fromAddress },
-		);
+		await assertUntouched(draft, draft.subject ? 1 : 0);
 	};
 
 	it("names an account of somebody else", async () => {

@@ -3,10 +3,11 @@ import type {
 	IOutboxMessageRepository,
 	OutboxAttachmentItem,
 	OutboxMessageItem,
+	OutboxMessageMove,
 	ReserveOutboxAttachmentResult,
 } from "@remit/data-ports";
 import { holdsRoom } from "@remit/data-ports";
-import { ConflictError } from "@remit/data-ports/errors";
+import { ConflictError, isNotFoundError } from "@remit/data-ports/errors";
 import { base36uuid } from "@remit/data-ports/id";
 import { OutboxAttachmentRejectionReason } from "@remit/domain-enums";
 import type { StorageService } from "@remit/storage-service";
@@ -431,10 +432,9 @@ export class OutboxAttachmentService {
 			return { outcome: "Completed", attachment: row };
 		}
 
-		// The upload URL names the account the draft had when it was minted.
 		const stored = await this.storage.statOutboxAttachment(
 			input.accountConfigId,
-			row.accountId,
+			outbox.accountId,
 			input.outboxMessageId,
 			input.outboxAttachmentId,
 		);
@@ -453,7 +453,7 @@ export class OutboxAttachmentService {
 			]);
 			await this.storage.deleteOutboxAttachment(
 				input.accountConfigId,
-				row.accountId,
+				outbox.accountId,
 				input.outboxMessageId,
 				input.outboxAttachmentId,
 			);
@@ -490,66 +490,7 @@ export class OutboxAttachmentService {
 			return { outcome: "Completed", attachment: settled };
 		}
 
-		return {
-			outcome: "Completed",
-			attachment: await this.moveToAccount(confirmed, outbox.accountId),
-		};
-	};
-
-	/**
-	 * Puts a message's files where the account it goes out from reads them.
-	 *
-	 * The bytes are copied and the originals stay: a change that loses to a send
-	 * leaves that send its files, and a link already on screen keeps working. The
-	 * sweep collects the originals once the message is gone. A file still
-	 * uploading follows when it completes.
-	 */
-	moveAllToAccount = async (
-		accountConfigId: string,
-		accountId: string,
-		outboxMessageId: string,
-		keepIds?: readonly string[],
-	): Promise<void> => {
-		const held = await this.attachments.listByOutboxMessage(
-			accountConfigId,
-			outboxMessageId,
-		);
-		// One at a time, so only one file is in memory.
-		for (const item of held) {
-			if (item.state !== "Stored") continue;
-			if (keepIds && !keepIds.includes(item.outboxAttachmentId)) continue;
-			await this.moveToAccount(item, accountId);
-		}
-	};
-
-	private moveToAccount = async (
-		item: OutboxAttachmentItem,
-		accountId: string,
-	): Promise<OutboxAttachmentItem> => {
-		if (item.accountId === accountId) return item;
-		const { accountConfigId, outboxMessageId, outboxAttachmentId } = item;
-		const content = await this.storage.retrieveOutboxAttachment(
-			accountConfigId,
-			item.accountId,
-			outboxMessageId,
-			outboxAttachmentId,
-		);
-		if (content === null) {
-			throw new ConflictError(
-				`"${item.filename}" is no longer stored. Remove it and attach it again.`,
-			);
-		}
-		const { storageKey } = await this.storage.storeOutboxAttachment({
-			accountConfigId,
-			accountId,
-			outboxMessageId,
-			outboxAttachmentId,
-			content,
-		});
-		return this.attachments.moveToAccount(accountConfigId, outboxAttachmentId, {
-			accountId,
-			storageKey,
-		});
+		return { outcome: "Completed", attachment: confirmed };
 	};
 
 	/**
@@ -625,10 +566,14 @@ export class OutboxAttachmentService {
 	 * good. The sweep runs this before it decides what to collect: a lapsed row
 	 * would otherwise keep vouching for bytes nothing will ever send, and the
 	 * object would never be collected while the row that names it survives.
+	 *
+	 * A stored file whose row is under another draft id is still good: while From
+	 * changes, its bytes are at the new id before the row is.
 	 */
 	reapAndListLive = async (
 		accountConfigId: string,
 		outboxMessageId: string,
+		storedIds: readonly string[] = [],
 	): Promise<string[]> => {
 		await this.attachments.deleteLapsedReservations(
 			accountConfigId,
@@ -639,7 +584,80 @@ export class OutboxAttachmentService {
 			accountConfigId,
 			outboxMessageId,
 		);
-		return held.map((item) => item.outboxAttachmentId);
+		const live = held.map((item) => item.outboxAttachmentId);
+		for (const id of storedIds) {
+			if (live.includes(id)) continue;
+			const elsewhere = await this.attachments
+				.get(accountConfigId, id)
+				.catch((error: unknown) => {
+					if (isNotFoundError(error)) return null;
+					throw error;
+				});
+			if (elsewhere) live.push(id);
+		}
+		return live;
+	};
+
+	/**
+	 * Copies the files a draft keeps to where another draft id reads them, and
+	 * answers with every file it saw. The originals stay, so a move that does not
+	 * go through leaves the draft whole; the sweep collects what is left over
+	 * once the draft is gone.
+	 */
+	copyFor = async (
+		draft: OutboxMessageItem,
+		to: { accountId: string; outboxMessageId: string },
+		keepIds?: readonly string[],
+	): Promise<OutboxMessageMove["files"]> => {
+		const { accountConfigId, accountId, outboxMessageId } = draft;
+		await this.attachments.deleteLapsedReservations(
+			accountConfigId,
+			outboxMessageId,
+			this.now(),
+		);
+		const held = await this.attachments.listByOutboxMessage(
+			accountConfigId,
+			outboxMessageId,
+		);
+		const isKept = (item: OutboxAttachmentItem) =>
+			keepIds?.includes(item.outboxAttachmentId) ?? true;
+		const uploading = held.find(
+			(item) => isKept(item) && item.state !== "Stored",
+		);
+		if (uploading) {
+			throw new ConflictError(
+				`"${uploading.filename}" has not finished uploading. Wait for it, or remove it, and change From again.`,
+			);
+		}
+
+		const files: { outboxAttachmentId: string; storageKey?: string }[] = [];
+		// One at a time, so only one file is in memory.
+		for (const item of held) {
+			const { outboxAttachmentId } = item;
+			if (!isKept(item)) {
+				files.push({ outboxAttachmentId });
+				continue;
+			}
+			const content = await this.storage.retrieveOutboxAttachment(
+				accountConfigId,
+				accountId,
+				outboxMessageId,
+				outboxAttachmentId,
+			);
+			if (content === null) {
+				throw new ConflictError(
+					`"${item.filename}" is no longer stored. Remove it and attach it again.`,
+				);
+			}
+			const { storageKey } = await this.storage.storeOutboxAttachment({
+				accountConfigId,
+				...to,
+				outboxAttachmentId,
+				content,
+			});
+			files.push({ outboxAttachmentId, storageKey });
+		}
+		return files;
 	};
 
 	/**
@@ -648,6 +666,7 @@ export class OutboxAttachmentService {
 	 */
 	retainOnly = async (
 		accountConfigId: string,
+		accountId: string,
 		outboxMessageId: string,
 		keepIds: readonly string[],
 	): Promise<void> => {
@@ -668,7 +687,7 @@ export class OutboxAttachmentService {
 			await this.storage
 				.deleteOutboxAttachment(
 					accountConfigId,
-					item.accountId,
+					accountId,
 					outboxMessageId,
 					item.outboxAttachmentId,
 				)

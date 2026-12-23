@@ -1,4 +1,5 @@
 import type { OutboxMessageItem, QueueProducer } from "@remit/data-ports";
+import { isNotFoundError } from "@remit/data-ports/errors";
 import { deriveAddressId, deriveMessageId } from "@remit/data-ports/id";
 import {
 	AccountAuthType,
@@ -54,6 +55,11 @@ export interface SendMessageContext {
 }
 
 const log = createLogger();
+
+const nullIfNotFound = (error: unknown): null => {
+	if (isNotFoundError(error)) return null;
+	throw error;
+};
 
 const credentialDeps = (ctx: SendMessageContext): AccountCredentialsDeps => ({
 	secrets: ctx.secrets,
@@ -180,10 +186,14 @@ export const handleSendMessage = async (
 	const account = await ports.account.get(accountId);
 	const { accountConfigId } = account;
 
-	const outbox = await ports.outboxMessage.get(
-		accountConfigId,
-		outboxMessageId,
-	);
+	const outbox = await ports.outboxMessage
+		.get(accountConfigId, outboxMessageId)
+		.catch(nullIfNotFound);
+	if (!outbox) {
+		log.info({ outboxMessageId }, "Outbox row is already gone, skipping");
+		return;
+	}
+
 	// The fence against SQS at-least-once redelivery, stated as the states a
 	// send may proceed FROM. Every other state has already been on the wire, so
 	// naming them one by one is how a state added later silently starts sending
@@ -215,16 +225,6 @@ export const handleSendMessage = async (
 			},
 		);
 	};
-
-	// An event from before the From account was changed. Every send emits its own
-	// event for the account it goes out from, so this one has no mail left to send.
-	if (outbox.accountId !== accountId) {
-		log.info(
-			{ outboxMessageId, accountId },
-			"Message now goes out from another account, skipping",
-		);
-		return;
-	}
 
 	// Tombstone fence: drop events for deleted accounts (#228)
 	if (account.deletedAt) {

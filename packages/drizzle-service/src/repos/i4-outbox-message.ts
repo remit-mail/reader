@@ -3,16 +3,18 @@ import type {
 	CreateOutboxSchedulingPartInput,
 	IOutboxMessageRepository,
 	OutboxMessageItem,
+	OutboxMessageMove,
 	ResultList,
 	UpdateOutboxMessageInput,
 } from "@remit/data-ports";
 import { decodeToken } from "@remit/data-ports/continuation-token";
 import { base36uuid } from "@remit/data-ports/id";
-import { and, desc, eq, lt, or, type SQL } from "drizzle-orm";
+import { and, desc, eq, exists, lt, not, notExists, or } from "drizzle-orm";
 import type { WriteBatch } from "../batch.js";
 import type { RepositoryDb } from "../db.js";
 import { ForbiddenError, NotFoundError } from "../error.js";
 import { resultList } from "../pagination.js";
+import { outboxAttachmentTable } from "../schema/i4-outbox-attachment.js";
 import { outboxMessageTable } from "../schema/i4-outbox-message.js";
 import { outboxSchedulingPartTable } from "../schema.js";
 import { inList } from "./in-list.js";
@@ -173,18 +175,12 @@ export class OutboxMessageRepo implements IOutboxMessageRepository {
 		outboxMessageId: string,
 		expected: OutboxMessageItem["status"],
 		input: UpdateOutboxMessageInput,
-		accountId?: string,
 	): Promise<OutboxMessageItem | null> {
 		const [row] = await this.applyUpdate(
 			accountConfigId,
 			outboxMessageId,
 			input,
-			and(
-				eq(outboxMessageTable.status, expected),
-				accountId === undefined
-					? undefined
-					: eq(outboxMessageTable.accountId, accountId),
-			),
+			expected,
 		);
 		// No row means the status moved or the row went away — both say another
 		// writer got there first, which is the caller's answer rather than an
@@ -196,7 +192,7 @@ export class OutboxMessageRepo implements IOutboxMessageRepository {
 		accountConfigId: string,
 		outboxMessageId: string,
 		input: UpdateOutboxMessageInput,
-		expected?: SQL,
+		expected?: OutboxMessageItem["status"],
 	): Promise<(typeof outboxMessageTable.$inferSelect)[]> {
 		const now = Date.now();
 		const updates: Partial<typeof outboxMessageTable.$inferInsert> = {
@@ -220,11 +216,6 @@ export class OutboxMessageRepo implements IOutboxMessageRepository {
 		if (input.subject !== undefined) updates.subject = input.subject;
 		if (input.textBody !== undefined) updates.textBody = input.textBody;
 		if (input.htmlBody !== undefined) updates.htmlBody = input.htmlBody;
-		if (input.accountId !== undefined) updates.accountId = input.accountId;
-		if (input.fromAddress !== undefined)
-			updates.fromAddress = input.fromAddress;
-		if (input.messageIdValue !== undefined)
-			updates.messageIdValue = input.messageIdValue;
 		if (input.inReplyTo !== undefined) updates.inReplyTo = input.inReplyTo;
 		if (input.references !== undefined) updates.references = input.references;
 
@@ -235,7 +226,9 @@ export class OutboxMessageRepo implements IOutboxMessageRepository {
 				and(
 					eq(outboxMessageTable.accountConfigId, accountConfigId),
 					eq(outboxMessageTable.outboxMessageId, outboxMessageId),
-					expected,
+					expected === undefined
+						? undefined
+						: eq(outboxMessageTable.status, expected),
 				),
 			)
 			.returning();
@@ -384,5 +377,78 @@ export class OutboxMessageRepo implements IOutboxMessageRepository {
 				),
 			);
 		return rows.map(rowToOutboxMessage);
+	}
+
+	async moveToAccount(
+		accountConfigId: string,
+		outboxMessageId: string,
+		expected: OutboxMessageItem["status"],
+		{ files, ...identity }: OutboxMessageMove,
+		input: UpdateOutboxMessageInput,
+	): Promise<OutboxMessageItem | null> {
+		const now = Date.now();
+		const underOldId = and(
+			eq(outboxAttachmentTable.accountConfigId, accountConfigId),
+			eq(outboxAttachmentTable.outboxMessageId, outboxMessageId),
+		);
+		const isSeen = inList(
+			outboxAttachmentTable.outboxAttachmentId,
+			files.map((file) => file.outboxAttachmentId),
+		);
+		// The id is new, so its row is there only when the first statement matched.
+		const messageMoved = exists(
+			this.db
+				.select()
+				.from(outboxMessageTable)
+				.where(
+					eq(outboxMessageTable.outboxMessageId, identity.outboxMessageId),
+				),
+		);
+		const [rows] = await this.batch([
+			this.db
+				.update(outboxMessageTable)
+				.set({ ...input, ...identity, updatedAt: now })
+				.where(
+					and(
+						eq(outboxMessageTable.accountConfigId, accountConfigId),
+						eq(outboxMessageTable.outboxMessageId, outboxMessageId),
+						eq(outboxMessageTable.status, expected),
+						notExists(
+							this.db
+								.select()
+								.from(outboxAttachmentTable)
+								.where(and(underOldId, not(isSeen))),
+						),
+					),
+				)
+				.returning(),
+			...files.flatMap(({ outboxAttachmentId, storageKey }) =>
+				storageKey === undefined
+					? []
+					: this.db
+							.update(outboxAttachmentTable)
+							.set({
+								outboxMessageId: identity.outboxMessageId,
+								accountId: identity.accountId,
+								storageKey,
+								updatedAt: now,
+							})
+							.where(
+								and(
+									underOldId,
+									eq(
+										outboxAttachmentTable.outboxAttachmentId,
+										outboxAttachmentId,
+									),
+									messageMoved,
+								),
+							),
+			),
+			this.db
+				.delete(outboxAttachmentTable)
+				.where(and(underOldId, messageMoved)),
+		] as const);
+		const [row] = rows;
+		return row ? rowToOutboxMessage(row) : null;
 	}
 }

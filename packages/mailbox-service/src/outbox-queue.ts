@@ -6,13 +6,14 @@ import type {
 	IOutboxSchedulingPartRepository,
 	OutboxMessageItem,
 	QueueProducer,
+	UpdateOutboxMessageInput,
 } from "@remit/data-ports";
 import {
 	BadRequestError,
 	ConflictError,
 	MailSyncOffError,
 } from "@remit/data-ports/errors";
-import { bareMessageId } from "@remit/data-ports/id";
+import { bareMessageId, base36uuid } from "@remit/data-ports/id";
 import { AccountService, OutboxMessageStatus } from "@remit/domain-enums";
 import type { OutboxAttachmentService } from "./outbox-attachment.js";
 import { isOpenForWork } from "./outbox-status.js";
@@ -59,10 +60,15 @@ export interface CreateDraftInput {
 	references?: string[];
 }
 
+interface Sender {
+	accountId: string;
+	fromAddress: string;
+}
+
 export interface UpdateDraftInput {
 	/** The account to send from, checked to be the caller's own. */
-	sender?: { accountId: string; fromAddress: string };
-	/** The files the draft keeps; absent keeps them all. The rest is not moved. */
+	sender?: Sender;
+	/** The files the draft keeps; absent keeps them all. */
 	attachmentIds?: readonly string[];
 	toAddresses?: string[];
 	ccAddresses?: string[];
@@ -127,6 +133,9 @@ const ENQUEUE_FAILED_MESSAGE =
 const MOVED_WHILE_EDITING_MESSAGE =
 	"This message started sending while it was being edited, so the change was not saved. Open the Outbox to see where it stands.";
 
+const MOVED_WHILE_CHANGING_FROM_MESSAGE =
+	"This message was changed or sent somewhere else at the same moment, so nothing was saved. Try again.";
+
 const CALENDAR_SENDER_MESSAGE =
 	"This is a calendar message, and it can only go out from the account it was made with. Choose that account in From again.";
 
@@ -161,7 +170,7 @@ const refuseIfItMayHaveArrived = (
 };
 
 const MOVED_WHILE_SENDING_MESSAGE =
-	"This message was sent or changed somewhere else at the same moment, so this did not send it. Open the Outbox to see where it stands.";
+	"This message already left the queue and cannot be sent again. Open the Outbox to see where it stands.";
 
 /**
  * Where a row goes when the enqueue reports a failure — never `draft`, and
@@ -196,12 +205,6 @@ const extractDomain = (email: string): string => {
 	const atIndex = email.lastIndexOf("@");
 	if (atIndex === -1) return "localhost";
 	return email.slice(atIndex + 1);
-};
-
-/** The Message-ID names the sender's domain, so it may not keep the old one. */
-const onDomainOf = (messageIdValue: string, fromAddress: string): string => {
-	const [local] = messageIdValue.split("@");
-	return `${local}@${extractDomain(fromAddress)}`;
 };
 
 export class OutboxQueueService {
@@ -267,20 +270,26 @@ export class OutboxQueueService {
 		}
 		refuseIfItMayHaveArrived(existing, mayHaveArrived);
 
-		const sender =
-			input.sender?.accountId === existing.accountId ? undefined : input.sender;
-		if (sender) {
-			if (await this.schedulingParts.find(outboxMessageId)) {
-				throw new ConflictError(CALENDAR_SENDER_MESSAGE);
-			}
-			// Files first: from the moment the row names an account, that account
-			// has them, also when the other one is removed.
-			await this.outboxAttachmentService.moveAllToAccount(
-				accountConfigId,
-				sender.accountId,
-				outboxMessageId,
-				input.attachmentIds,
-			);
+		const edit: UpdateOutboxMessageInput = {
+			...(existing.status !== OutboxMessageStatus.draft && {
+				status: OutboxMessageStatus.draft,
+			}),
+			...(input.toAddresses !== undefined && {
+				toAddresses: input.toAddresses,
+			}),
+			...(input.ccAddresses !== undefined && {
+				ccAddresses: input.ccAddresses,
+			}),
+			...(input.bccAddresses !== undefined && {
+				bccAddresses: input.bccAddresses,
+			}),
+			...(input.subject !== undefined && { subject: input.subject }),
+			...(input.textBody !== undefined && { textBody: input.textBody }),
+			...(input.htmlBody !== undefined && { htmlBody: input.htmlBody }),
+			...bareThreadingHeaders(input),
+		};
+		if (input.sender && input.sender.accountId !== existing.accountId) {
+			return this.moveDraft(existing, input.sender, edit, input.attachmentIds);
 		}
 
 		// Editing a settled failure returns the row to `draft`: it is no longer the
@@ -297,37 +306,55 @@ export class OutboxQueueService {
 			accountConfigId,
 			outboxMessageId,
 			existing.status,
-			{
-				...(existing.status !== OutboxMessageStatus.draft && {
-					status: OutboxMessageStatus.draft,
-				}),
-				...(sender && {
-					...sender,
-					messageIdValue: onDomainOf(
-						existing.messageIdValue,
-						sender.fromAddress,
-					),
-				}),
-				...(input.toAddresses !== undefined && {
-					toAddresses: input.toAddresses,
-				}),
-				...(input.ccAddresses !== undefined && {
-					ccAddresses: input.ccAddresses,
-				}),
-				...(input.bccAddresses !== undefined && {
-					bccAddresses: input.bccAddresses,
-				}),
-				...(input.subject !== undefined && { subject: input.subject }),
-				...(input.textBody !== undefined && { textBody: input.textBody }),
-				...(input.htmlBody !== undefined && { htmlBody: input.htmlBody }),
-				...bareThreadingHeaders(input),
-			},
+			edit,
 		);
 		if (!updated) throw new ConflictError(MOVED_WHILE_EDITING_MESSAGE);
 
 		this.log.info({ outboxMessageId }, "Updated draft outbox message");
 
 		return updated;
+	};
+
+	/**
+	 * A draft's id belongs to one account, so From changes by giving the draft a
+	 * new one. A job, a link or an app that still holds the old id finds nothing,
+	 * rather than a message that now goes out from somewhere else.
+	 */
+	private moveDraft = async (
+		draft: OutboxMessageItem,
+		sender: Sender,
+		edit: UpdateOutboxMessageInput,
+		keepIds?: readonly string[],
+	): Promise<OutboxMessageItem> => {
+		if (await this.schedulingParts.find(draft.outboxMessageId)) {
+			throw new ConflictError(CALENDAR_SENDER_MESSAGE);
+		}
+		const outboxMessageId = base36uuid();
+		const files = await this.outboxAttachmentService.copyFor(
+			draft,
+			{ accountId: sender.accountId, outboxMessageId },
+			keepIds,
+		);
+		const moved = await this.outboxMessageService.moveToAccount(
+			draft.accountConfigId,
+			draft.outboxMessageId,
+			draft.status,
+			{
+				...sender,
+				outboxMessageId,
+				messageIdValue: generateMessageId(extractDomain(sender.fromAddress)),
+				files,
+			},
+			edit,
+		);
+		if (!moved) throw new ConflictError(MOVED_WHILE_CHANGING_FROM_MESSAGE);
+
+		this.log.info(
+			{ from: draft.outboxMessageId, outboxMessageId },
+			"Moved draft outbox message to another account",
+		);
+
+		return moved;
 	};
 
 	private refuseWithoutMail = async (accountId: string): Promise<void> => {
@@ -368,25 +395,14 @@ export class OutboxQueueService {
 			);
 		}
 
-		// An upload that completed while From changed can have left its file under
-		// the old account, and removing that account would take it from this send.
-		await this.outboxAttachmentService.moveAllToAccount(
-			accountConfigId,
-			existing.accountId,
-			outboxMessageId,
-		);
-
 		// Conditional on the status this send was decided against, so two presses —
 		// or a press racing the worker — produce one queued row and one conflict
-		// rather than two events for the same message. Conditional on the account
-		// too: the event names it, and the worker logs in with the event's account
-		// and writes the row's From.
+		// rather than two events for the same message.
 		const updated = await this.outboxMessageService.updateIfStatus(
 			accountConfigId,
 			outboxMessageId,
 			existing.status,
 			{ status: OutboxMessageStatus.queued },
-			existing.accountId,
 		);
 		if (!updated) throw new ConflictError(MOVED_WHILE_SENDING_MESSAGE);
 

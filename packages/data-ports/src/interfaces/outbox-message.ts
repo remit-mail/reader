@@ -32,6 +32,15 @@ export const isSentCopyFiled = (
 ): boolean =>
 	message.appendedUid > 0 || message.appendedUid === APPENDED_UID_UNREPORTED;
 
+export interface OutboxMessageMove
+	extends Pick<
+		OutboxMessageItem,
+		"outboxMessageId" | "accountId" | "fromAddress" | "messageIdValue"
+	> {
+	/** Every file the message was seen to hold. A key is where a kept one is now; the rest are dropped. */
+	files: readonly { outboxAttachmentId: string; storageKey?: string }[];
+}
+
 export interface IOutboxMessageRepository {
 	/**
 	 * With a scheduling part, the message and its part are one write: a queued
@@ -79,15 +88,12 @@ export interface IOutboxMessageRepository {
 	 * status the worker has already reached. `null` is the caller's to read —
 	 * a conflict for an action the user asked for, and nothing to do for a
 	 * settle that has been overtaken.
-	 *
-	 * With `accountId`, the row must also still be sent from that account.
 	 */
 	updateIfStatus(
 		accountConfigId: string,
 		outboxMessageId: string,
 		expected: OutboxMessageItem["status"],
 		input: UpdateOutboxMessageInput,
-		accountId?: string,
 	): Promise<OutboxMessageItem | null>;
 	markSent(
 		accountConfigId: string,
@@ -114,4 +120,19 @@ export interface IOutboxMessageRepository {
 		options?: { limit?: number; continuationToken?: string },
 	): Promise<ResultList<OutboxMessageItem>>;
 	listQueued(accountId: string): Promise<OutboxMessageItem[]>;
+	/**
+	 * Give a message to another account, under a new id, with `input` and the
+	 * rows of its files in the same write. An id belongs to one account for good:
+	 * send jobs, storage keys and open apps all hold it.
+	 *
+	 * Answers `null` and changes nothing when the row no longer holds `expected`
+	 * or has a file that is not in `move.files`.
+	 */
+	moveToAccount(
+		accountConfigId: string,
+		outboxMessageId: string,
+		expected: OutboxMessageItem["status"],
+		move: OutboxMessageMove,
+		input: UpdateOutboxMessageInput,
+	): Promise<OutboxMessageItem | null>;
 }
