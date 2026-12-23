@@ -53,9 +53,7 @@ const headerWithin = (
 			left -= end + 1 - at;
 			if (left < 0) return undefined;
 			// "From :" at the start would be read as the first line of a mailbox file.
-			lines.push(
-				block.toString("latin1", at, end).replace(name, `${header}:`),
-			);
+			lines.push(block.toString("latin1", at, end).replace(name, `${header}:`));
 		}
 		at = end + 1;
 	}
