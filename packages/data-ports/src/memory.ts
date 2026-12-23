@@ -12,6 +12,8 @@ export interface TextCost {
 	entity?: number;
 	/** A line break, on top of the whitespace it is. */
 	line?: number;
+	/** A tab, on top of the whitespace it is. */
+	tab?: number;
 	/** `"`, `>` and `\`, which HTML or JSON writes longer. */
 	escaped?: number;
 	control?: number;
@@ -27,6 +29,7 @@ export const costOf = (
 		word = 0,
 		entity = word,
 		line = 0,
+		tab = 0,
 		escaped = 0,
 		control = 0,
 	}: TextCost,
@@ -45,7 +48,8 @@ export const costOf = (
 		else if (char === "&") cost += entity;
 		else if (char === " " || char === "\n" || char === "\r" || char === "\t") {
 			cost += inTag ? attribute : word;
-			if (char === "\n" || char === "\r") cost += line;
+			if (char === "\t") cost += tab;
+			else if (char !== " ") cost += line;
 		} else if (char < " ") cost += control;
 	}
 	return cost;
