@@ -68,7 +68,7 @@ export const operationLedger = {
 	MailboxOperations_listMailboxes: "list_mailboxes",
 	MeOperations_createExport: "create_export",
 	MeOperations_deleteMe: "deleteMe",
-	MeOperations_getExport: "export download status stays in the API",
+	MeOperations_getExport: "get_export",
 	MeOperations_listQuarantine: "list_quarantine",
 	MeOperations_listVipSuggestions: "list_vip_suggestions",
 	MessageBulkOperations_copyMessages: "copy is not an MCP operation",

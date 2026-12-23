@@ -1,10 +1,13 @@
 import type {
+	AccountExportRequestResponse,
 	CreateExportResponse,
 	QuarantineListResponse,
 	VipSuggestionsResponse,
 } from "@remit/api-openapi-types";
+import { NotFoundError } from "@remit/data-ports/errors";
 import { SYNC_WARNING_SURFACE_ATTEMPTS } from "@remit/data-ports/sync-warning-state";
 import { logger } from "@remit/logger";
+import { CONTENT_URL_TTL_SECONDS } from "@remit/storage-service";
 import { toVipSuggestionEntry } from "../handlers/vip-suggestions.js";
 import type { RemitClient } from "./data-client.js";
 
@@ -60,4 +63,37 @@ export const createExportFor = async (
 		"Account export initiated",
 	);
 	return { statusCode: 202, exportId: exportRequest.accountExportRequestId };
+};
+
+export const getExportFor = async (
+	client: RemitClient<never>,
+	accountConfigId: string,
+	exportId: string,
+): Promise<AccountExportRequestResponse> => {
+	const exportRequest = await client.accountExportRequest.get(exportId);
+
+	if (exportRequest.accountConfigId !== accountConfigId) {
+		throw new NotFoundError(`Export not found: ${exportId}`);
+	}
+
+	const downloadUrl =
+		exportRequest.state === "Ready" && exportRequest.objectKey
+			? await client.storage.getPresignedDownloadUrl(
+					exportRequest.objectKey,
+					CONTENT_URL_TTL_SECONDS,
+				)
+			: undefined;
+
+	return {
+		accountExportRequestId: exportRequest.accountExportRequestId,
+		accountConfigId: exportRequest.accountConfigId,
+		userId: exportRequest.userId,
+		state: exportRequest.state,
+		createdAt: exportRequest.createdAt,
+		updatedAt: exportRequest.updatedAt,
+		objectKey: exportRequest.objectKey,
+		downloadUrl,
+		expiresAt: exportRequest.expiresAt,
+		errorMessage: exportRequest.errorMessage,
+	};
 };

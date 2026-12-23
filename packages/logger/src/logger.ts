@@ -134,6 +134,10 @@ const serializeError = (error: Error): LogBindings => {
 	}
 	if (error.cause instanceof Error)
 		serialized.cause = serializeError(error.cause);
+	if (error instanceof AggregateError)
+		serialized.errors = error.errors.map((one) =>
+			one instanceof Error ? serializeError(one) : one,
+		);
 	return serialized;
 };
 

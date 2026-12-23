@@ -347,12 +347,12 @@ describe("a draft that cannot be made", () => {
 			state: "Pending",
 			partPath: "1",
 		});
-		const asked = bodies.sent.length;
+		assert.equal(bodies.sent.length, 1);
 
 		await giveUpOn(messageId);
 		assert.equal((await draft(messageId, { kind: "Reply" })).status, 422);
 		assert.equal((await describeMail(messageId)).status, 422);
-		assert.equal(bodies.sent.length, asked);
+		assert.equal(bodies.sent.length, 1);
 		assert.equal((await drafts()).length, 1);
 	});
 

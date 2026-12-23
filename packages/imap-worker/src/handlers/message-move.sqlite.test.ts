@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { after, before, describe, it } from "node:test";
 import {
+	ConnectionState,
 	MailboxCursorState,
 	MailboxSpecialUse,
 	MessageCategory,
@@ -122,6 +123,31 @@ describe("a message move", () => {
 		assert.deepEqual(resyncs(a.w), [a.inboxId, a.archiveId]);
 	});
 
+	it("refuses a job without version 3 and hands the row back as not moved, also while the account must sign in again", async () => {
+		const a = await arrange();
+		const { schemaVersion: _, ...unversioned } = a.event;
+		await a.w.client.account.update(a.w.account.accountId, {
+			connectionState: ConnectionState.ReauthRequired,
+		});
+
+		await handleMessageMove(
+			unversioned as unknown as MessageMoveEvent,
+			a.w.ctx(),
+			1,
+		);
+
+		assert.equal(a.w.imap.connections, 0);
+		const row = await a.w.row(a.messageId);
+		assert.equal(row?.mailboxId, a.inboxId);
+		assert.equal(row?.uid, a.uid);
+		assert.equal(row?.syncStatus, MessageSyncStatus.abandoned);
+		assert.equal(row?.abandonedMutation, MessageMutation.move);
+		assert.equal(
+			logged(a.w, "alert", "message_move_unknown_schema_version"),
+			1,
+		);
+	});
+
 	// Issue #1122: without COPYUID the destination is asked by Message-ID, and
 	// an older copy already there must not take the row.
 	it("binds to the copy this move delivered when the server sends no COPYUID", async () => {
@@ -231,6 +257,25 @@ describe("a message move", () => {
 		await run(a);
 
 		assert.equal(a.w.imap.connections, 0);
+	});
+
+	it("hands nothing back to a deleted source mailbox when it refuses a job, and syncs the destination", async () => {
+		const a = await arrange();
+		const { schemaVersion: _, ...unversioned } = a.event;
+		await a.w.client.account.update(a.w.account.accountId, {
+			connectionState: ConnectionState.ReauthRequired,
+		});
+		await a.w.client.mailbox.delete(a.w.account.accountId, a.inboxId);
+
+		await handleMessageMove(
+			unversioned as unknown as MessageMoveEvent,
+			a.w.ctx(),
+			1,
+		);
+
+		assert.equal(a.w.imap.connections, 0);
+		assert.equal(await a.w.row(a.messageId), undefined);
+		assert.deepEqual(resyncs(a.w), [a.archiveId]);
 	});
 
 	// Issue #1203: a paused cursor that acked left the row naming the

@@ -11,6 +11,7 @@ import {
 import { installNodeLogger, withTelemetry } from "@remit/logger-lambda/node";
 import {
 	isStorageNotFoundError,
+	parseExportArchiveKey,
 	UPLOAD_ROUTE_PREFIX,
 } from "@remit/storage-service";
 import type { APIGatewayProxyResult } from "aws-lambda";
@@ -311,6 +312,22 @@ app.get(/^\/content\/.+$/, async (req: Request, res: Response) => {
 	const fullPath = resolveContentPath(STORAGE_BASE, storageKey);
 	if (fullPath === null) {
 		res.status(400).send("invalid path");
+		return;
+	}
+
+	// An archive holds a whole mailbox, so it is streamed from disk, and a
+	// download that broke off can resume with a Range request.
+	const archive = parseExportArchiveKey(storageKey);
+	if (archive) {
+		res.sendFile(storageKey, {
+			root: STORAGE_BASE,
+			cacheControl: false,
+			headers: {
+				"cache-control": "private, no-store",
+				"content-disposition": `attachment; filename="remit-export-${archive.exportRequestId}.zip"`,
+				"x-content-type-options": "nosniff",
+			},
+		});
 		return;
 	}
 

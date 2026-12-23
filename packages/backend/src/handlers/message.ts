@@ -23,14 +23,14 @@ import {
 	ownedMessages,
 	settledFolder,
 } from "@remit/mailbox-service";
-import { isStorageNotFoundError as isStorageNotFoundErrorFromService } from "@remit/storage-service";
+import {
+	type ContentSigner,
+	isStorageNotFoundError as isStorageNotFoundErrorFromService,
+} from "@remit/storage-service";
 import type { Context } from "openapi-backend";
 import type { ApiConfig } from "../config/api-config.js";
 import { deriveAutoMoved } from "../derive/autoMoved.js";
-import {
-	type ContentSigner,
-	getContentSigner,
-} from "../derive/contentSignature.js";
+import { getContentSigner } from "../derive/contentSignature.js";
 import { buildContentUrl } from "../derive/contentUrl.js";
 import { linkOfMessage, messageLink } from "../derive/messageLink.js";
 import { deriveSenderTrust } from "../derive/senderTrust.js";

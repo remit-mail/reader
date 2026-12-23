@@ -1,4 +1,15 @@
 export {
+	type BuildStorageContentUrlInput,
+	buildStorageContentUrl,
+	CONTENT_URL_TTL_SECONDS,
+	type ContentSignature,
+	type ContentSignatureFailure,
+	type ContentSignatureResult,
+	type ContentSigner,
+	createContentSigner,
+	verifyContentSignature,
+} from "./content-url.js";
+export {
 	type OutboxSweepResult,
 	sweepAbandonedOutboxAttachments,
 } from "./outbox-sweep.js";
@@ -39,8 +50,10 @@ export {
 	type ParsedAttachmentMeta,
 	type ParsedBody,
 	type ParsedContentStorageKey,
+	type ParsedExportArchiveKey,
 	type ParsedOutboxAttachmentKey,
 	parseContentStorageKey,
+	parseExportArchiveKey,
 	parseOutboxAttachmentKey,
 	type StorageReference,
 	type StorageService,

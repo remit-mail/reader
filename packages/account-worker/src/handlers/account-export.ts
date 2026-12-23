@@ -1,5 +1,6 @@
 import { once } from "node:events";
-import { PassThrough } from "node:stream";
+import { PassThrough, type Readable } from "node:stream";
+import { pipeline } from "node:stream/promises";
 import type { Logger } from "@remit/logger";
 import type { StorageService } from "@remit/storage-service";
 import type { ZipArchive } from "archiver";
@@ -18,6 +19,7 @@ const appendMessageBodies = async (
 	accountConfigId: string,
 	services: CascadeServices,
 	storageService: StorageService,
+	signal: AbortSignal,
 	log: Logger,
 ): Promise<number> => {
 	const { accountConfigService, accountService, messageService } = services;
@@ -33,6 +35,7 @@ const appendMessageBodies = async (
 			const messages = await messageService.listAllByMailbox(mailbox.mailboxId);
 
 			for (const message of messages) {
+				signal.throwIfAborted();
 				const body = await storageService.retrieveMessageBodyStream(
 					accountConfigId,
 					account.accountId,
@@ -49,17 +52,65 @@ const appendMessageBodies = async (
 
 				// One body in flight at a time, so an export holds one message in
 				// memory and one open storage read, not the whole account.
-				const written = once(archive, "entry");
-				archive.append(body, {
+				// The entry ends even when the read breaks off: the archive waits for
+				// that, and never learns that a stream it was given has failed.
+				const entry = new PassThrough();
+				archive.append(entry, {
 					name: `accounts/${account.accountId}/${mailbox.fullPath ?? mailbox.mailboxId}/${message.messageId}.eml`,
 				});
-				await written;
+				await Promise.all([
+					once(archive, "entry"),
+					pipeline(body, entry, { signal, end: false }).finally(() =>
+						entry.end(),
+					),
+				]);
 				appended += 1;
 			}
 		}
 	}
 
 	return appended;
+};
+
+interface WrittenArchive {
+	objectKey: string;
+	entryCount: number;
+}
+
+/**
+ * Zip what `append` adds and store it as it is made. Whatever fails first stops
+ * both sides, and is what this throws once the reads, the archive and the store
+ * have all ended.
+ */
+const writeArchive = async (
+	append: (archive: ZipArchive, signal: AbortSignal) => Promise<number>,
+	store: (archive: Readable) => Promise<string>,
+): Promise<WrittenArchive> => {
+	const { ZipArchive } = await import("archiver");
+	const archive = new ZipArchive({ zlib: { level: 6 } });
+	const output = new PassThrough();
+	const cancel = new AbortController();
+	const fail = (error: Error): void => cancel.abort(error);
+
+	cancel.signal.addEventListener("abort", () => {
+		// The archive only ends once it is read to its end, so with the store
+		// gone the rest of it runs off here.
+		archive.unpipe(output);
+		archive.resume();
+		output.destroy();
+	});
+	archive.on("error", fail);
+	archive.pipe(output);
+
+	const stored = store(output);
+	stored.catch(fail);
+	const appended = append(archive, cancel.signal);
+	appended.catch(fail);
+	const ended = appended.finally(() => archive.finalize());
+
+	await Promise.allSettled([stored, ended]);
+	cancel.signal.throwIfAborted();
+	return { objectKey: await stored, entryCount: await ended };
 };
 
 const accountConfigLive = async (
@@ -97,34 +148,23 @@ export const processAccountExport = async (
 	);
 
 	try {
-		const { ZipArchive } = await import("archiver");
-		const archive = new ZipArchive({ zlib: { level: 6 } });
-		const passthrough = new PassThrough();
-		archive.pipe(passthrough);
-
-		const uploadDone = storageService.storeExportArchiveStream(
-			accountConfigId,
-			accountExportRequestId,
-			passthrough,
+		const { objectKey, entryCount } = await writeArchive(
+			(archive, signal) =>
+				appendMessageBodies(
+					archive,
+					accountConfigId,
+					services,
+					storageService,
+					signal,
+					log,
+				),
+			(archive) =>
+				storageService.storeExportArchiveStream(
+					accountConfigId,
+					accountExportRequestId,
+					archive,
+				),
 		);
-
-		const archiveSettled = new Promise<void>((resolve, reject) => {
-			archive.on("warning", reject);
-			archive.on("error", reject);
-			archive.on("end", resolve);
-		});
-
-		const entryCount = await appendMessageBodies(
-			archive,
-			accountConfigId,
-			services,
-			storageService,
-			log,
-		);
-
-		await archive.finalize();
-		await archiveSettled;
-		const objectKey = await uploadDone;
 
 		// Delete-me sets deletedAt before it queues the erase, so a config that
 		// is gone or deleting now means this archive would outlive the account.
@@ -153,10 +193,31 @@ export const processAccountExport = async (
 			"Export ready",
 		);
 	} catch (error) {
-		await accountExportRequestService.update(accountExportRequestId, {
-			state: "Failed",
-			errorMessage: error instanceof Error ? error.message : String(error),
-		});
+		// One after the other, so a full disk has room for the row again, and the
+		// row is written whether or not the half archive could be removed.
+		const cleanup = [
+			...(await Promise.allSettled([
+				storageService.deleteExportArchive(
+					accountConfigId,
+					accountExportRequestId,
+				),
+			])),
+			...(await Promise.allSettled([
+				accountExportRequestService.update(accountExportRequestId, {
+					state: "Failed",
+					errorMessage: error instanceof Error ? error.message : String(error),
+				}),
+			])),
+		];
+		const faults = cleanup.flatMap((step) =>
+			step.status === "rejected" ? [step.reason] : [],
+		);
+		if (faults.length > 0) {
+			throw new AggregateError(
+				[error, ...faults],
+				"The export failed, and so did cleaning up after it",
+			);
+		}
 		throw error;
 	}
 };

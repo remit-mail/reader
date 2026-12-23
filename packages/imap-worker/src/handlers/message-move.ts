@@ -1,4 +1,5 @@
 import type { MessageItem, ThreadMessageItem } from "@remit/data-ports";
+import { isAcceptedSchemaVersion } from "@remit/data-ports/mutation-events";
 import {
 	MessageMutation,
 	MessageStatus,
@@ -283,41 +284,99 @@ export const handleMessageMove = async (
 	// gave the mail another one, and the event's names another mail now.
 	const { uid } = message;
 
+	/**
+	 * Put the row back on the pair it was moved off, and say so once.
+	 *
+	 * `metric` is the routine give-up the guard doc calls never-a-fault:
+	 * the user's move was silently dropped, which is worth counting and
+	 * not worth waking anyone for. `alert` is the give-up the server did
+	 * not settle — the row carries `failed` and an operator adjudicates.
+	 */
+	const handBackToSource = async (
+		syncStatus: MessageItem["syncStatus"],
+		signal: { alert: string } | { metric: string },
+		reason: string,
+	): Promise<void> => {
+		const context = {
+			...signal,
+			accountId,
+			messageId,
+			uid,
+			sourceMailboxId,
+			destinationMailboxId,
+			receiveCount,
+			reason,
+		};
+		if ("alert" in signal) {
+			log.error(
+				context,
+				"Move given up without a settled placement; row handed back to its source for adjudication",
+			);
+		} else {
+			log.warn(
+				context,
+				"Move not pushed to the server; row handed back to its source",
+			);
+		}
+
+		await restoreSourcePlacement(
+			{ messageService },
+			{
+				messageId,
+				sourceMailboxId,
+				uid,
+				syncStatus,
+				// Every hand-back this handler makes is a move's. Naming it on
+				// the row is what stops the reading pane calling a move that
+				// gave up a failed delete (issue #1229).
+				abandonedMutation:
+					syncStatus === MessageSyncStatus.abandoned
+						? MessageMutation.move
+						: MessageMutation.none,
+			},
+		);
+	};
+
+	// Nothing is left to move, and there is no folder to put the row back in. An
+	// earlier attempt may have landed, so the destination is synced: that lists
+	// the mail if it is there.
+	if (source.kind === "gone") {
+		const reconciled = await messageService.deleteIfPlacement(messageId, {
+			status: message.status,
+			mailboxId: message.mailboxId,
+			uid: message.uid,
+		});
+		log.warn(
+			{
+				metric: "message_move_source_gone",
+				accountId,
+				messageId,
+				mailboxId: sourceMailboxId,
+				reconciled,
+			},
+			"MESSAGE_MOVE not pushed: source mailbox no longer exists (deleted); stale row reconciled",
+		);
+		await emitMailboxResync(emit, {
+			accountId,
+			mailboxId: destinationMailboxId,
+		});
+		return;
+	}
+
+	if (!isAcceptedSchemaVersion(event.schemaVersion)) {
+		await handBackToSource(
+			MessageSyncStatus.abandoned,
+			{ alert: "message_move_unknown_schema_version" },
+			"event was minted under an unknown contract",
+		);
+		return;
+	}
+
 	await withOAuthLifecycle(
 		buildLifecycleDeps(secrets, accountService, ctx.oauth),
 		account,
 		log,
 		async (credentials) => {
-			// The source folder can be deleted between enqueue and this sync, leaving
-			// a queued event pointing at a gone row. The lookup then throws
-			// NotFoundError forever, and on the account's per-group FIFO that head
-			// message stalls the whole pipeline (issues #287, #289, #290). A deleted
-			// source mailbox makes the move moot, but not the row: left `moving`, it
-			// names the destination with a uid from a folder that no longer exists,
-			// and nothing else settles it. It is reconciled away, and the destination
-			// resync re-projects the message if the MOVE did land there.
-			if (source.kind === "gone") {
-				const reconciled = await messageService.deleteIfPlacement(messageId, {
-					status: message.status,
-					mailboxId: message.mailboxId,
-					uid: message.uid,
-				});
-				log.warn(
-					{
-						metric: "message_move_source_gone",
-						accountId,
-						messageId,
-						mailboxId: sourceMailboxId,
-						reconciled,
-					},
-					"MESSAGE_MOVE not pushed: source mailbox no longer exists (deleted); stale row reconciled",
-				);
-				await emitMailboxResync(emit, {
-					accountId,
-					mailboxId: destinationMailboxId,
-				});
-				return;
-			}
 			const mailbox = source.mailbox;
 			const sourceMailboxPath = mailbox.fullPath;
 			const destination = await findMailboxRow(
@@ -361,59 +420,6 @@ export const handleMessageMove = async (
 						destination: destinationMailboxId,
 					},
 					"Message moved successfully",
-				);
-			};
-
-			/**
-			 * Put the row back on the pair it was moved off, and say so once.
-			 *
-			 * `metric` is the routine give-up the guard doc calls never-a-fault:
-			 * the user's move was silently dropped, which is worth counting and
-			 * not worth waking anyone for. `alert` is the give-up the server did
-			 * not settle — the row carries `failed` and an operator adjudicates.
-			 */
-			const handBackToSource = async (
-				syncStatus: MessageItem["syncStatus"],
-				signal: { alert: string } | { metric: string },
-				reason: string,
-			): Promise<void> => {
-				const context = {
-					...signal,
-					accountId,
-					messageId,
-					uid,
-					sourceMailboxId,
-					destinationMailboxId,
-					receiveCount,
-					reason,
-				};
-				if ("alert" in signal) {
-					log.error(
-						context,
-						"Move given up without a settled placement; row handed back to its source for adjudication",
-					);
-				} else {
-					log.warn(
-						context,
-						"Move not pushed to the server; row handed back to its source",
-					);
-				}
-
-				await restoreSourcePlacement(
-					{ messageService },
-					{
-						messageId,
-						sourceMailboxId,
-						uid,
-						syncStatus,
-						// Every hand-back this handler makes is a move's. Naming it on
-						// the row is what stops the reading pane calling a move that
-						// gave up a failed delete (issue #1229).
-						abandonedMutation:
-							syncStatus === MessageSyncStatus.abandoned
-								? MessageMutation.move
-								: MessageMutation.none,
-					},
 				);
 			};
 
