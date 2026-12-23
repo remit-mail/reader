@@ -623,7 +623,7 @@ namespace RemitApi {
       @body input: UpdateLabelInput,
     ): LabelResponse | NotFoundError | ForbiddenError | UnauthorizedError;
 
-    @doc("Delete a label, and every filter that applies it. Cascades in both directions (issue #26): every `MessageLabel` row for it is removed, and every filter whose `actionLabelId` is this label is deleted outright — never left dangling, never blocking the delete. The client is expected to confirm first, naming `LabelResponse.filterCount` as the number of filters that will go with it.")
+    @doc("Delete a label, and every filter that applies it. Cascades in both directions (issue #26): every `MessageLabel` row for it is removed, and every filter whose `actionLabelId` is this label is deleted outright — never left dangling, never blocking the delete. The client is expected to confirm first, naming `LabelResponse.filterCount` as the number of filters that will go with it. The folders of the label stay on the mail server, with the mail in them.")
     @extension("x-amazon-apigateway-integration", APIGatewayIntegration)
     @extension("x-remit-scope", "mail:rules")
     @toolEffect(ToolEffect.Destroy)
@@ -1192,7 +1192,7 @@ namespace RemitApi {
 
   @route("/accounts/{accountId}/trash")
   namespace TrashOperations {
-    @doc("Erase all messages in the Trash folder for good.")
+    @doc("Erase all messages in the Trash folder for good. The client is expected to confirm first, naming the `messageCount` of that folder as the number of messages that will go.")
     @extension("x-amazon-apigateway-integration", APIGatewayIntegration)
     @extension("x-remit-scope", "mail:actions")
     @toolEffect(ToolEffect.Destroy)
@@ -1788,7 +1788,7 @@ namespace RemitApi {
 
     @doc("Make a draft that answers a message or forwards it, with the recipients, subject, thread and quoted original filled in. Never sends: send the draft by its id. A forward leaves the attachments of the original behind.")
     @extension("x-amazon-apigateway-integration", APIGatewayIntegration)
-    @extension("x-remit-scope", "mail:send")
+    @extension("x-remit-scope", "mail:read mail:send")
     @commandName("drafts from-message")
     @toolEffect(ToolEffect.Change)
     @post

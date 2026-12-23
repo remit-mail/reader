@@ -27,17 +27,20 @@ export function $onValidate(program) {
 
 		if (!getDoc(program, operation)) refuse("has no @doc.");
 
-		const scope = getExtensions(program, operation).get("x-remit-scope");
-		if (!SCOPES.includes(scope)) {
+		// A space between two permissions asks for both, as in an OAuth `scope`.
+		const scopes = String(
+			getExtensions(program, operation).get("x-remit-scope"),
+		).split(" ");
+		if (!scopes.every((scope) => SCOPES.includes(scope))) {
 			refuse(
-				`needs @extension("x-remit-scope", ...) with one of: ${SCOPES.join(", ")}.`,
+				`needs @extension("x-remit-scope", ...) with one or more of: ${SCOPES.join(" ")}.`,
 			);
 		}
 
 		const effect =
 			getToolEffect(program, operation) ??
 			(verb === "get" ? "Read" : "Destroy");
-		if (scope === "mail:read" && effect !== "Read") {
+		if (scopes.every((scope) => scope === "mail:read") && effect !== "Read") {
 			refuse("changes something, so the permission mail:read can't allow it.");
 		}
 	}
