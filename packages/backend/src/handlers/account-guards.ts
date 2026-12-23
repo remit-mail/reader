@@ -156,19 +156,27 @@ export const resolveServerUpdate = (
 		(changed.imap || changed.smtp)
 	) {
 		throw new BadRequestError(
-			`${account.email} signs in with its provider, so its mail servers can't be changed. Nothing was saved.`,
+			`${account.email} signs in with its provider, so its mail servers can't be changed.`,
 		);
 	}
 	if (changed.imap && !input.password) {
 		throw new AccountPasswordRequiredError(account.email, next.imapHost);
 	}
-	if (changed.smtp && !input.password && !input.smtpPassword) {
+	const smtpUsername = (input.smtpUsername ?? account.smtpUsername).trim();
+	const hasOwnSmtpLogin =
+		smtpUsername !== "" && smtpUsername !== account.username;
+	const smtpPassword =
+		input.smtpPassword || (hasOwnSmtpLogin ? undefined : input.password);
+	if (changed.smtp && !smtpPassword) {
 		const isFilledIn =
 			account.smtpHost === "" &&
 			input.smtpEnabled !== true &&
 			isSameHost(next.smtpHost, filledInSmtpHost(next.imapHost));
 		if (isFilledIn) return { settings: imap, dropsSmtpPassword: false };
-		throw new AccountPasswordRequiredError(account.email, next.smtpHost);
+		throw new AccountPasswordRequiredError(
+			hasOwnSmtpLogin ? smtpUsername : account.email,
+			next.smtpHost,
+		);
 	}
 	return {
 		settings: {

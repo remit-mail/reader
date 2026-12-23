@@ -601,7 +601,7 @@ model UpdateAccountInput {
   @doc("Display name")
   displayName?: string;
 
-  @doc("Account password. Needed when it changes, and with another mail server: another host, port or TLS setting. Refused with 400 `account_password_required` without it, and then nothing is saved. A new SMTP server uses it too, unless `smtpPassword` is given.")
+  @doc("Account password. Needed when it changes, and with another mail server: another host, port or TLS setting. Refused with 400 `account_password_required` without it, and then nothing is saved. A new SMTP server uses it too, unless `smtpPassword` is given or `smtpUsername` is another login. Saving it for an account that waits for its password starts a sync and sends the mail that waited.")
   @secret
   password?: string;
 
@@ -622,7 +622,7 @@ model UpdateAccountInput {
   @doc("Whether SMTP sending is enabled for this account. When omitted, the server enables sending if an SMTP host is supplied here or already stored.")
   smtpEnabled?: boolean;
 
-  @doc("SMTP server hostname. Another server needs `password` or `smtpPassword` with it. Refused with 400 on an account that signs in with a provider. When the account has no SMTP server and this is its IMAP host with `imap.` replaced by `smtp.`, a call without a password and without `smtpEnabled: true` is not refused, and the account stays without one.")
+  @doc("SMTP server hostname. Another server needs its password with it: `smtpPassword`, or `password` when `smtpUsername` is no other login. Refused with 400 on an account that signs in with a provider. When the account has no SMTP server and this is its IMAP host with `imap.` replaced by `smtp.`, a call without a password and without `smtpEnabled: true` is not refused, and the account stays without one.")
   smtpHost?: string;
 
   @doc("SMTP server port")

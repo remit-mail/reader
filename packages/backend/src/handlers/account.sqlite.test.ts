@@ -96,6 +96,7 @@ let close: () => void;
 let fanout: RecordingQueue;
 /** The accounts whose waiting mail was ordered. */
 let mailOrdered: string[];
+let syncs: RecordingQueue;
 
 const seedAccount = (
 	authType: AccountItem["authType"],
@@ -137,6 +138,7 @@ const patchServices = (accountId: string, syncedServices: string[]) =>
 beforeEach(async () => {
 	fanout = recordingQueue();
 	mailOrdered = [];
+	syncs = recordingQueue();
 	const store = createShippedSqliteDb();
 	close = store.close;
 	const repos = createSqliteRepositories(
@@ -156,7 +158,7 @@ beforeEach(async () => {
 		mailbox: repos.mailbox,
 		configImport: repos.configImport,
 		secrets,
-		queues: { accountFanout: fanout },
+		queues: { accountFanout: fanout, sync: syncs.fifo },
 		outboxQueue: {
 			sendWaitingForPassword: async (accountId: string) => {
 				mailOrdered.push(accountId);
@@ -408,7 +410,7 @@ describe("PATCH /accounts/{accountId} with mail servers", () => {
 			assert.equal(code, "account_password_required");
 			assert.match(
 				message,
-				/^Enter the password for person@example\.com again/,
+				/^Enter the password of person@example\.com for .+ Nothing was saved\.$/,
 			);
 			assert.deepEqual(await accounts.get(account.accountId), account);
 			const { accounts: listed } = bodyOf<{ accounts: AccountResponse[] }>(
@@ -456,6 +458,30 @@ describe("PATCH /accounts/{accountId} with mail servers", () => {
 		assert.equal(stored.smtpHost, "smtp.example.net");
 		assert.notEqual(stored.passwordHash, "stored");
 		assert.equal(stored.smtpPasswordHash, undefined);
+	});
+
+	it("asks for the SMTP password when sending has its own login", async () => {
+		const account = await seed({ smtpUsername: "sender" });
+		const other = { smtpHost: "smtp.example.net", smtpPort: 587 };
+
+		const refused = await patch(account.accountId, {
+			...other,
+			password: "secret",
+		});
+		assert.equal(refused.statusCode, 400);
+		assert.equal(
+			bodyOf<{ message: string }>(refused).message,
+			"Enter the password of sender for smtp.example.net. Nothing was saved.",
+		);
+
+		const saved = await patch(account.accountId, {
+			...other,
+			smtpPassword: "smtp-secret",
+		});
+		assert.equal(saved.statusCode, 200);
+		const stored = await accounts.get(account.accountId);
+		assert.equal(stored.smtpHost, "smtp.example.net");
+		assert.equal(stored.passwordHash, "stored");
 	});
 
 	it("saves a display name for an account without an SMTP server, whatever the app fills in", async () => {
@@ -521,6 +547,7 @@ describe("PATCH /accounts/{accountId} with mail servers", () => {
 		assert.equal(waiting.connectionState, ConnectionState.CredentialsMissing);
 		assert.equal(waiting.lastError, undefined);
 		assert.deepEqual(mailOrdered, []);
+		assert.equal(syncs.sent.length, 0);
 
 		const ready = bodyOf<AccountResponse>(
 			await patch(account.accountId, { password: "secret" }),
@@ -528,5 +555,9 @@ describe("PATCH /accounts/{accountId} with mail servers", () => {
 		assert.equal(ready.connectionState, ConnectionState.NotAuthenticated);
 		assert.equal(ready.lastError, undefined);
 		assert.deepEqual(mailOrdered, [account.accountId]);
+		assert.deepEqual(
+			syncs.sent.map(({ body }) => [body.type, body.accountId]),
+			[["SYNC_MAILBOXES", account.accountId]],
+		);
 	});
 });

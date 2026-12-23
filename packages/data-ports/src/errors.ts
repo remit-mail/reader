@@ -87,10 +87,8 @@ export class FolderRoleUnresolvedError extends ConflictError {
 export class AccountPasswordRequiredError extends BadRequestError {
 	override name = "AccountPasswordRequiredError";
 
-	constructor(email: string, host: string) {
-		super(
-			`Enter the password for ${email} again to use ${host}. Nothing was saved.`,
-		);
+	constructor(login: string, host: string) {
+		super(`Enter the password of ${login} for ${host}. Nothing was saved.`);
 		this.publicApiError = { code: "account_password_required" };
 	}
 }

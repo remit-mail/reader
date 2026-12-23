@@ -466,7 +466,7 @@ type AccountEntityField = Exclude<
 >;
 
 export const updateAccountFor = async (
-	client: RemitClient<"smtp">,
+	client: RemitClient<"smtp" | "sync">,
 	accountConfigId: string,
 	accountId: string,
 	input: UpdateAccountInput,
@@ -548,6 +548,7 @@ export const updateAccountFor = async (
 	]);
 	if (input.password)
 		await client.outboxQueue.sendWaitingForPassword(accountId);
+	if (getsMissingPassword) await triggerAccountSyncSafe(client, accountId);
 
 	const [signature, overrides, folderAppointments] = await Promise.all([
 		loadSignatureForAccount(accountSetting, accountConfigId, accountId),
