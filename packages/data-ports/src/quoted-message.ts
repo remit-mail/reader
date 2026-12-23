@@ -10,6 +10,7 @@ import {
 	defaultTreeAdapter as dom,
 	parse,
 } from "parse5";
+import { escapeHtml, splitLines, textToHtml } from "./text-html.js";
 
 type Node = DefaultTreeAdapterTypes.Node;
 type Element = DefaultTreeAdapterTypes.Element;
@@ -54,20 +55,6 @@ export interface QuotedDateStyle {
 	locale: string;
 	timeZone?: string;
 }
-
-const escapeHtml = (text: string): string =>
-	text
-		.replace(/&/g, "&amp;")
-		.replace(/</g, "&lt;")
-		.replace(/>/g, "&gt;")
-		.replace(/"/g, "&quot;");
-
-const splitLines = (text: string): string[] => text.split(/\r?\n/);
-
-export const textToHtml = (text: string): string =>
-	splitLines(text)
-		.map((line) => `<p>${escapeHtml(line)}</p>`)
-		.join("");
 
 /**
  * What a quote keeps. It leaves under the person's own name and has to survive
@@ -152,6 +139,39 @@ const parseBody = (html: string): Node[] => {
 	return body?.childNodes ?? [];
 };
 
+/**
+ * Visits every node in the order it was written, with a list of its own instead
+ * of recursion: a mail can nest deeper than the call stack goes. `open` answers
+ * whether to visit what is inside the element and then `close` it.
+ */
+const walk = (
+	nodes: readonly Node[],
+	visitor: {
+		text: (value: string) => void;
+		open: (element: Element) => boolean;
+		close: (element: Element) => void;
+	},
+): void => {
+	const ahead = nodes.map((node) => ({ node, visited: false })).reverse();
+	for (let next = ahead.pop(); next; next = ahead.pop()) {
+		const { node, visited } = next;
+		if (dom.isTextNode(node)) {
+			visitor.text(node.value);
+			continue;
+		}
+		if (!dom.isElementNode(node)) continue;
+		if (visited) {
+			visitor.close(node);
+			continue;
+		}
+		if (!visitor.open(node)) continue;
+		ahead.push({ node, visited: true });
+		for (const child of [...node.childNodes].reverse()) {
+			ahead.push({ node: child, visited: false });
+		}
+	}
+};
+
 const keptAttributes = ({ tagName, attrs }: Element): string => {
 	const kept = attrs
 		.map(({ name, value }) => ({ name, value: value.trim() }))
@@ -166,23 +186,28 @@ const keptAttributes = ({ tagName, attrs }: Element): string => {
 };
 
 /**
+ * Mail HTML from outside, made fit to leave inside a message of one's own.
  * Written out from the lists above, never copied from the source, so nothing
  * the sender wrote reaches the quote as markup unless it is named there.
  */
-const cleanNode = (node: Node): string => {
-	if (dom.isTextNode(node)) return escapeHtml(node.value);
-	if (!dom.isElementNode(node) || DROPPED_TAGS.has(node.tagName)) return "";
-	const content = node.childNodes.map(cleanNode).join("");
-	if (!KEPT_TAGS.has(node.tagName)) return content;
-	const open = `<${node.tagName}${keptAttributes(node)}>`;
-	return VOID_TAGS.has(node.tagName)
-		? open
-		: `${open}${content}</${node.tagName}>`;
+export const cleanQuotedHtml = (html: string): string => {
+	const written: string[] = [];
+	walk(parseBody(html), {
+		text: (value) => written.push(escapeHtml(value)),
+		open: (element) => {
+			const { tagName } = element;
+			if (DROPPED_TAGS.has(tagName)) return false;
+			if (KEPT_TAGS.has(tagName)) {
+				written.push(`<${tagName}${keptAttributes(element)}>`);
+			}
+			return !VOID_TAGS.has(tagName);
+		},
+		close: ({ tagName }) => {
+			if (KEPT_TAGS.has(tagName)) written.push(`</${tagName}>`);
+		},
+	});
+	return written.join("");
 };
-
-/** Mail HTML from outside, made fit to leave inside a message of one's own. */
-export const cleanQuotedHtml = (html: string): string =>
-	parseBody(html).map(cleanNode).join("");
 
 /**
  * Elements that end the line they are on. Everything else is inline and runs
@@ -218,19 +243,18 @@ const cleanHtmlToText = (html: string): string => {
 		line = "";
 	};
 
-	const visit = (node: Node): void => {
-		if (dom.isTextNode(node)) {
-			line += node.value.replace(/\s+/g, " ");
-			return;
-		}
-		if (!dom.isElementNode(node)) return;
-		const breaks = LINE_BREAKING_TAGS.has(node.tagName);
-		if (breaks && line !== "") endLine();
-		for (const child of node.childNodes) visit(child);
-		if (breaks) endLine();
-	};
-
-	for (const node of parseBody(html)) visit(node);
+	walk(parseBody(html), {
+		text: (value) => {
+			line += value.replace(/\s+/g, " ");
+		},
+		open: ({ tagName }) => {
+			if (LINE_BREAKING_TAGS.has(tagName) && line !== "") endLine();
+			return true;
+		},
+		close: ({ tagName }) => {
+			if (LINE_BREAKING_TAGS.has(tagName)) endLine();
+		},
+	});
 	if (line !== "") endLine();
 	return lines
 		.join("\n")

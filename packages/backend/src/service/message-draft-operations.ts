@@ -9,7 +9,6 @@ import {
 	buildQuotedBlock,
 	type QuotedBlock,
 	textAboveQuote,
-	textToHtml,
 } from "@remit/data-ports/quoted-message";
 import {
 	forwardSubject,
@@ -18,6 +17,7 @@ import {
 	replySubject,
 	replyThread,
 } from "@remit/data-ports/reply-envelope";
+import { textToHtml } from "@remit/data-ports/text-html";
 import { AddressRole, MessageDraftKind } from "@remit/domain-enums";
 import { ownedMessages } from "@remit/mailbox-service";
 import type { ApiConfig } from "../config/api-config.js";
