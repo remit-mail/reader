@@ -208,6 +208,9 @@ export class Calendar {
 	}
 
 	list(query: URLSearchParams) {
+		if (this.entry.accessRole === "freeBusyReader") {
+			throw notCovered("list of events without their details");
+		}
 		const cursor = query.get("syncToken");
 		if (cursor !== null) {
 			const refused = NOT_WITH_CURSOR.find((name) => query.has(name));
@@ -359,7 +362,7 @@ export class Calendar {
 	}
 
 	#refuseReader() {
-		if (this.entry.accessRole === "reader") {
+		if (/reader/i.test(this.entry.accessRole ?? "")) {
 			throw new ApiError(
 				403,
 				"requiredAccessLevel",
