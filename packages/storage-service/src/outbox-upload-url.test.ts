@@ -242,7 +242,7 @@ describe("minting an upload URL", () => {
 						sizeBytes: 1,
 						expiresAt: Math.floor(Date.now() / 1000) + 60,
 					}),
-				/cannot mint an upload URL/,
+				/cannot mint a URL/,
 			);
 		} finally {
 			await rm(basePath, { recursive: true, force: true });

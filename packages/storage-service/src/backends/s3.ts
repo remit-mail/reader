@@ -1,4 +1,4 @@
-import type { Readable } from "node:stream";
+import { pipeline, type Readable } from "node:stream";
 import { promisify } from "node:util";
 import { createGunzip, gunzipSync, gzip } from "node:zlib";
 import {
@@ -519,7 +519,9 @@ export const createS3StorageService = (
 
 			const source = response.Body as Readable;
 			if (response.ContentEncoding === "gzip") {
-				return source.pipe(createGunzip());
+				// Not `pipe`, which passes on neither a failed read nor a cancel:
+				// here either one ends both streams.
+				return pipeline(source, createGunzip(), () => {});
 			}
 			return source;
 		};

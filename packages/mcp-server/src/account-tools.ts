@@ -20,6 +20,7 @@ import {
 } from "@remit/backend/config-operations";
 import {
 	createExportFor,
+	getExportFor,
 	listQuarantineFor,
 	listVipSuggestionsFor,
 } from "@remit/backend/me-operations";
@@ -35,6 +36,7 @@ import {
 	userSettingsDepsOf,
 } from "@remit/backend/user-settings-operations";
 import { deriveAccountConfigId } from "@remit/data-ports/id";
+import { z } from "zod";
 import type { McpDeps } from "./deps.js";
 import { asJson } from "./tool-result.js";
 
@@ -248,7 +250,8 @@ export const registerAccountTools = (
 	server.registerTool(
 		"create_export",
 		{
-			description: "Request an export of all account data.",
+			description:
+				"Ask for a copy of all mail as a ZIP of .eml files. Returns an exportId; pass it to get_export for the download link.",
 			annotations: WRITE,
 		},
 		async () =>
@@ -284,5 +287,18 @@ export const registerAccountReadTools = (
 			annotations: READ_ONLY,
 		},
 		async () => asJson(await listQuarantineFor(deps.client, accountConfigId)),
+	);
+	server.registerTool(
+		"get_export",
+		{
+			description:
+				"Get the state of a copy of all mail that create_export asked for. When state is Ready, downloadUrl is where this server offers the ZIP. Give it to the user: it holds all of their mail. Depending on the server, the link may stop working after a while or open only where the user is signed in; call again for a current one. While state is Pending or Processing, call again later.",
+			annotations: READ_ONLY,
+			inputSchema: {
+				exportId: z.string().describe("The exportId create_export returned."),
+			},
+		},
+		async ({ exportId }) =>
+			asJson(await getExportFor(deps.client, accountConfigId, exportId)),
 	);
 };

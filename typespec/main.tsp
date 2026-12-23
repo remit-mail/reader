@@ -57,7 +57,7 @@ namespace RemitApi {
     @route("/export")
     op createExport(): CreateExportResponse | UnauthorizedError;
 
-    @doc("Get the status of a previously requested data export. When state is Ready, downloadUrl holds a 30-day presigned S3 URL.")
+    @doc("Get the status of a previously requested data export. When state is Ready, downloadUrl holds a link to the ZIP archive. Depending on the deployment it expires or needs a signed-in browser; ask again for a current one.")
     @extension("x-amazon-apigateway-integration", APIGatewayIntegration)
     @get
     @route("/export/{exportId}")

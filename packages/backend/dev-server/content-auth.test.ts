@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { createContentSigner } from "../src/derive/contentSignature.js";
+import { createContentSigner } from "@remit/storage-service";
 import { authorizeContentRequest } from "./content-auth.js";
 
 const SECRET = "test-master-secret-at-least-32-chars-long";

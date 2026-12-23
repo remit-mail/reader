@@ -21,13 +21,13 @@ import {
 	ownedMessages,
 	settledFolder,
 } from "@remit/mailbox-service";
-import { isStorageNotFoundError as isStorageNotFoundErrorFromService } from "@remit/storage-service";
-import type { Context } from "openapi-backend";
-import { deriveAutoMoved } from "../derive/autoMoved.js";
 import {
 	type ContentSigner,
-	getContentSigner,
-} from "../derive/contentSignature.js";
+	isStorageNotFoundError as isStorageNotFoundErrorFromService,
+} from "@remit/storage-service";
+import type { Context } from "openapi-backend";
+import { deriveAutoMoved } from "../derive/autoMoved.js";
+import { getContentSigner } from "../derive/contentSignature.js";
 import { buildContentUrl } from "../derive/contentUrl.js";
 import { deriveSenderTrust } from "../derive/senderTrust.js";
 import {

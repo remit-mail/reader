@@ -59,6 +59,18 @@ describe("createJsonLogger", () => {
 		assert.equal((error.cause as LogBindings).type, "TypeError");
 	});
 
+	it("expands every error an AggregateError holds", () => {
+		const { lines, log } = collect();
+		log.error(
+			{ error: new AggregateError([new TypeError("first"), "second"], "both") },
+			"failed",
+		);
+		const error = lines[0]?.error as LogBindings;
+		const errors = error.errors as unknown[];
+		assert.equal((errors[0] as LogBindings).message, "first");
+		assert.equal(errors[1], "second");
+	});
+
 	it("writes a circular binding instead of throwing", () => {
 		const { lines, log } = collect();
 		const loop: LogBindings = { name: "loop" };

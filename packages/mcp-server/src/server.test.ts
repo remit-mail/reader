@@ -206,6 +206,7 @@ describe("the read tools behind mail:read", () => {
 		const tools = (body.result as { tools: { name: string }[] }).tools;
 		assert.deepEqual(tools.map((tool) => tool.name).sort(), [
 			"classifier_stats",
+			"get_export",
 			"get_message",
 			"get_raw_message",
 			"get_thread",
@@ -226,16 +227,18 @@ describe("the read tools behind mail:read", () => {
 			deps,
 			false,
 		);
-		const body = await rpc(accountOnly, "tools/call", {
-			name: "list_quarantine",
-			arguments: {},
-		});
-		const result = body.result as ToolResult;
-		assert.equal(result.isError, true);
-		assert.match(
-			result.content[0]?.text ?? "",
-			/tool list_quarantine not found/i,
-		);
+		for (const name of ["list_quarantine", "get_export"]) {
+			const body = await rpc(accountOnly, "tools/call", {
+				name,
+				arguments: {},
+			});
+			const result = body.result as ToolResult;
+			assert.equal(result.isError, true);
+			assert.match(
+				result.content[0]?.text ?? "",
+				new RegExp(`tool ${name} not found`, "i"),
+			);
+		}
 	});
 });
 

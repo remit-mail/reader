@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { after, before, describe, it } from "node:test";
 import {
+	ConnectionState,
 	MailboxCursorState,
 	MessageMutation,
 	MessageStatus,
@@ -96,6 +97,76 @@ describe("a message copy", () => {
 		assert.equal(row?.status, MessageStatus.active);
 		assert.equal(row?.syncStatus, MessageSyncStatus.synced);
 		assert.equal((await a.w.row(a.sourceMessageId))?.mailboxId, a.inboxId);
+	});
+
+	it("refuses a job without version 3 and settles the copy row as failed, also while the account must sign in again", async () => {
+		const a = await arrange();
+		const { schemaVersion: _, ...unversioned } = a.event;
+		await a.w.client.account.update(a.w.account.accountId, {
+			connectionState: ConnectionState.ReauthRequired,
+		});
+
+		await handleMessageCopy(
+			unversioned as unknown as MessageCopyEvent,
+			a.w.ctx(),
+			1,
+		);
+
+		assert.equal(a.w.imap.connections, 0);
+		const row = await a.w.row(a.copyId);
+		assert.equal(row?.status, MessageStatus.deleted);
+		assert.equal(row?.abandonedMutation, MessageMutation.copy);
+		assert.equal(
+			a.w.logs.filter(
+				(line) => line.fields.alert === "message_copy_unconfirmed",
+			).length,
+			1,
+		);
+	});
+
+	it("leaves no copy row in a deleted destination mailbox when it refuses a job", async () => {
+		const a = await arrange();
+		const { schemaVersion: _, ...unversioned } = a.event;
+		await a.w.client.account.update(a.w.account.accountId, {
+			connectionState: ConnectionState.ReauthRequired,
+		});
+		await a.w.client.mailbox.delete(a.w.account.accountId, a.projectsId);
+
+		await handleMessageCopy(
+			unversioned as unknown as MessageCopyEvent,
+			a.w.ctx(),
+			1,
+		);
+
+		assert.equal(a.w.imap.connections, 0);
+		assert.equal(await a.w.row(a.copyId), undefined);
+		assert.deepEqual(await a.w.threadRows(a.copyId), []);
+	});
+
+	it("copies to the folder's current path when a rename lands while the credentials are resolved", async () => {
+		const a = await arrange();
+		const { accountId } = a.w.account;
+		const { secrets } = a.w.client;
+		const client = {
+			...a.w.client,
+			secrets: {
+				...secrets,
+				decrypt: async (payload: Parameters<typeof secrets.decrypt>[0]) => {
+					await a.w.imap.connection().renameMailbox("Projects", "Plans");
+					await a.w.client.mailbox.update(accountId, a.projectsId, {
+						fullPath: "Plans",
+					});
+					return secrets.decrypt(payload);
+				},
+			},
+		} as World["client"];
+
+		await handleMessageCopy(a.event, a.w.ctx({ client }), 1);
+
+		const [copyUid] = a.w.imap.uids("Plans", a.messageIdHeader);
+		assert.ok(copyUid);
+		assert.equal(a.w.imap.hasFolder("Projects"), false);
+		assert.equal((await a.w.row(a.copyId))?.uid, copyUid);
 	});
 
 	it("settles on the copy this event made when the server sends no COPYUID", async () => {

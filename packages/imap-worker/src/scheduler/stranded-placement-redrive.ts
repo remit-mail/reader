@@ -17,9 +17,9 @@ import {
 	lacksSource,
 } from "@remit/mailbox-service";
 import type {
-	MessageCopyEventV3,
-	MessageDeleteEventV3,
-	MessageMoveEventV3,
+	MessageCopyEvent,
+	MessageDeleteEvent,
+	MessageMoveEvent,
 	PlacementMovePushEvent,
 } from "../events.js";
 
@@ -29,9 +29,9 @@ type Unstamped<T> = Omit<T, "eventId" | "timestamp">;
 
 export type StrandedPlacementEvent =
 	| Unstamped<PlacementMovePushEvent>
-	| Unstamped<MessageDeleteEventV3>
-	| Unstamped<MessageMoveEventV3>
-	| Unstamped<MessageCopyEventV3>;
+	| Unstamped<MessageDeleteEvent>
+	| Unstamped<MessageMoveEvent>
+	| Unstamped<MessageCopyEvent>;
 
 export interface StrandedPlacementRedriveDeps {
 	client: Pick<
@@ -54,7 +54,7 @@ const lostItsSource = (row: MessageItem): boolean =>
 	lacksSource(row) && row.uid > 0;
 
 type CopyRedrive =
-	| { kind: "redrive"; event: Unstamped<MessageCopyEventV3> }
+	| { kind: "redrive"; event: Unstamped<MessageCopyEvent> }
 	| { kind: "unresolvable"; reason: string }
 	| { kind: "wait" };
 

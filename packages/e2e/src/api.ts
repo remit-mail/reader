@@ -1243,11 +1243,12 @@ export class ApiClient {
 	async messageIdForSubject(
 		mailboxId: string,
 		subject: string,
+		wait: WaitLimits = { timeoutMs: 90_000 },
 	): Promise<string> {
 		const threads = await waitFor(
 			() => this.listThreads(mailboxId),
 			(items) => items.some((thread) => thread.subject === subject),
-			{ timeoutMs: 90_000, what: `"${subject}" to sync into the read model` },
+			{ ...wait, what: `"${subject}" to sync into the read model` },
 		);
 		const match = threads.find((thread) => thread.subject === subject);
 		if (!match) throw new Error("unreachable: matched but not found");
@@ -1333,6 +1334,22 @@ export class ApiClient {
 	}
 }
 
+interface WaitLimits {
+	timeoutMs?: number;
+	intervalMs?: number;
+	/** The most reads to make, failed ones included. */
+	attempts?: number;
+	/** What the pause between two reads grows by each time. */
+	backoff?: number;
+}
+
+/** Ten reads over about 25 seconds, for a wait that must not read more often. */
+export const TEN_READS: WaitLimits = {
+	attempts: 10,
+	intervalMs: 50,
+	backoff: 2,
+};
+
 /**
  * Poll `read` until `accept` holds. Sync is asynchronous end to end — the API
  * accepts a trigger and workers do the work — so every assertion about synced
@@ -1350,12 +1367,20 @@ export class ApiClient {
 export const waitFor = async <T>(
 	read: () => Promise<T>,
 	accept: (value: T) => boolean,
-	{ timeoutMs = 30_000, intervalMs = 1_000, what = "condition" } = {},
+	{
+		timeoutMs = 30_000,
+		intervalMs = 1_000,
+		attempts = Number.POSITIVE_INFINITY,
+		backoff = 1,
+		what = "condition",
+	}: WaitLimits & { what?: string } = {},
 ): Promise<T> => {
-	const deadline = Date.now() + timeoutMs;
+	const started = Date.now();
+	const deadline = started + timeoutMs;
 	let last: T | undefined;
 	let lastError: unknown;
-	while (Date.now() < deadline) {
+	let pauseMs = intervalMs;
+	for (let reads = 1; Date.now() < deadline; reads += 1) {
 		const attempt = await read().then(
 			(value) => ({ ok: true as const, value }),
 			(error: unknown) => ({ ok: false as const, error }),
@@ -1367,12 +1392,14 @@ export const waitFor = async <T>(
 		} else {
 			lastError = attempt.error;
 		}
-		await new Promise((resolve) => setTimeout(resolve, intervalMs));
+		if (reads >= attempts) break;
+		await new Promise((resolve) => setTimeout(resolve, pauseMs));
+		pauseMs *= backoff;
 	}
 	const seen = lastError
 		? `last read failed: ${lastError instanceof Error ? lastError.message : String(lastError)}`
 		: `last value: ${JSON.stringify(last)}`;
 	throw new Error(
-		`timed out after ${timeoutMs}ms waiting for ${what}; ${seen}`,
+		`timed out after ${Date.now() - started}ms waiting for ${what}; ${seen}`,
 	);
 };
