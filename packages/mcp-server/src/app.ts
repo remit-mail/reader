@@ -33,6 +33,7 @@ import {
 	deviceView,
 	loginView,
 } from "./pages/views.js";
+import { withRequestLimit } from "./request-limit.js";
 import { createMcpHandler, type McpRequestHandler } from "./server.js";
 
 export interface McpResourceConfig {
@@ -82,23 +83,25 @@ export const challenge = (
 		},
 	);
 
-export const protectedResourceMetadata = ({
-	origin,
-}: McpResourceConfig): Response =>
+const resourceMetadata = (
+	origin: string,
+	resource: string,
+	scopes: readonly string[],
+): Response =>
 	Response.json({
-		resource: mcpResource(origin),
+		resource,
 		authorization_servers: [origin],
-		scopes_supported: [...MCP_SCOPES, MCP_OPERATOR_SCOPE],
+		scopes_supported: scopes,
 		bearer_methods_supported: ["header"],
 	});
 
-const apiResourceMetadata = ({ origin }: McpResourceConfig): Response =>
-	Response.json({
-		resource: apiResource(origin),
-		authorization_servers: [origin],
-		scopes_supported: MCP_SCOPES,
-		bearer_methods_supported: ["header"],
-	});
+export const protectedResourceMetadata = ({
+	origin,
+}: McpResourceConfig): Response =>
+	resourceMetadata(origin, mcpResource(origin), [
+		...MCP_SCOPES,
+		MCP_OPERATOR_SCOPE,
+	]);
 
 const RETURN_PATHS: ReadonlySet<string> = new Set([
 	DEVICE_PATH,
@@ -447,7 +450,9 @@ export const createMcpPages = ({
 		) {
 			return protectedResourceMetadata({ origin });
 		}
-		if (pathname === API_METADATA_PATH) return apiResourceMetadata({ origin });
+		if (pathname === API_METADATA_PATH) {
+			return resourceMetadata(origin, apiResource(origin), MCP_SCOPES);
+		}
 		if (pathname === LOGIN_PATH && authRoutes.browser.kind === "signIn") {
 			return login(request, authRoutes.browser.signIn);
 		}
@@ -466,7 +471,10 @@ export const createMcpApp = (config: McpAppConfig): McpRequestHandler => {
 			request.headers.get("authorization") ?? undefined,
 		);
 		if (!bearer) return challenge(config, "unauthorized");
-		const verification = await config.verifier.verify(bearer);
+		const verification = await config.verifier.verify(
+			bearer,
+			mcpResource(config.origin),
+		);
 		if (!verification.ok)
 			return challenge(config, "invalid_token", verification.description);
 		return createMcpHandler(
@@ -475,10 +483,10 @@ export const createMcpApp = (config: McpAppConfig): McpRequestHandler => {
 			await config.authRoutes.isOperator(verification.principal.userId),
 		)(request);
 	};
-	return (request) => {
+	return withRequestLimit((request) => {
 		const { pathname } = new URL(request.url);
 		if (pathname === MCP_PATH) return serveMcp(request);
 		if (isApiDoorPath(pathname)) return serveApiDoor(request);
 		return pages(request);
-	};
+	});
 };

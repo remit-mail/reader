@@ -1067,9 +1067,8 @@ const createMcpAuthRoutes = (
 
 export const createBetterAuthTokenVerifier = (
 	auth: McpAuth,
-	origin: string,
 ): TokenVerifier => ({
-	async verify(bearer, resource = mcpResource(origin)) {
+	async verify(bearer, resource) {
 		const payload = await auth.api
 			.remitMcpVerifyAccessToken({ body: { token: bearer, resource } })
 			.catch((error: unknown) => {
