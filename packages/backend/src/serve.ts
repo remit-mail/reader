@@ -34,8 +34,17 @@ const unauthenticated = () => ({
 	body: { code: defaultErrorCode(401), message: "Unauthorized" },
 });
 
+/**
+ * Who writes the one line that records a request's route, status and time.
+ * `"Host"` says the host does, so the backend leaves out its own lines for the
+ * request's start and end. Errors and warnings are written either way.
+ */
+export type AccessLine = "Backend" | "Host";
+
 export interface RequestHost<K extends QueueName> {
 	config: ApiConfig;
+	/** `"Backend"` when left out. */
+	accessLine?: AccessLine;
 	client: () => Promise<RemitClient<K>>;
 	identity: () => Promise<HandlerIdentity>;
 	operator: () => Promise<boolean>;
@@ -124,9 +133,11 @@ const readHeader = (
 	return undefined;
 };
 
+type DispatchHost = Pick<RequestHost<QueueName>, "config" | "accessLine">;
+
 const dispatch = async (
 	request: OpenAPIRequest,
-	host: { config: ApiConfig },
+	host: DispatchHost,
 	correlationId: string,
 ): Promise<APIGatewayProxyResult> => {
 	// A calendar feed carries its credential in the path, so the raw path is a
@@ -134,9 +145,10 @@ const dispatch = async (
 	// every line inside the request picks it up from the scope.
 	const path = redactCalendarFeedPath(request.path);
 	const { method } = request;
+	const writesAccessLine = host.accessLine !== "Host";
 
 	return withLogContext({ path, method }, async () => {
-		logger.debug({ method, path }, "Request received");
+		if (writesAccessLine) logger.debug({ method, path }, "Request received");
 
 		const startedAt = Date.now();
 		const answered: APIGatewayProxyResult = await api
@@ -153,6 +165,10 @@ const dispatch = async (
 				...answered.headers,
 			},
 		};
+
+		if (!writesAccessLine) return result;
+
+		logger.debug({ statusCode: result.statusCode }, "response");
 
 		// One structured access line per request: method, path, status, and
 		// duration. The correlation id is inlined as a top-level field so a bug
@@ -201,7 +217,7 @@ const toFetchResponse = (result: APIGatewayProxyResult): Response => {
 
 const handleFetch = async (
 	request: Request,
-	host: { config: ApiConfig },
+	host: DispatchHost,
 	correlationId: string,
 ): Promise<Response> => {
 	const url = new URL(request.url);
