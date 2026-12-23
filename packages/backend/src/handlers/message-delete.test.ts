@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { describe, it, type TestContext } from "node:test";
 import { recordingQueue } from "@remit/data-ports/recording-queue";
+import { MailboxSyncStatus } from "@remit/domain-enums";
 import {
 	openStore,
 	seedAccount,
@@ -50,9 +51,9 @@ const staleInboxRow = async (t: TestContext) => {
 		repositories: store,
 		storage: store.storage(),
 	});
-	const postDelete = async (body: Record<string, unknown>) => {
+	const post = async (path: string, body: Record<string, unknown>) => {
 		const response = await api.handleFetch(
-			new Request("https://reader.test/messages/delete", {
+			new Request(`https://reader.test/messages/${path}`, {
 				method: "POST",
 				headers: { "content-type": "application/json" },
 				body: JSON.stringify(body),
@@ -71,11 +72,25 @@ const staleInboxRow = async (t: TestContext) => {
 			},
 			"delete-test",
 		);
+		return response;
+	};
+	const postDelete = async (body: Record<string, unknown>) => {
+		const response = await post("delete", body);
 		assert.equal(response.status, 200);
 		return response.json();
 	};
-	const { mailboxId: inboxId } = await seedMailbox(store, account, "INBOX");
-	return { store, queue, messageId, trashed, inboxId, postDelete };
+	const postMove = (body: Record<string, unknown>) => post("move", body);
+	const inbox = await seedMailbox(store, account, "INBOX");
+	return {
+		store,
+		account,
+		queue,
+		messageId,
+		trashed,
+		inbox,
+		postDelete,
+		postMove,
+	};
 };
 
 describe("POST /messages/delete on a message another client moved to Trash", () => {
@@ -107,12 +122,12 @@ describe("POST /messages/delete on a message another client moved to Trash", () 
 	});
 
 	it("erases it only from the folder the request expects it in", async (t) => {
-		const { store, queue, messageId, trashed, inboxId, postDelete } =
+		const { store, queue, messageId, trashed, inbox, postDelete } =
 			await staleInboxRow(t);
 		const erase = { messageIds: [messageId], permanent: true };
 
 		assert.deepEqual(
-			await postDelete({ ...erase, expectedMailboxId: inboxId }),
+			await postDelete({ ...erase, expectedMailboxId: inbox.mailboxId }),
 			{ successCount: 0, failureCount: 1 },
 		);
 		assert.deepEqual(queue.sent, []);
@@ -124,4 +139,56 @@ describe("POST /messages/delete on a message another client moved to Trash", () 
 		);
 		assert.equal(queue.sent.length, 1);
 	});
+});
+
+describe("POST /messages/move", () => {
+	it("moves only the messages that are in the folder the request expects", async (t) => {
+		const { store, account, queue, messageId, trashed, inbox, postMove } =
+			await staleInboxRow(t);
+		const archive = await seedMailbox(store, account, "Archive");
+		const { message: archived } = await seedMessage(store, account, archive, 1);
+		const { message: back } = await seedMessage(store, account, inbox, 1);
+
+		const response = await postMove({
+			messageIds: [archived.messageId, messageId, back.messageId],
+			destinationMailboxId: inbox.mailboxId,
+			expectedMailboxId: archive.mailboxId,
+		});
+
+		assert.deepEqual(await response.json(), {
+			successCount: 2,
+			failureCount: 1,
+		});
+		assert.deepEqual(await store.message.get(messageId), trashed);
+		const moved = await store.message.get(archived.messageId);
+		assert.equal(moved.mailboxId, inbox.mailboxId);
+		assert.deepEqual(
+			queue.sent.map(({ body }) => [body.messageId, body.sourceMailboxId]),
+			[[archived.messageId, archive.mailboxId]],
+		);
+	});
+
+	for (const syncStatus of [
+		MailboxSyncStatus.pending,
+		MailboxSyncStatus.deleting,
+		MailboxSyncStatus.failed,
+	]) {
+		it(`refuses a ${syncStatus} destination and writes nothing`, async (t) => {
+			const { store, account, queue, messageId, trashed, postMove } =
+				await staleInboxRow(t);
+			const target = await seedMailbox(store, account, "Receipts", {
+				overrides: { syncStatus },
+			});
+
+			const response = await postMove({
+				messageIds: [messageId],
+				destinationMailboxId: target.mailboxId,
+			});
+
+			assert.equal(response.status, 422);
+			assert.equal((await response.json()).code, "mailbox_not_settled");
+			assert.deepEqual(queue.sent, []);
+			assert.deepEqual(await store.message.get(messageId), trashed);
+		});
+	}
 });

@@ -266,6 +266,8 @@ export {
 	type MessageMoveLogger,
 	type MessageMoveQueueEvent,
 	MessageMoveService,
+	type MoveMessagesOutcome,
+	type MoveOptions,
 	NoTrashMailboxError,
 	requireTrashMailbox,
 	StaleTrashAppointmentError,
