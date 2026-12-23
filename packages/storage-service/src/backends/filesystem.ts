@@ -1,4 +1,4 @@
-import { createWriteStream } from "node:fs";
+import { createReadStream, createWriteStream } from "node:fs";
 import {
 	mkdir,
 	readdir,
@@ -11,6 +11,7 @@ import {
 } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
 import { Readable } from "node:stream";
+import { buffer as readAll } from "node:stream/consumers";
 import { pipeline } from "node:stream/promises";
 import { promisify } from "node:util";
 import { createGunzip, gunzipSync, gzip } from "node:zlib";
@@ -37,6 +38,7 @@ import {
 	buildParsedBodyKey,
 	computeChecksum,
 	isStorageNotFoundError,
+	wholeBodyPart,
 } from "../storage.js";
 
 const gzipAsync = promisify(gzip);
@@ -136,42 +138,23 @@ export const createFilesystemStorageService = (
 			.catch(() => false);
 	};
 
-	const retrieveBodyPart: StorageService["retrieveBodyPart"] = async (
-		accountConfigId,
-		accountId,
-		messageId,
-		partPath,
-	) => {
-		const key = buildBodyPartKey(
-			accountConfigId,
-			accountId,
-			messageId,
-			partPath,
-		);
-		const fullPath = join(basePath, key);
-		const buffer = await readFile(fullPath).catch((error: unknown) => {
-			if (isStorageNotFoundError(error)) return null;
-			throw error;
-		});
-		if (!buffer) return null;
-		return buffer[0] === 0x1f && buffer[1] === 0x8b
-			? gunzipSync(buffer)
-			: buffer;
-	};
-
 	const retrieveBodyPartWithin: StorageService["retrieveBodyPartWithin"] =
 		async (accountConfigId, accountId, messageId, partPath, maxBytes) => {
-			const fullPath = join(
-				basePath,
-				buildBodyPartKey(accountConfigId, accountId, messageId, partPath),
+			const key = buildBodyPartKey(
+				accountConfigId,
+				accountId,
+				messageId,
+				partPath,
 			);
-			const file = await stat(fullPath).catch((error: unknown) => {
+			// `end` is inclusive, so the read stops one byte past the limit.
+			const buffer = await readAll(
+				createReadStream(join(basePath, key), { end: maxBytes }),
+			).catch((error: unknown) => {
 				if (isStorageNotFoundError(error)) return null;
 				throw error;
 			});
-			if (!file) return { state: "Missing" };
-			if (file.size > maxBytes) return { state: "TooLarge" };
-			const buffer = await readFile(fullPath);
+			if (!buffer) return { state: "Missing" };
+			if (buffer.byteLength > maxBytes) return { state: "TooLarge" };
 			const content =
 				buffer[0] === 0x1f && buffer[1] === 0x8b
 					? gunzipWithin(buffer, maxBytes)
@@ -472,7 +455,7 @@ export const createFilesystemStorageService = (
 		storeMessageBody,
 		storeBodyPart,
 		bodyPartExists,
-		retrieveBodyPart,
+		retrieveBodyPart: wholeBodyPart(retrieveBodyPartWithin),
 		retrieveBodyPartWithin,
 		storeOutboxAttachment,
 		listOutboxAttachments,

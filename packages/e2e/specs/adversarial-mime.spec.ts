@@ -151,4 +151,47 @@ test.describe("Adversarial MIME read back through reader", () => {
 			await page.close();
 		});
 	}
+
+	// Last, because it takes the message out of the inbox the tests above read.
+	test("a mail with only HTML gives its text, and its links open it before and after a move and in Trash", async () => {
+		test.setTimeout(240_000);
+		const { subject, bodyContains } =
+			EXPECTATIONS["08-alternative-empty-text.eml"];
+		const messageId = await api.messageIdForSubject(run.inboxId, subject);
+		const page = await context.newPage();
+		const expectLinkOpens = async (link: string): Promise<void> => {
+			await page.goto("about:blank");
+			await page.goto(link);
+			await expect
+				.poll(() => renderedText(page), { timeout: 60_000 })
+				.toContain(bodyContains);
+		};
+
+		const read = await api.getMessageText(messageId);
+		expect(read.source).toBe("Html");
+		expect(read.text).toContain(bodyContains);
+		expect(read.text).not.toContain("<");
+		await expectLinkOpens(read.link);
+
+		const folder = await api.createSettledMailbox(run.accountId, "Linked");
+		const moved = await api.moveMessages([messageId], folder.mailboxId);
+		expect(moved.messages).toEqual([
+			{ messageId, mailboxId: run.inboxId, link: read.link },
+		]);
+		await expectLinkOpens(read.link);
+
+		const deleted = await api.deleteMessages([messageId]);
+		expect(deleted.messages).toEqual([
+			{
+				messageId,
+				mailboxId: folder.mailboxId,
+				link: expect.stringContaining(messageId),
+			},
+		]);
+		for (const { link } of deleted.messages ?? []) {
+			await expectLinkOpens(link);
+		}
+		await expectLinkOpens(read.link);
+		await page.close();
+	});
 });
