@@ -5,8 +5,8 @@ import { execFileSync } from "node:child_process";
 import { readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import multiSemanticRelease from "@anolilab/multi-semantic-release";
 import { GENERATED_PACKAGES } from "./lib/generated-packages.mjs";
-import { releasePackages } from "./lib/release-packages.mjs";
 
 const repoRoot = join(dirname(fileURLToPath(import.meta.url)), "..");
 const dryRun = process.argv.includes("--dry-run");
@@ -146,16 +146,38 @@ const withDryRunBranch = async (fn) => {
 	}
 };
 
+const plugins = [
+	[
+		"@semantic-release/commit-analyzer",
+		{
+			preset: "conventionalcommits",
+			releaseRules: [
+				{ breaking: true, release: "major" },
+				{ type: "feat", release: "minor" },
+				{ type: "*", release: "patch" },
+				{ type: "test", release: false },
+				{ type: "docs", release: false },
+			],
+		},
+	],
+	...(dryRun ? [] : ["@semantic-release/npm"]),
+];
+
 const release = async ({ paths, rootFiles, branch, env }) =>
-	await releasePackages({
+	await multiSemanticRelease(
 		paths,
-		cwd: repoRoot,
-		env,
-		dryRun,
-		branches: [branch],
-		rootFiles,
-		...(dryRun ? { repositoryUrl: pathToFileURL(repoRoot).href } : {}),
-	});
+		{
+			plugins,
+			...(dryRun ? { repositoryUrl: pathToFileURL(repoRoot).href } : {}),
+		},
+		{ cwd: repoRoot, env },
+		{
+			dryRun,
+			branches: [branch],
+			deps: { bump: "override" },
+			rootFiles,
+		},
+	);
 
 const manifestPaths = (dirs) => dirs.map((dir) => join(dir, "package.json"));
 
@@ -198,8 +220,6 @@ if (dryRun) {
 	run("node", ["--test", "npm-scripts/lib/publish-closure.test.mjs"], {
 		stdio: "inherit",
 	});
-	console.log("\nBroken publish repair...\n");
-	run("node", ["npm-scripts/check-publish-repair.mjs"], { stdio: "inherit" });
 	console.log("\nConsumer typecheck acceptance...\n");
 	run("node", ["npm-scripts/check-consumer-typecheck.mjs"], {
 		stdio: "inherit",

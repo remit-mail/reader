@@ -6,6 +6,7 @@ import {
 	registerAccountReadTools,
 	registerAccountTools,
 } from "./account-tools.js";
+import { withReadableRefusals } from "./api-refusal.js";
 import {
 	MCP_ACCOUNT_SCOPE,
 	MCP_ACTIONS_SCOPE,
@@ -131,13 +132,19 @@ const buildServer = (
 		registerAccountTools(server, deps, principal.userId);
 	}
 	if (principal.scopes.includes(MCP_CALENDAR_SCOPE)) {
-		registerCalendarTools(server, deps.calendarClient(principal.userId));
+		registerCalendarTools(
+			server,
+			withReadableRefusals(deps.calendarClient(principal.userId)),
+		);
 	}
 	if (principal.scopes.includes(MCP_SEND_SCOPE)) {
 		registerMailTools(server, deps, deriveAccountConfigId(principal.userId));
 	}
 	if (principal.scopes.includes(MCP_OPERATOR_SCOPE) && isOperator) {
-		registerOperatorTools(server, deps.operatorClient(principal.userId));
+		registerOperatorTools(
+			server,
+			withReadableRefusals(deps.operatorClient(principal.userId)),
+		);
 	}
 	return server;
 };

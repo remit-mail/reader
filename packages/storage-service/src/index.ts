@@ -43,6 +43,7 @@ export {
 	isStorageNotFoundError,
 	MATERIALIZED_SENTINEL_PART_PATH,
 	MATERIALIZED_SENTINEL_V2_PART_PATH,
+	MATERIALIZED_SENTINEL_V3_PART_PATH,
 	type MessageObjectKeys,
 	messageObjectKeysOf,
 	type OutboxAttachmentListItem,
