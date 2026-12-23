@@ -669,7 +669,7 @@ describe("splitting a series that repeats a fixed number of times", () => {
 	}
 
 	it("doesn't count a date that was added", async () => {
-		const added = "2026-10-12T09:00:00Z";
+		const shown = [12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24];
 		const icalData = twelveFromThe13th("RDATE:20261012T090000Z");
 
 		for (const day of [13, 17]) {
@@ -680,11 +680,13 @@ describe("splitting a series that repeats a fixed number of times", () => {
 				{ summary: "Renamed" },
 			);
 			assert.ok(split.ok && split.value.kind === "Split");
-			const head = await starts(split.value.icalData);
-			const tail = await starts(split.value.following);
 			assert.deepEqual(
-				[head.length, head[0], tail.length, tail[0], tail.at(-1)],
-				[day - 12, added, 25 - day, october(day), october(24)],
+				await starts(split.value.icalData),
+				shown.filter((date) => date < day).map(october),
+			);
+			assert.deepEqual(
+				await starts(split.value.following),
+				shown.filter((date) => date >= day).map(october),
 			);
 		}
 	});

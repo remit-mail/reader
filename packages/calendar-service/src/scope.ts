@@ -257,17 +257,17 @@ const untilBefore = (slot: ICAL.Time): ICAL.Time => {
 };
 
 /**
- * How many dates the rule gives before an occurrence. COUNT counts a date that
- * was taken out too, and doesn't count one that an RDATE adds.
+ * How many dates the rule gives before a split. COUNT counts a date that was
+ * taken out too, and doesn't count one that an RDATE adds. It is 0 for a rule
+ * without a COUNT, which is not walked.
  */
 const ruleDatesBefore = (
 	calendar: ParsedCalendar,
 	collectionTimezone: string,
-	occurrence: FoundOccurrence,
+	splitMs: number,
 ): number => {
 	const shape = seriesShape(calendar.master);
 	if (!shape?.rule?.count) return 0;
-	const splitMs = Date.parse(occurrence.slotUtc);
 	return ruleSlots(
 		shape,
 		collectionTimezone,
@@ -972,7 +972,7 @@ const scopedUpdate = async (
 	const before = (slotMs: number) => slotMs < splitMs;
 	const fromHere = (slotMs: number) => slotMs >= splitMs;
 
-	const datesBefore = ruleDatesBefore(calendar, collectionTimezone, occurrence);
+	const datesBefore = ruleDatesBefore(calendar, collectionTimezone, splitMs);
 	truncateRule(calendar.master, occurrence, datesBefore);
 	keepOverrides(calendar, collectionTimezone, before);
 	keepDateValues(calendar.master, "rdate", collectionTimezone, before);
@@ -1046,7 +1046,7 @@ const scopedDelete = async (
 		truncateRule(
 			calendar.master,
 			occurrence,
-			ruleDatesBefore(calendar, collectionTimezone, occurrence),
+			ruleDatesBefore(calendar, collectionTimezone, splitMs),
 		);
 		keepOverrides(calendar, collectionTimezone, before);
 		keepDateValues(calendar.master, "rdate", collectionTimezone, before);
