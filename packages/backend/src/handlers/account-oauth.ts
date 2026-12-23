@@ -348,7 +348,8 @@ export const microsoftOAuthCallback: PublicOperationHandler<"sync"> = async (
 	let accountId: string;
 
 	if (existing) {
-		// Reconnect: update the stored token and clear any reauth_required state
+		// Reconnect: update the stored token with the servers it is for, and clear
+		// any reauth_required state
 		const updated = await account.update(
 			existing.accountId,
 			{
@@ -356,6 +357,14 @@ export const microsoftOAuthCallback: PublicOperationHandler<"sync"> = async (
 				oauthTokenUpdatedAt,
 				syncedServices: services,
 				grantedScopes,
+				imapHost: imapServer.host,
+				imapPort: imapServer.port,
+				imapTls: imapServer.tls,
+				imapStartTls: imapServer.startTls,
+				smtpHost: smtpServer.host,
+				smtpPort: smtpServer.port,
+				smtpTls: smtpServer.tls,
+				smtpStartTls: smtpServer.startTls,
 				connectionState: ConnectionState.NotAuthenticated,
 			},
 			["lastError"] as never,

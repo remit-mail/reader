@@ -601,11 +601,11 @@ model UpdateAccountInput {
   @doc("Display name")
   displayName?: string;
 
-  @doc("Account password (only if changing)")
+  @doc("Account password. Needed when it changes, and with another mail server: another host, port or TLS setting. Refused with 400 `account_password_required` without it, and then nothing is saved. A new SMTP server uses it too, unless `smtpPassword` is given.")
   @secret
   password?: string;
 
-  @doc("IMAP server hostname")
+  @doc("IMAP server hostname. Another server needs `password` with it. Refused with 400 on an account that signs in with a provider.")
   imapHost?: string;
 
   @doc("IMAP server port")
@@ -622,7 +622,7 @@ model UpdateAccountInput {
   @doc("Whether SMTP sending is enabled for this account. When omitted, the server enables sending if an SMTP host is supplied here or already stored.")
   smtpEnabled?: boolean;
 
-  @doc("SMTP server hostname")
+  @doc("SMTP server hostname. Another server needs `password` or `smtpPassword` with it. Refused with 400 on an account that signs in with a provider. When the account has no SMTP server and this is its IMAP host with `imap.` replaced by `smtp.`, a call without a password and without `smtpEnabled: true` is not refused, and the account stays without one.")
   smtpHost?: string;
 
   @doc("SMTP server port")
@@ -639,7 +639,7 @@ model UpdateAccountInput {
   @doc("SMTP username")
   smtpUsername?: string;
 
-  @doc("SMTP password (only if changing)")
+  @doc("SMTP password, if it is another one than the account password. Needed when it changes, and with another SMTP server when `password` is not given.")
   @secret
   smtpPassword?: string;
 

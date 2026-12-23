@@ -37,6 +37,8 @@ import type {
 	SpamPipeline,
 } from "@remit/data-ports";
 import type { ClassificationDeploymentDefault } from "@remit/data-ports/classification-presets";
+import { ConflictError } from "@remit/data-ports/errors";
+import { ConnectionState } from "@remit/domain-enums";
 import { logger } from "@remit/logger";
 import {
 	BodySyncQueueService,
@@ -58,6 +60,7 @@ import {
 	type SpamConfig,
 	SpamReportService,
 	SyncWarningService,
+	shownConnection,
 } from "@remit/mailbox-service";
 import { buildFilterConfig } from "@remit/mailbox-service/filter-config";
 import {
@@ -287,6 +290,14 @@ export const passwordConnectionScope =
 	(accountService, secretsService) =>
 	async (accountId) => {
 		const account = await accountService.get(accountId);
+		if (
+			shownConnection(account).connectionState ===
+			ConnectionState.CredentialsMissing
+		) {
+			throw new ConflictError(
+				"This account needs its password before its mail can be opened. Enter it in Settings → Accounts.",
+			);
+		}
 		if (!account.passwordHash) {
 			throw new Error(
 				`Account ${accountId} has no passwordHash — OAuth accounts cannot use this connection path`,

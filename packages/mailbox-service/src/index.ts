@@ -13,6 +13,7 @@ export {
 	type MissingCredential,
 	resolveConnectionCredentials,
 	type StoredCredentialFields,
+	shownConnection,
 } from "./account-credentials.js";
 export {
 	hasChildren,

@@ -1,4 +1,5 @@
 import type { AccountItem } from "@remit/data-ports";
+import { PASSWORD_NEEDED_TO_SEND } from "@remit/mailbox-service/account-credentials";
 import {
 	deserializeEncryptedPayload,
 	type SecretsService,
@@ -43,7 +44,8 @@ export type SmtpCredentials =
  * credentials for IMAP and SMTP (issue #163).
  *
  * - `smtpEnabled` false => account isn't configured for sending (RFC 032 Tier 2:
- *   the explicit marker, not inferred from `smtpHost` presence).
+ *   the explicit marker, not inferred from `smtpHost` presence). An account
+ *   without an `smtpHost` has no server to send to either.
  * - Missing smtpPasswordHash => fall back to passwordHash (the IMAP secret).
  * - Empty smtpUsername => fall back to username (the IMAP login).
  *
@@ -56,11 +58,11 @@ export const resolveSmtpConfig = async (
 	secrets: Pick<SecretsService, "decrypt">,
 	credentials?: SmtpCredentials,
 ): Promise<ResolvedSmtpConfig> => {
-	if (!account.smtpEnabled) {
+	if (!account.smtpEnabled || !account.smtpHost) {
 		return { ok: false, reason: "SMTP not configured for this account" };
 	}
 
-	const smtpHost = account.smtpHost ?? "";
+	const smtpHost = account.smtpHost;
 	const smtpPort = account.smtpPort ?? 587;
 	const smtpUser = account.smtpUsername || account.username;
 
@@ -86,7 +88,7 @@ export const resolveSmtpConfig = async (
 	// IMAP password and must NOT override an account's separate SMTP password.
 	const passwordHash = account.smtpPasswordHash ?? account.passwordHash;
 	if (!passwordHash) {
-		return { ok: false, reason: "No password configured for this account" };
+		return { ok: false, reason: PASSWORD_NEEDED_TO_SEND };
 	}
 	const smtpPassword = await secrets.decrypt(
 		deserializeEncryptedPayload(JSON.parse(passwordHash)),

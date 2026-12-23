@@ -17,6 +17,7 @@ import { SyncPhase } from "@remit/domain-enums";
 import type { Logger } from "@remit/logger";
 import {
 	type AdoptLabelFolderDeps,
+	hasStoredCredential,
 	MailboxQueueService,
 	MailboxSyncService,
 	type MailCredentials,
@@ -153,8 +154,12 @@ export const syncMailboxes = async (
 		},
 	);
 	if (!ran) {
+		// An account that waits for its credential has nothing to sync, and its
+		// connection state says so. That is no failed sync.
 		await accountService.update(accountId, {
-			syncPhase: SyncPhase.error,
+			syncPhase: hasStoredCredential(account)
+				? SyncPhase.error
+				: SyncPhase.complete,
 			syncRequestedAt: event.timestamp,
 		});
 	}

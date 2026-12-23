@@ -21,6 +21,8 @@ import {
 // ever calls resolveConnectionCredentials.
 import {
 	type AccountCredentialsDeps,
+	hasStoredCredential,
+	PASSWORD_NEEDED_TO_SEND,
 	resolveConnectionCredentials,
 } from "@remit/mailbox-service/account-credentials";
 import {
@@ -398,12 +400,23 @@ const sendQueued = async (
 	if (!resolved.ok) {
 		// `blocked` is distinct from `failed`: no auto-retry — the user has to
 		// reconfigure the account first (issue #192).
-		await ports.outboxMessage.updateIfUnchanged(accountConfigId, outbox, {
-			status: OutboxMessageStatus.blocked,
-			lastError: resolved.reason,
-		});
+		const blocked = await ports.outboxMessage.updateIfUnchanged(
+			accountConfigId,
+			outbox,
+			{ status: OutboxMessageStatus.blocked, lastError: resolved.reason },
+		);
 		log.error({ accountId, reason: resolved.reason }, "SMTP not configured");
-		return;
+		if (!blocked || resolved.reason !== PASSWORD_NEEDED_TO_SEND) return;
+		// Saving the password sends the messages that are `blocked` by then. A
+		// password saved right before this write has not seen this one.
+		if (!hasStoredCredential(await ports.account.get(accountId))) return;
+		await ports.outboxMessage.updateIfUnchanged(accountConfigId, blocked, {
+			status: OutboxMessageStatus.queued,
+			lastError: null,
+		});
+		throw new Error(
+			`The password of account ${accountId} was saved during this send`,
+		);
 	}
 	const smtpConfig = { ...resolved.config, getSocket: ctx.getSocket };
 

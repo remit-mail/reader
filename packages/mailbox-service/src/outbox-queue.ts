@@ -17,6 +17,7 @@ import {
 } from "@remit/data-ports/errors";
 import { bareMessageId, base36uuid } from "@remit/data-ports/id";
 import { AccountService, OutboxMessageStatus } from "@remit/domain-enums";
+import { PASSWORD_NEEDED_TO_SEND } from "./account-credentials.js";
 import type { OutboxAttachmentService } from "./outbox-attachment.js";
 import { isOpenForWork } from "./outbox-status.js";
 
@@ -453,6 +454,26 @@ export class OutboxQueueService {
 		);
 
 		return ordered;
+	};
+
+	/** Order the send of every message that waits for the account's password. */
+	sendWaitingForPassword = async (accountId: string): Promise<void> => {
+		let continuationToken: string | undefined;
+		do {
+			const page = await this.outboxMessageService.listByAccount(accountId, {
+				continuationToken,
+			});
+			const waiting = page.items.filter(
+				(message) =>
+					message.status === OutboxMessageStatus.blocked &&
+					message.lastError === PASSWORD_NEEDED_TO_SEND,
+			);
+			for (const message of waiting) {
+				await this.enqueueSend(message);
+				await this.markQueued(message);
+			}
+			continuationToken = page.continuationToken;
+		} while (continuationToken);
 	};
 
 	createAndSend = async (
