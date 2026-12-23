@@ -299,6 +299,13 @@ const placementTerms = (expected: PlacementPredicate): SQL[] => {
 	if (expected.uid !== undefined) {
 		terms.push(eq(messageTable.uid, expected.uid));
 	}
+	if (expected.originalMailboxId !== undefined) {
+		terms.push(
+			expected.originalMailboxId === null
+				? isNull(messageTable.originalMailboxId)
+				: eq(messageTable.originalMailboxId, expected.originalMailboxId),
+		);
+	}
 	return terms;
 };
 
@@ -1081,6 +1088,18 @@ export class DrizzleMessageRepository implements IMessageRepository {
 			.from(messageTable)
 			.where(eq(messageTable.mailboxId, mailboxId))
 			.orderBy(asc(messageTable.uid), asc(messageTable.messageId));
+		return rows.map(toMessageItem);
+	}
+
+	async listAllInOrLeaving(mailboxId: string): Promise<MessageItem[]> {
+		// One OR over both halves reads every message; each half has an index.
+		const rows = await unionAll(
+			this.db
+				.select()
+				.from(messageTable)
+				.where(eq(messageTable.mailboxId, mailboxId)),
+			this.db.select().from(messageTable).where(isLeaving(mailboxId)),
+		);
 		return rows.map(toMessageItem);
 	}
 

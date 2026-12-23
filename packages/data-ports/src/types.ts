@@ -658,6 +658,11 @@ export type PlacementPredicate = {
 	abandonedMutation?: MessageItem["abandonedMutation"];
 	mailboxId?: string;
 	uid?: number;
+	/**
+	 * Where the last move took the mail from, `null` for none. A move that gave
+	 * up leaves its source here.
+	 */
+	originalMailboxId?: string | null;
 };
 
 /**
