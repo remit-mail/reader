@@ -11,12 +11,27 @@ import {
 	buildListThreadsOptions,
 	buildSearchThreadsOptions,
 	dedupeThreadMessages,
-	executeThreadSearch,
+	executeThreadSearch as executeThreadSearchFor,
 	type ThreadSearchClient,
+	type ThreadSearchParams,
 } from "./thread.js";
 
 const ACCOUNT = "cfg-1";
 const MAILBOX = "mbx-inbox";
+
+const executeThreadSearch = (
+	client: ThreadSearchClient,
+	accountConfigId: string,
+	mailboxId: string,
+	params: ThreadSearchParams,
+) =>
+	executeThreadSearchFor(
+		client,
+		accountConfigId,
+		mailboxId,
+		params,
+		"https://reader.test",
+	);
 
 type Row = {
 	threadMessageId: string;
@@ -33,6 +48,10 @@ const row = (
 ): Row => ({ threadMessageId, messageIdHeader, sentDate, createdAt });
 
 const ownership = {
+	accountSetting: { listByAccountConfig: async () => [] },
+	mailboxSpecialUse: {
+		findTrashMailboxIds: async () => [],
+	},
 	account: {
 		listAllByAccountConfig: async () =>
 			[{ accountId: "account-1" }] as AccountItem[],

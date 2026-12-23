@@ -5,15 +5,15 @@ import {
 	MailboxSpecialUse,
 } from "@remit/domain-enums";
 import {
-	type AccountSettingNameValue,
-	composeSettingName,
-	SETTING_NAME_SEPARATOR,
-} from "./account-settings.js";
-import {
 	type MailboxNameCandidate,
 	mailboxLeafName,
 	resolveMailboxByLeafName,
 } from "./mailbox-name.js";
+import {
+	type AccountSettingNameValue,
+	composeSettingName,
+	SETTING_NAME_SEPARATOR,
+} from "./setting-name.js";
 
 export type CanonicalMailboxRoleValue =
 	(typeof CanonicalMailboxRole)[keyof typeof CanonicalMailboxRole];

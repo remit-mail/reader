@@ -1,5 +1,6 @@
 import type { JunkRoleMailboxes, RoleResolution } from "../folder-role.js";
 import type {
+	AccountSettingItem,
 	MailboxSpecialUseItem,
 	MailboxSpecialUseValue,
 } from "../types.js";
@@ -41,6 +42,14 @@ export interface IMailboxSpecialUseRepository {
 	resolveTrashRole(
 		accountId: string,
 	): Promise<RoleResolution<{ mailboxId: string; fullPath: string }>>;
+	/**
+	 * The Trash folders of some accounts, given the settings of their config, in a
+	 * fixed number of reads.
+	 */
+	findTrashMailboxIds(
+		accountIds: readonly string[],
+		settings: readonly AccountSettingItem[],
+	): Promise<string[]>;
 	findArchiveMailbox(
 		accountId: string,
 	): Promise<{ mailboxId: string; fullPath: string } | null>;

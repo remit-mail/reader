@@ -121,6 +121,36 @@ const ENQUEUE_FAILED_MESSAGE =
 const MOVED_WHILE_EDITING_MESSAGE =
 	"This message started sending while it was being edited, so the change was not saved. Open the Outbox to see where it stands.";
 
+const MAY_HAVE_ARRIVED_MESSAGE =
+	"This message may already have arrived, so it was not changed or sent again.";
+
+const ASK_THE_PERSON_MESSAGE =
+	"Ask the person it is from: they can edit and send it from the Outbox in the app. Do not write it again as a new message unless they ask for that.";
+
+/**
+ * What to do with an `unfiled` message. The app shows its reason beside the
+ * buttons that edit it and send it again. A caller that has not shown it asks
+ * for a refusal, decided on the same read its write is conditional on, so a
+ * delivery that settles in between is refused too.
+ */
+type MayHaveArrived = "Send" | "Refuse";
+
+const refuseIfItMayHaveArrived = (
+	message: OutboxMessageItem,
+	mayHaveArrived: MayHaveArrived,
+): void => {
+	if (
+		message.status !== OutboxMessageStatus.unfiled ||
+		mayHaveArrived === "Send"
+	)
+		return;
+	throw new ConflictError(
+		[MAY_HAVE_ARRIVED_MESSAGE, message.lastError, ASK_THE_PERSON_MESSAGE]
+			.filter(Boolean)
+			.join(" "),
+	);
+};
+
 const MOVED_WHILE_SENDING_MESSAGE =
 	"This message already left the queue and cannot be sent again. Open the Outbox to see where it stands.";
 
@@ -206,6 +236,7 @@ export class OutboxQueueService {
 		accountConfigId: string,
 		outboxMessageId: string,
 		input: UpdateDraftInput,
+		mayHaveArrived: MayHaveArrived = "Send",
 	): Promise<OutboxMessageItem> => {
 		const existing = await this.outboxMessageService.get(
 			accountConfigId,
@@ -217,6 +248,7 @@ export class OutboxQueueService {
 				`This message is already ${existing.status} and can no longer be edited as a draft. Start a new message to change it.`,
 			);
 		}
+		refuseIfItMayHaveArrived(existing, mayHaveArrived);
 
 		// Editing a settled failure returns the row to `draft`: it is no longer the
 		// message that failed, and the Outbox renders a `failed` row with its
@@ -267,6 +299,7 @@ export class OutboxQueueService {
 	send = async (
 		accountConfigId: string,
 		outboxMessageId: string,
+		mayHaveArrived: MayHaveArrived = "Send",
 	): Promise<OutboxMessageItem> => {
 		const existing = await this.outboxMessageService.get(
 			accountConfigId,
@@ -278,6 +311,7 @@ export class OutboxQueueService {
 				`This message is already ${existing.status} and cannot be sent again. Open the Outbox to see where it stands.`,
 			);
 		}
+		refuseIfItMayHaveArrived(existing, mayHaveArrived);
 
 		if (hasNowhereToGo(existing)) {
 			throw new BadRequestError(NO_RECIPIENT_MESSAGE);

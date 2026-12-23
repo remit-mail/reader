@@ -207,10 +207,12 @@ describe("the read tools behind mail:read", () => {
 			"classifier_stats",
 			"get_export",
 			"get_message",
+			"get_outbox_message",
 			"get_raw_message",
 			"get_thread",
 			"list_labels",
 			"list_mailboxes",
+			"list_outbox_messages",
 			"list_quarantine",
 			"list_threads",
 			"list_vip_suggestions",
@@ -449,15 +451,17 @@ describe("oversized MCP requests", () => {
 			const response = await handler(
 				new Request("https://mcp.remit.test/mcp", {
 					method: "POST",
-					headers: declared ? { "content-length": "7056045" } : {},
+					headers: {
+						"content-type": "application/json",
+						accept: "application/json, text/event-stream",
+						...(declared && { "content-length": "7056045" }),
+					},
 					body: declared ? "{}" : new Uint8Array(7056045),
 				}),
 			);
 			assert.equal(response.status, 413);
-			assert.deepEqual(await response.json(), {
-				error: "payload_too_large",
-				message: "Request body exceeds the maximum of 7056044 bytes",
-			});
+			const { error } = (await response.json()) as RpcBody;
+			assert.match(error?.message ?? "", /must not exceed 7056044 bytes/);
 		});
 	}
 });

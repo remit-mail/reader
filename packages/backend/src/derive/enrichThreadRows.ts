@@ -1,6 +1,7 @@
 import type { ThreadMessageResponse } from "@remit/api-openapi-types";
 import {
 	type AccountItem,
+	type AccountSettingItem,
 	type AddressItem,
 	type LabelItem,
 	type MailboxItem,
@@ -19,6 +20,7 @@ import {
 } from "@remit/domain-enums";
 import { deriveAutoMoved } from "./autoMoved.js";
 import { deriveMuted } from "./deriveMuted.js";
+import { type MessageLinkClient, messageLinker } from "./messageLink.js";
 import { deriveSenderTrust } from "./senderTrust.js";
 
 /**
@@ -26,7 +28,7 @@ import { deriveSenderTrust } from "./senderTrust.js";
  * structurally so unit tests can pass an in-memory fake without standing up
  * DynamoDB.
  */
-export interface EnrichClient {
+export interface EnrichClient extends MessageLinkClient {
 	message: {
 		get(messageIds: string[]): Promise<MessageItem[]>;
 	};
@@ -53,12 +55,14 @@ export interface EnrichClient {
 const toResponse = (
 	item: ThreadMessageItem,
 	accountId: string,
+	link: string,
 ): ThreadMessageResponse => ({
 	threadMessageId: item.threadMessageId,
 	threadId: item.threadId,
 	messageId: item.messageId,
 	accountConfigId: item.accountConfigId,
 	accountId,
+	link,
 	mailboxId: item.mailboxId,
 	fromEmail: item.fromEmail,
 	fromName: item.fromName,
@@ -132,6 +136,7 @@ export interface KnownToCaller {
 	labels?: Promise<LabelItem[]>;
 	/** Covers the mailbox of every row. */
 	accountIdByMailboxId?: ReadonlyMap<string, string>;
+	settings?: AccountSettingItem[];
 }
 
 const resolveMailboxAccounts = async (
@@ -187,13 +192,14 @@ export const enrichThreadRows = async (
 	rows: ThreadMessageItem[],
 	client: EnrichClient,
 	accountConfigId: string,
+	publicOrigin: string,
 	known: KnownToCaller = {},
 ) => {
 	if (rows.length === 0) return [];
 
 	const plan = planBatchFetch(rows);
 
-	const [messages, addresses, messageLabels, labels, accountIdByMailboxId] =
+	const [messages, addresses, messageLabels, labels, owners, settings] =
 		await Promise.all([
 			plan.messageIds.length ? client.message.get(plan.messageIds) : [],
 			plan.addressIds.length
@@ -203,7 +209,16 @@ export const enrichThreadRows = async (
 			known.labels ?? client.label.listByAccountConfig(accountConfigId),
 			known.accountIdByMailboxId ??
 				resolveMailboxAccounts(client, accountConfigId, plan.mailboxIds),
+			known.settings ??
+				client.accountSetting.listByAccountConfig(accountConfigId),
 		]);
+	const accountIds = plan.mailboxIds.flatMap((id) => owners.get(id) ?? []);
+	const linkTo = await messageLinker(
+		client,
+		publicOrigin,
+		[...new Set(accountIds)],
+		settings,
+	);
 
 	const labelById = new Map(labels.map((label) => [label.labelId, label]));
 	const labelsByMessageId = new Map<
@@ -262,13 +277,13 @@ export const enrichThreadRows = async (
 	);
 
 	return rows.map((row) => {
-		const accountId = accountIdByMailboxId.get(row.mailboxId);
+		const accountId = owners.get(row.mailboxId);
 		if (!accountId) {
 			throw new Error(
 				`Thread row ${row.threadMessageId} names mailbox ${row.mailboxId}, which no account of ${accountConfigId} owns`,
 			);
 		}
-		const base = toResponse(row, accountId);
+		const base = toResponse(row, accountId, linkTo(row));
 		const authenticity = authenticityByMessageId.get(row.messageId);
 		const autoMoved = autoMovedByMessageId.get(row.messageId);
 		const spamReport = spamReportByMessageId.get(row.messageId);

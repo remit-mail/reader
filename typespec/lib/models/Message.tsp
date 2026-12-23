@@ -405,6 +405,9 @@ model MessageSummaryResponse {
     | "spamCleared"
   >;
 
+  @doc("Opens this message in the app, whichever folder it moves to later. Absent while the message is in no conversation yet, because the app opens a message inside its conversation.")
+  link?: string;
+
   @doc("Present only when Remit auto-moved this message on body-sync. Absent means the message was not auto-moved by Remit.")
   autoMoved?: AutoMovedInfo;
 
@@ -478,6 +481,28 @@ model RawMessageResponse {
   raw: string;
 }
 
+@doc("Which part of a message its text comes from. `None` when the message has no text, such as one with only attachments.")
+enum MessageTextSource {
+  Plain: "Plain",
+  Html: "Html",
+  None: "None",
+}
+
+@doc("The whole text of a message, for reading it outside a browser.")
+model MessageTextResponse {
+  @doc("The message the text belongs to")
+  messageId: UUID;
+
+  @doc("Opens this message in the app, whichever folder it moves to later. Absent while the message is in no conversation.")
+  link?: string;
+
+  @doc("`Plain` when the sender wrote plain text, `Html` when the text is made from the HTML.")
+  source: MessageTextSource;
+
+  @doc("The text, never cut short. Empty when `source` is `None`.")
+  text: string;
+}
+
 // ============================================
 // API Input Models
 // ============================================
@@ -517,6 +542,18 @@ model MoveMessagesInput {
   expectedMailboxId?: UUID;
 }
 
+@doc("One message a bulk call moved, with the folder it was in before.")
+model BulkMessageOutcome {
+  @doc("The message that moved")
+  messageId: UUID;
+
+  @doc("The folder the message was in before the call. An undo moves it back here. The destination itself when the message was there already.")
+  mailboxId: UUID;
+
+  @doc("Opens this message in the app, whichever folder it moves to later. Absent while the message is in no conversation.")
+  link?: string;
+}
+
 @doc("Bulk operation result for message operations")
 model MessageBulkOperationResult {
   @doc("Number of items accepted for processing")
@@ -525,6 +562,12 @@ model MessageBulkOperationResult {
   @doc("Number of items rejected before processing")
   @failureCount
   failureCount: int32;
+
+  @doc("The messages that `moveMessages` moved, or `deleteMessages` moved to Trash. Absent from every other call, and when messages were erased.")
+  messages?: BulkMessageOutcome[];
+
+  @doc("Messages that `moveMessages` or `deleteMessages` accepted and that the mail server only gets later: the change failed on the way out, and so did putting the message back. They count as accepted, because the server sends the change again by itself after about an hour. Absent when there are none.")
+  delayedMessageIds?: UUID[];
 }
 
 @doc("One message's failure reason within a report-spam or not-spam bulk call.")

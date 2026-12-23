@@ -275,6 +275,20 @@ export class DrizzleCalendarStore implements ICalendarStore {
 						.set({ ...write.patch, updatedAt: now })
 						.where(this.collection(write.accountConfigId, write.calendarId)),
 				];
+			case "RequireSubscription":
+				// NULL is refused by the NOT NULL column, which fails the batch. A
+				// collection that is gone matches no row and leaves nothing to write to.
+				return [
+					this.db
+						.update(calendarTable)
+						.set({
+							syncSequence: sql`iif(${and(
+								eq(calendarTable.createdAt, write.createdAt),
+								eq(calendarTable.subscriptionEnabled, true),
+							)}, ${calendarTable.syncSequence}, null)`,
+						})
+						.where(this.collection(write.accountConfigId, write.calendarId)),
+				];
 			case "DeleteCollection":
 				return [
 					this.db

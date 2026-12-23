@@ -504,7 +504,7 @@ export const registerReadTools = (
 	server.registerTool(
 		"get_message",
 		{
-			description: `Read one message: envelope, flags, attachment metadata, its plain-text body up to ${MAX_BODY_BYTES / 1024} KB, and ${PLACEMENT_FIELDS}. \`reply\` holds the inReplyTo and references to pass to create_outbox_message to reply in this message's thread.`,
+			description: `Read one message: envelope, flags, attachment metadata, its plain-text body up to ${MAX_BODY_BYTES / 1024} KB, and ${PLACEMENT_FIELDS}. \`reply\` holds the inReplyTo and references to pass to create_outbox_message to reply in this message's thread; create_message_draft fills them in for you, with the quote.`,
 			inputSchema: {
 				messageId: z.string().min(1).describe("Message to read"),
 			},

@@ -189,6 +189,7 @@ export const buildInboxMailboxMap = async (
 	starredMailboxIds: Set<string>;
 	searchMailboxIds: Set<string>;
 	virtualCopyMailboxIds: Set<string>;
+	settings: AccountSettingItem[];
 }> => {
 	const [accounts, settings] = await Promise.all([
 		client.account.listMailSourcesByAccountConfig(accountConfigId),
@@ -235,6 +236,7 @@ export const buildInboxMailboxMap = async (
 		starredMailboxIds,
 		searchMailboxIds,
 		virtualCopyMailboxIds,
+		settings,
 	};
 };
 
@@ -502,6 +504,7 @@ export const executeUnifiedThreadListing = async (
 	client: UnifiedThreadClient,
 	accountConfigId: string,
 	params: UnifiedThreadParams,
+	publicOrigin: string,
 ): Promise<ThreadSearchResponse> => {
 	const searching =
 		params.searchText !== undefined && params.searchText.length > 0;
@@ -514,6 +517,7 @@ export const executeUnifiedThreadListing = async (
 		starredMailboxIds: everyStarredMailboxId,
 		searchMailboxIds: everySearchMailboxId,
 		virtualCopyMailboxIds,
+		settings,
 	} = await buildInboxMailboxMap(accountConfigId, client);
 
 	// A label matches the mail in its folders and the mail it was applied to,
@@ -600,10 +604,13 @@ export const executeUnifiedThreadListing = async (
 				)
 			: result.items;
 
-		response.items = await enrichThreadRows(rows, client, accountConfigId, {
-			labels,
-			accountIdByMailboxId: mailboxIdToAccountId,
-		});
+		response.items = await enrichThreadRows(
+			rows,
+			client,
+			accountConfigId,
+			publicOrigin,
+			{ labels, accountIdByMailboxId: mailboxIdToAccountId, settings },
+		);
 		response.continuationToken = result.continuationToken;
 	}
 
@@ -698,28 +705,33 @@ export const UnifiedThreadOperations: Record<
 		const fromText = from?.trim();
 		const subjectText = subject?.trim();
 
-		return executeUnifiedThreadListing(ctx.client, accountConfigId, {
-			continuationToken,
-			order,
-			limit,
-			// Absent means unstated for all of them, and each says what it does with
-			// that: the row filters drop out of the predicate, the account scope
-			// stays the cross-account aggregate, `count` is off unless it is asked
-			// for, and `results` is on unless it is refused.
-			starredOnly: toBoolean(starred) === true,
-			searchText: searchText || undefined,
-			from: fromText || undefined,
-			subject: subjectText || undefined,
-			accountId: accountId || undefined,
-			mailboxId: mailboxId || undefined,
-			labelId: labelId || undefined,
-			category: toArray(category),
-			unread: toBoolean(unread),
-			attachments: toBoolean(attachments),
-			muted: toBoolean(muted),
-			sent: unwrap(sentDateRange({ before, after })),
-			count: toBoolean(count) === true,
-			results: toBoolean(results) !== false,
-		});
+		return executeUnifiedThreadListing(
+			ctx.client,
+			accountConfigId,
+			{
+				continuationToken,
+				order,
+				limit,
+				// Absent means unstated for all of them, and each says what it does with
+				// that: the row filters drop out of the predicate, the account scope
+				// stays the cross-account aggregate, `count` is off unless it is asked
+				// for, and `results` is on unless it is refused.
+				starredOnly: toBoolean(starred) === true,
+				searchText: searchText || undefined,
+				from: fromText || undefined,
+				subject: subjectText || undefined,
+				accountId: accountId || undefined,
+				mailboxId: mailboxId || undefined,
+				labelId: labelId || undefined,
+				category: toArray(category),
+				unread: toBoolean(unread),
+				attachments: toBoolean(attachments),
+				muted: toBoolean(muted),
+				sent: unwrap(sentDateRange({ before, after })),
+				count: toBoolean(count) === true,
+				results: toBoolean(results) !== false,
+			},
+			ctx.config.publicOrigin,
+		);
 	},
 };

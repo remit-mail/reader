@@ -190,3 +190,12 @@ model CreateMessageDraftConflict is MessagePlacementConflict;
   `code: "message_placement_unsettled"` — as `MessagePlacementConflict`, with `details` carrying `accountId`, `messageId` and `reason`.
   """)
 model DeleteMessagesConflict is FolderRoleConflict;
+
+@doc("""
+  The same flat 409 body, with the two codes this endpoint can answer with.
+  
+  `code: "message_text_pending"` — the server does not hold the text of the message yet. The same request succeeds once it does. `details` carries `messageId`.
+  
+  `code: "message_placement_unsettled"` — as `MessagePlacementConflict`, with `details` carrying `accountId`, `messageId` and `reason`.
+  """)
+model MessageTextConflict is MessagePlacementConflict;

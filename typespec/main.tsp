@@ -1766,6 +1766,19 @@ namespace RemitApi {
       | MessagePlacementConflict
       | UnauthorizedError;
 
+    @doc("Get the whole text of a message, for reading it outside a browser. A message with only HTML answers with the text made from it. Marks nothing as read. 422 when the text can never be read.")
+    @extension("x-amazon-apigateway-integration", APIGatewayIntegration)
+    @extension("x-remit-scope", "mail:read")
+    @commandName("messages text")
+    @get
+    @route("/text")
+    op getMessageText(@path messageId: UUID):
+      | MessageTextResponse
+      | MessageNotFoundError
+      | MessageTextConflict
+      | UnprocessableEntityError
+      | UnauthorizedError;
+
     @doc("Mark one message read or unread, and star or unstar it.")
     @extension("x-amazon-apigateway-integration", APIGatewayIntegration)
     @extension("x-remit-scope", "mail:actions")
@@ -1786,7 +1799,7 @@ namespace RemitApi {
       | ForbiddenError
       | UnauthorizedError;
 
-    @doc("Make a draft that answers a message or forwards it, with the recipients, subject, thread and quoted original filled in. Never sends: send the draft by its id. A forward leaves the attachments of the original behind.")
+    @doc("Make a draft that answers a message or forwards it, with the recipients, subject, thread, signature of the sending account and quoted original filled in. Never sends: send the draft by its id. A forward leaves the attachments of the original behind.")
     @extension("x-amazon-apigateway-integration", APIGatewayIntegration)
     @extension("x-remit-scope", "mail:read mail:send")
     @commandName("drafts from-message")

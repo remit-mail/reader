@@ -4,6 +4,7 @@ import {
 	buildQuotedBlock,
 	cleanQuotedHtml,
 	type QuotedSourceBody,
+	writtenAboveSignature,
 } from "./quoted-message.js";
 
 const envelope = {
@@ -47,6 +48,23 @@ describe("the quoted original a reply carries", () => {
 	});
 });
 
+describe("a signature", () => {
+	it("stands under what was written, behind the mark mail clients cut at", () => {
+		assert.deepEqual(writtenAboveSignature("Yes.", "Dana\n<Sales>"), {
+			text: "Yes.\n\n-- \nDana\n<Sales>",
+			html: "<p>Yes.</p><p></p><p>-- </p><p>Dana</p><p>&lt;Sales&gt;</p>",
+		});
+		assert.equal(writtenAboveSignature("", "Dana").text, "-- \nDana");
+	});
+
+	it("leaves no mark when the account has none", () => {
+		assert.deepEqual(writtenAboveSignature("Yes.", ""), {
+			text: "Yes.",
+			html: "<p>Yes.</p>",
+		});
+	});
+});
+
 describe("the original a forward carries", () => {
 	it("stands whole under who wrote it, when, about what and to whom", () => {
 		const block = buildQuotedBlock("forward", envelope, text("a < b"), UTC);
@@ -86,6 +104,16 @@ describe("an HTML original", () => {
 			),
 			'<p lang="nl" dir="ltr">Hoi daar</p><table><tbody><tr><td colspan="2">1</td></tr></tbody></table><a href="https://example.com/?a=1&amp;b=2" target="_blank" rel="noopener noreferrer nofollow">x</a>',
 		);
+	});
+
+	it("is quoted whole however deep it nests", () => {
+		const depth = 20_000;
+		const nested = `${"<div><font>".repeat(depth)}a${"</font></div>".repeat(depth)}`;
+		const block = buildQuotedBlock("forward", envelope, html(nested), UTC);
+		assert.ok(
+			block.html.endsWith(`${"<div>".repeat(depth)}a${"</div>".repeat(depth)}`),
+		);
+		assert.match(block.text, /\n\na$/);
 	});
 
 	for (const [name, source, expected] of [

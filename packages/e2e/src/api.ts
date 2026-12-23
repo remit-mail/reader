@@ -609,7 +609,11 @@ export class ApiClient {
 	moveMessages(
 		messageIds: string[],
 		destinationMailboxId: string,
-	): Promise<{ successCount: number; failureCount: number }> {
+	): Promise<{
+		successCount: number;
+		failureCount: number;
+		messages?: { messageId: string; mailboxId: string; link: string }[];
+	}> {
 		return this.json("POST", "/messages/move", {
 			messageIds,
 			destinationMailboxId,
@@ -655,6 +659,13 @@ export class ApiClient {
 		body?: { state: string; content?: string };
 	}> {
 		return this.json("GET", `/messages/${messageId}`);
+	}
+
+	/** The whole text of a message, with the address that opens it in the app. */
+	getMessageText(
+		messageId: string,
+	): Promise<{ link: string; source: string; text: string }> {
+		return this.json("GET", `/messages/${messageId}/text`);
 	}
 
 	/** The same read/star PATCH the reading pane issues — proves outbound flag push works at all. */
@@ -754,6 +765,7 @@ export class ApiClient {
 	): Promise<{
 		successCount: number;
 		failureCount: number;
+		messages?: { messageId: string; mailboxId: string; link: string }[];
 	}> {
 		return this.json("POST", "/messages/delete", { messageIds, ...options });
 	}

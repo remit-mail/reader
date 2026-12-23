@@ -80,15 +80,7 @@ const writeFeed = async (
 ) => {
 	const split = await splitCalendarFeed(feed);
 	assert.ok(split.ok);
-	return writeCalendarFeed(
-		store,
-		{
-			accountConfigId: ACCOUNT_CONFIG_ID,
-			calendarId: collection.calendarId,
-		},
-		split.value,
-		now,
-	);
+	return writeCalendarFeed(store, collection, split.value, now);
 };
 
 describe("readSubscriptionUrl", () => {
@@ -527,20 +519,20 @@ describe("refreshCalendarSubscription", () => {
 		assert.equal((await drawn(store, collection)).length, 7);
 	});
 
-	it("states that a page which is not a calendar is not one", async () => {
+	it("states that a page is not a calendar and repeats none of it", async () => {
 		const { store, collection } = await subscribed();
 
 		const refreshed = await refreshCalendarSubscription(
 			store,
 			collection,
 			9_000,
-			answering("<!doctype html><title>Sign in</title>", { status: 200 }),
+			answering(`BEGIN:VCALENDAR\r\nMoved ${SECRET_URL.replace(":", "")}`),
 		);
 
-		assert.equal(refreshed.ok, false);
-		if (!refreshed.ok) {
-			assert.match(refreshed.reason, /^the feed is not a calendar: /);
-		}
+		assert.deepEqual(refreshed, {
+			ok: false,
+			reason: "the feed is not a calendar",
+		});
 	});
 
 	it("fetches the collection's own address and clears an earlier failure", async () => {
