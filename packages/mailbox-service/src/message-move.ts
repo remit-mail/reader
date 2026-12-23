@@ -294,6 +294,8 @@ export interface MoveMessagesOutcome {
 	 * putting the message back. `redriveStrandedPlacements` sends them again.
 	 */
 	delayedMessageIds: string[];
+	/** What ended the batch early, after some of it had moved. Already logged. */
+	fault?: unknown;
 }
 
 const isErasedByEmptyTrash = (
@@ -934,6 +936,7 @@ export class MessageMoveService {
 		const sources = await this.settledPlacements(messageIds, accountId);
 		const moved: MovedMessage[] = [];
 		const delayedMessageIds: string[] = [];
+		let fault: unknown;
 
 		for (const source of sources) {
 			// A message already in the destination passes, so a request sent again
@@ -972,12 +975,13 @@ export class MessageMoveService {
 					},
 					"Move ended early: the messages after this one were not moved",
 				);
+				fault = error;
 			});
 			if (!accepted) break;
 			if (accepted !== "NotMoved") moved.push(accepted);
 		}
 
-		return { moved, delayedMessageIds };
+		return { moved, delayedMessageIds, fault };
 	};
 
 	/**

@@ -170,6 +170,8 @@ interface StepUndone {
 	moved: MovedMessage[];
 	delayedMessageIds: string[];
 	notMoved: string[];
+	/** The rest of the step, when a failure ended it halfway. */
+	unfinished?: StepUnfinished;
 }
 
 interface StepUnfinished {
@@ -238,6 +240,8 @@ const notMoved = (asked: readonly string[], moved: readonly string[]) => {
 
 const notAllDone = (fault: unknown): string =>
 	`Not everything was done: ${fault instanceof Error ? fault.message : String(fault)}`;
+
+const FINISH_UNDO = "Call undo_move again with the same undo to finish it.";
 
 /** Says what ended a batch of which some had already moved. */
 const stopped = (groups: readonly MovedGroup[]) => {
@@ -373,12 +377,22 @@ export const registerMoveTools = (
 				await deps.client.messageLabel.remove(messageId, step.addedLabelId);
 			}
 		}
-		return {
+		const undone = {
 			moved,
 			delayedMessageIds: result.value.flatMap(
 				(group) => group.delayedMessageIds,
 			),
-			notMoved: messageIds.filter((id) => !movedIds.includes(id)),
+		};
+		const rest = messageIds.filter((id) => !movedIds.includes(id));
+		const { fault } = result.value.find((group) => group.fault) ?? {};
+		if (!fault || rest.length === 0) return { ...undone, notMoved: rest };
+		return {
+			...undone,
+			notMoved: [],
+			unfinished: {
+				messageIds: rest,
+				reason: `${sentence(notAllDone(fault))} ${FINISH_UNDO}`,
+			},
 		};
 	};
 
@@ -390,7 +404,7 @@ export const registerMoveTools = (
 		);
 		return {
 			messageIds: step.messageIds,
-			reason: `${sentence(notAllDone(fault))} Some of these messages can be back already. Call undo_move again with the same undo to finish it.`,
+			reason: `${sentence(notAllDone(fault))} Some of these messages can be back already. ${FINISH_UNDO}`,
 		};
 	};
 
@@ -426,8 +440,12 @@ export const registerMoveTools = (
 			const done: StepUndone[] = [];
 			const unfinished: StepUnfinished[] = [];
 			for (const step of steps) {
-				if ("reason" in step) unfinished.push(step);
-				else done.push(step);
+				if ("reason" in step) {
+					unfinished.push(step);
+					continue;
+				}
+				done.push(step);
+				if (step.unfinished) unfinished.push(step.unfinished);
 			}
 			if (done.length === 0) {
 				return toolError(
