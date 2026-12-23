@@ -16,6 +16,8 @@ export interface CalendarReadOptions {
 	fetcher?: CalendarFeedFetcher;
 	/** How many feeds are read side by side, 4 unless the host says otherwise. */
 	readsAtOnce?: number;
+	/** The largest feed that is stored, 10 MB unless the host says otherwise. */
+	maxFeedBytes?: number;
 }
 
 const subscriptionsOf = async (
@@ -64,7 +66,7 @@ export const readSubscribedCalendars = async (
 	calendars: readonly CalendarCollectionItem[],
 	now: number,
 	log: Logger,
-	{ fetcher = fetch, readsAtOnce = 4 }: CalendarReadOptions = {},
+	{ fetcher = fetch, readsAtOnce = 4, maxFeedBytes }: CalendarReadOptions = {},
 ): Promise<SubscribedCalendarReads> => {
 	const faults: Error[] = [];
 	const read = async (calendar: CalendarCollectionItem): Promise<boolean> => {
@@ -73,6 +75,7 @@ export const readSubscribedCalendars = async (
 			calendar,
 			now,
 			fetcher,
+			maxFeedBytes,
 		);
 		if (!refresh.ok) {
 			log.warn(

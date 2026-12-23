@@ -51,6 +51,8 @@ export interface AccountFanoutContext {
 	 * the host says otherwise.
 	 */
 	calendarReadsAtOnce?: number;
+	/** The same number as `ApiConfig.calendarFeedMaxBytes`. */
+	calendarFeedMaxBytes?: number;
 }
 
 export type AccountPurgeEvent =
@@ -96,6 +98,7 @@ export const processAccountFanoutEvent = (
 		case "CalendarRefresh":
 			return runCalendarRefresh(ctx.client, event, log, {
 				readsAtOnce: ctx.calendarReadsAtOnce,
+				maxFeedBytes: ctx.calendarFeedMaxBytes,
 			});
 	}
 };

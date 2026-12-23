@@ -1,5 +1,7 @@
 import assert from "node:assert/strict";
 import { after, before, describe, it } from "node:test";
+import { setImmediate as nextTurn } from "node:timers/promises";
+import { refreshCalendarSubscription } from "@remit/calendar-service";
 import type {
 	CalendarCollectionItem,
 	CalendarRefreshEvent,
@@ -153,7 +155,7 @@ describe("runCalendarRefresh", () => {
 					fetcher: async () => {
 						open += 1;
 						most = Math.max(most, open);
-						await new Promise((resolve) => setTimeout(resolve, 5));
+						await nextTurn();
 						open -= 1;
 						return new Response("unavailable", { status: 503 });
 					},
@@ -164,6 +166,50 @@ describe("runCalendarRefresh", () => {
 
 		assert.equal(await mostAtOnce(1), 1);
 		assert.equal(await mostAtOnce(), 4);
+	});
+
+	it("fails when an earlier read stores in the meantime, and reads again on the next delivery", async () => {
+		const calendar = await subscribe("meeting", "harbour");
+		const look = lookBy("meeting");
+		const changed = FEED.replace("Ferry crossing", "Ferry cancelled");
+
+		await assert.rejects(
+			runCalendarRefresh(client, look, log, {
+				fetcher: async () => {
+					await refreshCalendarSubscription(
+						client.calendarStore,
+						calendar,
+						look.requestedAt - 1,
+						async () => new Response(FEED),
+					);
+					return new Response(changed);
+				},
+			}),
+			AggregateError,
+		);
+		await runCalendarRefresh(client, look, log, {
+			fetcher: async () => new Response(changed),
+		});
+
+		assert.deepEqual(await summariesOf(calendar), ["Ferry cancelled"]);
+		const { subscriptionCheckedAt, subscriptionError } = await stored(calendar);
+		assert.ok(subscriptionCheckedAt >= look.requestedAt);
+		assert.equal(subscriptionError, "");
+	});
+
+	it("leaves out a feed larger than the host takes, and says so on the calendar", async () => {
+		const calendar = await subscribe("large", "harbour");
+
+		await runCalendarRefresh(client, lookBy("large"), log, {
+			fetcher: async () => new Response(FEED.padEnd(150_000)),
+			maxFeedBytes: 0.1 * 1024 * 1024,
+		});
+
+		assert.deepEqual(await summariesOf(calendar), []);
+		assert.equal(
+			(await stored(calendar)).subscriptionError,
+			"the feed is larger than 0.1 MB",
+		);
 	});
 
 	it("reads once for the looks that were queued before the read began", async () => {
