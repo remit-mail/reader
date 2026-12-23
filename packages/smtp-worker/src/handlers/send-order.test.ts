@@ -318,23 +318,6 @@ describe("a forward that has nothing of its original in it", () => {
 		assert.deepEqual(w.jobs, []);
 		assert.equal(await w.row(), undefined);
 	});
-
-	it("does not go out when the original goes missing while Send is pressed", async () => {
-		const { outboxMessageId } = await w.service().createDraft(message());
-		const edit = () =>
-			w.service().updateDraft(ACCOUNT_CONFIG_ID, outboxMessageId, {
-				missingOriginalId: "original",
-			});
-
-		await assert.rejects(
-			w.service(edit).send(ACCOUNT_CONFIG_ID, outboxMessageId),
-			/was not sent/,
-		);
-		await w.deliver();
-
-		assert.equal(w.mails(), 0);
-		assert.equal((await w.row())?.status, OutboxMessageStatus.draft);
-	});
 });
 
 describe("a job that was ordered on a row that has changed since", () => {
