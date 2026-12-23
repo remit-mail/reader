@@ -64,6 +64,7 @@ const emptyConfigResponse = (
 			updatedAt: now,
 		},
 		accounts: [],
+		signInProviders: [],
 		buildCommit: commit,
 	};
 };
@@ -128,6 +129,7 @@ export const getConfigFor = async (
 		accountConfig: toAccountConfigResponse(accountConfig),
 		...(pendingImport ? { pendingImport } : {}),
 		buildCommit: commit,
+		signInProviders: [],
 		accounts: activeAccounts.map((acc) =>
 			toAccountResponse(
 				acc,

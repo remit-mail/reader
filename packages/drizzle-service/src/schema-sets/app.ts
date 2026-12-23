@@ -7,6 +7,7 @@ export {
 	accountExportRequests,
 	accountSettings,
 	accounts,
+	calendarChanges,
 	calendarCollections,
 	calendarEventIndexes,
 	calendarFeedTokens,

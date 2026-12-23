@@ -5,6 +5,9 @@ scalar UUID extends string;
 @maxLength(2048)
 scalar String2048 extends string;
 
+@maxLength(1024)
+scalar String1024 extends string;
+
 @maxLength(800)
 scalar String800 extends string;
 
