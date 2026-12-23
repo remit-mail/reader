@@ -1,41 +1,54 @@
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
 import { deriveAutoMoved } from "@remit/backend/auto-moved";
+import { attachmentsOf } from "@remit/backend/message-attachment-operations";
+import {
+	getMessageTextFor,
+	readMessageText,
+} from "@remit/backend/message-text-operations";
 import { deriveSenderTrust } from "@remit/backend/sender-trust";
-import type {
-	BodyPartItem,
-	EnvelopeAddressItem,
-	MessageItem,
-	MessageReferenceItem,
-	ThreadMessageItem,
+import {
+	labelScopeOf,
+	readUnifiedThreads,
+} from "@remit/backend/unified-threads";
+import {
+	type EnvelopeAddressItem,
+	type LabelItem,
+	type MessageItem,
+	type MessageReferenceItem,
+	type SentDateRange,
+	TEXT_SEARCH_COUNT_CAP,
+	type ThreadMessageItem,
 } from "@remit/data-ports";
-import { NotFoundError } from "@remit/data-ports/errors";
+import {
+	MessagePlacementUnsettledError,
+	MessageTextPendingError,
+	NotFoundError,
+	UnrecoverableBodyError,
+} from "@remit/data-ports/errors";
 import { bareMessageId, deriveAddressId } from "@remit/data-ports/id";
 import {
 	AddressRole,
-	ContentDisposition,
-	MediaType,
+	MessageCategory,
 	ReferenceType,
 } from "@remit/domain-enums";
 import {
 	ownedMessages,
 	readClassifierStats,
-	readStoredParts,
 	sentDateRange,
 } from "@remit/mailbox-service";
 import { z } from "zod";
 import type { McpDeps } from "./deps.js";
-import { refused, toolError } from "./tool-result.js";
+import { type MailContext, readMailContext } from "./mail-context.js";
+import { TEXT_PART_LENGTH, textPart } from "./text-part.js";
+import { asJson, refused, toolError } from "./tool-result.js";
 
-export const MAX_BODY_BYTES = 20 * 1024;
+/** The text of a whole page of a conversation, shared by its messages. */
+const THREAD_TEXT_LENGTH = 40_000;
 const DEFAULT_PAGE_SIZE = 50;
 const MAX_PAGE_SIZE = 50;
 
 const READ_ONLY = { readOnlyHint: true, openWorldHint: false } as const;
-
-const asJson = (value: unknown): CallToolResult => ({
-	content: [{ type: "text", text: JSON.stringify(value) }],
-});
 
 const pageSize = z
 	.number()
@@ -50,7 +63,9 @@ const pageSize = z
 const continuationToken = z
 	.string()
 	.optional()
-	.describe("Opaque cursor from a previous response's continuationToken");
+	.describe(
+		"continuationToken of the previous page, sent with the same arguments. Without one in the answer there is no more.",
+	);
 
 const order = z.enum(["asc", "desc"]).optional().describe("Sort order by date");
 
@@ -67,6 +82,43 @@ const after = z
 	.describe(
 		"Only messages dated at or after this, an ISO 8601 date-time with zone offset",
 	);
+
+const mailFilters = {
+	accountId: z
+		.string()
+		.min(1)
+		.optional()
+		.describe("Only this mail account, from list_mailboxes"),
+	label: z
+		.string()
+		.trim()
+		.min(1)
+		.optional()
+		.describe("Only mail with this label: its name, or its labelId"),
+	category: z
+		.array(z.enum(MessageCategory))
+		.min(1)
+		.optional()
+		.describe("Only mail in one of these categories"),
+	unread: z.boolean().optional().describe("Only unread, or only read"),
+	attachments: z
+		.boolean()
+		.optional()
+		.describe("Only with, or only without, attachments"),
+	muted: z
+		.boolean()
+		.optional()
+		.describe("Only mail from muted senders, or none of it"),
+	before,
+	after,
+	count: z
+		.boolean()
+		.optional()
+		.describe("Also say how many conversations match, over all pages"),
+	limit: pageSize,
+	continuationToken,
+	order,
+};
 
 type ScoreDetail = "All" | "Confident";
 
@@ -86,12 +138,14 @@ const authOf = ({ authResult }: MessageItem) => {
 };
 
 const toThreadRow = (
+	context: MailContext,
 	row: ThreadMessageItem,
 	message: MessageItem,
 	detail: ScoreDetail,
 ) => ({
 	threadId: row.threadId,
 	messageId: row.messageId,
+	...context.placeOf(row),
 	mailboxId: row.mailboxId,
 	subject: row.subject,
 	fromName: row.fromName,
@@ -123,45 +177,16 @@ const withMessages = async (deps: McpDeps, rows: ThreadMessageItem[]) => {
 	});
 };
 
-const toPage = async (
-	deps: McpDeps,
-	result: {
-		items: ThreadMessageItem[];
-		continuationToken?: string;
-	},
-	detail: ScoreDetail,
-) => ({
-	items: (await withMessages(deps, result.items)).map(({ row, message }) =>
-		toThreadRow(row, message, detail),
-	),
-	continuationToken: result.continuationToken,
-});
-
 type Placed = { message: MessageItem; fromEmail: string | undefined };
 
 const labelsOf = async (
 	deps: McpDeps,
-	accountConfigId: string,
+	{ labels }: MailContext,
 	messageIds: string[],
 ) => {
 	const messageLabels =
 		await deps.client.messageLabel.listByMessageIds(messageIds);
-	const labels = await Promise.all(
-		[...new Set(messageLabels.map((applied) => applied.labelId))].map(
-			(labelId) =>
-				deps.client.label
-					.get(accountConfigId, labelId)
-					.catch((error: unknown) => {
-						if (error instanceof NotFoundError) return undefined;
-						throw error;
-					}),
-		),
-	);
-	const labelById = new Map(
-		labels.flatMap((label) =>
-			label === undefined ? [] : [[label.labelId, label] as const],
-		),
-	);
+	const labelById = new Map(labels.map((label) => [label.labelId, label]));
 	return (messageId: string) =>
 		messageLabels.flatMap((applied) => {
 			const label = labelById.get(applied.labelId);
@@ -173,6 +198,7 @@ const labelsOf = async (
 
 const placementOf = async (
 	deps: McpDeps,
+	context: MailContext,
 	accountConfigId: string,
 	placed: Placed[],
 ) => {
@@ -192,7 +218,7 @@ const placementOf = async (
 			: deps.client.address.getAddress(accountConfigId, addressIds),
 		labelsOf(
 			deps,
-			accountConfigId,
+			context,
 			placed.map(({ message }) => message.messageId),
 		),
 	]);
@@ -239,49 +265,237 @@ const addressesByRole = (addresses: EnvelopeAddressItem[], role: string) =>
 			email: address.normalizedEmail,
 		}));
 
-const isPlainTextLeaf = (part: BodyPartItem): boolean =>
-	!part.isMultipart &&
-	part.mediaType === MediaType.Text &&
-	part.mediaSubtype.toLowerCase() === "plain" &&
-	part.disposition !== ContentDisposition.Attachment;
+type MailQuery = z.infer<z.ZodObject<typeof mailFilters>> & {
+	query?: string;
+	from?: string;
+	subject?: string;
+	starred?: boolean;
+	mailboxId?: string;
+};
 
-const truncateUtf8 = (text: string) => {
-	const bytes = new TextEncoder().encode(text);
-	if (bytes.length <= MAX_BODY_BYTES)
-		return { bodyText: text, truncated: false };
+type FoundMail = {
+	rows?: ThreadMessageItem[];
+	continuationToken?: string;
+	count?: number;
+};
+
+const labelNamed = (
+	{ labels }: MailContext,
+	wanted: string,
+): LabelItem | undefined =>
+	labels.find(({ labelId }) => labelId === wanted) ??
+	labels.find(({ name }) => name === wanted) ??
+	labels.find(({ normalizedName }) => normalizedName === wanted.toLowerCase());
+
+/** The app's own list: every inbox, or wherever a star or a label reaches. */
+const readAppList = (
+	deps: McpDeps,
+	accountConfigId: string,
+	args: MailQuery,
+	sent: SentDateRange,
+	label: LabelItem | undefined,
+): Promise<FoundMail> =>
+	readUnifiedThreads(deps.client, accountConfigId, {
+		starredOnly: args.starred === true,
+		accountId: args.accountId,
+		labelId: label?.labelId,
+		category: args.category,
+		unread: args.unread,
+		attachments: args.attachments,
+		muted: args.muted,
+		sent,
+		order: args.order,
+		limit: args.limit ?? DEFAULT_PAGE_SIZE,
+		continuationToken: args.continuationToken,
+		count: args.count === true,
+		results: true,
+	});
+
+/** One folder, or every folder there is, Trash and muted ones too. */
+const readFolders = async (
+	deps: McpDeps,
+	accountConfigId: string,
+	args: MailQuery,
+	sent: SentDateRange,
+	label: LabelItem | undefined,
+	{ mailboxes }: MailContext,
+): Promise<FoundMail> => {
+	const { accountId, mailboxId } = args;
+	const inAccount =
+		accountId &&
+		new Set(
+			mailboxes
+				.filter((mailbox) => mailbox.accountId === accountId)
+				.map((mailbox) => mailbox.mailboxId)
+				.filter((id) => mailboxId === undefined || id === mailboxId),
+		);
+	const mailboxIds =
+		inAccount || (mailboxId ? new Set([mailboxId]) : undefined);
+	// To the repository an empty set is no narrowing at all.
+	if (mailboxIds?.size === 0) return { rows: [], count: 0 };
+	const search = {
+		...sent,
+		query: args.query,
+		from: args.from,
+		subject: args.subject,
+		label: label && (await labelScopeOf(deps.client, label.labelId)),
+		category: args.category,
+		unread: args.unread,
+		starred: args.starred,
+		attachments: args.attachments,
+		muted: args.muted,
+	};
+	const [{ items, continuationToken }, count] = await Promise.all([
+		deps.client.threadMessage.searchByDate(accountConfigId, search, {
+			order: args.order ?? "desc",
+			limit: args.limit ?? DEFAULT_PAGE_SIZE,
+			continuationToken: args.continuationToken,
+			mailboxIds,
+			excludeDeleted: true,
+		}),
+		args.count
+			? deps.client.threadMessage.countThreadsInScope(accountConfigId, search, {
+					mailboxIds,
+					excludeDeleted: true,
+				})
+			: undefined,
+	]);
+	return { rows: items, continuationToken, count };
+};
+
+const countOf = (
+	{ query, from, subject, count: asked }: MailQuery,
+	count = 0,
+) => {
+	if (!asked) return {};
+	const stopped =
+		Boolean(query || from || subject) && count >= TEXT_SEARCH_COUNT_CAP;
 	return {
-		bodyText: new TextDecoder("utf-8", { fatal: false }).decode(
-			bytes.slice(0, MAX_BODY_BYTES),
-		),
-		truncated: true,
+		conversationCount: count,
+		...(stopped && { conversationCountIs: "AtLeast" }),
 	};
 };
 
-const readPlainText = async (
+const findMail = async (
+	deps: McpDeps,
+	accountConfigId: string,
+	args: MailQuery,
+	reach: "AppList" | "EveryFolder",
+): Promise<CallToolResult> => {
+	const sent = sentDateRange(args);
+	if (!sent.ok) return refused(sent.refusal);
+	const context = await readMailContext(deps, accountConfigId);
+	const { accounts, labels } = context;
+	if (
+		args.accountId &&
+		!accounts.some(({ accountId }) => accountId === args.accountId)
+	) {
+		return toolError(
+			`Account not found: ${args.accountId}. Use an accountId from list_mailboxes.`,
+		);
+	}
+	const label = args.label ? labelNamed(context, args.label) : undefined;
+	if (args.label && !label) {
+		return toolError(
+			`No label is called “${args.label}”. The labels are: ${labels.map(({ name }) => name).join(", ") || "none"}.`,
+		);
+	}
+	const {
+		rows = [],
+		continuationToken,
+		count,
+	} = await (reach === "AppList" && !args.mailboxId
+		? readAppList(deps, accountConfigId, args, sent.value, label)
+		: readFolders(deps, accountConfigId, args, sent.value, label, context));
+	const [found, labelsFor] = await Promise.all([
+		withMessages(deps, rows),
+		labelsOf(
+			deps,
+			context,
+			rows.map((row) => row.messageId),
+		),
+	]);
+	return asJson({
+		...countOf(args, count),
+		items: found.map(({ row, message }) => ({
+			...toThreadRow(context, row, message, "Confident"),
+			labels: labelsFor(row.messageId),
+		})),
+		continuationToken,
+	});
+};
+
+type ReadText = Awaited<ReturnType<typeof readMessageText>>;
+
+/** The text of a message, or the reason that there is none to give now. */
+const readTextOrReason = (
 	deps: McpDeps,
 	accountConfigId: string,
 	accountId: string,
-	message: MessageItem,
-	parts: BodyPartItem[],
-) => {
-	const stored = await readStoredParts(
+	messageId: string,
+): Promise<ReadText | { reason: string }> =>
+	readMessageText(
 		deps.client,
-		{ accountConfigId, accountId, message, logger: deps.logger },
-		parts
-			.filter(isPlainTextLeaf)
-			.map((part) => part.partPath)
-			.sort((left, right) => left.localeCompare(right)),
-	);
-	if (stored.state !== "Ready") return { bodyAvailable: false };
-	if (stored.contents.length === 0) {
-		return { bodyAvailable: true, bodyText: null };
+		deps.apiConfig,
+		accountConfigId,
+		accountId,
+		messageId,
+	).catch((error: unknown) => {
+		if (
+			error instanceof MessageTextPendingError ||
+			error instanceof MessagePlacementUnsettledError ||
+			error instanceof UnrecoverableBodyError
+		) {
+			return { reason: error.message };
+		}
+		throw error;
+	});
+
+const bodyOf = (
+	read: Pick<ReadText, "source" | "text"> | { reason: string },
+	offset?: number,
+	maxLength?: number,
+) => {
+	if ("reason" in read) {
+		return { bodyAvailable: false, bodyUnavailableReason: read.reason };
 	}
+	const { text, length, ...more } = textPart(read.text, offset, maxLength);
 	return {
 		bodyAvailable: true,
-		...truncateUtf8(
-			stored.contents.map((text) => text.toString("utf8")).join("\n\n"),
-		),
+		bodySource: read.source,
+		bodyText: read.source === "None" ? null : text,
+		bodyLength: length,
+		...more,
 	};
+};
+
+/**
+ * The text of each message of a page, all of the same length at most. One is
+ * read at a time, because each may take the memory the host has for a text.
+ */
+const threadBodies = async (
+	deps: McpDeps,
+	{ mailboxes }: MailContext,
+	accountConfigId: string,
+	messages: MessageItem[],
+) => {
+	const maxLength = Math.min(
+		TEXT_PART_LENGTH,
+		Math.floor(THREAD_TEXT_LENGTH / messages.length),
+	);
+	const accountIdOf = new Map(
+		mailboxes.map(({ mailboxId, accountId }) => [mailboxId, accountId]),
+	);
+	const bodies: ReturnType<typeof bodyOf>[] = [];
+	for (const { messageId, mailboxId, bodyStorageKey } of messages) {
+		const accountId = accountIdOf.get(mailboxId);
+		const read =
+			accountId && bodyStorageKey
+				? await readTextOrReason(deps, accountConfigId, accountId, messageId)
+				: { reason: "Not fetched yet. get_message fetches it." };
+		bodies.push(bodyOf(read, 0, maxLength));
+	}
+	return bodies;
 };
 
 const replyHeaders = (
@@ -346,101 +560,43 @@ export const registerReadTools = (
 		"list_threads",
 		{
 			description:
-				"List the messages in one folder, newest first, a page at a time; before and after narrow it to a date range.",
+				"List messages the way the app does, newest first, a page at a time. Without mailboxId: the inboxes of all accounts together; with a label or starred, mail in every other folder too, but not Trash. So one call answers what is unread with a label over all accounts. With mailboxId: that one folder, Trash included. Muted accounts and folders are left out unless mailboxId names one. Each item is one message, with the link that opens it in the app; the messages of a conversation share a threadId.",
 			inputSchema: {
-				mailboxId: z.string().min(1).describe("Folder from list_mailboxes"),
-				before,
-				after,
-				limit: pageSize,
-				continuationToken,
-				order,
+				mailboxId: z
+					.string()
+					.min(1)
+					.optional()
+					.describe("Only this folder, from list_mailboxes"),
+				starred: z.literal(true).optional().describe("Only starred mail"),
+				...mailFilters,
 			},
 			annotations: READ_ONLY,
 		},
-		async (args) => {
-			const sent = sentDateRange(args);
-			if (!sent.ok) return refused(sent.refusal);
-			return asJson(
-				await toPage(
-					deps,
-					await deps.client.threadMessage.searchByDate(
-						accountConfigId,
-						sent.value,
-						{
-							order: args.order ?? "desc",
-							limit: args.limit ?? DEFAULT_PAGE_SIZE,
-							continuationToken: args.continuationToken,
-							mailboxIds: new Set([args.mailboxId]),
-							excludeDeleted: true,
-						},
-					),
-					"Confident",
-				),
-			);
-		},
+		(args) => findMail(deps, accountConfigId, args, "AppList"),
 	);
 
 	server.registerTool(
 		"search_threads",
 		{
 			description:
-				"Search the user's mail by free text, with optional sender, subject, state and date filters; narrow to one folder with mailboxId.",
+				"Search the user's mail in every folder of every account, Trash included, by free text or by any filter alone; narrow to one folder with mailboxId. Each item is one message, with the link that opens it in the app.",
 			inputSchema: {
-				query: z.string().trim().min(1).describe("Free-text search"),
+				query: z.string().trim().min(1).optional().describe("Free-text search"),
 				from: z.string().optional().describe("Sender address or name"),
 				subject: z.string().optional().describe("Text in the subject"),
 				mailboxId: z.string().optional().describe("Restrict to one folder"),
-				unread: z.boolean().optional().describe("Only unread, or only read"),
-				starred: z.boolean().optional().describe("Only starred"),
-				attachments: z
-					.boolean()
-					.optional()
-					.describe("Only with, or only without, attachments"),
-				before,
-				after,
-				limit: pageSize,
-				continuationToken,
-				order,
+				starred: z.boolean().optional().describe("Only starred, or only not"),
+				...mailFilters,
 			},
 			annotations: READ_ONLY,
 		},
-		async (args) => {
-			const sent = sentDateRange(args);
-			if (!sent.ok) return refused(sent.refusal);
-			return asJson(
-				await toPage(
-					deps,
-					await deps.client.threadMessage.searchByDate(
-						accountConfigId,
-						{
-							...sent.value,
-							query: args.query,
-							from: args.from,
-							subject: args.subject,
-							unread: args.unread,
-							starred: args.starred,
-							attachments: args.attachments,
-						},
-						{
-							order: args.order ?? "desc",
-							limit: args.limit ?? DEFAULT_PAGE_SIZE,
-							continuationToken: args.continuationToken,
-							mailboxIds: args.mailboxId
-								? new Set([args.mailboxId])
-								: undefined,
-							excludeDeleted: true,
-						},
-					),
-					"Confident",
-				),
-			);
-		},
+		(args) => findMail(deps, accountConfigId, args, "EveryFolder"),
 	);
 
 	server.registerTool(
 		"get_thread",
 		{
-			description: `Fetch the messages of one conversation, oldest first, at envelope level, each with ${PLACEMENT_FIELDS}.`,
+			description: `Read one conversation, oldest message first: each message with its link, its text and ${PLACEMENT_FIELDS}. When truncated is true the text goes on: call get_message with that nextOffset as offset.`,
 			inputSchema: {
 				threadId: z.string().min(1).describe("Thread to fetch"),
 				limit: pageSize,
@@ -449,26 +605,38 @@ export const registerReadTools = (
 			annotations: READ_ONLY,
 		},
 		async (args) => {
-			const result = await deps.client.threadMessage.listByThread(
-				args.threadId,
-				accountConfigId,
-				{
+			const [context, result] = await Promise.all([
+				readMailContext(deps, accountConfigId),
+				deps.client.threadMessage.listByThread(args.threadId, accountConfigId, {
 					order: "asc",
 					limit: args.limit ?? DEFAULT_PAGE_SIZE,
 					continuationToken: args.continuationToken,
 					excludeDeleted: true,
-				},
-			);
+				}),
+			]);
 			const rows = await withMessages(deps, result.items);
-			const placement = await placementOf(
-				deps,
-				accountConfigId,
-				rows.map(({ row, message }) => ({ message, fromEmail: row.fromEmail })),
-			);
+			const [placement, bodies] = await Promise.all([
+				placementOf(
+					deps,
+					context,
+					accountConfigId,
+					rows.map(({ row, message }) => ({
+						message,
+						fromEmail: row.fromEmail,
+					})),
+				),
+				threadBodies(
+					deps,
+					context,
+					accountConfigId,
+					rows.map(({ message }) => message),
+				),
+			]);
 			return asJson({
 				items: rows.map(({ row, message }, index) => ({
-					...toThreadRow(row, message, "All"),
+					...toThreadRow(context, row, message, "All"),
 					...placement[index],
+					...bodies[index],
 				})),
 				continuationToken: result.continuationToken,
 			});
@@ -504,35 +672,59 @@ export const registerReadTools = (
 	server.registerTool(
 		"get_message",
 		{
-			description: `Read one message: envelope, flags, attachment metadata, its plain-text body up to ${MAX_BODY_BYTES / 1024} KB, and ${PLACEMENT_FIELDS}. \`reply\` holds the inReplyTo and references to pass to create_outbox_message to reply in this message's thread; create_message_draft fills them in for you, with the quote.`,
+			description: `Read one message: its link, envelope, flags, text, attachments (open one with get_attachment), and ${PLACEMENT_FIELDS}. A message with only HTML gives the text made from it. When truncated is true the text goes on: call again with nextOffset as offset, which answers with the next part of the text alone. \`reply\` holds the inReplyTo and references to pass to create_outbox_message to reply in this message's thread; create_message_draft fills them in for you, with the quote.`,
 			inputSchema: {
 				messageId: z.string().min(1).describe("Message to read"),
+				offset: z
+					.number()
+					.int()
+					.min(0)
+					.optional()
+					.describe("nextOffset of the previous part of the text"),
 			},
 			annotations: READ_ONLY,
 		},
-		async (args) => {
-			const owned = await ownedMessages(
-				deps.client,
-				[args.messageId],
-				accountConfigId,
-				"read",
-			);
-			if (!owned.ok) {
-				throw new NotFoundError(`Message not found: ${args.messageId}`);
+		async ({ messageId, offset }) => {
+			if (offset) {
+				const { link, ...read } = await getMessageTextFor(
+					deps.client,
+					deps.apiConfig,
+					accountConfigId,
+					messageId,
+				);
+				return asJson({ messageId, link, ...bodyOf(read, offset) });
 			}
-			const accountId = owned.value;
-			const message = await deps.client.message.get(args.messageId);
-			const description = await deps.client.message.describe(args.messageId);
+			const [owned, context, row] = await Promise.all([
+				ownedMessages(deps.client, [messageId], accountConfigId, "read"),
+				readMailContext(deps, accountConfigId),
+				deps.client.threadMessage.findByMessageId(accountConfigId, messageId),
+			]);
+			if (!owned.ok) {
+				throw new NotFoundError(`Message not found: ${messageId}`);
+			}
+			const read = await readTextOrReason(
+				deps,
+				accountConfigId,
+				owned.value,
+				messageId,
+			);
+			const description =
+				"reason" in read
+					? await deps.client.message.describe(messageId)
+					: read.description;
+			const [message] = description.message;
 			const envelope = description.envelope[0];
 			const addresses = description.envelopeAddress;
-			const [placement] = await placementOf(deps, accountConfigId, [
+			const [placement] = await placementOf(deps, context, accountConfigId, [
 				{
 					message,
 					fromEmail: addressesByRole(addresses, AddressRole.From)[0]?.email,
 				},
 			]);
 			return asJson({
-				messageId: message.messageId,
+				messageId,
+				threadId: row?.threadId,
+				...(row && context.placeOf(row)),
 				mailboxId: message.mailboxId,
 				date: envelope?.dateValue ?? message.internalDate,
 				subject: envelope?.subject,
@@ -545,25 +737,9 @@ export const registerReadTools = (
 					description.messageReference,
 				),
 				flags: description.messageFlag.map((flag) => flag.flagName),
-				attachments: description.bodyPart
-					.filter(
-						(part) =>
-							!part.isMultipart &&
-							part.disposition === ContentDisposition.Attachment,
-					)
-					.map((part) => ({
-						filename: part.dispositionFilename,
-						mediaType: `${part.mediaType}/${part.mediaSubtype}`.toLowerCase(),
-						sizeOctets: part.sizeOctets,
-					})),
+				attachments: attachmentsOf(description.bodyPart),
 				...placement,
-				...(await readPlainText(
-					deps,
-					accountConfigId,
-					accountId,
-					message,
-					description.bodyPart,
-				)),
+				...bodyOf(read),
 			});
 		},
 	);

@@ -32,6 +32,7 @@ import {
 import { previewOrganizeFor } from "@remit/backend/organize";
 import { z } from "zod";
 import type { McpDeps } from "./deps.js";
+import { readMailContext } from "./mail-context.js";
 import { asJson } from "./tool-result.js";
 
 const accountId = TestConnectionInputSchema.shape.accountId.unwrap();
@@ -66,8 +67,18 @@ export const registerMailActionReadTools = (
 			annotations: READ_EXTERNAL,
 			inputSchema: { messageId },
 		},
-		async ({ messageId }) =>
-			asJson(await getRawMessageFor(deps.client, accountConfigId, messageId)),
+		async ({ messageId }) => {
+			const [{ raw }, context, row] = await Promise.all([
+				getRawMessageFor(deps.client, accountConfigId, messageId),
+				readMailContext(deps, accountConfigId),
+				deps.client.threadMessage.findByMessageId(accountConfigId, messageId),
+			]);
+			return asJson({
+				messageId,
+				link: row ? context.placeOf(row).link : undefined,
+				raw,
+			});
+		},
 	);
 	server.registerTool(
 		"preview_organize",

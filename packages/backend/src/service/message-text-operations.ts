@@ -32,7 +32,7 @@ const SOURCES = [
 ] as const;
 
 /** The whole text of a message out of its parts, and which part it came from. */
-const wholeText = async (
+export const wholeText = async (
 	parts: readonly DescribedPart[],
 	read: (partPaths: readonly string[], use: TextUse) => Promise<string[]>,
 	memoryBytes: number,
@@ -47,6 +47,26 @@ const wholeText = async (
 	return { source: "None", text: "" };
 };
 
+/** The whole text of a message of `accountId`, and the description it came from. */
+export const readMessageText = async (
+	client: RemitClient<"sync" | "messageManagement" | "body">,
+	config: Pick<ApiConfig, "textMemoryBytes">,
+	accountConfigId: string,
+	accountId: string,
+	messageId: string,
+) => {
+	const { description, read } = await openMessageText(
+		client,
+		accountConfigId,
+		accountId,
+		messageId,
+	);
+	return {
+		description,
+		...(await wholeText(description.bodyPart, read, config.textMemoryBytes)),
+	};
+};
+
 export const getMessageTextFor = async (
 	client: RemitClient<"sync" | "messageManagement" | "body">,
 	config: Pick<ApiConfig, "publicOrigin" | "textMemoryBytes">,
@@ -56,19 +76,13 @@ export const getMessageTextFor = async (
 	const accountId = unwrap(
 		await ownedMessages(client, [messageId], accountConfigId, "read"),
 	);
-	const { description, read } = await openMessageText(
-		client,
-		accountConfigId,
-		accountId,
-		messageId,
-	);
-	const [text, link] = await Promise.all([
-		wholeText(description.bodyPart, read, config.textMemoryBytes),
+	const [{ source, text }, link] = await Promise.all([
+		readMessageText(client, config, accountConfigId, accountId, messageId),
 		client.threadMessage
 			.findByMessageId(accountConfigId, messageId)
 			.then((row) =>
 				linkOfMessage(client, config.publicOrigin, accountId, row),
 			),
 	]);
-	return { messageId, ...link, ...text };
+	return { messageId, ...link, source, text };
 };

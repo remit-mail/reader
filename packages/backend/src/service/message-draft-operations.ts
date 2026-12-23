@@ -5,8 +5,7 @@ import type {
 import type { EnvelopeAddressItem } from "@remit/data-ports";
 import { BadRequestError } from "@remit/data-ports/errors";
 import {
-	isEncapsulatedMessage,
-	ownParts,
+	attachmentParts,
 	renderablePart,
 } from "@remit/data-ports/message-parts";
 import {
@@ -22,11 +21,7 @@ import {
 	replySubject,
 	replyThread,
 } from "@remit/data-ports/reply-envelope";
-import {
-	AddressRole,
-	ContentDisposition,
-	MessageDraftKind,
-} from "@remit/domain-enums";
+import { AddressRole, MessageDraftKind } from "@remit/domain-enums";
 import { ownedMessages } from "@remit/mailbox-service";
 import type { ApiConfig } from "../config/api-config.js";
 import { loadSignatureForAccount } from "../handlers/account-signature.js";
@@ -91,17 +86,11 @@ const bodiesOf = (above: QuotedBlock, quoted: QuotedBlock | undefined) => ({
 
 /** What a forward does not take along, by the name the reader sees. */
 const attachmentNames = ({ bodyPart }: Description): string[] =>
-	ownParts(bodyPart)
-		.filter(
-			(part) =>
-				part.disposition === ContentDisposition.Attachment ||
-				isEncapsulatedMessage(part),
-		)
-		.map(
-			(part) =>
-				part.dispositionFilename ??
-				`${part.mediaType}/${part.mediaSubtype}`.toLowerCase(),
-		);
+	attachmentParts(bodyPart).map(
+		(part) =>
+			part.dispositionFilename ??
+			`${part.mediaType}/${part.mediaSubtype}`.toLowerCase(),
+	);
 
 export interface MessageDraft {
 	draft: OutboxMessageResponse;

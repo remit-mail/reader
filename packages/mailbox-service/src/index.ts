@@ -153,6 +153,10 @@ export {
 	resolveFolderPlacement,
 } from "./folder-placement.js";
 export {
+	type ForwardedHeaders,
+	forwardedHeaders,
+} from "./forwarded-headers.js";
+export {
 	classifyByHeaders,
 	extractAuthenticity,
 	extractAuthResult,
@@ -183,10 +187,8 @@ export {
 	joinLabelFolders,
 	type LabelFolder,
 	type LabelFolderDeps,
-	type LabelFolderReadDeps,
 	type LabelWithFolders,
 	labelFoldersFor,
-	listLabelsWithFolders,
 	type NewLabel,
 	type RemitRootDeps,
 	reconcileRemitFolders,

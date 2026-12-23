@@ -129,6 +129,7 @@ export {
 	hasAbandonedDelete,
 	hasAbandonedMove,
 } from "./message-settlement.js";
+export { TEXT_SEARCH_COUNT_CAP } from "./search-count.js";
 export {
 	FILTER_NO_ACTION,
 	isSenderMuted,

@@ -42,6 +42,7 @@ import {
 	updateMessageFlagsFor,
 	updateMessageLabelsFor,
 } from "../service/message-action-operations.js";
+import { FORWARDED_MESSAGE_FILENAME } from "../service/message-attachment-operations.js";
 import { describedText, withFetchedBody } from "../service/message-body.js";
 import { createMessageDraftFor } from "../service/message-draft-operations.js";
 import { getMessageTextFor } from "../service/message-text-operations.js";
@@ -122,8 +123,6 @@ const assertDisposition = (
 	}
 	return value;
 };
-
-export const FORWARDED_MESSAGE_FILENAME = "Forwarded message.eml";
 
 const responseFilename = (part: BodyPartLike): string | undefined => {
 	if (part.dispositionFilename !== undefined) return part.dispositionFilename;

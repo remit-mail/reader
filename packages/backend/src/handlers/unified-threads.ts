@@ -7,6 +7,7 @@ import type {
 	AccountSettingItem,
 	IAccountSettingRepository,
 	ILabelMailboxRepository,
+	LabelScope,
 	MailboxItem,
 	MailboxSummary,
 	ResultList,
@@ -439,13 +440,21 @@ export const scopeToMailbox = (
 };
 
 /**
- * Minimal client surface `executeUnifiedThreadListing` needs, declared
- * structurally (like `ThreadSearchClient`) so the mode selection, the row
- * filters and the count are testable with an in-memory fake.
+ * What a label covers: the mail in its folders and the mail it was applied to,
+ * as one predicate, so a listing, a search and a count agree.
  */
-export interface UnifiedThreadClient extends EnrichClient, InboxMapClient {
-	account: EnrichClient["account"] & InboxMapClient["account"];
-	mailbox: EnrichClient["mailbox"] & InboxMapClient["mailbox"];
+export const labelScopeOf = async (
+	client: { labelMailbox: Pick<ILabelMailboxRepository, "listByLabel"> },
+	labelId: string,
+): Promise<LabelScope> => ({
+	labelId,
+	folderMailboxIds: (await client.labelMailbox.listByLabel(labelId)).map(
+		(row) => row.mailboxId,
+	),
+});
+
+/** What {@link readUnifiedThreads} asks of the client. */
+export interface UnifiedThreadReadClient extends InboxMapClient {
 	labelMailbox: Pick<ILabelMailboxRepository, "listByLabel">;
 	threadMessage: {
 		listByDate(
@@ -469,6 +478,18 @@ export interface UnifiedThreadClient extends EnrichClient, InboxMapClient {
 	};
 }
 
+/**
+ * Minimal client surface `executeUnifiedThreadListing` needs, declared
+ * structurally (like `ThreadSearchClient`) so the mode selection, the row
+ * filters and the count are testable with an in-memory fake.
+ */
+export interface UnifiedThreadClient
+	extends EnrichClient,
+		UnifiedThreadReadClient {
+	account: EnrichClient["account"] & InboxMapClient["account"];
+	mailbox: EnrichClient["mailbox"] & InboxMapClient["mailbox"];
+}
+
 export type UnifiedThreadParams = {
 	continuationToken?: string;
 	order?: "asc" | "desc";
@@ -489,9 +510,20 @@ export type UnifiedThreadParams = {
 	results: boolean;
 };
 
+export interface UnifiedThreadPage {
+	/** Absent when the results were refused. */
+	rows?: ThreadMessageItem[];
+	continuationToken?: string;
+	/** Absent when it was not asked for. */
+	count?: number;
+	mailboxIdToAccountId: Map<string, string>;
+	settings: AccountSettingItem[];
+}
+
 /**
  * Run the cross-account listing: pick the mode, apply the row criteria inside
- * the query, and optionally count the matches.
+ * the query, and optionally count the matches. The rows are as they are stored;
+ * each caller gives them its own shape.
  *
  * `count` names the whole match, never the page: a page size bounds the rows a
  * response carries and has no bearing on how much matches, so pressing "load
@@ -500,17 +532,13 @@ export type UnifiedThreadParams = {
  * the count alone, which is how a header total is fetched without also paying
  * for a page of mail.
  */
-export const executeUnifiedThreadListing = async (
-	client: UnifiedThreadClient,
+export const readUnifiedThreads = async (
+	client: UnifiedThreadReadClient,
 	accountConfigId: string,
 	params: UnifiedThreadParams,
-	publicOrigin: string,
-): Promise<ThreadSearchResponse> => {
+): Promise<UnifiedThreadPage> => {
 	const searching =
 		params.searchText !== undefined && params.searchText.length > 0;
-	const labels = params.results
-		? startRead(client.label.listByAccountConfig(accountConfigId))
-		: undefined;
 	const {
 		mailboxIdToAccountId,
 		inboxMailboxIds: everyInboxMailboxId,
@@ -520,17 +548,10 @@ export const executeUnifiedThreadListing = async (
 		settings,
 	} = await buildInboxMailboxMap(accountConfigId, client);
 
-	// A label matches the mail in its folders and the mail it was applied to,
-	// as one predicate, so the listing, the search and the count agree.
 	const label =
 		params.labelId === undefined
 			? undefined
-			: {
-					labelId: params.labelId,
-					folderMailboxIds: (
-						await client.labelMailbox.listByLabel(params.labelId)
-					).map((row) => row.mailboxId),
-				};
+			: await labelScopeOf(client, params.labelId);
 
 	// The account and folder scopes apply before the mode picks a set, so the
 	// listing, the search and the count all narrow by the same rule. Account
@@ -568,14 +589,15 @@ export const executeUnifiedThreadListing = async (
 		limit: params.limit,
 	};
 
+	const response: UnifiedThreadPage = { mailboxIdToAccountId, settings };
+
 	if (scope.size === 0) {
 		return {
-			...(params.results ? { items: [] } : {}),
+			...response,
+			...(params.results ? { rows: [] } : {}),
 			...(params.count ? { count: 0 } : {}),
 		};
 	}
-
-	const response: ThreadSearchResponse = {};
 
 	if (params.results) {
 		const result = searching
@@ -598,19 +620,11 @@ export const executeUnifiedThreadListing = async (
 		// twice — through its real folder and through a virtual copy of it. The
 		// INBOX and starred listings each read a scope that already holds one row
 		// per message, so they are left exactly as they were.
-		const rows = searching
+		response.rows = searching
 			? dedupeByMessageId(result.items, (row) =>
 					virtualCopyMailboxIds.has(row.mailboxId),
 				)
 			: result.items;
-
-		response.items = await enrichThreadRows(
-			rows,
-			client,
-			accountConfigId,
-			publicOrigin,
-			{ labels, accountIdByMailboxId: mailboxIdToAccountId, settings },
-		);
 		response.continuationToken = result.continuationToken;
 	}
 
@@ -623,6 +637,35 @@ export const executeUnifiedThreadListing = async (
 	}
 
 	return response;
+};
+
+/** {@link readUnifiedThreads} in the shape the API answers with. */
+export const executeUnifiedThreadListing = async (
+	client: UnifiedThreadClient,
+	accountConfigId: string,
+	params: UnifiedThreadParams,
+	publicOrigin: string,
+): Promise<ThreadSearchResponse> => {
+	const labels = params.results
+		? startRead(client.label.listByAccountConfig(accountConfigId))
+		: undefined;
+	const { rows, continuationToken, count, mailboxIdToAccountId, settings } =
+		await readUnifiedThreads(client, accountConfigId, params);
+	return {
+		...(rows
+			? {
+					items: await enrichThreadRows(
+						rows,
+						client,
+						accountConfigId,
+						publicOrigin,
+						{ labels, accountIdByMailboxId: mailboxIdToAccountId, settings },
+					),
+					continuationToken,
+				}
+			: {}),
+		...(count === undefined ? {} : { count }),
+	};
 };
 
 const toArray = <T>(value: T | T[] | undefined): T[] | undefined => {
