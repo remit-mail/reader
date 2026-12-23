@@ -6,12 +6,12 @@ import type {
 	MailboxSummary,
 	ThreadMessageItem,
 } from "@remit/data-ports";
-import { AccountService } from "@remit/domain-enums";
 import type { McpDeps } from "./deps.js";
 
 /** What an answer about mail needs besides the mail, read once per call. */
 export interface MailContext {
 	accounts: AccountItem[];
+	/** By name. */
 	labels: LabelItem[];
 	mailboxes: MailboxSummary[];
 	/** What the app's own list is made of. */
@@ -46,15 +46,9 @@ export const readMailContext = async (
 	);
 	return {
 		accounts,
-		labels,
+		labels: labels.sort((left, right) => left.name.localeCompare(right.name)),
 		mailboxes,
-		sources: {
-			accounts: accounts.filter(({ syncedServices }) =>
-				syncedServices.includes(AccountService.Mail),
-			),
-			settings,
-			mailboxes,
-		},
+		sources: { accounts, settings, mailboxes },
 		placeOf: (row) => {
 			const mailbox = mailboxById.get(row.mailboxId);
 			return {

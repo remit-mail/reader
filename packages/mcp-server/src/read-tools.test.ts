@@ -3,7 +3,7 @@ import { after, before, describe, it } from "node:test";
 import type { AccountItem, MailboxItem } from "@remit/data-ports";
 import { deriveAccountConfigId } from "@remit/data-ports/id";
 import { recordingQueue } from "@remit/data-ports/recording-queue";
-import { MessageCategory } from "@remit/domain-enums";
+import { AccountService, MessageCategory } from "@remit/domain-enums";
 import {
 	BodySyncService,
 	type ConnectionScope,
@@ -46,9 +46,17 @@ let workTrash: MailboxItem;
 let imap: FakeImapServer;
 let mailServer: ConnectionScope;
 
-const anotherAccount = (email: string) => {
+const anotherAccount = (
+	email: string,
+	syncedServices = work.syncedServices,
+) => {
 	const { accountId: _, ...settings } = work;
-	return store.account.create({ ...settings, username: email, email });
+	return store.account.create({
+		...settings,
+		username: email,
+		email,
+		syncedServices,
+	});
 };
 
 before(async () => {
@@ -275,6 +283,27 @@ describe("finding mail over all accounts", () => {
 			items.map(({ messageId }: { messageId: string }) => messageId),
 			[unreadAtWork],
 		);
+	});
+
+	it("leaves the old mail of an account that only syncs a calendar out of the app's list", async () => {
+		const { accountId, accountConfigId } = await anotherAccount(
+			"calendar@example.com",
+			[AccountService.Calendar],
+		);
+		const inbox = await seedMailbox(store, { accountId }, "INBOX");
+		const { message } = await seedMessage(
+			store,
+			{ accountConfigId },
+			inbox,
+			106,
+		);
+		const idsFrom = async (tool: string) =>
+			(await answerOf(call(tool, { accountId }))).items.map(
+				(item: { messageId: string }) => item.messageId,
+			);
+
+		assert.deepEqual(await idsFrom("list_threads"), []);
+		assert.deepEqual(await idsFrom("search_threads"), [message.messageId]);
 	});
 
 	it("finds nothing in an account that has no folder yet", async () => {

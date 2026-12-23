@@ -16,7 +16,7 @@ import type {
 	ThreadMessageItem,
 } from "@remit/data-ports";
 import { isVirtualCopyMailbox } from "@remit/data-ports/virtual-copy";
-import { MailboxSpecialUse } from "@remit/domain-enums";
+import { AccountService, MailboxSpecialUse } from "@remit/domain-enums";
 import { sentDateRange } from "@remit/mailbox-service";
 import type { Context } from "openapi-backend";
 import pMap from "p-map";
@@ -128,7 +128,7 @@ const mutedTargets = (
 
 /**
  * The folders a search and a label reach, out of every folder of the config:
- * the `searchMailboxIds` of {@link buildInboxMailboxMap}.
+ * the `searchMailboxIds` of {@link inboxMailboxMapOf}.
  */
 export const searchableMailboxIds = (
 	mailboxes: readonly MailboxSummary[],
@@ -149,8 +149,7 @@ export const searchableMailboxIds = (
 
 /** What the scope of a listing is made of. */
 export interface MailSources {
-	/** The accounts that carry mail. */
-	accounts: readonly Pick<AccountItem, "accountId">[];
+	accounts: readonly Pick<AccountItem, "accountId" | "syncedServices">[];
 	settings: AccountSettingItem[];
 	mailboxes: readonly MailboxSummary[];
 }
@@ -190,6 +189,9 @@ const readMailSources = async (
  * product contract is "unified inbox = each account's primary INBOX, not
  * sub-folders" — consistent with sync-mailboxes.
  *
+ * An account that does not sync mail is excluded, whatever folders it still
+ * holds.
+ *
  * Muted accounts and muted mailboxes are excluded so the unified thread
  * listing respects the mute flags from #437 (#433). The mute flags now live in
  * per-target AccountSetting rows (RFC 032), loaded once for the whole config and
@@ -206,12 +208,19 @@ const readMailSources = async (
  * session (or threading it through the continuationToken) is a natural
  * follow-up — tracked alongside the stored-isInbox index work in issue #443.
  */
-const inboxMailboxMapOf = ({ accounts, settings, mailboxes }: MailSources) => {
+export const inboxMailboxMapOf = ({
+	accounts,
+	settings,
+	mailboxes,
+}: MailSources) => {
 	const isMuted = mutedTargets(settings);
 	const activeAccountIds = new Set(
 		accounts
-			.map(({ accountId }) => accountId)
-			.filter((accountId) => !isMuted(accountId)),
+			.filter(
+				({ accountId, syncedServices }) =>
+					syncedServices.includes(AccountService.Mail) && !isMuted(accountId),
+			)
+			.map(({ accountId }) => accountId),
 	);
 	const listed = mailboxes.filter(({ accountId }) =>
 		activeAccountIds.has(accountId),
@@ -248,12 +257,6 @@ const inboxMailboxMapOf = ({ accounts, settings, mailboxes }: MailSources) => {
 		virtualCopyMailboxIds,
 	};
 };
-
-/** {@link inboxMailboxMapOf} what the client holds. */
-export const buildInboxMailboxMap = async (
-	accountConfigId: string,
-	client: InboxMapClient,
-) => inboxMailboxMapOf(await readMailSources(accountConfigId, client));
 
 /**
  * Build listByDate options for the unified thread listing.
