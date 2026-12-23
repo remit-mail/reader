@@ -121,3 +121,13 @@ describe("reading a licence in a browser", () => {
 		);
 	});
 });
+
+describe("asking for the MCP connector", () => {
+	it("answers a 404 no cache keeps, instead of the app's page", async () => {
+		const response = await fetch(
+			`${origin}/.well-known/oauth-protected-resource/mcp`,
+		);
+		assert.equal(response.status, 404);
+		assert.equal(response.headers.get("cache-control"), "no-store");
+	});
+});
