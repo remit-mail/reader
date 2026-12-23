@@ -291,12 +291,7 @@ const createSubscribedCalendarFor = async (
 	// A separate step from the create: a collection the feed write never
 	// reached is enabled and never checked, so the scheduled refresh takes it
 	// on its next pass and fills it from the same feed.
-	await writeCalendarFeed(
-		deps.calendarStore,
-		{ accountConfigId, calendarId: made.calendarId },
-		feed.value,
-		now,
-	);
+	await writeCalendarFeed(deps.calendarStore, made, feed.value, now);
 	return {
 		ok: true,
 		value: await repos.calendarCollection.get(accountConfigId, made.calendarId),
