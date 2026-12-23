@@ -7,10 +7,11 @@
  * that the server's answer names the thread the second message lives in and
  * that the reading pane lands on it.
  */
-import type { Locator, Page } from "@playwright/test";
+import type { Page } from "@playwright/test";
 import { ApiClient, type CalendarSuggestion, waitFor } from "../src/api.js";
 import { expect, test } from "../src/fixtures.js";
 import { appendRawMessage } from "../src/imap.js";
+import { openIntelligence } from "../src/intelligence.js";
 import { type RunState, readRunState } from "../src/state.js";
 import { MAILBOX_ROW_LINK, MAILBOX_THREAD_URL } from "../src/urls.js";
 
@@ -87,9 +88,6 @@ const revisionMessage = (revision: Revision, recipient: string): string => {
 };
 
 const deliveredMessageIds: string[] = [];
-
-const rail = (page: Page): Locator =>
-	page.getByRole("complementary").filter({ hasText: "Intelligence" }).first();
 
 const openRow = async (page: Page, run: RunState, subject: string) => {
 	await page.goto(`/mail/${run.inboxId}`);
@@ -176,7 +174,7 @@ test("a superseded invitation opens the conversation of the revision that replac
 	expect(card?.supersededByThreadId).toBe(movedThread?.threadId);
 
 	await openRow(page, run, first.subject);
-	const panel = rail(page);
+	const panel = await openIntelligence(page);
 	await expect(panel.getByText(/has sent a newer version of this/)).toBeVisible(
 		{ timeout: 30_000 },
 	);
@@ -187,7 +185,7 @@ test("a superseded invitation opens the conversation of the revision that replac
 	await page.waitForURL(
 		new RegExp(`/${movedThread?.threadId}/${movedMessageId}(?:[?#]|$)`),
 	);
-	await expect(rail(page).getByText(moved.summary)).toBeVisible({
-		timeout: 30_000,
-	});
+	await expect(
+		(await openIntelligence(page)).getByText(moved.summary),
+	).toBeVisible({ timeout: 30_000 });
 });

@@ -86,18 +86,7 @@ const longPress = async (page: Page, row: Locator): Promise<void> => {
 	await page.mouse.up();
 };
 
-/**
- * The idle-state entry affordance nested in each row's leading avatar slot
- * (`ui/swipeable-row.tsx`): a real `role="checkbox"` button, reachable without
- * a long press.
- */
-const entryToggle = (row: Locator): Locator => row.getByRole("checkbox");
-
-/**
- * Once selection mode is active, the row swaps to `MessageListItem` (the same
- * component desktop uses) and the leading slot becomes a plain button — not
- * `role="checkbox"` — labelled "Select message" / "Deselect message".
- */
+/** The control in each row's leading avatar slot, reachable without a long press. */
 const rowToggle = (row: Locator): Locator =>
 	row.getByRole("button", { name: /^(Select|Deselect) message$/ });
 
@@ -341,7 +330,7 @@ test.describe("Entering selection mode", () => {
 	test("avatar tap enters selection mode — long-press is not the only way in", async ({
 		page,
 	}) => {
-		await entryToggle(rows(page).first()).click();
+		await rowToggle(rows(page).first()).click();
 
 		await expect(rowToggle(rows(page).first())).toHaveAccessibleName(
 			"Deselect message",
@@ -461,7 +450,9 @@ test.describe("Bounded select-all", () => {
 		await rowToggle(rows(page).first()).click();
 
 		// Back to the idle affordance — selection mode exited.
-		await expect(entryToggle(rows(page).first())).toBeVisible();
+		await expect(rowToggle(rows(page).first())).toHaveAccessibleName(
+			"Select message",
+		);
 		await expect(selectionStatus(page)).toBeHidden();
 	});
 });

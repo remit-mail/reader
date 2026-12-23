@@ -13,10 +13,11 @@
  * `seededSubjects`, so the messages, the event and the rule are all removed on
  * the way out.
  */
-import type { Locator, Page } from "@playwright/test";
+import type { Page } from "@playwright/test";
 import { ApiClient, type CalendarSuggestion, waitFor } from "../src/api.js";
 import { expect, test } from "../src/fixtures.js";
 import { appendRawMessage } from "../src/imap.js";
+import { intelligencePanel, openIntelligence } from "../src/intelligence.js";
 import { type RunState, readRunState } from "../src/state.js";
 import { MAILBOX_ROW_LINK, MAILBOX_THREAD_URL } from "../src/urls.js";
 
@@ -113,9 +114,6 @@ const invitationMessage = (
 	].join("\r\n");
 };
 
-const rail = (page: Page): Locator =>
-	page.getByRole("complementary").filter({ hasText: "Intelligence" }).first();
-
 /**
  * Deliver the invitation, open it, and wait for the server to have read a
  * suggestion out of it. The page is reloaded once the suggestion exists so
@@ -158,8 +156,8 @@ const deliverAndOpen = async (
 	expect(pending.organizer).toBe(invite.organizer);
 
 	await page.reload();
-	await expect(rail(page)).toBeVisible({ timeout: 30_000 });
-	await expect(rail(page).getByText(invite.summary)).toBeVisible({
+	const panel = await openIntelligence(page);
+	await expect(panel.getByText(invite.summary)).toBeVisible({
 		timeout: 30_000,
 	});
 	return pending;
@@ -207,7 +205,7 @@ test.describe("An invitation beside the message it came in", () => {
 		const invite = invitation("accept");
 		const pending = await deliverAndOpen(page, api, run, invite, 9);
 
-		const card = rail(page);
+		const card = intelligencePanel(page);
 		await expect(card.getByText(/is not notified/)).toBeVisible();
 		await card
 			.getByRole("button", { name: "Add to calendar", exact: true })
@@ -253,7 +251,7 @@ test.describe("An invitation beside the message it came in", () => {
 		const invite = invitation("maybe");
 		const pending = await deliverAndOpen(page, api, run, invite, 17);
 
-		const card = rail(page);
+		const card = intelligencePanel(page);
 		await card.getByRole("button", { name: "Maybe", exact: true }).click();
 
 		await expect(card.getByRole("alert")).toHaveCount(0);
@@ -306,7 +304,7 @@ test.describe("An invitation beside the message it came in", () => {
 		const onCalendar = (items: { summary: string }[]): boolean =>
 			items.some((item) => item.summary === invite.summary);
 
-		const card = rail(page);
+		const card = intelligencePanel(page);
 		await card
 			.getByRole("button", { name: "Add to calendar", exact: true })
 			.click();
@@ -371,7 +369,7 @@ test.describe("An invitation beside the message it came in", () => {
 		const invite = invitation("decline");
 		const pending = await deliverAndOpen(page, api, run, invite, 12);
 
-		const card = rail(page);
+		const card = intelligencePanel(page);
 		await card.getByRole("button", { name: "Decline", exact: true }).click();
 		await expect(card.getByText("You declined")).toBeVisible({
 			timeout: 30_000,
@@ -396,7 +394,7 @@ test.describe("An invitation beside the message it came in", () => {
 		const pending = await deliverAndOpen(page, api, run, invite, 15);
 		mutedSenders.push(invite.sender);
 
-		const card = rail(page);
+		const card = intelligencePanel(page);
 		await card
 			.getByRole("button", {
 				name: `Stop offering invitations from ${invite.senderName}`,

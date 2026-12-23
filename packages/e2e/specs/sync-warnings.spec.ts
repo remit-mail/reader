@@ -21,7 +21,7 @@ const settingsButton = (page: Page) =>
 	page.getByRole("button", { name: /^Settings/ });
 
 const warningsNavItem = (page: Page) =>
-	page.getByRole("button", { name: /Warnings$/ });
+	page.getByRole("button", { name: /^(Sync warnings\s*)?Warnings$/ });
 
 test.describe("A message whose body fails to sync", () => {
 	let run: IsolatedRun;
