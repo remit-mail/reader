@@ -75,10 +75,9 @@ const createHarness = (
 			harness.created += 1;
 			return draft(input as Partial<OutboxMessageItem>);
 		},
-		updateIfStatus: async (
+		updateIfUnchanged: async (
 			_configId: string,
-			_id: string,
-			_expected: OutboxMessageItem["status"],
+			_read: OutboxMessageItem,
 			input: { status?: OutboxMessageItem["status"] },
 		) => {
 			if (input.status) harness.statusWrites.push(input.status);
@@ -162,7 +161,6 @@ describe("OutboxQueueService and a message with nowhere to go", () => {
 			OutboxMessageStatus.queued,
 			OutboxMessageStatus.draft,
 		]);
-		assert.deepEqual(harness.queue.sent, [], "nothing reached the SMTP queue");
 	});
 
 	it("refuses to queue a draft with a file still uploading, and names the file", async () => {

@@ -81,6 +81,12 @@ const openWorld = async () => {
 		connectionState: ConnectionState.Authenticated,
 	});
 
+	const attachments = new OutboxAttachmentService({
+		outboxMessageService: repos.outboxMessage,
+		outboxAttachmentService: repos.outboxAttachment,
+		storage,
+	});
+
 	/** Runs after each step that outlives the process: a write to a row, or a job. */
 	type AfterStep = () => Promise<void>;
 	const service = (afterStep: AfterStep = async () => {}) => {
@@ -101,11 +107,7 @@ const openWorld = async () => {
 		});
 		return new OutboxQueueService({
 			outboxMessageService,
-			outboxAttachmentService: new OutboxAttachmentService({
-				outboxMessageService,
-				outboxAttachmentService: repos.outboxAttachment,
-				storage,
-			}),
+			outboxAttachmentService: attachments,
 			accountService: repos.account,
 			queue: {
 				kind: "Standard",
@@ -120,6 +122,7 @@ const openWorld = async () => {
 	return {
 		repos,
 		account,
+		attachments,
 		jobs,
 		service,
 		/** The queue offers every job it holds, each one twice. */
@@ -142,7 +145,9 @@ const openWorld = async () => {
 };
 
 type World = Awaited<ReturnType<typeof openWorld>>;
-type Service = ReturnType<World["service"]>;
+type Send = (
+	service: ReturnType<World["service"]>,
+) => Promise<OutboxMessageItem>;
 
 let w: World;
 
@@ -162,10 +167,7 @@ const message = () => ({
 });
 
 /** Each way to send, as what is there before it and what the person sets off. */
-const WAYS: Record<
-	string,
-	() => Promise<(service: Service) => Promise<unknown>>
-> = {
+const WAYS: Record<string, () => Promise<Send>> = {
 	send: async () => {
 		const draft = await w.service().createDraft(message());
 		return (service) => service.send(ACCOUNT_CONFIG_ID, draft.outboxMessageId);
@@ -181,10 +183,17 @@ const WAYS: Record<
 		}),
 };
 
+const FILE = {
+	accountConfigId: ACCOUNT_CONFIG_ID,
+	filename: "report.pdf",
+	contentType: "application/pdf",
+	sizeBytes: 4,
+};
+
 /** Lets the request take `steps` steps, and then nothing of it runs any more. */
 const stopAfter = async (
 	steps: number,
-	send: (service: Service) => Promise<unknown>,
+	send: Send,
 ): Promise<"Stopped" | "Finished"> => {
 	let taken = 0;
 	return new Promise((resolve, reject) => {
@@ -199,9 +208,9 @@ const stopAfter = async (
 };
 
 for (const [way, prepare] of Object.entries(WAYS)) {
-	describe(`${way} when remit stops`, () => {
+	describe(way, () => {
 		for (const steps of [1, 2, 3]) {
-			it(`leaves no message waiting for a job that never comes: step ${steps}`, async () => {
+			it(`leaves no message without a job when remit stops after step ${steps}`, async () => {
 				await stopAfter(steps, await prepare());
 
 				await w.deliver();
@@ -209,6 +218,7 @@ for (const [way, prepare] of Object.entries(WAYS)) {
 				const row = await w.row();
 				assert.ok(row);
 				if (row.status !== OutboxMessageStatus.sent) {
+					assert.equal(row.status, OutboxMessageStatus.failed);
 					assert.equal(w.mails(), 0);
 					await w.service().send(ACCOUNT_CONFIG_ID, row.outboxMessageId);
 					await w.deliver();
@@ -217,5 +227,84 @@ for (const [way, prepare] of Object.entries(WAYS)) {
 				assert.equal(w.mails(), 1);
 			});
 		}
+
+		it("sends once when the worker is faster than the request", async () => {
+			const send = await prepare();
+
+			const answer = await send(w.service(w.deliver));
+
+			assert.equal(answer.status, OutboxMessageStatus.sent);
+			assert.equal(w.mails(), 1);
+		});
 	});
 }
+
+describe("a job that was ordered on a row that has changed since", () => {
+	const draft = () => w.service().createDraft(message());
+	const stoppedAfterItsJob = async (): Promise<string> => {
+		const { outboxMessageId } = await draft();
+		await stopAfter(1, (service) =>
+			service.send(ACCOUNT_CONFIG_ID, outboxMessageId),
+		);
+		assert.equal(w.jobs.length, 1);
+		return outboxMessageId;
+	};
+
+	it("sends once when Send is pressed twice at the same moment", async () => {
+		const { outboxMessageId } = await draft();
+		const press = () => w.service().send(ACCOUNT_CONFIG_ID, outboxMessageId);
+
+		await Promise.all([press(), press()]);
+		assert.equal(w.jobs.length, 2);
+		await w.deliver();
+
+		assert.equal(w.mails(), 1);
+		assert.equal((await w.row())?.status, OutboxMessageStatus.sent);
+	});
+
+	it("does not send what the person edited after a stop", async () => {
+		const outboxMessageId = await stoppedAfterItsJob();
+		await w.service().updateDraft(ACCOUNT_CONFIG_ID, outboxMessageId, {
+			textBody: "Hello again",
+		});
+
+		await w.deliver();
+
+		assert.equal(w.mails(), 0);
+		assert.equal((await w.row())?.status, OutboxMessageStatus.draft);
+	});
+
+	it("does not send what the person was told could not be sent", async () => {
+		const { outboxMessageId } = await draft();
+		const lostAnswer = w.service(async () => {
+			if (w.jobs.length === 1) throw new Error("no answer from the queue");
+		});
+		await assert.rejects(
+			lostAnswer.send(ACCOUNT_CONFIG_ID, outboxMessageId),
+			/no answer from the queue/,
+		);
+
+		await w.deliver();
+
+		assert.equal(w.mails(), 0);
+		assert.equal((await w.row())?.status, OutboxMessageStatus.failed);
+	});
+
+	it("does not send a message that got a file while it was being queued", async () => {
+		const { outboxMessageId } = await draft();
+		const joinedByAFile = w.service(async () => {
+			const row = await w.row();
+			if (row?.status !== OutboxMessageStatus.draft) return;
+			await w.attachments.mint({ ...FILE, outboxMessageId });
+		});
+		await assert.rejects(
+			joinedByAFile.send(ACCOUNT_CONFIG_ID, outboxMessageId),
+			/"report\.pdf" has not finished uploading/,
+		);
+
+		await w.deliver();
+
+		assert.equal(w.mails(), 0);
+		assert.equal((await w.row())?.status, OutboxMessageStatus.draft);
+	});
+});

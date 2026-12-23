@@ -231,6 +231,33 @@ export const handleDeadSendMessage = (
 		);
 	});
 
+/**
+ * The row as this job's order leaves it.
+ *
+ * Send puts the job on the queue first and writes `queued` second. So a delivery
+ * can come before that write, and the write never comes when the process stopped
+ * in between. While the row is still the one the job was ordered on, nothing has
+ * happened to the message since, and the worker writes `queued` itself. Any other
+ * write means that the order was carried out, or that the person changed their
+ * mind, and then only the status counts.
+ */
+const readOrdered = async (
+	{ outboxMessageId, rowUpdatedAt }: SendMessageEvent,
+	accountConfigId: string,
+	{ outboxMessage }: Pick<SmtpDataPorts, "outboxMessage">,
+): Promise<OutboxMessageItem | null> => {
+	const read = () =>
+		outboxMessage.get(accountConfigId, outboxMessageId).catch(nullIfNotFound);
+	const outbox = await read();
+	if (!outbox || outbox.updatedAt !== rowUpdatedAt) return outbox;
+	const queued = await outboxMessage.updateIfUnchanged(
+		accountConfigId,
+		outbox,
+		{ status: OutboxMessageStatus.queued, lastError: null },
+	);
+	return queued ?? read();
+};
+
 const sendQueued = async (
 	event: SendMessageEvent,
 	ctx: SendMessageContext,
@@ -247,9 +274,7 @@ const sendQueued = async (
 	const account = await ports.account.get(accountId);
 	const { accountConfigId } = account;
 
-	const outbox = await ports.outboxMessage
-		.get(accountConfigId, outboxMessageId)
-		.catch(nullIfNotFound);
+	const outbox = await readOrdered(event, accountConfigId, ports);
 	if (!outbox) {
 		log.info({ outboxMessageId }, "Outbox row is already gone, skipping");
 		return;
