@@ -132,6 +132,22 @@ export class MessagePlacementUnsettledError extends ConflictError {
 }
 
 /**
+ * The message is there, but its body is not stored yet: its folder is being
+ * read again, or the body is on the queue. The same request succeeds later.
+ */
+export class MessageBodyPendingError extends ConflictError {
+	override name = "MessageBodyPendingError";
+
+	constructor(messageId: string) {
+		super("The text of this message is not here yet. Try again in a moment.");
+		this.publicApiError = {
+			code: "message_body_pending",
+			details: { messageId },
+		};
+	}
+}
+
+/**
  * The row named a message the mail server no longer holds at that UID —
  * another client expunged it or moved it away. Distinct from a plain
  * not-found so the client can say where the message went rather than

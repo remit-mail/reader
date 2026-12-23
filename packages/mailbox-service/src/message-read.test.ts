@@ -11,6 +11,7 @@ import {
 	MAX_DESCRIBED_BODY_BYTES,
 	materializeBodyParts,
 	readMessageBody,
+	readMessageText,
 	resolveBodyReadMiss,
 } from "./message-read.js";
 import { SyncWarningService } from "./sync-warning.js";
@@ -325,5 +326,65 @@ describe("the text a description carries", () => {
 		);
 
 		assert.equal((await describeBody(messageId)).body, undefined);
+	});
+});
+
+describe("the whole text of a message", () => {
+	const ids = { accountConfigId: "cfg", accountId: "acc", messageId: "msg" };
+	const part = (partPath: string, mediaSubtype: string) => ({
+		partPath,
+		mediaType: "TEXT",
+		mediaSubtype,
+		isMultipart: false,
+	});
+
+	const textOf = async (plain: string | undefined, html: string) => {
+		const stored = new Map([
+			["1", plain],
+			["2", html],
+		]);
+		return readMessageText(
+			{
+				retrieveBodyPart: async (_config, _account, _message, partPath) => {
+					const content = stored.get(partPath);
+					return content === undefined ? null : Buffer.from(content);
+				},
+			},
+			ids,
+			[part("1", "plain"), part("2", "html")],
+		);
+	};
+
+	it("is the plain text as it was written, however long", async () => {
+		const long = `  indented\n${"a line of text\n".repeat(100_000)}`;
+
+		assert.deepEqual(await textOf(long, "<p>other</p>"), {
+			state: "Ready",
+			source: "Plain",
+			text: long,
+		});
+	});
+
+	it("comes from the HTML when the plain text is blank", async () => {
+		assert.deepEqual(await textOf(" \r\n", "<p>Hello<br>there</p>"), {
+			state: "Ready",
+			source: "Html",
+			text: "Hello\nthere",
+		});
+	});
+
+	it("is none when neither part says anything", async () => {
+		assert.deepEqual(await textOf("", '<img src="cid:one">'), {
+			state: "Ready",
+			source: "None",
+			text: "",
+		});
+	});
+
+	it("names the part that storage does not hold", async () => {
+		assert.deepEqual(await textOf(undefined, "<p>x</p>"), {
+			state: "Missing",
+			partPath: "1",
+		});
 	});
 });

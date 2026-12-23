@@ -266,6 +266,7 @@ export {
 	type MessageMoveLogger,
 	type MessageMoveQueueEvent,
 	MessageMoveService,
+	type MovedMessage,
 	type MoveMessagesOutcome,
 	type MoveOptions,
 	NoTrashMailboxError,
@@ -284,8 +285,10 @@ export {
 	type MaterializeLogger,
 	type MaterializeResult,
 	type MessageBody,
+	type MessageText,
 	materializeBodyParts,
 	readMessageBody,
+	readMessageText,
 	resolveBodyReadMiss,
 } from "./message-read.js";
 export {

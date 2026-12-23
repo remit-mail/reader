@@ -208,7 +208,7 @@ describe("moving a message", () => {
 				archive.mailboxId,
 				account.accountId,
 			),
-			{ movedMessageIds: [messageId] },
+			{ moved: [{ messageId, mailboxId: inbox.mailboxId }] },
 		);
 	});
 

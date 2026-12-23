@@ -81,6 +81,7 @@ export const operationLedger = {
 	MessageCalendarSuggestionOperations_listMessageCalendarSuggestions:
 		"list_message_calendar_suggestions",
 	MessageOperations_describeMessage: "get_message",
+	MessageOperations_getMessageText: "get_message",
 	MessageOperations_getRawMessage: "get_raw_message",
 	MessageOperations_updateMessageFlags: "update_message_flags",
 	MicrosoftOAuthOperations_microsoftOAuthCallback: "public OAuth callback",

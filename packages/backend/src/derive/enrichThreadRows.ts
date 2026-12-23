@@ -19,6 +19,7 @@ import {
 } from "@remit/domain-enums";
 import { deriveAutoMoved } from "./autoMoved.js";
 import { deriveMuted } from "./deriveMuted.js";
+import { type MessageLinkClient, messageLinker } from "./messageLink.js";
 import { deriveSenderTrust } from "./senderTrust.js";
 
 /**
@@ -26,7 +27,7 @@ import { deriveSenderTrust } from "./senderTrust.js";
  * structurally so unit tests can pass an in-memory fake without standing up
  * DynamoDB.
  */
-export interface EnrichClient {
+export interface EnrichClient extends MessageLinkClient {
 	message: {
 		get(messageIds: string[]): Promise<MessageItem[]>;
 	};
@@ -53,12 +54,14 @@ export interface EnrichClient {
 const toResponse = (
 	item: ThreadMessageItem,
 	accountId: string,
+	link: string,
 ): ThreadMessageResponse => ({
 	threadMessageId: item.threadMessageId,
 	threadId: item.threadId,
 	messageId: item.messageId,
 	accountConfigId: item.accountConfigId,
 	accountId,
+	link,
 	mailboxId: item.mailboxId,
 	fromEmail: item.fromEmail,
 	fromName: item.fromName,
@@ -180,19 +183,22 @@ export const enrichThreadRows = async (
 	rows: ThreadMessageItem[],
 	client: EnrichClient,
 	accountConfigId: string,
+	publicOrigin: string,
 ) => {
 	if (rows.length === 0) return [];
 
 	const plan = planBatchFetch(rows);
 
-	const [messages, addresses, messageLabels, labels] = await Promise.all([
-		plan.messageIds.length ? client.message.get(plan.messageIds) : [],
-		plan.addressIds.length
-			? client.address.getAddress(accountConfigId, plan.addressIds)
-			: [],
-		client.messageLabel.listByMessageIds(plan.messageIds),
-		client.label.listByAccountConfig(accountConfigId),
-	]);
+	const [messages, addresses, messageLabels, labels, linkTo] =
+		await Promise.all([
+			plan.messageIds.length ? client.message.get(plan.messageIds) : [],
+			plan.addressIds.length
+				? client.address.getAddress(accountConfigId, plan.addressIds)
+				: [],
+			client.messageLabel.listByMessageIds(plan.messageIds),
+			client.label.listByAccountConfig(accountConfigId),
+			messageLinker(client, publicOrigin, accountConfigId),
+		]);
 	const accountIdByMailboxId = await resolveMailboxAccounts(
 		client,
 		accountConfigId,
@@ -262,7 +268,7 @@ export const enrichThreadRows = async (
 				`Thread row ${row.threadMessageId} names mailbox ${row.mailboxId}, which no account of ${accountConfigId} owns`,
 			);
 		}
-		const base = toResponse(row, accountId);
+		const base = toResponse(row, accountId, linkTo(row));
 		const authenticity = authenticityByMessageId.get(row.messageId);
 		const autoMoved = autoMovedByMessageId.get(row.messageId);
 		const spamReport = spamReportByMessageId.get(row.messageId);

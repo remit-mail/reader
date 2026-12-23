@@ -4,6 +4,7 @@ import type {
 	BulkUpdateFlagsInput,
 	EnvelopeAddressResponse,
 	EnvelopeResponse,
+	MessageBulkOperationResult,
 	UpdateFlagsInput,
 	UpdateMessageLabelsInput,
 } from "@remit/api-openapi-types";
@@ -25,6 +26,7 @@ import {
 	isCursorRebuildNeeded,
 	isMessageBodySyncBroken,
 	MailboxCursorPausedError,
+	type MovedMessage,
 	materializeBodyParts,
 	moveMessagesTo,
 	ownedMessages,
@@ -43,11 +45,14 @@ import {
 	getContentSigner,
 } from "../derive/contentSignature.js";
 import { buildContentUrl } from "../derive/contentUrl.js";
+import { messageLinker } from "../derive/messageLink.js";
 import { deriveSenderTrust } from "../derive/senderTrust.js";
 import {
+	getMessageTextFor,
 	getRawMessageFor,
 	notSpamFor,
 	reportSpamFor,
+	UNREADABLE_BODY,
 	updateFlagsFor,
 	updateMessageFlagsFor,
 	updateMessageLabelsFor,
@@ -201,10 +206,10 @@ export const MessageOperations = {
 
 		const message = description.message[0];
 		const envelope = description.envelope[0];
-		const threadMessage = await client.threadMessage.findByMessageId(
-			accountConfigId,
-			messageId,
-		);
+		const [threadMessage, linkTo] = await Promise.all([
+			client.threadMessage.findByMessageId(accountConfigId, messageId),
+			messageLinker(client, ctx.config.publicOrigin, accountConfigId),
+		]);
 
 		const autoMoved = deriveAutoMoved(message);
 
@@ -239,6 +244,7 @@ export const MessageOperations = {
 			abandonedMutation: message.abandonedMutation,
 			spamVerdict: message.spamVerdict,
 			spamCleared: message.spamCleared,
+			...(threadMessage ? { link: linkTo(threadMessage) } : {}),
 			...(autoMoved ? { autoMoved } : {}),
 			...(labels.length > 0 ? { labels } : {}),
 			...(message.spamReport ? { spamReport: message.spamReport } : {}),
@@ -337,9 +343,7 @@ export const MessageOperations = {
 					messageId,
 				)
 			) {
-				throw new UnrecoverableBodyError(
-					"This message's content could not be retrieved. Please report this issue.",
-				);
+				throw new UnrecoverableBodyError(UNREADABLE_BODY);
 			}
 
 			if (!mailbox) {
@@ -474,6 +478,19 @@ export const MessageOperations = {
 		return getRawMessageFor(ctx.client, accountConfigId, messageId);
 	},
 
+	MessageOperations_getMessageText: async (
+		context: Context,
+		ctx: HandlerContext<"sync" | "messageManagement" | "body">,
+	) => {
+		const { messageId } = context.request.params as { messageId: string };
+		return getMessageTextFor(
+			ctx.client,
+			ctx.config,
+			ctx.identity.accountConfigId,
+			messageId,
+		);
+	},
+
 	MessageOperations_updateMessageFlags: async (
 		context,
 		ctx: HandlerContext<"sync">,
@@ -487,6 +504,34 @@ export const MessageOperations = {
 	MessageOperationIds,
 	OperationHandler<MessageOperationIds, QueueName>
 >;
+
+/**
+ * The messages a call moved, each with the folder it came from. One that left
+ * the server since then has no row and nothing to undo, so it is not listed.
+ */
+const movedOutcomes = async (
+	{ client, config, identity }: HandlerContext,
+	moved: readonly MovedMessage[],
+): Promise<Pick<MessageBulkOperationResult, "messages">> => {
+	if (moved.length === 0) return {};
+	const [linkTo, rows] = await Promise.all([
+		messageLinker(client, config.publicOrigin, identity.accountConfigId),
+		Promise.all(
+			moved.map(({ messageId }) =>
+				client.threadMessage.findByMessageId(
+					identity.accountConfigId,
+					messageId,
+				),
+			),
+		),
+	]);
+	return {
+		messages: moved.flatMap(({ messageId, mailboxId }, index) => {
+			const row = rows[index];
+			return row ? [{ messageId, mailboxId, link: linkTo(row) }] : [];
+		}),
+	};
+};
 
 export const MessageBulkOperations = {
 	MessageBulkOperations_updateFlags: async (
@@ -520,15 +565,16 @@ export const MessageBulkOperations = {
 		);
 
 		// MessageMoveService handles: Message + ThreadMessage updates + SQS events
-		const { refusedMessageIds } = await client.messageMove.deleteMessages(
-			accountConfigId,
-			messageIds,
-			accountId,
-			{
-				permanent,
-				expectedMailboxId,
-			},
-		);
+		const { refusedMessageIds, trashed } =
+			await client.messageMove.deleteMessages(
+				accountConfigId,
+				messageIds,
+				accountId,
+				{
+					permanent,
+					expectedMailboxId,
+				},
+			);
 
 		// A row whose placement changed under the batch is reported, not dropped.
 		// The response already carries per-row counts, which is the honest shape
@@ -538,6 +584,7 @@ export const MessageBulkOperations = {
 		return {
 			successCount: messageIds.length - refusedMessageIds.length,
 			failureCount: refusedMessageIds.length,
+			...(await movedOutcomes(ctx, trashed)),
 		};
 	},
 
@@ -571,6 +618,10 @@ export const MessageBulkOperations = {
 		return {
 			successCount,
 			failureCount: messageIds.length - successCount,
+			...(await movedOutcomes(
+				ctx,
+				moved.flatMap((group) => group.moved),
+			)),
 		};
 	},
 

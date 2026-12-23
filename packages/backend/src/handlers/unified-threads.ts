@@ -501,6 +501,7 @@ export const executeUnifiedThreadListing = async (
 	client: UnifiedThreadClient,
 	accountConfigId: string,
 	params: UnifiedThreadParams,
+	publicOrigin: string,
 ): Promise<ThreadSearchResponse> => {
 	const searching =
 		params.searchText !== undefined && params.searchText.length > 0;
@@ -596,7 +597,12 @@ export const executeUnifiedThreadListing = async (
 				)
 			: result.items;
 
-		response.items = await enrichThreadRows(rows, client, accountConfigId);
+		response.items = await enrichThreadRows(
+			rows,
+			client,
+			accountConfigId,
+			publicOrigin,
+		);
 		response.continuationToken = result.continuationToken;
 	}
 
@@ -691,28 +697,33 @@ export const UnifiedThreadOperations: Record<
 		const fromText = from?.trim();
 		const subjectText = subject?.trim();
 
-		return executeUnifiedThreadListing(ctx.client, accountConfigId, {
-			continuationToken,
-			order,
-			limit,
-			// Absent means unstated for all of them, and each says what it does with
-			// that: the row filters drop out of the predicate, the account scope
-			// stays the cross-account aggregate, `count` is off unless it is asked
-			// for, and `results` is on unless it is refused.
-			starredOnly: toBoolean(starred) === true,
-			searchText: searchText || undefined,
-			from: fromText || undefined,
-			subject: subjectText || undefined,
-			accountId: accountId || undefined,
-			mailboxId: mailboxId || undefined,
-			labelId: labelId || undefined,
-			category: toArray(category),
-			unread: toBoolean(unread),
-			attachments: toBoolean(attachments),
-			muted: toBoolean(muted),
-			sent: unwrap(sentDateRange({ before, after })),
-			count: toBoolean(count) === true,
-			results: toBoolean(results) !== false,
-		});
+		return executeUnifiedThreadListing(
+			ctx.client,
+			accountConfigId,
+			{
+				continuationToken,
+				order,
+				limit,
+				// Absent means unstated for all of them, and each says what it does with
+				// that: the row filters drop out of the predicate, the account scope
+				// stays the cross-account aggregate, `count` is off unless it is asked
+				// for, and `results` is on unless it is refused.
+				starredOnly: toBoolean(starred) === true,
+				searchText: searchText || undefined,
+				from: fromText || undefined,
+				subject: subjectText || undefined,
+				accountId: accountId || undefined,
+				mailboxId: mailboxId || undefined,
+				labelId: labelId || undefined,
+				category: toArray(category),
+				unread: toBoolean(unread),
+				attachments: toBoolean(attachments),
+				muted: toBoolean(muted),
+				sent: unwrap(sentDateRange({ before, after })),
+				count: toBoolean(count) === true,
+				results: toBoolean(results) !== false,
+			},
+			ctx.config.publicOrigin,
+		);
 	},
 };

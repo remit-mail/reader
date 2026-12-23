@@ -16,7 +16,16 @@ import {
 	MessageStatus,
 	MessageSyncStatus,
 } from "@remit/domain-enums";
-import { type EnrichClient, enrichThreadRows } from "./enrichThreadRows.js";
+import {
+	type EnrichClient,
+	enrichThreadRows as enrichThreadRowsFor,
+} from "./enrichThreadRows.js";
+
+const enrichThreadRows = (
+	rows: ThreadMessageItem[],
+	client: EnrichClient,
+	accountConfigId: string,
+) => enrichThreadRowsFor(rows, client, accountConfigId, "https://reader.test");
 
 const threadRow = (
 	threadMessageId: string,
@@ -39,7 +48,16 @@ const threadRow = (
 		updatedAt: 1,
 	}) as unknown as ThreadMessageItem;
 
-const ownership: Pick<EnrichClient, "account" | "mailbox"> = {
+const ownership: Pick<
+	EnrichClient,
+	"account" | "mailbox" | "mailboxSpecialUse"
+> = {
+	mailboxSpecialUse: {
+		resolveJunkRolesForConfig: async () => ({
+			junkMailboxIds: [],
+			trashMailboxIds: ["mbx-trash"],
+		}),
+	},
 	account: {
 		listAllByAccountConfig: async () =>
 			[{ accountId: "account-1" }] as AccountItem[],
@@ -68,6 +86,29 @@ const buildClient = (
 		listByAccountConfig: async () => labels,
 	},
 	...ownership,
+});
+
+describe("enrichThreadRows — link", () => {
+	test("opens a message in the inbox, and one in Trash in the Trash folder", async () => {
+		const trashed = {
+			...threadRow("tm-2", "msg-2"),
+			mailboxId: "mbx-trash",
+		};
+
+		const links = await enrichThreadRows(
+			[threadRow("tm-1", "msg-1"), trashed],
+			buildClient([], []),
+			"acc-1",
+		);
+
+		assert.deepEqual(
+			links.map(({ link }) => link),
+			[
+				"https://reader.test/mail/inbox/th-1/msg-1",
+				"https://reader.test/mail/mbx-trash/th-1/msg-2",
+			],
+		);
+	});
 });
 
 describe("enrichThreadRows — labels", () => {

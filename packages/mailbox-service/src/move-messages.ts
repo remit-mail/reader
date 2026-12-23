@@ -6,7 +6,11 @@ import type {
 	IMessageLabelRepository,
 	IMessageRepository,
 } from "@remit/data-ports";
-import type { MessageMoveService, MoveOptions } from "./message-move.js";
+import type {
+	MessageMoveService,
+	MovedMessage,
+	MoveOptions,
+} from "./message-move.js";
 import {
 	folderInAccount,
 	ownedMessages,
@@ -38,6 +42,8 @@ export interface MovedGroup {
 	accountId: string;
 	destinationMailboxId: string;
 	messageIds: string[];
+	/** The same messages, each with the folder it was in before. */
+	moved: MovedMessage[];
 }
 
 // A destination binds only to a folder of the account itself that the mail
@@ -136,21 +142,24 @@ export const moveMessagesTo = async (
 	}
 	const groupsMoved: MovedGroup[] = [];
 	for (const { accountId, messageIds: ids, destination } of planned) {
-		const { movedMessageIds } = await deps.messageMove.moveMessages(
+		const { moved } = await deps.messageMove.moveMessages(
 			accountConfigId,
 			ids,
 			destination.mailboxId,
 			accountId,
 			options,
 		);
-		const moved = ids.filter((id) => movedMessageIds.includes(id));
+		const movedIds = ids.filter((id) =>
+			moved.some(({ messageId }) => messageId === id),
+		);
 		groupsMoved.push({
 			accountId,
 			destinationMailboxId: destination.mailboxId,
-			messageIds: moved,
+			messageIds: movedIds,
+			moved,
 		});
 		if (destination.kind !== "Label") continue;
-		for (const messageId of moved) {
+		for (const messageId of movedIds) {
 			await deps.messageLabel.apply({
 				accountConfigId,
 				messageId,

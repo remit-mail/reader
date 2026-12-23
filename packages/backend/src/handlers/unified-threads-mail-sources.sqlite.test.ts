@@ -29,13 +29,26 @@ import type { RemitClient } from "../service/data-client.js";
 import { ThreadOperations } from "./thread.js";
 import {
 	buildInboxMailboxMap,
-	executeUnifiedThreadListing,
+	executeUnifiedThreadListing as executeUnifiedThreadListingFor,
 	type UnifiedThreadClient,
+	type UnifiedThreadParams,
 } from "./unified-threads.js";
 
 const SUB = "cognito-sub-1181";
 const ACCOUNT_CONFIG_ID = deriveAccountConfigId(SUB);
 const NOW = 1_700_000_000_000;
+
+const executeUnifiedThreadListing = (
+	client: UnifiedThreadClient,
+	accountConfigId: string,
+	params: UnifiedThreadParams,
+) =>
+	executeUnifiedThreadListingFor(
+		client,
+		accountConfigId,
+		params,
+		"https://reader.test",
+	);
 
 let client: UnifiedThreadClient & RemitClient;
 let close: () => void;
@@ -52,6 +65,7 @@ beforeEach(() => {
 		account: repos.account,
 		accountSetting: repos.accountSetting,
 		mailbox: repos.mailbox,
+		mailboxSpecialUse: repos.mailboxSpecialUse,
 		address: repos.address,
 		message: repos.message,
 		threadMessage: repos.threadMessage,

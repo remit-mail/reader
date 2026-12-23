@@ -4,8 +4,10 @@ import type {
 	IMessageRepository,
 } from "@remit/data-ports";
 import {
+	type DescribedPart,
+	htmlPart,
 	isEncapsulatedMessage,
-	type MessagePart,
+	plainTextPart,
 	renderablePart,
 } from "@remit/data-ports/message-parts";
 import {
@@ -16,6 +18,7 @@ import {
 	type StorageService,
 } from "@remit/storage-service";
 import { isMessageBodySyncBroken } from "./body-sync-terminal.js";
+import { htmlToText } from "./html-text.js";
 
 /**
  * The slice of `BodySyncService` the read path needs to lazily materialize
@@ -112,6 +115,9 @@ export const materializeBodyParts = async (
  */
 export const MAX_DESCRIBED_BODY_BYTES = 768 * 1024;
 
+/** Decodes as a browser decodes the content URL: a byte order mark goes. */
+const decodePart = (stored: Buffer): string => new TextDecoder().decode(stored);
+
 export type MessageBody =
 	| { state: "Ready"; partPath: string; content: string }
 	| { state: "Pending"; partPath: string }
@@ -132,10 +138,7 @@ export const readMessageBody = async (
 		messageId: string;
 		ready: boolean;
 	},
-	parts: readonly (MessagePart & {
-		isMultipart: boolean;
-		disposition?: string;
-	})[],
+	parts: readonly DescribedPart[],
 ): Promise<MessageBody | undefined> => {
 	const part = renderablePart(parts);
 	if (!part) return { state: "None" };
@@ -154,13 +157,50 @@ export const readMessageBody = async (
 		case "TooLarge":
 			return undefined;
 		case "Stored":
-			// Decodes as a browser decodes the content URL: a byte order mark goes.
 			return {
 				state: "Ready",
 				partPath,
-				content: new TextDecoder().decode(stored.content),
+				content: decodePart(stored.content),
 			};
 	}
+};
+
+export type MessageText =
+	| { state: "Ready"; source: "Plain" | "Html" | "None"; text: string }
+	| { state: "Missing"; partPath: string };
+
+/**
+ * The whole text of a message, read after `materializeBodyParts` said the parts
+ * are ready. Plain text goes first, because it needs no conversion, and its
+ * first part is stored with the text of the whole message. Blank plain text
+ * beside HTML is a sender's placeholder, so the HTML answers instead.
+ */
+export const readMessageText = async (
+	storage: Pick<StorageService, "retrieveBodyPart">,
+	ids: { accountConfigId: string; accountId: string; messageId: string },
+	parts: readonly DescribedPart[],
+): Promise<MessageText> => {
+	const sources = [
+		{ source: "Plain", part: plainTextPart(parts), toText: decodePart },
+		{
+			source: "Html",
+			part: htmlPart(parts),
+			toText: (stored: Buffer) => htmlToText(decodePart(stored)),
+		},
+	] as const;
+	for (const { source, part, toText } of sources) {
+		if (!part) continue;
+		const stored = await storage.retrieveBodyPart(
+			ids.accountConfigId,
+			ids.accountId,
+			ids.messageId,
+			part.partPath,
+		);
+		if (!stored) return { state: "Missing", partPath: part.partPath };
+		const text = toText(stored);
+		if (text.trim() !== "") return { state: "Ready", source, text };
+	}
+	return { state: "Ready", source: "None", text: "" };
 };
 
 export type BodyReadMiss = "NotFound" | "Broken" | "Pending";

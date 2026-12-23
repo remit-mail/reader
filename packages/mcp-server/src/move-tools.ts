@@ -213,7 +213,12 @@ export const registerMoveTools = (
 			if (!moved.ok) return refused(moved.refusal);
 			return asJson({
 				moved: ids.length,
-				destinations: moved.value.map(({ messageIds: _, ...group }) => group),
+				destinations: moved.value.map(
+					({ accountId, destinationMailboxId }) => ({
+						accountId,
+						destinationMailboxId,
+					}),
+				),
 			});
 		},
 	);

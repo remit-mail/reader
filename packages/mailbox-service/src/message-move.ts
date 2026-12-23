@@ -55,6 +55,14 @@ import { restoreSourcePlacement } from "./restore-source-placement.js";
  */
 export interface DeleteMessagesOutcome {
 	refusedMessageIds: string[];
+	/** The messages moved to Trash. Empty for a permanent delete. */
+	trashed: MovedMessage[];
+}
+
+/** A message that changed folder, with the folder it was in before. */
+export interface MovedMessage {
+	messageId: string;
+	mailboxId: string;
 }
 
 /** An event, and the undo of the local write it was enqueued for. */
@@ -245,7 +253,7 @@ export interface MoveMessagesOutcome {
 	 * The messages that were already in the destination or were moved there
 	 * locally. The worker still has to move the latter on the mail server.
 	 */
-	movedMessageIds: string[];
+	moved: MovedMessage[];
 }
 
 /**
@@ -315,11 +323,11 @@ export class MessageMoveService {
 		accountId: string,
 		options: DeleteOptions = {},
 	): Promise<DeleteMessagesOutcome> => {
-		if (messageIds.length === 0) return { refusedMessageIds: [] };
+		if (messageIds.length === 0) return { refusedMessageIds: [], trashed: [] };
 
 		// Batch get all messages
 		const rows = await this.messageService.get(messageIds);
-		if (rows.length === 0) return { refusedMessageIds: [] };
+		if (rows.length === 0) return { refusedMessageIds: [], trashed: [] };
 
 		// Ahead of the Trash gates below, which compare `mailboxId` against the
 		// Trash folder: an in-flight move makes that comparison answer for a
@@ -375,6 +383,7 @@ export class MessageMoveService {
 		// the client removed them optimistically, and a row that reappears with
 		// nothing said is the dead-button failure again (#1229).
 		const refused: string[] = [];
+		const trashed: MovedMessage[] = [];
 
 		for (const message of messages) {
 			const sourceMailbox = mailboxMap.get(message.mailboxId);
@@ -490,6 +499,7 @@ export class MessageMoveService {
 					messageId,
 					configJunkRoles,
 				);
+				trashed.push({ messageId, mailboxId: sourceMailbox.mailboxId });
 
 				events.push({
 					event: {
@@ -599,7 +609,7 @@ export class MessageMoveService {
 
 		await this.enqueueEventsBatch(events);
 
-		return { refusedMessageIds: refused };
+		return { refusedMessageIds: refused, trashed };
 	};
 
 	/**
@@ -794,7 +804,7 @@ export class MessageMoveService {
 			await this.messageService.get(messageIds),
 			accountId,
 		);
-		const movedMessageIds: string[] = [];
+		const moved: MovedMessage[] = [];
 
 		for (const source of sources) {
 			// A message already in the destination passes, so a request sent again
@@ -816,10 +826,13 @@ export class MessageMoveService {
 				destinationMailboxId,
 				accountId,
 			);
-			movedMessageIds.push(source.messageId);
+			moved.push({
+				messageId: source.messageId,
+				mailboxId: source.mailboxId,
+			});
 		}
 
-		return { movedMessageIds };
+		return { moved };
 	};
 
 	/**
