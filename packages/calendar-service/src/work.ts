@@ -19,7 +19,7 @@ export class EventRefused extends Error {}
 export class CalendarWork {
 	/** Time zones already worked out under this budget, by their text. */
 	readonly zones: Map<string, KnownZone>;
-	private left: number;
+	left: number;
 
 	constructor(
 		limit = EVENT_WORK,

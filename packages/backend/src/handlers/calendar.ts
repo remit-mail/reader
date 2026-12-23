@@ -437,6 +437,13 @@ export const updateCalendarFor = async (
 		if (!timezone.ok) return timezone;
 		patch.timezone = timezone.value;
 	}
+	// The next refresh reads the feed in full, whether it changed or not.
+	if (
+		current.value.source === CalendarSource.Subscribed &&
+		(patch.subscriptionEnabled !== undefined || patch.timezone !== undefined)
+	) {
+		patch.syncCursor = "";
+	}
 	const rezone =
 		patch.timezone !== undefined && patch.timezone !== current.value.timezone;
 
