@@ -5,6 +5,7 @@ import type {
 	CreateMessageDraftInput,
 	EnvelopeAddressResponse,
 	EnvelopeResponse,
+	MessageBulkOperationResult,
 	UpdateFlagsInput,
 	UpdateMessageLabelsInput,
 } from "@remit/api-openapi-types";
@@ -17,6 +18,7 @@ import {
 	SenderTrust,
 } from "@remit/domain-enums";
 import {
+	type MovedMessage,
 	moveMessagesTo,
 	ownedMessages,
 	settledFolder,
@@ -26,9 +28,11 @@ import {
 	isStorageNotFoundError as isStorageNotFoundErrorFromService,
 } from "@remit/storage-service";
 import type { Context } from "openapi-backend";
+import type { ApiConfig } from "../config/api-config.js";
 import { deriveAutoMoved } from "../derive/autoMoved.js";
 import { getContentSigner } from "../derive/contentSignature.js";
 import { buildContentUrl } from "../derive/contentUrl.js";
+import { linkOfMessage, messageLink } from "../derive/messageLink.js";
 import { deriveSenderTrust } from "../derive/senderTrust.js";
 import {
 	getRawMessageFor,
@@ -40,6 +44,7 @@ import {
 } from "../service/message-action-operations.js";
 import { describedText, withFetchedBody } from "../service/message-body.js";
 import { createMessageDraftFor } from "../service/message-draft-operations.js";
+import { getMessageTextFor } from "../service/message-text-operations.js";
 import type { QueueName } from "../service/queues.js";
 import { unwrap } from "../service/refusal.js";
 import type {
@@ -181,15 +186,21 @@ export const MessageOperations = {
 		// Labels applied to this message (issue #26) — filter-, organize-, and
 		// manually-applied alike. A message rarely carries more than a handful, so
 		// a `get` per label id (not a batch fetch) is the whole cost.
-		const messageLabelRows = await client.messageLabel.listByMessageId(
-			message.messageId,
-		);
-		const labels = await Promise.all(
-			messageLabelRows.map(async (row) => {
-				const label = await client.label.get(accountConfigId, row.labelId);
-				return { labelId: label.labelId, name: label.name, color: label.color };
-			}),
-		);
+		const [labels, link] = await Promise.all([
+			client.messageLabel.listByMessageId(message.messageId).then((rows) =>
+				Promise.all(
+					rows.map(async (row) => {
+						const label = await client.label.get(accountConfigId, row.labelId);
+						return {
+							labelId: label.labelId,
+							name: label.name,
+							color: label.color,
+						};
+					}),
+				),
+			),
+			linkOfMessage(client, ctx.config.publicOrigin, accountId, threadMessage),
+		]);
 
 		// Not typed against the generated `MessageSummaryResponse`: `labels` is a
 		// new field on it in this same PR, and that package publishes separately
@@ -209,6 +220,7 @@ export const MessageOperations = {
 			abandonedMutation: message.abandonedMutation,
 			spamVerdict: message.spamVerdict,
 			spamCleared: message.spamCleared,
+			...link,
 			...(autoMoved ? { autoMoved } : {}),
 			...(labels.length > 0 ? { labels } : {}),
 			...(message.spamReport ? { spamReport: message.spamReport } : {}),
@@ -319,6 +331,19 @@ export const MessageOperations = {
 		return getRawMessageFor(ctx.client, accountConfigId, messageId);
 	},
 
+	MessageOperations_getMessageText: async (
+		context: Context,
+		ctx: HandlerContext<"sync" | "messageManagement" | "body">,
+	) => {
+		const { messageId } = context.request.params as { messageId: string };
+		return getMessageTextFor(
+			ctx.client,
+			ctx.config,
+			ctx.identity.accountConfigId,
+			messageId,
+		);
+	},
+
 	MessageOperations_updateMessageFlags: async (
 		context,
 		ctx: HandlerContext<"sync">,
@@ -347,6 +372,38 @@ export const MessageOperations = {
 	MessageOperationIds,
 	OperationHandler<MessageOperationIds, QueueName>
 >;
+
+/**
+ * The messages a call moved, each with the folder it came from, and those that
+ * leave later. Reads nothing: the moves are on their way by now, and a failure
+ * here would hide them.
+ */
+const movedOutcomes = (
+	{ publicOrigin }: ApiConfig,
+	moved: readonly MovedMessage[],
+	delayedMessageIds: string[],
+): Pick<MessageBulkOperationResult, "messages" | "delayedMessageIds"> => ({
+	...(moved.length > 0
+		? {
+				messages: moved.map(
+					({ messageId, mailboxId, threadId, trashMailboxId }) => ({
+						messageId,
+						mailboxId,
+						...(threadId
+							? {
+									link: messageLink(
+										publicOrigin,
+										{ messageId, threadId },
+										trashMailboxId,
+									),
+								}
+							: {}),
+					}),
+				),
+			}
+		: {}),
+	...(delayedMessageIds.length > 0 ? { delayedMessageIds } : {}),
+});
 
 export const MessageBulkOperations = {
 	MessageBulkOperations_updateFlags: async (
@@ -380,15 +437,16 @@ export const MessageBulkOperations = {
 		);
 
 		// MessageMoveService handles: Message + ThreadMessage updates + SQS events
-		const { refusedMessageIds } = await client.messageMove.deleteMessages(
-			accountConfigId,
-			messageIds,
-			accountId,
-			{
-				permanent,
-				expectedMailboxId,
-			},
-		);
+		const { refusedMessageIds, trashed, delayedMessageIds } =
+			await client.messageMove.deleteMessages(
+				accountConfigId,
+				messageIds,
+				accountId,
+				{
+					permanent,
+					expectedMailboxId,
+				},
+			);
 
 		// A row whose placement changed under the batch is reported, not dropped.
 		// The response already carries per-row counts, which is the honest shape
@@ -398,6 +456,7 @@ export const MessageBulkOperations = {
 		return {
 			successCount: messageIds.length - refusedMessageIds.length,
 			failureCount: refusedMessageIds.length,
+			...movedOutcomes(ctx.config, trashed, delayedMessageIds),
 		};
 	},
 
@@ -417,7 +476,7 @@ export const MessageBulkOperations = {
 			return { successCount: 0, failureCount: 0 };
 		}
 
-		const moved = unwrap(
+		const groups = unwrap(
 			await moveMessagesTo(
 				ctx.client,
 				accountConfigId,
@@ -426,11 +485,18 @@ export const MessageBulkOperations = {
 				{ expectedMailboxId },
 			),
 		);
-		const successCount = moved.flatMap((group) => group.messageIds).length;
+		const moved = groups.flatMap((group) => group.moved);
+		const movedIds = new Set(moved.map(({ messageId }) => messageId));
+		const successCount = messageIds.filter((id) => movedIds.has(id)).length;
 
 		return {
 			successCount,
 			failureCount: messageIds.length - successCount,
+			...movedOutcomes(
+				ctx.config,
+				moved,
+				groups.flatMap((group) => group.delayedMessageIds),
+			),
 		};
 	},
 

@@ -22,5 +22,6 @@ export const testApiConfig = (
 	updateControlDir: "/data/control",
 	commit: "dev",
 	responseValidation: "Skip",
+	textMemoryBytes: 256 * 1024 * 1024,
 	...overrides,
 });

@@ -28,6 +28,7 @@ const config: ApiConfig = {
 	selfUpdate: "Disabled",
 	updateControlDir: "/tmp/unused",
 	commit: "test",
+	textMemoryBytes: 1024 * 1024,
 	responseValidation: "Skip",
 };
 

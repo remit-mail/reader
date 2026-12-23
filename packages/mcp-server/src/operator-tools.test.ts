@@ -43,6 +43,7 @@ const config: ApiConfig = {
 	updateControlDir: "/tmp/unused",
 	commit: "test",
 	responseValidation: "Skip",
+	textMemoryBytes: 256 * 1024 * 1024,
 };
 
 let directory: PeopleAdmin;
