@@ -50,6 +50,7 @@ fi
 gh api --method PATCH "$script" -f name=install.sh --silent
 
 # What isn't in the folder belongs to an older version.
-for file in $(there .name); do
+files=$(there .name)
+for file in $files; do
 	[ -e "$file" ] || gh release delete-asset "$RELEASE" "$file" --yes
 done

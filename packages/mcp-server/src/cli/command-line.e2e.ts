@@ -22,7 +22,10 @@ import {
 import { migrateSqlite, openSqlite } from "@remit/drizzle-service/sqlite";
 
 const REPO = fileURLToPath(new URL("../../../../", import.meta.url));
-const REMIT = join(REPO, "packages/remit-cli/target/release/remit");
+const REMIT = join(
+	REPO,
+	process.env.REMIT_PROGRAM ?? "packages/remit-cli/target/release/remit",
+);
 const EMAIL = "owner@remit.test";
 const PASSWORD = "correct horse battery staple";
 
