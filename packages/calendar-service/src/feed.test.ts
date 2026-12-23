@@ -12,6 +12,7 @@ import {
 	hashCalendarFeedToken,
 	isCalendarFeedToken,
 	mintCalendarFeedToken,
+	PROVIDER_EVENT_PROPERTY,
 	readCalendarFeedToken,
 	redactCalendarFeedPath,
 } from "./feed.js";
@@ -111,6 +112,22 @@ describe("a feed address", () => {
 });
 
 describe("the calendar a feed serves", () => {
+	it("leaves out what a provider keeps for itself", () => {
+		const feed = buildCalendarFeed(collection(), [
+			object(
+				"a.ics",
+				singleEvent(
+					"DTSTART:20260907T090000Z",
+					`${PROVIDER_EVENT_PROPERTY}:{"source":"private"}`,
+					"SUMMARY:Stand-up",
+				),
+			),
+		]);
+
+		assert.match(feed.icalData, /SUMMARY:Stand-up/);
+		assert.doesNotMatch(feed.icalData, /private/);
+	});
+
 	it("names itself from the collection and terminates its last line", () => {
 		const feed = buildCalendarFeed(collection({ displayName: "Team" }), [
 			object(
