@@ -65,6 +65,10 @@
 			"types": "./src/mailbox-name.ts",
 			"default": "./src/mailbox-name.ts"
 		},
+		"./machine-mailbox": {
+			"types": "./src/machine-mailbox.ts",
+			"default": "./src/machine-mailbox.ts"
+		},
 		"./wellknown": {
 			"types": "./src/wellknown.ts",
 			"default": "./src/wellknown.ts"

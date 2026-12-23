@@ -720,7 +720,7 @@ export class AddressRepo implements IAddressRepository {
 					eq(addressTable.accountConfigId, accountConfigId),
 					search ? addressSearchMatch(search) : undefined,
 					flag ? addressFlagSet(flag) : undefined,
-					addressListable(search),
+					addressListable(search, flag),
 					position ? after(order, position) : undefined,
 				),
 			)

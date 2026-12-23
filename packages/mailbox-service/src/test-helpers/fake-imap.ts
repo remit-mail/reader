@@ -457,17 +457,17 @@ export class FakeImapConnection implements IImapConnection {
 					first[2],
 			);
 		}
-		const [larger, smaller] = rest;
+		const [since, before] = rest;
 		if (
 			rest.length === 2 &&
-			Array.isArray(larger) &&
-			Array.isArray(smaller) &&
-			larger[0] === "LARGER" &&
-			smaller[0] === "SMALLER"
+			Array.isArray(since) &&
+			Array.isArray(before) &&
+			since[0] === "SINCE" &&
+			before[0] === "BEFORE"
 		) {
 			return all.filter((uid) => {
-				const size = folder.messages.get(uid)?.raw.length ?? 0;
-				return size > Number(larger[1]) && size < Number(smaller[1]);
+				const day = folder.messages.get(uid)?.internalDate;
+				return day !== undefined && day >= since[1] && day < before[1];
 			});
 		}
 		throw new Error(

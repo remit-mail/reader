@@ -20,7 +20,7 @@ The confirmed path is the one ImapFlow resolved, not one the server echoed. IMAP
 
 `MailboxRepo` sets state only when the row is in an accepted from-state, as one `UPDATE … WHERE … syncStatus IN (…) RETURNING`. No `mailbox_lock` row participates: a second mechanism that can disagree with `syncStatus` is worse than one that is enforced. The predicate being on `syncStatus` rather than on `updatedAt` also means an unrelated metadata write — the sweep persisting fresh counters — cannot make a transition lose.
 
-The predicate is over the six states below, not over the four enum values: `pending` covers both a create and a rename in flight, and `failed` covers both a failed rename and a failed delete. The transition therefore also takes a `pendingPath` predicate — a value to match, or explicitly absent — and every caller that means one of the six states supplies it.
+The predicate is over the states in the state machine below, not over the four enum values: `pending` covers both a create and a rename in flight, and `failed` covers a failed create, a failed rename and a failed delete. The transition therefore also takes a `pendingPath` predicate — a value to match, or explicitly absent — and every caller that means one of those states supplies it.
 
 Without it a redelivered create can settle a row a rename has claimed. A create settles; its acknowledgement is lost; the user renames the folder; the create is redelivered, CREATE collides and ImapFlow reports `{created: false}`, which is treated as success; the create settle writes `synced` while `pendingPath` is still set. The rename settle's guard then no longer matches, and the RENAME never runs.
 
@@ -50,9 +50,15 @@ RENAME renames the whole subtree on the server in one command, so recording the 
 
 The settle is a different atomicity requirement; see D15.
 
-### D7. A create that the server refuses leaves no row
+### D7. A create reads as failed only when nothing will try it again
 
-The row is deleted instead of moving to `failed`. `failed` therefore means exactly one thing — the folder exists at `fullPath` and the last rename or delete intent did not land. If the create did reach the server and only the acknowledgement was lost, the next sweep discovers the folder and inserts a row for it.
+The row stays `pending` for as long as the queue will redeliver the create, so a dropped connection never looks like a refusal and every dependent goes on waiting. It moves to `failed`, with the reason, in three cases: the server refused the folder with a code that is final, the last attempt failed, or the account has to sign in again, which acks the create.
+
+A `failed` create row lasts until the next sweep, which removes the row of a folder the server does not hold. A dependent that waited by `mailboxId` reads that missing row as the refusal. If the sweep does find the folder, because the last attempt reached the server and only its answer was lost, the row keeps `failed` until the user dismisses it, and an import binds to it. The sweep leaves a `pending` row alone, so it never removes one between two attempts.
+
+The queue's own policy is the only limit on attempts. Two queues carry creates and their limits can differ, so the worker asks for the limit of the queue that delivered the event. A create does not run when that queue has no limit. Everything that can fail in an attempt, the account read included, counts as a failed attempt.
+
+When the worker dies during the last attempt, or the outcome itself cannot be written, the row stays `pending` and the event is dead-lettered, so the create does not run again. The dead-letter alarm owns that, as in D8, and sending the event again settles the row.
 
 ### D8. A confirmed delete removes the folder's local mail
 
@@ -68,7 +74,7 @@ The tagged OK is the confirmation. Deleting a folder that has children removes t
 
 ### D10. A worker re-reads the intent before touching the server
 
-Each handler proceeds only if the row still carries the intent it was enqueued for, and the guard names one of the six states: `pending` with `pendingPath` matching the event's target for rename, `pending` with `pendingPath` **absent** for create, `deleting` for delete. Otherwise it resolves the job successfully without an IMAP call, logging `superseded` or `already-settled`. A settle whose CAS finds the row already in its target state acks rather than failing, because failing holds back every later job in the account's FIFO group.
+Each handler proceeds only if the row still carries the intent it was enqueued for, and the guard names one state: `pending` with `pendingPath` matching the event's target for rename, `pending` with `pendingPath` **absent** for create, `deleting` for delete. Otherwise it resolves the job successfully without an IMAP call, logging `superseded` or `already-settled`. A settle whose CAS finds the row already in its target state acks rather than failing, because failing holds back every later job in the account's FIFO group.
 
 `NONEXISTENT` on a RENAME has three readings, and only one of them may destroy anything. Either another client deleted the folder; or this rename already landed and only its settle was lost, so a redelivery re-issues RENAME from a path that no longer exists; or the server is saying something this code cannot classify. The server's own listing, read through the account's namespace prefix, separates the first two. A source still listed means the rename was refused, whatever the target shows, because another folder can hold that name. Only once the source is gone does a present target mean this rename landed, and the settle runs against it. Everything the listing cannot answer is a refused rename: a failed rename costs a retry, while an unclear answer read as a delete costs the user their mail. The removal path is reached only by a distinct error raised where the listing held neither path.
 
@@ -87,7 +93,7 @@ The folder list returns `deleting`, `pending` and `failed` rows with `syncStatus
 | Dependent | Choice | Why |
 | --- | --- | --- |
 | A filter, move or role appointment binding to a folder | **Wait** — the API refuses a target that is not `synced` (422) | A dangling reference is permanent; blocking costs seconds. |
-| A config import binding a filter, role or folder setting to a folder it names by path | **Wait** while the folder is `pending` or `deleting`; bind once it is `synced`, `failed-rename` or `failed-delete`. A `failed` row that no sync has read from the server yet waits for the next one. Only a missing row means the create was refused (D7) | Nobody is there to retry or dismiss a refused change for the import, and the server still holds the folder at `fullPath`. |
+| A config import binding a filter, role or folder setting to a folder it names by path | **Wait** while the folder is `pending`, which includes a create between two attempts, or `deleting`; bind once it is `synced`, `failed-rename` or `failed-delete`. A `failed` row that no sync has read from the server yet waits for the next one. Only a missing row means the create was refused (D7) | Nobody is there to retry or dismiss a refused change for the import, and the server still holds the folder at `fullPath`. |
 | `MESSAGE_MOVE`, `MESSAGE_COPY`, `MESSAGE_DELETE`, `EMPTY_TRASH` | **Reconcile** — resolve the path from the row at execution time instead of the event payload | A rename settling between enqueue and execution would leave a payload path that has moved. Under D2 the row's path is always server-valid. |
 | `FLAG_PUSH`, `PLACEMENT_MOVE_PUSH`, `APPEND_SENT_MESSAGE` | **Immune** — resolve the path from the row | `APPEND_SENT_MESSAGE` can still append into a `deleting` folder; the mail is lost with the folder, which is the user's own instruction. |
 | `account-export` | **Immune** — keys export object paths on `fullPath`, which D2 keeps confirmed | An export taken mid-rename names the folder by the path the server held when it ran. |
@@ -132,17 +138,18 @@ So the delete is refused with **400**, and the error names what is bound and lin
 ## The state machine
 
 `synced` — `fullPath` is the path the server holds; nothing in flight.
-`pending-create` — `pending` with no `pendingPath`. No server folder yet; `fullPath` is the requested path.
+`pending-create` — `pending` with no `pendingPath`. The server has not confirmed the folder yet and an attempt is running or still to come; `fullPath` is the requested path.
 `pending-rename` — `pending` with `pendingPath`. The server holds `fullPath`; the target is `pendingPath`.
 `deleting` — a delete is in flight; the server still holds `fullPath`.
 `failed-rename` — `failed` with `pendingPath`. The server holds `fullPath`; the rename did not land.
 `failed-delete` — `failed` with no `pendingPath`. The server holds `fullPath`; the delete did not land.
+`failed-create` — `failed` with no `pendingPath` and no `uidValidity`. Nothing shows that the server holds `fullPath`; the next sweep decides (D7).
 
 | # | From | To | Trigger |
 | --- | --- | --- | --- |
 | T1 | (no row) | `pending-create` | Create intent recorded. |
 | T2 | `pending-create` | `synced` | Create confirmed; `fullPath` adopts the path ImapFlow resolved. |
-| T3 | `pending-create` | (no row) | Create refused (D7). |
+| T3 | `pending-create` | `failed-create` | Create refused, out of attempts, or the account has to sign in (D7). |
 | T4 | `synced` \| `failed-*` | `pending-rename` | Rename intent, whole subtree, one transaction (D6). |
 | T5 | `pending-rename` | `synced` | Rename confirmed; per row (D15). |
 | T6 | `pending-rename` | `failed-rename` | Rename refused; `fullPath` untouched, `pendingPath` kept so the UI can name the target. |
@@ -151,6 +158,7 @@ So the delete is refused with **400**, and the error names what is bound and lin
 | T9 | `deleting` | `failed-delete` | Delete refused; nothing to unwind, `fullPath` untouched. |
 | T10 | `failed-rename` | `synced` | User dismisses; `pendingPath` cleared. |
 | T11 | `failed-delete` | `synced` | User dismisses. |
+| T12 | `failed-create` | (no row) | The next sweep does not find the folder on the server (D7). |
 
 Every other transition is refused. `pending → deleting` and `deleting → pending` in particular: one intent at a time.
 

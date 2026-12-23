@@ -1,0 +1,1 @@
+CREATE INDEX `thread_message_unread_by_mailbox` ON `thread_message` (`account_config_id`,`mailbox_id`,`thread_id`,`from_email`,`is_deleted`) WHERE is_read = false;

@@ -17,6 +17,7 @@ import {
 	StartMessageMoveTaskCommand,
 } from "@aws-sdk/client-sqs";
 import { AwsQueryProtocol } from "@aws-sdk/core/protocols";
+import { readDeliveryLimit } from "@remit/sqs-client/delivery-limit";
 import { bootstrapQueues, parseQueuesConfig } from "./queues-config.js";
 import { createSidecarServer } from "./server.js";
 import { QueueStore } from "./store.js";
@@ -412,6 +413,21 @@ describe("SQS wire protocol via the AWS SDK", () => {
 		);
 		assert.equal(attributes.Attributes?.ApproximateNumberOfMessages, "1");
 		assert.equal(attributes.Attributes?.FifoQueue, "true");
+	});
+
+	it("tells a worker each queue's own delivery limit, and refuses a queue without one", async () => {
+		Object.assign(process.env, {
+			AWS_REGION: "local",
+			SQS_ACCESS_KEY_ID: "local",
+			SQS_SECRET_ACCESS_KEY: "local",
+		});
+
+		assert.equal(await readDeliveryLimit(h.queueUrl("sync.fifo")), 3);
+		assert.equal(await readDeliveryLimit(h.queueUrl("work")), 2);
+		await assert.rejects(
+			readDeliveryLimit(h.queueUrl("work-dlq")),
+			/has no redrive policy/,
+		);
 	});
 
 	it("keeps enqueued messages across a sidecar restart", async () => {

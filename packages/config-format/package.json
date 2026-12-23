@@ -1,6 +1,7 @@
 {
 	"name": "@remit/config-format",
 	"version": "0.0.1",
+	"description": "The Remit reader configuration document: its schema, versions, migrations and reader.",
 	"type": "module",
 	"main": "src/index.ts",
 	"types": "src/index.ts",

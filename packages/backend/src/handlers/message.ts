@@ -543,25 +543,31 @@ export const MessageBulkOperations = {
 		ctx: HandlerContext<"sync">,
 	) => {
 		const accountConfigId = ctx.identity.accountConfigId;
-		const { messageIds, destinationMailboxId } = context.request
-			.requestBody as {
+		const { messageIds, destinationMailboxId, expectedMailboxId } = context
+			.request.requestBody as {
 			messageIds: string[];
 			destinationMailboxId: string;
+			expectedMailboxId?: string;
 		};
 
 		if (messageIds.length === 0) {
 			return { successCount: 0, failureCount: 0 };
 		}
 
-		unwrap(
-			await moveMessagesTo(ctx.client, accountConfigId, messageIds, {
-				mailboxId: destinationMailboxId,
-			}),
+		const moved = unwrap(
+			await moveMessagesTo(
+				ctx.client,
+				accountConfigId,
+				messageIds,
+				{ mailboxId: destinationMailboxId },
+				{ expectedMailboxId },
+			),
 		);
+		const successCount = moved.flatMap((group) => group.messageIds).length;
 
 		return {
-			successCount: messageIds.length,
-			failureCount: 0,
+			successCount,
+			failureCount: messageIds.length - successCount,
 		};
 	},
 

@@ -13,6 +13,10 @@
 			"types": "./src/attempt-budget.ts",
 			"default": "./src/attempt-budget.ts"
 		},
+		"./delivery-limit": {
+			"types": "./src/delivery-limit.ts",
+			"default": "./src/delivery-limit.ts"
+		},
 		"./heartbeat": {
 			"types": "./src/heartbeat.ts",
 			"default": "./src/heartbeat.ts"
@@ -37,6 +41,10 @@
 			"./attempt-budget": {
 				"types": "./dist/attempt-budget.d.ts",
 				"default": "./dist/attempt-budget.js"
+			},
+			"./delivery-limit": {
+				"types": "./dist/delivery-limit.d.ts",
+				"default": "./dist/delivery-limit.js"
 			},
 			"./heartbeat": {
 				"types": "./dist/heartbeat.d.ts",

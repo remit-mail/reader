@@ -53,7 +53,7 @@ const PAGE_PLAN = [
 	"SEARCH label_mailbox USING INDEX label_mailbox_by_label_id (label_id=?)",
 	"SEARCH message_label USING INDEX message_label_by_label_id (account_config_id=? AND label_id=?)",
 	"SEARCH thread_message USING INDEX thread_message_by_message_id (message_id=?)",
-	"SEARCH thread_message USING INDEX thread_message_by_mailbox_and_read_status (account_config_id=? AND mailbox_id=? AND is_read=?)",
+	"SEARCH thread_message USING COVERING INDEX thread_message_unread_by_mailbox (account_config_id=? AND mailbox_id=?)",
 	"SEARCH message_placement_move USING INDEX message_placement_move_by_account_id (account_id=?)",
 	"SEARCH message_flag_push USING INDEX message_flag_push_by_account_id (account_id=?)",
 ];
