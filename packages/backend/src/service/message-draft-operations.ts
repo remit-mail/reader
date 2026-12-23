@@ -129,12 +129,11 @@ export const createMessageDraftFor = async (
 		await ownedMessages(client, [messageId], accountConfigId, "read"),
 	);
 	const sendFrom = input.accountId ?? accountId;
-	const [{ description, makeOfPart }, receivedBy, signature] =
-		await Promise.all([
-			openMessageText(client, accountConfigId, accountId, messageId),
-			client.account.get(accountId),
-			loadSignatureForAccount(client.accountSetting, accountConfigId, sendFrom),
-		]);
+	const [{ description, read }, receivedBy, signature] = await Promise.all([
+		openMessageText(client, accountConfigId, accountId, messageId),
+		client.account.get(accountId),
+		loadSignatureForAccount(client.accountSetting, accountConfigId, sendFrom),
+	]);
 	const envelope = envelopeOf(description);
 	const recipients = recipientsOf(envelope, input, receivedBy.email);
 	if (recipients.toAddresses.length === 0) {
@@ -150,31 +149,26 @@ export const createMessageDraftFor = async (
 			"This message holds attachments only, and a forward leaves attachments behind, so nothing of it would arrive.",
 		);
 	}
+	const text = part ? await read(part, config.textMemoryBytes) : "";
 	const quoted =
 		part &&
-		(await makeOfPart(
-			part,
-			config.textMemoryBytes,
-			(content) => {
-				const { text, html } = buildQuotedBlock(
-					isForward ? "forward" : "reply",
-					envelope,
-					{
-						kind: part.mediaSubtype.toUpperCase() === "HTML" ? "html" : "text",
-						content,
-					},
-					QUOTED_DATE,
-					config.textMemoryBytes,
-				);
-				memoryOf(config.textMemoryBytes)(
-					content.length * ORIGINAL_COST +
-						costOf(text, DRAFT_COST) +
-						costOf(html, DRAFT_COST),
-				);
-				return { text, html };
+		buildQuotedBlock(
+			isForward ? "forward" : "reply",
+			envelope,
+			{
+				kind: part.mediaSubtype.toUpperCase() === "HTML" ? "html" : "text",
+				content: text,
 			},
-			({ html }) => html,
-		));
+			QUOTED_DATE,
+			config.textMemoryBytes,
+		);
+	if (quoted) {
+		memoryOf(config.textMemoryBytes)(
+			text.length * ORIGINAL_COST +
+				costOf(quoted.text, DRAFT_COST) +
+				costOf(quoted.html, DRAFT_COST),
+		);
+	}
 
 	const draft = await createOutboxMessageFor(client, config, accountConfigId, {
 		accountId: sendFrom,

@@ -86,13 +86,9 @@ describe("the text of an HTML mail for search", () => {
 		);
 	});
 
-	it("gives margins the room of the whole HTML when a part was left out", () => {
-		const quote = `${"<blockquote>".repeat(10)}${"word<br>".repeat(1000)}`;
-		const picture = "A".repeat(50_000);
-		const html = (address: string) => `${quote}<img src="data:,${address}">`;
-		const whole = htmlToText(html(picture));
-
-		assert.equal(htmlToText(html(""), undefined, picture.length), whole);
-		assert.notEqual(htmlToText(html("")), whole);
+	it("gives the address behind a link to a picture, which the whole text leaves out", () => {
+		const html = '<a href="data:image/png;base64,AAAA">Map</a>';
+		assert.equal(htmlToIndexedText(html), "Map [data:image/png;base64,AAAA]");
+		assert.equal(htmlToText(html), "Map");
 	});
 });

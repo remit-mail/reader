@@ -15,7 +15,6 @@ import {
 	isCursorRebuildNeeded,
 	isMessageBodySyncBroken,
 	MailboxCursorPausedError,
-	mayShowPicture,
 	type PartFilter,
 	readStoredParts,
 	resolveFolderPlacement,
@@ -200,22 +199,11 @@ export const describedText = async (
 };
 
 /**
- * Makes something of the decoded text of a part. `make` gets HTML without the
- * pictures written into it, and how many characters that leaves out. Only when
- * the words it made may show such a picture does it get the whole HTML.
- */
-export type MakeOfPart = <T>(
-	part: DescribedPart,
-	memoryBytes: number,
-	make: (stored: string, leftOut: number) => T,
-	wordsOf: (made: T) => string,
-) => Promise<T>;
-
-/**
- * A message whose text can be read, with its description and the way to make
- * something of a part. Fetches and repairs what storage does not hold. Throws 409
- * only while a later request can succeed, and 422 once none can, which includes a
- * part that takes more memory than the host has for a text.
+ * A message whose text can be read, with its description and the way to read a
+ * part, decoded, and HTML without the pictures written into it. Fetches and
+ * repairs what storage does not hold. Throws 409 only while a later request can
+ * succeed, and 422 once none can, which includes a part that takes more memory
+ * than the host has for a text.
  */
 export const openMessageText = async (
 	client: BodyClient,
@@ -224,7 +212,7 @@ export const openMessageText = async (
 	messageId: string,
 ): Promise<{
 	description: Description;
-	makeOfPart: MakeOfPart;
+	read: (part: DescribedPart, memoryBytes: number) => Promise<string>;
 }> => {
 	const description = await withFetchedBody(
 		client,
@@ -234,48 +222,26 @@ export const openMessageText = async (
 	);
 	const [message] = description.message;
 	if (!message.bodyStorageKey) throw new MessageTextPendingError(messageId);
-	const readText = async (
-		partPath: string,
-		memoryBytes: number,
-		filter?: PartFilter,
-	): Promise<string> => {
-		const read = await readTexts(
-			client,
-			accountConfigId,
-			accountId,
-			message,
-			[partPath],
-			Math.floor(memoryBytes / BYTE_COST),
-			filter,
-		);
-		switch (read.state) {
-			case "Ready":
-				return read.texts[0];
-			case "Pending":
-				throw new MessageTextPendingError(messageId);
-			case "TooLarge":
-				throw tooLargeForHost();
-		}
-	};
 	return {
 		description,
-		makeOfPart: async (
-			{ partPath, mediaSubtype },
-			memoryBytes,
-			make,
-			wordsOf,
-		) => {
-			if (mediaSubtype.toUpperCase() === "HTML") {
-				let leftOut = 0;
-				const html = await readText(partPath, memoryBytes, (stored) =>
-					withoutPictures(stored, (characters) => {
-						leftOut = characters;
-					}),
-				);
-				const made = make(html, leftOut);
-				if (leftOut === 0 || !mayShowPicture(wordsOf(made))) return made;
+		read: async ({ partPath, mediaSubtype }, memoryBytes) => {
+			const read = await readTexts(
+				client,
+				accountConfigId,
+				accountId,
+				message,
+				[partPath],
+				Math.floor(memoryBytes / BYTE_COST),
+				mediaSubtype.toUpperCase() === "HTML" ? withoutPictures : undefined,
+			);
+			switch (read.state) {
+				case "Ready":
+					return read.texts[0];
+				case "Pending":
+					throw new MessageTextPendingError(messageId);
+				case "TooLarge":
+					throw tooLargeForHost();
 			}
-			return make(await readText(partPath, memoryBytes), 0);
 		},
 	};
 };

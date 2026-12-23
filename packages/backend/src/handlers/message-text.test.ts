@@ -241,20 +241,21 @@ describe("GET /messages/{messageId}/text", () => {
 		}
 	});
 
-	it("gives the whole address of a picture that the sender links to", async (t) => {
+	it("gives a link to a picture by its words, and a web link whole", async (t) => {
 		const address = `data:image/png;base64,${"A".repeat(1000)}`;
+		const web = `https://example.com/?src=${address}`;
 		const { messageId, call, land } = await mailIn(
 			t,
 			eml(
 				{ "Content-Type": "text/html; charset=utf-8" },
-				`<a href="${address}"><img alt="Map" src="${address}"></a>`,
+				`<a href="${address}"><img alt="Map" src="${address}"></a> <a href="${web}">Page</a>`,
 			),
 		);
 		await land();
 
 		const { body } = await call("GET", `${messageId}/text`);
 
-		assert.equal(body.text, `Map [${address}]`);
+		assert.equal(body.text, `Map Page [${web}]`);
 	});
 
 	it("counts what a character takes in the answer", async (t) => {

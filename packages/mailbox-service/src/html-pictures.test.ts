@@ -4,7 +4,14 @@ import { withoutPictures } from "./html-pictures.js";
 
 const PICTURE = "iVBORw0KGgo/+AAA==";
 const html = (picture: string) =>
-	`<p>€ 4</p><!--[if vml]><v:fill src="data:image/png;base64,${picture}"/><![endif]--><img src=data:image/png;BASE64,${picture}><td style="background:url(data:;base64,${picture})">base64,abc`;
+	[
+		"<p>€ 4</p>",
+		`<!--[if vml]><v:fill src="data:image/png;base64,${picture}"/><![endif]-->`,
+		`<img src=data:image/svg+xml;name=a;BASE64,${picture}>`,
+		`<td style="background:url(&quot;data:image/png;base64,${picture}&quot;)">`,
+		'<a href="https://example.com/?a=1;base64,abc&src=data:image/png;base64,abc">',
+		'<a href="data:application/pdf;base64,JVBERi0=">',
+	].join("");
 
 const filtered = async (content: Buffer, pieceBytes: number) => {
 	const pieces = (async function* () {
@@ -13,21 +20,13 @@ const filtered = async (content: Buffer, pieceBytes: number) => {
 		}
 	})();
 	const kept: Buffer[] = [];
-	let leftOut = 0;
-	for await (const piece of withoutPictures(pieces, (characters) => {
-		leftOut = characters;
-	})) {
-		kept.push(piece);
-	}
-	return { text: Buffer.concat(kept).toString(), leftOut };
+	for await (const piece of withoutPictures(pieces)) kept.push(piece);
+	return Buffer.concat(kept).toString();
 };
 
 it("leaves the pictures out of HTML wherever it is cut, and nothing else", async () => {
 	const stored = Buffer.from(html(PICTURE));
 	for (let pieceBytes = 1; pieceBytes <= stored.length; pieceBytes += 1) {
-		assert.deepEqual(await filtered(stored, pieceBytes), {
-			text: html(""),
-			leftOut: 3 * PICTURE.length,
-		});
+		assert.equal(await filtered(stored, pieceBytes), html(""));
 	}
 });

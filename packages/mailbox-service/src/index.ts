@@ -173,7 +173,7 @@ export {
 } from "./heuristics/classifyPlacement.js";
 export { SOCIAL_DOMAINS } from "./heuristics/socialDomains.js";
 export { TRANSACTIONAL_DOMAINS } from "./heuristics/transactionalDomains.js";
-export { mayShowPicture, withoutPictures } from "./html-pictures.js";
+export { withoutPictures } from "./html-pictures.js";
 export { htmlToText } from "./html-text.js";
 // IMAP connection (ImapFlow-based)
 export { ImapFlowConnection } from "./imapflow-connection.js";

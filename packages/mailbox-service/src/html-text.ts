@@ -6,6 +6,7 @@ interface Layout {
 	skipsHidden: boolean;
 	/** Whether the addresses of links and the lines across the page are left out. */
 	wordsOnly: boolean;
+	/** Whether the address of a picture is given, also behind a link to it. */
 	namesPictures: boolean;
 }
 
@@ -23,6 +24,7 @@ const NEVER_CLOSED =
 	/^(?:area|base|br|col|embed|hr|img|input|link|meta|param|source|track|wbr)$/;
 
 const HIDDEN = /display: ?none/;
+const PICTURE_ADDRESS = /^\s*data:image\//i;
 
 /** The line breaks in front of a block and behind it. */
 const BLOCKS = new Map<string, readonly [before: number, after: number]>([
@@ -163,11 +165,10 @@ const write = (
 	html: string,
 	layout: Layout,
 	onWrite?: (piece: string) => void,
-	leftOut = 0,
 ): string => {
 	const writer = new TextWriter(
 		WHITESPACE,
-		html.length + leftOut + SHORT_MAIL_MARGINS,
+		html.length + SHORT_MAIL_MARGINS,
 		onWrite,
 	);
 	const open: OpenElement[] = [];
@@ -241,7 +242,10 @@ const write = (
 		} else if (name === "a") {
 			const address = (attributes.href ?? "").replace(/^mailto:/, "");
 			const names =
-				!layout.wordsOnly && address !== "" && !address.startsWith("#");
+				!layout.wordsOnly &&
+				address !== "" &&
+				!address.startsWith("#") &&
+				(layout.namesPictures || !PICTURE_ADDRESS.test(address));
 			if (names) link = { address, hasWords: false, spelled: 0, outer: link };
 			push({ name, link: names ? link : undefined });
 		} else if (LINES.has(name)) {
@@ -327,19 +331,15 @@ const write = (
 /**
  * The text a person reads in the HTML of a mail, with the address of a link behind
  * it. `onWrite` gets every piece of it first, and may throw to stop there.
- * `leftOut` is how many characters of the HTML were left out before, because the
- * margins of the text have room in proportion to the whole of it.
  */
 export const htmlToText = (
 	html: string,
 	onWrite?: (piece: string) => void,
-	leftOut?: number,
 ): string =>
 	write(
 		html,
 		{ skipsHidden: true, wordsOnly: false, namesPictures: false },
 		onWrite,
-		leftOut,
 	);
 
 /** The text that search, filters and the spam check look at. It leaves nothing out. */
