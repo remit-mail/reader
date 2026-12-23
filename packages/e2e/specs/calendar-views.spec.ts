@@ -14,6 +14,13 @@ test.use({
 
 const toolbar = (page: Page) => page.getByRole("toolbar", { name: "Calendar" });
 
+const chooseView = async (page: Page, view: string): Promise<void> => {
+	await toolbar(page)
+		.getByRole("button", { name: "View", exact: true })
+		.click();
+	await page.getByRole("menuitem", { name: view }).click();
+};
+
 test("a bare /calendar lands on this week", async ({ page }) => {
 	await page.goto("/calendar");
 	await expect(page).toHaveURL(new RegExp(`/calendar/week/${today()}$`));
@@ -24,9 +31,11 @@ test("the view dropdown rewrites the path on the same date", async ({
 	page,
 }) => {
 	await page.goto("/calendar/week/2026-06-10");
-	for (const view of ["day", "month", "year", "agenda", "week"]) {
-		await toolbar(page).getByLabel("View").selectOption(view);
-		await expect(page).toHaveURL(new RegExp(`/calendar/${view}/2026-06-10`));
+	for (const view of ["Day", "Month", "Year", "Agenda", "Week"]) {
+		await chooseView(page, view);
+		await expect(page).toHaveURL(
+			new RegExp(`/calendar/${view.toLowerCase()}/2026-06-10`),
+		);
 	}
 });
 
@@ -44,7 +53,7 @@ test("the arrows step one unit of the view, Back and reload keep it, and Today r
 	await page.reload();
 	await expect(page).toHaveURL(new RegExp(`/calendar/week/${weekDay(7)}$`));
 
-	await toolbar(page).getByLabel("View").selectOption("day");
+	await chooseView(page, "Day");
 	await toolbar(page).getByRole("button", { name: "Next day" }).click();
 	await expect(page).toHaveURL(new RegExp(`/calendar/day/${weekDay(8)}$`));
 
