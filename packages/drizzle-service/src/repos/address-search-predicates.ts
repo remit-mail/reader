@@ -192,14 +192,18 @@ const nobodyReads = sql`exists (
  * Whether mail in a Sent folder names the address as a recipient. The counters
  * only see mail sent through Remit, and this also sees mail sent from another
  * client.
+ *
+ * The select names no column of the address, so SQLite reads the Sent mail once
+ * for a search and only when an address needs it. No index leads from an
+ * address to its mail on every host. The cross joins keep the read starting at
+ * the Sent folders.
  */
-const isRecipientOfSentMail = sql`exists (
-	select 1 from ${envelopeAddressTable}
-	join ${messageTable} on ${messageTable.messageId} = ${envelopeAddressTable.messageId}
-	join ${mailboxSpecialUseTable} on ${mailboxSpecialUseTable.mailboxId} = ${messageTable.mailboxId}
-	where ${envelopeAddressTable.addressId} = ${addressTable.addressId}
+const isRecipientOfSentMail = sql`${addressTable.addressId} in (
+	select ${envelopeAddressTable.addressId} from ${mailboxSpecialUseTable}
+	cross join ${messageTable} on ${messageTable.mailboxId} = ${mailboxSpecialUseTable.mailboxId}
+	cross join ${envelopeAddressTable} on ${envelopeAddressTable.messageId} = ${messageTable.messageId}
+	where ${mailboxSpecialUseTable.specialUse} = ${text(MailboxSpecialUse.Sent)}
 		and ${envelopeAddressTable.addressRole} in (${text(AddressRole.To)}, ${text(AddressRole.Cc)}, ${text(AddressRole.Bcc)})
-		and ${mailboxSpecialUseTable.specialUse} = ${text(MailboxSpecialUse.Sent)}
 )`;
 
 /**
