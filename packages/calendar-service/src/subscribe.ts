@@ -3,6 +3,7 @@ import type {
 	CalendarCollectionItem,
 	CalendarWrite,
 	ICalendarStore,
+	UpdateCalendarCollectionInput,
 } from "@remit/data-ports";
 import ICAL from "ical.js";
 import { type CalendarResult, calendarFailure } from "./errors.js";
@@ -43,7 +44,7 @@ export interface CalendarFeedSplit {
 }
 
 export interface CalendarFeedWrite {
-	/** The subscription was paused while its feed was being read, so nothing was written. */
+	/** The subscription was paused, removed or replaced while its feed was being read, so nothing was written. */
 	paused: boolean;
 	written: number;
 	unchanged: number;
@@ -54,6 +55,8 @@ export interface CalendarFeedWrite {
 export interface CalendarSubscriptionTarget {
 	accountConfigId: string;
 	calendarId: string;
+	/** Tells the subscription that was fetched from a later one under the same id. */
+	createdAt: number;
 }
 
 export type CalendarSubscriptionRefresh =
@@ -271,6 +274,36 @@ const feedErrorOf = (write: CalendarFeedWrite): string =>
 		? ""
 		: `${write.skipped} ${write.skipped === 1 ? "event" : "events"} in the feed could not be stored`;
 
+/** The subscription that was fetched, unless it was paused, removed or replaced since. */
+const findCurrent = async (
+	store: ICalendarStore,
+	target: CalendarSubscriptionTarget,
+): Promise<CalendarCollectionItem | undefined> => {
+	const collections = await store.repos.calendarCollection.listByAccountConfig(
+		target.accountConfigId,
+	);
+	return collections.find(
+		(collection) =>
+			collection.calendarId === target.calendarId &&
+			collection.createdAt === target.createdAt &&
+			collection.subscriptionEnabled,
+	);
+};
+
+/** Commits what a fetch brought, or nothing when its subscription changed since. */
+const commitForSubscription = async (
+	store: ICalendarStore,
+	{ accountConfigId, calendarId, createdAt }: CalendarSubscriptionTarget,
+	writes: readonly CalendarWrite[],
+	patch: UpdateCalendarCollectionInput,
+): Promise<void> => {
+	await store.commit([
+		{ kind: "RequireSubscription", accountConfigId, calendarId, createdAt },
+		...writes,
+		{ kind: "UpdateCollection", accountConfigId, calendarId, patch },
+	]);
+};
+
 /**
  * Makes a subscribed collection hold what the feed holds, in one commit.
  *
@@ -289,11 +322,8 @@ export const writeCalendarFeed = async (
 	split: CalendarFeedSplit,
 	now: number,
 ): Promise<CalendarFeedWrite> => {
-	const current = await store.repos.calendarCollection.get(
-		target.accountConfigId,
-		target.calendarId,
-	);
-	if (!current.subscriptionEnabled) {
+	const current = await findCurrent(store, target);
+	if (!current) {
 		return { paused: true, written: 0, unchanged: 0, removed: 0, skipped: 0 };
 	}
 	const stored = await store.repos.calendarObject.listByCalendar(
@@ -349,17 +379,11 @@ export const writeCalendarFeed = async (
 		write.removed += 1;
 	}
 
-	writes.push({
-		kind: "UpdateCollection",
-		accountConfigId: target.accountConfigId,
-		calendarId: target.calendarId,
-		patch: {
-			subscriptionCheckedAt: now,
-			subscriptionFetchedAt: now,
-			subscriptionError: truncate(feedErrorOf(write)),
-		},
+	await commitForSubscription(store, target, writes, {
+		subscriptionCheckedAt: now,
+		subscriptionFetchedAt: now,
+		subscriptionError: truncate(feedErrorOf(write)),
 	});
-	await store.commit(writes);
 	return write;
 };
 
@@ -370,14 +394,11 @@ export const recordCalendarFeedFailure = async (
 	reason: string,
 	now: number,
 ): Promise<void> => {
-	await store.repos.calendarCollection.update(
-		target.accountConfigId,
-		target.calendarId,
-		{
-			subscriptionCheckedAt: now,
-			subscriptionError: truncate(reason),
-		},
-	);
+	if (!(await findCurrent(store, target))) return;
+	await commitForSubscription(store, target, [], {
+		subscriptionCheckedAt: now,
+		subscriptionError: truncate(reason),
+	});
 };
 
 /** Fetches and cuts a feed, or answers why it cannot be stored. */
@@ -406,16 +427,12 @@ export const refreshCalendarSubscription = async (
 	now: number,
 	fetcher: CalendarFeedFetcher = fetch,
 ): Promise<CalendarSubscriptionRefresh> => {
-	const target = {
-		accountConfigId: collection.accountConfigId,
-		calendarId: collection.calendarId,
-	};
 	const feed = await readCalendarFeed(collection.subscriptionUrl, fetcher);
 	if (!feed.ok) {
-		await recordCalendarFeedFailure(store, target, feed.reason, now);
+		await recordCalendarFeedFailure(store, collection, feed.reason, now);
 		return feed;
 	}
-	const write = await writeCalendarFeed(store, target, feed.value, now);
+	const write = await writeCalendarFeed(store, collection, feed.value, now);
 	return { ok: true, value: write };
 };
 

@@ -144,4 +144,56 @@ describe("refreshDueCalendarSubscriptions", () => {
 			false,
 		);
 	});
+
+	for (const [answer, response] of [
+		["events", () => new Response(FEED)],
+		["an error", () => new Response("gone", { status: 410 })],
+	] as const) {
+		it(`writes nothing when a feed answers ${answer} after its subscription was replaced or removed`, async (t) => {
+			t.mock.timers.enable({ apis: ["Date"], now: NOW });
+			const { client, close } = await openStore();
+			t.after(close);
+			const { calendarCollection, calendarObject, calendarStore } = client;
+			const replaced = await subscription(client, "replaced", 0);
+			const removed = await subscription(client, "removed", 0);
+			const { accountConfigId } = replaced;
+
+			await refreshDueCalendarSubscriptions(
+				{
+					calendarCollection,
+					calendarStore,
+					log: logged().log,
+					fetcher: async (url) => {
+						const { calendarId, urlSegment } =
+							url === replaced.subscriptionUrl ? replaced : removed;
+						await calendarCollection.delete(accountConfigId, calendarId);
+						t.mock.timers.tick(1);
+						if (urlSegment === "replaced") {
+							await calendarCollection.create({
+								accountConfigId,
+								urlSegment,
+								displayName: "Another feed",
+								source: CalendarSource.Subscribed,
+								subscriptionUrl: "https://calendar.example/another.ics",
+								subscriptionEnabled: true,
+							});
+						}
+						return response();
+					},
+				},
+				NOW,
+				INTERVAL_MS,
+			);
+
+			const [left, ...others] =
+				await calendarCollection.listByAccountConfig(accountConfigId);
+			assert.deepEqual(others, []);
+			assert.equal(left?.displayName, "Another feed");
+			assert.equal(left?.subscriptionCheckedAt, 0);
+			assert.equal(left?.subscriptionError, "");
+			for (const { calendarId } of [replaced, removed]) {
+				assert.deepEqual(await calendarObject.listByCalendar(calendarId), []);
+			}
+		});
+	}
 });

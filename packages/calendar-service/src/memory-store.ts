@@ -472,6 +472,19 @@ export class MemoryCalendarStore implements ICalendarStore {
 					write.patch,
 				);
 				return true;
+			case "RequireSubscription": {
+				const collection = await this.collectionRepo.get(
+					write.accountConfigId,
+					write.calendarId,
+				);
+				if (
+					!collection.subscriptionEnabled ||
+					collection.createdAt !== write.createdAt
+				) {
+					throw new Error("the subscription is not the one that was read");
+				}
+				return true;
+			}
 			case "DeleteCollection": {
 				for (const object of await this.objectRepo.listByCalendar(
 					write.calendarId,

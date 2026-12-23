@@ -75,6 +75,19 @@ export interface UpdateCalendarCollectionWrite {
 }
 
 /**
+ * Fails the whole commit unless the collection is still the enabled
+ * subscription that was read. Its id derives from its url segment, so one
+ * removed and made again keeps the id and can follow another feed; `createdAt`
+ * tells the two apart. Comes first in the list.
+ */
+export interface RequireSubscriptionWrite {
+	kind: "RequireSubscription";
+	accountConfigId: string;
+	calendarId: string;
+	createdAt: number;
+}
+
+/**
  * Removes a collection with every resource, occurrence and its feed address
  * (issue #1067). A token row outliving its collection is a credential pointing
  * at nothing: it answers 404, but nobody can see it to revoke it, and a later
@@ -92,6 +105,7 @@ export type CalendarWrite =
 	| DeleteCalendarObjectWrite
 	| SettleCalendarSuggestionWrite
 	| UpdateCalendarCollectionWrite
+	| RequireSubscriptionWrite
 	| DeleteCalendarCollectionWrite;
 
 /**
