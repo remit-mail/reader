@@ -5,5 +5,6 @@ export type TokenVerification =
 	| { ok: false; description: string };
 
 export interface TokenVerifier {
-	verify(bearer: string): Promise<TokenVerification>;
+	/** Refuses a token for another resource than this one. */
+	verify(bearer: string, resource: string): Promise<TokenVerification>;
 }

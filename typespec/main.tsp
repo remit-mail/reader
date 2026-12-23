@@ -1054,7 +1054,6 @@ namespace RemitApi {
     @extension("x-amazon-apigateway-integration", APIGatewayIntegration)
     @extension("x-remit-scope", "calendar")
     @commandName("events changes list")
-    @commandColumns("calendarObjectId", "start", "summary")
     @get
     op listOpenCalendarChanges(): OpenCalendarChangeList | UnauthorizedError;
   }
@@ -1291,7 +1290,8 @@ namespace RemitApi {
     op emptyTrash(
       @path accountId: UUID,
 
-      @doc("The `confirmation` of the `getTrash` answer the user agreed to. When Trash holds other messages by now, nothing is erased and the answer is 409 `trash_changed`.")
+      @doc("The `confirmation` of the `getTrash` answer the user agreed to. When Trash holds other messages by now, nothing is erased and the answer is 409 `trash_changed`. The command line has to send it, or the answer is 400.")
+      @extension("x-remit-token-required", true)
       @query(#{ explode: true })
       confirmation?: string,
     ):
@@ -1755,7 +1755,7 @@ namespace RemitApi {
 
   @route("/outbox")
   namespace OutboxOperations {
-    @doc("Write a mail and keep it as a draft, or with `sendImmediately` send it at once. A send-immediately create from an account whose syncedServices leave out Mail is refused with 400 `mail_sync_off`.")
+    @doc("Write a mail and keep it as a draft, or with `sendImmediately` send it at once. A send-immediately create from an account whose syncedServices leave out Mail is refused with 400 `mail_sync_off`, and one with a `missingOriginalId` with 400 `forward_original_missing`.")
     @extension("x-amazon-apigateway-integration", APIGatewayIntegration)
     @extension("x-remit-scope", "mail:send")
     @commandName("drafts create")
@@ -1820,14 +1820,20 @@ namespace RemitApi {
       | ForbiddenError
       | UnauthorizedError;
 
-    @doc("Send a draft, or try a failed one again. A draft on an account whose syncedServices leave out Mail is refused with 400 `mail_sync_off`, and stays a draft.")
+    @doc("Send a draft, or try a failed one again. A draft on an account whose syncedServices leave out Mail is refused with 400 `mail_sync_off`, and one with a `missingOriginalId` with 400 `forward_original_missing` unless `withoutOriginal` is true. A refused draft stays a draft.")
     @extension("x-amazon-apigateway-integration", APIGatewayIntegration)
     @extension("x-remit-scope", "mail:send")
     @commandName("outbox send")
     @toolEffect(ToolEffect.Destroy)
     @post
     @route("/send")
-    op sendOutboxMessage(@path outboxMessageId: UUID):
+    op sendOutboxMessage(
+      @path outboxMessageId: UUID,
+
+      @doc("Send a forward although nothing of its original is in it. Default: false")
+      @query(#{ explode: true })
+      withoutOriginal?: boolean,
+    ):
       | OutboxMessageResponse
       | ValidationError
       | NotFoundError

@@ -58,7 +58,9 @@ model RequestValidationDetail {
   `invalid_recurrence_rule`, `missing_recurrence_id`, `not_recurring`,
   `unknown_occurrence` and `unmovable_recurrence_rule`. The outbox answers `mail_sync_off` to a
   send from an account whose `syncedServices` leave out `Mail`, with the
-  account in `details.accountId`.
+  account in `details.accountId`, and `forward_original_missing` to a send of a
+  forward that has nothing of its original in it, with the id of the original in
+  `details.messageId`.
   
   A connected calendar answers `read_only_calendar`, `scope_not_supported`,
   `connected_calendar` and `answer_in_connected_calendar`, and a sign-in

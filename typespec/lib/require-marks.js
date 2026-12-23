@@ -4,7 +4,7 @@ import {
 } from "@kattebak/typespec-mcp-emitter";
 import { getDoc, navigateType } from "@typespec/compiler";
 import { getAllHttpServices } from "@typespec/http";
-import { getExtensions } from "@typespec/openapi";
+import { getExtensions, setExtension } from "@typespec/openapi";
 
 const SCOPES = [
 	"mail:read",
@@ -20,7 +20,12 @@ const SCOPES = [
 const hasMark = (type, name) =>
 	type?.decorators.some(({ definition }) => definition?.name === name) ?? false;
 
-/** Fails the build on an operation that lacks a name, a permission, a description or a mark. */
+/**
+ * Fails the build on an operation that lacks a name, a permission, a description or a mark.
+ *
+ * The reason of `@notTool` goes into the OpenAPI document, because the server
+ * refuses such an operation to a token.
+ */
 export function $onValidate(program) {
 	const [services] = getAllHttpServices(program);
 	for (const { operation, verb, responses } of services.flatMap(
@@ -35,6 +40,11 @@ export function $onValidate(program) {
 			});
 
 		if (!getDoc(program, operation)) refuse("has no @doc.");
+
+		const notTool = getNotToolReason(program, operation);
+		if (notTool) {
+			setExtension(program, operation, "x-remit-not-tool", notTool);
+		}
 
 		// A space between two permissions asks for both, as in an OAuth `scope`.
 		const scopes = String(
@@ -52,7 +62,7 @@ export function $onValidate(program) {
 			refuse("changes something, so the permission mail:read can't allow it.");
 		}
 
-		if (getNotToolReason(program, operation)) continue;
+		if (notTool) continue;
 
 		if (!marked && verb !== "get") {
 			refuse("needs a @toolEffect, because it isn't a GET.");
@@ -70,7 +80,8 @@ export function $onValidate(program) {
 		}
 
 		const modelProperty = (property) => {
-			if (!/At$/.test(property.name) || property.type.name !== "int64") return;
+			const isTime = /(At|[Dd]ate)$/.test(property.name);
+			if (!isTime || property.type.name !== "int64") return;
 			if (hasMark(property, "@unixTime")) return;
 			refuse(
 				`answers with the time ${property.name}, which needs a @unixTime.`,

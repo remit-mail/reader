@@ -98,6 +98,8 @@ export const OutboxDetailOperations = {
 			ctx.config,
 			ctx.identity.accountConfigId,
 			(context.request.params as { outboxMessageId: string }).outboxMessageId,
+			"Send",
+			(context.request.query as { withoutOriginal?: boolean }).withoutOriginal,
 		),
 
 	OutboxDetailOperations_mintOutboxAttachment: mintOutboxAttachment,
