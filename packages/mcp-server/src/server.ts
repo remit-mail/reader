@@ -2,10 +2,6 @@ import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { WebStandardStreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/webStandardStreamableHttp.js";
 import type { jsonSchemaValidator } from "@modelcontextprotocol/sdk/validation";
 import { deriveAccountConfigId } from "@remit/data-ports/id";
-import {
-	registerAccountReadTools,
-	registerAccountTools,
-} from "./account-tools.js";
 import { withReadableRefusals } from "./api-refusal.js";
 import { registerAttachmentTool } from "./attachment-tools.js";
 import {
@@ -16,6 +12,7 @@ import {
 	MCP_RULES_SCOPE,
 	MCP_SEND_SCOPE,
 } from "./auth/scopes.js";
+import { registerClassificationTestTool } from "./classification-test-tool.js";
 import { registerContractTools } from "./contract-tools.js";
 import { registerDeleteTools } from "./delete-tools.js";
 import type { McpDeps } from "./deps.js";
@@ -33,7 +30,6 @@ import {
 	registerOutboxReadTools,
 } from "./mail-tools.js";
 import { registerMoveTools } from "./move-tools.js";
-import { registerOperatorTools } from "./operator-tools.js";
 import { registerReadTools } from "./read-tools.js";
 import { registerRescanTools } from "./rescan-tools.js";
 
@@ -67,16 +63,11 @@ const buildServer = (
 	registerContractTools(
 		server,
 		withReadableRefusals(deps.apiClient(principal.userId)),
-		principal.scopes,
+		principal.scopes.filter((scope) => scope !== MCP_OPERATOR_SCOPE),
 	);
 	if (principal.scopes.includes(MCP_READ_SCOPE)) {
 		registerReadTools(server, deps, deriveAccountConfigId(principal.userId));
 		registerAttachmentTool(
-			server,
-			deps,
-			deriveAccountConfigId(principal.userId),
-		);
-		registerAccountReadTools(
 			server,
 			deps,
 			deriveAccountConfigId(principal.userId),
@@ -104,7 +95,11 @@ const buildServer = (
 		registerEraseTools(server, deps, deriveAccountConfigId(principal.userId));
 	}
 	if (principal.scopes.includes(MCP_ACCOUNT_SCOPE)) {
-		registerAccountTools(server, deps, principal.userId);
+		registerClassificationTestTool(
+			server,
+			deps,
+			deriveAccountConfigId(principal.userId),
+		);
 	}
 	if (
 		principal.scopes.includes(MCP_READ_SCOPE) ||
@@ -130,9 +125,10 @@ const buildServer = (
 		registerMailTools(server, deps, deriveAccountConfigId(principal.userId));
 	}
 	if (principal.scopes.includes(MCP_OPERATOR_SCOPE) && isOperator) {
-		registerOperatorTools(
+		registerContractTools(
 			server,
 			withReadableRefusals(deps.operatorClient(principal.userId)),
+			[MCP_OPERATOR_SCOPE],
 		);
 	}
 	return server;

@@ -44,6 +44,36 @@ const CONTRACT_TOOLS: readonly ToolName<"RemitImap.RemitApi">[] = [
 	"decline_calendar_suggestion",
 	"dismiss_calendar_suggestion",
 	"reopen_calendar_suggestion",
+	"list_vip_suggestions",
+	"list_quarantine",
+	"create_export",
+	"get_export",
+	"get_config",
+	"export_config",
+	"import_config",
+	"get_user_settings",
+	"update_user_settings",
+	"clear_classification_provider",
+	"create_account",
+	"test_connection",
+	"update_account",
+	"delete_account",
+	"trigger_sync",
+	"get_sync_status",
+	"get_classification_default",
+	"set_classification_default",
+	"clear_classification_default",
+	"get_tenant_settings",
+	"update_tenant_settings",
+	"clear_tenant_classification",
+	"list_people",
+	"list_audit",
+	"invite_person",
+	"revoke_invite",
+	"disable_person",
+	"enable_person",
+	"sign_out_person",
+	"reset_person_factors",
 ];
 
 /** The permissions the contract asks for; an operation with two needs both. */
@@ -76,7 +106,8 @@ const inputOf = ({ inputSchema }: Tool) => {
 		.meta({ ...inputSchema });
 };
 
-const requestOf = ({ binding }: Tool, args: Record<string, unknown>) => {
+const requestOf = ({ binding }: Tool, given: Record<string, unknown>) => {
+	const args = { ...given, ...binding.fixedInputs };
 	const pick = (names: readonly string[]) =>
 		Object.fromEntries(
 			names
