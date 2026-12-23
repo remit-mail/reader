@@ -31,7 +31,9 @@
     "check:typecheck-coverage": "node npm-scripts/check-typecheck-coverage.mjs",
     "bootstrap:publish-metadata": "node npm-scripts/set-publish-metadata.mjs",
     "images:publish": "bash npm-scripts/images-publish.sh",
+    "release:server": "node npm-scripts/release-server.mjs",
     "release:tag": "bash npm-scripts/release-tag.sh",
+    "release:start": "bash npm-scripts/release-start.sh",
     "release:check-tag": "bash npm-scripts/release-check-tag.sh",
     "release:check-annotation": "bash npm-scripts/release-check-annotation.sh",
     "test:scripts": "node npm-scripts/test-script-suites.mjs",
@@ -93,6 +95,9 @@
     "typespec-electrodb-emitter": "^6.1.0"
   },
   "overrides": {
+    "@remit/web-client": {
+      "@remit/data-ports": ">=0.0.0"
+    },
     "ajv": "8.20.0",
     "brace-expansion@^5": "5.0.12",
     "browserslist": "4.28.8",

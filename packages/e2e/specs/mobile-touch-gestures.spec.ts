@@ -1,7 +1,7 @@
 import type { CDPSession, Locator, Page } from "@playwright/test";
 import { ApiClient } from "../src/api.js";
 import { expect, test } from "../src/fixtures.js";
-import { appendMessages } from "../src/imap.js";
+import { appendMessages, waitForServerMailbox } from "../src/imap.js";
 import { type RunState, readRunState } from "../src/state.js";
 import { MAILBOX_THREAD_URL } from "../src/urls.js";
 
@@ -64,6 +64,8 @@ const TAG = `touch-gestures ${Date.now()}`;
 const NEWER = `${TAG} newer`;
 const MIDDLE = `${TAG} middle`;
 const OLDER = `${TAG} older`;
+const TRASHED = `${TAG} to trash`;
+const ARCHIVED = `${TAG} to archive`;
 
 const htmlMessage = (subject: string, date: Date) => ({
 	subject,
@@ -114,30 +116,9 @@ test.describe("Touch gestures", () => {
 		await page.waitForURL(MAILBOX_THREAD_URL);
 		await expect(selectionStatus(page)).toHaveCount(0);
 	});
-
-	test("a swipe left on a row reveals its delete action", async ({ page }) => {
-		const from = await centerOf(rows(page).first());
-
-		await swipe(page, from, { x: from.x - 160, y: from.y });
-
-		await expect(
-			page.getByRole("button", { name: "Delete message" }),
-		).toBeVisible();
-		await expect(selectionStatus(page)).toHaveCount(0);
-	});
-
-	test("a swipe right on a row reveals its read toggle", async ({ page }) => {
-		const from = await centerOf(rows(page).first());
-
-		await swipe(page, from, { x: from.x + 160, y: from.y });
-
-		await expect(
-			page.getByRole("button", { name: /^Mark as (read|unread)$/ }),
-		).toBeVisible();
-	});
 });
 
-test.describe("Touch gestures over the message body", () => {
+test.describe("Swipes and pinches", () => {
 	let run: RunState;
 	let api: ApiClient;
 
@@ -148,6 +129,8 @@ test.describe("Touch gestures over the message body", () => {
 			htmlMessage(NEWER, new Date("2001-03-01T12:00:00Z")),
 			htmlMessage(MIDDLE, new Date("2001-02-01T12:00:00Z")),
 			htmlMessage(OLDER, new Date("2001-01-01T12:00:00Z")),
+			{ subject: TRASHED },
+			{ subject: ARCHIVED },
 		]);
 		await api.triggerSync(run.accountId);
 	});
@@ -165,6 +148,28 @@ test.describe("Touch gestures over the message body", () => {
 			await expect(fixtureRow(page, MIDDLE)).toHaveCount(1, { timeout: 5_000 });
 		}).toPass({ timeout: 90_000 });
 	});
+
+	for (const { side, dx, subject, mailbox } of [
+		{ side: "left", dx: -160, subject: TRASHED, mailbox: "Trash" },
+		{ side: "right", dx: 160, subject: ARCHIVED, mailbox: "Archive" },
+	])
+		test(`a swipe ${side} on a row files it in ${mailbox}`, async ({
+			page,
+		}) => {
+			const row = fixtureRow(page, subject);
+			await expect(row).toHaveCount(1, { timeout: 30_000 });
+			const from = await centerOf(row);
+
+			await swipe(page, from, { x: from.x + dx, y: from.y });
+
+			await expect(row).toHaveCount(0);
+			await waitForServerMailbox(
+				run.imapUser,
+				mailbox,
+				(subjects) => subjects.includes(subject),
+				{ what: `"${subject}" in ${mailbox}` },
+			);
+		});
 
 	test("a swipe left opens the next message", async ({ page }) => {
 		const nextId = await messageIdOf(fixtureRow(page, OLDER));

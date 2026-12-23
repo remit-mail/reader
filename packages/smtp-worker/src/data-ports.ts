@@ -19,7 +19,12 @@ const buildSqliteDataPorts = async (): Promise<SmtpDataPorts> => {
 	} = await import("@remit/drizzle-service");
 
 	const repositories = createSqliteRepositories(
-		await openSqliteDatabases(sqliteDatabasePathsFromEnv()),
+		// FULL, not NORMAL: the claim on a message has to be on disk before the
+		// message goes out. After a power cut the queue still has the job, and with
+		// NORMAL the claim can be gone, so the job would send the message again.
+		await openSqliteDatabases(sqliteDatabasePathsFromEnv(), {
+			synchronous: "FULL",
+		}),
 		NODE_SQLITE_LIMITS,
 		{
 			storage: createStorageService(),

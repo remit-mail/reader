@@ -85,6 +85,7 @@ before(async () => {
 			outboxQueue: new OutboxQueueService({
 				outboxMessageService: store.outboxMessage,
 				outboxAttachmentService: outboxAttachment,
+				outboxSchedulingPartService: store.outboxSchedulingPart,
 				accountService: store.account,
 				queue: sends,
 			}),

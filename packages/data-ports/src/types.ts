@@ -292,6 +292,8 @@ export type CreateAccountInput = Omit<
 	| "createdAt"
 	| "updatedAt"
 	| "authType"
+	| "provider"
+	| "providerAccountId"
 	| "smtpEnabled"
 	| "smtpHost"
 	| "smtpPort"
@@ -303,6 +305,8 @@ export type CreateAccountInput = Omit<
 > & {
 	accountId?: string;
 	authType?: AccountItem["authType"];
+	provider?: AccountItem["provider"];
+	providerAccountId?: AccountItem["providerAccountId"];
 	syncedServices?: AccountItem["syncedServices"];
 	grantedScopes?: AccountItem["grantedScopes"];
 	smtpEnabled?: AccountItem["smtpEnabled"];
@@ -725,8 +729,6 @@ export type UpdateOutboxMessageInput = Partial<
 	Pick<
 		OutboxMessageItem,
 		| "status"
-		| "lastError"
-		| "lastSmtpCode"
 		| "sentAt"
 		| "smtpMessageId"
 		| "appendedUid"
@@ -739,7 +741,12 @@ export type UpdateOutboxMessageInput = Partial<
 		| "inReplyTo"
 		| "references"
 	>
->;
+> & {
+	/** `null` removes the stored one. */
+	lastError?: string | null | undefined;
+	/** `null` removes the stored one. */
+	lastSmtpCode?: number | null | undefined;
+};
 
 export type CreateThreadMessageInput = Omit<
 	ThreadMessageItem,
@@ -911,6 +918,10 @@ export type CreateCalendarCollectionInput = Omit<
 	| "subscriptionCheckedAt"
 	| "subscriptionFetchedAt"
 	| "subscriptionError"
+	| "accountId"
+	| "remoteCalendarId"
+	| "syncCursor"
+	| "readOnly"
 > & {
 	color?: CalendarCollectionItem["color"];
 	componentSet?: CalendarCollectionItem["componentSet"];

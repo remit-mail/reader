@@ -19,10 +19,110 @@ const WELL_FORMED = Buffer.from(
 	].join("\r\n"),
 );
 
+const leaf = (subtype: string, content: string): string =>
+	`Content-Type: text/${subtype}\r\n\r\n${content}`;
+
+const multipart = (subtype: string, ...parts: string[]): string =>
+	[
+		`Content-Type: multipart/${subtype}; boundary=${subtype}`,
+		"",
+		...parts.flatMap((part) => [`--${subtype}`, part]),
+		`--${subtype}--`,
+	].join("\r\n");
+
+const textOf = async (mail: string): Promise<string | undefined> =>
+	(await parseMessageBody(Buffer.from(mail))).text;
+
 describe("parseMessageBody", () => {
 	it("returns the parsed message when the body is readable", async () => {
 		const parsed = await parseMessageBody(WELL_FORMED);
 		assert.equal(parsed.subject, "hello");
+	});
+
+	it("keeps the plain text as written beside the text of an HTML part", async () => {
+		const plain = leaf("plain", "a    b\r\n  See https://example.com/a now.");
+		const both = multipart("alternative", plain, leaf("html", "<p>See it</p>"));
+		const footer = leaf("html", "<p>Regards</p>");
+
+		for (const written of [plain, both]) {
+			assert.equal(
+				await textOf(multipart("mixed", written, footer)),
+				"a    b\n  See https://example.com/a now.\nRegards",
+			);
+		}
+		assert.equal(
+			await textOf(multipart("mixed", footer, plain)),
+			"Regards\na    b\n  See https://example.com/a now.",
+		);
+	});
+
+	it("keeps plain text in the HTML of a mail that has both", async () => {
+		const mail = multipart(
+			"mixed",
+			leaf("plain", "Hi,\r\nsee https://example.com/a\r\n\r\nJo"),
+			leaf("html", "<i>Footer</i>"),
+		);
+
+		assert.equal(
+			(await parseMessageBody(Buffer.from(mail))).html,
+			'<p>Hi,<br/>see <a href="https://example.com/a">https://example.com/a</a></p><p>Jo</p><br/>\n<i>Footer</i>',
+		);
+	});
+
+	it("ends every line of a text with a line feed alone", async () => {
+		const lines = "one\r\n\r\ntwo \r three\n".repeat(1000);
+		const written = lines.replaceAll("\r\n", "\n");
+
+		assert.equal(await textOf(leaf("plain", lines)), written);
+		assert.equal(
+			(await parseMessageBody(Buffer.from(leaf("html", lines)))).html,
+			written,
+		);
+	});
+
+	it("reads a text in the charset and the format its part names", async () => {
+		const plain = (type: string, content: string) =>
+			`Content-Type: text/plain; ${type}\r\nContent-Transfer-Encoding: quoted-printable\r\n\r\n${content}`;
+
+		assert.equal(
+			await textOf(plain("charset=iso-8859-1", "caf=E9\r\nno=EBl")),
+			"café\nnoël",
+		);
+		assert.equal(
+			await textOf(plain("format=flowed", "one =\r\n\r\ntwo\r\nthree")),
+			"one two\nthree",
+		);
+	});
+
+	it("gives a mail with only HTML the text of that, wherever it is", async () => {
+		const html = leaf("html", "<h1>Hello</h1><p>there</p>");
+		const blank = multipart("alternative", leaf("plain", " "), html);
+		for (const mail of [html, multipart("related", html), blank]) {
+			assert.equal(await textOf(mail), "Hello\n\nthere");
+		}
+	});
+
+	it("writes the pictures of a mail into its HTML", async () => {
+		const mail = [
+			"Content-Type: multipart/related; boundary=b",
+			"",
+			"--b",
+			"Content-Type: text/html",
+			"",
+			'<img src="cid:one">',
+			"--b",
+			"Content-Type: image/png",
+			"Content-ID: <one>",
+			"Content-Transfer-Encoding: base64",
+			"",
+			"AAAA",
+			"--b--",
+		].join("\r\n");
+
+		assert.equal(
+			(await parseMessageBody(Buffer.from(mail))).html,
+			'<img src="data:image/png;base64,AAAA">',
+		);
 	});
 
 	it("wraps a parser refusal so the catch site can attribute it", async () => {

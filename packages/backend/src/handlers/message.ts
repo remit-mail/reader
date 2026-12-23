@@ -10,7 +10,6 @@ import type {
 	UpdateMessageLabelsInput,
 } from "@remit/api-openapi-types";
 import { ForbiddenError } from "@remit/data-ports/errors";
-import { isEncapsulatedMessage } from "@remit/data-ports/message-parts";
 import {
 	ContentDisposition,
 	MediaType,
@@ -21,7 +20,9 @@ import {
 	type MovedMessage,
 	moveMessagesTo,
 	ownedMessages,
+	ownedMessagesByAccount,
 	settledFolder,
+	withinOneAccount,
 } from "@remit/mailbox-service";
 import {
 	type ContentSigner,
@@ -32,7 +33,7 @@ import type { ApiConfig } from "../config/api-config.js";
 import { deriveAutoMoved } from "../derive/autoMoved.js";
 import { getContentSigner } from "../derive/contentSignature.js";
 import { buildContentUrl } from "../derive/contentUrl.js";
-import { linkOfMessage, messageLink } from "../derive/messageLink.js";
+import { linkOfMessage, linkOfMoved } from "../derive/messageLink.js";
 import { deriveSenderTrust } from "../derive/senderTrust.js";
 import {
 	getRawMessageFor,
@@ -42,6 +43,7 @@ import {
 	updateMessageFlagsFor,
 	updateMessageLabelsFor,
 } from "../service/message-action-operations.js";
+import { responseFilename } from "../service/message-attachment-operations.js";
 import { describedText, withFetchedBody } from "../service/message-body.js";
 import { createMessageDraftFor } from "../service/message-draft-operations.js";
 import { getMessageTextFor } from "../service/message-text-operations.js";
@@ -121,13 +123,6 @@ const assertDisposition = (
 		);
 	}
 	return value;
-};
-
-export const FORWARDED_MESSAGE_FILENAME = "Forwarded message.eml";
-
-const responseFilename = (part: BodyPartLike): string | undefined => {
-	if (part.dispositionFilename !== undefined) return part.dispositionFilename;
-	return isEncapsulatedMessage(part) ? FORWARDED_MESSAGE_FILENAME : undefined;
 };
 
 export const buildBodyPartResponses = (
@@ -385,21 +380,11 @@ const movedOutcomes = (
 ): Pick<MessageBulkOperationResult, "messages" | "delayedMessageIds"> => ({
 	...(moved.length > 0
 		? {
-				messages: moved.map(
-					({ messageId, mailboxId, threadId, trashMailboxId }) => ({
-						messageId,
-						mailboxId,
-						...(threadId
-							? {
-									link: messageLink(
-										publicOrigin,
-										{ messageId, threadId },
-										trashMailboxId,
-									),
-								}
-							: {}),
-					}),
-				),
+				messages: moved.map((message) => ({
+					messageId: message.messageId,
+					mailboxId: message.mailboxId,
+					...linkOfMoved(publicOrigin, message),
+				})),
 			}
 		: {}),
 	...(delayedMessageIds.length > 0 ? { delayedMessageIds } : {}),
@@ -432,15 +417,18 @@ export const MessageBulkOperations = {
 		}
 
 		const client = ctx.client;
-		const accountId = unwrap(
-			await ownedMessages(client, messageIds, accountConfigId, "act"),
+		const byAccount = unwrap(
+			await ownedMessagesByAccount(client, messageIds, accountConfigId, "act"),
 		);
+		const [found] = unwrap(withinOneAccount(byAccount));
+		if (!found) return { successCount: 0, failureCount: messageIds.length };
+		const [accountId, presentIds] = found;
 
 		// MessageMoveService handles: Message + ThreadMessage updates + SQS events
 		const { refusedMessageIds, trashed, delayedMessageIds } =
 			await client.messageMove.deleteMessages(
 				accountConfigId,
-				messageIds,
+				presentIds,
 				accountId,
 				{
 					permanent,
@@ -448,14 +436,18 @@ export const MessageBulkOperations = {
 				},
 			);
 
-		// A row whose placement changed under the batch is reported, not dropped.
-		// The response already carries per-row counts, which is the honest shape
+		// A row whose placement changed under the batch is reported, not dropped, and
+		// so is a message that is gone. The response already carries per-row counts, which is the honest shape
 		// for a batch that partly applied — a 409 over it would deny the deletes
 		// that did happen, and silence leaves the client's optimistic removal to
 		// reappear with nothing said (imap-mutations R3).
+		const deleted = new Set(
+			presentIds.filter((id) => !refusedMessageIds.includes(id)),
+		);
+		const successCount = messageIds.filter((id) => deleted.has(id)).length;
 		return {
-			successCount: messageIds.length - refusedMessageIds.length,
-			failureCount: refusedMessageIds.length,
+			successCount,
+			failureCount: messageIds.length - successCount,
 			...movedOutcomes(ctx.config, trashed, delayedMessageIds),
 		};
 	},

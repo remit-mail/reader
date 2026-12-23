@@ -51,6 +51,10 @@
       "types": "./src/handlers/folder-role-labels.ts",
       "default": "./src/handlers/folder-role-labels.ts"
     },
+    "./calendar-refresh": {
+      "types": "./src/service/calendar-refresh.ts",
+      "default": "./src/service/calendar-refresh.ts"
+    },
     "./never-spam": {
       "types": "./src/service/never-spam.ts",
       "default": "./src/service/never-spam.ts"
@@ -135,6 +139,26 @@
       "types": "./src/service/message-draft-operations.ts",
       "default": "./src/service/message-draft-operations.ts"
     },
+    "./message-attachment-operations": {
+      "types": "./src/service/message-attachment-operations.ts",
+      "default": "./src/service/message-attachment-operations.ts"
+    },
+    "./message-link": {
+      "types": "./src/derive/messageLink.ts",
+      "default": "./src/derive/messageLink.ts"
+    },
+    "./message-text-operations": {
+      "types": "./src/service/message-text-operations.ts",
+      "default": "./src/service/message-text-operations.ts"
+    },
+    "./sidebar": {
+      "types": "./src/handlers/sidebar.ts",
+      "default": "./src/handlers/sidebar.ts"
+    },
+    "./unified-threads": {
+      "types": "./src/handlers/unified-threads.ts",
+      "default": "./src/handlers/unified-threads.ts"
+    },
     "./outbox-operations": {
       "types": "./src/service/outbox-operations.ts",
       "default": "./src/service/outbox-operations.ts"
@@ -191,6 +215,10 @@
       "./folder-role-labels": {
         "types": "./dist/src/handlers/folder-role-labels.d.ts",
         "default": "./dist/src/handlers/folder-role-labels.js"
+      },
+      "./calendar-refresh": {
+        "types": "./dist/src/service/calendar-refresh.d.ts",
+        "default": "./dist/src/service/calendar-refresh.js"
       },
       "./never-spam": {
         "types": "./dist/src/service/never-spam.d.ts",
@@ -275,6 +303,26 @@
       "./message-draft-operations": {
         "types": "./dist/src/service/message-draft-operations.d.ts",
         "default": "./dist/src/service/message-draft-operations.js"
+      },
+      "./message-attachment-operations": {
+        "types": "./dist/src/service/message-attachment-operations.d.ts",
+        "default": "./dist/src/service/message-attachment-operations.js"
+      },
+      "./message-link": {
+        "types": "./dist/src/derive/messageLink.d.ts",
+        "default": "./dist/src/derive/messageLink.js"
+      },
+      "./message-text-operations": {
+        "types": "./dist/src/service/message-text-operations.d.ts",
+        "default": "./dist/src/service/message-text-operations.js"
+      },
+      "./sidebar": {
+        "types": "./dist/src/handlers/sidebar.d.ts",
+        "default": "./dist/src/handlers/sidebar.js"
+      },
+      "./unified-threads": {
+        "types": "./dist/src/handlers/unified-threads.d.ts",
+        "default": "./dist/src/handlers/unified-threads.js"
       },
       "./outbox-operations": {
         "types": "./dist/src/service/outbox-operations.d.ts",

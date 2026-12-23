@@ -80,10 +80,14 @@ export const createFolderInPicker = async (
 export const commitButton = (page: Page, label: string): Locator =>
 	page.getByRole("button", { name: label, exact: true });
 
-/** The run screen's way out, which also drops the selection. */
-export const dismissRun = async (page: Page, label = "Done"): Promise<void> => {
-	await page.getByRole("button", { name: label, exact: true }).click();
-};
+/**
+ * A run that covered everything closes the wizard by itself. One that failed or
+ * left mail behind stays open and says so.
+ */
+export const expectRunFinished = (
+	page: Page,
+	timeout = 30_000,
+): Promise<void> => expect(wizardStep(page)).toHaveCount(0, { timeout });
 
 /**
  * The bar's verbs. Delete, Move and Organize carry a glyph; Junk and Mark read

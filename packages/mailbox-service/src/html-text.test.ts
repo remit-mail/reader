@@ -1,7 +1,6 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { UnrecoverableBodyError } from "@remit/data-ports/errors";
-import { htmlToText } from "./html-text.js";
+import { htmlToIndexedText, htmlToText } from "./html-text.js";
 
 describe("the text of an HTML mail", () => {
 	it("keeps lines, cells, lists, quotes and link addresses apart", () => {
@@ -40,6 +39,20 @@ describe("the text of an HTML mail", () => {
 		);
 	});
 
+	it("ends a hidden element where the page does when nobody closes it", () => {
+		const hidden = 'style="display:none"';
+		for (const html of [
+			`<p ${hidden}>pre<p>Hello</p>`,
+			`<p ${hidden}>pre<b>fix<p>Hello</p>`,
+			`<p><span ${hidden}>pre<span>fix</span></span>Hello</p>`,
+			`<table><tr><td ${hidden}>pre<td>Hello</table>`,
+			`<table><tr ${hidden}><td><p>pre<tr><td>Hello</table>`,
+			`<ul><li ${hidden}><p>pre</ul>Hello`,
+		]) {
+			assert.equal(htmlToText(html), "Hello", html);
+		}
+	});
+
 	it("keeps the text after the first document of a mail with several", () => {
 		assert.equal(
 			htmlToText("<html><body><p>one</p></body></html><br/>\n<p>two</p>"),
@@ -47,12 +60,29 @@ describe("the text of an HTML mail", () => {
 		);
 	});
 
-	it("refuses markup that would hold the server up", () => {
+	it("reads a mail whatever its markup", () => {
 		for (const nested of ["<b>", "<b></x>", "<b><i></b>"]) {
-			assert.throws(
-				() => htmlToText(nested.repeat(200_000)),
-				UnrecoverableBodyError,
-			);
+			assert.equal(htmlToText(`${nested.repeat(200_000)}Hello`), "Hello");
 		}
+	});
+
+	it("numbers a list the way the page does", () => {
+		assert.equal(
+			htmlToText(
+				'<ol start="3"><li>three<li>four<ul><li>inner</li></ul></ol><ol type="a"><li>first</li></ol><ol type="I" start="4"><li>fourth</li></ol>',
+			),
+			"3. three\n 4. four\n    * inner\n\n a. first\n\n IV. fourth",
+		);
+	});
+});
+
+describe("the text of an HTML mail for search", () => {
+	it("names every address and keeps what the page hides", () => {
+		assert.equal(
+			htmlToIndexedText(
+				'<div style="display:none">Preview</div><h1>News</h1><p><a href="https://example.com/b">Read</a> <img alt="Logo" src="https://example.com/a.png"></p>',
+			),
+			"Preview\n\n\nNews\n\nRead [https://example.com/b] Logo [https://example.com/a.png]",
+		);
 	});
 });

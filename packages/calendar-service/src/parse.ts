@@ -1,5 +1,15 @@
 import ICAL from "ical.js";
 import { type CalendarResult, calendarFailure } from "./errors.js";
+import { hasRecurrence } from "./project.js";
+import {
+	CalendarWork,
+	EventRefused,
+	payForRules,
+	payForText,
+	payForZones,
+	refusing,
+	unreadableEvent,
+} from "./work.js";
 
 /** Components a VEVENT-only collection accepts at the top level of a resource. */
 const ACCEPTED_COMPONENTS = new Set(["vevent", "vtimezone"]);
@@ -12,6 +22,10 @@ export interface ParsedCalendar {
 	/** The VEVENTs carrying a RECURRENCE-ID, in document order. */
 	overrides: ICAL.Component[];
 	uid: string;
+	/** What working this event out may still cost. */
+	work: CalendarWork;
+	/** What writing one occurrence out costs, its title not counted. */
+	occurrenceWork: number;
 }
 
 /**
@@ -31,6 +45,9 @@ export interface ParsedCalendar {
 export const serializeCalendar = (component: ICAL.Component): string =>
 	component.toString();
 
+/** A line with more than 16 KB of parameters, quoted text not counted. */
+const OVERLONG_PARAMETERS = /^(?:[^:"\r\n]|"[^"\r\n]*"){16384}/m;
+
 /**
  * ical.js's parser in a promise, so unreadable bytes arrive as a rejection to
  * branch on rather than a synchronous throw.
@@ -39,6 +56,9 @@ export const readCalendarComponent = (
 	icalData: string,
 ): Promise<CalendarResult<ICAL.Component>> =>
 	new Promise<ICAL.Component>((resolve) => {
+		if (OVERLONG_PARAMETERS.test(icalData.replace(/\r?\n[ \t]/g, ""))) {
+			throw new Error("a line carries too many parameters");
+		}
 		resolve(new ICAL.Component(ICAL.parse(icalData)));
 	}).then(
 		(component) => ({ ok: true, value: component }) as const,
@@ -49,6 +69,102 @@ export const readCalendarComponent = (
 			),
 	);
 
+/** The last year iCalendar can write a date in. */
+const LAST_YEAR = 9999;
+
+/** Deeper than any component iCalendar defines. */
+const MAX_DEPTH = 10;
+
+/** Whether a component nests deeper than any event does. */
+export const nestsTooDeep = (
+	component: ICAL.Component,
+	left = MAX_DEPTH,
+): boolean =>
+	left === 0 ||
+	component
+		.getAllSubcomponents()
+		.some((child) => nestsTooDeep(child, left - 1));
+
+/** How long a duration is with every part of it counted up, in hours. */
+const hoursOf = (value: unknown): number =>
+	value instanceof ICAL.Duration
+		? Math.abs(value.weeks) * 168 +
+			Math.abs(value.days) * 24 +
+			Math.abs(value.hours) +
+			Math.abs(value.minutes) / 60 +
+			Math.abs(value.seconds) / 3600
+		: 0;
+
+const monthsBetween = (from: ICAL.Time, to: ICAL.Time): number =>
+	Math.abs(to.toUnixTime() - from.toUnixTime()) / (30 * 86_400);
+
+/**
+ * Has ical.js read everything that says when the event happens, and pays for it.
+ *
+ * It parses a date, a duration or a rule only when it is asked for one, and
+ * throws at one it can't read, with the value in its message. Everything the
+ * projection and the expansion ask for is asked for here first. Only ical.js
+ * and the payment run in here, so a throw is about the event and never a fault
+ * of ours.
+ */
+const readTimes = (calendar: ParsedCalendar, recurs: boolean): void => {
+	const { component, master, overrides, work } = calendar;
+	if (nestsTooDeep(component)) throw new EventRefused();
+	const events = [master, ...overrides];
+	work.spend(events.length * 100);
+	payForZones(component, work);
+	payForRules(
+		[
+			master,
+			...component
+				.getAllSubcomponents("vtimezone")
+				.flatMap((zone) => zone.getAllSubcomponents()),
+		],
+		work,
+	);
+	let properties = 0;
+	let months = 0;
+	for (const vevent of events) {
+		if (recurs || !vevent.hasProperty("dtend")) {
+			work.spend(hoursOf(vevent.getFirstPropertyValue("duration")));
+		}
+		const event = new ICAL.Event(vevent);
+		event.startDate.utcOffset();
+		event.endDate.utcOffset();
+		if (event.endDate.year > LAST_YEAR) throw new EventRefused();
+		const slot = vevent.getFirstPropertyValue("recurrence-id");
+		if (slot instanceof ICAL.Time) {
+			months = Math.max(months, monthsBetween(slot, event.startDate));
+		}
+		if (recurs) months = Math.max(months, hoursOf(event.duration) / 720);
+		properties = Math.max(properties, vevent.jCal[1].length);
+	}
+	calendar.occurrenceWork = 30 + properties / 10 + months;
+	if (!recurs) return;
+
+	const rules = master.getAllProperties("rrule").length;
+	const rdates = master.getAllProperties("rdate");
+	const exdates =
+		rules + rdates.length > 0 ? master.getAllProperties("exdate") : [];
+	const dates = [...rdates, ...exdates].reduce(
+		(count, property) => count + property.jCal.length,
+		0,
+	);
+	// ical.js keeps the dates in order by moving the later ones up for each.
+	work.spend(dates * (10 + rules) + (dates * dates) / 2500);
+	for (const property of rdates) {
+		for (const time of property.getValues()) time.utcOffset();
+	}
+	for (const property of exdates) {
+		for (const value of property.getValues()) {
+			if (value instanceof ICAL.Period) {
+				work.spend(hoursOf(value.duration) * dates);
+			}
+		}
+	}
+	new ICAL.Event(master).iterator();
+};
+
 /**
  * Reads and validates a VCALENDAR carrying exactly one event.
  *
@@ -56,9 +172,17 @@ export const readCalendarComponent = (
  * malformed resource is an ordinary outcome of this function rather than a
  * fault.
  */
-export const parseCalendar = async (
+export const parseCalendar = (
 	icalData: string,
+	work = new CalendarWork(),
+): Promise<CalendarResult<ParsedCalendar>> =>
+	refusing(() => readEvent(icalData, work));
+
+const readEvent = async (
+	icalData: string,
+	work: CalendarWork,
 ): Promise<CalendarResult<ParsedCalendar>> => {
+	payForText(icalData, work);
 	const read = await readCalendarComponent(icalData);
 	if (!read.ok) return read;
 	const component = read.value;
@@ -126,13 +250,19 @@ export const parseCalendar = async (
 		return calendarFailure("MissingDtStart", "the VEVENT declares no DTSTART");
 	}
 
-	return {
-		ok: true,
-		value: {
-			component,
-			master,
-			overrides: events.filter((event) => event.hasProperty("recurrence-id")),
-			uid,
-		},
+	const calendar: ParsedCalendar = {
+		component,
+		master,
+		overrides: events.filter((event) => event.hasProperty("recurrence-id")),
+		uid,
+		work,
+		occurrenceWork: 0,
 	};
+	const recurs = hasRecurrence(calendar);
+	try {
+		readTimes(calendar, recurs);
+	} catch {
+		return unreadableEvent();
+	}
+	return { ok: true, value: calendar };
 };

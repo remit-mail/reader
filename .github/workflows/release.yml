@@ -1,6 +1,9 @@
 # Cuts an immutable release: publishes the image roster at a vX.Y.Z tag and
 # creates the matching GitHub release. Triggered by pushing the tag (see
 # npm-scripts/release-tag.sh / `npm run release:tag`), never by a branch push.
+# release-server.yml pushes its tag with GITHUB_TOKEN, which starts no workflow,
+# so it starts this one on the tag through `workflow_dispatch`. That trigger
+# accepts any branch or tag, so the first step refuses all but a vX.Y.Z tag.
 #
 # The trigger is a bare tag pattern, so any pushed vX.Y.Z tag reaches this
 # workflow — including a hand-pushed lightweight tag that never ran
@@ -46,6 +49,7 @@ name: Release
 on:
   push:
     tags: ["v*.*.*"]
+  workflow_dispatch:
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
@@ -66,8 +70,6 @@ jobs:
       # not a release, and nothing should be built for one.
       - name: Refuse a tag with no authored summary
         run: npm run release:check-annotation
-        env:
-          TAG: ${{ github.ref_name }}
 
       - uses: actions/setup-node@v4
         with:
@@ -96,7 +98,9 @@ jobs:
       - name: Create the GitHub release as a draft
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: gh release create "${{ github.ref_name }}" --draft --generate-notes
+        run: |
+          previous=$(gh release view --json tagName --jq .tagName)
+          gh release create "${{ github.ref_name }}" --draft --generate-notes --notes-start-tag "$previous"
 
       - name: Build and push the roster
         run: npm run images:publish

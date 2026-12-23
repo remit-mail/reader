@@ -1,3 +1,4 @@
+import { runCalendarRefresh } from "@remit/backend/calendar-refresh";
 import type { RemitClient } from "@remit/backend/client";
 import { runNeverSpamBackApply } from "@remit/backend/never-spam";
 import type { GroupedQueueProducer } from "@remit/data-ports";
@@ -11,6 +12,7 @@ import type {
 	AccountDeleteFinalizeEvent,
 	AccountExportEvent,
 	AccountFinalizeEvent,
+	CalendarRefreshEvent,
 	OrganizeJobEvent,
 	SenderCategoryBackApplyEvent,
 	SenderNeverSpamBackApplyEvent,
@@ -39,10 +41,18 @@ export type {
 export type ClientFanoutEvent =
 	| OrganizeJobEvent
 	| SenderCategoryBackApplyEvent
-	| SenderNeverSpamBackApplyEvent;
+	| SenderNeverSpamBackApplyEvent
+	| CalendarRefreshEvent;
 
 export interface AccountFanoutContext {
 	client: RemitClient<"messageManagement" | "accountFanout">;
+	/**
+	 * How many subscribed calendars of one person are read side by side, 4 unless
+	 * the host says otherwise.
+	 */
+	calendarReadsAtOnce?: number;
+	/** The same number as `ApiConfig.calendarFeedMaxBytes`. */
+	calendarFeedMaxBytes?: number;
 }
 
 export type AccountPurgeEvent =
@@ -85,6 +95,11 @@ export const processAccountFanoutEvent = (
 					);
 				},
 			);
+		case "CalendarRefresh":
+			return runCalendarRefresh(ctx.client, event, log, {
+				readsAtOnce: ctx.calendarReadsAtOnce,
+				maxFeedBytes: ctx.calendarFeedMaxBytes,
+			});
 	}
 };
 

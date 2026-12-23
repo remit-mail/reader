@@ -92,7 +92,11 @@ export const settledFolder = <
 };
 
 export interface MessageOwnershipClient {
-	message: { get(messageId: string): Promise<{ mailboxId: string }> };
+	message: {
+		get(
+			messageIds: string[],
+		): Promise<{ messageId: string; mailboxId: string }[]>;
+	};
 	mailbox: {
 		get(
 			accountId: string,
@@ -107,19 +111,16 @@ export interface MessageOwnershipClient {
 }
 
 // Messages carry no tenant, so ownership resolves through the caller's own
-// accounts: a mailbox resolves only under the account that owns it.
+// accounts: a mailbox resolves only under the account that owns it. A message
+// that is gone is in no account, so it is left out for the caller to report. An
+// id that never existed looks the same.
 export const ownedMessagesByAccount = async (
 	client: MessageOwnershipClient,
 	messageIds: string[],
 	callerAccountConfigId: string,
 	mode: AccessMode,
 ): Promise<Refusable<Map<string, string[]>>> => {
-	const messages = await Promise.all(
-		messageIds.map(async (id) => ({
-			messageId: id,
-			mailboxId: (await client.message.get(id)).mailboxId,
-		})),
-	);
+	const messages = await client.message.get(messageIds);
 	const mailboxIds = [...new Set(messages.map((m) => m.mailboxId))];
 
 	const ownedAccounts = await client.account.listAllByAccountConfig(
@@ -151,8 +152,15 @@ export const ownedMessagesByAccount = async (
 	return accept(byAccount);
 };
 
-// The whole batch must land on one account where the downstream services take
-// a single accountId.
+export const withinOneAccount = (
+	byAccount: Map<string, string[]>,
+): Refusable<Map<string, string[]>> =>
+	byAccount.size > 1
+		? invalid("All messages must belong to the same account")
+		: accept(byAccount);
+
+// The whole batch must exist and land on one account, where the downstream
+// services take a single accountId.
 export const ownedMessages = async (
 	client: MessageOwnershipClient,
 	messageIds: string[],
@@ -166,9 +174,14 @@ export const ownedMessages = async (
 		mode,
 	);
 	if (!owned.ok) return owned;
-	const [accountId, ...others] = owned.value.keys();
-	if (others.length > 0 || accountId === undefined) {
-		return invalid("All messages must belong to the same account");
+	const found = new Set([...owned.value.values()].flat());
+	const gone = messageIds.find((id) => !found.has(id));
+	if (gone !== undefined) {
+		return refuse({ kind: "NotFound", message: `Message not found: ${gone}` });
 	}
+	const single = withinOneAccount(owned.value);
+	if (!single.ok) return single;
+	const [accountId] = single.value.keys();
+	if (accountId === undefined) return invalid("No messages were given");
 	return accept(accountId);
 };

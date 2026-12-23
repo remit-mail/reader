@@ -7,9 +7,11 @@ import { parseCalendar, serializeCalendar } from "./parse.js";
 import {
 	DEFAULT_CALENDAR_URL_SEGMENT,
 	deleteCalendarObject,
+	prepareCalendarObject,
 	provisionDefaultCalendar,
 	putCalendarObject,
 } from "./put.js";
+import { CalendarWork } from "./work.js";
 
 const ACCOUNT_CONFIG_ID = "account-config-1";
 
@@ -47,6 +49,31 @@ describe("provisionDefaultCalendar", () => {
 
 		assert.equal(second.calendarId, first.calendarId);
 		assert.equal(store.collections.size, 1);
+	});
+});
+
+describe("prepareCalendarObject", () => {
+	it("counts an event's properties in what its occurrences cost", async () => {
+		const prepare = (...lines: string[]) =>
+			prepareCalendarObject(
+				{ timezone: "" },
+				{
+					accountConfigId: ACCOUNT_CONFIG_ID,
+					calendarId: "calendar-1",
+					resourceName: "daily.ics",
+					icalData: singleEvent(
+						"DTSTART:20260826T090000Z",
+						"RRULE:FREQ=DAILY;COUNT=500",
+						...lines,
+					),
+				},
+				new CalendarWork(22_500),
+			);
+
+		assert.ok((await prepare()).ok);
+		assert.ok(
+			!(await prepare(...Array.from({ length: 100 }, () => "COMMENT:note"))).ok,
+		);
 	});
 });
 

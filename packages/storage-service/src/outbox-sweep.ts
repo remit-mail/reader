@@ -26,12 +26,14 @@ export interface OutboxSweepResult {
 export interface OutboxSweepDeps {
 	storage: StorageService;
 	/**
-	 * The attachment ids the database holds for a draft. Throwing is the right
+	 * Which of a draft's stored files the database still holds a row for, under
+	 * this draft or another. Throwing is the right
 	 * way to say "unknown" — the sweep then leaves that draft alone.
 	 */
 	listKnownAttachmentIds: (
 		accountConfigId: string,
 		outboxMessageId: string,
+		storedIds: readonly string[],
 	) => Promise<string[]>;
 	onSkipped: (outboxMessageId: string, error: unknown) => void;
 }
@@ -59,7 +61,11 @@ export const sweepAbandonedOutboxAttachments = async (
 		if (objects.length === 0) continue;
 
 		const known = await deps
-			.listKnownAttachmentIds(accountConfigId, outboxMessageId)
+			.listKnownAttachmentIds(
+				accountConfigId,
+				outboxMessageId,
+				objects.map((object) => object.outboxAttachmentId),
+			)
 			.then((ids) => new Set(ids))
 			.catch((error: unknown) => {
 				deps.onSkipped(outboxMessageId, error);

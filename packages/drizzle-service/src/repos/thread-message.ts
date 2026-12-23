@@ -1,14 +1,15 @@
-import type {
-	CreateThreadMessageInput,
-	IThreadMessageRepository,
-	LabelScope,
-	PositionedThreadMessage,
-	ResultList,
-	SearchOptions,
-	SentDateRange,
-	ThreadMessageFieldTerm,
-	ThreadMessageItem,
-	UpdateThreadMessageInput,
+import {
+	type CreateThreadMessageInput,
+	type IThreadMessageRepository,
+	type LabelScope,
+	type PositionedThreadMessage,
+	type ResultList,
+	type SearchOptions,
+	type SentDateRange,
+	TEXT_SEARCH_COUNT_CAP,
+	type ThreadMessageFieldTerm,
+	type ThreadMessageItem,
+	type UpdateThreadMessageInput,
 } from "@remit/data-ports";
 import { decodeToken } from "@remit/data-ports/continuation-token";
 import { BadRequestError } from "@remit/data-ports/errors";
@@ -346,12 +347,6 @@ function buildFieldTermCondition(
 		scan: operator === "or" ? or(...conditions) : and(...conditions),
 	};
 }
-
-/**
- * Where a count over a text search stops. A number past this is not worth
- * reading more matches for. Without text a count has no limit.
- */
-export const TEXT_SEARCH_COUNT_CAP = 1000;
 
 interface PageQuery {
 	accountConfigId: string;

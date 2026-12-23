@@ -13,9 +13,9 @@ import type {
 } from "./message-move.js";
 import {
 	folderInAccount,
-	ownedMessages,
 	ownedMessagesByAccount,
 	settledFolder,
+	withinOneAccount,
 } from "./ownership.js";
 import { accept, invalid, type Refusable } from "./refusal.js";
 
@@ -35,7 +35,13 @@ export interface MoveMessagesDeps extends DestinationDeps {
 	message: Pick<IMessageRepository, "get">;
 	account: Pick<IAccountRepository, "listAllByAccountConfig">;
 	messageMove: Pick<MessageMoveService, "moveMessages">;
-	messageLabel: Pick<IMessageLabelRepository, "apply">;
+	messageLabel: Pick<IMessageLabelRepository, "apply" | "listByMessageIds">;
+}
+
+export interface PlannedMove {
+	accountId: string;
+	messageIds: string[];
+	destination: MoveDestination;
 }
 
 export interface MovedGroup {
@@ -43,6 +49,10 @@ export interface MovedGroup {
 	destinationMailboxId: string;
 	moved: MovedMessage[];
 	delayedMessageIds: string[];
+	/** The label the move put on `messageIds`, which did not carry it before. */
+	newLabel?: { labelId: string; messageIds: string[] };
+	/** What ended the batch early, after some of it had moved. */
+	fault?: unknown;
 }
 
 // A destination binds only to a folder of the account itself that the mail
@@ -98,19 +108,85 @@ const groupsFor = async (
 	messageIds: string[],
 	target: MoveTarget,
 ): Promise<Refusable<Map<string, string[]>>> => {
-	if ("labelId" in target) {
-		return ownedMessagesByAccount(deps, messageIds, accountConfigId, "act");
+	const owned = await ownedMessagesByAccount(
+		deps,
+		messageIds,
+		accountConfigId,
+		"act",
+	);
+	if (!owned.ok || "labelId" in target) return owned;
+	return withinOneAccount(owned.value);
+};
+
+const applyNewLabel = async (
+	deps: Pick<MoveMessagesDeps, "messageLabel">,
+	accountConfigId: string,
+	labelId: string,
+	group: MovedGroup,
+): Promise<void> => {
+	const messageIds = group.moved.map(({ messageId }) => messageId);
+	const labelled = new Set(
+		(await deps.messageLabel.listByMessageIds(messageIds))
+			.filter((row) => row.labelId === labelId)
+			.map((row) => row.messageId),
+	);
+	const newLabel = { labelId, messageIds: [] as string[] };
+	group.newLabel = newLabel;
+	for (const messageId of messageIds) {
+		await deps.messageLabel.apply({ accountConfigId, messageId, labelId });
+		if (!labelled.has(messageId)) newLabel.messageIds.push(messageId);
 	}
-	const owned = await ownedMessages(deps, messageIds, accountConfigId, "act");
-	if (!owned.ok) return owned;
-	return accept(new Map([[owned.value, messageIds]]));
+};
+
+/**
+ * Moves each account's messages in turn. A failure ends the batch. It throws
+ * only when no message moved: otherwise the caller has to learn which ones did,
+ * and where each one came from.
+ */
+export const movePlanned = async (
+	deps: Pick<MoveMessagesDeps, "messageMove" | "messageLabel">,
+	accountConfigId: string,
+	planned: readonly PlannedMove[],
+	options: MoveOptions = {},
+): Promise<MovedGroup[]> => {
+	const groups: MovedGroup[] = [];
+	for (const { accountId, messageIds, destination } of planned) {
+		const group: MovedGroup = {
+			accountId,
+			destinationMailboxId: destination.mailboxId,
+			moved: [],
+			delayedMessageIds: [],
+		};
+		groups.push(group);
+		const move = async (): Promise<void> => {
+			Object.assign(
+				group,
+				await deps.messageMove.moveMessages(
+					accountConfigId,
+					messageIds,
+					destination.mailboxId,
+					accountId,
+					options,
+				),
+			);
+			if (destination.kind === "Label") {
+				await applyNewLabel(deps, accountConfigId, destination.labelId, group);
+			}
+		};
+		await move().catch((fault: unknown) => {
+			if (groups.every(({ moved }) => moved.length === 0)) throw fault;
+			group.fault = fault;
+		});
+		if (group.fault) break;
+	}
+	return groups;
 };
 
 // A folder belongs to one account, so a folder move takes one account's
 // messages. A label has a folder in every account, so a label move files each
 // account's messages into that account's folder. Every destination resolves
 // before the first move is written, so a refusal lands before any part of the
-// batch has committed.
+// batch has committed. A message that is gone is in no group, and the others move.
 export const moveMessagesTo = async (
 	deps: MoveMessagesDeps,
 	accountConfigId: string,
@@ -120,11 +196,7 @@ export const moveMessagesTo = async (
 ): Promise<Refusable<MovedGroup[]>> => {
 	const groups = await groupsFor(deps, accountConfigId, messageIds, target);
 	if (!groups.ok) return groups;
-	const planned: Array<{
-		accountId: string;
-		messageIds: string[];
-		destination: MoveDestination;
-	}> = [];
+	const planned: PlannedMove[] = [];
 	for (const [accountId, ids] of groups.value) {
 		const destination = await resolveMoveDestination(
 			deps,
@@ -139,29 +211,5 @@ export const moveMessagesTo = async (
 			destination: destination.value,
 		});
 	}
-	const groupsMoved: MovedGroup[] = [];
-	for (const { accountId, messageIds: ids, destination } of planned) {
-		const { moved, delayedMessageIds } = await deps.messageMove.moveMessages(
-			accountConfigId,
-			ids,
-			destination.mailboxId,
-			accountId,
-			options,
-		);
-		groupsMoved.push({
-			accountId,
-			destinationMailboxId: destination.mailboxId,
-			moved,
-			delayedMessageIds,
-		});
-		if (destination.kind !== "Label") continue;
-		for (const { messageId } of moved) {
-			await deps.messageLabel.apply({
-				accountConfigId,
-				messageId,
-				labelId: destination.labelId,
-			});
-		}
-	}
-	return accept(groupsMoved);
+	return accept(await movePlanned(deps, accountConfigId, planned, options));
 };

@@ -1,6 +1,10 @@
 import assert from "node:assert/strict";
 import { after, before, describe, it } from "node:test";
-import type { CalendarFeedFetcher } from "@remit/calendar-service";
+import {
+	type CalendarFeedFetcher,
+	prepareCalendarObject,
+	refreshCalendarSubscription,
+} from "@remit/calendar-service";
 import type {
 	CalendarCollectionItem,
 	CalendarEventIndexItem,
@@ -11,7 +15,7 @@ import { CalendarSource, RecurrenceScope } from "@remit/domain-enums";
 import type { Context } from "openapi-backend";
 import { testApiConfig } from "../config/test-config.js";
 import type { RemitClient } from "../service/data-client.js";
-import type { HandlerContext } from "../types.js";
+import type { HandlerContext, OperationHandler } from "../types.js";
 import {
 	type CalendarDeps,
 	CalendarDetailOperations,
@@ -746,6 +750,46 @@ describe("updateCalendarFor", () => {
 		);
 	});
 
+	it("changes the timezone beside an event it can no longer read", async () => {
+		const account = anAccount();
+		const deps = account.eventDeps();
+		const [calendar] = await listCalendarsFor(deps, account.accountConfigId);
+		assert.ok(calendar);
+		const created = await createCalendarEventFor(
+			deps,
+			account.accountConfigId,
+			{ calendarId: calendar.calendarId, ...allDay },
+		);
+		assert.ok(created.ok);
+		const stored = {
+			accountConfigId: account.accountConfigId,
+			calendarId: calendar.calendarId,
+			resourceName: "unreadable.ics",
+			icalData: created.value.object.icalData,
+		};
+		const write = await prepareCalendarObject(calendar, stored);
+		assert.ok(write.ok);
+		await deps.calendarStore.commit([
+			{
+				...write.value,
+				object: { ...write.value.object, icalData: "BEGIN:VCALENDAR" },
+			},
+		]);
+
+		const updated = await updateCalendarFor(
+			deps,
+			account.accountConfigId,
+			calendar.calendarId,
+			{ timezone: "America/New_York" },
+		);
+
+		assert.ok(updated.ok, JSON.stringify(updated));
+		assert.equal(
+			(await account.occurrences(created.value.object))[0]?.startAt,
+			"2026-06-01T04:00:00Z",
+		);
+	});
+
 	it("leaves the events alone when only the name changes", async () => {
 		const account = anAccount();
 		const deps = account.eventDeps();
@@ -781,7 +825,8 @@ describe("updateCalendarFor", () => {
  * suites above hold the inner functions; these hold what the API answers with.
  */
 
-const createCalendar = CalendarOperations.CalendarOperations_createCalendar;
+const createCalendar: OperationHandler =
+	CalendarOperations.CalendarOperations_createCalendar;
 const getCalendar =
 	CalendarDetailOperations.CalendarDetailOperations_getCalendar;
 const updateCalendar =
@@ -978,6 +1023,74 @@ describe("a subscribed calendar", () => {
 		assert.deepEqual(await account.collections(), []);
 	});
 
+	it("is not created from a feed larger than the host takes", async () => {
+		const account = anAccount();
+
+		const created = await createCalendarFor(
+			account.deps(),
+			account.accountConfigId,
+			{ urlSegment: "harbour", displayName: "H", subscriptionUrl: FEED_URL },
+			serving(feedOf(FERRY).padEnd(150_000)),
+			1_000,
+			0.1 * 1024 * 1024,
+		);
+
+		assert.ok(!created.ok);
+		assert.equal(
+			created.error.message,
+			"the calendar was not created: the feed is larger than 0.1 MB",
+		);
+		assert.deepEqual(await account.collections(), []);
+	});
+
+	it("is created when a refresh takes its events over halfway", async () => {
+		const account = anAccount();
+		const deps = account.eventDeps();
+		const { calendarStore } = deps;
+		const long = Array.from({ length: 40 }, (_, index) =>
+			LOCKS.map((line) =>
+				line
+					.replace("UID:", `UID:${index}-`)
+					.replace("SUMMARY:", `DESCRIPTION:${"text ".repeat(12_000)}\r\n$&`),
+			),
+		);
+		let commits = 0;
+		const created = await createCalendarFor(
+			{
+				...deps,
+				calendarStore: {
+					repos: calendarStore.repos,
+					commit: async (writes) => {
+						const report = await calendarStore.commit(writes);
+						commits += 1;
+						if (commits === 1) {
+							const [halfway] = await account.collections();
+							await refreshCalendarSubscription(
+								calendarStore,
+								halfway,
+								2_000,
+								serving(feedOf(FERRY)),
+							);
+						}
+						return report;
+					},
+				},
+			},
+			account.accountConfigId,
+			{ urlSegment: "harbour", displayName: "H", subscriptionUrl: FEED_URL },
+			serving(feedOf(...long)),
+			1_000,
+		);
+
+		assert.ok(created.ok);
+		assert.equal(commits, 1);
+		assert.equal(created.value.subscriptionCheckedAt, 2_000);
+		assert.deepEqual(
+			(await account.objects()).map((object) => object.summary),
+			["Ferry crossing"],
+		);
+	});
+
 	it("refuses an address that is not a web address", async () => {
 		const account = anAccount();
 
@@ -1079,6 +1192,29 @@ describe("a subscribed calendar", () => {
 		);
 		assert.ok(resumed.ok);
 		assert.equal(resumed.value.subscriptionEnabled, true);
+	});
+
+	it("turns a connected calendar off and on", async () => {
+		const account = anAccount();
+		const connected = await client.calendarCollection.createExclusive({
+			accountConfigId: account.accountConfigId,
+			urlSegment: "family",
+			displayName: "Family",
+			source: CalendarSource.Connected,
+			subscriptionEnabled: true,
+		});
+		assert.ok(connected);
+
+		for (const subscriptionEnabled of [false, true]) {
+			const updated = await updateCalendarFor(
+				account.deps(),
+				account.accountConfigId,
+				connected.calendarId,
+				{ subscriptionEnabled },
+			);
+			assert.ok(updated.ok);
+			assert.equal(updated.value.subscriptionEnabled, subscriptionEnabled);
+		}
 	});
 
 	it("refuses to turn a refresh on for a calendar that has no feed", async () => {

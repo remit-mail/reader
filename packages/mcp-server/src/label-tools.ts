@@ -1,9 +1,9 @@
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
+import { labelsWithUnread } from "@remit/backend/sidebar";
 import { LabelColor } from "@remit/domain-enums";
 import {
 	createLabelWithFolders,
 	type LabelWithFolders,
-	listLabelsWithFolders,
 } from "@remit/mailbox-service";
 import { z } from "zod";
 import type { McpDeps } from "./deps.js";
@@ -34,13 +34,23 @@ export const registerLabelReadTools = (
 		"list_labels",
 		{
 			description:
-				"List the user's labels. Each label lists its folder in every mail account, with state Present, Pending (the mail server has not confirmed it yet) or Missing, and the mailboxId of a folder that is there.",
+				"List the user's labels, each with unreadCount, its unread conversations over all accounts; list_threads with that label and unread lists them. Each label lists its folder in every mail account, with state Present, Pending (the mail server has not confirmed it yet) or Missing, and the mailboxId of a folder that is there.",
 			inputSchema: {},
 			annotations: READ_ONLY,
 		},
 		async () => {
-			const labels = await listLabelsWithFolders(deps.client, accountConfigId);
-			return asJson({ labels: labels.map(toLabel) });
+			const labels = await labelsWithUnread(deps.client, accountConfigId);
+			return asJson({
+				labels: labels
+					.map(({ labelId, name, color, unreadCount, folders }) => ({
+						labelId,
+						name,
+						color,
+						unreadCount,
+						folders,
+					}))
+					.sort((left, right) => left.name.localeCompare(right.name)),
+			});
 		},
 	);
 };

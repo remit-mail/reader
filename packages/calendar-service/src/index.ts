@@ -75,7 +75,7 @@ export {
 	countAttendees,
 	organizerOf,
 	PARTSTAT_OF_ANSWER,
-	participationAtSlot,
+	participationBySlot,
 	participationOf,
 	selfAddressSet,
 } from "./participation.js";
@@ -187,3 +187,4 @@ export {
 	listObjectInstances,
 	mergeBusySpans,
 } from "./window.js";
+export { CALENDAR_WORK, CalendarWork } from "./work.js";

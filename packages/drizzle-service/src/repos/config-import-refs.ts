@@ -5,11 +5,8 @@ import { configImportTable } from "../schema/i4-config-import.js";
 
 const refs = sql`json_each(${configImportTable.unresolvedRefs}) as ref`;
 
-/** Matches one entry of an import's references, whatever else the list holds. */
-export const isRef = (
-	ref: Pick<ConfigImportUnresolvedRefItem, "kind" | "target"> &
-		Partial<ConfigImportUnresolvedRefItem>,
-): SQL =>
+/** Matches the entries of an import's references that hold the given fields. */
+export const isRef = (ref: Partial<ConfigImportUnresolvedRefItem>): SQL =>
 	sql.join(
 		(["kind", "target", "accountId", "folderPath"] as const)
 			.filter((field) => ref[field] !== undefined)

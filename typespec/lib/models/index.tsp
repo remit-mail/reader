@@ -64,6 +64,7 @@ import "./Person.tsp";
 // Calendar Layer (iCalendar RFC 5545, CalDAV RFC 4791, issue #15)
 import "./CalendarCollection.tsp";
 import "./CalendarObject.tsp";
+import "./CalendarChange.tsp";
 import "./CalendarEventIndex.tsp";
 import "./CalendarTask.tsp";
 import "./UserSettings.tsp";

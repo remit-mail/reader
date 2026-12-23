@@ -1,7 +1,11 @@
 import type { CalendarOccurrenceInput } from "@remit/data-ports";
 import ICAL from "ical.js";
 import type { ParsedCalendar } from "./parse.js";
-import { hasRecurrence, projectEventDisplay } from "./project.js";
+import {
+	type CalendarEventDisplay,
+	hasRecurrence,
+	projectEventDisplay,
+} from "./project.js";
 import {
 	dtEndTzid,
 	dtStartTzid,
@@ -9,6 +13,7 @@ import {
 	toUtcIso,
 	tzidOf,
 } from "./time.js";
+import { nextDate } from "./work.js";
 
 /**
  * How far past a series' own start its occurrences are written out.
@@ -51,23 +56,36 @@ export interface CalendarExpansion {
 	expandedThrough: string;
 }
 
+/** What every occurrence of one VEVENT shares, read from it once. */
+interface OccurrenceSource {
+	component: ICAL.Component;
+	display: CalendarEventDisplay;
+	startTzid: string;
+	endTzid: string;
+}
+
+const sourceOf = (component: ICAL.Component): OccurrenceSource => ({
+	component,
+	display: projectEventDisplay(component),
+	startTzid: dtStartTzid(component),
+	endTzid: dtEndTzid(component),
+});
+
 const occurrenceOf = (
 	collectionTimezone: string,
 	recurrenceId: string,
-	source: ICAL.Component,
+	source: OccurrenceSource,
 	startDate: ICAL.Time,
 	endDate: ICAL.Time,
-	startTzid: string,
-	endTzid: string,
 ): CalendarOccurrenceInput => {
-	const start = resolveTime(startDate, startTzid, collectionTimezone);
-	const end = resolveTime(endDate, endTzid, collectionTimezone);
+	const start = resolveTime(startDate, source.startTzid, collectionTimezone);
+	const end = resolveTime(endDate, source.endTzid, collectionTimezone);
 	return {
 		recurrenceId,
 		startAt: start.isoUtc,
 		endAt: end.isoUtc,
 		allDay: start.isDate,
-		...projectEventDisplay(source),
+		...source.display,
 	};
 };
 
@@ -79,6 +97,7 @@ export const overridesBySlot = (
 	calendar: ParsedCalendar,
 	collectionTimezone: string,
 ): Map<string, ICAL.Component> => {
+	calendar.work.spend(10 * calendar.overrides.length);
 	const bySlot = new Map<string, ICAL.Component>();
 	for (const override of calendar.overrides) {
 		const recurrenceId = override.getFirstPropertyValue("recurrence-id");
@@ -131,8 +150,17 @@ const walkOccurrences = (
 		event.relateException(override);
 	}
 
-	const overrideBySlot = overridesBySlot(calendar, collectionTimezone);
-	const masterStartTzid = dtStartTzid(calendar.master);
+	const overrideBySlot = new Map(
+		[...overridesBySlot(calendar, collectionTimezone)].map(
+			([slot, override]) => [slot, sourceOf(override)],
+		),
+	);
+	// The rule's start and an end derived from the master's duration are both in
+	// the master's start zone.
+	const master = sourceOf(calendar.master);
+	const plain = { ...master, endTzid: master.startTzid };
+	const pay = ({ display }: OccurrenceSource): void =>
+		calendar.work.spend(calendar.occurrenceWork + display.summary.length);
 	const occurrences: CalendarOccurrenceInput[] = [];
 	const claimed = new Set<string>();
 	const iterator = event.iterator();
@@ -140,9 +168,9 @@ const walkOccurrences = (
 	let steps = 0;
 	let lastIteratedStart = "";
 
-	let next = iterator.next();
+	let next = nextDate(iterator);
 	while (next) {
-		const slot = resolveTime(next, masterStartTzid, collectionTimezone);
+		const slot = resolveTime(next, master.startTzid, collectionTimezone);
 		if (
 			slot.instantMs > bounds.throughMs ||
 			occurrences.length >= bounds.maxOccurrences ||
@@ -156,25 +184,22 @@ const walkOccurrences = (
 
 		if (slot.instantMs >= bounds.fromMs) {
 			// An overridden slot hands back the override's own DTSTART and DTEND, so
-			// the zones to read them in are the override's. A plain slot hands back
-			// the rule's start and an end derived from the master's duration, both in
-			// the master's start zone.
-			const source = overrideBySlot.get(slot.isoUtc);
+			// the zones to read them in are the override's.
+			const source = overrideBySlot.get(slot.isoUtc) ?? plain;
+			pay(source);
 			const details = event.getOccurrenceDetails(next);
 			occurrences.push(
 				occurrenceOf(
 					collectionTimezone,
 					slot.isoUtc,
-					source ?? calendar.master,
+					source,
 					details.startDate,
 					details.endDate,
-					dtStartTzid(source ?? calendar.master),
-					source ? dtEndTzid(source) : masterStartTzid,
 				),
 			);
 			lastIteratedStart = occurrences[occurrences.length - 1]?.startAt ?? "";
 		}
-		next = iterator.next();
+		next = nextDate(iterator);
 	}
 
 	// Overrides the rule never reached. Kept regardless of the horizon: they are
@@ -182,15 +207,14 @@ const walkOccurrences = (
 	// user goes looking for.
 	for (const [slot, override] of overrideBySlot) {
 		if (claimed.has(slot)) continue;
-		const overrideEvent = new ICAL.Event(override);
+		pay(override);
+		const overrideEvent = new ICAL.Event(override.component);
 		const occurrence = occurrenceOf(
 			collectionTimezone,
 			slot,
 			override,
 			overrideEvent.startDate,
 			overrideEvent.endDate,
-			dtStartTzid(override),
-			dtEndTzid(override),
 		);
 		const startMs = Date.parse(occurrence.startAt);
 		if (startMs < bounds.fromMs || startMs > bounds.throughMs) continue;
@@ -211,11 +235,9 @@ const singleOccurrence = (
 	return occurrenceOf(
 		collectionTimezone,
 		"",
-		calendar.master,
+		sourceOf(calendar.master),
 		event.startDate,
 		event.endDate,
-		dtStartTzid(calendar.master),
-		dtEndTzid(calendar.master),
 	);
 };
 
