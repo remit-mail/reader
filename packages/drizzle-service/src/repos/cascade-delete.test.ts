@@ -270,7 +270,10 @@ describe("runDrizzleCascadeDelete", () => {
 
 	const entities: CascadeEntity[] = [
 		// Message + its enumerated children — the children are removed by message id.
-		{ entityType: "Message", key: { messageId: MESSAGE_ID } },
+		{
+			entityType: "Message",
+			key: { accountConfigId: ACCOUNT_CONFIG_ID, messageId: MESSAGE_ID },
+		},
 		{ entityType: "MessageFlag", key: { messageFlagId: MESSAGE_FLAG_ID } },
 		{ entityType: "Envelope", key: { envelopeId: ENVELOPE_ID } },
 		{ entityType: "BodyPart", key: { bodyPartId: BODY_PART_ID } },

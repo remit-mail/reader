@@ -323,7 +323,7 @@ export const removedAccountSuite = (open: OpenTestStores): void => {
 				icalData: tag,
 			});
 			return [
-				{ entityType: "Message", key: { messageId } },
+				{ entityType: "Message", key: { accountConfigId, messageId } },
 				{ entityType: "ThreadMessage", key: { threadMessageId } },
 			];
 		};

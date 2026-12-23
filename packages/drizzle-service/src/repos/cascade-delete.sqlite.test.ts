@@ -127,7 +127,10 @@ describe("createSqliteCascadeDeleter", () => {
 
 	test("deletes the message subtree, mailbox, and account over SQLite, emitting a removal event", async () => {
 		const entities: CascadeEntity[] = [
-			{ entityType: "Message", key: { messageId: MESSAGE_ID } },
+			{
+				entityType: "Message",
+				key: { accountConfigId: ACCOUNT_CONFIG_ID, messageId: MESSAGE_ID },
+			},
 			{ entityType: "Envelope", key: { envelopeId: ENVELOPE_ID } },
 			{ entityType: "Mailbox", key: { mailboxId: MAILBOX_ID } },
 			{ entityType: "Account", key: { accountId: ACCOUNT_ID } },

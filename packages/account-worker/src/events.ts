@@ -22,8 +22,8 @@ export type AccountDataPurgeSubtreeItem = {
 
 /**
  * Destructive phase of the per-account purge. The fanout worker reads the
- * account's ThreadMessage manifest and emits a stream of these onto a FIFO
- * queue, single message group per account: a series of `subtrees` batches
+ * account's ThreadMessage manifest and emits a stream of these onto the
+ * finalize queue: a series of `subtrees` batches
  * followed by exactly one `container` leftover, with no fan-in counter and no
  * self-re-enqueue. The finalize worker consumes them and already holds the
  * S3-delete, CloudFront, and DDB batch-write grants. It takes only an account

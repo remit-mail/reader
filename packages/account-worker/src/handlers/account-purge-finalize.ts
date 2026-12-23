@@ -21,7 +21,7 @@ export interface PurgeFinalizeDeps {
  * only ever consumes.
  *
  * The container does not count on the batches before it. A queue without an
- * order can deliver it first, and an ordered one moves on past a batch that
+ * order can deliver it first, and every queue moves on past a batch that
  * failed for good, so it deletes the mail that is still there itself.
  *
  * Idempotency: the cascade on a missing key is a no-op, so a redelivered batch
@@ -83,7 +83,10 @@ const deletePurgedMail = async (
 		}
 		try {
 			const messageData = await services.messageService.describe(messageId);
-			entities.push({ entityType: "Message", key: { messageId } });
+			entities.push({
+				entityType: "Message",
+				key: { accountConfigId, messageId },
+			});
 			collectMessageChildEntities(entities, messageData);
 		} catch (error) {
 			if ((error as { name?: string })?.name === "NotFoundError") {

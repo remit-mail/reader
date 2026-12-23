@@ -117,12 +117,22 @@ export const runDrizzleCascadeDelete = async (
 
 	const items: SqliteBatchItem[] = [];
 	const appItems: SqliteBatchItem[] = [];
-	const messageIds = (grouped.get("Message") ?? []).map((k) => k.messageId);
+	const messageKeys = grouped.get("Message") ?? [];
+	const messageIds = messageKeys.map((k) => k.messageId);
 	if (messageIds.length > 0) {
 		// Read out of the message or put on it, and led to by the message alone.
-		for (const table of [calendarSuggestionTable, messageLabelTable]) {
-			items.push(mail.delete(table).where(inList(table.messageId, messageIds)));
-		}
+		items.push(
+			mail.delete(calendarSuggestionTable).where(
+				pairInList(
+					calendarSuggestionTable.accountConfigId,
+					calendarSuggestionTable.messageId,
+					messageKeys.map((k) => [k.accountConfigId, k.messageId]),
+				),
+			),
+			mail
+				.delete(messageLabelTable)
+				.where(inList(messageLabelTable.messageId, messageIds)),
+		);
 	}
 	items.push(...deleteMessageSubtree(mail, messageIds).statements);
 

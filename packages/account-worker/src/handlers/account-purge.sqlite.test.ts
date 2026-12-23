@@ -17,6 +17,7 @@ import {
 	syncStores,
 } from "@remit/drizzle-service";
 import { createShippedSqliteFiles } from "@remit/drizzle-service/test-sqlite";
+import { noopLogger } from "@remit/logger";
 import { sql } from "drizzle-orm";
 import type { DeletionCapabilities } from "../deletion-port.js";
 import type { AccountDataPurgeFinalizeEvent } from "../events.js";
@@ -34,6 +35,7 @@ describe("the purge of a removed mailbox, over SQLite", () => {
 	let repos: ReturnType<typeof composeSqliteRepositories>;
 	let queue: ReturnType<typeof recordingQueue>;
 	let cascadeDelete: DeletionCapabilities["cascadeDelete"];
+	let invalidateContent: DeletionCapabilities["invalidateContent"];
 	let deleteStoragePrefix: DeletionCapabilities["deleteStoragePrefix"];
 
 	before(async () => {
@@ -52,6 +54,7 @@ describe("the purge of a removed mailbox, over SQLite", () => {
 		queue = recordingQueue();
 		cascadeDelete = (entities, log) =>
 			runDrizzleCascadeDelete(stores, entities, log);
+		invalidateContent = async () => {};
 		deleteStoragePrefix = async () => {};
 	});
 
@@ -62,7 +65,7 @@ describe("the purge of a removed mailbox, over SQLite", () => {
 			capabilities: {
 				assertReady: async () => {},
 				signOut: async () => {},
-				invalidateContent: async () => {},
+				invalidateContent,
 				deleteStoragePrefix,
 				cascadeDelete,
 				eraseAccountConfig: async () => {},
@@ -281,36 +284,89 @@ describe("the purge of a removed mailbox, over SQLite", () => {
 		assert.equal(await messagesIn(mailboxId), 2);
 	});
 
-	for (const step of ["folders", "files"] as const) {
-		it(`leaves a mailbox alone that is imported again while a second delivery deletes the ${step}`, async () => {
-			const accountId = `overtaken-${step}`;
-			await mailboxWith(accountId, 1);
-			await repos.account.markRemoved(accountId, 1);
-			const { container } = await jobsFor(accountId);
-			const [deleteRows, deleteFiles] = [cascadeDelete, deleteStoragePrefix];
-			let imported: string[] = [];
-			const finishAndImport = async () => {
-				[cascadeDelete, deleteStoragePrefix] = [deleteRows, deleteFiles];
-				await deliver(container);
-				await mailboxWith(accountId, 1);
-				imported = await heldOf(accountId);
-			};
-			if (step === "files") deleteStoragePrefix = finishAndImport;
-			else {
-				cascadeDelete = async (entities, log) => {
-					await deleteRows(entities, log);
-					if (entities.some(({ entityType }) => entityType === "Mailbox")) {
-						await finishAndImport();
-					}
-				};
-			}
+	it("leaves a mailbox alone that was imported again while its folders were deleted", async () => {
+		await mailboxWith("during-folders", 1);
+		await repos.account.markRemoved("during-folders", 1);
+		const { container } = await jobsFor("during-folders");
+		const deleteRows = cascadeDelete;
+		let imported: string[] = [];
+		deleteStoragePrefix = async () => {
+			assert.deepEqual(imported, [], "the files of the import were deleted");
+		};
+		cascadeDelete = async (entities, log) => {
+			await deleteRows(entities, log);
+			if (entities.every(({ entityType }) => entityType !== "Mailbox")) return;
+			// The second delivery ends the purge, and the person imports.
+			cascadeDelete = deleteRows;
+			await deliver(container);
+			await mailboxWith("during-folders", 1);
+			imported = await heldOf("during-folders");
+		};
 
-			await assert.rejects(deliver(container), /not marked as removed/);
+		await assert.rejects(deliver(container), /not marked as removed/);
 
-			assert.notDeepEqual(imported, []);
-			assert.deepEqual(await heldOf(accountId), imported);
-		});
-	}
+		assert.notDeepEqual(imported, []);
+		assert.deepEqual(await heldOf("during-folders"), imported);
+	});
+
+	it("leaves a mailbox alone that was imported again while its files were deleted", async () => {
+		await mailboxWith("during-files", 1);
+		await repos.account.markRemoved("during-files", 1);
+		const { container } = await jobsFor("during-files");
+		let imported: string[] = [];
+		deleteStoragePrefix = async () => {
+			// The second delivery ends the purge, and the person imports.
+			deleteStoragePrefix = async () => {};
+			await deliver(container);
+			await mailboxWith("during-files", 1);
+			imported = await heldOf("during-files");
+		};
+
+		await assert.rejects(deliver(container), /not marked as removed/);
+
+		assert.notDeepEqual(imported, []);
+		assert.deepEqual(await heldOf("during-files"), imported);
+	});
+
+	it("deletes the files of this mailbox alone, before its row, and once", async () => {
+		await mailboxWith("files", 1);
+		await repos.account.markRemoved("files", 1);
+		const { container } = await jobsFor("files");
+		const deleted: string[] = [];
+		invalidateContent = async (prefix) => {
+			deleted.push(prefix);
+		};
+		deleteStoragePrefix = async (prefix) => {
+			assert.equal((await repos.account.get(["files"])).length, 1);
+			deleted.push(prefix);
+		};
+
+		await deliver(container);
+		await deliver(container);
+
+		assert.deepEqual(deleted, ["cfg-1/files", "accounts/cfg-1/files/"]);
+	});
+
+	it("takes the listing of a mail that is already gone", async () => {
+		await mailboxWith("ghost", 1);
+		const messageId = deriveMessageId("ghost", "<1@example.com>");
+		await cascadeDelete(
+			[
+				{
+					entityType: "Message",
+					key: { accountConfigId: ACCOUNT_CONFIG_ID, messageId },
+				},
+			],
+			noopLogger,
+		);
+		await repos.account.markRemoved("ghost", 1);
+		const { subtrees } = await jobsFor("ghost");
+		assert.equal(subtrees.length, 1);
+
+		for (const job of subtrees) await deliver(job);
+
+		assert.deepEqual(await heldOf("thread-ghost-1"), []);
+	});
 
 	it("waits for the mark when the job overtakes it", async () => {
 		const mailboxId = await mailboxWith("unmarked", 1);
