@@ -24,6 +24,7 @@ import {
 	enrichThreadRows,
 } from "../derive/enrichThreadRows.js";
 import { unwrap } from "../service/refusal.js";
+import { startRead } from "../service/start-read.js";
 import type {
 	HandlerContext,
 	OperationHandler,
@@ -504,6 +505,9 @@ export const executeUnifiedThreadListing = async (
 ): Promise<ThreadSearchResponse> => {
 	const searching =
 		params.searchText !== undefined && params.searchText.length > 0;
+	const labels = params.results
+		? startRead(client.label.listByAccountConfig(accountConfigId))
+		: undefined;
 	const {
 		mailboxIdToAccountId,
 		inboxMailboxIds: everyInboxMailboxId,
@@ -596,7 +600,10 @@ export const executeUnifiedThreadListing = async (
 				)
 			: result.items;
 
-		response.items = await enrichThreadRows(rows, client, accountConfigId);
+		response.items = await enrichThreadRows(rows, client, accountConfigId, {
+			labels,
+			accountIdByMailboxId: mailboxIdToAccountId,
+		});
 		response.continuationToken = result.continuationToken;
 	}
 

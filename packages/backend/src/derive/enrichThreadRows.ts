@@ -127,6 +127,13 @@ export const planBatchFetch = (rows: ThreadMessageItem[]): BatchPlan => {
 	};
 };
 
+/** What a caller has already asked the app database, so a page does not ask again. */
+export interface KnownToCaller {
+	labels?: Promise<LabelItem[]>;
+	/** Covers the mailbox of every row. */
+	accountIdByMailboxId?: ReadonlyMap<string, string>;
+}
+
 const resolveMailboxAccounts = async (
 	client: Pick<EnrichClient, "account" | "mailbox">,
 	accountConfigId: string,
@@ -180,24 +187,23 @@ export const enrichThreadRows = async (
 	rows: ThreadMessageItem[],
 	client: EnrichClient,
 	accountConfigId: string,
+	known: KnownToCaller = {},
 ) => {
 	if (rows.length === 0) return [];
 
 	const plan = planBatchFetch(rows);
 
-	const [messages, addresses, messageLabels, labels] = await Promise.all([
-		plan.messageIds.length ? client.message.get(plan.messageIds) : [],
-		plan.addressIds.length
-			? client.address.getAddress(accountConfigId, plan.addressIds)
-			: [],
-		client.messageLabel.listByMessageIds(plan.messageIds),
-		client.label.listByAccountConfig(accountConfigId),
-	]);
-	const accountIdByMailboxId = await resolveMailboxAccounts(
-		client,
-		accountConfigId,
-		plan.mailboxIds,
-	);
+	const [messages, addresses, messageLabels, labels, accountIdByMailboxId] =
+		await Promise.all([
+			plan.messageIds.length ? client.message.get(plan.messageIds) : [],
+			plan.addressIds.length
+				? client.address.getAddress(accountConfigId, plan.addressIds)
+				: [],
+			client.messageLabel.listByMessageIds(plan.messageIds),
+			known.labels ?? client.label.listByAccountConfig(accountConfigId),
+			known.accountIdByMailboxId ??
+				resolveMailboxAccounts(client, accountConfigId, plan.mailboxIds),
+		]);
 
 	const labelById = new Map(labels.map((label) => [label.labelId, label]));
 	const labelsByMessageId = new Map<

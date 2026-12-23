@@ -24,4 +24,6 @@ export interface SqliteStore<_TSchema extends Record<string, unknown>>
 	extends SqliteLimits {
 	db: RepositoryDb;
 	batch: WriteBatch;
+	/** On a search store that shares no database with the mail: a handle that reads both, the index as `search`. */
+	joined?: RepositoryDb;
 }

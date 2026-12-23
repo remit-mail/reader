@@ -1,4 +1,4 @@
-import { isUnder } from "./trustedAuthservIds.js";
+import { isTrustedAs } from "./trustedAuthservIds.js";
 
 export interface AuthenticationResult {
 	method: string;
@@ -236,7 +236,7 @@ export const countedAuthenticationResults = (
 	const parsed = read.filter(isParsed);
 	const provider = trusted.flatMap((name) => {
 		const [own, ...rest] = parsed.filter((header) =>
-			isUnder(header.authservId, name),
+			isTrustedAs(header.authservId, name),
 		);
 		if (!own) return [];
 		return [own, ...rest.filter((h) => h.authservId === own.authservId)];

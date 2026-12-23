@@ -28,6 +28,7 @@ export {
 	verifyStoragePath,
 } from "./signed-path.js";
 export {
+	type BodyPartWithin,
 	buildBodyPartKey,
 	buildDeduplicatedKey,
 	buildExportArchiveKey,

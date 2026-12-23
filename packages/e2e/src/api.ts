@@ -650,12 +650,11 @@ export class ApiClient {
 		return result.message;
 	}
 
-	async describeMessageParts(messageId: string): Promise<MessageBodyPart[]> {
-		const result = await this.json<{ bodyParts: MessageBodyPart[] }>(
-			"GET",
-			`/messages/${messageId}`,
-		);
-		return result.bodyParts;
+	describeMessageContent(messageId: string): Promise<{
+		bodyParts: MessageBodyPart[];
+		body?: { state: string; content?: string };
+	}> {
+		return this.json("GET", `/messages/${messageId}`);
 	}
 
 	/** The same read/star PATCH the reading pane issues — proves outbound flag push works at all. */
