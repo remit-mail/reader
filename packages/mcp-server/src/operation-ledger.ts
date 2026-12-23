@@ -124,6 +124,7 @@ export const operationLedger = {
 	ThreadOperations_listThreads: "list_threads",
 	ThreadOperations_searchThreads: "search_threads",
 	TrashOperations_emptyTrash: "empty_trash",
+	TrashOperations_getTrash: "empty_trash",
 	UnifiedThreadOperations_listAllThreads: "list_threads",
 	UserSettingsOperations_clearClassificationProvider:
 		"clear_classification_provider",

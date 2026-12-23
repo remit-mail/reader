@@ -2,6 +2,7 @@ import type {
 	BulkMessageInput,
 	BulkUpdateFlagsInput,
 	RawMessageResponse,
+	TrashResponse,
 	UpdateFlagsInput,
 	UpdateMessageLabelsInput,
 } from "@remit/api-openapi-types";
@@ -21,15 +22,33 @@ import { unwrap } from "./refusal.js";
 
 type StarColorValue = (typeof StarColor)[keyof typeof StarColor];
 
+export const getTrashFor = async (
+	client: RemitClient<"sync">,
+	accountConfigId: string,
+	accountId: string,
+): Promise<TrashResponse> => {
+	unwrap(
+		ownedAccount(await client.account.get(accountId), accountConfigId, "read"),
+	);
+	const { messageCount, arrivingCount, confirmation } =
+		await client.messageMove.trashContents(accountId);
+	return { messageCount, arrivingCount, confirmation };
+};
+
 export const emptyTrashFor = async (
 	client: RemitClient<"sync">,
 	accountConfigId: string,
 	accountId: string,
+	confirmation?: string,
 ) => {
 	unwrap(
 		ownedAccount(await client.account.get(accountId), accountConfigId, "act"),
 	);
-	return client.messageMove.emptyTrash(accountConfigId, accountId);
+	return client.messageMove.emptyTrash(
+		accountConfigId,
+		accountId,
+		confirmation,
+	);
 };
 
 export const getRawMessageFor = async (

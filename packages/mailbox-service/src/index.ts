@@ -263,6 +263,7 @@ export {
 	type MessageCategoryValue,
 } from "./message-category.js";
 export {
+	confirmationOf,
 	type DeleteMessagesOutcome,
 	type DeleteOptions,
 	type MessageMoveConfig,
@@ -275,6 +276,7 @@ export {
 	NoTrashMailboxError,
 	requireTrashMailbox,
 	StaleTrashAppointmentError,
+	TrashChangedError,
 	type TrashContents,
 	UnconfirmedTrashMailboxError,
 } from "./message-move.js";
