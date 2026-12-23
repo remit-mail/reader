@@ -39,10 +39,12 @@ import { addressTable } from "../schema/i4-address.js";
 import { messageTable } from "../schema/message-data.js";
 import { threadMessageTable } from "../schema/thread-message.js";
 import { messageLabelTable } from "../schema.js";
-import type {
-	SearchIndex,
-	SearchMatch,
-	SearchPosition,
+import {
+	matchedDocuments,
+	type SearchIndex,
+	type SearchMatch,
+	type SearchPosition,
+	threadMessageSearchTable,
 } from "../search/thread-message-search.js";
 import { inList } from "./in-list.js";
 import {
@@ -277,16 +279,12 @@ function buildSearchConditions(
 	muted: (text: TextCondition | undefined) => SQL = mutedSender,
 ): SearchConditions {
 	const text = textCondition([
-		...(search.subject
-			? [{ columns: ["subject"] as const, term: search.subject }]
-			: []),
-		...(search.from
-			? [{ columns: ["sender"] as const, term: search.from }]
-			: []),
-		...queryTerms(search.query).map((term) => ({
-			columns: ["subject", "sender", "body"] as const,
-			term,
-		})),
+		{ columns: ["subject"], terms: search.subject ? [search.subject] : [] },
+		{ columns: ["sender"], terms: search.from ? [search.from] : [] },
+		{
+			columns: ["subject", "sender", "body"],
+			terms: queryTerms(search.query),
+		},
 	]);
 
 	const row: SQL[] = [];
@@ -349,12 +347,9 @@ function buildFieldTermCondition(
 	};
 }
 
-const MATCHES_PER_COUNT_READ = 500;
-
 /**
- * Where a count over a text search stops. Without text a count is one
- * aggregate; with text it walks the matches, and a number past this is not
- * worth walking further for.
+ * Where a count over a text search stops. A number past this is not worth
+ * reading more matches for. Without text a count has no limit.
  */
 export const TEXT_SEARCH_COUNT_CAP = 1000;
 
@@ -423,6 +418,25 @@ const appliedLabelRows = (
 			? inList(threadMessageTable.mailboxId, query.mailboxIds)
 			: undefined,
 		rowConditions(query),
+	);
+
+type MailScope = Pick<
+	PageQuery,
+	"accountConfigId" | "mailboxIds" | "label" | "row"
+>;
+
+// What a search asks of the mail behind a match, which the index can be behind
+// on: the mail may have moved to another folder since. The unary plus leaves the
+// id as the only column the lookup can use an index on. With an unread or category
+// filter SQLite would otherwise read a whole folder for each match.
+const mailInScope = (query: MailScope): SQL | undefined =>
+	and(
+		sql`+${threadMessageTable.accountConfigId} = ${query.accountConfigId}`,
+		query.mailboxIds
+			? inList(threadMessageTable.mailboxId, query.mailboxIds)
+			: undefined,
+		query.label ? inLabel(query.label) : undefined,
+		...query.row,
 	);
 
 const labelFolders = (
@@ -593,7 +607,7 @@ export class DrizzleThreadMessageRepository
 	 * compares the ids last.
 	 */
 	private matchedRows(
-		query: Omit<PageQuery, "limit" | "text" | "after" | "order">,
+		query: MailScope,
 		matches: readonly SearchMatch[],
 	): PromiseLike<Row[]> {
 		const ids = matches.map((match) => match.threadMessageId);
@@ -603,13 +617,8 @@ export class DrizzleThreadMessageRepository
 			.crossJoin(threadMessageTable)
 			.where(
 				and(
-					eq(threadMessageTable.accountConfigId, query.accountConfigId),
 					eq(threadMessageTable.threadMessageId, sql`matched.value`),
-					query.mailboxIds
-						? inList(threadMessageTable.mailboxId, query.mailboxIds)
-						: undefined,
-					query.label ? inLabel(query.label) : undefined,
-					...query.row,
+					mailInScope(query),
 				),
 			);
 	}
@@ -669,8 +678,8 @@ export class DrizzleThreadMessageRepository
 
 	/**
 	 * How many rows a search accepts, or how many conversations they belong to.
-	 * Without a text condition it is one COUNT; with one it walks the matches and
-	 * stops at {@link TEXT_SEARCH_COUNT_CAP}.
+	 * It is one statement. With a text condition it joins the search index with the
+	 * mail and stops at {@link TEXT_SEARCH_COUNT_CAP}.
 	 */
 	private async countMatches(
 		query: Omit<PageQuery, "limit" | "after" | "order"> & {
@@ -709,22 +718,32 @@ export class DrizzleThreadMessageRepository
 				);
 			return count;
 		}
-		const threads = new Set<string>();
-		let rows = 0;
-		for await (const matches of this.search.matches({
-			...query,
-			text: query.text,
-			order: "desc",
-			after: query.after ?? null,
-			expected: MATCHES_PER_COUNT_READ,
-		})) {
-			const matched = await this.matchedRows(query, matches);
-			rows += matched.length;
-			for (const row of matched) threads.add(row.threadId);
-			const counted = unit === "threads" ? threads.size : rows;
-			if (counted >= TEXT_SEARCH_COUNT_CAP) return TEXT_SEARCH_COUNT_CAP;
-		}
-		return unit === "threads" ? threads.size : rows;
+		if (query.mailboxIds?.length === 0) return 0;
+		const { db, documents } = this.search.withMail;
+		// CROSS JOIN keeps the matches first, as in `matchedRows`.
+		const matched = (
+			unit === "threads"
+				? db.selectDistinct({ id: threadMessageTable.threadId })
+				: db.select({ id: threadMessageTable.threadMessageId })
+		)
+			.from(documents)
+			.crossJoin(threadMessageTable)
+			.where(
+				and(
+					matchedDocuments({ ...query, text: query.text }, query.after),
+					eq(
+						threadMessageTable.threadMessageId,
+						threadMessageSearchTable.threadMessageId,
+					),
+					mailInScope(query),
+				),
+			)
+			.limit(TEXT_SEARCH_COUNT_CAP)
+			.as("matched");
+		const [{ count }] = await db
+			.select({ count: sql<number>`cast(count(*) as int)` })
+			.from(matched);
+		return count;
 	}
 
 	async close(): Promise<void> {
