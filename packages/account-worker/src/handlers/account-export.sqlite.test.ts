@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { randomBytes } from "node:crypto";
-import { lstat, mkdir, mkdtemp, symlink, truncate } from "node:fs/promises";
+import { mkdir, mkdtemp, readdir, symlink, truncate } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { after, before, describe, it, type TestContext } from "node:test";
@@ -23,6 +23,7 @@ import {
 } from "@remit/storage-service";
 import { createFilesystemStorageService } from "@remit/storage-service/filesystem";
 import { ZipArchive } from "archiver";
+import { sql } from "drizzle-orm";
 import { cascadeServicesOf } from "../cascade.js";
 import type { AccountExportEvent } from "../events.js";
 import {
@@ -32,12 +33,6 @@ import {
 
 const NOW = 1700000000000;
 const MESSAGE_COUNT = 3;
-
-const exists = (path: string): Promise<boolean> =>
-	lstat(path).then(
-		() => true,
-		() => false,
-	);
 
 interface Tracked {
 	readonly storage: StorageService;
@@ -173,6 +168,53 @@ describe("processAccountExport over SQLite repositories and filesystem storage",
 		};
 	};
 
+	/** The keys of every archive in storage for this account, whole or half. */
+	const archivesOf = async ({
+		accountConfigId,
+	}: {
+		accountConfigId: string;
+	}): Promise<string[]> => {
+		const root = join(directory, "storage");
+		const names = await readdir(join(root, "exports", accountConfigId), {
+			recursive: true,
+		});
+		return names
+			.filter((name) => name.endsWith("export.zip"))
+			.map((name) => `exports/${accountConfigId}/${name}`);
+	};
+
+	/** Puts something in the archive's place just before the worker writes it. */
+	const storageBlockedBy = (
+		block: (archivePath: string) => Promise<unknown>,
+	): StorageService => ({
+		...storage,
+		storeExportArchiveStream: async (accountConfigId, archiveId, body) => {
+			const path = join(
+				directory,
+				"storage",
+				buildExportArchiveKey(accountConfigId, archiveId),
+			);
+			await mkdir(dirname(path), { recursive: true });
+			await block(path);
+			return storage.storeExportArchiveStream(accountConfigId, archiveId, body);
+		},
+	});
+
+	/** Makes the database refuse, for one test, each change to `state`. */
+	const refuseState = async (
+		t: TestContext,
+		state: "Ready" | "Failed",
+		raise: string,
+	): Promise<void> => {
+		await databases.app.run(
+			sql.raw(
+				`CREATE TRIGGER refuse_state AFTER UPDATE ON account_export_request
+				WHEN NEW.state = '${state}' BEGIN SELECT ${raise}; END`,
+			),
+		);
+		t.after(() => databases.app.run(sql.raw("DROP TRIGGER refuse_state")));
+	};
+
 	before(async () => {
 		directory = await mkdtemp(join(tmpdir(), "remit-account-export-"));
 		databases = await openSqliteDatabases(createShippedSqliteFiles(directory));
@@ -202,19 +244,7 @@ describe("processAccountExport over SQLite repositories and filesystem storage",
 		);
 		assert.equal(request.state, "Ready");
 		assert.equal(tracked.maxOpen(), 1);
-		assert.equal(
-			await exists(
-				join(
-					directory,
-					"storage",
-					buildExportArchiveKey(
-						event.accountConfigId,
-						event.accountExportRequestId,
-					),
-				),
-			),
-			true,
-		);
+		assert.deepEqual(await archivesOf(event), [request.objectKey]);
 	});
 
 	it("leaves no archive when the account config is deleted while it runs", async () => {
@@ -235,19 +265,7 @@ describe("processAccountExport over SQLite repositories and filesystem storage",
 			event.accountExportRequestId,
 		);
 		assert.notEqual(request.state, "Ready");
-		assert.equal(
-			await exists(
-				join(
-					directory,
-					"storage",
-					buildExportArchiveKey(
-						event.accountConfigId,
-						event.accountExportRequestId,
-					),
-				),
-			),
-			false,
-		);
+		assert.deepEqual(await archivesOf(event), []);
 	});
 
 	it("skips a message with no stored body and still completes", async () => {
@@ -282,19 +300,6 @@ describe("processAccountExport over SQLite repositories and filesystem storage",
 		);
 		assert.equal(request.state, "Ready");
 	});
-
-	const archivePathOf = (event: {
-		accountConfigId: string;
-		accountExportRequestId: string;
-	}): string =>
-		join(
-			directory,
-			"storage",
-			buildExportArchiveKey(
-				event.accountConfigId,
-				event.accountExportRequestId,
-			),
-		);
 
 	const storeBody = (
 		{ accountConfigId }: { accountConfigId: string },
@@ -348,17 +353,16 @@ describe("processAccountExport over SQLite repositories and filesystem storage",
 		for (let uid = 1; uid <= MESSAGE_COUNT; uid += 1) {
 			await storeBody(event, uid, randomBytes(2 * 1024 * 1024));
 		}
-		const archivePath = archivePathOf(event);
-		await mkdir(dirname(archivePath), { recursive: true });
-		await symlink("/dev/full", archivePath);
 
-		const copy = await failedCopy(t, event);
+		const copy = await failedCopy(t, event, {
+			storageService: storageBlockedBy((path) => symlink("/dev/full", path)),
+		});
 
 		assert.equal(copy.error.code, "ENOSPC");
 		assert.equal(copy.state, "Failed");
 		assert.equal(copy.errorMessage, copy.error.message);
 		assert.equal(copy.reads, 1);
-		assert.equal(await exists(archivePath), false);
+		assert.deepEqual(await archivesOf(event), []);
 	});
 
 	for (const uid of [1, 2]) {
@@ -372,55 +376,129 @@ describe("processAccountExport over SQLite repositories and filesystem storage",
 			assert.equal(copy.state, "Failed");
 			assert.equal(copy.errorMessage, "unexpected end of file");
 			assert.equal(copy.reads, uid);
-			assert.equal(await exists(archivePathOf(event)), false);
+			assert.deepEqual(await archivesOf(event), []);
 		});
 	}
 
-	const unremovable = (): StorageService => ({
-		...storage,
-		deleteExportArchive: async () => {
-			throw new Error("EPERM: operation not permitted, unlink");
-		},
-	});
-
 	it("says Failed with the first error when the half archive can't be removed", async (t) => {
 		const event = { type: "AccountExport" as const, ...(await seedTenant()) };
-		await cutBodyShort(event, 1);
 
-		const copy = await failedCopy(t, event, { storageService: unremovable() });
+		const copy = await failedCopy(t, event, {
+			storageService: storageBlockedBy((path) => mkdir(path)),
+		});
 
 		assert.equal(copy.state, "Failed");
-		assert.equal(copy.errorMessage, "unexpected end of file");
+		assert.match(copy.errorMessage ?? "", /^EISDIR/);
 		assert.deepEqual(
-			copy.error.errors.map(({ message }: Error) => message),
-			["unexpected end of file", "EPERM: operation not permitted, unlink"],
+			copy.error.errors.map(({ code }: { code: string }) => code),
+			["EISDIR", "ERR_FS_EISDIR"],
 		);
 	});
 
 	it("throws everything that went wrong when it can't say Failed either", async (t) => {
 		const event = { type: "AccountExport" as const, ...(await seedTenant()) };
-		await cutBodyShort(event, 1);
-		const { accountExportRequest } = repositories;
-		const update = accountExportRequest.update.bind(accountExportRequest);
-		t.mock.method(
-			accountExportRequest,
-			"update",
-			async (...[id, change]: Parameters<typeof update>) => {
-				if (change.state === "Failed") throw new Error("database is locked");
-				return update(id, change);
-			},
-		);
+		await refuseState(t, "Failed", "RAISE(ABORT, 'refused')");
 
-		const copy = await failedCopy(t, event, { storageService: unremovable() });
+		const copy = await failedCopy(t, event, {
+			storageService: storageBlockedBy((path) => mkdir(path)),
+		});
 
 		assert.equal(copy.state, "Processing");
-		assert.deepEqual(
-			copy.error.errors.map(({ message }: Error) => message),
-			[
-				"unexpected end of file",
-				"EPERM: operation not permitted, unlink",
-				"database is locked",
-			],
-		);
+		const [store, removal, row, ...rest] = copy.error.errors;
+		assert.equal(store.code, "EISDIR");
+		assert.equal(removal.code, "ERR_FS_EISDIR");
+		assert.match(row.cause.message, /refused/);
+		assert.deepEqual(rest, []);
+	});
+
+	const run = (event: AccountExportEvent, storageService = storage) =>
+		processAccountExport(event, noopLogger, {
+			services: cascadeServicesOf(repositories),
+			storageService,
+		});
+
+	const requestOf = (event: AccountExportEvent) =>
+		repositories.accountExportRequest.get(event.accountExportRequestId);
+
+	it("leaves a finished copy as it is when its job comes again", async () => {
+		const event = { type: "AccountExport" as const, ...(await seedTenant()) };
+		await run(event);
+		const ready = await requestOf(event);
+		await cutBodyShort(event, 1);
+
+		await run(event);
+
+		assert.equal(ready.state, "Ready");
+		assert.deepEqual(await requestOf(event), ready);
+		assert.deepEqual(await archivesOf(event), [ready.objectKey]);
+	});
+
+	it("keeps the copy when the answer to Ready gets lost", async (t) => {
+		const event = { type: "AccountExport" as const, ...(await seedTenant()) };
+		// FAIL, unlike ABORT, keeps what the statement already changed.
+		await refuseState(t, "Ready", "RAISE(FAIL, 'answer lost')");
+
+		await assert.rejects(run(event));
+
+		const { state, objectKey } = await requestOf(event);
+		assert.equal(state, "Ready");
+		assert.deepEqual(await archivesOf(event), [objectKey]);
+	});
+
+	for (const state of ["Processing", "Failed"] as const) {
+		it(`makes the copy when an earlier run left it ${state}`, async () => {
+			const event = { type: "AccountExport" as const, ...(await seedTenant()) };
+			await repositories.accountExportRequest.update(
+				event.accountExportRequestId,
+				{ state },
+			);
+
+			await run(event);
+
+			const request = await requestOf(event);
+			assert.equal(request.state, "Ready");
+			assert.deepEqual(await archivesOf(event), [request.objectKey]);
+		});
+	}
+
+	describe("two runs at the same time", () => {
+		for (const outcome of ["finishes", "fails"] as const) {
+			it(`keeps the first finished copy when the other run ${outcome}`, async () => {
+				const event = {
+					type: "AccountExport" as const,
+					...(await seedTenant()),
+				};
+				let ready: Awaited<ReturnType<typeof requestOf>> | undefined;
+				const slow = trackingOpenBodies(storage, async () => {
+					await run(event);
+					ready = await requestOf(event);
+					if (outcome === "fails") await cutBodyShort(event, 1);
+				});
+
+				const slowRun = run(event, slow.storage);
+
+				if (outcome === "fails") await assert.rejects(slowRun);
+				else await slowRun;
+				assert.equal(ready?.state, "Ready");
+				assert.deepEqual(await requestOf(event), ready);
+				assert.deepEqual(await archivesOf(event), [ready?.objectKey]);
+			});
+		}
+
+		it("finishes the copy when the other run fails first", async () => {
+			const event = { type: "AccountExport" as const, ...(await seedTenant()) };
+			const slow = trackingOpenBodies(storage, async () => {
+				await cutBodyShort(event, 1);
+				await assert.rejects(run(event));
+				assert.equal((await requestOf(event)).state, "Failed");
+				await storeBody(event, 1, Buffer.from("Subject: whole\r\n\r\nbody"));
+			});
+
+			await run(event, slow.storage);
+
+			const request = await requestOf(event);
+			assert.equal(request.state, "Ready");
+			assert.deepEqual(await archivesOf(event), [request.objectKey]);
+		});
 	});
 });

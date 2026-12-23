@@ -6,7 +6,7 @@ import type {
 	UpdateAccountExportRequestInput,
 } from "@remit/data-ports";
 import { decodeToken } from "@remit/data-ports/continuation-token";
-import { eq } from "drizzle-orm";
+import { and, eq, ne } from "drizzle-orm";
 import type { RepositoryDb } from "../db.js";
 import { NotFoundError } from "../error.js";
 import { randomId } from "../id.js";
@@ -94,17 +94,16 @@ export class AccountExportRequestRepo
 			.update(accountExportRequestTable)
 			.set(updates)
 			.where(
-				eq(
-					accountExportRequestTable.accountExportRequestId,
-					accountExportRequestId,
+				and(
+					eq(
+						accountExportRequestTable.accountExportRequestId,
+						accountExportRequestId,
+					),
+					ne(accountExportRequestTable.state, "Ready"),
 				),
 			)
 			.returning();
-		if (!row)
-			throw new NotFoundError(
-				`AccountExportRequest not found: ${accountExportRequestId}`,
-			);
-		return rowToItem(row);
+		return row ? rowToItem(row) : this.get(accountExportRequestId);
 	}
 
 	async listByAccountConfig(

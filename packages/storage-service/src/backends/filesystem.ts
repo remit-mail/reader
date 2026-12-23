@@ -509,24 +509,17 @@ export const createFilesystemStorageService = (
 		retrieve,
 		exists,
 		delete: del,
-		storeExportArchiveStream: async (
-			accountConfigId,
-			exportRequestId,
-			body,
-		) => {
-			const key = buildExportArchiveKey(accountConfigId, exportRequestId);
+		storeExportArchiveStream: async (accountConfigId, archiveId, body) => {
+			const key = buildExportArchiveKey(accountConfigId, archiveId);
 			const fullPath = join(basePath, key);
 			await mkdir(dirname(fullPath), { recursive: true });
 			await pipeline(body, createWriteStream(fullPath));
 			return key;
 		},
-		deleteExportArchive: (accountConfigId, exportRequestId) =>
-			rm(
-				join(basePath, buildExportArchiveKey(accountConfigId, exportRequestId)),
-				{
-					force: true,
-				},
-			),
+		deleteExportArchive: (accountConfigId, archiveId) =>
+			rm(join(basePath, buildExportArchiveKey(accountConfigId, archiveId)), {
+				force: true,
+			}),
 		getPresignedDownloadUrl: async (key, expiresInSeconds) => {
 			const { origin, signingSecret } = requireSignedUrls();
 			return buildStorageContentUrl({

@@ -324,7 +324,7 @@ app.get(/^\/content\/.+$/, async (req: Request, res: Response) => {
 			cacheControl: false,
 			headers: {
 				"cache-control": "private, no-store",
-				"content-disposition": `attachment; filename="remit-export-${archive.exportRequestId}.zip"`,
+				"content-disposition": `attachment; filename="remit-export-${archive.archiveId}.zip"`,
 				"x-content-type-options": "nosniff",
 			},
 		});

@@ -309,24 +309,25 @@ export interface StorageService {
 	deleteKeys(keys: readonly string[]): Promise<void>;
 
 	/**
-	 * Stream a finished export archive (already-compressed ZIP) to the export
-	 * key for the given config + request, uncompressed at rest. The body is
-	 * streamed via a multipart upload and never buffered whole. Returns the raw
-	 * storage key, which `getPresignedDownloadUrl` can then sign.
+	 * Stream an export archive (already-compressed ZIP) to the export key for
+	 * the given config + archive, uncompressed at rest. Every run that makes a
+	 * copy names an archive of its own, so two runs never write to one key. The
+	 * body is streamed via a multipart upload and never buffered whole. Returns
+	 * the raw storage key, which `getPresignedDownloadUrl` can then sign.
 	 */
 	storeExportArchiveStream(
 		accountConfigId: string,
-		exportRequestId: string,
+		archiveId: string,
 		body: Readable,
 	): Promise<string>;
 
 	/**
-	 * Delete the export archive of the given config + request. Deleting a
-	 * missing archive is a no-op.
+	 * Delete one export archive of the given config. Deleting a missing archive
+	 * is a no-op.
 	 */
 	deleteExportArchive(
 		accountConfigId: string,
-		exportRequestId: string,
+		archiveId: string,
 	): Promise<void>;
 
 	/**
@@ -528,15 +529,15 @@ export const computeChecksum = (content: Buffer): string =>
 
 export const buildExportArchiveKey = (
 	accountConfigId: string,
-	exportRequestId: string,
-): string => `exports/${accountConfigId}/${exportRequestId}/export.zip`;
+	archiveId: string,
+): string => `exports/${accountConfigId}/${archiveId}/export.zip`;
 
 const EXPORT_ARCHIVE_KEY =
 	/^exports\/([A-Za-z0-9_-]+)\/([A-Za-z0-9_-]+)\/export\.zip$/;
 
 export interface ParsedExportArchiveKey {
 	accountConfigId: string;
-	exportRequestId: string;
+	archiveId: string;
 }
 
 /** The inverse of `buildExportArchiveKey`; null for any other key. */
@@ -545,7 +546,7 @@ export const parseExportArchiveKey = (
 ): ParsedExportArchiveKey | null => {
 	const match = storageKey.match(EXPORT_ARCHIVE_KEY);
 	if (!match) return null;
-	return { accountConfigId: match[1], exportRequestId: match[2] };
+	return { accountConfigId: match[1], archiveId: match[2] };
 };
 
 export const isStorageNotFoundError = (error: unknown): boolean => {
@@ -819,12 +820,8 @@ export const createMockStorageService = (): StorageService => {
 		delete: async (uri) => {
 			storage.delete(uri);
 		},
-		storeExportArchiveStream: async (
-			accountConfigId,
-			exportRequestId,
-			body,
-		) => {
-			const key = buildExportArchiveKey(accountConfigId, exportRequestId);
+		storeExportArchiveStream: async (accountConfigId, archiveId, body) => {
+			const key = buildExportArchiveKey(accountConfigId, archiveId);
 			const chunks: Buffer[] = [];
 			for await (const chunk of body) {
 				chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
@@ -832,9 +829,9 @@ export const createMockStorageService = (): StorageService => {
 			storage.set(`${MOCK_ROOT}${key}`, Buffer.concat(chunks));
 			return key;
 		},
-		deleteExportArchive: async (accountConfigId, exportRequestId) => {
+		deleteExportArchive: async (accountConfigId, archiveId) => {
 			storage.delete(
-				`${MOCK_ROOT}${buildExportArchiveKey(accountConfigId, exportRequestId)}`,
+				`${MOCK_ROOT}${buildExportArchiveKey(accountConfigId, archiveId)}`,
 			);
 		},
 		getPresignedDownloadUrl: async (key: string, _expiresInSeconds: number) =>
