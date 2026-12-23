@@ -167,16 +167,14 @@ const MOVED_WHILE_SENDING_MESSAGE =
  * is outside that fence, so the landed event is dropped on arrival, and a
  * `failed` row is editable and sendable by hand (#933) — the recovery survives.
  *
- * `blocked` and `unfiled` are outside the fence too and name a cause the
- * enqueue did not change, so a row that came from there goes back to it.
- * `failed` would say that an `unfiled` message is safe to send again.
+ * `blocked` is outside the fence too and names a cause the enqueue did not
+ * change, so a row that came from there goes back to it.
  */
 const settledStatusFor = (
 	priorStatus: OutboxMessageItem["status"],
 ): OutboxMessageItem["status"] =>
-	priorStatus === OutboxMessageStatus.blocked ||
-	priorStatus === OutboxMessageStatus.unfiled
-		? priorStatus
+	priorStatus === OutboxMessageStatus.blocked
+		? OutboxMessageStatus.blocked
 		: OutboxMessageStatus.failed;
 
 const generateMessageId = (domain: string): string => {

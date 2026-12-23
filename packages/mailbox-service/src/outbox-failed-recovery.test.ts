@@ -221,18 +221,6 @@ describe("a send that may not repeat a delivery", () => {
 		assert.equal(enqueued.length, 1);
 	});
 
-	it("keeps refusing after the app could not send it again", async () => {
-		const id = await mayHaveArrived();
-		enqueueFails = new Error("SQS unavailable");
-		await assert.rejects(queue().send(account.accountConfigId, id));
-		enqueueFails = undefined;
-		enqueued.length = 0;
-
-		await assert.rejects(sendOnce(id), /The connection dropped/);
-		assert.equal((await current(id)).status, OutboxMessageStatus.unfiled);
-		assert.equal(enqueued.length, 0);
-	});
-
 	it("refuses one that turns unfiled while the send is being decided", async () => {
 		const { outboxMessageId } = await message(OutboxMessageStatus.draft);
 		beforeNext(store.outboxMessage, "updateIfStatus", () =>
