@@ -12,7 +12,6 @@ import {
 	SyncWarningService,
 } from "@remit/mailbox-service";
 import { buildFilterConfig } from "@remit/mailbox-service/filter-config";
-import type { StorageService } from "@remit/storage-service";
 import { isAccountDeleted, stopWhenRemoved } from "../account-check.js";
 import type { ProcessContext } from "../context.js";
 import type { SyncMessageBodyEvent } from "../events.js";
@@ -45,11 +44,13 @@ export const resolveBatch = (event: SyncMessageBodyEvent): ResolvedBatch => {
 	return { messageIds: event.messageIds, force };
 };
 
+type Storage = ProcessContext["client"]["storage"];
+
 /** The files of a mail, each stored only while the account is still there. */
 const storageUntilRemoved = (
-	storage: StorageService,
+	storage: Storage,
 	stop: () => Promise<void>,
-): StorageService => ({
+): Storage => ({
 	...storage,
 	storeMessageBody: (params) =>
 		stop().then(() => storage.storeMessageBody(params)),
