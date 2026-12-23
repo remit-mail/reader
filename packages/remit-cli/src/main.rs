@@ -160,10 +160,14 @@ fn session() -> Result<Option<Session>, Failure> {
     }))
 }
 
+fn is_signed_out<R>(error: &Error<R>) -> bool {
+    matches!(error, Error::Refused { reply, .. } if reply.status == 401)
+}
+
 impl Session {
     /// Says how to sign in again when the server doesn't accept the token any more.
     fn explain<R: std::fmt::Debug>(&self, error: Error<R>) -> Failure {
-        let is_signed_out = matches!(&error, Error::Refused { reply, .. } if reply.status == 401);
+        let is_signed_out = is_signed_out(&error);
         let mut failure = Failure::from(error);
         if is_signed_out {
             let server = &self.server;
@@ -254,18 +258,22 @@ fn status(is_json: bool) -> Result<(), Failure> {
     }
     let session = session.ok_or_else(not_signed_in)?;
     let client = Client::new(&session.api, Some(&session.token));
-    let answer = wait(client.send(&GetConfig {})).map_err(|error| session.explain(error));
+    let answer = wait(client.send(&GetConfig {}));
     let Session { server, place, .. } = &session;
-    if is_json {
+    // Any other error doesn't say whether the sign-in still works.
+    let is_known = answer.is_ok() || answer.as_ref().is_err_and(is_signed_out);
+    if is_json && is_known {
         println!(
             "{}",
             json!({ "server": server, "signedIn": answer.is_ok() })
         );
-        return answer.map(drop);
     }
-    println!("You are signed in to {server}, {place}.");
-    for account in answer?.accounts {
-        println!("  {}", visible(&account.email));
+    let config = answer.map_err(|error| session.explain(error))?;
+    if !is_json {
+        println!("You are signed in to {server}, {place}.");
+        for account in config.accounts {
+            println!("  {}", visible(&account.email));
+        }
     }
     Ok(())
 }
