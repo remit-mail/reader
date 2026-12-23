@@ -1,6 +1,10 @@
+import "@kattebak/typespec-rust-emitter";
+
 import "../enums/RescanFailureCode.tsp";
 import "../scalars/string.tsp";
 import "./Spam.tsp";
+
+using Kattebak.Rust;
 
 namespace RemitImap;
 
@@ -39,5 +43,7 @@ model RescanFailure {
 @doc("The outcome per message, as SQS `SendMessageBatch` answers. The call succeeds when some messages fail.")
 model RescanResult {
   successful: RescanSuccess[];
+
+  @failureCount
   failed: RescanFailure[];
 }
