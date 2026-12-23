@@ -28,16 +28,13 @@ namespace RemitImap;
 // Collections
 // ============================================
 
-@doc("""
-  Input for creating a calendar collection (issue #15).
-  
-  `urlSegment` is supplied rather than derived from the display name: it is the
-  collection's identity — `calendarId` is a hash of it — and the path a CalDAV
-  client will later bookmark. Slugging a name would make two calendars called
-  "Work" one row, and a rename would either move a bookmarked path or leave a
-  segment that no longer matches anything a person recognises. The name is the
-  mutable overlay; this is the address.
-  """)
+// `urlSegment` is supplied rather than derived from the display name: it is the
+// collection's identity — `calendarId` is a hash of it — and the path a CalDAV
+// client will later bookmark. Slugging a name would make two calendars called
+// "Work" one row, and a rename would either move a bookmarked path or leave a
+// segment that no longer matches anything a person recognises. The name is the
+// mutable overlay; this is the address.
+@doc("Input for creating a calendar. `displayName` can change later and `urlSegment` can't.")
 model CreateCalendarInput {
   ...OmitProperties<Create<CalendarCollection>, "color" | "timezone">;
 
@@ -54,8 +51,20 @@ model CreateCalendarInput {
   subscriptionUrl?: String2048;
 }
 
-@doc("Input for updating a calendar collection. The name, colour and timezone are the mutable overlay, and `subscriptionEnabled` turns a `Subscribed` or `Connected` collection off and on. `urlSegment` is not among them, because it is the collection's identity and the path a client has bookmarked.")
-model UpdateCalendarInput is Update<CalendarCollection>;
+@doc("Input for updating a calendar. A field that is left out stays as it is.")
+model UpdateCalendarInput {
+  @doc("Human-readable collection name (display)")
+  displayName?: String140;
+
+  @doc("Display color slot for this collection")
+  color?: CalendarColor;
+
+  @doc("IANA time zone this collection's floating times are read in, e.g. \"Europe/Amsterdam\". `\"\"` reads them as UTC.")
+  timezone?: String64;
+
+  @doc("Whether a refresh reads this collection again: a `Subscribed` one from `subscriptionUrl`, a `Connected` one from its provider. Turning it off stops the refresh and keeps every stored event. The events of a `Connected` one that is off are left out of the event list and of busy time until it is on again.")
+  subscriptionEnabled?: boolean;
+}
 
 @doc("A calendar collection as the API returns it.")
 model CalendarResponse {
@@ -278,13 +287,11 @@ model CalendarEventDeleteResponse {
   sends: CalendarSchedulingSend[];
 }
 
+// The server builds the VEVENT and writes it through the single calendar write
+// path, so an event created here, one accepted from an invitation, and one PUT
+// over CalDAV are the same bytes written the same way.
 @doc("""
-  Input for creating an event (issue #15). The server builds the VEVENT and
-  writes it through the single calendar write path, so an event created here,
-  one accepted from an invitation, and one PUT over CalDAV are the same bytes
-  written the same way.
-  
-  Times are ISO 8601 with zone offset — or a bare `YYYY-MM-DD` date when
+  Input for creating an event. Times are ISO 8601 with zone offset — or a bare `YYYY-MM-DD` date when
   `allDay` is set. The offset pins the instant; `timeZone` names the zone the
   event is anchored in, which is what a recurring event needs to survive a DST
   transition. An offset alone cannot: a weekly 09:00 meeting written as

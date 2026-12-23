@@ -1,10 +1,12 @@
-import { createClient } from "@remit/api-http-client/client/index.js";
+import {
+	type Client,
+	createClient,
+} from "@remit/api-http-client/client/index.js";
 import type { RemitClient } from "@remit/backend/create-remit-client";
 import { handlers, publicHandlers } from "@remit/backend/handlers";
 import type { ApiConfig } from "@remit/backend/serve";
 import { serveApi } from "@remit/backend/serve";
 import { deriveAccountConfigId } from "@remit/data-ports/id";
-import type { CalendarClient } from "./calendar-tools.js";
 
 const api = serveApi({ handlers, publicHandlers });
 
@@ -13,7 +15,7 @@ export const createCalendarClient = (
 	config: ApiConfig,
 	client: RemitClient,
 	userId: string,
-): CalendarClient =>
+): Client =>
 	createClient({
 		baseUrl: origin,
 		fetch: (request, init) =>
@@ -31,6 +33,6 @@ export const createCalendarClient = (
 					operator: async () => false,
 					peopleDirectory: async () => null,
 				},
-				"mcp-calendar",
+				"mcp",
 			),
 	});

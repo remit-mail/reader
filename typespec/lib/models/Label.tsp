@@ -65,8 +65,24 @@ model Label {
 @doc("Input for creating a label (RFC 030). `normalizedName` is server-derived from `name` and excluded by its Read-only visibility.")
 model CreateLabelInput is Create<Label>;
 
-@doc("Input for updating a label (RFC 030). Only `name` and `color` are mutable.")
-model UpdateLabelInput is Update<Label>;
+@doc("A label to create in every account.")
+model CreateLabelWithFoldersInput {
+  @doc("Label name")
+  @minLength(1)
+  name: String140;
+
+  @doc("Display color, `Default` when left out")
+  color?: LabelColor;
+}
+
+@doc("Input for updating a label. A field that is left out stays as it is.")
+model UpdateLabelInput {
+  @doc("Human-readable label name (display)")
+  name?: String140;
+
+  @doc("Display color for this label")
+  color?: LabelColor;
+}
 
 // ============================================
 // API Response Models
@@ -101,6 +117,30 @@ model LabelResponse {
 
   @doc("The label's folder in every mail account of the config, one entry per account.")
   folders: LabelFolder[];
+}
+
+@doc("A label with its folder in every mail account.")
+model LabelWithFoldersResponse {
+  ...LabelSummaryResponse;
+
+  @doc("The label's folder in every mail account, one entry per account.")
+  folders: LabelFolder[];
+}
+
+@doc("A label with its unread conversations and its folder in every mail account.")
+model LabelOverview {
+  ...LabelSummaryResponse;
+
+  @doc("Unread conversations with this label over every account that is not muted, counted at read time.")
+  unreadCount: int32;
+
+  @doc("The label's folder in every mail account, one entry per account.")
+  folders: LabelFolder[];
+}
+
+@doc("Every label of the caller, by name.")
+model LabelOverviewResponse {
+  labels: LabelOverview[];
 }
 
 @doc("The id, name, and color of a label applied to a message — embedded on message/thread read responses (issue #26). Never the full LabelResponse: a read-time attachment carries no filterCount.")

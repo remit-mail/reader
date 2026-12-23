@@ -2,9 +2,11 @@ import assert from "node:assert/strict";
 import { after, before, describe, it } from "node:test";
 import { createCalendarSqliteClient } from "@remit/backend/calendar-sqlite-fixture";
 import type { ApiConfig } from "@remit/backend/serve";
-import { createClient } from "../../../build/remit-client/client/index.js";
+import {
+	type Client,
+	createClient,
+} from "../../../build/remit-client/client/index.js";
 import { MCP_CALENDAR_SCOPE } from "./auth/scopes.js";
-import type { CalendarClient } from "./calendar-tools.js";
 import type { McpDeps } from "./deps.js";
 import { createCalendarClient } from "./local-api-client.js";
 import { createMcpHandler } from "./server.js";
@@ -32,7 +34,7 @@ const config: ApiConfig = {
 	responseValidation: "Skip",
 };
 
-let api: CalendarClient;
+let api: Client;
 let cleanup: () => void;
 
 before(async () => {
@@ -44,7 +46,7 @@ before(async () => {
 after(() => cleanup());
 
 const refusalOf = async (
-	client: CalendarClient,
+	client: Client,
 	name: string,
 	args: Record<string, unknown>,
 ): Promise<string | undefined> => {

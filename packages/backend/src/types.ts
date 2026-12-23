@@ -64,6 +64,11 @@ export type FilterDetailOperationIds = MatchPrefix<
 
 export type LabelOperationIds = MatchPrefix<"LabelOperations_", OperationIds>;
 
+export type UnifiedLabelOperationIds = MatchPrefix<
+	"UnifiedLabelOperations_",
+	OperationIds
+>;
+
 export type LabelDetailOperationIds = MatchPrefix<
 	"LabelDetailOperations_",
 	OperationIds

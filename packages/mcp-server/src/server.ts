@@ -11,22 +11,17 @@ import { registerAttachmentTool } from "./attachment-tools.js";
 import {
 	MCP_ACCOUNT_SCOPE,
 	MCP_ACTIONS_SCOPE,
-	MCP_CALENDAR_SCOPE,
 	MCP_OPERATOR_SCOPE,
 	MCP_READ_SCOPE,
 	MCP_RULES_SCOPE,
 	MCP_SEND_SCOPE,
 } from "./auth/scopes.js";
-import { registerCalendarTools } from "./calendar-tools.js";
+import { registerContractTools } from "./contract-tools.js";
 import { registerDeleteTools } from "./delete-tools.js";
 import type { McpDeps } from "./deps.js";
 import { registerEraseTools } from "./erase-tools.js";
 import { registerFilterTools } from "./filter-tools.js";
 import { registerFolderTools } from "./folder-tools.js";
-import {
-	registerLabelReadTools,
-	registerLabelWriteTools,
-} from "./label-tools.js";
 import {
 	registerMailActionReadTools,
 	registerMailActionWriteTools,
@@ -69,6 +64,11 @@ const buildServer = (
 		{ name: "remit-reader", version: "1.0.0" },
 		{ jsonSchemaValidator: unusedJsonSchemaValidator },
 	);
+	registerContractTools(
+		server,
+		withReadableRefusals(deps.calendarClient(principal.userId)),
+		principal.scopes,
+	);
 	if (principal.scopes.includes(MCP_READ_SCOPE)) {
 		registerReadTools(server, deps, deriveAccountConfigId(principal.userId));
 		registerAttachmentTool(
@@ -81,11 +81,6 @@ const buildServer = (
 			deps,
 			deriveAccountConfigId(principal.userId),
 		);
-		registerLabelReadTools(
-			server,
-			deps,
-			deriveAccountConfigId(principal.userId),
-		);
 		registerMailActionReadTools(
 			server,
 			deps,
@@ -94,11 +89,6 @@ const buildServer = (
 	}
 	if (principal.scopes.includes(MCP_RULES_SCOPE)) {
 		registerFolderTools(server, deps, deriveAccountConfigId(principal.userId));
-		registerLabelWriteTools(
-			server,
-			deps,
-			deriveAccountConfigId(principal.userId),
-		);
 		registerFilterTools(server, deps, principal.userId);
 		registerMoveTools(server, deps, principal.userId);
 		registerRescanTools(server, deps, deriveAccountConfigId(principal.userId));
@@ -115,12 +105,6 @@ const buildServer = (
 	}
 	if (principal.scopes.includes(MCP_ACCOUNT_SCOPE)) {
 		registerAccountTools(server, deps, principal.userId);
-	}
-	if (principal.scopes.includes(MCP_CALENDAR_SCOPE)) {
-		registerCalendarTools(
-			server,
-			withReadableRefusals(deps.calendarClient(principal.userId)),
-		);
 	}
 	if (
 		principal.scopes.includes(MCP_READ_SCOPE) ||
