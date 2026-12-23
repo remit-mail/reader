@@ -163,17 +163,8 @@ export const isResolvableZone = (timeZone: string): boolean =>
  * A zone can go by several: `Asia/Kolkata` is `Asia/Calcutta`, and `GMT` is
  * `UTC`.
  */
-export const canonicalZone = (timeZone: string): string | null => {
-	if (isKnownZone(timeZone)) return timeZone;
-	try {
-		const name = new Intl.DateTimeFormat("en-US", {
-			timeZone,
-		}).resolvedOptions().timeZone;
-		return name === "UTC" || isKnownZone(name) ? name : null;
-	} catch {
-		return null;
-	}
-};
+export const canonicalZone = (timeZone: string): string | null =>
+	isKnownZone(timeZone) ? clockIn(timeZone).resolvedOptions().timeZone : null;
 
 /**
  * The wall-clock fields an instant reads as in a zone, with the offset that

@@ -291,6 +291,20 @@ describe("times", () => {
 			End: "Send",
 		});
 	});
+
+	it("reads two names of one zone as one, and no zone in a short name", async () => {
+		const daily = (zone: string): Lines => ({
+			DTSTART: `;TZID=${zone}:20261224T143000`,
+			DTEND: `;TZID=${zone}:20261224T153000`,
+			RRULE: ":FREQ=DAILY",
+		});
+		const sameZone = (one: string, other: string) =>
+			isSame(SINGLE, daily(one), daily(other));
+
+		assert.ok(await sameZone("Asia/Calcutta", "Asia/Kolkata"));
+		assert.ok(await sameZone("BST", "BST"));
+		assert.ok(!(await sameZone("BST", "Asia/Dhaka")));
+	});
 });
 
 describe("repeat rules", () => {
