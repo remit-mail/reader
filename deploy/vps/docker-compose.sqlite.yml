@@ -224,9 +224,11 @@ services:
       - "${CADDY_HTTPS_BIND:-0.0.0.0:443}:443"
     environment:
       PUBLIC_ORIGIN: ${PUBLIC_ORIGIN:?set PUBLIC_ORIGIN in .env}
-      # The MCP connector's host (caddy/routes.caddy). Unset, it is a name nothing
-      # resolves, so with the `mcp` profile off no request is routed there.
+      # An address of its own for the MCP connector (caddy/routes.caddy). Unset,
+      # it is a name nothing resolves, and the connector answers on PUBLIC_ORIGIN
+      # while the `mcp` profile is on.
       MCP_PUBLIC_ORIGIN: ${MCP_PUBLIC_ORIGIN:-http://mcp.invalid}
+      COMPOSE_PROFILES: ${COMPOSE_PROFILES:-}
     volumes:
       - ./caddy/routes.caddy:/etc/caddy/routes.caddy:ro
       - ./caddy/${TLS_MODE:-off}.caddy:/etc/caddy/Caddyfile:ro
@@ -549,9 +551,9 @@ services:
     restart: unless-stopped
 
   # ---------------------------------------------------------------------
-  # MCP connector — off by default; `remit mcp enable <origin>` turns it on.
-  # MCP_PUBLIC_ORIGIN and MCP_AUTH_SECRET are not `:?`-guarded because compose
-  # interpolates the whole file before it filters by profile.
+  # MCP connector — on in a new install, and otherwise with `remit mcp enable`.
+  # MCP_AUTH_SECRET is not `:?`-guarded because compose interpolates the whole
+  # file before it filters by profile.
   # ---------------------------------------------------------------------
   mcp:
     image: ghcr.io/remit-mail/reader/mcp-server:${REMIT_TAG:-latest}
@@ -560,6 +562,7 @@ services:
     environment:
       <<: *app-environment
       MCP_PORT: "8080"
+      MCP_PUBLIC_ORIGIN: ${MCP_PUBLIC_ORIGIN:-${PUBLIC_ORIGIN}}
     volumes:
       - message_storage:/data/storage
       - sqlite_data:/data/sqlite

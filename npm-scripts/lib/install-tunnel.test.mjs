@@ -353,7 +353,7 @@ describe("what a tunnel install writes to .env", () => {
 		const template = readFileSync(join(DEPLOY, "remit.env.template"), "utf8")
 			.split("\n")
 			.filter((line) => line.startsWith("COMPOSE_PROFILES="))
-			.map((line) => line.slice("COMPOSE_PROFILES=".length));
+			.map((line) => `${line.slice("COMPOSE_PROFILES=".length)},mcp`);
 		assert.deepEqual(
 			run.value("COMPOSE_PROFILES"),
 			template,

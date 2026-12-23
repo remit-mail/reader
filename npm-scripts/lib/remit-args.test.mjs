@@ -281,7 +281,7 @@ const CASES = {
 		refuses: [
 			{
 				args: [],
-				message: /^remit: mcp: needs 'enable <origin>', 'disable' or 'login'/m,
+				message: /^remit: mcp: needs 'enable \[origin\]', 'disable' or 'login'/m,
 			},
 			{ args: ["zzz"], message: /^remit: mcp: unknown subcommand 'zzz'/m },
 			{

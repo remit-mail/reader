@@ -1,7 +1,7 @@
 // The MCP connector's route (caddy/routes.caddy, remit-mail/remit#1342): the
 // committed site files in the deployment's own Caddy, in front of stand-in
-// upstreams that echo what they were handed. The connector's host reaches
-// `mcp` and nothing else does, on a different domain from the instance; the
+// upstreams that echo what they were handed. The connector's paths reach `mcp`,
+// on the instance's address or on a host of its own, and nothing else does; the
 // client address is the edge's, never the client's; the auth headers cross in
 // both directions.
 import assert from "node:assert/strict";
@@ -91,7 +91,7 @@ if (CR) {
 	const started = [];
 	let workdir = "";
 
-	const edge = async (name, mode, mcpOrigin) => {
+	const edge = async (name, mode, mcpOrigin, profiles) => {
 		const container = `${stamp}-${name}`;
 		run(
 			"run",
@@ -106,6 +106,8 @@ if (CR) {
 			`PUBLIC_ORIGIN=https://${MAIN_HOST}`,
 			"-e",
 			`MCP_PUBLIC_ORIGIN=${mcpOrigin}`,
+			"-e",
+			`COMPOSE_PROFILES=${profiles}`,
 			"-v",
 			`${join(CADDY_DIR, "routes.caddy")}:/etc/caddy/routes.caddy:ro`,
 			"-v",
@@ -150,9 +152,12 @@ if (CR) {
 			);
 			started.push(container);
 		}
-		edges.off = await edge("off", "off", `http://${MCP_HOST}`);
-		edges.unset = await edge("unset", "off", "http://mcp.invalid");
-		edges.tunnel = await edge("tunnel", "tunnel", `https://${MCP_HOST}`);
+		[edges.off, edges.unset, edges.here, edges.tunnel] = await Promise.all([
+			edge("off", "off", `http://${MCP_HOST}`, "off,mcp"),
+			edge("unset", "off", "http://mcp.invalid", "off"),
+			edge("here", "off", "http://mcp.invalid", "off,mcp"),
+			edge("tunnel", "tunnel", `https://${MCP_HOST}`, "tunnel,mcp"),
+		]);
 	});
 
 	after(() => {
@@ -171,6 +176,17 @@ if (CR) {
 		it("leaves the instance's own host on the app", async () => {
 			const answer = await get(edges.off, "/mcp", { host: MAIN_HOST });
 			assert.equal(answer.body, "app");
+		});
+
+		it("says on the instance's own host where the connector is", async () => {
+			for (const resource of ["/mcp", "/mcp/api"]) {
+				const answer = await get(
+					edges.off,
+					`/.well-known/oauth-protected-resource${resource}`,
+					{ host: MAIN_HOST },
+				);
+				assert.match(answer.body, /^mcp\|/, resource);
+			}
 		});
 
 		it("passes Authorization to the connector unchanged", async () => {
@@ -207,6 +223,55 @@ if (CR) {
 			const answer = await get(edges.unset, "/mcp", { host: MCP_HOST });
 			assert.equal(answer.body, "app");
 		});
+
+		it("leaves its paths on the instance's own host on the app", async () => {
+			for (const path of [
+				"/mcp",
+				"/.well-known/oauth-protected-resource/mcp",
+			]) {
+				const answer = await get(edges.unset, path, { host: MAIN_HOST });
+				assert.equal(answer.body, "app", path);
+			}
+		});
+	});
+
+	describe("the connector on the instance's own address", () => {
+		for (const path of [
+			"/mcp",
+			"/mcp/api/labels",
+			"/mcp/assets/pages.css",
+			"/auth/oauth2/token",
+			"/login?return_to=%2Fapps",
+			"/consent",
+			"/device?user_code=ABCD",
+			"/apps",
+			"/.well-known/oauth-authorization-server",
+			"/.well-known/oauth-protected-resource/mcp",
+			"/.well-known/oauth-protected-resource/mcp/api",
+		]) {
+			it(`answers ${path}`, async () => {
+				const answer = await get(edges.here, path, {
+					host: MAIN_HOST,
+					"x-remit-client-ip": FORGED,
+				});
+				assert.match(answer.body, /^mcp\|/);
+				assert.notEqual(answer.body.split("|")[1], FORGED);
+			});
+		}
+
+		for (const path of [
+			"/",
+			"/mail/inbox",
+			"/settings/connected-apps",
+			"/assets/app.js",
+			"/api/auth/get-session",
+			"/api/labels",
+		]) {
+			it(`leaves ${path} to the app`, async () => {
+				const answer = await get(edges.here, path, { host: MAIN_HOST });
+				assert.equal(answer.body, "app");
+			});
+		}
 	});
 
 	describe("the MCP host behind tunnel.caddy", () => {
@@ -225,36 +290,44 @@ if (CR) {
 		});
 	});
 
+	const mcpRouteOf = (mode, host, mcpOrigin) => {
+		const adapted = run(
+			"run",
+			"--rm",
+			"-e",
+			`PUBLIC_ORIGIN=https://${MAIN_HOST}`,
+			"-e",
+			`MCP_PUBLIC_ORIGIN=${mcpOrigin}`,
+			"-e",
+			"COMPOSE_PROFILES=mcp",
+			"-v",
+			`${CADDY_DIR}:/etc/caddy:ro`,
+			IMAGE,
+			"caddy",
+			"adapt",
+			"--config",
+			`/etc/caddy/${mode}.caddy`,
+			"--adapter",
+			"caddyfile",
+		);
+		const site = Object.values(JSON.parse(adapted).apps.http.servers)
+			.flatMap((server) => server.routes)
+			.find((route) => route.match?.some((match) => match.host?.includes(host)));
+		assert.ok(site, `${mode}.caddy has no site for ${host}`);
+		return JSON.stringify(site);
+	};
+
 	describe("the MCP site in the certificate modes", () => {
 		for (const mode of ["acme", "internal", "tailscale"]) {
 			it(`${mode}.caddy gives the MCP host a site of its own, streamed unbuffered`, () => {
-				const adapted = run(
-					"run",
-					"--rm",
-					"-e",
-					`PUBLIC_ORIGIN=https://${MAIN_HOST}`,
-					"-e",
-					`MCP_PUBLIC_ORIGIN=https://${MCP_HOST}`,
-					"-v",
-					`${CADDY_DIR}:/etc/caddy:ro`,
-					IMAGE,
-					"caddy",
-					"adapt",
-					"--config",
-					`/etc/caddy/${mode}.caddy`,
-					"--adapter",
-					"caddyfile",
-				);
-				const config = JSON.parse(adapted);
-				const routes = Object.values(config.apps.http.servers).flatMap(
-					(server) => server.routes,
-				);
-				const mcp = routes.find((route) =>
-					route.match?.some((match) => match.host?.includes(MCP_HOST)),
-				);
-				assert.ok(mcp, `${mode}.caddy has no route for ${MCP_HOST}`);
-				assert.match(JSON.stringify(mcp), /"flush_interval":-1/);
-				assert.match(JSON.stringify(mcp), /"dial":"mcp:8080"/);
+				const site = mcpRouteOf(mode, MCP_HOST, `https://${MCP_HOST}`);
+				assert.match(site, /"flush_interval":-1/);
+				assert.match(site, /"dial":"mcp:8080"/);
+			});
+
+			it(`${mode}.caddy serves it on the instance's address without one`, () => {
+				const site = mcpRouteOf(mode, MAIN_HOST, "http://mcp.invalid");
+				assert.match(site, /"dial":"mcp:8080"/);
 			});
 		}
 	});

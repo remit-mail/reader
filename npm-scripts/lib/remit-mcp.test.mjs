@@ -1,4 +1,4 @@
-// `remit mcp enable <origin>` and `remit mcp disable` (remit-mail/remit#1342):
+// `remit mcp enable [origin]` and `remit mcp disable` (remit-mail/remit#1342):
 // the two .env values and the compose profile that turn the connector on, driven
 // against the docker stand-in the other wrapper suites use.
 import assert from "node:assert/strict";
@@ -136,11 +136,45 @@ describe("remit mcp enable", () => {
 	});
 });
 
+describe("remit mcp enable without an origin", () => {
+	const box = sandbox(DEPLOYMENT);
+	const result = box.run(["mcp", "enable"]);
+
+	it("turns the connector on at the instance's own address", () => {
+		assert.equal(result.status, 0, result.stderr);
+		assert.equal(box.value("COMPOSE_PROFILES"), "${TLS_MODE:-},mcp");
+		assert.match(box.value("MCP_AUTH_SECRET") ?? "", /^[0-9a-f]{64}$/);
+		assert.match(result.stdout, /https:\/\/mail\.example\.test\/mcp/);
+	});
+
+	it("leaves the origin unset, so it follows PUBLIC_ORIGIN", () => {
+		assert.equal(box.value("MCP_PUBLIC_ORIGIN"), "");
+	});
+
+	it("does the same for the instance's own origin", () => {
+		const named = sandbox(DEPLOYMENT);
+		assert.equal(
+			named.run(["mcp", "enable", "https://mail.example.test/"]).status,
+			0,
+		);
+		assert.equal(named.value("MCP_PUBLIC_ORIGIN"), "");
+	});
+
+	it("says that clients at an earlier address have to connect again", () => {
+		const moved = sandbox(DEPLOYMENT);
+		moved.run(["mcp", "enable", "https://mcp.example.test"]);
+		assert.match(
+			moved.run(["mcp", "enable"]).stdout,
+			/It was at https:\/\/mcp\.example\.test\. .* connect again/,
+		);
+	});
+});
+
 describe("remit mcp enable refuses", () => {
 	for (const [what, origin] of [
 		["a path", "https://mcp.example.test/mcp"],
 		["no scheme", "mcp.example.test"],
-		["the instance's own origin", "https://mail.example.test"],
+		["nothing in it", ""],
 		["plain http on an https deployment", "http://mcp.example.test"],
 	]) {
 		it(`an origin with ${what}, changing nothing`, () => {

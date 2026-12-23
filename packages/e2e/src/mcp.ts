@@ -52,11 +52,11 @@ const compose = (...args: string[]): void => {
 };
 
 /**
- * Turn the connector on: the origin Caddy routes and the profile that starts the
- * container, both in .env, then the same `up` a restart runs. Returns what puts
- * the stack back.
+ * Turn the connector on: the profile that starts the container, and an origin
+ * when it gets one of its own, both in .env, then the same `up` a restart runs.
+ * Returns what puts the stack back.
  */
-export const enableMcpProfile = (origin: string): (() => void) => {
+export const enableMcpProfile = (origin = ""): (() => void) => {
 	const before = readFileSync(envFile, "utf8");
 	writeFileSync(
 		envFile,
