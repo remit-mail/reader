@@ -12,8 +12,6 @@ import {
 } from "parse5";
 import { escapeHtml, splitLines, textToHtml } from "./text-html.js";
 
-export { textToHtml };
-
 type Node = DefaultTreeAdapterTypes.Node;
 type Element = DefaultTreeAdapterTypes.Element;
 
