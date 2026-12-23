@@ -108,6 +108,7 @@ const openWorld = async () => {
 		return new OutboxQueueService({
 			outboxMessageService,
 			outboxAttachmentService: attachments,
+			outboxSchedulingPartService: repos.outboxSchedulingPart,
 			accountService: repos.account,
 			queue: {
 				kind: "Standard",
@@ -297,6 +298,24 @@ describe("a job that was ordered on a row that has changed since", () => {
 
 		assert.equal(w.mails(), 0);
 		assert.equal((await w.row())?.status, OutboxMessageStatus.draft);
+	});
+
+	it("does not send from the first account when From changed after a stop", async () => {
+		const outboxMessageId = await stoppedAfterItsJob();
+		const moved = await w
+			.service()
+			.updateDraft(ACCOUNT_CONFIG_ID, outboxMessageId, {
+				sender: { accountId: "acc-2", fromAddress: "carol@example.com" },
+			});
+
+		await w.deliver();
+
+		assert.equal(w.mails(), 0);
+		const row = await w.repos.outboxMessage.get(
+			ACCOUNT_CONFIG_ID,
+			moved.outboxMessageId,
+		);
+		assert.equal(row.status, OutboxMessageStatus.draft);
 	});
 
 	it("does not send what the person was told could not be sent", async () => {
