@@ -148,7 +148,8 @@ describe("MessageBulkOperations_notSpam never-spam back-apply (#1553)", () => {
 		const client = {
 			queues: { accountFanout },
 			message: {
-				get: async (messageId: string) => ({ messageId, mailboxId: "junk-1" }),
+				get: async (messageIds: string[]) =>
+					messageIds.map((messageId) => ({ messageId, mailboxId: "junk-1" })),
 			},
 			account: {
 				listAllByAccountConfig: async () => [{ accountId: "acc-1" }],
