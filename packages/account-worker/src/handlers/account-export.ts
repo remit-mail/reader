@@ -3,10 +3,7 @@ import { PassThrough, type Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import { base36uuid } from "@remit/data-ports/id";
 import type { Logger } from "@remit/logger";
-import {
-	buildExportArchiveKey,
-	type StorageService,
-} from "@remit/storage-service";
+import type { StorageService } from "@remit/storage-service";
 import type { ZipArchive } from "archiver";
 import type { CascadeServices } from "../cascade.js";
 import type { AccountExportEvent } from "../events.js";
@@ -165,73 +162,20 @@ export const processAccountExport = async (
 		"Export processing started",
 	);
 
-	// `Ready` can be stored while its answer gets lost, so this asks whether the
-	// request points at the archive before it takes the archive away.
-	const removeArchive = async (): Promise<void> => {
-		const { objectKey } = await accountExportRequestService.get(
-			accountExportRequestId,
-		);
-		if (objectKey === buildExportArchiveKey(accountConfigId, archiveId)) return;
-		await storageService.deleteExportArchive(accountConfigId, archiveId);
-	};
+	const removeArchive = (): Promise<void> =>
+		storageService.deleteExportArchive(accountConfigId, archiveId);
 
-	try {
-		const { objectKey, entryCount } = await writeArchive(
-			(archive, signal) =>
-				appendMessageBodies(
-					archive,
-					accountConfigId,
-					services,
-					storageService,
-					signal,
-					log,
-				),
-			(archive) =>
-				storageService.storeExportArchiveStream(
-					accountConfigId,
-					archiveId,
-					archive,
-				),
-		);
-
-		// Delete-me sets deletedAt before it queues the erase, so a config that
-		// is gone or deleting now means this archive would outlive the account.
-		if (!(await accountConfigLive(services, accountConfigId))) {
-			await storageService.deleteExportArchive(accountConfigId, archiveId);
-			log.info(
-				{ accountConfigId, accountExportRequestId },
-				"Account config deleted during export; archive removed",
-			);
-			return;
-		}
-
-		const expiresAt = Date.now() + THIRTY_DAYS_MILLIS;
-
-		const finished = await accountExportRequestService.update(
-			accountExportRequestId,
-			{ state: "Ready", objectKey, expiresAt },
-		);
-		if (finished.objectKey !== objectKey) {
-			await storageService.deleteExportArchive(accountConfigId, archiveId);
-			log.info(
-				{ accountConfigId, accountExportRequestId },
-				"Another run finished this export first; archive removed",
-			);
-			return;
-		}
-
-		log.info(
-			{ accountConfigId, accountExportRequestId, entryCount },
-			"Export ready",
-		);
-	} catch (error) {
+	const fail = async (
+		error: unknown,
+		remove: () => Promise<void>,
+	): Promise<never> => {
 		const faults: unknown[] = [error];
 		const noteFault = (fault: unknown): void => {
 			faults.push(fault);
 		};
 		// One after the other, so a full disk has room for the row again, and the
-		// row is written whether or not the half archive could be removed.
-		await removeArchive().catch(noteFault);
+		// row is written whether or not the archive could be removed.
+		await remove().catch(noteFault);
 		await accountExportRequestService
 			.update(accountExportRequestId, {
 				state: "Failed",
@@ -245,5 +189,66 @@ export const processAccountExport = async (
 			);
 		}
 		throw error;
+	};
+
+	const { objectKey, entryCount } = await writeArchive(
+		(archive, signal) =>
+			appendMessageBodies(
+				archive,
+				accountConfigId,
+				services,
+				storageService,
+				signal,
+				log,
+			),
+		(archive) =>
+			storageService.storeExportArchiveStream(
+				accountConfigId,
+				archiveId,
+				archive,
+			),
+	).catch((error) => fail(error, removeArchive));
+
+	// Delete-me sets deletedAt before it queues the erase, so a config that
+	// is gone or deleting now means this archive would outlive the account.
+	const live = await accountConfigLive(services, accountConfigId).catch(
+		(error) => fail(error, removeArchive),
+	);
+	if (!live) {
+		await removeArchive();
+		log.info(
+			{ accountConfigId, accountExportRequestId },
+			"Account config deleted during export; archive removed",
+		);
+		return;
 	}
+
+	// `Ready` can be stored while its answer gets lost. From here on the request
+	// may point at the archive, so only a read of it allows the removal.
+	const removeUnlessStored = async (): Promise<void> => {
+		const request = await accountExportRequestService.get(
+			accountExportRequestId,
+		);
+		if (request.objectKey !== objectKey) await removeArchive();
+	};
+	const finished = await accountExportRequestService
+		.update(accountExportRequestId, {
+			state: "Ready",
+			objectKey,
+			expiresAt: Date.now() + THIRTY_DAYS_MILLIS,
+		})
+		.catch((error) => fail(error, removeUnlessStored));
+	if (finished.objectKey !== objectKey) {
+		await removeArchive();
+		log.info(
+			{ accountConfigId, accountExportRequestId },
+			"Another run finished this export first; archive removed",
+		);
+		return;
+	}
+
+	log.info(
+		{ accountConfigId, accountExportRequestId, entryCount },
+		"Export ready",
+	);
 };

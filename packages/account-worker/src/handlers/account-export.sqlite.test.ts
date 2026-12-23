@@ -1,6 +1,13 @@
 import assert from "node:assert/strict";
 import { randomBytes } from "node:crypto";
-import { mkdir, mkdtemp, readdir, symlink, truncate } from "node:fs/promises";
+import {
+	mkdir,
+	mkdtemp,
+	readdir,
+	symlink,
+	truncate,
+	unlink,
+} from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { after, before, describe, it, type TestContext } from "node:test";
@@ -445,6 +452,29 @@ describe("processAccountExport over SQLite repositories and filesystem storage",
 		assert.deepEqual(await archivesOf(event), [objectKey]);
 	});
 
+	it("removes its half archive when the database goes away while it copies", async () => {
+		const event = { type: "AccountExport" as const, ...(await seedTenant()) };
+		await cutBodyShort(event, 1);
+		const rename = (from: string, to: string) =>
+			databases.app.run(sql.raw(`ALTER TABLE ${from} RENAME TO ${to}`));
+		const cut = trackingOpenBodies(storage, async () => {
+			await rename("account_export_request", "unreachable");
+		});
+
+		const error = await run(event, cut.storage)
+			.then(
+				() => assert.fail("the copy did not fail"),
+				(reason) => reason,
+			)
+			.finally(() => rename("unreachable", "account_export_request"));
+
+		assert.deepEqual(await archivesOf(event), []);
+		const [first, row, ...rest] = error.errors;
+		assert.equal(first.message, "unexpected end of file");
+		assert.match(row.cause.message, /no such table/);
+		assert.deepEqual(rest, []);
+	});
+
 	for (const state of ["Processing", "Failed"] as const) {
 		it(`makes the copy when an earlier run left it ${state}`, async () => {
 			const event = { type: "AccountExport" as const, ...(await seedTenant()) };
@@ -484,6 +514,33 @@ describe("processAccountExport over SQLite repositories and filesystem storage",
 				assert.deepEqual(await archivesOf(event), [ready?.objectKey]);
 			});
 		}
+
+		it("throws only the removal when the slower run can't remove its archive", async () => {
+			const event = { type: "AccountExport" as const, ...(await seedTenant()) };
+			let ready: Awaited<ReturnType<typeof requestOf>> | undefined;
+			const slow = trackingOpenBodies(storage, async () => {
+				await run(event);
+				ready = await requestOf(event);
+			});
+
+			await assert.rejects(
+				run(event, {
+					...slow.storage,
+					storeExportArchiveStream: async (...args) => {
+						const key = await storage.storeExportArchiveStream(...args);
+						const path = join(directory, "storage", key);
+						await unlink(path);
+						await mkdir(path);
+						return key;
+					},
+				}),
+				{ code: "ERR_FS_EISDIR" },
+			);
+
+			assert.equal(ready?.state, "Ready");
+			assert.deepEqual(await requestOf(event), ready);
+			assert.ok((await archivesOf(event)).includes(ready?.objectKey ?? ""));
+		});
 
 		it("finishes the copy when the other run fails first", async () => {
 			const event = { type: "AccountExport" as const, ...(await seedTenant()) };
