@@ -505,6 +505,36 @@ describe("single dates", () => {
 		);
 	});
 
+	it("sends a left-out date that another one was before the series moved", async () => {
+		const later = {
+			DTSTART: at("20261208T090000"),
+			DTEND: at("20261208T093000"),
+		};
+		// Kept apart by the provider, or still listed at its old time.
+		for (const EXDATE of ["", at("20261209T090000")]) {
+			assert.deepEqual(
+				await compare(
+					{ ...SERIES, RRULE: ":FREQ=DAILY", EXDATE: at("20261209T090000") },
+					{ ...later, EXDATE: at("20261209T090000,20261210T090000") },
+					{ ...later, EXDATE },
+				),
+				{ Start: "Landed", End: "Landed", RecurrenceRule: "Send" },
+			);
+		}
+	});
+
+	it("sends a left-out date in a zone nobody knows", async () => {
+		const office = (times: string) => `;TZID=W. Europe Standard Time:${times}`;
+		const base = {
+			...SERIES,
+			DTSTART: office("20261207T090000"),
+			DTEND: office("20261207T093000"),
+			EXDATE: office("20261214T090000"),
+		};
+		const mine = { EXDATE: office("20261214T090000,20261221T090000") };
+		assert.deepEqual(await compare(base, mine, {}), { RecurrenceRule: "Send" });
+	});
+
 	it("sends a date the person left out", async () => {
 		assert.deepEqual(await compare(SERIES, first, {}), {
 			RecurrenceRule: "Send",
