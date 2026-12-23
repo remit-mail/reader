@@ -193,7 +193,10 @@ export class Calendar {
 
 	delete(eventId: string, write?: Write) {
 		const part = this.#find(eventId);
-		if (write) this.#guard(part, write);
+		if (write) {
+			only(write.query, ["sendUpdates"]);
+			this.#guard(part, write);
+		}
 		const before = this.#shown(part);
 		if (!isLive(before)) {
 			throw new ApiError(410, "deleted", "Resource has been deleted");

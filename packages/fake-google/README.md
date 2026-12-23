@@ -35,6 +35,9 @@ const google = connectFakeGoogle(origin);
 await google.failNext({ method: "PATCH", with: "LoseAnswer" });
 ```
 
+For Vitest tests that run inside a Worker, start the server in `globalSetup` and
+hand its address over with `provide` and `inject`.
+
 Point the code under test at these addresses:
 
 | Google | Here |
