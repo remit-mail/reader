@@ -279,6 +279,18 @@ export class MailSyncOffError extends BadRequestError {
 }
 
 /**
+ * The person removed the mailbox while a sync of it was running, so the sync must
+ * store nothing more: its clean-up may be over, and would not find it.
+ */
+export class MailboxRemovedError extends Error {
+	override name = "MailboxRemovedError";
+
+	constructor(accountId: string) {
+		super(`Account ${accountId} was removed while it was syncing`);
+	}
+}
+
+/**
  * The holder of a mailbox lock renewed after its lease lapsed and another
  * holder took the lock, so it must stop before it writes beside that holder.
  */

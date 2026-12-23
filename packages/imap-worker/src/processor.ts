@@ -1,3 +1,4 @@
+import { MailboxRemovedError } from "@remit/data-ports/errors";
 import type { DeliveryLimit, ProcessContext } from "./context.js";
 import type { WorkerEvent } from "./events.js";
 import { handleAppendSentMessage } from "./handlers/append-sent-message.js";
@@ -12,6 +13,8 @@ import { handlePlacementMovePush } from "./handlers/placement-move-push.js";
 import { syncMailboxes } from "./handlers/sync-mailboxes.js";
 import { syncMessageBody } from "./handlers/sync-message-body.js";
 import { syncMessages } from "./handlers/sync-messages.js";
+
+type AccountEvent = Exclude<WorkerEvent, { type: "DELETE_ACCOUNT_OBJECTS" }>;
 
 export const processEvent = async (
 	event: WorkerEvent,
@@ -32,6 +35,23 @@ export const processEvent = async (
 		);
 		return;
 	}
+	await handleEvent(event, ctx, receiveCount, deliveryLimit).catch(
+		(error: unknown) => {
+			if (!(error instanceof MailboxRemovedError)) throw error;
+			ctx.log.warn(
+				{ accountId: event.accountId, eventType: event.type },
+				"Stopped a sync: its account was removed while it ran",
+			);
+		},
+	);
+};
+
+const handleEvent = async (
+	event: AccountEvent,
+	ctx: ProcessContext,
+	receiveCount: number,
+	deliveryLimit: DeliveryLimit,
+): Promise<void> => {
 	switch (event.type) {
 		case "SYNC_MAILBOXES":
 			return syncMailboxes(event, ctx);

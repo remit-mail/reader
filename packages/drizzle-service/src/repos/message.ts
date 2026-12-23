@@ -78,7 +78,7 @@ import {
 	toRawMessageStorageItem,
 } from "./mappers.js";
 import type { MessageObjects } from "./message-objects.js";
-import { sightedMailStatements } from "./sighted-mail.js";
+import { insertWhere, sightedMailStatements } from "./sighted-mail.js";
 
 type DB = RepositoryDb;
 
@@ -735,9 +735,20 @@ export class DrizzleMessageRepository implements IMessageRepository {
 
 	async setSearchText(messageId: string, text: string): Promise<void> {
 		const now = Date.now();
+		// From the message's own row: a text without one is led to by nothing.
 		await this.db
 			.insert(messageSearchTextTable)
-			.values({ messageId, text, createdAt: now, updatedAt: now })
+			.select(
+				this.db
+					.select({
+						messageId: messageTable.messageId,
+						text: sql<string>`${text}`.as("text"),
+						createdAt: sql<number>`${now}`.as("created_at"),
+						updatedAt: sql<number>`${now}`.as("updated_at"),
+					})
+					.from(messageTable)
+					.where(eq(messageTable.messageId, messageId)),
+			)
 			.onConflictDoUpdate({
 				target: messageSearchTextTable.messageId,
 				set: { text, updatedAt: now },
@@ -1410,6 +1421,14 @@ export class DrizzleMessageRepository implements IMessageRepository {
 				),
 			);
 		const standsHere = exists(row);
+		// A folder goes with its mail when a person removes it or its account, and
+		// nothing would find a mail that a running sync put in it after that.
+		const folderIsHere = exists(
+			this.db
+				.select({ mailboxId: mailboxTable.mailboxId })
+				.from(mailboxTable)
+				.where(eq(mailboxTable.mailboxId, mailboxId)),
+		);
 		const listings =
 			claim.kind === "Move"
 				? await this.db
@@ -1421,10 +1440,12 @@ export class DrizzleMessageRepository implements IMessageRepository {
 		const claims: SqliteBatchItem[] = [];
 		if (claim.kind === "Create") {
 			claims.push(
-				this.db
-					.insert(messageTable)
-					.values(this.rowOf(message))
-					.onConflictDoNothing({ target: messageTable.messageId }),
+				insertWhere(
+					this.db,
+					messageTable,
+					[this.rowOf(message)],
+					folderIsHere,
+				).onConflictDoNothing({ target: messageTable.messageId }),
 			);
 		}
 		if (claim.kind === "Move") {

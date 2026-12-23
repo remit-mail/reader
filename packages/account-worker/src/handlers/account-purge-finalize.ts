@@ -171,13 +171,16 @@ const processPurgeContainer = async (
 	// Step 2: the mail no `subtrees` batch deleted: one that failed or has yet to
 	// run, and what a running sync stored after the fanout read the manifest.
 	const mailboxes = await services.mailboxService.listAllByAccount(accountId);
-	for (const { mailboxId } of mailboxes) {
-		let items = await mailLeftIn(accountConfigId, mailboxId, services);
-		while (items.length > 0) {
-			await deletePurgedMail(event, items, log, deps);
-			items = await mailLeftIn(accountConfigId, mailboxId, services);
+	const deleteMailLeft = async (): Promise<void> => {
+		for (const { mailboxId } of mailboxes) {
+			let items = await mailLeftIn(accountConfigId, mailboxId, services);
+			while (items.length > 0) {
+				await deletePurgedMail(event, items, log, deps);
+				items = await mailLeftIn(accountConfigId, mailboxId, services);
+			}
 		}
-	}
+	};
+	await deleteMailLeft();
 
 	// Step 3: container rows — mailboxes, outbox, locks. Address is
 	// tenant-shared and never deleted on a per-account purge.
@@ -204,6 +207,8 @@ const processPurgeContainer = async (
 		});
 	}
 	await capabilities.cascadeDelete(entities, log);
+	// A running sync could store until its folder was gone, and not after that.
+	await deleteMailLeft();
 
 	// Step 4: storage prefix cleanup scoped to this account only. The steps above
 	// can take long, and a second delivery can have ended the purge meanwhile. The

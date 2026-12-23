@@ -79,6 +79,7 @@ const syncInOrder = async (
 		repos.threadMessage,
 		new SyncWarningService(repos.syncWarning),
 		{} as never,
+		async () => {},
 	);
 	const save = (
 		service as unknown as {

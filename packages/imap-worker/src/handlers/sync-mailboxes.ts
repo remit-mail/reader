@@ -12,6 +12,7 @@ import type {
 	IMessageFlagPushRepository,
 	MailboxItem,
 } from "@remit/data-ports";
+import { MailboxRemovedError } from "@remit/data-ports/errors";
 import type { CanonicalMailboxRoleValue } from "@remit/data-ports/folder-role";
 import { SyncPhase } from "@remit/domain-enums";
 import type { Logger } from "@remit/logger";
@@ -26,9 +27,11 @@ import {
 } from "@remit/mailbox-service";
 import pMap from "p-map";
 import {
+	assertNotRemoved,
 	isAccountDeleted,
 	isMailSyncDisabled,
 	isUnsyncableHost,
+	stopWhenRemoved,
 } from "../account-check.js";
 import type { ConnectionPool } from "../connection-pool.js";
 import type { ProcessContext } from "../context.js";
@@ -142,6 +145,7 @@ export const syncMailboxes = async (
 					ctx.config.mailboxFreshnessMs,
 				);
 			} catch (err) {
+				if (err instanceof MailboxRemovedError) throw err;
 				const message = err instanceof Error ? err.message : String(err);
 				await accountService.update(accountId, {
 					syncPhase: SyncPhase.error,
@@ -208,10 +212,14 @@ const syncMailboxesForAccount = async (
 			{ accountId },
 			connection,
 			repairMailboxIds,
+			stopWhenRemoved(accountService, account),
 		);
 	})().finally(() => borrowed.release());
 
-	await accountService.update(accountId, { lastSyncAt: Date.now() });
+	assertNotRemoved(
+		account,
+		await accountService.update(accountId, { lastSyncAt: Date.now() }),
+	);
 
 	log.info({ result }, "Mailbox sync complete");
 
