@@ -1,4 +1,3 @@
-import { createHash } from "node:crypto";
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import {
 	BulkMessageInputSchema,
@@ -7,10 +6,12 @@ import {
 import { MessageStatus } from "@remit/domain-enums";
 import {
 	accept,
+	confirmationOf,
 	invalid,
 	ownedAccount,
 	ownedMessagesByAccount,
 	requireTrashMailbox,
+	TrashChangedError,
 } from "@remit/mailbox-service";
 import { z } from "zod";
 import type { McpDeps } from "./deps.js";
@@ -40,24 +41,16 @@ const confirmationInput = z
 		"The confirmation from the first call. Send it only after the user agreed to the question that came with it.",
 	);
 
-/**
- * Stands for exactly these messages, so that a yes about three messages never
- * erases three others.
- */
-const confirmationOf = (messageIds: readonly string[]): string => {
-	const hash = createHash("sha256").update([...messageIds].sort().join(" "));
-	return `${messageIds.length}-${hash.digest("hex").slice(0, 16)}`;
-};
-
 const ask = (
 	title: string,
 	place: string,
-	messageIds: readonly string[],
+	messageCount: number,
+	confirmation: string,
 	staleConfirmation: string | undefined,
 ) => ({
 	erased: 0,
-	question: `${title} ${plural(messageIds.length, "message", "messages")} in ${place} ${messageIds.length === 1 ? "is" : "are"} erased from the mail server and cannot be restored.`,
-	confirmation: confirmationOf(messageIds),
+	question: `${title} ${plural(messageCount, "message", "messages")} in ${place} ${messageCount === 1 ? "is" : "are"} erased from the mail server and cannot be restored.`,
+	confirmation,
 	message: `${staleConfirmation ? "The confirmation was for other messages than the ones there now, so nothing was erased." : "Nothing is erased yet."} Put the question to the user. Only when they agree, call this tool again with the same arguments and this confirmation.`,
 });
 
@@ -99,30 +92,45 @@ export const registerEraseTools = (
 				.then((account) => ownedAccount(account, accountConfigId, "act"))
 				.catch(notFound);
 			if (!owned.ok) return refused(owned.refusal);
-			const { trashMailboxId, messageIds, arrivingCount } =
-				await client.messageMove.trashContents(accountId);
-			const place = await placeOf(accountId, trashMailboxId);
+			const emptied =
+				confirmation === undefined
+					? undefined
+					: await client.messageMove
+							.emptyTrash(accountConfigId, accountId, confirmation)
+							.catch((error: unknown) => {
+								if (error instanceof TrashChangedError) return undefined;
+								throw error;
+							});
+			const contents = await client.messageMove.trashContents(accountId);
 			const arriving =
-				arrivingCount > 0 ? { stillArriving: arrivingCount } : {};
-			if (messageIds.length === 0) {
+				contents.arrivingCount > 0
+					? { stillArriving: contents.arrivingCount }
+					: {};
+			if (emptied) {
+				return asJson({
+					erased: emptied.deletedCount,
+					message: ERASING,
+					...arriving,
+				});
+			}
+			const place = await placeOf(accountId, contents.trashMailboxId);
+			if (contents.messageCount === 0) {
 				return asJson({
 					erased: 0,
 					message: `There is nothing to erase in ${place}.`,
 					...arriving,
 				});
 			}
-			if (confirmation !== confirmationOf(messageIds)) {
-				return asJson({
-					...ask("Empty Trash?", place, messageIds, confirmation),
-					...arriving,
-				});
-			}
-			const { deletedCount } = await client.messageMove.emptyTrash(
-				accountConfigId,
-				accountId,
-				messageIds,
-			);
-			return asJson({ erased: deletedCount, message: ERASING, ...arriving });
+			return asJson({
+				...ask(
+					"Empty Trash?",
+					place,
+					contents.messageCount,
+					contents.confirmation,
+					confirmation,
+				),
+				...arriving,
+			});
 		},
 	);
 
@@ -188,9 +196,16 @@ export const registerEraseTools = (
 				accountConfigId,
 				inTrash,
 			);
-			if (confirmation !== confirmationOf(inTrash)) {
+			const expected = confirmationOf(inTrash);
+			if (confirmation !== expected) {
 				return asJson({
-					...ask("Permanently delete?", place, inTrash, confirmation),
+					...ask(
+						"Permanently delete?",
+						place,
+						inTrash.length,
+						expected,
+						confirmation,
+					),
 					messages: inTrash.map((id) => ({
 						...refOf(id),
 						subject: rowOf(id)?.subject,
