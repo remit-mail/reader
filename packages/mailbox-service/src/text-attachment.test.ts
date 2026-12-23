@@ -30,9 +30,7 @@ const mixed = (...leaves: Leaf[]): { source: string; structure: MimeNode } => ({
 			"--b",
 			`Content-Type: ${leaf.type}; charset=${leaf.charset ?? "utf-8"}${leaf.filename ? `; name="${leaf.filename}"` : ""}`,
 			"Content-Transfer-Encoding: base64",
-			...(leaf.disposition
-				? [`Content-Disposition: ${leaf.disposition}`]
-				: []),
+			...(leaf.disposition ? [`Content-Disposition: ${leaf.disposition}`] : []),
 			"",
 			Buffer.from(leaf.content).toString("base64"),
 		]),
@@ -46,7 +44,7 @@ const mixed = (...leaves: Leaf[]): { source: string; structure: MimeNode } => ({
 			type: leaf.type,
 			size: leaf.content.length,
 			disposition: leaf.disposition,
-			parameters: leaf.filename ? { name: leaf.filename } : {},
+			parameters: leaf.filename ? { name: leaf.filename } : undefined,
 		})),
 	},
 });

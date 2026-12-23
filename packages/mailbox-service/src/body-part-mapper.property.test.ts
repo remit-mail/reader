@@ -112,7 +112,8 @@ describe("body-part-mapper property: random MIME trees", () => {
 			for (const [index, leaf] of bodyParts
 				.filter((part) => !part.isMultipart)
 				.entries()) {
-				if (leaf.disposition !== "attachment" || leaf.sizeOctets === 0) continue;
+				if (leaf.disposition !== "attachment" || leaf.sizeOctets === 0)
+					continue;
 				assert.equal(
 					pairs[index].content.toString("utf8"),
 					`leaf-${leaf.partPath}-${pairs[index].contentType}`,

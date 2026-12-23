@@ -101,8 +101,7 @@ describe("the text files a message does not call attachments", () => {
 			disposition?: string;
 			dispositionFilename?: string;
 		})[]
-	) =>
-		paths(inlineTextFiles(parts.map((p) => ({ isMultipart: false, ...p }))));
+	) => paths(inlineTextFiles(parts.map((p) => ({ isMultipart: false, ...p }))));
 
 	it("are the named ones beside the text", () => {
 		assert.deepEqual(

@@ -15,7 +15,6 @@ import {
 	resolveBodyReadMiss,
 } from "./message-read.js";
 import { SyncWarningService } from "./sync-warning.js";
-import type { ImapBodyStructure } from "./types.js";
 import { eml, FakeImapServer } from "./test-helpers/fake-imap.js";
 import {
 	arriveAt,
@@ -26,6 +25,7 @@ import {
 	silentLog,
 	spamConfigFor,
 } from "./test-helpers/test-store.js";
+import type { ImapBodyStructure } from "./types.js";
 
 let store: Store;
 let storage: StorageService;
