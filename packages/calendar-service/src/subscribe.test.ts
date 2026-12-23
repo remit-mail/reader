@@ -80,15 +80,7 @@ const writeFeed = async (
 ) => {
 	const split = await splitCalendarFeed(feed);
 	assert.ok(split.ok);
-	return writeCalendarFeed(
-		store,
-		{
-			accountConfigId: ACCOUNT_CONFIG_ID,
-			calendarId: collection.calendarId,
-		},
-		split.value,
-		now,
-	);
+	return writeCalendarFeed(store, collection, split.value, now);
 };
 
 describe("readSubscriptionUrl", () => {

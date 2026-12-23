@@ -214,5 +214,47 @@ export const calendarPutSuite = (open: OpenTestStores): void => {
 				1,
 			);
 		});
+
+		test("commits a feed only for the subscription that was read", async () => {
+			const subscription = await store.repos.calendarCollection.create({
+				accountConfigId: ACCOUNT_CONFIG_ID,
+				urlSegment: "subscribed",
+				displayName: "Subscribed",
+				source: "Subscribed",
+				subscriptionUrl: "https://calendar.example/feed.ics",
+				subscriptionEnabled: true,
+			});
+			const { accountConfigId, calendarId, createdAt } = subscription;
+			const put = await prepareCalendarObject(subscription, {
+				accountConfigId,
+				calendarId,
+				resourceName: "feed.ics",
+				icalData: RESOURCE,
+			});
+			assert.ok(put.ok);
+			const commitAsReadAt = (readCreatedAt: number) =>
+				store.commit([
+					{
+						kind: "RequireSubscription",
+						accountConfigId,
+						calendarId,
+						createdAt: readCreatedAt,
+					},
+					put.value,
+				]);
+			const stored = async () =>
+				(await store.repos.calendarObject.listByCalendar(calendarId)).length;
+
+			await assert.rejects(commitAsReadAt(createdAt - 1));
+			assert.equal(await stored(), 0);
+
+			await commitAsReadAt(createdAt);
+			assert.equal(await stored(), 1);
+
+			await store.repos.calendarCollection.update(accountConfigId, calendarId, {
+				subscriptionEnabled: false,
+			});
+			await assert.rejects(commitAsReadAt(createdAt));
+		});
 	});
 };
