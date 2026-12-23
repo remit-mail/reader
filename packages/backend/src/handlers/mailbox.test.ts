@@ -103,6 +103,7 @@ const folder = (over: Partial<MailboxItem> = {}): MailboxItem =>
 	}) as MailboxItem;
 
 interface DeleteWorld {
+	query?: Record<string, unknown>;
 	mailbox?: MailboxItem;
 	children?: MailboxItem[];
 	filters?: { name: string; actionMailboxId: string }[];
@@ -153,7 +154,7 @@ const callDelete = (
 				{
 					request: {
 						params: { accountId: ACCOUNT_ID, mailboxId: "mbx-1" },
-						query: {},
+						query: world.query ?? {},
 					},
 				} as unknown as Context,
 				caller(),
@@ -172,6 +173,13 @@ describe("MailboxDetailOperations_deleteMailbox — what it refuses (D4, D16)", 
 		});
 
 		await assert.rejects(run(), refusal(/inbox can't be deleted/));
+		assert.deepEqual(deleted, []);
+	});
+
+	it("refuses a confirmation of mail when the mail may not go", async () => {
+		const { run, deleted } = callDelete({ query: { confirmation: 3 } });
+
+		await assert.rejects(run(), refusal(/only an empty folder/));
 		assert.deepEqual(deleted, []);
 	});
 

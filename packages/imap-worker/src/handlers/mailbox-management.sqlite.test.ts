@@ -358,6 +358,40 @@ describe("deleting a folder", () => {
 		assert.ok(w.imap.hasFolder("Old"));
 	});
 
+	for (const { confirmedCount, isDeleted } of [
+		{ confirmedCount: 0, isDeleted: false },
+		{ confirmedCount: 1, isDeleted: false },
+		{ confirmedCount: 2, isDeleted: true },
+		{ confirmedCount: 3, isDeleted: false },
+	]) {
+		it(`${isDeleted ? "erases" : "keeps"} a folder with 2 messages on the server when ${confirmedCount} were confirmed`, async () => {
+			const w = await store.world();
+			const old = await w.folder("Old");
+			const listed = await w.message(old);
+			// Remit never loaded this one, so only the server can count it.
+			w.imap.deliver("Old", "<unloaded@example.com>");
+			await w.client.mailboxQueue.deleteMailbox(
+				old.mailboxId,
+				w.account.accountId,
+				{ requireEmpty: false, moveMailTo: null, confirmedCount },
+			);
+			const event = lastEvent(w, "MAILBOX_DELETE") as MailboxDeleteEvent;
+			assert.equal(event.requireEmpty, true, "an older worker keeps the mail");
+
+			await run(w, event);
+
+			assert.equal(w.imap.hasFolder("Old"), !isDeleted);
+			assert.equal(Boolean(await w.row(listed.messageId)), !isDeleted);
+			const kept = await mailbox(w, old.mailboxId);
+			assert.match(
+				kept?.syncFailureReason ?? "gone",
+				isDeleted
+					? /^gone$/
+					: new RegExp(`holds 2 messages .* not the ${confirmedCount} that`),
+			);
+		});
+	}
+
 	// Errors quote the folder's name, so a name that reads like "gone" must not
 	// count as the server saying so.
 	const emptinessChecks: Array<{
