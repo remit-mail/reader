@@ -171,20 +171,20 @@ const FAILED_BEFORE_SENDING =
 	"Something went wrong before this message could be sent, so it was not sent. Send it again.";
 
 /**
- * Settle a claim nobody holds any more. Only inside the message's turn: there a
- * row at `sending` means that its worker stopped, and only the person can find
- * out whether the message arrived.
+ * Settle a send that ended without a result. Only inside the message's turn:
+ * there a row at `sending` means that its worker stopped, and only the person
+ * can find out whether the message arrived.
  */
-const settleDeadClaim = async (
+const settleAsMaybeSent = async (
 	{ ports }: Pick<SendMessageContext, "ports">,
-	claim: OutboxMessageItem,
+	outbox: OutboxMessageItem,
 ): Promise<void> => {
-	await ports.outboxMessage.updateIfUnchanged(claim.accountConfigId, claim, {
+	await ports.outboxMessage.updateIfUnchanged(outbox.accountConfigId, outbox, {
 		status: OutboxMessageStatus.unfiled,
 		lastError: UNFILED_SEND_STOPPED,
 	});
 	log.warn(
-		{ outboxMessageId: claim.outboxMessageId },
+		{ outboxMessageId: outbox.outboxMessageId },
 		"Sending stopped without a result; the message may have been delivered",
 	);
 };
@@ -201,6 +201,10 @@ export const handleSendMessage = (
 /**
  * Settle the message of a job the queue gave up on. No other delivery comes, so
  * a message still waiting for one would wait for good.
+ *
+ * A job without `rowUpdatedAt` is from an older version. That one could put a
+ * message back to `queued` after an earlier delivery had got through, so there
+ * `queued` doesn't say that the message was not sent.
  */
 export const handleDeadSendMessage = (
 	event: SendMessageEvent,
@@ -212,11 +216,13 @@ export const handleDeadSendMessage = (
 			.get(event.accountId)
 			.catch(nullIfNotFound);
 		if (!account) return;
-		const outbox = await ports.outboxMessage
-			.get(account.accountConfigId, event.outboxMessageId)
-			.catch(nullIfNotFound);
-		if (outbox?.status === OutboxMessageStatus.sending) {
-			await settleDeadClaim(ctx, outbox);
+		const outbox = await readOrdered(event, account.accountConfigId, ports);
+		if (
+			outbox?.status === OutboxMessageStatus.sending ||
+			(outbox?.status === OutboxMessageStatus.queued &&
+				event.rowUpdatedAt === undefined)
+		) {
+			await settleAsMaybeSent(ctx, outbox);
 			return;
 		}
 		if (outbox?.status !== OutboxMessageStatus.queued) return;
@@ -231,6 +237,33 @@ export const handleDeadSendMessage = (
 		);
 	});
 
+/**
+ * The row as this job's order leaves it.
+ *
+ * Send puts the job on the queue first and writes `queued` second. So a delivery
+ * can come before that write, and the write never comes when the process stopped
+ * in between. While the row is still the one the job was ordered on, nothing has
+ * happened to the message since, and the worker writes `queued` itself. Any other
+ * write means that the order was carried out, or that the person changed their
+ * mind, and then only the status counts.
+ */
+const readOrdered = async (
+	{ outboxMessageId, rowUpdatedAt }: SendMessageEvent,
+	accountConfigId: string,
+	{ outboxMessage }: Pick<SmtpDataPorts, "outboxMessage">,
+): Promise<OutboxMessageItem | null> => {
+	const read = () =>
+		outboxMessage.get(accountConfigId, outboxMessageId).catch(nullIfNotFound);
+	const outbox = await read();
+	if (!outbox || outbox.updatedAt !== rowUpdatedAt) return outbox;
+	const queued = await outboxMessage.updateIfUnchanged(
+		accountConfigId,
+		outbox,
+		{ status: OutboxMessageStatus.queued, lastError: null },
+	);
+	return queued ?? read();
+};
+
 const sendQueued = async (
 	event: SendMessageEvent,
 	ctx: SendMessageContext,
@@ -244,19 +277,21 @@ const sendQueued = async (
 	// Load the account first: its accountConfigId scopes every outbox lookup and
 	// update. The worker's tenant comes from the account it loads by accountId,
 	// never off the outbox row it fetches.
-	const account = await ports.account.get(accountId);
+	const [account] = await ports.account.get([accountId]);
+	if (!account) {
+		log.info({ accountId }, "Account removed, dropping send event");
+		return;
+	}
 	const { accountConfigId } = account;
 
-	const outbox = await ports.outboxMessage
-		.get(accountConfigId, outboxMessageId)
-		.catch(nullIfNotFound);
+	const outbox = await readOrdered(event, accountConfigId, ports);
 	if (!outbox) {
 		log.info({ outboxMessageId }, "Outbox row is already gone, skipping");
 		return;
 	}
 
 	if (outbox.status === OutboxMessageStatus.sending) {
-		await settleDeadClaim(ctx, outbox);
+		await settleAsMaybeSent(ctx, outbox);
 		return;
 	}
 	// Only `queued` is an order to send. A row at `draft` is one the user pulled

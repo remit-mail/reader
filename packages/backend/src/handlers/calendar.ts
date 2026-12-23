@@ -144,6 +144,9 @@ const toCalendarResponse = (
 	subscriptionCheckedAt: item.subscriptionCheckedAt,
 	subscriptionFetchedAt: item.subscriptionFetchedAt,
 	subscriptionError: item.subscriptionError,
+	accountId: item.accountId,
+	remoteCalendarId: item.remoteCalendarId,
+	readOnly: item.readOnly,
 	createdAt: item.createdAt,
 	updatedAt: item.updatedAt,
 });
@@ -422,7 +425,8 @@ export const updateCalendarFor = async (
 	const patch = pickCalendarUpdate(body);
 	if (
 		patch.subscriptionEnabled !== undefined &&
-		current.value.source !== CalendarSource.Subscribed
+		current.value.source !== CalendarSource.Subscribed &&
+		current.value.source !== CalendarSource.Connected
 	) {
 		return refuseCalendar(
 			"NotSubscribed",
@@ -433,6 +437,14 @@ export const updateCalendarFor = async (
 		const timezone = readCollectionTimezone(patch.timezone);
 		if (!timezone.ok) return timezone;
 		patch.timezone = timezone.value;
+	}
+	// The next refresh reads the feed in full, whether it changed or not. The
+	// cursor of a connected calendar is its provider's, and stays.
+	if (
+		patch.subscriptionEnabled !== undefined &&
+		current.value.source === CalendarSource.Subscribed
+	) {
+		patch.syncCursor = "";
 	}
 	const rezone =
 		patch.timezone !== undefined && patch.timezone !== current.value.timezone;

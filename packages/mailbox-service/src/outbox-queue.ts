@@ -3,16 +3,19 @@ import type {
 	CreateOutboxSchedulingPartInput,
 	IAccountRepository,
 	IOutboxMessageRepository,
+	IOutboxSchedulingPartRepository,
 	OutboxMessageItem,
 	QueueProducer,
+	UpdateOutboxMessageInput,
 } from "@remit/data-ports";
 import {
 	BadRequestError,
 	ConflictError,
 	ForwardOriginalMissingError,
+	isNotFoundError,
 	MailSyncOffError,
 } from "@remit/data-ports/errors";
-import { bareMessageId } from "@remit/data-ports/id";
+import { bareMessageId, base36uuid } from "@remit/data-ports/id";
 import { AccountService, OutboxMessageStatus } from "@remit/domain-enums";
 import type { OutboxAttachmentService } from "./outbox-attachment.js";
 import { isOpenForWork } from "./outbox-status.js";
@@ -23,6 +26,8 @@ export interface SendMessageEvent {
 	timestamp: number;
 	accountId: string;
 	outboxMessageId: string;
+	/** The `updatedAt` of the row this job was ordered on. */
+	rowUpdatedAt: number;
 }
 
 export interface OutboxQueueLogger {
@@ -38,6 +43,7 @@ const noopLogger: OutboxQueueLogger = {
 export interface OutboxQueueConfig {
 	outboxMessageService: IOutboxMessageRepository;
 	outboxAttachmentService: OutboxAttachmentService;
+	outboxSchedulingPartService: Pick<IOutboxSchedulingPartRepository, "find">;
 	accountService: IAccountRepository;
 	queue: QueueProducer<SendMessageEvent>;
 	logger?: OutboxQueueLogger;
@@ -59,7 +65,16 @@ export interface CreateDraftInput {
 	missingOriginalId?: string;
 }
 
+interface Sender {
+	accountId: string;
+	fromAddress: string;
+}
+
 export interface UpdateDraftInput {
+	/** The account to send from, checked to be the caller's own. */
+	sender?: Sender;
+	/** The files the draft keeps; absent keeps them all. */
+	attachmentIds?: readonly string[];
 	toAddresses?: string[];
 	ccAddresses?: string[];
 	bccAddresses?: string[];
@@ -132,6 +147,15 @@ const ENQUEUE_FAILED_MESSAGE =
 const MOVED_WHILE_EDITING_MESSAGE =
 	"This message started sending while it was being edited, so the change was not saved. Open the Outbox to see where it stands.";
 
+const MOVED_WHILE_CHANGING_FROM_MESSAGE =
+	"This message was changed or sent somewhere else at the same moment, so nothing was saved. Try again.";
+
+const HANDED_TO_A_SEND_MESSAGE =
+	"This message was already handed to a send from the account it was saved with, and it may still be on its way. So its From can't change. Choose that account in From again.";
+
+const CALENDAR_SENDER_MESSAGE =
+	"This is a calendar message, and it can only go out from the account it was made with. Choose that account in From again.";
+
 const MAY_HAVE_ARRIVED_MESSAGE =
 	"This message may already have arrived, so it was not changed or sent again.";
 
@@ -162,8 +186,11 @@ const refuseIfItMayHaveArrived = (
 	);
 };
 
-const MOVED_WHILE_SENDING_MESSAGE =
-	"This message already left the queue and cannot be sent again. Open the Outbox to see where it stands.";
+const CHANGED_WHILE_SENDING_MESSAGE =
+	"This message was changed somewhere else at the same moment, so it was not sent. Send it again.";
+
+const GONE_WHILE_SENDING_MESSAGE =
+	"This message is no longer in the Outbox: it was sent, moved to another account or deleted. Look in Sent and in Drafts before you send it again.";
 
 /**
  * Where a row goes when the enqueue reports a failure — never `draft`, and
@@ -171,10 +198,10 @@ const MOVED_WHILE_SENDING_MESSAGE =
  *
  * A throw from `SendMessage` does not prove the broker refused the event. This
  * queue is not FIFO on the send path and carries no deduplication id, so a
- * timeout or a lost response leaves an event that may still be delivered. The
- * worker sends only a `queued` row, so it drops that event. `failed` says why
- * the message did not go out, and the user can edit and send it by hand (#933);
- * a `draft` would say nothing.
+ * timeout or a lost response leaves an event that may still be delivered. This
+ * write moves the row on from the one the event was ordered on, so the worker
+ * drops that event. `failed` says why the message did not go out, and the user
+ * can edit and send it by hand (#933); a `draft` would say nothing.
  *
  * `blocked` names a cause the enqueue did not change, so a row that came from
  * there goes back to it.
@@ -185,6 +212,15 @@ const settledStatusFor = (
 	priorStatus === OutboxMessageStatus.blocked
 		? OutboxMessageStatus.blocked
 		: OutboxMessageStatus.failed;
+
+/**
+ * What a new message says until its job is on the queue. A stop before that
+ * leaves it in the Outbox with its reason, where the person can send it.
+ */
+const NOT_HANDED_OVER = {
+	status: OutboxMessageStatus.failed,
+	lastError: ENQUEUE_FAILED_MESSAGE,
+} as const;
 
 const generateMessageId = (domain: string): string => {
 	const timestamp = Date.now();
@@ -201,6 +237,7 @@ const extractDomain = (email: string): string => {
 export class OutboxQueueService {
 	private outboxMessageService: IOutboxMessageRepository;
 	private outboxAttachmentService: OutboxAttachmentService;
+	private schedulingParts: OutboxQueueConfig["outboxSchedulingPartService"];
 	private accountService: IAccountRepository;
 	private queue: QueueProducer<SendMessageEvent>;
 	private log: OutboxQueueLogger;
@@ -208,6 +245,7 @@ export class OutboxQueueService {
 	constructor(config: OutboxQueueConfig) {
 		this.outboxMessageService = config.outboxMessageService;
 		this.outboxAttachmentService = config.outboxAttachmentService;
+		this.schedulingParts = config.outboxSchedulingPartService;
 		this.accountService = config.accountService;
 		this.queue = config.queue;
 		this.log = config.logger ?? noopLogger;
@@ -260,6 +298,31 @@ export class OutboxQueueService {
 		}
 		refuseIfItMayHaveArrived(existing, mayHaveArrived);
 
+		const edit: UpdateOutboxMessageInput = {
+			...(existing.status !== OutboxMessageStatus.draft && {
+				status: OutboxMessageStatus.draft,
+			}),
+			...(input.toAddresses !== undefined && {
+				toAddresses: input.toAddresses,
+			}),
+			...(input.ccAddresses !== undefined && {
+				ccAddresses: input.ccAddresses,
+			}),
+			...(input.bccAddresses !== undefined && {
+				bccAddresses: input.bccAddresses,
+			}),
+			...(input.subject !== undefined && { subject: input.subject }),
+			...(input.textBody !== undefined && { textBody: input.textBody }),
+			...(input.htmlBody !== undefined && { htmlBody: input.htmlBody }),
+			...(input.missingOriginalId !== undefined && {
+				missingOriginalId: input.missingOriginalId,
+			}),
+			...bareThreadingHeaders(input),
+		};
+		if (input.sender && input.sender.accountId !== existing.accountId) {
+			return this.moveDraft(existing, input.sender, edit, input.attachmentIds);
+		}
+
 		// Editing a settled failure returns the row to `draft`: it is no longer the
 		// message that failed, and the Outbox renders a `failed` row with its
 		// `lastError` — a failure reported against text that never went out. The
@@ -273,33 +336,60 @@ export class OutboxQueueService {
 			accountConfigId,
 			outboxMessageId,
 			existing.status,
-			{
-				...(existing.status !== OutboxMessageStatus.draft && {
-					status: OutboxMessageStatus.draft,
-				}),
-				...(input.toAddresses !== undefined && {
-					toAddresses: input.toAddresses,
-				}),
-				...(input.ccAddresses !== undefined && {
-					ccAddresses: input.ccAddresses,
-				}),
-				...(input.bccAddresses !== undefined && {
-					bccAddresses: input.bccAddresses,
-				}),
-				...(input.subject !== undefined && { subject: input.subject }),
-				...(input.textBody !== undefined && { textBody: input.textBody }),
-				...(input.htmlBody !== undefined && { htmlBody: input.htmlBody }),
-				...(input.missingOriginalId !== undefined && {
-					missingOriginalId: input.missingOriginalId,
-				}),
-				...bareThreadingHeaders(input),
-			},
+			edit,
 		);
 		if (!updated) throw new ConflictError(MOVED_WHILE_EDITING_MESSAGE);
 
 		this.log.info({ outboxMessageId }, "Updated draft outbox message");
 
 		return updated;
+	};
+
+	/**
+	 * A draft's id belongs to one account, so From changes by giving the draft a
+	 * new one. A link or an app that still holds the old id finds nothing, rather
+	 * than a message that now goes out from somewhere else.
+	 *
+	 * Only for a draft that was never handed to a send: an earlier send can still
+	 * deliver, and under a new id nothing would stop the draft from going out too.
+	 */
+	private moveDraft = async (
+		draft: OutboxMessageItem,
+		sender: Sender,
+		edit: UpdateOutboxMessageInput,
+		keepIds?: readonly string[],
+	): Promise<OutboxMessageItem> => {
+		if (await this.schedulingParts.find(draft.outboxMessageId)) {
+			throw new ConflictError(CALENDAR_SENDER_MESSAGE);
+		}
+		if (draft.lastError !== undefined) {
+			throw new ConflictError(HANDED_TO_A_SEND_MESSAGE);
+		}
+		const outboxMessageId = base36uuid();
+		const files = await this.outboxAttachmentService.copyFor(
+			draft,
+			{ accountId: sender.accountId, outboxMessageId },
+			keepIds,
+		);
+		const moved = await this.outboxMessageService.moveToAccount(
+			draft.accountConfigId,
+			draft.outboxMessageId,
+			{
+				...sender,
+				outboxMessageId,
+				messageIdValue: generateMessageId(extractDomain(sender.fromAddress)),
+				files,
+			},
+			edit,
+		);
+		if (!moved) throw new ConflictError(MOVED_WHILE_CHANGING_FROM_MESSAGE);
+
+		this.log.info(
+			{ from: draft.outboxMessageId, outboxMessageId },
+			"Moved draft outbox message to another account",
+		);
+
+		return moved;
 	};
 
 	private refuseWithoutMail = async (accountId: string): Promise<void> => {
@@ -345,54 +435,24 @@ export class OutboxQueueService {
 			);
 		}
 
-		// Conditional on the status this send was decided against, so two presses —
-		// or a press racing the worker — produce one queued row and one conflict
-		// rather than two events for the same message.
-		const updated = await this.outboxMessageService.updateIfStatus(
-			accountConfigId,
-			outboxMessageId,
-			existing.status,
-			{ status: OutboxMessageStatus.queued },
-		);
-		if (!updated) throw new ConflictError(MOVED_WHILE_SENDING_MESSAGE);
-
-		// A reservation made from another tab between the check above and the
-		// move to `queued` got past it; one made after the move is refused, so a
-		// second look now is the last word.
-		const lateUpload = await this.outboxAttachmentService.unfinishedUpload(
-			accountConfigId,
-			outboxMessageId,
-		);
-		if (lateUpload) {
-			await this.outboxMessageService.updateIfStatus(
-				accountConfigId,
-				outboxMessageId,
-				OutboxMessageStatus.queued,
-				{ status: existing.status },
-			);
-			throw new BadRequestError(
-				`"${lateUpload.filename}" has not finished uploading. Wait for it, or remove it, and send again.`,
-			);
+		await this.enqueueSend(existing);
+		const ordered = await this.markQueued(existing);
+		if (!ordered) throw new ConflictError(GONE_WHILE_SENDING_MESSAGE);
+		if (ordered.status === OutboxMessageStatus.draft) {
+			throw new ConflictError(CHANGED_WHILE_SENDING_MESSAGE);
 		}
-
-		// `queued` is a dead end for a row the queue never accepted: `send` takes
-		// draft, failed and blocked, `deleteDraft` those three plus unfiled, so a
-		// row parked at `queued` by a failed enqueue is neither sendable nor
-		// discardable (#845.8). Settle it and let the enqueue failure surface —
-		// the row stays reachable, the caller still hears no.
-		await this.enqueueSend(existing.accountId, outboxMessageId).catch(
-			async (error: unknown) => {
-				await this.settleUnqueued(accountConfigId, updated, existing.status);
-				throw error;
-			},
-		);
+		refuseIfItMayHaveArrived(ordered, mayHaveArrived);
 
 		this.log.info(
-			{ outboxMessageId, accountId: existing.accountId },
-			"Queued outbox message for sending",
+			{
+				outboxMessageId,
+				accountId: existing.accountId,
+				status: ordered.status,
+			},
+			"Ordered the send of an outbox message",
 		);
 
-		return updated;
+		return ordered;
 	};
 
 	createAndSend = async (
@@ -420,31 +480,17 @@ export class OutboxQueueService {
 			htmlBody: input.htmlBody,
 			...bareThreadingHeaders(input),
 			messageIdValue,
-			status: OutboxMessageStatus.queued,
+			...NOT_HANDED_OVER,
 		});
-
-		// Same dead end as in `send`: a row parked at `queued` by an enqueue that
-		// threw is neither sendable nor discardable (#845.8, #931, #936). This row
-		// is new, so there is no prior status — it settles at `failed`, carrying
-		// the reason, which keeps the composed text editable and sendable while
-		// staying outside the fence a landed event has to pass.
-		await this.enqueueSend(input.accountId, outbox.outboxMessageId).catch(
-			async (error: unknown) => {
-				await this.settleUnqueued(
-					input.accountConfigId,
-					outbox,
-					OutboxMessageStatus.failed,
-				);
-				throw error;
-			},
-		);
+		await this.enqueueSend(outbox);
+		const queued = await this.markNewQueued(outbox);
 
 		this.log.info(
 			{ outboxMessageId: outbox.outboxMessageId, accountId: input.accountId },
 			"Created and queued outbox message for sending",
 		);
 
-		return outbox;
+		return queued;
 	};
 
 	/**
@@ -452,7 +498,7 @@ export class OutboxQueueService {
 	 * a reply — with its `text/calendar` part.
 	 *
 	 * The row is the pending record and lands first. An enqueue that fails
-	 * settles it `failed` and answers with that row rather than throwing: the
+	 * leaves it `failed` and answers with that row rather than throwing: the
 	 * calendar write it follows is already committed, and the person needs the
 	 * failed send in front of them, with `send` as the retry, not an error that
 	 * hides which guests were reached.
@@ -472,29 +518,21 @@ export class OutboxQueueService {
 				subject: input.subject,
 				textBody: input.textBody,
 				messageIdValue: generateMessageId(domain),
-				status: OutboxMessageStatus.queued,
+				...NOT_HANDED_OVER,
 			},
 			schedulingPart,
 		);
-		const queued = await this.enqueueSend(
-			input.accountId,
-			outbox.outboxMessageId,
-		).then(
-			() => true,
-			async (error: unknown) => {
+		const refused = await this.enqueueSend(outbox).then(
+			() => false,
+			(error: unknown) => {
 				this.log.error(
 					{ outboxMessageId: outbox.outboxMessageId, error: String(error) },
-					"The queue refused a calendar scheduling message; settling it failed",
+					"The queue refused a calendar scheduling message",
 				);
-				await this.settleUnqueued(
-					input.accountConfigId,
-					outbox,
-					OutboxMessageStatus.failed,
-				);
-				return false;
+				return true;
 			},
 		);
-		if (queued) return outbox;
+		if (!refused) return this.markNewQueued(outbox);
 		return this.outboxMessageService.get(
 			input.accountConfigId,
 			outbox.outboxMessageId,
@@ -540,27 +578,97 @@ export class OutboxQueueService {
 	};
 
 	/**
-	 * Take a row back out of `queued` after the enqueue reported a failure.
+	 * Put the job of a message on the queue, while its row still says that the
+	 * message was not sent. docs/architecture/imap-mutations.md says why the job
+	 * goes first.
+	 */
+	private enqueueSend = async (read: OutboxMessageItem): Promise<void> => {
+		const { accountId, outboxMessageId } = read;
+		const event: SendMessageEvent = {
+			type: "SEND_MESSAGE",
+			eventId: randomUUID(),
+			timestamp: Date.now(),
+			accountId,
+			outboxMessageId,
+			rowUpdatedAt: read.updatedAt,
+		};
+
+		await this.queue.send({ body: event }).catch(async (error: unknown) => {
+			await this.settleUnqueued(read);
+			throw error;
+		});
+
+		this.log.info(
+			{ eventId: event.eventId, accountId, outboxMessageId },
+			"Enqueued SEND_MESSAGE event",
+		);
+	};
+
+	/**
+	 * Say `queued` on the row whose job is on the queue, and answer with where the
+	 * message stands.
 	 *
-	 * Conditional on the very write that queued it, because the event may have
+	 * The worker writes the same when its delivery comes first, and so does another
+	 * press on Send. Then this write does nothing, and the row says how far the
+	 * message got. Null when the row is gone.
+	 *
+	 * An error here is not the answer: the job is on the queue, so the message goes
+	 * out, and a caller that hears of a failure would send it a second time.
+	 */
+	private markQueued = async (
+		read: OutboxMessageItem,
+	): Promise<OutboxMessageItem | null> => {
+		const { accountConfigId, outboxMessageId } = read;
+		return this.outboxMessageService
+			.updateIfUnchanged(accountConfigId, read, {
+				status: OutboxMessageStatus.queued,
+				lastError: null,
+			})
+			.then(
+				(queued) =>
+					queued ??
+					this.outboxMessageService.get(accountConfigId, outboxMessageId),
+			)
+			.catch((error: unknown) => {
+				if (isNotFoundError(error)) return null;
+				this.log.error(
+					{ outboxMessageId, error: String(error) },
+					"The job is on the queue, but its row could not say so yet",
+				);
+				return {
+					...read,
+					status: OutboxMessageStatus.queued,
+					lastError: undefined,
+				};
+			});
+	};
+
+	/** The same for a message this request made: only the worker takes that row away. */
+	private markNewQueued = async (
+		created: OutboxMessageItem,
+	): Promise<OutboxMessageItem> =>
+		(await this.markQueued(created)) ?? {
+			...created,
+			status: OutboxMessageStatus.queued,
+		};
+
+	/**
+	 * Settle a row whose enqueue reported a failure.
+	 *
+	 * Conditional on the row the job was ordered on, because the event may have
 	 * landed regardless — an error from `SendMessage` says the response was lost,
 	 * not that the broker refused it. Once the worker has had the row this write
 	 * does nothing, also when the worker put it back to `queued` for a retry.
 	 *
 	 * Never rejects. The enqueue failure is what went wrong and what the caller
 	 * has to hear; a settle that also fails would replace it with the wrong
-	 * cause, so it is logged and the row is left where #936 found it — which the
-	 * caller's error at least names.
+	 * cause, so it is logged and the row stays as it was before the send.
 	 */
-	private settleUnqueued = async (
-		accountConfigId: string,
-		queued: OutboxMessageItem,
-		priorStatus: OutboxMessageItem["status"],
-	): Promise<void> => {
-		const { outboxMessageId } = queued;
-		const status = settledStatusFor(priorStatus);
+	private settleUnqueued = async (read: OutboxMessageItem): Promise<void> => {
+		const { accountConfigId, outboxMessageId } = read;
+		const status = settledStatusFor(read.status);
 		await this.outboxMessageService
-			.updateIfUnchanged(accountConfigId, queued, {
+			.updateIfUnchanged(accountConfigId, read, {
 				status,
 				...(status === OutboxMessageStatus.failed && {
 					lastError: ENQUEUE_FAILED_MESSAGE,
@@ -572,25 +680,5 @@ export class OutboxQueueService {
 					"Could not settle an outbox message the queue refused",
 				);
 			});
-	};
-
-	private enqueueSend = async (
-		accountId: string,
-		outboxMessageId: string,
-	): Promise<void> => {
-		const event: SendMessageEvent = {
-			type: "SEND_MESSAGE",
-			eventId: randomUUID(),
-			timestamp: Date.now(),
-			accountId,
-			outboxMessageId,
-		};
-
-		await this.queue.send({ body: event });
-
-		this.log.info(
-			{ eventId: event.eventId, accountId, outboxMessageId },
-			"Enqueued SEND_MESSAGE event",
-		);
 	};
 }

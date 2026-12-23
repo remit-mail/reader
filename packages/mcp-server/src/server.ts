@@ -7,6 +7,7 @@ import {
 	registerAccountTools,
 } from "./account-tools.js";
 import { withReadableRefusals } from "./api-refusal.js";
+import { registerAttachmentTool } from "./attachment-tools.js";
 import {
 	MCP_ACCOUNT_SCOPE,
 	MCP_ACTIONS_SCOPE,
@@ -19,6 +20,7 @@ import {
 import { registerCalendarTools } from "./calendar-tools.js";
 import { registerDeleteTools } from "./delete-tools.js";
 import type { McpDeps } from "./deps.js";
+import { registerEraseTools } from "./erase-tools.js";
 import { registerFilterTools } from "./filter-tools.js";
 import { registerFolderTools } from "./folder-tools.js";
 import {
@@ -69,6 +71,11 @@ const buildServer = (
 	);
 	if (principal.scopes.includes(MCP_READ_SCOPE)) {
 		registerReadTools(server, deps, deriveAccountConfigId(principal.userId));
+		registerAttachmentTool(
+			server,
+			deps,
+			deriveAccountConfigId(principal.userId),
+		);
 		registerAccountReadTools(
 			server,
 			deps,
@@ -104,6 +111,7 @@ const buildServer = (
 			deriveAccountConfigId(principal.userId),
 			principal.userId,
 		);
+		registerEraseTools(server, deps, deriveAccountConfigId(principal.userId));
 	}
 	if (principal.scopes.includes(MCP_ACCOUNT_SCOPE)) {
 		registerAccountTools(server, deps, principal.userId);

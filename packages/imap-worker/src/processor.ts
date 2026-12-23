@@ -19,6 +19,19 @@ export const processEvent = async (
 	receiveCount: number,
 	deliveryLimit: DeliveryLimit,
 ): Promise<void> => {
+	if (event.type === "DELETE_ACCOUNT_OBJECTS") {
+		return handleDeleteAccountObjects(event, ctx);
+	}
+	// A removed account's row goes when its purge ends. A job queued before that
+	// finds nothing to work on however often it is tried, so it is done.
+	const [account] = await ctx.client.account.get([event.accountId]);
+	if (!account) {
+		ctx.log.warn(
+			{ accountId: event.accountId, eventType: event.type },
+			"Dropping a job of a removed account",
+		);
+		return;
+	}
 	switch (event.type) {
 		case "SYNC_MAILBOXES":
 			return syncMailboxes(event, ctx);
@@ -44,8 +57,6 @@ export const processEvent = async (
 			return handleEmptyTrash(event, ctx);
 		case "APPEND_SENT_MESSAGE":
 			return handleAppendSentMessage(event, ctx, receiveCount);
-		case "DELETE_ACCOUNT_OBJECTS":
-			return handleDeleteAccountObjects(event, ctx);
 		default:
 			throw new Error(`Unknown event type: ${(event as WorkerEvent).type}`);
 	}

@@ -7,14 +7,15 @@ import type {
 	MailboxItem,
 	SearchOptions,
 } from "@remit/data-ports";
+import { AccountService } from "@remit/domain-enums";
 import {
-	buildInboxMailboxMap,
 	buildListAllThreadsOptions,
 	buildListStarredThreadsOptions,
 	buildSearchAllThreadsOptions,
 	dedupeByMessageId,
 	executeUnifiedThreadListing as executeUnifiedThreadListingFor,
-	type InboxMapClient,
+	inboxMailboxMapOf,
+	type MailSources,
 	type UnifiedThreadClient,
 	type UnifiedThreadParams,
 } from "./unified-threads.js";
@@ -38,8 +39,10 @@ const executeUnifiedThreadListing = (
 		"https://reader.test",
 	);
 
-const account = (accountId: string): AccountItem =>
-	({ accountId }) as unknown as AccountItem;
+const account = (
+	accountId: string,
+	syncedServices: AccountItem["syncedServices"] = [AccountService.Mail],
+): AccountItem => ({ accountId, syncedServices }) as unknown as AccountItem;
 
 const mailbox = (
 	mailboxId: string,
@@ -58,32 +61,25 @@ const mutedSetting = (
 		value: { kind: "MutedFlag", value: { value: true, setAt: 0 } },
 	}) as unknown as AccountSettingItem;
 
-const buildClient = (
+const mailSources = (
 	accounts: AccountItem[],
-	mailboxesByAccount: Record<string, MailboxItem[]>,
+	mailboxes: MailboxItem[],
 	settings: AccountSettingItem[] = [],
-): InboxMapClient =>
-	({
-		account: { listMailSourcesByAccountConfig: async () => accounts },
-		mailbox: {
-			listAllByAccount: async (accountId: string) =>
-				mailboxesByAccount[accountId] ?? [],
-		},
-		accountSetting: { listByAccountConfig: async () => settings },
-	}) as unknown as InboxMapClient;
+): MailSources => ({ accounts, mailboxes, settings });
 
-describe("buildInboxMailboxMap", () => {
-	test("separates the INBOX scope from the wider starred scope", async () => {
-		const client = buildClient([account("a1")], {
-			a1: [
+describe("inboxMailboxMapOf", () => {
+	test("separates the INBOX scope from the wider starred scope", () => {
+		const sources = mailSources(
+			[account("a1")],
+			[
 				mailbox("m-inbox", "a1", "INBOX"),
 				mailbox("m-archive", "a1", "Archive", ["Archive"]),
 				mailbox("m-sub", "a1", "INBOX/Receipts"),
 			],
-		});
+		);
 
 		const { inboxMailboxIds, starredMailboxIds, mailboxIdToAccountId } =
-			await buildInboxMailboxMap(CONFIG_ID, client);
+			inboxMailboxMapOf(sources);
 
 		assert.deepEqual([...inboxMailboxIds], ["m-inbox"]);
 		assert.deepEqual([...starredMailboxIds].sort(), [
@@ -99,31 +95,33 @@ describe("buildInboxMailboxMap", () => {
 	// A star on mail in Spam or Trash is not something the starred view should
 	// resurface; Gmail's All Mail is a second copy of everything, so including it
 	// renders every starred Gmail message twice.
-	test("the starred scope excludes All Mail, Junk and Trash", async () => {
-		const client = buildClient([account("a1")], {
-			a1: [
+	test("the starred scope excludes All Mail, Junk and Trash", () => {
+		const sources = mailSources(
+			[account("a1")],
+			[
 				mailbox("m-inbox", "a1", "INBOX"),
 				mailbox("m-all", "a1", "[Gmail]/All Mail", ["All"]),
 				mailbox("m-junk", "a1", "[Gmail]/Spam", ["Junk"]),
 				mailbox("m-trash", "a1", "[Gmail]/Trash", ["Trash"]),
 				mailbox("m-sent", "a1", "[Gmail]/Sent Mail", ["Sent"]),
 			],
-		});
+		);
 
 		const { starredMailboxIds, mailboxIdToAccountId } =
-			await buildInboxMailboxMap(CONFIG_ID, client);
+			inboxMailboxMapOf(sources);
 
 		assert.deepEqual([...starredMailboxIds].sort(), ["m-inbox", "m-sent"]);
 		// Excluded mailboxes still resolve an accountId — the map is the wider set.
 		assert.equal(mailboxIdToAccountId.get("m-trash"), "a1");
 	});
 
-	test("a mailbox carrying several special uses is excluded on any one of them", async () => {
-		const client = buildClient([account("a1")], {
-			a1: [mailbox("m-archive-all", "a1", "Archive", ["Archive", "All"])],
-		});
+	test("a mailbox carrying several special uses is excluded on any one of them", () => {
+		const sources = mailSources(
+			[account("a1")],
+			[mailbox("m-archive-all", "a1", "Archive", ["Archive", "All"])],
+		);
 
-		const { starredMailboxIds } = await buildInboxMailboxMap(CONFIG_ID, client);
+		const { starredMailboxIds } = inboxMailboxMapOf(sources);
 		assert.equal(starredMailboxIds.size, 0);
 	});
 
@@ -131,9 +129,10 @@ describe("buildInboxMailboxMap", () => {
 	// search from the daily brief could not see Archive, Sent, Spam or any
 	// custom folder. The scope is defined by what it excludes — anything not on
 	// that list is searched, Drafts included.
-	test("the search scope reaches every folder but Trash", async () => {
-		const client = buildClient([account("a1")], {
-			a1: [
+	test("the search scope reaches every folder but Trash", () => {
+		const sources = mailSources(
+			[account("a1")],
+			[
 				mailbox("m-inbox", "a1", "INBOX"),
 				mailbox("m-sub", "a1", "INBOX/Receipts"),
 				mailbox("m-archive", "a1", "Archive", ["Archive"]),
@@ -143,9 +142,9 @@ describe("buildInboxMailboxMap", () => {
 				mailbox("m-custom", "a1", "Projects/Remit"),
 				mailbox("m-trash", "a1", "[Gmail]/Trash", ["Trash"]),
 			],
-		});
+		);
 
-		const { searchMailboxIds } = await buildInboxMailboxMap(CONFIG_ID, client);
+		const { searchMailboxIds } = inboxMailboxMapOf(sources);
 
 		assert.deepEqual(
 			[...searchMailboxIds].sort(),
@@ -164,17 +163,18 @@ describe("buildInboxMailboxMap", () => {
 
 	// Trash is matched by path too, for servers that do not advertise the
 	// special-use attribute.
-	test("Trash is excluded without a special-use attribute", async () => {
-		const client = buildClient([account("a1")], {
-			a1: [
+	test("Trash is excluded without a special-use attribute", () => {
+		const sources = mailSources(
+			[account("a1")],
+			[
 				mailbox("m-inbox", "a1", "INBOX"),
 				mailbox("m-trash", "a1", "[Gmail]/Trash"),
 				// Whole path, never a prefix — a user's own folder is real mail.
 				mailbox("m-trash-talk", "a1", "Trash talk"),
 			],
-		});
+		);
 
-		const { searchMailboxIds } = await buildInboxMailboxMap(CONFIG_ID, client);
+		const { searchMailboxIds } = inboxMailboxMapOf(sources);
 		assert.deepEqual([...searchMailboxIds].sort(), ["m-inbox", "m-trash-talk"]);
 	});
 
@@ -182,18 +182,19 @@ describe("buildInboxMailboxMap", () => {
 	// Gmail's copies collapse into ONE row owned by whichever mailbox synced it
 	// first. Barring the virtual folders from the scope would therefore delete
 	// the only row such a message has — mail that exists and cannot be found.
-	test("the virtual copies stay IN the search scope, so mail they own is findable", async () => {
-		const client = buildClient([account("a1")], {
-			a1: [
+	test("the virtual copies stay IN the search scope, so mail they own is findable", () => {
+		const sources = mailSources(
+			[account("a1")],
+			[
 				mailbox("m-inbox", "a1", "INBOX"),
 				mailbox("m-all", "a1", "[Gmail]/All Mail", ["All"]),
 				mailbox("m-starred", "a1", "[Gmail]/Starred", ["Flagged"]),
 				mailbox("m-important", "a1", "[Gmail]/Important", ["Important"]),
 			],
-		});
+		);
 
 		const { searchMailboxIds, virtualCopyMailboxIds } =
-			await buildInboxMailboxMap(CONFIG_ID, client);
+			inboxMailboxMapOf(sources);
 
 		assert.deepEqual(
 			[...searchMailboxIds].sort(),
@@ -207,98 +208,99 @@ describe("buildInboxMailboxMap", () => {
 		);
 	});
 
-	test("a user folder named like a virtual copy is not treated as one", async () => {
-		const client = buildClient([account("a1")], {
-			a1: [
+	test("a user folder named like a virtual copy is not treated as one", () => {
+		const sources = mailSources(
+			[account("a1")],
+			[
 				mailbox("m-starred-ideas", "a1", "Starred ideas"),
 				mailbox("m-important-clients", "a1", "Important clients"),
 			],
-		});
-
-		const { virtualCopyMailboxIds } = await buildInboxMailboxMap(
-			CONFIG_ID,
-			client,
 		);
+
+		const { virtualCopyMailboxIds } = inboxMailboxMapOf(sources);
 		assert.equal(virtualCopyMailboxIds.size, 0);
 	});
 
 	// The starred scope drops Junk; the search scope keeps it. Two sets, two
 	// judgements — a star in Spam is noise, a search for mail that landed in
 	// Spam is the whole point.
-	test("the search scope and the starred scope differ on Junk", async () => {
-		const client = buildClient([account("a1")], {
-			a1: [
+	test("the search scope and the starred scope differ on Junk", () => {
+		const sources = mailSources(
+			[account("a1")],
+			[
 				mailbox("m-inbox", "a1", "INBOX"),
 				mailbox("m-junk", "a1", "[Gmail]/Spam", ["Junk"]),
 			],
-		});
-
-		const { searchMailboxIds, starredMailboxIds } = await buildInboxMailboxMap(
-			CONFIG_ID,
-			client,
 		);
+
+		const { searchMailboxIds, starredMailboxIds } = inboxMailboxMapOf(sources);
 
 		assert.equal(searchMailboxIds.has("m-junk"), true);
 		assert.equal(starredMailboxIds.has("m-junk"), false);
 	});
 
-	test("the search scope spans every non-muted account", async () => {
-		const client = buildClient([account("a1"), account("a2")], {
-			a1: [mailbox("m1-archive", "a1", "Archive", ["Archive"])],
-			a2: [mailbox("m2-sent", "a2", "Sent", ["Sent"])],
-		});
+	test("the search scope spans every non-muted account", () => {
+		const sources = mailSources(
+			[account("a1"), account("a2")],
+			[
+				mailbox("m1-archive", "a1", "Archive", ["Archive"]),
+				mailbox("m2-sent", "a2", "Sent", ["Sent"]),
+			],
+		);
 
-		const { searchMailboxIds } = await buildInboxMailboxMap(CONFIG_ID, client);
+		const { searchMailboxIds } = inboxMailboxMapOf(sources);
 
 		assert.deepEqual([...searchMailboxIds].sort(), ["m1-archive", "m2-sent"]);
 	});
 
-	test("muted mailboxes are excluded from the search scope too", async () => {
-		const client = buildClient(
+	test("muted mailboxes are excluded from the search scope too", () => {
+		const sources = mailSources(
 			[account("a1")],
-			{
-				a1: [
-					mailbox("m-inbox", "a1", "INBOX"),
-					mailbox("m-muted", "a1", "Archive"),
-				],
-			},
+			[mailbox("m-inbox", "a1", "INBOX"), mailbox("m-muted", "a1", "Archive")],
 			[mutedSetting("MailboxMuted", "m-muted")],
 		);
 
-		const { searchMailboxIds } = await buildInboxMailboxMap(CONFIG_ID, client);
+		const { searchMailboxIds } = inboxMailboxMapOf(sources);
 		assert.deepEqual([...searchMailboxIds], ["m-inbox"]);
 	});
 
-	test("muted mailboxes are excluded from both scopes", async () => {
-		const client = buildClient(
+	test("muted mailboxes are excluded from both scopes", () => {
+		const sources = mailSources(
 			[account("a1")],
-			{
-				a1: [
-					mailbox("m-inbox", "a1", "INBOX"),
-					mailbox("m-muted", "a1", "Archive"),
-				],
-			},
+			[mailbox("m-inbox", "a1", "INBOX"), mailbox("m-muted", "a1", "Archive")],
 			[mutedSetting("MailboxMuted", "m-muted")],
 		);
 
-		const { inboxMailboxIds, starredMailboxIds } = await buildInboxMailboxMap(
-			CONFIG_ID,
-			client,
-		);
+		const { inboxMailboxIds, starredMailboxIds } = inboxMailboxMapOf(sources);
 
 		assert.deepEqual([...inboxMailboxIds], ["m-inbox"]);
 		assert.deepEqual([...starredMailboxIds], ["m-inbox"]);
 	});
 
-	test("a muted account contributes no mailboxes", async () => {
-		const client = buildClient(
+	test("a muted account contributes no mailboxes", () => {
+		const sources = mailSources(
 			[account("a1")],
-			{ a1: [mailbox("m-inbox", "a1", "INBOX")] },
+			[mailbox("m-inbox", "a1", "INBOX")],
 			[mutedSetting("AccountMuted", "a1")],
 		);
 
-		const { starredMailboxIds } = await buildInboxMailboxMap(CONFIG_ID, client);
+		const { starredMailboxIds } = inboxMailboxMapOf(sources);
 		assert.equal(starredMailboxIds.size, 0);
+	});
+
+	// An account that stopped syncing mail keeps its folders and their old mail.
+	test("an account that only syncs a calendar contributes no mailboxes", () => {
+		const sources = mailSources(
+			[account("a1"), account("a2", [AccountService.Calendar])],
+			[mailbox("m-inbox", "a1", "INBOX"), mailbox("m2-inbox", "a2", "INBOX")],
+		);
+
+		const { inboxMailboxIds, starredMailboxIds, searchMailboxIds } =
+			inboxMailboxMapOf(sources);
+
+		assert.deepEqual([...inboxMailboxIds], ["m-inbox"]);
+		assert.deepEqual([...starredMailboxIds], ["m-inbox"]);
+		assert.deepEqual([...searchMailboxIds], ["m-inbox"]);
 	});
 });
 

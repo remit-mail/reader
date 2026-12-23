@@ -8,8 +8,6 @@ import { AwsQueryProtocol } from "@aws-sdk/core/protocols";
 import type {
 	FifoQueueMessage,
 	FifoQueueProducer,
-	GroupedQueueMessage,
-	GroupedQueueProducer,
 	QueueBatchResult,
 	QueueKind,
 	QueueMessage,
@@ -134,15 +132,6 @@ export const createStandardQueueProducer = <T>(
 	options: CreateSqsClientOptions,
 ): QueueProducer<T> =>
 	createProducer<"Standard", QueueMessage<T>>("Standard", options, () => ({}));
-
-export const createGroupedQueueProducer = <T>(
-	options: CreateSqsClientOptions,
-): GroupedQueueProducer<T> =>
-	createProducer<"Grouped", GroupedQueueMessage<T>>(
-		"Grouped",
-		options,
-		(message) => ({ MessageGroupId: message.groupId }),
-	);
 
 export const createFifoQueueProducer = <T>(
 	options: CreateSqsClientOptions,

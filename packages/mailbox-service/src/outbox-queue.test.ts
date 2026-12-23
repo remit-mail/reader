@@ -68,10 +68,8 @@ interface Harness {
 const createHarness = (
 	stored: OutboxMessageItem,
 	attachments: OutboxAttachmentItem[] = [],
-	lateAttachments: OutboxAttachmentItem[] = [],
 	syncedServices: string[] = ["Mail"],
 ): Harness => {
-	let unfinishedChecks = 0;
 	const harness: Harness = {
 		service: undefined as unknown as OutboxQueueService,
 		queue: recordingQueue(),
@@ -85,10 +83,9 @@ const createHarness = (
 			harness.created += 1;
 			return draft(input as Partial<OutboxMessageItem>);
 		},
-		updateIfStatus: async (
+		updateIfUnchanged: async (
 			_configId: string,
-			_id: string,
-			_expected: OutboxMessageItem["status"],
+			_read: OutboxMessageItem,
 			input: { status?: OutboxMessageItem["status"] },
 		) => {
 			if (input.status) harness.statusWrites.push(input.status);
@@ -99,12 +96,10 @@ const createHarness = (
 	harness.service = new OutboxQueueService({
 		outboxMessageService,
 		outboxAttachmentService: {
-			unfinishedUpload: async () => {
-				unfinishedChecks += 1;
-				const held = unfinishedChecks === 1 ? attachments : lateAttachments;
-				return held.find((item) => item.state !== "Stored");
-			},
+			unfinishedUpload: async () =>
+				attachments.find((item) => item.state !== "Stored"),
 		} as unknown as OutboxAttachmentService,
+		outboxSchedulingPartService: { find: async () => null },
 		accountService: {
 			get: async () => ({ syncedServices }),
 		} as unknown as IAccountRepository,
@@ -112,21 +107,6 @@ const createHarness = (
 	});
 
 	return harness;
-};
-
-const pendingFile: OutboxAttachmentItem = {
-	outboxAttachmentId: "att-late",
-	outboxMessageId: OUTBOX_MESSAGE_ID,
-	accountId: ACCOUNT_ID,
-	accountConfigId: ACCOUNT_CONFIG_ID,
-	filename: "report.pdf",
-	contentType: "application/pdf",
-	sizeBytes: 10,
-	state: "Pending",
-	storageKey: "k",
-	reservationExpiresAt: Number.MAX_SAFE_INTEGER,
-	createdAt: 0,
-	updatedAt: 0,
 };
 
 const sendInput = (overrides: Record<string, unknown>) => ({
@@ -153,25 +133,6 @@ describe("OutboxQueueService and a message with nowhere to go", () => {
 		);
 
 		assert.deepEqual(harness.statusWrites, [], "it stayed a draft");
-		assert.deepEqual(harness.queue.sent, [], "nothing reached the SMTP queue");
-	});
-
-	it("puts the draft back when a reservation lands between the check and the queue", async () => {
-		const harness = createHarness(draft({}), [], [pendingFile]);
-
-		await assert.rejects(
-			() => harness.service.send(ACCOUNT_CONFIG_ID, OUTBOX_MESSAGE_ID),
-			(error: unknown) => {
-				assert.ok(error instanceof BadRequestError);
-				assert.match(error.message, /"report\.pdf" has not finished uploading/);
-				return true;
-			},
-		);
-
-		assert.deepEqual(harness.statusWrites, [
-			OutboxMessageStatus.queued,
-			OutboxMessageStatus.draft,
-		]);
 		assert.deepEqual(harness.queue.sent, [], "nothing reached the SMTP queue");
 	});
 
@@ -255,7 +216,7 @@ describe("OutboxQueueService and an account with mail off", () => {
 	};
 
 	it("refuses to queue a stored draft and leaves it a draft", async () => {
-		const harness = createHarness(draft({}), [], [], ["Calendar"]);
+		const harness = createHarness(draft({}), [], ["Calendar"]);
 
 		await assert.rejects(
 			() => harness.service.send(ACCOUNT_CONFIG_ID, OUTBOX_MESSAGE_ID),
@@ -267,7 +228,7 @@ describe("OutboxQueueService and an account with mail off", () => {
 	});
 
 	it("refuses a send-immediately create before writing a row", async () => {
-		const harness = createHarness(draft({}), [], [], ["Calendar"]);
+		const harness = createHarness(draft({}), [], ["Calendar"]);
 
 		await assert.rejects(
 			() =>
@@ -282,7 +243,7 @@ describe("OutboxQueueService and an account with mail off", () => {
 	});
 
 	it("sends from an account syncing mail and calendar", async () => {
-		const harness = createHarness(draft({}), [], [], ["Mail", "Calendar"]);
+		const harness = createHarness(draft({}), [], ["Mail", "Calendar"]);
 
 		await harness.service.send(ACCOUNT_CONFIG_ID, OUTBOX_MESSAGE_ID);
 

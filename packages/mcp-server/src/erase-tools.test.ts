@@ -1,0 +1,518 @@
+import assert from "node:assert/strict";
+import { after, before, beforeEach, describe, it } from "node:test";
+import { setTimeout as sleep } from "node:timers/promises";
+import type { MailboxItem } from "@remit/data-ports";
+import { deriveAccountConfigId } from "@remit/data-ports/id";
+import { MailboxSpecialUse } from "@remit/domain-enums";
+import { processMailboxManagement } from "@remit/imap-worker/mailbox-management";
+import { processEvent, type WorkerEvent } from "@remit/imap-worker/process";
+import {
+	openStore,
+	type SeededMessage,
+	type World,
+} from "@remit/imap-worker/test-helpers/test-world";
+import { MessageMoveService } from "@remit/mailbox-service";
+import { silentLog } from "@remit/mailbox-service/test-helpers/test-store";
+import { MCP_ACTIONS_SCOPE, MCP_RULES_SCOPE } from "./auth/scopes.js";
+import type { McpDeps } from "./deps.js";
+import { createMcpHandler } from "./server.js";
+import { callTool } from "./test-call-tool.js";
+
+const ORIGIN = "https://mail.example.com";
+
+type Answer = Record<string, unknown>;
+
+let store: Awaited<ReturnType<typeof openStore>>;
+let userId: string;
+let mine: World;
+let inbox: MailboxItem;
+let work: MailboxItem;
+let trash: MailboxItem;
+let deps: McpDeps;
+let handled: number;
+let users = 0;
+
+before(async () => {
+	store = await openStore();
+});
+
+after(() => store.close());
+
+beforeEach(async () => {
+	users += 1;
+	userId = `erase-user-${users}`;
+	mine = await store.world(deriveAccountConfigId(userId));
+	inbox = await mine.folder("INBOX");
+	work = await mine.folder("Work");
+	trash = await mine.folder("Trash", { specialUse: MailboxSpecialUse.Trash });
+	handled = 0;
+	const { client, queue } = mine;
+	deps = {
+		apiConfig: { publicOrigin: ORIGIN } as never,
+		calendarClient: () => undefined as never,
+		client: {
+			...client,
+			messageMove: new MessageMoveService({
+				messageService: client.message,
+				mailboxService: client.mailbox,
+				mailboxSpecialUseService: client.mailboxSpecialUse,
+				threadMessageService: client.threadMessage,
+				addressService: client.address,
+				queue: queue.fifo,
+				moveSettleTimeoutMs: 0,
+			}),
+		},
+		logger: silentLog,
+		operatorClient: () => undefined as never,
+		folders: { settleTimeoutMs: 100, pollIntervalMs: 10, sleep },
+		moves: { budgetMs: 100, pollIntervalMs: 10, sleep, now: Date.now },
+	};
+});
+
+/** Runs the queued changes against the mail server, as the worker does. */
+const runWorker = async (): Promise<void> => {
+	const events = mine.queued().slice(handled);
+	handled += events.length;
+	for (const event of events) {
+		if (String(event.type).startsWith("MAILBOX_")) {
+			await processMailboxManagement(
+				event as unknown as Parameters<typeof processMailboxManagement>[0],
+				mine.ctx(),
+				1,
+				async () => 3,
+			);
+		} else {
+			await processEvent(
+				event as unknown as WorkerEvent,
+				mine.ctx(),
+				1,
+				async () => 3,
+			);
+		}
+	}
+};
+
+const call = (name: string, args: Record<string, unknown>) =>
+	callTool(
+		createMcpHandler(
+			{ userId, scopes: [MCP_RULES_SCOPE, MCP_ACTIONS_SCOPE] },
+			deps,
+			false,
+		),
+		name,
+		args,
+	);
+
+const answer = async (
+	name: string,
+	args: Record<string, unknown>,
+): Promise<Answer> => {
+	const result = await call(name, args);
+	assert.notEqual(result.isError, true, result.content[0]?.text);
+	return JSON.parse(result.content[0].text) as Answer;
+};
+
+const onServer = (path: string, message: SeededMessage): number =>
+	mine.imap.uids(path, message.messageIdHeader).length;
+
+const linkTo = async (
+	message: SeededMessage,
+	list = "inbox",
+): Promise<string> => {
+	const row = await mine.client.threadMessage.getByMessageId(
+		mine.account.accountConfigId,
+		message.messageId,
+	);
+	return `${ORIGIN}/mail/${list}/${row.threadId}/${message.messageId}`;
+};
+
+const linksIn = ({ messages }: Answer): string[] =>
+	(messages as { link: string }[]).map(({ link }) => link).sort();
+
+describe("empty_trash", () => {
+	const emptyTrash = (confirmation?: unknown) =>
+		answer("empty_trash", {
+			accountId: mine.account.accountId,
+			...(confirmation ? { confirmation } : {}),
+		});
+
+	it("erases nothing on the first call and names the number, then erases on the confirmation", async () => {
+		await mine.message(trash);
+		await mine.message(trash);
+		const kept = await mine.message(inbox);
+
+		const asked = await emptyTrash();
+		await runWorker();
+
+		assert.equal(asked.erased, 0);
+		assert.equal(
+			asked.question,
+			"Empty Trash? 2 messages in “Trash” of person@example.com are erased from the mail server and cannot be restored.",
+		);
+		assert.equal(mine.imap.uids("Trash").length, 2);
+
+		const erased = await emptyTrash(asked.confirmation);
+		await runWorker();
+
+		assert.equal(erased.erased, 2);
+		assert.deepEqual(mine.imap.uids("Trash"), []);
+		assert.equal(onServer("INBOX", kept), 1);
+		assert.equal((await emptyTrash(asked.confirmation)).erased, 0);
+	});
+
+	it("asks again when Trash holds as many messages, but others", async () => {
+		const restored = await mine.message(trash);
+		const asked = await emptyTrash();
+		await answer("move_messages", {
+			messageIds: [restored.messageId],
+			mailboxId: inbox.mailboxId,
+		});
+		const other = await mine.message(trash);
+
+		const askedAgain = await emptyTrash(asked.confirmation);
+		await runWorker();
+
+		assert.equal(askedAgain.erased, 0);
+		assert.match(String(askedAgain.question), /1 message in “Trash”/);
+		assert.notEqual(askedAgain.confirmation, asked.confirmation);
+		assert.equal(onServer("Trash", other), 1);
+		assert.equal(onServer("INBOX", restored), 1);
+	});
+
+	it("leaves a message that reaches Trash after the user agreed", async () => {
+		await mine.message(trash);
+		const asked = await emptyTrash();
+		const onItsWay = await mine.message(inbox);
+		await answer("trash_messages", { messageIds: [onItsWay.messageId] });
+
+		const erased = await emptyTrash(asked.confirmation);
+		const late = await mine.message(trash);
+		await runWorker();
+
+		assert.equal(erased.erased, 1);
+		assert.equal(erased.stillArriving, 1);
+		assert.equal(mine.imap.uids("Trash").length, 2);
+		assert.equal(onServer("Trash", onItsWay), 1);
+		assert.equal(onServer("Trash", late), 1);
+	});
+
+	it("refuses the account of somebody else", async () => {
+		const theirs = await store.world();
+		const theirTrash = await theirs.folder("Trash", {
+			specialUse: MailboxSpecialUse.Trash,
+		});
+		await theirs.message(theirTrash);
+
+		const result = await call("empty_trash", {
+			accountId: theirs.account.accountId,
+		});
+
+		assert.equal(result.isError, true);
+		assert.doesNotMatch(result.content[0].text, /1 message/);
+	});
+});
+
+describe("erase_messages", () => {
+	it("asks first, takes only mail in Trash, and erases what was confirmed", async () => {
+		const chosen = await mine.message(trash);
+		const other = await mine.message(trash);
+		const listed = await mine.message(inbox);
+		const messageIds = [chosen.messageId, listed.messageId];
+		const link = await linkTo(chosen, trash.mailboxId);
+
+		const asked = await answer("erase_messages", { messageIds });
+
+		assert.equal(asked.erased, 0);
+		assert.match(String(asked.question), /1 message in “Trash” .* is erased/);
+		assert.deepEqual(asked.messages, [
+			{ messageId: chosen.messageId, link, subject: "test" },
+		]);
+		assert.deepEqual(asked.leftAlone, [listed.messageId]);
+
+		const erased = await answer("erase_messages", {
+			messageIds,
+			confirmation: asked.confirmation,
+		});
+		await runWorker();
+
+		assert.equal(erased.erased, 1);
+		assert.deepEqual(erased.messages, [{ messageId: chosen.messageId, link }]);
+		assert.equal(onServer("Trash", chosen), 0);
+		assert.equal(onServer("Trash", other), 1);
+		assert.equal(onServer("INBOX", listed), 1);
+	});
+
+	it("asks again when the confirmation was for other messages", async () => {
+		const first = await mine.message(trash);
+		const second = await mine.message(trash);
+		const asked = await answer("erase_messages", {
+			messageIds: [first.messageId],
+		});
+
+		const askedAgain = await answer("erase_messages", {
+			messageIds: [second.messageId],
+			confirmation: asked.confirmation,
+		});
+		await runWorker();
+
+		assert.equal(askedAgain.erased, 0);
+		assert.match(String(askedAgain.message), /was for other messages/);
+		assert.equal(mine.imap.uids("Trash").length, 2);
+	});
+});
+
+describe("undo_move", () => {
+	it("puts messages of several folders back from a label in one call, and takes the label off", async () => {
+		mine.queue.answer(async () => {
+			if (String(mine.queued().at(-1)?.type).startsWith("MAILBOX_")) {
+				await runWorker();
+			}
+			return {};
+		});
+		const { labelId } = await answer("create_label", { name: "Receipts" });
+		const first = await mine.message(inbox);
+		const second = await mine.message(work);
+		await mine.client.messageLabel.apply({
+			accountConfigId: mine.account.accountConfigId,
+			messageId: second.messageId,
+			labelId: String(labelId),
+		});
+
+		const moved = await answer("move_messages", {
+			messageIds: [first.messageId, second.messageId],
+			labelId,
+		});
+		await runWorker();
+
+		assert.deepEqual(mine.imap.uids("INBOX"), []);
+		const links = [await linkTo(first), await linkTo(second)].sort();
+		assert.deepEqual(linksIn(moved), links);
+
+		const undone = await answer("undo_move", { undo: moved.undo });
+		await runWorker();
+
+		assert.equal(undone.movedBack, 2);
+		assert.deepEqual(linksIn(undone), links);
+		assert.equal(onServer("INBOX", first), 1);
+		assert.equal(onServer("Work", second), 1);
+		const labelsOf = async ({ messageId }: SeededMessage) =>
+			(await mine.client.messageLabel.listByMessageId(messageId)).map(
+				(row) => row.labelId,
+			);
+		assert.deepEqual(await labelsOf(first), []);
+		assert.deepEqual(await labelsOf(second), [labelId], "it had the label");
+	});
+
+	it("takes a message out of Trash again, and leaves one that moved since", async () => {
+		const back = await mine.message(inbox);
+		const movedSince = await mine.message(inbox);
+		const trashed = await answer("trash_messages", {
+			messageIds: [back.messageId, movedSince.messageId],
+		});
+		await runWorker();
+		assert.ok(linksIn(trashed).includes(await linkTo(back, trash.mailboxId)));
+		await answer("move_messages", {
+			messageIds: [movedSince.messageId],
+			mailboxId: work.mailboxId,
+		});
+		await runWorker();
+
+		const undone = await answer("undo_move", { undo: trashed.undo });
+		await runWorker();
+
+		assert.equal(undone.movedBack, 1);
+		assert.deepEqual(undone.notMoved, [movedSince.messageId]);
+		assert.equal(onServer("INBOX", back), 1);
+		assert.equal(onServer("Work", movedSince), 1);
+	});
+
+	it("puts back what it can, and asks to call again only for a move that has not settled", async () => {
+		const settled = await mine.message(inbox);
+		const orphan = await mine.message(work);
+		const { undo } = await answer("trash_messages", {
+			messageIds: [settled.messageId, orphan.messageId],
+		});
+		await runWorker();
+		await mine.client.mailbox.delete(mine.account.accountId, work.mailboxId);
+		const early = await mine.message(inbox);
+		const later = await answer("trash_messages", {
+			messageIds: [early.messageId],
+		});
+
+		const undone = await answer("undo_move", {
+			undo: [...(undo as unknown[]), ...(later.undo as unknown[])],
+		});
+
+		assert.equal(undone.movedBack, 1);
+		const reasons = new Map(
+			(undone.unfinished as { messageIds: string[]; reason: string }[]).map(
+				({ messageIds, reason }) => [messageIds[0], reason],
+			),
+		);
+		assert.match(reasons.get(early.messageId) ?? "", /Call undo_move again/);
+		assert.match(reasons.get(orphan.messageId) ?? "", /no longer exists/);
+		assert.doesNotMatch(reasons.get(orphan.messageId) ?? "", /again/);
+	});
+
+	it("refuses two undos of one message in one call, and works one by one", async () => {
+		const message = await mine.message(inbox);
+		const moveTo = async ({ mailboxId }: MailboxItem) => {
+			const { undo } = await answer("move_messages", {
+				messageIds: [message.messageId],
+				mailboxId,
+			});
+			await runWorker();
+			return undo as unknown[];
+		};
+		const first = await moveTo(work);
+		const second = await moveTo(trash);
+
+		const both = await call("undo_move", { undo: [...second, ...first] });
+		await runWorker();
+
+		assert.equal(both.isError, true);
+		assert.match(both.content[0].text, /the newest first/);
+		assert.equal(onServer("Trash", message), 1);
+		for (const undo of [second, first]) {
+			await answer("undo_move", { undo });
+			await runWorker();
+		}
+		assert.equal(onServer("INBOX", message), 1);
+	});
+
+	it("names what is back when other steps fail, logs each failure, and finishes on a second call", async () => {
+		const archive = await mine.folder("Archive");
+		const messages = [
+			await mine.message(inbox),
+			await mine.message(work),
+			await mine.message(archive),
+		];
+		const { undo } = await answer("trash_messages", {
+			messageIds: messages.map(({ messageId }) => messageId),
+		});
+		await runWorker();
+		const logged: unknown[] = [];
+		deps.logger = {
+			...silentLog,
+			error: (fields: unknown) => logged.push(fields),
+		} as never;
+		let sends = 0;
+		mine.queue.answer(async () => {
+			sends += 1;
+			if (sends > 1) throw new Error("The queue is down");
+			return {};
+		});
+
+		const undone = await answer("undo_move", { undo });
+
+		assert.equal(undone.movedBack, 1);
+		const unfinished = undone.unfinished as {
+			messageIds: string[];
+			reason: string;
+		}[];
+		assert.deepEqual(
+			[
+				...(undone.messages as { messageId: string }[]).map(
+					({ messageId }) => messageId,
+				),
+				...unfinished.flatMap(({ messageIds }) => messageIds),
+			].sort(),
+			messages.map(({ messageId }) => messageId).sort(),
+		);
+		for (const { reason } of unfinished) {
+			assert.match(reason, /The queue is down.*Call undo_move again/);
+		}
+		assert.equal(logged.length, 2);
+
+		mine.queue.answer(async () => ({}));
+		await runWorker();
+		assert.equal((await answer("undo_move", { undo })).movedBack, 3);
+		await runWorker();
+		assert.deepEqual(
+			["INBOX", "Work", "Archive"].map((path, index) =>
+				onServer(path, messages[index] as SeededMessage),
+			),
+			[1, 1, 1],
+		);
+	});
+
+	it("says that calling again finishes a folder that stopped halfway", async () => {
+		const messages = [await mine.message(inbox), await mine.message(inbox)];
+		const messageIds = messages.map(({ messageId }) => messageId);
+		const failFromSecondSend = () => {
+			let sends = 0;
+			mine.queue.answer(async () => {
+				sends += 1;
+				if (sends > 1) throw new Error("The queue is down");
+				return {};
+			});
+		};
+		const { undo } = await answer("trash_messages", { messageIds });
+		await runWorker();
+		failFromSecondSend();
+
+		const undone = await answer("undo_move", { undo });
+
+		const [back] = undone.messages as { messageId: string }[];
+		const rest = messageIds.filter((id) => id !== back?.messageId);
+		assert.equal(undone.movedBack, 1);
+		assert.equal(undone.notMoved, undefined);
+		assert.deepEqual(undone.unfinished, [
+			{
+				messageIds: rest,
+				reason:
+					"Not everything was done: The queue is down. Call undo_move again with the same undo to finish it.",
+			},
+		]);
+
+		mine.queue.answer(async () => ({}));
+		await runWorker();
+		assert.equal((await answer("undo_move", { undo })).movedBack, 2);
+		await runWorker();
+		assert.equal(mine.imap.uids("INBOX").length, 2);
+
+		failFromSecondSend();
+		const moved = await answer("move_messages", {
+			messageIds,
+			mailboxId: work.mailboxId,
+		});
+		assert.equal(moved.moved, 1);
+		assert.equal((moved.notMoved as string[]).length, 1);
+		assert.equal(moved.stopped, "Not everything was done: The queue is down");
+	});
+
+	it("changes nothing while the mail server still works on the move, and works after it", async () => {
+		const message = await mine.message(inbox);
+		const { undo } = await answer("trash_messages", {
+			messageIds: [message.messageId],
+		});
+
+		const early = await call("undo_move", { undo });
+
+		assert.equal(early.isError, true);
+		assert.match(
+			early.content[0].text,
+			/nothing was changed\. Call undo_move again/,
+		);
+		await runWorker();
+		assert.equal(onServer("Trash", message), 1);
+		assert.equal((await answer("undo_move", { undo })).movedBack, 1);
+		await runWorker();
+		assert.equal(onServer("INBOX", message), 1);
+	});
+});
+
+describe("update_flags", () => {
+	it("answers with the id and link of each message", async () => {
+		const message = await mine.message(inbox);
+
+		const changed = await answer("update_flags", {
+			messageIds: [message.messageId],
+			isRead: true,
+		});
+
+		assert.deepEqual(changed.messages, [
+			{ messageId: message.messageId, link: await linkTo(message) },
+		]);
+	});
+});

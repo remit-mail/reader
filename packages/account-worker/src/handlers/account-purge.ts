@@ -1,4 +1,3 @@
-import type { GroupedQueueProducer } from "@remit/data-ports";
 import type { Logger } from "@remit/logger";
 import type { CascadeServices } from "../cascade.js";
 import type {
@@ -8,36 +7,31 @@ import type {
 } from "../events.js";
 
 export interface ProcessPurgeFanoutDeps {
-	queue: GroupedQueueProducer<AccountDataPurgeFinalizeEvent>;
+	enqueueFinalize: (event: AccountDataPurgeFinalizeEvent) => Promise<void>;
 	services: CascadeServices;
 }
 
 /**
- * Message subtrees carried per FIFO finalize message. Each item is two ids
- * (~70 bytes of JSON), so 100 stays far under the 256 KB SQS limit, and the
- * worker's per-item `describe()` + batched delete for 100 subtrees fits well
- * inside its timeout.
+ * Message subtrees carried per finalize job. Each item is two ids (~70 bytes of
+ * JSON), so 100 stays far under the 256 KB SQS limit, and the worker's per-item
+ * `describe()` + batched delete for 100 subtrees fits well inside its timeout.
  */
-const SUBTREE_BATCH_SIZE = 100;
+export const SUBTREE_BATCH_SIZE = 100;
 
 /**
- * Enqueue the destructive purge work onto the FIFO finalize queue, single
- * message group per account so the worker processes everything strictly in
- * order: every `subtrees` batch first, then exactly one `container` leftover
- * last. The FIFO ordering is the barrier — the container delete (mailboxes,
- * S3, CloudFront) cannot run until all subtree deletes have. The queue's
- * content-based deduplication makes a fanout replay idempotent within the dedup
- * window; beyond it, the worker's deletes are no-ops on already-gone rows.
+ * Enqueue the destructive purge work: every `subtrees` batch, then exactly one
+ * `container` leftover. The container deletes the mail that is still there
+ * itself, whether or not the batches ran, so the jobs need no order. The batches
+ * are there because a job has a time limit: a very large mailbox could use up
+ * the tries of a single one. A replay enqueues them again, and the worker's
+ * deletes are no-ops on already-gone rows.
  */
 const enqueuePurgeFinalize = async (
-	queue: GroupedQueueProducer<AccountDataPurgeFinalizeEvent>,
+	send: ProcessPurgeFanoutDeps["enqueueFinalize"],
 	accountId: string,
 	accountConfigId: string,
 	items: AccountDataPurgeSubtreeItem[],
 ): Promise<void> => {
-	const send = (event: AccountDataPurgeFinalizeEvent): Promise<void> =>
-		queue.send({ body: event, groupId: accountConfigId });
-
 	for (let i = 0; i < items.length; i += SUBTREE_BATCH_SIZE) {
 		await send({
 			type: "FinalizeAccountDataPurge",
@@ -62,13 +56,13 @@ const enqueuePurgeFinalize = async (
  * since the threading-visibility fix every persisted Message has exactly one
  * manifest row, so the partition is a complete, describe-free index of the
  * account's messages. Hands the destructive DDB+S3+CloudFront work to the
- * finalize worker as a stream of FIFO messages (subtree batches + one container
- * leftover, single message group). No self-loop, no recursion: the producer
+ * finalize worker as a stream of jobs (subtree batches + one container
+ * leftover). No self-loop, no recursion: the producer
  * enqueues all the work and the worker only ever consumes (#1069).
  *
  * Runs in the fanout worker. Scoped entirely to `accountId`; the AccountConfig,
- * its sibling accounts, the tenant-shared Address rows, and the soft-deleted
- * account row are untouched.
+ * its sibling accounts and the tenant-shared Address rows are untouched. The
+ * container leftover deletes the soft-deleted account row last.
  *
  * Replay-safe: the manifest read is read-only and the finalize enqueues are
  * idempotent. A redelivery after the account's rows are gone reads
@@ -106,7 +100,12 @@ export const processAccountDataPurge = async (
 			messageId: tm.messageId,
 		}));
 
-	await enqueuePurgeFinalize(deps.queue, accountId, accountConfigId, items);
+	await enqueuePurgeFinalize(
+		deps.enqueueFinalize,
+		accountId,
+		accountConfigId,
+		items,
+	);
 	log.info(
 		{
 			accountConfigId,

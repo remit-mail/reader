@@ -1,3 +1,4 @@
+import "@kattebak/typespec-rust-emitter";
 import "@typespec/http";
 import "typespec-electrodb-emitter";
 
@@ -5,6 +6,7 @@ import "../enums/OutboxAttachmentRejectionReason.tsp";
 import "../enums/OutboxAttachmentState.tsp";
 import "../scalars/string.tsp";
 
+using Kattebak.Rust;
 using TypeSpec.Http;
 
 namespace RemitImap;
@@ -144,6 +146,7 @@ model MintOutboxAttachmentResponse {
   uploadUrl: String2048;
 
   @doc("When the reservation and the upload URL both lapse")
+  @unixTime("seconds")
   uploadExpiresAt: int64;
 }
 

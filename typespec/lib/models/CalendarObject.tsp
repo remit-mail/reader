@@ -1,9 +1,12 @@
+import "@kattebak/typespec-rust-emitter";
 import "typespec-electrodb-emitter";
 
 import "../enums/CalendarEventStatus.tsp";
 import "../enums/CalendarTransparency.tsp";
 import "../enums/ZoneCertainty.tsp";
 import "../scalars/string.tsp";
+
+using Kattebak.Rust;
 
 namespace RemitImap;
 
@@ -66,7 +69,7 @@ model CalendarObject {
 
   @doc("Last path segment of the resource's URL, e.g. \"a1b2c3.ics\". Unique within the collection and chosen by whoever wrote the resource, never derived from its contents — a client is free to rename a resource without changing the event it holds.")
   @visibility(Lifecycle.Read)
-  resourceName: String256;
+  resourceName: String2048;
 
   @doc("The VEVENT's UID property (RFC 5545 3.8.4.7). Identifies the event across collections and servers, which `resourceName` does not.")
   @visibility(Lifecycle.Read)
@@ -126,9 +129,11 @@ model CalendarObject {
 
   @visibility(Lifecycle.Read)
   @createdAt
+  @unixTime("milliseconds")
   createdAt: int64;
 
   @visibility(Lifecycle.Read)
   @updatedAt
+  @unixTime("milliseconds")
   updatedAt: int64;
 }

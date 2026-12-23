@@ -1,3 +1,4 @@
+import type { AccountItem } from "@remit/data-ports";
 import type { Logger } from "@remit/logger";
 import {
 	type CascadeEntity,
@@ -6,6 +7,7 @@ import {
 } from "../cascade.js";
 import type { DeletionCapabilities } from "../deletion-port.js";
 import type { AccountDataPurgeFinalizeEvent } from "../events.js";
+import { SUBTREE_BATCH_SIZE } from "./account-purge.js";
 
 export interface PurgeFinalizeDeps {
 	capabilities: DeletionCapabilities;
@@ -13,11 +15,14 @@ export interface PurgeFinalizeDeps {
 }
 
 /**
- * Destructive phase of the per-account purge. Consumes the FIFO stream the
- * fanout producer emits (#1069), one message group per account so the messages
- * arrive strictly in order: every `subtrees` batch, then exactly one
- * `container` leftover. There is NO self-re-enqueue — the producer enqueues all
- * the work; this worker only ever consumes.
+ * Destructive phase of the per-account purge. Consumes the stream the fanout
+ * producer emits (#1069): every `subtrees` batch, and one `container` leftover.
+ * There is NO self-re-enqueue — the producer enqueues all the work; this worker
+ * only ever consumes.
+ *
+ * The container does not count on the batches before it. A queue without an
+ * order can deliver it first, and every queue moves on past a batch that
+ * failed for good, so it deletes the mail that is still there itself.
  *
  * Idempotency: the cascade on a missing key is a no-op, so a redelivered batch
  * (or container) no-ops on already-gone rows.
@@ -28,36 +33,60 @@ export const processAccountDataPurgeFinalize = async (
 	deps: PurgeFinalizeDeps,
 ): Promise<void> => {
 	if (event.kind === "subtrees") {
-		await processPurgeSubtrees(event, log, deps);
+		await deletePurgedMail(event, event.items, log, deps);
 		return;
 	}
 	await processPurgeContainer(event, log, deps);
 };
 
 /**
- * Delete a batch of message subtrees. For each `{ threadMessageId, messageId }`
- * the manifest row is deleted UNCONDITIONALLY — there are ghost ThreadMessages
- * whose Message is already gone — and the Message + its child entities are
- * deleted only when `describe()` resolves. A `describe()` 404 means the subtree
- * is already gone: skip the children, still drop the manifest row.
+ * The account's row, or `undefined` once the purge has deleted it. Throws for an
+ * account without the mark. A mailbox that is imported again after its removal
+ * gets the account id and the mail ids of the removed one, so the mark is all
+ * that tells them apart. It throws and does not skip, because the purge is
+ * queued before the mark is written: the queue delivers the job again.
  */
-const processPurgeSubtrees = async (
-	event: Extract<AccountDataPurgeFinalizeEvent, { kind: "subtrees" }>,
+const readRemovedAccount = async (
+	accountId: string,
+	{ services }: PurgeFinalizeDeps,
+): Promise<AccountItem | undefined> => {
+	const [account] = await services.accountService.get([accountId]);
+	if (account && account.deletedAt === undefined) {
+		throw new Error(`Account ${accountId} is not marked as removed`);
+	}
+	return account;
+};
+
+/**
+ * Delete a batch of message subtrees. The listing row is deleted
+ * UNCONDITIONALLY — there are ghost ThreadMessages whose Message is already gone
+ * — and the Message + its child entities are deleted only when `describe()`
+ * resolves. A `describe()` 404 means the subtree is already gone: skip the
+ * children, still drop the listing row.
+ */
+const deletePurgedMail = async (
+	{ accountId, accountConfigId }: AccountDataPurgeFinalizeEvent,
+	items: readonly { messageId: string; threadMessageId?: string }[],
 	log: Logger,
 	deps: PurgeFinalizeDeps,
 ): Promise<void> => {
-	const { accountId, accountConfigId, items } = event;
 	const { capabilities, services } = deps;
+	await readRemovedAccount(accountId, deps);
 
 	const entities: CascadeEntity[] = [];
 	for (const { threadMessageId, messageId } of items) {
-		entities.push({
-			entityType: "ThreadMessage",
-			key: { accountConfigId, threadMessageId },
-		});
+		if (threadMessageId !== undefined) {
+			entities.push({
+				entityType: "ThreadMessage",
+				key: { accountConfigId, threadMessageId },
+			});
+		}
 		try {
 			const messageData = await services.messageService.describe(messageId);
-			entities.push({ entityType: "Message", key: { messageId } });
+			entities.push({
+				entityType: "Message",
+				key: { accountConfigId, messageId },
+			});
 			collectMessageChildEntities(entities, messageData);
 		} catch (error) {
 			if ((error as { name?: string })?.name === "NotFoundError") {
@@ -79,12 +108,34 @@ const processPurgeSubtrees = async (
 };
 
 /**
- * The container leftover — processed last in the FIFO group, after every subtree
- * delete. Deletes the account-keyed container rows (mailboxes, outbox, locks),
- * the storage prefix `accounts/{cfg}/{acct}/`, and invalidates the account's
- * cached content. Ordering is invalidate-before-storage, storage-after-cascade.
- * The tenant-shared Address rows, the AccountConfig, sibling accounts, and the
- * soft-deleted account row (the purge-in-progress marker) are all kept.
+ * The first batch of the mail that is still in a folder, read again after each
+ * delete, so a retry goes on where the last try stopped. The listing is written
+ * after the message, so a sync that stopped between the two left a message that
+ * is not listed.
+ */
+const mailLeftIn = async (
+	accountConfigId: string,
+	mailboxId: string,
+	{ threadMessageService, messageService }: CascadeServices,
+): Promise<{ messageId: string; threadMessageId?: string }[]> => {
+	const limit = SUBTREE_BATCH_SIZE;
+	const listed = await threadMessageService.listByMailbox(
+		accountConfigId,
+		mailboxId,
+		{ limit },
+	);
+	if (listed.items.length > 0) return listed.items;
+	return (await messageService.listByMailbox(mailboxId, { limit })).items;
+};
+
+/**
+ * The container leftover. Deletes the mail that is still in the account's
+ * folders, the account-keyed container rows (mailboxes, outbox, locks), the
+ * storage prefix `accounts/{cfg}/{acct}/`, and then the account row with the
+ * account's settings. Cached content is invalidated first, the mail goes before
+ * the folders that lead to it, storage after the rows, and the account row last.
+ * The tenant-shared Address rows, the AccountConfig and sibling accounts are
+ * kept.
  */
 const processPurgeContainer = async (
 	event: Extract<AccountDataPurgeFinalizeEvent, { kind: "container" }>,
@@ -94,22 +145,14 @@ const processPurgeContainer = async (
 	const { accountId, accountConfigId } = event;
 	const { capabilities, services } = deps;
 
-	// The account row is kept as the purge-in-progress marker. Its absence means
-	// the container leftover already ran — no-op on redelivery.
-	let accountDescription: Awaited<
-		ReturnType<CascadeServices["accountService"]["describe"]>
-	>;
-	try {
-		accountDescription = await services.accountService.describe(accountId);
-	} catch (error) {
-		if ((error as { name?: string })?.name === "NotFoundError") {
-			log.info(
-				{ accountConfigId, accountId },
-				"Per-account purge already complete (account row gone) — no-op",
-			);
-			return;
-		}
-		throw error;
+	// The account row is the purge-in-progress marker and goes last. Its absence
+	// means the container leftover already ran to its end — no-op on redelivery.
+	if (!(await readRemovedAccount(accountId, deps))) {
+		log.info(
+			{ accountConfigId, accountId },
+			"Per-account purge already complete (account row gone) — no-op",
+		);
+		return;
 	}
 
 	// Validate every deploy-time precondition BEFORE the first destructive step.
@@ -125,10 +168,21 @@ const processPurgeContainer = async (
 	);
 	await capabilities.invalidateContent(`${accountConfigId}/${accountId}`, log);
 
-	// Step 2: container rows — mailboxes, outbox, locks. Address is
+	// Step 2: the mail no `subtrees` batch deleted: one that failed or has yet to
+	// run, and what a running sync stored after the fanout read the manifest.
+	const mailboxes = await services.mailboxService.listAllByAccount(accountId);
+	for (const { mailboxId } of mailboxes) {
+		let items = await mailLeftIn(accountConfigId, mailboxId, services);
+		while (items.length > 0) {
+			await deletePurgedMail(event, items, log, deps);
+			items = await mailLeftIn(accountConfigId, mailboxId, services);
+		}
+	}
+
+	// Step 3: container rows — mailboxes, outbox, locks. Address is
 	// tenant-shared and never deleted on a per-account purge.
 	const entities: CascadeEntity[] = [];
-	for (const mailbox of accountDescription.mailbox) {
+	for (const mailbox of mailboxes) {
 		entities.push({
 			entityType: "Mailbox",
 			key: { mailboxId: mailbox.mailboxId },
@@ -151,9 +205,20 @@ const processPurgeContainer = async (
 	}
 	await capabilities.cascadeDelete(entities, log);
 
-	// Step 3: storage prefix cleanup scoped to this account only.
+	// Step 4: storage prefix cleanup scoped to this account only. The steps above
+	// can take long, and a second delivery can have ended the purge meanwhile. The
+	// mailbox may be back by then, so the mark is read again before each delete
+	// that goes by the account id alone.
+	await readRemovedAccount(accountId, deps);
 	await capabilities.deleteStoragePrefix(
 		`accounts/${accountConfigId}/${accountId}/`,
+		log,
+	);
+
+	// Step 5: the account row and the settings that name the account.
+	await readRemovedAccount(accountId, deps);
+	await capabilities.cascadeDelete(
+		[{ entityType: "Account", key: { accountId } }],
 		log,
 	);
 

@@ -73,8 +73,8 @@ export const operationLedger = {
 	MeOperations_listQuarantine: "list_quarantine",
 	MeOperations_listVipSuggestions: "list_vip_suggestions",
 	MessageBulkOperations_copyMessages: "copy is not an MCP operation",
-	MessageBulkOperations_deleteMessages: "trash_messages",
-	MessageBulkOperations_moveMessages: "move_messages",
+	MessageBulkOperations_deleteMessages: "trash_messages / erase_messages",
+	MessageBulkOperations_moveMessages: "move_messages / undo_move",
 	MessageBulkOperations_notSpam: "not_spam",
 	MessageBulkOperations_reportSpam: "report_spam",
 	MessageBulkOperations_updateFlags: "update_flags",
@@ -124,6 +124,7 @@ export const operationLedger = {
 	ThreadOperations_listThreads: "list_threads",
 	ThreadOperations_searchThreads: "search_threads",
 	TrashOperations_emptyTrash: "empty_trash",
+	TrashOperations_getTrash: "empty_trash",
 	UnifiedThreadOperations_listAllThreads: "list_threads",
 	UserSettingsOperations_clearClassificationProvider:
 		"clear_classification_provider",

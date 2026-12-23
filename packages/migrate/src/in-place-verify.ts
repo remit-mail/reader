@@ -32,7 +32,7 @@ export const ADDED_COLUMNS: ReadonlyMap<string, string> = new Map([
 	["auth_jwks.crv", "auth 0001"],
 	["account.sync_requested_at", "app 0006"],
 	["message.content_hash", "mail 0025"],
-	["outbox_message.missing_original_id", "mail 0027"],
+	["outbox_message.missing_original_id", "mail 0028"],
 ]);
 
 /** Columns the migration adds with a value on every row: never NULL. */
@@ -42,6 +42,12 @@ export const FILLED_COLUMNS: ReadonlyMap<string, string> = new Map([
 	["filter.rule", "app 0003"],
 	["filter.priority", "app 0004"],
 	["filter.stop", "app 0004"],
+	["account.provider", "app 0007"],
+	["account.provider_account_id", "app 0007"],
+	["calendar.account_id", "app 0007"],
+	["calendar.remote_calendar_id", "app 0007"],
+	["calendar.sync_cursor", "app 0007"],
+	["calendar.read_only", "app 0007"],
 	["organize_job_request.rule", "mail 0009"],
 	["message.classifier_scores", "mail 0010"],
 	["organize_job_request.source_mailbox_id", "mail 0012"],

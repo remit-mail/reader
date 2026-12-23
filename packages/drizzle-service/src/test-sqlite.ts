@@ -11,6 +11,8 @@ import {
 	MIGRATION_SETS,
 } from "./test-shipped-sqlite-schema.js";
 
+export { applyMigration } from "./test-shipped-sqlite-schema.js";
+
 /**
  * The store a test runs against: the committed SQLite migrations, in the order
  * the migrator runs them, over the same engine a self-host deployment boots.

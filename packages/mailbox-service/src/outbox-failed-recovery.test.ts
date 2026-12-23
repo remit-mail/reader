@@ -48,6 +48,7 @@ const queue = () =>
 			outboxAttachmentService: store.outboxAttachment,
 			storage: store.storage(),
 		}),
+		outboxSchedulingPartService: store.outboxSchedulingPart,
 		accountService: store.account,
 		queue: capture,
 	});
@@ -246,14 +247,17 @@ describe("a send that may not repeat a delivery", () => {
 
 	it("refuses one that turns unfiled while the send is being decided", async () => {
 		const { outboxMessageId } = await message(OutboxMessageStatus.draft);
-		beforeNext(store.outboxMessage, "updateIfStatus", () =>
+		beforeNext(store.outboxMessage, "updateIfUnchanged", () =>
 			store.outboxMessage.update(account.accountConfigId, outboxMessageId, {
 				status: OutboxMessageStatus.unfiled,
 			}),
 		);
 
 		await assert.rejects(sendOnce(outboxMessageId), isConflict);
-		assert.equal(enqueued.length, 0);
+		assert.equal(
+			(await current(outboxMessageId)).status,
+			OutboxMessageStatus.unfiled,
+		);
 	});
 });
 
@@ -324,21 +328,44 @@ describe("a message that moves while the request is deciding", () => {
 		);
 	});
 
-	it("refuses the second of two sends racing the same row", async () => {
+	it("refuses the send of a message that was edited in between", async () => {
 		const draft = await message(OutboxMessageStatus.draft);
-		beforeNext(store.outboxMessage, "updateIfStatus", () =>
-			store.outboxMessage.update(
-				account.accountConfigId,
-				draft.outboxMessageId,
-				{ status: OutboxMessageStatus.sending },
-			),
-		);
+		whileEnqueueing = () =>
+			queue().updateDraft(account.accountConfigId, draft.outboxMessageId, {
+				subject: "Invoice, corrected",
+			});
 
 		await assert.rejects(
 			queue().send(account.accountConfigId, draft.outboxMessageId),
 			isConflict,
 		);
-		assert.deepEqual(enqueued, []);
+
+		assert.equal(
+			(await current(draft.outboxMessageId)).status,
+			OutboxMessageStatus.draft,
+		);
+	});
+});
+
+describe("a message that is gone when its job is on the queue", () => {
+	it("doesn't answer queued when it moved to another account", async () => {
+		const draft = await message(OutboxMessageStatus.draft);
+		const other = await seedAccount(store);
+		whileEnqueueing = () =>
+			queue().updateDraft(account.accountConfigId, draft.outboxMessageId, {
+				sender: {
+					accountId: other.accountId,
+					fromAddress: "other@example.com",
+				},
+			});
+
+		await assert.rejects(
+			queue().send(account.accountConfigId, draft.outboxMessageId),
+			(error: Error) => {
+				assert.match(error.message, /no longer in the Outbox.+another account/);
+				return isConflict(error);
+			},
+		);
 	});
 });
 

@@ -60,7 +60,14 @@ you lose it you have to re-enter each account's credentials.
 The repository is an npm workspace. The generated API packages (client, types,
 schemas) are published to npm and consumed as dependencies; TypeSpec in
 `typespec/` is the single source of truth for the API and the database schema.
-Tag `vX.Y.Z` releases the app. A merge to `main` publishes the npm packages:
+A merge to `main` that changes the self-hosted server releases it as `vX.Y.Z`
+once its CI has passed. A `feat` raises the minor version and any other type the
+patch version; tests, docs and CI release nothing. The titles of the `feat`,
+`fix` and `perf` commits become the line on the update screen, so write them for
+people who don't know the code. A new major version is a tag made by hand:
+`npm run release:tag -- vX.0.0 "one line about it"`.
+
+A merge to `main` also publishes the npm packages:
 semantic-release reads the conventional commits that touched each package
 since its last `<name>@<version>` tag, then publishes and tags the next version.
 

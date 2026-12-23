@@ -45,10 +45,5 @@ await runQueuePoller({
 			handler: finalizeHandler,
 			functionName: "account-finalize-worker",
 		},
-		{
-			queueUrl: env.SQS_QUEUE_URL_ACCOUNT_PURGE_DELETE,
-			handler: finalizeHandler,
-			functionName: "account-purge-worker",
-		},
 	],
 });

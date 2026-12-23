@@ -54,7 +54,9 @@ const callEmptyTrash = (
 	} as unknown as RemitClient;
 
 	return emptyTrash(
-		{ request: { params: { accountId: ACCOUNT_ID } } } as unknown as Context,
+		{
+			request: { params: { accountId: ACCOUNT_ID }, query: {} },
+		} as unknown as Context,
 		caller(),
 	);
 };

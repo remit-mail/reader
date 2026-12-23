@@ -10,6 +10,7 @@ import * as entities from "@remit/drizzle-sqlite-schema";
 export const calendarTable = entities.calendarCollections;
 export const calendarObjectTable = entities.calendarObjects;
 export const calendarEventIndexTable = entities.calendarEventIndexes;
+export const calendarChangeTable = entities.calendarChanges;
 export const calendarFeedTokenTable = entities.calendarFeedTokens;
 export const calendarTaskTable = entities.calendarTasks;
 export const outboxSchedulingPartTable = entities.outboxSchedulingParts;

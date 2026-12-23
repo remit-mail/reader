@@ -117,16 +117,14 @@ export const processAccountPurgeEvent = (
 	ctx: AccountPurgeContext,
 ): Promise<void> => {
 	const services = cascadeServicesOf(ctx.client);
+	const enqueueFinalize = (body: AccountFinalizeEvent): Promise<void> =>
+		ctx.purgeQueue.send({ body, groupId: body.accountConfigId });
 	switch (event.type) {
 		case "AccountDelete":
 			return processAccountDelete(event, log, {
 				services,
 				signOut: ctx.capabilities.signOut,
-				enqueueFinalize: (finalizeEvent) =>
-					ctx.purgeQueue.send({
-						body: finalizeEvent,
-						groupId: finalizeEvent.accountConfigId,
-					}),
+				enqueueFinalize,
 			});
 		case "FinalizeAccountDelete":
 			return finalizeAccountDelete(event, log, {
@@ -136,7 +134,7 @@ export const processAccountPurgeEvent = (
 		case "AccountDataPurge":
 			return processAccountDataPurge(event, log, {
 				services,
-				queue: ctx.purgeQueue,
+				enqueueFinalize,
 			});
 		case "FinalizeAccountDataPurge":
 			return processAccountDataPurgeFinalize(event, log, {
