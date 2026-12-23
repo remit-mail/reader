@@ -8,7 +8,7 @@ import type { Db, SqliteStore } from "./db.js";
 // and auth. The tenant mail database holds what lives on the IMAP server, plus
 // the local rows that refer to it. The tenant search database holds the
 // full-text index, rebuilt from the mail database, so it never commits together
-// with it.
+// with it. The mail database can read the index, whichever file holds it.
 export interface SqliteDatabases {
 	app: Db;
 	mail: Db;
@@ -85,11 +85,12 @@ export const sqliteDatabasePathsFromEnv = (
 export const openSqliteDatabases = async (
 	paths: SqliteDatabasePaths,
 ): Promise<SqliteDatabases & { close: () => Promise<void> }> => {
-	const { openSqlite } = await import("./sqlite.js");
+	const { attachSearchIndex, openSqlite } = await import("./sqlite.js");
 	const open = (filename: string) => openSqlite({ filename, mode: "create" });
 	const app = open(paths.app);
 	const mail = open(paths.mail);
 	const search = open(paths.search);
+	if (paths.search !== paths.mail) attachSearchIndex(mail, paths.search);
 	return {
 		app: app.db,
 		mail: mail.db,

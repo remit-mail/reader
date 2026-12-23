@@ -9,6 +9,7 @@ import {
 	gte,
 	inArray,
 	lt,
+	or,
 	type SQL,
 	sql,
 } from "drizzle-orm";
@@ -173,20 +174,75 @@ export interface SearchMatch {
 	rank: number;
 }
 
-export interface MatchQuery {
+export interface SearchScope {
 	accountConfigId: string;
 	/** The mailboxes in scope; every mailbox of the config when absent. */
 	mailboxIds?: readonly string[];
 	text: TextCondition;
-	/** An FTS5 expression whose matches come before the others. */
-	first?: string;
 	/** Narrows what is read; the caller still checks each row's own date. */
 	sent?: SentDateRange;
+}
+
+export interface MatchQuery extends SearchScope {
+	/** An FTS5 expression whose matches come before the others. */
+	first?: string;
 	order: "asc" | "desc";
 	after: SearchPosition | null;
 	/** How many matches the caller expects to need. */
 	expected: number;
 }
+
+const inScope = ({ accountConfigId, mailboxIds, text }: SearchScope): string =>
+	allOf([
+		anyId("account_config_id", [accountConfigId]),
+		...(mailboxIds ? [anyId("mailbox_id", mailboxIds)] : []),
+		...text.words,
+	]);
+
+const documentsIn = (
+	{ accountConfigId, mailboxIds, text }: SearchScope,
+	expression: string,
+	range: RowidRange,
+): SQL | undefined => {
+	const table = threadMessageSearchTable;
+	return and(
+		matching(expression),
+		gte(table.rowid, integerOf(range.from)),
+		lt(table.rowid, integerOf(range.to)),
+		eq(table.accountConfigId, accountConfigId),
+		mailboxIds ? inList(table.mailboxId, mailboxIds) : undefined,
+		text.scan,
+	);
+};
+
+/**
+ * The documents a search matches, older than `after` when it is given, as a
+ * condition for a statement that joins the index with the mail. An empty
+ * mailbox scope has no such condition: FTS5 refuses an empty list of terms.
+ */
+export const matchedDocuments = (
+	query: SearchScope,
+	after: SearchPosition | null = null,
+): SQL | undefined => {
+	const { sentDate, threadMessageId } = threadMessageSearchTable;
+	const sent = rowidsSent(query.sent);
+	return and(
+		documentsIn(
+			query,
+			inScope(query),
+			after ? startingAt(sent, secondOf(after.sentDate), "desc") : sent,
+		),
+		after
+			? or(
+					lt(sentDate, after.sentDate),
+					and(
+						eq(sentDate, after.sentDate),
+						gt(threadMessageId, after.threadMessageId),
+					),
+				)
+			: undefined,
+	);
+};
 
 /**
  * The thread-message search index, kept in its own database.
@@ -282,11 +338,7 @@ export class SearchIndex {
 	async *matches(query: MatchQuery): AsyncGenerator<SearchMatch[]> {
 		const { first, after } = query;
 		if (query.mailboxIds?.length === 0) return;
-		const all = allOf([
-			anyId("account_config_id", [query.accountConfigId]),
-			...(query.mailboxIds ? [anyId("mailbox_id", query.mailboxIds)] : []),
-			...query.text.words,
-		]);
+		const all = inScope(query);
 		const tiers = first
 			? [
 					{ rank: 1, expression: allOf([all, first]) },
@@ -349,18 +401,7 @@ export class SearchIndex {
 				sentDate: table.sentDate,
 			})
 			.from(table)
-			.where(
-				and(
-					matching(expression),
-					gte(table.rowid, integerOf(range.from)),
-					lt(table.rowid, integerOf(range.to)),
-					eq(table.accountConfigId, query.accountConfigId),
-					query.mailboxIds
-						? inList(table.mailboxId, query.mailboxIds)
-						: undefined,
-					query.text.scan,
-				),
-			)
+			.where(documentsIn(query, expression, range))
 			.orderBy(query.order === "desc" ? desc(table.rowid) : asc(table.rowid))
 			.limit(limit);
 	}

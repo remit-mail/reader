@@ -4,6 +4,7 @@ import {
 	type SQLOutputValue,
 	type StatementSync,
 } from "node:sqlite";
+import { pathToFileURL } from "node:url";
 import type { Logger } from "drizzle-orm/logger";
 import type { MigrationConfig } from "drizzle-orm/migrator";
 import { drizzle } from "drizzle-orm/node-sqlite";
@@ -103,6 +104,21 @@ export function openSqlite(options: OpenSqliteOptions): SqliteHandle {
 	};
 	drivers.set(handle, sqlite);
 	return handle;
+}
+
+/**
+ * Let a mail database read the search index of another file, for a statement
+ * that joins the two. It is read-only, because a transaction on the mail
+ * database would lock a writable one with it. The view goes before a table of the
+ * same name, which a mail file that once held the index still has.
+ */
+export function attachSearchIndex(mail: SqliteHandle, filename: string): void {
+	mail.sqlite
+		.prepare("ATTACH ? AS search")
+		.run(`${pathToFileURL(filename).href}?mode=ro`);
+	mail.exec(
+		"CREATE TEMP VIEW thread_message_fts AS SELECT rowid, *, thread_message_fts FROM search.thread_message_fts",
+	);
 }
 
 export function openMemorySqlite(logger?: Logger): SqliteHandle {
