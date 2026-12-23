@@ -58,6 +58,8 @@ const remit = (
 			PATH: process.env.PATH,
 			HOME: home,
 			XDG_CONFIG_HOME: join(home, ".config"),
+			// Left out, it is the session of the user, which can have a keyring.
+			DBUS_SESSION_BUS_ADDRESS: "unix:path=/dev/null",
 			...env,
 		},
 		stdio: ["ignore", "pipe", "pipe"],
@@ -231,9 +233,9 @@ it("prints a token for a script, and keeps nothing", async () => {
 // CI starts a session bus with a keyring, and a Mac finds its own through the home folder.
 // The other tests see neither, so there the token goes into a file.
 const { DBUS_SESSION_BUS_ADDRESS, HOME } = process.env;
-const env =
-	process.platform === "darwin" ? { HOME } : { DBUS_SESSION_BUS_ADDRESS };
-const hasKeyring = Object.values(env).every(Boolean);
+const isMac = process.platform === "darwin";
+const hasKeyring = isMac || Boolean(DBUS_SESSION_BUS_ADDRESS);
+const env = isMac ? { HOME } : hasKeyring ? { DBUS_SESSION_BUS_ADDRESS } : {};
 it(`signs out on the server too, ${hasKeyring ? "with" : "without"} a keyring`, async () => {
 	const before = await connected();
 	await login([origin], { env });

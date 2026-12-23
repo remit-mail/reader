@@ -67,6 +67,10 @@ pub fn token(sign_in: &SignIn) -> Result<Option<(String, Place)>, String> {
 /// Without a keyring the token goes into a file, and the person sees why.
 pub fn save(sign_in: &SignIn, token: &str) -> Result<Place, String> {
     let folder = folder()?;
+    // A locked keyring waits for a password, and one that doesn't start can take minutes.
+    eprintln!(
+        "\nPutting the sign-in in the keyring of this computer, which can ask for your password."
+    );
     let place = match entry(sign_in).and_then(|entry| entry.set_password(token)) {
         Ok(()) => Place::Keyring,
         Err(error) => {
