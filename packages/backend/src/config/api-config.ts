@@ -30,4 +30,9 @@ export interface ApiConfig {
 	 * answer. A text that needs more is refused with a 422.
 	 */
 	textMemoryBytes: number;
+	/**
+	 * The largest calendar feed a person can subscribe to, 10 MB unless the host
+	 * says otherwise. A larger one is refused, and the answer says why.
+	 */
+	calendarFeedMaxBytes?: number;
 }

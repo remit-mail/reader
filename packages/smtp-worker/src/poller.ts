@@ -3,7 +3,7 @@ import { startMetricsServer } from "@remit/logger-lambda/metrics";
 import { installNodeLogger } from "@remit/logger-lambda/node";
 import { runQueuePoller } from "@remit/sqs-client/poller";
 import { env } from "expect-env";
-import { handler } from "./index.js";
+import { deadLetterHandler, handler } from "./index.js";
 
 installNodeLogger();
 
@@ -21,6 +21,11 @@ await runQueuePoller({
 		{
 			queueUrl: env.SQS_QUEUE_URL_SMTP,
 			handler,
+			functionName: "smtp-worker",
+		},
+		{
+			queueUrl: `${env.SQS_QUEUE_URL_SMTP}-dlq`,
+			handler: deadLetterHandler,
 			functionName: "smtp-worker",
 		},
 	],

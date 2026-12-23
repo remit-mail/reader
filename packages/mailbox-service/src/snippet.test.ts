@@ -33,6 +33,11 @@ describe("removeQuotedContent", () => {
 		assert.strictEqual(removeQuotedContent(text), "Hello");
 	});
 
+	it("keeps a line that names no receiver after the date", () => {
+		const text = "Hello\nFrom: John To: Jane Sent: Today\nMore";
+		assert.strictEqual(removeQuotedContent(text), text);
+	});
+
 	it("returns full text when no quote markers", () => {
 		const text = "Hello\nWorld\nNo quotes here";
 		assert.strictEqual(removeQuotedContent(text), text);
@@ -78,22 +83,19 @@ describe("extractSearchText", () => {
 	it("cuts back to the last word boundary without an ellipsis", () => {
 		const head = `${"a".repeat(CAP - 3)} bb`;
 		assert.strictEqual(
-			extractSearchText({ text: `${head}cc dd`, html: false }),
+			extractSearchText({ text: `${head}cc dd` }),
 			"a".repeat(CAP - 3),
 		);
 	});
 
 	it("keeps a word that ends exactly at the cap", () => {
 		const head = `${"a".repeat(CAP - 3)} bb`;
-		assert.strictEqual(
-			extractSearchText({ text: `${head} cc`, html: false }),
-			head,
-		);
+		assert.strictEqual(extractSearchText({ text: `${head} cc` }), head);
 	});
 
 	it("cuts a first word longer than the cap at the cap", () => {
 		assert.strictEqual(
-			extractSearchText({ text: "a".repeat(CAP + 10), html: false }).length,
+			extractSearchText({ text: "a".repeat(CAP + 10) }).length,
 			CAP,
 		);
 	});
@@ -102,16 +104,8 @@ describe("extractSearchText", () => {
 		assert.strictEqual(
 			extractSearchText({
 				text: "New  text\n\nhere\n> old reply",
-				html: false,
 			}),
 			"New text here",
-		);
-	});
-
-	it("reads the HTML part when there is no text part", () => {
-		assert.strictEqual(
-			extractSearchText({ text: undefined, html: "<p>Hello <b>there</b></p>" }),
-			"Hello there",
 		);
 	});
 });
@@ -125,6 +119,16 @@ describe("extractSnippetFromEmail", () => {
 	it("falls back to HTML when no plain text", () => {
 		const result = extractSnippetFromEmail(undefined, "<p>HTML content</p>");
 		assert.ok(result.includes("HTML content"));
+	});
+
+	it("shows the hidden first line of a newsletter, and no addresses", () => {
+		assert.strictEqual(
+			extractSnippetFromEmail(
+				undefined,
+				'<div style="display:none">This week</div><a href="https://example.com"><img src="https://example.com/a.png" alt="Logo"></a><p>Hello</p>',
+			),
+			"This week Logo Hello",
+		);
 	});
 
 	it("strips HTML tags", () => {

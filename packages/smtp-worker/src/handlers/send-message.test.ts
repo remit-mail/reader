@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import net from "node:net";
 import { afterEach, beforeEach, describe, it } from "node:test";
+import { setTimeout } from "node:timers/promises";
 import type {
 	CreateAccountInput,
 	CreateOutboxMessageInput,
@@ -36,7 +37,11 @@ import {
 } from "@remit/smtp-service/test-fake-smtp";
 import { createMockStorageService } from "@remit/storage-service";
 import type { SendMessageEvent } from "../events.js";
-import { handleSendMessage, type SendMessageContext } from "./send-message.js";
+import {
+	handleDeadSendMessage,
+	handleSendMessage,
+	type SendMessageContext,
+} from "./send-message.js";
 
 const MAX_ATTEMPTS = 3;
 
@@ -106,6 +111,7 @@ const openWorld = async (smtpOptions: FakeSmtpOptions = {}): Promise<World> => {
 			);
 		},
 		maxAttempts: MAX_ATTEMPTS,
+		turns: new Map(),
 		recordSmtpFailure: (kind) => failures.push(kind),
 	};
 	return {
@@ -183,6 +189,10 @@ const arrange = async (
 
 const outboxRow = (w: World, a: Arranged) =>
 	w.repos.outboxMessage.get(a.accountConfigId, a.outboxMessageId);
+
+/** The messages the server took in whole. */
+const mailsTaken = (w: World): number =>
+	w.smtp.received.filter((chunk) => chunk.includes("\r\n.\r\n")).length;
 
 const accountRow = (w: World, a: Arranged) => w.repos.account.get(a.accountId);
 
@@ -379,11 +389,12 @@ describe("handleSendMessage", () => {
 	});
 
 	for (const status of [
+		OutboxMessageStatus.draft,
 		OutboxMessageStatus.sent,
 		OutboxMessageStatus.unfiled,
 		OutboxMessageStatus.failed,
 	]) {
-		it(`never re-sends a row already at \`${status}\``, async () => {
+		it(`never sends a row at \`${status}\``, async () => {
 			const a = await arrange(w, { outbox: { status } });
 
 			await handleSendMessage(a.event, w.ctx, 1);
@@ -464,6 +475,201 @@ describe("handleSendMessage", () => {
 
 		assert.equal((await outboxRow(w, a)).status, OutboxMessageStatus.sent);
 		assert.equal(w.queue.sent.length, 1, "append must still emit");
+	});
+});
+
+describe("handleSendMessage claims a message before it sends it (issue #1808)", () => {
+	const withOutbox = (
+		overrides: Partial<SendMessageContext["ports"]["outboxMessage"]>,
+	): SendMessageContext => ({
+		...w.ctx,
+		ports: {
+			...w.repos,
+			outboxMessage: Object.assign(
+				Object.create(w.repos.outboxMessage),
+				overrides,
+			),
+		},
+	});
+
+	const failingResult = (): SendMessageContext =>
+		withOutbox({
+			updateIfUnchanged: async (accountConfigId, read, input) => {
+				if (input.status === OutboxMessageStatus.sent) {
+					throw new Error("database is locked");
+				}
+				return w.repos.outboxMessage.updateIfUnchanged(
+					accountConfigId,
+					read,
+					input,
+				);
+			},
+		});
+
+	it("settles `unfiled` on the next delivery when the result of a send was not stored", async () => {
+		const a = await arrange(w);
+		await assert.rejects(
+			() => handleSendMessage(a.event, failingResult(), 1),
+			/database is locked/,
+		);
+
+		await handleSendMessage(a.event, w.ctx, 2);
+
+		assert.equal(mailsTaken(w), 1);
+		const row = await outboxRow(w, a);
+		assert.equal(row.status, OutboxMessageStatus.unfiled);
+		assert.match(String(row.lastError), /may already have been delivered/);
+	});
+
+	it("settles `unfiled` from the dead letter when no delivery is left", async () => {
+		const a = await arrange(w);
+		await assert.rejects(() =>
+			handleSendMessage(a.event, failingResult(), MAX_ATTEMPTS),
+		);
+
+		await handleDeadSendMessage(a.event, w.ctx);
+
+		assert.equal(mailsTaken(w), 1);
+		assert.equal((await outboxRow(w, a)).status, OutboxMessageStatus.unfiled);
+	});
+
+	it("settles `failed` from the dead letter what never got to its send", async () => {
+		const a = await arrange(w);
+
+		await handleDeadSendMessage(a.event, w.ctx);
+
+		assert.deepEqual(w.requests, []);
+		const row = await outboxRow(w, a);
+		assert.equal(row.status, OutboxMessageStatus.failed);
+		assert.match(String(row.lastError), /was not sent/);
+	});
+
+	it("leaves the claim to a worker that is still sending, whatever arrives meanwhile", async () => {
+		const a = await arrange(w);
+		const later: Promise<void>[] = [];
+
+		await handleSendMessage(
+			a.event,
+			{
+				...w.ctx,
+				getSocket: async (request, callback) => {
+					later.push(
+						handleSendMessage(a.event, w.ctx, MAX_ATTEMPTS),
+						handleDeadSendMessage(a.event, w.ctx),
+					);
+					await setTimeout(20);
+					assert.equal(
+						(await outboxRow(w, a)).status,
+						OutboxMessageStatus.sending,
+					);
+					w.ctx.getSocket(request, callback);
+				},
+			},
+			1,
+		);
+		await Promise.all(later);
+
+		assert.equal(mailsTaken(w), 1);
+		assert.equal((await outboxRow(w, a)).status, OutboxMessageStatus.sent);
+		assert.equal(w.queue.sent.length, 1, "its copy still goes to Sent");
+	});
+
+	it("sends in the last delivery what an overlapping one gave back", async () => {
+		const a = await arrange(w);
+		const refused = await closedPort();
+		const later: Promise<void>[] = [];
+
+		await assert.rejects(
+			() =>
+				handleSendMessage(
+					a.event,
+					{
+						...w.ctx,
+						getSocket: (request, callback) => {
+							later.push(handleSendMessage(a.event, w.ctx, MAX_ATTEMPTS));
+							socketTo(refused)(request, callback);
+						},
+					},
+					MAX_ATTEMPTS - 1,
+				),
+			SmtpConnectionError,
+		);
+		await Promise.all(later);
+
+		assert.equal(mailsTaken(w), 1);
+		assert.equal((await outboxRow(w, a)).status, OutboxMessageStatus.sent);
+	});
+
+	it("sends on a later delivery what certainly did not leave", async () => {
+		const a = await arrange(w);
+
+		await assert.rejects(
+			async () =>
+				handleSendMessage(
+					a.event,
+					{ ...w.ctx, getSocket: socketTo(await closedPort()) },
+					1,
+				),
+			SmtpConnectionError,
+		);
+		await handleSendMessage(a.event, w.ctx, 2);
+
+		assert.equal(mailsTaken(w), 1);
+		assert.equal((await outboxRow(w, a)).status, OutboxMessageStatus.sent);
+	});
+
+	it("does not overwrite a row that was settled during its send", async () => {
+		const a = await arrange(w);
+
+		await handleSendMessage(
+			a.event,
+			{
+				...w.ctx,
+				getSocket: (request, callback) => {
+					w.repos.outboxMessage
+						.update(a.accountConfigId, a.outboxMessageId, {
+							status: OutboxMessageStatus.unfiled,
+						})
+						.then(() => w.ctx.getSocket(request, callback));
+				},
+			},
+			1,
+		);
+
+		assert.equal(mailsTaken(w), 1);
+		assert.equal((await outboxRow(w, a)).status, OutboxMessageStatus.unfiled);
+		assert.deepEqual(w.queue.sent, []);
+	});
+
+	it("does not send a message that was edited after it was read", async () => {
+		const a = await arrange(w);
+		const edited = withOutbox({
+			updateIfUnchanged: async (accountConfigId, read, input) => {
+				await w.repos.outboxMessage.update(accountConfigId, a.outboxMessageId, {
+					status: OutboxMessageStatus.draft,
+					textBody: "Hello again",
+				});
+				return w.repos.outboxMessage.updateIfUnchanged(
+					accountConfigId,
+					read,
+					input,
+				);
+			},
+		});
+
+		await assert.rejects(() => handleSendMessage(a.event, edited, 1));
+
+		assert.deepEqual(w.requests, []);
+		assert.equal((await outboxRow(w, a)).status, OutboxMessageStatus.draft);
+	});
+
+	it("skips a delivery whose row was filed and removed", async () => {
+		const a = await arrange(w);
+		await w.repos.outboxMessage.delete(a.accountConfigId, a.outboxMessageId);
+
+		await handleSendMessage(a.event, w.ctx, 2);
+
+		assert.deepEqual(w.requests, []);
 	});
 });
 
@@ -621,11 +827,11 @@ describe("handleSendMessage OAuth reauth/ACK contract", () => {
 			return w.repos.account.update(...args);
 		};
 		const outboxMessage = Object.create(w.repos.outboxMessage);
-		outboxMessage.updateIfStatus = (
-			...args: Parameters<typeof w.repos.outboxMessage.updateIfStatus>
+		outboxMessage.updateIfUnchanged = (
+			...args: Parameters<typeof w.repos.outboxMessage.updateIfUnchanged>
 		) => {
 			writes.push("outbox");
-			return w.repos.outboxMessage.updateIfStatus(...args);
+			return w.repos.outboxMessage.updateIfUnchanged(...args);
 		};
 
 		await handleSendMessage(
@@ -666,7 +872,7 @@ describe("handleSendMessage OAuth reauth/ACK contract", () => {
 });
 
 describe("handleSendMessage retry-budget exhaustion (issue #951)", () => {
-	it("rethrows a password account's auth refusal below the budget, leaving the row `sending`", async () => {
+	it("rethrows a password account's auth refusal below the budget, giving the row back to the queue", async () => {
 		w.close();
 		w = await openWorld({ authResponse: "535 5.7.8 Bad credentials\r\n" });
 		const a = await arrange(w);
@@ -675,7 +881,7 @@ describe("handleSendMessage retry-budget exhaustion (issue #951)", () => {
 			() => handleSendMessage(a.event, w.ctx, MAX_ATTEMPTS - 1),
 			/authentication failed/,
 		);
-		assert.equal((await outboxRow(w, a)).status, OutboxMessageStatus.sending);
+		assert.equal((await outboxRow(w, a)).status, OutboxMessageStatus.queued);
 	});
 
 	it("settles a password account's exhausted auth refusal at `failed`", async () => {
@@ -737,10 +943,7 @@ describe("handleSendMessage retry-budget exhaustion (issue #951)", () => {
 		const row = await outboxRow(w, a);
 		assert.equal(row.status, OutboxMessageStatus.unfiled);
 		assert.match(String(row.lastError), /may already have been delivered/);
-		assert.equal(
-			w.smtp.received.filter((chunk) => chunk.includes("\r\n.\r\n")).length,
-			1,
-		);
+		assert.equal(mailsTaken(w), 1);
 		assert.deepEqual(w.failures, ["network"]);
 	});
 

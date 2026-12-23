@@ -36,6 +36,7 @@ export type {
 	AccountDeleteEvent,
 	AccountExportEvent,
 	AccountFanoutEvent,
+	CalendarRefreshEvent,
 	OrganizeJobEvent,
 	SenderCategoryBackApplyEvent,
 	SenderNeverSpamBackApplyEvent,
@@ -95,7 +96,10 @@ export type {
 	ReserveOutboxAttachmentResult,
 } from "./interfaces/outbox-attachment.js";
 export { holdsRoom } from "./interfaces/outbox-attachment.js";
-export type { IOutboxMessageRepository } from "./interfaces/outbox-message.js";
+export type {
+	IOutboxMessageRepository,
+	OutboxMessageMove,
+} from "./interfaces/outbox-message.js";
 export {
 	APPENDED_UID_NONE,
 	APPENDED_UID_UNREPORTED,

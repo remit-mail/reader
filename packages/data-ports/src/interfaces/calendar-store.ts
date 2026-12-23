@@ -80,13 +80,17 @@ export interface UpdateCalendarCollectionWrite {
  * removed and made again keeps the id and can follow another feed; `createdAt`
  * tells the two apart. Two made in the same millisecond look the same; that is
  * accepted, because it practically can't happen and the next refresh puts it
- * right. Comes first in the list.
+ * right. It also fails when anything was stored in the collection since:
+ * `syncSequence` and `subscriptionFetchedAt` are what it must still carry.
+ * Comes first in the list.
  */
 export interface RequireSubscriptionWrite {
 	kind: "RequireSubscription";
 	accountConfigId: string;
 	calendarId: string;
 	createdAt: number;
+	syncSequence: number;
+	subscriptionFetchedAt: number;
 }
 
 /**

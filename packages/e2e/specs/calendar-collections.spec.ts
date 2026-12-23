@@ -11,6 +11,7 @@ import type { Calendar, CalendarEventResource } from "../src/api.js";
 import { waitFor } from "../src/api.js";
 import { baseUrl } from "../src/env.js";
 import { expect, test } from "../src/fixtures.js";
+import { confirmInPlace, search } from "../src/form-controls.js";
 
 const DESKTOP = { width: 1512, height: 864 };
 test.use({ viewport: DESKTOP, timezoneId: "UTC" });
@@ -64,22 +65,13 @@ async function createFromSettings(
 	await expect(form).toBeVisible({ timeout: 30_000 });
 	await form.getByLabel("Name", { exact: true }).fill(input.name);
 	await form.getByLabel("Address", { exact: true }).fill(input.urlSegment);
-	await form
-		.getByLabel("Time zone", { exact: true })
-		.selectOption(input.timezone);
+	await search(form.getByLabel("Time zone", { exact: true }), input.timezone);
 	await form.getByRole("button", { name: "Add calendar" }).click();
 	await expect(calendarCard(page, input.name)).toBeVisible({ timeout: 30_000 });
 }
 
-async function deleteFromSettings(page: Page, name: string): Promise<void> {
-	await calendarCard(page, name)
-		.getByRole("button", { name: "Delete calendar" })
-		.click();
-	await page
-		.getByRole("dialog")
-		.getByRole("button", { name: "Delete calendar" })
-		.click();
-}
+const deleteFromSettings = (page: Page, name: string): Promise<void> =>
+	confirmInPlace(calendarCard(page, name), "Delete calendar");
 
 test.describe("Calendar collections in settings", () => {
 	test("creates a calendar, renames it and sets its zone", async ({
@@ -105,9 +97,10 @@ test.describe("Calendar collections in settings", () => {
 
 		const card = calendarCard(page, "Harbour projects");
 		await card.getByLabel("Name", { exact: true }).fill("Harbour works");
-		await card
-			.getByLabel("Time zone", { exact: true })
-			.selectOption("Europe/Lisbon");
+		await search(
+			card.getByLabel("Time zone", { exact: true }),
+			"Europe/Lisbon",
+		);
 		await card.getByRole("button", { name: "Save changes" }).click();
 		await expect(calendarCard(page, "Harbour works")).toBeVisible({
 			timeout: 30_000,
@@ -184,10 +177,9 @@ test.describe("Calendar collections in settings", () => {
 		await expect(card).toBeVisible({ timeout: 30_000 });
 
 		await card.getByRole("button", { name: "Delete calendar" }).click();
-		const dialog = page.getByRole("dialog");
-		await expect(dialog).toContainText("every event in it");
-		await dialog.getByRole("button", { name: "Cancel" }).click();
-		await expect(dialog).toHaveCount(0);
+		await expect(card).toContainText("every event in it");
+		await card.getByRole("button", { name: "Cancel" }).click();
+		await expect(card).not.toContainText("every event in it");
 		expect(bySegment(await api.listCalendars(), urlSegment)).toBeDefined();
 
 		await deleteFromSettings(page, "Crew rota");
@@ -237,11 +229,7 @@ test.describe("Calendar collections in settings", () => {
 		expect(served.status).toBe(200);
 		expect(await served.text()).toContain(summary);
 
-		await card.getByRole("button", { name: "Replace address" }).click();
-		await page
-			.getByRole("dialog")
-			.getByRole("button", { name: "Replace address" })
-			.click();
+		await confirmInPlace(card, "Replace address");
 		await expect(address).not.toHaveValue(first, { timeout: 30_000 });
 		await expect(card.getByRole("alert")).toHaveCount(0);
 		const second = await address.inputValue();

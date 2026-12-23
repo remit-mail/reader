@@ -285,6 +285,11 @@ export class DrizzleCalendarStore implements ICalendarStore {
 							syncSequence: sql`iif(${and(
 								eq(calendarTable.createdAt, write.createdAt),
 								eq(calendarTable.subscriptionEnabled, true),
+								eq(calendarTable.syncSequence, write.syncSequence),
+								eq(
+									calendarTable.subscriptionFetchedAt,
+									write.subscriptionFetchedAt,
+								),
 							)}, ${calendarTable.syncSequence}, null)`,
 						})
 						.where(this.collection(write.accountConfigId, write.calendarId)),

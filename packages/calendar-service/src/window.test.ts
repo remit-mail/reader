@@ -41,6 +41,10 @@ const collection = (
 	subscriptionCheckedAt: 0,
 	subscriptionFetchedAt: 0,
 	subscriptionError: "",
+	accountId: "",
+	remoteCalendarId: "",
+	syncCursor: "",
+	readOnly: false,
 	createdAt: 0,
 	updatedAt: 0,
 	...overrides,
@@ -129,6 +133,17 @@ const repositories = (
 				.sort((left, right) => left.startAt.localeCompare(right.startAt)),
 	},
 });
+
+const event = (uid: string, ...lines: string[]): string =>
+	ical(
+		"BEGIN:VCALENDAR",
+		"VERSION:2.0",
+		"BEGIN:VEVENT",
+		`UID:${uid}`,
+		...lines,
+		"END:VEVENT",
+		"END:VCALENDAR",
+	);
 
 describe("listCalendarInstances", () => {
 	it("returns the occurrences that start in the window and nothing after it", async () => {
@@ -380,6 +395,142 @@ describe("listCalendarInstances", () => {
 			],
 		);
 	});
+
+	it("still shows old series that never end", async () => {
+		const calendar = collection();
+		const resources = [
+			await store(
+				calendar,
+				"daily.ics",
+				event(
+					"daily@example.com",
+					"DTSTART:20050301T090000Z",
+					"RRULE:FREQ=DAILY",
+				),
+			),
+			await store(
+				calendar,
+				"birthday.ics",
+				event(
+					"birthday@example.com",
+					"DTSTART;VALUE=DATE:19200302",
+					"RRULE:FREQ=YEARLY",
+				),
+			),
+		];
+
+		const instances = await listCalendarInstances(
+			repositories(resources),
+			[calendar],
+			{ from: "2027-03-02T00:00:00Z", to: "2027-03-03T00:00:00Z" },
+			new Set(),
+		);
+
+		assert.deepEqual(
+			instances.map((instance) => instance.icalUid),
+			["birthday@example.com", "daily@example.com"],
+		);
+	});
+
+	it("leaves out a stored event it can no longer read, and only that one", async () => {
+		const calendar = collection();
+		const kept = await store(
+			calendar,
+			"kept.ics",
+			event("kept@example.com", "DTSTART:20260302T090000Z"),
+		);
+		const refused = async (
+			resourceName: string,
+			expandedThrough: string,
+		): Promise<StoredResource> => {
+			const { object, rows } = await store(
+				calendar,
+				resourceName,
+				event("refused@example.com", "DTSTART:20260302T100000Z"),
+			);
+			return {
+				object: {
+					...object,
+					expandedThrough,
+					icalData: event("refused@example.com", "DTSTART:harbour"),
+				},
+				rows,
+			};
+		};
+
+		const instances = await listCalendarInstances(
+			repositories([
+				await refused("indexed.ics", ""),
+				await refused("live.ics", "2026-01-01T00:00:00Z"),
+				kept,
+			]),
+			[calendar],
+			{ from: "2026-03-02T00:00:00Z", to: "2026-03-03T00:00:00Z" },
+			new Set(),
+		);
+
+		assert.deepEqual(
+			instances.map((instance) => instance.icalUid),
+			["kept@example.com"],
+		);
+	});
+});
+
+describe("a window whose events cost more than one read may", () => {
+	const window = { from: "2026-03-02T00:00:00Z", to: "2026-03-03T00:00:00Z" };
+
+	const crowded = async () => {
+		const own = collection();
+		const feed = collection({
+			calendarId: "feed",
+			source: CalendarSource.Subscribed,
+		});
+		const large = await store(
+			feed,
+			"large.ics",
+			event(
+				"large@example.com",
+				"DTSTART:20260302T100000Z",
+				"DTEND:20260302T110000Z",
+				`DESCRIPTION:${",".repeat(850_000)}`,
+			),
+		);
+		const resources = Array.from({ length: 15 }, (_, index) => {
+			const calendarObjectId = `large-${index}`;
+			return {
+				object: { ...large.object, calendarObjectId },
+				rows: large.rows.map((row) => ({ ...row, calendarObjectId })),
+			};
+		});
+		resources.push(
+			await store(
+				own,
+				"own.ics",
+				event(
+					"own@example.com",
+					"DTSTART:20260302T120000Z",
+					"DTEND:20260302T130000Z",
+				),
+			),
+		);
+		return { resources, calendars: [feed, own] };
+	};
+
+	it("shares one budget and shows the reader's own calendars first", async () => {
+		const { resources, calendars } = await crowded();
+
+		const shown = (
+			await listCalendarInstances(
+				repositories(resources),
+				calendars,
+				window,
+				new Set(),
+			)
+		).map((instance) => instance.icalUid);
+
+		assert.ok(shown.includes("own@example.com"));
+		assert.ok(shown.length > 1 && shown.length < resources.length);
+	});
 });
 
 describe("listObjectInstances", () => {
@@ -550,6 +701,47 @@ describe("listBusySpans", () => {
 			{
 				startMs: Date.parse("2026-09-14T14:00:00Z"),
 				endMs: Date.parse("2026-09-14T15:00:00Z"),
+			},
+		]);
+	});
+
+	it("counts an event it can no longer read from its stored rows", async () => {
+		const calendar = collection();
+		const unreadable = async (
+			start: string,
+			end: string,
+			...lines: string[]
+		): Promise<StoredResource> => {
+			const { object, rows } = await store(
+				calendar,
+				`${start}.ics`,
+				event(start, `DTSTART:${start}`, `DTEND:${end}`, ...lines),
+			);
+			return {
+				object: { ...object, icalData: event(start, "DTSTART:harbour") },
+				rows,
+			};
+		};
+
+		const spans = await listBusySpans(
+			repositories([
+				await unreadable("20260301T090000Z", "20260301T100000Z"),
+				await unreadable("20260302T090000Z", "20260302T100000Z"),
+				await unreadable(
+					"20260302T110000Z",
+					"20260302T120000Z",
+					"TRANSP:TRANSPARENT",
+				),
+			]),
+			[calendar],
+			{ from: "2026-03-02T00:00:00Z", to: "2026-03-03T00:00:00Z" },
+			new Set(),
+		);
+
+		assert.deepEqual(spans, [
+			{
+				startMs: Date.parse("2026-03-02T09:00:00Z"),
+				endMs: Date.parse("2026-03-02T10:00:00Z"),
 			},
 		]);
 	});

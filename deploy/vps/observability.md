@@ -301,10 +301,12 @@ Metrics live on their own `victoriametrics_data` volume and are never backed up.
 
 Every worker queue in `queues.json` has a dead-letter queue (`<queue>-dlq`,
 `maxReceiveCount = 3`). A message a worker's handler keeps failing to process is
-redelivered up to 3 times, then quarantined in the DLQ. The first start of each
-release moves the three replayable DLQs below back to their queues once, so
-mail a fixed bug stranded gets another try with no command run. Whatever fails
-again stays in the DLQ until an operator looks at it or the next release.
+redelivered up to 3 times, then quarantined in the DLQ. `remit update` installs
+the release's `queues.json` and starts the queue on it, so a changed limit is
+live after the update. The first start of each release moves the three
+replayable DLQs below back to their queues once, so mail a fixed bug stranded
+gets another try with no command run. Whatever fails again stays in the DLQ
+until an operator looks at it or the next release.
 
 `remit doctor` reports a non-empty dead-letter queue by name, across all of
 them, and exits non-zero. Per-queue depth, rather than the total, is
@@ -320,9 +322,15 @@ retry budget; whatever fails again lands back on it. It redrives three:
 | `remit-flags-dlq.fifo` | The push acts on the current flag marker, and does nothing once a later flip replaced it. |
 | `remit-message-mgmt-dlq` | The push re-reads the move marker and drops one already settled. |
 
-`remit-smtp-dlq` is refused: an outbox row can still read `sending`, and a
-replay would deliver mail the user stopped expecting, possibly months later.
-Read each message and delete it. `remit-mailboxes-dlq.fifo` and
+`remit-smtp-dlq` empties itself: the smtp-worker reads it and settles each
+message in the Outbox, as not sent or as possibly delivered, and sends nothing.
+A message it can't settle in three tries moves to `remit-smtp-dlq-dlq` and stays
+there, where `remit doctor` reports it. The limit on `remit-smtp-dlq` is 6,
+because the count goes on from the three deliveries on `remit-smtp`. The
+smtp-worker's log says why it failed, and until it is settled its mail can stay
+on "Sending…" or "Queued" in the Outbox. A redrive of either queue is refused,
+because a replay could deliver mail the user stopped expecting.
+`remit-mailboxes-dlq.fifo` and
 `remit-messages-dlq.fifo` are refused too: the scheduler queues a fresh sync
 for every folder, so purge them with `PurgeQueue`.
 

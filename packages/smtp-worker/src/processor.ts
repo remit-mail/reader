@@ -1,6 +1,7 @@
 import type { Logger } from "@remit/logger";
 import type { SmtpEvent } from "./events.js";
 import {
+	handleDeadSendMessage,
 	handleSendMessage,
 	type SendMessageContext,
 } from "./handlers/send-message.js";
@@ -31,4 +32,15 @@ export const processEvent = async (
 		default:
 			throw new Error(`Unknown event type: ${(event as SmtpEvent).type}`);
 	}
+};
+
+/** An event the queue gave up on. Only a send leaves something to settle. */
+export const processDeadLetter = async (
+	event: SmtpEvent,
+	ctx: SendMessageContext,
+): Promise<void> => {
+	if (event.type !== "SEND_MESSAGE") {
+		throw new Error(`Unexpected dead-letter event type: ${event.type}`);
+	}
+	await handleDeadSendMessage(event, ctx);
 };

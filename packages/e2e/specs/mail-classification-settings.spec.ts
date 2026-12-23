@@ -2,6 +2,7 @@ import type { BrowserContext, Page } from "@playwright/test";
 import { ApiClient } from "../src/api.js";
 import { baseUrl } from "../src/env.js";
 import { expect, test } from "../src/fixtures.js";
+import { choose, chosen } from "../src/form-controls.js";
 import { type IsolatedRun, provisionIsolatedRun } from "../src/provision.js";
 
 const DESKTOP = { width: 1512, height: 864 };
@@ -66,7 +67,7 @@ test.describe("Mail classification settings (#1532)", () => {
 	});
 
 	test("the Local preset saves without a key and survives a reload", async () => {
-		await providerSelect(page).selectOption({ label: "Local" });
+		await choose(providerSelect(page), "Local");
 		await expect(page.getByText("No key needed.")).toBeVisible();
 		await expect(page.getByLabel("API key", { exact: true })).toHaveCount(0);
 
@@ -77,7 +78,7 @@ test.describe("Mail classification settings (#1532)", () => {
 		await expect(modelSwitch(page)).toHaveAttribute("aria-disabled", "false");
 
 		await page.reload();
-		await expect(providerSelect(page)).toHaveValue("Local", {
+		await expect(chosen(providerSelect(page))).toHaveText("Local", {
 			timeout: 30_000,
 		});
 		await expect(page.getByText(SAVED_OFF_NOTE)).toBeVisible();
@@ -104,9 +105,7 @@ test.describe("Mail classification settings (#1532)", () => {
 	});
 
 	test("picking another preset warns, and a bad base URL or a missing key stops the save", async () => {
-		await providerSelect(page).selectOption({
-			label: "OpenAI-compatible endpoint",
-		});
+		await choose(providerSelect(page), "OpenAI-compatible endpoint");
 		await expect(page.getByText("Saving switches from Local.")).toBeVisible();
 
 		const baseUrlField = page.getByLabel("Base URL", { exact: true });
@@ -135,9 +134,10 @@ test.describe("Mail classification settings (#1532)", () => {
 		await expect(page.getByText("Saving switches from")).toHaveCount(0);
 
 		await page.reload();
-		await expect(providerSelect(page)).toHaveValue("OpenAiCompatible", {
-			timeout: 30_000,
-		});
+		await expect(chosen(providerSelect(page))).toHaveText(
+			"OpenAI-compatible endpoint",
+			{ timeout: 30_000 },
+		);
 		await expect(page.getByLabel("Base URL", { exact: true })).toHaveValue(
 			"http://classifier.remit.test/v1",
 		);
@@ -148,12 +148,12 @@ test.describe("Mail classification settings (#1532)", () => {
 		const clear = page.getByRole("button", { name: "Clear", exact: true });
 		await clear.click();
 
-		const dialog = page.getByRole("dialog");
-		await expect(dialog).toContainText("Clear the provider settings?");
-		await expect(dialog).toContainText(
-			"Clearing the provider returns every field to the deployment default.",
-		);
-		await dialog.getByRole("button", { name: "Clear", exact: true }).click();
+		await expect(
+			page.getByText(
+				"Clear the provider settings? Clearing the provider returns every field to the deployment default.",
+			),
+		).toBeVisible();
+		await clear.click();
 
 		await expect(page.getByText(NOT_CONFIGURED_NOTE)).toBeVisible({
 			timeout: 15_000,

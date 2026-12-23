@@ -53,6 +53,10 @@
 			"types": "./src/folder-role.ts",
 			"default": "./src/folder-role.ts"
 		},
+		"./calendar-events": {
+			"types": "./src/calendar-events.ts",
+			"default": "./src/calendar-events.ts"
+		},
 		"./mutation-events": {
 			"types": "./src/mutation-events.ts",
 			"default": "./src/mutation-events.ts"
@@ -88,6 +92,10 @@
 		"./text-html": {
 			"types": "./src/text-html.ts",
 			"default": "./src/text-html.ts"
+		},
+		"./memory": {
+			"types": "./src/memory.ts",
+			"default": "./src/memory.ts"
 		},
 		"./reply-envelope": {
 			"types": "./src/reply-envelope.ts",
@@ -133,7 +141,7 @@
 		"@remit/api-openapi-types": "*",
 		"@remit/api-zod-schemas": "*",
 		"@remit/domain-enums": "*",
-		"parse5": "^8.1.1",
+		"parse5": "8.1.1",
 		"tldts": "^7.4.9",
 		"uuid": "^13.0.2"
 	},

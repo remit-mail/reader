@@ -52,6 +52,20 @@ describe("message lookups without sqlite_stat1", () => {
 		);
 	});
 
+	test("listQueuedStructureRefetches walks the repair queue, not the folder", async () => {
+		const plan = queryPlan(
+			sqlite,
+			await selectsIssuedDuring(() =>
+				repos.envelope.listQueuedStructureRefetches("folder", 50),
+			),
+		);
+
+		assert.deepEqual(
+			plan.filter((detail) => /^(SCAN|SEARCH) message\b/.test(detail)),
+			["SEARCH message USING INDEX sqlite_autoindex_message_1 (message_id=?)"],
+		);
+	});
+
 	test("listStrandedPlacements reads only the rows with a placement pending", async () => {
 		const mailboxIds = Array.from({ length: 25 }, (_, i) => `folder-${i}`);
 		const plan = queryPlan(
