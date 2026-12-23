@@ -1,6 +1,7 @@
 import { once } from "node:events";
 import { PassThrough, type Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
+import { base36uuid } from "@remit/data-ports/id";
 import type { Logger } from "@remit/logger";
 import type { StorageService } from "@remit/storage-service";
 import type { ZipArchive } from "archiver";
@@ -123,6 +124,12 @@ const accountConfigLive = async (
 	return accountConfig !== undefined && accountConfig.deletedAt === undefined;
 };
 
+/**
+ * The queue can deliver one job twice, also while the first run is still busy.
+ * Nothing shows whether that run is alive or broke off, so the second makes the
+ * copy as well. Each writes an archive of its own, the first to finish makes the
+ * request `Ready`, and from then on neither the request nor its archive changes.
+ */
 export const processAccountExport = async (
 	event: AccountExportEvent,
 	log: Logger,
@@ -138,86 +145,110 @@ export const processAccountExport = async (
 		);
 		return;
 	}
-	await accountExportRequestService.get(accountExportRequestId);
-	await accountExportRequestService.update(accountExportRequestId, {
-		state: "Processing",
-	});
+	const started = await accountExportRequestService.update(
+		accountExportRequestId,
+		{ state: "Processing" },
+	);
+	if (started.state === "Ready") {
+		log.info(
+			{ accountConfigId, accountExportRequestId },
+			"Export is ready already; second delivery skipped",
+		);
+		return;
+	}
+	const archiveId = `${accountExportRequestId}-${base36uuid()}`;
 	log.info(
 		{ accountConfigId, accountExportRequestId },
 		"Export processing started",
 	);
 
-	try {
-		const { objectKey, entryCount } = await writeArchive(
-			(archive, signal) =>
-				appendMessageBodies(
-					archive,
-					accountConfigId,
-					services,
-					storageService,
-					signal,
-					log,
-				),
-			(archive) =>
-				storageService.storeExportArchiveStream(
-					accountConfigId,
-					accountExportRequestId,
-					archive,
-				),
-		);
+	const removeArchive = (): Promise<void> =>
+		storageService.deleteExportArchive(accountConfigId, archiveId);
 
-		// Delete-me sets deletedAt before it queues the erase, so a config that
-		// is gone or deleting now means this archive would outlive the account.
-		if (!(await accountConfigLive(services, accountConfigId))) {
-			await storageService.deleteExportArchive(
-				accountConfigId,
-				accountExportRequestId,
-			);
-			log.info(
-				{ accountConfigId, accountExportRequestId },
-				"Account config deleted during export; archive removed",
-			);
-			return;
-		}
-
-		const expiresAt = Date.now() + THIRTY_DAYS_MILLIS;
-
-		await accountExportRequestService.update(accountExportRequestId, {
-			state: "Ready",
-			objectKey,
-			expiresAt,
-		});
-
-		log.info(
-			{ accountConfigId, accountExportRequestId, entryCount },
-			"Export ready",
-		);
-	} catch (error) {
+	const fail = async (
+		error: unknown,
+		remove: () => Promise<void>,
+	): Promise<never> => {
+		const faults: unknown[] = [error];
+		const noteFault = (fault: unknown): void => {
+			faults.push(fault);
+		};
 		// One after the other, so a full disk has room for the row again, and the
-		// row is written whether or not the half archive could be removed.
-		const cleanup = [
-			...(await Promise.allSettled([
-				storageService.deleteExportArchive(
-					accountConfigId,
-					accountExportRequestId,
-				),
-			])),
-			...(await Promise.allSettled([
-				accountExportRequestService.update(accountExportRequestId, {
-					state: "Failed",
-					errorMessage: error instanceof Error ? error.message : String(error),
-				}),
-			])),
-		];
-		const faults = cleanup.flatMap((step) =>
-			step.status === "rejected" ? [step.reason] : [],
-		);
-		if (faults.length > 0) {
+		// row is written whether or not the archive could be removed.
+		await remove().catch(noteFault);
+		await accountExportRequestService
+			.update(accountExportRequestId, {
+				state: "Failed",
+				errorMessage: error instanceof Error ? error.message : String(error),
+			})
+			.catch(noteFault);
+		if (faults.length > 1) {
 			throw new AggregateError(
-				[error, ...faults],
+				faults,
 				"The export failed, and so did cleaning up after it",
 			);
 		}
 		throw error;
+	};
+
+	const { objectKey, entryCount } = await writeArchive(
+		(archive, signal) =>
+			appendMessageBodies(
+				archive,
+				accountConfigId,
+				services,
+				storageService,
+				signal,
+				log,
+			),
+		(archive) =>
+			storageService.storeExportArchiveStream(
+				accountConfigId,
+				archiveId,
+				archive,
+			),
+	).catch((error) => fail(error, removeArchive));
+
+	// Delete-me sets deletedAt before it queues the erase, so a config that
+	// is gone or deleting now means this archive would outlive the account.
+	const live = await accountConfigLive(services, accountConfigId).catch(
+		(error) => fail(error, removeArchive),
+	);
+	if (!live) {
+		await removeArchive();
+		log.info(
+			{ accountConfigId, accountExportRequestId },
+			"Account config deleted during export; archive removed",
+		);
+		return;
 	}
+
+	// `Ready` can be stored while its answer gets lost. From here on the request
+	// may point at the archive, so only a read of it allows the removal.
+	const removeUnlessStored = async (): Promise<void> => {
+		const request = await accountExportRequestService.get(
+			accountExportRequestId,
+		);
+		if (request.objectKey !== objectKey) await removeArchive();
+	};
+	const finished = await accountExportRequestService
+		.update(accountExportRequestId, {
+			state: "Ready",
+			objectKey,
+			expiresAt: Date.now() + THIRTY_DAYS_MILLIS,
+		})
+		.catch((error) => fail(error, removeUnlessStored));
+	if (finished.objectKey !== objectKey) {
+		await removeArchive();
+		log.info(
+			{ accountConfigId, accountExportRequestId },
+			"Another run finished this export first; archive removed",
+		);
+		return;
+	}
+
+	log.info(
+		{ accountConfigId, accountExportRequestId, entryCount },
+		"Export ready",
+	);
 };

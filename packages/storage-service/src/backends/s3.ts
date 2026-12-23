@@ -553,10 +553,10 @@ export const createS3StorageService = (
 
 	const storeExportArchiveStream = async (
 		accountConfigId: string,
-		exportRequestId: string,
+		archiveId: string,
 		body: Readable,
 	): Promise<string> => {
-		const key = buildExportArchiveKey(accountConfigId, exportRequestId);
+		const key = buildExportArchiveKey(accountConfigId, archiveId);
 		const upload = new Upload({
 			client,
 			params: {
@@ -575,12 +575,12 @@ export const createS3StorageService = (
 
 	const deleteExportArchive = async (
 		accountConfigId: string,
-		exportRequestId: string,
+		archiveId: string,
 	): Promise<void> => {
 		await client.send(
 			new DeleteObjectCommand({
 				Bucket: bucketName,
-				Key: buildExportArchiveKey(accountConfigId, exportRequestId),
+				Key: buildExportArchiveKey(accountConfigId, archiveId),
 			}),
 		);
 	};
