@@ -11,8 +11,9 @@
  */
 
 import assert from "node:assert/strict";
-import { describe, it } from "node:test";
+import { afterEach, beforeEach, describe, it } from "node:test";
 import type {
+	AccountItem,
 	IAccountRepository,
 	IOutboxMessageRepository,
 	OutboxAttachmentItem,
@@ -28,8 +29,13 @@ import {
 	recordingQueue,
 } from "@remit/data-ports/recording-queue";
 import { OutboxMessageStatus } from "@remit/domain-enums";
-import type { OutboxAttachmentService } from "./outbox-attachment.js";
+import { OutboxAttachmentService } from "./outbox-attachment.js";
 import { OutboxQueueService } from "./outbox-queue.js";
+import {
+	openStore,
+	type Store,
+	seedAccount,
+} from "./test-helpers/test-store.js";
 
 const ACCOUNT_CONFIG_ID = "cfg-1";
 const ACCOUNT_ID = "acc-1";
@@ -57,7 +63,6 @@ interface Harness {
 	queue: RecordingQueue;
 	created: number;
 	statusWrites: string[];
-	writes: Partial<OutboxMessageItem>[];
 }
 
 const createHarness = (
@@ -72,7 +77,6 @@ const createHarness = (
 		queue: recordingQueue(),
 		created: 0,
 		statusWrites: [],
-		writes: [],
 	};
 
 	const outboxMessageService = {
@@ -85,11 +89,10 @@ const createHarness = (
 			_configId: string,
 			_id: string,
 			_expected: OutboxMessageItem["status"],
-			input: Partial<OutboxMessageItem>,
+			input: { status?: OutboxMessageItem["status"] },
 		) => {
-			harness.writes.push(input);
 			if (input.status) harness.statusWrites.push(input.status);
-			return draft(input);
+			return draft(input as Partial<OutboxMessageItem>);
 		},
 	} as unknown as IOutboxMessageRepository;
 
@@ -289,6 +292,60 @@ describe("OutboxQueueService and an account with mail off", () => {
 
 describe("OutboxQueueService and a forward without its original", () => {
 	const missingOriginalId = "msg-original";
+	let store: Store;
+	let account: AccountItem;
+	let queue: RecordingQueue;
+	let service: OutboxQueueService;
+
+	beforeEach(async () => {
+		store = await openStore();
+		account = await seedAccount(store);
+		queue = recordingQueue();
+		service = new OutboxQueueService({
+			outboxMessageService: store.outboxMessage,
+			outboxAttachmentService: new OutboxAttachmentService({
+				outboxMessageService: store.outboxMessage,
+				outboxAttachmentService: store.outboxAttachment,
+				storage: store.storage(),
+			}),
+			accountService: store.account,
+			queue,
+		});
+	});
+
+	afterEach(() => store.close());
+
+	const forward = () => ({
+		accountId: account.accountId,
+		accountConfigId: account.accountConfigId,
+		fromAddress: "me@example.com",
+		toAddresses: ["them@example.com"],
+		missingOriginalId,
+	});
+	const savedForward = async () =>
+		(await service.createDraft(forward())).outboxMessageId;
+	const send = (id: string, withoutOriginal?: boolean) =>
+		service.send(account.accountConfigId, id, "Send", withoutOriginal);
+	const assertStored = async (
+		id: string,
+		status: OutboxMessageItem["status"],
+	) => {
+		const row = await store.outboxMessage.get(account.accountConfigId, id);
+		assert.equal(row.status, status);
+		assert.equal(row.missingOriginalId, missingOriginalId);
+	};
+	const failedForward = async () => {
+		const id = await savedForward();
+		queue.answer(async () => {
+			throw new Error("SQS unavailable");
+		});
+		await assert.rejects(send(id, true), /SQS unavailable/);
+		await assertStored(id, OutboxMessageStatus.failed);
+		queue.answer(async () => ({}));
+		queue.sent.length = 0;
+		return id;
+	};
+
 	const refusesWithTheOriginal = (error: unknown): boolean => {
 		assert.ok(error instanceof ForwardOriginalMissingError);
 		assert.equal(error.statusCode, 400);
@@ -300,54 +357,55 @@ describe("OutboxQueueService and a forward without its original", () => {
 	};
 
 	it("refuses to queue the draft and leaves it a draft", async () => {
-		const harness = createHarness(draft({ missingOriginalId }));
+		const id = await savedForward();
 
-		await assert.rejects(
-			() => harness.service.send(ACCOUNT_CONFIG_ID, OUTBOX_MESSAGE_ID),
-			refusesWithTheOriginal,
-		);
+		await assert.rejects(send(id), refusesWithTheOriginal);
 
-		assert.deepEqual(harness.writes, []);
-		assert.deepEqual(harness.queue.sent, []);
+		await assertStored(id, OutboxMessageStatus.draft);
+		assert.deepEqual(queue.sent, []);
 	});
 
 	it("queues it when the send says so, and keeps the field", async () => {
-		const harness = createHarness(draft({ missingOriginalId }));
+		const id = await savedForward();
 
-		await harness.service.send(
-			ACCOUNT_CONFIG_ID,
-			OUTBOX_MESSAGE_ID,
-			"Send",
-			true,
-		);
+		await send(id, true);
 
-		assert.deepEqual(harness.writes, [{ status: OutboxMessageStatus.queued }]);
-		assert.equal(harness.queue.sent.length, 1);
+		await assertStored(id, OutboxMessageStatus.queued);
+		assert.equal(queue.sent.length, 1);
 	});
 
 	it("queues a failed one again without asking", async () => {
-		const harness = createHarness(
-			draft({ missingOriginalId, status: OutboxMessageStatus.failed }),
-		);
+		const id = await failedForward();
 
-		await harness.service.send(ACCOUNT_CONFIG_ID, OUTBOX_MESSAGE_ID);
+		await send(id);
 
-		assert.equal(harness.queue.sent.length, 1);
+		await assertStored(id, OutboxMessageStatus.queued);
+		assert.equal(queue.sent.length, 1);
 	});
 
-	it("refuses a send-immediately create before writing a row", async () => {
-		const harness = createHarness(draft({}));
+	it("asks again once a failed one is edited", async () => {
+		const id = await failedForward();
+		await service.updateDraft(account.accountConfigId, id, {
+			textBody: "FYI",
+		});
 
+		await assert.rejects(send(id), refusesWithTheOriginal);
+
+		await assertStored(id, OutboxMessageStatus.draft);
+		assert.deepEqual(queue.sent, []);
+	});
+
+	it("refuses a send-immediately create and leaves no row", async () => {
 		await assert.rejects(
-			() =>
-				harness.service.createAndSend(
-					sendInput({ toAddresses: ["them@example.com"], missingOriginalId }),
-				),
+			service.createAndSend(forward()),
 			refusesWithTheOriginal,
 		);
 
-		assert.equal(harness.created, 0);
-		assert.deepEqual(harness.queue.sent, []);
+		const { items } = await store.outboxMessage.listByAccount(
+			account.accountId,
+		);
+		assert.deepEqual(items, []);
+		assert.deepEqual(queue.sent, []);
 	});
 });
 
