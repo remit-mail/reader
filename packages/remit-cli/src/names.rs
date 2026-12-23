@@ -137,10 +137,14 @@ fn only<'a, T>(
             "No {kind} is called \"{wanted}\". These are there:{}",
             list(all)
         ),
-        _ => format!(
-            "More than one {kind} is called \"{wanted}\". Choose one with --account:{}",
-            list(found)
-        ),
+        _ => {
+            let advice = match kind {
+                "folder" => "Add --account, or give the whole path",
+                _ => "Write it exactly as it is here",
+            };
+            let found = list(found);
+            format!("More than one {kind} is called \"{wanted}\". {advice}:{found}")
+        }
     };
     Err(Failure::wrong_use(text))
 }
