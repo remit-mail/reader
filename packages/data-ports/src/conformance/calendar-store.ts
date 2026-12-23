@@ -399,6 +399,15 @@ export function calendarStoreConformance(
 				assert.ok(stored.updatedAt > first.updatedAt);
 			});
 
+			test("has another updatedAt after every write, however fast", async () => {
+				await store.commit([
+					putChange(changeOf("ferry")),
+					putChange(changeOf("ferry")),
+				]);
+				const change = await findChange("ferry");
+				assert.ok(change && change.updatedAt > change.createdAt);
+			});
+
 			test("is found for its own person and account only", async () => {
 				await store.commit([putChange(changeOf("ferry"))]);
 				const { calendarChange } = store.repos;
@@ -536,6 +545,16 @@ export function calendarStoreConformance(
 					]);
 				});
 			}
+
+			test("when a newer change has the same updatedAt", async () => {
+				await store.commit([putChange(changeOf("ferry"))]);
+				const read = await eventAsRead("ferry");
+				assert.ok(read.change);
+				await writesNothing([
+					{ ...read, change: { ...read.change, changeId: harness.makeId() } },
+					...work(),
+				]);
+			});
 
 			test("when the event or its change was made since", async () => {
 				const [event, change] = [
