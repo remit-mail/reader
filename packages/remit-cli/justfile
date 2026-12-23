@@ -1,0 +1,20 @@
+default:
+    @just --list
+
+# Write the types, the client and the commands from the contract.
+generate:
+    make -C ../.. build/remit-openapi3/openapi.json
+
+fix:
+    cargo fmt
+
+lint:
+    cargo fmt --check
+    cargo clippy --locked --release --all-targets -- -D warnings
+
+test:
+    cargo test --locked --release
+
+# The program lands in target/release/remit.
+build:
+    cargo build --locked --release

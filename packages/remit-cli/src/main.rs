@@ -1,0 +1,290 @@
+//! The remit command line. What it asks the server comes from the contract. Only signing in
+//! and out is written here.
+
+#[path = "../../../build/rust-client/mod.rs"]
+mod api;
+mod oauth;
+mod store;
+
+use api::client::GetConfig;
+use api::http::{Client, Error};
+use api::runtime::visible;
+use clap::{Arg, ArgAction, ArgMatches, Command};
+use clap_complete::Shell;
+use serde_json::json;
+use std::io::Write;
+use std::process::ExitCode;
+use store::{Place, SignIn};
+
+const ENVIRONMENT: &str = "\
+A script can use a token of its own, which `remit login --print` prints:
+  REMIT_TOKEN   The token to use, instead of the sign-in on this computer
+  REMIT_SERVER  The address of the server that the token is for";
+
+/// Why a command stops, for a person.
+struct Failure {
+    text: String,
+    code: ExitCode,
+}
+
+impl From<String> for Failure {
+    fn from(text: String) -> Self {
+        let code = ExitCode::FAILURE;
+        Self { text, code }
+    }
+}
+
+impl<R: std::fmt::Debug> From<Error<R>> for Failure {
+    fn from(error: Error<R>) -> Self {
+        let code = error.exit_code();
+        let text = error.to_string();
+        Self { text, code }
+    }
+}
+
+/// Where the commands go, and with which token.
+struct Session {
+    server: String,
+    api: String,
+    place: Place,
+    token: String,
+}
+
+fn main() -> ExitCode {
+    match run(&command().get_matches()) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(Failure { text, code }) => {
+            eprintln!("{text}");
+            code
+        }
+    }
+}
+
+fn command() -> Command {
+    Command::new("remit")
+        .version(env!("CARGO_PKG_VERSION"))
+        .about("Read and manage your remit mail and calendar")
+        .after_help(ENVIRONMENT)
+        .subcommand_required(true)
+        .arg_required_else_help(true)
+        .subcommands(own_commands())
+        .subcommands(api::cli::subcommands())
+}
+
+fn own_commands() -> [Command; 4] {
+    let flag = |name, help| {
+        Arg::new(name)
+            .long(name)
+            .action(ArgAction::SetTrue)
+            .help(help)
+    };
+    let server = Arg::new("server").help(
+        "The address where you open remit, such as mail.example.org. \
+         Without one it is the server you signed in to before",
+    );
+    let print = "Print a token for a script, and keep nothing on this computer";
+    let shell = Arg::new("shell").required(true);
+    [
+        Command::new("login")
+            .about("Sign in to your remit server, by approving a code in the app")
+            .args([server, flag("print", print)]),
+        Command::new("logout").about("Sign out, on the server and on this computer"),
+        Command::new("status")
+            .about("Show where you are signed in, and whether the server still accepts it")
+            .arg(flag("json", "Print it as JSON")),
+        Command::new("completion")
+            .about("Print the script that lets your shell complete the commands")
+            .arg(shell.value_parser(clap::value_parser!(Shell))),
+    ]
+}
+
+fn run(matches: &ArgMatches) -> Result<(), Failure> {
+    if let Some((command, arguments)) = api::cli::find(matches) {
+        let session = session()?.ok_or_else(not_signed_in)?;
+        let client = Client::new(&session.api, Some(&session.token));
+        return wait(command.run(&client, arguments)).map_err(|error| session.explain(error));
+    }
+    match matches.subcommand() {
+        Some(("login", arguments)) => login(arguments),
+        Some(("logout", _)) => logout(),
+        Some(("status", arguments)) => status(arguments.get_flag("json")),
+        Some(("completion", arguments)) => completion(arguments),
+        _ => unreachable!("clap knows no other command"),
+    }
+}
+
+/// Only requests run in here. The keyring starts a runtime of its own, and that panics
+/// inside another one.
+fn wait<T>(work: impl Future<Output = T>) -> T {
+    let mut runtime = tokio::runtime::Builder::new_current_thread();
+    let runtime = runtime.enable_all().build().expect("the runtime starts");
+    runtime.block_on(work)
+}
+
+fn environment(name: &str) -> Option<String> {
+    std::env::var(name).ok().filter(|value| !value.is_empty())
+}
+
+fn session() -> Result<Option<Session>, Failure> {
+    let Some(token) = environment("REMIT_TOKEN") else {
+        let Some(sign_in) = store::sign_in()? else {
+            return Ok(None);
+        };
+        let found = store::token(&sign_in)?;
+        return Ok(found.map(|(token, place)| Session {
+            server: sign_in.server,
+            api: sign_in.api,
+            place,
+            token,
+        }));
+    };
+    let (server, api) = match (environment("REMIT_SERVER"), store::sign_in()?) {
+        (Some(address), _) => {
+            let server = oauth::address(&address)?;
+            let api = wait(oauth::Door::find(&server))?.api;
+            (server, api)
+        }
+        (None, Some(sign_in)) => (sign_in.server, sign_in.api),
+        (None, None) => {
+            let text = "REMIT_TOKEN needs a server. Put its address in REMIT_SERVER.";
+            return Err(text.to_owned().into());
+        }
+    };
+    Ok(Some(Session {
+        server,
+        api,
+        place: Place::Environment,
+        token,
+    }))
+}
+
+impl Session {
+    /// Says how to sign in again when the server doesn't accept the token any more.
+    fn explain<R: std::fmt::Debug>(&self, error: Error<R>) -> Failure {
+        let is_signed_out = matches!(&error, Error::Refused { reply, .. } if reply.status == 401);
+        let mut failure = Failure::from(error);
+        if is_signed_out {
+            let server = &self.server;
+            failure.text += &match self.place {
+                Place::Environment => format!(
+                    "\n{server} doesn't accept the token in REMIT_TOKEN. \
+                     Get a new one with: remit login {server} --print"
+                ),
+                _ => format!(
+                    "\nYou are signed out of {server}. Sign in again with: remit login {server}"
+                ),
+            };
+        }
+        failure
+    }
+}
+
+fn not_signed_in() -> Failure {
+    let text = "You aren't signed in. Sign in with: remit login <address of your remit server>";
+    text.to_owned().into()
+}
+
+fn login(arguments: &ArgMatches) -> Result<(), Failure> {
+    let before = store::sign_in()?;
+    let server = match (arguments.get_one::<String>("server"), &before) {
+        (Some(address), _) => oauth::address(address)?,
+        (None, Some(before)) => before.server.clone(),
+        (None, None) => return Err(not_signed_in()),
+    };
+    let door = wait(oauth::Door::find(&server))?;
+    let (client_id, token) = wait(door.sign_in())?;
+    if arguments.get_flag("print") {
+        println!("{token}");
+        eprintln!(
+            "This token works until you disconnect it in the app, under Settings, Connected apps.\n\
+             A script finds it in REMIT_TOKEN, and needs REMIT_SERVER={server} too."
+        );
+        return Ok(());
+    }
+    if let Some(before) = before
+        && let Err(reason) = sign_out(&before)
+    {
+        eprintln!("{reason}");
+    }
+    let sign_in = SignIn {
+        server,
+        api: door.api,
+        client_id,
+    };
+    let place = store::save(&sign_in, &token)?;
+    eprintln!("You are signed in to {}, {place}.", sign_in.server);
+    Ok(())
+}
+
+fn logout() -> Result<(), Failure> {
+    let Some(sign_in) = store::sign_in()? else {
+        eprintln!("You weren't signed in.");
+        return Ok(());
+    };
+    sign_out(&sign_in)?;
+    eprintln!("You are signed out of {}.", sign_in.server);
+    Ok(())
+}
+
+/// Ends a sign-in here, also when the server can't be told.
+fn sign_out(sign_in: &SignIn) -> Result<(), String> {
+    let server = &sign_in.server;
+    let told = store::token(sign_in).and_then(|found| match found {
+        Some((token, _)) => wait(async {
+            let door = oauth::Door::find(server).await?;
+            door.sign_out(&sign_in.client_id, &token).await
+        }),
+        None => Err("The token of your sign-in is gone from this computer.".to_owned()),
+    });
+    store::forget(sign_in)?;
+    told.map_err(|reason| {
+        format!(
+            "{reason}\nThis computer has forgotten your sign-in, but {server} still has it. \
+             Disconnect it in the app, under Settings, Connected apps."
+        )
+    })
+}
+
+fn status(is_json: bool) -> Result<(), Failure> {
+    let session = session()?;
+    if session.is_none() && is_json {
+        println!("{}", json!({ "signedIn": false }));
+    }
+    let session = session.ok_or_else(not_signed_in)?;
+    let client = Client::new(&session.api, Some(&session.token));
+    let answer = wait(client.send(&GetConfig {})).map_err(|error| session.explain(error));
+    let Session { server, place, .. } = &session;
+    if is_json {
+        println!(
+            "{}",
+            json!({ "server": server, "signedIn": answer.is_ok() })
+        );
+        return answer.map(drop);
+    }
+    println!("You are signed in to {server}, {place}.");
+    for account in answer?.accounts {
+        println!("  {}", visible(&account.email));
+    }
+    Ok(())
+}
+
+fn completion(arguments: &ArgMatches) -> Result<(), Failure> {
+    let shell = arguments.get_one::<Shell>("shell").expect("it is required");
+    let mut script = Vec::new();
+    clap_complete::generate(*shell, &mut command(), "remit", &mut script);
+    let written = std::io::stdout().write_all(&script);
+    written.map_err(|error| error.to_string().into())
+}
+
+#[cfg(test)]
+mod tests {
+    /// A new operation can get a name that is taken here.
+    #[test]
+    fn no_command_of_the_contract_has_a_name_from_here() {
+        for own in super::own_commands() {
+            let generated = super::api::cli::subcommands();
+            let mut names = generated.iter().map(clap::Command::get_name);
+            assert!(names.all(|name| name != own.get_name()), "{own}");
+        }
+    }
+}
