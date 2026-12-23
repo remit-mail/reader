@@ -385,7 +385,7 @@ export const registerMoveTools = (
 		};
 		const rest = messageIds.filter((id) => !movedIds.includes(id));
 		const { fault } = result.value.find((group) => group.fault) ?? {};
-		if (!fault || rest.length === 0) return { ...undone, notMoved: rest };
+		if (!fault) return { ...undone, notMoved: rest };
 		return {
 			...undone,
 			notMoved: [],

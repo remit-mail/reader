@@ -294,7 +294,10 @@ export interface MoveMessagesOutcome {
 	 * putting the message back. `redriveStrandedPlacements` sends them again.
 	 */
 	delayedMessageIds: string[];
-	/** What ended the batch early, after some of it had moved. Already logged. */
+	/**
+	 * What ended the batch early, after some of it had moved. Only there when a
+	 * message stayed behind. Already logged.
+	 */
 	fault?: unknown;
 }
 
@@ -975,7 +978,7 @@ export class MessageMoveService {
 					},
 					"Move ended early: the messages after this one were not moved",
 				);
-				fault = error;
+				if (!left || source !== sources.at(-1)) fault = error;
 			});
 			if (!accepted) break;
 			if (accepted !== "NotMoved") moved.push(accepted);
