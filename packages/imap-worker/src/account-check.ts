@@ -69,29 +69,21 @@ export const isAccountDeleted = (
 };
 
 /**
- * Throws unless `current` is still the mailbox the sync started with. A row that
- * is gone was cleaned up. One with another `createdAt` was imported again since:
- * it has the same id, but the sync is not of that mailbox.
+ * Reads the account again and throws once the person has removed it. A running
+ * sync calls it right before it stores. A row that is gone was cleaned up. One
+ * with another `createdAt` was imported again since: it has the same id, but the
+ * sync is not of that mailbox.
  */
-export const assertNotRemoved = (
-	started: AccountItem,
-	current: AccountItem | undefined,
-): void => {
-	if (
-		current?.createdAt === started.createdAt &&
-		current.deletedAt === undefined
-	) {
-		return;
-	}
-	throw new MailboxRemovedError(started.accountId);
-};
-
-/** Reads the account again. A running sync calls it right before it stores. */
 export const stopWhenRemoved =
 	(accounts: IAccountRepository, started: AccountItem) =>
 	async (): Promise<void> => {
 		const [current] = await accounts.get([started.accountId]);
-		assertNotRemoved(started, current);
+		if (
+			current?.createdAt !== started.createdAt ||
+			current.deletedAt !== undefined
+		) {
+			throw new MailboxRemovedError(started.accountId);
+		}
 	};
 
 /**

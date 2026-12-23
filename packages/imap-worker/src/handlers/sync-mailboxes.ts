@@ -27,7 +27,6 @@ import {
 } from "@remit/mailbox-service";
 import pMap from "p-map";
 import {
-	assertNotRemoved,
 	isAccountDeleted,
 	isMailSyncDisabled,
 	isUnsyncableHost,
@@ -216,10 +215,7 @@ const syncMailboxesForAccount = async (
 		);
 	})().finally(() => borrowed.release());
 
-	assertNotRemoved(
-		account,
-		await accountService.update(accountId, { lastSyncAt: Date.now() }),
-	);
+	await accountService.update(accountId, { lastSyncAt: Date.now() });
 
 	log.info({ result }, "Mailbox sync complete");
 
