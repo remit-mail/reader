@@ -490,6 +490,13 @@ model MoveMessagesInput {
 
   @doc("Destination mailbox ID")
   destinationMailboxId: UUID;
+
+  @doc("""
+    The folder the messages have to be in for this move, such as the folder an undo takes them back out of. A message that is in another folder by now is left alone and counts in `failureCount`. One that is already in the destination counts as moved.
+    
+    Without it each message is moved from the folder it is in when the request arrives.
+    """)
+  expectedMailboxId?: UUID;
 }
 
 @doc("Bulk operation result for message operations")

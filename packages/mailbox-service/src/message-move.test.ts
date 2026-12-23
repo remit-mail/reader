@@ -197,6 +197,30 @@ describe("moving a message", () => {
 		assert.deepEqual(await row(messageId), before);
 	});
 
+	it("leaves a message alone that is not in the folder the move expects", async () => {
+		await world();
+		const there = await rowIn(archive, 1);
+		const left = await rowIn(trash, 2);
+		const back = await rowIn(inbox, 3);
+		const before = await row(left);
+
+		const outcome = await service().moveMessages(
+			account.accountConfigId,
+			[there, left, back],
+			inbox.mailboxId,
+			account.accountId,
+			{ expectedMailboxId: archive.mailboxId },
+		);
+
+		assert.deepEqual(outcome, { refusedMessageIds: [left] });
+		assert.deepEqual(await row(left), before);
+		assert.equal((await row(there)).mailboxId, inbox.mailboxId);
+		assert.deepEqual(
+			queue.map((event) => event.body.messageId),
+			[there],
+		);
+	});
+
 	it("binds the confirmed folder and uid once an in-flight move settles", async () => {
 		await world();
 		const messageId = await midMove();

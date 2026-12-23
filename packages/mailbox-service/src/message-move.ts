@@ -235,6 +235,15 @@ export interface DeleteOptions {
 	expectedMailboxId?: string;
 }
 
+export interface MoveOptions {
+	/** The folder the caller decided the move in. A message that has left it is refused. */
+	expectedMailboxId?: string;
+}
+
+export interface MoveMessagesOutcome {
+	refusedMessageIds: string[];
+}
+
 /**
  * Service for moving, copying, and deleting messages.
  *
@@ -765,13 +774,15 @@ export class MessageMoveService {
 	 * @param messageIds - Messages to move
 	 * @param destinationMailboxId - Destination mailbox ID
 	 * @param accountId - Account ID
+	 * @param options - Move options (expectedMailboxId)
 	 */
 	moveMessages = async (
 		accountConfigId: string,
 		messageIds: string[],
 		destinationMailboxId: string,
 		accountId: string,
-	): Promise<void> => {
+		{ expectedMailboxId }: MoveOptions = {},
+	): Promise<MoveMessagesOutcome> => {
 		// Every row is settled before the first move is written, so the batch's
 		// wait is one row's ceiling rather than the sum across it, and a refusal
 		// lands before any part of the batch has committed.
@@ -779,8 +790,23 @@ export class MessageMoveService {
 			await this.messageService.get(messageIds),
 			accountId,
 		);
+		const refusedMessageIds: string[] = [];
 
 		for (const source of sources) {
+			// A message already in the destination passes, so a request sent again
+			// after its answer was lost does not report the mail it moved as refused.
+			if (
+				expectedMailboxId !== undefined &&
+				source.mailboxId !== expectedMailboxId &&
+				source.mailboxId !== destinationMailboxId
+			) {
+				refusedMessageIds.push(source.messageId);
+				this.log.info(
+					{ accountId, messageId: source.messageId },
+					"Refused move: this message left the folder the move was decided in",
+				);
+				continue;
+			}
 			await this.moveSettledMessage(
 				accountConfigId,
 				source,
@@ -788,6 +814,8 @@ export class MessageMoveService {
 				accountId,
 			);
 		}
+
+		return { refusedMessageIds };
 	};
 
 	/**

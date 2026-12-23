@@ -50,9 +50,9 @@ const staleInboxRow = async (t: TestContext) => {
 		repositories: store,
 		storage: store.storage(),
 	});
-	const postDelete = async (body: Record<string, unknown>) => {
+	const post = async (path: string, body: Record<string, unknown>) => {
 		const response = await api.handleFetch(
-			new Request("https://reader.test/messages/delete", {
+			new Request(`https://reader.test/messages/${path}`, {
 				method: "POST",
 				headers: { "content-type": "application/json" },
 				body: JSON.stringify(body),
@@ -74,8 +74,20 @@ const staleInboxRow = async (t: TestContext) => {
 		assert.equal(response.status, 200);
 		return response.json();
 	};
+	const postDelete = (body: Record<string, unknown>) => post("delete", body);
+	const postMove = (body: Record<string, unknown>) => post("move", body);
 	const { mailboxId: inboxId } = await seedMailbox(store, account, "INBOX");
-	return { store, queue, messageId, trashed, inboxId, postDelete };
+	const { mailboxId: archiveId } = await seedMailbox(store, account, "Archive");
+	return {
+		store,
+		queue,
+		messageId,
+		trashed,
+		inboxId,
+		archiveId,
+		postDelete,
+		postMove,
+	};
 };
 
 describe("POST /messages/delete on a message another client moved to Trash", () => {
@@ -123,5 +135,26 @@ describe("POST /messages/delete on a message another client moved to Trash", () 
 			{ successCount: 1, failureCount: 0 },
 		);
 		assert.equal(queue.sent.length, 1);
+	});
+});
+
+describe("POST /messages/move on a message another client moved to Trash", () => {
+	it("takes it out of Trash only when the request expects it there", async (t) => {
+		const { store, queue, messageId, trashed, inboxId, archiveId, postMove } =
+			await staleInboxRow(t);
+		const undo = { messageIds: [messageId], destinationMailboxId: inboxId };
+
+		assert.deepEqual(
+			await postMove({ ...undo, expectedMailboxId: archiveId }),
+			{ successCount: 0, failureCount: 1 },
+		);
+		assert.deepEqual(queue.sent, []);
+		assert.deepEqual(await store.message.get(messageId), trashed);
+
+		assert.deepEqual(
+			await postMove({ ...undo, expectedMailboxId: trashed.mailboxId }),
+			{ successCount: 1, failureCount: 0 },
+		);
+		assert.equal((await store.message.get(messageId)).mailboxId, inboxId);
 	});
 });

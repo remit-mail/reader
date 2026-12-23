@@ -6,7 +6,7 @@ import type {
 	IMessageLabelRepository,
 	IMessageRepository,
 } from "@remit/data-ports";
-import type { MessageMoveService } from "./message-move.js";
+import type { MessageMoveService, MoveOptions } from "./message-move.js";
 import {
 	folderInAccount,
 	ownedMessages,
@@ -37,6 +37,7 @@ export interface MoveMessagesDeps extends DestinationDeps {
 export interface MovedGroup {
 	accountId: string;
 	destinationMailboxId: string;
+	/** The messages that moved, without the ones `expectedMailboxId` refused. */
 	messageIds: string[];
 }
 
@@ -111,6 +112,7 @@ export const moveMessagesTo = async (
 	accountConfigId: string,
 	messageIds: string[],
 	target: MoveTarget,
+	options: MoveOptions = {},
 ): Promise<Refusable<MovedGroup[]>> => {
 	const groups = await groupsFor(deps, accountConfigId, messageIds, target);
 	if (!groups.ok) return groups;
@@ -133,15 +135,23 @@ export const moveMessagesTo = async (
 			destination: destination.value,
 		});
 	}
+	const groupsMoved: MovedGroup[] = [];
 	for (const { accountId, messageIds: ids, destination } of planned) {
-		await deps.messageMove.moveMessages(
+		const { refusedMessageIds } = await deps.messageMove.moveMessages(
 			accountConfigId,
 			ids,
 			destination.mailboxId,
 			accountId,
+			options,
 		);
+		const moved = ids.filter((id) => !refusedMessageIds.includes(id));
+		groupsMoved.push({
+			accountId,
+			destinationMailboxId: destination.mailboxId,
+			messageIds: moved,
+		});
 		if (destination.kind !== "Label") continue;
-		for (const messageId of ids) {
+		for (const messageId of moved) {
 			await deps.messageLabel.apply({
 				accountConfigId,
 				messageId,
@@ -149,11 +159,5 @@ export const moveMessagesTo = async (
 			});
 		}
 	}
-	return accept(
-		planned.map(({ accountId, messageIds: ids, destination }) => ({
-			accountId,
-			destinationMailboxId: destination.mailboxId,
-			messageIds: ids,
-		})),
-	);
+	return accept(groupsMoved);
 };
