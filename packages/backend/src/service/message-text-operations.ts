@@ -31,7 +31,8 @@ const SOURCES = [
 	},
 ] as const;
 
-const wholeText = async (
+/** The whole text of a message out of its parts, and which part it came from. */
+export const wholeText = async (
 	parts: readonly DescribedPart[],
 	read: (partPaths: readonly string[], use: TextUse) => Promise<string[]>,
 	memoryBytes: number,
@@ -65,7 +66,9 @@ export const getMessageTextFor = async (
 		wholeText(description.bodyPart, read, config.textMemoryBytes),
 		client.threadMessage
 			.findByMessageId(accountConfigId, messageId)
-			.then((row) => linkOfMessage(client, config.publicOrigin, accountId, row)),
+			.then((row) =>
+				linkOfMessage(client, config.publicOrigin, accountId, row),
+			),
 	]);
 	return { messageId, ...link, ...text };
 };

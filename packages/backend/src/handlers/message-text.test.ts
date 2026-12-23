@@ -29,7 +29,7 @@ const htmlMail = eml(
 	"<p>Hello<br>there</p>",
 );
 
-const htmlMailIn = async (t: TestContext) => {
+const mailIn = async (t: TestContext, mail = htmlMail) => {
 	const store = await openStore();
 	t.after(store.close);
 	const queue = recordingQueue();
@@ -41,13 +41,7 @@ const htmlMailIn = async (t: TestContext) => {
 	};
 	const imap = new FakeImapServer();
 	for (const path of Object.keys(folders)) imap.addFolder(path);
-	const messageId = await arriveAt(
-		store,
-		imap,
-		account,
-		folders.INBOX,
-		htmlMail,
-	);
+	const messageId = await arriveAt(store, imap, account, folders.INBOX, mail);
 	const storage = store.storage();
 	const client = createRemitClient({
 		...buildSharedDeps(
@@ -68,7 +62,12 @@ const htmlMailIn = async (t: TestContext) => {
 		repositories: store,
 		storage,
 	});
-	const call = async (method: "GET" | "POST", path: string, body?: unknown) => {
+	const call = async (
+		method: "GET" | "POST",
+		path: string,
+		body?: unknown,
+		config = testApiConfig(),
+	) => {
 		const response = await api.handleFetch(
 			new Request(`https://reader.test/messages/${path}`, {
 				method,
@@ -76,7 +75,7 @@ const htmlMailIn = async (t: TestContext) => {
 				body: body === undefined ? undefined : JSON.stringify(body),
 			}),
 			{
-				config: testApiConfig(),
+				config,
 				client: async () => client,
 				identity: async () => ({
 					kind: "user",
@@ -103,33 +102,23 @@ const htmlMailIn = async (t: TestContext) => {
 		folders,
 		messageId,
 		call,
-		land: () => storeBody(store, storage, account, messageId, htmlMail),
+		land: () => storeBody(store, storage, account, messageId, mail),
 		linkIn: (list: string) =>
 			`https://reader.test/mail/${list}/${threadId}/${messageId}`,
 	};
 };
 
 describe("GET /messages/{messageId}/text", () => {
-	it("gives the text of a mail with only HTML, with a link that opens it after a move and in Trash", async (t) => {
-		const { store, folders, messageId, call, land, linkIn } =
-			await htmlMailIn(t);
+	it("gives the text of a mail with only HTML, and a link that names no folder it is in", async (t) => {
+		const { folders, messageId, call, land, linkIn } = await mailIn(t);
 		await land();
-		const inInbox = linkIn("inbox");
-		const text = { messageId, source: "Html", text: "Hello\nthere" };
-		const settle = async () => {
-			const { status, mailboxId, uid } = await store.message.get(messageId);
-			await store.message.transitionPlacement(
-				messageId,
-				{ status, mailboxId, uid },
-				{ status: "active", syncStatus: "synced", uid: uid + 1 },
-			);
-		};
+		const link = linkIn("inbox");
 
 		assert.deepEqual(await call("GET", `${messageId}/text`), {
 			status: 200,
-			body: { ...text, link: inInbox },
+			body: { messageId, link, source: "Html", text: "Hello\nthere" },
 		});
-		assert.equal((await call("GET", messageId)).body.message.link, inInbox);
+		assert.equal((await call("GET", messageId)).body.message.link, link);
 
 		assert.deepEqual(
 			await call("POST", "move", {
@@ -141,35 +130,72 @@ describe("GET /messages/{messageId}/text", () => {
 				body: {
 					successCount: 1,
 					failureCount: 0,
-					messages: [
-						{ messageId, mailboxId: folders.INBOX.mailboxId, link: inInbox },
-					],
+					messages: [{ messageId, mailboxId: folders.INBOX.mailboxId, link }],
 				},
 			},
 		);
-		await settle();
-		assert.equal((await call("GET", `${messageId}/text`)).body.link, inInbox);
+	});
 
-		const inTrash = linkIn(folders.Trash.mailboxId);
+	it("links a mail in Trash there, and names no folder of origin for one that is erased", async (t) => {
+		const { folders, messageId, call, land, linkIn } = await mailIn(t);
+		await land();
+		const link = linkIn(folders.Trash.mailboxId);
+
 		assert.deepEqual(
 			(await call("POST", "delete", { messageIds: [messageId] })).body.messages,
-			[{ messageId, mailboxId: folders.Archive.mailboxId, link: inTrash }],
+			[{ messageId, mailboxId: folders.INBOX.mailboxId, link }],
 		);
-		await settle();
-		assert.deepEqual((await call("GET", `${messageId}/text`)).body, {
-			...text,
-			link: inTrash,
-		});
+		assert.equal((await call("GET", `${messageId}/text`)).body.link, link);
 
-		const erased = await call("POST", "delete", {
-			messageIds: [messageId],
+		const erasable = await mailIn(t);
+		const erased = await erasable.call("POST", "delete", {
+			messageIds: [erasable.messageId],
 			permanent: true,
 		});
 		assert.deepEqual(erased.body, { successCount: 1, failureCount: 0 });
 	});
 
+	it("refuses only the mail that needs more memory than the server has for it", async (t) => {
+		const config = testApiConfig({ textMemoryBytes: 1024 * 1024 });
+		const size = 100_000;
+		const picture = `<p>Hi</p><img src="data:image/png;base64,${"A".repeat(size)}">`;
+		const answers = [];
+		for (const html of [picture, "<b>x</b>".repeat(size / 8)]) {
+			const { messageId, call, land } = await mailIn(
+				t,
+				eml({ "Content-Type": "text/html; charset=utf-8" }, html),
+			);
+			await land();
+			answers.push(await call("GET", `${messageId}/text`, undefined, config));
+		}
+
+		const [read, refused] = answers;
+		assert.equal(read.body.text, "Hi");
+		assert.equal(refused.status, 422);
+		assert.match(refused.body.message, /too large for this server/);
+	});
+
+	it("gives the text without a link while the mail is in no conversation", async (t) => {
+		const { store, account, messageId, call, land } = await mailIn(t);
+		await land();
+		const row = await store.threadMessage.getByMessageId(
+			account.accountConfigId,
+			messageId,
+		);
+		await store.threadMessage.delete(
+			account.accountConfigId,
+			row.threadMessageId,
+		);
+
+		assert.deepEqual((await call("GET", `${messageId}/text`)).body, {
+			messageId,
+			source: "Html",
+			text: "Hello\nthere",
+		});
+	});
+
 	it("says the text is not here yet while the folder is being read again", async (t) => {
-		const { store, account, folders, messageId, call } = await htmlMailIn(t);
+		const { store, account, folders, messageId, call } = await mailIn(t);
 		await store.mailbox.update(account.accountId, folders.INBOX.mailboxId, {
 			cursorState: "rebuilding",
 		});
@@ -181,8 +207,7 @@ describe("GET /messages/{messageId}/text", () => {
 	});
 
 	it("fetches a stored mail that went missing again, until the worker has given up on it", async (t) => {
-		const { storage, queue, account, messageId, call, land } =
-			await htmlMailIn(t);
+		const { storage, queue, account, messageId, call, land } = await mailIn(t);
 		const { accountConfigId, accountId } = account;
 		await land();
 		await storage.deleteKeys([

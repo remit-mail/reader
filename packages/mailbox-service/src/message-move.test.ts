@@ -201,15 +201,42 @@ describe("moving a message", () => {
 		await world();
 		const messageId = await rowIn(inbox, 337);
 
+		const { moved } = await service().moveMessages(
+			account.accountConfigId,
+			[messageId, "msg-gone"],
+			archive.mailboxId,
+			account.accountId,
+		);
+
 		assert.deepEqual(
-			await service().moveMessages(
+			moved.map((message) => [message.messageId, message.mailboxId]),
+			[[messageId, inbox.mailboxId]],
+		);
+	});
+
+	it("still names the moves the queue took when it refuses a later one", async () => {
+		await world();
+		const messageIds = [await rowIn(inbox, 1), await rowIn(inbox, 2)];
+		capture.answer(async () => {
+			if (queue.length > 1) throw new Error("queue down");
+		});
+		const move = () =>
+			service().moveMessages(
 				account.accountConfigId,
-				[messageId, "msg-gone"],
+				messageIds,
 				archive.mailboxId,
 				account.accountId,
-			),
-			{ moved: [{ messageId, mailboxId: inbox.mailboxId }] },
+			);
+
+		const { moved } = await move();
+
+		const [accepted] = queue.map((event) => event.body.messageId);
+		assert.deepEqual(
+			moved.map((message) => [message.messageId, message.mailboxId]),
+			[[accepted, inbox.mailboxId]],
 		);
+		const left = messageIds.find((id) => id !== accepted) as string;
+		assert.equal((await row(left)).mailboxId, inbox.mailboxId);
 	});
 
 	it("binds the confirmed folder and uid once an in-flight move settles", async () => {
@@ -458,6 +485,30 @@ describe("deleting a message", () => {
 		assert.deepEqual(
 			queue.map((event) => [event.body.operation, event.body.messageId]),
 			[["move_to_trash", listed]],
+		);
+	});
+
+	it("still names the deletes the queue took when it refuses a later batch", async () => {
+		await world("flagged");
+		const messageIds: string[] = [];
+		for (let uid = 1; uid <= 11; uid += 1) {
+			messageIds.push(await rowIn(inbox, uid));
+		}
+		capture.answer(async () => {
+			if (queue.length > 10) throw new Error("queue down");
+		});
+
+		const { refusedMessageIds, trashed } = await remove(messageIds);
+
+		const [left] = refusedMessageIds;
+		assert.equal(refusedMessageIds.length, 1);
+		assert.equal((await row(left)).mailboxId, inbox.mailboxId);
+		assert.deepEqual(
+			trashed.map((message) => [message.messageId, message.mailboxId]).sort(),
+			messageIds
+				.filter((id) => id !== left)
+				.map((id) => [id, inbox.mailboxId])
+				.sort(),
 		);
 	});
 

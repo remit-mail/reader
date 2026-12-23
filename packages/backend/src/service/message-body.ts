@@ -82,14 +82,15 @@ export const backfillMessageBody = async (
  * What a text costs in memory on its way to an answer, measured on Node 26 with
  * markup made to be expensive. A byte costs four: the stored part, the string
  * and the answer. A control character is six bytes in JSON, held twice. Turning
- * HTML into something else builds an object for every tag and word.
+ * HTML into something else builds an object for every tag, attribute, word and
+ * entity.
  */
 const BYTE_COST = 4;
 const CONTROL_COST = 12;
 const CONVERSION_COST = {
-	AsWritten: { tag: 0, space: 0 },
-	HtmlToText: { tag: 260, space: 20 },
-	Quote: { tag: 260, space: 70 },
+	AsWritten: { tag: 0, attribute: 0, word: 0 },
+	HtmlToText: { tag: 260, attribute: 160, word: 20 },
+	Quote: { tag: 260, attribute: 160, word: 70 },
 };
 
 export interface TextUse {
@@ -102,15 +103,19 @@ const memoryNeeded = (
 	text: string,
 	conversion: TextUse["conversion"],
 ): number => {
-	const { tag, space } = CONVERSION_COST[conversion];
+	const { tag, attribute, word } = CONVERSION_COST[conversion];
 	let needed = text.length * BYTE_COST;
+	let inTag = false;
 	for (let i = 0; i < text.length; i += 1) {
-		const code = text.charCodeAt(i);
-		if (code === 0x3c) needed += tag;
-		else if (code > 0x20) continue;
-		else if (code === 0x20 || code === 0x0a || code === 0x0d || code === 0x09)
-			needed += space;
-		else needed += CONTROL_COST;
+		const char = text[i];
+		if (char === "<") {
+			needed += tag;
+			inTag = true;
+		} else if (char === ">") inTag = false;
+		else if (char === "&") needed += word;
+		else if (char === " " || char === "\n" || char === "\r" || char === "\t") {
+			needed += inTag ? attribute : word;
+		} else if (char < " ") needed += CONTROL_COST;
 	}
 	return needed;
 };

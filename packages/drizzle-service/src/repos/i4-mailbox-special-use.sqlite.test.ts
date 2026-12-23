@@ -219,6 +219,29 @@ describe("MailboxSpecialUseRepo role lookups (sqlite)", () => {
 		assert.notEqual(trash.mailboxId, keepsakes.mailboxId);
 	});
 
+	test("finds the Trash of the accounts it is asked for", async () => {
+		const { accountId, accountConfigId } = await makeAccount();
+		const flagged = mailboxCreated(
+			await mailboxes.create(makeMailboxInput(accountId, "Trash")),
+		);
+		await repo.create(flagged.mailboxId, "Trash");
+		const find = () => repo.findTrashMailboxIds(accountConfigId, [accountId]);
+
+		assert.deepEqual(await repo.findTrashMailboxIds(accountConfigId, []), []);
+		assert.deepEqual(await find(), [flagged.mailboxId]);
+
+		const bin = mailboxCreated(
+			await mailboxes.create(makeMailboxInput(accountId, "Bin")),
+		);
+		await appoint(
+			accountConfigId,
+			accountId,
+			CanonicalMailboxRole.Trash,
+			bin.mailboxId,
+		);
+		assert.deepEqual(await find(), [bin.mailboxId]);
+	});
+
 	test("keeps a stale Trash appointment visible instead of answering the fallback", async () => {
 		// The appointed folder is gone — deleted by another client. `null` and the
 		// flagged folder both hide that; the resolution names the id the user chose

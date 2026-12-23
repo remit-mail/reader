@@ -5,7 +5,7 @@ import type { BrowserContext, Page } from "@playwright/test";
 import { ApiClient } from "../src/api.js";
 import { baseUrl } from "../src/env.js";
 import { expect, test } from "../src/fixtures.js";
-import { appendRawMessage } from "../src/imap.js";
+import { appendRawMessage, waitForServerMailbox } from "../src/imap.js";
 import { type IsolatedRun, provisionIsolatedRun } from "../src/provision.js";
 import { MAILBOX_THREAD_URL } from "../src/urls.js";
 
@@ -178,6 +178,12 @@ test.describe("Adversarial MIME read back through reader", () => {
 		expect(moved.messages).toEqual([
 			{ messageId, mailboxId: run.inboxId, link: read.link },
 		]);
+		await waitForServerMailbox(
+			run.imapUser,
+			"Linked",
+			(subjects) => subjects.includes(subject),
+			{ timeoutMs: 90_000, what: `"${subject}" to reach the other folder` },
+		);
 		await expectLinkOpens(read.link);
 
 		const deleted = await api.deleteMessages([messageId]);
@@ -188,6 +194,12 @@ test.describe("Adversarial MIME read back through reader", () => {
 				link: expect.stringContaining(messageId),
 			},
 		]);
+		await waitForServerMailbox(
+			run.imapUser,
+			"Trash",
+			(subjects) => subjects.includes(subject),
+			{ timeoutMs: 90_000, what: `"${subject}" to reach Trash` },
+		);
 		for (const { link } of deleted.messages ?? []) {
 			await expectLinkOpens(link);
 		}
