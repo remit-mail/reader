@@ -3,6 +3,7 @@ import { readFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { describe, it } from "node:test";
 import { fileURLToPath } from "node:url";
+import { MailParser } from "mailparser";
 import { mapMessagePartsToContent } from "./body-part-mapper.js";
 import { type MimeNode, walkMimeStructure } from "./mime-walker.js";
 
@@ -13,6 +14,8 @@ const FIXTURE = readFileSync(
 	),
 	"utf8",
 ).replace(/\r?\n/g, "\r\n");
+
+type TransformCall = Parameters<MailParser["_transform"]>;
 
 const ATTACHED = 'Content-Disposition: attachment; filename="forwarded.eml"';
 const INLINE = 'Content-Disposition: inline; filename="forwarded.eml"';
@@ -122,6 +125,31 @@ describe("a forwarded message/rfc822 part", () => {
 			assert.equal(content.get("2.2"), "%PDF-1.4\n%adv 04 inner pdf\n%EOF\n");
 		});
 	}
+
+	it("is stored with its parts empty when it cannot be parsed itself", async (t) => {
+		const { _transform } = MailParser.prototype;
+		t.mock.method(
+			MailParser.prototype,
+			"_transform",
+			function (this: MailParser, ...[mail, encoding, done]: TransformCall) {
+				if (mail.toString().startsWith("From: carol@example.com")) {
+					done(new Error("refused"));
+					return;
+				}
+				_transform.call(this, mail, encoding, done);
+			},
+		);
+
+		const content = await storedContent(FIXTURE, "attachment");
+
+		assert.match(content.get("1") ?? "", /Forwarding the message below/);
+		assert.equal(
+			(content.get("2") ?? "").trimEnd(),
+			forwardedSource().trimEnd(),
+		);
+		assert.equal(content.get("2.1"), "");
+		assert.equal(content.get("2.2"), "");
+	});
 
 	it("stores the parts of a message forwarded inside another one", async () => {
 		const structure: MimeNode = {
