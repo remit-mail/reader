@@ -10,7 +10,6 @@ import type {
 	UpdateMessageLabelsInput,
 } from "@remit/api-openapi-types";
 import { ForbiddenError } from "@remit/data-ports/errors";
-import { isEncapsulatedMessage } from "@remit/data-ports/message-parts";
 import {
 	ContentDisposition,
 	MediaType,
@@ -44,7 +43,7 @@ import {
 	updateMessageFlagsFor,
 	updateMessageLabelsFor,
 } from "../service/message-action-operations.js";
-import { FORWARDED_MESSAGE_FILENAME } from "../service/message-attachment-operations.js";
+import { responseFilename } from "../service/message-attachment-operations.js";
 import { describedText, withFetchedBody } from "../service/message-body.js";
 import { createMessageDraftFor } from "../service/message-draft-operations.js";
 import { getMessageTextFor } from "../service/message-text-operations.js";
@@ -124,11 +123,6 @@ const assertDisposition = (
 		);
 	}
 	return value;
-};
-
-const responseFilename = (part: BodyPartLike): string | undefined => {
-	if (part.dispositionFilename !== undefined) return part.dispositionFilename;
-	return isEncapsulatedMessage(part) ? FORWARDED_MESSAGE_FILENAME : undefined;
 };
 
 export const buildBodyPartResponses = (

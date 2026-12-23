@@ -72,7 +72,7 @@ const STARRED_EXCLUDED_SPECIAL_USE: readonly string[] = [
 	MailboxSpecialUse.Trash,
 ];
 
-const isExcludedFromStarred = (mailbox: MailboxItem): boolean =>
+const isExcludedFromStarred = (mailbox: MailboxSummary): boolean =>
 	mailbox.specialUse?.some((use) =>
 		STARRED_EXCLUDED_SPECIAL_USE.includes(use),
 	) === true;
@@ -147,6 +147,31 @@ export const searchableMailboxIds = (
 	);
 };
 
+/** What the scope of a listing is made of. */
+export interface MailSources {
+	/** The accounts that carry mail. */
+	accounts: readonly Pick<AccountItem, "accountId">[];
+	settings: AccountSettingItem[];
+	mailboxes: readonly MailboxSummary[];
+}
+
+const readMailSources = async (
+	accountConfigId: string,
+	client: InboxMapClient,
+): Promise<MailSources> => {
+	const [accounts, settings] = await Promise.all([
+		client.account.listMailSourcesByAccountConfig(accountConfigId),
+		client.accountSetting.listByAccountConfig(accountConfigId),
+	]);
+	const isMuted = mutedTargets(settings);
+	const mailboxes = await pMap(
+		accounts.filter(({ accountId }) => !isMuted(accountId)),
+		({ accountId }) => client.mailbox.listAllByAccount(accountId),
+		{ concurrency: MAILBOX_LIST_CONCURRENCY },
+	);
+	return { accounts, settings, mailboxes: mailboxes.flat() };
+};
+
 /**
  * Build the read scope for the unified listing: a mailboxId→accountId map over
  * every non-muted mailbox of every non-muted account in a given
@@ -171,7 +196,7 @@ export const searchableMailboxIds = (
  * keyed by accountId/mailboxId; a target counts as muted only when its MutedFlag
  * exists AND `value === true`.
  *
- * NOTE (read cost / mute drift): this fan-out (one listMailSourcesByAccountConfig + N
+ * NOTE (read cost / mute drift): the fan-out behind `readMailSources` (one listMailSourcesByAccountConfig + N
  * per-account mailbox listings) runs on *every* page request and is not cached
  * across a pagination session. Acceptable for v1 — mailbox lists are small —
  * but it means the inbox/mute filter set is rebuilt per page from live state,
@@ -181,42 +206,26 @@ export const searchableMailboxIds = (
  * session (or threading it through the continuationToken) is a natural
  * follow-up — tracked alongside the stored-isInbox index work in issue #443.
  */
-export const buildInboxMailboxMap = async (
-	accountConfigId: string,
-	client: InboxMapClient,
-): Promise<{
-	mailboxIdToAccountId: Map<string, string>;
-	inboxMailboxIds: Set<string>;
-	starredMailboxIds: Set<string>;
-	searchMailboxIds: Set<string>;
-	virtualCopyMailboxIds: Set<string>;
-	settings: AccountSettingItem[];
-}> => {
-	const [accounts, settings] = await Promise.all([
-		client.account.listMailSourcesByAccountConfig(accountConfigId),
-		client.accountSetting.listByAccountConfig(accountConfigId),
-	]);
-
+const inboxMailboxMapOf = ({ accounts, settings, mailboxes }: MailSources) => {
 	const isMuted = mutedTargets(settings);
-	const activeAccounts = accounts.filter(
-		({ accountId }) => !isMuted(accountId),
+	const activeAccountIds = new Set(
+		accounts
+			.map(({ accountId }) => accountId)
+			.filter((accountId) => !isMuted(accountId)),
 	);
-
-	const mailboxLists = await pMap(
-		activeAccounts,
-		(account) => client.mailbox.listAllByAccount(account.accountId),
-		{ concurrency: MAILBOX_LIST_CONCURRENCY },
+	const listed = mailboxes.filter(({ accountId }) =>
+		activeAccountIds.has(accountId),
 	);
 
 	const mailboxIdToAccountId = new Map<string, string>();
 	const inboxMailboxIds = new Set<string>();
 	const starredMailboxIds = new Set<string>();
-	const searchMailboxIds = searchableMailboxIds(mailboxLists.flat(), settings);
+	const searchMailboxIds = searchableMailboxIds(listed, settings);
 	const virtualCopyMailboxIds = new Set<string>();
 
-	const activeMailboxes = mailboxLists
-		.flat()
-		.filter((mailbox) => !isMuted(mailbox.mailboxId));
+	const activeMailboxes = listed.filter(
+		(mailbox) => !isMuted(mailbox.mailboxId),
+	);
 
 	for (const mailbox of activeMailboxes) {
 		mailboxIdToAccountId.set(mailbox.mailboxId, mailbox.accountId);
@@ -237,9 +246,14 @@ export const buildInboxMailboxMap = async (
 		starredMailboxIds,
 		searchMailboxIds,
 		virtualCopyMailboxIds,
-		settings,
 	};
 };
+
+/** {@link inboxMailboxMapOf} what the client holds. */
+export const buildInboxMailboxMap = async (
+	accountConfigId: string,
+	client: InboxMapClient,
+) => inboxMailboxMapOf(await readMailSources(accountConfigId, client));
 
 /**
  * Build listByDate options for the unified thread listing.
@@ -454,7 +468,7 @@ export const labelScopeOf = async (
 });
 
 /** What {@link readUnifiedThreads} asks of the client. */
-export interface UnifiedThreadReadClient extends InboxMapClient {
+export interface UnifiedThreadReadClient {
 	labelMailbox: Pick<ILabelMailboxRepository, "listByLabel">;
 	threadMessage: {
 		listByDate(
@@ -485,6 +499,7 @@ export interface UnifiedThreadReadClient extends InboxMapClient {
  */
 export interface UnifiedThreadClient
 	extends EnrichClient,
+		InboxMapClient,
 		UnifiedThreadReadClient {
 	account: EnrichClient["account"] & InboxMapClient["account"];
 	mailbox: EnrichClient["mailbox"] & InboxMapClient["mailbox"];
@@ -517,13 +532,13 @@ export interface UnifiedThreadPage {
 	/** Absent when it was not asked for. */
 	count?: number;
 	mailboxIdToAccountId: Map<string, string>;
-	settings: AccountSettingItem[];
 }
 
 /**
  * Run the cross-account listing: pick the mode, apply the row criteria inside
  * the query, and optionally count the matches. The rows are as they are stored;
- * each caller gives them its own shape.
+ * each caller gives them its own shape. The caller brings the sources too, because
+ * it needs the same ones for that shape.
  *
  * `count` names the whole match, never the page: a page size bounds the rows a
  * response carries and has no bearing on how much matches, so pressing "load
@@ -536,6 +551,7 @@ export const readUnifiedThreads = async (
 	client: UnifiedThreadReadClient,
 	accountConfigId: string,
 	params: UnifiedThreadParams,
+	sources: MailSources,
 ): Promise<UnifiedThreadPage> => {
 	const searching =
 		params.searchText !== undefined && params.searchText.length > 0;
@@ -545,8 +561,7 @@ export const readUnifiedThreads = async (
 		starredMailboxIds: everyStarredMailboxId,
 		searchMailboxIds: everySearchMailboxId,
 		virtualCopyMailboxIds,
-		settings,
-	} = await buildInboxMailboxMap(accountConfigId, client);
+	} = inboxMailboxMapOf(sources);
 
 	const label =
 		params.labelId === undefined
@@ -589,7 +604,7 @@ export const readUnifiedThreads = async (
 		limit: params.limit,
 	};
 
-	const response: UnifiedThreadPage = { mailboxIdToAccountId, settings };
+	const response: UnifiedThreadPage = { mailboxIdToAccountId };
 
 	if (scope.size === 0) {
 		return {
@@ -649,8 +664,9 @@ export const executeUnifiedThreadListing = async (
 	const labels = params.results
 		? startRead(client.label.listByAccountConfig(accountConfigId))
 		: undefined;
-	const { rows, continuationToken, count, mailboxIdToAccountId, settings } =
-		await readUnifiedThreads(client, accountConfigId, params);
+	const sources = await readMailSources(accountConfigId, client);
+	const { rows, continuationToken, count, mailboxIdToAccountId } =
+		await readUnifiedThreads(client, accountConfigId, params, sources);
 	return {
 		...(rows
 			? {
@@ -659,7 +675,11 @@ export const executeUnifiedThreadListing = async (
 						client,
 						accountConfigId,
 						publicOrigin,
-						{ labels, accountIdByMailboxId: mailboxIdToAccountId, settings },
+						{
+							labels,
+							accountIdByMailboxId: mailboxIdToAccountId,
+							settings: sources.settings,
+						},
 					),
 					continuationToken,
 				}

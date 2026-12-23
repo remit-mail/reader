@@ -49,6 +49,7 @@ const DEFAULT_PAGE_SIZE = 50;
 const MAX_PAGE_SIZE = 50;
 
 const READ_ONLY = { readOnlyHint: true, openWorldHint: false } as const;
+const READ_EXTERNAL = { ...READ_ONLY, openWorldHint: true } as const;
 
 const pageSize = z
 	.number()
@@ -294,22 +295,28 @@ const readAppList = (
 	args: MailQuery,
 	sent: SentDateRange,
 	label: LabelItem | undefined,
+	{ sources }: MailContext,
 ): Promise<FoundMail> =>
-	readUnifiedThreads(deps.client, accountConfigId, {
-		starredOnly: args.starred === true,
-		accountId: args.accountId,
-		labelId: label?.labelId,
-		category: args.category,
-		unread: args.unread,
-		attachments: args.attachments,
-		muted: args.muted,
-		sent,
-		order: args.order,
-		limit: args.limit ?? DEFAULT_PAGE_SIZE,
-		continuationToken: args.continuationToken,
-		count: args.count === true,
-		results: true,
-	});
+	readUnifiedThreads(
+		deps.client,
+		accountConfigId,
+		{
+			starredOnly: args.starred === true,
+			accountId: args.accountId,
+			labelId: label?.labelId,
+			category: args.category,
+			unread: args.unread,
+			attachments: args.attachments,
+			muted: args.muted,
+			sent,
+			order: args.order,
+			limit: args.limit ?? DEFAULT_PAGE_SIZE,
+			continuationToken: args.continuationToken,
+			count: args.count === true,
+			results: true,
+		},
+		sources,
+	);
 
 /** One folder, or every folder there is, Trash and muted ones too. */
 const readFolders = async (
@@ -405,7 +412,7 @@ const findMail = async (
 		continuationToken,
 		count,
 	} = await (reach === "AppList" && !args.mailboxId
-		? readAppList(deps, accountConfigId, args, sent.value, label)
+		? readAppList(deps, accountConfigId, args, sent.value, label, context)
 		: readFolders(deps, accountConfigId, args, sent.value, label, context));
 	const [found, labelsFor] = await Promise.all([
 		withMessages(deps, rows),
@@ -427,14 +434,21 @@ const findMail = async (
 
 type ReadText = Awaited<ReturnType<typeof readMessageText>>;
 
-/** The text of a message, or the reason that there is none to give now. */
-const readTextOrReason = (
+const NOT_FETCHED = {
+	reason:
+		"Not fetched from the mail server yet. get_message with fetchText true fetches it.",
+};
+
+/** The stored text of a message, or the reason that there is none to give now. */
+const readTextOrReason = async (
 	deps: McpDeps,
 	accountConfigId: string,
-	accountId: string,
-	messageId: string,
-): Promise<ReadText | { reason: string }> =>
-	readMessageText(
+	accountId: string | undefined,
+	{ messageId, bodyStorageKey }: MessageItem,
+	fetchText = false,
+): Promise<ReadText | { reason: string }> => {
+	if (!accountId || !(bodyStorageKey || fetchText)) return NOT_FETCHED;
+	return readMessageText(
 		deps.client,
 		deps.apiConfig,
 		accountConfigId,
@@ -450,6 +464,7 @@ const readTextOrReason = (
 		}
 		throw error;
 	});
+};
 
 const bodyOf = (
 	read: Pick<ReadText, "source" | "text"> | { reason: string },
@@ -487,12 +502,13 @@ const threadBodies = async (
 		mailboxes.map(({ mailboxId, accountId }) => [mailboxId, accountId]),
 	);
 	const bodies: ReturnType<typeof bodyOf>[] = [];
-	for (const { messageId, mailboxId, bodyStorageKey } of messages) {
-		const accountId = accountIdOf.get(mailboxId);
-		const read =
-			accountId && bodyStorageKey
-				? await readTextOrReason(deps, accountConfigId, accountId, messageId)
-				: { reason: "Not fetched yet. get_message fetches it." };
+	for (const message of messages) {
+		const read = await readTextOrReason(
+			deps,
+			accountConfigId,
+			accountIdOf.get(message.mailboxId),
+			message,
+		);
 		bodies.push(bodyOf(read, 0, maxLength));
 	}
 	return bodies;
@@ -560,7 +576,7 @@ export const registerReadTools = (
 		"list_threads",
 		{
 			description:
-				"List messages the way the app does, newest first, a page at a time. Without mailboxId: the inboxes of all accounts together; with a label or starred, mail in every other folder too, but not Trash. So one call answers what is unread with a label over all accounts. With mailboxId: that one folder, Trash included. Muted accounts and folders are left out unless mailboxId names one. Each item is one message, with the link that opens it in the app; the messages of a conversation share a threadId.",
+				"List messages the way the app does, newest first, a page at a time. Without mailboxId: the inboxes of all accounts together; with a label, mail in every other folder too, but not Trash; with starred, also not Junk or All Mail. search_threads looks in those too. So one call answers what is unread with a label over all accounts. With mailboxId: that one folder, Trash included. Muted accounts and folders are left out unless mailboxId names one. Each item is one message, with the link that opens it in the app; the messages of a conversation share a threadId.",
 			inputSchema: {
 				mailboxId: z
 					.string()
@@ -672,7 +688,7 @@ export const registerReadTools = (
 	server.registerTool(
 		"get_message",
 		{
-			description: `Read one message: its link, envelope, flags, text, attachments (open one with get_attachment), and ${PLACEMENT_FIELDS}. A message with only HTML gives the text made from it. When truncated is true the text goes on: call again with nextOffset as offset, which answers with the next part of the text alone. \`reply\` holds the inReplyTo and references to pass to create_outbox_message to reply in this message's thread; create_message_draft fills them in for you, with the quote.`,
+			description: `Read one message: its link, envelope, flags, text, attachments (open one with get_attachment), and ${PLACEMENT_FIELDS}. A message with only HTML gives the text made from it. When bodyAvailable is false, bodyUnavailableReason says why. When truncated is true the text goes on: call again with nextOffset as offset, which answers with the next part of the text alone. \`reply\` holds the inReplyTo and references to pass to create_outbox_message to reply in this message's thread; create_message_draft fills them in for you, with the quote.`,
 			inputSchema: {
 				messageId: z.string().min(1).describe("Message to read"),
 				offset: z
@@ -681,10 +697,16 @@ export const registerReadTools = (
 					.min(0)
 					.optional()
 					.describe("nextOffset of the previous part of the text"),
+				fetchText: z
+					.boolean()
+					.optional()
+					.describe(
+						"Fetch a text that is not here yet from the mail server. The call fails while that server can't be reached",
+					),
 			},
-			annotations: READ_ONLY,
+			annotations: READ_EXTERNAL,
 		},
-		async ({ messageId, offset }) => {
+		async ({ messageId, offset, fetchText }) => {
 			if (offset) {
 				const { link, ...read } = await getMessageTextFor(
 					deps.client,
@@ -694,10 +716,9 @@ export const registerReadTools = (
 				);
 				return asJson({ messageId, link, ...bodyOf(read, offset) });
 			}
-			const [owned, context, row] = await Promise.all([
+			const [owned, context] = await Promise.all([
 				ownedMessages(deps.client, [messageId], accountConfigId, "read"),
 				readMailContext(deps, accountConfigId),
-				deps.client.threadMessage.findByMessageId(accountConfigId, messageId),
 			]);
 			if (!owned.ok) {
 				throw new NotFoundError(`Message not found: ${messageId}`);
@@ -706,6 +727,12 @@ export const registerReadTools = (
 				deps,
 				accountConfigId,
 				owned.value,
+				await deps.client.message.get(messageId),
+				fetchText,
+			);
+			// A fetch runs the filters, which can move the message.
+			const row = await deps.client.threadMessage.findByMessageId(
+				accountConfigId,
 				messageId,
 			);
 			const description =

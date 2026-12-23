@@ -38,7 +38,7 @@ export const registerAttachmentTool = (
 					.optional()
 					.describe("nextOffset of the previous part"),
 			},
-			annotations: { readOnlyHint: true, openWorldHint: false },
+			annotations: { readOnlyHint: true, openWorldHint: true },
 		},
 		async ({
 			messageId,

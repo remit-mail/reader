@@ -4,7 +4,12 @@ import type { AccountItem, MailboxItem } from "@remit/data-ports";
 import { deriveAccountConfigId } from "@remit/data-ports/id";
 import { recordingQueue } from "@remit/data-ports/recording-queue";
 import { MessageCategory } from "@remit/domain-enums";
-import { BodySyncService, SyncWarningService } from "@remit/mailbox-service";
+import {
+	BodySyncService,
+	type ConnectionScope,
+	MailConnectionError,
+	SyncWarningService,
+} from "@remit/mailbox-service";
 import {
 	eml,
 	FakeImapServer,
@@ -39,6 +44,7 @@ let home: AccountItem;
 let workInbox: MailboxItem;
 let workTrash: MailboxItem;
 let imap: FakeImapServer;
+let mailServer: ConnectionScope;
 
 const anotherAccount = (email: string) => {
 	const { accountId: _, ...settings } = work;
@@ -48,7 +54,7 @@ const anotherAccount = (email: string) => {
 before(async () => {
 	store = await openStore();
 	storage = store.storage();
-	const client = testClient(
+	const stored = testClient(
 		store,
 		recordingQueue(),
 		storage,
@@ -65,6 +71,9 @@ before(async () => {
 		),
 		{ requestBodySync: async () => {} },
 	);
+	const client = Object.assign(stored, {
+		createConnectionScope: async () => mailServer,
+	});
 	deps = {
 		apiConfig: {
 			publicOrigin: "https://reader.test",
@@ -250,6 +259,24 @@ describe("finding mail over all accounts", () => {
 		);
 	});
 
+	it("leaves the mail of a muted account out of the app's list", async () => {
+		const name = `AccountMuted#${home.accountId}`;
+		await store.accountSetting.upsert({
+			accountConfigId,
+			name,
+			value: { kind: "MutedFlag", value: { value: true, setAt: 1 } },
+		});
+		const { items } = await answerOf(
+			call("list_threads", { label: "Invoices", unread: true }),
+		);
+		await store.accountSetting.delete(accountConfigId, name);
+
+		assert.deepEqual(
+			items.map(({ messageId }: { messageId: string }) => messageId),
+			[unreadAtWork],
+		);
+	});
+
 	it("finds nothing in an account that has no folder yet", async () => {
 		const empty = await anotherAccount("new@example.com");
 
@@ -288,6 +315,91 @@ describe("reading mail", () => {
 		assert.equal(message.bodySource, "Html");
 		assert.equal(message.bodyText, "Lunch at noon?");
 		assert.match(message.link, new RegExp(`/${messageId}$`));
+	});
+
+	describe("a mail whose text was never fetched", () => {
+		const received = async () => {
+			const messageId = await arriveAt(
+				store,
+				imap,
+				work,
+				workInbox,
+				eml({ "Content-Type": "text/plain" }, "See you there."),
+			);
+			const { labelId } = await store.label.create({
+				accountConfigId,
+				name: `Label of ${messageId}`,
+			});
+			await store.messageLabel.apply({ messageId, labelId, accountConfigId });
+			return { messageId, labelId };
+		};
+
+		it("gives all but the text while the mail server can't be reached", async () => {
+			mailServer = {
+				getConnection: async () => {
+					throw new MailConnectionError("network", "IMAP connection failed");
+				},
+				disconnect: async () => {},
+			};
+			const { messageId, labelId } = await received();
+
+			const message = await answerOf(call("get_message", { messageId }));
+
+			assert.equal(message.bodyAvailable, false);
+			assert.match(message.bodyUnavailableReason, /^Not fetched/);
+			assert.equal(message.folder, "INBOX");
+			assert.equal(message.from.length, 1);
+			assert.equal(message.labels[0].labelId, labelId);
+			assert.match(
+				await refusalOf(call("get_message", { messageId, fetchText: true })),
+				/IMAP connection failed/,
+			);
+		});
+
+		it("fetches the text when asked, and gives the folder a filter then moved it to", async () => {
+			const { messageId } = await received();
+			mailServer = {
+				getConnection: async () => imap.connection(),
+				disconnect: async () => {
+					const { mailboxId } = workTrash;
+					const { status, uid } = await store.message.get(messageId);
+					await store.message.transitionPlacement(
+						messageId,
+						{ status, mailboxId: workInbox.mailboxId, uid },
+						{ mailboxId },
+					);
+					const row = await store.threadMessage.getByMessageId(
+						accountConfigId,
+						messageId,
+					);
+					await store.threadMessage.update(
+						accountConfigId,
+						row.threadMessageId,
+						{ mailboxId },
+						{ composites: row },
+					);
+				},
+			};
+
+			const message = await answerOf(
+				call("get_message", { messageId, fetchText: true }),
+			);
+
+			assert.equal(message.bodyText.trim(), "See you there.");
+			assert.equal(message.mailboxId, workTrash.mailboxId);
+			assert.equal(message.folder, "Trash");
+			assert.ok(message.link.includes(`/mail/${workTrash.mailboxId}/`));
+		});
+	});
+
+	it("gives the source of a mail with its link", async () => {
+		const raw = eml({ "Content-Type": "text/plain" }, "As it was sent.");
+		const messageId = await arrives(raw);
+
+		const source = await answerOf(call("get_raw_message", { messageId }));
+
+		assert.equal(source.raw, raw.toString("latin1"));
+		assert.match(source.link, new RegExp(`/${messageId}$`));
 	});
 
 	it("gives a long mail in parts that join into the whole", async () => {

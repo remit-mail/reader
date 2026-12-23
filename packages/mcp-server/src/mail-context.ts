@@ -1,10 +1,12 @@
 import { type MessageLinker, messageLinker } from "@remit/backend/message-link";
+import type { MailSources } from "@remit/backend/unified-threads";
 import type {
 	AccountItem,
 	LabelItem,
 	MailboxSummary,
 	ThreadMessageItem,
 } from "@remit/data-ports";
+import { AccountService } from "@remit/domain-enums";
 import type { McpDeps } from "./deps.js";
 
 /** What an answer about mail needs besides the mail, read once per call. */
@@ -12,6 +14,8 @@ export interface MailContext {
 	accounts: AccountItem[];
 	labels: LabelItem[];
 	mailboxes: MailboxSummary[];
+	/** What the app's own list is made of. */
+	sources: MailSources;
 	/** The account and folder a mail is in, by name, and the link that opens it. */
 	placeOf: (
 		row: Pick<ThreadMessageItem, "messageId" | "threadId" | "mailboxId">,
@@ -44,6 +48,13 @@ export const readMailContext = async (
 		accounts,
 		labels,
 		mailboxes,
+		sources: {
+			accounts: accounts.filter(({ syncedServices }) =>
+				syncedServices.includes(AccountService.Mail),
+			),
+			settings,
+			mailboxes,
+		},
 		placeOf: (row) => {
 			const mailbox = mailboxById.get(row.mailboxId);
 			return {

@@ -1,5 +1,5 @@
 import type { AddressObject } from "mailparser";
-import { parsePartSource } from "./body-part-mapper.js";
+import { parseMail } from "./body-parse.js";
 
 export interface ForwardedHeaders {
 	from?: string;
@@ -34,9 +34,7 @@ const headerBlock = (source: Buffer): Buffer => {
 export const forwardedHeaders = async (
 	source: Buffer,
 ): Promise<ForwardedHeaders> => {
-	const { from, to, cc, subject, date } = await parsePartSource(
-		headerBlock(source),
-	);
+	const { from, to, cc, subject, date } = await parseMail(headerBlock(source));
 	return {
 		from: addressText(from),
 		to: addressText(to),

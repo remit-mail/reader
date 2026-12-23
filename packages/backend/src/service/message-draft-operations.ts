@@ -27,6 +27,7 @@ import { ownedMessages } from "@remit/mailbox-service";
 import type { ApiConfig } from "../config/api-config.js";
 import { loadSignatureForAccount } from "../handlers/account-signature.js";
 import type { RemitClient } from "./data-client.js";
+import { responseFilename } from "./message-attachment-operations.js";
 import { openMessageText } from "./message-body.js";
 import { createOutboxMessageFor } from "./outbox-operations.js";
 import { unwrap } from "./refusal.js";
@@ -98,7 +99,7 @@ const ORIGINAL_COST = 2;
 const attachmentNames = ({ bodyPart }: Description): string[] =>
 	attachmentParts(bodyPart).map(
 		(part) =>
-			part.dispositionFilename ??
+			responseFilename(part) ??
 			`${part.mediaType}/${part.mediaSubtype}`.toLowerCase(),
 	);
 

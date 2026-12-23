@@ -8,6 +8,7 @@ import {
 } from "@remit/data-ports/errors";
 import {
 	attachmentParts,
+	type DescribedPart,
 	encapsulatedParts,
 	isAttachment,
 	isEncapsulatedMessage,
@@ -42,13 +43,18 @@ export interface AttachmentSummary {
 	sizeOctets: number;
 }
 
-export const FORWARDED_MESSAGE_FILENAME = "Forwarded message.eml";
+const FORWARDED_MESSAGE_FILENAME = "Forwarded message.eml";
+
+/** The name the reader sees. A forwarded message often has none of its own. */
+export const responseFilename = (
+	part: DescribedPart & Pick<BodyPartItem, "dispositionFilename">,
+): string | undefined =>
+	part.dispositionFilename ??
+	(isEncapsulatedMessage(part) ? FORWARDED_MESSAGE_FILENAME : undefined);
 
 const summaryOf = (part: BodyPartItem): AttachmentSummary => ({
 	attachmentId: part.partPath,
-	filename:
-		part.dispositionFilename ??
-		(isEncapsulatedMessage(part) ? FORWARDED_MESSAGE_FILENAME : undefined),
+	filename: responseFilename(part),
 	mediaType: `${part.mediaType}/${part.mediaSubtype}`.toLowerCase(),
 	sizeOctets: part.sizeOctets,
 });

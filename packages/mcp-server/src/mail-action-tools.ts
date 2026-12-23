@@ -29,10 +29,12 @@ import {
 	updateMessageFlagsFor,
 	updateMessageLabelsFor,
 } from "@remit/backend/message-action-operations";
+import { linkOfMessage } from "@remit/backend/message-link";
 import { previewOrganizeFor } from "@remit/backend/organize";
+import { NotFoundError } from "@remit/data-ports/errors";
+import { ownedMessages } from "@remit/mailbox-service";
 import { z } from "zod";
 import type { McpDeps } from "./deps.js";
-import { readMailContext } from "./mail-context.js";
 import { asJson } from "./tool-result.js";
 
 const accountId = TestConnectionInputSchema.shape.accountId.unwrap();
@@ -68,16 +70,28 @@ export const registerMailActionReadTools = (
 			inputSchema: { messageId },
 		},
 		async ({ messageId }) => {
-			const [{ raw }, context, row] = await Promise.all([
-				getRawMessageFor(deps.client, accountConfigId, messageId),
-				readMailContext(deps, accountConfigId),
-				deps.client.threadMessage.findByMessageId(accountConfigId, messageId),
-			]);
-			return asJson({
+			const { client, apiConfig } = deps;
+			const owned = await ownedMessages(
+				client,
+				[messageId],
+				accountConfigId,
+				"read",
+			);
+			if (!owned.ok) {
+				throw new NotFoundError(`Message not found: ${messageId}`);
+			}
+			const { raw } = await getRawMessageFor(
+				client,
+				accountConfigId,
 				messageId,
-				link: row ? context.placeOf(row).link : undefined,
-				raw,
-			});
+			);
+			const link = await linkOfMessage(
+				client,
+				apiConfig.publicOrigin,
+				owned.value,
+				await client.threadMessage.findByMessageId(accountConfigId, messageId),
+			);
+			return asJson({ messageId, ...link, raw });
 		},
 	);
 	server.registerTool(
