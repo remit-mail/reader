@@ -663,6 +663,24 @@ describe("a sighting that is out of date by the time it is applied", () => {
 		assert.equal(result.cursorStalled, false);
 	});
 
+	it("holds a change of a message the fetch dropped, then applies it", async () => {
+		const { uid, messageId } = await changedInInbox();
+		const before = await stored(inbox);
+		const { fetchMessages } = connection;
+		connection.fetchMessages = async (uids) => {
+			connection.fetchMessages = fetchMessages;
+			return (await fetchMessages(uids)).filter((row) => row.uid !== uid);
+		};
+
+		await sync(inbox);
+
+		assert.equal((await stored(inbox)).highestModseq, before.highestModseq);
+
+		await sync(inbox);
+
+		assert.equal((await threadOf(messageId)).isRead, true);
+	});
+
 	it("does not point a row at a folder the message has moved on from", async () => {
 		imap.condstore = false;
 		const { uid, message } = await arrive(receipts);

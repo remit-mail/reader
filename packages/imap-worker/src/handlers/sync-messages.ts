@@ -389,6 +389,10 @@ const syncMailboxMessages = async (
 		metrics.imapFailure("SYNC_MESSAGES_CURSOR_STALLED", "other", 1);
 	}
 
+	// A round that moved nothing would only be repeated, so the rest waits for the
+	// next sync. The mailbox is not drained and does not count as synced.
+	if (result.hasMore && result.cursorStalled) return;
+
 	// If there are more messages to sync, emit another SYNC_MESSAGES event
 	if (result.hasMore) {
 		log.info(
