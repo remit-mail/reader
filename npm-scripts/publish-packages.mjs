@@ -5,9 +5,8 @@ import { execFileSync } from "node:child_process";
 import { readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import multiSemanticRelease from "@anolilab/multi-semantic-release";
 import { GENERATED_PACKAGES } from "./lib/generated-packages.mjs";
-import { needsRepair } from "./lib/publish-repairs.mjs";
+import { releasePackages } from "./lib/release-packages.mjs";
 
 const repoRoot = join(dirname(fileURLToPath(import.meta.url)), "..");
 const dryRun = process.argv.includes("--dry-run");
@@ -147,85 +146,16 @@ const withDryRunBranch = async (fn) => {
 	}
 };
 
-const latestTaggedVersion = (name) => {
-	const [tag] = run("git", [
-		"tag",
-		"--merged=HEAD",
-		"--sort=-version:refname",
-		"--list",
-		`${name}@*`,
-	]).split("\n");
-	return tag.slice(name.length + 1);
-};
-
-// The version's own document, because npm caches the package's version list for
-// five minutes. A new version still takes up to three minutes to appear; a run that
-// looks too early releases the package once more, and the set stays consistent.
-const publishedManifest = async (name, version) => {
-	const url = `https://registry.npmjs.org/${name}/${version}`;
-	const response = await fetch(url);
-	if (response.status === 404) return undefined;
-	if (!response.ok) throw new Error(`${url} answered ${response.status}`);
-	return await response.json();
-};
-
-const tagsToRepair = async (names) => {
-	const versions = new Map(
-		names
-			.map((name) => [name, latestTaggedVersion(name)])
-			.filter(([, version]) => version),
-	);
-	const tags = await Promise.all(
-		[...versions].map(async ([name, version]) =>
-			needsRepair(await publishedManifest(name, version), versions)
-				? [`${name}@${version}`]
-				: [],
-		),
-	);
-	return new Set(tags.flat());
-};
-
-const repairTags = await tagsToRepair([
-	...generated.map(({ name }) => name),
-	...workspacePackages().map((dir) => readManifest(dir).name),
-]);
-
-const plugins = [
-	{
-		analyzeCommits: (_config, { lastRelease }) =>
-			repairTags.has(lastRelease.gitTag) ? "patch" : null,
-	},
-	[
-		"@semantic-release/commit-analyzer",
-		{
-			preset: "conventionalcommits",
-			releaseRules: [
-				{ breaking: true, release: "major" },
-				{ type: "feat", release: "minor" },
-				{ type: "*", release: "patch" },
-				{ type: "test", release: false },
-				{ type: "docs", release: false },
-			],
-		},
-	],
-	...(dryRun ? [] : ["@semantic-release/npm"]),
-];
-
 const release = async ({ paths, rootFiles, branch, env }) =>
-	await multiSemanticRelease(
+	await releasePackages({
 		paths,
-		{
-			plugins,
-			...(dryRun ? { repositoryUrl: pathToFileURL(repoRoot).href } : {}),
-		},
-		{ cwd: repoRoot, env },
-		{
-			dryRun,
-			branches: [branch],
-			deps: { bump: "override" },
-			rootFiles,
-		},
-	);
+		cwd: repoRoot,
+		env,
+		dryRun,
+		branches: [branch],
+		rootFiles,
+		...(dryRun ? { repositoryUrl: pathToFileURL(repoRoot).href } : {}),
+	});
 
 const manifestPaths = (dirs) => dirs.map((dir) => join(dir, "package.json"));
 
@@ -256,11 +186,6 @@ const describe = ({ result }) => {
 	return `${lastRelease?.version ?? "none"} -> ${nextRelease.version} (${nextRelease.type})`;
 };
 
-for (const tag of repairTags)
-	console.log(
-		`${tag} is missing on npm or pins an old sibling; releasing again`,
-	);
-
 console.log("Checking publish closure...\n");
 run("node", ["npm-scripts/check-publish-closure.mjs"], { stdio: "inherit" });
 
@@ -273,6 +198,8 @@ if (dryRun) {
 	run("node", ["--test", "npm-scripts/lib/publish-closure.test.mjs"], {
 		stdio: "inherit",
 	});
+	console.log("\nBroken publish repair...\n");
+	run("node", ["npm-scripts/check-publish-repair.mjs"], { stdio: "inherit" });
 	console.log("\nConsumer typecheck acceptance...\n");
 	run("node", ["npm-scripts/check-consumer-typecheck.mjs"], {
 		stdio: "inherit",
