@@ -4,9 +4,10 @@ import { after, before, describe, test } from "node:test";
 import { AddressRole, MailboxSpecialUse } from "@remit/domain-enums";
 import { NODE_SQLITE_LIMITS } from "../bound-parameters.js";
 import type { Db } from "../db.js";
-import type { SqliteHandle } from "../sqlite.js";
+import type { SqliteConnection, SqliteHandle } from "../sqlite.js";
 import { createSqliteRepositories } from "../sqlite-repositories.js";
 import { createTestDb, randomId } from "../test-db.js";
+import { queryPlan, selectsIssuedDuring } from "../test-query-plan.js";
 import { sharedDatabases } from "../test-sqlite.js";
 import { AddressRepo } from "./i4-address.js";
 import { messageObjectsInMemory } from "./message-objects.js";
@@ -25,12 +26,13 @@ function makeAddressInput(accountConfigId: string, email = "test@example.com") {
 
 describe("AddressRepo", () => {
 	let db: Db;
+	let sqlite: SqliteConnection;
 	let immediate: SqliteHandle["immediate"];
 	let close: () => Promise<void>;
 	let repo: AddressRepo;
 
 	before(async () => {
-		({ db, immediate, close } = await createTestDb());
+		({ db, sqlite, immediate, close } = await createTestDb());
 		repo = new AddressRepo(db as never);
 	});
 
@@ -1521,6 +1523,28 @@ describe("AddressRepo", () => {
 			}
 
 			assert.deepEqual(await offered(accountConfigId, "letters"), [ONE_OFF]);
+		});
+
+		// The schema here has no index that leads from an address to its mail.
+		test("a search reads the Sent mail once, not once for each address", async () => {
+			const plan = queryPlan(
+				sqlite,
+				await selectsIssuedDuring(() => offered(randomId(), "letters")),
+			);
+			const start = plan.findLastIndex((detail) => /SUBQUERY/.test(detail));
+
+			assert.match(plan[start], /^LIST SUBQUERY/, plan.join(" | "));
+			assert.deepEqual(
+				plan
+					.slice(start + 1)
+					.filter((detail) => /^(SCAN|SEARCH) /.test(detail))
+					.map((detail) => detail.split(" ").slice(0, 2).join(" ")),
+				[
+					"SCAN mailbox_special_use_entry",
+					"SEARCH message",
+					"SEARCH envelope_address",
+				],
+			);
 		});
 
 		test("the whole address and the list of a flag still find a no-reply sender", async () => {
