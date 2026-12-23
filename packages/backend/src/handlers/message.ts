@@ -481,10 +481,12 @@ export const MessageBulkOperations = {
 			),
 		);
 		const moved = groups.flatMap((group) => group.moved);
+		const movedIds = new Set(moved.map(({ messageId }) => messageId));
+		const successCount = messageIds.filter((id) => movedIds.has(id)).length;
 
 		return {
-			successCount: moved.length,
-			failureCount: messageIds.length - moved.length,
+			successCount,
+			failureCount: messageIds.length - successCount,
 			...movedOutcomes(ctx.config, moved),
 		};
 	},

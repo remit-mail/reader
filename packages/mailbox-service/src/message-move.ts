@@ -46,10 +46,11 @@ import {
 import { restoreSourcePlacement } from "./restore-source-placement.js";
 
 /**
- * What a delete batch left alone: a row the queue did not take, a row whose placement changed between the
+ * What a delete batch left alone: a row whose placement changed between the
  * read that decided this delete and the mark that recorded it, which belongs to
- * whoever changed it (docs/architecture/imap-mutations.md R3), and a row
- * already in Trash that the caller did not ask to erase. Named because the
+ * whoever changed it (docs/architecture/imap-mutations.md R3), a row already in
+ * Trash that the caller did not ask to erase, and a row whose event the queue
+ * refused while it took others of the batch. Named because the
  * client removed it optimistically, and a row that reappears unexplained is a
  * failure the user cannot act on.
  */
