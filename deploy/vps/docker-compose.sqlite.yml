@@ -171,6 +171,9 @@ services:
     depends_on:
       backend:
         condition: service_healthy
+        # The gateway keeps the address it looked up. A changed .env recreates the
+        # backend, and its old address can go to another container.
+        restart: true
     # No curl/wget/node in apache/apisix's debian base — resty (OpenResty's
     # own Lua CLI, already on PATH) opens the cosocket itself and checks the
     # generated /health route's status line, so this adds nothing to the image.
