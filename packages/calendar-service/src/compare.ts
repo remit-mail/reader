@@ -85,8 +85,6 @@ const momentReader =
 const textOf = (event: ICAL.Component, name: string): string =>
 	readString(event, name).normalize("NFC").replace(/\r\n?/g, "\n").trim();
 
-const WEEKDAYS = ["SU", "MO", "TU", "WE", "TH", "FR", "SA"];
-
 /**
  * A rule with its parts in one order, what the start implies written out, and
  * what changes no date left out.
@@ -98,7 +96,7 @@ const ruleKey = (
 	momentOf: MomentReader,
 ): string => {
 	const parts: Record<string, (string | number)[]> = { ...rule.parts };
-	const weekday = WEEKDAYS[start.dayOfWeek() - 1] ?? "";
+	const weekday = ICAL.Recur.numericDayToIcalDay(start.dayOfWeek());
 	const picksDays = ["BYDAY", "BYMONTHDAY", "BYYEARDAY", "BYWEEKNO"].some(
 		(name) => parts[name],
 	);
@@ -252,12 +250,14 @@ const ruleOutcome = (
 	const dropped = without(before.leftOut, mine.leftOut);
 	if (!rule && added.length + dropped.length === 0) return null;
 
-	// A series that moves takes the dates it leaves out along. Otherwise a new
-	// one is a date the person took out.
-	const moved = rule !== null || before.fields.Start !== mine.fields.Start;
+	// A series that moves takes the dates it leaves out along. Once it moved at
+	// the provider too, the ones kept apart there moved with it. Any more than
+	// moved along are dates the person took out.
+	const movedAlong =
+		theirs.fields.Start === mine.fields.Start && added.length <= dropped.length;
 	const waiting =
 		dropped.some((date) => theirs.leftOut.has(date)) ||
-		(!moved && added.some((date) => !theirs.leftOut.has(date)));
+		(!movedAlong && added.some((date) => !theirs.leftOut.has(date)));
 	if (theirs.fields.RecurrenceRule === mine.fields.RecurrenceRule && !waiting) {
 		return "Landed";
 	}

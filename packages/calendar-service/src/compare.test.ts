@@ -439,11 +439,13 @@ describe("single dates", () => {
 			EXDATE: at("20261214T100000"),
 		};
 		const base = { ...SERIES, ...first };
-		assert.deepEqual(await compare(base, moved, {}), {
-			Start: "Send",
-			End: "Send",
-			RecurrenceRule: "Send",
-		});
+		for (const EXDATE of [first.EXDATE, ""]) {
+			assert.deepEqual(await compare(base, moved, { EXDATE }), {
+				Start: "Send",
+				End: "Send",
+				RecurrenceRule: "Send",
+			});
+		}
 		for (const EXDATE of [moved.EXDATE, ""]) {
 			assert.deepEqual(await compare(base, moved, { ...moved, EXDATE }), {
 				Start: "Landed",
@@ -451,6 +453,24 @@ describe("single dates", () => {
 				RecurrenceRule: "Landed",
 			});
 		}
+	});
+
+	it("sends a date that was left out while the series moved", async () => {
+		const later = {
+			DTSTART: at("20261207T100000"),
+			DTEND: at("20261207T103000"),
+		};
+		const mine = { ...later, EXDATE: at("20261214T100000") };
+		assert.deepEqual(await compare(SERIES, mine, {}), {
+			Start: "Send",
+			End: "Send",
+			RecurrenceRule: "Send",
+		});
+		assert.deepEqual(await compare(SERIES, mine, later), {
+			Start: "Landed",
+			End: "Landed",
+			RecurrenceRule: "Send",
+		});
 	});
 
 	it("sends a date the person left out", async () => {
