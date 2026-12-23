@@ -14,6 +14,8 @@ No fire-and-forget writes to the server. No local state that claims server truth
 
 A mutation may settle by deleting its own record: a send APPENDs the message to Sent and then drops the outbox row, so the delete is the confirmation. Where that is the design, the record's absence is a settled state and every reader of it treats a 404 as the confirmed outcome, not a failure — but only where the flow says so, because absence otherwise means a pending record that went missing.
 
+**A send is claimed before it leaves, and a claimed mail is never sent by another job.** SMTP has no way to ask whether a mail arrived, so a send cannot be repeated and checked like the mutations here. Right before the worker hands the mail over, one conditional write takes the outbox row from `queued` to `sending`. That is the claim. It holds only while the row is still the one the mail was built from, so one delivery of the job wins it, and no other status is an order to send. The worker gives the claim back only when the mail certainly did not leave: the connection failed before the whole mail was written, or the server refused it. A later delivery that finds a claim cannot tell what happened. It settles the row as `unfiled` with the reason, and the person decides. Every settle names the claim it belongs to by the row's `updatedAt`, so a worker that was slow never settles a send that the person ordered after it.
+
 ## R2. Every dependent operation decides: wait or reconcile — explicitly
 
 Any operation that reads or references a record with a pending mutation must choose one of two models, and the choice is a design decision stated in the PR or design doc, never an implicit default:

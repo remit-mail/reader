@@ -206,6 +206,10 @@ const classifySmtpError = (
 	return null;
 };
 
+/** The server's own 4xx or 5xx on the message, the one proof it kept no copy. */
+const isRefusedMessage = (error: SmtpFailure): boolean =>
+	error.code === "EMESSAGE" && (error.responseCode ?? 0) >= 400;
+
 /**
  * Send email via SMTP using Nodemailer
  */
@@ -228,6 +232,16 @@ export const sendMail = async (
 			const classified = classifySmtpError(error, watch.afterData);
 			if (classified) {
 				throw classified;
+			}
+
+			// The server took in the whole message and gave neither a yes nor a no.
+			if (watch.afterData && !isRefusedMessage(error)) {
+				throw new SmtpConnectionError(
+					"network",
+					`The outgoing server gave no clear answer: ${error.message}`,
+					error,
+					true,
+				);
 			}
 
 			// 4xx = transient (retry), 5xx = permanent (no retry)

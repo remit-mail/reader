@@ -97,18 +97,6 @@ describe("OutboxMessageRepo", () => {
 		assert.deepEqual(results, []);
 	});
 
-	test("updateStatus changes status", async () => {
-		const accountConfigId = randomId();
-		const msg = await repo.create(makeOutboxInput(randomId(), accountConfigId));
-		const updated = await repo.updateStatus(
-			accountConfigId,
-			msg.outboxMessageId,
-			"sending",
-		);
-		assert.equal(updated.status, "sending");
-		await repo.delete(accountConfigId, msg.outboxMessageId);
-	});
-
 	test("updateIfStatus writes on the expected status and refuses any other", async () => {
 		const accountConfigId = randomId();
 		const msg = await repo.create(makeOutboxInput(randomId(), accountConfigId));
@@ -155,26 +143,51 @@ describe("OutboxMessageRepo", () => {
 		await repo.delete(accountConfigId, msg.outboxMessageId);
 	});
 
-	test("markSent clears lastError and lastSmtpCode", async () => {
+	test("updateIfUnchanged tells a second claim from the first", async (t) => {
+		t.mock.timers.enable({ apis: ["Date"], now: 1_000 });
 		const accountConfigId = randomId();
-		const msg = await repo.create({
+		const queued = await repo.create({
 			...makeOutboxInput(randomId(), accountConfigId),
 			lastError: "previous error",
 			lastSmtpCode: 550,
 		});
+		const claimAt = async (read: typeof queued, now: number) => {
+			t.mock.timers.setTime(now);
+			return repo.updateIfUnchanged(accountConfigId, read, {
+				status: "sending",
+			});
+		};
 
-		const sentAt = Date.now();
-		const updated = await repo.markSent(accountConfigId, msg.outboxMessageId, {
-			sentAt,
-			smtpMessageId: "<smtp-id@example.com>",
+		const first = await claimAt(queued, 2_000);
+		assert.ok(first);
+		assert.equal(await claimAt(queued, 2_000), null);
+
+		const again = await repo.update(accountConfigId, queued.outboxMessageId, {
+			status: "queued",
 		});
+		const second = await claimAt(again, 3_000);
+		assert.ok(second);
 
-		assert.equal(updated.status, "sent");
-		assert.equal(updated.sentAt, sentAt);
-		assert.equal(updated.lastError, undefined);
-		assert.equal(updated.lastSmtpCode, undefined);
+		const sent = {
+			status: "sent",
+			lastError: null,
+			lastSmtpCode: null,
+		} as const;
+		assert.equal(
+			await repo.updateIfUnchanged(accountConfigId, first, sent),
+			null,
+		);
+		assert.equal(
+			await repo.updateIfUnchanged(randomId(), second, sent),
+			null,
+			"a foreign account config holds no claim",
+		);
+		const settled = await repo.updateIfUnchanged(accountConfigId, second, sent);
+		assert.equal(settled?.status, "sent");
+		assert.equal(settled?.lastError, undefined);
+		assert.equal(settled?.lastSmtpCode, undefined);
 
-		await repo.delete(accountConfigId, msg.outboxMessageId);
+		await repo.delete(accountConfigId, queued.outboxMessageId);
 	});
 
 	test("listByAccount returns messages in desc order", async () => {
@@ -352,37 +365,6 @@ describe("OutboxMessageRepo", () => {
 		);
 		const still = await repo.get(accountConfigId, msg.outboxMessageId);
 		assert.equal(still.subject, undefined);
-
-		await repo.delete(accountConfigId, msg.outboxMessageId);
-	});
-
-	test("cross-tenant: updateStatus refuses a foreign accountConfig and leaves the row unchanged", async () => {
-		const accountConfigId = randomId();
-		const other = randomId();
-		const msg = await repo.create(makeOutboxInput(randomId(), accountConfigId));
-
-		await assert.rejects(
-			() => repo.updateStatus(other, msg.outboxMessageId, "sending"),
-			/OutboxMessage not found/,
-		);
-		const still = await repo.get(accountConfigId, msg.outboxMessageId);
-		assert.equal(still.status, "queued");
-
-		await repo.delete(accountConfigId, msg.outboxMessageId);
-	});
-
-	test("cross-tenant: markSent refuses a foreign accountConfig and leaves the row unchanged", async () => {
-		const accountConfigId = randomId();
-		const other = randomId();
-		const msg = await repo.create(makeOutboxInput(randomId(), accountConfigId));
-
-		await assert.rejects(
-			() => repo.markSent(other, msg.outboxMessageId, { sentAt: Date.now() }),
-			/OutboxMessage not found/,
-		);
-		const still = await repo.get(accountConfigId, msg.outboxMessageId);
-		assert.equal(still.status, "queued");
-		assert.equal(still.sentAt, undefined);
 
 		await repo.delete(accountConfigId, msg.outboxMessageId);
 	});

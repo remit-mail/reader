@@ -179,6 +179,16 @@ describe("sendMail", () => {
 		);
 	});
 
+	it("does not read an unclear answer to the whole message as a refusal", async () => {
+		const server = await spawn({ dataFinalResponse: "queued maybe\r\n" });
+
+		await assert.rejects(
+			() => sendMail(configFor(server.port), testMessage),
+			(error: unknown) =>
+				error instanceof SmtpConnectionError && error.afterData,
+		);
+	});
+
 	it("marks a drop after the whole message was written as after data", async () => {
 		const server = await spawn({ dropAfterData: true });
 

@@ -725,8 +725,6 @@ export type UpdateOutboxMessageInput = Partial<
 	Pick<
 		OutboxMessageItem,
 		| "status"
-		| "lastError"
-		| "lastSmtpCode"
 		| "sentAt"
 		| "smtpMessageId"
 		| "appendedUid"
@@ -739,7 +737,12 @@ export type UpdateOutboxMessageInput = Partial<
 		| "inReplyTo"
 		| "references"
 	>
->;
+> & {
+	/** `null` removes the stored one. */
+	lastError?: string | null | undefined;
+	/** `null` removes the stored one. */
+	lastSmtpCode?: number | null | undefined;
+};
 
 export type CreateThreadMessageInput = Omit<
 	ThreadMessageItem,

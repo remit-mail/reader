@@ -320,7 +320,7 @@ retry budget; whatever fails again lands back on it. It redrives three:
 | `remit-flags-dlq.fifo` | The push acts on the current flag marker, and does nothing once a later flip replaced it. |
 | `remit-message-mgmt-dlq` | The push re-reads the move marker and drops one already settled. |
 
-`remit-smtp-dlq` is refused: an outbox row can still read `sending`, and a
+`remit-smtp-dlq` is refused: an outbox row can still read `queued`, and a
 replay would deliver mail the user stopped expecting, possibly months later.
 Read each message and delete it. `remit-mailboxes-dlq.fifo` and
 `remit-messages-dlq.fifo` are refused too: the scheduler queues a fresh sync
