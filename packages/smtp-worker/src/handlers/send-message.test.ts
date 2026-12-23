@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
 import net from "node:net";
 import { afterEach, beforeEach, describe, it } from "node:test";
 import type {
@@ -410,6 +411,16 @@ describe("handleSendMessage", () => {
 
 		assert.deepEqual(w.requests, []);
 		assert.equal((await outboxRow(w, a)).status, OutboxMessageStatus.queued);
+		assert.deepEqual(w.queue.sent, []);
+	});
+
+	it("drops the event when the account's row is gone", async () => {
+		const a = await arrange(w);
+		const event = { ...a.event, accountId: randomUUID() };
+
+		await handleSendMessage(event, w.ctx, 1);
+
+		assert.deepEqual(w.requests, []);
 		assert.deepEqual(w.queue.sent, []);
 	});
 

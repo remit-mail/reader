@@ -177,7 +177,11 @@ export const handleSendMessage = async (
 	// Load the account first: its accountConfigId scopes every outbox lookup and
 	// update. The worker's tenant comes from the account it loads by accountId,
 	// never off the outbox row it fetches.
-	const account = await ports.account.get(accountId);
+	const [account] = await ports.account.get([accountId]);
+	if (!account) {
+		log.info({ accountId }, "Account removed, dropping send event");
+		return;
+	}
 	const { accountConfigId } = account;
 
 	const outbox = await ports.outboxMessage.get(

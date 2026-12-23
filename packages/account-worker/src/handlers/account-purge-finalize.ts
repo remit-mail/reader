@@ -82,9 +82,10 @@ const processPurgeSubtrees = async (
  * The container leftover — processed last in the FIFO group, after every subtree
  * delete. Deletes the account-keyed container rows (mailboxes, outbox, locks),
  * the storage prefix `accounts/{cfg}/{acct}/`, and invalidates the account's
- * cached content. Ordering is invalidate-before-storage, storage-after-cascade.
- * The tenant-shared Address rows, the AccountConfig, sibling accounts, and the
- * soft-deleted account row (the purge-in-progress marker) are all kept.
+ * cached content, and then the account row with the account's settings.
+ * Ordering is invalidate-before-storage, storage-after-cascade, and the account
+ * row last. The tenant-shared Address rows, the AccountConfig and sibling
+ * accounts are kept.
  */
 const processPurgeContainer = async (
 	event: Extract<AccountDataPurgeFinalizeEvent, { kind: "container" }>,
@@ -94,8 +95,8 @@ const processPurgeContainer = async (
 	const { accountId, accountConfigId } = event;
 	const { capabilities, services } = deps;
 
-	// The account row is kept as the purge-in-progress marker. Its absence means
-	// the container leftover already ran — no-op on redelivery.
+	// The account row is the purge-in-progress marker and goes last. Its absence
+	// means the container leftover already ran to its end — no-op on redelivery.
 	let accountDescription: Awaited<
 		ReturnType<CascadeServices["accountService"]["describe"]>
 	>;
@@ -154,6 +155,12 @@ const processPurgeContainer = async (
 	// Step 3: storage prefix cleanup scoped to this account only.
 	await capabilities.deleteStoragePrefix(
 		`accounts/${accountConfigId}/${accountId}/`,
+		log,
+	);
+
+	// Step 4: the account row and the settings that name the account.
+	await capabilities.cascadeDelete(
+		[{ entityType: "Account", key: { accountId } }],
 		log,
 	);
 

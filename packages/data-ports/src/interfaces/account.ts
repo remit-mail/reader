@@ -18,6 +18,11 @@ export interface IAccountRepository {
 		remove?: RemovableAccountField[],
 	): Promise<AccountItem>;
 	markAuthenticated(accountId: string): Promise<AccountItem>;
+	/**
+	 * Mark an account as removed and forget its password and sign-in token in the
+	 * same write. A row that is already gone was removed, so it is no error.
+	 */
+	markRemoved(accountId: string, deletedAt: number): Promise<void>;
 	delete(accountId: string): Promise<void>;
 	deleteMany(accountIds: string[]): Promise<void>;
 	list(

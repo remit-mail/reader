@@ -111,6 +111,8 @@ const digest = (db: Handle, sql: string): Digest => {
 interface TableRule {
 	except?: readonly string[];
 	before?: string;
+	/** Rows compared, on both sides. */
+	where?: string;
 }
 
 /**
@@ -119,9 +121,26 @@ interface TableRule {
  * and `thread_message.is_deleted` is cleared where the message was never
  * expunged (mail 0005). `mailbox.cursor_state` is tripped on a folder holding
  * fewer rows than the server reported, so its next sync rebuilds it (mail
- * 0019).
+ * 0019). A removed mailbox loses its sign-in and settings, also in the copy an
+ * import keeps of its file, and so does a folder that is gone (app 0007).
  */
 const TABLE_RULES: Readonly<Record<string, TableRule>> = {
+	account: { where: "deleted_at IS NULL" },
+	account_setting: {
+		where: `NOT EXISTS (
+			SELECT 1 FROM account a
+			WHERE a.deleted_at IS NOT NULL AND (
+				instr(account_setting.name, '#' || a.account_id) > 0
+				OR account_setting.value->>'value' = a.account_id
+			)
+		) AND NOT (
+			name LIKE 'Mailbox%#%'
+			AND substr(name, instr(name, '#') + 1) NOT IN (SELECT mailbox_id FROM mailbox)
+		)`,
+	},
+	config_import: {
+		except: ["document", "unresolved_refs", "state", "completed_at"],
+	},
 	filter: { before: "literal_clauses <> '[]'" },
 	mailbox: { except: ["cursor_state"] },
 	thread_message: { except: ["is_deleted"] },
@@ -333,8 +352,8 @@ export const captureBefore = (db: Handle): BeforeState => {
 		const carried = carriedColumns(db, name, rule.except);
 		return {
 			id: `${id}: ${name}`,
-			before: selectFor(db, name, carried, rule.before),
-			after: selectFor(db, name, carried, undefined),
+			before: selectFor(db, name, carried, rule.before ?? rule.where),
+			after: selectFor(db, name, carried, rule.where),
 		};
 	};
 	const named = new Set<string>();

@@ -150,5 +150,29 @@ export function accountRepositoryConformance(
 				updatedAt: stored.updatedAt,
 			});
 		});
+
+		test("a removed account keeps no password and no sign-in", async () => {
+			const { accountId } = await repo.create({
+				...accountInput(harness.makeId()),
+				...everyUpdatableField,
+				isActive: true,
+				deletedAt: undefined,
+			});
+
+			await repo.markRemoved(accountId, 1_700_000_000_006);
+
+			const stored = await repo.get(accountId);
+			assert.equal(stored.deletedAt, 1_700_000_000_006);
+			assert.equal(stored.isActive, false);
+			assert.equal(stored.passwordHash, undefined);
+			assert.equal(stored.smtpPasswordHash, undefined);
+			assert.equal(stored.oauthRefreshTokenHash, undefined);
+			assert.equal(stored.oauthTokenUpdatedAt, undefined);
+			assert.deepEqual(stored.grantedScopes, []);
+		});
+
+		test("marking an account that is already gone is no error", async () => {
+			await repo.markRemoved(harness.makeId(), 1_700_000_000_006);
+		});
 	});
 }
