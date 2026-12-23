@@ -76,6 +76,7 @@ const tick = async (
 		offlineIntervalMs: OFFLINE_INTERVAL_MS,
 		now: NOW,
 		redriveStrandedPlacements: async () => 0,
+		settleStoppedSends: async () => 0,
 		...options,
 	});
 	const enqueued = sent.map((message) => String(message.body.accountId));

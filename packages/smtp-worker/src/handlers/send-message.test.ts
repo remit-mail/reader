@@ -10,6 +10,7 @@ import {
 	type RecordingQueue,
 	recordingQueue,
 } from "@remit/data-ports/recording-queue";
+import { SEND_TIME_LIMIT_MILLIS } from "@remit/data-ports/send-claim";
 import {
 	AccountAuthType,
 	ConnectionState,
@@ -475,7 +476,7 @@ describe("handleSendMessage claims a message before it sends it (issue #1808)", 
 		},
 	});
 
-	it("settles `unfiled` and sends once when the result of an accepted send was not stored", async () => {
+	it("keeps the claim and sends once when the result of an accepted send was not stored", async () => {
 		const a = await arrange(w);
 		const failingResult = withOutbox({
 			updateIfUnchanged: async (accountConfigId, read, input) => {
@@ -496,15 +497,14 @@ describe("handleSendMessage claims a message before it sends it (issue #1808)", 
 		);
 		assert.equal((await outboxRow(w, a)).status, OutboxMessageStatus.sending);
 
-		await handleSendMessage(a.event, w.ctx, 2);
+		await assert.rejects(
+			() => handleSendMessage(a.event, w.ctx, 2),
+			/claimed by another delivery/,
+		);
+		await handleSendMessage(a.event, w.ctx, MAX_ATTEMPTS);
 
-		const row = await outboxRow(w, a);
-		assert.equal(row.status, OutboxMessageStatus.unfiled);
-		assert.match(String(row.lastError), /may already have been delivered/);
 		assert.equal(mailsTaken(w), 1);
-
-		await handleSendMessage(a.event, w.ctx, 3);
-		assert.equal(mailsTaken(w), 1);
+		assert.equal((await outboxRow(w, a)).status, OutboxMessageStatus.sending);
 	});
 
 	it("sends one mail for two deliveries at the same time", async () => {
@@ -524,18 +524,29 @@ describe("handleSendMessage claims a message before it sends it (issue #1808)", 
 		assert.equal(w.queue.sent.length, 1);
 	});
 
-	it("leaves a claim alone on the first delivery, whose worker may still be sending", async () => {
-		const a = await arrange(w, {
-			outbox: { status: OutboxMessageStatus.sending },
-		});
+	it("leaves the claim to a worker that is still sending, on every later delivery", async () => {
+		const a = await arrange(w);
 
-		await assert.rejects(
-			() => handleSendMessage(a.event, w.ctx, 1),
-			/held by another delivery/,
+		await handleSendMessage(
+			a.event,
+			{
+				...w.ctx,
+				getSocket: (request, callback) => {
+					assert
+						.rejects(() => handleSendMessage(a.event, w.ctx, 2))
+						.then(() => handleSendMessage(a.event, w.ctx, MAX_ATTEMPTS))
+						.then(
+							() => w.ctx.getSocket(request, callback),
+							(error) => callback(error, false),
+						);
+				},
+			},
+			1,
 		);
 
-		assert.deepEqual(w.requests, []);
-		assert.equal((await outboxRow(w, a)).status, OutboxMessageStatus.sending);
+		assert.equal(mailsTaken(w), 1);
+		assert.equal((await outboxRow(w, a)).status, OutboxMessageStatus.sent);
+		assert.equal(w.queue.sent.length, 1, "its copy still goes to Sent");
 	});
 
 	it("sends on a later delivery what certainly did not leave", async () => {
@@ -556,7 +567,7 @@ describe("handleSendMessage claims a message before it sends it (issue #1808)", 
 		assert.equal((await outboxRow(w, a)).status, OutboxMessageStatus.sent);
 	});
 
-	it("does not overwrite a row that was settled while it was still sending", async () => {
+	it("does not overwrite a row whose claim was taken for dead", async () => {
 		const a = await arrange(w);
 
 		await handleSendMessage(
@@ -564,18 +575,63 @@ describe("handleSendMessage claims a message before it sends it (issue #1808)", 
 			{
 				...w.ctx,
 				getSocket: (request, callback) => {
-					handleSendMessage(a.event, w.ctx, 2).then(
-						() => w.ctx.getSocket(request, callback),
-						(error) => callback(error, false),
-					);
+					w.repos.outboxMessage
+						.update(a.accountConfigId, a.outboxMessageId, {
+							status: OutboxMessageStatus.unfiled,
+						})
+						.then(() => w.ctx.getSocket(request, callback));
 				},
 			},
 			1,
 		);
 
-		assert.equal(mailsTaken(w), 1);
 		assert.equal((await outboxRow(w, a)).status, OutboxMessageStatus.unfiled);
 		assert.deepEqual(w.queue.sent, []);
+	});
+
+	it("settles `failed` what did not leave after the queue may have used up its deliveries", async (t) => {
+		w.close();
+		w = await openWorld({ rcptResponse: "451 4.7.1 Try later\r\n" });
+		const a = await arrange(w);
+		t.mock.timers.enable({ apis: ["Date"], now: Date.now() });
+
+		await handleSendMessage(
+			a.event,
+			{
+				...w.ctx,
+				getSocket: (request, callback) => {
+					t.mock.timers.setTime(Date.now() + 6 * 60 * 1000);
+					w.ctx.getSocket(request, callback);
+				},
+			},
+			1,
+		);
+
+		const row = await outboxRow(w, a);
+		assert.equal(row.status, OutboxMessageStatus.failed);
+		assert.equal(row.lastSmtpCode, 451);
+	});
+
+	it("does not finish a send that a frozen worker picks up after its time limit", async (t) => {
+		const a = await arrange(w);
+		t.mock.timers.enable({ apis: ["Date"], now: Date.now() });
+
+		await handleSendMessage(
+			a.event,
+			{
+				...w.ctx,
+				getSocket: (request, callback) => {
+					t.mock.timers.setTime(Date.now() + SEND_TIME_LIMIT_MILLIS + 1_000);
+					w.ctx.getSocket(request, callback);
+				},
+			},
+			1,
+		);
+
+		assert.equal(mailsTaken(w), 0);
+		const row = await outboxRow(w, a);
+		assert.equal(row.status, OutboxMessageStatus.failed);
+		assert.match(String(row.lastError), /took too long/);
 	});
 
 	it("does not send a message that was edited after it was read", async () => {

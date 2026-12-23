@@ -65,6 +65,13 @@ export interface RunSchedulerTickDeps {
 		account: AccountItem,
 		now: number,
 	) => Promise<number>;
+	/**
+	 * Settle the messages at `sending` whose worker stopped. One read over every
+	 * account, whatever its state: the message is the person's to look after, also
+	 * when the account can't sync. Required, because without it such a message
+	 * stays at `sending` for good.
+	 */
+	settleStoppedSends: (now: number) => Promise<number>;
 }
 
 export interface SchedulerTickResult {
@@ -77,6 +84,7 @@ export interface SchedulerTickResult {
 	subscriptionsFailed: number;
 	redriven: number;
 	redriveFailed: number;
+	sendsSettled: number;
 }
 
 /**
@@ -241,6 +249,14 @@ export const runSchedulerTick = async (
 		cursor = page.cursor ?? undefined;
 	} while (cursor);
 
+	// Contained like the re-drive: the next tick looks again.
+	const sendsSettled = await deps
+		.settleStoppedSends(now)
+		.catch((error: unknown) => {
+			log.error({ error }, "Settling the stopped sends failed");
+			return 0;
+		});
+
 	let subscriptionsRefreshed = 0;
 	let subscriptionsFailed = 0;
 	if (deps.refreshCalendarSubscriptions) {
@@ -269,6 +285,7 @@ export const runSchedulerTick = async (
 			subscriptionsFailed,
 			redriven,
 			redriveFailed,
+			sendsSettled,
 		},
 		"Scheduled-sync tick complete",
 	);
@@ -283,5 +300,6 @@ export const runSchedulerTick = async (
 		subscriptionsFailed,
 		redriven,
 		redriveFailed,
+		sendsSettled,
 	};
 };

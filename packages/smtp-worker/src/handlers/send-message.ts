@@ -5,6 +5,7 @@ import type {
 } from "@remit/data-ports";
 import { isNotFoundError } from "@remit/data-ports/errors";
 import { deriveAddressId, deriveMessageId } from "@remit/data-ports/id";
+import { SEND_TIME_LIMIT_MILLIS } from "@remit/data-ports/send-claim";
 import {
 	AccountAuthType,
 	type ConnectionState,
@@ -147,17 +148,12 @@ const REAUTH_REQUIRED =
 const UNFILED_CONNECTION_LOST =
 	"The connection to the outgoing server dropped during the send, so this message may already have been delivered. Check with the recipient before sending it again.";
 
-const UNFILED_SEND_STOPPED =
-	"Sending stopped before the result was stored, so this message may already have been delivered. Check with the recipient before sending it again.";
-
 /**
- * Thrown and not acknowledged: the queue can hand out one record twice, and
- * acknowledging the copy removes the record the other worker needs when it stops.
+ * How long a worker may hold a job and still count on another delivery. Longer
+ * than this, and the queue may have offered the job again and used up its
+ * deliveries on a message that was still being sent.
  */
-const heldByAnotherDelivery = (outboxMessageId: string): Error =>
-	new Error(
-		`Outbox message ${outboxMessageId} is held by another delivery; the next delivery decides`,
-	);
+const QUEUE_HIDES_A_JOB_MILLIS = 5 * 60 * 1000;
 
 /**
  * Why a message stopped at its files, in words the Outbox can show. A `failed`
@@ -176,6 +172,7 @@ export const handleSendMessage = async (
 ): Promise<void> => {
 	const { outboxMessageId, accountId } = event;
 	const { ports } = ctx;
+	const startedAt = Date.now();
 
 	log.info({ outboxMessageId, accountId }, "Processing send message event");
 
@@ -196,24 +193,23 @@ export const handleSendMessage = async (
 		return;
 	}
 
-	// `sending` is a claim: a worker was about to hand the message over, or did.
-	// On the first delivery that worker can still be busy. A later delivery means
-	// that an earlier one ended without storing a result, and nobody can tell any
-	// more whether the message left.
-	if (outbox.status === OutboxMessageStatus.sending) {
-		if (receiveCount === 1 && ctx.maxAttempts > 1) {
-			throw heldByAnotherDelivery(outboxMessageId);
+	// Another delivery holds the claim, and nothing here can tell whether its
+	// worker is still sending. That worker settles the row, and the scheduler does
+	// when the claim is dead. Below the budget the job stays in the queue, because
+	// the worker may give the message back.
+	const leaveToHolder = (): void => {
+		if (receiveCount < ctx.maxAttempts) {
+			throw new Error(
+				`Outbox message ${outboxMessageId} is claimed by another delivery`,
+			);
 		}
-		await ports.outboxMessage.updateIfUnchanged(accountConfigId, outbox, {
-			status: OutboxMessageStatus.unfiled,
-			lastError: UNFILED_SEND_STOPPED,
-		});
-		// Terminal and never re-thrown, like the settles below.
-		ctx.recordSmtpFailure("other");
-		log.error(
+		log.warn(
 			{ outboxMessageId, receiveCount },
-			"An earlier send stored no result; settling the row as unfiled",
+			"Message is claimed by another delivery, leaving it",
 		);
+	};
+	if (outbox.status === OutboxMessageStatus.sending) {
+		leaveToHolder();
 		return;
 	}
 	// Only `queued` is an order to send. A row at `draft` is one the user pulled
@@ -365,11 +361,17 @@ export const handleSendMessage = async (
 		outbox,
 		{ status: OutboxMessageStatus.sending },
 	);
-	if (!claim) throw heldByAnotherDelivery(outboxMessageId);
+	if (!claim) {
+		leaveToHolder();
+		return;
+	}
 	const settleClaim = (
 		input: UpdateOutboxMessageInput,
 	): Promise<OutboxMessageItem | null> =>
 		ports.outboxMessage.updateIfUnchanged(accountConfigId, claim, input);
+	const isOfferedAgain = (): boolean =>
+		receiveCount < ctx.maxAttempts &&
+		Date.now() - startedAt < QUEUE_HIDES_A_JOB_MILLIS;
 
 	log.info(
 		{ outboxMessageId, to: outbox.toAddresses, subject: outbox.subject },
@@ -377,7 +379,11 @@ export const handleSendMessage = async (
 	);
 	let result: SendResult;
 	try {
-		result = await sendMail(smtpConfig, message);
+		result = await sendMail(
+			smtpConfig,
+			message,
+			claim.updatedAt + SEND_TIME_LIMIT_MILLIS,
+		);
 	} catch (err) {
 		// A terminal SMTP auth rejection (e.g. expired OAuth token surfaced at
 		// connect time) flips the account to reauth_required and ACKs.
@@ -403,7 +409,7 @@ export const handleSendMessage = async (
 		// Once the whole message is written the server may hold a copy, so a
 		// redelivery or a Retry could deliver it twice.
 		if (err instanceof SmtpConnectionError) {
-			if (!err.afterData && receiveCount < ctx.maxAttempts) {
+			if (!err.afterData && isOfferedAgain()) {
 				await settleClaim({ status: OutboxMessageStatus.queued });
 				throw err;
 			}
@@ -440,8 +446,8 @@ export const handleSendMessage = async (
 			lastSmtpCode: null,
 		});
 		if (!sent) {
-			// Another delivery took this worker for stopped. The row now says that
-			// the message may have arrived, and from there it is the person's.
+			// The scheduler took the claim for dead. The row now says that the
+			// message may have arrived, and from there it is the person's.
 			log.warn(
 				{ outboxMessageId, smtpMessageId: result.messageId },
 				"Message sent, but its row was settled in the meantime",
@@ -489,7 +495,7 @@ export const handleSendMessage = async (
 		// connection failure is above; once the queue's own budget runs out
 		// this settles the row at `failed` rather than leaving it at `queued`
 		// forever once the record dead-letters (issue #951).
-		if (receiveCount < ctx.maxAttempts) {
+		if (isOfferedAgain()) {
 			log.warn(
 				{
 					outboxMessageId,

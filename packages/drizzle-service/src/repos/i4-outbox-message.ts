@@ -8,7 +8,7 @@ import type {
 } from "@remit/data-ports";
 import { decodeToken } from "@remit/data-ports/continuation-token";
 import { base36uuid } from "@remit/data-ports/id";
-import { and, desc, eq, lt, or, type SQL } from "drizzle-orm";
+import { and, desc, eq, lt, lte, or, type SQL, sql } from "drizzle-orm";
 import type { WriteBatch } from "../batch.js";
 import type { RepositoryDb } from "../db.js";
 import { ForbiddenError, NotFoundError } from "../error.js";
@@ -209,10 +209,7 @@ export class OutboxMessageRepo implements IOutboxMessageRepository {
 		input: UpdateOutboxMessageInput,
 		expected?: SQL,
 	): Promise<(typeof outboxMessageTable.$inferSelect)[]> {
-		const now = Date.now();
-		const updates: Partial<typeof outboxMessageTable.$inferInsert> = {
-			updatedAt: now,
-		};
+		const updates: Partial<typeof outboxMessageTable.$inferInsert> = {};
 		if (input.status !== undefined) updates.status = input.status;
 		if (input.lastError !== undefined) updates.lastError = input.lastError;
 		if (input.lastSmtpCode !== undefined)
@@ -236,7 +233,10 @@ export class OutboxMessageRepo implements IOutboxMessageRepository {
 
 		const rows = await this.db
 			.update(outboxMessageTable)
-			.set(updates)
+			.set({
+				...updates,
+				updatedAt: sql`max(${outboxMessageTable.updatedAt} + 1, ${Date.now()})`,
+			})
 			.where(
 				and(
 					eq(outboxMessageTable.accountConfigId, accountConfigId),
@@ -351,6 +351,19 @@ export class OutboxMessageRepo implements IOutboxMessageRepository {
 				and(
 					eq(outboxMessageTable.accountId, accountId),
 					eq(outboxMessageTable.status, "queued"),
+				),
+			);
+		return rows.map(rowToOutboxMessage);
+	}
+
+	async listClaimed(claimedBefore: number): Promise<OutboxMessageItem[]> {
+		const rows = await this.db
+			.select()
+			.from(outboxMessageTable)
+			.where(
+				and(
+					eq(outboxMessageTable.status, "sending"),
+					lte(outboxMessageTable.updatedAt, claimedBefore),
 				),
 			);
 		return rows.map(rowToOutboxMessage);

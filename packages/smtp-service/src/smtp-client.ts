@@ -1,3 +1,4 @@
+import { Readable } from "node:stream";
 import type { TestResult } from "@remit/data-ports";
 import nodemailer from "nodemailer";
 import type { SMTPTransportGetSocket } from "nodemailer/lib/smtp-transport";
@@ -25,7 +26,7 @@ export type SmtpErrorKind = "auth" | "network";
  */
 export class SmtpConnectionError extends Error {
 	readonly kind: SmtpErrorKind;
-	/** The whole message, end-of-data included, was written before it failed. */
+	/** The whole message, end-of-data included, was handed over before it failed. */
 	readonly afterData: boolean;
 
 	constructor(
@@ -118,44 +119,9 @@ const NETWORK_ERROR_CODES = new Set([
 	"ETLS",
 ]);
 
-const noop = (): void => undefined;
-
-/**
- * A nodemailer logger that only records whether the whole message, end of
- * data included, was written to the socket: the one point after which the
- * server may hold a copy.
- */
-const dataWatch = () => {
-	const watch = {
-		afterData: false,
-		logger: {
-			trace: noop,
-			debug: noop,
-			warn: noop,
-			error: noop,
-			fatal: noop,
-			info: (entry: unknown) => {
-				if (
-					typeof entry === "object" &&
-					entry !== null &&
-					"tnx" in entry &&
-					entry.tnx === "message"
-				) {
-					watch.afterData = true;
-				}
-			},
-		},
-	};
-	return watch;
-};
-
 const VERIFY_TIMEOUT_MS = 12_000;
 
-const transporterFor = (
-	config: SmtpConfig,
-	socketTimeout: number,
-	logger: ReturnType<typeof dataWatch>["logger"] | false = false,
-) => {
+const transporterFor = (config: SmtpConfig, socketTimeout: number) => {
 	const timeout = config.connectionTimeout ?? 30_000;
 	return nodemailer.createTransport({
 		host: config.host,
@@ -167,7 +133,6 @@ const transporterFor = (
 		greetingTimeout: timeout,
 		socketTimeout,
 		getSocket: config.getSocket,
-		logger,
 	});
 };
 
@@ -207,20 +172,56 @@ const classifySmtpError = (
 };
 
 /** The server's own 4xx or 5xx on the message, the one proof it kept no copy. */
-const isRefusedMessage = (error: SmtpFailure): boolean =>
-	error.code === "EMESSAGE" && (error.responseCode ?? 0) >= 400;
+const isRefusedMessage = ({ code, responseCode = 0 }: SmtpFailure): boolean =>
+	code === "EMESSAGE" && responseCode >= 400 && responseCode < 600;
 
 /**
- * Send email via SMTP using Nodemailer
+ * Send email via SMTP using Nodemailer.
+ *
+ * The end of the message never leaves after `deadline`, and without it no
+ * server accepts a message. The check sits in the message stream and reads the
+ * clock right there, so it also holds for a process that was frozen meanwhile.
  */
 export const sendMail = async (
 	config: SmtpConfig,
 	message: MailMessage,
+	deadline: number,
 ): Promise<SendResult> => {
-	const watch = dataWatch();
-	const transporter = transporterFor(config, 300_000, watch.logger);
+	const transporter = transporterFor(config, 300_000);
+	let ended = false;
+	// Set together with the end of the message: from here the server may hold a copy.
+	let afterData = false;
+	const outOfTime = () =>
+		new SmtpConnectionError(
+			"network",
+			"Sending the message to the outgoing server took too long",
+			undefined,
+			afterData,
+		);
+	const refuseWhenLate = (): void => {
+		if (ended || Date.now() >= deadline) throw outOfTime();
+	};
+	// Pulled by the connection, so it starts once the server asked for the message.
+	const untilDeadline = async function* (content: AsyncIterable<Buffer>) {
+		for await (const chunk of content) {
+			refuseWhenLate();
+			yield chunk;
+		}
+		refuseWhenLate();
+		afterData = true;
+	};
+	transporter.use("stream", (mail, done) => {
+		mail.message.processFunc((content: Readable) =>
+			Readable.from(untilDeadline(content)),
+		);
+		done();
+	});
 
-	return transporter
+	let timer: NodeJS.Timeout | undefined;
+	const timeUp = new Promise<never>((_resolve, reject) => {
+		timer = setTimeout(() => reject(outOfTime()), deadline - Date.now());
+	});
+	const sending = transporter
 		.sendMail(toNodemailerOptions(message))
 		.then((info) => ({
 			success: true,
@@ -229,13 +230,14 @@ export const sendMail = async (
 			isTransient: false,
 		}))
 		.catch((error: SmtpFailure) => {
-			const classified = classifySmtpError(error, watch.afterData);
+			if (error instanceof SmtpConnectionError) throw error;
+			const classified = classifySmtpError(error, afterData);
 			if (classified) {
 				throw classified;
 			}
 
 			// The server took in the whole message and gave neither a yes nor a no.
-			if (watch.afterData && !isRefusedMessage(error)) {
+			if (afterData && !isRefusedMessage(error)) {
 				throw new SmtpConnectionError(
 					"network",
 					`The outgoing server gave no clear answer: ${error.message}`,
@@ -254,8 +256,12 @@ export const sendMail = async (
 				smtpCode,
 				isTransient,
 			};
-		})
-		.finally(() => transporter.close());
+		});
+	return Promise.race([sending, timeUp]).finally(() => {
+		ended = true;
+		clearTimeout(timer);
+		transporter.close();
+	});
 };
 
 export const verifySmtpConnection = async (

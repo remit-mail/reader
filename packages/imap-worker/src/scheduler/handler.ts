@@ -11,6 +11,7 @@ import {
 	buildAttachmentSweep,
 	redriveStrandedPlacements,
 	runSchedulerTick,
+	settleStoppedSends,
 } from "./tick.js";
 
 installNodeLogger();
@@ -64,6 +65,8 @@ export const buildScheduledHandler = (queues: WorkerQueues): ScheduledHandler =>
 					account,
 					tickNow,
 				),
+			settleStoppedSends: (tickNow) =>
+				settleStoppedSends({ client, log }, tickNow),
 		});
 	});
 

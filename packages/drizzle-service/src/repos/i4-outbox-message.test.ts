@@ -143,7 +143,7 @@ describe("OutboxMessageRepo", () => {
 		await repo.delete(accountConfigId, msg.outboxMessageId);
 	});
 
-	test("updateIfUnchanged tells a second claim from the first", async (t) => {
+	test("updateIfUnchanged tells every write apart while the clock stands still", async (t) => {
 		t.mock.timers.enable({ apis: ["Date"], now: 1_000 });
 		const accountConfigId = randomId();
 		const queued = await repo.create({
@@ -151,22 +151,21 @@ describe("OutboxMessageRepo", () => {
 			lastError: "previous error",
 			lastSmtpCode: 550,
 		});
-		const claimAt = async (read: typeof queued, now: number) => {
-			t.mock.timers.setTime(now);
-			return repo.updateIfUnchanged(accountConfigId, read, {
-				status: "sending",
-			});
-		};
+		const claim = (read: typeof queued) =>
+			repo.updateIfUnchanged(accountConfigId, read, { status: "sending" });
 
-		const first = await claimAt(queued, 2_000);
+		const first = await claim(queued);
 		assert.ok(first);
-		assert.equal(await claimAt(queued, 2_000), null);
-
-		const again = await repo.update(accountConfigId, queued.outboxMessageId, {
+		const again = await repo.updateIfUnchanged(accountConfigId, first, {
 			status: "queued",
 		});
-		const second = await claimAt(again, 3_000);
+		assert.ok(again);
+		assert.equal(await claim(queued), null, "an old snapshot claims nothing");
+
+		t.mock.timers.setTime(500);
+		const second = await claim(again);
 		assert.ok(second);
+		assert.ok(second.updatedAt > again.updatedAt, "also when it goes back");
 
 		const sent = {
 			status: "sent",
@@ -188,6 +187,25 @@ describe("OutboxMessageRepo", () => {
 		assert.equal(settled?.lastSmtpCode, undefined);
 
 		await repo.delete(accountConfigId, queued.outboxMessageId);
+	});
+
+	test("listClaimed returns the claims from the given moment or earlier", async (t) => {
+		t.mock.timers.enable({ apis: ["Date"], now: 1_000 });
+		const accountConfigId = randomId();
+		const make = (status: "queued" | "sending" | "sent") =>
+			repo.create({ ...makeOutboxInput(randomId(), accountConfigId), status });
+		const old = await make("sending");
+		await make("queued");
+		await make("sent");
+		t.mock.timers.setTime(1_001);
+		await make("sending");
+
+		const claimed = await repo.listClaimed(1_000);
+
+		assert.deepEqual(
+			claimed.map((row) => row.outboxMessageId),
+			[old.outboxMessageId],
+		);
 	});
 
 	test("listByAccount returns messages in desc order", async () => {

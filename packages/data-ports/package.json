@@ -53,6 +53,10 @@
 			"types": "./src/folder-role.ts",
 			"default": "./src/folder-role.ts"
 		},
+		"./send-claim": {
+			"types": "./src/send-claim.ts",
+			"default": "./src/send-claim.ts"
+		},
 		"./mutation-events": {
 			"types": "./src/mutation-events.ts",
 			"default": "./src/mutation-events.ts"

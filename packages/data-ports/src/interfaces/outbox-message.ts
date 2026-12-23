@@ -87,7 +87,8 @@ export interface IOutboxMessageRepository {
 	 *
 	 * A status alone cannot name one send. A message that was claimed, settled
 	 * and sent again by the person is at `sending` a second time, and the worker
-	 * of the first send must not settle the second. `updatedAt` tells them apart.
+	 * of the first send must not settle the second. `updatedAt` tells them apart:
+	 * every write moves it forward, also when the clock stands still or goes back.
 	 */
 	updateIfUnchanged(
 		accountConfigId: string,
@@ -114,4 +115,6 @@ export interface IOutboxMessageRepository {
 		options?: { limit?: number; continuationToken?: string },
 	): Promise<ResultList<OutboxMessageItem>>;
 	listQueued(accountId: string): Promise<OutboxMessageItem[]>;
+	/** Every message at `sending` whose claim is from `claimedBefore` or earlier. */
+	listClaimed(claimedBefore: number): Promise<OutboxMessageItem[]>;
 }

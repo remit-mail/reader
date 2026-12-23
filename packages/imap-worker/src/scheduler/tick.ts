@@ -10,6 +10,7 @@ export {
 	runSchedulerTick,
 	type SchedulerTickResult,
 } from "./run-tick.js";
+export { settleStoppedSends } from "./stopped-sends.js";
 export {
 	redriveStrandedPlacements,
 	type StrandedPlacementEvent,

@@ -150,6 +150,29 @@ describe("an enqueue that fails", () => {
 		);
 	});
 
+	it("leaves a row alone that the worker took and gave back for a retry", async () => {
+		const draft = await message(OutboxMessageStatus.draft);
+		enqueueFails = new Error("SQS timed out after the event landed");
+		const write = (status: OutboxMessageItem["status"]) =>
+			store.outboxMessage.update(
+				account.accountConfigId,
+				draft.outboxMessageId,
+				{ status },
+			);
+		whileEnqueueing = async () => {
+			await write(OutboxMessageStatus.sending);
+			return write(OutboxMessageStatus.queued);
+		};
+
+		await assert.rejects(
+			queue().send(account.accountConfigId, draft.outboxMessageId),
+		);
+
+		const row = await current(draft.outboxMessageId);
+		assert.equal(row.status, OutboxMessageStatus.queued);
+		assert.equal(row.lastError, undefined);
+	});
+
 	it("keeps the row queued when the enqueue succeeds", async () => {
 		await queue().createAndSend(createInput());
 
