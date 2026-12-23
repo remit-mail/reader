@@ -14,6 +14,10 @@ import type { ParsedCalendar } from "./parse.js";
 import { parseCalendar } from "./parse.js";
 import { projectCalendar, readString } from "./project.js";
 import { toUtcIso } from "./time.js";
+import { CalendarWork, refusing } from "./work.js";
+
+/** What offering one card costs. */
+const CARD_WORK = 10_000;
 
 const OPEN_ENDED_SERIES = "9999-12-31T23:59:59Z";
 const EARLIEST_INSTANT = new Date(0).toISOString();
@@ -80,11 +84,20 @@ const endsAtUtcOf = (
  * come from whatever client the organizer uses, and a mail carrying broken
  * iCalendar is an ordinary thing that must not fail the message's body sync.
  */
-export const projectSuggestion = async (
+export const projectSuggestion = (
 	icalData: string,
 	timezone: string,
+	work = new CalendarWork(),
+): Promise<CalendarResult<CalendarSuggestionProjection>> =>
+	refusing(() => projectInvitation(icalData, timezone, work));
+
+const projectInvitation = async (
+	icalData: string,
+	timezone: string,
+	work: CalendarWork,
 ): Promise<CalendarResult<CalendarSuggestionProjection>> => {
-	const parsed = await parseCalendar(icalData);
+	work.spend(CARD_WORK);
+	const parsed = await parseCalendar(icalData, work);
 	if (!parsed.ok) return parsed;
 
 	const projection = projectCalendar(parsed.value, timezone);
@@ -122,6 +135,8 @@ export interface RecordCalendarSuggestionInput {
 	 * user's calendar lives puts the meeting at the wrong hour.
 	 */
 	timezone: string;
+	/** The work every calendar part of one message shares. */
+	work?: CalendarWork;
 }
 
 export interface RecordedCalendarSuggestion {
@@ -131,7 +146,7 @@ export interface RecordedCalendarSuggestion {
 }
 
 /**
- * Every suggestion the account holds in one state. Drained rather than read as
+ * Every wanted suggestion the account holds in one state. Drained rather than read as
  * one page: the page size is a repository detail, and a supersession that
  * missed the older revision because it sat on page two would leave two live
  * cards for one event.
@@ -140,6 +155,7 @@ const listInState = async (
 	repo: ICalendarSuggestionRepository,
 	accountConfigId: string,
 	state: CalendarSuggestionItem["state"],
+	wanted: (candidate: CalendarSuggestionItem) => boolean,
 ): Promise<CalendarSuggestionItem[]> => {
 	const items: CalendarSuggestionItem[] = [];
 	let continuationToken: string | undefined;
@@ -148,7 +164,7 @@ const listInState = async (
 			endsAfter: EARLIEST_INSTANT,
 			continuationToken,
 		});
-		items.push(...page.items);
+		items.push(...page.items.filter(wanted));
 		continuationToken = page.continuationToken;
 	} while (continuationToken);
 	return items;
@@ -186,7 +202,11 @@ export const recordCalendarSuggestion = async (
 	repo: ICalendarSuggestionRepository,
 	input: RecordCalendarSuggestionInput,
 ): Promise<CalendarResult<RecordedCalendarSuggestion>> => {
-	const projection = await projectSuggestion(input.icalData, input.timezone);
+	const projection = await projectSuggestion(
+		input.icalData,
+		input.timezone,
+		input.work,
+	);
 	if (!projection.ok) return projection;
 
 	const suggestion = await repo.put({
@@ -203,13 +223,12 @@ export const recordCalendarSuggestion = async (
 		candidate.suggestionId !== suggestion.suggestionId &&
 		candidate.sequence < suggestion.sequence;
 
-	const stale = (
-		await listInState(
-			repo,
-			input.accountConfigId,
-			CalendarSuggestionState.Pending,
-		)
-	).filter(olderRevision);
+	const stale = await listInState(
+		repo,
+		input.accountConfigId,
+		CalendarSuggestionState.Pending,
+		olderRevision,
+	);
 
 	const superseded: CalendarSuggestionItem[] = [];
 	for (const candidate of stale) {
@@ -221,13 +240,10 @@ export const recordCalendarSuggestion = async (
 		if (retired) superseded.push(retired);
 	}
 
-	const retiredEarlier = (
-		await listInState(
-			repo,
-			input.accountConfigId,
-			CalendarSuggestionState.Superseded,
-		)
-	).filter(
+	const retiredEarlier = await listInState(
+		repo,
+		input.accountConfigId,
+		CalendarSuggestionState.Superseded,
 		(candidate) =>
 			olderRevision(candidate) &&
 			candidate.supersededByMessageId !== suggestion.messageId,

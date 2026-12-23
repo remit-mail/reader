@@ -88,6 +88,7 @@ const staleInboxRow = async (t: TestContext) => {
 		messageId,
 		trashed,
 		inbox,
+		post,
 		postDelete,
 		postMove,
 	};
@@ -139,6 +140,79 @@ describe("POST /messages/delete on a message another client moved to Trash", () 
 		);
 		assert.equal(queue.sent.length, 1);
 	});
+});
+
+describe("a selection with a message that is gone", () => {
+	const GONE = "0".repeat(25);
+
+	for (const [action, path, input] of [
+		["move", "move", {}],
+		["move to Trash", "delete", {}],
+		["permanent delete", "delete", { permanent: true }],
+	] as const) {
+		const selection = async (t: TestContext) => {
+			const world = await staleInboxRow(t);
+			const { store, account, inbox, post } = world;
+			const archive = await seedMailbox(store, account, "Archive");
+			const { message } = await seedMessage(store, account, inbox, 1);
+			const send = (messageIds: string[]) =>
+				post(path, {
+					messageIds,
+					...input,
+					...(path === "move"
+						? { destinationMailboxId: archive.mailboxId }
+						: {}),
+				});
+			return { ...world, listed: message, send };
+		};
+
+		it(`still does the ${action} of the others`, async (t) => {
+			const { queue, listed, send } = await selection(t);
+
+			const response = await send([GONE, listed.messageId]);
+
+			assert.equal(response.status, 200);
+			const { successCount, failureCount } = await response.json();
+			assert.deepEqual([successCount, failureCount], [1, 1]);
+			assert.deepEqual(
+				queue.sent.map(({ body }) => body.messageId),
+				[listed.messageId],
+			);
+		});
+
+		it(`says that a ${action} of only gone messages did nothing`, async (t) => {
+			const { queue, send } = await selection(t);
+
+			const response = await send([GONE]);
+
+			assert.equal(response.status, 200);
+			assert.deepEqual(await response.json(), {
+				successCount: 0,
+				failureCount: 1,
+			});
+			assert.deepEqual(queue.sent, []);
+		});
+
+		it(`refuses the whole ${action} for a message of somebody else`, async (t) => {
+			const { store, queue, listed, send } = await selection(t);
+			const stranger = await seedAccount(store);
+			const { message: theirs } = await seedMessage(
+				store,
+				stranger,
+				await seedMailbox(store, stranger, "INBOX"),
+				1,
+			);
+
+			const response = await send([GONE, listed.messageId, theirs.messageId]);
+
+			assert.equal(response.status, 403);
+			const { message } = await response.json();
+			assert.equal(message, "Message not in account config");
+			assert.deepEqual(queue.sent, []);
+			assert.deepEqual(await store.message.get(listed.messageId), listed);
+			assert.deepEqual(await store.message.get(theirs.messageId), theirs);
+		});
+	}
 });
 
 describe("POST /messages/move", () => {

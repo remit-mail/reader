@@ -95,22 +95,24 @@ export const participationOf = (
 };
 
 /**
- * Where the reader stands on one occurrence of a stored resource: on the
+ * Where the reader stands on each occurrence of a stored resource: on the
  * override for its slot when the series has one, which carries its own
  * PARTSTAT, and on the master otherwise. Read from the bytes on every read, so
- * nothing stored can disagree with them.
+ * nothing stored can disagree with them, and once for all of a series'
+ * occurrences.
  */
-export const participationAtSlot = (
+export const participationBySlot = (
 	calendar: ParsedCalendar,
 	collectionTimezone: string,
-	recurrenceId: string,
 	self: ReadonlySet<string>,
-): CalendarParticipationValue => {
-	const override =
-		recurrenceId === ""
-			? undefined
-			: overridesBySlot(calendar, collectionTimezone).get(recurrenceId);
-	return participationOf(override ?? calendar.master, self);
+): ((recurrenceId: string) => CalendarParticipationValue) => {
+	const series = participationOf(calendar.master, self);
+	const bySlot = new Map(
+		[...overridesBySlot(calendar, collectionTimezone)].map(
+			([slot, override]) => [slot, participationOf(override, self)],
+		),
+	);
+	return (recurrenceId) => bySlot.get(recurrenceId) ?? series;
 };
 
 const textParameter = (property: ICAL.Property, name: string): string => {

@@ -43,6 +43,7 @@
 /// <reference path="./types/mailparser-augment.d.ts" />
 
 import { Buffer } from "node:buffer";
+import { inspect } from "node:util";
 import type { BodyPartItem } from "@remit/data-ports";
 import { ROOT_PART_PATH } from "@remit/data-ports/id";
 import {
@@ -56,6 +57,7 @@ import {
 	MATERIALIZED_SENTINEL_V3_PART_PATH,
 } from "@remit/storage-service";
 import type { Attachment, ParsedMail } from "mailparser";
+import { parseMail } from "./body-parse.js";
 
 export interface BodyPartContentPair {
 	partPath: string;
@@ -270,7 +272,7 @@ const pathOf = ({ partId }: Attachment): string => partId ?? ROOT_PART_PATH;
  */
 export const mapBodyPartsToContent = (
 	bodyParts: readonly MapperInput[],
-	parsed: ParsedMail,
+	parsed: Pick<ParsedMail, "text" | "html" | "attachments">,
 	context: MapperContext = {},
 ): BodyPartContentPair[] => {
 	const pairs: BodyPartContentPair[] = [];
@@ -333,47 +335,64 @@ export const mapBodyPartsToContent = (
  * one leaf holding the raw forwarded message whatever its disposition, so the
  * forwarded message's own parts come only from parsing it in turn.
  */
-export const parsePartSource = async (source: Buffer): Promise<ParsedMail> => {
-	const { simpleParser } = await import("mailparser");
-	return simpleParser(source, { ignoreEmbedded: true });
-};
+const parsePartSource = (source: Buffer): Promise<ParsedMail> =>
+	parseMail(source, { ignoreEmbedded: true });
 
 /**
  * `mapBodyPartsToContent`, extended to forwarded messages. mailparser hands a
  * message/rfc822 part over as one attachment holding the raw forwarded
- * message, so the parts inside it have no bytes in `parsed`. Each forwarded
- * message is parsed on its own and its parts are paired against that parse,
- * with their paths rebased so `<messagePath>.0` is the forwarded message's
- * root — the shape `walkMimeStructure` stores.
+ * message, so the parts inside it have no bytes in the parse of the message
+ * that carries it. Each forwarded message is parsed on its own and its parts are
+ * paired against that parse, with their paths rebased so `<messagePath>.0` is the
+ * forwarded message's root — the shape `walkMimeStructure` stores.
+ *
+ * A forwarded message that cannot be parsed keeps its own bytes, and the parts
+ * inside it get none.
+ *
+ * Yields the parts of one message at a time, so a caller holds no more than that.
  */
-export const mapMessagePartsToContent = async (
+export async function* mapMessagePartsToContent(
 	bodyParts: readonly MapperInput[],
-	parsed: ParsedMail,
+	source: Buffer,
 	context: MapperContext = {},
-): Promise<BodyPartContentPair[]> => {
-	const messages = outermostMessages(bodyParts);
-	const pairs = mapBodyPartsToContent(ownParts(bodyParts), parsed, context);
-
-	for (const message of messages) {
-		const raw = pairs.find((pair) => pair.partPath === message.partPath);
-		const inner = encapsulatedParts(bodyParts, message.partPath);
-		if (!raw || inner.length === 0) continue;
-		const prefix = `${message.partPath}.`;
-		const nested = await mapMessagePartsToContent(
-			inner.map((part) => ({
-				...part,
-				partPath: part.partPath.slice(prefix.length),
-			})),
-			await parsePartSource(raw.content),
-			context,
+): AsyncGenerator<BodyPartContentPair[]> {
+	const unread = [{ prefix: "", parts: bodyParts, source }];
+	for (let message = unread.pop(); message; message = unread.pop()) {
+		const { prefix, parts } = message;
+		const pairs = await parsePartSource(message.source).then(
+			(parsed) => mapBodyPartsToContent(ownParts(parts), parsed, context),
+			(error: unknown) => {
+				if (prefix === "") throw error;
+				context.logger?.warn(
+					{
+						messageId: context.messageId,
+						partPath: prefix.slice(0, -1),
+						error: inspect(error),
+					},
+					"body-part-mapper: forwarded message cannot be parsed; its parts are stored empty",
+				);
+				return mapBodyPartsToContent(ownParts(parts), { attachments: [] });
+			},
 		);
-		for (const pair of nested) {
-			pairs.push({ ...pair, partPath: `${prefix}${pair.partPath}` });
+		for (const { partPath } of outermostMessages(parts)) {
+			const raw = pairs.find((pair) => pair.partPath === partPath);
+			const inner = encapsulatedParts(parts, partPath);
+			if (!raw || inner.length === 0) continue;
+			unread.push({
+				prefix: `${prefix}${partPath}.`,
+				parts: inner.map((part) => ({
+					...part,
+					partPath: part.partPath.slice(partPath.length + 1),
+				})),
+				source: raw.content,
+			});
 		}
+		yield pairs.map((pair) => ({
+			...pair,
+			partPath: `${prefix}${pair.partPath}`,
+		}));
 	}
-
-	return pairs;
-};
+}
 
 /**
  * Which sentinel vouches for the stored parts of a message, and whether parts

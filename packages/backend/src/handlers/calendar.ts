@@ -4,7 +4,9 @@ import type {
 	UpdateCalendarInput,
 } from "@remit/api-openapi-types";
 import {
+	CALENDAR_WORK,
 	type CalendarFeedFetcher,
+	CalendarWork,
 	DEFAULT_CALENDAR_URL_SEGMENT,
 	isResolvableZone,
 	prepareCalendarObject,
@@ -32,7 +34,9 @@ import type {
 import { normalizeCalendarUrlSegment } from "@remit/data-ports/id";
 import { CalendarComponentSet, CalendarSource } from "@remit/domain-enums";
 import { defaultErrorCode } from "../error.js";
+import { requestCalendarRefresh } from "../service/calendar-refresh.js";
 import type { RemitClient } from "../service/data-client.js";
+import type { QueueName } from "../service/queues.js";
 import type {
 	CalendarCollectionDetailOperationIds,
 	CalendarDetailOperationIds,
@@ -286,8 +290,8 @@ const createSubscribedCalendarFor = async (
 		);
 	}
 	// A separate step from the create: a collection the feed write never
-	// reached is enabled and never checked, so the scheduled refresh takes it
-	// on its next pass and fills it from the same feed.
+	// reached is enabled and never checked, so the next refresh fills it from
+	// the same feed.
 	await writeCalendarFeed(deps.calendarStore, made, feed.value, now);
 	return {
 		ok: true,
@@ -399,7 +403,8 @@ export const pickCalendarUpdate = (
  * from where the calendar now says it is. Each resource is therefore written
  * again from its own stored bytes, which re-projects and re-expands it and
  * bumps the collection's sequence so a syncing client sees the change. The
- * whole set is one unit: a half-converted calendar is worse than either zone.
+ * rewrites are one commit. An event that is refused in the new zone keeps the
+ * rows of the old one.
  */
 export const updateCalendarFor = async (
 	deps: CalendarDeps,
@@ -432,20 +437,27 @@ export const updateCalendarFor = async (
 	const rewrites: CalendarWrite[] = [];
 	if (rezone) {
 		const zone = { timezone: patch.timezone ?? current.value.timezone };
+		const work = new CalendarWork(CALENDAR_WORK);
 		for (const object of await repos.calendarObject.listByCalendar(
 			calendarId,
 		)) {
-			const rewritten = await prepareCalendarObject(zone, {
-				accountConfigId,
-				calendarId,
-				resourceName: object.resourceName,
-				icalData: object.icalData,
-			});
-			if (!rewritten.ok) {
-				throw new Error(
-					`stored calendar object ${object.calendarObjectId} was refused on re-expansion: ${rewritten.error.code}`,
+			const rewritten = await prepareCalendarObject(
+				zone,
+				{
+					accountConfigId,
+					calendarId,
+					resourceName: object.resourceName,
+					icalData: object.icalData,
+				},
+				new CalendarWork(undefined, work),
+			);
+			if (work.isSpent) {
+				return refuseCalendar(
+					"CalendarTooLarge",
+					`the events in "${current.value.displayName}" take too long to work out in another time zone`,
 				);
 			}
+			if (!rewritten.ok) continue;
 			rewrites.push({
 				...rewritten.value,
 				kind: "ReprojectObject",
@@ -463,10 +475,7 @@ export const updateCalendarFor = async (
 	};
 };
 
-export const CalendarOperations: Record<
-	CalendarOperationIds,
-	OperationHandler<CalendarOperationIds>
-> = {
+export const CalendarOperations = {
 	CalendarOperations_listCalendars: async (_context, ctx: HandlerContext) => {
 		const accountConfigId = ctx.identity.accountConfigId;
 		const deps = calendarDepsOf(ctx.client);
@@ -483,7 +492,23 @@ export const CalendarOperations: Record<
 		if (!created.ok) return badRequest(created.error);
 		return toCalendarResponse(created.value);
 	},
-};
+
+	CalendarOperations_refreshCalendars: async (
+		_context,
+		ctx: HandlerContext<"accountFanout">,
+	) => {
+		const requestedAt = Date.now();
+		await requestCalendarRefresh(
+			ctx.client,
+			ctx.identity.accountConfigId,
+			requestedAt,
+		);
+		return { statusCode: 202, body: { requestedAt } };
+	},
+} satisfies Record<
+	CalendarOperationIds,
+	OperationHandler<CalendarOperationIds, QueueName>
+>;
 
 export const CalendarDetailOperations: Record<
 	CalendarCollectionDetailOperationIds,

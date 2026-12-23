@@ -1,12 +1,18 @@
 /**
- * The intelligence drawer is the surface below the rail's width, including
- * phones. A header-derived DKIM mismatch alone no longer raises a banner: the
- * spam verdict owns warnings, and this stack has no calibrated spam thresholds.
- * Opening that message must leave reading and Back unobstructed; the toolbar
- * must still reach the drawer, and dismissal must survive navigation.
+ * The intelligence panel opens over the page at every width, phones included,
+ * and only when it is asked for. A header-derived DKIM mismatch alone no longer
+ * raises a banner: the spam verdict owns warnings, and this stack has no
+ * calibrated spam thresholds. Opening that message must leave reading and Back
+ * unobstructed; the toolbar must still reach the panel, and dismissal must
+ * survive navigation.
  */
 import type { Locator, Page } from "@playwright/test";
 import { expect, test } from "../src/fixtures.js";
+import {
+	closeIntelligence,
+	intelligencePanel,
+	SHOW_INTELLIGENCE,
+} from "../src/intelligence.js";
 import { INBOX_LINK, INBOX_LIST, listOnScreen } from "../src/lists.js";
 import {
 	MAILBOX_ROW_LINK,
@@ -14,19 +20,6 @@ import {
 	MAILBOX_URL,
 	UNIFIED_INBOX_THREAD_URL,
 } from "../src/urls.js";
-
-const SHOW_INFO = "Show intelligence sidebar";
-const HIDE_INFO = "Hide intelligence sidebar";
-
-const intelligenceDrawer = (page: Page): Locator =>
-	page.getByRole("dialog", { name: "Message details" });
-
-/**
- * The scrim carries the same accessible name as the header's close button and
- * comes first in the drawer, so the visible control is the second of the two.
- */
-const closeControl = (page: Page): Locator =>
-	intelligenceDrawer(page).getByRole("button", { name: "Close menu" }).last();
 
 /** The phone list renders rows rather than the desktop anchors. */
 const phoneRow = (page: Page, subject: string): Locator =>
@@ -47,7 +40,7 @@ const openMessage = async (page: Page, subject: string): Promise<void> => {
 	).toBeVisible({ timeout: 15_000 });
 };
 
-test.describe("Intelligence where the rail does not fit", () => {
+test.describe("Intelligence beside a list", () => {
 	test.use({ viewport: { width: 1100, height: 900 } });
 
 	test.beforeEach(async ({ page }) => {
@@ -85,8 +78,10 @@ test.describe("Intelligence where the rail does not fit", () => {
 			action: "None",
 		});
 		await expect(page.getByRole("button", { name: /^Why\??$/ })).toHaveCount(0);
-		await expect(intelligenceDrawer(page)).toHaveCount(0);
-		await expect(page.getByRole("button", { name: SHOW_INFO })).toBeEnabled();
+		await expect(intelligencePanel(page)).toHaveCount(0);
+		await expect(
+			page.getByRole("button", { name: SHOW_INTELLIGENCE }),
+		).toBeEnabled();
 	});
 
 	test("the intelligence control opens the message details", async ({
@@ -95,14 +90,13 @@ test.describe("Intelligence where the rail does not fit", () => {
 	}) => {
 		await openMessage(page, run.dkimMismatchSubject);
 
-		await page.getByRole("button", { name: SHOW_INFO }).click();
+		await page.getByRole("button", { name: SHOW_INTELLIGENCE }).click();
 
-		const drawer = intelligenceDrawer(page);
+		const drawer = intelligencePanel(page);
 		await expect(drawer).toBeVisible({ timeout: 15_000 });
 		await expect(
 			drawer.getByText("Intelligence", { exact: true }),
 		).toBeVisible();
-		await expect(page.getByRole("button", { name: HIDE_INFO })).toBeVisible();
 	});
 
 	test("dismissing it closes it, and it stays shut on the way back", async ({
@@ -110,11 +104,10 @@ test.describe("Intelligence where the rail does not fit", () => {
 		run,
 	}) => {
 		await openMessage(page, run.dkimMismatchSubject);
-		await page.getByRole("button", { name: SHOW_INFO }).click();
-		await expect(intelligenceDrawer(page)).toBeVisible({ timeout: 15_000 });
+		await page.getByRole("button", { name: SHOW_INTELLIGENCE }).click();
+		await expect(intelligencePanel(page)).toBeVisible({ timeout: 15_000 });
 
-		await closeControl(page).click();
-		await expect(intelligenceDrawer(page)).toHaveCount(0);
+		await closeIntelligence(page);
 
 		// Away to another thread and back. A drawer driven by a bare flag would
 		// still be set here, and the reader would meet a scrim they never asked
@@ -124,10 +117,10 @@ test.describe("Intelligence where the rail does not fit", () => {
 		);
 		if (!other) throw new Error("expected a second seeded inbox subject");
 		await openMessage(page, other);
-		await expect(intelligenceDrawer(page)).toHaveCount(0);
+		await expect(intelligencePanel(page)).toHaveCount(0);
 
 		await openMessage(page, run.dkimMismatchSubject);
-		await expect(intelligenceDrawer(page)).toHaveCount(0);
+		await expect(intelligencePanel(page)).toHaveCount(0);
 	});
 
 	// The toolbar's control reaches the same surface the banner does. It is the
@@ -142,20 +135,16 @@ test.describe("Intelligence where the rail does not fit", () => {
 	}) => {
 		await openMessage(page, run.dkimMismatchSubject);
 
-		const toggle = page.getByRole("button", { name: SHOW_INFO });
+		const toggle = page.getByRole("button", { name: SHOW_INTELLIGENCE });
 		const box = await toggle.boundingBox();
 		if (!box) throw new Error("expected the intelligence toggle on screen");
 
 		await toggle.click();
-		const drawer = intelligenceDrawer(page);
+		const drawer = intelligencePanel(page);
 		await expect(drawer).toBeVisible({ timeout: 15_000 });
 		await expect(
 			drawer.getByText("Intelligence", { exact: true }),
 		).toBeVisible();
-		await expect(page.getByRole("button", { name: HIDE_INFO })).toHaveAttribute(
-			"aria-pressed",
-			"true",
-		);
 
 		// Named, not just "something of the drawer's": the dialog root is
 		// `fixed inset-0`, so every point on screen answers to it. A panel that
@@ -164,29 +153,24 @@ test.describe("Intelligence where the rail does not fit", () => {
 			({ x, y }) => {
 				const hit = document.elementFromPoint(x, y);
 				if (!hit) return "nothing";
-				const dialog = hit.closest('[role="dialog"]');
-				if (!dialog) return "toolbar";
-				const panel = dialog.querySelector(".safe-area-frame");
-				return panel?.contains(hit) ? "panel" : "scrim";
+				if (!hit.closest('[role="dialog"]')) return "toolbar";
+				return hit.closest("aside") ? "panel" : "scrim";
 			},
 			{ x: box.x + box.width / 2, y: box.y + box.height / 2 },
 		);
 		expect(covering).toBe("panel");
 
-		await closeControl(page).click();
-		await expect(intelligenceDrawer(page)).toHaveCount(0);
+		await closeIntelligence(page);
 		await expect(toggle).toHaveAttribute("aria-pressed", "false");
 
 		await toggle.click();
-		await expect(intelligenceDrawer(page)).toBeVisible({ timeout: 15_000 });
+		await expect(intelligencePanel(page)).toBeVisible({ timeout: 15_000 });
 	});
 });
 
 /**
- * The phone has no rail at any width, so the drawer is its only intelligence
- * surface and the same rules bind. This is where the scrim was reachable: the
- * DKIM auto-open put the drawer up on arrival, and "Back to messages" — the
- * only way out of a thread on a phone — was pressed into it.
+ * "Back to messages" is the only way out of a thread on a phone, so nothing may
+ * cover it on arrival.
  */
 test.describe("Intelligence on a phone", () => {
 	test.use({ viewport: { width: 390, height: 844 } });
@@ -206,7 +190,7 @@ test.describe("Intelligence on a phone", () => {
 				.getByRole("article")
 				.getByRole("heading", { name: run.dkimMismatchSubject, exact: true }),
 		).toBeVisible({ timeout: 15_000 });
-		await expect(intelligenceDrawer(page)).toHaveCount(0);
+		await expect(intelligencePanel(page)).toHaveCount(0);
 
 		const back = page.getByRole("button", { name: "Back to messages" });
 		await expect(back).toBeVisible();
@@ -224,23 +208,19 @@ test.describe("Intelligence on a phone", () => {
 		await row.click();
 		await page.waitForURL(MAILBOX_THREAD_URL);
 
-		await page.getByRole("button", { name: "Show intelligence panel" }).click();
-		await expect(intelligenceDrawer(page)).toBeVisible({ timeout: 15_000 });
+		await page.getByRole("button", { name: "More", exact: true }).click();
+		await page.getByRole("button", { name: "Message details" }).click();
+		await expect(intelligencePanel(page)).toBeVisible({ timeout: 15_000 });
 
-		await closeControl(page).click();
-		await expect(intelligenceDrawer(page)).toHaveCount(0);
+		await closeIntelligence(page);
 		await expect(
 			page.getByRole("button", { name: "Back to messages" }),
 		).toBeVisible();
 	});
 });
 
-/**
- * The same width on the unified inbox, which is where `/mail` lands — so this is
- * the default view, not a corner of the app. Its toolbar control opens the
- * drawer here, as a mailbox's does (#817).
- */
-test.describe("Intelligence on the unified inbox where the rail does not fit", () => {
+/** The unified inbox is where `/mail` lands, so this is the default view (#817). */
+test.describe("Intelligence on the unified inbox", () => {
 	test.use({ viewport: { width: 1100, height: 900 } });
 
 	test.beforeEach(async ({ page, run }) => {
@@ -265,31 +245,28 @@ test.describe("Intelligence on the unified inbox where the rail does not fit", (
 	test("the toolbar's intelligence control opens the drawer", async ({
 		page,
 	}) => {
-		await expect(page.getByRole("button", { name: SHOW_INFO })).toBeEnabled();
+		await expect(
+			page.getByRole("button", { name: SHOW_INTELLIGENCE }),
+		).toBeEnabled();
 
-		await page.getByRole("button", { name: SHOW_INFO }).click();
+		await page.getByRole("button", { name: SHOW_INTELLIGENCE }).click();
 
-		const drawer = intelligenceDrawer(page);
+		const drawer = intelligencePanel(page);
 		await expect(drawer).toBeVisible({ timeout: 15_000 });
 		await expect(
 			drawer.getByText("Intelligence", { exact: true }),
 		).toBeVisible();
-		await expect(page.getByRole("button", { name: HIDE_INFO })).toHaveAttribute(
-			"aria-pressed",
-			"true",
-		);
 	});
 
 	test("closing intelligence gives the message back", async ({ page }) => {
-		await page.getByRole("button", { name: SHOW_INFO }).click();
+		await page.getByRole("button", { name: SHOW_INTELLIGENCE }).click();
 
-		const drawer = intelligenceDrawer(page);
+		const drawer = intelligencePanel(page);
 		await expect(drawer).toBeVisible({ timeout: 15_000 });
 		await expect(
 			drawer.getByText("Intelligence", { exact: true }),
 		).toBeVisible();
 
-		await closeControl(page).click();
-		await expect(intelligenceDrawer(page)).toHaveCount(0);
+		await closeIntelligence(page);
 	});
 });

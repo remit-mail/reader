@@ -57,7 +57,8 @@ export const processAccountFanout = async (
 	if (
 		event.type === "OrganizeJob" ||
 		event.type === "SenderCategoryBackApply" ||
-		event.type === "SenderNeverSpamBackApply"
+		event.type === "SenderNeverSpamBackApply" ||
+		event.type === "CalendarRefresh"
 	) {
 		await processAccountFanoutEvent(event, { client: await getClient() });
 		return;

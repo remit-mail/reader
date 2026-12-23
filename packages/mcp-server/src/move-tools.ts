@@ -153,7 +153,7 @@ const jobAction = (destination: MoveDestination): JobAction => ({
 		destination.kind === "Label" ? destination.labelId : FILTER_NO_ACTION,
 });
 
-/** Names the messages a failure left where they were, so the caller can send those again. */
+/** Names the messages that did not move: a failure left them where they were, or they are gone. */
 const notMoved = (asked: readonly string[], moved: readonly string[]) => {
 	const left = asked.filter((id) => !moved.includes(id));
 	return left.length > 0 ? { notMoved: left } : {};
@@ -198,7 +198,7 @@ export const registerMoveTools = (
 		"move_messages",
 		{
 			description:
-				"Move messages into a folder, or into a label's folder, the way the mail app moves them. A folder takes messages of its own account; a label files each account's messages into that account's label folder. Returns once the moves are queued; the mail server confirms them shortly after.",
+				"Move messages into a folder, or into a label's folder, the way the mail app moves them. A folder takes messages of its own account; a label files each account's messages into that account's label folder. `notMoved` names messages that stayed where they were or no longer exist. Returns once the moves are queued; the mail server confirms them shortly after.",
 			inputSchema: {
 				messageIds: z
 					.array(z.string().min(1))
@@ -320,7 +320,7 @@ export const registerMoveTools = (
 		"trash_messages",
 		{
 			description:
-				"Move messages to Trash in their own account. A message already in Trash is left untouched and reported. Returns once the moves are recorded; the mail server confirms them shortly after.",
+				"Move messages to Trash in their own account. A message already in Trash is left untouched and reported. `notMoved` names messages that stayed where they were or no longer exist. Returns once the moves are recorded; the mail server confirms them shortly after.",
 			inputSchema: {
 				messageIds: z
 					.array(z.string().min(1))
@@ -353,7 +353,6 @@ export const registerMoveTools = (
 					messageIds: accountIds,
 				});
 			}
-			const toTrash: string[] = [];
 			const trashed: string[] = [];
 			const leavesLater: string[] = [];
 			const alreadyInTrash: string[] = [];
@@ -377,12 +376,11 @@ export const registerMoveTools = (
 						accountId,
 					);
 				leavesLater.push(...delayedMessageIds);
-				toTrash.push(...toMove);
 				trashed.push(...moved.map(({ messageId }) => messageId));
 			}
 			return asJson({
 				trashed: trashed.length,
-				...notMoved(toTrash, trashed),
+				...notMoved(ids, [...trashed, ...alreadyInTrash]),
 				...delayed(leavesLater),
 				...(alreadyInTrash.length > 0 ? { alreadyInTrash } : {}),
 			});

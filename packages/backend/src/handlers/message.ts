@@ -21,7 +21,9 @@ import {
 	type MovedMessage,
 	moveMessagesTo,
 	ownedMessages,
+	ownedMessagesByAccount,
 	settledFolder,
+	withinOneAccount,
 } from "@remit/mailbox-service";
 import {
 	type ContentSigner,
@@ -432,15 +434,18 @@ export const MessageBulkOperations = {
 		}
 
 		const client = ctx.client;
-		const accountId = unwrap(
-			await ownedMessages(client, messageIds, accountConfigId, "act"),
+		const byAccount = unwrap(
+			await ownedMessagesByAccount(client, messageIds, accountConfigId, "act"),
 		);
+		const [found] = unwrap(withinOneAccount(byAccount));
+		if (!found) return { successCount: 0, failureCount: messageIds.length };
+		const [accountId, presentIds] = found;
 
 		// MessageMoveService handles: Message + ThreadMessage updates + SQS events
 		const { refusedMessageIds, trashed, delayedMessageIds } =
 			await client.messageMove.deleteMessages(
 				accountConfigId,
-				messageIds,
+				presentIds,
 				accountId,
 				{
 					permanent,
@@ -448,14 +453,18 @@ export const MessageBulkOperations = {
 				},
 			);
 
-		// A row whose placement changed under the batch is reported, not dropped.
-		// The response already carries per-row counts, which is the honest shape
+		// A row whose placement changed under the batch is reported, not dropped, and
+		// so is a message that is gone. The response already carries per-row counts, which is the honest shape
 		// for a batch that partly applied — a 409 over it would deny the deletes
 		// that did happen, and silence leaves the client's optimistic removal to
 		// reappear with nothing said (imap-mutations R3).
+		const deleted = new Set(
+			presentIds.filter((id) => !refusedMessageIds.includes(id)),
+		);
+		const successCount = messageIds.filter((id) => deleted.has(id)).length;
 		return {
-			successCount: messageIds.length - refusedMessageIds.length,
-			failureCount: refusedMessageIds.length,
+			successCount,
+			failureCount: messageIds.length - successCount,
 			...movedOutcomes(ctx.config, trashed, delayedMessageIds),
 		};
 	},

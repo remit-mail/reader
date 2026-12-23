@@ -3,8 +3,8 @@
  *
  * The driving case the issue names: search "npm", long-press into selection
  * mode, select everything that matches, delete it. The highest-value claim in
- * this file is that the number the UI reports as *deleted* on the run screen
- * always matches what actually gets removed; every delete here is verified
+ * this file is that a run the UI treats as done removed everything it covered;
+ * every delete here is verified
  * against the real backend (message ids paged over the API, or subjects read
  * straight off IMAP), never against UI text alone.
  *
@@ -35,7 +35,7 @@ import { MAILBOX_THREAD_URL } from "../src/urls.js";
 import {
 	advanceTo,
 	commitButton,
-	dismissRun,
+	expectRunFinished,
 	pickFolder,
 	wizardStep,
 } from "../src/wizard.js";
@@ -86,18 +86,7 @@ const longPress = async (page: Page, row: Locator): Promise<void> => {
 	await page.mouse.up();
 };
 
-/**
- * The idle-state entry affordance nested in each row's leading avatar slot
- * (`ui/swipeable-row.tsx`): a real `role="checkbox"` button, reachable without
- * a long press.
- */
-const entryToggle = (row: Locator): Locator => row.getByRole("checkbox");
-
-/**
- * Once selection mode is active, the row swaps to `MessageListItem` (the same
- * component desktop uses) and the leading slot becomes a plain button — not
- * `role="checkbox"` — labelled "Select message" / "Deselect message".
- */
+/** The control in each row's leading avatar slot, reachable without a long press. */
 const rowToggle = (row: Locator): Locator =>
 	row.getByRole("button", { name: /^(Select|Deselect) message$/ });
 
@@ -341,7 +330,7 @@ test.describe("Entering selection mode", () => {
 	test("avatar tap enters selection mode — long-press is not the only way in", async ({
 		page,
 	}) => {
-		await entryToggle(rows(page).first()).click();
+		await rowToggle(rows(page).first()).click();
 
 		await expect(rowToggle(rows(page).first())).toHaveAccessibleName(
 			"Deselect message",
@@ -461,7 +450,9 @@ test.describe("Bounded select-all", () => {
 		await rowToggle(rows(page).first()).click();
 
 		// Back to the idle affordance — selection mode exited.
-		await expect(entryToggle(rows(page).first())).toBeVisible();
+		await expect(rowToggle(rows(page).first())).toHaveAccessibleName(
+			"Select message",
+		);
 		await expect(selectionStatus(page)).toBeHidden();
 	});
 });
@@ -489,9 +480,9 @@ test.describe("Confirm dialog", () => {
 		await expect(page.getByText("These 2 messages")).toBeVisible();
 		await expect(commitButton(page, "Delete")).toBeVisible();
 
-		// The wizard's own Cancel, not the selection bar's "Cancel selection"
+		// The wizard's own Exit, not the selection bar's "Cancel selection"
 		// behind it: the wizard is a modal, and this names only its control.
-		await page.getByRole("button", { name: "Cancel", exact: true }).click();
+		await page.getByRole("button", { name: "Exit", exact: true }).click();
 
 		await expect(wizardStep(page)).toHaveCount(0);
 		await expect(rows(page)).toHaveCount(run.seededSubjects.length);
@@ -534,8 +525,7 @@ test.describe("Confirm dialog", () => {
 
 		await deleteButton(page).click();
 		await commitButton(page, "Delete").click();
-		await expect(page.getByText("Deleted 2")).toBeVisible({ timeout: 30_000 });
-		await dismissRun(page);
+		await expectRunFinished(page);
 
 		await expect(selectionStatus(page)).toBeHidden();
 
@@ -675,8 +665,8 @@ test.describe("Search-scoped escalation and bulk delete", () => {
 			),
 		).toBeVisible();
 
-		// The wizard's own Cancel, not the bar's "Cancel selection" behind it.
-		await page.getByRole("button", { name: "Cancel", exact: true }).click();
+		// The wizard's own Exit, not the bar's "Cancel selection" behind it.
+		await page.getByRole("button", { name: "Exit", exact: true }).click();
 		await expect(wizardStep(page)).toHaveCount(0);
 
 		// Nothing was sent — the real backend still has every fixture.
@@ -698,7 +688,7 @@ test.describe("Search-scoped escalation and bulk delete", () => {
 	 * Mark read rather than delete or move, so the fixtures this block shares are
 	 * still where the tests after it expect them.
 	 */
-	test("closing the wizard mid-run leaves the run going, and the list reports how it ended", async ({
+	test("closing the wizard mid-run leaves the run going", async ({
 		page,
 		run,
 		api,
@@ -747,13 +737,6 @@ test.describe("Search-scoped escalation and bulk delete", () => {
 
 		releaseFirstBatch();
 
-		// The ending, stated to the user who left: the list says what the run
-		// covered once there is no run screen left to say it.
-		await expect(
-			page.getByText(
-				`${NPM_MAIN_COUNT} marked as read. Your mail server is still catching up.`,
-			),
-		).toBeVisible({ timeout: 30_000 });
 		await expect(selectionStatus(page)).toBeHidden({ timeout: 30_000 });
 
 		// The load-bearing check: the real backend. The run paged past the batch
@@ -773,7 +756,7 @@ test.describe("Search-scoped escalation and bulk delete", () => {
 		);
 	});
 
-	test("an escalated delete resolves the predicate fresh, chunks past the 100-id cap, and the real number removed is what gets reported — not the count from when it was confirmed", async ({
+	test("an escalated delete resolves the predicate fresh, chunks past the 100-id cap, and removes the late arrivals too", async ({
 		page,
 		run,
 		api,
@@ -820,8 +803,8 @@ test.describe("Search-scoped escalation and bulk delete", () => {
 		// The pre-arrival count, stated on the review screen with the warning
 		// that the run covers whatever matches by the time it goes (#109): the
 		// count and the run resolve the predicate independently, so the number
-		// here is a reading, not a promise. What must NOT be stale is the run
-		// screen below, which reports the real delivered total.
+		// here is a reading, not a promise. What must NOT be stale is what the run
+		// reaches, which the backend answers for below.
 		await expect(
 			page.getByText(
 				`Delete all ${NPM_MAIN_COUNT} messages matching "npmbulk"`,
@@ -832,12 +815,7 @@ test.describe("Search-scoped escalation and bulk delete", () => {
 		).toBeVisible();
 		await commitButton(page, "Delete").click();
 
-		// The honest number: the actual count the run deleted, including the
-		// late arrivals the count above never saw — never the stale reading.
-		await expect(page.getByText(`Deleted ${realTotalAtExecution}`)).toBeVisible(
-			{ timeout: 30_000 },
-		);
-		await dismissRun(page);
+		await expectRunFinished(page);
 		await expect(selectionStatus(page)).toBeHidden({ timeout: 30_000 });
 
 		// The load-bearing assertion: what the real backend now shows as matching
@@ -942,10 +920,7 @@ test.describe("Search-scoped escalated move and mark-read", () => {
 		).toBeVisible();
 		await commitButton(page, "Mark read").click();
 
-		await expect(page.getByText(`Marked read ${COUNT}`)).toBeVisible({
-			timeout: 30_000,
-		});
-		await dismissRun(page);
+		await expectRunFinished(page);
 		await expect(selectionStatus(page)).toBeHidden({ timeout: 30_000 });
 
 		// The load-bearing check: the real backend, not the UI's own claim. Every
@@ -978,7 +953,7 @@ test.describe("Search-scoped escalated move and mark-read", () => {
 		await expect(
 			page.getByText(`Every message matching "${QUERY}"`),
 		).toBeVisible();
-		await page.getByRole("button", { name: "Cancel", exact: true }).click();
+		await page.getByRole("button", { name: "Exit", exact: true }).click();
 		await expect(wizardStep(page)).toHaveCount(0);
 
 		await page.keyboard.press("u");
@@ -995,7 +970,7 @@ test.describe("Search-scoped escalated move and mark-read", () => {
 		const untouched = await api.searchMatchingMessageIds(run.inboxId, QUERY);
 		expect(untouched).toHaveLength(COUNT);
 
-		await page.getByRole("button", { name: "Cancel", exact: true }).click();
+		await page.getByRole("button", { name: "Exit", exact: true }).click();
 		await expect(wizardStep(page)).toHaveCount(0);
 	});
 
@@ -1018,10 +993,7 @@ test.describe("Search-scoped escalated move and mark-read", () => {
 		).toBeVisible();
 		await commitButton(page, "Move").click();
 
-		await expect(page.getByText(`Moved ${COUNT}`)).toBeVisible({
-			timeout: 30_000,
-		});
-		await dismissRun(page);
+		await expectRunFinished(page);
 		await expect(selectionStatus(page)).toBeHidden({ timeout: 30_000 });
 
 		// The move left the inbox empty of the fixtures and filled Archive with

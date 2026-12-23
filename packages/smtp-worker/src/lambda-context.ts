@@ -37,5 +37,6 @@ export const buildLambdaSendContext =
 		),
 		getSocket: directSmtpSocket,
 		maxAttempts: getSendMessageMaxAttempts(),
+		turns: new Map(),
 		recordSmtpFailure,
 	});

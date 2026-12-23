@@ -2,6 +2,7 @@ import net from "node:net";
 
 export interface FakeSmtpOptions {
 	authResponse?: string;
+	rcptResponse?: string;
 	dataFinalResponse?: string;
 	dropBeforeGreeting?: boolean;
 	dropAfterData?: boolean;
@@ -49,8 +50,12 @@ export const startFakeSmtp = (opts: FakeSmtpOptions = {}): Promise<FakeSmtp> =>
 					socket.write(opts.authResponse ?? "235 2.7.0 Accepted\r\n");
 					return;
 				}
-				if (command.startsWith("MAIL") || command.startsWith("RCPT")) {
+				if (command.startsWith("MAIL")) {
 					socket.write("250 2.1.0 Ok\r\n");
+					return;
+				}
+				if (command.startsWith("RCPT")) {
+					socket.write(opts.rcptResponse ?? "250 2.1.0 Ok\r\n");
 					return;
 				}
 				if (command.startsWith("DATA")) {

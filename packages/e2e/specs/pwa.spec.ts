@@ -158,7 +158,7 @@ test.describe("Installable web app", () => {
 			// The mobile compose button: shell chrome that is up on every mail
 			// route regardless of what has synced.
 			await expect(
-				page.getByRole("button", { name: "Compose new message" }),
+				page.getByRole("button", { name: "New message" }),
 			).toBeVisible({ timeout: 30_000 });
 		}
 	});

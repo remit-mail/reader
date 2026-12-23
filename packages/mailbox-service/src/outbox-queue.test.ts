@@ -75,14 +75,6 @@ const createHarness = (
 			harness.created += 1;
 			return draft(input as Partial<OutboxMessageItem>);
 		},
-		updateStatus: async (
-			_configId: string,
-			_id: string,
-			status: OutboxMessageItem["status"],
-		) => {
-			harness.statusWrites.push(status);
-			return draft({ status });
-		},
 		updateIfStatus: async (
 			_configId: string,
 			_id: string,
