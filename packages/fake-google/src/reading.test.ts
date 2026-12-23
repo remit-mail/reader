@@ -176,8 +176,7 @@ describe("a repeating event", () => {
 	it("lists the series and the dates that differ, and counts the rest on request", async () => {
 		const { google, api } = await signedIn();
 		await google.addEvent(HOME, { id: "series", ...WEEKLY });
-		type Dates = Page;
-		const dates = await api<Dates>("GET", `${EVENTS}/series/instances`);
+		const dates = await api<Page>("GET", `${EVENTS}/series/instances`);
 		assert.deepEqual(
 			dates.body.items.map(({ id, start }) => [id, start?.dateTime]),
 			[
@@ -187,7 +186,7 @@ describe("a repeating event", () => {
 				["series_20260413T070000Z", "2026-04-13T07:00:00Z"],
 			],
 		);
-		const one = await api<Dates>(
+		const one = await api<Page>(
 			"GET",
 			`${EVENTS}/series/instances?originalStart=${encodeURIComponent("2026-03-30T09:00:00+02:00")}`,
 		);
@@ -213,7 +212,7 @@ describe("a repeating event", () => {
 			],
 		);
 		assert.equal(items[2]?.originalStartTime?.dateTime, "2026-04-06T07:00:00Z");
-		const left = await api<Dates>(
+		const left = await api<Page>(
 			"GET",
 			`${EVENTS}/series/instances?maxResults=2&pageToken=2`,
 		);

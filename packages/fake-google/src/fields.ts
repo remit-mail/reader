@@ -1,10 +1,10 @@
 import { isDeepStrictEqual } from "node:util";
-import { ApiError } from "./errors.js";
+import { ApiError, notCovered } from "./errors.js";
 import { datesOf } from "./recurrence.js";
 import { instantOf, millisOf, wallTime, withOffset } from "./time.js";
 import type { Attendee, EventFields, EventTime } from "./types.js";
 
-/** Google ignores the other fields of an event in a write. */
+/** Google ignores the fields of an event that are in neither list. */
 const WRITABLE = [
 	"summary",
 	"description",
@@ -31,6 +31,16 @@ const WRITABLE = [
 	"guestsCanSeeOtherGuests",
 ] as const satisfies (keyof EventFields)[];
 
+/** A write can set these at Google, and here it can't. */
+const NOT_COVERED = [
+	"attendeesOmitted",
+	"birthdayProperties",
+	"eventLabelId",
+	"focusTimeProperties",
+	"outOfOfficeProperties",
+	"workingLocationProperties",
+];
+
 /** Only the organiser can change these, and what they are when nobody set them. */
 const ORGANISER_ONLY = {
 	guestsCanInviteOthers: true,
@@ -56,12 +66,15 @@ export const same: (a: unknown, b: unknown) => boolean = isDeepStrictEqual;
 const isObject = (value: unknown): value is Record<string, unknown> =>
 	typeof value === "object" && value !== null && !Array.isArray(value);
 
-export const writable = (body: object): EventFields =>
-	Object.fromEntries(
+export const writable = (body: object): EventFields => {
+	const refused = NOT_COVERED.find((name) => name in body);
+	if (refused) throw notCovered(`${refused} in a write`);
+	return Object.fromEntries(
 		Object.entries(body).filter(([name]) =>
 			(WRITABLE as readonly string[]).includes(name),
 		),
 	);
+};
 
 /** A patch replaces what it names, merges objects, and takes out what it sets to null. */
 export const patched = (current: object, patch: object): EventFields => {

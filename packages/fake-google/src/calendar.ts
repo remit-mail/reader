@@ -134,7 +134,8 @@ export class Calendar {
 		this.#epoch += 1;
 	}
 
-	get(eventId: string): GoogleEvent {
+	get(eventId: string, query: URLSearchParams): GoogleEvent {
+		only(query, []);
 		return this.#shown(this.#find(eventId));
 	}
 
@@ -520,6 +521,8 @@ export class Calendar {
 		}
 		if (query.get("conferenceDataVersion") !== "1") {
 			covered.conferenceData = current.conferenceData;
+		} else if (covered.conferenceData?.createRequest) {
+			throw notCovered("conferenceData.createRequest");
 		}
 		return withoutNulls(covered);
 	}

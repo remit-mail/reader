@@ -178,7 +178,9 @@ export class SignIn {
 
 	/** The address of the person whose token this is. */
 	authorized(header: string | undefined, scopes: string[]): string {
-		const grant = this.#accessTokens.get(header?.replace(/^Bearer /, "") ?? "");
+		const grant = this.#accessTokens.get(
+			header?.match(/^Bearer (.+)$/)?.[1] ?? "",
+		);
 		if (grant === undefined || grant.until <= this.now()) {
 			throw new ApiError(
 				401,

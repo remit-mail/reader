@@ -146,7 +146,7 @@ export class Google {
 		if (operation === "GET") return calendar.list(query);
 		if (operation === "POST") return calendar.insert(body, query);
 		if (eventId !== undefined) {
-			if (operation === "GET :id") return calendar.get(eventId);
+			if (operation === "GET :id") return calendar.get(eventId, query);
 			if (operation === "GET :id instances") {
 				return calendar.instances(eventId, query);
 			}

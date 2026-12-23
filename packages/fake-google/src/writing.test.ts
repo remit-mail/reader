@@ -201,6 +201,20 @@ describe("a write that a test makes go wrong", () => {
 		);
 	});
 
+	it("still says that it doesn't cover something", async () => {
+		const { google, api } = await signedIn();
+		await google.addEvent(HOME, { id: ID, ...NOON });
+		const path = `${EVENTS}/${ID}`;
+		await google.failNext({ method: "PATCH", with: "LoseAnswer" });
+		const answer = { attendeesOmitted: true, attendees: [{ email: PERSON }] };
+		assert.equal((await api("PATCH", path, answer)).status, 501);
+		const meeting = { conferenceData: { createRequest: { requestId: "1" } } };
+		const asked = `${path}?conferenceDataVersion=1`;
+		assert.equal((await api("PATCH", asked, meeting)).status, 501);
+		assert.equal((await api("GET", `${path}?maxAttendees=1`)).status, 501);
+		await assert.rejects(google.deleteEvent(HOME, "never"), /Not Found/);
+	});
+
 	it("does nothing when the request itself gets lost, or Google refuses", async () => {
 		const { google, api } = await signedIn();
 		const event = await google.addEvent(HOME, { id: ID, ...NOON });

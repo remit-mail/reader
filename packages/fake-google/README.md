@@ -92,6 +92,9 @@ one of them proves nothing about Google, so check them with a real account.
 **Writing**
 
 - The id of a deleted event stays taken.
+- A write looks at the version first. So a delete that names the version from
+  before an earlier delete gets 412, and only one without a version gets 410.
+- A `PUT` on a deleted event brings it back.
 - `sequence` goes up when the time or the rule changes, and a lower one gets 400.
 - Every accepted write gives a new version, also when it changes nothing.
 - A calendar that the person may only read answers a write with 403

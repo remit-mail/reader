@@ -36,7 +36,7 @@ export interface EventFields {
 	reminders?: unknown;
 	source?: unknown;
 	attachments?: unknown[];
-	conferenceData?: unknown;
+	conferenceData?: Record<string, unknown>;
 	extendedProperties?: {
 		private?: Record<string, string>;
 		shared?: Record<string, string>;
