@@ -13,9 +13,9 @@ import type {
 } from "./message-move.js";
 import {
 	folderInAccount,
-	ownedMessages,
 	ownedMessagesByAccount,
 	settledFolder,
+	withinOneAccount,
 } from "./ownership.js";
 import { accept, invalid, type Refusable } from "./refusal.js";
 
@@ -98,19 +98,21 @@ const groupsFor = async (
 	messageIds: string[],
 	target: MoveTarget,
 ): Promise<Refusable<Map<string, string[]>>> => {
-	if ("labelId" in target) {
-		return ownedMessagesByAccount(deps, messageIds, accountConfigId, "act");
-	}
-	const owned = await ownedMessages(deps, messageIds, accountConfigId, "act");
-	if (!owned.ok) return owned;
-	return accept(new Map([[owned.value, messageIds]]));
+	const owned = await ownedMessagesByAccount(
+		deps,
+		messageIds,
+		accountConfigId,
+		"act",
+	);
+	if (!owned.ok || "labelId" in target) return owned;
+	return withinOneAccount(owned.value);
 };
 
 // A folder belongs to one account, so a folder move takes one account's
 // messages. A label has a folder in every account, so a label move files each
 // account's messages into that account's folder. Every destination resolves
 // before the first move is written, so a refusal lands before any part of the
-// batch has committed.
+// batch has committed. A message that is gone is in no group, and the others move.
 export const moveMessagesTo = async (
 	deps: MoveMessagesDeps,
 	accountConfigId: string,

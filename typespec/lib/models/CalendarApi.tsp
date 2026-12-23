@@ -45,7 +45,7 @@ model CreateCalendarInput {
   @doc("IANA time zone this collection's floating times are read in. Absent reads them as UTC.")
   timezone?: String64;
 
-  @doc("A read-only iCalendar URL to subscribe the collection to. `http`, `https` and `webcal` are accepted. The server fetches it once before creating anything and refuses with 400 when the fetch fails, so a mistyped address leaves no empty calendar behind. The collection is then `Subscribed`: it refuses event writes, and the scheduled refresh keeps it in step with the feed.")
+  @doc("A read-only iCalendar URL to subscribe the collection to. `http`, `https` and `webcal` are accepted. The server fetches it once before creating anything and refuses with 400 when the fetch fails, so a mistyped address leaves no empty calendar behind. The collection is then `Subscribed`: it refuses event writes, and `refreshCalendars` brings it back in step with the feed.")
   subscriptionUrl?: String2048;
 }
 
@@ -60,6 +60,14 @@ model CalendarResponse {
 @doc("Every calendar collection of the caller's account config, url segment first. Unpaginated: an account holds a handful of calendars, and a page boundary in a sidebar is a bug waiting to happen.")
 model CalendarListResponse {
   items: CalendarResponse[];
+}
+
+@doc("The refresh is on its way.")
+model RefreshCalendarsResponse {
+  @statusCode statusCode: 202;
+
+  @doc("When it was asked, in Unix milliseconds. A subscribed collection has been read for this call once its `subscriptionCheckedAt` is at or past it, and holds new events only if its `syncSequence` went up.")
+  requestedAt: int64;
 }
 
 // ============================================

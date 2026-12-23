@@ -1,4 +1,5 @@
 import type { MessageTextResponse } from "@remit/api-openapi-types";
+import { costOf, memoryOf, type Take } from "@remit/data-ports/memory";
 import {
 	type DescribedPart,
 	htmlPart,
@@ -8,8 +9,17 @@ import { htmlToText, ownedMessages } from "@remit/mailbox-service";
 import type { ApiConfig } from "../config/api-config.js";
 import { linkOfMessage } from "../derive/messageLink.js";
 import type { RemitClient } from "./data-client.js";
-import { openMessageText, type TextUse } from "./message-body.js";
+import { openMessageText, tooLargeForHost } from "./message-body.js";
 import { unwrap } from "./refusal.js";
+
+/**
+ * What a character of the text costs on its way to the answer, measured on Node 26
+ * with text made to be expensive. A character JSON writes with two is twice that,
+ * and a control character takes six. One emoji makes every string two bytes wide.
+ */
+const ANSWER_COST = { any: 4, line: 4, tab: 4, escaped: 4, control: 12 };
+/** What a character of HTML costs beside the text that is made from it. */
+const HTML_COST = 4;
 
 /**
  * Plain text goes first, because it needs no conversion, and its first part is
@@ -20,28 +30,35 @@ const SOURCES = [
 	{
 		source: "Plain",
 		partOf: plainTextPart,
-		conversion: "AsWritten",
-		toText: (stored: string) => stored,
+		toText: (stored: string, take: Take) => {
+			take(costOf(stored, ANSWER_COST));
+			return stored;
+		},
 	},
 	{
 		source: "Html",
 		partOf: htmlPart,
-		conversion: "HtmlToText",
-		toText: htmlToText,
+		toText: (stored: string, take: Take) => {
+			take(stored.length * HTML_COST);
+			return htmlToText(stored, (piece) => take(costOf(piece, ANSWER_COST)));
+		},
 	},
 ] as const;
 
 /** The whole text of a message out of its parts, and which part it came from. */
 export const wholeText = async (
 	parts: readonly DescribedPart[],
-	read: (partPaths: readonly string[], use: TextUse) => Promise<string[]>,
+	read: (
+		partPaths: readonly string[],
+		memoryBytes: number,
+	) => Promise<string[]>,
 	memoryBytes: number,
 ): Promise<Pick<MessageTextResponse, "source" | "text">> => {
-	for (const { source, partOf, conversion, toText } of SOURCES) {
+	for (const { source, partOf, toText } of SOURCES) {
 		const part = partOf(parts);
 		if (!part) continue;
-		const [stored] = await read([part.partPath], { conversion, memoryBytes });
-		const text = toText(stored);
+		const [stored] = await read([part.partPath], memoryBytes);
+		const text = toText(stored, memoryOf(memoryBytes, tooLargeForHost));
 		if (text.trim() !== "") return { source, text };
 	}
 	return { source: "None", text: "" };

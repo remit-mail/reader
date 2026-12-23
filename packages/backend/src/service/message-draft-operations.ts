@@ -4,6 +4,7 @@ import type {
 } from "@remit/api-openapi-types";
 import type { EnvelopeAddressItem } from "@remit/data-ports";
 import { BadRequestError } from "@remit/data-ports/errors";
+import { costOf, memoryOf } from "@remit/data-ports/memory";
 import {
 	attachmentParts,
 	renderablePart,
@@ -84,6 +85,15 @@ const bodiesOf = (above: QuotedBlock, quoted: QuotedBlock | undefined) => ({
 	htmlBody: `${above.html}${quoted?.html ?? ""}`,
 });
 
+/**
+ * What a character of the quote costs in bytes from here on: in the draft, in
+ * its stored row, and in an answer that can be JSON inside JSON. Two bytes in
+ * every string, because one emoji makes a whole string that wide.
+ */
+const DRAFT_COST = { any: 7, line: 10, tab: 10, escaped: 12, control: 28 };
+/** A character of the original, which stays in memory beside the draft. */
+const ORIGINAL_COST = 2;
+
 /** What a forward does not take along, by the name the reader sees. */
 const attachmentNames = ({ bodyPart }: Description): string[] =>
 	attachmentParts(bodyPart).map(
@@ -129,10 +139,7 @@ export const createMessageDraftFor = async (
 		);
 	}
 	const [text] = part
-		? await read([part.partPath], {
-				conversion: "Quote",
-				memoryBytes: config.textMemoryBytes,
-			})
+		? await read([part.partPath], config.textMemoryBytes)
 		: [];
 	const quoted =
 		part &&
@@ -144,7 +151,15 @@ export const createMessageDraftFor = async (
 				content: text,
 			},
 			QUOTED_DATE,
+			config.textMemoryBytes,
 		);
+	if (quoted) {
+		memoryOf(config.textMemoryBytes)(
+			text.length * ORIGINAL_COST +
+				costOf(quoted.text, DRAFT_COST) +
+				costOf(quoted.html, DRAFT_COST),
+		);
+	}
 
 	const draft = await createOutboxMessageFor(client, config, accountConfigId, {
 		accountId: sendFrom,

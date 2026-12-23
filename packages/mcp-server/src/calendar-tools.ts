@@ -15,6 +15,7 @@ import {
 	calendarFreeBusyOperationsListCalendarFreeBusy,
 	calendarOperationsCreateCalendar,
 	calendarOperationsListCalendars,
+	calendarOperationsRefreshCalendars,
 	calendarSuggestionActionOperationsAcceptCalendarSuggestion,
 	calendarSuggestionActionOperationsDeclineCalendarSuggestion,
 	calendarSuggestionActionOperationsDismissCalendarSuggestion,
@@ -98,6 +99,21 @@ export const registerCalendarTools = (
 		async () =>
 			asApiJson(
 				await calendarOperationsListCalendars({
+					client,
+					throwOnError: true,
+				}),
+			),
+	);
+	server.registerTool(
+		"refresh_calendars",
+		{
+			description:
+				"Read your subscribed calendars again. Returns before they are read: a calendar in list_calendars is up to date once its subscriptionCheckedAt is at or past the requestedAt returned here.",
+			annotations: EXTERNAL_WRITE,
+		},
+		async () =>
+			asApiJson(
+				await calendarOperationsRefreshCalendars({
 					client,
 					throwOnError: true,
 				}),

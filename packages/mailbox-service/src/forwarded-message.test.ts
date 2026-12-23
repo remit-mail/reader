@@ -3,10 +3,7 @@ import { readFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { describe, it } from "node:test";
 import { fileURLToPath } from "node:url";
-import {
-	mapMessagePartsToContent,
-	parsePartSource,
-} from "./body-part-mapper.js";
+import { mapMessagePartsToContent } from "./body-part-mapper.js";
 import { type MimeNode, walkMimeStructure } from "./mime-walker.js";
 
 const FIXTURE = readFileSync(
@@ -59,18 +56,24 @@ const forwardedSource = (): string => {
 	return FIXTURE.slice(start, end);
 };
 
-const storedContent = async (
+const contentsOf = async (
+	root: MimeNode,
 	source: string,
-	disposition: string,
 ): Promise<Map<string, string>> => {
-	const pairs = await mapMessagePartsToContent(
-		walkMimeStructure(structure(disposition)),
-		await parsePartSource(Buffer.from(source)),
-	);
-	return new Map(
-		pairs.map((pair) => [pair.partPath, pair.content.toString("utf8")]),
-	);
+	const contents = new Map<string, string>();
+	for await (const pairs of mapMessagePartsToContent(
+		walkMimeStructure(root),
+		Buffer.from(source),
+	)) {
+		for (const { partPath, content } of pairs) {
+			contents.set(partPath, content.toString("utf8"));
+		}
+	}
+	return contents;
 };
+
+const storedContent = (source: string, disposition: string) =>
+	contentsOf(structure(disposition), source);
 
 describe("a forwarded message/rfc822 part", () => {
 	it("is stored as its own part, apart from the message it carries", () => {
@@ -119,4 +122,32 @@ describe("a forwarded message/rfc822 part", () => {
 			assert.equal(content.get("2.2"), "%PDF-1.4\n%adv 04 inner pdf\n%EOF\n");
 		});
 	}
+
+	it("stores the parts of a message forwarded inside another one", async () => {
+		const structure: MimeNode = {
+			type: "message/rfc822",
+			childNodes: [
+				{
+					type: "message/rfc822",
+					childNodes: [{ type: "text/plain", size: 5 }],
+				},
+			],
+		};
+		const innermost = "Content-Type: text/plain\r\n\r\nhello";
+		const inner = `Content-Type: message/rfc822\r\n\r\n${innermost}`;
+
+		assert.deepEqual(
+			[
+				...(await contentsOf(
+					structure,
+					`Content-Type: message/rfc822\r\n\r\n${inner}`,
+				)),
+			],
+			[
+				["0", inner],
+				["0.0", innermost],
+				["0.0.0", "hello"],
+			],
+		);
+	});
 });

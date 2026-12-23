@@ -102,4 +102,4 @@ The proof is the UID the server confirmed (COPYUID), an equal envelope and size,
 
 **Does this apply to reads?** No. Reads show the projection, including pending state. The rules govern mutations and writes that depend on them.
 
-**What does a client see when it loses a placement transition?** 409, naming the mutation already outstanding on the message. The row exists — the caller read it — so a lost compare-and-set is a conflict, not a 404.
+**What does a client see when it loses a placement transition?** 409, naming the mutation already outstanding on the message. The row exists — the caller read it — so a lost compare-and-set is a conflict, not a 404. A bulk move or delete goes on with the other messages instead, and counts this one in `failureCount`.
