@@ -78,11 +78,11 @@ model CalendarCollection {
   @visibility(Lifecycle.Read)
   subscriptionUrl: String2048 = "";
 
-  @doc("Whether a refresh reads `subscriptionUrl` again. Turning it off stops the refresh and keeps every stored event. Always `false` on a collection that is not `Subscribed`.")
+  @doc("Whether a refresh reads this collection again: a `Subscribed` one from `subscriptionUrl`, a `Connected` one from its provider. Turning it off stops the refresh and keeps every stored event. The events of a `Connected` one that is off are left out of the event list and of busy time until it is on again. Always `false` on every other collection.")
   @visibility(Lifecycle.Read, Lifecycle.Update)
   subscriptionEnabled: boolean = false;
 
-  @doc("When the last fetch of the subscription started, whatever the outcome. `0` when it never was fetched.")
+  @doc("When the last read of a `Subscribed` or `Connected` collection started, whatever the outcome. `0` when it never was read.")
   @visibility(Lifecycle.Read)
   subscriptionCheckedAt: int64 = 0;
 
@@ -90,7 +90,7 @@ model CalendarCollection {
   @visibility(Lifecycle.Read)
   subscriptionFetchedAt: int64 = 0;
 
-  @doc("Why the last fetch failed, or which events in it could not be stored. `\"\"` when the last fetch landed whole.")
+  @doc("Why the last read of a `Subscribed` or `Connected` collection failed, or which events in it could not be stored. `\"\"` when the last read landed whole.")
   @visibility(Lifecycle.Read)
   subscriptionError: String512 = "";
 

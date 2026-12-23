@@ -619,7 +619,7 @@ namespace RemitApi {
       | NotFoundError
       | UnauthorizedError;
 
-    @doc("Update a calendar collection. `subscriptionEnabled` is refused with 400 `not_subscribed` on a collection that is not `Subscribed`. Turning it off stops the refresh and removes nothing.")
+    @doc("Update a calendar collection. `subscriptionEnabled` is refused with 400 `not_subscribed` on a collection that is neither `Subscribed` nor `Connected`. Turning it off stops the refresh and removes nothing.")
     @extension("x-amazon-apigateway-integration", APIGatewayIntegration)
     @patch(#{ implicitOptionality: true })
     op updateCalendar(
@@ -797,7 +797,10 @@ namespace RemitApi {
       until the provider has the edit. An edit that has to wait for another open
       change of the event is refused with 409 `change_open`, `Following` with
       400 `scope_not_supported`, and any edit of a calendar the person can only
-      read, or that is turned off, with 400 `read_only_calendar`.
+      read, or that is turned off, with 400 `read_only_calendar`. In an event
+      with `organizedElsewhere`, a change of the title, description, place,
+      time, repeat rule or guests is refused with 400 `not_organizer`; the
+      person's own answer and a delete go through.
       """)
     @extension("x-amazon-apigateway-integration", APIGatewayIntegration)
     @patch(#{ implicitOptionality: true })
