@@ -12,7 +12,7 @@ import {
 	readConfigForExport,
 } from "@remit/config-transfer";
 import type { AccountConfigItem, MailboxItem } from "@remit/data-ports";
-import { ConfigNotEmptyError, NotFoundError } from "@remit/data-ports/errors";
+import { ConfigNotEmptyError } from "@remit/data-ports/errors";
 import type { CanonicalMailboxRoleValue } from "@remit/data-ports/folder-role";
 import { toAccountResponse } from "../handlers/account-guards.js";
 import {
@@ -72,26 +72,14 @@ export const getConfigFor = async (
 	accountConfigId: string,
 	commit: string,
 ): Promise<ConfigDescriptionResponse> => {
-	const description = await client.accountConfig
-		.describe(accountConfigId)
-		.catch((err: unknown) => {
-			if (err instanceof NotFoundError) return undefined;
-			throw err;
-		});
-
-	if (!description || description.accountConfig.length === 0) {
-		return emptyConfigResponse(accountConfigId, commit);
-	}
-
-	const accountConfig = description.accountConfig[0];
+	const [accountConfig] = await client.accountConfig.get([accountConfigId]);
 	if (!accountConfig) {
 		return emptyConfigResponse(accountConfigId, commit);
 	}
 
 	// Filter out deleted accounts (tombstone pattern)
-	const activeAccounts = description.account.filter(
-		(acc) => acc.deletedAt === undefined,
-	);
+	const accounts = await client.account.listAllByAccountConfig(accountConfigId);
+	const activeAccounts = accounts.filter((acc) => acc.deletedAt === undefined);
 
 	// Signatures and the display-name/mute overrides are stored per-account in
 	// AccountSetting rows (RFC 032). Load the whole set for this config once and
