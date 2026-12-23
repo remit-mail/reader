@@ -496,7 +496,7 @@ model ConfigDescriptionResponse {
   @doc("Associated email accounts")
   accounts: AccountResponse[];
 
-  @doc("The providers a person can sign in with here. Empty when this instance offers none.")
+  @doc("The providers a person can sign in with over `/accounts/oauth/{provider}/start`. Microsoft is not in it while it has operations of its own, so an empty list says nothing about Microsoft.")
   signInProviders: SignInProvider[];
 
   @doc("The commit the serving build was made from, or `dev` for a build made outside CI and git")
@@ -645,9 +645,6 @@ model UpdateAccountInput {
 
   @doc("Account-level mute flag. Pass a MutedFlag object to mute; pass `null` to clear the mute.")
   muted?: MutedFlag | null;
-
-  @doc("The person's answer to sending this account's mail to the classification service that is set now.")
-  outsideClassification?: "Allowed" | "Refused";
 }
 
 // TODO(#471): OAuth accounts will omit password here; the worker will fetch the

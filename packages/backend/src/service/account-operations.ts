@@ -14,7 +14,6 @@ import type {
 	IAccountRepository,
 } from "@remit/data-ports";
 import { ensureAccountConfig } from "@remit/data-ports/account-config";
-import { BadRequestError } from "@remit/data-ports/errors";
 import {
 	AccountAuthType,
 	AccountService,
@@ -452,7 +451,6 @@ type AccountSettingField =
 	| "displayName"
 	| "composeLanguages"
 	| "muted"
-	| "outsideClassification"
 	| "signaturePlainText"
 	| "signatureHtml";
 
@@ -471,12 +469,6 @@ export const updateAccountFor = async (
 
 	const existing = await account.get(accountId);
 	unwrap(ownedAccount(existing, accountConfigId, "act"));
-
-	// Nothing stores the answer yet, and an answer that got lost in silence
-	// would read as one that was kept (issue #1817).
-	if (input.outsideClassification !== undefined) {
-		throw new BadRequestError("outsideClassification can't be set yet");
-	}
 
 	const entityFields: { [K in AccountEntityField]: AccountUpdate[K] } = {
 		imapHost: input.imapHost,

@@ -870,7 +870,7 @@ namespace RemitApi {
 
   @route("/calendar-events/{calendarObjectId}/change")
   namespace CalendarEventChangeOperations {
-    @doc("Answer a conflict or a refusal. `Mine` sends the person's version again, and `Theirs` drops it. Answers 204 when no event is left.")
+    @doc("Answer a conflict or a refusal. `Mine` sends the person's version again, and `Theirs` drops it. Answers 204 when no event is left, and 409 `change_replaced` when the open change of the event is no longer the one in `changeId`.")
     @extension("x-amazon-apigateway-integration", APIGatewayIntegration)
     @post
     op resolveCalendarChange(
@@ -879,7 +879,9 @@ namespace RemitApi {
     ):
       | CalendarEventResponse
       | CalendarNoContent
+      | ValidationError
       | NotFoundError
+      | ConflictError
       | UnauthorizedError;
   }
 
@@ -1182,6 +1184,9 @@ namespace RemitApi {
       | NotFoundError
       | UnauthorizedError;
 
+    // The local gateway asks a token on every route that `PUBLIC_ROUTES` in
+    // packages/apisix/src/route-table.ts leaves out. The exact callback path of
+    // a provider goes into that list together with its handler.
     @doc("Where the provider sends the browser back. It goes on to the account settings with `connected` or `oauthError` in the query. Unauthenticated on purpose: the browser arrives without a session token, and the signed `state` is what protects it.")
     @extension("x-amazon-apigateway-integration", APIGatewayIntegration)
     @useAuth(NoAuth)

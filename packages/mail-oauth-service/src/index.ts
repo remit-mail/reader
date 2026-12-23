@@ -5,10 +5,8 @@ export type * from "./provider.js";
 export * from "./types.js";
 
 import { AccountService } from "@remit/domain-enums";
-import {
-	type AccountServiceName,
-	microsoftScopes,
-} from "./microsoft-scopes.js";
+import { microsoftScopes } from "./microsoft-scopes.js";
+import type { AccountServiceName } from "./provider.js";
 import type { OAuthProviderConfig } from "./types.js";
 
 const MICROSOFT_TOKEN_ENDPOINT =

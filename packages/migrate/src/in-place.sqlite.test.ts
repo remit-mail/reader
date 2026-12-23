@@ -131,6 +131,13 @@ const insert = (
 		.run(...names.map((name) => row[name]));
 };
 
+const MICROSOFT_SIGN_IN = {
+	auth_type: "oauthMicrosoft",
+	synced_services: '["Mail","Calendar"]',
+	granted_scopes: '["https://outlook.office.com/SMTP.Send"]',
+	oauth_refresh_token_hash: "refresh-token-ciphertext",
+};
+
 const RULES = '[{"field":"From","value":"support@npmjs.com"}]';
 
 /**
@@ -153,6 +160,7 @@ const seedV0922 = (path: string): void => {
 	insert(sqlite, "account", {
 		account_id: "acc-1",
 		account_config_id: "cfg-1",
+		...MICROSOFT_SIGN_IN,
 	});
 	insert(sqlite, "label", { label_id: "lbl-1", account_config_id: "cfg-1" });
 	for (const [mailbox, path, uidNext] of [
@@ -319,6 +327,16 @@ describe("a v0.9.22 remit.db migrated in place", () => {
 	);
 	migrateSqliteFiles(sameFile(path), ROOT, quiet);
 
+	test("keeps a Microsoft account signed in, in the form it had", () => {
+		assert.deepEqual(
+			rows(
+				path,
+				`SELECT ${Object.keys(MICROSOFT_SIGN_IN).join(", ")}, provider, provider_account_id FROM account`,
+			),
+			[{ ...MICROSOFT_SIGN_IN, provider: "", provider_account_id: "" }],
+		);
+	});
+
 	test("keeps the filter with rules exactly as it was", () => {
 		assert.deepEqual(
 			rows(
@@ -420,6 +438,28 @@ describe("a v0.9.22 remit.db migrated in place", () => {
 		const once = everyRow(path);
 		migrateSqliteFiles(sameFile(path), ROOT, quiet);
 		assert.equal(everyRow(path), once);
+	});
+});
+
+describe("an account's sign-in with a provider", () => {
+	test("is on one live row, and free again once that row is deleted", () => {
+		const sqlite = openMemorySqlite();
+		migrateSqlite(sqlite, {
+			migrationsFolder: join(ROOT, "migrations-sqlite", "app"),
+			migrationsTable: "__drizzle_migrations_app",
+		});
+		const signIn = (accountId: string): void =>
+			insert(sqlite, "account", {
+				account_id: accountId,
+				account_config_id: "cfg-1",
+				provider: "example",
+				provider_account_id: "person-1",
+			});
+		signIn("acc-1");
+		assert.throws(() => signIn("acc-2"), /UNIQUE constraint failed/);
+		sqlite.exec("UPDATE account SET deleted_at = 1");
+		signIn("acc-2");
+		sqlite.close();
 	});
 });
 

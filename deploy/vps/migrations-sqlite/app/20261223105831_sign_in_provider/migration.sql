@@ -1,5 +1,5 @@
 CREATE TABLE `calendar_change` (
-	`calendar_object_id` text PRIMARY KEY,
+	`calendar_object_id` text PRIMARY KEY NOT NULL,
 	`calendar_id` text NOT NULL,
 	`account_config_id` text NOT NULL,
 	`account_id` text NOT NULL,

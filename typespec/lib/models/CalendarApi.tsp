@@ -71,6 +71,9 @@ model CalendarListResponse {
 
 @doc("A change a person made in a connected calendar that the provider doesn't have yet.")
 model CalendarEventChange {
+  @doc("New on every edit. Goes back in `ResolveCalendarChangeInput`, so an answer can't land on a later edit.")
+  changeId: UUID;
+
   @doc("The date that changed. Empty for a single event or a whole series.")
   recurrenceId: String64;
 
@@ -105,6 +108,9 @@ model OpenCalendarChangeList {
 
 @doc("The person's answer to a conflict or a refusal.")
 model ResolveCalendarChangeInput {
+  @doc("The change the person answers, as `CalendarEventChange.changeId`.")
+  changeId: UUID;
+
   keep: CalendarChangeChoice;
 }
 

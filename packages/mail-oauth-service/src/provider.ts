@@ -1,5 +1,7 @@
-import type { CanonicalMailboxRole } from "@remit/domain-enums";
-import type { AccountServiceName } from "./microsoft-scopes.js";
+import type { AccountService, CanonicalMailboxRole } from "@remit/domain-enums";
+
+export type AccountServiceName =
+	(typeof AccountService)[keyof typeof AccountService];
 
 /**
  * What a provider package brings: how its sign-in works, and a mail part and a
