@@ -50,6 +50,13 @@ const subscribed = async (): Promise<{
 	return { store, collection };
 };
 
+/** The subscription as a refresh finds it before it fetches. */
+const asStored = (
+	store: MemoryCalendarStore,
+	collection: CalendarCollectionItem,
+): Promise<CalendarCollectionItem> =>
+	store.repos.calendarCollection.get(ACCOUNT_CONFIG_ID, collection.calendarId);
+
 const drawn = async (
 	store: MemoryCalendarStore,
 	collection: CalendarCollectionItem,
@@ -80,7 +87,52 @@ const writeFeed = async (
 ) => {
 	const split = await splitCalendarFeed(feed);
 	assert.ok(split.ok);
-	return writeCalendarFeed(store, collection, split.value, now);
+	return writeCalendarFeed(
+		store,
+		await asStored(store, collection),
+		split.value,
+		now,
+	);
+};
+
+/** A feed that is stored in several parts. */
+const largeFeed = (summary: string, count = 2_000): string =>
+	ical(
+		"BEGIN:VCALENDAR",
+		"VERSION:2.0",
+		"PRODID:-//Example//Feed//EN",
+		...Array.from({ length: count }, (_, index) => [
+			"BEGIN:VEVENT",
+			`UID:${index}@example.com`,
+			"DTSTART:20261010T140000Z",
+			`SUMMARY:${summary}`,
+			"END:VEVENT",
+		]).flat(),
+		"END:VCALENDAR",
+	);
+
+const summariesOf = (store: MemoryCalendarStore): Record<string, number> => {
+	const counts: Record<string, number> = {};
+	for (const { summary } of store.objects.values()) {
+		counts[summary] = (counts[summary] ?? 0) + 1;
+	}
+	return counts;
+};
+
+/** Runs something before the nth commit from now, and keeps what each one held. */
+const beforeCommit = (
+	store: MemoryCalendarStore,
+	nth: number,
+	run: () => Promise<unknown>,
+): number[] => {
+	const sizes: number[] = [];
+	const commit = store.commit.bind(store);
+	store.commit = async (writes) => {
+		sizes.push(writes.length);
+		if (sizes.length === nth) await run();
+		return commit(writes);
+	};
+	return sizes;
 };
 
 describe("readSubscriptionUrl", () => {
@@ -552,8 +604,9 @@ describe("writeCalendarFeed", () => {
 		const before = await drawn(store, collection);
 		const calendars = store.repos.calendarCollection;
 		const { findByUrlSegment } = calendars;
+		const current = await asStored(store, collection);
 		calendars.findByUrlSegment = async () => ({
-			...collection,
+			...current,
 			get timezone(): string {
 				throw new Error("a fault of ours");
 			},
@@ -573,6 +626,186 @@ describe("writeCalendarFeed", () => {
 		assert.notEqual(before.length, 0);
 		assert.deepEqual(await drawn(store, collection), before);
 	});
+
+	it("keeps the stored version of an event it can no longer read", async () => {
+		const { store, collection } = await subscribed();
+		await writeFeed(store, collection, GOOGLE_FEED, 1_000);
+
+		const write = await writeFeed(
+			store,
+			collection,
+			GOOGLE_FEED.replace(
+				"DTSTART:20261008T140000Z",
+				"DTSTART:20261308T140000Z",
+			),
+			2_000,
+		);
+
+		assert.equal(write.removed, 0);
+		assert.equal(write.skipped, 1);
+		assert.equal((await drawn(store, collection)).length, 7);
+	});
+
+	describe("in parts", () => {
+		it("stores a large feed in several commits and says it was checked in the last", async () => {
+			const { store, collection } = await subscribed();
+			const checked: number[] = [];
+			const sizes = beforeCommit(store, 0, async () => {});
+			const { commit } = store;
+			store.commit = async (writes) => {
+				const report = await commit(writes);
+				checked.push((await asStored(store, collection)).subscriptionCheckedAt);
+				return report;
+			};
+
+			const write = await writeFeed(store, collection, largeFeed("A"), 5_000);
+
+			assert.equal(write.written, 2_000);
+			assert.ok(sizes.length > 2, `${sizes.length} commits`);
+			assert.ok(Math.max(...sizes) < 1_100, `${Math.max(...sizes)} writes`);
+			assert.deepEqual(checked, [...sizes.slice(1).map(() => 0), 5_000]);
+		});
+
+		it("loses nothing when it stops halfway, and the next look finishes", async () => {
+			const { store, collection } = await subscribed();
+			await writeFeed(store, collection, largeFeed("Old"), 1_000);
+			// The provider gave every event a new UID.
+			const renamed = largeFeed("New").replaceAll("UID:", "UID:new-");
+			beforeCommit(store, 2, async () => {
+				throw new Error("the host stopped");
+			});
+
+			await assert.rejects(
+				writeFeed(store, collection, renamed, 2_000),
+				/the host stopped/,
+			);
+
+			const halfway = summariesOf(store);
+			assert.equal(halfway.Old, 2_000);
+			assert.ok((halfway.New ?? 0) > 0);
+			const stopped = await asStored(store, collection);
+			assert.equal(stopped.subscriptionCheckedAt, 1_000);
+			assert.equal(stopped.subscriptionFetchedAt, 1_000);
+
+			const write = await writeFeed(store, collection, renamed, 3_000);
+			assert.equal(write.unchanged, halfway.New);
+			assert.deepEqual(summariesOf(store), { New: 2_000 });
+			assert.equal(
+				(await asStored(store, collection)).subscriptionCheckedAt,
+				3_000,
+			);
+		});
+
+		it("goes on at the next look when the events take too much work", async () => {
+			const { store, collection } = await subscribed();
+			await writeFeed(store, collection, GOOGLE_FEED, 1_000);
+			const before = store.objects.size;
+			// Each takes nearly all the work one event may, and a refresh has work for
+			// about sixty of those.
+			const costly = ical(
+				"BEGIN:VCALENDAR",
+				...Array.from({ length: 80 }, (_, index) => [
+					"BEGIN:VEVENT",
+					`UID:${index}@example.com`,
+					"DTSTART:20261010T140000Z",
+					`SUMMARY:${"long ".repeat(1_000)}`,
+					"RRULE:FREQ=HOURLY;COUNT=190",
+					"END:VEVENT",
+				]).flat(),
+				"END:VCALENDAR",
+			);
+
+			const first = await writeFeed(store, collection, costly, 2_000);
+
+			assert.ok(first.written > 0 && first.written < 80, `${first.written}`);
+			assert.equal(store.objects.size, before + first.written);
+			const halfway = await asStored(store, collection);
+			assert.equal(
+				halfway.subscriptionError,
+				"the events in the feed take too long to work out",
+			);
+			assert.equal(halfway.subscriptionFetchedAt, 1_000);
+
+			const second = await writeFeed(store, collection, costly, 3_000);
+			assert.equal(second.unchanged, first.written);
+			assert.equal(store.objects.size, 80);
+			assert.equal((await asStored(store, collection)).subscriptionError, "");
+		});
+	});
+
+	describe("beside another refresh", () => {
+		it("never puts events that were read earlier over later ones", async () => {
+			const { store, collection } = await subscribed();
+			await writeFeed(store, collection, largeFeed("Old"), 1_000);
+			const early = await asStored(store, collection);
+			const earlyFeed = await splitCalendarFeed(largeFeed("Early"));
+			assert.ok(earlyFeed.ok);
+			await writeFeed(store, collection, largeFeed("Late"), 3_000);
+
+			const write = await writeCalendarFeed(
+				store,
+				early,
+				earlyFeed.value,
+				2_000,
+			);
+
+			assert.equal(write.paused, true);
+			assert.deepEqual(summariesOf(store), { Late: 2_000 });
+			assert.equal(
+				(await asStored(store, collection)).subscriptionCheckedAt,
+				3_000,
+			);
+		});
+
+		it("stops between two parts when another refresh stored events", async () => {
+			const { store, collection } = await subscribed();
+			beforeCommit(store, 2, () =>
+				writeFeed(store, collection, largeFeed("Late"), 3_000),
+			);
+
+			const write = await writeFeed(
+				store,
+				collection,
+				largeFeed("Early"),
+				2_000,
+			);
+
+			assert.equal(write.paused, true);
+			assert.deepEqual(summariesOf(store), { Late: 2_000 });
+			const stored = await asStored(store, collection);
+			assert.equal(stored.subscriptionCheckedAt, 3_000);
+			assert.equal(stored.subscriptionError, "");
+		});
+
+		it("counts as checked when the other one stored the same events", async () => {
+			const { store, collection } = await subscribed();
+			const first = await asStored(store, collection);
+			const feed = await splitCalendarFeed(GOOGLE_FEED);
+			assert.ok(feed.ok);
+			await writeFeed(store, collection, GOOGLE_FEED, 2_000);
+
+			const write = await writeCalendarFeed(store, first, feed.value, 3_000);
+
+			assert.equal(write.paused, false);
+			assert.equal(
+				(await asStored(store, collection)).subscriptionCheckedAt,
+				3_000,
+			);
+		});
+
+		it("leaves no error on a calendar that was stored since", async () => {
+			const { store, collection } = await subscribed();
+
+			await refreshCalendarSubscription(store, collection, 2_000, async () => {
+				await writeFeed(store, collection, GOOGLE_FEED, 3_000);
+				return new Response("unavailable", { status: 503 });
+			});
+
+			const stored = await asStored(store, collection);
+			assert.equal(stored.subscriptionError, "");
+			assert.equal(stored.subscriptionCheckedAt, 3_000);
+		});
+	});
 });
 
 describe("refreshCalendarSubscription", () => {
@@ -582,7 +815,7 @@ describe("refreshCalendarSubscription", () => {
 
 		const refreshed = await refreshCalendarSubscription(
 			store,
-			collection,
+			await asStored(store, collection),
 			9_000,
 			answering("unavailable", { status: 503 }),
 		);

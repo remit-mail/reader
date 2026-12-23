@@ -44,10 +44,15 @@ export interface CalendarFeedResource {
 export interface CalendarFeedSplit {
 	resources: CalendarFeedResource[];
 	unreadable: number;
+	/** The names of those unreadable events that carry a UID. */
+	unreadableNames: string[];
 }
 
 export interface CalendarFeedWrite {
-	/** The subscription was paused, removed or replaced while its feed was being read, so nothing was written. */
+	/**
+	 * The subscription was paused, removed or replaced while its feed was being
+	 * read, or another read stored other events, so the rest was not written.
+	 */
 	paused: boolean;
 	written: number;
 	unchanged: number;
@@ -63,6 +68,8 @@ export type CalendarSubscriptionTarget = Pick<
 	| "urlSegment"
 	| "createdAt"
 	| "subscriptionUrl"
+	| "syncSequence"
+	| "subscriptionFetchedAt"
 >;
 
 export type CalendarSubscriptionRefresh =
@@ -252,10 +259,16 @@ export const splitCalendarFeed = async (
 	}
 	const byUid = new Map<string, ICAL.Component[]>();
 	let unreadable = 0;
+	const unreadableNames: string[] = [];
 	for (const event of feed.getAllSubcomponents("vevent")) {
 		const uid = event.getFirstPropertyValue("uid");
-		if (typeof uid !== "string" || uid === "" || nestsTooDeep(event)) {
+		if (typeof uid !== "string" || uid === "") {
 			unreadable += 1;
+			continue;
+		}
+		if (nestsTooDeep(event)) {
+			unreadable += 1;
+			unreadableNames.push(resourceNameOf(uid));
 			continue;
 		}
 		const sameUid = byUid.get(uid);
@@ -289,7 +302,7 @@ export const splitCalendarFeed = async (
 		resources.push({ uid, resourceName: resourceNameOf(uid), icalData });
 	}
 
-	return { ok: true, value: { resources, unreadable } };
+	return { ok: true, value: { resources, unreadable, unreadableNames } };
 };
 
 const feedErrorOf = (write: CalendarFeedWrite): string =>
@@ -302,7 +315,7 @@ const feedErrorOf = (write: CalendarFeedWrite): string =>
  * since. The feed address is compared here and not in the commit: it is a
  * password, so it stays out of the query.
  */
-const findCurrent = async (
+const findSubscription = async (
 	store: ICalendarStore,
 	target: CalendarSubscriptionTarget,
 ): Promise<CalendarCollectionItem | null> => {
@@ -317,31 +330,128 @@ const findCurrent = async (
 		: null;
 };
 
-/** Commits what a fetch brought, or nothing when its subscription changed since. */
+/** Whether nothing was stored in the collection since the target was read. */
+const isAsRead = (
+	collection: CalendarCollectionItem,
+	target: CalendarSubscriptionTarget,
+): boolean =>
+	collection.syncSequence === target.syncSequence &&
+	collection.subscriptionFetchedAt === target.subscriptionFetchedAt;
+
+/**
+ * Commits what a fetch brought, or nothing when the subscription or what it
+ * holds changed since it was read. Answers whether it was committed.
+ */
 const commitForSubscription = async (
 	store: ICalendarStore,
-	{ accountConfigId, calendarId, createdAt }: CalendarSubscriptionTarget,
+	target: CalendarSubscriptionTarget,
 	writes: readonly CalendarWrite[],
-	patch: UpdateCalendarCollectionInput,
-): Promise<void> => {
-	await store.commit([
-		{ kind: "RequireSubscription", accountConfigId, calendarId, createdAt },
-		...writes,
-		{ kind: "UpdateCollection", accountConfigId, calendarId, patch },
+	patch?: UpdateCalendarCollectionInput,
+): Promise<boolean> => {
+	const {
+		accountConfigId,
+		calendarId,
+		createdAt,
+		syncSequence,
+		subscriptionFetchedAt,
+	} = target;
+	return store
+		.commit([
+			{
+				kind: "RequireSubscription",
+				accountConfigId,
+				calendarId,
+				createdAt,
+				syncSequence,
+				subscriptionFetchedAt,
+			},
+			...writes,
+			...(patch
+				? [
+						{
+							kind: "UpdateCollection",
+							accountConfigId,
+							calendarId,
+							patch,
+						} as const,
+					]
+				: []),
+		])
+		.then(
+			() => true,
+			async (error: unknown) => {
+				const current = await findSubscription(store, target);
+				if (current && isAsRead(current, target)) throw error;
+				return false;
+			},
+		);
+};
+
+/** What one commit holds, in about the characters its writes take. */
+const PART_SIZE = 1_000_000;
+const WRITE_SIZE = 1_000;
+const OCCURRENCE_SIZE = 100;
+
+const sizeOf = (write: CalendarWrite): number =>
+	write.kind === "PutObject"
+		? WRITE_SIZE +
+			write.object.icalData.length +
+			write.occurrences.length * OCCURRENCE_SIZE
+		: WRITE_SIZE;
+
+interface CalendarFeedChanges {
+	/** New in the feed, or not as they are stored. */
+	changed: CalendarFeedResource[];
+	/** The stored objects the feed no longer has. */
+	gone: string[];
+}
+
+const compareWithStored = async (
+	store: ICalendarStore,
+	calendarId: string,
+	split: CalendarFeedSplit,
+): Promise<CalendarFeedChanges> => {
+	const stored = await store.repos.calendarObject.listByCalendar(calendarId);
+	const storedByName = new Map(
+		stored.map((object) => [object.resourceName, object.icalData]),
+	);
+	const inFeed = new Set([
+		...split.resources.map(({ resourceName }) => resourceName),
+		...split.unreadableNames,
 	]);
+	return {
+		changed: split.resources.filter(({ resourceName, icalData }) => {
+			const before = storedByName.get(resourceName);
+			return (
+				before === undefined || comparable(before) !== comparable(icalData)
+			);
+		}),
+		gone: stored
+			.filter(({ resourceName }) => !inFeed.has(resourceName))
+			.map(({ calendarObjectId }) => calendarObjectId),
+	};
 };
 
 /**
- * Makes a subscribed collection hold what the feed holds, in one commit.
+ * Makes a subscribed collection hold what the feed holds.
  *
  * Every resource goes through `prepareCalendarObject`, the one write path, so
  * a subscribed event is stored, projected and expanded the way any other event
  * is. A resource whose bytes have not changed is left alone, and one the feed
  * no longer carries is removed. A resource the write path refuses is counted
- * and recorded on the collection rather than failing the whole refresh.
+ * and recorded on the collection rather than failing the whole refresh; the
+ * version that is stored stays.
  *
- * Repeating a refresh converges: a resource is keyed by its name, so a second
- * run over the same feed finds every resource unchanged.
+ * The writes go in parts. A refresh that stops between two of them has lost
+ * nothing: what the feed no longer carries is removed last, only the last part
+ * says that the calendar was checked, and the next run finds the finished parts
+ * unchanged. Each part requires that nothing else was stored since the
+ * collection was read before the fetch, so events that were read earlier never
+ * replace later ones.
+ *
+ * A feed whose events ask for more work than one refresh may spend keeps the
+ * events that were worked out, says so on the collection and removes nothing.
+ * The next refresh goes on after them.
  */
 export const writeCalendarFeed = async (
 	store: ICalendarStore,
@@ -349,84 +459,100 @@ export const writeCalendarFeed = async (
 	split: CalendarFeedSplit,
 	now: number,
 ): Promise<CalendarFeedWrite> => {
-	const current = await findCurrent(store, target);
-	if (!current) {
-		return { paused: true, written: 0, unchanged: 0, removed: 0, skipped: 0 };
-	}
-	const stored = await store.repos.calendarObject.listByCalendar(
-		target.calendarId,
-	);
-	const storedByName = new Map(
-		stored.map((object) => [object.resourceName, object]),
-	);
-	const kept = new Set<string>();
-	const writes: CalendarWrite[] = [];
 	const write: CalendarFeedWrite = {
 		paused: false,
 		written: 0,
 		unchanged: 0,
 		removed: 0,
-		skipped: split.unreadable,
+		skipped: 0,
+	};
+	const current = await findSubscription(store, target);
+	if (!current) return { ...write, paused: true };
+
+	const { accountConfigId, calendarId } = target;
+	const { changed, gone } = await compareWithStored(store, calendarId, split);
+	// Another read may have stored these very events already. Then this one has
+	// nothing to replace, and only says that the calendar was checked.
+	const nothingToStore = changed.length === 0 && gone.length === 0;
+	if (!nothingToStore && !isAsRead(current, target)) {
+		return { ...write, paused: true };
+	}
+
+	write.unchanged = split.resources.length - changed.length;
+	write.skipped = split.unreadable;
+	let { syncSequence } = current;
+	let part: CalendarWrite[] = [];
+	let size = 0;
+	const commitPart = async (
+		patch?: UpdateCalendarCollectionInput,
+	): Promise<boolean> => {
+		const committed = await commitForSubscription(
+			store,
+			{
+				...target,
+				syncSequence,
+				subscriptionFetchedAt: current.subscriptionFetchedAt,
+			},
+			part,
+			patch,
+		);
+		// Every put and every delete raises it by one.
+		syncSequence += part.length;
+		part = [];
+		size = 0;
+		return committed;
+	};
+	const add = async (next: CalendarWrite): Promise<boolean> => {
+		const fits = part.length === 0 || size + sizeOf(next) <= PART_SIZE;
+		const committed = fits || (await commitPart());
+		part.push(next);
+		size += sizeOf(next);
+		return committed;
 	};
 
 	const work = new CalendarWork(CALENDAR_WORK);
-	for (const resource of split.resources) {
-		const existing = storedByName.get(resource.resourceName);
-		if (
-			existing &&
-			comparable(existing.icalData) === comparable(resource.icalData)
-		) {
-			kept.add(resource.resourceName);
-			write.unchanged += 1;
-			continue;
-		}
+	for (const resource of changed) {
 		const put = await prepareCalendarObject(
 			current,
 			{
-				accountConfigId: target.accountConfigId,
-				calendarId: target.calendarId,
+				accountConfigId,
+				calendarId,
 				resourceName: resource.resourceName,
 				icalData: resource.icalData,
 			},
 			new CalendarWork(undefined, work),
 		);
 		if (work.isSpent) {
-			await recordCalendarFeedFailure(store, target, TOO_MUCH_WORK, now);
-			return {
-				paused: false,
-				written: 0,
-				unchanged: 0,
-				removed: 0,
-				skipped: 0,
-			};
+			const committed = await commitPart({
+				subscriptionCheckedAt: now,
+				subscriptionError: TOO_MUCH_WORK,
+			});
+			return { ...write, paused: !committed };
 		}
 		if (!put.ok) {
 			write.skipped += 1;
 			continue;
 		}
-		writes.push(put.value);
-		kept.add(resource.resourceName);
+		if (!(await add(put.value))) return { ...write, paused: true };
 		write.written += 1;
 	}
-
-	for (const object of stored) {
-		if (kept.has(object.resourceName)) continue;
-		writes.push(
-			deleteCalendarObjectWrite({
-				accountConfigId: target.accountConfigId,
-				calendarId: target.calendarId,
-				calendarObjectId: object.calendarObjectId,
-			}),
-		);
+	for (const calendarObjectId of gone) {
+		const removal = deleteCalendarObjectWrite({
+			accountConfigId,
+			calendarId,
+			calendarObjectId,
+		});
+		if (!(await add(removal))) return { ...write, paused: true };
 		write.removed += 1;
 	}
-
-	await commitForSubscription(store, target, writes, {
-		subscriptionCheckedAt: now,
-		subscriptionFetchedAt: now,
+	// Never back to before a later read that stored these very events.
+	const checkedAt = Math.max(now, current.subscriptionFetchedAt);
+	const committed = await commitPart({
+		subscriptionCheckedAt: checkedAt,
+		subscriptionFetchedAt: checkedAt,
 		subscriptionError: truncate(feedErrorOf(write)),
 	});
-	return write;
+	return { ...write, paused: !committed };
 };
 
 /** Records a refresh that stored nothing, and why. Every stored event stays. */
@@ -436,7 +562,8 @@ export const recordCalendarFeedFailure = async (
 	reason: string,
 	now: number,
 ): Promise<void> => {
-	if (!(await findCurrent(store, target))) return;
+	const current = await findSubscription(store, target);
+	if (!current || !isAsRead(current, target)) return;
 	await commitForSubscription(store, target, [], {
 		subscriptionCheckedAt: now,
 		subscriptionError: truncate(reason),

@@ -224,7 +224,7 @@ export const calendarPutSuite = (open: OpenTestStores): void => {
 				subscriptionUrl: "https://calendar.example/feed.ics",
 				subscriptionEnabled: true,
 			});
-			const { accountConfigId, calendarId, createdAt } = subscription;
+			const { accountConfigId, calendarId } = subscription;
 			const put = await prepareCalendarObject(subscription, {
 				accountConfigId,
 				calendarId,
@@ -232,29 +232,40 @@ export const calendarPutSuite = (open: OpenTestStores): void => {
 				icalData: RESOURCE,
 			});
 			assert.ok(put.ok);
-			const commitAsReadAt = (readCreatedAt: number) =>
+			const read = {
+				createdAt: subscription.createdAt,
+				syncSequence: 0,
+				subscriptionFetchedAt: 0,
+			};
+			const commitAsReadAt = (asRead: Partial<typeof read>) =>
 				store.commit([
 					{
 						kind: "RequireSubscription",
 						accountConfigId,
 						calendarId,
-						createdAt: readCreatedAt,
+						...read,
+						...asRead,
 					},
 					put.value,
 				]);
 			const stored = async () =>
 				(await store.repos.calendarObject.listByCalendar(calendarId)).length;
 
-			await assert.rejects(commitAsReadAt(createdAt - 1));
+			await assert.rejects(
+				commitAsReadAt({ createdAt: subscription.createdAt - 1 }),
+			);
+			await assert.rejects(commitAsReadAt({ syncSequence: 1 }));
+			await assert.rejects(commitAsReadAt({ subscriptionFetchedAt: 1 }));
 			assert.equal(await stored(), 0);
 
-			await commitAsReadAt(createdAt);
+			await commitAsReadAt({});
 			assert.equal(await stored(), 1);
+			await assert.rejects(commitAsReadAt({}), "it was stored since");
 
 			await store.repos.calendarCollection.update(accountConfigId, calendarId, {
 				subscriptionEnabled: false,
 			});
-			await assert.rejects(commitAsReadAt(createdAt));
+			await assert.rejects(commitAsReadAt({ syncSequence: 1 }));
 		});
 	});
 };

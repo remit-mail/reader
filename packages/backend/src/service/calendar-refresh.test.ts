@@ -107,16 +107,13 @@ describe("runCalendarRefresh", () => {
 		const cutOff = Promise.withResolvers<Response>();
 		const asked: string[] = [];
 
-		const run = runCalendarRefresh(
-			client,
-			lookBy("reader"),
-			log,
-			async (url) => {
+		const run = runCalendarRefresh(client, lookBy("reader"), log, {
+			fetcher: async (url) => {
 				asked.push(url);
 				if (url === hanging.subscriptionUrl) return cutOff.promise;
 				return new Response(FEED);
 			},
-		);
+		});
 		while ((await stored(changed)).subscriptionFetchedAt === 0) {
 			signal.throwIfAborted();
 			await new Promise(setImmediate);
@@ -140,6 +137,35 @@ describe("runCalendarRefresh", () => {
 		assert.ok(!lines.some((line) => line.includes(SECRET)));
 	});
 
+	it("reads as many feeds side by side as the host says", async () => {
+		for (const segment of ["a", "b", "c", "d", "e"]) {
+			await subscribe("busy", segment);
+		}
+		const mostAtOnce = async (readsAtOnce?: number): Promise<number> => {
+			let open = 0;
+			let most = 0;
+			await runCalendarRefresh(
+				client,
+				{ ...lookBy("busy"), requestedAt: Date.now() + 60_000 },
+				log,
+				{
+					readsAtOnce,
+					fetcher: async () => {
+						open += 1;
+						most = Math.max(most, open);
+						await new Promise((resolve) => setTimeout(resolve, 5));
+						open -= 1;
+						return new Response("unavailable", { status: 503 });
+					},
+				},
+			);
+			return most;
+		};
+
+		assert.equal(await mostAtOnce(1), 1);
+		assert.equal(await mostAtOnce(), 4);
+	});
+
 	it("reads once for the looks that were queued before the read began", async () => {
 		await subscribe("impatient", "harbour");
 		const looks = [lookBy("impatient"), lookBy("impatient")];
@@ -150,12 +176,12 @@ describe("runCalendarRefresh", () => {
 		};
 
 		for (const look of looks) {
-			await runCalendarRefresh(client, look, log, fetcher);
+			await runCalendarRefresh(client, look, log, { fetcher });
 		}
 		assert.equal(reads, 1);
 
 		await new Promise((resolve) => setTimeout(resolve, 2));
-		await runCalendarRefresh(client, lookBy("impatient"), log, fetcher);
+		await runCalendarRefresh(client, lookBy("impatient"), log, { fetcher });
 		assert.equal(reads, 2);
 	});
 
@@ -163,12 +189,9 @@ describe("runCalendarRefresh", () => {
 		const calendar = await subscribe("ahead", "harbour");
 		const requestedAt = Date.now() + 60_000;
 
-		await runCalendarRefresh(
-			client,
-			{ ...lookBy("ahead"), requestedAt },
-			log,
-			async () => new Response(FEED),
-		);
+		await runCalendarRefresh(client, { ...lookBy("ahead"), requestedAt }, log, {
+			fetcher: async () => new Response(FEED),
+		});
 
 		assert.equal((await stored(calendar)).subscriptionCheckedAt, requestedAt);
 	});
@@ -194,7 +217,7 @@ describe("runCalendarRefresh", () => {
 
 		lines.length = 0;
 		await assert.rejects(
-			runCalendarRefresh({ ...client, calendarStore }, look, log, fetcher),
+			runCalendarRefresh({ ...client, calendarStore }, look, log, { fetcher }),
 			(error: unknown) => {
 				log.error({ error }, "Account fanout event processing failed");
 				return error instanceof AggregateError;
@@ -207,7 +230,7 @@ describe("runCalendarRefresh", () => {
 		assert.equal((await summariesOf(working)).length, 1);
 
 		asked.length = 0;
-		await runCalendarRefresh(client, look, log, fetcher);
+		await runCalendarRefresh(client, look, log, { fetcher });
 		assert.deepEqual(asked, [refused.subscriptionUrl]);
 	});
 
@@ -215,15 +238,12 @@ describe("runCalendarRefresh", () => {
 		const calendar = await subscribe("garbled", "harbour");
 
 		lines.length = 0;
-		await runCalendarRefresh(
-			client,
-			lookBy("garbled"),
-			log,
-			async (url) =>
+		await runCalendarRefresh(client, lookBy("garbled"), log, {
+			fetcher: async (url) =>
 				new Response(
 					FEED.replace("DTEND:20260908T080000Z", `DURATION:see ${url}`),
 				),
-		).catch((error: unknown) => log.error({ error }, "failed"));
+		}).catch((error: unknown) => log.error({ error }, "failed"));
 
 		assert.deepEqual(lines, []);
 		assert.equal(

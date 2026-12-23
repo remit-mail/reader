@@ -41,7 +41,7 @@ export const refreshDueCalendarSubscriptions = async (
 		due,
 		now,
 		deps.log,
-		deps.fetcher,
+		{ fetcher: deps.fetcher },
 	);
 	return { ...reads, notDue: enabled.length - due.length };
 };

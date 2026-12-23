@@ -12,8 +12,11 @@ import type { Logger } from "@remit/logger";
 import pMap from "p-map";
 import type { RemitClient } from "./data-client.js";
 
-// A feed can be 10 MB and takes several times that while it is parsed.
-const READS_AT_ONCE = 4;
+export interface CalendarReadOptions {
+	fetcher?: CalendarFeedFetcher;
+	/** How many feeds are read side by side, 4 unless the host says otherwise. */
+	readsAtOnce?: number;
+}
 
 const subscriptionsOf = async (
 	client: Pick<RemitClient, "calendarCollection">,
@@ -61,7 +64,7 @@ export const readSubscribedCalendars = async (
 	calendars: readonly CalendarCollectionItem[],
 	now: number,
 	log: Logger,
-	fetcher: CalendarFeedFetcher = fetch,
+	{ fetcher = fetch, readsAtOnce = 4 }: CalendarReadOptions = {},
 ): Promise<SubscribedCalendarReads> => {
 	const faults: Error[] = [];
 	const read = async (calendar: CalendarCollectionItem): Promise<boolean> => {
@@ -90,7 +93,7 @@ export const readSubscribedCalendars = async (
 				);
 				return false;
 			}),
-		{ concurrency: READS_AT_ONCE },
+		{ concurrency: readsAtOnce },
 	);
 	if (faults.length > 0) {
 		throw new AggregateError(
@@ -111,7 +114,7 @@ export const runCalendarRefresh = async (
 	client: Pick<RemitClient, "calendarCollection" | "calendarStore">,
 	{ accountConfigId, requestedAt }: CalendarRefreshEvent,
 	log: Logger,
-	fetcher?: CalendarFeedFetcher,
+	options?: CalendarReadOptions,
 ): Promise<void> => {
 	const waiting = (await subscriptionsOf(client, accountConfigId)).filter(
 		(collection) => collection.subscriptionCheckedAt < requestedAt,
@@ -124,6 +127,6 @@ export const runCalendarRefresh = async (
 		waiting,
 		now,
 		log,
-		fetcher,
+		options,
 	);
 };
