@@ -39,20 +39,24 @@ jobs:
           path: build/rust-client
           if-no-files-found: error
 
+  # The Intel Mac also builds for Apple silicon. GitHub can be short of ARM Macs,
+  # and a release doesn't wait for one: try-cli-arm-mac.yml tries that program afterwards.
   build:
     needs: generate
     strategy:
       matrix:
         include:
           - runner: ubuntu-latest
-            target: x86_64-unknown-linux-musl
+            programs: just release x86_64-unknown-linux-musl Linux-x86_64
           - runner: ubuntu-24.04-arm
-            target: aarch64-unknown-linux-musl
+            programs: just release aarch64-unknown-linux-musl Linux-aarch64
+          # Apple silicon refuses a program without a signature, and the linker adds one.
           - runner: macos-15-intel
-            target: x86_64-apple-darwin
-          - runner: macos-latest
-            target: aarch64-apple-darwin
-    name: build (${{ matrix.target }})
+            programs: |
+              just release x86_64-apple-darwin Darwin-x86_64
+              just release aarch64-apple-darwin Darwin-arm64
+              codesign --verify --strict --verbose dist/remit-Darwin-arm64-*
+    name: build (${{ matrix.runner }})
     runs-on: ${{ matrix.runner }}
     defaults:
       run:
@@ -77,12 +81,12 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: packages/remit-cli
-          key: ${{ matrix.target }}
       - run: |
-          REMIT_VERSION="$(git show --no-patch --format='%cs (%h)')" just release ${{ matrix.target }}
+          export REMIT_VERSION="$(git show --no-patch --format='%cs (%h)')"
+          ${{ matrix.programs }}
       - uses: actions/upload-artifact@v7
         with:
-          name: program-${{ matrix.target }}
+          name: program-${{ matrix.runner }}
           path: packages/remit-cli/dist
           if-no-files-found: error
 
@@ -120,8 +124,6 @@ jobs:
             shell: /bin/bash
           - runner: macos-15-intel
             shell: /bin/zsh
-          - runner: macos-latest
-            shell: /bin/zsh
     name: try (${{ matrix.runner }})
     runs-on: ${{ matrix.runner }}
     env:
@@ -150,6 +152,23 @@ jobs:
           try alpine 'apk add --quiet curl'
           try fedora 'true'
 
+  # TEMPORARY: try-cli-arm-mac.yml only starts once it is on main.
+  try-arm-mac:
+    needs: pack
+    runs-on: macos-latest
+    env:
+      SHELL: /bin/zsh
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          name: release
+          path: dist
+      - run: |
+          python3 -m http.server --directory dist 8000 &
+          curl --retry 20 --retry-delay 1 --retry-connrefused -fsS -o /dev/null http://localhost:8000
+          sh npm-scripts/try-cli-install.sh http://localhost:8000
+
   publish:
     if: github.ref == 'refs/heads/main'
     needs: try
@@ -177,7 +196,7 @@ jobs:
         include:
           - runner: ubuntu-latest
             shell: /bin/bash
-          - runner: macos-latest
+          - runner: macos-15-intel
             shell: /bin/zsh
     name: installed (${{ matrix.runner }})
     runs-on: ${{ matrix.runner }}

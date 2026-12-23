@@ -1,0 +1,38 @@
+# Installs and upgrades the remit command line on a Mac with Apple silicon, after each run
+# that made the programs. GitHub can be short of these Macs. That is why this is a workflow
+# of its own: a job in the release would hold up the next one for as long as it waits.
+#
+# A run that ends without a runner says nothing about the program. Start it again.
+name: Try command line on an ARM Mac
+
+on:
+  workflow_run:
+    workflows: [Release command line]
+    types: [completed]
+
+permissions:
+  actions: read
+  contents: read
+
+jobs:
+  try:
+    # The program of a fork has no business in a workflow of main.
+    if: >-
+      github.event.workflow_run.conclusion == 'success' &&
+      github.event.workflow_run.head_repository.full_name == github.repository
+    runs-on: macos-latest
+    env:
+      SHELL: /bin/zsh
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          name: release
+          path: dist
+          run-id: ${{ github.event.workflow_run.id }}
+          github-token: ${{ github.token }}
+      - name: Install and upgrade
+        run: |
+          python3 -m http.server --directory dist 8000 &
+          curl --retry 20 --retry-delay 1 --retry-connrefused -fsS -o /dev/null http://localhost:8000
+          sh npm-scripts/try-cli-install.sh http://localhost:8000

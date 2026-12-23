@@ -114,7 +114,7 @@ jobs:
           python3 -c 'import yaml,sys; [yaml.safe_load(open(f)) for f in sys.argv[1:]]' \
             .github/workflows/ci.yml .github/workflows/publish.yml \
             .github/workflows/release.yml .github/workflows/release-server.yml \
-            .github/workflows/release-cli.yml \
+            .github/workflows/release-cli.yml .github/workflows/try-cli-arm-mac.yml \
             .github/actions/setup/action.yml
 
       # --profile '*' because an unscoped `config` walks past every service
@@ -195,7 +195,7 @@ jobs:
         run: |
           sudo apt-get update --quiet
           sudo DEBIAN_FRONTEND=noninteractive apt-get install --yes --quiet --no-install-recommends musl-tools gnome-keyring dbus-daemon
-      - run: just release x86_64-unknown-linux-musl
+      - run: just release x86_64-unknown-linux-musl Linux-x86_64
       # Signs that program in at the connector of this commit, and out again. The
       # keyring is one that opens with an empty password.
       - name: Sign in at the real server
