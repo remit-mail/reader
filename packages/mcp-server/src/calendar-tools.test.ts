@@ -88,3 +88,16 @@ describe("a calendar tool the API refuses", () => {
 		);
 	});
 });
+
+describe("refresh_calendars", () => {
+	it("reaches the refresh and not a calendar of that name", async () => {
+		const handler = createMcpHandler(
+			{ userId: USER_ID, scopes: [MCP_CALENDAR_SCOPE] },
+			{ calendarClient: () => api } as unknown as McpDeps,
+			false,
+		);
+		const result = await callTool(handler, "refresh_calendars", {});
+		assert.notEqual(result.isError, true);
+		assert.match(result.content[0]?.text ?? "", /"requestedAt":\s*\d+/);
+	});
+});

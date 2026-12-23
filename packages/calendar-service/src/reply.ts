@@ -20,10 +20,14 @@ import {
  */
 const APPLIED_REPLY_STAMP = "x-remit-reply-stamp";
 
+/** What looking an event up in one calendar costs. */
+const LOOKUP_WORK = 1_000;
+
 import { prepareCalendarObject } from "./put.js";
 import { applyScopedUpdate } from "./scope.js";
 import { inviteMethodOf } from "./suggest.js";
 import { resolveTime, tzidOf } from "./time.js";
+import { CalendarWork, EventRefused } from "./work.js";
 
 /** A reply's place in the order replies are applied in. */
 export interface ReplyRevision {
@@ -59,6 +63,8 @@ export interface RecordCalendarReplyInput {
 	icalData: string;
 	/** The addresses of the account config's accounts. */
 	selfAddresses: readonly string[];
+	/** The work every calendar part of one message shares. */
+	work?: CalendarWork;
 }
 
 const sequenceOf = (component: ICAL.Component): number => {
@@ -66,11 +72,16 @@ const sequenceOf = (component: ICAL.Component): number => {
 	return typeof value === "number" ? value : 0;
 };
 
+/** The DTSTAMP of a guest's own bytes, refused when ical.js can't read it. */
 const stampOf = (component: ICAL.Component): string => {
-	const value = component.getFirstPropertyValue("dtstamp");
-	return value instanceof ICAL.Time
-		? value.convertToZone(ICAL.Timezone.utcTimezone).toICALString()
-		: "";
+	try {
+		const value = component.getFirstPropertyValue("dtstamp");
+		return value instanceof ICAL.Time
+			? value.convertToZone(ICAL.Timezone.utcTimezone).toICALString()
+			: "";
+	} catch {
+		throw new EventRefused();
+	}
 };
 
 const recurrenceSlotOf = (
@@ -89,12 +100,14 @@ const recurrenceSlotOf = (
 /**
  * The organizer's VEVENTs one reply VEVENT answers: the override for its
  * RECURRENCE-ID, made when the series has none yet, or every VEVENT when the
- * reply answers the series.
+ * reply answers the series. A reply to an occurrence the series doesn't have
+ * answers none.
  */
 const targetsOf = async (
 	stored: ParsedCalendar,
 	collectionTimezone: string,
 	slot: string,
+	work: CalendarWork,
 ): Promise<{ calendar: ParsedCalendar; targets: ICAL.Component[] }> => {
 	if (slot === "") {
 		return { calendar: stored, targets: [stored.master, ...stored.overrides] };
@@ -107,22 +120,14 @@ const targetsOf = async (
 		{ scope: RecurrenceScope.This, recurrenceId: slot, followingUid: "" },
 		{},
 	);
-	if (!written.ok) {
-		throw new Error(
-			`a reply to ${slot} could not be given an override of its own: ${written.error.message}`,
-		);
-	}
+	if (!written.ok) return { calendar: stored, targets: [] };
 	if (written.value.kind !== "Replace") {
 		throw new Error(
 			`a reply to ${slot} resolved to a ${written.value.kind} rather than an override`,
 		);
 	}
-	const reparsed = await parseCalendar(written.value.icalData);
-	if (!reparsed.ok) {
-		throw new Error(
-			`an override this server wrote no longer parses: ${reparsed.error.message}`,
-		);
-	}
+	const reparsed = await parseCalendar(written.value.icalData, work);
+	if (!reparsed.ok) throw new EventRefused();
 	const override = overridesBySlot(reparsed.value, collectionTimezone).get(
 		slot,
 	);
@@ -137,11 +142,23 @@ const targetsOf = async (
  * index too. Nothing is sent back. A reply the reader does not organize, or
  * one older than the answer already held, changes nothing.
  */
-export const recordCalendarReply = async (
+export const recordCalendarReply = (
 	store: ICalendarStore,
 	input: RecordCalendarReplyInput,
+): Promise<RecordCalendarReplyOutcome> =>
+	applyReply(store, input, input.work ?? new CalendarWork()).catch(
+		(error: unknown) => {
+			if (error instanceof EventRefused) return "Unreadable";
+			throw error;
+		},
+	);
+
+const applyReply = async (
+	store: ICalendarStore,
+	input: RecordCalendarReplyInput,
+	work: CalendarWork,
 ): Promise<RecordCalendarReplyOutcome> => {
-	const reply = await parseCalendar(input.icalData);
+	const reply = await parseCalendar(input.icalData, work);
 	if (!reply.ok) return "Unreadable";
 	if (inviteMethodOf(reply.value.component) !== CalendarInviteMethod.Reply) {
 		return "NotAReply";
@@ -152,17 +169,14 @@ export const recordCalendarReply = async (
 		input.accountConfigId,
 	);
 	for (const collection of collections) {
+		work.spend(LOOKUP_WORK);
 		const object = await store.repos.calendarObject.findByUid(
 			collection.calendarId,
 			reply.value.uid,
 		);
 		if (!object) continue;
-		const stored = await parseCalendar(object.icalData);
-		if (!stored.ok) {
-			throw new Error(
-				`stored calendar object ${object.calendarObjectId} no longer parses: ${stored.error.message}`,
-			);
-		}
+		const stored = await parseCalendar(object.icalData, work);
+		if (!stored.ok) return "Unreadable";
 		if (!self.has(organizerOf(stored.value.master))) return "NotOrganized";
 
 		let calendar = stored.value;
@@ -176,6 +190,7 @@ export const recordCalendarReply = async (
 				calendar,
 				collection.timezone,
 				recurrenceSlotOf(answered, collection.timezone),
+				work,
 			);
 			calendar = found.calendar;
 			for (const line of answered.getAllProperties("attendee")) {
@@ -183,6 +198,7 @@ export const recordCalendarReply = async (
 				const partstat = line.getParameter("partstat");
 				if (typeof partstat !== "string") continue;
 				for (const target of found.targets) {
+					work.spend(target.jCal[1].length);
 					const own = attendeeLineOf(target, guest);
 					if (!own) continue;
 					const heldStamp = own.getParameter(APPLIED_REPLY_STAMP);
@@ -202,17 +218,17 @@ export const recordCalendarReply = async (
 		}
 		if (!changed) return "Stale";
 
-		const write = await prepareCalendarObject(collection, {
-			accountConfigId: input.accountConfigId,
-			calendarId: collection.calendarId,
-			resourceName: object.resourceName,
-			icalData: serializeCalendar(calendar.component),
-		});
-		if (!write.ok) {
-			throw new Error(
-				`a reply applied to ${object.calendarObjectId} was refused by the write path: ${write.error.message}`,
-			);
-		}
+		const write = await prepareCalendarObject(
+			collection,
+			{
+				accountConfigId: input.accountConfigId,
+				calendarId: collection.calendarId,
+				resourceName: object.resourceName,
+				icalData: serializeCalendar(calendar.component),
+			},
+			work,
+		);
+		if (!write.ok) return "Unreadable";
 		// Conditional on the version the reply was applied to. An edit that
 		// landed meanwhile is a conflict: the write is refused loudly, the
 		// body-sync job fails, and the queue's redelivery applies the reply to

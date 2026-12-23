@@ -1,6 +1,7 @@
 import type { CalendarParticipation as CalendarParticipationValue } from "@remit/api-openapi-types";
 import type {
 	CalendarCollectionItem,
+	CalendarEventIndexItem,
 	CalendarObjectItem,
 	CalendarOccurrenceInput,
 	ICalendarEventIndexRepository,
@@ -9,12 +10,14 @@ import type {
 import {
 	CalendarEventStatus,
 	CalendarParticipation,
+	CalendarSource,
 	CalendarTransparency,
 } from "@remit/domain-enums";
 import { expandCalendarWindow } from "./expand.js";
 import { type ParsedCalendar, parseCalendar } from "./parse.js";
-import { participationAtSlot } from "./participation.js";
+import { participationBySlot } from "./participation.js";
 import { toOffsetIso, toUtcIso } from "./time.js";
+import { CalendarWork, refusing } from "./work.js";
 
 /**
  * How far before the window occurrences are read, so one that started earlier
@@ -69,23 +72,73 @@ export interface CalendarWindow {
 	to: string;
 }
 
-const parsedOrThrow = async (
+/**
+ * What a read may spend on one series it expands live. It is more than storing
+ * one may cost, so ordinary old series still show.
+ */
+const LIVE_EVENT_WORK = 3_000_000;
+
+/** What a read may spend on every event in its window together. */
+const VIEW_WORK = 10_000_000;
+
+/** What drawing one stored occurrence costs. */
+const ROW_WORK = 10;
+
+/** A stored resource and what drawing its occurrences takes. */
+interface ReadableObject {
+	object: CalendarObjectItem;
+	parsed: ParsedCalendar;
+	participationAt: ReturnType<typeof participationBySlot>;
+}
+
+/**
+ * Reads a stored resource back, or answers null for one that is refused. What
+ * is refused can grow after an event was stored, and such an event is left out
+ * rather than taking the others in the window with it.
+ */
+const readObject = async (
+	collection: CalendarCollectionItem,
 	object: CalendarObjectItem,
-): Promise<ParsedCalendar> => {
-	const parsed = await parseCalendar(object.icalData);
-	if (!parsed.ok) {
-		throw new Error(
-			`stored calendar object ${object.calendarObjectId} no longer parses: ${parsed.error.message}`,
-		);
-	}
-	return parsed.value;
+	self: ReadonlySet<string>,
+	work: CalendarWork,
+	rows = 0,
+): Promise<ReadableObject | null> => {
+	const read = await refusing(async () => {
+		work.spend(rows * ROW_WORK);
+		const parsed = await parseCalendar(object.icalData, work);
+		if (!parsed.ok) return parsed;
+		return {
+			ok: true,
+			value: {
+				object,
+				parsed: parsed.value,
+				participationAt: participationBySlot(
+					parsed.value,
+					collection.timezone,
+					self,
+				),
+			},
+		};
+	});
+	return read.ok ? read.value : null;
+};
+
+/** The occurrences of a series the index stops short of, null when it is refused. */
+const expandLive = async (
+	collection: CalendarCollectionItem,
+	{ parsed }: ReadableObject,
+	window: { fromMs: number; toMs: number },
+): Promise<CalendarOccurrenceInput[] | null> => {
+	const expanded = await refusing(async () => ({
+		ok: true,
+		value: expandCalendarWindow(parsed, collection.timezone, window),
+	}));
+	return expanded.ok ? expanded.value : null;
 };
 
 const instanceOf = (
 	collection: CalendarCollectionItem,
-	object: CalendarObjectItem,
-	parsed: ParsedCalendar,
-	self: ReadonlySet<string>,
+	{ object, participationAt }: ReadableObject,
 	occurrence: CalendarOccurrenceInput,
 ): CalendarInstance => ({
 	calendarId: collection.calendarId,
@@ -103,13 +156,109 @@ const instanceOf = (
 	zoneCertainty: object.zoneCertainty,
 	etag: object.etag,
 	hasRecurrence: object.hasRecurrence,
-	participation: participationAtSlot(
-		parsed,
-		collection.timezone,
-		occurrence.recurrenceId,
-		self,
-	),
+	participation: participationAt(occurrence.recurrenceId),
 });
+
+/** What a window holds, and the stored rows of the events it leaves out. */
+interface WindowRead {
+	instances: CalendarInstance[];
+	leftOut: CalendarEventIndexItem[];
+}
+
+const readWindow = async (
+	repositories: CalendarWindowRepositories,
+	collections: CalendarCollectionItem[],
+	window: CalendarWindow,
+	self: ReadonlySet<string>,
+): Promise<WindowRead> => {
+	const fromMs = Date.parse(window.from);
+	const toMs = Date.parse(window.to);
+	const lookbackFrom = toUtcIso(fromMs - LOOKBACK_MS);
+
+	const instances: CalendarInstance[] = [];
+	const leftOut: CalendarEventIndexItem[] = [];
+	const work = new CalendarWork(VIEW_WORK);
+	// The reader's own calendars come first, so a feed never spends their share.
+	const ownFirst = [
+		...collections.filter(({ source }) => source !== CalendarSource.Subscribed),
+		...collections.filter(({ source }) => source === CalendarSource.Subscribed),
+	];
+	for (const collection of ownFirst) {
+		// Both reads are bounded by the window: the occurrence rows that start in
+		// it, and the handful of series whose index stops short of it. Neither
+		// grows with the size of the calendar.
+		const live = await repositories.calendarObject.listIncompleteExpansions(
+			collection.calendarId,
+			window.to,
+		);
+		const rows = await repositories.calendarEventIndex.listByStartRange(
+			collection.calendarId,
+			lookbackFrom,
+			window.to,
+		);
+		const rowsOf = new Map<string, CalendarEventIndexItem[]>();
+		for (const row of rows) {
+			const own = rowsOf.get(row.calendarObjectId);
+			if (own) own.push(row);
+			else rowsOf.set(row.calendarObjectId, [row]);
+		}
+		const liveIds = new Set(live.map((object) => object.calendarObjectId));
+
+		// One read and one parse per resource that actually appears in the window,
+		// for all of its own occurrences. The parse is what the reader's own
+		// answer is read from.
+		const byId = new Map<string, ReadableObject | null>();
+		for (const [calendarObjectId, own] of rowsOf) {
+			if (liveIds.has(calendarObjectId)) continue;
+			const object = await repositories.calendarObject.find(
+				collection.calendarId,
+				calendarObjectId,
+			);
+			if (!object) continue;
+			const eventWork = new CalendarWork(undefined, work);
+			byId.set(
+				calendarObjectId,
+				await readObject(collection, object, self, eventWork, own.length),
+			);
+		}
+		for (const row of rows) {
+			const read = byId.get(row.calendarObjectId);
+			if (read) instances.push(instanceOf(collection, read, row));
+			if (read === null) leftOut.push(row);
+		}
+
+		for (const object of live) {
+			const read = await readObject(
+				collection,
+				object,
+				self,
+				new CalendarWork(LIVE_EVENT_WORK, work),
+			);
+			const occurrences =
+				read &&
+				(await expandLive(collection, read, {
+					fromMs: fromMs - LOOKBACK_MS,
+					toMs,
+				}));
+			if (!occurrences) {
+				for (const row of rowsOf.get(object.calendarObjectId) ?? []) {
+					leftOut.push(row);
+				}
+				continue;
+			}
+			for (const occurrence of occurrences) {
+				instances.push(instanceOf(collection, read, occurrence));
+			}
+		}
+	}
+
+	return {
+		instances: instances
+			.filter((instance) => overlapsWindow(instance, fromMs, toMs))
+			.sort((left, right) => left.startAt.localeCompare(right.startAt)),
+		leftOut: leftOut.filter((row) => overlapsWindow(row, fromMs, toMs)),
+	};
+};
 
 /**
  * Every occurrence in a window, across the collections given.
@@ -124,71 +273,8 @@ export const listCalendarInstances = async (
 	collections: CalendarCollectionItem[],
 	window: CalendarWindow,
 	self: ReadonlySet<string>,
-): Promise<CalendarInstance[]> => {
-	const fromMs = Date.parse(window.from);
-	const toMs = Date.parse(window.to);
-	const lookbackFrom = toUtcIso(fromMs - LOOKBACK_MS);
-
-	const instances: CalendarInstance[] = [];
-	for (const collection of collections) {
-		// Both reads are bounded by the window: the occurrence rows that start in
-		// it, and the handful of series whose index stops short of it. Neither
-		// grows with the size of the calendar.
-		const live = await repositories.calendarObject.listIncompleteExpansions(
-			collection.calendarId,
-			window.to,
-		);
-		const liveIds = new Set(live.map((object) => object.calendarObjectId));
-		const rows = await repositories.calendarEventIndex.listByStartRange(
-			collection.calendarId,
-			lookbackFrom,
-			window.to,
-		);
-
-		// One read and one parse per resource that actually appears in the window,
-		// cached across its own occurrences. The parse is what the reader's own
-		// answer is read from.
-		const byId = new Map<
-			string,
-			{ object: CalendarObjectItem; parsed: ParsedCalendar } | null
-		>();
-		for (const row of rows) {
-			if (liveIds.has(row.calendarObjectId)) continue;
-			if (!byId.has(row.calendarObjectId)) {
-				const object = await repositories.calendarObject.find(
-					collection.calendarId,
-					row.calendarObjectId,
-				);
-				byId.set(
-					row.calendarObjectId,
-					object ? { object, parsed: await parsedOrThrow(object) } : null,
-				);
-			}
-			const read = byId.get(row.calendarObjectId);
-			if (!read) continue;
-			instances.push(
-				instanceOf(collection, read.object, read.parsed, self, row),
-			);
-		}
-
-		for (const object of live) {
-			const parsed = await parsedOrThrow(object);
-			const occurrences = expandCalendarWindow(parsed, collection.timezone, {
-				fromMs: fromMs - LOOKBACK_MS,
-				toMs,
-			});
-			for (const occurrence of occurrences) {
-				instances.push(
-					instanceOf(collection, object, parsed, self, occurrence),
-				);
-			}
-		}
-	}
-
-	return instances
-		.filter((instance) => overlapsWindow(instance, fromMs, toMs))
-		.sort((left, right) => left.startAt.localeCompare(right.startAt));
-};
+): Promise<CalendarInstance[]> =>
+	(await readWindow(repositories, collections, window, self)).instances;
 
 /**
  * The occurrences of one resource in a window, read from that resource alone:
@@ -206,7 +292,13 @@ export const listObjectInstances = async (
 ): Promise<CalendarInstance[]> => {
 	const fromMs = Date.parse(window.from);
 	const toMs = Date.parse(window.to);
-	const parsed = await parsedOrThrow(object);
+	const read = await readObject(
+		collection,
+		object,
+		self,
+		new CalendarWork(LIVE_EVENT_WORK),
+	);
+	if (!read) return [];
 	const indexReaches =
 		object.expandedThrough === "" || object.expandedThrough >= window.to;
 
@@ -215,21 +307,19 @@ export const listObjectInstances = async (
 				collection.calendarId,
 				object.calendarObjectId,
 			)
-		: expandCalendarWindow(parsed, collection.timezone, {
+		: await expandLive(collection, read, {
 				fromMs: fromMs - LOOKBACK_MS,
 				toMs,
 			});
 
-	return occurrences
-		.map((occurrence) =>
-			instanceOf(collection, object, parsed, self, occurrence),
-		)
+	return (occurrences ?? [])
+		.map((occurrence) => instanceOf(collection, read, occurrence))
 		.filter((instance) => overlapsWindow(instance, fromMs, toMs))
 		.sort((left, right) => left.startAt.localeCompare(right.startAt));
 };
 
 const overlapsWindow = (
-	instance: CalendarInstance,
+	instance: Pick<CalendarInstance, "startAt" | "endAt">,
 	fromMs: number,
 	toMs: number,
 ): boolean => {
@@ -245,14 +335,19 @@ export interface BusySpan {
 	endMs: number;
 }
 
+const takesTime = (
+	occurrence: Pick<CalendarInstance, "transparency" | "status">,
+): boolean =>
+	occurrence.transparency === CalendarTransparency.Opaque &&
+	occurrence.status !== CalendarEventStatus.Cancelled;
+
 /**
  * Whether an occurrence consumes free/busy time. A cancelled event is not
  * something to work around, one the reader declined is not one they attend,
  * and one marked TRANSP:TRANSPARENT was written precisely to say so.
  */
 export const isBusy = (instance: CalendarInstance): boolean =>
-	instance.transparency === CalendarTransparency.Opaque &&
-	instance.status !== CalendarEventStatus.Cancelled &&
+	takesTime(instance) &&
 	instance.participation !== CalendarParticipation.Declined;
 
 /**
@@ -280,7 +375,8 @@ export const mergeBusySpans = (spans: BusySpan[]): BusySpan[] => {
 /**
  * The busy stretches in a window, merged across every collection given, and
  * clipped to the window so a span never claims time outside what was asked
- * for.
+ * for. An event the window leaves out still takes the time its stored rows say:
+ * offering that time as free is worse than holding on to it.
  */
 export const listBusySpans = async (
 	repositories: CalendarWindowRepositories,
@@ -290,16 +386,18 @@ export const listBusySpans = async (
 ): Promise<BusySpan[]> => {
 	const fromMs = Date.parse(window.from);
 	const toMs = Date.parse(window.to);
-	const instances = await listCalendarInstances(
+	const { instances, leftOut } = await readWindow(
 		repositories,
 		collections,
 		window,
 		self,
 	);
 	return mergeBusySpans(
-		instances.filter(isBusy).map((instance) => ({
-			startMs: Math.max(Date.parse(instance.startAt), fromMs),
-			endMs: Math.min(Date.parse(instance.endAt), toMs),
-		})),
+		[...instances.filter(isBusy), ...leftOut.filter(takesTime)].map(
+			({ startAt, endAt }) => ({
+				startMs: Math.max(Date.parse(startAt), fromMs),
+				endMs: Math.min(Date.parse(endAt), toMs),
+			}),
+		),
 	);
 };

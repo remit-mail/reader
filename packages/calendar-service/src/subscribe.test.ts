@@ -470,25 +470,108 @@ describe("writeCalendarFeed", () => {
 				"DTSTART:20261009T140000Z",
 				"SUMMARY:No UID",
 				"END:VEVENT",
+				"BEGIN:VEVENT",
+				"UID:unreadable@example.com",
+				"DTSTART:20261010T140000Z",
+				"DURATION:an hour or so",
+				"END:VEVENT",
+				"BEGIN:VEVENT",
+				"UID:second@example.com",
+				"DTSTART:20261010T140000Z",
+				"RRULE:FREQ=DAILY;BYMONTHDAY=-31",
+				"END:VEVENT",
+				"BEGIN:VEVENT",
+				"UID:third@example.com",
+				"DTSTART:20261010T140000Z",
+				"RRULE:FREQ=DAILY;INTERVAL=1000000000000",
+				"END:VEVENT",
+				"BEGIN:VEVENT",
+				"UID:nested@example.com",
+				"DTSTART:20261010T140000Z",
+				...Array(5_000).fill("BEGIN:X-PART"),
+				...Array(5_000).fill("END:X-PART"),
+				"END:VEVENT",
 				"END:VCALENDAR",
 			),
 			7_000,
 		);
 
 		assert.equal(write.written, 1);
-		assert.equal(write.skipped, 2);
+		assert.equal(write.skipped, 6);
 		const stored = await store.repos.calendarCollection.get(
 			ACCOUNT_CONFIG_ID,
 			collection.calendarId,
 		);
 		assert.equal(
 			stored.subscriptionError,
-			"2 events in the feed could not be stored",
+			"6 events in the feed could not be stored",
 		);
 		assert.deepEqual(
 			(await drawn(store, collection)).map((instance) => instance.summary),
 			["Kept"],
 		);
+	});
+
+	it("keeps every event when the whole feed asks for too much work", async () => {
+		const { store, collection } = await subscribed();
+		await writeFeed(store, collection, GOOGLE_FEED, 1_000);
+		const before = await drawn(store, collection);
+		await writeFeed(
+			store,
+			collection,
+			ical(
+				"BEGIN:VCALENDAR",
+				...Array.from({ length: 100 }, (_, index) => [
+					"BEGIN:VEVENT",
+					`UID:${index}@example.com`,
+					"DTSTART:20261010T140000Z",
+					"RRULE:FREQ=DAILY;INTERVAL=1000000000000",
+					"END:VEVENT",
+				]).flat(),
+				"END:VCALENDAR",
+			),
+			2_000,
+		);
+
+		assert.notEqual(before.length, 0);
+		assert.deepEqual(await drawn(store, collection), before);
+		const stored = await store.repos.calendarCollection.get(
+			ACCOUNT_CONFIG_ID,
+			collection.calendarId,
+		);
+		assert.equal(stored.subscriptionCheckedAt, 2_000);
+		assert.equal(
+			stored.subscriptionError,
+			"the events in the feed take too long to work out",
+		);
+	});
+
+	it("fails on a fault of its own and keeps every event", async () => {
+		const { store, collection } = await subscribed();
+		await writeFeed(store, collection, GOOGLE_FEED, 1_000);
+		const before = await drawn(store, collection);
+		const calendars = store.repos.calendarCollection;
+		const { findByUrlSegment } = calendars;
+		calendars.findByUrlSegment = async () => ({
+			...collection,
+			get timezone(): string {
+				throw new Error("a fault of ours");
+			},
+		});
+
+		await assert.rejects(
+			writeFeed(
+				store,
+				collection,
+				GOOGLE_FEED.replaceAll("SUMMARY:", "SUMMARY:Changed "),
+				2_000,
+			),
+			/a fault of ours/,
+		);
+
+		calendars.findByUrlSegment = findByUrlSegment;
+		assert.notEqual(before.length, 0);
+		assert.deepEqual(await drawn(store, collection), before);
 	});
 });
 

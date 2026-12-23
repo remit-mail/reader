@@ -1169,6 +1169,21 @@ describe("mail-derived calendar suggestions", () => {
 		assert.ok((await messageRow(messageId)).bodyStorageKey);
 		assert.deepEqual(await suggestions(messageId), []);
 	});
+
+	it("stores the body when the invitation asks for too much work", async () => {
+		const messageId = await arrive(
+			invitation(
+				0,
+				"REQUEST",
+				"DTSTART:20260901T080000Z\r\nRRULE:FREQ=DAILY;BYMONTHDAY=-31",
+			),
+		);
+
+		await read(bodySync({ calendar: true }), messageId);
+
+		assert.ok((await messageRow(messageId)).bodyStorageKey);
+		assert.deepEqual(await suggestions(messageId), []);
+	});
 });
 
 describe("a batch is stored with bounded concurrency", () => {
