@@ -43,6 +43,12 @@ export interface QueuePollerTarget {
 	readonly functionName: string;
 	readonly maxMessages?: number;
 	readonly visibilityTimeoutSeconds?: number;
+	/**
+	 * What this queue's handler has to know before it gets a message. The other
+	 * targets do not wait for it. A failure ends the process, as a failed receive
+	 * does.
+	 */
+	readonly beforeFirstReceive?: () => Promise<void>;
 }
 
 export interface RunQueuePollerOptions {
@@ -90,6 +96,8 @@ const pollTarget = async (
 	// (and, against real SQS, its cost) every loop iteration while traffic is
 	// continuous.
 	const LONG_POLL_WAIT_SECONDS = 20;
+
+	await target.beforeFirstReceive?.();
 
 	while (!isShuttingDown()) {
 		// Top of the receive attempt, before the long poll: this loop's own file,

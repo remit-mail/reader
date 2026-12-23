@@ -40,8 +40,8 @@ const mailboxEvents = (): MailboxEvent[] =>
 		.filter(isMailboxEvent)
 		.map((body) => body as unknown as MailboxEvent);
 
-const runWorker = (event: MailboxEvent): Promise<void> =>
-	processMailboxManagement(event, mine.ctx());
+const runWorker = (event: MailboxEvent, receiveCount = 1): Promise<void> =>
+	processMailboxManagement(event, mine.ctx(), receiveCount, async () => 3);
 
 const drainQueue = async (): Promise<void> => {
 	for (const event of mailboxEvents()) await runWorker(event);
@@ -71,7 +71,12 @@ beforeEach(async () => {
 			await runWorker(last as unknown as MailboxEvent);
 		}
 		if (worker === "settles" && last?.type === "MESSAGE_MOVE") {
-			await processEvent(last as unknown as WorkerEvent, mine.ctx(), 1);
+			await processEvent(
+				last as unknown as WorkerEvent,
+				mine.ctx(),
+				1,
+				async () => 3,
+			);
 		}
 		return {};
 	});
@@ -251,6 +256,25 @@ describe("create_folder", () => {
 		assert.equal(mailboxEvents().length, 1);
 		assert.equal((await foldersAt("Slow")).length, 1);
 		assert.equal(mine.imap.hasFolder("Slow"), true);
+	});
+
+	it("reports a create that will be retried as pending, and one that ran out of attempts as failed", async () => {
+		worker = "stalls";
+		const args = { accountId: account.accountId, fullPath: "Flaky" };
+		await callToolJson("create_folder", args);
+		const [event] = mailboxEvents();
+
+		mine.imap.failNext.CREATE = new Error("Connection reset");
+		await assert.rejects(runWorker(event, 1), /Connection reset/);
+		const retrying = await callToolJson("create_folder", args);
+		assert.equal(retrying.syncStatus, MailboxSyncStatus.pending);
+
+		mine.imap.failNext.CREATE = new Error("Connection reset");
+		await assert.rejects(runWorker(event, 3), /Connection reset/);
+		assert.match(
+			await refusalOf("create_folder", args),
+			/“Flaky” was not created: Connection reset\./,
+		);
 	});
 });
 

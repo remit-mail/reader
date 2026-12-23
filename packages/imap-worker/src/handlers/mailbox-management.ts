@@ -1,6 +1,6 @@
 import { refreshFolderAppointmentLabels } from "@remit/backend/folder-role-labels";
 import type { IMailboxRepository } from "@remit/data-ports";
-import { isNotFoundError, NotFoundError } from "@remit/data-ports/errors";
+import { isNotFoundError } from "@remit/data-ports/errors";
 import { MailboxSyncStatus } from "@remit/domain-enums";
 import {
 	FolderDeleteSettleError,
@@ -12,7 +12,7 @@ import {
 	upstreamFailureReason,
 } from "@remit/mailbox-service";
 import { isAccountDeleted } from "../account-check.js";
-import type { ProcessContext } from "../context.js";
+import type { DeliveryLimit, ProcessContext } from "../context.js";
 import type {
 	MailboxCreateEvent,
 	MailboxDeleteEvent,
@@ -26,7 +26,8 @@ import { buildLifecycleDeps } from "../with-oauth-lifecycle-deps.js";
  * The outcome of a create, written against the state a create in flight is:
  * `pending` with no recorded rename target (D3, D10). Without the absence
  * check, a create redelivered after a lost acknowledgement settles a row a
- * rename has since claimed and kills the rename silently.
+ * rename has since claimed and kills the rename silently. A row that is gone or
+ * that moved on is left as it is: there is no create left to record.
  */
 const recordCreateOutcome = async (
 	mailboxService: Pick<IMailboxRepository, "transition">,
@@ -35,14 +36,15 @@ const recordCreateOutcome = async (
 	to: (typeof MailboxSyncStatus)[keyof typeof MailboxSyncStatus],
 	syncFailureReason = "",
 ): Promise<void> => {
-	const written = await mailboxService.transition(accountId, mailboxId, {
+	await mailboxService.transition(accountId, mailboxId, {
 		from: [MailboxSyncStatus.pending],
 		wherePendingPath: null,
 		to,
 		set: { syncFailureReason },
 	});
-	if (!written) throw new NotFoundError(`Mailbox not found: ${mailboxId}`);
 };
+
+const SIGN_IN_NEEDED = "The account has to sign in to its mail server again";
 
 /**
  * Pinned invariant for the whole-chain terminal guards below.
@@ -64,9 +66,11 @@ const recordCreateOutcome = async (
  */
 
 /**
- * Handle MAILBOX_CREATE event
+ * One attempt at the create. It settles every outcome that is not a failure,
+ * plus the account that has to sign in, which acks the event. Everything else is
+ * thrown to `handleCreate`.
  */
-const handleCreate = async (
+const attemptCreate = async (
 	event: MailboxCreateEvent,
 	ctx: ProcessContext,
 ): Promise<void> => {
@@ -76,21 +80,12 @@ const handleCreate = async (
 		mailbox: mailboxService,
 		secrets,
 	} = ctx.client;
-
 	const { accountId, mailboxId, path, subscribe } = event;
 
-	log.info({ event: event.type, accountId, mailboxId, path }, "Handling event");
-
 	const account = await accountService.get(accountId);
-	if (!account) {
-		throw new Error(`Account ${accountId} not found`);
-	}
+	if (isAccountDeleted(account, log)) return;
 
-	if (isAccountDeleted(account, log)) {
-		return;
-	}
-
-	await withOAuthLifecycle(
+	const ran = await withOAuthLifecycle(
 		buildLifecycleDeps(secrets, accountService, ctx.oauth),
 		account,
 		log,
@@ -102,82 +97,94 @@ const handleCreate = async (
 			);
 
 			try {
-				await managementService
-					.syncCreate(
+				const { existing } = await managementService.syncCreate(
+					accountId,
+					mailboxId,
+					path,
+					scope.getConnection,
+					subscribe,
+				);
+				log.info(
+					{
 						accountId,
 						mailboxId,
 						path,
-						scope.getConnection,
-						subscribe,
-					)
-					.then((result) => {
-						if (result.success) {
-							log.info(
-								{
-									accountId,
-									mailboxId,
-									path,
-									existingMailboxId: result.existing?.mailboxId,
-								},
-								"Mailbox created on IMAP",
-							);
-						} else {
-							log.error(
-								{ accountId, mailboxId, path, error: result.error },
-								"Failed to create mailbox on IMAP",
-							);
-						}
-					})
-					.catch(async (error) => {
-						// Check if mailbox already exists (idempotent)
-						if (isMailboxPresentUpstream(error)) {
-							log.info(
-								{ accountId, mailboxId, path },
-								"Mailbox already exists, marking as synced",
-							);
-							await recordCreateOutcome(
-								mailboxService,
-								accountId,
-								mailboxId,
-								MailboxSyncStatus.synced,
-							);
-						} else {
-							await recordCreateOutcome(
-								mailboxService,
-								accountId,
-								mailboxId,
-								MailboxSyncStatus.failed,
-								upstreamFailureReason(error),
-							);
-							if (isMailboxRefusedUpstream(error)) {
-								log.error(
-									{ accountId, mailboxId, path, intent: "create", error },
-									"Mail server refused the create",
-								);
-								return;
-							}
-							throw error;
-						}
-					})
-					.finally(() => scope.release());
+						existingMailboxId: existing?.mailboxId,
+					},
+					"Mailbox created on IMAP",
+				);
 			} catch (error) {
-				// The mailbox row was deleted between enqueue and this sync — the
-				// create-then-status-write throws NotFoundError, which can never
-				// succeed on retry and would poison the account's per-group FIFO
-				// forever (issue #289, same class as #287/#290). A folder the user
-				// deleted is an expected terminal outcome: ack with a WARN. Real
-				// IMAP/infra failures carry other errors and still propagate.
-				if (isNotFoundError(error)) {
-					log.warn(
-						{ accountId, mailboxId, path, eventId: event.eventId },
-						"Skipping MAILBOX_CREATE: mailbox no longer exists (deleted)",
+				if (isMailboxPresentUpstream(error)) {
+					log.info(
+						{ accountId, mailboxId, path },
+						"Mailbox already exists, marking as synced",
+					);
+					await recordCreateOutcome(
+						mailboxService,
+						accountId,
+						mailboxId,
+						MailboxSyncStatus.synced,
 					);
 					return;
 				}
-				throw error;
+				// The user deleted the folder before this ran. No retry can find the
+				// row, and an unacked event holds back the account's FIFO group (#289).
+				if (!isNotFoundError(error)) throw error;
+				log.warn(
+					{ accountId, mailboxId, path, eventId: event.eventId },
+					"Skipping MAILBOX_CREATE: mailbox no longer exists (deleted)",
+				);
+			} finally {
+				await scope.release();
 			}
 		},
 	);
+	if (ran) return;
+	await recordCreateOutcome(
+		mailboxService,
+		accountId,
+		mailboxId,
+		MailboxSyncStatus.failed,
+		SIGN_IN_NEEDED,
+	);
+};
+
+/**
+ * Handle MAILBOX_CREATE event
+ *
+ * The row stays `pending` for as long as the queue will redeliver the event, so
+ * everything that waits for the folder keeps waiting. Whatever makes an attempt
+ * fail ends up here, and the row turns `failed` once nothing will try again: the
+ * server refused the folder, or this was the last delivery.
+ */
+const handleCreate = async (
+	event: MailboxCreateEvent,
+	ctx: ProcessContext,
+	receiveCount: number,
+	deliveryLimit: DeliveryLimit,
+): Promise<void> => {
+	const { log } = ctx;
+	const { accountId, mailboxId, path } = event;
+
+	log.info({ event: event.type, accountId, mailboxId, path }, "Handling event");
+
+	const lastDelivery = receiveCount >= (await deliveryLimit());
+	await attemptCreate(event, ctx).catch(async (error: unknown) => {
+		const refused = isMailboxRefusedUpstream(error);
+		if (!refused && !lastDelivery) throw error;
+		await recordCreateOutcome(
+			ctx.client.mailbox,
+			accountId,
+			mailboxId,
+			MailboxSyncStatus.failed,
+			upstreamFailureReason(error),
+		);
+		if (!refused) throw error;
+		log.error(
+			{ accountId, mailboxId, path, intent: "create", error },
+			"Mail server refused the create",
+		);
+	});
 };
 
 /**
@@ -478,10 +485,12 @@ const handleDelete = async (
 export const processMailboxManagement = async (
 	event: MailboxManagementEvent,
 	ctx: ProcessContext,
+	receiveCount: number,
+	deliveryLimit: DeliveryLimit,
 ): Promise<void> => {
 	switch (event.type) {
 		case "MAILBOX_CREATE":
-			return handleCreate(event, ctx);
+			return handleCreate(event, ctx, receiveCount, deliveryLimit);
 		case "MAILBOX_RENAME":
 			return handleRename(event, ctx);
 		case "MAILBOX_DELETE":

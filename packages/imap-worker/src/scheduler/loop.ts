@@ -1,4 +1,4 @@
-import { setTimeout as delay } from "node:timers/promises";
+import timers from "node:timers/promises";
 import type { Heartbeat } from "@remit/sqs-client/heartbeat";
 import type { RunSchedulerTickDeps, SchedulerTickResult } from "./run-tick.js";
 
@@ -28,7 +28,7 @@ export const runSchedulerLoop = async ({
 	heartbeat,
 	onHeartbeatError,
 	tickIntervalMs,
-	wait = (ms) => delay(ms),
+	wait = (ms) => timers.setTimeout(ms),
 }: SchedulerLoopOptions): Promise<never> => {
 	for (;;) {
 		await tick(tickDeps);
