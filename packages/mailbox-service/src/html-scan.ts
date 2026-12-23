@@ -1,4 +1,4 @@
-import { Tokenizer } from "htmlparser2";
+import { Tokenizer, type TokenizerCallbacks } from "htmlparser2";
 
 /** The attributes any reader of a mail's HTML asks for. The rest is not kept. */
 const READ_ATTRIBUTES = new Set([
@@ -15,6 +15,16 @@ const TEXT_HELD = 4096;
 
 const CODE = new Set(["script", "style"]);
 
+/** The tokenizer keeps its state to itself. */
+const stateOf = (tokenizer: Tokenizer): unknown =>
+	(tokenizer as unknown as { state: unknown }).state;
+
+const IN_COMMENT = (() => {
+	const tokenizer = new Tokenizer({}, {} as TokenizerCallbacks);
+	tokenizer.write("<!-- ");
+	return stateOf(tokenizer);
+})();
+
 export interface HtmlVisitor {
 	open: (name: string, attributes: Readonly<Record<string, string>>) => void;
 	close: (name: string) => void;
@@ -25,8 +35,9 @@ export interface HtmlVisitor {
  * Where a browser starts or ends a comment and the tokenizer does not: `<!>`,
  * `<!-->`, `<![CDATA[` and `--!>`. The tokenizer reads another mark there, which it
  * ends where a browser does, and which is as long, so that every index holds.
+ * `<!--!>` ends an open comment, and starts one when none is open.
  */
-const COMMENT_MARK = /<!(?=(?:---?)?>|\[CDATA\[)|(?<!<!-?)--!(?=>)/gi;
+const COMMENT_MARK = /<!(?=(?:---?)?>|\[CDATA\[)|(?:<!-?)?--!(?=>)/gi;
 
 /**
  * Tells the visitor of every tag and text of a mail's HTML, in the order they
@@ -96,7 +107,11 @@ export const scanHtml = (html: string, visitor: HtmlVisitor): void => {
 	let read = 0;
 	for (const { 0: mark, index } of html.matchAll(COMMENT_MARK)) {
 		tokenizer.write(html.slice(read, index));
-		tokenizer.write(mark === "<!" ? "<?" : " --");
+		const startsComment =
+			mark.startsWith("<!--") && stateOf(tokenizer) !== IN_COMMENT;
+		if (mark === "<!") tokenizer.write("<?");
+		else if (startsComment) tokenizer.write(mark);
+		else tokenizer.write(`${mark.slice(0, -3)} --`);
 		read = index + mark.length;
 	}
 	tokenizer.write(html.slice(read));

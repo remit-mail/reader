@@ -22,19 +22,22 @@ const refusalOf = (guard: () => void): Promise<APIGatewayProxyResult> => {
 // as malformed answered 500 with "Internal server error" — telling the caller
 // the server broke rather than what to change (issue #371).
 describe("the create-account guards", () => {
-	it("refuses an OAuth create as a 400 the caller can act on", async () => {
-		const response = await refusalOf(() =>
-			assertNotOAuthCreate(AccountAuthType.OauthMicrosoft),
-		);
+	for (const authType of [
+		AccountAuthType.Oauth,
+		AccountAuthType.OauthMicrosoft,
+	]) {
+		it(`refuses a create of ${authType} as a 400 the caller can act on`, async () => {
+			const response = await refusalOf(() => assertNotOAuthCreate(authType));
 
-		assert.equal(response.statusCode, 400);
-		const body = JSON.parse(response.body) as {
-			code: string;
-			message: string;
-		};
-		assert.equal(body.code, "invalid_request");
-		assert.match(body.message, /OAuth connect flow/);
-	});
+			assert.equal(response.statusCode, 400);
+			const body = JSON.parse(response.body) as {
+				code: string;
+				message: string;
+			};
+			assert.equal(body.code, "invalid_request");
+			assert.match(body.message, /OAuth connect flow/);
+		});
+	}
 
 	it("refuses a password create with no password as a 400", async () => {
 		const response = await refusalOf(() =>

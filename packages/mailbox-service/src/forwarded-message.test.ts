@@ -123,6 +123,22 @@ describe("a forwarded message/rfc822 part", () => {
 		});
 	}
 
+	it("is stored with its parts empty when it cannot be parsed itself", async () => {
+		const source = FIXTURE.replace(
+			"From: carol@example.com",
+			`X-Long: ${"a".repeat(2 ** 20)}\r\nFrom: carol@example.com`,
+		);
+
+		const content = await storedContent(source, "attachment");
+
+		assert.match(content.get("1") ?? "", /Forwarding the message below/);
+		assert.ok(
+			content.get("2")?.trimEnd().endsWith(forwardedSource().trimEnd()),
+		);
+		assert.equal(content.get("2.1"), "");
+		assert.equal(content.get("2.2"), "");
+	});
+
 	it("stores the parts of a message forwarded inside another one", async () => {
 		const structure: MimeNode = {
 			type: "message/rfc822",

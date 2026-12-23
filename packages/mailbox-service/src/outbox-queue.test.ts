@@ -95,6 +95,7 @@ const createHarness = (
 				return held.find((item) => item.state !== "Stored");
 			},
 		} as unknown as OutboxAttachmentService,
+		outboxSchedulingPartService: { find: async () => null },
 		accountService: {
 			get: async () => ({ syncedServices }),
 		} as unknown as IAccountRepository,

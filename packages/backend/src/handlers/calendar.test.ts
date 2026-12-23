@@ -3,6 +3,7 @@ import { after, before, describe, it } from "node:test";
 import {
 	type CalendarFeedFetcher,
 	prepareCalendarObject,
+	refreshCalendarSubscription,
 } from "@remit/calendar-service";
 import type {
 	CalendarCollectionItem,
@@ -1020,6 +1021,74 @@ describe("a subscribed calendar", () => {
 		);
 		assert.equal(created.error.message.includes("private-0ddba11"), false);
 		assert.deepEqual(await account.collections(), []);
+	});
+
+	it("is not created from a feed larger than the host takes", async () => {
+		const account = anAccount();
+
+		const created = await createCalendarFor(
+			account.deps(),
+			account.accountConfigId,
+			{ urlSegment: "harbour", displayName: "H", subscriptionUrl: FEED_URL },
+			serving(feedOf(FERRY).padEnd(150_000)),
+			1_000,
+			0.1 * 1024 * 1024,
+		);
+
+		assert.ok(!created.ok);
+		assert.equal(
+			created.error.message,
+			"the calendar was not created: the feed is larger than 0.1 MB",
+		);
+		assert.deepEqual(await account.collections(), []);
+	});
+
+	it("is created when a refresh takes its events over halfway", async () => {
+		const account = anAccount();
+		const deps = account.eventDeps();
+		const { calendarStore } = deps;
+		const long = Array.from({ length: 40 }, (_, index) =>
+			LOCKS.map((line) =>
+				line
+					.replace("UID:", `UID:${index}-`)
+					.replace("SUMMARY:", `DESCRIPTION:${"text ".repeat(12_000)}\r\n$&`),
+			),
+		);
+		let commits = 0;
+		const created = await createCalendarFor(
+			{
+				...deps,
+				calendarStore: {
+					repos: calendarStore.repos,
+					commit: async (writes) => {
+						const report = await calendarStore.commit(writes);
+						commits += 1;
+						if (commits === 1) {
+							const [halfway] = await account.collections();
+							await refreshCalendarSubscription(
+								calendarStore,
+								halfway,
+								2_000,
+								serving(feedOf(FERRY)),
+							);
+						}
+						return report;
+					},
+				},
+			},
+			account.accountConfigId,
+			{ urlSegment: "harbour", displayName: "H", subscriptionUrl: FEED_URL },
+			serving(feedOf(...long)),
+			1_000,
+		);
+
+		assert.ok(created.ok);
+		assert.equal(commits, 1);
+		assert.equal(created.value.subscriptionCheckedAt, 2_000);
+		assert.deepEqual(
+			(await account.objects()).map((object) => object.summary),
+			["Ferry crossing"],
+		);
 	});
 
 	it("refuses an address that is not a web address", async () => {

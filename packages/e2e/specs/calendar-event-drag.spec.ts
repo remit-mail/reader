@@ -11,7 +11,7 @@ import {
 	deleteEventsByPrefix,
 	weekDay,
 } from "../src/calendar.js";
-import { drag, slotPoint } from "../src/calendar-grid.js";
+import { drag, eventBlock, HOUR, slotPoint } from "../src/calendar-grid.js";
 import { expect, test } from "../src/fixtures.js";
 
 test.use({
@@ -23,8 +23,9 @@ test.use({
 const PREFIX = "e2e drag";
 const MEETING = `${PREFIX} meeting`;
 const week = `/calendar/week/${weekDay(0)}`;
-const chip = (page: Page) =>
-	page.locator("[data-event-id]", { hasText: MEETING }).first();
+const chip = (page: Page) => eventBlock(page, MEETING);
+const announced = (page: Page) =>
+	page.locator('[data-slot="event-calendar-announcer"]');
 
 const cleanUp = () => deleteEventsByPrefix(PREFIX);
 test.beforeEach(async ({ api }) => {
@@ -69,11 +70,9 @@ test("a dragged event moves to another day and time and is saved there", async (
 	const target = await slotPoint(page, 3, 6 * 60);
 	const box = await chip(page).boundingBox();
 	if (!box) throw new Error(`no chip ${MEETING}`);
-	const from = { x: box.x + box.width / 2, y: box.y + 6 };
-	await drag(page, from, { x: target.x, y: from.y + 96 });
-	await expect(page.locator("[aria-live='polite']").first()).toContainText(
-		/Thursday .*08:00 to 09:00/,
-	);
+	const from = { x: box.x + box.width / 2, y: box.y + 10 };
+	await drag(page, from, { x: target.x, y: from.y + 2 * HOUR });
+	await expect(announced(page)).toHaveText(`${MEETING}, 08:00 - 09:00`);
 	await expect(page).toHaveURL(new RegExp(`${week}$`));
 	await storedAs(
 		api,
@@ -89,15 +88,13 @@ test("the bottom edge resizes the event in quarter hours", async ({
 	await page.goto(week);
 	await slotPoint(page, 1, 6 * 60);
 	const handle = chip(page).locator(
-		"xpath=following-sibling::*[@data-resize-handle]",
+		'[data-slot="event-calendar-resize-handle"][data-edge="end"]',
 	);
 	const box = await handle.boundingBox();
 	if (!box) throw new Error("no resize handle");
 	const from = { x: box.x + box.width / 2, y: box.y + box.height / 2 };
-	await drag(page, from, { x: from.x, y: from.y + 36 });
-	await expect(page.locator("[aria-live='polite']").first()).toContainText(
-		"06:00 to 07:45",
-	);
+	await drag(page, from, { x: from.x, y: from.y + 0.75 * HOUR });
+	await expect(announced(page)).toHaveText(`${MEETING}, 06:00 - 07:45`);
 	await storedAs(
 		api,
 		amsterdam(weekDay(1), "06:00"),

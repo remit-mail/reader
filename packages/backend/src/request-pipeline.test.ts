@@ -12,6 +12,7 @@ import type {
 	APIGatewayProxyResult,
 	Context,
 } from "aws-lambda";
+import { api } from "./api.js";
 import { handleApiEvent } from "./index.js";
 
 const SUB = "cognito-sub-pipeline";
@@ -44,6 +45,30 @@ describe("a path the spec does not route", () => {
 			code: "not_found",
 			message: "Not found",
 		});
+	});
+});
+
+describe("an operation the spec has and no handler serves yet", () => {
+	it("answers 501", async () => {
+		const response = await send("GET", "/calendar-changes");
+
+		assert.equal(response.statusCode, 501);
+	});
+
+	// `/accounts/oauth/{provider}` also matches Microsoft's own paths.
+	it("leaves Microsoft's sign-in with its own handler", () => {
+		for (const [method, step, operationId] of [
+			["POST", "start", "MicrosoftOAuthOperations_microsoftOAuthStart"],
+			["GET", "callback", "MicrosoftOAuthOperations_microsoftOAuthCallback"],
+		]) {
+			const matched = api.matchOperation({
+				method,
+				path: `/accounts/oauth/microsoft/${step}`,
+				headers: {},
+			});
+
+			assert.equal(matched?.operationId, operationId);
+		}
 	});
 });
 

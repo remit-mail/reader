@@ -627,7 +627,7 @@ namespace RemitApi {
       @body input: UpdateCalendarInput,
     ): CalendarResponse | ValidationError | NotFoundError | UnauthorizedError;
 
-    @doc("Delete a calendar collection and every event in it. Refused with 400 for the account's default collection: it is the one place an accepted invitation or a first event can land, and an account with no calendar has nowhere to put an event.")
+    @doc("Delete a calendar collection and every event in it. Refused with 400 `connected_calendar` for a connected one, which is turned off instead, and with 400 for the account's default collection: it is the one place an accepted invitation or a first event can land, and an account with no calendar has nowhere to put an event.")
     @extension("x-amazon-apigateway-integration", APIGatewayIntegration)
     @delete
     op deleteCalendar(@path calendarId: UUID):
@@ -751,7 +751,7 @@ namespace RemitApi {
       | NotFoundError
       | UnauthorizedError;
 
-    @doc("Create an event. The server builds the VEVENT and writes it through the single calendar write path — the same one an accepted invitation and a later CalDAV PUT go through — so the object, its expanded occurrences and the collection's sync sequence land together or not at all. Refused with 400 `read_only_calendar` for a `Subscribed` collection, whose events belong to the feed.")
+    @doc("Create an event. The server builds the VEVENT and writes it through the single calendar write path — the same one an accepted invitation and a later CalDAV PUT go through — so the object, its expanded occurrences and the collection's sync sequence land together or not at all. Refused with 400 `read_only_calendar` for a `Subscribed` collection, whose events belong to the feed, and for a connected calendar the person can only read or that is turned off.")
     @extension("x-amazon-apigateway-integration", APIGatewayIntegration)
     @post
     op createCalendarEvent(@body input: CreateCalendarEventInput):
@@ -792,6 +792,12 @@ namespace RemitApi {
       `If-Match` makes the write conditional on the etag the caller read. A
       mismatch is 412: somebody replaced the resource in between, and applying
       this patch would discard their change without either of them seeing it.
+      
+      In a connected calendar the event answers with `change.state` `Pending`
+      until the provider has the edit. An edit that has to wait for another open
+      change of the event is refused with 409 `change_open`, `Following` with
+      400 `scope_not_supported`, and any edit of a calendar the person can only
+      read, or that is turned off, with 400 `read_only_calendar`.
       """)
     @extension("x-amazon-apigateway-integration", APIGatewayIntegration)
     @patch(#{ implicitOptionality: true })
@@ -818,6 +824,7 @@ namespace RemitApi {
       | CalendarEventResponse
       | ValidationError
       | NotFoundError
+      | ConflictError
       | PreconditionFailedError
       | UnauthorizedError;
 
@@ -829,7 +836,10 @@ namespace RemitApi {
       
       Same refusals and the same `If-Match` precondition as the update.
       An event in a `Subscribed` collection is refused with 400
-      `read_only_calendar`, here and on the update.
+      `read_only_calendar`, here and on the update. So is one in a connected
+      calendar that the person can only read, or that is turned off. There, one
+      that has to wait for another open change of the event is refused with 409
+      `change_open`; deleting the whole event never waits.
       
       Answers 200 with the cancellations it queued: one per guest when the
       reader organizes the event, none otherwise.
@@ -857,7 +867,33 @@ namespace RemitApi {
       | CalendarEventDeleteResponse
       | ValidationError
       | NotFoundError
+      | ConflictError
       | PreconditionFailedError
+      | UnauthorizedError;
+  }
+
+  @route("/calendar-changes")
+  namespace CalendarChangeOperations {
+    @doc("List every change in a connected calendar that waits for the person. A change that only waits for the provider is on its event.")
+    @extension("x-amazon-apigateway-integration", APIGatewayIntegration)
+    @get
+    op listOpenCalendarChanges(): OpenCalendarChangeList | UnauthorizedError;
+  }
+
+  @route("/calendar-events/{calendarObjectId}/change")
+  namespace CalendarEventChangeOperations {
+    @doc("Answer a change that waits for the person. `Mine` sends the person's version again, and `Theirs` drops it. Answers 204 when no event is left, and 409 `change_replaced` when the open change of the event is no longer the one in `changeId`.")
+    @extension("x-amazon-apigateway-integration", APIGatewayIntegration)
+    @post
+    op resolveCalendarChange(
+      @path calendarObjectId: UUID,
+      @body input: ResolveCalendarChangeInput,
+    ):
+      | CalendarEventResponse
+      | CalendarNoContent
+      | ValidationError
+      | NotFoundError
+      | ConflictError
       | UnauthorizedError;
   }
 
@@ -1125,6 +1161,76 @@ namespace RemitApi {
       @statusCode statusCode: 302;
       @header Location: string;
     };
+  }
+
+  // ============================================
+  // Sign-in with any provider (issue #1817)
+  // ============================================
+
+  model OAuthStartRequest {
+    @doc("Address to fill in on the provider's page.")
+    email?: string;
+
+    @doc("The full set the account should sync after this. Defaults to `Mail`.")
+    @minItems(1)
+    services?: AccountService[];
+
+    @doc("The account to add the sign-in to. Another mailbox is refused.")
+    accountId?: UUID;
+  }
+
+  model OAuthStartResponse {
+    @doc("The provider's page to send the browser to.")
+    authorizationUrl: string;
+  }
+
+  @route("/accounts/oauth/{provider}")
+  namespace OAuthOperations {
+    @doc("Start a sign-in with a provider: for a new account, for adding a service, or for signing in again. Answers 404 for a provider this instance has no client for, and 400 `service_not_offered` for a service the operator's client doesn't offer.")
+    @extension("x-amazon-apigateway-integration", APIGatewayIntegration)
+    @post
+    @route("/start")
+    op oauthStart(@path provider: String64, @body input: OAuthStartRequest):
+      | OAuthStartResponse
+      | ValidationError
+      | NotFoundError
+      | UnauthorizedError;
+
+    // The local gateway asks a token on every route that `PUBLIC_ROUTES` in
+    // packages/apisix/src/route-table.ts leaves out. The exact callback path of
+    // a provider goes into that list together with its handler.
+    @doc("Where the provider sends the browser back. It goes on to the account settings with `connected` or `oauthError` in the query. Unauthenticated on purpose: the browser arrives without a session token, and the signed `state` is what protects it.")
+    @extension("x-amazon-apigateway-integration", APIGatewayIntegration)
+    @useAuth(NoAuth)
+    @get
+    @route("/callback")
+    op oauthCallback(
+      @path provider: String64,
+
+      @query(#{ explode: true })
+      code?: string,
+
+      @query(#{ explode: true })
+      state?: string,
+
+      @query(#{ explode: true })
+      error?: string,
+    ): {
+      @statusCode statusCode: 302;
+      @header Location: string;
+    };
+  }
+
+  @route("/accounts/{accountId}/sign-in")
+  namespace AccountSignInOperations {
+    @doc("Take the sign-in off an account whose mail uses an app password. Its connected calendars go from here, and nothing changes at the provider. Answers 400 `mail_needs_sign_in` when the mail itself uses the sign-in: then removing the account is the way.")
+    @extension("x-amazon-apigateway-integration", APIGatewayIntegration)
+    @delete
+    op disconnectSignIn(@path accountId: UUID):
+      | AccountResponse
+      | ValidationError
+      | NotFoundError
+      | UnauthorizedError;
   }
 
   @route("/accounts/{accountId}")
@@ -1717,6 +1823,9 @@ namespace RemitApi {
       400 when the suggestion is not one that can be accepted — already
       answered otherwise, dismissed or superseded — when a `Cancel` suggestion
       is answered `Tentative`, or when its iCalendar will not parse.
+      
+      409 `change_open` when the answer has to wait for an open change of the
+      event in a connected calendar.
       """)
     @extension("x-amazon-apigateway-integration", APIGatewayIntegration)
     @post
@@ -1728,9 +1837,10 @@ namespace RemitApi {
       | CalendarSuggestionResponse
       | ValidationError
       | NotFoundError
+      | ConflictError
       | UnauthorizedError;
 
-    @doc("Say no. Writes no calendar object and sends no reply to the organizer. Idempotent; 400 when the suggestion was already accepted, since a resource exists and declining would not remove it.")
+    @doc("Say no. Writes no calendar object and sends no reply to the organizer. Idempotent; 400 when the suggestion was already accepted, since a resource exists and declining would not remove it, and 409 `change_open` when the answer has to wait for an open change of the event in a connected calendar.")
     @extension("x-amazon-apigateway-integration", APIGatewayIntegration)
     @post
     @route("/decline")
@@ -1738,6 +1848,7 @@ namespace RemitApi {
       | CalendarSuggestionResponse
       | ValidationError
       | NotFoundError
+      | ConflictError
       | UnauthorizedError;
 
     @doc("Wave the card away. Writes no calendar object. With `muteSender`, also writes a standing `Filter` rule on the message's sender so their invitations stop being offered. Idempotent; 400 when the suggestion was already accepted.")
@@ -1770,6 +1881,9 @@ namespace RemitApi {
       400 when the suggestion is `Superseded`, which a later revision retired,
       a `Cancel`, whose answer rewrote an event it cannot restore, or its
       `answerOvertakenBy` is `Cancellation`, because a cancellation is terminal.
+      
+      409 `change_open` when taking the answer back has to wait for an open
+      change of the event in a connected calendar.
       """)
     @extension("x-amazon-apigateway-integration", APIGatewayIntegration)
     @post
@@ -1778,6 +1892,7 @@ namespace RemitApi {
       | CalendarSuggestionResponse
       | ValidationError
       | NotFoundError
+      | ConflictError
       | UnauthorizedError;
   }
 }

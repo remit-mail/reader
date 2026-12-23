@@ -1,5 +1,8 @@
 import "@typespec/http";
 
+import "../enums/CalendarChangeChoice.tsp";
+import "../enums/CalendarChangeKind.tsp";
+import "../enums/CalendarChangeState.tsp";
 import "../enums/CalendarColor.tsp";
 import "../enums/CalendarEventStatus.tsp";
 import "../enums/CalendarTransparency.tsp";
@@ -54,7 +57,7 @@ model UpdateCalendarInput is Update<CalendarCollection>;
 
 @doc("A calendar collection as the API returns it.")
 model CalendarResponse {
-  ...CalendarCollection;
+  ...OmitProperties<CalendarCollection, "syncCursor">;
 }
 
 @doc("Every calendar collection of the caller's account config, url segment first. Unpaginated: an account holds a handful of calendars, and a page boundary in a sidebar is a bug waiting to happen.")
@@ -68,6 +71,55 @@ model RefreshCalendarsResponse {
 
   @doc("When it was asked, in Unix milliseconds. A subscribed collection has been read for this call once its `subscriptionCheckedAt` is at or past it, and holds new events only if its `syncSequence` went up.")
   requestedAt: int64;
+}
+
+// ============================================
+// Changes in a connected calendar (issue #1817)
+// ============================================
+
+@doc("A change a person made in a connected calendar that the provider doesn't have yet.")
+model CalendarEventChange {
+  @doc("New on every edit. Goes back in `ResolveCalendarChangeInput`, so an answer can't land on a later edit.")
+  changeId: UUID;
+
+  @doc("The date that changed. Empty for a single event or a whole series.")
+  recurrenceId: String64;
+
+  kind: CalendarChangeKind;
+  state: CalendarChangeState;
+
+  @doc("Why it didn't land, in words a person can read. Empty while it waits for the provider.")
+  reason: String512;
+
+  @doc("The person's version, to show beside the provider's. Only on a single event.")
+  icalData?: string;
+}
+
+@doc("A change that waits for the person.")
+model OpenCalendarChange {
+  calendarObjectId: UUID;
+  calendarId: UUID;
+
+  @doc("SUMMARY of the event")
+  summary: String512;
+
+  @doc("When the event starts, as an ISO 8601 date-time with zone offset.")
+  start: String64;
+
+  change: CalendarEventChange;
+}
+
+@doc("Every change that waits for the person, over all their calendars.")
+model OpenCalendarChangeList {
+  items: OpenCalendarChange[];
+}
+
+@doc("The person's answer to a change that waits for the person.")
+model ResolveCalendarChangeInput {
+  @doc("The change the person answers, as `CalendarEventChange.changeId`.")
+  changeId: UUID;
+
+  keep: CalendarChangeChoice;
 }
 
 // ============================================
@@ -123,6 +175,9 @@ model CalendarEventInstance {
 
   @doc("Where the reader stands on this occurrence. Only the reader's own answer: the guest list is on `getCalendarEvent`.")
   participation: CalendarParticipation;
+
+  @doc("The open change that touches this occurrence. Absent when the provider has everything.")
+  change?: CalendarEventChange;
 }
 
 @doc("""
@@ -200,6 +255,9 @@ model CalendarEventResponse {
 
   @doc("The scheduling messages about this event still in the outbox. A write answers with the ones it queued; a read with every one not yet sent and filed.")
   sends: CalendarSchedulingSend[];
+
+  @doc("The open change of this event. Absent when the provider has everything.")
+  change?: CalendarEventChange;
 }
 
 @doc("What deleting an event sent: one cancellation per guest when the reader organizes it, nothing otherwise.")

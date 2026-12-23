@@ -3,6 +3,7 @@ import type { QueueName } from "../service/queues.js";
 import type {
 	OperationHandler,
 	OperationIds,
+	PendingOperationIds,
 	PublicOperationHandler,
 	PublicOperationIds,
 } from "../types.js";
@@ -111,11 +112,14 @@ export const handlers = {
 	...MessageCalendarSuggestionOperations,
 	...CalendarSuggestionActionOperations,
 } satisfies Record<
-	Exclude<OperationIds, PublicOperationIds>,
+	Exclude<OperationIds, PublicOperationIds | PendingOperationIds>,
 	OperationHandler<OperationIds, QueueName>
 >;
 
 export const publicHandlers = {
 	MicrosoftOAuthOperations_microsoftOAuthCallback: microsoftOAuthCallback,
 	CalendarFeedOperations_getCalendarFeedIcal: getCalendarFeedIcal,
-} satisfies Record<PublicOperationIds, PublicOperationHandler<QueueName>>;
+} satisfies Record<
+	Exclude<PublicOperationIds, PendingOperationIds>,
+	PublicOperationHandler<QueueName>
+>;

@@ -1,7 +1,5 @@
 import { AccountService } from "@remit/domain-enums";
-
-export type AccountServiceName =
-	(typeof AccountService)[keyof typeof AccountService];
+import type { AccountServiceName } from "./provider.js";
 
 const GRAPH_RESOURCE = "https://graph.microsoft.com/";
 

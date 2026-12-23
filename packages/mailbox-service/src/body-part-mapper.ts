@@ -43,6 +43,7 @@
 /// <reference path="./types/mailparser-augment.d.ts" />
 
 import { Buffer } from "node:buffer";
+import { inspect } from "node:util";
 import type { BodyPartItem } from "@remit/data-ports";
 import { ROOT_PART_PATH } from "@remit/data-ports/id";
 import {
@@ -271,7 +272,7 @@ const pathOf = ({ partId }: Attachment): string => partId ?? ROOT_PART_PATH;
  */
 export const mapBodyPartsToContent = (
 	bodyParts: readonly MapperInput[],
-	parsed: ParsedMail,
+	parsed: Pick<ParsedMail, "text" | "html" | "attachments">,
 	context: MapperContext = {},
 ): BodyPartContentPair[] => {
 	const pairs: BodyPartContentPair[] = [];
@@ -345,6 +346,9 @@ const parsePartSource = (source: Buffer): Promise<ParsedMail> =>
  * paired against that parse, with their paths rebased so `<messagePath>.0` is the
  * forwarded message's root — the shape `walkMimeStructure` stores.
  *
+ * A forwarded message that cannot be parsed keeps its own bytes, and the parts
+ * inside it get none.
+ *
  * Yields the parts of one message at a time, so a caller holds no more than that.
  */
 export async function* mapMessagePartsToContent(
@@ -355,10 +359,20 @@ export async function* mapMessagePartsToContent(
 	const unread = [{ prefix: "", parts: bodyParts, source }];
 	for (let message = unread.pop(); message; message = unread.pop()) {
 		const { prefix, parts } = message;
-		const pairs = mapBodyPartsToContent(
-			ownParts(parts),
-			await parsePartSource(message.source),
-			context,
+		const pairs = await parsePartSource(message.source).then(
+			(parsed) => mapBodyPartsToContent(ownParts(parts), parsed, context),
+			(error: unknown) => {
+				if (prefix === "") throw error;
+				context.logger?.warn(
+					{
+						messageId: context.messageId,
+						partPath: prefix.slice(0, -1),
+						error: inspect(error),
+					},
+					"body-part-mapper: forwarded message cannot be parsed; its parts are stored empty",
+				);
+				return mapBodyPartsToContent(ownParts(parts), { attachments: [] });
+			},
 		);
 		for (const { partPath } of outermostMessages(parts)) {
 			const raw = pairs.find((pair) => pair.partPath === partPath);

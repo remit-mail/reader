@@ -8,6 +8,7 @@ import "../enums/CalendarSuggestionSource.tsp";
 import "../enums/CalendarSuggestionState.tsp";
 import "../enums/ZoneCertainty.tsp";
 import "../scalars/string.tsp";
+import "./CalendarApi.tsp";
 
 namespace RemitImap;
 
@@ -206,4 +207,10 @@ model CalendarSuggestionResponse {
 
   @doc("Whether an answered cancellation holds the event this answer wrote. `Cancellation` means `reopen` answers 400.")
   answerOvertakenBy: CalendarAnswerOvertaken;
+
+  @doc("The connected calendar that takes the answer. Absent when the answer goes by mail.")
+  answersIn?: UUID;
+
+  @doc("The open change that carries the answer. Absent when the provider has everything.")
+  change?: CalendarEventChange;
 }

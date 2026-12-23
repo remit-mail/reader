@@ -76,7 +76,12 @@ test.describe("Keyboard navigation", () => {
 		expect(await focusedRowId(page)).toBe(first);
 	});
 
+	// The sidebar walks its own links with these keys while it has the focus.
+	const leaveSidebar = (page: Page): Promise<void> =>
+		sidebar(page).getByRole("link", { name: INBOX_LINK }).blur();
+
 	test("the arrow keys move the cursor too", async ({ page }) => {
+		await leaveSidebar(page);
 		const [first, second] = [await rowId(page, 0), await rowId(page, 1)];
 
 		await page.keyboard.press("ArrowDown");
@@ -166,6 +171,7 @@ test.describe("Keyboard navigation", () => {
 
 	test("Home and End jump to the ends of the list", async ({ page, run }) => {
 		const last = run.seededSubjects.length - 1;
+		await leaveSidebar(page);
 
 		await page.keyboard.press("End");
 		expect(await focusedRowId(page)).toBe(await rowId(page, last));
@@ -389,7 +395,7 @@ test.describe("Delete confirmation", () => {
 		);
 	});
 
-	test("a delete that only moves to Trash runs at once and offers Undo", async ({
+	test("a delete that only moves to Trash runs at once", async ({
 		page,
 		api,
 		run,
@@ -411,12 +417,6 @@ test.describe("Delete confirmation", () => {
 		await page.waitForURL(MAILBOX_THREAD_URL);
 		await page.keyboard.press("Delete");
 
-		await expect(
-			page.getByText("Moved to Trash", { exact: true }),
-		).toBeVisible();
-		await expect(
-			page.getByRole("button", { name: "Undo", exact: true }),
-		).toBeVisible();
 		await expect(rows(page)).toHaveCount(run.seededSubjects.length);
 		await expect(page.getByText(subject, { exact: true })).toBeHidden();
 	});

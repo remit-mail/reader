@@ -33,6 +33,11 @@ describe("removeQuotedContent", () => {
 		assert.strictEqual(removeQuotedContent(text), "Hello");
 	});
 
+	it("keeps a line that names no receiver after the date", () => {
+		const text = "Hello\nFrom: John To: Jane Sent: Today\nMore";
+		assert.strictEqual(removeQuotedContent(text), text);
+	});
+
 	it("returns full text when no quote markers", () => {
 		const text = "Hello\nWorld\nNo quotes here";
 		assert.strictEqual(removeQuotedContent(text), text);

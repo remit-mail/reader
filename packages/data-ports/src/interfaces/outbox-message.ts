@@ -32,6 +32,15 @@ export const isSentCopyFiled = (
 ): boolean =>
 	message.appendedUid > 0 || message.appendedUid === APPENDED_UID_UNREPORTED;
 
+export interface OutboxMessageMove
+	extends Pick<
+		OutboxMessageItem,
+		"outboxMessageId" | "accountId" | "fromAddress" | "messageIdValue"
+	> {
+	/** Every file the message was seen to hold. A key is where a kept one is now; the rest are dropped. */
+	files: readonly { outboxAttachmentId: string; storageKey?: string }[];
+}
+
 export interface IOutboxMessageRepository {
 	/**
 	 * With a scheduling part, the message and its part are one write: a queued
@@ -115,4 +124,20 @@ export interface IOutboxMessageRepository {
 		options?: { limit?: number; continuationToken?: string },
 	): Promise<ResultList<OutboxMessageItem>>;
 	listQueued(accountId: string): Promise<OutboxMessageItem[]>;
+	/**
+	 * Give a draft to another account, under a new id, with `input` and the rows
+	 * of its files in the same write. An id belongs to one account for good:
+	 * storage keys and open apps hold it.
+	 *
+	 * Answers `null` and changes nothing when the draft was handed to a send, now
+	 * or ever, or has a file that is not in `move.files`. Whatever ends a send
+	 * without delivering leaves `lastError`, and an edit does not clear it, so a
+	 * draft without one never had a send job.
+	 */
+	moveToAccount(
+		accountConfigId: string,
+		outboxMessageId: string,
+		move: OutboxMessageMove,
+		input: UpdateOutboxMessageInput,
+	): Promise<OutboxMessageItem | null>;
 }
