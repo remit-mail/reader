@@ -15,6 +15,7 @@ import { silentLog } from "@remit/mailbox-service/test-helpers/test-store";
 import { MCP_READ_SCOPE, MCP_RULES_SCOPE } from "./auth/scopes.js";
 import type { McpDeps } from "./deps.js";
 import { createMcpHandler, type McpRequestHandler } from "./server.js";
+import { testApi } from "./test-rule-deps.js";
 
 const USER_ID = "folder-user";
 const OTHER_USER_ID = "folder-other-user";
@@ -84,7 +85,7 @@ beforeEach(async () => {
 	const { client } = mine;
 	deps = {
 		apiConfig: undefined as never,
-		calendarClient: () => undefined as never,
+		calendarClient: testApi(client),
 		client,
 		logger: silentLog,
 		operatorClient: () => undefined as never,

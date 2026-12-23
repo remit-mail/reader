@@ -124,7 +124,10 @@ before(async () => {
 	);
 	handler = createMcpHandler(
 		{ userId: callerId, scopes: [MCP_OPERATOR_SCOPE] },
-		{ operatorClient: () => operatorClient } as unknown as McpDeps,
+		{
+			calendarClient: () => createClient(),
+			operatorClient: () => operatorClient,
+		} as unknown as McpDeps,
 		true,
 	);
 });
@@ -180,7 +183,10 @@ describe("the operator tools over sqlite dependencies", () => {
 		});
 		const mapped = createMcpHandler(
 			{ userId: callerId, scopes: [MCP_OPERATOR_SCOPE] },
-			{ operatorClient: () => client } as unknown as McpDeps,
+			{
+				calendarClient: () => createClient(),
+				operatorClient: () => client,
+			} as unknown as McpDeps,
 			true,
 		);
 		const call = (name: string, args: Record<string, unknown> = {}) =>

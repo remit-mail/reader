@@ -17,6 +17,7 @@ import { MCP_ACTIONS_SCOPE, MCP_RULES_SCOPE } from "./auth/scopes.js";
 import type { McpDeps } from "./deps.js";
 import { createMcpHandler } from "./server.js";
 import { callTool } from "./test-call-tool.js";
+import { testApi } from "./test-rule-deps.js";
 
 const ORIGIN = "https://mail.example.com";
 
@@ -49,7 +50,7 @@ beforeEach(async () => {
 	const { client, queue } = mine;
 	deps = {
 		apiConfig: { publicOrigin: ORIGIN } as never,
-		calendarClient: () => undefined as never,
+		calendarClient: testApi(client),
 		client: {
 			...client,
 			messageMove: new MessageMoveService({

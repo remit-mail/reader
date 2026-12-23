@@ -21,6 +21,14 @@ taking shape, so this is a stub — expect it to grow.
     does that, put `@harmlessWhen` on the field.
   - `@unixTime` on a time that is a number, or a person sees the number.
 
+  Four more shape the assistant's tool. `@toolDescription` is its text, when the
+  `@doc` says things only a developer needs. `@toolOpenWorld(true)` says that it
+  reaches a server outside this install, such as a guest's mailbox.
+  `@toolInputName` gives a header an argument name an assistant can write.
+  `@toolIdempotent` says whether a second call changes anything, when the HTTP
+  method says otherwise. A tool that is its operation and nothing more is listed
+  in `packages/mcp-server/src/contract-tools.ts`; the rest is written by hand.
+
   `@notTool` with the reason keeps an operation off both the assistant and the
   command line. When a tool that does the same is called something else than the
   operation in snake case, `@toolName` says what.

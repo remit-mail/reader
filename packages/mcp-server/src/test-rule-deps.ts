@@ -1,5 +1,6 @@
 import { setTimeout as sleep } from "node:timers/promises";
 import { createClient } from "@remit/api-http-client/client/index.js";
+import type { ApiConfig } from "@remit/backend/serve";
 import type { RecordingQueue } from "@remit/data-ports/recording-queue";
 import {
 	type BodyPartMaterializer,
@@ -14,6 +15,33 @@ import {
 } from "@remit/mailbox-service/test-helpers/test-store";
 import type { StorageService } from "@remit/storage-service";
 import type { McpDeps } from "./deps.js";
+import { createCalendarClient } from "./local-api-client.js";
+
+const ORIGIN = "https://reader.remit.test";
+
+const apiConfig: ApiConfig = {
+	auth: {
+		mode: "BetterAuthJwt",
+		contentSigningSecret: "test-content-secret",
+		signIn: "Enabled",
+		selfSignUp: "Disabled",
+	},
+	corsAllowedOrigins: [],
+	publicOrigin: ORIGIN,
+	contentDeliveryDomain: ORIGIN,
+	msOAuth: { mode: "Disabled" },
+	selfUpdate: "Disabled",
+	updateControlDir: "/tmp/unused",
+	commit: "test",
+	textMemoryBytes: 1024 * 1024,
+	responseValidation: "Skip",
+};
+
+/** The real API over a test store, which the contract tools call. */
+export const testApi =
+	(client: McpDeps["client"]): McpDeps["calendarClient"] =>
+	(userId) =>
+		createCalendarClient(ORIGIN, apiConfig, client, userId);
 
 export const ruleDeps = (
 	client: McpDeps["client"],
@@ -21,7 +49,7 @@ export const ruleDeps = (
 	McpDeps,
 	"calendarClient" | "client" | "folders" | "moves" | "operatorClient"
 > => ({
-	calendarClient: () => createClient(),
+	calendarClient: testApi(client),
 	client,
 	folders: {
 		settleTimeoutMs: 100,
