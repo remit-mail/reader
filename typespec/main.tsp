@@ -456,6 +456,7 @@ namespace RemitApi {
       @doc("Permanently delete the mail in the folder with it. Default: false")
       @query(#{ explode: true })
       @harmlessWhen(false)
+      @needsPerson
       permanent?: boolean = false,
     ):
       | NoContent

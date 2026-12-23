@@ -215,7 +215,7 @@ it("stays signed in until somebody disconnects it, and then says so", async () =
 		]) {
 			const erased = await remit([...command, "--permanent", ...yes]);
 			assert.equal(erased.code, 2);
-			assert.match(erased.stderr, /a person has to say yes in a terminal/);
+			assert.match(erased.stderr, /A person has to confirm it in a terminal/);
 		}
 	}
 

@@ -21,9 +21,6 @@ A script can use a token of its own, which `remit login --print` prints:
   REMIT_TOKEN   The token to use, instead of the sign-in on this computer
   REMIT_SERVER  The address of the server that the token is for";
 
-/// The field of the contract that erases mail for good.
-const PERMANENT: &str = "permanent";
-
 const CERTIFICATE: &str = "\
 A server of your own signs its own certificate, unless you chose another way.
 This computer has to trust it once, as your browser does:
@@ -86,33 +83,7 @@ fn command() -> Command {
         .subcommand_required(true)
         .arg_required_else_help(true)
         .subcommands(own_commands())
-        .subcommands(api::cli::subcommands().into_iter().map(without_yes))
-}
-
-/// Leaves `--yes` out of the help of a command that can erase mail for good.
-fn without_yes(command: Command) -> Command {
-    let command = command.mut_subcommands(without_yes);
-    let can_erase = command.get_arguments().any(|own| own.get_id() == PERMANENT);
-    match can_erase {
-        true => command.mut_arg("yes", |yes| yes.hide(true)),
-        false => command,
-    }
-}
-
-fn can_erase(command: &api::cli::Command) -> bool {
-    let mut arguments = command.arguments.iter();
-    arguments.any(|own| own.name == PERMANENT)
-}
-
-fn needs_a_person(command: &api::cli::Command) -> Failure {
-    let name = command.name.join(" ");
-    Failure {
-        text: format!(
-            "{name} can erase mail for good, so a person has to say yes in a terminal, \
-             and --yes doesn't count. Nothing was sent."
-        ),
-        code: 2.into(),
-    }
+        .subcommands(api::cli::subcommands())
 }
 
 fn own_commands() -> [Command; 4] {
@@ -145,18 +116,9 @@ fn own_commands() -> [Command; 4] {
 
 fn run(matches: &ArgMatches) -> Result<(), Failure> {
     if let Some((command, arguments)) = api::cli::find(matches) {
-        if can_erase(command) && arguments.get_flag("yes") {
-            return Err(needs_a_person(command));
-        }
         let session = session()?.ok_or_else(not_signed_in)?;
         let client = Client::new(&session.api, Some(&session.token));
-        return wait(command.run(&client, arguments)).map_err(|error| match &error {
-            // Without a terminal it would say to add `--yes`.
-            Error::Invalid(reason) if can_erase(command) && reason.contains("--yes") => {
-                needs_a_person(command)
-            }
-            _ => session.explain(error),
-        });
+        return wait(command.run(&client, arguments)).map_err(|error| session.explain(error));
     }
     match matches.subcommand() {
         Some(("login", arguments)) => login(arguments),
@@ -350,14 +312,6 @@ fn completion(arguments: &ArgMatches) -> Result<(), Failure> {
 
 #[cfg(test)]
 mod tests {
-    #[test]
-    fn a_command_that_can_erase_mail_is_known_by_its_field() {
-        for name in [["messages", "delete"], ["folders", "delete"]] {
-            let mut commands = super::api::commands::COMMANDS.iter();
-            assert!(commands.any(|own| own.name == name && super::can_erase(own)));
-        }
-    }
-
     /// A new operation can get a name that is taken here.
     #[test]
     fn no_command_of_the_contract_has_a_name_from_here() {
