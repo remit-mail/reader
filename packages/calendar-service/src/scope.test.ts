@@ -937,6 +937,37 @@ describe("a series with dates that somebody added", () => {
 		);
 	});
 
+	it("keeps an added date taken out that the old rule gave as well", async () => {
+		assert.deepEqual(
+			await change(
+				daily(
+					"COUNT=3",
+					"RDATE;TZID=Europe/Amsterdam:20261014T090000",
+					"EXDATE;TZID=Europe/Amsterdam:20261014T090000",
+				),
+				All,
+				utc(13, 9),
+				{ ...move(13, 9), recurrenceRule: "FREQ=WEEKLY;COUNT=2" },
+			),
+			[["13 09:00", "20 09:00"]],
+		);
+	});
+
+	it("deletes one date of a second rule after the first has ended", async () => {
+		const write = await applyScopedDelete(
+			await read(daily("COUNT=2", "RRULE:FREQ=WEEKLY")),
+			"",
+			input(This, utc(20, 9)),
+		);
+
+		assert.ok(write.ok && write.value.kind === "Replace");
+		assert.deepEqual((await shown(write.value.icalData)).slice(0, 3), [
+			"13 09:00",
+			"14 09:00",
+			"27 09:00",
+		]);
+	});
+
 	it("takes out an added date in the hour the clock shows twice", async () => {
 		const write = await applyScopedDelete(
 			await read(daily("COUNT=2", "RDATE:20261025T003000Z")),

@@ -126,6 +126,10 @@ const removedFrom = (
 	series: SeriesClock,
 	collectionTimezone: string,
 ): ((date: Pick<SeriesDate, "time" | "isoUtc">) => boolean) => {
+	// The parser doesn't read the EXDATEs of an event that has nothing to repeat.
+	if (!master.hasProperty("rrule") && !master.hasProperty("rdate")) {
+		return () => false;
+	}
 	const instants = new Set<string>();
 	const days = new Set<string>();
 	for (const property of master.getAllProperties("exdate")) {
@@ -157,6 +161,12 @@ export interface SeriesDate {
 	removed: boolean;
 }
 
+/** One date with what the first rule goes on with. */
+interface ListedDate extends SeriesDate {
+	/** The first date the first rule gives from here on, `null` when it has ended. */
+	ruleDateFrom: ICAL.Time | null;
+}
+
 /**
  * Every date of a series once and in order, those taken out marked as such.
  *
@@ -167,7 +177,7 @@ export interface SeriesDate {
 export function* datesOf(
 	{ master, work }: ParsedCalendar,
 	collectionTimezone: string,
-): Generator<SeriesDate, undefined> {
+): Generator<ListedDate, undefined> {
 	const { startDate: start } = new ICAL.Event(master);
 	const series = { start, tzid: dtStartTzid(master) };
 	const isRemoved = removedFrom(master, series, collectionTimezone);
@@ -215,7 +225,7 @@ export function* datesOf(
 			.filter((head) => head != null)
 			.sort((left, right) => left.instantMs - right.instantMs);
 		if (!first) return;
-		yield first;
+		yield { ...first, ruleDateFrom: heads[0]?.time ?? null };
 		for (const [rule, head] of heads.entries()) {
 			if (head?.instantMs === first.instantMs) heads[rule] = nextOf(rule);
 		}

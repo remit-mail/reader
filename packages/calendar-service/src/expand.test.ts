@@ -252,6 +252,21 @@ describe("expandCalendar", () => {
 		);
 	});
 
+	it("ignores an EXDATE that can't be read when nothing repeats", async () => {
+		assert.deepEqual(
+			await startsOf(
+				"DTSTART:20260901T090000Z",
+				"EXDATE:harbour",
+				"END:VEVENT",
+				"BEGIN:VEVENT",
+				"UID:fixture@example.com",
+				"RECURRENCE-ID:20260902T090000Z",
+				"DTSTART:20260902T110000Z",
+			),
+			["2026-09-01T09:00:00Z", "2026-09-02T11:00:00Z"],
+		);
+	});
+
 	it("finds the first date after a long run of dates taken out", async () => {
 		const removed = Array.from({ length: 600 }, (_, index) =>
 			new Date(Date.UTC(2026, 8, 1 + index, 9))

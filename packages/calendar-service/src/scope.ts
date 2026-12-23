@@ -7,7 +7,6 @@ import {
 	datesOf,
 	occurrenceTimes,
 	overridesBySlot,
-	type SeriesDate,
 } from "./expand.js";
 import {
 	type ParsedCalendar,
@@ -143,52 +142,41 @@ export const findOccurrence = (
 	const targetUtc = toUtcIso(targetMs);
 
 	const overrideBySlot = overridesBySlot(calendar, collectionTimezone);
-	let found: SeriesDate | null = null;
 	let index = 0;
 	let ruleDatesBefore = 0;
 	let ruleDateBefore: ICAL.Time | null = null;
-	let ruleDateFrom: ICAL.Time | null = null;
 	for (const date of datesOf(calendar, collectionTimezone)) {
-		if (!found) {
-			if (date.instantMs > targetMs || index >= CALENDAR_WINDOW_MAX_STEPS)
-				break;
-			if (date.isoUtc === targetUtc && !date.removed) found = date;
-		}
-		if (found) {
-			if (date.rule !== 0) continue;
-			ruleDateFrom = date.time;
-			break;
+		if (date.instantMs > targetMs || index >= CALENDAR_WINDOW_MAX_STEPS) break;
+		if (date.isoUtc === targetUtc && !date.removed) {
+			const event = new ICAL.Event(calendar.master);
+			for (const override of calendar.overrides) {
+				event.relateException(override);
+			}
+			const override = overrideBySlot.get(targetUtc);
+			return {
+				ok: true,
+				value: {
+					slot: date.time,
+					slotUtc: targetUtc,
+					details: occurrenceTimes(
+						event,
+						date.time,
+						override,
+						durationOf(calendar.master),
+					),
+					index,
+					override: override ?? null,
+					added: date.rule < 0,
+					ruleDatesBefore,
+					ruleDateBefore,
+					ruleDateFrom: date.ruleDateFrom,
+				},
+			};
 		}
 		if (!date.removed) index += 1;
 		if (date.rule !== 0) continue;
 		ruleDatesBefore += 1;
 		ruleDateBefore = date.time;
-	}
-	const rule = { ruleDatesBefore, ruleDateBefore, ruleDateFrom };
-
-	if (found) {
-		const event = new ICAL.Event(calendar.master);
-		for (const override of calendar.overrides) {
-			event.relateException(override);
-		}
-		const override = overrideBySlot.get(targetUtc);
-		return {
-			ok: true,
-			value: {
-				...rule,
-				slot: found.time,
-				slotUtc: targetUtc,
-				details: occurrenceTimes(
-					event,
-					found.time,
-					override,
-					durationOf(calendar.master),
-				),
-				index,
-				override: override ?? null,
-				added: found.rule < 0,
-			},
-		};
 	}
 
 	// An override the rule never reaches is still an occurrence somebody can
@@ -199,13 +187,15 @@ export const findOccurrence = (
 		return {
 			ok: true,
 			value: {
-				...rule,
 				slot: strandedSlot.clone(),
 				slotUtc: targetUtc,
 				details: null,
 				index: -1,
 				override: stranded,
 				added: false,
+				ruleDatesBefore,
+				ruleDateBefore,
+				ruleDateFrom: null,
 			},
 		};
 	}
@@ -727,6 +717,7 @@ const followSlots = (
 		resolveTime(value, tzid, collectionTimezone).instantMs;
 
 	const exceptionInstants: number[] = [];
+	const addedInstants = new Set<number>();
 	for (const override of calendar.overrides) {
 		const property = override.getFirstProperty("recurrence-id");
 		const value = property?.getFirstValue();
@@ -738,9 +729,10 @@ const followSlots = (
 		for (const property of calendar.master.getAllProperties(name)) {
 			const tzid = tzidOf(property) || before.tzid;
 			for (const value of property.getValues()) {
-				if (value instanceof ICAL.Time) {
-					exceptionInstants.push(instantOf(value, tzid));
-				}
+				if (!(value instanceof ICAL.Time)) continue;
+				const instantMs = instantOf(value, tzid);
+				exceptionInstants.push(instantMs);
+				if (name === "rdate") addedInstants.add(instantMs);
 			}
 		}
 	}
@@ -786,7 +778,10 @@ const followSlots = (
 		return target;
 	};
 	const moved = (value: ICAL.Time, tzid: string): ICAL.Time => {
-		const index = indexByInstant.get(instantOf(value, tzid));
+		const instantMs = instantOf(value, tzid);
+		// An added date outlives the rule that gave it as well.
+		if (hasNewRule && addedInstants.has(instantMs)) return shifted(value, tzid);
+		const index = indexByInstant.get(instantMs);
 		const slot = index === undefined ? undefined : next[index];
 		return slot ? slot.time.clone() : shifted(value, tzid);
 	};
@@ -820,12 +815,9 @@ const followSlots = (
 			const tzid = tzidOf(property) || before.tzid;
 			calendar.master.removeProperty(property);
 			for (const value of values as ICAL.Time[]) {
-				// An added date outlives the rule that gave it as well.
-				const target =
-					name === "rdate" && hasNewRule
-						? shifted(value, tzid)
-						: moved(value, tzid);
-				calendar.master.addProperty(timeProperty(name, target, after.tzid));
+				calendar.master.addProperty(
+					timeProperty(name, moved(value, tzid), after.tzid),
+				);
 			}
 		}
 	}
