@@ -521,8 +521,12 @@ export class Calendar {
 		}
 		if (query.get("conferenceDataVersion") !== "1") {
 			covered.conferenceData = current.conferenceData;
-		} else if (covered.conferenceData?.createRequest) {
-			throw notCovered("conferenceData.createRequest");
+		} else {
+			// Google ignores a request that it already did.
+			const asked = covered.conferenceData?.createRequest;
+			if (asked && !same(asked, current.conferenceData?.createRequest)) {
+				throw notCovered("conferenceData.createRequest");
+			}
 		}
 		return withoutNulls(covered);
 	}

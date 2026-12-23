@@ -211,6 +211,9 @@ describe("a write that a test makes go wrong", () => {
 		const meeting = { conferenceData: { createRequest: { requestId: "1" } } };
 		const asked = `${path}?conferenceDataVersion=1`;
 		assert.equal((await api("PATCH", asked, meeting)).status, 501);
+		await google.changeEvent(HOME, ID, meeting);
+		assert.equal((await api("PATCH", asked, { summary: "A" })).status, 200);
+		assert.equal((await fetch(`${google.origin}//`)).status, 501);
 		assert.equal((await api("GET", `${path}?maxAttendees=1`)).status, 501);
 		await assert.rejects(google.deleteEvent(HOME, "never"), /Not Found/);
 	});

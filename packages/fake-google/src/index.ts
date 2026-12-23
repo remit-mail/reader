@@ -30,12 +30,11 @@ const isGoogles = (error: unknown): error is ApiError | SignInError =>
 
 const answerOf = (
 	google: Google,
-	request: IncomingMessage,
+	{ method = "GET", headers }: IncomingMessage,
+	{ pathname: path, searchParams: query }: URL,
 	body: string,
 	failure: Failure["with"] | undefined,
 ): Answer => {
-	const { method = "GET", headers, url = "/" } = request;
-	const { pathname: path, searchParams: query } = new URL(url, "http://google");
 	const isToken = path === "/token";
 	if (typeof failure === "object") {
 		const { status, reason } = failure;
@@ -86,10 +85,11 @@ export const startFakeGoogle = async ({
 	const server = createServer(async (request, response) => {
 		const { method = "GET", url = "/" } = request;
 		const body = await bodyOf(request);
+		const asked = new URL(`http://google${url}`);
 		const isControl = url.startsWith(CONTROL_PATH);
 		const failure = isControl
 			? undefined
-			: google.failureOf(method, new URL(url, "http://google").pathname);
+			: google.failureOf(method, asked.pathname);
 		if (failure === "LoseRequest") {
 			requests.push({ method, path: url, status: failure });
 			request.socket.destroy();
@@ -99,7 +99,7 @@ export const startFakeGoogle = async ({
 			.then(() =>
 				isControl
 					? control(url.slice(CONTROL_PATH.length), body)
-					: answerOf(google, request, body, failure),
+					: answerOf(google, request, asked, body, failure),
 			)
 			.catch(
 				(error): Answer =>

@@ -38,6 +38,7 @@ const NOT_COVERED = [
 	"eventLabelId",
 	"focusTimeProperties",
 	"outOfOfficeProperties",
+	"privateCopy",
 	"workingLocationProperties",
 ];
 
