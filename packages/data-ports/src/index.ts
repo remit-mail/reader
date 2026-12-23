@@ -222,6 +222,7 @@ export type {
 	MailboxSummary,
 	MailboxTransitionIntent,
 	MailboxTransitionWrite,
+	MessageBodyOrigin,
 	MessageData,
 	MessageDescription,
 	MessageFlagItem,

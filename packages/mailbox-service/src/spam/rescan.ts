@@ -20,7 +20,7 @@ import {
 	SenderOverride,
 	SpamModelOutcome,
 } from "@remit/domain-enums";
-import type { StorageService } from "@remit/storage-service";
+import { computeChecksum, type StorageService } from "@remit/storage-service";
 import { recordArrival, spamArrivalOf } from "../arrival-decision.js";
 import { parseMessageBody } from "../body-parse.js";
 import {
@@ -158,13 +158,10 @@ export class RescanService {
 				account.accountConfigId,
 			)
 		).map((owned) => owned.email);
+		const call: RescanCall = { move: input.move, gate, ownAddresses };
 		const outcomes = await Promise.all(
 			[...new Set(input.messageIds)].map((messageId) =>
-				this.rescanOne(
-					account,
-					{ move: input.move, gate, ownAddresses },
-					messageId,
-				),
+				this.rescanOne(account, call, messageId),
 			),
 		);
 		return {
@@ -212,22 +209,28 @@ export class RescanService {
 			extractPrimaryFromEmail(parsed),
 		);
 
+		// A body can be fetched again between any two steps here. The row then
+		// names the origin of other bytes, which says nothing about these.
+		const stored = message.authResult?.bodyOrigin;
+		const { fields: classification, authentication } =
+			await classifyParsedMessage(
+				deps.address,
+				accountConfigId,
+				parsed,
+				stored?.checksumSha256 === computeChecksum(raw) ? stored : undefined,
+			);
 		const consulted = await consultClassifier(
 			deps.classifier,
 			gate,
 			account,
 			parsed,
+			authentication,
 			sender.senderOverride,
 			Date.now(),
 		);
 		const classifierCode = classifierFailure(consulted);
 		if (classifierCode) return failed(messageId, classifierCode);
 
-		const { fields: classification } = await classifyParsedMessage(
-			deps.address,
-			accountConfigId,
-			parsed,
-		);
 		const classifierScores =
 			consulted.state === "Answered"
 				? consulted.scores
@@ -245,6 +248,7 @@ export class RescanService {
 				classifierScores:
 					consulted.state === "Answered" ? consulted.scores : [],
 				classification,
+				authentication,
 				classifier: deps.classifier,
 				gate,
 				ownAddresses,
@@ -259,7 +263,7 @@ export class RescanService {
 			(await deps.messageFlag.hasFlag(messageId, MessageKeywordFlag.NotJunk));
 		const cleared =
 			(sender.senderOverride === SenderOverride.NeverSpam &&
-				classification.authResult?.dmarc !== AuthResultVerdict.Fail) ||
+				authentication.dmarc !== AuthResultVerdict.Fail) ||
 			markedNotSpam;
 		const { update, labels } = await recordArrival(deps.spam, {
 			account,
@@ -278,7 +282,7 @@ export class RescanService {
 				move && !markedNotSpam
 					? {
 							deps: deps.placement,
-							row: { ...message, ...classification },
+							row: message,
 							parsed,
 							contentHash: contentHashOf(raw),
 							roles: await resolveFolderRoleMailboxes(
@@ -292,7 +296,7 @@ export class RescanService {
 								cleared: spamClearsJunk(
 									verdict,
 									deps.spam.spamPipeline,
-									classification.authResult?.dmarc,
+									authentication.dmarc,
 								),
 							},
 						}

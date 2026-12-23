@@ -9,6 +9,7 @@ import {
 	extractHasListUnsubscribe,
 	extractProviderSpam,
 } from "./classifyByHeaders.js";
+import { trustedAuthservIds } from "./trustedAuthservIds.js";
 
 const buildEml = (lines: string[]): Buffer => Buffer.from(lines.join("\r\n"));
 
@@ -219,126 +220,285 @@ describe("classifyByHeaders", () => {
 	});
 });
 
+// Every receiver name the fixtures below use, as if one provider wrote them.
+const RECEIVERS = ["example", "example.com", "example.net"];
+
+const signalOf = async (lines: string[], trusted = RECEIVERS) => {
+	const parsed = await parse([...lines, "", "body"]);
+	return extractAuthenticity(parsed, extractAuthResult(parsed, trusted));
+};
+
+const checked = (...signatures: string[]): string =>
+	`Authentication-Results: mx.example.com; ${signatures.join("; ")}`;
+
 describe("extractAuthenticity", () => {
-	it("returns null when no DKIM-Signature header is present", async () => {
-		const parsed = await parse([
-			"From: alice@example.com",
-			"To: bob@example.com",
-			"Subject: no dkim",
-			"",
-			"body",
-		]);
-		assert.equal(extractAuthenticity(parsed), null);
+	it("has no signal for a signature nobody checked", async () => {
+		assert.equal(
+			await signalOf([
+				"From: alice@example.com",
+				"DKIM-Signature: v=1; a=rsa-sha256; d=example.com; s=sel; b=xxx",
+			]),
+			null,
+		);
 	});
 
-	it("returns null when From address is missing", async () => {
-		const parsed = await parse([
-			"From: ",
-			"To: bob@example.com",
-			"Subject: weird",
-			"DKIM-Signature: v=1; a=rsa-sha256; d=relay.example.net; s=sel; b=xxx",
-			"",
-			"body",
-		]);
-		assert.equal(extractAuthenticity(parsed), null);
+	it("has no signal without a From address", async () => {
+		assert.equal(
+			await signalOf(["From: ", checked("dkim=pass header.d=relay.example")]),
+			null,
+		);
 	});
 
-	it("returns dkimMismatch: true when signing domain differs from From domain", async () => {
-		const parsed = await parse([
-			"From: alice@personal.example.com",
-			"To: bob@example.com",
-			"Subject: forwarded",
-			"DKIM-Signature: v=1; a=rsa-sha256; d=relay.example.net; s=sel; b=xxx",
-			"",
-			"body",
-		]);
-		const auth = extractAuthenticity(parsed);
-		assert.ok(auth, "expected authenticity object");
-		assert.equal(auth.fromDomain, "personal.example.com");
-		assert.equal(auth.dkimDomain, "relay.example.net");
-		assert.equal(auth.dkimMismatch, true);
+	it("has no signal for a signature that failed the check", async () => {
+		assert.equal(
+			await signalOf([
+				"From: alice@acme.example",
+				checked("dkim=fail header.d=relay.example"),
+			]),
+			null,
+		);
 	});
 
-	it("returns dkimMismatch: false when signing domain equals From domain (aligned)", async () => {
-		const parsed = await parse([
-			"From: alice@example.com",
-			"To: bob@example.com",
-			"Subject: aligned",
-			"DKIM-Signature: v=1; a=rsa-sha256; d=example.com; s=sel; b=xxx",
-			"",
-			"body",
-		]);
-		const auth = extractAuthenticity(parsed);
-		assert.ok(auth, "expected authenticity object");
-		assert.equal(auth.fromDomain, "example.com");
-		assert.equal(auth.dkimDomain, "example.com");
-		assert.equal(auth.dkimMismatch, false);
+	for (const [label, from, signature] of [
+		["the From domain", "acme.example", "header.d=acme.example"],
+		["its parent", "mail.acme.example", "header.d=acme.example"],
+		["its child", "acme.example", "header.d=mail.acme.example"],
+		[
+			"header.i only, as Gmail writes it",
+			"acme.example",
+			"header.i=@acme.example",
+		],
+	] as const) {
+		it(`matches a checked signature from ${label}`, async () => {
+			const signal = await signalOf([
+				`From: alice@${from}`,
+				checked(`dkim=pass ${signature}`),
+			]);
+			assert.equal(signal?.dkimMismatch, false);
+		});
+	}
+
+	it("finds the matching signature wherever it stands", async () => {
+		assert.deepEqual(
+			await signalOf([
+				"From: alice@acme.example",
+				checked(
+					"dkim=pass header.d=relay-a.example",
+					"dkim=pass header.d=acme.example",
+					"dkim=pass header.d=relay-b.example",
+				),
+			]),
+			{
+				fromDomain: "acme.example",
+				dkimMismatch: false,
+				signerDomain: "acme.example",
+			},
+		);
 	});
 
-	it("returns dkimMismatch: false for subdomain-aligned signing (d= is parent of From domain)", async () => {
-		const parsed = await parse([
-			"From: alice@mail.example.com",
-			"To: bob@example.com",
-			"Subject: subdomain ok",
-			"DKIM-Signature: v=1; a=rsa-sha256; d=example.com; s=sel; b=xxx",
-			"",
-			"body",
-		]);
-		const auth = extractAuthenticity(parsed);
-		assert.ok(auth, "expected authenticity object");
-		assert.equal(auth.fromDomain, "mail.example.com");
-		assert.equal(auth.dkimMismatch, false);
+	it("names the first other signer when none matches", async () => {
+		assert.deepEqual(
+			await signalOf([
+				"From: alice@acme.example",
+				"DKIM-Signature: v=1; a=rsa-sha256; d=acme.example; s=sel; b=xxx",
+				checked(
+					"dkim=fail header.d=acme.example",
+					"dkim=pass header.d=relay-a.example",
+					"dkim=pass header.d=relay-b.example",
+				),
+			]),
+			{
+				fromDomain: "acme.example",
+				dkimMismatch: true,
+				signerDomain: "relay-a.example",
+			},
+		);
 	});
 
-	it("returns dkimMismatch: false for subdomain-aligned signing (d= is child of From domain)", async () => {
-		const parsed = await parse([
-			"From: alice@example.com",
-			"To: bob@example.com",
-			"Subject: child ok",
-			"DKIM-Signature: v=1; a=rsa-sha256; d=mail.example.com; s=sel; b=xxx",
-			"",
-			"body",
-		]);
-		const auth = extractAuthenticity(parsed);
-		assert.ok(auth, "expected authenticity object");
-		assert.equal(auth.fromDomain, "example.com");
-		assert.equal(auth.dkimMismatch, false);
-	});
-
-	it("handles multiple DKIM signatures: aligned signature wins (no mismatch)", async () => {
-		const parsed = await parse([
-			"From: alice@example.com",
-			"To: bob@example.com",
-			"Subject: multi",
-			"DKIM-Signature: v=1; a=rsa-sha256; d=relay.example.net; s=s1; b=xxx",
-			"DKIM-Signature: v=1; a=rsa-sha256; d=example.com; s=s2; b=yyy",
-			"",
-			"body",
-		]);
-		const auth = extractAuthenticity(parsed);
-		assert.ok(auth, "expected authenticity object");
-		assert.equal(auth.dkimMismatch, false);
-	});
-
-	it("reports first mismatching domain when all signatures mismatch", async () => {
-		const parsed = await parse([
-			"From: alice@personal.example.com",
-			"To: bob@example.com",
-			"Subject: all mismatch",
-			"DKIM-Signature: v=1; a=rsa-sha256; d=relay-a.net; s=s1; b=xxx",
-			"DKIM-Signature: v=1; a=rsa-sha256; d=relay-b.net; s=s2; b=yyy",
-			"",
-			"body",
-		]);
-		const auth = extractAuthenticity(parsed);
-		assert.ok(auth, "expected authenticity object");
-		assert.equal(auth.dkimMismatch, true);
-		assert.equal(auth.dkimDomain, "relay-a.net");
+	it("believes only the other signer in a header the provider did not write", async () => {
+		const own = checked("dkim=pass header.d=acme.example");
+		const both = checked(
+			"dkim=pass header.d=acme.example",
+			"dkim=pass header.d=relay.example",
+		);
+		assert.equal(await signalOf(["From: alice@acme.example", own], []), null);
+		const signal = await signalOf(["From: alice@acme.example", both], []);
+		assert.equal(signal?.dkimMismatch, true);
+		assert.equal(signal?.signerDomain, "relay.example");
 	});
 });
 
+describe("which Authentication-Results count", () => {
+	const GMAIL = "imap.gmail.com";
+	const ICLOUD = "imap.mail.me.com";
+	const MICROSOFT = "outlook.office365.com";
+	const UNLISTED = "imap.example.com";
+
+	const countedFor = async (imapHost: string, ...headers: string[]) =>
+		extractAuthResult(
+			await parse([
+				...headers.map((header) => `Authentication-Results: ${header}`),
+				"From: Alice <alice@acme.example>",
+				"",
+				"body",
+			]),
+			trustedAuthservIds(imapHost),
+		);
+
+	const icloud = (dmarc: string): string[] => [
+		'bimi.icloud.com; bimi=skipped reason="insufficient dmarc"',
+		"arc.icloud.com; arc=none",
+		`dmarc.icloud.com; dmarc=${dmarc} header.from=acme.example`,
+		"dkim-verifier.icloud.com; dkim=pass (2048-bit key) header.d=acme.example header.i=@acme.example",
+		"spf.icloud.com; spf=pass smtp.mailfrom=bounce@acme.example",
+	];
+
+	it("reads iCloud's one header per check together", async () => {
+		assert.deepEqual(await countedFor(ICLOUD, ...icloud("pass")), {
+			source: "Provider",
+			signerDomain: "acme.example",
+			envelopeDomain: "acme.example",
+			dmarc: "Pass",
+			spf: "Pass",
+			dkim: "Pass",
+			arc: "None",
+		});
+		assert.equal((await countedFor(ICLOUD, ...icloud("fail"))).dmarc, "Fail");
+	});
+
+	for (const [imapHost, header] of [
+		["IMAP.Gmail.com", "mx.google.com; dmarc=pass"],
+		["imap.googlemail.com", "mx.google.com; dmarc=pass"],
+		["imap.mail.yahoo.com", "atlas.mail.yahoo.com; dmarc=pass"],
+		["imap.aol.com", "atlas.mail.yahoo.com; dmarc=pass"],
+		["imap.fastmail.com", "mx1.messagingengine.com; dmarc=pass"],
+		["imap.one.com", "mx.one.com; dmarc=pass"],
+	] as const) {
+		it(`counts a pass the provider of ${imapHost} wrote`, async () => {
+			const counted = await countedFor(imapHost, header);
+			assert.equal(counted.source, "Provider");
+			assert.equal(counted.dmarc, "Pass");
+		});
+	}
+
+	for (const [label, imapHost, header] of [
+		[
+			"another name",
+			GMAIL,
+			"mx.example.com; dmarc=pass; spf=pass; dkim=pass header.d=acme.example; arc=pass",
+		],
+		["a lookalike name", GMAIL, "mx.notgoogle.com; dmarc=pass; arc=pass"],
+		["no name", GMAIL, "spf=pass; dmarc=pass"],
+		[
+			"no name at Microsoft",
+			MICROSOFT,
+			"spf=pass (sender IP is 192.0.2.1) smtp.mailfrom=acme.example; dkim=pass header.d=acme.example; dmarc=pass action=none header.from=acme.example",
+		],
+		[
+			"Microsoft's name at Microsoft",
+			MICROSOFT,
+			"mx.microsoft.com 1; dmarc=pass",
+		],
+		[
+			"a host outside the table",
+			UNLISTED,
+			"mx.example.com; dmarc=pass; spf=pass",
+		],
+		[
+			"a host that only resembles a listed one",
+			"imap.notgmail.com",
+			"mx.google.com; dmarc=pass",
+		],
+	] as const) {
+		it(`gives no verdict for a pass under ${label}`, async () => {
+			assert.deepEqual(await countedFor(imapHost, header), {
+				source: "Other",
+				signerDomain: undefined,
+				envelopeDomain: undefined,
+				dmarc: undefined,
+				spf: undefined,
+				dkim: undefined,
+				arc: undefined,
+			});
+		});
+	}
+
+	it("keeps a fail under any name when the provider wrote no header", async () => {
+		const results = "dmarc=fail; spf=softfail; dkim=fail";
+		for (const [imapHost, header] of [
+			[UNLISTED, `mx.example.com; ${results}`],
+			[GMAIL, `mx.example.com; ${results}`],
+			[MICROSOFT, results],
+		] as const) {
+			const counted = await countedFor(imapHost, header);
+			assert.equal(counted.dmarc, "Fail");
+			assert.equal(counted.spf, "Softfail");
+			assert.equal(counted.dkim, "Fail");
+		}
+	});
+
+	it("keeps the provider's fail whatever another name says, in either order", async () => {
+		const google = "mx.google.com; dmarc=fail";
+		const forged = "mx.example.com; dmarc=pass";
+		assert.equal((await countedFor(GMAIL, google, forged)).dmarc, "Fail");
+		assert.equal((await countedFor(GMAIL, forged, google)).dmarc, "Fail");
+	});
+
+	it("ignores another name where the provider reports no DMARC result", async () => {
+		const google = "mx.google.com; spf=pass";
+		for (const verdict of ["pass", "fail"]) {
+			const other = `mx.example.com; dmarc=${verdict}`;
+			assert.equal((await countedFor(GMAIL, other, google)).dmarc, undefined);
+		}
+	});
+
+	it("ignores a neighbour of the name the provider wrote", async () => {
+		for (const [imapHost, own, neighbour] of [
+			[GMAIL, "mx.google.com", "x.google.com"],
+			["imap.mail.yahoo.com", "atlas.mail.yahoo.com", "x.yahoo.com"],
+			["imap.fastmail.com", "mx1.messagingengine.com", "x.messagingengine.com"],
+			["imap.one.com", "mx.one.com", "x.one.com"],
+			[ICLOUD, "spf.icloud.com", "x.icloud.com"],
+		] as const) {
+			const counted = await countedFor(
+				imapHost,
+				`${own}; spf=pass`,
+				`${neighbour}; dmarc=pass; arc=pass; dkim=pass header.d=acme.example`,
+			);
+			assert.equal(counted.source, "Provider");
+			assert.equal(counted.dmarc, undefined);
+			assert.equal(counted.arc, undefined);
+			assert.equal(counted.signerDomain, undefined);
+		}
+	});
+
+	it("uses the matching signature across the provider's headers", async () => {
+		const counted = await countedFor(
+			"imap.fastmail.com",
+			"mx1.messagingengine.com; dkim=fail header.d=relay.example",
+			"mx1.messagingengine.com; dkim=pass header.d=acme.example",
+		);
+		assert.equal(counted.dkim, "Pass");
+	});
+
+	it("keeps a DKIM fail beside a forged header that repeats the receiver's name", async () => {
+		const counted = await countedFor(
+			UNLISTED,
+			"mx.example.com; dkim=fail header.d=relay.example; dmarc=fail",
+			"mx.example.com; dkim=pass header.d=acme.example",
+		);
+		assert.equal(counted.dkim, "Fail");
+	});
+});
+
+const assertNothingCounts = (parsed: ParsedMail): void => {
+	const { source, ...counted } = extractAuthResult(parsed, RECEIVERS);
+	assert.equal(source, "None");
+	assert.ok(Object.values(counted).every((value) => value === undefined));
+};
+
 describe("extractAuthResult", () => {
-	it("returns null when Authentication-Results header is absent", async () => {
+	it("finds nothing when the Authentication-Results header is absent", async () => {
 		const parsed = await parse([
 			"From: alice@example.com",
 			"To: bob@example.com",
@@ -346,7 +506,7 @@ describe("extractAuthResult", () => {
 			"",
 			"body",
 		]);
-		assert.equal(extractAuthResult(parsed), null);
+		assertNothingCounts(parsed);
 	});
 
 	it("parses dmarc=pass spf=pass dkim=pass", async () => {
@@ -358,8 +518,7 @@ describe("extractAuthResult", () => {
 			"",
 			"body",
 		]);
-		const result = extractAuthResult(parsed);
-		assert.ok(result);
+		const result = extractAuthResult(parsed, RECEIVERS);
 		assert.equal(result.dmarc, "Pass");
 		assert.equal(result.spf, "Pass");
 		assert.equal(result.dkim, "Pass");
@@ -374,8 +533,7 @@ describe("extractAuthResult", () => {
 			"",
 			"body",
 		]);
-		const result = extractAuthResult(parsed);
-		assert.ok(result);
+		const result = extractAuthResult(parsed, RECEIVERS);
 		assert.equal(result.dmarc, "Fail");
 	});
 
@@ -388,8 +546,7 @@ describe("extractAuthResult", () => {
 			"",
 			"body",
 		]);
-		const result = extractAuthResult(parsed);
-		assert.ok(result);
+		const result = extractAuthResult(parsed, RECEIVERS);
 		assert.equal(result.spf, "Softfail");
 		assert.equal(result.dmarc, undefined);
 		assert.equal(result.dkim, undefined);
@@ -497,9 +654,8 @@ describe("extractHasListUnsubscribe", () => {
 const withBody = (lines: string[]): string[] => [...lines, "", "body"];
 
 const verdictsOf = (parsed: ParsedMail) => {
-	const result = extractAuthResult(parsed);
-	if (result === null) return null;
-	return { dmarc: result.dmarc, spf: result.spf, dkim: result.dkim };
+	const { dmarc, spf, dkim } = extractAuthResult(parsed, RECEIVERS);
+	return { dmarc, spf, dkim };
 };
 
 describe("Authentication-Results adversarial findings (#657)", () => {
@@ -516,7 +672,10 @@ describe("Authentication-Results adversarial findings (#657)", () => {
 			spf: undefined,
 			dkim: "Fail",
 		});
-		assert.equal(extractAuthResult(parsed)?.signerDomain, "relay.example");
+		assert.equal(
+			extractAuthResult(parsed, RECEIVERS).signerDomain,
+			"relay.example",
+		);
 	});
 
 	it("checks alignment even when an unrelated dkim=pass is present", async () => {
@@ -533,35 +692,31 @@ describe("Authentication-Results adversarial findings (#657)", () => {
 		assert.deepEqual(verdictsOf(withEsp), verdictsOf(without));
 	});
 
-	it("never junks list mail whose relay stripped the original signature", async () => {
-		const parsed = await parse(
-			withBody([
+	it("compares list mail with the list's own checked signature", async () => {
+		assert.deepEqual(
+			await signalOf([
 				"From: Alice <alice@acme.example>",
 				"To: list@googlegroups.example",
 				"Authentication-Results: mx.google.example; dkim=pass header.d=googlegroups.example; spf=pass smtp.mailfrom=googlegroups.example; dmarc=fail (p=REJECT) header.from=acme.example",
 				"List-Id: <list.googlegroups.example>",
-				"X-Spam-Status: No, score=0.2",
 			]),
+			{
+				fromDomain: "acme.example",
+				dkimMismatch: true,
+				signerDomain: "googlegroups.example",
+			},
 		);
-		assert.equal(extractAuthenticity(parsed), null);
 	});
 
-	it("never lets a prepended header override the raw signing domain", async () => {
-		const parsed = await parse(
-			withBody([
+	it("never lets a prepended header vouch for the From domain", async () => {
+		assert.equal(
+			await signalOf([
 				"Authentication-Results: anything-i-like; dkim=pass header.d=bank.example",
 				"From: Security <security@bank.example>",
-				"To: victim@example.com",
-				"Subject: Verify your account",
 				"DKIM-Signature: v=1; a=rsa-sha256; d=phish-host.example; s=sel; b=xxx",
-				"X-Spam-Status: No, score=0.1",
 			]),
+			null,
 		);
-		assert.deepEqual(extractAuthenticity(parsed), {
-			fromDomain: "bank.example",
-			dkimDomain: "phish-host.example",
-			dkimMismatch: true,
-		});
 	});
 
 	it("never lets a sender-added header hide the receiving MTA's dmarc=fail", async () => {
@@ -576,9 +731,9 @@ describe("Authentication-Results adversarial findings (#657)", () => {
 				"X-Spam-Status: No, score=0.1",
 			]),
 		);
-		const result = extractAuthResult(parsed);
-		assert.equal(result?.dmarc, "Fail");
-		assert.equal(result?.signerDomain, undefined);
+		const result = extractAuthResult(parsed, RECEIVERS);
+		assert.equal(result.dmarc, "Fail");
+		assert.equal(result.signerDomain, undefined);
 	});
 
 	it("never lets a sender-added aligned dkim=pass override the receiver's verdict", async () => {
@@ -594,7 +749,11 @@ describe("Authentication-Results adversarial findings (#657)", () => {
 			const parsed = await parse(
 				withBody([receiver, forged, "From: B <s@bank.example>"]),
 			);
-			assert.equal(extractAuthResult(parsed)?.dkim, expected, receiver);
+			assert.equal(
+				extractAuthResult(parsed, RECEIVERS).dkim,
+				expected,
+				receiver,
+			);
 		}
 	});
 
@@ -621,7 +780,7 @@ describe("Authentication-Results adversarial findings (#657)", () => {
 				"Authentication-Results: gw.example; arc=pass (i=1 dmarc=fail fromdomain=acme.example); dmarc=pass header.from=acme.example",
 			]),
 		);
-		assert.equal(extractAuthResult(parsed)?.dmarc, "Pass");
+		assert.equal(extractAuthResult(parsed, RECEIVERS).dmarc, "Pass");
 	});
 
 	describe("grammar edge cases", () => {
@@ -633,7 +792,8 @@ describe("Authentication-Results adversarial findings (#657)", () => {
 						`Authentication-Results: ${value}`,
 					]),
 				),
-			)?.dkim;
+				RECEIVERS,
+			).dkim;
 
 		it("aligns a signing domain written with a trailing root dot", async () => {
 			assert.equal(
@@ -732,7 +892,7 @@ describe("Authentication-Results adversarial findings (#657)", () => {
 					"Authentication-Results:    ",
 				]),
 			);
-			assert.equal(extractAuthResult(parsed), null);
+			assertNothingCounts(parsed);
 		});
 
 		it("yields no result for a header that does not parse", async () => {
@@ -742,7 +902,7 @@ describe("Authentication-Results adversarial findings (#657)", () => {
 					"Authentication-Results: mx.example; dmarc=pass (unterminated",
 				]),
 			);
-			assert.equal(extractAuthResult(parsed), null);
+			assertNothingCounts(parsed);
 		});
 
 		it("ignores an unparseable header below the receiver's", async () => {
@@ -753,7 +913,7 @@ describe("Authentication-Results adversarial findings (#657)", () => {
 					"Authentication-Results: forged; dmarc=pass )",
 				]),
 			);
-			assert.equal(extractAuthResult(parsed)?.dmarc, "Fail");
+			assert.equal(extractAuthResult(parsed, RECEIVERS).dmarc, "Fail");
 		});
 	});
 });

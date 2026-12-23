@@ -25,8 +25,8 @@ import {
 const PRE_FLAGGED_SUBJECT = "Flagged before you ever saw it";
 
 /**
- * The seeded INBOX message whose DKIM signature names a domain its From address
- * does not, so `authenticity.dkimMismatch` comes back true. The mid-width
+ * The seeded INBOX message whose checked DKIM signature names a domain its From
+ * address does not, so `authenticity.dkimMismatch` comes back true. The mid-width
  * spec verifies this evidence does not itself open the intelligence drawer or
  * raise a warning: the spam verdict owns the banner.
  *
@@ -49,8 +49,8 @@ const SEEDED_MESSAGES: Message[] = [
 		from: `Northwind Hardware <receipts@${DKIM_MISMATCH.fromDomain}>`,
 		headers: [
 			[
-				"DKIM-Signature",
-				`v=1; a=rsa-sha256; d=${DKIM_MISMATCH.signingDomain}; s=s1; h=from:to; b=xxx`,
+				"Authentication-Results",
+				`mx.remit.test; dkim=pass header.d=${DKIM_MISMATCH.signingDomain}`,
 			],
 		],
 	},
@@ -81,7 +81,6 @@ const STARRED_ELSEWHERE_SUBJECT = "Filed away, and starred";
 const SPAM_SEED = {
 	subject: "Reminder: please verify your account",
 	senderName: "npm support",
-	senderDomain: "npmjs.com",
 	senderEmail: "support@npmjs.com",
 	offDomainLinkDomain: "npm-account-verify.test",
 };
@@ -143,12 +142,6 @@ const globalSetup = async (): Promise<void> => {
 				subject: SPAM_SEED.subject,
 				from: `${SPAM_SEED.senderName} <${SPAM_SEED.senderEmail}>`,
 				body: `This one does not belong in Spam. Verify at https://${SPAM_SEED.offDomainLinkDomain}/login`,
-				headers: [
-					[
-						"DKIM-Signature",
-						`v=1; a=rsa-sha256; d=${SPAM_SEED.senderDomain}; s=s1; h=from:to; b=xxx`,
-					],
-				],
 			},
 		],
 		"Junk",

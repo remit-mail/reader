@@ -44,6 +44,7 @@ import {
 	MATERIALIZED_SENTINEL_PART_PATH,
 	MATERIALIZED_SENTINEL_V2_PART_PATH,
 	type ParsedBody,
+	type StorageReference,
 	type StorageService,
 } from "@remit/storage-service";
 import { Semaphore } from "async-mutex";
@@ -84,6 +85,7 @@ import {
 	type FolderRoleMailboxes,
 	resolveFolderRoleMailboxes,
 } from "./folder-placement.js";
+import type { AuthenticationEvidence } from "./heuristics/classifyByHeaders.js";
 import type { FolderPlacement } from "./heuristics/classifyPlacement.js";
 import { denormalizeMessageCategory } from "./message-category.js";
 import { isMessageGoneFromOpenMailbox } from "./message-presence.js";
@@ -353,6 +355,8 @@ interface BatchLookups {
 	usableFilters: () => Promise<PreparedFilters>;
 	classifierGate: () => Promise<ClassifierGate>;
 	ownAddresses: () => Promise<string[]>;
+	/** Of the connection that fetched the mail: the mail's own provider. */
+	imapHost: string;
 	spamSettings: () => Promise<SpamSettingsItem>;
 }
 
@@ -501,7 +505,11 @@ export class BodySyncService {
 		// connection already on this mailbox skips the SELECT entirely.
 		await connection.openBox(folder.fullPath);
 
-		const lookups = this.batchLookups(accountConfigId, accountId);
+		const lookups = this.batchLookups(
+			accountConfigId,
+			accountId,
+			connection.host,
+		);
 		const log = this.log;
 		const stream: {
 			lost: boolean;
@@ -722,7 +730,7 @@ export class BodySyncService {
 					accountId,
 					accountConfigId,
 					body,
-					{ uri: ref.uri },
+					ref,
 					arrival,
 					isReStore,
 					lookups,
@@ -789,7 +797,7 @@ export class BodySyncService {
 		accountId: string,
 		accountConfigId: string,
 		body: Buffer,
-		bodyRef: { uri: string },
+		bodyRef: Pick<StorageReference, "uri" | "checksumSha256">,
 		arrival: Arrival,
 		/**
 		 * Whether this call is a re-store of an already-classified message
@@ -812,6 +820,10 @@ export class BodySyncService {
 		// write-once category is decided.
 		const parsed = await parseMessageBody(body);
 		const contentHash = contentHashOf(body);
+		const bodyOrigin = {
+			imapHost: lookups.imapHost,
+			checksumSha256: bodyRef.checksumSha256,
+		};
 
 		await this.messageService.setSearchText(
 			messageId,
@@ -846,9 +858,11 @@ export class BodySyncService {
 					body,
 				);
 			}
+			const { authResult } = await this.messageService.get(messageId);
 			await this.messageService.update(messageId, {
 				bodyStorageKey: bodyRef.uri,
 				contentHash,
+				authResult: { ...authResult, bodyOrigin },
 			});
 			this.log.info(
 				{ messageId, storageKey: bodyRef.uri },
@@ -864,8 +878,16 @@ export class BodySyncService {
 		// `flags.category` override when one applies (issue #299). The derived
 		// fields are folded into the single Message update below — they are NOT
 		// written here.
-		const { fields: classification, categoryOverridden } =
-			await classifyParsedMessage(this.addressService, accountConfigId, parsed);
+		const {
+			fields: classification,
+			authentication,
+			categoryOverridden,
+		} = await classifyParsedMessage(
+			this.addressService,
+			accountConfigId,
+			parsed,
+			bodyOrigin,
+		);
 
 		const senderPlacement = once(() =>
 			this.senderPlacementOf(accountConfigId, parsed),
@@ -877,6 +899,7 @@ export class BodySyncService {
 				{ accountId, accountConfigId },
 				messageId,
 				parsed,
+				authentication,
 				arrival,
 				categoryOverridden,
 				senderPlacement,
@@ -896,6 +919,7 @@ export class BodySyncService {
 							filterDecision,
 							classifierScores,
 							classification,
+							authentication,
 							classifier: this.classifierConfig,
 							gate: await lookups.classifierGate(),
 							ownAddresses: await lookups.ownAddresses(),
@@ -1004,7 +1028,7 @@ export class BodySyncService {
 			placement: this.placementConfig
 				? {
 						deps: { ...this.placementConfig, log: this.log },
-						row: { ...decidedRow, ...classification },
+						row: decidedRow,
 						parsed,
 						contentHash,
 						roles: await lookups.roleMailboxes(),
@@ -1019,7 +1043,7 @@ export class BodySyncService {
 								? spamClearsJunk(
 										spamVerdict,
 										this.spamConfig.spamPipeline,
-										classification.authResult?.dmarc,
+										authentication.dmarc,
 									)
 								: undefined,
 						},
@@ -1075,7 +1099,15 @@ export class BodySyncService {
 			...(filterMove ? { filterMove } : {}),
 		};
 		const storedMessage = await this.messageService.update(messageId, update);
-		this.log.info({ messageId, storageKey: bodyRef.uri }, "Body stored");
+		this.log.info(
+			{
+				messageId,
+				accountId,
+				storageKey: bodyRef.uri,
+				results: authentication.source,
+			},
+			"Body stored",
+		);
 
 		// From-Address engagement counter (Address entity, not Message). Use
 		// the resulting folder, including classifier/spam and filter moves:
@@ -1110,14 +1142,12 @@ export class BodySyncService {
 	): Promise<FetchBodyResult> {
 		const message = await this.messageService.get(messageId);
 
-		let body: Buffer;
-		let needsStore = false;
-
+		let stored: Buffer | undefined;
 		if (message.bodyStorageKey) {
 			// Body already stored, try to retrieve from storage
 			this.log.debug?.({ messageId }, "Retrieving body from storage");
 			try {
-				body = await this.storageService.retrieve(message.bodyStorageKey);
+				stored = await this.storageService.retrieve(message.bodyStorageKey);
 			} catch (err) {
 				// Only a genuinely-missing object (NoSuchKey) is a safe IMAP
 				// fallback — that's the cross-environment / never-stored case.
@@ -1140,28 +1170,21 @@ export class BodySyncService {
 					{ messageId, error: (err as Error).message },
 					"Body object missing (NoSuchKey), falling back to IMAP",
 				);
-				needsStore = true;
-				body = await this.fetchFromImap(
-					message,
-					accountId,
-					folder,
-					getConnection,
-				);
 			}
+		}
+
+		let parsed: ParsedMail;
+
+		if (stored) {
+			const { simpleParser } = await import("mailparser");
+			parsed = await simpleParser(stored);
 		} else {
-			// Fetch from IMAP and store
-			needsStore = true;
-			body = await this.fetchFromImap(
+			const { body, imapHost } = await this.fetchFromImap(
 				message,
 				accountId,
 				folder,
 				getConnection,
 			);
-		}
-
-		let parsed: ParsedMail;
-
-		if (needsStore) {
 			const ref = await this.storageService.storeMessageBody({
 				accountConfigId,
 				accountId,
@@ -1178,7 +1201,7 @@ export class BodySyncService {
 				accountId,
 				accountConfigId,
 				body,
-				{ uri: ref.uri },
+				ref,
 				{
 					placement: folder.placement,
 					internalDate: message.internalDate,
@@ -1186,11 +1209,8 @@ export class BodySyncService {
 					folderCreatedAt: folder.createdAt,
 				},
 				message.bodyStorageKey != null,
-				this.batchLookups(accountConfigId, accountId),
+				this.batchLookups(accountConfigId, accountId, imapHost),
 			);
-		} else {
-			const { simpleParser } = await import("mailparser");
-			parsed = await simpleParser(body);
 		}
 
 		return {
@@ -1210,7 +1230,7 @@ export class BodySyncService {
 		accountId: string,
 		{ mailboxId, fullPath: mailboxPath }: BodySyncFolder,
 		getConnection: ConnectionGetter,
-	): Promise<Buffer> {
+	): Promise<{ body: Buffer; imapHost: string }> {
 		const { messageId, uid } = message;
 		if (!hasUidIn(message, mailboxId)) {
 			throw new MessagePlacementUnsettledError(
@@ -1224,7 +1244,7 @@ export class BodySyncService {
 		const connection = await getConnection();
 		await connection.openBox(mailboxPath);
 		const body = await connection.fetchMessageBody(uid);
-		if (body) return body;
+		if (body) return { body, imapHost: connection.host };
 
 		if (!(await isMessageGoneFromOpenMailbox(connection, uid))) {
 			throw new Error(
@@ -1310,6 +1330,7 @@ export class BodySyncService {
 		account: { accountId: string; accountConfigId: string },
 		messageId: string,
 		parsed: ParsedMail,
+		authentication: AuthenticationEvidence,
 		arrival: Arrival,
 		categoryOverridden: boolean,
 		senderPlacement: () => Promise<SenderPlacement>,
@@ -1325,6 +1346,7 @@ export class BodySyncService {
 				lookups,
 				account,
 				parsed,
+				authentication,
 				arrival,
 				categoryOverridden,
 				senderPlacement,
@@ -1355,6 +1377,7 @@ export class BodySyncService {
 			lookups,
 			account,
 			parsed,
+			authentication,
 			arrival,
 			matched(filterDecision) || categoryOverridden,
 			senderPlacement,
@@ -1370,6 +1393,7 @@ export class BodySyncService {
 		lookups: BatchLookups,
 		account: { accountId: string; accountConfigId: string },
 		parsed: ParsedMail,
+		authentication: AuthenticationEvidence,
 		arrival: Arrival,
 		userRuleApplies: boolean,
 		senderPlacement: () => Promise<SenderPlacement>,
@@ -1387,6 +1411,7 @@ export class BodySyncService {
 			gate,
 			account,
 			parsed,
+			authentication,
 			(await senderPlacement()).senderOverride,
 			Date.now(),
 		);
@@ -1627,6 +1652,7 @@ export class BodySyncService {
 	private batchLookups(
 		accountConfigId: string,
 		accountId: string,
+		imapHost: string,
 	): BatchLookups {
 		const { filterPipeline, classifierConfig } = this;
 		const filterService =
@@ -1666,6 +1692,7 @@ export class BodySyncService {
 					)
 				).map((account) => account.email),
 			),
+			imapHost,
 			spamSettings: once(() =>
 				readResolvedSpamSettings(this.spamConfig, accountConfigId),
 			),

@@ -22,6 +22,7 @@ const REQUEST: SpamRequest = {
 		dmarc: "Pass",
 		spf: "Pass",
 		dkim: "Pass",
+		arc: "None",
 		signerDomain: "shop.example",
 		envelopeDomain: "shop.example",
 	},

@@ -254,6 +254,8 @@ export interface ImapChangedMessages {
  * Common interface for IMAP connections
  */
 export interface IImapConnection {
+	/** The server this connection was opened to, as its account names it. */
+	readonly host: string;
 	readonly state: ImapConnectionState;
 	readonly isConnected: boolean;
 	connect(): Promise<void>;

@@ -1,5 +1,6 @@
 import type {
 	IAddressRepository,
+	MessageBodyOrigin,
 	ThreadMessageItem,
 	UpdateMessageInput,
 } from "@remit/data-ports";
@@ -7,12 +8,14 @@ import { NotFoundError } from "@remit/data-ports/errors";
 import { deriveAddressId } from "@remit/data-ports/id";
 import type { ParsedMail } from "mailparser";
 import {
+	type AuthenticationEvidence,
 	classifyByHeaders,
 	extractAuthenticity,
 	extractAuthResult,
 	extractHasListUnsubscribe,
 	extractProviderSpam,
 } from "./heuristics/classifyByHeaders.js";
+import { trustedAuthservIds } from "./heuristics/trustedAuthservIds.js";
 
 type ThreadMessageCategory = ThreadMessageItem["category"];
 
@@ -56,6 +59,8 @@ const resolveCategoryOverride = async (
 
 export interface ParsedMessageClassification {
 	fields: UpdateMessageInput & { category: ThreadMessageCategory };
+	/** The one reading of the mail's Authentication-Results, for every later step. */
+	authentication: AuthenticationEvidence;
 	categoryOverridden: boolean;
 }
 
@@ -65,8 +70,10 @@ export interface ParsedMessageClassification {
  * category when one is set. Returns the subset of the Message update that
  * carries the derived fields; the caller folds it into a single UpdateItem
  * alongside `bodyStorageKey` (body-sync) or `classificationState` (the
- * classification backfill, issue #1197). Optional signals are omitted when
- * absent so we never overwrite an existing value with `undefined`.
+ * classification backfill, issue #1197). The authentication results are always
+ * written, so that checking a message again clears what no longer counts.
+ * `bodyOrigin` is where these bytes came from, never the account's host of
+ * today: that one can be edited after the bytes were stored.
  *
  * The override wins outright rather than blending with the heuristic — RFC
  * 039 Decision 3 treats a direct reclassification as final, the same as
@@ -79,10 +86,13 @@ export const classifyParsedMessage = async (
 	addressService: Pick<IAddressRepository, "getAddress">,
 	accountConfigId: string,
 	parsed: ParsedMail,
+	bodyOrigin: MessageBodyOrigin | undefined,
 ): Promise<ParsedMessageClassification> => {
 	const headerCategory = classifyByHeaders(parsed);
-	const authenticity = extractAuthenticity(parsed);
-	const authResult = extractAuthResult(parsed);
+	const authentication = extractAuthResult(
+		parsed,
+		bodyOrigin === undefined ? [] : trustedAuthservIds(bodyOrigin.imapHost),
+	);
 	const providerSpam = extractProviderSpam(parsed);
 	const hasListUnsubscribe = extractHasListUnsubscribe(parsed);
 
@@ -95,18 +105,16 @@ export const classifyParsedMessage = async (
 		fields: {
 			category: categoryOverride ?? headerCategory,
 			hasListUnsubscribe,
-			...(authenticity !== null ? { authenticity } : {}),
-			...(authResult !== null
-				? {
-						authResult: {
-							dmarc: authResult.dmarc,
-							spf: authResult.spf,
-							dkim: authResult.dkim,
-						},
-					}
-				: {}),
+			authenticity: extractAuthenticity(parsed, authentication),
+			authResult: {
+				dmarc: authentication.dmarc,
+				spf: authentication.spf,
+				dkim: authentication.dkim,
+				bodyOrigin,
+			},
 			...(providerSpam !== null ? { providerSpam } : {}),
 		},
+		authentication,
 		categoryOverridden: categoryOverride !== undefined,
 	};
 };

@@ -35,7 +35,7 @@ describe("thread-message search by sender trust and DKIM (sqlite)", () => {
 	const seed = async (
 		fromEmail: string,
 		sentDate: number,
-		authenticity: { dkimMismatch: boolean } | null,
+		authenticity: { dkimMismatch: boolean; signerDomain?: string } | null,
 	): Promise<CreateThreadMessageInput> => {
 		sequence += 1;
 		const input: CreateThreadMessageInput = {
@@ -118,6 +118,7 @@ describe("thread-message search by sender trust and DKIM (sqlite)", () => {
 		for (let index = 0; index < UNTRUSTED; index += 1) {
 			await seed("spam@example.com", BASE_DATE + 1000 + index, {
 				dkimMismatch: false,
+				signerDomain: "example.com",
 			});
 		}
 		for (const [fromEmail, offset] of [
@@ -127,14 +128,17 @@ describe("thread-message search by sender trust and DKIM (sqlite)", () => {
 		] as const) {
 			const input = await seed(fromEmail, BASE_DATE + offset, {
 				dkimMismatch: false,
+				signerDomain: "example.com",
 			});
 			trusted.push(input.messageId);
 		}
 		await seed("stranger@example.com", BASE_DATE + 900, {
 			dkimMismatch: false,
+			signerDomain: "example.com",
 		});
 		await seed("vip@example.com", BASE_DATE + 901, { dkimMismatch: true });
 		await seed("vip@example.com", BASE_DATE + 902, null);
+		await seed("vip@example.com", BASE_DATE + 903, { dkimMismatch: false });
 	});
 
 	after(async () => {
@@ -170,6 +174,20 @@ describe("thread-message search by sender trust and DKIM (sqlite)", () => {
 			trusted,
 		);
 		assert.equal(second.continuationToken, undefined);
+	});
+
+	test("a mismatch judged before signerDomain was written is still found", async () => {
+		const page = await repo.searchByMailboxWindow(
+			ACCOUNT,
+			JUNK,
+			{ dkimMismatch: true },
+			{ excludeDeleted: true, limit: LIMIT },
+		);
+
+		assert.deepEqual(
+			page.items.map((item) => item.sentDate),
+			[BASE_DATE + 901],
+		);
 	});
 
 	test("unknown matches a sender with no address row or no trust flag", async () => {

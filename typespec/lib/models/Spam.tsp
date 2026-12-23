@@ -53,13 +53,16 @@ model SpamRequestEnvelope {
   hostname: string;
 }
 
-@doc("The provider's authentication results, read from its Authentication-Results.")
+@doc("The authentication results that count for the message. A pass counts only from a header the account's own mail provider wrote.")
 model SpamRequestAuthentication {
   dmarc: AuthResultVerdict;
   spf: AuthResultVerdict;
   dkim: AuthResultVerdict;
 
-  @doc("Registrable domain of the first passing DKIM signature, or `unverified` when no signature passed.")
+  @doc("Whether the provider verified a forwarder's ARC chain.")
+  arc: AuthResultVerdict;
+
+  @doc("Registrable domain of a passing DKIM signature: one that matches the From domain when there is one, else the first, or `unverified` when no signature passed.")
   signerDomain: string;
 
   @doc("The SPF-checked envelope domain, or empty.")
