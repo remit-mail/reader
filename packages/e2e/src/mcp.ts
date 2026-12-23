@@ -170,23 +170,20 @@ export const connectAsClient = async (
 	const verifier = randomBytes(32).toString("base64url");
 	const challenge = createHash("sha256").update(verifier).digest("base64url");
 	const resource = `${origin}/mcp`;
-	const toLogin = redirectOf(
-		await fetch(
-			`${metadata.authorization_endpoint}?${new URLSearchParams({
-				response_type: "code",
-				client_id: clientId,
-				redirect_uri: callback,
-				scope,
-				state: "e2e-state",
-				code_challenge: challenge,
-				code_challenge_method: "S256",
-				resource,
-			})}`,
-			// As the browser a client opens; a script gets JSON instead of a redirect.
-			{ redirect: "manual", headers: { accept: "text/html" } },
-		),
-		origin,
+	// A browser gets a redirect here, and a script the same address as JSON.
+	const authorized = await fetch(
+		`${metadata.authorization_endpoint}?${new URLSearchParams({
+			response_type: "code",
+			client_id: clientId,
+			redirect_uri: callback,
+			scope,
+			state: "e2e-state",
+			code_challenge: challenge,
+			code_challenge_method: "S256",
+			resource,
+		})}`,
 	);
+	const toLogin = new URL(((await authorized.json()) as { url: string }).url);
 
 	const form = (path: string, fields: Record<string, string>, cookie = "") =>
 		fetch(`${origin}${path}`, {
