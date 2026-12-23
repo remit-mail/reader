@@ -1619,6 +1619,18 @@ namespace RemitApi {
       | MessagePlacementConflict
       | UnauthorizedError;
 
+    @doc("Get the whole text of a message, for reading it outside a browser. A message with only HTML answers with the text made from it. Marks nothing as read. 422 when the text can never be read.")
+    @extension("x-amazon-apigateway-integration", APIGatewayIntegration)
+    @extension("x-remit-scope", "mail:read")
+    @get
+    @route("/text")
+    op getMessageText(@path messageId: UUID):
+      | MessageTextResponse
+      | MessageNotFoundError
+      | MessageTextConflict
+      | UnprocessableEntityError
+      | UnauthorizedError;
+
     @extension("x-amazon-apigateway-integration", APIGatewayIntegration)
     @patch(#{ implicitOptionality: true })
     @route("/flags")

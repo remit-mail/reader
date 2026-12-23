@@ -9,6 +9,7 @@ import {
 	type IThreadMessageRepository,
 	type MessageItem,
 	QUEUE_BATCH_LIMIT,
+	type ThreadMessageItem,
 } from "@remit/data-ports";
 import {
 	FolderRoleUnresolvedError,
@@ -48,46 +49,78 @@ import { restoreSourcePlacement } from "./restore-source-placement.js";
 /**
  * What a delete batch left alone: a row whose placement changed between the
  * read that decided this delete and the mark that recorded it, which belongs to
- * whoever changed it (docs/architecture/imap-mutations.md R3), and a row
- * already in Trash that the caller did not ask to erase. Named because the
+ * whoever changed it (docs/architecture/imap-mutations.md R3), a row already in
+ * Trash that the caller did not ask to erase, and a row whose delete failed
+ * and was undone. Named because the
  * client removed it optimistically, and a row that reappears unexplained is a
  * failure the user cannot act on.
  */
 export interface DeleteMessagesOutcome {
 	refusedMessageIds: string[];
+	/** The messages moved to Trash. Empty for a permanent delete. */
+	trashed: MovedMessage[];
+	/** As {@link MoveMessagesOutcome.delayedMessageIds}, for an erase as well. */
+	delayedMessageIds: string[];
 }
 
-/** An event, and the undo of the local write it was enqueued for. */
-interface UndoableEvent<T> {
-	event: T;
-	handBack: () => Promise<void>;
+/** A message that changed folder. */
+export interface MovedMessage {
+	messageId: string;
+	/** The folder it was in before. */
+	mailboxId: string;
+	/** Absent for a message in no conversation. */
+	threadId?: string;
+	/** The Trash folder, when that is where the message is now. */
+	trashMailboxId?: string;
 }
 
-type BatchEnqueueOutcome =
-	| { outcome: "sent" }
-	| {
-			outcome: "unsent";
-			unsent: UndoableEvent<MessageDeleteEvent>[];
-			fault: unknown;
-	  };
+/** A row this request marked for a move or delete, and what it said before. */
+interface MarkedRow {
+	messageId: string;
+	sourceMailboxId: string;
+	uid: number;
+	/** What this request wrote, so that nobody else's mark is undone. */
+	mark: Pick<MessageItem, "status" | "abandonedMutation" | "mailboxId">;
+	movedByRemit?: boolean;
+}
 
-/** Undo every write whose event never left, then fail with the queue's error. */
-const handBackThenThrow = async (
-	fault: unknown,
-	handBacks: ReadonlyArray<() => Promise<void>>,
-): Promise<never> => {
-	const undoFaults: unknown[] = [];
-	for (const handBack of handBacks) {
-		await handBack().catch((undoFault: unknown) => {
-			undoFaults.push(undoFault);
-		});
-	}
-	if (undoFaults.length > 0) {
-		throw new AggregateError(
-			[fault, ...undoFaults],
-			"The queue refused the event, and handing the local write back failed too",
+/**
+ * What became of a move or delete after undoing its mark. `Done`: another
+ * process carried it out or took it over. `Stuck`: the row still carries the
+ * mark, and no event is on its way.
+ */
+type HandBack =
+	| { state: "NotDone" }
+	| { state: "Done" }
+	| { state: "Stuck"; fault: unknown };
+
+/** A move that failed on the way, while the message leaves its folder after all. */
+class MoveNotUndoneError extends AggregateError {
+	constructor(
+		readonly moved: MovedMessage,
+		readonly state: "Done" | "Stuck",
+		faults: unknown[],
+	) {
+		super(
+			faults,
+			`The move of message ${moved.messageId} failed and was not undone`,
 		);
 	}
+}
+
+const asOneFault = (faults: unknown[]): unknown =>
+	faults.length === 1
+		? faults[0]
+		: new AggregateError(faults, "More than one step of this change failed");
+
+/** Undo a write whose event never left, then fail with the queue's error. */
+const handBackThenThrow = async (
+	fault: unknown,
+	handBack: () => Promise<void>,
+): Promise<never> => {
+	await handBack().catch((undoFault: unknown) => {
+		throw asOneFault([fault, undoFault]);
+	});
 	throw fault;
 };
 
@@ -245,7 +278,12 @@ export interface MoveMessagesOutcome {
 	 * The messages that were already in the destination or were moved there
 	 * locally. The worker still has to move the latter on the mail server.
 	 */
-	movedMessageIds: string[];
+	moved: MovedMessage[];
+	/**
+	 * The moved messages that are on no queue, because the move failed and so did
+	 * putting the message back. `redriveStrandedPlacements` sends them again.
+	 */
+	delayedMessageIds: string[];
 }
 
 /**
@@ -315,11 +353,15 @@ export class MessageMoveService {
 		accountId: string,
 		options: DeleteOptions = {},
 	): Promise<DeleteMessagesOutcome> => {
-		if (messageIds.length === 0) return { refusedMessageIds: [] };
+		if (messageIds.length === 0) {
+			return { refusedMessageIds: [], trashed: [], delayedMessageIds: [] };
+		}
 
 		// Batch get all messages
 		const rows = await this.messageService.get(messageIds);
-		if (rows.length === 0) return { refusedMessageIds: [] };
+		if (rows.length === 0) {
+			return { refusedMessageIds: [], trashed: [], delayedMessageIds: [] };
+		}
 
 		// Ahead of the Trash gates below, which compare `mailboxId` against the
 		// Trash folder: an in-flight move makes that comparison answer for a
@@ -375,6 +417,7 @@ export class MessageMoveService {
 		// the client removed them optimistically, and a row that reappears with
 		// nothing said is the dead-button failure again (#1229).
 		const refused: string[] = [];
+		const trashed: MovedMessage[] = [];
 
 		for (const message of messages) {
 			const sourceMailbox = mailboxMap.get(message.mailboxId);
@@ -431,8 +474,44 @@ export class MessageMoveService {
 			}
 		}
 
-		// Collect all events for batch SQS send
-		const events: UndoableEvent<MessageDeleteEvent>[] = [];
+		const events: MessageDeleteEvent[] = [];
+		const broken: MessageDeleteEvent[] = [];
+		const faults: unknown[] = [];
+		// A row that fails leaves the others alone: a row marked before it still
+		// needs its event. `claim` marks the row and answers with the writes that
+		// follow from the mark, or with nothing when the row was not there to
+		// mark. Only a failure in those writes leaves a mark of ours to undo.
+		const mark = async (
+			event: MessageDeleteEvent,
+			claim: () => Promise<(() => Promise<void>) | undefined>,
+		): Promise<void> => {
+			const claimed = await claim().then(
+				(followUp) => ({ followUp }),
+				(fault: unknown) => ({ fault }),
+			);
+			if ("fault" in claimed) {
+				faults.push(claimed.fault);
+				refused.push(event.messageId);
+				return;
+			}
+			if (!claimed.followUp) {
+				refused.push(event.messageId);
+				this.log.info(
+					{ accountId, messageId: event.messageId },
+					"Refused delete: this message's placement changed after it was read",
+				);
+				return;
+			}
+			await claimed.followUp().then(
+				() => {
+					events.push(event);
+				},
+				(fault: unknown) => {
+					faults.push(fault);
+					broken.push(event);
+				},
+			);
+		};
 
 		// Process move to trash
 		if (trashMailbox && moveToTrashMessages.length > 0) {
@@ -443,74 +522,64 @@ export class MessageMoveService {
 					accountConfigId,
 				);
 			for (const { messageId, message, sourceMailbox } of moveToTrashMessages) {
-				// The optimistic write is a transition off the row this call read
-				// (imap-mutations R3). Several folder lookups stand between the read
-				// and here, and PLACEMENT_MOVE_PUSH runs on a queue this account's
-				// FIFO group does not order, so the row can settle onto a different
-				// folder and uid in between. Writing anyway would stamp `moving` and
-				// the OLD uid over the new placement, and the event enqueued below
-				// would name a uid the source no longer holds — a delete aimed at
-				// whatever message has since taken that number.
-				const marked = await this.messageService.transitionPlacement(
+				const event: MessageDeleteEvent = {
+					type: "MESSAGE_DELETE",
+					schemaVersion: PATHLESS_MUTATION_EVENT_SCHEMA_VERSION,
+					eventId: randomUUID(),
+					timestamp: Date.now(),
+					accountId,
 					messageId,
-					{
-						// `active`, not whatever the row was read as: a row already
-						// `moving` or `deleting` is mid-mutation, and marking it again
-						// would enqueue a second event against the same uid.
-						status: MessageStatus.active,
-						mailboxId: message.mailboxId,
-						uid: message.uid,
-					},
-					{
-						mailboxId: trashMailbox.mailboxId,
-						status: MessageStatus.moving,
-						syncStatus: MessageSyncStatus.pending,
-						abandonedMutation: MessageMutation.none,
-						originalMailboxId: sourceMailbox.mailboxId,
-						originalUid: message.uid,
-					},
-				);
-				if (!marked) {
-					refused.push(messageId);
-					this.log.info(
-						{ accountId, messageId },
-						"Refused delete: this message's placement changed after it was read",
+					mailboxId: sourceMailbox.mailboxId,
+					uid: message.uid,
+					operation: "move_to_trash",
+					destinationMailboxId: trashMailbox.mailboxId,
+				};
+				await mark(event, async () => {
+					const thread = await this.threadMessageService.findByMessageId(
+						accountConfigId,
+						messageId,
 					);
-					continue;
-				}
-
-				// Update ThreadMessage
-				await this.updateThreadMessageForMove(
-					accountConfigId,
-					messageId,
-					trashMailbox.mailboxId,
-				);
-
-				await this.addressService.reconcileJunkOnlyForMessage(
-					messageId,
-					configJunkRoles,
-				);
-
-				events.push({
-					event: {
-						type: "MESSAGE_DELETE",
-						schemaVersion: PATHLESS_MUTATION_EVENT_SCHEMA_VERSION,
-						eventId: randomUUID(),
-						timestamp: Date.now(),
-						accountId,
+					trashed.push({
 						messageId,
 						mailboxId: sourceMailbox.mailboxId,
-						uid: message.uid,
-						operation: "move_to_trash",
-						destinationMailboxId: trashMailbox.mailboxId,
-					},
-					handBack: () =>
-						this.handBackUnsentMutation(
-							accountConfigId,
+						threadId: thread?.threadId,
+						trashMailboxId: trashMailbox.mailboxId,
+					});
+					// The optimistic write is a transition off the row this call read
+					// (imap-mutations R3). Several folder lookups stand between the read
+					// and here, and PLACEMENT_MOVE_PUSH runs on a queue this account's
+					// FIFO group does not order, so the row can settle onto a different
+					// folder and uid in between. Writing anyway would stamp `moving` and
+					// the OLD uid over the new placement, and the event would name a uid
+					// the source no longer holds — a delete aimed at whatever message has
+					// since taken that number.
+					const marked = await this.messageService.transitionPlacement(
+						messageId,
+						{
+							// `active`, not whatever the row was read as: a row already
+							// `moving` or `deleting` is mid-mutation, and marking it again
+							// would enqueue a second event against the same uid.
+							status: MessageStatus.active,
+							mailboxId: message.mailboxId,
+							uid: message.uid,
+						},
+						{
+							mailboxId: trashMailbox.mailboxId,
+							status: MessageStatus.moving,
+							syncStatus: MessageSyncStatus.pending,
+							abandonedMutation: MessageMutation.none,
+							originalMailboxId: sourceMailbox.mailboxId,
+							originalUid: message.uid,
+						},
+					);
+					if (!marked) return undefined;
+					return async () => {
+						if (thread) await this.relist(thread, trashMailbox.mailboxId);
+						await this.addressService.reconcileJunkOnlyForMessage(
 							messageId,
-							sourceMailbox.mailboxId,
-							message.uid,
-						),
+							configJunkRoles,
+						);
+					};
 				});
 			}
 
@@ -529,64 +598,50 @@ export class MessageMoveService {
 			message,
 			sourceMailbox,
 		} of permanentDeleteMessages) {
-			// A transition off the row this call read, like the trash path above
-			// (imap-mutations R3). The expunge below is aimed at a specific uid in
-			// a specific folder, so a row that has moved since the read must not be
-			// marked for it: a restore out of Trash settling in between would be
-			// overwritten with `deleting`, and the event would carry the uid Trash
-			// no longer holds.
-			const marked = await this.messageService.transitionPlacement(
+			const event: MessageDeleteEvent = {
+				type: "MESSAGE_DELETE",
+				schemaVersion: PATHLESS_MUTATION_EVENT_SCHEMA_VERSION,
+				eventId: randomUUID(),
+				timestamp: Date.now(),
+				accountId,
 				messageId,
-				{
-					// `active` for the same reason as the trash path above: a second
-					// press on a row already `deleting` would enqueue a duplicate
-					// expunge rather than refusing.
-					status: MessageStatus.active,
-					mailboxId: message.mailboxId,
-					uid: message.uid,
-				},
-				{
-					status: MessageStatus.deleting,
-					syncStatus: MessageSyncStatus.pending,
-					// Tells this mark from Empty Trash's, which carries `none`.
-					abandonedMutation: MessageMutation.delete,
-				},
-			);
-			if (!marked) {
-				refused.push(messageId);
-				this.log.info(
-					{ accountId, messageId },
-					"Refused permanent delete: this message's placement changed after it was read",
-				);
-				continue;
-			}
-
-			// Hidden here and removed by the worker once the mail is erased, so no
-			// list shows a message that is on its way out (issue #212). The rows
-			// stay because the erase can still find that the mail has left: they
-			// are what shows it again, and what the cursor rebuild finds it by.
-			await this.hideThreadMessages(accountConfigId, messageId);
-
-			events.push({
-				event: {
-					type: "MESSAGE_DELETE",
-					schemaVersion: PATHLESS_MUTATION_EVENT_SCHEMA_VERSION,
-					eventId: randomUUID(),
-					timestamp: Date.now(),
-					accountId,
+				mailboxId: sourceMailbox.mailboxId,
+				uid: message.uid,
+				operation: "permanent_delete",
+				uidValidity: sourceMailbox.uidValidity,
+			};
+			await mark(event, async () => {
+				// A transition off the row this call read, like the trash path above
+				// (imap-mutations R3). The expunge is aimed at a specific uid in a
+				// specific folder, so a row that has moved since the read must not be
+				// marked for it: a restore out of Trash settling in between would be
+				// overwritten with `deleting`, and the event would carry the uid Trash
+				// no longer holds.
+				const marked = await this.messageService.transitionPlacement(
 					messageId,
-					mailboxId: sourceMailbox.mailboxId,
-					uid: message.uid,
-					operation: "permanent_delete",
-					uidValidity: sourceMailbox.uidValidity,
-				},
-				handBack: () =>
-					this.handBackUnsentMutation(
-						accountConfigId,
-						messageId,
-						sourceMailbox.mailboxId,
-						message.uid,
-					),
+					{
+						// `active` for the same reason as the trash path above: a second
+						// press on a row already `deleting` would enqueue a duplicate
+						// expunge rather than refusing.
+						status: MessageStatus.active,
+						mailboxId: message.mailboxId,
+						uid: message.uid,
+					},
+					{
+						status: MessageStatus.deleting,
+						syncStatus: MessageSyncStatus.pending,
+						// Tells this mark from Empty Trash's, which carries `none`.
+						abandonedMutation: MessageMutation.delete,
+					},
+				);
+				if (!marked) return undefined;
+				// Hidden here and removed by the worker once the mail is erased, so no
+				// list shows a message that is on its way out (issue #212). The rows
+				// stay because the erase can still find that the mail has left: they
+				// are what shows it again, and what the cursor rebuild finds it by.
+				return async () => {
+					await this.hideThreadMessages(accountConfigId, messageId);
+				};
 			});
 		}
 
@@ -597,9 +652,53 @@ export class MessageMoveService {
 			);
 		}
 
-		await this.enqueueEventsBatch(events);
+		const enqueued = await this.sendEventsBatch(events);
+		broken.push(...enqueued.unsent);
+		faults.push(...enqueued.faults);
 
-		return { refusedMessageIds: refused };
+		const delayedMessageIds: string[] = [];
+		for (const event of broken) {
+			const undone = await this.handBack(accountConfigId, {
+				messageId: event.messageId,
+				sourceMailboxId: event.mailboxId,
+				uid: event.uid,
+				mark:
+					event.destinationMailboxId === undefined
+						? {
+								status: MessageStatus.deleting,
+								abandonedMutation: MessageMutation.delete,
+								mailboxId: event.mailboxId,
+							}
+						: {
+								status: MessageStatus.moving,
+								abandonedMutation: MessageMutation.none,
+								mailboxId: event.destinationMailboxId,
+							},
+			});
+			if (undone.state === "NotDone") refused.push(event.messageId);
+			if (undone.state === "Stuck") {
+				delayedMessageIds.push(event.messageId);
+				faults.push(undone.fault);
+			}
+		}
+		if (faults.length > 0) {
+			if (refused.length === messages.length) throw asOneFault(faults);
+			this.log.error(
+				{
+					accountId,
+					failed: broken.length,
+					delayedMessageIds,
+					error: asOneFault(faults),
+				},
+				"Delete accepted in part",
+			);
+		}
+
+		return {
+			refusedMessageIds: refused,
+			trashed: trashed.filter(({ messageId }) => !refused.includes(messageId)),
+			delayedMessageIds,
+		};
 	};
 
 	/**
@@ -659,8 +758,8 @@ export class MessageMoveService {
 		message: MessageItem,
 		destinationMailboxId: string,
 		accountId: string,
-	): Promise<void> => {
-		const messageId = message.messageId;
+	): Promise<MovedMessage> => {
+		const { messageId, mailboxId } = message;
 
 		// IMAP has no same-mailbox MOVE: the server copies the message, expunges
 		// the original and hands back a fresh UID, so a request that asks for the
@@ -674,7 +773,16 @@ export class MessageMoveService {
 				{ messageId, mailboxId: destinationMailboxId },
 				"Skipping move: message is already in the destination mailbox",
 			);
-			return;
+			const [thread, trash] = await Promise.all([
+				this.threadMessageService.findByMessageId(accountConfigId, messageId),
+				this.mailboxSpecialUseService.findTrashMailbox(accountId),
+			]);
+			return {
+				messageId,
+				mailboxId,
+				threadId: thread?.threadId,
+				trashMailboxId: trash?.mailboxId === mailboxId ? mailboxId : undefined,
+			};
 		}
 
 		const sourceMailbox = await this.mailboxService.get(
@@ -685,15 +793,50 @@ export class MessageMoveService {
 			accountId,
 			destinationMailboxId,
 		);
+		const thread = await this.threadMessageService.findByMessageId(
+			accountConfigId,
+			messageId,
+		);
+		const configJunkRoles =
+			await this.mailboxSpecialUseService.resolveJunkRolesForConfig(
+				accountConfigId,
+			);
+		const moved: MovedMessage = {
+			messageId,
+			mailboxId,
+			threadId: thread?.threadId,
+			trashMailboxId: configJunkRoles.trashMailboxIds.find(
+				(id) => id === destinationMailboxId,
+			),
+		};
+		const undoThenThrow = async (fault: unknown): Promise<never> => {
+			const undone = await this.handBack(accountConfigId, {
+				messageId,
+				sourceMailboxId: mailboxId,
+				uid: message.uid,
+				mark: {
+					status: MessageStatus.moving,
+					abandonedMutation: MessageMutation.none,
+					mailboxId: destinationMailboxId,
+				},
+				movedByRemit: message.movedByRemit,
+			});
+			if (undone.state === "NotDone") throw fault;
+			throw new MoveNotUndoneError(
+				moved,
+				undone.state,
+				undone.state === "Stuck" ? [fault, undone.fault] : [fault],
+			);
+		};
 
 		// The optimistic write is a transition off the row this call read
-		// (imap-mutations R3). Three mailbox lookups stand between the read and
-		// here, and PLACEMENT_MOVE_PUSH runs on a queue this account's FIFO group
+		// (imap-mutations R3). Several lookups stand between the read and here,
+		// and PLACEMENT_MOVE_PUSH runs on a queue this account's FIFO group
 		// does not order, so the row can settle onto a different folder and uid in
 		// between. A blind write would stamp `moving` and the OLD uid over that
 		// placement, leaving a pair `carriesForeignUid` calls consistent, and the
 		// event below would send the worker after whatever now holds the old uid.
-		const moved = await this.messageService.transitionPlacement(
+		const marked = await this.messageService.transitionPlacement(
 			messageId,
 			{
 				status: MessageStatus.active,
@@ -709,7 +852,7 @@ export class MessageMoveService {
 				originalUid: message.uid,
 			},
 		);
-		if (!moved) {
+		if (!marked) {
 			this.log.error(
 				{ accountId, messageId, destinationMailboxId },
 				"Refused: this message's placement changed while the move was being prepared",
@@ -722,58 +865,43 @@ export class MessageMoveService {
 			);
 		}
 
-		if (message.movedByRemit) {
-			await this.messageService.update(messageId, { movedByRemit: false });
-		}
-
-		// Update ThreadMessage
-		await this.updateThreadMessageForMove(
-			accountConfigId,
-			messageId,
-			destinationMailboxId,
-		);
-
-		await this.addressService.reconcileJunkOnlyForMessage(
-			messageId,
-			await this.mailboxSpecialUseService.resolveJunkRolesForConfig(
-				accountConfigId,
-			),
-		);
-
-		this.log.info(
-			{
+		const recordAndSend = async (): Promise<void> => {
+			if (message.movedByRemit) {
+				await this.messageService.update(messageId, { movedByRemit: false });
+			}
+			if (thread) await this.relist(thread, destinationMailboxId);
+			await this.addressService.reconcileJunkOnlyForMessage(
 				messageId,
-				from: sourceMailbox.fullPath,
-				to: destinationMailbox.fullPath,
-			},
-			"Moved message (local)",
-		);
-
-		// Enqueue IMAP sync
-		const event: MessageMoveEvent = {
-			type: "MESSAGE_MOVE",
-			schemaVersion: PATHLESS_MUTATION_EVENT_SCHEMA_VERSION,
-			eventId: randomUUID(),
-			timestamp: Date.now(),
-			accountId,
-			messageId,
-			sourceMailboxId: sourceMailbox.mailboxId,
-			destinationMailboxId,
-			uid: message.uid,
+				configJunkRoles,
+			);
+			this.log.info(
+				{
+					messageId,
+					from: sourceMailbox.fullPath,
+					to: destinationMailbox.fullPath,
+				},
+				"Moved message (local)",
+			);
+			await this.enqueueEvent({
+				type: "MESSAGE_MOVE",
+				schemaVersion: PATHLESS_MUTATION_EVENT_SCHEMA_VERSION,
+				eventId: randomUUID(),
+				timestamp: Date.now(),
+				accountId,
+				messageId,
+				sourceMailboxId: mailboxId,
+				destinationMailboxId,
+				uid: message.uid,
+			});
 		};
-
-		await this.enqueueEvent(event, () =>
-			this.handBackUnsentMutation(
-				accountConfigId,
-				messageId,
-				sourceMailbox.mailboxId,
-				message.uid,
-			),
-		);
+		await recordAndSend().catch(undoThenThrow);
+		return moved;
 	};
 
 	/**
-	 * Move multiple messages to another mailbox.
+	 * Move multiple messages to another mailbox. A failure ends the batch. It
+	 * throws only when no message leaves its folder: otherwise the caller
+	 * has to learn which ones left and where each one came from.
 	 *
 	 * @param messageIds - Messages to move
 	 * @param destinationMailboxId - Destination mailbox ID
@@ -794,7 +922,8 @@ export class MessageMoveService {
 			await this.messageService.get(messageIds),
 			accountId,
 		);
-		const movedMessageIds: string[] = [];
+		const moved: MovedMessage[] = [];
+		const delayedMessageIds: string[] = [];
 
 		for (const source of sources) {
 			// A message already in the destination passes, so a request sent again
@@ -810,16 +939,32 @@ export class MessageMoveService {
 				);
 				continue;
 			}
-			await this.moveSettledMessage(
+			const accepted = await this.moveSettledMessage(
 				accountConfigId,
 				source,
 				destinationMailboxId,
 				accountId,
-			);
-			movedMessageIds.push(source.messageId);
+			).catch((error: unknown) => {
+				const left = error instanceof MoveNotUndoneError ? error : undefined;
+				if (left) moved.push(left.moved);
+				if (left?.state === "Stuck") delayedMessageIds.push(source.messageId);
+				if (moved.length === 0) throw error;
+				this.log.error(
+					{
+						accountId,
+						messageId: source.messageId,
+						moved: moved.length,
+						delayedMessageIds,
+						error,
+					},
+					"Move ended early: the messages after this one were not moved",
+				);
+			});
+			if (!accepted) break;
+			moved.push(accepted);
 		}
 
-		return { movedMessageIds };
+		return { moved, delayedMessageIds };
 	};
 
 	/**
@@ -958,20 +1103,22 @@ export class MessageMoveService {
 			uid: sourceMessage.uid,
 		};
 
-		await this.enqueueEvent(event, async () => {
-			await this.threadMessageService.deleteMany([
-				{
-					accountConfigId: copyListing.accountConfigId,
-					threadMessageId: copyListing.threadMessageId,
-				},
-			]);
-			if (!copyRow.created) return;
-			await this.messageService.deleteIfPlacement(newMessageId, {
-				status: MessageStatus.moving,
-				mailboxId: destinationMailboxId,
-				uid: 0,
-			});
-		});
+		await this.enqueueEvent(event).catch((fault: unknown) =>
+			handBackThenThrow(fault, async () => {
+				await this.threadMessageService.deleteMany([
+					{
+						accountConfigId: copyListing.accountConfigId,
+						threadMessageId: copyListing.threadMessageId,
+					},
+				]);
+				if (!copyRow.created) return;
+				await this.messageService.deleteIfPlacement(newMessageId, {
+					status: MessageStatus.moving,
+					mailboxId: destinationMailboxId,
+					uid: 0,
+				});
+			}),
+		);
 
 		return newMessageId;
 	};
@@ -1176,9 +1323,11 @@ export class MessageMoveService {
 			trashUidValidity,
 		};
 
-		await this.enqueueEvent(event, async () => {
-			for (const restore of undo) await restore();
-		});
+		await this.enqueueEvent(event).catch((fault: unknown) =>
+			handBackThenThrow(fault, async () => {
+				for (const restore of undo) await restore();
+			}),
+		);
 
 		return { deletedCount: messages.length };
 	};
@@ -1230,27 +1379,10 @@ export class MessageMoveService {
 			messages.map((message) => this.settledPlacement(message, accountId)),
 		);
 
-	private updateThreadMessageForMove = async (
-		accountConfigId: string,
-		messageId: string,
+	private relist = async (
+		threadMessage: ThreadMessageItem,
 		newMailboxId: string,
 	): Promise<void> => {
-		const threadMessage = await this.threadMessageService.getByMessageId(
-			accountConfigId,
-			messageId,
-		);
-
-		this.log.info(
-			{
-				messageId,
-				accountConfigId: threadMessage.accountConfigId,
-				threadMessageId: threadMessage.threadMessageId,
-				sentDate: threadMessage.sentDate,
-				newMailboxId,
-			},
-			"Updating ThreadMessage for move",
-		);
-
 		await this.threadMessageService.update(
 			threadMessage.accountConfigId,
 			threadMessage.threadMessageId,
@@ -1268,10 +1400,9 @@ export class MessageMoveService {
 				},
 			},
 		);
-
 		this.log.info(
 			{
-				messageId,
+				messageId: threadMessage.messageId,
 				threadMessageId: threadMessage.threadMessageId,
 				newMailboxId,
 			},
@@ -1328,11 +1459,8 @@ export class MessageMoveService {
 	 */
 	private enqueueEvent = async (
 		event: MessageMoveQueueEvent,
-		handBack: () => Promise<void>,
 	): Promise<void> => {
-		await this.queue
-			.send(queueMessage(event))
-			.catch((fault: unknown) => handBackThenThrow(fault, [handBack]));
+		await this.queue.send(queueMessage(event));
 
 		this.log.info(
 			{ eventId: event.eventId, type: event.type },
@@ -1341,46 +1469,32 @@ export class MessageMoveService {
 	};
 
 	/**
-	 * Enqueue multiple events in batches of at most {@link QUEUE_BATCH_LIMIT}.
+	 * Send events in batches of at most {@link QUEUE_BATCH_LIMIT}, up to the
+	 * first failure. A batch send can succeed while refusing some of its entries.
 	 */
-	private enqueueEventsBatch = async (
-		events: UndoableEvent<MessageDeleteEvent>[],
-	): Promise<void> => {
-		const enqueued = await this.sendEventsBatch(events);
-		if (enqueued.outcome === "sent") return;
-		await handBackThenThrow(
-			enqueued.fault,
-			enqueued.unsent.map(({ handBack }) => handBack),
-		);
-	};
-
-	// A batch send can succeed while refusing some of its entries.
 	private sendEventsBatch = async (
-		events: UndoableEvent<MessageDeleteEvent>[],
-	): Promise<BatchEnqueueOutcome> => {
+		events: MessageDeleteEvent[],
+	): Promise<{ unsent: MessageDeleteEvent[]; faults: unknown[] }> => {
 		for (let i = 0; i < events.length; i += QUEUE_BATCH_LIMIT) {
 			const batch = events.slice(i, i + QUEUE_BATCH_LIMIT);
 			const sent = await this.queue
-				.sendBatch(batch.map(({ event }) => queueMessage(event)))
+				.sendBatch(batch.map((event) => queueMessage(event)))
 				.then(
 					(result) => ({ refused: result.refused }),
 					(fault: unknown) => ({ fault }),
 				);
 			if ("fault" in sent) {
-				return {
-					outcome: "unsent",
-					unsent: events.slice(i),
-					fault: sent.fault,
-				};
+				return { unsent: events.slice(i), faults: [sent.fault] };
 			}
 			if (sent.refused.size > 0) {
 				const refused = batch.filter((_, idx) => sent.refused.has(idx));
 				return {
-					outcome: "unsent",
 					unsent: [...refused, ...events.slice(i + QUEUE_BATCH_LIMIT)],
-					fault: new Error(
-						`The queue refused ${refused.length} of ${events.length} delete event(s)`,
-					),
+					faults: [
+						new Error(
+							`The queue refused ${refused.length} of ${events.length} delete event(s)`,
+						),
+					],
 				};
 			}
 		}
@@ -1388,16 +1502,30 @@ export class MessageMoveService {
 		if (events.length > 0) {
 			this.log.info({ count: events.length }, "Enqueued message events batch");
 		}
-		return { outcome: "sent" };
+		return { unsent: [], faults: [] };
 	};
 
-	private handBackUnsentMutation = async (
+	/**
+	 * Undo a mark whose event will not be sent. An undo that worked is the
+	 * answer: another request may mark the row right after it, and that is not
+	 * this request's change. Only an undo that did not work needs the row read,
+	 * which also shows an undo that committed before it failed.
+	 *
+	 * A row that can't be read counts as not done. A person who hears that a
+	 * message left Trash while it is still there loses it to Empty Trash.
+	 */
+	private handBack = async (
 		accountConfigId: string,
-		messageId: string,
-		sourceMailboxId: string,
-		uid: number,
-	): Promise<void> => {
-		await restoreSourcePlacement(
+		{ messageId, sourceMailboxId, uid, mark, movedByRemit }: MarkedRow,
+	): Promise<HandBack> => {
+		const logFault = (error: unknown): void => {
+			this.log.error(
+				{ messageId, error },
+				"Undoing a move or delete that failed did not go as it should",
+			);
+		};
+		const undoFaults: unknown[] = [];
+		const isRestored = await restoreSourcePlacement(
 			{ messageService: this.messageService },
 			{
 				messageId,
@@ -1405,13 +1533,58 @@ export class MessageMoveService {
 				uid,
 				syncStatus: MessageSyncStatus.synced,
 				abandonedMutation: MessageMutation.none,
+				expected: { ...mark, uid },
+			},
+		).then(
+			(outcome) => outcome === "restored",
+			(fault: unknown) => {
+				undoFaults.push(fault);
+				logFault(fault);
+				return false;
 			},
 		);
-		await this.addressService.reconcileJunkOnlyForMessage(
-			messageId,
-			await this.mailboxSpecialUseService.resolveJunkRolesForConfig(
-				accountConfigId,
-			),
-		);
+		if (!isRestored) {
+			const read = await this.messageService.get([messageId]).then(
+				([row]) => ({ row }),
+				(fault: unknown) => ({ fault }),
+			);
+			if ("fault" in read) {
+				logFault(read.fault);
+				return { state: "NotDone" };
+			}
+			const { row } = read;
+			const isMarked =
+				row?.status === mark.status &&
+				row.abandonedMutation === mark.abandonedMutation &&
+				row.mailboxId === mark.mailboxId &&
+				row.uid === uid;
+			if (isMarked && undoFaults.length > 0) {
+				return { state: "Stuck", fault: asOneFault(undoFaults) };
+			}
+			const isDone =
+				mark.status === MessageStatus.deleting
+					? !row || isMarked
+					: row?.mailboxId === mark.mailboxId;
+			if (isDone) return { state: "Done" };
+			const isBack =
+				row?.status === MessageStatus.active &&
+				row.mailboxId === sourceMailboxId &&
+				row.uid === uid;
+			if (!isBack) return { state: "NotDone" };
+		}
+
+		const refresh = async (): Promise<void> => {
+			if (movedByRemit) {
+				await this.messageService.update(messageId, { movedByRemit });
+			}
+			await this.addressService.reconcileJunkOnlyForMessage(
+				messageId,
+				await this.mailboxSpecialUseService.resolveJunkRolesForConfig(
+					accountConfigId,
+				),
+			);
+		};
+		await refresh().catch(logFault);
+		return { state: "NotDone" };
 	};
 }

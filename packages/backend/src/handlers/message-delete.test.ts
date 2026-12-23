@@ -155,10 +155,20 @@ describe("POST /messages/move", () => {
 			expectedMailboxId: archive.mailboxId,
 		});
 
-		assert.deepEqual(await response.json(), {
-			successCount: 2,
-			failureCount: 1,
-		});
+		const { messages, ...counts } = await response.json();
+		assert.deepEqual(counts, { successCount: 2, failureCount: 1 });
+		assert.deepEqual(
+			new Map(
+				messages.map((from: { messageId: string; mailboxId: string }) => [
+					from.messageId,
+					from.mailboxId,
+				]),
+			),
+			new Map([
+				[archived.messageId, archive.mailboxId],
+				[back.messageId, inbox.mailboxId],
+			]),
+		);
 		assert.deepEqual(await store.message.get(messageId), trashed);
 		const moved = await store.message.get(archived.messageId);
 		assert.equal(moved.mailboxId, inbox.mailboxId);

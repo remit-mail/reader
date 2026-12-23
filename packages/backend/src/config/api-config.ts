@@ -25,4 +25,9 @@ export interface ApiConfig {
 	updateControlDir: string;
 	commit: string;
 	responseValidation: ResponseValidation;
+	/**
+	 * The memory one request may take to turn the text of a message into an
+	 * answer. A text that needs more is refused with a 422.
+	 */
+	textMemoryBytes: number;
 }

@@ -1,3 +1,4 @@
+import { getHeapStatistics } from "node:v8";
 import {
 	resolveSelfSignUpEnabled,
 	resolveSignInEnabled,
@@ -115,5 +116,7 @@ export const configFromEnv = (env: NodeJS.ProcessEnv): ApiConfig => {
 		commit:
 			optional(env, "REMIT_WORKER_SHA") ?? optional(env, "GITHUB_SHA") ?? "dev",
 		responseValidation: env.STAGE_NAME === "dev" ? "Log" : "Skip",
+		// The other half is for the rest of the server.
+		textMemoryBytes: getHeapStatistics().heap_size_limit / 2,
 	};
 };
