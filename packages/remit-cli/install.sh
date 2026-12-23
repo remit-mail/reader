@@ -56,10 +56,11 @@ add_to_path() {
 # The new one arrives next to its place, so that the last step is one rename. Until then the
 # old one is whole.
 replace() {
-	{ mkdir -p "$folder" && new=$(mktemp "$target.XXXXXX"); } ||
-		die "You can't write in $folder. Nothing has changed. Try again with sudo."
+	new=$target.$$
 	trap 'rm -f "$new"' EXIT
 	trap 'exit 1' HUP INT TERM
+	{ mkdir -p "$folder" && touch "$new"; } ||
+		die "You can't write in $folder. Nothing has changed. Try again with sudo."
 	echo "Downloading the newest remit command line."
 	curl -fsSL -o "$new" "$RELEASE/$file" ||
 		die "The download didn't finish. Nothing has changed."

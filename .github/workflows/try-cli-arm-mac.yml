@@ -1,5 +1,5 @@
 # Installs and upgrades the remit command line on a Mac with Apple silicon, after each run
-# that made the programs. GitHub can be short of these Macs. That is why this is a workflow
+# on main that made the programs. GitHub can be short of these Macs. That is why this is a workflow
 # of its own: a job in the release would hold up the next one for as long as it waits.
 #
 # A run that ends without a runner says nothing about the program. Start it again.
@@ -16,10 +16,10 @@ permissions:
 
 jobs:
   try:
-    # The program of a fork has no business in a workflow of main.
+    # The result of a pull request would show up on main.
     if: >-
       github.event.workflow_run.conclusion == 'success' &&
-      github.event.workflow_run.head_repository.full_name == github.repository
+      github.event.workflow_run.event == 'push'
     runs-on: macos-latest
     env:
       SHELL: /bin/zsh

@@ -157,6 +157,7 @@ jobs:
     needs: try
     runs-on: ubuntu-latest
     permissions:
+      actions: read
       contents: write
     env:
       GH_TOKEN: ${{ github.token }}
@@ -167,7 +168,16 @@ jobs:
         with:
           name: release
           path: dist
-      - run: bash npm-scripts/release-cli.sh dist
+      # Somebody can start an older run again, and its program would take everybody back.
+      - name: Release, unless there is a newer run
+        run: |
+          newest=$(gh run list --workflow release-cli.yml --branch main --event push \
+            --limit 1 --json headSha --jq '.[0].headSha')
+          if [ "$newest" != "$GITHUB_SHA" ]; then
+            echo "::warning::Nothing is released: the run of $newest is newer. Start that one again if it failed."
+            exit
+          fi
+          bash npm-scripts/release-cli.sh dist
       - name: Running servers still find their own release
         run: test "$(gh release view --json tagName --jq .tagName)" != cli
 

@@ -45,9 +45,10 @@ const answers = {
 	},
 	stuck: (response) => {
 		response.writeHead(200, { "content-length": newest.length });
-		response.write(newest.subarray(0, 1000));
+		response.write(newest.subarray(0, 1000), halfway.resolve);
 	},
 };
+const halfway = Promise.withResolvers();
 const server = createServer((request, response) => {
 	const [, folder, name] = request.url.split("/");
 	assert.equal(name, file);
@@ -149,8 +150,7 @@ describe("the install script of the command line", {
 	it("leaves the old one whole when somebody stops it halfway", async () => {
 		const place = withOlder("stopped");
 		const { child, ended } = start("stuck", [place.target], place);
-		const isHalfway = () => readdirSync(join(place.home, "bin")).length === 2;
-		while (!isHalfway()) await new Promise((next) => setTimeout(next, 20));
+		await halfway.promise;
 		process.kill(-child.pid, "SIGINT");
 		assert.notEqual((await ended).code, 0);
 		isWhole(place, older);
