@@ -1,0 +1,199 @@
+import assert from "node:assert/strict";
+import { after, before, describe, it } from "node:test";
+import type {
+	CalendarCollectionItem,
+	CalendarRefreshEvent,
+} from "@remit/data-ports";
+import { recordingQueue } from "@remit/data-ports/recording-queue";
+import { CalendarSource } from "@remit/domain-enums";
+import type { Logger } from "@remit/logger";
+import { createCalendarSqliteClient } from "../handlers/calendar-sqlite-fixture.js";
+import {
+	requestCalendarRefresh,
+	runCalendarRefresh,
+} from "./calendar-refresh.js";
+import type { RemitClient } from "./data-client.js";
+
+const SECRET = "private-feedfacecafe";
+
+const FEED = `${[
+	"BEGIN:VCALENDAR",
+	"VERSION:2.0",
+	"PRODID:-//Example//Published Calendar//EN",
+	"BEGIN:VEVENT",
+	"UID:ferry@calendar.example",
+	"DTSTAMP:20260901T000000Z",
+	"DTSTART:20260908T070000Z",
+	"DTEND:20260908T080000Z",
+	"SUMMARY:Ferry crossing",
+	"END:VEVENT",
+	"END:VCALENDAR",
+].join("\r\n")}\r\n`;
+
+const lines: string[] = [];
+const capture = (...args: unknown[]) => {
+	lines.push(JSON.stringify(args));
+};
+const log = { warn: capture, error: capture } as unknown as Logger;
+
+let client: RemitClient;
+let cleanup: () => void;
+
+before(async () => {
+	({ client, cleanup } = await createCalendarSqliteClient());
+});
+after(() => cleanup());
+
+const subscribe = async (
+	accountConfigId: string,
+	urlSegment: string,
+	enabled = true,
+): Promise<CalendarCollectionItem> =>
+	client.calendarCollection.create({
+		accountConfigId,
+		urlSegment,
+		displayName: urlSegment,
+		source: CalendarSource.Subscribed,
+		subscriptionUrl: `https://calendar.example/${accountConfigId}/${urlSegment}/${SECRET}.ics`,
+		subscriptionEnabled: enabled,
+	});
+
+const lookBy = (accountConfigId: string): CalendarRefreshEvent => ({
+	type: "CalendarRefresh",
+	accountConfigId,
+	requestedAt: Date.now(),
+});
+
+const stored = ({ accountConfigId, calendarId }: CalendarCollectionItem) =>
+	client.calendarCollection.get(accountConfigId, calendarId);
+
+const summariesOf = async ({ calendarId }: CalendarCollectionItem) =>
+	(await client.calendarObject.listByCalendar(calendarId)).map(
+		({ summary }) => summary,
+	);
+
+describe("requestCalendarRefresh", () => {
+	const requested = async (accountConfigId: string) => {
+		const accountFanout = recordingQueue();
+		await requestCalendarRefresh(
+			{ ...client, queues: { accountFanout } },
+			accountConfigId,
+			1_000,
+		);
+		return accountFanout.sent.map(({ body }) => body);
+	};
+
+	it("queues one read for a person however many calendars they subscribe to", async () => {
+		await subscribe("two", "harbour");
+		await subscribe("two", "locks");
+
+		assert.deepEqual(await requested("two"), [
+			{ type: "CalendarRefresh", accountConfigId: "two", requestedAt: 1_000 },
+		]);
+	});
+
+	it("queues nothing for a person whose subscriptions are all paused", async () => {
+		await subscribe("paused", "harbour", false);
+
+		assert.deepEqual(await requested("paused"), []);
+	});
+});
+
+describe("runCalendarRefresh", () => {
+	it("stores a change while another feed hangs, and never logs an address", async () => {
+		const changed = await subscribe("reader", "changed");
+		const hanging = await subscribe("reader", "hanging");
+		const paused = await subscribe("reader", "paused", false);
+		const neighbour = await subscribe("neighbour", "harbour");
+		const cutOff = Promise.withResolvers<Response>();
+		const asked: string[] = [];
+
+		const run = runCalendarRefresh(
+			client,
+			lookBy("reader"),
+			log,
+			async (url) => {
+				asked.push(url);
+				if (url === hanging.subscriptionUrl) return cutOff.promise;
+				return new Response(FEED);
+			},
+		);
+		while ((await stored(changed)).subscriptionFetchedAt === 0) {
+			await new Promise(setImmediate);
+		}
+
+		assert.deepEqual(await summariesOf(changed), ["Ferry crossing"]);
+		assert.equal((await stored(hanging)).subscriptionCheckedAt, 0);
+
+		cutOff.reject(new TypeError(`cannot load ${hanging.subscriptionUrl}`));
+		await run;
+
+		assert.notEqual((await stored(hanging)).subscriptionError, "");
+		assert.deepEqual(asked.sort(), [
+			changed.subscriptionUrl,
+			hanging.subscriptionUrl,
+		]);
+		for (const { calendarId } of [paused, neighbour]) {
+			assert.deepEqual(
+				await client.calendarObject.listByCalendar(calendarId),
+				[],
+			);
+		}
+		assert.ok(lines.some((line) => line.includes(hanging.calendarId)));
+		assert.ok(!lines.some((line) => line.includes(SECRET)));
+	});
+
+	it("reads once for the looks that were queued before the read began", async () => {
+		await subscribe("impatient", "harbour");
+		const looks = [lookBy("impatient"), lookBy("impatient")];
+		let reads = 0;
+		const fetcher = async () => {
+			reads += 1;
+			return new Response(FEED);
+		};
+
+		for (const look of looks) {
+			await runCalendarRefresh(client, look, log, fetcher);
+		}
+		assert.equal(reads, 1);
+
+		await new Promise((resolve) => setTimeout(resolve, 2));
+		await runCalendarRefresh(client, lookBy("impatient"), log, fetcher);
+		assert.equal(reads, 2);
+	});
+
+	it("fails when a read can't be stored, and leaves the finished calendars out of the redelivery", async () => {
+		const refused = await subscribe("unlucky", "refused");
+		const working = await subscribe("unlucky", "working");
+		const look = lookBy("unlucky");
+		const asked: string[] = [];
+		const fetcher = async (url: string) => {
+			asked.push(url);
+			return new Response(FEED);
+		};
+		const calendarStore: RemitClient["calendarStore"] = {
+			repos: client.calendarStore.repos,
+			commit: async (writes) => {
+				if (
+					writes.some(
+						(write) =>
+							"calendarId" in write && write.calendarId === refused.calendarId,
+					)
+				) {
+					throw new Error("database is locked");
+				}
+				return client.calendarStore.commit(writes);
+			},
+		};
+
+		await assert.rejects(
+			runCalendarRefresh({ ...client, calendarStore }, look, log, fetcher),
+			/1 of 2/,
+		);
+		assert.deepEqual(await summariesOf(working), ["Ferry crossing"]);
+
+		asked.length = 0;
+		await runCalendarRefresh(client, look, log, fetcher);
+		assert.deepEqual(asked, [refused.subscriptionUrl]);
+	});
+});

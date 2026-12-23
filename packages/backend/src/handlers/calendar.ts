@@ -32,7 +32,9 @@ import type {
 import { normalizeCalendarUrlSegment } from "@remit/data-ports/id";
 import { CalendarComponentSet, CalendarSource } from "@remit/domain-enums";
 import { defaultErrorCode } from "../error.js";
+import { requestCalendarRefresh } from "../service/calendar-refresh.js";
 import type { RemitClient } from "../service/data-client.js";
+import type { QueueName } from "../service/queues.js";
 import type {
 	CalendarCollectionDetailOperationIds,
 	CalendarDetailOperationIds,
@@ -286,8 +288,8 @@ const createSubscribedCalendarFor = async (
 		);
 	}
 	// A separate step from the create: a collection the feed write never
-	// reached is enabled and never checked, so the scheduled refresh takes it
-	// on its next pass and fills it from the same feed.
+	// reached is enabled and never checked, so the next refresh fills it from
+	// the same feed.
 	await writeCalendarFeed(deps.calendarStore, made, feed.value, now);
 	return {
 		ok: true,
@@ -463,10 +465,7 @@ export const updateCalendarFor = async (
 	};
 };
 
-export const CalendarOperations: Record<
-	CalendarOperationIds,
-	OperationHandler<CalendarOperationIds>
-> = {
+export const CalendarOperations = {
 	CalendarOperations_listCalendars: async (_context, ctx: HandlerContext) => {
 		const accountConfigId = ctx.identity.accountConfigId;
 		const deps = calendarDepsOf(ctx.client);
@@ -483,7 +482,23 @@ export const CalendarOperations: Record<
 		if (!created.ok) return badRequest(created.error);
 		return toCalendarResponse(created.value);
 	},
-};
+
+	CalendarOperations_refreshCalendars: async (
+		_context,
+		ctx: HandlerContext<"accountFanout">,
+	) => {
+		const requestedAt = Date.now();
+		await requestCalendarRefresh(
+			ctx.client,
+			ctx.identity.accountConfigId,
+			requestedAt,
+		);
+		return { statusCode: 202, body: { requestedAt } };
+	},
+} satisfies Record<
+	CalendarOperationIds,
+	OperationHandler<CalendarOperationIds, QueueName>
+>;
 
 export const CalendarDetailOperations: Record<
 	CalendarCollectionDetailOperationIds,

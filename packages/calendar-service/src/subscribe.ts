@@ -425,7 +425,7 @@ export const readCalendarFeed = async (
 };
 
 /**
- * One scheduled refresh of one subscription. A feed that cannot be read
+ * One refresh of one subscription. A feed that cannot be read
  * records its reason on the collection and removes nothing.
  */
 export const refreshCalendarSubscription = async (

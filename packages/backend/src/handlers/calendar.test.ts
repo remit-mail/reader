@@ -11,7 +11,7 @@ import { CalendarSource, RecurrenceScope } from "@remit/domain-enums";
 import type { Context } from "openapi-backend";
 import { testApiConfig } from "../config/test-config.js";
 import type { RemitClient } from "../service/data-client.js";
-import type { HandlerContext } from "../types.js";
+import type { HandlerContext, OperationHandler } from "../types.js";
 import {
 	type CalendarDeps,
 	CalendarDetailOperations,
@@ -781,7 +781,8 @@ describe("updateCalendarFor", () => {
  * suites above hold the inner functions; these hold what the API answers with.
  */
 
-const createCalendar = CalendarOperations.CalendarOperations_createCalendar;
+const createCalendar: OperationHandler =
+	CalendarOperations.CalendarOperations_createCalendar;
 const getCalendar =
 	CalendarDetailOperations.CalendarDetailOperations_getCalendar;
 const updateCalendar =
