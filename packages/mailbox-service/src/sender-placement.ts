@@ -1,7 +1,12 @@
-import type { IAddressRepository } from "@remit/data-ports";
+import type {
+	IAddressRepository,
+	IThreadMessageRepository,
+} from "@remit/data-ports";
 import { NotFoundError } from "@remit/data-ports/errors";
 import { deriveAddressId } from "@remit/data-ports/id";
-import { type SenderOverride, SenderTrust } from "@remit/domain-enums";
+import { SenderOverride, SenderTrust } from "@remit/domain-enums";
+import type { ParsedMail } from "mailparser";
+import { extractPrimaryFromEmail } from "./classify-message.js";
 import { resolveSenderPlacement } from "./heuristics/classifyPlacement.js";
 
 export interface SenderPlacement {
@@ -99,4 +104,30 @@ export const readSenderPlacement = async (
 		inboundCount: signals.inboundCount,
 		knownSender: signals.knownSender,
 	};
+};
+
+/**
+ * The placement of the sender of one mail. A mail that gives no sender address
+ * follows a block on the one the app lists it under, which the mail server gave.
+ * That address counts for nothing else.
+ */
+export const readMailSenderPlacement = async (
+	addressService: Pick<IAddressRepository, "getAddress">,
+	threadMessageService: Pick<IThreadMessageRepository, "findByMessageId">,
+	accountConfigId: string,
+	messageId: string,
+	parsed: ParsedMail,
+): Promise<SenderPlacement> => {
+	const placementOf = (fromEmail: string | null) =>
+		readSenderPlacement(addressService, accountConfigId, fromEmail);
+	const fromEmail = extractPrimaryFromEmail(parsed);
+	if (fromEmail) return placementOf(fromEmail);
+	const listed = await threadMessageService.findByMessageId(
+		accountConfigId,
+		messageId,
+	);
+	const placement = await placementOf(listed?.fromEmail ?? null);
+	return placement.senderOverride === SenderOverride.Blocked
+		? placement
+		: placementOf(null);
 };

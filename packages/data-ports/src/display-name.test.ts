@@ -98,4 +98,11 @@ describe("a display name that claims to be an address", () => {
 			`${OWN} on behalf of`,
 		);
 	});
+
+	it("removes two addresses written against each other", () => {
+		assert.equal(
+			storedDisplayName("Support a@b..com.c@example.org", OWN),
+			"Support",
+		);
+	});
 });

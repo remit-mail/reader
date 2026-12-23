@@ -5,7 +5,9 @@
  * Provides the same interface but uses ImapFlow under the hood.
  */
 
+import type { Transform } from "node:stream";
 import type { ImapFlow, StatusQuery } from "imapflow";
+import { AddressListBound } from "./address-list-bound.js";
 import { statusOrThrow } from "./mailbox-status.js";
 import type {
 	FlatMailboxInfo,
@@ -180,6 +182,22 @@ interface ImapExec {
 }
 
 /**
+ * imapflow's own reader of what the server sends, which has no type. Everything
+ * passes it, after TLS and compression.
+ */
+interface ImapReader {
+	streamer: Transform;
+}
+
+const boundAddressLists = (client: ImapFlow): void => {
+	const { streamer } = client as unknown as ImapReader;
+	const transform = streamer._transform.bind(streamer);
+	const bound = new AddressListBound();
+	streamer._transform = (chunk, encoding, next) =>
+		transform(bound.read(chunk), encoding, next);
+};
+
+/**
  * ImapFlow-based IMAP connection
  *
  * Drop-in replacement for ImapConnection using the ImapFlow library.
@@ -302,6 +320,7 @@ export class ImapFlowConnection {
 			disableAutoIdle: true,
 			logger: false, // Disable verbose logging
 		});
+		boundAddressLists(this.client);
 
 		this.client.on("close", () => {
 			this._state = "disconnected";
