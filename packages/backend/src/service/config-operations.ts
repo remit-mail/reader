@@ -29,6 +29,7 @@ import {
 	writeFolderRoleAppointment,
 } from "../handlers/folder-role-appointments.js";
 import type { RemitClient } from "./data-client.js";
+import { startRead } from "./start-read.js";
 
 const toAccountConfigResponse = (
 	config: AccountConfigItem,
@@ -72,13 +73,22 @@ export const getConfigFor = async (
 	accountConfigId: string,
 	commit: string,
 ): Promise<ConfigDescriptionResponse> => {
+	const accountsRead = startRead(
+		client.account.listAllByAccountConfig(accountConfigId),
+	);
+	const settingsRead = startRead(
+		client.accountSetting.listByAccountConfig(accountConfigId),
+	);
+	const importsRead = startRead(
+		client.configImport.listByAccountConfig(accountConfigId),
+	);
 	const [accountConfig] = await client.accountConfig.get([accountConfigId]);
 	if (!accountConfig) {
 		return emptyConfigResponse(accountConfigId, commit);
 	}
 
 	// Filter out deleted accounts (tombstone pattern)
-	const accounts = await client.account.listAllByAccountConfig(accountConfigId);
+	const accounts = await accountsRead;
 	const activeAccounts = accounts.filter((acc) => acc.deletedAt === undefined);
 
 	// Signatures and the display-name/mute overrides are stored per-account in
@@ -87,8 +97,7 @@ export const getConfigFor = async (
 	// an N+1. The per-account folder-role map (RFC 032
 	// exclusive-folder-appointment, #976) rides the same settings rows, grouped
 	// the same way.
-	const allSettings =
-		await client.accountSetting.listByAccountConfig(accountConfigId);
+	const allSettings = await settingsRead;
 	const signaturesByAccount = groupSignaturesByAccount(allSettings);
 	const overridesByAccount = groupAccountOverrides(allSettings);
 	const appointmentsByAccount = groupFolderAppointmentsByAccount(allSettings);
@@ -113,9 +122,7 @@ export const getConfigFor = async (
 
 	// An import that named folders IMAP had not produced yet rides the config
 	// read rather than a route of its own, so nothing has to poll for it.
-	const pendingImport = pendingImportOf(
-		await client.configImport.listByAccountConfig(accountConfigId),
-	);
+	const pendingImport = pendingImportOf(await importsRead);
 
 	return {
 		accountConfig: toAccountConfigResponse(accountConfig),

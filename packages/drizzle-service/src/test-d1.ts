@@ -27,6 +27,8 @@ export const openD1TestStore = async (
 	queryPlan: (statements: string[]) => Promise<string[]>;
 	/** What `run` returns, and the rows D1 reads for the selects it issues. */
 	rowsRead: <T>(run: () => Promise<T>) => Promise<{ result: T; rows: number }>;
+	/** The statements `run` sends, by round: those of one round did not wait for an answer in between. */
+	rounds: (run: () => Promise<unknown>) => Promise<string[][]>;
 	close: () => Promise<void>;
 }> => {
 	const miniflare = new Miniflare({
@@ -41,11 +43,26 @@ export const openD1TestStore = async (
 		.filter((statement) => statement.trim() !== "");
 	await d1.batch(statements.map((statement) => d1.prepare(statement)));
 	let issued: { query: string; params: unknown[] }[] = [];
+	let rounds: string[][] = [];
+	let round: string[] | undefined;
+	// An answer of D1 takes a turn of the event loop, so statements of one turn
+	// are sent side by side.
+	const joinRound = (query: string): void => {
+		if (!round) {
+			round = [];
+			rounds.push(round);
+			setImmediate(() => {
+				round = undefined;
+			});
+		}
+		round.push(query);
+	};
 	const db = drizzle(d1, {
 		logger: {
 			logQuery: (query, params) => {
 				statementLog.logQuery(query, params);
 				issued.push({ query, params });
+				joinRound(query);
 			},
 		},
 	});
@@ -76,6 +93,11 @@ export const openD1TestStore = async (
 				result,
 				rows: results.reduce((total, { meta }) => total + meta.rows_read, 0),
 			};
+		},
+		rounds: async (run) => {
+			rounds = [];
+			await run();
+			return rounds;
 		},
 		close: () => miniflare.dispose(),
 	};
