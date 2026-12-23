@@ -85,7 +85,25 @@ describe("mailbox discovery round identity", () => {
 		assert.equal(world.imap.connections, 0);
 	});
 
-	it("stamps error when the account has no credential", async (t) => {
+	it("ends the round without an error while the account waits for its password", async (t) => {
+		const store = await openStore();
+		t.after(store.close);
+		const world = await store.world();
+		const { accountId } = world.account;
+		const event = discoveryEvent(accountId);
+		await world.client.account.update(accountId, {}, ["passwordHash"]);
+
+		await syncMailboxes(event, world.ctx());
+
+		const stored = await world.client.account.get(accountId);
+		assert.equal(stored.syncRequestedAt, event.timestamp);
+		assert.equal(stored.syncPhase, SyncPhase.complete);
+		assert.equal(stored.connectionState, ConnectionState.CredentialsMissing);
+		assert.equal(stored.lastError, undefined);
+		assert.equal(world.imap.connections, 0);
+	});
+
+	it("stamps error when the account has to be connected again", async (t) => {
 		const store = await openStore();
 		t.after(store.close);
 		const world = await store.world();

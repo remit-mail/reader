@@ -29,6 +29,7 @@ import {
 	recordingQueue,
 } from "@remit/data-ports/recording-queue";
 import { OutboxMessageStatus } from "@remit/domain-enums";
+import { PASSWORD_NEEDED_TO_SEND } from "./account-credentials.js";
 import { OutboxAttachmentService } from "./outbox-attachment.js";
 import { OutboxQueueService } from "./outbox-queue.js";
 import {
@@ -381,6 +382,71 @@ describe("OutboxQueueService and a forward without its original", () => {
 		);
 		assert.deepEqual(items, []);
 		assert.deepEqual(queue.sent, []);
+	});
+});
+
+describe("OutboxQueueService and mail that waits for a password", () => {
+	it("orders each waiting message once and leaves the rest", async (t) => {
+		const store = await openStore();
+		t.after(() => store.close());
+		const { accountId, accountConfigId } = await seedAccount(store);
+		const queue = recordingQueue();
+		const service = new OutboxQueueService({
+			outboxMessageService: store.outboxMessage,
+			outboxAttachmentService: new OutboxAttachmentService({
+				outboxMessageService: store.outboxMessage,
+				outboxAttachmentService: store.outboxAttachment,
+				storage: store.storage(),
+			}),
+			outboxSchedulingPartService: store.outboxSchedulingPart,
+			accountService: store.account,
+			queue,
+		});
+		const stored = async (
+			patch: Pick<OutboxMessageItem, "status" | "lastError">,
+		) => {
+			const { outboxMessageId } = await service.createDraft({
+				accountId,
+				accountConfigId,
+				fromAddress: "me@example.com",
+				toAddresses: ["them@example.com"],
+			});
+			await store.outboxMessage.update(accountConfigId, outboxMessageId, patch);
+			return outboxMessageId;
+		};
+		const waiting = await stored({
+			status: OutboxMessageStatus.blocked,
+			lastError: PASSWORD_NEEDED_TO_SEND,
+		});
+		const left = [
+			await stored({
+				status: OutboxMessageStatus.blocked,
+				lastError: "Sending is off for this account",
+			}),
+			await stored({ status: OutboxMessageStatus.draft }),
+			await stored({ status: OutboxMessageStatus.sent }),
+		];
+
+		await service.sendWaitingForPassword(accountId);
+		await service.sendWaitingForPassword(accountId);
+
+		assert.deepEqual(
+			queue.sent.map(({ body }) => body.outboxMessageId),
+			[waiting],
+		);
+		const { items } = await store.outboxMessage.listByAccount(accountId);
+		const statusOf = new Map(
+			items.map((item) => [item.outboxMessageId, item.status]),
+		);
+		assert.equal(statusOf.get(waiting), OutboxMessageStatus.queued);
+		assert.deepEqual(
+			left.map((id) => statusOf.get(id)),
+			[
+				OutboxMessageStatus.blocked,
+				OutboxMessageStatus.draft,
+				OutboxMessageStatus.sent,
+			],
+		);
 	});
 });
 

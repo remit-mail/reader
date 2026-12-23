@@ -13,16 +13,16 @@ import type {
 	MailboxItem,
 } from "@remit/data-ports";
 import type { CanonicalMailboxRoleValue } from "@remit/data-ports/folder-role";
-import { SyncPhase } from "@remit/domain-enums";
+import { ConnectionState, SyncPhase } from "@remit/domain-enums";
 import type { Logger } from "@remit/logger";
 import {
 	type AdoptLabelFolderDeps,
-	hasStoredCredential,
 	MailboxQueueService,
 	MailboxSyncService,
 	type MailCredentials,
 	type RemitRootDeps,
 	reconcileRemitFolders,
+	shownConnection,
 	standardMailboxManagement,
 } from "@remit/mailbox-service";
 import pMap from "p-map";
@@ -154,12 +154,14 @@ export const syncMailboxes = async (
 		},
 	);
 	if (!ran) {
-		// An account that waits for its credential has nothing to sync, and its
+		// An account that waits for its password has nothing to sync, and its
 		// connection state says so. That is no failed sync.
 		await accountService.update(accountId, {
-			syncPhase: hasStoredCredential(account)
-				? SyncPhase.error
-				: SyncPhase.complete,
+			syncPhase:
+				shownConnection(account).connectionState ===
+				ConnectionState.CredentialsMissing
+					? SyncPhase.complete
+					: SyncPhase.error,
 			syncRequestedAt: event.timestamp,
 		});
 	}

@@ -418,3 +418,64 @@ describe("two imports of the same configuration at once", () => {
 		assert.equal((await importDocument(after)).valid, true);
 	});
 });
+
+describe("an import onto an account that is already there", () => {
+	const givenPasswordAccount = async (): Promise<ExportedDocument> => {
+		await givenAccount();
+		await repos.account.update(ACCOUNT_ID, {
+			passwordHash: "stored",
+			smtpPasswordHash: "stored-smtp",
+			isActive: true,
+			connectionState: "authenticated",
+		});
+		return exportDocument();
+	};
+	const withImapHost = (source: ExportedDocument, host: string) => ({
+		...source,
+		accounts: (source.accounts as { imap: Record<string, unknown> }[]).map(
+			(account) => ({ ...account, imap: { ...account.imap, host } }),
+		),
+	});
+	const shownAccount = async () => {
+		const [account] = (await getConfig()).accounts;
+		assert.ok(account);
+		return account;
+	};
+
+	it("keeps the password when the servers are the same", async () => {
+		const source = await givenPasswordAccount();
+
+		const report = await importDocument(source);
+
+		assert.deepEqual(report.accountsNeedingCredentials, []);
+		assert.equal((await repos.account.get(ACCOUNT_ID)).passwordHash, "stored");
+		assert.equal((await shownAccount()).connectionState, "authenticated");
+	});
+
+	it("asks for the password of another server, and keeps the mail", async () => {
+		const source = await givenPasswordAccount();
+		const folder = await givenFolder("INBOX");
+
+		const report = await importDocument(
+			withImapHost(source, "imap.example.net"),
+		);
+		// A sync that started before the import ends after it.
+		await repos.account.markAuthenticated(ACCOUNT_ID);
+
+		assert.deepEqual(report.accountsNeedingCredentials, [ACCOUNT_ID]);
+		const stored = await repos.account.get(ACCOUNT_ID);
+		assert.equal(stored.imapHost, "imap.example.net");
+		assert.equal(stored.passwordHash, undefined);
+		assert.equal(stored.smtpPasswordHash, undefined);
+		assert.equal(stored.isActive, true);
+		const shown = await shownAccount();
+		assert.equal(shown.connectionState, "credentials_missing");
+		assert.equal(shown.lastError, undefined);
+		assert.deepEqual(
+			(await repos.mailbox.listAllByAccount(ACCOUNT_ID)).map(
+				({ mailboxId }) => mailboxId,
+			),
+			[folder],
+		);
+	});
+});
