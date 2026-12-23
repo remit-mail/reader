@@ -397,8 +397,6 @@ describe("a mail that an older version left on queued", () => {
 		w.store.exec("UPDATE outbox_message SET updated_at = updated_at - 7200000");
 		applyMigration(w.store, "mail", "20261223180956_outbox_queued_without_job");
 	};
-	const isQueued = async (): Promise<boolean> =>
-		(await w.row())?.status === OutboxMessageStatus.queued;
 	/** The mail, and its first job. That has no `rowUpdatedAt`. */
 	const leftOnQueued = async (): Promise<SendMessageEvent> => {
 		const { outboxMessageId } = await w.service().createDraft(message());
@@ -407,56 +405,76 @@ describe("a mail that an older version left on queued", () => {
 		return first as SendMessageEvent;
 	};
 
-	/** What the queue can still do with that first job. */
-	const FIRST_JOB: Record<string, (job: SendMessageEvent) => Promise<void>> = {
-		"arrives twice": async (job) => {
-			await handleSendMessage(job, w.ctx, 1);
-			await handleSendMessage(job, w.ctx, 2);
-		},
-		"is refused, and tried again after the new one": async (job) => {
-			w.smtpAnswers.rcptResponse = "451 4.3.0 Try again later\r\n";
-			const refused = handleSendMessage(job, w.ctx, 1);
-			await ((await isQueued()) ? assert.rejects(refused) : refused);
-			w.smtpAnswers.rcptResponse = undefined;
-			await w.deliver();
-			await handleSendMessage(job, w.ctx, 2);
-		},
-		"arrives as a dead letter": (job) => handleDeadSendMessage(job, w.ctx),
+	const isAt = async (
+		status: OutboxMessageItem["status"],
+		mails: number,
+	): Promise<void> => {
+		assert.equal((await w.row())?.status, status);
+		assert.equal(w.mails(), mails);
 	};
-	for (const [what, happens] of Object.entries(FIRST_JOB)) {
-		it(`sends nothing by itself, and once when the person asks, if the first job ${what} before that`, async () => {
-			const job = await leftOnQueued();
-			update();
 
-			await happens(job);
-			assert.equal(w.mails(), 0);
-			assert.equal((await w.row())?.status, OutboxMessageStatus.unfiled);
+	it("sends nothing until the person asks when the first job comes before that", async () => {
+		const job = await leftOnQueued();
+		update();
 
-			await press(job.outboxMessageId);
-			await w.deliver();
-			assert.equal(w.mails(), 1);
-			assert.equal((await w.row())?.status, OutboxMessageStatus.sent);
-		});
+		await handleSendMessage(job, w.ctx, 1);
+		await isAt(OutboxMessageStatus.unfiled, 0);
+		await handleDeadSendMessage(job, w.ctx);
+		await isAt(OutboxMessageStatus.unfiled, 0);
 
-		it(`sends once if the first job ${what} after the person sent it again`, async () => {
-			const job = await leftOnQueued();
-			update();
-			await press(job.outboxMessageId);
+		await press(job.outboxMessageId);
+		await w.deliver();
+		await isAt(OutboxMessageStatus.sent, 1);
+	});
 
-			await happens(job);
-			await w.deliver();
-			if ((await w.row())?.status !== OutboxMessageStatus.sent) {
-				assert.equal(w.mails(), 0);
-				await press(job.outboxMessageId);
-				await w.deliver();
-			}
-			assert.equal(w.mails(), 1);
-			assert.equal((await w.row())?.status, OutboxMessageStatus.sent);
+	it("sends once when the first job comes twice after the person sent it again", async () => {
+		const job = await leftOnQueued();
+		update();
+		await press(job.outboxMessageId);
 
-			await happens(job);
-			assert.equal(w.mails(), 1);
-		});
-	}
+		await handleSendMessage(job, w.ctx, 1);
+		await isAt(OutboxMessageStatus.sent, 1);
+		await handleSendMessage(job, w.ctx, 2);
+		await isAt(OutboxMessageStatus.sent, 1);
+
+		await w.deliver();
+		await isAt(OutboxMessageStatus.sent, 1);
+	});
+
+	it("sends once when the first job is refused after the person sent it again, and retried last", async () => {
+		const job = await leftOnQueued();
+		update();
+		await press(job.outboxMessageId);
+
+		w.smtpAnswers.rcptResponse = "451 4.3.0 Try again later\r\n";
+		await assert.rejects(handleSendMessage(job, w.ctx, 1), /Try again later/);
+		await isAt(OutboxMessageStatus.queued, 0);
+		w.smtpAnswers.rcptResponse = undefined;
+
+		await w.deliver();
+		await isAt(OutboxMessageStatus.sent, 1);
+
+		await handleSendMessage(job, w.ctx, 2);
+		await isAt(OutboxMessageStatus.sent, 1);
+	});
+
+	it("asks the person once more when the first job is a dead letter after they sent it again", async () => {
+		const job = await leftOnQueued();
+		update();
+		await press(job.outboxMessageId);
+
+		await handleDeadSendMessage(job, w.ctx);
+		await isAt(OutboxMessageStatus.unfiled, 0);
+		await w.deliver();
+		await isAt(OutboxMessageStatus.unfiled, 0);
+
+		await press(job.outboxMessageId);
+		await w.deliver();
+		await isAt(OutboxMessageStatus.sent, 1);
+
+		await handleDeadSendMessage(job, w.ctx);
+		await isAt(OutboxMessageStatus.sent, 1);
+	});
 
 	it("says that it may have been sent when a try before the refused one got through", async () => {
 		const job = await leftOnQueued();

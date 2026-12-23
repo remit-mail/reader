@@ -171,20 +171,20 @@ const FAILED_BEFORE_SENDING =
 	"Something went wrong before this message could be sent, so it was not sent. Send it again.";
 
 /**
- * Settle a send that ended without a result. Only inside the message's turn: there a
- * row at `sending` means that its worker stopped, and only the person can find
- * out whether the message arrived.
+ * Settle a send that ended without a result. Only inside the message's turn:
+ * there a row at `sending` means that its worker stopped, and only the person
+ * can find out whether the message arrived.
  */
-const settleDeadClaim = async (
+const settleAsMaybeSent = async (
 	{ ports }: Pick<SendMessageContext, "ports">,
-	claim: OutboxMessageItem,
+	outbox: OutboxMessageItem,
 ): Promise<void> => {
-	await ports.outboxMessage.updateIfUnchanged(claim.accountConfigId, claim, {
+	await ports.outboxMessage.updateIfUnchanged(outbox.accountConfigId, outbox, {
 		status: OutboxMessageStatus.unfiled,
 		lastError: UNFILED_SEND_STOPPED,
 	});
 	log.warn(
-		{ outboxMessageId: claim.outboxMessageId },
+		{ outboxMessageId: outbox.outboxMessageId },
 		"Sending stopped without a result; the message may have been delivered",
 	);
 };
@@ -224,7 +224,7 @@ export const handleDeadSendMessage = (
 			(outbox?.status === OutboxMessageStatus.queued &&
 				event.rowUpdatedAt === undefined)
 		) {
-			await settleDeadClaim(ctx, outbox);
+			await settleAsMaybeSent(ctx, outbox);
 			return;
 		}
 		if (outbox?.status !== OutboxMessageStatus.queued) return;
@@ -289,7 +289,7 @@ const sendQueued = async (
 	}
 
 	if (outbox.status === OutboxMessageStatus.sending) {
-		await settleDeadClaim(ctx, outbox);
+		await settleAsMaybeSent(ctx, outbox);
 		return;
 	}
 	// Only `queued` is an order to send. A row at `draft` is one the user pulled

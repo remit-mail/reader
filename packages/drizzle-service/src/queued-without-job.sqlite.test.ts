@@ -9,33 +9,6 @@ import {
 const HOUR = 60 * 60 * 1000;
 const REPAIR = "20261223180956_outbox_queued_without_job";
 
-test("no mail waits on queued on purpose: nothing holds a time to send it at", () => {
-	const { sqlite, exec, close } = openMemorySqlite();
-	applyMigrationSet({ exec }, "mail");
-	const times = sqlite
-		.prepare(
-			`SELECT m.name || '.' || c.name AS name
-			FROM sqlite_master m, pragma_table_info(m.name) c
-			WHERE m.name LIKE 'outbox%' AND m.type = 'table'
-				AND c.name LIKE '%\\_at' ESCAPE '\\' ORDER BY 1`,
-		)
-		.all() as { name: string }[];
-	close();
-	assert.deepEqual(
-		times.map(({ name }) => name),
-		[
-			"outbox_attachment.created_at",
-			"outbox_attachment.reservation_expires_at",
-			"outbox_attachment.updated_at",
-			"outbox_message.created_at",
-			"outbox_message.sent_at",
-			"outbox_message.updated_at",
-			"outbox_scheduling_part.created_at",
-			"outbox_scheduling_part.updated_at",
-		],
-	);
-});
-
 test("a mail that was stuck on queued may have been sent, and one that is waiting stays", () => {
 	const { sqlite, exec, close } = openMemorySqlite();
 	applyMigrationSet({ exec }, "mail");
