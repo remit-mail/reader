@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { mkdtemp, stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { finished } from "node:stream/promises";
+import { Readable } from "node:stream";
 import { after, before, describe, it } from "node:test";
 import { MailboxCursorState } from "@remit/domain-enums";
 import {
@@ -274,7 +274,7 @@ describe("processAccountExport over SQLite repositories and filesystem storage",
 		assert.equal(request.state, "Ready");
 	});
 
-	it("marks the request Failed and rethrows when the upload fails", async () => {
+	it("marks the request Failed, removes the half archive and rethrows when the upload breaks off", async () => {
 		const event = { type: "AccountExport" as const, ...(await seedTenant()) };
 
 		await assert.rejects(
@@ -283,12 +283,14 @@ describe("processAccountExport over SQLite repositories and filesystem storage",
 				storageService: {
 					...storage,
 					storeExportArchiveStream: async (
-						_accountConfigId,
-						_exportRequestId,
-						body,
+						accountConfigId,
+						exportRequestId,
 					) => {
-						body.resume();
-						await finished(body);
+						await storage.storeExportArchiveStream(
+							accountConfigId,
+							exportRequestId,
+							Readable.from(["half an archive"]),
+						);
 						throw new Error("storage refused the archive");
 					},
 				},
@@ -301,5 +303,18 @@ describe("processAccountExport over SQLite repositories and filesystem storage",
 		);
 		assert.equal(request.state, "Failed");
 		assert.equal(request.errorMessage, "storage refused the archive");
+		assert.equal(
+			await exists(
+				join(
+					directory,
+					"storage",
+					buildExportArchiveKey(
+						event.accountConfigId,
+						event.accountExportRequestId,
+					),
+				),
+			),
+			false,
+		);
 	});
 });

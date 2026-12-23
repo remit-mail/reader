@@ -206,6 +206,7 @@ describe("the read tools behind mail:read", () => {
 		const tools = (body.result as { tools: { name: string }[] }).tools;
 		assert.deepEqual(tools.map((tool) => tool.name).sort(), [
 			"classifier_stats",
+			"get_export",
 			"get_message",
 			"get_raw_message",
 			"get_thread",

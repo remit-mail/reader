@@ -96,10 +96,10 @@ export const processAccountExport = async (
 		"Export processing started",
 	);
 
+	const passthrough = new PassThrough();
 	try {
 		const { ZipArchive } = await import("archiver");
 		const archive = new ZipArchive({ zlib: { level: 6 } });
-		const passthrough = new PassThrough();
 		archive.pipe(passthrough);
 
 		const uploadDone = storageService.storeExportArchiveStream(
@@ -114,17 +114,25 @@ export const processAccountExport = async (
 			archive.on("end", resolve);
 		});
 
-		const entryCount = await appendMessageBodies(
-			archive,
-			accountConfigId,
-			services,
-			storageService,
-			log,
-		);
+		const appendAll = async (): Promise<number> => {
+			const appended = await appendMessageBodies(
+				archive,
+				accountConfigId,
+				services,
+				storageService,
+				log,
+			);
+			await archive.finalize();
+			return appended;
+		};
 
-		await archive.finalize();
-		await archiveSettled;
-		const objectKey = await uploadDone;
+		// Together, because an upload that fails halfway stops reading, and an
+		// append waiting on it would then never return.
+		const [entryCount, objectKey] = await Promise.all([
+			appendAll(),
+			uploadDone,
+			archiveSettled,
+		]);
 
 		// Delete-me sets deletedAt before it queues the erase, so a config that
 		// is gone or deleting now means this archive would outlive the account.
@@ -153,6 +161,12 @@ export const processAccountExport = async (
 			"Export ready",
 		);
 	} catch (error) {
+		// Before the row, so a full disk has room for the write that says it failed.
+		passthrough.destroy();
+		await storageService.deleteExportArchive(
+			accountConfigId,
+			accountExportRequestId,
+		);
 		await accountExportRequestService.update(accountExportRequestId, {
 			state: "Failed",
 			errorMessage: error instanceof Error ? error.message : String(error),

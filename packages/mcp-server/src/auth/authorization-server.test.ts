@@ -478,6 +478,7 @@ describe("the MCP authorization server", () => {
 		};
 		assert.deepEqual(rpc.result.tools.map((tool) => tool.name).sort(), [
 			"classifier_stats",
+			"get_export",
 			"get_message",
 			"get_raw_message",
 			"get_thread",

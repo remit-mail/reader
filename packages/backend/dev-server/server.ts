@@ -288,7 +288,7 @@ const STORAGE_BASE = resolve(
 	STORAGE_LOCAL_PATH,
 );
 
-app.get(/^\/content\/.+$/, async (req: Request, res: Response) => {
+app.get(/^\/content\/.+$/, async (req: Request, res: Response, next) => {
 	const storageKey = req.path.replace(/^\/content\//, "");
 
 	// On the self-host stack this route is the deployed content-delivery surface;
@@ -319,7 +319,7 @@ app.get(/^\/content\/.+$/, async (req: Request, res: Response) => {
 	// download that broke off can resume with a Range request.
 	const archive = parseExportArchiveKey(storageKey);
 	if (archive) {
-		res.sendFile(storageKey, {
+		const options = {
 			root: STORAGE_BASE,
 			cacheControl: false,
 			headers: {
@@ -327,6 +327,11 @@ app.get(/^\/content\/.+$/, async (req: Request, res: Response) => {
 				"content-disposition": `attachment; filename="remit-export-${archive.exportRequestId}.zip"`,
 				"x-content-type-options": "nosniff",
 			},
+		};
+		res.sendFile(storageKey, options, (error) => {
+			if (!error || res.headersSent) return;
+			if (!isStorageNotFoundError(error)) return next(error);
+			res.status(404).send("export not found");
 		});
 		return;
 	}
