@@ -21,7 +21,6 @@ const calls = join(root, "calls");
 const GH = `#!/usr/bin/env bash
 echo "$*" >>"$CALLS"
 case "$1 $2" in
-"release list") [ "$PUBLISHED" != error ] || exit 1; printf '%s' "$PUBLISHED" ;;
 "run list") printf '%s' "$RUN" ;;
 "api --method") echo 77 ;;
 esac
@@ -30,7 +29,7 @@ esac
 const git = (...args) => execFileSync("git", args, { cwd: root });
 
 const run = (script, args = [], env = {}) => {
-	const { status, stderr } = spawnSync(
+	const { status } = spawnSync(
 		"bash",
 		[join(root, "npm-scripts", script), ...args],
 		{
@@ -40,21 +39,21 @@ const run = (script, args = [], env = {}) => {
 				...process.env,
 				CALLS: calls,
 				PATH: `${join(root, "bin")}:${process.env.PATH}`,
-				PUBLISHED: "",
 				RUN: "",
 				...env,
 			},
 		},
 	);
-	return { status, stderr, calls: readFileSync(calls, "utf8") };
+	return { status, calls: readFileSync(calls, "utf8") };
 };
 
 mkdirSync(join(root, "bin"));
 mkdirSync(join(root, "npm-scripts"));
 writeFileSync(join(root, "bin", "gh"), GH, { mode: 0o755 });
-for (const script of ["release-check-ref.sh", "release-start.sh"]) {
-	cpSync(join(SCRIPTS, script), join(root, "npm-scripts", script));
-}
+cpSync(
+	join(SCRIPTS, "release-start.sh"),
+	join(root, "npm-scripts", "release-start.sh"),
+);
 git("init", "--quiet");
 git(
 	"-c",
@@ -71,36 +70,23 @@ for (const tag of ["v0.9.0", "v0.10.0", "@remit/web@9.0.0"]) git("tag", tag);
 beforeEach(() => writeFileSync(calls, ""));
 after(() => rmSync(root, { recursive: true }));
 
-describe("release-check-ref", () => {
-	const check = (ref, published = "") =>
-		run("release-check-ref.sh", [], { GITHUB_REF: ref, PUBLISHED: published });
-
-	it("accepts a v tag without a published release", () => {
-		assert.equal(check("refs/tags/v0.10.0").status, 0);
-	});
-
+describe("release-check-annotation", () => {
 	for (const ref of [
 		"refs/heads/main",
 		"refs/heads/v0.10.0",
-		"refs/tags/@remit/web@9.0.0",
+		"refs/tags/ui-v0.10.0",
 		"refs/tags/v0.10.0-rc.1",
 	]) {
 		it(`refuses ${ref}`, () => {
-			const result = check(ref);
-			assert.equal(result.status, 1);
-			assert.match(result.stderr, /is not a vX\.Y\.Z tag/);
+			const { status, stderr } = spawnSync(
+				"bash",
+				[join(SCRIPTS, "release-check-annotation.sh")],
+				{ encoding: "utf8", env: { ...process.env, GITHUB_REF: ref } },
+			);
+			assert.equal(status, 1);
+			assert.match(stderr, /is not a vX\.Y\.Z tag/);
 		});
 	}
-
-	it("refuses a tag that is published already", () => {
-		const result = check("refs/tags/v0.10.0", "v0.10.0");
-		assert.equal(result.status, 1);
-		assert.match(result.stderr, /already published/);
-	});
-
-	it("refuses when the releases can't be read", () => {
-		assert.notEqual(check("refs/tags/v0.10.0", "error").status, 0);
-	});
 });
 
 describe("release-start", () => {

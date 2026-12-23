@@ -34,7 +34,6 @@
     "release:server": "node npm-scripts/release-server.mjs",
     "release:tag": "bash npm-scripts/release-tag.sh",
     "release:start": "bash npm-scripts/release-start.sh",
-    "release:check-ref": "bash npm-scripts/release-check-ref.sh",
     "release:check-tag": "bash npm-scripts/release-check-tag.sh",
     "release:check-annotation": "bash npm-scripts/release-check-annotation.sh",
     "test:scripts": "node npm-scripts/test-script-suites.mjs",

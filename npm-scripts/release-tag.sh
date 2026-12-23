@@ -19,7 +19,8 @@
 # the remote, a dirty working tree, or a HEAD that is not on origin/main — a
 # release names a commit that has actually landed on main, not a branch tip.
 # Main may have moved on since: release-server.mjs releases the newest commit
-# whose own CI passed.
+# whose own CI passed. A HEAD older than the last release is refused, because it
+# would move `:latest` back.
 #
 # Usage: npm run release:tag -- vX.Y.Z "one-line summary of this release"
 set -euo pipefail
@@ -62,6 +63,11 @@ fi
 
 if ! git merge-base --is-ancestor HEAD origin/main; then
 	echo "release: HEAD ($(git rev-parse HEAD)) is not on origin/main" >&2
+	exit 1
+fi
+
+if [ -n "$(git tag --no-merged HEAD --list 'v[0-9]*')" ]; then
+	echo "release: a newer commit is released already" >&2
 	exit 1
 fi
 
