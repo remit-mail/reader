@@ -13,11 +13,11 @@ import pMap from "p-map";
 import type { RemitClient } from "./data-client.js";
 
 export interface CalendarReadOptions {
-	fetcher?: CalendarFeedFetcher;
+	fetcher?: CalendarFeedFetcher | undefined;
 	/** How many feeds are read side by side, 4 unless the host says otherwise. */
-	readsAtOnce?: number;
+	readsAtOnce?: number | undefined;
 	/** The largest feed that is stored, 10 MB unless the host says otherwise. */
-	maxFeedBytes?: number;
+	maxFeedBytes?: number | undefined;
 }
 
 const subscriptionsOf = async (
