@@ -284,6 +284,20 @@ export const undefinedZoneOf = (component: ICAL.Component): string => {
 		: "";
 };
 
+/** What the clock of a zone shows at a moment, as a time without a zone. */
+const onClockOf = (zone: string, instantMs: number): ICAL.Time =>
+	ICAL.Time.fromData({ ...civilInZone(instantMs, zone), isDate: false });
+
+/**
+ * Puts the UTC end of a series on the clock of its start, when the resource
+ * doesn't define that clock. ical.js holds one against the other as written, so
+ * a series ahead of UTC lost its last date and one behind it got one too many.
+ */
+export const putUntilOnClock = (rule: ICAL.Recur, zone: string): void => {
+	if (zone === "" || rule.until?.zone !== ICAL.Timezone.utcTimezone) return;
+	rule.until = onClockOf(zone, rule.until.toUnixTime() * 1000);
+};
+
 /** The TZID a property was written with, or `""` when it names none. */
 export const tzidOf = (property: ICAL.Property | null): string => {
 	const tzid = property?.getParameter("tzid");
@@ -317,6 +331,5 @@ export const durationOf = (component: ICAL.Component): ICAL.Duration => {
 	if (zone === "" || endZone === zone) return event.duration;
 	const end = resolveTime(event.endDate, endZone, "");
 	if (end.certainty !== ZoneCertainty.Explicit) return event.duration;
-	const start = resolveTime(event.startDate, zone, "");
-	return ICAL.Duration.fromSeconds((end.instantMs - start.instantMs) / 1000);
+	return onClockOf(zone, end.instantMs).subtractDateTz(event.startDate);
 };

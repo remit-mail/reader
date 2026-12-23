@@ -4,7 +4,11 @@ import { RecurrenceScope } from "@remit/domain-enums";
 import { expandCalendar } from "./expand.js";
 import { AMSTERDAM_VTIMEZONE, ical, singleEvent } from "./fixtures.js";
 import { parseCalendar } from "./parse.js";
-import { applyScopedDelete, applyScopedUpdate } from "./scope.js";
+import {
+	applyScopedDelete,
+	applyScopedUpdate,
+	type RecurrenceScopeValue,
+} from "./scope.js";
 
 const WEEKLY = ical(
 	"BEGIN:VCALENDAR",
@@ -767,6 +771,80 @@ describe("a series that ends in another zone than it starts in", () => {
 			});
 		}
 	}
+});
+
+describe("a series that moves an hour later", () => {
+	const starts = async (
+		lines: string[],
+		scope: RecurrenceScopeValue,
+		recurrenceId: string,
+		patch: { start: string; end: string },
+	): Promise<string[]> => {
+		const write = await applyScopedUpdate(
+			await read(series(...lines)),
+			"",
+			input(scope, recurrenceId),
+			patch,
+		);
+		assert.ok(write.ok);
+		assert.ok(write.value.kind !== "Delete");
+		const moved =
+			write.value.kind === "Split"
+				? write.value.following
+				: write.value.icalData;
+		return expandCalendar(await read(moved), "").occurrences.map(
+			({ startAt }) => startAt,
+		);
+	};
+
+	it("keeps the last date of what follows a split, and leaves out what was taken out", async () => {
+		const lines = [
+			"DTSTART;TZID=America/New_York:20260601T090000",
+			"DTEND;TZID=America/New_York:20260601T100000",
+			"RRULE:FREQ=DAILY;UNTIL=20260605T130000Z",
+			"EXDATE;TZID=America/New_York:20260604T090000",
+		];
+
+		assert.deepEqual(
+			await starts(lines, RecurrenceScope.Following, "2026-06-03T13:00:00Z", {
+				start: "2026-06-03T10:00:00-04:00",
+				end: "2026-06-03T11:00:00-04:00",
+			}),
+			["2026-06-03T14:00:00Z", "2026-06-05T14:00:00Z"],
+		);
+		assert.deepEqual(
+			await starts(lines, RecurrenceScope.Following, "2026-06-01T13:00:00Z", {
+				start: "2026-06-01T10:00:00-04:00",
+				end: "2026-06-01T11:00:00-04:00",
+			}),
+			[
+				"2026-06-01T14:00:00Z",
+				"2026-06-02T14:00:00Z",
+				"2026-06-03T14:00:00Z",
+				"2026-06-05T14:00:00Z",
+			],
+		);
+	});
+
+	it("leaves out the last date when that was taken out in UTC", async () => {
+		assert.deepEqual(
+			await starts(
+				[
+					"DTSTART;TZID=Australia/Sydney:20260601T083000",
+					"DTEND;TZID=Australia/Sydney:20260601T093000",
+					"RRULE:FREQ=DAILY;UNTIL=20260602T235959Z",
+					"EXDATE:20260602T223000Z",
+				],
+				RecurrenceScope.All,
+				"2026-05-31T22:30:00Z",
+				{
+					start: "2026-06-01T09:30:00+10:00",
+					end: "2026-06-01T10:30:00+10:00",
+				},
+			),
+			["2026-05-31T23:30:00Z", "2026-06-01T23:30:00Z"],
+		);
+	});
 });
 
 describe("a whole-series edit to another day", () => {

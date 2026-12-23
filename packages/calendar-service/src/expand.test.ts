@@ -119,6 +119,21 @@ describe("expandCalendar", () => {
 		}
 	});
 
+	it("keeps the end of a night over a clock change, when it ends in another zone", async () => {
+		const { occurrences } = await expand(
+			singleEvent(
+				"DTSTART;TZID=Europe/Amsterdam:20260328T220000",
+				"DTEND;TZID=Europe/Berlin:20260329T060000",
+				"RRULE:FREQ=WEEKLY;COUNT=2",
+			),
+		);
+
+		assert.deepEqual(
+			occurrences.map(({ endAt }) => endAt),
+			["2026-03-29T04:00:00Z", "2026-04-05T04:00:00Z"],
+		);
+	});
+
 	it("reads an end and the dates removed or changed in another zone than the series", async () => {
 		const expansion = await expand(
 			ical(

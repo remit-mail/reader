@@ -16,9 +16,11 @@ import { hasRecurrence } from "./project.js";
 import {
 	dtStartTzid,
 	durationOf,
+	putUntilOnClock,
 	resolveTime,
 	toUtcIso,
 	tzidOf,
+	undefinedZoneOf,
 } from "./time.js";
 import { type CalendarWork, nextDate, refusing, ruleIterator } from "./work.js";
 
@@ -370,11 +372,13 @@ interface SeriesSlot {
 const seriesShape = (master: ICAL.Component): SeriesShape | null => {
 	const start = master.getFirstPropertyValue("dtstart");
 	if (!(start instanceof ICAL.Time)) return null;
-	const rule = master.getFirstPropertyValue("rrule");
+	const value = master.getFirstPropertyValue("rrule");
+	const rule = value instanceof ICAL.Recur ? value.clone() : null;
+	if (rule) putUntilOnClock(rule, undefinedZoneOf(master));
 	return {
 		start: start.clone(),
 		tzid: dtStartTzid(master),
-		rule: rule instanceof ICAL.Recur ? rule.clone() : null,
+		rule,
 		durationSeconds: durationOf(master).toSeconds(),
 	};
 };
@@ -821,6 +825,20 @@ const applyToSeries = async (
 };
 
 /**
+ * Patches a whole series. One that moves takes along when it ends, and the
+ * dates that were changed or taken out.
+ */
+const applyToAll = (
+	calendar: ParsedCalendar,
+	collectionTimezone: string,
+	recurrenceId: string,
+	patch: Partial<CalendarEventFields>,
+): Promise<CalendarResult<ScopedWrite>> =>
+	hasRecurrence(calendar) && touchesTime(patch)
+		? applyToSeries(calendar, collectionTimezone, recurrenceId, patch)
+		: applyToMaster(calendar, collectionTimezone, patch);
+
+/**
  * The occurrence a `This` or `Following` write names, or `null` when the scope
  * collapses to the whole series — which is what "everything from the first
  * occurrence on" means.
@@ -900,21 +918,13 @@ const scopedUpdate = async (
 	patch: Partial<CalendarEventFields>,
 ): Promise<CalendarResult<ScopedWrite>> => {
 	if (input.scope === RecurrenceScope.All) {
-		if (!hasRecurrence(calendar) || !touchesTime(patch)) {
-			return applyToMaster(calendar, collectionTimezone, patch);
-		}
-		return applyToSeries(
-			calendar,
-			collectionTimezone,
-			input.recurrenceId,
-			patch,
-		);
+		return applyToAll(calendar, collectionTimezone, input.recurrenceId, patch);
 	}
 
 	const anchored = anchorOf(calendar, collectionTimezone, input);
 	if (!anchored.ok) return anchored;
 	if (anchored.value === null) {
-		return applyToMaster(calendar, collectionTimezone, patch);
+		return applyToAll(calendar, collectionTimezone, input.recurrenceId, patch);
 	}
 	const occurrence = anchored.value;
 
@@ -962,12 +972,8 @@ const scopedUpdate = async (
 		component.addPropertyWithValue("uid", input.followingUid);
 	}
 
-	const applied = await applyEventFields(
-		tail.value.master,
-		patch,
-		collectionTimezone,
-	);
-	if (!applied.ok) return applied;
+	const following = await applyToAll(tail.value, collectionTimezone, "", patch);
+	if (!following.ok) return following;
 
 	return {
 		ok: true,

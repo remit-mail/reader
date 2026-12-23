@@ -1,7 +1,7 @@
 import ICAL from "ical.js";
 import { type CalendarResult, calendarFailure } from "./errors.js";
 import { hasRecurrence } from "./project.js";
-import { civilInZone, undefinedZoneOf } from "./time.js";
+import { putUntilOnClock, undefinedZoneOf } from "./time.js";
 import {
 	CalendarWork,
 	EventRefused,
@@ -99,23 +99,12 @@ const hoursOf = (value: unknown): number =>
 const monthsBetween = (from: ICAL.Time, to: ICAL.Time): number =>
 	Math.abs(to.toUnixTime() - from.toUnixTime()) / (30 * 86_400);
 
-/**
- * Puts the UTC end of a series on the clock of its start, when the resource
- * doesn't define that clock. ical.js holds one against the other as written, so
- * a series ahead of UTC lost its last date and one behind it got one too many.
- * The text of the rule stays as it is.
- */
+/** The text of the rule stays as it is. */
 const readUntilOnSeriesClock = (master: ICAL.Component): void => {
 	const zone = undefinedZoneOf(master);
-	if (zone === "") return;
 	for (const property of master.getAllProperties("rrule")) {
 		const rule = property.getFirstValue();
-		if (!(rule instanceof ICAL.Recur)) continue;
-		if (rule.until?.zone !== ICAL.Timezone.utcTimezone) continue;
-		rule.until = ICAL.Time.fromData({
-			...civilInZone(rule.until.toUnixTime() * 1000, zone),
-			isDate: false,
-		});
+		if (rule instanceof ICAL.Recur) putUntilOnClock(rule, zone);
 	}
 };
 
