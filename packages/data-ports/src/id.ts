@@ -54,6 +54,20 @@ export const deriveCalendarId = (
 	);
 
 /**
+ * URL segment of a calendar at a provider. Derived from the account and the
+ * provider's own id of it, so listing the calendars of an account twice finds
+ * the same collection and never makes a second one.
+ */
+export const connectedCalendarUrlSegment = (
+	accountId: string,
+	remoteCalendarId: string,
+): string =>
+	base36uuidv5(
+		`connectedcalendar:${accountId}:${remoteCalendarId}`,
+		REMIT_NAMESPACE,
+	);
+
+/**
  * Identity of a calendar's feed address (issue #1067). Derived from the
  * collection, so one calendar holds one active token by construction: rotating
  * rewrites the row it already has instead of leaving a second live address

@@ -86,7 +86,7 @@ model CalendarCollection {
   @visibility(Lifecycle.Read)
   subscriptionCheckedAt: int64 = 0;
 
-  @doc("When the subscription was last fetched and written. `0` when it never was.")
+  @doc("When the subscription was last fetched and written. `0` when it never was. On a `Connected` collection every commit of a read moves it, also before the read is done, so that two reads at once can be told apart.")
   @visibility(Lifecycle.Read)
   subscriptionFetchedAt: int64 = 0;
 

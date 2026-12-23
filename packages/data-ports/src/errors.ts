@@ -279,6 +279,18 @@ export class MailSyncOffError extends BadRequestError {
 }
 
 /**
+ * A calendar commit met something else than its caller had read, and wrote
+ * nothing. The caller reads again and decides again.
+ */
+export class CalendarOvertakenError extends ConflictError {
+	override name = "CalendarOvertakenError";
+
+	constructor(cause?: unknown) {
+		super("The calendar changed since it was read.", { cause });
+	}
+}
+
+/**
  * The holder of a mailbox lock renewed after its lease lapsed and another
  * holder took the lock, so it must stop before it writes beside that holder.
  */
