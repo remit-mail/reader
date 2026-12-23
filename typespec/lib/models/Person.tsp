@@ -1,7 +1,9 @@
 import "@typespec/http";
+import "@kattebak/typespec-rust-emitter";
 import "../enums/PeopleErrorCode.tsp";
 
 using TypeSpec.Http;
+using Kattebak.Rust;
 
 namespace RemitImap;
 
@@ -70,6 +72,7 @@ model StepUpResponse {
 
 @doc("Disable or enable the person. Disabling also revokes their sessions, MCP grants and calendar feeds.")
 model UpdatePersonInput {
+  @harmlessWhen(PersonStatus.Active)
   status: PersonStatus;
 }
 
