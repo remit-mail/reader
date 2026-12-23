@@ -78,7 +78,9 @@ export interface UpdateCalendarCollectionWrite {
  * Fails the whole commit unless the collection is still the enabled
  * subscription that was read. Its id derives from its url segment, so one
  * removed and made again keeps the id and can follow another feed; `createdAt`
- * tells the two apart. Comes first in the list.
+ * tells the two apart. Two made in the same millisecond look the same; that is
+ * accepted, because it practically can't happen and the next refresh puts it
+ * right. Comes first in the list.
  */
 export interface RequireSubscriptionWrite {
 	kind: "RequireSubscription";
