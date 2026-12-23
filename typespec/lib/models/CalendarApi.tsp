@@ -338,25 +338,30 @@ model CreateCalendarEventInput {
   organizerAccountId?: UUID;
 }
 
-@doc("""
-  Input for updating an event. Every field is optional and absence means
-  untouched — a patch that carries only `summary` renames the event and moves
-  nothing.
-  
-  What the patch applies to is the `scope` parameter's business: `All` rewrites
-  the master, `This` writes a RECURRENCE-ID override for one occurrence, and
-  `Following` splits the series at one occurrence and applies the patch to the
-  remainder.
-  """)
+// `All` rewrites the master, `This` writes a RECURRENCE-ID override for one
+// occurrence, and `Following` splits the series at one occurrence and applies
+// the patch to the remainder.
+@doc("Input for updating an event. A field left out stays as it is. The `scope` parameter says which occurrences the patch applies to.")
 model UpdateCalendarEventInput {
   summary?: String512;
   description?: String2048;
   location?: String512;
+
+  @doc("When the event starts: an ISO 8601 date-time with zone offset, or a `YYYY-MM-DD` date when `allDay` is set.")
   start?: String64;
+
+  @doc("When the event ends, in the same form as `start`. Exclusive for an all-day event.")
   end?: String64;
+
   allDay?: boolean;
+
+  @doc("IANA time zone the event is anchored in, e.g. \"Europe/Amsterdam\"")
   timeZone?: String64;
+
+  @doc("STATUS of the event")
   status?: CalendarEventStatus;
+
+  @doc("TRANSP of the event — whether it consumes free/busy time")
   transparency?: CalendarTransparency;
 
   @doc("RRULE value, or `\"\"` to drop the rule. Only meaningful with `scope=All` or `scope=Following`: an override is one occurrence and carries no rule of its own.")
