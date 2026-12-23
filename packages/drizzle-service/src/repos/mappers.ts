@@ -6,7 +6,6 @@ import type {
 	MessageReferenceItem,
 	RawMessageStorageItem,
 } from "@remit/data-ports";
-import { byPartPath } from "@remit/data-ports/message-parts";
 import type {
 	bodyPartParameterTable,
 	bodyPartTable,
@@ -64,7 +63,9 @@ export function toEnvelopeAddressItem(
 	};
 }
 
-function toBodyPartItem(row: typeof bodyPartTable.$inferSelect): BodyPartItem {
+export function toBodyPartItem(
+	row: typeof bodyPartTable.$inferSelect,
+): BodyPartItem {
 	return {
 		bodyPartId: row.bodyPartId,
 		messageId: row.messageId,
@@ -95,30 +96,6 @@ function toBodyPartItem(row: typeof bodyPartTable.$inferSelect): BodyPartItem {
 			? { multipartSubtype: row.multipartSubtype }
 			: {}),
 	};
-}
-
-/** In mail order: the index lists a message's parts by a hash of their path. */
-export function toBodyPartItems(
-	rows: (typeof bodyPartTable.$inferSelect)[],
-	parameters: (typeof bodyPartParameterTable.$inferSelect)[],
-): BodyPartItem[] {
-	const starts = new Map(
-		parameters
-			.filter((row) => row.parameterName.toLowerCase() === "start")
-			.map((row) => [
-				row.bodyPartId,
-				row.parameterValue.replace(/^<+|>+$/g, ""),
-			]),
-	);
-	return rows
-		.map((row) => {
-			const startContentId = starts.get(row.bodyPartId);
-			return {
-				...toBodyPartItem(row),
-				...(startContentId !== undefined ? { startContentId } : {}),
-			};
-		})
-		.sort(byPartPath);
 }
 
 export function toBodyPartParameterItem(

@@ -4,7 +4,7 @@ import type {
 	IMessageRepository,
 } from "@remit/data-ports";
 import {
-	type DisposedPart,
+	type MessagePart,
 	renderablePart,
 } from "@remit/data-ports/message-parts";
 import {
@@ -130,7 +130,10 @@ export const readMessageBody = async (
 		messageId: string;
 		ready: boolean;
 	},
-	parts: readonly DisposedPart[],
+	parts: readonly (MessagePart & {
+		isMultipart: boolean;
+		disposition?: string;
+	})[],
 ): Promise<MessageBody | undefined> => {
 	const part = renderablePart(parts);
 	if (!part) return { state: "None" };

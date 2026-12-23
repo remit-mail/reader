@@ -164,7 +164,7 @@ model BodyPartParameter {
 // API Response Models
 // ============================================
 
-@doc("Body part information. A text or HTML file sent inline beside the text of the message has the `disposition` attachment.")
+@doc("Body part information")
 model BodyPartResponse {
   ...PickProperties<
     BodyPart,
@@ -183,7 +183,7 @@ model BodyPartResponse {
   contentUrl: url;
 }
 
-@doc("The text of the part a mail client shows: the first HTML part, else the first plain text part. An attachment, a text file sent inline and a forwarded message never count. An empty part counts only when every text is empty.")
+@doc("The text of the part a mail client shows: the first HTML part, else the first plain text part. An attachment and a forwarded message never count.")
 model MessageBodyReady {
   state: "Ready";
   ...PickProperties<BodyPart, "partPath">;

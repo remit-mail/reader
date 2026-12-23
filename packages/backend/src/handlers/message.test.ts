@@ -8,44 +8,10 @@ import type { Context } from "openapi-backend";
 import { testApiConfig } from "../config/test-config.js";
 import type { RemitClient } from "../service/data-client.js";
 import {
-	buildBodyPartResponses,
 	GENERIC_FAILURE_REASON,
 	MessageBulkOperations,
 	settleSpamReportBulk,
 } from "./message.js";
-
-describe("buildBodyPartResponses", () => {
-	it("lists a text file sent inline as an attachment, and the text of the message not", () => {
-		const text = {
-			mediaType: "TEXT",
-			mediaSubtype: "plain",
-			sizeOctets: 5,
-			disposition: "inline",
-			isMultipart: false,
-		};
-		const responses = buildBodyPartResponses(
-			[
-				{ ...text, bodyPartId: "a", partPath: "1" },
-				{
-					...text,
-					bodyPartId: "b",
-					partPath: "2",
-					dispositionFilename: "notes.txt",
-				},
-			],
-			{
-				contentDeliveryDomain: "mail.example.com",
-				accountConfigId: "config",
-				accountId: "account",
-				messageId: "message",
-			},
-		);
-		assert.deepEqual(
-			responses.map((part) => part.disposition),
-			["inline", "attachment"],
-		);
-	});
-});
 
 describe("settleSpamReportBulk", () => {
 	it("aggregates successes and failures, surfacing the one allowlisted reason verbatim", async () => {

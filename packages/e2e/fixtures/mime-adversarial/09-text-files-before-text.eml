@@ -15,7 +15,7 @@ Only in the notes file.
 --=_adv09_=
 Content-Type: text/html; charset=us-ascii; name="page.html"
 Content-Transfer-Encoding: 7bit
-Content-Disposition: inline; filename="page.html"
+Content-Disposition: attachment; filename="page.html"
 
 <html><body><p>Only in the page file.</p></body></html>
 --=_adv09_=

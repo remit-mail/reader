@@ -1,9 +1,7 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import {
-	byPartPath,
 	encapsulatedParts,
-	inlineTextFiles,
 	isEncapsulatedMessage,
 	outermostMessages,
 	ownParts,
@@ -75,108 +73,11 @@ describe("which message a part belongs to", () => {
 	});
 });
 
-describe("the order of the parts", () => {
-	it("is the order of the mail, past nine parts and into a forwarded message", () => {
-		const inMail = ["0", "1", "2", "2.0", "2.1", "2.2", "2.10", "3", "10"];
-		assert.deepEqual(
-			paths(
-				[...inMail]
-					.sort()
-					.map((partPath) => part(partPath, "TEXT", "plain"))
-					.sort(byPartPath),
-			),
-			inMail,
-		);
-	});
-});
-
-describe("the text files a message does not call attachments", () => {
-	const named = (partPath: string, disposition?: string) => ({
-		...part(partPath, "TEXT", "html"),
-		disposition,
-		dispositionFilename: "page.html",
-	});
-	const files = (
-		...parts: (ReturnType<typeof part> & {
-			isMultipart?: boolean;
-			disposition?: string;
-			dispositionFilename?: string;
-			contentId?: string;
-			startContentId?: string;
-		})[]
-	) => paths(inlineTextFiles(parts.map((p) => ({ isMultipart: false, ...p }))));
-
-	it("are the named ones beside the text", () => {
-		assert.deepEqual(
-			files(
-				named("1", "inline"),
-				part("2", "TEXT", "plain"),
-				named("3", "inline"),
-				named("4"),
-			),
-			["1", "3", "4"],
-		);
-	});
-
-	it("leave out a named text when nothing else is the text", () => {
-		assert.deepEqual(files(named("1", "inline")), []);
-		assert.deepEqual(files(named("1", "inline"), named("2", "inline")), ["2"]);
-	});
-
-	it("leave out a text that only has a name and comes before a footer", () => {
-		assert.deepEqual(files(named("1"), part("2", "TEXT", "plain")), []);
-	});
-
-	it("leave out the root of a related, and only that", () => {
-		const related = (startContentId?: string) => [
-			{ ...part("0", "MULTIPART", "alternative"), isMultipart: true },
-			part("1", "TEXT", "plain"),
-			{
-				...part("2", "MULTIPART", "related"),
-				isMultipart: true,
-				startContentId,
-			},
-			{ ...named("2.1", "inline"), contentId: "first@example.com" },
-			{ ...named("2.2", "inline"), contentId: "second@example.com" },
-		];
-		assert.deepEqual(files(...related()), ["2.2"]);
-		assert.deepEqual(files(...related("second@example.com")), ["2.1"]);
-		assert.deepEqual(files(...related("absent@example.com")), ["2.2"]);
-	});
-
-	it("are found before the text in a mixed branch of an alternative", () => {
-		assert.deepEqual(
-			files(
-				{ ...part("0", "MULTIPART", "alternative"), isMultipart: true },
-				part("1", "TEXT", "plain"),
-				{ ...part("2", "MULTIPART", "mixed"), isMultipart: true },
-				named("2.1", "inline"),
-				part("2.2", "TEXT", "html"),
-			),
-			["2.1"],
-		);
-	});
-
-	it("leave out a named alternative of the text", () => {
-		assert.deepEqual(
-			files(
-				{ ...part("1", "MULTIPART", "alternative"), isMultipart: true },
-				part("1.1", "TEXT", "plain"),
-				named("1.2", "inline"),
-				part("2", "MESSAGE", "rfc822"),
-				named("2.1", "inline"),
-			),
-			[],
-		);
-	});
-});
-
 describe("the part shown as the text of a message", () => {
 	const shown = (
 		...parts: (ReturnType<typeof part> & {
 			isMultipart?: boolean;
 			disposition?: string;
-			sizeOctets?: number;
 		})[]
 	) =>
 		renderablePart(parts.map((p) => ({ isMultipart: false, ...p })))?.partPath;
@@ -214,12 +115,6 @@ describe("the part shown as the text of a message", () => {
 			),
 			"3",
 		);
-	});
-
-	it("is an empty part only when every text is empty", () => {
-		const empty = { ...part("1", "TEXT", "html"), sizeOctets: 0 };
-		assert.equal(shown(empty, part("2", "TEXT", "plain")), "2");
-		assert.equal(shown(empty), "1");
 	});
 
 	it("is absent when no part carries text", () => {

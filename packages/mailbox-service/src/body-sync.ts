@@ -52,6 +52,7 @@ import { BodyParseError, parseMessageBody } from "./body-parse.js";
 import {
 	mapMessagePartsToContent,
 	materializedSentinelOf,
+	parsePartSource,
 } from "./body-part-mapper.js";
 import { calendarParts } from "./calendar-parts.js";
 import { consultClassifier } from "./classifier/classifier-consult.js";
@@ -1738,20 +1739,24 @@ export class BodySyncService {
 		const log = this.log;
 		// A parse of its own: classification and the snippet, which search reads,
 		// need an inline forwarded message's text, which `ignoreEmbedded` keeps out.
-		const pairs = await mapMessagePartsToContent(bodyParts, body, {
-			messageId,
-			logger:
-				log.warn || log.debug
-					? {
-							warn: (obj, msg) => {
-								log.warn?.(obj, msg);
-							},
-							debug: (obj, msg) => {
-								log.debug?.(obj, msg);
-							},
-						}
-					: undefined,
-		});
+		const pairs = await mapMessagePartsToContent(
+			bodyParts,
+			await parsePartSource(body),
+			{
+				messageId,
+				logger:
+					log.warn || log.debug
+						? {
+								warn: (obj, msg) => {
+									log.warn?.(obj, msg);
+								},
+								debug: (obj, msg) => {
+									log.debug?.(obj, msg);
+								},
+							}
+						: undefined,
+			},
+		);
 
 		if (pairs.length === 0) {
 			return { stored: 0 };

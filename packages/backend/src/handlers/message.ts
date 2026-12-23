@@ -13,10 +13,7 @@ import {
 	ForbiddenError,
 	UnrecoverableBodyError,
 } from "@remit/data-ports/errors";
-import {
-	isEncapsulatedMessage,
-	withTextFilesAttached,
-} from "@remit/data-ports/message-parts";
+import { isEncapsulatedMessage } from "@remit/data-ports/message-parts";
 import {
 	ContentDisposition,
 	MediaType,
@@ -169,7 +166,7 @@ export const buildBodyPartResponses = (
 		sign?: ContentSigner;
 	},
 ): BodyPartResponse[] => {
-	return withTextFilesAttached(parts).map((part) => ({
+	return parts.map((part) => ({
 		bodyPartId: part.bodyPartId,
 		partPath: part.partPath,
 		mediaType: assertMediaType(part.mediaType, part.bodyPartId),

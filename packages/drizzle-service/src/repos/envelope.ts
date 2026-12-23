@@ -26,7 +26,7 @@ import {
 } from "../schema/message-data.js";
 import { inList } from "./in-list.js";
 import {
-	toBodyPartItems,
+	toBodyPartItem,
 	toBodyPartParameterItem,
 	toEnvelopeAddressItem,
 	toEnvelopeItem,
@@ -87,7 +87,7 @@ export class DrizzleEnvelopeRepository implements IEnvelopeRepository {
 			envelope: envelopes.map(toEnvelopeItem),
 			messageReference: messageReferences.map(toMessageReferenceItem),
 			envelopeAddress: envelopeAddresses.map(toEnvelopeAddressItem),
-			bodyPart: toBodyPartItems(bodyParts, bodyPartParameters),
+			bodyPart: bodyParts.map(toBodyPartItem),
 			bodyPartParameter: bodyPartParameters.map(toBodyPartParameterItem),
 			rawMessageStorage: rawMessageStorages.map(toRawMessageStorageItem),
 		};
@@ -165,17 +165,11 @@ export class DrizzleEnvelopeRepository implements IEnvelopeRepository {
 	}
 
 	async listBodyParts(messageId: string): Promise<BodyPartItem[]> {
-		const [rows, parameters] = await Promise.all([
-			this.db
-				.select()
-				.from(bodyPartTable)
-				.where(eq(bodyPartTable.messageId, messageId)),
-			this.db
-				.select()
-				.from(bodyPartParameterTable)
-				.where(eq(bodyPartParameterTable.messageId, messageId)),
-		]);
-		return toBodyPartItems(rows, parameters);
+		const rows = await this.db
+			.select()
+			.from(bodyPartTable)
+			.where(eq(bodyPartTable.messageId, messageId));
+		return rows.map(toBodyPartItem);
 	}
 
 	async listQueuedStructureRefetches(

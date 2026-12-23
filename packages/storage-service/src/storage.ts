@@ -473,11 +473,11 @@ export const MATERIALIZED_SENTINEL_PART_PATH = ".materialized";
 export const MATERIALIZED_SENTINEL_V2_PART_PATH = ".materialized.2";
 
 /**
- * The sentinel for a message that carries a text file, two texts of one kind, a
- * text without a size, a delivery status or a forwarded message. Their parts were once stored with the
- * bytes of another part, or with none, so the two sentinels above do not vouch
- * for them. Each such message materializes once more on its next read,
- * from the raw message, overwriting what is there.
+ * The sentinel for a message whose parts were once stored empty or with the
+ * bytes of another part, so the two sentinels above do not vouch for them.
+ * `materializedSentinelOf` says which messages those are. Each materializes
+ * once more on its next read, from the raw message, overwriting what is there.
+ * Nothing writes `.materialized.2` any more; it goes when its message goes.
  */
 export const MATERIALIZED_SENTINEL_V3_PART_PATH = ".materialized.3";
 

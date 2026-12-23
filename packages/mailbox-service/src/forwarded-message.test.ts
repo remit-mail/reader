@@ -3,7 +3,10 @@ import { readFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { describe, it } from "node:test";
 import { fileURLToPath } from "node:url";
-import { mapMessagePartsToContent } from "./body-part-mapper.js";
+import {
+	mapMessagePartsToContent,
+	parsePartSource,
+} from "./body-part-mapper.js";
 import { type MimeNode, walkMimeStructure } from "./mime-walker.js";
 
 const FIXTURE = readFileSync(
@@ -62,7 +65,7 @@ const storedContent = async (
 ): Promise<Map<string, string>> => {
 	const pairs = await mapMessagePartsToContent(
 		walkMimeStructure(structure(disposition)),
-		Buffer.from(source),
+		await parsePartSource(Buffer.from(source)),
 	);
 	return new Map(
 		pairs.map((pair) => [pair.partPath, pair.content.toString("utf8")]),

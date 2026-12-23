@@ -371,64 +371,6 @@ describe("get_message", () => {
 		assert.equal(message.truncated, false);
 	});
 
-	it("lists a text file sent inline as an attachment and keeps it out of the text", async () => {
-		const userId = "mcp-inline-file-user";
-		const imap = new FakeImapServer();
-		const account = await seedAccount(store, {
-			accountConfigId: deriveAccountConfigId(userId),
-			username: "inline@example.com",
-			email: "inline@example.com",
-		});
-		const inbox = await seedMailbox(store, account, "INBOX");
-		imap.addFolder("INBOX");
-		const raw = eml(
-			{
-				"Message-ID": "<inline-file@example.com>",
-				"Content-Type": 'multipart/mixed; boundary="b"',
-			},
-			[
-				"--b",
-				"",
-				"hello",
-				"--b",
-				'Content-Type: text/plain; name="notes.txt"',
-				"Content-Disposition: inline",
-				"",
-				"in notes.txt",
-				"--b--",
-			].join("\r\n"),
-		);
-		const messageId = await arriveAt(store, imap, account, inbox, raw, {
-			type: "multipart/mixed",
-			childNodes: [
-				{ part: "1", type: "text/plain", size: 5 },
-				{
-					part: "2",
-					type: "text/plain",
-					size: 12,
-					disposition: "inline",
-					parameters: { name: "notes.txt" },
-				},
-			],
-		});
-		await storeBody(store, storage, account, messageId, raw);
-
-		const message = await callToolJson<{
-			bodyText: string;
-			attachments: { filename: string }[];
-		}>(
-			"get_message",
-			{ messageId },
-			createMcpHandler({ userId, scopes: [MCP_READ_SCOPE] }, deps, false),
-		);
-
-		assert.equal(message.bodyText, "hello");
-		assert.deepEqual(
-			message.attachments.map((attachment) => attachment.filename),
-			["notes.txt"],
-		);
-	});
-
 	it("re-arms the body sync when the stored body is missing", async () => {
 		const userId = "mcp-missing-body-user";
 		const imap = new FakeImapServer();
