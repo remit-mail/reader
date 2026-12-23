@@ -28,8 +28,11 @@ import { buildLifecycleDeps } from "../with-oauth-lifecycle-deps.js";
  * check, a create redelivered after a lost acknowledgement settles a row a
  * rename has since claimed and kills the rename silently. A row that is gone or
  * that moved on is left as it is: there is no create left to record.
+ *
+ * Exported for a host whose dead-letter consumer settles a create that was cut
+ * off before it could record its own outcome.
  */
-const recordCreateOutcome = async (
+export const recordCreateOutcome = async (
 	mailboxService: Pick<IMailboxRepository, "transition">,
 	accountId: string,
 	mailboxId: string,
