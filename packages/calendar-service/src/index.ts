@@ -16,11 +16,9 @@ export {
 	readRecurrenceRule,
 } from "./build.js";
 export {
-	type ConnectedEdit,
 	calendarAsAccount,
 	isConnected,
 	organizedElsewhere,
-	type PlannedConnectedEdit,
 	planConnectedEdit,
 	selfIn,
 } from "./connected.js";
@@ -96,13 +94,11 @@ export {
 } from "./project.js";
 export {
 	DEFAULT_CALENDAR_URL_SEGMENT,
-	deleteCalendarObject,
 	deleteCalendarObjectWrite,
 	type PutCalendarObjectInput,
 	prepareCalendarObject,
 	provisionDefaultCalendar,
 	provisionTaskCalendar,
-	putCalendarObject,
 	readWrittenObject,
 	TASK_CALENDAR_URL_SEGMENT,
 } from "./put.js";
@@ -135,7 +131,6 @@ export {
 export {
 	applyScopedDelete,
 	applyScopedUpdate,
-	eventPartOf,
 	findOccurrence,
 	followingUidOf,
 	followingUidPrefix,

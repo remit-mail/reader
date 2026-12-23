@@ -58,7 +58,6 @@ export interface AccountProvider {
 		): Promise<RemotePart | null>;
 		/** No answer is not a result: the call throws, and the job reads before it does anything else. */
 		write(token: string, write: RemoteWrite): Promise<RemoteWriteResult>;
-		newEventId(): string;
 	};
 }
 
@@ -154,7 +153,10 @@ export type EventField =
 	| { kind: "Guest"; email: string };
 
 export type RemoteWrite =
-	/** Leaves the guests out: they follow in a `Save`, which has a version. */
+	/**
+	 * Leaves the guests out: they follow in a `Save`, which has a version. The
+	 * `eventId` is new, and has the same form for every provider: 32 hex digits.
+	 */
 	| { kind: "Create"; writeId: string; at: PartAddress; icalData: string }
 	| {
 			kind: "Save";

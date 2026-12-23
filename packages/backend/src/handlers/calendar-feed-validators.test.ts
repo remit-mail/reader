@@ -12,9 +12,11 @@ import { describe, it } from "node:test";
 import {
 	hashCalendarFeedToken,
 	mintCalendarFeedToken,
-	putCalendarObject,
 } from "@remit/calendar-service";
-import { MemoryCalendarStore } from "@remit/calendar-service/memory-store";
+import {
+	MemoryCalendarStore,
+	storeEvent,
+} from "@remit/calendar-service/memory-store";
 import type { CalendarDeps } from "./calendar.js";
 import { serveCalendarFeed } from "./calendar-feed.js";
 
@@ -84,18 +86,17 @@ const fixture = async (): Promise<Fixture> => {
 		displayName: "Work",
 	});
 
-	const written = await putCalendarObject(store, {
+	const written = await storeEvent(store, {
 		accountConfigId: ACCOUNT_CONFIG_ID,
 		calendarId: collection.calendarId,
 		resourceName: "kept.ics",
 		icalData: ICAL,
 	});
-	assert.ok(written.ok, "the fixture's own event has to be storable");
 
 	// The shape a delete leaves: the calendar was stamped by the delete, and every
 	// event still in it is older than that.
-	store.objects.set(written.value.calendarObjectId, {
-		...written.value,
+	store.objects.set(written.calendarObjectId, {
+		...written,
 		updatedAt: EVENT_WRITTEN_AT,
 	});
 	const bumped = store.collections.get(collection.calendarId);

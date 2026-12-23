@@ -14,7 +14,6 @@ import { base36uuid, deriveAccountConfigId } from "@remit/data-ports/id";
 import {
 	AccountAuthType,
 	AccountService,
-	CalendarChangeKind,
 	CalendarChangeState,
 	ConnectionState,
 } from "@remit/domain-enums";
@@ -630,12 +629,21 @@ describe("an event that somebody else organizes", () => {
 		assert.doesNotMatch(change.baseIcalData, /DECLINED/);
 	});
 
-	it("can be deleted", async () => {
-		const object = await invited();
+	it("can be deleted, also for one date", async () => {
+		for (const [query, recurrenceId] of [
+			[{}, ""],
+			[on(DAY_2), DAY_2],
+		] as const) {
+			const object = await invited();
 
-		await remove(object);
+			await remove(object, {}, query);
 
-		assert.equal((await openChange(object)).kind, CalendarChangeKind.Delete);
+			const change = await openChange(object);
+			assert.deepEqual(
+				[change.kind, change.recurrenceId],
+				["Delete", recurrenceId],
+			);
+		}
 	});
 
 	it("refuses every other edit and saves nothing, also in a shared calendar", async () => {
@@ -649,6 +657,7 @@ describe("an event that somebody else organizes", () => {
 				() => update(object, { summary: "Retro" }, on(DAY_2)),
 				() => update(object, { attendees: [] }),
 				() => update(object, { location: "Room 4", answer: "Accepted" }),
+				() => remove(object, {}, on(DAY_3, "Following")),
 			]) {
 				await assertRefused(edit, 400, "not_organizer", collection);
 			}

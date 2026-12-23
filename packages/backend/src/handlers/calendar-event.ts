@@ -636,13 +636,15 @@ export interface ScheduledWrite<T> {
 /**
  * Queues every planned message, one outbox row each, from the account the plan
  * names. The rows are the pending records; the send worker settles each one.
+ * In a connected calendar the provider tells the guests, so remit mails nobody.
  */
 const queueSends = async (
 	deps: CalendarEventDeps,
-	accountConfigId: string,
+	collection: CalendarCollectionItem,
 	sends: SchedulingSends<Organizer> | null,
 ): Promise<CalendarSchedulingSend[]> => {
-	if (!sends) return [];
+	if (!sends || isConnected(collection)) return [];
+	const { accountConfigId } = collection;
 	const queued: CalendarSchedulingSend[] = [];
 	for (const plan of sends.plans) {
 		const message = await buildSchedulingMessage(plan.icalData, {
@@ -710,8 +712,9 @@ export const createCalendarEventFor = async (
 	);
 	if (!planned.ok) return planned;
 
-	// The name of an event at a provider is its id there, and not every provider
-	// takes all the letters that remit's own ids have.
+	// In a connected calendar the name is also the event's id at the provider.
+	// Every provider gets the same form: 32 hex digits, because a provider can
+	// refuse some of the letters in remit's own ids.
 	const id = connected ? randomUUID().replaceAll("-", "") : deps.newId();
 	const built = await buildEventCalendar(
 		eventFieldsOf(input),
@@ -740,14 +743,13 @@ export const createCalendarEventFor = async (
 	});
 	if (!stored.ok) return stored;
 	const object = stored.value[0] as CalendarObjectItem;
-	const sends =
-		planned.value && !connected
-			? await queueSends(
-					deps,
-					accountConfigId,
-					planCreateSends(planned.value, object, collection.value.timezone),
-				)
-			: [];
+	const sends = planned.value
+		? await queueSends(
+				deps,
+				collection.value,
+				planCreateSends(planned.value, object, collection.value.timezone),
+			)
+		: [];
 	return { ok: true, value: { collection: collection.value, object, sends } };
 };
 
@@ -945,22 +947,20 @@ export const updateCalendarEventFor = async (
 		);
 	}
 
-	const sends = connected
-		? []
-		: await queueSends(
-				deps,
-				accountConfigId,
-				await planUpdateSends(
-					planned.value,
-					accounts,
-					scheduling,
-					object,
-					written,
-					collection.timezone,
-					request.scope,
-					part.recurrenceId,
-				),
-			);
+	const sends = await queueSends(
+		deps,
+		collection,
+		await planUpdateSends(
+			planned.value,
+			accounts,
+			scheduling,
+			object,
+			written,
+			collection.timezone,
+			request.scope,
+			part.recurrenceId,
+		),
+	);
 	return { ok: true, value: { collection, object: result, sends } };
 };
 
@@ -985,6 +985,15 @@ export const deleteCalendarEventFor = async (
 	if (!etagMatches(request.ifMatch, object.etag)) return refuseStale();
 
 	const parsed = await parsedOrThrow(object);
+	if (
+		request.scope === RecurrenceScope.Following &&
+		organizedElsewhere(collection, parsed)
+	) {
+		return refuseCalendar(
+			"NotOrganizer",
+			"somebody else organizes this event, so you can delete one date or all of them, not this and following",
+		);
+	}
 	const write = await applyScopedDelete(parsed, collection.timezone, {
 		scope: request.scope,
 		recurrenceId: request.recurrenceId,
@@ -1013,19 +1022,17 @@ export const deleteCalendarEventFor = async (
 	);
 	if (!stored.ok) return stored;
 	const result = stored.value.at(-1) ?? null;
-	const sends = isConnected(collection)
-		? []
-		: await queueSends(
-				deps,
-				accountConfigId,
-				planDeleteSends(
-					parsed,
-					await accountsOf(deps, accountConfigId),
-					object,
-					result,
-					collection.timezone,
-				),
-			);
+	const sends = await queueSends(
+		deps,
+		collection,
+		planDeleteSends(
+			parsed,
+			await accountsOf(deps, accountConfigId),
+			object,
+			result,
+			collection.timezone,
+		),
+	);
 	return { ok: true, value: { collection, object: result, sends } };
 };
 

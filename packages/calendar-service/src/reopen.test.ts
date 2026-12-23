@@ -10,12 +10,8 @@ import {
 } from "@remit/domain-enums";
 import { acceptCalendarSuggestion } from "./accept.js";
 import { ical } from "./fixtures.js";
-import { MemoryCalendarStore } from "./memory-store.js";
-import {
-	deleteCalendarObject,
-	provisionDefaultCalendar,
-	putCalendarObject,
-} from "./put.js";
+import { MemoryCalendarStore, storeEvent } from "./memory-store.js";
+import { deleteCalendarObjectWrite, provisionDefaultCalendar } from "./put.js";
 import { answersOvertakenBy, reopenCalendarSuggestion } from "./reopen.js";
 import { followingUidOf, followingUidPrefix } from "./scope.js";
 import { recordCalendarSuggestion } from "./suggest.js";
@@ -196,14 +192,13 @@ describe("reopenCalendarSuggestion", () => {
 		const head = store.objects.get(card.acceptedCalendarObjectId);
 		assert.ok(head);
 		const tailUid = followingUidOf(uid, "split-1@reader.remit");
-		const tail = await putCalendarObject(store, {
+		const tail = await storeEvent(store, {
 			accountConfigId: ACCOUNT_CONFIG_ID,
 			calendarId,
 			resourceName: "split-1.ics",
 			icalData: head.icalData.replace(`UID:${uid}`, `UID:${tailUid}`),
 		});
-		assert.ok(tail.ok);
-		const tailOfTail = await putCalendarObject(store, {
+		await storeEvent(store, {
 			accountConfigId: ACCOUNT_CONFIG_ID,
 			calendarId,
 			resourceName: "split-2.ics",
@@ -212,15 +207,11 @@ describe("reopenCalendarSuggestion", () => {
 				`UID:${followingUidOf(tailUid, "split-2@reader.remit")}`,
 			),
 		});
-		assert.ok(tailOfTail.ok);
 		assert.equal(store.objects.size, 3);
 
 		const back = await reopened(store, card);
 		assert.equal(store.objects.size, 0);
-		assert.equal(
-			store.occurrences.get(tail.value.calendarObjectId)?.length ?? 0,
-			0,
-		);
+		assert.equal(store.occurrences.get(tail.calendarObjectId)?.length ?? 0, 0);
 
 		await answered(store, calendarId, back, CalendarInviteAnswer.Accepted);
 		assert.equal(store.objects.size, 1);
@@ -288,7 +279,7 @@ describe("reopenCalendarSuggestion", () => {
 		);
 		const personalHead = store.objects.get(second.acceptedCalendarObjectId);
 		assert.ok(personalHead);
-		const personalTail = await putCalendarObject(store, {
+		const personalTail = await storeEvent(store, {
 			accountConfigId: ACCOUNT_CONFIG_ID,
 			calendarId: personal,
 			resourceName: "split-1.ics",
@@ -297,13 +288,12 @@ describe("reopenCalendarSuggestion", () => {
 				`UID:${followingUidOf(uid, "split-1@reader.remit")}`,
 			),
 		});
-		assert.ok(personalTail.ok);
 
 		await reopened(store, first);
 
 		assert.equal(store.objects.has(first.acceptedCalendarObjectId), false);
 		assert.ok(store.objects.has(second.acceptedCalendarObjectId));
-		assert.ok(store.objects.has(personalTail.value.calendarObjectId));
+		assert.ok(store.objects.has(personalTail.calendarObjectId));
 	});
 
 	it("leaves a remainder split off before split UIDs were derived", async () => {
@@ -317,7 +307,7 @@ describe("reopenCalendarSuggestion", () => {
 		);
 		const head = store.objects.get(card.acceptedCalendarObjectId);
 		assert.ok(head);
-		const legacy = await putCalendarObject(store, {
+		const legacy = await storeEvent(store, {
 			accountConfigId: ACCOUNT_CONFIG_ID,
 			calendarId,
 			resourceName: "legacy.ics",
@@ -326,12 +316,11 @@ describe("reopenCalendarSuggestion", () => {
 				.replace("DTSTART:20260901T080000Z", "DTSTART:20260915T080000Z")
 				.replace("DTEND:20260901T090000Z", "DTEND:20260915T090000Z"),
 		});
-		assert.ok(legacy.ok, JSON.stringify(legacy));
 
 		await reopened(store, card);
 
 		assert.equal(store.objects.has(card.acceptedCalendarObjectId), false);
-		assert.ok(store.objects.has(legacy.value.calendarObjectId));
+		assert.ok(store.objects.has(legacy.calendarObjectId));
 	});
 
 	it("refuses to take back a request's answer once its cancellation was answered into the same event", async () => {
@@ -438,11 +427,13 @@ describe("reopenCalendarSuggestion", () => {
 			await recorded(store, "invite-1@example.test", "message-1"),
 			CalendarInviteAnswer.Accepted,
 		);
-		await deleteCalendarObject(store, {
-			accountConfigId: ACCOUNT_CONFIG_ID,
-			calendarId,
-			calendarObjectId: card.acceptedCalendarObjectId,
-		});
+		await store.commit([
+			deleteCalendarObjectWrite({
+				accountConfigId: ACCOUNT_CONFIG_ID,
+				calendarId,
+				calendarObjectId: card.acceptedCalendarObjectId,
+			}),
+		]);
 
 		const back = await reopened(store, card);
 

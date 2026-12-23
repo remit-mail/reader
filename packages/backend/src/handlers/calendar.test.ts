@@ -44,7 +44,7 @@ import { createCalendarSqliteClient } from "./calendar-sqlite-fixture.js";
  *
  * This file used to run on a set of in-memory port implementations that claimed
  * to behave exactly as sqlite. Nothing checked the claim, so it was worth
- * nothing: `putCalendarObject` projects, expands and bumps the sequence, and a
+ * nothing: a write projects, expands and bumps the sequence, and a
  * memory twin of that is a second implementation of the write path that can
  * drift from the real one silently. Every test here now writes through the
  * drizzle repositories, so the projection, the expansion and the transaction
