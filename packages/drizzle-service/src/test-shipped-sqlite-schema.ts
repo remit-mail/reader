@@ -56,18 +56,6 @@ export const shippedIndexDdl = (index: string): string => {
 export const migrationStatements = (set: MigrationSet): string[] =>
 	migrationsOf(set).flatMap((migration) => migration.sql);
 
-/** The statements of one committed migration, named by its folder without the timestamp. */
-export const statementsOfMigration = (
-	set: MigrationSet,
-	name: string,
-): string[] => {
-	const migration = migrationsOf(set).find((candidate) =>
-		candidate.name?.endsWith(`_${name}`),
-	);
-	if (!migration) throw new Error(`no ${set} migration ${name}`);
-	return migration.sql;
-};
-
 /** Run every committed migration of a set against an open database. */
 export const applyMigrationSet = (
 	sqlite: Pick<SqliteHandle, "exec">,

@@ -1,12 +1,10 @@
 import { openSqlite } from "@remit/drizzle-service/sqlite";
 import { logger } from "@remit/logger";
 import { installNodeLogger } from "@remit/logger-lambda/node";
-import { isNotNull } from "drizzle-orm";
 import { NODE_SQLITE_LIMITS } from "../../drizzle-service/src/bound-parameters.js";
 import {
-	type SqliteStores,
 	sqliteDatabasePathsFromEnv,
-	syncStores,
+	syncStore,
 } from "../../drizzle-service/src/databases.js";
 import {
 	type DisplayNameRepairMode,
@@ -30,8 +28,6 @@ import {
 	sweepStrandedSentOutbox,
 } from "../../drizzle-service/src/repair/stranded-sent-outbox.js";
 import type { MailboxSpecialUseRepo } from "../../drizzle-service/src/repos/i4-mailbox-special-use.js";
-import { dropSettingsOfGoneFolders } from "../../drizzle-service/src/repos/removed-account.js";
-import { accountTable } from "../../drizzle-service/src/schema.js";
 import { SearchIndex } from "../../drizzle-service/src/search/thread-message-search.js";
 import { createSqliteRepositories } from "../../drizzle-service/src/sqlite-repositories.js";
 import { migrateSqliteFiles } from "./in-place.js";
@@ -57,7 +53,7 @@ installNodeLogger();
 
 /**
  * This migrator applies generated schema migrations, installs the idempotent
- * DDL objects around them, and rewrites row content in five places.
+ * DDL objects around them, and rewrites row content in four places.
  *
  * The rule behind that clause still holds: when a column's MEANING changes,
  * rows written under the old meaning are stale rather than convertible, and the
@@ -83,11 +79,6 @@ installNodeLogger();
  * The fourth narrows a filter whose subdomain FromDomain value was compiled to
  * its registrable domain back to the exact host. The rule is the user's own
  * config, which no re-sync restores.
- *
- * The fifth deletes the folder settings that a mailbox removed earlier left
- * behind. A migration empties the rest of such a mailbox, but a folder's
- * settings hold only the folder's id and the mail database knows whose it was.
- * `--check` reports nothing about it.
  */
 
 /**
@@ -194,20 +185,6 @@ const filterFromDomainStep = async (
 	}
 };
 
-/**
- * Only for the people who still have the bare row of a mailbox removed earlier.
- * A mailbox removed now takes its row and these settings with it.
- */
-const removedMailboxStep = async (stores: SqliteStores): Promise<void> => {
-	const configs = await stores.app.db
-		.selectDistinct({ accountConfigId: accountTable.accountConfigId })
-		.from(accountTable)
-		.where(isNotNull(accountTable.deletedAt));
-	for (const { accountConfigId } of configs) {
-		await dropSettingsOfGoneFolders(stores, accountConfigId);
-	}
-};
-
 const runSqlite = async (mode: Mode): Promise<void> => {
 	const paths = sqliteDatabasePathsFromEnv();
 
@@ -244,26 +221,34 @@ const runSqlite = async (mode: Mode): Promise<void> => {
 		run: async (sql, params) =>
 			appSqlite.sqlite.prepare(sql).run(...params).changes,
 	};
-	const databases = {
-		app: appSqlite.db,
-		mail: mailSqlite.db,
-		search: searchSqlite.db,
-		transactions: {
-			app: appSqlite.immediate,
-			mail: mailSqlite.immediate,
-			search: searchSqlite.immediate,
+	const app = appSqlite.db;
+	const db = mailSqlite.db;
+	const searchDb = searchSqlite.db;
+	const search = new SearchIndex(
+		db,
+		syncStore(searchDb, NODE_SQLITE_LIMITS, searchSqlite.immediate),
+	);
+	const specialUse = createSqliteRepositories(
+		{
+			app,
+			mail: db,
+			search: searchDb,
+			transactions: {
+				app: appSqlite.immediate,
+				mail: mailSqlite.immediate,
+				search: searchSqlite.immediate,
+			},
 		},
-	};
-	const stores = syncStores(databases, NODE_SQLITE_LIMITS);
-	const search = new SearchIndex(databases.mail, stores.search);
-	const specialUse = createSqliteRepositories(databases, NODE_SQLITE_LIMITS, {
-		storage: {
-			deleteKeys: () =>
-				Promise.reject(
-					new Error("the migrator deletes no mail, so it holds no storage"),
-				),
+		NODE_SQLITE_LIMITS,
+		{
+			storage: {
+				deleteKeys: () =>
+					Promise.reject(
+						new Error("the migrator deletes no mail, so it holds no storage"),
+					),
+			},
 		},
-	}).mailboxSpecialUse;
+	).mailboxSpecialUse;
 	try {
 		if (mode.kind === "check") {
 			await displayNameStep(paramRepairClient, "check");
@@ -280,8 +265,6 @@ const runSqlite = async (mode: Mode): Promise<void> => {
 		await junkOnlyAddressStep(paramRepairClient, specialUse, "repair");
 
 		await filterFromDomainStep(appRepairClient, "repair");
-
-		await removedMailboxStep(stores);
 
 		// The search index is written after each mail write and never with it,
 		// so it only needs building here when it cannot have followed: a count

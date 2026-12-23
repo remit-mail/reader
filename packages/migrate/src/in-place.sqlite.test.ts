@@ -1,5 +1,4 @@
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
 import {
 	copyFileSync,
 	existsSync,
@@ -482,23 +481,6 @@ describe("the verification", () => {
 			sqlite.close();
 		}
 	});
-
-	test("fails when an import differs and nobody removed a mailbox", () => {
-		const path = freshPath();
-		seedV0922(path);
-		const sqlite = openFile(path, "create");
-		try {
-			insert(sqlite, "config_import", { import_id: "import-1" });
-			const before = captureBefore(sqlite.sqlite);
-			sqlite.exec("UPDATE config_import SET document = '{}'");
-			assert.throws(
-				() => verifyAfter(sqlite.sqlite, before, "remit.db"),
-				/config_import: 1 rows before and 1 after, and they differ/,
-			);
-		} finally {
-			sqlite.close();
-		}
-	});
 });
 
 describe("refusing a file it cannot migrate safely", () => {
@@ -596,118 +578,6 @@ describe("a fresh install on one file", () => {
 			]),
 		].sort();
 		assert.deepEqual(objects(one), union);
-	});
-});
-
-describe("a mailbox removed before the file is migrated", () => {
-	const SECRET = "removed-secret";
-	const seed = (path: string, settings: readonly string[]): void => {
-		seedV0922(path);
-		const handle = openFile(path, "open");
-		insert(handle, "account", {
-			account_id: "acc-removed",
-			account_config_id: "cfg-1",
-			password_hash: SECRET,
-			deleted_at: 1_700_000_000_000,
-		});
-		insert(handle, "mailbox_special_use_entry", {
-			mailbox_special_use_id: "use-1",
-			mailbox_id: "mbx-removed",
-			special_use: "Sent",
-		});
-		for (const name of settings) {
-			insert(handle, "account_setting", {
-				account_setting_id: name,
-				account_config_id: "cfg-1",
-				name,
-				value: JSON.stringify({ kind: "String", value: SECRET }),
-			});
-		}
-		handle.close();
-	};
-	const settingsOf = (path: string): unknown[] =>
-		rows(path, "SELECT name FROM account_setting ORDER BY name");
-
-	test("leaves nothing, and every setting of the other mailbox stays", () => {
-		const path = freshPath();
-		seed(path, [
-			"AccountDisplayName#acc-1",
-			"AccountDisplayName#acc-removed",
-			"MailboxDisplayName#mbx-npm",
-		]);
-
-		migrateSqliteFiles(sameFile(path), ROOT, quiet);
-
-		assert.deepEqual(settingsOf(path), [
-			{ name: "AccountDisplayName#acc-1" },
-			{ name: "MailboxDisplayName#mbx-npm" },
-		]);
-		assert.deepEqual(
-			rows(path, "SELECT password_hash FROM account WHERE deleted_at > 0"),
-			[{ password_hash: null }],
-		);
-		assert.ok(!everyRow(path).includes("mbx-removed"));
-	});
-
-	test("leaves nothing when it was the only one and its folders are still there", () => {
-		const path = freshPath();
-		seed(path, ["MailboxDisplayName#mbx-npm"]);
-		const handle = openFile(path, "open");
-		handle.sqlite
-			.prepare("UPDATE account SET deleted_at = 1700000000000")
-			.run();
-		handle.close();
-
-		migrateSqliteFiles(sameFile(path), ROOT, quiet);
-
-		assert.deepEqual(settingsOf(path), []);
-		assert.ok(!everyRow(path).includes(SECRET));
-	});
-});
-
-describe("the migrate one-shot", () => {
-	test("drops the settings of folders a mailbox removed earlier had", () => {
-		const paths = { app: freshPath(), mail: freshPath(), search: freshPath() };
-		migrateSqliteFiles(paths, ROOT, quiet);
-		const mail = openFile(paths.mail, "open");
-		insert(mail, "mailbox", { mailbox_id: "mbx-kept" });
-		mail.close();
-		const app = openFile(paths.app, "open");
-		insert(app, "account", {
-			account_id: "acc-removed",
-			account_config_id: "cfg-1",
-			synced_services: "[]",
-			deleted_at: 1,
-		});
-		for (const mailboxId of ["mbx-kept", "mbx-gone"]) {
-			insert(app, "account_setting", {
-				account_setting_id: mailboxId,
-				account_config_id: "cfg-1",
-				name: `MailboxDisplayName#${mailboxId}`,
-				value: "{}",
-			});
-		}
-		app.close();
-
-		execFileSync(
-			process.execPath,
-			["--import", "tsx", join(import.meta.dirname, "run-migrate.ts")],
-			{
-				cwd: ROOT,
-				env: {
-					...process.env,
-					DATA_BACKEND: "sqlite",
-					SQLITE_APP_DB_PATH: paths.app,
-					SQLITE_MAIL_DB_PATH: paths.mail,
-					SQLITE_SEARCH_DB_PATH: paths.search,
-				},
-			},
-		);
-
-		assert.deepEqual(
-			rows(paths.app, "SELECT account_setting_id AS id FROM account_setting"),
-			[{ id: "mbx-kept" }],
-		);
 	});
 });
 

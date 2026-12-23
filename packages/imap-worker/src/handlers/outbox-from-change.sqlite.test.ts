@@ -716,6 +716,23 @@ describe("what happens to the files while From changes", () => {
 
 		await assertSentFromSecond(saved.outboxMessageId);
 	});
+
+	it("keeps its file when the first account and all its rows are removed", async () => {
+		const { outboxMessageId } = await savedDraft();
+		const saved = await saveFrom(outboxMessageId, second.account.accountId);
+		await send(saved.outboxMessageId);
+		await purge(first, []);
+		const cascadeDelete = await createSqliteCascadeDeleter(
+			sqliteDatabasePathsFromEnv(),
+		);
+		await cascadeDelete(
+			[{ entityType: "Account", key: { accountId: first.account.accountId } }],
+			first.log,
+		);
+		await deliver();
+		await file();
+		await assertSentFromSecond(saved.outboxMessageId);
+	});
 });
 
 describe("a From change that is refused", () => {
