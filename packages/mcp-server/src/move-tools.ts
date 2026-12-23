@@ -236,14 +236,13 @@ const notMoved = (asked: readonly string[], moved: readonly string[]) => {
 	return left.length > 0 ? { notMoved: left } : {};
 };
 
+const notAllDone = (fault: unknown): string =>
+	`Not everything was done: ${fault instanceof Error ? fault.message : String(fault)}`;
+
 /** Says what ended a batch of which some had already moved. */
 const stopped = (groups: readonly MovedGroup[]) => {
 	const { fault } = groups.find((group) => group.fault) ?? {};
-	return fault
-		? {
-				stopped: `Not everything was done: ${fault instanceof Error ? fault.message : String(fault)}`,
-			}
-		: {};
+	return fault ? { stopped: notAllDone(fault) } : {};
 };
 
 /** Names the moved messages that the mail server only gets on a later try. */
@@ -383,6 +382,18 @@ export const registerMoveTools = (
 		};
 	};
 
+	/** The other steps go on, so the answer has to say what they did. */
+	const undoFailed = (step: UndoStep, fault: unknown): StepUnfinished => {
+		deps.logger.error(
+			{ messageIds: step.messageIds, error: fault },
+			"A step of an undo failed",
+		);
+		return {
+			messageIds: step.messageIds,
+			reason: `${sentence(notAllDone(fault))} Some of these messages can be back already. Call undo_move again with the same undo to finish it.`,
+		};
+	};
+
 	server.registerTool(
 		"undo_move",
 		{
@@ -393,20 +404,30 @@ export const registerMoveTools = (
 					.array(undoStep)
 					.min(1)
 					.describe(
-						"The undo from the answer of move_messages or trash_messages, unchanged",
+						"The undo from one answer of move_messages or trash_messages, unchanged. Undo several answers one call at a time, the newest first.",
 					),
 			},
 			annotations: MOVE_WRITE,
 		},
 		async ({ undo }): Promise<CallToolResult> => {
+			// The steps don't wait for each other, so a message can be in only one.
+			const ids = undo.flatMap((step) => [...new Set(step.messageIds)]);
+			if (new Set(ids).size < ids.length) {
+				return toolError(
+					"A message is in more than one step of this undo, so nothing was changed. Call undo_move once for each answer, the newest first.",
+				);
+			}
 			// All at once, so the waits for moves that have not settled don't add up.
-			const steps = await Promise.allSettled(undo.map(undoOne));
+			const steps = await Promise.all(
+				undo.map((step) =>
+					undoOne(step).catch((fault: unknown) => undoFailed(step, fault)),
+				),
+			);
 			const done: StepUndone[] = [];
 			const unfinished: StepUnfinished[] = [];
 			for (const step of steps) {
-				if (step.status === "rejected") throw step.reason;
-				if ("reason" in step.value) unfinished.push(step.value);
-				else done.push(step.value);
+				if ("reason" in step) unfinished.push(step);
+				else done.push(step);
 			}
 			if (done.length === 0) {
 				return toolError(

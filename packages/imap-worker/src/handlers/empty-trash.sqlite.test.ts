@@ -204,16 +204,6 @@ describe("Empty Trash", () => {
 		assert.deepEqual(a.w.imap.uids("Trash"), [other.uid, late.uid]);
 	});
 
-	it("leaves what reached Trash since when an older API did not say what was confirmed", async () => {
-		const a = await arrange();
-		const { onlyMarked: _, ...older } = await emptyTrash(a);
-		const late = await a.w.message(a.trash);
-
-		await run(a, older as EmptyTrashEvent);
-
-		assert.deepEqual(a.w.imap.uids("Trash"), [late.uid]);
-	});
-
 	it("acks without connecting when the Trash mailbox was deleted", async () => {
 		const a = await arrange();
 		const event = await emptyTrash(a);

@@ -29,7 +29,6 @@ import { deriveCopyMessageId } from "@remit/data-ports/id";
 import {
 	CONFIRMED_EMPTY_TRASH_SCHEMA_VERSION,
 	type EmptyTrashEvent,
-	type EmptyTrashScope,
 	type MessageCopyEventV3 as MessageCopyEvent,
 	type MessageDeleteEventV3 as MessageDeleteEvent,
 	type MessageMoveEventV3 as MessageMoveEvent,
@@ -1355,18 +1354,11 @@ export class MessageMoveService {
 		);
 
 		// Enqueue single event for worker to handle batch
-		const scope: EmptyTrashScope = confirmed
-			? {
-					schemaVersion: CONFIRMED_EMPTY_TRASH_SCHEMA_VERSION,
-					onlyMarked: true,
-				}
-			: {
-					schemaVersion: PATHLESS_MUTATION_EVENT_SCHEMA_VERSION,
-					onlyMarked: false,
-				};
 		const event: EmptyTrashEvent = {
 			type: "EMPTY_TRASH",
-			...scope,
+			schemaVersion: confirmed
+				? CONFIRMED_EMPTY_TRASH_SCHEMA_VERSION
+				: PATHLESS_MUTATION_EVENT_SCHEMA_VERSION,
 			eventId: randomUUID(),
 			timestamp: Date.now(),
 			accountId,

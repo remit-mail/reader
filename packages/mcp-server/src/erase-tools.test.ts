@@ -354,6 +354,88 @@ describe("undo_move", () => {
 		assert.doesNotMatch(reasons.get(orphan.messageId) ?? "", /again/);
 	});
 
+	it("refuses two undos of one message in one call, and works one by one", async () => {
+		const message = await mine.message(inbox);
+		const moveTo = async ({ mailboxId }: MailboxItem) => {
+			const { undo } = await answer("move_messages", {
+				messageIds: [message.messageId],
+				mailboxId,
+			});
+			await runWorker();
+			return undo as unknown[];
+		};
+		const first = await moveTo(work);
+		const second = await moveTo(trash);
+
+		const both = await call("undo_move", { undo: [...second, ...first] });
+		await runWorker();
+
+		assert.equal(both.isError, true);
+		assert.match(both.content[0].text, /the newest first/);
+		assert.equal(onServer("Trash", message), 1);
+		for (const undo of [second, first]) {
+			await answer("undo_move", { undo });
+			await runWorker();
+		}
+		assert.equal(onServer("INBOX", message), 1);
+	});
+
+	it("names what is back when other steps fail, logs each failure, and finishes on a second call", async () => {
+		const archive = await mine.folder("Archive");
+		const messages = [
+			await mine.message(inbox),
+			await mine.message(work),
+			await mine.message(archive),
+		];
+		const { undo } = await answer("trash_messages", {
+			messageIds: messages.map(({ messageId }) => messageId),
+		});
+		await runWorker();
+		const logged: unknown[] = [];
+		deps.logger = {
+			...silentLog,
+			error: (fields: unknown) => logged.push(fields),
+		} as never;
+		let sends = 0;
+		mine.queue.answer(async () => {
+			sends += 1;
+			if (sends > 1) throw new Error("The queue is down");
+			return {};
+		});
+
+		const undone = await answer("undo_move", { undo });
+
+		assert.equal(undone.movedBack, 1);
+		const unfinished = undone.unfinished as {
+			messageIds: string[];
+			reason: string;
+		}[];
+		assert.deepEqual(
+			[
+				...(undone.messages as { messageId: string }[]).map(
+					({ messageId }) => messageId,
+				),
+				...unfinished.flatMap(({ messageIds }) => messageIds),
+			].sort(),
+			messages.map(({ messageId }) => messageId).sort(),
+		);
+		for (const { reason } of unfinished) {
+			assert.match(reason, /The queue is down.*Call undo_move again/);
+		}
+		assert.equal(logged.length, 2);
+
+		mine.queue.answer(async () => ({}));
+		await runWorker();
+		assert.equal((await answer("undo_move", { undo })).movedBack, 3);
+		await runWorker();
+		assert.deepEqual(
+			["INBOX", "Work", "Archive"].map((path, index) =>
+				onServer(path, messages[index] as SeededMessage),
+			),
+			[1, 1, 1],
+		);
+	});
+
 	it("changes nothing while the mail server still works on the move, and works after it", async () => {
 		const message = await mine.message(inbox);
 		const { undo } = await answer("trash_messages", {

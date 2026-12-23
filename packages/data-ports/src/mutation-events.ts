@@ -43,25 +43,11 @@ export interface MessageMoveEventV3 extends MutationEventBase {
 	uid: number;
 }
 
-/**
- * `onlyMarked`: the user confirmed these messages by number, so the sweep erases
- * only rows marked before it runs. With `false` it also takes what reached Trash
- * since. An event without it, from an older API, counts as `true`: a missing
- * field never erases more.
- */
-export type EmptyTrashScope =
-	| {
-			schemaVersion: typeof PATHLESS_MUTATION_EVENT_SCHEMA_VERSION;
-			onlyMarked: false;
-	  }
-	| {
-			schemaVersion: typeof CONFIRMED_EMPTY_TRASH_SCHEMA_VERSION;
-			onlyMarked: true;
-	  };
-
-export type EmptyTrashEvent = EmptyTrashFields & EmptyTrashScope;
-
-interface EmptyTrashFields extends MutationEvent {
+export interface EmptyTrashEvent extends MutationEvent {
+	/** The confirmed version erases only what was marked before the sweep runs. */
+	schemaVersion:
+		| typeof PATHLESS_MUTATION_EVENT_SCHEMA_VERSION
+		| typeof CONFIRMED_EMPTY_TRASH_SCHEMA_VERSION;
 	type: "EMPTY_TRASH";
 	trashMailboxId: string;
 	/**
