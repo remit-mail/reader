@@ -520,6 +520,85 @@ describe("a message that was handed to a send before", () => {
 	});
 });
 
+describe("a send that waits while the first account is removed", () => {
+	const removeFirst = async () => {
+		const { items } = await first.client.outboxMessage.listByAccount(
+			first.account.accountId,
+		);
+		await first.client.account.update(first.account.accountId, {
+			deletedAt: 1,
+		});
+		await purge(
+			first,
+			items.map((item) => item.outboxMessageId),
+		);
+	};
+
+	const waitingOnSecond = async (): Promise<string> => {
+		const { outboxMessageId } = await savedDraft();
+		const saved = await saveFrom(outboxMessageId, second.account.accountId);
+		await send(saved.outboxMessageId);
+		await assert.rejects(
+			saveFrom(saved.outboxMessageId, first.account.accountId),
+			{ statusCode: 409 },
+		);
+		await removeFirst();
+		return saved.outboxMessageId;
+	};
+
+	it("goes out once from the second, however often its job is delivered", async () => {
+		const outboxMessageId = await waitingOnSecond();
+
+		await Promise.all([deliver(), deliver()]);
+		await deliver();
+		await file();
+		await deliver();
+
+		await assertSentFromSecond(outboxMessageId);
+	});
+
+	it("is not sent again when the worker stopped before it stored the result", async (t) => {
+		const outboxMessageId = await waitingOnSecond();
+		const { outboxMessage } = worker.ports;
+		const update = outboxMessage.updateIfUnchanged.bind(outboxMessage);
+		t.mock.method(outboxMessage, "updateIfUnchanged", (async (
+			accountConfigId,
+			read,
+			input,
+		) => {
+			if (input.status === OutboxMessageStatus.sent)
+				throw new Error("the worker stopped");
+			return update(accountConfigId, read, input);
+		}) satisfies typeof update);
+		await assert.rejects(deliver(), /the worker stopped/);
+		t.mock.restoreAll();
+
+		await deliver();
+		await deliver();
+
+		assert.equal(
+			(await row(outboxMessageId)).status,
+			OutboxMessageStatus.unfiled,
+		);
+		assert.deepEqual(logins(), [second.account.email]);
+		assert.equal(mails().length, 1);
+	});
+
+	it("does not go out from the second when From was changed too late", async () => {
+		const draft = await savedDraft();
+		await send(draft.outboxMessageId);
+		await assert.rejects(
+			saveFrom(draft.outboxMessageId, second.account.accountId),
+			{ statusCode: 409 },
+		);
+		await removeFirst();
+
+		await deliver();
+
+		assert.deepEqual(mails(), []);
+	});
+});
+
 describe("what happens to the files while From changes", () => {
 	it("a copy that stops halfway leaves them, also when the second account is removed", async (t) => {
 		const draft = await savedDraft();
