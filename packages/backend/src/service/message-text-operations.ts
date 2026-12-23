@@ -32,7 +32,7 @@ const SOURCES = [
 ] as const;
 
 /** The whole text of a message out of its parts, and which part it came from. */
-export const wholeText = async (
+const wholeText = async (
 	parts: readonly DescribedPart[],
 	read: (partPaths: readonly string[], use: TextUse) => Promise<string[]>,
 	memoryBytes: number,

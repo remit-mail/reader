@@ -42,6 +42,7 @@ export interface MovedGroup {
 	accountId: string;
 	destinationMailboxId: string;
 	moved: MovedMessage[];
+	delayedMessageIds: string[];
 }
 
 // A destination binds only to a folder of the account itself that the mail
@@ -140,7 +141,7 @@ export const moveMessagesTo = async (
 	}
 	const groupsMoved: MovedGroup[] = [];
 	for (const { accountId, messageIds: ids, destination } of planned) {
-		const { moved } = await deps.messageMove.moveMessages(
+		const { moved, delayedMessageIds } = await deps.messageMove.moveMessages(
 			accountConfigId,
 			ids,
 			destination.mailboxId,
@@ -151,6 +152,7 @@ export const moveMessagesTo = async (
 			accountId,
 			destinationMailboxId: destination.mailboxId,
 			moved,
+			delayedMessageIds,
 		});
 		if (destination.kind !== "Label") continue;
 		for (const { messageId } of moved) {

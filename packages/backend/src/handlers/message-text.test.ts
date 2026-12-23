@@ -6,11 +6,12 @@ import {
 	FakeImapServer,
 } from "@remit/mailbox-service/test-helpers/fake-imap";
 import {
-	arriveAt,
+	messageAtUid,
 	openStore,
 	seedAccount,
 	seedMailbox,
 	storeBody,
+	syncFolder,
 } from "@remit/mailbox-service/test-helpers/test-store";
 import { buildMessageBodyKey } from "@remit/storage-service";
 import { testApiConfig } from "../config/test-config.js";
@@ -29,7 +30,37 @@ const htmlMail = eml(
 	"<p>Hello<br>there</p>",
 );
 
-const mailIn = async (t: TestContext, mail = htmlMail) => {
+/** A mail with its text twice, the way most senders write it. */
+const twoTexts = (plain: string, html: string) => ({
+	mail: eml(
+		{ "Content-Type": 'multipart/alternative; boundary="b"' },
+		[
+			"--b",
+			"Content-Type: text/plain; charset=utf-8",
+			"",
+			plain,
+			"--b",
+			"Content-Type: text/html; charset=utf-8",
+			"",
+			html,
+			"--b--",
+			"",
+		].join("\r\n"),
+	),
+	bodyStructure: {
+		type: "multipart/alternative",
+		childNodes: [
+			{ part: "1", type: "text/plain", size: plain.length },
+			{ part: "2", type: "text/html", size: html.length },
+		],
+	},
+});
+
+const mailIn = async (
+	t: TestContext,
+	mail = htmlMail,
+	bodyStructure?: ReturnType<typeof twoTexts>["bodyStructure"],
+) => {
 	const store = await openStore();
 	t.after(store.close);
 	const queue = recordingQueue();
@@ -41,7 +72,9 @@ const mailIn = async (t: TestContext, mail = htmlMail) => {
 	};
 	const imap = new FakeImapServer();
 	for (const path of Object.keys(folders)) imap.addFolder(path);
-	const messageId = await arriveAt(store, imap, account, folders.INBOX, mail);
+	const uid = imap.deliver("INBOX", mail, { bodyStructure });
+	await syncFolder(store, account, folders.INBOX, imap);
+	const { messageId } = await messageAtUid(store, folders.INBOX, uid);
 	const storage = store.storage();
 	const client = createRemitClient({
 		...buildSharedDeps(
@@ -154,6 +187,37 @@ describe("GET /messages/{messageId}/text", () => {
 		});
 		assert.deepEqual(erased.body, { successCount: 1, failureCount: 0 });
 	});
+
+	for (const [name, plain, html, expected] of [
+		[
+			"gives the plain text as it was written",
+			"  indented",
+			"<p>other</p>",
+			{ source: "Plain", text: "  indented" },
+		],
+		[
+			"reads the HTML when the plain text is blank",
+			" ",
+			"<p>Hello</p>",
+			{ source: "Html", text: "Hello" },
+		],
+		[
+			"says there is no text when neither part has any",
+			"",
+			'<img src="cid:one">',
+			{ source: "None", text: "" },
+		],
+	] as const) {
+		it(name, async (t) => {
+			const { mail, bodyStructure } = twoTexts(plain, html);
+			const { messageId, call, land } = await mailIn(t, mail, bodyStructure);
+			await land();
+
+			const { source, text } = (await call("GET", `${messageId}/text`)).body;
+
+			assert.deepEqual({ source, text }, expected);
+		});
+	}
 
 	it("refuses only the mail that needs more memory than the server has for it", async (t) => {
 		const config = testApiConfig({ textMemoryBytes: 1024 * 1024 });

@@ -159,6 +159,10 @@ const notMoved = (asked: readonly string[], moved: readonly string[]) => {
 	return left.length > 0 ? { notMoved: left } : {};
 };
 
+/** Names the moved messages that the mail server only gets on a later try. */
+const delayed = (messageIds: readonly string[]) =>
+	messageIds.length > 0 ? { delayed: messageIds } : {};
+
 export const registerMoveTools = (
 	server: McpServer,
 	deps: McpDeps,
@@ -223,6 +227,7 @@ export const registerMoveTools = (
 			return asJson({
 				moved: movedIds.length,
 				...notMoved(ids, movedIds),
+				...delayed(moved.value.flatMap((group) => group.delayedMessageIds)),
 				destinations: moved.value.map(
 					({ accountId, destinationMailboxId }) => ({
 						accountId,
@@ -350,6 +355,7 @@ export const registerMoveTools = (
 			}
 			const toTrash: string[] = [];
 			const trashed: string[] = [];
+			const leavesLater: string[] = [];
 			const alreadyInTrash: string[] = [];
 			for (const {
 				accountId,
@@ -363,18 +369,21 @@ export const registerMoveTools = (
 					return [];
 				});
 				if (toMove.length === 0) continue;
-				const { moved } = await deps.client.messageMove.moveMessages(
-					accountConfigId,
-					toMove,
-					trashMailboxId,
-					accountId,
-				);
+				const { moved, delayedMessageIds } =
+					await deps.client.messageMove.moveMessages(
+						accountConfigId,
+						toMove,
+						trashMailboxId,
+						accountId,
+					);
+				leavesLater.push(...delayedMessageIds);
 				toTrash.push(...toMove);
 				trashed.push(...moved.map(({ messageId }) => messageId));
 			}
 			return asJson({
 				trashed: trashed.length,
 				...notMoved(toTrash, trashed),
+				...delayed(leavesLater),
 				...(alreadyInTrash.length > 0 ? { alreadyInTrash } : {}),
 			});
 		},

@@ -373,32 +373,36 @@ export const MessageOperations = {
 >;
 
 /**
- * The messages a call moved, each with the folder it came from. Reads nothing:
- * the moves are on their way by now, and a failure here would hide them.
+ * The messages a call moved, each with the folder it came from, and those that
+ * leave later. Reads nothing: the moves are on their way by now, and a failure
+ * here would hide them.
  */
 const movedOutcomes = (
 	{ publicOrigin }: ApiConfig,
 	moved: readonly MovedMessage[],
-): Pick<MessageBulkOperationResult, "messages"> => {
-	if (moved.length === 0) return {};
-	return {
-		messages: moved.map(
-			({ messageId, mailboxId, threadId, trashMailboxId }) => ({
-				messageId,
-				mailboxId,
-				...(threadId
-					? {
-							link: messageLink(
-								publicOrigin,
-								{ messageId, threadId },
-								trashMailboxId,
-							),
-						}
-					: {}),
-			}),
-		),
-	};
-};
+	delayedMessageIds: string[],
+): Pick<MessageBulkOperationResult, "messages" | "delayedMessageIds"> => ({
+	...(moved.length > 0
+		? {
+				messages: moved.map(
+					({ messageId, mailboxId, threadId, trashMailboxId }) => ({
+						messageId,
+						mailboxId,
+						...(threadId
+							? {
+									link: messageLink(
+										publicOrigin,
+										{ messageId, threadId },
+										trashMailboxId,
+									),
+								}
+							: {}),
+					}),
+				),
+			}
+		: {}),
+	...(delayedMessageIds.length > 0 ? { delayedMessageIds } : {}),
+});
 
 export const MessageBulkOperations = {
 	MessageBulkOperations_updateFlags: async (
@@ -432,7 +436,7 @@ export const MessageBulkOperations = {
 		);
 
 		// MessageMoveService handles: Message + ThreadMessage updates + SQS events
-		const { refusedMessageIds, trashed } =
+		const { refusedMessageIds, trashed, delayedMessageIds } =
 			await client.messageMove.deleteMessages(
 				accountConfigId,
 				messageIds,
@@ -451,7 +455,7 @@ export const MessageBulkOperations = {
 		return {
 			successCount: messageIds.length - refusedMessageIds.length,
 			failureCount: refusedMessageIds.length,
-			...movedOutcomes(ctx.config, trashed),
+			...movedOutcomes(ctx.config, trashed, delayedMessageIds),
 		};
 	},
 
@@ -487,7 +491,11 @@ export const MessageBulkOperations = {
 		return {
 			successCount,
 			failureCount: messageIds.length - successCount,
-			...movedOutcomes(ctx.config, moved),
+			...movedOutcomes(
+				ctx.config,
+				moved,
+				groups.flatMap((group) => group.delayedMessageIds),
+			),
 		};
 	},
 

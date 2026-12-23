@@ -561,6 +561,9 @@ model MessageBulkOperationResult {
 
   @doc("The messages that `moveMessages` moved, or `deleteMessages` moved to Trash. Absent from every other call, and when messages were erased.")
   messages?: BulkMessageOutcome[];
+
+  @doc("Messages that `moveMessages` or `deleteMessages` accepted and that the mail server only gets later: the change failed on the way out, and so did putting the message back. They count as accepted, because the server sends the change again by itself after about an hour. Absent when there are none.")
+  delayedMessageIds?: UUID[];
 }
 
 @doc("One message's failure reason within a report-spam or not-spam bulk call.")
