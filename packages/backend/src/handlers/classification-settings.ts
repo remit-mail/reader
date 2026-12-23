@@ -224,15 +224,22 @@ const planWrites = (
 const sealWrite = async (
 	secrets: Pick<SecretsService, "encrypt">,
 	write: PlannedWrite,
+	resolved: ClassificationChange["resolved"],
 ): Promise<SettingWrite> => {
 	if (write.action !== "Encrypt") return write;
+	const baseUrl = baseUrlOf(resolved);
+	if (baseUrl === undefined) {
+		throw new Error(
+			`A classification key was saved while ${resolved.state}, without a base URL`,
+		);
+	}
 	const ciphertext = serializeEncryptedPayload(
 		await secrets.encrypt(write.apiKey),
 	);
 	return {
 		action: "Upsert",
 		name: AccountSettingName.ClassificationApiKey,
-		value: { kind: "Map", value: { ...ciphertext } },
+		value: { kind: "Map", value: { ...ciphertext, baseUrl } },
 	};
 };
 
@@ -247,6 +254,27 @@ const applyWrites = (
 		if (write.action === "Delete") return kept;
 		return [...kept, { name: write.name, value: write.value, updatedAt: now }];
 	}, Array.from(rows));
+
+const baseUrlOf = <Saved>(
+	known: KnownClassification<Saved>,
+): string | undefined =>
+	known.state === "Configured" ? known.baseUrl.value : undefined;
+
+/** A saved key belongs to the base URL it was saved with, and goes when that changes. */
+const withoutStaleApiKey = (
+	current: ClassificationResolverInput,
+	known: KnownClassification,
+	writes: PlannedWrite[],
+): PlannedWrite[] => {
+	if (writes.some((write) => write.action === "Encrypt")) return writes;
+	const rows = applyWrites(current.rows, writes, Date.now());
+	const next = knownOf(resolveClassification({ ...current, rows }));
+	if (baseUrlOf(next) === baseUrlOf(known)) return writes;
+	return [
+		{ action: "Delete", name: AccountSettingName.ClassificationApiKey },
+		...writes,
+	];
+};
 
 const plannedApiKeyOf = (
 	rows: readonly ClassificationSettingRow[],
@@ -271,7 +299,7 @@ const refuseUnrunnable = (
 	}
 	return refuse(
 		"ClassificationApiKeyRequired",
-		`classificationApiKey is required for ${label}: no key is saved, and the deployment's key only applies to its own preset and base URL`,
+		`classificationApiKey is required for ${label}: no key is saved for this base URL. Enter the API key again when the base URL changes.`,
 	);
 };
 
@@ -279,9 +307,10 @@ export const decideClassificationChange = (
 	current: ClassificationResolverInput,
 	input: ClassificationInput,
 ): Decision<ClassificationChange> => {
-	const planned = planWrites(input, knownOf(resolveClassification(current)));
+	const known = knownOf(resolveClassification(current));
+	const planned = planWrites(input, known);
 	if (!planned.ok) return planned;
-	const writes = planned.value;
+	const writes = withoutStaleApiKey(current, known, planned.value);
 	const rows = applyWrites(current.rows, writes, Date.now());
 	const resolved = knownOf(
 		resolveClassificationWith(
@@ -432,7 +461,7 @@ export const writeClassificationChange = async (
 	change: ClassificationChange,
 ): Promise<void> => {
 	for (const planned of change.writes) {
-		const write = await sealWrite(deps.secrets, planned);
+		const write = await sealWrite(deps.secrets, planned, change.resolved);
 		if (write.action === "Delete") {
 			await deps.accountSetting.delete(accountConfigId, write.name);
 		} else {

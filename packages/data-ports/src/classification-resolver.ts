@@ -116,13 +116,14 @@ const defaultBaseUrlOf = (
 		? undefined
 		: { value: defaultBaseUrl, source: ValueSource.Default };
 
-const apiKeyOf = <Saved>(
+const apiKeyOf = <Saved extends Partial<SavedClassificationApiKey>>(
 	saved: Saved | undefined,
 	deployed: Configured | undefined,
 	presetId: ClassificationPresetId,
 	baseUrl: string,
 ): ResolvedClassificationApiKey<Saved> => {
-	if (saved !== undefined) {
+	const savedFor = saved?.ciphertext?.baseUrl ?? baseUrl;
+	if (saved !== undefined && savedFor === baseUrl) {
 		return { ...saved, source: ValueSource.Saved };
 	}
 	if (deployed?.presetId === presetId && deployed.baseUrl === baseUrl) {
@@ -141,7 +142,9 @@ export const savedClassificationApiKey = (
 	return ciphertext === undefined ? undefined : { ciphertext };
 };
 
-export const resolveClassificationWith = <Saved>(
+export const resolveClassificationWith = <
+	Saved extends Partial<SavedClassificationApiKey>,
+>(
 	{ rows, deployment, accountConfigCreatedAt }: ClassificationResolverInput,
 	savedApiKey: Saved | undefined,
 ): ResolvedClassification<Saved> => {

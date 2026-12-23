@@ -52,10 +52,10 @@ const model = (value: string) =>
 const baseUrl = (value: string) =>
 	row(AccountSettingName.ClassificationBaseUrl, { kind: "String", value });
 
-const apiKey = () =>
+const apiKey = (savedFor?: string) =>
 	row(AccountSettingName.ClassificationApiKey, {
 		kind: "Map",
-		value: CIPHERTEXT,
+		value: savedFor ? { ...CIPHERTEXT, baseUrl: savedFor } : CIPHERTEXT,
 	});
 
 const enabled = (value: boolean) =>
@@ -198,6 +198,24 @@ describe("resolveClassification", () => {
 		assert.deepEqual(configured([apiKey()]).apiKey, {
 			source: "Saved",
 			ciphertext: CIPHERTEXT,
+		});
+	});
+
+	it("uses a saved key for the base URL it was saved with", () => {
+		const key = apiKey("https://own.example/v1");
+
+		assert.equal(
+			configured([baseUrl("https://own.example/v1"), key]).apiKey.source,
+			"Saved",
+		);
+		assert.deepEqual(configured([key]).apiKey, {
+			source: "Deployment",
+			apiKey: "sk-deployment",
+		});
+		assert.deepEqual(resolve([baseUrl("https://other.example/v1"), key]), {
+			state: "Unrunnable",
+			presetId: ClassificationPresetId.Mistral,
+			reason: "NoApiKey",
 		});
 	});
 

@@ -51,6 +51,8 @@ export const CiphertextSettingSchema = z.object({
 		encryptedData: z.string(),
 		iv: z.string(),
 		authTag: z.string(),
+		/** The address the secret was saved for. Rows from before this field lack it. */
+		baseUrl: z.string().optional(),
 	}),
 });
 export const DailyCountSettingSchema = z.object({

@@ -171,7 +171,7 @@ namespace RemitApi {
       | UnauthorizedError
       | ForbiddenError;
 
-    @doc("Replace the operator deployment classification default. An empty API key keeps the existing key. Operator-only.")
+    @doc("Replace the operator deployment classification default. An empty API key keeps the existing key while the base URL stays the same. Operator-only.")
     @extension("x-amazon-apigateway-integration", APIGatewayIntegration)
     @extension("x-remit-scope", "operator")
     @toolName("set_classification_default")
@@ -1135,7 +1135,7 @@ namespace RemitApi {
     @route("/classification-provider")
     op clearClassificationProvider(): UserSettingsResponse | UnauthorizedError;
 
-    @doc("Classify one built-in sample message with the form values, saved or not, and answer with the label or the failure. An empty key uses the saved key. Saved settings stay as they were, and the call counts toward no daily limit.")
+    @doc("Classify one built-in sample message with the form values, saved or not, and answer with the label or the failure. An empty key uses the key saved for the same base URL. Saved settings stay as they were, and the call counts toward no daily limit.")
     @extension("x-amazon-apigateway-integration", APIGatewayIntegration)
     @extension("x-remit-scope", "account")
     @commandName("settings test-classification")
