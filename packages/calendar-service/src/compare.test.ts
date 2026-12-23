@@ -471,6 +471,38 @@ describe("single dates", () => {
 			End: "Landed",
 			RecurrenceRule: "Send",
 		});
+		// One left-out date moved along, and the person took out another.
+		const both = { ...later, EXDATE: at("20261214T100000,20261221T100000") };
+		const base = {
+			...SERIES,
+			EXDATE: at("20261214T090000,20270104T090000"),
+		};
+		assert.deepEqual(await compare(base, both, { ...later, EXDATE: "" }), {
+			Start: "Landed",
+			End: "Landed",
+			RecurrenceRule: "Send",
+		});
+		assert.deepEqual(await compare({ ...SERIES, ...first }, both, mine), {
+			Start: "Landed",
+			End: "Landed",
+			RecurrenceRule: "Send",
+		});
+	});
+
+	it("doesn't take one left-out date for another when the series stays", async () => {
+		assert.deepEqual(
+			await compare({ ...SERIES, ...first }, second, { EXDATE: "" }),
+			{ RecurrenceRule: "Send" },
+		);
+		const shorter = { RRULE: ":FREQ=WEEKLY;UNTIL=20261227T225959Z" };
+		assert.deepEqual(
+			await compare(
+				{ ...SERIES, EXDATE: at("20270104T090000") },
+				{ ...shorter, ...second },
+				{ ...shorter, EXDATE: "" },
+			),
+			{ RecurrenceRule: "Send" },
+		);
 	});
 
 	it("sends a date the person left out", async () => {

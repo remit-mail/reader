@@ -251,17 +251,24 @@ const ruleOutcome = (
 	if (!rule && added.length + dropped.length === 0) return null;
 
 	// A series that moves takes the dates it leaves out along. Once it moved at
-	// the provider too, the ones kept apart there moved with it. Any more than
-	// moved along are dates the person took out.
-	const movedAlong =
-		theirs.fields.Start === mine.fields.Start && added.length <= dropped.length;
+	// the provider too, the ones kept apart there moved with it. Any other new
+	// one is a date the person took out.
+	const shift = mine.startMs - before.startMs;
+	const movedThere = theirs.fields.Start === mine.fields.Start;
+	const old = new Set([...before.leftOut].map((date) => Date.parse(date)));
 	const waiting =
 		dropped.some((date) => theirs.leftOut.has(date)) ||
-		(!movedAlong && added.some((date) => !theirs.leftOut.has(date)));
+		added.some(
+			(date) =>
+				!theirs.leftOut.has(date) &&
+				!(movedThere && old.has(Date.parse(date) - shift)),
+		);
 	if (theirs.fields.RecurrenceRule === mine.fields.RecurrenceRule && !waiting) {
 		return "Landed";
 	}
-	return changedRule(before, theirs) ? "Conflict" : "Send";
+	return changedRule(before, theirs) && changedRule(mine, theirs)
+		? "Conflict"
+		: "Send";
 };
 
 const changedRule = (before: EventValues, theirs: EventValues): boolean =>
