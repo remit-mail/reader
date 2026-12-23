@@ -42,7 +42,9 @@ export const createAccessTokenService = (
 			request.refreshToken,
 			request.service,
 		);
-		tokens.set(key, token);
+		// Without the new refresh token: handed out again, it would be stored over
+		// the one of a later sign-in.
+		tokens.set(key, { ...token, refreshToken: undefined });
 		return token;
 	};
 

@@ -51,6 +51,18 @@ describe("the access tokens of an account", () => {
 		assert.deepEqual(asked, ["refresh-token Mail"]);
 	});
 
+	test("a replaced refresh token is handed out once, so it can't undo a later sign-in", async () => {
+		const tokens = createAccessTokenService(
+			listing(async () => ({ ...tokenFor("access"), refreshToken: "newer" })),
+		);
+
+		assert.equal((await tokens.getAccessToken(request)).refreshToken, "newer");
+		assert.equal(
+			(await tokens.getAccessToken(request)).refreshToken,
+			undefined,
+		);
+	});
+
 	test("one that ends within five minutes is replaced", async () => {
 		const issued = [tokenFor("first", 4 * 60), tokenFor("second")];
 		const tokens = createAccessTokenService(

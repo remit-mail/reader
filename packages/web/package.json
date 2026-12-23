@@ -12,6 +12,7 @@
   "dependencies": {
     "@remit/ui": "0.0.274",
     "@remit/web-client": "0.0.406",
+    "mail-oauth-service-v1": "npm:@remit/mail-oauth-service@1.0.1",
     "react": "19.2.7",
     "react-dom": "19.2.7"
   },

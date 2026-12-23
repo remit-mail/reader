@@ -50,10 +50,10 @@ export interface MicrosoftOptions {
 	overrides?: MicrosoftOverrides;
 }
 
-// The access tokens for Outlook's IMAP and SMTP are opaque, so the ID token
-// says who signed in. Only a stand-in leaves that one out.
-const emailOf = (token: IssuedToken): string => {
-	const claims = parseJwtClaims(token.idToken ?? token.accessToken);
+// The access tokens for Outlook's IMAP and SMTP are opaque, so only the ID token
+// says who signed in.
+const emailOf = ({ idToken }: IssuedToken): string => {
+	const claims = parseJwtClaims(idToken ?? "");
 	const email = claims?.preferred_username ?? claims?.email ?? claims?.upn;
 	return typeof email === "string" ? email : "";
 };

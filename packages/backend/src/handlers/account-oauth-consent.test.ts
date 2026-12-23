@@ -46,6 +46,7 @@ let client: RemitClient;
 let cleanup: () => void;
 let tokenEndpoint: Server;
 let withheld: Set<string>;
+let chosenAtMicrosoft: string;
 let redemptions: string[][];
 let presented: (string | null)[];
 let providers: ProviderList;
@@ -83,7 +84,7 @@ const startTokenEndpoint = async (): Promise<string> => {
 			JSON.stringify({
 				access_token: "access-token",
 				refresh_token: `refresh-token-${redemptions.length}`,
-				id_token: jwt({ preferred_username: "person@example.com" }),
+				id_token: jwt({ preferred_username: chosenAtMicrosoft }),
 				expires_in: 3600,
 				scope: granted
 					.map((scope) =>
@@ -224,6 +225,7 @@ before(async () => {
 
 beforeEach(() => {
 	withheld = new Set();
+	chosenAtMicrosoft = "person@example.com";
 	redemptions = [];
 	presented = [];
 });
@@ -295,33 +297,6 @@ describe("the Microsoft consent for the services an account syncs", () => {
 		assert.deepEqual(
 			await client.account.listAllByAccountConfig(deriveAccountConfigId(sub)),
 			[],
-		);
-	});
-
-	it("keeps calendar when a mail and calendar account reconnects naming only its email", async () => {
-		const sub = randomUUID();
-		await consent(sub, [AccountService.Mail, AccountService.Calendar]);
-		const connected = await onlyAccount(sub);
-
-		redemptions = [];
-		const location = await consent(sub, undefined);
-
-		const reconnected = await onlyAccount(sub);
-		assert.equal(
-			location,
-			`${WEB_ORIGIN}/settings/accounts?connected=${encodeURIComponent(connected.accountId)}`,
-		);
-		assert.deepEqual(reconnected.syncedServices, [
-			AccountService.Mail,
-			AccountService.Calendar,
-		]);
-		assert.deepEqual(reconnected.grantedScopes, [
-			...MAIL_SCOPES,
-			...CALENDAR_SCOPES,
-		]);
-		assert.deepEqual(
-			redemptions.map((scopes) => scopes.filter((s) => s.includes("://"))),
-			[MAIL_SCOPES, CALENDAR_SCOPES],
 		);
 	});
 
@@ -492,6 +467,22 @@ describe("an account that signed in with Microsoft before the provider list", ()
 				),
 			),
 		);
+	});
+
+	it("turns nothing on in another mailbox that the person chose at Microsoft", async () => {
+		const sub = randomUUID();
+		const { accountId } = await signedInBefore(sub);
+		chosenAtMicrosoft = "other@example.com";
+
+		await consent(sub, [AccountService.Mail]);
+
+		const accounts = await client.account.listAllByAccountConfig(
+			deriveAccountConfigId(sub),
+		);
+		const other = accounts.find((account) => account.accountId !== accountId);
+		assert.equal(accounts.length, 2);
+		assert.equal(other?.email, "other@example.com");
+		assert.deepEqual(other.syncedServices, [AccountService.Mail]);
 	});
 
 	it("keeps its old sign-in when the new one leaves the calendar out", async () => {

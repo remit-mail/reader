@@ -47,25 +47,23 @@ describe("redeeming more services after a sign-in", () => {
 		});
 	});
 
-	for (const kind of ["reauth-required", "config"] as const) {
-		test(`leaves out a service whose token is refused as ${kind}`, async () => {
-			assert.deepEqual(
-				await redeemServices(refusing(kind), signedIn, [
-					AccountService.Calendar,
-				]),
-				signedIn,
+	test("leaves out a service that the consent doesn't cover", async () => {
+		assert.deepEqual(
+			await redeemServices(refusing("reauth-required"), signedIn, [
+				AccountService.Calendar,
+			]),
+			signedIn,
+		);
+	});
+
+	for (const kind of ["transient", "config"] as const) {
+		test(`fails on ${kind}, because that says nothing about the consent`, async () => {
+			await assert.rejects(
+				redeemServices(refusing(kind), signedIn, [AccountService.Calendar]),
+				RefreshTokenError,
 			);
 		});
 	}
-
-	test("fails when the provider can't be reached, because that says nothing about the consent", async () => {
-		await assert.rejects(
-			redeemServices(refusing("transient"), signedIn, [
-				AccountService.Calendar,
-			]),
-			RefreshTokenError,
-		);
-	});
 
 	test("asks for nothing without a refresh token", async () => {
 		const { refreshToken: _none, ...without } = signedIn;

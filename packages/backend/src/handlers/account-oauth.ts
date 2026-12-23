@@ -152,10 +152,10 @@ export const microsoftOAuthCallback: PublicOperationHandler<"sync"> = async (
 	if (statePayload === null)
 		return redirect(oauthRefusalUrl(webOrigin, "invalid_state"));
 
-	const { accountConfigId } = statePayload;
+	const { accountConfigId, services: asked, picked = asked } = statePayload;
 
 	const signedIn = await provider.signIn
-		.redeem(code, statePayload.services)
+		.redeem(code, asked)
 		.catch((err: unknown) => {
 			logger.error(
 				{ accountConfigId, error: err },
@@ -197,7 +197,7 @@ export const microsoftOAuthCallback: PublicOperationHandler<"sync"> = async (
 		email,
 	);
 	const services = orderServices([
-		...statePayload.services,
+		...picked,
 		...(existing?.syncedServices ?? []),
 	]);
 
@@ -207,7 +207,7 @@ export const microsoftOAuthCallback: PublicOperationHandler<"sync"> = async (
 	const grant = await redeemServices(
 		provider.signIn.refresh,
 		signedIn,
-		services.filter((service) => !statePayload.services.includes(service)),
+		services.filter((service) => !asked.includes(service)),
 	).catch((err: unknown) => {
 		logger.error(
 			{ accountConfigId, error: err },
@@ -372,6 +372,7 @@ export const MicrosoftOAuthOperations = {
 			accountConfigId,
 			nonce,
 			services,
+			picked,
 		};
 
 		const state = await signState(statePayload, client.clientSecret);

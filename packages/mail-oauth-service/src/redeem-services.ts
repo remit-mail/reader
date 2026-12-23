@@ -25,7 +25,7 @@ export const redeemServices = async (
 		).catch((error: unknown) => {
 			if (
 				!(error instanceof RefreshTokenError) ||
-				error.error.kind === "transient"
+				error.error.kind !== "reauth-required"
 			)
 				throw error;
 			return null;
