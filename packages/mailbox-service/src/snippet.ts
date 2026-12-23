@@ -6,7 +6,7 @@
  */
 
 import type { ParsedMail } from "mailparser";
-import { withoutTags } from "./html-scan.js";
+import { htmlToPreview } from "./html-text.js";
 
 const startsQuote = (line: string): boolean =>
 	/^>/.test(line) ||
@@ -36,8 +36,21 @@ export const removeQuotedContent = (text: string): string => {
 	return text;
 };
 
-const flattenBody = (text: string): string =>
-	removeQuotedContent(text).replace(/\s+/g, " ").trim();
+/** How much of a text is flattened at once. */
+const TEXT_HELD = 4096;
+
+/** What is new in a text on one line, or a longer start of it than `maxLength`. */
+const flattenBody = (text: string, maxLength: number): string => {
+	const body = removeQuotedContent(text);
+	let flat = "";
+	for (let at = 0; at < body.length; at += TEXT_HELD) {
+		const piece = body.slice(at, at + TEXT_HELD).replace(/\s+/g, " ");
+		const isApart = flat === "" || flat.endsWith(" ");
+		flat += isApart ? piece.trimStart() : piece;
+		if (flat.trimEnd().length > maxLength) break;
+	}
+	return flat.trimEnd();
+};
 
 /**
  * Generate a snippet from email text content.
@@ -47,7 +60,7 @@ const flattenBody = (text: string): string =>
  * @returns Truncated snippet with ellipsis if needed
  */
 export const generateSnippet = (text: string, maxLength = 256): string => {
-	const normalized = flattenBody(text);
+	const normalized = flattenBody(text, maxLength);
 
 	if (normalized.length <= maxLength) {
 		return normalized;
@@ -66,49 +79,21 @@ export const generateSnippet = (text: string, maxLength = 256): string => {
 	return `${truncated.slice(0, lastSpace)}...`;
 };
 
-const emailPlainText = (
-	textContent: string | undefined,
-	htmlContent: string | undefined,
-): string => {
-	if (textContent) return textContent;
-	if (!htmlContent) return "";
-	return withoutTags(htmlContent)
-		.replace(/&nbsp;/g, " ")
-		.replace(/&amp;/g, "&")
-		.replace(/&lt;/g, "<")
-		.replace(/&gt;/g, ">")
-		.replace(/&quot;/g, '"');
-};
-
 /**
- * Extract text content from parsed email for snippet generation.
- *
- * Prefers plain text over HTML, stripping the HTML's tags when it is the only
- * part.
- *
- * @param textContent - Plain text content (may be undefined)
- * @param htmlContent - HTML content (may be undefined)
- * @param maxLength - Maximum snippet length
- * @returns Generated snippet or empty string
+ * The preview of a mail: the start of its plain text, or of its HTML when that is
+ * the only part.
  */
 export const extractSnippetFromEmail = (
 	textContent: string | undefined,
 	htmlContent: string | undefined,
 	maxLength = 256,
 ): string =>
-	generateSnippet(emailPlainText(textContent, htmlContent), maxLength);
+	generateSnippet(textContent || htmlToPreview(htmlContent ?? ""), maxLength);
 
 const SEARCH_TEXT_LENGTH = 524288;
 
-export const extractSearchText = (
-	parsed: Pick<ParsedMail, "text" | "html">,
-): string => {
-	const text = flattenBody(
-		emailPlainText(
-			parsed.text,
-			typeof parsed.html === "string" ? parsed.html : undefined,
-		),
-	);
+export const extractSearchText = (parsed: Pick<ParsedMail, "text">): string => {
+	const text = flattenBody(parsed.text ?? "", SEARCH_TEXT_LENGTH);
 	if (text.length <= SEARCH_TEXT_LENGTH) return text;
 	const boundary = text.lastIndexOf(" ", SEARCH_TEXT_LENGTH);
 	return text.slice(0, boundary > 0 ? boundary : SEARCH_TEXT_LENGTH);

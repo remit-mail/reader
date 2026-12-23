@@ -19,34 +19,49 @@ const WELL_FORMED = Buffer.from(
 	].join("\r\n"),
 );
 
+const leaf = (subtype: string, content: string): string =>
+	`Content-Type: text/${subtype}\r\n\r\n${content}`;
+
+const multipart = (subtype: string, ...parts: string[]): string =>
+	[
+		`Content-Type: multipart/${subtype}; boundary=${subtype}`,
+		"",
+		...parts.flatMap((part) => [`--${subtype}`, part]),
+		`--${subtype}--`,
+	].join("\r\n");
+
+const textOf = async (mail: string): Promise<string | undefined> =>
+	(await parseMessageBody(Buffer.from(mail))).text;
+
 describe("parseMessageBody", () => {
 	it("returns the parsed message when the body is readable", async () => {
 		const parsed = await parseMessageBody(WELL_FORMED);
 		assert.equal(parsed.subject, "hello");
 	});
 
-	it("gives an HTML mail a text, and leaves the plain text of one that has it", async () => {
-		const html = "Content-Type: text/html\r\n\r\n<h1>Hello</h1><p>there</p>";
-		const both = [
-			"Content-Type: multipart/alternative; boundary=b",
-			"",
-			"--b",
-			"Content-Type: text/plain",
-			"",
-			"as written",
-			"--b",
-			html,
-			"--b--",
-		].join("\r\n");
+	it("keeps the plain text as written beside the text of an HTML part", async () => {
+		const plain = leaf("plain", "a    b\r\n  See https://example.com/a now.");
+		const both = multipart("alternative", plain, leaf("html", "<p>See it</p>"));
+		const footer = leaf("html", "<p>Regards</p>");
 
+		for (const written of [plain, both]) {
+			assert.equal(
+				await textOf(multipart("mixed", written, footer)),
+				"a    b\n  See https://example.com/a now.\nRegards",
+			);
+		}
 		assert.equal(
-			(await parseMessageBody(Buffer.from(html))).text,
-			"HELLO\n\nthere",
+			await textOf(multipart("mixed", footer, plain)),
+			"Regards\na    b\n  See https://example.com/a now.",
 		);
-		assert.equal(
-			(await parseMessageBody(Buffer.from(both))).text,
-			"as written",
-		);
+	});
+
+	it("gives a mail with only HTML the text of that, wherever it is", async () => {
+		const html = leaf("html", "<h1>Hello</h1><p>there</p>");
+		const blank = multipart("alternative", leaf("plain", " "), html);
+		for (const mail of [html, multipart("related", html), blank]) {
+			assert.equal(await textOf(mail), "Hello\n\nthere");
+		}
 	});
 
 	it("writes the pictures of a mail into its HTML", async () => {

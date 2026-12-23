@@ -1,5 +1,4 @@
 import { Tokenizer } from "htmlparser2";
-import { JoinedText } from "./joined-text.js";
 
 /** The attributes any reader of a mail's HTML asks for. The rest is not kept. */
 const READ_ATTRIBUTES = new Set([
@@ -11,6 +10,9 @@ const READ_ATTRIBUTES = new Set([
 	"type",
 ]);
 
+/** How much of a long text the visitor gets at once. */
+const TEXT_HELD = 4096;
+
 const CODE = new Set(["script", "style"]);
 
 export interface HtmlVisitor {
@@ -20,20 +22,34 @@ export interface HtmlVisitor {
 }
 
 /**
+ * What a browser takes for the start or end of a comment and the tokenizer does
+ * not, written so that both agree on where the page goes on.
+ */
+const COMMENT_MARKS: Readonly<Record<string, string>> = {
+	"<!-->": "<!---->",
+	"<!--->": "<!---->",
+	"--!>": "-->",
+	"<!>": "<!---->",
+	"<![CDATA[": "<!x",
+};
+const withPlainComments = (html: string): string =>
+	html.replace(
+		/<!(?:---?)?>|--!>|<!\[CDATA\[/gi,
+		(mark) => COMMENT_MARKS[mark.toUpperCase()],
+	);
+
+/**
  * Tells the visitor of every tag and text of a mail's HTML, in the order they
  * were written, without the text of scripts and styles. One pass that builds no
  * tree. A tag nobody closed is not made up for: the visitor sees what the sender
  * wrote.
  */
-export const scanHtml = (
-	html: string,
-	visitor: HtmlVisitor,
-	{ decodeEntities }: { decodeEntities: boolean },
-): void => {
+export const scanHtml = (source: string, visitor: HtmlVisitor): void => {
+	const html = withPlainComments(source);
 	let name = "";
 	let attributes: Record<string, string> = {};
 	let attribute = "";
-	let value = "";
+	let value: string[] = [];
 	let inCode = false;
 
 	const nameAt = (start: number, end: number): string =>
@@ -44,7 +60,7 @@ export const scanHtml = (
 	const opened = (): void => visitor.open(name, attributes);
 
 	const tokenizer = new Tokenizer(
-		{ decodeEntities },
+		{ decodeEntities: true },
 		{
 			onopentagname(start, end) {
 				name = nameAt(start, end);
@@ -53,16 +69,18 @@ export const scanHtml = (
 			},
 			onattribname(start, end) {
 				attribute = nameAt(start, end);
-				value = "";
+				value = [];
 			},
 			onattribdata(start, end) {
-				value += html.slice(start, end);
+				value.push(html.slice(start, end));
 			},
 			onattribentity(codePoint) {
-				value += String.fromCodePoint(codePoint);
+				value.push(String.fromCodePoint(codePoint));
 			},
 			onattribend() {
-				if (READ_ATTRIBUTES.has(attribute)) attributes[attribute] ??= value;
+				if (READ_ATTRIBUTES.has(attribute)) {
+					attributes[attribute] ??= value.join("");
+				}
 			},
 			onopentagend: opened,
 			onselfclosingtag() {
@@ -73,7 +91,11 @@ export const scanHtml = (
 				inCode = false;
 				visitor.close(nameAt(start, end));
 			},
-			ontext: (start, end) => text(html.slice(start, end)),
+			ontext(start, end) {
+				for (let at = start; at < end; at += TEXT_HELD) {
+					text(html.slice(at, Math.min(at + TEXT_HELD, end)));
+				}
+			},
 			ontextentity: (codePoint) => text(String.fromCodePoint(codePoint)),
 			oncdata() {},
 			oncomment() {},
@@ -84,16 +106,4 @@ export const scanHtml = (
 	);
 	tokenizer.write(html);
 	tokenizer.end();
-};
-
-/** The text between the tags, entities as written, with a space for every tag. */
-export const withoutTags = (html: string): string => {
-	const text = new JoinedText();
-	const separate = (): void => text.add(" ");
-	scanHtml(
-		html,
-		{ open: separate, close: separate, text: (value) => text.add(value) },
-		{ decodeEntities: false },
-	);
-	return text.toString();
 };

@@ -39,6 +39,20 @@ describe("the text of an HTML mail", () => {
 		);
 	});
 
+	it("ends a hidden element where the page does when nobody closes it", () => {
+		const hidden = 'style="display:none"';
+		for (const html of [
+			`<p ${hidden}>pre<p>Hello</p>`,
+			`<p ${hidden}>pre<b>fix<p>Hello</p>`,
+			`<p><span ${hidden}>pre<span>fix</span></span>Hello</p>`,
+			`<table><tr><td ${hidden}>pre<td>Hello</table>`,
+			`<table><tr ${hidden}><td><p>pre<tr><td>Hello</table>`,
+			`<ul><li ${hidden}><p>pre</ul>Hello`,
+		]) {
+			assert.equal(htmlToText(html), "Hello", html);
+		}
+	});
+
 	it("keeps the text after the first document of a mail with several", () => {
 		assert.equal(
 			htmlToText("<html><body><p>one</p></body></html><br/>\n<p>two</p>"),
@@ -63,12 +77,12 @@ describe("the text of an HTML mail", () => {
 });
 
 describe("the text of an HTML mail for search", () => {
-	it("names every address and keeps the first line a newsletter hides", () => {
+	it("names every address and keeps what the page hides", () => {
 		assert.equal(
 			htmlToIndexedText(
-				'<div style="display:none">Preview</div><h1>News</h1><p><a href="https://example.com">https://example.com</a> <img alt="Logo" src="https://example.com/a.png"></p>',
+				'<div style="display:none">Preview</div><h1>News</h1><p><a href="https://example.com/b">Read</a> <img alt="Logo" src="https://example.com/a.png"></p>',
 			),
-			"Preview\n\n\nNEWS\n\nhttps://example.com [https://example.com] Logo [https://example.com/a.png]",
+			"Preview\n\n\nNews\n\nRead [https://example.com/b] Logo [https://example.com/a.png]",
 		);
 	});
 });

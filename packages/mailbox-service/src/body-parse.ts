@@ -1,3 +1,4 @@
+import { Readable } from "node:stream";
 import type { QuarantineItem } from "@remit/data-ports";
 import { QuarantineFailureCode } from "@remit/domain-enums";
 import type { MailParserOptions, ParsedMail } from "mailparser";
@@ -48,37 +49,90 @@ const classifyBodyParseFailure = (message: string): FailureCode =>
 		? QuarantineFailureCode.UnknownCharset
 		: QuarantineFailureCode.UnreadableBody;
 
+/** What mailparser made of a part, in the tree it puts the text together from. */
+interface TextPart {
+	contentType?: string;
+	textContent?: string;
+	children: TextPart[];
+}
+
+/** The part of its parser that mailparser does not describe. */
+interface TextParser {
+	options: MailParserOptions;
+	tree: TextPart;
+	hasHtml: boolean;
+	hasText: boolean;
+	getTextContent: () => { text?: string };
+}
+
+/** simpleParser keeps its parser to itself, but pipes the mail into it. */
+class MailSource extends Readable {
+	parser?: TextParser;
+
+	constructor(private readonly source: Buffer) {
+		super();
+	}
+
+	override _read(): void {
+		this.push(this.source);
+		this.push(null);
+	}
+
+	override pipe<T extends NodeJS.WritableStream>(parser: T): T {
+		this.parser = parser as T & TextParser;
+		return super.pipe(parser);
+	}
+}
+
+/** Makes plain text of the HTML parts that say something the plain text does not. */
+const convertHtml = (part: TextPart, isAlternative = false): void => {
+	if (part.contentType === "text/html" && !isAlternative) {
+		part.textContent = htmlToIndexedText(part.textContent ?? "");
+		part.contentType = "text/plain";
+	}
+	const areAlternative =
+		isAlternative || part.contentType === "multipart/alternative";
+	for (const child of part.children) convertHtml(child, areAlternative);
+};
+
 /**
- * Parse a mail, with the text of an HTML part that has no plain text beside it.
- * What comes out is in proportion to the mail. So mailparser is told to convert no
- * HTML, and `textConversionError` then says that there was a part to convert. It
- * writes no more pictures into the HTML than the mail holds: any other stays a
- * `cid:` link, which a client resolves by the content id of the part.
+ * Parse a mail into something in proportion to it. The plain text is as the sender
+ * wrote it, with the text of every HTML part that is no alternative to it in its
+ * place; mailparser converts no HTML itself. It writes no more pictures into the
+ * HTML than the mail holds: any other stays a `cid:` link, which a client resolves
+ * by the content id of the part.
  */
 export const parseMail = async (
 	source: Buffer,
 	options: MailParserOptions = {},
 ): Promise<ParsedMail> => {
 	const { simpleParser } = await import("mailparser");
-	const parsed = await simpleParser(source, {
+	const stream = new MailSource(source);
+	const parsed = await simpleParser(stream, {
 		...options,
-		maxHtmlLengthToParse: 0,
+		skipHtmlToText: true,
 		maxInlinedImagesSize: source.length,
 	});
-	const { html, textConversionError, ...mail } = parsed;
-	if (!textConversionError || !html) return parsed;
-	return { ...mail, html, text: htmlToIndexedText(html) };
+	const { parser } = stream;
+	if (!parser?.hasText || !parser.hasHtml) return parsed;
+	convertHtml(parser.tree);
+	parser.hasHtml = false;
+	parser.options.skipTextToHtml = true;
+	return { ...parsed, text: parser.getTextContent().text };
 };
 
 /**
  * Parse a raw RFC822 body, distinguishing a message defect from everything
  * else. The try block is the parse call alone; nothing that touches storage,
  * the queue or the database may be moved inside it.
+ *
+ * A mail without plain text gets the text of its HTML.
  */
 export const parseMessageBody = async (body: Buffer): Promise<ParsedMail> => {
-	try {
-		return await parseMail(body);
-	} catch (error) {
+	const parsed = await parseMail(body).catch((error: unknown) => {
 		throw new BodyParseError(error);
-	}
+	});
+	const { html, text = "" } = parsed;
+	if (!html || text.trim() !== "") return parsed;
+	return { ...parsed, text: htmlToIndexedText(html), isTextFromHtml: true };
 };

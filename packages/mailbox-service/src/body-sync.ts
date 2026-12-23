@@ -48,7 +48,7 @@ import { Semaphore } from "async-mutex";
 import type { ParsedMail } from "mailparser";
 import pMap from "p-map";
 import { recordArrival, spamArrivalOf } from "./arrival-decision.js";
-import { BodyParseError, parseMail, parseMessageBody } from "./body-parse.js";
+import { BodyParseError, parseMessageBody } from "./body-parse.js";
 import {
 	mapMessagePartsToContent,
 	materializedSentinelOf,
@@ -165,7 +165,7 @@ const SNIPPET_LENGTH = 256;
  */
 export const extractSnippet = (parsed: ParsedMail): string =>
 	extractSnippetFromEmail(
-		parsed.text,
+		parsed.isTextFromHtml ? undefined : parsed.text,
 		typeof parsed.html === "string" ? parsed.html : undefined,
 		SNIPPET_LENGTH,
 	);
@@ -1173,7 +1173,7 @@ export class BodySyncService {
 		let parsed: ParsedMail;
 
 		if (stored) {
-			parsed = await parseMail(stored);
+			parsed = await parseMessageBody(stored);
 		} else {
 			const { body, imapHost } = await this.fetchFromImap(
 				message,

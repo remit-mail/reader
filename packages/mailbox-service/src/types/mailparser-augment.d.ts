@@ -11,8 +11,8 @@ declare module "mailparser" {
 		partId?: string;
 	}
 	interface ParsedMail {
-		/** Set when an HTML part was not converted to text. */
-		textConversionError?: Error;
+		/** Whether `text` was made from the HTML, because the sender wrote none. */
+		isTextFromHtml?: boolean;
 	}
 	/**
 	 * Not a mailparser option: mailparser hands its options to its MIME

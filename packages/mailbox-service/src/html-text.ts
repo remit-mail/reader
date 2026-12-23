@@ -2,50 +2,22 @@ import { scanHtml } from "./html-scan.js";
 import { type BlockStyle, TextWriter } from "./text-writer.js";
 
 interface Layout {
-	/** What separates words. */
-	whitespace: RegExp;
-	uppercaseHeadings: boolean;
-	/** A space behind every table cell, and every row on a line of its own. */
-	separatesCells: boolean;
 	/** Whether what the page hides is left out. */
 	skipsHidden: boolean;
-	/** Whether a link names its address when that is its text already. */
-	repeatsAddress: boolean;
-	namesPictureAddress: boolean;
-	ruleLength: number;
+	/** Whether the addresses of links and the lines across the page are left out. */
+	wordsOnly: boolean;
+	namesPictures: boolean;
 }
 
-/**
- * The text that search, the preview, filters and the spam check work on. It
- * names every address, and it keeps the hidden first line of a newsletter, which
- * is what the sender wants a list of mails to show.
- */
-const INDEXED: Layout = {
-	whitespace: /[ \t\r\n\f\u200b]+/g,
-	uppercaseHeadings: true,
-	separatesCells: false,
-	skipsHidden: false,
-	repeatsAddress: true,
-	namesPictureAddress: true,
-	ruleLength: 80,
-};
-
-/**
- * The text a person reads. The no-break space that mails pad their layout with
- * is whitespace too, and the address of a picture is noise.
- */
-const READ: Layout = {
-	whitespace: /[ \t\r\n\f\u200b\u00a0]+/g,
-	uppercaseHeadings: false,
-	separatesCells: true,
-	skipsHidden: true,
-	repeatsAddress: false,
-	namesPictureAddress: false,
-	ruleLength: 40,
-};
+/** The no-break space that mails pad their layout with is one too. */
+const WHITESPACE = /[ \t\r\n\f\u200b\u00a0]+/g;
+const RULE_LENGTH = 40;
 
 /** The margins and rules of a mail may be longer than its HTML when that is short. */
 const SHORT_MAIL_MARGINS = 4096;
+
+/** As deep as Chrome and Safari nest a page. What is deeper stands beside it. */
+const DEEPEST = 512;
 
 const NEVER_CLOSED =
 	/^(?:area|base|br|col|embed|hr|img|input|link|meta|param|source|track|wbr)$/;
@@ -79,15 +51,16 @@ const BLOCKS = new Map<string, readonly [before: number, after: number]>([
 ]);
 const LINE = [1, 1] as const;
 
-const HEADING = /^h[1-6]$/;
-
 /** The elements that end when one of these starts, because nobody closes them. */
 const CELLS = ["td", "th"];
 const ENDED_BY = new Map([
-	["li", ["li"]],
-	["td", CELLS],
-	["th", CELLS],
-	["tr", ["tr", ...CELLS]],
+	["a", ["a"]],
+	["li", ["p", "li"]],
+	["dd", ["p", "dd", "dt"]],
+	["dt", ["p", "dd", "dt"]],
+	["td", ["p", ...CELLS]],
+	["th", ["p", ...CELLS]],
+	["tr", ["p", "tr", ...CELLS]],
 	...[
 		...BLOCKS.keys(),
 		"address",
@@ -98,6 +71,10 @@ const ENDED_BY = new Map([
 		"figure",
 	].map((name): [string, string[]] => [name, ["p"]]),
 ]);
+
+const LINES = new Set(["li", "dl", "dd", "dt", "tr", ...CELLS]);
+const isInline = (name: string): boolean =>
+	!BLOCKS.has(name) && !LINES.has(name);
 
 const ROMAN = Object.entries({
 	m: 1000,
@@ -182,17 +159,15 @@ const nextMark = (list: List): string => {
 };
 
 /**
- * The text of HTML, written while it is read. A tag costs a fixed amount of work
- * and memory.
+ * The text of HTML, written while it is read.
  */
 const write = (html: string, layout: Layout): string => {
-	const writer = new TextWriter(
-		layout.whitespace,
-		html.length + SHORT_MAIL_MARGINS,
-	);
+	const writer = new TextWriter(WHITESPACE, html.length + SHORT_MAIL_MARGINS);
 	const open: OpenElement[] = [];
 	const openByName = new Map<string, number>();
 	let hiddenBy: OpenElement | undefined;
+	/** The inline elements of the same name inside it, which close first. */
+	let hiddenWithin = 0;
 	let link: Link | undefined;
 	let inTitle = false;
 
@@ -217,7 +192,7 @@ const write = (html: string, layout: Layout): string => {
 		}
 		if (element.link) closeLink(element.link);
 		if (after !== undefined) writer.closeBlock(after);
-		if (layout.separatesCells && CELLS.includes(name)) writer.addSpace();
+		if (CELLS.includes(name)) writer.addSpace();
 	};
 
 	const closeLink = ({ address, hasWords, spelled, outer }: Link): void => {
@@ -226,10 +201,8 @@ const write = (html: string, layout: Layout): string => {
 			outer.hasWords ||= hasWords;
 			outer.spelled = undefined;
 		}
-		if (!hasWords) writer.address(address);
-		else if (layout.repeatsAddress || spelled !== address.length) {
-			writer.address(` [${address}]`);
-		}
+		if (!hasWords) writer.text(address);
+		else if (spelled !== address.length) writer.text(` [${address}]`);
 	};
 
 	const openElement = (
@@ -254,17 +227,17 @@ const write = (html: string, layout: Layout): string => {
 		} else if (breaks) {
 			openBlock(name, breaks[1], {
 				before: breaks[0],
-				uppercase: layout.uppercaseHeadings && HEADING.test(name),
 				preformatted: name === "pre",
 			});
-		} else if (name === "tr" && layout.separatesCells) {
+		} else if (name === "tr") {
 			openBlock(name, LINE[1], { before: LINE[0] });
 		} else if (name === "a") {
 			const address = (attributes.href ?? "").replace(/^mailto:/, "");
-			const names = address !== "" && !address.startsWith("#");
+			const names =
+				!layout.wordsOnly && address !== "" && !address.startsWith("#");
 			if (names) link = { address, hasWords: false, spelled: 0, outer: link };
 			push({ name, link: names ? link : undefined });
-		} else if (name === "li" || name === "tr" || CELLS.includes(name)) {
+		} else if (LINES.has(name)) {
 			push({ name });
 		}
 	};
@@ -281,63 +254,80 @@ const write = (html: string, layout: Layout): string => {
 	};
 
 	const writePicture = ({ alt = "", src = "" }): void => {
-		if (!layout.namesPictureAddress) writeText(alt);
 		// A picture inside the mail is its own address.
-		else if (src === "" || /^data:/i.test(src)) writer.address(alt);
-		else writer.address(`${alt} [${src}]`);
+		const names = layout.namesPictures && src !== "" && !/^data:/i.test(src);
+		writeText(names ? `${alt} [${src}]` : alt);
 	};
 
-	scanHtml(
-		html,
-		{
-			open: (name, attributes) => {
-				const isHidden =
-					layout.skipsHidden && HIDDEN.test(attributes.style ?? "");
-				if (NEVER_CLOSED.test(name)) {
-					if (hiddenBy || isHidden) return;
-				}
-				inTitle = name === "title";
-				if (hiddenBy) {
-					push({ name });
-					return;
-				}
-				const ended = ENDED_BY.get(name);
-				while (ended?.includes(open.at(-1)?.name ?? "")) closeLast();
-				if (isHidden) {
-					hiddenBy = { name };
-					push(hiddenBy);
-					return;
-				}
-				if (name === "br") writer.breakLine();
-				else if (name === "img") writePicture(attributes);
-				else if (name === "hr") {
-					openElement(name, attributes);
-					writer.rule(layout.ruleLength);
-					closeLast();
-				} else openElement(name, attributes);
-			},
-			close: (name) => {
-				inTitle = false;
-				if (openByName.get(name)) {
-					while (open.at(-1)?.name !== name) closeLast();
-					closeLast();
-				} else if (name === "p" && !hiddenBy) {
-					openElement(name, {});
-					closeLast();
-				} else if (name === "br" && !hiddenBy) writer.breakLine();
-			},
-			text: (value) => {
-				if (!hiddenBy && !inTitle) writeText(value);
-			},
+	/** Ends what nobody closed: `<p>one<p>two` holds two paragraphs. */
+	const endBefore = (name: string): void => {
+		const ended = ENDED_BY.get(name);
+		if (!ended) return;
+		for (;;) {
+			// An inline element does not keep the block around it open.
+			let last = open.length - 1;
+			while (last >= 0 && !ended.includes(open[last].name)) {
+				if (!isInline(open[last].name)) return;
+				last -= 1;
+			}
+			if (last < 0) return;
+			while (open.length > last) closeLast();
+		}
+	};
+
+	scanHtml(html, {
+		open: (name, attributes) => {
+			const isHidden =
+				layout.skipsHidden && HIDDEN.test(attributes.style ?? "");
+			if (NEVER_CLOSED.test(name) && (hiddenBy || isHidden)) return;
+			inTitle = name === "title";
+			endBefore(name);
+			if (open.length === DEEPEST) closeLast();
+			if (hiddenBy) {
+				if (!isInline(name)) push({ name });
+				else if (name === hiddenBy.name) hiddenWithin += 1;
+			} else if (isHidden) {
+				hiddenBy = { name };
+				hiddenWithin = 0;
+				push(hiddenBy);
+			} else if (name === "br") writer.breakLine();
+			else if (name === "img") writePicture(attributes);
+			else if (name === "hr") {
+				openElement(name, attributes);
+				if (!layout.wordsOnly) writer.rule(RULE_LENGTH);
+				closeLast();
+			} else openElement(name, attributes);
 		},
-		{ decodeEntities: true },
-	);
+		close: (name) => {
+			inTitle = false;
+			if (hiddenBy?.name === name && hiddenWithin > 0) hiddenWithin -= 1;
+			else if (openByName.get(name)) {
+				while (open.at(-1)?.name !== name) closeLast();
+				closeLast();
+			} else if (name === "p" && !hiddenBy) {
+				openElement(name, {});
+				closeLast();
+			} else if (name === "br" && !hiddenBy) writer.breakLine();
+		},
+		text: (value) => {
+			if (!hiddenBy && !inTitle) writeText(value);
+		},
+	});
 	while (open.length > 0) closeLast();
 	return writer.toString();
 };
 
 /** The text a person reads in the HTML of a mail, with the address of a link behind it. */
-export const htmlToText = (html: string): string => write(html, READ);
+export const htmlToText = (html: string): string =>
+	write(html, { skipsHidden: true, wordsOnly: false, namesPictures: false });
 
-/** The text of HTML for whatever looks for words in a mail. */
-export const htmlToIndexedText = (html: string): string => write(html, INDEXED);
+/** The text that search, filters and the spam check look at. It leaves nothing out. */
+export const htmlToIndexedText = (html: string): string =>
+	write(html, { skipsHidden: false, wordsOnly: false, namesPictures: true });
+
+/**
+ * The text a list of mails shows the start of. A newsletter hides its first line
+ * on the page, because it is meant for here.
+ */
+export const htmlToPreview = (html: string): string =>
+	write(html, { skipsHidden: false, wordsOnly: true, namesPictures: false });

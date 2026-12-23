@@ -1,57 +1,38 @@
 import type { SpamRequest } from "@remit/data-ports";
 import { scanHtml } from "../html-scan.js";
+import { TextWriter } from "../text-writer.js";
 
 type SpamLink = SpamRequest["message"]["links"][number];
 
 const MAX_LINKS = 100;
-
-const ENTITIES: Readonly<Record<string, string>> = {
-	amp: "&",
-	lt: "<",
-	gt: ">",
-	quot: '"',
-	apos: "'",
-	nbsp: " ",
-};
-
-const visibleText = (written: string): string =>
-	written
-		.replace(/&(#\d{1,7}|[a-z]+);/gi, (entity, name: string) => {
-			if (!name.startsWith("#")) return ENTITIES[name.toLowerCase()] ?? entity;
-			const codePoint = Number(name.slice(1));
-			return codePoint <= 0x10ffff ? String.fromCodePoint(codePoint) : entity;
-		})
-		.replace(/\s+/g, " ")
-		.trim();
 
 const URL_IN_TEXT = /https?:\/\/[^\s<>"')\]]+/gi;
 
 /** The first anchors a reader can click, each with the text they see. */
 const anchorsOf = (html: string): SpamLink[] => {
 	const anchors: SpamLink[] = [];
-	let current: SpamLink | undefined;
-	const write = (value: string): void => {
-		if (current) current.text += value;
+	let current: { href: string; words: TextWriter } | undefined;
+	const end = (): void => {
+		if (!current) return;
+		const { href, words } = current;
+		anchors.push({ href, text: words.toString() });
+		current = undefined;
 	};
-	scanHtml(
-		html,
-		{
-			open: (name, { href }) => {
-				write(" ");
-				if (name !== "a" || href === undefined) return;
-				if (anchors.length < MAX_LINKS)
-					current ??= { href: href.trim(), text: "" };
-			},
-			close: (name) => {
-				write(" ");
-				if (name !== "a" || !current) return;
-				anchors.push({ ...current, text: visibleText(current.text) });
-				current = undefined;
-			},
-			text: write,
+	scanHtml(html, {
+		open: (name, { href }) => {
+			current?.words.addSpace();
+			if (name !== "a") return;
+			end();
+			if (href === undefined || anchors.length === MAX_LINKS) return;
+			current = { href: href.trim(), words: new TextWriter(/\s+/g, 0) };
 		},
-		{ decodeEntities: false },
-	);
+		close: (name) => {
+			current?.words.addSpace();
+			if (name === "a") end();
+		},
+		text: (value) => current?.words.text(value),
+	});
+	end();
 	return anchors;
 };
 

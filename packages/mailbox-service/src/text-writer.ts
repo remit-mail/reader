@@ -7,7 +7,6 @@ export interface BlockStyle {
 	before: number;
 	/** What its first line starts with. Later lines are indented as far. */
 	mark?: string;
-	uppercase?: boolean;
 	preformatted?: boolean;
 	/** Leaves no blank line where the block stands when nothing is in it. */
 	collapses?: boolean;
@@ -41,7 +40,6 @@ export class TextWriter {
 		pending: 0,
 		mark: "",
 		margin: "",
-		uppercase: false,
 		preformatted: false,
 		collapses: false,
 		parent: undefined,
@@ -57,7 +55,6 @@ export class TextWriter {
 	openBlock({
 		before,
 		mark = "",
-		uppercase = false,
 		preformatted = false,
 		collapses = false,
 	}: BlockStyle): void {
@@ -70,7 +67,6 @@ export class TextWriter {
 			pending: 0,
 			mark,
 			margin: this.deeper(parent.margin, " ".repeat(mark.length)),
-			uppercase: uppercase || parent.uppercase,
 			preformatted: preformatted || parent.preformatted,
 			collapses,
 		};
@@ -103,12 +99,22 @@ export class TextWriter {
 
 	/** Writes the words of a text and answers them, one space apart. */
 	text(value: string): string {
-		return this.inline(value, this.block.uppercase);
-	}
-
-	/** An address keeps its case, in a heading too. */
-	address(value: string): void {
-		this.inline(value, false);
+		if (this.block.preformatted) {
+			for (const [piece] of value.matchAll(/\n|[^\r\n]+/g)) {
+				if (piece === "\n") this.breakLine();
+				else this.write(piece);
+			}
+			return value;
+		}
+		const spaced = value.replace(this.whitespace, " ");
+		const from = spaced.startsWith(" ") ? 1 : 0;
+		const to = spaced.length - (spaced.endsWith(" ") ? 1 : 0);
+		if (from > 0) this.space = true;
+		if (from >= to) return "";
+		const words = spaced.slice(from, to);
+		this.write(words);
+		this.space = to < spaced.length;
+		return words;
 	}
 
 	addSpace(): void {
@@ -154,25 +160,6 @@ export class TextWriter {
 			this.written.add(block.mark);
 			this.lineHasWords = false;
 		}
-	}
-
-	private inline(value: string, uppercase: boolean): string {
-		if (this.block.preformatted) {
-			for (const [piece] of value.matchAll(/\r?\n|[^\r\n]+|\r/g)) {
-				if (piece.endsWith("\n")) this.breakLine();
-				else this.write(piece);
-			}
-			return value;
-		}
-		const spaced = value.replace(this.whitespace, " ");
-		const from = spaced.startsWith(" ") ? 1 : 0;
-		const to = spaced.length - (spaced.endsWith(" ") ? 1 : 0);
-		if (from > 0) this.space = true;
-		if (from >= to) return "";
-		const words = spaced.slice(from, to);
-		this.write(uppercase ? words.toUpperCase() : words);
-		this.space = to < spaced.length;
-		return words;
 	}
 
 	private write(words: string): void {
