@@ -685,6 +685,7 @@ describe("Empty Trash with the question first, as the app asks it", () => {
 		const first = await agree(a, confirmation);
 		const second = await agree(a, confirmation);
 
-		assert.deepEqual(second, first);
+		const erasing = { status: 200, body: { deletedCount: 2 } };
+		assert.deepEqual([first, second], [erasing, erasing]);
 	});
 });

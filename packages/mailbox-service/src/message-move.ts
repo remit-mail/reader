@@ -1301,9 +1301,10 @@ export class MessageMoveService {
 		// says so: its own MESSAGE_MOVE then reads the row as settled and returns
 		// without moving anything, and the worker's expunge binds that borrowed
 		// uid against whatever Trash really holds at it. Left as it stands, that
-		// move settles the row on its own, so the message is in Trash by the time
-		// the sweep reaches it and goes with the rest of this same press — only
-		// the count below is one short of what the sweep ends up removing.
+		// move settles the row on its own. With a confirmation the message then
+		// stays in Trash. Without one it goes with the rest of this same press when
+		// it is there by the time the sweep runs, and the count below is one short
+		// of what the sweep ends up removing.
 		//
 		// `uidMailboxIdOf`, the same question the sweep asks (#1217).
 		// The binding form reads `status` too, and `status` is exactly what this
