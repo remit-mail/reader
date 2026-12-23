@@ -1,9 +1,19 @@
 export const PATHLESS_MUTATION_EVENT_SCHEMA_VERSION = 3;
 
-interface MutationEventBase {
+/**
+ * An Empty Trash of only the messages the user confirmed. Its own version,
+ * because a worker that reads version 3 would erase the whole folder. That
+ * worker refuses this one and gives the messages back.
+ */
+export const CONFIRMED_EMPTY_TRASH_SCHEMA_VERSION = 4;
+
+interface MutationEvent {
 	accountId: string;
 	eventId: string;
 	timestamp: number;
+}
+
+interface MutationEventBase extends MutationEvent {
 	schemaVersion: typeof PATHLESS_MUTATION_EVENT_SCHEMA_VERSION;
 }
 
@@ -33,7 +43,25 @@ export interface MessageMoveEventV3 extends MutationEventBase {
 	uid: number;
 }
 
-export interface EmptyTrashEventV3 extends MutationEventBase {
+/**
+ * `onlyMarked`: the user confirmed these messages by number, so the sweep erases
+ * only rows marked before it runs. With `false` it also takes what reached Trash
+ * since. An event without it, from an older API, counts as `true`: a missing
+ * field never erases more.
+ */
+export type EmptyTrashScope =
+	| {
+			schemaVersion: typeof PATHLESS_MUTATION_EVENT_SCHEMA_VERSION;
+			onlyMarked: false;
+	  }
+	| {
+			schemaVersion: typeof CONFIRMED_EMPTY_TRASH_SCHEMA_VERSION;
+			onlyMarked: true;
+	  };
+
+export type EmptyTrashEvent = EmptyTrashFields & EmptyTrashScope;
+
+interface EmptyTrashFields extends MutationEvent {
 	type: "EMPTY_TRASH";
 	trashMailboxId: string;
 	/**
@@ -43,11 +71,6 @@ export interface EmptyTrashEventV3 extends MutationEventBase {
 	 * and this is the only comparison the mutating connection cannot race.
 	 */
 	trashUidValidity: number;
-	/**
-	 * The user confirmed these messages by number, so the sweep erases only rows
-	 * marked before it runs. Absent: it also takes what reached Trash since.
-	 */
-	onlyMarked?: boolean;
 }
 
 export interface MessageCopyEventV3 extends MutationEventBase {
@@ -68,3 +91,7 @@ export interface MessageCopyEventV3 extends MutationEventBase {
  */
 export const isAcceptedSchemaVersion = (value: unknown): boolean =>
 	value === PATHLESS_MUTATION_EVENT_SCHEMA_VERSION;
+
+export const isAcceptedEmptyTrashVersion = (value: unknown): boolean =>
+	isAcceptedSchemaVersion(value) ||
+	value === CONFIRMED_EMPTY_TRASH_SCHEMA_VERSION;

@@ -1,5 +1,4 @@
 import assert from "node:assert/strict";
-import { randomUUID } from "node:crypto";
 import { after, before, beforeEach, describe, it } from "node:test";
 import { setTimeout as sleep } from "node:timers/promises";
 import type { MailboxItem } from "@remit/data-ports";
@@ -31,6 +30,7 @@ let work: MailboxItem;
 let trash: MailboxItem;
 let deps: McpDeps;
 let handled: number;
+let users = 0;
 
 before(async () => {
 	store = await openStore();
@@ -39,7 +39,8 @@ before(async () => {
 after(() => store.close());
 
 beforeEach(async () => {
-	userId = `erase-user-${randomUUID()}`;
+	users += 1;
+	userId = `erase-user-${users}`;
 	mine = await store.world(deriveAccountConfigId(userId));
 	inbox = await mine.folder("INBOX");
 	work = await mine.folder("Work");
@@ -73,7 +74,6 @@ const runWorker = async (): Promise<void> => {
 	const events = mine.queued().slice(handled);
 	handled += events.length;
 	for (const event of events) {
-		if (event.type === "SYNC_MESSAGE_BODY") continue;
 		if (String(event.type).startsWith("MAILBOX_")) {
 			await processMailboxManagement(
 				event as unknown as Parameters<typeof processMailboxManagement>[0],
@@ -326,6 +326,34 @@ describe("undo_move", () => {
 		assert.equal(onServer("Work", movedSince), 1);
 	});
 
+	it("puts back what it can, and asks to call again only for a move that has not settled", async () => {
+		const settled = await mine.message(inbox);
+		const orphan = await mine.message(work);
+		const { undo } = await answer("trash_messages", {
+			messageIds: [settled.messageId, orphan.messageId],
+		});
+		await runWorker();
+		await mine.client.mailbox.delete(mine.account.accountId, work.mailboxId);
+		const early = await mine.message(inbox);
+		const later = await answer("trash_messages", {
+			messageIds: [early.messageId],
+		});
+
+		const undone = await answer("undo_move", {
+			undo: [...(undo as unknown[]), ...(later.undo as unknown[])],
+		});
+
+		assert.equal(undone.movedBack, 1);
+		const reasons = new Map(
+			(undone.unfinished as { messageIds: string[]; reason: string }[]).map(
+				({ messageIds, reason }) => [messageIds[0], reason],
+			),
+		);
+		assert.match(reasons.get(early.messageId) ?? "", /Call undo_move again/);
+		assert.match(reasons.get(orphan.messageId) ?? "", /no longer exists/);
+		assert.doesNotMatch(reasons.get(orphan.messageId) ?? "", /again/);
+	});
+
 	it("changes nothing while the mail server still works on the move, and works after it", async () => {
 		const message = await mine.message(inbox);
 		const { undo } = await answer("trash_messages", {
@@ -335,7 +363,10 @@ describe("undo_move", () => {
 		const early = await call("undo_move", { undo });
 
 		assert.equal(early.isError, true);
-		assert.match(early.content[0].text, /nothing was changed\. .*again/);
+		assert.match(
+			early.content[0].text,
+			/nothing was changed\. Call undo_move again/,
+		);
 		await runWorker();
 		assert.equal(onServer("Trash", message), 1);
 		assert.equal((await answer("undo_move", { undo })).movedBack, 1);

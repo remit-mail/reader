@@ -1,7 +1,11 @@
 import assert from "node:assert/strict";
 import { afterEach, beforeEach, describe, it } from "node:test";
 import { recordingQueue } from "@remit/data-ports/recording-queue";
-import { AccountAuthType, ConnectionState } from "@remit/domain-enums";
+import {
+	AccountAuthType,
+	ConnectionState,
+	MessageStatus,
+} from "@remit/domain-enums";
 import { MessageMoveService } from "./message-move.js";
 import { moveMessagesTo } from "./move-messages.js";
 import {
@@ -20,7 +24,7 @@ beforeEach(async () => {
 
 afterEach(() => store.close());
 
-const depsOf = (current: Store) => ({
+const depsOf = (current: Store, queue = recordingQueue()) => ({
 	...current,
 	messageMove: new MessageMoveService({
 		messageService: current.message,
@@ -28,7 +32,7 @@ const depsOf = (current: Store) => ({
 		mailboxSpecialUseService: current.mailboxSpecialUse,
 		threadMessageService: current.threadMessage,
 		addressService: current.address,
-		queue: recordingQueue().fifo,
+		queue: queue.fifo,
 	}),
 });
 
@@ -53,6 +57,7 @@ describe("moveMessagesTo a label", () => {
 			name: "Promotions",
 		});
 		const folders = new Map<string, string>();
+		const inboxes = new Map<string, string>();
 		const messages: string[] = [];
 		for (const account of [first, second]) {
 			const inbox = await seedMailbox(store, account, "INBOX");
@@ -64,9 +69,10 @@ describe("moveMessagesTo a label", () => {
 			});
 			const { message } = await seedMessage(store, account, inbox, 1);
 			folders.set(message.messageId, labelFolder.mailboxId);
+			inboxes.set(message.messageId, inbox.mailboxId);
 			messages.push(message.messageId);
 		}
-		return { first, label, folders, messages };
+		return { first, label, folders, inboxes, messages };
 	};
 
 	it("files each account's messages into that account's label folder, without one that is gone", async () => {
@@ -98,19 +104,18 @@ describe("moveMessagesTo a label", () => {
 	});
 
 	it("still answers with what moved when a later account fails", async () => {
-		const { first, label, messages } = await seedLabelInTwoAccounts();
-		const deps = depsOf(store);
-		const { moveMessages } = deps.messageMove;
-		const accounts: string[] = [];
-		deps.messageMove.moveMessages = async (...args) => {
-			accounts.push(args[3]);
-			if (accounts.length > 1) throw new Error("the queue is down");
-			return moveMessages(...args);
-		};
-
-		const moved = await moveMessagesTo(deps, first.accountConfigId, messages, {
-			labelId: label.labelId,
+		const { first, label, inboxes, messages } = await seedLabelInTwoAccounts();
+		const queue = recordingQueue();
+		queue.answer(async () => {
+			if (queue.sent.length > 1) throw new Error("the queue is down");
 		});
+
+		const moved = await moveMessagesTo(
+			depsOf(store, queue),
+			first.accountConfigId,
+			messages,
+			{ labelId: label.labelId },
+		);
 
 		assert.ok(moved.ok);
 		const [done, failed] = moved.value;
@@ -120,6 +125,10 @@ describe("moveMessagesTo a label", () => {
 			messageIds: done.moved.map(({ messageId }) => messageId),
 		});
 		assert.deepEqual(failed.moved, []);
+		const [left] = messages.filter((id) => id !== done.moved[0].messageId);
+		const row = await store.message.get(left);
+		assert.equal(row.status, MessageStatus.active);
+		assert.equal(row.mailboxId, inboxes.get(left));
 		assert.match(String(failed.fault), /the queue is down/);
 	});
 });

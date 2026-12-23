@@ -33,7 +33,7 @@ import type { ApiConfig } from "../config/api-config.js";
 import { deriveAutoMoved } from "../derive/autoMoved.js";
 import { getContentSigner } from "../derive/contentSignature.js";
 import { buildContentUrl } from "../derive/contentUrl.js";
-import { linkOfMessage, messageLink } from "../derive/messageLink.js";
+import { linkOfMessage, linkOfMoved } from "../derive/messageLink.js";
 import { deriveSenderTrust } from "../derive/senderTrust.js";
 import {
 	getRawMessageFor,
@@ -380,21 +380,11 @@ const movedOutcomes = (
 ): Pick<MessageBulkOperationResult, "messages" | "delayedMessageIds"> => ({
 	...(moved.length > 0
 		? {
-				messages: moved.map(
-					({ messageId, mailboxId, threadId, trashMailboxId }) => ({
-						messageId,
-						mailboxId,
-						...(threadId
-							? {
-									link: messageLink(
-										publicOrigin,
-										{ messageId, threadId },
-										trashMailboxId,
-									),
-								}
-							: {}),
-					}),
-				),
+				messages: moved.map((message) => ({
+					messageId: message.messageId,
+					mailboxId: message.mailboxId,
+					...linkOfMoved(publicOrigin, message),
+				})),
 			}
 		: {}),
 	...(delayedMessageIds.length > 0 ? { delayedMessageIds } : {}),

@@ -1,5 +1,5 @@
 import type {
-	EmptyTrashEventV3 as EmptyTrashEvent,
+	EmptyTrashEvent,
 	MessageCopyEventV3 as MessageCopyEvent,
 	MessageDeleteEventV3 as MessageDeleteEvent,
 	MessageMoveEventV3 as MessageMoveEvent,

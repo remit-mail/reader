@@ -22,7 +22,7 @@ const REFUSAL_FIX: Record<Refusal["kind"], string> = {
 	NotSettled: " Wait for it to settle, then call this tool again.",
 };
 
-const sentence = (message: string): string =>
+export const sentence = (message: string): string =>
 	/[.!?]$/.test(message) ? message : `${message}.`;
 
 export const refused = (refusal: Refusal): CallToolResult =>

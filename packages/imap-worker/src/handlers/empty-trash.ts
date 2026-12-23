@@ -1,6 +1,6 @@
 import type { MessageItem } from "@remit/data-ports";
 import { trashMailboxAt } from "@remit/data-ports/folder-role";
-import { isAcceptedSchemaVersion } from "@remit/data-ports/mutation-events";
+import { isAcceptedEmptyTrashVersion } from "@remit/data-ports/mutation-events";
 import {
 	MessageMutation,
 	MessageStatus,
@@ -122,7 +122,7 @@ export const handleEmptyTrash = async (
 	): Promise<MessageItem | undefined> => {
 		if (message.mailboxId !== trashMailboxId) return undefined;
 		if (message.status !== MessageStatus.active) return message;
-		if (event.onlyMarked) return undefined;
+		if (event.onlyMarked !== false) return undefined;
 		// Its move out gave up, so it was not in Trash at the press.
 		if (message.originalMailboxId === trashMailboxId) return undefined;
 		// Lost when the user took the mail out since the read, also when that move
@@ -154,7 +154,7 @@ export const handleEmptyTrash = async (
 		);
 	};
 
-	if (!isAcceptedSchemaVersion(event.schemaVersion)) {
+	if (!isAcceptedEmptyTrashVersion(event.schemaVersion)) {
 		await abandonEmptyTrash(
 			"Refused to empty trash: event was minted under an unknown contract",
 			"empty_trash_unknown_schema_version",

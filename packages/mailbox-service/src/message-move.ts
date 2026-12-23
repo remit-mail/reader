@@ -27,7 +27,9 @@ import {
 } from "@remit/data-ports/folder-role";
 import { deriveCopyMessageId } from "@remit/data-ports/id";
 import {
-	type EmptyTrashEventV3 as EmptyTrashEvent,
+	CONFIRMED_EMPTY_TRASH_SCHEMA_VERSION,
+	type EmptyTrashEvent,
+	type EmptyTrashScope,
 	type MessageCopyEventV3 as MessageCopyEvent,
 	type MessageDeleteEventV3 as MessageDeleteEvent,
 	type MessageMoveEventV3 as MessageMoveEvent,
@@ -1353,15 +1355,23 @@ export class MessageMoveService {
 		);
 
 		// Enqueue single event for worker to handle batch
+		const scope: EmptyTrashScope = confirmed
+			? {
+					schemaVersion: CONFIRMED_EMPTY_TRASH_SCHEMA_VERSION,
+					onlyMarked: true,
+				}
+			: {
+					schemaVersion: PATHLESS_MUTATION_EVENT_SCHEMA_VERSION,
+					onlyMarked: false,
+				};
 		const event: EmptyTrashEvent = {
 			type: "EMPTY_TRASH",
-			schemaVersion: PATHLESS_MUTATION_EVENT_SCHEMA_VERSION,
+			...scope,
 			eventId: randomUUID(),
 			timestamp: Date.now(),
 			accountId,
 			trashMailboxId: trashMailbox.mailboxId,
 			trashUidValidity,
-			...(confirmed ? { onlyMarked: true } : {}),
 		};
 
 		await this.enqueueEvent(event).catch((fault: unknown) =>

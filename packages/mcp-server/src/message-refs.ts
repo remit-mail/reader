@@ -1,6 +1,6 @@
-import { messageLinker } from "@remit/backend/message-link";
 import type { ThreadMessageItem } from "@remit/data-ports";
 import type { McpDeps } from "./deps.js";
+import { readMailContext } from "./mail-context.js";
 
 /** How an answer names a message: its id, and the link that opens it in the app. */
 export interface MessageRef {
@@ -16,25 +16,18 @@ export interface NamedMessages {
 
 /** Read before a change, so that a failure here can't hide what the change did. */
 export const readMessageRefs = async (
-	{ client, apiConfig }: McpDeps,
+	deps: McpDeps,
 	accountConfigId: string,
 	messageIds: readonly string[],
 ): Promise<NamedMessages> => {
-	const [accounts, settings, found] = await Promise.all([
-		client.account.listAllByAccountConfig(accountConfigId),
-		client.accountSetting.listByAccountConfig(accountConfigId),
+	const [{ placeOf }, found] = await Promise.all([
+		readMailContext(deps, accountConfigId),
 		Promise.all(
 			messageIds.map((messageId) =>
-				client.threadMessage.findByMessageId(accountConfigId, messageId),
+				deps.client.threadMessage.findByMessageId(accountConfigId, messageId),
 			),
 		),
 	]);
-	const linkTo = await messageLinker(
-		client,
-		apiConfig.publicOrigin,
-		accounts.map(({ accountId }) => accountId),
-		settings,
-	);
 	const rows = new Map(
 		found.flatMap((row) => (row ? [[row.messageId, row] as const] : [])),
 	);
@@ -42,7 +35,7 @@ export const readMessageRefs = async (
 		rowOf: (messageId) => rows.get(messageId),
 		refOf: (messageId) => {
 			const row = rows.get(messageId);
-			return { messageId, ...(row ? { link: linkTo(row) } : {}) };
+			return { messageId, ...(row ? { link: placeOf(row).link } : {}) };
 		},
 	};
 };
