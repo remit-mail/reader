@@ -3,7 +3,7 @@ import { createHash, randomBytes } from "node:crypto";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { after, before, describe, it } from "node:test";
+import { after, before, beforeEach, describe, it } from "node:test";
 import { fileURLToPath } from "node:url";
 import {
 	type AuditRecord,
@@ -18,6 +18,7 @@ import {
 	createJwtVerifier,
 	resolveVerifierConfig,
 } from "@remit/auth-service/verifier";
+import { deriveAccountConfigId } from "@remit/data-ports/id";
 import { recordingQueue } from "@remit/data-ports/recording-queue";
 import * as mcpTables from "@remit/drizzle-service/schema-sets/mcp";
 import type { SqliteValue } from "@remit/drizzle-service/sqlite";
@@ -33,6 +34,7 @@ import {
 import {
 	openStore,
 	type Store,
+	seedAccount,
 	silentLog,
 	spamConfigFor,
 } from "@remit/mailbox-service/test-helpers/test-store";
@@ -41,10 +43,12 @@ import { createLocalJWKSet, type JSONWebKeySet } from "jose";
 import { createMcpApp } from "../app.js";
 import { type DeviceLoginIo, deviceLogin } from "../cli/device-login.js";
 import type { McpDeps } from "../deps.js";
+import { createLocalApi } from "../local-api-client.js";
 import type { McpRequestHandler } from "../server.js";
-import { ruleDeps, testClient } from "../test-rule-deps.js";
+import { ruleDeps, testApiConfig, testClient } from "../test-rule-deps.js";
 import {
 	BROWSER_TOKEN_TTL_SECONDS,
+	COMMAND_LINE_TOKEN_TTL_SECONDS,
 	createBetterAuthTokenVerifier,
 	createMcpAuth,
 	DEVICE_TOKEN_TTL_SECONDS,
@@ -113,6 +117,7 @@ const buildApp = (
 		authRoutes: server.routes,
 		verifier: createBetterAuthTokenVerifier(server.auth, MCP_ORIGIN),
 		deps,
+		serveApi: createLocalApi(testApiConfig(MAIN_ORIGIN), deps.client),
 	}),
 });
 
@@ -408,7 +413,7 @@ type AccessClaims = {
 
 const claimsOf = async (accessToken: string): Promise<AccessClaims> =>
 	auth.api.remitMcpVerifyAccessToken({
-		body: { token: accessToken },
+		body: { token: accessToken, resource: RESOURCE },
 	}) as unknown as Promise<AccessClaims>;
 
 const mcpCall = (
@@ -1492,6 +1497,262 @@ describe("device authorization (RFC 8628)", () => {
 			((await authorization.json()) as { error: string }).error,
 			"invalid_client",
 		);
+	});
+});
+
+describe("the token door", () => {
+	const API = `${MCP_ORIGIN}/mcp/api`;
+	const DEVICE_GRANT = "urn:ietf:params:oauth:grant-type:device_code";
+	const PERMISSIONS =
+		"mail:read mail:rules mail:actions mail:send account calendar";
+	let cookie: string;
+	let labels: string;
+
+	before(async () => {
+		callerAddress = "203.0.113.40";
+		cookie = await signInCookie();
+		const account = await seedAccount(store, {
+			accountConfigId: deriveAccountConfigId(ownerId),
+		});
+		await store.label.create({
+			accountConfigId: account.accountConfigId,
+			name: "Invoices",
+			color: "Blue",
+		});
+		labels = `/accounts/${account.accountId}/labels`;
+	});
+	// The registration limit counts per address.
+	beforeEach(() => {
+		callerAddress = `203.0.113.${Number(callerAddress.split(".")[3]) + 1}`;
+	});
+	after(() => {
+		callerAddress = PEER;
+	});
+
+	const registerWith = (body: Record<string, unknown>): Promise<Response> =>
+		call("/auth/oauth2/register", {
+			method: "POST",
+			headers: { "content-type": "application/json" },
+			body: JSON.stringify({
+				client_name: "remit on test-laptop",
+				grant_types: [DEVICE_GRANT],
+				token_endpoint_auth_method: "none",
+				resources: [API],
+				...body,
+			}),
+		});
+
+	const post = async (
+		path: string,
+		fields: Record<string, string>,
+	): Promise<Record<string, string>> => {
+		const response = await form(path, fields);
+		assert.equal(response.status, 200, await response.clone().text());
+		return (await response.json()) as Record<string, string>;
+	};
+
+	const approve = async (userCode: string): Promise<void> => {
+		await call(`/device?user_code=${userCode}`, { headers: { cookie } });
+		const approved = await form(
+			"/device",
+			{ user_code: userCode, action: "approve" },
+			cookie,
+		);
+		assert.equal(approved.status, 200, await approved.clone().text());
+	};
+
+	const signIn = async (scope = PERMISSIONS) => {
+		const registered = await registerWith({});
+		assert.equal(registered.status, 201, await registered.clone().text());
+		const { client_id: clientId } = (await registered.json()) as {
+			client_id: string;
+		};
+		const code = await post("/auth/device/code", {
+			client_id: clientId,
+			scope,
+			resource: API,
+		});
+		await approve(String(code.user_code));
+		const issued = await post("/auth/oauth2/token", {
+			grant_type: DEVICE_GRANT,
+			device_code: String(code.device_code),
+			client_id: clientId,
+			resource: API,
+		});
+		return { clientId, token: String(issued.access_token), issued };
+	};
+
+	const api = (
+		bearer: string | undefined,
+		path: string,
+		init: RequestInit = {},
+	): Promise<Response> =>
+		call(`/mcp/api${path}`, {
+			...init,
+			headers: {
+				"content-type": "application/json",
+				...(bearer ? { authorization: `Bearer ${bearer}` } : {}),
+			},
+		});
+
+	const refusedWith = async (
+		response: Response,
+		status: number,
+	): Promise<unknown> => {
+		assert.equal(response.status, status, await response.clone().text());
+		assert.equal(response.headers.get("content-type"), "application/json");
+		return response.json();
+	};
+
+	const appsPage = async (): Promise<string> =>
+		(await call("/apps", { headers: { cookie } })).text();
+
+	it("says where to sign in, and for which permissions", async () => {
+		const metadata = await call(
+			"/.well-known/oauth-protected-resource/mcp/api",
+		);
+		assert.deepEqual(await metadata.json(), {
+			resource: API,
+			authorization_servers: [MCP_ORIGIN],
+			scopes_supported: PERMISSIONS.split(" "),
+			bearer_methods_supported: ["header"],
+		});
+		const refused = await api(undefined, labels);
+		assert.equal(
+			refused.headers.get("www-authenticate"),
+			`Bearer resource_metadata="${MCP_ORIGIN}/.well-known/oauth-protected-resource/mcp/api"`,
+		);
+		assert.deepEqual(await refusedWith(refused, 401), {
+			code: "unauthorized",
+			message: "Sign in first.",
+		});
+	});
+
+	it("lists labels for a command line, and no tools", async () => {
+		const { token: bearer } = await signIn();
+		const listed = await api(bearer, labels);
+		assert.equal(listed.status, 200, await listed.clone().text());
+		assert.equal(listed.headers.get("content-type"), "application/json");
+		assert.ok(listed.headers.get("x-correlation-id"));
+		const { items } = (await listed.json()) as { items: { name: string }[] };
+		assert.deepEqual(
+			items.map((label) => label.name),
+			["Invoices"],
+		);
+		assert.equal((await listTools(bearer)).status, 401);
+	});
+
+	it("hands the body on to the operation", async () => {
+		const { token: bearer } = await signIn("mail:rules");
+		const refused = await api(bearer, labels, {
+			method: "POST",
+			body: JSON.stringify({ name: "Taxes" }),
+		});
+		const { message } = (await refusedWith(refused, 400)) as {
+			message: string;
+		};
+		assert.match(message, /color/);
+	});
+
+	it("refuses a delete to a sign-in that may only read", async () => {
+		const { token: bearer } = await signIn("mail:read");
+		assert.equal((await api(bearer, labels)).status, 200);
+		const refused = await api(bearer, "/messages/delete", {
+			method: "POST",
+			body: JSON.stringify({ messageIds: [] }),
+		});
+		assert.deepEqual(await refusedWith(refused, 403), {
+			code: "forbidden",
+			message: "This sign-in lacks the permission mail:actions.",
+			details: { scope: "mail:actions" },
+		});
+	});
+
+	it("refuses an assistant, whether a browser or a code signed it in", async () => {
+		let userCode = "";
+		const device = await deviceLogin(MCP_ORIGIN, {
+			fetch: (input, init) => app(new Request(input, init), callerAddress),
+			print: (line) => {
+				userCode = /enter the code (\S+)$/.exec(line)?.[1] ?? userCode;
+			},
+			sleep: () => approve(userCode),
+		});
+		assert.ok(device.ok, JSON.stringify(device));
+		for (const bearer of [device.accessToken, connectedAccessToken]) {
+			assert.equal((await listTools(bearer)).status, 200);
+			assert.deepEqual(await refusedWith(await api(bearer, labels), 401), {
+				code: "unauthorized",
+				message: "The access token is for a different resource",
+			});
+		}
+	});
+
+	it("gives an API token only to a client that signs in with a code", async () => {
+		for (const grant_types of [
+			["authorization_code"],
+			[DEVICE_GRANT, "authorization_code"],
+			[DEVICE_GRANT, "refresh_token"],
+		]) {
+			const refused = await registerWith({
+				grant_types,
+				redirect_uris: [CALLBACK],
+			});
+			assert.equal(refused.status, 400, grant_types.join(" "));
+			assert.match(await refused.text(), /device code only/);
+		}
+		const url = new URL(
+			authorizeUrl(await registerClient(), pkce().challenge),
+			MCP_ORIGIN,
+		);
+		url.searchParams.set("resource", API);
+		const answer = await call(`${url.pathname}${url.search}`, {
+			headers: { cookie },
+		});
+		const said = `${answer.status} ${answer.headers.get("location")} ${await answer.text()}`;
+		assert.match(said, /invalid_target|not linked/, said);
+	});
+
+	it("never gives a code the permission to run the server", async () => {
+		const { issued } = await signIn("mail:read operator");
+		assert.equal(issued.scope, "mail:read");
+	});
+
+	it("stays signed in while it is used at least every ten years", async (t) => {
+		const { token: bearer, issued } = await signIn();
+		assert.equal(Number(issued.expires_in), COMMAND_LINE_TOKEN_TTL_SECONDS);
+		const now = Date.now();
+		const year = 365 * 24 * 60 * 60 * 1000;
+		t.mock.timers.enable({ apis: ["Date"], now: now + 9 * year });
+		assert.equal((await api(bearer, labels)).status, 200);
+		// The wrong door must not shorten it to what an assistant gets.
+		assert.equal((await listTools(bearer)).status, 401);
+		t.mock.timers.setTime(now + 18 * year);
+		assert.equal((await api(bearer, labels)).status, 200);
+	});
+
+	it("shuts at the first call after a disconnect", async () => {
+		const { token: bearer, clientId } = await signIn();
+		assert.equal((await api(bearer, labels)).status, 200);
+		assert.match(await appsPage(), new RegExp(`value="${clientId}"`));
+		await form("/apps", { client_id: clientId }, cookie);
+		await refusedWith(await api(bearer, labels), 401);
+	});
+
+	it("clears the connected app when the command line signs itself out", async () => {
+		const { token: bearer, clientId } = await signIn();
+		const other = await signIn();
+		const revoke = (client_id: string) =>
+			form("/auth/oauth2/revoke", { client_id, token: bearer });
+
+		await revoke(other.clientId);
+		assert.equal((await api(bearer, labels)).status, 200);
+
+		assert.equal((await revoke(clientId)).status, 200);
+		await refusedWith(await api(bearer, labels), 401);
+		const apps = await appsPage();
+		assert.doesNotMatch(apps, new RegExp(`value="${clientId}"`));
+		assert.match(apps, new RegExp(`value="${other.clientId}"`));
+		assert.equal((await api(other.token, labels)).status, 200);
 	});
 });
 

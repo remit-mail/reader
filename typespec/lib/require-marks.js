@@ -1,7 +1,10 @@
-import { getToolEffect } from "@kattebak/typespec-mcp-emitter";
+import {
+	getNotToolReason,
+	getToolEffect,
+} from "@kattebak/typespec-mcp-emitter";
 import { getDoc } from "@typespec/compiler";
 import { getAllHttpServices } from "@typespec/http";
-import { getExtensions } from "@typespec/openapi";
+import { getExtensions, setExtension } from "@typespec/openapi";
 
 const SCOPES = [
 	"mail:read",
@@ -13,7 +16,11 @@ const SCOPES = [
 	"operator",
 ];
 
-/** Fails the build on an operation that doesn't say what it is for or what it needs. */
+/**
+ * Fails the build on an operation that doesn't say what it is for or what it
+ * needs. The reason of `@notTool` goes into the OpenAPI document, because the
+ * server refuses such an operation to a token.
+ */
 export function $onValidate(program) {
 	const [services] = getAllHttpServices(program);
 	for (const { operation, verb } of services.flatMap((s) => s.operations)) {
@@ -26,6 +33,11 @@ export function $onValidate(program) {
 			});
 
 		if (!getDoc(program, operation)) refuse("has no @doc.");
+
+		const notTool = getNotToolReason(program, operation);
+		if (notTool) {
+			setExtension(program, operation, "x-remit-not-tool", notTool);
+		}
 
 		// A space between two permissions asks for both, as in an OAuth `scope`.
 		const scopes = String(

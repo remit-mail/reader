@@ -21,7 +21,7 @@ import {
 	FOLDER_SETTLE_TIMEOUT_MS,
 	mcpDepsOf,
 } from "./deps.js";
-import { createCalendarClient } from "./local-api-client.js";
+import { createCalendarClient, createLocalApi } from "./local-api-client.js";
 import { createOperatorClient } from "./operator-client.js";
 import { ASSETS_PATH_PREFIX, serveAsset } from "./pages/assets.js";
 import { loadPageAssets } from "./pages/load-assets.js";
@@ -72,6 +72,7 @@ const app = createMcpApp({
 	authRoutes: routes,
 	verifier: createBetterAuthTokenVerifier(auth, config.origin),
 	deps,
+	serveApi: createLocalApi(apiConfig, client),
 });
 const pageAssets = loadPageAssets(config.pageAssetsDir);
 

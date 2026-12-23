@@ -1,0 +1,148 @@
+import assert from "node:assert/strict";
+import { describe, it } from "node:test";
+import { OpenAPISpec } from "@remit/backend/api";
+import { createApiDoor } from "./api-door.js";
+import { MCP_SCOPES } from "./auth/scopes.js";
+
+const ORIGIN = "https://door.remit.test";
+
+const doorFor = (scopes: readonly string[]) => {
+	const served: string[] = [];
+	const door = createApiDoor({
+		origin: ORIGIN,
+		verifier: {
+			verify: async () => ({ ok: true, principal: { userId: "u", scopes } }),
+		},
+		serveApi: async (request) => {
+			served.push(`${request.method} ${new URL(request.url).pathname}`);
+			return Response.json({});
+		},
+	});
+	const call = (method: string, path: string): Promise<Response> =>
+		door(
+			new Request(`${ORIGIN}/mcp/api${path}`, {
+				method,
+				headers: { authorization: "Bearer t" },
+			}),
+		);
+	return { call, served };
+};
+
+const operations = Object.entries(OpenAPISpec.paths ?? {}).flatMap(
+	([path, item]) =>
+		Object.entries((item ?? {}) as Record<string, Record<string, unknown>>).map(
+			([method, marks]) => {
+				return {
+					id: String(marks.operationId),
+					method: method.toUpperCase(),
+					path: path.replace(/\{.*?\}/g, "x"),
+					scope: marks["x-remit-scope"],
+					isTool: marks["x-remit-not-tool"] === undefined,
+				};
+			},
+		),
+);
+
+const bodyOf = async (response: Response) => {
+	assert.equal(response.headers.get("content-type"), "application/json");
+	return (await response.json()) as {
+		code: string;
+		message: string;
+		details?: { scope: string };
+	};
+};
+
+describe("the permissions of the token door", () => {
+	it("keeps the screen's own operations and the operator's shut for a full sign-in", async () => {
+		const { call } = doorFor(MCP_SCOPES);
+		const shut: string[] = [];
+		for (const { id, method, path } of operations) {
+			const response = await call(method, path);
+			if (response.status === 200) continue;
+			assert.equal((await bodyOf(response)).code, "forbidden", id);
+			shut.push(id);
+		}
+		assert.deepEqual(
+			shut.sort(),
+			operations
+				.filter(({ scope, isTool }) => scope === "operator" || !isTool)
+				.map(({ id }) => id)
+				.sort(),
+		);
+		for (const id of [
+			"MeOperations_deleteMe",
+			"MicrosoftOAuthOperations_microsoftOAuthStart",
+			"PeopleOperations_createPasswordReset",
+			"PeopleOperations_createStepUp",
+		])
+			assert.ok(shut.includes(id), id);
+	});
+
+	it("keeps the screen's own operations shut whatever a token holds", async () => {
+		const { call, served } = doorFor([...MCP_SCOPES, "operator"]);
+		for (const { method, path, isTool } of operations)
+			if (!isTool) assert.equal((await call(method, path)).status, 403);
+		assert.deepEqual(served, []);
+	});
+
+	it("opens nothing to a sign-in without permissions", async () => {
+		const { call, served } = doorFor([]);
+		for (const { id, method, path } of operations)
+			assert.equal((await call(method, path)).status, 403, id);
+		assert.deepEqual(served, []);
+	});
+
+	it("names the permission that is missing, and asks for every one", async () => {
+		const reader = await doorFor(["mail:read"]).call(
+			"POST",
+			"/messages/x/draft",
+		);
+		assert.equal(reader.status, 403);
+		assert.deepEqual((await bodyOf(reader)).details, { scope: "mail:send" });
+		const sender = await doorFor(["mail:send"]).call(
+			"POST",
+			"/messages/x/draft",
+		);
+		assert.deepEqual((await bodyOf(sender)).details, { scope: "mail:read" });
+		const both = doorFor(["mail:read", "mail:send"]);
+		assert.equal((await both.call("POST", "/messages/x/draft")).status, 200);
+	});
+
+	it("reads a path the way the router that runs it does", async () => {
+		const { call, served } = doorFor(["mail:read"]);
+		for (const path of [
+			"/messages/delete/",
+			"/messages/delete//",
+			"/messages/delete?x=/sidebar",
+			"/sidebar/../messages/delete",
+			"/%6Dessages/delete",
+			"//messages/delete",
+		])
+			assert.notEqual((await call("POST", path)).status, 200, path);
+		assert.deepEqual(served, []);
+	});
+
+	it("answers 404 in JSON for an operation it doesn't know", async () => {
+		const response = await doorFor(MCP_SCOPES).call("GET", "/nothing");
+		assert.equal(response.status, 404);
+		assert.equal((await bodyOf(response)).code, "not_found");
+	});
+
+	it("answers 500 in JSON when the check itself fails", async () => {
+		const door = createApiDoor({
+			origin: ORIGIN,
+			verifier: { verify: () => Promise.reject(new Error("database is gone")) },
+			serveApi: async () => Response.json({}),
+		});
+		const response = await door(
+			new Request(`${ORIGIN}/mcp/api/sidebar`, {
+				headers: { authorization: "Bearer t" },
+			}),
+		);
+		assert.equal(response.status, 500);
+		assert.ok(response.headers.get("x-correlation-id"));
+		const { code, message } = await bodyOf(response);
+		assert.equal(code, "internal_error");
+		assert.doesNotMatch(message, /database/);
+	});
+});
