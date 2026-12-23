@@ -76,12 +76,17 @@ afterEach(async () => {
 const arriveAndSync = async (
 	raw: Buffer,
 	spam: SpamConfig = spamConfigFor(world.store),
+	body = raw,
 ): Promise<string> => {
 	const { store, storage, account, inbox, imap } = world;
 	const uid = imap.deliver(inbox.fullPath, raw, {
 		internalDate: new Date(Date.now() + 60_000),
 	});
 	await syncFolder(store, account, inbox, imap);
+	if (body !== raw) {
+		imap.expunge(inbox.fullPath, uid);
+		imap.deliver(inbox.fullPath, body, { uid });
+	}
 	const { messageId } = await messageAtUid(store, inbox, uid);
 	await new BodySyncService(
 		store.message,
@@ -111,7 +116,10 @@ const arriveAndSync = async (
 	return messageId;
 };
 
-const neverSpam = async (email: string): Promise<void> => {
+const flagSender = async (
+	email: string,
+	flag: "blocked" | "neverSpam",
+): Promise<void> => {
 	const { store, account } = world;
 	const addressId = deriveAddressId(account.accountConfigId, email);
 	const [localPart, domain] = email.split("@");
@@ -124,9 +132,11 @@ const neverSpam = async (email: string): Promise<void> => {
 		normalizedCompound: email,
 	});
 	await store.address.updateAddress(account.accountConfigId, addressId, {
-		flags: { neverSpam: { value: true, setAt: 1 } },
+		flags: { [flag]: { value: true, setAt: 1 } },
 	});
 };
+
+const neverSpam = (email: string) => flagSender(email, "neverSpam");
 
 const upsertSetting = (
 	name: string,
@@ -302,6 +312,42 @@ describe("rescan", () => {
 				authResult: {},
 				authenticity: undefined,
 			});
+		});
+	});
+
+	describe("a mail that gives no sender address itself", () => {
+		/** The verdict when the mail arrives, and the one of a rescan. */
+		const verdictsWith = async (flag: "blocked" | "neverSpam") => {
+			const { store, storage, account } = world;
+			await flagSender("carol@example.com", flag);
+			const messageId = await arriveAndSync(
+				from("carol@example.com", "Lunch"),
+				spamConfigFor(store),
+				eml({ From: "Carol", Subject: "Lunch" }, "Hello there."),
+			);
+			const { spamVerdict } = await store.message.get(messageId);
+			const { successful } = await rescanServiceFor(
+				store,
+				storage,
+				recordingQueue(),
+			).rescan(account, { messageIds: [messageId], move: false });
+			return [spamVerdict, successful[0]?.verdict];
+		};
+
+		it("follows a block on the sender it is listed under", async () => {
+			const blocked = {
+				state: "ScreenedOut",
+				screen: { rule: "ReportedSender" },
+			};
+
+			assert.deepEqual(await verdictsWith("blocked"), [blocked, blocked]);
+		});
+
+		it("is checked although that sender is never spam", async () => {
+			assert.deepEqual(
+				(await verdictsWith("neverSpam")).map((verdict) => verdict?.state),
+				["Checked", "Checked"],
+			);
 		});
 	});
 

@@ -1,9 +1,11 @@
-const EMBEDDED_ADDRESS =
-	/[^\s@<>()[\],;:"'\\]+@[^\s@<>()[\],;:"'\\]+\.[^\s@<>()[\],;:"'\\.]{2,}/gu;
+/** A word, with the group set when it is an address. */
+const WORD_OR_ADDRESS =
+	/[^\s@<>()[\],;:"'\\]+(@[^\s@<>()[\],;:"'\\]+\.[^\s@<>()[\],;:"'\\.]{2,})?/gu;
 
 const DELIMITER_PAIR_LEFT_EMPTY = /[<([{"']\s*[>)\]}"']/gu;
 
-const LEADING_OR_TRAILING_SEPARATORS = /^[\s,;:|/\\-]+|[\s,;:|/\\-]+$/gu;
+const LEADING_OR_TRAILING_SEPARATORS =
+	/^[\s,;:|/\\-]+|(?<![\s,;:|/\\-])[\s,;:|/\\-]+$/gu;
 
 const tidyAfterAddressRemoval = (text: string): string =>
 	text
@@ -16,8 +18,8 @@ const carriesAddressOtherThan = (
 	text: string,
 	ownAddress: string | undefined,
 ): boolean => {
-	for (const [address] of text.matchAll(EMBEDDED_ADDRESS)) {
-		if (address.toLowerCase() !== ownAddress) return true;
+	for (const [word, host] of text.matchAll(WORD_OR_ADDRESS)) {
+		if (host && word.toLowerCase() !== ownAddress) return true;
 	}
 	return false;
 };
@@ -31,8 +33,8 @@ export const storedDisplayName = (
 	if (!carriesAddressOtherThan(displayName, ownAddress)) return displayName;
 
 	const remainder = tidyAfterAddressRemoval(
-		displayName.replace(EMBEDDED_ADDRESS, (address) =>
-			address.toLowerCase() === ownAddress ? address : " ",
+		displayName.replace(WORD_OR_ADDRESS, (word, host) =>
+			host && word.toLowerCase() !== ownAddress ? " " : word,
 		),
 	);
 	if (!remainder || carriesAddressOtherThan(remainder, ownAddress)) return "";

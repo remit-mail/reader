@@ -1,4 +1,5 @@
 import type { CalendarOccurrenceInput } from "@remit/data-ports";
+import { ZoneCertainty } from "@remit/domain-enums";
 import ICAL from "ical.js";
 import type { ParsedCalendar } from "./parse.js";
 import {
@@ -9,9 +10,11 @@ import {
 import {
 	dtEndTzid,
 	dtStartTzid,
+	durationOf,
 	resolveTime,
 	toUtcIso,
 	tzidOf,
+	undefinedZoneOf,
 } from "./time.js";
 import { nextDate } from "./work.js";
 
@@ -112,6 +115,43 @@ export const overridesBySlot = (
 	return bySlot;
 };
 
+/**
+ * The dates taken out of a series in another zone than its own. ical.js skips
+ * an EXDATE by its text, and misses these when the resource doesn't define the
+ * zone of the series.
+ */
+const removedAcrossZones = (master: ICAL.Component): Set<string> => {
+	const removed = new Set<string>();
+	if (undefinedZoneOf(master) === "") return removed;
+	for (const property of master.getAllProperties("exdate")) {
+		for (const value of property.getValues()) {
+			if (!(value instanceof ICAL.Time) || value.isDate) continue;
+			const { isoUtc, certainty } = resolveTime(value, tzidOf(property), "");
+			if (certainty === ZoneCertainty.Explicit) removed.add(isoUtc);
+		}
+	}
+	return removed;
+};
+
+/**
+ * When one date of a series starts and ends. A changed date says so itself:
+ * ical.js looks it up by the text of its slot, and misses one in another zone.
+ */
+export const occurrenceTimes = (
+	event: ICAL.Event,
+	slot: ICAL.Time,
+	override: ICAL.Component | undefined,
+	duration: ICAL.Duration,
+): { startDate: ICAL.Time; endDate: ICAL.Time } => {
+	if (override) return new ICAL.Event(override);
+	const details = event.getOccurrenceDetails(slot);
+	// Another item is a change to this date and all after it.
+	if (details.item !== event) return details;
+	const endDate = slot.clone();
+	endDate.addDuration(duration);
+	return { startDate: slot, endDate };
+};
+
 /** The window a walk collects occurrences in, and what bounds the walk. */
 interface WalkBounds {
 	/** Occurrences starting before this are stepped past, not collected. */
@@ -161,6 +201,8 @@ const walkOccurrences = (
 	const plain = { ...master, endTzid: master.startTzid };
 	const pay = ({ display }: OccurrenceSource): void =>
 		calendar.work.spend(calendar.occurrenceWork + display.summary.length);
+	const removed = removedAcrossZones(calendar.master);
+	const duration = durationOf(calendar.master);
 	const occurrences: CalendarOccurrenceInput[] = [];
 	const claimed = new Set<string>();
 	const iterator = event.iterator();
@@ -180,21 +222,31 @@ const walkOccurrences = (
 			break;
 		}
 		steps += 1;
+		if (removed.has(slot.isoUtc)) {
+			next = nextDate(iterator);
+			continue;
+		}
 		claimed.add(slot.isoUtc);
 
 		if (slot.instantMs >= bounds.fromMs) {
 			// An overridden slot hands back the override's own DTSTART and DTEND, so
 			// the zones to read them in are the override's.
-			const source = overrideBySlot.get(slot.isoUtc) ?? plain;
+			const override = overrideBySlot.get(slot.isoUtc);
+			const source = override ?? plain;
 			pay(source);
-			const details = event.getOccurrenceDetails(next);
+			const { startDate, endDate } = occurrenceTimes(
+				event,
+				next,
+				override?.component,
+				duration,
+			);
 			occurrences.push(
 				occurrenceOf(
 					collectionTimezone,
 					slot.isoUtc,
 					source,
-					details.startDate,
-					details.endDate,
+					startDate,
+					endDate,
 				),
 			);
 			lastIteratedStart = occurrences[occurrences.length - 1]?.startAt ?? "";

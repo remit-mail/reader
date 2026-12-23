@@ -21,7 +21,7 @@ import {
 	FOLDER_SETTLE_TIMEOUT_MS,
 	mcpDepsOf,
 } from "./deps.js";
-import { createCalendarClient } from "./local-api-client.js";
+import { createCalendarClient, createLocalApi } from "./local-api-client.js";
 import { createOperatorClient } from "./operator-client.js";
 import { ASSETS_PATH_PREFIX, serveAsset } from "./pages/assets.js";
 import { loadPageAssets } from "./pages/load-assets.js";
@@ -70,8 +70,9 @@ const { auth, routes } = createSqliteMcpAuth(
 const app = createMcpApp({
 	origin: config.origin,
 	authRoutes: routes,
-	verifier: createBetterAuthTokenVerifier(auth, config.origin),
+	verifier: createBetterAuthTokenVerifier(auth),
 	deps,
+	serveApi: createLocalApi(apiConfig, client),
 });
 const pageAssets = loadPageAssets(config.pageAssetsDir);
 

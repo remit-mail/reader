@@ -12,7 +12,6 @@ import {
 	type PeopleAdmin,
 } from "@remit/auth-service";
 import type { RemitClient } from "@remit/backend/create-remit-client";
-import type { ApiConfig } from "@remit/backend/serve";
 import { ClassificationPresetId } from "@remit/domain-enums";
 import { migrateSqlite, openSqlite } from "@remit/drizzle-service/sqlite";
 import { createClient } from "../../../build/remit-client/client/index.js";
@@ -21,6 +20,7 @@ import type { McpDeps } from "./deps.js";
 import { createOperatorClient } from "./operator-client.js";
 import { createMcpHandler } from "./server.js";
 import { callTool } from "./test-call-tool.js";
+import { testApiConfig } from "./test-rule-deps.js";
 
 const ORIGIN = "https://operator.remit.test";
 const PASSWORD = "correct horse battery staple";
@@ -28,23 +28,7 @@ const MIGRATIONS = fileURLToPath(
 	new URL("../../../deploy/vps/migrations-sqlite/", import.meta.url),
 );
 
-const config: ApiConfig = {
-	auth: {
-		mode: "BetterAuthJwt",
-		contentSigningSecret: "operator-tool-content-secret",
-		signIn: "Enabled",
-		selfSignUp: "Disabled",
-	},
-	corsAllowedOrigins: [],
-	publicOrigin: ORIGIN,
-	contentDeliveryDomain: ORIGIN,
-	msOAuth: { mode: "Disabled" },
-	selfUpdate: "Disabled",
-	updateControlDir: "/tmp/unused",
-	commit: "test",
-	responseValidation: "Skip",
-	textMemoryBytes: 256 * 1024 * 1024,
-};
+const config = testApiConfig(ORIGIN);
 
 let directory: PeopleAdmin;
 let dir: string;

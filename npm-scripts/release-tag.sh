@@ -16,9 +16,11 @@
 # Refuses on a malformed version, a summary that is empty, multi-line, or
 # past the manifest schema's length limit (lib/summary-check.sh, kept in sync
 # with that schema's `summary` field), a tag that already exists locally or on
-# the remote, a dirty working tree, or a HEAD that is not origin/main's
-# current commit — a release names a commit that has actually landed on main,
-# not a branch tip.
+# the remote, a dirty working tree, or a HEAD that is not on origin/main — a
+# release names a commit that has actually landed on main, not a branch tip.
+# Main may have moved on since: release-server.mjs releases the newest commit
+# whose own CI passed. A HEAD older than the last release is refused, because it
+# would move `:latest` back.
 #
 # Usage: npm run release:tag -- vX.Y.Z "one-line summary of this release"
 set -euo pipefail
@@ -59,10 +61,13 @@ if git ls-remote --exit-code --tags origin "refs/tags/${VERSION}" >/dev/null 2>&
 	exit 1
 fi
 
-HEAD_SHA="$(git rev-parse HEAD)"
-MAIN_SHA="$(git rev-parse origin/main)"
-if [ "$HEAD_SHA" != "$MAIN_SHA" ]; then
-	echo "release: HEAD (${HEAD_SHA}) is not origin/main (${MAIN_SHA})" >&2
+if ! git merge-base --is-ancestor HEAD origin/main; then
+	echo "release: HEAD ($(git rev-parse HEAD)) is not on origin/main" >&2
+	exit 1
+fi
+
+if [ -n "$(git tag --no-merged HEAD --list 'v[0-9]*')" ]; then
+	echo "release: a newer commit is released already" >&2
 	exit 1
 fi
 

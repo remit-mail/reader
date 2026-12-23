@@ -64,7 +64,7 @@ const MAY_HAVE_ARRIVED =
 const orGone = (error: unknown) => {
 	if (!isNotFoundError(error)) throw error;
 	return toolError(
-		"No outgoing message has this id. It may have been sent and filed in the Sent folder, or deleted. Look in Sent before writing it again.",
+		"No outgoing message has this id. It may have moved to another account under a new id: look for it in list_outbox_messages. Or it may have been sent and filed in the Sent folder, or deleted. Look in Sent before writing it again.",
 	);
 };
 
@@ -135,7 +135,7 @@ export const registerMailTools = (
 	server.registerTool(
 		"update_outbox_message",
 		{
-			description: `Change a draft message and the attachments it keeps. When it has an htmlBody, that is what most recipients see: change textBody and htmlBody together, or set htmlBody to "" to send plain text. ${MAY_HAVE_ARRIVED}`,
+			description: `Change a draft message and the attachments it keeps. When it has an htmlBody, that is what most recipients see: change textBody and htmlBody together, or set htmlBody to "" to send plain text. Another accountId moves the message to that account under a new outboxMessageId: use the one in the answer from then on, because the old one stops working. That is refused for a message that was ever queued for sending. ${MAY_HAVE_ARRIVED}`,
 			inputSchema: {
 				outboxMessageId,
 				...UpdateOutboxMessageInputSchema.shape,
@@ -173,7 +173,7 @@ export const registerMailTools = (
 	server.registerTool(
 		"send_outbox_message",
 		{
-			description: `Queue a draft message for sending. Success means the message is queued; get_outbox_message later shows sent, blocked (SMTP is disabled or has no usable credential), failed (the send failed), unfiled (delivery is uncertain, or the message was delivered but could not be filed to Sent), or the message is gone once it is filed to Sent. blocked, failed and unfiled carry the reason in lastError. ${MAY_HAVE_ARRIVED}`,
+			description: `Queue a draft message for sending. Read status in the answer: it is usually queued, but it can already be one of the others. get_outbox_message later shows sent, blocked (SMTP is disabled or has no usable credential), failed (the send failed), unfiled (delivery is uncertain, or the message was delivered but could not be filed to Sent), or the message is gone once it is filed to Sent. blocked, failed and unfiled carry the reason in lastError. ${MAY_HAVE_ARRIVED}`,
 			inputSchema: { outboxMessageId },
 			annotations: { ...WRITE, openWorldHint: true },
 		},

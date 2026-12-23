@@ -1199,6 +1199,74 @@ describe("a subscribed calendar", () => {
 		assert.equal(resumed.value.subscriptionEnabled, true);
 	});
 
+	it("turns a connected calendar off and on, and keeps its cursor", async () => {
+		const account = anAccount();
+		const connected = await client.calendarCollection.createExclusive({
+			accountConfigId: account.accountConfigId,
+			urlSegment: "family",
+			displayName: "Family",
+			source: CalendarSource.Connected,
+			subscriptionEnabled: true,
+		});
+		assert.ok(connected);
+		await client.calendarCollection.update(
+			account.accountConfigId,
+			connected.calendarId,
+			{ syncCursor: "from the provider" },
+		);
+
+		for (const subscriptionEnabled of [false, true]) {
+			const updated = await updateCalendarFor(
+				account.deps(),
+				account.accountConfigId,
+				connected.calendarId,
+				{ subscriptionEnabled },
+			);
+			assert.ok(updated.ok);
+			assert.equal(updated.value.subscriptionEnabled, subscriptionEnabled);
+			assert.equal(updated.value.syncCursor, "from the provider");
+		}
+	});
+
+	it("reads its feed in full after it was resumed or got another time zone", async () => {
+		const account = anAccount();
+		const created = await subscribe(account);
+		assert.ok(created.ok);
+		const { calendarId } = created.value;
+		const { calendarStore } = account.eventDeps();
+		const refresh = async () => {
+			const [calendar] = await account.collections();
+			assert.ok(calendar);
+			const refreshed = await refreshCalendarSubscription(
+				calendarStore,
+				calendar,
+				calendar.subscriptionCheckedAt + 1_000,
+				serving(feedOf(FERRY, LOCKS)),
+			);
+			assert.ok(refreshed.ok);
+			return refreshed.value.unchanged;
+		};
+		const update = (patch: Parameters<typeof updateCalendarFor>[3]) =>
+			updateCalendarFor(
+				account.deps(),
+				account.accountConfigId,
+				calendarId,
+				patch,
+			);
+		assert.equal(await refresh(), 0);
+
+		await update({ subscriptionEnabled: false });
+		await update({ subscriptionEnabled: true });
+		assert.equal(await refresh(), 2);
+		assert.equal(await refresh(), 0);
+
+		await update({ timezone: "Europe/Lisbon" });
+		assert.equal(await refresh(), 2);
+
+		await update({ displayName: "Harbour rota" });
+		assert.equal(await refresh(), 0);
+	});
+
 	it("refuses to turn a refresh on for a calendar that has no feed", async () => {
 		const account = anAccount();
 		const [own] = await listCalendarsFor(

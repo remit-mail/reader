@@ -5,14 +5,17 @@ import type {
 	OutboxAttachmentItem,
 	ReserveOutboxAttachmentResult,
 } from "@remit/data-ports";
+import { OutboxMessageStatus } from "@remit/domain-enums";
 import {
 	and,
 	count,
 	eq,
 	gte,
+	inArray,
 	lt,
 	lte,
 	ne,
+	notInArray,
 	or,
 	type SQLWrapper,
 	sql,
@@ -23,6 +26,7 @@ import type { WriteBatch } from "../batch.js";
 import type { RepositoryDb, SqliteStore } from "../db.js";
 import { NotFoundError } from "../error.js";
 import { outboxAttachmentTable } from "../schema/i4-outbox-attachment.js";
+import { outboxMessageTable } from "../schema/i4-outbox-message.js";
 import { inList } from "./in-list.js";
 
 type DB = RepositoryDb;
@@ -87,6 +91,41 @@ export class OutboxAttachmentRepo implements IOutboxAttachmentRepository {
 		};
 	}
 
+	/**
+	 * A file is part of what the person sends, so a new one moves the message on
+	 * from the row an earlier order to send names. From `queued` on the row is the
+	 * worker's, and its claim names the same `updatedAt`.
+	 */
+	private messageChanged(accountConfigId: string, outboxAttachmentId: string) {
+		return this.db
+			.update(outboxMessageTable)
+			.set({
+				updatedAt: sql`max(${outboxMessageTable.updatedAt} + 1, ${Date.now()})`,
+			})
+			.where(
+				and(
+					eq(outboxMessageTable.accountConfigId, accountConfigId),
+					notInArray(outboxMessageTable.status, [
+						OutboxMessageStatus.queued,
+						OutboxMessageStatus.sending,
+						OutboxMessageStatus.sent,
+					]),
+					inArray(
+						outboxMessageTable.outboxMessageId,
+						this.db
+							.select({ id: outboxAttachmentTable.outboxMessageId })
+							.from(outboxAttachmentTable)
+							.where(
+								eq(
+									outboxAttachmentTable.outboxAttachmentId,
+									outboxAttachmentId,
+								),
+							),
+					),
+				),
+			);
+	}
+
 	/** The quota summary and guarded insert run in one atomic batch. */
 	async reserve(
 		input: CreateOutboxAttachmentInput,
@@ -133,6 +172,7 @@ export class OutboxAttachmentRepo implements IOutboxAttachmentRepository {
 						.where(quota.fits),
 				)
 				.returning(),
+			this.messageChanged(input.accountConfigId, input.outboxAttachmentId),
 		] as const);
 		const [row] = inserted;
 		if (row) return { outcome: "Reserved", item: rowToOutboxAttachment(row) };
@@ -198,6 +238,7 @@ export class OutboxAttachmentRepo implements IOutboxAttachmentRepository {
 					),
 				)
 				.returning(),
+			this.messageChanged(input.accountConfigId, input.outboxAttachmentId),
 		] as const);
 		const [row] = updated;
 		if (row) return { outcome: "Reserved", item: rowToOutboxAttachment(row) };
@@ -265,25 +306,28 @@ export class OutboxAttachmentRepo implements IOutboxAttachmentRepository {
 			sizeBytes,
 			cap,
 		);
-		const [row] = await this.db
-			.update(outboxAttachmentTable)
-			.set({
-				state: "Stored",
-				sizeBytes,
-				// Stored rows hold room forever, so the expiry has nothing left to
-				// say. Zero is that, explicitly.
-				reservationExpiresAt: 0,
-				updatedAt: Date.now(),
-			})
-			.where(
-				and(
-					eq(outboxAttachmentTable.accountConfigId, accountConfigId),
-					eq(outboxAttachmentTable.outboxAttachmentId, outboxAttachmentId),
-					eq(outboxAttachmentTable.state, "Pending"),
-					quota.fits,
-				),
-			)
-			.returning();
+		const [[row]] = await this.batch([
+			this.db
+				.update(outboxAttachmentTable)
+				.set({
+					state: "Stored",
+					sizeBytes,
+					// Stored rows hold room forever, so the expiry has nothing left to
+					// say. Zero is that, explicitly.
+					reservationExpiresAt: 0,
+					updatedAt: Date.now(),
+				})
+				.where(
+					and(
+						eq(outboxAttachmentTable.accountConfigId, accountConfigId),
+						eq(outboxAttachmentTable.outboxAttachmentId, outboxAttachmentId),
+						eq(outboxAttachmentTable.state, "Pending"),
+						quota.fits,
+					),
+				)
+				.returning(),
+			this.messageChanged(accountConfigId, outboxAttachmentId),
+		] as const);
 
 		return row ? rowToOutboxAttachment(row) : null;
 	}
