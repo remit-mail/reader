@@ -25,7 +25,9 @@ const accountInput = (accountConfigId: string): CreateAccountInput => ({
 const everyUpdatableField: Required<UpdateAccountInput> = {
 	username: "renamed@example.org",
 	email: "renamed@example.org",
-	authType: AccountAuthType.OauthMicrosoft,
+	authType: AccountAuthType.Oauth,
+	provider: "example",
+	providerAccountId: "provider-account-1",
 	syncedServices: [AccountService.Calendar],
 	grantedScopes: ["https://outlook.office.com/SMTP.Send"],
 	passwordHash: "password-ciphertext",

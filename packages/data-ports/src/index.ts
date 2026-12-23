@@ -125,7 +125,10 @@ export type {
 	ISyncWarningRepository,
 	SurfacedSyncWarnings,
 } from "./interfaces/sync-warning.js";
-export type { IThreadMessageRepository } from "./interfaces/thread-message.js";
+export {
+	type IThreadMessageRepository,
+	TEXT_SEARCH_COUNT_CAP,
+} from "./interfaces/thread-message.js";
 export { isListPosition } from "./list-position.js";
 export type { MessageSettlementFields } from "./message-settlement.js";
 export {

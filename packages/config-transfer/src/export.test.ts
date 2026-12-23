@@ -7,6 +7,7 @@ import {
 	composeFolderRoleAppointmentLabelName,
 	composeFolderRoleAppointmentName,
 } from "@remit/data-ports/folder-role";
+import { AccountAuthType } from "@remit/domain-enums";
 import { ConfigExportRefusedError, readConfigForExport } from "./export.js";
 import {
 	ACCOUNT_CONFIG_ID,
@@ -568,6 +569,20 @@ test("a flag the format cannot carry is refused by address and by flag", async (
 		);
 		return true;
 	});
+});
+
+test("an account whose sign-in the format can't name is refused by address", async () => {
+	const fixture = fullFixture();
+	const [account] = fixture.accounts;
+	assert.ok(account);
+	fixture.accounts = [
+		{ ...account, email: "me@example.com", authType: AccountAuthType.Oauth },
+	];
+
+	await assert.rejects(
+		exportFixture(fixture),
+		/accounts\[me@example\.com\]\.authType/,
+	);
 });
 
 test("a refusal outside the address list keeps the path the schema gave it", async () => {

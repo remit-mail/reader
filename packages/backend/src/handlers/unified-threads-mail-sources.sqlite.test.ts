@@ -28,7 +28,6 @@ import { testApiConfig } from "../config/test-config.js";
 import type { RemitClient } from "../service/data-client.js";
 import { ThreadOperations } from "./thread.js";
 import {
-	buildInboxMailboxMap,
 	executeUnifiedThreadListing as executeUnifiedThreadListingFor,
 	type UnifiedThreadClient,
 	type UnifiedThreadParams,
@@ -144,7 +143,7 @@ const seedAccountWithInboxThread = async (
 		isRead: false,
 		isDeleted: false,
 		hasAttachment: false,
-		hasStars: false,
+		hasStars: true,
 	});
 	return {
 		accountId: account.accountId,
@@ -171,12 +170,15 @@ const listThreadsAsCaller = async (
 		},
 	)) as { items: Record<string, unknown>[] };
 
-const unifiedThreadIds = async (searchText?: string): Promise<string[]> => {
+const unifiedThreadIds = async ({
+	searchText,
+	starredOnly = false,
+}: Partial<UnifiedThreadParams> = {}): Promise<string[]> => {
 	const response = await executeUnifiedThreadListing(
 		client,
 		ACCOUNT_CONFIG_ID,
 		{
-			starredOnly: false,
+			starredOnly,
 			searchText,
 			count: false,
 			results: true,
@@ -198,10 +200,14 @@ describe("a mail-off account in the unified surfaces (#1181)", () => {
 		const mailSources = [mailOnly.threadId, both.threadId].sort();
 
 		assert.deepEqual(await unifiedThreadIds(), mailSources);
-		assert.deepEqual(await unifiedThreadIds("hello"), mailSources);
-
-		const scope = await buildInboxMailboxMap(ACCOUNT_CONFIG_ID, client);
-		assert.equal(scope.starredMailboxIds.has(calendarOnly.mailboxId), false);
+		assert.deepEqual(
+			await unifiedThreadIds({ searchText: "hello" }),
+			mailSources,
+		);
+		assert.deepEqual(
+			await unifiedThreadIds({ starredOnly: true }),
+			mailSources,
+		);
 
 		const opened = await listThreadsAsCaller(calendarOnly.mailboxId);
 		assert.deepEqual(
