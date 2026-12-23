@@ -69,7 +69,7 @@ export const assertNoDuplicateMailbox = (
 
 /** Rejects OAuth accounts that must go through the dedicated connect flow. */
 export const assertNotOAuthCreate = (authType: string | undefined): void => {
-	if (authType === AccountAuthType.OauthMicrosoft) {
+	if (authType !== undefined && authType !== AccountAuthType.Password) {
 		throw new BadRequestError(
 			"OAuth accounts must be created via the OAuth connect flow (POST /accounts/oauth/microsoft/start)",
 		);

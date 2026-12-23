@@ -71,6 +71,17 @@ const credentialsFor = (account: AccountItem): ConfigAccount["credentials"] =>
 		: { required: "password" };
 
 /**
+ * An account as the row holds it. The format has no name for every sign-in a
+ * row can have, and its schema refuses the ones it can't name.
+ */
+type AccountCandidate = Omit<ConfigAccount, "authType"> &
+	Pick<AccountItem, "authType">;
+
+type DocumentCandidate = Omit<ReaderConfigDocument, "accounts"> & {
+	accounts: AccountCandidate[];
+};
+
+/**
  * A flag as the rows actually hold it. `setAt` arrived after the first flags
  * were written, so rows from before it carry none; the stored type says
  * otherwise because it describes the shape being written today.
@@ -206,7 +217,7 @@ const toConfigAccount = (
 	pinned: readonly string[],
 	index: MailboxIndex,
 	byMailbox: ReadonlyMap<string, MailboxSettingsView>,
-): ConfigAccount => ({
+): AccountCandidate => ({
 	// Field by field, never a spread of the stored row: the credential fields
 	// are absent because nothing here names them, which is a guarantee that
 	// survives a new column arriving on the entity.
@@ -389,21 +400,23 @@ const readAddresses = async (
 
 /**
  * Where a refusal landed, said so an operator can act on it. A path into
- * `addressFlags` names an array index of a list nobody can look up, so the
- * index is replaced by the address itself; the flag is already the next segment.
+ * `addressFlags` or `accounts` names an array index of a list nobody can look
+ * up, so the index is replaced by the address itself.
  */
 const refusalLocation = (
 	path: readonly PropertyKey[],
-	document: ReaderConfigDocument,
+	document: DocumentCandidate,
 ): string => {
 	const [head, index, ...rest] = path;
-	if (head !== "addressFlags" || typeof index !== "number")
-		return formatPath(path);
-	const email = document.addressFlags[index]?.normalizedEmail;
+	if (typeof index !== "number") return formatPath(path);
+	const emails: Partial<Record<PropertyKey, string>> = {
+		accounts: document.accounts[index]?.email,
+		addressFlags: document.addressFlags[index]?.normalizedEmail,
+	};
+	const email = emails[head];
 	if (email === undefined) return formatPath(path);
-	return rest.length === 0
-		? `addressFlags[${email}]`
-		: `addressFlags[${email}].${formatPath(rest)}`;
+	const row = `${String(head)}[${email}]`;
+	return rest.length === 0 ? row : `${row}.${formatPath(rest)}`;
 };
 
 const accountSettingsOf = (
@@ -465,7 +478,7 @@ export const readConfigForExport = async (
 	const awaitedFolders = awaitedFoldersOf(pendingRefs, liveAccounts);
 	const addresses = await readAddresses(repositories, accountConfigId);
 
-	const document: ReaderConfigDocument = {
+	const document: DocumentCandidate = {
 		kind: CONFIG_KIND,
 		schemaVersion: CURRENT_SCHEMA_VERSION,
 		generator: {

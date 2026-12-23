@@ -249,7 +249,19 @@ export interface PublicHandlerContext<K extends QueueName = never> {
 
 export type PublicOperationIds =
 	| "MicrosoftOAuthOperations_microsoftOAuthCallback"
+	| "OAuthOperations_oauthCallback"
 	| "CalendarFeedOperations_getCalendarFeedIcal";
+
+/**
+ * Operations of the contract that have no handler yet, and answer 501. The
+ * handler and the entry here change places in one step (issue #1817).
+ */
+export type PendingOperationIds =
+	| "OAuthOperations_oauthStart"
+	| "OAuthOperations_oauthCallback"
+	| "AccountSignInOperations_disconnectSignIn"
+	| "CalendarChangeOperations_listOpenCalendarChanges"
+	| "CalendarEventChangeOperations_resolveCalendarChange";
 
 export type OperationHandler<
 	_T extends OperationIds = OperationIds,

@@ -60,6 +60,10 @@ model RequestValidationDetail {
   send from an account whose `syncedServices` leave out `Mail`, with the
   account in `details.accountId`.
   
+  A connected calendar answers `read_only_calendar`, `scope_not_supported`,
+  `connected_calendar` and `answer_in_connected_calendar`, and a sign-in
+  `service_not_offered` and `mail_needs_sign_in`.
+  
   `errors` is present only when the request failed schema validation before any
   handler ran, and names every field that was refused.
   """)
