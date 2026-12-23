@@ -132,7 +132,6 @@ before(async () => {
 	deps = {
 		apiConfig: undefined as never,
 		logger: silentLog,
-		operatorClient: () => undefined as never,
 		...ruleDeps(client),
 	};
 	mine = await seedUser(USER_ID, "mine");
