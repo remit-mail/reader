@@ -479,7 +479,11 @@ export class FakeImapConnection implements IImapConnection {
 		uid: number,
 		stored: StoredMessage,
 	): Promise<ImapMessage> => {
-		const parsed = await simpleParser(stored.raw);
+		// A server answers ENVELOPE from the headers, whatever the body holds.
+		const headersEnd = stored.raw.indexOf("\r\n\r\n") + 4;
+		const parsed = await simpleParser(
+			headersEnd < 4 ? stored.raw : stored.raw.subarray(0, headersEnd),
+		);
 		const header = (name: string): string => {
 			const value = parsed.headers.get(name);
 			return typeof value === "string" ? value : "";

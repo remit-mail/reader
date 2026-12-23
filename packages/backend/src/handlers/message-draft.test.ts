@@ -1,6 +1,7 @@
 /**
  * A real mail goes through the real sync into SQLite, and the draft made from
- * it is read back the way a client receives it, refusals included.
+ * it is read back the way a client receives it, refusals included. What the
+ * description says of the same mail's text stands beside it.
  */
 import assert from "node:assert/strict";
 import { afterEach, beforeEach, describe, it } from "node:test";
@@ -11,7 +12,6 @@ import {
 	recordingQueue,
 } from "@remit/data-ports/recording-queue";
 import {
-	BodyParseError,
 	BodySyncQueueService,
 	BodySyncService,
 	OutboxAttachmentService,
@@ -148,26 +148,44 @@ const arrive = async (
 	return (await messageAtUid(store, inbox, uid)).messageId;
 };
 
-const draft = async (
+const contextOf = (sub: string) => ({
+	client,
+	config: testApiConfig(),
+	identity: {
+		kind: "user" as const,
+		accountConfigId: deriveAccountConfigId(sub),
+		sub,
+		email: "caller@example.com",
+	},
+});
+
+const answer = async (made: Promise<object>) => {
+	const response = await made.then(
+		(body) => formatResponse({ ...body }),
+		handleError,
+	);
+	return { status: response.statusCode, body: JSON.parse(response.body) };
+};
+
+const draft = (
 	messageId: string,
 	requestBody: Record<string, unknown>,
 	sub = SUB,
-) => {
-	const response = await MessageOperations.MessageOperations_createMessageDraft(
-		{ request: { params: { messageId }, requestBody } } as unknown as Context,
-		{
-			client,
-			config: testApiConfig(),
-			identity: {
-				kind: "user",
-				accountConfigId: deriveAccountConfigId(sub),
-				sub,
-				email: "caller@example.com",
-			},
-		},
-	).then((made) => formatResponse({ ...made }), handleError);
-	return { status: response.statusCode, body: JSON.parse(response.body) };
-};
+) =>
+	answer(
+		MessageOperations.MessageOperations_createMessageDraft(
+			{ request: { params: { messageId }, requestBody } } as unknown as Context,
+			contextOf(sub),
+		),
+	);
+
+const describeMail = (messageId: string) =>
+	answer(
+		MessageOperations.MessageOperations_describeMessage(
+			{ request: { params: { messageId } } } as unknown as Context,
+			contextOf(SUB),
+		),
+	);
 
 /** What the body worker leaves behind once its attempts are spent. */
 const giveUpOn = (messageId: string) =>
@@ -255,26 +273,48 @@ describe("a draft made from a mail", () => {
 		assert.equal(reply.body.textBody, "Thanks");
 		assert.deepEqual(reply.body.toAddresses, ["dana@example.com"]);
 		assert.deepEqual(reply.body.ccAddresses, []);
+		assert.deepEqual((await describeMail(messageId)).body.body, {
+			state: "None",
+		});
 	});
 });
 
-describe("a draft from a mail whose text went missing beside its stored mail", () => {
-	it("quotes the text, which is stored again", async () => {
+describe("a mail whose text went missing beside its stored mail", () => {
+	const loseText = (messageId: string) =>
+		client.storage.deleteKeys([
+			buildBodyPartKey(accountConfigId, account.accountId, messageId, "1"),
+		]);
+
+	it("is quoted and described again, with nothing asked for", async () => {
 		const messageId = await arrive();
-		const before = await draft(messageId, { kind: "Reply" });
-		const lost = buildBodyPartKey(
-			accountConfigId,
-			account.accountId,
-			messageId,
-			"1",
-		);
-		await client.storage.deleteKeys([lost]);
+		const drafted = await draft(messageId, { kind: "Reply" });
+		const described = await describeMail(messageId);
+		assert.equal(described.body.body.state, "Ready");
 
-		const after = await draft(messageId, { kind: "Reply" });
+		await loseText(messageId);
+		const again = await draft(messageId, { kind: "Reply" });
+		assert.equal(again.status, 200, JSON.stringify(again.body));
+		assert.equal(again.body.htmlBody, drafted.body.htmlBody);
 
-		assert.equal(after.status, 200, JSON.stringify(after.body));
-		assert.equal(after.body.htmlBody, before.body.htmlBody);
+		await loseText(messageId);
+		assert.deepEqual((await describeMail(messageId)).body, described.body);
 		assert.deepEqual(bodies.sent, []);
+	});
+});
+
+describe("a description of a mail with a long text", () => {
+	it("leaves the text out and still says where it is", async () => {
+		const text = "a".repeat(768 * 1024 + 1);
+		const messageId = await arrive(
+			mail("Content-Type: text/plain; charset=utf-8", "", text),
+			{ type: "text/plain", size: text.length } as { type: string },
+		);
+
+		const { status, body } = await describeMail(messageId);
+
+		assert.equal(status, 200);
+		assert.equal(body.body, undefined);
+		assert.equal(body.bodyParts.length, 1);
 	});
 });
 
@@ -303,31 +343,55 @@ describe("a draft that cannot be made", () => {
 			},
 		);
 
+		assert.deepEqual((await describeMail(messageId)).body.body, {
+			state: "Pending",
+			partPath: "1",
+		});
+		const asked = bodies.sent.length;
+
 		await giveUpOn(messageId);
 		assert.equal((await draft(messageId, { kind: "Reply" })).status, 422);
-		assert.equal(bodies.sent.length, 1);
+		assert.equal((await describeMail(messageId)).status, 422);
+		assert.equal(bodies.sent.length, asked);
 		assert.equal((await drafts()).length, 1);
 	});
 
-	it("is refused for a mail never stored: for now while its folder is read again, for good once it cannot be read", async () => {
+	it("is refused for now while the folder of a mail never stored is read again", async () => {
 		const messageId = await arrive();
-		const cursor = (cursorState: "rebuilding" | "normal") =>
-			store.mailbox.update(account.accountId, inbox.mailboxId, { cursorState });
+		await store.mailbox.update(account.accountId, inbox.mailboxId, {
+			cursorState: "rebuilding",
+		});
 
-		await cursor("rebuilding");
-		assert.equal((await draft(messageId, { kind: "Reply" })).status, 409);
+		const { status, body } = await draft(messageId, { kind: "Reply" });
 
-		await cursor("normal");
-		const { fetchAndGetBody } = client.bodySync;
-		client.bodySync.fetchAndGetBody = async () => {
-			throw new BodyParseError(new Error("boundary never closed"));
-		};
-		assert.equal((await draft(messageId, { kind: "Reply" })).status, 422);
-
-		client.bodySync.fetchAndGetBody = fetchAndGetBody;
-		await giveUpOn(messageId);
-		assert.equal((await draft(messageId, { kind: "Reply" })).status, 422);
+		assert.equal(status, 409);
+		assert.equal(body.code, "message_text_pending");
+		assert.equal((await describeMail(messageId)).body.body.state, "Pending");
 		assert.deepEqual(bodies.sent, []);
+	});
+
+	it("is refused for good for a mail never stored that the worker has given up on", async () => {
+		const messageId = await arrive();
+		await giveUpOn(messageId);
+
+		assert.equal((await draft(messageId, { kind: "Reply" })).status, 422);
+		assert.equal((await describeMail(messageId)).status, 422);
+	});
+
+	it("is refused for good for a mail the parser rejects", async () => {
+		const parts = Array.from({ length: 1001 }, () => ["--b", "", "x"]).flat();
+		const messageId = await arrive(
+			mail(
+				'Content-Type: multipart/mixed; boundary="b"',
+				"",
+				...parts,
+				"--b--",
+				"",
+			),
+		);
+
+		assert.equal((await draft(messageId, { kind: "Reply" })).status, 422);
+		assert.equal((await describeMail(messageId)).status, 422);
 		assert.deepEqual(await drafts(), []);
 	});
 
