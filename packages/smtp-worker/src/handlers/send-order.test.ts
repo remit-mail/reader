@@ -121,6 +121,7 @@ const openWorld = async () => {
 
 	return {
 		repos,
+		ctx,
 		account,
 		attachments,
 		jobs,
@@ -260,6 +261,30 @@ describe("a job that was ordered on a row that has changed since", () => {
 
 		assert.equal(w.mails(), 1);
 		assert.equal((await w.row())?.status, OutboxMessageStatus.sent);
+	});
+
+	it("sends when the request writes queued while the worker is reading", async () => {
+		await stoppedAfterItsJob();
+		const { outboxMessage } = w.repos;
+		const overtaken = Object.assign(Object.create(outboxMessage), {
+			get: async (accountConfigId: string, id: string) => {
+				const read = await outboxMessage.get(accountConfigId, id);
+				if (read.status === OutboxMessageStatus.draft) {
+					await outboxMessage.updateIfUnchanged(accountConfigId, read, {
+						status: OutboxMessageStatus.queued,
+					});
+				}
+				return read;
+			},
+		});
+
+		await handleSendMessage(
+			w.jobs[0],
+			{ ...w.ctx, ports: { ...w.repos, outboxMessage: overtaken } },
+			1,
+		);
+
+		assert.equal(w.mails(), 1);
 	});
 
 	it("does not send what the person edited after a stop", async () => {
