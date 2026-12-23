@@ -6,7 +6,7 @@ import type {
 } from "@remit/data-ports";
 import { recordingQueue } from "@remit/data-ports/recording-queue";
 import { CalendarSource } from "@remit/domain-enums";
-import type { Logger } from "@remit/logger";
+import { createJsonLogger } from "@remit/logger";
 import { createCalendarSqliteClient } from "../handlers/calendar-sqlite-fixture.js";
 import {
 	requestCalendarRefresh,
@@ -31,10 +31,7 @@ const FEED = `${[
 ].join("\r\n")}\r\n`;
 
 const lines: string[] = [];
-const capture = (...args: unknown[]) => {
-	lines.push(JSON.stringify(args));
-};
-const log = { warn: capture, error: capture } as unknown as Logger;
+const log = createJsonLogger({ write: (line) => lines.push(line) });
 
 let client: RemitClient;
 let cleanup: () => void;
@@ -100,9 +97,11 @@ describe("requestCalendarRefresh", () => {
 });
 
 describe("runCalendarRefresh", () => {
-	it("stores a change while another feed hangs, and never logs an address", async () => {
+	it("stores a change while a feed asked before it hangs, and never logs an address", {
+		timeout: 10_000,
+	}, async ({ signal }) => {
 		const changed = await subscribe("reader", "changed");
-		const hanging = await subscribe("reader", "hanging");
+		const hanging = await subscribe("reader", "a-hanging");
 		const paused = await subscribe("reader", "paused", false);
 		const neighbour = await subscribe("neighbour", "harbour");
 		const cutOff = Promise.withResolvers<Response>();
@@ -119,6 +118,7 @@ describe("runCalendarRefresh", () => {
 			},
 		);
 		while ((await stored(changed)).subscriptionFetchedAt === 0) {
+			signal.throwIfAborted();
 			await new Promise(setImmediate);
 		}
 
@@ -129,10 +129,7 @@ describe("runCalendarRefresh", () => {
 		await run;
 
 		assert.notEqual((await stored(hanging)).subscriptionError, "");
-		assert.deepEqual(asked.sort(), [
-			changed.subscriptionUrl,
-			hanging.subscriptionUrl,
-		]);
+		assert.deepEqual(asked, [hanging.subscriptionUrl, changed.subscriptionUrl]);
 		for (const { calendarId } of [paused, neighbour]) {
 			assert.deepEqual(
 				await client.calendarObject.listByCalendar(calendarId),
@@ -162,35 +159,62 @@ describe("runCalendarRefresh", () => {
 		assert.equal(reads, 2);
 	});
 
-	it("fails when a read can't be stored, and leaves the finished calendars out of the redelivery", async () => {
+	it("counts as read for a caller whose clock runs ahead", async () => {
+		const calendar = await subscribe("ahead", "harbour");
+		const requestedAt = Date.now() + 60_000;
+
+		await runCalendarRefresh(
+			client,
+			{ ...lookBy("ahead"), requestedAt },
+			log,
+			async () => new Response(FEED),
+		);
+
+		assert.equal((await stored(calendar)).subscriptionCheckedAt, requestedAt);
+	});
+
+	it("fails with the database's own reason and nothing of the write, and leaves the finished calendars out of the redelivery", async () => {
 		const refused = await subscribe("unlucky", "refused");
 		const working = await subscribe("unlucky", "working");
 		const look = lookBy("unlucky");
 		const asked: string[] = [];
 		const fetcher = async (url: string) => {
 			asked.push(url);
-			return new Response(FEED);
+			return new Response(FEED.replace("Ferry crossing", `Moved to ${url}`));
 		};
 		const calendarStore: RemitClient["calendarStore"] = {
 			repos: client.calendarStore.repos,
 			commit: async (writes) => {
-				if (
-					writes.some(
-						(write) =>
-							"calendarId" in write && write.calendarId === refused.calendarId,
-					)
-				) {
-					throw new Error("database is locked");
+				const params = JSON.stringify(writes);
+				if (!params.includes(refused.calendarId)) {
+					return client.calendarStore.commit(writes);
 				}
-				return client.calendarStore.commit(writes);
+				assert.ok(params.includes(SECRET));
+				// What drizzle throws when its `paramsInErrors` is on.
+				throw Object.assign(
+					new Error(`Failed query: insert\nparams: ${params}`, {
+						cause: new Error("database is locked"),
+					}),
+					{ query: "insert", params: [params] },
+				);
 			},
 		};
 
+		lines.length = 0;
 		await assert.rejects(
 			runCalendarRefresh({ ...client, calendarStore }, look, log, fetcher),
-			/1 of 2/,
+			(error: unknown) => {
+				log.error({ error }, "Account fanout event processing failed");
+				return error instanceof AggregateError;
+			},
 		);
-		assert.deepEqual(await summariesOf(working), ["Ferry crossing"]);
+		assert.equal(lines.length, 1);
+		const [line = ""] = lines;
+		assert.ok(line.includes(refused.calendarId));
+		assert.ok(line.includes("database is locked"));
+		assert.ok(!line.includes(SECRET));
+		assert.ok(!line.includes("Moved to"));
+		assert.equal((await summariesOf(working)).length, 1);
 
 		asked.length = 0;
 		await runCalendarRefresh(client, look, log, fetcher);

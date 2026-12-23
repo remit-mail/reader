@@ -5,6 +5,7 @@ import {
 import type {
 	CalendarCollectionItem,
 	CalendarRefreshEvent,
+	ICalendarStore,
 } from "@remit/data-ports";
 import { CalendarSource } from "@remit/domain-enums";
 import type { Logger } from "@remit/logger";
@@ -40,55 +41,98 @@ export const requestCalendarRefresh = async (
 };
 
 /**
+ * The database's own error, without the query drizzle wraps it in: that one can
+ * carry the parameters of the write, which are the events of the feed.
+ */
+const rootCauseOf = (error: unknown): unknown =>
+	error instanceof Error && error.cause !== undefined
+		? rootCauseOf(error.cause)
+		: error;
+
+export interface SubscribedCalendarReads {
+	refreshed: number;
+	failed: number;
+}
+
+/**
+ * Reads these subscribed calendars again, side by side.
+ *
+ * A feed that can't be read counts as failed and is no fault: its reason is on
+ * the calendar. A calendar that can't be stored is one, and is thrown once the
+ * others are done.
+ *
+ * The log and the errors name the calendar and never the address, which for a
+ * Google secret address is the whole credential, nor anything a feed says,
+ * because a feed can repeat its address.
+ */
+export const readSubscribedCalendars = async (
+	calendarStore: ICalendarStore,
+	calendars: readonly CalendarCollectionItem[],
+	now: number,
+	log: Logger,
+	fetcher: CalendarFeedFetcher = fetch,
+): Promise<SubscribedCalendarReads> => {
+	const faults: Error[] = [];
+	const read = async (calendar: CalendarCollectionItem): Promise<boolean> => {
+		const refresh = await refreshCalendarSubscription(
+			calendarStore,
+			calendar,
+			now,
+			fetcher,
+		);
+		if (!refresh.ok) {
+			log.warn(
+				{ calendarId: calendar.calendarId, reason: refresh.reason },
+				"Subscribed calendar could not be read",
+			);
+		}
+		return refresh.ok;
+	};
+	const outcomes = await pMap(
+		calendars,
+		(calendar) =>
+			read(calendar).catch((error: unknown) => {
+				faults.push(
+					new Error(`Calendar ${calendar.calendarId} could not be stored`, {
+						cause: rootCauseOf(error),
+					}),
+				);
+				return false;
+			}),
+		{ concurrency: READS_AT_ONCE },
+	);
+	if (faults.length > 0) {
+		throw new AggregateError(
+			faults,
+			`${faults.length} of ${calendars.length} subscribed calendars could not be stored`,
+		);
+	}
+	const refreshed = outcomes.filter(Boolean).length;
+	return { refreshed, failed: outcomes.length - refreshed };
+};
+
+/**
  * Reads every subscribed calendar of one person that wasn't read since the
- * event was queued.
- *
- * A feed that can't be read is an outcome and not a fault: its reason is on the
- * calendar, and the next look reads it again. Anything else fails the event
- * after the other calendars are done, and its redelivery skips those.
- *
- * The log names the calendar and never the address, which for a Google secret
- * address is the whole credential.
+ * event was queued. A redelivery so reads only what the delivery before it
+ * could not store.
  */
 export const runCalendarRefresh = async (
 	client: Pick<RemitClient, "calendarCollection" | "calendarStore">,
 	{ accountConfigId, requestedAt }: CalendarRefreshEvent,
 	log: Logger,
-	fetcher: CalendarFeedFetcher = fetch,
+	fetcher?: CalendarFeedFetcher,
 ): Promise<void> => {
 	const waiting = (await subscriptionsOf(client, accountConfigId)).filter(
 		(collection) => collection.subscriptionCheckedAt < requestedAt,
 	);
-
-	const read = async (collection: CalendarCollectionItem): Promise<boolean> => {
-		const { calendarId } = collection;
-		return refreshCalendarSubscription(
-			client.calendarStore,
-			collection,
-			Date.now(),
-			fetcher,
-		).then(
-			(refresh) => {
-				if (!refresh.ok) {
-					log.warn(
-						{ calendarId, reason: refresh.reason },
-						"Subscribed calendar could not be read",
-					);
-				}
-				return true;
-			},
-			(error: unknown) => {
-				log.error({ calendarId, error }, "Subscribed calendar refresh failed");
-				return false;
-			},
-		);
-	};
-	const outcomes = await pMap(waiting, read, { concurrency: READS_AT_ONCE });
-
-	const failed = outcomes.filter((ok) => !ok).length;
-	if (failed > 0) {
-		throw new Error(
-			`Calendar refresh failed for ${failed} of ${waiting.length} calendars`,
-		);
-	}
+	// The caller waits for a read at or past `requestedAt`, which came from
+	// another clock that may run ahead of this one.
+	const now = Math.max(Date.now(), requestedAt);
+	await readSubscribedCalendars(
+		client.calendarStore,
+		waiting,
+		now,
+		log,
+		fetcher,
+	);
 };

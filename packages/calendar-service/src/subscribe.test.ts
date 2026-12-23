@@ -470,20 +470,25 @@ describe("writeCalendarFeed", () => {
 				"DTSTART:20261009T140000Z",
 				"SUMMARY:No UID",
 				"END:VEVENT",
+				"BEGIN:VEVENT",
+				"UID:unreadable@example.com",
+				"DTSTART:20261010T140000Z",
+				"DURATION:an hour or so",
+				"END:VEVENT",
 				"END:VCALENDAR",
 			),
 			7_000,
 		);
 
 		assert.equal(write.written, 1);
-		assert.equal(write.skipped, 2);
+		assert.equal(write.skipped, 3);
 		const stored = await store.repos.calendarCollection.get(
 			ACCOUNT_CONFIG_ID,
 			collection.calendarId,
 		);
 		assert.equal(
 			stored.subscriptionError,
-			"2 events in the feed could not be stored",
+			"3 events in the feed could not be stored",
 		);
 		assert.deepEqual(
 			(await drawn(store, collection)).map((instance) => instance.summary),
