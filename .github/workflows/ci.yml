@@ -190,6 +190,12 @@ jobs:
       - run: just lint
       - run: just test
       - run: just build
+      # Signs that program in at the connector of this commit, and out again.
+      - name: Sign in at the real server
+        working-directory: .
+        run: |
+          npm run build -w @remit/mcp-server
+          npm run test:command-line -w @remit/mcp-server
       - uses: actions/upload-artifact@v7
         with:
           name: remit-linux

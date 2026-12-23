@@ -1,6 +1,8 @@
 //! The remit command line. What it asks the server comes from the contract. Only signing in
 //! and out is written here.
 
+// The generator writes one enum with a large variant, which it should box.
+#[allow(clippy::large_enum_variant)]
 #[path = "../../../build/rust-client/mod.rs"]
 mod api;
 mod oauth;
