@@ -222,6 +222,24 @@ const cookiesOf = (response: Response): string =>
 		.map((value) => value.split(";")[0])
 		.join("; ");
 
+const signInCookie = async (): Promise<string> => {
+	const signedIn = await call("/auth/mcp/sign-in", {
+		method: "POST",
+		headers: {
+			"content-type": "application/json",
+			accept: "application/json",
+			origin: MCP_ORIGIN,
+		},
+		body: JSON.stringify({
+			email: EMAIL,
+			password: PASSWORD,
+			oauth_query: "",
+		}),
+	});
+	assert.equal(signedIn.status, 200, await signedIn.clone().text());
+	return cookiesOf(signedIn);
+};
+
 const locationOf = (response: Response): URL => {
 	assert.equal(
 		response.status,
@@ -969,16 +987,20 @@ describe("a host that authenticates the browser itself", () => {
 		);
 	const approveDevice = (
 		handle: McpRequestHandler,
-		headers: Headers,
+		person: Headers,
 		userCode: string,
-	): Promise<Response> =>
-		handle(
+		origin = MCP_ORIGIN,
+	): Promise<Response> => {
+		const headers = new Headers(person);
+		headers.set("origin", origin);
+		return handle(
 			new Request(`${MCP_ORIGIN}/device`, {
 				method: "POST",
 				headers,
 				body: new URLSearchParams({ user_code: userCode, action: "approve" }),
 			}),
 		);
+	};
 	const pairDevice = async (
 		{ handle, server }: ReturnType<typeof hosted>,
 		onCode: (userCode: string) => Promise<void>,
@@ -1003,18 +1025,63 @@ describe("a host that authenticates the browser itself", () => {
 	it("approves a device code as the person the host names, not as the session in the browser", async () => {
 		const host = hosted();
 		const { handle } = host;
-		const { cookie } = await authorize(
-			await registerClient(),
-			pkce().challenge,
-		);
 		const person = asSubject("host-user");
-		person.set("cookie", cookie);
+		person.set("cookie", await signInCookie());
 		const pairedAs = await pairDevice(host, async (userCode) => {
 			assert.equal((await openDevice(handle, person, userCode)).status, 200);
 			const approved = await approveDevice(handle, person, userCode);
 			assert.equal(approved.status, 200, await approved.clone().text());
 		});
 		assert.equal(pairedAs, "host-user");
+	});
+
+	it("has the owner and the consent in place before a device code is approved", async (t) => {
+		database.exec(`CREATE TEMP TRIGGER approved_last
+			BEFORE UPDATE OF status ON mcp_device_code
+			WHEN NEW.status = 'approved' AND NOT EXISTS (
+				SELECT 1 FROM mcp_oauth_consent consent
+				JOIN mcp_oauth_client client ON client.client_id = consent.client_id
+				WHERE client.client_id = NEW.oauth_client_id
+					AND client.user_id = NEW.user_id
+					AND consent.user_id = NEW.user_id)
+			BEGIN SELECT RAISE(ABORT, 'approved before its owner and consent'); END`);
+		t.after(() => database.exec("DROP TRIGGER approved_last"));
+		const host = hosted();
+		const person = asSubject("host-user");
+		await pairDevice(host, async (userCode) => {
+			await openDevice(host.handle, person, userCode);
+			const approved = await approveDevice(host.handle, person, userCode);
+			assert.equal(approved.status, 200, await approved.clone().text());
+		});
+	});
+
+	it("refuses a decision sent from another origin", async () => {
+		const host = hosted();
+		const person = asSubject("host-user");
+		person.set("cookie", "host-session=1");
+		await pairDevice(host, async (userCode) => {
+			await openDevice(host.handle, person, userCode);
+			const foreign = await approveDevice(
+				host.handle,
+				person,
+				userCode,
+				"https://evil.example",
+			);
+			assert.equal(foreign.status, 403);
+			const approved = await approveDevice(host.handle, person, userCode);
+			assert.equal(approved.status, 200, await approved.clone().text());
+		});
+	});
+
+	it("limits the codes one address may try on the device page", async () => {
+		const { handle } = hosted();
+		const person = asSubject("host-user");
+		person.set("x-remit-client-ip", "203.0.113.98");
+		const statuses: number[] = [];
+		for (let i = 0; i < 6; i += 1) {
+			statuses.push((await openDevice(handle, person, "WRONGCODE")).status);
+		}
+		assert.deepEqual(statuses, [400, 400, 400, 400, 400, 429]);
 	});
 
 	it("lets only the person who opened a device code approve it", async () => {
@@ -1144,21 +1211,7 @@ describe("device authorization (RFC 8628)", () => {
 	let deviceSessionCookie: string;
 
 	before(async () => {
-		const signedIn = await call("/auth/mcp/sign-in", {
-			method: "POST",
-			headers: {
-				"content-type": "application/json",
-				accept: "application/json",
-				origin: MCP_ORIGIN,
-			},
-			body: JSON.stringify({
-				email: EMAIL,
-				password: PASSWORD,
-				oauth_query: "",
-			}),
-		});
-		assert.equal(signedIn.status, 200, await signedIn.clone().text());
-		deviceSessionCookie = cookiesOf(signedIn);
+		deviceSessionCookie = await signInCookie();
 	});
 
 	const deviceIo = (
@@ -1193,12 +1246,18 @@ describe("device authorization (RFC 8628)", () => {
 		};
 	};
 
-	const decide = (
+	const decide = async (
 		peer: string,
 		userCode: string,
 		action: "approve" | "deny",
-	): Promise<Response> =>
-		app(
+	): Promise<Response> => {
+		await app(
+			new Request(`${MCP_ORIGIN}/device?user_code=${userCode}`, {
+				headers: { cookie: deviceSessionCookie },
+			}),
+			peer,
+		);
+		return app(
 			new Request(`${MCP_ORIGIN}/device`, {
 				method: "POST",
 				headers: {
@@ -1210,6 +1269,7 @@ describe("device authorization (RFC 8628)", () => {
 			}),
 			peer,
 		);
+	};
 
 	const updateDeviceCode = (sql: string, ...params: SqliteValue[]): void => {
 		database.sqlite.prepare(sql).run(...params);

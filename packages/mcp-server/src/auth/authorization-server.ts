@@ -29,8 +29,8 @@ import {
 	sessionMiddleware,
 } from "better-auth/api";
 import { setSessionCookie } from "better-auth/cookies";
-import { makeSignature } from "better-auth/crypto";
 import { jwt } from "better-auth/plugins";
+import { serializeSignedCookie } from "better-call";
 import { z } from "zod";
 import {
 	MCP_OPERATOR_SCOPE,
@@ -167,6 +167,9 @@ const userCodeOf = (body: unknown): string | undefined => {
 };
 
 interface DeviceCodeRow {
+	userId: string | null;
+	status: string;
+	expiresAt: Date;
 	oauthClientId: string | null;
 	scope: string | null;
 	resources: string[] | null;
@@ -321,11 +324,14 @@ const subjectSession = (
 		);
 		const session = live ?? (await internalAdapter.createSession(user.id));
 		ctx.context.session = { session, user };
-		// A device decision reads the session from the store again, through the
+		if (!DEVICE_AUTH_PATHS.has(ctx.path ?? "")) return;
+		// The device endpoints read the session from the store again, through the
 		// signed cookie. Ours replaces any the browser sent.
-		const { name } = ctx.context.authCookies.sessionToken;
-		const signature = await makeSignature(session.token, ctx.context.secret);
-		const cookie = `${name}=${encodeURIComponent(`${session.token}.${signature}`)}`;
+		const cookie = await serializeSignedCookie(
+			ctx.context.authCookies.sessionToken.name,
+			session.token,
+			ctx.context.secret,
+		);
 		return { context: { headers: new Headers({ cookie }) } };
 	}),
 });
@@ -507,6 +513,13 @@ const remitMcpBridge = (
 						if (!session || !userCode) return;
 						const deviceCode = await deviceCodeOf(ctx, userCode);
 						if (!deviceCode?.oauthClientId) return;
+						// The endpoint refuses these; nothing is written for them.
+						if (
+							deviceCode.userId !== session.user.id ||
+							deviceCode.status !== "pending" ||
+							deviceCode.expiresAt < new Date()
+						)
+							return;
 						const client = await ctx.context.adapter.findOne<{
 							userId: string | null;
 						}>({
@@ -519,6 +532,32 @@ const remitMcpBridge = (
 								error_description: "This device belongs to another account",
 							});
 						}
+						// Written first: once approved, the code can be redeemed at once.
+						await ctx.context.adapter.update({
+							model: "oauthClient",
+							where: [{ field: "clientId", value: deviceCode.oauthClientId }],
+							update: { userId: session.user.id },
+						});
+						const grant = grantOf(session.user.id, deviceCode.oauthClientId);
+						const existing = await ctx.context.adapter.findOne({
+							model: "oauthConsent",
+							where: grant,
+						});
+						if (existing) return;
+						const now = new Date();
+						await ctx.context.adapter.create({
+							model: "oauthConsent",
+							data: {
+								clientId: deviceCode.oauthClientId,
+								userId: session.user.id,
+								scopes: (deviceCode.scope ?? "")
+									.split(" ")
+									.filter((scope) => scope.length > 0),
+								resources: deviceCode.resources ?? [resource],
+								createdAt: now,
+								updatedAt: now,
+							},
+						});
 					}),
 				},
 				{
@@ -578,42 +617,6 @@ const remitMcpBridge = (
 								expiresAt: new Date(
 									Date.now() + DEVICE_TOKEN_TTL_SECONDS * 1000,
 								),
-							},
-						});
-					}),
-				},
-				{
-					matcher: (ctx) => ctx.path === DEVICE_APPROVE_PATH,
-					handler: createAuthMiddleware(async (ctx) => {
-						if (isAPIError(ctx.context.returned)) return;
-						const session = await getSessionFromCtx(ctx);
-						const userCode = userCodeOf(ctx.body);
-						if (!session || !userCode) return;
-						const deviceCode = await deviceCodeOf(ctx, userCode);
-						if (!deviceCode?.oauthClientId) return;
-						await ctx.context.adapter.update({
-							model: "oauthClient",
-							where: [{ field: "clientId", value: deviceCode.oauthClientId }],
-							update: { userId: session.user.id },
-						});
-						const grant = grantOf(session.user.id, deviceCode.oauthClientId);
-						const existing = await ctx.context.adapter.findOne({
-							model: "oauthConsent",
-							where: grant,
-						});
-						if (existing) return;
-						const now = new Date();
-						await ctx.context.adapter.create({
-							model: "oauthConsent",
-							data: {
-								clientId: deviceCode.oauthClientId,
-								userId: session.user.id,
-								scopes: (deviceCode.scope ?? "")
-									.split(" ")
-									.filter((scope) => scope.length > 0),
-								resources: deviceCode.resources ?? [resource],
-								createdAt: now,
-								updatedAt: now,
 							},
 						});
 					}),
@@ -703,6 +706,8 @@ const buildMcpAuthOptions = (
 		hooks: { before: signInGate(config.signInEnabled) },
 		advanced: {
 			cookiePrefix: "remit-mcp",
+			// The default, except under NODE_ENV=test, where the library skips it.
+			disableOriginCheck: false,
 			ipAddress: { ipAddressHeaders: [CLIENT_IP_HEADER] },
 		},
 		rateLimit: {
@@ -811,7 +816,10 @@ const postToRouter = (
 	auth: McpAuth,
 	headers: Headers,
 	path: string,
-	body: SignIn | { accept: boolean; oauth_query: string; scope: string },
+	body:
+		| SignIn
+		| { accept: boolean; oauth_query: string; scope: string }
+		| { userCode: string },
 ): Promise<Response> =>
 	auth.handler(
 		new Request(`${auth.options.baseURL}${AUTH_BASE_PATH}${path}`, {
@@ -934,27 +942,22 @@ const createMcpAuthRoutes = (
 		if (!client) return undefined;
 		return client.client_name ?? clientId;
 	},
+	// Through the router rather than auth.api: only the router applies the limit
+	// on code attempts and the origin check.
 	claimDeviceCode: (headers, userCode) =>
-		auth.api
-			.deviceVerify({
-				query: { user_code: userCode },
-				headers,
-				asResponse: true,
-			})
-			.catch(refusalResponse),
+		auth.handler(
+			new Request(
+				`${auth.options.baseURL}${AUTH_BASE_PATH}${DEVICE_PATH}?${new URLSearchParams({ user_code: userCode })}`,
+				{ headers },
+			),
+		),
 	decideDeviceCode: (headers, userCode, approve) =>
-		(approve
-			? auth.api.deviceApprove({
-					body: { userCode },
-					headers: jsonHeaders(headers),
-					asResponse: true,
-				})
-			: auth.api.deviceDeny({
-					body: { userCode },
-					headers: jsonHeaders(headers),
-					asResponse: true,
-				})
-		).catch(refusalResponse),
+		postToRouter(
+			auth,
+			headers,
+			approve ? DEVICE_APPROVE_PATH : DEVICE_DENY_PATH,
+			{ userCode },
+		),
 	connectedApps: (headers) =>
 		auth.api
 			.remitMcpConnectedApps({ headers, asResponse: true })
