@@ -5,6 +5,7 @@ import {
 	isEncapsulatedMessage,
 	outermostMessages,
 	ownParts,
+	renderablePart,
 } from "./message-parts.js";
 
 const part = (partPath: string, mediaType: string, mediaSubtype: string) => ({
@@ -69,5 +70,54 @@ describe("which message a part belongs to", () => {
 			),
 			["2", "20"],
 		);
+	});
+});
+
+describe("the part shown as the text of a message", () => {
+	const shown = (
+		...parts: (ReturnType<typeof part> & {
+			isMultipart?: boolean;
+			disposition?: string;
+		})[]
+	) =>
+		renderablePart(parts.map((p) => ({ isMultipart: false, ...p })))?.partPath;
+
+	it("is the first HTML part, whatever the case of its subtype", () => {
+		assert.equal(
+			shown(
+				part("1", "TEXT", "plain"),
+				part("2", "TEXT", "Html"),
+				part("3", "TEXT", "html"),
+			),
+			"2",
+		);
+	});
+
+	it("is the first plain text part when there is no HTML", () => {
+		assert.equal(
+			shown(
+				{ ...part("0", "MULTIPART", "mixed"), isMultipart: true },
+				part("1", "TEXT", "calendar"),
+				part("2", "TEXT", "plain"),
+				part("3", "TEXT", "plain"),
+			),
+			"2",
+		);
+	});
+
+	it("is never an attachment or a part of a forwarded message", () => {
+		assert.equal(
+			shown(
+				{ ...part("1", "TEXT", "html"), disposition: "attachment" },
+				part("2", "MESSAGE", "rfc822"),
+				part("2.1", "TEXT", "html"),
+				part("3", "TEXT", "plain"),
+			),
+			"3",
+		);
+	});
+
+	it("is absent when no part carries text", () => {
+		assert.equal(shown(part("0", "APPLICATION", "pdf")), undefined);
 	});
 });

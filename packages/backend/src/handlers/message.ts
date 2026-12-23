@@ -2,6 +2,7 @@ import type {
 	BodyPartResponse,
 	BulkMessageInput,
 	BulkUpdateFlagsInput,
+	CreateMessageDraftInput,
 	EnvelopeAddressResponse,
 	EnvelopeResponse,
 	UpdateFlagsInput,
@@ -51,6 +52,7 @@ import {
 	updateMessageFlagsFor,
 	updateMessageLabelsFor,
 } from "../service/message-action-operations.js";
+import { createMessageDraftFor } from "../service/message-draft-operations.js";
 import type { QueueName } from "../service/queues.js";
 import { unwrap } from "../service/refusal.js";
 import type {
@@ -479,6 +481,20 @@ export const MessageOperations = {
 		const { messageId } = context.request.params as { messageId: string };
 		const input = context.request.requestBody as UpdateFlagsInput;
 		return updateMessageFlagsFor(ctx.client, accountConfigId, messageId, input);
+	},
+
+	MessageOperations_createMessageDraft: async (
+		context: Context,
+		ctx: HandlerContext<"sync" | "messageManagement" | "body" | "smtp">,
+	) => {
+		const { messageId } = context.request.params as { messageId: string };
+		return createMessageDraftFor(
+			ctx.client,
+			ctx.config,
+			ctx.identity.accountConfigId,
+			messageId,
+			context.request.requestBody as CreateMessageDraftInput,
+		);
 	},
 } satisfies Record<
 	MessageOperationIds,
