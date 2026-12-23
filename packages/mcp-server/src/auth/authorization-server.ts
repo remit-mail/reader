@@ -29,6 +29,7 @@ import {
 	sessionMiddleware,
 } from "better-auth/api";
 import { setSessionCookie } from "better-auth/cookies";
+import { makeSignature } from "better-auth/crypto";
 import { jwt } from "better-auth/plugins";
 import { z } from "zod";
 import {
@@ -279,6 +280,7 @@ const BROWSER_PATHS: ReadonlySet<string> = new Set([
 	"/oauth2/authorize",
 	"/oauth2/consent",
 	"/oauth2/public-client",
+	DEVICE_PATH,
 	DEVICE_APPROVE_PATH,
 	DEVICE_DENY_PATH,
 	CONNECTED_APPS_API_PATH,
@@ -319,6 +321,12 @@ const subjectSession = (
 		);
 		const session = live ?? (await internalAdapter.createSession(user.id));
 		ctx.context.session = { session, user };
+		// A device decision reads the session from the store again, through the
+		// signed cookie. Ours replaces any the browser sent.
+		const { name } = ctx.context.authCookies.sessionToken;
+		const signature = await makeSignature(session.token, ctx.context.secret);
+		const cookie = `${name}=${encodeURIComponent(`${session.token}.${signature}`)}`;
+		return { context: { headers: new Headers({ cookie }) } };
 	}),
 });
 
@@ -511,11 +519,6 @@ const remitMcpBridge = (
 								error_description: "This device belongs to another account",
 							});
 						}
-						await ctx.context.adapter.update({
-							model: "oauthClient",
-							where: [{ field: "clientId", value: deviceCode.oauthClientId }],
-							update: { userId: session.user.id },
-						});
 					}),
 				},
 				{
@@ -588,6 +591,11 @@ const remitMcpBridge = (
 						if (!session || !userCode) return;
 						const deviceCode = await deviceCodeOf(ctx, userCode);
 						if (!deviceCode?.oauthClientId) return;
+						await ctx.context.adapter.update({
+							model: "oauthClient",
+							where: [{ field: "clientId", value: deviceCode.oauthClientId }],
+							update: { userId: session.user.id },
+						});
 						const grant = grantOf(session.user.id, deviceCode.oauthClientId);
 						const existing = await ctx.context.adapter.findOne({
 							model: "oauthConsent",

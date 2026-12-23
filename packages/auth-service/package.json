@@ -42,7 +42,7 @@
   },
   "dependencies": {
     "@remit/logger": "*",
-    "better-auth": "^1.7.12",
+    "better-auth": "^1.7.27",
     "drizzle-orm": "1.0.0-rc.5",
     "jose": "^6.2.3",
     "@remit/data-ports": "*",

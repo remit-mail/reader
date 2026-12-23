@@ -959,6 +959,84 @@ describe("a host that authenticates the browser itself", () => {
 	};
 	const asSubject = (id: string) => new Headers({ [SUBJECT_HEADER]: id });
 
+	const openDevice = (
+		handle: McpRequestHandler,
+		headers: Headers,
+		userCode: string,
+	): Promise<Response> =>
+		handle(
+			new Request(`${MCP_ORIGIN}/device?user_code=${userCode}`, { headers }),
+		);
+	const approveDevice = (
+		handle: McpRequestHandler,
+		headers: Headers,
+		userCode: string,
+	): Promise<Response> =>
+		handle(
+			new Request(`${MCP_ORIGIN}/device`, {
+				method: "POST",
+				headers,
+				body: new URLSearchParams({ user_code: userCode, action: "approve" }),
+			}),
+		);
+	const pairDevice = async (
+		{ handle, server }: ReturnType<typeof hosted>,
+		onCode: (userCode: string) => Promise<void>,
+	): Promise<string> => {
+		let userCode = "";
+		const result = await deviceLogin(MCP_ORIGIN, {
+			fetch: (input, init) => handle(new Request(input, init)),
+			print: (line) => {
+				userCode = /enter the code (\S+)$/.exec(line)?.[1] ?? userCode;
+			},
+			sleep: () => onCode(userCode),
+		});
+		assert.ok(result.ok, JSON.stringify(result));
+		const verified = await createBetterAuthTokenVerifier(
+			server.auth,
+			MCP_ORIGIN,
+		).verify(result.accessToken);
+		assert.ok(verified.ok, JSON.stringify(verified));
+		return verified.principal.userId;
+	};
+
+	it("approves a device code as the person the host names, not as the session in the browser", async () => {
+		const host = hosted();
+		const { handle } = host;
+		const { cookie } = await authorize(
+			await registerClient(),
+			pkce().challenge,
+		);
+		const person = asSubject("host-user");
+		person.set("cookie", cookie);
+		const pairedAs = await pairDevice(host, async (userCode) => {
+			assert.equal((await openDevice(handle, person, userCode)).status, 200);
+			const approved = await approveDevice(handle, person, userCode);
+			assert.equal(approved.status, 200, await approved.clone().text());
+		});
+		assert.equal(pairedAs, "host-user");
+	});
+
+	it("lets only the person who opened a device code approve it", async () => {
+		const host = hosted();
+		const { handle, server } = host;
+		const pairedAs = await pairDevice(host, async (userCode) => {
+			const person = asSubject("host-user");
+			const other = asSubject("host-user-b");
+			const nobody = new Headers();
+			await openDevice(handle, person, userCode);
+			assert.equal((await approveDevice(handle, other, userCode)).status, 403);
+			for (const decided of [
+				await approveDevice(handle, nobody, userCode),
+				await server.routes.decideDeviceCode(nobody, userCode, true),
+			])
+				assert.equal(decided.status, 401);
+			const approved = await approveDevice(handle, person, userCode);
+			assert.equal(approved.status, 200, await approved.clone().text());
+		});
+		assert.equal(pairedAs, "host-user");
+	});
+
 	it("serves no sign-in page", async () => {
 		const response = await hosted().handle(new Request(`${MCP_ORIGIN}/login`));
 		assert.equal(response.status, 404);
