@@ -1,0 +1,152 @@
+import { extractBearerToken } from "@remit/auth-service/verifier";
+import { api } from "@remit/backend/api";
+import { base36uuid } from "@remit/data-ports/id";
+import { logger, withLogContext } from "@remit/logger";
+import {
+	API_PATH,
+	apiResource,
+	PROTECTED_RESOURCE_METADATA_PATH,
+} from "./auth/authorization-server.js";
+import type { TokenVerifier } from "./auth/token-verifier.js";
+import type { McpPrincipal, McpRequestHandler } from "./server.js";
+
+/** Runs an operation the door let through, at the path the contract gives it. */
+export type ServeApiRequest = (
+	request: Request,
+	principal: McpPrincipal,
+	correlationId: string,
+) => Promise<Response>;
+
+export interface ApiDoorConfig {
+	origin: string;
+	verifier: TokenVerifier;
+	serveApi: ServeApiRequest;
+}
+
+export const isApiDoorPath = (pathname: string): boolean =>
+	pathname === API_PATH || pathname.startsWith(`${API_PATH}/`);
+
+// The contract's `ApiError`, in the content type it declares for every error.
+const refusal = (
+	status: number,
+	code: string,
+	message: string,
+	details?: Record<string, string>,
+	headers?: Record<string, string>,
+): Response => Response.json({ code, message, details }, { status, headers });
+
+const unauthorized = (
+	origin: string,
+	message: string,
+	error: string,
+): Response =>
+	refusal(401, "unauthorized", message, undefined, {
+		"www-authenticate": `Bearer resource_metadata="${origin}${PROTECTED_RESOURCE_METADATA_PATH}${API_PATH}"${error}`,
+	});
+
+/** Why these permissions don't open the operation, or nothing when they do. */
+const refusalOf = (
+	operation: object,
+	granted: readonly string[],
+): Response | undefined => {
+	const marks: Record<string, unknown> = { ...operation };
+	const notTool = marks["x-remit-not-tool"];
+	if (typeof notTool === "string") return refusal(403, "forbidden", notTool);
+	const needed = marks["x-remit-scope"];
+	if (typeof needed !== "string") {
+		return refusal(
+			403,
+			"forbidden",
+			"The contract names no permission for it.",
+		);
+	}
+	const missing = needed.split(" ").filter((scope) => !granted.includes(scope));
+	if (missing.length === 0) return undefined;
+	const scope = missing.join(" ");
+	return refusal(
+		403,
+		"forbidden",
+		`This sign-in lacks the permission ${scope}.`,
+		{ scope },
+	);
+};
+
+/**
+ * Refuses a request without a parameter the contract marks for tokens. The API
+ * lets an older app leave out the `confirmation` that says which mail to erase.
+ */
+const incompleteOf = (
+	operation: ReturnType<typeof api.matchOperation>,
+	query: URLSearchParams,
+): Response | undefined => {
+	const missing = operation?.parameters
+		?.map((parameter): Record<string, unknown> => ({ ...parameter }))
+		.find(
+			(parameter) =>
+				parameter["x-remit-token-required"] === true &&
+				!query.has(String(parameter.name)),
+		);
+	if (!missing) return undefined;
+	return refusal(
+		400,
+		"invalid_request",
+		`Invalid request: ${missing.name} is required.`,
+	);
+};
+
+export const createApiDoor = ({
+	origin,
+	verifier,
+	serveApi,
+}: ApiDoorConfig): McpRequestHandler => {
+	const answer = async (
+		request: Request,
+		correlationId: string,
+	): Promise<Response> => {
+		const bearer = extractBearerToken(
+			request.headers.get("authorization") ?? undefined,
+		);
+		if (!bearer) return unauthorized(origin, "Sign in first.", "");
+		const verification = await verifier.verify(bearer, apiResource(origin));
+		if (!verification.ok) {
+			return unauthorized(
+				origin,
+				verification.description,
+				', error="invalid_token"',
+			);
+		}
+		const { principal } = verification;
+		const url = new URL(request.url);
+		url.pathname = url.pathname.slice(API_PATH.length);
+		// The router that runs the request, so both read the path the same way.
+		const operation = api.matchOperation({
+			method: request.method,
+			path: url.pathname,
+			headers: {},
+		});
+		if (!operation) return refusal(404, "not_found", "Not found");
+		return (
+			refusalOf(operation, principal.scopes) ??
+			incompleteOf(operation, url.searchParams) ??
+			// Copied first: the request of the Node server is a stand-in, which
+			// can't be the second argument.
+			serveApi(new Request(url, new Request(request)), principal, correlationId)
+		);
+	};
+
+	return (request) => {
+		const correlationId = base36uuid();
+		return withLogContext({ correlationId }, () =>
+			answer(request, correlationId).catch((error: unknown) => {
+				logger.error({ error }, "The token door failed");
+				return refusal(
+					500,
+					"internal_error",
+					"Internal server error",
+					undefined,
+					{ "x-correlation-id": correlationId },
+				);
+			}),
+		);
+	};
+};

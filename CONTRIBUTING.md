@@ -30,8 +30,10 @@ taking shape, so this is a stub — expect it to grow.
   in `packages/mcp-server/src/contract-tools.ts`; the rest is written by hand.
 
   `@notTool` with the reason keeps an operation off both the assistant and the
-  command line. When a tool that does the same is called something else than the
-  operation in snake case, `@toolName` says what.
+  command line: the server refuses it to every token, whatever a person approved.
+  Use it for anything that proves who somebody is. When a tool that does the same
+  is called something else than the operation in snake case, `@toolName` says
+  what.
 - CI runs build, type-check, and unit tests. Keep them green. A pull request
   touching only prose skips the suites that need an install; the jobs show as
   skipped and `gate` still has to pass. Touch one file outside `docs/` or a

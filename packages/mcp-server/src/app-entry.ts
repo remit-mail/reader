@@ -1,5 +1,11 @@
 export { CLIENT_IP_HEADER } from "@remit/auth-service/constants";
 export {
+	type ApiDoorConfig,
+	createApiDoor,
+	isApiDoorPath,
+	type ServeApiRequest,
+} from "./api-door.js";
+export {
 	challenge,
 	createMcpApp,
 	createMcpPages,
@@ -10,7 +16,9 @@ export {
 	protectedResourceMetadata,
 } from "./app.js";
 export {
+	API_PATH,
 	AUTH_BASE_PATH,
+	apiResource,
 	CONNECTED_APPS_API_PATH,
 	CONNECTED_APPS_PATH,
 	CONSENT_PATH,

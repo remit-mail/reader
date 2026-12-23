@@ -19,7 +19,13 @@ import { createApiClient } from "./local-api-client.js";
 
 const ORIGIN = "https://reader.remit.test";
 
-const apiConfig: ApiConfig = {
+/** The real API over a test store, which the contract tools call. */
+export const testApi =
+	(client: McpDeps["client"]): McpDeps["apiClient"] =>
+	(userId) =>
+		createApiClient(ORIGIN, testApiConfig(ORIGIN), client, userId);
+
+export const testApiConfig = (origin: string): ApiConfig => ({
 	auth: {
 		mode: "BetterAuthJwt",
 		contentSigningSecret: "test-content-secret",
@@ -27,21 +33,15 @@ const apiConfig: ApiConfig = {
 		selfSignUp: "Disabled",
 	},
 	corsAllowedOrigins: [],
-	publicOrigin: ORIGIN,
-	contentDeliveryDomain: ORIGIN,
+	publicOrigin: origin,
+	contentDeliveryDomain: origin,
 	msOAuth: { mode: "Disabled" },
 	selfUpdate: "Disabled",
 	updateControlDir: "/tmp/unused",
 	commit: "test",
-	textMemoryBytes: 1024 * 1024,
 	responseValidation: "Skip",
-};
-
-/** The real API over a test store, which the contract tools call. */
-export const testApi =
-	(client: McpDeps["client"]): McpDeps["apiClient"] =>
-	(userId) =>
-		createApiClient(ORIGIN, apiConfig, client, userId);
+	textMemoryBytes: 256 * 1024 * 1024,
+});
 
 export const ruleDeps = (
 	client: McpDeps["client"],

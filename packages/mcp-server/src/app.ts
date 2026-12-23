@@ -1,6 +1,13 @@
 import { extractBearerToken } from "@remit/auth-service/verifier";
 import { z } from "zod";
 import {
+	type ApiDoorConfig,
+	createApiDoor,
+	isApiDoorPath,
+} from "./api-door.js";
+import {
+	API_PATH,
+	apiResource,
 	CONNECTED_APPS_PATH,
 	CONSENT_PATH,
 	DEVICE_PATH,
@@ -9,8 +16,13 @@ import {
 	type McpAuthRoutes,
 	type McpBrowserRoutes,
 	mcpResource,
+	PROTECTED_RESOURCE_METADATA_PATH,
 } from "./auth/authorization-server.js";
-import { MCP_OPERATOR_SCOPE, MCP_SCOPES } from "./auth/scopes.js";
+import {
+	describeScopes,
+	MCP_OPERATOR_SCOPE,
+	MCP_SCOPES,
+} from "./auth/scopes.js";
 import type { TokenVerifier } from "./auth/token-verifier.js";
 import type { McpDeps } from "./deps.js";
 import { errorPage, pageError } from "./pages/render.js";
@@ -21,6 +33,7 @@ import {
 	deviceView,
 	loginView,
 } from "./pages/views.js";
+import { withRequestLimit } from "./request-limit.js";
 import { createMcpHandler, type McpRequestHandler } from "./server.js";
 
 export interface McpResourceConfig {
@@ -34,13 +47,13 @@ export interface McpPagesConfig extends McpResourceConfig {
 export interface McpAppConfig extends McpPagesConfig {
 	verifier: TokenVerifier;
 	deps: McpDeps;
+	serveApi: ApiDoorConfig["serveApi"];
 }
 
 export type McpChallengeError = "unauthorized" | "invalid_token";
 
-const PROTECTED_RESOURCE_METADATA_PATH =
-	"/.well-known/oauth-protected-resource";
 const RESOURCE_METADATA_PATH = `${PROTECTED_RESOURCE_METADATA_PATH}${MCP_PATH}`;
+const API_METADATA_PATH = `${PROTECTED_RESOURCE_METADATA_PATH}${API_PATH}`;
 
 export const challenge = (
 	{ origin }: McpResourceConfig,
@@ -70,15 +83,25 @@ export const challenge = (
 		},
 	);
 
+const resourceMetadata = (
+	origin: string,
+	resource: string,
+	scopes: readonly string[],
+): Response =>
+	Response.json({
+		resource,
+		authorization_servers: [origin],
+		scopes_supported: scopes,
+		bearer_methods_supported: ["header"],
+	});
+
 export const protectedResourceMetadata = ({
 	origin,
 }: McpResourceConfig): Response =>
-	Response.json({
-		resource: mcpResource(origin),
-		authorization_servers: [origin],
-		scopes_supported: [...MCP_SCOPES, MCP_OPERATOR_SCOPE],
-		bearer_methods_supported: ["header"],
-	});
+	resourceMetadata(origin, mcpResource(origin), [
+		...MCP_SCOPES,
+		MCP_OPERATOR_SCOPE,
+	]);
 
 const RETURN_PATHS: ReadonlySet<string> = new Set([
 	DEVICE_PATH,
@@ -94,6 +117,14 @@ const connectedAppsSchema = z.object({
 			connectedAt: z.coerce.date(),
 		}),
 	),
+});
+
+// The library leaves the last two out for anybody but the person who opened the
+// code first.
+const deviceCodeSchema = z.object({
+	status: z.string(),
+	client_id: z.string().optional(),
+	scope: z.string().nullish(),
 });
 
 const redirectSchema = z.object({ url: z.string() });
@@ -116,6 +147,9 @@ const formString = (form: FormData, name: string): string => {
 	const value = form.get(name);
 	return typeof value === "string" ? value : "";
 };
+
+const scopesOf = (scope: string): string[] =>
+	scope.split(" ").filter((value) => value.length > 0);
 
 const consentScopes = (query: string, granted: boolean): string => {
 	const params = new URLSearchParams(query);
@@ -249,9 +283,7 @@ export const createMcpPages = ({
 		if (request.method === "GET") {
 			const url = new URL(request.url);
 			const clientId = url.searchParams.get("client_id") ?? "";
-			const scopes = (url.searchParams.get("scope") ?? "")
-				.split(" ")
-				.filter((scope) => scope.length > 0);
+			const scopes = scopesOf(url.searchParams.get("scope") ?? "");
 			if ((await authRoutes.sessionOf(request.headers)) === "disabled") {
 				return disabledPage();
 			}
@@ -311,12 +343,20 @@ export const createMcpPages = ({
 					},
 					claimed.status,
 				);
-			const state = (await claimed.json()) as { status: string };
-			if (state.status !== "pending")
+			const code = deviceCodeSchema.parse(await claimed.json());
+			if (code.status !== "pending")
 				return deviceView({
-					kind: state.status === "approved" ? "approved" : "denied",
+					kind: code.status === "approved" ? "approved" : "denied",
 				});
-			return deviceView({ kind: "confirm", userCode });
+			return deviceView({
+				kind: "confirm",
+				userCode,
+				clientName:
+					code.client_id === undefined
+						? undefined
+						: await authRoutes.clientName(request.headers, code.client_id),
+				permissions: describeScopes(scopesOf(code.scope ?? "")),
+			});
 		}
 		const form = await request.formData();
 		const userCode = formString(form, "user_code");
@@ -410,6 +450,9 @@ export const createMcpPages = ({
 		) {
 			return protectedResourceMetadata({ origin });
 		}
+		if (pathname === API_METADATA_PATH) {
+			return resourceMetadata(origin, apiResource(origin), MCP_SCOPES);
+		}
 		if (pathname === LOGIN_PATH && authRoutes.browser.kind === "signIn") {
 			return login(request, authRoutes.browser.signIn);
 		}
@@ -422,12 +465,16 @@ export const createMcpPages = ({
 
 export const createMcpApp = (config: McpAppConfig): McpRequestHandler => {
 	const pages = createMcpPages(config);
+	const serveApiDoor = createApiDoor(config);
 	const serveMcp = async (request: Request): Promise<Response> => {
 		const bearer = extractBearerToken(
 			request.headers.get("authorization") ?? undefined,
 		);
 		if (!bearer) return challenge(config, "unauthorized");
-		const verification = await config.verifier.verify(bearer);
+		const verification = await config.verifier.verify(
+			bearer,
+			mcpResource(config.origin),
+		);
 		if (!verification.ok)
 			return challenge(config, "invalid_token", verification.description);
 		return createMcpHandler(
@@ -436,8 +483,10 @@ export const createMcpApp = (config: McpAppConfig): McpRequestHandler => {
 			await config.authRoutes.isOperator(verification.principal.userId),
 		)(request);
 	};
-	return (request) => {
-		if (new URL(request.url).pathname === MCP_PATH) return serveMcp(request);
+	return withRequestLimit((request) => {
+		const { pathname } = new URL(request.url);
+		if (pathname === MCP_PATH) return serveMcp(request);
+		if (isApiDoorPath(pathname)) return serveApiDoor(request);
 		return pages(request);
-	};
+	});
 };
