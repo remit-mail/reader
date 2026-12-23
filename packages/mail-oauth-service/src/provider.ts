@@ -45,7 +45,7 @@ export interface AccountProvider {
 		listCalendars(token: string): Promise<RemoteCalendar[]>;
 		/**
 		 * An empty cursor reads the whole calendar. A date never comes before its
-		 * series.
+		 * series, so a series that didn't change can come along with it.
 		 *
 		 * A read with a cursor has only what changed. When a series came, went or
 		 * moved, its dates can belong elsewhere without a change of their own, and

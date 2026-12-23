@@ -321,9 +321,27 @@ describe("the dates of a series", () => {
 		});
 
 		assert.deepEqual(listed((await read(cursor)).parts), [
+			["series", "", "Present"],
 			["series", "2026-03-30T07:00:00Z", "Cancelled"],
 			["series", "2026-04-06T07:00:00Z", "Present"],
 		]);
+	});
+
+	it("brings a series that Google hides along with the date the person answered", async () => {
+		const { google, read } = await signedIn();
+		const invited = { ...WEEKLY, attendees: [{ email: PERSON }] };
+		await google.addEvent(HOME, { id: "series", ...invited }, { hidden: true });
+		const { cursor } = await read();
+		await google.changeEvent(HOME, "series_20260330T070000Z", {
+			attendees: [{ email: PERSON, responseStatus: "accepted" }],
+		});
+
+		for (const from of ["", cursor]) {
+			assert.deepEqual(listed((await read(from)).parts), [
+				["series", "", "Present"],
+				["series", "2026-03-30T07:00:00Z", "Present"],
+			]);
+		}
 	});
 
 	for (const timeZone of [AUCKLAND, "America/Los_Angeles", "UTC"]) {
@@ -492,32 +510,6 @@ describe("reading one part", () => {
 		}
 	});
 
-	it("never takes a date for its series when Google doesn't say which one it is", async () => {
-		const { readChanges } = googleCalendarReader(
-			async <T>() =>
-				({
-					items: [
-						{ id: "series", etag: '"1"', ...NOON },
-						{ id: "series_date", etag: '"2"', recurringEventId: "series" },
-					],
-					timeZone: "UTC",
-					nextSyncToken: "next",
-				}) as T,
-		);
-		const changes: RemoteChange[] = [];
-		for await (const change of readChanges("", PERSON, "")) {
-			changes.push(change);
-		}
-		assert.deepEqual(changes[1], {
-			kind: "Part",
-			part: {
-				at: { calendarId: PERSON, eventId: "series", recurrenceId: "" },
-				state: "Unreadable",
-				reason: "Error: a date of a series without its original start",
-			},
-		});
-	});
-
 	it("doesn't take a calendar that is gone for an event that is gone", async () => {
 		const { token, reader } = await signedIn();
 
@@ -582,5 +574,19 @@ describe("an invitation", () => {
 		] as const) {
 			assert.equal(await invitation(uid, recurrenceId), null);
 		}
+	});
+
+	it("counts as unreadable and not as absent when its date can't be read", async () => {
+		const { google, invitation } = await signedIn();
+		await google.addEvent(HOME, {
+			...THEIRS,
+			originalStartTime: { dateTime: "2026-03-02T12:00:00Z", timeZone: "BST" },
+		});
+
+		const found = await invitation(
+			"theirs@example.org",
+			"2026-03-02T12:00:00Z",
+		);
+		assert.equal(found?.state, "Unreadable");
 	});
 });

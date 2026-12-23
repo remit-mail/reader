@@ -1,4 +1,8 @@
-import { resolveTime, toOffsetIso, toUtcIso } from "@remit/calendar-service";
+import {
+	recurrenceSlotOf,
+	toOffsetIso,
+	toUtcIso,
+} from "@remit/calendar-service";
 import type {
 	AccountProvider,
 	PartAddress,
@@ -44,7 +48,6 @@ interface CalendarPage extends Page {
 		timeZone?: string;
 		accessRole: string;
 		selected?: boolean;
-		primary?: boolean;
 	}[];
 }
 
@@ -93,16 +96,14 @@ const recurrenceIdOf = (
 	{ calendarId, timeZone }: ReadFrom,
 ): string => {
 	const { icalData } = toICalendar({ originalStartTime }, calendarId);
-	const property = new ICAL.Component(ICAL.parse(icalData))
-		.getFirstSubcomponent("vevent")
-		?.getFirstProperty("recurrence-id");
-	const time = property?.getFirstValue();
-	if (!property || !(time instanceof ICAL.Time)) {
+	const event = new ICAL.Component(ICAL.parse(icalData)).getFirstSubcomponent(
+		"vevent",
+	);
+	const recurrenceId = event ? recurrenceSlotOf(event, timeZone) : "";
+	if (recurrenceId === "") {
 		throw new Error("a date of a series without its original start");
 	}
-	const zone = property.getParameter("tzid");
-	return resolveTime(time, typeof zone === "string" ? zone : "", timeZone)
-		.isoUtc;
+	return recurrenceId;
 };
 
 /**
@@ -218,20 +219,19 @@ export const googleCalendarReader = (
 		});
 
 		let nextCursor: string | undefined;
-		let pageToken: string | undefined;
-		do {
+		const list = pages<EventPage>(
+			token,
+			eventsOf(calendarId),
 			// Another parameter here makes every stored cursor useless.
-			const page = await call<EventPage>(token, {
-				path: eventsOf(calendarId),
-				query: {
-					...(cursor && { syncToken: cursor }),
-					...(pageToken && { pageToken }),
-				},
-			}).catch(unlessStatus(410, null));
-			if (page === null) {
+			cursor === "" ? {} : { syncToken: cursor },
+		);
+		const nextPage = () => list.next().catch(unlessStatus(410, null));
+		for (let next = await nextPage(); !next?.done; next = await nextPage()) {
+			if (next === null) {
 				yield { kind: "CursorExpired" };
 				return;
 			}
+			const page = next.value;
 			calendar.timeZone = page.timeZone;
 			for (const event of page.items) {
 				const seriesId = event.recurringEventId;
@@ -245,21 +245,19 @@ export const googleCalendarReader = (
 				}
 			}
 			nextCursor = page.nextSyncToken;
-			pageToken = page.nextPageToken;
-		} while (pageToken);
+		}
 
 		for (const { event, seriesId } of beforeTheirSeries) {
-			// The series didn't change, or it is somebody else's and isn't here.
-			const hasSeries =
-				present.get(seriesId) ??
-				(await call<ListedEvent>(token, {
+			if (!present.has(seriesId)) {
+				// The series didn't change, Google hides it, or the person hasn't got it.
+				const series = await call<ListedEvent>(token, {
 					path: [...eventsOf(calendarId), seriesId],
-				}).then(
-					({ status }) => status !== "cancelled",
-					unlessStatus(404, false),
-				));
-			present.set(seriesId, hasSeries);
-			yield changeOf(event, hasSeries ? seriesId : undefined);
+				}).catch(unlessStatus(404, null));
+				const isPresent = series !== null && series.status !== "cancelled";
+				present.set(seriesId, isPresent);
+				if (isPresent) yield changeOf(series);
+			}
+			yield changeOf(event, present.get(seriesId) ? seriesId : undefined);
 		}
 
 		if (nextCursor === undefined) throw new Error("Google gave no new cursor");
@@ -305,31 +303,21 @@ export const googleCalendarReader = (
 		return null;
 	};
 
-	const ownCalendarId = async (token: string): Promise<string> => {
-		for await (const { items } of pages<CalendarPage>(token, CALENDARS, {
-			showHidden: "true",
-		})) {
-			const own = items.find(({ primary }) => primary);
-			if (own) return own.id;
-		}
-		throw new Error("Google lists no calendar of the person's own");
-	};
-
 	const findInvitation = async (
 		token: string,
 		icalUid: string,
 		recurrenceId: string,
 	): Promise<RemotePart | UnreadablePart | null> => {
-		const calendar = { calendarId: await ownCalendarId(token), timeZone: "" };
+		// Its real id, because the translation needs that.
+		const { id: calendarId } = await call<{ id: string }>(token, {
+			path: [...CALENDARS, "primary"],
+		});
+		const calendar = { calendarId, timeZone: "" };
 		const events: ListedEvent[] = [];
-		for await (const page of pages<EventPage>(
-			token,
-			eventsOf(calendar.calendarId),
-			{
-				iCalUID: icalUid,
-				showHiddenInvitations: "true",
-			},
-		)) {
+		for await (const page of pages<EventPage>(token, eventsOf(calendarId), {
+			iCalUID: icalUid,
+			showHiddenInvitations: "true",
+		})) {
 			calendar.timeZone = page.timeZone;
 			events.push(...page.items);
 		}
@@ -338,14 +326,17 @@ export const googleCalendarReader = (
 		);
 		if (recurrenceId === "") return whole ? readEvent(whole, calendar) : null;
 		if (whole?.recurrence) {
-			const { calendarId } = calendar;
 			return readPart(token, { calendarId, eventId: whole.id, recurrenceId });
 		}
+		let unreadable: UnreadablePart | null = null;
 		for (const event of events) {
-			const { at } = await readEvent(event, calendar, event.recurringEventId);
-			if (at.recurrenceId === recurrenceId) return readEvent(event, calendar);
+			const date = await readEvent(event, calendar, event.recurringEventId);
+			if (date.state === "Unreadable") unreadable = date;
+			else if (date.at.recurrenceId === recurrenceId) {
+				return readEvent(event, calendar);
+			}
 		}
-		return null;
+		return unreadable;
 	};
 
 	return { listCalendars, readChanges, readPart, findInvitation };

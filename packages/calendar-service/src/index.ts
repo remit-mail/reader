@@ -107,6 +107,7 @@ export {
 	type RecordCalendarReplyOutcome,
 	type ReplyRevision,
 	recordCalendarReply,
+	recurrenceSlotOf,
 	replyOvertakes,
 } from "./reply.js";
 export {

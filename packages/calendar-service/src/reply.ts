@@ -85,7 +85,8 @@ const stampOf = (component: ICAL.Component): string => {
 	}
 };
 
-const recurrenceSlotOf = (
+/** Which date of its series a VEVENT is, as the store keeps it. Empty when it is no such date. */
+export const recurrenceSlotOf = (
 	component: ICAL.Component,
 	collectionTimezone: string,
 ): string => {
