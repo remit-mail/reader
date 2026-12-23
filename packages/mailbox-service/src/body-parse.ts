@@ -16,9 +16,9 @@ type FailureCode = QuarantineItem["failureCode"];
  * Recording the second as the first advances the cursor past mail that is
  * perfectly fine and never fetches it again.
  *
- * Only {@link parseMessageBody} constructs one, and its try block contains the
- * parse call and nothing else — so an instance of this type is proof that the
- * message, not the infrastructure, is what failed. Everything else propagates.
+ * Only {@link parseMessageBody} constructs one, and its catch covers reading the
+ * mail and nothing else — so an instance of this type is proof that the message,
+ * not the infrastructure, is what failed. Everything else propagates.
  */
 export class BodyParseError extends Error {
 	readonly failureCode: FailureCode;
@@ -121,18 +121,20 @@ export const parseMail = async (
 	return { ...parsed, text: parser.getTextContent().text };
 };
 
-/**
- * Parse a raw RFC822 body, distinguishing a message defect from everything
- * else. The try block is the parse call alone; nothing that touches storage,
- * the queue or the database may be moved inside it.
- *
- * A mail without plain text gets the text of its HTML.
- */
-export const parseMessageBody = async (body: Buffer): Promise<ParsedMail> => {
-	const parsed = await parseMail(body).catch((error: unknown) => {
-		throw new BodyParseError(error);
-	});
+/** A mail without plain text gets the text of its HTML. */
+const parseWithText = async (body: Buffer): Promise<ParsedMail> => {
+	const parsed = await parseMail(body);
 	const { html, text = "" } = parsed;
 	if (!html || text.trim() !== "") return parsed;
 	return { ...parsed, text: htmlToIndexedText(html), isTextFromHtml: true };
 };
+
+/**
+ * Parse a raw RFC822 body, distinguishing a message defect from everything
+ * else. The catch covers the parse and the text made of the HTML; nothing that
+ * touches storage, the queue or the database may be moved inside it.
+ */
+export const parseMessageBody = (body: Buffer): Promise<ParsedMail> =>
+	parseWithText(body).catch((error: unknown) => {
+		throw new BodyParseError(error);
+	});

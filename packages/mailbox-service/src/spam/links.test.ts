@@ -20,5 +20,7 @@ it("finds the links a browser shows, with the text it shows", () => {
 			html,
 		);
 	}
-	assert.deepEqual(linksOf(`<!-- ${link} -->`, ""), []);
+	for (const comment of [`<!-- ${link} -->`, `<!--!>${link}-->`]) {
+		assert.deepEqual(linksOf(comment, ""), [], comment);
+	}
 });

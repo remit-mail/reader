@@ -181,18 +181,18 @@ describe("recordCalendarReply", () => {
 		);
 	});
 
-	it("is not a reply when the part carries another method", async () => {
+	it("tells the reader's own invitation from somebody else's, and from a counter-proposal", async () => {
 		const { store } = await seeded(organized());
 
+		const answer = reply("ACCEPTED", "20260902T100000Z");
+		const invitation = answer.replace("METHOD:REPLY", "METHOD:REQUEST");
+		const counter = answer.replace("METHOD:REPLY", "METHOD:COUNTER");
+
+		assert.equal(await record(store, invitation), "OwnInvitation");
 		assert.equal(
-			await record(
-				store,
-				reply("ACCEPTED", "20260902T100000Z").replace(
-					"METHOD:REPLY",
-					"METHOD:REQUEST",
-				),
-			),
+			await record(store, invitation.replaceAll(ME, "bob@example.com")),
 			"NotAReply",
 		);
+		assert.equal(await record(store, counter), "NotAReply");
 	});
 });

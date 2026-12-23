@@ -26,7 +26,7 @@ export interface HtmlVisitor {
  * `<!-->`, `<![CDATA[` and `--!>`. The tokenizer reads another mark there, which it
  * ends where a browser does, and which is as long, so that every index holds.
  */
-const COMMENT_MARK = /<!(?=(?:---?)?>|\[CDATA\[)|--!(?=>)/gi;
+const COMMENT_MARK = /<!(?=(?:---?)?>|\[CDATA\[)|(?<!<!-?)--!(?=>)/gi;
 
 /**
  * Tells the visitor of every tag and text of a mail's HTML, in the order they

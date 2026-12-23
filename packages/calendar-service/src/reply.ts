@@ -49,6 +49,7 @@ export const replyOvertakes = (
 export type RecordCalendarReplyOutcome =
 	| "Recorded"
 	| "NotAReply"
+	| "OwnInvitation"
 	| "Unreadable"
 	| "NotOrganized"
 	| "Stale";
@@ -135,7 +136,8 @@ const targetsOf = async (
  * The write is local: the organizer's copy is the calendar row, and it goes
  * through the single write path so the guest's answer reaches the occurrence
  * index too. Nothing is sent back. A reply the reader does not organize, or
- * one older than the answer already held, changes nothing.
+ * one older than the answer already held, changes nothing. Neither does an
+ * invitation, which is told apart by whether the reader is its organizer.
  */
 export const recordCalendarReply = async (
 	store: ICalendarStore,
@@ -143,11 +145,16 @@ export const recordCalendarReply = async (
 ): Promise<RecordCalendarReplyOutcome> => {
 	const reply = await parseCalendar(input.icalData);
 	if (!reply.ok) return "Unreadable";
-	if (inviteMethodOf(reply.value.component) !== CalendarInviteMethod.Reply) {
-		return "NotAReply";
+	const self = selfAddressSet(input.selfAddresses);
+	const method = inviteMethodOf(reply.value.component);
+	if (method !== CalendarInviteMethod.Reply) {
+		// A guest's counter-proposal names the reader as the organizer too.
+		return method !== CalendarInviteMethod.Counter &&
+			self.has(organizerOf(reply.value.master))
+			? "OwnInvitation"
+			: "NotAReply";
 	}
 
-	const self = selfAddressSet(input.selfAddresses);
 	const collections = await store.repos.calendarCollection.listByAccountConfig(
 		input.accountConfigId,
 	);

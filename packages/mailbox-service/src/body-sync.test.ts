@@ -1067,6 +1067,27 @@ describe("mail-derived calendar suggestions", () => {
 		assert.match(row.icalData, /UID:invite-4711@example\.test/);
 	});
 
+	it("offers no card for the copy in Sent of the reader's own invitation", async () => {
+		const { store, account, imap } = world;
+		imap.addFolder("Sent");
+		const sent = await seedMailbox(store, account, "Sent", {
+			specialUse: "Sent",
+		});
+		const messageId = await arrive(
+			Buffer.from(
+				invitation()
+					.toString()
+					.replaceAll("organizer@example.test", "Me@Example.com"),
+			),
+			sent,
+		);
+
+		await read(bodySync({ calendar: true }), messageId, sent);
+
+		assert.ok((await messageRow(messageId)).bodyStorageKey);
+		assert.deepEqual(await suggestions(messageId), []);
+	});
+
 	it("reads a floating start in the collection's own zone", async () => {
 		await world.store.calendarCollection.create({
 			accountConfigId: world.account.accountConfigId,
