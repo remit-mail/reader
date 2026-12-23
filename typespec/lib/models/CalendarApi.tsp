@@ -52,7 +52,7 @@ model CreateCalendarInput {
   subscriptionUrl?: String2048;
 }
 
-@doc("Input for updating a calendar collection. The name, colour and timezone are the mutable overlay, and `subscriptionEnabled` turns a subscribed collection's refresh off and on. `urlSegment` is not among them, because it is the collection's identity and the path a client has bookmarked.")
+@doc("Input for updating a calendar collection. The name, colour and timezone are the mutable overlay, and `subscriptionEnabled` turns a `Subscribed` or `Connected` collection off and on. `urlSegment` is not among them, because it is the collection's identity and the path a client has bookmarked.")
 model UpdateCalendarInput is Update<CalendarCollection>;
 
 @doc("A calendar collection as the API returns it.")
@@ -88,10 +88,13 @@ model CalendarEventChange {
   kind: CalendarChangeKind;
   state: CalendarChangeState;
 
+  @doc("Whether the provider has the event. False when it never had it, or deleted it: dropping the change then takes the event off the calendar.")
+  atProvider: boolean;
+
   @doc("Why it didn't land, in words a person can read. Empty while it waits for the provider.")
   reason: String512;
 
-  @doc("The person's version, to show beside the provider's. Only on a single event.")
+  @doc("What the changed part becomes when the person keeps theirs: their changes on top of what the provider has now. The part is a single event, one date or a whole series, as `recurrenceId` says. Only when one event is read, so a list leaves it out. A delete has none.")
   icalData?: string;
 }
 
@@ -103,7 +106,7 @@ model OpenCalendarChange {
   @doc("SUMMARY of the event")
   summary: String512;
 
-  @doc("When the event starts, as an ISO 8601 date-time with zone offset.")
+  @doc("When the changed date starts, as an ISO 8601 date-time with zone offset. For a whole series its next date, or its last one when it is over.")
   start: String64;
 
   change: CalendarEventChange;
