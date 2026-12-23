@@ -231,15 +231,6 @@ describe("finding a stored mail in a folder", () => {
 				kind: "Unclear",
 			});
 		});
-
-		it("when it has no Date either, and was filed under another arrival day", async () => {
-			const mail = eml({ Date: "" });
-			imap.deliver("Archive", mail, { internalDate: new Date(0) });
-
-			assert.deepEqual(await find(mail, { stored: true }), {
-				kind: "Unclear",
-			});
-		});
 	});
 
 	it("does not say absent when a mail with the Message-ID and no Date arrived on another day", async () => {
