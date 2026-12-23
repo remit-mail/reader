@@ -35,7 +35,8 @@ export function $onValidate(program) {
 		}
 
 		const effect =
-			getToolEffect(program, operation) ?? (verb === "get" ? "Read" : "Destroy");
+			getToolEffect(program, operation) ??
+			(verb === "get" ? "Read" : "Destroy");
 		if (scope === "mail:read" && effect !== "Read") {
 			refuse("changes something, so the permission mail:read can't allow it.");
 		}

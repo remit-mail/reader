@@ -42,7 +42,7 @@ namespace RemitApi {
 
   @route("/me")
   namespace MeOperations {
-    @doc("Request full erasure of the current user's account and all associated data")
+    @doc("Request full erasure of the current user's account and all associated data.")
     @extension("x-amazon-apigateway-integration", APIGatewayIntegration)
     @extension("x-remit-scope", "account")
     @notTool("Deleting yourself proves who you are, so it stays on the screen.")
@@ -81,7 +81,7 @@ namespace RemitApi {
       | NotFoundError
       | UnauthorizedError;
 
-    @doc("List every message sync could not read, and every warning about sync, over all mail accounts of the current user (issue #72). Backs the quarantine section in settings. Unpaginated: the list is small by design, and an entry is a defect waiting to be reported rather than a page of mail.")
+    @doc("List every message sync could not read, and every warning about sync, over all mail accounts. Backs the quarantine section in settings (issue #72). Unpaginated: the list is small by design, and an entry is a defect waiting to be reported rather than a page of mail.")
     @extension("x-amazon-apigateway-integration", APIGatewayIntegration)
     @extension("x-remit-scope", "mail:read")
     @commandName("warnings")
@@ -182,7 +182,7 @@ namespace RemitApi {
       | ForbiddenError
       | ConflictError;
 
-    @doc("Remove the operator value and fall back to deployment configuration. Operator-only.")
+    @doc("Remove the classification default an operator set, and fall back to the deployment configuration. Operator-only.")
     @extension("x-amazon-apigateway-integration", APIGatewayIntegration)
     @extension("x-remit-scope", "operator")
     @commandName("server classification clear")
@@ -770,8 +770,7 @@ namespace RemitApi {
       | UnauthorizedError;
 
     @doc("""
-      Mint the calendar's feed address, or replace the one it has, and answer
-      with the token in the clear. Idempotent in address rather than in value:
+      Make a secret address for a calendar, or replace the one it has, and answer with its token in the clear. Idempotent in address rather than in value:
       one calendar holds one token, so a second call rotates — the previous
       URL stops resolving, which is how a subscription handed to the wrong
       person is taken back.
@@ -1193,7 +1192,7 @@ namespace RemitApi {
 
   @route("/accounts/{accountId}/trash")
   namespace TrashOperations {
-    @doc("Permanently delete all messages in the Trash mailbox")
+    @doc("Erase all messages in the Trash folder for good.")
     @extension("x-amazon-apigateway-integration", APIGatewayIntegration)
     @extension("x-remit-scope", "mail:actions")
     @toolEffect(ToolEffect.Destroy)
@@ -1225,7 +1224,7 @@ namespace RemitApi {
       | ForbiddenError
       | UnauthorizedError;
 
-    @doc("Get the current sync status for an account, including per-mailbox progress computed from watermarks. Read-only — does not write or contend with the mailbox sync lock (RFC 023).")
+    @doc("Get the sync status of an account, with the progress of each folder. The progress is computed from watermarks. Read-only — does not write or contend with the mailbox sync lock (RFC 023).")
     @extension("x-amazon-apigateway-integration", APIGatewayIntegration)
     @extension("x-remit-scope", "account")
     @commandName("sync status")
@@ -1243,7 +1242,7 @@ namespace RemitApi {
 
   @route("/accounts")
   namespace AccountOperations {
-    @doc("Create a new email account")
+    @doc("Add a mail account.")
     @extension("x-amazon-apigateway-integration", APIGatewayIntegration)
     @extension("x-remit-scope", "account")
     @toolEffect(ToolEffect.Change)
@@ -1254,7 +1253,7 @@ namespace RemitApi {
       | ConflictError
       | UnauthorizedError;
 
-    @doc("Test IMAP/SMTP connection without saving")
+    @doc("Test IMAP/SMTP connection without saving.")
     @extension("x-amazon-apigateway-integration", APIGatewayIntegration)
     @extension("x-remit-scope", "account")
     @toolEffect(ToolEffect.Read)
@@ -1286,7 +1285,7 @@ namespace RemitApi {
 
   @route("/accounts/oauth/microsoft")
   namespace MicrosoftOAuthOperations {
-    @doc("Start Microsoft OAuth2 authorization flow")
+    @doc("Start Microsoft OAuth2 authorization flow.")
     @extension("x-amazon-apigateway-integration", APIGatewayIntegration)
     @extension("x-remit-scope", "account")
     @notTool("Signing in at Microsoft proves who you are, so it stays on the screen.")
@@ -1321,7 +1320,7 @@ namespace RemitApi {
 
   @route("/accounts/{accountId}")
   namespace AccountDetailOperations {
-    @doc("Update an existing account")
+    @doc("Update an existing account.")
     @extension("x-amazon-apigateway-integration", APIGatewayIntegration)
     @extension("x-remit-scope", "account")
     @toolEffect(ToolEffect.Change)
@@ -1332,7 +1331,7 @@ namespace RemitApi {
       | ForbiddenError
       | UnauthorizedError;
 
-    @doc("Delete an account and all associated data")
+    @doc("Delete an account and all associated data.")
     @extension("x-amazon-apigateway-integration", APIGatewayIntegration)
     @extension("x-remit-scope", "account")
     @toolEffect(ToolEffect.Destroy)
@@ -1589,7 +1588,7 @@ namespace RemitApi {
       | ForbiddenError
       | UnauthorizedError;
 
-    @doc("List the drafts of all accounts, and the mail that is waiting, sent or failed")
+    @doc("List the drafts of all accounts, and the mail that is waiting, sent or failed.")
     @extension("x-amazon-apigateway-integration", APIGatewayIntegration)
     @extension("x-remit-scope", "mail:read")
     @commandColumns("outboxMessageId", "status", "toAddresses", "subject")
@@ -1603,7 +1602,7 @@ namespace RemitApi {
 
   @route("/outbox/{outboxMessageId}")
   namespace OutboxDetailOperations {
-    @doc("Get an outbox message by ID")
+    @doc("Get one draft, or one mail that is waiting, sent or failed.")
     @extension("x-amazon-apigateway-integration", APIGatewayIntegration)
     @extension("x-remit-scope", "mail:read")
     @get
@@ -1612,7 +1611,7 @@ namespace RemitApi {
       | NotFoundError
       | UnauthorizedError;
 
-    @doc("Update a draft outbox message")
+    @doc("Update a draft outbox message.")
     @extension("x-amazon-apigateway-integration", APIGatewayIntegration)
     @extension("x-remit-scope", "mail:send")
     @commandName("drafts update")
@@ -1627,7 +1626,7 @@ namespace RemitApi {
       | ForbiddenError
       | UnauthorizedError;
 
-    @doc("Delete a draft or failed outbox message")
+    @doc("Delete a draft or failed outbox message.")
     @extension("x-amazon-apigateway-integration", APIGatewayIntegration)
     @extension("x-remit-scope", "mail:send")
     @commandName("drafts delete")
@@ -1652,7 +1651,7 @@ namespace RemitApi {
       | ForbiddenError
       | UnauthorizedError;
 
-    @doc("Reserve room on a draft for a file, and get somewhere to put it")
+    @doc("Reserve room on a draft for a file, and get somewhere to put it.")
     @extension("x-amazon-apigateway-integration", APIGatewayIntegration)
     @extension("x-remit-scope", "mail:send")
     @commandName("attachments reserve")
@@ -1670,7 +1669,7 @@ namespace RemitApi {
 
   @route("/outbox/{outboxMessageId}/attachments/{outboxAttachmentId}")
   namespace OutboxAttachmentOperations {
-    @doc("Renew a pending file reservation and upload URL using its stored metadata")
+    @doc("Renew a pending file reservation and upload URL using its stored metadata.")
     @extension("x-amazon-apigateway-integration", APIGatewayIntegration)
     @extension("x-remit-scope", "mail:send")
     @notTool("Only the app in a browser keeps an upload open long enough to renew it.")
@@ -1687,7 +1686,7 @@ namespace RemitApi {
       | ForbiddenError
       | UnauthorizedError;
 
-    @doc("Confirm an uploaded file against the object storage now holds")
+    @doc("Confirm that the file for an attachment is uploaded, by checking what storage holds.")
     @extension("x-amazon-apigateway-integration", APIGatewayIntegration)
     @extension("x-remit-scope", "mail:send")
     @toolEffect(ToolEffect.Change)
@@ -1705,7 +1704,7 @@ namespace RemitApi {
 
   @route("/addresses")
   namespace AddressOperations {
-    @doc("Search the known senders and recipients by name or address")
+    @doc("Search the known senders and recipients by name or address.")
     @extension("x-amazon-apigateway-integration", APIGatewayIntegration)
     @extension("x-remit-scope", "mail:read")
     @commandName("senders search")
@@ -1809,7 +1808,7 @@ namespace RemitApi {
 
   @route("/accounts/{accountId}/messages")
   namespace AccountMessageOperations {
-    @doc("Check up to 10 messages again for spam and for their category, and answer once they are done (RFC 041). Sets a category only on mail that is still uncategorized, and never labels a message the owner marked Not spam. Writes verdicts and labels; with `move` it also applies placement. The call succeeds when some messages fail: each lands in `successful` or `failed`.")
+    @doc("Check up to 10 messages again for spam and for their category, and answer once they are done. The category classifier and the spam service judge them (RFC 041). Sets a category only on mail that is still uncategorized, and never labels a message the owner marked Not spam. Writes verdicts and labels; with `move` it also applies placement. The call succeeds when some messages fail: each lands in `successful` or `failed`.")
     @extension("x-amazon-apigateway-integration", APIGatewayIntegration)
     @extension("x-remit-scope", "mail:rules")
     @commandName("spam check")
@@ -1826,7 +1825,7 @@ namespace RemitApi {
 
   @route("/messages")
   namespace MessageBulkOperations {
-    @doc("Mark messages read or unread, and star or unstar them")
+    @doc("Mark messages read or unread, and star or unstar them.")
     @extension("x-amazon-apigateway-integration", APIGatewayIntegration)
     @extension("x-remit-scope", "mail:actions")
     @commandName("mark")
@@ -1839,7 +1838,7 @@ namespace RemitApi {
       | ForbiddenError
       | UnauthorizedError;
 
-    @doc("Move messages to Trash, or erase them when `permanent` is true")
+    @doc("Move messages to Trash, or erase them when `permanent` is true.")
     @extension("x-amazon-apigateway-integration", APIGatewayIntegration)
     @extension("x-remit-scope", "mail:actions")
     @toolEffect(ToolEffect.Destroy)
@@ -1866,7 +1865,7 @@ namespace RemitApi {
       | ForbiddenError
       | UnauthorizedError;
 
-    @doc("Copy messages to a destination mailbox")
+    @doc("Copy messages to a destination mailbox.")
     @extension("x-amazon-apigateway-integration", APIGatewayIntegration)
     @extension("x-remit-scope", "mail:rules")
     @notTool("No screen offers copying mail.")
@@ -1893,7 +1892,7 @@ namespace RemitApi {
       | ForbiddenError
       | UnauthorizedError;
 
-    @doc("Report messages as spam: block the sender (Address.flags.blocked) and move each message to the account's Junk folder. Skips the block (but still moves the message) when the sender is the account's own address. One call replaces composing the old separate `Block` and `Mark spam` actions — a single user intent, a single failure story. The sender block is written first and does not wait on the move; a failed move never rolls it back. Idempotent under a repeated call.")
+    @doc("Report messages as spam: block the sender and move each message to the account's Junk folder. The block is `Address.flags.blocked`. Skips the block (but still moves the message) when the sender is the account's own address. One call replaces composing the old separate `Block` and `Mark spam` actions — a single user intent, a single failure story. The sender block is written first and does not wait on the move; a failed move never rolls it back. Idempotent under a repeated call.")
     @extension("x-amazon-apigateway-integration", APIGatewayIntegration)
     @extension("x-remit-scope", "mail:actions")
     @commandName("spam report")
@@ -1906,7 +1905,7 @@ namespace RemitApi {
       | ForbiddenError
       | UnauthorizedError;
 
-    @doc("Undo a spam report: clear the sender's `blocked` flag (never promotes to trusted/wellknown) and move each message back to `Message.originalMailboxId`. A message in Junk with no `spamReport` and no `originalMailboxId` is Remit's own Junk verdict: it moves to the Inbox and the sender gets `neverSpam`. A message whose move is still in flight waits for it to settle, then fails with \"has not settled yet\". Idempotent under a repeated call. Each message is processed independently and concurrently, so the request's total wait is bounded by one message's settle timeout rather than accumulating across the batch.")
+    @doc("Undo a spam report: unblock the sender and move each message back to the folder it came from. It clears the sender's `blocked` flag (never promotes to trusted/wellknown) and reads the folder from `Message.originalMailboxId`. A message in Junk with no `spamReport` and no `originalMailboxId` is Remit's own Junk verdict: it moves to the Inbox and the sender gets `neverSpam`. A message whose move is still in flight waits for it to settle, then fails with \"has not settled yet\". Idempotent under a repeated call. Each message is processed independently and concurrently, so the request's total wait is bounded by one message's settle timeout rather than accumulating across the batch.")
     @extension("x-amazon-apigateway-integration", APIGatewayIntegration)
     @extension("x-remit-scope", "mail:actions")
     @commandName("spam undo")

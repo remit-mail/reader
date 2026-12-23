@@ -10,6 +10,10 @@ taking shape, so this is a stub — expect it to grow.
   intent.
 - The API and the database schema are generated from TypeSpec in `typespec/`.
   Change the `.tsp` source and regenerate; do not hand-edit generated output.
+- Every operation in `typespec/main.tsp` needs a `@doc` and the permission it
+  asks for in `x-remit-scope`; the build fails without them. Its first sentence
+  is the help of a command. Mark a change with `@toolEffect`: `Destroy` when it
+  can erase something for good or send mail, because that asks first.
 - CI runs build, type-check, and unit tests. Keep them green. A pull request
   touching only prose skips the suites that need an install; the jobs show as
   skipped and `gate` still has to pass. Touch one file outside `docs/` or a
