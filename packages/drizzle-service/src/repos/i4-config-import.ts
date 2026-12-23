@@ -18,6 +18,8 @@ import {
 	holdsRef,
 	isRef,
 	isRunning,
+	QUESTIONED,
+	RUNNING,
 	stopWith,
 	swapRefs,
 } from "./config-import-refs.js";
@@ -87,12 +89,7 @@ export class ConfigImportRepo implements IConfigImportRepository {
 			this.db
 				.update(configImportTable)
 				.set(stopWith([]))
-				.where(
-					and(
-						ofConfig,
-						eq(configImportTable.state, ConfigImportState.Questioned),
-					),
-				),
+				.where(and(ofConfig, eq(configImportTable.completedAt, QUESTIONED))),
 			this.db
 				.insert(configImportTable)
 				.select(
@@ -102,11 +99,11 @@ export class ConfigImportRepo implements IConfigImportRepository {
 							importId,
 							accountConfigId: input.accountConfigId,
 							schemaVersion: input.schemaVersion,
-							state: ConfigImportState.Running,
+							state: ConfigImportState.Complete,
 							document: input.document,
 							unresolvedRefs: [],
 							createdAt: now,
-							completedAt: 0,
+							completedAt: RUNNING,
 							updatedAt: now,
 						},
 						notExists(
@@ -120,7 +117,7 @@ export class ConfigImportRepo implements IConfigImportRepository {
 				.returning(),
 			this.db
 				.update(configImportTable)
-				.set({ state: ConfigImportState.Questioned, updatedAt: now })
+				.set({ completedAt: QUESTIONED, updatedAt: now })
 				.where(
 					and(ofConfig, isRunning, ne(configImportTable.importId, importId)),
 				),
@@ -131,7 +128,7 @@ export class ConfigImportRepo implements IConfigImportRepository {
 	async keepRunning(importId: string): Promise<void> {
 		const rows = await this.db
 			.update(configImportTable)
-			.set({ state: ConfigImportState.Running, updatedAt: Date.now() })
+			.set({ completedAt: RUNNING, updatedAt: Date.now() })
 			.where(and(eq(configImportTable.importId, importId), isRunning))
 			.returning({ importId: configImportTable.importId });
 		if (rows.length === 0) throw new ImportTakenOverError();
@@ -185,7 +182,7 @@ export class ConfigImportRepo implements IConfigImportRepository {
 			.where(
 				and(
 					eq(configImportTable.accountConfigId, accountConfigId),
-					ne(configImportTable.state, ConfigImportState.Complete),
+					eq(configImportTable.state, ConfigImportState.Pending),
 				),
 			)
 			.orderBy(desc(configImportTable.createdAt));

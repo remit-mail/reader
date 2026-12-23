@@ -10,10 +10,12 @@ export type PendingConfigImportRefs = Pick<
 >;
 
 /**
+ * An import is Pending while it holds a reference and Complete once it holds
+ * none, also while it still writes. A filter's reference changes only together
+ * with the filter, through `IFilterRepository`.
+ *
  * An import runs from `start` to `end`, and a configuration has at most one that
- * runs. After that it is Pending while it holds a reference and Complete once it
- * holds none. A filter's reference changes only together with the filter,
- * through `IFilterRepository`.
+ * runs.
  *
  * Nothing can tell an import that was cut off from a slow one, so a refused
  * `start` asks: it marks the running import, and the next `keepRunning` of that
@@ -36,7 +38,7 @@ export interface IConfigImportRepository {
 	get(importId: string): Promise<ConfigImportItem>;
 	/** Newest first, so the caller reads the import a person just ran. */
 	listByAccountConfig(accountConfigId: string): Promise<ConfigImportItem[]>;
-	/** What the unfinished imports still wait for, newest first, without their documents. */
+	/** What the pending imports still wait for, newest first, without their documents. */
 	listPendingRefs(accountConfigId: string): Promise<PendingConfigImportRefs[]>;
 	/** Writes nothing when the import no longer holds `ref`. */
 	replaceRef(

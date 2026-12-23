@@ -17,6 +17,7 @@ import { composeSettingName } from "@remit/data-ports/account-settings";
 import {
 	AccountSettingName,
 	ConfigImportRefKind,
+	ConfigImportState,
 	FilterDisabledReason,
 	FilterState,
 } from "@remit/domain-enums";
@@ -101,7 +102,7 @@ export const bindImportedFolders = async (
 
 	const imports = (
 		await repositories.configImport.listByAccountConfig(accountConfigId)
-	).filter((row) => row.unresolvedRefs.length > 0);
+	).filter((row) => row.state === ConfigImportState.Pending);
 	if (imports.length === 0) return result;
 
 	const mailboxes = await repositories.mailbox.listAllByAccount(accountId);
@@ -358,9 +359,9 @@ export const pendingImportOf = (
 	imports: readonly ConfigImportItem[],
 ): { importId: string; folderPaths: string[] } | undefined => {
 	const pending = imports
-		.filter((row) => row.unresolvedRefs.length > 0)
+		.filter((row) => row.state === ConfigImportState.Pending)
 		.sort((a, b) => b.createdAt - a.createdAt)[0];
-	if (!pending) return undefined;
+	if (!pending || pending.unresolvedRefs.length === 0) return undefined;
 	return {
 		importId: pending.importId,
 		folderPaths: [

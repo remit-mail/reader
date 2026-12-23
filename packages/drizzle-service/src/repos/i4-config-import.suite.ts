@@ -114,18 +114,27 @@ export const configImportRepoSuite = (open: OpenTestStores): void => {
 			const accountConfigId = randomId();
 			const cutOff = await started(accountConfigId);
 			await filterIn(accountConfigId, cutOff);
-			assert.equal((await imports.get(cutOff)).state, "Running");
 
 			assert.equal(await start(accountConfigId), null);
 			const next = await started(accountConfigId);
 
-			const left = await imports.get(cutOff);
-			assert.equal(left.state, ConfigImportState.Pending);
-			assert.deepEqual(
-				left.unresolvedRefs.map((ref) => ref.folderPath),
-				["Bookings"],
-			);
-			assert.equal((await imports.get(next)).state, "Running");
+			assert.equal(await start(accountConfigId), null);
+			await imports.keepRunning(next);
+			assert.equal((await imports.get(cutOff)).completedAt, 0);
+		});
+
+		test("keeps what a running import waits for where every server reads it", async () => {
+			const accountConfigId = randomId();
+			const awaited = async () => {
+				const [row] = await imports.listPendingRefs(accountConfigId);
+				return row?.unresolvedRefs.map((ref) => ref.folderPath);
+			};
+			await filterIn(accountConfigId, await started(accountConfigId));
+			assert.deepEqual(await awaited(), ["Bookings"]);
+			assert.equal(await start(accountConfigId), null);
+			assert.deepEqual(await awaited(), ["Bookings"]);
+			await started(accountConfigId);
+			assert.deepEqual(await awaited(), ["Bookings"]);
 		});
 
 		test("creates nothing more for an import that was taken over", async () => {
@@ -155,8 +164,8 @@ export const configImportRepoSuite = (open: OpenTestStores): void => {
 				await accounts.listAllByAccountConfig(accountConfigId),
 				[],
 			);
-			assert.equal((await imports.get(late)).state, "Complete");
-			assert.equal((await imports.get(next)).state, "Running");
+			assert.deepEqual((await imports.get(late)).unresolvedRefs, []);
+			await imports.keepRunning(next);
 		});
 
 		test("creates the same row for a running import as without one", async () => {

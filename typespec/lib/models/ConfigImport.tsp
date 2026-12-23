@@ -74,7 +74,7 @@ model ConfigImport {
   @visibility(Lifecycle.Read)
   schemaVersion: int32;
 
-  @doc("Whether the import still writes, and whether every folder reference has been bound")
+  @doc("Whether every folder reference has been bound")
   @visibility(Lifecycle.Read)
   state: ConfigImportState = ConfigImportState.Pending;
 
@@ -91,7 +91,14 @@ model ConfigImport {
   @createdAt
   createdAt: int64;
 
-  @doc("Epoch millis when the last folder reference was bound; `0` while the import is still Pending")
+  @doc("""
+    Epoch millis when the last folder reference was bound; `0` while the import
+    is still Pending. Below zero while the import still writes: `-1`, or `-2`
+    once a second import was refused since its last write. A configuration has
+    at most one import that writes. The mark is here and not in `state`, because
+    every reader of `state` has to find the references of an import that was
+    cut off, also a server from before the mark.
+    """)
   @visibility(Lifecycle.Read)
   completedAt: int64 = 0;
 
