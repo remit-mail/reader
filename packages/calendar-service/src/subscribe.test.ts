@@ -199,13 +199,18 @@ describe("fetchCalendarFeed", () => {
 		assert.deepEqual(fetched, {
 			ok: false,
 			reason: "the feed is larger than 10 MB",
+			maxMegabytes: "10",
 		});
 		assert.equal(cancelled, true);
 		assert.ok(pulled <= 12, `read ${pulled} MB of a feed capped at 10`);
 	});
 
 	it("takes the largest feed the host says", async () => {
-		const reason = "the feed is larger than 0.5 MB";
+		const refused = {
+			ok: false,
+			reason: "the feed is larger than 0.5 MB",
+			maxMegabytes: "0.5",
+		};
 		const read = (length: number, headers?: HeadersInit) =>
 			fetchCalendarFeed(
 				SECRET_URL,
@@ -214,11 +219,8 @@ describe("fetchCalendarFeed", () => {
 			);
 
 		assert.equal((await read(512 * 1024)).ok, true);
-		assert.deepEqual(await read(512 * 1024 + 1), { ok: false, reason });
-		assert.deepEqual(await read(1, { "content-length": "600000" }), {
-			ok: false,
-			reason,
-		});
+		assert.deepEqual(await read(512 * 1024 + 1), refused);
+		assert.deepEqual(await read(1, { "content-length": "600000" }), refused);
 	});
 
 	it("refuses a feed larger than it will store", async () => {
@@ -232,6 +234,7 @@ describe("fetchCalendarFeed", () => {
 		assert.deepEqual(fetched, {
 			ok: false,
 			reason: "the feed is larger than 10 MB",
+			maxMegabytes: "10",
 		});
 	});
 });
@@ -832,6 +835,30 @@ describe("refreshCalendarSubscription on a feed it read before", () => {
 		);
 		assert.deepEqual(await refresh(REFUSED), SKIPPED);
 		assert.equal((await stored()).subscriptionError, missing);
+	});
+
+	it("states the limit when the feed grew too large, and still skips the old feed after that", async () => {
+		const { store, refresh, stored } = await subscribedTo(GOOGLE_FEED);
+		const before = await stored();
+
+		const refused = await refreshCalendarSubscription(
+			store,
+			before,
+			3_000,
+			answering(GOOGLE_FEED.padEnd(150_000)),
+			0.1 * 1024 * 1024,
+		);
+
+		assert.deepEqual(refused, {
+			ok: false,
+			reason: "the feed is larger than 0.1 MB",
+			maxMegabytes: "0.1",
+		});
+		const after = await stored();
+		assert.equal(after.subscriptionError, "the feed is larger than 0.1 MB");
+		assert.equal(after.syncSequence, before.syncSequence);
+		assert.deepEqual(await refresh(GOOGLE_FEED), SKIPPED);
+		assert.equal((await stored()).subscriptionError, "");
 	});
 
 	it("goes on after the refused events when they took all the work, and gets to the end", async () => {
