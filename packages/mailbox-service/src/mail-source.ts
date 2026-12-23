@@ -69,12 +69,13 @@ const readText = (part: TextPart): TextPart => {
 	});
 };
 
-/** The start of a text up to the end of a line or a word, when it has one. */
+/** The start of a text up to the end of a line, a word or a whole character. */
 const stretchOf = (text: string, at: number): string => {
 	const stretch = text.slice(at, at + TEXT_HELD);
 	if (at + TEXT_HELD >= text.length) return stretch;
 	const end = stretch.lastIndexOf("\n") + 1 || stretch.lastIndexOf(" ") + 1;
-	return end === 0 ? stretch : stretch.slice(0, end);
+	if (end > 0) return stretch.slice(0, end);
+	return stretch.isWellFormed() ? stretch : stretch.slice(0, -1);
 };
 
 /**
