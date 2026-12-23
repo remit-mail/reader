@@ -746,6 +746,8 @@ export type UpdateOutboxMessageInput = Partial<
 	lastError?: string | null | undefined;
 	/** `null` removes the stored one. */
 	lastSmtpCode?: number | null | undefined;
+	/** `null` removes the stored one. */
+	missingOriginalId?: string | null | undefined;
 };
 
 export type CreateThreadMessageInput = Omit<
