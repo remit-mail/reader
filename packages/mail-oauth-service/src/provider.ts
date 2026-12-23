@@ -15,7 +15,7 @@ export interface AccountProvider {
 	outsideClassificationNeedsConsent: boolean;
 	signIn: {
 		authorizationUrl(request: SignInRequest): string;
-		/** Takes the services, because Microsoft gives one token per service. */
+		/** Takes the services, because a provider can give one token per service. */
 		redeem(
 			code: string,
 			services: readonly AccountServiceName[],
@@ -72,7 +72,7 @@ export interface SignInRequest {
 
 /** What the person gave, which can be less than what was asked. */
 export interface SignInGrant {
-	/** The provider's own id of the account, for `Account.providerAccountId`. Empty for Microsoft. */
+	/** The provider's own id of the account, for `Account.providerAccountId`. Empty when it gives none. */
 	providerAccountId: string;
 	email: string;
 	/** Absent when the provider sent none. */
@@ -87,6 +87,8 @@ export interface AccessToken {
 	expiresAt: number;
 	/** Present when the provider replaced the refresh token. The caller stores it. */
 	refreshToken?: string;
+	/** What this token covers, written as in `Account.grantedScopes`. */
+	grantedScopes: string[];
 }
 
 export interface ServerAddress {

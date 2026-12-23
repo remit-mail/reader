@@ -38,7 +38,7 @@ const config: ApiConfig = {
 	corsAllowedOrigins: [],
 	publicOrigin: ORIGIN,
 	contentDeliveryDomain: ORIGIN,
-	msOAuth: { mode: "Disabled" },
+	providers: async () => [],
 	selfUpdate: "Disabled",
 	updateControlDir: "/tmp/unused",
 	commit: "test",

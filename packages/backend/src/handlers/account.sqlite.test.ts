@@ -26,7 +26,7 @@ import {
 	createShippedSqliteDb,
 	sharedDatabases,
 } from "@remit/drizzle-service/test-sqlite";
-import { MICROSOFT_SERVICE_SCOPES } from "@remit/mail-oauth-service";
+import { MICROSOFT_SERVICE_SCOPES } from "@remit/provider-microsoft";
 import {
 	createSecretsService,
 	deserializeEncryptedPayload,

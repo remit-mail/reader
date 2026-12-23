@@ -8,11 +8,27 @@ import type {
 	AccountService as AccountServiceName,
 } from "@remit/api-openapi-types";
 import { deriveAccountConfigId } from "@remit/data-ports/id";
-import { AccountService } from "@remit/domain-enums";
-import { MICROSOFT_SERVICE_SCOPES } from "@remit/mail-oauth-service";
+import {
+	AccountAuthType,
+	AccountService,
+	ConnectionState,
+} from "@remit/domain-enums";
+import {
+	createAccessTokenService,
+	type ProviderList,
+} from "@remit/mail-oauth-service";
+import {
+	encryptRefreshToken,
+	resolveConnectionCredentials,
+} from "@remit/mailbox-service";
+import {
+	MICROSOFT_SERVICE_SCOPES,
+	microsoftProvider,
+} from "@remit/provider-microsoft";
 import type { APIGatewayProxyEvent, APIGatewayProxyResult } from "aws-lambda";
 import { telemetryHandler } from "../api-fixture.js";
 import { testApiConfig } from "../config/test-config.js";
+import { signState } from "../oauth-state.js";
 import { _resetForTest, type RemitClient } from "../service/data-client.js";
 import { createCalendarSqliteClient } from "./calendar-sqlite-fixture.js";
 
@@ -31,6 +47,8 @@ let cleanup: () => void;
 let tokenEndpoint: Server;
 let withheld: Set<string>;
 let redemptions: string[][];
+let presented: (string | null)[];
+let providers: ProviderList;
 
 const jwt = (claims: Record<string, unknown>): string =>
 	[
@@ -50,6 +68,7 @@ const startTokenEndpoint = async (): Promise<string> => {
 		const form = new URLSearchParams(await readBody(request));
 		const requested = (form.get("scope") ?? "").split(" ").filter(Boolean);
 		redemptions.push(requested);
+		presented.push(form.get("refresh_token"));
 		const granted = requested.filter((scope) => !withheld.has(scope));
 		const resourceScopes = granted.filter((scope) => scope.includes("://"));
 		if (resourceScopes.length === 0) {
@@ -137,6 +156,10 @@ const consent = async (
 	const authorizationUrl = await startConsent(sub, services);
 	const state = authorizationUrl.searchParams.get("state");
 	assert.ok(state, "the authorization URL carries the signed state");
+	return comeBack(sub, state);
+};
+
+const comeBack = async (sub: string, state: string): Promise<string> => {
 	const response = await request(
 		sub,
 		"GET",
@@ -172,6 +195,17 @@ before(async () => {
 	process.env.AWS_REGION = "eu-west-1";
 	process.env.AWS_ACCESS_KEY_ID = "test";
 	process.env.AWS_SECRET_ACCESS_KEY = "test";
+	providers = async () => [
+		microsoftProvider({
+			client: {
+				clientId: "consent-test-client-id",
+				clientSecret: CLIENT_SECRET,
+				redirectUri: `${WEB_ORIGIN}/accounts/oauth/microsoft/callback`,
+				services: Object.values(AccountService),
+			},
+			overrides: { tokenEndpoint: tokenEndpointUrl },
+		}),
+	];
 	({ client, cleanup } = await createCalendarSqliteClient());
 	handler = telemetryHandler(
 		client,
@@ -183,15 +217,7 @@ before(async () => {
 				contentSigningSecret: "a-signing-secret-of-at-least-32-characters",
 			},
 			corsAllowedOrigins: [WEB_ORIGIN],
-			msOAuth: {
-				mode: "Enabled",
-				redirectUri: `${WEB_ORIGIN}/accounts/oauth/microsoft/callback`,
-				overrides: { tokenEndpoint: tokenEndpointUrl },
-				credentials: async () => ({
-					clientId: "consent-test-client-id",
-					clientSecret: CLIENT_SECRET,
-				}),
-			},
+			providers,
 		}),
 	);
 });
@@ -199,6 +225,7 @@ before(async () => {
 beforeEach(() => {
 	withheld = new Set();
 	redemptions = [];
+	presented = [];
 });
 
 after(async () => {
@@ -344,5 +371,141 @@ describe("the Microsoft consent for the services an account syncs", () => {
 			(JSON.parse(both.body) as AccountResponse).syncedServices,
 			[AccountService.Mail, AccountService.Calendar],
 		);
+	});
+});
+
+describe("an account that signed in with Microsoft before the provider list", () => {
+	const REDEEMED_BOTH = [MAIL_SCOPES, CALENDAR_SCOPES];
+
+	/** The columns the callback wrote at af64f1ef, and none that came later. */
+	const signedInBefore = async (sub: string) =>
+		client.account.create({
+			accountConfigId: deriveAccountConfigId(sub),
+			email: "Person@example.com",
+			username: "Person@example.com",
+			authType: AccountAuthType.OauthMicrosoft,
+			syncedServices: [AccountService.Mail, AccountService.Calendar],
+			grantedScopes: [...MAIL_SCOPES, ...CALENDAR_SCOPES],
+			oauthRefreshTokenHash: await encryptRefreshToken(
+				"token-from-before",
+				client.secrets,
+			),
+			oauthTokenUpdatedAt: 1,
+			imapHost: "outlook.office365.com",
+			imapPort: 993,
+			imapTls: true,
+			imapStartTls: false,
+			smtpEnabled: true,
+			smtpHost: "smtp.office365.com",
+			smtpPort: 587,
+			smtpTls: false,
+			smtpStartTls: true,
+			isActive: true,
+			connectionState: ConnectionState.ReauthRequired,
+			lastError: "Microsoft ended the sign-in",
+		});
+
+	const assertSignedInAgain = async (
+		sub: string,
+		accountId: string,
+		location: string,
+	): Promise<void> => {
+		const account = await onlyAccount(sub);
+		assert.equal(
+			location,
+			`${WEB_ORIGIN}/settings/accounts?connected=${encodeURIComponent(accountId)}`,
+		);
+		assert.equal(account.accountId, accountId);
+		assert.deepEqual(account.syncedServices, [
+			AccountService.Mail,
+			AccountService.Calendar,
+		]);
+		assert.deepEqual(account.grantedScopes, [
+			...MAIL_SCOPES,
+			...CALENDAR_SCOPES,
+		]);
+		assert.equal(account.connectionState, ConnectionState.NotAuthenticated);
+		assert.equal(account.lastError, undefined);
+		assert.deepEqual(
+			redemptions.map((scopes) => scopes.filter((s) => s.includes("://"))),
+			REDEEMED_BOTH,
+		);
+	};
+
+	it("gets its mail token from the refresh token it already had", async () => {
+		const account = await signedInBefore(randomUUID());
+
+		const resolution = await resolveConnectionCredentials(account, {
+			secrets: client.secrets,
+			tokenService: createAccessTokenService(providers),
+			persistRotatedToken: async () => {},
+		});
+
+		assert.deepEqual(resolution, {
+			status: "resolved",
+			credentials: { kind: "accessToken", accessToken: "access-token" },
+		});
+		assert.deepEqual(presented, ["token-from-before"]);
+		assert.deepEqual(redemptions, [
+			[...MAIL_SCOPES, "offline_access", "openid", "email"],
+		]);
+	});
+
+	it("keeps mail and calendar when it signs in again with only its address", async () => {
+		const sub = randomUUID();
+		const { accountId } = await signedInBefore(sub);
+
+		const page = await startConsent(sub, undefined);
+		assert.deepEqual(
+			page.searchParams
+				.get("scope")
+				?.split(" ")
+				.filter((scope) => scope.includes("://")),
+			[...MAIL_SCOPES, ...CALENDAR_SCOPES],
+		);
+
+		await assertSignedInAgain(
+			sub,
+			accountId,
+			await comeBack(sub, page.searchParams.get("state") ?? ""),
+		);
+	});
+
+	// Such a state names mail alone: one signed before the update, one of a
+	// sign-in that named no address, or one that named another address.
+	it("keeps mail and calendar when the state doesn't know about the calendar", async () => {
+		const sub = randomUUID();
+		const { accountId } = await signedInBefore(sub);
+
+		await assertSignedInAgain(
+			sub,
+			accountId,
+			await comeBack(
+				sub,
+				await signState(
+					{
+						accountConfigId: deriveAccountConfigId(sub),
+						nonce: "nonce",
+						services: [AccountService.Mail],
+					},
+					CLIENT_SECRET,
+				),
+			),
+		);
+	});
+
+	it("keeps its old sign-in when the new one leaves the calendar out", async () => {
+		const sub = randomUUID();
+		await signedInBefore(sub);
+		const before = await onlyAccount(sub);
+		withheld = new Set(CALENDAR_SCOPES);
+
+		const location = await consent(sub, undefined);
+
+		assert.equal(
+			location,
+			`${WEB_ORIGIN}/settings/accounts?oauthError=scope_not_granted&oauthEmail=person%40example.com&missingServices=Calendar`,
+		);
+		assert.deepEqual(await onlyAccount(sub), before);
 	});
 });
