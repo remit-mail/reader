@@ -73,6 +73,11 @@ describe("the sender of a mail", () => {
 			"another address in the name",
 			`"a@b.example ${LONG}" <carol@example.com>`,
 		],
+		[
+			"a long name behind it",
+			`<carol@example.com> "${"Support, ".repeat(4000)}`,
+		],
+		["an escaped @ in quotes", `"carol\\@example.com" (${LONG})`],
 		["a long list after it", `Carol <carol@example.com>, ${LONG_LIST}`],
 	] as const) {
 		it(`keeps its address with ${what}`, async () => {
@@ -99,6 +104,15 @@ describe("the sender of a mail", () => {
 
 		assert.deepEqual(addressesOf(from), ["carol@example.com"]);
 	});
+});
+
+it("leaves few separators in a long sender", () => {
+	const [from] = addressHeaderBound()([
+		{ key: "from", line: `From: <carol@example.com> "${LONG_LIST}` },
+	]);
+
+	assert.match(from?.line ?? "", /<carol@example\.com>/);
+	assert.ok((from?.line.match(/[,;:]/g)?.length ?? 0) < 700);
 });
 
 it("keeps one bound for all parts of a mail", () => {
