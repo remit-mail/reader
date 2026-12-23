@@ -4,16 +4,15 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, before, describe, test } from "node:test";
 import { MailboxCursorState } from "@remit/domain-enums";
-import { messageDataSchema } from "../schema/message-data.js";
 import {
+	accountSettingTable,
 	accountTable,
+	configImportTable,
 	envelopeTable,
-	junkRescueTable,
 	mailboxTable,
 	messageTable,
-	quarantineTable,
-	syncWarningTable,
 } from "../schema.js";
+import * as mailTables from "../schema-sets/mail.js";
 import { openSqlite } from "../sqlite.js";
 import { createSqliteTestDb } from "../test-db-sqlite.js";
 import {
@@ -23,17 +22,13 @@ import {
 
 // createSqliteCascadeDeleter opens the shared SQLite file itself, so the schema
 // this harness pushes must live on a real file (not the in-memory default) for
-// the deleter's own connection to see it. `deleteMessageSubtree` touches every
-// message-data child table, so push the full message-data schema plus the
-// account and mailbox containers, plus the tables the cascade clears set-wise by
-// account.
+// the deleter's own connection to see it. The cascade clears every mail table
+// that is keyed by account, and the account's own rows beside them.
 const CASCADE_SCHEMA = {
-	...messageDataSchema,
+	...mailTables,
 	account: accountTable,
-	mailbox: mailboxTable,
-	quarantine: quarantineTable,
-	junkRescue: junkRescueTable,
-	syncWarning: syncWarningTable,
+	accountSetting: accountSettingTable,
+	configImport: configImportTable,
 };
 
 const log = { info: () => {} };
