@@ -15,6 +15,8 @@ taking shape, so this is a stub — expect it to grow.
   permissions asks for both. The first sentence of the `@doc` is the help of a
   command. Mark a change with `@toolEffect`: `Destroy` when it can erase
   something for good or send mail, because that asks first.
+  When only one value of a field does that, put `@harmlessWhen` on the field.
+  A time that is a number needs `@unixTime`, or a person sees the number.
 - CI runs build, type-check, and unit tests. Keep them green. A pull request
   touching only prose skips the suites that need an install; the jobs show as
   skipped and `gate` still has to pass. Touch one file outside `docs/` or a

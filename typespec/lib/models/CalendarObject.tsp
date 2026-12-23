@@ -1,9 +1,12 @@
+import "@kattebak/typespec-rust-emitter";
 import "typespec-electrodb-emitter";
 
 import "../enums/CalendarEventStatus.tsp";
 import "../enums/CalendarTransparency.tsp";
 import "../enums/ZoneCertainty.tsp";
 import "../scalars/string.tsp";
+
+using Kattebak.Rust;
 
 namespace RemitImap;
 
@@ -126,9 +129,11 @@ model CalendarObject {
 
   @visibility(Lifecycle.Read)
   @createdAt
+  @unixTime("milliseconds")
   createdAt: int64;
 
   @visibility(Lifecycle.Read)
   @updatedAt
+  @unixTime("milliseconds")
   updatedAt: int64;
 }

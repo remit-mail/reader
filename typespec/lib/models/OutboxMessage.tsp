@@ -1,9 +1,12 @@
+import "@kattebak/typespec-rust-emitter";
 import "typespec-electrodb-emitter";
 
 import "../enums/MessageDraftKind.tsp";
 import "../enums/OutboxMessageStatus.tsp";
 import "../scalars/string.tsp";
 import "../util.tsp";
+
+using Kattebak.Rust;
 
 namespace RemitImap;
 
@@ -115,6 +118,7 @@ model OutboxMessage {
 
   @doc("Timestamp when message was successfully sent")
   @visibility(Lifecycle.Read)
+  @unixTime("milliseconds")
   sentAt?: int64;
 
   @doc("SMTP server's Message-ID response (if different)")
@@ -144,10 +148,12 @@ model OutboxMessage {
 
   @visibility(Lifecycle.Read)
   @createdAt
+  @unixTime("milliseconds")
   createdAt: int64;
 
   @visibility(Lifecycle.Read)
   @updatedAt
+  @unixTime("milliseconds")
   updatedAt: int64;
 }
 
@@ -217,7 +223,8 @@ model CreateOutboxMessageInput {
   references?: string[];
 
   @doc("Whether to send immediately or save as draft")
-  sendImmediately?: boolean;
+  @harmlessWhen(false)
+  sendImmediately?: boolean = false;
 }
 
 @doc("Input for drafting a reply to a message, or a forward of it")
@@ -237,19 +244,19 @@ model CreateMessageDraftInput {
 
 @doc("Input for updating a draft outbox message")
 model UpdateOutboxMessageInput {
-  @doc("The files this draft keeps. Anything left out is removed with its bytes.")
+  @doc("The files this draft keeps. A file that is not in the list is removed with its bytes, and an empty list removes them all. Without the list every file stays.")
   attachmentIds?: UUID[];
 
-  @doc("Recipient addresses (To)")
+  @doc("Recipient addresses (To). Left out they stay as they are; an empty list takes everybody out.")
   toAddresses?: string[];
 
-  @doc("CC recipient addresses")
+  @doc("CC recipient addresses. Left out they stay as they are; an empty list takes everybody out.")
   ccAddresses?: string[];
 
-  @doc("BCC recipient addresses")
+  @doc("BCC recipient addresses. Left out they stay as they are; an empty list takes everybody out.")
   bccAddresses?: string[];
 
-  @doc("Subject line")
+  @doc("Subject line. Left out it stays as it is; an empty one makes it empty.")
   subject?: string;
 
   @doc("Plain text body")

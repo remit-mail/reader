@@ -1,3 +1,4 @@
+import "@kattebak/typespec-rust-emitter";
 import "typespec-electrodb-emitter";
 import "@kattebak/typespec-drizzle-orm-generator";
 
@@ -8,6 +9,8 @@ import "../enums/CalendarSuggestionSource.tsp";
 import "../enums/CalendarSuggestionState.tsp";
 import "../enums/ZoneCertainty.tsp";
 import "../scalars/string.tsp";
+
+using Kattebak.Rust;
 
 namespace RemitImap;
 
@@ -164,10 +167,12 @@ model CalendarSuggestion {
 
   @visibility(Lifecycle.Read)
   @createdAt
+  @unixTime("milliseconds")
   createdAt: int64;
 
   @visibility(Lifecycle.Read)
   @updatedAt
+  @unixTime("milliseconds")
   updatedAt: int64;
 }
 

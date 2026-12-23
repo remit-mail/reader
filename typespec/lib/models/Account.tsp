@@ -1,3 +1,4 @@
+import "@kattebak/typespec-rust-emitter";
 import "typespec-electrodb-emitter";
 import "@typespec/http";
 
@@ -11,6 +12,7 @@ import "./Address.tsp";
 import "./ConfigImport.tsp";
 import "./FolderAppointment.tsp";
 
+using Kattebak.Rust;
 using TypeSpec.Http;
 
 namespace RemitImap;
@@ -68,18 +70,22 @@ model AccountConfig {
 
   @doc("Timestamp when deletion was requested (tombstone)")
   @visibility(Lifecycle.Read)
+  @unixTime("milliseconds")
   deletedAt?: int64;
 
   @doc("Timestamp when cascading cleanup started (idempotency fence)")
   @visibility(Lifecycle.Read)
+  @unixTime("milliseconds")
   cascadeStartedAt?: int64;
 
   @visibility(Lifecycle.Read)
   @createdAt
+  @unixTime("milliseconds")
   createdAt: int64;
 
   @visibility(Lifecycle.Read)
   @updatedAt
+  @unixTime("milliseconds")
   updatedAt: int64;
 }
 
@@ -240,10 +246,12 @@ model Account {
 
   @doc("Timestamp of last successful connection")
   @visibility(Lifecycle.Read)
+  @unixTime("milliseconds")
   lastConnectedAt?: int64;
 
   @doc("Timestamp of last synchronization attempt")
   @visibility(Lifecycle.Read)
+  @unixTime("milliseconds")
   lastSyncAt?: int64;
 
   @doc("Error message from last failed connection attempt")
@@ -274,10 +282,12 @@ model Account {
 
   @visibility(Lifecycle.Read)
   @createdAt
+  @unixTime("milliseconds")
   createdAt: int64;
 
   @visibility(Lifecycle.Read)
   @updatedAt
+  @unixTime("milliseconds")
   updatedAt: int64;
 
   @doc("Timestamp when account was marked for deletion (tombstone)")
@@ -298,6 +308,7 @@ model SyncTriggerResponse {
   message: string;
 
   @doc("Timestamp of the enqueued mailbox discovery event in Unix milliseconds")
+  @unixTime("milliseconds")
   requestedAt: int64;
 }
 
@@ -325,6 +336,7 @@ model MailboxSyncProgress {
   highWaterMarkUid: int64;
 
   @doc("Timestamp of the last successful message sync for this mailbox")
+  @unixTime("milliseconds")
   lastSyncedAt?: int64;
 }
 
@@ -343,9 +355,11 @@ model AccountSyncStatusResponse {
   mailboxCountSynced?: int32;
 
   @doc("When mailbox discovery most recently succeeded, in Unix milliseconds")
+  @unixTime("milliseconds")
   lastSyncAt?: int64;
 
   @doc("Mailbox discovery event timestamp in Unix milliseconds for the current sync round. A client can compare it with requestedAt from the trigger response to identify that round or a later one.")
+  @unixTime("milliseconds")
   syncRequestedAt?: int64;
 
   @doc("Per-mailbox sync progress")
@@ -680,6 +694,7 @@ model DeleteAccountResponse {
   accountId: UUID;
 
   @doc("Timestamp when deletion was requested")
+  @unixTime("milliseconds")
   deletedAt: int64;
 
   @doc("Message indicating async cleanup will follow")

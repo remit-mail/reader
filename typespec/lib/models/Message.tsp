@@ -46,6 +46,7 @@ model MessageAuthenticity {
   signerMessageCount?: int32;
 
   @doc("Epoch milliseconds this account first saw the sender's standing key, snapshotted at derivation time alongside `signerMessageCount`. Absent for messages classified before the field existed.")
+  @unixTime("milliseconds")
   signerFirstSeenAt?: int64;
 }
 
@@ -117,6 +118,7 @@ model MessagePlacementVerdict {
   dryRun: boolean;
 
   @doc("Body-sync timestamp the verdict was decided at (epoch millis).")
+  @unixTime("milliseconds")
   decidedAt: int64;
 }
 
@@ -138,6 +140,7 @@ model MessageFilterMove {
 @doc("Recorded when the user reported this message as spam via `POST /messages/report-spam`. Present means the report stands; absent means never reported, or reported and then undone via `POST /messages/not-spam` (which clears it). Backs the \"Reported as spam · Undo\" affordance independent of the message's current folder — the underlying move can settle, fail, or no-op (already in Junk) without changing whether the report itself is shown.")
 model MessageSpamReport {
   @doc("Timestamp (epoch millis) the report was made.")
+  @unixTime("milliseconds")
   reportedAt: int64;
 }
 
@@ -227,6 +230,7 @@ model MessageRecord {
 
   @doc("Server receipt timestamp (INTERNALDATE)")
   @visibility(Lifecycle.Read)
+  @unixTime("milliseconds")
   internalDate: int64;
 
   @doc("Reference to parsed envelope data")
@@ -424,6 +428,7 @@ model EnvelopeResponse {
   messageId: UUID;
 
   @doc("Message date")
+  @unixTime("milliseconds")
   date: int64;
 
   @doc("Message subject")
@@ -624,7 +629,8 @@ model DeleteMessagesInput {
     
     Without it a message already in Trash stays there and counts in `failureCount`.
     """)
-  permanent?: boolean;
+  @harmlessWhen(false)
+  permanent?: boolean = false;
 
   @doc("""
     The folder the user saw the messages in when they confirmed. A message that is in another folder by now is left alone and counts in `failureCount`.

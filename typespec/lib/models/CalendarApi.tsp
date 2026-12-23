@@ -1,3 +1,4 @@
+import "@kattebak/typespec-rust-emitter";
 import "@typespec/http";
 
 import "../enums/CalendarColor.tsp";
@@ -15,6 +16,7 @@ import "../scalars/string.tsp";
 import "./CalendarCollection.tsp";
 import "./CalendarObject.tsp";
 
+using Kattebak.Rust;
 using TypeSpec.Http;
 
 namespace RemitImap;
@@ -334,9 +336,11 @@ model CalendarFeedResponse {
   feedToken: String512;
 
   @doc("When this calendar first got a feed address")
+  @unixTime("milliseconds")
   createdAt: int64;
 
   @doc("When the token was last replaced. `0` means it is still the first one.")
+  @unixTime("milliseconds", "never")
   rotatedAt: int64;
 }
 
@@ -346,9 +350,11 @@ model CalendarFeedStateResponse {
   calendarId: UUID;
 
   @doc("When this calendar first got a feed address")
+  @unixTime("milliseconds")
   createdAt: int64;
 
   @doc("When the token was last replaced. `0` means it is still the first one.")
+  @unixTime("milliseconds", "never")
   rotatedAt: int64;
 }
 

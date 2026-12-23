@@ -158,11 +158,11 @@ namespace RemitApi {
   // ============================================
 
   @route("/system/classification-default")
+  @notCommand("Only an operator may do this, and a sign-in approved on a phone must not open other people's accounts.")
   namespace ClassificationDefaultOperations {
     @doc("Read the deployment classification default. Operator-only. The provider key is never returned.")
     @extension("x-amazon-apigateway-integration", APIGatewayIntegration)
     @extension("x-remit-scope", "operator")
-    @commandName("server classification get")
     @get
     op getClassificationDefault():
       | ClassificationDefaultResponse
@@ -172,7 +172,6 @@ namespace RemitApi {
     @doc("Replace the operator deployment classification default. An empty API key keeps the existing key. Operator-only.")
     @extension("x-amazon-apigateway-integration", APIGatewayIntegration)
     @extension("x-remit-scope", "operator")
-    @commandName("server classification set")
     @toolEffect(ToolEffect.Change)
     @put
     op putClassificationDefault(@body body: PutClassificationDefaultInput):
@@ -185,7 +184,6 @@ namespace RemitApi {
     @doc("Remove the classification default an operator set, and fall back to the deployment configuration. Operator-only.")
     @extension("x-amazon-apigateway-integration", APIGatewayIntegration)
     @extension("x-remit-scope", "operator")
-    @commandName("server classification clear")
     @toolEffect(ToolEffect.Destroy)
     @delete
     op deleteClassificationDefault():
@@ -196,11 +194,11 @@ namespace RemitApi {
   }
 
   @route("/people/{userId}/settings")
+  @notCommand("Only an operator may do this, and a sign-in approved on a phone must not open other people's accounts.")
   namespace PersonSettingsOperations {
     @doc("Read a person's settings. Operator-only. The classification provider key is never returned.")
     @extension("x-amazon-apigateway-integration", APIGatewayIntegration)
     @extension("x-remit-scope", "operator")
-    @commandName("people settings get")
     @get
     op getPersonSettings(@path userId: string):
       | UserSettingsResponse
@@ -211,7 +209,6 @@ namespace RemitApi {
     @doc("Change a person's settings. Operator-only. Answers with every setting as it now stands; the classification provider key is never returned.")
     @extension("x-amazon-apigateway-integration", APIGatewayIntegration)
     @extension("x-remit-scope", "operator")
-    @commandName("people settings update")
     @toolEffect(ToolEffect.Change)
     @patch(#{ implicitOptionality: true })
     op updatePersonSettings(
@@ -227,7 +224,6 @@ namespace RemitApi {
     @doc("Delete the person's saved classification provider, its key and every classification setting. Classification is then off. Operator-only. Answers with every setting as it now stands.")
     @extension("x-amazon-apigateway-integration", APIGatewayIntegration)
     @extension("x-remit-scope", "operator")
-    @commandName("people settings clear-classification")
     @toolEffect(ToolEffect.Destroy)
     @delete
     @route("/classification-provider")
@@ -243,11 +239,11 @@ namespace RemitApi {
   // ============================================
 
   @route("/people")
+  @notCommand("Only an operator may do this, and a sign-in approved on a phone must not open other people's accounts.")
   namespace PeopleOperations {
     @doc("List everyone who signs in to this instance, ordered by email. Operator-only on a hosted instance, and absent (404) while self sign-up is open.")
     @extension("x-amazon-apigateway-integration", APIGatewayIntegration)
     @extension("x-remit-scope", "operator")
-    @commandColumns("userId", "email", "status")
     @get
     op listPeople():
       | PeopleListResponse
@@ -258,8 +254,6 @@ namespace RemitApi {
     @doc("List retained identity audit events, newest first. Operator-only.")
     @extension("x-amazon-apigateway-integration", APIGatewayIntegration)
     @extension("x-remit-scope", "operator")
-    @commandName("people audit")
-    @commandColumns("actor", "action", "target", "outcome")
     @get
     @route("/audit")
     op listAudit():
@@ -271,7 +265,6 @@ namespace RemitApi {
     @doc("Invite an email address to create an account. Operator-only; absent (404) when the host does not support invites.")
     @extension("x-amazon-apigateway-integration", APIGatewayIntegration)
     @extension("x-remit-scope", "operator")
-    @commandName("people invite")
     @toolEffect(ToolEffect.Change)
     @post
     @route("/invites")
@@ -285,7 +278,6 @@ namespace RemitApi {
     @doc("Revoke the open invite for an email address. Operator-only; absent (404) when the host does not support invites.")
     @extension("x-amazon-apigateway-integration", APIGatewayIntegration)
     @extension("x-remit-scope", "operator")
-    @commandName("people revoke-invite")
     @toolEffect(ToolEffect.Destroy)
     @delete
     @route("/invites/{email}")
@@ -364,7 +356,6 @@ namespace RemitApi {
     @doc("Remove every sign-in factor from the person and revoke their sessions. Operator-only; absent (404) when the host does not support factors.")
     @extension("x-amazon-apigateway-integration", APIGatewayIntegration)
     @extension("x-remit-scope", "operator")
-    @commandName("people reset-factors")
     @toolEffect(ToolEffect.Destroy)
     @post
     @route("/{userId}/factors/reset")
@@ -455,7 +446,8 @@ namespace RemitApi {
 
       @doc("Permanently delete the mail in the folder with it. Default: false")
       @query(#{ explode: true })
-      permanent?: boolean,
+      @harmlessWhen(false)
+      permanent?: boolean = false,
     ):
       | NoContent
       | ValidationError
@@ -516,7 +508,7 @@ namespace RemitApi {
     @doc("Create a filter for new mail, and run it over the mail that is in the inbox now. `organizeJobId` names the job that does the second part.")
     @extension("x-amazon-apigateway-integration", APIGatewayIntegration)
     @extension("x-remit-scope", "mail:rules")
-    @notTool("A rule can hold other rules, and the input of one tool cannot.")
+    @toolEffect(ToolEffect.Destroy)
     @post
     op createFilter(@path accountId: UUID, @body input: CreateFilterInput):
       | CreateFilterResponse
@@ -541,7 +533,7 @@ namespace RemitApi {
     @doc("Change a filter, or turn it off or back on. Fields that are left out stay as they are. Mail that is already there stays where it is.")
     @extension("x-amazon-apigateway-integration", APIGatewayIntegration)
     @extension("x-remit-scope", "mail:rules")
-    @notTool("A rule can hold other rules, and the input of one tool cannot.")
+    @toolEffect(ToolEffect.Change)
     @patch(#{ implicitOptionality: false })
     op updateFilter(
       @path accountId: UUID,
@@ -626,6 +618,7 @@ namespace RemitApi {
     @doc("Delete a label, and every filter that applies it. Cascades in both directions (issue #26): every `MessageLabel` row for it is removed, and every filter whose `actionLabelId` is this label is deleted outright — never left dangling, never blocking the delete. The client is expected to confirm first, naming `LabelResponse.filterCount` as the number of filters that will go with it. The folders of the label stay on the mail server, with the mail in them.")
     @extension("x-amazon-apigateway-integration", APIGatewayIntegration)
     @extension("x-remit-scope", "mail:rules")
+    @notCommand("The question has to say how many filters go, so that command is written by hand.")
     @toolEffect(ToolEffect.Destroy)
     @delete
     op deleteLabel(@path accountId: UUID, @path labelId: UUID):
@@ -1195,6 +1188,7 @@ namespace RemitApi {
     @doc("Erase all messages in the Trash folder for good. The client is expected to confirm first, naming the `messageCount` of that folder as the number of messages that will go.")
     @extension("x-amazon-apigateway-integration", APIGatewayIntegration)
     @extension("x-remit-scope", "mail:actions")
+    @notCommand("The question has to say how many messages go, so that command is written by hand.")
     @toolEffect(ToolEffect.Destroy)
     @post
     @route("/empty")
@@ -1359,7 +1353,7 @@ namespace RemitApi {
     @extension("x-amazon-apigateway-integration", APIGatewayIntegration)
     @extension("x-remit-scope", "mail:read")
     @commandName("thread")
-    @commandColumns("messageId", "fromEmail", "subject")
+    @commandColumns("messageId", "sentDate", "fromEmail", "subject")
     @get
     op listThreadMessages(
       @path threadId: UUID,
@@ -1411,7 +1405,7 @@ namespace RemitApi {
     @extension("x-amazon-apigateway-integration", APIGatewayIntegration)
     @extension("x-remit-scope", "mail:read")
     @commandName("inbox")
-    @commandColumns("threadId", "messageId", "fromEmail", "subject")
+    @commandColumns("threadId", "messageId", "sentDate", "fromEmail", "subject")
     @get
     op listAllThreads(
       @query(#{ explode: true })
@@ -1492,7 +1486,7 @@ namespace RemitApi {
     @extension("x-amazon-apigateway-integration", APIGatewayIntegration)
     @extension("x-remit-scope", "mail:read")
     @commandName("folders messages")
-    @commandColumns("threadId", "messageId", "fromEmail", "subject")
+    @commandColumns("threadId", "messageId", "sentDate", "fromEmail", "subject")
     @get
     op listThreads(
       @path mailboxId: UUID,
@@ -1509,7 +1503,7 @@ namespace RemitApi {
     @extension("x-amazon-apigateway-integration", APIGatewayIntegration)
     @extension("x-remit-scope", "mail:read")
     @commandName("folders search")
-    @commandColumns("threadId", "messageId", "fromEmail", "subject")
+    @commandColumns("threadId", "messageId", "sentDate", "fromEmail", "subject")
     @get
     @route("/search")
     op searchThreads(
@@ -1611,7 +1605,7 @@ namespace RemitApi {
       | NotFoundError
       | UnauthorizedError;
 
-    @doc("Update a draft outbox message.")
+    @doc("Change a draft. A field that is left out stays as it is, and a recipient field or a subject that is given empty is made empty. With `attachmentIds` the files that are not in it are removed; without it every file stays.")
     @extension("x-amazon-apigateway-integration", APIGatewayIntegration)
     @extension("x-remit-scope", "mail:send")
     @commandName("drafts update")
