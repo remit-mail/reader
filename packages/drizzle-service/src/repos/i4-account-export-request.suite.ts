@@ -19,6 +19,39 @@ export const accountExportRequestRepoSuite = (open: OpenTestStores): void => {
 			await close();
 		});
 
+		test("a Ready request is final", async () => {
+			const { accountExportRequestId } = await repo.create({
+				accountConfigId: randomId(),
+				userId: "requester",
+				state: "Pending",
+			});
+			await repo.update(accountExportRequestId, { state: "Failed" });
+			const ready = await repo.update(accountExportRequestId, {
+				state: "Ready",
+				objectKey: "first",
+				expiresAt: 1,
+			});
+			assert.equal(ready.state, "Ready");
+
+			for (const change of [
+				{ state: "Processing" },
+				{ state: "Failed", errorMessage: "late" },
+				{ state: "Ready", objectKey: "second", expiresAt: 2 },
+			] as const) {
+				assert.deepEqual(
+					await repo.update(accountExportRequestId, change),
+					ready,
+				);
+			}
+			assert.deepEqual(await repo.get(accountExportRequestId), ready);
+		});
+
+		test("a request that is gone can't be updated", async () => {
+			await assert.rejects(repo.update(randomId(), { state: "Processing" }), {
+				name: "NotFoundError",
+			});
+		});
+
 		describe("continuation token rejection (#172)", () => {
 			for (const [label, token] of [
 				["an unparseable", "not-a-cursor"],
