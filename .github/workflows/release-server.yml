@@ -44,6 +44,10 @@ jobs:
           ref: ${{ steps.commit.outputs.sha }}
           fetch-depth: 0
 
+      # semantic-release releases from a branch, and a checkout of a commit has
+      # none.
+      - run: git switch --force-create main
+
       - uses: ./.github/actions/setup
         with:
           codegen: "false"
