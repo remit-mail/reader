@@ -4,11 +4,16 @@ import type {
 } from "@remit/api-openapi-types";
 import type { EnvelopeAddressItem } from "@remit/data-ports";
 import { BadRequestError } from "@remit/data-ports/errors";
-import { renderablePart } from "@remit/data-ports/message-parts";
+import {
+	isEncapsulatedMessage,
+	ownParts,
+	renderablePart,
+} from "@remit/data-ports/message-parts";
 import {
 	buildQuotedBlock,
 	type QuotedBlock,
 	textAboveQuote,
+	writtenAboveSignature,
 } from "@remit/data-ports/quoted-message";
 import {
 	forwardSubject,
@@ -17,10 +22,14 @@ import {
 	replySubject,
 	replyThread,
 } from "@remit/data-ports/reply-envelope";
-import { textToHtml } from "@remit/data-ports/text-html";
-import { AddressRole, MessageDraftKind } from "@remit/domain-enums";
+import {
+	AddressRole,
+	ContentDisposition,
+	MessageDraftKind,
+} from "@remit/domain-enums";
 import { ownedMessages } from "@remit/mailbox-service";
 import type { ApiConfig } from "../config/api-config.js";
+import { loadSignatureForAccount } from "../handlers/account-signature.js";
 import type { RemitClient } from "./data-client.js";
 import { openMessageText } from "./message-body.js";
 import { createOutboxMessageFor } from "./outbox-operations.js";
@@ -75,13 +84,29 @@ const recipientsOf = (
 	};
 };
 
-const bodiesOf = (written: string, quoted: QuotedBlock | undefined) => {
-	const above = written === "" ? "" : textToHtml(written);
-	return {
-		textBody: quoted ? textAboveQuote(written, quoted.text) : written,
-		htmlBody: `${above}${quoted?.html ?? ""}`,
-	};
-};
+const bodiesOf = (above: QuotedBlock, quoted: QuotedBlock | undefined) => ({
+	textBody: quoted ? textAboveQuote(above.text, quoted.text) : above.text,
+	htmlBody: `${above.html}${quoted?.html ?? ""}`,
+});
+
+/** What a forward does not take along, by the name the reader sees. */
+const attachmentNames = ({ bodyPart }: Description): string[] =>
+	ownParts(bodyPart)
+		.filter(
+			(part) =>
+				part.disposition === ContentDisposition.Attachment ||
+				isEncapsulatedMessage(part),
+		)
+		.map(
+			(part) =>
+				part.dispositionFilename ??
+				`${part.mediaType}/${part.mediaSubtype}`.toLowerCase(),
+		);
+
+export interface MessageDraft {
+	draft: OutboxMessageResponse;
+	attachmentsLeftBehind: string[];
+}
 
 export const createMessageDraftFor = async (
 	client: DraftClient,
@@ -89,13 +114,15 @@ export const createMessageDraftFor = async (
 	accountConfigId: string,
 	messageId: string,
 	input: CreateMessageDraftInput,
-): Promise<OutboxMessageResponse> => {
+): Promise<MessageDraft> => {
 	const accountId = unwrap(
 		await ownedMessages(client, [messageId], accountConfigId, "read"),
 	);
-	const [{ description, read }, receivedBy] = await Promise.all([
+	const sendFrom = input.accountId ?? accountId;
+	const [{ description, read }, receivedBy, signature] = await Promise.all([
 		openMessageText(client, accountConfigId, accountId, messageId),
 		client.account.get(accountId),
+		loadSignatureForAccount(client.accountSetting, accountConfigId, sendFrom),
 	]);
 	const envelope = envelopeOf(description);
 	const recipients = recipientsOf(envelope, input, receivedBy.email);
@@ -125,10 +152,13 @@ export const createMessageDraftFor = async (
 			QUOTED_DATE,
 		);
 
-	return createOutboxMessageFor(client, config, accountConfigId, {
-		accountId: input.accountId ?? accountId,
+	const draft = await createOutboxMessageFor(client, config, accountConfigId, {
+		accountId: sendFrom,
 		...recipients,
-		...bodiesOf(input.textBody ?? "", quoted),
+		...bodiesOf(
+			writtenAboveSignature(input.textBody ?? "", signature.plainText ?? ""),
+			quoted,
+		),
 		...(isForward
 			? { subject: forwardSubject(envelope.subject) }
 			: {
@@ -136,4 +166,8 @@ export const createMessageDraftFor = async (
 					...replyThread(envelope.messageIdValue, description.messageReference),
 				}),
 	});
+	return {
+		draft,
+		attachmentsLeftBehind: isForward ? attachmentNames(description) : [],
+	};
 };

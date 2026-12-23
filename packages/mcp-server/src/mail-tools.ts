@@ -1,20 +1,27 @@
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import {
+	CreateMessageDraftInputSchema,
 	CreateOutboxMessageInputSchema,
 	InlineOutboxAttachmentInputSchema,
+	MintOutboxAttachmentInputSchema,
 	OutboxMessageListResponseSchema,
 	UpdateOutboxMessageInputSchema,
 } from "@remit/api-zod-schemas";
+import { createMessageDraftFor } from "@remit/backend/message-draft-operations";
 import {
 	completeOutboxAttachmentFor,
 	createOutboxMessageFor,
 	deleteOutboxMessageFor,
 	getOutboxMessageFor,
 	listOutboxMessagesFor,
+	mintOutboxAttachmentFor,
 	sendOutboxMessageFor,
 	storeOutboxAttachmentFor,
 	updateOutboxMessageFor,
+	withAccountSignature,
 } from "@remit/backend/outbox-operations";
+import { isNotFoundError } from "@remit/data-ports/errors";
+import { z } from "zod";
 import type { McpDeps } from "./deps.js";
 import { asJson, toolError } from "./tool-result.js";
 
@@ -29,7 +36,15 @@ const outboxAttachmentId =
 	);
 const createOutboxMessageInput = CreateOutboxMessageInputSchema.omit({
 	sendImmediately: true,
+}).extend({
+	addSignature: z
+		.boolean()
+		.optional()
+		.describe(
+			"Put the signature of the account under the text, as the app does. Leave it out when the text already ends with one.",
+		),
 });
+const draftInput = CreateMessageDraftInputSchema.shape;
 const continuationToken =
 	OutboxMessageListResponseSchema.shape.continuationToken
 		.unwrap()
@@ -42,28 +57,22 @@ const WRITE = {
 } as const;
 const DELETE = { ...WRITE, destructiveHint: true } as const;
 
-export const registerMailTools = (
+const MAY_HAVE_ARRIVED =
+	"An unfiled message may already have arrived, so changing or sending it here is refused. Tell the user why (lastError) and ask them: they can edit and send it from the Outbox in the app. Do not write it again as a new message unless they ask for that.";
+
+/** A sent message leaves the outbox once it is filed, so its id stops working. */
+const orGone = (error: unknown) => {
+	if (!isNotFoundError(error)) throw error;
+	return toolError(
+		"No outgoing message has this id. It may have been sent and filed in the Sent folder, or deleted. Look in Sent before writing it again.",
+	);
+};
+
+export const registerOutboxReadTools = (
 	server: McpServer,
 	deps: McpDeps,
 	accountConfigId: string,
 ): void => {
-	server.registerTool(
-		"create_outbox_message",
-		{
-			description: "Create a draft message.",
-			inputSchema: createOutboxMessageInput.shape,
-			annotations: WRITE,
-		},
-		async (input) =>
-			asJson(
-				await createOutboxMessageFor(
-					deps.client,
-					deps.apiConfig,
-					accountConfigId,
-					input,
-				),
-			),
-	);
 	server.registerTool(
 		"list_outbox_messages",
 		{
@@ -89,19 +98,44 @@ export const registerMailTools = (
 			annotations: READ_ONLY,
 		},
 		async ({ outboxMessageId }) =>
+			getOutboxMessageFor(
+				deps.client,
+				deps.apiConfig,
+				accountConfigId,
+				outboxMessageId,
+			).then(asJson, orGone),
+	);
+};
+
+export const registerMailTools = (
+	server: McpServer,
+	deps: McpDeps,
+	accountConfigId: string,
+): void => {
+	server.registerTool(
+		"create_outbox_message",
+		{
+			description:
+				"Create a draft of a new message. To answer or forward a message, use create_message_draft.",
+			inputSchema: createOutboxMessageInput.shape,
+			annotations: WRITE,
+		},
+		async ({ addSignature, ...input }) =>
 			asJson(
-				await getOutboxMessageFor(
+				await createOutboxMessageFor(
 					deps.client,
 					deps.apiConfig,
 					accountConfigId,
-					outboxMessageId,
+					addSignature
+						? await withAccountSignature(deps.client, accountConfigId, input)
+						: input,
 				),
 			),
 	);
 	server.registerTool(
 		"update_outbox_message",
 		{
-			description: "Change a draft message and the attachments it keeps.",
+			description: `Change a draft message and the attachments it keeps. When it has an htmlBody, that is what most recipients see: change textBody and htmlBody together, or set htmlBody to "" to send plain text. ${MAY_HAVE_ARRIVED}`,
 			inputSchema: {
 				outboxMessageId,
 				...UpdateOutboxMessageInputSchema.shape,
@@ -116,6 +150,7 @@ export const registerMailTools = (
 					accountConfigId,
 					outboxMessageId,
 					input,
+					"Refuse",
 				),
 			),
 	);
@@ -138,34 +173,64 @@ export const registerMailTools = (
 	server.registerTool(
 		"send_outbox_message",
 		{
-			description:
-				"Queue a draft message for sending. Success means the message is queued; get_outbox_message later shows sent, blocked (SMTP is disabled or has no usable credential), failed (the send failed), unfiled (delivery is uncertain, or the message was delivered but could not be filed to Sent), or the message is gone once it is filed to Sent. blocked, failed and unfiled carry the reason in lastError.",
+			description: `Queue a draft message for sending. Success means the message is queued; get_outbox_message later shows sent, blocked (SMTP is disabled or has no usable credential), failed (the send failed), unfiled (delivery is uncertain, or the message was delivered but could not be filed to Sent), or the message is gone once it is filed to Sent. blocked, failed and unfiled carry the reason in lastError. ${MAY_HAVE_ARRIVED}`,
 			inputSchema: { outboxMessageId },
 			annotations: { ...WRITE, openWorldHint: true },
 		},
 		async ({ outboxMessageId }) =>
-			asJson(
-				await sendOutboxMessageFor(
-					deps.client,
-					deps.apiConfig,
-					accountConfigId,
-					outboxMessageId,
-				),
-			),
+			sendOutboxMessageFor(
+				deps.client,
+				deps.apiConfig,
+				accountConfigId,
+				outboxMessageId,
+				"Refuse",
+			).then(asJson, orGone),
 	);
 	server.registerTool(
 		"mint_outbox_attachment",
 		{
 			description:
-				"Reserve and upload one attachment supplied as base64, up to 5 MiB. Complete it with complete_outbox_attachment before sending.",
+				"Attach a file to a draft; the files of one message hold 25 MiB together. Up to 5 MiB: pass it as contentBase64. Larger: pass sizeBytes instead. That reserves the room and answers with an uploadUrl; PUT the raw file there, for example with curl -T, before uploadExpiresAt. Either way, finish with complete_outbox_attachment before sending.",
 			inputSchema: {
 				outboxMessageId,
 				...InlineOutboxAttachmentInputSchema.shape,
+				contentBase64: InlineOutboxAttachmentInputSchema.shape.contentBase64
+					.optional()
+					.describe("The whole file as base64, up to 5 MiB"),
+				sizeBytes: MintOutboxAttachmentInputSchema.shape.sizeBytes
+					.int()
+					.optional()
+					.describe("Exact size of a file that is uploaded after this call"),
 			},
 			annotations: WRITE,
 		},
-		async ({ outboxMessageId, filename, contentType, contentBase64 }) => {
+		async ({
+			outboxMessageId,
+			filename,
+			contentType,
+			contentBase64,
+			sizeBytes,
+		}) => {
+			if (contentBase64 === undefined) {
+				if (sizeBytes === undefined) {
+					return toolError("Pass the file as contentBase64, or its sizeBytes.");
+				}
+				const minted = await mintOutboxAttachmentFor(
+					deps.client,
+					accountConfigId,
+					outboxMessageId,
+					{ filename, contentType, sizeBytes },
+				);
+				return "body" in minted
+					? toolError(minted.body.message)
+					: asJson(minted);
+			}
 			const content = Buffer.from(atob(contentBase64), "latin1");
+			if (sizeBytes !== undefined && sizeBytes !== content.byteLength) {
+				return toolError(
+					`contentBase64 holds ${content.byteLength} of ${sizeBytes} bytes. Pass the whole file, or sizeBytes alone to get an uploadUrl.`,
+				);
+			}
 			if (content.byteLength > MCP_ATTACHMENT_MAX_BYTES) {
 				return toolError("Attachment exceeds the 5 MiB inline size limit.");
 			}
@@ -198,6 +263,53 @@ export const registerMailTools = (
 			return "body" in completed
 				? toolError(completed.body.message)
 				: asJson(completed);
+		},
+	);
+};
+
+/** The draft holds the quoted original, so this takes permission to read too. */
+export const registerMessageDraftTool = (
+	server: McpServer,
+	deps: McpDeps,
+	accountConfigId: string,
+): void => {
+	server.registerTool(
+		"create_message_draft",
+		{
+			description:
+				"Create a draft that answers a message or forwards it, with the recipients, subject, thread, signature and quoted original filled in. It is not sent: show it to the user, then use send_outbox_message. A forward leaves the attachments of the original behind and names them in attachmentsLeftBehind.",
+			inputSchema: {
+				messageId: z
+					.string()
+					.min(1)
+					.describe("The message to answer or forward"),
+				kind: draftInput.kind.describe(
+					"Reply answers the sender, ReplyAll everybody on the message, Forward passes it on",
+				),
+				textBody: draftInput.textBody.describe(
+					"What to say above the signature and the quote. Leave both out of it.",
+				),
+				toAddresses: draftInput.toAddresses.describe(
+					"Needed for a forward. Added to the recipients of a reply.",
+				),
+				accountId: draftInput.accountId.describe(
+					"The account to send from. Absent: the account that received the message.",
+				),
+			},
+			annotations: WRITE,
+		},
+		async ({ messageId, ...input }) => {
+			const { draft, attachmentsLeftBehind } = await createMessageDraftFor(
+				deps.client,
+				deps.apiConfig,
+				accountConfigId,
+				messageId,
+				input,
+			);
+			return asJson({
+				...draft,
+				...(attachmentsLeftBehind.length > 0 && { attachmentsLeftBehind }),
+			});
 		},
 	);
 };

@@ -19,7 +19,7 @@ export const MCP_SCOPES = [
 ] as const;
 
 const SCOPE_DESCRIPTIONS: Readonly<Record<string, string>> = {
-	[MCP_READ_SCOPE]: "Read your mail",
+	[MCP_READ_SCOPE]: "Read your mail, drafts and outbox",
 	[MCP_RULES_SCOPE]: "Create and change folders and filters, and move mail",
 	[MCP_ACTIONS_SCOPE]:
 		"Change mail and sender settings, report spam, and permanently empty Trash",
