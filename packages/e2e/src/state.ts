@@ -37,8 +37,8 @@ export interface RunState {
 	 * exact-count INBOX assertions are unaffected.
 	 */
 	/**
-	 * The INBOX message whose DKIM signature names a domain its From address
-	 * does not. It is the only seeded message that carries the authenticity
+	 * The INBOX message whose checked DKIM signature names a domain its From
+	 * address does not. It is the only seeded message that carries the authenticity
 	 * banner, and so the only one whose reading pane offers a "Why?" link.
 	 *
 	 * One of `seededSubjects` rather than an addition to them, like the

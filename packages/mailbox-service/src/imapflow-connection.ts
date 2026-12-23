@@ -201,6 +201,10 @@ export class ImapFlowConnection {
 		this.config = config;
 	}
 
+	get host(): string {
+		return this.config.host;
+	}
+
 	/**
 	 * Current connection state
 	 */

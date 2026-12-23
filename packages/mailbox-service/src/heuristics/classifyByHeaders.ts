@@ -1,14 +1,9 @@
 import { AuthResultVerdict, MessageCategory } from "@remit/domain-enums";
-import type {
-	Attachment,
-	HeaderLines,
-	Headers,
-	ParsedMail,
-	StructuredHeader,
-} from "mailparser";
+import type { Attachment, HeaderLines, Headers, ParsedMail } from "mailparser";
 import {
 	type AuthenticationResult,
-	trustedAuthenticationResults,
+	type AuthenticationSource,
+	countedAuthenticationResults,
 } from "./authenticationResults.js";
 import { hasMachineHeader, isMachineLocalPart } from "./machineSenders.js";
 import { SOCIAL_DOMAINS } from "./socialDomains.js";
@@ -25,11 +20,15 @@ export interface MessageAuthResult {
 }
 
 /**
- * The verdicts plus the two identities the trusted header established: the
- * `header.d` of the first passing DKIM signature, and the SPF-checked envelope
- * domain (`smtp.mailfrom`, falling back to `smtp.helo`).
+ * What the counted Authentication-Results headers say about a message: the
+ * verdicts and two identities. `signerDomain` is the domain of a passing DKIM
+ * signature, one that aligns with the From domain when there is one, else the
+ * first. `envelopeDomain` is the SPF-checked `smtp.mailfrom`, falling back to
+ * `smtp.helo`.
  */
 export interface AuthenticationEvidence extends MessageAuthResult {
+	source: AuthenticationSource;
+	arc: AuthVerdictValue | undefined;
 	signerDomain: string | undefined;
 	envelopeDomain: string | undefined;
 }
@@ -41,20 +40,16 @@ export interface MessageProviderSpam {
 }
 
 /**
- * Structured sender-authenticity signal extracted from DKIM headers.
- * Persisted alongside `category` during body-sync so the intelligence
- * sidebar (#425) can render phishing verdicts without re-parsing.
- *
- * Present only when a DKIM-Signature header exists; absent otherwise
- * (absence means "no signal" — no comparison was possible).
+ * Structured sender-authenticity signal from a DKIM signature the receiving
+ * server checked. Without one there is no signal and no value.
  */
 export interface MessageAuthenticity {
 	/** Domain of the From header address */
 	fromDomain: string;
-	/** DKIM signing domain (d=) that was compared, when a signature is present */
-	dkimDomain?: string;
-	/** True when none of the DKIM signing domains aligns with the From domain */
+	/** True when `signerDomain` does not align with the From domain */
 	dkimMismatch: boolean;
+	/** Domain of the checked signature */
+	signerDomain: string;
 }
 
 /**
@@ -112,31 +107,19 @@ export const classifyByHeaders = (parsed: ParsedMail): Category => {
 };
 
 /**
- * Extract the structured authenticity signal from parsed headers.
- *
- * Returns a `MessageAuthenticity` when at least one DKIM-Signature header
- * is present (a comparison was possible). Returns `null` when there are no
- * DKIM-Signature headers so callers can omit the field entirely — absence
- * means "no signal", not "mismatch: false".
+ * Compares the checked signature with the From domain. `null` when either is
+ * missing: absence means "no signal", not "mismatch: false".
  */
 export const extractAuthenticity = (
 	parsed: ParsedMail,
+	{ signerDomain }: Pick<AuthenticationEvidence, "signerDomain">,
 ): MessageAuthenticity | null => {
-	const headers = parsed.headers;
-	const lines = parsed.headerLines;
 	const fromDomain = getFromDomain(parsed);
-
-	if (!fromDomain) return null;
-
-	const dkimDomains = extractDkimDomains(headers, lines);
-	if (dkimDomains.length === 0) return null;
-
-	const picked = pickAlignedOrFirstMismatch(dkimDomains, fromDomain);
-
+	if (!fromDomain || !signerDomain) return null;
 	return {
 		fromDomain,
-		dkimDomain: picked.domain ?? undefined,
-		dkimMismatch: picked.mismatch,
+		dkimMismatch: !domainsAligned(signerDomain, fromDomain),
+		signerDomain,
 	};
 };
 
@@ -175,10 +158,14 @@ const leastFavourableVerdict = (
 	return VERDICT_BY_RESULT.get(RESULTS_BY_FAVOURABILITY[worst]);
 };
 
+const DNS_NAME =
+	/^(?=.{1,253}$)[a-z0-9_](?:[a-z0-9_-]{0,61}[a-z0-9_])?(?:\.[a-z0-9_](?:[a-z0-9_-]{0,61}[a-z0-9_])?)+$/;
+
+/** The value as a DNS name, or `null`: it goes into text the models read. */
 const normaliseDomain = (value: string | undefined): string | null => {
 	if (value === undefined) return null;
 	const domain = value.trim().toLowerCase().replace(/\.$/, "");
-	return domain.length > 0 ? domain : null;
+	return DNS_NAME.test(domain) ? domain : null;
 };
 
 const identityDomain = (value: string | undefined): string | null => {
@@ -190,8 +177,10 @@ const identityDomain = (value: string | undefined): string | null => {
 
 const dkimSigningDomain = (result: AuthenticationResult): string | null => {
 	const signing = normaliseDomain(result.properties.get("header.d"));
+	const hasSigning = result.properties.has("header.d");
 	const hasIdentity = result.properties.has("header.i");
 	const identity = identityDomain(result.properties.get("header.i"));
+	if (hasSigning && signing === null) return null;
 	if (hasIdentity && identity === null) return null;
 	if (signing === null) return identity;
 	if (identity === null) return signing;
@@ -212,47 +201,65 @@ const dkimResultsForFrom = (
 	return aligned.length > 0 ? aligned : results;
 };
 
+/**
+ * The one reading of a message's Authentication-Results. Headers under a
+ * trusted name count in full and together. Without one, whatever helps the
+ * sender is left out: a pass, and a signature that aligns with the From
+ * domain. Any sender can write those. The sender can also repeat the
+ * receiver's name there, so each header picks its own DKIM result and none
+ * hides another one's failure.
+ */
 export const extractAuthResult = (
 	parsed: ParsedMail,
-): AuthenticationEvidence | null => {
-	const headers = trustedAuthenticationResults(
+	trustedNames: readonly string[],
+): AuthenticationEvidence => {
+	const { source, headers } = countedAuthenticationResults(
 		parsed.headerLines
 			.filter((l) => l.key.toLowerCase() === "authentication-results")
 			.map((l) => stripHeaderName(l.line)),
+		trustedNames,
 	);
-	if (headers.length === 0) return null;
-
+	const trusted = source === "Provider";
 	const fromDomain = getFromDomain(parsed);
+	const all = headers.flatMap((h) => h.results);
 	const byMethod = (
 		results: AuthenticationResult[],
 		method: string,
 	): AuthenticationResult[] => results.filter((r) => r.method === method);
-	const acrossHeaders = (method: string): AuthenticationResult[] =>
-		headers.flatMap((h) => byMethod(h.results, method));
+	const verdictOf = (
+		results: AuthenticationResult[],
+	): AuthVerdictValue | undefined => {
+		const verdict = leastFavourableVerdict(results);
+		return verdict === AuthResultVerdict.Pass && !trusted ? undefined : verdict;
+	};
 
-	const all = headers.flatMap((h) => h.results);
-	const spf = all.find((r) => r.method === "spf");
+	const signers = byMethod(all, "dkim")
+		.filter((r) => r.result === "pass")
+		.map(dkimSigningDomain)
+		.filter((domain) => domain !== null);
+	const alignsWithFrom = (domain: string): boolean =>
+		fromDomain !== null && domainsAligned(domain, fromDomain);
+	const spf = byMethod(all, "spf").find((r) => trusted || r.result !== "pass");
 	const mailFrom = spf?.properties.get("smtp.mailfrom");
 
 	return {
-		signerDomain:
-			normaliseDomain(
-				all
-					.find((r) => r.method === "dkim" && r.result === "pass")
-					?.properties.get("header.d"),
-			) ?? undefined,
+		source,
+		signerDomain: trusted
+			? (signers.find(alignsWithFrom) ?? signers[0])
+			: signers.find((domain) => !alignsWithFrom(domain)),
 		envelopeDomain:
 			(mailFrom?.includes("@")
 				? identityDomain(mailFrom)
 				: normaliseDomain(mailFrom ?? spf?.properties.get("smtp.helo"))) ??
 			undefined,
-		dmarc: leastFavourableVerdict(acrossHeaders("dmarc")),
-		spf: leastFavourableVerdict(acrossHeaders("spf")),
-		dkim: leastFavourableVerdict(
-			headers.flatMap((h) =>
-				dkimResultsForFrom(byMethod(h.results, "dkim"), fromDomain),
+		dmarc: verdictOf(byMethod(all, "dmarc")),
+		spf: verdictOf(byMethod(all, "spf")),
+		dkim: verdictOf(
+			(trusted ? [all] : headers.map((h) => h.results)).flatMap((results) =>
+				dkimResultsForFrom(byMethod(results, "dkim"), fromDomain),
 			),
 		),
+		arc: verdictOf(byMethod(all, "arc")),
 	};
 };
 
@@ -385,70 +392,6 @@ const domainsAligned = (signingDomain: string, fromDomain: string): boolean =>
 	signingDomain === fromDomain ||
 	fromDomain.endsWith(`.${signingDomain}`) ||
 	signingDomain.endsWith(`.${fromDomain}`);
-
-/**
- * Pick the domain to report out of a list of candidate signing domains: the
- * first one aligned with the From domain, so a legitimate signature is never
- * shadowed by an earlier unrelated one. When none align, the first is
- * reported as the mismatching evidence — the UI can then show "signed by
- * relay.example.net, claims example.com".
- */
-const pickAlignedOrFirstMismatch = (
-	domains: string[],
-	fromDomain: string,
-): { mismatch: boolean; domain: string | null } => {
-	let firstMismatching: string | null = null;
-	for (const d of domains) {
-		if (domainsAligned(d, fromDomain)) return { mismatch: false, domain: d };
-		if (!firstMismatching) firstMismatching = d;
-	}
-	return { mismatch: firstMismatching !== null, domain: firstMismatching };
-};
-
-const extractDkimDomains = (headers: Headers, lines: HeaderLines): string[] => {
-	const domains: string[] = [];
-
-	const raw = headers.get("dkim-signature");
-	const structured = collectStructured(raw);
-	for (const s of structured) {
-		const d = s.params?.d;
-		if (typeof d === "string") domains.push(d.trim().toLowerCase());
-	}
-
-	for (const line of lines) {
-		if (line.key.toLowerCase() !== "dkim-signature") continue;
-		const value = stripHeaderName(line.line);
-		const match = value.match(/(?:^|;)\s*d\s*=\s*([^;\s]+)/i);
-		if (match) {
-			const candidate = match[1].trim().toLowerCase();
-			if (!domains.includes(candidate)) domains.push(candidate);
-		}
-	}
-	return domains;
-};
-
-const collectStructured = (value: unknown): StructuredHeader[] => {
-	if (!value) return [];
-	if (Array.isArray(value)) {
-		const out: StructuredHeader[] = [];
-		for (const v of value) {
-			if (isStructuredHeader(v)) out.push(v);
-		}
-		return out;
-	}
-	if (isStructuredHeader(value)) return [value];
-	return [];
-};
-
-const isStructuredHeader = (v: unknown): v is StructuredHeader => {
-	if (!v || typeof v !== "object") return false;
-	return (
-		"value" in v &&
-		typeof (v as { value: unknown }).value === "string" &&
-		"params" in v &&
-		typeof (v as { params: unknown }).params === "object"
-	);
-};
 
 const stripHeaderName = (line: string): string => {
 	const idx = line.indexOf(":");

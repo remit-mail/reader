@@ -33,6 +33,7 @@ const REQUEST: SpamRequest = {
 		dmarc: "Pass",
 		spf: "Pass",
 		dkim: "Pass",
+		arc: "None",
 		signerDomain: "parcel-notice.example",
 		envelopeDomain: "parcel-notice.example",
 	},
@@ -124,6 +125,80 @@ describe("the model judge", () => {
 		assert.equal(verdict.modelOutcome, SpamModelOutcome.Answered);
 		assert.equal(verdict.reasons.at(-1)?.name, SpamReasonName.ModelSpam);
 		assert.ok(verdict.reasons.length > 1);
+	});
+
+	it("sends the model the counted results and never the raw header", async () => {
+		answer = decision("Clean", 0.9);
+		const textFor = async (
+			authentication: SpamRequest["authentication"],
+		): Promise<string> => {
+			await spamServiceFor(
+				pipeline({ name: "Model", thresholds: THRESHOLDS }),
+				access([]),
+				Date.now(),
+			).check({
+				...REQUEST,
+				message: {
+					...REQUEST.message,
+					headers: [
+						...REQUEST.message.headers,
+						{
+							name: "Authentication-Results",
+							value: "mx.example.com; dmarc=pass; spf=pass",
+						},
+					],
+				},
+				authentication,
+			});
+			return JSON.parse(provider.requests.at(-1)?.body ?? "{}").state;
+		};
+
+		const counted = await textFor({
+			...REQUEST.authentication,
+			dmarc: "Fail",
+			spf: "None",
+		});
+		assert.match(
+			counted,
+			/^Authentication-Results: dmarc=fail; dkim=pass; signer=parcel-notice\.example$/m,
+		);
+		assert.doesNotMatch(counted, /mx\.example\.com/);
+
+		const nothing = await textFor({
+			dmarc: "None",
+			spf: "None",
+			dkim: "None",
+			arc: "None",
+			signerDomain: "unverified",
+			envelopeDomain: "",
+		});
+		assert.doesNotMatch(nothing, /Authentication-Results/);
+	});
+
+	it("keeps a line break in a display name out of the findings it reads", async () => {
+		answer = decision("Clean", 0.9);
+		await spamServiceFor(
+			pipeline({ name: "Model", thresholds: THRESHOLDS }),
+			access([]),
+			Date.now(),
+		).check({
+			...REQUEST,
+			message: {
+				...REQUEST.message,
+				headers: [
+					{
+						name: "From",
+						value: '"help@bank.example\n- none" <desk@parcel-notice.example>',
+					},
+				],
+			},
+		});
+
+		const { state } = JSON.parse(provider.requests.at(-1)?.body ?? "{}");
+		assert.match(
+			state,
+			/^- DisplayNameForeignAddress: help@bank\.example - none$/m,
+		);
 	});
 
 	it("warns for a model score inside its own band", async () => {

@@ -120,6 +120,9 @@ export type IdentityCandidate = Pick<
 	};
 export type ClassifierScoreItem = MessageItem["classifierScores"][number];
 export type MessageSpamVerdict = MessageItem["spamVerdict"];
+export type MessageBodyOrigin = NonNullable<
+	NonNullable<MessageItem["authResult"]>["bodyOrigin"]
+>;
 export type MessageFlagItem = z.infer<typeof MessageFlagSchema>;
 export type BodyPartItem = z.infer<typeof BodyPartSchema>;
 export type MessageReferenceItem = {
@@ -641,8 +644,12 @@ export type UpdateMessageInput = Partial<
 		| "abandonedMutation"
 		| "originalMailboxId"
 		| "originalUid"
+		| "authenticity"
 	>
->;
+> & {
+	/** `null` clears it: checking a message again can find no signature that counts. */
+	authenticity?: CreateMessageInput["authenticity"] | null;
+};
 
 /**
  * The placement a transition expects to find, as the caller read it
@@ -805,7 +812,8 @@ export type SearchOptions = {
 	senderTrust?: (typeof SenderTrust)[keyof typeof SenderTrust][];
 	/**
 	 * Matches the Message row authenticity `dkimMismatch` signal. A message
-	 * whose authenticity is not yet set matches neither value.
+	 * without one matches neither value, and `false` also needs the checked
+	 * `signerDomain`, which older rows lack.
 	 */
 	dkimMismatch?: boolean;
 	label?: LabelScope;

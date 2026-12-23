@@ -179,6 +179,7 @@ const readBodyThroughClient = async (
 		},
 	});
 	const connection = {
+		host: "imap.example.com",
 		openBox: async () => {},
 		fetchMessageBody: async () => eml(message),
 	} as unknown as IImapConnection;

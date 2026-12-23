@@ -222,7 +222,11 @@ const senderTrustIs = (
 };
 
 const dkimMismatchIs = (mismatch: boolean): SQL =>
-	sql`exists (select 1 from ${messageTable} where ${messageTable.messageId} = ${threadMessageTable.messageId} and json_extract(${messageTable.authenticity}, '$.dkimMismatch') = ${mismatch ? 1 : 0})`;
+	sql`exists (select 1 from ${messageTable} where ${messageTable.messageId} = ${threadMessageTable.messageId} and ${
+		mismatch
+			? sql`json_extract(${messageTable.authenticity}, '$.dkimMismatch') = 1`
+			: sql`json_extract(${messageTable.authenticity}, '$.dkimMismatch') = 0 and json_extract(${messageTable.authenticity}, '$.signerDomain') is not null`
+	})`;
 
 const inLabel = (label: LabelScope): SQL =>
 	sql`(${inList(threadMessageTable.mailboxId, label.folderMailboxIds)} or exists (select 1 from ${messageLabelTable} where ${messageLabelTable.messageId} = ${threadMessageTable.messageId} and ${messageLabelTable.labelId} = ${label.labelId}))`;

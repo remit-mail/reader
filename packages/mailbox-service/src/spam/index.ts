@@ -10,10 +10,11 @@ import type {
 	SpamService,
 	SpamSettingsDeps,
 } from "@remit/data-ports";
-import { type AuthResultVerdict, SpamJudgeName } from "@remit/domain-enums";
+import { SpamJudgeName } from "@remit/domain-enums";
 import type { ParsedMail } from "mailparser";
 import type { ClassificationLabelDeps } from "../classification-labels.js";
 import type { FilterDecision } from "../filters/pipeline.js";
+import type { AuthenticationEvidence } from "../heuristics/classifyByHeaders.js";
 import type { SenderPlacement } from "../sender-placement.js";
 import { buildSpamRequest } from "./evidence.js";
 import { InlineJudge } from "./judge.js";
@@ -95,7 +96,7 @@ export interface SpamArrival {
 	model: SpamModelAccess;
 	hasListUnsubscribe: boolean;
 	hasListId: boolean;
-	dmarc: (typeof AuthResultVerdict)[keyof typeof AuthResultVerdict] | undefined;
+	authentication: AuthenticationEvidence;
 }
 
 /**
@@ -114,7 +115,7 @@ export const decideSpamVerdict = async (
 		filterDecision: arrival.filterDecision,
 		hasListUnsubscribe: arrival.hasListUnsubscribe,
 		hasListId: arrival.hasListId,
-		dmarc: arrival.dmarc,
+		dmarc: arrival.authentication.dmarc,
 		senderMessagesSeen: sender.inboundCount,
 	});
 	if (screened) return { state: "ScreenedOut", screen: screened };
@@ -126,6 +127,7 @@ export const decideSpamVerdict = async (
 	const request = buildSpamRequest(
 		arrival.parsed,
 		arrival.raw,
+		arrival.authentication,
 		{
 			rcpt: arrival.rcpt,
 			receivedAt: arrival.internalDate,

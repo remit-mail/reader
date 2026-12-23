@@ -21,6 +21,7 @@ import {
 } from "./classify-message.js";
 import type { FilterDecision } from "./filters/pipeline.js";
 import { type FolderRoleMailboxes, placementOf } from "./folder-placement.js";
+import type { AuthenticationEvidence } from "./heuristics/classifyByHeaders.js";
 import type { JunkExit } from "./heuristics/classifyPlacement.js";
 import {
 	hasDecidedCategory,
@@ -53,6 +54,7 @@ export const spamArrivalOf = (input: {
 	filterDecision: FilterDecision;
 	classifierScores: ClassifierScoreItem[];
 	classification: Classification;
+	authentication: AuthenticationEvidence;
 	classifier: ClassifierConfig | undefined;
 	gate: ClassifierGate;
 	ownAddresses: string[];
@@ -69,7 +71,7 @@ export const spamArrivalOf = (input: {
 	model: spamModelAccessOf(input.classifier, input.gate, input.account),
 	hasListUnsubscribe: input.classification.hasListUnsubscribe ?? false,
 	hasListId: input.parsed.headers.has("list-id"),
-	dmarc: input.classification.authResult?.dmarc,
+	authentication: input.authentication,
 });
 
 export interface ArrivalPlacement {

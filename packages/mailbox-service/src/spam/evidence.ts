@@ -3,7 +3,7 @@ import { AuthResultVerdict, ProviderSpamVerdict } from "@remit/domain-enums";
 import type { HeaderValue, ParsedMail } from "mailparser";
 import { isProviderSpamHeader } from "../classifier/classifier-gate.js";
 import {
-	extractAuthResult,
+	type AuthenticationEvidence,
 	extractProviderSpam,
 } from "../heuristics/classifyByHeaders.js";
 import type { Tldts } from "./display-name.js";
@@ -24,7 +24,7 @@ export interface SpamFacts {
 	modelAllowed: boolean;
 }
 
-const UNVERIFIED = "unverified";
+export const UNVERIFIED = "unverified";
 
 const rawValue = (line: string): string =>
 	line
@@ -86,6 +86,7 @@ const providerVerdictOf = (parsed: ParsedMail) => {
 export const buildSpamRequest = (
 	parsed: ParsedMail,
 	raw: Buffer,
+	authentication: AuthenticationEvidence,
 	facts: SpamFacts,
 	tldts: Tldts,
 ): SpamRequest => {
@@ -93,7 +94,7 @@ export const buildSpamRequest = (
 	const html = typeof parsed.html === "string" ? parsed.html : "";
 	const text = parsed.text ?? "";
 	const returnPath = header(headers, "return-path")?.value ?? "";
-	const auth = extractAuthResult(parsed);
+	const { signerDomain } = authentication;
 	return {
 		message: {
 			raw: raw.toString("base64"),
@@ -108,13 +109,14 @@ export const buildSpamRequest = (
 			...sendingHop(headers),
 		},
 		authentication: {
-			dmarc: auth?.dmarc ?? AuthResultVerdict.None,
-			spf: auth?.spf ?? AuthResultVerdict.None,
-			dkim: auth?.dkim ?? AuthResultVerdict.None,
-			signerDomain: auth?.signerDomain
-				? (tldts.getDomain(auth.signerDomain) ?? auth.signerDomain)
+			dmarc: authentication.dmarc ?? AuthResultVerdict.None,
+			spf: authentication.spf ?? AuthResultVerdict.None,
+			dkim: authentication.dkim ?? AuthResultVerdict.None,
+			arc: authentication.arc ?? AuthResultVerdict.None,
+			signerDomain: signerDomain
+				? (tldts.getDomain(signerDomain) ?? signerDomain)
 				: UNVERIFIED,
-			envelopeDomain: auth?.envelopeDomain ?? "",
+			envelopeDomain: authentication.envelopeDomain ?? "",
 		},
 		provider: {
 			...providerVerdictOf(parsed),

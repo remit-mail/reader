@@ -25,7 +25,10 @@ import type {
 	ClassifierLogger,
 	ClassifierProvider,
 } from "./classifier-adapter.js";
-import type { ClassifierMessage } from "./classifier-request.js";
+import type {
+	ClassifierAuthentication,
+	ClassifierMessage,
+} from "./classifier-request.js";
 
 export interface ClassifierConfig {
 	accountSetting: Pick<
@@ -130,7 +133,10 @@ export const isProviderSpamHeader = (name: string): boolean => {
 
 // The provider's spam verdict is not a signal (issue #1553), so the
 // classifier never sees it either.
-export const classifierMessageOf = (parsed: ParsedMail): ClassifierMessage => ({
+export const classifierMessageOf = (
+	parsed: ParsedMail,
+	authentication: ClassifierAuthentication,
+): ClassifierMessage => ({
 	headers: parsed.headerLines
 		.map(({ line }) => {
 			const colon = line.indexOf(":");
@@ -140,5 +146,6 @@ export const classifierMessageOf = (parsed: ParsedMail): ClassifierMessage => ({
 			};
 		})
 		.filter((header) => !isProviderSpamHeader(header.name)),
+	authentication,
 	text: parsed.text ?? "",
 });

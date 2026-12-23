@@ -28,7 +28,7 @@ import {
 	MessageCategory,
 	MessageClassificationState,
 } from "@remit/domain-enums";
-import type { StorageService } from "@remit/storage-service";
+import { computeChecksum, type StorageService } from "@remit/storage-service";
 import { type BodySyncFolder, BodySyncService } from "./body-sync.js";
 import { contentHashOf } from "./content-hash.js";
 import { FlagPushService } from "./flag-push.js";
@@ -68,8 +68,8 @@ const PERSONAL = eml(
 const DEMOTE = eml({
 	From: "Support <support@evil-mimic.example>",
 	Subject: "Verify your account",
-	"Authentication-Results": "mx.example.com; dmarc=fail",
-	"DKIM-Signature": "v=1; a=rsa-sha256; d=relay.example.net; s=sel; b=xxx",
+	"Authentication-Results":
+		"mx.example.com; dkim=pass header.d=relay.example.net; dmarc=fail",
 	"X-Spam-Status": "No, score=0.1",
 });
 
@@ -486,6 +486,29 @@ describe("a re-store re-fetches bytes and re-decides nothing", () => {
 			assert.equal(row.placementDecidedAt, 500);
 			assert.equal((await threadRows(messageId))[0].isRead, false);
 			assert.deepEqual(world.queue.sent, []);
+		});
+
+		it(`records the host the new bytes came from through ${path}`, async () => {
+			const messageId = await arrive(
+				PERSONAL,
+				world.inbox,
+				decidedRow({
+					authResult: {
+						dmarc: "Pass",
+						bodyOrigin: { imapHost: "imap.gmail.com", checksumSha256: "old" },
+					},
+				}),
+			);
+
+			await restore(bodySync(), messageId);
+
+			assert.deepEqual((await messageRow(messageId)).authResult, {
+				dmarc: "Pass",
+				bodyOrigin: {
+					imapHost: "imap.example.com",
+					checksumSha256: computeChecksum(PERSONAL),
+				},
+			});
 		});
 
 		it(`does not re-fire a standing filter through ${path}`, async () => {
