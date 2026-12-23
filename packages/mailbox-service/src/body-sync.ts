@@ -107,6 +107,12 @@ import { type IImapConnection, MailConnectionError } from "./types.js";
 
 const BODY_PART_STORE_CONCURRENCY = 4;
 
+/**
+ * What the byte budget of a batch is counted in. Each release of a semaphore walks
+ * over all of its free units, so one unit per byte would block the worker.
+ */
+const BUDGET_UNIT_BYTES = 64 * 1024;
+
 type MessageFilterMove = NonNullable<UpdateMessageInput["filterMove"]>;
 
 /**
@@ -514,7 +520,11 @@ export class BodySyncService {
 			fault: { error: unknown } | null;
 			failed: boolean;
 		} = { lost: false, fault: null, failed: false };
-		const budget = new Semaphore(bytesInFlight);
+		const budgetUnits = Math.max(
+			1,
+			Math.floor(bytesInFlight / BUDGET_UNIT_BYTES),
+		);
+		const budget = new Semaphore(budgetUnits);
 
 		const endStream = (error: unknown): null => {
 			log.error?.(
@@ -579,7 +589,10 @@ export class BodySyncService {
 							lookups,
 							location,
 						),
-					Math.min(body.length, bytesInFlight),
+					Math.min(
+						Math.max(1, Math.ceil(body.length / BUDGET_UNIT_BYTES)),
+						budgetUnits,
+					),
 				);
 				if (outcome.kind === "Failed") stream.failed = true;
 				return { uid, messageId, outcome };
