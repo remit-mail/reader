@@ -3,7 +3,7 @@
  *
  * Organize on the selection bar opens the wizard: what the action applies to,
  * where it files, how long it holds, a name if it persists, a review, and a run
- * screen carrying the outcome. This spec drives that surface end to end on a
+ * that closes the wizard once it covered everything. This spec drives that surface end to end on a
  * mobile viewport.
  *
  * The one-off scenarios take the ticked-list door, whose count is the selection
@@ -28,8 +28,8 @@ import {
 	advanceTo,
 	barOrganize,
 	commitButton,
-	dismissRun,
 	expectBlockedReason,
+	expectRunFinished,
 	pickFolder,
 	pickMatchDoor,
 	wizardContinue,
@@ -187,12 +187,7 @@ test.describe("Organize through the selection wizard", () => {
 			await expect(page.getByText(/2 messages to Archive/)).toBeVisible();
 
 			await commitButton(page, "Apply now").click();
-			await expect(wizardStep(page)).toHaveText(/· Run$/);
-			await expect(page.getByText("Organized 2")).toBeVisible({
-				timeout: 30_000,
-			});
-
-			await dismissRun(page);
+			await expectRunFinished(page);
 			await expect(selectionStatus(page)).toBeHidden();
 
 			// Server truth: the two messages really left the inbox for Archive,
@@ -274,10 +269,7 @@ test.describe("Organize through the selection wizard", () => {
 			await advanceTo(page, "Review");
 
 			await commitButton(page, "Save until then").click();
-			await expect(wizardStep(page)).toHaveText(/· Run$/);
-			await expect(page.getByText("Rule saved and applied")).toBeVisible({
-				timeout: 30_000,
-			});
+			await expectRunFinished(page);
 
 			expect(creates).toHaveLength(1);
 			expect(creates[0].scope).toBe("Temporary");
@@ -291,7 +283,6 @@ test.describe("Organize through the selection wizard", () => {
 				/^2030-06-30T23:59:59[+-]\d{2}:\d{2}$/,
 			);
 
-			await dismissRun(page);
 			await expect(selectionStatus(page)).toBeHidden();
 		} finally {
 			await cleanup();
@@ -357,7 +348,7 @@ test.describe("Organize through the selection wizard", () => {
 
 			// Out of the wizard while the create is still in flight. The rule is
 			// saved either way; the pass behind it must not be lost with the screen.
-			await dismissRun(page, "Close");
+			await page.getByRole("button", { name: "Close", exact: true }).click();
 			await expect(wizardStep(page)).toHaveCount(0);
 
 			await expect(async () => {

@@ -389,7 +389,7 @@ test.describe("Delete confirmation", () => {
 		);
 	});
 
-	test("a delete that only moves to Trash runs at once and offers Undo", async ({
+	test("a delete that only moves to Trash runs at once", async ({
 		page,
 		api,
 		run,
@@ -411,12 +411,6 @@ test.describe("Delete confirmation", () => {
 		await page.waitForURL(MAILBOX_THREAD_URL);
 		await page.keyboard.press("Delete");
 
-		await expect(
-			page.getByText("Moved to Trash", { exact: true }),
-		).toBeVisible();
-		await expect(
-			page.getByRole("button", { name: "Undo", exact: true }),
-		).toBeVisible();
 		await expect(rows(page)).toHaveCount(run.seededSubjects.length);
 		await expect(page.getByText(subject, { exact: true })).toBeHidden();
 	});

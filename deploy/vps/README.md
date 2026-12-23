@@ -465,8 +465,16 @@ anything stopped, so it carries the writes still in the write-ahead log, and the
 restored files are left owned by `1000:1000`: a root-owned file on `sqlite_data`
 makes every app writer fail with `EACCES`.
 
-To go back deliberately, `remit update --tag <previous working tag>`. Practise
-it once before you need it.
+To go back deliberately, restore the copy the update made. It is on the
+updater's volume under `snapshots/<runId>/` and stays there until the next
+successful update. Stop the stack with `remit down`, restore the copy over
+`sqlite_data` as uid 1000 and remove any `-wal` and `-shm` file beside the
+databases it replaces, put the previous tag back in `.env`, and run
+`remit restart`. Anything done in Remit after the update is not in the copy.
+
+Don't go back with `remit update --tag <previous tag>`. It installs the older
+version on the updated database, which that version may not be able to read, and
+it replaces the copy with one of the updated database.
 
 If the updater is killed mid-run, it recovers on its next start: `remit update
 --recover` reads the breadcrumb on its volume and branches on the phase it

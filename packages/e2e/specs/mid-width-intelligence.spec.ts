@@ -21,12 +21,9 @@ const HIDE_INFO = "Hide intelligence sidebar";
 const intelligenceDrawer = (page: Page): Locator =>
 	page.getByRole("dialog", { name: "Message details" });
 
-/**
- * The scrim carries the same accessible name as the header's close button and
- * comes first in the drawer, so the visible control is the second of the two.
- */
+/** The panel's own button. The scrim beside it is "Close the panel". */
 const closeControl = (page: Page): Locator =>
-	intelligenceDrawer(page).getByRole("button", { name: "Close menu" }).last();
+	intelligenceDrawer(page).getByRole("button", { name: "Close", exact: true });
 
 /** The phone list renders rows rather than the desktop anchors. */
 const phoneRow = (page: Page, subject: string): Locator =>
@@ -224,7 +221,8 @@ test.describe("Intelligence on a phone", () => {
 		await row.click();
 		await page.waitForURL(MAILBOX_THREAD_URL);
 
-		await page.getByRole("button", { name: "Show intelligence panel" }).click();
+		await page.getByRole("button", { name: "More", exact: true }).click();
+		await page.getByRole("button", { name: "Message details" }).click();
 		await expect(intelligenceDrawer(page)).toBeVisible({ timeout: 15_000 });
 
 		await closeControl(page).click();

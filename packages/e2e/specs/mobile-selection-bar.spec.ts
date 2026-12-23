@@ -16,7 +16,7 @@ import { MAILBOX_THREAD_URL } from "../src/urls.js";
 import {
 	advanceTo,
 	commitButton,
-	dismissRun,
+	expectRunFinished,
 	pickFolder,
 	wizardStep,
 } from "../src/wizard.js";
@@ -144,18 +144,13 @@ test.describe("Mobile selection bar", () => {
 
 		const deleteThrough = async (a: string, b: string) => {
 			await selectTwo(page, row(a), row(b));
-			// Delete opens the wizard, and the run screen is the signal it landed.
+			// Delete opens the wizard, which closes by itself once the run is done.
 			await deleteButton(page).click();
 			await expect(wizardStep(page)).toHaveText(/^Step 1 of 2 · Apply to$/, {
 				timeout: 20_000,
 			});
 			await commitButton(page, "Delete").click();
-			await expect(page.getByText("Deleted 2")).toBeVisible({
-				timeout: 30_000,
-			});
-			await dismissRun(page);
-			// The Undo banner covers the selection bar on a phone until it is answered.
-			await page.getByRole("button", { name: "Dismiss information" }).click();
+			await expectRunFinished(page);
 			await expect(selectionStatus(page)).toBeHidden();
 		};
 
@@ -211,8 +206,7 @@ test.describe("Mobile selection bar", () => {
 		// Archive is a standard destination in the picker on this account.
 		await pickFolder(page, "Archive");
 		await commitButton(page, "Move").click();
-		await expect(page.getByText("Moved 2")).toBeVisible({ timeout: 30_000 });
-		await dismissRun(page);
+		await expectRunFinished(page);
 
 		await expect(selectionStatus(page)).toBeHidden();
 		// The moved rows leave the inbox, restoring the baseline the suite expects.

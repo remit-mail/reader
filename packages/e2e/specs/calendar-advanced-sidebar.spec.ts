@@ -10,7 +10,11 @@ import {
 	deleteEventsByPrefix,
 	weekDay,
 } from "../src/calendar.js";
-import { dragRange } from "../src/calendar-grid.js";
+import {
+	draftBlock as block,
+	dragRange,
+	eventBlock,
+} from "../src/calendar-grid.js";
 import { expect, test } from "../src/fixtures.js";
 
 test.use({
@@ -23,7 +27,6 @@ const PREFIX = "e2e sidebar";
 const week = `/calendar/week/${weekDay(0)}`;
 const quick = (page: Page) => page.getByRole("dialog", { name: "New event" });
 const sidebar = (page: Page) => page.getByRole("form", { name: "New event" });
-const block = (page: Page) => page.locator("[data-draft-block]");
 
 const cleanUp = () => deleteEventsByPrefix(PREFIX);
 test.afterAll(cleanUp);
@@ -47,9 +50,9 @@ test("More options opens the sidebar on the dashed draft and carries fields and 
 	await expect(sidebar(page).getByLabel("Location")).toHaveValue("Room 3");
 	await expect(sidebar(page).getByLabel("Location")).toBeFocused();
 	await expect(block(page)).toContainText("Draft");
-	await expect(block(page)).toHaveClass(/border-dashed/);
+	await expect(block(page)).toHaveCSS("border-style", "dashed");
 	await expect(page).toHaveURL(
-		/\/new\?.*start=.*14%3A00%3A00.*end=.*15%3A45%3A00/,
+		/\/new\?.*start=.*14%3A00%3A00.*end=.*15%3A30%3A00/,
 	);
 });
 
@@ -62,9 +65,7 @@ test("Save writes the draft, closes the sidebar and focuses the new event", asyn
 	await sidebar(page).getByLabel("Description").fill("Bring numbers");
 	await sidebar(page).getByRole("button", { name: "Save" }).click();
 	await expect(sidebar(page)).toHaveCount(0);
-	await expect(
-		page.locator("[data-event-id]", { hasText: `${PREFIX} saved` }),
-	).toBeFocused();
+	await expect(eventBlock(page, `${PREFIX} saved`)).toBeFocused();
 	await expect(page).toHaveURL(new RegExp(`${week}$`));
 
 	const events = await waitFor(
@@ -81,7 +82,7 @@ test("Save writes the draft, closes the sidebar and focuses the new event", asyn
 		new Date(amsterdam(weekDay(6), "14:00")).toISOString(),
 	);
 	expect(new Date(saved?.end ?? "").toISOString()).toBe(
-		new Date(amsterdam(weekDay(6), "15:45")).toISOString(),
+		new Date(amsterdam(weekDay(6), "15:30")).toISOString(),
 	);
 });
 

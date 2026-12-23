@@ -324,7 +324,7 @@ test.describe("The language a message is written in", () => {
 
 		try {
 			await phone.goto("/mail");
-			await phone.getByRole("button", { name: "Compose new message" }).click();
+			await phone.getByRole("button", { name: "New message" }).click();
 			await expect(phone.getByTestId("compose-body")).toBeVisible({
 				timeout: 30_000,
 			});

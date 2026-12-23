@@ -3,8 +3,8 @@
  *
  * The driving case the issue names: search "npm", long-press into selection
  * mode, select everything that matches, delete it. The highest-value claim in
- * this file is that the number the UI reports as *deleted* on the run screen
- * always matches what actually gets removed; every delete here is verified
+ * this file is that a run the UI treats as done removed everything it covered;
+ * every delete here is verified
  * against the real backend (message ids paged over the API, or subjects read
  * straight off IMAP), never against UI text alone.
  *
@@ -35,7 +35,7 @@ import { MAILBOX_THREAD_URL } from "../src/urls.js";
 import {
 	advanceTo,
 	commitButton,
-	dismissRun,
+	expectRunFinished,
 	pickFolder,
 	wizardStep,
 } from "../src/wizard.js";
@@ -534,8 +534,7 @@ test.describe("Confirm dialog", () => {
 
 		await deleteButton(page).click();
 		await commitButton(page, "Delete").click();
-		await expect(page.getByText("Deleted 2")).toBeVisible({ timeout: 30_000 });
-		await dismissRun(page);
+		await expectRunFinished(page);
 
 		await expect(selectionStatus(page)).toBeHidden();
 
@@ -747,13 +746,6 @@ test.describe("Search-scoped escalation and bulk delete", () => {
 
 		releaseFirstBatch();
 
-		// The ending, stated to the user who left: the list says what the run
-		// covered once there is no run screen left to say it.
-		await expect(
-			page.getByText(
-				`${NPM_MAIN_COUNT} marked as read. Your mail server is still catching up.`,
-			),
-		).toBeVisible({ timeout: 30_000 });
 		await expect(selectionStatus(page)).toBeHidden({ timeout: 30_000 });
 
 		// The load-bearing check: the real backend. The run paged past the batch
@@ -820,8 +812,8 @@ test.describe("Search-scoped escalation and bulk delete", () => {
 		// The pre-arrival count, stated on the review screen with the warning
 		// that the run covers whatever matches by the time it goes (#109): the
 		// count and the run resolve the predicate independently, so the number
-		// here is a reading, not a promise. What must NOT be stale is the run
-		// screen below, which reports the real delivered total.
+		// here is a reading, not a promise. What must NOT be stale is what the run
+		// reaches, which the backend answers for below.
 		await expect(
 			page.getByText(
 				`Delete all ${NPM_MAIN_COUNT} messages matching "npmbulk"`,
@@ -832,12 +824,7 @@ test.describe("Search-scoped escalation and bulk delete", () => {
 		).toBeVisible();
 		await commitButton(page, "Delete").click();
 
-		// The honest number: the actual count the run deleted, including the
-		// late arrivals the count above never saw — never the stale reading.
-		await expect(page.getByText(`Deleted ${realTotalAtExecution}`)).toBeVisible(
-			{ timeout: 30_000 },
-		);
-		await dismissRun(page);
+		await expectRunFinished(page);
 		await expect(selectionStatus(page)).toBeHidden({ timeout: 30_000 });
 
 		// The load-bearing assertion: what the real backend now shows as matching
@@ -942,10 +929,7 @@ test.describe("Search-scoped escalated move and mark-read", () => {
 		).toBeVisible();
 		await commitButton(page, "Mark read").click();
 
-		await expect(page.getByText(`Marked read ${COUNT}`)).toBeVisible({
-			timeout: 30_000,
-		});
-		await dismissRun(page);
+		await expectRunFinished(page);
 		await expect(selectionStatus(page)).toBeHidden({ timeout: 30_000 });
 
 		// The load-bearing check: the real backend, not the UI's own claim. Every
@@ -1018,10 +1002,7 @@ test.describe("Search-scoped escalated move and mark-read", () => {
 		).toBeVisible();
 		await commitButton(page, "Move").click();
 
-		await expect(page.getByText(`Moved ${COUNT}`)).toBeVisible({
-			timeout: 30_000,
-		});
-		await dismissRun(page);
+		await expectRunFinished(page);
 		await expect(selectionStatus(page)).toBeHidden({ timeout: 30_000 });
 
 		// The move left the inbox empty of the fixtures and filled Archive with

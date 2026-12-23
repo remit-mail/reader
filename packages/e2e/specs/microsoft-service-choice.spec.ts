@@ -99,8 +99,8 @@ test.describe("Onboarding a Microsoft account for its calendar alone", () => {
 
 		await page.getByRole("button", { name: "Continue" }).click();
 		await expect(
-			page.getByText("Account connected successfully."),
-		).toBeVisible();
+			page.getByRole("dialog", { name: "Add an account" }),
+		).toHaveCount(0);
 	});
 
 	test("says Microsoft withheld the calendar and keeps no account", async () => {

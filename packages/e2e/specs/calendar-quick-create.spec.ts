@@ -10,7 +10,12 @@ import {
 	deleteEventsByPrefix,
 	weekDay,
 } from "../src/calendar.js";
-import { clickSlot, dragRange } from "../src/calendar-grid.js";
+import {
+	draftBlock as block,
+	clickSlot,
+	dragRange,
+	eventBlock,
+} from "../src/calendar-grid.js";
 import { expect, test } from "../src/fixtures.js";
 
 test.use({
@@ -22,7 +27,6 @@ test.use({
 const PREFIX = "e2e quick";
 const week = `/calendar/week/${weekDay(0)}`;
 const quick = (page: Page) => page.getByRole("dialog", { name: "New event" });
-const block = (page: Page) => page.locator("[data-draft-block]");
 const title = (page: Page) => quick(page).getByLabel("Title");
 
 const cleanUp = () => deleteEventsByPrefix(PREFIX);
@@ -36,16 +40,14 @@ test("a drag opens quick-create on the range, and Enter saves the event there", 
 	await dragRange(page, 5, 11 * 60, 12 * 60);
 	await expect(quick(page)).toBeVisible();
 	await expect(quick(page).getByLabel("Start time")).toHaveValue("11:00");
-	await expect(quick(page).getByLabel("End time")).toHaveValue("12:15");
+	await expect(quick(page).getByLabel("End time")).toHaveValue("12:00");
 	await expect(block(page)).toContainText("New event");
 	await expect(title(page)).toBeFocused();
 
 	await title(page).fill(`${PREFIX} saved`);
 	await title(page).press("Enter");
 	await expect(quick(page)).toHaveCount(0);
-	await expect(
-		page.locator("[data-event-id]", { hasText: `${PREFIX} saved` }),
-	).toBeFocused();
+	await expect(eventBlock(page, `${PREFIX} saved`)).toBeFocused();
 
 	const events = await waitFor(
 		() =>
