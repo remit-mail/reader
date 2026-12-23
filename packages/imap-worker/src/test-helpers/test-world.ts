@@ -188,7 +188,10 @@ export interface World {
 		options?: { messageIdHeader?: string; internalDate?: Date },
 	) => Promise<SeededMessage>;
 	/** A message without a Message-ID, synced and with its body stored. */
-	unnamedMessage: (mailbox: MailboxItem) => Promise<SeededMessage>;
+	unnamedMessage: (
+		mailbox: MailboxItem,
+		body?: string,
+	) => Promise<SeededMessage>;
 	/** One SYNC_MESSAGES round of a folder. */
 	sync: (mailboxId: string) => Promise<void>;
 	row: (messageId: string) => Promise<MessageItem | undefined>;
@@ -326,8 +329,8 @@ const createWorld = async (
 		});
 	};
 
-	const unnamedMessage: World["unnamedMessage"] = async (mailbox) => {
-		const raw = unnamedMail();
+	const unnamedMessage: World["unnamedMessage"] = async (mailbox, body) => {
+		const raw = unnamedMail(body);
 		const seeded = await arrive(mailbox, raw, { messageIdHeader: "" });
 		const stored = await client.storage.storeMessageBody({
 			accountConfigId,
@@ -380,7 +383,7 @@ const createWorld = async (
 		syncMessages(
 			{
 				type: "SYNC_MESSAGES",
-				eventId: randomUUID(),
+				eventId: `sync-${mailboxId}`,
 				timestamp: Date.now(),
 				accountId: account.accountId,
 				mailboxId,

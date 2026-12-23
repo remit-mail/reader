@@ -116,6 +116,20 @@ namespace RemitImap;
     ThreadMessage.sentDate
   ]
 )
+// Holds every column the unread count of a folder asks about, so the count never
+// reads a mail row. SQLite uses it only for a query that says is_read = false.
+@Drizzle.indexDef(
+  "thread_message_unread_by_mailbox",
+  [
+    ThreadMessage.accountConfigId,
+    ThreadMessage.mailboxId,
+    ThreadMessage.threadId,
+    ThreadMessage.fromEmail,
+    ThreadMessage.isDeleted
+  ],
+  false,
+  "is_read = false"
+)
 model ThreadMessage {
   @doc("Primary identifier")
   @visibility(Lifecycle.Read)

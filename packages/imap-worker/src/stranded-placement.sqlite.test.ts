@@ -1041,6 +1041,7 @@ describe("an undo of a spam report that lost its source", () => {
 
 		assert.equal(await redrive(lost), 1);
 		await w.sync(junk.mailboxId);
+		await w.sync(junk.mailboxId);
 		await w.sync(inbox.mailboxId);
 
 		const row = await w.row(own.messageId);

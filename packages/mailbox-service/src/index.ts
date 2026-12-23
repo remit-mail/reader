@@ -266,6 +266,8 @@ export {
 	type MessageMoveLogger,
 	type MessageMoveQueueEvent,
 	MessageMoveService,
+	type MoveMessagesOutcome,
+	type MoveOptions,
 	NoTrashMailboxError,
 	requireTrashMailbox,
 	StaleTrashAppointmentError,
@@ -286,6 +288,7 @@ export {
 export {
 	type ImapConnectionFactory,
 	MessageSyncService,
+	type QueueBodies,
 	type SyncedMessage,
 	type SyncMessagesResult,
 } from "./message-sync.js";

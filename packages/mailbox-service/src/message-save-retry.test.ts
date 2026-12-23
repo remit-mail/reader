@@ -60,7 +60,12 @@ const syncOnce = (threadMessage: IThreadMessageRepository) => {
 		new SyncWarningService(store.syncWarning),
 		store.storage(),
 		silentLog,
-	).syncMessages(inbox.mailboxId, account.accountId, account.accountConfigId);
+	).syncMessages(
+		inbox.mailboxId,
+		account.accountId,
+		account.accountConfigId,
+		async () => {},
+	);
 };
 
 describe("a message save that fails at its last write", () => {

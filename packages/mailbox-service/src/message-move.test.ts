@@ -197,6 +197,21 @@ describe("moving a message", () => {
 		assert.deepEqual(await row(messageId), before);
 	});
 
+	it("does not report a message that is gone as moved", async () => {
+		await world();
+		const messageId = await rowIn(inbox, 337);
+
+		assert.deepEqual(
+			await service().moveMessages(
+				account.accountConfigId,
+				[messageId, "msg-gone"],
+				archive.mailboxId,
+				account.accountId,
+			),
+			{ movedMessageIds: [messageId] },
+		);
+	});
+
 	it("binds the confirmed folder and uid once an in-flight move settles", async () => {
 		await world();
 		const messageId = await midMove();

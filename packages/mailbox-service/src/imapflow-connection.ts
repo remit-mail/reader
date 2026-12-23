@@ -91,8 +91,6 @@ const VALUE_CRITERIA: Record<string, string> = {
 	SUBJECT: "subject",
 	SINCE: "since",
 	BEFORE: "before",
-	LARGER: "larger",
-	SMALLER: "smaller",
 };
 
 const unsupported = (criterion: unknown): Error =>
@@ -168,6 +166,18 @@ export const convertSearchCriteria = (
 	if (header.size > 0) result.header = Object.fromEntries(header);
 	return result;
 };
+
+/**
+ * imapflow's own way to send a command, which has no type. It throws on NO and
+ * BAD, except on a NO that says some messages no longer exist: it takes that for
+ * a partial FETCH, whatever the command was, and resolves.
+ */
+interface ImapExec {
+	exec(
+		command: string,
+		attributes: [],
+	): Promise<{ response: { command: string }; next: () => void }>;
+}
 
 /**
  * ImapFlow-based IMAP connection
@@ -761,17 +771,12 @@ export class ImapFlowConnection {
 			throw new Error("No mailbox selected");
 		}
 
-		const result = await client.download(String(uid), undefined, {
-			uid: true,
-		});
-
-		if (result?.content) {
-			const chunks: Buffer[] = [];
-			for await (const chunk of result.content) {
-				chunks.push(chunk);
-			}
-			return Buffer.concat(chunks);
-		}
+		const message = await client.fetchOne(
+			String(uid),
+			{ uid: true, source: true },
+			{ uid: true },
+		);
+		if (message && message.source) return message.source;
 
 		if (!client.usable || !client.mailbox) {
 			throw new MailConnectionError(
@@ -1289,6 +1294,19 @@ export class ImapFlowConnection {
 
 		if (!client) {
 			throw new Error("Not connected to IMAP server");
+		}
+
+		// RFC 3501 6.3.10: STATUS is no check for new mail in the open folder.
+		// Dovecot answers it with the counts of its last refresh, and NOOP is a
+		// refresh. Not CLOSE, which can erase mail marked \Deleted, and not
+		// imapflow's noop(), which hides a refusal: an old count of 0 is enough
+		// to delete a folder that holds mail.
+		if (this.currentMailbox === mailboxPath) {
+			const refreshed = await (client as ImapFlow & ImapExec).exec("NOOP", []);
+			refreshed.next();
+			if (refreshed.response.command.toUpperCase() !== "OK") {
+				throw new Error(`The mail server refused to refresh ${mailboxPath}`);
+			}
 		}
 
 		const status = await client.status(mailboxPath, query);

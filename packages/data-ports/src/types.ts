@@ -114,7 +114,10 @@ export type IdentityCandidate = Pick<
 			ThreadMessageItem,
 			"messageIdHeader" | "sentDate" | "fromEmail" | "subject"
 		>
-	>;
+	> & {
+		/** The mail's own Date. Without one, `sentDate` is when the server got the mail. */
+		dateRaw?: string;
+	};
 export type ClassifierScoreItem = MessageItem["classifierScores"][number];
 export type MessageSpamVerdict = MessageItem["spamVerdict"];
 export type MessageFlagItem = z.infer<typeof MessageFlagSchema>;
@@ -655,6 +658,11 @@ export type PlacementPredicate = {
 	abandonedMutation?: MessageItem["abandonedMutation"];
 	mailboxId?: string;
 	uid?: number;
+	/**
+	 * Where the last move took the mail from, `null` for none. A move that gave
+	 * up leaves its source here.
+	 */
+	originalMailboxId?: string | null;
 };
 
 /**
