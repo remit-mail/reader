@@ -50,6 +50,13 @@ const subscribed = async (): Promise<{
 	return { store, collection };
 };
 
+/** The subscription as a refresh finds it before it fetches. */
+const asStored = (
+	store: MemoryCalendarStore,
+	collection: CalendarCollectionItem,
+): Promise<CalendarCollectionItem> =>
+	store.repos.calendarCollection.get(ACCOUNT_CONFIG_ID, collection.calendarId);
+
 const drawn = async (
 	store: MemoryCalendarStore,
 	collection: CalendarCollectionItem,
@@ -80,7 +87,12 @@ const writeFeed = async (
 ) => {
 	const split = await splitCalendarFeed(feed);
 	assert.ok(split.ok);
-	return writeCalendarFeed(store, collection, split.value, now);
+	return writeCalendarFeed(
+		store,
+		await asStored(store, collection),
+		split.value,
+		now,
+	);
 };
 
 describe("readSubscriptionUrl", () => {
@@ -192,6 +204,23 @@ describe("fetchCalendarFeed", () => {
 		assert.ok(pulled <= 12, `read ${pulled} MB of a feed capped at 10`);
 	});
 
+	it("takes the largest feed the host says", async () => {
+		const reason = "the feed is larger than 0.5 MB";
+		const read = (length: number, headers?: HeadersInit) =>
+			fetchCalendarFeed(
+				SECRET_URL,
+				answering("x".repeat(length), { status: 200, headers }),
+				512 * 1024,
+			);
+
+		assert.equal((await read(512 * 1024)).ok, true);
+		assert.deepEqual(await read(512 * 1024 + 1), { ok: false, reason });
+		assert.deepEqual(await read(1, { "content-length": "600000" }), {
+			ok: false,
+			reason,
+		});
+	});
+
 	it("refuses a feed larger than it will store", async () => {
 		const fetched = await fetchCalendarFeed(
 			SECRET_URL,
@@ -296,6 +325,7 @@ describe("writeCalendarFeed", () => {
 
 		assert.deepEqual(write, {
 			paused: false,
+			overtaken: false,
 			written: 3,
 			unchanged: 0,
 			removed: 0,
@@ -373,6 +403,7 @@ describe("writeCalendarFeed", () => {
 
 		assert.deepEqual(write, {
 			paused: false,
+			overtaken: false,
 			written: 0,
 			unchanged: 2,
 			removed: 1,
@@ -406,6 +437,7 @@ describe("writeCalendarFeed", () => {
 
 		assert.deepEqual(write, {
 			paused: false,
+			overtaken: false,
 			written: 0,
 			unchanged: 3,
 			removed: 0,
@@ -431,6 +463,7 @@ describe("writeCalendarFeed", () => {
 
 		assert.deepEqual(write, {
 			paused: true,
+			overtaken: false,
 			written: 0,
 			unchanged: 0,
 			removed: 0,
@@ -470,25 +503,167 @@ describe("writeCalendarFeed", () => {
 				"DTSTART:20261009T140000Z",
 				"SUMMARY:No UID",
 				"END:VEVENT",
+				"BEGIN:VEVENT",
+				"UID:unreadable@example.com",
+				"DTSTART:20261010T140000Z",
+				"DURATION:an hour or so",
+				"END:VEVENT",
+				"BEGIN:VEVENT",
+				"UID:second@example.com",
+				"DTSTART:20261010T140000Z",
+				"RRULE:FREQ=DAILY;BYMONTHDAY=-31",
+				"END:VEVENT",
+				"BEGIN:VEVENT",
+				"UID:third@example.com",
+				"DTSTART:20261010T140000Z",
+				"RRULE:FREQ=DAILY;INTERVAL=1000000000000",
+				"END:VEVENT",
+				"BEGIN:VEVENT",
+				"UID:nested@example.com",
+				"DTSTART:20261010T140000Z",
+				...Array(5_000).fill("BEGIN:X-PART"),
+				...Array(5_000).fill("END:X-PART"),
+				"END:VEVENT",
 				"END:VCALENDAR",
 			),
 			7_000,
 		);
 
 		assert.equal(write.written, 1);
-		assert.equal(write.skipped, 2);
+		assert.equal(write.skipped, 6);
 		const stored = await store.repos.calendarCollection.get(
 			ACCOUNT_CONFIG_ID,
 			collection.calendarId,
 		);
 		assert.equal(
 			stored.subscriptionError,
-			"2 events in the feed could not be stored",
+			"6 events in the feed could not be stored",
 		);
 		assert.deepEqual(
 			(await drawn(store, collection)).map((instance) => instance.summary),
 			["Kept"],
 		);
+	});
+
+	it("keeps every stored event of a feed whose new ones ask for too much work", async () => {
+		const { store, collection } = await subscribed();
+		await writeFeed(store, collection, GOOGLE_FEED, 1_000);
+		const before = await drawn(store, collection);
+		await writeFeed(
+			store,
+			collection,
+			GOOGLE_FEED.replace(
+				"END:VCALENDAR",
+				ical(
+					...Array.from({ length: 100 }, (_, index) => [
+						"BEGIN:VEVENT",
+						`UID:${index}@example.com`,
+						"DTSTART:20261010T140000Z",
+						"RRULE:FREQ=DAILY;INTERVAL=1000000000000",
+						"END:VEVENT",
+					]).flat(),
+					"END:VCALENDAR",
+				),
+			),
+			2_000,
+		);
+
+		assert.notEqual(before.length, 0);
+		assert.deepEqual(await drawn(store, collection), before);
+		const stored = await store.repos.calendarCollection.get(
+			ACCOUNT_CONFIG_ID,
+			collection.calendarId,
+		);
+		assert.equal(stored.subscriptionCheckedAt, 2_000);
+		assert.equal(
+			stored.subscriptionError,
+			"the events in the feed take too long to work out",
+		);
+	});
+
+	it("fails on a fault of its own and keeps every event", async () => {
+		const { store, collection } = await subscribed();
+		await writeFeed(store, collection, GOOGLE_FEED, 1_000);
+		const before = await drawn(store, collection);
+		const calendars = store.repos.calendarCollection;
+		const { findByUrlSegment } = calendars;
+		const current = await asStored(store, collection);
+		calendars.findByUrlSegment = async () => ({
+			...current,
+			get timezone(): string {
+				throw new Error("a fault of ours");
+			},
+		});
+
+		await assert.rejects(
+			writeFeed(
+				store,
+				collection,
+				GOOGLE_FEED.replaceAll("SUMMARY:", "SUMMARY:Changed "),
+				2_000,
+			),
+			/a fault of ours/,
+		);
+
+		calendars.findByUrlSegment = findByUrlSegment;
+		assert.notEqual(before.length, 0);
+		assert.deepEqual(await drawn(store, collection), before);
+	});
+
+	it("keeps the stored version of an event it can no longer read", async () => {
+		const { store, collection } = await subscribed();
+		await writeFeed(store, collection, GOOGLE_FEED, 1_000);
+
+		const write = await writeFeed(
+			store,
+			collection,
+			GOOGLE_FEED.replace(
+				"DTSTART:20261008T140000Z",
+				"DTSTART:20261308T140000Z",
+			),
+			2_000,
+		);
+
+		assert.equal(write.removed, 0);
+		assert.equal(write.skipped, 1);
+		assert.equal((await drawn(store, collection)).length, 7);
+	});
+
+	it("goes on at the next look when the events take too much work", async () => {
+		const { store, collection } = await subscribed();
+		await writeFeed(store, collection, GOOGLE_FEED, 1_000);
+		// Each takes nearly all the work one event may, and a refresh has work for
+		// about sixty of those.
+		const costly = ical(
+			"BEGIN:VCALENDAR",
+			...Array.from({ length: 80 }, (_, index) => [
+				"BEGIN:VEVENT",
+				`UID:${index}@example.com`,
+				"DTSTART:20261010T140000Z",
+				`SUMMARY:${"long ".repeat(1_000)}`,
+				"RRULE:FREQ=HOURLY;COUNT=190",
+				"END:VEVENT",
+			]).flat(),
+			"END:VCALENDAR",
+		);
+
+		const first = await writeFeed(store, collection, costly, 2_000);
+
+		assert.ok(first.written > 0 && first.written < 80, `${first.written}`);
+		// What the feed no longer has is removed all the same.
+		assert.equal(first.removed, 3);
+		assert.equal(store.objects.size, first.written);
+		const halfway = await asStored(store, collection);
+		assert.equal(
+			halfway.subscriptionError,
+			"the events in the feed take too long to work out",
+		);
+		assert.equal(halfway.subscriptionFetchedAt, 1_000);
+
+		const second = await writeFeed(store, collection, costly, 3_000);
+		assert.equal(second.unchanged, first.written);
+		assert.equal(store.objects.size, 80);
+		assert.equal((await asStored(store, collection)).subscriptionError, "");
 	});
 });
 
@@ -499,7 +674,7 @@ describe("refreshCalendarSubscription", () => {
 
 		const refreshed = await refreshCalendarSubscription(
 			store,
-			collection,
+			await asStored(store, collection),
 			9_000,
 			answering("unavailable", { status: 503 }),
 		);
@@ -563,6 +738,141 @@ describe("refreshCalendarSubscription", () => {
 		);
 		assert.equal(stored.subscriptionError, "");
 		assert.equal(stored.subscriptionFetchedAt, 6_000);
+	});
+});
+
+describe("refreshCalendarSubscription on a feed it read before", () => {
+	/** A full read counts the events that are stored as they are in the feed. */
+	const subscribedTo = async (feed: string) => {
+		const { store, collection } = await subscribed();
+		let now = 1_000;
+		const refresh = async (body: string, init?: ResponseInit) => {
+			now += 1_000;
+			const refreshed = await refreshCalendarSubscription(
+				store,
+				await asStored(store, collection),
+				now,
+				answering(body, init),
+			);
+			return refreshed.ok ? refreshed.value : refreshed.reason;
+		};
+		await refresh(feed);
+		return { store, refresh, stored: () => asStored(store, collection) };
+	};
+	const SKIPPED = {
+		paused: false,
+		overtaken: false,
+		written: 0,
+		unchanged: 0,
+		removed: 0,
+		skipped: 0,
+	};
+	/** Each asks for more work than one event may, and a refresh has work for sixty. */
+	const refusedEvents = (count: number): string[] =>
+		Array.from({ length: count }, (_, index) => [
+			"BEGIN:VEVENT",
+			`UID:refused-${index}@example.com`,
+			"DTSTART:20261010T140000Z",
+			`SUMMARY:${"long ".repeat(1_000)}`,
+			"RRULE:FREQ=HOURLY;COUNT=300",
+			"END:VEVENT",
+		]).flat();
+	const withEvents = (...lines: string[]): string =>
+		GOOGLE_FEED.replace(
+			"END:VCALENDAR",
+			[...lines, "END:VCALENDAR"].join("\r\n"),
+		);
+	const REFUSED = withEvents(...refusedEvents(1));
+
+	it("says it was read, and reads nothing again, when only the export stamps differ", async () => {
+		const { refresh, stored } = await subscribedTo(GOOGLE_FEED);
+		const before = await stored();
+
+		const restamped = GOOGLE_FEED.replace(
+			/^DTSTAMP:.*$/gm,
+			"DTSTAMP:20270101T000000Z",
+		);
+
+		assert.deepEqual(await refresh(restamped), SKIPPED);
+		const after = await stored();
+		assert.equal(after.syncSequence, before.syncSequence);
+		assert.equal(after.subscriptionCheckedAt, 3_000);
+		assert.equal(after.subscriptionFetchedAt, 3_000);
+		assert.equal(after.subscriptionError, "");
+	});
+
+	it("reads a feed in which one line changed", async () => {
+		const { store, refresh } = await subscribedTo(GOOGLE_FEED);
+
+		const changed = GOOGLE_FEED.replace(/^SUMMARY:/m, "SUMMARY:Moved: ");
+
+		assert.deepEqual(await refresh(changed), {
+			...SKIPPED,
+			written: 1,
+			unchanged: 2,
+		});
+		assert.ok(
+			[...store.objects.values()].some(({ summary }) =>
+				summary.startsWith("Moved: "),
+			),
+		);
+	});
+
+	it("keeps saying that an event is missing, also after a failed download", async () => {
+		const { refresh, stored } = await subscribedTo(REFUSED);
+		const missing = "1 event in the feed could not be stored";
+		assert.equal((await stored()).subscriptionError, missing);
+
+		assert.deepEqual(await refresh(REFUSED), SKIPPED);
+		assert.equal((await stored()).subscriptionError, missing);
+
+		assert.equal(
+			await refresh("", { status: 503 }),
+			"the feed answered HTTP 503",
+		);
+		assert.deepEqual(await refresh(REFUSED), SKIPPED);
+		assert.equal((await stored()).subscriptionError, missing);
+	});
+
+	it("goes on after the refused events when they took all the work, and gets to the end", async () => {
+		const feed = ical(
+			"BEGIN:VCALENDAR",
+			...refusedEvents(70),
+			"BEGIN:VEVENT",
+			"UID:last@example.com",
+			"DTSTART:20261010T140000Z",
+			"SUMMARY:Last",
+			"END:VEVENT",
+			"END:VCALENDAR",
+		);
+		const { store, refresh, stored } = await subscribedTo(feed);
+		assert.equal(store.objects.size, 0);
+		assert.equal(
+			(await stored()).subscriptionError,
+			"the events in the feed take too long to work out",
+		);
+
+		assert.deepEqual(await refresh(feed), {
+			...SKIPPED,
+			written: 1,
+			skipped: 70,
+		});
+		assert.equal(
+			(await stored()).subscriptionError,
+			"70 events in the feed could not be stored",
+		);
+		assert.deepEqual(await refresh(feed), SKIPPED);
+	});
+
+	it("reads the feed in full once when an older version read it", async () => {
+		const { store, refresh, stored } = await subscribedTo(GOOGLE_FEED);
+		const { accountConfigId, calendarId, syncCursor } = await stored();
+		await store.repos.calendarCollection.update(accountConfigId, calendarId, {
+			syncCursor: syncCursor.replace(/^\d+/, "0"),
+		});
+
+		assert.deepEqual(await refresh(GOOGLE_FEED), { ...SKIPPED, unchanged: 3 });
+		assert.deepEqual(await refresh(GOOGLE_FEED), SKIPPED);
 	});
 });
 

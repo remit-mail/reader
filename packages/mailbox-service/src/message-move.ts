@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import {
 	type FifoQueueMessage,
 	type FifoQueueProducer,
@@ -12,7 +12,9 @@ import {
 	type ThreadMessageItem,
 } from "@remit/data-ports";
 import {
+	ConflictError,
 	FolderRoleUnresolvedError,
+	isNotFoundError,
 	MessagePlacementUnsettledError,
 } from "@remit/data-ports/errors";
 import {
@@ -26,7 +28,8 @@ import {
 } from "@remit/data-ports/folder-role";
 import { deriveCopyMessageId } from "@remit/data-ports/id";
 import {
-	type EmptyTrashEventV3 as EmptyTrashEvent,
+	CONFIRMED_EMPTY_TRASH_SCHEMA_VERSION,
+	type EmptyTrashEvent,
 	type MessageCopyEventV3 as MessageCopyEvent,
 	type MessageDeleteEventV3 as MessageDeleteEvent,
 	type MessageMoveEventV3 as MessageMoveEvent,
@@ -50,10 +53,10 @@ import { restoreSourcePlacement } from "./restore-source-placement.js";
  * What a delete batch left alone: a row whose placement changed between the
  * read that decided this delete and the mark that recorded it, which belongs to
  * whoever changed it (docs/architecture/imap-mutations.md R3), a row already in
- * Trash that the caller did not ask to erase, and a row whose delete failed
- * and was undone. Named because the
- * client removed it optimistically, and a row that reappears unexplained is a
- * failure the user cannot act on.
+ * Trash that the caller did not ask to erase, a row whose delete failed and was
+ * undone, and a message that is gone. Named because the client removed it
+ * optimistically, and a row that reappears unexplained is a failure the user
+ * cannot act on.
  */
 export interface DeleteMessagesOutcome {
 	refusedMessageIds: string[];
@@ -225,6 +228,21 @@ export class UnconfirmedTrashMailboxError extends FolderRoleUnresolvedError {
 	}
 }
 
+/**
+ * The person agreed to erase other messages than Trash holds now. Nothing was
+ * marked or queued, and the caller puts the question again.
+ */
+export class TrashChangedError extends ConflictError {
+	name = "TrashChangedError";
+
+	constructor() {
+		super(
+			"Trash holds other messages than the ones that were confirmed, so nothing was erased",
+		);
+		this.publicApiError = { code: "trash_changed" };
+	}
+}
+
 const REFUSAL_BY_REASON: Record<
 	FolderRoleUnresolvedReason,
 	new (
@@ -273,6 +291,16 @@ export interface MoveOptions {
 	expectedMailboxId?: string;
 }
 
+/** What an Empty Trash would erase now. */
+export interface TrashContents {
+	trashMailboxId: string;
+	messageCount: number;
+	/** Stands for exactly the counted messages. */
+	confirmation: string;
+	/** Messages on their way into Trash. A confirmed Empty Trash leaves them. */
+	arrivingCount: number;
+}
+
 export interface MoveMessagesOutcome {
 	/**
 	 * The messages that were already in the destination or were moved there
@@ -284,7 +312,27 @@ export interface MoveMessagesOutcome {
 	 * putting the message back. `redriveStrandedPlacements` sends them again.
 	 */
 	delayedMessageIds: string[];
+	/**
+	 * What ended the batch early, after some of it had moved. Only there when a
+	 * message stayed behind. Already logged.
+	 */
+	fault?: unknown;
 }
+
+const isErasedByEmptyTrash = (
+	message: MessageItem,
+	trashMailboxId: string,
+): boolean =>
+	uidMailboxIdOf(message) === trashMailboxId && !awaitsOwnErase(message);
+
+/**
+ * Stands for exactly these messages, so that a yes about three messages never
+ * erases three others. Its length does not grow with their number.
+ */
+export const confirmationOf = (messageIds: readonly string[]): string => {
+	const hash = createHash("sha256").update([...messageIds].sort().join(" "));
+	return `${messageIds.length}-${hash.digest("hex").slice(0, 16)}`;
+};
 
 /**
  * Service for moving, copying, and deleting messages.
@@ -353,20 +401,15 @@ export class MessageMoveService {
 		accountId: string,
 		options: DeleteOptions = {},
 	): Promise<DeleteMessagesOutcome> => {
-		if (messageIds.length === 0) {
-			return { refusedMessageIds: [], trashed: [], delayedMessageIds: [] };
-		}
-
-		// Batch get all messages
-		const rows = await this.messageService.get(messageIds);
-		if (rows.length === 0) {
-			return { refusedMessageIds: [], trashed: [], delayedMessageIds: [] };
-		}
-
 		// Ahead of the Trash gates below, which compare `mailboxId` against the
 		// Trash folder: an in-flight move makes that comparison answer for a
 		// folder the message has not reached.
-		const messages = await this.settledPlacements(rows, accountId);
+		const messages = await this.settledPlacements(messageIds, accountId);
+		const present = new Set(messages.map((message) => message.messageId));
+		const gone = messageIds.filter((id) => !present.has(id));
+		if (messages.length === 0) {
+			return { refusedMessageIds: gone, trashed: [], delayedMessageIds: [] };
+		}
 
 		// Get unique mailbox IDs and batch fetch mailboxes
 		const uniqueMailboxIds = [...new Set(messages.map((m) => m.mailboxId))];
@@ -695,7 +738,7 @@ export class MessageMoveService {
 		}
 
 		return {
-			refusedMessageIds: refused,
+			refusedMessageIds: [...gone, ...refused],
 			trashed: trashed.filter(({ messageId }) => !refused.includes(messageId)),
 			delayedMessageIds,
 		};
@@ -899,9 +942,11 @@ export class MessageMoveService {
 	};
 
 	/**
-	 * Move multiple messages to another mailbox. A failure ends the batch. It
-	 * throws only when no message leaves its folder: otherwise the caller
-	 * has to learn which ones left and where each one came from.
+	 * Move multiple messages to another mailbox. A message that is gone, or that
+	 * something else is moving or erasing, stays out of it and the others move. Any
+	 * other failure ends the batch. It throws only when no message left its folder
+	 * by then: otherwise the caller has to learn which ones left and where each one
+	 * came from.
 	 *
 	 * @param messageIds - Messages to move
 	 * @param destinationMailboxId - Destination mailbox ID
@@ -918,12 +963,10 @@ export class MessageMoveService {
 		// Every row is settled before the first move is written, so the batch's
 		// wait is one row's ceiling rather than the sum across it, and a refusal
 		// lands before any part of the batch has committed.
-		const sources = await this.settledPlacements(
-			await this.messageService.get(messageIds),
-			accountId,
-		);
+		const sources = await this.settledPlacements(messageIds, accountId);
 		const moved: MovedMessage[] = [];
 		const delayedMessageIds: string[] = [];
+		let fault: unknown;
 
 		for (const source of sources) {
 			// A message already in the destination passes, so a request sent again
@@ -945,6 +988,9 @@ export class MessageMoveService {
 				destinationMailboxId,
 				accountId,
 			).catch((error: unknown) => {
+				if (error instanceof MessagePlacementUnsettledError) {
+					return "NotMoved" as const;
+				}
 				const left = error instanceof MoveNotUndoneError ? error : undefined;
 				if (left) moved.push(left.moved);
 				if (left?.state === "Stuck") delayedMessageIds.push(source.messageId);
@@ -959,12 +1005,13 @@ export class MessageMoveService {
 					},
 					"Move ended early: the messages after this one were not moved",
 				);
+				if (!left || source !== sources.at(-1)) fault = error;
 			});
 			if (!accepted) break;
-			moved.push(accepted);
+			if (accepted !== "NotMoved") moved.push(accepted);
 		}
 
-		return { moved, delayedMessageIds };
+		return { moved, delayedMessageIds, fault };
 	};
 
 	/**
@@ -1140,9 +1187,10 @@ export class MessageMoveService {
 		// Every row is settled before the first copy is written, so the batch's
 		// wait is one row's ceiling rather than the sum across it, and a refusal
 		// lands before any part of the batch has committed.
-		const sources = await this.settledPlacements(
-			await this.messageService.get(messageIds),
-			accountId,
+		const sources = await Promise.all(
+			(await this.messageService.get(messageIds)).map((message) =>
+				this.settledPlacement(message, accountId),
+			),
 		);
 
 		const newMessageIds: string[] = [];
@@ -1186,6 +1234,30 @@ export class MessageMoveService {
 	};
 
 	/**
+	 * What an Empty Trash would erase now, so a caller can ask the person about
+	 * it first. Changes nothing, and refuses as {@link emptyTrash} does.
+	 */
+	trashContents = async (accountId: string): Promise<TrashContents> => {
+		const { mailboxId } = requireTrashMailbox(
+			await this.mailboxSpecialUseService.resolveTrashRole(accountId),
+			"confirmed",
+			accountId,
+		);
+		const rows = await this.messageService.listAllByMailbox(mailboxId);
+		const messageIds = rows
+			.filter((message) => isErasedByEmptyTrash(message, mailboxId))
+			.map(({ messageId }) => messageId);
+		return {
+			trashMailboxId: mailboxId,
+			messageCount: messageIds.length,
+			confirmation: confirmationOf(messageIds),
+			arrivingCount: rows.filter(
+				(message) => uidMailboxIdOf(message) !== mailboxId,
+			).length,
+		};
+	};
+
+	/**
 	 * Empty the Trash mailbox: an EXPUNGE of everything in it, with no undo.
 	 *
 	 * Demands confirmed evidence: an appointed, detected or server-flagged folder.
@@ -1200,10 +1272,16 @@ export class MessageMoveService {
 	 * worker runs it re-marks the same rows and reports the same number: the
 	 * folder really does still hold them, and the second expunge finds nothing
 	 * to do.
+	 *
+	 * @param confirmation - From {@link trashContents}: the messages the person
+	 *   agreed to erase. When Trash holds others by now, nothing changes and this
+	 *   throws {@link TrashChangedError}. Every other message stays, also one that
+	 *   reaches Trash before the worker runs.
 	 */
 	emptyTrash = async (
 		accountConfigId: string,
 		accountId: string,
+		confirmation?: string,
 	): Promise<{ deletedCount: number }> => {
 		const trashMailbox = requireTrashMailbox(
 			await this.mailboxSpecialUseService.resolveTrashRole(accountId),
@@ -1230,9 +1308,10 @@ export class MessageMoveService {
 		// says so: its own MESSAGE_MOVE then reads the row as settled and returns
 		// without moving anything, and the worker's expunge binds that borrowed
 		// uid against whatever Trash really holds at it. Left as it stands, that
-		// move settles the row on its own, so the message is in Trash by the time
-		// the sweep reaches it and goes with the rest of this same press — only
-		// the count below is one short of what the sweep ends up removing.
+		// move settles the row on its own. With a confirmation the message then
+		// stays in Trash. Without one it goes with the rest of this same press when
+		// it is there by the time the sweep runs, and the count below is one short
+		// of what the sweep ends up removing.
 		//
 		// `uidMailboxIdOf`, the same question the sweep asks (#1217).
 		// The binding form reads `status` too, and `status` is exactly what this
@@ -1240,11 +1319,20 @@ export class MessageMoveService {
 		// disagreed the moment the mark landed.
 		//
 		// A message with a permanent delete of its own keeps that delete's mark.
-		const candidates = rows.filter(
-			(message) =>
-				uidMailboxIdOf(message) === trashMailbox.mailboxId &&
-				!awaitsOwnErase(message),
+		const candidates = rows.filter((message) =>
+			isErasedByEmptyTrash(message, trashMailbox.mailboxId),
 		);
+
+		// Compared with the read the marks below are taken from, so no message
+		// can slip in between.
+		const isConfirmed = confirmation !== undefined;
+		if (
+			isConfirmed &&
+			confirmation !==
+				confirmationOf(candidates.map(({ messageId }) => messageId))
+		) {
+			throw new TrashChangedError();
+		}
 
 		// Each mark is a transition off the row as it was just read
 		// (imap-mutations R3), not a blind write onto a snapshot. The rows are
@@ -1315,7 +1403,9 @@ export class MessageMoveService {
 		// Enqueue single event for worker to handle batch
 		const event: EmptyTrashEvent = {
 			type: "EMPTY_TRASH",
-			schemaVersion: PATHLESS_MUTATION_EVENT_SCHEMA_VERSION,
+			schemaVersion: isConfirmed
+				? CONFIRMED_EMPTY_TRASH_SCHEMA_VERSION
+				: PATHLESS_MUTATION_EVENT_SCHEMA_VERSION,
 			eventId: randomUUID(),
 			timestamp: Date.now(),
 			accountId,
@@ -1369,15 +1459,23 @@ export class MessageMoveService {
 	/**
 	 * Settle a whole batch before any of it is acted on, so one unsettled row
 	 * refuses the batch whole rather than leaving part of it expunged, and the
-	 * batch's total wait is one row's ceiling rather than the sum across it.
+	 * batch's total wait is one row's ceiling rather than the sum across it. A
+	 * message that is gone is left out, also when it goes during the wait.
 	 */
 	private settledPlacements = async (
-		messages: MessageItem[],
+		messageIds: string[],
 		accountId: string,
-	): Promise<MessageItem[]> =>
-		Promise.all(
-			messages.map((message) => this.settledPlacement(message, accountId)),
+	): Promise<MessageItem[]> => {
+		const settled = await Promise.all(
+			(await this.messageService.get(messageIds)).map((message) =>
+				this.settledPlacement(message, accountId).catch((error: unknown) => {
+					if (isNotFoundError(error)) return undefined;
+					throw error;
+				}),
+			),
 		);
+		return settled.filter((message) => message !== undefined);
+	};
 
 	private relist = async (
 		threadMessage: ThreadMessageItem,

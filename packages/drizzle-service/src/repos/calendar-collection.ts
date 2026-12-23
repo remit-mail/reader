@@ -33,6 +33,10 @@ function rowToCalendar(
 		subscriptionCheckedAt: row.subscriptionCheckedAt,
 		subscriptionFetchedAt: row.subscriptionFetchedAt,
 		subscriptionError: row.subscriptionError,
+		accountId: row.accountId,
+		remoteCalendarId: row.remoteCalendarId,
+		syncCursor: row.syncCursor,
+		readOnly: row.readOnly,
 		createdAt: row.createdAt,
 		updatedAt: row.updatedAt,
 	};

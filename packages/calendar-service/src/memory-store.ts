@@ -71,6 +71,10 @@ export class MemoryCalendarStore implements ICalendarStore {
 				subscriptionCheckedAt: 0,
 				subscriptionFetchedAt: 0,
 				subscriptionError: "",
+				accountId: "",
+				remoteCalendarId: "",
+				syncCursor: "",
+				readOnly: false,
 				createdAt: now,
 				updatedAt: now,
 			};
@@ -479,7 +483,9 @@ export class MemoryCalendarStore implements ICalendarStore {
 				);
 				if (
 					!collection.subscriptionEnabled ||
-					collection.createdAt !== write.createdAt
+					collection.createdAt !== write.createdAt ||
+					collection.syncSequence !== write.syncSequence ||
+					collection.subscriptionFetchedAt !== write.subscriptionFetchedAt
 				) {
 					throw new Error("the subscription is not the one that was read");
 				}

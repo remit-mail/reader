@@ -244,6 +244,9 @@ model CreateMessageDraftInput {
 
 @doc("Input for updating a draft outbox message")
 model UpdateOutboxMessageInput {
+  @doc("The account to send from. Absent: the account the message already has. Another account gives the message a new outboxMessageId: the answer carries it, and the old one gives 404 from then on. Refused with 409 for a message that was ever handed to a send, also when it failed and was edited since, for a calendar message, and while a file the draft keeps is still uploading.")
+  accountId?: UUID;
+
   @doc("The files this draft keeps. A file that is not in the list is removed with its bytes, and an empty list removes them all. Without the list every file stays.")
   attachmentIds?: UUID[];
 

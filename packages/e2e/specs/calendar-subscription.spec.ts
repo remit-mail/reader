@@ -172,7 +172,9 @@ test.describe("Subscribing to a calendar feed", () => {
 		await expect(form.getByRole("alert")).toContainText(
 			"The calendar was not added.",
 		);
-		await expect(form.getByRole("alert")).toContainText("HTTP 404");
+		await expect(form.getByRole("alert")).toContainText(
+			"Remit couldn't read a calendar at this address.",
+		);
 		expect(
 			(await api.listCalendars()).some(
 				(calendar) => calendar.displayName === name,

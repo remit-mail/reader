@@ -48,16 +48,19 @@ interface Recorded {
 	readonly deleted: CascadeEntity[];
 	readonly prefixes: string[];
 	readonly invalidated: string[];
+	readonly steps: string[];
 }
 
 const recordingCapabilities = (): Recorded => {
 	const deleted: CascadeEntity[] = [];
 	const prefixes: string[] = [];
 	const invalidated: string[] = [];
+	const steps: string[] = [];
 	return {
 		deleted,
 		prefixes,
 		invalidated,
+		steps,
 		capabilities: {
 			assertReady: async () => {},
 			signOut: async () => {},
@@ -66,9 +69,11 @@ const recordingCapabilities = (): Recorded => {
 			},
 			deleteStoragePrefix: async (prefix) => {
 				prefixes.push(prefix);
+				steps.push("storage");
 			},
 			cascadeDelete: async (entities) => {
 				deleted.push(...entities);
+				steps.push(...typesOf(entities));
 			},
 			eraseAccountConfig: async () => {
 				throw new Error("a per-account purge never erases the account config");
@@ -110,7 +115,7 @@ describe("processAccountPurgeEvent", () => {
 		]);
 	});
 
-	it("deletes the account's mailboxes, outbox and locks, then its stored objects", async () => {
+	it("deletes the account's mailboxes, outbox and locks, its stored objects, and its row last", async () => {
 		const recorded = recordingCapabilities();
 		await processAccountPurgeEvent(
 			{
@@ -126,11 +131,14 @@ describe("processAccountPurgeEvent", () => {
 			},
 		);
 
-		assert.deepEqual(typesOf(recorded.deleted), [
+		assert.deepEqual(recorded.steps, [
 			"Mailbox",
 			"OutboxMessage",
 			"MailboxLock",
+			"storage",
+			"Account",
 		]);
+		assert.deepEqual(recorded.deleted.at(-1)?.key, { accountId: "acc-1" });
 		assert.deepEqual(recorded.invalidated, ["cfg-1/acc-1"]);
 		assert.deepEqual(recorded.prefixes, ["accounts/cfg-1/acc-1/"]);
 	});

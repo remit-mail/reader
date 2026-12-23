@@ -14,11 +14,15 @@ registerHooks({
 // import of it here puts them all in the web client, and then each change to the
 // API makes every open tab download the client again.
 test("the modules the web client imports leave the API schemas out", async () => {
+	await import("./errors.js");
 	await import("./folder-role.js");
 	await import("./mailbox-name.js");
 	await import("./message-parts.js");
 	await import("./message-settlement.js");
+	await import("./quoted-message.js");
+	await import("./reply-envelope.js");
 	await import("./sync-warning-state.js");
+	await import("./text-html.js");
 
 	assert.ok(loaded.has("@remit/domain-enums"));
 	assert.ok(!loaded.has("@remit/api-zod-schemas"));

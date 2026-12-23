@@ -11,7 +11,13 @@ import {
 	deleteEventsByPrefix,
 	weekDay,
 } from "../src/calendar.js";
-import { holdAndDrag, slotPoint } from "../src/calendar-grid.js";
+import {
+	draftBlock as block,
+	eventBlock,
+	HOUR,
+	holdAndDrag,
+	slotPoint,
+} from "../src/calendar-grid.js";
 import { expect, test } from "../src/fixtures.js";
 
 const PHONE = devices["Pixel 7"];
@@ -29,7 +35,6 @@ const PREFIX = "e2e phone";
 const HELD = `${PREFIX} held`;
 const day = `/calendar/week/${weekDay(2)}`;
 const sheet = (page: Page) => page.getByRole("dialog", { name: "New event" });
-const block = (page: Page) => page.locator("[data-draft-block]");
 
 const cleanUp = () => deleteEventsByPrefix(PREFIX);
 test.afterAll(cleanUp);
@@ -39,7 +44,7 @@ test("a hold drops a block, a drag stretches it, and release opens the sheet bel
 }) => {
 	await page.goto(day);
 	const from = await slotPoint(page, 0, 10 * 60, 1);
-	await holdAndDrag(page, from, { x: from.x, y: from.y + 48 }, 650);
+	await holdAndDrag(page, from, { x: from.x, y: from.y + 2 * HOUR }, 650);
 	await expect(sheet(page)).toBeVisible();
 	await expect(sheet(page).getByLabel("Start time")).toHaveValue("10:00");
 	await expect(sheet(page).getByLabel("End time")).toHaveValue("12:00");
@@ -63,11 +68,11 @@ test("a hold on an event lifts it, and a drag moves it", async ({
 	});
 	await page.goto(day);
 	await slotPoint(page, 0, 6 * 60, 1);
-	const chip = page.locator("[data-event-id]", { hasText: HELD });
+	const chip = eventBlock(page, HELD);
 	const box = await chip.boundingBox();
 	if (!box) throw new Error(`no chip ${HELD}`);
-	const from = { x: box.x + box.width / 2, y: box.y + 8 };
-	await holdAndDrag(page, from, { x: from.x, y: from.y + 96 }, 650);
+	const from = { x: box.x + box.width / 2, y: box.y + 10 };
+	await holdAndDrag(page, from, { x: from.x, y: from.y + 2 * HOUR }, 650);
 
 	const moved = amsterdam(weekDay(2), "08:00");
 	await waitFor(

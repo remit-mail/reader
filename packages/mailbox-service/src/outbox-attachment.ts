@@ -3,10 +3,11 @@ import type {
 	IOutboxMessageRepository,
 	OutboxAttachmentItem,
 	OutboxMessageItem,
+	OutboxMessageMove,
 	ReserveOutboxAttachmentResult,
 } from "@remit/data-ports";
 import { holdsRoom } from "@remit/data-ports";
-import { ConflictError } from "@remit/data-ports/errors";
+import { ConflictError, isNotFoundError } from "@remit/data-ports/errors";
 import { base36uuid } from "@remit/data-ports/id";
 import { OutboxAttachmentRejectionReason } from "@remit/domain-enums";
 import type { StorageService } from "@remit/storage-service";
@@ -503,7 +504,10 @@ export class OutboxAttachmentService {
 	): Promise<boolean> => {
 		const row = await this.attachments
 			.get(accountConfigId, outboxAttachmentId)
-			.catch(() => null);
+			.catch((error: unknown) => {
+				if (isNotFoundError(error)) return null;
+				throw error;
+			});
 		// Pending only. A Stored row has already been confirmed at a size, and its
 		// URL stays signed for the rest of its window — accepting a second write
 		// would let the same-length bytes behind a confirmed attachment be
@@ -565,10 +569,14 @@ export class OutboxAttachmentService {
 	 * good. The sweep runs this before it decides what to collect: a lapsed row
 	 * would otherwise keep vouching for bytes nothing will ever send, and the
 	 * object would never be collected while the row that names it survives.
+	 *
+	 * A stored file whose row is under another draft id is still good: while From
+	 * changes, its bytes are at the new id before the row is.
 	 */
 	reapAndListLive = async (
 		accountConfigId: string,
 		outboxMessageId: string,
+		storedIds: readonly string[] = [],
 	): Promise<string[]> => {
 		await this.attachments.deleteLapsedReservations(
 			accountConfigId,
@@ -579,7 +587,80 @@ export class OutboxAttachmentService {
 			accountConfigId,
 			outboxMessageId,
 		);
-		return held.map((item) => item.outboxAttachmentId);
+		const live = held.map((item) => item.outboxAttachmentId);
+		for (const id of storedIds) {
+			if (live.includes(id)) continue;
+			const elsewhere = await this.attachments
+				.get(accountConfigId, id)
+				.catch((error: unknown) => {
+					if (isNotFoundError(error)) return null;
+					throw error;
+				});
+			if (elsewhere) live.push(id);
+		}
+		return live;
+	};
+
+	/**
+	 * Copies the files a draft keeps to where another draft id reads them, and
+	 * answers with every file it saw. The originals stay, so a move that does not
+	 * go through leaves the draft whole; the sweep collects what is left over
+	 * once the draft is gone.
+	 */
+	copyFor = async (
+		draft: OutboxMessageItem,
+		to: { accountId: string; outboxMessageId: string },
+		keepIds?: readonly string[],
+	): Promise<OutboxMessageMove["files"]> => {
+		const { accountConfigId, accountId, outboxMessageId } = draft;
+		await this.attachments.deleteLapsedReservations(
+			accountConfigId,
+			outboxMessageId,
+			this.now(),
+		);
+		const held = await this.attachments.listByOutboxMessage(
+			accountConfigId,
+			outboxMessageId,
+		);
+		const isKept = (item: OutboxAttachmentItem) =>
+			keepIds?.includes(item.outboxAttachmentId) ?? true;
+		const uploading = held.find(
+			(item) => isKept(item) && item.state !== "Stored",
+		);
+		if (uploading) {
+			throw new ConflictError(
+				`"${uploading.filename}" has not finished uploading. Wait for it, or remove it, and change From again.`,
+			);
+		}
+
+		const files: { outboxAttachmentId: string; storageKey?: string }[] = [];
+		// One at a time, so only one file is in memory.
+		for (const item of held) {
+			const { outboxAttachmentId } = item;
+			if (!isKept(item)) {
+				files.push({ outboxAttachmentId });
+				continue;
+			}
+			const content = await this.storage.retrieveOutboxAttachment(
+				accountConfigId,
+				accountId,
+				outboxMessageId,
+				outboxAttachmentId,
+			);
+			if (content === null) {
+				throw new ConflictError(
+					`"${item.filename}" is no longer stored. Remove it and attach it again.`,
+				);
+			}
+			const { storageKey } = await this.storage.storeOutboxAttachment({
+				accountConfigId,
+				...to,
+				outboxAttachmentId,
+				content,
+			});
+			files.push({ outboxAttachmentId, storageKey });
+		}
+		return files;
 	};
 
 	/**

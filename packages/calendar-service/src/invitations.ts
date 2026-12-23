@@ -101,11 +101,15 @@ const guestPeopleOf = (calendar: ParsedCalendar): CalendarPerson[] =>
 			displayName: attendee.displayName,
 		}));
 
-const personOf = (
+/** Finds a person by address, the first one listed when an address repeats. */
+const personAmong = (
 	people: readonly CalendarPerson[],
-	email: string,
-): CalendarPerson =>
-	people.find((person) => person.email === email) ?? { email, displayName: "" };
+): ((email: string) => CalendarPerson) => {
+	const byEmail = new Map(
+		[...people].reverse().map((person) => [person.email, person]),
+	);
+	return (email) => byEmail.get(email) ?? { email, displayName: "" };
+};
 
 /**
  * Who gets which scheduling message after an organizer saves an event.
@@ -455,19 +459,20 @@ export const planUpdateSends = async <A extends Account>(
 		);
 		const plans: SchedulingSendPlan[] = [];
 		for (const resource of written) {
-			const current = await guestsOfStored(resource.icalData);
+			const current = new Set(await guestsOfStored(resource.icalData));
 			plans.push(
 				...requests(
 					fanOut.request
-						.filter((email) => current.includes(email))
-						.map((email) => personOf(planned.guests, email)),
+						.filter((email) => current.has(email))
+						.map(personAmong(planned.guests)),
 					resource,
 					collectionTimezone,
 				),
 			);
 		}
-		for (const email of fanOut.cancel) {
-			const person = personOf(planned.previousGuests, email);
+		for (const person of fanOut.cancel.map(
+			personAmong(planned.previousGuests),
+		)) {
 			plans.push({
 				method: CalendarInviteMethod.Cancel,
 				calendarObjectId: original.calendarObjectId,
@@ -533,8 +538,7 @@ export const planDeleteSends = <A extends Account>(
 	const source = remaining ?? original;
 	return {
 		from: organizer,
-		plans: fanOut.recipients.map((email) => {
-			const person = personOf(guests, email);
+		plans: fanOut.recipients.map(personAmong(guests)).map((person) => {
 			return {
 				method: fanOut.method,
 				calendarObjectId: original.calendarObjectId,

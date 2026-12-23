@@ -86,3 +86,16 @@ export const plainTextPart = firstText("PLAIN");
 export const renderablePart = <T extends DescribedPart>(
 	parts: readonly T[],
 ): T | undefined => htmlPart(parts) ?? plainTextPart(parts);
+
+/** Whether a part is a file the message brings, or a forwarded message. */
+export const isAttachment = (part: DescribedPart): boolean =>
+	!part.isMultipart &&
+	(part.disposition === "attachment" || isEncapsulatedMessage(part));
+
+/**
+ * What the app lists below a message as its attachments, a forwarded message
+ * whatever its disposition. Those of a forwarded message are its own.
+ */
+export const attachmentParts = <T extends DescribedPart>(
+	parts: readonly T[],
+): T[] => ownParts(parts).filter(isAttachment);

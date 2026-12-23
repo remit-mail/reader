@@ -402,26 +402,29 @@ in order:
 2. The release's own `remit` wrapper is fetched, stamped for this deployment
    and put through `sh -n`, and the run continues in it under the same run id
    and lock. The release's own rules stage and install its files, so a change
-   to the wrapper, compose file or Caddy files lands in this update rather than
-   the next. Every image is then pulled at the target version, and the
-   release's wrapper, compose file and `caddy/` files are fetched with them. The wrapper
-   is stamped for this deployment and put through `sh -n`, the compose file
-   through `docker compose config`, and every Caddy mode file through
-   `caddy adapt` against the release's `routes.caddy`. A failure here — a
-   refused pull, a compose file this deployment's `.env` cannot resolve, a
-   Caddy file that will not load — has touched nothing and a retry is safe.
+   to the wrapper, compose file, `queues.json` or Caddy files lands in this
+   update rather than the next. Every image is then pulled at the target
+   version, and the release's wrapper, compose file, `queues.json` and `caddy/`
+   files are fetched with them. The wrapper is stamped for this deployment and
+   put through `sh -n`, the compose file through `docker compose config`,
+   `queues.json` through the release's own `queue` image, and every Caddy mode
+   file through `caddy adapt` against the release's `routes.caddy`. A failure
+   here — a refused pull, a compose file this deployment's `.env` cannot
+   resolve, a `queues.json` the queue would not start on, a Caddy file that will
+   not load — has touched nothing and a retry is safe.
 3. The database is snapshotted with `VACUUM INTO` **while the old version is
-   still live**, and the wrapper, compose file and Caddy files the deployment
-   carries are snapshotted beside them. The work queue is deliberately not part of the
-   snapshot.
+   still live**, and the wrapper, compose file, `queues.json` and Caddy files the
+   deployment carries are snapshotted beside them. The work queue is
+   deliberately not part of the snapshot.
 4. `REMIT_TAG` is written to `.env`, before the stop, so a host that reboots
    mid-update comes back on binaries that match the migrated database.
 5. Every service stops. The instance is offline from here.
-6. The release's wrapper, compose file and Caddy files are installed as one
-   set, so everything below is the release's own definition of this deployment
-   rather than the one it replaces. Caddy restarts when its files changed.
-   Local edits to these files are replaced, the same as a reinstall replaces
-   them.
+6. The release's wrapper, compose file, `queues.json` and Caddy files are
+   installed as one set, so everything below is the release's own definition of
+   this deployment rather than the one it replaces. Caddy restarts when its
+   files changed. Local edits to these files are replaced, the same as a
+   reinstall replaces them. When `queues.json` was replaced, the outcome of the
+   update says so and where the previous copy is.
 7. Only `queue`, `migrate` and `backend` start, so nothing is served and nothing
    is sent, purged or indexed between the snapshot and the verdict.
 8. The gate: this run's `migrate` exited `0`, every recreated service is up and
@@ -430,12 +433,22 @@ in order:
 9. On a pass the held-back services start and the update is done. Held back is
    what was running when the run began, so a service you had stopped stays
    stopped; on a box where nothing was running it is the whole always-on stack.
-10. On a failure the snapshot, the wrapper, the compose file, the Caddy files
-    and the previous tag are restored, the gate runs again, and the outcome is `rolledBack`, or
-    `rollbackFailed`.
+10. On a failure the snapshot, the wrapper, the compose file, `queues.json`, the
+    Caddy files and the previous tag are restored, the gate runs again, and the
+    outcome is `rolledBack`, or `rollbackFailed`.
 
 `remit status` reports the running version, the last check and the last run's
 outcome.
+
+The previous copies stay until the next update. After an update at a shell they
+are at the path it printed. After an update from the app, `remit status` prints
+the path. It is on the updater's volume, so read the copy through its container,
+from the deployment directory:
+
+```bash
+docker compose -f docker-compose.sqlite.yml --env-file .env exec updater \
+    cat /data/updater/host-files/<runId>/installed/queues.json
+```
 
 The check reports two schema versions: the running instance's, read from the
 database, and the target release's, carried in the manifest. A higher target
@@ -465,8 +478,24 @@ anything stopped, so it carries the writes still in the write-ahead log, and the
 restored files are left owned by `1000:1000`: a root-owned file on `sqlite_data`
 makes every app writer fail with `EACCES`.
 
-To go back deliberately, `remit update --tag <previous working tag>`. Practise
-it once before you need it.
+To go back deliberately, restore the copies the update made. After an update from
+the app they are on the updater's volume, in `/data/updater`. After `remit
+update` at a shell they are in `.update` beside `.env`. The databases are in
+`snapshots/<runId>/`, and the wrapper, compose file, `queues.json` and Caddy
+files in `host-files/<runId>/installed/`. Both stay until the next update
+succeeds or rolls back.
+
+1. Stop the stack with `remit down`.
+2. Restore the databases over `sqlite_data` as uid 1000, and remove any `-wal`
+   and `-shm` file beside the ones they replace.
+3. Copy the files from `installed/` back beside `.env`.
+4. Put the previous tag back in `.env` and run `remit restart`.
+
+Anything done in Remit after the update is not in the copy.
+
+Don't go back with `remit update --tag <previous tag>`. It installs the older
+version on the updated database, which that version may not be able to read, and
+it replaces the copies with ones of the updated version.
 
 If the updater is killed mid-run, it recovers on its next start: `remit update
 --recover` reads the breadcrumb on its volume and branches on the phase it

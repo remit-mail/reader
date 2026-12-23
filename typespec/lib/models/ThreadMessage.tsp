@@ -190,6 +190,7 @@ model ThreadMessage {
 
   @doc("IMAP INTERNALDATE timestamp (when server received the message)")
   @visibility(Lifecycle.Read)
+  @unixTime("milliseconds")
   internalDate: int64;
 
   @doc("Envelope date from message headers (when message was sent)")

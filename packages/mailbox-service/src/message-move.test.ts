@@ -435,6 +435,97 @@ describe("moving a message", () => {
 		);
 	});
 
+	it("moves the others while one is being erased", async () => {
+		await world();
+		const messageIds = [await rowIn(inbox, 1), await rowIn(inbox, 2)];
+		const [read] = await store.message.get(messageIds);
+		const other = messageIds.find((id) => id !== read.messageId) as string;
+		await service().deleteMessages(
+			account.accountConfigId,
+			[read.messageId],
+			account.accountId,
+			{ permanent: true },
+		);
+		const erasing = await row(read.messageId);
+		const move = (ids: string[]) =>
+			service().moveMessages(
+				account.accountConfigId,
+				ids,
+				archive.mailboxId,
+				account.accountId,
+			);
+
+		const { moved } = await move(messageIds);
+
+		assert.deepEqual(
+			moved.map(({ messageId }) => messageId),
+			[other],
+		);
+		assert.deepEqual(await row(read.messageId), erasing);
+		assert.deepEqual((await move([read.messageId])).moved, []);
+	});
+
+	for (const action of ["move", "delete"] as const) {
+		it(`${action}s the others when one goes while this waits for it`, async () => {
+			await world();
+			const other = await rowIn(inbox, 1);
+			const going = await midMove();
+			setTimeout(() => void store.message.delete(going), 30);
+			const ids = [going, other];
+
+			const outcome =
+				action === "move"
+					? await service().moveMessages(
+							account.accountConfigId,
+							ids,
+							archive.mailboxId,
+							account.accountId,
+						)
+					: await service().deleteMessages(
+							account.accountConfigId,
+							ids,
+							account.accountId,
+						);
+
+			if ("refusedMessageIds" in outcome) {
+				assert.deepEqual(outcome.refusedMessageIds, [going]);
+			}
+			const named = "moved" in outcome ? outcome.moved : outcome.trashed;
+			assert.deepEqual(
+				named.map(({ messageId }) => messageId),
+				[other],
+			);
+		});
+	}
+
+	it("names a failure only when a message stayed behind", async () => {
+		await world();
+		const [last, ...two] = [
+			await rowIn(inbox, 1),
+			await rowIn(inbox, 2),
+			await rowIn(inbox, 3),
+		];
+		capture.answer(async () => {
+			beforeNext(store.message, "transitionPlacement", fail);
+			throw new Error("queue down");
+		});
+		const move = (messageIds: string[]) =>
+			service().moveMessages(
+				account.accountConfigId,
+				messageIds,
+				archive.mailboxId,
+				account.accountId,
+			);
+
+		const nothingLeft = await move([last]);
+		const oneLeft = await move(two);
+
+		assert.deepEqual(nothingLeft.delayedMessageIds, [last]);
+		assert.equal(nothingLeft.fault, undefined);
+		assert.equal(oneLeft.moved.length, 1);
+		assert.match(String(oneLeft.fault), /was not undone/);
+	});
+
 	it("still names the moves the queue took when it refuses a later one", async () => {
 		await world();
 		const messageIds = [await rowIn(inbox, 1), await rowIn(inbox, 2)];

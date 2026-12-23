@@ -1,3 +1,5 @@
+import { inArray } from "drizzle-orm";
+import { getTableConfig } from "drizzle-orm/sqlite-core";
 import type { SqliteBatchItem } from "../batch.js";
 import { NODE_SQLITE_LIMITS } from "../bound-parameters.js";
 import {
@@ -6,7 +8,6 @@ import {
 	type SqliteStores,
 	syncStores,
 } from "../databases.js";
-import { accountTable } from "../schema/i4-account-config.js";
 import { accountSettingTable } from "../schema/i4-account-setting.js";
 import { addressTable } from "../schema/i4-address.js";
 import { mailboxTable } from "../schema/i4-mailbox.js";
@@ -14,13 +15,19 @@ import { mailboxLockTable } from "../schema/i4-mailbox-lock.js";
 import { messageFlagPushTable } from "../schema/i4-message-flag-push.js";
 import { messagePlacementMoveTable } from "../schema/i4-message-placement-move.js";
 import { outboxMessageTable } from "../schema/i4-outbox-message.js";
-import { quarantineTable } from "../schema/quarantine.js";
 import { syncWarningTable } from "../schema/sync-warning.js";
 import { threadMessageTable } from "../schema/thread-message.js";
-import { junkRescueTable } from "../schema.js";
+import {
+	mailboxAttributeTable,
+	mailboxFlagTable,
+	mailboxSpecialUseTable,
+	outboxSchedulingPartTable,
+} from "../schema.js";
+import * as mailTables from "../schema-sets/mail.js";
 import { SearchIndex } from "../search/thread-message-search.js";
 import { inList, pairInList } from "./in-list.js";
 import { deleteMessageSubtree } from "./message.js";
+import { deleteAccountRow } from "./removed-account.js";
 
 export interface CascadeEntity {
 	entityType: string;
@@ -59,6 +66,13 @@ const KEYED_TYPES = new Set([
 	"MessagePlacementMove",
 	"MessageFlagPush",
 ]);
+
+const ACCOUNT_KEYED_MAIL_TABLES = Object.values(mailTables).flatMap((table) => {
+	const accountId = getTableConfig(table).columns.find(
+		(column) => column.name === "account_id",
+	);
+	return accountId === undefined ? [] : [{ table, accountId }];
+});
 
 const groupByType = (
 	entities: CascadeEntity[],
@@ -117,6 +131,13 @@ export const runDrizzleCascadeDelete = async (
 
 	const mailboxIds = (grouped.get("Mailbox") ?? []).map((k) => k.mailboxId);
 	if (mailboxIds.length > 0) {
+		for (const table of [
+			mailboxSpecialUseTable,
+			mailboxAttributeTable,
+			mailboxFlagTable,
+		]) {
+			items.push(mail.delete(table).where(inList(table.mailboxId, mailboxIds)));
+		}
 		items.push(
 			mail
 				.delete(syncWarningTable)
@@ -133,6 +154,13 @@ export const runDrizzleCascadeDelete = async (
 		(k) => k.outboxMessageId,
 	);
 	if (outboxMessageIds.length > 0) {
+		items.push(
+			mail
+				.delete(outboxSchedulingPartTable)
+				.where(
+					inList(outboxSchedulingPartTable.outboxMessageId, outboxMessageIds),
+				),
+		);
 		items.push(
 			mail
 				.delete(outboxMessageTable)
@@ -175,29 +203,25 @@ export const runDrizzleCascadeDelete = async (
 
 	const accountIds = (grouped.get("Account") ?? []).map((k) => k.accountId);
 	if (accountIds.length > 0) {
-		// Quarantine rows are deleted set-wise by account rather than from an
-		// enumerated key, the way message subtrees are. They carry the user's
-		// own folder names and parser output quoting the message, so account
-		// deletion has to take them even though nothing enumerates them.
+		// Deleted set-wise by account rather than from an enumerated key, the way
+		// message subtrees are: once the account row is gone, nothing leads to a
+		// row that is left here. A scheduling part holds no account id, so it goes
+		// before the outbox rows that lead to it.
 		items.push(
 			mail
-				.delete(quarantineTable)
-				.where(inList(quarantineTable.accountId, accountIds)),
-		);
-		items.push(
-			mail
-				.delete(junkRescueTable)
-				.where(inList(junkRescueTable.accountId, accountIds)),
-		);
-		items.push(
-			mail
-				.delete(syncWarningTable)
-				.where(inList(syncWarningTable.accountId, accountIds)),
-		);
-		appItems.push(
-			app
-				.delete(accountTable)
-				.where(inList(accountTable.accountId, accountIds)),
+				.delete(outboxSchedulingPartTable)
+				.where(
+					inArray(
+						outboxSchedulingPartTable.outboxMessageId,
+						mail
+							.select({ outboxMessageId: outboxMessageTable.outboxMessageId })
+							.from(outboxMessageTable)
+							.where(inList(outboxMessageTable.accountId, accountIds)),
+					),
+				),
+			...ACCOUNT_KEYED_MAIL_TABLES.map(({ table, accountId }) =>
+				mail.delete(table).where(inList(accountId, accountIds)),
+			),
 		);
 	}
 
@@ -228,6 +252,7 @@ export const runDrizzleCascadeDelete = async (
 	}
 	await stores.mail.batch(items);
 	await stores.app.batch(appItems);
+	for (const accountId of accountIds) await deleteAccountRow(stores, accountId);
 	await new SearchIndex(mail, stores.search).sync(threadMessageIds);
 
 	log.info({ entityCount: entities.length }, "Drizzle cascade delete complete");

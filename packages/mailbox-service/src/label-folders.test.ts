@@ -6,7 +6,7 @@ import {
 	type CreateLabelDeps,
 	createLabelWithFolders,
 	type LabelWithFolders,
-	listLabelsWithFolders,
+	labelFoldersFor,
 	reconcileRemitFolders,
 } from "./label-folders.js";
 import { fifoMailboxManagement, MailboxQueueService } from "./mailbox-queue.js";
@@ -179,7 +179,7 @@ describe("reconcileRemitFolders", () => {
 			accountConfigId: account.accountConfigId,
 			name: "Receipts",
 		});
-		await store.label.create({
+		const travel = await store.label.create({
 			accountConfigId: account.accountConfigId,
 			name: "Travel",
 		});
@@ -195,7 +195,10 @@ describe("reconcileRemitFolders", () => {
 			[[receipts.labelId, receiptsFolder.mailboxId]],
 		);
 		assert.deepEqual(createdPaths(), []);
-		const listed = await listLabelsWithFolders(store, account.accountConfigId);
+		const listed = await labelFoldersFor(store, account.accountConfigId, [
+			receipts,
+			travel,
+		]);
 		assert.deepEqual(
 			listed.map(({ label, folders }) => [
 				label.name,

@@ -1,5 +1,6 @@
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
+import { linkOfMoved } from "@remit/backend/message-link";
 import {
 	ORGANIZE_MATCH_LIMIT,
 	organizePredicateRejection,
@@ -15,19 +16,24 @@ import {
 	type OrganizeJobRequestItem,
 } from "@remit/data-ports";
 import { deriveAccountConfigId } from "@remit/data-ports/id";
-import { FilterMatchOperator } from "@remit/domain-enums";
+import { FilterMatchOperator, MailboxSyncStatus } from "@remit/domain-enums";
 import {
 	accept,
 	folderInAccount,
 	invalid,
 	labelFoldersFor,
 	type MoveDestination,
+	type MovedGroup,
+	type MovedMessage,
 	type MoveTarget,
 	moveMessagesTo,
+	movePlanned,
 	ownedAccount,
 	ownedMessagesByAccount,
+	type PlannedMove,
 	queueOrganizeJob,
 	type Refusable,
+	type Refusal,
 	resolveMoveDestination,
 	sentDateRange,
 } from "@remit/mailbox-service";
@@ -38,7 +44,14 @@ import {
 	type MoveCursor,
 	moveCursorOf,
 } from "./move-cursor.js";
-import { asJson, notFoundRefusal, refused } from "./tool-result.js";
+import {
+	asJson,
+	notFoundRefusal,
+	refused,
+	sentence,
+	toolError,
+	unsettledRefusal,
+} from "./tool-result.js";
 import { trashFolderOf } from "./trash.js";
 
 const MAX_MOVE_MESSAGES = 500;
@@ -153,10 +166,87 @@ const jobAction = (destination: MoveDestination): JobAction => ({
 		destination.kind === "Label" ? destination.labelId : FILTER_NO_ACTION,
 });
 
-/** Names the messages a failure left where they were, so the caller can send those again. */
+interface StepUndone {
+	moved: MovedMessage[];
+	delayedMessageIds: string[];
+	notMoved: string[];
+	/** The rest of the step, when a failure ended it halfway. */
+	unfinished?: StepUnfinished;
+}
+
+interface StepUnfinished {
+	messageIds: string[];
+	reason: string;
+}
+
+/** Why a step of an undo did nothing. Says to call again only when that helps. */
+const undoRefusal = (refusal: Refusal): string => {
+	if (refusal.kind === "NotFound") {
+		return "The folder these messages came from no longer exists, so they stay where they are. move_messages can put them in another folder.";
+	}
+	const settles =
+		refusal.kind === "Conflict" ||
+		(refusal.kind === "NotSettled" &&
+			refusal.syncStatus === MailboxSyncStatus.pending);
+	return settles
+		? `${sentence(refusal.message)} Call undo_move again with the same undo in a few seconds.`
+		: sentence(refusal.message);
+};
+
+const undoStep = z.object({
+	messageIds: z.array(z.string().min(1)).min(1).max(MAX_MOVE_MESSAGES),
+	fromMailboxId: z.string().min(1).describe("The folder they came from"),
+	toMailboxId: z.string().min(1).describe("The folder they were moved to"),
+	addedLabelId: z
+		.string()
+		.min(1)
+		.optional()
+		.describe("The label the move put on them"),
+});
+
+type UndoStep = z.infer<typeof undoStep>;
+
+/**
+ * What undo_move takes to put these moves back. A message that was already in
+ * the folder did not move, so it has no step.
+ */
+const undoOf = (groups: readonly MovedGroup[]): { undo?: UndoStep[] } => {
+	const steps = new Map<string, UndoStep>();
+	for (const { destinationMailboxId, moved, newLabel } of groups) {
+		for (const { messageId, mailboxId } of moved) {
+			if (mailboxId === destinationMailboxId) continue;
+			const addedLabelId = newLabel?.messageIds.includes(messageId)
+				? newLabel.labelId
+				: undefined;
+			const key = [mailboxId, destinationMailboxId, addedLabelId].join(" ");
+			const step = steps.get(key) ?? {
+				messageIds: [],
+				fromMailboxId: mailboxId,
+				toMailboxId: destinationMailboxId,
+				addedLabelId,
+			};
+			step.messageIds.push(messageId);
+			steps.set(key, step);
+		}
+	}
+	return steps.size > 0 ? { undo: [...steps.values()] } : {};
+};
+
+/** Names the messages that did not move: a failure left them where they were, or they are gone. */
 const notMoved = (asked: readonly string[], moved: readonly string[]) => {
 	const left = asked.filter((id) => !moved.includes(id));
 	return left.length > 0 ? { notMoved: left } : {};
+};
+
+const notAllDone = (fault: unknown): string =>
+	`Not everything was done: ${fault instanceof Error ? fault.message : String(fault)}`;
+
+const FINISH_UNDO = "Call undo_move again with the same undo to finish it.";
+
+/** Says what ended a batch of which some had already moved. */
+const stopped = (groups: readonly MovedGroup[]) => {
+	const { fault } = groups.find((group) => group.fault) ?? {};
+	return fault ? { stopped: notAllDone(fault) } : {};
 };
 
 /** Names the moved messages that the mail server only gets on a later try. */
@@ -173,6 +263,33 @@ export const registerMoveTools = (
 		organizeJobRequest: deps.client.organizeJobRequest,
 		queue: deps.client.queues.accountFanout,
 		logger: deps.logger,
+	};
+
+	const refOf = (moved: MovedMessage) => ({
+		messageId: moved.messageId,
+		...linkOfMoved(deps.apiConfig.publicOrigin, moved),
+	});
+
+	/** Reads nothing: the messages are on their way, and a failure would hide that. */
+	const movedReport = (asked: readonly string[], groups: MovedGroup[]) => {
+		for (const { accountId, fault } of groups) {
+			if (!fault) continue;
+			deps.logger.error(
+				{ accountId, error: fault },
+				"A move ended after some of its messages had moved",
+			);
+		}
+		const moved = groups.flatMap((group) => group.moved);
+		return {
+			messages: moved.map(refOf),
+			...undoOf(groups),
+			...notMoved(
+				asked,
+				moved.map(({ messageId }) => messageId),
+			),
+			...delayed(groups.flatMap((group) => group.delayedMessageIds)),
+			...stopped(groups),
+		};
 	};
 
 	const ruleFor = async (args: {
@@ -198,7 +315,7 @@ export const registerMoveTools = (
 		"move_messages",
 		{
 			description:
-				"Move messages into a folder, or into a label's folder, the way the mail app moves them. A folder takes messages of its own account; a label files each account's messages into that account's label folder. Returns once the moves are queued; the mail server confirms them shortly after.",
+				"Move messages into a folder, or into a label's folder, the way the mail app moves them. A folder takes messages of its own account; a label files each account's messages into that account's label folder. `notMoved` names messages that stayed where they were or no longer exist. Returns once the moves are queued; the mail server confirms them shortly after. `undo` holds the folder each message came from: pass it to undo_move to put them back.",
 			inputSchema: {
 				messageIds: z
 					.array(z.string().min(1))
@@ -219,21 +336,130 @@ export const registerMoveTools = (
 				accountConfigId,
 				ids,
 				target.value,
-			).catch(notFound);
+			)
+				.catch(notFound)
+				.catch(unsettledRefusal);
 			if (!moved.ok) return refused(moved.refusal);
-			const movedIds = moved.value.flatMap((group) =>
-				group.moved.map(({ messageId }) => messageId),
-			);
+			const report = movedReport(ids, moved.value);
 			return asJson({
-				moved: movedIds.length,
-				...notMoved(ids, movedIds),
-				...delayed(moved.value.flatMap((group) => group.delayedMessageIds)),
+				moved: report.messages.length,
+				...report,
 				destinations: moved.value.map(
 					({ accountId, destinationMailboxId }) => ({
 						accountId,
 						destinationMailboxId,
 					}),
 				),
+			});
+		},
+	);
+
+	const undoOne = async (
+		step: UndoStep,
+	): Promise<StepUndone | StepUnfinished> => {
+		const messageIds = [...new Set(step.messageIds)];
+		const result = await moveMessagesTo(
+			deps.client,
+			accountConfigId,
+			messageIds,
+			{ mailboxId: step.fromMailboxId },
+			{ expectedMailboxId: step.toMailboxId },
+		)
+			.catch(notFound)
+			.catch(unsettledRefusal);
+		if (!result.ok) {
+			return { messageIds, reason: undoRefusal(result.refusal) };
+		}
+		const moved = result.value.flatMap((group) => group.moved);
+		const movedIds = moved.map(({ messageId }) => messageId);
+		if (step.addedLabelId) {
+			for (const messageId of movedIds) {
+				await deps.client.messageLabel.remove(messageId, step.addedLabelId);
+			}
+		}
+		const undone = {
+			moved,
+			delayedMessageIds: result.value.flatMap(
+				(group) => group.delayedMessageIds,
+			),
+		};
+		const rest = messageIds.filter((id) => !movedIds.includes(id));
+		const { fault } = result.value.find((group) => group.fault) ?? {};
+		if (!fault) return { ...undone, notMoved: rest };
+		return {
+			...undone,
+			notMoved: [],
+			unfinished: {
+				messageIds: rest,
+				reason: `${sentence(notAllDone(fault))} ${FINISH_UNDO}`,
+			},
+		};
+	};
+
+	/** The other steps go on, so the answer has to say what they did. */
+	const undoFailed = (step: UndoStep, fault: unknown): StepUnfinished => {
+		deps.logger.error(
+			{ messageIds: step.messageIds, error: fault },
+			"A step of an undo failed",
+		);
+		return {
+			messageIds: step.messageIds,
+			reason: `${sentence(notAllDone(fault))} Some of these messages can be back already. ${FINISH_UNDO}`,
+		};
+	};
+
+	server.registerTool(
+		"undo_move",
+		{
+			description:
+				"Put messages back where they were before move_messages or trash_messages moved them, also out of Trash. A label the move added comes off again. `notMoved` names messages that were left alone, because they have moved again since or no longer exist. `unfinished` names messages that can't go back now, with the reason, and says so when calling again with the same undo helps, for example because the mail server still works on the first move. Erased messages can't come back.",
+			inputSchema: {
+				undo: z
+					.array(undoStep)
+					.min(1)
+					.describe(
+						"The undo from one answer of move_messages or trash_messages, unchanged. Undo several answers one call at a time, the newest first.",
+					),
+			},
+			annotations: MOVE_WRITE,
+		},
+		async ({ undo }): Promise<CallToolResult> => {
+			// The steps don't wait for each other, so a message can be in only one.
+			const ids = undo.flatMap((step) => [...new Set(step.messageIds)]);
+			if (new Set(ids).size < ids.length) {
+				return toolError(
+					"A message is in more than one step of this undo, so nothing was changed. Call undo_move once for each answer, the newest first.",
+				);
+			}
+			// All at once, so the waits for moves that have not settled don't add up.
+			const steps = await Promise.all(
+				undo.map((step) =>
+					undoOne(step).catch((fault: unknown) => undoFailed(step, fault)),
+				),
+			);
+			const done: StepUndone[] = [];
+			const unfinished: StepUnfinished[] = [];
+			for (const step of steps) {
+				if ("reason" in step) {
+					unfinished.push(step);
+					continue;
+				}
+				done.push(step);
+				if (step.unfinished) unfinished.push(step.unfinished);
+			}
+			if (done.length === 0) {
+				return toolError(
+					[...new Set(unfinished.map(({ reason }) => reason))].join(" "),
+				);
+			}
+			const back = done.flatMap((step) => step.moved);
+			const left = done.flatMap((step) => step.notMoved);
+			return asJson({
+				movedBack: back.length,
+				messages: back.map(refOf),
+				...(left.length > 0 ? { notMoved: left } : {}),
+				...delayed(done.flatMap((step) => step.delayedMessageIds)),
+				...(unfinished.length > 0 ? { unfinished } : {}),
 			});
 		},
 	);
@@ -320,7 +546,7 @@ export const registerMoveTools = (
 		"trash_messages",
 		{
 			description:
-				"Move messages to Trash in their own account. A message already in Trash is left untouched and reported. Returns once the moves are recorded; the mail server confirms them shortly after.",
+				"Move messages to Trash in their own account. A message already in Trash is left untouched and reported. `notMoved` names messages that stayed where they were or no longer exist. Returns once the moves are recorded; the mail server confirms them shortly after. `undo` holds the folder each message came from: pass it to undo_move to put them back.",
 			inputSchema: {
 				messageIds: z
 					.array(z.string().min(1))
@@ -339,51 +565,35 @@ export const registerMoveTools = (
 				"act",
 			).catch(notFound);
 			if (!owned.ok) return refused(owned.refusal);
-			const planned: Array<{
-				accountId: string;
-				trashMailboxId: string;
-				messageIds: string[];
-			}> = [];
+			const planned: PlannedMove[] = [];
+			const alreadyInTrash: string[] = [];
 			for (const [accountId, accountIds] of owned.value) {
 				const trash = await trashFolderOf(deps, accountId);
 				if (!trash.ok) return refused(trash.refusal);
-				planned.push({
-					accountId,
-					trashMailboxId: trash.value,
-					messageIds: accountIds,
-				});
-			}
-			const toTrash: string[] = [];
-			const trashed: string[] = [];
-			const leavesLater: string[] = [];
-			const alreadyInTrash: string[] = [];
-			for (const {
-				accountId,
-				trashMailboxId,
-				messageIds: accountIds,
-			} of planned) {
 				const rows = await deps.client.message.get(accountIds);
 				const toMove = rows.flatMap((row) => {
-					if (row.mailboxId !== trashMailboxId) return [row.messageId];
+					if (row.mailboxId !== trash.value) return [row.messageId];
 					alreadyInTrash.push(row.messageId);
 					return [];
 				});
 				if (toMove.length === 0) continue;
-				const { moved, delayedMessageIds } =
-					await deps.client.messageMove.moveMessages(
-						accountConfigId,
-						toMove,
-						trashMailboxId,
-						accountId,
-					);
-				leavesLater.push(...delayedMessageIds);
-				toTrash.push(...toMove);
-				trashed.push(...moved.map(({ messageId }) => messageId));
+				planned.push({
+					accountId,
+					messageIds: toMove,
+					destination: { kind: "Folder", mailboxId: trash.value },
+				});
 			}
+			const groups = await movePlanned(deps.client, accountConfigId, planned)
+				.then(accept)
+				.catch(unsettledRefusal);
+			if (!groups.ok) return refused(groups.refusal);
+			const report = movedReport(
+				ids.filter((id) => !alreadyInTrash.includes(id)),
+				groups.value,
+			);
 			return asJson({
-				trashed: trashed.length,
-				...notMoved(toTrash, trashed),
-				...delayed(leavesLater),
+				trashed: report.messages.length,
+				...report,
 				...(alreadyInTrash.length > 0 ? { alreadyInTrash } : {}),
 			});
 		},

@@ -32,6 +32,15 @@ export const isSentCopyFiled = (
 ): boolean =>
 	message.appendedUid > 0 || message.appendedUid === APPENDED_UID_UNREPORTED;
 
+export interface OutboxMessageMove
+	extends Pick<
+		OutboxMessageItem,
+		"outboxMessageId" | "accountId" | "fromAddress" | "messageIdValue"
+	> {
+	/** Every file the message was seen to hold. A key is where a kept one is now; the rest are dropped. */
+	files: readonly { outboxAttachmentId: string; storageKey?: string }[];
+}
+
 export interface IOutboxMessageRepository {
 	/**
 	 * With a scheduling part, the message and its part are one write: a queued
@@ -62,11 +71,6 @@ export interface IOutboxMessageRepository {
 		outboxMessageId: string,
 		input: UpdateOutboxMessageInput,
 	): Promise<OutboxMessageItem>;
-	updateStatus(
-		accountConfigId: string,
-		outboxMessageId: string,
-		status: OutboxMessageItem["status"],
-	): Promise<OutboxMessageItem>;
 	/**
 	 * Write `input` only while the row still holds `expected`, and answer `null`
 	 * when it does not.
@@ -86,11 +90,20 @@ export interface IOutboxMessageRepository {
 		expected: OutboxMessageItem["status"],
 		input: UpdateOutboxMessageInput,
 	): Promise<OutboxMessageItem | null>;
-	markSent(
+	/**
+	 * Write `input` only while the row is still the one that was `read`, and
+	 * answer `null` when it is not.
+	 *
+	 * A status alone cannot name one send. A message that was claimed, settled
+	 * and sent again by the person is at `sending` a second time, and the worker
+	 * of the first send must not settle the second. `updatedAt` tells them apart:
+	 * every write moves it forward, also when the clock stands still or goes back.
+	 */
+	updateIfUnchanged(
 		accountConfigId: string,
-		outboxMessageId: string,
-		fields: { sentAt: number; smtpMessageId?: string | undefined },
-	): Promise<OutboxMessageItem>;
+		read: Pick<OutboxMessageItem, "outboxMessageId" | "status" | "updatedAt">,
+		input: UpdateOutboxMessageInput,
+	): Promise<OutboxMessageItem | null>;
 	delete(accountConfigId: string, outboxMessageId: string): Promise<void>;
 	deleteMany(
 		accountConfigId: string,
@@ -111,4 +124,20 @@ export interface IOutboxMessageRepository {
 		options?: { limit?: number; continuationToken?: string },
 	): Promise<ResultList<OutboxMessageItem>>;
 	listQueued(accountId: string): Promise<OutboxMessageItem[]>;
+	/**
+	 * Give a draft to another account, under a new id, with `input` and the rows
+	 * of its files in the same write. An id belongs to one account for good:
+	 * storage keys and open apps hold it.
+	 *
+	 * Answers `null` and changes nothing when the draft was handed to a send, now
+	 * or ever, or has a file that is not in `move.files`. Whatever ends a send
+	 * without delivering leaves `lastError`, and an edit does not clear it, so a
+	 * draft without one never had a send job.
+	 */
+	moveToAccount(
+		accountConfigId: string,
+		outboxMessageId: string,
+		move: OutboxMessageMove,
+		input: UpdateOutboxMessageInput,
+	): Promise<OutboxMessageItem | null>;
 }

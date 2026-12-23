@@ -67,8 +67,8 @@ const enqueuePurgeFinalize = async (
  * enqueues all the work and the worker only ever consumes (#1069).
  *
  * Runs in the fanout worker. Scoped entirely to `accountId`; the AccountConfig,
- * its sibling accounts, the tenant-shared Address rows, and the soft-deleted
- * account row are untouched.
+ * its sibling accounts and the tenant-shared Address rows are untouched. The
+ * container leftover deletes the soft-deleted account row last.
  *
  * Replay-safe: the manifest read is read-only and the finalize enqueues are
  * idempotent. A redelivery after the account's rows are gone reads

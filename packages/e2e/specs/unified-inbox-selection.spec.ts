@@ -20,7 +20,7 @@ import { UNIFIED_INBOX_THREAD_URL } from "../src/urls.js";
 import {
 	barDelete,
 	commitButton,
-	dismissRun,
+	expectRunFinished,
 	wizardStep,
 } from "../src/wizard.js";
 
@@ -110,8 +110,7 @@ test.describe("Unified inbox selection (#203)", () => {
 		});
 		await expect(page.getByText("These 2 messages")).toBeVisible();
 		await commitButton(page, "Delete").click();
-		await expect(page.getByText("Deleted 2")).toBeVisible({ timeout: 30_000 });
-		await dismissRun(page);
+		await expectRunFinished(page);
 
 		// The list stays up — no message opens — and the selected rows
 		// leave it.

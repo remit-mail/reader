@@ -64,7 +64,7 @@ const MAY_HAVE_ARRIVED =
 const orGone = (error: unknown) => {
 	if (!isNotFoundError(error)) throw error;
 	return toolError(
-		"No outgoing message has this id. It may have been sent and filed in the Sent folder, or deleted. Look in Sent before writing it again.",
+		"No outgoing message has this id. It may have moved to another account under a new id: look for it in list_outbox_messages. Or it may have been sent and filed in the Sent folder, or deleted. Look in Sent before writing it again.",
 	);
 };
 
@@ -135,7 +135,7 @@ export const registerMailTools = (
 	server.registerTool(
 		"update_outbox_message",
 		{
-			description: `Change a draft message and the attachments it keeps. When it has an htmlBody, that is what most recipients see: change textBody and htmlBody together, or set htmlBody to "" to send plain text. ${MAY_HAVE_ARRIVED}`,
+			description: `Change a draft message and the attachments it keeps. When it has an htmlBody, that is what most recipients see: change textBody and htmlBody together, or set htmlBody to "" to send plain text. Another accountId moves the message to that account under a new outboxMessageId: use the one in the answer from then on, because the old one stops working. That is refused for a message that was ever queued for sending. ${MAY_HAVE_ARRIVED}`,
 			inputSchema: {
 				outboxMessageId,
 				...UpdateOutboxMessageInputSchema.shape,

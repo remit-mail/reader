@@ -2,6 +2,7 @@ import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { ownedAccount, RESCAN_LIMIT } from "@remit/mailbox-service";
 import { z } from "zod";
 import type { McpDeps } from "./deps.js";
+import { readMessageRefs } from "./message-refs.js";
 import { asJson, notFoundRefusal, refused } from "./tool-result.js";
 
 const RESCAN_WRITE = {
@@ -47,12 +48,22 @@ export const registerRescanTools = (
 				.then((account) => ownedAccount(account, accountConfigId, "act"))
 				.catch(notFound);
 			if (!owned.ok) return refused(owned.refusal);
-			return asJson(
-				await deps.client.rescan.rescan(
-					{ accountId, accountConfigId },
-					{ messageIds, move },
-				),
+			const { refOf } = await readMessageRefs(
+				deps,
+				accountConfigId,
+				messageIds,
 			);
+			const { successful, failed } = await deps.client.rescan.rescan(
+				{ accountId, accountConfigId },
+				{ messageIds, move },
+			);
+			return asJson({
+				successful: successful.map((one) => ({
+					...one,
+					...refOf(one.messageId),
+				})),
+				failed: failed.map((one) => ({ ...one, ...refOf(one.messageId) })),
+			});
 		},
 	);
 };

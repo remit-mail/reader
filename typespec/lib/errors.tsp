@@ -60,6 +60,10 @@ model RequestValidationDetail {
   send from an account whose `syncedServices` leave out `Mail`, with the
   account in `details.accountId`.
   
+  A connected calendar answers `read_only_calendar`, `scope_not_supported`,
+  `connected_calendar` and `answer_in_connected_calendar`, and a sign-in
+  `service_not_offered` and `mail_needs_sign_in`.
+  
   `errors` is present only when the request failed schema validation before any
   handler ran, and names every field that was refused.
   """)
@@ -190,6 +194,15 @@ model CreateMessageDraftConflict is MessagePlacementConflict;
   `code: "message_placement_unsettled"` — as `MessagePlacementConflict`, with `details` carrying `accountId`, `messageId` and `reason`.
   """)
 model DeleteMessagesConflict is FolderRoleConflict;
+
+@doc("""
+  The same flat 409 body, with the two codes this endpoint can answer with. Nothing was erased.
+  
+  `code: "folder_role_unresolved"` — as everywhere else, with `details` carrying `role`, `accountId` and `reason`.
+  
+  `code: "trash_changed"` — only for a request with a `confirmation`: Trash holds other messages than the ones it stands for, because some left or arrived. Read `getTrash` again and ask the user with the new number. A `messageCount` of 0 means that there is nothing left to erase. No `details`.
+  """)
+model EmptyTrashConflict is FolderRoleConflict;
 
 @doc("""
   The same flat 409 body, with the two codes this endpoint can answer with.

@@ -1,9 +1,19 @@
 export const PATHLESS_MUTATION_EVENT_SCHEMA_VERSION = 3;
 
-interface MutationEventBase {
+/**
+ * An Empty Trash of only the messages the user confirmed. Its own version,
+ * because a worker that reads version 3 would erase the whole folder. That
+ * worker refuses this one and gives the messages back.
+ */
+export const CONFIRMED_EMPTY_TRASH_SCHEMA_VERSION = 4;
+
+interface MutationEvent {
 	accountId: string;
 	eventId: string;
 	timestamp: number;
+}
+
+interface MutationEventBase extends MutationEvent {
 	schemaVersion: typeof PATHLESS_MUTATION_EVENT_SCHEMA_VERSION;
 }
 
@@ -33,7 +43,11 @@ export interface MessageMoveEventV3 extends MutationEventBase {
 	uid: number;
 }
 
-export interface EmptyTrashEventV3 extends MutationEventBase {
+export interface EmptyTrashEvent extends MutationEvent {
+	/** The confirmed version erases only what was marked before the sweep runs. */
+	schemaVersion:
+		| typeof PATHLESS_MUTATION_EVENT_SCHEMA_VERSION
+		| typeof CONFIRMED_EMPTY_TRASH_SCHEMA_VERSION;
 	type: "EMPTY_TRASH";
 	trashMailboxId: string;
 	/**
@@ -63,3 +77,7 @@ export interface MessageCopyEventV3 extends MutationEventBase {
  */
 export const isAcceptedSchemaVersion = (value: unknown): boolean =>
 	value === PATHLESS_MUTATION_EVENT_SCHEMA_VERSION;
+
+export const isAcceptedEmptyTrashVersion = (value: unknown): boolean =>
+	isAcceptedSchemaVersion(value) ||
+	value === CONFIRMED_EMPTY_TRASH_SCHEMA_VERSION;
