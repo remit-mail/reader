@@ -436,12 +436,15 @@ mod tests {
     #[test]
     fn a_confirmation_reaches_the_command_whatever_was_typed() {
         let id = "a".repeat(25);
-        let typed = ["remit", "accounts", "delete", "--", &id];
+        let typed = ["remit", "accounts", "delete", "--", id.as_str()];
         let typed = typed.iter().map(Into::into);
         let typed = super::with_confirmation(typed, 2, "-o@remit.test");
         let matches = super::command().get_matches_from(typed);
         let (_, arguments) = super::api::cli::find(&matches).unwrap();
-        for (name, value) in [("confirmation", "-o@remit.test"), ("account-id", &id)] {
+        for (name, value) in [
+            ("confirmation", "-o@remit.test"),
+            ("account-id", id.as_str()),
+        ] {
             let found = arguments.get_one::<serde_json::Value>(name);
             assert_eq!(found.and_then(|found| found.as_str()), Some(value));
         }

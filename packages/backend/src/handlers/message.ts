@@ -421,7 +421,7 @@ export const MessageBulkOperations = {
 		const count = new Set(messageIds).size;
 		if (permanent && confirmation !== undefined && confirmation !== count) {
 			throw new BadRequestError(
-				`The confirmation is for ${confirmation} messages and the request has ${count}, so nothing was erased.`,
+				`The confirmation is ${confirmation}, but the number of messages in the request is ${count}, so nothing was erased.`,
 			);
 		}
 
