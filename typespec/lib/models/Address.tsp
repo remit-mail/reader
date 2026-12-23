@@ -1,10 +1,13 @@
 import "@kattebak/typespec-drizzle-orm-generator";
+import "@kattebak/typespec-rust-emitter";
 import "typespec-electrodb-emitter";
 
 import "../enums/AddressFlagKey.tsp";
 import "../enums/AddressRole.tsp";
 import "../enums/MessageCategory.tsp";
 import "../scalars/string.tsp";
+
+using Kattebak.Rust;
 
 namespace RemitImap;
 
@@ -19,12 +22,14 @@ namespace RemitImap;
 @doc("Common metadata for sender-level flags")
 model AddressFlagBase {
   @doc("Timestamp when the flag was set")
+  @unixTime("milliseconds", "unknown")
   setAt: int64;
 
   @doc("Device/session/user identifier that set the flag (audit trail)")
   setBy?: string;
 
   @doc("Optional auto-revoke timestamp")
+  @unixTime("milliseconds")
   expiresAt?: int64;
 
   @doc("Free-text user note")
@@ -166,6 +171,7 @@ model Address {
 
   @doc("Timestamp (ms epoch) of the last inbound message from this address. Zero means never.")
   @visibility(Lifecycle.Read)
+  @unixTime("milliseconds", "never")
   lastInboundAt: int64 = 0;
 
   @doc("Timestamp (ms epoch) of the last outbound message to this address")
@@ -174,14 +180,17 @@ model Address {
 
   @doc("Timestamp (ms epoch) of the last user reply to a message from this address. Zero means never.")
   @visibility(Lifecycle.Read)
+  @unixTime("milliseconds", "never")
   lastReplyAt: int64 = 0;
 
   @visibility(Lifecycle.Read)
   @createdAt
+  @unixTime("milliseconds")
   createdAt: int64;
 
   @visibility(Lifecycle.Read)
   @updatedAt
+  @unixTime("milliseconds")
   updatedAt: int64;
 }
 
@@ -325,9 +334,11 @@ model VipSuggestionEntry {
   replyCount: int32;
 
   @doc("Timestamp (ms epoch) of the last user reply to a message from this address")
+  @unixTime("milliseconds")
   lastReplyAt?: int64;
 
   @doc("Timestamp (ms epoch) of the last inbound message from this address")
+  @unixTime("milliseconds")
   lastInboundAt?: int64;
 }
 

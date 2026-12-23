@@ -498,6 +498,34 @@ describe("moving a message", () => {
 		});
 	}
 
+	it("names a failure only when a message stayed behind", async () => {
+		await world();
+		const [last, ...two] = [
+			await rowIn(inbox, 1),
+			await rowIn(inbox, 2),
+			await rowIn(inbox, 3),
+		];
+		capture.answer(async () => {
+			beforeNext(store.message, "transitionPlacement", fail);
+			throw new Error("queue down");
+		});
+		const move = (messageIds: string[]) =>
+			service().moveMessages(
+				account.accountConfigId,
+				messageIds,
+				archive.mailboxId,
+				account.accountId,
+			);
+
+		const nothingLeft = await move([last]);
+		const oneLeft = await move(two);
+
+		assert.deepEqual(nothingLeft.delayedMessageIds, [last]);
+		assert.equal(nothingLeft.fault, undefined);
+		assert.equal(oneLeft.moved.length, 1);
+		assert.match(String(oneLeft.fault), /was not undone/);
+	});
+
 	it("still names the moves the queue took when it refuses a later one", async () => {
 		await world();
 		const messageIds = [await rowIn(inbox, 1), await rowIn(inbox, 2)];

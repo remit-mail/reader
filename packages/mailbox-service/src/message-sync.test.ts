@@ -9,6 +9,7 @@ import {
 	MessageSystemFlag,
 } from "@remit/domain-enums";
 import type { StorageService } from "@remit/storage-service";
+import { ROUND_ADDRESS_BYTES } from "./address-list-bound.js";
 import { FlagPushService } from "./flag-push.js";
 import { FlagQueueService } from "./flag-queue.js";
 import { MessageMoveService } from "./message-move.js";
@@ -514,21 +515,12 @@ describe("a message the database already holds, sighted in another folder", () =
 describe("a sighting that is out of date by the time it is applied", () => {
 	/** Runs `change` once, right after the round has fetched from the folder. */
 	const afterFetch = (change: () => Promise<void>) => {
-		const { fetchMessages, fetchMessagesChangedSince } = connection;
-		const once = async () => {
-			connection.fetchMessages = fetchMessages;
-			connection.fetchMessagesChangedSince = fetchMessagesChangedSince;
-			await change();
-		};
+		const { fetchMessages } = connection;
 		connection.fetchMessages = async (uids) => {
 			const rows = await fetchMessages(uids);
-			await once();
+			connection.fetchMessages = fetchMessages;
+			await change();
 			return rows;
-		};
-		connection.fetchMessagesChangedSince = async (modseq) => {
-			const changed = await fetchMessagesChangedSince(modseq);
-			await once();
-			return changed;
 		};
 	};
 
@@ -655,6 +647,38 @@ describe("a sighting that is out of date by the time it is applied", () => {
 		assert.notEqual(listed[0].messageId, messageId);
 		assert.equal((await threadOf(messageId)).isRead, false);
 		assert.equal(result.cursorStalled, false);
+	});
+
+	it("passes a change of a message that left before it was fetched", async () => {
+		const { uid } = await changedInInbox();
+		const { fetchChangedSince } = connection;
+		connection.fetchChangedSince = async (modseq) => {
+			const changed = await fetchChangedSince(modseq);
+			await serverMove(inbox, uid, receipts);
+			return changed;
+		};
+
+		const result = await sync(inbox);
+
+		assert.equal(result.cursorStalled, false);
+	});
+
+	it("holds a change of a message the fetch dropped, then applies it", async () => {
+		const { uid, messageId } = await changedInInbox();
+		const before = await stored(inbox);
+		const { fetchMessages } = connection;
+		connection.fetchMessages = async (uids) => {
+			connection.fetchMessages = fetchMessages;
+			return (await fetchMessages(uids)).filter((row) => row.uid !== uid);
+		};
+
+		await sync(inbox);
+
+		assert.equal((await stored(inbox)).highestModseq, before.highestModseq);
+
+		await sync(inbox);
+
+		assert.equal((await threadOf(messageId)).isRead, true);
 	});
 
 	it("does not point a row at a folder the message has moved on from", async () => {
@@ -987,6 +1011,62 @@ describe("CHANGEDSINCE picks up what another client changed", () => {
 			imap.highestModseq("INBOX").toString(),
 		);
 	});
+});
+
+describe("a round full of addresses", () => {
+	const PEOPLE = ["dana", "erin", "frank"];
+
+	for (const path of ["lists the folder", "applies changes"] as const) {
+		it(`leaves the rest to the next one when it ${path}, with every address`, async () => {
+			imap.condstore = path === "applies changes";
+			await arrive(inbox);
+			await settle(inbox);
+			const uids = [1, 2, 3].map((index) =>
+				imap.deliver("INBOX", eml({ "Message-ID": `<m${index}@example.com>` })),
+			);
+			const { fetchMessages } = connection;
+			// Two of these fill a round.
+			const name = "n".repeat(ROUND_ADDRESS_BYTES / 7);
+			connection.fetchMessages = async (asked) =>
+				(await fetchMessages(asked)).map((row) => ({
+					...row,
+					envelope: row.envelope && {
+						...row.envelope,
+						cc: PEOPLE.map((mailbox) => ({
+							name,
+							mailbox,
+							host: "example.com",
+						})),
+					},
+				}));
+
+			const first = await sync(inbox);
+			const second = await sync(inbox);
+
+			assert.deepEqual(
+				[first, second].map(({ syncedCount, hasMore }) => ({
+					syncedCount,
+					hasMore,
+				})),
+				[
+					{ syncedCount: 2, hasMore: true },
+					{ syncedCount: 1, hasMore: false },
+				],
+			);
+			for (const uid of uids) {
+				const { messageId } = await messageAtUid(store, inbox, uid);
+				const { envelopeAddress } =
+					await store.envelope.getMessageData(messageId);
+				for (const person of PEOPLE) {
+					assert.ok(
+						envelopeAddress.some(
+							(entry) => entry.normalizedEmail === `${person}@example.com`,
+						),
+					);
+				}
+			}
+		});
+	}
 });
 
 describe("a server without CONDSTORE", () => {

@@ -5,14 +5,17 @@
  * Provides the same interface but uses ImapFlow under the hood.
  */
 
+import type { Transform } from "node:stream";
 import type { ImapFlow, StatusQuery } from "imapflow";
+import { AddressListBound } from "./address-list-bound.js";
 import { statusOrThrow } from "./mailbox-status.js";
 import type {
 	FlatMailboxInfo,
 	FolderIdentityRead,
 	ImapAddress,
 	ImapBoxStatus,
-	ImapChangedMessages,
+	ImapChange,
+	ImapChanges,
 	ImapConnectionConfig,
 	ImapConnectionState,
 	ImapEnvelopeSnapshot,
@@ -180,6 +183,22 @@ interface ImapExec {
 }
 
 /**
+ * imapflow's own reader of what the server sends, which has no type. Everything
+ * passes it, after TLS and compression. It can change in any release, so
+ * `package.json` pins the exact version.
+ */
+interface ImapReader {
+	streamer: Transform;
+}
+
+const boundAddressLists = (client: ImapFlow, bound: AddressListBound): void => {
+	const { streamer } = client as unknown as ImapReader;
+	const transform = streamer._transform.bind(streamer);
+	streamer._transform = (chunk, encoding, next) =>
+		transform(bound.read(chunk), encoding, next);
+};
+
+/**
  * ImapFlow-based IMAP connection
  *
  * Drop-in replacement for ImapConnection using the ImapFlow library.
@@ -196,6 +215,7 @@ export class ImapFlowConnection {
 	private config: ImapConnectionConfig;
 	private currentMailbox: string | null = null;
 	private currentMailboxReadOnly = true;
+	private addressListBound = new AddressListBound();
 
 	constructor(config: ImapConnectionConfig) {
 		this.config = config;
@@ -302,6 +322,8 @@ export class ImapFlowConnection {
 			disableAutoIdle: true,
 			logger: false, // Disable verbose logging
 		});
+		this.addressListBound = new AddressListBound();
+		boundAddressLists(this.client, this.addressListBound);
 
 		this.client.on("close", () => {
 			this._state = "disconnected";
@@ -564,61 +586,6 @@ export class ImapFlowConnection {
 	 */
 	fetchMessages = async (uids: number[]): Promise<ImapMessage[]> => {
 		this.ensureConnected();
-
-		if (uids.length === 0) {
-			return [];
-		}
-
-		return (await this.runMessageFetch(uids.join(","), {})).messages;
-	};
-
-	/**
-	 * True when this session negotiated CONDSTORE (RFC 7162) and the open
-	 * mailbox keeps persistent mod-sequences.
-	 *
-	 * Both halves matter. `enabled` reflects the ENABLE exchange, not merely
-	 * the advertised capability, and a server may still answer NOMODSEQ for an
-	 * individual mailbox — in which case RFC 7162 Section 3.1.2.2 requires it
-	 * to reject CHANGEDSINCE with a BAD response.
-	 */
-	supportsCondstore = (): boolean => {
-		const { client } = this;
-		if (!client?.mailbox) return false;
-		return client.enabled.has("CONDSTORE") && !client.mailbox.noModseq;
-	};
-
-	/**
-	 * FETCH everything in the open mailbox whose MODSEQ is strictly greater
-	 * than `sinceModseq` — new arrivals and metadata changes to messages
-	 * already synced, in one pass over the whole UID space.
-	 *
-	 * The CONDSTORE guard is load-bearing rather than defensive: imapflow drops
-	 * the CHANGEDSINCE modifier when the extension is unavailable, so the same
-	 * call would degrade into a fetch of every message in the mailbox.
-	 */
-	fetchMessagesChangedSince = async (
-		sinceModseq: bigint,
-	): Promise<ImapChangedMessages> => {
-		this.ensureConnected();
-
-		if (!this.supportsCondstore()) {
-			throw new Error(
-				"CHANGEDSINCE requires CONDSTORE on both the session and the open mailbox",
-			);
-		}
-
-		return this.runMessageFetch("1:*", { changedSince: sinceModseq });
-	};
-
-	/**
-	 * One UID FETCH over `range`, mapped to {@link ImapMessage}. The shared
-	 * body of {@link fetchMessages} and {@link fetchMessagesChangedSince} —
-	 * both need identical message shapes and differ only in what they select.
-	 */
-	private runMessageFetch = async (
-		range: string,
-		options: { changedSince?: bigint },
-	): Promise<ImapChangedMessages> => {
 		const { client } = this;
 
 		if (!client) {
@@ -629,8 +596,14 @@ export class ImapFlowConnection {
 			throw new Error("No mailbox selected");
 		}
 
+		if (uids.length === 0) {
+			return [];
+		}
+
 		const messages: ImapMessage[] = [];
-		let complete = true;
+		const range = uids.join(",");
+		const { cutRows } = this.addressListBound;
+		cutRows.clear();
 
 		const fetchIterator = client.fetch(
 			range,
@@ -643,7 +616,7 @@ export class ImapFlowConnection {
 				size: true,
 				headers: ["references"],
 			},
-			{ uid: true, ...options },
+			{ uid: true },
 		);
 
 		// Connection may have been lost - fetch returns an async iterable
@@ -662,10 +635,8 @@ export class ImapFlowConnection {
 			// Dropping it is only safe because the caller treats a requested UID
 			// with no row as unconsumed and holds its watermark below it. It used
 			// to advance regardless, which is how a transient client glitch turned
-			// into a message never fetched again. A CHANGEDSINCE names no UIDs to
-			// miss, so `complete` tells that caller instead.
+			// into a message never fetched again.
 			if (msg.uid == null || msg.internalDate == null) {
-				complete = false;
 				continue;
 			}
 
@@ -686,11 +657,74 @@ export class ImapFlowConnection {
 				envelope: this.convertEnvelope(msg.envelope),
 				references,
 				bodyStructure: msg.bodyStructure,
+				...(cutRows.has(msg.seq) ? { areAddressesCut: true } : {}),
 				...(msg.modseq != null ? { modseq: msg.modseq.toString() } : {}),
 			});
 		}
 
-		return { messages, complete };
+		return messages;
+	};
+
+	/**
+	 * True when this session negotiated CONDSTORE (RFC 7162) and the open
+	 * mailbox keeps persistent mod-sequences.
+	 *
+	 * Both halves matter. `enabled` reflects the ENABLE exchange, not merely
+	 * the advertised capability, and a server may still answer NOMODSEQ for an
+	 * individual mailbox — in which case RFC 7162 Section 3.1.2.2 requires it
+	 * to reject CHANGEDSINCE with a BAD response.
+	 */
+	supportsCondstore = (): boolean => {
+		const { client } = this;
+		if (!client?.mailbox) return false;
+		return client.enabled.has("CONDSTORE") && !client.mailbox.noModseq;
+	};
+
+	/**
+	 * The UID and MODSEQ of everything in the open mailbox whose MODSEQ is
+	 * strictly greater than `sinceModseq` — new arrivals and metadata changes to
+	 * messages already synced, in one pass over the whole UID space. A round
+	 * then fetches only the messages it applies.
+	 *
+	 * The CONDSTORE guard is load-bearing rather than defensive: imapflow drops
+	 * the CHANGEDSINCE modifier when the extension is unavailable, so the same
+	 * call would degrade into a fetch of every message in the mailbox.
+	 */
+	fetchChangedSince = async (sinceModseq: bigint): Promise<ImapChanges> => {
+		this.ensureConnected();
+		const { client } = this;
+
+		if (!client || !this.supportsCondstore()) {
+			throw new Error(
+				"CHANGEDSINCE requires CONDSTORE on both the session and the open mailbox",
+			);
+		}
+
+		const fetchIterator = client.fetch(
+			"1:*",
+			{ uid: true },
+			{ uid: true, changedSince: sinceModseq },
+		);
+
+		if (!fetchIterator) {
+			throw new Error("IMAP connection lost while fetching changes");
+		}
+
+		// A message that changes while the server answers comes back twice, the
+		// second time with its new mod-sequence.
+		const changes = new Map<number, ImapChange>();
+		let complete = true;
+		for await (const { uid, modseq } of fetchIterator) {
+			if (uid == null) {
+				complete = false;
+				continue;
+			}
+			changes.set(uid, {
+				uid,
+				...(modseq != null ? { modseq: modseq.toString() } : {}),
+			});
+		}
+		return { changes: [...changes.values()], complete };
 	};
 
 	/**
@@ -746,9 +780,19 @@ export class ImapFlowConnection {
 				continue;
 			}
 
+			// A rebuild asks for the whole folder and knows a mail by its sender,
+			// so nobody else on it is kept.
+			const { envelope } = msg;
 			snapshots.push({
 				uid: msg.uid,
-				envelope: this.convertEnvelope(msg.envelope),
+				envelope: this.convertEnvelope(
+					envelope && {
+						date: envelope.date,
+						subject: envelope.subject,
+						messageId: envelope.messageId,
+						from: envelope.from?.slice(0, 1),
+					},
+				),
 				internalDate,
 				size: msg.size ?? 0,
 			});

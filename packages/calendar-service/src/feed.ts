@@ -8,6 +8,16 @@ import { CALENDAR_PRODID } from "./build.js";
 import { computeEtag } from "./etag.js";
 import { serializeCalendar } from "./parse.js";
 
+/**
+ * On a VEVENT that came from a provider: the provider's own fields that
+ * iCalendar has no place for. Only that provider's package reads it. A feed
+ * leaves it out, because it holds things its subscribers never saw there.
+ */
+export const PROVIDER_EVENT_PROPERTY = "x-remit-provider-event";
+
+/** The same for one guest, on their ATTENDEE line. */
+export const PROVIDER_GUEST_PARAMETER = "x-remit-provider-guest";
+
 /** Random bytes behind a feed token (issue #1067). */
 export const CALENDAR_FEED_TOKEN_BYTES = 32;
 
@@ -109,6 +119,7 @@ export interface CalendarFeed {
  * subscriber renders occurrences itself and expects to keep doing so past any
  * horizon this server would have chosen. VTIMEZONE definitions come along for
  * the same reason — without them a client reads a TZID it cannot resolve.
+ * Only what a provider keeps for itself stays behind.
  *
  * `X-WR-CALNAME` is a property of the calendar, not of the response: Apple
  * Calendar, Google Calendar and Thunderbird all name a subscription from it.
@@ -144,6 +155,10 @@ export const buildCalendarFeed = (
 				const key = typeof tzid === "string" ? tzid : "";
 				if (zonesSeen.has(key)) continue;
 				zonesSeen.add(key);
+			}
+			child.removeAllProperties(PROVIDER_EVENT_PROPERTY);
+			for (const guest of child.getAllProperties("attendee")) {
+				guest.removeParameter(PROVIDER_GUEST_PARAMETER);
 			}
 			feed.addSubcomponent(child);
 		}

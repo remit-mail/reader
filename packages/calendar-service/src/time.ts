@@ -46,19 +46,23 @@ const civilOf = (
 /** One formatter per zone: making one costs far more than using it. */
 const clocks = new Map<string, Intl.DateTimeFormat>();
 
+/** Throws at a name `Intl` doesn't take. Every name of a zone shares one clock. */
 const clockIn = (timeZone: string): Intl.DateTimeFormat => {
-	const clock =
-		clocks.get(timeZone) ??
-		new Intl.DateTimeFormat("en-US", {
-			timeZone,
-			hourCycle: "h23",
-			year: "numeric",
-			month: "2-digit",
-			day: "2-digit",
-			hour: "2-digit",
-			minute: "2-digit",
-			second: "2-digit",
-		});
+	const known = clocks.get(timeZone);
+	if (known) return known;
+	const made = new Intl.DateTimeFormat("en-US", {
+		timeZone,
+		hourCycle: "h23",
+		year: "numeric",
+		month: "2-digit",
+		day: "2-digit",
+		hour: "2-digit",
+		minute: "2-digit",
+		second: "2-digit",
+	});
+	const { timeZone: canonical } = made.resolvedOptions();
+	const clock = clocks.get(canonical) ?? made;
+	clocks.set(canonical, clock);
 	clocks.set(timeZone, clock);
 	return clock;
 };
@@ -86,18 +90,33 @@ const zoneOffsetMinutes = (timeZone: string, instantMs: number): number => {
 	return (asUtc - instantMs) / 60_000;
 };
 
-/**
- * The zones this platform can be asked about.
- *
- * Read once from the runtime rather than probed per value: an unusable TZID —
- * a Windows zone name, a typo — makes `Intl` throw, and a resource written by a
- * client with a zone we cannot name is a resource to read in the next fallback,
- * never a crashed write. The list is the canonical IANA set, so a deprecated
- * alias falls through to the collection's own zone.
- */
-const KNOWN_ZONES = new Set(Intl.supportedValuesOf("timeZone"));
+/** The zones the platform lists, each under one of its names. */
+const LISTED_ZONES = new Set(Intl.supportedValuesOf("timeZone"));
 
-const isKnownZone = (timeZone: string): boolean => KNOWN_ZONES.has(timeZone);
+/** A long series asks for the same name at every date, and a refusal is slow. */
+let lastRefused = "";
+
+/**
+ * Whether a TZID is the name of a zone this platform can be asked about.
+ *
+ * The platform's list leaves out `UTC` and other names of a zone, such as
+ * `Asia/Kolkata` beside `Asia/Calcutta`, so `Intl` is asked for those. It also
+ * takes old short names, and reads `BST` as Dhaka and `AST` as Anchorage, so a
+ * name without a region stays unknown, except `UTC` and `GMT`. Such a name, a Windows zone name or a
+ * typo is a resource to read in the next fallback, never a crashed write.
+ */
+const isKnownZone = (timeZone: string): boolean => {
+	if (timeZone === "UTC" || timeZone === "GMT") return true;
+	if (LISTED_ZONES.has(timeZone)) return true;
+	if (!timeZone.includes("/") || timeZone === lastRefused) return false;
+	try {
+		clockIn(timeZone);
+		return true;
+	} catch {
+		lastRefused = timeZone;
+		return false;
+	}
+};
 
 /**
  * The offset a civil wall time carries in a zone. Applied twice because the
@@ -266,6 +285,36 @@ export const resolveTime = (
 	};
 };
 
+/**
+ * The zone of a start that names one without defining it, or `""`. ical.js
+ * reads such a start as a wall time without a zone, so whatever it holds
+ * against it has to be on the same clock.
+ */
+export const undefinedZoneOf = (component: ICAL.Component): string => {
+	const start = component.getFirstPropertyValue("dtstart");
+	const tzid = dtStartTzid(component);
+	return start instanceof ICAL.Time &&
+		!start.isDate &&
+		start.zone === ICAL.Timezone.localTimezone &&
+		isKnownZone(tzid)
+		? tzid
+		: "";
+};
+
+/** What the clock of a zone shows at a moment, as a time without a zone. */
+const onClockOf = (zone: string, instantMs: number): ICAL.Time =>
+	ICAL.Time.fromData({ ...civilInZone(instantMs, zone), isDate: false });
+
+/**
+ * Puts the UTC end of a series on the clock of its start, when the resource
+ * doesn't define that clock. ical.js holds one against the other as written, so
+ * a series ahead of UTC lost its last date and one behind it got one too many.
+ */
+export const putUntilOnClock = (rule: ICAL.Recur, zone: string): void => {
+	if (zone === "" || rule.until?.zone !== ICAL.Timezone.utcTimezone) return;
+	rule.until = onClockOf(zone, rule.until.toUnixTime() * 1000);
+};
+
 /** The TZID a property was written with, or `""` when it names none. */
 export const tzidOf = (property: ICAL.Property | null): string => {
 	const tzid = property?.getParameter("tzid");
@@ -286,3 +335,18 @@ export const dtEndTzid = (component: ICAL.Component): string =>
 	component.hasProperty("dtend")
 		? tzidOf(component.getFirstProperty("dtend"))
 		: dtStartTzid(component);
+
+/**
+ * How long an event lasts. ical.js subtracts the clocks as written when the
+ * resource doesn't define the zone of the start, which is wrong for an end in
+ * another zone.
+ */
+export const durationOf = (component: ICAL.Component): ICAL.Duration => {
+	const event = new ICAL.Event(component);
+	const zone = undefinedZoneOf(component);
+	const endZone = dtEndTzid(component);
+	if (zone === "" || endZone === zone) return event.duration;
+	const end = resolveTime(event.endDate, endZone, "");
+	if (end.certainty !== ZoneCertainty.Explicit) return event.duration;
+	return onClockOf(zone, end.instantMs).subtractDateTz(event.startDate);
+};

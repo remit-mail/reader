@@ -1,6 +1,7 @@
 import ICAL from "ical.js";
 import { type CalendarResult, calendarFailure } from "./errors.js";
 import { hasRecurrence } from "./project.js";
+import { putUntilOnClock, undefinedZoneOf } from "./time.js";
 import {
 	CalendarWork,
 	EventRefused,
@@ -98,6 +99,15 @@ const hoursOf = (value: unknown): number =>
 const monthsBetween = (from: ICAL.Time, to: ICAL.Time): number =>
 	Math.abs(to.toUnixTime() - from.toUnixTime()) / (30 * 86_400);
 
+/** The text of the rule stays as it is. */
+const readUntilOnSeriesClock = (master: ICAL.Component): void => {
+	const zone = undefinedZoneOf(master);
+	for (const property of master.getAllProperties("rrule")) {
+		const rule = property.getFirstValue();
+		if (rule instanceof ICAL.Recur) putUntilOnClock(rule, zone);
+	}
+};
+
 /**
  * Has ical.js read everything that says when the event happens, and pays for it.
  *
@@ -122,6 +132,7 @@ const readTimes = (calendar: ParsedCalendar, recurs: boolean): void => {
 		],
 		work,
 	);
+	readUntilOnSeriesClock(master);
 	let properties = 0;
 	let months = 0;
 	for (const vevent of events) {

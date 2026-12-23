@@ -1,3 +1,4 @@
+import "@kattebak/typespec-rust-emitter";
 import "typespec-electrodb-emitter";
 
 import "../enums/FilterClauseField.tsp";
@@ -7,6 +8,8 @@ import "../enums/FilterState.tsp";
 import "../enums/FilterDisabledReason.tsp";
 import "../enums/ClassificationLabel.tsp";
 import "../scalars/string.tsp";
+
+using Kattebak.Rust;
 
 namespace RemitImap;
 
@@ -157,10 +160,12 @@ model Filter {
 
   @doc("Epoch seconds, written whenever the predicate, the action, the scope, or the expiry changes (reader #266) — never on a cosmetic rename. This is the broad \"the user asserted something new about this rule\" signal the settings UI uses to decide whether to re-offer a lapsed filter's back-application. It is deliberately NOT the precedence signal for the exclusive move action — see actionChangedAt for that (RFC 034 Decision 3.2, reader #384). Distinct from ElectroDB's own updatedAt, which bumps on any write.")
   @visibility(Lifecycle.Read)
+  @unixTime("seconds")
   ruleChangedAt: int64;
 
   @doc("Epoch seconds, written only when the predicate (literalClauses) or the action (actionLabelId, actionMailboxId) changes — never on scope, expiresAt, or a cosmetic rename. Backs most-recently-changed-filter-wins precedence for the exclusive move action (RFC 034 Decision 3.2). Split out from ruleChangedAt (reader #384): extending a filter's expiry or flipping its scope changes its lifecycle, not what it matches or does, so it must not promote the filter to move-winner.")
   @visibility(Lifecycle.Read)
+  @unixTime("seconds")
   actionChangedAt: int64;
 
   @doc("How literalClauses combine.")
@@ -193,10 +198,12 @@ model Filter {
 
   @visibility(Lifecycle.Read)
   @createdAt
+  @unixTime("milliseconds")
   createdAt: int64;
 
   @visibility(Lifecycle.Read)
   @updatedAt
+  @unixTime("milliseconds")
   updatedAt: int64;
 }
 

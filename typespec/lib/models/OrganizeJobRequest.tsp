@@ -1,3 +1,4 @@
+import "@kattebak/typespec-rust-emitter";
 import "typespec-electrodb-emitter";
 import "@typespec/http";
 
@@ -6,6 +7,7 @@ import "../enums/OrganizeJobState.tsp";
 import "../scalars/string.tsp";
 import "./Filter.tsp";
 
+using Kattebak.Rust;
 using TypeSpec.Http;
 
 namespace RemitImap;
@@ -150,11 +152,13 @@ model OrganizeJobRequest {
   @doc("Epoch millis when the job was created")
   @visibility(Lifecycle.Read)
   @createdAt
+  @unixTime("milliseconds")
   createdAt: int64;
 
   @doc("Epoch millis when the job was last updated")
   @visibility(Lifecycle.Read)
   @updatedAt
+  @unixTime("milliseconds")
   updatedAt: int64;
 }
 
