@@ -12,12 +12,12 @@ const accountConfigId = deriveAccountConfigId(SUB);
 const accountId = "acc-1";
 const messageId = "msg-1";
 
-const part = (partPath: string, mediaSubtype: string, sizeOctets = 10) => ({
+const part = (partPath: string, mediaSubtype: string) => ({
 	bodyPartId: `part-${partPath}`,
 	partPath,
 	mediaType: "TEXT",
 	mediaSubtype,
-	sizeOctets,
+	sizeOctets: 10,
 	isMultipart: false,
 });
 
@@ -172,16 +172,17 @@ describe("the text in the description of a message", () => {
 		assert.deepEqual(reads, []);
 	});
 
-	it("is left out, unread, when the part is larger than 1 MiB", async () => {
+	it("is left out when the stored text is larger than 1 MiB", async () => {
 		const storage = createMockStorageService();
-		await store(storage, "1", "<p>large</p>");
+		const parts = [part("1", "html")];
 
-		const { description, reads } = await describeWith(storage, [
-			part("1", "html", 1024 * 1024 + 1),
-		]);
+		await store(storage, "1", "a".repeat(1024 * 1024));
+		const largest = await describeWith(storage, parts);
+		assert.equal(largest.description.body?.state, "Ready");
 
-		assert.equal("body" in description, false);
-		assert.equal(description.bodyParts.length, 1);
-		assert.deepEqual(reads, []);
+		await store(storage, "1", "a".repeat(1024 * 1024 + 1));
+		const larger = await describeWith(storage, parts);
+		assert.equal("body" in larger.description, false);
+		assert.equal(larger.description.bodyParts.length, 1);
 	});
 });

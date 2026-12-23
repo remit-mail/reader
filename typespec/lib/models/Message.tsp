@@ -462,7 +462,7 @@ model DescribeMessageResponse {
   @doc("Body structure. Each part exposes `contentUrl` for fetching its bytes.")
   bodyParts: BodyPartResponse[];
 
-  @doc("The text to show, so opening a message needs no second request. Absent when the mail server reports the part as larger than 1 MiB, and in an answer a device stored before this field existed: read the part's `contentUrl` instead.")
+  @doc("The text to show, so opening a message needs no second request. Absent when the stored text, with the pictures inside it, is larger than 1 MiB, and in an answer a device stored before this field existed: read the part's `contentUrl` instead.")
   body?: MessageBody;
 
   @doc("Message references (In-Reply-To and References headers)")

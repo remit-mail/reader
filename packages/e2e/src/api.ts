@@ -658,6 +658,15 @@ export class ApiClient {
 		return result.bodyParts;
 	}
 
+	/** The text the description carries, or undefined when it carries none. */
+	async describeMessageText(messageId: string): Promise<string | undefined> {
+		const result = await this.json<{ body?: { content?: string } }>(
+			"GET",
+			`/messages/${messageId}`,
+		);
+		return result.body?.content;
+	}
+
 	/** The same read/star PATCH the reading pane issues — proves outbound flag push works at all. */
 	updateMessageFlags(
 		messageId: string,

@@ -113,7 +113,7 @@ test.describe("Adversarial MIME read back through reader", () => {
 	});
 
 	for (const [name, expectation] of Object.entries(EXPECTATIONS)) {
-		test(`${name} syncs its attachments and renders its body`, async () => {
+		test(`${name} syncs its attachments, renders its body and describes it`, async () => {
 			test.setTimeout(180_000);
 			const messageId = await api.messageIdForSubject(
 				run.inboxId,
@@ -145,6 +145,11 @@ test.describe("Adversarial MIME read back through reader", () => {
 				.poll(() => renderedText(page), { timeout: 60_000 })
 				.toContain(expectation.bodyContains.toLowerCase());
 			await page.close();
+
+			const text = await api.describeMessageText(messageId);
+			expect(text?.toLowerCase()).toContain(
+				expectation.bodyContains.toLowerCase(),
+			);
 		});
 	}
 });
