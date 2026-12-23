@@ -1,4 +1,3 @@
-import { logger } from "@remit/logger";
 import type {
 	AccessToken,
 	AccountProvider,
@@ -29,15 +28,6 @@ export const redeemServices = async (
 				error.error.kind === "transient"
 			)
 				throw error;
-			logger.warn(
-				{
-					alert: "oauth_callback_failed",
-					reason: "scope_redemption_failed",
-					service,
-					error,
-				},
-				"OAuth callback: the consent did not cover a service",
-			);
 			return null;
 		});
 		if (!token) continue;
