@@ -11,6 +11,7 @@ import type {
 import {
 	BadRequestError,
 	ConflictError,
+	ForwardOriginalMissingError,
 	isNotFoundError,
 	MailSyncOffError,
 } from "@remit/data-ports/errors";
@@ -61,6 +62,7 @@ export interface CreateDraftInput {
 	htmlBody?: string;
 	inReplyTo?: string;
 	references?: string[];
+	missingOriginalId?: string;
 }
 
 interface Sender {
@@ -81,6 +83,8 @@ export interface UpdateDraftInput {
 	htmlBody?: string;
 	inReplyTo?: string;
 	references?: string[];
+	/** `null` once the original is in the draft. */
+	missingOriginalId?: string | null;
 }
 
 const MAX_REFERENCES = 21;
@@ -126,6 +130,13 @@ const hasNowhereToGo = (message: {
 
 const NO_RECIPIENT_MESSAGE =
 	"This message has nobody to send to. Add a recipient before sending it.";
+
+const refuseWithoutOriginal = (message: {
+	missingOriginalId?: string;
+}): void => {
+	if (message.missingOriginalId === undefined) return;
+	throw new ForwardOriginalMissingError(message.missingOriginalId);
+};
 
 const MAIL_SYNC_OFF_SEND_MESSAGE =
 	"Mail is turned off for this account, so it cannot send. Turn Mail back on for this account in Settings to send from it.";
@@ -256,6 +267,7 @@ export class OutboxQueueService {
 			textBody: input.textBody,
 			htmlBody: input.htmlBody,
 			...bareThreadingHeaders(input),
+			missingOriginalId: input.missingOriginalId,
 			messageIdValue,
 			status: OutboxMessageStatus.draft,
 		});
@@ -302,6 +314,9 @@ export class OutboxQueueService {
 			...(input.subject !== undefined && { subject: input.subject }),
 			...(input.textBody !== undefined && { textBody: input.textBody }),
 			...(input.htmlBody !== undefined && { htmlBody: input.htmlBody }),
+			...(input.missingOriginalId !== undefined && {
+				missingOriginalId: input.missingOriginalId,
+			}),
 			...bareThreadingHeaders(input),
 		};
 		if (input.sender && input.sender.accountId !== existing.accountId) {
@@ -387,6 +402,7 @@ export class OutboxQueueService {
 		accountConfigId: string,
 		outboxMessageId: string,
 		mayHaveArrived: MayHaveArrived = "Send",
+		withoutOriginal = false,
 	): Promise<OutboxMessageItem> => {
 		const existing = await this.outboxMessageService.get(
 			accountConfigId,
@@ -402,6 +418,10 @@ export class OutboxQueueService {
 
 		if (hasNowhereToGo(existing)) {
 			throw new BadRequestError(NO_RECIPIENT_MESSAGE);
+		}
+		// Any other status was accepted for sending before, so the choice was made.
+		if (existing.status === OutboxMessageStatus.draft && !withoutOriginal) {
+			refuseWithoutOriginal(existing);
 		}
 		await this.refuseWithoutMail(existing.accountId);
 
@@ -441,6 +461,7 @@ export class OutboxQueueService {
 		if (hasNowhereToGo(input)) {
 			throw new BadRequestError(NO_RECIPIENT_MESSAGE);
 		}
+		refuseWithoutOriginal(input);
 		await this.refuseWithoutMail(input.accountId);
 
 		const domain = extractDomain(input.fromAddress);
