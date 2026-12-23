@@ -57,22 +57,32 @@ export const encapsulatedParts = <T extends MessagePart>(
 	messagePath: string,
 ): T[] => parts.filter((part) => isWithinMessage(part, messagePath));
 
+export type DescribedPart = MessagePart & {
+	isMultipart: boolean;
+	disposition?: string;
+};
+
+const firstText =
+	(subtype: "HTML" | "PLAIN") =>
+	<T extends DescribedPart>(parts: readonly T[]): T | undefined =>
+		ownParts(parts).find(
+			(part) =>
+				!part.isMultipart &&
+				part.disposition !== "attachment" &&
+				part.mediaType === "TEXT" &&
+				part.mediaSubtype.toUpperCase() === subtype,
+		);
+
+/** The first HTML part the message itself has, attachments left out. */
+export const htmlPart = firstText("HTML");
+
+/** The first plain text part the message itself has, attachments left out. */
+export const plainTextPart = firstText("PLAIN");
+
 /**
  * The part a mail client shows as the text of the message: the first HTML part,
  * else the first plain text part, in the order the parts are listed.
  */
-export const renderablePart = <
-	T extends MessagePart & { isMultipart: boolean; disposition?: string },
->(
+export const renderablePart = <T extends DescribedPart>(
 	parts: readonly T[],
-): T | undefined => {
-	const texts = ownParts(parts).filter(
-		(part) =>
-			!part.isMultipart &&
-			part.disposition !== "attachment" &&
-			part.mediaType === "TEXT",
-	);
-	const ofSubtype = (subtype: string): T | undefined =>
-		texts.find((part) => part.mediaSubtype.toUpperCase() === subtype);
-	return ofSubtype("HTML") ?? ofSubtype("PLAIN");
-};
+): T | undefined => htmlPart(parts) ?? plainTextPart(parts);

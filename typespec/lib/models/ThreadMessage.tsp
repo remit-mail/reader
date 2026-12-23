@@ -281,6 +281,9 @@ model ThreadMessageResponse {
   @doc("The account that owns the message, resolved at read time from the row's mailbox. The ThreadMessage row has no column of its own.")
   accountId: UUID;
 
+  @doc("Opens this message in the app, whichever folder it moves to later.")
+  link: string;
+
   @doc("Present only when Remit auto-moved this message on body-sync. Absent means the message was not auto-moved by Remit.")
   autoMoved?: AutoMovedInfo;
 

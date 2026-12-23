@@ -4,6 +4,7 @@ import type {
 	AccountItem,
 	CreateMessageInput,
 	MailboxItem,
+	MessageItem,
 } from "@remit/data-ports";
 import { MessagePlacementUnsettledError } from "@remit/data-ports/errors";
 import { composeFolderRoleAppointmentName } from "@remit/data-ports/folder-role";
@@ -28,6 +29,7 @@ import { SyncWarningService } from "./sync-warning.js";
 import { eml, FakeImapServer } from "./test-helpers/fake-imap.js";
 import {
 	arriveAt,
+	beforeNext,
 	openStore,
 	type RecordedMessage,
 	type RecordingQueue,
@@ -155,6 +157,225 @@ const settleLater = (messageId: string, uid = 907) =>
 
 const row = (messageId: string) => store.message.get(messageId);
 
+const listing = (messageId: string) =>
+	store.threadMessage.findByMessageId(account.accountConfigId, messageId);
+
+/** Through the connection the repositories use: the store hands out no other. */
+const dropSearchTable = () => {
+	const { db } = store.message as unknown as {
+		db: { run: (statement: string) => void };
+	};
+	db.run("DROP TABLE thread_message_fts");
+};
+
+const fail = async (): Promise<never> => {
+	throw new Error("SQLITE_BUSY");
+};
+
+describe("a move or delete that fails halfway", () => {
+	const change = (action: "move" | "trash" | "erase", messageId: string) =>
+		action === "move"
+			? service().moveMessages(
+					account.accountConfigId,
+					[messageId],
+					archive.mailboxId,
+					account.accountId,
+				)
+			: service().deleteMessages(
+					account.accountConfigId,
+					[messageId],
+					account.accountId,
+					{ permanent: action === "erase" },
+				);
+
+	for (const action of ["move", "trash", "erase"] as const) {
+		it(`puts the mail back when a local write of the ${action} fails`, async () => {
+			await world();
+			const messageId = await rowIn(inbox, 5, { movedByRemit: true });
+			beforeNext(store.threadMessage, "update", fail);
+
+			await assert.rejects(change(action, messageId), /SQLITE_BUSY/);
+
+			const { status, mailboxId, uid, movedByRemit } = await row(messageId);
+			assert.deepEqual(
+				{ status, mailboxId, uid, movedByRemit },
+				{
+					status: "active",
+					mailboxId: inbox.mailboxId,
+					uid: 5,
+					movedByRemit: true,
+				},
+			);
+			assert.equal((await listing(messageId))?.mailboxId, inbox.mailboxId);
+			assert.equal(queue.length, 0);
+		});
+
+		it(`names the mail that a failed ${action} could not put back`, async () => {
+			await world();
+			const messageId = await rowIn(inbox, 5);
+			capture.answer(async () => {
+				beforeNext(store.message, "transitionPlacement", fail);
+				throw new Error("queue down");
+			});
+
+			const outcome = await change(action, messageId);
+
+			assert.deepEqual(outcome.delayedMessageIds, [messageId]);
+			assert.notEqual((await row(messageId)).status, "active");
+			const named = "moved" in outcome ? outcome.moved : outcome.trashed;
+			assert.equal(named.length, action === "erase" ? 0 : 1);
+			assert.ok(
+				!("refusedMessageIds" in outcome) ||
+					outcome.refusedMessageIds.length === 0,
+			);
+		});
+	}
+
+	for (const [name, action, failAfterTheOther] of [
+		[
+			"the lookup before its move to Trash",
+			"trash",
+			(other: () => Promise<never>) =>
+				beforeNext(store.threadMessage, "findByMessageId", other),
+		],
+		[
+			"the mark of its move",
+			"move",
+			(other: () => Promise<never>) =>
+				beforeNext(store.message, "transitionPlacement", other),
+		],
+		[
+			"the mark of its erase",
+			"erase",
+			(other: () => Promise<never>) =>
+				beforeNext(store.message, "transitionPlacement", other),
+		],
+	] as const) {
+		it(`leaves the mark of another request alone when ${name} fails`, async () => {
+			await world();
+			const messageId = await rowIn(inbox, 5);
+			let marked: MessageItem | undefined;
+			failAfterTheOther(async () => {
+				await change(action, messageId);
+				marked = await row(messageId);
+				return fail();
+			});
+
+			await assert.rejects(change(action, messageId), /SQLITE_BUSY/);
+
+			assert.equal(marked?.status, action === "erase" ? "deleting" : "moving");
+			assert.deepEqual(await row(messageId), marked);
+			assert.deepEqual(
+				queue.map((event) => event.body.messageId),
+				[messageId],
+			);
+		});
+	}
+
+	for (const action of ["move", "trash"] as const) {
+		it(`answers a ${action} with an error, not as delayed, when only the search index is broken`, async () => {
+			await world();
+			const messageId = await rowIn(inbox, 5);
+			dropSearchTable();
+
+			await assert.rejects(change(action, messageId), (error: Error) =>
+				/no such table: thread_message_fts/.test(String(error.cause)),
+			);
+
+			const { status, mailboxId, uid } = await row(messageId);
+			assert.deepEqual(
+				{ status, mailboxId, uid },
+				{ status: "active", mailboxId: inbox.mailboxId, uid: 5 },
+			);
+			assert.equal((await listing(messageId))?.mailboxId, inbox.mailboxId);
+			assert.equal(queue.length, 0);
+		});
+	}
+
+	/** Runs `action` once the undo is written, before the service goes on. */
+	const afterUndo = (action: () => Promise<unknown>) => {
+		const undo = store.message.transitionPlacement;
+		store.message.transitionPlacement = async (...args) => {
+			store.message.transitionPlacement = undo;
+			const undone = await undo.apply(store.message, args);
+			await action();
+			return undone;
+		};
+	};
+	const rowCannotBeRead = async () => beforeNext(store.message, "get", fail);
+
+	for (const [name, next] of [
+		["the row can't be read after the undo", rowCannotBeRead],
+		[
+			"Empty Trash marks the mail after the undo",
+			async () => {
+				capture.answer(async () => ({}));
+				await service().emptyTrash(account.accountConfigId, account.accountId);
+			},
+		],
+		[
+			"the undo reports an error and the row can't be read",
+			async () => {
+				await rowCannotBeRead();
+				await fail();
+			},
+		],
+	] as const) {
+		it(`answers a move out of Trash with an error when ${name}`, async () => {
+			await world();
+			const messageId = await rowIn(trash as MailboxItem, 5);
+			capture.answer(async () => {
+				afterUndo(next);
+				throw new Error("queue down");
+			});
+
+			await assert.rejects(change("move", messageId), /queue down/);
+
+			assert.equal((await listing(messageId))?.mailboxId, trash?.mailboxId);
+		});
+	}
+
+	it("sends the deletes that were marked before one failed", async () => {
+		await world();
+		const messageIds = [await rowIn(inbox, 1), await rowIn(inbox, 2)];
+		beforeNext(store.threadMessage, "update", fail);
+
+		const { refusedMessageIds, trashed } = await service().deleteMessages(
+			account.accountConfigId,
+			messageIds,
+			account.accountId,
+		);
+
+		const [left] = refusedMessageIds;
+		assert.equal((await row(left)).mailboxId, inbox.mailboxId);
+		const gone = messageIds.filter((id) => id !== left);
+		assert.deepEqual(
+			trashed.map(({ messageId }) => messageId),
+			gone,
+		);
+		assert.deepEqual(
+			queue.map((event) => event.body.messageId),
+			gone,
+		);
+	});
+
+	for (const action of ["move", "trash"] as const) {
+		it(`does not need a conversation to ${action} a mail`, async () => {
+			await world();
+			const messageId = await rowIn(inbox, 5);
+			await store.threadMessage.delete(
+				account.accountConfigId,
+				(await listing(messageId))?.threadMessageId as string,
+			);
+
+			await change(action, messageId);
+
+			assert.notEqual((await row(messageId)).mailboxId, inbox.mailboxId);
+			assert.equal(queue.length, 1);
+		});
+	}
+});
+
 describe("moving a message", () => {
 	it("moves locally first and enqueues the IMAP move from the folder it is in", async () => {
 		await world();
@@ -201,15 +422,42 @@ describe("moving a message", () => {
 		await world();
 		const messageId = await rowIn(inbox, 337);
 
+		const { moved } = await service().moveMessages(
+			account.accountConfigId,
+			[messageId, "msg-gone"],
+			archive.mailboxId,
+			account.accountId,
+		);
+
 		assert.deepEqual(
-			await service().moveMessages(
+			moved.map((message) => [message.messageId, message.mailboxId]),
+			[[messageId, inbox.mailboxId]],
+		);
+	});
+
+	it("still names the moves the queue took when it refuses a later one", async () => {
+		await world();
+		const messageIds = [await rowIn(inbox, 1), await rowIn(inbox, 2)];
+		capture.answer(async () => {
+			if (queue.length > 1) throw new Error("queue down");
+		});
+		const move = () =>
+			service().moveMessages(
 				account.accountConfigId,
-				[messageId, "msg-gone"],
+				messageIds,
 				archive.mailboxId,
 				account.accountId,
-			),
-			{ movedMessageIds: [messageId] },
+			);
+
+		const { moved } = await move();
+
+		const [accepted] = queue.map((event) => event.body.messageId);
+		assert.deepEqual(
+			moved.map((message) => [message.messageId, message.mailboxId]),
+			[[accepted, inbox.mailboxId]],
 		);
+		const left = messageIds.find((id) => id !== accepted) as string;
+		assert.equal((await row(left)).mailboxId, inbox.mailboxId);
 	});
 
 	it("binds the confirmed folder and uid once an in-flight move settles", async () => {
@@ -458,6 +706,30 @@ describe("deleting a message", () => {
 		assert.deepEqual(
 			queue.map((event) => [event.body.operation, event.body.messageId]),
 			[["move_to_trash", listed]],
+		);
+	});
+
+	it("still names the deletes the queue took when it refuses a later batch", async () => {
+		await world("flagged");
+		const messageIds: string[] = [];
+		for (let uid = 1; uid <= 11; uid += 1) {
+			messageIds.push(await rowIn(inbox, uid));
+		}
+		capture.answer(async () => {
+			if (queue.length > 10) throw new Error("queue down");
+		});
+
+		const { refusedMessageIds, trashed } = await remove(messageIds);
+
+		const [left] = refusedMessageIds;
+		assert.equal(refusedMessageIds.length, 1);
+		assert.equal((await row(left)).mailboxId, inbox.mailboxId);
+		assert.deepEqual(
+			trashed.map((message) => [message.messageId, message.mailboxId]).sort(),
+			messageIds
+				.filter((id) => id !== left)
+				.map((id) => [id, inbox.mailboxId])
+				.sort(),
 		);
 	});
 

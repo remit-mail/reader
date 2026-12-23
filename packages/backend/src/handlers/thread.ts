@@ -164,6 +164,7 @@ export const executeThreadSearch = async (
 	accountConfigId: string,
 	mailboxId: string,
 	params: ThreadSearchParams,
+	publicOrigin: string,
 ): Promise<ThreadSearchResponse> => {
 	const search = {
 		query: params.query,
@@ -197,6 +198,7 @@ export const executeThreadSearch = async (
 			window.items,
 			client,
 			accountConfigId,
+			publicOrigin,
 		);
 		response.continuationToken = window.continuationToken;
 	}
@@ -312,7 +314,12 @@ export const ThreadOperations: Record<
 			buildListThreadsOptions({ continuationToken, order }),
 		);
 
-		const items = await enrichThreadRows(result.items, client, accountConfigId);
+		const items = await enrichThreadRows(
+			result.items,
+			client,
+			accountConfigId,
+			ctx.config.publicOrigin,
+		);
 
 		return {
 			items,
@@ -343,11 +350,17 @@ export const ThreadOperations: Record<
 			limit?: number;
 		};
 
-		return executeThreadSearch(ctx.client, accountConfigId, mailboxId, {
-			...raw,
-			senderTrust: toArray(raw.senderTrust),
-			category: toArray(raw.category),
-		});
+		return executeThreadSearch(
+			ctx.client,
+			accountConfigId,
+			mailboxId,
+			{
+				...raw,
+				senderTrust: toArray(raw.senderTrust),
+				category: toArray(raw.category),
+			},
+			ctx.config.publicOrigin,
+		);
 	},
 };
 
@@ -385,6 +398,7 @@ export const ThreadDetailOperations: Record<
 			dedupeThreadMessages(result.items),
 			client,
 			accountConfigId,
+			ctx.config.publicOrigin,
 		);
 
 		return {

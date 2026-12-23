@@ -13,7 +13,7 @@ import {
 	buildListStarredThreadsOptions,
 	buildSearchAllThreadsOptions,
 	dedupeByMessageId,
-	executeUnifiedThreadListing,
+	executeUnifiedThreadListing as executeUnifiedThreadListingFor,
 	type InboxMapClient,
 	type UnifiedThreadClient,
 	type UnifiedThreadParams,
@@ -25,6 +25,18 @@ import {
 // pattern.
 
 const CONFIG_ID = "cfg-1";
+
+const executeUnifiedThreadListing = (
+	client: UnifiedThreadClient,
+	accountConfigId: string,
+	params: UnifiedThreadParams,
+) =>
+	executeUnifiedThreadListingFor(
+		client,
+		accountConfigId,
+		params,
+		"https://reader.test",
+	);
 
 const account = (accountId: string): AccountItem =>
 	({ accountId }) as unknown as AccountItem;
@@ -474,6 +486,9 @@ describe("executeUnifiedThreadListing", () => {
 							],
 			},
 			accountSetting: { listByAccountConfig: async () => [] },
+			mailboxSpecialUse: {
+				findTrashMailboxIds: async () => [],
+			},
 			message: { get: async () => [] },
 			address: { getAddress: async () => [] },
 			messageLabel: { listByMessageIds: async () => [] },
