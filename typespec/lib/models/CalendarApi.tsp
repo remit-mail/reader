@@ -1,3 +1,4 @@
+import "@kattebak/typespec-rust-emitter";
 import "@typespec/http";
 
 import "../enums/CalendarChangeChoice.tsp";
@@ -18,6 +19,7 @@ import "../scalars/string.tsp";
 import "./CalendarCollection.tsp";
 import "./CalendarObject.tsp";
 
+using Kattebak.Rust;
 using TypeSpec.Http;
 
 namespace RemitImap;
@@ -70,6 +72,7 @@ model RefreshCalendarsResponse {
   @statusCode statusCode: 202;
 
   @doc("When it was asked, in Unix milliseconds. A subscribed collection has been read for this call once its `subscriptionCheckedAt` is at or past it, and holds new events only if its `syncSequence` went up.")
+  @unixTime("milliseconds")
   requestedAt: int64;
 }
 
@@ -409,9 +412,11 @@ model CalendarFeedResponse {
   feedToken: String512;
 
   @doc("When this calendar first got a feed address")
+  @unixTime("milliseconds")
   createdAt: int64;
 
   @doc("When the token was last replaced. `0` means it is still the first one.")
+  @unixTime("milliseconds", "never")
   rotatedAt: int64;
 }
 
@@ -421,9 +426,11 @@ model CalendarFeedStateResponse {
   calendarId: UUID;
 
   @doc("When this calendar first got a feed address")
+  @unixTime("milliseconds")
   createdAt: int64;
 
   @doc("When the token was last replaced. `0` means it is still the first one.")
+  @unixTime("milliseconds", "never")
   rotatedAt: int64;
 }
 

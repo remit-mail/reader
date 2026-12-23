@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { after, before, describe, it } from "node:test";
+import { OpenAPISpec } from "@remit/backend/api";
 import type { AccountItem, MailboxItem } from "@remit/data-ports";
 import { deriveAccountConfigId } from "@remit/data-ports/id";
 import { recordingQueue } from "@remit/data-ports/recording-queue";
@@ -28,9 +29,11 @@ import {
 	MCP_ACCOUNT_SCOPE,
 	MCP_OPERATOR_SCOPE,
 	MCP_READ_SCOPE,
+	MCP_SCOPES,
 	MCP_SEND_SCOPE,
 } from "./auth/scopes.js";
 import type { McpDeps } from "./deps.js";
+import { operationLedger } from "./operation-ledger.js";
 import { createMcpHandler, type McpRequestHandler } from "./server.js";
 import { ruleDeps, testClient } from "./test-rule-deps.js";
 
@@ -177,6 +180,21 @@ const rpc = async (
 const reader = () =>
 	createMcpHandler({ userId: USER_ID, scopes: [MCP_READ_SCOPE] }, deps, false);
 
+const toolNames = async (
+	scopes: readonly string[],
+	operator: boolean,
+): Promise<string[]> => {
+	const body = await rpc(
+		createMcpHandler({ userId: USER_ID, scopes }, deps, operator),
+		"tools/list",
+	);
+	return (
+		(body.result as { tools: { name: string }[] } | undefined)?.tools ?? []
+	)
+		.map((tool) => tool.name)
+		.sort();
+};
+
 const callTool = async (
 	name: string,
 	args: Record<string, unknown> = {},
@@ -247,22 +265,57 @@ describe("the read tools behind mail:read", () => {
 	});
 });
 
+describe("the permission of a tool", () => {
+	// These tools do something else than the operation under them: two never erase,
+	// and the first call of empty_trash only counts.
+	const OTHER_PERMISSION = [
+		"MailboxDetailOperations_deleteMailbox delete_folder",
+		"MessageBulkOperations_deleteMessages trash_messages",
+		"TrashOperations_getTrash empty_trash",
+	];
+
+	it("is the one the contract asks for the operation it does", async () => {
+		const scopeOf = new Map(
+			Object.values(OpenAPISpec.paths ?? {})
+				.flatMap((item) =>
+					Object.values(
+						(item ?? {}) as Record<string, Record<string, unknown>>,
+					),
+				)
+				.map((operation) => [
+					operation.operationId,
+					String(operation["x-remit-scope"]).split(" "),
+				]),
+		);
+		const all = await toolNames([...MCP_SCOPES, MCP_OPERATOR_SCOPE], true);
+		const different: string[] = [];
+		for (const [operation, entry] of Object.entries(operationLedger)) {
+			const needed = scopeOf.get(operation) ?? [];
+			const opened = await toolNames(needed, true);
+			const openedWithLess = await Promise.all(
+				needed.map((scope) =>
+					toolNames(
+						needed.filter((other) => other !== scope),
+						true,
+					),
+				),
+			);
+			for (const tool of entry.split(" / ")) {
+				if (!all.includes(tool)) continue;
+				if (!opened.includes(tool) || openedWithLess.flat().includes(tool)) {
+					different.push(`${operation} ${tool}`);
+				}
+			}
+		}
+		assert.deepEqual(different.sort(), OTHER_PERMISSION);
+	});
+});
+
 describe("the operator tools", () => {
 	it("registers them only when the scope and current operator check both hold", async () => {
-		const names = async (scopes: string[], operator: boolean) => {
-			const body = await rpc(
-				createMcpHandler({ userId: USER_ID, scopes }, deps, operator),
-				"tools/list",
-			);
-			return (
-				(body.result as { tools: { name: string }[] } | undefined)?.tools ?? []
-			)
-				.map((tool) => tool.name)
-				.sort();
-		};
-		assert.deepEqual(await names([MCP_OPERATOR_SCOPE], false), []);
-		assert.deepEqual(await names([], true), []);
-		assert.deepEqual(await names([MCP_OPERATOR_SCOPE], true), [
+		assert.deepEqual(await toolNames([MCP_OPERATOR_SCOPE], false), []);
+		assert.deepEqual(await toolNames([], true), []);
+		assert.deepEqual(await toolNames([MCP_OPERATOR_SCOPE], true), [
 			"clear_classification_default",
 			"clear_tenant_classification",
 			"disable_person",

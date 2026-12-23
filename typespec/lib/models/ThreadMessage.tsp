@@ -1,4 +1,5 @@
 import "@kattebak/typespec-drizzle-orm-generator";
+import "@kattebak/typespec-rust-emitter";
 import "typespec-electrodb-emitter";
 
 import "../enums/MessageCategory.tsp";
@@ -10,6 +11,8 @@ import "../enums/StarColor.tsp";
 import "../scalars/string.tsp";
 import "./Message.tsp";
 import "../util.tsp";
+
+using Kattebak.Rust;
 
 namespace RemitImap;
 
@@ -191,6 +194,7 @@ model ThreadMessage {
 
   @doc("Envelope date from message headers (when message was sent)")
   @visibility(Lifecycle.Read)
+  @unixTime("milliseconds")
   sentDate: int64;
 
   @doc("Message has \\Seen flag")
@@ -223,10 +227,12 @@ model ThreadMessage {
 
   @visibility(Lifecycle.Read)
   @createdAt
+  @unixTime("milliseconds")
   createdAt: int64;
 
   @visibility(Lifecycle.Read)
   @updatedAt
+  @unixTime("milliseconds")
   updatedAt: int64;
 }
 
