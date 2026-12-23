@@ -366,74 +366,55 @@ describe("the folder an imported filter moves mail into", () => {
 	}
 });
 
-describe("two imports of the same configuration", () => {
-	const FILE = {
-		...document,
-		labels: [{ name: "Work", color: "Default" }],
-	};
-	const labelNames = async () =>
-		(await repos.label.listByAccountConfig(ACCOUNT_CONFIG_ID)).map(
-			(label) => label.name,
-		);
-	const refused = {
-		statusCode: 409,
-		publicApiError: { code: "config_import_running" },
-	};
+describe("two imports of the same configuration at once", () => {
+	it("leave one label and one filter, waiting for its folder once", async () => {
+		await givenAccount();
+		await repos.label.create({
+			accountConfigId: ACCOUNT_CONFIG_ID,
+			name: "Work",
+		});
+		await givenFilter();
+		const held = await exportDocument();
+		const file = {
+			...held,
+			labels: [
+				...(held.labels as object[]),
+				{ name: "Trips", color: "Default" },
+			],
+			filters: [
+				...held.filters,
+				{
+					...held.filters[0],
+					name: "Bookings",
+					actionLabelName: "Trips",
+					actionFolder: { accountId: ACCOUNT_ID, folderPath: "Bookings" },
+				},
+			],
+		};
 
-	it("refuses the one that starts while the other writes", async () => {
-		const results = await Promise.allSettled([
-			importDocument(FILE),
-			importDocument(FILE),
+		const reports = await Promise.all([
+			importDocument(file),
+			importDocument(file),
 		]);
 
-		const [failure, ...rest] = results.filter(
-			(result) => result.status === "rejected",
+		assert.deepEqual(
+			reports.map((report) => report.applied),
+			[true, true],
 		);
-		assert.equal(rest.length, 0);
-		assert.throws(() => {
-			throw failure?.reason;
-		}, refused);
-		assert.deepEqual(await labelNames(), ["Work"]);
-	});
-
-	it("finishes after one that was cut off, whose last write then lands nowhere", async () => {
-		const start = repos.configImport.start.bind(repos.configImport);
-		const cut = Promise.withResolvers<void>();
-		const writing = Promise.withResolvers<void>();
-		repos.configImport.start = async (input) => {
-			const run = await start(input);
-			assert.ok(run);
-			const { label } = run.stores;
-			const create = label.create.bind(label);
-			label.create = async (...args) => {
-				writing.resolve();
-				await cut.promise;
-				return create(...args);
-			};
-			return run;
-		};
-		const late = importDocument(FILE);
-		await writing.promise;
-		repos.configImport.start = start;
-
-		await assert.rejects(importDocument(FILE), refused);
-		assert.equal((await importDocument(FILE)).applied, true);
-
-		cut.resolve();
-		assert.equal((await late).errors[0]?.code, "import_write_failed");
-		assert.deepEqual(await labelNames(), ["Work"]);
-		assert.equal((await importDocument(await exportDocument())).valid, true);
-	});
-
-	it("goes ahead after one that was refused because the configuration is not empty", async () => {
-		await importDocument(FILE);
-		await assert.rejects(
-			ConfigOperations.ConfigOperations_importConfig(
-				context({ mode: "apply", onExisting: "abort", document: FILE }),
-				caller(),
-			),
-			{ name: "ConfigNotEmptyError" },
+		// Listed in the order of their random ids.
+		const after = await exportDocument();
+		assert.deepEqual(
+			(after.labels as { name: string }[]).map(({ name }) => name).sort(),
+			["Trips", "Work"],
 		);
-		assert.equal((await importDocument(FILE)).applied, true);
+		assert.deepEqual(
+			after.filters
+				.map(
+					({ name, actionFolder }) => `${name} > ${actionFolder?.folderPath}`,
+				)
+				.sort(),
+			["Bookings > Bookings", "Invoices > undefined"],
+		);
+		assert.equal((await importDocument(after)).valid, true);
 	});
 });

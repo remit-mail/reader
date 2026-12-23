@@ -258,21 +258,20 @@ describe("updateFilter", () => {
 			state: FilterState.Disabled,
 			disabledReason: FilterDisabledReason.AwaitingFolder,
 		});
-		const started = await store.configImport.start({
+		await store.configImport.create({
 			accountConfigId: account.accountConfigId,
 			schemaVersion: 4,
 			document: {},
+			unresolvedRefs: [
+				{
+					kind: ConfigImportRefKind.FilterAction,
+					accountId: account.accountId,
+					folderPath: "Invoices",
+					target: filter.filterId,
+					mailboxId: "None",
+				},
+			],
 		});
-		assert.ok(started);
-		await started.end([
-			{
-				kind: ConfigImportRefKind.FilterAction,
-				accountId: account.accountId,
-				folderPath: "Invoices",
-				target: filter.filterId,
-				mailboxId: "None",
-			},
-		]);
 		const folder = await seedMailbox(store, account, "Receipts");
 		const pick = async (actionMailboxId: string) => {
 			const outcome = await updateFilter(deps(), account.accountConfigId, {

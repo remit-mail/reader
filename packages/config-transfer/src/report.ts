@@ -50,18 +50,15 @@ export interface ConfigImportReport {
 }
 
 /**
- * The refusal a non-empty configuration answers with under `onExisting: abort`,
- * and any configuration while another import of it runs. Separate from the
- * report because it is a different status code, not a different verdict:
- * nothing about the document was wrong.
+ * The refusal a non-empty configuration answers with under `onExisting: abort`.
+ * Separate from the report because it is a different status code, not a
+ * different verdict: nothing about the document was wrong.
  */
-export type ConfigImportConflict =
-	| {
-			code: "config_not_empty";
-			message: string;
-			details: Record<string, string>;
-	  }
-	| { code: "config_import_running"; message: string };
+export interface ConfigImportConflict {
+	code: "config_not_empty";
+	message: string;
+	details: Record<string, string>;
+}
 
 /**
  * A rejected document is an answer, not a fault, so the import returns which

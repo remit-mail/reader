@@ -1,6 +1,6 @@
 import type { ConfigImportUnresolvedRefItem } from "@remit/data-ports";
 import { ConfigImportRefKind, ConfigImportState } from "@remit/domain-enums";
-import { lt, type SQL, sql } from "drizzle-orm";
+import { type SQL, sql } from "drizzle-orm";
 import { configImportTable } from "../schema/i4-config-import.js";
 
 const refs = sql`json_each(${configImportTable.unresolvedRefs}) as ref`;
@@ -26,14 +26,12 @@ export const isFilterRef = (filterId: string): SQL =>
 export const holdsRef = (match: SQL): SQL =>
 	sql`exists (select 1 from ${refs} where ${match})`;
 
-/** What `completed_at` holds while an import still writes. */
-export const RUNNING = -1;
-/** The same, once a second import was refused since its last write. */
-export const QUESTIONED = -2;
-
-export const isRunning = lt(configImportTable.completedAt, 0);
-
-const changeRefs = (
+/**
+ * The columns that take the matching references out of an import and put `added`
+ * in, computed from the list as stored when the write runs. An import is
+ * Complete exactly when it holds none.
+ */
+export const swapRefs = (
 	match: SQL | null,
 	added: readonly ConfigImportUnresolvedRefItem[],
 ) => {
@@ -47,23 +45,3 @@ const changeRefs = (
 		updatedAt: now,
 	};
 };
-
-/**
- * The columns that take the matching references out of an import and put `added`
- * in, computed from the list as stored when the write runs. An import is
- * Complete exactly when it holds none, and one that runs keeps running.
- */
-export const swapRefs = (
-	match: SQL | null,
-	added: readonly ConfigImportUnresolvedRefItem[],
-) => {
-	const { completedAt, ...changed } = changeRefs(match, added);
-	return {
-		...changed,
-		completedAt: sql`iif(${isRunning}, ${configImportTable.completedAt}, ${completedAt})`,
-	};
-};
-
-/** The columns that stop an import, with `added` put to what it waits for. */
-export const stopWith = (added: readonly ConfigImportUnresolvedRefItem[]) =>
-	changeRefs(null, added);

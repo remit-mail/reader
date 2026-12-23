@@ -255,13 +255,14 @@ describe("a filter imported before its folder exists", () => {
 		);
 		assert.ok(older);
 		t.mock.timers.enable({ apis: ["Date"], now: older.createdAt + 1000 });
-		const newer = await w.client.configImport.start(older);
-		assert.ok(newer);
-		await newer.end(
-			older.unresolvedRefs
+		await w.client.configImport.create({
+			accountConfigId: older.accountConfigId,
+			schemaVersion: older.schemaVersion,
+			document: older.document,
+			unresolvedRefs: older.unresolvedRefs
 				.filter((ref) => ref.kind === ConfigImportRefKind.FilterAction)
 				.map((ref) => ({ ...ref, folderPath: "Receipts" })),
-		);
+		});
 		t.mock.timers.reset();
 
 		await discover(w);

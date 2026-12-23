@@ -64,7 +64,6 @@ export type {
 } from "./interfaces/calendar-suggestion.js";
 export type { ICalendarTaskRepository } from "./interfaces/calendar-task.js";
 export type {
-	ConfigImportRun,
 	IConfigImportRepository,
 	PendingConfigImportRefs,
 } from "./interfaces/config-import.js";
@@ -184,6 +183,7 @@ export type {
 	CreateAccountInput,
 	CreateAddressInput,
 	CreateCalendarCollectionInput,
+	CreateConfigImportInput,
 	CreateEnvelopeAddressInput,
 	CreateEnvelopeInput,
 	CreateFilterInput,
@@ -269,7 +269,6 @@ export type {
 	SpamResponse,
 	SpamSettingsItem,
 	SpamThresholds,
-	StartConfigImportInput,
 	SyncWarningItem,
 	SyncWarningKey,
 	ThreadMessageFieldTerm,

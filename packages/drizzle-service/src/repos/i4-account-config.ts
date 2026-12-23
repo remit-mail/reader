@@ -9,7 +9,6 @@ import type {
 } from "@remit/data-ports";
 import { decodeToken } from "@remit/data-ports/continuation-token";
 import { and, asc, eq, gt, or } from "drizzle-orm";
-import type { WriteBatch } from "../batch.js";
 import type { RepositoryDb } from "../db.js";
 import { NotFoundError } from "../error.js";
 import { randomId } from "../id.js";
@@ -44,27 +43,24 @@ export class AccountConfigRepo implements IAccountConfigRepository {
 	constructor(
 		private db: DB,
 		private addresses: AddressReader,
-		private batch: WriteBatch,
 	) {}
 
 	async create(input: CreateAccountConfigInput): Promise<AccountConfigItem> {
 		const now = Date.now();
 		const accountConfigId = input.accountConfigId ?? randomId();
-		const [[row]] = await this.batch([
-			this.db
-				.insert(accountConfigTable)
-				.values({
-					accountConfigId,
-					userId: input.userId,
-					name: input.name,
-					state: input.state ?? "active",
-					deletedAt: input.deletedAt,
-					cascadeStartedAt: input.cascadeStartedAt,
-					createdAt: now,
-					updatedAt: now,
-				})
-				.returning(),
-		]);
+		const [row] = await this.db
+			.insert(accountConfigTable)
+			.values({
+				accountConfigId,
+				userId: input.userId,
+				name: input.name,
+				state: input.state ?? "active",
+				deletedAt: input.deletedAt,
+				cascadeStartedAt: input.cascadeStartedAt,
+				createdAt: now,
+				updatedAt: now,
+			})
+			.returning();
 		return rowToAccountConfig(row);
 	}
 
@@ -95,21 +91,19 @@ export class AccountConfigRepo implements IAccountConfigRepository {
 		input: UpdateAccountConfigInput,
 	): Promise<AccountConfigItem> {
 		const now = Date.now();
-		const [[row]] = await this.batch([
-			this.db
-				.update(accountConfigTable)
-				.set({
-					...(input.name !== undefined && { name: input.name }),
-					...(input.state !== undefined && { state: input.state }),
-					...(input.deletedAt !== undefined && { deletedAt: input.deletedAt }),
-					...(input.cascadeStartedAt !== undefined && {
-						cascadeStartedAt: input.cascadeStartedAt,
-					}),
-					updatedAt: now,
-				})
-				.where(eq(accountConfigTable.accountConfigId, accountConfigId))
-				.returning(),
-		]);
+		const [row] = await this.db
+			.update(accountConfigTable)
+			.set({
+				...(input.name !== undefined && { name: input.name }),
+				...(input.state !== undefined && { state: input.state }),
+				...(input.deletedAt !== undefined && { deletedAt: input.deletedAt }),
+				...(input.cascadeStartedAt !== undefined && {
+					cascadeStartedAt: input.cascadeStartedAt,
+				}),
+				updatedAt: now,
+			})
+			.where(eq(accountConfigTable.accountConfigId, accountConfigId))
+			.returning();
 		if (!row)
 			throw new NotFoundError(`AccountConfig not found: ${accountConfigId}`);
 		return rowToAccountConfig(row);

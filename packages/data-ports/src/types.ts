@@ -382,10 +382,13 @@ export type ConfigImportUnresolvedRefItem = z.infer<
 	typeof ConfigImportUnresolvedRefSchema
 >;
 
-export type StartConfigImportInput = Pick<
+export type CreateConfigImportInput = Omit<
 	ConfigImportItem,
-	"accountConfigId" | "schemaVersion" | "document"
->;
+	"importId" | "createdAt" | "updatedAt" | "state" | "completedAt"
+> & {
+	state?: ConfigImportItem["state"];
+	completedAt?: ConfigImportItem["completedAt"];
+};
 
 export type UpsertAccountSettingInput = {
 	accountConfigId: string;

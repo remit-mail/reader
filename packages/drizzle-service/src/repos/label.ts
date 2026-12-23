@@ -6,8 +6,7 @@ import type {
 	UpdateLabelInput,
 } from "@remit/data-ports";
 import { decodeToken } from "@remit/data-ports/continuation-token";
-import { and, asc, eq, gt, or } from "drizzle-orm";
-import type { WriteBatch } from "../batch.js";
+import { and, asc, eq, gt, or, type SQL, sql } from "drizzle-orm";
 import type { RepositoryDb } from "../db.js";
 import { NotFoundError } from "../error.js";
 import { randomId } from "../id.js";
@@ -31,27 +30,47 @@ function rowToLabel(row: typeof labelTable.$inferSelect): LabelItem {
 }
 
 export class LabelRepo implements ILabelRepository {
-	constructor(
-		private db: DB,
-		private batch: WriteBatch,
-	) {}
+	constructor(private db: DB) {}
+
+	private insertion(labelId: string | SQL, input: CreateLabelInput) {
+		const now = Date.now();
+		return this.db.insert(labelTable).values({
+			labelId,
+			accountConfigId: input.accountConfigId,
+			name: input.name,
+			normalizedName: normalize(input.name),
+			color: input.color ?? "Default",
+			createdAt: now,
+			updatedAt: now,
+		});
+	}
 
 	async create(input: CreateLabelInput): Promise<LabelItem> {
-		const now = Date.now();
-		const [[row]] = await this.batch([
-			this.db
-				.insert(labelTable)
-				.values({
-					labelId: randomId(),
-					accountConfigId: input.accountConfigId,
-					name: input.name,
-					normalizedName: normalize(input.name),
-					color: input.color ?? "Default",
-					createdAt: now,
-					updatedAt: now,
-				})
-				.returning(),
-		]);
+		const [row] = await this.insertion(randomId(), input).returning();
+		return rowToLabel(row);
+	}
+
+	/** The write itself looks the name up, so two at once end on one label. */
+	async upsertByName(input: CreateLabelInput): Promise<LabelItem> {
+		const held = this.db
+			.select({ labelId: labelTable.labelId })
+			.from(labelTable)
+			.where(
+				and(
+					eq(labelTable.accountConfigId, input.accountConfigId),
+					eq(labelTable.name, input.name),
+				),
+			)
+			.limit(1);
+		const [row] = await this.insertion(
+			sql`coalesce(${held}, ${randomId()})`,
+			input,
+		)
+			.onConflictDoUpdate({
+				target: labelTable.labelId,
+				set: { color: input.color ?? "Default", updatedAt: Date.now() },
+			})
+			.returning();
 		return rowToLabel(row);
 	}
 
@@ -80,18 +99,16 @@ export class LabelRepo implements ILabelRepository {
 			input.name !== undefined
 				? { ...input, normalizedName: normalize(input.name) }
 				: input;
-		const [[row]] = await this.batch([
-			this.db
-				.update(labelTable)
-				.set({ ...patch, updatedAt: Date.now() })
-				.where(
-					and(
-						eq(labelTable.accountConfigId, accountConfigId),
-						eq(labelTable.labelId, labelId),
-					),
-				)
-				.returning(),
-		]);
+		const [row] = await this.db
+			.update(labelTable)
+			.set({ ...patch, updatedAt: Date.now() })
+			.where(
+				and(
+					eq(labelTable.accountConfigId, accountConfigId),
+					eq(labelTable.labelId, labelId),
+				),
+			)
+			.returning();
 		if (!row) {
 			throw new NotFoundError(`Label not found: ${labelId}`);
 		}

@@ -10,7 +10,7 @@ labelRepositoryConformance({
 	async createRepository() {
 		const opened = await openD1TestStores();
 		close = opened.close;
-		return new LabelRepo(opened.stores.app.db, opened.stores.app.batch);
+		return new LabelRepo(opened.stores.app.db);
 	},
 	teardown: async () => {
 		await close?.();

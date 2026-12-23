@@ -91,14 +91,7 @@ model ConfigImport {
   @createdAt
   createdAt: int64;
 
-  @doc("""
-    Epoch millis when the last folder reference was bound; `0` while the import
-    is still Pending. Below zero while the import still writes: `-1`, or `-2`
-    once a second import was refused since its last write. A configuration has
-    at most one import that writes. The mark is here and not in `state`, because
-    every reader of `state` has to find the references of an import that was
-    cut off, also a server from before the mark.
-    """)
+  @doc("Epoch millis when the last folder reference was bound; `0` while the import is still Pending")
   @visibility(Lifecycle.Read)
   completedAt: int64 = 0;
 
@@ -167,16 +160,12 @@ model ConfigImportReport {
 }
 
 @doc("""
-  The import was refused, and wrote nothing. The body is flat: `code`,
-  `message` and `details` sit at the top level.
+  The import was refused because this configuration is not empty. The body is
+  flat: `code`, `message` and `details` sit at the top level.
   
   `code: "config_not_empty"` — the configuration already holds an account, a
   label, a filter or an address flag. `details` names how many of each. Re-send
   with `onExisting: merge` to upsert instead.
-  
-  `code: "config_import_running"` — an apply was refused because another import
-  of this configuration has not finished. Send it again once that one has. If
-  that one was cut off, the first apply after this refusal takes over from it.
   """)
 model ConfigImportConflict {
   @statusCode statusCode: 409;

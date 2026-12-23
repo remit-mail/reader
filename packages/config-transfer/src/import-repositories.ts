@@ -1,11 +1,14 @@
 import type {
-	ConfigImportRun,
+	AccountConfigItem,
+	CreateAccountConfigInput,
 	IAccountRepository,
+	IAccountSettingRepository,
 	IAddressRepository,
 	IConfigImportRepository,
 	IFilterRepository,
 	ILabelRepository,
 	IMailboxRepository,
+	UpdateAccountConfigInput,
 } from "@remit/data-ports";
 
 /**
@@ -15,10 +18,28 @@ import type {
  * happens to be holding the file.
  */
 export interface ConfigImportRepositories {
-	account: Pick<IAccountRepository, "listAllByAccountConfig">;
+	accountConfig: {
+		get: (accountConfigId: string) => Promise<AccountConfigItem>;
+		create: (input: CreateAccountConfigInput) => Promise<AccountConfigItem>;
+		update: (
+			accountConfigId: string,
+			input: UpdateAccountConfigInput,
+		) => Promise<AccountConfigItem>;
+	};
+	account: Pick<
+		IAccountRepository,
+		"listAllByAccountConfig" | "create" | "update"
+	>;
+	accountSetting: Pick<
+		IAccountSettingRepository,
+		"listByAccountConfig" | "upsert"
+	>;
 	mailbox: Pick<IMailboxRepository, "listAllByAccount">;
-	label: Pick<ILabelRepository, "listByAccountConfig">;
-	filter: Pick<IFilterRepository, "listByAccountConfig">;
+	label: Pick<ILabelRepository, "listByAccountConfig" | "upsertByName">;
+	filter: Pick<
+		IFilterRepository,
+		"listByAccountConfig" | "get" | "createUnlessNamed" | "updateUnchanged"
+	>;
 	/**
 	 * Not the suggest listing, for the reason the export refuses it too: what a
 	 * configuration already holds is decided over every stored row, junk-only
@@ -28,8 +49,7 @@ export interface ConfigImportRepositories {
 		IAddressRepository,
 		"listAllByAccountConfigPage" | "upsertAddress" | "mergeFlags"
 	>;
-	/** Starts the import, and hands it the stores it writes. */
-	configImport: Pick<IConfigImportRepository, "start">;
+	configImport: Pick<IConfigImportRepository, "create" | "addRefs">;
 }
 
 /**
@@ -48,7 +68,6 @@ export type AppointFolderRole = (
 
 export interface ConfigImportDeps {
 	repositories: ConfigImportRepositories;
-	appointFolderRoleIn: (
-		accountSetting: ConfigImportRun["stores"]["accountSetting"],
-	) => AppointFolderRole;
+	appointFolderRole: AppointFolderRole;
+	now?: () => number;
 }

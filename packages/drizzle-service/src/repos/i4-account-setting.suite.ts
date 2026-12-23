@@ -12,10 +12,7 @@ export const accountSettingRepoSuite = (open: OpenTestStores): void => {
 		before(async () => {
 			const opened = await open();
 			close = opened.close;
-			repo = new AccountSettingRepo(
-				opened.stores.app.db,
-				opened.stores.app.batch,
-			);
+			repo = new AccountSettingRepo(opened.stores.app.db);
 		});
 
 		after(async () => {
