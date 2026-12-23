@@ -2,8 +2,7 @@ name: CI
 
 on:
   push:
-    # The command line's branch is here until its pull request is open.
-    branches: [main, feat/remit-command-line]
+    branches: [main]
   pull_request:
 
 # Superseded pull request pushes are cancelled; runs on main are not, so every

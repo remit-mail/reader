@@ -59,7 +59,8 @@ pub fn token(sign_in: &SignIn) -> Result<Option<(String, Place)>, String> {
         Ok(token) => Ok(Some((token, Place::Keyring))),
         Err(keyring::Error::NoEntry) => Ok(None),
         Err(error) => Err(format!(
-            "The keyring of this computer doesn't give the sign-in: {error}"
+            "The keyring of this computer doesn't give the sign-in: {}",
+            reason(error)
         )),
     }
 }
@@ -74,7 +75,7 @@ pub fn save(sign_in: &SignIn, token: &str) -> Result<Place, String> {
     let place = match entry(sign_in).and_then(|entry| entry.set_password(token)) {
         Ok(()) => Place::Keyring,
         Err(error) => {
-            eprintln!("This computer has no keyring that works: {error}");
+            eprintln!("This computer has no keyring that works: {}", reason(error));
             let token = token.to_owned();
             let path = folder.join(CREDENTIALS);
             write(&path, &Credentials { token })?;
@@ -92,7 +93,8 @@ pub fn forget(sign_in: &SignIn) -> Result<(), String> {
             Ok(()) | Err(keyring::Error::NoEntry) => {}
             Err(error) => {
                 return Err(format!(
-                    "The keyring of this computer doesn't let go of the sign-in: {error}"
+                    "The keyring of this computer doesn't let go of the sign-in: {}",
+                    reason(error)
                 ));
             }
         }
@@ -101,14 +103,15 @@ pub fn forget(sign_in: &SignIn) -> Result<(), String> {
 }
 
 fn entry(sign_in: &SignIn) -> keyring::Result<Entry> {
-    // The entry itself only says that there is no keyring, and this says why.
-    if let Err(error) = Entry::store_status() {
-        return Err(keyring::Error::Invalid(
-            "keyring".to_owned(),
-            error.to_string(),
-        ));
-    }
     Entry::new("remit", &sign_in.server)
+}
+
+/// The entry itself only says that there is no keyring. This says why.
+fn reason(error: keyring::Error) -> String {
+    match (error, Entry::store_status()) {
+        (keyring::Error::NoDefaultStore, Err(why)) => why.to_string(),
+        (error, _) => error.to_string(),
+    }
 }
 
 fn folder() -> Result<PathBuf, String> {

@@ -200,6 +200,19 @@ it("stays signed in until somebody disconnects it, and then says so", async () =
 		signedIn: true,
 	});
 
+	// A script can't erase mail for good, with or without a yes.
+	const id = "a".repeat(25);
+	for (const yes of [[], ["--yes"]]) {
+		for (const command of [
+			["messages", "delete", "--message-ids", id],
+			["folders", "delete", id, id],
+		]) {
+			const erased = await remit([...command, "--permanent", ...yes]);
+			assert.equal(erased.code, 2);
+			assert.match(erased.stderr, /a person has to say yes in a terminal/);
+		}
+	}
+
 	const { clientId } = JSON.parse(
 		readFileSync(join(config, "config.json"), "utf8"),
 	);

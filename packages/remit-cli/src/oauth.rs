@@ -211,21 +211,29 @@ impl Door {
 
 fn no_door(server: &str) -> String {
     format!(
-        "{server} doesn't let the command line sign in. Check the address first.\n\
-         If the server is yours, update it, and then run there: remit mcp enable"
+        "{server} doesn't answer like a remit server that this program can sign in to.\n\
+         Check the address. If it is right, the server is too old and needs an update."
     )
 }
 
-/// Reads one of the two documents that say where to sign in. A server without them answers
-/// with an error, a page of the app or a login page.
+/// Reads one of the two documents that say where to sign in. Something that isn't remit can
+/// answer with a page of its own.
 async fn describe<T: DeserializeOwned>(
     http: &Client,
     server: &str,
     address: &str,
 ) -> Result<T, String> {
     let response = send(http.get(address)).await?;
-    if response.status() != StatusCode::OK {
-        return Err(no_door(server));
+    match response.status() {
+        StatusCode::OK => {}
+        StatusCode::NOT_FOUND => {
+            return Err(format!(
+                "{server} doesn't let other programs sign in, because its connector is off.\n\
+                 If the server is yours, turn it on by running this there: remit mcp enable\n\
+                 If it isn't, check the address."
+            ));
+        }
+        _ => return Err(no_door(server)),
     }
     let text = response.text().await.map_err(|error| causes(&error))?;
     serde_json::from_str(&text).map_err(|_| no_door(server))
@@ -237,13 +245,19 @@ async fn send(request: RequestBuilder) -> Result<Response, String> {
 
 fn causes(error: &reqwest::Error) -> String {
     let host = error.url().and_then(Url::host_str).unwrap_or("the server");
-    let mut text = format!("Can't reach {host}");
+    let mut reasons = String::new();
     let mut cause = error.source();
     while let Some(error) = cause {
-        text += &format!(": {error}");
+        reasons += &format!(": {error}");
         cause = error.source();
     }
-    text
+    match reasons.contains("invalid peer certificate") {
+        true => format!(
+            "This computer doesn't trust the certificate of {host}{reasons}\n\
+             If the server is yours, `remit login --help` says how to trust it."
+        ),
+        false => format!("Can't reach {host}{reasons}"),
+    }
 }
 
 async fn read<T: DeserializeOwned>(request: RequestBuilder) -> Result<T, Refusal> {
