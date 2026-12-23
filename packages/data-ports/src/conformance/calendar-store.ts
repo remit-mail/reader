@@ -449,6 +449,27 @@ export function calendarStoreConformance(
 			});
 		});
 
+		test("a calendar that is off can be taken away, unless it was turned on since", async () => {
+			const turn = (subscriptionEnabled: boolean) =>
+				store.commit([update({ subscriptionEnabled })]);
+			await turn(false);
+			const takeAway: CalendarWrite[] = [
+				asRead({ calendar: await storedCalendar(), withoutChanges: true }),
+				{
+					kind: "DeleteCollection",
+					accountConfigId: calendar.accountConfigId,
+					calendarId: calendar.calendarId,
+				},
+			];
+
+			await turn(true);
+			await writesNothing(takeAway);
+			await turn(false);
+			await store.commit(takeAway);
+
+			assert.deepEqual(await calendars(), []);
+		});
+
 		describe("a job that is too late writes nothing", () => {
 			const work = () => [put("lock", "Lock"), putChange(changeOf("lock"))];
 

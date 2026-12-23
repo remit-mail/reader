@@ -1,6 +1,4 @@
 import type {
-	AccountItem,
-	CalendarChangeItem,
 	CalendarCollectionItem,
 	CalendarCommitReport,
 	CalendarEventIndexItem,
@@ -11,7 +9,6 @@ import type {
 	CalendarSuggestionItem,
 	CalendarWrite,
 	CreateCalendarCollectionInput,
-	ICalendarChangeRepository,
 	ICalendarCollectionRepository,
 	ICalendarEventIndexRepository,
 	ICalendarFeedTokenRepository,
@@ -29,18 +26,13 @@ import {
 	NotFoundError,
 } from "@remit/data-ports/errors";
 import {
-	connectedCalendarUrlSegment,
 	deriveCalendarFeedTokenId,
 	deriveCalendarId,
 	deriveCalendarObjectId,
 	deriveCalendarSuggestionId,
 	normalizeCalendarUrlSegment,
 } from "@remit/data-ports/id";
-import {
-	AccountService,
-	CalendarSource,
-	CalendarSuggestionState,
-} from "@remit/domain-enums";
+import { CalendarSuggestionState } from "@remit/domain-enums";
 
 // The class the port's conformance suite requires a repository to throw for an
 // absent row, so a caller that branches on it — the calendar feed answers 404 to
@@ -48,22 +40,11 @@ import {
 // against a real one.
 export class MissingRow extends NotFoundError {}
 
-/** Remembers what a map holds, and answers how to put that back. */
-const remember = <Value>(map: Map<string, Value>): (() => void) => {
-	const held = [...map];
-	return () => {
-		map.clear();
-		for (const [key, value] of held) map.set(key, value);
-	};
-};
-
-const requireAsRead = (condition: boolean): void => {
-	if (!condition) throw new CalendarOvertakenError();
-};
-
 /**
- * The calendar store over plain maps. Commits run one after the other, and one
- * that fails leaves the maps as they were.
+ * The calendar store over plain maps. A commit applies its writes in order;
+ * that they stand or fall together on a real database is proven in
+ * drizzle-service's calendar-put.sqlite.test.ts. It holds no connected calendars
+ * and no changes: a test of those runs on the real store.
  */
 export class MemoryCalendarStore implements ICalendarStore {
 	readonly collections = new Map<string, CalendarCollectionItem>();
@@ -71,14 +52,6 @@ export class MemoryCalendarStore implements ICalendarStore {
 	readonly occurrences = new Map<string, CalendarEventIndexItem[]>();
 	readonly suggestions = new Map<string, CalendarSuggestionItem>();
 	readonly feedTokens = new Map<string, CalendarFeedTokenItem>();
-	readonly changes = new Map<string, CalendarChangeItem>();
-	/** The accounts that connected calendars belong to. */
-	readonly accounts = new Map<
-		string,
-		Pick<AccountItem, "accountConfigId" | "syncedServices" | "deletedAt">
-	>();
-
-	private lastCommit: Promise<unknown> = Promise.resolve();
 
 	private readonly collectionRepo: ICalendarCollectionRepository = {
 		create: async (input: CreateCalendarCollectionInput) => {
@@ -416,25 +389,6 @@ export class MemoryCalendarStore implements ICalendarStore {
 		},
 	};
 
-	private readonly changeRepo: ICalendarChangeRepository = {
-		find: async (accountConfigId: string, calendarObjectId: string) => {
-			const change = this.changes.get(calendarObjectId);
-			return change?.accountConfigId === accountConfigId ? change : null;
-		},
-		list: async (accountConfigId: string, accountId?: string) =>
-			[...this.changes.values()]
-				.filter(
-					(change) =>
-						change.accountConfigId === accountConfigId &&
-						(accountId === undefined || change.accountId === accountId),
-				)
-				.sort(
-					(left, right) =>
-						left.createdAt - right.createdAt ||
-						(left.calendarObjectId < right.calendarObjectId ? -1 : 1),
-				),
-	};
-
 	get calendarSuggestion(): ICalendarSuggestionRepository {
 		return this.suggestionRepo;
 	}
@@ -446,36 +400,11 @@ export class MemoryCalendarStore implements ICalendarStore {
 			calendarEventIndex: this.eventIndexRepo,
 			calendarSuggestion: this.suggestionRepo,
 			calendarFeedToken: this.feedTokenRepo,
-			calendarChange: this.changeRepo,
+			calendarChange: { find: async () => null, list: async () => [] },
 		};
 	}
 
-	commit(writes: readonly CalendarWrite[]): Promise<CalendarCommitReport> {
-		const report = this.lastCommit.then(() => this.commitWhole(writes));
-		this.lastCommit = report.catch(() => {});
-		return report;
-	}
-
-	private async commitWhole(
-		writes: readonly CalendarWrite[],
-	): Promise<CalendarCommitReport> {
-		const undo = [
-			remember(this.collections),
-			remember(this.objects),
-			remember(this.occurrences),
-			remember(this.suggestions),
-			remember(this.feedTokens),
-			remember(this.changes),
-		];
-		try {
-			return await this.applyAll(writes);
-		} catch (error) {
-			for (const putBack of undo) putBack();
-			throw error;
-		}
-	}
-
-	private async applyAll(
+	async commit(
 		writes: readonly CalendarWrite[],
 	): Promise<CalendarCommitReport> {
 		const staleReprojections: string[] = [];
@@ -491,15 +420,6 @@ export class MemoryCalendarStore implements ICalendarStore {
 			}
 		}
 		return { staleReprojections };
-	}
-
-	private syncsCalendar(accountConfigId: string, accountId: string): boolean {
-		const account = this.accounts.get(accountId);
-		return (
-			account?.accountConfigId === accountConfigId &&
-			account.deletedAt === undefined &&
-			account.syncedServices.includes(AccountService.Calendar)
-		);
 	}
 
 	private async apply(write: CalendarWrite): Promise<boolean> {
@@ -572,106 +492,11 @@ export class MemoryCalendarStore implements ICalendarStore {
 					collection.syncSequence !== write.syncSequence ||
 					collection.subscriptionFetchedAt !== write.subscriptionFetchedAt
 				) {
-					throw new Error("the subscription is not the one that was read");
+					throw new CalendarOvertakenError();
 				}
-				return true;
-			}
-			case "ConnectCalendar": {
-				const { accountConfigId, accountId, remoteCalendarId } = write.calendar;
-				requireAsRead(this.syncsCalendar(accountConfigId, accountId));
-				const created = await this.collectionRepo.createExclusive({
-					...write.calendar,
-					urlSegment: connectedCalendarUrlSegment(accountId, remoteCalendarId),
-					source: CalendarSource.Connected,
-				});
-				if (created) {
-					this.collections.set(created.calendarId, {
-						...created,
-						...write.calendar,
-					});
-				}
-				return true;
-			}
-			case "RequireConnectedCalendar": {
-				const { calendar, fetchedAt, withoutChanges } = write;
-				const stored = this.collections.get(calendar.calendarId);
-				requireAsRead(
-					stored?.accountConfigId === calendar.accountConfigId &&
-						stored.createdAt === calendar.createdAt &&
-						stored.timezone === calendar.timezone &&
-						stored.subscriptionEnabled &&
-						this.syncsCalendar(stored.accountConfigId, stored.accountId),
-				);
-				if (withoutChanges) {
-					requireAsRead(
-						[...this.changes.values()].every(
-							(change) => change.calendarId !== calendar.calendarId,
-						),
-					);
-				}
-				if (fetchedAt === undefined) return true;
-				requireAsRead(
-					stored?.syncCursor === calendar.syncCursor &&
-						stored.subscriptionFetchedAt === calendar.subscriptionFetchedAt &&
-						stored.subscriptionFetchedAt < fetchedAt,
-				);
-				await this.collectionRepo.update(
-					calendar.accountConfigId,
-					calendar.calendarId,
-					{ subscriptionFetchedAt: fetchedAt },
-				);
-				return true;
-			}
-			case "RequireEvent": {
-				const object = this.objects.get(write.calendarObjectId);
-				const change = await this.changeRepo.find(
-					write.accountConfigId,
-					write.calendarObjectId,
-				);
-				requireAsRead(
-					object?.etag === write.object?.etag &&
-						change?.changeId === write.change?.changeId &&
-						change?.updatedAt === write.change?.updatedAt,
-				);
-				return true;
-			}
-			case "PutChange": {
-				const { accountConfigId, calendarId, calendarObjectId } = write.change;
-				const { accountId } = await this.collectionRepo.get(
-					accountConfigId,
-					calendarId,
-				);
-				const now = Date.now();
-				const stored = this.changes.get(calendarObjectId);
-				this.changes.set(calendarObjectId, {
-					...write.change,
-					accountId,
-					createdAt: stored?.createdAt ?? now,
-					updatedAt: Math.max(now, (stored?.updatedAt ?? 0) + 1),
-				});
-				return true;
-			}
-			case "DeleteChange":
-				this.changes.delete(write.calendarObjectId);
-				return true;
-			case "EmptySyncCursor": {
-				const { accountConfigId, calendarId } = write;
-				const { subscriptionFetchedAt } = await this.collectionRepo.get(
-					accountConfigId,
-					calendarId,
-				);
-				await this.collectionRepo.update(accountConfigId, calendarId, {
-					syncCursor: "",
-					subscriptionFetchedAt: subscriptionFetchedAt + 1,
-				});
 				return true;
 			}
 			case "DeleteCollection": {
-				for (const change of this.changes.values()) {
-					if (change.calendarId === write.calendarId) {
-						this.changes.delete(change.calendarObjectId);
-					}
-				}
 				for (const object of await this.objectRepo.listByCalendar(
 					write.calendarId,
 				)) {
@@ -694,6 +519,8 @@ export class MemoryCalendarStore implements ICalendarStore {
 				);
 				return true;
 			}
+			default:
+				throw new Error(`the store in memory has no ${write.kind}`);
 		}
 	}
 }

@@ -82,8 +82,8 @@ export interface UpdateCalendarCollectionWrite {
 }
 
 /**
- * Fails the whole commit unless the collection is still the enabled
- * subscription that was read. Its id derives from its url segment, so one
+ * Fails the whole commit with a `CalendarOvertakenError` unless the collection
+ * is still the enabled subscription that was read. Its id derives from its url segment, so one
  * removed and made again keeps the id and can follow another feed; `createdAt`
  * tells the two apart. Two made in the same millisecond look the same; that is
  * accepted, because it practically can't happen and the next refresh puts it
@@ -113,9 +113,10 @@ export interface ConnectCalendarWrite {
 
 /**
  * Fails the whole commit with a `CalendarOvertakenError` unless the calendar is
- * still the one that was read, is on and has the same time zone, and its account
- * is there and syncs its calendar. Every commit to a connected calendar starts
- * with it.
+ * still the one that was read, with the same time zone and still on or off as it
+ * was, and its account is there and syncs its calendar. Every commit to a
+ * connected calendar starts with it. Whoever may only write while the calendar
+ * is on looks at `subscriptionEnabled` in what it read.
  */
 export interface RequireConnectedCalendarWrite {
 	kind: "RequireConnectedCalendar";
@@ -126,6 +127,7 @@ export interface RequireConnectedCalendarWrite {
 		| "calendarId"
 		| "createdAt"
 		| "timezone"
+		| "subscriptionEnabled"
 		| "syncCursor"
 		| "subscriptionFetchedAt"
 	>;

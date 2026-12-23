@@ -31,6 +31,7 @@ import {
 import type { SqliteBatchItem, WriteBatch } from "../batch.js";
 import { chunkRows } from "../bound-parameters.js";
 import type { RepositoryDb, SqliteStore } from "../db.js";
+import { hasInChain } from "../error.js";
 import { accountTable } from "../schema/i4-account-config.js";
 import {
 	calendarChangeTable,
@@ -60,15 +61,8 @@ const isBatchWrite = (write: CalendarWrite): write is CalendarBatchWrite =>
 /** What a guard writes when it doesn't hold: a change without a `changeId`. */
 const GUARD_FAILED = /NOT NULL constraint failed: calendar_change\.change_id/;
 
-// Drizzle carries the driver's error on `.cause`.
-const isGuardFailure = (error: unknown): boolean => {
-	let current: unknown = error;
-	while (current instanceof Error) {
-		if (GUARD_FAILED.test(current.message)) return true;
-		current = current.cause;
-	}
-	return false;
-};
+const isGuardFailure = (error: unknown): boolean =>
+	hasInChain(error, ({ message }) => GUARD_FAILED.test(message));
 
 export class DrizzleCalendarStore implements ICalendarStore {
 	readonly repos: CalendarRepositories;
@@ -223,7 +217,7 @@ export class DrizzleCalendarStore implements ICalendarStore {
 						this.collection(calendar.accountConfigId, calendar.calendarId),
 						eq(calendarTable.createdAt, calendar.createdAt),
 						eq(calendarTable.timezone, calendar.timezone),
-						eq(calendarTable.subscriptionEnabled, true),
+						eq(calendarTable.subscriptionEnabled, calendar.subscriptionEnabled),
 						this.syncingAccount(
 							calendar.accountConfigId,
 							calendarTable.accountId,
@@ -407,23 +401,26 @@ export class DrizzleCalendarStore implements ICalendarStore {
 						.where(this.collection(write.accountConfigId, write.calendarId)),
 				];
 			case "RequireSubscription":
-				// NULL is refused by the NOT NULL column, which fails the batch. A
-				// collection that is gone matches no row and leaves nothing to write to.
 				return [
-					this.db
-						.update(calendarTable)
-						.set({
-							syncSequence: sql`iif(${and(
-								eq(calendarTable.createdAt, write.createdAt),
-								eq(calendarTable.subscriptionEnabled, true),
-								eq(calendarTable.syncSequence, write.syncSequence),
-								eq(
-									calendarTable.subscriptionFetchedAt,
-									write.subscriptionFetchedAt,
+					this.guard(
+						exists(
+							this.db
+								.select({ calendarId: calendarTable.calendarId })
+								.from(calendarTable)
+								.where(
+									and(
+										this.collection(write.accountConfigId, write.calendarId),
+										eq(calendarTable.createdAt, write.createdAt),
+										eq(calendarTable.subscriptionEnabled, true),
+										eq(calendarTable.syncSequence, write.syncSequence),
+										eq(
+											calendarTable.subscriptionFetchedAt,
+											write.subscriptionFetchedAt,
+										),
+									),
 								),
-							)}, ${calendarTable.syncSequence}, null)`,
-						})
-						.where(this.collection(write.accountConfigId, write.calendarId)),
+						),
+					),
 				];
 			case "ConnectCalendar": {
 				const { accountConfigId, accountId, remoteCalendarId } = write.calendar;
