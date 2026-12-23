@@ -13,6 +13,7 @@ import {
 	isCalendarFeedToken,
 	mintCalendarFeedToken,
 	PROVIDER_EVENT_PROPERTY,
+	PROVIDER_GUEST_PARAMETER,
 	readCalendarFeedToken,
 	redactCalendarFeedPath,
 } from "./feed.js";
@@ -119,12 +120,17 @@ describe("the calendar a feed serves", () => {
 				singleEvent(
 					"DTSTART:20260907T090000Z",
 					`${PROVIDER_EVENT_PROPERTY}:{"source":"private"}`,
+					`ATTENDEE;${PROVIDER_GUEST_PARAMETER}=private;PARTSTAT=ACCEPTED:mailto:a@example.com`,
 					"SUMMARY:Stand-up",
 				),
 			),
 		]);
 
 		assert.match(feed.icalData, /SUMMARY:Stand-up/);
+		assert.match(
+			feed.icalData,
+			/ATTENDEE;PARTSTAT=ACCEPTED:mailto:a@example.com/,
+		);
 		assert.doesNotMatch(feed.icalData, /private/);
 	});
 

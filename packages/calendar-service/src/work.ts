@@ -1,5 +1,6 @@
 import ICAL from "ical.js";
 import { type CalendarResult, calendarFailure } from "./errors.js";
+import { isResolvableZone, PlatformTimezone } from "./time.js";
 
 /**
  * What working one event out may cost, a few seconds at most. A step of a
@@ -226,7 +227,10 @@ class PaidTimezone extends ICAL.Timezone {
 	}
 }
 
-/** Has every date in the resource look its time zone up in one that pays. */
+/**
+ * Has every date in the resource look its time zone up in one that pays, or in
+ * the platform when the resource doesn't define the zone it names.
+ */
 export const payForZones = (
 	calendar: ICAL.Component,
 	work: CalendarWork,
@@ -237,7 +241,12 @@ export const payForZones = (
 		if (typeof tzid !== "string" || zones.has(tzid)) continue;
 		zones.set(tzid, new PaidTimezone(zone, tzid, work));
 	}
-	calendar.getTimeZoneByID = (tzid) => zones.get(tzid) as ICAL.Timezone;
+	calendar.getTimeZoneByID = (tzid) => {
+		if (!zones.has(tzid) && isResolvableZone(tzid)) {
+			zones.set(tzid, new PlatformTimezone({ tzid }));
+		}
+		return zones.get(tzid) as ICAL.Timezone;
+	};
 };
 
 /** The next date of a series. One ical.js gives up on is a refusal. */

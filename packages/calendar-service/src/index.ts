@@ -43,6 +43,7 @@ export {
 	isCalendarFeedToken,
 	mintCalendarFeedToken,
 	PROVIDER_EVENT_PROPERTY,
+	PROVIDER_GUEST_PARAMETER,
 	readCalendarFeedToken,
 	redactCalendarFeedPath,
 } from "./feed.js";

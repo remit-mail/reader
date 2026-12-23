@@ -195,7 +195,7 @@ describe("the time of an event", () => {
 		);
 	});
 
-	it("needs no zone, and can have a zone that remit's own list lacks", async () => {
+	it("needs no zone, and can have one that goes by two names", async () => {
 		for (const start of [
 			{ dateTime: "2026-03-10T09:00:00+00:00" },
 			at("2026-03-10T09:00:00+00:00", "UTC"),
@@ -310,9 +310,7 @@ describe("one date of a series", () => {
 			icalData,
 			/RECURRENCE-ID;TZID=Europe\/Amsterdam:20260317T100000/,
 		);
-		const { recurrenceId, state } = toICalendar(moved, CALENDAR);
-		assert.equal(recurrenceId, "2026-03-17T09:00:00Z");
-		assert.equal(state, "Present");
+		assert.equal(toICalendar(moved, CALENDAR).state, "Present");
 	});
 
 	it("falls on the date of the series, also when the clock goes back", () => {
@@ -328,9 +326,12 @@ describe("one date of a series", () => {
 	});
 
 	it("can be cancelled, with no more than its ids", () => {
-		for (const [originalStartTime, recurrenceId] of [
-			[at("2026-03-24T10:00:00+01:00"), "2026-03-24T09:00:00Z"],
-			[{ date: "2026-03-24" }, "2026-03-24"],
+		for (const [originalStartTime, slot] of [
+			[
+				at("2026-03-24T10:00:00+01:00"),
+				"RECURRENCE-ID;TZID=Europe/Amsterdam:20260324T100000",
+			],
+			[{ date: "2026-03-24" }, "RECURRENCE-ID;VALUE=DATE:20260324"],
 		] as const) {
 			const cancelled = {
 				kind: "calendar#event",
@@ -340,11 +341,9 @@ describe("one date of a series", () => {
 				recurringEventId: "4f2k9r1m7c3q8v5t0a6h2j9d1s",
 				originalStartTime,
 			};
-			roundTrip(cancelled);
 
-			const part = toICalendar(cancelled, CALENDAR);
-			assert.equal(part.state, "Cancelled");
-			assert.equal(part.recurrenceId, recurrenceId);
+			assert.ok(roundTrip(cancelled).includes(slot));
+			assert.equal(toICalendar(cancelled, CALENDAR).state, "Cancelled");
 		}
 	});
 
@@ -359,10 +358,6 @@ describe("one date of a series", () => {
 		assert.equal(
 			organizerOf((await parsed(icalData)).master),
 			"tomas@example.org",
-		);
-		assert.equal(
-			toICalendar(invited, CALENDAR, { withoutSeries: true }).recurrenceId,
-			"",
 		);
 	});
 });

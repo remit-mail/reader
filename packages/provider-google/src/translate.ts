@@ -1,22 +1,20 @@
 import {
 	CALENDAR_PRODID,
+	civilInZone,
+	isResolvableZone,
 	PROVIDER_EVENT_PROPERTY,
+	PROVIDER_GUEST_PARAMETER,
 	resolveTime,
 	serializeCalendar,
-	toUtcIso,
 } from "@remit/calendar-service";
 import ICAL from "ical.js";
 import type { GoogleEvent, GoogleGuest, GoogleTime } from "./event.js";
-import { showsTwice, timeZoneDefinition, wallSeconds } from "./time-zone.js";
 
 /** What Google's own iCalendar uses for an organizer without an address. */
 const NO_ADDRESS = "unknownorganizer@calendar.google.com";
 
 /** On a time: Google's zone, where TZID can't hold it. Empty when Google gave none. */
 const ZONE_PARAMETER = "x-remit-timezone";
-
-/** On a guest: what Google says of them and iCalendar has no place for. */
-const GUEST_PARAMETER = "x-remit-guest";
 
 const TEXTS = [
 	["iCalUID", "uid"],
@@ -47,28 +45,6 @@ const defined = <T extends object>(fields: T): T =>
 		Object.entries(fields).filter(([, value]) => value !== undefined),
 	) as T;
 
-const secondsOf = (dateTime: string): number =>
-	Math.floor(Date.parse(dateTime) / 1000);
-
-const timeFrom = (
-	seconds: number,
-	zone = ICAL.Timezone.localTimezone,
-): ICAL.Time => {
-	const at = new Date(seconds * 1000);
-	return ICAL.Time.fromData(
-		{
-			year: at.getUTCFullYear(),
-			month: at.getUTCMonth() + 1,
-			day: at.getUTCDate(),
-			hour: at.getUTCHours(),
-			minute: at.getUTCMinutes(),
-			second: at.getUTCSeconds(),
-			isDate: false,
-		},
-		zone,
-	);
-};
-
 const timeProperty = (
 	name: string,
 	{ date, dateTime = "", timeZone }: GoogleTime,
@@ -81,17 +57,24 @@ const timeProperty = (
 		if (timeZone !== undefined) property.setParameter(ZONE_PARAMETER, timeZone);
 		return property;
 	}
-	const seconds = secondsOf(dateTime);
-	if (
-		timeZone !== undefined &&
-		timeZone !== "UTC" &&
-		(recurs || !showsTwice(timeZone, seconds))
-	) {
-		property.setValue(timeFrom(wallSeconds(timeZone, seconds)));
-		property.setParameter("tzid", timeZone);
-		return property;
+	const instant = Date.parse(dateTime);
+	if (timeZone !== undefined && timeZone !== "UTC") {
+		if (!isResolvableZone(timeZone)) {
+			throw new Error(`no such time zone for ${name}: "${timeZone}"`);
+		}
+		const time = ICAL.Time.fromData({
+			...civilInZone(instant, timeZone),
+			isDate: false,
+		});
+		const { isoOffset } = resolveTime(time, timeZone, "");
+		// A clock that goes back shows an hour twice, and this can be the other one.
+		if (recurs || Date.parse(isoOffset) === instant) {
+			property.setValue(time);
+			property.setParameter("tzid", timeZone);
+			return property;
+		}
 	}
-	property.setValue(timeFrom(seconds, ICAL.Timezone.utcTimezone));
+	property.setValue(ICAL.Time.fromJSDate(new Date(instant), true));
 	if (timeZone !== "UTC") property.setParameter(ZONE_PARAMETER, timeZone ?? "");
 	return property;
 };
@@ -151,7 +134,7 @@ const guestProperty = (
 	);
 	if (rest.length > 0) {
 		property.setParameter(
-			GUEST_PARAMETER,
+			PROVIDER_GUEST_PARAMETER,
 			encodeURIComponent(JSON.stringify(Object.fromEntries(rest))),
 		);
 	}
@@ -161,7 +144,7 @@ const guestProperty = (
 const readGuest = (property: ICAL.Property): GoogleGuest => {
 	const partstat = parameterOf(property, "partstat");
 	const guests = parameterOf(property, "x-num-guests");
-	const rest = parameterOf(property, GUEST_PARAMETER);
+	const rest = parameterOf(property, PROVIDER_GUEST_PARAMETER);
 	return {
 		...defined({
 			email:
@@ -245,11 +228,6 @@ const onlyEvent = (icalData: string): ICAL.Component => {
 /** One part of an event, as remit stores it. */
 export interface TranslatedPart {
 	state: "Present" | "Cancelled";
-	/**
-	 * Which date of the series this is: `2026-03-10T09:00:00Z`, or `2026-03-10`
-	 * when the series is all-day. Empty for a single event or a whole series.
-	 */
-	recurrenceId: string;
 	icalData: string;
 }
 
@@ -293,7 +271,7 @@ export const toICalendar = (
 	if (event.updated !== undefined) {
 		vevent.addPropertyWithValue(
 			"dtstamp",
-			timeFrom(secondsOf(event.updated), ICAL.Timezone.utcTimezone),
+			ICAL.Time.fromJSDate(new Date(event.updated), true),
 		);
 	}
 
@@ -319,13 +297,6 @@ export const toICalendar = (
 		vevent.addProperty(property);
 	}
 
-	const zones = new Set(
-		vevent
-			.getAllProperties()
-			.flatMap((property) => parameterOf(property, "tzid") ?? []),
-	);
-	for (const zone of zones) calendar.addSubcomponent(timeZoneDefinition(zone));
-
 	const read = readEvent(onlyEvent(serializeCalendar(calendar)));
 	const rest = Object.entries(event).filter(([field]) => !(field in read));
 	vevent.addPropertyWithValue(
@@ -335,9 +306,6 @@ export const toICalendar = (
 
 	return {
 		state: event.status === "cancelled" ? "Cancelled" : "Present",
-		recurrenceId: slot
-			? (slot.date ?? toUtcIso(Date.parse(slot.dateTime ?? "")))
-			: "",
 		icalData: serializeCalendar(calendar),
 	};
 };

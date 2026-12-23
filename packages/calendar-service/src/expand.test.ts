@@ -95,6 +95,37 @@ describe("expandCalendar", () => {
 		);
 	});
 
+	it("ends a series on its last date when the zone is named but not defined", async () => {
+		for (const [zone, until] of [
+			["Asia/Tokyo", "20260303T145959Z"],
+			["America/Los_Angeles", "20260304T075959Z"],
+		]) {
+			const expansion = await expand(
+				singleEvent(
+					`DTSTART;TZID=${zone}:20260301T200000`,
+					`DTEND;TZID=${zone}:20260301T210000`,
+					`RRULE:FREQ=DAILY;UNTIL=${until}`,
+				),
+			);
+
+			assert.equal(expansion.occurrences.length, 3, zone);
+		}
+	});
+
+	it("knows a zone by a name the platform's own list leaves out", async () => {
+		for (const [zone, startAt] of [
+			["Asia/Kolkata", "2026-03-01T14:30:00Z"],
+			["UTC", "2026-03-01T20:00:00Z"],
+		]) {
+			const expansion = await expand(
+				singleEvent(`DTSTART;TZID=${zone}:20260301T200000`),
+				"America/New_York",
+			);
+
+			assert.equal(expansion.occurrences[0]?.startAt, startAt);
+		}
+	});
+
 	it("carries each occurrence's own end", async () => {
 		const expansion = await expand(
 			amsterdamSeries("RRULE:FREQ=WEEKLY;COUNT=4"),

@@ -46,19 +46,23 @@ const civilOf = (
 /** One formatter per zone: making one costs far more than using it. */
 const clocks = new Map<string, Intl.DateTimeFormat>();
 
+/** Throws at a zone the platform doesn't know. Every name of a zone shares one clock. */
 const clockIn = (timeZone: string): Intl.DateTimeFormat => {
-	const clock =
-		clocks.get(timeZone) ??
-		new Intl.DateTimeFormat("en-US", {
-			timeZone,
-			hourCycle: "h23",
-			year: "numeric",
-			month: "2-digit",
-			day: "2-digit",
-			hour: "2-digit",
-			minute: "2-digit",
-			second: "2-digit",
-		});
+	const known = clocks.get(timeZone);
+	if (known) return known;
+	const made = new Intl.DateTimeFormat("en-US", {
+		timeZone,
+		hourCycle: "h23",
+		year: "numeric",
+		month: "2-digit",
+		day: "2-digit",
+		hour: "2-digit",
+		minute: "2-digit",
+		second: "2-digit",
+	});
+	const { timeZone: canonical } = made.resolvedOptions();
+	const clock = clocks.get(canonical) ?? made;
+	clocks.set(canonical, clock);
 	clocks.set(timeZone, clock);
 	return clock;
 };
@@ -87,17 +91,20 @@ const zoneOffsetMinutes = (timeZone: string, instantMs: number): number => {
 };
 
 /**
- * The zones this platform can be asked about.
- *
- * Read once from the runtime rather than probed per value: an unusable TZID —
- * a Windows zone name, a typo — makes `Intl` throw, and a resource written by a
- * client with a zone we cannot name is a resource to read in the next fallback,
- * never a crashed write. The list is the canonical IANA set, so a deprecated
- * alias falls through to the collection's own zone.
+ * Whether the platform knows a zone, asked by using it: its own list of zones
+ * leaves out `UTC` and names such as `Asia/Kolkata`. An unusable TZID, such as
+ * a Windows zone name or a typo, makes `Intl` throw, and that is a resource to
+ * read in the next fallback, never a crashed write. An offset is no zone.
  */
-const KNOWN_ZONES = new Set(Intl.supportedValuesOf("timeZone"));
-
-const isKnownZone = (timeZone: string): boolean => KNOWN_ZONES.has(timeZone);
+const isKnownZone = (timeZone: string): boolean => {
+	if (/^[+-]/.test(timeZone)) return false;
+	try {
+		clockIn(timeZone);
+		return true;
+	} catch {
+		return false;
+	}
+};
 
 /**
  * The offset a civil wall time carries in a zone. Applied twice because the
@@ -134,6 +141,17 @@ const formatCivil = (
 
 export const toUtcIso = (instantMs: number): string =>
 	`${new Date(instantMs).toISOString().slice(0, 19)}Z`;
+
+/**
+ * A zone's own clock, for a TZID that a resource gives no VTIMEZONE for.
+ * Without it ical.js holds the wall time of a date against the UTC of an UNTIL,
+ * and a series east of UTC loses its last date.
+ */
+export class PlatformTimezone extends ICAL.Timezone {
+	override utcOffset(time: ICAL.Time): number {
+		return offsetForCivil(this.tzid, civilOf(time)) * 60;
+	}
+}
 
 /** Whether this platform can be asked about a zone by name. */
 export const isResolvableZone = (timeZone: string): boolean =>
