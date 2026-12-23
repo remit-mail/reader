@@ -85,6 +85,10 @@
 			"types": "./src/quoted-message.ts",
 			"default": "./src/quoted-message.ts"
 		},
+		"./text-html": {
+			"types": "./src/text-html.ts",
+			"default": "./src/text-html.ts"
+		},
 		"./reply-envelope": {
 			"types": "./src/reply-envelope.ts",
 			"default": "./src/reply-envelope.ts"
