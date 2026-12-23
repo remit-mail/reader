@@ -9,16 +9,13 @@ import { MessagePlacementUnsettledError } from "@remit/data-ports/errors";
 import type { StarColor } from "@remit/domain-enums";
 import { logger } from "@remit/logger";
 import {
-	guardConnectionCursor,
-	isCursorRebuildNeeded,
-	MailboxCursorPausedError,
 	type NeverSpamGrant,
 	NoJunkMailboxError,
 	ownedAccount,
 	ownedMessages,
-	resolveFolderPlacement,
 } from "@remit/mailbox-service";
 import type { RemitClient } from "./data-client.js";
+import { backfillMessageBody } from "./message-body.js";
 import { requestNeverSpamBackApply } from "./never-spam.js";
 import { unwrap } from "./refusal.js";
 
@@ -46,53 +43,7 @@ export const getRawMessageFor = async (
 	const message = await client.message.get(messageId);
 	if (!message.bodyStorageKey) {
 		const mailbox = await client.mailbox.get(accountId, message.mailboxId);
-		if (isCursorRebuildNeeded(mailbox.cursorState)) {
-			logger.debug(
-				{
-					accountId,
-					mailboxId: mailbox.mailboxId,
-					messageId,
-					cursorState: mailbox.cursorState,
-				},
-				"Mailbox cursor not normal; skipping IMAP body backfill for this request",
-			);
-		} else {
-			const folder = {
-				mailboxId: mailbox.mailboxId,
-				fullPath: mailbox.fullPath,
-				initialSyncCompletedAt: mailbox.initialSyncCompletedAt,
-				createdAt: mailbox.createdAt,
-				placement: await resolveFolderPlacement(
-					client.mailboxSpecialUse,
-					accountId,
-					mailbox.mailboxId,
-				),
-			};
-			const scope = await client.createConnectionScope(accountId);
-			const connection = guardConnectionCursor(
-				await scope.getConnection(),
-				{ mailboxService: client.mailbox },
-				accountId,
-				mailbox,
-			);
-			await client.bodySync
-				.fetchAndGetBody(messageId, accountId, accountConfigId, folder, () =>
-					Promise.resolve(connection),
-				)
-				.catch((error: unknown) => {
-					if (!(error instanceof MailboxCursorPausedError)) throw error;
-					logger.debug(
-						{
-							accountId,
-							mailboxId: mailbox.mailboxId,
-							messageId,
-							cursorState: error.state,
-						},
-						"Mailbox cursor not normal; skipping IMAP body backfill for this request",
-					);
-				})
-				.finally(() => scope.disconnect());
-		}
+		await backfillMessageBody(client, accountConfigId, mailbox, messageId);
 	}
 	const stored = await client.message.get(messageId);
 	if (!stored.bodyStorageKey) {

@@ -18,9 +18,9 @@ import {
 	ReferenceType,
 } from "@remit/domain-enums";
 import {
-	materializeBodyParts,
 	ownedMessages,
 	readClassifierStats,
+	readStoredParts,
 	sentDateRange,
 } from "@remit/mailbox-service";
 import { z } from "zod";
@@ -261,25 +261,27 @@ const readPlainText = async (
 	deps: McpDeps,
 	accountConfigId: string,
 	accountId: string,
-	messageId: string,
+	message: MessageItem,
 	parts: BodyPartItem[],
 ) => {
-	const texts = await Promise.all(
+	const stored = await readStoredParts(
+		deps.client,
+		{ accountConfigId, accountId, message, logger: deps.logger },
 		parts
 			.filter(isPlainTextLeaf)
-			.sort((left, right) => left.partPath.localeCompare(right.partPath))
-			.map((part) =>
-				deps.client.storage.retrieveBodyPart(
-					accountConfigId,
-					accountId,
-					messageId,
-					part.partPath,
-				),
-			),
+			.map((part) => part.partPath)
+			.sort((left, right) => left.localeCompare(right)),
 	);
-	const stored = texts.filter((text): text is Buffer => text !== null);
-	if (stored.length === 0) return { bodyText: null };
-	return truncateUtf8(stored.map((text) => text.toString("utf8")).join("\n\n"));
+	if (stored.state !== "Ready") return { bodyAvailable: false };
+	if (stored.contents.length === 0) {
+		return { bodyAvailable: true, bodyText: null };
+	}
+	return {
+		bodyAvailable: true,
+		...truncateUtf8(
+			stored.contents.map((text) => text.toString("utf8")).join("\n\n"),
+		),
+	};
 };
 
 const replyHeaders = (
@@ -521,18 +523,6 @@ export const registerReadTools = (
 			const accountId = owned.value;
 			const message = await deps.client.message.get(args.messageId);
 			const description = await deps.client.message.describe(args.messageId);
-			const materialized = await materializeBodyParts(deps.client.bodySync, {
-				accountConfigId,
-				accountId,
-				mailboxId: message.mailboxId,
-				messageId: message.messageId,
-				uid: message.uid,
-				bodyStorageKey: message.bodyStorageKey,
-				cue: deps.client.bodySyncQueue,
-				logger: deps.logger,
-			});
-			const bodyAvailable =
-				Boolean(message.bodyStorageKey) && materialized.ready;
 			const envelope = description.envelope[0];
 			const addresses = description.envelopeAddress;
 			const [placement] = await placementOf(deps, accountConfigId, [
@@ -567,16 +557,13 @@ export const registerReadTools = (
 						sizeOctets: part.sizeOctets,
 					})),
 				...placement,
-				bodyAvailable,
-				...(bodyAvailable
-					? await readPlainText(
-							deps,
-							accountConfigId,
-							accountId,
-							message.messageId,
-							description.bodyPart,
-						)
-					: {}),
+				...(await readPlainText(
+					deps,
+					accountConfigId,
+					accountId,
+					message,
+					description.bodyPart,
+				)),
 			});
 		},
 	);

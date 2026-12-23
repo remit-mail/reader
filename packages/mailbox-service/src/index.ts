@@ -281,10 +281,10 @@ export {
 	type BodyReadMissInput,
 	type BodySyncCue,
 	type MaterializeLogger,
-	type MaterializeResult,
-	materializeBodyParts,
-	readMessageBody,
+	readStoredParts,
 	resolveBodyReadMiss,
+	type StoredParts,
+	type StoredPartsDeps,
 } from "./message-read.js";
 export {
 	type ImapConnectionFactory,

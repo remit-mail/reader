@@ -61,4 +61,28 @@ describe("BodySyncQueueService.requestBodySync", () => {
 		assert.equal(fields.messageId, "msg-1");
 		assert.match(message, /read path returned a retryable 202/);
 	});
+
+	it("asks once a minute for a message, however many reads miss it", async (t) => {
+		t.mock.timers.enable({ apis: ["Date"] });
+		const service = new BodySyncQueueService({ queue: capture });
+		const ask = (messageId: string) =>
+			service.requestBodySync({
+				accountId: "acc-1",
+				mailboxId: "mbx-1",
+				messageId,
+			});
+		const asked = () => capture.sent.map(({ body }) => body.messageIds);
+
+		await Promise.all(Array.from({ length: 10 }, () => ask("msg-1")));
+		assert.deepEqual(asked(), [["msg-1"]]);
+
+		await ask("msg-2");
+		t.mock.timers.tick(59_999);
+		await ask("msg-1");
+		assert.deepEqual(asked(), [["msg-1"], ["msg-2"]]);
+
+		t.mock.timers.tick(1);
+		await ask("msg-1");
+		assert.deepEqual(asked(), [["msg-1"], ["msg-2"], ["msg-1"]]);
+	});
 });

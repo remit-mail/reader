@@ -132,6 +132,25 @@ export class MessagePlacementUnsettledError extends ConflictError {
 }
 
 /**
+ * The text of the message is still on its way from the mail server, so a draft
+ * made now would leave without the original it claims to quote. Its own code,
+ * because the same request succeeds once the text is stored.
+ */
+export class MessageTextPendingError extends ConflictError {
+	override name = "MessageTextPendingError";
+
+	constructor(messageId: string) {
+		super(
+			"The text of this message has not been fetched yet, so it cannot be quoted. Try again in a moment.",
+		);
+		this.publicApiError = {
+			code: "message_text_pending",
+			details: { messageId },
+		};
+	}
+}
+
+/**
  * The row named a message the mail server no longer holds at that UID —
  * another client expunged it or moved it away. Distinct from a plain
  * not-found so the client can say where the message went rather than

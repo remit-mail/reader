@@ -50,6 +50,9 @@ export interface RequestBodySyncInput {
 	uid?: number;
 }
 
+/** How long a repair has before a read may ask for another one. */
+const REPAIR_PAUSE_MS = 60_000;
+
 /**
  * Re-arms the body-sync cue for a single message from the read path.
  *
@@ -66,6 +69,7 @@ export interface RequestBodySyncInput {
 export class BodySyncQueueService {
 	private queue: QueueProducer<SyncMessageBodyEvent>;
 	private log: BodySyncQueueLogger;
+	private readonly askedAt = new Map<string, number>();
 
 	constructor(config: BodySyncQueueConfig) {
 		this.queue = config.queue;
@@ -74,6 +78,12 @@ export class BodySyncQueueService {
 
 	requestBodySync = async (input: RequestBodySyncInput): Promise<void> => {
 		const { accountId, mailboxId, messageId, uid } = input;
+		const now = Date.now();
+		for (const [id, at] of this.askedAt) {
+			if (now - at >= REPAIR_PAUSE_MS) this.askedAt.delete(id);
+		}
+		if (this.askedAt.has(messageId)) return;
+		this.askedAt.set(messageId, now);
 		const event: SyncMessageBodyEvent = {
 			type: "SYNC_MESSAGE_BODY",
 			eventId: randomUUID(),

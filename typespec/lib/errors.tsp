@@ -174,6 +174,15 @@ model MessagePlacementConflict {
 }
 
 @doc("""
+  The same flat 409 body, with the two codes this endpoint can answer with. No draft was made.
+  
+  `code: "message_text_pending"` — the text of the message is not stored yet, so it cannot be quoted. `details` carries `messageId`, and the same request succeeds once the text has been fetched.
+  
+  `code: "message_placement_unsettled"` — as `MessagePlacementConflict`, with `details` carrying `accountId`, `messageId` and `reason`.
+  """)
+model CreateMessageDraftConflict is MessagePlacementConflict;
+
+@doc("""
   The same flat 409 body, with the two codes this endpoint can answer with.
   
   `code: "folder_role_unresolved"` — as everywhere else, with `details` carrying `role`, `accountId` and `reason`.
