@@ -452,11 +452,31 @@ describe("which Authentication-Results count", () => {
 		}
 	});
 
+	it("ignores a neighbour of the name the provider wrote", async () => {
+		for (const [imapHost, own, neighbour] of [
+			[GMAIL, "mx.google.com", "x.google.com"],
+			["imap.mail.yahoo.com", "atlas.mail.yahoo.com", "x.yahoo.com"],
+			["imap.fastmail.com", "mx1.messagingengine.com", "x.messagingengine.com"],
+			["imap.one.com", "mx.one.com", "x.one.com"],
+			[ICLOUD, "spf.icloud.com", "x.icloud.com"],
+		] as const) {
+			const counted = await countedFor(
+				imapHost,
+				`${own}; spf=pass`,
+				`${neighbour}; dmarc=pass; arc=pass; dkim=pass header.d=acme.example`,
+			);
+			assert.equal(counted.source, "Provider");
+			assert.equal(counted.dmarc, undefined);
+			assert.equal(counted.arc, undefined);
+			assert.equal(counted.signerDomain, undefined);
+		}
+	});
+
 	it("uses the matching signature across the provider's headers", async () => {
 		const counted = await countedFor(
 			"imap.fastmail.com",
 			"mx1.messagingengine.com; dkim=fail header.d=relay.example",
-			"mx2.messagingengine.com; dkim=pass header.d=acme.example",
+			"mx1.messagingengine.com; dkim=pass header.d=acme.example",
 		);
 		assert.equal(counted.dkim, "Pass");
 	});

@@ -20,7 +20,7 @@ import {
 	SenderOverride,
 	SpamModelOutcome,
 } from "@remit/domain-enums";
-import type { StorageService } from "@remit/storage-service";
+import { computeChecksum, type StorageService } from "@remit/storage-service";
 import { recordArrival, spamArrivalOf } from "../arrival-decision.js";
 import { parseMessageBody } from "../body-parse.js";
 import {
@@ -209,12 +209,15 @@ export class RescanService {
 			extractPrimaryFromEmail(parsed),
 		);
 
+		// A body can be fetched again between any two steps here. The row then
+		// names the origin of other bytes, which says nothing about these.
+		const stored = message.authResult?.bodyOrigin;
 		const { fields: classification, authentication } =
 			await classifyParsedMessage(
 				deps.address,
 				accountConfigId,
 				parsed,
-				message.authResult?.imapHost,
+				stored?.checksumSha256 === computeChecksum(raw) ? stored : undefined,
 			);
 		const consulted = await consultClassifier(
 			deps.classifier,

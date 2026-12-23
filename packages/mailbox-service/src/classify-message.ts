@@ -1,5 +1,6 @@
 import type {
 	IAddressRepository,
+	MessageBodyOrigin,
 	ThreadMessageItem,
 	UpdateMessageInput,
 } from "@remit/data-ports";
@@ -71,8 +72,8 @@ export interface ParsedMessageClassification {
  * alongside `bodyStorageKey` (body-sync) or `classificationState` (the
  * classification backfill, issue #1197). The authentication results are always
  * written, so that checking a message again clears what no longer counts.
- * `imapHost` is the server the mail was fetched from, never the account's host
- * of today: that one can be edited after the bytes were stored.
+ * `bodyOrigin` is where these bytes came from, never the account's host of
+ * today: that one can be edited after the bytes were stored.
  *
  * The override wins outright rather than blending with the heuristic — RFC
  * 039 Decision 3 treats a direct reclassification as final, the same as
@@ -85,12 +86,12 @@ export const classifyParsedMessage = async (
 	addressService: Pick<IAddressRepository, "getAddress">,
 	accountConfigId: string,
 	parsed: ParsedMail,
-	imapHost: string | undefined,
+	bodyOrigin: MessageBodyOrigin | undefined,
 ): Promise<ParsedMessageClassification> => {
 	const headerCategory = classifyByHeaders(parsed);
 	const authentication = extractAuthResult(
 		parsed,
-		imapHost === undefined ? [] : trustedAuthservIds(imapHost),
+		bodyOrigin === undefined ? [] : trustedAuthservIds(bodyOrigin.imapHost),
 	);
 	const providerSpam = extractProviderSpam(parsed);
 	const hasListUnsubscribe = extractHasListUnsubscribe(parsed);
@@ -109,7 +110,7 @@ export const classifyParsedMessage = async (
 				dmarc: authentication.dmarc,
 				spf: authentication.spf,
 				dkim: authentication.dkim,
-				imapHost,
+				bodyOrigin,
 			},
 			...(providerSpam !== null ? { providerSpam } : {}),
 		},

@@ -45,7 +45,7 @@ describe("classifyParsedMessage", () => {
 			store.address,
 			"acc-1",
 			parsed,
-			"imap.example.com",
+			undefined,
 		);
 
 		assert.equal(classification.category, "newsletter");
@@ -69,7 +69,7 @@ describe("classifyParsedMessage", () => {
 			store.address,
 			"acc-1",
 			parsed,
-			"imap.example.com",
+			undefined,
 		);
 
 		assert.equal(classification.category, "uncategorized");

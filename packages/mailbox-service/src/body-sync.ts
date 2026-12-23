@@ -44,6 +44,7 @@ import {
 	MATERIALIZED_SENTINEL_PART_PATH,
 	MATERIALIZED_SENTINEL_V2_PART_PATH,
 	type ParsedBody,
+	type StorageReference,
 	type StorageService,
 } from "@remit/storage-service";
 import { Semaphore } from "async-mutex";
@@ -729,7 +730,7 @@ export class BodySyncService {
 					accountId,
 					accountConfigId,
 					body,
-					{ uri: ref.uri },
+					ref,
 					arrival,
 					isReStore,
 					lookups,
@@ -796,7 +797,7 @@ export class BodySyncService {
 		accountId: string,
 		accountConfigId: string,
 		body: Buffer,
-		bodyRef: { uri: string },
+		bodyRef: Pick<StorageReference, "uri" | "checksumSha256">,
 		arrival: Arrival,
 		/**
 		 * Whether this call is a re-store of an already-classified message
@@ -819,6 +820,10 @@ export class BodySyncService {
 		// write-once category is decided.
 		const parsed = await parseMessageBody(body);
 		const contentHash = contentHashOf(body);
+		const bodyOrigin = {
+			imapHost: lookups.imapHost,
+			checksumSha256: bodyRef.checksumSha256,
+		};
 
 		await this.messageService.setSearchText(
 			messageId,
@@ -857,7 +862,7 @@ export class BodySyncService {
 			await this.messageService.update(messageId, {
 				bodyStorageKey: bodyRef.uri,
 				contentHash,
-				authResult: { ...authResult, imapHost: lookups.imapHost },
+				authResult: { ...authResult, bodyOrigin },
 			});
 			this.log.info(
 				{ messageId, storageKey: bodyRef.uri },
@@ -881,7 +886,7 @@ export class BodySyncService {
 			this.addressService,
 			accountConfigId,
 			parsed,
-			lookups.imapHost,
+			bodyOrigin,
 		);
 
 		const senderPlacement = once(() =>
@@ -1196,7 +1201,7 @@ export class BodySyncService {
 				accountId,
 				accountConfigId,
 				body,
-				{ uri: ref.uri },
+				ref,
 				{
 					placement: folder.placement,
 					internalDate: message.internalDate,

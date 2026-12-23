@@ -46,6 +46,15 @@ model MessageAuthenticity {
   signerFirstSeenAt?: int64;
 }
 
+@doc("Which mail server gave the stored body of a message, and which bytes it gave.")
+model MessageBodyOrigin {
+  @doc("IMAP host of the connection that fetched the body.")
+  imapHost: string;
+
+  @doc("SHA-256 of the bytes that host gave. The host says nothing about a stored body with another checksum.")
+  checksumSha256: string;
+}
+
 @doc("Provider authentication-results verdict, parsed from the Authentication-Results header at body-sync time. Absent for messages synced before this field was introduced.")
 model MessageAuthResult {
   @doc("DMARC verdict (dmarc=)")
@@ -57,8 +66,8 @@ model MessageAuthResult {
   @doc("DKIM verdict (dkim=)")
   dkim?: AuthResultVerdict;
 
-  @doc("IMAP host of the connection that fetched the stored body. It decides whose results count when the message is checked again. Absent on mail fetched before this was written, where no pass counts.")
-  imapHost?: string;
+  @doc("Where the stored body came from. It decides whose results count when the message is checked again. Absent on mail fetched before this was written, where no pass counts.")
+  bodyOrigin?: MessageBodyOrigin;
 }
 
 @doc("One label the classification provider scored for a message, as body sync stored it.")

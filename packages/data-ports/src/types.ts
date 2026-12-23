@@ -117,6 +117,9 @@ export type IdentityCandidate = Pick<
 	>;
 export type ClassifierScoreItem = MessageItem["classifierScores"][number];
 export type MessageSpamVerdict = MessageItem["spamVerdict"];
+export type MessageBodyOrigin = NonNullable<
+	NonNullable<MessageItem["authResult"]>["bodyOrigin"]
+>;
 export type MessageFlagItem = z.infer<typeof MessageFlagSchema>;
 export type BodyPartItem = z.infer<typeof BodyPartSchema>;
 export type MessageReferenceItem = {

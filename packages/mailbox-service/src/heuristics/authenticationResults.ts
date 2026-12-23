@@ -1,4 +1,4 @@
-import { isTrustedAuthservId } from "./trustedAuthservIds.js";
+import { isUnder } from "./trustedAuthservIds.js";
 
 export interface AuthenticationResult {
 	method: string;
@@ -221,8 +221,11 @@ const isParsed = (
 export type AuthenticationSource = "Provider" | "Other" | "None";
 
 /**
- * The headers that count for an account: every one under a trusted name, or
- * without any, the topmost one and those that share its name.
+ * The headers that count for an account. Under each trusted name that is the
+ * topmost header and those that repeat its exact name: a provider writes above
+ * what came with the mail, and may remove a forged header only under the name
+ * it writes itself. Without any, the topmost header and those that share its
+ * name.
  */
 export const countedAuthenticationResults = (
 	values: readonly string[],
@@ -231,9 +234,13 @@ export const countedAuthenticationResults = (
 	const read = values.map(parseAuthenticationResults);
 	const top = read[0];
 	const parsed = read.filter(isParsed);
-	const provider = parsed.filter((header) =>
-		isTrustedAuthservId(header.authservId, trusted),
-	);
+	const provider = trusted.flatMap((name) => {
+		const [own, ...rest] = parsed.filter((header) =>
+			isUnder(header.authservId, name),
+		);
+		if (!own) return [];
+		return [own, ...rest.filter((h) => h.authservId === own.authservId)];
+	});
 	if (provider.length > 0) return { source: "Provider", headers: provider };
 	if (!top) return { source: "None", headers: [] };
 	return {

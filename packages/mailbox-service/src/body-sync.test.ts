@@ -28,7 +28,7 @@ import {
 	MessageCategory,
 	MessageClassificationState,
 } from "@remit/domain-enums";
-import type { StorageService } from "@remit/storage-service";
+import { computeChecksum, type StorageService } from "@remit/storage-service";
 import { type BodySyncFolder, BodySyncService } from "./body-sync.js";
 import { contentHashOf } from "./content-hash.js";
 import { FlagPushService } from "./flag-push.js";
@@ -493,7 +493,10 @@ describe("a re-store re-fetches bytes and re-decides nothing", () => {
 				PERSONAL,
 				world.inbox,
 				decidedRow({
-					authResult: { dmarc: "Pass", imapHost: "imap.gmail.com" },
+					authResult: {
+						dmarc: "Pass",
+						bodyOrigin: { imapHost: "imap.gmail.com", checksumSha256: "old" },
+					},
 				}),
 			);
 
@@ -501,7 +504,10 @@ describe("a re-store re-fetches bytes and re-decides nothing", () => {
 
 			assert.deepEqual((await messageRow(messageId)).authResult, {
 				dmarc: "Pass",
-				imapHost: "imap.example.com",
+				bodyOrigin: {
+					imapHost: "imap.example.com",
+					checksumSha256: computeChecksum(PERSONAL),
+				},
 			});
 		});
 
