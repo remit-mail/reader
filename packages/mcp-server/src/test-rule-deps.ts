@@ -15,7 +15,7 @@ import {
 } from "@remit/mailbox-service/test-helpers/test-store";
 import type { StorageService } from "@remit/storage-service";
 import type { McpDeps } from "./deps.js";
-import { createCalendarClient } from "./local-api-client.js";
+import { createApiClient } from "./local-api-client.js";
 
 const ORIGIN = "https://reader.remit.test";
 
@@ -39,17 +39,17 @@ const apiConfig: ApiConfig = {
 
 /** The real API over a test store, which the contract tools call. */
 export const testApi =
-	(client: McpDeps["client"]): McpDeps["calendarClient"] =>
+	(client: McpDeps["client"]): McpDeps["apiClient"] =>
 	(userId) =>
-		createCalendarClient(ORIGIN, apiConfig, client, userId);
+		createApiClient(ORIGIN, apiConfig, client, userId);
 
 export const ruleDeps = (
 	client: McpDeps["client"],
 ): Pick<
 	McpDeps,
-	"calendarClient" | "client" | "folders" | "moves" | "operatorClient"
+	"apiClient" | "client" | "folders" | "moves" | "operatorClient"
 > => ({
-	calendarClient: testApi(client),
+	apiClient: testApi(client),
 	client,
 	folders: {
 		settleTimeoutMs: 100,

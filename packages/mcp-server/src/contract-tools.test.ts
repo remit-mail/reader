@@ -33,7 +33,7 @@ const refusalOf = async (
 ): Promise<string | undefined> => {
 	const handler = createMcpHandler(
 		{ userId: USER_ID, scopes: [MCP_CALENDAR_SCOPE] },
-		{ calendarClient: () => client } as unknown as McpDeps,
+		{ apiClient: () => client } as unknown as McpDeps,
 		false,
 	);
 	const result = await callTool(handler, name, args);
@@ -76,7 +76,7 @@ describe("refresh_calendars", () => {
 	it("reaches the refresh and not a calendar of that name", async () => {
 		const handler = createMcpHandler(
 			{ userId: USER_ID, scopes: [MCP_CALENDAR_SCOPE] },
-			{ calendarClient: () => api } as unknown as McpDeps,
+			{ apiClient: () => api } as unknown as McpDeps,
 			false,
 		);
 		const result = await callTool(handler, "refresh_calendars", {});
@@ -88,7 +88,7 @@ describe("refresh_calendars", () => {
 const answerOf = async (name: string, args: Record<string, unknown>) => {
 	const handler = createMcpHandler(
 		{ userId: USER_ID, scopes: [MCP_CALENDAR_SCOPE] },
-		{ calendarClient: () => api } as unknown as McpDeps,
+		{ apiClient: () => api } as unknown as McpDeps,
 		false,
 	);
 	const result = await callTool(handler, name, args);

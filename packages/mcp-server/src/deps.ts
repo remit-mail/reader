@@ -26,8 +26,7 @@ export interface MoveToolDeps {
 }
 
 export interface McpDeps {
-	/** The API as this person, for every tool that comes from the contract. */
-	calendarClient: (userId: string) => Client;
+	apiClient: (userId: string) => Client;
 	client: RemitClient;
 	operatorClient: (userId: string) => OperatorClient;
 	apiConfig: ApiConfig;
@@ -38,7 +37,7 @@ export interface McpDeps {
 
 export interface McpDepsExtras {
 	apiConfig: McpDeps["apiConfig"];
-	calendarClient: (userId: string) => Client;
+	apiClient: (userId: string) => Client;
 	logger: MaterializeLogger & OrganizeJobLogger;
 	operatorClient: (userId: string) => OperatorClient;
 	settle: FolderToolDeps;
@@ -46,9 +45,9 @@ export interface McpDepsExtras {
 
 export const mcpDepsOf = (
 	client: RemitClient,
-	{ apiConfig, calendarClient, logger, operatorClient, settle }: McpDepsExtras,
+	{ apiConfig, apiClient, logger, operatorClient, settle }: McpDepsExtras,
 ): McpDeps => ({
-	calendarClient,
+	apiClient,
 	client,
 	operatorClient,
 	apiConfig,

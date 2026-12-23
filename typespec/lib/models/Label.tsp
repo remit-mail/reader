@@ -77,11 +77,7 @@ model CreateLabelWithFoldersInput {
 
 @doc("Input for updating a label. A field that is left out stays as it is.")
 model UpdateLabelInput {
-  @doc("Human-readable label name (display)")
-  name?: String140;
-
-  @doc("Display color for this label")
-  color?: LabelColor;
+  ...OptionalProperties<OmitDefaults<Update<Label>>>;
 }
 
 // ============================================

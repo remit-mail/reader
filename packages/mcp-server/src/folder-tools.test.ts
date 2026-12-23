@@ -85,7 +85,7 @@ beforeEach(async () => {
 	const { client } = mine;
 	deps = {
 		apiConfig: undefined as never,
-		calendarClient: testApi(client),
+		apiClient: testApi(client),
 		client,
 		logger: silentLog,
 		operatorClient: () => undefined as never,

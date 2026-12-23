@@ -10,7 +10,7 @@ import { deriveAccountConfigId } from "@remit/data-ports/id";
 
 const api = serveApi({ handlers, publicHandlers });
 
-export const createCalendarClient = (
+export const createApiClient = (
 	origin: string,
 	config: ApiConfig,
 	client: RemitClient,

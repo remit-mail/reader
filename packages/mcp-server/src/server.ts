@@ -66,7 +66,7 @@ const buildServer = (
 	);
 	registerContractTools(
 		server,
-		withReadableRefusals(deps.calendarClient(principal.userId)),
+		withReadableRefusals(deps.apiClient(principal.userId)),
 		principal.scopes,
 	);
 	if (principal.scopes.includes(MCP_READ_SCOPE)) {

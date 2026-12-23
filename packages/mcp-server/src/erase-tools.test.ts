@@ -50,7 +50,7 @@ beforeEach(async () => {
 	const { client, queue } = mine;
 	deps = {
 		apiConfig: { publicOrigin: ORIGIN } as never,
-		calendarClient: testApi(client),
+		apiClient: testApi(client),
 		client: {
 			...client,
 			messageMove: new MessageMoveService({

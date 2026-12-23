@@ -21,7 +21,7 @@ import {
 	FOLDER_SETTLE_TIMEOUT_MS,
 	mcpDepsOf,
 } from "./deps.js";
-import { createCalendarClient } from "./local-api-client.js";
+import { createApiClient } from "./local-api-client.js";
 import { createOperatorClient } from "./operator-client.js";
 import { ASSETS_PATH_PREFIX, serveAsset } from "./pages/assets.js";
 import { loadPageAssets } from "./pages/load-assets.js";
@@ -46,8 +46,8 @@ const operatorHost = {
 };
 const deps = mcpDepsOf(client, {
 	apiConfig,
-	calendarClient: (userId) =>
-		createCalendarClient(config.origin, apiConfig, client, userId),
+	apiClient: (userId) =>
+		createApiClient(config.origin, apiConfig, client, userId),
 	logger,
 	operatorClient: (userId) =>
 		createOperatorClient(config.origin, operatorHost, userId),

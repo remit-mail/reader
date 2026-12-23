@@ -53,17 +53,7 @@ model CreateCalendarInput {
 
 @doc("Input for updating a calendar. A field that is left out stays as it is.")
 model UpdateCalendarInput {
-  @doc("Human-readable collection name (display)")
-  displayName?: String140;
-
-  @doc("Display color slot for this collection")
-  color?: CalendarColor;
-
-  @doc("IANA time zone this collection's floating times are read in, e.g. \"Europe/Amsterdam\". `\"\"` reads them as UTC.")
-  timezone?: String64;
-
-  @doc("Whether a refresh reads this collection again: a `Subscribed` one from `subscriptionUrl`, a `Connected` one from its provider. Turning it off stops the refresh and keeps every stored event. The events of a `Connected` one that is off are left out of the event list and of busy time until it is on again.")
-  subscriptionEnabled?: boolean;
+  ...OptionalProperties<OmitDefaults<Update<CalendarCollection>>>;
 }
 
 @doc("A calendar collection as the API returns it.")
