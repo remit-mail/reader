@@ -315,6 +315,8 @@ jobs:
       # engine. This job deliberately skips the setup action (it builds the tree
       # a consumer would), so it reaches for the engine's cache directly.
       - uses: ./.github/actions/hunspell
+      # semantic-release wants `main` as a branch beside this prerelease one.
+      - run: git branch main origin/main
       - run: npm run release:dry-run
       # Guards install-ability of this branch's publish surface: a clean
       # directory, outside the repo, declaring @remit/backend alone must resolve
