@@ -107,6 +107,7 @@ namespace RemitApi {
     @doc("Export every configured setting for the caller as one versioned JSON document. Contains no credentials: no IMAP/SMTP password and no OAuth token, encrypted or otherwise, and the credential fields are structurally absent rather than blank. The document's own shape is not defined here - it is defined by the published JSON Schema for its `schemaVersion` (build/config-schema/reader-config.v<N>.schema.json), so a file keeps validating independent of this API's models.")
     @extension("x-amazon-apigateway-integration", APIGatewayIntegration)
     @extension("x-remit-scope", "account")
+    @commandName("config export")
     @get
     @route("/export")
     op exportConfig(): ConfigExportResponse | UnauthorizedError;
@@ -114,6 +115,7 @@ namespace RemitApi {
     @doc("Validate, or validate and apply, a config document. `mode: validate` (the default) writes nothing and returns the same report an apply would. `onExisting: abort` (the default) refuses with 409 when this configuration already holds accounts, labels, filters or address flags. Nothing is written until the whole document has validated; a write failure after that aborts the remainder and the report names exactly what landed. Imported accounts arrive inactive with `connectionState: credentials_missing` (or `reauth_required` for OAuth) - the credentials the file deliberately omits are re-entered per account afterwards.")
     @extension("x-amazon-apigateway-integration", APIGatewayIntegration)
     @extension("x-remit-scope", "account")
+    @commandName("config import")
     @toolEffect(ToolEffect.Change)
     @post
     @route("/import")
@@ -172,6 +174,7 @@ namespace RemitApi {
     @doc("Replace the operator deployment classification default. An empty API key keeps the existing key. Operator-only.")
     @extension("x-amazon-apigateway-integration", APIGatewayIntegration)
     @extension("x-remit-scope", "operator")
+    @toolName("set_classification_default")
     @toolEffect(ToolEffect.Change)
     @put
     op putClassificationDefault(@body body: PutClassificationDefaultInput):
@@ -184,6 +187,7 @@ namespace RemitApi {
     @doc("Remove the classification default an operator set, and fall back to the deployment configuration. Operator-only.")
     @extension("x-amazon-apigateway-integration", APIGatewayIntegration)
     @extension("x-remit-scope", "operator")
+    @toolName("clear_classification_default")
     @toolEffect(ToolEffect.Destroy)
     @delete
     op deleteClassificationDefault():
@@ -199,6 +203,7 @@ namespace RemitApi {
     @doc("Read a person's settings. Operator-only. The classification provider key is never returned.")
     @extension("x-amazon-apigateway-integration", APIGatewayIntegration)
     @extension("x-remit-scope", "operator")
+    @toolName("get_tenant_settings")
     @get
     op getPersonSettings(@path userId: string):
       | UserSettingsResponse
@@ -209,6 +214,7 @@ namespace RemitApi {
     @doc("Change a person's settings. Operator-only. Answers with every setting as it now stands; the classification provider key is never returned.")
     @extension("x-amazon-apigateway-integration", APIGatewayIntegration)
     @extension("x-remit-scope", "operator")
+    @toolName("update_tenant_settings")
     @toolEffect(ToolEffect.Change)
     @patch(#{ implicitOptionality: true })
     op updatePersonSettings(
@@ -224,6 +230,7 @@ namespace RemitApi {
     @doc("Delete the person's saved classification provider, its key and every classification setting. Classification is then off. Operator-only. Answers with every setting as it now stands.")
     @extension("x-amazon-apigateway-integration", APIGatewayIntegration)
     @extension("x-remit-scope", "operator")
+    @toolName("clear_tenant_classification")
     @toolEffect(ToolEffect.Destroy)
     @delete
     @route("/classification-provider")
@@ -393,6 +400,7 @@ namespace RemitApi {
     @doc("Create a folder. Refused with 400 when the account already has a folder at that path.")
     @extension("x-amazon-apigateway-integration", APIGatewayIntegration)
     @extension("x-remit-scope", "mail:rules")
+    @toolName("create_folder")
     @commandName("folders create")
     @toolEffect(ToolEffect.Change)
     @post
@@ -419,6 +427,7 @@ namespace RemitApi {
     @doc("Rename a folder, or dismiss a folder mutation that failed. `fullPath` records the rename target over the folder and everything under it; the folder keeps the path the mail server holds until the rename lands. A `fullPath` equal to the folder's current one is a dismissal: it clears a failed rename or delete and enqueues nothing. Refused with 400 for INBOX at either end, a name reserved for a system folder, and a name another folder already has; with 409 when a mutation is already in flight on the folder or on anything inside it.")
     @extension("x-amazon-apigateway-integration", APIGatewayIntegration)
     @extension("x-remit-scope", "mail:rules")
+    @toolName("rename_folder")
     @commandName("folders rename")
     @toolEffect(ToolEffect.Change)
     @patch(#{ implicitOptionality: true })
@@ -491,6 +500,7 @@ namespace RemitApi {
     @doc("List the caller's filters, whichever account they act on. Reading the list turns off a temporary filter whose time has passed.")
     @extension("x-amazon-apigateway-integration", APIGatewayIntegration)
     @extension("x-remit-scope", "mail:rules")
+    @commandName("filters list")
     @commandColumns("filterId", "name", "state")
     @get
     op listFilters(
@@ -508,6 +518,7 @@ namespace RemitApi {
     @doc("Create a filter for new mail, and run it over the mail that is in the inbox now. `organizeJobId` names the job that does the second part.")
     @extension("x-amazon-apigateway-integration", APIGatewayIntegration)
     @extension("x-remit-scope", "mail:rules")
+    @commandName("filters create")
     @toolEffect(ToolEffect.Destroy)
     @post
     op createFilter(@path accountId: UUID, @body input: CreateFilterInput):
@@ -524,6 +535,7 @@ namespace RemitApi {
     @doc("Get one filter. Reading it turns off a temporary filter whose time has passed.")
     @extension("x-amazon-apigateway-integration", APIGatewayIntegration)
     @extension("x-remit-scope", "mail:rules")
+    @commandName("filters get")
     @get
     op getFilter(@path accountId: UUID, @path filterId: UUID):
       | FilterResponse
@@ -533,6 +545,7 @@ namespace RemitApi {
     @doc("Change a filter, or turn it off or back on. Fields that are left out stay as they are. Mail that is already there stays where it is.")
     @extension("x-amazon-apigateway-integration", APIGatewayIntegration)
     @extension("x-remit-scope", "mail:rules")
+    @commandName("filters update")
     @toolEffect(ToolEffect.Change)
     @patch(#{ implicitOptionality: false })
     op updateFilter(
@@ -549,6 +562,7 @@ namespace RemitApi {
     @doc("Delete a filter. Mail it moved or labelled stays as it is.")
     @extension("x-amazon-apigateway-integration", APIGatewayIntegration)
     @extension("x-remit-scope", "mail:rules")
+    @commandName("filters delete")
     @toolEffect(ToolEffect.Destroy)
     @delete
     op deleteFilter(@path accountId: UUID, @path filterId: UUID):
@@ -567,6 +581,7 @@ namespace RemitApi {
     @doc("List the caller's labels, each with its folder in every account and the number of filters that use it. Labels belong to all accounts together.")
     @extension("x-amazon-apigateway-integration", APIGatewayIntegration)
     @extension("x-remit-scope", "mail:read")
+    @commandName("labels list")
     @commandColumns("labelId", "name", "color")
     @get
     op listLabels(
@@ -584,6 +599,7 @@ namespace RemitApi {
     @doc("Create a label. It works in every account of the caller, not only in the one in the address.")
     @extension("x-amazon-apigateway-integration", APIGatewayIntegration)
     @extension("x-remit-scope", "mail:rules")
+    @commandName("labels create")
     @toolEffect(ToolEffect.Change)
     @post
     op createLabel(@path accountId: UUID, @body input: CreateLabelInput):
@@ -598,6 +614,7 @@ namespace RemitApi {
     @doc("Get one label, with its folder in every account and the number of filters that use it.")
     @extension("x-amazon-apigateway-integration", APIGatewayIntegration)
     @extension("x-remit-scope", "mail:read")
+    @commandName("labels get")
     @get
     op getLabel(@path accountId: UUID, @path labelId: UUID):
       | LabelResponse
@@ -607,6 +624,7 @@ namespace RemitApi {
     @doc("Change the name or the color of a label.")
     @extension("x-amazon-apigateway-integration", APIGatewayIntegration)
     @extension("x-remit-scope", "mail:actions")
+    @commandName("labels update")
     @toolEffect(ToolEffect.Change)
     @patch(#{ implicitOptionality: true })
     op updateLabel(
@@ -668,6 +686,7 @@ namespace RemitApi {
     @doc("List the messages that a back-apply with the same input would move or label, and change nothing. The previewed set equals the set a job with the same input would apply to.")
     @extension("x-amazon-apigateway-integration", APIGatewayIntegration)
     @extension("x-remit-scope", "mail:read")
+    @commandName("organize preview")
     @toolEffect(ToolEffect.Read)
     @post
     @route("/preview")
@@ -700,6 +719,7 @@ namespace RemitApi {
     @doc("List the caller's calendar collections. Provisions the account config's default collection when it has none, so a first read never comes back empty and no client has to know how a calendar gets made.")
     @extension("x-amazon-apigateway-integration", APIGatewayIntegration)
     @extension("x-remit-scope", "calendar")
+    @commandName("calendars list")
     @commandColumns("calendarId", "displayName", "source")
     @get
     op listCalendars(): CalendarListResponse | UnauthorizedError;
@@ -707,6 +727,7 @@ namespace RemitApi {
     @doc("Create a calendar collection. Refused with 400 when `urlSegment` is empty or already taken in this account config — the segment is the collection's identity, so a second create under the same one would otherwise silently return the collection that already exists. With `subscriptionUrl` the feed is fetched first and a fetch that fails is refused with 400 `subscription_unreachable`, naming why and never the URL.")
     @extension("x-amazon-apigateway-integration", APIGatewayIntegration)
     @extension("x-remit-scope", "calendar")
+    @commandName("calendars create")
     @toolEffect(ToolEffect.Change)
     @post
     op createCalendar(@body input: CreateCalendarInput):
@@ -722,6 +743,9 @@ namespace RemitApi {
       whose `subscriptionEnabled` is on.
       """)
     @extension("x-amazon-apigateway-integration", APIGatewayIntegration)
+    @extension("x-remit-scope", "calendar")
+    @commandName("calendars refresh")
+    @toolEffect(ToolEffect.Change)
     @post
     @route("/refresh")
     op refreshCalendars(): RefreshCalendarsResponse | UnauthorizedError;
@@ -732,6 +756,7 @@ namespace RemitApi {
     @doc("Get one calendar, without its events.")
     @extension("x-amazon-apigateway-integration", APIGatewayIntegration)
     @extension("x-remit-scope", "calendar")
+    @commandName("calendars get")
     @get
     op getCalendar(@path calendarId: UUID):
       | CalendarResponse
@@ -741,6 +766,7 @@ namespace RemitApi {
     @doc("Update a calendar collection. `subscriptionEnabled` is refused with 400 `not_subscribed` on a collection that is neither `Subscribed` nor `Connected`. Turning it off stops the refresh and removes nothing.")
     @extension("x-amazon-apigateway-integration", APIGatewayIntegration)
     @extension("x-remit-scope", "calendar")
+    @commandName("calendars update")
     @toolEffect(ToolEffect.Change)
     @patch(#{ implicitOptionality: true })
     op updateCalendar(
@@ -751,6 +777,7 @@ namespace RemitApi {
     @doc("Delete a calendar collection and every event in it. Refused with 400 `connected_calendar` for a connected one, which is turned off instead, and with 400 for the account's default collection: it is the one place an accepted invitation or a first event can land, and an account with no calendar has nowhere to put an event.")
     @extension("x-amazon-apigateway-integration", APIGatewayIntegration)
     @extension("x-remit-scope", "calendar")
+    @commandName("calendars delete")
     @toolEffect(ToolEffect.Destroy)
     @delete
     op deleteCalendar(@path calendarId: UUID):
@@ -1025,6 +1052,9 @@ namespace RemitApi {
   namespace CalendarChangeOperations {
     @doc("List every change in a connected calendar that waits for the person. A change that only waits for the provider is on its event.")
     @extension("x-amazon-apigateway-integration", APIGatewayIntegration)
+    @extension("x-remit-scope", "calendar")
+    @commandName("events changes list")
+    @commandColumns("calendarObjectId", "start", "summary")
     @get
     op listOpenCalendarChanges(): OpenCalendarChangeList | UnauthorizedError;
   }
@@ -1033,6 +1063,9 @@ namespace RemitApi {
   namespace CalendarEventChangeOperations {
     @doc("Answer a change that waits for the person. `Mine` sends the person's version again, and `Theirs` drops it. Answers 204 when no event is left, and 409 `change_replaced` when the open change of the event is no longer the one in `changeId`.")
     @extension("x-amazon-apigateway-integration", APIGatewayIntegration)
+    @extension("x-remit-scope", "calendar")
+    @commandName("events changes resolve")
+    @toolEffect(ToolEffect.Destroy)
     @post
     op resolveCalendarChange(
       @path calendarObjectId: UUID,
@@ -1121,6 +1154,7 @@ namespace RemitApi {
     @doc("Count what the classifier and the spam service decided for mail that arrived on or after `since`, and how often the reader corrected it. Refused with 400 when `since` is not an ISO 8601 date-time with zone offset.")
     @extension("x-amazon-apigateway-integration", APIGatewayIntegration)
     @extension("x-remit-scope", "mail:read")
+    @toolName("classifier_stats")
     @commandName("spam stats")
     @get
     op getClassificationStats(
@@ -1307,6 +1341,7 @@ namespace RemitApi {
     @doc("Add a mail account.")
     @extension("x-amazon-apigateway-integration", APIGatewayIntegration)
     @extension("x-remit-scope", "account")
+    @commandName("accounts create")
     @toolEffect(ToolEffect.Change)
     @post
     op createAccount(@body input: CreateAccountInput):
@@ -1318,6 +1353,7 @@ namespace RemitApi {
     @doc("Test IMAP/SMTP connection without saving.")
     @extension("x-amazon-apigateway-integration", APIGatewayIntegration)
     @extension("x-remit-scope", "account")
+    @commandName("accounts test-connection")
     @toolEffect(ToolEffect.Read)
     @post
     @route("/test-connection")
@@ -1405,6 +1441,8 @@ namespace RemitApi {
   namespace OAuthOperations {
     @doc("Start a sign-in with a provider: for a new account, for adding a service, or for signing in again. Answers 404 for a provider this instance has no client for, and 400 `service_not_offered` for a service the operator's client doesn't offer.")
     @extension("x-amazon-apigateway-integration", APIGatewayIntegration)
+    @extension("x-remit-scope", "account")
+    @notTool("Signing in at a provider proves who you are, so it stays on the screen.")
     @post
     @route("/start")
     op oauthStart(@path provider: String64, @body input: OAuthStartRequest):
@@ -1418,6 +1456,8 @@ namespace RemitApi {
     // a provider goes into that list together with its handler.
     @doc("Where the provider sends the browser back. It goes on to the account settings with `connected` or `oauthError` in the query. Unauthenticated on purpose: the browser arrives without a session token, and the signed `state` is what protects it.")
     @extension("x-amazon-apigateway-integration", APIGatewayIntegration)
+    @extension("x-remit-scope", "account")
+    @notTool("The provider sends the browser here after signing in. Nobody calls it.")
     @useAuth(NoAuth)
     @get
     @route("/callback")
@@ -1442,6 +1482,9 @@ namespace RemitApi {
   namespace AccountSignInOperations {
     @doc("Take the sign-in off an account whose mail uses an app password. Its connected calendars go from here, and nothing changes at the provider. Answers 400 `mail_needs_sign_in` when the mail itself uses the sign-in: then removing the account is the way.")
     @extension("x-amazon-apigateway-integration", APIGatewayIntegration)
+    @extension("x-remit-scope", "account")
+    @commandName("accounts remove-sign-in")
+    @toolEffect(ToolEffect.Destroy)
     @delete
     op disconnectSignIn(@path accountId: UUID):
       | AccountResponse
@@ -1455,6 +1498,7 @@ namespace RemitApi {
     @doc("Update an existing account.")
     @extension("x-amazon-apigateway-integration", APIGatewayIntegration)
     @extension("x-remit-scope", "account")
+    @commandName("accounts update")
     @toolEffect(ToolEffect.Change)
     @patch(#{ implicitOptionality: true })
     op updateAccount(@path accountId: UUID, @body input: UpdateAccountInput):
@@ -1466,6 +1510,7 @@ namespace RemitApi {
     @doc("Delete an account and all associated data.")
     @extension("x-amazon-apigateway-integration", APIGatewayIntegration)
     @extension("x-remit-scope", "account")
+    @commandName("accounts delete")
     @toolEffect(ToolEffect.Destroy)
     @delete
     op deleteAccount(@path accountId: UUID):
@@ -1490,6 +1535,7 @@ namespace RemitApi {
       """)
     @extension("x-amazon-apigateway-integration", APIGatewayIntegration)
     @extension("x-remit-scope", "mail:read")
+    @toolName("get_thread")
     @commandName("thread")
     @commandColumns("messageId", "sentDate", "fromEmail", "subject")
     @get
@@ -1542,6 +1588,7 @@ namespace RemitApi {
       """)
     @extension("x-amazon-apigateway-integration", APIGatewayIntegration)
     @extension("x-remit-scope", "mail:read")
+    @toolName("list_threads")
     @commandName("inbox")
     @commandColumns("threadId", "messageId", "sentDate", "fromEmail", "subject")
     @get
@@ -1623,6 +1670,7 @@ namespace RemitApi {
     @doc("List the messages in one folder, newest first. Pass `order=asc` for the oldest first.")
     @extension("x-amazon-apigateway-integration", APIGatewayIntegration)
     @extension("x-remit-scope", "mail:read")
+    @toolName("list_folder_threads")
     @commandName("folders messages")
     @commandColumns("threadId", "messageId", "sentDate", "fromEmail", "subject")
     @get
@@ -1723,6 +1771,7 @@ namespace RemitApi {
     @doc("List the drafts of all accounts, and the mail that is waiting, sent or failed.")
     @extension("x-amazon-apigateway-integration", APIGatewayIntegration)
     @extension("x-remit-scope", "mail:read")
+    @commandName("outbox list")
     @commandColumns("outboxMessageId", "status", "toAddresses", "subject")
     @get
     op listOutboxMessages(
@@ -1737,6 +1786,7 @@ namespace RemitApi {
     @doc("Get one draft, or one mail that is waiting, sent or failed.")
     @extension("x-amazon-apigateway-integration", APIGatewayIntegration)
     @extension("x-remit-scope", "mail:read")
+    @commandName("outbox get")
     @get
     op getOutboxMessage(@path outboxMessageId: UUID):
       | OutboxMessageResponse
@@ -1773,6 +1823,7 @@ namespace RemitApi {
     @doc("Send a draft, or try a failed one again. A draft on an account whose syncedServices leave out Mail is refused with 400 `mail_sync_off`, and stays a draft.")
     @extension("x-amazon-apigateway-integration", APIGatewayIntegration)
     @extension("x-remit-scope", "mail:send")
+    @commandName("outbox send")
     @toolEffect(ToolEffect.Destroy)
     @post
     @route("/send")
@@ -1821,6 +1872,7 @@ namespace RemitApi {
     @doc("Confirm that the file for an attachment is uploaded, by checking what storage holds.")
     @extension("x-amazon-apigateway-integration", APIGatewayIntegration)
     @extension("x-remit-scope", "mail:send")
+    @commandName("attachments complete")
     @toolEffect(ToolEffect.Change)
     @post
     @route("/complete")
@@ -1877,6 +1929,7 @@ namespace RemitApi {
     @doc("Get one message, with its headers, flags, labels, text and the parts it is made of. Marks nothing as read.")
     @extension("x-amazon-apigateway-integration", APIGatewayIntegration)
     @extension("x-remit-scope", "mail:read")
+    @toolName("get_message")
     @commandName("messages get")
     @get
     op describeMessage(@path messageId: UUID):
@@ -1986,6 +2039,7 @@ namespace RemitApi {
     @doc("Move messages to Trash, or erase them when `permanent` is true.")
     @extension("x-amazon-apigateway-integration", APIGatewayIntegration)
     @extension("x-remit-scope", "mail:actions")
+    @commandName("messages delete")
     @toolEffect(ToolEffect.Destroy)
     @post
     @route("/delete")
@@ -1999,6 +2053,7 @@ namespace RemitApi {
     @doc("Move messages to another folder. Answers once the moves are recorded; the mail server confirms them later.")
     @extension("x-amazon-apigateway-integration", APIGatewayIntegration)
     @extension("x-remit-scope", "mail:rules")
+    @commandName("messages move")
     @toolEffect(ToolEffect.Change)
     @post
     @route("/move")

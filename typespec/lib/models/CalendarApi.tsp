@@ -72,6 +72,7 @@ model RefreshCalendarsResponse {
   @statusCode statusCode: 202;
 
   @doc("When it was asked, in Unix milliseconds. A subscribed collection has been read for this call once its `subscriptionCheckedAt` is at or past it, and holds new events only if its `syncSequence` went up.")
+  @unixTime("milliseconds")
   requestedAt: int64;
 }
 
