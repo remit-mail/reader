@@ -610,6 +610,20 @@ describe("an answer that isn't a yes", () => {
 		written(await save(seen, { summary: "Mine" }, ["Summary"]));
 	});
 
+	it("settles nothing when only the check of the calendar gets a page", async (t) => {
+		const { add, read, remove } = await signedIn();
+		const seen = await read(await add(LUNCH));
+		const answers = [
+			Response.json(
+				{ error: { errors: [{ reason: "notFound" }] } },
+				{ status: 404 },
+			),
+			new Response("<html>", { status: 404 }),
+		];
+		t.mock.method(globalThis, "fetch", async () => answers.shift());
+		await assert.rejects(remove(seen), { status: 404, reason: "" });
+	});
+
 	it("settles nothing as the page of a server on the way", async (t) => {
 		const { add, read, save, remove } = await signedIn();
 		const seen = await read(await add(LUNCH));

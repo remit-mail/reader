@@ -237,7 +237,9 @@ const eventIsGone = (
 	}).then(
 		() => true,
 		(error: unknown) => {
-			if (error instanceof GoogleError && error.status === 404) return false;
+			if (error instanceof GoogleError && error.reason === "notFound") {
+				return false;
+			}
 			throw error;
 		},
 	);
