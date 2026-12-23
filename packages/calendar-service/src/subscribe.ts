@@ -13,9 +13,10 @@ import { CALENDAR_WORK, CalendarWork } from "./work.js";
 
 export const CALENDAR_SUBSCRIPTION_TIMEOUT_MS = 30_000;
 
+/** The largest feed that is stored, unless the host says otherwise. */
 export const CALENDAR_SUBSCRIPTION_MAX_BYTES = 10 * 1024 * 1024;
-/** The events of a feed once it is cut, each with the time zones it names. */
-const SPLIT_MAX_LENGTH = 10 * CALENDAR_SUBSCRIPTION_MAX_BYTES;
+/** How much longer a feed may get once it is cut, each event with the time zones it names. */
+const SPLIT_GROWTH = 10;
 
 const SUBSCRIPTION_ERROR_MAX_LENGTH = 512;
 
@@ -44,11 +45,18 @@ export interface CalendarFeedResource {
 export interface CalendarFeedSplit {
 	resources: CalendarFeedResource[];
 	unreadable: number;
+	/** The names of those unreadable events that carry a UID. */
+	unreadableNames: string[];
 }
 
 export interface CalendarFeedWrite {
-	/** The subscription was paused, removed or replaced while its feed was being read, so nothing was written. */
+	/**
+	 * The subscription was paused, removed or replaced while its feed was being
+	 * read, so the rest was not written.
+	 */
 	paused: boolean;
+	/** Something else was stored since the feed was read, so the rest was not written. */
+	overtaken: boolean;
 	written: number;
 	unchanged: number;
 	removed: number;
@@ -63,6 +71,8 @@ export type CalendarSubscriptionTarget = Pick<
 	| "urlSegment"
 	| "createdAt"
 	| "subscriptionUrl"
+	| "syncSequence"
+	| "subscriptionFetchedAt"
 >;
 
 export type CalendarSubscriptionRefresh =
@@ -130,6 +140,7 @@ const unreachableReason = (error: unknown): string => {
 export const fetchCalendarFeed = async (
 	url: string,
 	fetcher: CalendarFeedFetcher = fetch,
+	maxBytes: number = CALENDAR_SUBSCRIPTION_MAX_BYTES,
 ): Promise<CalendarFeedFetch> => {
 	const response = await fetcher(url, {
 		headers: { accept: "text/calendar, */*;q=0.5" },
@@ -149,20 +160,21 @@ export const fetchCalendarFeed = async (
 	}
 
 	const declared = Number(response.value.headers.get("content-length") ?? "0");
-	if (declared > CALENDAR_SUBSCRIPTION_MAX_BYTES) {
+	if (declared > maxBytes) {
 		await response.value.body?.cancel();
-		return { ok: false, reason: TOO_LARGE };
+		return { ok: false, reason: tooLarge(maxBytes) };
 	}
 
 	const { body } = response.value;
 	if (!body) return { ok: true, value: "" };
-	return readCapped(body).then(
+	return readCapped(body, maxBytes).then(
 		(read) => read,
 		(error: unknown) => ({ ok: false, reason: unreachableReason(error) }),
 	);
 };
 
-const TOO_LARGE = "the feed is larger than 10 MB";
+const tooLarge = (maxBytes: number): string =>
+	`the feed is larger than ${Number((maxBytes / (1024 * 1024)).toFixed(1))} MB`;
 const TOO_MUCH_WORK = "the events in the feed take too long to work out";
 
 /**
@@ -172,6 +184,7 @@ const TOO_MUCH_WORK = "the events in the feed take too long to work out";
  */
 const readCapped = async (
 	body: ReadableStream<Uint8Array>,
+	maxBytes: number,
 ): Promise<CalendarFeedFetch> => {
 	const reader = body.getReader();
 	const decoder = new TextDecoder();
@@ -181,9 +194,9 @@ const readCapped = async (
 		const { done, value } = await reader.read();
 		if (done) break;
 		received += value.byteLength;
-		if (received > CALENDAR_SUBSCRIPTION_MAX_BYTES) {
+		if (received > maxBytes) {
 			await reader.cancel();
-			return { ok: false, reason: TOO_LARGE };
+			return { ok: false, reason: tooLarge(maxBytes) };
 		}
 		text += decoder.decode(value, { stream: true });
 	}
@@ -225,6 +238,7 @@ const zonesReferencedBy = (events: ICAL.Component[]): Set<string> => {
  */
 export const splitCalendarFeed = async (
 	icalData: string,
+	maxBytes: number = CALENDAR_SUBSCRIPTION_MAX_BYTES,
 ): Promise<CalendarResult<CalendarFeedSplit>> => {
 	const read = await readCalendarComponent(icalData);
 	if (!read.ok) return read;
@@ -252,10 +266,16 @@ export const splitCalendarFeed = async (
 	}
 	const byUid = new Map<string, ICAL.Component[]>();
 	let unreadable = 0;
+	const unreadableNames: string[] = [];
 	for (const event of feed.getAllSubcomponents("vevent")) {
 		const uid = event.getFirstPropertyValue("uid");
-		if (typeof uid !== "string" || uid === "" || nestsTooDeep(event)) {
+		if (typeof uid !== "string" || uid === "") {
 			unreadable += 1;
+			continue;
+		}
+		if (nestsTooDeep(event)) {
+			unreadable += 1;
+			unreadableNames.push(resourceNameOf(uid));
 			continue;
 		}
 		const sameUid = byUid.get(uid);
@@ -283,13 +303,13 @@ export const splitCalendarFeed = async (
 			"END:VCALENDAR",
 		].join("\r\n");
 		size += icalData.length;
-		if (size > SPLIT_MAX_LENGTH) {
-			return calendarFailure("MalformedIcalendar", TOO_LARGE);
+		if (size > SPLIT_GROWTH * maxBytes) {
+			return calendarFailure("MalformedIcalendar", tooLarge(maxBytes));
 		}
 		resources.push({ uid, resourceName: resourceNameOf(uid), icalData });
 	}
 
-	return { ok: true, value: { resources, unreadable } };
+	return { ok: true, value: { resources, unreadable, unreadableNames } };
 };
 
 const feedErrorOf = (write: CalendarFeedWrite): string =>
@@ -302,7 +322,7 @@ const feedErrorOf = (write: CalendarFeedWrite): string =>
  * since. The feed address is compared here and not in the commit: it is a
  * password, so it stays out of the query.
  */
-const findCurrent = async (
+const findSubscription = async (
 	store: ICalendarStore,
 	target: CalendarSubscriptionTarget,
 ): Promise<CalendarCollectionItem | null> => {
@@ -317,31 +337,118 @@ const findCurrent = async (
 		: null;
 };
 
-/** Commits what a fetch brought, or nothing when its subscription changed since. */
-const commitForSubscription = async (
+/** Whether nothing was stored in the collection since the target was read. */
+const isAsRead = (
+	collection: CalendarCollectionItem,
+	target: CalendarSubscriptionTarget,
+): boolean =>
+	collection.syncSequence === target.syncSequence &&
+	collection.subscriptionFetchedAt === target.subscriptionFetchedAt;
+
+/**
+ * Commits what a fetch brought, or rejects when the subscription or what it
+ * holds changed since it was read.
+ */
+const commitForSubscription = (
 	store: ICalendarStore,
-	{ accountConfigId, calendarId, createdAt }: CalendarSubscriptionTarget,
+	{
+		accountConfigId,
+		calendarId,
+		createdAt,
+		syncSequence,
+		subscriptionFetchedAt,
+	}: CalendarSubscriptionTarget,
 	writes: readonly CalendarWrite[],
-	patch: UpdateCalendarCollectionInput,
-): Promise<void> => {
-	await store.commit([
-		{ kind: "RequireSubscription", accountConfigId, calendarId, createdAt },
+	patch?: UpdateCalendarCollectionInput,
+): Promise<unknown> =>
+	store.commit([
+		{
+			kind: "RequireSubscription",
+			accountConfigId,
+			calendarId,
+			createdAt,
+			syncSequence,
+			subscriptionFetchedAt,
+		},
 		...writes,
-		{ kind: "UpdateCollection", accountConfigId, calendarId, patch },
+		...(patch
+			? [
+					{
+						kind: "UpdateCollection",
+						accountConfigId,
+						calendarId,
+						patch,
+					} as const,
+				]
+			: []),
 	]);
+
+/** What one commit holds, in about the characters its writes take. */
+const PART_SIZE = 1_000_000;
+const WRITE_SIZE = 1_000;
+const OCCURRENCE_SIZE = 100;
+
+const sizeOf = (write: CalendarWrite): number =>
+	write.kind === "PutObject"
+		? WRITE_SIZE +
+			write.object.icalData.length +
+			write.occurrences.length * OCCURRENCE_SIZE
+		: WRITE_SIZE;
+
+interface CalendarFeedChanges {
+	/** New in the feed, or not as they are stored. */
+	changed: CalendarFeedResource[];
+	/** The stored objects the feed no longer has. */
+	gone: string[];
+}
+
+const compareWithStored = async (
+	store: ICalendarStore,
+	calendarId: string,
+	split: CalendarFeedSplit,
+): Promise<CalendarFeedChanges> => {
+	const stored = await store.repos.calendarObject.listByCalendar(calendarId);
+	const storedByName = new Map(
+		stored.map((object) => [object.resourceName, object.icalData]),
+	);
+	const inFeed = new Set([
+		...split.resources.map(({ resourceName }) => resourceName),
+		...split.unreadableNames,
+	]);
+	return {
+		changed: split.resources.filter(({ resourceName, icalData }) => {
+			const before = storedByName.get(resourceName);
+			return (
+				before === undefined || comparable(before) !== comparable(icalData)
+			);
+		}),
+		gone: stored
+			.filter(({ resourceName }) => !inFeed.has(resourceName))
+			.map(({ calendarObjectId }) => calendarObjectId),
+	};
 };
 
 /**
- * Makes a subscribed collection hold what the feed holds, in one commit.
+ * Makes a subscribed collection hold what the feed holds.
  *
  * Every resource goes through `prepareCalendarObject`, the one write path, so
  * a subscribed event is stored, projected and expanded the way any other event
  * is. A resource whose bytes have not changed is left alone, and one the feed
  * no longer carries is removed. A resource the write path refuses is counted
- * and recorded on the collection rather than failing the whole refresh.
+ * and recorded on the collection rather than failing the whole refresh; the
+ * version that is stored stays.
  *
- * Repeating a refresh converges: a resource is keyed by its name, so a second
- * run over the same feed finds every resource unchanged.
+ * The writes go in parts. A refresh that stops between two of them has lost
+ * nothing: what the feed no longer carries is removed last, only the last part
+ * says that the calendar was checked, and the next run finds the finished parts
+ * unchanged. Each part requires that nothing else was stored since the
+ * collection was read before the fetch, so events that were read earlier never
+ * replace later ones.
+ *
+ * A feed whose events ask for more work than one refresh may spend keeps the
+ * events that were worked out and says so on the collection. The next refresh
+ * finds those unchanged and goes on after them. A refused event is not stored,
+ * so it asks for its work again at every refresh.
  */
 export const writeCalendarFeed = async (
 	store: ICalendarStore,
@@ -349,94 +456,112 @@ export const writeCalendarFeed = async (
 	split: CalendarFeedSplit,
 	now: number,
 ): Promise<CalendarFeedWrite> => {
-	const current = await findCurrent(store, target);
-	if (!current) {
-		return { paused: true, written: 0, unchanged: 0, removed: 0, skipped: 0 };
-	}
-	const stored = await store.repos.calendarObject.listByCalendar(
-		target.calendarId,
-	);
-	const storedByName = new Map(
-		stored.map((object) => [object.resourceName, object]),
-	);
-	const kept = new Set<string>();
-	const writes: CalendarWrite[] = [];
 	const write: CalendarFeedWrite = {
 		paused: false,
+		overtaken: false,
 		written: 0,
 		unchanged: 0,
 		removed: 0,
-		skipped: split.unreadable,
+		skipped: 0,
+	};
+	const current = await findSubscription(store, target);
+	if (!current) return { ...write, paused: true };
+
+	const { accountConfigId, calendarId } = target;
+	const { changed, gone } = await compareWithStored(store, calendarId, split);
+	// Another read may have stored these very events already. Then this one has
+	// nothing to replace, and only says that the calendar was checked.
+	const nothingToStore = changed.length === 0 && gone.length === 0;
+	if (!nothingToStore && !isAsRead(current, target)) {
+		return { ...write, overtaken: true };
+	}
+
+	write.unchanged = split.resources.length - changed.length;
+	write.skipped = split.unreadable;
+	let expected: CalendarSubscriptionTarget = current;
+	let part: CalendarWrite[] = [];
+	let size = 0;
+	const commitPart = async (
+		patch?: UpdateCalendarCollectionInput,
+	): Promise<boolean> => {
+		const found = await findSubscription(store, expected);
+		write.paused = found === null;
+		write.overtaken = found !== null && !isAsRead(found, expected);
+		if (write.paused || write.overtaken) return false;
+		await commitForSubscription(store, expected, part, patch);
+		// Every put and every delete raises it by one.
+		const syncSequence = expected.syncSequence + part.length;
+		expected = { ...expected, syncSequence };
+		part = [];
+		size = 0;
+		return true;
+	};
+	const add = async (next: CalendarWrite): Promise<boolean> => {
+		const fits = part.length === 0 || size + sizeOf(next) <= PART_SIZE;
+		if (!fits && !(await commitPart())) return false;
+		part.push(next);
+		size += sizeOf(next);
+		return true;
 	};
 
 	const work = new CalendarWork(CALENDAR_WORK);
-	for (const resource of split.resources) {
-		const existing = storedByName.get(resource.resourceName);
-		if (
-			existing &&
-			comparable(existing.icalData) === comparable(resource.icalData)
-		) {
-			kept.add(resource.resourceName);
-			write.unchanged += 1;
-			continue;
-		}
+	for (const resource of changed) {
 		const put = await prepareCalendarObject(
 			current,
 			{
-				accountConfigId: target.accountConfigId,
-				calendarId: target.calendarId,
+				accountConfigId,
+				calendarId,
 				resourceName: resource.resourceName,
 				icalData: resource.icalData,
 			},
 			new CalendarWork(undefined, work),
 		);
-		if (work.isSpent) {
-			await recordCalendarFeedFailure(store, target, TOO_MUCH_WORK, now);
-			return {
-				paused: false,
-				written: 0,
-				unchanged: 0,
-				removed: 0,
-				skipped: 0,
-			};
-		}
+		if (work.isSpent) break;
 		if (!put.ok) {
 			write.skipped += 1;
 			continue;
 		}
-		writes.push(put.value);
-		kept.add(resource.resourceName);
+		if (!(await add(put.value))) return write;
 		write.written += 1;
 	}
-
-	for (const object of stored) {
-		if (kept.has(object.resourceName)) continue;
-		writes.push(
-			deleteCalendarObjectWrite({
-				accountConfigId: target.accountConfigId,
-				calendarId: target.calendarId,
-				calendarObjectId: object.calendarObjectId,
-			}),
-		);
+	for (const calendarObjectId of gone) {
+		const removal = deleteCalendarObjectWrite({
+			accountConfigId,
+			calendarId,
+			calendarObjectId,
+		});
+		if (!(await add(removal))) return write;
 		write.removed += 1;
 	}
-
-	await commitForSubscription(store, target, writes, {
-		subscriptionCheckedAt: now,
-		subscriptionFetchedAt: now,
-		subscriptionError: truncate(feedErrorOf(write)),
+	// Never back to before a later read that stored these very events.
+	const checkedAt = Math.max(now, current.subscriptionFetchedAt);
+	await commitPart({
+		subscriptionCheckedAt: checkedAt,
+		...(work.isSpent
+			? { subscriptionError: TOO_MUCH_WORK }
+			: {
+					subscriptionFetchedAt: checkedAt,
+					subscriptionError: truncate(feedErrorOf(write)),
+				}),
 	});
 	return write;
 };
 
-/** Records a refresh that stored nothing, and why. Every stored event stays. */
+const OVERTAKEN = "the calendar was stored by another read in the meantime";
+
+/**
+ * Records a refresh that stored nothing, and why. Every stored event stays. It
+ * rejects when something was stored since, because the reason may be outdated.
+ */
 export const recordCalendarFeedFailure = async (
 	store: ICalendarStore,
 	target: CalendarSubscriptionTarget,
 	reason: string,
 	now: number,
 ): Promise<void> => {
-	if (!(await findCurrent(store, target))) return;
+	const current = await findSubscription(store, target);
+	if (!current) return;
+	if (!isAsRead(current, target)) throw new Error(OVERTAKEN);
 	await commitForSubscription(store, target, [], {
 		subscriptionCheckedAt: now,
 		subscriptionError: truncate(reason),
@@ -447,12 +572,13 @@ export const recordCalendarFeedFailure = async (
 export const readCalendarFeed = async (
 	url: string,
 	fetcher: CalendarFeedFetcher = fetch,
+	maxBytes?: number,
 ): Promise<
 	{ ok: true; value: CalendarFeedSplit } | { ok: false; reason: string }
 > => {
-	const fetched = await fetchCalendarFeed(url, fetcher);
+	const fetched = await fetchCalendarFeed(url, fetcher, maxBytes);
 	if (!fetched.ok) return fetched;
-	const split = await splitCalendarFeed(fetched.value);
+	const split = await splitCalendarFeed(fetched.value, maxBytes);
 	// The parser's message quotes what the feed answered, and a page can name its
 	// own address, so none of it goes into the reason.
 	if (!split.ok) return { ok: false, reason: "the feed is not a calendar" };
@@ -461,20 +587,28 @@ export const readCalendarFeed = async (
 
 /**
  * One refresh of one subscription. A feed that cannot be read
- * records its reason on the collection and removes nothing.
+ * records its reason on the collection and removes nothing. It rejects when
+ * another read stored something in the meantime: whoever asked for this one may
+ * have asked later than for the other, so it has to run again.
  */
 export const refreshCalendarSubscription = async (
 	store: ICalendarStore,
 	collection: CalendarCollectionItem,
 	now: number,
 	fetcher: CalendarFeedFetcher = fetch,
+	maxBytes?: number,
 ): Promise<CalendarSubscriptionRefresh> => {
-	const feed = await readCalendarFeed(collection.subscriptionUrl, fetcher);
+	const feed = await readCalendarFeed(
+		collection.subscriptionUrl,
+		fetcher,
+		maxBytes,
+	);
 	if (!feed.ok) {
 		await recordCalendarFeedFailure(store, collection, feed.reason, now);
 		return feed;
 	}
 	const write = await writeCalendarFeed(store, collection, feed.value, now);
+	if (write.overtaken) throw new Error(OVERTAKEN);
 	return { ok: true, value: write };
 };
 
