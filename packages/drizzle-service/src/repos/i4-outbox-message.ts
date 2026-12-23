@@ -8,7 +8,7 @@ import type {
 } from "@remit/data-ports";
 import { decodeToken } from "@remit/data-ports/continuation-token";
 import { base36uuid } from "@remit/data-ports/id";
-import { and, desc, eq, lt, or } from "drizzle-orm";
+import { and, desc, eq, lt, or, type SQL } from "drizzle-orm";
 import type { WriteBatch } from "../batch.js";
 import type { RepositoryDb } from "../db.js";
 import { ForbiddenError, NotFoundError } from "../error.js";
@@ -173,12 +173,18 @@ export class OutboxMessageRepo implements IOutboxMessageRepository {
 		outboxMessageId: string,
 		expected: OutboxMessageItem["status"],
 		input: UpdateOutboxMessageInput,
+		accountId?: string,
 	): Promise<OutboxMessageItem | null> {
 		const [row] = await this.applyUpdate(
 			accountConfigId,
 			outboxMessageId,
 			input,
-			expected,
+			and(
+				eq(outboxMessageTable.status, expected),
+				accountId === undefined
+					? undefined
+					: eq(outboxMessageTable.accountId, accountId),
+			),
 		);
 		// No row means the status moved or the row went away — both say another
 		// writer got there first, which is the caller's answer rather than an
@@ -190,12 +196,17 @@ export class OutboxMessageRepo implements IOutboxMessageRepository {
 		accountConfigId: string,
 		outboxMessageId: string,
 		input: UpdateOutboxMessageInput,
-		expected?: OutboxMessageItem["status"],
+		expected?: SQL,
 	): Promise<(typeof outboxMessageTable.$inferSelect)[]> {
 		const now = Date.now();
 		const updates: Partial<typeof outboxMessageTable.$inferInsert> = {
 			updatedAt: now,
 		};
+		if (input.accountId !== undefined) updates.accountId = input.accountId;
+		if (input.fromAddress !== undefined)
+			updates.fromAddress = input.fromAddress;
+		if (input.messageIdValue !== undefined)
+			updates.messageIdValue = input.messageIdValue;
 		if (input.status !== undefined) updates.status = input.status;
 		if (input.lastError !== undefined) updates.lastError = input.lastError;
 		if (input.lastSmtpCode !== undefined)
@@ -224,9 +235,7 @@ export class OutboxMessageRepo implements IOutboxMessageRepository {
 				and(
 					eq(outboxMessageTable.accountConfigId, accountConfigId),
 					eq(outboxMessageTable.outboxMessageId, outboxMessageId),
-					expected === undefined
-						? undefined
-						: eq(outboxMessageTable.status, expected),
+					expected,
 				),
 			)
 			.returning();

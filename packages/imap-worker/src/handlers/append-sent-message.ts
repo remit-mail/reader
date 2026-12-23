@@ -71,6 +71,13 @@ export const handleAppendSentMessage = async (
 		);
 		return;
 	}
+	if (outbox.accountId !== accountId) {
+		log.info(
+			{ outboxMessageId, accountId },
+			"Message was sent again from another account, which files its own copy",
+		);
+		return;
+	}
 	if (outbox.status !== OutboxMessageStatus.sent) {
 		log.info(
 			{ outboxMessageId, status: outbox.status },

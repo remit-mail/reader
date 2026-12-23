@@ -567,7 +567,7 @@ describe("removing and discarding", () => {
 		if (kept.outcome !== "Minted" || dropped.outcome !== "Minted") return;
 		await uploadFor(storage, dropped.reservation.outboxAttachmentId, 8);
 
-		await service.retainOnly(ACCOUNT_CONFIG_ID, ACCOUNT_ID, draftId, [
+		await service.retainOnly(ACCOUNT_CONFIG_ID, draftId, [
 			kept.reservation.outboxAttachmentId,
 		]);
 
@@ -621,7 +621,7 @@ describe("retainOnly, which is what attachmentIds drives", () => {
 		const { service } = await build(OutboxMessageStatus.draft, () => now);
 		const [keep, drop] = await mintTwo(service);
 		now += UPLOAD_URL_TTL_SECONDS - 1;
-		await service.retainOnly(ACCOUNT_CONFIG_ID, ACCOUNT_ID, draftId, [
+		await service.retainOnly(ACCOUNT_CONFIG_ID, draftId, [
 			keep.outboxAttachmentId,
 		]);
 		assert.equal(
@@ -642,7 +642,7 @@ describe("retainOnly, which is what attachmentIds drives", () => {
 		await uploadFor(storage, keep.outboxAttachmentId, 8);
 		await uploadFor(storage, drop.outboxAttachmentId, 8);
 
-		await service.retainOnly(ACCOUNT_CONFIG_ID, ACCOUNT_ID, draftId, [
+		await service.retainOnly(ACCOUNT_CONFIG_ID, draftId, [
 			keep.outboxAttachmentId,
 		]);
 
@@ -671,7 +671,7 @@ describe("retainOnly, which is what attachmentIds drives", () => {
 		const [first] = await mintTwo(service);
 		await uploadFor(storage, first.outboxAttachmentId, 8);
 
-		await service.retainOnly(ACCOUNT_CONFIG_ID, ACCOUNT_ID, draftId, []);
+		await service.retainOnly(ACCOUNT_CONFIG_ID, draftId, []);
 
 		assert.equal((await rows()).length, 0);
 		assert.deepEqual(
@@ -688,7 +688,7 @@ describe("retainOnly, which is what attachmentIds drives", () => {
 		const { service } = await build();
 		const [first, second] = await mintTwo(service);
 
-		await service.retainOnly(ACCOUNT_CONFIG_ID, ACCOUNT_ID, draftId, [
+		await service.retainOnly(ACCOUNT_CONFIG_ID, draftId, [
 			first.outboxAttachmentId,
 			second.outboxAttachmentId,
 		]);
@@ -700,7 +700,7 @@ describe("retainOnly, which is what attachmentIds drives", () => {
 		const { service } = await build();
 		const [first, second] = await mintTwo(service);
 
-		await service.retainOnly(ACCOUNT_CONFIG_ID, ACCOUNT_ID, draftId, [
+		await service.retainOnly(ACCOUNT_CONFIG_ID, draftId, [
 			first.outboxAttachmentId,
 			second.outboxAttachmentId,
 			"never-existed",

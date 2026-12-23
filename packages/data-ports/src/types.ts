@@ -724,6 +724,9 @@ export type CreateOutboxMessageInput = Omit<
 export type UpdateOutboxMessageInput = Partial<
 	Pick<
 		OutboxMessageItem,
+		| "accountId"
+		| "fromAddress"
+		| "messageIdValue"
 		| "status"
 		| "lastError"
 		| "lastSmtpCode"

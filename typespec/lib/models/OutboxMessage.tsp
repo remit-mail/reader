@@ -237,6 +237,9 @@ model CreateMessageDraftInput {
 
 @doc("Input for updating a draft outbox message")
 model UpdateOutboxMessageInput {
+  @doc("The account to send from. Absent: the account the message already has. A calendar message is refused with 409 when this names another account.")
+  accountId?: UUID;
+
   @doc("The files this draft keeps. Anything left out is removed with its bytes.")
   attachmentIds?: UUID[];
 

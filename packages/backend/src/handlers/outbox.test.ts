@@ -101,6 +101,7 @@ const installClient = async (
 		outboxQueue: new OutboxQueueService({
 			outboxMessageService: outboxMessage,
 			outboxAttachmentService,
+			outboxSchedulingPartService: attachmentStore.outboxSchedulingPart,
 			accountService: accountRepository,
 			queue,
 		}),

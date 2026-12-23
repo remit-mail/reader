@@ -71,6 +71,13 @@ export interface IOutboxAttachmentRepository {
 		cap: OutboxAttachmentCap,
 	): Promise<OutboxAttachmentItem | null>;
 
+	/** Record that an attachment's bytes are now read under `accountId`. */
+	moveToAccount(
+		accountConfigId: string,
+		outboxAttachmentId: string,
+		to: Pick<OutboxAttachmentItem, "accountId" | "storageKey">,
+	): Promise<OutboxAttachmentItem>;
+
 	/** Drop specific attachments from a draft. */
 	deleteMany(
 		accountConfigId: string,

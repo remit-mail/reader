@@ -48,6 +48,7 @@ const queue = () =>
 			outboxAttachmentService: store.outboxAttachment,
 			storage: store.storage(),
 		}),
+		outboxSchedulingPartService: store.outboxSchedulingPart,
 		accountService: store.account,
 		queue: capture,
 	});

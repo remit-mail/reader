@@ -102,7 +102,9 @@ const createHarness = (
 				const held = unfinishedChecks === 1 ? attachments : lateAttachments;
 				return held.find((item) => item.state !== "Stored");
 			},
+			moveAllToAccount: async () => {},
 		} as unknown as OutboxAttachmentService,
+		outboxSchedulingPartService: { find: async () => null },
 		accountService: {
 			get: async () => ({ syncedServices }),
 		} as unknown as IAccountRepository,

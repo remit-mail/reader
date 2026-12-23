@@ -79,12 +79,15 @@ export interface IOutboxMessageRepository {
 	 * status the worker has already reached. `null` is the caller's to read —
 	 * a conflict for an action the user asked for, and nothing to do for a
 	 * settle that has been overtaken.
+	 *
+	 * With `accountId`, the row must also still be sent from that account.
 	 */
 	updateIfStatus(
 		accountConfigId: string,
 		outboxMessageId: string,
 		expected: OutboxMessageItem["status"],
 		input: UpdateOutboxMessageInput,
+		accountId?: string,
 	): Promise<OutboxMessageItem | null>;
 	markSent(
 		accountConfigId: string,

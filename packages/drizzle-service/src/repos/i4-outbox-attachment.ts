@@ -288,6 +288,31 @@ export class OutboxAttachmentRepo implements IOutboxAttachmentRepository {
 		return row ? rowToOutboxAttachment(row) : null;
 	}
 
+	async moveToAccount(
+		accountConfigId: string,
+		outboxAttachmentId: string,
+		to: Pick<OutboxAttachmentItem, "accountId" | "storageKey">,
+	): Promise<OutboxAttachmentItem> {
+		const [row] = await this.db
+			.update(outboxAttachmentTable)
+			.set({
+				accountId: to.accountId,
+				storageKey: to.storageKey,
+				updatedAt: Date.now(),
+			})
+			.where(
+				and(
+					eq(outboxAttachmentTable.accountConfigId, accountConfigId),
+					eq(outboxAttachmentTable.outboxAttachmentId, outboxAttachmentId),
+				),
+			)
+			.returning();
+		if (!row) {
+			throw new NotFoundError(`No outbox attachment ${outboxAttachmentId}`);
+		}
+		return rowToOutboxAttachment(row);
+	}
+
 	async deleteLapsedReservations(
 		accountConfigId: string,
 		outboxMessageId: string,

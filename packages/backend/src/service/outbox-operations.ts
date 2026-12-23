@@ -19,12 +19,14 @@ import type {
 	OutboxAttachmentRejectionDetail,
 	OutboxAttachmentRejectionReasonValue,
 } from "@remit/mailbox-service";
+import { ownedAccount } from "@remit/mailbox-service";
 import { outboxAttachmentContentId } from "@remit/mailbox-service/outbox-attachment-content";
 import { buildStorageContentUrl } from "@remit/storage-service";
 import type { ApiConfig } from "../config/api-config.js";
 import { getContentSigner } from "../derive/contentSignature.js";
 import { loadSignatureForAccount } from "../handlers/account-signature.js";
 import type { RemitClient } from "./data-client.js";
+import { unwrap } from "./refusal.js";
 
 export const toOutboxAttachmentResponse =
 	(config: ApiConfig) =>
@@ -161,6 +163,17 @@ export const getOutboxMessageFor = async (
 	);
 };
 
+const senderOf = async (
+	client: RemitClient<never>,
+	accountConfigId: string,
+	accountId: string,
+) => {
+	const account = unwrap(
+		ownedAccount(await client.account.get(accountId), accountConfigId, "act"),
+	);
+	return { accountId, fromAddress: account.email };
+};
+
 export const updateOutboxMessageFor = async (
 	client: RemitClient<"smtp">,
 	config: ApiConfig,
@@ -173,6 +186,9 @@ export const updateOutboxMessageFor = async (
 		accountConfigId,
 		outboxMessageId,
 		{
+			...(input.accountId !== undefined && {
+				sender: await senderOf(client, accountConfigId, input.accountId),
+			}),
 			toAddresses: input.toAddresses,
 			ccAddresses: input.ccAddresses,
 			bccAddresses: input.bccAddresses,
@@ -187,7 +203,6 @@ export const updateOutboxMessageFor = async (
 	if (input.attachmentIds !== undefined) {
 		await client.outboxAttachment.retainOnly(
 			accountConfigId,
-			updated.accountId,
 			outboxMessageId,
 			input.attachmentIds,
 		);
