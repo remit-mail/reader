@@ -121,6 +121,12 @@ const ENQUEUE_FAILED_MESSAGE =
 const MOVED_WHILE_EDITING_MESSAGE =
 	"This message started sending while it was being edited, so the change was not saved. Open the Outbox to see where it stands.";
 
+const MAY_HAVE_ARRIVED_MESSAGE =
+	"This message may already have arrived, so it was not sent again.";
+
+const SEND_AGAIN_MESSAGE =
+	"Ask the person it is from before sending it a second time. It can be sent again once it has been changed.";
+
 const MOVED_WHILE_SENDING_MESSAGE =
 	"This message already left the queue and cannot be sent again. Open the Outbox to see where it stands.";
 
@@ -264,9 +270,16 @@ export class OutboxQueueService {
 		throw new MailSyncOffError(MAIL_SYNC_OFF_SEND_MESSAGE, accountId);
 	};
 
+	/**
+	 * `mayHaveArrived` says what to do with an `unfiled` message. The app shows
+	 * its reason beside the button that sends it again. A caller that has not
+	 * shown it asks for a refusal, decided on the same read the queueing is
+	 * conditional on, so a delivery that settles in between is refused too.
+	 */
 	send = async (
 		accountConfigId: string,
 		outboxMessageId: string,
+		mayHaveArrived: "Send" | "Refuse" = "Send",
 	): Promise<OutboxMessageItem> => {
 		const existing = await this.outboxMessageService.get(
 			accountConfigId,
@@ -276,6 +289,16 @@ export class OutboxQueueService {
 		if (!isOpenForWork(existing.status)) {
 			throw new ConflictError(
 				`This message is already ${existing.status} and cannot be sent again. Open the Outbox to see where it stands.`,
+			);
+		}
+		if (
+			existing.status === OutboxMessageStatus.unfiled &&
+			mayHaveArrived === "Refuse"
+		) {
+			throw new ConflictError(
+				[MAY_HAVE_ARRIVED_MESSAGE, existing.lastError, SEND_AGAIN_MESSAGE]
+					.filter(Boolean)
+					.join(" "),
 			);
 		}
 

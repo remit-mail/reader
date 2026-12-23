@@ -12,6 +12,7 @@ import type {
 	OutboxMessageItem,
 } from "@remit/data-ports";
 import { ForbiddenError } from "@remit/data-ports/errors";
+import { writtenAboveSignature } from "@remit/data-ports/quoted-message";
 import { OutboxAttachmentRejectionReason } from "@remit/domain-enums";
 import type {
 	InlineOutboxAttachmentReservation,
@@ -22,6 +23,7 @@ import { outboxAttachmentContentId } from "@remit/mailbox-service/outbox-attachm
 import { buildStorageContentUrl } from "@remit/storage-service";
 import type { ApiConfig } from "../config/api-config.js";
 import { getContentSigner } from "../derive/contentSignature.js";
+import { loadSignatureForAccount } from "../handlers/account-signature.js";
 import type { RemitClient } from "./data-client.js";
 
 export const toOutboxAttachmentResponse =
@@ -96,6 +98,26 @@ export const createOutboxMessageFor = async (
 		? await client.outboxQueue.createAndSend(message)
 		: await client.outboxQueue.createDraft(message);
 	return toOutboxMessageResponse(config, outbox);
+};
+
+/** The input with the account's signature under what it says. */
+export const withAccountSignature = async (
+	client: RemitClient<never>,
+	accountConfigId: string,
+	input: CreateOutboxMessageInput,
+): Promise<CreateOutboxMessageInput> => {
+	const { plainText = "" } = await loadSignatureForAccount(
+		client.accountSetting,
+		accountConfigId,
+		input.accountId,
+	);
+	return {
+		...input,
+		textBody: writtenAboveSignature(input.textBody ?? "", plainText).text,
+		...(input.htmlBody && {
+			htmlBody: `${input.htmlBody}${writtenAboveSignature("", plainText).html}`,
+		}),
+	};
 };
 
 export const listOutboxMessagesFor = async (
@@ -183,10 +205,15 @@ export const sendOutboxMessageFor = async (
 	config: ApiConfig,
 	accountConfigId: string,
 	outboxMessageId: string,
+	mayHaveArrived?: "Send" | "Refuse",
 ): Promise<OutboxMessageResponse> =>
 	toOutboxMessageResponse(
 		config,
-		await client.outboxQueue.send(accountConfigId, outboxMessageId),
+		await client.outboxQueue.send(
+			accountConfigId,
+			outboxMessageId,
+			mayHaveArrived,
+		),
 	);
 
 const ATTACHMENT_REJECTED_CODE = "attachment_rejected";

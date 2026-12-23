@@ -225,7 +225,7 @@ model CreateMessageDraftInput {
   @doc("Whether to answer the message or pass it on")
   kind: MessageDraftKind;
 
-  @doc("What the person writes above the quote.")
+  @doc("What the person writes above the signature and the quote.")
   textBody?: string;
 
   @doc("Needed for a forward. Added to the recipients of a reply.")

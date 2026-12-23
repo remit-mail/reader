@@ -335,6 +335,23 @@ export const buildQuotedBlock = (
 	};
 };
 
+/**
+ * What the person wrote, with the account's signature under it, as the app opens
+ * a new message with it.
+ */
+export const writtenAboveSignature = (
+	written: string,
+	signature: string,
+): QuotedBlock => {
+	const html = written === "" ? "" : textToHtml(written);
+	if (signature === "") return { text: written, html };
+	const signed = `-- \n${signature}`;
+	return {
+		text: written === "" ? signed : `${written}\n\n${signed}`,
+		html: `${html}<p></p>${textToHtml(signed)}`,
+	};
+};
+
 /** The text column of a message: what the person wrote, and the quote under it. */
 export const textAboveQuote = (written: string, quoted: string): string =>
 	written === "" ? quoted : `${written}\n\n${quoted}`;

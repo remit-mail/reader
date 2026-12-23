@@ -9,7 +9,7 @@ import {
 	buildQuotedBlock,
 	type QuotedBlock,
 	textAboveQuote,
-	textToHtml,
+	writtenAboveSignature,
 } from "@remit/data-ports/quoted-message";
 import {
 	forwardSubject,
@@ -21,6 +21,7 @@ import {
 import { AddressRole, MessageDraftKind } from "@remit/domain-enums";
 import { ownedMessages } from "@remit/mailbox-service";
 import type { ApiConfig } from "../config/api-config.js";
+import { loadSignatureForAccount } from "../handlers/account-signature.js";
 import type { RemitClient } from "./data-client.js";
 import { openMessageText } from "./message-body.js";
 import { createOutboxMessageFor } from "./outbox-operations.js";
@@ -75,13 +76,10 @@ const recipientsOf = (
 	};
 };
 
-const bodiesOf = (written: string, quoted: QuotedBlock | undefined) => {
-	const above = written === "" ? "" : textToHtml(written);
-	return {
-		textBody: quoted ? textAboveQuote(written, quoted.text) : written,
-		htmlBody: `${above}${quoted?.html ?? ""}`,
-	};
-};
+const bodiesOf = (above: QuotedBlock, quoted: QuotedBlock | undefined) => ({
+	textBody: quoted ? textAboveQuote(above.text, quoted.text) : above.text,
+	htmlBody: `${above.html}${quoted?.html ?? ""}`,
+});
 
 export const createMessageDraftFor = async (
 	client: DraftClient,
@@ -93,9 +91,11 @@ export const createMessageDraftFor = async (
 	const accountId = unwrap(
 		await ownedMessages(client, [messageId], accountConfigId, "read"),
 	);
-	const [{ description, read }, receivedBy] = await Promise.all([
+	const sendFrom = input.accountId ?? accountId;
+	const [{ description, read }, receivedBy, signature] = await Promise.all([
 		openMessageText(client, accountConfigId, accountId, messageId),
 		client.account.get(accountId),
+		loadSignatureForAccount(client.accountSetting, accountConfigId, sendFrom),
 	]);
 	const envelope = envelopeOf(description);
 	const recipients = recipientsOf(envelope, input, receivedBy.email);
@@ -126,9 +126,12 @@ export const createMessageDraftFor = async (
 		);
 
 	return createOutboxMessageFor(client, config, accountConfigId, {
-		accountId: input.accountId ?? accountId,
+		accountId: sendFrom,
 		...recipients,
-		...bodiesOf(input.textBody ?? "", quoted),
+		...bodiesOf(
+			writtenAboveSignature(input.textBody ?? "", signature.plainText ?? ""),
+			quoted,
+		),
 		...(isForward
 			? { subject: forwardSubject(envelope.subject) }
 			: {

@@ -80,8 +80,7 @@ export const operationLedger = {
 	MessageBulkOperations_updateMessageLabels: "update_message_labels",
 	MessageCalendarSuggestionOperations_listMessageCalendarSuggestions:
 		"list_message_calendar_suggestions",
-	MessageOperations_createMessageDraft:
-		"no tool yet; create_outbox_message takes a reply or a forward",
+	MessageOperations_createMessageDraft: "create_message_draft",
 	MessageOperations_describeMessage: "get_message",
 	MessageOperations_getRawMessage: "get_raw_message",
 	MessageOperations_updateMessageFlags: "update_message_flags",
@@ -93,7 +92,7 @@ export const operationLedger = {
 	OutboxAttachmentOperations_completeOutboxAttachment:
 		"complete_outbox_attachment",
 	OutboxAttachmentOperations_renewOutboxAttachment:
-		"browser upload renewal stays in the API; MCP uploads inline",
+		"upload_outbox_attachment_part renews with every part",
 	OutboxDetailOperations_deleteOutboxMessage: "delete_outbox_message",
 	OutboxDetailOperations_getOutboxMessage: "get_outbox_message",
 	OutboxDetailOperations_mintOutboxAttachment: "mint_outbox_attachment",

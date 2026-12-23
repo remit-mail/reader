@@ -29,7 +29,11 @@ import {
 	registerMailActionReadTools,
 	registerMailActionWriteTools,
 } from "./mail-action-tools.js";
-import { MCP_ATTACHMENT_MAX_BYTES, registerMailTools } from "./mail-tools.js";
+import {
+	MCP_ATTACHMENT_MAX_BYTES,
+	registerMailTools,
+	registerOutboxReadTools,
+} from "./mail-tools.js";
 import { registerMoveTools } from "./move-tools.js";
 import { registerOperatorTools } from "./operator-tools.js";
 import { registerReadTools } from "./read-tools.js";
@@ -135,6 +139,16 @@ const buildServer = (
 		registerCalendarTools(
 			server,
 			withReadableRefusals(deps.calendarClient(principal.userId)),
+		);
+	}
+	if (
+		principal.scopes.includes(MCP_READ_SCOPE) ||
+		principal.scopes.includes(MCP_SEND_SCOPE)
+	) {
+		registerOutboxReadTools(
+			server,
+			deps,
+			deriveAccountConfigId(principal.userId),
 		);
 	}
 	if (principal.scopes.includes(MCP_SEND_SCOPE)) {
