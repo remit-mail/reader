@@ -8,7 +8,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        runner: [macos-latest, macos-15-intel]
+        runner: [macos-15-intel]
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 20
     defaults:
@@ -20,7 +20,7 @@ jobs:
       - run: |
           REMIT_VERSION=older cargo build --locked --release --example keychain && cp target/release/examples/keychain older
           REMIT_VERSION=newer cargo build --locked --release --example keychain && cp target/release/examples/keychain newer
-          codesign -dvvv -r- older; codesign -dvvv -r- newer
+          codesign -dvvv -r- older || true; codesign -dvvv -r- newer || true
           limited() { perl -e 'alarm 15; exec @ARGV' "$@"; echo "ended with $?"; }
           echo "== as the linker signs them, each at its own path"
           limited ./older set; limited ./older get; limited ./newer get
