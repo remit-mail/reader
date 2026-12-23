@@ -101,6 +101,10 @@ main() {
 		echo "Sign in with: ${target##*/} login <address of your remit server>"
 	elif [ "$(checksum "$target")" != "${file##*-}" ]; then
 		replace
+		# The Keychain knows a program by its content, so every version is a stranger to it.
+		if [ "$(uname -s)" = Darwin ]; then
+			echo "If macOS asks whether it may use your sign-in, choose Always Allow."
+		fi
 	else
 		echo "This is the newest one already: $("$target" --version)"
 	fi
