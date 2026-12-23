@@ -25,8 +25,6 @@ const STORED_FLAGS = "coalesce(nullif(address.flags, ''), '{}')";
 const flagIsSet = (name: string): string =>
 	`coalesce(json_extract(${STORED_FLAGS}, '$.${name}.value'), 0) = 1`;
 
-const EMPTY: BoundSql = { sql: "", params: [] };
-
 const MATCHES_NOTHING: BoundSql = { sql: "0 = 1", params: [] };
 
 /**
@@ -34,20 +32,52 @@ const MATCHES_NOTHING: BoundSql = { sql: "0 = 1", params: [] };
  * false — no mailbox holds the role, so no message is in one. That reading is
  * right for Trash and wrong for Junk, which is why an unresolvable Junk folder
  * is handled before this is ever reached.
+ *
+ * The list is one parameter, because it grows with the accounts and Cloudflare
+ * takes at most 100 parameters in a statement.
  */
-const inMailboxes = (mailboxIds: readonly string[]): BoundSql =>
-	mailboxIds.length === 0
-		? { sql: "(0 = 1)", params: [] }
-		: {
-				sql: `(message.mailbox_id IN (${mailboxIds.map(() => "?").join(", ")}))`,
-				params: mailboxIds,
-			};
+const inMailboxes = (mailboxIds: readonly string[]): BoundSql => ({
+	sql: "(message.mailbox_id IN (SELECT value FROM json_each(?)))",
+	params: [JSON.stringify(mailboxIds)],
+});
 
 const sightingWhere = (extra: string): string => `exists (
 	SELECT 1 FROM envelope_address
 	JOIN message ON message.message_id = envelope_address.message_id
 	WHERE envelope_address.address_id = address.address_id${extra}
 )`;
+
+/**
+ * Whether the message that just moved is itself on live mail. That answers for
+ * every address it names, so none of their other mail is read. A sweep has no
+ * such message.
+ */
+const movedToLiveMail = (
+	roles: JunkRoleMailboxes,
+	messageId: string | undefined,
+): BoundSql => {
+	if (messageId === undefined) return MATCHES_NOTHING;
+	const inJunk = inMailboxes(roles.junkMailboxIds);
+	const inTrash = inMailboxes(roles.trashMailboxIds);
+	return {
+		sql: `EXISTS (
+	SELECT 1 FROM message
+	WHERE message.message_id = ? AND NOT ${inJunk.sql} AND NOT ${inTrash.sql}
+)`,
+		params: [messageId, ...inJunk.params, ...inTrash.params],
+	};
+};
+
+/** The addresses the moved message names, or every address for a sweep. */
+const namedBy = (messageId: string | undefined): BoundSql =>
+	messageId === undefined
+		? { sql: "", params: [] }
+		: {
+				sql: ` AND address.address_id IN (
+		SELECT address_id FROM envelope_address WHERE message_id = ?
+	)`,
+				params: [messageId],
+			};
 
 const ACCOUNT_HAS_CORRESPONDED = `(
 	address.outbound_count > 0
@@ -62,16 +92,26 @@ const ACCOUNT_HAS_CORRESPONDED = `(
  * message is live mail" — read that way, one move would restore every address
  * the sweep had withheld.
  */
-const withholdable = (roles: JunkRoleMailboxes): BoundSql => {
+const withholdable = (
+	roles: JunkRoleMailboxes,
+	messageId?: string,
+): BoundSql => {
 	if (roles.junkMailboxIds.length === 0) return MATCHES_NOTHING;
 	const inJunk = inMailboxes(roles.junkMailboxIds);
 	const inTrash = inMailboxes(roles.trashMailboxIds);
+	const moved = movedToLiveMail(roles, messageId);
 	return {
 		sql: `NOT ${flagIsSet(JUNK_ONLY_FLAG)}
 	AND NOT ${ACCOUNT_HAS_CORRESPONDED}
+	AND NOT ${moved.sql}
 	AND ${sightingWhere(` AND ${inJunk.sql}`)}
 	AND NOT ${sightingWhere(` AND NOT ${inJunk.sql} AND NOT ${inTrash.sql}`)}`,
-		params: [...inJunk.params, ...inJunk.params, ...inTrash.params],
+		params: [
+			...moved.params,
+			...inJunk.params,
+			...inJunk.params,
+			...inTrash.params,
+		],
 	};
 };
 
@@ -80,7 +120,7 @@ const withholdable = (roles: JunkRoleMailboxes): BoundSql => {
  * unanswerable without knowing which folder is Junk. Standing the account
  * gave the address itself still lifts it: that evidence needs no folder.
  */
-const restorable = (roles: JunkRoleMailboxes): BoundSql => {
+const restorable = (roles: JunkRoleMailboxes, messageId?: string): BoundSql => {
 	if (roles.junkMailboxIds.length === 0) {
 		return {
 			sql: `${flagIsSet(JUNK_ONLY_FLAG)}
@@ -90,11 +130,13 @@ const restorable = (roles: JunkRoleMailboxes): BoundSql => {
 	}
 	const inJunk = inMailboxes(roles.junkMailboxIds);
 	const inTrash = inMailboxes(roles.trashMailboxIds);
+	const moved = movedToLiveMail(roles, messageId);
 	return {
 		sql: `${flagIsSet(JUNK_ONLY_FLAG)}
 	AND (${ACCOUNT_HAS_CORRESPONDED}
+		OR ${moved.sql}
 		OR ${sightingWhere(` AND NOT ${inJunk.sql} AND NOT ${inTrash.sql}`)})`,
-		params: [...inJunk.params, ...inTrash.params],
+		params: [...moved.params, ...inJunk.params, ...inTrash.params],
 	};
 };
 
@@ -102,9 +144,10 @@ export const withholdSql = (
 	roles: JunkRoleMailboxes,
 	now: number,
 	setBy: string,
-	scope: BoundSql = EMPTY,
+	messageId?: string,
 ): BoundSql => {
-	const predicate = withholdable(roles);
+	const predicate = withholdable(roles, messageId);
+	const scope = namedBy(messageId);
 	return {
 		sql: `UPDATE address
 	 SET flags = json_set(${STORED_FLAGS}, '$.${JUNK_ONLY_FLAG}',
@@ -118,9 +161,10 @@ export const withholdSql = (
 export const restoreSql = (
 	roles: JunkRoleMailboxes,
 	now: number,
-	scope: BoundSql = EMPTY,
+	messageId?: string,
 ): BoundSql => {
-	const predicate = restorable(roles);
+	const predicate = restorable(roles, messageId);
+	const scope = namedBy(messageId);
 	return {
 		sql: `UPDATE address
 	 SET flags = json_remove(${STORED_FLAGS}, '$.${JUNK_ONLY_FLAG}'), updated_at = ?
