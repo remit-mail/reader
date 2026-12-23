@@ -1,42 +1,16 @@
 /**
- * A copy of all mail comes back as a ZIP (#1760). The account worker writes the
+ * A copy of all mail, from the request to the ZIP. The worker writes the
  * archive and the backend serves it, so this is the one place that shows both
  * read the same storage and that the link opens without a sign-in.
  */
-import { setTimeout as delay } from "node:timers/promises";
-import type { ApiClient } from "../src/api.js";
+import { TEN_READS, waitFor } from "../src/api.js";
 import { expect, test } from "../src/fixtures.js";
-
-const STATUS_READS = 10;
 
 interface MailCopy {
 	state: string;
 	downloadUrl?: string;
 	errorMessage?: string;
 }
-
-const readCopy = async (
-	api: ApiClient,
-	exportId: string,
-): Promise<MailCopy> => {
-	const response = await api.request("GET", `/me/export/${exportId}`);
-	expect(response.status).toBe(200);
-	return (await response.json()) as MailCopy;
-};
-
-/** Ten reads over about 25 seconds. A read that fails ends the wait. */
-const settledCopy = async (
-	api: ApiClient,
-	exportId: string,
-): Promise<MailCopy> => {
-	let copy = await readCopy(api, exportId);
-	for (let read = 1; read < STATUS_READS; read += 1) {
-		if (copy.state === "Ready" || copy.state === "Failed") break;
-		await delay(25 * 2 ** read);
-		copy = await readCopy(api, exportId);
-	}
-	return copy;
-};
 
 test("a finished copy of all mail downloads as a ZIP that holds it", async ({
 	api,
@@ -45,6 +19,7 @@ test("a finished copy of all mail downloads as a ZIP that holds it", async ({
 	const messageId = await api.messageIdForSubject(
 		run.inboxId,
 		run.seededSubjects[0],
+		TEN_READS,
 	);
 	// The worker leaves out mail whose body isn't stored yet. Reading the source
 	// stores it.
@@ -54,7 +29,15 @@ test("a finished copy of all mail downloads as a ZIP that holds it", async ({
 	expect(created.status).toBe(202);
 	const { exportId } = (await created.json()) as { exportId: string };
 
-	const copy = await settledCopy(api, exportId);
+	const copy = await waitFor(
+		async () => {
+			const response = await api.request("GET", `/me/export/${exportId}`);
+			expect(response.status).toBe(200);
+			return (await response.json()) as MailCopy;
+		},
+		({ state }) => state === "Ready" || state === "Failed",
+		{ ...TEN_READS, what: "the copy of all mail" },
+	);
 	expect(copy.state, copy.errorMessage).toBe("Ready");
 
 	const download = await fetch(copy.downloadUrl as string);

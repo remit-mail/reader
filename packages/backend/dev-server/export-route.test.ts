@@ -4,7 +4,7 @@ import { mkdtemp, rm } from "node:fs/promises";
 import type { Server } from "node:http";
 import { join } from "node:path";
 import { Readable } from "node:stream";
-import { after, before, describe, it, mock } from "node:test";
+import { after, before, describe, it } from "node:test";
 import type { StorageService } from "@remit/storage-service";
 import { createFilesystemStorageService } from "@remit/storage-service/filesystem";
 
@@ -94,7 +94,7 @@ describe("GET /content for an export archive", () => {
 		assert.equal((await fetch(await linkTo(key, -20))).status, 403);
 	});
 
-	it("closes the connection when the disk fails halfway", async () => {
+	it("closes the connection when the disk fails halfway", async (t) => {
 		const link = await linkTo(
 			await storage.storeExportArchiveStream(
 				OWNER,
@@ -102,19 +102,19 @@ describe("GET /content for an export archive", () => {
 				Readable.from([ARCHIVE]),
 			),
 		);
-		const read = mock.method(fs, "createReadStream", () =>
-			Readable.from(
-				(async function* () {
-					yield ARCHIVE.subarray(0, 4);
-					throw Object.assign(new Error("EIO: i/o error"), { code: "EIO" });
-				})(),
-			),
-		);
+		const disk = new Readable({ read() {} });
+		disk.push(ARCHIVE.subarray(0, 4));
+		t.mock.method(fs, "createReadStream", () => disk);
 
 		const response = await fetch(link, { signal: AbortSignal.timeout(5_000) });
 		assert.equal(response.status, 200);
-		await assert.rejects(response.arrayBuffer(), { name: "TypeError" });
-		read.mock.restore();
+		assert.ok(response.body);
+		const reader = response.body.getReader();
+		const { value } = await reader.read();
+		assert.deepEqual(Buffer.from(value ?? []), ARCHIVE.subarray(0, 4));
+
+		disk.destroy(Object.assign(new Error("EIO: i/o error"), { code: "EIO" }));
+		await assert.rejects(reader.read(), { name: "TypeError" });
 	});
 
 	it("answers 404 once the archive is gone", async () => {

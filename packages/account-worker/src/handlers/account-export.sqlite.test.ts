@@ -1,9 +1,9 @@
 import assert from "node:assert/strict";
 import { randomBytes } from "node:crypto";
-import { lstat, mkdir, mkdtemp, symlink, writeFile } from "node:fs/promises";
+import { lstat, mkdir, mkdtemp, symlink, truncate } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { after, before, describe, it } from "node:test";
+import { after, before, describe, it, type TestContext } from "node:test";
 import { MailboxCursorState } from "@remit/domain-enums";
 import {
 	accountTable,
@@ -22,8 +22,13 @@ import {
 	type StorageService,
 } from "@remit/storage-service";
 import { createFilesystemStorageService } from "@remit/storage-service/filesystem";
+import { ZipArchive } from "archiver";
 import { cascadeServicesOf } from "../cascade.js";
-import { processAccountExport } from "./account-export.js";
+import type { AccountExportEvent } from "../events.js";
+import {
+	type ProcessAccountExportDeps,
+	processAccountExport,
+} from "./account-export.js";
 
 const NOW = 1700000000000;
 const MESSAGE_COUNT = 3;
@@ -303,15 +308,41 @@ describe("processAccountExport over SQLite repositories and filesystem storage",
 			content,
 		});
 
-	const breakBody = async (
+	// Large enough that the ZIP is still busy with the mail when the read stops.
+	const cutBodyShort = async (
 		event: { accountConfigId: string },
 		uid: number,
 	): Promise<void> => {
-		const { uri } = await storeBody(event, uid, Buffer.from("replaced"));
-		await writeFile(new URL(uri), Buffer.from([0x1f, 0x8b, 0xff, 0xff]));
+		const { uri } = await storeBody(event, uid, randomBytes(2 * 1024 * 1024));
+		await truncate(new URL(uri), 1024 * 1024);
 	};
 
-	it("stops, cleans up and says Failed when the disk fills up", async () => {
+	/** Runs a copy that must fail, and checks that nothing outlives it. */
+	const failedCopy = async (
+		t: TestContext,
+		event: AccountExportEvent,
+		deps: Partial<ProcessAccountExportDeps> = {},
+	) => {
+		const append = t.mock.method(ZipArchive.prototype, "append");
+		const tracked = trackingOpenBodies(deps.storageService ?? storage);
+		const error = await processAccountExport(event, noopLogger, {
+			services: deps.services ?? cascadeServicesOf(repositories),
+			storageService: tracked.storage,
+		}).then(
+			() => assert.fail("the copy did not fail"),
+			(reason) => reason,
+		);
+
+		const archive = append.mock.calls[0]?.this as ZipArchive;
+		assert.equal(archive.readableEnded, true, "the ZIP is still open");
+		assert.equal(tracked.open(), 0, "a mail body is still open");
+		const { state, errorMessage } = await repositories.accountExportRequest.get(
+			event.accountExportRequestId,
+		);
+		return { error, state, errorMessage, reads: tracked.reads() };
+	};
+
+	it("stops, cleans up and says Failed when the disk fills up", async (t) => {
 		const event = { type: "AccountExport" as const, ...(await seedTenant()) };
 		// More than the streams between them can hold, so the ZIP waits on the disk.
 		for (let uid = 1; uid <= MESSAGE_COUNT; uid += 1) {
@@ -320,71 +351,76 @@ describe("processAccountExport over SQLite repositories and filesystem storage",
 		const archivePath = archivePathOf(event);
 		await mkdir(dirname(archivePath), { recursive: true });
 		await symlink("/dev/full", archivePath);
-		const tracked = trackingOpenBodies(storage);
 
-		await assert.rejects(
-			processAccountExport(event, noopLogger, {
-				services: cascadeServicesOf(repositories),
-				storageService: tracked.storage,
-			}),
-			{ code: "ENOSPC" },
-		);
+		const copy = await failedCopy(t, event);
 
-		const request = await repositories.accountExportRequest.get(
-			event.accountExportRequestId,
-		);
-		assert.equal(request.state, "Failed");
-		assert.match(request.errorMessage ?? "", /^ENOSPC/);
+		assert.equal(copy.error.code, "ENOSPC");
+		assert.equal(copy.state, "Failed");
+		assert.equal(copy.errorMessage, copy.error.message);
+		assert.equal(copy.reads, 1);
 		assert.equal(await exists(archivePath), false);
-		assert.equal(tracked.open(), 0);
-		assert.equal(tracked.reads(), 1);
 	});
 
 	for (const uid of [1, 2]) {
-		it(`stops, cleans up and says Failed when mail ${uid} can't be read`, async () => {
+		it(`stops, cleans up and says Failed when mail ${uid} breaks off`, async (t) => {
 			const event = { type: "AccountExport" as const, ...(await seedTenant()) };
-			await breakBody(event, uid);
-			const tracked = trackingOpenBodies(storage);
+			await cutBodyShort(event, uid);
 
-			await assert.rejects(
-				processAccountExport(event, noopLogger, {
-					services: cascadeServicesOf(repositories),
-					storageService: tracked.storage,
-				}),
-				{ code: "Z_DATA_ERROR" },
-			);
+			const copy = await failedCopy(t, event);
 
-			const request = await repositories.accountExportRequest.get(
-				event.accountExportRequestId,
-			);
-			assert.equal(request.state, "Failed");
+			assert.equal(copy.error.message, "unexpected end of file");
+			assert.equal(copy.state, "Failed");
+			assert.equal(copy.errorMessage, "unexpected end of file");
+			assert.equal(copy.reads, uid);
 			assert.equal(await exists(archivePathOf(event)), false);
-			assert.equal(tracked.open(), 0);
-			assert.equal(tracked.reads(), uid);
 		});
 	}
 
-	it("says Failed with the first error when the half archive can't be removed", async () => {
+	const unremovable = (): StorageService => ({
+		...storage,
+		deleteExportArchive: async () => {
+			throw new Error("EPERM: operation not permitted, unlink");
+		},
+	});
+
+	it("says Failed with the first error when the half archive can't be removed", async (t) => {
 		const event = { type: "AccountExport" as const, ...(await seedTenant()) };
-		await breakBody(event, 1);
+		await cutBodyShort(event, 1);
 
-		await assert.rejects(
-			processAccountExport(event, noopLogger, {
-				services: cascadeServicesOf(repositories),
-				storageService: {
-					...storage,
-					deleteExportArchive: async () => {
-						throw new Error("EPERM: operation not permitted, unlink");
-					},
-				},
-			}),
-			{ code: "Z_DATA_ERROR" },
+		const copy = await failedCopy(t, event, { storageService: unremovable() });
+
+		assert.equal(copy.state, "Failed");
+		assert.equal(copy.errorMessage, "unexpected end of file");
+		assert.deepEqual(
+			copy.error.errors.map(({ message }: Error) => message),
+			["unexpected end of file", "EPERM: operation not permitted, unlink"],
+		);
+	});
+
+	it("throws everything that went wrong when it can't say Failed either", async (t) => {
+		const event = { type: "AccountExport" as const, ...(await seedTenant()) };
+		await cutBodyShort(event, 1);
+		const { accountExportRequest } = repositories;
+		const update = accountExportRequest.update.bind(accountExportRequest);
+		t.mock.method(
+			accountExportRequest,
+			"update",
+			async (...[id, change]: Parameters<typeof update>) => {
+				if (change.state === "Failed") throw new Error("database is locked");
+				return update(id, change);
+			},
 		);
 
-		const request = await repositories.accountExportRequest.get(
-			event.accountExportRequestId,
+		const copy = await failedCopy(t, event, { storageService: unremovable() });
+
+		assert.equal(copy.state, "Processing");
+		assert.deepEqual(
+			copy.error.errors.map(({ message }: Error) => message),
+			[
+				"unexpected end of file",
+				"EPERM: operation not permitted, unlink",
+				"database is locked",
+			],
 		);
-		assert.equal(request.state, "Failed");
-		assert.doesNotMatch(request.errorMessage ?? "", /EPERM/);
 	});
 });
