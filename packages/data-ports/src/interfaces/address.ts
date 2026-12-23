@@ -81,6 +81,10 @@ export interface IAddressRepository {
 	 * the stored compound and id last so the order is total. Without a term every
 	 * row scores the same match, so the remaining keys decide and the listing comes
 	 * back by standing, correspondence and recency rather than alphabetically.
+	 *
+	 * An address met only in Junk is left out, and so is a no-reply or one-off
+	 * address the account never wrote to (#1765). A search that spells such an
+	 * address out whole still finds it, and a `flag` lists its no-reply senders.
 	 */
 	listByAccountConfig(input: {
 		accountConfigId: string;

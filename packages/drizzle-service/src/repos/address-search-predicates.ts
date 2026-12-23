@@ -1,6 +1,10 @@
 import { domainToASCII } from "node:url";
+import { MACHINE_MAILBOX_NAMES } from "@remit/data-ports/machine-mailbox";
+import { AddressRole, MailboxSpecialUse } from "@remit/domain-enums";
 import { eq, or, type SQL, sql } from "drizzle-orm";
 import { addressTable } from "../schema/i4-address.js";
+import { mailboxSpecialUseTable } from "../schema/i4-mailbox.js";
+import { envelopeAddressTable, messageTable } from "../schema/message-data.js";
 import { containsFolded, foldedPosition } from "./contains-folded.js";
 
 // The address search seam. A term is matched as a substring of the display name,
@@ -126,17 +130,90 @@ const accountHasCorresponded = (): SQL<number> =>
 const accountHasFlagged = (): SQL<number> =>
 	sql<number>`(${flagValue("blocked")} + ${flagValue("muted")})`;
 
-export const addressListable = (term: string | undefined): SQL => {
-	const shown = sql`${flagValue("junkOnly")} = 0
+// Every value below is written into the statement rather than bound: D1 takes
+// 100 parameters in one statement and the ranking already takes most of those.
+const text = (value: string): SQL => sql.raw(`'${value}'`);
+
+const localPart = sql`lower(${addressTable.localPart})`;
+
+const isMachineMailbox = sql.join(
+	MACHINE_MAILBOX_NAMES.map(
+		(name) => sql`instr(words, ${text(`-${name}-`)}) > 0`,
+	),
+	sql` or `,
+);
+
+/**
+ * An address made for one message: `reply+<anything>`, `reply-` with a number in
+ * it, or a tag or whole local part that is a hash or a UUID. Only hexadecimal
+ * counts as a hash, because a longer alphabet also spells names and words.
+ */
+const isOneOff = sql`instr(${localPart}, 'reply+') = 1
+	or (instr(words, '-reply-') = 1 and ${localPart} glob '*[0-9]*')
+	or (length(token) >= 16
+		and token glob '*[0-9]*'
+		and trim(token, '0123456789abcdef-') = '')`;
+
+/**
+ * Whether the name alone says that nobody reads mail at the address. `words` is
+ * the local part without its `+tag`, with every separator written as `-` and one
+ * on each end. `token` is that tag, or the whole local part when it carries
+ * none. The inner select has no FROM, which keeps SQLite from flattening it and
+ * working both out again for every name.
+ */
+const nobodyReads = sql`exists (
+	select 1 from (
+		select
+			'-' || replace(replace(substr(${localPart}, 1, instr(${localPart} || '+', '+') - 1), '.', '-'), '_', '-') || '-' as words,
+			substr(${localPart}, instr(${localPart}, '+') + 1) as token
+	)
+	where ${isMachineMailbox} or ${isOneOff}
+)`;
+
+/**
+ * Whether mail in a Sent folder names the address as a recipient. The counters
+ * only see mail sent through Remit, and this also sees mail sent from another
+ * client.
+ */
+const isRecipientOfSentMail = sql`exists (
+	select 1 from ${envelopeAddressTable}
+	join ${messageTable} on ${messageTable.messageId} = ${envelopeAddressTable.messageId}
+	join ${mailboxSpecialUseTable} on ${mailboxSpecialUseTable.mailboxId} = ${messageTable.mailboxId}
+	where ${envelopeAddressTable.addressId} = ${addressTable.addressId}
+		and ${envelopeAddressTable.addressRole} in (${text(AddressRole.To)}, ${text(AddressRole.Cc)}, ${text(AddressRole.Bcc)})
+		and ${mailboxSpecialUseTable.specialUse} = ${text(MailboxSpecialUse.Sent)}
+)`;
+
+/**
+ * Which addresses a list may offer. Left out are the ones met only in Junk, and
+ * the ones nobody writes to: a machine's mailbox or an address made for one
+ * message, unless the account has written to it. A VIP or trusted mark says
+ * whose mail to show, not who to write to, so it does not bring those back.
+ *
+ * The term that spells an address out whole always finds it, and so does a list
+ * of one flag, which holds what the person marked themselves.
+ */
+export const addressListable = (
+	term: string | undefined,
+	flag: string | undefined,
+): SQL => {
+	const metOutsideJunk = sql`${flagValue("junkOnly")} = 0
 		or ${accountHasCorresponded()} > 0
 		or ${accountHasFlagged()} > 0`;
+	const writable = sql`not ${nobodyReads}
+		or ${addressTable.outboundCount} + ${addressTable.replyCount} > 0
+		or ${accountHasFlagged()} > 0
+		or ${isRecipientOfSentMail}`;
+	const shown = flag
+		? sql`(${metOutsideJunk})`
+		: sql`(${metOutsideJunk}) and (${writable})`;
 	if (!term) return sql`(${shown})`;
 	const exact = or(
 		...punyVariants(term).map(
 			(variant) => sql`${addressTable.normalizedEmail} = ${variant}`,
 		),
 	);
-	return sql`(${shown} or ${exact})`;
+	return sql`((${shown}) or ${exact})`;
 };
 
 export const addressCorrespondence = (): SQL<number> =>

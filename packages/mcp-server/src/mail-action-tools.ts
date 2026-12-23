@@ -90,7 +90,8 @@ export const registerMailActionReadTools = (
 	server.registerTool(
 		"search_addresses",
 		{
-			description: "Search saved sender and recipient addresses.",
+			description:
+				"Search saved addresses to write to. No-reply and one-off addresses are left out unless q is the whole address.",
 			annotations: READ_ONLY,
 			inputSchema: {
 				q: z.string(),

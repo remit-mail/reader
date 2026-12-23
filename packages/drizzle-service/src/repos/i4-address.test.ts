@@ -2,6 +2,7 @@ import assert from "node:assert";
 import { randomUUID } from "node:crypto";
 import { after, before, describe, test } from "node:test";
 import type { Db } from "../db.js";
+import type { SqliteConnection } from "../sqlite.js";
 import { createTestDb, randomId } from "../test-db.js";
 import { AddressRepo } from "./i4-address.js";
 
@@ -19,11 +20,12 @@ function makeAddressInput(accountConfigId: string, email = "test@example.com") {
 
 describe("AddressRepo", () => {
 	let db: Db;
+	let sqlite: SqliteConnection;
 	let close: () => Promise<void>;
 	let repo: AddressRepo;
 
 	before(async () => {
-		({ db, close } = await createTestDb());
+		({ db, sqlite, close } = await createTestDb());
 		repo = new AddressRepo(db as never);
 	});
 
@@ -1376,6 +1378,143 @@ describe("AddressRepo", () => {
 		});
 	});
 
+	describe("addresses nobody writes to (#1765)", () => {
+		const offered = async (
+			accountConfigId: string,
+			search: string,
+			flag?: "vip",
+		): Promise<string[]> => {
+			const page = await repo.listByAccountConfig({
+				accountConfigId,
+				search,
+				flag,
+			});
+			return page.items.map((item) => item.normalizedEmail).sort();
+		};
+
+		const NO_REPLY = "no-reply@shop.example";
+		const ONE_OFF = "reply+3bgk&3hvm&&8c69@letters.example";
+
+		test("no-reply and one-off addresses are not offered", async () => {
+			const accountConfigId = randomId();
+			for (const localPart of [
+				"no-reply",
+				"No_Reply",
+				"do.not.reply",
+				"orders-noreply",
+				"noreply+abc",
+				"MAILER-DAEMON",
+				"bounces+17-ab",
+				"reply+3bgk&3hvm&&8c69",
+				"reply+token",
+				"reply-fe8a12-7_HTML-44-0",
+				"replies+0f8fad5b-d9cb-469f-a165-70867728950e",
+				"0F8FAD5BD9CB469FA165",
+			]) {
+				await repo.createAddress(
+					makeAddressInput(accountConfigId, `${localPart}@mail.example`),
+				);
+			}
+
+			assert.deepEqual(await offered(accountConfigId, "mail.example"), []);
+		});
+
+		test("an address that only resembles one is offered", async () => {
+			const accountConfigId = randomId();
+			const people = [
+				"0612345678@mail.example",
+				"anna+notifications@mail.example",
+				"anna+spring2026@mail.example",
+				"bruno.reply@mail.example",
+				"dead-beef-facade-cafe@mail.example",
+				"reply@mail.example",
+				"support@mail.example",
+			];
+			for (const email of people) {
+				await repo.createAddress(makeAddressInput(accountConfigId, email));
+			}
+
+			assert.deepEqual(await offered(accountConfigId, "mail.example"), people);
+		});
+
+		test("an address the account sent mail to from Remit stays offered", async () => {
+			const accountConfigId = randomId();
+			const input = makeAddressInput(accountConfigId, ONE_OFF);
+			await repo.createAddress(input);
+			await repo.incrementOutboundCount(accountConfigId, input.addressId, 1);
+
+			assert.deepEqual(await offered(accountConfigId, "letters"), [ONE_OFF]);
+		});
+
+		test("an address stays offered when mail in Sent names it, not when received mail does", async () => {
+			const accountConfigId = randomId();
+			const inSent = makeAddressInput(accountConfigId, ONE_OFF);
+			const inInbox = makeAddressInput(
+				accountConfigId,
+				"reply+other@letters.example",
+			);
+			for (const [input, specialUse] of [
+				[inSent, "Sent"],
+				[inInbox, "Archive"],
+			] as const) {
+				const messageId = randomId();
+				const mailboxId = randomId();
+				await repo.createAddress(input);
+				await repo.createEnvelopeAddress({
+					messageId,
+					addressId: input.addressId,
+					normalizedEmail: input.normalizedEmail,
+					addressRole: "to",
+					addressOrder: 0,
+				});
+				sqlite
+					.prepare(
+						`INSERT INTO message (
+							message_id, mailbox_id, uid, sequence_number, rfc822_size,
+							internal_date, envelope_id, root_body_part_id, created_at,
+							updated_at
+						) VALUES (?, ?, 1, 1, 1, 0, 'envelope', 'root', 0, 0)`,
+					)
+					.run(messageId, mailboxId);
+				sqlite
+					.prepare(
+						`INSERT INTO mailbox_special_use_entry (
+							mailbox_special_use_id, mailbox_id, special_use
+						) VALUES (?, ?, ?)`,
+					)
+					.run(randomId(), mailboxId, specialUse);
+			}
+
+			assert.deepEqual(await offered(accountConfigId, "letters"), [ONE_OFF]);
+		});
+
+		test("the whole address and the list of a flag still find a no-reply sender", async () => {
+			const accountConfigId = randomId();
+			const input = makeAddressInput(accountConfigId, NO_REPLY);
+			await repo.createAddress(input);
+			await repo.mergeFlags(accountConfigId, input.addressId, {
+				vip: { value: true, setAt: 1 },
+			});
+
+			assert.deepEqual(await offered(accountConfigId, "shop"), []);
+			assert.deepEqual(await offered(accountConfigId, NO_REPLY), [NO_REPLY]);
+			assert.deepEqual(await offered(accountConfigId, "shop", "vip"), [
+				NO_REPLY,
+			]);
+		});
+
+		test("a muted no-reply sender stays findable", async () => {
+			const accountConfigId = randomId();
+			const input = makeAddressInput(accountConfigId, NO_REPLY);
+			await repo.createAddress(input);
+			await repo.mergeFlags(accountConfigId, input.addressId, {
+				muted: { value: true, setAt: 1 },
+			});
+
+			assert.deepEqual(await offered(accountConfigId, "shop"), [NO_REPLY]);
+		});
+	});
+
 	describe("continuation token rejection (#172)", () => {
 		for (const [label, token] of [
 			["an unparseable", "not-a-cursor"],
@@ -1411,10 +1550,10 @@ describe("AddressRepo", () => {
 			const addr = await repo.createAddress({
 				addressId: randomId(),
 				accountConfigId,
-				localPart: "postmaster",
+				localPart: "kontakt",
 				domain: "xn--bcher-kva.de",
-				normalizedEmail: "postmaster@xn--bcher-kva.de",
-				normalizedCompound: "postmaster@xn--bcher-kva.de:postmaster",
+				normalizedEmail: "kontakt@xn--bcher-kva.de",
+				normalizedCompound: "kontakt@xn--bcher-kva.de:kontakt",
 				lastInboundAt: Date.now(),
 			});
 
@@ -1434,10 +1573,10 @@ describe("AddressRepo", () => {
 			const addr = await repo.createAddress({
 				addressId: randomId(),
 				accountConfigId,
-				localPart: "postmaster",
+				localPart: "kontakt",
 				domain: "xn--bcher-kva.de",
-				normalizedEmail: "postmaster@xn--bcher-kva.de",
-				normalizedCompound: "postmaster@xn--bcher-kva.de:postmaster",
+				normalizedEmail: "kontakt@xn--bcher-kva.de",
+				normalizedCompound: "kontakt@xn--bcher-kva.de:kontakt",
 				lastInboundAt: Date.now(),
 			});
 
