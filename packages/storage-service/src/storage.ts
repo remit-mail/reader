@@ -472,6 +472,15 @@ export const MATERIALIZED_SENTINEL_PART_PATH = ".materialized";
  */
 export const MATERIALIZED_SENTINEL_V2_PART_PATH = ".materialized.2";
 
+/**
+ * The sentinel for a message whose parts were once stored empty or with the
+ * bytes of another part, so the two sentinels above do not vouch for them.
+ * `materializedSentinelOf` says which messages those are. Each materializes
+ * once more on its next read, from the raw message, overwriting what is there.
+ * Nothing writes `.materialized.2` any more; it goes when its message goes.
+ */
+export const MATERIALIZED_SENTINEL_V3_PART_PATH = ".materialized.3";
+
 const MESSAGE_BODY_KEY =
 	/(?:^|\/)(accounts\/[^/]+\/(?:[^/]+\/)?messages\/)([^/]+)\/([^/]+)$/;
 
@@ -506,6 +515,7 @@ export const messageObjectKeysOf = (
 			...[
 				MATERIALIZED_SENTINEL_PART_PATH,
 				MATERIALIZED_SENTINEL_V2_PART_PATH,
+				MATERIALIZED_SENTINEL_V3_PART_PATH,
 				...partPaths,
 			].map((partPath) => `${own}${BODY_PARTS_PREFIX}${partPath}`),
 		],

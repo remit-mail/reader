@@ -693,6 +693,42 @@ export const filterRepoSuite = (open: OpenTestStores): void => {
 				assert.deepEqual(await awaited(later), NOTHING);
 			});
 
+			test("createUnlessNamed at once leaves one filter, which waits for its own folder", async () => {
+				const { filter, importId, startImport, awaited } = await given();
+				const later = await startImport();
+				const createIn = (awaitingImport: string, name: string) =>
+					repo.createUnlessNamed(
+						{
+							accountConfigId: filter.accountConfigId,
+							name,
+							scope: FilterScope.Standing,
+							rule: RULE,
+							...AWAITING,
+						},
+						{ importId: awaitingImport, accountId: "acc", folderPath: name },
+					);
+
+				assert.equal(await createIn(later, filter.name), null);
+				const created = await Promise.all([
+					createIn(importId, "invoices"),
+					createIn(later, "invoices"),
+				]);
+
+				assert.equal(created.filter((it) => it !== null).length, 1);
+				const stored = await repo.listByAccountConfig(filter.accountConfigId);
+				assert.deepEqual(stored.map(({ name }) => name).sort(), [
+					"Invoices",
+					"invoices",
+				]);
+				assert.deepEqual(
+					[
+						...(await awaited(importId)).folders,
+						...(await awaited(later)).folders,
+					].sort(),
+					["Invoices", "invoices"],
+				);
+			});
+
 			test("the filter stays as it was when its reference cannot be written", async () => {
 				const { filter, importId, stored } = await given();
 				await db

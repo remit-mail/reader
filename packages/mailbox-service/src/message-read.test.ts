@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
 import { afterEach, beforeEach, describe, it } from "node:test";
 import type { AccountItem, MailboxItem } from "@remit/data-ports";
+import { deriveBodyPartId } from "@remit/data-ports/id";
+import { renderablePart } from "@remit/data-ports/message-parts";
 import {
 	type RecordingQueue,
 	recordingQueue,
@@ -8,6 +10,7 @@ import {
 import {
 	buildBodyPartKey,
 	MATERIALIZED_SENTINEL_PART_PATH,
+	MATERIALIZED_SENTINEL_V3_PART_PATH,
 	type StorageService,
 } from "@remit/storage-service";
 import { BodySyncService } from "./body-sync.js";
@@ -24,6 +27,9 @@ import {
 	silentLog,
 	spamConfigFor,
 } from "./test-helpers/test-store.js";
+import type { ImapBodyStructure } from "./types.js";
+
+const ACCOUNT_ID = "account-of-the-reader";
 
 let store: Store;
 let storage: StorageService;
@@ -36,7 +42,7 @@ beforeEach(async () => {
 	store = await openStore();
 	storage = store.storage();
 	imap = new FakeImapServer();
-	account = await seedAccount(store);
+	account = await seedAccount(store, { accountId: ACCOUNT_ID });
 	inbox = await seedMailbox(store, account, "INBOX");
 	imap.addFolder("INBOX");
 	bodySync = new BodySyncService(
@@ -55,8 +61,18 @@ beforeEach(async () => {
 afterEach(() => store.close());
 
 /** A message whose raw body is stored and whose parts are still deferred. */
-const deferredBody = async (raw: Buffer): Promise<string> => {
-	const messageId = await arriveAt(store, imap, account, inbox, raw);
+const deferredBody = async (
+	raw: Buffer,
+	bodyStructure?: ImapBodyStructure,
+): Promise<string> => {
+	const messageId = await arriveAt(
+		store,
+		imap,
+		account,
+		inbox,
+		raw,
+		bodyStructure,
+	);
 	await bodySync.syncBodies(
 		[messageId],
 		account.accountId,
@@ -211,7 +227,8 @@ describe("the stored parts of a message", () => {
 	});
 
 	const read = async (messageId: string, maxBytes?: number) => {
-		const [{ partPath }] = await store.envelope.listBodyParts(messageId);
+		const part = renderablePart(await store.envelope.listBodyParts(messageId));
+		assert.ok(part);
 		return readStoredParts(
 			{
 				storage,
@@ -225,7 +242,7 @@ describe("the stored parts of a message", () => {
 				logger: silentLog,
 				maxBytes,
 			},
-			[partPath],
+			[part.partPath],
 		);
 	};
 
@@ -260,6 +277,111 @@ describe("the stored parts of a message", () => {
 		await giveUpOn(messageId);
 		assert.deepEqual(await read(messageId), { state: "Broken" });
 		assert.equal(queue.sent.length, 1);
+	});
+
+	const FILE = 'attachment; filename="notes.txt"';
+	const FILE_FIRST = "<text-file-4@example.com>";
+	const withTextFile = () =>
+		deferredBody(
+			eml(
+				{
+					"Message-ID": FILE_FIRST,
+					"Content-Type": 'multipart/mixed; boundary="b"',
+				},
+				[
+					"--b",
+					"Content-Type: text/plain",
+					"",
+					"hello",
+					"--b",
+					"Content-Type: text/plain",
+					`Content-Disposition: ${FILE}`,
+					"",
+					"in notes.txt",
+					"--b--",
+				].join("\r\n"),
+			),
+			{
+				type: "multipart/mixed",
+				childNodes: [
+					{ part: "1", type: "text/plain", size: 5 },
+					{
+						part: "2",
+						type: "text/plain",
+						size: 12,
+						disposition: "attachment",
+						dispositionParameters: { filename: "notes.txt" },
+					},
+				],
+			},
+		);
+	const storedText = async (messageId: string, partPath: string) =>
+		(
+			await storage.retrieveBodyPart(
+				account.accountConfigId,
+				account.accountId,
+				messageId,
+				partPath,
+			)
+		)?.toString("utf8");
+
+	const textOf = async (messageId: string) => {
+		const stored = await read(messageId);
+		return stored.state === "Ready" && stored.contents[0].toString("utf8");
+	};
+
+	it("are the message's own when the index lists the text file first", async () => {
+		const messageId = await withTextFile();
+		assert.ok(
+			deriveBodyPartId(messageId, "2") < deriveBodyPartId(messageId, "1"),
+		);
+
+		assert.equal(await textOf(messageId), "hello");
+		assert.equal(await storedText(messageId, "2"), "in notes.txt");
+	});
+
+	it("are put right from the stored mail when the parts were stored wrong", async () => {
+		const messageId = await withTextFile();
+		for (const [partPath, content] of [
+			["1", ""],
+			["2", "hello"],
+			[MATERIALIZED_SENTINEL_PART_PATH, ""],
+		]) {
+			await storage.storeBodyPart({
+				accountConfigId: account.accountConfigId,
+				accountId: account.accountId,
+				messageId,
+				partPath,
+				content: Buffer.from(content),
+			});
+		}
+
+		assert.equal(await textOf(messageId), "hello");
+		assert.equal(await storedText(messageId, "2"), "in notes.txt");
+		assert.equal(
+			await partExists(messageId, MATERIALIZED_SENTINEL_V3_PART_PATH),
+			true,
+		);
+	});
+
+	it("are made again beside a text file, which keeps its own content", async () => {
+		const messageId = await withTextFile();
+		assert.equal(await textOf(messageId), "hello");
+		await deletePart(messageId, "1");
+
+		assert.equal(await textOf(messageId), "hello");
+		assert.equal(await storedText(messageId, "2"), "in notes.txt");
+	});
+
+	it("bring back a text file that went missing, on the read after its miss", async () => {
+		const messageId = await withTextFile();
+		await read(messageId);
+		await deletePart(messageId, "2");
+
+		assert.equal(await miss(messageId, "2"), "Pending");
+		await read(messageId);
+
+		assert.equal(await storedText(messageId, "2"), "in notes.txt");
 	});
 
 	it("are made again from the stored mail, also when the worker once gave up on it", async () => {

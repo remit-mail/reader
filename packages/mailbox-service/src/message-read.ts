@@ -9,7 +9,7 @@ import {
 	buildBodyPartKey,
 	isStorageNotFoundError,
 	MATERIALIZED_SENTINEL_PART_PATH,
-	MATERIALIZED_SENTINEL_V2_PART_PATH,
+	MATERIALIZED_SENTINEL_V3_PART_PATH,
 	type StorageService,
 } from "@remit/storage-service";
 import { isMessageBodySyncBroken } from "./body-sync-terminal.js";
@@ -47,7 +47,8 @@ export interface BodySyncCue {
 
 /**
  * A sentinel says every part of the message is stored. Once a part went missing,
- * `ensureBodyPartsStored` would trust it and skip the message forever.
+ * `ensureBodyPartsStored` would trust it and skip the message forever. These are
+ * the two it looks at; `materializedSentinelOf` says which one a message has.
  */
 const dropSentinels = (
 	storage: Pick<StorageService, "deleteKeys">,
@@ -56,7 +57,7 @@ const dropSentinels = (
 	messageId: string,
 ): Promise<void> =>
 	storage.deleteKeys(
-		[MATERIALIZED_SENTINEL_PART_PATH, MATERIALIZED_SENTINEL_V2_PART_PATH].map(
+		[MATERIALIZED_SENTINEL_PART_PATH, MATERIALIZED_SENTINEL_V3_PART_PATH].map(
 			(sentinel) =>
 				buildBodyPartKey(accountConfigId, accountId, messageId, sentinel),
 		),

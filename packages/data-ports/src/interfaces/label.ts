@@ -7,6 +7,8 @@ import type {
 
 export interface ILabelRepository {
 	create(input: CreateLabelInput): Promise<LabelItem>;
+	/** Gives the label of exactly that name its color, creating it when there is none. */
+	upsertByName(input: CreateLabelInput): Promise<LabelItem>;
 	get(accountConfigId: string, labelId: string): Promise<LabelItem>;
 	update(
 		accountConfigId: string,

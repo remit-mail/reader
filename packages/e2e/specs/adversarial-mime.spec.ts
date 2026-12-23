@@ -64,6 +64,11 @@ const EXPECTATIONS: Record<string, FixtureExpectation> = {
 		// text/plain is empty, so what renders has to be the html alternative.
 		bodyContains: "intentionally empty",
 	},
+	"09-text-files-before-text.eml": {
+		subject: "Adversarial fixture 09 text files before the text",
+		attachments: ["notes.txt", "page.html"],
+		bodyContains: "own text of the message",
+	},
 };
 
 /** Every text the reading pane shows, its own document and the body frame alike. */

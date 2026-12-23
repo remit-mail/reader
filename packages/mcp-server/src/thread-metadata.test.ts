@@ -114,7 +114,6 @@ before(async () => {
 	deps = {
 		apiConfig: undefined as never,
 		logger: silentLog,
-		operatorClient: () => undefined as never,
 		...ruleDeps(client),
 	};
 	account = await seedAccount(store, {

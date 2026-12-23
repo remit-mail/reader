@@ -1,4 +1,5 @@
 import { setTimeout as sleep } from "node:timers/promises";
+import { createClient } from "@remit/api-http-client/client/index.js";
 import type { RecordingQueue } from "@remit/data-ports/recording-queue";
 import {
 	type BodyPartMaterializer,
@@ -16,8 +17,11 @@ import type { McpDeps } from "./deps.js";
 
 export const ruleDeps = (
 	client: McpDeps["client"],
-): Pick<McpDeps, "calendarClient" | "client" | "folders" | "moves"> => ({
-	calendarClient: () => undefined as never,
+): Pick<
+	McpDeps,
+	"calendarClient" | "client" | "folders" | "moves" | "operatorClient"
+> => ({
+	calendarClient: () => createClient(),
 	client,
 	folders: {
 		settleTimeoutMs: 100,
@@ -25,6 +29,7 @@ export const ruleDeps = (
 		sleep,
 	},
 	moves: { budgetMs: 100, pollIntervalMs: 10, sleep, now: Date.now },
+	operatorClient: () => createClient(),
 });
 
 export const testClient = (

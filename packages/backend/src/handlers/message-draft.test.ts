@@ -86,6 +86,32 @@ const HTML_MAIL_PARTS = {
 	],
 };
 
+const TEXT_FILE_MAIL = mail(
+	'Content-Type: multipart/mixed; boundary="b"',
+	"",
+	"--b",
+	"Content-Type: text/plain",
+	"",
+	"Thursday?",
+	"--b",
+	"Content-Type: text/plain",
+	'Content-Disposition: attachment; filename="notes.txt"',
+	"",
+	"in notes.txt",
+	"--b--",
+	"",
+);
+const TEXT_FILE_MAIL_PARTS = {
+	type: "multipart/mixed",
+	childNodes: [
+		{ part: "1", type: "text/plain", size: 9 },
+		{ part: "2", type: "text/plain", size: 12, disposition: "attachment" },
+	],
+};
+
+/** Fixed, because the store lists the parts of a mail by a hash of it. */
+const ACCOUNT_ID = "account-of-the-writer";
+
 let store: Store;
 let imap: FakeImapServer;
 let account: AccountItem;
@@ -96,7 +122,10 @@ let bodies: RecordingQueue;
 
 beforeEach(async () => {
 	store = await openStore();
-	account = await seedAccount(store, { accountConfigId });
+	account = await seedAccount(store, {
+		accountConfigId,
+		accountId: ACCOUNT_ID,
+	});
 	inbox = await seedMailbox(store, account, "INBOX");
 	imap = new FakeImapServer();
 	imap.addFolder("INBOX");
@@ -257,6 +286,33 @@ describe("a draft made from a mail", () => {
 			body.textBody,
 			/^-+ Forwarded message -+\nFrom: Dana Whitfield <dana@example\.com>\nDate: .+\nSubject: Lunch\nTo: Me <me@example\.com>, sam@example\.com\nCc: kim@example\.com\n\nThursday\?$/,
 		);
+	});
+
+	it("quotes the text of a mail and never its text file, which keeps its own content", async () => {
+		const messageId = await arrive(TEXT_FILE_MAIL, TEXT_FILE_MAIL_PARTS);
+		const [first] = (await store.envelope.listBodyParts(messageId)).filter(
+			(part) => !part.isMultipart,
+		);
+		assert.equal(first.partPath, "2", "the store lists the file first");
+
+		const reply = await draft(messageId, { kind: "Reply" });
+		const forward = await draft(messageId, {
+			kind: "Forward",
+			toAddresses: ["new@example.com"],
+		});
+
+		assert.match(reply.body.textBody, /wrote:\n> Thursday\?$/);
+		assert.match(forward.body.textBody, /\n\nThursday\?$/);
+		for (const { body } of [reply, forward]) {
+			assert.doesNotMatch(body.htmlBody, /in notes\.txt/);
+		}
+		const file = await client.storage.retrieveBodyPart(
+			accountConfigId,
+			account.accountId,
+			messageId,
+			"2",
+		);
+		assert.equal(file?.toString(), "in notes.txt");
 	});
 
 	it("answers a mail with only attachments without a quote, and refuses to forward it", async () => {
