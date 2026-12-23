@@ -425,7 +425,8 @@ export const updateCalendarFor = async (
 	const patch = pickCalendarUpdate(body);
 	if (
 		patch.subscriptionEnabled !== undefined &&
-		current.value.source !== CalendarSource.Subscribed
+		current.value.source !== CalendarSource.Subscribed &&
+		current.value.source !== CalendarSource.Connected
 	) {
 		return refuseCalendar(
 			"NotSubscribed",

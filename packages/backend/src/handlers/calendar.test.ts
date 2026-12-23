@@ -1194,6 +1194,29 @@ describe("a subscribed calendar", () => {
 		assert.equal(resumed.value.subscriptionEnabled, true);
 	});
 
+	it("turns a connected calendar off and on", async () => {
+		const account = anAccount();
+		const connected = await client.calendarCollection.createExclusive({
+			accountConfigId: account.accountConfigId,
+			urlSegment: "family",
+			displayName: "Family",
+			source: CalendarSource.Connected,
+			subscriptionEnabled: true,
+		});
+		assert.ok(connected);
+
+		for (const subscriptionEnabled of [false, true]) {
+			const updated = await updateCalendarFor(
+				account.deps(),
+				account.accountConfigId,
+				connected.calendarId,
+				{ subscriptionEnabled },
+			);
+			assert.ok(updated.ok);
+			assert.equal(updated.value.subscriptionEnabled, subscriptionEnabled);
+		}
+	});
+
 	it("reads its feed in full after it was resumed or got another time zone", async () => {
 		const account = anAccount();
 		const created = await subscribe(account);
