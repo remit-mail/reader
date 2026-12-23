@@ -13,6 +13,7 @@ import {
 import { Upload } from "@aws-sdk/lib-storage";
 import { getSignedUrl } from "@aws-sdk/s3-request-presigner";
 import { ContentEncoding, StorageType } from "@remit/domain-enums";
+import { gunzipWithin } from "../gunzip-within.js";
 import type {
 	OutboxAttachmentListItem,
 	ParsedBody,
@@ -29,6 +30,7 @@ import {
 	buildParsedBodyKey,
 	computeChecksum,
 	isStorageNotFoundError,
+	wholeBodyPart,
 } from "../storage.js";
 import { parseStorageUri } from "../uri.js";
 
@@ -121,35 +123,39 @@ export const createS3StorageService = (
 			.catch(() => false);
 	};
 
-	const retrieveBodyPart: StorageService["retrieveBodyPart"] = async (
-		accountConfigId,
-		accountId,
-		messageId,
-		partPath,
-	) => {
-		const key = buildBodyPartKey(
-			accountConfigId,
-			accountId,
-			messageId,
-			partPath,
-		);
+	const retrieveBodyPartWithin: StorageService["retrieveBodyPartWithin"] =
+		async (accountConfigId, accountId, messageId, partPath, maxBytes) => {
+			const key = buildBodyPartKey(
+				accountConfigId,
+				accountId,
+				messageId,
+				partPath,
+			);
 
-		const response = await client
-			.send(new GetObjectCommand({ Bucket: bucketName, Key: key }))
-			.catch((error: unknown) => {
-				if (isStorageNotFoundError(error)) return null;
-				throw error;
-			});
+			const response = await client
+				.send(new GetObjectCommand({ Bucket: bucketName, Key: key }))
+				.catch((error: unknown) => {
+					if (isStorageNotFoundError(error)) return null;
+					throw error;
+				});
 
-		if (!response) return null;
-		if (!response.Body) {
-			throw new Error(`Empty response body for body part: ${key}`);
-		}
+			if (!response) return { state: "Missing" };
+			if (!response.Body || response.ContentLength === undefined) {
+				throw new Error(`No body or size for body part: ${key}`);
+			}
+			if (response.ContentLength > maxBytes) {
+				// The bytes are still on the wire; closing the stream leaves them there.
+				(response.Body as Readable).destroy();
+				return { state: "TooLarge" };
+			}
 
-		const body = await response.Body.transformToByteArray();
-		const buffer = Buffer.from(body);
-		return response.ContentEncoding === "gzip" ? gunzipSync(buffer) : buffer;
-	};
+			const buffer = Buffer.from(await response.Body.transformToByteArray());
+			const content =
+				response.ContentEncoding === "gzip"
+					? gunzipWithin(buffer, maxBytes)
+					: buffer;
+			return content ? { state: "Stored", content } : { state: "TooLarge" };
+		};
 
 	const storeOutboxAttachment: StorageService["storeOutboxAttachment"] = (
 		params,
@@ -591,7 +597,8 @@ export const createS3StorageService = (
 		storeMessageBody,
 		storeBodyPart,
 		bodyPartExists,
-		retrieveBodyPart,
+		retrieveBodyPart: wholeBodyPart(retrieveBodyPartWithin),
+		retrieveBodyPartWithin,
 		storeOutboxAttachment,
 		listOutboxAttachments,
 		listOutboxDraftsWithAttachments,

@@ -283,6 +283,7 @@ export {
 	type MaterializeLogger,
 	type MaterializeResult,
 	materializeBodyParts,
+	readMessageBody,
 	resolveBodyReadMiss,
 } from "./message-read.js";
 export {
