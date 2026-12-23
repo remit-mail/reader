@@ -156,7 +156,7 @@ test.describe("Organize through the selection wizard", () => {
 		await gotoInbox(page, run.inboxId);
 	});
 
-	test("the ticked list, filed once, runs to a done summary", async ({
+	test("the ticked list, filed once, closes the wizard and lands in Archive", async ({
 		page,
 		run,
 		api,

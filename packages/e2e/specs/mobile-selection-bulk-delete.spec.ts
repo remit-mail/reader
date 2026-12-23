@@ -697,7 +697,7 @@ test.describe("Search-scoped escalation and bulk delete", () => {
 	 * Mark read rather than delete or move, so the fixtures this block shares are
 	 * still where the tests after it expect them.
 	 */
-	test("closing the wizard mid-run leaves the run going, and the list reports how it ended", async ({
+	test("closing the wizard mid-run leaves the run going", async ({
 		page,
 		run,
 		api,
@@ -765,7 +765,7 @@ test.describe("Search-scoped escalation and bulk delete", () => {
 		);
 	});
 
-	test("an escalated delete resolves the predicate fresh, chunks past the 100-id cap, and the real number removed is what gets reported — not the count from when it was confirmed", async ({
+	test("an escalated delete resolves the predicate fresh, chunks past the 100-id cap, and removes the late arrivals too", async ({
 		page,
 		run,
 		api,
