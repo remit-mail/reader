@@ -6,6 +6,7 @@ import type {
 	MessageReferenceItem,
 	RawMessageStorageItem,
 } from "@remit/data-ports";
+import { byPartPath } from "@remit/data-ports/message-parts";
 import type {
 	bodyPartParameterTable,
 	bodyPartTable,
@@ -63,9 +64,7 @@ export function toEnvelopeAddressItem(
 	};
 }
 
-export function toBodyPartItem(
-	row: typeof bodyPartTable.$inferSelect,
-): BodyPartItem {
+function toBodyPartItem(row: typeof bodyPartTable.$inferSelect): BodyPartItem {
 	return {
 		bodyPartId: row.bodyPartId,
 		messageId: row.messageId,
@@ -96,6 +95,13 @@ export function toBodyPartItem(
 			? { multipartSubtype: row.multipartSubtype }
 			: {}),
 	};
+}
+
+/** In mail order: the index lists a message's parts by a hash of their path. */
+export function toBodyPartItems(
+	rows: (typeof bodyPartTable.$inferSelect)[],
+): BodyPartItem[] {
+	return rows.map(toBodyPartItem).sort(byPartPath);
 }
 
 export function toBodyPartParameterItem(

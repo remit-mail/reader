@@ -267,7 +267,6 @@ const readPlainText = async (
 	const texts = await Promise.all(
 		parts
 			.filter(isPlainTextLeaf)
-			.sort((left, right) => left.partPath.localeCompare(right.partPath))
 			.map((part) =>
 				deps.client.storage.retrieveBodyPart(
 					accountConfigId,

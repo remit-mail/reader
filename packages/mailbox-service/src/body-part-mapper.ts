@@ -14,26 +14,23 @@
  *     here via `./types/mailparser-augment.d.ts`). Structural pairing on
  *     `partId === partPath` is the dominant strategy for non-text leaves.
  *
- * Pipeline (per leaf in declaration order; each step consumes one
- * attachment when it pairs, subsequent steps work on the residual set):
- *   1. text/plain → first leaf gets `parsed.text` (empty Buffer if
- *      `sizeOctets === 0`); subsequent text/plain leaves get empty.
- *   2. text/html → first leaf gets `parsed.html` (empty Buffer if
- *      `sizeOctets === 0`); subsequent text/html leaves get empty.
- *   3. Non-text leaves with `sizeOctets === 0` short-circuit to an empty
- *      Buffer without consuming an attachment — symmetric with the text
- *      path, so the positional fallback can't hand a zero-sized leaf real
- *      bytes that belong to another leaf.
- *   4. Remaining non-text leaves try, in order:
- *      a. `attachment.partId === bodyPart.partPath`
- *      b. contentId match (case + angle-insensitive)
- *      c. dispositionFilename match (case-insensitive)
- *      d. content-type compatibility class: exact → binary-family
+ * Per leaf in declaration order:
+ *   1. An attachment whose `partId` is the leaf's `partPath` is the leaf's own
+ *      content, whatever its type. No other leaf can take it.
+ *   2. text/plain and text/html that are no attachment are the text of the
+ *      message. mailparser joins them, so the first of each kind gets
+ *      `parsed.text` or `parsed.html`, and later ones get empty.
+ *   3. Any other leaf tries the attachments no leaf owns, in order:
+ *      a. contentId match (case + angle-insensitive)
+ *      b. dispositionFilename match (case-insensitive)
+ *      c. content-type compatibility class: exact → binary-family
  *         (any non-text/*) → text-family
- *      e. positional fallback: next unconsumed attachment in declaration
+ *      d. positional fallback: next unconsumed attachment in declaration
  *         order. Logs at `debug` so operators can see "we guessed"
  *         pairings without spamming higher levels.
- *   5. Anything still unpaired → zero-byte Buffer + structured `warn` log.
+ *   4. Anything still unpaired → zero-byte Buffer + structured `warn` log.
+ *
+ * A leaf outside step 2 with `sizeOctets === 0` is empty and takes nothing.
  *
  * The mapper assumes well-formed input — malformed MIME is rejected
  * upstream in `mime-walker.ts`. If a leaf truly has no source bytes
@@ -45,12 +42,23 @@
 /// <reference path="./types/mailparser-augment.d.ts" />
 
 import { Buffer } from "node:buffer";
+import { pipeline, Readable, Transform } from "node:stream";
 import type { BodyPartItem } from "@remit/data-ports";
+import { ROOT_PART_PATH } from "@remit/data-ports/id";
 import {
 	encapsulatedParts,
+	inlineTextFiles,
+	isEncapsulatedMessage,
+	isMailText,
 	outermostMessages,
 	ownParts,
+	withTextFilesAttached,
 } from "@remit/data-ports/message-parts";
+import {
+	MATERIALIZED_SENTINEL_PART_PATH,
+	MATERIALIZED_SENTINEL_V3_PART_PATH,
+} from "@remit/storage-service";
+import type { SplitterChunk } from "@zone-eu/mailsplit";
 import type { Attachment, ParsedMail } from "mailparser";
 
 export interface BodyPartContentPair {
@@ -72,9 +80,7 @@ export type MapperInput = Pick<
 	/**
 	 * Bytes the BODYSTRUCTURE leaf declares. Optional so hand-built test
 	 * inputs don't have to fabricate it — in production every BodyPart row
-	 * carries this field. `sizeOctets === 0` is the explicit empty-leaf
-	 * signal that text-leaf routing uses to produce a zero-byte Buffer
-	 * (see fixture 15-empty-text-part).
+	 * carries this field. `sizeOctets === 0` says the leaf is empty.
 	 */
 	sizeOctets?: number;
 };
@@ -104,21 +110,6 @@ const textToBuffer = (value: string | false | undefined): Buffer => {
 
 const isTextStar = (contentType: string): boolean =>
 	contentType.toLowerCase().startsWith("text/");
-
-/** Match `partId === partPath` against an unconsumed attachment. */
-const findByPartId = (
-	attachments: readonly Attachment[],
-	consumed: ReadonlySet<number>,
-	partPath: string,
-): number | null => {
-	for (let i = 0; i < attachments.length; i++) {
-		if (consumed.has(i)) continue;
-		const att = attachments[i];
-		if (typeof att.partId !== "string") continue;
-		if (att.partId === partPath) return i;
-	}
-	return null;
-};
 
 /** Match by contentId (case + angle-insensitive). */
 const findByContentId = (
@@ -165,9 +156,7 @@ const findByFilename = (
  *   1. Exact match (`application/pdf` ↔ `application/pdf`).
  *   2. Binary family — leaf is non-`text/*`, attachment is non-`text/*`.
  *      Covers octet-stream ↔ pdf, octet-stream ↔ image, etc.
- *   3. Text family — leaf is `text/*`, attachment is `text/*`. Catches
- *      `text/calendar` / `text/csv` after the inline `text/plain` and
- *      `text/html` slots are taken.
+ *   3. Text family — leaf is `text/*`, attachment is `text/*`.
  */
 const findByContentTypeClass = (
 	attachments: readonly Attachment[],
@@ -215,27 +204,13 @@ const findPositional = (
 	return null;
 };
 
-const pairNonTextLeaf = (
+const pairUnownedLeaf = (
 	part: MapperInput,
 	attachments: readonly Attachment[],
 	consumed: Set<number>,
 	context: MapperContext,
 ): { content: Buffer; paired: true } | { paired: false } => {
 	const contentType = buildContentType(part);
-
-	// Symmetry with the text-leaf path: a leaf whose BODYSTRUCTURE-declared
-	// size is zero has no bytes to find, so do not consume a residual
-	// attachment for it (the positional fallback would otherwise hand it
-	// real bytes belonging to another leaf — see PR D, review note b).
-	if (part.sizeOctets === 0) {
-		return { content: EMPTY_BUFFER, paired: true };
-	}
-
-	const byPartId = findByPartId(attachments, consumed, part.partPath);
-	if (byPartId !== null) {
-		consumed.add(byPartId);
-		return { content: attachments[byPartId].content, paired: true };
-	}
 
 	if (part.contentId) {
 		const byCid = findByContentId(attachments, consumed, part.contentId);
@@ -301,50 +276,42 @@ export const mapBodyPartsToContent = (
 	context: MapperContext = {},
 ): BodyPartContentPair[] => {
 	const pairs: BodyPartContentPair[] = [];
+	const leaves = bodyParts.filter((part) => !part.isMultipart);
+	const leafPaths = new Set(leaves.map((part) => part.partPath));
+	const pathOf = ({ partId }: Attachment): string => partId ?? ROOT_PART_PATH;
 	const attachments = parsed.attachments ?? [];
+	const owned = new Map(attachments.map((att) => [pathOf(att), att]));
+	const unowned = attachments.filter((att) => !leafPaths.has(pathOf(att)));
 	const consumed = new Set<number>();
-	let textRouted = false;
-	let htmlRouted = false;
+	const messageText: Record<string, Buffer> = {
+		"text/plain": textToBuffer(parsed.text),
+		"text/html": textToBuffer(parsed.html),
+	};
 
-	for (const part of bodyParts) {
-		if (part.isMultipart) continue;
-
+	for (const part of leaves) {
+		const { partPath } = part;
 		const contentType = buildContentType(part);
-		const isPlain = part.mediaType === "TEXT" && part.mediaSubtype === "plain";
-		const isHtml = part.mediaType === "TEXT" && part.mediaSubtype === "html";
 
-		// `sizeOctets === 0` is the explicit empty-leaf signal; an undefined
-		// sizeOctets (hand-built test input) is treated as non-empty so we
-		// fall through to the text-routing path.
-		const isEmptyLeaf = part.sizeOctets === 0;
-
-		if (isPlain) {
-			const content =
-				!textRouted && !isEmptyLeaf ? textToBuffer(parsed.text) : EMPTY_BUFFER;
-			textRouted = true;
-			pairs.push({ partPath: part.partPath, contentType, content });
+		const own = owned.get(partPath);
+		if (own) {
+			pairs.push({ partPath, contentType, content: own.content });
 			continue;
 		}
 
-		if (isHtml) {
-			const content =
-				!htmlRouted && !isEmptyLeaf
-					? textToBuffer(
-							typeof parsed.html === "string" ? parsed.html : undefined,
-						)
-					: EMPTY_BUFFER;
-			htmlRouted = true;
-			pairs.push({ partPath: part.partPath, contentType, content });
+		if (contentType in messageText && part.disposition !== "attachment") {
+			pairs.push({ partPath, contentType, content: messageText[contentType] });
+			messageText[contentType] = EMPTY_BUFFER;
 			continue;
 		}
 
-		const result = pairNonTextLeaf(part, attachments, consumed, context);
+		if (part.sizeOctets === 0) {
+			pairs.push({ partPath, contentType, content: EMPTY_BUFFER });
+			continue;
+		}
+
+		const result = pairUnownedLeaf(part, unowned, consumed, context);
 		if (result.paired) {
-			pairs.push({
-				partPath: part.partPath,
-				contentType,
-				content: result.content,
-			});
+			pairs.push({ partPath, contentType, content: result.content });
 			continue;
 		}
 
@@ -358,10 +325,43 @@ export const mapBodyPartsToContent = (
 			},
 			"body-part-mapper: no source bytes for leaf; pairing with zero-byte buffer",
 		);
-		pairs.push({ partPath: part.partPath, contentType, content: EMPTY_BUFFER });
+		pairs.push({ partPath, contentType, content: EMPTY_BUFFER });
 	}
 
 	return pairs;
+};
+
+/**
+ * The message with `files` declared attachments, so mailparser keeps their bytes
+ * apart instead of joining them into the text of the message.
+ */
+const declareAttached = async (
+	source: Buffer,
+	files: ReadonlySet<string>,
+): Promise<Readable> => {
+	const { Joiner, Splitter } = await import("@zone-eu/mailsplit");
+	const declare = new Transform({
+		objectMode: true,
+		transform(chunk: SplitterChunk, _encoding, done) {
+			if (
+				chunk.type === "node" &&
+				chunk.headers &&
+				chunk.partNr &&
+				files.has(chunk.partNr.filter(Number.isInteger).join("."))
+			) {
+				chunk.headers.update("Content-Disposition", "attachment");
+			}
+			done(null, chunk);
+		},
+	});
+	// A failure destroys the last stream with the error, which rejects the parse.
+	return pipeline(
+		Readable.from([source]),
+		new Splitter({ ignoreEmbedded: true }),
+		declare,
+		new Joiner(),
+		() => {},
+	);
 };
 
 /**
@@ -369,28 +369,41 @@ export const mapBodyPartsToContent = (
  * one leaf holding the raw forwarded message whatever its disposition, so the
  * forwarded message's own parts come only from parsing it in turn.
  */
-export const parsePartSource = async (source: Buffer): Promise<ParsedMail> => {
+const parsePartSource = async (
+	source: Buffer,
+	inlineFiles: ReadonlySet<string>,
+): Promise<ParsedMail> => {
 	const { simpleParser } = await import("mailparser");
-	return simpleParser(source, { ignoreEmbedded: true });
+	return simpleParser(
+		inlineFiles.size === 0
+			? source
+			: await declareAttached(source, inlineFiles),
+		{ ignoreEmbedded: true },
+	);
 };
 
 /**
- * `mapBodyPartsToContent`, extended to forwarded messages. mailparser hands a
- * message/rfc822 part over as one attachment holding the raw forwarded
- * message, so the parts inside it have no bytes in `parsed`. Each forwarded
- * message is parsed on its own and its parts are paired against that parse,
- * with their paths rebased so `<messagePath>.0` is the forwarded message's
- * root — the shape `walkMimeStructure` stores.
+ * The content of every part of the message `source`, for parts in mail order.
+ * mailparser hands a message/rfc822 part over as one attachment holding the raw
+ * forwarded message. Each forwarded message is parsed on its own and its parts
+ * are paired against that parse, with their paths rebased so `<messagePath>.0`
+ * is the forwarded message's root — the shape `walkMimeStructure` stores.
  */
 export const mapMessagePartsToContent = async (
 	bodyParts: readonly MapperInput[],
-	parsed: ParsedMail,
+	source: Buffer,
 	context: MapperContext = {},
 ): Promise<BodyPartContentPair[]> => {
-	const messages = outermostMessages(bodyParts);
-	const pairs = mapBodyPartsToContent(ownParts(bodyParts), parsed, context);
+	const pairs = mapBodyPartsToContent(
+		ownParts(withTextFilesAttached(bodyParts)),
+		await parsePartSource(
+			source,
+			new Set(inlineTextFiles(bodyParts).map((part) => part.partPath)),
+		),
+		context,
+	);
 
-	for (const message of messages) {
+	for (const message of outermostMessages(bodyParts)) {
 		const raw = pairs.find((pair) => pair.partPath === message.partPath);
 		const inner = encapsulatedParts(bodyParts, message.partPath);
 		if (!raw || inner.length === 0) continue;
@@ -400,7 +413,7 @@ export const mapMessagePartsToContent = async (
 				...part,
 				partPath: part.partPath.slice(prefix.length),
 			})),
-			await parsePartSource(raw.content),
+			raw.content,
 			context,
 		);
 		for (const pair of nested) {
@@ -409,4 +422,21 @@ export const mapMessagePartsToContent = async (
 	}
 
 	return pairs;
+};
+
+/**
+ * Which sentinel vouches for the stored parts of a message, and whether parts
+ * stored before it are to be overwritten.
+ */
+export const materializedSentinelOf = (
+	bodyParts: readonly MapperInput[],
+): { partPath: string; overwrites: boolean } => {
+	const texts = withTextFilesAttached(bodyParts).filter(isMailText);
+	const onceStoredWrong =
+		bodyParts.some(isEncapsulatedMessage) ||
+		texts.some((part) => part.disposition === "attachment") ||
+		new Set(texts.map(buildContentType)).size < texts.length;
+	return onceStoredWrong
+		? { partPath: MATERIALIZED_SENTINEL_V3_PART_PATH, overwrites: true }
+		: { partPath: MATERIALIZED_SENTINEL_PART_PATH, overwrites: false };
 };

@@ -472,6 +472,15 @@ export const MATERIALIZED_SENTINEL_PART_PATH = ".materialized";
  */
 export const MATERIALIZED_SENTINEL_V2_PART_PATH = ".materialized.2";
 
+/**
+ * The sentinel for a message that carries a text file, two texts of one kind,
+ * or a forwarded message. Their parts were once stored with the text of the
+ * message in a file, or with no text at all, so the two sentinels above do not
+ * vouch for them. Each such message materializes once more on its next read,
+ * from the raw message, overwriting what is there.
+ */
+export const MATERIALIZED_SENTINEL_V3_PART_PATH = ".materialized.3";
+
 const MESSAGE_BODY_KEY =
 	/(?:^|\/)(accounts\/[^/]+\/(?:[^/]+\/)?messages\/)([^/]+)\/([^/]+)$/;
 
@@ -506,6 +515,7 @@ export const messageObjectKeysOf = (
 			...[
 				MATERIALIZED_SENTINEL_PART_PATH,
 				MATERIALIZED_SENTINEL_V2_PART_PATH,
+				MATERIALIZED_SENTINEL_V3_PART_PATH,
 				...partPaths,
 			].map((partPath) => `${own}${BODY_PARTS_PREFIX}${partPath}`),
 		],

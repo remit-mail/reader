@@ -26,7 +26,7 @@ import {
 } from "../schema/message-data.js";
 import { inList } from "./in-list.js";
 import {
-	toBodyPartItem,
+	toBodyPartItems,
 	toBodyPartParameterItem,
 	toEnvelopeAddressItem,
 	toEnvelopeItem,
@@ -87,7 +87,7 @@ export class DrizzleEnvelopeRepository implements IEnvelopeRepository {
 			envelope: envelopes.map(toEnvelopeItem),
 			messageReference: messageReferences.map(toMessageReferenceItem),
 			envelopeAddress: envelopeAddresses.map(toEnvelopeAddressItem),
-			bodyPart: bodyParts.map(toBodyPartItem),
+			bodyPart: toBodyPartItems(bodyParts),
 			bodyPartParameter: bodyPartParameters.map(toBodyPartParameterItem),
 			rawMessageStorage: rawMessageStorages.map(toRawMessageStorageItem),
 		};
@@ -169,7 +169,7 @@ export class DrizzleEnvelopeRepository implements IEnvelopeRepository {
 			.select()
 			.from(bodyPartTable)
 			.where(eq(bodyPartTable.messageId, messageId));
-		return rows.map(toBodyPartItem);
+		return toBodyPartItems(rows);
 	}
 
 	async listQueuedStructureRefetches(

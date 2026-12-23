@@ -32,7 +32,6 @@ import {
 	NotFoundError,
 } from "@remit/data-ports/errors";
 import { deriveAddressId, deriveBodyPartId } from "@remit/data-ports/id";
-import { isEncapsulatedMessage } from "@remit/data-ports/message-parts";
 import {
 	FilterState,
 	FromPlacement,
@@ -41,8 +40,6 @@ import {
 } from "@remit/domain-enums";
 import {
 	isStorageNotFoundError,
-	MATERIALIZED_SENTINEL_PART_PATH,
-	MATERIALIZED_SENTINEL_V2_PART_PATH,
 	type ParsedBody,
 	type StorageReference,
 	type StorageService,
@@ -54,7 +51,7 @@ import { recordArrival, spamArrivalOf } from "./arrival-decision.js";
 import { BodyParseError, parseMessageBody } from "./body-parse.js";
 import {
 	mapMessagePartsToContent,
-	parsePartSource,
+	materializedSentinelOf,
 } from "./body-part-mapper.js";
 import { calendarParts } from "./calendar-parts.js";
 import { consultClassifier } from "./classifier/classifier-consult.js";
@@ -1741,24 +1738,20 @@ export class BodySyncService {
 		const log = this.log;
 		// A parse of its own: classification and the snippet, which search reads,
 		// need an inline forwarded message's text, which `ignoreEmbedded` keeps out.
-		const pairs = await mapMessagePartsToContent(
-			bodyParts,
-			await parsePartSource(body),
-			{
-				messageId,
-				logger:
-					log.warn || log.debug
-						? {
-								warn: (obj, msg) => {
-									log.warn?.(obj, msg);
-								},
-								debug: (obj, msg) => {
-									log.debug?.(obj, msg);
-								},
-							}
-						: undefined,
-			},
-		);
+		const pairs = await mapMessagePartsToContent(bodyParts, body, {
+			messageId,
+			logger:
+				log.warn || log.debug
+					? {
+							warn: (obj, msg) => {
+								log.warn?.(obj, msg);
+							},
+							debug: (obj, msg) => {
+								log.debug?.(obj, msg);
+							},
+						}
+					: undefined,
+		});
 
 		if (pairs.length === 0) {
 			return { stored: 0 };
@@ -1828,16 +1821,13 @@ export class BodySyncService {
 		bodyStorageKey: string,
 	): Promise<StoreBodyPartContentsResult> {
 		const bodyParts = await this.envelopeService.listBodyParts(messageId);
-		const carriesMessage = bodyParts.some(isEncapsulatedMessage);
-		const sentinel = carriesMessage
-			? MATERIALIZED_SENTINEL_V2_PART_PATH
-			: MATERIALIZED_SENTINEL_PART_PATH;
+		const sentinel = materializedSentinelOf(bodyParts);
 		if (
 			await this.storageService.bodyPartExists(
 				accountConfigId,
 				accountId,
 				messageId,
-				sentinel,
+				sentinel.partPath,
 			)
 		) {
 			this.log.debug?.(
@@ -1854,7 +1844,7 @@ export class BodySyncService {
 			messageId,
 			bodyParts,
 			body,
-			{ skipExisting: !carriesMessage },
+			{ skipExisting: !sentinel.overwrites },
 		);
 
 		// Reaching here means storeBodyPartContents resolved — `pMap` rejects on
@@ -1864,7 +1854,7 @@ export class BodySyncService {
 			accountConfigId,
 			accountId,
 			messageId,
-			partPath: sentinel,
+			partPath: sentinel.partPath,
 			content: Buffer.alloc(0),
 		});
 
