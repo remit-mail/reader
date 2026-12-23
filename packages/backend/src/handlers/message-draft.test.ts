@@ -11,6 +11,8 @@ import {
 	recordingQueue,
 } from "@remit/data-ports/recording-queue";
 import {
+	BodyParseError,
+	BodySyncQueueService,
 	BodySyncService,
 	OutboxAttachmentService,
 	OutboxQueueService,
@@ -27,6 +29,7 @@ import {
 	spamConfigFor,
 	syncFolder,
 } from "@remit/mailbox-service/test-helpers/test-store";
+import { buildBodyPartKey, buildMessageBodyKey } from "@remit/storage-service";
 import type { Context } from "openapi-backend";
 import { testApiConfig } from "../config/test-config.js";
 import { handleError } from "../error.js";
@@ -89,7 +92,7 @@ let account: AccountItem;
 let inbox: MailboxItem;
 let client: RemitClient;
 let sends: RecordingQueue;
-let cued: unknown[];
+let bodies: RecordingQueue;
 
 beforeEach(async () => {
 	store = await openStore();
@@ -98,7 +101,7 @@ beforeEach(async () => {
 	imap = new FakeImapServer();
 	imap.addFolder("INBOX");
 	sends = recordingQueue();
-	cued = [];
+	bodies = recordingQueue();
 	const storage = store.storage();
 	const outboxAttachment = new OutboxAttachmentService({
 		outboxMessageService: store.outboxMessage,
@@ -126,11 +129,7 @@ beforeEach(async () => {
 			spamConfigFor(store),
 			silentLog,
 		),
-		bodySyncQueue: {
-			requestBodySync: async (input: unknown) => {
-				cued.push(input);
-			},
-		},
+		bodySyncQueue: new BodySyncQueueService({ queue: bodies }),
 		createConnectionScope: async () => ({
 			getConnection: async () => imap.connection(),
 			disconnect: async () => {},
@@ -169,6 +168,16 @@ const draft = async (
 	).then((made) => formatResponse({ ...made }), handleError);
 	return { status: response.statusCode, body: JSON.parse(response.body) };
 };
+
+/** What the body worker leaves behind once its attempts are spent. */
+const giveUpOn = (messageId: string) =>
+	client.storage.storeBodyPart({
+		accountConfigId,
+		accountId: account.accountId,
+		messageId,
+		partPath: ".sync-failed",
+		content: Buffer.from("{}"),
+	});
 
 const drafts = async () =>
 	(await store.outboxMessage.listByAccounts([account.accountId], {})).items;
@@ -249,18 +258,76 @@ describe("a draft made from a mail", () => {
 	});
 });
 
-describe("a draft that cannot be made", () => {
-	it("is refused while the text is not stored, and asks for the text", async () => {
+describe("a draft from a mail whose text went missing beside its stored mail", () => {
+	it("quotes the text, which is stored again", async () => {
 		const messageId = await arrive();
-		await store.message.update(messageId, {
-			bodyStorageKey: `s3://bucket/accounts/${accountConfigId}/${account.accountId}/messages/${messageId}/body.eml`,
-		});
+		const before = await draft(messageId, { kind: "Reply" });
+		const lost = buildBodyPartKey(
+			accountConfigId,
+			account.accountId,
+			messageId,
+			"1",
+		);
+		await client.storage.deleteKeys([lost]);
 
-		const { status, body } = await draft(messageId, { kind: "Reply" });
+		const after = await draft(messageId, { kind: "Reply" });
 
-		assert.equal(status, 409);
-		assert.equal(body.code, "message_text_pending");
-		assert.equal(cued.length, 1);
+		assert.equal(after.status, 200, JSON.stringify(after.body));
+		assert.equal(after.body.htmlBody, before.body.htmlBody);
+		assert.deepEqual(bodies.sent, []);
+	});
+});
+
+describe("a draft that cannot be made", () => {
+	it("asks for a stored mail that went missing, until the worker has given up on it", async () => {
+		const messageId = await arrive();
+		await draft(messageId, { kind: "Reply" });
+		const { uid } = await store.message.get(messageId);
+		const ids = [accountConfigId, account.accountId, messageId] as const;
+		await client.storage.deleteKeys([
+			buildMessageBodyKey(...ids),
+			buildBodyPartKey(...ids, "1"),
+		]);
+
+		const pending = await draft(messageId, { kind: "Reply" });
+		assert.equal(pending.status, 409);
+		assert.equal(pending.body.code, "message_text_pending");
+		assert.equal(bodies.sent.length, 1);
+		const { type, force, messages } = bodies.sent[0].body;
+		assert.deepEqual(
+			{ type, force, messages },
+			{
+				type: "SYNC_MESSAGE_BODY",
+				force: true,
+				messages: [{ messageId, uid }],
+			},
+		);
+
+		await giveUpOn(messageId);
+		assert.equal((await draft(messageId, { kind: "Reply" })).status, 422);
+		assert.equal(bodies.sent.length, 1);
+		assert.equal((await drafts()).length, 1);
+	});
+
+	it("is refused for a mail never stored: for now while its folder is read again, for good once it cannot be read", async () => {
+		const messageId = await arrive();
+		const cursor = (cursorState: "rebuilding" | "normal") =>
+			store.mailbox.update(account.accountId, inbox.mailboxId, { cursorState });
+
+		await cursor("rebuilding");
+		assert.equal((await draft(messageId, { kind: "Reply" })).status, 409);
+
+		await cursor("normal");
+		const { fetchAndGetBody } = client.bodySync;
+		client.bodySync.fetchAndGetBody = async () => {
+			throw new BodyParseError(new Error("boundary never closed"));
+		};
+		assert.equal((await draft(messageId, { kind: "Reply" })).status, 422);
+
+		client.bodySync.fetchAndGetBody = fetchAndGetBody;
+		await giveUpOn(messageId);
+		assert.equal((await draft(messageId, { kind: "Reply" })).status, 422);
+		assert.deepEqual(bodies.sent, []);
 		assert.deepEqual(await drafts(), []);
 	});
 

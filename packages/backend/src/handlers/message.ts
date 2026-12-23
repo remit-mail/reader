@@ -9,11 +9,7 @@ import type {
 	UpdateFlagsInput,
 	UpdateMessageLabelsInput,
 } from "@remit/api-openapi-types";
-import type { MailboxItem } from "@remit/data-ports";
-import {
-	ForbiddenError,
-	UnrecoverableBodyError,
-} from "@remit/data-ports/errors";
+import { ForbiddenError } from "@remit/data-ports/errors";
 import { isEncapsulatedMessage } from "@remit/data-ports/message-parts";
 import {
 	ContentDisposition,
@@ -23,21 +19,13 @@ import {
 } from "@remit/domain-enums";
 import { logger } from "@remit/logger";
 import {
-	guardConnectionCursor,
-	isCursorRebuildNeeded,
-	isMessageBodySyncBroken,
-	MailboxCursorPausedError,
 	materializeBodyParts,
 	moveMessagesTo,
 	ownedMessages,
 	readMessageBody,
-	resolveFolderPlacement,
 	settledFolder,
 } from "@remit/mailbox-service";
-import {
-	isStorageNotFoundError as isStorageNotFoundErrorFromService,
-	parseStorageUri,
-} from "@remit/storage-service";
+import { isStorageNotFoundError as isStorageNotFoundErrorFromService } from "@remit/storage-service";
 import type { Context } from "openapi-backend";
 import { deriveAutoMoved } from "../derive/autoMoved.js";
 import {
@@ -54,6 +42,7 @@ import {
 	updateMessageFlagsFor,
 	updateMessageLabelsFor,
 } from "../service/message-action-operations.js";
+import { withFetchedBody } from "../service/message-body.js";
 import { createMessageDraftFor } from "../service/message-draft-operations.js";
 import type { QueueName } from "../service/queues.js";
 import { unwrap } from "../service/refusal.js";
@@ -71,24 +60,6 @@ export {
 
 export const isStorageNotFoundError = (error: unknown): boolean =>
 	isStorageNotFoundErrorFromService(error);
-
-/**
- * Extract the accountConfigId + accountId segments from a bodyStorageKey URI
- * such as
- * `s3://bucket/accounts/{accountConfigId}/{accountId}/messages/{messageId}/body.eml`.
- * Returns null when the URI shape doesn't match — caller falls back to the
- * slow path without writing a parsed-body cache.
- */
-export const extractAccountIdsFromBodyKey = (
-	uri: string,
-): { accountConfigId: string; accountId: string } | null => {
-	const parsed = parseStorageUri(uri);
-	const match = parsed.storageKey.match(
-		/^accounts\/([^/]+)\/([^/]+)\/messages\//,
-	);
-	if (!match) return null;
-	return { accountConfigId: match[1], accountId: match[2] };
-};
 
 /**
  * Map a list of stored `BodyPart` rows to API `BodyPartResponse` objects,
@@ -197,7 +168,7 @@ export const MessageOperations = {
 		const accountConfigId = ctx.identity.accountConfigId;
 		const { messageId } = context.request.params as { messageId: string };
 		const client = ctx.client;
-		const ownedAccountId = unwrap(
+		const accountId = unwrap(
 			await ownedMessages(client, [messageId], accountConfigId, "read"),
 		);
 		const description = await client.message.describe(messageId);
@@ -301,122 +272,12 @@ export const MessageOperations = {
 
 		const flags = description.messageFlag.map((f) => f.flagName);
 
-		// `accountId` is needed to build per-part `contentUrl` values for the
-		// BodyPartResponse list and on the IMAP-backfill path. Resolve it from
-		// the bodyStorageKey when the body has already been synced (free — the
-		// URI encodes both ids), or fall back to a single Mailbox.get() lookup
-		// to avoid a redundant query on the fast path.
-		const idsFromKey = message.bodyStorageKey
-			? extractAccountIdsFromBodyKey(message.bodyStorageKey)
-			: null;
-		let accountId = idsFromKey?.accountId;
-		let mailbox: MailboxItem | undefined;
-		if (!accountId) {
-			mailbox = await client.mailbox.get(ownedAccountId, message.mailboxId);
-			accountId = mailbox.accountId;
-		}
-
-		// Trigger an IMAP backfill when the body has never been stored. The
-		// fetcher writes the raw .eml + parsed.json.gz cache + per-part rows
-		// as a side-effect. When bodyStorageKey is already set we skip IMAP
-		// entirely; the worker has already populated parts.
-		let bodyPartRows = description.bodyPart;
-		let bodyStorageKey = message.bodyStorageKey;
-		if (!bodyStorageKey) {
-			// A message whose body-sync exhausted every retry against real
-			// (broken) content never gets a bodyStorageKey (issue #1270 / epic
-			// #1281 invariant 3) — this branch is the ONLY place that condition
-			// can occur, so the sentinel check lives here instead of unconditionally
-			// at the top of the handler, which would tax every already-synced
-			// read with an S3 HEAD it can never need. Checking before the backfill
-			// attempt stops a client from looping through repeated 202s
-			// (materializeBodyParts) or repeated synchronous IMAP round-trips
-			// (fetchAndGetBody) on a message that can never succeed.
-			if (
-				await isMessageBodySyncBroken(
-					client.storage,
-					accountConfigId,
-					accountId,
-					messageId,
-				)
-			) {
-				throw new UnrecoverableBodyError(
-					"This message's content could not be retrieved. Please report this issue.",
-				);
-			}
-
-			if (!mailbox) {
-				mailbox = await client.mailbox.get(accountId, message.mailboxId);
-			}
-
-			// Cheap frugal skip (epic #1281 invariant 6): a mailbox already known
-			// paused never even opens a connection. Optimization only —
-			// guardConnectionCursor's openBox wrap below is the structural
-			// guarantee (issue #1272's read-path detection point).
-			if (isCursorRebuildNeeded(mailbox.cursorState)) {
-				logger.debug(
-					{
-						accountId,
-						mailboxId: mailbox.mailboxId,
-						messageId,
-						cursorState: mailbox.cursorState,
-					},
-					"Mailbox cursor not normal; skipping IMAP body backfill for this request",
-				);
-			} else {
-				const folder = {
-					mailboxId: mailbox.mailboxId,
-					fullPath: mailbox.fullPath,
-					initialSyncCompletedAt: mailbox.initialSyncCompletedAt,
-					createdAt: mailbox.createdAt,
-					placement: await resolveFolderPlacement(
-						client.mailboxSpecialUse,
-						accountId,
-						mailbox.mailboxId,
-					),
-				};
-				const scope = await client.createConnectionScope(accountId);
-				// Guard at the one choke point every UID-based IMAP op already
-				// passes through: openBox. A mismatch trips the mailbox to
-				// cursor_invalid and throws; caught below as a routine skip (epic
-				// #1281 invariant 3) — the request just returns without a fresh
-				// backfill this time.
-				const connection = guardConnectionCursor(
-					await scope.getConnection(),
-					{ mailboxService: client.mailbox },
-					accountId,
-					mailbox,
-				);
-
-				await client.bodySync
-					.fetchAndGetBody(messageId, accountId, accountConfigId, folder, () =>
-						Promise.resolve(connection),
-					)
-					.catch((error: unknown) => {
-						if (error instanceof MailboxCursorPausedError) {
-							logger.debug(
-								{
-									accountId,
-									mailboxId: mailbox?.mailboxId,
-									messageId,
-									cursorState: error.state,
-								},
-								"Mailbox cursor not normal; skipping IMAP body backfill for this request",
-							);
-							return;
-						}
-						throw error;
-					})
-					.finally(() => scope.disconnect());
-
-				// Body just landed via IMAP — re-read so the response includes the
-				// parts the worker just wrote. Without this the first describe of a
-				// never-synced message would return an empty bodyParts array.
-				const refreshed = await client.message.describe(messageId);
-				bodyPartRows = refreshed.bodyPart;
-				bodyStorageKey = refreshed.message[0]?.bodyStorageKey;
-			}
-		}
+		// The body may land only now. The rest of the answer stays as it was read
+		// above, so only the parts and the key come from here.
+		const {
+			bodyPart: bodyPartRows,
+			message: [{ bodyStorageKey }],
+		} = await withFetchedBody(client, accountConfigId, accountId, description);
 
 		// Per-part storage objects are deferred during bulk sync (DEFER_BODY_PARTS)
 		// to cut write amplification. Content delivery serves each part straight
@@ -435,6 +296,7 @@ export const MessageOperations = {
 			messageId,
 			uid: message.uid,
 			bodyStorageKey,
+			storage: client.storage,
 			cue: client.bodySyncQueue,
 			logger,
 		});

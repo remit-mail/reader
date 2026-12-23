@@ -2,17 +2,12 @@ import type {
 	CreateMessageDraftInput,
 	OutboxMessageResponse,
 } from "@remit/api-openapi-types";
-import type { EnvelopeAddressItem, MessageItem } from "@remit/data-ports";
-import {
-	BadRequestError,
-	MessageTextPendingError,
-	UnrecoverableBodyError,
-} from "@remit/data-ports/errors";
+import type { EnvelopeAddressItem } from "@remit/data-ports";
+import { BadRequestError } from "@remit/data-ports/errors";
 import { renderablePart } from "@remit/data-ports/message-parts";
 import {
 	buildQuotedBlock,
 	type QuotedBlock,
-	type QuotedSourceBody,
 	textAboveQuote,
 	textToHtml,
 } from "@remit/data-ports/quoted-message";
@@ -24,15 +19,10 @@ import {
 	replyThread,
 } from "@remit/data-ports/reply-envelope";
 import { AddressRole, MessageDraftKind } from "@remit/domain-enums";
-import { logger } from "@remit/logger";
-import {
-	isMessageBodySyncBroken,
-	materializeBodyParts,
-	ownedMessages,
-} from "@remit/mailbox-service";
+import { ownedMessages } from "@remit/mailbox-service";
 import type { ApiConfig } from "../config/api-config.js";
 import type { RemitClient } from "./data-client.js";
-import { backfillMessageBody } from "./message-action-operations.js";
+import { openMessageText } from "./message-body.js";
 import { createOutboxMessageFor } from "./outbox-operations.js";
 import { unwrap } from "./refusal.js";
 
@@ -42,76 +32,14 @@ type Description = Awaited<ReturnType<DraftClient["message"]["describe"]>>;
 /** No browser says where the person is, so the quote names the zone it uses. */
 const QUOTED_DATE = { locale: "en-US", timeZone: "UTC" };
 
-const storedMessage = async (
-	client: DraftClient,
-	accountConfigId: string,
-	accountId: string,
-	messageId: string,
-): Promise<MessageItem> => {
-	const message = await client.message.get(messageId);
-	if (message.bodyStorageKey) return message;
-	if (
-		await isMessageBodySyncBroken(
-			client.storage,
-			accountConfigId,
-			accountId,
-			messageId,
-		)
-	) {
-		throw new UnrecoverableBodyError(
-			"The text of this message could not be retrieved, so it cannot be quoted.",
-		);
-	}
-	await backfillMessageBody(client, accountConfigId, accountId, message);
-	const stored = await client.message.get(messageId);
-	if (!stored.bodyStorageKey) throw new MessageTextPendingError(messageId);
-	return stored;
-};
-
-/** The text of the original, or undefined for a mail that carries none. */
-const readSourceBody = async (
-	client: DraftClient,
-	accountConfigId: string,
-	accountId: string,
-	message: MessageItem,
-	parts: Description["bodyPart"],
-): Promise<QuotedSourceBody | undefined> => {
-	const part = renderablePart(parts);
-	if (!part) return undefined;
-	const { messageId, mailboxId, uid, bodyStorageKey } = message;
-	const { ready } = await materializeBodyParts(client.bodySync, {
-		accountConfigId,
-		accountId,
-		mailboxId,
-		messageId,
-		uid,
-		bodyStorageKey,
-		cue: client.bodySyncQueue,
-		logger,
-	});
-	const stored = ready
-		? await client.storage.retrieveBodyPart(
-				accountConfigId,
-				accountId,
-				messageId,
-				part.partPath,
-			)
-		: null;
-	if (!stored) throw new MessageTextPendingError(messageId);
-	return {
-		kind: part.mediaSubtype.toUpperCase() === "HTML" ? "html" : "text",
-		content: new TextDecoder().decode(stored),
-	};
-};
-
-const envelopeOf = (description: Description, message: MessageItem) => {
+const envelopeOf = (description: Description) => {
 	const envelope = description.envelope[0];
 	const ofRole = (role: string): EnvelopeAddressItem[] =>
 		description.envelopeAddress
 			.filter((address) => address.addressRole === role)
 			.sort((a, b) => a.addressOrder - b.addressOrder);
 	return {
-		date: envelope?.dateValue ?? message.internalDate,
+		date: envelope?.dateValue ?? description.message[0].internalDate,
 		subject: envelope?.subject,
 		messageIdValue: envelope?.messageIdValue,
 		from: ofRole(AddressRole.From),
@@ -165,17 +93,11 @@ export const createMessageDraftFor = async (
 	const accountId = unwrap(
 		await ownedMessages(client, [messageId], accountConfigId, "read"),
 	);
-	const message = await storedMessage(
-		client,
-		accountConfigId,
-		accountId,
-		messageId,
-	);
-	const [description, receivedBy] = await Promise.all([
-		client.message.describe(messageId),
+	const [{ description, read }, receivedBy] = await Promise.all([
+		openMessageText(client, accountConfigId, accountId, messageId),
 		client.account.get(accountId),
 	]);
-	const envelope = envelopeOf(description, message);
+	const envelope = envelopeOf(description);
 	const recipients = recipientsOf(envelope, input, receivedBy.email);
 	if (recipients.toAddresses.length === 0) {
 		throw new BadRequestError(
@@ -184,24 +106,22 @@ export const createMessageDraftFor = async (
 	}
 
 	const isForward = input.kind === MessageDraftKind.Forward;
-	const body = await readSourceBody(
-		client,
-		accountConfigId,
-		accountId,
-		message,
-		description.bodyPart,
-	);
-	if (isForward && !body) {
+	const part = renderablePart(description.bodyPart);
+	if (isForward && !part) {
 		throw new BadRequestError(
 			"This message holds attachments only, and a forward leaves attachments behind, so nothing of it would arrive.",
 		);
 	}
+	const [text] = part ? await read([part.partPath]) : [];
 	const quoted =
-		body &&
+		part &&
 		buildQuotedBlock(
 			isForward ? "forward" : "reply",
 			envelope,
-			body,
+			{
+				kind: part.mediaSubtype.toUpperCase() === "HTML" ? "html" : "text",
+				content: text,
+			},
 			QUOTED_DATE,
 		);
 

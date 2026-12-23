@@ -11,6 +11,7 @@ import {
 	MAX_DESCRIBED_BODY_BYTES,
 	materializeBodyParts,
 	readMessageBody,
+	readStoredParts,
 	resolveBodyReadMiss,
 } from "./message-read.js";
 import { SyncWarningService } from "./sync-warning.js";
@@ -127,6 +128,15 @@ const deletePart = (messageId: string, partPath: string) =>
 		),
 	]);
 
+const giveUpOn = (messageId: string) =>
+	storage.storeBodyPart({
+		accountConfigId: account.accountConfigId,
+		accountId: account.accountId,
+		messageId,
+		partPath: ".sync-failed",
+		content: Buffer.from("{}"),
+	});
+
 describe("a content read that found no object", () => {
 	it("is not found for a message the store does not hold", async () => {
 		assert.equal(await miss("no-such-message", "1"), "NotFound");
@@ -153,13 +163,7 @@ describe("a content read that found no object", () => {
 
 	it("is broken once the body sync marked the message failed", async () => {
 		const { messageId, partPath } = await syncedBody();
-		await storage.storeBodyPart({
-			accountConfigId: account.accountConfigId,
-			accountId: account.accountId,
-			messageId,
-			partPath: ".sync-failed",
-			content: Buffer.from("{}"),
-		});
+		await giveUpOn(messageId);
 		assert.equal(await miss(messageId, partPath), "Broken");
 	});
 
@@ -214,6 +218,7 @@ describe("the text a description carries", () => {
 			mailboxId: message.mailboxId,
 			uid: message.uid,
 			bodyStorageKey: message.bodyStorageKey,
+			storage,
 			cue: {
 				requestBodySync: async (input) => {
 					cued.push(input);
@@ -267,6 +272,9 @@ describe("the text a description carries", () => {
 
 		assert.deepEqual(body, { state: "Pending", partPath });
 		assert.equal(cued.length, 1);
+
+		await giveUpOn(messageId);
+		assert.deepEqual(await describeBody(messageId), { body, cued: [] });
 	});
 
 	it("is none for a mail with only an attachment", async () => {
@@ -286,5 +294,35 @@ describe("the text a description carries", () => {
 		);
 
 		assert.equal((await describeBody(messageId)).body, undefined);
+	});
+});
+
+describe("the stored parts of a message", () => {
+	it("are given whole, or refused over the size the caller takes", async () => {
+		const messageId = await deferredBody(eml({}, "a".repeat(1000)));
+		const [{ partPath }] = await store.envelope.listBodyParts(messageId);
+		const read = async (maxBytes?: number) =>
+			readStoredParts(
+				{
+					...deps(),
+					bodySync,
+					bodySyncQueue: { requestBodySync: async () => assert.fail() },
+				},
+				{
+					accountConfigId: account.accountConfigId,
+					accountId: account.accountId,
+					message: await store.message.get(messageId),
+					logger: silentLog,
+					maxBytes,
+				},
+				[partPath],
+			);
+
+		const whole = await read();
+
+		assert.equal(whole.state, "Ready");
+		const [{ byteLength }] = whole.contents;
+		assert.deepEqual(await read(byteLength), whole);
+		assert.deepEqual(await read(byteLength - 1), { state: "TooLarge" });
 	});
 });
