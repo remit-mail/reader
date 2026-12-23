@@ -1,9 +1,12 @@
+import "@kattebak/typespec-rust-emitter";
 import "typespec-electrodb-emitter";
 
 import "../enums/CalendarColor.tsp";
 import "../enums/CalendarComponentSet.tsp";
 import "../enums/CalendarSource.tsp";
 import "../scalars/string.tsp";
+
+using Kattebak.Rust;
 
 namespace RemitImap;
 
@@ -84,10 +87,12 @@ model CalendarCollection {
 
   @doc("When the last read of a `Subscribed` or `Connected` collection started, whatever the outcome. `0` when it never was read.")
   @visibility(Lifecycle.Read)
+  @unixTime("milliseconds", "never")
   subscriptionCheckedAt: int64 = 0;
 
   @doc("When the subscription was last fetched and written. `0` when it never was.")
   @visibility(Lifecycle.Read)
+  @unixTime("milliseconds", "never")
   subscriptionFetchedAt: int64 = 0;
 
   @doc("Why the last read of a `Subscribed` or `Connected` collection failed, or which events in it could not be stored. `\"\"` when the last read landed whole.")
@@ -112,9 +117,11 @@ model CalendarCollection {
 
   @visibility(Lifecycle.Read)
   @createdAt
+  @unixTime("milliseconds")
   createdAt: int64;
 
   @visibility(Lifecycle.Read)
   @updatedAt
+  @unixTime("milliseconds")
   updatedAt: int64;
 }
