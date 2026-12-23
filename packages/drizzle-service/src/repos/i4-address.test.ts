@@ -1,10 +1,15 @@
 import assert from "node:assert";
 import { randomUUID } from "node:crypto";
 import { after, before, describe, test } from "node:test";
+import { AddressRole, MailboxSpecialUse } from "@remit/domain-enums";
+import { NODE_SQLITE_LIMITS } from "../bound-parameters.js";
 import type { Db } from "../db.js";
-import type { SqliteConnection } from "../sqlite.js";
+import type { SqliteHandle } from "../sqlite.js";
+import { createSqliteRepositories } from "../sqlite-repositories.js";
 import { createTestDb, randomId } from "../test-db.js";
+import { sharedDatabases } from "../test-sqlite.js";
 import { AddressRepo } from "./i4-address.js";
+import { messageObjectsInMemory } from "./message-objects.js";
 
 function makeAddressInput(accountConfigId: string, email = "test@example.com") {
 	const [localPart, domain] = email.split("@");
@@ -20,12 +25,12 @@ function makeAddressInput(accountConfigId: string, email = "test@example.com") {
 
 describe("AddressRepo", () => {
 	let db: Db;
-	let sqlite: SqliteConnection;
+	let immediate: SqliteHandle["immediate"];
 	let close: () => Promise<void>;
 	let repo: AddressRepo;
 
 	before(async () => {
-		({ db, sqlite, close } = await createTestDb());
+		({ db, immediate, close } = await createTestDb());
 		repo = new AddressRepo(db as never);
 	});
 
@@ -1408,8 +1413,10 @@ describe("AddressRepo", () => {
 				"reply+3bgk&3hvm&&8c69",
 				"reply+token",
 				"reply-fe8a12-7_HTML-44-0",
+				"reply.4f21",
 				"replies+0f8fad5b-d9cb-469f-a165-70867728950e",
 				"0F8FAD5BD9CB469FA165",
+				"anna+0f8fad5bd9cb469f",
 			]) {
 				await repo.createAddress(
 					makeAddressInput(accountConfigId, `${localPart}@mail.example`),
@@ -1423,11 +1430,18 @@ describe("AddressRepo", () => {
 			const accountConfigId = randomId();
 			const people = [
 				"0612345678@mail.example",
+				"anna+0f8fad5b-d9cb-469f-a1657086-7728950e@mail.example",
+				"anna+0f8fad5bd9cb469@mail.example",
+				"anna+20261223101500000@mail.example",
+				"anna+cafe-cafe-cafe-2026@mail.example",
 				"anna+notifications@mail.example",
 				"anna+spring2026@mail.example",
 				"bruno.reply@mail.example",
 				"dead-beef-facade-cafe@mail.example",
+				"reply+@mail.example",
+				"reply-news+spring2026@mail.example",
 				"reply@mail.example",
+				"reply_news2026@mail.example",
 				"support@mail.example",
 			];
 			for (const email of people) {
@@ -1448,41 +1462,62 @@ describe("AddressRepo", () => {
 
 		test("an address stays offered when mail in Sent names it, not when received mail does", async () => {
 			const accountConfigId = randomId();
-			const inSent = makeAddressInput(accountConfigId, ONE_OFF);
-			const inInbox = makeAddressInput(
-				accountConfigId,
-				"reply+other@letters.example",
+			const accountId = randomId();
+			const repos = createSqliteRepositories(
+				sharedDatabases({ db, immediate }),
+				NODE_SQLITE_LIMITS,
+				messageObjectsInMemory(),
 			);
-			for (const [input, specialUse] of [
-				[inSent, "Sent"],
-				[inInbox, "Archive"],
+			for (const [fullPath, specialUse, email] of [
+				["Sent", MailboxSpecialUse.Sent, ONE_OFF],
+				["Archive", MailboxSpecialUse.Archive, "reply+other@letters.example"],
 			] as const) {
-				const messageId = randomId();
-				const mailboxId = randomId();
-				await repo.createAddress(input);
-				await repo.createEnvelopeAddress({
-					messageId,
-					addressId: input.addressId,
-					normalizedEmail: input.normalizedEmail,
-					addressRole: "to",
-					addressOrder: 0,
+				const created = await repos.mailbox.create({
+					accountId,
+					namespacePrefix: "",
+					hierarchyDelimiter: "/",
+					fullPath,
+					uidValidity: 1,
+					uidNext: 2,
+					highestModseq: "0",
+					messageCount: 1,
+					unseenCount: 0,
+					deletedCount: 0,
+					totalSize: 100,
+					lastSyncUid: 1,
+					highWaterMarkUid: 1,
+					lastMessageSyncAt: 0,
+					statusRefused: false,
 				});
-				sqlite
-					.prepare(
-						`INSERT INTO message (
-							message_id, mailbox_id, uid, sequence_number, rfc822_size,
-							internal_date, envelope_id, root_body_part_id, created_at,
-							updated_at
-						) VALUES (?, ?, 1, 1, 1, 0, 'envelope', 'root', 0, 0)`,
-					)
-					.run(messageId, mailboxId);
-				sqlite
-					.prepare(
-						`INSERT INTO mailbox_special_use_entry (
-							mailbox_special_use_id, mailbox_id, special_use
-						) VALUES (?, ?, ?)`,
-					)
-					.run(randomId(), mailboxId, specialUse);
+				assert.equal(created.outcome, "Created");
+				if (created.outcome !== "Created") return;
+				const { mailboxId } = created.mailbox;
+				await repos.mailboxSpecialUse.createMany(mailboxId, [specialUse]);
+				const address = await repo.createAddress(
+					makeAddressInput(accountConfigId, email),
+				);
+				await repos.message.saveSighted({
+					message: {
+						messageId: randomId(),
+						mailboxId,
+						uid: 1,
+						sequenceNumber: 1,
+						rfc822Size: 100,
+						internalDate: 1_700_000_000_000,
+					},
+					claim: { kind: "Create" },
+					envelope: { dateValue: 1_700_000_000_000, dateRaw: "" },
+					references: [],
+					addresses: [
+						{
+							addressId: address.addressId,
+							normalizedEmail: address.normalizedEmail,
+							addressRole: AddressRole.To,
+							addressOrder: 0,
+						},
+					],
+					bodyParts: [],
+				});
 			}
 
 			assert.deepEqual(await offered(accountConfigId, "letters"), [ONE_OFF]);

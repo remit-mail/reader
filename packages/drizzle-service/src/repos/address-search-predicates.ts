@@ -143,28 +143,46 @@ const isMachineMailbox = sql.join(
 	sql` or `,
 );
 
+/** The local part as the sender wrote it, without its `+tag`. */
+const mailbox = sql`substr(${localPart}, 1, instr(${localPart} || '+', '+') - 1)`;
+
+const isHexadecimal = (value: SQL): SQL =>
+	sql`trim(${value}, '0123456789abcdef') = ''`;
+
 /**
- * An address made for one message: `reply+<anything>`, `reply-` with a number in
- * it, or a tag or whole local part that is a hash or a UUID. Only hexadecimal
- * counts as a hash, because a longer alphabet also spells names and words.
+ * A hash is one run of 16 or more hexadecimal characters with both a letter and
+ * a digit in it, and a UUID has its hyphens in the standard places. Any other
+ * token can be a word, a date or a number somebody chose, so it proves nothing.
  */
-const isOneOff = sql`instr(${localPart}, 'reply+') = 1
-	or (instr(words, '-reply-') = 1 and ${localPart} glob '*[0-9]*')
-	or (length(token) >= 16
+const isHashOrUuid = sql`(length(token) >= 16
 		and token glob '*[0-9]*'
-		and trim(token, '0123456789abcdef-') = '')`;
+		and token glob '*[a-f]*'
+		and ${isHexadecimal(sql`token`)})
+	or (token like '________-____-____-____-____________'
+		and length(replace(token, '-', '')) = 32
+		and ${isHexadecimal(sql`replace(token, '-', '')`)})`;
+
+/**
+ * An address made for one message: `reply+` and a tag, `reply-` or `reply.` with
+ * a digit in the mailbox, or a hash or UUID as the tag or the whole local part.
+ * Read off the local part as written, because `reply_news` is a name.
+ */
+const isOneOff = sql`(instr(${localPart}, 'reply+') = 1 and token <> '')
+	or mailbox glob 'reply[-.]*[0-9]*'
+	or ${isHashOrUuid}`;
 
 /**
  * Whether the name alone says that nobody reads mail at the address. `words` is
- * the local part without its `+tag`, with every separator written as `-` and one
- * on each end. `token` is that tag, or the whole local part when it carries
- * none. The inner select has no FROM, which keeps SQLite from flattening it and
- * working both out again for every name.
+ * the mailbox with every separator written as `-` and one on each end. `token`
+ * is the `+tag`, or the whole local part when it carries none. The inner select
+ * has no FROM, which keeps SQLite from flattening it and working these out again
+ * for every name.
  */
 const nobodyReads = sql`exists (
 	select 1 from (
 		select
-			'-' || replace(replace(substr(${localPart}, 1, instr(${localPart} || '+', '+') - 1), '.', '-'), '_', '-') || '-' as words,
+			${mailbox} as mailbox,
+			'-' || replace(replace(${mailbox}, '.', '-'), '_', '-') || '-' as words,
 			substr(${localPart}, instr(${localPart}, '+') + 1) as token
 	)
 	where ${isMachineMailbox} or ${isOneOff}
