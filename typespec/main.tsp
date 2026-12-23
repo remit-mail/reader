@@ -1290,7 +1290,8 @@ namespace RemitApi {
     op emptyTrash(
       @path accountId: UUID,
 
-      @doc("The `confirmation` of the `getTrash` answer the user agreed to. When Trash holds other messages by now, nothing is erased and the answer is 409 `trash_changed`.")
+      @doc("The `confirmation` of the `getTrash` answer the user agreed to. When Trash holds other messages by now, nothing is erased and the answer is 409 `trash_changed`. The command line has to send it, or the answer is 400.")
+      @extension("x-remit-token-required", true)
       @query(#{ explode: true })
       confirmation?: string,
     ):

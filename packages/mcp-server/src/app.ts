@@ -345,16 +345,15 @@ export const createMcpPages = ({
 				return deviceView({
 					kind: code.status === "approved" ? "approved" : "denied",
 				});
-			const confirm = {
-				kind: "confirm" as const,
+			return deviceView({
+				kind: "confirm",
 				userCode,
 				clientName:
 					code.client_id === undefined
 						? undefined
 						: await authRoutes.clientName(request.headers, code.client_id),
 				permissions: describeScopes(scopesOf(code.scope ?? "")),
-			};
-			return deviceView(confirm);
+			});
 		}
 		const form = await request.formData();
 		const userCode = formString(form, "user_code");

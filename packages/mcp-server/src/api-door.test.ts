@@ -38,7 +38,7 @@ const operations = Object.entries(OpenAPISpec.paths ?? {}).flatMap(
 				return {
 					id: String(marks.operationId),
 					method: method.toUpperCase(),
-					path: path.replace(/\{.*?\}/g, "x"),
+					path: `${path.replace(/\{.*?\}/g, "x")}?confirmation=c`,
 					scope: marks["x-remit-scope"],
 					isTool: marks["x-remit-not-tool"] === undefined,
 				};
@@ -109,6 +109,16 @@ describe("the permissions of the token door", () => {
 		assert.deepEqual((await bodyOf(sender)).details, { scope: "mail:read" });
 		const both = doorFor(["mail:read", "mail:send"]);
 		assert.equal((await both.call("POST", "/messages/x/draft")).status, 200);
+	});
+
+	it("empties Trash only with the confirmation a person agreed to", async () => {
+		const { call, served } = doorFor(["mail:actions"]);
+		const refused = await call("POST", "/accounts/x/trash/empty");
+		assert.equal(refused.status, 400);
+		assert.equal((await bodyOf(refused)).code, "invalid_request");
+		assert.deepEqual(served, []);
+		const confirmed = "/accounts/x/trash/empty?confirmation=c";
+		assert.equal((await call("POST", confirmed)).status, 200);
 	});
 
 	it("reads a path the way the router that runs it does", async () => {

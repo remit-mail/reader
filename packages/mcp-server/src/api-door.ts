@@ -71,6 +71,29 @@ const refusalOf = (
 	);
 };
 
+/**
+ * Refuses a request without a parameter the contract marks for tokens. The API
+ * lets an older app leave out the `confirmation` that says which mail to erase.
+ */
+const incompleteOf = (
+	operation: ReturnType<typeof api.matchOperation>,
+	query: URLSearchParams,
+): Response | undefined => {
+	const missing = operation?.parameters
+		?.map((parameter): Record<string, unknown> => ({ ...parameter }))
+		.find(
+			(parameter) =>
+				parameter["x-remit-token-required"] === true &&
+				!query.has(String(parameter.name)),
+		);
+	if (!missing) return undefined;
+	return refusal(
+		400,
+		"invalid_request",
+		`Invalid request: ${missing.name} is required.`,
+	);
+};
+
 export const createApiDoor = ({
 	origin,
 	verifier,
@@ -104,6 +127,7 @@ export const createApiDoor = ({
 		if (!operation) return refusal(404, "not_found", "Not found");
 		return (
 			refusalOf(operation, principal.scopes) ??
+			incompleteOf(operation, url.searchParams) ??
 			// Copied first: the request of the Node server is a stand-in, which
 			// can't be the second argument.
 			serveApi(new Request(url, new Request(request)), principal, correlationId)

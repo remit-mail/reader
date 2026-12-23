@@ -1552,14 +1552,17 @@ describe("the token door", () => {
 		return (await response.json()) as Record<string, string>;
 	};
 
-	const approve = async (userCode: string): Promise<void> => {
-		await call(`/device?user_code=${userCode}`, { headers: { cookie } });
+	const approve = async (userCode: string): Promise<string> => {
+		const page = await call(`/device?user_code=${userCode}`, {
+			headers: { cookie },
+		});
 		const approved = await form(
 			"/device",
 			{ user_code: userCode, action: "approve" },
 			cookie,
 		);
 		assert.equal(approved.status, 200, await approved.clone().text());
+		return page.text();
 	};
 
 	const signIn = async (scope = PERMISSIONS) => {
@@ -1573,14 +1576,14 @@ describe("the token door", () => {
 			scope,
 			resource: API,
 		});
-		await approve(String(code.user_code));
+		const page = await approve(String(code.user_code));
 		const issued = await post("/auth/oauth2/token", {
 			grant_type: DEVICE_GRANT,
 			device_code: String(code.device_code),
 			client_id: clientId,
 			resource: API,
 		});
-		return { clientId, token: String(issued.access_token), issued };
+		return { clientId, token: String(issued.access_token), issued, page };
 	};
 
 	const api = (
@@ -1643,6 +1646,13 @@ describe("the token door", () => {
 		assert.equal((await listTools(bearer)).status, 401);
 	});
 
+	it("shows which computer asks, and for what, before anybody approves", async () => {
+		const { page } = await signIn("mail:read");
+		assert.match(page, /remit on test-laptop/);
+		assert.match(page, /Read your mail, drafts and outbox/);
+		assert.doesNotMatch(page, /Compose and send mail/);
+	});
+
 	it("hands the body on to the operation", async () => {
 		const { token: bearer } = await signIn("mail:rules");
 		const refused = await api(bearer, labels, {
@@ -1676,7 +1686,9 @@ describe("the token door", () => {
 			print: (line) => {
 				userCode = /enter the code (\S+)$/.exec(line)?.[1] ?? userCode;
 			},
-			sleep: () => approve(userCode),
+			sleep: async () => {
+				await approve(userCode);
+			},
 		});
 		assert.ok(device.ok, JSON.stringify(device));
 		for (const bearer of [device.accessToken, connectedAccessToken]) {
