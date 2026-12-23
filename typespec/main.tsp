@@ -798,9 +798,9 @@ namespace RemitApi {
       change of the event is refused with 409 `change_open`, `Following` with
       400 `scope_not_supported`, and any edit of a calendar the person can only
       read, or that is turned off, with 400 `read_only_calendar`. In an event
-      that somebody else organizes, a change of the title, description, place,
+      with `organizedElsewhere`, a change of the title, description, place,
       time, repeat rule or guests is refused with 400 `not_organizer`; the
-      person's own answer goes through.
+      person's own answer and a delete go through.
       """)
     @extension("x-amazon-apigateway-integration", APIGatewayIntegration)
     @patch(#{ implicitOptionality: true })

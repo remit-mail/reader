@@ -179,6 +179,9 @@ model CalendarEventInstance {
   @doc("Where the reader stands on this occurrence. Only the reader's own answer: the guest list is on `getCalendarEvent`.")
   participation: CalendarParticipation;
 
+  @doc("True when the event is in a connected calendar and another calendar organizes it. The person can then answer and delete it. Any other edit is refused with 400 `not_organizer`. The calendar that holds the event counts, not the person's own addresses. Absent on every other event.")
+  organizedElsewhere?: boolean;
+
   @doc("The open change that touches this occurrence. Absent when the provider has everything.")
   change?: CalendarEventChange;
 }
@@ -258,6 +261,9 @@ model CalendarEventResponse {
 
   @doc("The scheduling messages about this event still in the outbox. A write answers with the ones it queued; a read with every one not yet sent and filed.")
   sends: CalendarSchedulingSend[];
+
+  @doc("True when the event is in a connected calendar and another calendar organizes it. The person can then answer and delete it. Any other edit is refused with 400 `not_organizer`. The calendar that holds the event counts, not the person's own addresses. Absent on every other event.")
+  organizedElsewhere?: boolean;
 
   @doc("The open change of this event. Absent when the provider has everything.")
   change?: CalendarEventChange;
