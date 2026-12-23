@@ -3,6 +3,7 @@ import { after, before, describe, test } from "node:test";
 import { NODE_SQLITE_LIMITS } from "../bound-parameters.js";
 import type { Db } from "../db.js";
 import { envelopeId as deriveEnvelopeId } from "../id.js";
+import { bodyPartTable } from "../schema/message-data.js";
 import type { SqliteHandle } from "../sqlite.js";
 import { createSqliteRepositories } from "../sqlite-repositories.js";
 import { sharedDatabases } from "../test-sqlite.js";
@@ -75,6 +76,40 @@ describe("DrizzleEnvelopeRepository", () => {
 				},
 			);
 		});
+	});
+
+	test("listBodyParts and getMessageData give the parts in mail order", async () => {
+		const messageId = "00000000-0000-0000-0000-000000000077";
+		const inMail = ["0", "1", "2", "3", "10"];
+		await repo.createEnvelope({
+			envelopeId: deriveEnvelopeId(messageId),
+			messageId,
+			dateValue: NOW,
+			dateRaw: "Mon, 14 Nov 2023 08:00:00 +0000",
+		});
+		await db.insert(bodyPartTable).values(
+			inMail.map((partPath, index) => ({
+				bodyPartId: `part-${9 - index}`,
+				messageId,
+				partPath,
+				mediaType: "TEXT" as const,
+				mediaSubtype: "plain",
+				transferEncoding: "7BIT" as const,
+				sizeOctets: 1,
+				isMultipart: false,
+				createdAt: NOW,
+				updatedAt: NOW,
+			})),
+		);
+
+		const listed = await repo.listBodyParts(messageId);
+		const { bodyPart } = await repo.getMessageData(messageId);
+
+		assert.deepEqual(
+			listed.map((part) => part.partPath),
+			inMail,
+		);
+		assert.deepEqual(bodyPart, listed);
 	});
 
 	describe("deleteManyEnvelopes — single-transaction delete", () => {

@@ -38,6 +38,7 @@ export {
 	type RecordingQueue,
 	recordingQueue,
 } from "@remit/data-ports/recording-queue";
+import type { ImapBodyStructure } from "../types.js";
 
 const UPLOAD_URLS = {
 	origin: "https://reader.test",
@@ -345,8 +346,9 @@ export const arriveAt = async (
 	account: Pick<AccountItem, "accountId" | "accountConfigId">,
 	mailbox: Pick<MailboxItem, "mailboxId" | "fullPath">,
 	raw: Buffer,
+	bodyStructure?: ImapBodyStructure,
 ): Promise<string> => {
-	const uid = imap.deliver(mailbox.fullPath, raw);
+	const uid = imap.deliver(mailbox.fullPath, raw, { bodyStructure });
 	await syncFolder(store, account, mailbox, imap);
 	return (await messageAtUid(store, mailbox, uid)).messageId;
 };

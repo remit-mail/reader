@@ -1,7 +1,9 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import {
+	byPartPath,
 	encapsulatedParts,
+	inlineTextFiles,
 	isEncapsulatedMessage,
 	outermostMessages,
 	ownParts,
@@ -69,6 +71,70 @@ describe("which message a part belongs to", () => {
 				ownParts([part("2", "MESSAGE", "rfc822"), part("20", "TEXT", "plain")]),
 			),
 			["2", "20"],
+		);
+	});
+});
+
+describe("the order of the parts", () => {
+	it("is the order of the mail, past nine parts and into a forwarded message", () => {
+		const inMail = ["0", "1", "2", "2.0", "2.1", "2.2", "2.10", "3", "10"];
+		assert.deepEqual(
+			paths(
+				[...inMail]
+					.sort()
+					.map((partPath) => part(partPath, "TEXT", "plain"))
+					.sort(byPartPath),
+			),
+			inMail,
+		);
+	});
+});
+
+describe("the text files a message does not call attachments", () => {
+	const named = (partPath: string, disposition?: string) => ({
+		...part(partPath, "TEXT", "html"),
+		disposition,
+		dispositionFilename: "page.html",
+	});
+	const files = (
+		...parts: (ReturnType<typeof part> & {
+			disposition?: string;
+			dispositionFilename?: string;
+		})[]
+	) =>
+		paths(inlineTextFiles(parts.map((p) => ({ isMultipart: false, ...p }))));
+
+	it("are the named ones beside the text", () => {
+		assert.deepEqual(
+			files(
+				named("1", "inline"),
+				part("2", "TEXT", "plain"),
+				named("3", "inline"),
+				named("4"),
+			),
+			["1", "3", "4"],
+		);
+	});
+
+	it("leave out a named text when nothing else is the text", () => {
+		assert.deepEqual(files(named("1", "inline")), []);
+		assert.deepEqual(files(named("1", "inline"), named("2", "inline")), ["2"]);
+	});
+
+	it("leave out a text that only has a name and comes before a footer", () => {
+		assert.deepEqual(files(named("1"), part("2", "TEXT", "plain")), []);
+	});
+
+	it("leave out a named alternative of the text", () => {
+		assert.deepEqual(
+			files(
+				part("1", "MULTIPART", "alternative"),
+				part("1.1", "TEXT", "plain"),
+				named("1.2", "inline"),
+				part("2", "MESSAGE", "rfc822"),
+				named("2.1", "inline"),
+			),
+			[],
 		);
 	});
 });

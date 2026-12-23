@@ -4,6 +4,7 @@ import type { AccountItem, MailboxItem } from "@remit/data-ports";
 import {
 	buildBodyPartKey,
 	MATERIALIZED_SENTINEL_PART_PATH,
+	MATERIALIZED_SENTINEL_V3_PART_PATH,
 	type StorageService,
 } from "@remit/storage-service";
 import { BodySyncService } from "./body-sync.js";
@@ -14,6 +15,7 @@ import {
 	resolveBodyReadMiss,
 } from "./message-read.js";
 import { SyncWarningService } from "./sync-warning.js";
+import type { ImapBodyStructure } from "./types.js";
 import { eml, FakeImapServer } from "./test-helpers/fake-imap.js";
 import {
 	arriveAt,
@@ -55,8 +57,18 @@ beforeEach(async () => {
 afterEach(() => store.close());
 
 /** A message whose raw body is stored and whose parts are still deferred. */
-const deferredBody = async (raw: Buffer): Promise<string> => {
-	const messageId = await arriveAt(store, imap, account, inbox, raw);
+const deferredBody = async (
+	raw: Buffer,
+	bodyStructure?: ImapBodyStructure,
+): Promise<string> => {
+	const messageId = await arriveAt(
+		store,
+		imap,
+		account,
+		inbox,
+		raw,
+		bodyStructure,
+	);
 	await bodySync.syncBodies(
 		[messageId],
 		account.accountId,
@@ -267,6 +279,90 @@ describe("the text a description carries", () => {
 
 		assert.deepEqual(body, { state: "Pending", partPath });
 		assert.equal(cued.length, 1);
+	});
+
+	const FILE = 'attachment; filename="notes.txt"';
+	const withTextFile = (subject: string) =>
+		deferredBody(
+			eml(
+				{
+					Subject: subject,
+					"Content-Type": 'multipart/mixed; boundary="b"',
+				},
+				[
+					"--b",
+					"Content-Type: text/plain",
+					"",
+					"hello",
+					"--b",
+					"Content-Type: text/plain",
+					`Content-Disposition: ${FILE}`,
+					"",
+					"in notes.txt",
+					"--b--",
+				].join("\r\n"),
+			),
+			{
+				type: "multipart/mixed",
+				childNodes: [
+					{ part: "1", type: "text/plain", size: 5 },
+					{
+						part: "2",
+						type: "text/plain",
+						size: 12,
+						disposition: "attachment",
+						dispositionParameters: { filename: "notes.txt" },
+					},
+				],
+			},
+		);
+	const storedText = async (messageId: string, partPath: string) =>
+		(
+			await storage.retrieveBodyPart(
+				account.accountConfigId,
+				account.accountId,
+				messageId,
+				partPath,
+			)
+		)?.toString("utf8");
+
+	it("is the message's own, never the text file's, for any message id", async () => {
+		for (let n = 0; n < 8; n++) {
+			const messageId = await withTextFile(`text file ${n}`);
+
+			assert.deepEqual((await describeBody(messageId)).body, {
+				state: "Ready",
+				partPath: "1",
+				content: "hello",
+			});
+			assert.equal(await storedText(messageId, "2"), "in notes.txt");
+		}
+	});
+
+	it("is put right from the stored mail when the parts were stored wrong", async () => {
+		const messageId = await withTextFile("stored wrong");
+		for (const [partPath, content] of [
+			["1", ""],
+			["2", "hello"],
+			[MATERIALIZED_SENTINEL_PART_PATH, ""],
+		]) {
+			await storage.storeBodyPart({
+				accountConfigId: account.accountConfigId,
+				accountId: account.accountId,
+				messageId,
+				partPath,
+				content: Buffer.from(content),
+			});
+		}
+
+		const { body } = await describeBody(messageId);
+
+		assert.equal(body?.state === "Ready" && body.content, "hello");
+		assert.equal(await storedText(messageId, "2"), "in notes.txt");
+		assert.equal(
+			await partExists(messageId, MATERIALIZED_SENTINEL_V3_PART_PATH),
+			true,
+		);
 	});
 
 	it("is none for a mail with only an attachment", async () => {
