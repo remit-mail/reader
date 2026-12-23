@@ -8,9 +8,9 @@
 import {
 	type DefaultTreeAdapterTypes,
 	defaultTreeAdapter as dom,
-	parse,
 } from "parse5";
-import { UnrecoverableBodyError } from "./errors.js";
+import { parseCounted } from "./counted-parser.js";
+import { costOf, memoryOf, type Take } from "./memory.js";
 import { escapeHtml, splitLines, textToHtml } from "./text-html.js";
 
 type Node = DefaultTreeAdapterTypes.Node;
@@ -129,84 +129,21 @@ const LINK_SCHEMES = /^(?:https?:|mailto:)/i;
 const LINK_ATTRIBUTES = ' target="_blank" rel="noopener noreferrer nofollow"';
 
 /**
- * The memory a quote may take where the caller names none, because a browser
- * does not say how much a tab has. It fits the largest mail that providers
- * accept, about 25 MB with its pictures written into the HTML.
- */
-const DEFAULT_MEMORY_BYTES = 128 * 1024 * 1024;
-
-/**
- * What a character costs in bytes, by what it is and what is done with it,
- * measured on Node 26. One emoji makes the whole string that holds it two bytes
- * wide, so every character counts as wide.
+ * Costs in bytes, measured on Node 26. One emoji makes the whole string that
+ * holds it two bytes wide, so every character counts as wide.
  */
 const COST = {
-	/** Parsing makes an object for every tag, attribute, word and entity. */
-	html: { any: 2, tag: 150, attribute: 160, word: 110, line: 110, escaped: 40 },
+	/** A character that stays in memory while the next step works. */
+	held: 2,
+	/** A text or a tag of the cleaned HTML, in its piece and in the whole. */
+	written: { any: 4, tag: 12, entity: 16, escaped: 20 },
 	/** Plain text becomes a list of lines, once for the text and once for the HTML. */
-	text: { any: 6, tag: 20, attribute: 0, word: 0, line: 150, escaped: 24 },
-	/** The quote in the draft, in its stored row, and in an answer of JSON inside JSON. */
-	answer: { any: 7, tag: 0, attribute: 0, word: 0, line: 90, escaped: 12 },
-};
-const CONTROL_COST = 28;
-/** A character of the original, which stays in memory until the quote is made. */
-const HELD_COST = 2;
-/** An element in the parsed tree, on top of the tag it was written as. */
-const ELEMENT_COST = 300;
-/** A character of the cleaned HTML, in its piece and in the whole. */
-const WRITTEN_COST = 4;
-
-/** Takes memory before it is used, and refuses what is more than there is. */
-type Take = (bytes: number) => void;
-
-const memoryOf = (bytes: number): Take => {
-	let left = bytes;
-	return (taken) => {
-		left -= taken;
-		if (left < 0) {
-			throw new UnrecoverableBodyError(
-				"This message is too large to quote: that takes more memory than there is for it.",
-			);
-		}
-	};
+	plain: { any: 6, tag: 20, line: 100, entity: 24, escaped: 24 },
 };
 
-const costOf = (text: string, use: keyof typeof COST): number => {
-	const { any, tag, attribute, word, line, escaped } = COST[use];
-	let cost = text.length * any;
-	let inTag = false;
-	for (let i = 0; i < text.length; i += 1) {
-		const char = text[i];
-		if (char === "<") {
-			cost += tag;
-			inTag = true;
-		} else if (char === ">") {
-			cost += escaped;
-			inTag = false;
-		} else if (char === '"' || char === "&" || char === "\\") cost += escaped;
-		else if (char === " " || char === "\t") cost += inTag ? attribute : word;
-		else if (char === "\n" || char === "\r") cost += inTag ? attribute : line;
-		else if (char < " ") cost += CONTROL_COST;
-	}
-	return cost;
-};
-
-/**
- * The children of `<body>`, or none for a document that has no body. Every
- * element is paid for when it is made.
- */
+/** The children of `<body>`, or none for a document that has no body. */
 const parseBody = (html: string, take: Take): Node[] => {
-	take(costOf(html, "html"));
-	const document = parse(html, {
-		scriptingEnabled: false,
-		treeAdapter: {
-			...dom,
-			createElement: (...made) => {
-				take(ELEMENT_COST);
-				return dom.createElement(...made);
-			},
-		},
-	});
+	const document = parseCounted(html, take);
 	const root = document.childNodes
 		.filter(dom.isElementNode)
 		.find((element) => element.tagName === "html");
@@ -249,7 +186,7 @@ const walk = (
 	}
 };
 
-const keptAttributes = ({ tagName, attrs }: Element): string => {
+const keptAttributes = ({ tagName, attrs }: Element, take: Take): string => {
 	const kept = attrs
 		.map(({ name, value }) => ({ name, value: value.trim() }))
 		.filter(
@@ -257,7 +194,10 @@ const keptAttributes = ({ tagName, attrs }: Element): string => {
 				KEPT_ATTRIBUTES.has(name) ||
 				(tagName === "a" && name === "href" && LINK_SCHEMES.test(value)),
 		)
-		.map(({ name, value }) => ` ${name}="${escapeHtml(value)}"`)
+		.map(({ name, value }) => {
+			take(costOf(value, COST.written));
+			return ` ${name}="${escapeHtml(value)}"`;
+		})
 		.join("");
 	return tagName === "a" ? `${kept}${LINK_ATTRIBUTES}` : kept;
 };
@@ -267,10 +207,7 @@ const keptAttributes = ({ tagName, attrs }: Element): string => {
  * Written out from the lists above, never copied from the source, so nothing
  * the sender wrote reaches the quote as markup unless it is named there.
  */
-export const cleanQuotedHtml = (
-	html: string,
-	memoryBytes = DEFAULT_MEMORY_BYTES,
-): string => {
+export const cleanQuotedHtml = (html: string, memoryBytes: number): string => {
 	const take = memoryOf(memoryBytes);
 	const written: string[] = [];
 	// Every list of attributes is written out once.
@@ -278,13 +215,13 @@ export const cleanQuotedHtml = (
 	const startTagOf = (element: Element): string => {
 		const known = startTags.get(element.attrs);
 		if (known !== undefined) return known;
-		const tag = `<${element.tagName}${keptAttributes(element)}>`;
+		const tag = `<${element.tagName}${keptAttributes(element, take)}>`;
 		if (element.attrs.length > 0) startTags.set(element.attrs, tag);
 		return tag;
 	};
 	walk(parseBody(html, take), {
 		text: (value) => {
-			take(value.length * WRITTEN_COST);
+			take(costOf(value, COST.written));
 			written.push(escapeHtml(value));
 		},
 		open: (element) => {
@@ -292,7 +229,7 @@ export const cleanQuotedHtml = (
 			if (DROPPED_TAGS.has(tagName)) return false;
 			if (KEPT_TAGS.has(tagName)) {
 				const tag = startTagOf(element);
-				take(tag.length * WRITTEN_COST);
+				take(tag.length * COST.written.any);
 				written.push(tag);
 			}
 			return !VOID_TAGS.has(tagName);
@@ -328,7 +265,10 @@ const LINE_BREAKING_TAGS = new Set([
 	"ul",
 ]);
 
-/** `html` has been through `cleanQuotedHtml`: every element left holds text. */
+/**
+ * `html` has been through `cleanQuotedHtml`: every element left holds text, and
+ * no attribute holds a `>`. The text needs none of them, so none is parsed.
+ */
 const cleanHtmlToText = (html: string, memoryBytes: number): string => {
 	const lines: string[] = [];
 	let line = "";
@@ -338,7 +278,8 @@ const cleanHtmlToText = (html: string, memoryBytes: number): string => {
 		line = "";
 	};
 
-	walk(parseBody(html, memoryOf(memoryBytes)), {
+	const bare = html.replace(/<(\w+) [^>]*>/g, "<$1>");
+	walk(parseBody(bare, memoryOf(memoryBytes)), {
 		text: (value) => {
 			line += value.replace(/\s+/g, " ");
 		},
@@ -421,39 +362,16 @@ const quotedBody = (
 	body: QuotedSourceBody,
 	memoryBytes: number,
 ): QuotedBlock => {
-	const take = memoryOf(memoryBytes);
+	const free = memoryBytes - body.content.length * COST.held;
 	if (body.kind === "text") {
-		take(costOf(body.content, "text"));
+		memoryOf(free)(costOf(body.content, COST.plain));
 		const text = splitLines(body.content.trim()).join("\n");
 		return { text, html: textToHtml(text) };
 	}
-	const html = cleanQuotedHtml(body.content, memoryBytes);
-	// Refused here rather than after the text, which takes the longest to make.
-	take(costOf(html, "answer"));
-	return { text: cleanHtmlToText(html, memoryBytes), html };
-};
-
-const forwarded = (
-	envelope: QuotedEnvelope,
-	{ text, html }: QuotedBlock,
-	dateStyle: QuotedDateStyle,
-): QuotedBlock => {
-	const header = forwardHeader(envelope, dateStyle);
+	const html = cleanQuotedHtml(body.content, free);
 	return {
-		text: `${header}\n\n${text}`,
-		html: `${textToHtml(header)}${html}`,
-	};
-};
-
-const replied = (
-	envelope: QuotedEnvelope,
-	{ text, html }: QuotedBlock,
-	dateStyle: QuotedDateStyle,
-): QuotedBlock => {
-	const attribution = attributionLine(envelope, dateStyle);
-	return {
-		text: `${attribution}\n${quotePrefixed(text)}`,
-		html: `<p>${escapeHtml(attribution)}</p><blockquote type="cite">${html}</blockquote>`,
+		text: cleanHtmlToText(html, free - html.length * COST.held),
+		html,
 	};
 };
 
@@ -470,17 +388,23 @@ export const buildQuotedBlock = (
 	envelope: QuotedEnvelope,
 	body: QuotedSourceBody,
 	dateStyle: QuotedDateStyle,
-	memoryBytes = DEFAULT_MEMORY_BYTES,
+	memoryBytes: number,
 ): QuotedBlock => {
-	// Each step gives back what the one before it took, except the original.
-	const free = memoryBytes - body.content.length * HELD_COST;
-	const quoted = quotedBody(body, free);
-	const block =
-		kind === "forward"
-			? forwarded(envelope, quoted, dateStyle)
-			: replied(envelope, quoted, dateStyle);
-	memoryOf(free)(costOf(block.text, "answer") + costOf(block.html, "answer"));
-	return block;
+	const { text, html } = quotedBody(body, memoryBytes);
+
+	if (kind === "forward") {
+		const header = forwardHeader(envelope, dateStyle);
+		return {
+			text: `${header}\n\n${text}`,
+			html: `${textToHtml(header)}${html}`,
+		};
+	}
+
+	const attribution = attributionLine(envelope, dateStyle);
+	return {
+		text: `${attribution}\n${quotePrefixed(text)}`,
+		html: `<p>${escapeHtml(attribution)}</p><blockquote type="cite">${html}</blockquote>`,
+	};
 };
 
 /**

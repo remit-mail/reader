@@ -4,6 +4,7 @@ import type {
 } from "@remit/api-openapi-types";
 import type { EnvelopeAddressItem } from "@remit/data-ports";
 import { BadRequestError } from "@remit/data-ports/errors";
+import { costOf } from "@remit/data-ports/memory";
 import {
 	isEncapsulatedMessage,
 	ownParts,
@@ -31,7 +32,7 @@ import { ownedMessages } from "@remit/mailbox-service";
 import type { ApiConfig } from "../config/api-config.js";
 import { loadSignatureForAccount } from "../handlers/account-signature.js";
 import type { RemitClient } from "./data-client.js";
-import { openMessageText } from "./message-body.js";
+import { openMessageText, tooLargeForHost } from "./message-body.js";
 import { createOutboxMessageFor } from "./outbox-operations.js";
 import { unwrap } from "./refusal.js";
 
@@ -88,6 +89,15 @@ const bodiesOf = (above: QuotedBlock, quoted: QuotedBlock | undefined) => ({
 	textBody: quoted ? textAboveQuote(above.text, quoted.text) : above.text,
 	htmlBody: `${above.html}${quoted?.html ?? ""}`,
 });
+
+/**
+ * What a character of the quote costs in bytes from here on: in the draft, in
+ * its stored row, and in an answer that can be JSON inside JSON. Two bytes in
+ * every string, because one emoji makes a whole string that wide.
+ */
+const DRAFT_COST = { any: 7, line: 10, escaped: 12, control: 28 };
+/** A character of the original, which stays in memory beside the draft. */
+const ORIGINAL_COST = 2;
 
 /** What a forward does not take along, by the name the reader sees. */
 const attachmentNames = ({ bodyPart }: Description): string[] =>
@@ -157,6 +167,15 @@ export const createMessageDraftFor = async (
 			QUOTED_DATE,
 			config.textMemoryBytes,
 		);
+	if (
+		quoted &&
+		text.length * ORIGINAL_COST +
+			costOf(quoted.text, DRAFT_COST) +
+			costOf(quoted.html, DRAFT_COST) >
+			config.textMemoryBytes
+	) {
+		throw tooLargeForHost();
+	}
 
 	const draft = await createOutboxMessageFor(client, config, accountConfigId, {
 		accountId: sendFrom,

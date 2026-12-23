@@ -4,6 +4,7 @@ import {
 	MessageTextPendingError,
 	UnrecoverableBodyError,
 } from "@remit/data-ports/errors";
+import { costOf } from "@remit/data-ports/memory";
 import { renderablePart } from "@remit/data-ports/message-parts";
 import { logger } from "@remit/logger";
 import {
@@ -84,13 +85,14 @@ export const backfillMessageBody = async (
  * markup made to be expensive. A byte costs four: the stored part, the string
  * and the answer. A control character is six bytes in JSON, held twice. Turning
  * HTML into something else builds an object for every tag, attribute, word and
- * entity. A quote is read as written, and `buildQuotedBlock` counts the rest.
+ * entity. A quote is read as written: `buildQuotedBlock` counts what it takes to
+ * make, and the draft what it takes to answer.
  */
 const BYTE_COST = 4;
 const CONTROL_COST = 12;
 const CONVERSION_COST = {
-	AsWritten: { tag: 0, attribute: 0, word: 0 },
-	HtmlToText: { tag: 260, attribute: 160, word: 20 },
+	AsWritten: { tag: 0, attribute: 0, word: 0, escaped: 0 },
+	HtmlToText: { tag: 260, attribute: 160, word: 20, escaped: 0 },
 };
 
 export interface TextUse {
@@ -102,25 +104,14 @@ export interface TextUse {
 const memoryNeeded = (
 	text: string,
 	conversion: TextUse["conversion"],
-): number => {
-	const { tag, attribute, word } = CONVERSION_COST[conversion];
-	let needed = text.length * BYTE_COST;
-	let inTag = false;
-	for (let i = 0; i < text.length; i += 1) {
-		const char = text[i];
-		if (char === "<") {
-			needed += tag;
-			inTag = true;
-		} else if (char === ">") inTag = false;
-		else if (char === "&") needed += word;
-		else if (char === " " || char === "\n" || char === "\r" || char === "\t") {
-			needed += inTag ? attribute : word;
-		} else if (char < " ") needed += CONTROL_COST;
-	}
-	return needed;
-};
+): number =>
+	costOf(text, {
+		any: BYTE_COST,
+		control: CONTROL_COST,
+		...CONVERSION_COST[conversion],
+	});
 
-const tooLargeForHost = () =>
+export const tooLargeForHost = () =>
 	new UnrecoverableBodyError(
 		"This message is too large for this server: reading its text takes more memory than the server has for it.",
 	);
