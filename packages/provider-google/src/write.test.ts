@@ -1,13 +1,13 @@
 import assert from "node:assert/strict";
 import { after, describe, it, type TestContext } from "node:test";
-import { type RunningFakeGoogle, startFakeGoogle } from "@remit/fake-google";
+import { startFakeGoogle } from "@remit/fake-google";
 import type {
 	EventField,
 	RemotePart,
 	RemoteWriteResult,
 } from "@remit/mail-oauth-service";
 import { GoogleError, googleCaller } from "./call.js";
-import type { GoogleEvent } from "./event.js";
+import type { GoogleEvent, GoogleGuest } from "./event.js";
 import { partOf } from "./part.js";
 import { fromICalendar, toICalendar } from "./translate.js";
 import { googleCalendarWriter } from "./write.js";
@@ -30,43 +30,14 @@ const WEEKLY: GoogleEvent = {
 };
 const SECOND_WEEK = "2026-03-17T11:00:00.000Z";
 
-const tokenFor = async ({ origin, client }: RunningFakeGoogle) => {
-	const redirect = "https://remit.example/callback";
-	const asked = await fetch(
-		`${origin}/o/oauth2/v2/auth?${new URLSearchParams({
-			client_id: client.id,
-			redirect_uri: redirect,
-			response_type: "code",
-			scope: "openid email https://www.googleapis.com/auth/calendar.events",
-			access_type: "offline",
-			prompt: "consent",
-			state: "signed",
-		})}`,
-		{ redirect: "manual" },
-	);
-	const location = new URL(asked.headers.get("location") ?? "");
-	const answer = await fetch(`${origin}/token`, {
-		method: "POST",
-		body: new URLSearchParams({
-			client_id: client.id,
-			client_secret: client.secret,
-			grant_type: "authorization_code",
-			code: location.searchParams.get("code") ?? "",
-			redirect_uri: redirect,
-		}),
-	});
-	return ((await answer.json()) as { access_token: string }).access_token;
-};
-
 /** A person who is signed in, with what remit does at Google. */
 const signedIn = async () => {
 	const google = await startFakeGoogle();
 	after(() => google.close());
 	await google.addAccount({ email: PERSON, timeZone: AMSTERDAM });
-	const token = await tokenFor(google);
-	const api = `${google.origin}/calendar/v3`;
-	const { write, newEventId } = googleCalendarWriter(api);
-	const call = googleCaller(api);
+	const token = await google.accessToken(PERSON);
+	const call = googleCaller(`${google.origin}/calendar/v3`);
+	const { write, newEventId } = googleCalendarWriter(call);
 
 	const add = async (event: object): Promise<string> =>
 		(await google.addEvent(HOME, event)).id;
@@ -385,44 +356,16 @@ describe("a series", () => {
 		);
 	});
 
-	it("ends in UTC when remit cut it at a time without a zone", async () => {
+	it("ends where the person cut it", async () => {
 		const { add, read, save } = await signedIn();
 		const seen = await read(await add(WEEKLY));
 		const recurrence = [
-			"RRULE:FREQ=WEEKLY;UNTIL=20260331T115959",
+			"RRULE:FREQ=WEEKLY;UNTIL=20260331T095959Z",
 			"EXDATE;TZID=Europe/Amsterdam:20260317T120000",
 		];
 
 		const event = written(await save(seen, { recurrence }, ["RecurrenceRule"]));
-		// The clock went forward two days before.
-		assert.deepEqual(event.recurrence, [
-			"RRULE:FREQ=WEEKLY;UNTIL=20260331T095959Z",
-			recurrence[1],
-		]);
-	});
-
-	it("keeps an end that says its zone, or is a day", async () => {
-		const { add, read, save } = await signedIn();
-		const zoned = ["RRULE:FREQ=WEEKLY;UNTIL=20260331T095959Z;WKST=SU"];
-		const timed = await read(await add(WEEKLY));
-		assert.deepEqual(
-			written(await save(timed, { recurrence: zoned }, ["RecurrenceRule"]))
-				.recurrence,
-			zoned,
-		);
-		const days = ["RRULE:FREQ=WEEKLY;UNTIL=20260331"];
-		const whole = await read(
-			await add({
-				start: { date: "2026-03-10" },
-				end: { date: "2026-03-11" },
-				recurrence: ["RRULE:FREQ=WEEKLY"],
-			}),
-		);
-		assert.deepEqual(
-			written(await save(whole, { recurrence: days }, ["RecurrenceRule"]))
-				.recurrence,
-			days,
-		);
+		assert.deepEqual(event.recurrence, recurrence);
 	});
 
 	it("stops repeating, also with dates that were left out", async () => {
@@ -519,17 +462,16 @@ describe("the guests", () => {
 			attendeesOmitted: true,
 		};
 		const at = { calendarId: PERSON, eventId: "cut", recurrenceId: "" };
-		const saveWith = async (t: TestContext, email: string) => {
+		const answered = { ...own, responseStatus: "accepted" };
+		const saveWith = async (
+			t: TestContext,
+			attendees: GoogleGuest[],
+			email: string,
+		) => {
 			const sent = t.mock.method(globalThis, "fetch", async () =>
 				Response.json(event),
 			);
-			const { icalData } = toICalendar(
-				{
-					...event,
-					attendees: [{ ...own, responseStatus: "accepted" }, { email: GUEST }],
-				},
-				PERSON,
-			);
+			const { icalData } = toICalendar({ ...event, attendees }, PERSON);
 			const result = await googleCalendarWriter().write("token", {
 				kind: "Save",
 				writeId: "write-1",
@@ -543,7 +485,7 @@ describe("the guests", () => {
 		};
 
 		it("sends the person's own answer alone", async (t) => {
-			const { result, body } = await saveWith(t, PERSON);
+			const { result, body } = await saveWith(t, [answered], PERSON);
 			assert.equal(result.kind, "Written");
 			assert.deepEqual(body, {
 				attendees: [{ ...own, responseStatus: "accepted", comment: "Hi" }],
@@ -552,8 +494,18 @@ describe("the guests", () => {
 			});
 		});
 
-		it("sends nobody else", async (t) => {
-			const { result, body } = await saveWith(t, GUEST);
+		it("sends no other guest", async (t) => {
+			const { result, body } = await saveWith(
+				t,
+				[answered, { email: GUEST }],
+				GUEST,
+			);
+			assert.match(refusal(result), /every guest/);
+			assert.equal(body, undefined);
+		});
+
+		it("doesn't take the person off it", async (t) => {
+			const { result, body } = await saveWith(t, [], PERSON);
 			assert.match(refusal(result), /every guest/);
 			assert.equal(body, undefined);
 		});
@@ -658,19 +610,22 @@ describe("an answer that isn't a yes", () => {
 		written(await save(seen, { summary: "Mine" }, ["Summary"]));
 	});
 
-	it("can be a page of a server on the way", async (t) => {
-		t.mock.method(
-			globalThis,
-			"fetch",
-			async () =>
-				new Response("<html>", {
-					status: 502,
-					headers: { "content-type": "text/html" },
-				}),
-		);
-		await assert.rejects(
-			googleCaller()("token", { path: ["calendars", "a/b", "events"] }),
-			{ status: 502, reason: "" },
-		);
+	it("settles nothing as the page of a server on the way", async (t) => {
+		const { add, read, save, remove } = await signedIn();
+		const seen = await read(await add(LUNCH));
+		for (const status of [400, 403, 404, 412, 502]) {
+			const page = { status, headers: { "content-type": "text/html" } };
+			t.mock.method(
+				globalThis,
+				"fetch",
+				async () => new Response("<html>", page),
+			);
+			const answer = { status, reason: "" };
+			await assert.rejects(
+				save(seen, { summary: "Mine" }, ["Summary"]),
+				answer,
+			);
+			await assert.rejects(remove(seen), answer);
+		}
 	});
 });

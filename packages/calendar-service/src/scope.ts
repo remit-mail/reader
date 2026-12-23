@@ -16,6 +16,7 @@ import { hasRecurrence } from "./project.js";
 import {
 	dtStartTzid,
 	durationOf,
+	onClockOf,
 	putUntilOnClock,
 	resolveTime,
 	toUtcIso,
@@ -243,17 +244,26 @@ const keepDateValues = (
  * itself: a date for a date series, the same wall clock for a floating one, and
  * UTC where the slot really is an instant — which is also what RFC 5545 3.3.10
  * asks for in each of those cases.
+ *
+ * `zone` is the one the start names without defining it. The parser puts a UTC
+ * end back on that clock, so it has to read as before the slot there too.
  */
-const untilBefore = (slot: ICAL.Time): ICAL.Time => {
+const untilBefore = (slot: ICAL.Time, zone: string): ICAL.Time => {
 	const until = slot.clone();
 	if (until.isDate) {
 		until.adjust(-1, 0, 0, 0);
 		return until;
 	}
 	until.adjust(0, 0, 0, -1);
-	return until.zone === ICAL.Timezone.localTimezone
-		? until
-		: until.convertToZone(ICAL.Timezone.utcTimezone);
+	if (until.zone !== ICAL.Timezone.localTimezone) {
+		return until.convertToZone(ICAL.Timezone.utcTimezone);
+	}
+	if (zone === "") return until;
+	const { instantMs } = resolveTime(until, zone, "");
+	const end = ICAL.Time.fromJSDate(new Date(instantMs), true);
+	// A clock that goes forward skips an hour, and a time in it reads as later.
+	if (onClockOf(zone, instantMs).compare(slot) >= 0) end.adjust(0, -1, 0, 0);
+	return end;
 };
 
 /**
@@ -277,7 +287,7 @@ const truncateRule = (
 		rule.count = occurrence.index;
 		rule.until = null;
 	} else {
-		rule.until = untilBefore(occurrence.slot);
+		rule.until = untilBefore(occurrence.slot, undefinedZoneOf(master));
 		rule.count = null;
 	}
 	property.setValue(rule);

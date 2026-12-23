@@ -285,7 +285,7 @@ export const undefinedZoneOf = (component: ICAL.Component): string => {
 };
 
 /** What the clock of a zone shows at a moment, as a time without a zone. */
-const onClockOf = (zone: string, instantMs: number): ICAL.Time =>
+export const onClockOf = (zone: string, instantMs: number): ICAL.Time =>
 	ICAL.Time.fromData({ ...civilInZone(instantMs, zone), isDate: false });
 
 /**

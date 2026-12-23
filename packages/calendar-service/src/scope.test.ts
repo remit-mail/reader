@@ -689,6 +689,32 @@ describe("splitting a series whose DTSTART is not a UTC instant", () => {
 
 		assert.equal(rule, "RRULE:FREQ=WEEKLY;UNTIL=20260608T085959Z");
 	});
+
+	it("writes UNTIL in UTC for a zone the resource does not define", async () => {
+		const { rule } = await splitAtSecondSlot(
+			openEnded(
+				"DTSTART;TZID=Europe/Amsterdam:20260601T090000",
+				"DTEND;TZID=Europe/Amsterdam:20260601T100000",
+			),
+		);
+
+		assert.equal(rule, "RRULE:FREQ=WEEKLY;UNTIL=20260608T065959Z");
+	});
+
+	it("ends before the split when the clock skips the hour before it", async () => {
+		const { at, head } = await splitAtSecondSlot(
+			openEnded(
+				"DTSTART;TZID=Europe/Amsterdam:20260322T030000",
+				"DTEND;TZID=Europe/Amsterdam:20260322T040000",
+			),
+		);
+
+		assert.equal(at, "2026-03-29T01:00:00Z");
+		assert.deepEqual(
+			head.occurrences.map(({ startAt }) => startAt),
+			["2026-03-22T02:00:00Z"],
+		);
+	});
 });
 
 const series = (...eventLines: string[]) =>

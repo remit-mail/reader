@@ -1,11 +1,10 @@
-import { calendarAddressOf, resolveTime } from "@remit/calendar-service";
+import { calendarAddressOf } from "@remit/calendar-service";
 import type {
 	AccountProvider,
 	EventField,
 	RemoteWrite,
 	RemoteWriteResult,
 } from "@remit/mail-oauth-service";
-import ICAL from "ical.js";
 import { type CallGoogle, GoogleError, googleCaller } from "./call.js";
 import type { GoogleEvent, GoogleGuest, GoogleTime } from "./event.js";
 import { partOf, WRITE_ID } from "./part.js";
@@ -66,33 +65,9 @@ const timeFields = (
 			}
 		: null;
 
-/** Remit can end a series at a time without a zone, and Google wants that one in UTC. */
-const endInUtc = (line: string, { dateTime, timeZone }: GoogleTime): string => {
-	const property = ICAL.Property.fromString(line);
-	const rule = property.getFirstValue();
-	if (
-		!(rule instanceof ICAL.Recur) ||
-		!rule.until ||
-		rule.until.isDate ||
-		rule.until.zone === ICAL.Timezone.utcTimezone ||
-		dateTime === undefined
-	) {
-		return line;
-	}
-	const { instantMs } = resolveTime(rule.until, timeZone ?? "", "");
-	rule.until = ICAL.Time.fromJSDate(new Date(instantMs), true);
-	property.setValue(rule);
-	return property.toICALString();
-};
-
 /** Null without a rule or a date, because then the left-out dates belong to nothing. */
-const recurrenceOf = ({
-	recurrence = [],
-	start = {},
-}: GoogleEvent): string[] | null =>
-	recurrence.some((line) => /^(RRULE|RDATE)/i.test(line))
-		? recurrence.map((line) => endInUtc(line, start))
-		: null;
+const recurrenceOf = ({ recurrence = [] }: GoogleEvent): string[] | null =>
+	recurrence.some((line) => /^(RRULE|RDATE)/i.test(line)) ? recurrence : null;
 
 const isGuest =
 	(email: string, calendarId: string) =>
@@ -217,7 +192,9 @@ const save = async (
 	if (fields.status === "cancelled") return CALLED_OFF;
 	if (guests.length > 0) {
 		const own = isGuest(calendarId, calendarId);
-		if (current.attendeesOmitted && !guests.every((email) => own({ email }))) {
+		const answers =
+			guests.every((email) => own({ email })) && mine.attendees?.some(own);
+		if (current.attendeesOmitted && !answers) {
 			return refused(
 				"Google doesn't show every guest of this event, so Remit can't change the guest list.",
 			);
@@ -272,7 +249,8 @@ const resultOf = async (
 	calendarId: string,
 	error: unknown,
 ): Promise<RemoteWriteResult> => {
-	if (!(error instanceof GoogleError)) throw error;
+	// Without a reason it can come from a server on the way, not from Google.
+	if (!(error instanceof GoogleError) || error.reason === "") throw error;
 	const { status, reason, explanation } = error;
 	if (status === 412) return { kind: "Stale" };
 	if (status === 410) return { kind: "Gone" };
@@ -314,9 +292,8 @@ const send = (
  * token that doesn't count.
  */
 export const googleCalendarWriter = (
-	api?: string,
+	call = googleCaller(),
 ): Pick<NonNullable<AccountProvider["calendar"]>, "write" | "newEventId"> => {
-	const call = googleCaller(api);
 	return {
 		write: async (token, write) => {
 			if (write.kind !== "Create" && write.read.state === "Cancelled") {

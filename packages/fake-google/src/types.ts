@@ -133,6 +133,8 @@ export interface Controls {
 
 	/** Answers the next consent page. Without one the person agrees to everything. */
 	nextSignIn(answer: SignInAnswer): void;
+	/** An access token of this person for their calendar, without the sign-in page. */
+	accessToken(account: string): string;
 	/** Google ends every sign-in of this person. */
 	endSignIn(account: string): void;
 
