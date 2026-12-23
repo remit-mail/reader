@@ -1284,6 +1284,11 @@ export class ImapFlowConnection {
 			throw new Error("Not connected to IMAP server");
 		}
 
+		// RFC 3501 6.3.10: STATUS is no check for new mail in the open folder.
+		// Dovecot answers it with the counts of its last refresh, and NOOP is a
+		// refresh. Not CLOSE, which can erase mail marked \Deleted.
+		if (this.currentMailbox === mailboxPath) await client.noop();
+
 		const status = await client.status(mailboxPath, query);
 		// imapflow answers a server NO and a lost socket alike. Only a
 		// connection still usable afterwards heard a refusal.
