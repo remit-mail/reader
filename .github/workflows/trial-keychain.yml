@@ -8,7 +8,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        runner: [macos-15-intel]
+        runner: [macos-15-intel, macos-latest]
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 20
     defaults:
@@ -21,19 +21,15 @@ jobs:
           REMIT_VERSION=older cargo build --locked --release --example keychain && cp target/release/examples/keychain older
           REMIT_VERSION=newer cargo build --locked --release --example keychain && cp target/release/examples/keychain newer
           codesign -dvvv -r- older || true; codesign -dvvv -r- newer || true
-          limited() { perl -e 'alarm 15; exec @ARGV' "$@"; echo "ended with $?"; }
+          set +e
+          limited() { perl -e 'alarm 12; exec @ARGV' "$@"; echo "$* ended with $?"; }
+          access() { security dump-keychain -a 2>/dev/null | grep -A60 remit-trial | grep -E "authorizations|applications|partition|requirement|/Users|cdhash|identifier" | head -30; }
           echo "== as the linker signs them, each at its own path"
-          limited ./older set; limited ./older get; limited ./newer get
-          screencapture -x prompt.png || true
-          limited ./older delete
+          limited ./older set; access; limited ./older get; limited ./newer get; limited ./older delete
           echo "== the newer one in the place of the older one"
           cp older remit; limited ./remit set; cp newer remit.new; mv -f remit.new remit; limited ./remit get; limited ./remit set; limited ./remit delete
-          limited ./newer delete
+          cp older remit.old; mv -f remit.old remit; limited ./remit delete
           echo "== signed with one name"
-          for one in older newer; do cp $one $one-named; codesign -f -s - -i mail.remit.cli -r='designated => identifier "mail.remit.cli"' $one-named; done
-          limited ./older-named set; limited ./newer-named get; limited ./newer-named delete; limited ./older-named delete
-      - if: always()
-        uses: actions/upload-artifact@v7
-        with:
-          name: prompt-${{ matrix.runner }}
-          path: packages/remit-cli/prompt.png
+          for one in older newer; do cp $one $one-named; codesign -f -s - -i mail.remit.cli -r='designated => identifier "mail.remit.cli"' $one-named; codesign -dvv -r- $one-named; done
+          limited ./older-named set; access; limited ./newer-named get; limited ./newer-named set; limited ./newer-named delete; limited ./older-named delete
+          true
