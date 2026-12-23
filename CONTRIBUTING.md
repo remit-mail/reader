@@ -16,6 +16,9 @@ taking shape, so this is a stub — expect it to grow.
   command. Mark a change with `@toolEffect`: `Destroy` when it can erase
   something for good or send mail, because that asks first.
   When only one value of a field does that, put `@harmlessWhen` on the field.
+  `@notTool` keeps an operation on the screen: no assistant or command line
+  reaches it, whatever a person approved. Use it for anything that proves who
+  somebody is.
   A time that is a number needs `@unixTime`, or a person sees the number.
 - CI runs build, type-check, and unit tests. Keep them green. A pull request
   touching only prose skips the suites that need an install; the jobs show as

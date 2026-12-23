@@ -104,7 +104,9 @@ export const createApiDoor = ({
 		if (!operation) return refusal(404, "not_found", "Not found");
 		return (
 			refusalOf(operation, principal.scopes) ??
-			serveApi(new Request(url, request), principal, correlationId)
+			// Copied first: the request of the Node server is a stand-in, which
+			// can't be the second argument.
+			serveApi(new Request(url, new Request(request)), principal, correlationId)
 		);
 	};
 

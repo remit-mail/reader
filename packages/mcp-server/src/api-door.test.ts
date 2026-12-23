@@ -1,5 +1,8 @@
 import assert from "node:assert/strict";
+import { once } from "node:events";
+import type { AddressInfo } from "node:net";
 import { describe, it } from "node:test";
+import { createAdaptorServer } from "@hono/node-server";
 import { OpenAPISpec } from "@remit/backend/api";
 import { createApiDoor } from "./api-door.js";
 import { MCP_SCOPES } from "./auth/scopes.js";
@@ -120,6 +123,32 @@ describe("the permissions of the token door", () => {
 		])
 			assert.notEqual((await call("POST", path)).status, 200, path);
 		assert.deepEqual(served, []);
+	});
+
+	it("hands a request from the Node server on with its body", async () => {
+		const door = createApiDoor({
+			origin: ORIGIN,
+			verifier: {
+				verify: async () => ({
+					ok: true,
+					principal: { userId: "u", scopes: MCP_SCOPES },
+				}),
+			},
+			serveApi: async (request) =>
+				Response.json([
+					request.method,
+					new URL(request.url).pathname,
+					await request.text(),
+				]),
+		});
+		const server = createAdaptorServer({ fetch: door });
+		await once(server.listen(0, "127.0.0.1"), "listening");
+		const { port } = server.address() as AddressInfo;
+		const response = await fetch(
+			`http://127.0.0.1:${port}/mcp/api/messages/delete`,
+			{ method: "POST", headers: { authorization: "Bearer t" }, body: "{}" },
+		).finally(() => server.close());
+		assert.deepEqual(await response.json(), ["POST", "/messages/delete", "{}"]);
 	});
 
 	it("answers 404 in JSON for an operation it doesn't know", async () => {
