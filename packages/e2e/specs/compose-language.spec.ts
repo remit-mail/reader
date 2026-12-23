@@ -329,6 +329,12 @@ test.describe("The language a message is written in", () => {
 				timeout: 30_000,
 			});
 
+			// Every button of the cluster is in view, so none is cut.
+			const overflows = await phone
+				.getByTestId("compose-format-cluster")
+				.evaluate((element) => element.scrollWidth > element.clientWidth);
+			expect(overflows).toBe(false);
+
 			for (const testId of ["compose-language-chip", "compose-mode-toggle"]) {
 				const box = await phone.getByTestId(testId).boundingBox();
 				expect(box).not.toBeNull();

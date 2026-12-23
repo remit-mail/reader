@@ -17,8 +17,8 @@ const FOLDER = `Flaky ${STAMP}`;
 const SUBJECT = `Body that vanished ${STAMP}`;
 const FAILED_ROUNDS = 3;
 
-const settingsButton = (page: Page) =>
-	page.getByRole("button", { name: /^Settings/ });
+const settingsLink = (page: Page) =>
+	page.getByRole("link", { name: /^Settings/ });
 
 const warningsNavItem = (page: Page) =>
 	page.getByRole("button", { name: /^(Sync warnings\s*)?Warnings$/ });
@@ -105,7 +105,7 @@ test.describe("A message whose body fails to sync", () => {
 		expect(cleared.entries).toEqual([]);
 
 		await page.goto("/mail/flagged");
-		await expect(settingsButton(page)).toHaveAccessibleName("Settings", {
+		await expect(settingsLink(page)).toHaveAccessibleName("Settings", {
 			timeout: 30_000,
 		});
 

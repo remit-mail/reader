@@ -148,12 +148,12 @@ test.describe("Mail classification settings (#1532)", () => {
 		const clear = page.getByRole("button", { name: "Clear", exact: true });
 		await clear.click();
 
-		const dialog = page.getByRole("dialog");
-		await expect(dialog).toContainText("Clear the provider settings?");
-		await expect(dialog).toContainText(
-			"Clearing the provider returns every field to the deployment default.",
-		);
-		await dialog.getByRole("button", { name: "Clear", exact: true }).click();
+		await expect(
+			page.getByText(
+				"Clear the provider settings? Clearing the provider returns every field to the deployment default.",
+			),
+		).toBeVisible();
+		await clear.click();
 
 		await expect(page.getByText(NOT_CONFIGURED_NOTE)).toBeVisible({
 			timeout: 15_000,

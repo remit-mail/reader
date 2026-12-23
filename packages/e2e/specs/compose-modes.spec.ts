@@ -314,6 +314,12 @@ test.describe("Composing in plain text and in rich text", () => {
 				timeout: 30_000,
 			});
 
+			// Every button of the cluster is in view, so none is cut.
+			const overflows = await phone
+				.getByTestId("compose-format-cluster")
+				.evaluate((element) => element.scrollWidth > element.clientWidth);
+			expect(overflows).toBe(false);
+
 			const box = await phone.getByTestId("compose-mode-toggle").boundingBox();
 			expect(box).not.toBeNull();
 			expect((box?.x ?? 0) + (box?.width ?? 0)).toBeLessThanOrEqual(
