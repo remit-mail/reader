@@ -122,6 +122,7 @@ const apiKeyOf = <Saved extends Partial<SavedClassificationApiKey>>(
 	presetId: ClassificationPresetId,
 	baseUrl: string,
 ): ResolvedClassificationApiKey<Saved> => {
+	// A key saved before keys carried a base URL stays in use.
 	const savedFor = saved?.ciphertext?.baseUrl ?? baseUrl;
 	if (saved !== undefined && savedFor === baseUrl) {
 		return { ...saved, source: ValueSource.Saved };

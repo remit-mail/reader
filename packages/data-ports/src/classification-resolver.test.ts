@@ -195,10 +195,20 @@ describe("resolveClassification", () => {
 	});
 
 	it("prefers a saved key over the deployment key", () => {
-		assert.deepEqual(configured([apiKey()]).apiKey, {
-			source: "Saved",
-			ciphertext: CIPHERTEXT,
-		});
+		assert.equal(
+			configured([apiKey(DEPLOYMENT.baseUrl)]).apiKey.source,
+			"Saved",
+		);
+	});
+
+	it("keeps using a key that was saved without a base URL", () => {
+		const saved = { source: "Saved", ciphertext: CIPHERTEXT };
+
+		assert.deepEqual(configured([apiKey()]).apiKey, saved);
+		assert.deepEqual(
+			configured([baseUrl("https://own.example/v1"), apiKey()]).apiKey,
+			saved,
+		);
 	});
 
 	it("uses a saved key for the base URL it was saved with", () => {
