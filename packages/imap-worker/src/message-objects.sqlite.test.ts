@@ -115,7 +115,8 @@ const queuedEvent = <T extends WorkerEvent["type"]>(
 	return event;
 };
 
-const run = (w: World, event: WorkerEvent) => processEvent(event, w.ctx(), 1);
+const run = (w: World, event: WorkerEvent) =>
+	processEvent(event, w.ctx(), 1, async () => 3);
 
 const messageData = async (w: World, messageId: string) => {
 	const row = await w.row(messageId);

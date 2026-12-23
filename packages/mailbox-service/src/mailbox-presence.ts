@@ -42,11 +42,10 @@ export const EVERY_MAILBOX_STATE = [
  * against the server still sees a live row for as long as that write takes; on
  * the way in the row exists before the folder does.
  *
- * `failed` is deliberately not one of them. The invariant is that a `failed`
- * row's folder exists at `fullPath` and the last rename or delete intent did
- * not land — so the folder holds the user's mail and syncing it is right.
- * D7 is what upholds that: a create the server refuses leaves no row at all,
- * rather than a `failed` one standing for a folder that was never made. Reading
+ * `failed` is deliberately not one of them. After a rename or a delete that did
+ * not land the folder still exists at `fullPath`, so it holds the user's mail
+ * and syncing it is right. After a failed create there may be no folder, and
+ * then the sweep has to be free to remove the row (D7). Reading
  * `failed` as off-server would stop syncing a live folder permanently and
  * silently, which is worse than the bounded stall it would remove.
  *

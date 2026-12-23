@@ -97,7 +97,7 @@ const createOutcome = (watched: Watched, requested: string): CallToolResult => {
 			);
 		case MailboxSyncStatus.failed:
 			return toolError(
-				`The mail server refused to create “${folder.fullPath}”: ${folder.syncFailureReason || "no reason given"}. Pick another name.`,
+				`“${folder.fullPath}” was not created: ${folder.syncFailureReason || "no reason given"}. Pick another name, or try this one again after the next folder sync.`,
 			);
 		default:
 			return settledOrRefused(folder);

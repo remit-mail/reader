@@ -1,9 +1,13 @@
 import { createLogger } from "@remit/logger";
-import { startMetricsServer } from "@remit/logger-lambda/metrics";
+import {
+	queueNameFromEventSource,
+	startMetricsServer,
+} from "@remit/logger-lambda/metrics";
 import { installNodeLogger } from "@remit/logger-lambda/node";
 import { runQueuePoller } from "@remit/sqs-client/poller";
 import { env } from "expect-env";
 import { handler } from "./index.js";
+import { deliveryLimitOf } from "./sqs-queues.js";
 
 installNodeLogger();
 
@@ -18,6 +22,12 @@ const log = createLogger();
 // answering when this server does not.
 startMetricsServer();
 
+// A create settles on its queue's last delivery, so the two queues that carry
+// creates are not received from before their limit is known.
+const readLimitOf = (queueUrl: string) => async (): Promise<void> => {
+	await deliveryLimitOf(queueNameFromEventSource(queueUrl));
+};
+
 await runQueuePoller({
 	log,
 	targets: [
@@ -25,6 +35,7 @@ await runQueuePoller({
 			queueUrl: env.SQS_QUEUE_URL_MAILBOXES,
 			handler,
 			functionName: "imap-worker-mailboxes",
+			beforeFirstReceive: readLimitOf(env.SQS_QUEUE_URL_MAILBOXES),
 		},
 		{
 			queueUrl: env.SQS_QUEUE_URL_MESSAGES,
@@ -45,6 +56,7 @@ await runQueuePoller({
 			queueUrl: env.SQS_QUEUE_URL_MAILBOX_MGMT,
 			handler,
 			functionName: "imap-worker-mailbox-mgmt",
+			beforeFirstReceive: readLimitOf(env.SQS_QUEUE_URL_MAILBOX_MGMT),
 		},
 		{
 			queueUrl: env.SQS_QUEUE_URL_MESSAGE_MGMT,

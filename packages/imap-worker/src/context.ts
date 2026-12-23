@@ -52,6 +52,12 @@ export interface ImapWorkerConfig {
 	readonly workerVersion: string;
 }
 
+/**
+ * How often the queue that delivered an event delivers it before it dead-letters
+ * it, from that queue's own policy. Only a create asks for it.
+ */
+export type DeliveryLimit = () => Promise<number>;
+
 export interface ProcessContext {
 	readonly client: RemitClient<ImapWorkerQueueName>;
 	readonly queues: WorkerQueues;

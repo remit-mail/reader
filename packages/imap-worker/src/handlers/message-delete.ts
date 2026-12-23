@@ -513,7 +513,7 @@ export const handleMessageDelete = async (
 		// expunge that mail.
 		if (confirmation.outcome === "unclear") {
 			await abandonDelete(
-				"Trash holds a mail with the same Message-ID and Date and other content",
+				"nothing proves whether Trash holds this mail",
 				"message_delete_unproven",
 			);
 			await emitSettleResync();
@@ -758,7 +758,7 @@ export const handleMessageDelete = async (
 						if (isOwnMail === "Unrecognisable") {
 							await refuseDelete(
 								"message_delete_unidentifiable",
-								"the message has no Message-ID and no stored body, so the mail to erase cannot be recognised",
+								"nothing Remit stored or could read tells the mail to erase from another",
 							);
 							return;
 						}

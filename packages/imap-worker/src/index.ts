@@ -12,6 +12,7 @@ import type { WorkerEvent } from "./events.js";
 import { imapFailureKind } from "./failure-kind.js";
 import { lambdaProcessContext } from "./lambda-context.js";
 import { processEvent } from "./processor.js";
+import { deliveryLimitOf } from "./sqs-queues.js";
 
 installNodeLogger();
 
@@ -63,7 +64,9 @@ export const handler: SQSHandler = withTelemetry(
 
 			const queue = queueNameFromEventSource(record.eventSourceARN);
 			const opStart = Date.now();
-			const failed = await processEvent(imapEvent, ctx, receiveCount)
+			const failed = await processEvent(imapEvent, ctx, receiveCount, () =>
+				deliveryLimitOf(queue),
+			)
 				.then(() => {
 					recordQueueEvent({
 						queue,

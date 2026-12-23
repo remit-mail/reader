@@ -189,6 +189,58 @@ describe("runQueuePoller", () => {
 		);
 	});
 
+	it("holds only the target that asks for it until it is ready to receive", async () => {
+		const received: string[] = [];
+		let ready = false;
+
+		const sendMock = mock.method(
+			SQSClient.prototype,
+			"send",
+			// biome-ignore lint/suspicious/noExplicitAny: minimal SDK command shape, not worth typing per-command here
+			async function (this: SQSClient, command: any) {
+				const { QueueUrl } = command.input;
+				if (QueueUrl === `${QUEUE_URL}-held`) {
+					assert.ok(ready, "received before the target was ready");
+					process.emit("SIGWINCH", "SIGWINCH");
+				} else {
+					release();
+				}
+				received.push(QueueUrl);
+				return { Messages: [] };
+			},
+		);
+		const { promise, resolve: release } = Promise.withResolvers<void>();
+
+		try {
+			await runQueuePoller({
+				targets: [
+					{
+						queueUrl: `${QUEUE_URL}-held`,
+						handler: async () => {},
+						functionName: "held",
+						beforeFirstReceive: async () => {
+							await promise;
+							ready = true;
+						},
+					},
+					{
+						queueUrl: QUEUE_URL,
+						handler: async () => {},
+						functionName: "free",
+					},
+				],
+				log: buildLog(),
+				signals: ["SIGWINCH"],
+				createHeartbeat: () => async () => {},
+			});
+		} finally {
+			sendMock.mock.restore();
+		}
+
+		assert.equal(received[0], QUEUE_URL);
+		assert.ok(received.includes(`${QUEUE_URL}-held`));
+	});
+
 	it("keeps polling and logs when a heartbeat write fails", async () => {
 		let receiveCalls = 0;
 		const log = buildLog();

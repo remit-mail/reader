@@ -49,10 +49,17 @@ beforeEach(async () => {
 			await processMailboxManagement(
 				last as unknown as MailboxEvent,
 				mine.ctx(),
+				1,
+				async () => 3,
 			);
 		}
 		if (last?.type === "MESSAGE_MOVE") {
-			await processEvent(last as unknown as WorkerEvent, mine.ctx(), 1);
+			await processEvent(
+				last as unknown as WorkerEvent,
+				mine.ctx(),
+				1,
+				async () => 3,
+			);
 		}
 		return {};
 	});

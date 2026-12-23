@@ -96,10 +96,10 @@ const creates = (w: World): MailboxManagementEvent[] =>
 			(body) => body.type === "MAILBOX_CREATE" && body.path === "Invoices",
 		) as unknown as MailboxManagementEvent[];
 
-const runCreate = async (w: World): Promise<void> => {
+const runCreate = async (w: World, receiveCount = 1): Promise<void> => {
 	const [event] = creates(w);
 	assert.ok(event);
-	await processMailboxManagement(event, w.ctx());
+	await processMailboxManagement(event, w.ctx(), receiveCount, async () => 3);
 };
 
 const folderIdOf = async (w: World, path: string): Promise<string> => {
@@ -157,6 +157,24 @@ describe("a filter imported before its folder exists", () => {
 		assert.equal(filter.disabledReason, "FolderCreateFailed");
 	});
 
+	it("turns on when a retry creates the folder, after a sync ran in between", async () => {
+		const w = await importedFilter(ACTIVE);
+		await discover(w);
+		w.imap.failNext.CREATE = new Error("Connection reset");
+		await assert.rejects(runCreate(w, 1), /Connection reset/);
+
+		await discover(w);
+		assert.equal((await filterOf(w)).disabledReason, "AwaitingFolder");
+
+		await runCreate(w, 2);
+		await discover(w);
+
+		const filter = await filterOf(w);
+		assert.equal(filter.state, "Active");
+		assert.equal(filter.disabledReason, "None");
+		assert.equal(filter.actionMailboxId, await folderIdOf(w, "Invoices"));
+	});
+
 	it("waits one more sync when a delete of its folder fails before that folder was identified", async (t) => {
 		const w = await importedFilter(ACTIVE);
 		await discover(w);
@@ -171,6 +189,8 @@ describe("a filter imported before its folder exists", () => {
 			await processMailboxManagement(
 				event as unknown as MailboxManagementEvent,
 				w.ctx(),
+				1,
+				async () => 3,
 			);
 			const { syncStatus, uidValidity } = await w.client.mailbox.get(
 				w.account.accountId,

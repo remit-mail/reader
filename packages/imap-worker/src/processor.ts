@@ -1,4 +1,4 @@
-import type { ProcessContext } from "./context.js";
+import type { DeliveryLimit, ProcessContext } from "./context.js";
 import type { WorkerEvent } from "./events.js";
 import { handleAppendSentMessage } from "./handlers/append-sent-message.js";
 import { handleDeleteAccountObjects } from "./handlers/delete-account-objects.js";
@@ -17,6 +17,7 @@ export const processEvent = async (
 	event: WorkerEvent,
 	ctx: ProcessContext,
 	receiveCount: number,
+	deliveryLimit: DeliveryLimit,
 ): Promise<void> => {
 	switch (event.type) {
 		case "SYNC_MAILBOXES":
@@ -28,7 +29,7 @@ export const processEvent = async (
 		case "MAILBOX_CREATE":
 		case "MAILBOX_RENAME":
 		case "MAILBOX_DELETE":
-			return processMailboxManagement(event, ctx);
+			return processMailboxManagement(event, ctx, receiveCount, deliveryLimit);
 		case "MESSAGE_DELETE":
 			return handleMessageDelete(event, ctx, receiveCount);
 		case "MESSAGE_MOVE":

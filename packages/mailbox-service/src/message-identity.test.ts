@@ -4,6 +4,7 @@ import type { AccountItem, MailboxItem } from "@remit/data-ports";
 import { MessageSystemFlag } from "@remit/domain-enums";
 import type { StorageService } from "@remit/storage-service";
 import { contentHashOf } from "./content-hash.js";
+import { MAX_COMPARED_BYTES } from "./identify-sightings.js";
 import { eml, FakeImapServer } from "./test-helpers/fake-imap.js";
 import {
 	messageAtUid,
@@ -176,6 +177,32 @@ describe("a mail without a Message-ID keeps its row", () => {
 		]);
 		assert.equal(await watermark(archive), moved);
 	});
+});
+
+it("syncs a folder past a mail that is too large to compare, and claims no row for it", async () => {
+	const large = eml({ Date: DATE }, "a".repeat(MAX_COMPARED_BYTES));
+	const { uid, messageId } = await arrive(inbox, large);
+	await storeBody(store, storage, account, messageId, large);
+	imap.onFetchBody = async () => assert.fail("a body was read");
+	const older = imap.deliver("Archive", NAMED);
+	const moved = await move(inbox, uid, archive);
+	const newer = imap.deliver("Archive", eml({ Date: DATE, Subject: "Other" }));
+
+	await sync(archive);
+
+	const listed = await rows();
+	assert.deepEqual(
+		listed
+			.filter((row) => row.mailboxId === archive.mailboxId)
+			.map((row) => row.uid)
+			.sort(),
+		[older, moved, newer],
+	);
+	assert.deepEqual(
+		listed.filter((row) => row.messageId === messageId),
+		[{ messageId, mailboxId: inbox.mailboxId, uid }],
+	);
+	assert.equal(await watermark(archive), newer);
 });
 
 describe("two mails that look alike", () => {

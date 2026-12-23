@@ -1,3 +1,5 @@
+import { queueNameFromEventSource } from "@remit/logger-lambda/metrics";
+import { readDeliveryLimit } from "@remit/sqs-client/delivery-limit";
 import {
 	createFifoQueueProducer,
 	createStandardQueueProducer,
@@ -28,3 +30,18 @@ export const sqsWorkerQueues = (urls: WorkerQueueUrls): WorkerQueues => ({
 		queueUrl: urls.messageManagement,
 	}),
 });
+
+const deliveryLimits = new Map<string, number>();
+
+/** The delivery limit of the worker queue with this name, read once. */
+export const deliveryLimitOf = async (queueName: string): Promise<number> => {
+	const known = deliveryLimits.get(queueName);
+	if (known !== undefined) return known;
+	const queueUrl = Object.values(workerQueueUrlsFromEnv()).find(
+		(url) => queueNameFromEventSource(url) === queueName,
+	);
+	if (!queueUrl) throw new Error(`${queueName} is not a queue of this worker`);
+	const limit = await readDeliveryLimit(queueUrl);
+	deliveryLimits.set(queueName, limit);
+	return limit;
+};
