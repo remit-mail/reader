@@ -120,6 +120,12 @@ export interface StoreParsedBodyParams {
 	parsed: ParsedBody;
 }
 
+/** A body part read with a limit on how many bytes the caller takes. */
+export type BodyPartWithin =
+	| { state: "Stored"; content: Buffer }
+	| { state: "Missing" }
+	| { state: "TooLarge" };
+
 export interface StorageService {
 	/** Store a message body (raw RFC822 content) */
 	storeMessageBody(params: StoreMessageBodyParams): Promise<StorageReference>;
@@ -150,6 +156,19 @@ export interface StorageService {
 		messageId: string,
 		partPath: string,
 	): Promise<Buffer | null>;
+
+	/**
+	 * `retrieveBodyPart` for a caller that takes at most `maxBytes` of content. A
+	 * larger part is refused on its stored size, or while it inflates, so its
+	 * content is never held in memory.
+	 */
+	retrieveBodyPartWithin(
+		accountConfigId: string,
+		accountId: string,
+		messageId: string,
+		partPath: string,
+		maxBytes: number,
+	): Promise<BodyPartWithin>;
 
 	/**
 	 * Store a file attached to a draft outbox message, uncompressed: the size on
@@ -690,6 +709,19 @@ export const createMockStorageService = (): StorageService => {
 		return storage.get(uri) ?? null;
 	};
 
+	const retrieveBodyPartWithin: StorageService["retrieveBodyPartWithin"] =
+		async (accountConfigId, accountId, messageId, partPath, maxBytes) => {
+			const content = await retrieveBodyPart(
+				accountConfigId,
+				accountId,
+				messageId,
+				partPath,
+			);
+			if (!content) return { state: "Missing" };
+			if (content.byteLength > maxBytes) return { state: "TooLarge" };
+			return { state: "Stored", content };
+		};
+
 	const retrieveMessageBody: StorageService["retrieveMessageBody"] = async (
 		accountConfigId,
 		accountId,
@@ -722,6 +754,7 @@ export const createMockStorageService = (): StorageService => {
 		storeBodyPart,
 		bodyPartExists,
 		retrieveBodyPart,
+		retrieveBodyPartWithin,
 		storeOutboxAttachment,
 		listOutboxAttachments,
 		listOutboxDraftsWithAttachments,

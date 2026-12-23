@@ -70,6 +70,20 @@ describe("postResponseHandler validation gating", () => {
 		assert.equal(result.statusCode, 404);
 	});
 
+	it("unwraps the body of an answer that names its status, and of no other", () => {
+		const valid: ValidateResponseFn = () => ({ valid: true });
+		const bodyOf = (response: Record<string, unknown>) =>
+			JSON.parse(
+				postResponseHandler(makeContext(response, valid), skipping).body,
+			);
+
+		assert.deepEqual(bodyOf({ statusCode: 409, body: { code: "conflict" } }), {
+			code: "conflict",
+		});
+		const resource = { flags: [], body: { state: "None" } };
+		assert.deepEqual(bodyOf(resource), resource);
+	});
+
 	it("returns 200 with the response body when validation fails while logging", () => {
 		const validate: ValidateResponseFn = () => ({
 			valid: false,

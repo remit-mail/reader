@@ -1,4 +1,5 @@
 import assert from "node:assert";
+import { randomBytes } from "node:crypto";
 import { describe, test } from "node:test";
 import { gunzipSync } from "node:zlib";
 import {
@@ -88,7 +89,11 @@ const createFakeS3Client = (): {
 			return {
 				Body: {
 					transformToByteArray: async () => new Uint8Array(entry.body),
+					destroy: () => {
+						commands.push({ name: "BodyDestroyed", input });
+					},
 				},
+				ContentLength: entry.body.length,
 				ContentEncoding: entry.contentEncoding,
 				ETag: entry.etag,
 			};
@@ -324,6 +329,38 @@ describe("createS3StorageService", () => {
 			"nope",
 		);
 		assert.strictEqual(miss, null);
+	});
+
+	test("retrieveBodyPartWithin takes a part up to the limit and closes a larger one unread", async () => {
+		const { client, commands } = createFakeS3Client();
+		const storage = createS3StorageService(client, "bucket");
+		const store = (partPath: string, content: Buffer) =>
+			storage.storeBodyPart({
+				accountConfigId: "cfg-p",
+				accountId: "acc-p",
+				messageId: "msg-p",
+				partPath,
+				content,
+			});
+		const read = (partPath: string) =>
+			storage.retrieveBodyPartWithin("cfg-p", "acc-p", "msg-p", partPath, 4096);
+
+		const atLimit = Buffer.alloc(4096, 0x61);
+		await store("1", atLimit);
+		await store("2", Buffer.alloc(4097, 0x61));
+		await store("3", randomBytes(8192));
+
+		assert.deepStrictEqual(await read("1"), {
+			state: "Stored",
+			content: atLimit,
+		});
+		assert.deepStrictEqual(await read("2"), { state: "TooLarge" });
+		const closed = () =>
+			commands.filter(({ name }) => name === "BodyDestroyed").length;
+		assert.strictEqual(closed(), 0);
+		assert.deepStrictEqual(await read("3"), { state: "TooLarge" });
+		assert.strictEqual(closed(), 1);
+		assert.deepStrictEqual(await read("nope"), { state: "Missing" });
 	});
 });
 

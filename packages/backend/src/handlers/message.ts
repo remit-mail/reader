@@ -28,6 +28,7 @@ import {
 	materializeBodyParts,
 	moveMessagesTo,
 	ownedMessages,
+	readMessageBody,
 	resolveFolderPlacement,
 	settledFolder,
 } from "@remit/mailbox-service";
@@ -314,11 +315,7 @@ export const MessageOperations = {
 
 		// Trigger an IMAP backfill when the body has never been stored. The
 		// fetcher writes the raw .eml + parsed.json.gz cache + per-part rows
-		// as a side-effect; the SPA then renders body content via each
-		// BodyPartResponse.contentUrl (CloudFront-fronted, JWT-authorized at
-		// the edge). The handler no longer returns body text/html — that
-		// payload moved to per-part fetches once content delivery cut over
-		// (#224 PR 3/3). When bodyStorageKey is already set we skip IMAP
+		// as a side-effect. When bodyStorageKey is already set we skip IMAP
 		// entirely; the worker has already populated parts.
 		let bodyPartRows = description.bodyPart;
 		let bodyStorageKey = message.bodyStorageKey;
@@ -428,7 +425,7 @@ export const MessageOperations = {
 		// A missing body object re-arms the SYNC_MESSAGE_BODY cue (so the worker
 		// (re)stores it) and leaves the contentUrls to surface a retryable 202 on
 		// the content route; any other error is rethrown and 500s loudly.
-		await materializeBodyParts(client.bodySync, {
+		const { ready } = await materializeBodyParts(client.bodySync, {
 			accountConfigId,
 			accountId,
 			mailboxId: message.mailboxId,
@@ -438,6 +435,11 @@ export const MessageOperations = {
 			cue: client.bodySyncQueue,
 			logger,
 		});
+		const body = await readMessageBody(
+			client.storage,
+			{ accountConfigId, accountId, messageId, ready },
+			bodyPartRows,
+		);
 
 		const bodyParts = buildBodyPartResponses(bodyPartRows, {
 			contentDeliveryDomain: ctx.config.contentDeliveryDomain,
@@ -458,6 +460,7 @@ export const MessageOperations = {
 			envelope: envelopeResponse,
 			flags,
 			bodyParts,
+			...(body ? { body } : {}),
 			references,
 		};
 	},

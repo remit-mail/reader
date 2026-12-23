@@ -280,9 +280,12 @@ export {
 	type BodyReadMissDeps,
 	type BodyReadMissInput,
 	type BodySyncCue,
+	MAX_DESCRIBED_BODY_BYTES,
 	type MaterializeLogger,
 	type MaterializeResult,
+	type MessageBody,
 	materializeBodyParts,
+	readMessageBody,
 	resolveBodyReadMiss,
 } from "./message-read.js";
 export {

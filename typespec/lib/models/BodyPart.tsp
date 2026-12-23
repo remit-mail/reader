@@ -182,3 +182,30 @@ model BodyPartResponse {
   @doc("CloudFront-fronted URL for fetching this body part. Cookie-authenticated via Cognito id_token. Path: /content/accounts/{accountConfigId}/{accountId}/messages/{messageId}/parts/{partPath}. Required: handlers must throw rather than emit a placeholder when CONTENT_DELIVERY_DOMAIN is unset.")
   contentUrl: url;
 }
+
+@doc("The text of the part a mail client shows: the first HTML part, else the first plain text part. An attachment and a forwarded message never count.")
+model MessageBodyReady {
+  state: "Ready";
+  ...PickProperties<BodyPart, "partPath">;
+
+  @doc("The text as the sender wrote it. HTML is not sanitized.")
+  content: string;
+}
+
+@doc("The part is not stored yet. Its `contentUrl` answers 202 until it is.")
+model MessageBodyPending {
+  state: "Pending";
+  ...PickProperties<BodyPart, "partPath">;
+}
+
+@doc("The message has no part to show, such as a mail with only attachments.")
+model MessageBodyNone {
+  state: "None";
+}
+
+@doc("The text of a message. `state` says which.")
+union MessageBody {
+  ready: MessageBodyReady,
+  pending: MessageBodyPending,
+  none: MessageBodyNone,
+}
