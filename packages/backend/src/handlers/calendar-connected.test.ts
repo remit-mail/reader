@@ -5,6 +5,7 @@ import type {
 	CalendarChangeItem,
 	CalendarCollectionItem,
 	CalendarObjectItem,
+	CalendarWrite,
 	ConnectCalendarWrite,
 	PutCalendarChangeInput,
 } from "@remit/data-ports";
@@ -308,6 +309,22 @@ const assertQueued = async (object: {
 	);
 };
 
+/** Lands another write between what the next edit reads and what it saves. */
+const overtakeWith = (write: CalendarWrite): void => {
+	const { calendarStore } = client;
+	let isOvertaken = false;
+	caller.client.calendarStore = {
+		repos: calendarStore.repos,
+		commit: async (writes) => {
+			if (!isOvertaken) {
+				isOvertaken = true;
+				await calendarStore.commit([write]);
+			}
+			return calendarStore.commit(writes);
+		},
+	};
+};
+
 /** Runs an edit that has to be refused, and proves that it left no trace. */
 const assertRefused = async (
 	edit: () => Promise<Answer>,
@@ -478,29 +495,16 @@ describe("a changed event in a connected calendar", () => {
 
 	it("is decided again when it was overtaken", async () => {
 		const object = await arrived();
-		const { calendarStore } = client;
-		let commits = 0;
-		caller.client.calendarStore = {
-			...calendarStore,
-			repos: calendarStore.repos,
-			commit: async (writes) => {
-				commits += 1;
-				if (commits === 1) {
-					const write = await prepareCalendarObject(calendar, {
-						...object,
-						accountConfigId: calendar.accountConfigId,
-						icalData: object.icalData.replace("Planning", "Moved there"),
-					});
-					assert.ok(write.ok);
-					await calendarStore.commit([write.value]);
-				}
-				return calendarStore.commit(writes);
-			},
-		};
+		const write = await prepareCalendarObject(calendar, {
+			...object,
+			accountConfigId: calendar.accountConfigId,
+			icalData: object.icalData.replace("Planning", "Moved there"),
+		});
+		assert.ok(write.ok);
+		overtakeWith(write.value);
 
 		await update(object, { location: "Room 4" });
 
-		assert.equal(commits, 2);
 		const change = await openChange(object);
 		assert.match(change.baseIcalData, /SUMMARY:Moved there/);
 		assert.match(change.icalData, /SUMMARY:Moved there/);
@@ -691,6 +695,22 @@ describe("a refused edit in a connected calendar", () => {
 			() => update(object, { summary: "Retro" }, on(DAY_3, "Following")),
 			400,
 			"scope_not_supported",
+		);
+	});
+
+	it("refuses an edit when the calendar was turned off in the meantime", async () => {
+		const object = await arrived();
+		overtakeWith({
+			kind: "UpdateCollection",
+			accountConfigId: calendar.accountConfigId,
+			calendarId: calendar.calendarId,
+			patch: { subscriptionEnabled: false },
+		});
+
+		await assertRefused(
+			() => update(object, { summary: "Retro" }),
+			400,
+			"read_only_calendar",
 		);
 	});
 
