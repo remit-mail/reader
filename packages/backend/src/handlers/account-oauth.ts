@@ -348,8 +348,8 @@ export const microsoftOAuthCallback: PublicOperationHandler<"sync"> = async (
 	let accountId: string;
 
 	if (existing) {
-		// Reconnect: update the stored token with the servers it is for, and clear
-		// any reauth_required state
+		// Reconnect: store the token and Microsoft's mail servers, and clear any
+		// reauth_required state
 		const updated = await account.update(
 			existing.accountId,
 			{
