@@ -121,17 +121,18 @@ export interface IOutboxMessageRepository {
 	): Promise<ResultList<OutboxMessageItem>>;
 	listQueued(accountId: string): Promise<OutboxMessageItem[]>;
 	/**
-	 * Give a message to another account, under a new id, with `input` and the
-	 * rows of its files in the same write. An id belongs to one account for good:
-	 * send jobs, storage keys and open apps all hold it.
+	 * Give a draft to another account, under a new id, with `input` and the rows
+	 * of its files in the same write. An id belongs to one account for good:
+	 * storage keys and open apps hold it.
 	 *
-	 * Answers `null` and changes nothing when the row no longer holds `expected`
-	 * or has a file that is not in `move.files`.
+	 * Answers `null` and changes nothing when the draft was handed to a send, now
+	 * or ever, or has a file that is not in `move.files`. Whatever ends a send
+	 * without delivering leaves `lastError`, and an edit does not clear it, so a
+	 * draft without one never had a send job.
 	 */
 	moveToAccount(
 		accountConfigId: string,
 		outboxMessageId: string,
-		expected: OutboxMessageItem["status"],
 		move: OutboxMessageMove,
 		input: UpdateOutboxMessageInput,
 	): Promise<OutboxMessageItem | null>;

@@ -136,6 +136,9 @@ const MOVED_WHILE_EDITING_MESSAGE =
 const MOVED_WHILE_CHANGING_FROM_MESSAGE =
 	"This message was changed or sent somewhere else at the same moment, so nothing was saved. Try again.";
 
+const HANDED_TO_A_SEND_MESSAGE =
+	"This message was already handed to a send from the account it was saved with, and it may still be on its way. So its From can't change. Choose that account in From again.";
+
 const CALENDAR_SENDER_MESSAGE =
 	"This is a calendar message, and it can only go out from the account it was made with. Choose that account in From again.";
 
@@ -317,8 +320,11 @@ export class OutboxQueueService {
 
 	/**
 	 * A draft's id belongs to one account, so From changes by giving the draft a
-	 * new one. A job, a link or an app that still holds the old id finds nothing,
-	 * rather than a message that now goes out from somewhere else.
+	 * new one. A link or an app that still holds the old id finds nothing, rather
+	 * than a message that now goes out from somewhere else.
+	 *
+	 * Only for a draft that was never handed to a send: an earlier send can still
+	 * deliver, and under a new id nothing would stop the draft from going out too.
 	 */
 	private moveDraft = async (
 		draft: OutboxMessageItem,
@@ -329,6 +335,12 @@ export class OutboxQueueService {
 		if (await this.schedulingParts.find(draft.outboxMessageId)) {
 			throw new ConflictError(CALENDAR_SENDER_MESSAGE);
 		}
+		if (
+			draft.status !== OutboxMessageStatus.draft ||
+			draft.lastError !== undefined
+		) {
+			throw new ConflictError(HANDED_TO_A_SEND_MESSAGE);
+		}
 		const outboxMessageId = base36uuid();
 		const files = await this.outboxAttachmentService.copyFor(
 			draft,
@@ -338,7 +350,6 @@ export class OutboxQueueService {
 		const moved = await this.outboxMessageService.moveToAccount(
 			draft.accountConfigId,
 			draft.outboxMessageId,
-			draft.status,
 			{
 				...sender,
 				outboxMessageId,

@@ -135,7 +135,7 @@ export const registerMailTools = (
 	server.registerTool(
 		"update_outbox_message",
 		{
-			description: `Change a draft message and the attachments it keeps. When it has an htmlBody, that is what most recipients see: change textBody and htmlBody together, or set htmlBody to "" to send plain text. Another accountId moves the message to that account under a new outboxMessageId: use the one in the answer from then on, because the old one stops working. ${MAY_HAVE_ARRIVED}`,
+			description: `Change a draft message and the attachments it keeps. When it has an htmlBody, that is what most recipients see: change textBody and htmlBody together, or set htmlBody to "" to send plain text. Another accountId moves the message to that account under a new outboxMessageId: use the one in the answer from then on, because the old one stops working. That is refused for a message that was ever queued for sending. ${MAY_HAVE_ARRIVED}`,
 			inputSchema: {
 				outboxMessageId,
 				...UpdateOutboxMessageInputSchema.shape,
