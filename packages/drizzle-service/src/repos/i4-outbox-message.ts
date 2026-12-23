@@ -202,11 +202,6 @@ export class OutboxMessageRepo implements IOutboxMessageRepository {
 		const updates: Partial<typeof outboxMessageTable.$inferInsert> = {
 			updatedAt: now,
 		};
-		if (input.accountId !== undefined) updates.accountId = input.accountId;
-		if (input.fromAddress !== undefined)
-			updates.fromAddress = input.fromAddress;
-		if (input.messageIdValue !== undefined)
-			updates.messageIdValue = input.messageIdValue;
 		if (input.status !== undefined) updates.status = input.status;
 		if (input.lastError !== undefined) updates.lastError = input.lastError;
 		if (input.lastSmtpCode !== undefined)
@@ -225,6 +220,11 @@ export class OutboxMessageRepo implements IOutboxMessageRepository {
 		if (input.subject !== undefined) updates.subject = input.subject;
 		if (input.textBody !== undefined) updates.textBody = input.textBody;
 		if (input.htmlBody !== undefined) updates.htmlBody = input.htmlBody;
+		if (input.accountId !== undefined) updates.accountId = input.accountId;
+		if (input.fromAddress !== undefined)
+			updates.fromAddress = input.fromAddress;
+		if (input.messageIdValue !== undefined)
+			updates.messageIdValue = input.messageIdValue;
 		if (input.inReplyTo !== undefined) updates.inReplyTo = input.inReplyTo;
 		if (input.references !== undefined) updates.references = input.references;
 
