@@ -144,6 +144,8 @@ const withDryRunBranch = async (fn) => {
 	if (current !== "HEAD") return await fn(current);
 	const head = run("git", ["rev-parse", "HEAD"]).trim();
 	run("git", ["switch", "--quiet", "--create", dryRunBranch]);
+	// A checkout of a pull request has `main` on origin alone.
+	run("git", ["branch", "--quiet", "--force", "main", "origin/main"]);
 	try {
 		return await fn(dryRunBranch);
 	} finally {

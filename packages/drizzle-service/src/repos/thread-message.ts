@@ -198,9 +198,8 @@ const senderFlag = (name: "muted" | "vip" | "wellknown"): SQL =>
 const mutedSender = (): SQL => senderAddressWith(senderFlag("muted"));
 
 /**
- * The same question as {@link mutedSender}, with the muted senders read once. A
- * count asks it of every row it covers; a page stops after its own few rows, so
- * it looks each sender up.
+ * The same question as {@link mutedSender}, with the muted senders read once,
+ * for a count that asks it of every unread mail.
  */
 const mutedSenderOf = (accountConfigId: string): SQL =>
 	sql`lower(coalesce(${threadMessageTable.fromEmail}, '')) in (select ${addressTable.normalizedEmail} from ${addressTable} where ${addressTable.accountConfigId} = ${accountConfigId} and ${senderFlag("muted")})`;
@@ -318,15 +317,6 @@ function buildSearchConditions(
 
 	return { text, row, label: search.label, sent: search };
 }
-
-// With text a count looks at the matches alone, as a page does.
-const countConditions = (
-	accountConfigId: string,
-	search: SearchOptions,
-): SearchConditions =>
-	buildSearchConditions(search, (text) =>
-		text ? mutedSender() : mutedSenderOf(accountConfigId),
-	);
 
 const fieldTermCondition = (term: ThreadMessageFieldTerm): SQL => {
 	if (term.field === "subject") return subjectContains(term.contains);
@@ -1170,7 +1160,13 @@ export class DrizzleThreadMessageRepository
 			excludeDeleted?: boolean;
 		},
 	): Promise<number> {
-		const conditions = countConditions(accountConfigId, search);
+		// The unread count covers every unread mail. With text or a label the
+		// matches are few, so each sender is looked up, as on a page.
+		const conditions = buildSearchConditions(search, (text) =>
+			search.unread && !text && !search.label
+				? mutedSenderOf(accountConfigId)
+				: mutedSender(),
+		);
 		return this.countMatches(
 			{
 				accountConfigId,
@@ -1618,7 +1614,7 @@ export class DrizzleThreadMessageRepository
 			order?: "asc" | "desc";
 		},
 	): Promise<number> {
-		const conditions = countConditions(accountConfigId, search);
+		const conditions = buildSearchConditions(search);
 		return this.countMatches(
 			{
 				accountConfigId,
