@@ -546,6 +546,11 @@ export function calendarStoreConformance(
 				});
 			}
 
+			test("when its commit wouldn't show that it stored something", async () => {
+				const fetchedAt = calendar.subscriptionFetchedAt;
+				await writesNothing([asRead({ fetchedAt }), ...work()]);
+			});
+
 			test("when a newer change has the same updatedAt", async () => {
 				await store.commit([putChange(changeOf("ferry"))]);
 				const read = await eventAsRead("ferry");
