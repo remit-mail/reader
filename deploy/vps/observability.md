@@ -320,9 +320,17 @@ retry budget; whatever fails again lands back on it. It redrives three:
 | `remit-flags-dlq.fifo` | The push acts on the current flag marker, and does nothing once a later flip replaced it. |
 | `remit-message-mgmt-dlq` | The push re-reads the move marker and drops one already settled. |
 
-`remit-smtp-dlq` is refused: an outbox row can still read `sending`, and a
-replay would deliver mail the user stopped expecting, possibly months later.
-Read each message and delete it. `remit-mailboxes-dlq.fifo` and
+`remit-smtp-dlq` empties itself: the smtp-worker reads it and settles each
+message in the Outbox, as not sent or as possibly delivered, and sends nothing.
+A message it can't settle in three tries moves to `remit-smtp-dlq-dlq` and stays
+there, where `remit doctor` reports it. The limit on `remit-smtp-dlq` is 6,
+because the count goes on from the three deliveries on `remit-smtp`. `remit
+update` does not replace `queues.json`, so an older install gets this limit when
+`install.sh` runs again. The
+smtp-worker's log says why it failed, and until it is settled its mail can stay
+on "Sending…" or "Queued" in the Outbox. A redrive of either queue is refused,
+because a replay could deliver mail the user stopped expecting.
+`remit-mailboxes-dlq.fifo` and
 `remit-messages-dlq.fifo` are refused too: the scheduler queues a fresh sync
 for every folder, so purge them with `PurgeQueue`.
 

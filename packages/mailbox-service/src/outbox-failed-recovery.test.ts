@@ -135,10 +135,10 @@ describe("an enqueue that fails", () => {
 		const draft = await message(OutboxMessageStatus.draft);
 		enqueueFails = new Error("SQS timed out after the event landed");
 		whileEnqueueing = () =>
-			store.outboxMessage.updateStatus(
+			store.outboxMessage.update(
 				account.accountConfigId,
 				draft.outboxMessageId,
-				OutboxMessageStatus.sending,
+				{ status: OutboxMessageStatus.sending },
 			);
 
 		await assert.rejects(
@@ -149,6 +149,29 @@ describe("an enqueue that fails", () => {
 			(await current(draft.outboxMessageId)).status,
 			OutboxMessageStatus.sending,
 		);
+	});
+
+	it("leaves a row alone that the worker took and gave back for a retry", async () => {
+		const draft = await message(OutboxMessageStatus.draft);
+		enqueueFails = new Error("SQS timed out after the event landed");
+		const write = (status: OutboxMessageItem["status"]) =>
+			store.outboxMessage.update(
+				account.accountConfigId,
+				draft.outboxMessageId,
+				{ status },
+			);
+		whileEnqueueing = async () => {
+			await write(OutboxMessageStatus.sending);
+			return write(OutboxMessageStatus.queued);
+		};
+
+		await assert.rejects(
+			queue().send(account.accountConfigId, draft.outboxMessageId),
+		);
+
+		const row = await current(draft.outboxMessageId);
+		assert.equal(row.status, OutboxMessageStatus.queued);
+		assert.equal(row.lastError, undefined);
 	});
 
 	it("keeps the row queued when the enqueue succeeds", async () => {
@@ -225,11 +248,9 @@ describe("a send that may not repeat a delivery", () => {
 	it("refuses one that turns unfiled while the send is being decided", async () => {
 		const { outboxMessageId } = await message(OutboxMessageStatus.draft);
 		beforeNext(store.outboxMessage, "updateIfStatus", () =>
-			store.outboxMessage.updateStatus(
-				account.accountConfigId,
-				outboxMessageId,
-				OutboxMessageStatus.unfiled,
-			),
+			store.outboxMessage.update(account.accountConfigId, outboxMessageId, {
+				status: OutboxMessageStatus.unfiled,
+			}),
 		);
 
 		await assert.rejects(sendOnce(outboxMessageId), isConflict);
@@ -284,10 +305,10 @@ describe("a message that moves while the request is deciding", () => {
 	it("refuses the edit rather than pulling a queued row back to draft", async () => {
 		const failed = await message(OutboxMessageStatus.failed);
 		beforeNext(store.outboxMessage, "updateIfStatus", () =>
-			store.outboxMessage.updateStatus(
+			store.outboxMessage.update(
 				account.accountConfigId,
 				failed.outboxMessageId,
-				OutboxMessageStatus.queued,
+				{ status: OutboxMessageStatus.queued },
 			),
 		);
 
@@ -307,10 +328,10 @@ describe("a message that moves while the request is deciding", () => {
 	it("refuses the second of two sends racing the same row", async () => {
 		const draft = await message(OutboxMessageStatus.draft);
 		beforeNext(store.outboxMessage, "updateIfStatus", () =>
-			store.outboxMessage.updateStatus(
+			store.outboxMessage.update(
 				account.accountConfigId,
 				draft.outboxMessageId,
-				OutboxMessageStatus.sending,
+				{ status: OutboxMessageStatus.sending },
 			),
 		);
 

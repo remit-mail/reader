@@ -316,10 +316,8 @@ describe("a send whose enqueue fails (#845.8)", () => {
 		const { outboxMessageId } = await draftAgainstQueue(refusingQueue().client);
 
 		// `queued` is the dead end this suite exists for. `draft` is the other
-		// wrong answer: it is inside the SMTP worker's send fence, and an error
-		// from SQS does not prove the event was refused — one that landed anyway
-		// would send a row the user can still send by hand. `failed` is outside
-		// the fence and, since #933, still editable and sendable.
+		// wrong answer: it does not say that the send went wrong. `failed` does
+		// and, since #933, is still editable and sendable.
 		assert.equal(await statusOf(outboxMessageId), OutboxMessageStatus.failed);
 	});
 

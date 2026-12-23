@@ -8,13 +8,13 @@ enum OutboxMessageStatus {
   @doc("Message is queued for sending")
   queued: "queued",
 
-  @doc("Message is currently being sent")
+  @doc("Claimed by one worker, which is sending it. No other delivery of the job sends it.")
   sending: "sending",
 
   @doc("Message was successfully sent")
   sent: "sent",
 
-  @doc("May have been delivered but is not filed in the Sent mailbox: the account has no Sent folder, or the connection dropped after the message was written. Never re-sent on its own; the user can edit and send it again.")
+  @doc("May have been delivered but is not filed in the Sent mailbox: the account has no Sent folder, the connection dropped after the message was written, or sending stopped before its result was stored. Never re-sent on its own; the user can edit and send it again.")
   unfiled: "unfiled",
 
   @doc("Permanent failure - exceeded retries or non-retryable error")

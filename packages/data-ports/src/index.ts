@@ -36,6 +36,7 @@ export type {
 	AccountDeleteEvent,
 	AccountExportEvent,
 	AccountFanoutEvent,
+	CalendarRefreshEvent,
 	OrganizeJobEvent,
 	SenderCategoryBackApplyEvent,
 	SenderNeverSpamBackApplyEvent,

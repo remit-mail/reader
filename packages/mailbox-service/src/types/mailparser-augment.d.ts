@@ -10,6 +10,10 @@ declare module "mailparser" {
 	interface Attachment {
 		partId?: string;
 	}
+	interface ParsedMail {
+		/** Whether `text` was made from the HTML, because the sender wrote none. */
+		isTextFromHtml?: boolean;
+	}
 	/**
 	 * Not a mailparser option: mailparser hands its options to its MIME
 	 * splitter, mailsplit, whose `ignoreEmbedded` keeps a message/rfc822 part

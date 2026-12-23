@@ -43,6 +43,26 @@ const civilOf = (
 	second: time.isDate ? 0 : time.second,
 });
 
+/** One formatter per zone: making one costs far more than using it. */
+const clocks = new Map<string, Intl.DateTimeFormat>();
+
+const clockIn = (timeZone: string): Intl.DateTimeFormat => {
+	const clock =
+		clocks.get(timeZone) ??
+		new Intl.DateTimeFormat("en-US", {
+			timeZone,
+			hourCycle: "h23",
+			year: "numeric",
+			month: "2-digit",
+			day: "2-digit",
+			hour: "2-digit",
+			minute: "2-digit",
+			second: "2-digit",
+		});
+	clocks.set(timeZone, clock);
+	return clock;
+};
+
 /**
  * The offset an IANA zone was at on a given instant, in minutes.
  *
@@ -52,16 +72,7 @@ const civilOf = (
  * DST-crossing series silently drifts by an hour.
  */
 const zoneOffsetMinutes = (timeZone: string, instantMs: number): number => {
-	const parts = new Intl.DateTimeFormat("en-US", {
-		timeZone,
-		hourCycle: "h23",
-		year: "numeric",
-		month: "2-digit",
-		day: "2-digit",
-		hour: "2-digit",
-		minute: "2-digit",
-		second: "2-digit",
-	}).formatToParts(new Date(instantMs));
+	const parts = clockIn(timeZone).formatToParts(new Date(instantMs));
 	const field = (type: string): number =>
 		Number(parts.find((part) => part.type === type)?.value ?? "0");
 	const asUtc = Date.UTC(

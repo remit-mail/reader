@@ -13,6 +13,7 @@ import {
 } from "@remit/data-ports";
 import {
 	FolderRoleUnresolvedError,
+	isNotFoundError,
 	MessagePlacementUnsettledError,
 } from "@remit/data-ports/errors";
 import {
@@ -50,10 +51,10 @@ import { restoreSourcePlacement } from "./restore-source-placement.js";
  * What a delete batch left alone: a row whose placement changed between the
  * read that decided this delete and the mark that recorded it, which belongs to
  * whoever changed it (docs/architecture/imap-mutations.md R3), a row already in
- * Trash that the caller did not ask to erase, and a row whose delete failed
- * and was undone. Named because the
- * client removed it optimistically, and a row that reappears unexplained is a
- * failure the user cannot act on.
+ * Trash that the caller did not ask to erase, a row whose delete failed and was
+ * undone, and a message that is gone. Named because the client removed it
+ * optimistically, and a row that reappears unexplained is a failure the user
+ * cannot act on.
  */
 export interface DeleteMessagesOutcome {
 	refusedMessageIds: string[];
@@ -353,20 +354,15 @@ export class MessageMoveService {
 		accountId: string,
 		options: DeleteOptions = {},
 	): Promise<DeleteMessagesOutcome> => {
-		if (messageIds.length === 0) {
-			return { refusedMessageIds: [], trashed: [], delayedMessageIds: [] };
-		}
-
-		// Batch get all messages
-		const rows = await this.messageService.get(messageIds);
-		if (rows.length === 0) {
-			return { refusedMessageIds: [], trashed: [], delayedMessageIds: [] };
-		}
-
 		// Ahead of the Trash gates below, which compare `mailboxId` against the
 		// Trash folder: an in-flight move makes that comparison answer for a
 		// folder the message has not reached.
-		const messages = await this.settledPlacements(rows, accountId);
+		const messages = await this.settledPlacements(messageIds, accountId);
+		const present = new Set(messages.map((message) => message.messageId));
+		const gone = messageIds.filter((id) => !present.has(id));
+		if (messages.length === 0) {
+			return { refusedMessageIds: gone, trashed: [], delayedMessageIds: [] };
+		}
 
 		// Get unique mailbox IDs and batch fetch mailboxes
 		const uniqueMailboxIds = [...new Set(messages.map((m) => m.mailboxId))];
@@ -695,7 +691,7 @@ export class MessageMoveService {
 		}
 
 		return {
-			refusedMessageIds: refused,
+			refusedMessageIds: [...gone, ...refused],
 			trashed: trashed.filter(({ messageId }) => !refused.includes(messageId)),
 			delayedMessageIds,
 		};
@@ -899,9 +895,11 @@ export class MessageMoveService {
 	};
 
 	/**
-	 * Move multiple messages to another mailbox. A failure ends the batch. It
-	 * throws only when no message leaves its folder: otherwise the caller
-	 * has to learn which ones left and where each one came from.
+	 * Move multiple messages to another mailbox. A message that is gone, or that
+	 * something else is moving or erasing, stays out of it and the others move. Any
+	 * other failure ends the batch. It throws only when no message left its folder
+	 * by then: otherwise the caller has to learn which ones left and where each one
+	 * came from.
 	 *
 	 * @param messageIds - Messages to move
 	 * @param destinationMailboxId - Destination mailbox ID
@@ -918,10 +916,7 @@ export class MessageMoveService {
 		// Every row is settled before the first move is written, so the batch's
 		// wait is one row's ceiling rather than the sum across it, and a refusal
 		// lands before any part of the batch has committed.
-		const sources = await this.settledPlacements(
-			await this.messageService.get(messageIds),
-			accountId,
-		);
+		const sources = await this.settledPlacements(messageIds, accountId);
 		const moved: MovedMessage[] = [];
 		const delayedMessageIds: string[] = [];
 
@@ -945,6 +940,9 @@ export class MessageMoveService {
 				destinationMailboxId,
 				accountId,
 			).catch((error: unknown) => {
+				if (error instanceof MessagePlacementUnsettledError) {
+					return "NotMoved" as const;
+				}
 				const left = error instanceof MoveNotUndoneError ? error : undefined;
 				if (left) moved.push(left.moved);
 				if (left?.state === "Stuck") delayedMessageIds.push(source.messageId);
@@ -961,7 +959,7 @@ export class MessageMoveService {
 				);
 			});
 			if (!accepted) break;
-			moved.push(accepted);
+			if (accepted !== "NotMoved") moved.push(accepted);
 		}
 
 		return { moved, delayedMessageIds };
@@ -1140,9 +1138,10 @@ export class MessageMoveService {
 		// Every row is settled before the first copy is written, so the batch's
 		// wait is one row's ceiling rather than the sum across it, and a refusal
 		// lands before any part of the batch has committed.
-		const sources = await this.settledPlacements(
-			await this.messageService.get(messageIds),
-			accountId,
+		const sources = await Promise.all(
+			(await this.messageService.get(messageIds)).map((message) =>
+				this.settledPlacement(message, accountId),
+			),
 		);
 
 		const newMessageIds: string[] = [];
@@ -1369,15 +1368,23 @@ export class MessageMoveService {
 	/**
 	 * Settle a whole batch before any of it is acted on, so one unsettled row
 	 * refuses the batch whole rather than leaving part of it expunged, and the
-	 * batch's total wait is one row's ceiling rather than the sum across it.
+	 * batch's total wait is one row's ceiling rather than the sum across it. A
+	 * message that is gone is left out, also when it goes during the wait.
 	 */
 	private settledPlacements = async (
-		messages: MessageItem[],
+		messageIds: string[],
 		accountId: string,
-	): Promise<MessageItem[]> =>
-		Promise.all(
-			messages.map((message) => this.settledPlacement(message, accountId)),
+	): Promise<MessageItem[]> => {
+		const settled = await Promise.all(
+			(await this.messageService.get(messageIds)).map((message) =>
+				this.settledPlacement(message, accountId).catch((error: unknown) => {
+					if (isNotFoundError(error)) return undefined;
+					throw error;
+				}),
+			),
 		);
+		return settled.filter((message) => message !== undefined);
+	};
 
 	private relist = async (
 		threadMessage: ThreadMessageItem,

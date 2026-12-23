@@ -64,7 +64,12 @@
 		{ "name": "remit-body-dlq", "visibilityTimeoutSeconds": 60 },
 		{ "name": "remit-mailbox-mgmt-dlq", "visibilityTimeoutSeconds": 60 },
 		{ "name": "remit-message-mgmt-dlq", "visibilityTimeoutSeconds": 60 },
-		{ "name": "remit-smtp-dlq", "visibilityTimeoutSeconds": 60 },
+		{
+			"name": "remit-smtp-dlq",
+			"visibilityTimeoutSeconds": 60,
+			"deadLetter": { "name": "remit-smtp-dlq-dlq", "maxReceiveCount": 6 }
+		},
+		{ "name": "remit-smtp-dlq-dlq", "visibilityTimeoutSeconds": 60 },
 		{ "name": "remit-account-fanout-dlq", "visibilityTimeoutSeconds": 60 },
 		{ "name": "remit-account-finalize-dlq", "visibilityTimeoutSeconds": 60 },
 		{

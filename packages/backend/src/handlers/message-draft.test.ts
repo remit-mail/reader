@@ -471,22 +471,27 @@ describe("a draft that cannot be made", () => {
 	});
 
 	it("is refused only for a text whose quote needs more memory than the server has", async () => {
-		const config = testApiConfig({ textMemoryBytes: 1024 * 1024 });
-		const statuses = [];
-		for (const character of ["a", '"']) {
+		const config = testApiConfig({ textMemoryBytes: 2 * 1024 * 1024 });
+		const answers = [];
+		for (const characters of ["a ", "a\t", 'a"']) {
 			const messageId = await arrive(
 				mail(
 					"Content-Type: text/plain; charset=utf-8",
 					"",
-					character.repeat(100_000),
+					characters.repeat(50_000),
 				),
 				{ type: "text/plain" },
 			);
-			const { status } = await draft(messageId, { kind: "Reply" }, SUB, config);
-			statuses.push(status);
+			answers.push(await draft(messageId, { kind: "Reply" }, SUB, config));
 		}
 
-		assert.deepEqual(statuses, [200, 422]);
+		assert.deepEqual(
+			answers.map(({ status }) => status),
+			[200, 422, 422],
+		);
+		for (const { body } of answers.slice(1)) {
+			assert.match(body.message, /too large to quote/);
+		}
 	});
 
 	it("is refused for good for a mail the parser rejects", async () => {

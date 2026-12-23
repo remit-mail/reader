@@ -20,6 +20,7 @@ import {
 	not,
 	notExists,
 	or,
+	type SQL,
 	sql,
 } from "drizzle-orm";
 import type { WriteBatch } from "../batch.js";
@@ -192,7 +193,7 @@ export class OutboxMessageRepo implements IOutboxMessageRepository {
 			accountConfigId,
 			outboxMessageId,
 			input,
-			expected,
+			eq(outboxMessageTable.status, expected),
 		);
 		// No row means the status moved or the row went away — both say another
 		// writer got there first, which is the caller's answer rather than an
@@ -200,16 +201,30 @@ export class OutboxMessageRepo implements IOutboxMessageRepository {
 		return row ? rowToOutboxMessage(row) : null;
 	}
 
+	async updateIfUnchanged(
+		accountConfigId: string,
+		read: Pick<OutboxMessageItem, "outboxMessageId" | "status" | "updatedAt">,
+		input: UpdateOutboxMessageInput,
+	): Promise<OutboxMessageItem | null> {
+		const [row] = await this.applyUpdate(
+			accountConfigId,
+			read.outboxMessageId,
+			input,
+			and(
+				eq(outboxMessageTable.status, read.status),
+				eq(outboxMessageTable.updatedAt, read.updatedAt),
+			),
+		);
+		return row ? rowToOutboxMessage(row) : null;
+	}
+
 	private async applyUpdate(
 		accountConfigId: string,
 		outboxMessageId: string,
 		input: UpdateOutboxMessageInput,
-		expected?: OutboxMessageItem["status"],
+		expected?: SQL,
 	): Promise<(typeof outboxMessageTable.$inferSelect)[]> {
-		const now = Date.now();
-		const updates: Partial<typeof outboxMessageTable.$inferInsert> = {
-			updatedAt: now,
-		};
+		const updates: Partial<typeof outboxMessageTable.$inferInsert> = {};
 		if (input.status !== undefined) updates.status = input.status;
 		if (input.lastError !== undefined) updates.lastError = input.lastError;
 		if (input.lastSmtpCode !== undefined)
@@ -233,54 +248,19 @@ export class OutboxMessageRepo implements IOutboxMessageRepository {
 
 		const rows = await this.db
 			.update(outboxMessageTable)
-			.set(updates)
-			.where(
-				and(
-					eq(outboxMessageTable.accountConfigId, accountConfigId),
-					eq(outboxMessageTable.outboxMessageId, outboxMessageId),
-					expected === undefined
-						? undefined
-						: eq(outboxMessageTable.status, expected),
-				),
-			)
-			.returning();
-		return rows;
-	}
-
-	async updateStatus(
-		accountConfigId: string,
-		outboxMessageId: string,
-		status: OutboxMessageItem["status"],
-	): Promise<OutboxMessageItem> {
-		return this.update(accountConfigId, outboxMessageId, { status });
-	}
-
-	async markSent(
-		accountConfigId: string,
-		outboxMessageId: string,
-		fields: { sentAt: number; smtpMessageId?: string },
-	): Promise<OutboxMessageItem> {
-		const now = Date.now();
-		const [row] = await this.db
-			.update(outboxMessageTable)
 			.set({
-				status: "sent",
-				sentAt: fields.sentAt,
-				smtpMessageId: fields.smtpMessageId,
-				lastError: null,
-				lastSmtpCode: null,
-				updatedAt: now,
+				...updates,
+				updatedAt: sql`max(${outboxMessageTable.updatedAt} + 1, ${Date.now()})`,
 			})
 			.where(
 				and(
 					eq(outboxMessageTable.accountConfigId, accountConfigId),
 					eq(outboxMessageTable.outboxMessageId, outboxMessageId),
+					expected,
 				),
 			)
 			.returning();
-		if (!row)
-			throw new NotFoundError(`OutboxMessage not found: ${outboxMessageId}`);
-		return rowToOutboxMessage(row);
+		return rows;
 	}
 
 	/** The row and its scheduling part go together, or neither does. */

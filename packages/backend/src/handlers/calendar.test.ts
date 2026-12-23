@@ -1,6 +1,9 @@
 import assert from "node:assert/strict";
 import { after, before, describe, it } from "node:test";
-import type { CalendarFeedFetcher } from "@remit/calendar-service";
+import {
+	type CalendarFeedFetcher,
+	prepareCalendarObject,
+} from "@remit/calendar-service";
 import type {
 	CalendarCollectionItem,
 	CalendarEventIndexItem,
@@ -11,7 +14,7 @@ import { CalendarSource, RecurrenceScope } from "@remit/domain-enums";
 import type { Context } from "openapi-backend";
 import { testApiConfig } from "../config/test-config.js";
 import type { RemitClient } from "../service/data-client.js";
-import type { HandlerContext } from "../types.js";
+import type { HandlerContext, OperationHandler } from "../types.js";
 import {
 	type CalendarDeps,
 	CalendarDetailOperations,
@@ -746,6 +749,46 @@ describe("updateCalendarFor", () => {
 		);
 	});
 
+	it("changes the timezone beside an event it can no longer read", async () => {
+		const account = anAccount();
+		const deps = account.eventDeps();
+		const [calendar] = await listCalendarsFor(deps, account.accountConfigId);
+		assert.ok(calendar);
+		const created = await createCalendarEventFor(
+			deps,
+			account.accountConfigId,
+			{ calendarId: calendar.calendarId, ...allDay },
+		);
+		assert.ok(created.ok);
+		const stored = {
+			accountConfigId: account.accountConfigId,
+			calendarId: calendar.calendarId,
+			resourceName: "unreadable.ics",
+			icalData: created.value.object.icalData,
+		};
+		const write = await prepareCalendarObject(calendar, stored);
+		assert.ok(write.ok);
+		await deps.calendarStore.commit([
+			{
+				...write.value,
+				object: { ...write.value.object, icalData: "BEGIN:VCALENDAR" },
+			},
+		]);
+
+		const updated = await updateCalendarFor(
+			deps,
+			account.accountConfigId,
+			calendar.calendarId,
+			{ timezone: "America/New_York" },
+		);
+
+		assert.ok(updated.ok, JSON.stringify(updated));
+		assert.equal(
+			(await account.occurrences(created.value.object))[0]?.startAt,
+			"2026-06-01T04:00:00Z",
+		);
+	});
+
 	it("leaves the events alone when only the name changes", async () => {
 		const account = anAccount();
 		const deps = account.eventDeps();
@@ -781,7 +824,8 @@ describe("updateCalendarFor", () => {
  * suites above hold the inner functions; these hold what the API answers with.
  */
 
-const createCalendar = CalendarOperations.CalendarOperations_createCalendar;
+const createCalendar: OperationHandler =
+	CalendarOperations.CalendarOperations_createCalendar;
 const getCalendar =
 	CalendarDetailOperations.CalendarDetailOperations_getCalendar;
 const updateCalendar =
