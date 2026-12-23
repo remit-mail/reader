@@ -13,8 +13,9 @@ import {
 } from "@remit/domain-enums";
 import { expandCalendarWindow } from "./expand.js";
 import { type ParsedCalendar, parseCalendar } from "./parse.js";
-import { participationAtSlot } from "./participation.js";
+import { participationBySlot } from "./participation.js";
 import { toOffsetIso, toUtcIso } from "./time.js";
+import { CalendarWork, refusing } from "./work.js";
 
 /**
  * How far before the window occurrences are read, so one that started earlier
@@ -69,23 +70,60 @@ export interface CalendarWindow {
 	to: string;
 }
 
-const parsedOrThrow = async (
+/**
+ * What a read may spend on expanding series live, on one of them and on all of
+ * them. It is more than storing one may cost, so ordinary old series still show.
+ */
+const LIVE_EVENT_WORK = 3_000_000;
+const LIVE_WORK = 10_000_000;
+
+/** A stored resource and what drawing its occurrences takes. */
+interface ReadableObject {
+	object: CalendarObjectItem;
+	parsed: ParsedCalendar;
+	participationAt: ReturnType<typeof participationBySlot>;
+}
+
+/**
+ * Reads a stored resource back, or answers null for one the parser refuses.
+ * What the parser refuses can grow after an event was stored, and such an event
+ * is left out rather than taking the others in the window with it.
+ */
+const readObject = async (
+	collection: CalendarCollectionItem,
 	object: CalendarObjectItem,
-): Promise<ParsedCalendar> => {
-	const parsed = await parseCalendar(object.icalData);
-	if (!parsed.ok) {
-		throw new Error(
-			`stored calendar object ${object.calendarObjectId} no longer parses: ${parsed.error.message}`,
-		);
-	}
-	return parsed.value;
+	self: ReadonlySet<string>,
+	work?: CalendarWork,
+): Promise<ReadableObject | null> => {
+	const parsed = await parseCalendar(object.icalData, work);
+	if (!parsed.ok) return null;
+	return {
+		object,
+		parsed: parsed.value,
+		participationAt: participationBySlot(
+			parsed.value,
+			collection.timezone,
+			self,
+		),
+	};
+};
+
+/** The occurrences of a series the index stops short of, none when it is refused. */
+const expandLive = async (
+	collection: CalendarCollectionItem,
+	{ parsed }: ReadableObject,
+	window: { fromMs: number; toMs: number },
+): Promise<CalendarOccurrenceInput[]> => {
+	const expanded = await refusing(async () => ({
+		ok: true,
+		value: expandCalendarWindow(parsed, collection.timezone, window),
+	}));
+	return expanded.ok ? expanded.value : [];
 };
 
 const instanceOf = (
 	collection: CalendarCollectionItem,
-	object: CalendarObjectItem,
-	parsed: ParsedCalendar,
-	self: ReadonlySet<string>,
+	{ object, participationAt }: ReadableObject,
 	occurrence: CalendarOccurrenceInput,
 ): CalendarInstance => ({
 	calendarId: collection.calendarId,
@@ -103,12 +141,7 @@ const instanceOf = (
 	zoneCertainty: object.zoneCertainty,
 	etag: object.etag,
 	hasRecurrence: object.hasRecurrence,
-	participation: participationAtSlot(
-		parsed,
-		collection.timezone,
-		occurrence.recurrenceId,
-		self,
-	),
+	participation: participationAt(occurrence.recurrenceId),
 });
 
 /**
@@ -130,6 +163,7 @@ export const listCalendarInstances = async (
 	const lookbackFrom = toUtcIso(fromMs - LOOKBACK_MS);
 
 	const instances: CalendarInstance[] = [];
+	const liveWork = new CalendarWork(LIVE_WORK);
 	for (const collection of collections) {
 		// Both reads are bounded by the window: the occurrence rows that start in
 		// it, and the handful of series whose index stops short of it. Neither
@@ -148,10 +182,7 @@ export const listCalendarInstances = async (
 		// One read and one parse per resource that actually appears in the window,
 		// cached across its own occurrences. The parse is what the reader's own
 		// answer is read from.
-		const byId = new Map<
-			string,
-			{ object: CalendarObjectItem; parsed: ParsedCalendar } | null
-		>();
+		const byId = new Map<string, ReadableObject | null>();
 		for (const row of rows) {
 			if (liveIds.has(row.calendarObjectId)) continue;
 			if (!byId.has(row.calendarObjectId)) {
@@ -161,26 +192,28 @@ export const listCalendarInstances = async (
 				);
 				byId.set(
 					row.calendarObjectId,
-					object ? { object, parsed: await parsedOrThrow(object) } : null,
+					object ? await readObject(collection, object, self) : null,
 				);
 			}
 			const read = byId.get(row.calendarObjectId);
 			if (!read) continue;
-			instances.push(
-				instanceOf(collection, read.object, read.parsed, self, row),
-			);
+			instances.push(instanceOf(collection, read, row));
 		}
 
 		for (const object of live) {
-			const parsed = await parsedOrThrow(object);
-			const occurrences = expandCalendarWindow(parsed, collection.timezone, {
+			const read = await readObject(
+				collection,
+				object,
+				self,
+				new CalendarWork(LIVE_EVENT_WORK, liveWork),
+			);
+			if (!read) continue;
+			const occurrences = await expandLive(collection, read, {
 				fromMs: fromMs - LOOKBACK_MS,
 				toMs,
 			});
 			for (const occurrence of occurrences) {
-				instances.push(
-					instanceOf(collection, object, parsed, self, occurrence),
-				);
+				instances.push(instanceOf(collection, read, occurrence));
 			}
 		}
 	}
@@ -206,7 +239,13 @@ export const listObjectInstances = async (
 ): Promise<CalendarInstance[]> => {
 	const fromMs = Date.parse(window.from);
 	const toMs = Date.parse(window.to);
-	const parsed = await parsedOrThrow(object);
+	const read = await readObject(
+		collection,
+		object,
+		self,
+		new CalendarWork(LIVE_EVENT_WORK),
+	);
+	if (!read) return [];
 	const indexReaches =
 		object.expandedThrough === "" || object.expandedThrough >= window.to;
 
@@ -215,15 +254,13 @@ export const listObjectInstances = async (
 				collection.calendarId,
 				object.calendarObjectId,
 			)
-		: expandCalendarWindow(parsed, collection.timezone, {
+		: await expandLive(collection, read, {
 				fromMs: fromMs - LOOKBACK_MS,
 				toMs,
 			});
 
 	return occurrences
-		.map((occurrence) =>
-			instanceOf(collection, object, parsed, self, occurrence),
-		)
+		.map((occurrence) => instanceOf(collection, read, occurrence))
 		.filter((instance) => overlapsWindow(instance, fromMs, toMs))
 		.sort((left, right) => left.startAt.localeCompare(right.startAt));
 };

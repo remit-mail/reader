@@ -9,6 +9,7 @@ import {
 	toUtcIso,
 	tzidOf,
 } from "./time.js";
+import { nextDate } from "./work.js";
 
 /**
  * How far past a series' own start its occurrences are written out.
@@ -39,6 +40,9 @@ export const CALENDAR_EXPANSION_MAX_OCCURRENCES = 1000;
  * into a short answer rather than a hung request.
  */
 export const CALENDAR_WINDOW_MAX_STEPS = 50_000;
+
+/** Writing one occurrence out costs about as much as stepping past ten. */
+const OCCURRENCE_WORK = 30;
 
 const HORIZON_MS = CALENDAR_EXPANSION_HORIZON_DAYS * 24 * 60 * 60 * 1000;
 
@@ -140,7 +144,7 @@ const walkOccurrences = (
 	let steps = 0;
 	let lastIteratedStart = "";
 
-	let next = iterator.next();
+	let next = nextDate(iterator);
 	while (next) {
 		const slot = resolveTime(next, masterStartTzid, collectionTimezone);
 		if (
@@ -155,6 +159,7 @@ const walkOccurrences = (
 		claimed.add(slot.isoUtc);
 
 		if (slot.instantMs >= bounds.fromMs) {
+			calendar.work.spend(OCCURRENCE_WORK);
 			// An overridden slot hands back the override's own DTSTART and DTEND, so
 			// the zones to read them in are the override's. A plain slot hands back
 			// the rule's start and an end derived from the master's duration, both in
@@ -174,7 +179,7 @@ const walkOccurrences = (
 			);
 			lastIteratedStart = occurrences[occurrences.length - 1]?.startAt ?? "";
 		}
-		next = iterator.next();
+		next = nextDate(iterator);
 	}
 
 	// Overrides the rule never reached. Kept regardless of the horizon: they are

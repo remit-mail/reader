@@ -130,6 +130,17 @@ const repositories = (
 	},
 });
 
+const event = (uid: string, ...lines: string[]): string =>
+	ical(
+		"BEGIN:VCALENDAR",
+		"VERSION:2.0",
+		"BEGIN:VEVENT",
+		`UID:${uid}`,
+		...lines,
+		"END:VEVENT",
+		"END:VCALENDAR",
+	);
+
 describe("listCalendarInstances", () => {
 	it("returns the occurrences that start in the window and nothing after it", async () => {
 		const calendar = collection();
@@ -378,6 +389,85 @@ describe("listCalendarInstances", () => {
 				"2026-10-29T08:00:00Z",
 				"2026-11-05T08:00:00Z",
 			],
+		);
+	});
+
+	it("still shows old series that never end", async () => {
+		const calendar = collection();
+		const resources = [
+			await store(
+				calendar,
+				"daily.ics",
+				event(
+					"daily@example.com",
+					"DTSTART:20050301T090000Z",
+					"RRULE:FREQ=DAILY",
+				),
+			),
+			await store(
+				calendar,
+				"birthday.ics",
+				event(
+					"birthday@example.com",
+					"DTSTART;VALUE=DATE:19200302",
+					"RRULE:FREQ=YEARLY",
+				),
+			),
+		];
+
+		const instances = await listCalendarInstances(
+			repositories(resources),
+			[calendar],
+			{ from: "2027-03-02T00:00:00Z", to: "2027-03-03T00:00:00Z" },
+			new Set(),
+		);
+
+		assert.deepEqual(
+			instances.map((instance) => instance.icalUid),
+			["birthday@example.com", "daily@example.com"],
+		);
+	});
+
+	it("leaves out a stored event it can no longer read, and only that one", async () => {
+		const calendar = collection();
+		const kept = await store(
+			calendar,
+			"kept.ics",
+			event("kept@example.com", "DTSTART:20260302T090000Z"),
+		);
+		const refused = async (
+			resourceName: string,
+			expandedThrough: string,
+		): Promise<StoredResource> => {
+			const { object, rows } = await store(
+				calendar,
+				resourceName,
+				event("refused@example.com", "DTSTART:20260302T100000Z"),
+			);
+			return {
+				object: {
+					...object,
+					expandedThrough,
+					icalData: event("refused@example.com", "DTSTART:harbour"),
+				},
+				rows,
+			};
+		};
+
+		const instances = await listCalendarInstances(
+			repositories([
+				await refused("indexed.ics", ""),
+				await refused("live.ics", "2026-01-01T00:00:00Z"),
+				kept,
+			]),
+			[calendar],
+			{ from: "2026-03-02T00:00:00Z", to: "2026-03-03T00:00:00Z" },
+			new Set(),
+		);
+
+		assert.deepEqual(
+			instances.map((instance) => instance.icalUid),
+			["kept@example.com"],
 		);
 	});
 });

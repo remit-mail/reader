@@ -1,5 +1,6 @@
 import { inspect } from "node:util";
 import {
+	CalendarWork,
 	provisionDefaultCalendar,
 	recordCalendarReply,
 	recordCalendarSuggestion,
@@ -1523,11 +1524,14 @@ export class BodySyncService {
 			await accountService.listAllByAccountConfig(accountConfigId)
 		).map((account) => account.email);
 		const offered: typeof parts = [];
+		// One budget for the message, however many calendar parts it carries.
+		const work = new CalendarWork();
 		for (const part of parts) {
 			const replied = await recordCalendarReply(calendarStore, {
 				accountConfigId,
 				icalData: part.icalData,
 				selfAddresses,
+				work,
 			});
 			if (replied === "NotAReply") offered.push(part);
 		}
@@ -1568,6 +1572,7 @@ export class BodySyncService {
 					source: part.source,
 					icalData: part.icalData,
 					timezone: collection.timezone,
+					work,
 				},
 			);
 			if (!recorded.ok) {

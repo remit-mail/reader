@@ -14,6 +14,10 @@ import type { ParsedCalendar } from "./parse.js";
 import { parseCalendar } from "./parse.js";
 import { projectCalendar, readString } from "./project.js";
 import { toUtcIso } from "./time.js";
+import { CalendarWork, refusing } from "./work.js";
+
+/** What offering one card costs. */
+const CARD_WORK = 10_000;
 
 const OPEN_ENDED_SERIES = "9999-12-31T23:59:59Z";
 const EARLIEST_INSTANT = new Date(0).toISOString();
@@ -80,11 +84,20 @@ const endsAtUtcOf = (
  * come from whatever client the organizer uses, and a mail carrying broken
  * iCalendar is an ordinary thing that must not fail the message's body sync.
  */
-export const projectSuggestion = async (
+export const projectSuggestion = (
 	icalData: string,
 	timezone: string,
+	work = new CalendarWork(),
+): Promise<CalendarResult<CalendarSuggestionProjection>> =>
+	refusing(() => projectInvitation(icalData, timezone, work));
+
+const projectInvitation = async (
+	icalData: string,
+	timezone: string,
+	work: CalendarWork,
 ): Promise<CalendarResult<CalendarSuggestionProjection>> => {
-	const parsed = await parseCalendar(icalData);
+	work.spend(CARD_WORK);
+	const parsed = await parseCalendar(icalData, work);
 	if (!parsed.ok) return parsed;
 
 	const projection = projectCalendar(parsed.value, timezone);
@@ -122,6 +135,8 @@ export interface RecordCalendarSuggestionInput {
 	 * user's calendar lives puts the meeting at the wrong hour.
 	 */
 	timezone: string;
+	/** The work every calendar part of one message shares. */
+	work?: CalendarWork;
 }
 
 export interface RecordedCalendarSuggestion {
@@ -186,7 +201,11 @@ export const recordCalendarSuggestion = async (
 	repo: ICalendarSuggestionRepository,
 	input: RecordCalendarSuggestionInput,
 ): Promise<CalendarResult<RecordedCalendarSuggestion>> => {
-	const projection = await projectSuggestion(input.icalData, input.timezone);
+	const projection = await projectSuggestion(
+		input.icalData,
+		input.timezone,
+		input.work,
+	);
 	if (!projection.ok) return projection;
 
 	const suggestion = await repo.put({

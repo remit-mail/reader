@@ -98,6 +98,28 @@ describe("parseCalendar", () => {
 		);
 	});
 
+	it("reads a series beside an EXDATE that names no occurrence of it", async () => {
+		const start = "DTSTART:20260826T090000Z";
+		await parsed(
+			singleEvent(
+				start,
+				"RRULE:FREQ=WEEKLY;COUNT=3",
+				"EXDATE;VALUE=PERIOD:20260902T090000Z/PT1H",
+			),
+		);
+		await parsed(
+			singleEvent(
+				start,
+				"EXDATE:harbour",
+				"END:VEVENT",
+				"BEGIN:VEVENT",
+				"UID:fixture@example.com",
+				"RECURRENCE-ID:20260902T090000Z",
+				"DTSTART:20260902T110000Z",
+			),
+		);
+	});
+
 	it("refuses empty bytes as a value, naming nothing rather than crashing", async () => {
 		// A suggestion read out of prose carries no iCalendar at all, and the
 		// accept path reaches this with `""`. ical.js reads empty bytes as a
