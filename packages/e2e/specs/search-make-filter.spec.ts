@@ -130,9 +130,9 @@ test.describe("Make this a filter", () => {
 		await expect(page.getByText(/every message where/)).toBeVisible();
 		await expect(page.getByText(UNCOUNTABLE).first()).toBeVisible();
 
-		// Nothing was ticked and nothing was committed: cancelling rewinds the
+		// Nothing was ticked and nothing was committed: exiting rewinds the
 		// whole walk and lands back on the search.
-		await page.getByRole("button", { name: "Cancel" }).click();
+		await page.getByRole("button", { name: "Exit" }).click();
 		await expect(wizardStep(page)).toHaveCount(0);
 		await expect(listHeader(page)).toBeVisible();
 	});

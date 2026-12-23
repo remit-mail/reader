@@ -489,9 +489,9 @@ test.describe("Confirm dialog", () => {
 		await expect(page.getByText("These 2 messages")).toBeVisible();
 		await expect(commitButton(page, "Delete")).toBeVisible();
 
-		// The wizard's own Cancel, not the selection bar's "Cancel selection"
+		// The wizard's own Exit, not the selection bar's "Cancel selection"
 		// behind it: the wizard is a modal, and this names only its control.
-		await page.getByRole("button", { name: "Cancel", exact: true }).click();
+		await page.getByRole("button", { name: "Exit", exact: true }).click();
 
 		await expect(wizardStep(page)).toHaveCount(0);
 		await expect(rows(page)).toHaveCount(run.seededSubjects.length);
@@ -675,8 +675,8 @@ test.describe("Search-scoped escalation and bulk delete", () => {
 			),
 		).toBeVisible();
 
-		// The wizard's own Cancel, not the bar's "Cancel selection" behind it.
-		await page.getByRole("button", { name: "Cancel", exact: true }).click();
+		// The wizard's own Exit, not the bar's "Cancel selection" behind it.
+		await page.getByRole("button", { name: "Exit", exact: true }).click();
 		await expect(wizardStep(page)).toHaveCount(0);
 
 		// Nothing was sent — the real backend still has every fixture.
@@ -978,7 +978,7 @@ test.describe("Search-scoped escalated move and mark-read", () => {
 		await expect(
 			page.getByText(`Every message matching "${QUERY}"`),
 		).toBeVisible();
-		await page.getByRole("button", { name: "Cancel", exact: true }).click();
+		await page.getByRole("button", { name: "Exit", exact: true }).click();
 		await expect(wizardStep(page)).toHaveCount(0);
 
 		await page.keyboard.press("u");
@@ -995,7 +995,7 @@ test.describe("Search-scoped escalated move and mark-read", () => {
 		const untouched = await api.searchMatchingMessageIds(run.inboxId, QUERY);
 		expect(untouched).toHaveLength(COUNT);
 
-		await page.getByRole("button", { name: "Cancel", exact: true }).click();
+		await page.getByRole("button", { name: "Exit", exact: true }).click();
 		await expect(wizardStep(page)).toHaveCount(0);
 	});
 
