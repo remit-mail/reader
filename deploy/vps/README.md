@@ -424,7 +424,7 @@ in order:
    this deployment rather than the one it replaces. Caddy restarts when its
    files changed. Local edits to these files are replaced, the same as a
    reinstall replaces them. When `queues.json` was replaced, the outcome of the
-   update says so and where the previous copy is; `remit status` repeats it.
+   update says so and where the previous copy is.
 7. Only `queue`, `migrate` and `backend` start, so nothing is served and nothing
    is sent, purged or indexed between the snapshot and the verdict.
 8. The gate: this run's `migrate` exited `0`, every recreated service is up and
@@ -440,9 +440,10 @@ in order:
 `remit status` reports the running version, the last check and the last run's
 outcome.
 
-The previous copies stay until the next successful update. After an update from
-the app they are on the updater's volume, so read one through its container,
-from the deployment directory, with the path `remit status` printed:
+The previous copies stay until the next update. After an update at a shell they
+are at the path it printed. After an update from the app, `remit status` prints
+the path. It is on the updater's volume, so read the copy through its container,
+from the deployment directory:
 
 ```bash
 docker compose -f docker-compose.sqlite.yml --env-file .env exec updater \

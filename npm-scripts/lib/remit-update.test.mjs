@@ -878,10 +878,7 @@ describe("remit update — the release's host-side files cannot be fetched", () 
 	it("abandons the run rather than installing half a release", () => {
 		assert.notEqual(result.status, 0);
 		assert.equal(box.stateJson().run.outcome, "abandoned");
-		assert.match(
-			box.stateJson().run.message,
-			/wrapper, compose file, queue settings and Caddy configuration/,
-		);
+		assert.match(box.stateJson().run.message, /deployment files/);
 	});
 
 	it("changes nothing", () => {
@@ -1112,7 +1109,7 @@ describe("remit update — from that wrapper, to a Caddy set that will not load"
 	it("fails the update loudly before anything is stopped", () => {
 		assert.notEqual(result.status, 0);
 		assert.equal(box.stateJson().run.outcome, "abandoned");
-		assert.match(box.stateJson().run.message, /Caddy configuration/);
+		assert.match(box.stateJson().run.message, /deployment files/);
 		assert.equal(box.dotenv("REMIT_TAG"), "v1.0.0");
 		assert.ok(!box.log().includes("compose stop"));
 		for (const name of CADDY_FILES) {
@@ -1131,7 +1128,7 @@ describe("remit update — a release whose Caddy set will not load", () => {
 	it("fails the update loudly", () => {
 		assert.notEqual(result.status, 0);
 		assert.equal(box.stateJson().run.outcome, "abandoned");
-		assert.match(box.stateJson().run.message, /Caddy configuration/);
+		assert.match(box.stateJson().run.message, /deployment files/);
 	});
 
 	it("leaves the deployment's own set in place and Caddy alone", () => {
@@ -1154,7 +1151,7 @@ describe("remit update — a release missing one of its Caddy files", () => {
 	it("fails the update loudly", () => {
 		assert.notEqual(result.status, 0);
 		assert.equal(box.stateJson().run.outcome, "abandoned");
-		assert.match(box.stateJson().run.message, /Caddy configuration/);
+		assert.match(box.stateJson().run.message, /deployment files/);
 	});
 
 	it("leaves the deployment's own set in place", () => {
@@ -1286,7 +1283,7 @@ for (const [what, releaseQueues] of [
 		it("abandons the run and leaves the server as it was", () => {
 			assert.notEqual(result.status, 0);
 			assert.equal(box.stateJson().run.outcome, "abandoned");
-			assert.match(box.stateJson().run.message, /queue settings/);
+			assert.match(box.stateJson().run.message, /deployment files/);
 			assert.equal(box.dotenv("REMIT_TAG"), "v1.0.0");
 			assert.ok(!box.log().includes("compose stop"));
 			assert.equal(box.installedQueues(), OWNER_QUEUES);

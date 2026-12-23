@@ -2360,11 +2360,11 @@ install_host_files() {
 	place_host_files "$_src" incoming || return 1
 	host_files_current "$1" || return 1
 	if caddy_set_changed "$1"; then
-		printf '%s: replaced the Caddy files in %s/caddy; the previous copies are kept at %s/installed/caddy until the next successful update.\n' \
+		printf '%s: replaced the Caddy files in %s/caddy; the previous copies are kept at %s/installed/caddy until the next update.\n' \
 			"$PROG" "$REMIT_DIR" "$(host_files_dir "$1")"
 	fi
 	if ! cmp -s "$_src/queues.json" "$(host_files_dir "$1")/installed/queues.json"; then
-		QUEUE_SETTINGS_NOTE=" It replaced queues.json; the previous copy is kept at $(host_files_dir "$1")/installed/queues.json until the next successful update."
+		QUEUE_SETTINGS_NOTE=" It replaced queues.json; the previous copy is kept at $(host_files_dir "$1")/installed/queues.json until the next update."
 	fi
 	restart_caddy "$1"
 }
@@ -2914,7 +2914,7 @@ roll_back() {
 	# the previous release's images.
 	if ! restore_host_files "$RUN_ID"; then
 		terminate rollbackFailed \
-			"$_why, and the deployment's own wrapper, compose file, queue settings and Caddy configuration could not be put back. Copies from before the update are at $(host_files_dir "$RUN_ID")/installed and the previous version is $RUN_FROM." \
+			"$_why, and the deployment's own files could not be put back. Copies from before the update are at $(host_files_dir "$RUN_ID")/installed and the previous version is $RUN_FROM." \
 			"remit logs backend"
 		return 1
 	fi
@@ -2984,7 +2984,7 @@ run_update() {
 
 	if ! handoff_to_release_wrapper "$RUN_ID" "$_target"; then
 		abandon_run \
-			"$_target's wrapper, compose file, queue settings and Caddy configuration could not be fetched and checked, so nothing was changed and this instance is still running $RUN_FROM." \
+			"$_target's deployment files could not be fetched and checked, so nothing was changed and this instance is still running $RUN_FROM." \
 			"remit update"
 		return 1
 	fi
@@ -3008,7 +3008,7 @@ run_update() {
 	# nothing.
 	if ! stage_host_files "$RUN_ID" "$_target"; then
 		abandon_run \
-			"$_target's wrapper, compose file, queue settings and Caddy configuration could not be fetched and checked, so nothing was changed and this instance is still running $RUN_FROM." \
+			"$_target's deployment files could not be fetched and checked, so nothing was changed and this instance is still running $RUN_FROM." \
 			"remit update"
 		return 1
 	fi
@@ -3025,7 +3025,7 @@ run_update() {
 	fi
 	if ! snapshot_host_files "$RUN_ID"; then
 		abandon_run \
-			"This deployment's own wrapper, compose file, queue settings and Caddy configuration could not be copied aside, so nothing was changed and this instance is still running $RUN_FROM. A rollback has to be able to put them back." \
+			"This deployment's own files could not be copied aside, so nothing was changed and this instance is still running $RUN_FROM. A rollback has to be able to put them back." \
 			"remit status"
 		return 1
 	fi
@@ -3044,7 +3044,7 @@ run_update() {
 	# own definition. A gate that passed against the file it was about to replace
 	# would be a verdict on a configuration that never runs.
 	if ! install_host_files "$RUN_ID"; then
-		roll_back "$_target's wrapper, compose file, queue settings and Caddy configuration could not be installed into $REMIT_DIR"
+		roll_back "$_target's deployment files could not be installed into $REMIT_DIR"
 		return 1
 	fi
 
@@ -3100,7 +3100,7 @@ recover_run() {
 		# is what keeps the gate below about the release's own definition. A
 		# breadcrumb from a release that staged nothing has nothing to install.
 		if ! resume_host_files "$RUN_ID"; then
-			roll_back "$RUN_TARGET's wrapper, compose file, queue settings and Caddy configuration could not be installed into $REMIT_DIR"
+			roll_back "$RUN_TARGET's deployment files could not be installed into $REMIT_DIR"
 			return 1
 		fi
 		# A fresh `compose up` here is what re-reads .env: `unless-stopped` does
@@ -3125,7 +3125,7 @@ recover_run() {
 		phase committing "Finishing the update to $RUN_TARGET." "remit logs backend"
 		if ! resume_host_files "$RUN_ID"; then
 			terminate rollbackFailed \
-				"The update to $RUN_TARGET was interrupted after its gate passed, and its wrapper, compose file, queue settings and Caddy configuration could not be installed into $REMIT_DIR. The database is $RUN_TARGET's and must not be rolled back; make $REMIT_DIR writable and run '$PROG update --tag $RUN_TARGET'." \
+				"The update to $RUN_TARGET was interrupted after its gate passed, and its deployment files could not be installed into $REMIT_DIR. The database is $RUN_TARGET's and must not be rolled back; make $REMIT_DIR writable and run '$PROG update --tag $RUN_TARGET'." \
 				"remit status"
 			return 1
 		fi
