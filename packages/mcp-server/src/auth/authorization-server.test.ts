@@ -985,21 +985,43 @@ describe("a host that authenticates the browser itself", () => {
 		handle(
 			new Request(`${MCP_ORIGIN}/device?user_code=${userCode}`, { headers }),
 		);
+	const postDecision = (
+		handle: McpRequestHandler,
+		headers: Headers,
+		userCode: string,
+		action: "approve" | "deny",
+	): Promise<Response> =>
+		handle(
+			new Request(`${MCP_ORIGIN}/device`, {
+				method: "POST",
+				headers,
+				body: new URLSearchParams({ user_code: userCode, action }),
+			}),
+		);
+	const rawDecision = (
+		handle: McpRequestHandler,
+		person: Headers,
+		userCode: string,
+		action: "approve" | "deny",
+	): Promise<Response> => {
+		const headers = new Headers(person);
+		headers.set("content-type", "application/json");
+		return handle(
+			new Request(`${MCP_ORIGIN}/auth/device/${action}`, {
+				method: "POST",
+				headers,
+				body: JSON.stringify({ userCode }),
+			}),
+		);
+	};
 	const approveDevice = (
 		handle: McpRequestHandler,
 		person: Headers,
 		userCode: string,
-		origin = MCP_ORIGIN,
 	): Promise<Response> => {
 		const headers = new Headers(person);
-		headers.set("origin", origin);
-		return handle(
-			new Request(`${MCP_ORIGIN}/device`, {
-				method: "POST",
-				headers,
-				body: new URLSearchParams({ user_code: userCode, action: "approve" }),
-			}),
-		);
+		headers.set("origin", MCP_ORIGIN);
+		return postDecision(handle, headers, userCode, "approve");
 	};
 	const pairDevice = async (
 		{ handle, server }: ReturnType<typeof hosted>,
@@ -1035,39 +1057,58 @@ describe("a host that authenticates the browser itself", () => {
 		assert.equal(pairedAs, "host-user");
 	});
 
-	it("has the owner and the consent in place before a device code is approved", async (t) => {
-		database.exec(`CREATE TEMP TRIGGER approved_last
-			BEFORE UPDATE OF status ON mcp_device_code
-			WHEN NEW.status = 'approved' AND NOT EXISTS (
-				SELECT 1 FROM mcp_oauth_consent consent
-				JOIN mcp_oauth_client client ON client.client_id = consent.client_id
-				WHERE client.client_id = NEW.oauth_client_id
-					AND client.user_id = NEW.user_id
-					AND consent.user_id = NEW.user_id)
-			BEGIN SELECT RAISE(ABORT, 'approved before its owner and consent'); END`);
-		t.after(() => database.exec("DROP TRIGGER approved_last"));
+	it("refuses a decision sent from another origin before it writes anything", async () => {
 		const host = hosted();
 		const person = asSubject("host-user");
 		await pairDevice(host, async (userCode) => {
 			await openDevice(host.handle, person, userCode);
+			for (const [name, headers] of [
+				["host-user", { origin: "https://evil.example" }],
+				["never-seen", { origin: "https://evil.example" }],
+				["host-user", { origin: "null", "sec-fetch-site": "cross-site" }],
+				["host-user", { referer: "https://evil.example/" }],
+			] as const) {
+				const foreign = new Headers({ [SUBJECT_HEADER]: name, ...headers });
+				for (const response of [
+					await postDecision(host.handle, foreign, userCode, "approve"),
+					await postDecision(host.handle, foreign, userCode, "deny"),
+					await rawDecision(host.handle, foreign, userCode, "approve"),
+					await rawDecision(host.handle, foreign, userCode, "deny"),
+				])
+					assert.equal(response.status, 403);
+			}
+			assert.equal(
+				database.sqlite
+					.prepare("SELECT id FROM mcp_user WHERE id = 'never-seen'")
+					.get(),
+				undefined,
+			);
 			const approved = await approveDevice(host.handle, person, userCode);
 			assert.equal(approved.status, 200, await approved.clone().text());
 		});
 	});
 
-	it("refuses a decision sent from another origin", async () => {
+	it("answers a decision alike for a code nobody opened, somebody else's and none", async () => {
 		const host = hosted();
 		const person = asSubject("host-user");
-		person.set("cookie", "host-session=1");
 		await pairDevice(host, async (userCode) => {
+			const answers = new Set<string>();
+			const ask = async (code: string) => {
+				for (const action of ["approve", "deny"] as const) {
+					const response = await rawDecision(
+						host.handle,
+						asSubject("host-user-b"),
+						code,
+						action,
+					);
+					answers.add(`${response.status} ${await response.text()}`);
+				}
+			};
+			await ask("WRONGCODE");
+			await ask(userCode);
 			await openDevice(host.handle, person, userCode);
-			const foreign = await approveDevice(
-				host.handle,
-				person,
-				userCode,
-				"https://evil.example",
-			);
-			assert.equal(foreign.status, 403);
+			await ask(userCode);
+			assert.equal(answers.size, 1, [...answers].join("\n"));
 			const approved = await approveDevice(host.handle, person, userCode);
 			assert.equal(approved.status, 200, await approved.clone().text());
 		});
@@ -1092,7 +1133,7 @@ describe("a host that authenticates the browser itself", () => {
 			const other = asSubject("host-user-b");
 			const nobody = new Headers();
 			await openDevice(handle, person, userCode);
-			assert.equal((await approveDevice(handle, other, userCode)).status, 403);
+			assert.equal((await approveDevice(handle, other, userCode)).status, 400);
 			for (const decided of [
 				await approveDevice(handle, nobody, userCode),
 				await server.routes.decideDeviceCode(nobody, userCode, true),

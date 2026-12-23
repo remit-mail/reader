@@ -18,13 +18,14 @@ import {
 	type BetterAuthPlugin,
 	betterAuth,
 	type GenericEndpointContext,
+	generateId,
 	type User,
 } from "better-auth";
 import {
 	APIError,
 	createAuthEndpoint,
 	createAuthMiddleware,
-	getSessionFromCtx,
+	formCsrfMiddleware,
 	isAPIError,
 	sessionMiddleware,
 } from "better-auth/api";
@@ -32,6 +33,8 @@ import { setSessionCookie } from "better-auth/cookies";
 import { jwt } from "better-auth/plugins";
 import { serializeSignedCookie } from "better-call";
 import { z } from "zod";
+import { approveDevice, denyDevice } from "./device-decision.js";
+import type { McpDatabase } from "./mcp-database.js";
 import {
 	MCP_OPERATOR_SCOPE,
 	MCP_SCOPES,
@@ -160,16 +163,8 @@ const withOfflineAccess = (query: Record<string, unknown>) => {
 	return { ...query, scope: [...scopes, OFFLINE_ACCESS_SCOPE].join(" ") };
 };
 
-const userCodeOf = (body: unknown): string | undefined => {
-	if (typeof body !== "object" || body === null) return undefined;
-	const userCode = (body as { userCode?: unknown }).userCode;
-	return typeof userCode === "string" ? userCode : undefined;
-};
-
 interface DeviceCodeRow {
-	userId: string | null;
-	status: string;
-	expiresAt: Date;
+	id: string;
 	oauthClientId: string | null;
 	scope: string | null;
 	resources: string[] | null;
@@ -178,11 +173,15 @@ interface DeviceCodeRow {
 const deviceCodeOf = async (
 	ctx: GenericEndpointContext,
 	userCode: string,
+	userId: string,
 ): Promise<DeviceCodeRow | null> => {
 	const find = (value: string) =>
 		ctx.context.adapter.findOne<DeviceCodeRow>({
 			model: "deviceCode",
-			where: [{ field: "userCode", value }],
+			where: [
+				{ field: "userCode", value },
+				{ field: "userId", value: userId },
+			],
 		});
 	return (
 		(await find(userCode)) ??
@@ -324,9 +323,9 @@ const subjectSession = (
 		);
 		const session = live ?? (await internalAdapter.createSession(user.id));
 		ctx.context.session = { session, user };
-		if (!DEVICE_AUTH_PATHS.has(ctx.path ?? "")) return;
-		// The device endpoints read the session from the store again, through the
-		// signed cookie. Ours replaces any the browser sent.
+		if (ctx.path !== DEVICE_PATH) return;
+		// The claim reads the session from the store again, through the signed
+		// cookie. Ours replaces any the browser sent.
 		const cookie = await serializeSignedCookie(
 			ctx.context.authCookies.sessionToken.name,
 			session.token,
@@ -484,6 +483,13 @@ const remitMcpBridge = (
 		},
 		hooks: {
 			before: [
+				{
+					// The router checks the origin only of a request with a cookie, and a
+					// host may name the person without one.
+					matcher: (ctx) =>
+						ctx.method === "POST" && BROWSER_PATHS.has(ctx.path ?? ""),
+					handler: formCsrfMiddleware,
+				},
 				...("subjectOf" in identity.browser
 					? [subjectSession(identity.browser.subjectOf, identity)]
 					: []),
@@ -503,61 +509,6 @@ const remitMcpBridge = (
 								query: hasResource(query) ? query : { ...query, resource },
 							},
 						};
-					}),
-				},
-				{
-					matcher: (ctx) => ctx.path === DEVICE_APPROVE_PATH,
-					handler: createAuthMiddleware(async (ctx) => {
-						const session = await getSessionFromCtx(ctx);
-						const userCode = userCodeOf(ctx.body);
-						if (!session || !userCode) return;
-						const deviceCode = await deviceCodeOf(ctx, userCode);
-						if (!deviceCode?.oauthClientId) return;
-						// The endpoint refuses these; nothing is written for them.
-						if (
-							deviceCode.userId !== session.user.id ||
-							deviceCode.status !== "pending" ||
-							deviceCode.expiresAt < new Date()
-						)
-							return;
-						const client = await ctx.context.adapter.findOne<{
-							userId: string | null;
-						}>({
-							model: "oauthClient",
-							where: [{ field: "clientId", value: deviceCode.oauthClientId }],
-						});
-						if (client?.userId && client.userId !== session.user.id) {
-							throw new APIError("FORBIDDEN", {
-								error: "access_denied",
-								error_description: "This device belongs to another account",
-							});
-						}
-						// Written first: once approved, the code can be redeemed at once.
-						await ctx.context.adapter.update({
-							model: "oauthClient",
-							where: [{ field: "clientId", value: deviceCode.oauthClientId }],
-							update: { userId: session.user.id },
-						});
-						const grant = grantOf(session.user.id, deviceCode.oauthClientId);
-						const existing = await ctx.context.adapter.findOne({
-							model: "oauthConsent",
-							where: grant,
-						});
-						if (existing) return;
-						const now = new Date();
-						await ctx.context.adapter.create({
-							model: "oauthConsent",
-							data: {
-								clientId: deviceCode.oauthClientId,
-								userId: session.user.id,
-								scopes: (deviceCode.scope ?? "")
-									.split(" ")
-									.filter((scope) => scope.length > 0),
-								resources: deviceCode.resources ?? [resource],
-								createdAt: now,
-								updatedAt: now,
-							},
-						});
 					}),
 				},
 				{
@@ -656,15 +607,65 @@ const signInGate = (signInEnabled: boolean) =>
 		throw new APIError("FORBIDDEN", { ...SIGN_IN_DISABLED });
 	});
 
+// Every refusal reads the same, so a decision never tells whether a code that
+// somebody else holds, or nobody has opened, exists.
+const decisionEndpoint = <Path extends string>(
+	path: Path,
+	decide: (code: DeviceCodeRow, userId: string) => Promise<boolean>,
+) =>
+	createAuthEndpoint(
+		path,
+		{
+			method: "POST",
+			use: [sessionMiddleware],
+			body: z.object({ userCode: z.string() }),
+		},
+		async (ctx) => {
+			const userId = ctx.context.session.user.id;
+			const code = await deviceCodeOf(ctx, ctx.body.userCode, userId);
+			if (!code || !(await decide(code, userId))) {
+				throw new APIError("BAD_REQUEST", {
+					error: "invalid_request",
+					error_description:
+						"This code can't be approved or denied. It may have expired, been used already, or been opened by somebody else.",
+				});
+			}
+			return ctx.json({ success: true });
+		},
+	);
+
 export // Only the static CLI bearer needs a stored expiry that can move on use.
 // Keep the provider's device-code validation and atomic redemption unchanged.
-const renewableDeviceAuthorization = (origin: string) => {
+const renewableDeviceAuthorization = (
+	origin: string,
+	database: McpDatabase,
+) => {
 	const plugin = oauthDeviceAuthorization({
 		schema: { deviceCode: { modelName: "mcp_device_code" } },
 		verificationUri: `${origin}${DEVICE_PATH}`,
 	});
 	return {
 		...plugin,
+		endpoints: {
+			...plugin.endpoints,
+			deviceApprove: decisionEndpoint(DEVICE_APPROVE_PATH, (code, userId) =>
+				code.oauthClientId === null
+					? Promise.resolve(false)
+					: approveDevice(database, {
+							codeId: code.id,
+							userId,
+							clientId: code.oauthClientId,
+							consentId: generateId(),
+							scopes: (code.scope ?? "")
+								.split(" ")
+								.filter((scope) => scope.length > 0),
+							resources: code.resources ?? [mcpResource(origin)],
+						}),
+			),
+			deviceDeny: decisionEndpoint(DEVICE_DENY_PATH, (code, userId) =>
+				denyDevice(database, { codeId: code.id, userId }),
+			),
+		},
 		init(ctx: Parameters<typeof plugin.init>[0]) {
 			plugin.init(ctx);
 			const provider = ctx.getPlugin("oauth-provider");
@@ -692,7 +693,7 @@ const renewableDeviceAuthorization = (origin: string) => {
 
 const buildMcpAuthOptions = (
 	config: McpAuthConfig,
-	database: BetterAuthOptions["database"],
+	database: McpDatabase,
 	identity: McpIdentity,
 ) => {
 	const oauthOptions = buildOAuthOptions(config.origin);
@@ -701,7 +702,7 @@ const buildMcpAuthOptions = (
 		baseURL: config.origin,
 		basePath: AUTH_BASE_PATH,
 		trustedOrigins: [config.origin],
-		database,
+		database: database.adapter,
 		disabledPaths: ["/token"],
 		hooks: { before: signInGate(config.signInEnabled) },
 		advanced: {
@@ -728,7 +729,7 @@ const buildMcpAuthOptions = (
 				jwt: { issuer: config.origin, audience: mcpResource(config.origin) },
 			}),
 			oauthProvider(oauthOptions),
-			renewableDeviceAuthorization(config.origin),
+			renewableDeviceAuthorization(config.origin, database),
 			remitMcpBridge(
 				identity,
 				mcpResource(config.origin),
@@ -741,7 +742,7 @@ const buildMcpAuthOptions = (
 
 const createBetterAuth = (
 	config: McpAuthConfig,
-	database: BetterAuthOptions["database"],
+	database: McpDatabase,
 	identity: McpIdentity,
 ) => betterAuth(buildMcpAuthOptions(config, database, identity));
 
@@ -754,7 +755,7 @@ export interface McpAuthServer {
 
 export const createMcpAuth = (
 	config: McpAuthConfig,
-	database: BetterAuthOptions["database"],
+	database: McpDatabase,
 	identity: McpIdentity,
 ): McpAuthServer => {
 	const auth = createBetterAuth(config, database, identity);
