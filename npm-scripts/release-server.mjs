@@ -71,6 +71,11 @@ const env = Object.fromEntries(
 	Object.entries(process.env).filter(([key]) => key !== "GITHUB_ACTIONS"),
 );
 
+if (git("tag", "--no-merged", "HEAD", "--list", "v[0-9]*")) {
+	console.log("A newer commit is released already: no release");
+	process.exit();
+}
+
 const result = await semanticRelease(
 	{
 		branches: [git("rev-parse", "--abbrev-ref", "HEAD")],

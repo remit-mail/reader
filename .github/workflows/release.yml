@@ -1,6 +1,10 @@
 # Cuts an immutable release: publishes the image roster at a vX.Y.Z tag and
 # creates the matching GitHub release. Triggered by pushing the tag (see
 # npm-scripts/release-tag.sh / `npm run release:tag`), never by a branch push.
+# release-server.yml pushes its tag with GITHUB_TOKEN, which starts no workflow,
+# so it starts this one on the tag through `workflow_dispatch`. That trigger
+# accepts any branch or tag, so the first step refuses all but a vX.Y.Z tag
+# without a published release.
 #
 # The trigger is a bare tag pattern, so any pushed vX.Y.Z tag reaches this
 # workflow — including a hand-pushed lightweight tag that never ran
@@ -46,6 +50,7 @@ name: Release
 on:
   push:
     tags: ["v*.*.*"]
+  workflow_dispatch:
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
@@ -62,7 +67,12 @@ jobs:
         with:
           fetch-depth: 1
 
-      # First, before any registry work: a tag with no authored annotation is
+      - name: Refuse anything but an unpublished vX.Y.Z tag
+        run: npm run release:check-ref
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      # Before any registry work: a tag with no authored annotation is
       # not a release, and nothing should be built for one.
       - name: Refuse a tag with no authored summary
         run: npm run release:check-annotation

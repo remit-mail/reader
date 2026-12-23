@@ -1,0 +1,61 @@
+# Releases the self-hosted server after a merge to main that changes it. This
+# workflow makes the vX.Y.Z tag and starts release.yml on it.
+#
+# Every finished CI run of main starts it, a failed one too. It looks up the
+# newest commit whose own CI passed instead of taking the commit of the event,
+# so a waiting run that is replaced by a newer one loses no change.
+#
+# To switch it off, disable this workflow in the Actions tab. Releasing by hand
+# with `npm run release:tag` keeps working.
+name: Release server
+
+on:
+  workflow_run:
+    workflows: [CI]
+    types: [completed]
+    branches: [main]
+
+permissions: {}
+
+jobs:
+  release:
+    # A pull request from a fork can come from a branch called main.
+    if: github.event.workflow_run.event == 'push'
+    runs-on: ubuntu-latest
+    concurrency:
+      group: release-server
+      cancel-in-progress: false
+    permissions:
+      contents: write
+      actions: write
+    env:
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - name: Find the newest commit whose CI passed
+        id: commit
+        run: |
+          sha=$(gh run list --workflow ci.yml --branch main --event push \
+            --status success --limit 1 --json headSha --jq '.[0].headSha')
+          echo "sha=$sha" >>"$GITHUB_OUTPUT"
+
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ steps.commit.outputs.sha }}
+          fetch-depth: 0
+
+      - uses: ./.github/actions/setup
+        with:
+          codegen: "false"
+
+      - name: Let the last release finish
+        run: npm run release:start -- --wait
+
+      - name: Tag the next version
+        run: npm run release:server
+        env:
+          GIT_COMMITTER_NAME: github-actions[bot]
+          GIT_COMMITTER_EMAIL: 41898282+github-actions[bot]@users.noreply.github.com
+
+      - name: Start the release
+        run: npm run release:start

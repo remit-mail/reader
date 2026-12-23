@@ -82,7 +82,8 @@ jobs:
       - name: Release scripts — shellcheck
         run: |
           shellcheck -x npm-scripts/release-tag.sh npm-scripts/release-check-tag.sh \
-            npm-scripts/release-check-annotation.sh \
+            npm-scripts/release-check-annotation.sh npm-scripts/release-check-ref.sh \
+            npm-scripts/release-start.sh \
             npm-scripts/lib/image-roster.sh npm-scripts/lib/manifest-check.sh \
             npm-scripts/lib/summary-check.sh npm-scripts/lib/tag-object-check.sh
 
@@ -112,7 +113,8 @@ jobs:
         run: |
           python3 -c 'import yaml,sys; [yaml.safe_load(open(f)) for f in sys.argv[1:]]' \
             .github/workflows/ci.yml .github/workflows/publish.yml \
-            .github/workflows/release.yml .github/actions/setup/action.yml
+            .github/workflows/release.yml .github/workflows/release-server.yml \
+            .github/actions/setup/action.yml
 
       # --profile '*' because an unscoped `config` walks past every service
       # behind a profile: without it `backup` and the observability containers
