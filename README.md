@@ -64,6 +64,11 @@ Tag `vX.Y.Z` releases the app. A merge to `main` publishes the npm packages:
 semantic-release reads the conventional commits that touched each package
 since its last `<name>@<version>` tag, then publishes and tags the next version.
 
+When a Publish breaks off halfway, a rerun does not repair it: the version that
+failed already has its tag, so the rerun skips it. Merge a `fix:` change in
+`packages/data-ports`, which releases it and everything that depends on it again.
+When the package that failed does not depend on `data-ports`, change that one too.
+
 ```
 npm ci
 make
