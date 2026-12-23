@@ -160,15 +160,13 @@ const MOVED_WHILE_SENDING_MESSAGE =
  *
  * A throw from `SendMessage` does not prove the broker refused the event. This
  * queue is not FIFO on the send path and carries no deduplication id, so a
- * timeout or a lost response leaves an event that may still be delivered. And
- * `draft` is inside the worker's send fence (`SENDABLE_STATUSES`, smtp-worker
- * `send-message-core.ts`): a row put back there is sendable by the landed event
- * and by the user pressing Send, which is two copies of one message. `failed`
- * is outside that fence, so the landed event is dropped on arrival, and a
- * `failed` row is editable and sendable by hand (#933) — the recovery survives.
+ * timeout or a lost response leaves an event that may still be delivered. The
+ * worker sends only a `queued` row, so it drops that event. `failed` says why
+ * the message did not go out, and the user can edit and send it by hand (#933);
+ * a `draft` would say nothing.
  *
- * `blocked` is outside the fence too and names a cause the enqueue did not
- * change, so a row that came from there goes back to it.
+ * `blocked` names a cause the enqueue did not change, so a row that came from
+ * there goes back to it.
  */
 const settledStatusFor = (
 	priorStatus: OutboxMessageItem["status"],
@@ -258,8 +256,7 @@ export class OutboxQueueService {
 		//
 		// Conditional on the status this decision was read from. A concurrent send
 		// can move the row to `queued` between the two, and an unconditional write
-		// would pull it back to `draft` with its event already on the wire — the
-		// worker's fence takes `draft`, so that row goes out and stays sendable.
+		// would pull it back to `draft` while the worker may be sending it.
 		const updated = await this.outboxMessageService.updateIfStatus(
 			accountConfigId,
 			outboxMessageId,

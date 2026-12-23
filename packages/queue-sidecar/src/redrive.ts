@@ -19,7 +19,7 @@ const RESYNCED = new Set([
  * Which dead-letter queues are safe to replay. Body syncs, flag pushes and
  * filings re-read the row before they act, so a replay months later does the
  * right thing or nothing. A send does not: its outbox row may still read
- * `sending`, and the replay would deliver mail the user gave up on.
+ * `queued`, and the replay would deliver mail the user gave up on.
  */
 export const redriveVerdict = (deadLetterQueue: string): RedriveVerdict => {
 	if (REPLAYABLE.has(deadLetterQueue)) return { kind: "redrive" };

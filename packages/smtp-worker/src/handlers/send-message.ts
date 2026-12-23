@@ -1,4 +1,9 @@
-import type { OutboxMessageItem, QueueProducer } from "@remit/data-ports";
+import type {
+	OutboxMessageItem,
+	QueueProducer,
+	UpdateOutboxMessageInput,
+} from "@remit/data-ports";
+import { isNotFoundError } from "@remit/data-ports/errors";
 import { deriveAddressId, deriveMessageId } from "@remit/data-ports/id";
 import {
 	AccountAuthType,
@@ -85,12 +90,6 @@ const updateConnectionState = async (
 	);
 };
 
-const isNotFound = (error: unknown): boolean =>
-	typeof error === "object" &&
-	error !== null &&
-	"name" in error &&
-	error.name === "NotFoundError";
-
 const engagementDeps = (ports: SmtpDataPorts): EngagementCounterDeps => ({
 	resolveAddressId: deriveAddressId,
 	incrementOutboundCount: (accountConfigId, addressId, now) =>
@@ -101,14 +100,14 @@ const engagementDeps = (ports: SmtpDataPorts): EngagementCounterDeps => ({
 		ports.message
 			.get(deriveMessageId(accountId, messageIdHeader))
 			.catch((error: unknown) => {
-				if (isNotFound(error)) return null;
+				if (isNotFoundError(error)) return null;
 				throw error;
 			}),
 	getEnvelopeFromEmail: async (messageId) => {
 		const data = await ports.envelope
 			.getMessageData(messageId)
 			.catch((error: unknown) => {
-				if (isNotFound(error)) return null;
+				if (isNotFoundError(error)) return null;
 				throw error;
 			});
 		if (!data) return null;
@@ -148,11 +147,17 @@ const REAUTH_REQUIRED =
 const UNFILED_CONNECTION_LOST =
 	"The connection to the outgoing server dropped during the send, so this message may already have been delivered. Check with the recipient before sending it again.";
 
-const SENDABLE_STATUSES: ReadonlySet<OutboxMessageItem["status"]> = new Set([
-	OutboxMessageStatus.draft,
-	OutboxMessageStatus.queued,
-	OutboxMessageStatus.sending,
-]);
+const UNFILED_SEND_STOPPED =
+	"Sending stopped before the result was stored, so this message may already have been delivered. Check with the recipient before sending it again.";
+
+/**
+ * Thrown and not acknowledged: the queue can hand out one record twice, and
+ * acknowledging the copy removes the record the other worker needs when it stops.
+ */
+const heldByAnotherDelivery = (outboxMessageId: string): Error =>
+	new Error(
+		`Outbox message ${outboxMessageId} is held by another delivery; the next delivery decides`,
+	);
 
 /**
  * Why a message stopped at its files, in words the Outbox can show. A `failed`
@@ -180,40 +185,54 @@ export const handleSendMessage = async (
 	const account = await ports.account.get(accountId);
 	const { accountConfigId } = account;
 
-	const outbox = await ports.outboxMessage.get(
-		accountConfigId,
-		outboxMessageId,
-	);
-	// The fence against SQS at-least-once redelivery, stated as the states a
-	// send may proceed FROM. Every other state has already been on the wire, so
-	// naming them one by one is how a state added later silently starts sending
-	// twice.
-	if (!SENDABLE_STATUSES.has(outbox.status)) {
+	const outbox = await ports.outboxMessage
+		.get(accountConfigId, outboxMessageId)
+		.catch((error: unknown) => {
+			if (isNotFoundError(error)) return null;
+			throw error;
+		});
+	if (!outbox) {
+		log.info({ outboxMessageId }, "Outbox row is already gone, skipping");
+		return;
+	}
+
+	// `sending` is a claim: a worker was about to hand the message over, or did.
+	// On the first delivery that worker can still be busy. A later delivery means
+	// that an earlier one ended without storing a result, and nobody can tell any
+	// more whether the message left.
+	if (outbox.status === OutboxMessageStatus.sending) {
+		if (receiveCount === 1 && ctx.maxAttempts > 1) {
+			throw heldByAnotherDelivery(outboxMessageId);
+		}
+		await ports.outboxMessage.updateIfUnchanged(accountConfigId, outbox, {
+			status: OutboxMessageStatus.unfiled,
+			lastError: UNFILED_SEND_STOPPED,
+		});
+		// Terminal and never re-thrown, like the settles below.
+		ctx.recordSmtpFailure("other");
+		log.error(
+			{ outboxMessageId, receiveCount },
+			"An earlier send stored no result; settling the row as unfiled",
+		);
+		return;
+	}
+	// Only `queued` is an order to send. A row at `draft` is one the user pulled
+	// back into the composer, and every other state was settled.
+	if (outbox.status !== OutboxMessageStatus.queued) {
 		log.info(
 			{ outboxMessageId, status: outbox.status },
-			"Message already left the queue, skipping",
+			"Message is not queued, skipping",
 		);
 		return;
 	}
 
-	// `send` queues a row before it emits, so an event that finds one at `draft`
-	// found a row the user pulled back into the composer after the emit. That is
-	// not a stalled send and it keeps its own state. Every other settle is
-	// conditional on the status the send was decided against, so a row that has
-	// moved on since is not overwritten either.
 	const settleBlockedOnReauth = async (
-		expected: OutboxMessageItem["status"] = outbox.status,
+		read: OutboxMessageItem = outbox,
 	): Promise<void> => {
-		if (expected === OutboxMessageStatus.draft) return;
-		await ports.outboxMessage.updateIfStatus(
-			accountConfigId,
-			outboxMessageId,
-			expected,
-			{
-				status: OutboxMessageStatus.blocked,
-				lastError: REAUTH_REQUIRED,
-			},
-		);
+		await ports.outboxMessage.updateIfUnchanged(accountConfigId, read, {
+			status: OutboxMessageStatus.blocked,
+			lastError: REAUTH_REQUIRED,
+		});
 	};
 
 	// Tombstone fence: drop events for deleted accounts (#228)
@@ -301,8 +320,8 @@ export const handleSendMessage = async (
 	if (!resolved.ok) {
 		// `blocked` is distinct from `failed`: no auto-retry — the user has to
 		// reconfigure the account first (issue #192).
-		await ports.outboxMessage.update(accountConfigId, outboxMessageId, {
-			status: "blocked",
+		await ports.outboxMessage.updateIfUnchanged(accountConfigId, outbox, {
+			status: OutboxMessageStatus.blocked,
 			lastError: resolved.reason,
 		});
 		log.error({ accountId, reason: resolved.reason }, "SMTP not configured");
@@ -323,32 +342,34 @@ export const handleSendMessage = async (
 			{ outboxMessageId, receiveCount, error: String(error) },
 			"Attachments could not be loaded; settling the row as failed",
 		);
-		if (outbox.status !== OutboxMessageStatus.draft) {
-			await ports.outboxMessage.updateIfStatus(
-				accountConfigId,
-				outboxMessageId,
-				outbox.status,
-				{
-					status: OutboxMessageStatus.failed,
-					lastError: attachmentFailureReason(error),
-				},
-			);
-		}
+		await ports.outboxMessage.updateIfUnchanged(accountConfigId, outbox, {
+			status: OutboxMessageStatus.failed,
+			lastError: attachmentFailureReason(error),
+		});
 		return null;
 	});
 	if (attachments === null) return;
-
-	await ports.outboxMessage.updateStatus(
-		accountConfigId,
-		outboxMessageId,
-		"sending",
-	);
 
 	const message = buildMailMessage(
 		outbox,
 		attachments,
 		await ports.outboxSchedulingPart.find(outboxMessageId),
 	);
+
+	// The claim, and the last thing before the message goes out. It holds only
+	// for the row this message was built from, so one delivery wins it. From here
+	// on the row is this worker's: every settle names the claim, and only a
+	// message that certainly did not leave gives it back.
+	const claim = await ports.outboxMessage.updateIfUnchanged(
+		accountConfigId,
+		outbox,
+		{ status: OutboxMessageStatus.sending },
+	);
+	if (!claim) throw heldByAnotherDelivery(outboxMessageId);
+	const settleClaim = (
+		input: UpdateOutboxMessageInput,
+	): Promise<OutboxMessageItem | null> =>
+		ports.outboxMessage.updateIfUnchanged(accountConfigId, claim, input);
 
 	log.info(
 		{ outboxMessageId, to: outbox.toAddresses, subject: outbox.subject },
@@ -376,13 +397,14 @@ export const handleSendMessage = async (
 				"reauth_required",
 				err.message,
 			);
-			await settleBlockedOnReauth(OutboxMessageStatus.sending);
+			await settleBlockedOnReauth(claim);
 			return; // ACK — do not retry
 		}
 		// Once the whole message is written the server may hold a copy, so a
 		// redelivery or a Retry could deliver it twice.
 		if (err instanceof SmtpConnectionError) {
 			if (!err.afterData && receiveCount < ctx.maxAttempts) {
+				await settleClaim({ status: OutboxMessageStatus.queued });
 				throw err;
 			}
 			const settled = err.afterData
@@ -391,11 +413,7 @@ export const handleSendMessage = async (
 						lastError: `${UNFILED_CONNECTION_LOST} (${err.message})`,
 					}
 				: { status: OutboxMessageStatus.failed, lastError: err.message };
-			await ports.outboxMessage.update(
-				accountConfigId,
-				outboxMessageId,
-				settled,
-			);
+			await settleClaim(settled);
 			// Terminal and never re-thrown, so the handler-outcome series
 			// records this record as a success. Counted here or it is invisible.
 			ctx.recordSmtpFailure(err.kind);
@@ -414,10 +432,22 @@ export const handleSendMessage = async (
 	}
 
 	if (result.success) {
-		await ports.outboxMessage.markSent(accountConfigId, outboxMessageId, {
+		const sent = await settleClaim({
+			status: OutboxMessageStatus.sent,
 			sentAt: Date.now(),
 			smtpMessageId: result.messageId,
+			lastError: null,
+			lastSmtpCode: null,
 		});
+		if (!sent) {
+			// Another delivery took this worker for stopped. The row now says that
+			// the message may have arrived, and from there it is the person's.
+			log.warn(
+				{ outboxMessageId, smtpMessageId: result.messageId },
+				"Message sent, but its row was settled in the meantime",
+			);
+			return;
+		}
 		log.info(
 			{ outboxMessageId, smtpMessageId: result.messageId },
 			"Message sent successfully",
@@ -445,7 +475,7 @@ export const handleSendMessage = async (
 					{ outboxMessageId, error: String(error) },
 					"Failed to enqueue APPEND_SENT_MESSAGE; settling the row as unfiled",
 				);
-				await ports.outboxMessage.update(accountConfigId, outboxMessageId, {
+				await ports.outboxMessage.updateIfUnchanged(accountConfigId, sent, {
 					status: OutboxMessageStatus.unfiled,
 					lastError: UNFILED_NOT_QUEUED,
 				});
@@ -468,16 +498,12 @@ export const handleSendMessage = async (
 				},
 				"Transient failure, will retry",
 			);
-			await ports.outboxMessage.updateStatus(
-				accountConfigId,
-				outboxMessageId,
-				"queued",
-			);
+			await settleClaim({ status: OutboxMessageStatus.queued });
 			throw new Error(`SMTP transient error: ${result.error?.message}`);
 		}
 
-		await ports.outboxMessage.update(accountConfigId, outboxMessageId, {
-			status: "failed",
+		await settleClaim({
+			status: OutboxMessageStatus.failed,
 			lastError: result.error?.message,
 			lastSmtpCode: result.smtpCode,
 		});
@@ -497,8 +523,8 @@ export const handleSendMessage = async (
 	}
 
 	// Permanent failure - mark as failed, don't throw (no retry)
-	await ports.outboxMessage.update(accountConfigId, outboxMessageId, {
-		status: "failed",
+	await settleClaim({
+		status: OutboxMessageStatus.failed,
 		lastError: result.error?.message,
 		lastSmtpCode: result.smtpCode,
 	});

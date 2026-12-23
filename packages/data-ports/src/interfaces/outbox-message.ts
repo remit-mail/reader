@@ -62,11 +62,6 @@ export interface IOutboxMessageRepository {
 		outboxMessageId: string,
 		input: UpdateOutboxMessageInput,
 	): Promise<OutboxMessageItem>;
-	updateStatus(
-		accountConfigId: string,
-		outboxMessageId: string,
-		status: OutboxMessageItem["status"],
-	): Promise<OutboxMessageItem>;
 	/**
 	 * Write `input` only while the row still holds `expected`, and answer `null`
 	 * when it does not.
@@ -86,11 +81,19 @@ export interface IOutboxMessageRepository {
 		expected: OutboxMessageItem["status"],
 		input: UpdateOutboxMessageInput,
 	): Promise<OutboxMessageItem | null>;
-	markSent(
+	/**
+	 * Write `input` only while the row is still the one that was `read`, and
+	 * answer `null` when it is not.
+	 *
+	 * A status alone cannot name one send. A message that was claimed, settled
+	 * and sent again by the person is at `sending` a second time, and the worker
+	 * of the first send must not settle the second. `updatedAt` tells them apart.
+	 */
+	updateIfUnchanged(
 		accountConfigId: string,
-		outboxMessageId: string,
-		fields: { sentAt: number; smtpMessageId?: string | undefined },
-	): Promise<OutboxMessageItem>;
+		read: Pick<OutboxMessageItem, "outboxMessageId" | "status" | "updatedAt">,
+		input: UpdateOutboxMessageInput,
+	): Promise<OutboxMessageItem | null>;
 	delete(accountConfigId: string, outboxMessageId: string): Promise<void>;
 	deleteMany(
 		accountConfigId: string,
