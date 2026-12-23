@@ -941,6 +941,7 @@ export type UpdateCalendarCollectionInput = Partial<
 		| "subscriptionCheckedAt"
 		| "subscriptionFetchedAt"
 		| "subscriptionError"
+		| "syncCursor"
 	>
 >;
 
