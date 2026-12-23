@@ -32,7 +32,11 @@
 	},
 	"dependencies": {
 		"@remit/calendar-service": "*",
+		"@remit/mail-oauth-service": "*",
 		"ical.js": "^2.2.1"
+	},
+	"devDependencies": {
+		"@remit/fake-google": "*"
 	},
 	"license": "MIT",
 	"publishConfig": {
