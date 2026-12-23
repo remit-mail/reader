@@ -1,6 +1,6 @@
 import { and, or, type SQL, sql } from "drizzle-orm";
 import { threadMessageSearchTable as fts } from "../search/thread-message-search.js";
-import { containsFolded, foldedPosition } from "./contains-folded.js";
+import { containsFolded } from "./contains-folded.js";
 
 // Text conditions over `thread_message_fts`, the FTS5 index in the tenant
 // search database (#1420), tokenized `unicode61 remove_diacritics 2`: it
@@ -49,9 +49,7 @@ const containsEach = (
 	terms: readonly string[],
 ): SQL =>
 	sql`not exists (select 1 from json_each(${JSON.stringify(terms)}) term where not (${or(
-		...columns.map(
-			(column) => sql`${foldedPosition(fts[column], sql`term.value`)} > 0`,
-		),
+		...columns.map((column) => containsFolded(fts[column], sql`term.value`)),
 	)}))`;
 
 /** Every term in at least one of its columns; undefined without a term. */

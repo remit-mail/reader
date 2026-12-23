@@ -9,6 +9,8 @@ import { SearchIndex } from "./thread-message-search.js";
 const ACCOUNT = "account";
 const MESSAGES = 300;
 const PAGE = 5;
+// A term each: bound one by one, they fit in a listing and not in its count.
+const SYMBOLS = [..."!\"#$%&'()*+,-./:;<=>?@[\\]^_`{|}"].join(" ");
 // A result costs its match, its id and its mail row, and a page that loses one
 // to a filter reads on. A search that visits every message is far past this.
 const ROWS_PER_RESULT = 10;
@@ -24,7 +26,10 @@ describe("a search for a term every message holds", () => {
 		await d1.store.db.run(sql`
 			with recursive n(i) as (select 1 union all select i + 1 from n where i < ${MESSAGES})
 			insert into thread_message (thread_message_id, account_config_id, thread_id, message_id, mailbox_id, uid, reference_order, internal_date, sent_date, is_read, has_attachment, star, has_stars, is_deleted, category, from_name, subject, created_at, updated_at)
-			select 'row' || i, ${ACCOUNT}, 'thread' || i, 'message' || i, iif(i % 10 = 0, 'archive', 'inbox'), i, 0, i * 1000, i * 1000, 1, 0, 'none', 0, 0, 'uncategorized', iif(i % 2 = 0, 'Eve', 'Bob'), 'every edition - ' || i, 0, 0 from n`);
+			select 'row' || i, ${ACCOUNT}, 'thread' || i, 'message' || i, iif(i % 10 = 0, 'archive', 'inbox'), i, 0, i * 1000, i * 1000, 1, 0, 'none', 0, 0, 'uncategorized', iif(i % 2 = 0, 'Eve', 'Bob'), 'every edition ' || i, 0, 0 from n`);
+		await d1.store.db.run(
+			sql`update thread_message set subject = subject || ' ' || ${SYMBOLS} where thread_message_id = 'row10'`,
+		);
 		await index.rebuild();
 	});
 
@@ -84,16 +89,15 @@ describe("a search for a term every message holds", () => {
 		assert.ok(rows <= MESSAGES * 5, `${rows} rows read`);
 	});
 
-	test("counts and lists a search with more terms than a statement binds", async () => {
-		const search = { query: "- ".repeat(101) };
-		const mailboxIds = new Set(["archive"]);
-		const options = { mailboxIds, excludeDeleted: true };
+	test("lists and counts the one message that holds 31 terms without a word", async () => {
+		const search = { query: SYMBOLS };
+		const options = { mailboxIds: new Set(["archive"]), excludeDeleted: true };
 		const { items } = await repo.searchByDate(ACCOUNT, search, options);
-		assert.equal(items.length, MESSAGES / 10);
-		assert.equal(
-			await repo.countThreadsInScope(ACCOUNT, search, options),
-			MESSAGES / 10,
+		assert.deepEqual(
+			items.map((item) => item.threadMessageId),
+			["row10"],
 		);
+		assert.equal(await repo.countThreadsInScope(ACCOUNT, search, options), 1);
 	});
 
 	test("lists sender matches first, newest first, and every match once", async () => {

@@ -11,5 +11,7 @@ export const foldedPosition = (
 	term: string | SQLWrapper,
 ): SQL => sql`instr(lower(${column}), lower(${term}))`;
 
-export const containsFolded = (column: SQLWrapper, term: string): SQL =>
-	sql`${foldedPosition(column, term)} > 0`;
+export const containsFolded = (
+	column: SQLWrapper,
+	term: string | SQLWrapper,
+): SQL => sql`${foldedPosition(column, term)} > 0`;
