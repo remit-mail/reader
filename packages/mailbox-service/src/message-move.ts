@@ -241,7 +241,10 @@ export interface MoveOptions {
 }
 
 export interface MoveMessagesOutcome {
-	/** The messages now in the destination, without any that was refused or is gone. */
+	/**
+	 * The messages that were already in the destination or were moved there
+	 * locally. The worker still has to move the latter on the mail server.
+	 */
 	movedMessageIds: string[];
 }
 
