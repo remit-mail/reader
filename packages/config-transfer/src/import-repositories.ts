@@ -35,10 +35,10 @@ export interface ConfigImportRepositories {
 		"listByAccountConfig" | "upsert"
 	>;
 	mailbox: Pick<IMailboxRepository, "listAllByAccount">;
-	label: Pick<ILabelRepository, "listByAccountConfig" | "create" | "update">;
+	label: Pick<ILabelRepository, "listByAccountConfig" | "upsertByName">;
 	filter: Pick<
 		IFilterRepository,
-		"listByAccountConfig" | "get" | "create" | "updateUnchanged"
+		"listByAccountConfig" | "get" | "createUnlessNamed" | "updateUnchanged"
 	>;
 	/**
 	 * Not the suggest listing, for the reason the export refuses it too: what a

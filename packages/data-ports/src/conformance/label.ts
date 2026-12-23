@@ -29,6 +29,34 @@ export function labelRepositoryConformance(
 			assert.equal(label.color, LabelColor.Default);
 		});
 
+		test("upsertByName at once leaves one label of exactly that name", async () => {
+			const accountConfigId = harness.makeId();
+			await repo.create({ accountConfigId, name: "work" });
+			await repo.create({ accountConfigId: harness.makeId(), name: "Work" });
+
+			const written = await Promise.all([
+				repo.upsertByName({ accountConfigId, name: "Work" }),
+				repo.upsertByName({ accountConfigId, name: "Work" }),
+			]);
+			const last = await repo.upsertByName({
+				accountConfigId,
+				name: "Work",
+				color: LabelColor.Blue,
+			});
+
+			assert.equal(new Set(written.map((label) => label.labelId)).size, 1);
+			const labels = await repo.listByAccountConfig(accountConfigId);
+			assert.deepEqual(labels.map((label) => label.name).sort(), [
+				"Work",
+				"work",
+			]);
+			assert.deepEqual(
+				await repo.get(accountConfigId, written[0].labelId),
+				last,
+			);
+			assert.equal(last.color, LabelColor.Blue);
+		});
+
 		test("get throws a not-found error for a missing label", async () => {
 			await assert.rejects(
 				repo.get(harness.makeId(), harness.makeId()),

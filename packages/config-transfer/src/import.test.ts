@@ -233,33 +233,24 @@ const repositoriesOf = (store: Store, accountConfigId: string): any => {
 		},
 		label: {
 			listByAccountConfig: async () => [...store.labels],
-			create: async (input: { name: string; color?: LabelItem["color"] }) => {
+			upsertByName: async (input: Pick<LabelItem, "name" | "color">) => {
+				const at = store.labels.findIndex(({ name }) => name === input.name);
 				const row = makeLabel({
-					labelId: nextId("lbl"),
-					name: input.name,
-					color: input.color ?? "Default",
-					accountConfigId,
+					...(store.labels[at] ?? { labelId: nextId("lbl"), accountConfigId }),
+					...input,
 				});
-				store.labels.push(row);
+				store.labels.splice(at === -1 ? store.labels.length : at, 1, row);
 				return row;
-			},
-			update: async (
-				_configId: string,
-				labelId: string,
-				patch: Partial<LabelItem>,
-			) => {
-				const at = store.labels.findIndex((label) => label.labelId === labelId);
-				const next = { ...store.labels[at], ...patch };
-				store.labels[at] = next;
-				return next;
 			},
 		},
 		filter: {
 			listByAccountConfig: (id: string) =>
 				store.sql.filter.listByAccountConfig(id),
-			create: async (...args: Parameters<IFilterRepository["create"]>) => {
+			createUnlessNamed: async (
+				...args: Parameters<IFilterRepository["createUnlessNamed"]>
+			) => {
 				fail("filter");
-				return store.sql.filter.create(...args);
+				return store.sql.filter.createUnlessNamed(...args);
 			},
 			get: (...args: Parameters<IFilterRepository["get"]>) =>
 				store.sql.filter.get(...args),
