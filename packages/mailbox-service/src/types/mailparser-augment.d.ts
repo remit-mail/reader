@@ -15,13 +15,12 @@ declare module "mailparser" {
 		isTextFromHtml?: boolean;
 	}
 	/**
-	 * Not mailparser options: mailparser hands its options to its MIME splitter,
-	 * mailsplit. `ignoreEmbedded` keeps a message/rfc822 part one leaf, and a
-	 * part with more than `maxHeadSize` bytes of headers is refused.
+	 * Not a mailparser option: mailparser hands its options to its MIME
+	 * splitter, mailsplit, whose `ignoreEmbedded` keeps a message/rfc822 part
+	 * one leaf.
 	 */
 	interface MailParserOptions {
 		ignoreEmbedded?: boolean;
-		maxHeadSize?: number;
 	}
 }
 

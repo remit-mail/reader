@@ -14,6 +14,9 @@ export interface TextPart {
 interface TextParser {
 	createNode: (part: unknown) => TextPart;
 	processHeaders: (lines: readonly HeaderLine[]) => unknown;
+	getAddressesHTML: (addresses: unknown) => string;
+	/** The headers of the mail itself, once those are read. */
+	headers: unknown;
 	textToHtml: (text: string) => string;
 	tree: TextPart;
 	hasHtml: boolean;
@@ -132,10 +135,14 @@ export class MailSource extends Readable {
 		const parser = target as T & TextParser;
 		const createNode = parser.createNode.bind(parser);
 		const processHeaders = parser.processHeaders.bind(parser);
+		const addressesToHtml = parser.getAddressesHTML.bind(parser);
 		const convert = parser.textToHtml.bind(parser);
 		const withinBound = addressHeaderBound();
 		parser.createNode = (part) => readText(createNode(part));
 		parser.processHeaders = (lines) => processHeaders(withinBound(lines));
+		// Only the HTML above a message forwarded inside the mail shows addresses.
+		parser.getAddressesHTML = (addresses) =>
+			parser.headers ? addressesToHtml(addresses) : "";
 		// Plain text is written into the HTML of a mail that has any. After that
 		// mailparser makes HTML of the text alone, which nothing reads.
 		parser.textToHtml = (text) =>

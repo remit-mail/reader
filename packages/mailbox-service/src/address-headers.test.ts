@@ -60,8 +60,14 @@ describe("the sender of a mail", () => {
 		["a comma in a long quoted name", `"Support, ${LONG}" <carol@example.com>`],
 		[
 			"commas in a long name",
-			`${"Support, ".repeat(4000)} <carol@example.com>`,
+			`${"Support, ".repeat(4000)}Inc <carol@example.com>`,
 		],
+		[
+			"entries without an address before it",
+			`${"Support: ; ".repeat(4000)}Carol <carol@example.com>`,
+		],
+		["a long comment before the @", `<carol(${LONG})@example.com>`],
+		["a long comment after the @", `<carol@(${LONG})example.com>`],
 		["a long comment", `(${LONG}) carol@example.com`],
 		[
 			"another address in the name",
@@ -80,6 +86,12 @@ describe("the sender of a mail", () => {
 		const { from } = await mailWith(`From: "${LONG}" <carol@example.com>`);
 
 		assert.match(from?.value[0]?.name ?? "", /^Support and more /);
+	});
+
+	it("is left out when it is long and holds no address", async () => {
+		const { from } = await mailWith(`From: ${"Support, ".repeat(4000)}`);
+
+		assert.equal(from, undefined);
 	});
 
 	it("is the first one of several", async () => {

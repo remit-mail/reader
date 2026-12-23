@@ -86,11 +86,8 @@ export const parseMail = async (
 };
 
 /** A mail without plain text gets the text of its HTML. */
-const parseWithText = async (
-	body: Buffer,
-	options?: MailParserOptions,
-): Promise<ParsedMail> => {
-	const parsed = await parseMail(body, options);
+const parseWithText = async (body: Buffer): Promise<ParsedMail> => {
+	const parsed = await parseMail(body);
 	const { html, text = "" } = parsed;
 	if (!html || text.trim() !== "") return parsed;
 	return { ...parsed, text: htmlToIndexedText(html), isTextFromHtml: true };
@@ -101,10 +98,7 @@ const parseWithText = async (
  * else. The catch covers the parse and the text made of the HTML; nothing that
  * touches storage, the queue or the database may be moved inside it.
  */
-export const parseMessageBody = (
-	body: Buffer,
-	options?: MailParserOptions,
-): Promise<ParsedMail> =>
-	parseWithText(body, options).catch((error: unknown) => {
+export const parseMessageBody = (body: Buffer): Promise<ParsedMail> =>
+	parseWithText(body).catch((error: unknown) => {
 		throw new BodyParseError(error);
 	});

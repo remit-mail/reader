@@ -43,6 +43,16 @@ it("leaves out only the header that is too long, and says so", async () => {
 	);
 });
 
+it("gives the sender and subject beside 4,200 recipients on their own lines", async () => {
+	const { from, subject, leftOut } = await forwardedHeaders(
+		forwarded(`To: ${people(4200)}`, ...REST),
+	);
+
+	assert.equal(from, READ.from);
+	assert.equal(subject, READ.subject);
+	assert.deepEqual(leftOut, ["to"]);
+});
+
 it("leaves out every header when they are too long together", async () => {
 	const { leftOut, ...read } = await forwardedHeaders(
 		forwarded(...REST, `X-Notes: ${"notes ".repeat(200_000)}`),
