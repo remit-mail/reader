@@ -9,11 +9,13 @@ import type {
 } from "@remit/data-ports";
 import { decodeToken } from "@remit/data-ports/continuation-token";
 import { base36uuid } from "@remit/data-ports/id";
+import { OutboxMessageStatus } from "@remit/domain-enums";
 import {
 	and,
 	desc,
 	eq,
 	exists,
+	isNull,
 	lt,
 	not,
 	notExists,
@@ -392,7 +394,6 @@ export class OutboxMessageRepo implements IOutboxMessageRepository {
 	async moveToAccount(
 		accountConfigId: string,
 		outboxMessageId: string,
-		expected: OutboxMessageItem["status"],
 		{ files, ...identity }: OutboxMessageMove,
 		input: UpdateOutboxMessageInput,
 	): Promise<OutboxMessageItem | null> {
@@ -426,7 +427,8 @@ export class OutboxMessageRepo implements IOutboxMessageRepository {
 					and(
 						eq(outboxMessageTable.accountConfigId, accountConfigId),
 						eq(outboxMessageTable.outboxMessageId, outboxMessageId),
-						eq(outboxMessageTable.status, expected),
+						eq(outboxMessageTable.status, OutboxMessageStatus.draft),
+						isNull(outboxMessageTable.lastError),
 						notExists(
 							this.db
 								.select()

@@ -18,6 +18,7 @@ import {
 	it,
 	type TestContext,
 } from "node:test";
+import { setTimeout } from "node:timers/promises";
 import {
 	createOutboxMessageFor,
 	sendOutboxMessageFor,
@@ -313,28 +314,6 @@ describe("a saved message whose From is changed", () => {
 		await assertSentFromSecond(saved.outboxMessageId);
 	});
 
-	it("goes out from that account after it failed on the first one", async () => {
-		const { outboxMessageId } = await savedDraft();
-		smtp.close();
-		smtp = await startFakeSmtp({ dataFinalResponse: "550 5.7.1 Refused\r\n" });
-		await send(outboxMessageId);
-		await deliver();
-		assert.equal(
-			(await row(outboxMessageId)).status,
-			OutboxMessageStatus.failed,
-		);
-		smtp.close();
-		smtp = await startFakeSmtp();
-		first.queue.sent.length = 0;
-
-		const saved = await saveFrom(outboxMessageId, second.account.accountId);
-		await send(saved.outboxMessageId);
-		await deliver();
-		await file();
-
-		await assertSentFromSecond(saved.outboxMessageId);
-	});
-
 	it("is not reachable under its old id", async () => {
 		const { outboxMessageId } = await savedDraft();
 		const saved = await saveFrom(outboxMessageId, second.account.accountId);
@@ -343,8 +322,20 @@ describe("a saved message whose From is changed", () => {
 			statusCode: 404,
 		});
 		await assert.rejects(send(outboxMessageId), { statusCode: 404 });
-
 		assert.deepEqual(ordered(), []);
+		await handleSendMessage(
+			{
+				type: "SEND_MESSAGE",
+				eventId: "late",
+				timestamp: 0,
+				accountId: first.account.accountId,
+				outboxMessageId,
+			},
+			worker,
+			1,
+		);
+		assert.deepEqual(smtp.received, []);
+
 		await send(saved.outboxMessageId);
 		await deliver();
 		await file();
@@ -381,69 +372,150 @@ describe("a saved message whose From is changed", () => {
 	});
 });
 
-describe("a send from the first account that is still under way", () => {
-	for (const pressed of [false, true]) {
-		it(`sends nothing when From changes after its job was read, ${pressed ? "with" : "without"} a send from the new account`, async () => {
-			const { outboxMessageId } = await savedDraft();
-			const job = await jobLeftBehind(outboxMessageId);
-			await saveFrom(outboxMessageId, undefined);
-			const { outboxMessage } = worker.ports;
-			let moved = "";
-			const reading = Object.assign(Object.create(outboxMessage), {
-				get: async (config: string, id: string) => {
-					const read = await outboxMessage.get(config, id);
-					const saved = await saveFrom(id, second.account.accountId);
-					moved = saved.outboxMessageId;
-					if (pressed) await send(moved);
-					return read;
-				},
-			});
+describe("a message that was handed to a send before", () => {
+	const refusedForGood = async (draft: OutboxMessageItem) => {
+		const refusal = {
+			statusCode: 409,
+			message: /already handed to a send/,
+		};
+		const change = () =>
+			saveFrom(draft.outboxMessageId, second.account.accountId);
+		await assert.rejects(change(), refusal);
+		await saveFrom(draft.outboxMessageId, undefined);
+		assert.equal(
+			(await row(draft.outboxMessageId)).status,
+			OutboxMessageStatus.draft,
+		);
+		await assert.rejects(change(), refusal);
+		await assertUntouched(draft, 1);
+	};
 
-			await handleSendMessage(
-				job,
-				{ ...worker, ports: { ...worker.ports, outboxMessage: reading } },
-				1,
-			).catch(() => {});
-			await handleSendMessage(job, worker, 2);
+	/** Whether this send is refused or goes out, only one mail may arrive. */
+	const pressSendAgain = async (draft: OutboxMessageItem) => {
+		await send(draft.outboxMessageId).catch((error: unknown) => {
+			assert.equal((error as { statusCode?: number }).statusCode, 409);
+		});
+		await deliver();
+	};
 
-			assert.deepEqual(smtp.received, []);
-			if (!pressed) await send(moved);
-			await deliver();
-			await file();
-			await assertSentFromSecond(moved);
+	const answering = async (dataFinalResponse: string) => {
+		smtp.close();
+		smtp = await startFakeSmtp({ dataFinalResponse });
+	};
+
+	const endings: Record<
+		string,
+		{
+			status: OutboxMessageItem["status"];
+			arrange: (draft: OutboxMessageItem) => Promise<unknown>;
+		}
+	> = {
+		"is refused by the mail server": {
+			status: OutboxMessageStatus.failed,
+			arrange: () => answering("550 5.7.1 Refused\r\n"),
+		},
+		"is put off until it gives up": {
+			status: OutboxMessageStatus.failed,
+			arrange: () => answering("451 4.3.0 Try later\r\n"),
+		},
+		"finds no connection": {
+			status: OutboxMessageStatus.failed,
+			arrange: async () => {
+				worker.getSocket = (_request, callback) =>
+					callback(new Error("no connection"), undefined as never);
+			},
+		},
+		"loses the connection after the text": {
+			status: OutboxMessageStatus.unfiled,
+			arrange: async () => {
+				smtp.close();
+				smtp = await startFakeSmtp({ dropAfterData: true });
+			},
+		},
+		"finds no login": {
+			status: OutboxMessageStatus.blocked,
+			arrange: () =>
+				first.client.account.update(first.account.accountId, {
+					smtpEnabled: false,
+				}),
+		},
+		"misses a file": {
+			status: OutboxMessageStatus.failed,
+			arrange: async (draft) => {
+				worker.storage = Object.assign(Object.create(worker.storage), {
+					retrieveOutboxAttachment: async () => null,
+				});
+				return draft;
+			},
+		},
+	};
+	for (const [ending, { status, arrange }] of Object.entries(endings)) {
+		it(`keeps its From when the send ${ending}, also after an edit`, async () => {
+			const draft = await savedDraft();
+			await arrange(draft);
+			await send(draft.outboxMessageId);
+			for (const job of ordered()) await handleSendMessage(job, worker, 3);
+			assert.equal((await row(draft.outboxMessageId)).status, status);
+
+			await refusedForGood(draft);
 		});
 	}
 
-	it("leaves the draft visible when the mail turns out to have gone out", async () => {
-		const { outboxMessageId, accountConfigId } = await savedDraft();
-		await send(outboxMessageId);
+	it("keeps its From when the queue did not answer, and its job sends once", async () => {
+		const draft = await savedDraft();
+		const job = await jobLeftBehind(draft.outboxMessageId);
+
+		await refusedForGood(draft);
+
+		await handleSendMessage(job, worker, 1);
+		await pressSendAgain(draft);
+		assert.deepEqual(logins(), [first.account.email]);
+		assert.equal(mails().length, 1);
+	});
+
+	it("sends once when a slow send ends after its second delivery gave up", async () => {
+		const draft = await savedDraft();
+		await send(draft.outboxMessageId);
 		const [job] = ordered();
 		assert.ok(job);
-		let moved = "";
+		first.queue.sent.length = 0;
+		const withoutConnection: SendMessageContext = {
+			...worker,
+			getSocket: (_request, callback) =>
+				callback(new Error("no connection"), undefined as never),
+		};
 		whileSending = async () => {
-			await first.client.outboxMessage.updateIfStatus(
-				accountConfigId,
-				outboxMessageId,
-				OutboxMessageStatus.sending,
-				{ status: OutboxMessageStatus.failed },
+			// It gives up at once, or waits for its turn after the slow one.
+			await Promise.race([
+				handleSendMessage(job, withoutConnection, 3),
+				setTimeout(100),
+			]);
+			await assert.rejects(
+				saveFrom(draft.outboxMessageId, second.account.accountId),
+				{ statusCode: 409 },
 			);
-			const saved = await saveFrom(outboxMessageId, second.account.accountId);
-			moved = saved.outboxMessageId;
 		};
 
-		await handleSendMessage(job, worker, 1).catch(() => {});
-		await handleSendMessage(job, worker, 2);
+		await handleSendMessage(job, worker, 1);
+		await pressSendAgain(draft);
 
 		assert.deepEqual(logins(), [first.account.email]);
 		assert.equal(mails().length, 1);
-		const { status, accountId } = await row(moved);
-		assert.deepEqual(
-			{ status, accountId },
-			{
-				status: OutboxMessageStatus.draft,
-				accountId: second.account.accountId,
-			},
+	});
+
+	it("keeps its From when the send starts and fails during the copy", async (t) => {
+		const draft = await savedDraft();
+		afterEachCopy(t, async () => {
+			await jobLeftBehind(draft.outboxMessageId);
+			await saveFrom(draft.outboxMessageId, undefined);
+		});
+
+		await assert.rejects(
+			saveFrom(draft.outboxMessageId, second.account.accountId),
+			{ statusCode: 409, message: /somewhere else at the same moment/ },
 		);
+
+		await assertUntouched(draft, 1);
 	});
 });
 
@@ -571,9 +643,11 @@ describe("a From change that is refused", () => {
 		draft: OutboxMessageItem,
 		accountId: string,
 		statusCode: number,
+		message = /./,
 	): Promise<void> => {
 		await assert.rejects(saveFrom(draft.outboxMessageId, accountId), {
 			statusCode,
+			message,
 		});
 		await assertUntouched(draft, draft.subject ? 1 : 0);
 	};
@@ -627,7 +701,12 @@ describe("a From change that is refused", () => {
 			invitation.outboxMessageId,
 			{ status: OutboxMessageStatus.failed },
 		);
-		await refused(invitation, second.account.accountId, 409);
+		await refused(
+			invitation,
+			second.account.accountId,
+			409,
+			/calendar message/,
+		);
 		await saveFrom(invitation.outboxMessageId, first.account.accountId);
 	});
 });
