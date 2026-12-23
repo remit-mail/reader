@@ -159,7 +159,7 @@ const latestTaggedVersion = (name) => {
 };
 
 // The version's own document, because npm caches the package's version list for
-// five minutes. A new version still takes a minute or two to appear; a run that
+// five minutes. A new version still takes up to three minutes to appear; a run that
 // looks too early releases the package once more, and the set stays consistent.
 const publishedManifest = async (name, version) => {
 	const url = `https://registry.npmjs.org/${name}/${version}`;
