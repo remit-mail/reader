@@ -1,12 +1,16 @@
 import assert from "node:assert/strict";
 import { after, before, describe, it, mock } from "node:test";
-import type { QuarantineListResponse } from "@remit/api-openapi-types";
+import type {
+	AccountExportRequestResponse,
+	QuarantineListResponse,
+} from "@remit/api-openapi-types";
 import { deriveAccountConfigId } from "@remit/data-ports/id";
 import {
 	QuarantineFailureCode,
 	QuarantineFailureStage,
 	SyncWarningStage,
 } from "@remit/domain-enums";
+import { createFilesystemStorageService } from "@remit/storage-service/filesystem";
 import type { Context } from "openapi-backend";
 import { testApiConfig } from "../config/test-config.js";
 import type { RemitClient } from "../service/data-client.js";
@@ -131,5 +135,55 @@ describe("MeOperations_listQuarantine warnings", () => {
 
 		assert.equal(response.warnings.length, 200);
 		assert.equal(response.warningsTotal, 201);
+	});
+});
+
+describe("MeOperations_getExport", () => {
+	const getExport = (sub: string, exportId: string) =>
+		MeOperations.MeOperations_getExport(
+			{ request: { params: { exportId } } } as unknown as Context,
+			{
+				...callerOf(sub),
+				client: {
+					...client,
+					storage: createFilesystemStorageService("/unused", {
+						origin: "https://reader.test/",
+						signingSecret: "s".repeat(32),
+					}),
+				},
+			},
+		) as Promise<AccountExportRequestResponse>;
+
+	const requestExport = async (sub: string): Promise<string> =>
+		(
+			await client.accountExportRequest.create({
+				accountConfigId: deriveAccountConfigId(sub),
+				userId: sub,
+				state: "Pending",
+			})
+		).accountExportRequestId;
+
+	it("hands the owner a download link once the copy is ready, and nobody else", async () => {
+		const exportId = await requestExport("export-owner");
+		assert.equal(
+			(await getExport("export-owner", exportId)).downloadUrl,
+			undefined,
+		);
+
+		const objectKey = `exports/${deriveAccountConfigId("export-owner")}/${exportId}/export.zip`;
+		await client.accountExportRequest.update(exportId, {
+			state: "Ready",
+			objectKey,
+		});
+
+		const { downloadUrl } = await getExport("export-owner", exportId);
+		assert.ok(downloadUrl);
+		const url = new URL(downloadUrl);
+		assert.equal(url.origin, "https://reader.test");
+		assert.equal(url.pathname, `/content/${objectKey}`);
+
+		await assert.rejects(getExport("export-stranger", exportId), {
+			name: "NotFoundError",
+		});
 	});
 });

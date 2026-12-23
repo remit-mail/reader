@@ -6,11 +6,12 @@ import type {
 	QuarantineListResponse,
 	VipSuggestionsResponse,
 } from "@remit/api-openapi-types";
-import { BadRequestError, NotFoundError } from "@remit/data-ports/errors";
+import { BadRequestError } from "@remit/data-ports/errors";
 import { logger } from "@remit/logger";
 import type { Context } from "openapi-backend";
 import {
 	createExportFor,
+	getExportFor,
 	listQuarantineFor,
 	listVipSuggestionsFor,
 } from "../service/me-operations.js";
@@ -20,8 +21,6 @@ import type {
 	MeOperationIds,
 	OperationHandler,
 } from "../types.js";
-
-const DOWNLOAD_URL_TTL_SECONDS = 60 * 60;
 
 export const MeOperations = {
 	MeOperations_listVipSuggestions: async (
@@ -100,36 +99,10 @@ export const MeOperations = {
 	MeOperations_getExport: async (
 		context: Context,
 		ctx: HandlerContext,
-	): Promise<AccountExportRequestResponse> => {
-		const accountConfigId = ctx.identity.accountConfigId;
-		const exportId = context.request.params.exportId as string;
-
-		const { accountExportRequest, storage } = ctx.client;
-		const exportRequest = await accountExportRequest.get(exportId);
-
-		if (exportRequest.accountConfigId !== accountConfigId) {
-			throw new NotFoundError(`Export not found: ${exportId}`);
-		}
-
-		const downloadUrl =
-			exportRequest.state === "Ready" && exportRequest.objectKey
-				? await storage.getPresignedDownloadUrl(
-						exportRequest.objectKey,
-						DOWNLOAD_URL_TTL_SECONDS,
-					)
-				: undefined;
-
-		return {
-			accountExportRequestId: exportRequest.accountExportRequestId,
-			accountConfigId: exportRequest.accountConfigId,
-			userId: exportRequest.userId,
-			state: exportRequest.state,
-			createdAt: exportRequest.createdAt,
-			updatedAt: exportRequest.updatedAt,
-			objectKey: exportRequest.objectKey,
-			downloadUrl,
-			expiresAt: exportRequest.expiresAt,
-			errorMessage: exportRequest.errorMessage,
-		};
-	},
+	): Promise<AccountExportRequestResponse> =>
+		getExportFor(
+			ctx.client,
+			ctx.identity.accountConfigId,
+			context.request.params.exportId as string,
+		),
 } satisfies Record<MeOperationIds, OperationHandler<MeOperationIds, QueueName>>;

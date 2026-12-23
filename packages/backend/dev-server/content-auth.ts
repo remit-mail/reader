@@ -1,4 +1,4 @@
-import { verifyContentSignature } from "../src/derive/contentSignature.js";
+import { verifyContentSignature } from "@remit/storage-service";
 
 /**
  * Decide whether a `/content` request is authorized. Enforcement applies on the
