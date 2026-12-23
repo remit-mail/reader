@@ -743,7 +743,7 @@ describe("a series with dates that somebody added", () => {
 	for (const [zone, added] of [
 		["its own zone", "RDATE;TZID=Europe/Amsterdam:20261015T140000"],
 		["UTC", "RDATE:20261015T120000Z"],
-		["another zone", "RDATE;TZID=Asia/Tokyo:20261015T210000"],
+		["another zone", "RDATE;TZID=America/Los_Angeles:20261015T050000"],
 	] as const) {
 		for (const rule of ["COUNT=5", "UNTIL=20261017T070000Z"]) {
 			it(`splits at a date added in ${zone}, with ${rule}`, async () => {
@@ -787,7 +787,7 @@ describe("a series with dates that somebody added", () => {
 
 	it("starts the rest at the added date once the rule has ended", async () => {
 		const icalData = daily(
-			"COUNT=2",
+			"UNTIL=20261014T070000Z",
 			"RDATE;TZID=Europe/Amsterdam:20261015T140000,20261016T180000",
 		);
 
@@ -862,6 +862,37 @@ describe("a series with dates that somebody added", () => {
 		]);
 	});
 
+	it("moves an added date by as much as the series' zone is off UTC", async () => {
+		const zoned = daily(
+			"COUNT=2",
+			"RDATE;TZID=Europe/Amsterdam:20261014T140000",
+		).replace(
+			"BEGIN:VEVENT",
+			[...AMSTERDAM_VTIMEZONE, "BEGIN:VEVENT"].join("\r\n"),
+		);
+
+		assert.deepEqual(await change(zoned, All, utc(13, 9), move(13, 7)), [
+			["13 07:00", "14 07:00", "14 12:00"],
+		]);
+	});
+
+	it("keeps a date that was changed to another zone on its side of a split", async () => {
+		const icalData = daily(
+			"COUNT=3",
+			"END:VEVENT",
+			"BEGIN:VEVENT",
+			"UID:fixture@example.com",
+			"RECURRENCE-ID;TZID=Europe/Amsterdam:20261014T090000",
+			"DTSTART;TZID=Asia/Tokyo:20261014T190000",
+			"DTEND;TZID=Asia/Tokyo:20261014T200000",
+		);
+
+		assert.deepEqual(
+			await change(icalData, Following, utc(14, 9), { summary: "New" }),
+			[["13 09:00"], ["14 12:00", "15 09:00"]],
+		);
+	});
+
 	it("moves an added date as far as the person moved the series", async () => {
 		// The first Monday becomes the first Tuesday, which is six days earlier
 		// in September.
@@ -879,6 +910,48 @@ describe("a series with dates that somebody added", () => {
 			),
 			[["01 11:00", "17 14:00", "06 11:00", "03 10:00"]],
 		);
+	});
+
+	it("moves a monthly series from a date added on another day of the month", async () => {
+		const icalData = singleEvent(
+			"DTSTART:20261015T070000Z",
+			"DTEND:20261015T080000Z",
+			"RRULE:FREQ=MONTHLY;BYMONTHDAY=15;COUNT=2",
+			"RDATE:20261020T070000Z",
+		);
+
+		assert.deepEqual(await change(icalData, All, utc(20, 9), move(21, 9)), [
+			["16 09:00", "21 09:00", "16 08:00"],
+		]);
+	});
+
+	it("keeps an added date that the rule gave as well, when the rule changes", async () => {
+		assert.deepEqual(
+			await change(
+				daily("COUNT=3", "RDATE;TZID=Europe/Amsterdam:20261014T090000"),
+				All,
+				utc(13, 9),
+				{ ...move(13, 9), recurrenceRule: "FREQ=WEEKLY;COUNT=2" },
+			),
+			[["13 09:00", "14 09:00", "20 09:00"]],
+		);
+	});
+
+	it("takes out an added date in the hour the clock shows twice", async () => {
+		const write = await applyScopedDelete(
+			await read(daily("COUNT=2", "RDATE:20261025T003000Z")),
+			"",
+			input(This, "2026-10-25T00:30:00Z"),
+		);
+
+		assert.ok(write.ok && write.value.kind === "Replace");
+		assert.ok(
+			events(write.value.icalData)[0]?.includes("EXDATE:20261025T003000Z"),
+		);
+		assert.deepEqual(await shown(write.value.icalData), [
+			"13 09:00",
+			"14 09:00",
+		]);
 	});
 
 	it("refuses to move an added date to a day its series can't follow to", async () => {
