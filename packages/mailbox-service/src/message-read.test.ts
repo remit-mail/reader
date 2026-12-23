@@ -7,7 +7,12 @@ import {
 	type StorageService,
 } from "@remit/storage-service";
 import { BodySyncService } from "./body-sync.js";
-import { resolveBodyReadMiss } from "./message-read.js";
+import {
+	MAX_DESCRIBED_BODY_BYTES,
+	materializeBodyParts,
+	readMessageBody,
+	resolveBodyReadMiss,
+} from "./message-read.js";
 import { SyncWarningService } from "./sync-warning.js";
 import { eml, FakeImapServer } from "./test-helpers/fake-imap.js";
 import {
@@ -49,17 +54,9 @@ beforeEach(async () => {
 
 afterEach(() => store.close());
 
-const syncedBody = async (): Promise<{
-	messageId: string;
-	partPath: string;
-}> => {
-	const messageId = await arriveAt(
-		store,
-		imap,
-		account,
-		inbox,
-		eml({ Subject: "read miss" }),
-	);
+/** A message whose raw body is stored and whose parts are still deferred. */
+const deferredBody = async (raw: Buffer): Promise<string> => {
+	const messageId = await arriveAt(store, imap, account, inbox, raw);
 	await bodySync.syncBodies(
 		[messageId],
 		account.accountId,
@@ -74,6 +71,14 @@ const syncedBody = async (): Promise<{
 		async () => imap.connection(),
 		{ force: false, concurrency: 1, bytesInFlight: 1024 * 1024 },
 	);
+	return messageId;
+};
+
+const syncedBody = async (): Promise<{
+	messageId: string;
+	partPath: string;
+}> => {
+	const messageId = await deferredBody(eml({ Subject: "read miss" }));
 	const { bodyStorageKey } = await store.message.get(messageId);
 	assert.ok(bodyStorageKey);
 	await bodySync.ensureBodyPartsStored(
@@ -192,5 +197,94 @@ describe("a content read that found no object", () => {
 		);
 		assert.ok(leaf);
 		assert.equal(await miss(messageId, leaf.partPath), "Pending");
+	});
+});
+
+describe("the text a description carries", () => {
+	const describeBody = async (messageId: string) => {
+		const cued: unknown[] = [];
+		const message = await store.message.get(messageId);
+		const ids = {
+			accountConfigId: account.accountConfigId,
+			accountId: account.accountId,
+			messageId,
+		};
+		const { ready } = await materializeBodyParts(bodySync, {
+			...ids,
+			mailboxId: message.mailboxId,
+			uid: message.uid,
+			bodyStorageKey: message.bodyStorageKey,
+			cue: {
+				requestBodySync: async (input) => {
+					cued.push(input);
+				},
+			},
+			logger: silentLog,
+		});
+		const parts = await store.envelope.listBodyParts(messageId);
+		return {
+			body: await readMessageBody(storage, { ...ids, ready }, parts),
+			cued,
+		};
+	};
+
+	const html = (text: string) =>
+		eml({ "Content-Type": "text/html; charset=utf-8" }, text);
+
+	it("is there on the first open, also for two descriptions at once", async () => {
+		const messageId = await deferredBody(html("<p>h\u00e9 \u{1F600}</p>"));
+		const [leaf] = await store.envelope.listBodyParts(messageId);
+		assert.equal(await partExists(messageId, leaf.partPath), false);
+
+		const both = await Promise.all([
+			describeBody(messageId),
+			describeBody(messageId),
+		]);
+
+		for (const { body } of both) {
+			assert.equal(body?.state, "Ready");
+			assert.match(body.content, /<p>h\u00e9 \u{1F600}<\/p>/u);
+		}
+	});
+
+	it("is pending, with nothing asked for, when the body has not landed", async () => {
+		const messageId = await arriveAt(store, imap, account, inbox, html("x"));
+
+		const { body, cued } = await describeBody(messageId);
+
+		assert.equal(body?.state, "Pending");
+		assert.deepEqual(cued, []);
+	});
+
+	it("is withheld when the stored body went missing, though its part is there", async () => {
+		const { messageId, partPath } = await syncedBody();
+		const { bodyStorageKey } = await store.message.get(messageId);
+		assert.ok(bodyStorageKey);
+		await storage.delete(bodyStorageKey);
+		await deletePart(messageId, MATERIALIZED_SENTINEL_PART_PATH);
+
+		const { body, cued } = await describeBody(messageId);
+
+		assert.deepEqual(body, { state: "Pending", partPath });
+		assert.equal(cued.length, 1);
+	});
+
+	it("is none for a mail with only an attachment", async () => {
+		const messageId = await deferredBody(
+			eml({
+				"Content-Type": "application/pdf",
+				"Content-Disposition": 'attachment; filename="a.pdf"',
+			}),
+		);
+
+		assert.deepEqual((await describeBody(messageId)).body, { state: "None" });
+	});
+
+	it("is left out when the stored text is over the limit", async () => {
+		const messageId = await deferredBody(
+			html("a".repeat(MAX_DESCRIBED_BODY_BYTES + 1)),
+		);
+
+		assert.equal((await describeBody(messageId)).body, undefined);
 	});
 });

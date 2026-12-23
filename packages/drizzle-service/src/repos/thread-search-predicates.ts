@@ -1,4 +1,4 @@
-import { and, or, type SQL } from "drizzle-orm";
+import { and, or, type SQL, sql } from "drizzle-orm";
 import { threadMessageSearchTable as fts } from "../search/thread-message-search.js";
 import { containsFolded } from "./contains-folded.js";
 
@@ -42,24 +42,35 @@ const isAscii = (term: string): boolean =>
  */
 export const isNarrowableTerm = (term: string): boolean => isAscii(term);
 
+// The terms travel in one parameter, however many a search holds: a statement
+// on Cloudflare binds 100.
+const containsEach = (
+	columns: readonly TextColumn[],
+	terms: readonly string[],
+): SQL =>
+	sql`not exists (select 1 from json_each(${JSON.stringify(terms)}) term where not (${or(
+		...columns.map((column) => containsFolded(fts[column], sql`term.value`)),
+	)}))`;
+
 /** Every term in at least one of its columns; undefined without a term. */
 export const textCondition = (
-	terms: readonly { columns: readonly TextColumn[]; term: string }[],
+	searches: readonly {
+		columns: readonly TextColumn[];
+		terms: readonly string[];
+	}[],
 ): TextCondition | undefined => {
-	if (terms.length === 0) return undefined;
+	if (searches.every(({ terms }) => terms.length === 0)) return undefined;
 	return {
-		words: terms
-			.filter(({ term }) => hasWord(term))
-			.map(
-				({ columns, term }) =>
-					`{${columns.join(" ")}} : ${ftsPrefixPhrase(term)}`,
-			),
+		words: searches.flatMap(({ columns, terms }) =>
+			terms
+				.filter(hasWord)
+				.map((term) => `{${columns.join(" ")}} : ${ftsPrefixPhrase(term)}`),
+		),
 		scan: and(
-			...terms
-				.filter(({ term }) => !hasWord(term))
-				.map(({ columns, term }) =>
-					or(...columns.map((column) => containsFolded(fts[column], term))),
-				),
+			...searches.map(({ columns, terms }) => {
+				const symbols = terms.filter((term) => !hasWord(term));
+				return symbols.length > 0 ? containsEach(columns, symbols) : undefined;
+			}),
 		),
 	};
 };

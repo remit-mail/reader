@@ -1,3 +1,4 @@
+import { constants } from "node:buffer";
 import { createHash } from "node:crypto";
 import { Readable } from "node:stream";
 import { ContentEncoding, StorageType } from "@remit/domain-enums";
@@ -120,6 +121,12 @@ export interface StoreParsedBodyParams {
 	parsed: ParsedBody;
 }
 
+/** A body part read with a limit on how many bytes the caller takes. */
+export type BodyPartWithin =
+	| { state: "Stored"; content: Buffer }
+	| { state: "Missing" }
+	| { state: "TooLarge" };
+
 export interface StorageService {
 	/** Store a message body (raw RFC822 content) */
 	storeMessageBody(params: StoreMessageBodyParams): Promise<StorageReference>;
@@ -150,6 +157,19 @@ export interface StorageService {
 		messageId: string,
 		partPath: string,
 	): Promise<Buffer | null>;
+
+	/**
+	 * `retrieveBodyPart` for a caller that takes at most `maxBytes` of content. A
+	 * larger part is refused before it is read past the limit, or while it
+	 * inflates, so its whole content is never held in memory.
+	 */
+	retrieveBodyPartWithin(
+		accountConfigId: string,
+		accountId: string,
+		messageId: string,
+		partPath: string,
+		maxBytes: number,
+	): Promise<BodyPartWithin>;
 
 	/**
 	 * Store a file attached to a draft outbox message, uncompressed: the size on
@@ -510,6 +530,28 @@ export const isStorageNotFoundError = (error: unknown): boolean => {
 	return false;
 };
 
+/**
+ * `retrieveBodyPart` on top of a backend's limited read. The limit is the most a
+ * Buffer can hold, so no stored part is refused.
+ */
+export const wholeBodyPart =
+	(
+		within: StorageService["retrieveBodyPartWithin"],
+	): StorageService["retrieveBodyPart"] =>
+	async (accountConfigId, accountId, messageId, partPath) => {
+		const part = await within(
+			accountConfigId,
+			accountId,
+			messageId,
+			partPath,
+			constants.MAX_LENGTH,
+		);
+		if (part.state === "TooLarge") {
+			throw new Error(`Body part ${partPath} does not fit a Buffer`);
+		}
+		return part.state === "Stored" ? part.content : null;
+	};
+
 const MOCK_ROOT = "s3://mock/";
 
 export const createMockStorageService = (): StorageService => {
@@ -680,15 +722,14 @@ export const createMockStorageService = (): StorageService => {
 		return JSON.parse(content.toString("utf8")) as ParsedBody;
 	};
 
-	const retrieveBodyPart: StorageService["retrieveBodyPart"] = async (
-		accountConfigId,
-		accountId,
-		messageId,
-		partPath,
-	) => {
-		const uri = `${MOCK_ROOT}${buildBodyPartKey(accountConfigId, accountId, messageId, partPath)}`;
-		return storage.get(uri) ?? null;
-	};
+	const retrieveBodyPartWithin: StorageService["retrieveBodyPartWithin"] =
+		async (accountConfigId, accountId, messageId, partPath, maxBytes) => {
+			const uri = `${MOCK_ROOT}${buildBodyPartKey(accountConfigId, accountId, messageId, partPath)}`;
+			const content = storage.get(uri);
+			if (!content) return { state: "Missing" };
+			if (content.byteLength > maxBytes) return { state: "TooLarge" };
+			return { state: "Stored", content };
+		};
 
 	const retrieveMessageBody: StorageService["retrieveMessageBody"] = async (
 		accountConfigId,
@@ -721,7 +762,8 @@ export const createMockStorageService = (): StorageService => {
 		storeMessageBody,
 		storeBodyPart,
 		bodyPartExists,
-		retrieveBodyPart,
+		retrieveBodyPart: wholeBodyPart(retrieveBodyPartWithin),
+		retrieveBodyPartWithin,
 		storeOutboxAttachment,
 		listOutboxAttachments,
 		listOutboxDraftsWithAttachments,
