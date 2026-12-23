@@ -12,6 +12,7 @@ import {
 	seedMailbox,
 	storeBody,
 } from "@remit/mailbox-service/test-helpers/test-store";
+import { buildMessageBodyKey } from "@remit/storage-service";
 import { testApiConfig } from "../config/test-config.js";
 import { serveApi } from "../serve.js";
 import { createRemitClient } from "../service/create-remit-client.js";
@@ -96,6 +97,8 @@ const htmlMailIn = async (t: TestContext) => {
 	);
 	return {
 		store,
+		storage,
+		queue,
 		account,
 		folders,
 		messageId,
@@ -174,6 +177,32 @@ describe("GET /messages/{messageId}/text", () => {
 		const answer = await call("GET", `${messageId}/text`);
 
 		assert.equal(answer.status, 409);
-		assert.equal(answer.body.code, "message_body_pending");
+		assert.equal(answer.body.code, "message_text_pending");
+	});
+
+	it("fetches a stored mail that went missing again, until the worker has given up on it", async (t) => {
+		const { storage, queue, account, messageId, call, land } =
+			await htmlMailIn(t);
+		const { accountConfigId, accountId } = account;
+		await land();
+		await storage.deleteKeys([
+			buildMessageBodyKey(accountConfigId, accountId, messageId),
+		]);
+
+		const pending = await call("GET", `${messageId}/text`);
+		assert.equal(pending.status, 409);
+		assert.equal(pending.body.code, "message_text_pending");
+		assert.equal(queue.sent.length, 1);
+
+		await storage.storeBodyPart({
+			accountConfigId,
+			accountId,
+			messageId,
+			partPath: ".sync-failed",
+			content: Buffer.from("{}"),
+			contentType: "application/json",
+		});
+		assert.equal((await call("GET", `${messageId}/text`)).status, 422);
+		assert.equal(queue.sent.length, 1);
 	});
 });

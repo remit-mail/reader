@@ -7,8 +7,9 @@ import type {
 	UpdateMessageLabelsInput,
 } from "@remit/api-openapi-types";
 import {
-	MessageBodyPendingError,
 	MessagePlacementUnsettledError,
+	MessageTextPendingError,
+	NotFoundError,
 	UnrecoverableBodyError,
 } from "@remit/data-ports/errors";
 import type { StarColor } from "@remit/domain-enums";
@@ -151,16 +152,21 @@ export const getMessageTextFor = async (
 		accountConfigId,
 		messageId,
 	);
-	if (
-		!(await client.message.get(messageId)).bodyStorageKey &&
-		(await isMessageBodySyncBroken(
-			client.storage,
-			accountConfigId,
-			accountId,
-			messageId,
-		))
-	) {
-		throw new UnrecoverableBodyError(UNREADABLE_BODY);
+	// The worker marks a body it gave up on. Asking for it again cannot help.
+	const refuseGivenUp = async (): Promise<void> => {
+		if (
+			await isMessageBodySyncBroken(
+				client.storage,
+				accountConfigId,
+				accountId,
+				messageId,
+			)
+		) {
+			throw new UnrecoverableBodyError(UNREADABLE_BODY);
+		}
+	};
+	if (!(await client.message.get(messageId)).bodyStorageKey) {
+		await refuseGivenUp();
 	}
 	const message = await withStoredBody(
 		client,
@@ -173,11 +179,16 @@ export const getMessageTextFor = async (
 		mailboxId: message.mailboxId,
 		uid: message.uid,
 		bodyStorageKey: message.bodyStorageKey,
-		cue: client.bodySyncQueue,
+		cue: {
+			requestBodySync: async (input) => {
+				await refuseGivenUp();
+				await client.bodySyncQueue.requestBodySync(input);
+			},
+		},
 		logger,
 	});
 	if (!message.bodyStorageKey || !ready) {
-		throw new MessageBodyPendingError(messageId);
+		throw new MessageTextPendingError(messageId);
 	}
 	const read = await readMessageText(
 		client.storage,
@@ -190,7 +201,10 @@ export const getMessageTextFor = async (
 			partPath: read.partPath,
 		});
 		if (miss === "Broken") throw new UnrecoverableBodyError(UNREADABLE_BODY);
-		throw new MessageBodyPendingError(messageId);
+		if (miss === "NotFound") {
+			throw new NotFoundError(`Message not found: ${messageId}`);
+		}
+		throw new MessageTextPendingError(messageId);
 	}
 	const linkTo = await messageLinker(
 		client,

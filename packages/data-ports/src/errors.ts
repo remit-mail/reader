@@ -135,13 +135,13 @@ export class MessagePlacementUnsettledError extends ConflictError {
  * The message is there, but its body is not stored yet: its folder is being
  * read again, or the body is on the queue. The same request succeeds later.
  */
-export class MessageBodyPendingError extends ConflictError {
-	override name = "MessageBodyPendingError";
+export class MessageTextPendingError extends ConflictError {
+	override name = "MessageTextPendingError";
 
 	constructor(messageId: string) {
 		super("The text of this message is not here yet. Try again in a moment.");
 		this.publicApiError = {
-			code: "message_body_pending",
+			code: "message_text_pending",
 			details: { messageId },
 		};
 	}
