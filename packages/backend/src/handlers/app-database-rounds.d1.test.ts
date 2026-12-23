@@ -185,15 +185,16 @@ describe("what a request asks the app database, on D1", () => {
 	});
 
 	test(
-		"a folder and a conversation ask two questions together",
+		"a folder and a conversation ask three questions together",
 		LIMIT,
 		async () => {
 			for (const path of [
 				`/mailboxes/${mailboxId}/threads`,
 				`/threads/${threadId}/messages`,
 			]) {
-				assert.deepEqual(await asked(2, () => get(reader, path)), [
+				assert.deepEqual(await asked(3, () => get(reader, path)), [
 					"account",
+					"account_setting",
 					"label",
 				]);
 			}

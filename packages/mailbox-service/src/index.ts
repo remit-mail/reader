@@ -173,6 +173,7 @@ export {
 } from "./heuristics/classifyPlacement.js";
 export { SOCIAL_DOMAINS } from "./heuristics/socialDomains.js";
 export { TRANSACTIONAL_DOMAINS } from "./heuristics/transactionalDomains.js";
+export { htmlToText } from "./html-text.js";
 // IMAP connection (ImapFlow-based)
 export { ImapFlowConnection } from "./imapflow-connection.js";
 export {
@@ -266,6 +267,7 @@ export {
 	type MessageMoveLogger,
 	type MessageMoveQueueEvent,
 	MessageMoveService,
+	type MovedMessage,
 	type MoveMessagesOutcome,
 	type MoveOptions,
 	NoTrashMailboxError,
