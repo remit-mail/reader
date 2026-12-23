@@ -89,7 +89,8 @@ export const formatResponse = (
 	body: Record<string, unknown>,
 	statusCode = 200,
 ): APIGatewayProxyResult => {
-	if (body.statusCode && typeof body.statusCode === "number") {
+	const isEnvelope = typeof body.statusCode === "number";
+	if (typeof body.statusCode === "number") {
 		statusCode = body.statusCode;
 	}
 
@@ -102,7 +103,9 @@ export const formatResponse = (
 		};
 	}
 
-	if ("body" in body && body.body && typeof body.body === "object") {
+	// Only an answer that names its status wraps its body. A plain resource may
+	// have a field called `body` of its own, as a message description does.
+	if (isEnvelope && body.body && typeof body.body === "object") {
 		body = body.body as Record<string, unknown>;
 	}
 

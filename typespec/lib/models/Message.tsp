@@ -448,7 +448,7 @@ model EnvelopeResponse {
   senderTrust: SenderTrust;
 }
 
-@doc("Complete message description including all related data. Body content is delivered via the per-part `BodyPartResponse.contentUrl` (CloudFront, JWT-authorized at the edge); the legacy `bodyText`/`bodyHtml` fields were removed once content delivery cut over end-to-end (#224).")
+@doc("Complete message description including all related data. `body` carries the text to show; the bytes of every part are at its `BodyPartResponse.contentUrl`.")
 model DescribeMessageResponse {
   @doc("Core message metadata")
   message: MessageSummaryResponse;
@@ -461,6 +461,9 @@ model DescribeMessageResponse {
 
   @doc("Body structure. Each part exposes `contentUrl` for fetching its bytes.")
   bodyParts: BodyPartResponse[];
+
+  @doc("The text to show, so opening a message needs no second request. Absent when the mail server reports the part as larger than 1 MiB, and in an answer a device stored before this field existed: read the part's `contentUrl` instead.")
+  body?: MessageBody;
 
   @doc("Message references (In-Reply-To and References headers)")
   references: MessageReferenceResponse[];

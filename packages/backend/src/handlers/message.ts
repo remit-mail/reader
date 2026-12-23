@@ -51,6 +51,7 @@ import {
 	updateMessageFlagsFor,
 	updateMessageLabelsFor,
 } from "../service/message-action-operations.js";
+import { readMessageBody } from "../service/message-body.js";
 import type { QueueName } from "../service/queues.js";
 import { unwrap } from "../service/refusal.js";
 import type {
@@ -314,11 +315,7 @@ export const MessageOperations = {
 
 		// Trigger an IMAP backfill when the body has never been stored. The
 		// fetcher writes the raw .eml + parsed.json.gz cache + per-part rows
-		// as a side-effect; the SPA then renders body content via each
-		// BodyPartResponse.contentUrl (CloudFront-fronted, JWT-authorized at
-		// the edge). The handler no longer returns body text/html — that
-		// payload moved to per-part fetches once content delivery cut over
-		// (#224 PR 3/3). When bodyStorageKey is already set we skip IMAP
+		// as a side-effect. When bodyStorageKey is already set we skip IMAP
 		// entirely; the worker has already populated parts.
 		let bodyPartRows = description.bodyPart;
 		let bodyStorageKey = message.bodyStorageKey;
@@ -428,16 +425,30 @@ export const MessageOperations = {
 		// A missing body object re-arms the SYNC_MESSAGE_BODY cue (so the worker
 		// (re)stores it) and leaves the contentUrls to surface a retryable 202 on
 		// the content route; any other error is rethrown and 500s loudly.
-		await materializeBodyParts(client.bodySync, {
-			accountConfigId,
-			accountId,
-			mailboxId: message.mailboxId,
-			messageId,
-			uid: message.uid,
-			bodyStorageKey,
-			cue: client.bodySyncQueue,
-			logger,
-		});
+		//
+		// The text is read beside that check, so an email that was opened before
+		// does not wait for one and then the other. When this request stored the
+		// parts itself, that read came too early and is done again.
+		const readBody = () =>
+			readMessageBody(
+				client.storage,
+				{ accountConfigId, accountId, messageId },
+				bodyPartRows,
+			);
+		const [{ stored }, storedBody] = await Promise.all([
+			materializeBodyParts(client.bodySync, {
+				accountConfigId,
+				accountId,
+				mailboxId: message.mailboxId,
+				messageId,
+				uid: message.uid,
+				bodyStorageKey,
+				cue: client.bodySyncQueue,
+				logger,
+			}),
+			readBody(),
+		]);
+		const body = stored > 0 ? await readBody() : storedBody;
 
 		const bodyParts = buildBodyPartResponses(bodyPartRows, {
 			contentDeliveryDomain: ctx.config.contentDeliveryDomain,
@@ -458,6 +469,7 @@ export const MessageOperations = {
 			envelope: envelopeResponse,
 			flags,
 			bodyParts,
+			...(body ? { body } : {}),
 			references,
 		};
 	},

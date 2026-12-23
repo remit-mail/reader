@@ -23,7 +23,7 @@ export interface BodyPartMaterializer {
 		accountId: string,
 		messageId: string,
 		bodyStorageKey: string,
-	): Promise<unknown>;
+	): Promise<{ stored: number }>;
 }
 
 export interface MaterializeLogger {
@@ -47,6 +47,8 @@ export interface BodySyncCue {
 export interface MaterializeResult {
 	/** `false` when the body object was missing — the caller must not serve the body. */
 	ready: boolean;
+	/** How many parts this call stored: 0 when they were all there already. */
+	stored: number;
 }
 
 /**
@@ -77,16 +79,16 @@ export const materializeBodyParts = async (
 	},
 ): Promise<MaterializeResult> => {
 	const { accountConfigId, accountId, mailboxId, messageId, uid } = args;
-	if (!args.bodyStorageKey) return { ready: true };
+	if (!args.bodyStorageKey) return { ready: true, stored: 0 };
 
 	try {
-		await materializer.ensureBodyPartsStored(
+		const { stored } = await materializer.ensureBodyPartsStored(
 			accountConfigId,
 			accountId,
 			messageId,
 			args.bodyStorageKey,
 		);
-		return { ready: true };
+		return { ready: true, stored };
 	} catch (error: unknown) {
 		if (!isStorageNotFoundError(error)) throw error;
 
@@ -95,7 +97,7 @@ export const materializeBodyParts = async (
 			"Body object missing on read; re-arming body-sync cue and signalling retry",
 		);
 		await args.cue.requestBodySync({ accountId, mailboxId, messageId, uid });
-		return { ready: false };
+		return { ready: false, stored: 0 };
 	}
 };
 
