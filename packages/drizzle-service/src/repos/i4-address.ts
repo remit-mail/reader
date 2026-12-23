@@ -28,7 +28,6 @@ import { NotFoundError } from "../error.js";
 import { envelopeAddressId } from "../id.js";
 import { resultList } from "../pagination.js";
 import {
-	type BoundSql,
 	JUNK_ONLY_FLAG,
 	restoreSql,
 	withholdSql,
@@ -226,6 +225,20 @@ const boundToDrizzle = (query: string, params: readonly unknown[]): SQL => {
 		);
 };
 
+/**
+ * The account's addresses with these ids. The unary plus leaves `address_id` as
+ * the only column SQLite can use an index on. Given the choice it takes an
+ * index that starts at the account, and reads the whole address book.
+ */
+const addressesById = (
+	accountConfigId: string,
+	addressIds: readonly string[],
+): SQL | undefined =>
+	and(
+		sql`+${addressTable.accountConfigId} = ${accountConfigId}`,
+		inList(addressTable.addressId, addressIds),
+	);
+
 export class AddressRepo implements IAddressRepository {
 	constructor(private db: DB) {}
 
@@ -369,16 +382,10 @@ export class AddressRepo implements IAddressRepository {
 		messageId: string,
 		roles: JunkRoleMailboxes,
 	): Promise<void> {
-		const scope: BoundSql = {
-			sql: ` AND address.address_id IN (
-			SELECT address_id FROM envelope_address WHERE message_id = ?
-		)`,
-			params: [messageId],
-		};
 		const now = Date.now();
-		const withhold = withholdSql(roles, now, JUNK_MOVE, scope);
+		const withhold = withholdSql(roles, now, JUNK_MOVE, messageId);
 		await this.db.run(boundToDrizzle(withhold.sql, withhold.params));
-		const restore = restoreSql(roles, now, scope);
+		const restore = restoreSql(roles, now, messageId);
 		await this.db.run(boundToDrizzle(restore.sql, restore.params));
 	}
 
@@ -399,12 +406,7 @@ export class AddressRepo implements IAddressRepository {
 			const rows = await this.db
 				.select()
 				.from(addressTable)
-				.where(
-					and(
-						eq(addressTable.accountConfigId, accountConfigId),
-						inList(addressTable.addressId, addressId),
-					),
-				);
+				.where(addressesById(accountConfigId, addressId));
 			return rows.map(rowToAddress);
 		}
 		const [row] = await this.db
@@ -663,12 +665,7 @@ export class AddressRepo implements IAddressRepository {
 		if (addressIds.length === 0) return;
 		await this.db
 			.delete(addressTable)
-			.where(
-				and(
-					eq(addressTable.accountConfigId, accountConfigId),
-					inList(addressTable.addressId, addressIds),
-				),
-			);
+			.where(addressesById(accountConfigId, addressIds));
 	}
 
 	async listSuggestedVips(input: {

@@ -4,14 +4,14 @@ import type { SqliteConnection } from "./sqlite.js";
 
 let captured: string[] | null = null;
 
-/** The drizzle logger a test handle carries so `selectsIssuedDuring` sees its statements. */
+/** The drizzle logger a test handle carries so `statementsIssuedDuring` sees its statements. */
 export const statementLog: Logger = {
 	logQuery: (query) => {
 		captured?.push(query);
 	},
 };
 
-export const selectsIssuedDuring = async (
+export const statementsIssuedDuring = async (
 	run: () => Promise<unknown>,
 ): Promise<string[]> => {
 	const issued: string[] = [];
@@ -21,6 +21,13 @@ export const selectsIssuedDuring = async (
 	} finally {
 		captured = null;
 	}
+	return issued;
+};
+
+export const selectsIssuedDuring = async (
+	run: () => Promise<unknown>,
+): Promise<string[]> => {
+	const issued = await statementsIssuedDuring(run);
 	const selects = issued.filter((source) => /^\s*select/i.test(source));
 	assert.ok(selects.length > 0, "the repo issued a select");
 	return selects;

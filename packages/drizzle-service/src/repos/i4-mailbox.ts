@@ -211,7 +211,9 @@ export class MailboxRepo implements IMailboxRepository {
 				.from(mailboxTable)
 				.where(
 					and(
-						eq(mailboxTable.accountId, accountId),
+						// The unary plus leaves `mailbox_id` as the only column SQLite can
+						// use an index on. Without it every folder of the account is read.
+						sql`+${mailboxTable.accountId} = ${accountId}`,
 						inList(mailboxTable.mailboxId, mailboxId),
 					),
 				);
