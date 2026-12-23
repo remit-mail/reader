@@ -3,7 +3,7 @@ const ADDRESS_BYTES = 200;
 /** How much of the addresses of one mail is read: about 2,000 plain ones. */
 export const MAIL_ADDRESS_BYTES = 512 * 1024;
 /** How much is read for all the mails of one answer, before each keeps only a few. */
-export const ANSWER_ADDRESS_BYTES = 20 * 1024 * 1024;
+export const ANSWER_ADDRESS_BYTES = 10 * 1024 * 1024;
 /** How much each mail keeps after that: more than one address can take. */
 const FEW_ADDRESSES_BYTES = 32 * 1024;
 /** How long one part of an address may be: its name, its mailbox or its host. */
