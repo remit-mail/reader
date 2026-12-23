@@ -4,3 +4,4 @@ export {
 	type TranslatedPart,
 	toICalendar,
 } from "./translate.js";
+export { googleCalendarWriter } from "./write.js";

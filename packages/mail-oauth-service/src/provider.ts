@@ -169,5 +169,6 @@ export type RemoteWriteResult =
 	| { kind: "Written"; part: RemotePart }
 	| { kind: "AlreadyThere" }
 	| { kind: "Stale" }
+	/** The part isn't there any more. A delete that lands gives this too. */
 	| { kind: "Gone" }
 	| { kind: "Refused"; reason: string };
