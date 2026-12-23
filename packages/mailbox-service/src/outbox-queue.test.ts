@@ -11,21 +11,31 @@
  */
 
 import assert from "node:assert/strict";
-import { describe, it } from "node:test";
+import { afterEach, beforeEach, describe, it } from "node:test";
 import type {
+	AccountItem,
 	IAccountRepository,
 	IOutboxMessageRepository,
 	OutboxAttachmentItem,
 	OutboxMessageItem,
 } from "@remit/data-ports";
-import { BadRequestError, MailSyncOffError } from "@remit/data-ports/errors";
+import {
+	BadRequestError,
+	ForwardOriginalMissingError,
+	MailSyncOffError,
+} from "@remit/data-ports/errors";
 import {
 	type RecordingQueue,
 	recordingQueue,
 } from "@remit/data-ports/recording-queue";
 import { OutboxMessageStatus } from "@remit/domain-enums";
-import type { OutboxAttachmentService } from "./outbox-attachment.js";
+import { OutboxAttachmentService } from "./outbox-attachment.js";
 import { OutboxQueueService } from "./outbox-queue.js";
+import {
+	openStore,
+	type Store,
+	seedAccount,
+} from "./test-helpers/test-store.js";
 
 const ACCOUNT_CONFIG_ID = "cfg-1";
 const ACCOUNT_ID = "acc-1";
@@ -58,10 +68,8 @@ interface Harness {
 const createHarness = (
 	stored: OutboxMessageItem,
 	attachments: OutboxAttachmentItem[] = [],
-	lateAttachments: OutboxAttachmentItem[] = [],
 	syncedServices: string[] = ["Mail"],
 ): Harness => {
-	let unfinishedChecks = 0;
 	const harness: Harness = {
 		service: undefined as unknown as OutboxQueueService,
 		queue: recordingQueue(),
@@ -75,10 +83,9 @@ const createHarness = (
 			harness.created += 1;
 			return draft(input as Partial<OutboxMessageItem>);
 		},
-		updateIfStatus: async (
+		updateIfUnchanged: async (
 			_configId: string,
-			_id: string,
-			_expected: OutboxMessageItem["status"],
+			_read: OutboxMessageItem,
 			input: { status?: OutboxMessageItem["status"] },
 		) => {
 			if (input.status) harness.statusWrites.push(input.status);
@@ -89,11 +96,8 @@ const createHarness = (
 	harness.service = new OutboxQueueService({
 		outboxMessageService,
 		outboxAttachmentService: {
-			unfinishedUpload: async () => {
-				unfinishedChecks += 1;
-				const held = unfinishedChecks === 1 ? attachments : lateAttachments;
-				return held.find((item) => item.state !== "Stored");
-			},
+			unfinishedUpload: async () =>
+				attachments.find((item) => item.state !== "Stored"),
 		} as unknown as OutboxAttachmentService,
 		outboxSchedulingPartService: { find: async () => null },
 		accountService: {
@@ -103,21 +107,6 @@ const createHarness = (
 	});
 
 	return harness;
-};
-
-const pendingFile: OutboxAttachmentItem = {
-	outboxAttachmentId: "att-late",
-	outboxMessageId: OUTBOX_MESSAGE_ID,
-	accountId: ACCOUNT_ID,
-	accountConfigId: ACCOUNT_CONFIG_ID,
-	filename: "report.pdf",
-	contentType: "application/pdf",
-	sizeBytes: 10,
-	state: "Pending",
-	storageKey: "k",
-	reservationExpiresAt: Number.MAX_SAFE_INTEGER,
-	createdAt: 0,
-	updatedAt: 0,
 };
 
 const sendInput = (overrides: Record<string, unknown>) => ({
@@ -144,25 +133,6 @@ describe("OutboxQueueService and a message with nowhere to go", () => {
 		);
 
 		assert.deepEqual(harness.statusWrites, [], "it stayed a draft");
-		assert.deepEqual(harness.queue.sent, [], "nothing reached the SMTP queue");
-	});
-
-	it("puts the draft back when a reservation lands between the check and the queue", async () => {
-		const harness = createHarness(draft({}), [], [pendingFile]);
-
-		await assert.rejects(
-			() => harness.service.send(ACCOUNT_CONFIG_ID, OUTBOX_MESSAGE_ID),
-			(error: unknown) => {
-				assert.ok(error instanceof BadRequestError);
-				assert.match(error.message, /"report\.pdf" has not finished uploading/);
-				return true;
-			},
-		);
-
-		assert.deepEqual(harness.statusWrites, [
-			OutboxMessageStatus.queued,
-			OutboxMessageStatus.draft,
-		]);
 		assert.deepEqual(harness.queue.sent, [], "nothing reached the SMTP queue");
 	});
 
@@ -246,7 +216,7 @@ describe("OutboxQueueService and an account with mail off", () => {
 	};
 
 	it("refuses to queue a stored draft and leaves it a draft", async () => {
-		const harness = createHarness(draft({}), [], [], ["Calendar"]);
+		const harness = createHarness(draft({}), [], ["Calendar"]);
 
 		await assert.rejects(
 			() => harness.service.send(ACCOUNT_CONFIG_ID, OUTBOX_MESSAGE_ID),
@@ -258,7 +228,7 @@ describe("OutboxQueueService and an account with mail off", () => {
 	});
 
 	it("refuses a send-immediately create before writing a row", async () => {
-		const harness = createHarness(draft({}), [], [], ["Calendar"]);
+		const harness = createHarness(draft({}), [], ["Calendar"]);
 
 		await assert.rejects(
 			() =>
@@ -273,11 +243,144 @@ describe("OutboxQueueService and an account with mail off", () => {
 	});
 
 	it("sends from an account syncing mail and calendar", async () => {
-		const harness = createHarness(draft({}), [], [], ["Mail", "Calendar"]);
+		const harness = createHarness(draft({}), [], ["Mail", "Calendar"]);
 
 		await harness.service.send(ACCOUNT_CONFIG_ID, OUTBOX_MESSAGE_ID);
 
 		assert.equal(harness.queue.sent.length, 1);
+	});
+});
+
+describe("OutboxQueueService and a forward without its original", () => {
+	const missingOriginalId = "msg-original";
+	let store: Store;
+	let account: AccountItem;
+	let queue: RecordingQueue;
+	let service: OutboxQueueService;
+
+	beforeEach(async () => {
+		store = await openStore();
+		account = await seedAccount(store);
+		queue = recordingQueue();
+		service = new OutboxQueueService({
+			outboxMessageService: store.outboxMessage,
+			outboxAttachmentService: new OutboxAttachmentService({
+				outboxMessageService: store.outboxMessage,
+				outboxAttachmentService: store.outboxAttachment,
+				storage: store.storage(),
+			}),
+			outboxSchedulingPartService: store.outboxSchedulingPart,
+			accountService: store.account,
+			queue,
+		});
+	});
+
+	afterEach(() => store.close());
+
+	const forward = () => ({
+		accountId: account.accountId,
+		accountConfigId: account.accountConfigId,
+		fromAddress: "me@example.com",
+		toAddresses: ["them@example.com"],
+		missingOriginalId,
+	});
+	const savedForward = async () =>
+		(await service.createDraft(forward())).outboxMessageId;
+	const send = (id: string, withoutOriginal?: boolean) =>
+		service.send(account.accountConfigId, id, "Send", withoutOriginal);
+	const assertStored = async (
+		id: string,
+		status: OutboxMessageItem["status"],
+	) => {
+		const row = await store.outboxMessage.get(account.accountConfigId, id);
+		assert.equal(row.status, status);
+		assert.equal(row.missingOriginalId, missingOriginalId);
+	};
+	const failedForward = async () => {
+		const id = await savedForward();
+		queue.answer(async () => {
+			throw new Error("SQS unavailable");
+		});
+		await assert.rejects(send(id, true), /SQS unavailable/);
+		await assertStored(id, OutboxMessageStatus.failed);
+		queue.answer(async () => ({}));
+		queue.sent.length = 0;
+		return id;
+	};
+
+	const refusesWithTheOriginal = (error: unknown): boolean => {
+		assert.ok(error instanceof ForwardOriginalMissingError);
+		assert.equal(error.statusCode, 400);
+		assert.deepEqual(error.publicApiError, {
+			code: "forward_original_missing",
+			details: { messageId: missingOriginalId },
+		});
+		return true;
+	};
+
+	it("refuses to queue the draft and leaves it a draft", async () => {
+		const id = await savedForward();
+
+		await assert.rejects(send(id), refusesWithTheOriginal);
+
+		await assertStored(id, OutboxMessageStatus.draft);
+		assert.deepEqual(queue.sent, []);
+	});
+
+	it("queues it when the send says so, and keeps the field", async () => {
+		const id = await savedForward();
+
+		await send(id, true);
+
+		await assertStored(id, OutboxMessageStatus.queued);
+		assert.equal(queue.sent.length, 1);
+	});
+
+	it("queues a failed one again without asking", async () => {
+		const id = await failedForward();
+
+		await send(id);
+
+		await assertStored(id, OutboxMessageStatus.queued);
+		assert.equal(queue.sent.length, 1);
+	});
+
+	it("asks again once a failed one is edited", async () => {
+		const id = await failedForward();
+		await service.updateDraft(account.accountConfigId, id, {
+			textBody: "FYI",
+		});
+
+		await assert.rejects(send(id), refusesWithTheOriginal);
+
+		await assertStored(id, OutboxMessageStatus.draft);
+		assert.deepEqual(queue.sent, []);
+	});
+
+	it("still refuses it after a change of account", async () => {
+		const { outboxMessageId: id } = await service.updateDraft(
+			account.accountConfigId,
+			await savedForward(),
+			{ sender: { accountId: "acc-other", fromAddress: "other@example.com" } },
+		);
+
+		await assert.rejects(send(id), refusesWithTheOriginal);
+
+		await assertStored(id, OutboxMessageStatus.draft);
+		assert.deepEqual(queue.sent, []);
+	});
+
+	it("refuses a send-immediately create and leaves no row", async () => {
+		await assert.rejects(
+			service.createAndSend(forward()),
+			refusesWithTheOriginal,
+		);
+
+		const { items } = await store.outboxMessage.listByAccount(
+			account.accountId,
+		);
+		assert.deepEqual(items, []);
+		assert.deepEqual(queue.sent, []);
 	});
 });
 

@@ -4,6 +4,7 @@ import type {
 	IMessageFlagRepository,
 	IMessageLabelRepository,
 	IMessageRepository,
+	IThreadMessageRepository,
 	MessageItem,
 	MessageSpamVerdict,
 	RescanFailureItem,
@@ -32,10 +33,7 @@ import {
 	type ClassifierGate,
 	readClassifierGate,
 } from "../classifier/classifier-gate.js";
-import {
-	classifyParsedMessage,
-	extractPrimaryFromEmail,
-} from "../classify-message.js";
+import { classifyParsedMessage } from "../classify-message.js";
 import { contentHashOf } from "../content-hash.js";
 import type { FilterDecision } from "../filters/pipeline.js";
 import { resolveFolderRoleMailboxes } from "../folder-placement.js";
@@ -45,7 +43,7 @@ import {
 } from "../message-category.js";
 import type { PlaceMessageDeps } from "../place-message.js";
 import { isPlacementUnsettled } from "../placement-settled.js";
-import { readSenderPlacement } from "../sender-placement.js";
+import { readMailSenderPlacement } from "../sender-placement.js";
 import {
 	decideSpamVerdict,
 	type SpamConfig,
@@ -67,7 +65,8 @@ export interface RescanDeps {
 	>;
 	mailbox: Pick<IMailboxRepository, "get">;
 	address: Pick<IAddressRepository, "getAddress" | "countInboundForDomain">;
-	threadMessage: MessageCategoryDenormalizeDeps["threadMessageService"];
+	threadMessage: MessageCategoryDenormalizeDeps["threadMessageService"] &
+		Pick<IThreadMessageRepository, "findByMessageId">;
 	storage: Pick<StorageService, "retrieve">;
 	spam: SpamConfig;
 	classifier: ClassifierConfig;
@@ -203,10 +202,12 @@ export class RescanService {
 		const raw = await deps.storage.retrieve(message.bodyStorageKey);
 		const parsed = await parseMessageBody(raw);
 		const { accountConfigId } = account;
-		const sender = await readSenderPlacement(
+		const sender = await readMailSenderPlacement(
 			deps.address,
+			deps.threadMessage,
 			accountConfigId,
-			extractPrimaryFromEmail(parsed),
+			messageId,
+			parsed,
 		);
 
 		// A body can be fetched again between any two steps here. The row then

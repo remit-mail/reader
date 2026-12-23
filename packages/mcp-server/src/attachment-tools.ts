@@ -24,7 +24,7 @@ export const registerAttachmentTool = (
 		"get_attachment",
 		{
 			description:
-				"Open one attachment of a message. Text, such as a CSV or a calendar file, comes as text; an image as an image; a forwarded message as a message with its own attachments, which this tool opens too; any other file as base64. When truncated is true there is more: call again with nextOffset as offset. downloadUrl is for the user, to open or save the file; some servers ask them to sign in for it.",
+				"Open one attachment of a message. Text, such as a CSV or a calendar file, comes as text; an image as an image; a forwarded message as a message with its own attachments, which this tool opens too; any other file as base64. headersLeftOut lists the headers of a forwarded message that are too long to read here, so say that they are missing and point the user to downloadUrl. When truncated is true there is more: call again with nextOffset as offset. downloadUrl is for the user, to open or save the file; some servers ask them to sign in for it.",
 			inputSchema: {
 				messageId: z.string().min(1).describe("Message that carries it"),
 				attachmentId: z
@@ -78,8 +78,10 @@ export const registerAttachmentTool = (
 			switch (content.kind) {
 				case "Message": {
 					const { headers, source, text, attachments } = content;
+					const { leftOut, ...read } = headers;
 					return answer({
-						...headers,
+						...read,
+						...(leftOut.length > 0 && { headersLeftOut: leftOut }),
 						attachments,
 						textSource: source,
 						...textPart(text, offset),

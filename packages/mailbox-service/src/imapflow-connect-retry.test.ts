@@ -166,3 +166,32 @@ describe("ImapFlowConnection.readFolderIdentity() on the open folder", () => {
 		});
 	}
 });
+
+describe("ImapFlowConnection.fetchMessages()", () => {
+	it("reads the start of a long address list, and the mail after it", async () => {
+		const people = Array.from(
+			{ length: 4000 },
+			(_, index) => `(NIL NIL "person${index}" "example.com")`,
+		).join("");
+		const row = (uid: number, to: string) =>
+			`* ${uid} FETCH (UID ${uid} INTERNALDATE "02-Feb-2026 10:00:00 +0000" ENVELOPE (NIL "Lunch ${uid}" ((NIL NIL "carol" "example.com")) NIL NIL (${to}) NIL NIL NIL NIL))`;
+		const { port } = await imapServer({
+			LOGIN: "TAG OK done",
+			LIST: "TAG OK done",
+			EXAMINE: "* 2 EXISTS\r\n* OK [UIDVALIDITY 7]\r\nTAG OK done",
+			UID: `${row(1, people)}\r\n${row(2, '(NIL NIL "dana" "example.com")')}\r\nTAG OK done`,
+		});
+		const connection = connectionTo(port);
+		await connection.connect();
+		await connection.openBox("INBOX");
+
+		const [long, next] = await connection.fetchMessages([1, 2]);
+
+		const read = long.envelope?.to?.length ?? 0;
+		assert.ok(read > 500 && read < 4000, `${read} read`);
+		assert.equal(long.envelope?.from?.[0].mailbox, "carol");
+		assert.equal(long.areAddressesCut, true);
+		assert.equal(next.envelope?.to?.[0].mailbox, "dana");
+		assert.equal(next.areAddressesCut, undefined);
+	});
+});

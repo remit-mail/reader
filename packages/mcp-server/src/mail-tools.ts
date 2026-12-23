@@ -36,6 +36,7 @@ const outboxAttachmentId =
 	);
 const createOutboxMessageInput = CreateOutboxMessageInputSchema.omit({
 	sendImmediately: true,
+	missingOriginalId: true,
 }).extend({
 	addSignature: z
 		.boolean()
@@ -139,6 +140,10 @@ export const registerMailTools = (
 			inputSchema: {
 				outboxMessageId,
 				...UpdateOutboxMessageInputSchema.shape,
+				missingOriginalId:
+					UpdateOutboxMessageInputSchema.shape.missingOriginalId.describe(
+						"Pass null in the same call that puts the original of a forward in the draft. Left out, it stays as it was.",
+					),
 			},
 			annotations: WRITE,
 		},
@@ -173,17 +178,26 @@ export const registerMailTools = (
 	server.registerTool(
 		"send_outbox_message",
 		{
-			description: `Queue a draft message for sending. Success means the message is queued; get_outbox_message later shows sent, blocked (SMTP is disabled or has no usable credential), failed (the send failed), unfiled (delivery is uncertain, or the message was delivered but could not be filed to Sent), or the message is gone once it is filed to Sent. blocked, failed and unfiled carry the reason in lastError. ${MAY_HAVE_ARRIVED}`,
-			inputSchema: { outboxMessageId },
+			description: `Queue a draft message for sending. Read status in the answer: it is usually queued, but it can already be one of the others. get_outbox_message later shows sent, blocked (SMTP is disabled or has no usable credential), failed (the send failed), unfiled (delivery is uncertain, or the message was delivered but could not be filed to Sent), or the message is gone once it is filed to Sent. blocked, failed and unfiled carry the reason in lastError. A forward that has a missingOriginalId holds nothing of the message with that id, so sending it is refused: make a new draft of that message with create_message_draft, or ask the user before you send it withoutOriginal. ${MAY_HAVE_ARRIVED}`,
+			inputSchema: {
+				outboxMessageId,
+				withoutOriginal: z
+					.boolean()
+					.optional()
+					.describe(
+						"Send a forward although nothing of its original is in it. Only when the user chose that.",
+					),
+			},
 			annotations: { ...WRITE, openWorldHint: true },
 		},
-		async ({ outboxMessageId }) =>
+		async ({ outboxMessageId, withoutOriginal }) =>
 			sendOutboxMessageFor(
 				deps.client,
 				deps.apiConfig,
 				accountConfigId,
 				outboxMessageId,
 				"Refuse",
+				withoutOriginal,
 			).then(asJson, orGone),
 	);
 	server.registerTool(

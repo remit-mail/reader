@@ -1,6 +1,9 @@
+import "@kattebak/typespec-rust-emitter";
 import "typespec-electrodb-emitter";
 
 import "../enums/SyncWarningStage.tsp";
+
+using Kattebak.Rust;
 
 namespace RemitImap;
 
@@ -75,6 +78,7 @@ model SyncWarning {
   @doc("Epoch millis of the first failure.")
   @visibility(Lifecycle.Read)
   @createdAt
+  @unixTime("milliseconds")
   createdAt: int64;
 }
 

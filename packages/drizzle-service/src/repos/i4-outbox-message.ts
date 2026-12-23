@@ -53,6 +53,7 @@ function rowToOutboxMessage(
 		references: (row.references as string[]) ?? [],
 		textBody: row.textBody ?? undefined,
 		htmlBody: row.htmlBody ?? undefined,
+		missingOriginalId: row.missingOriginalId ?? undefined,
 		status: row.status as OutboxMessageItem["status"],
 		lastError: row.lastError ?? undefined,
 		lastSmtpCode: row.lastSmtpCode ?? undefined,
@@ -94,6 +95,7 @@ export class OutboxMessageRepo implements IOutboxMessageRepository {
 				references: input.references ?? [],
 				textBody: input.textBody,
 				htmlBody: input.htmlBody,
+				missingOriginalId: input.missingOriginalId,
 				status: input.status,
 				lastError: input.lastError,
 				lastSmtpCode: input.lastSmtpCode,
@@ -243,6 +245,8 @@ export class OutboxMessageRepo implements IOutboxMessageRepository {
 		if (input.subject !== undefined) updates.subject = input.subject;
 		if (input.textBody !== undefined) updates.textBody = input.textBody;
 		if (input.htmlBody !== undefined) updates.htmlBody = input.htmlBody;
+		if (input.missingOriginalId !== undefined)
+			updates.missingOriginalId = input.missingOriginalId;
 		if (input.inReplyTo !== undefined) updates.inReplyTo = input.inReplyTo;
 		if (input.references !== undefined) updates.references = input.references;
 

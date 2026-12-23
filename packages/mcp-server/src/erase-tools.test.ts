@@ -436,6 +436,51 @@ describe("undo_move", () => {
 		);
 	});
 
+	it("says that calling again finishes a folder that stopped halfway", async () => {
+		const messages = [await mine.message(inbox), await mine.message(inbox)];
+		const messageIds = messages.map(({ messageId }) => messageId);
+		const failFromSecondSend = () => {
+			let sends = 0;
+			mine.queue.answer(async () => {
+				sends += 1;
+				if (sends > 1) throw new Error("The queue is down");
+				return {};
+			});
+		};
+		const { undo } = await answer("trash_messages", { messageIds });
+		await runWorker();
+		failFromSecondSend();
+
+		const undone = await answer("undo_move", { undo });
+
+		const [back] = undone.messages as { messageId: string }[];
+		const rest = messageIds.filter((id) => id !== back?.messageId);
+		assert.equal(undone.movedBack, 1);
+		assert.equal(undone.notMoved, undefined);
+		assert.deepEqual(undone.unfinished, [
+			{
+				messageIds: rest,
+				reason:
+					"Not everything was done: The queue is down. Call undo_move again with the same undo to finish it.",
+			},
+		]);
+
+		mine.queue.answer(async () => ({}));
+		await runWorker();
+		assert.equal((await answer("undo_move", { undo })).movedBack, 2);
+		await runWorker();
+		assert.equal(mine.imap.uids("INBOX").length, 2);
+
+		failFromSecondSend();
+		const moved = await answer("move_messages", {
+			messageIds,
+			mailboxId: work.mailboxId,
+		});
+		assert.equal(moved.moved, 1);
+		assert.equal((moved.notMoved as string[]).length, 1);
+		assert.equal(moved.stopped, "Not everything was done: The queue is down");
+	});
+
 	it("changes nothing while the mail server still works on the move, and works after it", async () => {
 		const message = await mine.message(inbox);
 		const { undo } = await answer("trash_messages", {

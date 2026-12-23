@@ -9,7 +9,11 @@ import { processAccountFanout } from "./account-fanout.js";
 const buildServices = (): CascadeServices =>
 	({
 		accountConfigService: { get: async () => [{ userId: "user-1" }] },
+		accountService: { describe: async () => ({ mailbox: [] }) },
+		threadMessageService: { listAllByAccount: async () => [] },
 	}) as unknown as CascadeServices;
+
+const signOut = async () => {};
 
 const deleteEvent: AccountDeleteEvent = {
 	type: "AccountDelete",
@@ -22,17 +26,35 @@ describe("processAccountFanout on account delete", () => {
 		const accountFinalize = recordingQueue();
 
 		await processAccountFanout(deleteEvent, noopLogger, {
-			queues: {
-				accountFinalize,
-				accountPurgeDelete: recordingQueue().grouped,
-			},
+			queues: { accountFinalize },
 			services: buildServices(),
-			signOut: async () => {},
+			signOut,
 		});
 
 		assert.deepEqual(
 			accountFinalize.sent.map((m) => m.body.type),
 			["FinalizeAccountDelete"],
+		);
+	});
+});
+
+describe("processAccountFanout on a removed mailbox", () => {
+	it("enqueues the finalize step", async () => {
+		const accountFinalize = recordingQueue();
+
+		await processAccountFanout(
+			{
+				type: "AccountDataPurge",
+				accountId: "acc-1",
+				accountConfigId: "cfg-1",
+			},
+			noopLogger,
+			{ queues: { accountFinalize }, services: buildServices(), signOut },
+		);
+
+		assert.deepEqual(
+			accountFinalize.sent.map((m) => m.body.type),
+			["FinalizeAccountDataPurge"],
 		);
 	});
 });

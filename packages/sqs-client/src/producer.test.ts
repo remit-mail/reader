@@ -11,7 +11,6 @@ import {
 import { AwsQueryProtocol } from "@aws-sdk/core/protocols";
 import {
 	createFifoQueueProducer,
-	createGroupedQueueProducer,
 	createSqsClient,
 	createStandardQueueProducer,
 	isLocalEndpoint,
@@ -228,25 +227,6 @@ describe("createStandardQueueProducer", () => {
 			queueUrl: composeQueueUrl,
 		}).sendBatch([{ body: message.body }]);
 		assert.equal(result.refused.size, 0);
-	});
-});
-
-describe("createGroupedQueueProducer", () => {
-	afterEach(() => mock.restoreAll());
-
-	it("groups a message and leaves deduplication to the queue", async () => {
-		const { sent } = recordingClient(() => ({}));
-		await createGroupedQueueProducer({ queueUrl: awsQueueUrl }).send({
-			body: message.body,
-			groupId: "acc-1",
-		});
-
-		assert.ok(sent[0] instanceof SendMessageCommand);
-		assert.deepEqual(sent[0].input, {
-			QueueUrl: awsQueueUrl,
-			MessageBody: JSON.stringify(message.body),
-			MessageGroupId: "acc-1",
-		});
 	});
 });
 
