@@ -363,7 +363,7 @@ const civilDay = (time: ICAL.Time): number =>
 
 interface Distance {
 	days: number;
-	/** What the hours differ. Can be below zero, and is zero for an all-day event. */
+	/** The difference in hours, below zero for an earlier one. An all-day event has none. */
 	seconds: number;
 }
 
@@ -756,17 +756,14 @@ const followSlots = (
 		calendar.work,
 		(_instantMs, count) => count >= previous.length,
 	);
+	const move = distanceBetween(before.start, after.start);
 	const hasMoved =
+		move.days !== 0 ||
+		move.seconds !== 0 ||
 		after.tzid !== before.tzid ||
-		after.start.isDate !== before.start.isDate ||
-		after.start.compare(before.start) !== 0;
+		after.start.isDate !== before.start.isDate;
 	const first = after.start.clone();
-	first.adjust(
-		movedDays - distanceBetween(before.start, after.start).days,
-		0,
-		0,
-		0,
-	);
+	first.adjust(movedDays - move.days, 0, 0, 0);
 	/** A date the rule doesn't give keeps its distance to the series. */
 	const shifted = (value: ICAL.Time, tzid: string): ICAL.Time => {
 		if (!hasMoved) {
@@ -906,7 +903,8 @@ const applyToSeries = async (
 		const followed = followRule(calendar.master, before, added ? 0 : days);
 		if (!followed.ok) return followed;
 		if (added && followed.value !== movedDays) {
-			return unmovable(start, "on a set of weekdays that stays as it is");
+			start.adjust(days, 0, 0, seconds);
+			return unmovable(start, "on a set of weekdays");
 		}
 		movedDays = followed.value;
 		followUntil(calendar.master, before, collectionTimezone, calendar.work);

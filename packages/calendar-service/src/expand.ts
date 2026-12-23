@@ -165,7 +165,7 @@ export interface SeriesDate {
  * written when the resource doesn't define their zones.
  */
 export function* datesOf(
-	{ master }: ParsedCalendar,
+	{ master, work }: ParsedCalendar,
 	collectionTimezone: string,
 ): Generator<SeriesDate, undefined> {
 	const { startDate: start } = new ICAL.Event(master);
@@ -194,8 +194,9 @@ export function* datesOf(
 		.getAllProperties("rdate")
 		.flatMap((property) => {
 			const tzid = tzidOf(property) || series.tzid;
-			return property
-				.getValues()
+			const values = property.getValues();
+			work.spend(20 * values.length);
+			return values
 				.filter((value: unknown) => value instanceof ICAL.Time)
 				.map((value: ICAL.Time) =>
 					dateAt(onSeriesClock(value, tzid, series, collectionTimezone), -1),

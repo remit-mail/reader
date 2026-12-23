@@ -692,6 +692,214 @@ describe("splitting a series that repeats a fixed number of times", () => {
 	});
 });
 
+describe("a series with dates that somebody added", () => {
+	const daily = (rule: string, ...lines: string[]) =>
+		singleEvent(
+			"DTSTART;TZID=Europe/Amsterdam:20261013T090000",
+			"DTEND;TZID=Europe/Amsterdam:20261013T100000",
+			`RRULE:FREQ=DAILY;${rule}`,
+			...lines,
+		);
+	/** Each start as Amsterdam's clock shows it, as in "17 14:00". */
+	const clock = new Intl.DateTimeFormat("nl-NL", {
+		timeZone: "Europe/Amsterdam",
+		day: "2-digit",
+		hour: "2-digit",
+		minute: "2-digit",
+	});
+	const shown = async (icalData: string) =>
+		expandCalendar(await read(icalData), "").occurrences.map(({ startAt }) =>
+			clock.format(new Date(startAt)).replace(/,? /, " "),
+		);
+	const change = async (
+		icalData: string,
+		scope: RecurrenceScopeValue,
+		recurrenceId: string,
+		patch: Parameters<typeof applyScopedUpdate>[3],
+	) => {
+		const write = await applyScopedUpdate(
+			await read(icalData),
+			"",
+			input(scope, recurrenceId),
+			patch,
+		);
+		assert.ok(write.ok, JSON.stringify(write));
+		return write.value.kind === "Split"
+			? [await shown(write.value.icalData), await shown(write.value.following)]
+			: write.value.kind === "Replace"
+				? [await shown(write.value.icalData)]
+				: [];
+	};
+	const { All, Following, This } = RecurrenceScope;
+	const at = (day: number, hour: number) =>
+		`2026-10-${day}T${String(hour).padStart(2, "0")}:00:00+02:00`;
+	const move = (day: number, hour: number) => ({
+		start: at(day, hour),
+		end: at(day, hour + 1),
+	});
+	const utc = (day: number, hour: number) =>
+		new Date(at(day, hour)).toISOString();
+
+	for (const [zone, added] of [
+		["its own zone", "RDATE;TZID=Europe/Amsterdam:20261015T140000"],
+		["UTC", "RDATE:20261015T120000Z"],
+		["another zone", "RDATE;TZID=Asia/Tokyo:20261015T210000"],
+	] as const) {
+		for (const rule of ["COUNT=5", "UNTIL=20261017T070000Z"]) {
+			it(`splits at a date added in ${zone}, with ${rule}`, async () => {
+				const icalData = daily(rule, added);
+
+				assert.deepEqual(
+					await change(icalData, Following, utc(15, 14), { summary: "New" }),
+					[
+						["13 09:00", "14 09:00", "15 09:00"],
+						["15 14:00", "16 09:00", "17 09:00"],
+					],
+				);
+				assert.deepEqual(
+					await change(icalData, Following, utc(15, 14), move(16, 15)),
+					[
+						["13 09:00", "14 09:00", "15 09:00"],
+						["16 15:00", "17 10:00", "18 10:00"],
+					],
+				);
+			});
+
+			it(`moves a series along with a date added in ${zone}, with ${rule}`, async () => {
+				const moved = [
+					["13 10:00", "14 10:00", "15 10:00", "15 15:00", "16 10:00"].concat(
+						"17 10:00",
+					),
+				];
+				const icalData = daily(rule, added);
+
+				assert.deepEqual(
+					await change(icalData, All, utc(14, 9), move(14, 10)),
+					moved,
+				);
+				assert.deepEqual(
+					await change(icalData, All, utc(15, 14), move(15, 15)),
+					moved,
+				);
+			});
+		}
+	}
+
+	it("starts the rest at the added date once the rule has ended", async () => {
+		const icalData = daily(
+			"COUNT=2",
+			"RDATE;TZID=Europe/Amsterdam:20261015T140000,20261016T180000",
+		);
+
+		assert.deepEqual(
+			await change(icalData, Following, utc(15, 14), move(15, 16)),
+			[
+				["13 09:00", "14 09:00"],
+				["15 16:00", "16 20:00"],
+			],
+		);
+	});
+
+	it("starts a new rule at the added date it was picked on", async () => {
+		assert.deepEqual(
+			await change(
+				daily("COUNT=5", "RDATE;TZID=Europe/Amsterdam:20261015T140000"),
+				Following,
+				utc(15, 14),
+				{ recurrenceRule: "FREQ=WEEKLY;COUNT=2" },
+			),
+			[
+				["13 09:00", "14 09:00", "15 09:00"],
+				["15 14:00", "22 14:00"],
+			],
+		);
+	});
+
+	it("keeps an added date that was taken out or changed that way", async () => {
+		const icalData = singleEvent(
+			"DTSTART:20261013T070000Z",
+			"DTEND:20261013T080000Z",
+			"RRULE:FREQ=DAILY;COUNT=2",
+			"RDATE:20261013T120000Z,20261014T120000Z",
+			"EXDATE:20261013T120000Z",
+			"END:VEVENT",
+			"BEGIN:VEVENT",
+			"UID:fixture@example.com",
+			"RECURRENCE-ID:20261014T120000Z",
+			"DTSTART:20261014T160000Z",
+			"DTEND:20261014T170000Z",
+		);
+
+		assert.deepEqual(await change(icalData, All, utc(13, 9), move(13, 10)), [
+			["13 10:00", "14 10:00", "14 18:00"],
+		]);
+	});
+
+	it("has a date once that the rule gives as well", async () => {
+		const icalData = daily(
+			"COUNT=3",
+			"RDATE;TZID=Europe/Amsterdam:20261014T090000",
+		);
+
+		assert.deepEqual(await shown(icalData), [
+			"13 09:00",
+			"14 09:00",
+			"15 09:00",
+		]);
+		assert.deepEqual(
+			await change(icalData, Following, utc(14, 9), move(14, 10)),
+			[["13 09:00"], ["14 10:00", "15 10:00"]],
+		);
+		const deleted = await applyScopedDelete(
+			await read(icalData),
+			"",
+			input(This, utc(14, 9)),
+		);
+		assert.ok(deleted.ok && deleted.value.kind === "Replace");
+		assert.deepEqual(await shown(deleted.value.icalData), [
+			"13 09:00",
+			"15 09:00",
+		]);
+	});
+
+	it("moves an added date as far as the person moved the series", async () => {
+		// The first Monday becomes the first Tuesday, which is six days earlier
+		// in September.
+		assert.deepEqual(
+			await change(
+				singleEvent(
+					"DTSTART:20260907T090000Z",
+					"DTEND:20260907T100000Z",
+					"RRULE:FREQ=MONTHLY;BYDAY=1MO;COUNT=3",
+					"RDATE:20260916T120000Z",
+				),
+				All,
+				"2026-10-05T09:00:00Z",
+				{ start: "2026-10-06T09:00:00Z", end: "2026-10-06T10:00:00Z" },
+			),
+			[["01 11:00", "17 14:00", "06 11:00", "03 10:00"]],
+		);
+	});
+
+	it("refuses to move an added date to a day its series can't follow to", async () => {
+		const write = await applyScopedUpdate(
+			await read(
+				daily(
+					"BYDAY=MO,TU,WE,TH,FR;COUNT=9",
+					"RDATE;TZID=Europe/Amsterdam:20261017T140000",
+				),
+			),
+			"",
+			input(All, utc(17, 14)),
+			move(18, 14),
+		);
+
+		assert.ok(!write.ok);
+		assert.equal(write.error.code, "UnmovableRecurrenceRule");
+		assert.match(write.error.message, /cannot move to 2026-10-18/);
+	});
+});
+
 describe("splitting a series whose DTSTART is not a UTC instant", () => {
 	const openEnded = (...dtLines: string[]) =>
 		ical(
@@ -762,6 +970,39 @@ describe("splitting a series whose DTSTART is not a UTC instant", () => {
 		);
 
 		assert.equal(rule, "RRULE:FREQ=WEEKLY;UNTIL=20260607");
+	});
+
+	it("ends before the split when the clock skips the hour of the split", async () => {
+		const calendar = await read(
+			ical(
+				"BEGIN:VCALENDAR",
+				"VERSION:2.0",
+				...AMSTERDAM_VTIMEZONE,
+				"BEGIN:VEVENT",
+				"UID:night@example.com",
+				"DTSTART;TZID=Europe/Amsterdam:20260327T020000",
+				"DTEND;TZID=Europe/Amsterdam:20260327T030000",
+				"RRULE:FREQ=DAILY",
+				"END:VEVENT",
+				"END:VCALENDAR",
+			),
+		);
+
+		const write = await applyScopedDelete(
+			calendar,
+			"",
+			input(RecurrenceScope.Following, "2026-03-29T00:00:00Z"),
+		);
+
+		assert.ok(write.ok && write.value.kind === "Replace");
+		const { occurrences } = expandCalendar(
+			await read(write.value.icalData),
+			"",
+		);
+		assert.deepEqual(
+			occurrences.map(({ startAt }) => startAt),
+			["2026-03-27T01:00:00Z", "2026-03-28T01:00:00Z"],
+		);
 	});
 
 	it("writes UNTIL in UTC for a series that names an instant", async () => {
