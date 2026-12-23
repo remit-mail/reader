@@ -46,13 +46,16 @@ export function $onValidate(program) {
 			);
 		}
 
-		if (getNotToolReason(program, operation)) continue;
-
-		const effect =
-			getToolEffect(program, operation) ?? (verb === "get" ? "Read" : null);
-		if (!effect) refuse("needs a @toolEffect, because it isn't a GET.");
+		const marked = getToolEffect(program, operation);
+		const effect = marked ?? (verb === "get" ? "Read" : "Destroy");
 		if (scopes.every((scope) => scope === "mail:read") && effect !== "Read") {
 			refuse("changes something, so the permission mail:read can't allow it.");
+		}
+
+		if (getNotToolReason(program, operation)) continue;
+
+		if (!marked && verb !== "get") {
+			refuse("needs a @toolEffect, because it isn't a GET.");
 		}
 
 		const isCommand = ![
