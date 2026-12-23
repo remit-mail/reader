@@ -609,6 +609,67 @@ describe("executeUnifiedThreadListing", () => {
 		assert.equal(later.count, 42);
 	});
 
+	// A search for a sender alone read the inbox and nothing else, without a word.
+	test("everywhere reaches what a search with text reaches", async () => {
+		const calls: Call[] = [];
+		await executeUnifiedThreadListing(
+			buildListingClient(calls),
+			CONFIG_ID,
+			params({ everywhere: true, from: "alice", count: true }),
+		);
+
+		assert.deepEqual(
+			calls.map(({ mode, mailboxIds }) => [mode, [...(mailboxIds ?? [])]]),
+			["searchByDate", "count"].map((mode) => [
+				mode,
+				["m-inbox", "m-archive", "m2-inbox", "m2-archive"],
+			]),
+		);
+	});
+
+	test("everywhere reads one folder that no search reaches", async () => {
+		const read = async (scope: Partial<UnifiedThreadParams>) => {
+			const calls: Call[] = [];
+			await executeUnifiedThreadListing(
+				{
+					...buildListingClient(calls),
+					accountSetting: {
+						listByAccountConfig: async () => [
+							mutedSetting("AccountMuted", "a1"),
+						],
+					},
+				},
+				CONFIG_ID,
+				params({ everywhere: true, ...scope }),
+			);
+			return calls.flatMap(({ mailboxIds }) => [...(mailboxIds ?? [])]);
+		};
+
+		assert.deepEqual(await read({ mailboxId: "m2-trash" }), ["m2-trash"]);
+		assert.deepEqual(await read({ mailboxId: "m-archive" }), ["m-archive"]);
+		assert.deepEqual(
+			await read({ mailboxId: "m2-trash", accountId: "a1" }),
+			[],
+		);
+		assert.deepEqual(await read({ mailboxId: "m-unknown" }), []);
+	});
+
+	test("says when a count with text stopped before the end", async () => {
+		const counted = (count: number, scope: Partial<UnifiedThreadParams>) =>
+			executeUnifiedThreadListing(
+				buildListingClient([], count),
+				CONFIG_ID,
+				params({ count: true, results: false, ...scope }),
+			);
+
+		assert.deepEqual(await counted(1000, { searchText: "invoice" }), {
+			count: 1000,
+			hasMoreThanCount: true,
+		});
+		assert.deepEqual(await counted(999, { from: "alice" }), { count: 999 });
+		assert.deepEqual(await counted(1000, { unread: true }), { count: 1000 });
+	});
+
 	test("reads the count alone when results are not wanted", async () => {
 		const calls: Call[] = [];
 		const response = await executeUnifiedThreadListing(

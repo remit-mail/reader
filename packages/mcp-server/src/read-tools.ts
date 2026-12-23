@@ -8,17 +8,17 @@ import {
 } from "@remit/backend/message-text-operations";
 import { deriveSenderTrust } from "@remit/backend/sender-trust";
 import {
+	countOf as countOfSearch,
 	labelScopeOf,
 	readUnifiedThreads,
 } from "@remit/backend/unified-threads";
-import {
-	type EnvelopeAddressItem,
-	type LabelItem,
-	type MessageItem,
-	type MessageReferenceItem,
-	type SentDateRange,
-	TEXT_SEARCH_COUNT_CAP,
-	type ThreadMessageItem,
+import type {
+	EnvelopeAddressItem,
+	LabelItem,
+	MessageItem,
+	MessageReferenceItem,
+	SentDateRange,
+	ThreadMessageItem,
 } from "@remit/data-ports";
 import {
 	MessagePlacementUnsettledError,
@@ -375,11 +375,13 @@ const countOf = (
 	count = 0,
 ) => {
 	if (!asked) return {};
-	const stopped =
-		Boolean(query || from || subject) && count >= TEXT_SEARCH_COUNT_CAP;
+	const { hasMoreThanCount } = countOfSearch(
+		{ searchText: query, from, subject },
+		count,
+	);
 	return {
 		conversationCount: count,
-		...(stopped && { conversationCountIs: "AtLeast" }),
+		...(hasMoreThanCount && { conversationCountIs: "AtLeast" }),
 	};
 };
 
