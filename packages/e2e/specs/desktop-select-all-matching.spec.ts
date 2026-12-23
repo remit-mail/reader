@@ -25,7 +25,7 @@ import { deleteSettledMatchesEverywhere } from "../src/sweep.js";
 import {
 	advanceTo,
 	commitButton,
-	dismissRun,
+	expectRunFinished,
 	pickFolder,
 	wizardStep,
 } from "../src/wizard.js";
@@ -279,10 +279,7 @@ test.describe("Desktop select-all-matching over search results", () => {
 		expect(untouched).toHaveLength(COUNT);
 
 		await commitButton(page, "Move").click();
-		await expect(page.getByText(`Moved ${COUNT}`)).toBeVisible({
-			timeout: 30_000,
-		});
-		await dismissRun(page);
+		await expectRunFinished(page);
 
 		// The run ends and selection exits — the toolbar goes away.
 		await expect(

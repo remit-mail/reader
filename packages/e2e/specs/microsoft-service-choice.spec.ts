@@ -83,9 +83,9 @@ test.describe("Onboarding a Microsoft account for its calendar alone", () => {
 
 		await signInForCalendarOnly(page);
 
-		await expect(page.getByText(`Connected ${email}`)).toBeVisible({
-			timeout: 30_000,
-		});
+		await expect(
+			page.getByRole("heading", { name: `Connected ${email}` }),
+		).toBeVisible({ timeout: 30_000 });
 		await expect(page.getByTestId("granted-scopes")).toHaveText(CALENDAR_SCOPE);
 		expect(microsoft.requested).toContain(CALENDAR_SCOPE);
 		expect(microsoft.requested).not.toContain(IMAP_SCOPE);
@@ -99,8 +99,8 @@ test.describe("Onboarding a Microsoft account for its calendar alone", () => {
 
 		await page.getByRole("button", { name: "Continue" }).click();
 		await expect(
-			page.getByText("Account connected successfully."),
-		).toBeVisible();
+			page.getByRole("dialog", { name: "Add an account" }),
+		).toHaveCount(0);
 	});
 
 	test("says Microsoft withheld the calendar and keeps no account", async () => {
@@ -141,9 +141,9 @@ test.describe("Onboarding a Microsoft account for its calendar alone", () => {
 
 		await signInForCalendarOnly(page, email);
 
-		await expect(page.getByText(`Connected ${email}`)).toBeVisible({
-			timeout: 30_000,
-		});
+		await expect(
+			page.getByRole("heading", { name: `Connected ${email}` }),
+		).toBeVisible({ timeout: 30_000 });
 		const after = await api.getConfig();
 		expect(
 			after.accounts.filter((candidate) => candidate.email === email),
@@ -160,9 +160,9 @@ test.describe("Onboarding a Microsoft account for its calendar alone", () => {
 
 		await signInForCalendarOnly(page, email);
 
-		await expect(page.getByText(`Reconnect ${email}`)).toBeVisible({
-			timeout: 30_000,
-		});
+		await expect(
+			page.getByRole("heading", { name: `Reconnect ${email}` }),
+		).toBeVisible({ timeout: 30_000 });
 		await expect(
 			page.getByText(/Microsoft did not grant access to Calendar\./),
 		).toBeVisible();

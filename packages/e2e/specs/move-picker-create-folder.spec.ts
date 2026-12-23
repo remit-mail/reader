@@ -26,7 +26,7 @@ import {
 	barMove,
 	commitButton,
 	createFolderInPicker,
-	dismissRun,
+	expectRunFinished,
 	wizardStep,
 } from "../src/wizard.js";
 
@@ -112,8 +112,7 @@ test.describe("Create folder from the move picker", () => {
 		});
 
 		await commitButton(page, "Move").click();
-		await expect(page.getByText("Moved 1")).toBeVisible({ timeout: 60_000 });
-		await dismissRun(page);
+		await expectRunFinished(page, 60_000);
 
 		// Selection ends when the move runs.
 		await expect(barMove(page)).toBeHidden({ timeout: 60_000 });
