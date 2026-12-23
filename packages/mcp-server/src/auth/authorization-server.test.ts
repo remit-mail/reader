@@ -55,6 +55,7 @@ import {
 	type McpAuth,
 	type McpAuthConfig,
 	type McpAuthServer,
+	mcpResource,
 } from "./authorization-server.js";
 import { openMcpAuthDatabase } from "./database.js";
 import { mcpDatabase } from "./mcp-database.js";
@@ -115,7 +116,7 @@ const buildApp = (
 	handler: createMcpApp({
 		origin: MCP_ORIGIN,
 		authRoutes: server.routes,
-		verifier: createBetterAuthTokenVerifier(server.auth, MCP_ORIGIN),
+		verifier: createBetterAuthTokenVerifier(server.auth),
 		deps,
 		serveApi: createLocalApi(testApiConfig(MAIN_ORIGIN), deps.client),
 	}),
@@ -1044,10 +1045,10 @@ describe("a host that authenticates the browser itself", () => {
 			sleep: () => onCode(userCode),
 		});
 		assert.ok(result.ok, JSON.stringify(result));
-		const verified = await createBetterAuthTokenVerifier(
-			server.auth,
-			MCP_ORIGIN,
-		).verify(result.accessToken);
+		const verified = await createBetterAuthTokenVerifier(server.auth).verify(
+			result.accessToken,
+			mcpResource(MCP_ORIGIN),
+		);
 		assert.ok(verified.ok, JSON.stringify(verified));
 		return verified.principal.userId;
 	};
