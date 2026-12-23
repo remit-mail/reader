@@ -28,6 +28,11 @@ import {
 	setServerMailboxOwnerRights,
 } from "../src/imap.js";
 import { type IsolatedRun, provisionIsolatedRun } from "../src/provision.js";
+import {
+	leaveFolderOpen,
+	MAILBOXES_QUEUE,
+	waitForQueueDrained,
+} from "../src/queue.js";
 
 const STAMP = Date.now();
 
@@ -124,6 +129,31 @@ test.describe("Deleting a folder", () => {
 		expect(row?.syncFailureReason).toContain("still holds 1 message");
 
 		expect(await listServerSubjects(run.imapUser, path)).toContain(subject);
+	});
+
+	// Dovecot counts mail in a folder a connection has open from the last time
+	// that connection looked, so the count before the delete can be an old 0.
+	test("keeps a folder that got mail while the app had it open (#1766)", async () => {
+		test.setTimeout(240_000);
+
+		const path = `Open ${STAMP}`;
+		const subject = `Arrived while the folder was open ${STAMP}`;
+
+		const folder = await api.createSettledMailbox(run.accountId, path);
+		await leaveFolderOpen(run.accountId, folder.mailboxId);
+		await appendMessages(run.imapUser, [{ subject }], path);
+
+		const response = await api.deleteMailbox(run.accountId, folder.mailboxId);
+		expect(response.status).toBe(204);
+		await waitForQueueDrained(MAILBOXES_QUEUE);
+
+		expect(await listServerMailboxes(run.imapUser)).toContain(path);
+		expect(await listServerSubjects(run.imapUser, path)).toEqual([subject]);
+		const row = (await api.listMailboxes(run.accountId)).find(
+			(box) => box.mailboxId === folder.mailboxId,
+		);
+		expect(row?.syncStatus).toBe("failed");
+		expect(row?.syncFailureReason).toContain("still holds 1 message");
 	});
 
 	test("refuses while a filter is bound to it, and leaves both standing", async () => {
