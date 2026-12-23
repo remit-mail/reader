@@ -22,6 +22,11 @@ export interface IFilterRepository {
 		input: CreateFilterInput,
 		awaitedFolder?: AwaitedFilterFolder,
 	): Promise<FilterItem>;
+	/** `create`, or `null` and nothing written when a filter has exactly that name. */
+	createUnlessNamed(
+		input: CreateFilterInput,
+		awaitedFolder?: AwaitedFilterFolder,
+	): Promise<FilterItem | null>;
 	get(accountConfigId: string, filterId: string): Promise<FilterItem>;
 	update(
 		accountConfigId: string,

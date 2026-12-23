@@ -6,7 +6,7 @@ import type {
 	UpdateLabelInput,
 } from "@remit/data-ports";
 import { decodeToken } from "@remit/data-ports/continuation-token";
-import { and, asc, eq, gt, or } from "drizzle-orm";
+import { and, asc, eq, gt, or, type SQL, sql } from "drizzle-orm";
 import type { RepositoryDb } from "../db.js";
 import { NotFoundError } from "../error.js";
 import { randomId } from "../id.js";
@@ -32,18 +32,43 @@ function rowToLabel(row: typeof labelTable.$inferSelect): LabelItem {
 export class LabelRepo implements ILabelRepository {
 	constructor(private db: DB) {}
 
-	async create(input: CreateLabelInput): Promise<LabelItem> {
+	private insertion(labelId: string | SQL, input: CreateLabelInput) {
 		const now = Date.now();
-		const [row] = await this.db
-			.insert(labelTable)
-			.values({
-				labelId: randomId(),
-				accountConfigId: input.accountConfigId,
-				name: input.name,
-				normalizedName: normalize(input.name),
-				color: input.color ?? "Default",
-				createdAt: now,
-				updatedAt: now,
+		return this.db.insert(labelTable).values({
+			labelId,
+			accountConfigId: input.accountConfigId,
+			name: input.name,
+			normalizedName: normalize(input.name),
+			color: input.color ?? "Default",
+			createdAt: now,
+			updatedAt: now,
+		});
+	}
+
+	async create(input: CreateLabelInput): Promise<LabelItem> {
+		const [row] = await this.insertion(randomId(), input).returning();
+		return rowToLabel(row);
+	}
+
+	/** The write itself looks the name up, so two at once end on one label. */
+	async upsertByName(input: CreateLabelInput): Promise<LabelItem> {
+		const held = this.db
+			.select({ labelId: labelTable.labelId })
+			.from(labelTable)
+			.where(
+				and(
+					eq(labelTable.accountConfigId, input.accountConfigId),
+					eq(labelTable.name, input.name),
+				),
+			)
+			.limit(1);
+		const [row] = await this.insertion(
+			sql`coalesce(${held}, ${randomId()})`,
+			input,
+		)
+			.onConflictDoUpdate({
+				target: labelTable.labelId,
+				set: { color: input.color ?? "Default", updatedAt: Date.now() },
 			})
 			.returning();
 		return rowToLabel(row);

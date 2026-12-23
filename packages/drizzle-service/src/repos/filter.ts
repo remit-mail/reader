@@ -185,41 +185,73 @@ export class FilterRepo implements IFilterRepository {
 	 * creation: a new filter's predicate/action (and its scope/expiry) are, by
 	 * definition, freshly asserted (RFC 034 Decision 3.2).
 	 */
+	private insertion(filterId: string | SQL, input: CreateFilterInput) {
+		const now = Date.now();
+		const createdRuleChangedAt = nowSeconds();
+		return this.db.insert(filterTable).values({
+			filterId,
+			accountConfigId: input.accountConfigId,
+			name: input.name,
+			scope: input.scope,
+			expiresAt: input.expiresAt ?? null,
+			ttl: input.ttl ?? null,
+			state: input.state ?? FilterState.Active,
+			disabledReason: input.disabledReason ?? FilterDisabledReason.None,
+			ruleChangedAt: createdRuleChangedAt,
+			actionChangedAt: createdRuleChangedAt,
+			literalClauses: [],
+			rule: input.rule,
+			priority: input.priority ?? 0,
+			stop: input.stop ?? false,
+			actionLabelId: input.actionLabelId ?? "None",
+			actionMailboxId: input.actionMailboxId ?? "None",
+			createdAt: now,
+			updatedAt: now,
+		});
+	}
+
 	async create(
 		input: CreateFilterInput,
 		awaitedFolder?: AwaitedFilterFolder,
 	): Promise<FilterItem> {
-		const now = Date.now();
-		const createdRuleChangedAt = nowSeconds();
 		const filterId = randomId();
-		const inserted = this.db
-			.insert(filterTable)
-			.values({
-				filterId,
-				accountConfigId: input.accountConfigId,
-				name: input.name,
-				scope: input.scope,
-				expiresAt: input.expiresAt ?? null,
-				ttl: input.ttl ?? null,
-				state: input.state ?? FilterState.Active,
-				disabledReason: input.disabledReason ?? FilterDisabledReason.None,
-				ruleChangedAt: createdRuleChangedAt,
-				actionChangedAt: createdRuleChangedAt,
-				literalClauses: [],
-				rule: input.rule,
-				priority: input.priority ?? 0,
-				stop: input.stop ?? false,
-				actionLabelId: input.actionLabelId ?? "None",
-				actionMailboxId: input.actionMailboxId ?? "None",
-				createdAt: now,
-				updatedAt: now,
-			})
-			.returning();
 		const [[row]] = await this.batch([
-			inserted,
+			this.insertion(filterId, input).returning(),
 			...this.awaitFolder(input.accountConfigId, filterId, awaitedFolder),
 		]);
 		return rowToFilter(row);
+	}
+
+	/** The write itself looks the name up, so two at once end on one filter. */
+	async createUnlessNamed(
+		input: CreateFilterInput,
+		awaitedFolder?: AwaitedFilterFolder,
+	): Promise<FilterItem | null> {
+		const filterId = randomId();
+		const filterIdWhere = (condition: SQL) =>
+			this.db
+				.select({ filterId: filterTable.filterId })
+				.from(filterTable)
+				.where(
+					and(
+						eq(filterTable.accountConfigId, input.accountConfigId),
+						condition,
+					),
+				)
+				.limit(1);
+		const held = filterIdWhere(eq(filterTable.name, input.name));
+		const [[row]] = await this.batch([
+			this.insertion(sql`coalesce(${held}, ${filterId})`, input)
+				.onConflictDoNothing()
+				.returning(),
+			...this.awaitFolder(
+				input.accountConfigId,
+				filterId,
+				awaitedFolder,
+				exists(filterIdWhere(eq(filterTable.filterId, filterId))),
+			),
+		]);
+		return row ? rowToFilter(row) : null;
 	}
 
 	async get(accountConfigId: string, filterId: string): Promise<FilterItem> {

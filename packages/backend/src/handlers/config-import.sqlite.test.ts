@@ -365,3 +365,56 @@ describe("the folder an imported filter moves mail into", () => {
 		});
 	}
 });
+
+describe("two imports of the same configuration at once", () => {
+	it("leave one label and one filter, waiting for its folder once", async () => {
+		await givenAccount();
+		await repos.label.create({
+			accountConfigId: ACCOUNT_CONFIG_ID,
+			name: "Work",
+		});
+		await givenFilter();
+		const held = await exportDocument();
+		const file = {
+			...held,
+			labels: [
+				...(held.labels as object[]),
+				{ name: "Trips", color: "Default" },
+			],
+			filters: [
+				...held.filters,
+				{
+					...held.filters[0],
+					name: "Bookings",
+					actionLabelName: "Trips",
+					actionFolder: { accountId: ACCOUNT_ID, folderPath: "Bookings" },
+				},
+			],
+		};
+
+		const reports = await Promise.all([
+			importDocument(file),
+			importDocument(file),
+		]);
+
+		assert.deepEqual(
+			reports.map((report) => report.applied),
+			[true, true],
+		);
+		// Listed in the order of their random ids.
+		const after = await exportDocument();
+		assert.deepEqual(
+			(after.labels as { name: string }[]).map(({ name }) => name).sort(),
+			["Trips", "Work"],
+		);
+		assert.deepEqual(
+			after.filters
+				.map(
+					({ name, actionFolder }) => `${name} > ${actionFolder?.folderPath}`,
+				)
+				.sort(),
+			["Bookings > Bookings", "Invoices > undefined"],
+		);
+		assert.equal((await importDocument(after)).valid, true);
+	});
+});

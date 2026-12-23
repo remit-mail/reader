@@ -558,31 +558,24 @@ const applyDocument = async (
 	);
 
 	for (const label of document.labels) {
-		const key = label.name;
-		const heldId = labelIdByName.get(key);
-		if (heldId) {
-			await write(ConfigImportSection.Labels, label.name, () =>
-				repositories.label.update(accountConfigId, heldId, {
+		const { labelId } = await write(
+			ConfigImportSection.Labels,
+			label.name,
+			() =>
+				repositories.label.upsertByName({
+					accountConfigId,
 					name: label.name,
 					color: label.color,
 				}),
-			);
-			record(
-				ConfigImportSection.Labels,
-				label.name,
-				ConfigImportVerdict.Updated,
-			);
-			continue;
-		}
-		const created = await write(ConfigImportSection.Labels, label.name, () =>
-			repositories.label.create({
-				accountConfigId,
-				name: label.name,
-				color: label.color,
-			}),
 		);
-		labelIdByName.set(key, created.labelId);
-		record(ConfigImportSection.Labels, label.name, ConfigImportVerdict.Created);
+		record(
+			ConfigImportSection.Labels,
+			label.name,
+			labelIdByName.has(label.name)
+				? ConfigImportVerdict.Updated
+				: ConfigImportVerdict.Created,
+		);
+		labelIdByName.set(label.name, labelId);
 	}
 
 	// ---- filters --------------------------------------------------------
@@ -620,14 +613,6 @@ const applyDocument = async (
 				},
 			};
 		};
-		const create = async (): Promise<FilterLanding> => {
-			const { landing, input, awaitedFolder } = landOn(undefined);
-			await repositories.filter.create(
-				{ accountConfigId, ...input },
-				awaitedFolder ?? undefined,
-			);
-			return landing;
-		};
 		const writeOver = async (
 			current: FilterItem,
 		): Promise<FilterLanding | undefined> => {
@@ -648,6 +633,20 @@ const applyDocument = async (
 				));
 			if (!landing) throw new Error("it kept changing while it was merged");
 			return landing;
+		};
+		const create = async (): Promise<FilterLanding> => {
+			const { landing, input, awaitedFolder } = landOn(undefined);
+			const created = await repositories.filter.createUnlessNamed(
+				{ accountConfigId, ...input },
+				awaitedFolder ?? undefined,
+			);
+			if (created) return landing;
+			// Something else created it since this import read what is here.
+			const current = (
+				await repositories.filter.listByAccountConfig(accountConfigId)
+			).find(({ name }) => name === filter.name);
+			if (!current) throw new Error("it kept changing while it was merged");
+			return merge(current);
 		};
 		const landing = await write(ConfigImportSection.Filters, filter.name, () =>
 			held ? merge(held) : create(),
