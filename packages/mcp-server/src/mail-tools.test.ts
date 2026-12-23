@@ -265,73 +265,44 @@ describe("writing over MCP", () => {
 });
 
 describe("sending over MCP", () => {
-	it("refuses a mail that may have arrived and says why", async () => {
-		const { outboxMessageId } = await outgoing(OutboxMessageStatus.unfiled);
+	it("refuses to change or send a mail that may have arrived, and says why", async () => {
+		const { outboxMessageId } = await outgoing(OutboxMessageStatus.draft);
+		await answerOf(
+			call("mint_outbox_attachment", {
+				outboxMessageId,
+				filename: "scan.pdf",
+				contentType: "application/pdf",
+				contentBase64: "YWJj",
+			}),
+		);
 		await store.outboxMessage.update(accountConfigId, outboxMessageId, {
+			status: OutboxMessageStatus.unfiled,
 			lastError: "The connection dropped.",
 		});
+		const read = () =>
+			answerOf(call("get_outbox_message", { outboxMessageId }));
+		const before = await read();
+		assert.equal(before.attachments.length, 1);
 		sends.sent.length = 0;
 
+		const refusal =
+			/may already have arrived.+The connection dropped\..+from the Outbox in the app.+Do not write it again/;
+		assert.match(
+			await refusalOf(
+				call("update_outbox_message", {
+					outboxMessageId,
+					subject: "Corrected",
+					attachmentIds: [],
+				}),
+			),
+			refusal,
+		);
+		assert.deepEqual(await read(), before);
 		assert.match(
 			await refusalOf(call("send_outbox_message", { outboxMessageId })),
-			/may already have arrived.+The connection dropped\./,
+			refusal,
 		);
-
-		await answerOf(
-			call("update_outbox_message", {
-				outboxMessageId,
-				toAddresses: ["dana@example.com"],
-			}),
-		);
-		await refusalOf(call("send_outbox_message", { outboxMessageId }));
 		assert.deepEqual(sends.sent, []);
-	});
-
-	it("keeps refusing it when only its files change", async () => {
-		const { outboxMessageId } = await outgoing(OutboxMessageStatus.draft);
-		const attach = async (filename: string) =>
-			(
-				await answerOf(
-					call("mint_outbox_attachment", {
-						outboxMessageId,
-						filename,
-						contentType: "application/pdf",
-						contentBase64: "YWJj",
-					}),
-				)
-			).outboxAttachmentId;
-		const stored = await attach("stored.pdf");
-		await answerOf(
-			call("complete_outbox_attachment", {
-				outboxMessageId,
-				outboxAttachmentId: stored,
-			}),
-		);
-		await attach("unfinished.pdf");
-		await store.outboxMessage.updateStatus(
-			accountConfigId,
-			outboxMessageId,
-			OutboxMessageStatus.unfiled,
-		);
-		sends.sent.length = 0;
-
-		for (const attachmentIds of [[stored], []]) {
-			const updated = await answerOf(
-				call("update_outbox_message", { outboxMessageId, attachmentIds }),
-			);
-			assert.equal(updated.attachments.length, attachmentIds.length);
-			assert.match(
-				await refusalOf(call("send_outbox_message", { outboxMessageId })),
-				/Changing only its files is not enough/,
-			);
-		}
-		assert.deepEqual(sends.sent, []);
-
-		await answerOf(
-			call("update_outbox_message", { outboxMessageId, subject: "Corrected" }),
-		);
-		await answerOf(call("send_outbox_message", { outboxMessageId }));
-		assert.equal(sends.sent.length, 1);
 	});
 
 	it("sends a draft once and refuses the repeat", async () => {

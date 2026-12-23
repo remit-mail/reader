@@ -167,6 +167,7 @@ export const updateOutboxMessageFor = async (
 	accountConfigId: string,
 	outboxMessageId: string,
 	input: UpdateOutboxMessageInput,
+	mayHaveArrived?: "Send" | "Refuse",
 ): Promise<OutboxMessageResponse> => {
 	const updated = await client.outboxQueue.updateDraft(
 		accountConfigId,
@@ -181,6 +182,7 @@ export const updateOutboxMessageFor = async (
 			inReplyTo: input.inReplyTo,
 			references: input.references,
 		},
+		mayHaveArrived,
 	);
 	if (input.attachmentIds !== undefined) {
 		await client.outboxAttachment.retainOnly(

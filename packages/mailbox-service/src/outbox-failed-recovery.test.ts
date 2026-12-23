@@ -202,7 +202,7 @@ describe("a send that may not repeat a delivery", () => {
 	const sendOnce = (outboxMessageId: string) =>
 		queue().send(account.accountConfigId, outboxMessageId, "Refuse");
 
-	it("refuses an unfiled message with its reason, until it is changed", async () => {
+	it("refuses an unfiled message with its reason, until the person edits it", async () => {
 		const id = await mayHaveArrived();
 
 		await assert.rejects(sendOnce(id), (error: Error) => {
@@ -215,27 +215,10 @@ describe("a send that may not repeat a delivery", () => {
 		assert.equal((await current(id)).status, OutboxMessageStatus.unfiled);
 		assert.equal(enqueued.length, 0);
 
-		await queue().updateDraft(account.accountConfigId, id, { subject: "New" });
+		const edited = await queue().updateDraft(account.accountConfigId, id, {});
+		assert.equal(edited.status, OutboxMessageStatus.draft);
 		await sendOnce(id);
 		assert.equal(enqueued.length, 1);
-	});
-
-	it("keeps refusing after an edit that leaves it reading the same", async () => {
-		const id = await mayHaveArrived();
-
-		const saved = await queue().updateDraft(account.accountConfigId, id, {
-			toAddresses: ["typo@exmaple.com"],
-			ccAddresses: [],
-			subject: "Invoice",
-			textBody: "Attached.",
-			htmlBody: "",
-			inReplyTo: "other@example.com",
-		});
-
-		assert.equal(saved.status, OutboxMessageStatus.unfiled);
-		assert.equal(saved.lastError, "The connection dropped during the send.");
-		await assert.rejects(sendOnce(id), isConflict);
-		assert.equal(enqueued.length, 0);
 	});
 
 	it("keeps refusing after the app could not send it again", async () => {

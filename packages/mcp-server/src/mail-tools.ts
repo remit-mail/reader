@@ -58,7 +58,7 @@ const WRITE = {
 const DELETE = { ...WRITE, destructiveHint: true } as const;
 
 const MAY_HAVE_ARRIVED =
-	"An unfiled message may already have arrived. Tell the user why (lastError) and ask before it goes out a second time.";
+	"An unfiled message may already have arrived, so changing or sending it here is refused. Tell the user why (lastError) and ask them: they can edit and send it from the Outbox in the app. Do not write it again as a new message unless they ask for that.";
 
 /** A sent message leaves the outbox once it is filed, so its id stops working. */
 const orGone = (error: unknown) => {
@@ -135,7 +135,7 @@ export const registerMailTools = (
 	server.registerTool(
 		"update_outbox_message",
 		{
-			description: `Change a draft message and the attachments it keeps. When it has an htmlBody, that is what most recipients see: change textBody and htmlBody together, or set htmlBody to "" to send plain text. ${MAY_HAVE_ARRIVED} Changing its recipients, subject or text makes it a draft that can be sent again; changing only its files does not.`,
+			description: `Change a draft message and the attachments it keeps. When it has an htmlBody, that is what most recipients see: change textBody and htmlBody together, or set htmlBody to "" to send plain text. ${MAY_HAVE_ARRIVED}`,
 			inputSchema: {
 				outboxMessageId,
 				...UpdateOutboxMessageInputSchema.shape,
@@ -150,6 +150,7 @@ export const registerMailTools = (
 					accountConfigId,
 					outboxMessageId,
 					input,
+					"Refuse",
 				),
 			),
 	);
@@ -172,7 +173,7 @@ export const registerMailTools = (
 	server.registerTool(
 		"send_outbox_message",
 		{
-			description: `Queue a draft message for sending. Success means the message is queued; get_outbox_message later shows sent, blocked (SMTP is disabled or has no usable credential), failed (the send failed), unfiled (delivery is uncertain, or the message was delivered but could not be filed to Sent), or the message is gone once it is filed to Sent. blocked, failed and unfiled carry the reason in lastError. Sending an unfiled message is refused. ${MAY_HAVE_ARRIVED} Then change its recipients, subject or text with update_outbox_message and send it.`,
+			description: `Queue a draft message for sending. Success means the message is queued; get_outbox_message later shows sent, blocked (SMTP is disabled or has no usable credential), failed (the send failed), unfiled (delivery is uncertain, or the message was delivered but could not be filed to Sent), or the message is gone once it is filed to Sent. blocked, failed and unfiled carry the reason in lastError. ${MAY_HAVE_ARRIVED}`,
 			inputSchema: { outboxMessageId },
 			annotations: { ...WRITE, openWorldHint: true },
 		},

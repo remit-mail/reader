@@ -1,5 +1,4 @@
 import { randomUUID } from "node:crypto";
-import { isDeepStrictEqual } from "node:util";
 import type {
 	CreateOutboxSchedulingPartInput,
 	IAccountRepository,
@@ -110,21 +109,6 @@ const hasNowhereToGo = (message: {
 	(message.ccAddresses?.length ?? 0) === 0 &&
 	(message.bccAddresses?.length ?? 0) === 0;
 
-/**
- * What tells one message from another for the people who get it. An `unfiled`
- * message with the same answer here is the one that may have arrived. Its files
- * are not in it: they are stored after the row, so releasing the row for them
- * would let a send in between take the old ones.
- */
-const asReceived = (message: UpdateDraftInput) => ({
-	to: [...(message.toAddresses ?? [])].sort(),
-	cc: [...(message.ccAddresses ?? [])].sort(),
-	bcc: [...(message.bccAddresses ?? [])].sort(),
-	subject: message.subject ?? "",
-	text: message.textBody ?? "",
-	html: message.htmlBody ?? "",
-});
-
 const NO_RECIPIENT_MESSAGE =
 	"This message has nobody to send to. Add a recipient before sending it.";
 
@@ -138,10 +122,34 @@ const MOVED_WHILE_EDITING_MESSAGE =
 	"This message started sending while it was being edited, so the change was not saved. Open the Outbox to see where it stands.";
 
 const MAY_HAVE_ARRIVED_MESSAGE =
-	"This message may already have arrived, so it was not sent again.";
+	"This message may already have arrived, so it was not changed or sent again.";
 
-const SEND_AGAIN_MESSAGE =
-	"Ask the person it is from before sending it a second time. It can be sent again once its recipients, subject or text have changed. Changing only its files is not enough.";
+const ASK_THE_PERSON_MESSAGE =
+	"Ask the person it is from: they can edit and send it from the Outbox in the app. Do not write it again as a new message unless they ask for that.";
+
+/**
+ * What to do with an `unfiled` message. The app shows its reason beside the
+ * buttons that edit it and send it again. A caller that has not shown it asks
+ * for a refusal, decided on the same read its write is conditional on, so a
+ * delivery that settles in between is refused too.
+ */
+type MayHaveArrived = "Send" | "Refuse";
+
+const refuseIfItMayHaveArrived = (
+	message: OutboxMessageItem,
+	mayHaveArrived: MayHaveArrived,
+): void => {
+	if (
+		message.status !== OutboxMessageStatus.unfiled ||
+		mayHaveArrived === "Send"
+	)
+		return;
+	throw new ConflictError(
+		[MAY_HAVE_ARRIVED_MESSAGE, message.lastError, ASK_THE_PERSON_MESSAGE]
+			.filter(Boolean)
+			.join(" "),
+	);
+};
 
 const MOVED_WHILE_SENDING_MESSAGE =
 	"This message already left the queue and cannot be sent again. Open the Outbox to see where it stands.";
@@ -230,6 +238,7 @@ export class OutboxQueueService {
 		accountConfigId: string,
 		outboxMessageId: string,
 		input: UpdateDraftInput,
+		mayHaveArrived: MayHaveArrived = "Send",
 	): Promise<OutboxMessageItem> => {
 		const existing = await this.outboxMessageService.get(
 			accountConfigId,
@@ -241,6 +250,7 @@ export class OutboxQueueService {
 				`This message is already ${existing.status} and can no longer be edited as a draft. Start a new message to change it.`,
 			);
 		}
+		refuseIfItMayHaveArrived(existing, mayHaveArrived);
 
 		// Editing a settled failure returns the row to `draft`: it is no longer the
 		// message that failed, and the Outbox renders a `failed` row with its
@@ -248,39 +258,32 @@ export class OutboxQueueService {
 		// same row moves to Drafts carrying its content, recipients and
 		// attachments, so there is no copy to reconcile.
 		//
-		// Not so for an `unfiled` message that reads the same: that is still the
-		// message that may have arrived, so it keeps its status and its reason.
-		//
 		// Conditional on the status this decision was read from. A concurrent send
 		// can move the row to `queued` between the two, and an unconditional write
 		// would pull it back to `draft` with its event already on the wire — the
 		// worker's fence takes `draft`, so that row goes out and stays sendable.
-		const changes = {
-			...(input.toAddresses !== undefined && {
-				toAddresses: input.toAddresses,
-			}),
-			...(input.ccAddresses !== undefined && {
-				ccAddresses: input.ccAddresses,
-			}),
-			...(input.bccAddresses !== undefined && {
-				bccAddresses: input.bccAddresses,
-			}),
-			...(input.subject !== undefined && { subject: input.subject }),
-			...(input.textBody !== undefined && { textBody: input.textBody }),
-			...(input.htmlBody !== undefined && { htmlBody: input.htmlBody }),
-			...bareThreadingHeaders(input),
-		};
-		const stays =
-			existing.status === OutboxMessageStatus.unfiled &&
-			isDeepStrictEqual(
-				asReceived(existing),
-				asReceived({ ...existing, ...changes }),
-			);
 		const updated = await this.outboxMessageService.updateIfStatus(
 			accountConfigId,
 			outboxMessageId,
 			existing.status,
-			stays ? changes : { ...changes, status: OutboxMessageStatus.draft },
+			{
+				...(existing.status !== OutboxMessageStatus.draft && {
+					status: OutboxMessageStatus.draft,
+				}),
+				...(input.toAddresses !== undefined && {
+					toAddresses: input.toAddresses,
+				}),
+				...(input.ccAddresses !== undefined && {
+					ccAddresses: input.ccAddresses,
+				}),
+				...(input.bccAddresses !== undefined && {
+					bccAddresses: input.bccAddresses,
+				}),
+				...(input.subject !== undefined && { subject: input.subject }),
+				...(input.textBody !== undefined && { textBody: input.textBody }),
+				...(input.htmlBody !== undefined && { htmlBody: input.htmlBody }),
+				...bareThreadingHeaders(input),
+			},
 		);
 		if (!updated) throw new ConflictError(MOVED_WHILE_EDITING_MESSAGE);
 
@@ -295,16 +298,10 @@ export class OutboxQueueService {
 		throw new MailSyncOffError(MAIL_SYNC_OFF_SEND_MESSAGE, accountId);
 	};
 
-	/**
-	 * `mayHaveArrived` says what to do with an `unfiled` message. The app shows
-	 * its reason beside the button that sends it again. A caller that has not
-	 * shown it asks for a refusal, decided on the same read the queueing is
-	 * conditional on, so a delivery that settles in between is refused too.
-	 */
 	send = async (
 		accountConfigId: string,
 		outboxMessageId: string,
-		mayHaveArrived: "Send" | "Refuse" = "Send",
+		mayHaveArrived: MayHaveArrived = "Send",
 	): Promise<OutboxMessageItem> => {
 		const existing = await this.outboxMessageService.get(
 			accountConfigId,
@@ -316,16 +313,7 @@ export class OutboxQueueService {
 				`This message is already ${existing.status} and cannot be sent again. Open the Outbox to see where it stands.`,
 			);
 		}
-		if (
-			existing.status === OutboxMessageStatus.unfiled &&
-			mayHaveArrived === "Refuse"
-		) {
-			throw new ConflictError(
-				[MAY_HAVE_ARRIVED_MESSAGE, existing.lastError, SEND_AGAIN_MESSAGE]
-					.filter(Boolean)
-					.join(" "),
-			);
-		}
+		refuseIfItMayHaveArrived(existing, mayHaveArrived);
 
 		if (hasNowhereToGo(existing)) {
 			throw new BadRequestError(NO_RECIPIENT_MESSAGE);
