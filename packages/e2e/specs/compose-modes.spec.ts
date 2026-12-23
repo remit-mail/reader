@@ -294,9 +294,7 @@ test.describe("Composing in plain text and in rich text", () => {
 		}
 	});
 
-	test("the toggle stays inside a 390 viewport when the toolbar overflows", async ({
-		browser,
-	}) => {
+	test("the toggle stays inside a 390 viewport", async ({ browser }) => {
 		test.setTimeout(120_000);
 		// A context of its own: the layout is a device posture, so the phone
 		// branch needs a coarse pointer and not only a narrow window.
@@ -311,17 +309,16 @@ test.describe("Composing in plain text and in rich text", () => {
 
 		try {
 			await phone.goto("/mail");
-			await phone.getByRole("button", { name: "Compose new message" }).click();
+			await phone.getByRole("button", { name: "New message" }).click();
 			await expect(phone.getByTestId("compose-body")).toBeVisible({
 				timeout: 30_000,
 			});
 
-			// The cluster has to actually run out of room, or the assertion below
-			// passes on a toolbar that never needed to scroll.
+			// Every button of the cluster is in view, so none is cut.
 			const overflows = await phone
 				.getByTestId("compose-format-cluster")
 				.evaluate((element) => element.scrollWidth > element.clientWidth);
-			expect(overflows).toBe(true);
+			expect(overflows).toBe(false);
 
 			const box = await phone.getByTestId("compose-mode-toggle").boundingBox();
 			expect(box).not.toBeNull();

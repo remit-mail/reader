@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
+import { UnrecoverableBodyError } from "./errors.js";
 import {
 	buildQuotedBlock,
 	cleanQuotedHtml,
@@ -16,6 +17,8 @@ const envelope = {
 	to: [{ normalizedEmail: "me@example.com", displayName: "Me" }],
 	cc: [{ normalizedEmail: "sam@example.com" }],
 };
+/** More than any mail in these tests takes. */
+const MEMORY = 128 * 1024 * 1024;
 const UTC = { locale: "en-US", timeZone: "UTC" };
 const text = (content: string): QuotedSourceBody => ({ kind: "text", content });
 const html = (content: string): QuotedSourceBody => ({ kind: "html", content });
@@ -29,6 +32,7 @@ describe("the quoted original a reply carries", () => {
 			envelope,
 			text("Thursday?\r\n\r\nI can do 12:30.\r\n"),
 			UTC,
+			MEMORY,
 		);
 		assert.equal(
 			plainSpaces(block.text),
@@ -42,7 +46,13 @@ describe("the quoted original a reply carries", () => {
 
 	it("names no zone when the caller writes dates in its own", () => {
 		assert.doesNotMatch(
-			buildQuotedBlock("reply", envelope, text("x"), { locale: "en-US" }).text,
+			buildQuotedBlock(
+				"reply",
+				envelope,
+				text("x"),
+				{ locale: "en-US" },
+				MEMORY,
+			).text,
 			/UTC|GMT/,
 		);
 	});
@@ -67,7 +77,13 @@ describe("a signature", () => {
 
 describe("the original a forward carries", () => {
 	it("stands whole under who wrote it, when, about what and to whom", () => {
-		const block = buildQuotedBlock("forward", envelope, text("a < b"), UTC);
+		const block = buildQuotedBlock(
+			"forward",
+			envelope,
+			text("a < b"),
+			UTC,
+			MEMORY,
+		);
 		assert.equal(
 			plainSpaces(block.text),
 			[
@@ -86,6 +102,34 @@ describe("the original a forward carries", () => {
 	});
 });
 
+describe("the memory a quote takes", () => {
+	const line = "Thursday at 12:30?";
+	for (const [name, original] of [
+		["text", (lines: number) => text(`${line}\n`.repeat(lines))],
+		["HTML", (lines: number) => html(`<p>${line}</p>`.repeat(lines))],
+	] as const) {
+		const quote = (lines: number, memoryBytes: number) =>
+			buildQuotedBlock("reply", envelope, original(lines), UTC, memoryBytes);
+
+		it(`is in proportion to the mail, for ${name}`, () => {
+			const memoryBytes = 1024 * 1024;
+			assert.equal(
+				quote(500, memoryBytes).text.split(`> ${line}`).length - 1,
+				500,
+			);
+			assert.throws(() => quote(10_000, memoryBytes), UnrecoverableBodyError);
+			assert.doesNotThrow(() => quote(10_000, 20 * memoryBytes));
+		});
+	}
+
+	it("does not grow with the indentation of the HTML", () => {
+		const indented = `<p>${line}</p>\n${" ".repeat(40)}`.repeat(500);
+		assert.doesNotThrow(() =>
+			buildQuotedBlock("reply", envelope, html(indented), UTC, 1024 * 1024),
+		);
+	});
+});
+
 describe("an HTML original", () => {
 	it("becomes lines in the text column", () => {
 		const block = buildQuotedBlock(
@@ -93,6 +137,7 @@ describe("an HTML original", () => {
 			envelope,
 			html("<style>p{}</style><p>First\n <b>one</b>.</p><ul><li>a<li>b</ul>c"),
 			UTC,
+			MEMORY,
 		);
 		assert.match(block.text, /wrote:\n> First one\.\n> a\n> b\n>\n> c$/);
 	});
@@ -101,6 +146,7 @@ describe("an HTML original", () => {
 		assert.equal(
 			cleanQuotedHtml(
 				'<html><head><title>t</title></head><body bgcolor="red"><center><p class="x" style="color:red" lang="nl" dir="ltr" onclick="x()">Hoi <font color="red">daar</font></p></center><table><tr><td colspan="2">1</td></tr></table><a href=" https://example.com/?a=1&b=2">x</a></body></html>',
+				MEMORY,
 			),
 			'<p lang="nl" dir="ltr">Hoi daar</p><table><tbody><tr><td colspan="2">1</td></tr></tbody></table><a href="https://example.com/?a=1&amp;b=2" target="_blank" rel="noopener noreferrer nofollow">x</a>',
 		);
@@ -109,7 +155,13 @@ describe("an HTML original", () => {
 	it("is quoted whole however deep it nests", () => {
 		const depth = 20_000;
 		const nested = `${"<div><font>".repeat(depth)}a${"</font></div>".repeat(depth)}`;
-		const block = buildQuotedBlock("forward", envelope, html(nested), UTC);
+		const block = buildQuotedBlock(
+			"forward",
+			envelope,
+			html(nested),
+			UTC,
+			MEMORY,
+		);
 		assert.ok(
 			block.html.endsWith(`${"<div>".repeat(depth)}a${"</div>".repeat(depth)}`),
 		);
@@ -146,7 +198,7 @@ describe("an HTML original", () => {
 		],
 	] as const) {
 		it(`leaves nothing live of ${name}`, () => {
-			assert.equal(cleanQuotedHtml(source), expected);
+			assert.equal(cleanQuotedHtml(source, MEMORY), expected);
 		});
 	}
 });

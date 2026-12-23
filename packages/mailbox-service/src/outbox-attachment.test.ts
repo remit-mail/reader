@@ -748,6 +748,22 @@ describe("a reservation that lapses without ever completing", () => {
 		assert.deepEqual(await service.listFor(ACCOUNT_CONFIG_ID, draftId), []);
 	});
 
+	it("is gone when its row is, and not when the row cannot be read", async () => {
+		const { service } = await build();
+		assert.equal(
+			await service.hasLiveReservation(ACCOUNT_CONFIG_ID, "no-such-row"),
+			false,
+		);
+
+		store.outboxAttachment.get = async () => {
+			throw new Error("disk I/O error");
+		};
+		await assert.rejects(
+			service.hasLiveReservation(ACCOUNT_CONFIG_ID, "no-such-row"),
+			/disk I\/O error/,
+		);
+	});
+
 	it("a confirmed attachment cannot be overwritten through its old URL", async () => {
 		const { service, storage } = await build();
 		const minted = await mint(service, { sizeBytes: 16 });

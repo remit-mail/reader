@@ -74,7 +74,7 @@ const chips = (page: Page): Locator =>
 
 /** A field itself. Not by placeholder: a chip in To takes the placeholder away. */
 const addressField = (page: Page, label: string): Locator =>
-	page.locator(`[data-address-field="${label}"] input`);
+	page.locator(`[data-address-field="${label}"]`).getByRole("combobox");
 
 const toField = (page: Page): Locator => addressField(page, "To");
 

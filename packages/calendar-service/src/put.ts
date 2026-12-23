@@ -12,6 +12,7 @@ import { computeEtag } from "./etag.js";
 import { expandCalendar } from "./expand.js";
 import { parseCalendar } from "./parse.js";
 import { projectCalendar } from "./project.js";
+import { CalendarWork, refusing } from "./work.js";
 
 /** URL segment of the task collection every account config is provisioned with. */
 export const TASK_CALENDAR_URL_SEGMENT = "tasks";
@@ -41,11 +42,19 @@ export interface PutCalendarObjectInput {
  * returned value — the input is client-supplied, so malformed iCalendar is an
  * outcome the caller renders, not a fault.
  */
-export const prepareCalendarObject = async (
+export const prepareCalendarObject = (
 	collection: Pick<CalendarCollectionItem, "timezone">,
 	input: PutCalendarObjectInput,
+	work = new CalendarWork(),
+): Promise<CalendarResult<PutCalendarObjectWrite>> =>
+	refusing(() => prepareWrite(collection, input, work));
+
+const prepareWrite = async (
+	collection: Pick<CalendarCollectionItem, "timezone">,
+	input: PutCalendarObjectInput,
+	work: CalendarWork,
 ): Promise<CalendarResult<PutCalendarObjectWrite>> => {
-	const parsed = await parseCalendar(input.icalData);
+	const parsed = await parseCalendar(input.icalData, work);
 	if (!parsed.ok) return parsed;
 
 	const projection = projectCalendar(parsed.value, collection.timezone);

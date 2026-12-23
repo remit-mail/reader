@@ -24,6 +24,7 @@ mock.module("./processor.js", {
 		): Promise<void> => {
 			receiveCounts.push(receiveCount);
 		},
+		processDeadLetter: async (): Promise<void> => {},
 	},
 });
 

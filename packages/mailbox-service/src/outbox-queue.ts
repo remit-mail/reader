@@ -160,15 +160,13 @@ const MOVED_WHILE_SENDING_MESSAGE =
  *
  * A throw from `SendMessage` does not prove the broker refused the event. This
  * queue is not FIFO on the send path and carries no deduplication id, so a
- * timeout or a lost response leaves an event that may still be delivered. And
- * `draft` is inside the worker's send fence (`SENDABLE_STATUSES`, smtp-worker
- * `send-message-core.ts`): a row put back there is sendable by the landed event
- * and by the user pressing Send, which is two copies of one message. `failed`
- * is outside that fence, so the landed event is dropped on arrival, and a
- * `failed` row is editable and sendable by hand (#933) — the recovery survives.
+ * timeout or a lost response leaves an event that may still be delivered. The
+ * worker sends only a `queued` row, so it drops that event. `failed` says why
+ * the message did not go out, and the user can edit and send it by hand (#933);
+ * a `draft` would say nothing.
  *
- * `blocked` is outside the fence too and names a cause the enqueue did not
- * change, so a row that came from there goes back to it.
+ * `blocked` names a cause the enqueue did not change, so a row that came from
+ * there goes back to it.
  */
 const settledStatusFor = (
 	priorStatus: OutboxMessageItem["status"],
@@ -258,8 +256,7 @@ export class OutboxQueueService {
 		//
 		// Conditional on the status this decision was read from. A concurrent send
 		// can move the row to `queued` between the two, and an unconditional write
-		// would pull it back to `draft` with its event already on the wire — the
-		// worker's fence takes `draft`, so that row goes out and stays sendable.
+		// would pull it back to `draft` while the worker may be sending it.
 		const updated = await this.outboxMessageService.updateIfStatus(
 			accountConfigId,
 			outboxMessageId,
@@ -365,11 +362,7 @@ export class OutboxQueueService {
 		// the row stays reachable, the caller still hears no.
 		await this.enqueueSend(existing.accountId, outboxMessageId).catch(
 			async (error: unknown) => {
-				await this.settleUnqueued(
-					accountConfigId,
-					outboxMessageId,
-					existing.status,
-				);
+				await this.settleUnqueued(accountConfigId, updated, existing.status);
 				throw error;
 			},
 		);
@@ -418,7 +411,7 @@ export class OutboxQueueService {
 			async (error: unknown) => {
 				await this.settleUnqueued(
 					input.accountConfigId,
-					outbox.outboxMessageId,
+					outbox,
 					OutboxMessageStatus.failed,
 				);
 				throw error;
@@ -474,7 +467,7 @@ export class OutboxQueueService {
 				);
 				await this.settleUnqueued(
 					input.accountConfigId,
-					outbox.outboxMessageId,
+					outbox,
 					OutboxMessageStatus.failed,
 				);
 				return false;
@@ -528,10 +521,10 @@ export class OutboxQueueService {
 	/**
 	 * Take a row back out of `queued` after the enqueue reported a failure.
 	 *
-	 * Conditional on `queued`, because the event may have landed regardless — an
-	 * error from `SendMessage` says the response was lost, not that the broker
-	 * refused it. If the worker already has the row, it holds the newer truth and
-	 * this write does nothing.
+	 * Conditional on the very write that queued it, because the event may have
+	 * landed regardless — an error from `SendMessage` says the response was lost,
+	 * not that the broker refused it. Once the worker has had the row this write
+	 * does nothing, also when the worker put it back to `queued` for a retry.
 	 *
 	 * Never rejects. The enqueue failure is what went wrong and what the caller
 	 * has to hear; a settle that also fails would replace it with the wrong
@@ -540,22 +533,18 @@ export class OutboxQueueService {
 	 */
 	private settleUnqueued = async (
 		accountConfigId: string,
-		outboxMessageId: string,
+		queued: OutboxMessageItem,
 		priorStatus: OutboxMessageItem["status"],
 	): Promise<void> => {
+		const { outboxMessageId } = queued;
 		const status = settledStatusFor(priorStatus);
 		await this.outboxMessageService
-			.updateIfStatus(
-				accountConfigId,
-				outboxMessageId,
-				OutboxMessageStatus.queued,
-				{
-					status,
-					...(status === OutboxMessageStatus.failed && {
-						lastError: ENQUEUE_FAILED_MESSAGE,
-					}),
-				},
-			)
+			.updateIfUnchanged(accountConfigId, queued, {
+				status,
+				...(status === OutboxMessageStatus.failed && {
+					lastError: ENQUEUE_FAILED_MESSAGE,
+				}),
+			})
 			.catch((settleError: unknown) => {
 				this.log.error(
 					{ outboxMessageId, settleError: String(settleError) },

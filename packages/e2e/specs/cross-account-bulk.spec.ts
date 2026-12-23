@@ -6,7 +6,7 @@
  * it, so #880 split a cross-account selection into one call per account. What
  * a render test can show is the requests the client believed it made; whether
  * the second account's mail actually moved is a question only Dovecot answers,
- * and a UI that reports "Deleted 3" is exactly as convincing when nothing left
+ * and a wizard that closes as done is exactly as convincing when nothing left
  * the second mailbox.
  *
  * What catches a regression to one batch is the per-account pair: each
@@ -14,7 +14,7 @@
  * that account's own Trash. A batch spanning accounts is refused whole before
  * any of it is applied (`ownedMessages` in
  * `packages/mailbox-service/src/ownership.ts`), so a client that sent one call
- * fails the run outright — the run screen never says it deleted them, and the
+ * fails the run outright — the wizard never closes, and the
  * waits on the second server never settle.
  *
  * The two cross-Trash reads at the end are insurance, not the proof: they cover
@@ -48,7 +48,7 @@ import {
 import {
 	barDelete,
 	commitButton,
-	dismissRun,
+	expectRunFinished,
 	wizardStep,
 } from "../src/wizard.js";
 
@@ -120,16 +120,6 @@ const selectRows = async (page: Page, subjects: string[]): Promise<void> => {
 		new RegExp(`\\b${subjects.length}\\b`),
 	);
 };
-
-/**
- * The run screen's headline once the run has ended: the verb in the past tense
- * and the number it reached. Anchored, so a run that reached ten of them cannot
- * satisfy an assertion about one.
- */
-const expectRunOutcome = (page: Page, outcome: string): Promise<void> =>
-	expect(page.getByText(new RegExp(`^${outcome}$`))).toBeVisible({
-		timeout: 60_000,
-	});
 
 const expectLeftInbox = (account: IsolatedAccount, subjects: string[]) =>
 	waitForServerMailbox(
@@ -208,8 +198,7 @@ test.describe("A unified inbox selection spanning two accounts", () => {
 			timeout: 20_000,
 		});
 		await commitButton(page, "Delete").click();
-		await expectRunOutcome(page, `Deleted ${selected.length}`);
-		await dismissRun(page);
+		await expectRunFinished(page, 60_000);
 
 		await expectLeftInbox(run, FIRST_DELETED);
 		await expectLeftInbox(second, SECOND_DELETED);
@@ -244,8 +233,7 @@ test.describe("A unified inbox selection spanning two accounts", () => {
 			timeout: 20_000,
 		});
 		await commitButton(page, "Mark read").click();
-		await expectRunOutcome(page, `Marked read ${selected.length}`);
-		await dismissRun(page);
+		await expectRunFinished(page, 60_000);
 
 		for (const subject of FIRST_READ) await expectSeen(run, subject);
 		for (const subject of SECOND_READ) await expectSeen(second, subject);

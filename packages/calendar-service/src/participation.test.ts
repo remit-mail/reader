@@ -5,7 +5,7 @@ import { parseCalendar } from "./parse.js";
 import {
 	attendeesOf,
 	countAttendees,
-	participationAtSlot,
+	participationBySlot,
 	participationOf,
 	selfAddressSet,
 } from "./participation.js";
@@ -90,7 +90,7 @@ describe("participationOf", () => {
 	});
 });
 
-describe("participationAtSlot", () => {
+describe("participationBySlot", () => {
 	it("gives an override the reader declined its own answer, and the series the series' answer", async () => {
 		const parsed = await read(
 			calendar(
@@ -116,7 +116,7 @@ describe("participationAtSlot", () => {
 		assert.deepEqual(
 			occurrences.map(({ recurrenceId }) => [
 				recurrenceId,
-				participationAtSlot(parsed, "UTC", recurrenceId, SELF),
+				participationBySlot(parsed, "UTC", SELF)(recurrenceId),
 			]),
 			[
 				["2026-09-07T09:00:00Z", "Accepted"],

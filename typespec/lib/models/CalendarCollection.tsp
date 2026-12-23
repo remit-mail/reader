@@ -78,11 +78,11 @@ model CalendarCollection {
   @visibility(Lifecycle.Read)
   subscriptionUrl: String2048 = "";
 
-  @doc("Whether the scheduled refresh re-reads `subscriptionUrl`. Turning it off stops the refresh and keeps every stored event. Always `false` on a collection that is not `Subscribed`.")
+  @doc("Whether a refresh reads `subscriptionUrl` again. Turning it off stops the refresh and keeps every stored event. Always `false` on a collection that is not `Subscribed`.")
   @visibility(Lifecycle.Read, Lifecycle.Update)
   subscriptionEnabled: boolean = false;
 
-  @doc("When the subscription was last fetched, whatever the outcome. `0` when it never was.")
+  @doc("When the last fetch of the subscription started, whatever the outcome. `0` when it never was fetched.")
   @visibility(Lifecycle.Read)
   subscriptionCheckedAt: int64 = 0;
 

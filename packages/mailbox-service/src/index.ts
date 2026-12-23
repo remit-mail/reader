@@ -352,6 +352,7 @@ export {
 	ownedMessages,
 	ownedMessagesByAccount,
 	settledFolder,
+	withinOneAccount,
 } from "./ownership.js";
 export {
 	type PlacementMoveConfig,

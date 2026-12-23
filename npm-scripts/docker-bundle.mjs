@@ -110,6 +110,13 @@ export const TARGETS = [
 		entry: "packages/queue-sidecar/src/redrive-cli.ts",
 		outfile: "dist-docker/queue-sidecar/redrive.mjs",
 	},
+	// The same image again: `remit update` reads the release's queues.json with
+	// it before it stops anything.
+	{
+		name: "queue-sidecar-check-queues",
+		entry: "packages/queue-sidecar/src/check-queues.ts",
+		outfile: "dist-docker/queue-sidecar/check-queues.mjs",
+	},
 	// The MCP connector (remit-mail/remit#1342): the authorization server and
 	// /mcp, on the shared SQLite file. Its own image, behind the `mcp` profile.
 	{
