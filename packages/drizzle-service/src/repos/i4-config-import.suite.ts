@@ -108,31 +108,27 @@ export const configImportRepoSuite = (open: OpenTestStores): void => {
 			assert.ok(await start(accountConfigId));
 		});
 
-		test("lets the second try take over from an import that was cut off", async () => {
+		test("lets the second try take over from an import that was cut off, and keeps the folder it waits for", async () => {
 			const accountConfigId = randomId();
+			const awaitsBookings = async () => {
+				const [row] = await imports.listPendingRefs(accountConfigId);
+				assert.deepEqual(
+					row?.unresolvedRefs.map((ref) => ref.folderPath),
+					["Bookings"],
+				);
+			};
 			const cutOff = await started(accountConfigId);
 			await filterIn(accountConfigId, cutOff);
+			await awaitsBookings();
 
 			assert.equal(await start(accountConfigId), null);
+			await awaitsBookings();
 			const next = await started(accountConfigId);
+			await awaitsBookings();
 
 			assert.equal(await start(accountConfigId), null);
 			await next.keepRunning();
 			assert.equal((await imports.get(cutOff.importId)).completedAt, 0);
-		});
-
-		test("keeps what a running import waits for where every server reads it", async () => {
-			const accountConfigId = randomId();
-			const awaited = async () => {
-				const [row] = await imports.listPendingRefs(accountConfigId);
-				return row?.unresolvedRefs.map((ref) => ref.folderPath);
-			};
-			await filterIn(accountConfigId, await started(accountConfigId));
-			assert.deepEqual(await awaited(), ["Bookings"]);
-			assert.equal(await start(accountConfigId), null);
-			assert.deepEqual(await awaited(), ["Bookings"]);
-			await started(accountConfigId);
-			assert.deepEqual(await awaited(), ["Bookings"]);
 		});
 
 		test("writes nothing more for an import that was taken over", async () => {
