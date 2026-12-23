@@ -142,7 +142,8 @@ const targetsOf = async (
  * through the single write path so the guest's answer reaches the occurrence
  * index too. Nothing is sent back. A reply the reader does not organize, or
  * one older than the answer already held, changes nothing. Neither does an
- * invitation, which is told apart by whether the reader is its organizer.
+ * invitation. It is the reader's own when they organize it and a calendar holds
+ * the event at that revision or a later one. A cancellation of theirs always is.
  */
 export const recordCalendarReply = (
 	store: ICalendarStore,
@@ -164,12 +165,17 @@ const applyReply = async (
 	if (!reply.ok) return "Unreadable";
 	const self = selfAddressSet(input.selfAddresses);
 	const method = inviteMethodOf(reply.value.component);
-	if (method !== CalendarInviteMethod.Reply) {
+	const isReply = method === CalendarInviteMethod.Reply;
+	if (!isReply) {
 		// A guest's counter-proposal names the reader as the organizer too.
-		return method !== CalendarInviteMethod.Counter &&
-			self.has(organizerOf(reply.value.master))
-			? "OwnInvitation"
-			: "NotAReply";
+		if (
+			method === CalendarInviteMethod.Counter ||
+			!self.has(organizerOf(reply.value.master))
+		) {
+			return "NotAReply";
+		}
+		// The event may be gone already, or go on without the guest it was sent to.
+		if (method === CalendarInviteMethod.Cancel) return "OwnInvitation";
 	}
 
 	const collections = await store.repos.calendarCollection.listByAccountConfig(
@@ -182,6 +188,10 @@ const applyReply = async (
 			reply.value.uid,
 		);
 		if (!object) continue;
+		if (!isReply) {
+			if (object.sequence < sequenceOf(reply.value.master)) continue;
+			return "OwnInvitation";
+		}
 		const stored = await parseCalendar(object.icalData, work);
 		if (!stored.ok) return "Unreadable";
 		if (!self.has(organizerOf(stored.value.master))) return "NotOrganized";
@@ -250,5 +260,5 @@ const applyReply = async (
 		}
 		return "Recorded";
 	}
-	return "NotOrganized";
+	return isReply ? "NotOrganized" : "NotAReply";
 };

@@ -1067,25 +1067,41 @@ describe("mail-derived calendar suggestions", () => {
 		assert.match(row.icalData, /UID:invite-4711@example\.test/);
 	});
 
-	it("offers no card for the copy in Sent of the reader's own invitation", async () => {
+	it("offers a card for the reader's own invitation only when the calendar lacks its event", async () => {
 		const { store, account, imap } = world;
 		imap.addFolder("Sent");
 		const sent = await seedMailbox(store, account, "Sent", {
 			specialUse: "Sent",
 		});
-		const messageId = await arrive(
-			Buffer.from(
-				invitation()
-					.toString()
-					.replaceAll("organizer@example.test", "Me@Example.com"),
-			),
+		const own = invitation()
+			.toString()
+			.replaceAll("organizer@example.test", "Me@Example.com");
+		const collection = await provisionDefaultCalendar(
+			store.calendarStore,
+			account.accountConfigId,
+		);
+		const stored = await putCalendarObject(store.calendarStore, {
+			accountConfigId: account.accountConfigId,
+			calendarId: collection.calendarId,
+			resourceName: "own.ics",
+			icalData: own
+				.slice(own.indexOf("BEGIN:VCALENDAR"), own.indexOf("--bnd--"))
+				.replace("METHOD:REQUEST\r\n", ""),
+		});
+		assert.ok(stored.ok);
+		const held = await arrive(Buffer.from(own), sent);
+		const elsewhere = await arrive(
+			Buffer.from(own.replace(ICAL_UID, "elsewhere@example.test")),
 			sent,
 		);
+		const service = bodySync({ calendar: true });
 
-		await read(bodySync({ calendar: true }), messageId, sent);
+		await read(service, held, sent);
+		await read(service, elsewhere, sent);
 
-		assert.ok((await messageRow(messageId)).bodyStorageKey);
-		assert.deepEqual(await suggestions(messageId), []);
+		assert.ok((await messageRow(held)).bodyStorageKey);
+		assert.deepEqual(await suggestions(held), []);
+		assert.equal((await suggestions(elsewhere)).length, 1);
 	});
 
 	it("reads a floating start in the collection's own zone", async () => {

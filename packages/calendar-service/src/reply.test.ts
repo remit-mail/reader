@@ -249,4 +249,22 @@ describe("recordCalendarReply", () => {
 		);
 		assert.equal(await record(store, counter), "NotAReply");
 	});
+
+	it("takes the reader's invitation for their own only when a calendar holds that revision", async () => {
+		const { store } = await seeded(organized());
+		const request = (sequence: number) =>
+			reply("NEEDS-ACTION", "20260902T100000Z", sequence).replace(
+				"METHOD:REPLY",
+				"METHOD:REQUEST",
+			);
+		const elsewhere = request(1).replace("UID:meeting@test", "UID:other@test");
+
+		assert.equal(await record(store, request(0)), "OwnInvitation");
+		assert.equal(await record(store, request(2)), "NotAReply");
+		assert.equal(await record(store, elsewhere), "NotAReply");
+		assert.equal(
+			await record(store, elsewhere.replace("METHOD:REQUEST", "METHOD:CANCEL")),
+			"OwnInvitation",
+		);
+	});
 });
