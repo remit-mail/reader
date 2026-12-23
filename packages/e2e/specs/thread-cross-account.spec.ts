@@ -17,6 +17,7 @@
 import { ApiClient, waitFor } from "../src/api.js";
 import { baseUrl } from "../src/env.js";
 import { expect, test } from "../src/fixtures.js";
+import { choose } from "../src/form-controls.js";
 import { listServerSubjects } from "../src/imap.js";
 import {
 	connectIsolatedAccount,
@@ -90,7 +91,7 @@ test.describe("A conversation spanning two accounts", () => {
 		await expect(page.locator("[data-subject-field]")).toHaveValue(/^Re: /, {
 			timeout: 30_000,
 		});
-		await page.getByLabel("From:").selectOption({ label: second.imapUser });
+		await choose(page.getByLabel("From:"), second.imapUser);
 		await page.getByTestId("compose-body").click();
 		await page.keyboard.type("Answering from the second account.");
 		await page.getByRole("button", { name: "Send", exact: true }).click();

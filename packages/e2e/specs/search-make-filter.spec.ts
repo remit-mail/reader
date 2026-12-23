@@ -130,9 +130,9 @@ test.describe("Make this a filter", () => {
 		await expect(page.getByText(/every message where/)).toBeVisible();
 		await expect(page.getByText(UNCOUNTABLE).first()).toBeVisible();
 
-		// Nothing was ticked and nothing was committed: cancelling rewinds the
+		// Nothing was ticked and nothing was committed: exiting rewinds the
 		// whole walk and lands back on the search.
-		await page.getByRole("button", { name: "Cancel" }).click();
+		await page.getByRole("button", { name: "Exit" }).click();
 		await expect(wizardStep(page)).toHaveCount(0);
 		await expect(listHeader(page)).toBeVisible();
 	});
@@ -143,21 +143,20 @@ test.describe("Make this a filter", () => {
 		await openUnifiedInbox(page);
 		await search(page, "is:unread");
 
+		// The open suggestions keep the rest of the page out of reach.
+		const suggestions = page.getByRole("listbox", {
+			name: "Search suggestions",
+		});
+		await expect(suggestions).toBeVisible({ timeout: 20_000 });
+		await searchField(page).press("Escape");
+		await expect(suggestions).toBeHidden();
+
 		// Nothing disables (#477 1.7): the affordance stays pressable, and the
 		// press is what announces the reason — which is why nothing is announced
 		// until then.
 		await expect(makeFilter(page)).toBeVisible({ timeout: 20_000 });
 		await expect(makeFilter(page)).toBeEnabled();
 		await expectNoBlockedReason(page, NOTHING_TO_CONVERT);
-
-		// The open suggestions sit above the button. A press takes focus from the
-		// field, the list closes and the button moves out from under the pointer.
-		const suggestions = page.getByRole("listbox", {
-			name: "Search suggestions",
-		});
-		await expect(suggestions).toBeVisible();
-		await searchField(page).press("Escape");
-		await expect(suggestions).toBeHidden();
 
 		await makeFilter(page).click();
 

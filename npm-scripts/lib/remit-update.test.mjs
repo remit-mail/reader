@@ -12,6 +12,7 @@ import {
 	chmodSync,
 	copyFileSync,
 	existsSync,
+	linkSync,
 	mkdirSync,
 	mkdtempSync,
 	readdirSync,
@@ -40,6 +41,15 @@ const CADDY_FILES = [
 	"tunnel.caddy",
 ];
 const shippedCaddy = (name) => readFileSync(join(CADDY_DIR, name), "utf8");
+const QUEUES = join(ROOT, "deploy", "vps", "queues.json");
+const SHIPPED_QUEUES = readFileSync(QUEUES, "utf8");
+const QUEUES_LOADER = join(
+	ROOT,
+	"packages",
+	"queue-sidecar",
+	"src",
+	"queues-config.ts",
+);
 const FAKES = join(HERE, "remit-test");
 const SQLITE_SHIM = join(FAKES, "sqlite3-shim.mjs");
 
@@ -244,6 +254,8 @@ function sandbox({
 	releaseWrapper = null,
 	releaseCompose = null,
 	releaseCaddy = {},
+	releaseQueues = SHIPPED_QUEUES,
+	installedQueues = SHIPPED_QUEUES,
 	installedWrapper = null,
 	prog = "remit",
 	// An operator at a host shell, where REMIT_UPDATE_STATE_DIR is unset and
@@ -279,6 +291,7 @@ function sandbox({
 	}
 	copyFileSync(COMPOSE, join(deployment, "docker-compose.sqlite.yml"));
 	copyFileSync(SNAPSHOT_LIB, join(deployment, "backup", "snapshot-db.sh"));
+	writeFileSync(join(deployment, "queues.json"), installedQueues);
 	mkdirSync(join(deployment, "caddy"), { recursive: true });
 	for (const name of CADDY_FILES) {
 		writeFileSync(join(deployment, "caddy", name), shippedCaddy(name));
@@ -304,6 +317,7 @@ function sandbox({
 			join(fake, "assets", "docker-compose.sqlite.yml"),
 			releaseCompose ?? readFileSync(COMPOSE, "utf8"),
 		);
+		writeFileSync(join(fake, "assets", "queues.json"), releaseQueues);
 		for (const name of CADDY_FILES) {
 			if (releaseCaddy[name] === null) continue;
 			writeFileSync(
@@ -359,6 +373,7 @@ function sandbox({
 		);
 	}
 	writeFileSync(join(fake, "seq"), String(seq));
+	linkSync(join(deployment, "queues.json"), join(fake, "queue-bind"));
 
 	for (const [name, src] of [
 		["docker", "fake-docker.sh"],
@@ -393,6 +408,7 @@ function sandbox({
 		PATH: `${bin}:${process.env.PATH}`,
 		HOME: dir,
 		FAKE_DOCKER_DIR: fake,
+		FAKE_QUEUES_LOADER: QUEUES_LOADER,
 		REMIT_DIR: deployment,
 		...(operatorShell ? {} : { REMIT_UPDATE_STATE_DIR: state }),
 		REMIT_UPDATE_STATE_VOLUME: updaterState,
@@ -494,6 +510,18 @@ function sandbox({
 		},
 		installedCaddy(name) {
 			return readFileSync(join(deployment, "caddy", name), "utf8");
+		},
+		installedQueues() {
+			return readFileSync(join(deployment, "queues.json"), "utf8");
+		},
+		// What the running queue has bound, which is not the file on disk until the
+		// queue is started again.
+		queuesInUse() {
+			return readFileSync(join(fake, "queue-bind"), "utf8");
+		},
+		// Every file the queue was started on during the run, one after the other.
+		queueStarts() {
+			return readFileSync(join(fake, "queue-starts"), "utf8");
 		},
 		assetLog() {
 			try {
@@ -850,10 +878,7 @@ describe("remit update — the release's host-side files cannot be fetched", () 
 	it("abandons the run rather than installing half a release", () => {
 		assert.notEqual(result.status, 0);
 		assert.equal(box.stateJson().run.outcome, "abandoned");
-		assert.match(
-			box.stateJson().run.message,
-			/wrapper, compose file and Caddy configuration/,
-		);
+		assert.match(box.stateJson().run.message, /deployment files/);
 	});
 
 	it("changes nothing", () => {
@@ -1016,13 +1041,21 @@ describe("remit update — driven by a v0.9.22 wrapper", () => {
 // never heard of the Caddy files: it is the release before they were host
 // files. One `remit update` still has to leave the release's set live.
 function updateFromPreCaddyWrapper(scenario, runId) {
-	const box = sandbox({ scenario, releaseCaddy: RELEASE_CADDY });
+	return updateFromWrapperListing(
+		"remit docker-compose.sqlite.yml",
+		{ scenario, releaseCaddy: RELEASE_CADDY },
+		runId,
+	);
+}
+
+function updateFromWrapperListing(hostAssets, options, runId) {
+	const box = sandbox(options);
 	const previous = join(box.dir, "previous-remit");
 	writeExecutable(
 		previous,
 		WRAPPER_SOURCE.replace(
 			/^HOST_ASSETS=.*$/m,
-			'HOST_ASSETS="remit docker-compose.sqlite.yml"',
+			() => `HOST_ASSETS="${hostAssets}"`,
 		),
 	);
 	writeFileSync(
@@ -1076,7 +1109,7 @@ describe("remit update — from that wrapper, to a Caddy set that will not load"
 	it("fails the update loudly before anything is stopped", () => {
 		assert.notEqual(result.status, 0);
 		assert.equal(box.stateJson().run.outcome, "abandoned");
-		assert.match(box.stateJson().run.message, /Caddy configuration/);
+		assert.match(box.stateJson().run.message, /deployment files/);
 		assert.equal(box.dotenv("REMIT_TAG"), "v1.0.0");
 		assert.ok(!box.log().includes("compose stop"));
 		for (const name of CADDY_FILES) {
@@ -1095,7 +1128,7 @@ describe("remit update — a release whose Caddy set will not load", () => {
 	it("fails the update loudly", () => {
 		assert.notEqual(result.status, 0);
 		assert.equal(box.stateJson().run.outcome, "abandoned");
-		assert.match(box.stateJson().run.message, /Caddy configuration/);
+		assert.match(box.stateJson().run.message, /deployment files/);
 	});
 
 	it("leaves the deployment's own set in place and Caddy alone", () => {
@@ -1118,7 +1151,7 @@ describe("remit update — a release missing one of its Caddy files", () => {
 	it("fails the update loudly", () => {
 		assert.notEqual(result.status, 0);
 		assert.equal(box.stateJson().run.outcome, "abandoned");
-		assert.match(box.stateJson().run.message, /Caddy configuration/);
+		assert.match(box.stateJson().run.message, /deployment files/);
 	});
 
 	it("leaves the deployment's own set in place", () => {
@@ -1180,6 +1213,113 @@ describe("remit update — a release that leaves the Caddy set unchanged", () =>
 	it("does not restart Caddy", () => {
 		assert.equal(result.status, 0, result.stderr);
 		assert.ok(!box.log().includes("compose restart caddy"));
+	});
+});
+
+// The owner raised one limit by hand; the release sets another. JSON.parse and
+// stringify only to change the one value, whatever the shipped file holds.
+const queuesWithLimit = (limit) => {
+	const config = JSON.parse(SHIPPED_QUEUES);
+	config.queues.find((queue) => queue.deadLetter).deadLetter.maxReceiveCount =
+		limit;
+	return `${JSON.stringify(config, null, "\t")}\n`;
+};
+const OWNER_QUEUES = queuesWithLimit(9);
+const RELEASE_QUEUES = queuesWithLimit(6);
+
+// The first update that brings the file is started by a wrapper that has never
+// heard of it.
+describe("remit update — a release with new queue settings, from a wrapper that does not list them", () => {
+	const { box, result } = updateFromWrapperListing(
+		"remit docker-compose.sqlite.yml $CADDY_ASSETS",
+		{
+			scenario: { probe: "ok", migrate_exit: 0 },
+			installedQueues: OWNER_QUEUES,
+			releaseQueues: RELEASE_QUEUES,
+		},
+		"3c4d5e6f-7a8b-4c9d-8e0f-112233445566",
+	);
+
+	it("leaves the queue running on the release's file", () => {
+		assert.equal(result.status, 0, result.stderr);
+		assert.equal(box.stateJson().run.outcome, "succeeded");
+		assert.equal(box.installedQueues(), RELEASE_QUEUES);
+		assert.equal(box.queuesInUse(), RELEASE_QUEUES);
+	});
+
+	it("checks the file with the release's queue image before anything is stopped", () => {
+		const checked = logIndex(
+			box,
+			/^run queues-check image=\S+\/queue-sidecar:/,
+		);
+		assert.ok(checked >= 0, "queues.json was never checked");
+		assert.ok(checked < logIndex(box, /^compose stop /));
+	});
+
+	it("tells the owner where the replaced file is, in the run's outcome", () => {
+		const kept = box
+			.stateJson()
+			.run.message.match(/previous copy is kept at (\S+\/queues\.json)/);
+		assert.ok(kept, box.stateJson().run.message);
+		assert.equal(readFileSync(kept[1], "utf8"), OWNER_QUEUES);
+	});
+});
+
+for (const [what, releaseQueues] of [
+	["that stops halfway", RELEASE_QUEUES.slice(0, 400)],
+	[
+		"the queue would not start on",
+		RELEASE_QUEUES.replace(/"maxReceiveCount": 6/, '"maxReceiveCount": "six"'),
+	],
+]) {
+	describe(`remit update — a release with a queues.json ${what}`, () => {
+		const box = sandbox({
+			scenario: { probe: "ok", migrate_exit: 0 },
+			installedQueues: OWNER_QUEUES,
+			releaseQueues,
+		});
+		const result = box.run(["update"]);
+
+		it("abandons the run and leaves the server as it was", () => {
+			assert.notEqual(result.status, 0);
+			assert.equal(box.stateJson().run.outcome, "abandoned");
+			assert.match(box.stateJson().run.message, /deployment files/);
+			assert.equal(box.dotenv("REMIT_TAG"), "v1.0.0");
+			assert.ok(!box.log().includes("compose stop"));
+			assert.equal(box.installedQueues(), OWNER_QUEUES);
+			assert.equal(box.queuesInUse(), OWNER_QUEUES);
+		});
+	});
+}
+
+describe("remit update — the gate fails on a release with new queue settings", () => {
+	const box = sandbox({
+		scenario: { probe: "fail", probe2: "ok" },
+		installedQueues: OWNER_QUEUES,
+		releaseQueues: RELEASE_QUEUES,
+	});
+	const result = box.run(["update"]);
+
+	it("puts the deployment's own file back and the queue on it", () => {
+		assert.equal(result.status, 0, result.stderr);
+		assert.equal(box.stateJson().run.outcome, "rolledBack");
+		assert.equal(box.queueStarts(), RELEASE_QUEUES + OWNER_QUEUES);
+		assert.equal(box.installedQueues(), OWNER_QUEUES);
+		assert.equal(box.queuesInUse(), OWNER_QUEUES);
+	});
+});
+
+describe("remit update — a release that leaves queues.json unchanged", () => {
+	const box = sandbox({ scenario: { probe: "ok", migrate_exit: 0 } });
+	const result = box.run(["update"]);
+
+	it("succeeds and says nothing about it", () => {
+		assert.equal(result.status, 0, result.stderr);
+		assert.equal(
+			box.stateJson().run.message,
+			"This instance is now running v1.5.0.",
+		);
+		assert.equal(box.queuesInUse(), SHIPPED_QUEUES);
 	});
 });
 

@@ -121,7 +121,13 @@ const targetsOf = async (
 		{ scope: RecurrenceScope.This, recurrenceId: slot, followingUid: "" },
 		{},
 	);
-	if (!written.ok) return { calendar: stored, targets: [] };
+	if (!written.ok) {
+		const { code } = written.error;
+		if (code !== "UnknownOccurrence" && code !== "NotRecurring") {
+			throw new EventRefused();
+		}
+		return { calendar: stored, targets: [] };
+	}
 	if (written.value.kind !== "Replace") {
 		throw new Error(
 			`a reply to ${slot} resolved to a ${written.value.kind} rather than an override`,

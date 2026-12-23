@@ -8,12 +8,18 @@
 import type { ParsedMail } from "mailparser";
 import { htmlToPreview } from "./html-text.js";
 
+/** "From: … Sent: … To: …" on one line. */
+const startsOutlookForward = (line: string): boolean => {
+	const afterSent = /^From:.*?Sent:(.*)/i.exec(line)?.[1] ?? "";
+	return /To:/i.test(afterSent);
+};
+
 const startsQuote = (line: string): boolean =>
 	/^>/.test(line) ||
 	/^On .+ wrote:$/i.test(line) ||
 	/^-{3,}\s*Original Message\s*-{3,}$/i.test(line) ||
 	/^_{3,}$/.test(line) || // Outlook separator
-	/^From:(?:(?!Sent:).)*Sent:.*To:/i.test(line); // Outlook forward header
+	startsOutlookForward(line);
 
 /**
  * Remove quoted reply content from email body.

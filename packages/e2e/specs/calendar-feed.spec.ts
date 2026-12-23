@@ -14,6 +14,7 @@
 import { waitFor } from "../src/api.js";
 import { baseUrl } from "../src/env.js";
 import { expect, test } from "../src/fixtures.js";
+import { confirmInPlace } from "../src/form-controls.js";
 
 const DESKTOP = { width: 1512, height: 864 };
 test.use({ viewport: DESKTOP });
@@ -89,11 +90,7 @@ test.describe("Subscribing to a calendar", () => {
 		expect(ical).toContain("END:VCALENDAR");
 		expect(ical).toContain(SUMMARY);
 
-		await card.getByRole("button", { name: "Stop sharing" }).click();
-		await page
-			.getByRole("dialog")
-			.getByRole("button", { name: "Stop sharing" })
-			.click();
+		await confirmInPlace(card, "Stop sharing");
 		await expect(create).toBeVisible();
 
 		const refused = await fetch(dialable(webcalUrl));

@@ -172,7 +172,11 @@ export const AccountSchema = z.strictObject({
 	accountId: StoredId,
 	email: NonEmpty,
 	username: NonEmpty,
-	authType: z.enum(AccountAuthType),
+	/**
+	 * Version 4 names a Microsoft sign-in by a value of its own, so `oauth` is
+	 * not part of it.
+	 */
+	authType: z.enum([AccountAuthType.Password, AccountAuthType.OauthMicrosoft]),
 	credentials: CredentialRequirementSchema,
 	isActive: z.boolean(),
 	imap: ImapEndpointSchema,
