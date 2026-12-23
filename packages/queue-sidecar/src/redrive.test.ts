@@ -80,6 +80,31 @@ describe("remit redrive, against the shipped queue definitions", () => {
 		);
 	});
 
+	it("offers a dead send three times to be settled, then sets it aside", () => {
+		store.purgeQueue("remit-smtp-dlq");
+		store.sendMessage({ queueName: "remit-smtp", body: "send", now: 0 });
+		let now = 0;
+		const deliveriesOn = (queueName: string): number =>
+			Array.from({ length: 5 }).filter(() => {
+				now += 1;
+				const received = store.receiveMessages({
+					queueName,
+					maxMessages: 1,
+					visibilityTimeoutSeconds: 0,
+					now,
+				});
+				return received.length > 0;
+			}).length;
+
+		assert.equal(deliveriesOn("remit-smtp"), 3);
+		assert.equal(deliveriesOn("remit-smtp-dlq"), 3);
+		assert.equal(
+			store.getQueueAttributes("remit-smtp-dlq-dlq")
+				.approximateNumberOfMessages,
+			1,
+		);
+	});
+
 	it("points a sync dead-letter queue at a purge instead", async () => {
 		const result = await cli(["remit-mailboxes-dlq.fifo"]);
 

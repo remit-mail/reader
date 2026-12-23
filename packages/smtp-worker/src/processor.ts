@@ -39,6 +39,8 @@ export const processDeadLetter = async (
 	event: SmtpEvent,
 	ctx: SendMessageContext,
 ): Promise<void> => {
-	if (event.type !== "SEND_MESSAGE") return;
+	if (event.type !== "SEND_MESSAGE") {
+		throw new Error(`Unexpected dead-letter event type: ${event.type}`);
+	}
 	await handleDeadSendMessage(event, ctx);
 };
