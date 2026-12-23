@@ -111,7 +111,7 @@ const memoryNeeded = (
 		...CONVERSION_COST[conversion],
 	});
 
-export const tooLargeForHost = () =>
+const tooLargeForHost = () =>
 	new UnrecoverableBodyError(
 		"This message is too large for this server: reading its text takes more memory than the server has for it.",
 	);
