@@ -160,9 +160,9 @@ test.describe("Onboarding a Microsoft account for its calendar alone", () => {
 
 		await signInForCalendarOnly(page, email);
 
-		await expect(page.getByText(`Reconnect ${email}`)).toBeVisible({
-			timeout: 30_000,
-		});
+		await expect(
+			page.getByRole("heading", { name: `Reconnect ${email}` }),
+		).toBeVisible({ timeout: 30_000 });
 		await expect(
 			page.getByText(/Microsoft did not grant access to Calendar\./),
 		).toBeVisible();
