@@ -482,6 +482,21 @@ describe("what happens to the files while From changes", () => {
 		await assertUntouched(draft, 2);
 	});
 
+	it("a send that is pressed during the copy wins, with its file", async (t) => {
+		const draft = await savedDraft();
+		afterEachCopy(t, () => send(draft.outboxMessageId));
+
+		await assert.rejects(
+			saveFrom(draft.outboxMessageId, second.account.accountId),
+			{ statusCode: 409 },
+		);
+
+		await assertUntouched(draft, 1);
+		await deliver();
+		assert.deepEqual(logins(), [first.account.email]);
+		assert.equal(mails().length, 1);
+	});
+
 	it("a file that is still uploading refuses the change", async () => {
 		const draft = await savedDraft();
 		await first.client.outboxAttachment.mint({

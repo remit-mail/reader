@@ -9,7 +9,17 @@ import type {
 } from "@remit/data-ports";
 import { decodeToken } from "@remit/data-ports/continuation-token";
 import { base36uuid } from "@remit/data-ports/id";
-import { and, desc, eq, exists, lt, not, notExists, or } from "drizzle-orm";
+import {
+	and,
+	desc,
+	eq,
+	exists,
+	lt,
+	not,
+	notExists,
+	or,
+	sql,
+} from "drizzle-orm";
 import type { WriteBatch } from "../batch.js";
 import type { RepositoryDb } from "../db.js";
 import { ForbiddenError, NotFoundError } from "../error.js";
@@ -407,7 +417,11 @@ export class OutboxMessageRepo implements IOutboxMessageRepository {
 		const [rows] = await this.batch([
 			this.db
 				.update(outboxMessageTable)
-				.set({ ...input, ...identity, updatedAt: now })
+				.set({
+					...input,
+					...identity,
+					updatedAt: sql`max(${outboxMessageTable.updatedAt} + 1, ${now})`,
+				})
 				.where(
 					and(
 						eq(outboxMessageTable.accountConfigId, accountConfigId),
