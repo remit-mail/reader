@@ -115,12 +115,16 @@ fn reason(error: keyring::Error) -> String {
 }
 
 fn folder() -> Result<PathBuf, String> {
-    let base = std::env::var_os("XDG_CONFIG_HOME")
+    Ok(base("XDG_CONFIG_HOME", ".config")?.join("remit"))
+}
+
+/// The folder that a variable names, or else its usual place in the home folder.
+pub fn base(variable: &str, usual: &str) -> Result<PathBuf, String> {
+    std::env::var_os(variable)
         .map(PathBuf::from)
         .filter(|path| path.is_absolute())
-        .or_else(|| Some(std::env::home_dir()?.join(".config")))
-        .ok_or("This computer doesn't say where your home folder is.")?;
-    Ok(base.join("remit"))
+        .or_else(|| Some(std::env::home_dir()?.join(usual)))
+        .ok_or("This computer doesn't say where your home folder is.".to_owned())
 }
 
 fn read<T: DeserializeOwned>(path: &Path) -> Result<Option<T>, String> {

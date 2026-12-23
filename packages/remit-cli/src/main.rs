@@ -1,13 +1,17 @@
-//! The remit command line. What it asks the server comes from the contract. Only signing in
-//! and out is written here.
+//! The remit command line. What it asks the server comes from the contract. Written here are
+//! signing in and out, and finding and reading mail.
 
 #[path = "../../../build/rust-client/mod.rs"]
 mod api;
+mod files;
+mod mail;
+mod names;
+mod numbers;
 mod oauth;
 mod store;
 
 use api::client::GetConfig;
-use api::http::{Client, Error};
+use api::http::{Client, Error, Operation};
 use api::runtime::visible;
 use clap::{Arg, ArgAction, ArgMatches, Command};
 use clap_complete::Shell;
@@ -40,6 +44,13 @@ This computer has to trust it once, as your browser does:
 struct Failure {
     text: String,
     code: ExitCode,
+}
+
+impl Failure {
+    fn wrong_use(text: String) -> Self {
+        let code = 2.into();
+        Self { text, code }
+    }
 }
 
 impl From<String> for Failure {
@@ -76,14 +87,16 @@ fn main() -> ExitCode {
 }
 
 fn command() -> Command {
-    Command::new("remit")
+    let command = Command::new("remit")
         .version(env!("CARGO_PKG_VERSION"))
         .about("Read and manage your remit mail and calendar")
         .after_help(ENVIRONMENT)
         .subcommand_required(true)
         .arg_required_else_help(true)
         .subcommands(own_commands())
-        .subcommands(api::cli::subcommands())
+        .subcommands(mail::commands())
+        .subcommands(api::cli::subcommands());
+    mail::add_to_attachments(command)
 }
 
 fn own_commands() -> [Command; 4] {
@@ -117,15 +130,19 @@ fn own_commands() -> [Command; 4] {
 fn run(matches: &ArgMatches) -> Result<(), Failure> {
     if let Some((command, arguments)) = api::cli::find(matches) {
         let session = session()?.ok_or_else(not_signed_in)?;
-        let client = Client::new(&session.api, Some(&session.token));
-        return wait(command.run(&client, arguments)).map_err(|error| session.explain(error));
+        return wait(command.run(&session.client(), arguments))
+            .map_err(|error| session.explain(error));
     }
     match matches.subcommand() {
         Some(("login", arguments)) => login(arguments),
         Some(("logout", _)) => logout(),
         Some(("status", arguments)) => status(arguments.get_flag("json")),
         Some(("completion", arguments)) => completion(arguments),
-        _ => unreachable!("clap knows no other command"),
+        Some((name, arguments)) => {
+            let session = session()?.ok_or_else(not_signed_in)?;
+            wait(mail::run(&session, name, arguments))
+        }
+        None => unreachable!("clap asks for a command"),
     }
 }
 
@@ -184,6 +201,18 @@ fn is_signed_out<R>(error: &Error<R>) -> bool {
 }
 
 impl Session {
+    fn client(&self) -> Client {
+        Client::new(&self.api, Some(&self.token))
+    }
+
+    async fn send<O: Operation>(&self, client: &Client, operation: &O) -> Result<O::Answer, Failure>
+    where
+        O::Refusal: std::fmt::Debug,
+    {
+        let answer = client.send(operation).await;
+        answer.map_err(|error| self.explain(error))
+    }
+
     /// Says how to sign in again when the server doesn't accept the token any more.
     fn explain<R: std::fmt::Debug>(&self, error: Error<R>) -> Failure {
         let is_signed_out = is_signed_out(&error);
@@ -281,8 +310,7 @@ fn status(is_json: bool) -> Result<(), Failure> {
         println!("{}", json!({ "signedIn": false }));
     }
     let session = session.ok_or_else(not_signed_in)?;
-    let client = Client::new(&session.api, Some(&session.token));
-    let answer = wait(client.send(&GetConfig {}));
+    let answer = wait(session.client().send(&GetConfig {}));
     let Session { server, place, .. } = &session;
     // Any other error doesn't say whether the sign-in still works.
     let is_known = answer.is_ok() || answer.as_ref().is_err_and(is_signed_out);
@@ -315,10 +343,15 @@ mod tests {
     /// A new operation can get a name that is taken here.
     #[test]
     fn no_command_of_the_contract_has_a_name_from_here() {
-        for own in super::own_commands() {
+        for own in super::own_commands()
+            .into_iter()
+            .chain(super::mail::commands())
+        {
             let generated = super::api::cli::subcommands();
             let mut names = generated.iter().map(clap::Command::get_name);
             assert!(names.all(|name| name != own.get_name()), "{own}");
         }
+        let mut names = super::api::commands::COMMANDS.iter().map(|own| own.name);
+        assert!(names.all(|name| name != ["attachments", "save"]));
     }
 }
