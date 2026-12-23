@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { after, before, describe, it, type TestContext } from "node:test";
 import type { MailboxItem } from "@remit/data-ports";
+import { isAcceptedSchemaVersion } from "@remit/data-ports/mutation-events";
 import {
 	MailboxCursorState,
 	MailboxSpecialUse,
@@ -51,10 +52,14 @@ const arrange = async (count = 2): Promise<Arranged> => {
 };
 
 /** Empty Trash through the service the API calls, and hand back its event. */
-const emptyTrash = async (a: Arranged): Promise<EmptyTrashEvent> => {
+const emptyTrash = async (
+	a: Arranged,
+	onlyMessageIds?: readonly string[],
+): Promise<EmptyTrashEvent> => {
 	await a.w.client.messageMove.emptyTrash(
 		a.w.account.accountConfigId,
 		a.w.account.accountId,
+		onlyMessageIds,
 	);
 	const event = a.w
 		.queued()
@@ -185,6 +190,18 @@ describe("Empty Trash", () => {
 
 		assert.equal(a.w.imap.connections, 0);
 		assert.deepEqual(await visible(a), [true, true]);
+	});
+
+	it("erases only the confirmed messages, under a version that a worker of version 3 refuses", async () => {
+		const a = await arrange();
+		const [confirmed, other] = a.trashed as [SeededMessage, SeededMessage];
+		const event = await emptyTrash(a, [confirmed.messageId]);
+		const late = await a.w.message(a.trash);
+
+		await run(a, event);
+
+		assert.equal(isAcceptedSchemaVersion(event.schemaVersion), false);
+		assert.deepEqual(a.w.imap.uids("Trash"), [other.uid, late.uid]);
 	});
 
 	it("acks without connecting when the Trash mailbox was deleted", async () => {

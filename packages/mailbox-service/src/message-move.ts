@@ -27,7 +27,8 @@ import {
 } from "@remit/data-ports/folder-role";
 import { deriveCopyMessageId } from "@remit/data-ports/id";
 import {
-	type EmptyTrashEventV3 as EmptyTrashEvent,
+	CONFIRMED_EMPTY_TRASH_SCHEMA_VERSION,
+	type EmptyTrashEvent,
 	type MessageCopyEventV3 as MessageCopyEvent,
 	type MessageDeleteEventV3 as MessageDeleteEvent,
 	type MessageMoveEventV3 as MessageMoveEvent,
@@ -274,6 +275,14 @@ export interface MoveOptions {
 	expectedMailboxId?: string;
 }
 
+/** What an Empty Trash would erase now. */
+export interface TrashContents {
+	trashMailboxId: string;
+	messageIds: string[];
+	/** Messages on their way into Trash. An Empty Trash that names its messages leaves them. */
+	arrivingCount: number;
+}
+
 export interface MoveMessagesOutcome {
 	/**
 	 * The messages that were already in the destination or were moved there
@@ -286,6 +295,12 @@ export interface MoveMessagesOutcome {
 	 */
 	delayedMessageIds: string[];
 }
+
+const isErasedByEmptyTrash = (
+	message: MessageItem,
+	trashMailboxId: string,
+): boolean =>
+	uidMailboxIdOf(message) === trashMailboxId && !awaitsOwnErase(message);
 
 /**
  * Service for moving, copying, and deleting messages.
@@ -1185,6 +1200,28 @@ export class MessageMoveService {
 	};
 
 	/**
+	 * The messages an Empty Trash would erase now, so a caller can name them to
+	 * the person first. Changes nothing, and refuses as {@link emptyTrash} does.
+	 */
+	trashContents = async (accountId: string): Promise<TrashContents> => {
+		const { mailboxId } = requireTrashMailbox(
+			await this.mailboxSpecialUseService.resolveTrashRole(accountId),
+			"confirmed",
+			accountId,
+		);
+		const rows = await this.messageService.listAllByMailbox(mailboxId);
+		return {
+			trashMailboxId: mailboxId,
+			messageIds: rows
+				.filter((message) => isErasedByEmptyTrash(message, mailboxId))
+				.map(({ messageId }) => messageId),
+			arrivingCount: rows.filter(
+				(message) => uidMailboxIdOf(message) !== mailboxId,
+			).length,
+		};
+	};
+
+	/**
 	 * Empty the Trash mailbox: an EXPUNGE of everything in it, with no undo.
 	 *
 	 * Demands confirmed evidence: an appointed, detected or server-flagged folder.
@@ -1199,10 +1236,14 @@ export class MessageMoveService {
 	 * worker runs it re-marks the same rows and reports the same number: the
 	 * folder really does still hold them, and the second expunge finds nothing
 	 * to do.
+	 *
+	 * @param onlyMessageIds - The messages the person confirmed. Every other
+	 *   message stays, also one that reaches Trash before the worker runs.
 	 */
 	emptyTrash = async (
 		accountConfigId: string,
 		accountId: string,
+		onlyMessageIds?: readonly string[],
 	): Promise<{ deletedCount: number }> => {
 		const trashMailbox = requireTrashMailbox(
 			await this.mailboxSpecialUseService.resolveTrashRole(accountId),
@@ -1239,10 +1280,11 @@ export class MessageMoveService {
 		// disagreed the moment the mark landed.
 		//
 		// A message with a permanent delete of its own keeps that delete's mark.
+		const confirmed = onlyMessageIds && new Set(onlyMessageIds);
 		const candidates = rows.filter(
 			(message) =>
-				uidMailboxIdOf(message) === trashMailbox.mailboxId &&
-				!awaitsOwnErase(message),
+				isErasedByEmptyTrash(message, trashMailbox.mailboxId) &&
+				(confirmed?.has(message.messageId) ?? true),
 		);
 
 		// Each mark is a transition off the row as it was just read
@@ -1314,7 +1356,9 @@ export class MessageMoveService {
 		// Enqueue single event for worker to handle batch
 		const event: EmptyTrashEvent = {
 			type: "EMPTY_TRASH",
-			schemaVersion: PATHLESS_MUTATION_EVENT_SCHEMA_VERSION,
+			schemaVersion: confirmed
+				? CONFIRMED_EMPTY_TRASH_SCHEMA_VERSION
+				: PATHLESS_MUTATION_EVENT_SCHEMA_VERSION,
 			eventId: randomUUID(),
 			timestamp: Date.now(),
 			accountId,

@@ -153,6 +153,10 @@ export {
 	resolveFolderPlacement,
 } from "./folder-placement.js";
 export {
+	type ForwardedHeaders,
+	forwardedHeaders,
+} from "./forwarded-headers.js";
+export {
 	classifyByHeaders,
 	extractAuthenticity,
 	extractAuthResult,
@@ -183,10 +187,8 @@ export {
 	joinLabelFolders,
 	type LabelFolder,
 	type LabelFolderDeps,
-	type LabelFolderReadDeps,
 	type LabelWithFolders,
 	labelFoldersFor,
-	listLabelsWithFolders,
 	type NewLabel,
 	type RemitRootDeps,
 	reconcileRemitFolders,
@@ -273,6 +275,7 @@ export {
 	NoTrashMailboxError,
 	requireTrashMailbox,
 	StaleTrashAppointmentError,
+	type TrashContents,
 	UnconfirmedTrashMailboxError,
 } from "./message-move.js";
 export { isMessageGoneFromOpenMailbox } from "./message-presence.js";
@@ -302,6 +305,8 @@ export {
 	type MoveMessagesDeps,
 	type MoveTarget,
 	moveMessagesTo,
+	movePlanned,
+	type PlannedMove,
 	resolveMoveDestination,
 } from "./move-messages.js";
 export {
