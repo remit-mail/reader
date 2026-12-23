@@ -643,7 +643,7 @@ export class DrizzleMessageRepository implements IMessageRepository {
 			envelope: envelopes.map(toEnvelopeItem),
 			messageReference: messageReferences.map(toMessageReferenceItem),
 			envelopeAddress: envelopeAddresses.map(toEnvelopeAddressItem),
-			bodyPart: toBodyPartItems(bodyParts),
+			bodyPart: toBodyPartItems(bodyParts, bodyPartParameters),
 			bodyPartParameter: bodyPartParameters.map(toBodyPartParameterItem),
 			rawMessageStorage: rawMessageStorages.map(toRawMessageStorageItem),
 		};

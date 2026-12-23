@@ -203,9 +203,47 @@ describe("a mail with text files", () => {
 		const { shown, contents } = await read(
 			multipart("mixed", text(""), text("hello")),
 		);
-		// The builder writes a line break for an empty part, which mailparser joins.
-		assert.equal(shown?.trim(), "hello");
-		assert.deepEqual(contents, ["", shown]);
+		assert.equal(shown, "hello");
+		assert.deepEqual(contents, ["", "hello"]);
+	});
+
+	it("lists a page before the HTML text of a mixed branch as a file", async () => {
+		const { shown, contents } = await read(
+			multipart(
+				"alternative",
+				text("plain"),
+				multipart(
+					"mixed",
+					file("text/html", "inline", "notes.html"),
+					html("hello"),
+				),
+			),
+		);
+		assert.equal(shown, "hello");
+		assert.deepEqual(contents, ["plain", "in notes.html", "hello"]);
+	});
+
+	it("reads a text whose size the server left out, in its own charset", async () => {
+		const [body] = await mapMessagePartsToContent(
+			walkMimeStructure({ type: "text/plain" }),
+			Buffer.from(
+				"Content-Type: text/plain; charset=iso-8859-1\r\n\r\ncaf\u00e9",
+				"latin1",
+			),
+		);
+		assert.equal(body.content.toString("utf8"), "caf\u00e9");
+	});
+
+	it("tells an empty text from a text without a size", async () => {
+		const tree = multipart("mixed", text(""), text("hello"), text("bye"));
+		const pairs = await mapMessagePartsToContent(
+			treeToBodyParts(tree).map((part) => ({ ...part, sizeOctets: 0 })),
+			Buffer.from(renderEml(tree, { seed: 1 })),
+		);
+		assert.deepEqual(
+			pairs.map((pair) => pair.content.toString("utf8")),
+			["", "hello\nbye", ""],
+		);
 	});
 
 	it("keeps text that goes on after a picture", async () => {
@@ -221,7 +259,7 @@ describe("a mail with text files", () => {
 	});
 });
 
-describe("a delivery report with a file", () => {
+describe("parts that were once stored wrong", () => {
 	const structure: MimeNode = {
 		type: "multipart/report",
 		childNodes: [
@@ -236,7 +274,7 @@ describe("a delivery report with a file", () => {
 		],
 	};
 
-	it("gives the file to no other part, and stores wrong parts again", async () => {
+	it("gives each part its own bytes, and stores wrong parts again", async () => {
 		const parts = walkMimeStructure(structure);
 		const pairs = await mapMessagePartsToContent(
 			parts,
@@ -262,8 +300,8 @@ describe("a delivery report with a file", () => {
 			),
 		);
 		assert.deepEqual(
-			pairs.slice(1).map((pair) => pair.content.toString("utf8")),
-			["", "%PDF-1.4"],
+			pairs.map((pair) => pair.content.toString("utf8")),
+			["hello", "Status: 5.0.0", "%PDF-1.4"],
 		);
 		assert.equal(materializedSentinelOf(parts).overwrites, true);
 	});
@@ -277,5 +315,10 @@ describe("a delivery report with a file", () => {
 			),
 		);
 		assert.equal(materializedSentinelOf(parts).overwrites, false);
+	});
+
+	it("stores a text without a size again", () => {
+		const parts = walkMimeStructure({ type: "text/plain" });
+		assert.equal(materializedSentinelOf(parts).overwrites, true);
 	});
 });

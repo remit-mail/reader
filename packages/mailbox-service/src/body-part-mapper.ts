@@ -17,10 +17,10 @@
  * Per leaf in declaration order:
  *   1. An attachment whose `partId` is the leaf's `partPath` is the leaf's own
  *      content, whatever its type. No other leaf can take it.
- *   2. A leaf with `sizeOctets === 0` is empty and takes nothing.
- *   3. text/plain and text/html that are no attachment are the text of the
+ *   2. text/plain and text/html that are no attachment are the text of the
  *      message. mailparser joins them, so the first of each kind gets
  *      `parsed.text` or `parsed.html`, and later ones get empty.
+ *   3. A leaf with `sizeOctets === 0` takes nothing that is not its own.
  *   4. Any other leaf tries the attachments no leaf owns, in order:
  *      a. contentId match (case + angle-insensitive)
  *      b. dispositionFilename match (case-insensitive)
@@ -75,11 +75,12 @@ export type MapperInput = Pick<
 	| "contentId"
 	| "dispositionFilename"
 	| "disposition"
+	| "startContentId"
 > & {
 	/**
 	 * Bytes the BODYSTRUCTURE leaf declares. Optional so hand-built test
 	 * inputs don't have to fabricate it — in production every BodyPart row
-	 * carries this field. `sizeOctets === 0` says the leaf is empty.
+	 * carries this field. 0 also stands for a size the server left out.
 	 */
 	sizeOctets?: number;
 };
@@ -262,6 +263,12 @@ const pairUnownedLeaf = (
 	return { paired: false };
 };
 
+const pathOf = ({ partId }: Attachment): string => partId ?? ROOT_PART_PATH;
+
+/** mailparser reads a part of no bytes as one line break. */
+const isEmptyLeaf = (part: MapperInput, own: Attachment): boolean =>
+	part.sizeOctets === 0 && /^\r?\n?$/.test(own.content.toString("latin1"));
+
 /**
  * Pair body-part rows with mailparser bytes. Returns one pair per
  * non-multipart leaf, in the order the leaves appear in `bodyParts`.
@@ -277,7 +284,6 @@ export const mapBodyPartsToContent = (
 	const pairs: BodyPartContentPair[] = [];
 	const leaves = bodyParts.filter((part) => !part.isMultipart);
 	const leafPaths = new Set(leaves.map((part) => part.partPath));
-	const pathOf = ({ partId }: Attachment): string => partId ?? ROOT_PART_PATH;
 	const attachments = parsed.attachments ?? [];
 	const owned = new Map(attachments.map((att) => [pathOf(att), att]));
 	const unowned = attachments.filter((att) => !leafPaths.has(pathOf(att)));
@@ -293,18 +299,19 @@ export const mapBodyPartsToContent = (
 
 		const own = owned.get(partPath);
 		if (own) {
-			pairs.push({ partPath, contentType, content: own.content });
-			continue;
-		}
-
-		if (part.sizeOctets === 0) {
-			pairs.push({ partPath, contentType, content: EMPTY_BUFFER });
+			const content = isEmptyLeaf(part, own) ? EMPTY_BUFFER : own.content;
+			pairs.push({ partPath, contentType, content });
 			continue;
 		}
 
 		if (contentType in messageText && part.disposition !== "attachment") {
 			pairs.push({ partPath, contentType, content: messageText[contentType] });
 			messageText[contentType] = EMPTY_BUFFER;
+			continue;
+		}
+
+		if (part.sizeOctets === 0) {
+			pairs.push({ partPath, contentType, content: EMPTY_BUFFER });
 			continue;
 		}
 
@@ -331,24 +338,25 @@ export const mapBodyPartsToContent = (
 };
 
 /**
- * The message with `files` declared attachments, so mailparser keeps their bytes
+ * The message with the parts at `paths` declared attachments, so mailparser keeps their bytes
  * apart instead of joining them into the text of the message.
  */
 const declareAttached = async (
 	source: Buffer,
-	files: ReadonlySet<string>,
+	paths: ReadonlySet<string>,
 ): Promise<Readable> => {
 	const { Joiner, Splitter } = await import("@zone-eu/mailsplit");
 	const declare = new Transform({
 		objectMode: true,
 		transform(chunk: SplitterChunk, _encoding, done) {
-			if (
-				chunk.type === "node" &&
-				chunk.headers &&
-				chunk.partNr &&
-				files.has(chunk.partNr.filter(Number.isInteger).join("."))
-			) {
-				chunk.headers.update("Content-Disposition", "attachment");
+			if (chunk.type === "node" && chunk.headers) {
+				const partNr = chunk.partNr || [];
+				const path = chunk.root
+					? ROOT_PART_PATH
+					: partNr.filter(Number.isInteger).join(".");
+				if (paths.has(path)) {
+					chunk.headers.update("Content-Disposition", "attachment");
+				}
 			}
 			done(null, chunk);
 		},
@@ -363,22 +371,47 @@ const declareAttached = async (
 	);
 };
 
+const parseApart = async (
+	source: Buffer,
+	paths: ReadonlySet<string>,
+): Promise<ParsedMail> => {
+	const { simpleParser } = await import("mailparser");
+	return simpleParser(
+		paths.size === 0 ? source : await declareAttached(source, paths),
+		{ ignoreEmbedded: true, keepDeliveryStatus: true },
+	);
+};
+
 /**
  * The parse every part's bytes are paired against. A message/rfc822 part stays
  * one leaf holding the raw forwarded message whatever its disposition, so the
  * forwarded message's own parts come only from parsing it in turn.
+ *
+ * A text of size 0 is empty, or its server left the size out. Only its bytes
+ * tell, so it is kept apart first, and joined to the text when it has any.
  */
 const parsePartSource = async (
 	source: Buffer,
-	inlineFiles: ReadonlySet<string>,
+	parts: readonly MapperInput[],
 ): Promise<ParsedMail> => {
-	const { simpleParser } = await import("mailparser");
-	return simpleParser(
-		inlineFiles.size === 0
-			? source
-			: await declareAttached(source, inlineFiles),
-		{ ignoreEmbedded: true },
+	const files = inlineTextFiles(parts);
+	const unsized = parts.filter(
+		(part) =>
+			isMailText(part) &&
+			part.disposition !== "attachment" &&
+			part.sizeOctets === 0 &&
+			!files.includes(part),
 	);
+	const apart = new Set([...files, ...unsized].map((part) => part.partPath));
+	const parsed = await parseApart(source, apart);
+	const filled = unsized.filter((part) =>
+		parsed.attachments.some(
+			(own) => pathOf(own) === part.partPath && !isEmptyLeaf(part, own),
+		),
+	);
+	if (filled.length === 0) return parsed;
+	for (const part of filled) apart.delete(part.partPath);
+	return parseApart(source, apart);
 };
 
 /**
@@ -393,12 +426,10 @@ export const mapMessagePartsToContent = async (
 	source: Buffer,
 	context: MapperContext = {},
 ): Promise<BodyPartContentPair[]> => {
+	const own = ownParts(bodyParts);
 	const pairs = mapBodyPartsToContent(
-		ownParts(bodyParts),
-		await parsePartSource(
-			source,
-			new Set(inlineTextFiles(bodyParts).map((part) => part.partPath)),
-		),
+		own,
+		await parsePartSource(source, own),
 		context,
 	);
 
@@ -428,9 +459,10 @@ const isDeliveryStatus = (part: MapperInput): boolean =>
 
 /**
  * Which sentinel vouches for the stored parts of a message, and whether parts
- * stored before it are to be overwritten. mailparser makes every leaf an
- * attachment except the texts and a delivery status, so only a message with one
- * of those could once have a leaf holding another leaf's bytes.
+ * stored before it are to be overwritten. Every leaf but a text and a delivery
+ * status always had an attachment of its own, so only a message with one of those
+ * could once store a leaf empty or with another leaf's bytes. A text whose size
+ * the server left out was stored empty.
  */
 export const materializedSentinelOf = (
 	bodyParts: readonly MapperInput[],
@@ -440,7 +472,9 @@ export const materializedSentinelOf = (
 		bodyParts.some(
 			(part) => isEncapsulatedMessage(part) || isDeliveryStatus(part),
 		) ||
-		texts.some((part) => part.disposition === "attachment") ||
+		texts.some(
+			(part) => part.disposition === "attachment" || part.sizeOctets === 0,
+		) ||
 		new Set(texts.map(buildContentType)).size < texts.length;
 	return onceStoredWrong
 		? { partPath: MATERIALIZED_SENTINEL_V3_PART_PATH, overwrites: true }

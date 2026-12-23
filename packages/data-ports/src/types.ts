@@ -124,7 +124,10 @@ export type MessageBodyOrigin = NonNullable<
 	NonNullable<MessageItem["authResult"]>["bodyOrigin"]
 >;
 export type MessageFlagItem = z.infer<typeof MessageFlagSchema>;
-export type BodyPartItem = z.infer<typeof BodyPartSchema>;
+export type BodyPartItem = z.infer<typeof BodyPartSchema> & {
+	/** Of a multipart/related: the Content-ID its `start` parameter names. */
+	startContentId?: string;
+};
 export type MessageReferenceItem = {
 	messageReferenceId: string;
 	messageId: string;

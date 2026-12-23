@@ -17,6 +17,8 @@ declare module "mailparser" {
 	 */
 	interface MailParserOptions {
 		ignoreEmbedded?: boolean;
+		/** Hands a message/delivery-status part over as an attachment. */
+		keepDeliveryStatus?: boolean;
 	}
 }
 

@@ -68,6 +68,9 @@ export interface DisposedPart extends MessagePart {
 	disposition?: string;
 	dispositionFilename?: string;
 	sizeOctets?: number;
+	contentId?: string;
+	/** Of a multipart/related: the Content-ID its `start` parameter names. */
+	startContentId?: string;
 }
 
 /** Whether the part is plain text or HTML, as the text of a message is. */
@@ -87,8 +90,8 @@ const isShownText = (part: DisposedPart): boolean =>
 
 /**
  * Whether the part is what its place in the mail makes it show: an alternative
- * of the text, or the page that a multipart/related puts its pictures in. Such
- * a page, or the text a mixed branch opens with, stands for its whole branch.
+ * of the text, or the root of a multipart/related, which is the page that its
+ * other parts are used in (RFC 2387).
  */
 const isPresentation = (
 	parts: readonly DisposedPart[],
@@ -98,16 +101,22 @@ const isPresentation = (
 	const parent = parts.find(
 		({ isMultipart, partPath }) => isMultipart && partPath === parentPath,
 	);
-	if (!parent) return false;
-	const kind = parent.mediaSubtype.toUpperCase();
-	if (kind === "ALTERNATIVE") return true;
-	const leads = !parts.some(
-		(other) =>
-			parentPathOf(other) === parentPath &&
-			(other.isMultipart || isShownText(other)) &&
-			byPartPath(other, part) < 0,
-	);
-	return leads && (kind === "RELATED" || isPresentation(parts, parent));
+	switch (parent?.mediaSubtype.toUpperCase()) {
+		case "ALTERNATIVE":
+			return true;
+		case "RELATED": {
+			const children = parts.filter(
+				(other) => parentPathOf(other) === parentPath,
+			);
+			const start = children.find(
+				({ contentId }) =>
+					contentId !== undefined && contentId === parent?.startContentId,
+			);
+			return (start ?? children[0]) === part;
+		}
+		default:
+			return false;
+	}
 };
 
 /**

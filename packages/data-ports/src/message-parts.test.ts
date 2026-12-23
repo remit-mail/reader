@@ -101,6 +101,8 @@ describe("the text files a message does not call attachments", () => {
 			isMultipart?: boolean;
 			disposition?: string;
 			dispositionFilename?: string;
+			contentId?: string;
+			startContentId?: string;
 		})[]
 	) => paths(inlineTextFiles(parts.map((p) => ({ isMultipart: false, ...p }))));
 
@@ -125,17 +127,34 @@ describe("the text files a message does not call attachments", () => {
 		assert.deepEqual(files(named("1"), part("2", "TEXT", "plain")), []);
 	});
 
-	it("leave out a named text that opens a branch of the alternative", () => {
-		const branch = (subtype: string) => [
+	it("leave out the root of a related, and only that", () => {
+		const related = (startContentId?: string) => [
 			{ ...part("0", "MULTIPART", "alternative"), isMultipart: true },
 			part("1", "TEXT", "plain"),
-			{ ...part("2", "MULTIPART", subtype), isMultipart: true },
-			part("2.1", "IMAGE", "png"),
-			named("2.2", "inline"),
-			named("2.3", "inline"),
+			{
+				...part("2", "MULTIPART", "related"),
+				isMultipart: true,
+				startContentId,
+			},
+			{ ...named("2.1", "inline"), contentId: "first@example.com" },
+			{ ...named("2.2", "inline"), contentId: "second@example.com" },
 		];
-		assert.deepEqual(files(...branch("related")), ["2.3"]);
-		assert.deepEqual(files(...branch("mixed")), ["2.3"]);
+		assert.deepEqual(files(...related()), ["2.2"]);
+		assert.deepEqual(files(...related("second@example.com")), ["2.1"]);
+		assert.deepEqual(files(...related("absent@example.com")), ["2.2"]);
+	});
+
+	it("are found before the text in a mixed branch of an alternative", () => {
+		assert.deepEqual(
+			files(
+				{ ...part("0", "MULTIPART", "alternative"), isMultipart: true },
+				part("1", "TEXT", "plain"),
+				{ ...part("2", "MULTIPART", "mixed"), isMultipart: true },
+				named("2.1", "inline"),
+				part("2.2", "TEXT", "html"),
+			),
+			["2.1"],
+		);
 	});
 
 	it("leave out a named alternative of the text", () => {

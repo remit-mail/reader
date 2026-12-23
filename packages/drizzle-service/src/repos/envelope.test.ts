@@ -3,7 +3,10 @@ import { after, before, describe, test } from "node:test";
 import { NODE_SQLITE_LIMITS } from "../bound-parameters.js";
 import type { Db } from "../db.js";
 import { envelopeId as deriveEnvelopeId } from "../id.js";
-import { bodyPartTable } from "../schema/message-data.js";
+import {
+	bodyPartParameterTable,
+	bodyPartTable,
+} from "../schema/message-data.js";
 import type { SqliteHandle } from "../sqlite.js";
 import { createSqliteRepositories } from "../sqlite-repositories.js";
 import { sharedDatabases } from "../test-sqlite.js";
@@ -78,7 +81,7 @@ describe("DrizzleEnvelopeRepository", () => {
 		});
 	});
 
-	test("listBodyParts and getMessageData give the parts in mail order", async () => {
+	test("listBodyParts and getMessageData give the parts in mail order, with the start of a related", async () => {
 		const messageId = "00000000-0000-0000-0000-000000000077";
 		const inMail = ["0", "1", "2", "3", "10"];
 		await repo.createEnvelope({
@@ -102,6 +105,16 @@ describe("DrizzleEnvelopeRepository", () => {
 			})),
 		);
 
+		await db.insert(bodyPartParameterTable).values({
+			bodyPartParameterId: "start-of-the-root",
+			messageId,
+			bodyPartId: "part-9",
+			parameterName: "start",
+			parameterValue: "<page@example.com>",
+			createdAt: NOW,
+			updatedAt: NOW,
+		});
+
 		const listed = await repo.listBodyParts(messageId);
 		const { bodyPart } = await repo.getMessageData(messageId);
 
@@ -109,6 +122,7 @@ describe("DrizzleEnvelopeRepository", () => {
 			listed.map((part) => part.partPath),
 			inMail,
 		);
+		assert.equal(listed[0].startContentId, "page@example.com");
 		assert.deepEqual(bodyPart, listed);
 	});
 
