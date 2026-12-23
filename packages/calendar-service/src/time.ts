@@ -46,7 +46,7 @@ const civilOf = (
 /** One formatter per zone: making one costs far more than using it. */
 const clocks = new Map<string, Intl.DateTimeFormat>();
 
-/** Throws at a zone the platform doesn't know. Every name of a zone shares one clock. */
+/** Throws at a name `Intl` doesn't take. Every name of a zone shares one clock. */
 const clockIn = (timeZone: string): Intl.DateTimeFormat => {
 	const known = clocks.get(timeZone);
 	if (known) return known;
@@ -90,18 +90,29 @@ const zoneOffsetMinutes = (timeZone: string, instantMs: number): number => {
 	return (asUtc - instantMs) / 60_000;
 };
 
+/** The zones the platform lists, each under one of its names. */
+const LISTED_ZONES = new Set(Intl.supportedValuesOf("timeZone"));
+
+/** A long series asks for the same name at every date, and a refusal is slow. */
+let lastRefused = "";
+
 /**
- * Whether the platform knows a zone, asked by using it: its own list of zones
- * leaves out `UTC` and names such as `Asia/Kolkata`. An unusable TZID, such as
- * a Windows zone name or a typo, makes `Intl` throw, and that is a resource to
- * read in the next fallback, never a crashed write. An offset is no zone.
+ * Whether a TZID is the name of a zone this platform can be asked about.
+ *
+ * The platform's list leaves out `UTC` and the other names of a zone, such as
+ * `Asia/Kolkata` beside `Asia/Calcutta`, so `Intl` is asked for those. It also
+ * takes old short names, and reads `BST` as Dhaka and `AST` as Anchorage, so a
+ * name without a region stays unknown. Such a name, a Windows zone name or a
+ * typo is a resource to read in the next fallback, never a crashed write.
  */
 const isKnownZone = (timeZone: string): boolean => {
-	if (/^[+-]/.test(timeZone)) return false;
+	if (timeZone === "UTC" || LISTED_ZONES.has(timeZone)) return true;
+	if (!timeZone.includes("/") || timeZone === lastRefused) return false;
 	try {
 		clockIn(timeZone);
 		return true;
 	} catch {
+		lastRefused = timeZone;
 		return false;
 	}
 };
@@ -141,17 +152,6 @@ const formatCivil = (
 
 export const toUtcIso = (instantMs: number): string =>
 	`${new Date(instantMs).toISOString().slice(0, 19)}Z`;
-
-/**
- * A zone's own clock, for a TZID that a resource gives no VTIMEZONE for.
- * Without it ical.js holds the wall time of a date against the UTC of an UNTIL,
- * and a series east of UTC loses its last date.
- */
-export class PlatformTimezone extends ICAL.Timezone {
-	override utcOffset(time: ICAL.Time): number {
-		return offsetForCivil(this.tzid, civilOf(time)) * 60;
-	}
-}
 
 /** Whether this platform can be asked about a zone by name. */
 export const isResolvableZone = (timeZone: string): boolean =>
@@ -265,6 +265,22 @@ export const resolveTime = (
 		isDate: time.isDate,
 		certainty,
 	};
+};
+
+/**
+ * The zone of a start that names one without defining it, or `""`. ical.js
+ * reads such a start as a wall time without a zone, so whatever it holds
+ * against it has to be on the same clock.
+ */
+export const undefinedZoneOf = (component: ICAL.Component): string => {
+	const start = component.getFirstPropertyValue("dtstart");
+	const tzid = dtStartTzid(component);
+	return start instanceof ICAL.Time &&
+		!start.isDate &&
+		start.zone === ICAL.Timezone.localTimezone &&
+		isKnownZone(tzid)
+		? tzid
+		: "";
 };
 
 /** The TZID a property was written with, or `""` when it names none. */

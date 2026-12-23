@@ -227,10 +227,20 @@ describe("the time of an event", () => {
 		}
 	});
 
-	it("stops at a zone that doesn't exist, in both directions", () => {
-		const start = at("2026-03-10T09:00:00Z", "Mars/Olympus");
-		assert.throws(() => toICalendar(event({ start }), CALENDAR), /Mars/);
+	it("keeps one time right in a zone it can't read, and stops at a series there", () => {
+		const start = at("2026-03-10T09:00:00+00:00", "Mars/Olympus");
+		roundTrip(event({ start }));
 
+		const recurrence = ["RRULE:FREQ=WEEKLY"];
+		assert.throws(
+			() => toICalendar(event({ start, recurrence }), CALENDAR),
+			/Mars/,
+		);
+		const greenwich = at("2026-03-10T09:00:00+00:00", "GMT");
+		roundTrip(event({ start: greenwich, end: greenwich, recurrence }));
+	});
+
+	it("stops at a stored time in a zone it can't read", () => {
 		const { icalData } = toICalendar(event(), CALENDAR);
 		assert.throws(
 			() =>

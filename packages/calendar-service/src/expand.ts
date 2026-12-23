@@ -1,4 +1,5 @@
 import type { CalendarOccurrenceInput } from "@remit/data-ports";
+import { ZoneCertainty } from "@remit/domain-enums";
 import ICAL from "ical.js";
 import type { ParsedCalendar } from "./parse.js";
 import {
@@ -12,6 +13,7 @@ import {
 	resolveTime,
 	toUtcIso,
 	tzidOf,
+	undefinedZoneOf,
 } from "./time.js";
 import { nextDate } from "./work.js";
 
@@ -112,6 +114,38 @@ export const overridesBySlot = (
 	return bySlot;
 };
 
+/**
+ * What ical.js gets wrong in a series whose zone the resource names and doesn't
+ * define, because it reads that series on a clock without a zone: a date taken
+ * out in UTC, and an end in another zone than the start.
+ */
+const readAcrossZones = ({
+	master,
+}: ParsedCalendar): { removed: Set<string>; lengthMs: number | null } => {
+	const removed = new Set<string>();
+	const zone = undefinedZoneOf(master);
+	if (zone === "") return { removed, lengthMs: null };
+	for (const property of master.getAllProperties("exdate")) {
+		for (const value of property.getValues()) {
+			if (!(value instanceof ICAL.Time)) continue;
+			if (value.zone !== ICAL.Timezone.utcTimezone) continue;
+			removed.add(resolveTime(value, "", "").isoUtc);
+		}
+	}
+	const end = master.getFirstPropertyValue("dtend");
+	const endZone = dtEndTzid(master);
+	if (!(end instanceof ICAL.Time) || endZone === zone) {
+		return { removed, lengthMs: null };
+	}
+	const { instantMs, certainty } = resolveTime(end, endZone, "");
+	const start = resolveTime(new ICAL.Event(master).startDate, zone, "");
+	return {
+		removed,
+		lengthMs:
+			certainty === ZoneCertainty.Explicit ? instantMs - start.instantMs : null,
+	};
+};
+
 /** The window a walk collects occurrences in, and what bounds the walk. */
 interface WalkBounds {
 	/** Occurrences starting before this are stepped past, not collected. */
@@ -161,6 +195,7 @@ const walkOccurrences = (
 	const plain = { ...master, endTzid: master.startTzid };
 	const pay = ({ display }: OccurrenceSource): void =>
 		calendar.work.spend(calendar.occurrenceWork + display.summary.length);
+	const { removed, lengthMs } = readAcrossZones(calendar);
 	const occurrences: CalendarOccurrenceInput[] = [];
 	const claimed = new Set<string>();
 	const iterator = event.iterator();
@@ -180,6 +215,10 @@ const walkOccurrences = (
 			break;
 		}
 		steps += 1;
+		if (removed.has(slot.isoUtc)) {
+			next = nextDate(iterator);
+			continue;
+		}
 		claimed.add(slot.isoUtc);
 
 		if (slot.instantMs >= bounds.fromMs) {
@@ -188,15 +227,17 @@ const walkOccurrences = (
 			const source = overrideBySlot.get(slot.isoUtc) ?? plain;
 			pay(source);
 			const details = event.getOccurrenceDetails(next);
-			occurrences.push(
-				occurrenceOf(
-					collectionTimezone,
-					slot.isoUtc,
-					source,
-					details.startDate,
-					details.endDate,
-				),
+			const occurrence = occurrenceOf(
+				collectionTimezone,
+				slot.isoUtc,
+				source,
+				details.startDate,
+				details.endDate,
 			);
+			if (source === plain && lengthMs !== null) {
+				occurrence.endAt = toUtcIso(slot.instantMs + lengthMs);
+			}
+			occurrences.push(occurrence);
 			lastIteratedStart = occurrences[occurrences.length - 1]?.startAt ?? "";
 		}
 		next = nextDate(iterator);

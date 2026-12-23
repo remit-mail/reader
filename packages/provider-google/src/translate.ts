@@ -58,10 +58,8 @@ const timeProperty = (
 		return property;
 	}
 	const instant = Date.parse(dateTime);
-	if (timeZone !== undefined && timeZone !== "UTC") {
-		if (!isResolvableZone(timeZone)) {
-			throw new Error(`no such time zone for ${name}: "${timeZone}"`);
-		}
+	const known = timeZone !== undefined && isResolvableZone(timeZone);
+	if (known && timeZone !== "UTC") {
 		const time = ICAL.Time.fromData({
 			...civilInZone(instant, timeZone),
 			isDate: false,
@@ -73,6 +71,10 @@ const timeProperty = (
 			property.setParameter("tzid", timeZone);
 			return property;
 		}
+	}
+	// In UTC one time stays right without its zone, and a series doesn't.
+	if (recurs && timeZone !== undefined && !known && timeZone !== "GMT") {
+		throw new Error(`no such time zone for ${name}: "${timeZone}"`);
 	}
 	property.setValue(ICAL.Time.fromJSDate(new Date(instant), true));
 	if (timeZone !== "UTC") property.setParameter(ZONE_PARAMETER, timeZone ?? "");
@@ -241,7 +243,8 @@ export interface TranslatedPart {
  * for a date of somebody else's series that came alone: it becomes an event of
  * its own.
  *
- * Throws at a time zone or a repeat rule that can't be read.
+ * Throws at a repeat rule that can't be read, and at a series in a time zone
+ * that can't be read.
  */
 export const toICalendar = (
 	event: GoogleEvent,

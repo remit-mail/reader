@@ -8,12 +8,16 @@ import {
 } from "./expand.js";
 import { AMSTERDAM_VTIMEZONE, ical, singleEvent } from "./fixtures.js";
 import { parseCalendar } from "./parse.js";
+import { projectCalendar } from "./project.js";
 
-const expand = async (icalData: string, timezone = "") => {
+const read = async (icalData: string) => {
 	const parsed = await parseCalendar(icalData);
 	assert.ok(parsed.ok, `expected a parse, got ${JSON.stringify(parsed)}`);
-	return expandCalendar(parsed.value, timezone);
+	return parsed.value;
 };
+
+const expand = async (icalData: string, timezone = "") =>
+	expandCalendar(await read(icalData), timezone);
 
 const amsterdamSeries = (...eventLines: string[]): string =>
 	ical(
@@ -98,7 +102,10 @@ describe("expandCalendar", () => {
 	it("ends a series on its last date when the zone is named but not defined", async () => {
 		for (const [zone, until] of [
 			["Asia/Tokyo", "20260303T145959Z"],
-			["America/Los_Angeles", "20260304T075959Z"],
+			// Before the fourth date, and past it when read as a time of the zone.
+			["America/Los_Angeles", "20260305T010000Z"],
+			// Without a zone, as remit writes it when a person cuts a series.
+			["Europe/Amsterdam", "20260304T195959"],
 		]) {
 			const expansion = await expand(
 				singleEvent(
@@ -112,17 +119,50 @@ describe("expandCalendar", () => {
 		}
 	});
 
-	it("knows a zone by a name the platform's own list leaves out", async () => {
+	it("reads a removed date and an end in another zone than the series", async () => {
+		const expansion = await expand(
+			singleEvent(
+				"DTSTART;TZID=Asia/Tokyo:20260301T200000",
+				"DTEND:20260301T120000Z",
+				"RRULE:FREQ=DAILY;COUNT=3",
+				"EXDATE:20260302T110000Z",
+			),
+		);
+
+		assert.deepEqual(
+			expansion.occurrences.map(({ startAt, endAt }) => [startAt, endAt]),
+			[
+				["2026-03-01T11:00:00Z", "2026-03-01T12:00:00Z"],
+				["2026-03-03T11:00:00Z", "2026-03-03T12:00:00Z"],
+			],
+		);
+	});
+
+	it("knows a zone by every name with a region, and by no short name", async () => {
+		const inCalendarZone = "2026-03-02T01:00:00Z";
 		for (const [zone, startAt] of [
 			["Asia/Kolkata", "2026-03-01T14:30:00Z"],
+			["Europe/Kyiv", "2026-03-01T18:00:00Z"],
 			["UTC", "2026-03-01T20:00:00Z"],
+			["BST", inCalendarZone],
+			["IST", inCalendarZone],
+			["AST", inCalendarZone],
+			["ACT", inCalendarZone],
+			["W. Europe Standard Time", inCalendarZone],
 		]) {
-			const expansion = await expand(
+			const calendar = await read(
 				singleEvent(`DTSTART;TZID=${zone}:20260301T200000`),
-				"America/New_York",
 			);
+			const { occurrences } = expandCalendar(calendar, "America/New_York");
+			const projection = projectCalendar(calendar, "America/New_York");
 
-			assert.equal(expansion.occurrences[0]?.startAt, startAt);
+			assert.equal(occurrences[0]?.startAt, startAt, zone);
+			assert.ok(projection.ok);
+			assert.equal(
+				projection.value.zoneCertainty,
+				startAt === inCalendarZone ? "Ambiguous" : "Explicit",
+				zone,
+			);
 		}
 	});
 

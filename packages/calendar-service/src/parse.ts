@@ -1,6 +1,7 @@
 import ICAL from "ical.js";
 import { type CalendarResult, calendarFailure } from "./errors.js";
 import { hasRecurrence } from "./project.js";
+import { civilInZone, undefinedZoneOf } from "./time.js";
 import {
 	CalendarWork,
 	EventRefused,
@@ -99,6 +100,26 @@ const monthsBetween = (from: ICAL.Time, to: ICAL.Time): number =>
 	Math.abs(to.toUnixTime() - from.toUnixTime()) / (30 * 86_400);
 
 /**
+ * Puts the UTC end of a series on the clock of its start, when the resource
+ * doesn't define that clock. ical.js holds one against the other as written, so
+ * a series ahead of UTC lost its last date and one behind it got one too many.
+ * The text of the rule stays as it is.
+ */
+const readUntilOnSeriesClock = (master: ICAL.Component): void => {
+	const zone = undefinedZoneOf(master);
+	if (zone === "") return;
+	for (const property of master.getAllProperties("rrule")) {
+		const rule = property.getFirstValue();
+		if (!(rule instanceof ICAL.Recur)) continue;
+		if (rule.until?.zone !== ICAL.Timezone.utcTimezone) continue;
+		rule.until = ICAL.Time.fromData({
+			...civilInZone(rule.until.toUnixTime() * 1000, zone),
+			isDate: false,
+		});
+	}
+};
+
+/**
  * Has ical.js read everything that says when the event happens, and pays for it.
  *
  * It parses a date, a duration or a rule only when it is asked for one, and
@@ -122,6 +143,7 @@ const readTimes = (calendar: ParsedCalendar, recurs: boolean): void => {
 		],
 		work,
 	);
+	readUntilOnSeriesClock(master);
 	let properties = 0;
 	let months = 0;
 	for (const vevent of events) {
