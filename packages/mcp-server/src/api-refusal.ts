@@ -15,12 +15,7 @@ const toError = (body: unknown, response: Response | undefined): Error => {
 	return new Error(`The API answered ${response?.status} without a reason.`);
 };
 
-/**
- * The generated client throws a refusal's parsed body, a plain object the MCP
- * SDK prints as `[object Object]`. This makes it throw an `Error` with the API's
- * own code and message, and nothing else from the answer. A schema refusal's
- * message already names each refused field.
- */
+/** The MCP SDK turns a thrown response body into a string. */
 export const withReadableRefusals = (client: Client): Client => {
 	const { error } = client.interceptors;
 	if (!error.exists(toError)) error.use(toError);

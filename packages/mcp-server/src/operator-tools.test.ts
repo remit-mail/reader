@@ -20,6 +20,7 @@ import { MCP_OPERATOR_SCOPE } from "./auth/scopes.js";
 import type { McpDeps } from "./deps.js";
 import { createOperatorClient } from "./operator-client.js";
 import { createMcpHandler } from "./server.js";
+import { callTool } from "./test-call-tool.js";
 
 const ORIGIN = "https://operator.remit.test";
 const PASSWORD = "correct horse battery staple";
@@ -44,41 +45,11 @@ const config: ApiConfig = {
 	responseValidation: "Skip",
 };
 
-type ToolResult = { isError?: boolean; content: { text: string }[] };
-
 let directory: PeopleAdmin;
 let dir: string;
 let callerId: string;
 let target: Person;
 let handler: ReturnType<typeof createMcpHandler>;
-
-const callTool = async (
-	mcpHandler: ReturnType<typeof createMcpHandler>,
-	name: string,
-	args: Record<string, unknown> = {},
-): Promise<ToolResult> => {
-	const response = await mcpHandler(
-		new Request("https://mcp.remit.test/mcp", {
-			method: "POST",
-			headers: {
-				"content-type": "application/json",
-				accept: "application/json, text/event-stream",
-			},
-			body: JSON.stringify({
-				jsonrpc: "2.0",
-				id: 1,
-				method: "tools/call",
-				params: { name, arguments: args },
-			}),
-		}),
-	);
-	const body = (await response.json()) as {
-		result?: ToolResult;
-		error?: { code: number; message: string };
-	};
-	assert.ok(body.result, body.error?.message ?? "tool call failed");
-	return body.result;
-};
 
 const rpcWith = async (
 	mcpHandler: ReturnType<typeof createMcpHandler>,

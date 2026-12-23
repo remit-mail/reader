@@ -1,17 +1,14 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
 import { after, before, describe, it } from "node:test";
-import { buildSqliteClient } from "@remit/backend/compose-sqlite";
+import { createCalendarSqliteClient } from "@remit/backend/calendar-sqlite-fixture";
 import type { ApiConfig } from "@remit/backend/serve";
-import { createShippedSqliteFiles } from "@remit/drizzle-service/test-sqlite";
 import { createClient } from "../../../build/remit-client/client/index.js";
 import { MCP_CALENDAR_SCOPE } from "./auth/scopes.js";
 import type { CalendarClient } from "./calendar-tools.js";
 import type { McpDeps } from "./deps.js";
 import { createCalendarClient } from "./local-api-client.js";
 import { createMcpHandler } from "./server.js";
+import { callTool } from "./test-call-tool.js";
 
 const ORIGIN = "https://calendar.remit.test";
 const USER_ID = "calendar-user";
@@ -34,24 +31,16 @@ const config: ApiConfig = {
 	responseValidation: "Skip",
 };
 
-let directory: string;
 let api: CalendarClient;
+let cleanup: () => void;
 
 before(async () => {
-	directory = mkdtempSync(join(tmpdir(), "mcp-calendar-tools-"));
-	createShippedSqliteFiles(directory);
-	const client = await buildSqliteClient(
-		{
-			get: async () => ({ value: { state: "None" }, source: "Config" }),
-			put: async () => {},
-			delete: async () => {},
-		},
-		[{ name: "Inline", thresholds: { state: "Unset" } }],
-	);
-	api = createCalendarClient(ORIGIN, config, client, USER_ID);
+	const store = await createCalendarSqliteClient();
+	cleanup = store.cleanup;
+	api = createCalendarClient(ORIGIN, config, store.client, USER_ID);
 });
 
-after(() => rmSync(directory, { recursive: true, force: true }));
+after(() => cleanup());
 
 const refusalOf = async (
 	client: CalendarClient,
@@ -63,24 +52,7 @@ const refusalOf = async (
 		{ calendarClient: () => client } as unknown as McpDeps,
 		false,
 	);
-	const response = await handler(
-		new Request("https://mcp.remit.test/mcp", {
-			method: "POST",
-			headers: {
-				"content-type": "application/json",
-				accept: "application/json, text/event-stream",
-			},
-			body: JSON.stringify({
-				jsonrpc: "2.0",
-				id: 1,
-				method: "tools/call",
-				params: { name, arguments: args },
-			}),
-		}),
-	);
-	const { result } = (await response.json()) as {
-		result: { isError?: boolean; content: { text: string }[] };
-	};
+	const result = await callTool(handler, name, args);
 	assert.equal(result.isError, true);
 	return result.content[0]?.text;
 };
