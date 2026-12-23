@@ -7,7 +7,8 @@ import type {
 	ImapAddress,
 	ImapBodyStructure,
 	ImapBoxStatus,
-	ImapChangedMessages,
+	ImapChange,
+	ImapChanges,
 	ImapConnectionState,
 	ImapEnvelopeSnapshot,
 	ImapMailboxStatus,
@@ -549,9 +550,7 @@ export class FakeImapConnection implements IImapConnection {
 
 	supportsCondstore = (): boolean => this.server.condstore;
 
-	fetchMessagesChangedSince = async (
-		sinceModseq: bigint,
-	): Promise<ImapChangedMessages> => {
+	fetchChangedSince = async (sinceModseq: bigint): Promise<ImapChanges> => {
 		this.server.run(
 			"FETCH",
 			`${this.selected} 1:* CHANGEDSINCE ${sinceModseq}`,
@@ -560,7 +559,7 @@ export class FakeImapConnection implements IImapConnection {
 			throw new Error("CHANGEDSINCE requires CONDSTORE");
 		}
 		const folder = this.open();
-		const rows: ImapMessage[] = [];
+		const changes: ImapChange[] = [];
 		let complete = true;
 		for (const [uid, stored] of folder.messages) {
 			if (stored.modseq <= sinceModseq) continue;
@@ -568,9 +567,9 @@ export class FakeImapConnection implements IImapConnection {
 				complete = false;
 				continue;
 			}
-			rows.push(await this.toImapMessage(uid, stored));
+			changes.push({ uid, modseq: stored.modseq.toString() });
 		}
-		return { messages: rows, complete };
+		return { changes, complete };
 	};
 
 	fetchEnvelopeSnapshots = async (

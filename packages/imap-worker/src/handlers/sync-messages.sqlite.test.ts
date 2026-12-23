@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { after, before, describe, it } from "node:test";
+import { eml } from "@remit/mailbox-service/test-helpers/fake-imap";
 import type { SyncMessagesEvent } from "../events.js";
 import { openStore, type World } from "../test-helpers/test-world.js";
 import { syncMessages } from "./sync-messages.js";
@@ -118,4 +119,53 @@ describe("a folder deleted while its sync is in flight", () => {
 		const account = await w.client.account.get(w.account.accountId);
 		assert.notEqual(account.syncPhase, "error");
 	});
+});
+
+describe("a round that moved nothing while more mail waits", () => {
+	for (const condstore of [true, false]) {
+		it(`queues no next round ${condstore ? "of changes" : "of a listing"}, and the next sync goes on`, async () => {
+			const w = await store.world();
+			w.imap.condstore = condstore;
+			const inbox = await w.folder("INBOX");
+			let unusable: number | undefined;
+			const scope = () => {
+				const connection = w.imap.connection();
+				const { fetchMessages } = connection;
+				connection.fetchMessages = async (uids) =>
+					(await fetchMessages(uids)).filter((row) => row.uid !== unusable);
+				return { ...w.scope(), getConnection: async () => connection };
+			};
+			const round = async () => {
+				const from = w.queued().length;
+				const ctx = w.ctx({ pool: w.connectVia(scope) });
+				await syncMessages(syncEvent(w, inbox.mailboxId), {
+					...ctx,
+					config: { ...ctx.config, headerBatchSize: 1 },
+				});
+				const { initialSyncCompletedAt } = await w.client.mailbox.get(
+					w.account.accountId,
+					inbox.mailboxId,
+				);
+				return {
+					next: w
+						.queued()
+						.slice(from)
+						.filter(({ type }) => type === "SYNC_MESSAGES").length,
+					initialSyncCompletedAt,
+				};
+			};
+			const deliver = (id: string) =>
+				w.imap.deliver("INBOX", eml({ "Message-ID": `<${id}@example.com>` }));
+			deliver("a");
+			await round();
+			const { initialSyncCompletedAt } = await round();
+
+			unusable = deliver("b");
+			deliver("c");
+			assert.deepEqual(await round(), { next: 0, initialSyncCompletedAt });
+
+			unusable = undefined;
+			assert.equal((await round()).next, 1);
+		});
+	}
 });

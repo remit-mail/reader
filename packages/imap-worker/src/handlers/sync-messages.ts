@@ -13,7 +13,7 @@ import type {
 	IThreadMessageRepository,
 	MailboxLease,
 } from "@remit/data-ports";
-import { isNotFoundError, LostLeaseError } from "@remit/data-ports/errors";
+import { LostLeaseError } from "@remit/data-ports/errors";
 import { SyncPhase } from "@remit/domain-enums";
 import type { Logger } from "@remit/logger";
 import { RefreshTokenError } from "@remit/mail-oauth-service";
@@ -95,30 +95,7 @@ export const syncMessages = async (
 		event.eventId,
 	);
 
-	// A deleted account never has its DDB row purged in lockstep with the queued
-	// SYNC_MESSAGES triggers, so a trigger can outlive its account. The lookup
-	// then returns null (or throws a named NotFoundError), which can never succeed
-	// on retry — it would retry to maxReceiveCount and poison the messages DLQ
-	// forever (issue #911). Treat a missing account as terminal: ack the event
-	// with a WARN. Genuinely transient failures (throttle, network) surface as
-	// other errors and still propagate to be retried.
-	let account: AccountItem;
-	const rawAccount = await accountService.get(event.accountId).catch((err) => {
-		if (isNotFoundError(err)) return null;
-		throw err;
-	});
-	if (!rawAccount) {
-		log.warn(
-			{
-				accountId: event.accountId,
-				mailboxId: event.mailboxId,
-				eventId: event.eventId,
-			},
-			"Skipping SYNC_MESSAGES: account no longer exists",
-		);
-		return;
-	}
-	account = rawAccount;
+	const account = await accountService.get(event.accountId);
 
 	if (isAccountDeleted(account, log)) {
 		return;
@@ -411,6 +388,10 @@ const syncMailboxMessages = async (
 	if (result.cursorStalled) {
 		metrics.imapFailure("SYNC_MESSAGES_CURSOR_STALLED", "other", 1);
 	}
+
+	// A round that moved nothing would only be repeated, so the rest waits for the
+	// next sync. The mailbox is not drained and does not count as synced.
+	if (result.hasMore && result.cursorStalled) return;
 
 	// If there are more messages to sync, emit another SYNC_MESSAGES event
 	if (result.hasMore) {

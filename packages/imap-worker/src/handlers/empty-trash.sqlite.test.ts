@@ -1,5 +1,7 @@
 import assert from "node:assert/strict";
 import { after, before, describe, it, type TestContext } from "node:test";
+import { handlers } from "@remit/backend/handlers";
+import { type ApiConfig, serveApi } from "@remit/backend/serve";
 import type { MailboxItem } from "@remit/data-ports";
 import { isAcceptedSchemaVersion } from "@remit/data-ports/mutation-events";
 import {
@@ -52,15 +54,15 @@ const arrange = async (count = 2): Promise<Arranged> => {
 };
 
 /** Empty Trash through the service the API calls, and hand back its event. */
-const emptyTrash = async (
-	a: Arranged,
-	onlyMessageIds?: readonly string[],
-): Promise<EmptyTrashEvent> => {
+const emptyTrash = async (a: Arranged): Promise<EmptyTrashEvent> => {
 	await a.w.client.messageMove.emptyTrash(
 		a.w.account.accountConfigId,
 		a.w.account.accountId,
-		onlyMessageIds,
 	);
+	return emptyTrashEvent(a);
+};
+
+const emptyTrashEvent = (a: Arranged): EmptyTrashEvent => {
 	const event = a.w
 		.queued()
 		.findLast(
@@ -190,18 +192,6 @@ describe("Empty Trash", () => {
 
 		assert.equal(a.w.imap.connections, 0);
 		assert.deepEqual(await visible(a), [true, true]);
-	});
-
-	it("erases only the confirmed messages, under a version that a worker of version 3 refuses", async () => {
-		const a = await arrange();
-		const [confirmed, other] = a.trashed as [SeededMessage, SeededMessage];
-		const event = await emptyTrash(a, [confirmed.messageId]);
-		const late = await a.w.message(a.trash);
-
-		await run(a, event);
-
-		assert.equal(isAcceptedSchemaVersion(event.schemaVersion), false);
-		assert.deepEqual(a.w.imap.uids("Trash"), [other.uid, late.uid]);
 	});
 
 	it("acks without connecting when the Trash mailbox was deleted", async () => {
@@ -576,5 +566,126 @@ describe("Empty Trash", () => {
 
 			assert.deepEqual(await visible(a), [true]);
 		});
+	});
+});
+
+describe("Empty Trash with the question first, as the app asks it", () => {
+	const { handleFetch } = serveApi({ handlers, publicHandlers: {} });
+
+	const request = async (
+		a: Arranged,
+		method: string,
+		path: string,
+	): Promise<{ status: number; body: Record<string, unknown> }> => {
+		const { accountId, accountConfigId } = a.w.account;
+		const response = await handleFetch(
+			new Request(
+				`https://mail.example.com/accounts/${accountId}/trash${path}`,
+				{ method },
+			),
+			{
+				config: {
+					auth: { mode: "GatewayAuthorizer" },
+					corsAllowedOrigins: [],
+					responseValidation: "Skip",
+				} as unknown as ApiConfig,
+				client: async () => a.w.client,
+				identity: async () => ({
+					kind: "user",
+					accountConfigId,
+					sub: "user-1",
+					email: "person@example.com",
+				}),
+				operator: async () => false,
+				peopleDirectory: async () => null,
+			},
+			"test",
+		);
+		return {
+			status: response.status,
+			body: (await response.json()) as Record<string, unknown>,
+		};
+	};
+
+	const ask = async (a: Arranged) => {
+		const { status, body } = await request(a, "GET", "");
+		assert.equal(status, 200);
+		return body as {
+			messageCount: number;
+			arrivingCount: number;
+			confirmation: string;
+		};
+	};
+
+	const agree = (a: Arranged, confirmation: string) =>
+		request(
+			a,
+			"POST",
+			`/empty?${new URLSearchParams({ confirmation }).toString()}`,
+		);
+
+	it("keeps mail that reaches Trash after the press, under a version that a worker of version 3 refuses", async () => {
+		const a = await arrange();
+		const arriving = await a.w.message(a.inbox);
+		await a.w.client.messageMove.deleteMessage(
+			a.w.account.accountConfigId,
+			arriving.messageId,
+			a.w.account.accountId,
+		);
+		const move = a.w.queued().at(-1);
+		const { messageCount, arrivingCount, confirmation } = await ask(a);
+		assert.deepEqual([messageCount, arrivingCount], [2, 1]);
+
+		const pressed = await agree(a, confirmation);
+		const event = emptyTrashEvent(a);
+		const late = await a.w.message(a.trash);
+		await handleMessageDelete(
+			move as unknown as MessageDeleteEvent,
+			a.w.ctx(),
+			1,
+		);
+		await run(a, event);
+
+		assert.deepEqual(pressed, { status: 200, body: { deletedCount: 2 } });
+		assert.equal(isAcceptedSchemaVersion(event.schemaVersion), false);
+		assert.equal(a.w.imap.uids("Trash").length, 2);
+		for (const { messageIdHeader } of [late, arriving]) {
+			assert.equal(a.w.imap.uids("Trash", messageIdHeader).length, 1);
+		}
+		assert.equal((await ask(a)).messageCount, 2);
+	});
+
+	it("erases nothing and says so when as many other messages are in Trash", async () => {
+		const a = await arrange();
+		const { confirmation } = await ask(a);
+		const [restored] = a.trashed as [SeededMessage];
+		await a.w.client.messageMove.moveMessage(
+			a.w.account.accountConfigId,
+			restored.messageId,
+			a.inbox.mailboxId,
+			a.w.account.accountId,
+			a.trash.mailboxId,
+		);
+		await a.w.message(a.trash);
+		const queuedBefore = a.w.queued().length;
+
+		const { status, body } = await agree(a, confirmation);
+
+		assert.deepEqual([status, body.code], [409, "trash_changed"]);
+		assert.equal(a.w.queued().length, queuedBefore);
+		const again = await ask(a);
+		assert.equal(again.messageCount, 2);
+		assert.notEqual(again.confirmation, confirmation);
+	});
+
+	it("takes the same answer twice while the mail server still erases", async () => {
+		const a = await arrange();
+		const { confirmation } = await ask(a);
+
+		const first = await agree(a, confirmation);
+		const second = await agree(a, confirmation);
+
+		const erasing = { status: 200, body: { deletedCount: 2 } };
+		assert.deepEqual([first, second], [erasing, erasing]);
 	});
 });

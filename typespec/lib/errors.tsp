@@ -196,6 +196,15 @@ model CreateMessageDraftConflict is MessagePlacementConflict;
 model DeleteMessagesConflict is FolderRoleConflict;
 
 @doc("""
+  The same flat 409 body, with the two codes this endpoint can answer with. Nothing was erased.
+  
+  `code: "folder_role_unresolved"` — as everywhere else, with `details` carrying `role`, `accountId` and `reason`.
+  
+  `code: "trash_changed"` — only for a request with a `confirmation`: Trash holds other messages than the ones it stands for, because some left or arrived. Read `getTrash` again and ask the user with the new number. A `messageCount` of 0 means that there is nothing left to erase. No `details`.
+  """)
+model EmptyTrashConflict is FolderRoleConflict;
+
+@doc("""
   The same flat 409 body, with the two codes this endpoint can answer with.
   
   `code: "message_text_pending"` — the server does not hold the text of the message yet. The same request succeeds once it does. `details` carries `messageId`.

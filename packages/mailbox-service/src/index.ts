@@ -155,6 +155,7 @@ export {
 export {
 	type ForwardedHeaders,
 	forwardedHeaders,
+	NO_HEADERS_READ,
 } from "./forwarded-headers.js";
 export {
 	classifyByHeaders,
@@ -263,6 +264,7 @@ export {
 	type MessageCategoryValue,
 } from "./message-category.js";
 export {
+	confirmationOf,
 	type DeleteMessagesOutcome,
 	type DeleteOptions,
 	type MessageMoveConfig,
@@ -275,6 +277,7 @@ export {
 	NoTrashMailboxError,
 	requireTrashMailbox,
 	StaleTrashAppointmentError,
+	TrashChangedError,
 	type TrashContents,
 	UnconfirmedTrashMailboxError,
 } from "./message-move.js";

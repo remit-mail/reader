@@ -184,6 +184,22 @@ export class AccountRepo implements IAccountRepository {
 		return rowToAccount(row);
 	}
 
+	async markRemoved(accountId: string, deletedAt: number): Promise<void> {
+		await this.db
+			.update(accountTable)
+			.set({
+				deletedAt,
+				isActive: false,
+				passwordHash: null,
+				smtpPasswordHash: null,
+				oauthRefreshTokenHash: null,
+				oauthTokenUpdatedAt: null,
+				grantedScopes: [],
+				updatedAt: Date.now(),
+			})
+			.where(eq(accountTable.accountId, accountId));
+	}
+
 	async delete(accountId: string): Promise<void> {
 		await this.db
 			.delete(accountTable)
