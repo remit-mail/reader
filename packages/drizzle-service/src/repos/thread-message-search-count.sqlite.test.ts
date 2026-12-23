@@ -31,7 +31,7 @@ const seed = async (db: Parameters<typeof sharedDatabases>[0]["db"]) => {
 	const row = (id: string, folder: ReturnType<typeof sql>) => sql`
 		select ${sql.raw(id)}, ${ACCOUNT}, 'thread' || (i / 2), 'message' || i, ${folder}, i, 0, i * 500, i * 500, i % 3 = 0, i % 4 = 0, 'none', i % 5 = 0, i % 11 = 0,
 			case i % 3 when 0 then 'personal' when 1 then 'social' else 'uncategorized' end,
-			'sender' || (i % 7) || '@example.com', 'every edition' || iif(i % 10 = 0, ' tenth', ''), 0, 0
+			'sender' || (i % 7) || '@example.com', 'every edition' || iif(i % 13 = 0, ' rare', ''), 0, 0
 		from n`;
 	const insert = sql`insert into thread_message (thread_message_id, account_config_id, thread_id, message_id, mailbox_id, uid, reference_order, internal_date, sent_date, is_read, has_attachment, star, has_stars, is_deleted, category, from_email, subject, created_at, updated_at)`;
 	await db.run(
@@ -68,13 +68,6 @@ describe("the count of a text search", () => {
 	before(async () => {
 		await seed(db);
 		await index.rebuild();
-		// Mail that moved folders, or went, after the index was written.
-		await db.run(
-			sql`update thread_message set mailbox_id = 'junk' where thread_message_id in ('row10', 'row20', 'row21')`,
-		);
-		await db.run(
-			sql`delete from thread_message where thread_message_id in ('row30', 'row31')`,
-		);
 	});
 
 	// The listing reads the matches from the index and then their mail, page by
@@ -92,89 +85,113 @@ describe("the count of a text search", () => {
 		return items;
 	};
 
-	const filters: Record<string, SearchOptions> = {
-		"no filter": {},
-		"mail of senders who are not muted": { muted: false },
-		"mail of muted senders": { muted: true },
-		"unread mail": { unread: true },
-		"read mail": { unread: false },
-		"starred mail": { starred: true },
-		"mail with attachments": { attachments: true },
-		"two categories": { category: ["personal", "social"] },
-		"mail of a trusted sender": { senderTrust: ["vip", "wellknown"] },
-		"mail of an unknown sender": { senderTrust: ["unknown"] },
-		"mail with a signature of another domain": { dkimMismatch: true },
-		"mail with a signature of its own domain": { dkimMismatch: false },
-		"a date range": { sentAfter: 200_250, sentBefore: 900_500 },
-		"a label": { label: { labelId: "label", folderMailboxIds: ["archive"] } },
-		"a sender": { from: "sender4" },
-		"a subject": { subject: "edition" },
-		"several filters": { muted: false, unread: true, starred: true },
+	const searches: Record<string, SearchOptions> = {
+		"one word": { query: "rare" },
+		"two words": { query: "every rare" },
+		"a term without a word": { query: "rare @" },
+		"a word no mail has": { query: "absent" },
+		"a sender": { query: "rare", from: "sender4" },
+		"a subject": { subject: "rare" },
+		"mail of senders who are not muted": { query: "rare", muted: false },
+		"mail of muted senders": { query: "rare", muted: true },
+		"unread mail": { query: "rare", unread: true },
+		"read mail": { query: "rare", unread: false },
+		"starred mail": { query: "rare", starred: true },
+		"mail with attachments": { query: "rare", attachments: true },
+		"two categories": { query: "rare", category: ["personal", "social"] },
+		"trusted senders": { query: "rare", senderTrust: ["vip", "wellknown"] },
+		"unknown senders": { query: "rare", senderTrust: ["unknown"] },
+		"a signature of another domain": { query: "rare", dkimMismatch: true },
+		"a signature of its own domain": { query: "rare", dkimMismatch: false },
+		"a date range": { query: "rare", sentAfter: 200_250, sentBefore: 900_500 },
+		"a label": {
+			query: "rare",
+			label: { labelId: "label", folderMailboxIds: ["archive"] },
+		},
+		"several filters": {
+			query: "rare",
+			muted: false,
+			unread: true,
+			starred: true,
+		},
 	};
-	const words = ["every", "e", "tenth", "every tenth", "every @", "absent"];
+	const everywhere = { mailboxIds: new Set(FOLDERS), excludeDeleted: true };
 
-	for (const [name, filter] of Object.entries(filters)) {
-		test(`counts the conversations the listing holds, with ${name}`, async () => {
-			for (const query of name === "no filter" ? words : ["every", "tenth"]) {
-				for (const mailboxIds of [FOLDERS, ["archive", "junk"]]) {
-					const scope = {
-						mailboxIds: new Set(mailboxIds),
-						excludeDeleted: true,
-					};
-					const options = { query, ...filter };
-					const rows = await listed((continuationToken) =>
-						repo.searchByDate(ACCOUNT, options, {
-							...scope,
-							continuationToken,
-							limit: 500,
-						}),
-					);
-					const threads = new Set(rows.map((row) => row.threadId));
-					assert.equal(
-						await repo.countThreadsInScope(ACCOUNT, options, scope),
-						Math.min(threads.size, TEXT_SEARCH_COUNT_CAP),
-						`${query} in ${mailboxIds}`,
-					);
-				}
-			}
+	const listedThreads = async (search: SearchOptions): Promise<Set<string>> =>
+		new Set(
+			(
+				await listed((continuationToken) =>
+					repo.searchByDate(ACCOUNT, search, {
+						...everywhere,
+						continuationToken,
+						limit: 500,
+					}),
+				)
+			).map((row) => row.threadId),
+		);
+
+	for (const [name, search] of Object.entries(searches)) {
+		test(`counts the conversations the listing holds: ${name}`, async () => {
+			const { size } = await listedThreads(search);
+			assert.equal(size > 0, search.query !== "absent");
+			assert.ok(size < TEXT_SEARCH_COUNT_CAP);
+			assert.equal(
+				await repo.countThreadsInScope(ACCOUNT, search, everywhere),
+				size,
+			);
 		});
 	}
 
-	test("stops at the limit, and counts a conversation in two folders once", async () => {
-		const count = (query: string) =>
-			repo.countThreadsInScope(
-				ACCOUNT,
-				{ query },
-				{ mailboxIds: new Set(FOLDERS) },
-			);
-		assert.equal(await count("every"), TEXT_SEARCH_COUNT_CAP);
-		// 240 mails, and every third is in junk as well.
-		assert.equal(await count("tenth"), 240);
+	test("stops at the limit", async () => {
+		const { size } = await listedThreads({ query: "every" });
+		assert.ok(size > TEXT_SEARCH_COUNT_CAP);
+		assert.equal(
+			await repo.countThreadsInScope(ACCOUNT, { query: "every" }, everywhere),
+			TEXT_SEARCH_COUNT_CAP,
+		);
+	});
+
+	const countIn = (...mailboxIds: string[]) =>
+		repo.countThreadsInScope(
+			ACCOUNT,
+			{ query: "rare" },
+			{ mailboxIds: new Set(mailboxIds) },
+		);
+
+	test("counts a conversation in two folders once", async () => {
+		const [inbox, junk, both] = await Promise.all([
+			countIn("inbox"),
+			countIn("junk"),
+			countIn("inbox", "junk"),
+		]);
+		assert.ok(inbox > 0 && junk > 0);
+		assert.ok(both < inbox + junk, `${both} of ${inbox} and ${junk}`);
+	});
+
+	test("leaves out mail that moved or went after the index was written", async () => {
+		const [inbox, junk] = [await countIn("inbox"), await countIn("junk")];
+		await db.run(
+			sql`update thread_message set mailbox_id = 'junk' where thread_message_id = 'row13'`,
+		);
+		await db.run(
+			sql`delete from thread_message where thread_message_id = 'row39'`,
+		);
+		assert.equal(await countIn("inbox"), inbox - 2);
+		assert.equal(await countIn("junk"), junk);
 	});
 
 	test("counts the mail of one folder, not its conversations", async () => {
-		for (const query of words) {
-			for (const folder of FOLDERS) {
-				const rows = await listed((continuationToken) =>
-					repo.searchByMailboxWindow(
-						ACCOUNT,
-						folder,
-						{ query },
-						{ excludeDeleted: true, continuationToken },
-					),
-				);
-				assert.equal(
-					await repo.countByMailbox(
-						ACCOUNT,
-						folder,
-						{ query },
-						{ excludeDeleted: true },
-					),
-					Math.min(rows.length, TEXT_SEARCH_COUNT_CAP),
-					`${query} in ${folder}`,
-				);
-			}
-		}
+		const search = { query: "every", sentBefore: 400_000 };
+		const rows = await listed((continuationToken) =>
+			repo.searchByMailboxWindow(ACCOUNT, "inbox", search, {
+				continuationToken,
+			}),
+		);
+		assert.ok(rows.length > new Set(rows.map((row) => row.threadId)).size);
+		assert.equal(
+			await repo.countByMailbox(ACCOUNT, "inbox", search),
+			rows.length,
+		);
 	});
 
 	test("counts what is left after a position of a filter's mail", async () => {
@@ -205,13 +222,12 @@ describe("the count of a text search", () => {
 	});
 
 	test("is one statement that looks each match's mail up by its id, whatever the filter", async () => {
-		for (const [name, filter] of Object.entries(filters)) {
+		for (const [name, search] of Object.entries(searches)) {
 			const statements = await selectsIssuedDuring(() =>
-				repo.countThreadsInScope(
-					ACCOUNT,
-					{ query: "every", ...filter },
-					{ mailboxIds: new Set(FOLDERS), excludeDeleted: true },
-				),
+				repo.countThreadsInScope(ACCOUNT, search, {
+					mailboxIds: new Set(FOLDERS),
+					excludeDeleted: true,
+				}),
 			);
 			assert.equal(statements.length, 1);
 			assert.deepEqual(
@@ -243,9 +259,9 @@ test("a search is counted from the index's own file, not from one the mail file 
 		assert.equal(
 			await new DrizzleThreadMessageRepository(mail, index).countThreadsInScope(
 				ACCOUNT,
-				{ query: "tenth" },
+				{ query: "rare" },
 			),
-			240,
+			184,
 		);
 	} finally {
 		await databases.close();

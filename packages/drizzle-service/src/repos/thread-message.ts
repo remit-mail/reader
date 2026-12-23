@@ -723,13 +723,14 @@ export class DrizzleThreadMessageRepository
 			return count;
 		}
 		if (query.mailboxIds?.length === 0) return 0;
+		const { db, documents } = this.search.withMail;
 		// CROSS JOIN keeps the matches first, as in `matchedRows`.
 		const matched = (
 			unit === "threads"
-				? this.db.selectDistinct({ id: threadMessageTable.threadId })
-				: this.db.select({ id: threadMessageTable.threadMessageId })
+				? db.selectDistinct({ id: threadMessageTable.threadId })
+				: db.select({ id: threadMessageTable.threadMessageId })
 		)
-			.from(threadMessageSearchTable)
+			.from(documents)
 			.crossJoin(threadMessageTable)
 			.where(
 				and(
@@ -743,7 +744,7 @@ export class DrizzleThreadMessageRepository
 			)
 			.limit(TEXT_SEARCH_COUNT_CAP)
 			.as("matched");
-		const [{ count }] = await this.db
+		const [{ count }] = await db
 			.select({ count: sql<number>`cast(count(*) as int)` })
 			.from(matched);
 		return count;

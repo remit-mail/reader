@@ -8,11 +8,16 @@ import type { Db, SqliteStore } from "./db.js";
 // and auth. The tenant mail database holds what lives on the IMAP server, plus
 // the local rows that refer to it. The tenant search database holds the
 // full-text index, rebuilt from the mail database, so it never commits together
-// with it. The mail database can read the index, whichever file holds it.
+// with it.
 export interface SqliteDatabases {
 	app: Db;
 	mail: Db;
 	search: Db;
+	/**
+	 * When the index has a file of its own: a read-only connection to the mail
+	 * database, with that file attached as `search`. Mail writes never touch it.
+	 */
+	joined?: Db;
 	transactions: SqliteTransactions;
 }
 
@@ -39,12 +44,12 @@ export const syncStore = (
 });
 
 export const syncStores = (
-	{ app, mail, search, transactions }: SqliteDatabases,
+	{ app, mail, search, joined, transactions }: SqliteDatabases,
 	limits: SqliteLimits,
 ): SqliteStores => ({
 	app: syncStore(app, limits, transactions.app),
 	mail: syncStore(mail, limits, transactions.mail),
-	search: syncStore(search, limits, transactions.search),
+	search: { ...syncStore(search, limits, transactions.search), joined },
 });
 
 export interface SqliteDatabasePaths {
@@ -85,16 +90,21 @@ export const sqliteDatabasePathsFromEnv = (
 export const openSqliteDatabases = async (
 	paths: SqliteDatabasePaths,
 ): Promise<SqliteDatabases & { close: () => Promise<void> }> => {
-	const { attachSearchIndex, openSqlite } = await import("./sqlite.js");
+	const { openSqlite } = await import("./sqlite.js");
 	const open = (filename: string) => openSqlite({ filename, mode: "create" });
 	const app = open(paths.app);
 	const mail = open(paths.mail);
 	const search = open(paths.search);
-	if (paths.search !== paths.mail) attachSearchIndex(mail, paths.search);
+	const joined =
+		paths.search === paths.mail
+			? undefined
+			: openSqlite({ filename: paths.mail, mode: "readonly" });
+	joined?.sqlite.prepare("ATTACH ? AS search").run(paths.search);
 	return {
 		app: app.db,
 		mail: mail.db,
 		search: search.db,
+		joined: joined?.db,
 		transactions: {
 			app: app.immediate,
 			mail: mail.immediate,
@@ -104,6 +114,7 @@ export const openSqliteDatabases = async (
 			app.close();
 			mail.close();
 			search.close();
+			joined?.close();
 		},
 	};
 };

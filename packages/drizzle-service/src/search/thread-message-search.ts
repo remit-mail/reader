@@ -262,6 +262,8 @@ export class SearchIndex {
 	private readonly batch: WriteBatch;
 	private readonly matchesPerRead: number;
 	private readonly documentsPerWrite: number;
+	/** The index and the handle that joins it with the mail, for one statement over both. */
+	readonly withMail: { db: AnyDb; documents: SQL };
 
 	constructor(
 		private readonly mail: AnyDb,
@@ -271,6 +273,14 @@ export class SearchIndex {
 		this.batch = store.batch;
 		this.matchesPerRead = store.searchMatchesPerRead;
 		this.documentsPerWrite = store.searchDocumentsPerWrite;
+		// Named with its database: a mail file that once held the index still has
+		// the old one, and SQLite would read that first.
+		this.withMail = store.joined
+			? {
+					db: store.joined,
+					documents: sql`search.${threadMessageSearchTable} as ${threadMessageSearchTable}`,
+				}
+			: { db: mail, documents: sql`${threadMessageSearchTable}` };
 	}
 
 	/** Make the index match the mail database for these thread messages. */
