@@ -180,7 +180,6 @@ export const updateOutboxMessageFor = async (
 			htmlBody: input.htmlBody,
 			inReplyTo: input.inReplyTo,
 			references: input.references,
-			attachmentIds: input.attachmentIds,
 		},
 	);
 	if (input.attachmentIds !== undefined) {

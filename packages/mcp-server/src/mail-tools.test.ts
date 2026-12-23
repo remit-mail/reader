@@ -287,6 +287,53 @@ describe("sending over MCP", () => {
 		assert.deepEqual(sends.sent, []);
 	});
 
+	it("keeps refusing it when only its files change", async () => {
+		const { outboxMessageId } = await outgoing(OutboxMessageStatus.draft);
+		const attach = async (filename: string) =>
+			(
+				await answerOf(
+					call("mint_outbox_attachment", {
+						outboxMessageId,
+						filename,
+						contentType: "application/pdf",
+						contentBase64: "YWJj",
+					}),
+				)
+			).outboxAttachmentId;
+		const stored = await attach("stored.pdf");
+		await answerOf(
+			call("complete_outbox_attachment", {
+				outboxMessageId,
+				outboxAttachmentId: stored,
+			}),
+		);
+		await attach("unfinished.pdf");
+		await store.outboxMessage.updateStatus(
+			accountConfigId,
+			outboxMessageId,
+			OutboxMessageStatus.unfiled,
+		);
+		sends.sent.length = 0;
+
+		for (const attachmentIds of [[stored], []]) {
+			const updated = await answerOf(
+				call("update_outbox_message", { outboxMessageId, attachmentIds }),
+			);
+			assert.equal(updated.attachments.length, attachmentIds.length);
+			assert.match(
+				await refusalOf(call("send_outbox_message", { outboxMessageId })),
+				/Changing only its files is not enough/,
+			);
+		}
+		assert.deepEqual(sends.sent, []);
+
+		await answerOf(
+			call("update_outbox_message", { outboxMessageId, subject: "Corrected" }),
+		);
+		await answerOf(call("send_outbox_message", { outboxMessageId }));
+		assert.equal(sends.sent.length, 1);
+	});
+
 	it("sends a draft once and refuses the repeat", async () => {
 		const { outboxMessageId } = await outgoing(OutboxMessageStatus.draft);
 		sends.sent.length = 0;

@@ -67,8 +67,6 @@ export interface UpdateDraftInput {
 	htmlBody?: string;
 	inReplyTo?: string;
 	references?: string[];
-	/** The files the message keeps. Read here, removed by the caller. */
-	attachmentIds?: string[];
 }
 
 const MAX_REFERENCES = 21;
@@ -112,6 +110,21 @@ const hasNowhereToGo = (message: {
 	(message.ccAddresses?.length ?? 0) === 0 &&
 	(message.bccAddresses?.length ?? 0) === 0;
 
+/**
+ * What tells one message from another for the people who get it. An `unfiled`
+ * message with the same answer here is the one that may have arrived. Its files
+ * are not in it: they are stored after the row, so releasing the row for them
+ * would let a send in between take the old ones.
+ */
+const asReceived = (message: UpdateDraftInput) => ({
+	to: [...(message.toAddresses ?? [])].sort(),
+	cc: [...(message.ccAddresses ?? [])].sort(),
+	bcc: [...(message.bccAddresses ?? [])].sort(),
+	subject: message.subject ?? "",
+	text: message.textBody ?? "",
+	html: message.htmlBody ?? "",
+});
+
 const NO_RECIPIENT_MESSAGE =
 	"This message has nobody to send to. Add a recipient before sending it.";
 
@@ -128,7 +141,7 @@ const MAY_HAVE_ARRIVED_MESSAGE =
 	"This message may already have arrived, so it was not sent again.";
 
 const SEND_AGAIN_MESSAGE =
-	"Ask the person it is from before sending it a second time. It can be sent again once it has been changed.";
+	"Ask the person it is from before sending it a second time. It can be sent again once its recipients, subject or text have changed. Changing only its files is not enough.";
 
 const MOVED_WHILE_SENDING_MESSAGE =
 	"This message already left the queue and cannot be sent again. Open the Outbox to see where it stands.";
@@ -146,14 +159,16 @@ const MOVED_WHILE_SENDING_MESSAGE =
  * is outside that fence, so the landed event is dropped on arrival, and a
  * `failed` row is editable and sendable by hand (#933) — the recovery survives.
  *
- * `blocked` is outside the fence too and names a cause the enqueue did not
- * change, so a row that came from there goes back to it.
+ * `blocked` and `unfiled` are outside the fence too and name a cause the
+ * enqueue did not change, so a row that came from there goes back to it.
+ * `failed` would say that an `unfiled` message is safe to send again.
  */
 const settledStatusFor = (
 	priorStatus: OutboxMessageItem["status"],
 ): OutboxMessageItem["status"] =>
-	priorStatus === OutboxMessageStatus.blocked
-		? OutboxMessageStatus.blocked
+	priorStatus === OutboxMessageStatus.blocked ||
+	priorStatus === OutboxMessageStatus.unfiled
+		? priorStatus
 		: OutboxMessageStatus.failed;
 
 const generateMessageId = (domain: string): string => {
@@ -233,8 +248,8 @@ export class OutboxQueueService {
 		// same row moves to Drafts carrying its content, recipients and
 		// attachments, so there is no copy to reconcile.
 		//
-		// Not so for an `unfiled` message saved as it was: that is still the message
-		// that may have arrived, so it keeps its status and its reason.
+		// Not so for an `unfiled` message that reads the same: that is still the
+		// message that may have arrived, so it keeps its status and its reason.
 		//
 		// Conditional on the status this decision was read from. A concurrent send
 		// can move the row to `queued` between the two, and an unconditional write
@@ -257,7 +272,10 @@ export class OutboxQueueService {
 		};
 		const stays =
 			existing.status === OutboxMessageStatus.unfiled &&
-			!(await this.changesWhatIsSent(existing, changes, input.attachmentIds));
+			isDeepStrictEqual(
+				asReceived(existing),
+				asReceived({ ...existing, ...changes }),
+			);
 		const updated = await this.outboxMessageService.updateIfStatus(
 			accountConfigId,
 			outboxMessageId,
@@ -269,25 +287,6 @@ export class OutboxQueueService {
 		this.log.info({ outboxMessageId }, "Updated draft outbox message");
 
 		return updated;
-	};
-
-	private changesWhatIsSent = async (
-		existing: OutboxMessageItem,
-		changes: Omit<UpdateDraftInput, "attachmentIds">,
-		keptFiles: string[] | undefined,
-	): Promise<boolean> => {
-		const before: Record<string, unknown> = { ...existing };
-		// An empty text and an absent one leave as the same message.
-		const rewritten = Object.entries(changes).some(
-			([field, value]) =>
-				!isDeepStrictEqual(value || undefined, before[field] || undefined),
-		);
-		if (rewritten || keptFiles === undefined) return rewritten;
-		const held = await this.outboxAttachmentService.listFor(
-			existing.accountConfigId,
-			existing.outboxMessageId,
-		);
-		return held.some((file) => !keptFiles.includes(file.outboxAttachmentId));
 	};
 
 	private refuseWithoutMail = async (accountId: string): Promise<void> => {

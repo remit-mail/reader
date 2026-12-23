@@ -220,7 +220,7 @@ describe("a send that may not repeat a delivery", () => {
 		assert.equal(enqueued.length, 1);
 	});
 
-	it("keeps refusing after an edit that changes nothing", async () => {
+	it("keeps refusing after an edit that leaves it reading the same", async () => {
 		const id = await mayHaveArrived();
 
 		const saved = await queue().updateDraft(account.accountConfigId, id, {
@@ -229,8 +229,7 @@ describe("a send that may not repeat a delivery", () => {
 			subject: "Invoice",
 			textBody: "Attached.",
 			htmlBody: "",
-			references: [],
-			attachmentIds: [],
+			inReplyTo: "other@example.com",
 		});
 
 		assert.equal(saved.status, OutboxMessageStatus.unfiled);
@@ -239,27 +238,16 @@ describe("a send that may not repeat a delivery", () => {
 		assert.equal(enqueued.length, 0);
 	});
 
-	it("takes a file that was removed for a change", async () => {
+	it("keeps refusing after the app could not send it again", async () => {
 		const id = await mayHaveArrived();
-		await store.outboxAttachment.reserve(
-			{
-				outboxAttachmentId: "att-1",
-				outboxMessageId: id,
-				accountId: account.accountId,
-				accountConfigId: account.accountConfigId,
-				filename: "wrong.pdf",
-				contentType: "application/pdf",
-				sizeBytes: 1,
-				storageKey: "k",
-				reservationExpiresAt: Number.MAX_SAFE_INTEGER,
-			},
-			{ maxTotalBytes: 1, maxCount: 1, nowSeconds: 0 },
-		);
-		const save = (attachmentIds: string[]) =>
-			queue().updateDraft(account.accountConfigId, id, { attachmentIds });
+		enqueueFails = new Error("SQS unavailable");
+		await assert.rejects(queue().send(account.accountConfigId, id));
+		enqueueFails = undefined;
+		enqueued.length = 0;
 
-		assert.equal((await save(["att-1"])).status, OutboxMessageStatus.unfiled);
-		assert.equal((await save([])).status, OutboxMessageStatus.draft);
+		await assert.rejects(sendOnce(id), /The connection dropped/);
+		assert.equal((await current(id)).status, OutboxMessageStatus.unfiled);
+		assert.equal(enqueued.length, 0);
 	});
 
 	it("refuses one that turns unfiled while the send is being decided", async () => {
