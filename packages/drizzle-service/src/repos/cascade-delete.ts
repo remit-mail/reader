@@ -18,9 +18,11 @@ import { outboxMessageTable } from "../schema/i4-outbox-message.js";
 import { syncWarningTable } from "../schema/sync-warning.js";
 import { threadMessageTable } from "../schema/thread-message.js";
 import {
+	calendarSuggestionTable,
 	mailboxAttributeTable,
 	mailboxFlagTable,
 	mailboxSpecialUseTable,
+	messageLabelTable,
 	outboxSchedulingPartTable,
 } from "../schema.js";
 import * as mailTables from "../schema-sets/mail.js";
@@ -115,7 +117,23 @@ export const runDrizzleCascadeDelete = async (
 
 	const items: SqliteBatchItem[] = [];
 	const appItems: SqliteBatchItem[] = [];
-	const messageIds = (grouped.get("Message") ?? []).map((k) => k.messageId);
+	const messageKeys = grouped.get("Message") ?? [];
+	const messageIds = messageKeys.map((k) => k.messageId);
+	if (messageIds.length > 0) {
+		// Read out of the message or put on it, and led to by the message alone.
+		items.push(
+			mail.delete(calendarSuggestionTable).where(
+				pairInList(
+					calendarSuggestionTable.accountConfigId,
+					calendarSuggestionTable.messageId,
+					messageKeys.map((k) => [k.accountConfigId, k.messageId]),
+				),
+			),
+			mail
+				.delete(messageLabelTable)
+				.where(inList(messageLabelTable.messageId, messageIds)),
+		);
+	}
 	items.push(...deleteMessageSubtree(mail, messageIds).statements);
 
 	const threadMessageIds = (grouped.get("ThreadMessage") ?? []).map(
@@ -250,10 +268,14 @@ export const runDrizzleCascadeDelete = async (
 			),
 		);
 	}
+	const searchIndex = new SearchIndex(mail, stores.search);
+	// While the folders still lead to them: a delete that stopped between the mail
+	// and the index left documents that no thread message names any more.
+	if (mailboxIds.length > 0) await searchIndex.removeMailboxes(mailboxIds);
 	await stores.mail.batch(items);
 	await stores.app.batch(appItems);
 	for (const accountId of accountIds) await deleteAccountRow(stores, accountId);
-	await new SearchIndex(mail, stores.search).sync(threadMessageIds);
+	await searchIndex.sync(threadMessageIds);
 
 	log.info({ entityCount: entities.length }, "Drizzle cascade delete complete");
 };
