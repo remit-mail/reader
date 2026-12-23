@@ -141,7 +141,7 @@ export const createMessageDraftFor = async (
 	}
 	const [text] = part
 		? await read([part.partPath], {
-				conversion: "Quote",
+				conversion: "AsWritten",
 				memoryBytes: config.textMemoryBytes,
 			})
 		: [];
@@ -155,6 +155,7 @@ export const createMessageDraftFor = async (
 				content: text,
 			},
 			QUOTED_DATE,
+			config.textMemoryBytes,
 		);
 
 	const draft = await createOutboxMessageFor(client, config, accountConfigId, {

@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
+import { UnrecoverableBodyError } from "./errors.js";
 import {
 	buildQuotedBlock,
 	cleanQuotedHtml,
@@ -84,6 +85,31 @@ describe("the original a forward carries", () => {
 		assert.match(block.html, /<p>Subject: Lunch<\/p>.*<p>a &lt; b<\/p>$/);
 		assert.doesNotMatch(block.html, /blockquote/);
 	});
+});
+
+describe("the memory a quote takes", () => {
+	const line = "Thursday at 12:30?";
+	for (const [name, original] of [
+		["text", (lines: number) => text(`${line}\n`.repeat(lines))],
+		["HTML", (lines: number) => html(`<p>${line}</p>`.repeat(lines))],
+	] as const) {
+		const quote = (lines: number, memoryBytes: number) =>
+			buildQuotedBlock("reply", envelope, original(lines), UTC, memoryBytes);
+
+		it(`is in proportion to the mail, for ${name}`, () => {
+			const memoryBytes = 1024 * 1024;
+			const lines = 500;
+			assert.equal(
+				quote(lines, memoryBytes).text.split(`> ${line}`).length - 1,
+				lines,
+			);
+			assert.throws(
+				() => quote(10 * lines, memoryBytes),
+				UnrecoverableBodyError,
+			);
+			assert.doesNotThrow(() => quote(10 * lines, 10 * memoryBytes));
+		});
+	}
 });
 
 describe("an HTML original", () => {
