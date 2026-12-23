@@ -39,7 +39,7 @@ export interface ContentComparisonDeps {
 	log: ExternalMoveLogger;
 }
 
-export const storedBodyOf = async (
+const storedBodyOf = async (
 	deps: Pick<ContentComparisonDeps, "storageService">,
 	{ bodyStorageKey }: Pick<StoredMail, "bodyStorageKey">,
 ): Promise<Buffer | undefined> => {
@@ -60,10 +60,9 @@ export const storedBodyOf = async (
 export const storedHashOf = async (
 	deps: ContentComparisonDeps,
 	row: StoredMail,
-	readBody = () => storedBodyOf(deps, row),
 ): Promise<string | undefined> => {
 	if (row.contentHash !== undefined) return row.contentHash;
-	const raw = await readBody();
+	const raw = await storedBodyOf(deps, row);
 	if (raw === undefined) return undefined;
 	const contentHash = contentHashOf(raw);
 	await deps.messageService.update(row.messageId, { contentHash });

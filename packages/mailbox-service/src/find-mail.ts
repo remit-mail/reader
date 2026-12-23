@@ -9,7 +9,6 @@ import {
 	type ContentComparisonDeps,
 	isTooLargeToCompare,
 	matchContent,
-	storedBodyOf,
 	storedHashOf,
 } from "./identify-sightings.js";
 import {
@@ -24,15 +23,15 @@ export type MailSearch =
 	| { kind: "Found"; uid: number }
 	/**
 	 * The folder may hold the mail. Either it holds one that looks the same and has
-	 * other content, or is too large to compare. Or the mail has nothing the
-	 * server can search for, so finding none says nothing. There is no UID here,
-	 * because nothing proves it and a row bound to it would later delete that mail.
-	 * The row stays as well.
+	 * other content, or is too large to compare. Or the mail has no Message-ID that
+	 * every server finds as it is written, so finding none says nothing. There is no
+	 * UID here, because nothing proves it and a row bound to it would later delete
+	 * that mail. The row stays as well.
 	 */
 	| { kind: "Unclear" }
 	/**
-	 * The folder answered, and holds no such mail: every mail that shares what no
-	 * server changes with the one searched for was looked at.
+	 * The folder answered, and holds no such mail: every mail with the Message-ID of
+	 * the one searched for was looked at.
 	 */
 	| { kind: "Absent" }
 	/**
@@ -89,8 +88,6 @@ const DAY_MS = 24 * 60 * 60 * 1000;
  */
 const ENVELOPES_PER_FETCH = 500;
 
-const SPACES = /[ \t\r\n]+/;
-
 /**
  * Whether a server can find this text as it stands in a header. It may decode the
  * header before it searches: join folded lines, change the spaces, and read encoded
@@ -100,31 +97,9 @@ const isPlainWord = (text: string): boolean =>
 	/^[\x21-\x7e]+$/.test(text) && !text.includes("=?");
 
 /**
- * The word with the time in the Date of a mail, as it was written, to search for
- * as text. A server reads dates with a parser of its own: Dovecot does not find an
- * ISO date by its day. There is none when a part of the Date is not plain, when the
- * time is in a comment, which a server may drop, or when the mail has two Dates.
- */
-const dateTextOf = (raw: Buffer): string | undefined => {
-	const ends = [raw.indexOf("\n\n"), raw.indexOf("\n\r\n")].filter(
-		(index) => index !== -1,
-	);
-	const header = raw.toString("latin1", 0, Math.min(raw.length, ...ends));
-	const [line, second] =
-		header.match(/^date[ \t]*:.*(?:\r?\n[ \t].*)*/gim) ?? [];
-	if (line === undefined || second !== undefined) return undefined;
-	if (!line.split(SPACES).filter(Boolean).every(isPlainWord)) return undefined;
-	const [beforeComment] = line.split("(");
-	return beforeComment
-		.replace(/^date:/i, "")
-		.split(SPACES)
-		.find((word) => /^\d[\w:./+-]{3,40}$/.test(word) && /:\d\d/.test(word));
-};
-
-/**
  * The mails of the open folder that can be this one: those with its Message-ID,
- * or, without one, those with its Date and those that arrived around the day it
- * did. Never by size, because a server may add a header when it files the mail.
+ * or, without one, those that arrived around the day it did. Never by size,
+ * because a server may add a header when it files the mail.
  *
  * IMAP compares whole days in a time zone of its own, so a day on either side is
  * asked for.
@@ -132,20 +107,14 @@ const dateTextOf = (raw: Buffer): string | undefined => {
 const searchLikely = async (
 	connection: Pick<IImapConnection, "search">,
 	row: IdentityCandidate,
-	dateText: string | undefined,
 ): Promise<number[]> => {
 	if (isValidMessageId(row.messageIdHeader)) {
 		return connection.search([["HEADER", "Message-ID", row.messageIdHeader]]);
 	}
-	const sent =
-		dateText === undefined
-			? []
-			: await connection.search([["HEADER", "Date", dateText]]);
-	const received = await connection.search([
+	return connection.search([
 		["SINCE", new Date(row.internalDate - DAY_MS)],
 		["BEFORE", new Date(row.internalDate + DAY_MS)],
 	]);
-	return [...new Set([...sent, ...received])];
 };
 
 /**
@@ -184,15 +153,15 @@ export const isStoredMailAt = async (
 
 /**
  * Finds a stored mail in a folder after the server moved or copied it without
- * saying which UID it got: by its Message-ID, or by its date when it has none.
+ * saying which UID it got: by its Message-ID, or by its arrival day without one.
  * Each hit is held against the row by envelope, and by content when that leaves
  * doubt. Read-only (EXAMINE, not SELECT) — a verification probe, never a write.
  *
- * `Absent` lets a caller remove the row, so it needs proof: the server was asked
- * for text that is in the mail itself, the Message-ID or the time in its Date, and
- * that no server changes before it searches. A mail without a Date is listed under
- * the day it arrived, and that can change when it is filed again. So for such a
- * mail, only a search by Message-ID that finds nothing is proof.
+ * `Absent` lets a caller remove the row, so it needs proof, and only a search by
+ * Message-ID gives it. The arrival day can change when a mail is filed again, and
+ * whether a server finds a mail by the text of its Date differs per server. So a
+ * mail without a Message-ID is never absent. Nor is one without a Date when a mail
+ * with its Message-ID is there: it is known by its arrival day, which may differ.
  *
  * A mail that another row lists is that row's, and is never the answer. A row
  * that lists the UID of a mail it does not describe is stale, and lists nothing.
@@ -207,30 +176,18 @@ export const mailFinderFor = (
 	account: AccountScope,
 	messageId: string,
 ): MailFinder => {
-	/** From one read of the stored body, however many folders are asked. */
-	let storedDateText: Promise<string | undefined> | undefined;
-	/** Gives the row its hash as well, when it had none. */
-	const readDateText = async (row: IdentityCandidate) => {
-		const raw = await storedBodyOf(deps, row);
-		await storedHashOf(deps, row, async () => raw);
-		return raw && dateTextOf(raw);
-	};
 	return async (connection, { mailboxId, fullPath, uidValidity }) => {
 		const row = await storedRowOf(deps, account, messageId);
 		if (row === undefined) return { kind: "Unsearchable" };
 		const named = isValidMessageId(row.messageIdHeader);
-		if (!named) storedDateText ??= readDateText(row);
-		const dateText = await storedDateText;
-		if (!named && row.contentHash === undefined) {
+		if (!named && (await storedHashOf(deps, row)) === undefined) {
 			return { kind: "Unsearchable" };
 		}
-		const isFindable = named
-			? isPlainWord(row.messageIdHeader ?? "")
-			: dateText !== undefined;
+		const isProvable = named && isPlainWord(row.messageIdHeader ?? "");
 
 		const box = await connection.openBox(fullPath, true);
-		const uids = await searchLikely(connection, row, dateText);
-		if (uids.length === 0 && named && isFindable) return { kind: "Absent" };
+		const uids = await searchLikely(connection, row);
+		if (uids.length === 0 && isProvable) return { kind: "Absent" };
 
 		const likely: SightedMail[] = [];
 		for (let start = 0; start < uids.length; start += ENVELOPES_PER_FETCH) {
@@ -273,7 +230,7 @@ export const mailFinderFor = (
 					isSameEnvelopeAndSize(mail, other),
 			);
 
-		let unclear = !isFindable || !row.dateRaw;
+		let unclear = !isProvable || !row.dateRaw;
 		for (const mail of likely) {
 			if (isOthersMail(mail)) continue;
 			if (named && isSameEnvelopeAndSize(mail, row)) {

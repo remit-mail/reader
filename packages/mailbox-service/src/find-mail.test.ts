@@ -141,42 +141,6 @@ describe("finding a stored mail in a folder", () => {
 		]);
 	});
 
-	describe("of a mail without a Message-ID that was filed under another arrival day", () => {
-		const findRefiled = (mail: Buffer) => {
-			imap.deliver("Archive", mail, { internalDate: new Date(0) });
-			return find(mail, { stored: true });
-		};
-
-		for (const [form, date] of [
-			["an ISO", "2023-11-14T22:13:20Z"],
-			["a folded", "Tue, 14 Nov 2023\r\n 22:13:20\r\n +0000"],
-			["a commented", 'Tue, 14 Nov 2023 22:13:20 +0000 (at 10:00 "UTC")'],
-		]) {
-			it(`finds it by ${form} Date`, async () => {
-				assert.deepEqual(await findRefiled(eml({ Date: date })), {
-					kind: "Found",
-					uid: 1,
-				});
-			});
-		}
-
-		// A server may decode a header before it searches, so these say nothing.
-		for (const [form, headers] of [
-			[
-				"an encoded comment",
-				{ Date: "Tue, 14 Nov 2023 22:13:20 +0000 (=?utf-8?Q?=C3=A9t=C3=A9?=)" },
-			],
-			["a non-ASCII comment", { Date: "2023-11-14T22:13:20Z (\u00e9t\u00e9)" }],
-			["its time in a comment", { Date: "14 Nov 2023 (at 22:13:20 )" }],
-			["no time", { Date: "14 Nov 2023" }],
-			["a second Date", { Date: DATE, date: DATE }],
-		] satisfies [string, Record<string, string>][]) {
-			it(`answers in doubt for a Date with ${form}`, async () => {
-				assert.deepEqual(await findRefiled(eml(headers)), { kind: "Unclear" });
-			});
-		}
-	});
-
 	for (const [kind, headers] of [
 		["without a Message-ID", { Date: DATE }],
 		["with one", NAMED],
@@ -207,6 +171,21 @@ describe("finding a stored mail in a folder", () => {
 		});
 	}
 
+	it("reads nothing from storage for a row with a hash", async (t) => {
+		const mail = eml({ Date: DATE });
+		imap.deliver("Archive", mail);
+		const messageId = await arriveAt(store, imap, account, inbox, mail);
+		await storeBody(store, storage, account, messageId, mail);
+		await store.message.update(messageId, { contentHash: contentHashOf(mail) });
+		const retrieve = t.mock.method(storage, "retrieve");
+
+		assert.deepEqual(await finderFor(messageId)(imap.connection(), archive), {
+			kind: "Found",
+			uid: 1,
+		});
+		assert.equal(retrieve.mock.callCount(), 0);
+	});
+
 	it("finds a mail with neither a Message-ID nor a Date by the day it arrived", async () => {
 		const mail = eml({ Date: "" });
 		imap.deliver("Archive", mail);
@@ -217,16 +196,25 @@ describe("finding a stored mail in a folder", () => {
 		});
 	});
 
-	describe("says a mail without a Message-ID is absent", () => {
+	describe("never says a mail without a Message-ID is absent", () => {
 		it("when the folder holds none that looks the same", async () => {
 			imap.deliver("Archive", eml({ Date: DATE, Subject: "Other" }));
 
 			assert.deepEqual(await find(eml({ Date: DATE }), { stored: true }), {
-				kind: "Absent",
+				kind: "Unclear",
 			});
 		});
 
-		it("never when one looks the same with other content", async () => {
+		it("when it was filed under another arrival day", async () => {
+			const mail = eml({ Date: DATE });
+			imap.deliver("Archive", mail, { internalDate: new Date(0) });
+
+			assert.deepEqual(await find(mail, { stored: true }), {
+				kind: "Unclear",
+			});
+		});
+
+		it("when one looks the same with other content", async () => {
 			imap.deliver("Archive", eml({ Date: DATE }, "rewritten"));
 
 			assert.deepEqual(await find(eml({ Date: DATE }), { stored: true }), {
@@ -234,31 +222,10 @@ describe("finding a stored mail in a folder", () => {
 			});
 		});
 
-		it("never when the one that looks the same is too large to compare", async () => {
+		it("when the one that looks the same is too large to compare", async () => {
 			const mail = eml({ Date: DATE }, "a".repeat(MAX_COMPARED_BYTES));
 			imap.deliver("Archive", mail);
 			imap.onFetchBody = async () => assert.fail("a body was read");
-
-			assert.deepEqual(await find(mail, { stored: true }), {
-				kind: "Unclear",
-			});
-		});
-
-		it("never when its stored body is gone, so its Date as written is not known", async () => {
-			const mail = eml({ Date: DATE });
-			const messageId = await arriveAt(store, imap, account, inbox, mail);
-			await store.message.update(messageId, {
-				contentHash: contentHashOf(mail),
-			});
-
-			assert.deepEqual(await finderFor(messageId)(imap.connection(), archive), {
-				kind: "Unclear",
-			});
-		});
-
-		it("never when it has no Date either, because the server may have given it another arrival day", async () => {
-			const mail = eml({ Date: "" });
-			imap.deliver("Archive", mail, { internalDate: new Date(0) });
 
 			assert.deepEqual(await find(mail, { stored: true }), {
 				kind: "Unclear",
@@ -278,7 +245,7 @@ describe("finding a stored mail in a folder", () => {
 		for (let count = 0; count < 1200; count++) imap.deliver("Archive", other);
 
 		assert.deepEqual(await find(eml({ Date: DATE }), { stored: true }), {
-			kind: "Absent",
+			kind: "Unclear",
 		});
 		assert.deepEqual(
 			imap

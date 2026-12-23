@@ -513,7 +513,7 @@ export const handleMessageDelete = async (
 		// expunge that mail.
 		if (confirmation.outcome === "unclear") {
 			await abandonDelete(
-				"Trash holds a mail with the same Message-ID and Date and other content",
+				"nothing proves whether Trash holds this mail",
 				"message_delete_unproven",
 			);
 			await emitSettleResync();

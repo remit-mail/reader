@@ -728,14 +728,22 @@ describe("a permanent delete", () => {
 			);
 		});
 
-		it("removes the row when no folder holds the mail", async () => {
+		// Without a Message-ID no search proves that the mail is gone.
+		it("gives the mail back with its category when no folder holds it", async () => {
 			const a = await arrange({ permanent: true, unnamed: true });
+			await client().message.update(a.messageId, {
+				category: MessageCategory.newsletter,
+			});
 			await a.w.folder("Archive");
 			a.w.imap.expunge("INBOX", a.uid);
 
 			await run(a);
 
-			assert.equal(await a.w.row(a.messageId), undefined);
+			await assertNotDeleted(a);
+			assert.equal(
+				(await a.w.row(a.messageId))?.category,
+				MessageCategory.newsletter,
+			);
 		});
 	});
 
