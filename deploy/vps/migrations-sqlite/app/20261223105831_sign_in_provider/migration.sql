@@ -22,5 +22,4 @@ ALTER TABLE `calendar` ADD `remote_calendar_id` text DEFAULT '' NOT NULL;--> sta
 ALTER TABLE `calendar` ADD `sync_cursor` text DEFAULT '' NOT NULL;--> statement-breakpoint
 ALTER TABLE `calendar` ADD `read_only` integer DEFAULT false NOT NULL;--> statement-breakpoint
 CREATE UNIQUE INDEX `account_by_provider_account` ON `account` (`account_config_id`,`provider`,`provider_account_id`) WHERE provider_account_id <> '' AND deleted_at IS NULL;--> statement-breakpoint
-CREATE INDEX `calendar_change_by_state` ON `calendar_change` (`state`,`updated_at`);--> statement-breakpoint
 CREATE INDEX `calendar_change_by_account_config` ON `calendar_change` (`account_config_id`,`account_id`);

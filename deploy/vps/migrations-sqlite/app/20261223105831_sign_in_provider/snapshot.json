@@ -2468,24 +2468,6 @@
     },
     {
       "table": "calendar_change",
-      "name": "calendar_change_by_state",
-      "columns": [
-        {
-          "value": "state",
-          "isExpression": false
-        },
-        {
-          "value": "updated_at",
-          "isExpression": false
-        }
-      ],
-      "isUnique": false,
-      "where": null,
-      "origin": "manual",
-      "entityType": "indexes"
-    },
-    {
-      "table": "calendar_change",
       "name": "calendar_change_by_account_config",
       "columns": [
         {

@@ -15,7 +15,13 @@ export interface AccountProvider {
 	outsideClassificationNeedsConsent: boolean;
 	signIn: {
 		authorizationUrl(request: SignInRequest): string;
-		redeem(code: string): Promise<SignInGrant>;
+		/** Takes the services, because Microsoft gives one token per service. */
+		redeem(
+			code: string,
+			services: readonly AccountServiceName[],
+		): Promise<SignInGrant>;
+		/** Which services the stored `Account.grantedScopes` cover. */
+		servicesGranted(grantedScopes: readonly string[]): AccountServiceName[];
 		/** Throws `RefreshTokenError`. Only `reauth-required` ends the sign-in. */
 		refresh(
 			refreshToken: string,
@@ -71,7 +77,6 @@ export interface SignInGrant {
 	email: string;
 	/** Absent when the provider sent none. */
 	refreshToken?: string;
-	services: AccountServiceName[];
 	/** For `Account.grantedScopes`. */
 	grantedScopes: string[];
 }

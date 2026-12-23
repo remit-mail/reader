@@ -106,7 +106,7 @@ model OpenCalendarChangeList {
   items: OpenCalendarChange[];
 }
 
-@doc("The person's answer to a conflict or a refusal.")
+@doc("The person's answer to a change that waits for the person.")
 model ResolveCalendarChangeInput {
   @doc("The change the person answers, as `CalendarEventChange.changeId`.")
   changeId: UUID;

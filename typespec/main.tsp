@@ -862,7 +862,7 @@ namespace RemitApi {
 
   @route("/calendar-changes")
   namespace CalendarChangeOperations {
-    @doc("List every change in a connected calendar that waits for the person: each conflict and each refusal. A change that only waits for the provider is on its event.")
+    @doc("List every change in a connected calendar that waits for the person. A change that only waits for the provider is on its event.")
     @extension("x-amazon-apigateway-integration", APIGatewayIntegration)
     @get
     op listOpenCalendarChanges(): OpenCalendarChangeList | UnauthorizedError;
@@ -870,7 +870,7 @@ namespace RemitApi {
 
   @route("/calendar-events/{calendarObjectId}/change")
   namespace CalendarEventChangeOperations {
-    @doc("Answer a conflict or a refusal. `Mine` sends the person's version again, and `Theirs` drops it. Answers 204 when no event is left, and 409 `change_replaced` when the open change of the event is no longer the one in `changeId`.")
+    @doc("Answer a change that waits for the person. `Mine` sends the person's version again, and `Theirs` drops it. Answers 204 when no event is left, and 409 `change_replaced` when the open change of the event is no longer the one in `changeId`.")
     @extension("x-amazon-apigateway-integration", APIGatewayIntegration)
     @post
     op resolveCalendarChange(
@@ -1811,6 +1811,9 @@ namespace RemitApi {
       400 when the suggestion is not one that can be accepted — already
       answered otherwise, dismissed or superseded — when a `Cancel` suggestion
       is answered `Tentative`, or when its iCalendar will not parse.
+      
+      409 `change_open` when the answer has to wait for an open change of the
+      event in a connected calendar.
       """)
     @extension("x-amazon-apigateway-integration", APIGatewayIntegration)
     @post
@@ -1822,9 +1825,10 @@ namespace RemitApi {
       | CalendarSuggestionResponse
       | ValidationError
       | NotFoundError
+      | ConflictError
       | UnauthorizedError;
 
-    @doc("Say no. Writes no calendar object and sends no reply to the organizer. Idempotent; 400 when the suggestion was already accepted, since a resource exists and declining would not remove it.")
+    @doc("Say no. Writes no calendar object and sends no reply to the organizer. Idempotent; 400 when the suggestion was already accepted, since a resource exists and declining would not remove it, and 409 `change_open` when the answer has to wait for an open change of the event in a connected calendar.")
     @extension("x-amazon-apigateway-integration", APIGatewayIntegration)
     @post
     @route("/decline")
@@ -1832,6 +1836,7 @@ namespace RemitApi {
       | CalendarSuggestionResponse
       | ValidationError
       | NotFoundError
+      | ConflictError
       | UnauthorizedError;
 
     @doc("Wave the card away. Writes no calendar object. With `muteSender`, also writes a standing `Filter` rule on the message's sender so their invitations stop being offered. Idempotent; 400 when the suggestion was already accepted.")
@@ -1864,6 +1869,9 @@ namespace RemitApi {
       400 when the suggestion is `Superseded`, which a later revision retired,
       a `Cancel`, whose answer rewrote an event it cannot restore, or its
       `answerOvertakenBy` is `Cancellation`, because a cancellation is terminal.
+      
+      409 `change_open` when taking the answer back has to wait for an open
+      change of the event in a connected calendar.
       """)
     @extension("x-amazon-apigateway-integration", APIGatewayIntegration)
     @post
@@ -1872,6 +1880,7 @@ namespace RemitApi {
       | CalendarSuggestionResponse
       | ValidationError
       | NotFoundError
+      | ConflictError
       | UnauthorizedError;
   }
 }

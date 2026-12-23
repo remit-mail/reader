@@ -36,15 +36,6 @@ model CalendarChangeAttempt {
     sk: [CalendarChange.accountId],
   }
 )
-// The changes that still wait for the provider, oldest first, for the timer.
-@index(
-  "byState",
-  {
-    index: "gsi1",
-    pk: [CalendarChange.state],
-    sk: [CalendarChange.updatedAt],
-  }
-)
 model CalendarChange {
   @doc("The event. One event has one open change.")
   @visibility(Lifecycle.Read)
