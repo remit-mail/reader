@@ -47,7 +47,7 @@ interface EventValues {
 	fields: Record<FieldKind, string>;
 	startMs: number;
 	endMs: number;
-	/** The dates of a series that its EXDATEs leave out. */
+	/** The dates of a series that its EXDATEs leave out. Empty without a series. */
 	leftOut: Set<string>;
 	organizer: string;
 	guests: Map<string, CalendarAttendee["status"]>;
@@ -160,6 +160,7 @@ const valuesOf = (
 		.map((property) => property.getFirstValue())
 		.filter((rule) => rule instanceof ICAL.Recur)
 		.map((rule) => ruleKey(rule, event.startDate, startTzid, dateOf));
+	const repeat = [...rules, ...datesOf(master, "rdate", dateOf)];
 	const display = projectEventDisplay(master);
 	return {
 		fields: {
@@ -168,15 +169,13 @@ const valuesOf = (
 			Location: textOf(master, "location"),
 			Start: start.key,
 			End: end.key,
-			RecurrenceRule: [...rules, ...datesOf(master, "rdate", dateOf)]
-				.sort()
-				.join("\n"),
+			RecurrenceRule: repeat.sort().join("\n"),
 			Status: display.status,
 			Transparency: display.transparency,
 		},
 		startMs: start.ms,
 		endMs: end.ms,
-		leftOut: datesOf(master, "exdate", dateOf),
+		leftOut: repeat.length > 0 ? datesOf(master, "exdate", dateOf) : new Set(),
 		organizer: organizerOf(master),
 		guests: new Map(
 			attendeesOf(master).map((guest) => [guest.email, guest.status]),
@@ -247,14 +246,20 @@ const ruleOutcome = (
 		mine.fields.RecurrenceRule,
 		theirs.fields.RecurrenceRule,
 	);
-	if (!rule && !leavesOutMore(mine, before) && !leavesOutMore(before, mine)) {
+	// A date that was left out already is at the provider, listed or kept apart.
+	// Nobody can tell where the ones kept apart are after the series moved, so
+	// from then on the provider has to list every one. That also goes for a move
+	// to another zone alone, where each date can still be the same moment.
+	const moved = before.fields.Start !== mine.fields.Start;
+	if (
+		!rule &&
+		!(moved && mine.leftOut.size > 0) &&
+		!leavesOutMore(mine, before) &&
+		!leavesOutMore(before, mine)
+	) {
 		return null;
 	}
 
-	// A date that was left out already is at the provider, listed or kept apart.
-	// Nobody can tell where the ones kept apart are after the series moved, so
-	// from then on the provider has to list every one.
-	const moved = before.fields.Start !== mine.fields.Start;
 	const waiting =
 		[...mine.leftOut].some(
 			(date) =>

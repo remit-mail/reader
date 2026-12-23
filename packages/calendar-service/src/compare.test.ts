@@ -459,6 +459,51 @@ describe("single dates", () => {
 		});
 	});
 
+	it("sends left-out dates along with another zone, also at the same moments", async () => {
+		const berlin = (time: string) => `;TZID=Europe/Berlin:${time}`;
+		const mine = {
+			DTSTART: berlin("20261207T090000"),
+			DTEND: berlin("20261207T093000"),
+			EXDATE: berlin("20261214T090000"),
+		};
+		const base = { ...SERIES, ...first };
+		assert.deepEqual(await compare(base, mine, { EXDATE: "" }), {
+			Start: "Send",
+			End: "Send",
+			RecurrenceRule: "Send",
+		});
+		assert.deepEqual(await compare(base, mine, { ...mine, EXDATE: "" }), {
+			Start: "Landed",
+			End: "Landed",
+			RecurrenceRule: "Send",
+		});
+		assert.deepEqual(await compare(base, mine, mine), {
+			Start: "Landed",
+			End: "Landed",
+			RecurrenceRule: "Landed",
+		});
+	});
+
+	it("doesn't count left-out dates of an event that doesn't repeat", async () => {
+		const later = {
+			DTSTART: at("20261207T100000"),
+			DTEND: at("20261207T103000"),
+		};
+		const once = { ...SERIES, ...first, RRULE: "" };
+		assert.deepEqual(await compare(once, later, { EXDATE: "" }), {
+			Start: "Send",
+			End: "Send",
+		});
+		const stopped = { ...later, RRULE: "" };
+		assert.deepEqual(
+			await compare({ ...SERIES, ...first }, stopped, {
+				...stopped,
+				EXDATE: "",
+			}),
+			{ Start: "Landed", End: "Landed", RecurrenceRule: "Landed" },
+		);
+	});
+
 	it("sends a date that was left out while the series moved", async () => {
 		const later = {
 			DTSTART: at("20261207T100000"),
