@@ -26,6 +26,10 @@
       "types": "./src/test-query-plan.ts",
       "default": "./src/test-query-plan.ts"
     },
+    "./batch": {
+      "types": "./src/batch.ts",
+      "default": "./src/batch.ts"
+    },
     "./schema-sets/mcp": {
       "types": "./src/schema-sets/mcp.ts",
       "default": "./src/schema-sets/mcp.ts"
