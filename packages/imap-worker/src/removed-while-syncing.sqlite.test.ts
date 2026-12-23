@@ -143,6 +143,10 @@ const storedAfter = async (
 		async () => 3,
 	);
 	assert.ok(atRemoval, "the job never came to the point of the removal");
+	assert.deepEqual(
+		w.logs.filter(({ level }) => level === "error"),
+		[],
+	);
 	const before = await atRemoval;
 	return [...(await held())].filter(
 		(one) => !before.has(one) && !isShared(one),
@@ -246,6 +250,28 @@ for (const [happens, remove] of removals) {
 			assert.deepEqual(late, []);
 		});
 
+		it("gets no folder that remit adds after reading them all", async () => {
+			const w = await store.world();
+			await w.folder("INBOX");
+
+			const late = await storedAfter(
+				w,
+				() => remove(w),
+				{ type: "SYNC_MAILBOXES", explicitRequest: true },
+				(halfway) =>
+					connectedBy(w, (connection) => {
+						const { readMailboxStatus } = connection;
+						connection.readMailboxStatus = async (path) => {
+							const status = await readMailboxStatus(path);
+							await halfway();
+							return status;
+						};
+					}),
+			);
+
+			assert.deepEqual(late, []);
+		});
+
 		it("gets no folder that was still being read", async () => {
 			const w = await store.world();
 			for (const path of ["INBOX", "Archive", "Receipts"]) {
@@ -295,6 +321,30 @@ describe("a mailbox that is cleaned up while a sync is storing", () => {
 		);
 
 		assert.ok(saves > 5);
+		assert.deepEqual(late, []);
+	});
+
+	it("gets no folder that remit was about to add", async () => {
+		const w = await store.world();
+		await w.folder("INBOX");
+
+		const late = await storedAfter(
+			w,
+			() => removeAndCleanUp(w),
+			{ type: "SYNC_MAILBOXES", explicitRequest: true },
+			(halfway) => {
+				const { account, mailbox } = w.client;
+				const slowed: typeof mailbox = Object.create(mailbox);
+				slowed.listAllByAccount = async (accountId) => {
+					const folders = await mailbox.listAllByAccount(accountId);
+					const [{ lastSyncAt } = {}] = await account.get([accountId]);
+					if (lastSyncAt !== undefined) await halfway();
+					return folders;
+				};
+				return { client: { ...w.client, mailbox: slowed } };
+			},
+		);
+
 		assert.deepEqual(late, []);
 	});
 

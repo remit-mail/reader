@@ -1466,6 +1466,7 @@ export class DrizzleMessageRepository implements IMessageRepository {
 						and(
 							eq(messageTable.messageId, messageId),
 							...placementTerms(claim.from),
+							folderIsHere,
 						),
 					),
 				this.db

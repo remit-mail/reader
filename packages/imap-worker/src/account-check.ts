@@ -1,5 +1,5 @@
 import type { AccountItem, IAccountRepository } from "@remit/data-ports";
-import { MailboxRemovedError } from "@remit/data-ports/errors";
+import { AccountRemovedError } from "@remit/data-ports/errors";
 import { AccountService } from "@remit/domain-enums";
 import type { Logger } from "@remit/logger";
 
@@ -82,7 +82,7 @@ export const stopWhenRemoved =
 			current?.createdAt !== started.createdAt ||
 			current.deletedAt !== undefined
 		) {
-			throw new MailboxRemovedError(started.accountId);
+			throw new AccountRemovedError(started.accountId);
 		}
 	};
 

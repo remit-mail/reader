@@ -305,11 +305,11 @@ export class CalendarOvertakenError extends ConflictError {
 }
 
 /**
- * The person removed the mailbox while a sync of it was running, so the sync must
+ * The person removed the account while a sync of it was running, so the sync must
  * store nothing more: its clean-up may be over, and would not find it.
  */
-export class MailboxRemovedError extends Error {
-	override name = "MailboxRemovedError";
+export class AccountRemovedError extends Error {
+	override name = "AccountRemovedError";
 
 	constructor(accountId: string) {
 		super(`Account ${accountId} was removed while it was syncing`);

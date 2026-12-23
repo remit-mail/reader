@@ -13,7 +13,7 @@ import type {
 	IThreadMessageRepository,
 	MailboxLease,
 } from "@remit/data-ports";
-import { LostLeaseError, MailboxRemovedError } from "@remit/data-ports/errors";
+import { AccountRemovedError, LostLeaseError } from "@remit/data-ports/errors";
 import { SyncPhase } from "@remit/domain-enums";
 import type { Logger } from "@remit/logger";
 import { RefreshTokenError } from "@remit/mail-oauth-service";
@@ -186,7 +186,7 @@ export const syncMessages = async (
 						// Auth failures are handled by the wrapper, and the stop of a
 						// removed account by the processor — rethrow untouched.
 						if (
-							err instanceof MailboxRemovedError ||
+							err instanceof AccountRemovedError ||
 							err instanceof RefreshTokenError ||
 							(err instanceof MailConnectionError && err.kind === "auth")
 						) {

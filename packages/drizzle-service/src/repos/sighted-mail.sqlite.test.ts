@@ -126,6 +126,27 @@ describe("saving a sighted mail", () => {
 		}
 	});
 
+	test("a mail stays where it is when the folder it moved to is gone", async () => {
+		const mailboxId = await folderAt(repos.mailbox, "Emptied");
+		await repos.mailbox.delete("account", mailboxId);
+		await repos.message.saveSighted(
+			sighted("kept", inbox, { kind: "Create" }, "kept"),
+		);
+
+		const row = await repos.message.saveSighted(
+			sighted(
+				"kept",
+				{ mailboxId, uid: 2 },
+				{ kind: "Move", from: inbox },
+				"moved",
+			),
+		);
+
+		assert.equal(row, undefined);
+		assert.equal((await repos.message.get("kept")).mailboxId, inbox.mailboxId);
+		assert.deepEqual(await storedSubjects("kept"), allFrom("kept"));
+	});
+
 	test("saving it again repeats nothing", async () => {
 		const save = sighted("again", inbox, { kind: "Create" }, "again");
 		await repos.message.saveSighted(save);
