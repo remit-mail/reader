@@ -17,6 +17,7 @@ import { testApiConfig } from "../config/test-config.js";
 import type { RemitClient } from "../service/data-client.js";
 import type { HandlerContext, OperationHandler } from "../types.js";
 import {
+	badRequest,
 	type CalendarDeps,
 	CalendarDetailOperations,
 	CalendarOperations,
@@ -1036,10 +1037,14 @@ describe("a subscribed calendar", () => {
 		);
 
 		assert.ok(!created.ok);
-		assert.equal(
-			created.error.message,
-			"the calendar was not created: the feed is larger than 0.1 MB",
-		);
+		assert.deepEqual(badRequest(created.error), {
+			statusCode: 400,
+			body: {
+				code: "subscription_too_large",
+				message: "the calendar was not created: the feed is larger than 0.1 MB",
+				details: { maxMegabytes: "0.1" },
+			},
+		});
 		assert.deepEqual(await account.collections(), []);
 	});
 
