@@ -56,6 +56,17 @@ export const shippedIndexDdl = (index: string): string => {
 export const migrationStatements = (set: MigrationSet): string[] =>
 	migrationsOf(set).flatMap((migration) => migration.sql);
 
+/** Run one committed migration again, for a test of what it does to rows. */
+export const applyMigration = (
+	sqlite: Pick<SqliteHandle, "exec">,
+	set: MigrationSet,
+	name: string,
+): void => {
+	const migration = migrationsOf(set).find((one) => one.name === name);
+	if (!migration) throw new Error(`No ${set} migration ${name}`);
+	for (const statement of migration.sql) sqlite.exec(statement);
+};
+
 /** Run every committed migration of a set against an open database. */
 export const applyMigrationSet = (
 	sqlite: Pick<SqliteHandle, "exec">,
