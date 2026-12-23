@@ -20,6 +20,9 @@ import {
  */
 const APPLIED_REPLY_STAMP = "x-remit-reply-stamp";
 
+/** What a write answers when the event has no such occurrence. */
+const NO_SUCH_OCCURRENCE = new Set(["UnknownOccurrence", "NotRecurring"]);
+
 /** What looking an event up in one calendar costs. */
 const LOOKUP_WORK = 1_000;
 
@@ -120,7 +123,10 @@ const targetsOf = async (
 		{ scope: RecurrenceScope.This, recurrenceId: slot, followingUid: "" },
 		{},
 	);
-	if (!written.ok) return { calendar: stored, targets: [] };
+	if (!written.ok) {
+		if (!NO_SUCH_OCCURRENCE.has(written.error.code)) throw new EventRefused();
+		return { calendar: stored, targets: [] };
+	}
 	if (written.value.kind !== "Replace") {
 		throw new Error(
 			`a reply to ${slot} resolved to a ${written.value.kind} rather than an override`,

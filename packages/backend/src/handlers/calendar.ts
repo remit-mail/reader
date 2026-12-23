@@ -403,7 +403,8 @@ export const pickCalendarUpdate = (
  * from where the calendar now says it is. Each resource is therefore written
  * again from its own stored bytes, which re-projects and re-expands it and
  * bumps the collection's sequence so a syncing client sees the change. The
- * whole set is one unit: a half-converted calendar is worse than either zone.
+ * rewrites are one commit. An event that is refused in the new zone keeps the
+ * rows of the old one, so it never holds the rest of the calendar back.
  */
 export const updateCalendarFor = async (
 	deps: CalendarDeps,
@@ -456,7 +457,6 @@ export const updateCalendarFor = async (
 					`the events in "${current.value.displayName}" take too long to work out in another time zone`,
 				);
 			}
-			// An event stored before a limit it is over stays as it is.
 			if (!rewritten.ok) continue;
 			rewrites.push({
 				...rewritten.value,

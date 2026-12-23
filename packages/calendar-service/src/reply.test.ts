@@ -235,6 +235,33 @@ describe("recordCalendarReply", () => {
 		);
 	});
 
+	it("says so when the budget runs out on the occurrence it answers", async () => {
+		const { store } = await seeded(
+			organized().replace("END:VEVENT", "RRULE:FREQ=DAILY\r\nEND:VEVENT"),
+		);
+		const answer = vcalendar(
+			"REPLY",
+			"DTSTART:20260907T090000Z",
+			"END:VEVENT",
+			"BEGIN:VEVENT",
+			"UID:meeting@test",
+			"DTSTAMP:20260902T100000Z",
+			"RECURRENCE-ID:20270907T090000Z",
+			"DTSTART:20270907T090000Z",
+			"SEQUENCE:1",
+			"ATTENDEE;PARTSTAT=DECLINED:mailto:ann@example.com",
+		);
+
+		assert.equal(
+			await record(store, answer, new CalendarWork(4_000)),
+			"Unreadable",
+		);
+		assert.equal(
+			await record(store, answer, new CalendarWork(200_000)),
+			"Recorded",
+		);
+	});
+
 	it("is not a reply when the part carries another method", async () => {
 		const { store } = await seeded(organized());
 
