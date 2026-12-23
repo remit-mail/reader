@@ -446,13 +446,17 @@ describe("single dates", () => {
 				RecurrenceRule: "Send",
 			});
 		}
-		for (const EXDATE of [moved.EXDATE, ""]) {
-			assert.deepEqual(await compare(base, moved, { ...moved, EXDATE }), {
-				Start: "Landed",
-				End: "Landed",
-				RecurrenceRule: "Landed",
-			});
-		}
+		assert.deepEqual(await compare(base, moved, moved), {
+			Start: "Landed",
+			End: "Landed",
+			RecurrenceRule: "Landed",
+		});
+		// A date kept apart may still be at its old time.
+		assert.deepEqual(await compare(base, moved, { ...moved, EXDATE: "" }), {
+			Start: "Landed",
+			End: "Landed",
+			RecurrenceRule: "Send",
+		});
 	});
 
 	it("sends a date that was left out while the series moved", async () => {

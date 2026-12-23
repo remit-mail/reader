@@ -47,8 +47,8 @@ interface EventValues {
 	fields: Record<FieldKind, string>;
 	startMs: number;
 	endMs: number;
-	/** The dates of a series that its EXDATEs leave out, each with its instant. */
-	leftOut: Map<string, number>;
+	/** The dates of a series that its EXDATEs leave out. */
+	leftOut: Set<string>;
 	organizer: string;
 	guests: Map<string, CalendarAttendee["status"]>;
 }
@@ -129,16 +129,19 @@ const datesOf = (
 	event: ICAL.Component,
 	name: "rdate" | "exdate",
 	momentOf: MomentReader,
-): Map<string, number> =>
-	new Map(
-		event.getAllProperties(name).flatMap((property) =>
-			property.getValues().map((value: ICAL.Time | ICAL.Period) => {
-				const isPeriod = value instanceof ICAL.Period;
-				const start = isPeriod ? value.start : value;
-				const { ms, key } = momentOf(start, tzidOf(property));
-				return [isPeriod ? String(value) : key, ms] as const;
-			}),
-		),
+): Set<string> =>
+	new Set(
+		event
+			.getAllProperties(name)
+			.flatMap((property) =>
+				property
+					.getValues()
+					.map((value) =>
+						value instanceof ICAL.Time
+							? momentOf(value, tzidOf(property)).key
+							: String(value),
+					),
+			),
 	);
 
 const valuesOf = (
@@ -165,7 +168,7 @@ const valuesOf = (
 			Location: textOf(master, "location"),
 			Start: start.key,
 			End: end.key,
-			RecurrenceRule: [...rules, ...datesOf(master, "rdate", dateOf).keys()]
+			RecurrenceRule: [...rules, ...datesOf(master, "rdate", dateOf)]
 				.sort()
 				.join("\n"),
 			Status: display.status,
@@ -227,7 +230,7 @@ const guestOutcome = (
 
 /** Whether one version leaves out a date that the other doesn't. */
 const leavesOutMore = (version: EventValues, than: EventValues): boolean =>
-	[...version.leftOut.keys()].some((date) => !than.leftOut.has(date));
+	[...version.leftOut].some((date) => !than.leftOut.has(date));
 
 /**
  * EXDATEs are compared date by date and not as text. A provider can keep a date
@@ -248,20 +251,16 @@ const ruleOutcome = (
 		return null;
 	}
 
-	// A date the person saw left out, and that the provider's series doesn't
-	// list, is kept apart there. It moves along once the series has the new start.
-	const movedThere = theirs.fields.Start === mine.fields.Start;
-	const shift = movedThere ? mine.startMs - before.startMs : 0;
-	const keptApart = new Set(
-		[...before.leftOut]
-			.filter(([date]) => !theirs.leftOut.has(date))
-			.map(([, ms]) => ms + shift),
-	);
+	// A date that was left out already is at the provider, listed or kept apart.
+	// Nobody can tell where the ones kept apart are after the series moved, so
+	// from then on the provider has to list every one.
+	const moved = before.fields.Start !== mine.fields.Start;
 	const waiting =
 		[...mine.leftOut].some(
-			([date, ms]) => !theirs.leftOut.has(date) && !keptApart.has(ms),
+			(date) =>
+				!theirs.leftOut.has(date) && (moved || !before.leftOut.has(date)),
 		) ||
-		[...theirs.leftOut.keys()].some(
+		[...theirs.leftOut].some(
 			(date) => before.leftOut.has(date) && !mine.leftOut.has(date),
 		);
 	if (theirs.fields.RecurrenceRule === mine.fields.RecurrenceRule && !waiting) {
