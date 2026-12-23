@@ -163,10 +163,11 @@ const write = (
 	html: string,
 	layout: Layout,
 	onWrite?: (piece: string) => void,
+	leftOut = 0,
 ): string => {
 	const writer = new TextWriter(
 		WHITESPACE,
-		html.length + SHORT_MAIL_MARGINS,
+		html.length + leftOut + SHORT_MAIL_MARGINS,
 		onWrite,
 	);
 	const open: OpenElement[] = [];
@@ -326,15 +327,19 @@ const write = (
 /**
  * The text a person reads in the HTML of a mail, with the address of a link behind
  * it. `onWrite` gets every piece of it first, and may throw to stop there.
+ * `leftOut` is how many characters of the HTML were left out before, because the
+ * margins of the text have room in proportion to the whole of it.
  */
 export const htmlToText = (
 	html: string,
 	onWrite?: (piece: string) => void,
+	leftOut?: number,
 ): string =>
 	write(
 		html,
 		{ skipsHidden: true, wordsOnly: false, namesPictures: false },
 		onWrite,
+		leftOut,
 	);
 
 /** The text that search, filters and the spam check look at. It leaves nothing out. */

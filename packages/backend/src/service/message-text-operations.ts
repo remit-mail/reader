@@ -9,7 +9,11 @@ import { htmlToText, ownedMessages } from "@remit/mailbox-service";
 import type { ApiConfig } from "../config/api-config.js";
 import { linkOfMessage } from "../derive/messageLink.js";
 import type { RemitClient } from "./data-client.js";
-import { openMessageText, tooLargeForHost } from "./message-body.js";
+import {
+	type MakeOfPart,
+	openMessageText,
+	tooLargeForHost,
+} from "./message-body.js";
 import { unwrap } from "./refusal.js";
 
 /**
@@ -38,9 +42,13 @@ const SOURCES = [
 	{
 		source: "Html",
 		partOf: htmlPart,
-		toText: (stored: string, take: Take) => {
+		toText: (stored: string, take: Take, leftOut: number) => {
 			take(stored.length * HTML_COST);
-			return htmlToText(stored, (piece) => take(costOf(piece, ANSWER_COST)));
+			return htmlToText(
+				stored,
+				(piece) => take(costOf(piece, ANSWER_COST)),
+				leftOut,
+			);
 		},
 	},
 ] as const;
@@ -48,17 +56,19 @@ const SOURCES = [
 /** The whole text of a message out of its parts, and which part it came from. */
 const wholeText = async (
 	parts: readonly DescribedPart[],
-	read: (
-		partPaths: readonly string[],
-		memoryBytes: number,
-	) => Promise<string[]>,
+	makeOfPart: MakeOfPart,
 	memoryBytes: number,
 ): Promise<Pick<MessageTextResponse, "source" | "text">> => {
 	for (const { source, partOf, toText } of SOURCES) {
 		const part = partOf(parts);
 		if (!part) continue;
-		const [stored] = await read([part.partPath], memoryBytes);
-		const text = toText(stored, memoryOf(memoryBytes, tooLargeForHost));
+		const text = await makeOfPart(
+			part,
+			memoryBytes,
+			(stored, leftOut) =>
+				toText(stored, memoryOf(memoryBytes, tooLargeForHost), leftOut),
+			(made) => made,
+		);
 		if (text.trim() !== "") return { source, text };
 	}
 	return { source: "None", text: "" };
@@ -73,14 +83,14 @@ export const getMessageTextFor = async (
 	const accountId = unwrap(
 		await ownedMessages(client, [messageId], accountConfigId, "read"),
 	);
-	const { description, read } = await openMessageText(
+	const { description, makeOfPart } = await openMessageText(
 		client,
 		accountConfigId,
 		accountId,
 		messageId,
 	);
 	const [text, link] = await Promise.all([
-		wholeText(description.bodyPart, read, config.textMemoryBytes),
+		wholeText(description.bodyPart, makeOfPart, config.textMemoryBytes),
 		client.threadMessage
 			.findByMessageId(accountConfigId, messageId)
 			.then((row) =>

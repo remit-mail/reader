@@ -1,8 +1,9 @@
 import assert from "node:assert";
 import { createHash, randomBytes } from "node:crypto";
-import { rm } from "node:fs/promises";
+import { rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { buffer } from "node:stream/consumers";
 import { describe, test } from "node:test";
 import { ContentEncoding, StorageType } from "@remit/domain-enums";
 import { createFilesystemStorageService } from "./backends/filesystem.js";
@@ -538,6 +539,31 @@ describe("createFilesystemStorageService", () => {
 		assert.deepStrictEqual(await read("2"), { state: "TooLarge" });
 		assert.deepStrictEqual(await read("3"), { state: "TooLarge" });
 		assert.deepStrictEqual(await read("nope"), { state: "Missing" });
+	});
+
+	test("retrieveBodyPartStream gives the content of a part, compressed or not", async () => {
+		const storage = createFilesystemStorageService(testBasePath);
+		const ids = ["cfg1", "acc123", "msg-stream-fs"] as const;
+		const [accountConfigId, accountId, messageId] = ids;
+		const content = randomBytes(200_000);
+		await storage.storeBodyPart({
+			accountConfigId,
+			accountId,
+			messageId,
+			partPath: "1",
+			content,
+		});
+		await writeFile(join(testBasePath, buildBodyPartKey(...ids, "2")), content);
+
+		for (const partPath of ["1", "2"]) {
+			const stream = await storage.retrieveBodyPartStream(...ids, partPath);
+			assert.ok(stream);
+			assert.deepStrictEqual(await buffer(stream), content);
+		}
+		assert.strictEqual(
+			await storage.retrieveBodyPartStream(...ids, "nope"),
+			null,
+		);
 	});
 
 	test("storeOutboxAttachment writes the bytes uncompressed so the size on disk is the size the cap counts", async () => {

@@ -6,6 +6,7 @@ import type {
 	MessageItem,
 } from "@remit/data-ports";
 import {
+	type BodyPartWithin,
 	buildBodyPartKey,
 	isStorageNotFoundError,
 	MATERIALIZED_SENTINEL_PART_PATH,
@@ -126,7 +127,10 @@ export const resolveBodyReadMiss = async (
 export interface StoredPartsDeps {
 	storage: Pick<
 		StorageService,
-		"bodyPartExists" | "deleteKeys" | "retrieveBodyPartWithin"
+		| "bodyPartExists"
+		| "deleteKeys"
+		| "retrieveBodyPartStream"
+		| "retrieveBodyPartWithin"
 	>;
 	bodySync: BodyPartMaterializer;
 	bodySyncQueue: BodySyncCue;
@@ -136,6 +140,24 @@ export type StoredParts =
 	| { state: "Ready"; contents: Buffer[] }
 	| { state: "TooLarge" | "Pending" }
 	| { state: "Broken" };
+
+/** What a caller wants of a stored part, passed on piece by piece. */
+export type PartFilter = (part: AsyncIterable<Buffer>) => AsyncIterable<Buffer>;
+
+/** The pieces together, or null once they pass `maxBytes`: reading stops there. */
+const collectWithin = async (
+	pieces: AsyncIterable<Buffer>,
+	maxBytes: number,
+): Promise<Buffer | null> => {
+	const collected: Buffer[] = [];
+	let bytes = 0;
+	for await (const piece of pieces) {
+		bytes += piece.byteLength;
+		if (bytes > maxBytes) return null;
+		collected.push(piece);
+	}
+	return Buffer.concat(collected);
+};
 
 /**
  * The stored bytes of some parts of a message, in the order asked for, and none
@@ -159,10 +181,12 @@ export const readStoredParts = async (
 		logger: MaterializeLogger;
 		/** No part is refused for its size without it. */
 		maxBytes?: number;
+		/** Only what it passes on counts against `maxBytes`. */
+		filter?: PartFilter;
 	},
 	partPaths: readonly string[],
 ): Promise<StoredParts> => {
-	const { accountConfigId, accountId, message, logger } = args;
+	const { accountConfigId, accountId, message, logger, filter } = args;
 	const { maxBytes = constants.MAX_LENGTH } = args;
 	const { messageId, mailboxId, uid, bodyStorageKey } = message;
 	if (!bodyStorageKey) return { state: "Pending" };
@@ -182,6 +206,15 @@ export const readStoredParts = async (
 					throw error;
 				},
 			);
+
+	const readPart = async (partPath: string): Promise<BodyPartWithin> => {
+		const part = [accountConfigId, accountId, messageId, partPath] as const;
+		if (!filter) return storage.retrieveBodyPartWithin(...part, maxBytes);
+		const stored = await storage.retrieveBodyPartStream(...part);
+		if (!stored) return { state: "Missing" };
+		const content = await collectWithin(filter(stored), maxBytes);
+		return content ? { state: "Stored", content } : { state: "TooLarge" };
+	};
 
 	const read = async (): Promise<
 		StoredParts | { state: "Missing"; partPath: string }
@@ -213,13 +246,7 @@ export const readStoredParts = async (
 		}
 		const contents: Buffer[] = [];
 		for (const partPath of partPaths) {
-			const part = await storage.retrieveBodyPartWithin(
-				accountConfigId,
-				accountId,
-				messageId,
-				partPath,
-				maxBytes,
-			);
+			const part = await readPart(partPath);
 			if (part.state === "Missing") return { state: "Missing", partPath };
 			if (part.state === "TooLarge") return { state: "TooLarge" };
 			contents.push(part.content);

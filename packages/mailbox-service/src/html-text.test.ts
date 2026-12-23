@@ -85,4 +85,14 @@ describe("the text of an HTML mail for search", () => {
 			"Preview\n\n\nNews\n\nRead [https://example.com/b] Logo [https://example.com/a.png]",
 		);
 	});
+
+	it("gives margins the room of the whole HTML when a part was left out", () => {
+		const quote = `${"<blockquote>".repeat(10)}${"word<br>".repeat(1000)}`;
+		const picture = "A".repeat(50_000);
+		const html = (address: string) => `${quote}<img src="data:,${address}">`;
+		const whole = htmlToText(html(picture));
+
+		assert.equal(htmlToText(html(""), undefined, picture.length), whole);
+		assert.notEqual(htmlToText(html("")), whole);
+	});
 });

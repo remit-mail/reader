@@ -1,6 +1,7 @@
 import { createReadStream, createWriteStream } from "node:fs";
 import {
 	mkdir,
+	open,
 	readdir,
 	readFile,
 	rm,
@@ -10,7 +11,7 @@ import {
 	writeFile,
 } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
-import { Readable } from "node:stream";
+import { pipeline as connect, type Readable } from "node:stream";
 import { buffer as readAll } from "node:stream/consumers";
 import { pipeline } from "node:stream/promises";
 import { promisify } from "node:util";
@@ -171,6 +172,19 @@ export const createFilesystemStorageService = (
 					: buffer;
 			return content ? { state: "Stored", content } : { state: "TooLarge" };
 		};
+
+	const streamObject = async (key: string): Promise<Readable | null> => {
+		const file = await open(join(basePath, key)).catch((error: unknown) => {
+			if (isStorageNotFoundError(error)) return null;
+			throw error;
+		});
+		if (!file) return null;
+		const { buffer: start } = await file.read(Buffer.alloc(2), 0, 2, 0);
+		const source = file.createReadStream({ start: 0 });
+		return start[0] === 0x1f && start[1] === 0x8b
+			? connect(source, createGunzip(), () => {})
+			: source;
+	};
 
 	const storeOutboxAttachment: StorageService["storeOutboxAttachment"] = (
 		params,
@@ -463,6 +477,10 @@ export const createFilesystemStorageService = (
 		bodyPartExists,
 		retrieveBodyPart: wholeBodyPart(retrieveBodyPartWithin),
 		retrieveBodyPartWithin,
+		retrieveBodyPartStream: (accountConfigId, accountId, messageId, partPath) =>
+			streamObject(
+				buildBodyPartKey(accountConfigId, accountId, messageId, partPath),
+			),
 		storeOutboxAttachment,
 		listOutboxAttachments,
 		listOutboxDraftsWithAttachments,
@@ -489,23 +507,8 @@ export const createFilesystemStorageService = (
 			}
 			return buffer;
 		},
-		retrieveMessageBodyStream: async (
-			accountConfigId,
-			accountId,
-			messageId,
-		) => {
-			const key = buildMessageBodyKey(accountConfigId, accountId, messageId);
-			const fullPath = join(basePath, key);
-			const buffer = await readFile(fullPath).catch((error: unknown) => {
-				if (isStorageNotFoundError(error)) return null;
-				throw error;
-			});
-			if (!buffer) return null;
-			if (buffer[0] === 0x1f && buffer[1] === 0x8b) {
-				return Readable.from(buffer).pipe(createGunzip());
-			}
-			return Readable.from(buffer);
-		},
+		retrieveMessageBodyStream: (accountConfigId, accountId, messageId) =>
+			streamObject(buildMessageBodyKey(accountConfigId, accountId, messageId)),
 		retrieve,
 		exists,
 		delete: del,

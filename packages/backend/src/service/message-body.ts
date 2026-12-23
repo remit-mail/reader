@@ -4,7 +4,10 @@ import {
 	MessageTextPendingError,
 	UnrecoverableBodyError,
 } from "@remit/data-ports/errors";
-import { renderablePart } from "@remit/data-ports/message-parts";
+import {
+	type DescribedPart,
+	renderablePart,
+} from "@remit/data-ports/message-parts";
 import { logger } from "@remit/logger";
 import {
 	BodyParseError,
@@ -12,8 +15,11 @@ import {
 	isCursorRebuildNeeded,
 	isMessageBodySyncBroken,
 	MailboxCursorPausedError,
+	mayShowPicture,
+	type PartFilter,
 	readStoredParts,
 	resolveFolderPlacement,
+	withoutPictures,
 } from "@remit/mailbox-service";
 import type { RemitClient } from "./data-client.js";
 
@@ -134,12 +140,13 @@ const readTexts = async (
 	message: MessageItem,
 	partPaths: readonly string[],
 	maxBytes: number,
+	filter?: PartFilter,
 ): Promise<
 	{ state: "Ready"; texts: string[] } | { state: "TooLarge" | "Pending" }
 > => {
 	const stored = await readStoredParts(
 		client,
-		{ accountConfigId, accountId, message, logger, maxBytes },
+		{ accountConfigId, accountId, message, logger, maxBytes, filter },
 		partPaths,
 	);
 	if (stored.state === "Broken") throw unreadableBody();
@@ -193,10 +200,22 @@ export const describedText = async (
 };
 
 /**
- * A message whose text can be read, with its description and the way to read its
- * parts, decoded and whole. Fetches and repairs what storage does not hold.
- * Throws 409 only while a later request can succeed, and 422 once none can,
- * which includes a part that takes more memory than the host has for a text.
+ * Makes something of the decoded text of a part. `make` gets HTML without the
+ * pictures written into it, and how many characters that leaves out. Only when
+ * the words it made may show such a picture does it get the whole HTML.
+ */
+export type MakeOfPart = <T>(
+	part: DescribedPart,
+	memoryBytes: number,
+	make: (stored: string, leftOut: number) => T,
+	wordsOf: (made: T) => string,
+) => Promise<T>;
+
+/**
+ * A message whose text can be read, with its description and the way to make
+ * something of a part. Fetches and repairs what storage does not hold. Throws 409
+ * only while a later request can succeed, and 422 once none can, which includes a
+ * part that takes more memory than the host has for a text.
  */
 export const openMessageText = async (
 	client: BodyClient,
@@ -205,10 +224,7 @@ export const openMessageText = async (
 	messageId: string,
 ): Promise<{
 	description: Description;
-	read: (
-		partPaths: readonly string[],
-		memoryBytes: number,
-	) => Promise<string[]>;
+	makeOfPart: MakeOfPart;
 }> => {
 	const description = await withFetchedBody(
 		client,
@@ -218,25 +234,48 @@ export const openMessageText = async (
 	);
 	const [message] = description.message;
 	if (!message.bodyStorageKey) throw new MessageTextPendingError(messageId);
+	const readText = async (
+		partPath: string,
+		memoryBytes: number,
+		filter?: PartFilter,
+	): Promise<string> => {
+		const read = await readTexts(
+			client,
+			accountConfigId,
+			accountId,
+			message,
+			[partPath],
+			Math.floor(memoryBytes / BYTE_COST),
+			filter,
+		);
+		switch (read.state) {
+			case "Ready":
+				return read.texts[0];
+			case "Pending":
+				throw new MessageTextPendingError(messageId);
+			case "TooLarge":
+				throw tooLargeForHost();
+		}
+	};
 	return {
 		description,
-		read: async (partPaths, memoryBytes) => {
-			const read = await readTexts(
-				client,
-				accountConfigId,
-				accountId,
-				message,
-				partPaths,
-				Math.floor(memoryBytes / BYTE_COST),
-			);
-			switch (read.state) {
-				case "Ready":
-					return read.texts;
-				case "Pending":
-					throw new MessageTextPendingError(messageId);
-				case "TooLarge":
-					throw tooLargeForHost();
+		makeOfPart: async (
+			{ partPath, mediaSubtype },
+			memoryBytes,
+			make,
+			wordsOf,
+		) => {
+			if (mediaSubtype.toUpperCase() === "HTML") {
+				let leftOut = 0;
+				const html = await readText(partPath, memoryBytes, (stored) =>
+					withoutPictures(stored, (characters) => {
+						leftOut = characters;
+					}),
+				);
+				const made = make(html, leftOut);
+				if (leftOut === 0 || !mayShowPicture(wordsOf(made))) return made;
 			}
+			return make(await readText(partPath, memoryBytes), 0);
 		},
 	};
 };
