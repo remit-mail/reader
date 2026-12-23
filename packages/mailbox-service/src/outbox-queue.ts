@@ -25,8 +25,8 @@ export interface SendMessageEvent {
 	timestamp: number;
 	accountId: string;
 	outboxMessageId: string;
-	/** The `updatedAt` of the row this job was ordered on. A job from before the field has none. */
-	rowUpdatedAt?: number;
+	/** The `updatedAt` of the row this job was ordered on. */
+	rowUpdatedAt: number;
 }
 
 export interface OutboxQueueLogger {
@@ -177,6 +177,9 @@ const refuseIfItMayHaveArrived = (
 
 const CHANGED_WHILE_SENDING_MESSAGE =
 	"This message was changed somewhere else at the same moment, so it was not sent. Send it again.";
+
+const GONE_WHILE_SENDING_MESSAGE =
+	"This message is no longer in the Outbox: it was sent, moved to another account or deleted. Look in Sent and in Drafts before you send it again.";
 
 /**
  * Where a row goes when the enqueue reports a failure — never `draft`, and
@@ -413,41 +416,23 @@ export class OutboxQueueService {
 		}
 
 		await this.enqueueSend(existing);
-		const queued = await this.markQueued(existing);
-		if (queued.status === OutboxMessageStatus.draft) {
+		const ordered = await this.markQueued(existing);
+		if (!ordered) throw new ConflictError(GONE_WHILE_SENDING_MESSAGE);
+		if (ordered.status === OutboxMessageStatus.draft) {
 			throw new ConflictError(CHANGED_WHILE_SENDING_MESSAGE);
 		}
-		refuseIfItMayHaveArrived(queued, mayHaveArrived);
-
-		// A reservation made from another tab between the check above and the
-		// move to `queued` got past it; one made after the move is refused, so a
-		// second look now is the last word. The worker looks as well, so where it
-		// already has the message this has nothing to take back.
-		const lateUpload =
-			queued.status === OutboxMessageStatus.queued &&
-			(await this.outboxAttachmentService.unfinishedUpload(
-				accountConfigId,
-				outboxMessageId,
-			));
-		if (
-			lateUpload &&
-			(await this.outboxMessageService.updateIfUnchanged(
-				accountConfigId,
-				queued,
-				{ status: existing.status, lastError: existing.lastError ?? null },
-			))
-		) {
-			throw new BadRequestError(
-				`"${lateUpload.filename}" has not finished uploading. Wait for it, or remove it, and send again.`,
-			);
-		}
+		refuseIfItMayHaveArrived(ordered, mayHaveArrived);
 
 		this.log.info(
-			{ outboxMessageId, accountId: existing.accountId },
-			"Queued outbox message for sending",
+			{
+				outboxMessageId,
+				accountId: existing.accountId,
+				status: ordered.status,
+			},
+			"Ordered the send of an outbox message",
 		);
 
-		return queued;
+		return ordered;
 	};
 
 	createAndSend = async (
@@ -477,7 +462,7 @@ export class OutboxQueueService {
 			...NOT_HANDED_OVER,
 		});
 		await this.enqueueSend(outbox);
-		const queued = await this.markQueued(outbox);
+		const queued = await this.markNewQueued(outbox);
 
 		this.log.info(
 			{ outboxMessageId: outbox.outboxMessageId, accountId: input.accountId },
@@ -526,7 +511,7 @@ export class OutboxQueueService {
 				return true;
 			},
 		);
-		if (!refused) return this.markQueued(outbox);
+		if (!refused) return this.markNewQueued(outbox);
 		return this.outboxMessageService.get(
 			input.accountConfigId,
 			outbox.outboxMessageId,
@@ -573,12 +558,8 @@ export class OutboxQueueService {
 
 	/**
 	 * Put the job of a message on the queue, while its row still says that the
-	 * message was not sent.
-	 *
-	 * The job goes first and `queued` second, because the process can stop between
-	 * any two steps. The other order leaves a row at `queued` that no job comes
-	 * for, and nobody can send, edit or discard that. In this order a stop leaves
-	 * a message that the person can still send, or one whose job is on its way.
+	 * message was not sent. docs/architecture/imap-mutations.md says why the job
+	 * goes first.
 	 */
 	private enqueueSend = async (read: OutboxMessageItem): Promise<void> => {
 		const { accountId, outboxMessageId } = read;
@@ -608,11 +589,11 @@ export class OutboxQueueService {
 	 *
 	 * The worker writes the same when its delivery comes first, and so does another
 	 * press on Send. Then this write does nothing, and the row says how far the
-	 * message got. A row that is gone was sent and filed.
+	 * message got. Null when the row is gone.
 	 */
 	private markQueued = async (
 		read: OutboxMessageItem,
-	): Promise<OutboxMessageItem> => {
+	): Promise<OutboxMessageItem | null> => {
 		const { accountConfigId, outboxMessageId } = read;
 		const queued = await this.outboxMessageService.updateIfUnchanged(
 			accountConfigId,
@@ -623,10 +604,19 @@ export class OutboxQueueService {
 		return this.outboxMessageService
 			.get(accountConfigId, outboxMessageId)
 			.catch((error: unknown) => {
-				if (!isNotFoundError(error)) throw error;
-				return { ...read, status: OutboxMessageStatus.queued };
+				if (isNotFoundError(error)) return null;
+				throw error;
 			});
 	};
+
+	/** The same for a message this request made: only the worker takes that row away. */
+	private markNewQueued = async (
+		created: OutboxMessageItem,
+	): Promise<OutboxMessageItem> =>
+		(await this.markQueued(created)) ?? {
+			...created,
+			status: OutboxMessageStatus.queued,
+		};
 
 	/**
 	 * Settle a row whose enqueue reported a failure.

@@ -347,6 +347,28 @@ describe("a message that moves while the request is deciding", () => {
 	});
 });
 
+describe("a message that is gone when its job is on the queue", () => {
+	it("doesn't answer queued when it moved to another account", async () => {
+		const draft = await message(OutboxMessageStatus.draft);
+		const other = await seedAccount(store);
+		whileEnqueueing = () =>
+			queue().updateDraft(account.accountConfigId, draft.outboxMessageId, {
+				sender: {
+					accountId: other.accountId,
+					fromAddress: "other@example.com",
+				},
+			});
+
+		await assert.rejects(
+			queue().send(account.accountConfigId, draft.outboxMessageId),
+			(error: Error) => {
+				assert.match(error.message, /no longer in the Outbox.+another account/);
+				return isConflict(error);
+			},
+		);
+	});
+});
+
 describe("a message that is not the user's to edit", () => {
 	for (const status of [
 		OutboxMessageStatus.queued,

@@ -10,6 +10,7 @@ import {
 	NODE_SQLITE_LIMITS,
 } from "@remit/drizzle-service";
 import {
+	applyMigration,
 	createShippedSqliteDb,
 	sharedDatabases,
 } from "@remit/drizzle-service/test-sqlite";
@@ -19,9 +20,16 @@ import {
 	type SendMessageEvent,
 } from "@remit/mailbox-service";
 import { serializeEncryptedPayload } from "@remit/secrets-service";
-import { startFakeSmtp } from "@remit/smtp-service/test-fake-smtp";
+import {
+	type FakeSmtpOptions,
+	startFakeSmtp,
+} from "@remit/smtp-service/test-fake-smtp";
 import { createMockStorageService } from "@remit/storage-service";
-import { handleSendMessage, type SendMessageContext } from "./send-message.js";
+import {
+	handleDeadSendMessage,
+	handleSendMessage,
+	type SendMessageContext,
+} from "./send-message.js";
 
 const ACCOUNT_CONFIG_ID = "cfg-1";
 
@@ -40,7 +48,8 @@ const openWorld = async () => {
 		NODE_SQLITE_LIMITS,
 		messageObjectsInMemory(),
 	);
-	const smtp = await startFakeSmtp();
+	const smtpAnswers: FakeSmtpOptions = {};
+	const smtp = await startFakeSmtp(smtpAnswers);
 	const storage = createMockStorageService();
 	const jobs: SendMessageEvent[] = [];
 	const ctx: SendMessageContext = {
@@ -121,6 +130,8 @@ const openWorld = async () => {
 	};
 
 	return {
+		store,
+		smtpAnswers,
 		repos,
 		ctx,
 		account,
@@ -334,6 +345,29 @@ describe("a job that was ordered on a row that has changed since", () => {
 		assert.equal((await w.row())?.status, OutboxMessageStatus.failed);
 	});
 
+	it("does not send with a file that the person added after a stop", async () => {
+		const outboxMessageId = await stoppedAfterItsJob();
+		const added = await w.attachments.storeInline({
+			accountConfigId: ACCOUNT_CONFIG_ID,
+			outboxMessageId,
+			filename: "report.pdf",
+			contentType: "application/pdf",
+			content: Buffer.from("%PDF"),
+		});
+		assert.ok(added.outcome === "Minted");
+		const { outboxAttachmentId } = added.reservation;
+		await w.attachments.complete({
+			accountConfigId: ACCOUNT_CONFIG_ID,
+			outboxMessageId,
+			outboxAttachmentId,
+		});
+
+		await w.deliver();
+
+		assert.equal(w.mails(), 0);
+		assert.equal((await w.row())?.status, OutboxMessageStatus.draft);
+	});
+
 	it("does not send a message that got a file while it was being queued", async () => {
 		const { outboxMessageId } = await draft();
 		const joinedByAFile = w.service(async () => {
@@ -343,12 +377,108 @@ describe("a job that was ordered on a row that has changed since", () => {
 		});
 		await assert.rejects(
 			joinedByAFile.send(ACCOUNT_CONFIG_ID, outboxMessageId),
-			/"report\.pdf" has not finished uploading/,
+			/changed somewhere else at the same moment/,
 		);
 
 		await w.deliver();
 
 		assert.equal(w.mails(), 0);
 		assert.equal((await w.row())?.status, OutboxMessageStatus.draft);
+	});
+});
+
+describe("a mail that an older version left on queued", () => {
+	const press = async (outboxMessageId: string): Promise<void> => {
+		const service = w.service();
+		await service.updateDraft(ACCOUNT_CONFIG_ID, outboxMessageId, {});
+		await service.send(ACCOUNT_CONFIG_ID, outboxMessageId);
+	};
+	const update = (): void => {
+		w.store.exec("UPDATE outbox_message SET updated_at = updated_at - 7200000");
+		applyMigration(w.store, "mail", "20261223180956_outbox_queued_without_job");
+	};
+	const isQueued = async (): Promise<boolean> =>
+		(await w.row())?.status === OutboxMessageStatus.queued;
+	/** The mail, and its first job. That has no `rowUpdatedAt`. */
+	const leftOnQueued = async (): Promise<SendMessageEvent> => {
+		const { outboxMessageId } = await w.service().createDraft(message());
+		await w.service().send(ACCOUNT_CONFIG_ID, outboxMessageId);
+		const { rowUpdatedAt: _, ...first } = w.jobs.splice(0)[0];
+		return first as SendMessageEvent;
+	};
+
+	/** What the queue can still do with that first job. */
+	const FIRST_JOB: Record<string, (job: SendMessageEvent) => Promise<void>> = {
+		"arrives twice": async (job) => {
+			await handleSendMessage(job, w.ctx, 1);
+			await handleSendMessage(job, w.ctx, 2);
+		},
+		"is refused, and tried again after the new one": async (job) => {
+			w.smtpAnswers.rcptResponse = "451 4.3.0 Try again later\r\n";
+			const refused = handleSendMessage(job, w.ctx, 1);
+			await ((await isQueued()) ? assert.rejects(refused) : refused);
+			w.smtpAnswers.rcptResponse = undefined;
+			await w.deliver();
+			await handleSendMessage(job, w.ctx, 2);
+		},
+		"arrives as a dead letter": (job) => handleDeadSendMessage(job, w.ctx),
+	};
+	for (const [what, happens] of Object.entries(FIRST_JOB)) {
+		it(`sends nothing by itself, and once when the person asks, if the first job ${what} before that`, async () => {
+			const job = await leftOnQueued();
+			update();
+
+			await happens(job);
+			assert.equal(w.mails(), 0);
+			assert.equal((await w.row())?.status, OutboxMessageStatus.unfiled);
+
+			await press(job.outboxMessageId);
+			await w.deliver();
+			assert.equal(w.mails(), 1);
+			assert.equal((await w.row())?.status, OutboxMessageStatus.sent);
+		});
+
+		it(`sends once if the first job ${what} after the person sent it again`, async () => {
+			const job = await leftOnQueued();
+			update();
+			await press(job.outboxMessageId);
+
+			await happens(job);
+			await w.deliver();
+			if ((await w.row())?.status !== OutboxMessageStatus.sent) {
+				assert.equal(w.mails(), 0);
+				await press(job.outboxMessageId);
+				await w.deliver();
+			}
+			assert.equal(w.mails(), 1);
+			assert.equal((await w.row())?.status, OutboxMessageStatus.sent);
+
+			await happens(job);
+			assert.equal(w.mails(), 1);
+		});
+	}
+
+	it("says that it may have been sent when a try before the refused one got through", async () => {
+		const job = await leftOnQueued();
+		await handleSendMessage(job, w.ctx, 1);
+		assert.equal(w.mails(), 1);
+		// What 0.12 left after a stop before `sent` was stored and a 4xx on the
+		// next delivery.
+		await w.repos.outboxMessage.update(ACCOUNT_CONFIG_ID, job.outboxMessageId, {
+			status: OutboxMessageStatus.queued,
+		});
+
+		update();
+		await handleSendMessage(job, w.ctx, 3);
+
+		const row = await w.row();
+		assert.equal(row?.status, OutboxMessageStatus.unfiled);
+		assert.equal(row?.sentAt, undefined);
+		assert.match(String(row?.lastError), /may already have been delivered/);
+		await assert.rejects(
+			w.service().send(ACCOUNT_CONFIG_ID, job.outboxMessageId, "Refuse"),
+			/may already have arrived/,
+		);
+		assert.equal(w.mails(), 1);
 	});
 });

@@ -171,7 +171,7 @@ const FAILED_BEFORE_SENDING =
 	"Something went wrong before this message could be sent, so it was not sent. Send it again.";
 
 /**
- * Settle a claim nobody holds any more. Only inside the message's turn: there a
+ * Settle a send that ended without a result. Only inside the message's turn: there a
  * row at `sending` means that its worker stopped, and only the person can find
  * out whether the message arrived.
  */
@@ -201,6 +201,10 @@ export const handleSendMessage = (
 /**
  * Settle the message of a job the queue gave up on. No other delivery comes, so
  * a message still waiting for one would wait for good.
+ *
+ * A job without `rowUpdatedAt` is from an older version. That one could put a
+ * message back to `queued` after an earlier delivery had got through, so there
+ * `queued` doesn't say that the message was not sent.
  */
 export const handleDeadSendMessage = (
 	event: SendMessageEvent,
@@ -215,7 +219,11 @@ export const handleDeadSendMessage = (
 		const outbox = await ports.outboxMessage
 			.get(account.accountConfigId, event.outboxMessageId)
 			.catch(nullIfNotFound);
-		if (outbox?.status === OutboxMessageStatus.sending) {
+		if (
+			outbox?.status === OutboxMessageStatus.sending ||
+			(outbox?.status === OutboxMessageStatus.queued &&
+				event.rowUpdatedAt === undefined)
+		) {
 			await settleDeadClaim(ctx, outbox);
 			return;
 		}
