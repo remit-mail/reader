@@ -1,5 +1,4 @@
 import { createHash } from "node:crypto";
-import { setTimeout as pause } from "node:timers/promises";
 import type {
 	CalendarCollectionItem,
 	CalendarWrite,
@@ -10,7 +9,7 @@ import ICAL from "ical.js";
 import { type CalendarResult, calendarFailure } from "./errors.js";
 import { nestsTooDeep, readCalendarComponent } from "./parse.js";
 import { deleteCalendarObjectWrite, prepareCalendarObject } from "./put.js";
-import { CALENDAR_WORK, CalendarWork } from "./work.js";
+import { CALENDAR_WORK, CalendarWork, FEED_READING } from "./work.js";
 
 export const CALENDAR_SUBSCRIPTION_TIMEOUT_MS = 30_000;
 
@@ -218,12 +217,6 @@ const comparable = (icalData: string): string =>
 const digestOf = (feed: string): string =>
 	createHash("sha256").update(comparable(feed), "utf8").digest("hex");
 
-/**
- * Raise this when newer code cuts a feed differently, or stores or refuses
- * other events. Every feed is then read in full once.
- */
-const FEED_READING = 1;
-
 /** How far the events of a feed were gone through. */
 interface FeedProgress {
 	/** How many of them could not be stored. */
@@ -233,17 +226,20 @@ interface FeedProgress {
 }
 
 /**
- * Every put and delete raises the collection's sequence, so progress from
- * before one counts for nothing.
+ * What the progress holds for: this code, this feed, the time zone it was read
+ * in and the events that are stored. Every put and delete raises the sequence.
  */
-const cursorOf = (digest: string, syncSequence: number): string =>
-	`${FEED_READING}:${digest}:${syncSequence}:`;
+const cursorOf = (
+	digest: string,
+	timezone: string,
+	syncSequence: number,
+): string => `${FEED_READING}:${digest}:${timezone}:${syncSequence}:`;
 
 const progressIn = (
-	{ syncCursor, syncSequence }: CalendarCollectionItem,
+	{ syncCursor, timezone, syncSequence }: CalendarCollectionItem,
 	digest: string,
 ): FeedProgress | null => {
-	const cursor = cursorOf(digest, syncSequence);
+	const cursor = cursorOf(digest, timezone, syncSequence);
 	if (!syncCursor.startsWith(cursor)) return null;
 	const [skipped = 0, next] = syncCursor
 		.slice(cursor.length)
@@ -441,7 +437,7 @@ const NOTHING_WRITTEN: CalendarFeedWrite = {
 };
 
 /** Work done at a stretch, and the pause after it. */
-const TURN_WORK = 200_000;
+const TURN_WORK = 500_000;
 const PAUSE_MS = 50;
 
 /** What one commit holds, in about the characters its writes take. */
@@ -568,7 +564,7 @@ export const writeCalendarFeed = async (
 	for (const resource of changed) {
 		if (goneThrough.has(resource)) continue;
 		if (turn - work.left > TURN_WORK) {
-			await pause(PAUSE_MS);
+			await new Promise((resolve) => setTimeout(resolve, PAUSE_MS));
 			turn = work.left;
 		}
 		const put = await prepareCalendarObject(
@@ -603,7 +599,11 @@ export const writeCalendarFeed = async (
 	}
 	// Never back to before a later read that stored these very events.
 	const checkedAt = Math.max(now, current.subscriptionFetchedAt);
-	const cursor = cursorOf(split.digest, expected.syncSequence + part.length);
+	const cursor = cursorOf(
+		split.digest,
+		current.timezone,
+		expected.syncSequence + part.length,
+	);
 	await commitPart({
 		subscriptionCheckedAt: checkedAt,
 		...(stoppedAt

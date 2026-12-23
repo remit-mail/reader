@@ -438,10 +438,11 @@ export const updateCalendarFor = async (
 		if (!timezone.ok) return timezone;
 		patch.timezone = timezone.value;
 	}
-	// The next refresh reads the feed in full, whether it changed or not.
+	// The next refresh reads the feed in full, whether it changed or not. The
+	// cursor of a connected calendar is its provider's, and stays.
 	if (
-		current.value.source === CalendarSource.Subscribed &&
-		(patch.subscriptionEnabled !== undefined || patch.timezone !== undefined)
+		patch.subscriptionEnabled !== undefined &&
+		current.value.source === CalendarSource.Subscribed
 	) {
 		patch.syncCursor = "";
 	}

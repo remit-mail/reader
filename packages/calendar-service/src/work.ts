@@ -12,6 +12,12 @@ const EVENT_WORK = 1_000_000;
 /** What working out every event of one calendar may cost. */
 export const CALENDAR_WORK = 60_000_000;
 
+/**
+ * Raise this when a limit above, the parser or the expansion changes which
+ * events of a feed are stored or how. Every feed is then read in full once.
+ */
+export const FEED_READING = 1;
+
 /** Thrown at an event that can't be read, or that asks for too much work. */
 export class EventRefused extends Error {}
 

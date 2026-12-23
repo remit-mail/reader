@@ -450,6 +450,22 @@ export const calendarPutSuite = (open: OpenTestStores): void => {
 				assert.deepEqual(await summariesOf(calendar), { Later: 40 });
 			});
 
+			test("goes back to the first feed when another one was stored halfway", async () => {
+				const calendar = await subscribe("halfway-and-back");
+				await refresh(calendar, feedOf("First"), 1_000);
+				const stopping = beforeCommit(2, async () => {
+					throw new Error("the process stopped");
+				});
+				await assert.rejects(
+					refresh(calendar, feedOf("Second"), 2_000, stopping),
+				);
+				const halfway = await summariesOf(calendar);
+				assert.ok(halfway.First && halfway.Second);
+
+				await refresh(calendar, feedOf("First"), 3_000);
+				assert.deepEqual(await summariesOf(calendar), { First: 40 });
+			});
+
 			test("puts no error on a calendar that was stored since", async () => {
 				const calendar = await subscribe("no-error");
 

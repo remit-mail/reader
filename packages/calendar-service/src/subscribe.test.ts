@@ -864,39 +864,6 @@ describe("refreshCalendarSubscription on a feed it read before", () => {
 		assert.deepEqual(await refresh(feed), SKIPPED);
 	});
 
-	it("reads the feed in full when another one was stored halfway since", async () => {
-		const feedOf = (summary: string): string =>
-			ical(
-				"BEGIN:VCALENDAR",
-				...Array.from({ length: 20 }, (_, index) => [
-					"BEGIN:VEVENT",
-					`UID:${index}@example.com`,
-					"DTSTART:20261010T140000Z",
-					`SUMMARY:${summary}`,
-					`DESCRIPTION:${"x".repeat(100_000)}`,
-					"END:VEVENT",
-				]).flat(),
-				"END:VCALENDAR",
-			);
-		const { store, refresh } = await subscribedTo(feedOf("First"));
-		const summaries = () =>
-			new Set([...store.objects.values()].map(({ summary }) => summary));
-		const commit = store.commit.bind(store);
-		let parts = 0;
-		store.commit = async (writes) => {
-			parts += 1;
-			if (parts === 2) throw new Error("cut off");
-			return commit(writes);
-		};
-		await assert.rejects(refresh(feedOf("Second")), /cut off/);
-		store.commit = commit;
-		assert.deepEqual(summaries(), new Set(["First", "Second"]));
-
-		await refresh(feedOf("First"));
-
-		assert.deepEqual(summaries(), new Set(["First"]));
-	});
-
 	it("reads the feed in full once when an older version read it", async () => {
 		const { store, refresh, stored } = await subscribedTo(GOOGLE_FEED);
 		const { accountConfigId, calendarId, syncCursor } = await stored();
