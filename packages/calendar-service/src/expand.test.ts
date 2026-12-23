@@ -252,6 +252,22 @@ describe("expandCalendar", () => {
 		);
 	});
 
+	it("finds the first date after a long run of dates taken out", async () => {
+		const removed = Array.from({ length: 600 }, (_, index) =>
+			new Date(Date.UTC(2026, 8, 1 + index, 9))
+				.toISOString()
+				.replace(/[-:]|\.000/g, ""),
+		);
+		assert.deepEqual(
+			await startsOf(
+				"DTSTART:20260901T090000Z",
+				"RRULE:FREQ=DAILY;COUNT=601",
+				`EXDATE:${removed.join(",")}`,
+			),
+			["2028-04-23T09:00:00Z"],
+		);
+	});
+
 	it("reads an added date in a zone that only it names, in the hour shown twice", async () => {
 		assert.deepEqual(
 			await startsOf(

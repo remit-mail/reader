@@ -279,14 +279,19 @@ const keepDateValues = (
  * asks for in each of those cases.
  */
 const untilBefore = (slot: ICAL.Time): ICAL.Time => {
-	// In UTC first: a clock that skips the hour of the slot reads the second
-	// before it as later.
-	const until =
-		slot.isDate || slot.zone === ICAL.Timezone.localTimezone
-			? slot.clone()
-			: slot.convertToZone(ICAL.Timezone.utcTimezone);
-	if (until.isDate) until.adjust(-1, 0, 0, 0);
-	else until.adjust(0, 0, 0, -1);
+	const until = slot.clone();
+	if (until.isDate) {
+		until.adjust(-1, 0, 0, 0);
+		return until;
+	}
+	if (until.zone !== ICAL.Timezone.localTimezone) {
+		// In UTC before the second goes off: a clock that skips the hour of the
+		// slot reads the second before it as later.
+		const end = until.convertToZone(ICAL.Timezone.utcTimezone);
+		end.adjust(0, 0, 0, -1);
+		return end;
+	}
+	until.adjust(0, 0, 0, -1);
 	return until;
 };
 
