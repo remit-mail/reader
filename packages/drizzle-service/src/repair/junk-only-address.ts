@@ -32,14 +32,14 @@ const MATCHES_NOTHING: BoundSql = { sql: "0 = 1", params: [] };
  * false — no mailbox holds the role, so no message is in one. That reading is
  * right for Trash and wrong for Junk, which is why an unresolvable Junk folder
  * is handled before this is ever reached.
+ *
+ * The list is one parameter, because it grows with the accounts and Cloudflare
+ * takes at most 100 parameters in a statement.
  */
-const inMailboxes = (mailboxIds: readonly string[]): BoundSql =>
-	mailboxIds.length === 0
-		? { sql: "(0 = 1)", params: [] }
-		: {
-				sql: `(message.mailbox_id IN (${mailboxIds.map(() => "?").join(", ")}))`,
-				params: mailboxIds,
-			};
+const inMailboxes = (mailboxIds: readonly string[]): BoundSql => ({
+	sql: "(message.mailbox_id IN (SELECT value FROM json_each(?)))",
+	params: [JSON.stringify(mailboxIds)],
+});
 
 const sightingWhere = (extra: string): string => `exists (
 	SELECT 1 FROM envelope_address

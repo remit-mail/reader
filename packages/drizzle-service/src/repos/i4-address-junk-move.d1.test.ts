@@ -1,30 +1,25 @@
 import assert from "node:assert/strict";
-import { after, describe, test } from "node:test";
+import { after, describe, mock, test } from "node:test";
 import { type SQL, sql } from "drizzle-orm";
-import type { RepositoryDb } from "../db.js";
 import { openD1TestStore } from "../test-d1.js";
 import { AddressRepo } from "./i4-address.js";
 
 const OTHER_MAILS = 500;
-const ROLES = { junkMailboxIds: ["junk"], trashMailboxIds: ["trash"] };
+// More accounts than would fit the 100 parameters D1 takes, one for each folder.
+const foldersNamed = (role: string) => [
+	role,
+	...Array.from({ length: 40 }, (_, account) => `${role}-${account}`),
+];
+const ROLES = {
+	junkMailboxIds: foldersNamed("junk"),
+	trashMailboxIds: foldersNamed("trash"),
+};
 
 describe("the rows a move out of Junk reads for its senders", async () => {
 	const { store, close } = await openD1TestStore("mail");
 	after(close);
 
-	let rowsRead = 0;
-	const db: RepositoryDb = Object.create(store.db, {
-		run: {
-			value: async (query: SQL) => {
-				const result = (await store.db.run(query)) as {
-					meta: { rows_read: number };
-				};
-				rowsRead += result.meta.rows_read;
-				return result;
-			},
-		},
-	});
-	const repo = new AddressRepo(db);
+	const repo = new AddressRepo(store.db);
 
 	const mail = (messageId: SQL, mailboxId: SQL, addressId: SQL, rows: SQL) => [
 		sql`insert into message (message_id, mailbox_id, uid, sequence_number, rfc822_size, internal_date, envelope_id, root_body_part_id, created_at, updated_at)
@@ -71,9 +66,21 @@ describe("the rows a move out of Junk reads for its senders", async () => {
 				normalizedCompound: "sender@example.com",
 				flags,
 			});
-			rowsRead = 0;
+			const run = mock.method(store.db, "run");
 			await repo.reconcileJunkOnlyForMessage("moved", ROLES);
-			assert.ok(rowsRead > 0 && rowsRead < 30, `read ${rowsRead} rows`);
+			run.mock.restore();
+			const results = (await Promise.all(
+				run.mock.calls.map(({ result }) => result),
+			)) as { meta: { rows_read: number } }[];
+			const rowsRead = results.reduce(
+				(total, { meta }) => total + meta.rows_read,
+				0,
+			);
+			// The ids of the folders count as rows too, so the limit is the other mail.
+			assert.ok(
+				rowsRead > 0 && rowsRead < OTHER_MAILS / 2,
+				`read ${rowsRead} rows`,
+			);
 			const { flags: stored } = await repo.getAddress("config", "sender");
 			assert.equal(stored?.junkOnly, undefined);
 		});
