@@ -155,6 +155,7 @@ export {
 export {
 	type ForwardedHeaders,
 	forwardedHeaders,
+	NO_HEADERS_READ,
 } from "./forwarded-headers.js";
 export {
 	classifyByHeaders,
