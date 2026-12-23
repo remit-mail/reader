@@ -84,14 +84,15 @@ export const backfillMessageBody = async (
  * markup made to be expensive. A byte costs four: the stored part, the string
  * and the answer. A control character is six bytes in JSON, held twice. Turning
  * HTML into something else builds an object for every tag, attribute, word and
- * entity.
+ * entity. A quote writes `"` and `>` as entities, in the text and the HTML of the
+ * draft.
  */
 const BYTE_COST = 4;
 const CONTROL_COST = 12;
 const CONVERSION_COST = {
-	AsWritten: { tag: 0, attribute: 0, word: 0 },
-	HtmlToText: { tag: 260, attribute: 160, word: 20 },
-	Quote: { tag: 260, attribute: 160, word: 70 },
+	AsWritten: { tag: 0, attribute: 0, word: 0, escaped: 0 },
+	HtmlToText: { tag: 260, attribute: 160, word: 20, escaped: 0 },
+	Quote: { tag: 260, attribute: 160, word: 70, escaped: 40 },
 };
 
 export interface TextUse {
@@ -104,11 +105,12 @@ const memoryNeeded = (
 	text: string,
 	conversion: TextUse["conversion"],
 ): number => {
-	const { tag, attribute, word } = CONVERSION_COST[conversion];
+	const { tag, attribute, word, escaped } = CONVERSION_COST[conversion];
 	let needed = text.length * BYTE_COST;
 	let inTag = false;
 	for (let i = 0; i < text.length; i += 1) {
 		const char = text[i];
+		if (char === '"' || char === ">" || char === "\\") needed += escaped;
 		if (char === "<") {
 			needed += tag;
 			inTag = true;
