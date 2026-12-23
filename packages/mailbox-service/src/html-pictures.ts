@@ -3,7 +3,7 @@
  * stand where an address does, so a web link with one inside it stays whole.
  */
 const PICTURE =
-	/(?<=(?:["'(>\s]|&quot;|\s(?:src|background)=)data:image\/[^\s"'<>(),]{1,64};base64,)[a-z0-9+/=]+/gi;
+	/(?<=(?:["'(>\s;]|\s(?:src|background)=)data:image\/[^\s"'<>(),]{1,64};base64,)[a-z0-9+/=]+/gi;
 
 /** More than the start of an address that `PICTURE` looks for. */
 const HELD = 128;

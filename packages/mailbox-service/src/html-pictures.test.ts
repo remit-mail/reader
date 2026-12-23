@@ -9,6 +9,7 @@ const html = (picture: string) =>
 		`<!--[if vml]><v:fill src="data:image/png;base64,${picture}"/><![endif]-->`,
 		`<img src=data:image/svg+xml;name=a;BASE64,${picture}>`,
 		`<td style="background:url(&quot;data:image/png;base64,${picture}&quot;)">`,
+		`<td style="background:url(&#39;data:image/png;base64,${picture}&#39;)">`,
 		'<a href="https://example.com/?a=1;base64,abc&src=data:image/png;base64,abc">',
 		'<a href="data:application/pdf;base64,JVBERi0=">',
 	].join("");
