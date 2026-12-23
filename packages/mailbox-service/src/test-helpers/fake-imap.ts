@@ -452,21 +452,6 @@ export class FakeImapConnection implements IImapConnection {
 					first[2],
 			);
 		}
-		if (
-			rest.length === 1 &&
-			Array.isArray(first) &&
-			first.length === 3 &&
-			first[0] === "HEADER" &&
-			String(first[1]).toLowerCase() === "date"
-		) {
-			return all.filter((uid) => {
-				const raw = folder.messages.get(uid)?.raw.toString("latin1") ?? "";
-				const [header] = raw.split("\r\n\r\n", 1);
-				return /^date:.*(?:\r\n[ \t].*)*/im
-					.exec(header)?.[0]
-					.includes(String(first[2]));
-			});
-		}
 		const [since, before] = rest;
 		if (
 			rest.length === 2 &&

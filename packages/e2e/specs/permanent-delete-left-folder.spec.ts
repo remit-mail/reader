@@ -99,8 +99,8 @@ test.describe("A permanent delete of a message that has left Trash", () => {
 		}
 	});
 
-	// The server decodes a header before it searches, so it does not find this Date
-	// as it was written. Nor by its day of arrival, which is another one now.
+	// A mail without a Message-ID is searched for by its day of arrival, and that is
+	// another one now. So the search does not find it, and does not call it gone.
 	test("keeps a message without a Message-ID that another client filed again on another day", async () => {
 		test.setTimeout(300_000);
 
@@ -108,7 +108,7 @@ test.describe("A permanent delete of a message that has left Trash", () => {
 			"From: Correspondent <sender@remit.test>",
 			`To: ${run.imapUser}`,
 			`Subject: ${REFILED_SUBJECT}`,
-			"Date: Tue, 14 Nov 2023 22:13:20 +0000 (=?utf-8?Q?heure_d=27=C3=A9t=C3=A9_de_Paris?=)",
+			"Date: Tue, 14 Nov 2023 22:13:20 +0000",
 			"",
 			"Moved with an APPEND and an EXPUNGE.",
 			"",

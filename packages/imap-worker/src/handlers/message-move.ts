@@ -602,7 +602,7 @@ export const handleMessageMove = async (
 									: undefined;
 								if (found?.kind === "Unclear") {
 									await giveUpUnproven(
-										"the destination holds a mail with the same Message-ID and Date and other content",
+										"nothing proves whether the destination holds this mail",
 									);
 									return;
 								}
