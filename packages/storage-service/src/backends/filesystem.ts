@@ -15,15 +15,12 @@ import { pipeline } from "node:stream/promises";
 import { promisify } from "node:util";
 import { createGunzip, gunzipSync, gzip } from "node:zlib";
 import { ContentEncoding, StorageType } from "@remit/domain-enums";
+import { buildStorageContentUrl, createContentSigner } from "../content-url.js";
 import {
 	UPLOAD_ROUTE_PREFIX,
 	UPLOAD_URL_SIGNING_LABEL,
 } from "../outbox-upload-url.js";
-import {
-	CONTENT_ROUTE_PREFIX,
-	CONTENT_URL_SIGNING_LABEL,
-	signStoragePath,
-} from "../signed-path.js";
+import { signStoragePath } from "../signed-path.js";
 import type {
 	OutboxAttachmentListItem,
 	ParsedBody,
@@ -86,10 +83,7 @@ export const createFilesystemStorageService = (
 				"the filesystem storage backend cannot mint a URL without an origin and a signing secret",
 			);
 		}
-		return {
-			origin: signedUrls.origin.replace(/\/+$/, ""),
-			signingSecret: signedUrls.signingSecret,
-		};
+		return signedUrls;
 	};
 
 	const storeInternal = async (
@@ -342,13 +336,14 @@ export const createFilesystemStorageService = (
 				key,
 				[params.expiresAt, params.sizeBytes],
 			);
+			const base = origin.replace(/\/+$/, "");
 			const query = new URLSearchParams({
 				exp: String(params.expiresAt),
 				max: String(params.sizeBytes),
 				sig,
 			});
 			return {
-				uploadUrl: `${origin}${UPLOAD_ROUTE_PREFIX}${key}?${query.toString()}`,
+				uploadUrl: `${base}${UPLOAD_ROUTE_PREFIX}${key}?${query.toString()}`,
 			};
 		};
 
@@ -529,15 +524,11 @@ export const createFilesystemStorageService = (
 			),
 		getPresignedDownloadUrl: async (key, expiresInSeconds) => {
 			const { origin, signingSecret } = requireSignedUrls();
-			const exp = Math.floor(Date.now() / 1000) + expiresInSeconds;
-			const sig = signStoragePath(
-				signingSecret,
-				CONTENT_URL_SIGNING_LABEL,
-				key,
-				[exp],
-			);
-			const query = new URLSearchParams({ exp: String(exp), sig });
-			return `${origin}${CONTENT_ROUTE_PREFIX}${key}?${query.toString()}`;
+			return buildStorageContentUrl({
+				domain: origin,
+				storageKey: key,
+				sign: createContentSigner(signingSecret, expiresInSeconds),
+			});
 		},
 	};
 };

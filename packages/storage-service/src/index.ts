@@ -1,4 +1,15 @@
 export {
+	type BuildStorageContentUrlInput,
+	buildStorageContentUrl,
+	CONTENT_URL_TTL_SECONDS,
+	type ContentSignature,
+	type ContentSignatureFailure,
+	type ContentSignatureResult,
+	type ContentSigner,
+	createContentSigner,
+	verifyContentSignature,
+} from "./content-url.js";
+export {
 	type OutboxSweepResult,
 	sweepAbandonedOutboxAttachments,
 } from "./outbox-sweep.js";
@@ -11,8 +22,6 @@ export {
 	UPLOAD_URL_TTL_SECONDS,
 } from "./outbox-upload-url.js";
 export {
-	CONTENT_ROUTE_PREFIX,
-	CONTENT_URL_SIGNING_LABEL,
 	type SignedPathFailure,
 	type SignedPathResult,
 	signStoragePath,

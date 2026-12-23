@@ -19,9 +19,9 @@ import type {
 	OutboxAttachmentRejectionReasonValue,
 } from "@remit/mailbox-service";
 import { outboxAttachmentContentId } from "@remit/mailbox-service/outbox-attachment-content";
+import { buildStorageContentUrl } from "@remit/storage-service";
 import type { ApiConfig } from "../config/api-config.js";
 import { getContentSigner } from "../derive/contentSignature.js";
-import { buildStorageContentUrl } from "../derive/contentUrl.js";
 import type { RemitClient } from "./data-client.js";
 
 export const toOutboxAttachmentResponse =

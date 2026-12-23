@@ -292,7 +292,7 @@ export const registerAccountReadTools = (
 		"get_export",
 		{
 			description:
-				"Get the state of a copy of all mail that create_export asked for. When state is Ready, downloadUrl downloads the ZIP. The link opens all of the user's mail and expires within an hour; call again for a new one. While state is Pending or Processing, call again later.",
+				"Get the state of a copy of all mail that create_export asked for. When state is Ready, downloadUrl is where this server offers the ZIP. Give it to the user: it holds all of their mail. Depending on the server, the link may stop working after a while or open only where the user is signed in; call again for a current one. While state is Pending or Processing, call again later.",
 			annotations: READ_ONLY,
 			inputSchema: {
 				exportId: z.string().describe("The exportId create_export returned."),

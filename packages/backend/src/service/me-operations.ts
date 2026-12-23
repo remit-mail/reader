@@ -7,7 +7,7 @@ import type {
 import { NotFoundError } from "@remit/data-ports/errors";
 import { SYNC_WARNING_SURFACE_ATTEMPTS } from "@remit/data-ports/sync-warning-state";
 import { logger } from "@remit/logger";
-import { CONTENT_URL_TTL_SECONDS } from "../derive/contentSignature.js";
+import { CONTENT_URL_TTL_SECONDS } from "@remit/storage-service";
 import { toVipSuggestionEntry } from "../handlers/vip-suggestions.js";
 import type { RemitClient } from "./data-client.js";
 

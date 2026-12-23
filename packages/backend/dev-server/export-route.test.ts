@@ -1,9 +1,10 @@
 import assert from "node:assert/strict";
+import fs from "node:fs";
 import { mkdtemp, rm } from "node:fs/promises";
 import type { Server } from "node:http";
 import { join } from "node:path";
 import { Readable } from "node:stream";
-import { after, before, describe, it } from "node:test";
+import { after, before, describe, it, mock } from "node:test";
 import type { StorageService } from "@remit/storage-service";
 import { createFilesystemStorageService } from "@remit/storage-service/filesystem";
 
@@ -91,6 +92,29 @@ describe("GET /content for an export archive", () => {
 		assert.equal((await fetch(borrowed)).status, 403);
 
 		assert.equal((await fetch(await linkTo(key, -20))).status, 403);
+	});
+
+	it("closes the connection when the disk fails halfway", async () => {
+		const link = await linkTo(
+			await storage.storeExportArchiveStream(
+				OWNER,
+				"unreadable",
+				Readable.from([ARCHIVE]),
+			),
+		);
+		const read = mock.method(fs, "createReadStream", () =>
+			Readable.from(
+				(async function* () {
+					yield ARCHIVE.subarray(0, 4);
+					throw Object.assign(new Error("EIO: i/o error"), { code: "EIO" });
+				})(),
+			),
+		);
+
+		const response = await fetch(link, { signal: AbortSignal.timeout(5_000) });
+		assert.equal(response.status, 200);
+		await assert.rejects(response.arrayBuffer(), { name: "TypeError" });
+		read.mock.restore();
 	});
 
 	it("answers 404 once the archive is gone", async () => {

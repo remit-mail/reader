@@ -60,7 +60,7 @@ model AccountExportRequest {
   @visibility(Lifecycle.Read)
   objectKey?: string;
 
-  @doc("Short-lived URL to download the ZIP archive, made on demand at read time; present only when state is Ready")
+  @doc("URL of the ZIP archive, made on demand at read time and never stored; present only when state is Ready")
   @visibility(Lifecycle.Read)
   downloadUrl?: string;
 

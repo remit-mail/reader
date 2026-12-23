@@ -1,8 +1,8 @@
 import assert from "node:assert/strict";
-import { mkdtemp, stat } from "node:fs/promises";
+import { randomBytes } from "node:crypto";
+import { lstat, mkdir, mkdtemp, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
-import { Readable } from "node:stream";
+import { dirname, join } from "node:path";
 import { after, before, describe, it } from "node:test";
 import { MailboxCursorState } from "@remit/domain-enums";
 import {
@@ -29,7 +29,7 @@ const NOW = 1700000000000;
 const MESSAGE_COUNT = 3;
 
 const exists = (path: string): Promise<boolean> =>
-	stat(path).then(
+	lstat(path).then(
 		() => true,
 		() => false,
 	);
@@ -37,17 +37,21 @@ const exists = (path: string): Promise<boolean> =>
 interface Tracked {
 	readonly storage: StorageService;
 	readonly maxOpen: () => number;
+	readonly open: () => number;
+	readonly reads: () => number;
 }
 
 const trackingOpenBodies = (
 	storage: StorageService,
-	onFirstRead: () => Promise<void>,
+	onFirstRead: () => Promise<void> = async () => {},
 ): Tracked => {
 	let open = 0;
 	let max = 0;
 	let reads = 0;
 	return {
 		maxOpen: () => max,
+		open: () => open,
+		reads: () => reads,
 		storage: {
 			...storage,
 			retrieveMessageBodyStream: async (
@@ -181,7 +185,7 @@ describe("processAccountExport over SQLite repositories and filesystem storage",
 
 	it("archives every body while holding one open at a time", async () => {
 		const event = { type: "AccountExport" as const, ...(await seedTenant()) };
-		const tracked = trackingOpenBodies(storage, async () => {});
+		const tracked = trackingOpenBodies(storage);
 
 		await processAccountExport(event, noopLogger, {
 			services: cascadeServicesOf(repositories),
@@ -274,47 +278,113 @@ describe("processAccountExport over SQLite repositories and filesystem storage",
 		assert.equal(request.state, "Ready");
 	});
 
-	it("marks the request Failed, removes the half archive and rethrows when the upload breaks off", async () => {
+	const archivePathOf = (event: {
+		accountConfigId: string;
+		accountExportRequestId: string;
+	}): string =>
+		join(
+			directory,
+			"storage",
+			buildExportArchiveKey(
+				event.accountConfigId,
+				event.accountExportRequestId,
+			),
+		);
+
+	const storeBody = (
+		{ accountConfigId }: { accountConfigId: string },
+		uid: number,
+		content: Buffer,
+	) =>
+		storage.storeMessageBody({
+			accountConfigId,
+			accountId: `${accountConfigId}-acc`,
+			messageId: `${accountConfigId}-msg-${uid}`,
+			content,
+		});
+
+	const breakBody = async (
+		event: { accountConfigId: string },
+		uid: number,
+	): Promise<void> => {
+		const { uri } = await storeBody(event, uid, Buffer.from("replaced"));
+		await writeFile(new URL(uri), Buffer.from([0x1f, 0x8b, 0xff, 0xff]));
+	};
+
+	it("stops, cleans up and says Failed when the disk fills up", async () => {
 		const event = { type: "AccountExport" as const, ...(await seedTenant()) };
+		// More than the streams between them can hold, so the ZIP waits on the disk.
+		for (let uid = 1; uid <= MESSAGE_COUNT; uid += 1) {
+			await storeBody(event, uid, randomBytes(2 * 1024 * 1024));
+		}
+		const archivePath = archivePathOf(event);
+		await mkdir(dirname(archivePath), { recursive: true });
+		await symlink("/dev/full", archivePath);
+		const tracked = trackingOpenBodies(storage);
 
 		await assert.rejects(
 			processAccountExport(event, noopLogger, {
 				services: cascadeServicesOf(repositories),
-				storageService: {
-					...storage,
-					storeExportArchiveStream: async (
-						accountConfigId,
-						exportRequestId,
-					) => {
-						await storage.storeExportArchiveStream(
-							accountConfigId,
-							exportRequestId,
-							Readable.from(["half an archive"]),
-						);
-						throw new Error("storage refused the archive");
-					},
-				},
+				storageService: tracked.storage,
 			}),
-			/storage refused the archive/,
+			{ code: "ENOSPC" },
 		);
 
 		const request = await repositories.accountExportRequest.get(
 			event.accountExportRequestId,
 		);
 		assert.equal(request.state, "Failed");
-		assert.equal(request.errorMessage, "storage refused the archive");
-		assert.equal(
-			await exists(
-				join(
-					directory,
-					"storage",
-					buildExportArchiveKey(
-						event.accountConfigId,
-						event.accountExportRequestId,
-					),
-				),
-			),
-			false,
+		assert.match(request.errorMessage ?? "", /^ENOSPC/);
+		assert.equal(await exists(archivePath), false);
+		assert.equal(tracked.open(), 0);
+		assert.equal(tracked.reads(), 1);
+	});
+
+	for (const uid of [1, 2]) {
+		it(`stops, cleans up and says Failed when mail ${uid} can't be read`, async () => {
+			const event = { type: "AccountExport" as const, ...(await seedTenant()) };
+			await breakBody(event, uid);
+			const tracked = trackingOpenBodies(storage);
+
+			await assert.rejects(
+				processAccountExport(event, noopLogger, {
+					services: cascadeServicesOf(repositories),
+					storageService: tracked.storage,
+				}),
+				{ code: "Z_DATA_ERROR" },
+			);
+
+			const request = await repositories.accountExportRequest.get(
+				event.accountExportRequestId,
+			);
+			assert.equal(request.state, "Failed");
+			assert.equal(await exists(archivePathOf(event)), false);
+			assert.equal(tracked.open(), 0);
+			assert.equal(tracked.reads(), uid);
+		});
+	}
+
+	it("says Failed with the first error when the half archive can't be removed", async () => {
+		const event = { type: "AccountExport" as const, ...(await seedTenant()) };
+		await breakBody(event, 1);
+
+		await assert.rejects(
+			processAccountExport(event, noopLogger, {
+				services: cascadeServicesOf(repositories),
+				storageService: {
+					...storage,
+					deleteExportArchive: async () => {
+						throw new Error("EPERM: operation not permitted, unlink");
+					},
+				},
+			}),
+			{ code: "Z_DATA_ERROR" },
 		);
+
+		const request = await repositories.accountExportRequest.get(
+			event.accountExportRequestId,
+		);
+		assert.equal(request.state, "Failed");
+		assert.doesNotMatch(request.errorMessage ?? "", /EPERM/);
 	});
 });
