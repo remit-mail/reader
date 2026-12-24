@@ -5,16 +5,15 @@ import { AccountService } from "@remit/domain-enums";
 export interface OAuthState {
 	accountConfigId: string;
 	nonce: string;
-	/** In milliseconds. A state from before this field can't be finished. */
-	expiresAt?: number;
+	/** In milliseconds. */
+	expiresAt: number;
 	/** What the sign-in asked the provider for. */
 	services: AccountServiceName[];
 	/**
 	 * The part of `services` that the person picked. The rest is what the account
 	 * of the given address already had on, and another account doesn't get it.
-	 * A state from before this field holds only what was picked.
 	 */
-	picked?: AccountServiceName[];
+	picked: AccountServiceName[];
 }
 
 const ACCOUNT_SERVICES: readonly string[] = Object.values(AccountService);
@@ -81,10 +80,6 @@ export async function verifyState(
 	const payload = JSON.parse(
 		base64urlDecode(payloadEncoded).toString("utf8"),
 	) as OAuthState;
-
-	if (payload.services === undefined) {
-		return { ...payload, services: [AccountService.Mail] };
-	}
 
 	if (!isServiceList(payload.services)) {
 		throw new Error("State names no requested services");

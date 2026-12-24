@@ -466,8 +466,8 @@ describe("an account that already signed in with Microsoft", () => {
 		});
 	}
 
-	// Such a state names mail alone: one signed before the update, one of a
-	// sign-in that named no address, or one that named another address.
+	// Such a state names mail alone: one of a sign-in that named no address, or
+	// one that named another address.
 	it("keeps mail and calendar when the state doesn't know about the calendar", async () => {
 		const sub = randomUUID();
 		const { accountId } = await signedInBefore(sub);
@@ -483,6 +483,7 @@ describe("an account that already signed in with Microsoft", () => {
 						nonce: "nonce",
 						expiresAt: Date.now() + 60_000,
 						services: [AccountService.Mail],
+						picked: [AccountService.Mail],
 					},
 					CLIENT_SECRET,
 				),

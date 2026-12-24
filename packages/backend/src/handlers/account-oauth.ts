@@ -101,11 +101,10 @@ export const oauthCallback: PublicOperationHandler<"sync"> = async (
 	// Marked raw so the response formatter forwards the Location header
 	// instead of serializing this object as a JSON body. The browser comes back
 	// from the provider here, so a dropped Location is a blank page.
-	const forgetCookie: Record<string, string> = {};
 	const redirect = (url: string): APIGatewayProxyResult =>
 		rawApiResponse({
 			statusCode: 302,
-			headers: { Location: url, ...forgetCookie },
+			headers: { Location: url },
 			body: "",
 		});
 
@@ -176,9 +175,17 @@ export const oauthCallback: PublicOperationHandler<"sync"> = async (
 		);
 		return startAgainPage(webOrigin);
 	}
-	forgetCookie["Set-Cookie"] = finishedCookie(client, statePayload.nonce);
+	const finish = (url: string): APIGatewayProxyResult =>
+		rawApiResponse({
+			statusCode: 302,
+			headers: {
+				Location: url,
+				"Set-Cookie": finishedCookie(client, statePayload.nonce),
+			},
+			body: "",
+		});
 
-	const { accountConfigId, services: asked, picked = asked } = statePayload;
+	const { accountConfigId, services: asked, picked } = statePayload;
 
 	const signedIn = await provider.signIn
 		.redeem(code, asked)
@@ -190,14 +197,14 @@ export const oauthCallback: PublicOperationHandler<"sync"> = async (
 			return null;
 		});
 	if (signedIn === null)
-		return redirect(oauthRefusalUrl(webOrigin, "exchange_failed"));
+		return finish(oauthRefusalUrl(webOrigin, "exchange_failed"));
 
 	if (!signedIn.refreshToken) {
 		logger.error(
 			{ provider: providerKey, accountConfigId },
 			"OAuth token exchange returned no refresh_token",
 		);
-		return redirect(oauthRefusalUrl(webOrigin, "exchange_failed"));
+		return finish(oauthRefusalUrl(webOrigin, "exchange_failed"));
 	}
 
 	const { email } = signedIn;
@@ -211,7 +218,7 @@ export const oauthCallback: PublicOperationHandler<"sync"> = async (
 			},
 			"OAuth: could not extract email from token claims",
 		);
-		return redirect(oauthRefusalUrl(webOrigin, "missing_email"));
+		return finish(oauthRefusalUrl(webOrigin, "missing_email"));
 	}
 
 	const { account, accountConfig, secrets } = ctx.client;
@@ -243,7 +250,7 @@ export const oauthCallback: PublicOperationHandler<"sync"> = async (
 		return null;
 	});
 	if (!grant?.refreshToken)
-		return redirect(oauthRefusalUrl(webOrigin, "exchange_failed"));
+		return finish(oauthRefusalUrl(webOrigin, "exchange_failed"));
 
 	const { grantedScopes } = grant;
 	const grantedServices = provider.signIn.servicesGranted(grantedScopes);
@@ -262,7 +269,7 @@ export const oauthCallback: PublicOperationHandler<"sync"> = async (
 			},
 			"OAuth callback: granted scopes lack a requested service",
 		);
-		return redirect(scopeRefusalUrl(webOrigin, email, missingServices));
+		return finish(scopeRefusalUrl(webOrigin, email, missingServices));
 	}
 
 	// Ensure the account config row exists for this user
@@ -339,7 +346,7 @@ export const oauthCallback: PublicOperationHandler<"sync"> = async (
 		await triggerAccountSyncSafe(ctx.client, accountId);
 	}
 
-	return redirect(
+	return finish(
 		`${webOrigin}${ACCOUNT_SETTINGS_ROUTE}?connected=${encodeURIComponent(accountId)}`,
 	);
 };

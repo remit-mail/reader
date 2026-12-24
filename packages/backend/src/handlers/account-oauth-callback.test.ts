@@ -20,7 +20,7 @@ import { microsoftProvider } from "@remit/provider-microsoft";
 import type { APIGatewayProxyEvent, APIGatewayProxyResult } from "aws-lambda";
 import { telemetryHandler } from "../api-fixture.js";
 import { testApiConfig } from "../config/test-config.js";
-import { signState } from "../oauth-state.js";
+import { type OAuthState, signState } from "../oauth-state.js";
 import { _resetForTest, type RemitClient } from "../service/data-client.js";
 import { createCalendarSqliteClient } from "./calendar-sqlite-fixture.js";
 
@@ -301,7 +301,8 @@ describe("the browser that finishes a sign-in", () => {
 					nonce: "nonce",
 					expiresAt,
 					services: [AccountService.Mail],
-				},
+					picked: [AccountService.Mail],
+				} as OAuthState,
 				CLIENT_SECRET,
 			);
 

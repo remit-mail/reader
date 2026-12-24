@@ -35,10 +35,13 @@ export const startedCookie = (client: SignInClient, nonce: string): string =>
 export const finishedCookie = (client: SignInClient, nonce: string): string =>
 	cookieOf(client, nonce, 0);
 
-/** Whether this browser started the sign-in, and it can still be finished. */
+/**
+ * Whether this browser started the sign-in, and it can still be finished. A
+ * state from a version without an end time can't.
+ */
 export const canFinish = (
 	client: SignInClient,
-	{ nonce, expiresAt = 0 }: OAuthState,
+	{ nonce, expiresAt }: OAuthState,
 	cookies: Readonly<Record<string, unknown>>,
 ): boolean =>
 	expiresAt > Date.now() && cookies[cookieNameOf(client, nonce)] !== undefined;
