@@ -134,6 +134,15 @@ export interface OutboxAttachmentConfig {
 const formatBytes = (bytes: number): string =>
 	`${(bytes / (1024 * 1024)).toFixed(1)} MB`;
 
+/**
+ * The last copy each person asked for. It goes with the repository, because a
+ * host can have more than one service on it.
+ */
+const lastCopies = new WeakMap<
+	IOutboxAttachmentRepository,
+	Map<string, Promise<unknown>>
+>();
+
 export class OutboxAttachmentService {
 	private readonly outboxMessageService: IOutboxMessageRepository;
 	private readonly attachments: IOutboxAttachmentRepository;
@@ -282,11 +291,32 @@ export class OutboxAttachmentService {
 		return { outcome: "Minted", reservation: this.reservationOf(row) };
 	};
 
+	/** Starts a copy once the person's earlier ones have ended, well or not. */
+	private inTurn = <T>(
+		accountConfigId: string,
+		copy: () => Promise<T>,
+	): Promise<T> => {
+		const copies =
+			lastCopies.get(this.attachments) ?? new Map<string, Promise<unknown>>();
+		lastCopies.set(this.attachments, copies);
+		const turn = (copies.get(accountConfigId) ?? Promise.resolve()).then(
+			copy,
+			copy,
+		);
+		copies.set(accountConfigId, turn);
+		return turn;
+	};
+
 	/**
 	 * Puts a file of a received mail on a draft. A copy that is there is the
 	 * answer, and one that stopped halfway is finished.
 	 */
-	copy = async (
+	copy = (
+		input: CopyOutboxAttachmentInput,
+	): Promise<CompleteOutboxAttachmentOutcome> =>
+		this.inTurn(input.accountConfigId, () => this.copyNow(input));
+
+	private copyNow = async (
 		input: CopyOutboxAttachmentInput,
 	): Promise<CompleteOutboxAttachmentOutcome> => {
 		const { accountConfigId, outboxMessageId, filename, contentType } = input;
@@ -676,7 +706,16 @@ export class OutboxAttachmentService {
 	 * go through leaves the draft whole; the sweep collects what is left over
 	 * once the draft is gone.
 	 */
-	copyFor = async (
+	copyFor = (
+		draft: OutboxMessageItem,
+		to: { accountId: string; outboxMessageId: string },
+		keepIds?: readonly string[],
+	): Promise<OutboxMessageMove["files"]> =>
+		this.inTurn(draft.accountConfigId, () =>
+			this.copyAllNow(draft, to, keepIds),
+		);
+
+	private copyAllNow = async (
 		draft: OutboxMessageItem,
 		to: { accountId: string; outboxMessageId: string },
 		keepIds?: readonly string[],

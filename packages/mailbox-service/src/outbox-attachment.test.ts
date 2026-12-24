@@ -466,6 +466,120 @@ describe("copying a file of a mail to a draft", () => {
 	});
 });
 
+describe("copying files at the same moment", () => {
+	const OTHER_CONFIG_ID = "cfg-other";
+	const content = Buffer.from("%PDF the plan");
+
+	const newDraft = (accountConfigId = ACCOUNT_CONFIG_ID) =>
+		store.outboxMessage.create({
+			accountId: ACCOUNT_ID,
+			accountConfigId,
+			fromAddress: "me@example.com",
+			toAddresses: ["them@example.com"],
+			messageIdValue: `<${Math.random()}@example.com>`,
+			status: OutboxMessageStatus.draft,
+		});
+
+	const copyTo = (
+		service: OutboxAttachmentService,
+		{ accountConfigId, outboxMessageId }: OutboxMessageItem,
+		partPath: string,
+		read: () => Promise<Buffer> = async () => content,
+	) =>
+		service.copy({
+			accountConfigId,
+			outboxMessageId,
+			messageId: "msg-1",
+			partPath,
+			filename: `${partPath}.pdf`,
+			contentType: "application/pdf",
+			read,
+		});
+
+	it("copies one file at a time for one person, whichever way the copy starts", async () => {
+		const { service, storage } = await build();
+		const secondService = new OutboxAttachmentService({
+			outboxMessageService: store.outboxMessage,
+			outboxAttachmentService: store.outboxAttachment,
+			storage,
+		});
+		const [forward, moving] = [await newDraft(), await newDraft()];
+		await copyTo(service, moving, "2");
+		await copyTo(service, moving, "3");
+
+		let running = 0;
+		let most = 0;
+		const started = async <T>(value: T): Promise<T> => {
+			running += 1;
+			most = Math.max(most, running);
+			await new Promise(setImmediate);
+			return value;
+		};
+		const { retrieveOutboxAttachment, storeOutboxAttachment } = storage;
+		storage.retrieveOutboxAttachment = async (...args) =>
+			started(await retrieveOutboxAttachment(...args));
+		storage.storeOutboxAttachment = async (params) => {
+			const stored = await storeOutboxAttachment(params);
+			running -= 1;
+			return stored;
+		};
+		const read = () => started(content);
+
+		const [first, second, again, , moved] = await Promise.all([
+			copyTo(service, forward, "2", read),
+			copyTo(secondService, forward, "3", read),
+			copyTo(secondService, forward, "2", read),
+			copyTo(service, await newDraft(), "2", read),
+			service.copyFor(moving, {
+				accountId: "acc-new",
+				outboxMessageId: "moved",
+			}),
+		]);
+
+		assert.equal(most, 1);
+		assert.equal(second.outcome, "Completed");
+		assert.deepEqual(again, first);
+		assert.equal(moved.length, 2);
+		assert.deepEqual(
+			(await service.listFor(ACCOUNT_CONFIG_ID, forward.outboxMessageId))
+				.map(({ filename, state }) => `${filename} ${state}`)
+				.sort(),
+			["2.pdf Stored", "3.pdf Stored"],
+		);
+	});
+
+	it("goes on with the next file after a copy that failed", async () => {
+		const { service } = await build();
+		const draft = await newDraft();
+
+		const [failed, next] = await Promise.allSettled([
+			copyTo(service, draft, "2", async () => {
+				throw new Error("storage is gone");
+			}),
+			copyTo(service, draft, "3"),
+		]);
+
+		assert.equal(failed.status, "rejected");
+		assert.equal(
+			next.status === "fulfilled" && next.value.outcome,
+			"Completed",
+		);
+	});
+
+	it("lets another person's file through while one is copied", async () => {
+		const { service } = await build();
+		const [mine, theirs] = [await newDraft(), await newDraft(OTHER_CONFIG_ID)];
+		const { promise: held, resolve: release } = Promise.withResolvers<Buffer>();
+		const waiting = copyTo(service, mine, "2", () => held);
+
+		const passed = await copyTo(service, theirs, "2");
+		release(content);
+
+		assert.equal(passed.outcome, "Completed");
+		assert.equal((await waiting).outcome, "Completed");
+	});
+});
+
 describe("completing an attachment", () => {
 	it("believes storage about the size and moves the row to Stored", async () => {
 		const { service, storage } = await build();

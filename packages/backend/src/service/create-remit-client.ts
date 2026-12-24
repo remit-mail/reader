@@ -407,9 +407,6 @@ export const createRemitCore = (
 		placementMove: repositories.placementMove,
 		junkRescue: repositories.junkRescue,
 		flagPush: repositories.flagPush,
-		// One instance, shared with the outbox queue service: the per-draft chain
-		// that makes the attachment cap safe under concurrency lives on it, and a
-		// discard racing an upload has to take the same lock the upload does.
 		outboxAttachment: new OutboxAttachmentService({
 			outboxMessageService: repositories.outboxMessage,
 			outboxAttachmentService: repositories.outboxAttachment,
