@@ -205,12 +205,24 @@ const sameAddress = (account: ConfigAccount, held: AccountItem): boolean =>
 const sameMailSignIn = (account: ConfigAccount, held: AccountItem): boolean =>
 	signInProviderOf(held) === mailProviderOf(account);
 
-/** An address can go to somebody else, who has another id at the provider. */
-const isSomebodyElse = (account: ConfigAccount, held: AccountItem): boolean =>
-	personOf(account) !== "" &&
-	held.providerAccountId !== "" &&
-	linkedProviderOf(held) === account.credentials.provider &&
-	held.providerAccountId !== account.credentials.providerAccountId;
+/**
+ * One address can have an account at two providers, and it can go to somebody
+ * else, who has another id at the provider.
+ */
+const isAnotherAccount = (
+	account: ConfigAccount,
+	held: AccountItem,
+): boolean => {
+	const { provider, providerAccountId } = account.credentials;
+	const linked = linkedProviderOf(held);
+	if (provider === "" || linked === undefined) return false;
+	if (provider !== linked) return true;
+	return (
+		providerAccountId !== "" &&
+		held.providerAccountId !== "" &&
+		providerAccountId !== held.providerAccountId
+	);
+};
 
 /**
  * What makes an account here the one in the file, strongest first. The
@@ -226,9 +238,9 @@ const MATCHES: ((account: ConfigAccount, held: AccountItem) => boolean)[] = [
 	(account, held) =>
 		sameAddress(account, held) &&
 		sameMailSignIn(account, held) &&
-		!isSomebodyElse(account, held),
+		!isAnotherAccount(account, held),
 	(account, held) =>
-		sameAddress(account, held) && !isSomebodyElse(account, held),
+		sameAddress(account, held) && !isAnotherAccount(account, held),
 ];
 
 /**
@@ -457,8 +469,17 @@ const validateDocument = (
 			);
 		}
 		if (!current || !signInProviderOf(current) || !hasMail(account)) continue;
-		const getsItsMail = current.imapHost === "" && !mailProviderOf(account);
-		if (getsItsMail) continue;
+		if (current.imapHost === "") {
+			if (!mailProviderOf(account)) continue;
+			errors.push(
+				problem(
+					"mail_sign_in_missing",
+					`${current.email} has only a calendar here, and this file has its mail too. Sign in for its mail here first, then import the file again.`,
+					{ accountId: current.accountId },
+				),
+			);
+			continue;
+		}
 		const { imap, smtp } = changedServers(current, endpointsOf(account));
 		if (!imap && !smtp) continue;
 		errors.push(

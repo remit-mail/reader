@@ -979,6 +979,42 @@ describe("the provider of an account, through an export and an import", () => {
 		);
 	});
 
+	for (const [inFile, here] of [
+		[CALENDAR_ONLY, SIGNED_IN],
+		[SIGNED_IN, CALENDAR_ONLY],
+		[WITH_PASSWORD, SIGNED_IN],
+	]) {
+		it(`keeps two providers of one address apart, with ${inFile.syncedServices.join(" and ")} by ${inFile.authType} in the file and ${here.syncedServices.join(" and ")} here`, async () => {
+			const file = await fileWith(inFile);
+			const before = await given({
+				...here,
+				accountId: OTHER_ID,
+				provider: "another",
+			});
+
+			const report = await imported(file);
+
+			assert.deepEqual(report.accountsNeedingCredentials, [ACCOUNT_ID]);
+			assert.deepEqual(await repos.account.get(OTHER_ID), before);
+			const landed = await repos.account.get(ACCOUNT_ID);
+			assert.equal(landed.provider, "example");
+			assert.deepEqual(landed.syncedServices, inFile.syncedServices);
+		});
+	}
+
+	it("asks to sign in for the mail first when only the calendar is here", async () => {
+		const file = await fileWith(SIGNED_IN);
+		const before = await given(CALENDAR_ONLY);
+
+		const report = await importDocument(file);
+
+		assert.deepEqual(
+			report.errors.map(({ code }) => code),
+			["mail_sign_in_missing"],
+		);
+		assert.deepEqual(await onlyAccount(), before);
+	});
+
 	for (const signIn of [SIGN_IN, { provider: "example" }]) {
 		it(`moves an app password and a sign-in for one address as two accounts, ${"providerAccountId" in signIn ? "with" : "without"} the provider's id`, async () => {
 			const signedIn = {
