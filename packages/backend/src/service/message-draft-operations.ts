@@ -66,18 +66,29 @@ const notIn = (listed: readonly string[]) => {
 /** Whom the draft goes to: the people answered, and whoever the caller adds. */
 const recipientsOf = (
 	envelope: ReturnType<typeof envelopeOf>,
-	{ kind, toAddresses: added = [] }: CreateMessageDraftInput,
+	{
+		kind,
+		toAddresses: added = [],
+		ccAddresses: copies = [],
+		bccAddresses: hidden = [],
+	}: CreateMessageDraftInput,
 	ownEmail: string,
-): { toAddresses: string[]; ccAddresses?: string[] } => {
-	if (kind === MessageDraftKind.Forward) return { toAddresses: added };
-	const answered = emails(replyRecipients(envelope));
+) => {
+	const isForward = kind === MessageDraftKind.Forward;
+	const answered = isForward ? [] : emails(replyRecipients(envelope));
 	const toAddresses = [...answered, ...added.filter(notIn(answered))];
-	if (kind === MessageDraftKind.Reply) return { toAddresses };
+	const others =
+		kind === MessageDraftKind.ReplyAll
+			? emails(replyAllCopies(envelope, ownEmail)).filter(notIn(toAddresses))
+			: [];
+	const ccAddresses = [
+		...others,
+		...copies.filter(notIn([...toAddresses, ...others])),
+	];
 	return {
 		toAddresses,
-		ccAddresses: emails(replyAllCopies(envelope, ownEmail)).filter(
-			notIn(toAddresses),
-		),
+		ccAddresses,
+		bccAddresses: hidden.filter(notIn([...toAddresses, ...ccAddresses])),
 	};
 };
 

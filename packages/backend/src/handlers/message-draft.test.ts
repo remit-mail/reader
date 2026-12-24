@@ -240,6 +240,8 @@ describe("a draft made from a mail", () => {
 			kind: "ReplyAll",
 			textBody: "Yes, <12:30>.",
 			toAddresses: ["KIM@example.com", "new@example.com"],
+			ccAddresses: ["SAM@example.com", "lee@example.com"],
+			bccAddresses: ["dana@example.com", "robin@example.com"],
 		});
 
 		assert.equal(status, 200, JSON.stringify(body));
@@ -251,7 +253,8 @@ describe("a draft made from a mail", () => {
 			"KIM@example.com",
 			"new@example.com",
 		]);
-		assert.deepEqual(body.ccAddresses, ["sam@example.com"]);
+		assert.deepEqual(body.ccAddresses, ["sam@example.com", "lee@example.com"]);
+		assert.deepEqual(body.bccAddresses, ["robin@example.com"]);
 		assert.equal(body.subject, "Re: Lunch");
 		assert.equal(body.inReplyTo, "m2@example.com");
 		assert.deepEqual(body.references, [

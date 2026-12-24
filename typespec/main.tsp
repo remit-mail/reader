@@ -1820,7 +1820,7 @@ namespace RemitApi {
       | NotFoundError
       | UnauthorizedError;
 
-    @doc("Change a draft. A field that is left out stays as it is, and a recipient field or a subject that is given empty is made empty. With `attachmentIds` the files that are not in it are removed; without it every file stays.")
+    @doc("Change a draft. A field that is left out stays as it is, and a recipient field or a subject that is given empty is made empty. With `attachmentIds` the files that are not in it are removed; without it every file stays. `If-Match` with the `updatedAt` that the caller read makes the change conditional: when somebody changed the draft since, it is refused with 412 and nothing is saved.")
     @extension("x-amazon-apigateway-integration", APIGatewayIntegration)
     @extension("x-remit-scope", "mail:send")
     @commandName("drafts update")
@@ -1834,9 +1834,13 @@ namespace RemitApi {
       @extension("x-remit-token-default", false)
       @query(#{ explode: true })
       mayHaveArrived?: boolean,
+
+      @header("If-Match")
+      ifMatch?: string,
     ):
       | OutboxMessageResponse
       | ConflictError
+      | PreconditionFailedError
       | NotFoundError
       | ForbiddenError
       | UnauthorizedError;

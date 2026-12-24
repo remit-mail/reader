@@ -247,6 +247,12 @@ model CreateMessageDraftInput {
   @doc("Needed for a forward. Added to the recipients of a reply.")
   toAddresses?: string[];
 
+  @doc("Who gets a copy, besides those of a reply to everybody.")
+  ccAddresses?: string[];
+
+  @doc("Who gets a copy that nobody else sees.")
+  bccAddresses?: string[];
+
   @doc("The account to send from. Absent: the account that received the mail.")
   accountId?: UUID;
 }

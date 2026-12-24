@@ -123,6 +123,7 @@ const requestContext = (
 	request: {
 		params?: Record<string, string>;
 		query?: Record<string, unknown>;
+		headers?: Record<string, string>;
 		requestBody?: unknown;
 	},
 	requestBody?: unknown,
@@ -280,6 +281,36 @@ describe("an outbox entry that has left draft (#604)", () => {
 			sendMessage(requestContext({ params }), caller()),
 		);
 		assert.equal(sent.statusCode, 200);
+	});
+
+	it("keeps a change that somebody else made since the caller read the draft", async (t) => {
+		await installClient();
+		const draft = await createDraft(
+			requestContext({
+				requestBody: { accountId: ACCOUNT_ID, toAddresses: ["a@example.com"] },
+			}),
+			caller(),
+		);
+		const outboxMessageId = String(draft.outboxMessageId);
+		const params = { outboxMessageId };
+		const change = (subject: string) =>
+			respond(() =>
+				updateDraft(
+					requestContext({
+						params,
+						headers: { "if-match": String(draft.updatedAt) },
+						requestBody: { subject },
+					}),
+					caller(),
+				),
+			);
+		assert.equal((await change("first")).statusCode, 200);
+		assert.equal((await change("second")).statusCode, 412);
+		const kept = await client.outboxMessage.get(
+			ACCOUNT_CONFIG_ID,
+			outboxMessageId,
+		);
+		assert.equal(kept.subject, "first");
 	});
 
 	it("still accepts an autosave PATCH while the entry is a draft", async () => {

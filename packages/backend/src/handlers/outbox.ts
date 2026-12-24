@@ -19,6 +19,7 @@ import type {
 	OutboxDetailOperationIds,
 	OutboxOperationIds,
 } from "../types.js";
+import { readIfMatch } from "./calendar-event.js";
 import {
 	completeOutboxAttachment,
 	mintOutboxAttachment,
@@ -82,6 +83,7 @@ export const OutboxDetailOperations = {
 			(context.request.params as { outboxMessageId: string }).outboxMessageId,
 			context.request.requestBody as UpdateOutboxMessageInput,
 			mayHaveArrivedOf(context),
+			readIfMatch(context),
 		),
 
 	OutboxDetailOperations_deleteOutboxMessage: async (

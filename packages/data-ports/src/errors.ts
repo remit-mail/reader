@@ -56,6 +56,12 @@ export class ConflictError extends HTTPError {
 	public override statusCode = 409;
 }
 
+/** Somebody else changed the resource since the caller read it. */
+export class PreconditionFailedError extends HTTPError {
+	override name = "PreconditionFailedError";
+	public override statusCode = 412;
+}
+
 /**
  * A destructive action refused because the role it needs is unresolved. The
  * client reads `code` and words its prompt from `details` — never from the
