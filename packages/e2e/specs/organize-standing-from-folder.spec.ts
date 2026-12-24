@@ -23,6 +23,7 @@ import {
 	advanceTo,
 	barOrganize,
 	commitButton,
+	expectRunFinished,
 	pickFolder,
 	pickMatchDoor,
 	wizardStep,
@@ -113,9 +114,9 @@ test.describe("Standing filter made outside the inbox", () => {
 			await advanceTo(page, "Review");
 
 			await commitButton(page, "Save rule").click();
-			await expect(wizardStep(page)).toHaveText(/· Run$/, {
-				timeout: 30_000,
-			});
+			// The browser sends the move of the ticked mail itself, after the rule is
+			// saved, so it stays open until the run is finished.
+			await expectRunFinished(page, 180_000);
 		} finally {
 			await context.close();
 		}
