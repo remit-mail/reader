@@ -320,9 +320,13 @@ const validateDocument = (
 	);
 	duplicate(
 		"accounts",
-		document.accounts.map(
-			(account) => held(account)?.accountId ?? account.accountId,
-		),
+		// Its id in the file, and the id of the account here that it belongs to.
+		document.accounts.flatMap((account) => [
+			...new Set([
+				account.accountId,
+				held(account)?.accountId ?? account.accountId,
+			]),
+		]),
 	);
 	duplicate(
 		"labels",
