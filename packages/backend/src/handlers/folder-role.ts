@@ -36,6 +36,7 @@ export const FolderRoleOperations: Record<
 			accountId,
 			role,
 			body,
+			ctx.config.providers,
 		);
 	},
 };

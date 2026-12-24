@@ -26,7 +26,12 @@ export const configOperations = (
 			_context: Context,
 			ctx: HandlerContext,
 		): Promise<ConfigDescriptionResponse> =>
-			getConfigFor(ctx.client, ctx.identity.accountConfigId, ctx.config.commit),
+			getConfigFor(
+				ctx.client,
+				ctx.identity.accountConfigId,
+				ctx.config.commit,
+				ctx.config.providers,
+			),
 		ConfigOperations_exportConfig: async (
 			_context: Context,
 			ctx: HandlerContext,

@@ -164,11 +164,11 @@ model Account {
   @visibility(Lifecycle.Read)
   providerAccountId: String256 = "";
 
-  @doc("Services this account syncs. Never empty. A password account holds `Mail` alone. Every account written before this field existed holds `#[AccountService.Mail]`.")
+  @doc("Services this account syncs. Never empty. A password account holds `Mail` alone, unless it also signed in with a provider for its calendar. Every account written before this field existed holds `#[AccountService.Mail]`.")
   @visibility(Lifecycle.Read)
   syncedServices: AccountService[];
 
-  @doc("OAuth scopes the provider confirmed on the last consent, as full scope URIs. Empty on a password account. An account that signs in with a provider can only select a service these scopes cover; one that lacks it goes back through POST /accounts/oauth/{provider}/start carrying that service.")
+  @doc("OAuth scopes the provider confirmed on the last consent, as full scope URIs. Empty on an account that never signed in with a provider. An account that signs in with a provider can only select a service these scopes cover; one that lacks it goes back through POST /accounts/oauth/{provider}/start carrying that service.")
   @visibility(Lifecycle.Read)
   grantedScopes: string[] = #[];
 
@@ -190,9 +190,8 @@ model Account {
   // IMAP Server Connection Settings
   // ============================================
 
-  @doc("IMAP server hostname or IP address")
+  @doc("IMAP server hostname or IP address. Empty on an account that has only a calendar, at a provider without mail servers.")
   @visibility(Lifecycle.Read)
-  @minLength(1)
   imapHost: string;
 
   @doc("IMAP server port (typically 993 for TLS, 143 for STARTTLS)")
@@ -511,7 +510,7 @@ model ConfigDescriptionResponse {
   @pageItems
   accounts: AccountResponse[];
 
-  @doc("The providers a person can sign in with over `/accounts/oauth/{provider}/start`. Microsoft is not in it while it has operations of its own, so an empty list says nothing about Microsoft.")
+  @doc("The providers a person can sign in with over `/accounts/oauth/{provider}/start`. A provider without a client that works is not in it.")
   signInProviders: SignInProvider[];
 
   @doc("The commit the serving build was made from, or `dev` for a build made outside CI and git")

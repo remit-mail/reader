@@ -9,11 +9,24 @@ import type {
 } from "../types.js";
 
 export interface IAccountRepository {
+	/**
+	 * Throws `AccountOvertakenError` when the person already has an account for
+	 * this `providerAccountId`, so two sign-ins at once make one row.
+	 */
 	create(input: CreateAccountInput): Promise<AccountItem>;
 	get(accountId: string): Promise<AccountItem>;
 	get(accountIds: string[]): Promise<AccountItem[]>;
 	update(
 		accountId: string,
+		input: UpdateAccountInput,
+		remove?: RemovableAccountField[],
+	): Promise<AccountItem>;
+	/**
+	 * Updates an account only while it isn't removed and still holds the sign-in
+	 * that was read. Throws `AccountOvertakenError` otherwise.
+	 */
+	updateAsRead(
+		read: Pick<AccountItem, "accountId" | "oauthRefreshTokenHash">,
 		input: UpdateAccountInput,
 		remove?: RemovableAccountField[],
 	): Promise<AccountItem>;

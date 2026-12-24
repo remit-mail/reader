@@ -1,5 +1,10 @@
 import { AccountService } from "@remit/domain-enums";
-import type { ListedProvider, ProviderList } from "@remit/mail-oauth-service";
+import { logger } from "@remit/logger";
+import type {
+	ListedProvider,
+	ProviderList,
+	SignInClient,
+} from "@remit/mail-oauth-service";
 import { microsoftProvider } from "@remit/provider-microsoft";
 import { optional, required } from "./env-keys.js";
 import {
@@ -19,6 +24,22 @@ const microsoftCredentials = (
 	return secretArn ? msOAuthCredentialsFromSecret(secretArn) : undefined;
 };
 
+/**
+ * The client of one provider for a host's list. One that can't be read takes
+ * away the sign-in of its own provider, and leaves the others in the list.
+ */
+export const readableClient = (
+	provider: string,
+	read: () => Promise<SignInClient>,
+): Promise<SignInClient | undefined> =>
+	read().catch((error: unknown) => {
+		logger.error(
+			{ alert: "sign_in_client_unreadable", provider, error },
+			"The client of a sign-in provider can't be read, so nobody can sign in with it",
+		);
+		return undefined;
+	});
+
 const microsoftFromEnv = (
 	env: NodeJS.ProcessEnv,
 ): (() => Promise<ListedProvider>) => {
@@ -34,11 +55,11 @@ const microsoftFromEnv = (
 	);
 	return async () =>
 		microsoftProvider({
-			client: {
+			client: await readableClient("microsoft", async () => ({
 				...(await credentials()),
 				redirectUri,
 				services: Object.values(AccountService),
-			},
+			})),
 			overrides,
 		});
 };

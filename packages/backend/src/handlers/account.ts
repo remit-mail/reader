@@ -33,6 +33,7 @@ export const AccountOperations = {
 			ctx.client,
 			ctx.identity.accountConfigId,
 			context.request.requestBody as CreateAccountInput,
+			ctx.config.providers,
 		),
 	AccountOperations_testConnection: async (
 		context: Context,

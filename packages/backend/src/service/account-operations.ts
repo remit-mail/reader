@@ -14,7 +14,10 @@ import type {
 	IAccountRepository,
 } from "@remit/data-ports";
 import { ensureAccountConfig } from "@remit/data-ports/account-config";
-import { signInProviderOf } from "@remit/data-ports/account-sign-in";
+import {
+	linkedProviderOf,
+	signInProviderOf,
+} from "@remit/data-ports/account-sign-in";
 import { BadRequestError } from "@remit/data-ports/errors";
 import {
 	AccountAuthType,
@@ -25,6 +28,7 @@ import { logger } from "@remit/logger";
 import {
 	type AccountProvider,
 	createAccessTokenService,
+	orderServices,
 	type ProviderList,
 	providerByKey,
 	RefreshTokenError,
@@ -71,9 +75,51 @@ import type { MailTransports } from "./create-remit-client.js";
 import type { RemitClient } from "./data-client.js";
 import { fireAndForget } from "./fire-and-forget.js";
 import { unwrap } from "./refusal.js";
+import { hasAddress, toAccountSignIn } from "./sign-in.js";
 import { triggerAccountSync } from "./trigger-sync.js";
 
 export { assertNotOAuthCreate, assertPasswordProvided, toAccountResponse };
+
+const linkedProvider = async (
+	providers: ProviderList,
+	account: AccountItem,
+): Promise<AccountProvider | undefined> => {
+	const key = linkedProviderOf(account);
+	if (!key) return undefined;
+	return (await providerByKey(providers, key)).provider;
+};
+
+/** The answer about one account, with everything that is stored beside its row. */
+const accountResponseFor = async (
+	client: RemitClient<never>,
+	account: AccountItem,
+	providers: ProviderList,
+): Promise<AccountResponse> => {
+	const { accountSetting, mailbox, calendarStore } = client;
+	const { accountConfigId, accountId } = account;
+	const provider = await linkedProvider(providers, account);
+	const [signature, overrides, folderAppointments, changes] = await Promise.all(
+		[
+			loadSignatureForAccount(accountSetting, accountConfigId, accountId),
+			loadAccountOverrides(accountSetting, accountConfigId, accountId),
+			resolveAccountFolderAppointments(
+				{ mailbox, accountSetting },
+				accountConfigId,
+				accountId,
+			),
+			provider
+				? calendarStore.repos.calendarChange.list(accountConfigId, accountId)
+				: [],
+		],
+	);
+	return toAccountResponse(
+		account,
+		signature,
+		overrides,
+		folderAppointments,
+		provider && toAccountSignIn(account, provider, changes.length),
+	);
+};
 
 export const appointFolderRoleFor = async (
 	client: RemitClient<never>,
@@ -81,6 +127,7 @@ export const appointFolderRoleFor = async (
 	accountId: string,
 	role: CanonicalMailboxRole,
 	input: AppointFolderRoleInput,
+	providers: ProviderList,
 ) => {
 	const { account, accountSetting, mailbox } = client;
 	const existing = await account.get(accountId);
@@ -100,16 +147,7 @@ export const appointFolderRoleFor = async (
 		input.mailboxId ?? null,
 		lastKnownPath,
 	);
-	const [signature, overrides, folderAppointments] = await Promise.all([
-		loadSignatureForAccount(accountSetting, accountConfigId, accountId),
-		loadAccountOverrides(accountSetting, accountConfigId, accountId),
-		resolveAccountFolderAppointments(
-			{ mailbox, accountSetting },
-			accountConfigId,
-			accountId,
-		),
-	]);
-	return toAccountResponse(existing, signature, overrides, folderAppointments);
+	return accountResponseFor(client, existing, providers);
 };
 
 export const triggerAccountSyncSafe = async (
@@ -230,10 +268,35 @@ const testOAuthConnection = async (
 	return result;
 };
 
+/** The account of this person that has only a calendar, so its mail can join it. */
+const calendarOnlyAccount = async (
+	accounts: readonly AccountItem[],
+	address: string,
+	providers: ProviderList,
+): Promise<AccountItem | undefined> => {
+	const listed = await providers();
+	return accounts.find((account) => {
+		const key = signInProviderOf(account);
+		const provider = listed.find(
+			(entry) => entry.provider.key === key,
+		)?.provider;
+		return (
+			provider &&
+			!account.deletedAt &&
+			!account.syncedServices.includes(AccountService.Mail) &&
+			hasAddress(account, provider, address) &&
+			!provider.signIn
+				.servicesGranted(account.grantedScopes)
+				.includes(AccountService.Mail)
+		);
+	});
+};
+
 export const createAccountFor = async (
 	client: RemitClient<"sync">,
 	accountConfigId: string,
 	input: CreateAccountInput,
+	providers: ProviderList,
 ): Promise<AccountResponse> => {
 	// OAuth accounts must be created via the dedicated connect flow
 	assertNotOAuthCreate(input.authType);
@@ -247,7 +310,7 @@ export const createAccountFor = async (
 		undefined,
 	);
 
-	const { account, accountConfig, accountSetting, mailbox, secrets } = client;
+	const { account, accountConfig, accountSetting, secrets } = client;
 
 	await ensureAccountConfig(accountConfig, accountConfigId);
 
@@ -256,10 +319,18 @@ export const createAccountFor = async (
 	// incidentally deduped — this is the explicit replacement (#635).
 	const existingAccounts =
 		await account.listAllByAccountConfig(accountConfigId);
-	assertNoDuplicateMailbox(existingAccounts, {
-		imapHost: input.imapHost,
-		username: input.username ?? input.email,
-	});
+	const username = input.username ?? input.email;
+	const calendarOnly = await calendarOnlyAccount(
+		existingAccounts,
+		username.includes("@") ? username : input.email,
+		providers,
+	);
+	if (!calendarOnly) {
+		assertNoDuplicateMailbox(existingAccounts, {
+			imapHost: input.imapHost,
+			username,
+		});
+	}
 
 	// biome-ignore lint/style/noNonNullAssertion: guard above ensures password is set for password-auth accounts
 	const passwordPayload = await secrets.encrypt(input.password!);
@@ -273,12 +344,10 @@ export const createAccountFor = async (
 		smtpPasswordHash = JSON.stringify(serializeEncryptedPayload(smtpPayload));
 	}
 
-	const newAccount = await account.create({
-		accountConfigId,
+	const mailLogin = {
 		email: input.email,
-		username: input.username ?? input.email,
+		username,
 		authType: AccountAuthType.Password,
-		syncedServices,
 		passwordHash,
 		imapHost: input.imapHost,
 		imapPort: input.imapPort,
@@ -296,7 +365,21 @@ export const createAccountFor = async (
 		smtpPasswordHash,
 		isActive: true,
 		connectionState: ConnectionState.NotAuthenticated,
-	});
+	};
+	const newAccount = calendarOnly
+		? await account.updateAsRead(
+				calendarOnly,
+				{
+					...mailLogin,
+					provider: signInProviderOf(calendarOnly),
+					syncedServices: orderServices([
+						...calendarOnly.syncedServices,
+						...syncedServices,
+					]),
+				},
+				["lastError"],
+			)
+		: await account.create({ accountConfigId, ...mailLogin, syncedServices });
 
 	// Display name lives in a per-account AccountSetting row (RFC 032), not on
 	// the entity. Persist it when supplied so the response and later reads
@@ -312,15 +395,7 @@ export const createAccountFor = async (
 
 	await triggerAccountSyncSafe(client, newAccount.accountId);
 
-	const [overrides, folderAppointments] = await Promise.all([
-		loadAccountOverrides(accountSetting, accountConfigId, newAccount.accountId),
-		resolveAccountFolderAppointments(
-			{ mailbox, accountSetting },
-			accountConfigId,
-			newAccount.accountId,
-		),
-	]);
-	return toAccountResponse(newAccount, {}, overrides, folderAppointments);
+	return accountResponseFor(client, newAccount, providers);
 };
 
 export const testConnectionFor = async (
@@ -444,15 +519,6 @@ const encryptedSecret = async (
 			)
 		: undefined;
 
-const signInProvider = async (
-	providers: ProviderList,
-	account: AccountItem,
-): Promise<AccountProvider | undefined> => {
-	const key = signInProviderOf(account);
-	if (!key) return undefined;
-	return (await providerByKey(providers, key)).provider;
-};
-
 type AccountSettingField =
 	| "displayName"
 	| "composeLanguages"
@@ -475,7 +541,7 @@ export const updateAccountFor = async (
 	input: UpdateAccountInput,
 	providers: ProviderList,
 ): Promise<AccountResponse> => {
-	const { account, accountSetting, mailbox, secrets } = client;
+	const { account, accountSetting, secrets } = client;
 
 	const existing = await account.get(accountId);
 	unwrap(ownedAccount(existing, accountConfigId, "act"));
@@ -490,7 +556,7 @@ export const updateAccountFor = async (
 				: resolveSyncedServices(
 						existing,
 						input.syncedServices,
-						await signInProvider(providers, existing),
+						await linkedProvider(providers, existing),
 					),
 	};
 	const getsMissingPassword =
@@ -558,16 +624,7 @@ export const updateAccountFor = async (
 		await client.outboxQueue.sendWaitingForPassword(accountId);
 	if (getsMissingPassword) await triggerAccountSyncSafe(client, accountId);
 
-	const [signature, overrides, folderAppointments] = await Promise.all([
-		loadSignatureForAccount(accountSetting, accountConfigId, accountId),
-		loadAccountOverrides(accountSetting, accountConfigId, accountId),
-		resolveAccountFolderAppointments(
-			{ mailbox, accountSetting },
-			accountConfigId,
-			accountId,
-		),
-	]);
-	return toAccountResponse(updated, signature, overrides, folderAppointments);
+	return accountResponseFor(client, updated, providers);
 };
 
 export const deleteAccountFor = async (
@@ -602,4 +659,29 @@ export const deleteAccountFor = async (
 		deletedAt,
 		message: "Account marked for deletion. Data cleanup will complete shortly.",
 	};
+};
+
+export const disconnectSignInFor = async (
+	client: RemitClient<never>,
+	accountConfigId: string,
+	accountId: string,
+	providers: ProviderList,
+): Promise<AccountResponse> => {
+	const existing = await client.account.get(accountId);
+	unwrap(ownedAccount(existing, accountConfigId, "act"));
+	if (signInProviderOf(existing)) {
+		const refusal = new BadRequestError(
+			`${existing.email} works through this sign-in alone. Remove the account to take the sign-in away.`,
+		);
+		refusal.publicApiError = { code: "mail_needs_sign_in" };
+		throw refusal;
+	}
+	await client.calendarStore.commit([
+		{ kind: "RemoveSignIn", accountConfigId, accountId },
+	]);
+	return accountResponseFor(
+		client,
+		await client.account.get(accountId),
+		providers,
+	);
 };

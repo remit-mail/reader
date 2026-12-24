@@ -10,8 +10,9 @@ import type {
 	UpdateAccountInput,
 } from "@remit/data-ports";
 import { decodeToken, encodeToken } from "@remit/data-ports/continuation-token";
+import { AccountOvertakenError } from "@remit/data-ports/errors";
 import { AccountService, SyncPhase } from "@remit/domain-enums";
-import { and, asc, eq, gt, like, or, sql } from "drizzle-orm";
+import { and, asc, eq, gt, isNull, like, or, type SQL, sql } from "drizzle-orm";
 import type { RepositoryDb } from "../db.js";
 import { NotFoundError } from "../error.js";
 import { randomId } from "../id.js";
@@ -122,7 +123,16 @@ export class AccountRepo implements IAccountRepository {
 				createdAt: now,
 				updatedAt: now,
 			})
+			.onConflictDoNothing({
+				target: [
+					accountTable.accountConfigId,
+					accountTable.provider,
+					accountTable.providerAccountId,
+				],
+				where: sql`provider_account_id <> '' AND deleted_at IS NULL`,
+			})
 			.returning();
+		if (!row) throw new AccountOvertakenError();
 		return rowToAccount(row);
 	}
 
@@ -152,20 +162,56 @@ export class AccountRepo implements IAccountRepository {
 		input: UpdateAccountInput,
 		remove?: RemovableAccountField[],
 	): Promise<AccountItem> {
+		const row = await this.updateWhere(
+			eq(accountTable.accountId, accountId),
+			input,
+			remove,
+		);
+		if (!row) throw new NotFoundError(`Account not found: ${accountId}`);
+		return rowToAccount(row);
+	}
+
+	async updateAsRead(
+		{
+			accountId,
+			oauthRefreshTokenHash,
+		}: Pick<AccountItem, "accountId" | "oauthRefreshTokenHash">,
+		input: UpdateAccountInput,
+		remove?: RemovableAccountField[],
+	): Promise<AccountItem> {
+		const row = await this.updateWhere(
+			and(
+				eq(accountTable.accountId, accountId),
+				isNull(accountTable.deletedAt),
+				oauthRefreshTokenHash === undefined
+					? isNull(accountTable.oauthRefreshTokenHash)
+					: eq(accountTable.oauthRefreshTokenHash, oauthRefreshTokenHash),
+			),
+			input,
+			remove,
+		);
+		if (!row) throw new AccountOvertakenError();
+		return rowToAccount(row);
+	}
+
+	private async updateWhere(
+		condition: SQL | undefined,
+		input: UpdateAccountInput,
+		remove: RemovableAccountField[] = [],
+	): Promise<typeof accountTable.$inferSelect | undefined> {
 		const updates: Partial<typeof accountTable.$inferInsert> = {
 			...input,
 			lastError: clampLastError(input.lastError),
 			updatedAt: Date.now(),
 		};
-		for (const field of remove ?? []) updates[field] = null;
+		for (const field of remove) updates[field] = null;
 
 		const [row] = await this.db
 			.update(accountTable)
 			.set(updates)
-			.where(eq(accountTable.accountId, accountId))
+			.where(condition)
 			.returning();
-		if (!row) throw new NotFoundError(`Account not found: ${accountId}`);
-		return rowToAccount(row);
+		return row;
 	}
 
 	async markAuthenticated(accountId: string): Promise<AccountItem> {

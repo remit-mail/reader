@@ -80,10 +80,11 @@ namespace RemitApi {
     @commandName("export status")
     @get
     @route("/export/{exportId}")
-    op getExport(@doc("The exportId that asking for the export returned.") @path exportId: string):
-      | AccountExportRequestResponse
-      | NotFoundError
-      | UnauthorizedError;
+    op getExport(
+      @doc("The exportId that asking for the export returned.")
+      @path
+      exportId: string,
+    ): AccountExportRequestResponse | NotFoundError | UnauthorizedError;
 
     @doc("List every message sync could not read, and every warning about sync, over all mail accounts. Backs the quarantine section in settings (issue #72). Unpaginated: the list is small by design, and an entry is a defect waiting to be reported rather than a page of mail.")
     @extension("x-amazon-apigateway-integration", APIGatewayIntegration)
@@ -323,23 +324,30 @@ namespace RemitApi {
     @toolEffect(ToolEffect.Destroy)
     @post
     @route("/{userId}/sign-out")
-    op signOutPerson(
-      @path userId: string,
-    ): Person | UnauthorizedError | PeopleForbiddenError | NotFoundError;
+    op signOutPerson(@path userId: string):
+      | Person
+      | UnauthorizedError
+      | PeopleForbiddenError
+      | NotFoundError;
 
     @doc("Disable or enable the person. Disabling also revokes their sessions, MCP grants and calendar feeds, and enabling doesn't bring those back. Refused with 409 `cannot_disable_self` when the caller disables themselves.")
     @extension("x-amazon-apigateway-integration", APIGatewayIntegration)
     @extension("x-remit-scope", "operator")
-    @toolPreset("disable_person", #{ status: "Disabled" }, "Disable a person. This also signs them out everywhere, disconnects their apps and deletes their calendar feeds, and enable_person doesn't bring those back.", ToolEffect.Destroy)
-    @toolPreset("enable_person", #{ status: "Active" }, "Let a disabled person sign in again.")
+    @toolPreset(
+      "disable_person",
+      #{ status: "Disabled" },
+      "Disable a person. This also signs them out everywhere, disconnects their apps and deletes their calendar feeds, and enable_person doesn't bring those back.",
+      ToolEffect.Destroy
+    )
+    @toolPreset(
+      "enable_person",
+      #{ status: "Active" },
+      "Let a disabled person sign in again."
+    )
     @toolEffect(ToolEffect.Change)
     @patch(#{ implicitOptionality: false })
     @route("/{userId}")
-    op updatePerson(
-      @path userId: string,
-
-      @body body: UpdatePersonInput,
-    ):
+    op updatePerson(@path userId: string, @body body: UpdatePersonInput):
       | Person
       | UnauthorizedError
       | PeopleForbiddenError
@@ -352,9 +360,7 @@ namespace RemitApi {
     @notTool("A reset link proves who somebody is, so it stays on the screen.")
     @post
     @route("/{userId}/password-reset")
-    op createPasswordReset(
-      @path userId: string,
-    ):
+    op createPasswordReset(@path userId: string):
       | PasswordResetResponse
       | UnauthorizedError
       | PeopleForbiddenError

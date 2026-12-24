@@ -9,6 +9,7 @@ import type {
 } from "../types.js";
 import { AccountDetailOperations, AccountOperations } from "./account.js";
 import {
+	AccountSignInOperations,
 	MicrosoftOAuthOperations,
 	OAuthOperations,
 	oauthCallback,
@@ -81,6 +82,7 @@ export const handlers = {
 	...AccountDetailOperations,
 	...MicrosoftOAuthOperations,
 	...OAuthOperations,
+	...AccountSignInOperations,
 	...MailboxOperations,
 	...MailboxDetailOperations,
 	...FolderRoleOperations,
