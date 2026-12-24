@@ -332,6 +332,11 @@ test.describe("Send, reply and forward with files", () => {
 		await page.getByTestId("compose-body").click();
 		await page.keyboard.type("Passing this on.");
 		await savedDraft(subject, ({ ccAddresses }) => ccAddresses?.length === 2);
+		// Soft, so a run that is red here still says what arrived.
+		await expect
+			.soft(page.getByTestId("compose-attachment"))
+			.toContainText(["garden.png", "plan.pdf"]);
+		await expect.soft(page.getByTestId("compose-left-behind")).toHaveCount(0);
 
 		await field("Cc")
 			.getByRole("button", { name: /^Remove .*bystander/i })
