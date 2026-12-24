@@ -70,15 +70,16 @@ const migratedTemplate = (): string => {
 	return filename;
 };
 
-export const openStore = async () => {
+/** Opens these databases, or without them new ones that are empty. */
+export const openStore = async (
+	opened?: Parameters<typeof openSqliteDatabases>[0],
+) => {
 	const dir = mkdtempSync(join(tmpdir(), "mbx-store-"));
 	const filename = join(dir, "store.sqlite");
-	copyFileSync(migratedTemplate(), filename);
-	const { close, ...databases } = await openSqliteDatabases({
-		app: filename,
-		mail: filename,
-		search: filename,
-	});
+	if (!opened) copyFileSync(migratedTemplate(), filename);
+	const { close, ...databases } = await openSqliteDatabases(
+		opened ?? { app: filename, mail: filename, search: filename },
+	);
 	let storages = 0;
 	return {
 		...createSqliteRepositories(
@@ -88,7 +89,10 @@ export const openStore = async () => {
 		),
 		/** What the forwarded-message repair leaves for a message it has to read again. */
 		queueStructureRefetch: (messageId: string): void => {
-			const mail = openSqlite({ filename, mode: "open" });
+			const mail = openSqlite({
+				filename: opened?.mail ?? filename,
+				mode: "open",
+			});
 			mail.sqlite
 				.prepare(
 					"INSERT INTO body_structure_refetch (message_id, created_at, updated_at) VALUES (?, 1, 1)",

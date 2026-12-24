@@ -14,7 +14,7 @@ use crate::api::types::{
 };
 use crate::names::Names;
 use crate::numbers::{self, Mail, Numbers};
-use crate::{Failure, Session, files};
+use crate::{Failure, Session, compose, files, outbox};
 use clap::{Arg, ArgAction, ArgMatches, Command};
 use serde_json::{Map, Value, json};
 use std::io::{ErrorKind, IsTerminal, Write};
@@ -40,7 +40,7 @@ Every mail in the list gets a number. Use it to go on, until the next list:
 
 A date such as 2026-12-31 works too, and starts at midnight in UTC.";
 
-const MAIL: &str = "The number of the mail in the last list, its link, or its message id";
+pub const MAIL: &str = "The number of the mail in the last list, its link, or its message id";
 
 /// How many mails a person sees before the question whether to go on.
 const SCREEN: u32 = 20;
@@ -145,7 +145,7 @@ pub fn add_to_attachments(command: Command) -> Command {
     })
 }
 
-fn flag(name: &'static str, help: &'static str) -> Arg {
+pub fn flag(name: &'static str, help: &'static str) -> Arg {
     let flag = Arg::new(name).long(name).action(ArgAction::SetTrue);
     flag.help(help)
 }
@@ -170,13 +170,15 @@ pub async fn run(session: &Session, name: &str, matches: &ArgMatches) -> Result<
             let (_, matches) = matches.subcommand().expect("`save` is the only one here");
             reader.save(mail(matches)?, matches).await
         }
+        "write" | "reply" | "forward" => compose::run(&reader, name, matches).await,
+        "send" | "outbox" => outbox::run(&reader, name, matches).await,
         name => unreachable!("there is no command {name}"),
     }
 }
 
-struct Reader<'a> {
-    session: &'a Session,
-    client: Client,
+pub struct Reader<'a> {
+    pub session: &'a Session,
+    pub client: Client,
 }
 
 impl Reader<'_> {
@@ -192,11 +194,31 @@ impl Reader<'_> {
     where
         O::Refusal: std::fmt::Debug,
     {
-        let reply = self.client.call::<()>(&O::CALL, fields).await;
-        let reply = reply.map_err(|error| self.session.explain(error))?;
+        let answer = self.try_page::<O>(fields).await;
+        answer.map_err(|error| self.session.explain(error))
+    }
+
+    async fn try_page<O: Operation>(
+        &self,
+        fields: &Value,
+    ) -> Result<(String, O::Answer), Error<O::Refusal>> {
+        let reply = self.client.call(&O::CALL, fields).await?;
         let text = reply.text.clone();
-        let answer = http::read::<O>(reply).map_err(|error| self.session.explain(error))?;
-        Ok((text, answer))
+        Ok((text, http::read::<O>(reply)?))
+    }
+
+    pub async fn ask<O: Operation>(&self, operation: &O) -> Result<(String, O::Answer), Failure>
+    where
+        O::Refusal: std::fmt::Debug,
+    {
+        self.page::<O>(&fields(operation)).await
+    }
+
+    pub async fn try_ask<O: Operation>(
+        &self,
+        operation: &O,
+    ) -> Result<(String, O::Answer), Error<O::Refusal>> {
+        self.try_page::<O>(&fields(operation)).await
     }
 
     /// Lists mail. With `words`, even empty ones, it is a search.
@@ -385,6 +407,10 @@ impl Reader<'_> {
     }
 }
 
+fn fields(operation: &impl Operation) -> Value {
+    serde_json::to_value(operation).expect("an operation is plain JSON")
+}
+
 /// What the filters of the contract got, by the names that the request has for them.
 fn asked(matches: &ArgMatches) -> Map<String, Value> {
     let asked = |own: &'static cli::Argument| {
@@ -455,7 +481,7 @@ fn row(number: usize, mail: &ThreadMessageResponse, names: &Names) -> String {
 }
 
 /// Everything above the text of a mail.
-fn head(mail: &DescribeMessageResponse) -> String {
+pub fn head(mail: &DescribeMessageResponse) -> String {
     let DescribeMessageResponse {
         message, envelope, ..
     } = mail;
@@ -503,17 +529,17 @@ fn person(person: &EnvelopeAddressResponse) -> String {
     }
 }
 
-fn subject(subject: Option<&str>) -> String {
+pub fn subject(subject: Option<&str>) -> String {
     let subject = subject.filter(|subject| !subject.trim().is_empty());
     subject.map_or("(no subject)".to_owned(), visible)
 }
 
-fn moment(milliseconds: i64) -> String {
+pub fn moment(milliseconds: i64) -> String {
     date(milliseconds.div_euclid(1000)).unwrap_or_else(|| "(no date)".to_owned())
 }
 
 /// The text of a mail, which can hold anything. A tab only leaves space.
-fn lines(text: &str, indent: &str) -> String {
+pub fn lines(text: &str, indent: &str) -> String {
     let line = |line: &str| {
         let parts: Vec<_> = line.split('\t').map(visible).collect();
         let line = format!("{indent}{}", parts.join("\t"));
@@ -523,7 +549,7 @@ fn lines(text: &str, indent: &str) -> String {
 }
 
 /// Whether somebody can see a question, and answer it.
-fn is_terminal() -> bool {
+pub fn is_terminal() -> bool {
     std::io::stdin().is_terminal()
         && std::io::stdout().is_terminal()
         && std::io::stderr().is_terminal()
@@ -538,13 +564,13 @@ fn wants_more() -> Result<bool, Failure> {
     Ok(length > 0 && answer.trim().is_empty())
 }
 
-fn print(text: &str) -> Result<(), Failure> {
+pub fn print(text: &str) -> Result<(), Failure> {
     write(text.as_bytes())
 }
 
 /// Prints what the server sent. A terminal gets a character that it would obey as its JSON
 /// escape, which is the same value.
-fn print_json(text: &str) -> Result<(), Failure> {
+pub fn print_json(text: &str) -> Result<(), Failure> {
     let escape = |character: char| match character {
         '\n' | '\t' => character.to_string(),
         _ if is_control(character) => format!("\\u{:04x}", u32::from(character)),

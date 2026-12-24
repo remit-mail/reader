@@ -48,6 +48,7 @@
   "devDependencies": {
     "@remit/account-worker": "*",
     "@remit/imap-worker": "*",
+    "@remit/smtp-service": "*",
     "@tailwindcss/vite": "^4",
     "tailwindcss": "^4",
     "tsx": "*",

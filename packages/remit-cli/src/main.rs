@@ -1,14 +1,17 @@
 //! The remit command line. What it asks the server comes from the contract. Written here are
-//! signing in and out, and finding and reading mail.
+//! signing in and out, finding and reading mail, and writing and sending it.
 
 #[path = "../../../build/rust-client/mod.rs"]
 mod api;
+mod compose;
 mod files;
 mod mail;
 mod names;
 mod numbers;
 mod oauth;
+mod outbox;
 mod store;
+mod writing;
 
 use api::client::GetConfig;
 use api::http::{Client, Error, Operation};
@@ -95,6 +98,8 @@ fn command() -> Command {
         .arg_required_else_help(true)
         .subcommands(own_commands())
         .subcommands(mail::commands())
+        .subcommands(compose::commands())
+        .subcommands(outbox::commands())
         .subcommands(api::cli::subcommands());
     mail::add_to_attachments(command)
 }
@@ -346,6 +351,8 @@ mod tests {
         for own in super::own_commands()
             .into_iter()
             .chain(super::mail::commands())
+            .chain(super::compose::commands())
+            .chain(super::outbox::commands())
         {
             let generated = super::api::cli::subcommands();
             let mut names = generated.iter().map(clap::Command::get_name);

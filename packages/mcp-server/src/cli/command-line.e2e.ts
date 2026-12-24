@@ -1,18 +1,26 @@
 // Signs the built command line in at the real connector, approves it as a person does, and
-// ends the sign-in from both sides. `just build` in packages/remit-cli makes the program.
+// ends the sign-in from both sides. Then it writes mail, and loses the connection while it
+// sends. `just build` in packages/remit-cli makes the program.
 import assert from "node:assert/strict";
 import { type ChildProcess, spawn } from "node:child_process";
 import {
 	existsSync,
+	mkdirSync,
 	mkdtempSync,
 	readFileSync,
 	rmSync,
 	statSync,
+	writeFileSync,
 } from "node:fs";
+import {
+	createServer as createHttpServer,
+	request as httpRequest,
+} from "node:http";
 import { createServer } from "node:net";
 import { hostname, tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, before, it } from "node:test";
+import { setTimeout } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import {
 	createAuth,
@@ -20,6 +28,16 @@ import {
 	resolveAuthConfig,
 } from "@remit/auth-service";
 import { migrateSqlite, openSqlite } from "@remit/drizzle-service/sqlite";
+import { FakeImapServer } from "@remit/mailbox-service/test-helpers/fake-imap";
+import {
+	messageAtUid,
+	openStore,
+	seedMailbox,
+	storeBody,
+	syncFolder,
+} from "@remit/mailbox-service/test-helpers/test-store";
+import { startFakeSmtp } from "@remit/smtp-service/test-fake-smtp";
+import { createFilesystemStorageService } from "@remit/storage-service/filesystem";
 
 const REPO = fileURLToPath(new URL("../../../../", import.meta.url));
 const REMIT = join(REPO, "packages/remit-cli/target/release/remit");
@@ -35,7 +53,15 @@ interface Outcome {
 const home = mkdtempSync(join(tmpdir(), "remit-cli-"));
 const config = join(home, ".config/remit");
 const credentials = join(config, "credentials.json");
-let connector: ChildProcess;
+const databases = {
+	app: join(home, "app.db"),
+	mail: join(home, "mail.db"),
+	search: join(home, "search.db"),
+};
+const storagePath = join(home, "storage");
+const processes: ChildProcess[] = [];
+let queuePort: number;
+let scriptToken: string;
 let origin: string;
 let cookie: string;
 
@@ -118,12 +144,20 @@ const connected = async (): Promise<number> => {
 before(async () => {
 	const port = await freePort();
 	origin = `http://localhost:${port}`;
+	queuePort = await freePort();
 	Object.assign(process.env, {
-		SQLITE_APP_DB_PATH: join(home, "app.db"),
-		SQLITE_MAIL_DB_PATH: join(home, "mail.db"),
-		SQLITE_SEARCH_DB_PATH: join(home, "search.db"),
-		STORAGE_LOCAL_PATH: join(home, "storage"),
+		SQLITE_APP_DB_PATH: databases.app,
+		SQLITE_MAIL_DB_PATH: databases.mail,
+		SQLITE_SEARCH_DB_PATH: databases.search,
+		STORAGE_LOCAL_PATH: storagePath,
 	});
+	for (const [name, value] of Object.entries(process.env)) {
+		if (name.startsWith("SQS_QUEUE_URL")) {
+			process.env[name] = value
+				?.replace(":9324", `:${queuePort}`)
+				.replace("remit-local", "remit-smtp");
+		}
+	}
 	for (const [name, sets] of Object.entries({
 		app: ["app", "mcp"],
 		mail: ["mail"],
@@ -149,17 +183,22 @@ before(async () => {
 	await auth.api.signUpEmail({
 		body: { email: EMAIL, password: PASSWORD, name: "Owner" },
 	});
-	connector = spawn(process.execPath, ["--import", "tsx", "src/main.ts"], {
-		cwd: join(REPO, "packages/mcp-server"),
-		env: {
-			...process.env,
-			MCP_PORT: String(port),
-			MCP_PUBLIC_ORIGIN: origin,
-			MCP_AUTH_SECRET: "only-for-this-test-0123456789abcdef",
-			MCP_PAGE_ASSETS_DIR: join(REPO, "packages/mcp-server/dist/pages"),
+	const connector = spawn(
+		process.execPath,
+		["--import", "tsx", "src/main.ts"],
+		{
+			cwd: join(REPO, "packages/mcp-server"),
+			env: {
+				...process.env,
+				MCP_PORT: String(port),
+				MCP_PUBLIC_ORIGIN: origin,
+				MCP_AUTH_SECRET: "only-for-this-test-0123456789abcdef",
+				MCP_PAGE_ASSETS_DIR: join(REPO, "packages/mcp-server/dist/pages"),
+			},
+			stdio: ["ignore", "pipe", "inherit"],
 		},
-		stdio: ["ignore", "pipe", "inherit"],
-	});
+	);
+	processes.push(connector);
 	await new Promise<void>((resolve, reject) => {
 		connector.stdout?.on("data", (text) => {
 			if (String(text).includes("mcp server listening")) resolve();
@@ -175,7 +214,8 @@ before(async () => {
 });
 
 after(() => {
-	connector.kill();
+	// The worker would finish waiting for a job first.
+	for (const running of processes) running.kill("SIGKILL");
 	rmSync(home, { recursive: true, force: true });
 });
 
@@ -243,7 +283,8 @@ it("stops when the person refuses", async () => {
 
 it("prints a token for a script, and keeps nothing", async () => {
 	const printed = await login([origin, "--print"]);
-	const env = { REMIT_TOKEN: printed.stdout.trim(), REMIT_SERVER: origin };
+	scriptToken = printed.stdout.trim();
+	const env = { REMIT_TOKEN: scriptToken, REMIT_SERVER: origin };
 	const listed = await remit(["calendars", "list", "--json"], { env });
 	assert.equal(listed.code, 0, listed.stderr);
 	assert.equal((await remit(["status"])).code, 1);
@@ -265,4 +306,175 @@ it(`signs out on the server too, ${hasKeyring ? "with" : "without"} a keyring`, 
 	assert.equal((await remit(["logout"], { env })).code, 0);
 	assert.equal(await connected(), before);
 	assert.equal(existsSync(credentials), false);
+});
+
+const until = async <T>(look: () => Promise<T | undefined>): Promise<T> => {
+	for (;;) {
+		const found = await look();
+		if (found) return found;
+		await setTimeout(100);
+	}
+};
+
+/** Starts a part of the server from its own package. */
+const start = (name: string, file: string, env: object = {}): void => {
+	processes.push(
+		spawn(process.execPath, ["--import", "tsx", file], {
+			cwd: join(REPO, "packages", name),
+			env: { ...process.env, ...env },
+			stdio: ["ignore", "ignore", "inherit"],
+		}),
+	);
+};
+
+/** Runs the command line in a terminal, and says yes when it asks whether to send. */
+const inTerminal = (args: string[], env: object): Promise<string> => {
+	const line = [REMIT, ...args];
+	const child = spawn(
+		"script",
+		isMac
+			? ["-q", "/dev/null", ...line]
+			: ["-qec", line.join(" "), "/dev/null"],
+		{ env: { PATH: process.env.PATH, ...env }, stdio: "pipe" },
+	);
+	let said = "";
+	child.stdout.on("data", (text) => {
+		said += text;
+		if (String(text).includes("Send it?")) child.stdin.write("y\n");
+	});
+	return new Promise((resolve) => {
+		child.on("close", () => resolve(said));
+	});
+};
+
+it("sends a mail once, although the program is killed and the connection drops", async (t) => {
+	start("queue-sidecar", "src/main.ts", {
+		QUEUE_SIDECAR_PORT: queuePort,
+		QUEUE_SIDECAR_DB: join(home, "queue.db"),
+		QUEUE_SIDECAR_QUEUES_CONFIG: join(REPO, "deploy/vps/queues.json"),
+	});
+	await until(() =>
+		fetch(`http://localhost:${queuePort}/health`).catch(() => undefined),
+	);
+	start("smtp-worker", "src/e2e-processor-shim.ts");
+	const smtp = await startFakeSmtp();
+	t.after(smtp.close);
+	const made = await fetch(`${origin}/mcp/api/accounts`, {
+		method: "POST",
+		headers: {
+			authorization: `Bearer ${scriptToken}`,
+			"content-type": "application/json",
+		},
+		body: JSON.stringify({
+			email: EMAIL,
+			password: PASSWORD,
+			imapHost: "127.0.0.1",
+			imapPort: 1,
+			imapTls: false,
+			imapStartTls: false,
+			smtpHost: "127.0.0.1",
+			smtpPort: smtp.port,
+			smtpTls: false,
+			smtpStartTls: false,
+		}),
+	});
+	const account = await made.json();
+	assert.equal(made.status, 200, JSON.stringify(account));
+
+	const raw = Buffer.from(
+		"From: Lee <lee@example.com>\r\nTo: owner@remit.test\r\nSubject: Lunch\r\n\r\nOn Friday?\r\n",
+	);
+	const store = await openStore(databases);
+	t.after(store.close);
+	const inbox = await seedMailbox(store, account, "INBOX");
+	const imap = new FakeImapServer();
+	imap.addFolder("INBOX");
+	const uid = imap.deliver("INBOX", raw, {
+		bodyStructure: { part: "1", type: "text/plain", size: 12 },
+	});
+	const storage = createFilesystemStorageService(storagePath);
+	await syncFolder(store, account, inbox, imap, storage);
+	const { messageId } = await messageAtUid(store, inbox, uid);
+	await storeBody(store, storage, account, messageId, raw);
+
+	// Loses the answer to a send, after the server did it or before it heard of it.
+	let cut: "answer" | "request" | undefined;
+	const wire = createHttpServer((request, response) => {
+		const isCut = request.url?.endsWith("/send") && cut;
+		if (isCut === "request") return void request.socket.destroy();
+		const { method, headers } = request;
+		const passed = httpRequest(`${origin}${request.url}`, { method, headers });
+		passed.on("response", (answer) => {
+			if (isCut) {
+				answer.resume().on("end", () => request.socket.destroy());
+				return;
+			}
+			response.writeHead(answer.statusCode ?? 500, answer.headers);
+			answer.pipe(response);
+		});
+		request.pipe(passed);
+	});
+	const wirePort = await freePort();
+	wire.listen(wirePort);
+	t.after(() => wire.close());
+	const own = join(home, "writer");
+	mkdirSync(join(own, ".config/remit"), { recursive: true });
+	writeFileSync(
+		join(own, ".config/remit/config.json"),
+		JSON.stringify({
+			server: origin,
+			api: `http://localhost:${wirePort}/mcp/api`,
+			clientId: "",
+		}),
+	);
+	// Writes the first time, and kills the command line. After that it changes nothing.
+	const editor = join(home, "editor");
+	writeFileSync(
+		editor,
+		`#!/bin/sh
+[ -e "$0.ran" ] && exit 0
+touch "$0.ran"
+{ echo "Friday is fine."; cat "$1"; } > "$0.text" && cat "$0.text" > "$1"
+kill -9 "$(ps -o ppid= -p $PPID | tr -d ' ')"
+`,
+		{ mode: 0o700 },
+	);
+	const env = {
+		HOME: own,
+		XDG_CONFIG_HOME: join(own, ".config"),
+		XDG_STATE_HOME: join(own, ".local/state"),
+		REMIT_TOKEN: scriptToken,
+		EDITOR: editor,
+	};
+	assert.doesNotMatch(await inTerminal(["reply", messageId], env), /Send it/);
+	cut = "answer";
+	const lost = await inTerminal(["reply", messageId], env);
+	assert.match(lost, /Going on with the text/);
+	assert.match(lost, /got lost/);
+	cut = undefined;
+	const id = /`remit send (\w+)`/.exec(lost)?.[1] ?? "";
+	const again = await remit(["send", id], { env });
+	assert.equal(again.code, 1);
+	assert.match(again.stderr, /cannot be sent again/);
+
+	const typed = ["--to", "lee@example.com", "--text-body", "A new mail."];
+	cut = "request";
+	const unheard = await remit(["write", ...typed, "--yes"], { env });
+	assert.equal(unheard.code, 1);
+	cut = undefined;
+	const [, draft = ""] = /Sending draft (\w+)/.exec(unheard.stderr) ?? [];
+	const sent = await remit(["send", draft], { env });
+	assert.equal(sent.code, 0, sent.stderr);
+
+	// The worker takes one job after the other, so a second reply would be here by now.
+	await until(
+		async () =>
+			(await store.outboxMessage.get(account.accountConfigId, draft)).status ===
+			"sent",
+	);
+	assert.equal((await remit(["send", id], { env })).code, 1);
+	const mails = smtp.received.join("").split("\r\n.\r\n").slice(0, -1);
+	assert.equal(mails.length, 2);
+	assert.match(mails[0] ?? "", /Friday is fine\..*> On Friday\?/s);
+	assert.match(mails[1] ?? "", /A new mail\./);
 });

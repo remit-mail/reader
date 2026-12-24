@@ -136,11 +136,17 @@ fn read<T: DeserializeOwned>(path: &Path) -> Result<Option<T>, String> {
     Ok(Some(value))
 }
 
-/// Writes a file that only its owner can read. The old one stays until the new one is whole.
 fn write<T: Serialize>(path: &Path, value: &T) -> Result<(), String> {
+    write_text(
+        path,
+        &serde_json::to_string_pretty(value).expect("it is plain JSON"),
+    )
+}
+
+/// Writes a file that only its owner can read. The old one stays until the new one is whole.
+pub fn write_text(path: &Path, text: &str) -> Result<(), String> {
     let folder = path.parent().expect("the path is in a folder");
     let new = path.with_extension("new");
-    let text = serde_json::to_string_pretty(value).expect("it is plain JSON");
     let write = || {
         let mut folders = DirBuilder::new();
         folders.recursive(true).mode(0o700).create(folder)?;

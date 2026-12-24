@@ -139,15 +139,31 @@ impl<'a> Files<'a> {
         Ok(path)
     }
 
-    async fn get(&self, name: &str, address: &str) -> Result<Response, Failure> {
+    /// Puts a file where the server wants it. The address opens with what is in it.
+    pub async fn put(&self, name: &str, address: &str, content: Vec<u8>) -> Result<(), Failure> {
         let name = visible(name);
+        let request = self.http.put(self.address(&name, address)?).body(content);
+        let response = request.send().await.map_err(|error| causes(&error))?;
+        match response.status() {
+            status if status.is_success() => Ok(()),
+            status => Err(format!("The server refused {name} with status {status}.").into()),
+        }
+    }
+
+    fn address(&self, name: &str, address: &str) -> Result<Url, String> {
         let url = Url::parse(address).map_err(|error| {
             format!("The server gives {name} an address that is wrong: {error}")
         })?;
-        if self.api.scheme() == "https" && url.scheme() != "https" {
-            let reason = "The server gives it an address without https, so it stays there.";
-            return Err(format!("{name} wasn't saved. {reason}").into());
+        match self.api.scheme() == "https" && url.scheme() != "https" {
+            true => Err(format!("The server gives {name} an address without https.")),
+            false => Ok(url),
         }
+    }
+
+    async fn get(&self, name: &str, address: &str) -> Result<Response, Failure> {
+        let name = visible(name);
+        let url = self.address(&name, address);
+        let url = url.map_err(|reason| format!("{name} wasn't saved. {reason}"))?;
         // Another address opens with what is in the link, and has no business with the token.
         let is_own = url.origin() == self.api.origin();
         for tried in 1..=TRIES {

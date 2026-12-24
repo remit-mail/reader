@@ -3,7 +3,9 @@
 use crate::api::client::{GetConfig, ListSidebar};
 use crate::api::http::Client;
 use crate::api::runtime::visible;
-use crate::api::types::{AccountResponse, SidebarFolderRow, SidebarLabelRow, SidebarRow};
+use crate::api::types::{
+    AccountResponse, AccountService, SidebarFolderRow, SidebarLabelRow, SidebarRow,
+};
 use crate::{Failure, Session};
 
 pub struct Names {
@@ -49,6 +51,27 @@ impl Names {
         };
         let shown = |account: &AccountResponse| visible(&account.email);
         only("account", wanted, &all, &named(&all, wanted, names), shown)
+    }
+
+    /// The account to send from. Without a name it has to be the only one that has mail.
+    pub fn sender(&self, wanted: Option<&str>) -> Result<&AccountResponse, Failure> {
+        if let Some(wanted) = wanted {
+            return self.account(wanted);
+        }
+        let has_mail = |own: &&AccountResponse| own.synced_services.contains(&AccountService::Mail);
+        let all: Vec<_> = self.accounts.iter().filter(has_mail).collect();
+        match all.as_slice() {
+            [one] => Ok(one),
+            [] => Err(Failure::wrong_use(
+                "You have no account to send mail from.".to_owned(),
+            )),
+            _ => {
+                let all = all.iter().map(|own| format!("\n  {}", visible(&own.email)));
+                let all: String = all.collect();
+                let text = format!("Choose the account to send from with --account:{all}");
+                Err(Failure::wrong_use(text))
+            }
+        }
     }
 
     pub fn label(&self, wanted: &str) -> Result<&SidebarLabelRow, Failure> {
