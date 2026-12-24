@@ -940,6 +940,83 @@ describe("remit update — a release whose wrapper will not parse", () => {
 	});
 });
 
+// An update from the app runs the Compose inside the updater, which can't start
+// this stack on an older engine: the update and its rollback both failed, and the
+// server stayed down. The versions are the ones install.sh asks for.
+describe("remit update — a container engine older than the release needs", () => {
+	const requested = "7d3e2f1a-6b5c-4d4e-8f90-112233445566";
+	const asked = (engine) => {
+		const box = sandbox({ scenario: { probe: "ok", migrate_exit: 0, engine } });
+		writeFileSync(
+			join(box.state, "request.json"),
+			JSON.stringify({
+				runId: requested,
+				targetVersion: "v1.5.0",
+				requestedAt: justNow(),
+				requestedBy: "owner@example.test",
+			}),
+		);
+		// The previous release's wrapper knows nothing about engine versions.
+		const previous = join(box.dir, "previous-remit");
+		const source = WRAPPER_SOURCE.replace(
+			/^engine_too_old\(\) \{$/m,
+			"engine_too_old() {\n\treturn 1",
+		);
+		assert.notEqual(source, WRAPPER_SOURCE);
+		writeExecutable(previous, source);
+		const result = spawnSync("sh", [previous, "update"], {
+			env: box.env,
+			encoding: "utf8",
+		});
+		return { box, result };
+	};
+	const typed = (engine) => {
+		const box = sandbox({
+			scenario: { probe: "ok", migrate_exit: 0, engine },
+			operatorShell: true,
+		});
+		return { box, result: box.run(["update"]) };
+	};
+	const assertUntouched = (box) => {
+		assert.equal(box.dotenv("REMIT_TAG"), "v1.0.0");
+		assert.doesNotMatch(box.log(), /^compose (pull|stop|up|down)/m);
+	};
+
+	it("refuses one asked for in the app, and the app gets the reason", () => {
+		const { box, result } = asked("5.7.1");
+		assert.notEqual(result.status, 0);
+		const { run } = box.stateJson();
+		assert.equal(run.runId, requested);
+		assert.equal(run.outcome, "abandoned");
+		assert.match(
+			run.message,
+			/^v1\.5\.0 needs Podman 5\.8\.2 or newer, and this server has 5\.7\.1\. Nothing was changed/,
+		);
+		assertUntouched(box);
+	});
+
+	it("refuses one typed in a shell, and says which version is needed", () => {
+		for (const [engine, needs] of [
+			["24.0.9", "Docker 25.0.0"],
+			["20.10.24+dfsg1", "Docker 25.0.0"],
+			["5.8.1", "Podman 5.8.2"],
+		]) {
+			const { box, result } = typed(engine);
+			assert.notEqual(result.status, 0, engine);
+			assert.ok(result.stdout.includes(`needs ${needs} or newer`), engine);
+			assertUntouched(box);
+		}
+	});
+
+	it("goes on with one that is new enough, or that can't be read", () => {
+		for (const engine of ["25.0.0", "5.8.2", "none"]) {
+			const { box, result } = typed(engine);
+			assert.equal(result.status, 0, `${engine}: ${result.stderr}`);
+			assert.equal(box.dotenv("REMIT_TAG"), "v1.5.0", engine);
+		}
+	});
+});
+
 const RELEASE_ROUTES = `(upstream) {\n\treverse_proxy apisix:9080\n}\n${shippedCaddy("routes.caddy")}`;
 const RELEASE_MODES = Object.fromEntries(
 	CADDY_FILES.filter((name) => name !== "routes.caddy").map((name) => [

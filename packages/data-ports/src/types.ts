@@ -686,7 +686,9 @@ export type PlacementPredicate = {
 
 /**
  * What a winning transition writes. `originalMailboxId` and `originalUid` take
- * `null` to clear, which is how a settle spells a dropped pre-move pair.
+ * `null` to clear, which is how a settle spells a dropped pre-move pair. Why
+ * Remit moved the mail can go in the same write: a job that is cut off after the
+ * move and runs again doesn't find the mail to add it.
  */
 export type PlacementTransitionInput = {
 	status?: MessageItem["status"];
@@ -701,7 +703,10 @@ export type PlacementTransitionInput = {
 	 * between the row and its listing would leave mail that no list shows.
 	 */
 	listedAt?: { mailboxId: string; uid: number };
-};
+} & Pick<
+	UpdateMessageInput,
+	"movedByRemit" | "placementVerdict" | "placementDecidedAt"
+>;
 
 export type CreateMessageFlagInput = Omit<
 	MessageFlagItem,

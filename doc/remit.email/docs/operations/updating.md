@@ -15,7 +15,7 @@ Discovery is the manifest and nothing else. The default `REMIT_UPDATE_MANIFEST_U
 
 An update takes the instance offline while it runs; Caddy stays up and serves 502s. In order:
 
-1. The updater fetches and validates the manifest. It refuses a version at or below the running one, and a manifest naming images from outside its own registry.
+1. The updater fetches and validates the manifest. It refuses a version at or below the running one, and a manifest naming images from outside its own registry. It also stops here, with everything still running, when the server's Docker or Podman is older than the new version needs.
 2. It pulls every image at the target version. A failure here has touched nothing.
 3. It snapshots both databases with `VACUUM INTO` while the old version is still live.
 4. It writes the new tag to `.env` before anything stops. A host that reboots mid-update comes back on binaries that match the migrated database.
