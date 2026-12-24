@@ -112,30 +112,28 @@ export const processAccountExport = async (
 		"Export processing started",
 	);
 
-	// Pieces of the archive's table of contents, stored next to it until its end.
-	const contentsIds: string[] = [];
+	// The archive's table of contents is stored next to it until its end is made.
+	const contentsId = `${archiveId}-contents`;
 	const contents: ContentsStore = {
 		write: async (piece, bytes) => {
-			contentsIds[piece] = `${archiveId}-contents-${piece}`;
 			await storageService.storeExportArchiveStream(
 				accountConfigId,
-				contentsIds[piece],
+				`${contentsId}/${piece}`,
 				Readable.from([bytes]),
 			);
 		},
 		read: (piece) =>
 			storageService.retrieveExportArchiveStream(
 				accountConfigId,
-				contentsIds[piece],
+				`${contentsId}/${piece}`,
 			),
 	};
-	const removeAll = async (archiveIds: readonly string[]): Promise<void> => {
-		for (const id of archiveIds) {
-			await storageService.deleteExportArchive(accountConfigId, id);
-		}
+	const removeContents = (): Promise<void> =>
+		storageService.deletePrefix(`exports/${accountConfigId}/${contentsId}/`);
+	const removeArchive = async (): Promise<void> => {
+		await storageService.deleteExportArchive(accountConfigId, archiveId);
+		await removeContents();
 	};
-	const removeArchive = (): Promise<void> =>
-		removeAll([archiveId, ...contentsIds]);
 
 	const fail = async (
 		error: unknown,
@@ -173,7 +171,7 @@ export const processAccountExport = async (
 				archive,
 			),
 	)
-		.then((key) => removeAll(contentsIds).then(() => key))
+		.then((key) => removeContents().then(() => key))
 		.catch((error) => fail(error, removeArchive));
 
 	// Delete-me sets deletedAt before it queues the erase, so a config that

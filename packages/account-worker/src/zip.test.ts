@@ -9,7 +9,7 @@ describe("zipOf", () => {
 	const pieces: Buffer[] = [];
 	const contents: ContentsStore = {
 		write: async (piece, bytes) => {
-			pieces[piece] = bytes;
+			pieces[piece] = Buffer.from(bytes);
 		},
 		read: async (piece) => Readable.from([pieces[piece]]),
 	};

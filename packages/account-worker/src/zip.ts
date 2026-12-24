@@ -8,6 +8,7 @@ export interface ZipFile {
 
 /** Keeps pieces of the table of contents until the end of the ZIP, by number. */
 export interface ContentsStore {
+	/** `bytes` holds the next piece once this has ended. */
 	write(piece: number, bytes: Buffer): Promise<void>;
 	read(piece: number): Promise<Readable>;
 }
@@ -141,7 +142,9 @@ export async function* zipOf(
 	let count = 0;
 	let pieces = 0;
 	let contentsBytes = 0;
-	let lines: Buffer[] = [];
+	// One buffer for the lines, because a small Buffer that is kept keeps the
+	// whole pool alive that Node cut it from.
+	const lines = Buffer.alloc(CONTENTS_PIECE_BYTES);
 	let linesBytes = 0;
 
 	for await (const { name: path, body } of files) {
@@ -184,23 +187,24 @@ export async function* zipOf(
 			yield trailer;
 
 			const line = contentsLine(name, addedAt, sizes, start);
-			lines.push(line);
-			linesBytes += line.length;
+			if (linesBytes + line.length > lines.length) {
+				await contents.write(pieces, lines.subarray(0, linesBytes));
+				pieces += 1;
+				linesBytes = 0;
+			}
+			linesBytes += line.copy(lines, linesBytes);
 			contentsBytes += line.length;
 			count += 1;
 		} finally {
 			body.destroy();
-		}
-		if (linesBytes >= CONTENTS_PIECE_BYTES) {
-			await contents.write(pieces, Buffer.concat(lines));
-			pieces += 1;
-			lines = [];
-			linesBytes = 0;
 		}
 	}
 
 	for (let piece = 0; piece < pieces; piece += 1) {
 		yield* await contents.read(piece);
 	}
-	yield Buffer.concat([...lines, ending(count, offset, contentsBytes)]);
+	yield Buffer.concat([
+		lines.subarray(0, linesBytes),
+		ending(count, offset, contentsBytes),
+	]);
 }
