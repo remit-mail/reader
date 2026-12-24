@@ -130,6 +130,10 @@ test.describe("Read and star on the mail server", () => {
 			(mail) => mail.every(({ hasStars }) => !hasStars),
 			{ what: "the refused star to go back" },
 		);
+		await expect(
+			article.getByRole("button", { name: "Add star" }),
+			"the star goes back on the screen without a reload",
+		).toBeVisible();
 		await expectSameFolders(api, run);
 		await open(mailboxId, LOCKED_SUBJECT);
 		await expect(
