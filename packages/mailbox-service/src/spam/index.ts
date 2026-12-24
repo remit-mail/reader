@@ -11,6 +11,7 @@ import type {
 	SpamSettingsDeps,
 } from "@remit/data-ports";
 import { SpamJudgeName } from "@remit/domain-enums";
+import type { ProviderList } from "@remit/mail-oauth-service";
 import type { ParsedMail } from "mailparser";
 import type { ClassificationLabelDeps } from "../classification-labels.js";
 import type { FilterDecision } from "../filters/pipeline.js";
@@ -38,6 +39,7 @@ export {
 	classifierMayJunk,
 	type SpamPlacement,
 	spamClearsJunk,
+	spamKindOf,
 	spamPlacementOf,
 } from "./placement.js";
 export { parseRdapRegistration, RdapClient, type RdapFetch } from "./rdap.js";
@@ -80,6 +82,8 @@ export interface SpamConfig extends SpamSettingsDeps {
 	domainRegistration: IDomainRegistrationRepository;
 	rdap: Pick<RdapClient, "lookup">;
 	accountService: Pick<IAccountRepository, "listAllByAccountConfig">;
+	/** Says in which folders of a mail server the check may not put mail. */
+	providers: ProviderList;
 	labelService: ClassificationLabelDeps;
 	messageLabelService: Pick<IMessageLabelRepository, "apply">;
 	logger: RdapLogger;

@@ -5,14 +5,18 @@ import type {
 	MailboxItem,
 	SpamThresholds,
 } from "@remit/data-ports";
+import { composeFolderRoleAppointmentName } from "@remit/data-ports/folder-role";
 import { deriveAddressId } from "@remit/data-ports/id";
 import {
 	AccountSettingName,
+	CanonicalMailboxRole,
 	SpamAction,
 	SpamKind,
 	SpamLabelPlacement,
 	SpamReasonName,
 } from "@remit/domain-enums";
+import type { ProviderList } from "@remit/mail-oauth-service";
+import { googleProvider } from "@remit/provider-google";
 import { BodySyncService } from "./body-sync.js";
 import { PlacementMoveService } from "./placement-move.js";
 import { SyncWarningService } from "./sync-warning.js";
@@ -53,8 +57,9 @@ let world: World;
 
 beforeEach(async () => {
 	const store = await openStore();
-	const account = await seedAccount(store);
+	const account = await seedAccount(store, { imapHost: "imap.gmail.com" });
 	const imap = new FakeImapServer();
+	imap.host = account.imapHost;
 	for (const path of ["INBOX", "Junk"]) imap.addFolder(path);
 	const inbox = await seedMailbox(store, account, "INBOX");
 	const junk = await seedMailbox(store, account, "Junk", {
@@ -79,7 +84,12 @@ afterEach(async () => {
 	await world.store.close();
 });
 
-const bodySync = (thresholds: SpamThresholds): BodySyncService => {
+const gmail: ProviderList = async () => [googleProvider({})];
+
+const bodySync = (
+	thresholds: SpamThresholds,
+	providers: ProviderList,
+): BodySyncService => {
 	const { store } = world;
 	const placementMoveService = new PlacementMoveService({
 		messageService: store.message,
@@ -103,6 +113,7 @@ const bodySync = (thresholds: SpamThresholds): BodySyncService => {
 			domainRegistration: store.domainRegistration,
 			rdap: { lookup: async () => ({ state: "Unpublished" }) },
 			accountService: store.account,
+			providers,
 			accountSetting: store.accountSetting,
 			labelService: store.label,
 			messageLabelService: store.messageLabel,
@@ -120,6 +131,7 @@ const bodySync = (thresholds: SpamThresholds): BodySyncService => {
 const arriveAndSync = async (
 	raw: Buffer,
 	thresholds: SpamThresholds,
+	providers: ProviderList = async () => [],
 ): Promise<string> => {
 	const { store, account, inbox } = world;
 	const uid = world.imap.deliver(inbox.fullPath, raw, {
@@ -127,7 +139,7 @@ const arriveAndSync = async (
 	});
 	await syncFolder(store, account, inbox, world.imap);
 	const { messageId } = await messageAtUid(store, inbox, uid);
-	await bodySync(thresholds).syncBodies(
+	await bodySync(thresholds, providers).syncBodies(
 		[messageId],
 		account.accountId,
 		account.accountConfigId,
@@ -143,6 +155,26 @@ const arriveAndSync = async (
 		{ force: false, concurrency: 1, bytesInFlight: 64 * 1024 * 1024 },
 	);
 	return messageId;
+};
+
+const strangerAddressId = (): string =>
+	deriveAddressId(world.account.accountConfigId, "desk@parcel-notice.example");
+
+const flagStranger = async (flag: "blocked" | "vip"): Promise<void> => {
+	const { store, account } = world;
+	const email = "desk@parcel-notice.example";
+	const addressId = strangerAddressId();
+	await store.address.upsertAddress({
+		addressId,
+		accountConfigId: account.accountConfigId,
+		localPart: "desk",
+		domain: "parcel-notice.example",
+		normalizedEmail: email,
+		normalizedCompound: email,
+	});
+	await store.address.updateAddress(account.accountConfigId, addressId, {
+		flags: { [flag]: { value: true, setAt: 1 } },
+	});
 };
 
 const labelNames = async (messageId: string): Promise<string[]> => {
@@ -225,20 +257,7 @@ describe("body sync with a spam service", () => {
 	});
 
 	it("sends a reported sender to Junk with the Spam label and no check", async () => {
-		const { store, account } = world;
-		const email = "desk@parcel-notice.example";
-		const addressId = deriveAddressId(account.accountConfigId, email);
-		await store.address.upsertAddress({
-			addressId,
-			accountConfigId: account.accountConfigId,
-			localPart: "desk",
-			domain: "parcel-notice.example",
-			normalizedEmail: email,
-			normalizedCompound: email,
-		});
-		await store.address.updateAddress(account.accountConfigId, addressId, {
-			flags: { blocked: { value: true, setAt: 1 } },
-		});
+		await flagStranger("blocked");
 
 		const messageId = await arriveAndSync(STRANGER, JUNK_FROM_A_SCORE_OF_005);
 
@@ -253,20 +272,7 @@ describe("body sync with a spam service", () => {
 	});
 
 	it("screens a VIP sender out without asking the spam service", async () => {
-		const { store, account } = world;
-		const email = "desk@parcel-notice.example";
-		const addressId = deriveAddressId(account.accountConfigId, email);
-		await store.address.upsertAddress({
-			addressId,
-			accountConfigId: account.accountConfigId,
-			localPart: "desk",
-			domain: "parcel-notice.example",
-			normalizedEmail: email,
-			normalizedCompound: email,
-		});
-		await store.address.updateAddress(account.accountConfigId, addressId, {
-			flags: { vip: { value: true, setAt: 1 } },
-		});
+		await flagStranger("vip");
 
 		const messageId = await arriveAndSync(STRANGER, JUNK_FROM_A_SCORE_OF_005);
 
@@ -274,5 +280,50 @@ describe("body sync with a spam service", () => {
 			state: "ScreenedOut",
 			screen: { rule: "Vip" },
 		});
+	});
+});
+
+describe("body sync where the mail server empties Junk", () => {
+	it("labels a Junk verdict in place, and the sender earns no trust with it", async () => {
+		const messageId = await arriveAndSync(
+			STRANGER,
+			JUNK_FROM_A_SCORE_OF_005,
+			gmail,
+		);
+
+		const { store, account, inbox, queue } = world;
+		const row = await store.message.get(messageId);
+		assert.equal(row.mailboxId, inbox.mailboxId);
+		assert.equal(row.movedByRemit, false);
+		assert.equal(row.placementVerdict?.dryRun, true);
+		assert.deepEqual(queue.sent, []);
+		assert.deepEqual(await labelNames(messageId), ["Spam"]);
+		const [sender] = await store.address.getAddress(account.accountConfigId, [
+			strangerAddressId(),
+		]);
+		assert.equal(sender?.inboundCount ?? 0, 0);
+	});
+
+	it("moves to a folder of the person's own that they appointed as Junk", async () => {
+		const { store, account } = world;
+		const own = await seedMailbox(store, account, "Suspicious");
+		await store.accountSetting.upsert({
+			accountConfigId: account.accountConfigId,
+			name: composeFolderRoleAppointmentName(
+				account.accountId,
+				CanonicalMailboxRole.Junk,
+			),
+			value: { kind: "String", value: own.mailboxId },
+		});
+
+		const messageId = await arriveAndSync(
+			STRANGER,
+			JUNK_FROM_A_SCORE_OF_005,
+			gmail,
+		);
+
+		const row = await store.message.get(messageId);
+		assert.equal(row.mailboxId, own.mailboxId);
+		assert.deepEqual(await labelNames(messageId), ["Spam"]);
 	});
 });

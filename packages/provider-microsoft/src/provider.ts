@@ -1,4 +1,3 @@
-import { CanonicalMailboxRole } from "@remit/domain-enums";
 import {
 	type AccessToken,
 	type AccountServiceName,
@@ -138,17 +137,18 @@ export const microsoftProvider = ({
 				refresh,
 				sameMailbox: (a, b) => a.toLowerCase() === b.toLowerCase(),
 			},
+			mailServer: {
+				imapHosts: [IMAP_SERVER.host, "imap-mail.outlook.com"],
+				// Outlook.com empties Junk after 30 days as well, and the spam check goes
+				// on moving mail there.
+				spamCheckKeepsOutOf: [],
+			},
 			mail: {
 				imap: overrides.imapServer ?? IMAP_SERVER,
 				smtp: overrides.smtpServer ?? SMTP_SERVER,
-				imapHosts: [IMAP_SERVER.host, "imap-mail.outlook.com"],
 				// Exchange files one too, unless an admin turned that off for the
 				// mailbox. Without remit's own copy such a mail would be in no folder.
 				savesSentCopy: false,
-				emptiedByServer: [
-					CanonicalMailboxRole.Junk,
-					CanonicalMailboxRole.Trash,
-				],
 			},
 		},
 	};

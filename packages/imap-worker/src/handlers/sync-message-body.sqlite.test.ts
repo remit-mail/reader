@@ -1,7 +1,12 @@
 import assert from "node:assert/strict";
 import { after, before, describe, it } from "node:test";
-import { filterRuleFromClauses, type MailboxItem } from "@remit/data-ports";
 import {
+	filterRuleFromClauses,
+	type MailboxItem,
+	type UpdateAccountInput,
+} from "@remit/data-ports";
+import {
+	AccountAuthType,
 	FilterClauseField,
 	FilterMatchOperator,
 	FilterScope,
@@ -10,6 +15,7 @@ import {
 	MessageStatus,
 } from "@remit/domain-enums";
 import {
+	encryptRefreshToken,
 	type IImapConnection,
 	isMessageBodySyncBroken,
 } from "@remit/mailbox-service";
@@ -322,6 +328,92 @@ describe("a body batch that has gone stale", () => {
 
 		assert.equal(w.imap.connections, 0);
 	});
+});
+
+describe("the next mail of a sender the person reported", () => {
+	const reportAndReceive = async (
+		imapHost: string,
+		signIn: Pick<UpdateAccountInput, "authType" | "provider">,
+	) => {
+		const w = await store.world(undefined, { imapHost });
+		const inbox = await w.folder("INBOX");
+		const junk = await w.folder("Spam", { specialUse: "Junk" });
+		const reported = await w.message(inbox);
+		await w.client.spamReport.reportSpam({
+			accountConfigId: w.account.accountConfigId,
+			accountId: w.account.accountId,
+			messageId: reported.messageId,
+			setBy: "user-1",
+		});
+		const next = await w.message(inbox);
+		await w.client.account.update(w.account.accountId, {
+			...signIn,
+			oauthRefreshTokenHash: await encryptRefreshToken(
+				"refresh-token",
+				w.client.secrets,
+			),
+		});
+		await syncMessageBody(
+			batchOf(w, inbox, [next]),
+			w.ctx({
+				oauth: {
+					getAccessToken: async () => ({
+						accessToken: "access-token",
+						expiresAt: Math.floor(Date.now() / 1000) + 3600,
+						grantedScopes: [],
+					}),
+				},
+			}),
+			1,
+		);
+		const labels = await w.client.messageLabel.listByMessageId(next.messageId);
+		return {
+			inbox: inbox.mailboxId,
+			junk: junk.mailboxId,
+			reported: (await w.row(reported.messageId))?.mailboxId,
+			next: (await w.row(next.messageId))?.mailboxId,
+			labels: await Promise.all(
+				labels.map(
+					async ({ labelId }) =>
+						(await w.client.label.get(w.account.accountConfigId, labelId)).name,
+				),
+			),
+		};
+	};
+
+	for (const [name, imapHost, signIn] of [
+		[
+			"a Google sign-in",
+			"imap.gmail.com",
+			{ authType: AccountAuthType.Oauth, provider: "google" },
+		],
+		["an app password at Gmail", "imap.gmail.com", {}],
+		["an app password at Gmail's older name", "IMAP.googlemail.com", {}],
+	] as const) {
+		it(`stays where it is with the Spam label, with ${name}`, async () => {
+			const at = await reportAndReceive(imapHost, signIn);
+
+			assert.equal(at.reported, at.junk);
+			assert.equal(at.next, at.inbox);
+			assert.deepEqual(at.labels, ["Spam"]);
+		});
+	}
+
+	for (const [name, imapHost, signIn] of [
+		[
+			"a Microsoft sign-in",
+			"outlook.office365.com",
+			{ authType: AccountAuthType.OauthMicrosoft },
+		],
+		["another mail server", "imap.example.com", {}],
+	] as const) {
+		it(`moves to Junk as before, with ${name}`, async () => {
+			const at = await reportAndReceive(imapHost, signIn);
+
+			assert.equal(at.reported, at.junk);
+			assert.equal(at.next, at.junk);
+		});
+	}
 });
 
 /** The last attempt, with `meanwhile` between the read of its rows and its FETCH. */

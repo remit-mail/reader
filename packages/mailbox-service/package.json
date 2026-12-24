@@ -66,7 +66,8 @@
     "test": "npm run test:typecheck && npm run test:run"
   },
   "devDependencies": {
-    "@remit/drizzle-service": "*"
+    "@remit/drizzle-service": "*",
+    "@remit/provider-google": "*"
   },
   "dependencies": {
     "htmlparser2": "10.1.0",

@@ -1,4 +1,8 @@
-import type { AccountProvider, AccountServiceName } from "./provider.js";
+import type {
+	AccountProvider,
+	AccountServiceName,
+	FolderRole,
+} from "./provider.js";
 import { RefreshTokenError } from "./types.js";
 
 /** The client an operator registered at a provider. */
@@ -48,4 +52,16 @@ export const providerByKey = async (
 	);
 	if (!listed) throw new Error(`This host lists no provider "${key}"`);
 	return listed;
+};
+
+/** Where the spam check may not put mail of an account on this IMAP server. */
+export const foldersSpamCheckKeepsOutOf = async (
+	providers: ProviderList,
+	imapHost: string,
+): Promise<readonly FolderRole[]> => {
+	const host = imapHost.trim().toLowerCase();
+	const server = (await providers())
+		.map(({ provider }) => provider.mailServer)
+		.find((known) => known?.imapHosts.includes(host));
+	return server?.spamCheckKeepsOutOf ?? [];
 };
