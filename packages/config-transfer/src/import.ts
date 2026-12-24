@@ -33,7 +33,7 @@ import {
 	signInProviderOf,
 } from "@remit/data-ports/account-sign-in";
 import type { CanonicalMailboxRoleValue } from "@remit/data-ports/folder-role";
-import { deriveAddressId } from "@remit/data-ports/id";
+import { deriveAddressId, deriveNextAccountId } from "@remit/data-ports/id";
 import {
 	AccountAuthType,
 	AccountService,
@@ -112,6 +112,8 @@ const rejected = (
 
 interface ExistingConfig {
 	accounts: AccountItem[];
+	/** Accounts a person removed that the server has yet to clear. */
+	removedIds: Set<string>;
 	labels: LabelItem[];
 	filters: FilterItem[];
 	flaggedAddresses: number;
@@ -167,11 +169,44 @@ const readExisting = async (
 
 	return {
 		accounts: live,
+		removedIds: new Set(
+			accounts
+				.filter((account) => account.deletedAt !== undefined)
+				.map((account) => account.accountId),
+		),
 		labels,
 		filters,
 		flaggedAddresses,
 		addressEmails,
 		mailboxPaths,
+	};
+};
+
+/**
+ * The file with a new id for each account whose id a removed one still holds.
+ * The clearing goes by that id, so it never reaches what this import writes. The
+ * import record keeps the new id too: an inactive account without its id in a
+ * record is taken for one that was half removed.
+ */
+const withFreeAccountIds = (
+	document: ReaderConfigDocument,
+	{ removedIds }: ExistingConfig,
+): ReaderConfigDocument => {
+	const freeId = (accountId: string): string =>
+		removedIds.has(accountId)
+			? freeId(deriveNextAccountId(accountId))
+			: accountId;
+	const rebind = <T extends { accountId: string }>(entry: T): T => ({
+		...entry,
+		accountId: freeId(entry.accountId),
+	});
+	return {
+		...document,
+		accounts: document.accounts.map(rebind),
+		filters: document.filters.map((filter) => ({
+			...filter,
+			actionFolder: filter.actionFolder && rebind(filter.actionFolder),
+		})),
 	};
 };
 
@@ -1304,9 +1339,9 @@ export const importConfig = async (
 	deps: ConfigImportDeps,
 	input: ImportConfigInput,
 ): Promise<ConfigImportOutcome> => {
-	let document: ReaderConfigDocument;
+	let file: ReaderConfigDocument;
 	try {
-		document = readConfigDocument(input.document);
+		file = readConfigDocument(input.document);
 	} catch (error) {
 		if (!(error instanceof ConfigReadError)) throw error;
 		return rejected(claimedVersion(input.document), [
@@ -1338,6 +1373,7 @@ export const importConfig = async (
 		};
 	}
 
+	const document = withFreeAccountIds(file, existing);
 	const errors = validateDocument(document, existing);
 	if (errors.length > 0) return rejected(document.schemaVersion, errors);
 
