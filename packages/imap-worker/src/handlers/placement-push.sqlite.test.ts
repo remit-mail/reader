@@ -503,4 +503,18 @@ describe("a placement move push", () => {
 		assert.ok(await a.w.client.placementMove.find(a.message.messageId));
 		assert.deepEqual(a.w.imap.uids("INBOX"), [a.message.uid]);
 	});
+
+	it("ends without connecting when the mail was removed before its push", async () => {
+		const a = await arrange();
+		const event = await moveToJunk(a);
+		await a.w.client.message.delete(a.message.messageId);
+
+		await pushMove(a, event);
+
+		assert.equal(a.w.imap.connections, 0);
+		assert.equal(
+			await a.w.client.placementMove.find(a.message.messageId),
+			null,
+		);
+	});
 });
