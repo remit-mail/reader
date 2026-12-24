@@ -36,6 +36,7 @@ import {
 	groupAccountOverrides,
 	groupMailboxOverrides,
 } from "./account-overrides.js";
+import { toBoolean } from "./query-boolean.js";
 
 const DEFAULT_UNIFIED_THREADS_PAGE_SIZE = 50;
 const MAILBOX_LIST_CONCURRENCY = 5;
@@ -715,25 +716,6 @@ export const executeUnifiedThreadListing = async (
 const toArray = <T>(value: T | T[] | undefined): T[] | undefined => {
 	if (value === undefined) return undefined;
 	return Array.isArray(value) ? value : [value];
-};
-
-/**
- * A query-string boolean, as three states.
- *
- * Query strings carry text; openapi-backend coerces where the schema says
- * boolean and leaves the raw string where it cannot, so both forms are read.
- * Anything else — absent, or a value that is neither — is `undefined`, and
- * every caller below decides what that means for its own parameter. Folding
- * "not stated" into `false` would turn an absent `unread` into "only read
- * mail": a filter nobody asked for, and the opposite of the one they might
- * have meant.
- */
-const toBoolean = (
-	value: boolean | string | undefined,
-): boolean | undefined => {
-	if (value === true || value === "true") return true;
-	if (value === false || value === "false") return false;
-	return undefined;
 };
 
 export const UnifiedThreadOperations: Record<

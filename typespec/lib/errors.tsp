@@ -176,7 +176,7 @@ model MailboxNotSettled {
 @doc("""
   The same flat 409 body, for a message whose folder and uid do not name the same message.
   
-  `code: "message_placement_unsettled"` — the message is mid-move, so its row names the destination folder while its uid still belongs to the source; acting on that pair would hit whatever the destination holds at that uid. `details` carries `accountId`, `messageId` and `reason`, one of: `in_flight` (the move is still running, and the same request succeeds once it confirms) or `unverified` (the move gave up without confirming, so where the message sits is unknown until the folder is resynced).
+  `code: "message_placement_unsettled"` — the message is mid-move, so its row names the destination folder while its uid still belongs to the source; acting on that pair would hit whatever the destination holds at that uid. `details` carries `accountId`, `messageId` and `reason`, which is `in_flight`: the move is still running, and the same request succeeds once it confirms.
   """)
 model MessagePlacementConflict {
   @statusCode statusCode: 409;

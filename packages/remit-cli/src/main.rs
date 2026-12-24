@@ -1,14 +1,18 @@
 //! The remit command line. What it asks the server comes from the contract. Written here are
-//! signing in and out, finding and reading mail, and the question before something is erased.
+//! signing in and out, finding, reading and moving mail, saving a copy of all of it, and the
+//! question before something is erased.
 
 #[path = "../../../build/rust-client/mod.rs"]
 mod api;
+mod export;
 mod files;
+mod last;
 mod mail;
 mod names;
 mod numbers;
 mod oauth;
 mod store;
+mod tidy;
 
 use api::cli::Effect;
 use api::client::{GetConfig, GetMailbox};
@@ -101,6 +105,7 @@ fn command() -> Command {
         .arg_required_else_help(true)
         .subcommands(own_commands())
         .subcommands(mail::commands())
+        .subcommands(tidy::commands())
         .subcommands(api::cli::subcommands())
         // Only the app makes and mails something in one request. The server refuses these.
         .mut_subcommand("drafts", |drafts| {
@@ -109,7 +114,8 @@ fn command() -> Command {
         .mut_subcommand("events", |events| {
             events.mut_subcommand("create", |create| create.mut_arg("attendees", hide))
         });
-    mail::add_to_attachments(command)
+    let command = mail::add_to_attachments(command);
+    export::add_to_generated(tidy::add_to_generated(command))
 }
 
 fn own_commands() -> [Command; 4] {
@@ -162,7 +168,13 @@ fn run(matches: &ArgMatches) -> Result<(), Failure> {
         Some(("completion", arguments)) => completion(arguments),
         Some((name, arguments)) => {
             let session = session()?.ok_or_else(not_signed_in)?;
-            wait(mail::run(&session, name, arguments))
+            match name {
+                "export" => wait(export::run(&session, arguments)),
+                "move" | "trash" | "erase" | "undo" | "labels" => {
+                    wait(tidy::run(&session, name, arguments))
+                }
+                _ => wait(mail::run(&session, name, arguments)),
+            }
         }
         None => unreachable!("clap asks for a command"),
     }
@@ -503,12 +515,20 @@ mod tests {
         for own in super::own_commands()
             .into_iter()
             .chain(super::mail::commands())
+            .chain(super::tidy::commands())
         {
             let generated = super::api::cli::subcommands();
             let mut names = generated.iter().map(clap::Command::get_name);
             assert!(names.all(|name| name != own.get_name()), "{own}");
         }
         let mut names = super::api::commands::COMMANDS.iter().map(|own| own.name);
-        assert!(names.all(|name| name != ["attachments", "save"]));
+        let inner: [&[_]; 5] = [
+            &["attachments", "save"],
+            &["trash"],
+            &["trash", "empty"],
+            &["labels", "delete"],
+            &["export"],
+        ];
+        assert!(names.all(|name| !inner.contains(&name)));
     }
 }
