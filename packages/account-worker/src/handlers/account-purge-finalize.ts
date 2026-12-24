@@ -74,34 +74,36 @@ const deletePurgedMail = async (
 	const { capabilities, services } = deps;
 	await readRemovedAccount(accountId, deps);
 
-	const subtrees = await sideBySide(items, async (item) => {
-		const { threadMessageId, messageId } = item;
-		const entities: CascadeEntity[] = [];
-		if (threadMessageId !== undefined) {
-			entities.push({
-				entityType: "ThreadMessage",
-				key: { accountConfigId, threadMessageId },
-			});
-		}
-		try {
-			const messageData = await services.messageService.describe(messageId);
-			entities.push({
-				entityType: "Message",
-				key: { accountConfigId, messageId },
-			});
-			collectMessageChildEntities(entities, messageData);
-		} catch (error) {
-			if ((error as { name?: string })?.name === "NotFoundError") {
-				log.info(
-					{ accountConfigId, accountId, messageId },
-					"Message subtree already gone — deleting manifest row only",
-				);
-				return entities;
+	const subtrees = await sideBySide(
+		items,
+		async ({ threadMessageId, messageId }) => {
+			const entities: CascadeEntity[] = [];
+			if (threadMessageId !== undefined) {
+				entities.push({
+					entityType: "ThreadMessage",
+					key: { accountConfigId, threadMessageId },
+				});
 			}
-			throw error;
-		}
-		return entities;
-	});
+			try {
+				const messageData = await services.messageService.describe(messageId);
+				entities.push({
+					entityType: "Message",
+					key: { accountConfigId, messageId },
+				});
+				collectMessageChildEntities(entities, messageData);
+			} catch (error) {
+				if ((error as { name?: string })?.name === "NotFoundError") {
+					log.info(
+						{ accountConfigId, accountId, messageId },
+						"Message subtree already gone — deleting manifest row only",
+					);
+					return entities;
+				}
+				throw error;
+			}
+			return entities;
+		},
+	);
 
 	await capabilities.cascadeDelete(subtrees.flat(), log);
 	log.info(
