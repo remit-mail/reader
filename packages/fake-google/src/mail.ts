@@ -73,13 +73,14 @@ export class Mail {
 		});
 	}
 
-	/** The person whose token this is, when it lets them in here. */
-	#login(server: keyof MailServers, sasl = ""): string | undefined {
+	#takesNoLogin(server: keyof MailServers): boolean {
 		const refused = this.refusals.indexOf(server);
-		if (refused >= 0) {
-			this.refusals.splice(refused, 1);
-			return undefined;
-		}
+		if (refused >= 0) this.refusals.splice(refused, 1);
+		return refused >= 0;
+	}
+
+	/** The person whose token this is, when it lets them in here. */
+	#login(sasl = ""): string | undefined {
 		const [user, authorization] = Buffer.from(sasl, "base64")
 			.toString()
 			.split("\x01")
@@ -96,6 +97,7 @@ export class Mail {
 	async #imap(socket: Socket): Promise<void> {
 		const say = (line: string) => socket.write(`${line}\r\n`, BYTES);
 		const lines = linesOf(socket);
+		const takesNoLogin = this.#takesNoLogin("imap");
 		let account: string | undefined;
 		say("* OK Gimap ready");
 		for await (const line of lines) {
@@ -107,7 +109,7 @@ export class Mail {
 				say("* CAPABILITY IMAP4rev1 SASL-IR AUTH=XOAUTH2 SPECIAL-USE");
 				done();
 			} else if (command === "AUTHENTICATE") {
-				account = this.#login("imap", rest.split(" ")[1]);
+				if (!takesNoLogin) account = this.#login(rest.split(" ")[1]);
 				if (account === undefined) {
 					say(`+ ${REFUSED}`);
 					await lines.next();
@@ -154,6 +156,7 @@ export class Mail {
 	async #smtp(socket: Socket): Promise<void> {
 		const say = (line: string) => socket.write(`${line}\r\n`, BYTES);
 		const lines = linesOf(socket);
+		const takesNoLogin = this.#takesNoLogin("smtp");
 		let account: string | undefined;
 		let to: string[] = [];
 		say("220 smtp.gmail.com ESMTP");
@@ -165,7 +168,7 @@ export class Mail {
 				say("250-AUTH XOAUTH2");
 				say("250 SMTPUTF8");
 			} else if (command === "AUTH") {
-				account = this.#login("smtp", line.split(" ")[2]);
+				if (!takesNoLogin) account = this.#login(line.split(" ")[2]);
 				if (account === undefined) {
 					say(`334 ${REFUSED}`);
 					await lines.next();

@@ -1,8 +1,10 @@
 # A stand-in for Google
 
-Tests of the Google sign-in and calendar run against this server. It speaks the
-HTTP of Google's sign-in and of the Calendar API, keeps everything in memory,
-and does what a test asks of it. It never calls the real Google.
+Tests of the Google sign-in, calendar and mail run against this server. It speaks
+the HTTP of Google's sign-in and of the Calendar API, and enough IMAP and SMTP to
+sign in, to send a mail and to find its copy in Sent. It keeps everything in
+memory, and does what a test asks of it. It never calls the real Google, and a
+mail goes nowhere.
 
 ## Start it
 
@@ -45,6 +47,7 @@ Point the code under test at these addresses:
 | `https://accounts.google.com/o/oauth2/v2/auth` | `<origin>/o/oauth2/v2/auth` |
 | `https://oauth2.googleapis.com/token` | `<origin>/token` |
 | `https://www.googleapis.com/calendar/v3` | `<origin>/calendar/v3` |
+| `imap.gmail.com:993`, `smtp.gmail.com:465` | what `mailServers()` answers, without TLS |
 
 The sign-in page answers at once with a redirect, so a browser passes through it
 as well. The person agrees to everything unless `nextSignIn` says otherwise.
@@ -109,6 +112,12 @@ one of them proves nothing about Google, so check them with a real account.
 - The organiser hears of an answer and of a guest who deletes the event, and of
   nothing else.
 - An address that is an account here has Google Calendar. Every other one hasn't.
+
+**Mail**
+
+- Gmail files its copy in Sent at once. It puts headers in front, and leaves the
+  headers and the text that it got as they are.
+- Gmail answers a login without the permission as it answers a wrong token.
 
 **Reports of changes**
 

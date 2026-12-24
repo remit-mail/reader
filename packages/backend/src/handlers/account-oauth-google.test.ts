@@ -1,7 +1,7 @@
 /** Connecting a Google account over the real routes, against the stand-in for Google. */
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
-import { after, before, beforeEach, describe, it } from "node:test";
+import { after, before, beforeEach, describe, it, mock } from "node:test";
 import type {
 	AccountResponse,
 	ConfigDescriptionResponse,
@@ -22,6 +22,7 @@ import {
 	ConnectionState,
 } from "@remit/domain-enums";
 import {
+	type MailServers,
 	type RunningFakeGoogle,
 	type SignInAnswer,
 	startFakeGoogle,
@@ -39,6 +40,7 @@ import { cookieOfStart } from "./sign-in-cookie-fixture.js";
 const WEB_ORIGIN = "https://mail.example.com";
 const CALLBACK = "/accounts/oauth/google/callback";
 const EVENTS = "https://www.googleapis.com/auth/calendar.events";
+const MAIL = "https://mail.google.com/";
 const { Mail, Calendar } = AccountService;
 
 let google: RunningFakeGoogle;
@@ -47,6 +49,9 @@ let cleanup: () => void;
 let handler: ReturnType<typeof telemetryHandler>;
 let sub: string;
 let calendarJobs: RecordingQueue;
+let gmail: MailServers;
+/** The accounts whose mails that wait for a password were ordered. */
+let ordered: string[];
 
 const request = async (
 	httpMethod: string,
@@ -136,10 +141,20 @@ const appPasswordInput = (email: string) => ({
 	smtpHost: "smtp.example.com",
 });
 
-const addAppPassword = (email: string) =>
+const addAppPassword = (email: string, more: object = {}) =>
 	answered<AccountResponse>(
-		request("POST", "/accounts", appPasswordInput(email)),
+		request("POST", "/accounts", { ...appPasswordInput(email), ...more }),
 	);
+
+const addGmailPassword = (email: string, more: object = {}) =>
+	addAppPassword(email, {
+		imapHost: gmail.imap.host,
+		imapPort: gmail.imap.port,
+		imapTls: false,
+		smtpHost: gmail.smtp.host,
+		smtpPort: gmail.smtp.port,
+		...more,
+	});
 
 /** A person at Google with an address that no other test uses. */
 const person = async (email = `ada-${randomUUID()}@example.com`) => {
@@ -173,6 +188,7 @@ before(async () => {
 	process.env.AWS_ACCESS_KEY_ID = "test";
 	process.env.AWS_SECRET_ACCESS_KEY = "test";
 	google = await startFakeGoogle();
+	gmail = await google.mailServers();
 	const providers = [
 		googleProvider({
 			client: {
@@ -184,6 +200,8 @@ before(async () => {
 			overrides: {
 				authorizationEndpoint: `${google.origin}/o/oauth2/v2/auth`,
 				tokenEndpoint: `${google.origin}/token`,
+				imapServer: gmail.imap,
+				smtpServer: gmail.smtp,
 			},
 		}),
 		microsoftProvider({}),
@@ -192,6 +210,13 @@ before(async () => {
 		async () => providers,
 	));
 	calendarJobs = recordingQueue();
+	mock.method(
+		client.outboxQueue,
+		"sendWaitingForPassword",
+		async (accountId: string) => {
+			ordered.push(accountId);
+		},
+	);
 	client = {
 		...client,
 		queues: { ...client.queues, calendar: calendarJobs },
@@ -208,6 +233,7 @@ before(async () => {
 beforeEach(() => {
 	sub = randomUUID();
 	calendarJobs.sent.length = 0;
+	ordered = [];
 });
 
 after(async () => {
@@ -221,22 +247,13 @@ describe("the providers in the config", () => {
 		const { signInProviders } = await config();
 
 		assert.deepEqual(signInProviders, [
-			{ key: "google", name: "Google", services: [Calendar] },
+			{ key: "google", name: "Google", services: [Mail, Calendar] },
 		]);
-	});
-
-	it("start nothing that they can't bring", async () => {
-		const response = await request("POST", "/accounts/oauth/google/start", {
-			services: [Mail],
-		});
-
-		assert.equal(response.statusCode, 400);
-		assert.equal(JSON.parse(response.body).code, "service_not_offered");
 	});
 });
 
 describe("a person who signs in with Google", () => {
-	it("gets an account with a calendar and without mail servers", async () => {
+	it("gets an account with only a calendar", async () => {
 		const { email, id } = await person();
 
 		const back = await signIn({ email });
@@ -248,18 +265,8 @@ describe("a person who signs in with Google", () => {
 		});
 		assert.equal(account.authType, AccountAuthType.Oauth);
 		assert.equal(account.providerAccountId, id);
-		assert.equal(account.imapHost, "");
-		assert.equal(account.smtpEnabled, false);
 		assert.deepEqual(account.syncedServices, [Calendar]);
-		const tested = await request("POST", "/accounts/test-connection", {
-			accountId: account.accountId,
-			username: email,
-			imapHost: "imap.example.com",
-			imapPort: 993,
-			imapTls: true,
-			imapStartTls: false,
-		});
-		assert.equal(tested.statusCode, 400, tested.body);
+		assert.deepEqual(ordered, []);
 		assert.deepEqual((await config()).accounts[0].signIn, {
 			provider: "google",
 			name: "Google",
@@ -365,6 +372,67 @@ describe("a person who signs in with Google", () => {
 			missingServices: Calendar,
 		});
 		assert.deepEqual(await onlyAccount(), before);
+	});
+
+	it("gets their mail and calendar, at Google's own servers", async () => {
+		const { email } = await person();
+
+		const back = await signIn({ services: [Mail, Calendar], email });
+
+		const account = await onlyAccount();
+		assert.deepEqual(back, {
+			provider: "google",
+			connected: account.accountId,
+		});
+		assert.deepEqual(account.syncedServices, [Mail, Calendar]);
+		assert.equal(account.username, email);
+		assert.equal(account.imapPort, gmail.imap.port);
+		assert.equal(account.smtpPort, gmail.smtp.port);
+		assert.equal(account.smtpEnabled, true);
+	});
+
+	it("turns on only what they ticked, and hears what is missing", async () => {
+		const { email } = await person();
+		const both = { services: [Mail, Calendar], email };
+
+		const calendar = await signIn(both, { untick: [MAIL] });
+
+		const { accountId, syncedServices } = await onlyAccount();
+		assert.deepEqual(calendar, {
+			provider: "google",
+			connected: accountId,
+			missingServices: Mail,
+		});
+		assert.deepEqual(syncedServices, [Calendar]);
+
+		assert.equal((await signIn(both)).connected, accountId);
+		assert.deepEqual((await onlyAccount()).syncedServices, [Mail, Calendar]);
+	});
+
+	it("gets nothing when they ticked nothing", async () => {
+		const { email } = await person();
+
+		const back = await signIn({ email }, { untick: [EVENTS] });
+
+		assert.equal(back.oauthError, "scope_not_granted");
+		assert.deepEqual(await accounts(), []);
+	});
+
+	it("gets mail on an account from before Google had mail here", async () => {
+		const { email } = await person();
+		await signIn({ email });
+		const { accountId } = await onlyAccount();
+		await client.account.update(accountId, {
+			imapHost: "",
+			smtpHost: "",
+			smtpEnabled: false,
+		});
+
+		await signIn({ services: [Mail], accountId });
+
+		const account = await onlyAccount();
+		assert.equal(account.imapPort, gmail.imap.port);
+		assert.equal(account.smtpEnabled, true);
 	});
 
 	it("can't come back with the state of another provider", async () => {
@@ -514,7 +582,10 @@ describe("an account with an app password", () => {
 		const again = await request("POST", "/accounts", appPasswordInput(email));
 
 		assert.equal(again.statusCode, 409);
-		assert.equal((await client.account.get(connected)).imapHost, "");
+		assert.equal(
+			(await client.account.get(connected)).authType,
+			AccountAuthType.Oauth,
+		);
 	});
 
 	it("has only the outgoing server that the person entered", async () => {
@@ -575,6 +646,120 @@ describe("an account with an app password", () => {
 		const account = await onlyAccount();
 		assert.equal(account.imapHost, `imap.${server}`);
 		assert.equal(account.smtpHost, `smtp.${server}`);
+	});
+});
+
+describe("a Gmail account with an app password", () => {
+	it("moves to the sign-in on the same row", async () => {
+		const name = `ada.${randomUUID()}`;
+		const address = `${name.replace(".", "")}@gmail.com`;
+		await person(address);
+		const { accountId } = await addGmailPassword("alias@example.com", {
+			username: name,
+			smtpUsername: `${name}@googlemail.com`,
+			smtpPassword: "app-password",
+		});
+		const before = await onlyAccount();
+		assert.ok(before.passwordHash && before.smtpPasswordHash);
+
+		const back = await signIn({ services: [Mail] }, { account: address });
+
+		const account = await onlyAccount();
+		assert.deepEqual(back, { provider: "google", connected: accountId });
+		assert.equal(account.accountId, accountId);
+		assert.equal(account.authType, AccountAuthType.Oauth);
+		assert.equal(account.email, "alias@example.com");
+		assert.equal(account.username, address);
+		assert.equal(account.smtpUsername, "");
+		assert.equal(account.passwordHash, undefined);
+		assert.equal(account.smtpPasswordHash, undefined);
+		assert.ok(account.oauthRefreshTokenHash);
+		assert.deepEqual(account.syncedServices, [Mail]);
+		assert.equal(account.connectionState, ConnectionState.NotAuthenticated);
+		assert.deepEqual(ordered, [accountId]);
+	});
+
+	it("takes the calendar along, and moves for the picked account", async () => {
+		const { email } = await person();
+		const { accountId } = await addGmailPassword(email);
+		await signIn({ accountId });
+
+		const back = await signIn({ services: [Mail], accountId });
+
+		assert.equal(back.connected, accountId);
+		const account = await onlyAccount();
+		assert.equal(account.authType, AccountAuthType.Oauth);
+		assert.equal(account.passwordHash, undefined);
+		assert.deepEqual(account.syncedServices, [Mail, Calendar]);
+	});
+
+	for (const server of ["imap", "smtp"] as const) {
+		it(`stays as it is when the ${server} server refuses the sign-in`, async () => {
+			const { email } = await person();
+			await addGmailPassword(email);
+			const before = await onlyAccount();
+			await google.refuseNextLogin(server);
+
+			const back = await signIn({ services: [Mail, Calendar], email });
+
+			assert.deepEqual(back, {
+				provider: "google",
+				oauthError: "mail_login_failed",
+			});
+			assert.deepEqual(await onlyAccount(), before);
+			assert.deepEqual(ordered, []);
+		});
+	}
+
+	it("keeps its password when only the calendar was ticked", async () => {
+		const { email } = await person();
+		await addGmailPassword(email);
+		const { passwordHash } = await onlyAccount();
+
+		const back = await signIn(
+			{ services: [Mail, Calendar], email },
+			{ untick: [MAIL] },
+		);
+
+		const account = await onlyAccount();
+		assert.equal(back.missingServices, Mail);
+		assert.equal(account.authType, AccountAuthType.Password);
+		assert.equal(account.passwordHash, passwordHash);
+		assert.deepEqual(account.syncedServices, [Mail, Calendar]);
+	});
+
+	it("is one account after two callbacks at once", async () => {
+		const { email } = await person();
+		const { accountId } = await addGmailPassword(email);
+		const start = { services: [Mail], email };
+		const [first, second] = [await consent(start), await consent(start)];
+
+		readAccountsAtOnce();
+		const backs = await Promise.all([comeBack(first), comeBack(second)]);
+
+		assert.equal((await onlyAccount()).accountId, accountId);
+		assert.deepEqual(
+			backs.map(({ connected }) => connected),
+			[accountId, accountId],
+		);
+	});
+
+	it("isn't read a second time by an account that has the calendar", async () => {
+		const { email } = await person();
+		await signIn({ email });
+		const { accountId } = await onlyAccount();
+		const { username } = await onlyAccount();
+		await addGmailPassword(`other-${email}`, { username: `other-${email}` });
+		const [other] = (await accounts()).filter(
+			(account) => account.accountId !== accountId,
+		);
+		await client.account.update(other.accountId, { username });
+		const before = await accounts();
+
+		const back = await signIn({ services: [Mail], accountId });
+
+		assert.equal(back.oauthError, "mail_uses_app_password");
+		assert.deepEqual(await accounts(), before);
 	});
 });
 

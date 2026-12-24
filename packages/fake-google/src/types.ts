@@ -178,7 +178,7 @@ export interface Controls {
 
 	/** Where its IMAP and SMTP server listen. */
 	mailServers(): MailServers;
-	/** The next login at this server fails, whatever the token. */
+	/** The next connection to this server lets nobody in, whatever the token. */
 	refuseNextLogin(server: keyof MailServers): void;
 	sentMails(): SentMail[];
 
