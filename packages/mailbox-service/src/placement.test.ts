@@ -202,6 +202,42 @@ describe("a classification filing", () => {
 		assert.equal(queue.length, 2);
 	});
 
+	it("makes the move on the retry of a call that broke between the marker and the row", async () => {
+		const messageId = await rowIn(inbox, 42);
+		beforeNext(store.message, "transitionPlacement", async () => {
+			throw new Error("broke after the marker");
+		});
+		await assert.rejects(file(messageId, archive), /broke after the marker/);
+		assert.equal((await store.placementMove.find(messageId))?.state, "pending");
+		assert.equal((await row(messageId)).mailboxId, inbox.mailboxId);
+
+		assert.equal(await file(messageId, archive), "filed");
+
+		const moved = await row(messageId);
+		assert.equal(moved.mailboxId, archive.mailboxId);
+		assert.equal(moved.status, "moving");
+		assert.equal(moved.originalMailboxId, inbox.mailboxId);
+		assert.equal(moved.originalUid, 42);
+		assert.equal((await listing(messageId)).mailboxId, archive.mailboxId);
+		assert.equal((await store.placementMove.find(messageId))?.state, "queued");
+		assert.equal(queue.length, 1);
+	});
+
+	it("keeps the marker when a second filing to the same folder overtakes the first", async () => {
+		const messageId = await rowIn(inbox, 42);
+		beforeNext(store.message, "transitionPlacement", async () => {
+			assert.equal(await file(messageId, archive), "filed");
+		});
+
+		assert.equal(await file(messageId, archive), "filed");
+
+		const moved = await row(messageId);
+		assert.equal(moved.mailboxId, archive.mailboxId);
+		assert.equal(moved.originalUid, 42);
+		assert.equal((await listing(messageId)).mailboxId, archive.mailboxId);
+		assert.equal((await store.placementMove.find(messageId))?.state, "queued");
+	});
+
 	it("skips a message a delete has claimed without waiting", async () => {
 		const messageId = await rowIn(inbox, 42);
 		await userMoves().deleteMessages(
