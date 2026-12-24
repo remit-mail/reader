@@ -255,6 +255,6 @@ export const handleAppendSentMessage = async (
 	}
 	await settleUnfiled(
 		unfiledAppendRefused(sentMailbox.fullPath, failure),
-		String(failure),
+		`${sentMailbox.fullPath}: ${String(failure)}`,
 	);
 };

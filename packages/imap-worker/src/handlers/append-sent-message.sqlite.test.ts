@@ -172,7 +172,7 @@ describe("filing a sent message", () => {
 		const logged = inspect(a.w.logs, { depth: null });
 		assert.ok(
 			logged.includes(
-				`Attachment ${file.outboxAttachmentId} could not be read`,
+				`Sent: OutboxAttachmentUnavailableError: Attachment ${file.outboxAttachmentId} could not be read`,
 			),
 		);
 		assert.doesNotMatch(logged, /numbers\.csv/);

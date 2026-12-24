@@ -1,7 +1,6 @@
 import { Readable } from "node:stream";
 import { buffer } from "node:stream/consumers";
 import {
-	type MapperContext,
 	type MapperInput,
 	type PartStore,
 	storeMessageParts,
@@ -12,7 +11,6 @@ import { openBuffer } from "../mail-source.js";
 export const partsOf = async (
 	bodyParts: readonly MapperInput[],
 	mail: Buffer,
-	context?: MapperContext,
 ): Promise<Map<string, Buffer>> => {
 	const parts = new Map<string, Buffer>();
 	const store: PartStore = {
@@ -29,7 +27,7 @@ export const partsOf = async (
 			return Readable.from([part]);
 		},
 	};
-	await storeMessageParts(bodyParts, openBuffer(mail), store, context);
+	await storeMessageParts(bodyParts, openBuffer(mail), store);
 	return new Map(
 		bodyParts.flatMap(({ partPath }) => {
 			const part = parts.get(partPath);
