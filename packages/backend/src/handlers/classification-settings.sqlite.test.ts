@@ -126,6 +126,17 @@ const storedKey = () =>
 		AccountSettingName.ClassificationApiKey,
 	);
 
+const storeKeyAsEarlierVersion = async (): Promise<void> => {
+	const stored = await storedKey();
+	assert.ok(stored?.value.kind === "Map");
+	const { baseUrl: _, ...earlier } = stored.value.value;
+	await repos.accountSetting.upsert({
+		accountConfigId: ACCOUNT_CONFIG_ID,
+		name: AccountSettingName.ClassificationApiKey,
+		value: { kind: "Map", value: earlier },
+	});
+};
+
 const classificationRows = async () =>
 	(await repos.accountSetting.listByAccountConfig(ACCOUNT_CONFIG_ID)).filter(
 		(row) => row.name.startsWith("Classification"),
@@ -254,6 +265,43 @@ describe("a saved classification provider", () => {
 		assert.notDeepEqual((await storedKey())?.value, keyBefore?.value);
 	});
 
+	it("asks for the key again when the base URL changes, and stores nothing without it", async () => {
+		await saveJev();
+		const before = await classificationRows();
+
+		const refused = await patch({
+			classificationBaseUrl: "https://own.example",
+		});
+
+		assert.equal(refused.statusCode, 400);
+		assert.match(refused.body, /classification_api_key_required/);
+		assert.deepEqual(await classificationRows(), before);
+
+		const saved = await patch({
+			classificationBaseUrl: "https://own.example",
+			classificationApiKey: "sk-own",
+		});
+
+		assert.equal(saved.statusCode, 200, saved.body);
+		assert.equal((await configured()).baseUrl, "https://own.example");
+	});
+
+	it("saved by an earlier version keeps working until its base URL changes", async () => {
+		await saveJev();
+		await storeKeyAsEarlierVersion();
+
+		const other = await patch({ classificationModel: "jev-2" });
+
+		assert.equal(other.statusCode, 200, other.body);
+		assert.equal((await configured()).sources.apiKey, "Saved");
+
+		const moved = await patch({ classificationBaseUrl: "https://own.example" });
+
+		assert.equal(moved.statusCode, 400);
+		assert.match(moved.body, /classification_api_key_required/);
+		assert.equal((await configured()).sources.apiKey, "Saved");
+	});
+
 	it("is cleared with every classification setting, so classification is off", async () => {
 		await saveJev();
 		await patch({ classificationEnabled: true, classificationDailyLimit: 50 });
@@ -342,10 +390,36 @@ describe("a deployment classification default", () => {
 		const now = await configured();
 		assert.equal(now.baseUrl, "https://mistral.example/v1");
 		assert.equal(now.sources.baseUrl, "Deployment");
-		assert.deepEqual(await savedNames(), [
-			"ClassificationApiKey",
-			"ClassificationPresetId",
-		]);
+		assert.equal(now.sources.apiKey, "Deployment");
+		assert.deepEqual(await savedNames(), ["ClassificationPresetId"]);
+	});
+
+	it("inherits the key as well once the inherited base URL changes", async () => {
+		await patch({ classificationApiKey: "sk-own" });
+		assert.equal((await configured()).sources.apiKey, "Saved");
+		assert.equal(classificationDefault.state, "Configured");
+		classificationDefault = {
+			...classificationDefault,
+			baseUrl: "https://moved.example/v1",
+		};
+
+		const now = await configured();
+
+		assert.equal(now.baseUrl, "https://moved.example/v1");
+		assert.equal(now.sources.apiKey, "Deployment");
+	});
+
+	it("keeps the key in use when its base URL is saved as your own", async () => {
+		await patch({ classificationApiKey: "sk-own" });
+		await storeKeyAsEarlierVersion();
+		assert.equal((await configured()).sources.apiKey, "Deployment");
+
+		const saved = await patch({
+			classificationBaseUrl: "https://mistral.example/v1",
+		});
+
+		assert.equal(saved.statusCode, 200, saved.body);
+		assert.equal((await configured()).sources.apiKey, "Deployment");
 	});
 
 	it("turns classification on and sets a daily limit with no saved provider", async () => {

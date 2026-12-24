@@ -100,6 +100,10 @@ model OutboxMessage {
   @visibility(Lifecycle.Read)
   htmlBody?: string;
 
+  @doc("The message this draft forwards, while nothing of it is in the draft. Absent when the original is in it, and for every other mail.")
+  @visibility(Lifecycle.Read)
+  missingOriginalId?: UUID;
+
   // ============================================
   // Status
   // ============================================
@@ -175,6 +179,7 @@ model OutboxMessageResponse {
     | "subject"
     | "textBody"
     | "htmlBody"
+    | "missingOriginalId"
     | "inReplyTo"
     | "references"
     | "status"
@@ -221,6 +226,9 @@ model CreateOutboxMessageInput {
 
   @doc("For replies: full References chain from parent")
   references?: string[];
+
+  @doc("For a forward that has nothing of the original in it yet: the message it forwards. A send is refused while this is set.")
+  missingOriginalId?: UUID;
 
   @doc("Whether to send immediately or save as draft")
   @harmlessWhen(false)
@@ -273,6 +281,9 @@ model UpdateOutboxMessageInput {
 
   @doc("For replies: full References chain from parent")
   references?: string[];
+
+  @doc("Pass `null` in the same call that puts the original in the draft. Left out, it stays as it was.")
+  missingOriginalId?: string | null;
 }
 
 @doc("A page of the current account's outbox messages.")

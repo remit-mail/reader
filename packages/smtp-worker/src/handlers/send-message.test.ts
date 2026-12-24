@@ -99,7 +99,7 @@ const openWorld = async (smtpOptions: FakeSmtpOptions = {}): Promise<World> => {
 		storage,
 		messageManagement: queue,
 		tokenService: {
-			getAccessToken: async (accountId) => {
+			getAccessToken: async ({ accountId }) => {
 				tokenRequests.push(accountId);
 				return { accessToken: "access-token", expiresAt: 0, grantedScopes: [] };
 			},

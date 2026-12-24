@@ -76,20 +76,23 @@ const app = createMcpApp({
 });
 const pageAssets = loadPageAssets(config.pageAssetsDir);
 
-serve({
-	fetch: (request) => {
-		const { pathname } = new URL(request.url);
-		if (pathname.startsWith(ASSETS_PATH_PREFIX)) {
-			return serveAsset(pageAssets, pathname);
-		}
-		return app(request);
+serve(
+	{
+		fetch: (request) => {
+			const { pathname } = new URL(request.url);
+			if (pathname.startsWith(ASSETS_PATH_PREFIX)) {
+				return serveAsset(pageAssets, pathname);
+			}
+			return app(request);
+		},
+		hostname: "0.0.0.0",
+		port: config.port,
 	},
-	hostname: "0.0.0.0",
-	port: config.port,
-});
-
-// biome-ignore lint/plugin/no-logger-info: one boot line names the origin the server answers on
-logger.info(
-	{ origin: config.origin, port: config.port },
-	"mcp server listening",
+	() => {
+		// biome-ignore lint/plugin/no-logger-info: one boot line names the origin the server answers on
+		logger.info(
+			{ origin: config.origin, port: config.port },
+			"mcp server listening",
+		);
+	},
 );

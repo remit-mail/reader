@@ -72,7 +72,7 @@
     "@kattebak/typespec-enum-emitter": "~1.2.3",
     "@kattebak/typespec-mcp-emitter": "^1.4.0",
     "@kattebak/typespec-openapi-types-emitter": "1.1.3",
-    "@kattebak/typespec-rust-emitter": "https://github.com/kattebak/typespec-rust-emitter/releases/download/v0.2.0/kattebak-typespec-rust-emitter-0.2.0.tgz",
+    "@kattebak/typespec-rust-emitter": "https://github.com/kattebak/typespec-rust-emitter/releases/download/v0.4.0/kattebak-typespec-rust-emitter-0.4.0.tgz",
     "@kattebak/typespec-zod-emitter": "^2.5.0",
     "@remit/api-openapi-types": "file:build/openapi-types",
     "@remit/api-zod-schemas": "file:build/zod-schemas",

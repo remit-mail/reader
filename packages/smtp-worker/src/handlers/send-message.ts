@@ -12,7 +12,7 @@ import {
 } from "@remit/domain-enums";
 import { createLogger, type MailFailureKind } from "@remit/logger";
 import {
-	type MailOAuthService,
+	type AccessTokenService,
 	RefreshTokenError,
 } from "@remit/mail-oauth-service";
 // Subpath import, not the package root: the root barrel re-exports the whole
@@ -53,7 +53,7 @@ export interface SendMessageContext {
 	secrets: SecretsService;
 	storage: AttachmentReader;
 	messageManagement: QueueProducer<AppendSentMessageEvent>;
-	tokenService: Pick<MailOAuthService, "getAccessToken">;
+	tokenService: AccessTokenService;
 	getSocket: SmtpGetSocket;
 	maxAttempts: number;
 	turns: SendTurns;

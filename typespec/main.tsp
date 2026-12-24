@@ -172,7 +172,7 @@ namespace RemitApi {
       | UnauthorizedError
       | ForbiddenError;
 
-    @doc("Replace the operator deployment classification default. An empty API key keeps the existing key. Operator-only.")
+    @doc("Replace the operator deployment classification default. An empty API key keeps the existing key while the base URL stays the same. Operator-only.")
     @extension("x-amazon-apigateway-integration", APIGatewayIntegration)
     @extension("x-remit-scope", "operator")
     @toolName("set_classification_default")
@@ -457,6 +457,7 @@ namespace RemitApi {
       @doc("Permanently delete the mail in the folder with it. Default: false")
       @query(#{ explode: true })
       @harmlessWhen(false)
+      @needsPerson
       permanent?: boolean = false,
     ):
       | NoContent
@@ -760,7 +761,7 @@ namespace RemitApi {
     @get
     op listCalendars(): CalendarListResponse | UnauthorizedError;
 
-    @doc("Create a calendar collection. Refused with 400 when `urlSegment` is empty or already taken in this account config — the segment is the collection's identity, so a second create under the same one would otherwise silently return the collection that already exists. With `subscriptionUrl` the feed is fetched first and a fetch that fails is refused with 400 `subscription_unreachable`, naming why and never the URL.")
+    @doc("Create a calendar collection. Refused with 400 when `urlSegment` is empty or already taken in this account config — the segment is the collection's identity, so a second create under the same one would otherwise silently return the collection that already exists. With `subscriptionUrl` the feed is fetched first and a fetch that fails is refused with 400 `subscription_unreachable`, naming why and never the URL. A feed over the host's limit is refused with 400 `subscription_too_large`, with that limit in megabytes in `details.maxMegabytes`.")
     @extension("x-amazon-apigateway-integration", APIGatewayIntegration)
     @extension("x-remit-scope", "calendar")
     @toolDescription("Create a calendar. Refused when another of your calendars has the same urlSegment, or when nothing can be read at subscriptionUrl.")
@@ -1193,7 +1194,7 @@ namespace RemitApi {
     @route("/classification-provider")
     op clearClassificationProvider(): UserSettingsResponse | UnauthorizedError;
 
-    @doc("Classify one built-in sample message with the form values, saved or not, and answer with the label or the failure. An empty key uses the saved key. Saved settings stay as they were, and the call counts toward no daily limit.")
+    @doc("Classify one built-in sample message with the form values, saved or not, and answer with the label or the failure. An empty key uses the key saved for the same base URL. Saved settings stay as they were, and the call counts toward no daily limit.")
     @extension("x-amazon-apigateway-integration", APIGatewayIntegration)
     @extension("x-remit-scope", "account")
     @commandName("settings test-classification")
@@ -1820,7 +1821,7 @@ namespace RemitApi {
 
   @route("/outbox")
   namespace OutboxOperations {
-    @doc("Write a mail and keep it as a draft, or with `sendImmediately` send it at once. A send-immediately create from an account whose syncedServices leave out Mail is refused with 400 `mail_sync_off`.")
+    @doc("Write a mail and keep it as a draft, or with `sendImmediately` send it at once. A send-immediately create from an account whose syncedServices leave out Mail is refused with 400 `mail_sync_off`, and one with a `missingOriginalId` with 400 `forward_original_missing`.")
     @extension("x-amazon-apigateway-integration", APIGatewayIntegration)
     @extension("x-remit-scope", "mail:send")
     @commandName("drafts create")
@@ -1885,14 +1886,20 @@ namespace RemitApi {
       | ForbiddenError
       | UnauthorizedError;
 
-    @doc("Send a draft, or try a failed one again. A draft on an account whose syncedServices leave out Mail is refused with 400 `mail_sync_off`, and stays a draft.")
+    @doc("Send a draft, or try a failed one again. A draft on an account whose syncedServices leave out Mail is refused with 400 `mail_sync_off`, and one with a `missingOriginalId` with 400 `forward_original_missing` unless `withoutOriginal` is true. A refused draft stays a draft.")
     @extension("x-amazon-apigateway-integration", APIGatewayIntegration)
     @extension("x-remit-scope", "mail:send")
     @commandName("outbox send")
     @toolEffect(ToolEffect.Destroy)
     @post
     @route("/send")
-    op sendOutboxMessage(@path outboxMessageId: UUID):
+    op sendOutboxMessage(
+      @path outboxMessageId: UUID,
+
+      @doc("Send a forward although nothing of its original is in it. Default: false")
+      @query(#{ explode: true })
+      withoutOriginal?: boolean,
+    ):
       | OutboxMessageResponse
       | ValidationError
       | NotFoundError
