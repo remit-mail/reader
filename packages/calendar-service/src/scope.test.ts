@@ -902,6 +902,22 @@ describe("a cut that a rule can't always say", () => {
 		assert.ok(Array.isArray(changed));
 	});
 
+	it("still cuts a series that took over half of its budget to walk", async () => {
+		const cut = await applyScopedDelete(
+			await read(
+				singleEvent(
+					"DTSTART:20200101T000000Z",
+					"DURATION:PT10M",
+					"RRULE:FREQ=HOURLY;BYDAY=MO,TU,WE,TH,FR,SA,SU",
+				),
+			),
+			"",
+			input(Following, "2025-06-23T00:00:00Z"),
+		);
+
+		assert.ok(cut.ok, JSON.stringify(cut));
+	});
+
 	it("refuses to split off dates that an earlier change moved", async () => {
 		const { deleted, changed } = await cuts(
 			withOverride(
