@@ -651,9 +651,13 @@ it("takes the address of an account, and loads the settings that it saved", asyn
 	writeFileSync(saved, exported.stdout);
 	const removal = `accounts delete ${second} --yes --confirmation ${second}`;
 	assert.equal((await run(removal)).code, 0);
+	// The worker that clears a removed account doesn't run here.
+	const database = openSqlite({ filename: databases.app, mode: "open" });
+	database.exec("DELETE FROM account WHERE deleted_at IS NOT NULL");
+	database.close();
 	const loading = "--mode apply --on-existing merge";
 	const loaded = await run(`config import --document ${saved} ${loading}`);
-	assert.equal(loaded.code, 0, loaded.stderr);
+	assert.equal(loaded.code, 0, loaded.stdout + loaded.stderr);
 	assert.match((await run("accounts")).stdout, new RegExp(` ${second} `));
 	const checked = `config import --document - --on-existing merge`;
 	assert.equal((await run(checked, exported.stdout)).code, 0);
