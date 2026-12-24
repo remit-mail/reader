@@ -85,4 +85,10 @@ describe("the text of an HTML mail for search", () => {
 			"Preview\n\n\nNews\n\nRead [https://example.com/b] Logo [https://example.com/a.png]",
 		);
 	});
+
+	it("gives the address behind a link to a picture, which the whole text leaves out", () => {
+		const html = '<a href="data:image/png;base64,AAAA">Map</a>';
+		assert.equal(htmlToIndexedText(html), "Map [data:image/png;base64,AAAA]");
+		assert.equal(htmlToText(html), "Map");
+	});
 });

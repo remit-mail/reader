@@ -3,13 +3,10 @@ import type {
 	QueueProducer,
 	UpdateOutboxMessageInput,
 } from "@remit/data-ports";
+import { signInProviderOf } from "@remit/data-ports/account-sign-in";
 import { isNotFoundError } from "@remit/data-ports/errors";
 import { deriveAddressId, deriveMessageId } from "@remit/data-ports/id";
-import {
-	AccountAuthType,
-	type ConnectionState,
-	OutboxMessageStatus,
-} from "@remit/domain-enums";
+import { type ConnectionState, OutboxMessageStatus } from "@remit/domain-enums";
 import { createLogger, type MailFailureKind } from "@remit/logger";
 import {
 	type AccessTokenService,
@@ -21,8 +18,10 @@ import {
 // ever calls resolveConnectionCredentials.
 import {
 	type AccountCredentialsDeps,
+	PASSWORD_NEEDED_TO_SEND,
 	resolveConnectionCredentials,
 } from "@remit/mailbox-service/account-credentials";
+import { inTurn } from "@remit/mailbox-service/in-turn";
 import {
 	loadOutboxAttachmentContents,
 	OutboxAttachmentUnavailableError,
@@ -46,7 +45,7 @@ import {
 	resolveSmtpConfig,
 	type SmtpCredentials,
 } from "./resolve-smtp-config.js";
-import { inTurn, type SendTurns } from "./send-turns.js";
+import type { SendTurns } from "./send-turns.js";
 
 export interface SendMessageContext {
 	ports: SmtpDataPorts;
@@ -161,7 +160,7 @@ const UNFILED_CONNECTION_LOST =
  */
 const attachmentFailureReason = (error: unknown): string =>
 	error instanceof OutboxAttachmentUnavailableError
-		? `${error.message}, so this message was not sent. Remove "${error.filename}", attach it again, and send.`
+		? `${error.answer}, so this message was not sent. Remove "${error.filename}", attach it again, and send.`
 		: `The files on this message could not be read (${error instanceof Error ? error.message : String(error)}), so it was not sent. Send it again.`;
 
 const UNFILED_SEND_STOPPED =
@@ -376,7 +375,7 @@ const sendQueued = async (
 		if (err instanceof SmtpConnectionError && err.kind === "auth") {
 			// Only OAuth accounts have a re-auth recovery path. For password
 			// accounts, rethrow to preserve pre-PR batch-item-failure behaviour.
-			if (account.authType !== AccountAuthType.OauthMicrosoft) {
+			if (!signInProviderOf(account)) {
 				throw err;
 			}
 			log.warn(
@@ -398,12 +397,22 @@ const sendQueued = async (
 	if (!resolved.ok) {
 		// `blocked` is distinct from `failed`: no auto-retry — the user has to
 		// reconfigure the account first (issue #192).
-		await ports.outboxMessage.updateIfUnchanged(accountConfigId, outbox, {
-			status: OutboxMessageStatus.blocked,
-			lastError: resolved.reason,
-		});
+		const blocked = await ports.outboxMessage.updateIfUnchanged(
+			accountConfigId,
+			outbox,
+			{ status: OutboxMessageStatus.blocked, lastError: resolved.reason },
+		);
 		log.error({ accountId, reason: resolved.reason }, "SMTP not configured");
-		return;
+		if (!blocked || resolved.reason !== PASSWORD_NEEDED_TO_SEND) return;
+		// Saving the password sends the messages that are `blocked` by then. A
+		// password saved right before this write has not seen this one.
+		const saved = await ports.account.get(accountId);
+		if (!saved.smtpPasswordHash && !saved.passwordHash) return;
+		await ports.outboxMessage.updateIfUnchanged(accountConfigId, blocked, {
+			status: OutboxMessageStatus.queued,
+			lastError: null,
+		});
+		return sendQueued(event, ctx, receiveCount);
 	}
 	const smtpConfig = { ...resolved.config, getSocket: ctx.getSocket };
 
@@ -469,7 +478,7 @@ const sendQueued = async (
 		if (
 			err instanceof SmtpConnectionError &&
 			err.kind === "auth" &&
-			account.authType === AccountAuthType.OauthMicrosoft
+			signInProviderOf(account)
 		) {
 			log.warn(
 				{ accountId, errorKind: err.kind, error: err.message },

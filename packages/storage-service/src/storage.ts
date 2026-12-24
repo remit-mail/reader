@@ -1,6 +1,7 @@
 import { constants } from "node:buffer";
 import { createHash } from "node:crypto";
-import { Readable } from "node:stream";
+import { Readable, Transform } from "node:stream";
+import { buffer } from "node:stream/consumers";
 import { ContentEncoding, StorageType } from "@remit/domain-enums";
 import { parseStorageUri } from "./uri.js";
 
@@ -25,12 +26,18 @@ export interface StorageReference {
 	contentEncoding: ContentEncodingValue;
 }
 
+/**
+ * What to store, whole or piece by piece. A stream that fails stores nothing: the key
+ * keeps what it had, and the store rejects with the error of the stream.
+ */
+export type StoredContent = Buffer | Readable;
+
 /** Parameters for storing a message body (raw RFC822 content) */
 export interface StoreMessageBodyParams {
 	accountConfigId: string;
 	accountId: string;
 	messageId: string;
-	content: Buffer;
+	content: StoredContent;
 }
 
 /** Parameters for storing a body part (attachment, inline content) */
@@ -39,7 +46,7 @@ export interface StoreBodyPartParams {
 	accountId: string;
 	messageId: string;
 	partPath: string;
-	content: Buffer;
+	content: StoredContent;
 	contentType?: string;
 }
 
@@ -55,7 +62,8 @@ export interface StoreOutboxAttachmentParams {
 	accountId: string;
 	outboxMessageId: string;
 	outboxAttachmentId: string;
-	content: Buffer;
+	/** A stream comes with its exact size: S3 and R2 need it before the first byte. */
+	content: Buffer | { stream: Readable; sizeBytes: number };
 }
 
 /**
@@ -172,6 +180,17 @@ export interface StorageService {
 	): Promise<BodyPartWithin>;
 
 	/**
+	 * `retrieveBodyPart` as a readable stream, for a caller that keeps only some
+	 * of the content and never wants to hold all of it.
+	 */
+	retrieveBodyPartStream(
+		accountConfigId: string,
+		accountId: string,
+		messageId: string,
+		partPath: string,
+	): Promise<Readable | null>;
+
+	/**
 	 * Store a file attached to a draft outbox message, uncompressed: the size on
 	 * the backend is then the decoded size the per-message cap is expressed in,
 	 * and `listOutboxAttachments` can total a draft without opening anything.
@@ -245,6 +264,14 @@ export interface StorageService {
 		outboxAttachmentId: string,
 	): Promise<Buffer | null>;
 
+	/** `retrieveOutboxAttachment`, piece by piece. */
+	retrieveOutboxAttachmentStream(
+		accountConfigId: string,
+		accountId: string,
+		outboxMessageId: string,
+		outboxAttachmentId: string,
+	): Promise<Readable | null>;
+
 	/**
 	 * Mint somewhere to PUT one file. The backend decides what that is — block
 	 * storage direct, or this deployment's upload route — and the caller never
@@ -289,6 +316,9 @@ export interface StorageService {
 
 	/** Retrieve content by URI */
 	retrieve(uri: string): Promise<Buffer>;
+
+	/** `retrieve`, piece by piece. Rejects like it when nothing is stored there. */
+	retrieveStream(uri: string): Promise<Readable>;
 
 	/** Check if content exists */
 	exists(uri: string): Promise<boolean>;
@@ -478,8 +508,10 @@ export const MATERIALIZED_SENTINEL_V2_PART_PATH = ".materialized.2";
  * bytes of another part, so the two sentinels above do not vouch for them.
  * `materializedSentinelOf` says which messages those are. Each materializes
  * once more on its next read, from the raw message, overwriting what is there.
- * Nothing writes `.materialized.2` any more; it goes when its message goes.
+ * Nothing writes `.materialized.2` or `.materialized.3` any more; each goes when
+ * its message goes.
  */
+export const MATERIALIZED_SENTINEL_V4_PART_PATH = ".materialized.4";
 export const MATERIALIZED_SENTINEL_V3_PART_PATH = ".materialized.3";
 
 const MESSAGE_BODY_KEY =
@@ -517,6 +549,7 @@ export const messageObjectKeysOf = (
 				MATERIALIZED_SENTINEL_PART_PATH,
 				MATERIALIZED_SENTINEL_V2_PART_PATH,
 				MATERIALIZED_SENTINEL_V3_PART_PATH,
+				MATERIALIZED_SENTINEL_V4_PART_PATH,
 				...partPaths,
 			].map((partPath) => `${own}${BODY_PARTS_PREFIX}${partPath}`),
 		],
@@ -526,6 +559,26 @@ export const messageObjectKeysOf = (
 
 export const computeChecksum = (content: Buffer): string =>
 	createHash("sha256").update(content).digest("hex");
+
+/** Passes content on, and has its size and checksum once all of it went by. */
+export class ContentMeter extends Transform {
+	bytes = 0;
+	private readonly hash = createHash("sha256");
+
+	override _transform(
+		piece: Buffer,
+		_encoding: BufferEncoding,
+		done: (error: null, piece: Buffer) => void,
+	): void {
+		this.bytes += piece.length;
+		this.hash.update(piece);
+		done(null, piece);
+	}
+
+	checksumSha256(): string {
+		return this.hash.digest("hex");
+	}
+}
 
 export const buildExportArchiveKey = (
 	accountConfigId: string,
@@ -585,7 +638,11 @@ const MOCK_ROOT = "s3://mock/";
 export const createMockStorageService = (): StorageService => {
 	const storage = new Map<string, Buffer>();
 
-	const storeInternal = (key: string, content: Buffer): StorageReference => {
+	const storeInternal = async (
+		key: string,
+		stored: StoredContent,
+	): Promise<StorageReference> => {
+		const content = Buffer.isBuffer(stored) ? stored : await buffer(stored);
 		const checksumSha256 = computeChecksum(content);
 		const uri = `${MOCK_ROOT}${key}`;
 		storage.set(uri, content);
@@ -635,7 +692,7 @@ export const createMockStorageService = (): StorageService => {
 				outboxMessageId,
 				outboxAttachmentId,
 			),
-			content,
+			Buffer.isBuffer(content) ? content : content.stream,
 		);
 	};
 
@@ -694,6 +751,12 @@ export const createMockStorageService = (): StorageService => {
 			storage.get(
 				`${MOCK_ROOT}${buildOutboxAttachmentKey(accountConfigId, accountId, outboxMessageId, outboxAttachmentId)}`,
 			) ?? null;
+
+	const retrieveOutboxAttachmentStream: StorageService["retrieveOutboxAttachmentStream"] =
+		async (...ids) => {
+			const content = await retrieveOutboxAttachment(...ids);
+			return content && Readable.from(content);
+		};
 
 	const createOutboxAttachmentUploadUrl: StorageService["createOutboxAttachmentUploadUrl"] =
 		async (params) => ({
@@ -759,6 +822,13 @@ export const createMockStorageService = (): StorageService => {
 			return { state: "Stored", content };
 		};
 
+	const retrieveBodyPartStream: StorageService["retrieveBodyPartStream"] =
+		async (accountConfigId, accountId, messageId, partPath) => {
+			const uri = `${MOCK_ROOT}${buildBodyPartKey(accountConfigId, accountId, messageId, partPath)}`;
+			const content = storage.get(uri);
+			return content ? Readable.from(content) : null;
+		};
+
 	const retrieveMessageBody: StorageService["retrieveMessageBody"] = async (
 		accountConfigId,
 		accountId,
@@ -786,12 +856,23 @@ export const createMockStorageService = (): StorageService => {
 		return storage.has(uri);
 	};
 
+	const retrieve: StorageService["retrieve"] = async (uri) => {
+		const content = storage.get(uri);
+		if (!content) {
+			throw Object.assign(new Error(`Not found: ${uri}`), {
+				name: "NoSuchKey",
+			});
+		}
+		return content;
+	};
+
 	return {
 		storeMessageBody,
 		storeBodyPart,
 		bodyPartExists,
 		retrieveBodyPart: wholeBodyPart(retrieveBodyPartWithin),
 		retrieveBodyPartWithin,
+		retrieveBodyPartStream,
 		storeOutboxAttachment,
 		listOutboxAttachments,
 		listOutboxDraftsWithAttachments,
@@ -801,21 +882,15 @@ export const createMockStorageService = (): StorageService => {
 		deleteOutboxAttachment,
 		statOutboxAttachment,
 		retrieveOutboxAttachment,
+		retrieveOutboxAttachmentStream,
 		createOutboxAttachmentUploadUrl,
 		storeDeduplicated,
 		storeParsedBody,
 		retrieveParsedBody,
 		retrieveMessageBody,
 		retrieveMessageBodyStream,
-		retrieve: async (uri) => {
-			const content = storage.get(uri);
-			if (!content) {
-				throw Object.assign(new Error(`Not found: ${uri}`), {
-					name: "NoSuchKey",
-				});
-			}
-			return content;
-		},
+		retrieve,
+		retrieveStream: async (uri) => Readable.from([await retrieve(uri)]),
 		exists: async (uri) => storage.has(uri),
 		delete: async (uri) => {
 			storage.delete(uri);

@@ -134,10 +134,9 @@ export interface PlacementMovePushEvent extends BaseEvent {
  * desired add/remove transition (both live on the `MessageFlagPush` marker,
  * resolved fresh at push time, epic invariant 1). Produced two ways: by
  * `FlagPushService` (remit-mailbox-service) right after a user's flag flip
- * commits locally, and by the periodic per-mailbox sync tick
- * (`sync-messages.ts`) re-arming any marker it finds still stuck `pending`
- * (a prior enqueue that never landed). If the marker is gone or has moved
- * past `pending` by the time this is processed, the handler is a no-op.
+ * commits locally, and by each sync round (`sync-mailboxes.ts`) for every
+ * marker the server doesn't have yet. If the marker is gone by the time this is
+ * processed, the handler is a no-op.
  */
 export interface FlagPushEvent extends BaseEvent {
 	type: "FLAG_PUSH";

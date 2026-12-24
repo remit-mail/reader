@@ -1,11 +1,7 @@
 import { isUtf8 } from "node:buffer";
 import type { MessageTextResponse } from "@remit/api-openapi-types";
 import type { BodyPartItem } from "@remit/data-ports";
-import {
-	MessageTextPendingError,
-	NotFoundError,
-	UnrecoverableBodyError,
-} from "@remit/data-ports/errors";
+import { NotFoundError } from "@remit/data-ports/errors";
 import {
 	attachmentParts,
 	type DescribedPart,
@@ -13,13 +9,11 @@ import {
 	isAttachment,
 	isEncapsulatedMessage,
 } from "@remit/data-ports/message-parts";
-import { logger } from "@remit/logger";
 import {
 	type ForwardedHeaders,
 	forwardedHeaders,
 	NO_HEADERS_READ,
 	ownedMessages,
-	readStoredParts,
 } from "@remit/mailbox-service";
 import type { ApiConfig } from "../config/api-config.js";
 import { getContentSigner } from "../derive/contentSignature.js";
@@ -128,16 +122,13 @@ export const openAttachmentFor = async (
 	const accountId = unwrap(
 		await ownedMessages(client, [messageId], accountConfigId, "read"),
 	);
-	const { description, read } = await openMessageText(
+	const { description, read, readFile } = await openMessageText(
 		client,
 		accountConfigId,
 		accountId,
 		messageId,
 	);
-	const {
-		message: [message],
-		bodyPart: parts,
-	} = description;
+	const { bodyPart: parts } = description;
 	const part = parts.find(
 		(candidate) =>
 			candidate.partPath === attachmentId && isAttachment(candidate),
@@ -150,26 +141,10 @@ export const openAttachmentFor = async (
 	const attachment = summaryOf(part);
 
 	const contentOf = async (): Promise<AttachmentContent> => {
-		const stored = await readStoredParts(
-			client,
-			{
-				accountConfigId,
-				accountId,
-				message,
-				logger,
-				maxBytes: Math.floor(config.textMemoryBytes / FILE_COST),
-			},
-			[part.partPath],
+		const content = await readFile(
+			part,
+			Math.floor(config.textMemoryBytes / FILE_COST),
 		);
-		if (stored.state === "Pending") {
-			throw new MessageTextPendingError(messageId);
-		}
-		if (stored.state === "Broken") {
-			throw new UnrecoverableBodyError(
-				"The content of this message could not be retrieved.",
-			);
-		}
-		const content = stored.state === "Ready" ? stored.contents[0] : undefined;
 		const inside = isEncapsulatedMessage(part)
 			? encapsulatedParts(parts, part.partPath)
 			: [];

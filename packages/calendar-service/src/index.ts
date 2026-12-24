@@ -15,6 +15,13 @@ export {
 	readEventTime,
 	readRecurrenceRule,
 } from "./build.js";
+export {
+	changedAtProvider,
+	compareEventVersions,
+	type EventVersions,
+	type FieldComparison,
+	type FieldOutcome,
+} from "./compare.js";
 export { correctCalendarSuggestion } from "./correct.js";
 export type {
 	CalendarResult,
@@ -145,7 +152,6 @@ export {
 	type CalendarSubscriptionRefresh,
 	type CalendarSubscriptionTarget,
 	fetchCalendarFeed,
-	isSubscriptionDue,
 	readCalendarFeed,
 	readSubscriptionUrl,
 	recordCalendarFeedFailure,

@@ -11,7 +11,7 @@ import type {
 } from "@remit/data-ports";
 import { decodeToken, encodeToken } from "@remit/data-ports/continuation-token";
 import { AccountService, SyncPhase } from "@remit/domain-enums";
-import { and, asc, eq, gt, like, or, sql } from "drizzle-orm";
+import { and, asc, eq, gt, isNull, like, or, type SQL, sql } from "drizzle-orm";
 import type { RepositoryDb } from "../db.js";
 import { NotFoundError } from "../error.js";
 import { randomId } from "../id.js";
@@ -31,6 +31,29 @@ const LAST_ERROR_MAX_LENGTH = 500;
 
 const clampLastError = (value: string | undefined): string | undefined =>
 	value === undefined ? undefined : value.slice(0, LAST_ERROR_MAX_LENGTH);
+
+/** Leaves out what a sync writes, so a sync that runs never counts as a change. */
+const isUnchanged = (read: AccountItem) =>
+	and(
+		eq(accountTable.accountId, read.accountId),
+		isNull(accountTable.deletedAt),
+		eq(accountTable.username, read.username),
+		eq(accountTable.authType, read.authType),
+		eq(accountTable.provider, read.provider),
+		eq(accountTable.imapHost, read.imapHost),
+		eq(accountTable.imapPort, read.imapPort),
+		eq(accountTable.imapTls, read.imapTls),
+		eq(accountTable.smtpHost, read.smtpHost),
+		eq(accountTable.smtpPort, read.smtpPort),
+		eq(accountTable.smtpTls, read.smtpTls),
+		eq(accountTable.smtpUsername, read.smtpUsername),
+		read.passwordHash === undefined
+			? isNull(accountTable.passwordHash)
+			: eq(accountTable.passwordHash, read.passwordHash),
+		read.smtpPasswordHash === undefined
+			? isNull(accountTable.smtpPasswordHash)
+			: eq(accountTable.smtpPasswordHash, read.smtpPasswordHash),
+	);
 
 export function rowToAccount(
 	row: typeof accountTable.$inferSelect,
@@ -152,20 +175,42 @@ export class AccountRepo implements IAccountRepository {
 		input: UpdateAccountInput,
 		remove?: RemovableAccountField[],
 	): Promise<AccountItem> {
+		const row = await this.updateWhere(
+			eq(accountTable.accountId, accountId),
+			input,
+			remove,
+		);
+		if (!row) throw new NotFoundError(`Account not found: ${accountId}`);
+		return rowToAccount(row);
+	}
+
+	async updateUnchanged(
+		read: AccountItem,
+		input: UpdateAccountInput,
+		remove?: RemovableAccountField[],
+	): Promise<AccountItem | null> {
+		const row = await this.updateWhere(isUnchanged(read), input, remove);
+		return row ? rowToAccount(row) : null;
+	}
+
+	private async updateWhere(
+		condition: SQL | undefined,
+		input: UpdateAccountInput,
+		remove: RemovableAccountField[] = [],
+	): Promise<typeof accountTable.$inferSelect | undefined> {
 		const updates: Partial<typeof accountTable.$inferInsert> = {
 			...input,
 			lastError: clampLastError(input.lastError),
 			updatedAt: Date.now(),
 		};
-		for (const field of remove ?? []) updates[field] = null;
+		for (const field of remove) updates[field] = null;
 
 		const [row] = await this.db
 			.update(accountTable)
 			.set(updates)
-			.where(eq(accountTable.accountId, accountId))
+			.where(condition)
 			.returning();
-		if (!row) throw new NotFoundError(`Account not found: ${accountId}`);
-		return rowToAccount(row);
+		return row;
 	}
 
 	async markAuthenticated(accountId: string): Promise<AccountItem> {

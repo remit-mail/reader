@@ -91,6 +91,7 @@ const mailIn = async (
 				delete: async () => {},
 			},
 			[{ name: "Inline", thresholds: { state: "Unset" } }],
+			async () => [],
 		),
 		repositories: store,
 		storage,
@@ -221,10 +222,10 @@ describe("GET /messages/{messageId}/text", () => {
 
 	it("refuses only the mail that needs more memory than the server has for it", async (t) => {
 		const config = testApiConfig({ textMemoryBytes: 1024 * 1024 });
-		const size = 200_000;
-		const picture = `<p>Hi</p><img src="data:image/png;base64,${"A".repeat(size)}">`;
+		const picture = `<img src="data:image/png;base64,${"A".repeat(2_000_000)}">`;
+		const words = "<p>word</p>".repeat(18_000);
 		const answers = [];
-		for (const html of [picture, "<p>word</p>".repeat(size / 11)]) {
+		for (const html of [`<p>Hi</p>${picture}`, words, words + picture]) {
 			const { messageId, call, land } = await mailIn(
 				t,
 				eml({ "Content-Type": "text/html; charset=utf-8" }, html),
@@ -233,10 +234,29 @@ describe("GET /messages/{messageId}/text", () => {
 			answers.push(await call("GET", `${messageId}/text`, undefined, config));
 		}
 
-		const [read, refused] = answers;
+		const [read, ...refused] = answers;
 		assert.equal(read.body.text, "Hi");
-		assert.equal(refused.status, 422);
-		assert.match(refused.body.message, /too large for this server/);
+		for (const { status, body } of refused) {
+			assert.equal(status, 422);
+			assert.match(body.message, /too large for this server/);
+		}
+	});
+
+	it("gives a link to a picture by its words, and a web link whole", async (t) => {
+		const address = `data:image/png;base64,${"A".repeat(1000)}`;
+		const web = `https://example.com/?src=${address}`;
+		const { messageId, call, land } = await mailIn(
+			t,
+			eml(
+				{ "Content-Type": "text/html; charset=utf-8" },
+				`<a href="${address}"><img alt="Map" src="${address}"></a> <a href="${web}">Page</a>`,
+			),
+		);
+		await land();
+
+		const { body } = await call("GET", `${messageId}/text`);
+
+		assert.equal(body.text, `Map Page [${web}]`);
 	});
 
 	it("counts what a character takes in the answer", async (t) => {

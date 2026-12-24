@@ -37,7 +37,10 @@ import type {
 	SpamPipeline,
 } from "@remit/data-ports";
 import type { ClassificationDeploymentDefault } from "@remit/data-ports/classification-presets";
+import { ConflictError } from "@remit/data-ports/errors";
+import { AccountAuthType } from "@remit/domain-enums";
 import { logger } from "@remit/logger";
+import type { ProviderList } from "@remit/mail-oauth-service";
 import {
 	BodySyncQueueService,
 	BodySyncService,
@@ -178,6 +181,7 @@ export interface RemitClientCore {
 	mailTransports: MailTransports;
 
 	getClassificationDefault: () => Promise<ClassificationDeploymentDefault>;
+	providers: ProviderList;
 	classificationDefault: ClassificationDefaultStore;
 
 	// RFC 041: the spam service body sync asks, and the evidence it gathers
@@ -200,6 +204,7 @@ export interface ClassificationDefaultStore {
 
 export interface SyncQueueServices {
 	flagQueue: FlagQueueService;
+	flagPushQueue: FlagPushService;
 	mailboxQueue: MailboxQueueService;
 	messageMove: MessageMoveService;
 	// Report-spam / not-spam (block-and-move, unified from the old separate
@@ -276,6 +281,8 @@ export interface RemitClientSharedDeps {
 	queues: RemitClientQueues;
 	classificationDefault: ClassificationDefaultStore;
 	spamPipeline: SpamPipeline;
+	/** Every provider this host knows. The gate for outside services and the spam check read it here. */
+	providers: ProviderList;
 }
 
 export interface RemitClientDeps extends RemitClientSharedDeps {
@@ -287,6 +294,14 @@ export const passwordConnectionScope =
 	(accountService, secretsService) =>
 	async (accountId) => {
 		const account = await accountService.get(accountId);
+		if (
+			!account.passwordHash &&
+			account.authType === AccountAuthType.Password
+		) {
+			throw new ConflictError(
+				"This account needs its password before its mail can be opened. Enter it in Settings → Accounts.",
+			);
+		}
 		if (!account.passwordHash) {
 			throw new Error(
 				`Account ${accountId} has no passwordHash — OAuth accounts cannot use this connection path`,
@@ -360,6 +375,7 @@ export const createRemitCore = (
 		mailTransports,
 		classificationDefault,
 		spamPipeline,
+		providers,
 	} = deps;
 	return {
 		accountConfig: repositories.accountConfig,
@@ -397,9 +413,6 @@ export const createRemitCore = (
 		placementMove: repositories.placementMove,
 		junkRescue: repositories.junkRescue,
 		flagPush: repositories.flagPush,
-		// One instance, shared with the outbox queue service: the per-draft chain
-		// that makes the attachment cap safe under concurrency lives on it, and a
-		// discard racing an upload has to take the same lock the upload does.
 		outboxAttachment: new OutboxAttachmentService({
 			outboxMessageService: repositories.outboxMessage,
 			outboxAttachmentService: repositories.outboxAttachment,
@@ -410,8 +423,10 @@ export const createRemitCore = (
 		classificationDefault,
 		getClassificationDefault: async () =>
 			(await classificationDefault.get()).value,
+		providers,
 		spam: {
 			spamPipeline,
+			providers,
 			domainRegistration: repositories.domainRegistration,
 			rdap: new RdapClient(fetch),
 			accountService: repositories.account,
@@ -449,6 +464,7 @@ export const composeSyncServices = (
 			flagPushService,
 			logger,
 		}),
+		flagPushQueue: flagPushService,
 		mailboxQueue: new MailboxQueueService({
 			mailboxService: core.mailbox,
 			enqueue: fifoMailboxManagement(queues.sync),
@@ -495,6 +511,8 @@ export const composeReadPathServices = (
 	sync: Pick<SyncQueueServices, "flagQueue">,
 ): ReadPathServices => {
 	const classifierConfig = {
+		account: core.account,
+		providers: core.providers,
 		accountSetting: core.accountSetting,
 		accountConfig: core.accountConfig,
 		getClassificationDefault: core.getClassificationDefault,

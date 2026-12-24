@@ -10,6 +10,7 @@ import type {
 	UpdateMessageLabelsInput,
 } from "@remit/api-openapi-types";
 import { BadRequestError, ForbiddenError } from "@remit/data-ports/errors";
+import { attachmentParts } from "@remit/data-ports/message-parts";
 import {
 	ContentDisposition,
 	MediaType,
@@ -55,6 +56,7 @@ import type {
 	MessageOperationIds,
 	OperationHandler,
 } from "../types.js";
+import { toBoolean } from "./query-boolean.js";
 
 export {
 	GENERIC_FAILURE_REASON,
@@ -135,6 +137,7 @@ export const buildBodyPartResponses = (
 		sign?: ContentSigner;
 	},
 ): BodyPartResponse[] => {
+	const attachments = new Set(attachmentParts(parts));
 	return parts.map((part) => ({
 		bodyPartId: part.bodyPartId,
 		partPath: part.partPath,
@@ -144,6 +147,7 @@ export const buildBodyPartResponses = (
 		disposition: assertDisposition(part.disposition, part.bodyPartId),
 		dispositionFilename: responseFilename(part),
 		isMultipart: part.isMultipart,
+		isAttachment: attachments.has(part),
 		contentId: part.contentId,
 		contentUrl: buildContentUrl({
 			domain: context.contentDeliveryDomain,
@@ -277,21 +281,16 @@ export const MessageOperations = {
 
 		// The body may land only now. The rest of the answer stays as it was read
 		// above, so only the text and the parts come from here.
-		const withBody = await withFetchedBody(
-			client,
-			accountConfigId,
-			accountId,
-			description,
-		);
+		const isBodyLeftOut = toBoolean(context.request.query?.body) === false;
+		const withBody = isBodyLeftOut
+			? description
+			: await withFetchedBody(client, accountConfigId, accountId, description);
 		// Content delivery serves each part straight from storage, with no code in
 		// the request path. This read also stores the parts that sync deferred, so
 		// every contentUrl below resolves on first open.
-		const body = await describedText(
-			client,
-			accountConfigId,
-			accountId,
-			withBody,
-		);
+		const body = isBodyLeftOut
+			? undefined
+			: await describedText(client, accountConfigId, accountId, withBody);
 
 		const bodyParts = buildBodyPartResponses(withBody.bodyPart, {
 			contentDeliveryDomain: ctx.config.contentDeliveryDomain,
@@ -354,14 +353,13 @@ export const MessageOperations = {
 		ctx: HandlerContext<"sync" | "messageManagement" | "body" | "smtp">,
 	) => {
 		const { messageId } = context.request.params as { messageId: string };
-		const { draft } = await createMessageDraftFor(
+		return createMessageDraftFor(
 			ctx.client,
 			ctx.config,
 			ctx.identity.accountConfigId,
 			messageId,
 			context.request.requestBody as CreateMessageDraftInput,
 		);
-		return draft;
 	},
 } satisfies Record<
 	MessageOperationIds,

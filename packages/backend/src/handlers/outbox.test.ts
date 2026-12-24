@@ -123,6 +123,7 @@ const requestContext = (
 	request: {
 		params?: Record<string, string>;
 		query?: Record<string, unknown>;
+		headers?: Record<string, string>;
 		requestBody?: unknown;
 	},
 	requestBody?: unknown,
@@ -248,6 +249,68 @@ describe("an outbox entry that has left draft (#604)", () => {
 		);
 
 		assert.equal(response.statusCode, 204);
+	});
+
+	it("changes or sends what may have arrived again, unless the caller says not to", async () => {
+		await installClient();
+		const outboxMessageId = await sentOutboxMessageId();
+		const params = { outboxMessageId };
+		const settle = (status: "unfiled") =>
+			client.outboxMessage.update(ACCOUNT_CONFIG_ID, outboxMessageId, {
+				status,
+			});
+		await settle(OutboxMessageStatus.unfiled);
+		const query = { mayHaveArrived: false };
+		const requestBody = { subject: "again" };
+		for (const call of [
+			() => sendMessage(requestContext({ params, query }), caller()),
+			() =>
+				updateDraft(requestContext({ params, query, requestBody }), caller()),
+		]) {
+			const refused = await respond(call);
+			assert.equal(refused.statusCode, 409);
+			assert.match(refused.body, /may already have arrived/);
+		}
+
+		const changed = await respond(() =>
+			updateDraft(requestContext({ params, requestBody }), caller()),
+		);
+		assert.equal(changed.statusCode, 200);
+		await settle(OutboxMessageStatus.unfiled);
+		const sent = await respond(() =>
+			sendMessage(requestContext({ params }), caller()),
+		);
+		assert.equal(sent.statusCode, 200);
+	});
+
+	it("keeps a change that somebody else made since the caller read the draft", async () => {
+		await installClient();
+		const draft = await createDraft(
+			requestContext({
+				requestBody: { accountId: ACCOUNT_ID, toAddresses: ["a@example.com"] },
+			}),
+			caller(),
+		);
+		const outboxMessageId = String(draft.outboxMessageId);
+		const params = { outboxMessageId };
+		const change = (subject: string) =>
+			respond(() =>
+				updateDraft(
+					requestContext({
+						params,
+						headers: { "if-match": String(draft.updatedAt) },
+						requestBody: { subject },
+					}),
+					caller(),
+				),
+			);
+		assert.equal((await change("first")).statusCode, 200);
+		assert.equal((await change("second")).statusCode, 412);
+		const kept = await client.outboxMessage.get(
+			ACCOUNT_CONFIG_ID,
+			outboxMessageId,
+		);
+		assert.equal(kept.subject, "first");
 	});
 
 	it("still accepts an autosave PATCH while the entry is a draft", async () => {
@@ -679,7 +742,7 @@ describe("sending a forward that has nothing of its original in it", () => {
 		assert.deepEqual(JSON.parse(refused.body), {
 			code: "forward_original_missing",
 			message:
-				"Nothing of the forwarded mail is in this draft, so it was not sent.",
+				"The forwarded mail is not completely in this draft, so it was not sent.",
 			details: { messageId: missingOriginalId },
 		});
 

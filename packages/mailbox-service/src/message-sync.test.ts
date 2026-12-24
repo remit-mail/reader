@@ -91,6 +91,7 @@ const syncService = (on = connection) =>
 		store.threadMessage,
 		new SyncWarningService(store.syncWarning),
 		storage,
+		async () => {},
 		silentLog,
 		store.flagPush,
 		store.messageFlag,
@@ -767,6 +768,31 @@ describe("a sighting that is out of date by the time it is applied", () => {
 	});
 });
 
+it("stores the flags a mail has when it first syncs", async () => {
+	const flags = [
+		MessageSystemFlag.Seen,
+		MessageSystemFlag.Flagged,
+		MessageKeywordFlag.NotJunk,
+	];
+	const uid = imap.deliver(
+		"INBOX",
+		eml({ "Message-ID": "<read@example.com>" }),
+		{
+			flags,
+		},
+	);
+
+	await settle(inbox);
+
+	const { messageId } = await messageAtUid(store, inbox, uid);
+	assert.deepEqual(
+		(await store.messageFlag.getFlags(messageId))
+			.map((flag) => flag.flagName)
+			.sort(),
+		[...flags].sort(),
+	);
+});
+
 describe("CHANGEDSINCE picks up what another client changed", () => {
 	const seeded = async (count = 1) => {
 		const uids: number[] = [];
@@ -839,7 +865,6 @@ describe("CHANGEDSINCE picks up what another client changed", () => {
 			account.accountId,
 			{ isStarred: false, starColor: "purple" },
 		);
-		await store.flagPush.delete(message.messageId, MessageSystemFlag.Flagged);
 		imap.store("INBOX", [uid], [MessageSystemFlag.Flagged]);
 
 		await sync(inbox);

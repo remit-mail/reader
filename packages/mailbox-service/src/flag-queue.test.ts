@@ -99,6 +99,28 @@ describe("updateFlags keeps the star and its colour in step", () => {
 		});
 	}
 
+	it("wakes the worker only once the app shows the change, so an undo comes after it", async () => {
+		const shown: unknown[] = [];
+		capture.answer(async () => {
+			const { isRead, hasStars } = await listing();
+			shown.push({ isRead, hasStars });
+			return {};
+		});
+		const { accountConfigId, accountId } = account;
+
+		await update({ isRead: true });
+		await update({ isStarred: true });
+		await flags().markAsUnread(accountConfigId, messageId, accountId);
+		await flags().markAsRead(accountConfigId, messageId, accountId);
+
+		assert.deepEqual(shown, [
+			{ isRead: true, hasStars: false },
+			{ isRead: true, hasStars: true },
+			{ isRead: false, hasStars: true },
+			{ isRead: true, hasStars: true },
+		]);
+	});
+
 	it("marks read once and treats a repeat as no change", async () => {
 		await update({ isRead: true });
 		const first = await store.flagPush.find(messageId, MessageSystemFlag.Seen);
@@ -114,6 +136,41 @@ describe("updateFlags keeps the star and its colour in step", () => {
 	});
 });
 
+describe("a mail listed as read and starred without its flags", () => {
+	beforeEach(async () => {
+		messageId = (
+			await seedMessage(store, account, inbox, 2, {
+				threadMessage: { isRead: true, hasStars: true, star: "yellow" },
+			})
+		).message.messageId;
+	});
+
+	it("is marked unread and loses its star, on the server too", async () => {
+		const result = await update({ isRead: false, isStarred: false });
+
+		assert.deepEqual(result, { messageId, isRead: false, isStarred: false });
+		assert.equal((await listing()).isRead, false);
+		assert.equal(
+			(await store.flagPush.find(messageId, MessageSystemFlag.Seen))?.operation,
+			"remove",
+		);
+		assert.equal(await owedFlagged(), "remove");
+	});
+
+	it("gets its flag back and owes the server nothing when it is marked read", async () => {
+		const result = await update({ isRead: true });
+
+		assert.deepEqual(result, { messageId, isRead: true, isStarred: true });
+		assert.ok(
+			await store.messageFlag.hasFlag(messageId, MessageSystemFlag.Seen),
+		);
+		assert.equal(
+			await store.flagPush.find(messageId, MessageSystemFlag.Seen),
+			null,
+		);
+	});
+});
+
 describe("a flag push that exhausted its retries", () => {
 	const resolve = async (
 		connect: () => FakeImapConnection,
@@ -125,7 +182,6 @@ describe("a flag push that exhausted its retries", () => {
 		return resolveExhaustedFlagPushFailure(
 			{
 				messageService: store.message,
-				markerService: store.flagPush,
 				log: silentLog,
 			},
 			{
@@ -180,7 +236,7 @@ describe("a flag push that exhausted its retries", () => {
 		assert.equal(moved.uid, 7);
 	});
 
-	it("keeps the push and the rows of a message still there, dropped FETCH row or not", async () => {
+	it("keeps the rows of a message still there, dropped FETCH row or not", async () => {
 		const imap = new FakeImapServer();
 		imap.addFolder("INBOX");
 		imap.deliver("INBOX", eml({}));
@@ -190,7 +246,6 @@ describe("a flag push that exhausted its retries", () => {
 		const { outcome } = await resolve(() => connection);
 
 		assert.equal(outcome, "broken");
-		assert.ok(await store.flagPush.find(messageId, MessageSystemFlag.Seen));
 		assert.ok(await store.message.get(messageId));
 	});
 });

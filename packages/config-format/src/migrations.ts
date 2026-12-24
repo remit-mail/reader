@@ -1,4 +1,5 @@
 import {
+	AccountService,
 	FilterClauseField,
 	FilterMatchOperator,
 	FilterRuleAddressPart,
@@ -25,14 +26,19 @@ export type ConfigMigration = {
 	migrate(document: ConfigDocumentShape): ConfigDocumentShape;
 };
 
+const parseWith = <T>(
+	schema: z.ZodType<T>,
+	document: ConfigDocumentShape,
+): T => {
+	const parsed = schema.safeParse(document);
+	if (parsed.success) return parsed.data;
+	throw new ConfigMalformedError(parsed.error.issues);
+};
+
 const filtersOf = <TFilters>(
 	schema: z.ZodType<TFilters>,
 	document: ConfigDocumentShape,
-): TFilters => {
-	const parsed = z.looseObject({ filters: schema }).safeParse(document);
-	if (parsed.success) return parsed.data.filters;
-	throw new ConfigMalformedError(parsed.error.issues);
-};
+): TFilters => parseWith(z.looseObject({ filters: schema }), document).filters;
 
 const V1FiltersSchema = z.array(
 	z.looseObject({ literalClauses: z.array(z.unknown()), anchor: z.unknown() }),
@@ -158,6 +164,41 @@ const markFilterStatusUnknown: ConfigMigration = {
 	}),
 };
 
+const V4AccountsSchema = z.array(
+	z.looseObject({
+		authType: z.enum(["password", "oauthMicrosoft"]),
+		credentials: z.looseObject({}),
+	}),
+);
+
+/**
+ * Microsoft is the only provider a v4 file can have, by a value of its own. What
+ * else sits under `credentials` stays there, so the strict parse still refuses a
+ * file with a secret in it.
+ */
+const nameSignInProvider: ConfigMigration = {
+	from: 4,
+	to: 5,
+	migrate: (document) => ({
+		...document,
+		schemaVersion: 5,
+		accounts: parseWith(
+			z.looseObject({ accounts: V4AccountsSchema }),
+			document,
+		).accounts.map(({ authType, credentials, ...account }) => ({
+			...account,
+			credentials: {
+				...credentials,
+				...(authType === "password"
+					? { required: "password", provider: "" }
+					: { required: "oauth", provider: "microsoft" }),
+				providerAccountId: "",
+			},
+			syncedServices: [AccountService.Mail],
+		})),
+	}),
+};
+
 /**
  * The golden v1 fixture is the seed that keeps the chain honest: every step
  * has a committed v1 document to lift, so the chain is exercised by the same
@@ -167,6 +208,7 @@ export const configMigrations: readonly ConfigMigration[] = [
 	dropFilterAnchors,
 	filterClausesToRule,
 	markFilterStatusUnknown,
+	nameSignInProvider,
 ];
 
 /**

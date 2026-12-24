@@ -9,9 +9,11 @@ import {
 	setClient,
 } from "@remit/backend/client";
 import { createRemitClient } from "@remit/backend/create-remit-client";
+import { providersFromEnv } from "@remit/backend/providers-from-env";
 import { buildSharedDeps } from "@remit/backend/shared-deps";
 import type {
 	AccountItem,
+	CreateAccountInput,
 	MailboxItem,
 	MailboxSpecialUseValue,
 	MessageItem,
@@ -120,7 +122,10 @@ export interface SeededMessage {
  */
 export const openStore = async (): Promise<{
 	client: RemitClient;
-	world: (accountConfigId?: string) => Promise<World>;
+	world: (
+		accountConfigId?: string,
+		account?: Partial<CreateAccountInput>,
+	) => Promise<World>;
 	close: () => void;
 }> => {
 	const directory = mkdtempSync(join(tmpdir(), "imap-worker-world-"));
@@ -152,6 +157,7 @@ export const openStore = async (): Promise<{
 				delete: async () => {},
 			},
 			[{ name: "Inline", thresholds: { state: "Unset" } }],
+			providersFromEnv({}),
 		),
 		storage,
 	};
@@ -161,11 +167,11 @@ export const openStore = async (): Promise<{
 	setClient(client);
 	return {
 		client,
-		world: (accountConfigId = `cfg-${randomUUID()}`) => {
+		world: (accountConfigId = `cfg-${randomUUID()}`, account = {}) => {
 			const queue = recordingQueue();
 			const worldClient = clientOn(queue);
 			setClient(worldClient);
-			return createWorld(worldClient, queue, accountConfigId);
+			return createWorld(worldClient, queue, accountConfigId, account);
 		},
 		close: () => {
 			_resetForTest();
@@ -214,6 +220,7 @@ const createWorld = async (
 	client: RemitClient,
 	queue: RecordingQueue,
 	accountConfigId: string,
+	overrides: Partial<CreateAccountInput>,
 ): Promise<World> => {
 	const imap = new FakeImapServer();
 	const logs: LogLine[] = [];
@@ -234,7 +241,9 @@ const createWorld = async (
 		imapStartTls: false,
 		isActive: true,
 		connectionState: ConnectionState.Authenticated,
+		...overrides,
 	});
+	imap.host = account.imapHost;
 
 	const folder = async (
 		path: string,

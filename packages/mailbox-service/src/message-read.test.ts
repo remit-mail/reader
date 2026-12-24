@@ -10,7 +10,7 @@ import {
 import {
 	buildBodyPartKey,
 	MATERIALIZED_SENTINEL_PART_PATH,
-	MATERIALIZED_SENTINEL_V3_PART_PATH,
+	MATERIALIZED_SENTINEL_V4_PART_PATH,
 	type StorageService,
 } from "@remit/storage-service";
 import { BodySyncService } from "./body-sync.js";
@@ -330,6 +330,37 @@ describe("the stored parts of a message", () => {
 		return stored.state === "Ready" && stored.contents[0].toString("utf8");
 	};
 
+	it("are all there after a read that stopped halfway, which vouches for none", async () => {
+		const messageId = await withTextFile();
+		const { storeBodyPart } = storage;
+		storage.storeBodyPart = async (params) => {
+			if (params.partPath === "1") throw new Error("the disk is full");
+			return storeBodyPart(params);
+		};
+		await assert.rejects(read(messageId), /the disk is full/);
+		assert.equal(await storedText(messageId, "2"), "in notes.txt");
+		assert.equal(
+			await partExists(messageId, MATERIALIZED_SENTINEL_V4_PART_PATH),
+			false,
+		);
+
+		storage.storeBodyPart = storeBodyPart;
+		assert.equal(await textOf(messageId), "hello");
+		assert.equal(await storedText(messageId, "2"), "in notes.txt");
+	});
+
+	it("come from the mail a copy was made of", async () => {
+		const original = await withTextFile();
+		const { bodyStorageKey } = await store.message.get(original);
+		assert.ok(bodyStorageKey);
+		const copy = await deferredBody(
+			eml({ "Message-ID": "<copy@x.test>" }, "x"),
+		);
+		await store.message.update(copy, { bodyStorageKey });
+
+		assert.equal(await textOf(copy), "hello");
+	});
+
 	it("are the message's own when the index lists the text file first", async () => {
 		const messageId = await withTextFile();
 		assert.ok(
@@ -359,7 +390,7 @@ describe("the stored parts of a message", () => {
 		assert.equal(await textOf(messageId), "hello");
 		assert.equal(await storedText(messageId, "2"), "in notes.txt");
 		assert.equal(
-			await partExists(messageId, MATERIALIZED_SENTINEL_V3_PART_PATH),
+			await partExists(messageId, MATERIALIZED_SENTINEL_V4_PART_PATH),
 			true,
 		);
 	});

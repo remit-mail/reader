@@ -23,12 +23,6 @@ import {
 	SCHEDULER_PAGE_SIZE,
 } from "./config.js";
 
-export interface CalendarSubscriptionTally {
-	refreshed: number;
-	failed: number;
-	notDue: number;
-}
-
 export interface RunSchedulerTickDeps {
 	accountService: Pick<IAccountRepository, "listAllAccountsPage">;
 	queue: FifoQueueProducer<SyncMailboxesEvent>;
@@ -52,15 +46,6 @@ export interface RunSchedulerTickDeps {
 	 * both real entry points pass it.
 	 */
 	sweepAttachments?: (account: AccountItem) => Promise<void>;
-	/**
-	 * Re-read the calendar subscriptions whose last fetch is older than
-	 * `offlineIntervalMs` — the same knob that says how stale mail may get.
-	 * Optional only so a test can leave it out; both real entry points pass it.
-	 */
-	refreshCalendarSubscriptions?: (
-		now: number,
-		intervalMs: number,
-	) => Promise<CalendarSubscriptionTally>;
 	redriveStrandedPlacements: (
 		account: AccountItem,
 		now: number,
@@ -73,8 +58,6 @@ export interface SchedulerTickResult {
 	skipped: number;
 	swept: number;
 	sweepFailed: number;
-	subscriptionsRefreshed: number;
-	subscriptionsFailed: number;
 	redriven: number;
 	redriveFailed: number;
 }
@@ -241,23 +224,6 @@ export const runSchedulerTick = async (
 		cursor = page.cursor ?? undefined;
 	} while (cursor);
 
-	let subscriptionsRefreshed = 0;
-	let subscriptionsFailed = 0;
-	if (deps.refreshCalendarSubscriptions) {
-		// After every page is enqueued, for the same reason the sweep runs after
-		// the enqueue: a slow feed must never cost an account its mail. Contained
-		// like the sweep, so an unreadable store costs a tick's refresh and not
-		// the scheduler.
-		const tally = await deps
-			.refreshCalendarSubscriptions(now, offlineIntervalMs)
-			.catch((error: unknown) => {
-				log.error({ error }, "Calendar subscription refresh failed");
-				return { refreshed: 0, failed: 0, notDue: 0 };
-			});
-		subscriptionsRefreshed = tally.refreshed;
-		subscriptionsFailed = tally.failed;
-	}
-
 	log.info(
 		{
 			scanned,
@@ -265,8 +231,6 @@ export const runSchedulerTick = async (
 			skipped,
 			swept,
 			sweepFailed,
-			subscriptionsRefreshed,
-			subscriptionsFailed,
 			redriven,
 			redriveFailed,
 		},
@@ -279,8 +243,6 @@ export const runSchedulerTick = async (
 		skipped,
 		swept,
 		sweepFailed,
-		subscriptionsRefreshed,
-		subscriptionsFailed,
 		redriven,
 		redriveFailed,
 	};

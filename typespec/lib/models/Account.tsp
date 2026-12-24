@@ -7,6 +7,7 @@ import "../enums/AccountAuthType.tsp";
 import "../enums/AccountService.tsp";
 import "../enums/AccountSignInState.tsp";
 import "../enums/OutsideClassification.tsp";
+import "../enums/OutsideClassificationAnswer.tsp";
 import "../enums/ConnectionState.tsp";
 import "../enums/AccountConfigState.tsp";
 import "../enums/SyncPhase.tsp";
@@ -168,7 +169,7 @@ model Account {
   @visibility(Lifecycle.Read)
   syncedServices: AccountService[];
 
-  @doc("OAuth scopes the provider confirmed on the last consent, as full scope URIs. Empty on a password account. A Microsoft account can only select a service these scopes cover; one that lacks it goes back through POST /accounts/oauth/microsoft/start carrying that service.")
+  @doc("OAuth scopes the provider confirmed on the last consent, as full scope URIs. Empty on a password account. An account that signs in with a provider can only select a service these scopes cover; one that lacks it goes back through POST /accounts/oauth/{provider}/start carrying that service.")
   @visibility(Lifecycle.Read)
   grantedScopes: string[] = #[];
 
@@ -177,7 +178,7 @@ model Account {
   @secret
   passwordHash?: string;
 
-  @doc("Encrypted OAuth refresh token (oauthMicrosoft accounts only) — same SerializedEncryptedPayload JSON format as passwordHash")
+  @doc("Encrypted OAuth refresh token (only on an account that signed in with a provider) — same SerializedEncryptedPayload JSON format as passwordHash")
   @visibility(Lifecycle.Read)
   @secret
   oauthRefreshTokenHash?: string;
@@ -601,11 +602,11 @@ model UpdateAccountInput {
   @doc("Display name")
   displayName?: string;
 
-  @doc("Account password (only if changing)")
+  @doc("Account password. Needed when it changes, and with another mail server: another host, port or TLS setting. Needed too when an update removes a separate login for sending that has its own saved password, see `smtpUsername`. Refused with 400 `account_password_required` without it, and then nothing is saved. A new SMTP server uses it too, unless `smtpPassword` is given or `smtpUsername` is another login. Saving it for an account that waits for its password starts a sync and sends the mail that waited. That account needs `smtpPassword` with it when `smtpUsername` is another login and no SMTP password is saved.")
   @secret
   password?: string;
 
-  @doc("IMAP server hostname")
+  @doc("IMAP server hostname. Another server needs `password` with it. Refused with 400 on an account that signs in with a provider.")
   imapHost?: string;
 
   @doc("IMAP server port")
@@ -622,7 +623,7 @@ model UpdateAccountInput {
   @doc("Whether SMTP sending is enabled for this account. When omitted, the server enables sending if an SMTP host is supplied here or already stored.")
   smtpEnabled?: boolean;
 
-  @doc("SMTP server hostname")
+  @doc("SMTP server hostname. Another server needs its password with it: `smtpPassword`, or `password` when `smtpUsername` is no other login. Refused with 400 on an account that signs in with a provider.")
   smtpHost?: string;
 
   @doc("SMTP server port")
@@ -636,10 +637,10 @@ model UpdateAccountInput {
   @doc("Use STARTTLS upgrade for SMTP")
   smtpStartTls?: boolean;
 
-  @doc("SMTP username")
+  @doc("SMTP username, if it is another login than the account has. An empty one, or the username of the account, removes the separate login, and sending uses the login and password of the account. When an SMTP password is saved, another login needs `smtpPassword` with it, and removing the separate login needs `password`, or `smtpPassword`. That replaces the saved SMTP password. An account that signs in with a provider, or that has no SMTP server, needs no password for it.")
   smtpUsername?: string;
 
-  @doc("SMTP password (only if changing)")
+  @doc("SMTP password, if it is another one than the account password. Needed when it changes. When `password` is not given, it is needed too with another SMTP server, and when the separate login in `smtpUsername` is removed while an SMTP password is saved. Another login there needs it as well, see `smtpUsername`.")
   @secret
   smtpPassword?: string;
 
@@ -660,6 +661,12 @@ model UpdateAccountInput {
 
   @doc("Account-level mute flag. Pass a MutedFlag object to mute; pass `null` to clear the mute.")
   muted?: MutedFlag | null;
+
+  @doc("Whether mail of this account may go to the classification service at `outsideClassificationBaseUrl`. Only for an account whose `signIn.outsideClassification` isn't `NotNeeded`, and refused with 400 on any other. Only a person can give this answer, in the app: a program with a token and an assistant can't.")
+  outsideClassification?: OutsideClassificationAnswer;
+
+  @doc("The address of the service that the person saw in the question, as `classification.baseUrl` of the user settings. Goes with `outsideClassification`. Refused with 400 `classification_service_changed` when another service is set by now, and then nothing is saved.")
+  outsideClassificationBaseUrl?: string;
 }
 
 // TODO(#471): OAuth accounts will omit password here; the worker will fetch the

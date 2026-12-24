@@ -356,6 +356,32 @@ describe("DrizzleThreadMessageRepository (sqlite)", () => {
 		]);
 	});
 
+	test("listByThread says that a long conversation goes on, without being given a limit", async () => {
+		const acct = "acct-conversation-long";
+		const threadId = "t-conversation-long";
+		for (let index = 0; index < 101; index++) {
+			await repo.create(
+				makeInput({
+					accountConfigId: acct,
+					threadId,
+					messageId: `m-long-${index}`,
+					sentDate: index * 1000,
+				}),
+			);
+		}
+
+		const first = await repo.listByThread(threadId, acct);
+		const { continuationToken } = first;
+		const rest = await repo.listByThread(threadId, acct, { continuationToken });
+
+		assert.equal(first.items.length, 100);
+		assert.deepEqual(
+			rest.items.map((item) => item.messageId),
+			["m-long-100"],
+		);
+		assert.equal(rest.continuationToken, undefined);
+	});
+
 	test("listByThread excludes soft-deleted messages but keeps the rest of the conversation", async () => {
 		const acct = "acct-conversation-deleted";
 		const threadId = "t-conversation-deleted";

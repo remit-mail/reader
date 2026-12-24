@@ -1,20 +1,21 @@
+import { randomUUID } from "node:crypto";
 import { createReadStream, createWriteStream } from "node:fs";
 import {
 	mkdir,
+	open,
 	readdir,
 	readFile,
+	rename,
 	rm,
 	rmdir,
 	stat,
 	unlink,
-	writeFile,
 } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
-import { Readable } from "node:stream";
+import { pipeline as connect, PassThrough, Readable } from "node:stream";
 import { buffer as readAll } from "node:stream/consumers";
 import { pipeline } from "node:stream/promises";
-import { promisify } from "node:util";
-import { createGunzip, gunzipSync, gzip } from "node:zlib";
+import { createGunzip, createGzip, gunzipSync } from "node:zlib";
 import { ContentEncoding, StorageType } from "@remit/domain-enums";
 import { buildStorageContentUrl, createContentSigner } from "../content-url.js";
 import { gunzipWithin } from "../gunzip-within.js";
@@ -28,6 +29,7 @@ import type {
 	ParsedBody,
 	StorageReference,
 	StorageService,
+	StoredContent,
 } from "../storage.js";
 import {
 	buildBodyPartKey,
@@ -37,14 +39,18 @@ import {
 	buildOutboxAttachmentKey,
 	buildOutboxAttachmentPrefix,
 	buildParsedBodyKey,
+	ContentMeter,
 	computeChecksum,
 	isStorageNotFoundError,
 	wholeBodyPart,
 } from "../storage.js";
 
-const gzipAsync = promisify(gzip);
-
 const DIRECTORY_IN_USE = new Set(["ENOENT", "ENOTEMPTY", "EEXIST"]);
+
+/** Where a file is written before it gets its name. No key starts with this, so no listing shows it. */
+const PARTIAL_DIRECTORY = ".partial";
+/** Longer than any write takes, also one of another process on this storage. */
+const ABANDONED_AFTER_MS = 60 * 60 * 1000;
 
 const keepDirectoryInUse = (error: unknown): void => {
 	if (
@@ -61,7 +67,7 @@ const keepDirectoryInUse = (error: unknown): void => {
 
 interface StoreParams {
 	key: string;
-	content: Buffer;
+	content: StoredContent;
 	compress?: boolean;
 }
 
@@ -89,27 +95,71 @@ export const createFilesystemStorageService = (
 		return signedUrls;
 	};
 
+	const partialRoot = join(basePath, PARTIAL_DIRECTORY);
+
+	/** Takes what a stop in the middle of a write left behind. */
+	const removeAbandoned = async (): Promise<void> => {
+		for (const name of await readdir(partialRoot)) {
+			const path = join(partialRoot, name);
+			const found = await stat(path).catch((error: unknown) => {
+				if (isStorageNotFoundError(error)) return null;
+				throw error;
+			});
+			if (found && found.mtimeMs < Date.now() - ABANDONED_AFTER_MS) {
+				await rm(path, { force: true });
+			}
+		}
+	};
+
+	/**
+	 * A file is there whole or not at all, as on S3: two requests can store the
+	 * same one at the same moment, while a third reads it.
+	 */
+	const writeWhole = async (
+		fullPath: string,
+		write: (partial: string) => Promise<void>,
+	): Promise<void> => {
+		await mkdir(partialRoot, { recursive: true });
+		await removeAbandoned();
+		const partial = join(partialRoot, randomUUID());
+		try {
+			await write(partial);
+			await mkdir(dirname(fullPath), { recursive: true });
+			await rename(partial, fullPath);
+		} finally {
+			await rm(partial, { force: true });
+		}
+	};
+
 	const storeInternal = async (
 		params: StoreParams,
 	): Promise<StorageReference> => {
 		const { key, content, compress = true } = params;
-		const checksumSha256 = computeChecksum(content);
 		const contentEncoding = compress
 			? ContentEncoding.Gzip
 			: ContentEncoding.None;
-		const body = compress ? await gzipAsync(content) : content;
+		const meter = new ContentMeter();
 
 		const fullPath = join(basePath, key);
-		await mkdir(dirname(fullPath), { recursive: true });
-		await writeFile(fullPath, body);
+		let sizeBytes = 0;
+		await writeWhole(fullPath, async (partial) => {
+			const file = createWriteStream(partial);
+			await pipeline(
+				Buffer.isBuffer(content) ? Readable.from([content]) : content,
+				meter,
+				compress ? createGzip() : new PassThrough(),
+				file,
+			);
+			sizeBytes = file.bytesWritten;
+		});
 
 		return {
 			uri: `file://${fullPath}`,
 			storageType: StorageType.Filesystem,
 			storageLocation: basePath,
 			storageKey: key,
-			sizeBytes: body.length,
-			checksumSha256,
+			sizeBytes,
+			checksumSha256: meter.checksumSha256(),
 			contentEncoding,
 		};
 	};
@@ -172,6 +222,21 @@ export const createFilesystemStorageService = (
 			return content ? { state: "Stored", content } : { state: "TooLarge" };
 		};
 
+	const streamFile = async (path: string): Promise<Readable> => {
+		const file = await open(path);
+		const { buffer: start } = await file.read(Buffer.alloc(2), 0, 2, 0);
+		const source = file.createReadStream({ start: 0 });
+		return start[0] === 0x1f && start[1] === 0x8b
+			? connect(source, createGunzip(), () => {})
+			: source;
+	};
+
+	const streamObject = (key: string): Promise<Readable | null> =>
+		streamFile(join(basePath, key)).catch((error: unknown) => {
+			if (isStorageNotFoundError(error)) return null;
+			throw error;
+		});
+
 	const storeOutboxAttachment: StorageService["storeOutboxAttachment"] = (
 		params,
 	) => {
@@ -189,7 +254,7 @@ export const createFilesystemStorageService = (
 				outboxMessageId,
 				outboxAttachmentId,
 			),
-			content,
+			content: Buffer.isBuffer(content) ? content : content.stream,
 			compress: false,
 		});
 	};
@@ -319,6 +384,17 @@ export const createFilesystemStorageService = (
 			if (isStorageNotFoundError(error)) return null;
 			throw error;
 		});
+
+	// Not `streamObject`: a file that is a gzip itself goes out as it is.
+	const retrieveOutboxAttachmentStream: StorageService["retrieveOutboxAttachmentStream"] =
+		(...ids) =>
+			open(join(basePath, buildOutboxAttachmentKey(...ids))).then(
+				(file) => file.createReadStream(),
+				(error: unknown) => {
+					if (isStorageNotFoundError(error)) return null;
+					throw error;
+				},
+			);
 
 	// This backend has no presigned anything, so the URL addresses the
 	// deployment's own upload route. Its authority is the same HMAC the read side
@@ -463,6 +539,10 @@ export const createFilesystemStorageService = (
 		bodyPartExists,
 		retrieveBodyPart: wholeBodyPart(retrieveBodyPartWithin),
 		retrieveBodyPartWithin,
+		retrieveBodyPartStream: (accountConfigId, accountId, messageId, partPath) =>
+			streamObject(
+				buildBodyPartKey(accountConfigId, accountId, messageId, partPath),
+			),
 		storeOutboxAttachment,
 		listOutboxAttachments,
 		listOutboxDraftsWithAttachments,
@@ -472,6 +552,7 @@ export const createFilesystemStorageService = (
 		deleteOutboxAttachment,
 		statOutboxAttachment,
 		retrieveOutboxAttachment,
+		retrieveOutboxAttachmentStream,
 		createOutboxAttachmentUploadUrl,
 		storeDeduplicated,
 		storeParsedBody,
@@ -489,24 +570,10 @@ export const createFilesystemStorageService = (
 			}
 			return buffer;
 		},
-		retrieveMessageBodyStream: async (
-			accountConfigId,
-			accountId,
-			messageId,
-		) => {
-			const key = buildMessageBodyKey(accountConfigId, accountId, messageId);
-			const fullPath = join(basePath, key);
-			const buffer = await readFile(fullPath).catch((error: unknown) => {
-				if (isStorageNotFoundError(error)) return null;
-				throw error;
-			});
-			if (!buffer) return null;
-			if (buffer[0] === 0x1f && buffer[1] === 0x8b) {
-				return Readable.from(buffer).pipe(createGunzip());
-			}
-			return Readable.from(buffer);
-		},
+		retrieveMessageBodyStream: (accountConfigId, accountId, messageId) =>
+			streamObject(buildMessageBodyKey(accountConfigId, accountId, messageId)),
 		retrieve,
+		retrieveStream: (uri) => streamFile(resolvePathFromUri(uri)),
 		exists,
 		delete: del,
 		storeExportArchiveStream: async (accountConfigId, archiveId, body) => {

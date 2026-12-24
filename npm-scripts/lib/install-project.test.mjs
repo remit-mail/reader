@@ -117,6 +117,7 @@ if [ "\${1:-}" = "compose" ]; then
 fi
 case "\${1:-}" in
 info) printf 'Server Version: 27.5.1\\n' ;;
+version) printf '%s\\n' "\${FAKE_ENGINE_VERSION-27.5.1}" ;;
 esac
 exit 0
 `;
@@ -250,6 +251,36 @@ describe("a deployment states its own compose project", () => {
 	});
 });
 
+// Docker and Podman both answer with their own version, on one scale.
+describe("the installer asks for a container engine the stack runs on", () => {
+	const install = (version) =>
+		sandbox().run(baseArgs, { FAKE_ENGINE_VERSION: version });
+	const needs = /Docker 25 or newer, or Podman 5\.8\.2 or newer/;
+
+	for (const version of ["24.0.9", "5.8.1"]) {
+		it(`refuses ${version} and says what is needed`, () => {
+			const run = install(version);
+			assert.notEqual(run.status, 0, run.output);
+			assert.match(run.stderr, needs);
+		});
+	}
+
+	for (const version of ["25.0.0", "5.8.2"]) {
+		it(`goes on with ${version}`, () => {
+			const run = install(version);
+			assert.equal(run.status, 0, run.output);
+			assert.doesNotMatch(run.stderr, needs);
+		});
+	}
+
+	it("warns when the version can't be read, and goes on", () => {
+		const run = install("");
+		assert.equal(run.status, 0, run.output);
+		assert.match(run.stderr, /warning: cannot read the version/);
+		assert.match(run.stderr, needs);
+	});
+});
+
 describe("re-running the installer over a second deployment", () => {
 	const box = sandbox();
 	const dir = join(box.cwd, "beta");
@@ -330,6 +361,21 @@ describe("the wrapper a deployment is managed with", () => {
 		const run = box.run(["--origin", ORIGIN, "--dir", join(box.cwd, "reader")]);
 		assert.equal(run.status, 0, run.output);
 		assert.deepEqual(box.onPath(), ["remit"]);
+	});
+
+	it("says so once when it takes the place of the command line", () => {
+		const box = sandbox();
+		const remit = join(box.bindir, "remit");
+		cpSync(BASH, remit, { dereference: true });
+		const args = ["--origin", ORIGIN, "--dir", join(box.cwd, "reader")];
+		const first = box.run(args);
+		assert.equal(first.status, 0, first.output);
+		assert.match(first.stderr, /remit was the remit command line/);
+		assert.match(first.stderr, /sh -s -- .*\/remit-mail\n/);
+		assert.match(readFileSync(remit, "utf8"), /^#!\/bin\/sh\n/);
+		const again = box.run(args);
+		assert.equal(again.status, 0, again.output);
+		assert.doesNotMatch(again.stderr, /command line/);
 	});
 
 	it("is remit-<name> for a named one, beside the default deployment's", () => {

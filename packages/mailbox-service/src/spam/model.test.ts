@@ -20,9 +20,10 @@ import { SPAM_MODEL_OFF, type SpamModelAccess } from "./model.js";
 
 const THRESHOLDS = { state: "Set", cleanBelow: 0.2, spamAt: 0.8 } as const;
 
+const noRaw = async () => assert.fail("only rspamd reads the mail itself");
+
 const REQUEST: SpamRequest = {
 	message: {
-		raw: "",
 		headers: [{ name: "From", value: "Desk <desk@parcel-notice.example>" }],
 		text: "Your parcel is waiting.",
 		html: "",
@@ -114,6 +115,7 @@ describe("the model judge", () => {
 			pipeline({ name: "Model", thresholds: THRESHOLDS }),
 			access(claims),
 			Date.now(),
+			noRaw,
 		).check(REQUEST);
 
 		assert.equal(claims.length, 1);
@@ -136,6 +138,7 @@ describe("the model judge", () => {
 				pipeline({ name: "Model", thresholds: THRESHOLDS }),
 				access([]),
 				Date.now(),
+				noRaw,
 			).check({
 				...REQUEST,
 				message: {
@@ -181,6 +184,7 @@ describe("the model judge", () => {
 			pipeline({ name: "Model", thresholds: THRESHOLDS }),
 			access([]),
 			Date.now(),
+			noRaw,
 		).check({
 			...REQUEST,
 			message: {
@@ -208,6 +212,7 @@ describe("the model judge", () => {
 			pipeline({ name: "Model", thresholds: THRESHOLDS }),
 			access([]),
 			Date.now(),
+			noRaw,
 		).check(REQUEST);
 
 		assert.equal(
@@ -230,6 +235,7 @@ describe("the model judge", () => {
 			],
 			access(claims),
 			Date.now(),
+			noRaw,
 		).check(REQUEST);
 
 		assert.equal(claims.length, 0);
@@ -248,6 +254,7 @@ describe("the model judge", () => {
 			pipeline({ name: "Model", thresholds: THRESHOLDS }),
 			SPAM_MODEL_OFF,
 			Date.now(),
+			noRaw,
 		).check(REQUEST);
 
 		assert.equal(verdict.state, "Checked");
@@ -267,6 +274,7 @@ describe("the default pipeline", () => {
 			spamPipelineFromEnv({}),
 			access(claims),
 			Date.now(),
+			noRaw,
 		).check(REQUEST);
 
 		assert.equal(claims.length, 0);

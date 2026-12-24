@@ -17,6 +17,15 @@ export interface IAccountRepository {
 		input: UpdateAccountInput,
 		remove?: RemovableAccountField[],
 	): Promise<AccountItem>;
+	/**
+	 * `update`, only while the account is not removed and its servers, logins and
+	 * passwords are as in `read`. Writes nothing and answers `null` otherwise.
+	 */
+	updateUnchanged(
+		read: AccountItem,
+		input: UpdateAccountInput,
+		remove?: RemovableAccountField[],
+	): Promise<AccountItem | null>;
 	markAuthenticated(accountId: string): Promise<AccountItem>;
 	/**
 	 * Mark an account as removed and forget its password and sign-in token in the

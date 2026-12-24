@@ -152,10 +152,10 @@ model ConfigImportReport {
   @doc("Blocking problems; non-empty means nothing was written")
   errors: ApiError[];
 
-  @doc("Non-blocking notes - e.g. a folder path this account does not hold yet")
+  @doc("Non-blocking notes - e.g. a folder path this account does not hold yet, or a provider that nobody can sign in with here")
   warnings: ApiError[];
 
-  @doc("Accounts that landed needing a credential before they can sync")
+  @doc("Accounts that need a credential before they can sync: the new ones, and the ones that the file gives another mail server, another login for sending or another way to sign in")
   accountsNeedingCredentials: UUID[];
 }
 

@@ -1,14 +1,27 @@
-//! The remit command line. What it asks the server comes from the contract. Only signing in
-//! and out is written here.
+//! The remit command line. What it asks the server comes from the contract. Written here are
+//! signing in and out, finding, reading, writing, sending and moving mail, saving a copy of all
+//! of it, and the question before something is erased.
 
 #[path = "../../../build/rust-client/mod.rs"]
 mod api;
+mod compose;
+mod edit;
+mod export;
+mod files;
+mod last;
+mod mail;
+mod names;
+mod numbers;
 mod oauth;
+mod outbox;
 mod store;
+mod tidy;
+mod upgrade;
+mod writing;
 
 use api::cli::Effect;
 use api::client::{GetConfig, GetMailbox};
-use api::http::{Client, Error};
+use api::http::{Client, Error, Operation, Reply};
 use api::runtime::visible;
 use api::types::Uuid;
 use clap::{Arg, ArgAction, ArgMatches, Command};
@@ -20,6 +33,12 @@ use std::io::{IsTerminal, Write};
 use std::path::Path;
 use std::process::ExitCode;
 use store::{Place, SignIn};
+
+/// The release says which day it is from. A build of your own doesn't.
+const VERSION: &str = match option_env!("REMIT_VERSION") {
+    Some(version) => version,
+    None => env!("CARGO_PKG_VERSION"),
+};
 
 const ENVIRONMENT: &str = "\
 A script can use a token of its own, which `remit login --print` prints:
@@ -45,6 +64,13 @@ This computer has to trust it once, as your browser does:
 struct Failure {
     text: String,
     code: ExitCode,
+}
+
+impl Failure {
+    fn wrong_use(text: String) -> Self {
+        let code = 2.into();
+        Self { text, code }
+    }
 }
 
 impl From<String> for Failure {
@@ -81,17 +107,40 @@ fn main() -> ExitCode {
 }
 
 fn command() -> Command {
-    Command::new("remit")
-        .version(env!("CARGO_PKG_VERSION"))
+    let hide = |option: Arg| option.hide(true);
+    let command = Command::new("remit")
+        .version(VERSION)
         .about("Read and manage your remit mail and calendar")
         .after_help(ENVIRONMENT)
         .subcommand_required(true)
         .arg_required_else_help(true)
         .subcommands(own_commands())
+        .subcommands(mail::commands())
+        .subcommands(compose::commands())
+        .subcommand(edit::command())
+        .subcommands(outbox::commands())
+        .subcommands(tidy::commands())
         .subcommands(api::cli::subcommands())
+        // Only the app makes and mails something in one request. The server refuses these.
+        .mut_subcommand("drafts", |drafts| {
+            drafts.mut_subcommand("create", |create| create.mut_arg("send-immediately", hide))
+        })
+        .mut_subcommand("events", |events| {
+            events.mut_subcommand("create", |create| create.mut_arg("attendees", hide))
+        })
+        // Only a person can answer this, in the app. The server refuses it too.
+        .mut_subcommand("accounts", |accounts| {
+            accounts.mut_subcommand("update", |update| {
+                update
+                    .mut_arg("outside-classification", hide)
+                    .mut_arg("outside-classification-base-url", hide)
+            })
+        });
+    let command = mail::add_to_attachments(command);
+    export::add_to_generated(tidy::add_to_generated(command))
 }
 
-fn own_commands() -> [Command; 4] {
+fn own_commands() -> [Command; 5] {
     let flag = |name, help| {
         Arg::new(name)
             .long(name)
@@ -116,13 +165,14 @@ fn own_commands() -> [Command; 4] {
         Command::new("completion")
             .about("Print the script that lets your shell complete the commands")
             .arg(shell.value_parser(clap::value_parser!(Shell))),
+        Command::new("upgrade").about("Replace this program with the newest one"),
     ]
 }
 
 fn run(matches: &ArgMatches) -> Result<(), Failure> {
     if let Some((command, arguments)) = api::cli::find(matches) {
         let session = session()?.ok_or_else(not_signed_in)?;
-        let client = Client::new(&session.api, Some(&session.token));
+        let client = session.client();
         let run = |arguments: &ArgMatches| {
             wait(command.run(&client, arguments)).map_err(|error| session.explain(error))
         };
@@ -139,7 +189,18 @@ fn run(matches: &ArgMatches) -> Result<(), Failure> {
         Some(("logout", _)) => logout(),
         Some(("status", arguments)) => status(arguments.get_flag("json")),
         Some(("completion", arguments)) => completion(arguments),
-        _ => unreachable!("clap knows no other command"),
+        Some(("upgrade", _)) => Err(upgrade::upgrade().into()),
+        Some((name, arguments)) => {
+            let session = session()?.ok_or_else(not_signed_in)?;
+            match name {
+                "export" => wait(export::run(&session, arguments)),
+                "move" | "trash" | "erase" | "undo" | "labels" => {
+                    wait(tidy::run(&session, name, arguments))
+                }
+                _ => wait(mail::run(&session, name, arguments)),
+            }
+        }
+        None => unreachable!("clap asks for a command"),
     }
 }
 
@@ -170,7 +231,7 @@ fn confirmation(
         return Ok(None);
     }
     // One of its own, because the connections of a client end with the runtime that made them.
-    let client = Client::new(&session.api, Some(&session.token));
+    let client = session.client();
     let (what, confirmation) = match command.name[0] {
         "messages" => {
             let input = arguments.get_one::<String>("input");
@@ -299,11 +360,42 @@ fn session() -> Result<Option<Session>, Failure> {
     }))
 }
 
+/// Whether the server may have done it, although it didn't say so.
+fn is_doubtful<R>(error: &Error<R>) -> bool {
+    match error {
+        Error::Invalid(_) => false,
+        Error::Lost { source, .. } => !source.is_connect(),
+        // Something before the server can give up on it, or say that it is too busy.
+        Error::Refused { reply, .. } => {
+            !(400..500).contains(&reply.status) || matches!(reply.status, 408 | 429)
+        }
+        Error::Unreadable { .. } | Error::Incomplete(_) | Error::Output(_) => true,
+    }
+}
+
+/// The reason that the server gives for a refusal, for a program.
+fn code(reply: &Reply) -> String {
+    let body: Value = reply.json().unwrap_or_default();
+    body["code"].as_str().unwrap_or_default().to_owned()
+}
+
 fn is_signed_out<R>(error: &Error<R>) -> bool {
     matches!(error, Error::Refused { reply, .. } if reply.status == 401)
 }
 
 impl Session {
+    fn client(&self) -> Client {
+        Client::new(&self.api, Some(&self.token))
+    }
+
+    async fn send<O: Operation>(&self, client: &Client, operation: &O) -> Result<O::Answer, Failure>
+    where
+        O::Refusal: std::fmt::Debug,
+    {
+        let answer = client.send(operation).await;
+        answer.map_err(|error| self.explain(error))
+    }
+
     /// Says how to sign in again when the server doesn't accept the token any more.
     fn explain<R: std::fmt::Debug>(&self, error: Error<R>) -> Failure {
         let is_signed_out = is_signed_out(&error);
@@ -401,8 +493,7 @@ fn status(is_json: bool) -> Result<(), Failure> {
         println!("{}", json!({ "signedIn": false }));
     }
     let session = session.ok_or_else(not_signed_in)?;
-    let client = Client::new(&session.api, Some(&session.token));
-    let answer = wait(client.send(&GetConfig {}));
+    let answer = wait(session.client().send(&GetConfig {}));
     let Session { server, place, .. } = &session;
     // Any other error doesn't say whether the sign-in still works.
     let is_known = answer.is_ok() || answer.as_ref().is_err_and(is_signed_out);
@@ -453,10 +544,26 @@ mod tests {
     /// A new operation can get a name that is taken here.
     #[test]
     fn no_command_of_the_contract_has_a_name_from_here() {
-        for own in super::own_commands() {
+        for own in super::own_commands()
+            .into_iter()
+            .chain(super::mail::commands())
+            .chain(super::compose::commands())
+            .chain([super::edit::command()])
+            .chain(super::outbox::commands())
+            .chain(super::tidy::commands())
+        {
             let generated = super::api::cli::subcommands();
             let mut names = generated.iter().map(clap::Command::get_name);
             assert!(names.all(|name| name != own.get_name()), "{own}");
         }
+        let mut names = super::api::commands::COMMANDS.iter().map(|own| own.name);
+        let inner: [&[_]; 5] = [
+            &["attachments", "save"],
+            &["trash"],
+            &["trash", "empty"],
+            &["labels", "delete"],
+            &["export"],
+        ];
+        assert!(names.all(|name| !inner.contains(&name)));
     }
 }

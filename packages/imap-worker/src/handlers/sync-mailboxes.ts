@@ -9,11 +9,11 @@ import type {
 	IAccountRepository,
 	IMailboxRepository,
 	IMailboxSpecialUseRepository,
-	IMessageFlagPushRepository,
 	MailboxItem,
 } from "@remit/data-ports";
+import { AccountRemovedError } from "@remit/data-ports/errors";
 import type { CanonicalMailboxRoleValue } from "@remit/data-ports/folder-role";
-import { SyncPhase } from "@remit/domain-enums";
+import { ConnectionState, SyncPhase } from "@remit/domain-enums";
 import type { Logger } from "@remit/logger";
 import {
 	type AdoptLabelFolderDeps,
@@ -22,6 +22,7 @@ import {
 	type MailCredentials,
 	type RemitRootDeps,
 	reconcileRemitFolders,
+	shownConnection,
 	standardMailboxManagement,
 } from "@remit/mailbox-service";
 import pMap from "p-map";
@@ -29,18 +30,16 @@ import {
 	isAccountDeleted,
 	isMailSyncDisabled,
 	isUnsyncableHost,
+	stopWhenRemoved,
 } from "../account-check.js";
 import type { ConnectionPool } from "../connection-pool.js";
 import type { ProcessContext } from "../context.js";
 import { type EmitEvent, emitFrom, SYNC_MESSAGES_PENDING } from "../emit.js";
-import type {
-	FlagPushEvent,
-	SyncMailboxesEvent,
-	SyncMessagesEvent,
-} from "../events.js";
+import type { SyncMailboxesEvent, SyncMessagesEvent } from "../events.js";
 import { isStale } from "../freshness.js";
 import { withOAuthLifecycle } from "../with-oauth-lifecycle.js";
 import { buildLifecycleDeps } from "../with-oauth-lifecycle-deps.js";
+import { FLAG_PUSH_TIME_LIMIT_MS } from "./flag-push.js";
 import { createImportedFolder } from "./imported-folder.js";
 import { orderMailboxesForSync } from "./mailbox-sync-order.js";
 
@@ -63,31 +62,6 @@ export const syncMailboxes = async (
 		mailboxSpecialUse: mailboxSpecialUseService,
 		secrets,
 	} = client;
-	const mailboxQueue = new MailboxQueueService({
-		mailboxService,
-		enqueue: standardMailboxManagement(queues.mailboxManagement),
-		logger: log,
-	});
-	const remitFolders: RemitFolderDeps = {
-		mailbox: mailboxService,
-		mailboxQueue,
-		label: client.label,
-		labelMailbox: client.labelMailbox,
-		log,
-	};
-	const binder: ConfigBinderDeps = {
-		repositories: client,
-		appointFolderRole: (configId, accountId, role, mailboxId, lastKnownPath) =>
-			writeFolderRoleAppointment(
-				client.accountSetting,
-				configId,
-				accountId,
-				role as CanonicalMailboxRoleValue,
-				mailboxId,
-				lastKnownPath,
-			),
-		createFolder: createImportedFolder(mailboxService, mailboxQueue),
-	};
 
 	const { accountId } = event;
 	log.info({ event: event.type, accountId }, "Handling event");
@@ -120,6 +94,39 @@ export const syncMailboxes = async (
 		return;
 	}
 
+	const stop = stopWhenRemoved(accountService, account);
+	const folderQueue = new MailboxQueueService({
+		mailboxService,
+		enqueue: standardMailboxManagement(queues.mailboxManagement),
+		logger: log,
+	});
+	const mailboxQueue: RemitFolderDeps["mailboxQueue"] = {
+		createMailbox: async (...args) => {
+			await stop();
+			return folderQueue.createMailbox(...args);
+		},
+	};
+	const remitFolders: RemitFolderDeps = {
+		mailbox: mailboxService,
+		mailboxQueue,
+		label: client.label,
+		labelMailbox: client.labelMailbox,
+		log,
+	};
+	const binder: ConfigBinderDeps = {
+		repositories: client,
+		appointFolderRole: (configId, accountId, role, mailboxId, lastKnownPath) =>
+			writeFolderRoleAppointment(
+				client.accountSetting,
+				configId,
+				accountId,
+				role as CanonicalMailboxRoleValue,
+				mailboxId,
+				lastKnownPath,
+			),
+		createFolder: createImportedFolder(mailboxService, mailboxQueue),
+	};
+
 	const ran = await withOAuthLifecycle(
 		buildLifecycleDeps(secrets, accountService, ctx.oauth),
 		account,
@@ -140,8 +147,10 @@ export const syncMailboxes = async (
 					emitFrom(ctx),
 					ctx.pool,
 					ctx.config.mailboxFreshnessMs,
+					stop,
 				);
 			} catch (err) {
+				if (err instanceof AccountRemovedError) throw err;
 				const message = err instanceof Error ? err.message : String(err);
 				await accountService.update(accountId, {
 					syncPhase: SyncPhase.error,
@@ -153,8 +162,14 @@ export const syncMailboxes = async (
 		},
 	);
 	if (!ran) {
+		// An account that waits for its password has nothing to sync, and its
+		// connection state says so. That is no failed sync.
 		await accountService.update(accountId, {
-			syncPhase: SyncPhase.error,
+			syncPhase:
+				shownConnection(account).connectionState ===
+				ConnectionState.CredentialsMissing
+					? SyncPhase.complete
+					: SyncPhase.error,
 			syncRequestedAt: event.timestamp,
 		});
 	}
@@ -171,17 +186,20 @@ const syncMailboxesForAccount = async (
 	remitFolders: RemitFolderDeps,
 	{
 		flagPush,
+		flagPushQueue,
 		envelope,
 		mailboxLock,
-	}: Pick<ProcessContext["client"], "flagPush" | "envelope" | "mailboxLock">,
+	}: Pick<
+		ProcessContext["client"],
+		"flagPush" | "flagPushQueue" | "envelope" | "mailboxLock"
+	>,
 	log: Logger,
 	emit: EmitEvent,
 	pool: ConnectionPool,
 	freshnessMs: number,
+	stop: () => Promise<void>,
 ): Promise<void> => {
 	const { accountId } = account;
-
-	await drainPendingFlagPushes(flagPush, account, log, emit);
 
 	const repairMailboxIds = new Set(
 		await envelope.listStructureRefetchMailboxIds(),
@@ -192,6 +210,7 @@ const syncMailboxesForAccount = async (
 		const connection = await borrowed.getConnection();
 
 		await accountService.markAuthenticated(accountId);
+		await wakeOwedFlagPushes({ flagPush, flagPushQueue }, account, log);
 
 		await accountService.update(accountId, {
 			syncPhase: SyncPhase.discovering_mailboxes,
@@ -208,9 +227,13 @@ const syncMailboxesForAccount = async (
 			{ accountId },
 			connection,
 			repairMailboxIds,
+			stop,
 		);
 	})().finally(() => borrowed.release());
 
+	// The sweep can take long. A mailbox that was imported again meanwhile has the
+	// same id, and must not get the state of this round.
+	await stop();
 	await accountService.update(accountId, { lastSyncAt: Date.now() });
 
 	log.info({ result }, "Mailbox sync complete");
@@ -338,49 +361,37 @@ const syncMailboxesForAccount = async (
 };
 
 /**
- * Re-arm the flag pushes whose wake-up never reached the queue. The round does
- * this rather than message sync, because an unchanged folder skips message sync.
+ * Wake the worker again for the flag pushes the server doesn't have yet: the wake-
+ * up never reached the queue or got lost from it, or a worker picked it up and
+ * could not settle it. This runs once the server answered, so changes don't pile
+ * up in the queue while it is away. Rounds that wait behind each other can send
+ * one change more than once, and the later jobs then find it done. Whether a
+ * change is too old to go out is for the job to decide, which has the mail at
+ * hand. The round does it rather than message sync, because an unchanged folder
+ * skips message sync.
  */
-const drainPendingFlagPushes = async (
-	flagPushMarkerService: IMessageFlagPushRepository,
-	account: AccountItem,
+const wakeOwedFlagPushes = async (
+	{
+		flagPush,
+		flagPushQueue,
+	}: Pick<ProcessContext["client"], "flagPush" | "flagPushQueue">,
+	{ accountId }: AccountItem,
 	log: Logger,
-	emit: EmitEvent,
 ): Promise<void> => {
-	const { accountId, accountConfigId } = account;
-	const stuck = await flagPushMarkerService.listPendingByAccountId(accountId);
-	if (stuck.length === 0) return;
+	const owed = await flagPush.listUnqueuedByAccountId(
+		accountId,
+		Date.now() - FLAG_PUSH_TIME_LIMIT_MS.afterMade,
+	);
+	if (owed.length === 0) return;
 
 	log.info(
-		{ accountId, count: stuck.length },
-		"Found flag-push marker(s) stuck before their wake-up hint; re-arming",
+		{ accountId, count: owed.length },
+		"Found flag-push marker(s) the server does not have yet; sending them again",
 	);
 
-	await pMap(
-		stuck,
-		(marker) => {
-			const rearmEvent: Omit<FlagPushEvent, "eventId" | "timestamp"> = {
-				type: "FLAG_PUSH",
-				accountId,
-				accountConfigId,
-				messageId: marker.messageId,
-				flagName: marker.flagName,
-			};
-			return emit(rearmEvent).catch((error: unknown) => {
-				log.error(
-					{
-						alert: "flag_push_drain_rearm_failed",
-						mailboxId: marker.mailboxId,
-						messageId: marker.messageId,
-						flagName: marker.flagName,
-						error: error instanceof Error ? error.message : String(error),
-					},
-					"Failed to re-arm a stuck pending flag-push marker during the periodic drain",
-				);
-			});
-		},
-		{ concurrency: FLAG_PUSH_DRAIN_CONCURRENCY },
-	);
+	await pMap(owed, (marker) => flagPushQueue.wake(marker), {
+		concurrency: FLAG_PUSH_DRAIN_CONCURRENCY,
+	});
 };
 
 type SyncMessagesInput = Omit<SyncMessagesEvent, "eventId" | "timestamp">;

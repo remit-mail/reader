@@ -42,6 +42,7 @@ const setupSync = async (t: TestContext, queue: RecordingQueue) => {
 				delete: async () => {},
 			},
 			[{ name: "Inline", thresholds: { state: "Unset" } }],
+			async () => [],
 		),
 		repositories: store,
 		storage: store.storage(),
@@ -124,7 +125,12 @@ describe("GET /accounts/{accountId}/sync/status", () => {
 				store.mailbox,
 				store.mailboxSpecialUse,
 				silentLog,
-			).syncMailboxes({ accountId }, imap.connection(), new Set());
+			).syncMailboxes(
+				{ accountId },
+				imap.connection(),
+				new Set(),
+				async () => {},
+			);
 		const inboxUnseen = async () => {
 			const { mailboxes } = (await (await getStatus()).json()) as {
 				mailboxes: { fullPath: string; unseenCount?: number }[];

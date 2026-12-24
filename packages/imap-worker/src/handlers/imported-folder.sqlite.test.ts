@@ -36,11 +36,16 @@ const exported = async (w: World) =>
 	).document;
 
 const merge = async (w: World, document: unknown): Promise<void> => {
-	const report = await importConfigFor(w.client, w.account.accountConfigId, {
-		mode: "apply",
-		onExisting: "merge",
-		document: document as Record<string, never>,
-	});
+	const report = await importConfigFor(
+		w.client,
+		w.account.accountConfigId,
+		{
+			mode: "apply",
+			onExisting: "merge",
+			document: document as Record<string, never>,
+		},
+		async () => [],
+	);
 	assert.deepEqual(report.errors, []);
 };
 

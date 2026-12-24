@@ -26,6 +26,7 @@ import {
 	createShippedSqliteDb,
 	sharedDatabases,
 } from "@remit/drizzle-service/test-sqlite";
+import type { AccountProvider } from "@remit/mail-oauth-service";
 import {
 	bindImportedFolders,
 	type ConfigBinderDeps,
@@ -202,13 +203,17 @@ const repositoriesOf = (store: Store, accountConfigId: string): any => {
 				store.accounts.push(row);
 				return row;
 			},
-			update: async (accountId: string, patch: Partial<AccountItem>) => {
+			updateUnchanged: async (
+				read: AccountItem,
+				patch: Partial<AccountItem>,
+				remove: (keyof AccountItem)[] = [],
+			) => {
 				const at = store.accounts.findIndex(
-					(account) => account.accountId === accountId,
+					(account) => account.accountId === read.accountId,
 				);
-				if (at === -1)
-					throw new NotFoundError(`Account not found: ${accountId}`);
+				if (at === -1) return null;
 				const next = { ...store.accounts[at], ...patch };
+				for (const field of remove) delete next[field];
 				store.accounts[at] = next;
 				return next;
 			},
@@ -388,6 +393,17 @@ const dropFolder = (store: Store, fullPath: string): void => {
 const depsOf = (store: Store, accountConfigId: string): ConfigImportDeps => ({
 	repositories: repositoriesOf(store, accountConfigId),
 	appointFolderRole: appointFolderRoleInto(store),
+	providers: async () => [
+		{
+			provider: { key: "microsoft", name: "Microsoft" } as AccountProvider,
+			client: {
+				clientId: "client",
+				clientSecret: "secret",
+				redirectUri: "https://reader.example/callback",
+				services: ["Mail", "Calendar"],
+			},
+		},
+	],
 	now: () => NOW,
 });
 
@@ -1419,6 +1435,7 @@ test("an import with no folders to wait for is complete the moment it lands", as
 			email: "work@example.com",
 			username: "work@example.com",
 			authType: "oauthMicrosoft",
+			imapHost: "outlook.office365.com",
 		}),
 	);
 	discover(store, PASSWORD_ACCOUNT_ID, [
@@ -1971,6 +1988,13 @@ const mergeOlderAround = async (
 			document: {
 				...file,
 				schemaVersion: 3,
+				accounts: file.accounts.map(
+					({ credentials: { required }, syncedServices, ...rest }) => ({
+						...rest,
+						authType: required === "oauth" ? "oauthMicrosoft" : "password",
+						credentials: { required },
+					}),
+				),
 				filters: file.filters.map(({ status, ...rest }) => rest),
 			},
 			mode: "apply",

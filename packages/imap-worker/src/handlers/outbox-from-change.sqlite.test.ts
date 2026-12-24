@@ -19,12 +19,14 @@ import {
 	type TestContext,
 } from "node:test";
 import { setTimeout } from "node:timers/promises";
+import { inspect } from "node:util";
 import {
 	createOutboxMessageFor,
 	sendOutboxMessageFor,
 	updateOutboxMessageFor,
 } from "@remit/backend/outbox-operations";
 import type { OutboxMessageItem } from "@remit/data-ports";
+import { answerOf, ConflictError } from "@remit/data-ports/errors";
 import {
 	type RecordingQueue,
 	recordingQueue,
@@ -116,6 +118,14 @@ beforeEach(async () => {
 });
 
 afterEach(() => smtp.close());
+
+/** The person reads the file's name, and a log its id. */
+const refusedFor = (filename: string, answer: RegExp) => (error: unknown) => {
+	assert.ok(error instanceof ConflictError);
+	assert.match(answerOf(error), answer);
+	assert.ok(!inspect(error).includes(filename));
+	return true;
+};
 
 const attach = async (
 	outboxMessageId: string,
@@ -357,10 +367,10 @@ describe("a saved message whose From is changed", () => {
 			outboxMessageId,
 			lost,
 		);
-		await assert.rejects(saveFrom(outboxMessageId, second.account.accountId), {
-			statusCode: 409,
-			message: /"lost.csv" is no longer stored/,
-		});
+		await assert.rejects(
+			saveFrom(outboxMessageId, second.account.accountId),
+			refusedFor("lost.csv", /"lost.csv" is no longer stored/),
+		);
 
 		const saved = await saveFrom(outboxMessageId, second.account.accountId, [
 			kept.outboxAttachmentId,
@@ -661,7 +671,7 @@ describe("what happens to the files while From changes", () => {
 
 		await assert.rejects(
 			saveFrom(draft.outboxMessageId, second.account.accountId),
-			{ statusCode: 409, message: /"slow.csv" has not finished uploading/ },
+			refusedFor("slow.csv", /"slow.csv" has not finished uploading/),
 		);
 	});
 

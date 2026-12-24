@@ -245,57 +245,6 @@ export function calendarCollectionRepositoryConformance(
 			assert.equal(calendar.subscriptionError, "");
 		});
 
-		test("listEnabledSubscriptions returns enabled subscriptions across account configs and nothing else", async () => {
-			const first = harness.makeId();
-			const second = harness.makeId();
-			const subscribed = await repo.create({
-				accountConfigId: first,
-				urlSegment: "feed",
-				displayName: "Feed",
-				source: CalendarSource.Subscribed,
-				subscriptionUrl: "https://calendar.example/feed.ics",
-				subscriptionEnabled: true,
-			});
-			const elsewhere = await repo.create({
-				accountConfigId: second,
-				urlSegment: "feed",
-				displayName: "Feed",
-				source: CalendarSource.Subscribed,
-				subscriptionUrl: "https://calendar.example/other.ics",
-				subscriptionEnabled: true,
-			});
-			const paused = await repo.create({
-				accountConfigId: first,
-				urlSegment: "paused",
-				displayName: "Paused",
-				source: CalendarSource.Subscribed,
-				subscriptionUrl: "https://calendar.example/paused.ics",
-				subscriptionEnabled: true,
-			});
-			await repo.update(first, paused.calendarId, {
-				subscriptionEnabled: false,
-			});
-			await repo.create({
-				accountConfigId: first,
-				urlSegment: "own",
-				displayName: "Own",
-			});
-
-			const ids = (await repo.listEnabledSubscriptions())
-				.filter(
-					(calendar) =>
-						calendar.accountConfigId === first ||
-						calendar.accountConfigId === second,
-				)
-				.map((calendar) => calendar.calendarId)
-				.sort();
-
-			assert.deepEqual(
-				ids,
-				[subscribed.calendarId, elsewhere.calendarId].sort(),
-			);
-		});
-
 		test("update records a fetch outcome on the collection", async () => {
 			const accountConfigId = harness.makeId();
 			const calendar = await repo.create({

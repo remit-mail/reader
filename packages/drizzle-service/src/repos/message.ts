@@ -54,6 +54,8 @@ import {
 } from "../id.js";
 import { resultList } from "../pagination.js";
 import { mailboxTable } from "../schema/i4-mailbox.js";
+import { messageFlagPushTable } from "../schema/i4-message-flag-push.js";
+import { messagePlacementMoveTable } from "../schema/i4-message-placement-move.js";
 import {
 	bodyPartParameterTable,
 	bodyPartTable,
@@ -70,7 +72,7 @@ import { threadMessageTable } from "../schema/thread-message.js";
 import type { SearchIndex } from "../search/thread-message-search.js";
 import { inList, pairInList } from "./in-list.js";
 import {
-	toBodyPartItem,
+	toBodyPartItems,
 	toBodyPartParameterItem,
 	toEnvelopeAddressItem,
 	toEnvelopeItem,
@@ -78,7 +80,7 @@ import {
 	toRawMessageStorageItem,
 } from "./mappers.js";
 import type { MessageObjects } from "./message-objects.js";
-import { sightedMailStatements } from "./sighted-mail.js";
+import { insertWhere, sightedMailStatements } from "./sighted-mail.js";
 
 type DB = RepositoryDb;
 
@@ -249,6 +251,22 @@ export function deleteMessageSubtree(
 				and(
 					inList(messageSearchTextTable.messageId, messageIds),
 					guard?.(messageSearchTextTable.messageId),
+				),
+			),
+		db
+			.delete(messagePlacementMoveTable)
+			.where(
+				and(
+					inList(messagePlacementMoveTable.messageId, messageIds),
+					guard?.(messagePlacementMoveTable.messageId),
+				),
+			),
+		db
+			.delete(messageFlagPushTable)
+			.where(
+				and(
+					inList(messageFlagPushTable.messageId, messageIds),
+					guard?.(messageFlagPushTable.messageId),
 				),
 			),
 		db
@@ -643,7 +661,7 @@ export class DrizzleMessageRepository implements IMessageRepository {
 			envelope: envelopes.map(toEnvelopeItem),
 			messageReference: messageReferences.map(toMessageReferenceItem),
 			envelopeAddress: envelopeAddresses.map(toEnvelopeAddressItem),
-			bodyPart: bodyParts.map(toBodyPartItem),
+			bodyPart: toBodyPartItems(bodyParts),
 			bodyPartParameter: bodyPartParameters.map(toBodyPartParameterItem),
 			rawMessageStorage: rawMessageStorages.map(toRawMessageStorageItem),
 		};
@@ -735,9 +753,20 @@ export class DrizzleMessageRepository implements IMessageRepository {
 
 	async setSearchText(messageId: string, text: string): Promise<void> {
 		const now = Date.now();
+		// From the message's own row: a text without one is led to by nothing.
 		await this.db
 			.insert(messageSearchTextTable)
-			.values({ messageId, text, createdAt: now, updatedAt: now })
+			.select(
+				this.db
+					.select({
+						messageId: messageTable.messageId,
+						text: sql<string>`${text}`.as("text"),
+						createdAt: sql<number>`${now}`.as("created_at"),
+						updatedAt: sql<number>`${now}`.as("updated_at"),
+					})
+					.from(messageTable)
+					.where(eq(messageTable.messageId, messageId)),
+			)
 			.onConflictDoUpdate({
 				target: messageSearchTextTable.messageId,
 				set: { text, updatedAt: now },
@@ -1410,6 +1439,14 @@ export class DrizzleMessageRepository implements IMessageRepository {
 				),
 			);
 		const standsHere = exists(row);
+		// A folder goes with its mail when a person removes it or its account, and
+		// nothing would find a mail that a running sync put in it after that.
+		const folderIsHere = exists(
+			this.db
+				.select({ mailboxId: mailboxTable.mailboxId })
+				.from(mailboxTable)
+				.where(eq(mailboxTable.mailboxId, mailboxId)),
+		);
 		const listings =
 			claim.kind === "Move"
 				? await this.db
@@ -1421,10 +1458,12 @@ export class DrizzleMessageRepository implements IMessageRepository {
 		const claims: SqliteBatchItem[] = [];
 		if (claim.kind === "Create") {
 			claims.push(
-				this.db
-					.insert(messageTable)
-					.values(this.rowOf(message))
-					.onConflictDoNothing({ target: messageTable.messageId }),
+				insertWhere(
+					this.db,
+					messageTable,
+					[this.rowOf(message)],
+					folderIsHere,
+				).onConflictDoNothing({ target: messageTable.messageId }),
 			);
 		}
 		if (claim.kind === "Move") {
@@ -1445,6 +1484,7 @@ export class DrizzleMessageRepository implements IMessageRepository {
 						and(
 							eq(messageTable.messageId, messageId),
 							...placementTerms(claim.from),
+							folderIsHere,
 						),
 					),
 				this.db

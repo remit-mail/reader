@@ -24,7 +24,7 @@ const parseOrigin = (raw: string): string => {
 		throw new Error(`MCP_PUBLIC_ORIGIN is not a URL: ${raw}`);
 	}
 	const url = new URL(raw);
-	if (url.origin !== raw.replace(/\/$/, "")) {
+	if (url.href !== `${url.origin}/`) {
 		throw new Error(
 			`MCP_PUBLIC_ORIGIN must be a bare origin such as https://mcp.example.com, got ${raw}`,
 		);

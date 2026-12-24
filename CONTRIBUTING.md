@@ -21,6 +21,21 @@ taking shape, so this is a stub — expect it to grow.
     does that, put `@harmlessWhen` on the field.
   - `@unixTime` on a time that is a number, or a person sees the number.
 
+  Five more shape the assistant's tool. `@toolDescription` is its text, when the
+  `@doc` says things only a developer needs. `@toolOpenWorld(true)` says that it
+  reaches a server outside this install, such as a guest's mailbox.
+  `@toolInputName` gives a header an argument name an assistant can write.
+  `@toolIdempotent` says whether a second call changes anything, when the HTTP
+  method says otherwise. `@toolPreset` makes several tools of one operation, each
+  with a field filled in, such as `disable_person` and `enable_person`. A tool
+  that is its operation and nothing more is listed in
+  `packages/mcp-server/src/contract-tools.ts`; the rest is written by hand.
+
+  Every operation the server runs needs a tool. When one with another name covers
+  it, such as `list_labels` for getting one label, put that name in
+  `x-remit-tool`, with a space between two. A test fails for an operation whose
+  tool doesn't exist.
+
   `@notTool` with the reason keeps an operation off both the assistant and the
   command line: the server refuses it to every token, whatever a person approved.
   Use it for anything that proves who somebody is. When a tool that does the same
@@ -45,9 +60,10 @@ ships. See the README for the rest of the dev commands.
 
 ## The command line
 
-The Rust in `packages/remit-cli` signs in and out. All its other commands come
-from the contract: `make` writes them to `build/rust-client`, and the crate
-compiles that as it is. You need [just](https://just.systems) and Rust.
+The Rust in `packages/remit-cli` signs in and out, finds, reads, writes, sends
+and tidies mail, and saves attachments and a copy of all mail. All its other
+commands come from the contract: `make` writes them to `build/rust-client`, and
+the crate compiles that as it is. You need [just](https://just.systems) and Rust.
 
 ```
 make
@@ -57,6 +73,12 @@ just build
 
 CI runs `just lint` and `just test`, and signs the program in at the real server
 with `npm run test:command-line -w @remit/mcp-server`.
+
+People install it from the GitHub release `cli`. A merge to `main` that changes the
+program or the contract builds it for Linux and macOS, installs it on clean machines, and
+then replaces the files of that release. A pull request does the same without the last
+step. `cli` stays a pre-release, because running servers look for their update in the
+latest release.
 
 ## Changing the UI
 

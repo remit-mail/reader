@@ -14,3 +14,11 @@ test:
 # The program lands in target/release/remit.
 build:
     cargo build --locked --release
+
+# The program that others install, in dist. Its name ends with its SHA-256. `system` is what
+# `uname -sm` says on the computer it is for, which can be another kind than this one.
+release target system:
+    rustup target add {{target}}
+    cargo build --locked --release --target {{target}}
+    mkdir -p dist
+    cp target/{{target}}/release/remit "dist/remit-{{system}}-$(shasum -a 256 target/{{target}}/release/remit | cut -d ' ' -f 1)"

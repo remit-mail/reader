@@ -225,7 +225,12 @@ async fn describe<T: DeserializeOwned>(
     server: &str,
     address: &str,
 ) -> Result<T, String> {
-    let response = send(http.get(address)).await?;
+    let response = send(http.get(address)).await.map_err(|reason| {
+        format!(
+            "{reason}\n\
+             If your server signs its own certificate, `remit login --help` says how to use it."
+        )
+    })?;
     match response.status() {
         StatusCode::OK => {}
         StatusCode::NOT_FOUND => {
@@ -245,7 +250,7 @@ async fn send(request: RequestBuilder) -> Result<Response, String> {
     request.send().await.map_err(|error| causes(&error))
 }
 
-fn causes(error: &reqwest::Error) -> String {
+pub fn causes(error: &reqwest::Error) -> String {
     let host = error.url().and_then(Url::host_str).unwrap_or("the server");
     let mut reasons = String::new();
     let mut cause = error.source();
@@ -253,10 +258,7 @@ fn causes(error: &reqwest::Error) -> String {
         reasons += &format!(": {error}");
         cause = error.source();
     }
-    format!(
-        "Can't reach {host}{reasons}\n\
-         If your server signs its own certificate, `remit login --help` says how to use it."
-    )
+    format!("Can't reach {host}{reasons}")
 }
 
 async fn read<T: DeserializeOwned>(request: RequestBuilder) -> Result<T, Refusal> {

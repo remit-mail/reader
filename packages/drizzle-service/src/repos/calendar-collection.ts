@@ -178,20 +178,6 @@ export class CalendarCollectionRepo implements ICalendarCollectionRepository {
 		return rows.map(rowToCalendar);
 	}
 
-	async listEnabledSubscriptions(): Promise<CalendarCollectionItem[]> {
-		const rows = await this.db
-			.select()
-			.from(calendarTable)
-			.where(
-				and(
-					eq(calendarTable.source, "Subscribed"),
-					eq(calendarTable.subscriptionEnabled, true),
-				),
-			)
-			.orderBy(asc(calendarTable.calendarId));
-		return rows.map(rowToCalendar);
-	}
-
 	async findByUrlSegment(
 		accountConfigId: string,
 		urlSegment: string,

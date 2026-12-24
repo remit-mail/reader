@@ -2,11 +2,25 @@ import type {
 	AccountResponse,
 	AccountService as AccountServiceName,
 	FolderAppointment,
+	UpdateAccountInput,
 } from "@remit/api-openapi-types";
-import type { AccountItem } from "@remit/data-ports";
-import { BadRequestError, ConflictError } from "@remit/data-ports/errors";
+import {
+	type AccountItem,
+	changedServers,
+	smtpLoginOf,
+} from "@remit/data-ports";
+import {
+	shownAuthType,
+	signInProviderOf,
+} from "@remit/data-ports/account-sign-in";
+import {
+	AccountPasswordRequiredError,
+	BadRequestError,
+	ConflictError,
+} from "@remit/data-ports/errors";
 import { AccountAuthType, AccountService } from "@remit/domain-enums";
 import { type AccountProvider, orderServices } from "@remit/mail-oauth-service";
+import { shownConnection } from "@remit/mailbox-service";
 import type { AccountOverrides } from "./account-overrides.js";
 import type { AccountSignature } from "./account-signature.js";
 
@@ -68,7 +82,7 @@ export const assertNoDuplicateMailbox = (
 export const assertNotOAuthCreate = (authType: string | undefined): void => {
 	if (authType !== undefined && authType !== AccountAuthType.Password) {
 		throw new BadRequestError(
-			"OAuth accounts must be created via the OAuth connect flow (POST /accounts/oauth/microsoft/start)",
+			"OAuth accounts must be created via the OAuth connect flow (POST /accounts/oauth/{provider}/start)",
 		);
 	}
 };
@@ -84,6 +98,100 @@ export const assertPasswordProvided = (
 			"password is required when authType is 'password' (or when authType is omitted)",
 		);
 	}
+};
+
+type ServerSettings = Pick<
+	UpdateAccountInput,
+	| "imapHost"
+	| "imapPort"
+	| "imapTls"
+	| "imapStartTls"
+	| "smtpEnabled"
+	| "smtpHost"
+	| "smtpPort"
+	| "smtpTls"
+	| "smtpStartTls"
+>;
+
+export interface ServerUpdate {
+	settings: ServerSettings;
+	/** Sending goes on with the password of the account. */
+	dropsSmtpPassword: boolean;
+}
+
+/**
+ * The server settings an update saves. Another server needs its password in the
+ * same update, and so does another login for sending, or none any more, when an
+ * SMTP password is saved. An account that waits for its password needs both when
+ * it has a login of its own for sending.
+ */
+export const resolveServerUpdate = (
+	account: AccountItem,
+	input: UpdateAccountInput,
+): ServerUpdate => {
+	// RFC 032 Tier 2: keep the explicit send-capability marker in sync. When a
+	// caller changes the SMTP host without passing smtpEnabled, derive it from
+	// host presence so the marker can't drift from the config.
+	const smtpEnabled =
+		input.smtpEnabled ??
+		(input.smtpHost === undefined ? undefined : Boolean(input.smtpHost));
+	const next = {
+		username: account.username,
+		imapHost: input.imapHost ?? account.imapHost,
+		imapPort: input.imapPort ?? account.imapPort,
+		imapTls: input.imapTls ?? account.imapTls,
+		smtpHost: input.smtpHost ?? account.smtpHost,
+		smtpPort: input.smtpPort ?? account.smtpPort,
+		smtpTls: input.smtpTls ?? account.smtpTls,
+		smtpUsername: input.smtpUsername ?? account.smtpUsername,
+	};
+	const changed = changedServers(account, next);
+	const signInProvider = signInProviderOf(account);
+
+	if (signInProvider && (changed.imap || changed.smtp)) {
+		throw new BadRequestError(
+			`${account.email} signs in with its provider, so its mail servers can't be changed.`,
+		);
+	}
+	if (changed.imap && !input.password) {
+		throw new AccountPasswordRequiredError(account.email, next.imapHost);
+	}
+	const hasSmtpServer = next.smtpHost.trim() !== "";
+	const hasOwnLogin = hasSmtpServer && smtpLoginOf(next) !== next.username;
+	const outdatesSmtpPassword =
+		changed.smtp ||
+		(hasSmtpServer &&
+			!signInProvider &&
+			Boolean(account.smtpPasswordHash) &&
+			smtpLoginOf(account) !== smtpLoginOf(next));
+	const needsSmtpPassword =
+		outdatesSmtpPassword ||
+		(hasOwnLogin &&
+			Boolean(input.password) &&
+			!account.passwordHash &&
+			!account.smtpPasswordHash);
+	const smtpPassword =
+		input.smtpPassword || (hasOwnLogin ? undefined : input.password);
+	if (needsSmtpPassword && !smtpPassword) {
+		throw new AccountPasswordRequiredError(
+			hasOwnLogin ? smtpLoginOf(next) : account.email,
+			next.smtpHost,
+		);
+	}
+	return {
+		settings: {
+			imapHost: input.imapHost,
+			imapPort: input.imapPort,
+			imapTls: input.imapTls,
+			imapStartTls: input.imapStartTls,
+			smtpEnabled,
+			smtpHost: input.smtpHost,
+			smtpPort: input.smtpPort,
+			smtpTls: input.smtpTls,
+			smtpStartTls: input.smtpStartTls,
+		},
+		dropsSmtpPassword: outdatesSmtpPassword && !input.smtpPassword,
+	};
 };
 
 /** `provider` is the one the account signs in with, if it does. */
@@ -134,7 +242,7 @@ export const toAccountResponse = (
 	displayName: overrides.displayName,
 	username: account.username,
 	email: account.email,
-	authType: account.authType ?? AccountAuthType.Password,
+	authType: shownAuthType(account),
 	syncedServices: account.syncedServices,
 	grantedScopes: account.grantedScopes,
 	imapHost: account.imapHost,
@@ -154,10 +262,9 @@ export const toAccountResponse = (
 	signatureHtml: signature.html,
 	composeLanguages: overrides.composeLanguages,
 	isActive: account.isActive,
-	connectionState: account.connectionState,
+	...shownConnection(account),
 	lastConnectedAt: account.lastConnectedAt,
 	lastSyncAt: account.lastSyncAt,
-	lastError: account.lastError,
 	syncPhase: account.syncPhase,
 	mailboxCountTotal: account.mailboxCountTotal,
 	mailboxCountSynced: account.mailboxCountSynced,

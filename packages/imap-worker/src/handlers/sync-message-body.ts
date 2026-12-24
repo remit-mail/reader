@@ -12,7 +12,7 @@ import {
 	SyncWarningService,
 } from "@remit/mailbox-service";
 import { buildFilterConfig } from "@remit/mailbox-service/filter-config";
-import { isAccountDeleted } from "../account-check.js";
+import { isAccountDeleted, stopWhenRemoved } from "../account-check.js";
 import type { ProcessContext } from "../context.js";
 import type { SyncMessageBodyEvent } from "../events.js";
 import { withOAuthLifecycle } from "../with-oauth-lifecycle.js";
@@ -43,6 +43,21 @@ export const resolveBatch = (event: SyncMessageBodyEvent): ResolvedBatch => {
 	}
 	return { messageIds: event.messageIds, force };
 };
+
+type Storage = ProcessContext["client"]["storage"];
+
+/** The files of a mail, each stored only while the account is still there. */
+const storageUntilRemoved = (
+	storage: Storage,
+	stop: () => Promise<void>,
+): Storage => ({
+	...storage,
+	storeMessageBody: (params) =>
+		stop().then(() => storage.storeMessageBody(params)),
+	storeParsedBody: (params) =>
+		stop().then(() => storage.storeParsedBody(params)),
+	storeBodyPart: (params) => stop().then(() => storage.storeBodyPart(params)),
+});
 
 /**
  * Build the loud, structured error thrown when a batch still has failed
@@ -98,7 +113,7 @@ export const syncMessageBody = async (
 		junkRescue: junkRescueService,
 		filter: filterService,
 		messageLabel: messageLabelService,
-		storage,
+		storage: files,
 		secrets,
 		mailboxSpecialUse: mailboxSpecialUseRepository,
 		quarantine: quarantineRepository,
@@ -110,6 +125,7 @@ export const syncMessageBody = async (
 		accountConfig: accountConfigService,
 		label: labelService,
 		getClassificationDefault,
+		providers,
 		spam,
 	} = ctx.client;
 
@@ -121,6 +137,11 @@ export const syncMessageBody = async (
 	if (isAccountDeleted(account, log)) {
 		return;
 	}
+
+	const storage = storageUntilRemoved(
+		files,
+		stopWhenRemoved(accountService, account),
+	);
 
 	// PLACEMENT_MOVE_PUSH rides messageMgmtQueue (issue #1271) — same queue
 	// the general MessageMoveService move/delete/copy machinery uses, not a
@@ -230,6 +251,8 @@ export const syncMessageBody = async (
 					accountService,
 				},
 				{
+					account: accountService,
+					providers,
 					accountSetting: accountSettingService,
 					accountConfig: accountConfigService,
 					getClassificationDefault,
@@ -303,9 +326,9 @@ export const syncMessageBody = async (
 				}
 
 				// Redelivery budget exhausted: a persistent per-message failure is
-				// never a steady state (epic #1281 invariant 3). Resolve every
-				// failed id into exactly one of the two terminal outcomes instead of
-				// letting the record dead-letter with no diagnosis.
+				// never a steady state (epic #1281 invariant 3). Settle every row
+				// that still has its UID in this folder instead of letting the record
+				// dead-letter with no diagnosis.
 				const { brokenMessageIds } = await resolveExhaustedBodySyncFailures(
 					{
 						messageService,
