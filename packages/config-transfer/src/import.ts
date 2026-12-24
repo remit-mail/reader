@@ -25,10 +25,10 @@ import {
 	type AccountSettingNameValue,
 	composeSettingName,
 } from "@remit/data-ports/account-settings";
+import { signInProviderOf } from "@remit/data-ports/account-sign-in";
 import type { CanonicalMailboxRoleValue } from "@remit/data-ports/folder-role";
 import { deriveAddressId } from "@remit/data-ports/id";
 import {
-	AccountAuthType,
 	AccountSettingName,
 	ConfigImportRefKind,
 	ConfigImportState,
@@ -207,8 +207,19 @@ const endpointsOf = (account: ConfigAccount) => ({
 	smtpUsername: account.smtp.username,
 });
 
-const signsInWithProvider = (account: Pick<AccountItem, "authType">): boolean =>
-	account.authType !== AccountAuthType.Password;
+const signsInAnotherWay = (
+	held: AccountItem,
+	account: ConfigAccount,
+): boolean => signInProviderOf(held) !== signInProviderOf(account);
+
+/**
+ * How a held account signs in after the import. The row keeps its own form while
+ * that stays the same, and otherwise nothing of the old provider.
+ */
+const signInAfter = (held: AccountItem, account: ConfigAccount) =>
+	signsInAnotherWay(held, account)
+		? { authType: account.authType, provider: "", providerAccountId: "" }
+		: { authType: held.authType };
 
 /** What goes with the credential of an account, `lastError` about it included. */
 const ACCOUNT_CREDENTIAL_FIELDS = [
@@ -229,7 +240,7 @@ const outdatedCredentials = (
 ): { account: boolean; smtp: boolean } => {
 	const next = endpointsOf(account);
 	const changed = changedServers(held, next);
-	const signIn = held.authType !== next.authType;
+	const signIn = signsInAnotherWay(held, account);
 	const smtp =
 		signIn || changed.smtp || smtpLoginOf(held) !== smtpLoginOf(next);
 	return {
@@ -237,7 +248,7 @@ const outdatedCredentials = (
 			signIn ||
 			changed.imap ||
 			changed.smtp ||
-			(smtp && !signsInWithProvider(next) && sendsWithOwnLogin(next)),
+			(smtp && !signInProviderOf(next) && sendsWithOwnLogin(next)),
 		smtp,
 	};
 };
@@ -256,7 +267,7 @@ const validateDocument = (
 	const held = heldAccounts(existing);
 	for (const account of document.accounts) {
 		const current = held(account);
-		if (!current || !signsInWithProvider(current)) continue;
+		if (!current || !signInProviderOf(current)) continue;
 		const { imap, smtp } = changedServers(current, endpointsOf(account));
 		if (!imap && !smtp) continue;
 		errors.push(
@@ -578,6 +589,7 @@ const applyDocument = async (
 					held.accountId,
 					{
 						...endpoints,
+						...signInAfter(held, account),
 						...(outdated.account && { connectionState: landingState(account) }),
 					},
 					[

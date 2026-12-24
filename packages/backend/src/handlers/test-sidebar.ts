@@ -118,7 +118,7 @@ export const sidebarSuite = (engine: string, open: OpenSidebar): void => {
 				accountConfigId,
 				username: name,
 				email: name,
-				authType: AccountAuthType.OauthMicrosoft,
+				authType: AccountAuthType.Password,
 				syncedServices: [AccountService.Mail],
 				imapHost: "imap.example.com",
 				imapPort: 993,
