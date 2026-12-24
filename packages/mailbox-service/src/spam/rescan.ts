@@ -345,10 +345,13 @@ export class RescanService {
 				{ category: update.category },
 			);
 		}
-		// Without an answer from anybody, mail that was kept out of Junk stays junk.
+		// Without an answer, or when the spam check failed, mail that was kept out of
+		// Junk stays junk.
 		const isClean =
 			cleared ||
-			(!junk && (consulted.state === "Answered" || clearedAs !== undefined));
+			(!junk &&
+				verdict.state !== "Failed" &&
+				(consulted.state === "Answered" || clearedAs !== undefined));
 		await this.dropStaleSpamLabel(
 			accountConfigId,
 			message,
@@ -356,10 +359,10 @@ export class RescanService {
 			labels,
 		);
 		await deps.message.update(messageId, {
-			...update,
 			...(isClean && wasKeptFromJunk(message)
 				? { placementVerdict: null }
 				: {}),
+			...update,
 		});
 		return {
 			ok: true,

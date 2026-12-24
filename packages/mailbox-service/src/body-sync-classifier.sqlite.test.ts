@@ -1320,20 +1320,35 @@ describe("a rescan of mail that Gmail's Spam folder would have deleted", () => {
 		return messageId;
 	};
 
-	const rescan = async (messageId: string, move: boolean) => {
+	const refile = async (messageId: string, folder: MailboxItem) => {
+		const { status, mailboxId, uid } = await world.store.message.get(messageId);
+		await world.store.message.transitionPlacement(
+			messageId,
+			{ status, mailboxId, uid },
+			{ status, mailboxId: folder.mailboxId, uid },
+		);
+	};
+
+	const rescan = async (
+		messageId: string,
+		move: boolean,
+		spamPipeline = DEFAULT_SPAM_PIPELINE,
+	) => {
 		const { store, storage, queue, account } = world;
 		const { successful } = await rescanServiceFor(store, storage, queue, {
 			...spamConfigFor(store),
+			spamPipeline,
 			providers: gmail,
 		}).rescan(account, { messageIds: [messageId], move });
-		assert.equal(successful[0]?.moved, false);
+		assert.equal(successful.length, 1);
+		return successful[0].moved;
 	};
 
 	for (const move of [true, false]) {
 		it(`keeps the label while the answer is spam, with move ${move}`, async () => {
 			const messageId = await keptAs("Spam");
 
-			await rescan(messageId, move);
+			assert.equal(await rescan(messageId, move), false);
 
 			assert.deepEqual(await labelNames(messageId), ["Spam"]);
 		});
@@ -1354,12 +1369,9 @@ describe("a rescan of mail that Gmail's Spam folder would have deleted", () => {
 
 	it("keeps the label on spam that the person archived", async () => {
 		const messageId = await keptAs("Spam");
-		const archive = await seedMailbox(world.store, world.account, "Archive");
-		const { status, mailboxId, uid } = await world.store.message.get(messageId);
-		await world.store.message.transitionPlacement(
+		await refile(
 			messageId,
-			{ status, mailboxId, uid },
-			{ status, mailboxId: archive.mailboxId, uid },
+			await seedMailbox(world.store, world.account, "Archive"),
 		);
 
 		await rescan(messageId, true);
@@ -1374,6 +1386,32 @@ describe("a rescan of mail that Gmail's Spam folder would have deleted", () => {
 		await rescan(messageId, true);
 
 		assert.deepEqual(await labelNames(messageId), ["Spam"]);
+	});
+
+	it("keeps the label when the spam check failed", async () => {
+		const messageId = await keptAs("Spam");
+		answer("Marketing");
+
+		await rescan(messageId, true, [
+			{ name: "Rspamd", url: await closedPortBaseUrl() },
+		]);
+
+		const row = await world.store.message.get(messageId);
+		assert.equal(row.spamVerdict?.state, "Failed");
+		assert.equal(row.placementVerdict?.dryRun, true);
+		assert.deepEqual(await labelNames(messageId), ["Spam"]);
+	});
+
+	it("records the move when it brings the mail back from Spam", async () => {
+		const messageId = await keptAs("Spam");
+		await refile(messageId, world.junk);
+		await flagSender("deals@shop.example", { vip: { value: true, setAt: 1 } });
+		answer("Marketing");
+
+		await rescan(messageId, true);
+
+		await assertMovedToInbox(messageId);
+		assert.deepEqual(await labelNames(messageId), []);
 	});
 
 	it("takes off the label of another kind than the last verdict", async () => {
