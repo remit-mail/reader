@@ -18,6 +18,7 @@ import {
 } from "./parse.js";
 import { hasRecurrence } from "./project.js";
 import {
+	canonicalZone,
 	dtStartTzid,
 	durationOf,
 	onClockOf,
@@ -701,6 +702,21 @@ const followUntil = (
 	property.setValue(rule);
 };
 
+/** Whether a series starts at another time, or on another clock. */
+const hasMoved = (before: SeriesShape, after: SeriesShape): boolean => {
+	const { days, seconds } = distanceBetween(before.start, after.start);
+	const isSameClock =
+		after.tzid === before.tzid ||
+		(canonicalZone(after.tzid) !== null &&
+			canonicalZone(after.tzid) === canonicalZone(before.tzid));
+	return (
+		days !== 0 ||
+		seconds !== 0 ||
+		!isSameClock ||
+		after.start.isDate !== before.start.isDate
+	);
+};
+
 const replaceTime = (
 	component: ICAL.Component,
 	name: string,
@@ -760,16 +776,12 @@ const followSlots = (
 		(_instantMs, count) => count >= previous.length,
 	);
 	const move = distanceBetween(before.start, after.start);
-	const hasMoved =
-		move.days !== 0 ||
-		move.seconds !== 0 ||
-		after.tzid !== before.tzid ||
-		after.start.isDate !== before.start.isDate;
+	const isMoved = hasMoved(before, after);
 	const first = after.start.clone();
 	first.adjust(movedDays - move.days, 0, 0, 0);
 	/** A date the rule doesn't give keeps its distance to the series. */
 	const shifted = (value: ICAL.Time, tzid: string): ICAL.Time => {
-		if (!hasMoved) {
+		if (!isMoved) {
 			return onSeriesClock(value, tzid, before, collectionTimezone);
 		}
 		const from = seriesWallTime(value, tzid, before, collectionTimezone);
@@ -900,9 +912,20 @@ const applyToSeries = async (
 	if (patch.end !== undefined) {
 		shiftProperty(calendar.master, "dtend", toStart);
 	}
-	const start = seriesShape(calendar.master)?.start ?? before.start;
+	const edited = seriesShape(calendar.master) ?? before;
+	const { start } = edited;
 	let movedDays = distanceBetween(before.start, start).days;
 	if (patch.recurrenceRule === undefined) {
+		// What follows moves the first rule only.
+		if (
+			calendar.master.getAllProperties("rrule").length > 1 &&
+			hasMoved(before, edited)
+		) {
+			return calendarFailure(
+				"UnmovableRecurrenceRule",
+				"This series repeats by more than one rule, so it can't move as a whole. Pick a new repeat together with the new time, or move only this event.",
+			);
+		}
 		const followed = followRule(calendar.master, before, added ? 0 : days);
 		if (!followed.ok) return followed;
 		if (added && followed.value !== movedDays) {

@@ -759,6 +759,62 @@ describe("a cut that a rule can't always say", () => {
 				assert.equal(changed, "UnsplittableSeries");
 			});
 		}
+
+		const thursdays = mondaysAnd(
+			"FREQ=WEEKLY;BYDAY=TH;UNTIL=20261022T070000Z",
+			"EXDATE;TZID=Europe/Amsterdam:20261008T090000",
+		);
+		const edit = async (patch: Parameters<typeof applyScopedUpdate>[3]) =>
+			applyScopedUpdate(
+				await read(thursdays),
+				"",
+				input(RecurrenceScope.All, "2026-10-15T07:00:00Z"),
+				patch,
+			);
+		const at = (start: string, end: string, timeZone = "Europe/Amsterdam") => ({
+			start: `2026-10-${start}:00+02:00`,
+			end: `2026-10-${end}:00+02:00`,
+			timeZone,
+		});
+
+		for (const [move, patch] of Object.entries({
+			"another day": at("16T09:00", "16T10:00"),
+			"another hour": at("15T10:00", "15T11:00"),
+			"the same hour in another time zone": {
+				start: "2026-10-15T09:00:00+01:00",
+				end: "2026-10-15T10:00:00+01:00",
+				timeZone: "Europe/London",
+			},
+			"whole days": { allDay: true, start: "2026-10-15", end: "2026-10-16" },
+		})) {
+			it(`refuses to move the whole series to ${move}`, async () => {
+				const write = await edit(patch);
+
+				assert.ok(!write.ok);
+				assert.equal(write.error.code, "UnmovableRecurrenceRule");
+			});
+		}
+
+		it("still takes an edit of the whole series that moves nothing", async () => {
+			const write = await edit({
+				summary: "Renamed",
+				...at("15T09:00", "15T11:00"),
+			});
+
+			assert.deepEqual(await shown(replaced(write)), await shown(thursdays));
+		});
+
+		it("still moves the whole series with a new repeat", async () => {
+			const write = await edit({
+				...at("15T10:00", "15T11:00"),
+				recurrenceRule: "FREQ=DAILY;COUNT=2",
+			});
+
+			assert.deepEqual(await shown(replaced(write)), [
+				"2026-10-05T08:00:00Z",
+				"2026-10-06T08:00:00Z",
+			]);
+		});
 	});
 
 	describe("with a rule that repeats within the hour the clock skips", () => {
