@@ -22,6 +22,7 @@ import {
 	AccountAuthType,
 	AccountService,
 	ConnectionState,
+	OutsideClassification,
 } from "@remit/domain-enums";
 import { logger } from "@remit/logger";
 import {
@@ -39,7 +40,10 @@ import {
 	settledFolder,
 	testImapConnection,
 } from "@remit/mailbox-service";
-import { outsideClassificationName } from "@remit/mailbox-service/classifier";
+import {
+	outsideClassificationName,
+	outsideClassificationOf,
+} from "@remit/mailbox-service/classifier";
 import {
 	deserializeEncryptedPayload,
 	type SecretsService,
@@ -478,7 +482,11 @@ const outsideClassificationAnswer = async (
 		);
 	}
 	const provider = await signInProvider(providers, existing);
-	if (!provider?.outsideClassificationNeedsConsent) {
+	const isAsked =
+		provider &&
+		outsideClassificationOf(existing, provider, [], baseUrl) !==
+			OutsideClassification.NotNeeded;
+	if (!isAsked) {
 		throw new BadRequestError(
 			`The mail of ${existing.email} needs no answer about the classification service. Nothing was saved.`,
 		);

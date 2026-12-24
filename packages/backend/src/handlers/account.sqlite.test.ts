@@ -696,8 +696,13 @@ describe("PATCH /accounts/{accountId} with the answer about the classification s
 	const SERVICE = "https://classify.example";
 	const providers = async () => [
 		{
-			provider: { key: "asks", outsideClassificationNeedsConsent: true },
-		} as ListedProvider,
+			provider: {
+				key: "asks",
+				name: "Asks",
+				outsideClassificationNeedsConsent: true,
+				signIn: { servicesGranted: () => [AccountService.Mail] },
+			},
+		} as unknown as ListedProvider,
 	];
 	const seed = async (authType: AccountItem["authType"]) => {
 		const { accountId } = await seedAccount(authType);
