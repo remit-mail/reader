@@ -1031,7 +1031,9 @@ namespace RemitApi {
       A program with a token always gives it.
       
       In a connected calendar the event answers with `change.state` `Pending`
-      until the provider has the edit. An edit that has to wait for another open
+      until the provider has the edit. When the edit can't be put on its way,
+      nothing is saved and the answer is 500, so the same request can be sent
+      again. That also holds for a new event and for a delete. An edit that has to wait for another open
       change of the event is refused with 409 `change_open`, `Following` with
       400 `scope_not_supported`, and any edit of a calendar the person can only
       read, or that is turned off, with 400 `read_only_calendar`. In an event

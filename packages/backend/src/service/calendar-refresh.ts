@@ -6,13 +6,13 @@ import {
 import type {
 	CalendarCollectionItem,
 	CalendarRefreshEvent,
-	FifoQueueProducer,
 } from "@remit/data-ports";
 import type { SyncCalendarEvent } from "@remit/data-ports/calendar-events";
 import { CalendarSource } from "@remit/domain-enums";
 import type { Logger } from "@remit/logger";
 import pMap from "p-map";
 import type { RemitClient } from "./data-client.js";
+import type { CalendarQueue } from "./queues.js";
 
 export interface CalendarReadOptions {
 	fetcher?: CalendarFeedFetcher | undefined;
@@ -42,35 +42,28 @@ const readableOf = async (
  * Queues a read of one connected calendar, or of an account's list of calendars
  * and then of each that is on. The calendar was read for this request once its
  * `subscriptionCheckedAt` is at or past `requestedAt`.
- *
- * Its group is not the one of the account's mail, so a provider that is slow
- * doesn't hold that up.
  */
 export const requestCalendarSync = (
-	queue: FifoQueueProducer<SyncCalendarEvent>,
+	queue: CalendarQueue,
 	{
 		requestedAt,
 		...calendar
 	}: Pick<SyncCalendarEvent, "accountId" | "accountConfigId" | "calendarId"> & {
 		requestedAt: number;
 	},
-): Promise<void> => {
-	const eventId = randomUUID();
-	return queue.send({
+): Promise<void> =>
+	queue.send({
 		body: {
 			type: "SYNC_CALENDAR",
-			eventId,
+			eventId: randomUUID(),
 			timestamp: requestedAt,
 			...calendar,
 		},
-		groupId: calendar.calendarId ?? `calendars:${calendar.accountId}`,
-		deduplicationId: eventId,
 	});
-};
 
 /** Queues a read of this person's subscribed and connected calendars that are on. */
 export const requestCalendarRefresh = async (
-	client: RemitClient<"accountFanout" | "sync">,
+	client: RemitClient<"accountFanout" | "calendar">,
 	accountConfigId: string,
 	requestedAt: number,
 ): Promise<void> => {
@@ -81,7 +74,7 @@ export const requestCalendarRefresh = async (
 		});
 	}
 	for (const accountId of new Set(connected.map((one) => one.accountId))) {
-		await requestCalendarSync(client.queues.sync, {
+		await requestCalendarSync(client.queues.calendar, {
 			accountId,
 			accountConfigId,
 			requestedAt,

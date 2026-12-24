@@ -4,6 +4,7 @@ import type {
 	QueueProducer,
 } from "@remit/data-ports";
 import type {
+	CalendarJobEvent,
 	PushCalendarChangeEvent,
 	SyncCalendarEvent,
 } from "@remit/data-ports/calendar-events";
@@ -24,6 +25,8 @@ export type SyncQueueEvent =
 	| MailboxManagementEvent
 	| MessageMoveQueueEvent;
 
+export type CalendarQueue = Pick<QueueProducer<CalendarJobEvent>, "send">;
+
 export interface RemitClientQueues {
 	sync: FifoQueueProducer<SyncQueueEvent>;
 	accountFanout: QueueProducer<AccountFanoutEvent>;
@@ -31,6 +34,8 @@ export interface RemitClientQueues {
 	messageManagement: QueueProducer<
 		PlacementMovePushEvent | PushCalendarChangeEvent
 	>;
+	/** Every calendar job. The host picks where each one goes. */
+	calendar: CalendarQueue;
 	body: QueueProducer<SyncMessageBodyEvent>;
 }
 

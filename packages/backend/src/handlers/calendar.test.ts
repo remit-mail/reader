@@ -70,9 +70,9 @@ class CalendarAccount {
 	}
 
 	/** The context an authenticated caller of this account arrives with. */
-	caller(): HandlerContext<"sync"> {
+	caller(): HandlerContext<"calendar"> {
 		return {
-			client: { ...client, queues: { sync: recordingQueue().fifo } },
+			client: { ...client, queues: { calendar: recordingQueue() } },
 			config: testApiConfig(),
 			identity: {
 				kind: "user",

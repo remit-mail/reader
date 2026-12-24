@@ -35,6 +35,7 @@ const setupSync = async (t: TestContext, queue: RecordingQueue) => {
 				smtp: queue,
 				messageManagement: queue,
 				body: queue,
+				calendar: queue,
 			},
 			{
 				get: async () => ({ value: { state: "None" }, source: "Config" }),

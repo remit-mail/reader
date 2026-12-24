@@ -577,7 +577,7 @@ export const CalendarOperations = {
 
 	CalendarOperations_refreshCalendars: async (
 		_context,
-		ctx: HandlerContext<"accountFanout" | "sync">,
+		ctx: HandlerContext<"accountFanout" | "calendar">,
 	) => {
 		const requestedAt = Date.now();
 		await requestCalendarRefresh(
@@ -594,7 +594,7 @@ export const CalendarOperations = {
 
 export const CalendarDetailOperations: Record<
 	CalendarCollectionDetailOperationIds,
-	OperationHandler<CalendarDetailOperationIds, "sync">
+	OperationHandler<CalendarDetailOperationIds, "calendar">
 > = {
 	CalendarDetailOperations_getCalendar: async (
 		context,
@@ -611,7 +611,7 @@ export const CalendarDetailOperations: Record<
 
 	CalendarDetailOperations_updateCalendar: async (
 		context,
-		ctx: HandlerContext<"sync">,
+		ctx: HandlerContext<"calendar">,
 	) => {
 		const accountConfigId = ctx.identity.accountConfigId;
 		const { calendarId } = context.request.params as { calendarId: string };
@@ -630,7 +630,7 @@ export const CalendarDetailOperations: Record<
 				: badRequest(updated.error);
 		}
 		if (body.subscriptionEnabled && isConnected(updated.value)) {
-			await requestCalendarSync(ctx.client.queues.sync, {
+			await requestCalendarSync(ctx.client.queues.calendar, {
 				accountId: updated.value.accountId,
 				accountConfigId,
 				calendarId,

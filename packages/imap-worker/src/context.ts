@@ -5,7 +5,7 @@ import type { AccessTokenService } from "@remit/mail-oauth-service";
 import type { ConnectionPool } from "./connection-pool.js";
 import type { WorkerQueues } from "./queues.js";
 
-export type ImapWorkerQueueName = "sync";
+export type ImapWorkerQueueName = "sync" | "calendar";
 
 export type TokenService = AccessTokenService;
 

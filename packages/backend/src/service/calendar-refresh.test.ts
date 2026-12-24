@@ -6,7 +6,10 @@ import type {
 	CalendarCollectionItem,
 	CalendarRefreshEvent,
 } from "@remit/data-ports";
-import { recordingQueue } from "@remit/data-ports/recording-queue";
+import {
+	failingQueue,
+	recordingQueue,
+} from "@remit/data-ports/recording-queue";
 import {
 	AccountAuthType,
 	AccountService,
@@ -79,16 +82,13 @@ const summariesOf = async ({ calendarId }: CalendarCollectionItem) =>
 describe("requestCalendarRefresh", () => {
 	const requested = async (accountConfigId: string) => {
 		const accountFanout = recordingQueue();
-		const sync = recordingQueue();
+		const calendar = recordingQueue();
 		await requestCalendarRefresh(
-			{ ...client, queues: { accountFanout, sync: sync.fifo } },
+			{ ...client, queues: { accountFanout, calendar } },
 			accountConfigId,
 			1_000,
 		);
-		assert.ok(
-			sync.sent.every(({ groupId, body }) => groupId !== body.accountId),
-		);
-		return [...accountFanout.sent, ...sync.sent].map(({ body }) => body);
+		return [...accountFanout.sent, ...calendar.sent].map(({ body }) => body);
 	};
 
 	it("queues one read for a person however many calendars they subscribe to", async () => {
@@ -155,6 +155,22 @@ describe("requestCalendarRefresh", () => {
 			accountConfigId,
 			timestamp: 1_000,
 		});
+
+		const isDown = new Error("the queue is down");
+		await assert.rejects(
+			requestCalendarRefresh(
+				{
+					...client,
+					queues: {
+						accountFanout: recordingQueue(),
+						calendar: failingQueue(isDown),
+					},
+				},
+				accountConfigId,
+				1_000,
+			),
+			isDown,
+		);
 	});
 });
 

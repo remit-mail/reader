@@ -5,7 +5,6 @@ import type {
 	CalendarChangeItem,
 	CalendarCollectionItem,
 	CalendarObjectItem,
-	CalendarWrite,
 	ConnectCalendarWrite,
 	PutCalendarChangeInput,
 } from "@remit/data-ports";
@@ -20,6 +19,7 @@ import {
 } from "@remit/domain-enums";
 import type { Context } from "openapi-backend";
 import { testApiConfig } from "../config/test-config.js";
+import { handleError } from "../error.js";
 import type { RemitClient } from "../service/data-client.js";
 import type { HandlerContext } from "../types.js";
 import { CalendarDetailOperations } from "./calendar.js";
@@ -42,7 +42,7 @@ const DAY_1 = "2026-09-01T09:00:00Z";
 const DAY_2 = "2026-09-02T09:00:00Z";
 const DAY_3 = "2026-09-03T09:00:00Z";
 
-type Caller = HandlerContext<"smtp" | "messageManagement">;
+type Caller = HandlerContext<"smtp" | "calendar">;
 type Answer = Record<string, unknown> & {
 	statusCode?: number;
 	body?: { code: string };
@@ -55,7 +55,7 @@ let accountId: string;
 let calendar: CalendarCollectionItem;
 let jobs: PushCalendarChangeEvent[];
 let mails: number;
-let isQueueDown: boolean;
+let beforeSend: () => Promise<void>;
 
 before(async () => {
 	({ client, cleanup } = await createCalendarSqliteClient());
@@ -94,7 +94,7 @@ const connect = async (
 beforeEach(async () => {
 	jobs = [];
 	mails = 0;
-	isQueueDown = false;
+	beforeSend = async () => {};
 	const sub = base36uuid();
 	const accountConfigId = deriveAccountConfigId(sub);
 	await client.accountConfig.create({ accountConfigId, userId: sub });
@@ -123,14 +123,12 @@ beforeEach(async () => {
 			} as unknown as RemitClient["outboxQueue"],
 			queues: {
 				...client.queues,
-				messageManagement: {
-					kind: "Standard",
+				calendar: {
 					send: async ({ body }) => {
-						if (isQueueDown) throw new Error("the queue is down");
+						await beforeSend();
 						assert.equal(body.type, "PUSH_CALENDAR_CHANGE");
 						jobs.push(body as PushCalendarChangeEvent);
 					},
-					sendBatch: async () => assert.fail("one job at a time"),
 				},
 			},
 		},
@@ -170,12 +168,13 @@ const onEvent =
 		object: CalendarObjectItem,
 		requestBody: Record<string, unknown> = {},
 		query: Record<string, string> = {},
+		headers: Record<string, string> = {},
 	): Promise<Answer> =>
 		CalendarEventDetailOperations[operation](
 			contextOf({
 				params: { calendarObjectId: object.calendarObjectId },
 				query: { calendarId: object.calendarId, ...query },
-				headers: {},
+				headers,
 				requestBody,
 			}),
 			caller,
@@ -310,17 +309,18 @@ const assertQueued = async (object: {
 	);
 };
 
-/** Lands another write between what the next edit reads and what it saves. */
-const overtakeWith = (write: CalendarWrite): void => {
+/**
+ * Lands something else between what the next edit reads and what it saves, or
+ * right before a later commit of it.
+ */
+const overtakeWith = (write: () => Promise<unknown>, commit = 1): void => {
 	const { calendarStore } = client;
-	let isOvertaken = false;
+	let commits = 0;
 	caller.client.calendarStore = {
 		repos: calendarStore.repos,
 		commit: async (writes) => {
-			if (!isOvertaken) {
-				isOvertaken = true;
-				await calendarStore.commit([write]);
-			}
+			commits += 1;
+			if (commits === commit) await write();
 			return calendarStore.commit(writes);
 		},
 	};
@@ -408,15 +408,6 @@ describe("a new event in a connected calendar", () => {
 		assert.deepEqual(change.attempt, ATTEMPT);
 		await assertQueued(object);
 	});
-
-	it("stays saved when the queue is down", async () => {
-		isQueueDown = true;
-
-		const answer = await create({});
-
-		assert.equal(answer.statusCode, undefined);
-		await openChange(answer as unknown as CalendarObjectItem);
-	});
 });
 
 describe("a changed event in a connected calendar", () => {
@@ -502,7 +493,7 @@ describe("a changed event in a connected calendar", () => {
 			icalData: object.icalData.replace("Planning", "Moved there"),
 		});
 		assert.ok(write.ok);
-		overtakeWith(write.value);
+		overtakeWith(() => client.calendarStore.commit([write.value]));
 
 		await update(object, { location: "Room 4" });
 
@@ -710,7 +701,7 @@ describe("a refused edit in a connected calendar", () => {
 	});
 
 	it("queues a read of the calendar when the person turns it on, and only then", async () => {
-		const sync = recordingQueue();
+		const queue = recordingQueue();
 		const patch = (requestBody: Record<string, unknown>) =>
 			CalendarDetailOperations.CalendarDetailOperations_updateCalendar(
 				contextOf({
@@ -719,29 +710,37 @@ describe("a refused edit in a connected calendar", () => {
 				}),
 				{
 					...caller,
-					client: { ...client, queues: { sync: sync.fifo } },
+					client: { ...client, queues: { calendar: queue } },
 				},
 			);
 
 		await patch({ subscriptionEnabled: false });
 		await patch({ displayName: "Our team" });
-		assert.equal(sync.sent.length, 0);
+		assert.equal(queue.sent.length, 0);
 		await patch({ subscriptionEnabled: true });
 
 		assert.deepEqual(
-			sync.sent.map(({ body }) => [body.type, body.accountId, body.calendarId]),
+			queue.sent.map(({ body }) => [
+				body.type,
+				body.accountId,
+				body.calendarId,
+			]),
 			[["SYNC_CALENDAR", accountId, calendar.calendarId]],
 		);
 	});
 
 	it("refuses an edit when the calendar was turned off in the meantime", async () => {
 		const object = await arrived();
-		overtakeWith({
-			kind: "UpdateCollection",
-			accountConfigId: calendar.accountConfigId,
-			calendarId: calendar.calendarId,
-			patch: { subscriptionEnabled: false },
-		});
+		overtakeWith(() =>
+			client.calendarStore.commit([
+				{
+					kind: "UpdateCollection",
+					accountConfigId: calendar.accountConfigId,
+					calendarId: calendar.calendarId,
+					patch: { subscriptionEnabled: false },
+				},
+			]),
+		);
 
 		await assertRefused(
 			() => update(object, { summary: "Retro" }),
@@ -787,5 +786,186 @@ describe("a refused edit in a connected calendar", () => {
 			syncedServices: [AccountService.Mail],
 		});
 		await refusesAll();
+	});
+});
+
+describe("an edit whose job can't be queued", () => {
+	const queueIsDown = async () => {
+		throw new Error("the queue is down");
+	};
+
+	/** All that a person or a provider can get to see, without the moments of writing. */
+	const state = async () => {
+		const { accountConfigId } = caller.identity;
+		const changes =
+			await client.calendarStore.repos.calendarChange.list(accountConfigId);
+		return {
+			objects: (await storedIn(calendar)).map(({ etag, icalData }) => ({
+				etag,
+				icalData,
+			})),
+			dates: (await list()).map(({ recurrenceId, summary }) => [
+				recurrenceId,
+				summary,
+			]),
+			changes: changes.map(({ updatedAt: _moment, ...change }) => change),
+		};
+	};
+
+	const ifMatch = (object: CalendarObjectItem) => ({ "if-match": object.etag });
+	const invited = () => arrived([DAILY, ...organizedBy(ELSEWHERE, OWN, GUEST)]);
+
+	/** The event before the edit, and the edit as an app sends it. */
+	const edits: Record<
+		string,
+		() => Promise<{ kind: "Put" | "Delete"; send: () => Promise<Answer> }>
+	> = {
+		"a new event": async () => ({ kind: "Put", send: () => create({}) }),
+		"a change": async () => {
+			const object = await arrived();
+			return {
+				kind: "Put",
+				send: () => update(object, { summary: "Retro" }, {}, ifMatch(object)),
+			};
+		},
+		"a second change of the same part": async () => {
+			const object = await arrived();
+			await update(object, { summary: "Retro" });
+			await settleAs(object, { attempt: ATTEMPT });
+			const now = await stored(object);
+			return {
+				kind: "Put",
+				send: () => update(now, { location: "Room 4" }, {}, ifMatch(now)),
+			};
+		},
+		"a change of one date": async () => {
+			const object = await arrived([DAILY]);
+			return {
+				kind: "Put",
+				send: () =>
+					update(object, { summary: "Retro" }, on(DAY_2), ifMatch(object)),
+			};
+		},
+		"an answer": async () => {
+			const object = await invited();
+			return {
+				kind: "Put",
+				send: () => update(object, { answer: "Accepted" }, {}, ifMatch(object)),
+			};
+		},
+		"a delete": async () => {
+			const object = await arrived();
+			return {
+				kind: "Delete",
+				send: () => remove(object, {}, {}, ifMatch(object)),
+			};
+		},
+		"a delete of one date": async () => {
+			const object = await arrived([DAILY]);
+			return {
+				kind: "Delete",
+				send: () => remove(object, {}, on(DAY_2), ifMatch(object)),
+			};
+		},
+		"a delete of this and following": async () => {
+			const object = await arrived([DAILY]);
+			return {
+				kind: "Put",
+				send: () => remove(object, {}, on(DAY_3, "Following"), ifMatch(object)),
+			};
+		},
+		"a delete in the place of a change of one date": async () => {
+			const object = await arrived([DAILY]);
+			await update(object, { summary: "Retro" }, on(DAY_2));
+			const now = await stored(object);
+			return {
+				kind: "Delete",
+				send: () => remove(now, {}, {}, ifMatch(now)),
+			};
+		},
+	};
+
+	for (const [title, prepare] of Object.entries(edits)) {
+		it(`takes ${title} back, and takes the same request once more`, async () => {
+			const { kind, send } = await prepare();
+			const earlier = await state();
+			const queued = jobs.length;
+
+			beforeSend = queueIsDown;
+			for (let tries = 0; tries < 2; tries += 1) {
+				const error = await send().then(
+					() => assert.fail("the request has to fail"),
+					(thrown: unknown) => thrown,
+				);
+				assert.equal((await handleError(error)).statusCode, 500);
+				assert.deepEqual(await state(), earlier);
+			}
+
+			beforeSend = async () => {};
+			const answer = await send();
+
+			assert.ok(
+				answer.statusCode === undefined || answer.statusCode === 200,
+				JSON.stringify(answer),
+			);
+			const { objects, changes } = await state();
+			assert.equal(changes.length, 1);
+			assert.equal(changes[0]?.kind, kind);
+			assert.ok(objects.length <= 1);
+			assert.equal(jobs.length, queued + 1);
+			assert.equal(jobs.at(-1)?.changeId, changes[0]?.changeId);
+		});
+	}
+
+	it("doesn't stand in the way of an edit of another part", async () => {
+		const object = await arrived([DAILY]);
+		beforeSend = queueIsDown;
+		await assert.rejects(update(object, { summary: "Retro" }, on(DAY_2)));
+		beforeSend = async () => {};
+
+		await update(object, { summary: "Demo" }, on(DAY_3));
+
+		assert.equal((await openChange(object)).recurrenceId, DAY_3);
+		await assertQueued(object);
+	});
+
+	it("stays when a job had it after all", async () => {
+		const object = await arrived();
+		beforeSend = async () => {
+			await settleAs(object, { attempt: ATTEMPT });
+			throw new Error("the answer of the queue got lost");
+		};
+
+		const answer = await update(object, { summary: "Retro" });
+
+		assert.equal(answer.summary, "Retro");
+		assert.deepEqual((await openChange(object)).attempt, ATTEMPT);
+	});
+
+	it("stays when a job takes it right before it goes back", async () => {
+		const object = await arrived();
+		beforeSend = queueIsDown;
+		overtakeWith(() => settleAs(object, { attempt: ATTEMPT }), 2);
+
+		const answer = await update(object, { summary: "Retro" });
+
+		assert.equal(answer.summary, "Retro");
+		assert.deepEqual((await openChange(object)).attempt, ATTEMPT);
+	});
+
+	it("stays when a newer edit took it along", async () => {
+		const object = await arrived();
+		beforeSend = async () => {
+			beforeSend = async () => {};
+			await update(object, { location: "Room 4" });
+			throw new Error("the queue is down");
+		};
+
+		await update(object, { summary: "Retro" });
+
+		const change = await openChange(object);
+		assert.match(change.icalData, /SUMMARY:Retro/);
+		assert.match(change.icalData, /LOCATION:Room 4/);
+		await assertQueued(object);
 	});
 });

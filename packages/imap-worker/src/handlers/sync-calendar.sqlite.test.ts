@@ -712,7 +712,6 @@ describe("the list of calendars", () => {
 			new Set(on),
 		);
 		assert.ok(jobs.every(({ body }) => body.timestamp === requestedAt));
-		assert.ok(jobs.every(({ body, groupId }) => groupId === body.calendarId));
 	});
 
 	it("reads a calendar in full once its time zone changed", async () => {

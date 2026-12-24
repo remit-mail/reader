@@ -141,7 +141,7 @@ const storeCalendarList = async (
 /** Reads the list of calendars, and queues a read of each one that is on. */
 const syncCalendarList = async (
 	event: SyncCalendarEvent,
-	{ client, queues }: ProcessContext,
+	{ client }: ProcessContext,
 	{ calendar: provider, token }: CalendarSignIn,
 ): Promise<void> => {
 	try {
@@ -151,7 +151,7 @@ const syncCalendarList = async (
 		// Also when the list can't be read: each calendar then says what is wrong.
 		for (const calendar of await connectedCalendarsOf(client, event)) {
 			if (!calendar.subscriptionEnabled) continue;
-			await requestCalendarSync(queues.mailboxes, {
+			await requestCalendarSync(client.queues.calendar, {
 				accountId: event.accountId,
 				accountConfigId: event.accountConfigId,
 				calendarId: calendar.calendarId,
@@ -164,9 +164,9 @@ const syncCalendarList = async (
 /** Queues every pending change of a calendar again, because its job can be lost. */
 const queuePendingChanges = async (
 	event: SyncCalendarEvent,
-	{ client, queues, log }: ProcessContext,
+	{ client }: ProcessContext,
 ): Promise<void> => {
-	const push = pushCalendarChange(queues.messageManagement, log);
+	const push = pushCalendarChange(client.queues.calendar);
 	for (const change of await openChangesOf(client, event)) {
 		if (change.calendarId !== event.calendarId) continue;
 		if (change.state === CalendarChangeState.Pending) await push(change);

@@ -19,6 +19,7 @@ import {
 	type CalendarEventFields,
 	type CalendarInstance,
 	type CalendarWindow,
+	type ConnectedUndo,
 	calendarAsAccount,
 	countAttendees,
 	deleteCalendarObjectWrite,
@@ -35,6 +36,7 @@ import {
 	parseCalendar,
 	participationOf,
 	planConnectedEdit,
+	planConnectedUndo,
 	planCreateSends,
 	planDeleteSends,
 	planEventCreate,
@@ -71,7 +73,6 @@ import {
 	CalendarComponentSet,
 	RecurrenceScope,
 } from "@remit/domain-enums";
-import { logger } from "@remit/logger";
 import type { CreateDraftInput } from "@remit/mailbox-service";
 import {
 	type PushCalendarChange,
@@ -552,12 +553,41 @@ const partOf = (
 });
 
 /**
+ * Puts an event and its open change back as they were before an edit whose job
+ * couldn't be queued. False when somebody had the edit before that: a job that
+ * is there after all, or a newer edit with a job of its own. It then stays.
+ */
+const takeBack = async (
+	deps: CalendarEventDeps,
+	edit: Omit<ConnectedUndo, "stored">,
+): Promise<boolean> => {
+	const writes = await planConnectedUndo({
+		...edit,
+		stored: await deps.calendarStore.repos.calendarChange.find(
+			edit.change.accountConfigId,
+			edit.change.calendarObjectId,
+		),
+	});
+	if (!writes) return false;
+	return deps.calendarStore.commit(writes).then(
+		() => true,
+		(error: unknown) => {
+			if (error instanceof CalendarOvertakenError) return false;
+			throw error;
+		},
+	);
+};
+
+/**
  * Stores an edit in a connected calendar, and queues the job that sends it out.
  *
  * An edit of a part that already has a pending change, and the delete of the
  * whole event, reconcile: they take the place of that change, and the
  * provider's answer sets them right. Every other edit waits, and is refused
  * until the open change is settled.
+ *
+ * When the job can't be queued, the edit is taken back and the request fails, so
+ * the same request can be sent again.
  */
 const commitConnected = async (
 	deps: CalendarEventDeps,
@@ -567,15 +597,16 @@ const commitConnected = async (
 	part: EditedPart,
 ): Promise<CalendarOutcome<null>> => {
 	const { accountConfigId, accountId } = collection;
+	const open =
+		object &&
+		(await deps.calendarStore.repos.calendarChange.find(
+			accountConfigId,
+			object.calendarObjectId,
+		));
 	const planned = await planConnectedEdit({
 		collection,
 		object,
-		open:
-			object &&
-			(await deps.calendarStore.repos.calendarChange.find(
-				accountConfigId,
-				object.calendarObjectId,
-			)),
+		open,
 		write,
 		...part,
 		changeId: deps.newId(),
@@ -583,7 +614,12 @@ const commitConnected = async (
 	if (!planned.ok) return planned;
 	const { writes, change } = planned.value;
 	await deps.calendarStore.commit(writes);
-	if (change) await deps.pushChange({ ...change, accountId });
+	if (change) {
+		await deps.pushChange({ ...change, accountId }).catch(async (error) => {
+			if (await takeBack(deps, { collection, object, open, write, change }))
+				throw error;
+		});
+	}
 	return { ok: true, value: null };
 };
 
@@ -1106,7 +1142,7 @@ const scopedRequestOf = (
 };
 
 /** Invitations go out as mail, and a change in a connected calendar as a job. */
-type EventWriteQueues = "smtp" | "messageManagement";
+type EventWriteQueues = "smtp" | "calendar";
 
 const writeDepsOf = (
 	ctx: HandlerContext<EventWriteQueues>,
@@ -1114,7 +1150,7 @@ const writeDepsOf = (
 	calendarEventDepsOf(
 		calendarDepsOf(ctx.client),
 		(input, part) => ctx.client.outboxQueue.createAndSendScheduled(input, part),
-		pushCalendarChange(ctx.client.queues.messageManagement, logger),
+		pushCalendarChange(ctx.client.queues.calendar),
 	);
 
 export const CalendarEventOperations: Record<

@@ -178,6 +178,7 @@ const readBodyThroughClient = async (
 			smtp: recordingQueue(),
 			messageManagement: recordingQueue(),
 			body: recordingQueue(),
+			calendar: recordingQueue(),
 		},
 	});
 	const connection = {
