@@ -17,7 +17,6 @@ import {
 	isFolderOnServer,
 	type LabelItem,
 	narrowFromDomainRule,
-	sendsWithOwnLogin,
 	smtpLoginOf,
 } from "@remit/data-ports";
 import { ensureAccountConfig } from "@remit/data-ports/account-config";
@@ -220,8 +219,9 @@ const ACCOUNT_CREDENTIAL_FIELDS = [
 
 /**
  * Which passwords or sign-ins an account loses to the file. Another server or
- * another way to sign in needs a new one. A login of its own for sending waits
- * for the password of the account too, because only that makes an account wait.
+ * another way to sign in needs a new one. Another login for sending, or none
+ * any more, waits for the password of the account too, because only that makes
+ * an account wait.
  */
 const outdatedCredentials = (
 	held: AccountItem,
@@ -237,7 +237,7 @@ const outdatedCredentials = (
 			signIn ||
 			changed.imap ||
 			changed.smtp ||
-			(smtp && !signsInWithProvider(next) && sendsWithOwnLogin(next)),
+			(smtp && !signsInWithProvider(next) && next.smtpHost.trim() !== ""),
 		smtp,
 	};
 };

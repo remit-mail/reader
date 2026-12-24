@@ -613,25 +613,42 @@ describe("PATCH /accounts/{accountId} with mail servers", () => {
 		assert.equal(listed[0]?.connectionState, ConnectionState.NotAuthenticated);
 	});
 
-	it("asks for both passwords when a waiting account sends with its own login", async () => {
+	for (const smtpEnabled of [true, false]) {
+		it(`asks for both passwords when a waiting account has its own login for sending, turned ${smtpEnabled ? "on" : "off"}`, async () => {
+			const account = await seed({
+				passwordHash: undefined,
+				smtpEnabled,
+				smtpUsername: "sender",
+			});
+
+			const refused = await patch(account.accountId, { password: "secret" });
+			assert.equal(refused.statusCode, 400);
+			assert.equal(
+				bodyOf<{ message: string }>(refused).message,
+				"Enter the password of sender for smtp.example.com. Nothing was saved.",
+			);
+			assert.deepEqual(await accounts.get(account.accountId), account);
+
+			const saved = await patch(account.accountId, {
+				password: "secret",
+				smtpPassword: "smtp-secret",
+			});
+			assert.equal(saved.statusCode, 200);
+		});
+	}
+
+	it("keeps both passwords when the separate login for sending goes away", async () => {
 		const account = await seed({
-			passwordHash: undefined,
 			smtpUsername: "sender",
+			smtpPasswordHash: "stored-smtp",
 		});
 
-		const refused = await patch(account.accountId, { password: "secret" });
-		assert.equal(refused.statusCode, 400);
-		assert.equal(
-			bodyOf<{ message: string }>(refused).message,
-			"Enter the password of sender for smtp.example.com. Nothing was saved.",
-		);
-		assert.deepEqual(await accounts.get(account.accountId), account);
+		const response = await patch(account.accountId, { smtpUsername: "" });
 
-		const saved = await patch(account.accountId, {
-			password: "secret",
-			smtpPassword: "smtp-secret",
-		});
-		assert.equal(saved.statusCode, 200);
+		assert.equal(response.statusCode, 200);
+		const stored = await accounts.get(account.accountId);
+		assert.equal(stored.passwordHash, "stored");
+		assert.equal(stored.smtpPasswordHash, "stored-smtp");
 	});
 
 	it("keeps the SMTP password that a waiting account still has", async () => {

@@ -10,7 +10,7 @@ const isSameHost = (a: string, b: string): boolean =>
 
 export type SmtpLogin = Pick<
 	AccountItem,
-	"username" | "smtpEnabled" | "smtpHost" | "smtpUsername"
+	"username" | "smtpHost" | "smtpUsername"
 >;
 
 export const smtpLoginOf = ({
@@ -19,11 +19,12 @@ export const smtpLoginOf = ({
 }: Pick<SmtpLogin, "username" | "smtpUsername">): string =>
 	smtpUsername.trim() || username;
 
-/** Whether the account sends mail with another login than it reads mail with. */
+/**
+ * Whether the account has another login for sending mail than for reading it.
+ * With sending turned off too, so that sending works once it is turned on.
+ */
 export const sendsWithOwnLogin = (account: SmtpLogin): boolean =>
-	account.smtpEnabled &&
-	account.smtpHost.trim() !== "" &&
-	smtpLoginOf(account) !== account.username;
+	account.smtpHost.trim() !== "" && smtpLoginOf(account) !== account.username;
 
 /**
  * Which servers become another one, by what a connection is opened with. That
