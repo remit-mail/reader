@@ -17,11 +17,11 @@ export const AccountMessageOperations = {
 		const { accountId } = context.request.params as { accountId: string };
 		const { messageIds, move } = context.request.requestBody as RescanInput;
 		const client = ctx.client;
-		unwrap(
+		const { imapHost } = unwrap(
 			ownedAccount(await client.account.get(accountId), accountConfigId, "act"),
 		);
 		return client.rescan.rescan(
-			{ accountId, accountConfigId },
+			{ accountId, accountConfigId, imapHost },
 			{ messageIds, move: move ?? false },
 		);
 	},

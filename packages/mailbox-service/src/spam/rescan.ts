@@ -19,8 +19,10 @@ import {
 	MessageKeywordFlag,
 	RescanFailureCode,
 	SenderOverride,
+	SpamKind,
 	SpamModelOutcome,
 } from "@remit/domain-enums";
+import { foldersSpamCheckKeepsOutOf } from "@remit/mail-oauth-service";
 import { computeChecksum, type StorageService } from "@remit/storage-service";
 import { recordArrival, spamArrivalOf } from "../arrival-decision.js";
 import { parseMessageBody } from "../body-parse.js";
@@ -52,6 +54,8 @@ import {
 } from "./index.js";
 import { removeSpamLabels } from "./spam-labels.js";
 
+type Kind = (typeof SpamKind)[keyof typeof SpamKind];
+
 type FailureCode = (typeof RescanFailureCode)[keyof typeof RescanFailureCode];
 
 export const RESCAN_LIMIT = 10;
@@ -78,6 +82,7 @@ export interface RescanDeps {
 export interface RescanAccount {
 	accountId: string;
 	accountConfigId: string;
+	imapHost: string;
 }
 
 export interface RescanInput {
@@ -132,6 +137,29 @@ const MODEL_FAILURE: Partial<
 const spamFailure = (verdict: MessageSpamVerdict): FailureCode | undefined =>
 	verdict.state === "Checked" ? MODEL_FAILURE[verdict.modelOutcome] : undefined;
 
+const wasKeptFromJunk = (
+	message: Pick<MessageItem, "placementVerdict">,
+): boolean => message.placementVerdict?.dryRun === true;
+
+/**
+ * The labels a rescan takes off. Mail that was kept out of Junk loses its label
+ * only when the rescan cleared it or gave it another one, and the last stored
+ * verdict doesn't say which kind that label is.
+ */
+const staleSpamLabels = (
+	message: Pick<MessageItem, "spamVerdict" | "placementVerdict">,
+	settings: Parameters<typeof spamPlacementOf>[1],
+	labels: readonly string[],
+	isClean: boolean,
+): Kind[] => {
+	const kinds = Object.values(SpamKind);
+	if (wasKeptFromJunk(message)) {
+		return isClean || kinds.some((kind) => labels.includes(kind)) ? kinds : [];
+	}
+	const previous = spamPlacementOf(message.spamVerdict, settings);
+	return previous.action === "None" ? [] : [previous.label];
+};
+
 /**
  * Checks up to {@link RESCAN_LIMIT} messages again with the category
  * classifier and the spam service (RFC 041), in parallel, and answers per
@@ -148,10 +176,7 @@ export class RescanService {
 		account: RescanAccount,
 		input: RescanInput,
 	): Promise<RescanResultItem> {
-		const gate = await readClassifierGate(
-			this.deps.classifier,
-			account.accountConfigId,
-		);
+		const gate = await readClassifierGate(this.deps.classifier, account);
 		const ownAddresses = (
 			await this.deps.spam.accountService.listAllByAccountConfig(
 				account.accountConfigId,
@@ -266,7 +291,12 @@ export class RescanService {
 			(sender.senderOverride === SenderOverride.NeverSpam &&
 				authentication.dmarc !== AuthResultVerdict.Fail) ||
 			markedNotSpam;
-		const { update, labels } = await recordArrival(deps.spam, {
+		const clearedAs = spamClearsJunk(
+			verdict,
+			deps.spam.spamPipeline,
+			authentication.dmarc,
+		);
+		const { update, labels, junk } = await recordArrival(deps.spam, {
 			account,
 			messageId,
 			gate: async () => gate,
@@ -294,12 +324,13 @@ export class RescanService {
 							move: true,
 							junkExit: {
 								state: "Rescue",
-								cleared: spamClearsJunk(
-									verdict,
-									deps.spam.spamPipeline,
-									authentication.dmarc,
-								),
+								cleared: clearedAs,
 							},
+							spamCheckKeepsOutOf: () =>
+								foldersSpamCheckKeepsOutOf(
+									deps.spam.providers,
+									account.imapHost,
+								),
 						}
 					: undefined,
 		});
@@ -311,8 +342,25 @@ export class RescanService {
 				{ category: update.category },
 			);
 		}
-		await this.dropStaleSpamLabel(accountConfigId, message, settings, labels);
-		await deps.message.update(messageId, update);
+		// Without an answer, or when the spam check failed, mail that was kept out of
+		// Junk stays junk.
+		const isClean =
+			cleared ||
+			(!junk &&
+				verdict.state !== "Failed" &&
+				(consulted.state === "Answered" || clearedAs !== undefined));
+		await this.dropStaleSpamLabel(
+			accountConfigId,
+			message,
+			staleSpamLabels(message, settings, labels, isClean),
+			labels,
+		);
+		await deps.message.update(messageId, {
+			...(isClean && wasKeptFromJunk(message)
+				? { placementVerdict: null }
+				: {}),
+			...update,
+		});
 		return {
 			ok: true,
 			success: {
@@ -331,22 +379,20 @@ export class RescanService {
 	 */
 	private async dropStaleSpamLabel(
 		accountConfigId: string,
-		message: Pick<MessageItem, "messageId" | "spamVerdict" | "spamReport">,
-		settings: Parameters<typeof spamPlacementOf>[1],
+		message: Pick<MessageItem, "messageId" | "spamReport">,
+		stale: readonly Kind[],
 		kept: readonly string[],
 	): Promise<void> {
 		const { messageFlag, messageLabel, spam } = this.deps;
-		if (message.spamReport) return;
+		if (message.spamReport || stale.length === 0) return;
 		if (await messageFlag.hasFlag(message.messageId, MessageKeywordFlag.Junk)) {
 			return;
 		}
-		const previous = spamPlacementOf(message.spamVerdict, settings);
-		if (previous.action === "None") return;
 		await removeSpamLabels(
 			{ label: spam.labelService, messageLabel },
 			accountConfigId,
 			message.messageId,
-			[previous.label],
+			stale,
 			kept,
 		);
 	}

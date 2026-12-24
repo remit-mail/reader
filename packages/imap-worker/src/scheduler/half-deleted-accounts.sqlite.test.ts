@@ -94,6 +94,7 @@ const importAccount = async (email: string): Promise<AccountItem> => {
 		{
 			repositories: client,
 			appointFolderRole: async () => {},
+			providers: async () => [],
 		},
 		{
 			accountConfigId,

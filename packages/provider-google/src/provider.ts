@@ -1,3 +1,4 @@
+import { CanonicalMailboxRole } from "@remit/domain-enums";
 import {
 	type IssuedToken,
 	type ListedProvider,
@@ -124,6 +125,14 @@ export const googleProvider = ({
 			calendar: {
 				...googleCalendarReader(callCalendar),
 				...googleCalendarWriter(callCalendar),
+			},
+			mailServer: {
+				imapHosts: ["imap.gmail.com", "imap.googlemail.com"],
+				// After 30 days: https://support.google.com/mail/answer/7015314
+				spamCheckKeepsOutOf: [
+					CanonicalMailboxRole.Junk,
+					CanonicalMailboxRole.Trash,
+				],
 			},
 		},
 	};

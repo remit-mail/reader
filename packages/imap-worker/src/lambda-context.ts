@@ -1,5 +1,4 @@
 import { getClient } from "@remit/backend/client";
-import { providersFromEnv } from "@remit/backend/providers-from-env";
 import type { IMailboxLockRepository } from "@remit/data-ports";
 import type { Logger } from "@remit/logger";
 import { recordImapFailure } from "@remit/logger-lambda/metrics";
@@ -23,9 +22,9 @@ export const lambdaEmitEvent = (
 	createEmitEvent({ queues, mailboxLock, metrics: lambdaMetrics });
 
 const buildContext = async (log: Logger): Promise<ProcessContext> => {
-	const providers = providersFromEnv(process.env);
+	const client = await getClient();
 	return {
-		client: await getClient(),
+		client,
 		queues: sqsWorkerQueues(workerQueueUrlsFromEnv()),
 		pool: createConnectionPool(
 			poolOptionsFromEnv(process.env),
@@ -34,8 +33,7 @@ const buildContext = async (log: Logger): Promise<ProcessContext> => {
 		metrics: lambdaMetrics,
 		config: imapWorkerConfigFromEnv(process.env),
 		log,
-		oauth: createAccessTokenService(providers),
-		providers,
+		oauth: createAccessTokenService(client.providers),
 		accountObjects: s3AccountObjects(() => env.S3_BUCKET_NAME),
 	};
 };

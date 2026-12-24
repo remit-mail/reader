@@ -4,7 +4,10 @@ import {
 	type Readable,
 	Transform,
 } from "node:stream";
-import { AttachmentNotCopiedError } from "@remit/data-ports/errors";
+import {
+	type AttachmentName,
+	AttachmentNotCopiedError,
+} from "@remit/data-ports/errors";
 
 /**
  * How long storage may be silent. Storage that works moves something within a
@@ -22,13 +25,13 @@ export const STORAGE_SILENCE_LIMIT_MS = 20_000;
  * work ends, so a store that waits for the rest stores nothing.
  */
 export const whileBytesMove = async <T>(
-	filename: string,
+	file: AttachmentName,
 	work: (watched: (source: Readable) => Readable) => Promise<T>,
 ): Promise<T> => {
 	const stopped = new AbortController();
 	const silence = new Promise<never>((_, reject) => {
 		stopped.signal.addEventListener("abort", () =>
-			reject(new AttachmentNotCopiedError(filename)),
+			reject(new AttachmentNotCopiedError(file)),
 		);
 	});
 	const stop = () => stopped.abort();

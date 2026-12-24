@@ -59,6 +59,14 @@ export class ExpungeRefusedError extends Error {
 	}
 }
 
+/** The server answered, and the message still has the read or star state from before. */
+export class FlagRefusedError extends Error {
+	constructor(mailboxPath: string, uid: number, flagName: string) {
+		super(`IMAP STORE of ${flagName} on UID ${uid} refused in ${mailboxPath}`);
+		this.name = "FlagRefusedError";
+	}
+}
+
 /**
  * IMAP connection configuration
  */
@@ -331,20 +339,15 @@ export interface IImapConnection {
 		uids: number[],
 	): AsyncGenerator<{ uid: number; source: Buffer }>;
 	/**
-	 * Add flags to messages by UID.
-	 * Requires mailbox to be open.
+	 * Add or remove one flag of one message. Requires the mailbox to be open for
+	 * writing. Throws {@link FlagRefusedError} when the server still shows the
+	 * read or star state from before.
 	 */
-	addFlags(uids: number[], flags: string[]): Promise<void>;
-	/**
-	 * Remove flags from messages by UID.
-	 * Requires mailbox to be open.
-	 */
-	removeFlags(uids: number[], flags: string[]): Promise<void>;
-	/**
-	 * Replace all flags on messages by UID.
-	 * Requires mailbox to be open.
-	 */
-	setFlags(uids: number[], flags: string[]): Promise<void>;
+	changeFlag(
+		uid: number,
+		flagName: string,
+		operation: "add" | "remove",
+	): Promise<void>;
 	/**
 	 * Create a new mailbox.
 	 */

@@ -1,5 +1,6 @@
 import { spamPipelineFromEnv } from "@remit/data-ports";
 import { classificationDefaultStoreFromEnv } from "../config/classification-default.js";
+import { providersFromEnv } from "../config/providers-from-env.js";
 import type { RemitClient } from "./create-remit-client.js";
 
 export type {
@@ -47,6 +48,7 @@ const buildRelationalClient = async (): Promise<RemitClient> => {
 	return composition.buildSqliteClient(
 		classificationDefaultStore,
 		spamPipeline,
+		providersFromEnv(process.env),
 	);
 };
 

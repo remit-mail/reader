@@ -1,5 +1,6 @@
 import { AccountService } from "@remit/domain-enums";
 import type { ListedProvider, ProviderList } from "@remit/mail-oauth-service";
+import { googleProvider } from "@remit/provider-google";
 import { microsoftProvider } from "@remit/provider-microsoft";
 import { optional, required } from "./env-keys.js";
 import {
@@ -46,5 +47,8 @@ const microsoftFromEnv = (
 /** The provider list of a host that keeps its config in the environment. */
 export const providersFromEnv = (env: NodeJS.ProcessEnv): ProviderList => {
 	const microsoft = microsoftFromEnv(env);
-	return async () => [await microsoft()];
+	// Google has no client here yet. It is listed for what it says about Gmail,
+	// which also holds for an account with an app password.
+	const google = googleProvider({});
+	return async () => [await microsoft(), google];
 };

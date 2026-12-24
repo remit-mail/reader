@@ -362,6 +362,7 @@
     "@remit/api-openapi-types": "*",
     "@remit/logger-lambda": "*",
     "@remit/mail-oauth-service": "*",
+    "@remit/provider-google": "*",
     "@remit/provider-microsoft": "*",
     "@remit/secrets-service": "*",
     "@remit/mailbox-service": "*",

@@ -13,6 +13,7 @@ import { nodeTransport } from "./node-transport.js";
 import {
 	ExpungeRefusedError,
 	FETCHED_PIECE_BYTES,
+	FlagRefusedError,
 	type ImapMessage,
 	MailConnectionError,
 	MailCutOffError,
@@ -769,5 +770,90 @@ describe("ImapFlowConnection.deleteMessages", () => {
 
 		const unknown = deleting([5], false).connection;
 		await assert.rejects(unknown.deleteMessages([5]), /SEARCH failed/);
+	});
+});
+
+describe("ImapFlowConnection.changeFlag", () => {
+	/**
+	 * imapflow answers a STORE with `answer`, the search after it with `matched`, and
+	 * a fetch of the mail with `flags`, or without the mail.
+	 */
+	const changing = (
+		answer: boolean,
+		matched: number[] | false,
+		flags?: string[],
+	) => {
+		const searches: unknown[] = [];
+		const connection = buildConnectionWithClient({
+			messageFlagsAdd: async () => answer,
+			messageFlagsRemove: async () => answer,
+			search: async (query: unknown) => {
+				searches.push(query);
+				return matched;
+			},
+			fetchOne: async () => flags && { uid: 5, seq: 1, flags: new Set(flags) },
+		});
+		Object.assign(connection as unknown as Record<string, unknown>, {
+			currentMailbox: "INBOX",
+		});
+		return { connection, searches };
+	};
+
+	it("takes a change as done only when the server shows it", async () => {
+		for (const answer of [true, false]) {
+			await changing(answer, []).connection.changeFlag(5, "\\Seen", "add");
+			await assert.rejects(
+				changing(answer, [5], []).connection.changeFlag(5, "\\Seen", "add"),
+				FlagRefusedError,
+			);
+			await assert.rejects(
+				changing(answer, [5], ["\\Seen"]).connection.changeFlag(
+					5,
+					"\\Seen",
+					"remove",
+				),
+				FlagRefusedError,
+			);
+		}
+	});
+
+	it("believes the mail itself when the search still finds the old state", async () => {
+		await changing(true, [5], ["\\Seen"]).connection.changeFlag(
+			5,
+			"\\Seen",
+			"add",
+		);
+		await changing(true, [5], []).connection.changeFlag(5, "\\Seen", "remove");
+	});
+
+	it("fails without a verdict when the server gives no flags", async () => {
+		await assert.rejects(
+			changing(true, [5]).connection.changeFlag(5, "\\Seen", "add"),
+			/No flags for uid 5/,
+		);
+	});
+
+	it("looks for the state from before the change", async () => {
+		for (const [flagName, operation, before] of [
+			["\\Seen", "add", { seen: false }],
+			["\\Seen", "remove", { seen: true }],
+			["\\Flagged", "add", { flagged: false }],
+			["\\Flagged", "remove", { flagged: true }],
+		] as const) {
+			const { connection, searches } = changing(true, []);
+			await connection.changeFlag(5, flagName, operation);
+			assert.deepEqual(searches, [{ uid: "5", ...before }]);
+		}
+	});
+
+	it("fails without a verdict when the connection broke", async () => {
+		await assert.rejects(
+			changing(false, false).connection.changeFlag(5, "\\Seen", "add"),
+			/SEARCH failed/,
+		);
+	});
+
+	it("accepts a server that keeps no keywords", async () => {
+		await changing(false, [5]).connection.changeFlag(5, "$Junk", "add");
 	});
 });

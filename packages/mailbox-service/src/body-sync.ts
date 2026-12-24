@@ -42,6 +42,10 @@ import {
 	SyncWarningStage,
 } from "@remit/domain-enums";
 import {
+	type FolderRole,
+	foldersSpamCheckKeepsOutOf,
+} from "@remit/mail-oauth-service";
+import {
 	isStorageNotFoundError,
 	type ParsedBody,
 	type StorageReference,
@@ -368,6 +372,7 @@ interface BatchLookups {
 	ownAddresses: () => Promise<string[]>;
 	/** Of the connection that fetched the mail: the mail's own provider. */
 	imapHost: string;
+	spamCheckKeepsOutOf: () => Promise<readonly FolderRole[]>;
 	spamSettings: () => Promise<SpamSettingsItem>;
 }
 
@@ -1089,41 +1094,45 @@ export class BodySyncService {
 		// the moves touch `mailboxId` only.
 		const existingMessage = await this.messageService.get(messageId);
 
-		const { update: decided } = await recordArrival(this.spamConfig, {
-			account: { accountId, accountConfigId },
-			messageId,
-			gate: lookups.classifierGate,
-			classifierVerdict: verdict,
-			classifierScores,
-			classification,
-			currentCategory: existingMessage.category,
-			spamVerdict: spamVerdict ?? existingMessage.spamVerdict,
-			spamPlacement,
-			placement: this.placementConfig
-				? {
-						deps: { ...this.placementConfig, log: this.log },
-						row: decidedRow,
-						parsed,
-						contentHash,
-						roles: await lookups.roleMailboxes(),
-						sender: await senderPlacement(),
-						move: !filterDecision.move,
-						junkExit: {
-							state:
-								arrival.internalDate <= arrival.folderCreatedAt
-									? "Rescue"
-									: "Arrival",
-							cleared: spamVerdict
-								? spamClearsJunk(
-										spamVerdict,
-										this.spamConfig.spamPipeline,
-										authentication.dmarc,
-									)
-								: undefined,
-						},
-					}
-				: undefined,
-		});
+		const { update: decided, keptFromJunk } = await recordArrival(
+			this.spamConfig,
+			{
+				account: { accountId, accountConfigId },
+				messageId,
+				gate: lookups.classifierGate,
+				classifierVerdict: verdict,
+				classifierScores,
+				classification,
+				currentCategory: existingMessage.category,
+				spamVerdict: spamVerdict ?? existingMessage.spamVerdict,
+				spamPlacement,
+				placement: this.placementConfig
+					? {
+							deps: { ...this.placementConfig, log: this.log },
+							row: decidedRow,
+							parsed,
+							contentHash,
+							roles: await lookups.roleMailboxes(),
+							sender: await senderPlacement(),
+							move: !filterDecision.move,
+							junkExit: {
+								state:
+									arrival.internalDate <= arrival.folderCreatedAt
+										? "Rescue"
+										: "Arrival",
+								cleared: spamVerdict
+									? spamClearsJunk(
+											spamVerdict,
+											this.spamConfig.spamPipeline,
+											authentication.dmarc,
+										)
+									: undefined,
+							},
+							spamCheckKeepsOutOf: lookups.spamCheckKeepsOutOf,
+						}
+					: undefined,
+			},
+		);
 
 		// `flags.unsubscribed` (issue #302, RFC 039 Decision 3): auto-mark-read,
 		// reusing the same FlagQueueService.markAsRead round-trip a manual
@@ -1185,9 +1194,10 @@ export class BodySyncService {
 
 		// From-Address engagement counter (Address entity, not Message). Use
 		// the resulting folder, including classifier/spam and filter moves:
-		// mail left or filed in Junk cannot earn sender trust (#1428).
+		// mail left or filed in Junk cannot earn sender trust (#1428), and neither
+		// can junk that stays out of a Junk folder the server empties.
 		const { junkMailbox } = await lookups.roleMailboxes();
-		if (storedMessage.mailboxId !== junkMailbox?.mailboxId) {
+		if (!keptFromJunk && storedMessage.mailboxId !== junkMailbox?.mailboxId) {
 			await this.incrementInboundCount(messageId, accountConfigId, parsed);
 		}
 
@@ -1773,7 +1783,7 @@ export class BodySyncService {
 			}),
 			classifierGate: once(async () =>
 				classifierConfig
-					? readClassifierGate(classifierConfig, accountConfigId)
+					? readClassifierGate(classifierConfig, { accountId, accountConfigId })
 					: CLASSIFIER_OFF,
 			),
 			ownAddresses: once(async () =>
@@ -1784,6 +1794,9 @@ export class BodySyncService {
 				).map((account) => account.email),
 			),
 			imapHost,
+			spamCheckKeepsOutOf: once(() =>
+				foldersSpamCheckKeepsOutOf(this.spamConfig.providers, imapHost),
+			),
 			spamSettings: once(() =>
 				readResolvedSpamSettings(this.spamConfig, accountConfigId),
 			),

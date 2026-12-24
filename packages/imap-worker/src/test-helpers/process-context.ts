@@ -47,7 +47,6 @@ export const processContext = (
 	},
 	log: noopLogger,
 	oauth: unusedPort("oauth"),
-	providers: async () => [],
 	accountObjects: unusedPort("accountObjects"),
 	...overrides,
 });

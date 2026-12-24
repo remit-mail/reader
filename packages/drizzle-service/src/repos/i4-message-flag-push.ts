@@ -1,8 +1,9 @@
 import type {
+	FlagChange,
 	MessageFlagPushItem,
 	PutMessageFlagPushInput,
 } from "@remit/data-ports";
-import { and, eq, getColumns } from "drizzle-orm";
+import { and, eq, getColumns, lt, ne, or } from "drizzle-orm";
 import type { RepositoryDb } from "../db.js";
 import { messageFlagPushTable } from "../schema/i4-message-flag-push.js";
 import { messageTable } from "../schema/message-data.js";
@@ -15,6 +16,14 @@ export type FlagPushOperation = MessageFlagPushItem["operation"];
 export type MessageFlagPushState = MessageFlagPushItem["state"];
 
 const DEFAULT_STATE: MessageFlagPushState = "pending";
+
+const isStill = ({ messageId, flagName, operation, createdAt }: FlagChange) =>
+	and(
+		eq(messageFlagPushTable.messageId, messageId),
+		eq(messageFlagPushTable.flagName, flagName),
+		eq(messageFlagPushTable.operation, operation),
+		eq(messageFlagPushTable.createdAt, createdAt),
+	);
 
 function rowToItem(
 	row: typeof messageFlagPushTable.$inferSelect,
@@ -34,8 +43,8 @@ function rowToItem(
 
 /**
  * Relational counterpart to `MessageFlagPushService` (remit-electrodb-service).
- * Same public shape (`put`/`find`/`updateState`/`delete`/`listByAccountId`/
- * `listPendingByAccountId`) so both backends satisfy the same structural contract
+ * Same public shape (`put`/`find`/`markTried`/`delete`/`listByAccountId`/
+ * `listUnqueuedByAccountId`) so both backends satisfy the same structural contract
  * for read-time unseenCount prediction (issue #1273, epic #1281 invariant 4)
  * and the account-worker cascade delete.
  *
@@ -55,9 +64,7 @@ export class MessageFlagPushRepo {
 		// whatever state (or age) the row it replaces was in. The conflict path
 		// must reset createdAt explicitly: onConflictDoUpdate only touches the
 		// columns named in `set`, so an omission here would let a replacing put
-		// silently inherit the original row's createdAt (its age then misreads
-		// as a stuck deferred marker elsewhere — see flag-push.ts's defer-max
-		// check, which measures a marker's age off exactly this field).
+		// silently inherit the original row's createdAt.
 		const [row] = await this.db
 			.insert(messageFlagPushTable)
 			.values({
@@ -103,44 +110,37 @@ export class MessageFlagPushRepo {
 		return row ? rowToItem(row) : null;
 	};
 
-	/**
-	 * Advance the marker's state engine. Never touches any other field — a
-	 * state transition is not a new decision, so `operation`/`mailboxId` must
-	 * not change here (a genuinely new decision goes through `put`, which
-	 * fully replaces the row).
-	 */
-	updateState = async (
-		messageId: string,
-		flagName: string,
-		state: MessageFlagPushState,
-	): Promise<MessageFlagPushItem> => {
-		const [row] = await this.db
+	markTried = async (change: FlagChange): Promise<void> => {
+		await this.db
 			.update(messageFlagPushTable)
-			.set({ state, updatedAt: Date.now() })
+			.set({ state: "processing", updatedAt: Date.now() })
 			.where(
-				and(
-					eq(messageFlagPushTable.messageId, messageId),
-					eq(messageFlagPushTable.flagName, flagName),
-				),
-			)
-			.returning();
-		if (!row) {
-			throw new Error(
-				`Cannot update state on a MessageFlagPush that does not exist: ${messageId}/${flagName}`,
+				and(isStill(change), ne(messageFlagPushTable.state, "processing")),
 			);
-		}
-		return rowToItem(row);
 	};
 
-	delete = async (messageId: string, flagName: string): Promise<void> => {
+	markUntried = async (change: FlagChange): Promise<void> => {
 		await this.db
-			.delete(messageFlagPushTable)
+			.update(messageFlagPushTable)
+			.set({ state: "pending", updatedAt: Date.now() })
+			.where(isStill(change));
+	};
+
+	markWoken = async (marker: MessageFlagPushItem): Promise<void> => {
+		await this.db
+			.update(messageFlagPushTable)
+			.set({ state: "queued", updatedAt: Date.now() })
 			.where(
 				and(
-					eq(messageFlagPushTable.messageId, messageId),
-					eq(messageFlagPushTable.flagName, flagName),
+					isStill(marker),
+					eq(messageFlagPushTable.state, "pending"),
+					eq(messageFlagPushTable.updatedAt, marker.updatedAt),
 				),
 			);
+	};
+
+	delete = async (change: FlagChange): Promise<void> => {
+		await this.db.delete(messageFlagPushTable).where(isStill(change));
 	};
 
 	listByAccountId = (accountId: string): Promise<MessageFlagPushItem[]> =>
@@ -164,8 +164,9 @@ export class MessageFlagPushRepo {
 		return rows.map(rowToItem);
 	};
 
-	listPendingByAccountId = async (
+	listUnqueuedByAccountId = async (
 		accountId: string,
+		queuedBefore: number,
 	): Promise<MessageFlagPushItem[]> => {
 		const rows = await this.db
 			.select()
@@ -173,7 +174,10 @@ export class MessageFlagPushRepo {
 			.where(
 				and(
 					eq(messageFlagPushTable.accountId, accountId),
-					eq(messageFlagPushTable.state, "pending"),
+					or(
+						ne(messageFlagPushTable.state, "queued"),
+						lt(messageFlagPushTable.createdAt, queuedBefore),
+					),
 				),
 			);
 		return rows.map(rowToItem);

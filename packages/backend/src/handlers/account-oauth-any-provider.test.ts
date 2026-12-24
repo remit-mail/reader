@@ -7,6 +7,7 @@ import { randomUUID } from "node:crypto";
 import { after, before, beforeEach, describe, it } from "node:test";
 import type {
 	AccountResponse,
+	ConfigImportReport,
 	TestConnectionResponse,
 } from "@remit/api-openapi-types";
 import { deriveAccountConfigId } from "@remit/data-ports/id";
@@ -85,9 +86,7 @@ const example: ListedProvider = {
 				tls: true,
 				startTls: false,
 			},
-			imapHosts: ["imap.example.test"],
 			savesSentCopy: false,
-			emptiedByServer: [],
 		},
 	},
 };
@@ -161,7 +160,7 @@ before(async () => {
 	process.env.AWS_REGION = "eu-west-1";
 	process.env.AWS_ACCESS_KEY_ID = "test";
 	process.env.AWS_SECRET_ACCESS_KEY = "test";
-	({ client, cleanup } = await createCalendarSqliteClient());
+	({ client, cleanup } = await createCalendarSqliteClient(providers));
 	handler = telemetryHandler(
 		client,
 		testApiConfig({
@@ -241,6 +240,43 @@ describe("a provider that only the host knows", () => {
 				},
 			},
 		);
+	});
+
+	it("moves an account to another remit, where the person signs in again", async () => {
+		const from = randomUUID();
+		await signIn(from, { services: [Mail, Calendar] });
+		const { accountId: sourceId } = await onlyAccount(from);
+		const exported = await request(from, "GET", "/config/export");
+		assert.equal(exported.statusCode, 200, exported.body);
+		// Both people share one database here, so the id can't be in it twice.
+		const accountId = `${sourceId.slice(0, -1)}${sourceId.endsWith("0") ? "1" : "0"}`;
+		const document = JSON.parse(
+			JSON.stringify(JSON.parse(exported.body).document).replaceAll(
+				sourceId,
+				accountId,
+			),
+		);
+
+		const to = randomUUID();
+		const imported = await request(to, "POST", "/config/import", {
+			mode: "apply",
+			document,
+		});
+
+		assert.equal(imported.statusCode, 200, imported.body);
+		const report = JSON.parse(imported.body) as ConfigImportReport;
+		assert.deepEqual(report.accountsNeedingCredentials, [accountId]);
+		assert.deepEqual(report.warnings, []);
+		assert.equal((await onlyAccount(to)).oauthRefreshTokenHash, undefined);
+
+		const connected = await signIn(to, { email: EMAIL });
+
+		assert.equal(connected, connectedTo(accountId));
+		const account = await onlyAccount(to);
+		assert.equal(account.accountId, accountId);
+		assert.deepEqual(account.syncedServices, [Mail, Calendar]);
+		assert.equal(account.connectionState, ConnectionState.NotAuthenticated);
+		assert.ok(account.oauthRefreshTokenHash);
 	});
 
 	it("turns a service off, and names its own start for one it was never given", async () => {

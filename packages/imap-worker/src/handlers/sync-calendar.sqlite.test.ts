@@ -67,7 +67,14 @@ const TOKENS: ProcessContext["oauth"] = {
 const contextFor = (
 	overrides: Partial<ProcessContext> = {},
 	listed: ListedProvider = provider.listed(),
-) => w.ctx({ oauth: TOKENS, providers: async () => [listed], ...overrides });
+) => {
+	const { client = w.client, ...others } = overrides;
+	return w.ctx({
+		oauth: TOKENS,
+		client: { ...client, providers: async () => [listed] },
+		...others,
+	});
+};
 
 const calendars = async (): Promise<CalendarCollectionItem[]> =>
 	(

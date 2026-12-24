@@ -4,14 +4,17 @@ import type {
 	QueueProducer,
 } from "@remit/data-ports";
 import type { ProcessContext, WorkerMetrics } from "./context.js";
-import type { ImapEvent } from "./events.js";
+import type { FlagPushEvent, ImapEvent } from "./events.js";
 import type { WorkerQueues } from "./queues.js";
 
-type EventInput = Omit<ImapEvent, "eventId" | "timestamp">;
+/** A flag push is sent by `FlagPushService.wake`, and by nothing else. */
+type EmittedEvent = Exclude<ImapEvent, FlagPushEvent>;
+
+type EventInput = Omit<EmittedEvent, "eventId" | "timestamp">;
 
 export type EmitEvent = (event: EventInput) => Promise<void>;
 
-type Send = (event: ImapEvent) => Promise<void>;
+type Send = (event: EmittedEvent) => Promise<void>;
 
 // The deduplication id is the event's own id, so the queue suppresses a
 // re-send of one event (the retry SQS's own idempotency guard is for) and
@@ -37,7 +40,7 @@ export const SYNC_MESSAGES_PENDING = "SYNC_MESSAGES_PENDING";
 
 const SYNC_MESSAGES_PENDING_TTL_SECONDS = 300;
 
-const senderFor = (type: ImapEvent["type"], queues: WorkerQueues): Send => {
+const senderFor = (type: EmittedEvent["type"], queues: WorkerQueues): Send => {
 	switch (type) {
 		case "SYNC_MAILBOXES":
 			return fifo(queues.mailboxes);
@@ -60,14 +63,6 @@ const senderFor = (type: ImapEvent["type"], queues: WorkerQueues): Send => {
 		// MESSAGE_MOVE event); per-event-type payload shape, same queue.
 		case "PLACEMENT_MOVE_PUSH":
 			return standard(queues.messageManagement);
-		// Rides the existing flags queue (issue #1273) — this is imap-worker's OWN
-		// re-arm hint (the periodic mailbox sync catching up a marker
-		// stuck `pending`), distinct from `FlagPushService`'s user-facing hint
-		// sent from the API onto the sync queue. Both land on a queue this worker
-		// already consumes; dispatch is by `type`, not by which queue delivered
-		// the message.
-		case "FLAG_PUSH":
-			return fifo(queues.flags);
 	}
 };
 
@@ -80,11 +75,11 @@ export interface EmitDeps {
 export const createEmitEvent =
 	({ queues, mailboxLock, metrics }: EmitDeps): EmitEvent =>
 	async (event) => {
-		const fullEvent: ImapEvent = {
+		const fullEvent: EmittedEvent = {
 			...event,
 			eventId: crypto.randomUUID(),
 			timestamp: Date.now(),
-		} as ImapEvent;
+		} as EmittedEvent;
 
 		const send = () => senderFor(fullEvent.type, queues)(fullEvent);
 		if (fullEvent.type !== "SYNC_MESSAGES") {

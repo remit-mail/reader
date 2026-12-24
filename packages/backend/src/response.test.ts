@@ -7,6 +7,7 @@ import {
 	postResponseHandler,
 	resolveAllowedOrigin,
 } from "./response.js";
+import { captureStdout } from "./stdout-capture-fixture.js";
 
 type ValidateResponseFn = (
 	response: unknown,
@@ -84,16 +85,20 @@ describe("postResponseHandler validation gating", () => {
 		assert.deepEqual(bodyOf(resource), resource);
 	});
 
-	it("returns 200 with the response body when validation fails while logging", () => {
+	it("answers 200 when validation fails, and logs where but not what is there", async () => {
 		const validate: ValidateResponseFn = () => ({
 			valid: false,
-			errors: [{ instancePath: "/items/0/id", message: "must be string" }],
+			errors: [{ instancePath: "/attachments/0", message: "must have id" }],
 		});
-		const result = postResponseHandler(
-			makeContext({ items: [{ id: 42 }] }, validate),
-			logging,
+		const { result, logged } = await captureStdout(async () =>
+			postResponseHandler(
+				makeContext({ attachments: [{ filename: "plan.pdf" }] }, validate),
+				logging,
+			),
 		);
 		assert.equal(result.statusCode, 200);
+		assert.match(logged, /\/attachments\/0/);
+		assert.doesNotMatch(logged, /plan\.pdf/);
 	});
 });
 

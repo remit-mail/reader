@@ -50,6 +50,7 @@ const RESOLVES = [
 	"@remit/secrets-service",
 	"@remit/sqs-client",
 	"@remit/mail-oauth-service",
+	"@remit/provider-google",
 	"@remit/provider-microsoft",
 	"@remit/logger",
 	"@remit/logger/node",

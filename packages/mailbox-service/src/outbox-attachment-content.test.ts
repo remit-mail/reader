@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
+import { inspect } from "node:util";
 import type { OutboxAttachmentItem } from "@remit/data-ports";
 import { createMockStorageService } from "@remit/storage-service";
 import {
@@ -120,7 +121,7 @@ describe("loadOutboxAttachmentContents", () => {
 			(error: unknown) => {
 				assert.ok(error instanceof OutboxAttachmentUnavailableError);
 				assert.equal(
-					error.message,
+					error.answer,
 					'"gone.txt" could not be read: nothing is stored at key/gone',
 				);
 				return true;
@@ -128,7 +129,7 @@ describe("loadOutboxAttachmentContents", () => {
 		);
 	});
 
-	it("names the file when storage itself fails", async () => {
+	it("names the file to the sender and gives a log its id when storage itself fails", async () => {
 		const deps = {
 			attachments: { listByOutboxMessage: async () => [row("payroll")] },
 			storage: {
@@ -143,9 +144,14 @@ describe("loadOutboxAttachmentContents", () => {
 			(error: unknown) => {
 				assert.ok(error instanceof OutboxAttachmentUnavailableError);
 				assert.equal(
-					error.message,
+					error.answer,
 					'"payroll.txt" could not be read: storage failed (S3 is down)',
 				);
+				assert.equal(
+					error.message,
+					"Attachment payroll could not be read: storage failed (S3 is down)",
+				);
+				assert.doesNotMatch(inspect(error), /payroll\.txt/);
 				return true;
 			},
 		);

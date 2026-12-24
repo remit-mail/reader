@@ -406,7 +406,7 @@ describe("which folders a round enqueues", () => {
 	});
 });
 
-describe("flag pushes whose wake-up never landed", () => {
+describe("flag pushes the server does not have yet", () => {
 	const markers = async (world: World, messageIds: string[]) => {
 		const { mailboxId } = await folderAt(world, "INBOX");
 		for (const messageId of messageIds) {
@@ -427,19 +427,54 @@ describe("flag pushes whose wake-up never landed", () => {
 			.filter((body) => body.type === "FLAG_PUSH")
 			.map((body) => body.messageId);
 
-	it("are re-armed by a quiet round, which leaves the ones a driver owns", async (t) => {
+	it("are re-armed by a quiet round, and a tried one by every round", async (t) => {
 		const world = await settledWorld(t);
+		const { accountId } = world.account;
 		await markers(world, ["msg-pending", "msg-queued", "msg-processing"]);
-		for (const state of ["queued", "processing"] as const) {
-			await world.client.flagPush.updateState(`msg-${state}`, "\\Seen", state);
+		for (const marker of await world.client.flagPush.listUnqueuedByAccountId(
+			accountId,
+			0,
+		)) {
+			if (marker.messageId === "msg-queued") {
+				await world.client.flagPush.markWoken(marker);
+			}
+			if (marker.messageId === "msg-processing") {
+				await world.client.flagPush.markTried(marker);
+			}
 		}
 
-		await syncMailboxes(discoveryEvent(world.account.accountId), world.ctx());
+		await syncMailboxes(discoveryEvent(accountId), world.ctx());
+		await syncMailboxes(discoveryEvent(accountId), world.ctx());
 
-		assert.deepEqual(rearmed(world), ["msg-pending"]);
+		assert.deepEqual(rearmed(world).sort(), [
+			"msg-pending",
+			"msg-processing",
+			"msg-processing",
+		]);
 	});
 
-	it("are each tried when one send fails, loudly and without failing the round", async (t) => {
+	it("wait in the store while the server is away", async (t) => {
+		const world = await settledWorld(t);
+		await markers(world, ["msg-pending"]);
+		const pool = world.connectVia(() => ({
+			getConnection: async () => {
+				throw new Error("ECONNREFUSED");
+			},
+			disconnect: async () => {},
+		}));
+
+		await assert.rejects(
+			syncMailboxes(
+				discoveryEvent(world.account.accountId),
+				world.ctx({ pool }),
+			),
+			/ECONNREFUSED/,
+		);
+
+		assert.deepEqual(rearmed(world), []);
+	});
+
+	it("are each tried when one send fails, without failing the round", async (t) => {
 		const world = await settledWorld(t);
 		const { accountId } = world.account;
 		await markers(world, ["msg-a", "msg-b"]);
@@ -452,12 +487,6 @@ describe("flag pushes whose wake-up never landed", () => {
 		await syncMailboxes(discoveryEvent(accountId), world.ctx());
 
 		assert.deepEqual(rearmed(world).sort(), ["msg-a", "msg-b"]);
-		assert.equal(
-			world.logs.filter(
-				(line) => line.fields.alert === "flag_push_drain_rearm_failed",
-			).length,
-			1,
-		);
 		assert.equal(
 			(await world.client.account.get(accountId)).syncPhase,
 			SyncPhase.complete,

@@ -91,6 +91,7 @@ const mailIn = async (
 				delete: async () => {},
 			},
 			[{ name: "Inline", thresholds: { state: "Unset" } }],
+			async () => [],
 		),
 		repositories: store,
 		storage,

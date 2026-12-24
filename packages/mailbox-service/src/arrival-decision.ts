@@ -29,7 +29,8 @@ import {
 } from "./message-category.js";
 import {
 	type PlaceMessageDeps,
-	type PlacementUpdate,
+	type PlaceMessageInput,
+	type PlaceMessageResult,
 	placeMessage,
 } from "./place-message.js";
 import type { SenderPlacement } from "./sender-placement.js";
@@ -38,6 +39,7 @@ import {
 	type SpamArrival,
 	type SpamConfig,
 	type SpamPlacement,
+	spamKindOf,
 	spamModelAccessOf,
 } from "./spam/index.js";
 
@@ -83,6 +85,7 @@ export interface ArrivalPlacement {
 	sender: SenderPlacement;
 	move: boolean;
 	junkExit: JunkExit;
+	spamCheckKeepsOutOf: PlaceMessageInput["spamCheckKeepsOutOf"];
 }
 
 export interface ArrivalRecordInput {
@@ -98,12 +101,12 @@ export interface ArrivalRecordInput {
 	placement: ArrivalPlacement | undefined;
 }
 
-const place = async (
-	spam: Pick<SpamConfig, "spamPipeline">,
+const place = (
 	input: ArrivalRecordInput,
 	placement: ArrivalPlacement,
-): Promise<PlacementUpdate> => {
-	const placed = await placeMessage(placement.deps, {
+	junk: boolean,
+): Promise<PlaceMessageResult> =>
+	placeMessage(placement.deps, {
 		account: input.account,
 		message: placement.row,
 		parsed: placement.parsed,
@@ -111,16 +114,12 @@ const place = async (
 		placement: placementOf(placement.row.mailboxId, placement.roles),
 		roles: placement.roles,
 		sender: placement.sender,
-		junk:
-			(input.classifierVerdict.kind === "Junk" &&
-				classifierMayJunk(input.spamVerdict, spam.spamPipeline)) ||
-			input.spamPlacement.action === "Junk",
+		junk,
 		move: placement.move,
 		junkExit: placement.junkExit,
+		spamCheckKeepsOutOf: placement.spamCheckKeepsOutOf,
 		now: Date.now(),
 	});
-	return placed.state === "Decided" ? placed.update : {};
-};
 
 /**
  * What body sync and rescan record once the classifier and the spam service
@@ -139,11 +138,22 @@ export const recordArrival = async (
 ): Promise<{
 	update: UpdateMessageInput & { category: MessageCategoryValue };
 	labels: string[];
+	junk: boolean;
+	keptFromJunk: boolean;
 }> => {
 	const { account, messageId, gate, classifierVerdict } = input;
-	const placementUpdate = input.placement
-		? await place(spam, input, input.placement)
-		: {};
+	const junk =
+		(classifierVerdict.kind === "Junk" &&
+			classifierMayJunk(input.spamVerdict, spam.spamPipeline)) ||
+		input.spamPlacement.action === "Junk";
+	const placed: PlaceMessageResult = input.placement
+		? await place(input, input.placement, junk)
+		: { state: "Skipped" };
+	const keptFromJunk = placed.state === "KeptFromJunk";
+	const spamLabel =
+		input.spamPlacement.action !== "None"
+			? input.spamPlacement.label
+			: keptFromJunk && spamKindOf(input.spamVerdict);
 
 	const classifierLabel = classificationLabelOf(classifierVerdict);
 	const classifierGate = classifierLabel ? await gate() : undefined;
@@ -151,15 +161,15 @@ export const recordArrival = async (
 		...(classifierLabel && classifierGate?.state === "On"
 			? [classifierGate.labels[classifierLabel]]
 			: []),
-		...(input.spamPlacement.action === "None"
-			? []
-			: [
+		...(spamLabel
+			? [
 					await ensureLabel(
 						spam.labelService,
 						account.accountConfigId,
-						input.spamPlacement.label,
+						spamLabel,
 					),
-				]),
+				]
+			: []),
 	];
 	for (const label of labels) {
 		await spam.messageLabelService.apply({
@@ -180,8 +190,10 @@ export const recordArrival = async (
 			classificationState: MessageClassificationState.Examined,
 			classifierScores: input.classifierScores,
 			spamVerdict: input.spamVerdict,
-			...placementUpdate,
+			...(placed.state === "Skipped" ? {} : placed.update),
 		},
 		labels: labels.map((label) => label.name),
+		junk,
+		keptFromJunk,
 	};
 };

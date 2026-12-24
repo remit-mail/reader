@@ -19,8 +19,9 @@ the SQLite storage backend, and the web client. It is MIT licensed.
 
 ## Self-host it
 
-You need a Linux box (amd64) with a container engine (Docker or Podman) and the
-Compose v2 plugin. Point the installer at the address you will reach the app on:
+You need a Linux box (amd64) with a container engine (Docker 25 or newer, or
+Podman 5.8.2 or newer) and the Compose v2 plugin. Point the installer at the
+address you will reach the app on:
 
 ```
 curl -fsSL https://raw.githubusercontent.com/remit-mail/reader/main/install.sh \
@@ -54,6 +55,22 @@ write the config without starting anything.
 The `.env` the installer writes contains `FAKE_KMS_DATAKEY` — the key that
 encrypts every stored mailbox credential. It is the only copy. Back it up; if
 you lose it you have to re-enter each account's credentials.
+
+## Use it from the command line
+
+On Linux and macOS, `remit` reads, writes and tidies your mail in a terminal:
+
+```
+curl -fsSL https://github.com/remit-mail/reader/releases/download/cli/install.sh | sh
+remit login mail.example.com
+```
+
+You approve the sign-in in the app, on any device. `remit --help` lists the commands, and
+`remit upgrade` gets the newest version. Update your server first: a new command can need a
+new server. When `remit login` says that the connector is off, run `remit mcp enable` there.
+
+On the machine that runs your server, `remit` is the command that manages the server. The
+installer leaves that one alone and says how to give the command line another name.
 
 ## Develop it
 

@@ -32,13 +32,13 @@ interface CalendarSignIn {
 /** The sign-in that reads the calendars of an account, unless it has none or it is off. */
 const calendarSignInOf = async (
 	account: AccountItem,
-	{ client, oauth, providers }: ProcessContext,
+	{ client, oauth }: ProcessContext,
 ): Promise<CalendarSignIn | null> => {
 	const { accountId, oauthRefreshTokenHash: refreshTokenHash } = account;
 	const key = linkedProviderOf(account);
 	if (!account.syncedServices.includes(AccountService.Calendar)) return null;
 	if (!key || !refreshTokenHash) return null;
-	const { provider } = await providerByKey(providers, key);
+	const { provider } = await providerByKey(client.providers, key);
 	if (!provider.calendar) return null;
 	return {
 		calendar: provider.calendar,

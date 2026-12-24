@@ -8,7 +8,11 @@ import type {
 	ReserveOutboxAttachmentResult,
 } from "@remit/data-ports";
 import { holdsRoom } from "@remit/data-ports";
-import { ConflictError, isNotFoundError } from "@remit/data-ports/errors";
+import {
+	ConflictError,
+	isNotFoundError,
+	withFileAnswer,
+} from "@remit/data-ports/errors";
 import { base36uuid, deriveCopiedAttachmentId } from "@remit/data-ports/id";
 import { OutboxAttachmentRejectionReason } from "@remit/domain-enums";
 import type { StorageService } from "@remit/storage-service";
@@ -344,7 +348,8 @@ export class OutboxAttachmentService {
 		}
 
 		// Room is claimed for an exact size, and only the whole file tells it.
-		const sizeBytes = await whileBytesMove(filename, async (watched) => {
+		const file = { outboxAttachmentId, filename };
+		const sizeBytes = await whileBytesMove(file, async (watched) => {
 			let read = 0;
 			for await (const piece of watched(await input.open())) {
 				read += piece.byteLength;
@@ -365,7 +370,7 @@ export class OutboxAttachmentService {
 		);
 		if ("outcome" in row) return row;
 		try {
-			return await whileBytesMove(filename, async (watched) => {
+			return await whileBytesMove(file, async (watched) => {
 				await this.storage.storeOutboxAttachment({
 					accountConfigId,
 					accountId: row.accountId,
@@ -751,8 +756,14 @@ export class OutboxAttachmentService {
 			(item) => isKept(item) && item.state !== "Stored",
 		);
 		if (uploading) {
-			throw new ConflictError(
-				`"${uploading.filename}" has not finished uploading. Wait for it, or remove it, and change From again.`,
+			throw withFileAnswer(
+				new ConflictError(
+					`Attachment ${uploading.outboxAttachmentId} has not finished uploading.`,
+				),
+				{
+					code: "conflict",
+					message: `"${uploading.filename}" has not finished uploading. Wait for it, or remove it, and change From again.`,
+				},
 			);
 		}
 
@@ -763,31 +774,34 @@ export class OutboxAttachmentService {
 				files.push({ outboxAttachmentId });
 				continue;
 			}
-			const { storageKey } = await whileBytesMove(
-				item.filename,
-				async (watched) => {
-					const content = await this.storage.retrieveOutboxAttachmentStream(
-						accountConfigId,
-						accountId,
-						outboxMessageId,
-						outboxAttachmentId,
-					);
-					if (content === null) {
-						throw new ConflictError(
-							`"${item.filename}" is no longer stored. Remove it and attach it again.`,
-						);
-					}
-					return this.storage.storeOutboxAttachment({
-						accountConfigId,
-						...to,
-						outboxAttachmentId,
-						content: {
-							stream: watched(content),
-							sizeBytes: item.sizeBytes,
+			const { storageKey } = await whileBytesMove(item, async (watched) => {
+				const content = await this.storage.retrieveOutboxAttachmentStream(
+					accountConfigId,
+					accountId,
+					outboxMessageId,
+					outboxAttachmentId,
+				);
+				if (content === null) {
+					throw withFileAnswer(
+						new ConflictError(
+							`Attachment ${outboxAttachmentId} is no longer stored.`,
+						),
+						{
+							code: "conflict",
+							message: `"${item.filename}" is no longer stored. Remove it and attach it again.`,
 						},
-					});
-				},
-			);
+					);
+				}
+				return this.storage.storeOutboxAttachment({
+					accountConfigId,
+					...to,
+					outboxAttachmentId,
+					content: {
+						stream: watched(content),
+						sizeBytes: item.sizeBytes,
+					},
+				});
+			});
 			files.push({ outboxAttachmentId, storageKey });
 		}
 		return files;
@@ -842,9 +856,18 @@ export class OutboxAttachmentService {
 			if (keep.has(item.outboxAttachmentId) && item.state === "Pending") {
 				const renewed = await this.renewReservation(item);
 				if (renewed.outcome !== "Reserved")
-					throw new ConflictError(
-						this.reservationRefusal(renewed, item.filename, item.sizeBytes)
-							.rejection.message,
+					throw withFileAnswer(
+						new ConflictError(
+							`Attachment ${item.outboxAttachmentId} could not be kept: ${renewed.outcome}`,
+						),
+						{
+							code: "conflict",
+							message: this.reservationRefusal(
+								renewed,
+								item.filename,
+								item.sizeBytes,
+							).rejection.message,
+						},
 					);
 			}
 		}
