@@ -10,18 +10,22 @@ import {
 	type AccountItem,
 	type AccountSettingValue,
 	type ConfigImportUnresolvedRefItem,
+	changedServers,
 	deriveFilterTtl,
 	type FilterItem,
 	filterRuleLimitRefusal,
 	isFolderOnServer,
 	type LabelItem,
 	narrowFromDomainRule,
+	smtpLoginOf,
+	type UpdateAccountInput,
 } from "@remit/data-ports";
 import { ensureAccountConfig } from "@remit/data-ports/account-config";
 import {
 	type AccountSettingNameValue,
 	composeSettingName,
 } from "@remit/data-ports/account-settings";
+import { signInProviderOf } from "@remit/data-ports/account-sign-in";
 import type { CanonicalMailboxRoleValue } from "@remit/data-ports/folder-role";
 import { deriveAddressId } from "@remit/data-ports/id";
 import {
@@ -171,6 +175,107 @@ const firstDuplicate = (keys: readonly string[]): string | undefined => {
 	return undefined;
 };
 
+/** The account this instance already has for one in the file, by id or by email. */
+const heldAccounts = (
+	existing: ExistingConfig,
+): ((account: ConfigAccount) => AccountItem | undefined) => {
+	const byId = new Map(
+		existing.accounts.map((account) => [account.accountId, account] as const),
+	);
+	const byEmail = new Map(
+		existing.accounts.map(
+			(account) => [normalize(account.email), account] as const,
+		),
+	);
+	return (account) =>
+		byId.get(account.accountId) ?? byEmail.get(normalize(account.email));
+};
+
+const endpointsOf = (account: ConfigAccount) => ({
+	username: account.username,
+	email: account.email,
+	authType: account.authType,
+	imapHost: account.imap.host,
+	imapPort: account.imap.port,
+	imapTls: account.imap.tls,
+	imapStartTls: account.imap.startTls,
+	smtpEnabled: account.smtp.enabled,
+	smtpHost: account.smtp.host,
+	smtpPort: account.smtp.port,
+	smtpTls: account.smtp.tls,
+	smtpStartTls: account.smtp.startTls,
+	smtpUsername: account.smtp.username,
+});
+
+const signsInAnotherWay = (
+	held: AccountItem,
+	account: ConfigAccount,
+): boolean => signInProviderOf(held) !== signInProviderOf(account);
+
+/**
+ * How a held account signs in after the import. The row keeps its own form while
+ * that stays the same, and otherwise nothing of the old provider.
+ */
+const signInAfter = (held: AccountItem, account: ConfigAccount) =>
+	signsInAnotherWay(held, account)
+		? { authType: account.authType, provider: "", providerAccountId: "" }
+		: { authType: held.authType };
+
+/**
+ * What the file changes about a held account. Only that is written, so a change
+ * that somebody saves while the import runs stays.
+ */
+const changedFields = (
+	held: AccountItem,
+	next: UpdateAccountInput,
+): UpdateAccountInput => {
+	const changed = { ...next };
+	for (const field of Object.keys(next) as (keyof UpdateAccountInput)[]) {
+		const isSame =
+			field === "imapHost" || field === "smtpHost"
+				? normalize(held[field]) === normalize(next[field] ?? "")
+				: held[field] === next[field];
+		if (isSame) delete changed[field];
+	}
+	return changed;
+};
+
+/** What goes with the credential of an account, `lastError` about it included. */
+const ACCOUNT_CREDENTIAL_FIELDS = [
+	"passwordHash",
+	"oauthRefreshTokenHash",
+	"oauthTokenUpdatedAt",
+	"lastError",
+] as const;
+
+/**
+ * Which passwords or sign-ins an account loses to the file. Another server or
+ * another way to sign in needs a new one. Another login for sending, or none
+ * any more, waits for the password of the account too, because only that makes
+ * an account wait. Without an SMTP server the SMTP password stays unused, and a
+ * server that comes back needs a new one.
+ */
+const outdatedCredentials = (
+	held: AccountItem,
+	account: ConfigAccount,
+): { account: boolean; smtp: boolean } => {
+	const next = endpointsOf(account);
+	const changed = changedServers(held, next);
+	const signIn = signsInAnotherWay(held, account);
+	const smtp =
+		signIn ||
+		changed.smtp ||
+		(next.smtpHost.trim() !== "" && smtpLoginOf(held) !== smtpLoginOf(next));
+	return {
+		account:
+			signIn ||
+			changed.imap ||
+			changed.smtp ||
+			(smtp && !signInProviderOf(next)),
+		smtp,
+	};
+};
+
 /**
  * Everything that makes a document unimportable, gathered before the first
  * write. One rejected item stops the whole import: half a configuration is
@@ -181,6 +286,21 @@ const validateDocument = (
 	existing: ExistingConfig,
 ): ConfigImportProblem[] => {
 	const errors: ConfigImportProblem[] = [];
+
+	const held = heldAccounts(existing);
+	for (const account of document.accounts) {
+		const current = held(account);
+		if (!current || !signInProviderOf(current)) continue;
+		const { imap, smtp } = changedServers(current, endpointsOf(account));
+		if (!imap && !smtp) continue;
+		errors.push(
+			problem(
+				"account_servers_fixed",
+				`${current.email} signs in with its provider, so its mail servers can't be changed. This file gives it other ones.`,
+				{ accountId: current.accountId },
+			),
+		);
+	}
 
 	const duplicate = (section: string, keys: readonly string[]): void => {
 		const key = firstDuplicate(keys);
@@ -197,6 +317,16 @@ const validateDocument = (
 	duplicate(
 		"accounts",
 		document.accounts.map((account) => normalize(account.email)),
+	);
+	duplicate(
+		"accounts",
+		// Its id in the file, and the id of the account here that it belongs to.
+		document.accounts.flatMap((account) => [
+			...new Set([
+				account.accountId,
+				held(account)?.accountId ?? account.accountId,
+			]),
+		]),
 	);
 	duplicate(
 		"labels",
@@ -294,21 +424,15 @@ const resolveLiveAccountIds = (
 	document: ReaderConfigDocument,
 	existing: ExistingConfig,
 ): Map<string, string> => {
-	const byId = new Map(
-		existing.accounts.map((account) => [account.accountId, account] as const),
-	);
-	const byEmail = new Map(
-		existing.accounts.map(
-			(account) => [normalize(account.email), account] as const,
-		),
-	);
-
+	const held = heldAccounts(existing);
 	return new Map(
-		document.accounts.map((account) => {
-			const held =
-				byId.get(account.accountId) ?? byEmail.get(normalize(account.email));
-			return [account.accountId, held?.accountId ?? account.accountId] as const;
-		}),
+		document.accounts.map(
+			(account) =>
+				[
+					account.accountId,
+					held(account)?.accountId ?? account.accountId,
+				] as const,
+		),
 	);
 };
 
@@ -481,43 +605,35 @@ const applyDocument = async (
 	);
 
 	// ---- accounts -------------------------------------------------------
-	const existingByEmail = new Map(
-		existing.accounts.map(
-			(account) => [normalize(account.email), account] as const,
-		),
-	);
-	const existingById = new Map(
-		existing.accounts.map((account) => [account.accountId, account] as const),
-	);
+	const heldFor = heldAccounts(existing);
 	/** The id in the file → the id this instance actually holds it under. */
 	const liveAccountId = resolveLiveAccountIds(document, existing);
 
 	for (const account of document.accounts) {
-		const held =
-			existingById.get(account.accountId) ??
-			existingByEmail.get(normalize(account.email));
-		const endpoints = {
-			username: account.username,
-			email: account.email,
-			authType: account.authType,
-			imapHost: account.imap.host,
-			imapPort: account.imap.port,
-			imapTls: account.imap.tls,
-			imapStartTls: account.imap.startTls,
-			smtpEnabled: account.smtp.enabled,
-			smtpHost: account.smtp.host,
-			smtpPort: account.smtp.port,
-			smtpTls: account.smtp.tls,
-			smtpStartTls: account.smtp.startTls,
-			smtpUsername: account.smtp.username,
-		};
+		const held = heldFor(account);
+		const endpoints = endpointsOf(account);
 
 		if (held) {
-			// The file carries no credential, so it cannot invalidate the one this
-			// account already has: `isActive` and `connectionState` are left alone.
+			// `isActive` is left alone: once it has its password, the account goes on
+			// as before.
+			const outdated = outdatedCredentials(held, account);
 			await write(ConfigImportSection.Accounts, account.email, () =>
-				repositories.account.update(held.accountId, endpoints),
+				repositories.account.update(
+					held.accountId,
+					{
+						...changedFields(held, {
+							...endpoints,
+							...signInAfter(held, account),
+						}),
+						...(outdated.account && { connectionState: landingState(account) }),
+					},
+					[
+						...(outdated.account ? ACCOUNT_CREDENTIAL_FIELDS : []),
+						...(outdated.smtp ? (["smtpPasswordHash"] as const) : []),
+					],
+				),
 			);
+			if (outdated.account) accountsNeedingCredentials.push(held.accountId);
 			liveAccountId.set(account.accountId, held.accountId);
 			record(
 				ConfigImportSection.Accounts,
@@ -1060,12 +1176,7 @@ const plan = (
 	const warnings: ConfigImportProblem[] = [];
 	const accountsNeedingCredentials: string[] = [];
 	const liveAccountId = resolveLiveAccountIds(document, existing);
-	const heldIds = new Set(
-		existing.accounts.map((account) => account.accountId),
-	);
-	const heldEmails = new Set(
-		existing.accounts.map((account) => normalize(account.email)),
-	);
+	const heldFor = heldAccounts(existing);
 	const heldLabels = new Set(existing.labels.map((label) => label.name));
 	const heldFilters = new Map(
 		existing.filters.map((filter) => [filter.name, filter] as const),
@@ -1075,17 +1186,16 @@ const plan = (
 		held ? ConfigImportVerdict.Updated : ConfigImportVerdict.Created;
 
 	for (const account of document.accounts) {
-		const held =
-			heldIds.has(account.accountId) ||
-			heldEmails.has(normalize(account.email));
+		const held = heldFor(account);
 		items.push({
 			section: ConfigImportSection.Accounts,
 			key: account.email,
-			verdict: verdict(held),
+			verdict: verdict(held !== undefined),
 		});
-		// A held account keeps the credential it already has; a new one lands
-		// inactive, exactly as `applyDocument` records it.
-		if (!held) accountsNeedingCredentials.push(account.accountId);
+		// Exactly as `applyDocument` records it.
+		if (!held || outdatedCredentials(held, account).account) {
+			accountsNeedingCredentials.push(held?.accountId ?? account.accountId);
+		}
 	}
 	for (const label of document.labels) {
 		items.push({

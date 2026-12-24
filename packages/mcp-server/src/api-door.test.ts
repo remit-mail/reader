@@ -24,12 +24,13 @@ const doorFor = (scopes: readonly string[]) => {
 	const call = (
 		method: string,
 		path: string,
-		body?: string,
+		body = method === "GET" ? undefined : "{}",
+		version = "e",
 	): Promise<Response> =>
 		door(
 			new Request(`${ORIGIN}/mcp/api${path}`, {
 				method,
-				headers: { authorization: "Bearer t" },
+				headers: { authorization: "Bearer t", "if-match": version },
 				body,
 			}),
 		);
@@ -142,6 +143,32 @@ describe("the permissions of the token door", () => {
 		const { call } = doorFor(["mail:actions"]);
 		for (const body of ["{}", '{"permanent":false}'])
 			assert.equal((await call("POST", "/messages/delete", body)).status, 200);
+	});
+
+	it("makes a mail or an event without mailing anybody", async () => {
+		const { call, served } = doorFor(MCP_SCOPES);
+		for (const [path, field] of [
+			["/outbox", { sendImmediately: true }],
+			["/calendar-events", { attendees: [{ email: "kim@example.com" }] }],
+		] as const) {
+			const refused = await call("POST", path, JSON.stringify(field));
+			assert.equal(refused.status, 400);
+			assert.match((await bodyOf(refused)).message, / first/);
+		}
+		assert.deepEqual(served, []);
+		const draft = JSON.stringify({ sendImmediately: false });
+		assert.equal((await call("POST", "/outbox", draft)).status, 200);
+		const alone = JSON.stringify({ attendees: [] });
+		assert.equal((await call("POST", "/calendar-events", alone)).status, 200);
+	});
+
+	it("changes an event only from the version that was read", async () => {
+		const { call, served } = doorFor(MCP_SCOPES);
+		const refused = await call("PATCH", "/calendar-events/x", "{}", "");
+		assert.equal(refused.status, 400);
+		assert.match((await bodyOf(refused)).message, /If-Match is required/);
+		assert.deepEqual(served, []);
+		assert.equal((await call("PATCH", "/calendar-events/x")).status, 200);
 	});
 
 	it("reads a path the way the router that runs it does", async () => {

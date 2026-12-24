@@ -172,6 +172,17 @@ export interface StorageService {
 	): Promise<BodyPartWithin>;
 
 	/**
+	 * `retrieveBodyPart` as a readable stream, for a caller that keeps only some
+	 * of the content and never wants to hold all of it.
+	 */
+	retrieveBodyPartStream(
+		accountConfigId: string,
+		accountId: string,
+		messageId: string,
+		partPath: string,
+	): Promise<Readable | null>;
+
+	/**
 	 * Store a file attached to a draft outbox message, uncompressed: the size on
 	 * the backend is then the decoded size the per-message cap is expressed in,
 	 * and `listOutboxAttachments` can total a draft without opening anything.
@@ -478,8 +489,10 @@ export const MATERIALIZED_SENTINEL_V2_PART_PATH = ".materialized.2";
  * bytes of another part, so the two sentinels above do not vouch for them.
  * `materializedSentinelOf` says which messages those are. Each materializes
  * once more on its next read, from the raw message, overwriting what is there.
- * Nothing writes `.materialized.2` any more; it goes when its message goes.
+ * Nothing writes `.materialized.2` or `.materialized.3` any more; each goes when
+ * its message goes.
  */
+export const MATERIALIZED_SENTINEL_V4_PART_PATH = ".materialized.4";
 export const MATERIALIZED_SENTINEL_V3_PART_PATH = ".materialized.3";
 
 const MESSAGE_BODY_KEY =
@@ -517,6 +530,7 @@ export const messageObjectKeysOf = (
 				MATERIALIZED_SENTINEL_PART_PATH,
 				MATERIALIZED_SENTINEL_V2_PART_PATH,
 				MATERIALIZED_SENTINEL_V3_PART_PATH,
+				MATERIALIZED_SENTINEL_V4_PART_PATH,
 				...partPaths,
 			].map((partPath) => `${own}${BODY_PARTS_PREFIX}${partPath}`),
 		],
@@ -759,6 +773,13 @@ export const createMockStorageService = (): StorageService => {
 			return { state: "Stored", content };
 		};
 
+	const retrieveBodyPartStream: StorageService["retrieveBodyPartStream"] =
+		async (accountConfigId, accountId, messageId, partPath) => {
+			const uri = `${MOCK_ROOT}${buildBodyPartKey(accountConfigId, accountId, messageId, partPath)}`;
+			const content = storage.get(uri);
+			return content ? Readable.from(content) : null;
+		};
+
 	const retrieveMessageBody: StorageService["retrieveMessageBody"] = async (
 		accountConfigId,
 		accountId,
@@ -792,6 +813,7 @@ export const createMockStorageService = (): StorageService => {
 		bodyPartExists,
 		retrieveBodyPart: wholeBodyPart(retrieveBodyPartWithin),
 		retrieveBodyPartWithin,
+		retrieveBodyPartStream,
 		storeOutboxAttachment,
 		listOutboxAttachments,
 		listOutboxDraftsWithAttachments,

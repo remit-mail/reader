@@ -123,7 +123,10 @@ export interface IOutboxMessageRepository {
 		accountIds: string[],
 		options?: { limit?: number; continuationToken?: string },
 	): Promise<ResultList<OutboxMessageItem>>;
-	listQueued(accountId: string): Promise<OutboxMessageItem[]>;
+	listByStatus(
+		accountId: string,
+		status: OutboxMessageItem["status"],
+	): Promise<OutboxMessageItem[]>;
 	/**
 	 * Give a draft to another account, under a new id, with `input` and the rows
 	 * of its files in the same write. An id belongs to one account for good:

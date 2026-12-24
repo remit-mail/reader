@@ -6,12 +6,10 @@ import {
 	BulkMessageInputSchema,
 	BulkUpdateFlagsInputSchema,
 	CanonicalMailboxRoleSchema,
-	LabelResponseSchema,
 	OrganizeInputSchema,
 	TestConnectionInputSchema,
 	UpdateAddressInputSchema,
 	UpdateFlagsInputSchema,
-	UpdateLabelInputSchema,
 	UpdateMessageLabelsInputSchema,
 } from "@remit/api-zod-schemas";
 import { appointFolderRoleFor } from "@remit/backend/account-operations";
@@ -19,7 +17,6 @@ import {
 	searchAddressesFor,
 	updateAddressFor,
 } from "@remit/backend/address-operations";
-import { updateLabelFor } from "@remit/backend/label-operations";
 import {
 	getRawMessageFor,
 	notSpamFor,
@@ -40,7 +37,6 @@ import { asJson } from "./tool-result.js";
 const accountId = TestConnectionInputSchema.shape.accountId.unwrap();
 const messageId = BulkMessageInputSchema.shape.messageIds.element;
 const addressId = AddressResponseSchema.shape.addressId;
-const labelId = LabelResponseSchema.shape.labelId;
 const READ_ONLY = { readOnlyHint: true, openWorldHint: false } as const;
 const READ_EXTERNAL = { readOnlyHint: true, openWorldHint: true } as const;
 const WRITE = {
@@ -228,28 +224,6 @@ export const registerMailActionWriteTools = (
 					accountConfigId,
 					accountId,
 					role,
-					input,
-				),
-			),
-	);
-	server.registerTool(
-		"update_label",
-		{
-			description: "Change a label's name and color.",
-			annotations: WRITE,
-			inputSchema: {
-				accountId,
-				labelId,
-				...UpdateLabelInputSchema.shape,
-			},
-		},
-		async ({ accountId, labelId, ...input }) =>
-			asJson(
-				await updateLabelFor(
-					deps.client,
-					accountConfigId,
-					accountId,
-					labelId,
 					input,
 				),
 			),

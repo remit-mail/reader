@@ -81,6 +81,20 @@ export class FolderRoleUnresolvedError extends ConflictError {
 }
 
 /**
+ * Another mail server or another login for sending was saved, or the separate
+ * login removed, without the password for it. Its own code, so that the app can ask for the
+ * password where the person is.
+ */
+export class AccountPasswordRequiredError extends BadRequestError {
+	override name = "AccountPasswordRequiredError";
+
+	constructor(login: string, host: string) {
+		super(`Enter the password of ${login} for ${host}. Nothing was saved.`);
+		this.publicApiError = { code: "account_password_required" };
+	}
+}
+
+/**
  * A durable reference cannot be bound to a mailbox whose own mutation has not
  * settled (folder-rename-and-delete.md D12, imap-mutations R2: wait). Its own
  * code, because the role is not unresolved — the target is: the client words a
@@ -283,7 +297,7 @@ export class ForwardOriginalMissingError extends BadRequestError {
 
 	constructor(messageId: string) {
 		super(
-			"Nothing of the forwarded mail is in this draft, so it was not sent.",
+			"The forwarded mail is not completely in this draft, so it was not sent.",
 		);
 		this.publicApiError = {
 			code: "forward_original_missing",

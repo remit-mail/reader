@@ -172,13 +172,13 @@ const listThreadsAsCaller = async (
 
 const unifiedThreadIds = async ({
 	searchText,
-	starredOnly = false,
+	starred = false,
 }: Partial<UnifiedThreadParams> = {}): Promise<string[]> => {
 	const response = await executeUnifiedThreadListing(
 		client,
 		ACCOUNT_CONFIG_ID,
 		{
-			starredOnly,
+			starred: starred || undefined,
 			searchText,
 			count: false,
 			results: true,
@@ -204,10 +204,7 @@ describe("a mail-off account in the unified surfaces (#1181)", () => {
 			await unifiedThreadIds({ searchText: "hello" }),
 			mailSources,
 		);
-		assert.deepEqual(
-			await unifiedThreadIds({ starredOnly: true }),
-			mailSources,
-		);
+		assert.deepEqual(await unifiedThreadIds({ starred: true }), mailSources);
 
 		const opened = await listThreadsAsCaller(calendarOnly.mailboxId);
 		assert.deepEqual(

@@ -14,6 +14,7 @@ import type {
 	IAccountRepository,
 } from "@remit/data-ports";
 import { ensureAccountConfig } from "@remit/data-ports/account-config";
+import { signInProviderOf } from "@remit/data-ports/account-sign-in";
 import { BadRequestError } from "@remit/data-ports/errors";
 import {
 	AccountAuthType,
@@ -30,10 +31,10 @@ import {
 } from "@remit/mail-oauth-service";
 import {
 	folderInAccount,
+	hasStoredCredential,
 	ownedAccount,
 	resolveConnectionCredentials,
 	settledFolder,
-	signInProviderOf,
 	testImapConnection,
 } from "@remit/mailbox-service";
 import {
@@ -46,7 +47,9 @@ import {
 	assertNoDuplicateMailbox,
 	assertNotOAuthCreate,
 	assertPasswordProvided,
+	resolveServerUpdate,
 	resolveSyncedServices,
+	type ServerUpdate,
 	toAccountResponse,
 } from "../handlers/account-guards.js";
 import {
@@ -414,7 +417,7 @@ export const testConnectionFor = async (
 			host: connection.smtpHost,
 			port: connection.smtpPort ?? 587,
 			secure: connection.smtpTls ?? false,
-			user: connection.smtpUsername ?? connection.username,
+			user: connection.smtpUsername || connection.username,
 			credentials: {
 				kind: "password",
 				password: smtpPassword ?? imapPassword,
@@ -459,11 +462,14 @@ type AccountSettingField =
 
 type AccountEntityField = Exclude<
 	keyof UpdateAccountInput,
-	AccountSettingField | "password" | "smtpPassword"
+	| AccountSettingField
+	| keyof ServerUpdate["settings"]
+	| "password"
+	| "smtpPassword"
 >;
 
 export const updateAccountFor = async (
-	client: RemitClient<never>,
+	client: RemitClient<"smtp" | "sync">,
 	accountConfigId: string,
 	accountId: string,
 	input: UpdateAccountInput,
@@ -474,21 +480,8 @@ export const updateAccountFor = async (
 	const existing = await account.get(accountId);
 	unwrap(ownedAccount(existing, accountConfigId, "act"));
 
+	const servers = resolveServerUpdate(existing, input);
 	const entityFields: { [K in AccountEntityField]: AccountUpdate[K] } = {
-		imapHost: input.imapHost,
-		imapPort: input.imapPort,
-		imapTls: input.imapTls,
-		imapStartTls: input.imapStartTls,
-		// RFC 032 Tier 2: keep the explicit send-capability marker in sync. When a
-		// caller changes the SMTP host without passing smtpEnabled, derive it from
-		// host presence so the marker can't drift from the config.
-		smtpEnabled:
-			input.smtpEnabled ??
-			(input.smtpHost === undefined ? undefined : Boolean(input.smtpHost)),
-		smtpHost: input.smtpHost,
-		smtpPort: input.smtpPort,
-		smtpTls: input.smtpTls,
-		smtpStartTls: input.smtpStartTls,
 		smtpUsername: input.smtpUsername,
 		isActive: input.isActive,
 		syncedServices:
@@ -500,10 +493,16 @@ export const updateAccountFor = async (
 						await signInProvider(providers, existing),
 					),
 	};
+	const getsMissingPassword =
+		Boolean(input.password) && !hasStoredCredential(existing);
 	const updates: AccountUpdate = {
+		...servers.settings,
 		...entityFields,
 		passwordHash: await encryptedSecret(secrets, input.password),
 		smtpPasswordHash: await encryptedSecret(secrets, input.smtpPassword),
+		...(getsMissingPassword && {
+			connectionState: ConnectionState.NotAuthenticated,
+		}),
 	};
 
 	// Display name and the mute flag live in per-account AccountSetting rows
@@ -551,7 +550,13 @@ export const updateAccountFor = async (
 		});
 	}
 
-	const updated = await account.update(accountId, updates);
+	const updated = await account.update(accountId, updates, [
+		...(servers.dropsSmtpPassword ? (["smtpPasswordHash"] as const) : []),
+		...(getsMissingPassword ? (["lastError"] as const) : []),
+	]);
+	if (input.password || input.smtpPassword)
+		await client.outboxQueue.sendWaitingForPassword(accountId);
+	if (getsMissingPassword) await triggerAccountSyncSafe(client, accountId);
 
 	const [signature, overrides, folderAppointments] = await Promise.all([
 		loadSignatureForAccount(accountSetting, accountConfigId, accountId),

@@ -293,7 +293,7 @@ describe("OutboxMessageRepo", () => {
 		assert.equal(list.continuationToken, undefined);
 	});
 
-	test("listQueued returns only queued messages", async () => {
+	test("listByStatus returns only the messages at that status", async () => {
 		const accountId = randomId();
 		const accountConfigId = randomId();
 		const queued = await repo.create(
@@ -304,7 +304,7 @@ describe("OutboxMessageRepo", () => {
 			status: "sent",
 		});
 
-		const list = await repo.listQueued(accountId);
+		const list = await repo.listByStatus(accountId, "queued");
 		const ids = list.map((m) => m.outboxMessageId);
 		assert.ok(ids.includes(queued.outboxMessageId));
 		assert.equal(ids.includes(sent.outboxMessageId), false);

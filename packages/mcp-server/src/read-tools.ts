@@ -8,17 +8,17 @@ import {
 } from "@remit/backend/message-text-operations";
 import { deriveSenderTrust } from "@remit/backend/sender-trust";
 import {
+	countOf as countOfSearch,
 	labelScopeOf,
 	readUnifiedThreads,
 } from "@remit/backend/unified-threads";
-import {
-	type EnvelopeAddressItem,
-	type LabelItem,
-	type MessageItem,
-	type MessageReferenceItem,
-	type SentDateRange,
-	TEXT_SEARCH_COUNT_CAP,
-	type ThreadMessageItem,
+import type {
+	EnvelopeAddressItem,
+	LabelItem,
+	MessageItem,
+	MessageReferenceItem,
+	SentDateRange,
+	ThreadMessageItem,
 } from "@remit/data-ports";
 import {
 	MessagePlacementUnsettledError,
@@ -36,6 +36,7 @@ import {
 	ownedMessages,
 	readClassifierStats,
 	sentDateRange,
+	shownConnection,
 } from "@remit/mailbox-service";
 import { z } from "zod";
 import type { McpDeps } from "./deps.js";
@@ -288,7 +289,10 @@ const labelNamed = (
 	labels.find(({ name }) => name === wanted) ??
 	labels.find(({ normalizedName }) => normalizedName === wanted.toLowerCase());
 
-/** The app's own list: every inbox, or wherever a star or a label reaches. */
+/**
+ * The app's own list: every inbox, or wherever a star or a label reaches. Or one
+ * folder, whichever it is.
+ */
 const readAppList = (
 	deps: McpDeps,
 	accountConfigId: string,
@@ -301,8 +305,12 @@ const readAppList = (
 		deps.client,
 		accountConfigId,
 		{
-			starredOnly: args.starred === true,
+			starred: args.starred,
+			searchText: args.query,
+			from: args.from,
+			subject: args.subject,
 			accountId: args.accountId,
+			wholeFolderId: args.mailboxId,
 			labelId: label?.labelId,
 			category: args.category,
 			unread: args.unread,
@@ -318,8 +326,8 @@ const readAppList = (
 		sources,
 	);
 
-/** One folder, or every folder there is, Trash and muted ones too. */
-const readFolders = async (
+/** Every folder there is, Trash and muted ones too. */
+const readEveryFolder = async (
 	deps: McpDeps,
 	accountConfigId: string,
 	args: MailQuery,
@@ -327,17 +335,14 @@ const readFolders = async (
 	label: LabelItem | undefined,
 	{ mailboxes }: MailContext,
 ): Promise<FoundMail> => {
-	const { accountId, mailboxId } = args;
-	const inAccount =
-		accountId &&
-		new Set(
-			mailboxes
-				.filter((mailbox) => mailbox.accountId === accountId)
-				.map((mailbox) => mailbox.mailboxId)
-				.filter((id) => mailboxId === undefined || id === mailboxId),
-		);
 	const mailboxIds =
-		inAccount || (mailboxId ? new Set([mailboxId]) : undefined);
+		args.accountId === undefined
+			? undefined
+			: new Set(
+					mailboxes
+						.filter(({ accountId }) => accountId === args.accountId)
+						.map(({ mailboxId }) => mailboxId),
+				);
 	// To the repository an empty set is no narrowing at all.
 	if (mailboxIds?.size === 0) return { rows: [], count: 0 };
 	const search = {
@@ -375,11 +380,13 @@ const countOf = (
 	count = 0,
 ) => {
 	if (!asked) return {};
-	const stopped =
-		Boolean(query || from || subject) && count >= TEXT_SEARCH_COUNT_CAP;
+	const { count: conversationCount, hasMoreThanCount } = countOfSearch(
+		{ searchText: query, from, subject },
+		count,
+	);
 	return {
-		conversationCount: count,
-		...(stopped && { conversationCountIs: "AtLeast" }),
+		conversationCount,
+		...(hasMoreThanCount && { conversationCountIs: "AtLeast" }),
 	};
 };
 
@@ -411,9 +418,9 @@ const findMail = async (
 		rows = [],
 		continuationToken,
 		count,
-	} = await (reach === "AppList" && !args.mailboxId
+	} = await (reach === "AppList" || args.mailboxId
 		? readAppList(deps, accountConfigId, args, sent.value, label, context)
-		: readFolders(deps, accountConfigId, args, sent.value, label, context));
+		: readEveryFolder(deps, accountConfigId, args, sent.value, label, context));
 	const [found, labelsFor] = await Promise.all([
 		withMessages(deps, rows),
 		labelsOf(
@@ -556,7 +563,7 @@ export const registerReadTools = (
 				accounts.map(async (account) => ({
 					accountId: account.accountId,
 					email: account.email,
-					connectionState: account.connectionState,
+					connectionState: shownConnection(account).connectionState,
 					mailboxes: (
 						await deps.client.mailbox.listAllByAccount(account.accountId)
 					).map((mailbox) => ({

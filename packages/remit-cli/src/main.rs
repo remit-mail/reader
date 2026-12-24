@@ -1,14 +1,22 @@
-//! The remit command line. What it asks the server comes from the contract. Only signing in
-//! and out is written here.
+//! The remit command line. What it asks the server comes from the contract. Written here are
+//! signing in and out, finding, reading and moving mail, saving a copy of all of it, and the
+//! question before something is erased.
 
 #[path = "../../../build/rust-client/mod.rs"]
 mod api;
+mod export;
+mod files;
+mod last;
+mod mail;
+mod names;
+mod numbers;
 mod oauth;
 mod store;
+mod tidy;
 
 use api::cli::Effect;
 use api::client::{GetConfig, GetMailbox};
-use api::http::{Client, Error};
+use api::http::{Client, Error, Operation};
 use api::runtime::visible;
 use api::types::Uuid;
 use clap::{Arg, ArgAction, ArgMatches, Command};
@@ -47,6 +55,13 @@ struct Failure {
     code: ExitCode,
 }
 
+impl Failure {
+    fn wrong_use(text: String) -> Self {
+        let code = 2.into();
+        Self { text, code }
+    }
+}
+
 impl From<String> for Failure {
     fn from(text: String) -> Self {
         let code = ExitCode::FAILURE;
@@ -81,14 +96,26 @@ fn main() -> ExitCode {
 }
 
 fn command() -> Command {
-    Command::new("remit")
+    let hide = |option: Arg| option.hide(true);
+    let command = Command::new("remit")
         .version(env!("CARGO_PKG_VERSION"))
         .about("Read and manage your remit mail and calendar")
         .after_help(ENVIRONMENT)
         .subcommand_required(true)
         .arg_required_else_help(true)
         .subcommands(own_commands())
+        .subcommands(mail::commands())
+        .subcommands(tidy::commands())
         .subcommands(api::cli::subcommands())
+        // Only the app makes and mails something in one request. The server refuses these.
+        .mut_subcommand("drafts", |drafts| {
+            drafts.mut_subcommand("create", |create| create.mut_arg("send-immediately", hide))
+        })
+        .mut_subcommand("events", |events| {
+            events.mut_subcommand("create", |create| create.mut_arg("attendees", hide))
+        });
+    let command = mail::add_to_attachments(command);
+    export::add_to_generated(tidy::add_to_generated(command))
 }
 
 fn own_commands() -> [Command; 4] {
@@ -122,7 +149,7 @@ fn own_commands() -> [Command; 4] {
 fn run(matches: &ArgMatches) -> Result<(), Failure> {
     if let Some((command, arguments)) = api::cli::find(matches) {
         let session = session()?.ok_or_else(not_signed_in)?;
-        let client = Client::new(&session.api, Some(&session.token));
+        let client = session.client();
         let run = |arguments: &ArgMatches| {
             wait(command.run(&client, arguments)).map_err(|error| session.explain(error))
         };
@@ -139,7 +166,17 @@ fn run(matches: &ArgMatches) -> Result<(), Failure> {
         Some(("logout", _)) => logout(),
         Some(("status", arguments)) => status(arguments.get_flag("json")),
         Some(("completion", arguments)) => completion(arguments),
-        _ => unreachable!("clap knows no other command"),
+        Some((name, arguments)) => {
+            let session = session()?.ok_or_else(not_signed_in)?;
+            match name {
+                "export" => wait(export::run(&session, arguments)),
+                "move" | "trash" | "erase" | "undo" | "labels" => {
+                    wait(tidy::run(&session, name, arguments))
+                }
+                _ => wait(mail::run(&session, name, arguments)),
+            }
+        }
+        None => unreachable!("clap asks for a command"),
     }
 }
 
@@ -170,7 +207,7 @@ fn confirmation(
         return Ok(None);
     }
     // One of its own, because the connections of a client end with the runtime that made them.
-    let client = Client::new(&session.api, Some(&session.token));
+    let client = session.client();
     let (what, confirmation) = match command.name[0] {
         "messages" => {
             let input = arguments.get_one::<String>("input");
@@ -304,6 +341,18 @@ fn is_signed_out<R>(error: &Error<R>) -> bool {
 }
 
 impl Session {
+    fn client(&self) -> Client {
+        Client::new(&self.api, Some(&self.token))
+    }
+
+    async fn send<O: Operation>(&self, client: &Client, operation: &O) -> Result<O::Answer, Failure>
+    where
+        O::Refusal: std::fmt::Debug,
+    {
+        let answer = client.send(operation).await;
+        answer.map_err(|error| self.explain(error))
+    }
+
     /// Says how to sign in again when the server doesn't accept the token any more.
     fn explain<R: std::fmt::Debug>(&self, error: Error<R>) -> Failure {
         let is_signed_out = is_signed_out(&error);
@@ -401,8 +450,7 @@ fn status(is_json: bool) -> Result<(), Failure> {
         println!("{}", json!({ "signedIn": false }));
     }
     let session = session.ok_or_else(not_signed_in)?;
-    let client = Client::new(&session.api, Some(&session.token));
-    let answer = wait(client.send(&GetConfig {}));
+    let answer = wait(session.client().send(&GetConfig {}));
     let Session { server, place, .. } = &session;
     // Any other error doesn't say whether the sign-in still works.
     let is_known = answer.is_ok() || answer.as_ref().is_err_and(is_signed_out);
@@ -453,10 +501,23 @@ mod tests {
     /// A new operation can get a name that is taken here.
     #[test]
     fn no_command_of_the_contract_has_a_name_from_here() {
-        for own in super::own_commands() {
+        for own in super::own_commands()
+            .into_iter()
+            .chain(super::mail::commands())
+            .chain(super::tidy::commands())
+        {
             let generated = super::api::cli::subcommands();
             let mut names = generated.iter().map(clap::Command::get_name);
             assert!(names.all(|name| name != own.get_name()), "{own}");
         }
+        let mut names = super::api::commands::COMMANDS.iter().map(|own| own.name);
+        let inner: [&[_]; 5] = [
+            &["attachments", "save"],
+            &["trash"],
+            &["trash", "empty"],
+            &["labels", "delete"],
+            &["export"],
+        ];
+        assert!(names.all(|name| !inner.contains(&name)));
     }
 }

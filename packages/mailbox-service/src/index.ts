@@ -13,7 +13,7 @@ export {
 	type MissingCredential,
 	resolveConnectionCredentials,
 	type StoredCredentialFields,
-	signInProviderOf,
+	shownConnection,
 } from "./account-credentials.js";
 export {
 	hasChildren,
@@ -179,6 +179,7 @@ export {
 } from "./heuristics/classifyPlacement.js";
 export { SOCIAL_DOMAINS } from "./heuristics/socialDomains.js";
 export { TRANSACTIONAL_DOMAINS } from "./heuristics/transactionalDomains.js";
+export { withoutPictures } from "./html-pictures.js";
 export { htmlToText } from "./html-text.js";
 // IMAP connection (ImapFlow-based)
 export { ImapFlowConnection } from "./imapflow-connection.js";
@@ -290,6 +291,7 @@ export {
 	type BodyReadMissInput,
 	type BodySyncCue,
 	type MaterializeLogger,
+	type PartFilter,
 	readStoredParts,
 	resolveBodyReadMiss,
 	type StoredParts,
@@ -329,6 +331,7 @@ export {
 export {
 	type CompleteOutboxAttachmentInput,
 	type CompleteOutboxAttachmentOutcome,
+	type CopyOutboxAttachmentInput,
 	type InlineOutboxAttachmentReservation,
 	type MintOutboxAttachmentInput,
 	type MintOutboxAttachmentOutcome,

@@ -155,6 +155,38 @@ describe("the Microsoft OAuth callback", () => {
 		);
 	});
 
+	it("sets Microsoft's mail servers when an account is connected again", async () => {
+		const accountConfigId = "cfg-reconnect";
+		const consent = async () =>
+			callback({
+				code: "auth-code",
+				state: await signState(
+					{ accountConfigId, nonce: "nonce", services: [AccountService.Mail] },
+					CLIENT_SECRET,
+				),
+			});
+		await consent();
+		const [first] =
+			await client.account.listAllByAccountConfig(accountConfigId);
+		assert.ok(first);
+		await client.account.update(first.accountId, {
+			imapHost: "imap.example.com",
+			imapPort: 143,
+			smtpHost: "smtp.example.com",
+			smtpPort: 25,
+		});
+
+		await consent();
+
+		const [again, ...others] =
+			await client.account.listAllByAccountConfig(accountConfigId);
+		assert.equal(others.length, 0);
+		assert.equal(again?.imapHost, first.imapHost);
+		assert.equal(again?.imapPort, first.imapPort);
+		assert.equal(again?.smtpHost, first.smtpHost);
+		assert.equal(again?.smtpPort, first.smtpPort);
+	});
+
 	it("sends a refused consent back with the reason Microsoft gave", async () => {
 		const response = await callback({ error: "access_denied" });
 

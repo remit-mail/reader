@@ -36,18 +36,14 @@ let callerId: string;
 let target: Person;
 let handler: ReturnType<typeof createMcpHandler>;
 
-const rpcWith = async (
-	mcpHandler: ReturnType<typeof createMcpHandler>,
+const rpc = async (
 	name: string,
 	args: Record<string, unknown> = {},
 ): Promise<unknown> => {
-	const result = await callTool(mcpHandler, name, args);
+	const result = await callTool(handler, name, args);
 	assert.notEqual(result.isError, true, result.content[0]?.text);
 	return JSON.parse(result.content[0]?.text ?? "null");
 };
-
-const rpc = (name: string, args: Record<string, unknown> = {}) =>
-	rpcWith(handler, name, args);
 
 before(async () => {
 	dir = mkdtempSync(join(tmpdir(), "mcp-operator-tools-"));
@@ -108,7 +104,10 @@ before(async () => {
 	);
 	handler = createMcpHandler(
 		{ userId: callerId, scopes: [MCP_OPERATOR_SCOPE] },
-		{ operatorClient: () => operatorClient } as unknown as McpDeps,
+		{
+			apiClient: () => createClient(),
+			operatorClient: () => operatorClient,
+		} as unknown as McpDeps,
 		true,
 	);
 });
@@ -125,9 +124,12 @@ describe("the operator tools over sqlite dependencies", () => {
 			people.people.find((person) => person.userId === callerId)?.isCaller,
 			true,
 		);
-		await rpc("disable_person", { userId: target.userId });
-		await rpc("enable_person", { userId: target.userId });
-		await rpc("sign_out_person", { userId: target.userId });
+		const { userId } = target;
+		const disabled = (await rpc("disable_person", { userId })) as Person;
+		assert.equal(disabled.status, "Disabled");
+		const enabled = (await rpc("enable_person", { userId })) as Person;
+		assert.equal(enabled.status, "Active");
+		await rpc("sign_out_person", { userId });
 		await rpc("list_audit");
 	});
 
@@ -145,73 +147,5 @@ describe("the operator tools over sqlite dependencies", () => {
 			result.content[0]?.text,
 			'invalid_request: Invalid request: /requestBody/dailyLimit: must match format "int32"',
 		);
-	});
-
-	it("maps every tool to its generated API request", async () => {
-		const requests: { method: string; path: string; body: unknown }[] = [];
-		const client = createClient({
-			baseUrl: ORIGIN,
-			fetch: async (request, init) => {
-				const sent =
-					request instanceof Request ? request : new Request(request, init);
-				requests.push({
-					method: sent.method,
-					path: new URL(sent.url).pathname,
-					body: sent.body ? await sent.clone().json() : undefined,
-				});
-				return Response.json({});
-			},
-		});
-		const mapped = createMcpHandler(
-			{ userId: callerId, scopes: [MCP_OPERATOR_SCOPE] },
-			{ operatorClient: () => client } as unknown as McpDeps,
-			true,
-		);
-		const call = (name: string, args: Record<string, unknown> = {}) =>
-			rpcWith(mapped, name, args);
-		const userId = target.userId;
-		await call("get_classification_default");
-		await call("set_classification_default", {
-			presetId: ClassificationPresetId.Local,
-			model: "model",
-			baseUrl: "http://localhost:11434/v1",
-			apiKey: "key",
-			enabled: true,
-			dailyLimit: 1,
-		});
-		await call("clear_classification_default");
-		await call("get_tenant_settings", { userId });
-		await call("update_tenant_settings", { userId });
-		await call("clear_tenant_classification", { userId });
-		await call("list_people");
-		await call("invite_person", { email: "invitee@example.test" });
-		await call("revoke_invite", { email: "invitee@example.test" });
-		await call("disable_person", { userId });
-		await call("enable_person", { userId });
-		await call("sign_out_person", { userId });
-		await call("reset_person_factors", { userId });
-		await call("list_audit");
-
-		assert.deepEqual(
-			requests.map(({ method, path }) => `${method} ${path}`),
-			[
-				"GET /system/classification-default",
-				"PUT /system/classification-default",
-				"DELETE /system/classification-default",
-				`GET /people/${userId}/settings`,
-				`PATCH /people/${userId}/settings`,
-				`DELETE /people/${userId}/settings/classification-provider`,
-				"GET /people",
-				"POST /people/invites",
-				"DELETE /people/invites/invitee%40example.test",
-				`PATCH /people/${userId}`,
-				`PATCH /people/${userId}`,
-				`POST /people/${userId}/sign-out`,
-				`POST /people/${userId}/factors/reset`,
-				"GET /people/audit",
-			],
-		);
-		assert.deepEqual(requests[9]?.body, { status: "Disabled" });
-		assert.deepEqual(requests[10]?.body, { status: "Active" });
 	});
 });

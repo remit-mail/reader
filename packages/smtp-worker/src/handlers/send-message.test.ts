@@ -689,6 +689,11 @@ describe("handleSendMessage OAuth reauth/ACK contract", () => {
 		passwordHash: undefined,
 		oauthRefreshTokenHash: storedSecret("refresh-token"),
 	};
+	const anyProviderAccount = {
+		...oauthAccount,
+		authType: AccountAuthType.Oauth,
+		provider: "example",
+	};
 
 	it("blocks the message when the account already needs reauth (issue #1152)", async () => {
 		const a = await arrange(w, {
@@ -740,6 +745,33 @@ describe("handleSendMessage OAuth reauth/ACK contract", () => {
 		assert.equal((await outboxRow(w, a)).status, OutboxMessageStatus.blocked);
 	});
 
+	it("sends a message whose password was saved while it was being set aside", async () => {
+		const a = await arrange(w, { account: { passwordHash: undefined } });
+		const savedMeanwhile: SendMessageContext = {
+			...w.ctx,
+			ports: {
+				...w.repos,
+				outboxMessage: Object.assign(Object.create(w.repos.outboxMessage), {
+					updateIfUnchanged: async (
+						...args: Parameters<typeof w.repos.outboxMessage.updateIfUnchanged>
+					) => {
+						if (args[2].status === OutboxMessageStatus.blocked) {
+							await w.repos.account.update(a.accountId, {
+								passwordHash: storedSecret("smtp-password"),
+							});
+						}
+						return w.repos.outboxMessage.updateIfUnchanged(...args);
+					},
+				}),
+			},
+		};
+
+		await handleSendMessage(a.event, savedMeanwhile, MAX_ATTEMPTS);
+
+		assert.equal(w.requests.length, 1);
+		assert.equal((await outboxRow(w, a)).status, OutboxMessageStatus.sent);
+	});
+
 	it("rethrows a transient refresh failure without flipping the account", async () => {
 		const a = await arrange(w, { account: oauthAccount });
 
@@ -766,7 +798,7 @@ describe("handleSendMessage OAuth reauth/ACK contract", () => {
 	});
 
 	it("flips an OAuth account to reauth_required on an SMTP auth refusal while resolving", async () => {
-		const a = await arrange(w, { account: oauthAccount });
+		const a = await arrange(w, { account: anyProviderAccount });
 
 		await handleSendMessage(
 			a.event,
@@ -818,7 +850,7 @@ describe("handleSendMessage OAuth reauth/ACK contract", () => {
 	it("flips an OAuth account to reauth_required when the server refuses its token, settling the row from `sending`", async () => {
 		w.close();
 		w = await openWorld({ authResponse: "535 5.7.8 Token rejected\r\n" });
-		const a = await arrange(w, { account: oauthAccount });
+		const a = await arrange(w, { account: anyProviderAccount });
 
 		await handleSendMessage(a.event, w.ctx, 1);
 

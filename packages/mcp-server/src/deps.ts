@@ -1,11 +1,10 @@
+import type { Client } from "@remit/api-http-client/client/index.js";
 import type { RemitClient } from "@remit/backend/client";
 import type { ApiConfig } from "@remit/backend/serve";
 import type {
 	MaterializeLogger,
 	OrganizeJobLogger,
 } from "@remit/mailbox-service";
-import type { CalendarClient } from "./calendar-tools.js";
-import type { OperatorClient } from "./operator-tools.js";
 
 export const FOLDER_SETTLE_TIMEOUT_MS = 20_000;
 export const FOLDER_POLL_INTERVAL_MS = 500;
@@ -26,9 +25,9 @@ export interface MoveToolDeps {
 }
 
 export interface McpDeps {
-	calendarClient: (userId: string) => CalendarClient;
+	apiClient: (userId: string) => Client;
 	client: RemitClient;
-	operatorClient: (userId: string) => OperatorClient;
+	operatorClient: (userId: string) => Client;
 	apiConfig: ApiConfig;
 	logger: MaterializeLogger & OrganizeJobLogger;
 	folders: FolderToolDeps;
@@ -37,17 +36,17 @@ export interface McpDeps {
 
 export interface McpDepsExtras {
 	apiConfig: McpDeps["apiConfig"];
-	calendarClient: (userId: string) => CalendarClient;
+	apiClient: (userId: string) => Client;
 	logger: MaterializeLogger & OrganizeJobLogger;
-	operatorClient: (userId: string) => OperatorClient;
+	operatorClient: (userId: string) => Client;
 	settle: FolderToolDeps;
 }
 
 export const mcpDepsOf = (
 	client: RemitClient,
-	{ apiConfig, calendarClient, logger, operatorClient, settle }: McpDepsExtras,
+	{ apiConfig, apiClient, logger, operatorClient, settle }: McpDepsExtras,
 ): McpDeps => ({
-	calendarClient,
+	apiClient,
 	client,
 	operatorClient,
 	apiConfig,

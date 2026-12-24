@@ -10,7 +10,7 @@ import {
 import {
 	buildBodyPartKey,
 	MATERIALIZED_SENTINEL_PART_PATH,
-	MATERIALIZED_SENTINEL_V3_PART_PATH,
+	MATERIALIZED_SENTINEL_V4_PART_PATH,
 	type StorageService,
 } from "@remit/storage-service";
 import { BodySyncService } from "./body-sync.js";
@@ -359,7 +359,7 @@ describe("the stored parts of a message", () => {
 		assert.equal(await textOf(messageId), "hello");
 		assert.equal(await storedText(messageId, "2"), "in notes.txt");
 		assert.equal(
-			await partExists(messageId, MATERIALIZED_SENTINEL_V3_PART_PATH),
+			await partExists(messageId, MATERIALIZED_SENTINEL_V4_PART_PATH),
 			true,
 		);
 	});
