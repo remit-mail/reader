@@ -1,56 +1,39 @@
 import assert from "node:assert/strict";
 import { after, before, describe, it } from "node:test";
 import { createCalendarSqliteClient } from "@remit/backend/calendar-sqlite-fixture";
-import type { ApiConfig } from "@remit/backend/serve";
-import { createClient } from "../../../build/remit-client/client/index.js";
+import {
+	type Client,
+	createClient,
+} from "../../../build/remit-client/client/index.js";
 import { MCP_CALENDAR_SCOPE } from "./auth/scopes.js";
-import type { CalendarClient } from "./calendar-tools.js";
 import type { McpDeps } from "./deps.js";
-import { createCalendarClient } from "./local-api-client.js";
 import { createMcpHandler } from "./server.js";
 import { callTool } from "./test-call-tool.js";
+import { testApi } from "./test-rule-deps.js";
 
 const ORIGIN = "https://calendar.remit.test";
 const USER_ID = "calendar-user";
 const MISSING_ID = "0".repeat(25);
 
-const config: ApiConfig = {
-	auth: {
-		mode: "BetterAuthJwt",
-		contentSigningSecret: "calendar-tool-content-secret",
-		signIn: "Enabled",
-		selfSignUp: "Disabled",
-	},
-	corsAllowedOrigins: [],
-	publicOrigin: ORIGIN,
-	contentDeliveryDomain: ORIGIN,
-	msOAuth: { mode: "Disabled" },
-	selfUpdate: "Disabled",
-	updateControlDir: "/tmp/unused",
-	commit: "test",
-	textMemoryBytes: 1024 * 1024,
-	responseValidation: "Skip",
-};
-
-let api: CalendarClient;
+let api: Client;
 let cleanup: () => void;
 
 before(async () => {
 	const store = await createCalendarSqliteClient();
 	cleanup = store.cleanup;
-	api = createCalendarClient(ORIGIN, config, store.client, USER_ID);
+	api = testApi(store.client)(USER_ID);
 });
 
 after(() => cleanup());
 
 const refusalOf = async (
-	client: CalendarClient,
+	client: Client,
 	name: string,
 	args: Record<string, unknown>,
 ): Promise<string | undefined> => {
 	const handler = createMcpHandler(
 		{ userId: USER_ID, scopes: [MCP_CALENDAR_SCOPE] },
-		{ calendarClient: () => client } as unknown as McpDeps,
+		{ apiClient: () => client } as unknown as McpDeps,
 		false,
 	);
 	const result = await callTool(handler, name, args);
@@ -93,11 +76,56 @@ describe("refresh_calendars", () => {
 	it("reaches the refresh and not a calendar of that name", async () => {
 		const handler = createMcpHandler(
 			{ userId: USER_ID, scopes: [MCP_CALENDAR_SCOPE] },
-			{ calendarClient: () => api } as unknown as McpDeps,
+			{ apiClient: () => api } as unknown as McpDeps,
 			false,
 		);
 		const result = await callTool(handler, "refresh_calendars", {});
 		assert.notEqual(result.isError, true);
 		assert.match(result.content[0]?.text ?? "", /"requestedAt":\s*\d+/);
+	});
+});
+
+const answerOf = async (name: string, args: Record<string, unknown>) => {
+	const handler = createMcpHandler(
+		{ userId: USER_ID, scopes: [MCP_CALENDAR_SCOPE] },
+		{ apiClient: () => api } as unknown as McpDeps,
+		false,
+	);
+	const result = await callTool(handler, name, args);
+	assert.notEqual(result.isError, true, result.content[0]?.text);
+	return JSON.parse(result.content[0]?.text ?? "");
+};
+
+describe("the arguments of a contract tool", () => {
+	it("reach the header, the path and the body they belong to", async () => {
+		const calendar = await answerOf("create_calendar", {
+			displayName: "Work",
+			urlSegment: "arguments",
+		});
+		const event = await answerOf("create_calendar_event", {
+			calendarId: calendar.calendarId,
+			summary: "Lunch",
+			start: "2027-01-11T12:00:00+01:00",
+			end: "2027-01-11T13:00:00+01:00",
+		});
+		const change = {
+			calendarObjectId: event.calendarObjectId,
+			calendarId: calendar.calendarId,
+			ifMatch: event.etag,
+			summary: "Long lunch",
+		};
+		const changed = await answerOf("update_calendar_event", change);
+		assert.equal(changed.summary, "Long lunch");
+		assert.match(
+			(await refusalOf(api, "update_calendar_event", change)) ?? "",
+			/^precondition_failed: /,
+		);
+	});
+
+	it("are refused when the tool does not know them", async () => {
+		assert.match(
+			(await refusalOf(api, "list_calendars", { please: true })) ?? "",
+			/Unrecognized key: "please"/,
+		);
 	});
 });

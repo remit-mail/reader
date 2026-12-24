@@ -1,0 +1,39 @@
+import type { AccountProvider, AccountServiceName } from "./provider.js";
+
+/** The client an operator registered at a provider. */
+export interface SignInClient {
+	clientId: string;
+	/** Also signs the state of a sign-in that is under way. */
+	clientSecret: string;
+	/** Where the provider sends the browser back. */
+	redirectUri: string;
+	/** What the operator offers through this client. */
+	services: readonly AccountServiceName[];
+}
+
+export interface ListedProvider {
+	provider: AccountProvider;
+	/**
+	 * Absent when the operator brought none. Nobody can sign in then, and what
+	 * the provider says about its mail servers and permissions still holds.
+	 */
+	client?: SignInClient;
+}
+
+/**
+ * Every provider a host knows. The host fills it in one file, and the core asks
+ * nothing else about a provider. Reading it may wait, because a host can keep
+ * the client in a database.
+ */
+export type ProviderList = () => Promise<readonly ListedProvider[]>;
+
+export const providerByKey = async (
+	providers: ProviderList,
+	key: string,
+): Promise<ListedProvider> => {
+	const listed = (await providers()).find(
+		({ provider }) => provider.key === key,
+	);
+	if (!listed) throw new Error(`This host lists no provider "${key}"`);
+	return listed;
+};

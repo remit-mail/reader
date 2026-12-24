@@ -24,6 +24,8 @@ export interface GoogleGuest {
  */
 export interface GoogleEvent {
 	id?: string;
+	/** Its version. */
+	etag?: string;
 	iCalUID?: string;
 	status?: string;
 	summary?: string;
@@ -42,6 +44,12 @@ export interface GoogleEvent {
 	updated?: string;
 	organizer?: { email?: string; displayName?: string; self?: boolean };
 	attendees?: GoogleGuest[];
+	/** Google left guests out of the list. */
+	attendeesOmitted?: boolean;
+	extendedProperties?: {
+		private?: Record<string, string>;
+		shared?: Record<string, string>;
+	};
 	hangoutLink?: string;
 	conferenceData?: {
 		entryPoints?: {

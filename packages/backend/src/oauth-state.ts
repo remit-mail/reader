@@ -5,7 +5,14 @@ import { AccountService } from "@remit/domain-enums";
 export interface OAuthState {
 	accountConfigId: string;
 	nonce: string;
+	/** What the sign-in asked the provider for. */
 	services: AccountServiceName[];
+	/**
+	 * The part of `services` that the person picked. The rest is what the account
+	 * of the given address already had on, and another account doesn't get it.
+	 * A state from before this field holds only what was picked.
+	 */
+	picked?: AccountServiceName[];
 }
 
 const ACCOUNT_SERVICES: readonly string[] = Object.values(AccountService);
@@ -84,10 +91,10 @@ export async function verifyState(
 	return payload;
 }
 
-/** The web client's account settings, where every Microsoft sign-in lands. */
+/** The web client's account settings, where every sign-in with a provider lands. */
 export const ACCOUNT_SETTINGS_ROUTE = "/settings/accounts";
 
-/** Where a refused Microsoft sign-in sends the browser back to, carrying why. */
+/** Where a refused sign-in sends the browser back to, carrying why. */
 export const oauthRefusalUrl = (
 	webOrigin: string,
 	oauthError: string,

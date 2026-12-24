@@ -12,8 +12,9 @@ import type {
 	IMessageFlagPushRepository,
 	MailboxItem,
 } from "@remit/data-ports";
+import { AccountRemovedError } from "@remit/data-ports/errors";
 import type { CanonicalMailboxRoleValue } from "@remit/data-ports/folder-role";
-import { SyncPhase } from "@remit/domain-enums";
+import { ConnectionState, SyncPhase } from "@remit/domain-enums";
 import type { Logger } from "@remit/logger";
 import {
 	type AdoptLabelFolderDeps,
@@ -22,6 +23,7 @@ import {
 	type MailCredentials,
 	type RemitRootDeps,
 	reconcileRemitFolders,
+	shownConnection,
 	standardMailboxManagement,
 } from "@remit/mailbox-service";
 import pMap from "p-map";
@@ -29,6 +31,7 @@ import {
 	isAccountDeleted,
 	isMailSyncDisabled,
 	isUnsyncableHost,
+	stopWhenRemoved,
 } from "../account-check.js";
 import type { ConnectionPool } from "../connection-pool.js";
 import type { ProcessContext } from "../context.js";
@@ -63,31 +66,6 @@ export const syncMailboxes = async (
 		mailboxSpecialUse: mailboxSpecialUseService,
 		secrets,
 	} = client;
-	const mailboxQueue = new MailboxQueueService({
-		mailboxService,
-		enqueue: standardMailboxManagement(queues.mailboxManagement),
-		logger: log,
-	});
-	const remitFolders: RemitFolderDeps = {
-		mailbox: mailboxService,
-		mailboxQueue,
-		label: client.label,
-		labelMailbox: client.labelMailbox,
-		log,
-	};
-	const binder: ConfigBinderDeps = {
-		repositories: client,
-		appointFolderRole: (configId, accountId, role, mailboxId, lastKnownPath) =>
-			writeFolderRoleAppointment(
-				client.accountSetting,
-				configId,
-				accountId,
-				role as CanonicalMailboxRoleValue,
-				mailboxId,
-				lastKnownPath,
-			),
-		createFolder: createImportedFolder(mailboxService, mailboxQueue),
-	};
 
 	const { accountId } = event;
 	log.info({ event: event.type, accountId }, "Handling event");
@@ -120,6 +98,39 @@ export const syncMailboxes = async (
 		return;
 	}
 
+	const stop = stopWhenRemoved(accountService, account);
+	const folderQueue = new MailboxQueueService({
+		mailboxService,
+		enqueue: standardMailboxManagement(queues.mailboxManagement),
+		logger: log,
+	});
+	const mailboxQueue: RemitFolderDeps["mailboxQueue"] = {
+		createMailbox: async (...args) => {
+			await stop();
+			return folderQueue.createMailbox(...args);
+		},
+	};
+	const remitFolders: RemitFolderDeps = {
+		mailbox: mailboxService,
+		mailboxQueue,
+		label: client.label,
+		labelMailbox: client.labelMailbox,
+		log,
+	};
+	const binder: ConfigBinderDeps = {
+		repositories: client,
+		appointFolderRole: (configId, accountId, role, mailboxId, lastKnownPath) =>
+			writeFolderRoleAppointment(
+				client.accountSetting,
+				configId,
+				accountId,
+				role as CanonicalMailboxRoleValue,
+				mailboxId,
+				lastKnownPath,
+			),
+		createFolder: createImportedFolder(mailboxService, mailboxQueue),
+	};
+
 	const ran = await withOAuthLifecycle(
 		buildLifecycleDeps(secrets, accountService, ctx.oauth),
 		account,
@@ -140,8 +151,10 @@ export const syncMailboxes = async (
 					emitFrom(ctx),
 					ctx.pool,
 					ctx.config.mailboxFreshnessMs,
+					stop,
 				);
 			} catch (err) {
+				if (err instanceof AccountRemovedError) throw err;
 				const message = err instanceof Error ? err.message : String(err);
 				await accountService.update(accountId, {
 					syncPhase: SyncPhase.error,
@@ -153,8 +166,14 @@ export const syncMailboxes = async (
 		},
 	);
 	if (!ran) {
+		// An account that waits for its password has nothing to sync, and its
+		// connection state says so. That is no failed sync.
 		await accountService.update(accountId, {
-			syncPhase: SyncPhase.error,
+			syncPhase:
+				shownConnection(account).connectionState ===
+				ConnectionState.CredentialsMissing
+					? SyncPhase.complete
+					: SyncPhase.error,
 			syncRequestedAt: event.timestamp,
 		});
 	}
@@ -178,6 +197,7 @@ const syncMailboxesForAccount = async (
 	emit: EmitEvent,
 	pool: ConnectionPool,
 	freshnessMs: number,
+	stop: () => Promise<void>,
 ): Promise<void> => {
 	const { accountId } = account;
 
@@ -208,9 +228,13 @@ const syncMailboxesForAccount = async (
 			{ accountId },
 			connection,
 			repairMailboxIds,
+			stop,
 		);
 	})().finally(() => borrowed.release());
 
+	// The sweep can take long. A mailbox that was imported again meanwhile has the
+	// same id, and must not get the state of this round.
+	await stop();
 	await accountService.update(accountId, { lastSyncAt: Date.now() });
 
 	log.info({ result }, "Mailbox sync complete");

@@ -2,31 +2,22 @@ import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { WebStandardStreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/webStandardStreamableHttp.js";
 import type { jsonSchemaValidator } from "@modelcontextprotocol/sdk/validation";
 import { deriveAccountConfigId } from "@remit/data-ports/id";
-import {
-	registerAccountReadTools,
-	registerAccountTools,
-} from "./account-tools.js";
 import { withReadableRefusals } from "./api-refusal.js";
 import { registerAttachmentTool } from "./attachment-tools.js";
 import {
 	MCP_ACCOUNT_SCOPE,
 	MCP_ACTIONS_SCOPE,
-	MCP_CALENDAR_SCOPE,
 	MCP_OPERATOR_SCOPE,
 	MCP_READ_SCOPE,
 	MCP_RULES_SCOPE,
 	MCP_SEND_SCOPE,
 } from "./auth/scopes.js";
-import { registerCalendarTools } from "./calendar-tools.js";
+import { registerContractTools } from "./contract-tools.js";
 import { registerDeleteTools } from "./delete-tools.js";
 import type { McpDeps } from "./deps.js";
-import { registerEraseTools } from "./erase-tools.js";
+import { registerAccountEraseTool, registerEraseTools } from "./erase-tools.js";
 import { registerFilterTools } from "./filter-tools.js";
 import { registerFolderTools } from "./folder-tools.js";
-import {
-	registerLabelReadTools,
-	registerLabelWriteTools,
-} from "./label-tools.js";
 import {
 	registerMailActionReadTools,
 	registerMailActionWriteTools,
@@ -38,7 +29,6 @@ import {
 	registerOutboxReadTools,
 } from "./mail-tools.js";
 import { registerMoveTools } from "./move-tools.js";
-import { registerOperatorTools } from "./operator-tools.js";
 import { registerReadTools } from "./read-tools.js";
 import { registerRescanTools } from "./rescan-tools.js";
 
@@ -69,19 +59,14 @@ const buildServer = (
 		{ name: "remit-reader", version: "1.0.0" },
 		{ jsonSchemaValidator: unusedJsonSchemaValidator },
 	);
+	registerContractTools(
+		server,
+		withReadableRefusals(deps.apiClient(principal.userId)),
+		principal.scopes.filter((scope) => scope !== MCP_OPERATOR_SCOPE),
+	);
 	if (principal.scopes.includes(MCP_READ_SCOPE)) {
 		registerReadTools(server, deps, deriveAccountConfigId(principal.userId));
 		registerAttachmentTool(
-			server,
-			deps,
-			deriveAccountConfigId(principal.userId),
-		);
-		registerAccountReadTools(
-			server,
-			deps,
-			deriveAccountConfigId(principal.userId),
-		);
-		registerLabelReadTools(
 			server,
 			deps,
 			deriveAccountConfigId(principal.userId),
@@ -94,11 +79,6 @@ const buildServer = (
 	}
 	if (principal.scopes.includes(MCP_RULES_SCOPE)) {
 		registerFolderTools(server, deps, deriveAccountConfigId(principal.userId));
-		registerLabelWriteTools(
-			server,
-			deps,
-			deriveAccountConfigId(principal.userId),
-		);
 		registerFilterTools(server, deps, principal.userId);
 		registerMoveTools(server, deps, principal.userId);
 		registerRescanTools(server, deps, deriveAccountConfigId(principal.userId));
@@ -114,12 +94,10 @@ const buildServer = (
 		registerEraseTools(server, deps, deriveAccountConfigId(principal.userId));
 	}
 	if (principal.scopes.includes(MCP_ACCOUNT_SCOPE)) {
-		registerAccountTools(server, deps, principal.userId);
-	}
-	if (principal.scopes.includes(MCP_CALENDAR_SCOPE)) {
-		registerCalendarTools(
+		registerAccountEraseTool(
 			server,
-			withReadableRefusals(deps.calendarClient(principal.userId)),
+			deps,
+			deriveAccountConfigId(principal.userId),
 		);
 	}
 	if (
@@ -146,9 +124,10 @@ const buildServer = (
 		registerMailTools(server, deps, deriveAccountConfigId(principal.userId));
 	}
 	if (principal.scopes.includes(MCP_OPERATOR_SCOPE) && isOperator) {
-		registerOperatorTools(
+		registerContractTools(
 			server,
 			withReadableRefusals(deps.operatorClient(principal.userId)),
+			[MCP_OPERATOR_SCOPE],
 		);
 	}
 	return server;

@@ -15,6 +15,15 @@ import {
 } from "@remit/mailbox-service/test-helpers/test-store";
 import type { StorageService } from "@remit/storage-service";
 import type { McpDeps } from "./deps.js";
+import { createApiClient } from "./local-api-client.js";
+
+const ORIGIN = "https://reader.remit.test";
+
+/** The real API over a test store, which the contract tools call. */
+export const testApi =
+	(client: McpDeps["client"]): McpDeps["apiClient"] =>
+	(userId) =>
+		createApiClient(ORIGIN, testApiConfig(ORIGIN), client, userId);
 
 export const testApiConfig = (origin: string): ApiConfig => ({
 	auth: {
@@ -26,7 +35,7 @@ export const testApiConfig = (origin: string): ApiConfig => ({
 	corsAllowedOrigins: [],
 	publicOrigin: origin,
 	contentDeliveryDomain: origin,
-	msOAuth: { mode: "Disabled" },
+	providers: async () => [],
 	selfUpdate: "Disabled",
 	updateControlDir: "/tmp/unused",
 	commit: "test",
@@ -38,9 +47,9 @@ export const ruleDeps = (
 	client: McpDeps["client"],
 ): Pick<
 	McpDeps,
-	"calendarClient" | "client" | "folders" | "moves" | "operatorClient"
+	"apiClient" | "client" | "folders" | "moves" | "operatorClient"
 > => ({
-	calendarClient: () => createClient(),
+	apiClient: testApi(client),
 	client,
 	folders: {
 		settleTimeoutMs: 100,

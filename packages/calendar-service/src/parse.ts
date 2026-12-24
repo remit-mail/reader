@@ -5,6 +5,7 @@ import { putUntilOnClock, undefinedZoneOf } from "./time.js";
 import {
 	CalendarWork,
 	EventRefused,
+	nextDate,
 	payForRules,
 	payForText,
 	payForZones,
@@ -153,27 +154,28 @@ const readTimes = (calendar: ParsedCalendar, recurs: boolean): void => {
 	calendar.occurrenceWork = 30 + properties / 10 + months;
 	if (!recurs) return;
 
-	const rules = master.getAllProperties("rrule").length;
+	const rules = master.getAllProperties("rrule");
 	const rdates = master.getAllProperties("rdate");
 	const exdates =
-		rules + rdates.length > 0 ? master.getAllProperties("exdate") : [];
+		rules.length + rdates.length > 0 ? master.getAllProperties("exdate") : [];
 	const dates = [...rdates, ...exdates].reduce(
 		(count, property) => count + property.jCal.length,
 		0,
 	);
-	// ical.js keeps the dates in order by moving the later ones up for each.
-	work.spend(dates * (10 + rules) + (dates * dates) / 2500);
+	work.spend(dates * 10);
 	for (const property of rdates) {
 		for (const time of property.getValues()) time.utcOffset();
 	}
 	for (const property of exdates) {
 		for (const value of property.getValues()) {
-			if (value instanceof ICAL.Period) {
-				work.spend(hoursOf(value.duration) * dates);
-			}
+			if (value instanceof ICAL.Time) value.utcOffset();
 		}
 	}
-	new ICAL.Event(master).iterator();
+	const { startDate } = new ICAL.Event(master);
+	for (const property of rules) {
+		const rule = property.getFirstValue();
+		if (rule instanceof ICAL.Recur) nextDate(rule.iterator(startDate));
+	}
 };
 
 /**
@@ -189,10 +191,64 @@ export const parseCalendar = (
 ): Promise<CalendarResult<ParsedCalendar>> =>
 	refusing(() => readEvent(icalData, work));
 
+/**
+ * Reads one part of an event: a VCALENDAR with one VEVENT, which is a single
+ * event, a series without its changed dates, or one changed date alone. Its
+ * VEVENT comes back as the `master`, also when it carries a RECURRENCE-ID.
+ */
+export const parseEventPart = (
+	icalData: string,
+	work = new CalendarWork(),
+): Promise<CalendarResult<ParsedCalendar>> =>
+	refusing(async () => {
+		const read = await readEvents(icalData, work);
+		if (!read.ok) return read;
+		const { component, events } = read.value;
+		if (events.length > 1) {
+			return calendarFailure(
+				"MultipleMasterEvents",
+				`one part of an event is one VEVENT, and this one holds ${events.length}`,
+			);
+		}
+		return readCalendar(component, events[0] as ICAL.Component, [], work);
+	});
+
 const readEvent = async (
 	icalData: string,
 	work: CalendarWork,
 ): Promise<CalendarResult<ParsedCalendar>> => {
+	const read = await readEvents(icalData, work);
+	if (!read.ok) return read;
+	const { component, events } = read.value;
+
+	const masters = events.filter((event) => !event.hasProperty("recurrence-id"));
+	if (masters.length === 0) {
+		return calendarFailure(
+			"NoMasterEvent",
+			"every VEVENT carries a RECURRENCE-ID, so there is no event for them to override",
+		);
+	}
+	if (masters.length > 1) {
+		return calendarFailure(
+			"MultipleMasterEvents",
+			`one resource holds one event, and this one holds ${masters.length}`,
+		);
+	}
+	return readCalendar(
+		component,
+		masters[0] as ICAL.Component,
+		events.filter((event) => event.hasProperty("recurrence-id")),
+		work,
+	);
+};
+
+/** The VEVENTs of a VCALENDAR that holds nothing beside them but time zones. */
+const readEvents = async (
+	icalData: string,
+	work: CalendarWork,
+): Promise<
+	CalendarResult<{ component: ICAL.Component; events: ICAL.Component[] }>
+> => {
 	payForText(icalData, work);
 	const read = await readCalendarComponent(icalData);
 	if (!read.ok) return read;
@@ -227,27 +283,21 @@ const readEvent = async (
 		return calendarFailure("NoEvent", "the resource carries no VEVENT");
 	}
 
-	const masters = events.filter((event) => !event.hasProperty("recurrence-id"));
-	if (masters.length === 0) {
-		return calendarFailure(
-			"NoMasterEvent",
-			"every VEVENT carries a RECURRENCE-ID, so there is no event for them to override",
-		);
-	}
-	if (masters.length > 1) {
-		return calendarFailure(
-			"MultipleMasterEvents",
-			`one resource holds one event, and this one holds ${masters.length}`,
-		);
-	}
+	return { ok: true, value: { component, events } };
+};
 
-	const master = masters[0] as ICAL.Component;
+const readCalendar = (
+	component: ICAL.Component,
+	master: ICAL.Component,
+	overrides: ICAL.Component[],
+	work: CalendarWork,
+): CalendarResult<ParsedCalendar> => {
 	const uid = master.getFirstPropertyValue("uid");
 	if (typeof uid !== "string" || uid === "") {
 		return calendarFailure("MissingUid", "the VEVENT declares no UID");
 	}
 
-	const mismatched = events.find(
+	const mismatched = overrides.find(
 		(event) => event.getFirstPropertyValue("uid") !== uid,
 	);
 	if (mismatched) {
@@ -264,7 +314,7 @@ const readEvent = async (
 	const calendar: ParsedCalendar = {
 		component,
 		master,
-		overrides: events.filter((event) => event.hasProperty("recurrence-id")),
+		overrides,
 		uid,
 		work,
 		occurrenceWork: 0,

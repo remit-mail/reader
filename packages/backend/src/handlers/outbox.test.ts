@@ -679,7 +679,7 @@ describe("sending a forward that has nothing of its original in it", () => {
 		assert.deepEqual(JSON.parse(refused.body), {
 			code: "forward_original_missing",
 			message:
-				"Nothing of the forwarded mail is in this draft, so it was not sent.",
+				"The forwarded mail is not completely in this draft, so it was not sent.",
 			details: { messageId: missingOriginalId },
 		});
 

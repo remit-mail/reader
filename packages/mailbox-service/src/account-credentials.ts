@@ -1,16 +1,15 @@
 /**
  * account-credentials.ts
  *
- * Single place in the codebase that branches on account.authType.
+ * Single place in the codebase that picks the credential of an account.
  * All sync handlers (IMAP, SMTP) must call resolveConnectionCredentials
  * rather than duplicating credential logic.
- *
- * Grep-verifiable constraint: `account.authType` must only appear here.
  */
 
 import type { AccountItem } from "@remit/data-ports";
-import { AccountAuthType, ConnectionState } from "@remit/domain-enums";
-import type { MailOAuthService } from "@remit/mail-oauth-service";
+import { signInProviderOf } from "@remit/data-ports/account-sign-in";
+import { AccountService, ConnectionState } from "@remit/domain-enums";
+import type { AccessTokenService } from "@remit/mail-oauth-service";
 import { RefreshTokenError } from "@remit/mail-oauth-service";
 import {
 	deserializeEncryptedPayload,
@@ -28,7 +27,10 @@ export type ConnectionStateValue =
  * than AccountItem so a caller holding only an account summary can ask.
  */
 export type StoredCredentialFields = Partial<
-	Pick<AccountItem, "authType" | "passwordHash" | "oauthRefreshTokenHash">
+	Pick<
+		AccountItem,
+		"authType" | "provider" | "passwordHash" | "oauthRefreshTokenHash"
+	>
 >;
 
 /**
@@ -52,24 +54,29 @@ export type CredentialResolution =
 
 type StoredCredential =
 	| { readonly status: "password"; readonly passwordHash: string }
-	| { readonly status: "oauthMicrosoft"; readonly refreshTokenHash: string }
+	| {
+			readonly status: "signIn";
+			readonly provider: string;
+			readonly refreshTokenHash: string;
+	  }
 	| MissingCredential;
 
 const readStoredCredential = (
 	account: StoredCredentialFields,
 ): StoredCredential => {
-	const authType = account.authType ?? AccountAuthType.Password;
+	const provider = signInProviderOf(account);
 
-	if (authType === AccountAuthType.OauthMicrosoft) {
+	if (provider) {
 		if (!account.oauthRefreshTokenHash) {
 			return {
 				status: "missing",
 				terminalState: ConnectionState.ReauthRequired,
-				reason: "authType=oauthMicrosoft but no oauthRefreshTokenHash",
+				reason: `authType=${account.authType} but no oauthRefreshTokenHash`,
 			};
 		}
 		return {
-			status: "oauthMicrosoft",
+			status: "signIn",
+			provider,
 			refreshTokenHash: account.oauthRefreshTokenHash,
 		};
 	}
@@ -87,18 +94,45 @@ const readStoredCredential = (
 /**
  * Whether the account holds the credential its authType requires.
  *
- * Keyed on the stored credential, never on `connectionState`: PATCH
- * /accounts/{id} writes a password without clearing `credentials_missing` —
- * only a successful connect clears it, via markAuthenticated — so a
- * state-based check would go on skipping an account that can sync perfectly
- * well.
+ * Keyed on the stored credential, never on `connectionState`: a sync that was
+ * running when the credential went away still writes that field.
  */
 export const hasStoredCredential = (account: StoredCredentialFields): boolean =>
 	readStoredCredential(account).status !== "missing";
 
+/**
+ * What to tell a person about the connection. Whether a credential is missing
+ * comes from the stored one: a sync or a send that read the account earlier can
+ * still write `credentials_missing` after the password was saved.
+ */
+export const shownConnection = (
+	account: StoredCredentialFields &
+		Pick<AccountItem, "connectionState" | "lastError">,
+): Pick<AccountItem, "connectionState" | "lastError"> => {
+	const stored = readStoredCredential(account);
+	if (stored.status === "missing") {
+		return { connectionState: stored.terminalState, lastError: undefined };
+	}
+	return {
+		connectionState:
+			account.connectionState === ConnectionState.CredentialsMissing
+				? ConnectionState.NotAuthenticated
+				: account.connectionState,
+		lastError: account.lastError,
+	};
+};
+
+/**
+ * Why a send stopped at an account without a password. The message stays
+ * `blocked` with this reason, and saving the password orders its send. Stored
+ * messages carry this text, so another wording has to find the old one too.
+ */
+export const PASSWORD_NEEDED_TO_SEND =
+	"This account needs its password before it can send. Open Settings → Accounts and enter it. This message then goes out by itself.";
+
 export interface AccountCredentialsDeps {
 	secrets: Pick<SecretsService, "decrypt" | "encrypt">;
-	tokenService: Pick<MailOAuthService, "getAccessToken">;
+	tokenService: AccessTokenService;
 	/**
 	 * Called when the OAuth provider rotated the refresh token.
 	 * Must be awaited BEFORE the credentials are returned so the new token
@@ -137,11 +171,12 @@ export const resolveConnectionCredentials = async (
 		return stored;
 	}
 
-	if (stored.status === "oauthMicrosoft") {
+	if (stored.status === "signIn") {
 		return {
 			status: "resolved",
 			credentials: await resolveOauthCredentials(
 				account.accountId,
+				stored.provider,
 				stored.refreshTokenHash,
 				deps,
 			),
@@ -169,6 +204,7 @@ const resolvePasswordCredentials = async (
 
 const resolveOauthCredentials = async (
 	accountId: string,
+	provider: string,
 	refreshTokenHash: string,
 	deps: AccountCredentialsDeps,
 ): Promise<MailCredentials> => {
@@ -177,22 +213,24 @@ const resolveOauthCredentials = async (
 	);
 
 	// getAccessToken throws RefreshTokenError on failure
-	const tokenSet = await deps.tokenService.getAccessToken(
+	const token = await deps.tokenService.getAccessToken({
 		accountId,
+		provider,
+		service: AccountService.Mail,
 		refreshToken,
-	);
+	});
 
 	// If the provider rotated the refresh token, persist it BEFORE returning.
 	// This guarantees the new token is stored even if a subsequent error occurs.
-	if (tokenSet.refreshToken) {
-		const encryptedPayload = await deps.secrets.encrypt(tokenSet.refreshToken);
+	if (token.refreshToken) {
+		const encryptedPayload = await deps.secrets.encrypt(token.refreshToken);
 		const encryptedHash = JSON.stringify(
 			serializeEncryptedPayload(encryptedPayload),
 		);
 		await deps.persistRotatedToken(accountId, encryptedHash, Date.now());
 	}
 
-	return { kind: "accessToken", accessToken: tokenSet.accessToken };
+	return { kind: "accessToken", accessToken: token.accessToken };
 };
 
 /**

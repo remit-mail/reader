@@ -71,27 +71,62 @@ const refusalOf = (
 	);
 };
 
-/**
- * Refuses a request without a parameter the contract marks for tokens. The API
- * lets an older app leave out the `confirmation` that says which mail to erase.
- */
-const incompleteOf = (
-	operation: ReturnType<typeof api.matchOperation>,
-	query: URLSearchParams,
-): Response | undefined => {
-	const missing = operation?.parameters
-		?.map((parameter): Record<string, unknown> => ({ ...parameter }))
-		.find(
-			(parameter) =>
-				parameter["x-remit-token-required"] === true &&
-				!query.has(String(parameter.name)),
+/** What the body has for a field, or false. A body that can't be read has it on. */
+const fieldOf = (request: Request, field: string): Promise<unknown> =>
+	request
+		.clone()
+		.json()
+		.then(
+			(body) => body?.[field] ?? false,
+			() => true,
 		);
-	if (!missing) return undefined;
-	return refusal(
-		400,
-		"invalid_request",
-		`Invalid request: ${missing.name} is required.`,
-	);
+
+/**
+ * Refuses a request with a field the contract keeps from tokens. The app makes
+ * and mails something in one request; a program does that in two.
+ */
+const excessOf = async (
+	operation: object,
+	request: Request,
+): Promise<Response | undefined> => {
+	const marks: Record<string, unknown> = { ...operation };
+	const refused = marks["x-remit-token-refused-with"] ?? {};
+	for (const [field, reason] of Object.entries(refused)) {
+		const value = await fieldOf(request, field);
+		const isEmpty = Array.isArray(value) && value.length === 0;
+		if (value !== false && !isEmpty) {
+			return refusal(400, "invalid_request", reason);
+		}
+	}
+	return undefined;
+};
+
+/**
+ * Refuses a request without a parameter the contract marks for tokens, always or
+ * only with a field of the body. The API lets an older app leave out the
+ * `confirmation` that says what to erase.
+ */
+const incompleteOf = async (
+	operation: ReturnType<typeof api.matchOperation>,
+	request: Request,
+): Promise<Response | undefined> => {
+	const query = new URL(request.url).searchParams;
+	for (const parameter of operation?.parameters ?? []) {
+		const marks: Record<string, unknown> = { ...parameter };
+		const given = marks.in === "header" ? request.headers : query;
+		if (given.get(String(marks.name))) continue;
+		const field = marks["x-remit-token-required-with"];
+		const isRequired =
+			marks["x-remit-token-required"] === true ||
+			(typeof field === "string" && (await fieldOf(request, field)) !== false);
+		if (!isRequired) continue;
+		return refusal(
+			400,
+			"invalid_request",
+			`Invalid request: ${marks.name} is required.`,
+		);
+	}
+	return undefined;
 };
 
 export const createApiDoor = ({
@@ -125,12 +160,14 @@ export const createApiDoor = ({
 			headers: {},
 		});
 		if (!operation) return refusal(404, "not_found", "Not found");
+		// Copied first: the request of the Node server is a stand-in, which
+		// can't be the second argument.
+		const forwarded = new Request(url, new Request(request));
 		return (
 			refusalOf(operation, principal.scopes) ??
-			incompleteOf(operation, url.searchParams) ??
-			// Copied first: the request of the Node server is a stand-in, which
-			// can't be the second argument.
-			serveApi(new Request(url, new Request(request)), principal, correlationId)
+			(await incompleteOf(operation, forwarded)) ??
+			(await excessOf(operation, forwarded)) ??
+			serveApi(forwarded, principal, correlationId)
 		);
 	};
 

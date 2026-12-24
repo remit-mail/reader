@@ -1,0 +1,50 @@
+import { AccountService } from "@remit/domain-enums";
+import type { ListedProvider, ProviderList } from "@remit/mail-oauth-service";
+import { microsoftProvider } from "@remit/provider-microsoft";
+import { optional, required } from "./env-keys.js";
+import {
+	type MsOAuthCredentials,
+	msOAuthCredentialsFromSecret,
+} from "./msoauth-secrets-manager.js";
+
+const microsoftCredentials = (
+	env: NodeJS.ProcessEnv,
+): (() => Promise<MsOAuthCredentials>) | undefined => {
+	const clientId = optional(env, "MSOAUTH_CLIENT_ID");
+	const clientSecret = optional(env, "MSOAUTH_CLIENT_SECRET");
+	if (clientId && clientSecret) {
+		return async () => ({ clientId, clientSecret });
+	}
+	const secretArn = optional(env, "MSOAUTH_SECRET_ARN");
+	return secretArn ? msOAuthCredentialsFromSecret(secretArn) : undefined;
+};
+
+const microsoftFromEnv = (
+	env: NodeJS.ProcessEnv,
+): (() => Promise<ListedProvider>) => {
+	const tokenEndpoint = optional(env, "MSOAUTH_TOKEN_ENDPOINT");
+	const overrides = tokenEndpoint ? { tokenEndpoint } : {};
+	const credentials = microsoftCredentials(env);
+	if (!credentials) return async () => microsoftProvider({ overrides });
+
+	const redirectUri = required(
+		env,
+		"MSOAUTH_REDIRECT_URI",
+		"It is derived from PUBLIC_ORIGIN — set PUBLIC_ORIGIN in the deploy env file (deploy/vps/.env) and restart, or set MSOAUTH_REDIRECT_URI directly.",
+	);
+	return async () =>
+		microsoftProvider({
+			client: {
+				...(await credentials()),
+				redirectUri,
+				services: Object.values(AccountService),
+			},
+			overrides,
+		});
+};
+
+/** The provider list of a host that keeps its config in the environment. */
+export const providersFromEnv = (env: NodeJS.ProcessEnv): ProviderList => {
+	const microsoft = microsoftFromEnv(env);
+	return async () => [await microsoft()];
+};

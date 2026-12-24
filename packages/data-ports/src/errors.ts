@@ -81,6 +81,19 @@ export class FolderRoleUnresolvedError extends ConflictError {
 }
 
 /**
+ * Another mail server was saved without the password for it. Its own code, so
+ * that the app can ask for the password where the person is.
+ */
+export class AccountPasswordRequiredError extends BadRequestError {
+	override name = "AccountPasswordRequiredError";
+
+	constructor(login: string, host: string) {
+		super(`Enter the password of ${login} for ${host}. Nothing was saved.`);
+		this.publicApiError = { code: "account_password_required" };
+	}
+}
+
+/**
  * A durable reference cannot be bound to a mailbox whose own mutation has not
  * settled (folder-rename-and-delete.md D12, imap-mutations R2: wait). Its own
  * code, because the role is not unresolved — the target is: the client words a
@@ -283,7 +296,7 @@ export class ForwardOriginalMissingError extends BadRequestError {
 
 	constructor(messageId: string) {
 		super(
-			"Nothing of the forwarded mail is in this draft, so it was not sent.",
+			"The forwarded mail is not completely in this draft, so it was not sent.",
 		);
 		this.publicApiError = {
 			code: "forward_original_missing",
@@ -301,6 +314,18 @@ export class CalendarOvertakenError extends ConflictError {
 
 	constructor(cause?: unknown) {
 		super("The calendar changed since it was read.", { cause });
+	}
+}
+
+/**
+ * The person removed the account while a sync of it was running, so the sync must
+ * store nothing more: its clean-up may be over, and would not find it.
+ */
+export class AccountRemovedError extends Error {
+	override name = "AccountRemovedError";
+
+	constructor(accountId: string) {
+		super(`Account ${accountId} was removed while it was syncing`);
 	}
 }
 

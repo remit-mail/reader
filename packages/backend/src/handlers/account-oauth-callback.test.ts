@@ -15,6 +15,7 @@ import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { after, before, describe, it } from "node:test";
 import { AccountService } from "@remit/domain-enums";
+import { microsoftProvider } from "@remit/provider-microsoft";
 import type { APIGatewayProxyEvent, APIGatewayProxyResult } from "aws-lambda";
 import { telemetryHandler } from "../api-fixture.js";
 import { testApiConfig } from "../config/test-config.js";
@@ -107,15 +108,17 @@ before(async () => {
 				contentSigningSecret: "a-signing-secret-of-at-least-32-characters",
 			},
 			corsAllowedOrigins: [WEB_ORIGIN],
-			msOAuth: {
-				mode: "Enabled",
-				redirectUri: `${WEB_ORIGIN}${CALLBACK_PATH}`,
-				overrides: { tokenEndpoint: tokenEndpointUrl },
-				credentials: async () => ({
-					clientId: "callback-test-client-id",
-					clientSecret: CLIENT_SECRET,
+			providers: async () => [
+				microsoftProvider({
+					client: {
+						clientId: "callback-test-client-id",
+						clientSecret: CLIENT_SECRET,
+						redirectUri: `${WEB_ORIGIN}${CALLBACK_PATH}`,
+						services: Object.values(AccountService),
+					},
+					overrides: { tokenEndpoint: tokenEndpointUrl },
 				}),
-			},
+			],
 		}),
 	);
 });
@@ -150,6 +153,38 @@ describe("the Microsoft OAuth callback", () => {
 			location,
 			`${WEB_ORIGIN}/settings/accounts?connected=${encodeURIComponent(connected.accountId)}`,
 		);
+	});
+
+	it("sets Microsoft's mail servers when an account is connected again", async () => {
+		const accountConfigId = "cfg-reconnect";
+		const consent = async () =>
+			callback({
+				code: "auth-code",
+				state: await signState(
+					{ accountConfigId, nonce: "nonce", services: [AccountService.Mail] },
+					CLIENT_SECRET,
+				),
+			});
+		await consent();
+		const [first] =
+			await client.account.listAllByAccountConfig(accountConfigId);
+		assert.ok(first);
+		await client.account.update(first.accountId, {
+			imapHost: "imap.example.com",
+			imapPort: 143,
+			smtpHost: "smtp.example.com",
+			smtpPort: 25,
+		});
+
+		await consent();
+
+		const [again, ...others] =
+			await client.account.listAllByAccountConfig(accountConfigId);
+		assert.equal(others.length, 0);
+		assert.equal(again?.imapHost, first.imapHost);
+		assert.equal(again?.imapPort, first.imapPort);
+		assert.equal(again?.smtpHost, first.smtpHost);
+		assert.equal(again?.smtpPort, first.smtpPort);
 	});
 
 	it("sends a refused consent back with the reason Microsoft gave", async () => {

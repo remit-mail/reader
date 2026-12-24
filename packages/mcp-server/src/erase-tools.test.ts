@@ -13,10 +13,15 @@ import {
 } from "@remit/imap-worker/test-helpers/test-world";
 import { MessageMoveService } from "@remit/mailbox-service";
 import { silentLog } from "@remit/mailbox-service/test-helpers/test-store";
-import { MCP_ACTIONS_SCOPE, MCP_RULES_SCOPE } from "./auth/scopes.js";
+import {
+	MCP_ACCOUNT_SCOPE,
+	MCP_ACTIONS_SCOPE,
+	MCP_RULES_SCOPE,
+} from "./auth/scopes.js";
 import type { McpDeps } from "./deps.js";
 import { createMcpHandler } from "./server.js";
 import { callTool } from "./test-call-tool.js";
+import { testApi } from "./test-rule-deps.js";
 
 const ORIGIN = "https://mail.example.com";
 
@@ -49,7 +54,7 @@ beforeEach(async () => {
 	const { client, queue } = mine;
 	deps = {
 		apiConfig: { publicOrigin: ORIGIN } as never,
-		calendarClient: () => undefined as never,
+		apiClient: testApi(client),
 		client: {
 			...client,
 			messageMove: new MessageMoveService({
@@ -95,7 +100,10 @@ const runWorker = async (): Promise<void> => {
 const call = (name: string, args: Record<string, unknown>) =>
 	callTool(
 		createMcpHandler(
-			{ userId, scopes: [MCP_RULES_SCOPE, MCP_ACTIONS_SCOPE] },
+			{
+				userId,
+				scopes: [MCP_RULES_SCOPE, MCP_ACTIONS_SCOPE, MCP_ACCOUNT_SCOPE],
+			},
 			deps,
 			false,
 		),
@@ -258,6 +266,35 @@ describe("erase_messages", () => {
 		assert.equal(askedAgain.erased, 0);
 		assert.match(String(askedAgain.message), /was for other messages/);
 		assert.equal(mine.imap.uids("Trash").length, 2);
+	});
+});
+
+describe("delete_account", () => {
+	it("removes nothing until the user agreed, also when the address is given at once", async () => {
+		const { accountId, email } = mine.account;
+		const isRemoved = async () =>
+			(await mine.client.account.get(accountId)).deletedAt !== undefined;
+
+		for (const guess of [{}, { confirmation: email }]) {
+			const asked = await answer("delete_account", { accountId, ...guess });
+			assert.match(String(asked.question), new RegExp(`Remove ${email} `));
+			assert.equal(await isRemoved(), false);
+		}
+
+		const { confirmation } = await answer("delete_account", { accountId });
+		await answer("delete_account", { accountId, confirmation });
+		assert.equal(await isRemoved(), true);
+	});
+
+	it("refuses the account of somebody else, and doesn't say its address", async () => {
+		const theirs = await store.world();
+
+		const result = await call("delete_account", {
+			accountId: theirs.account.accountId,
+		});
+
+		assert.equal(result.isError, true);
+		assert.doesNotMatch(result.content[0].text, /@/);
 	});
 });
 

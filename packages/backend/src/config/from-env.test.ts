@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
+import { providerByKey } from "@remit/mail-oauth-service";
 import { configFromEnv } from "./from-env.js";
 
 const ORIGIN = "https://mail.example.com";
@@ -43,14 +44,33 @@ describe("configFromEnv", () => {
 		);
 	});
 
-	it("leaves Microsoft OAuth off when no credentials are configured", () => {
-		assert.deepEqual(
+	it("lists Microsoft without a client when no credentials are configured", async () => {
+		const { client } = await providerByKey(
+			configFromEnv({ ...GATEWAY, MSOAUTH_REDIRECT_URI: `${ORIGIN}/cb` })
+				.providers,
+			"microsoft",
+		);
+
+		assert.equal(client, undefined);
+	});
+
+	it("lists Microsoft with the operator's client", async () => {
+		const { client } = await providerByKey(
 			configFromEnv({
 				...GATEWAY,
+				MSOAUTH_CLIENT_ID: "client-id",
+				MSOAUTH_CLIENT_SECRET: "client-secret",
 				MSOAUTH_REDIRECT_URI: `${ORIGIN}/cb`,
-			}).msOAuth,
-			{ mode: "Disabled" },
+			}).providers,
+			"microsoft",
 		);
+
+		assert.deepEqual(client, {
+			clientId: "client-id",
+			clientSecret: "client-secret",
+			redirectUri: `${ORIGIN}/cb`,
+			services: ["Mail", "Calendar"],
+		});
 	});
 
 	it("reads a self-host deployment's keys into their modes", () => {
@@ -59,8 +79,6 @@ describe("configFromEnv", () => {
 			DATA_BACKEND: "sqlite",
 			BETTER_AUTH_SECRET: "a-signing-secret-of-at-least-32-characters",
 			CORS_ALLOWED_ORIGINS: ` ${ORIGIN} , http://localhost:5173,`,
-			MSOAUTH_REDIRECT_URI: `${ORIGIN}/cb`,
-			MSOAUTH_SECRET_ARN: "arn:aws:secretsmanager:eu-west-1:0:secret:ms",
 			REMIT_UPDATE_MANIFEST_URL: "https://releases.example.com/manifest.json",
 			STAGE_NAME: "dev",
 		});
@@ -76,11 +94,6 @@ describe("configFromEnv", () => {
 			"http://localhost:5173",
 		]);
 		assert.equal(config.contentDeliveryDomain, ORIGIN);
-		assert.equal(config.msOAuth.mode, "Enabled");
-		assert.equal(
-			config.msOAuth.mode === "Enabled" && config.msOAuth.redirectUri,
-			`${ORIGIN}/cb`,
-		);
 		assert.equal(config.selfUpdate, "Enabled");
 		assert.equal(config.responseValidation, "Log");
 	});

@@ -16,6 +16,7 @@ import { MCP_RULES_SCOPE } from "./auth/scopes.js";
 import type { McpDeps } from "./deps.js";
 import { encodeMoveCursor } from "./move-cursor.js";
 import { createMcpHandler } from "./server.js";
+import { testApi } from "./test-rule-deps.js";
 
 const USER_ID = "move-user";
 
@@ -58,7 +59,7 @@ beforeEach(async () => {
 	const { client } = mine;
 	deps = {
 		apiConfig: { publicOrigin: "https://mail.example.com" } as never,
-		calendarClient: () => undefined as never,
+		apiClient: testApi(client),
 		client,
 		logger: silentLog,
 		operatorClient: () => undefined as never,

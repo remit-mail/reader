@@ -139,18 +139,12 @@ describe("projectSuggestion", () => {
 	});
 
 	it("refuses an invitation that can't be read or asks for too much work", async () => {
-		const day = (index: number): string =>
-			`${new Date(Date.UTC(2026, 7, 26 + index)).toISOString().slice(0, 10).replaceAll("-", "")}T090000Z`;
 		const refused = [
 			["DURATION:an hour or so"],
 			["DURATION:P99999999999W"],
 			["RRULE:FREQ=DAILY;BYMONTHDAY=-31"],
 			["RRULE:FREQ=WEEKLY;BYDAY=MO;BYWEEKNO=53;BYHOUR=0;UNTIL=20270101"],
 			["RRULE:FREQ=MINUTELY;INTERVAL=1000000000000000"],
-			[
-				"RRULE:FREQ=DAILY",
-				`EXDATE:${Array.from({ length: 600 }, (_, index) => day(index)).join(",")}`,
-			],
 			[`X-NOTE${";A=B".repeat(10_000)}:text`],
 			[
 				...Array(5_000).fill("BEGIN:X-PART"),

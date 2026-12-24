@@ -470,10 +470,10 @@ model DescribeMessageResponse {
   @doc("Message flags")
   flags: string[];
 
-  @doc("Body structure. Each part exposes `contentUrl` for fetching its bytes.")
+  @doc("The parts the mail is made of, in the order of the mail. Each part exposes `contentUrl` for fetching its bytes.")
   bodyParts: BodyPartResponse[];
 
-  @doc("The text to show, so opening a message needs no second request. Absent when the stored text, with the pictures inside it, is larger than 768 KiB, and in an answer a device stored before this field existed: read the part's `contentUrl` instead.")
+  @doc("The text to show, so opening a message needs no second request. Absent when the stored text, with the pictures inside it, is larger than 768 KiB, when the request has `body=false`, and in an answer a device stored before this field existed: read the part's `contentUrl` instead.")
   body?: MessageBody;
 
   @doc("Message references (In-Reply-To and References headers)")
@@ -482,7 +482,7 @@ model DescribeMessageResponse {
 
 @doc("Raw RFC822/MIME source of a message (headers and body), decoded as a string for inspection.")
 model RawMessageResponse {
-  @doc("The complete RFC822/MIME source of the message, headers included.")
+  @doc("The complete RFC822/MIME source of the message, headers included. Each character stands for one byte, from 0 to 255.")
   raw: string;
 }
 
@@ -625,7 +625,7 @@ model DeleteMessagesInput {
   messageIds: UUID[];
 
   @doc("""
-    Erase the messages for good, whichever folder they are in, instead of moving them to Trash. Default: false.
+    Erase the messages for good instead of moving them to Trash. Default: false. With a `confirmation` only messages that are in Trash are erased, and without one a message is erased whichever folder it is in.
     
     Without it a message already in Trash stays there and counts in `failureCount`.
     """)

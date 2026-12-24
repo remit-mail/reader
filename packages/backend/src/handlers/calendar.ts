@@ -371,7 +371,8 @@ export const createCalendarFor = async (
  * Removes a collection with everything in it, in one unit.
  *
  * The default collection stays: it is where an accepted invitation and a first
- * event land, and an account config with no calendar has nowhere to put one.
+ * event land, and an account config with no calendar has nowhere to put one. A
+ * connected one stays while its account does.
  */
 export const deleteCalendarFor = async (
 	deps: CalendarDeps,
@@ -384,6 +385,13 @@ export const deleteCalendarFor = async (
 		return refuseCalendar(
 			"DefaultCalendarUndeletable",
 			`"${DEFAULT_CALENDAR_URL_SEGMENT}" is the calendar this account files events into and cannot be removed`,
+		);
+	}
+
+	if (collection.value.source === CalendarSource.Connected) {
+		return refuseCalendar(
+			"ConnectedCalendar",
+			`"${collection.value.displayName}" is a calendar of a connected account and cannot be removed — turn it off instead`,
 		);
 	}
 

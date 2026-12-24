@@ -4,7 +4,10 @@ import {
 	MessageTextPendingError,
 	UnrecoverableBodyError,
 } from "@remit/data-ports/errors";
-import { renderablePart } from "@remit/data-ports/message-parts";
+import {
+	type DescribedPart,
+	renderablePart,
+} from "@remit/data-ports/message-parts";
 import { logger } from "@remit/logger";
 import {
 	BodyParseError,
@@ -12,8 +15,11 @@ import {
 	isCursorRebuildNeeded,
 	isMessageBodySyncBroken,
 	MailboxCursorPausedError,
+	type PartFilter,
 	readStoredParts,
 	resolveFolderPlacement,
+	type StoredParts,
+	withoutPictures,
 } from "@remit/mailbox-service";
 import type { RemitClient } from "./data-client.js";
 
@@ -127,29 +133,29 @@ export const withFetchedBody = async (
 	return fetched ? client.message.describe(messageId) : description;
 };
 
-const readTexts = async (
+type ReadyParts = Extract<StoredParts, { state: "Ready" }>;
+
+const readParts = async (
 	client: BodyClient,
 	accountConfigId: string,
 	accountId: string,
 	message: MessageItem,
 	partPaths: readonly string[],
 	maxBytes: number,
-): Promise<
-	{ state: "Ready"; texts: string[] } | { state: "TooLarge" | "Pending" }
-> => {
+	filter?: PartFilter,
+): Promise<ReadyParts | { state: "TooLarge" | "Pending" }> => {
 	const stored = await readStoredParts(
 		client,
-		{ accountConfigId, accountId, message, logger, maxBytes },
+		{ accountConfigId, accountId, message, logger, maxBytes, filter },
 		partPaths,
 	);
 	if (stored.state === "Broken") throw unreadableBody();
-	if (stored.state !== "Ready") return stored;
-	// Decodes as a browser decodes the content URL: a byte order mark goes.
-	const texts = stored.contents.map((content) =>
-		new TextDecoder().decode(content),
-	);
-	return { state: "Ready", texts };
+	return stored;
 };
+
+/** Decodes as a browser decodes the content URL: a byte order mark goes. */
+const textOf = (content: Buffer | undefined): string =>
+	new TextDecoder().decode(content);
 
 /**
  * The most text a description carries. A larger one is read from its content
@@ -172,7 +178,7 @@ export const describedText = async (
 	{ message: [message], bodyPart }: Description,
 ): Promise<DescribeMessageResponse["body"]> => {
 	const part = renderablePart(bodyPart);
-	const read = await readTexts(
+	const read = await readParts(
 		client,
 		accountConfigId,
 		accountId,
@@ -184,7 +190,7 @@ export const describedText = async (
 	const { partPath } = part;
 	switch (read.state) {
 		case "Ready":
-			return { state: "Ready", partPath, content: read.texts[0] };
+			return { state: "Ready", partPath, content: textOf(read.contents[0]) };
 		case "Pending":
 			return { state: "Pending", partPath };
 		case "TooLarge":
@@ -192,11 +198,20 @@ export const describedText = async (
 	}
 };
 
+export type ReadFile = (
+	part: DescribedPart,
+	maxBytes: number,
+) => Promise<Buffer | undefined>;
+
 /**
- * A message whose text can be read, with its description and the way to read its
- * parts, decoded and whole. Fetches and repairs what storage does not hold.
- * Throws 409 only while a later request can succeed, and 422 once none can,
- * which includes a part that takes more memory than the host has for a text.
+ * A message whose text can be read, with its description and the way to read a
+ * part, decoded, and HTML without the pictures written into it. Fetches and
+ * repairs what storage does not hold. Throws 409 only while a later request can
+ * succeed, and 422 once none can, which includes a part that takes more memory
+ * than the host has for a text. Reading no part only makes sure that the message
+ * is stored.
+ *
+ * `readFile` gives a part as it is, or undefined when it is over `maxBytes`.
  */
 export const openMessageText = async (
 	client: BodyClient,
@@ -206,9 +221,10 @@ export const openMessageText = async (
 ): Promise<{
 	description: Description;
 	read: (
-		partPaths: readonly string[],
+		part: DescribedPart | undefined,
 		memoryBytes: number,
-	) => Promise<string[]>;
+	) => Promise<string>;
+	readFile: ReadFile;
 }> => {
 	const description = await withFetchedBody(
 		client,
@@ -218,25 +234,36 @@ export const openMessageText = async (
 	);
 	const [message] = description.message;
 	if (!message.bodyStorageKey) throw new MessageTextPendingError(messageId);
+	const readPart = async (
+		part: DescribedPart | undefined,
+		maxBytes: number,
+		filter?: PartFilter,
+	): Promise<Buffer[] | undefined> => {
+		const read = await readParts(
+			client,
+			accountConfigId,
+			accountId,
+			message,
+			part ? [part.partPath] : [],
+			maxBytes,
+			filter,
+		);
+		if (read.state === "Pending") throw new MessageTextPendingError(messageId);
+		return read.state === "Ready" ? read.contents : undefined;
+	};
 	return {
 		description,
-		read: async (partPaths, memoryBytes) => {
-			const read = await readTexts(
-				client,
-				accountConfigId,
-				accountId,
-				message,
-				partPaths,
+		read: async (part, memoryBytes) => {
+			const contents = await readPart(
+				part,
 				Math.floor(memoryBytes / BYTE_COST),
+				part?.mediaSubtype.toUpperCase() === "HTML"
+					? withoutPictures
+					: undefined,
 			);
-			switch (read.state) {
-				case "Ready":
-					return read.texts;
-				case "Pending":
-					throw new MessageTextPendingError(messageId);
-				case "TooLarge":
-					throw tooLargeForHost();
-			}
+			if (!contents) throw tooLargeForHost();
+			return textOf(contents[0]);
 		},
+		readFile: async (part, maxBytes) => (await readPart(part, maxBytes))?.[0],
 	};
 };

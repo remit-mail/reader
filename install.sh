@@ -642,6 +642,10 @@ write_env() {
 	else
 		say "Writing $f"
 		cp "$DIR/remit.env.template" "$f"
+		# Here and not in the template: converge_env copies the template's keys into
+		# an older .env, and a server that already runs keeps its own choice.
+		set_var COMPOSE_PROFILES "$(get_var COMPOSE_PROFILES "$f"),mcp" "$f"
+		ensure_secret MCP_AUTH_SECRET 32 "$f"
 	fi
 	chmod 600 "$f"
 	converge_env "$f"

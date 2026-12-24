@@ -10,7 +10,8 @@ import type {
 import { AccountDetailOperations, AccountOperations } from "./account.js";
 import {
 	MicrosoftOAuthOperations,
-	microsoftOAuthCallback,
+	OAuthOperations,
+	oauthCallback,
 } from "./account-oauth.js";
 import { AddressDetailOperations, AddressOperations } from "./address.js";
 import { CalendarDetailOperations, CalendarOperations } from "./calendar.js";
@@ -37,7 +38,11 @@ import { ClassificationStatsOperations } from "./classification-stats.js";
 import { configOperations } from "./config.js";
 import { FilterDetailOperations, FilterOperations } from "./filter.js";
 import { FolderRoleOperations } from "./folder-role.js";
-import { LabelDetailOperations, LabelOperations } from "./label.js";
+import {
+	LabelDetailOperations,
+	LabelOperations,
+	UnifiedLabelOperations,
+} from "./label.js";
 import {
 	MailboxDetailOperations,
 	MailboxOperations,
@@ -75,11 +80,13 @@ export const handlers = {
 	...AccountOperations,
 	...AccountDetailOperations,
 	...MicrosoftOAuthOperations,
+	...OAuthOperations,
 	...MailboxOperations,
 	...MailboxDetailOperations,
 	...FolderRoleOperations,
 	...FilterOperations,
 	...FilterDetailOperations,
+	...UnifiedLabelOperations,
 	...LabelOperations,
 	...LabelDetailOperations,
 	...SidebarOperations,
@@ -117,7 +124,8 @@ export const handlers = {
 >;
 
 export const publicHandlers = {
-	MicrosoftOAuthOperations_microsoftOAuthCallback: microsoftOAuthCallback,
+	MicrosoftOAuthOperations_microsoftOAuthCallback: oauthCallback,
+	OAuthOperations_oauthCallback: oauthCallback,
 	CalendarFeedOperations_getCalendarFeedIcal: getCalendarFeedIcal,
 } satisfies Record<
 	Exclude<PublicOperationIds, PendingOperationIds>,

@@ -1,19 +1,32 @@
-//! The remit command line. What it asks the server comes from the contract. Only signing in
-//! and out is written here.
+//! The remit command line. What it asks the server comes from the contract. Written here are
+//! signing in and out, finding, reading and moving mail, saving a copy of all of it, and the
+//! question before something is erased.
 
 #[path = "../../../build/rust-client/mod.rs"]
 mod api;
+mod export;
+mod files;
+mod last;
+mod mail;
+mod names;
+mod numbers;
 mod oauth;
 mod store;
+mod tidy;
 mod upgrade;
 
-use api::client::GetConfig;
-use api::http::{Client, Error};
+use api::cli::Effect;
+use api::client::{GetConfig, GetMailbox};
+use api::http::{Client, Error, Operation};
 use api::runtime::visible;
+use api::types::Uuid;
 use clap::{Arg, ArgAction, ArgMatches, Command};
 use clap_complete::Shell;
-use serde_json::json;
-use std::io::Write;
+use serde_json::{Value, json};
+use std::collections::BTreeSet;
+use std::ffi::OsString;
+use std::io::{IsTerminal, Write};
+use std::path::Path;
 use std::process::ExitCode;
 use store::{Place, SignIn};
 
@@ -47,6 +60,13 @@ This computer has to trust it once, as your browser does:
 struct Failure {
     text: String,
     code: ExitCode,
+}
+
+impl Failure {
+    fn wrong_use(text: String) -> Self {
+        let code = 2.into();
+        Self { text, code }
+    }
 }
 
 impl From<String> for Failure {
@@ -83,14 +103,26 @@ fn main() -> ExitCode {
 }
 
 fn command() -> Command {
-    Command::new("remit")
+    let hide = |option: Arg| option.hide(true);
+    let command = Command::new("remit")
         .version(VERSION)
         .about("Read and manage your remit mail and calendar")
         .after_help(ENVIRONMENT)
         .subcommand_required(true)
         .arg_required_else_help(true)
         .subcommands(own_commands())
+        .subcommands(mail::commands())
+        .subcommands(tidy::commands())
         .subcommands(api::cli::subcommands())
+        // Only the app makes and mails something in one request. The server refuses these.
+        .mut_subcommand("drafts", |drafts| {
+            drafts.mut_subcommand("create", |create| create.mut_arg("send-immediately", hide))
+        })
+        .mut_subcommand("events", |events| {
+            events.mut_subcommand("create", |create| create.mut_arg("attendees", hide))
+        });
+    let command = mail::add_to_attachments(command);
+    export::add_to_generated(tidy::add_to_generated(command))
 }
 
 fn own_commands() -> [Command; 5] {
@@ -125,8 +157,17 @@ fn own_commands() -> [Command; 5] {
 fn run(matches: &ArgMatches) -> Result<(), Failure> {
     if let Some((command, arguments)) = api::cli::find(matches) {
         let session = session()?.ok_or_else(not_signed_in)?;
-        let client = Client::new(&session.api, Some(&session.token));
-        return wait(command.run(&client, arguments)).map_err(|error| session.explain(error));
+        let client = session.client();
+        let run = |arguments: &ArgMatches| {
+            wait(command.run(&client, arguments)).map_err(|error| session.explain(error))
+        };
+        let Some(confirmation) = confirmation(&session, command, arguments)? else {
+            return run(arguments);
+        };
+        let typed = with_confirmation(std::env::args_os(), command.name.len(), &confirmation);
+        let matches = self::command().get_matches_from(typed);
+        let (_, arguments) = api::cli::find(&matches).expect("it is the same command");
+        return run(arguments);
     }
     match matches.subcommand() {
         Some(("login", arguments)) => login(arguments),
@@ -134,8 +175,124 @@ fn run(matches: &ArgMatches) -> Result<(), Failure> {
         Some(("status", arguments)) => status(arguments.get_flag("json")),
         Some(("completion", arguments)) => completion(arguments),
         Some(("upgrade", _)) => Err(upgrade::upgrade().into()),
-        _ => unreachable!("clap knows no other command"),
+        Some((name, arguments)) => {
+            let session = session()?.ok_or_else(not_signed_in)?;
+            match name {
+                "export" => wait(export::run(&session, arguments)),
+                "move" | "trash" | "erase" | "undo" | "labels" => {
+                    wait(tidy::run(&session, name, arguments))
+                }
+                _ => wait(mail::run(&session, name, arguments)),
+            }
+        }
+        None => unreachable!("clap asks for a command"),
     }
+}
+
+/// What the server wants to hear before it erases something for good. A person sees it above
+/// the question that the command asks. A script has to say it with `--confirmation`.
+fn confirmation(
+    session: &Session,
+    command: &api::cli::Command,
+    arguments: &ArgMatches,
+) -> Result<Option<String>, Failure> {
+    let value = |name| arguments.get_one::<Value>(name);
+    let text = |name| value(name).and_then(Value::as_str).unwrap_or_default();
+    let is_erasing = matches!(
+        command.name,
+        ["messages" | "folders" | "accounts", "delete"]
+    );
+    if !is_erasing || value("confirmation").is_some() {
+        return Ok(None);
+    }
+    let is_folder = command.name[0] == "folders";
+    let is_on = |permanent: Option<&Value>| permanent == Some(&Value::Bool(true));
+    if is_folder && !is_on(value("permanent")) {
+        return Ok(Some("0".to_owned()));
+    }
+    let is_for_person = matches!(command.effect, Effect::DestroyByPerson(_));
+    let is_asked = is_for_person || !arguments.get_flag("yes");
+    if !is_asked || !std::io::stdin().is_terminal() {
+        return Ok(None);
+    }
+    // One of its own, because the connections of a client end with the runtime that made them.
+    let client = session.client();
+    let (what, confirmation) = match command.name[0] {
+        "messages" => {
+            let input = arguments.get_one::<String>("input");
+            // A pipe can be read only once, and the command reads it.
+            let input = input.filter(|path| Path::new(path).is_file());
+            let input = input.and_then(|path| std::fs::read_to_string(path).ok());
+            // The command itself says what is wrong with the file.
+            let body: Value = input
+                .and_then(|text| serde_json::from_str(&text).ok())
+                .unwrap_or_default();
+            if !is_on(value("permanent").or_else(|| body.get("permanent"))) {
+                return Ok(None);
+            }
+            let ids: BTreeSet<_> = match arguments.get_many::<Value>("message-ids") {
+                Some(ids) => ids.filter_map(Value::as_str).collect(),
+                None => {
+                    let ids = body["messageIds"].as_array().into_iter().flatten();
+                    ids.filter_map(Value::as_str).collect()
+                }
+            };
+            let count = ids.len();
+            let what = format!(
+                "This erases {} from the mail server for good. One that isn't in Trash stays.",
+                messages(count)
+            );
+            (what, count.to_string())
+        }
+        "folders" => {
+            let folder = wait(client.send(&GetMailbox {
+                account_id: Uuid(text("account-id").to_owned()),
+                mailbox_id: Uuid(text("mailbox-id").to_owned()),
+            }));
+            let folder = folder.map_err(|error| session.explain(error))?;
+            let what = format!(
+                "This deletes the folder \"{}\", and erases the {} in it from the mail server for good.",
+                visible(&folder.full_path.0),
+                messages(folder.message_count)
+            );
+            (what, folder.message_count.to_string())
+        }
+        _ => {
+            let config = wait(client.send(&GetConfig {}));
+            let config = config.map_err(|error| session.explain(error))?;
+            let id = text("account-id");
+            let mut accounts = config.accounts.into_iter();
+            let Some(account) = accounts.find(|account| account.account_id.0 == id) else {
+                return Err(format!("You have no mail account with the id {id}.").into());
+            };
+            let what = format!(
+                "This removes {} from remit, and erases its drafts and the mail that waits to be \
+                 sent for good. The mail at the provider stays.",
+                visible(&account.email)
+            );
+            (what, account.email)
+        }
+    };
+    eprintln!("{what}");
+    Ok(Some(confirmation))
+}
+
+fn messages(count: impl std::fmt::Display) -> String {
+    match count.to_string().as_str() {
+        "1" => "1 message".to_owned(),
+        count => format!("{count} messages"),
+    }
+}
+
+/// What was typed, with the confirmation right after the words of the command.
+fn with_confirmation(
+    typed: impl Iterator<Item = OsString>,
+    words: usize,
+    confirmation: &str,
+) -> Vec<OsString> {
+    let mut typed: Vec<_> = typed.collect();
+    typed.insert(words + 1, format!("--confirmation={confirmation}").into());
+    typed
 }
 
 /// Only requests run in here. The keyring starts a runtime of its own, and that panics
@@ -193,6 +350,18 @@ fn is_signed_out<R>(error: &Error<R>) -> bool {
 }
 
 impl Session {
+    fn client(&self) -> Client {
+        Client::new(&self.api, Some(&self.token))
+    }
+
+    async fn send<O: Operation>(&self, client: &Client, operation: &O) -> Result<O::Answer, Failure>
+    where
+        O::Refusal: std::fmt::Debug,
+    {
+        let answer = client.send(operation).await;
+        answer.map_err(|error| self.explain(error))
+    }
+
     /// Says how to sign in again when the server doesn't accept the token any more.
     fn explain<R: std::fmt::Debug>(&self, error: Error<R>) -> Failure {
         let is_signed_out = is_signed_out(&error);
@@ -290,8 +459,7 @@ fn status(is_json: bool) -> Result<(), Failure> {
         println!("{}", json!({ "signedIn": false }));
     }
     let session = session.ok_or_else(not_signed_in)?;
-    let client = Client::new(&session.api, Some(&session.token));
-    let answer = wait(client.send(&GetConfig {}));
+    let answer = wait(session.client().send(&GetConfig {}));
     let Session { server, place, .. } = &session;
     // Any other error doesn't say whether the sign-in still works.
     let is_known = answer.is_ok() || answer.as_ref().is_err_and(is_signed_out);
@@ -321,13 +489,44 @@ fn completion(arguments: &ArgMatches) -> Result<(), Failure> {
 
 #[cfg(test)]
 mod tests {
+    /// An address can look like an option, and `--` can come before the ids.
+    #[test]
+    fn a_confirmation_reaches_the_command_whatever_was_typed() {
+        let id = "a".repeat(25);
+        let typed = ["remit", "accounts", "delete", "--", id.as_str()];
+        let typed = typed.iter().map(Into::into);
+        let typed = super::with_confirmation(typed, 2, "-o@remit.test");
+        let matches = super::command().get_matches_from(typed);
+        let (_, arguments) = super::api::cli::find(&matches).unwrap();
+        for (name, value) in [
+            ("confirmation", "-o@remit.test"),
+            ("account-id", id.as_str()),
+        ] {
+            let found = arguments.get_one::<serde_json::Value>(name);
+            assert_eq!(found.and_then(|found| found.as_str()), Some(value));
+        }
+    }
+
     /// A new operation can get a name that is taken here.
     #[test]
     fn no_command_of_the_contract_has_a_name_from_here() {
-        for own in super::own_commands() {
+        for own in super::own_commands()
+            .into_iter()
+            .chain(super::mail::commands())
+            .chain(super::tidy::commands())
+        {
             let generated = super::api::cli::subcommands();
             let mut names = generated.iter().map(clap::Command::get_name);
             assert!(names.all(|name| name != own.get_name()), "{own}");
         }
+        let mut names = super::api::commands::COMMANDS.iter().map(|own| own.name);
+        let inner: [&[_]; 5] = [
+            &["attachments", "save"],
+            &["trash"],
+            &["trash", "empty"],
+            &["labels", "delete"],
+            &["export"],
+        ];
+        assert!(names.all(|name| !inner.contains(&name)));
     }
 }
