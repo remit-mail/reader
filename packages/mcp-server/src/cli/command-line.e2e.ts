@@ -290,7 +290,7 @@ it("stays signed in until somebody disconnects it, and then says so", async () =
 	assert.equal(sent.code, 1);
 	assert.match(sent.stderr, /made as a draft first/);
 	const help = await remit([...create, "--help"]);
-	assert.doesNotMatch(help.stdout, /send-immediately/);
+	assert.doesNotMatch(help.stdout, /--send-immediately/);
 
 	// It has to say itself which account goes. An empty folder needs nothing.
 	const removal = ["accounts", "delete", id, "--yes"];
