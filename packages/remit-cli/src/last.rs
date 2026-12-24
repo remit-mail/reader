@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
 use std::fs::{DirBuilder, File, TryLockError};
 use std::os::unix::fs::DirBuilderExt;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 #[derive(Clone, PartialEq, Debug, Serialize, Deserialize)]
 pub struct Move {
@@ -34,11 +34,14 @@ pub struct Last {
 
 impl Last {
     pub fn open() -> Result<Self, String> {
-        let folder = crate::store::base("XDG_STATE_HOME", ".local/state")?.join("remit");
+        Self::at(&crate::store::base("XDG_STATE_HOME", ".local/state")?.join("remit"))
+    }
+
+    pub fn at(folder: &Path) -> Result<Self, String> {
         let failed = |error: std::io::Error| format!("{}: {error}", folder.display());
         let mut folders = DirBuilder::new();
         let folders = folders.recursive(true).mode(0o700);
-        folders.create(&folder).map_err(failed)?;
+        folders.create(folder).map_err(failed)?;
         let lock = File::create(folder.join("last.lock")).map_err(failed)?;
         match lock.try_lock() {
             Ok(()) => {}

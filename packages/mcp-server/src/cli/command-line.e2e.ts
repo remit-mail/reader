@@ -240,6 +240,15 @@ it("stays signed in until somebody disconnects it, and then says so", async () =
 		}
 	}
 
+	for (const command of [
+		["erase", id],
+		["trash", "empty"],
+	]) {
+		const erased = await remit([...command, "--yes"]);
+		assert.equal(erased.code, 2);
+		assert.match(erased.stderr, /^Nothing was erased. Only a person/);
+	}
+
 	// It has to say itself which account goes. An empty folder needs nothing.
 	const removal = ["accounts", "delete", id, "--yes"];
 	const unconfirmed = await remit(removal);

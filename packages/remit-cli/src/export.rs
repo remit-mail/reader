@@ -54,10 +54,14 @@ pub async fn run(session: &Session, matches: &ArgMatches) -> Result<(), Failure>
         None => session.send(&client, &CreateExport {}).await?.export_id,
     };
     let shown = visible(&export_id);
-    eprintln!("Waiting for the server to make the copy {shown}. This can take a while.");
-    let saved = get(session, folder, &export_id).await;
-    let (path, mails) = saved.map_err(|Failure { text, code }| {
-        let text = format!("{text}\nTo get this copy later: remit export --id {shown}");
+    eprintln!(
+        "Waiting for the server to make the copy, which can take a while. When this stops \
+         halfway, get it later with: remit export --id {shown}"
+    );
+    let copy = ready(session, &export_id).await?;
+    let (path, mails) = save(session, folder, copy).await.map_err(|failure| {
+        let Failure { text, code } = failure;
+        let text = format!("{text}\nThe server still has the copy: remit export --id {shown}");
         Failure { text, code }
     })?;
     let path = path.to_string_lossy();
@@ -70,19 +74,24 @@ pub async fn run(session: &Session, matches: &ArgMatches) -> Result<(), Failure>
     }
     let names = Names::read(session, &client).await?;
     let total = names.mail_count();
-    // The server leaves out mail that it hasn't loaded, and the copy doesn't say so.
+    // The server leaves out mail that it hasn't loaded, and the copy doesn't say so. Its own
+    // numbers can be behind, so this isn't an error.
     if mails < total {
         eprintln!(
-            "Your folders hold {total} mails, more than this copy. A mail that is in two folders \
-             is in the copy once. Mail that the server hasn't loaded yet isn't in it."
+            "The server last counted {total} mails in your folders, more than in this copy. That \
+             can be mail that has gone since, mail that is in two folders and once in the copy, \
+             or mail that the server hasn't loaded yet, which isn't in the copy."
         );
     }
     Ok(())
 }
 
-/// Saves the copy when it is ready, and says where it is and how many mails it holds.
-async fn get(session: &Session, folder: &Path, id: &str) -> Result<(PathBuf, u64), Failure> {
-    let copy = ready(session, id).await?;
+/// Saves a copy that is ready, and says where it is and how many mails it holds.
+async fn save(
+    session: &Session,
+    folder: &Path,
+    copy: AccountExportRequestResponse,
+) -> Result<(PathBuf, u64), Failure> {
     let address = copy.download_url.unwrap_or_default();
     let day: String = moment(copy.created_at).chars().take(10).collect();
     let name = format!("remit-{day}.zip");

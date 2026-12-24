@@ -292,6 +292,8 @@ enum Stop {
 #[derive(Default)]
 struct Report {
     moved: Vec<BulkMessageOutcome>,
+    /// How many were in the right folder before.
+    there: usize,
     accepted: usize,
     /// Mail that the server didn't touch.
     left: Vec<String>,
@@ -392,19 +394,18 @@ impl Tidy<'_> {
             let place = names.place(&to.0);
             let (there, found): (Vec<_>, Vec<_>) =
                 found.into_iter().partition(|mail| mail.folder == *to);
-            if !there.is_empty() {
-                eprintln!("Already in {place}: {}", count(there.len()));
-            }
+            report.there = there.len();
             let done = report.moved.len();
             let moves = found.iter().map(|mail| mail.goes_to(to)).collect();
             self.send(&order, moves, &mut journal, &mut report).await?;
+            say_there(&mut report, &place);
             self.say_moved(&format!("to {place}"), &report.moved[done..], &found)?;
             if report.is_doubtful {
                 break;
             }
         }
         if !report.moved.is_empty() || report.is_doubtful {
-            eprintln!("`remit undo` puts back what moved.");
+            eprintln!("The mail server follows shortly. `remit undo` puts back what moved.");
         }
         self.finish(&names, report, "Try again later.").await
     }
@@ -561,11 +562,12 @@ impl Tidy<'_> {
             };
             let done = report.moved.len();
             self.send(&order, group, &mut journal, &mut report).await?;
+            let place = names.place(&order.to().0);
+            say_there(&mut report, &place);
             let moved = &report.moved[done..];
             if !self.is_json && !moved.is_empty() {
                 let ids = moved.iter().map(|mail| mail.message_id.0.clone());
                 let (found, _) = self.look(&ids.collect::<Vec<_>>()).await?;
-                let place = names.place(&order.to().0);
                 self.say_moved(&format!("back to {place}"), moved, &found)?;
             }
             if report.is_doubtful {
@@ -601,7 +603,13 @@ impl Tidy<'_> {
             let mut batch: Vec<_> = rest.drain(..most().min(rest.len())).collect();
             journal.before(order, &batch)?;
             match self.send_once(order, &ids(&batch)).await {
-                Ok((text, answer)) => {
+                Ok((text, mut answer)) => {
+                    let place = |mail: &BulkMessageOutcome| {
+                        let mut batch = batch.iter();
+                        batch.position(|own| own.message == mail.message_id.0)
+                    };
+                    let moved = answer.messages.iter_mut();
+                    moved.for_each(|moved| moved.sort_by_key(place));
                     patience = Instant::now() + PATIENCE;
                     journal.after(order, &batch, &answer)?;
                     if self.is_json {
@@ -634,12 +642,14 @@ impl Tidy<'_> {
                 }
                 Err(Stop::Doubtful(failure)) => {
                     journal.doubt(order)?;
-                    let sent = count(batch.len());
-                    let unsent = count(rest.len() + waiting.len());
                     report.reasons.push(failure.text);
                     report
                         .reasons
-                        .push(format!("Not sure: {sent}. Not sent: {unsent}"));
+                        .push(format!("Not sure: {}", count(batch.len())));
+                    let unsent = rest.len() + waiting.len();
+                    if unsent > 0 {
+                        report.reasons.push(format!("Not sent: {}", count(unsent)));
+                    }
                     report.is_doubtful = true;
                     break;
                 }
@@ -672,8 +682,10 @@ impl Tidy<'_> {
         let left = ids.iter().filter(|id| !known.contains(id));
         report.left.extend(left.cloned());
         // A mail that was there already comes from there.
-        let is_moved = |mail: &BulkMessageOutcome| mail.mailbox_id != *order.to();
-        report.moved.extend(messages.into_iter().filter(is_moved));
+        let is_there = |mail: &BulkMessageOutcome| mail.mailbox_id == *order.to();
+        let (there, moved): (Vec<_>, Vec<_>) = messages.into_iter().partition(is_there);
+        report.there += there.len();
+        report.moved.extend(moved);
         Ok(())
     }
 
@@ -801,6 +813,13 @@ impl Order {
     }
 }
 
+fn say_there(report: &mut Report, place: &str) {
+    let there = std::mem::take(&mut report.there);
+    if there > 0 {
+        eprintln!("Already in {place}: {}", count(there));
+    }
+}
+
 fn erases(mails: usize, place: &str) -> String {
     let (are, they) = match mails {
         1 => ("is", "it"),
@@ -920,5 +939,83 @@ impl<'a> Journal<'a> {
                 self.write()
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Journal, Order, ids};
+    use crate::api::types::{MessageBulkOperationResult, Uuid};
+    use crate::last::{Last, Move};
+    use serde_json::json;
+
+    fn moves(messages: &[&str]) -> Vec<Move> {
+        let own = |message: &&str| Move {
+            message: (*message).to_owned(),
+            from: "inbox".to_owned(),
+            to: "work".to_owned(),
+        };
+        messages.iter().map(own).collect()
+    }
+
+    fn answer(moved: &[(&str, &str)]) -> MessageBulkOperationResult {
+        let own = |(id, from): &(&str, &str)| json!({ "messageId": id, "mailboxId": from });
+        let messages: Vec<_> = moved.iter().map(own).collect();
+        let answer = json!({
+            "successCount": moved.len(),
+            "failureCount": 0,
+            "messages": messages,
+        });
+        serde_json::from_value(answer).unwrap()
+    }
+
+    /// What `remit undo` would find, with the folder that each mail goes back to.
+    fn kept(last: &Last) -> Vec<(String, String)> {
+        let moves = last.change().into_iter().flat_map(|change| &change.moves);
+        moves
+            .map(|own| (own.message.clone(), own.from.clone()))
+            .collect()
+    }
+
+    #[test]
+    fn undo_knows_what_moved_wherever_a_change_stops() {
+        let folder = std::env::temp_dir().join(format!("remit-last-{}", std::process::id()));
+        let open = || Last::at(&folder).unwrap();
+        let pair = |id: &str, from: &str| (id.to_owned(), from.to_owned());
+        let to = |name: &str| Order::Move {
+            to: Uuid(name.to_owned()),
+        };
+        let work = to("work");
+
+        let mut last = open();
+        let mut journal = Journal::new(&mut last, "server");
+        journal.before(&work, &moves(&["a", "b", "c"])).unwrap();
+        // The server says where each one was. `b` was there already, and `c` stayed.
+        let moved = answer(&[("a", "archive"), ("b", "work")]);
+        journal
+            .after(&work, &moves(&["a", "b", "c"]), &moved)
+            .unwrap();
+        journal.before(&work, &moves(&["d"])).unwrap();
+        journal.nothing(&work, &moves(&["d"])).unwrap();
+        // From here on the answer never comes.
+        journal.before(&work, &moves(&["e"])).unwrap();
+        drop(last);
+        let all = [pair("a", "archive"), pair("e", "inbox")];
+        assert_eq!(kept(&open()), all);
+
+        // A change that does nothing leaves the last one as it was.
+        let mut last = open();
+        let mut journal = Journal::new(&mut last, "server");
+        journal.before(&work, &moves(&["f"])).unwrap();
+        journal.nothing(&work, &moves(&["f"])).unwrap();
+        assert_eq!(kept(&last), all);
+
+        last.note_erased().unwrap();
+        last.forget(&ids(&moves(&["a"]))).unwrap();
+        assert!(last.change().unwrap().erased_since);
+        last.forget(&ids(&moves(&["e"]))).unwrap();
+        drop(last);
+        assert!(open().change().is_none());
+        std::fs::remove_dir_all(&folder).unwrap();
     }
 }
