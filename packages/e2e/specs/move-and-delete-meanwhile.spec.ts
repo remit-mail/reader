@@ -25,6 +25,7 @@ import {
 	barDelete,
 	barMove,
 	commitButton,
+	expectRunFinished,
 	pickFolder,
 } from "../src/wizard.js";
 
@@ -91,6 +92,31 @@ test.describe("Moving and deleting while another mail program works", () => {
 			subjects.sort(),
 		);
 	};
+
+	test("a mail that has just left its folder does not hold up the next move", async () => {
+		const gone = `Just left ${STAMP}`;
+		const next = `Moved right after ${STAMP}`;
+		await receive(gone, next);
+		await moveServerMessage(run.imapUser, "INBOX", "Archive", gone);
+
+		for (const subject of [gone, next]) {
+			await select(subject);
+			await barMove(page).click();
+			await advanceTo(page, "Folder");
+			await pickFolder(page, FOLDER);
+			await commitButton(page, "Move").click();
+			await expectRunFinished(page);
+		}
+
+		await waitForServerMailbox(
+			run.imapUser,
+			FOLDER,
+			(subjects) => subjects.includes(next),
+			{ timeoutMs: 30_000, what: `"${next}" to reach "${FOLDER}"` },
+		);
+		await expectSameFolders(api, run);
+		await serverHolds("Archive", [gone]);
+	});
 
 	test("a delete leaves mail alone that is in Trash already, and takes the rest", async () => {
 		const trashedElsewhere = `In Trash already ${STAMP}`;
