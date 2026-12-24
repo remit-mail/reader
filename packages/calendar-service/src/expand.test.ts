@@ -19,6 +19,11 @@ const read = async (icalData: string) => {
 const expand = async (icalData: string, timezone = "") =>
 	expandCalendar(await read(icalData), timezone);
 
+const startsOf = async (...eventLines: string[]) =>
+	(await expand(singleEvent(...eventLines))).occurrences.map(
+		({ startAt }) => startAt,
+	);
+
 const amsterdamSeries = (...eventLines: string[]): string =>
 	ical(
 		"BEGIN:VCALENDAR",
@@ -223,6 +228,75 @@ describe("expandCalendar", () => {
 		assert.deepEqual(
 			expansion.occurrences.map((occurrence) => occurrence.recurrenceId),
 			["2026-10-15T07:00:00Z", "2026-10-29T08:00:00Z", "2026-11-05T08:00:00Z"],
+		);
+	});
+
+	it("lists the start and the added dates of a series without a rule", async () => {
+		assert.deepEqual(
+			await startsOf(
+				"DTSTART:20260901T090000Z",
+				"RDATE:20260908T140000Z,20260903T080000Z,20260903T080000Z",
+			),
+			["2026-09-01T09:00:00Z", "2026-09-03T08:00:00Z", "2026-09-08T14:00:00Z"],
+		);
+	});
+
+	it("drops an EXDATEd occurrence after an EXDATE that names no date", async () => {
+		assert.deepEqual(
+			await startsOf(
+				"DTSTART:20260901T090000Z",
+				"RRULE:FREQ=DAILY;COUNT=3",
+				"EXDATE:20260901T230000Z,20260902T090000Z",
+			),
+			["2026-09-01T09:00:00Z", "2026-09-03T09:00:00Z"],
+		);
+	});
+
+	it("ignores an EXDATE that can't be read when nothing repeats", async () => {
+		assert.deepEqual(
+			await startsOf(
+				"DTSTART:20260901T090000Z",
+				"EXDATE:harbour",
+				"END:VEVENT",
+				"BEGIN:VEVENT",
+				"UID:fixture@example.com",
+				"RECURRENCE-ID:20260902T090000Z",
+				"DTSTART:20260902T110000Z",
+			),
+			["2026-09-01T09:00:00Z", "2026-09-02T11:00:00Z"],
+		);
+	});
+
+	it("finds the first date after a long run of dates taken out", async () => {
+		const removed = Array.from({ length: 600 }, (_, index) =>
+			new Date(Date.UTC(2026, 8, 1 + index, 9))
+				.toISOString()
+				.replace(/[-:]|\.000/g, ""),
+		);
+		assert.deepEqual(
+			await startsOf(
+				"DTSTART:20260901T090000Z",
+				"RRULE:FREQ=DAILY;COUNT=601",
+				`EXDATE:${removed.join(",")}`,
+			),
+			["2028-04-23T09:00:00Z"],
+		);
+	});
+
+	it("reads an added date in a zone that only it names, in the hour shown twice", async () => {
+		assert.deepEqual(
+			await startsOf(
+				"DTSTART;TZID=Europe/Amsterdam:20261024T090000",
+				"RRULE:FREQ=DAILY;COUNT=2",
+				"RDATE;TZID=Asia/Tokyo:20261025T103000",
+				"RDATE:20261025T003000Z",
+			),
+			[
+				"2026-10-24T07:00:00Z",
+				"2026-10-25T00:30:00Z",
+				"2026-10-25T01:30:00Z",
+				"2026-10-25T08:00:00Z",
+			],
 		);
 	});
 
