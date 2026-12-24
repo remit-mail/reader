@@ -736,25 +736,35 @@ describe("a cut that a rule can't always say", () => {
 				...lines,
 			);
 
-		for (const [second, lines, at] of [
-			["FREQ=WEEKLY;BYDAY=TH", [], "2026-10-19T07:00:00Z"],
-			["FREQ=WEEKLY;BYDAY=TH", [], "2026-10-22T07:00:00Z"],
-			["FREQ=DAILY;COUNT=30", [], "2026-10-12T07:00:00Z"],
-			["FREQ=DAILY;COUNT=3", [], "2026-10-12T07:00:00Z"],
-			["FREQ=MONTHLY;BYMONTHDAY=20", [], "2026-10-12T07:00:00Z"],
+		const thursdayOff = "EXDATE;TZID=Europe/Amsterdam:20261008T090000";
+		for (const [second, lines, at, left] of [
+			["FREQ=WEEKLY;BYDAY=TH", [], 19, ["05", "08", "12", "15"]],
+			["FREQ=WEEKLY;BYDAY=TH", [], 22, ["05", "08", "12", "15", "19"]],
+			[
+				"FREQ=DAILY;COUNT=30",
+				[],
+				12,
+				["05", "06", "07", "08", "09", "10", "11"],
+			],
+			["FREQ=DAILY;COUNT=3", [], 12, ["05", "06", "07"]],
+			["FREQ=MONTHLY;BYMONTHDAY=20", [], 26, ["05", "12", "19", "20"]],
 			[
 				"FREQ=WEEKLY;BYDAY=TH;UNTIL=20261231T080000Z",
-				["EXDATE;TZID=Europe/Amsterdam:20261008T090000"],
-				"2026-10-29T08:00:00Z",
+				[thursdayOff],
+				22,
+				["05", "12", "15", "19"],
 			],
 		] as const) {
-			it(`deletes no other date from ${at} on, with ${second}`, async () => {
-				const icalData = mondaysAnd(second, ...lines);
-				const { deleted, changed } = await cuts(icalData, at);
+			it(`keeps October ${left.join(", ")} when ${second} is cut on the ${at}th`, async () => {
+				const hour = at < 25 ? "07" : "08";
+				const { deleted, changed } = await cuts(
+					mondaysAnd(second, ...lines),
+					`2026-10-${at}T${hour}:00:00Z`,
+				);
 
 				assert.deepEqual(
 					deleted,
-					(await shown(icalData)).filter((date) => date < at),
+					left.map((day) => `2026-10-${day}T07:00:00Z`),
 				);
 				assert.equal(changed, "UnsplittableSeries");
 			});
@@ -762,7 +772,7 @@ describe("a cut that a rule can't always say", () => {
 
 		const thursdays = mondaysAnd(
 			"FREQ=WEEKLY;BYDAY=TH;UNTIL=20261022T070000Z",
-			"EXDATE;TZID=Europe/Amsterdam:20261008T090000",
+			thursdayOff,
 		);
 		const edit = async (patch: Parameters<typeof applyScopedUpdate>[3]) =>
 			applyScopedUpdate(
@@ -800,6 +810,17 @@ describe("a cut that a rule can't always say", () => {
 				summary: "Renamed",
 				...at("15T09:00", "15T11:00"),
 			});
+
+			assert.deepEqual(await shown(replaced(write)), await shown(thursdays));
+		});
+
+		it("takes a new title from the first date on, as that is the whole series", async () => {
+			const write = await applyScopedUpdate(
+				await read(thursdays),
+				"",
+				input(Following, "2026-10-05T07:00:00Z"),
+				{ summary: "Renamed" },
+			);
 
 			assert.deepEqual(await shown(replaced(write)), await shown(thursdays));
 		});

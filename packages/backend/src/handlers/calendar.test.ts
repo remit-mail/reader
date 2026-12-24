@@ -519,51 +519,6 @@ describe("updateCalendarEventFor", () => {
 		);
 	});
 
-	it("saves nothing when a series can't be split at a date", async () => {
-		const account = anAccount();
-		const deps = account.eventDeps();
-		const [calendar] = await listCalendarsFor(deps, account.accountConfigId);
-		assert.ok(calendar);
-		const { icalData } = await seedWeekly(
-			deps,
-			account.accountConfigId,
-			calendar.calendarId,
-		);
-		const write = await prepareCalendarObject(calendar, {
-			accountConfigId: account.accountConfigId,
-			calendarId: calendar.calendarId,
-			resourceName: "two-rules.ics",
-			icalData: icalData.replace(
-				"RRULE:",
-				"RRULE:FREQ=WEEKLY;BYDAY=TH\r\nRRULE:",
-			),
-		});
-		assert.ok(write.ok);
-		await deps.calendarStore.commit([write.value]);
-		const earlier = await account.objects();
-		const event = earlier.find(
-			(object) => object.resourceName === "two-rules.ics",
-		);
-		assert.ok(event);
-
-		const split = await updateCalendarEventFor(
-			deps,
-			account.accountConfigId,
-			{
-				calendarId: calendar.calendarId,
-				calendarObjectId: event.calendarObjectId,
-				scope: RecurrenceScope.Following,
-				recurrenceId: "2026-09-21T09:00:00Z",
-				ifMatch: undefined,
-			},
-			{ summary: "Stand-up (new format)" },
-		);
-
-		assert.ok(!split.ok);
-		assert.equal(split.error.code, "UnsplittableSeries");
-		assert.deepEqual(await account.objects(), earlier);
-	});
-
 	it("answers not-found for an event the calendar does not hold", async () => {
 		const account = anAccount();
 		const deps = account.eventDeps();

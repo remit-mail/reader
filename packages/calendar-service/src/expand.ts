@@ -239,12 +239,15 @@ export function* datesOf(
 		}),
 	);
 	let extra = added.next().value;
+	// A rule gives the same moment twice when the clock skips an hour.
+	const given = new Set<number>();
 	while (true) {
 		const [first] = [...rules.map(({ dateFrom }) => dateFrom), extra]
 			.filter((date) => date != null)
 			.sort((left, right) => left.instantMs - right.instantMs);
 		if (!first) return;
-		yield { ...first, rules };
+		if (!given.has(first.instantMs)) yield { ...first, rules };
+		given.add(first.instantMs);
 		rules = rules.map((progress, rule) =>
 			progress.dateFrom?.instantMs === first.instantMs
 				? {
@@ -332,8 +335,7 @@ const walkOccurrences = (
 	let lastIteratedStart = "";
 
 	for (const slot of datesOf(calendar, collectionTimezone)) {
-		// A rule gives the same moment twice when the clock skips an hour.
-		if (slot.removed || claimed.has(slot.isoUtc)) continue;
+		if (slot.removed) continue;
 		if (
 			slot.instantMs > bounds.throughMs ||
 			occurrences.length >= bounds.maxOccurrences ||
