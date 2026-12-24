@@ -19,6 +19,7 @@ import {
 	isPlacementUnsettled,
 	waitForPlacementToSettle,
 } from "./placement-settled.js";
+import { sideBySide } from "./side-by-side.js";
 
 /**
  * Event the reconciler (imap-worker `handlePlacementMovePush`) drains. Carries
@@ -344,6 +345,36 @@ export class PlacementMoveService {
 			"Placement move applied locally; pending marker queued for IMAP push",
 		);
 		return "filed";
+	};
+
+	/**
+	 * A job over many mails that was cut off no longer finds a mail that already
+	 * left its folder. This has each such move pushed, whichever run started it.
+	 * A mail that is still in its folder is left to the run that finds it there.
+	 */
+	finishStartedMoves = async (accountIds: readonly string[]): Promise<void> => {
+		const markers = await this.markerService.listByAccountIds(accountIds);
+		const pending = markers.filter(({ state }) => state === "pending");
+		const messages = await this.messageService.get(
+			pending.map(({ messageId }) => messageId),
+		);
+		const folderOf = new Map(
+			messages.map(({ messageId, mailboxId }) => [messageId, mailboxId]),
+		);
+		await sideBySide(
+			pending.filter(
+				(marker) =>
+					folderOf.get(marker.messageId) === marker.destinationMailboxId,
+			),
+			(marker) =>
+				this.moveMessage(
+					marker.accountConfigId,
+					marker.messageId,
+					marker.destinationMailboxId,
+					marker.accountId,
+					marker.sourceMailboxId,
+				),
+		);
 	};
 
 	private updateThreadMessageMailbox = async (
