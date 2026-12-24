@@ -13,6 +13,7 @@ export {
 	type MissingCredential,
 	resolveConnectionCredentials,
 	type StoredCredentialFields,
+	signInProviderOf,
 } from "./account-credentials.js";
 export {
 	hasChildren,
@@ -155,6 +156,7 @@ export {
 export {
 	type ForwardedHeaders,
 	forwardedHeaders,
+	NO_HEADERS_READ,
 } from "./forwarded-headers.js";
 export {
 	classifyByHeaders,

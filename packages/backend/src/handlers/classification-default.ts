@@ -9,7 +9,10 @@ import {
 import { BadRequestError } from "@remit/data-ports/errors";
 import type { Context } from "openapi-backend";
 import { requireOperator } from "../auth.js";
-import { parseClassificationDefault } from "../config/classification-default.js";
+import {
+	classificationBaseUrlOf,
+	parseClassificationDefault,
+} from "../config/classification-default.js";
 import type {
 	ClassificationDefaultOperationIds,
 	HandlerContext,
@@ -40,6 +43,16 @@ const responseOf = (
 				source,
 			};
 
+/** An empty key keeps the saved one, as long as the base URL stays the same. */
+const apiKeyOf = (
+	input: PutClassificationDefaultInput,
+	saved: ClassificationDeploymentDefault,
+): string => {
+	if (input.apiKey !== "" || saved.state !== "Configured") return input.apiKey;
+	const baseUrl = classificationBaseUrlOf(input.presetId, input.baseUrl);
+	return baseUrl === saved.baseUrl ? saved.apiKey : "";
+};
+
 const read = async (
 	ctx: HandlerContext,
 ): Promise<ClassificationDefaultResponse> => {
@@ -68,10 +81,7 @@ export const ClassificationDefaultOperations: Record<
 		const current = await ctx.client.classificationDefault.get();
 		const parsed = parseClassificationDefault({
 			...input,
-			apiKey:
-				input.apiKey === "" && current.value.state === "Configured"
-					? current.value.apiKey
-					: input.apiKey,
+			apiKey: apiKeyOf(input, current.value),
 		});
 		if (!parsed.ok) throw new BadRequestError(parsed.message);
 		if (parsed.value.state !== "Configured") {

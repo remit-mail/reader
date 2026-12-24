@@ -1,3 +1,4 @@
+import "@kattebak/typespec-rust-emitter";
 import "@typespec/http";
 
 import "../enums/CalendarChangeChoice.tsp";
@@ -18,6 +19,7 @@ import "../scalars/string.tsp";
 import "./CalendarCollection.tsp";
 import "./CalendarObject.tsp";
 
+using Kattebak.Rust;
 using TypeSpec.Http;
 
 namespace RemitImap;
@@ -52,7 +54,7 @@ model CreateCalendarInput {
   subscriptionUrl?: String2048;
 }
 
-@doc("Input for updating a calendar collection. The name, colour and timezone are the mutable overlay, and `subscriptionEnabled` turns a subscribed collection's refresh off and on. `urlSegment` is not among them, because it is the collection's identity and the path a client has bookmarked.")
+@doc("Input for updating a calendar collection. The name, colour and timezone are the mutable overlay, and `subscriptionEnabled` turns a `Subscribed` or `Connected` collection off and on. `urlSegment` is not among them, because it is the collection's identity and the path a client has bookmarked.")
 model UpdateCalendarInput is Update<CalendarCollection>;
 
 @doc("A calendar collection as the API returns it.")
@@ -70,6 +72,7 @@ model RefreshCalendarsResponse {
   @statusCode statusCode: 202;
 
   @doc("When it was asked, in Unix milliseconds. A subscribed collection has been read for this call once its `subscriptionCheckedAt` is at or past it, and holds new events only if its `syncSequence` went up.")
+  @unixTime("milliseconds")
   requestedAt: int64;
 }
 
@@ -88,10 +91,13 @@ model CalendarEventChange {
   kind: CalendarChangeKind;
   state: CalendarChangeState;
 
+  @doc("Whether the provider has the event. False when it never had it, or deleted it: dropping the change then takes the event off the calendar.")
+  atProvider: boolean;
+
   @doc("Why it didn't land, in words a person can read. Empty while it waits for the provider.")
   reason: String512;
 
-  @doc("The person's version, to show beside the provider's. Only on a single event.")
+  @doc("What the changed part becomes when the person keeps theirs: their changes on top of what the provider has now. The part is a single event, one date or a whole series, as `recurrenceId` says. Only when one event is read, so a list leaves it out. A delete has none.")
   icalData?: string;
 }
 
@@ -103,7 +109,7 @@ model OpenCalendarChange {
   @doc("SUMMARY of the event")
   summary: String512;
 
-  @doc("When the event starts, as an ISO 8601 date-time with zone offset.")
+  @doc("When the changed date starts, as an ISO 8601 date-time with zone offset. For a whole series its next date, or its last one when it is over.")
   start: String64;
 
   change: CalendarEventChange;
@@ -175,6 +181,9 @@ model CalendarEventInstance {
 
   @doc("Where the reader stands on this occurrence. Only the reader's own answer: the guest list is on `getCalendarEvent`.")
   participation: CalendarParticipation;
+
+  @doc("True when the event is in a connected calendar and another calendar organizes it. The calendar that holds the event counts, not the person's own addresses. Absent on every other event.")
+  organizedElsewhere?: boolean;
 
   @doc("The open change that touches this occurrence. Absent when the provider has everything.")
   change?: CalendarEventChange;
@@ -255,6 +264,9 @@ model CalendarEventResponse {
 
   @doc("The scheduling messages about this event still in the outbox. A write answers with the ones it queued; a read with every one not yet sent and filed.")
   sends: CalendarSchedulingSend[];
+
+  @doc("True when the event is in a connected calendar and another calendar organizes it. The calendar that holds the event counts, not the person's own addresses. Absent on every other event.")
+  organizedElsewhere?: boolean;
 
   @doc("The open change of this event. Absent when the provider has everything.")
   change?: CalendarEventChange;
@@ -400,9 +412,11 @@ model CalendarFeedResponse {
   feedToken: String512;
 
   @doc("When this calendar first got a feed address")
+  @unixTime("milliseconds")
   createdAt: int64;
 
   @doc("When the token was last replaced. `0` means it is still the first one.")
+  @unixTime("milliseconds", "never")
   rotatedAt: int64;
 }
 
@@ -412,9 +426,11 @@ model CalendarFeedStateResponse {
   calendarId: UUID;
 
   @doc("When this calendar first got a feed address")
+  @unixTime("milliseconds")
   createdAt: int64;
 
   @doc("When the token was last replaced. `0` means it is still the first one.")
+  @unixTime("milliseconds", "never")
   rotatedAt: int64;
 }
 

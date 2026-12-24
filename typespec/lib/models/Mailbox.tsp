@@ -1,4 +1,5 @@
 import "@kattebak/typespec-drizzle-orm-generator";
+import "@kattebak/typespec-rust-emitter";
 import "typespec-electrodb-emitter";
 
 import "../enums/MailboxAttribute.tsp";
@@ -10,6 +11,8 @@ import "../enums/NamespaceType.tsp";
 import "../scalars/string.tsp";
 import "./Address.tsp";
 import "../util.tsp";
+
+using Kattebak.Rust;
 
 namespace RemitImap;
 
@@ -117,6 +120,7 @@ model Mailbox {
 
   @doc("When a sync round last read this mailbox from the server: a message sync, or a mailbox sweep that found nothing new in it")
   @visibility(Lifecycle.Read)
+  @unixTime("milliseconds", "never")
   lastMessageSyncAt: int64;
 
   @doc("Timestamp set when a message sync drained this mailbox (no more messages to fetch). A sync is complete when this is >= lastMessageSyncAt; a later batch write moves lastMessageSyncAt past it, flipping the mailbox back to syncing.")
@@ -153,10 +157,12 @@ model Mailbox {
 
   @visibility(Lifecycle.Read)
   @createdAt
+  @unixTime("milliseconds")
   createdAt: int64;
 
   @visibility(Lifecycle.Read)
   @updatedAt
+  @unixTime("milliseconds")
   updatedAt: int64;
 }
 

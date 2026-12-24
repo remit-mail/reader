@@ -278,6 +278,44 @@ export class MailSyncOffError extends BadRequestError {
 	}
 }
 
+export class ForwardOriginalMissingError extends BadRequestError {
+	override name = "ForwardOriginalMissingError";
+
+	constructor(messageId: string) {
+		super(
+			"Nothing of the forwarded mail is in this draft, so it was not sent.",
+		);
+		this.publicApiError = {
+			code: "forward_original_missing",
+			details: { messageId },
+		};
+	}
+}
+
+/**
+ * A calendar commit met something else than its caller had read, and wrote
+ * nothing. The caller reads again and decides again.
+ */
+export class CalendarOvertakenError extends ConflictError {
+	override name = "CalendarOvertakenError";
+
+	constructor(cause?: unknown) {
+		super("The calendar changed since it was read.", { cause });
+	}
+}
+
+/**
+ * The person removed the account while a sync of it was running, so the sync must
+ * store nothing more: its clean-up may be over, and would not find it.
+ */
+export class AccountRemovedError extends Error {
+	override name = "AccountRemovedError";
+
+	constructor(accountId: string) {
+		super(`Account ${accountId} was removed while it was syncing`);
+	}
+}
+
 /**
  * The holder of a mailbox lock renewed after its lease lapsed and another
  * holder took the lock, so it must stop before it writes beside that holder.

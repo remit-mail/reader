@@ -28,6 +28,7 @@ import {
 	type UpdateMessageInput,
 } from "@remit/data-ports";
 import {
+	AccountRemovedError,
 	MessageGoneFromServerError,
 	MessagePlacementUnsettledError,
 	NotFoundError,
@@ -91,7 +92,7 @@ import type { PlacementMoveService } from "./placement-move.js";
 import { isPlacementUnsettled, uidMailboxIdOf } from "./placement-settled.js";
 import { type QuarantineService, shapeFromMessageData } from "./quarantine.js";
 import {
-	readSenderPlacement,
+	readMailSenderPlacement,
 	type SenderPlacement,
 } from "./sender-placement.js";
 import { extractSearchText, extractSnippetFromEmail } from "./snippet.js";
@@ -754,6 +755,8 @@ export class BodySyncService {
 		if (stored.kind !== "Failed") return stored;
 
 		const { error } = stored;
+		// A person removed the account, which is no fault to report.
+		if (error instanceof AccountRemovedError) return stored;
 
 		// The one error in this frame that is the message's own fault. It
 		// reaches here from the parse call and nowhere else, so the S3, DB and
@@ -901,7 +904,7 @@ export class BodySyncService {
 		);
 
 		const senderPlacement = once(() =>
-			this.senderPlacementOf(accountConfigId, parsed),
+			this.senderPlacementOf(accountConfigId, messageId, parsed),
 		);
 
 		const { filterDecision, verdict, classifierScores } =
@@ -1316,12 +1319,15 @@ export class BodySyncService {
 
 	private senderPlacementOf(
 		accountConfigId: string,
+		messageId: string,
 		parsed: ParsedMail,
 	): Promise<SenderPlacement> {
-		return readSenderPlacement(
+		return readMailSenderPlacement(
 			this.addressService,
+			this.threadMessageService,
 			accountConfigId,
-			extractPrimaryFromEmail(parsed),
+			messageId,
+			parsed,
 		);
 	}
 

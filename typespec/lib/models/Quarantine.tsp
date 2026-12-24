@@ -1,3 +1,4 @@
+import "@kattebak/typespec-rust-emitter";
 import "typespec-electrodb-emitter";
 
 import "../enums/CanonicalMailboxRole.tsp";
@@ -5,6 +6,8 @@ import "../enums/QuarantineFailureCode.tsp";
 import "../enums/QuarantineFailureStage.tsp";
 import "../scalars/string.tsp";
 import "./SyncWarning.tsp";
+
+using Kattebak.Rust;
 
 namespace RemitImap;
 
@@ -103,6 +106,7 @@ model Quarantine {
 
   @doc("Epoch millis the message was set aside.")
   @visibility(Lifecycle.Read)
+  @unixTime("milliseconds")
   quarantinedAt: int64;
 
   @doc("Rounds tried before the message was set aside.")
@@ -155,10 +159,12 @@ model Quarantine {
 
   @visibility(Lifecycle.Read)
   @createdAt
+  @unixTime("milliseconds")
   createdAt: int64;
 
   @visibility(Lifecycle.Read)
   @updatedAt
+  @unixTime("milliseconds")
   updatedAt: int64;
 }
 

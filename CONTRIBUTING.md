@@ -10,6 +10,22 @@ taking shape, so this is a stub — expect it to grow.
   intent.
 - The API and the database schema are generated from TypeSpec in `typespec/`.
   Change the `.tsp` source and regenerate; do not hand-edit generated output.
+- Every operation in `typespec/main.tsp` needs these, and the build fails without
+  them:
+  - `@doc`. Its first sentence is the help of the command.
+  - The permission it asks for, in `x-remit-scope`. A space between two asks for
+    both. A tool that does the same asks for the same.
+  - `@commandName`, or `@notCommand` with the reason.
+  - `@toolEffect` unless it is a GET: `Destroy` when it can erase something for
+    good or send mail, because that asks first. When only one value of a field
+    does that, put `@harmlessWhen` on the field.
+  - `@unixTime` on a time that is a number, or a person sees the number.
+
+  `@notTool` with the reason keeps an operation off both the assistant and the
+  command line: the server refuses it to every token, whatever a person approved.
+  Use it for anything that proves who somebody is. When a tool that does the same
+  is called something else than the operation in snake case, `@toolName` says
+  what.
 - CI runs build, type-check, and unit tests. Keep them green. A pull request
   touching only prose skips the suites that need an install; the jobs show as
   skipped and `gate` still has to pass. Touch one file outside `docs/` or a
@@ -26,6 +42,21 @@ npm test --workspaces --if-present
 
 `npm run dev:sqlite` brings the app up from the worktree on the backend it
 ships. See the README for the rest of the dev commands.
+
+## The command line
+
+The Rust in `packages/remit-cli` signs in and out. All its other commands come
+from the contract: `make` writes them to `build/rust-client`, and the crate
+compiles that as it is. You need [just](https://just.systems) and Rust.
+
+```
+make
+cd packages/remit-cli
+just build
+```
+
+CI runs `just lint` and `just test`, and signs the program in at the real server
+with `npm run test:command-line -w @remit/mcp-server`.
 
 ## Changing the UI
 

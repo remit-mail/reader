@@ -11,17 +11,7 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { AccountService } from "@remit/domain-enums";
 import { type OAuthState, signState, verifyState } from "../oauth-state.js";
-import { getWebOrigin, parseJwtClaims } from "./account-oauth.js";
-
-function makeJwtToken(claims: Record<string, unknown>): string {
-	const header = Buffer.from(JSON.stringify({ alg: "RS256" })).toString(
-		"base64url",
-	);
-	const payload = Buffer.from(JSON.stringify(claims), "utf8").toString(
-		"base64url",
-	);
-	return `${header}.${payload}.fake-signature`;
-}
+import { getWebOrigin } from "./account-oauth.js";
 
 // ─── HMAC state signing tests ─────────────────────────────────────────────────
 
@@ -160,36 +150,6 @@ describe("HMAC state signing", () => {
 		const state = await signState(legacy, SECRET);
 
 		assert.deepEqual(await verifyState(state, SECRET), legacy);
-	});
-});
-
-// ─── JWT claims parsing ───────────────────────────────────────────────────────
-
-describe("parseJwtClaims", () => {
-	it("extracts preferred_username from a Microsoft-style access token", async () => {
-		const token = makeJwtToken({
-			sub: "12345",
-			preferred_username: "alice@example.com",
-			email: "alice@example.com",
-		});
-		const claims = await parseJwtClaims(token);
-		assert.ok(claims);
-		assert.equal(claims.preferred_username, "alice@example.com");
-	});
-
-	it("returns null on a non-JWT string", async () => {
-		assert.equal(await parseJwtClaims("not-a-jwt"), null);
-	});
-
-	it("returns null on a two-part string", async () => {
-		assert.equal(await parseJwtClaims("header.payload"), null);
-	});
-
-	it("extracts email claim when preferred_username is absent", async () => {
-		const token = makeJwtToken({ email: "bob@outlook.com" });
-		const claims = await parseJwtClaims(token);
-		assert.ok(claims);
-		assert.equal(claims.email, "bob@outlook.com");
 	});
 });
 

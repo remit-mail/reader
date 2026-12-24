@@ -1,5 +1,8 @@
 import { AccountService } from "@remit/domain-enums";
-import type { AccountServiceName } from "./provider.js";
+import {
+	type AccountServiceName,
+	orderServices,
+} from "@remit/mail-oauth-service";
 
 const GRAPH_RESOURCE = "https://graph.microsoft.com/";
 
@@ -16,11 +19,6 @@ export const MICROSOFT_SERVICE_SCOPES: Readonly<
 	],
 	[AccountService.Calendar]: [`${GRAPH_RESOURCE}Calendars.Read`],
 };
-
-export const orderServices = (
-	services: readonly AccountServiceName[],
-): AccountServiceName[] =>
-	Object.values(AccountService).filter((service) => services.includes(service));
 
 export const microsoftScopes = (
 	services: readonly AccountServiceName[],

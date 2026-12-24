@@ -9,7 +9,10 @@ import {
 import {
 	dtEndTzid,
 	dtStartTzid,
+	durationOf,
+	onSeriesClock,
 	resolveTime,
+	type SeriesClock,
 	toUtcIso,
 	tzidOf,
 } from "./time.js";
@@ -112,6 +115,143 @@ export const overridesBySlot = (
 	return bySlot;
 };
 
+const civilDate = (time: ICAL.Time): string => time.toString().slice(0, 10);
+
+/**
+ * Whether a date was taken out of a series. An EXDATE without a time takes out
+ * its whole day, and midnight stands for the day in an all-day series.
+ */
+const removedFrom = (
+	master: ICAL.Component,
+	series: SeriesClock,
+	collectionTimezone: string,
+): ((date: Pick<SeriesDate, "time" | "isoUtc">) => boolean) => {
+	// The parser doesn't read the EXDATEs of an event that has nothing to repeat.
+	if (!master.hasProperty("rrule") && !master.hasProperty("rdate")) {
+		return () => false;
+	}
+	const instants = new Set<string>();
+	const days = new Set<string>();
+	for (const property of master.getAllProperties("exdate")) {
+		const tzid = tzidOf(property) || series.tzid;
+		for (const value of property.getValues()) {
+			if (!(value instanceof ICAL.Time)) continue;
+			if (
+				value.isDate ||
+				(series.start.isDate && value.toString().includes("T00:00:00"))
+			) {
+				days.add(civilDate(value));
+			}
+			if (value.isDate) continue;
+			instants.add(resolveTime(value, tzid, collectionTimezone).isoUtc);
+		}
+	}
+	return ({ time, isoUtc }) =>
+		instants.has(isoUtc) || days.has(civilDate(time));
+};
+
+/** One date of a series, on the clock of the series. */
+export interface SeriesDate {
+	time: ICAL.Time;
+	instantMs: number;
+	isoUtc: string;
+	/** Which RRULE gives it, `-1` when only an RDATE does. */
+	rule: number;
+	/** Whether an EXDATE takes it out. */
+	removed: boolean;
+}
+
+/** One date with what the first rule goes on with. */
+interface ListedDate extends SeriesDate {
+	/** The first date the first rule gives from here on, `null` when it has ended. */
+	ruleDateFrom: ICAL.Time | null;
+}
+
+/**
+ * Every date of a series once and in order, those taken out marked as such.
+ *
+ * ical.js can list them too, but gives a date twice when an RDATE repeats the
+ * rule, leaves the start out of a series without a rule, and compares clocks as
+ * written when the resource doesn't define their zones.
+ */
+export function* datesOf(
+	{ master, work }: ParsedCalendar,
+	collectionTimezone: string,
+): Generator<ListedDate, undefined> {
+	const { startDate: start } = new ICAL.Event(master);
+	const series = { start, tzid: dtStartTzid(master) };
+	const isRemoved = removedFrom(master, series, collectionTimezone);
+	const dateAt = (time: ICAL.Time, rule: number): SeriesDate => {
+		const { instantMs, isoUtc } = resolveTime(
+			time,
+			series.tzid,
+			collectionTimezone,
+		);
+		const date = { time, instantMs, isoUtc, rule };
+		return { ...date, removed: isRemoved(date) };
+	};
+
+	const sources = master.getAllProperties("rrule").flatMap((property) => {
+		const rule = property.getFirstValue();
+		return rule instanceof ICAL.Recur ? [rule.iterator(start)] : [];
+	});
+	const nextOf = (rule: number): SeriesDate | null => {
+		const source = sources[rule];
+		const time = source ? nextDate(source) : null;
+		return time && dateAt(time.clone(), rule);
+	};
+	const added = master
+		.getAllProperties("rdate")
+		.flatMap((property) => {
+			const tzid = tzidOf(property) || series.tzid;
+			const values = property.getValues();
+			work.spend(20 * values.length);
+			return values
+				.filter((value: unknown) => value instanceof ICAL.Time)
+				.map((value: ICAL.Time) =>
+					dateAt(onSeriesClock(value, tzid, series, collectionTimezone), -1),
+				);
+		})
+		.sort((left, right) => left.instantMs - right.instantMs)
+		.values();
+
+	const heads =
+		sources.length === 0
+			? [dateAt(start.clone(), 0)]
+			: sources.map((_source, rule) => nextOf(rule));
+	let extra = added.next().value;
+	while (true) {
+		const [first] = [...heads, extra]
+			.filter((head) => head != null)
+			.sort((left, right) => left.instantMs - right.instantMs);
+		if (!first) return;
+		yield { ...first, ruleDateFrom: heads[0]?.time ?? null };
+		for (const [rule, head] of heads.entries()) {
+			if (head?.instantMs === first.instantMs) heads[rule] = nextOf(rule);
+		}
+		while (extra?.instantMs === first.instantMs) extra = added.next().value;
+	}
+}
+
+/**
+ * When one date of a series starts and ends. A changed date says so itself:
+ * ical.js looks it up by the text of its slot, and misses one in another zone.
+ */
+export const occurrenceTimes = (
+	event: ICAL.Event,
+	slot: ICAL.Time,
+	override: ICAL.Component | undefined,
+	duration: ICAL.Duration,
+): { startDate: ICAL.Time; endDate: ICAL.Time } => {
+	if (override) return new ICAL.Event(override);
+	const details = event.getOccurrenceDetails(slot);
+	// Another item is a change to this date and all after it.
+	if (details.item !== event) return details;
+	const endDate = slot.clone();
+	endDate.addDuration(duration);
+	return { startDate: slot, endDate };
+};
+
 /** The window a walk collects occurrences in, and what bounds the walk. */
 interface WalkBounds {
 	/** Occurrences starting before this are stepped past, not collected. */
@@ -133,12 +273,10 @@ interface Walk {
 /**
  * Walks a recurring resource's occurrences between the bounds it is given.
  *
- * EXDATEs are ical.js's business — `ICAL.Event` skips them. Overrides are not
- * left entirely to it: the iterator yields the master's own RRULE and RDATE
- * slots, so an override whose RECURRENCE-ID names a slot the rule never
- * produces — the shape a client writes after moving one instance and then
- * editing the rule — would never be reached. Those are walked explicitly, so
- * every VEVENT in the resource is an occurrence somebody can find.
+ * The walk follows the master's own RRULE and RDATE slots, so it never reaches an
+ * override whose RECURRENCE-ID names another slot — the shape a client writes
+ * after moving one instance and then editing the rule. Those are walked
+ * explicitly, so every VEVENT in the resource is an occurrence somebody can find.
  */
 const walkOccurrences = (
 	calendar: ParsedCalendar,
@@ -161,16 +299,15 @@ const walkOccurrences = (
 	const plain = { ...master, endTzid: master.startTzid };
 	const pay = ({ display }: OccurrenceSource): void =>
 		calendar.work.spend(calendar.occurrenceWork + display.summary.length);
+	const duration = durationOf(calendar.master);
 	const occurrences: CalendarOccurrenceInput[] = [];
 	const claimed = new Set<string>();
-	const iterator = event.iterator();
 	let truncated = false;
 	let steps = 0;
 	let lastIteratedStart = "";
 
-	let next = nextDate(iterator);
-	while (next) {
-		const slot = resolveTime(next, master.startTzid, collectionTimezone);
+	for (const slot of datesOf(calendar, collectionTimezone)) {
+		if (slot.removed) continue;
 		if (
 			slot.instantMs > bounds.throughMs ||
 			occurrences.length >= bounds.maxOccurrences ||
@@ -185,21 +322,26 @@ const walkOccurrences = (
 		if (slot.instantMs >= bounds.fromMs) {
 			// An overridden slot hands back the override's own DTSTART and DTEND, so
 			// the zones to read them in are the override's.
-			const source = overrideBySlot.get(slot.isoUtc) ?? plain;
+			const override = overrideBySlot.get(slot.isoUtc);
+			const source = override ?? plain;
 			pay(source);
-			const details = event.getOccurrenceDetails(next);
+			const { startDate, endDate } = occurrenceTimes(
+				event,
+				slot.time,
+				override?.component,
+				duration,
+			);
 			occurrences.push(
 				occurrenceOf(
 					collectionTimezone,
 					slot.isoUtc,
 					source,
-					details.startDate,
-					details.endDate,
+					startDate,
+					endDate,
 				),
 			);
 			lastIteratedStart = occurrences[occurrences.length - 1]?.startAt ?? "";
 		}
-		next = nextDate(iterator);
 	}
 
 	// Overrides the rule never reached. Kept regardless of the horizon: they are

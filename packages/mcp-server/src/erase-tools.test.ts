@@ -13,7 +13,11 @@ import {
 } from "@remit/imap-worker/test-helpers/test-world";
 import { MessageMoveService } from "@remit/mailbox-service";
 import { silentLog } from "@remit/mailbox-service/test-helpers/test-store";
-import { MCP_ACTIONS_SCOPE, MCP_RULES_SCOPE } from "./auth/scopes.js";
+import {
+	MCP_ACCOUNT_SCOPE,
+	MCP_ACTIONS_SCOPE,
+	MCP_RULES_SCOPE,
+} from "./auth/scopes.js";
 import type { McpDeps } from "./deps.js";
 import { createMcpHandler } from "./server.js";
 import { callTool } from "./test-call-tool.js";
@@ -95,7 +99,10 @@ const runWorker = async (): Promise<void> => {
 const call = (name: string, args: Record<string, unknown>) =>
 	callTool(
 		createMcpHandler(
-			{ userId, scopes: [MCP_RULES_SCOPE, MCP_ACTIONS_SCOPE] },
+			{
+				userId,
+				scopes: [MCP_RULES_SCOPE, MCP_ACTIONS_SCOPE, MCP_ACCOUNT_SCOPE],
+			},
 			deps,
 			false,
 		),
@@ -258,6 +265,35 @@ describe("erase_messages", () => {
 		assert.equal(askedAgain.erased, 0);
 		assert.match(String(askedAgain.message), /was for other messages/);
 		assert.equal(mine.imap.uids("Trash").length, 2);
+	});
+});
+
+describe("delete_account", () => {
+	it("removes nothing until the user agreed, also when the address is given at once", async () => {
+		const { accountId, email } = mine.account;
+		const isRemoved = async () =>
+			(await mine.client.account.get(accountId)).deletedAt !== undefined;
+
+		for (const guess of [{}, { confirmation: email }]) {
+			const asked = await answer("delete_account", { accountId, ...guess });
+			assert.match(String(asked.question), new RegExp(`Remove ${email} `));
+			assert.equal(await isRemoved(), false);
+		}
+
+		const { confirmation } = await answer("delete_account", { accountId });
+		await answer("delete_account", { accountId, confirmation });
+		assert.equal(await isRemoved(), true);
+	});
+
+	it("refuses the account of somebody else, and doesn't say its address", async () => {
+		const theirs = await store.world();
+
+		const result = await call("delete_account", {
+			accountId: theirs.account.accountId,
+		});
+
+		assert.equal(result.isError, true);
+		assert.doesNotMatch(result.content[0].text, /@/);
 	});
 });
 
@@ -434,6 +470,51 @@ describe("undo_move", () => {
 			),
 			[1, 1, 1],
 		);
+	});
+
+	it("says that calling again finishes a folder that stopped halfway", async () => {
+		const messages = [await mine.message(inbox), await mine.message(inbox)];
+		const messageIds = messages.map(({ messageId }) => messageId);
+		const failFromSecondSend = () => {
+			let sends = 0;
+			mine.queue.answer(async () => {
+				sends += 1;
+				if (sends > 1) throw new Error("The queue is down");
+				return {};
+			});
+		};
+		const { undo } = await answer("trash_messages", { messageIds });
+		await runWorker();
+		failFromSecondSend();
+
+		const undone = await answer("undo_move", { undo });
+
+		const [back] = undone.messages as { messageId: string }[];
+		const rest = messageIds.filter((id) => id !== back?.messageId);
+		assert.equal(undone.movedBack, 1);
+		assert.equal(undone.notMoved, undefined);
+		assert.deepEqual(undone.unfinished, [
+			{
+				messageIds: rest,
+				reason:
+					"Not everything was done: The queue is down. Call undo_move again with the same undo to finish it.",
+			},
+		]);
+
+		mine.queue.answer(async () => ({}));
+		await runWorker();
+		assert.equal((await answer("undo_move", { undo })).movedBack, 2);
+		await runWorker();
+		assert.equal(mine.imap.uids("INBOX").length, 2);
+
+		failFromSecondSend();
+		const moved = await answer("move_messages", {
+			messageIds,
+			mailboxId: work.mailboxId,
+		});
+		assert.equal(moved.moved, 1);
+		assert.equal((moved.notMoved as string[]).length, 1);
+		assert.equal(moved.stopped, "Not everything was done: The queue is down");
 	});
 
 	it("changes nothing while the mail server still works on the move, and works after it", async () => {

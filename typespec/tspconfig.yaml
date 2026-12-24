@@ -5,6 +5,7 @@ emit:
   - "@kattebak/typespec-zod-emitter"
   - "@kattebak/typespec-openapi-types-emitter"
   - "@kattebak/typespec-drizzle-orm-generator"
+  - "@kattebak/typespec-rust-emitter"
 options:
   "@kattebak/typespec-drizzle-orm-generator":
     emitter-output-dir: "{cwd}/build/drizzle-entities"
@@ -34,3 +35,6 @@ options:
     emitter-output-dir: "{cwd}/build/remit-openapi3"
     file-type: "json"
     output-file: "openapi.json"
+  "@kattebak/typespec-rust-emitter":
+    emitter-output-dir: "{cwd}/build/rust-client"
+    permission-extension: "x-remit-scope"

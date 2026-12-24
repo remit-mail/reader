@@ -1,4 +1,5 @@
 import "@kattebak/typespec-drizzle-orm-generator";
+import "@kattebak/typespec-rust-emitter";
 import "typespec-electrodb-emitter";
 
 import "../enums/AuthResultVerdict.tsp";
@@ -19,6 +20,8 @@ import "../enums/StarColor.tsp";
 import "../scalars/string.tsp";
 import "./Label.tsp";
 import "./Spam.tsp";
+
+using Kattebak.Rust;
 
 namespace RemitImap;
 
@@ -43,6 +46,7 @@ model MessageAuthenticity {
   signerMessageCount?: int32;
 
   @doc("Epoch milliseconds this account first saw the sender's standing key, snapshotted at derivation time alongside `signerMessageCount`. Absent for messages classified before the field existed.")
+  @unixTime("milliseconds")
   signerFirstSeenAt?: int64;
 }
 
@@ -114,6 +118,7 @@ model MessagePlacementVerdict {
   dryRun: boolean;
 
   @doc("Body-sync timestamp the verdict was decided at (epoch millis).")
+  @unixTime("milliseconds")
   decidedAt: int64;
 }
 
@@ -135,6 +140,7 @@ model MessageFilterMove {
 @doc("Recorded when the user reported this message as spam via `POST /messages/report-spam`. Present means the report stands; absent means never reported, or reported and then undone via `POST /messages/not-spam` (which clears it). Backs the \"Reported as spam · Undo\" affordance independent of the message's current folder — the underlying move can settle, fail, or no-op (already in Junk) without changing whether the report itself is shown.")
 model MessageSpamReport {
   @doc("Timestamp (epoch millis) the report was made.")
+  @unixTime("milliseconds")
   reportedAt: int64;
 }
 
@@ -224,6 +230,7 @@ model MessageRecord {
 
   @doc("Server receipt timestamp (INTERNALDATE)")
   @visibility(Lifecycle.Read)
+  @unixTime("milliseconds")
   internalDate: int64;
 
   @doc("Reference to parsed envelope data")
@@ -421,6 +428,7 @@ model EnvelopeResponse {
   messageId: UUID;
 
   @doc("Message date")
+  @unixTime("milliseconds")
   date: int64;
 
   @doc("Message subject")
@@ -557,6 +565,7 @@ model MessageBulkOperationResult {
   successCount: int32;
 
   @doc("Number of items rejected before processing. For `moveMessages` and `deleteMessages` this includes a message that no longer exists; the other messages still go through.")
+  @failureCount
   failureCount: int32;
 
   @doc("The messages that `moveMessages` moved, or `deleteMessages` moved to Trash. Absent from every other call, and when messages were erased.")
@@ -616,11 +625,13 @@ model DeleteMessagesInput {
   messageIds: UUID[];
 
   @doc("""
-    Erase the messages for good, whichever folder they are in, instead of moving them to Trash. Default: false.
+    Erase the messages for good instead of moving them to Trash. Default: false. With a `confirmation` only messages that are in Trash are erased, and without one a message is erased whichever folder it is in.
     
     Without it a message already in Trash stays there and counts in `failureCount`.
     """)
-  permanent?: boolean;
+  @harmlessWhen(false)
+  @needsPerson
+  permanent?: boolean = false;
 
   @doc("""
     The folder the user saw the messages in when they confirmed. A message that is in another folder by now is left alone and counts in `failureCount`.

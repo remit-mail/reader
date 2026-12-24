@@ -1,17 +1,11 @@
 import { getClient } from "@remit/backend/client";
-import type { GroupedQueueProducer, QueueProducer } from "@remit/data-ports";
-import {
-	createGroupedQueueProducer,
-	createStandardQueueProducer,
-} from "@remit/sqs-client/producer";
+import type { QueueProducer } from "@remit/data-ports";
+import { createStandardQueueProducer } from "@remit/sqs-client/producer";
 import type { StorageService } from "@remit/storage-service";
 import { createStorageService } from "@remit/storage-service/s3";
 import { env } from "expect-env";
 import { type CascadeServices, cascadeServicesOf } from "./cascade.js";
-import type {
-	AccountDataPurgeFinalizeEvent,
-	AccountFinalizeEvent,
-} from "./events.js";
+import type { AccountFinalizeEvent } from "./events.js";
 
 // SQS env vars are lazy-evaluated. The fanout worker needs them at handler time;
 // the finalize worker imports `getCascadeServices` from this module but talks to
@@ -20,20 +14,14 @@ import type {
 // sites.
 export const getAccountFinalizeQueueUrl = (): string =>
 	env.SQS_QUEUE_URL_ACCOUNT_FINALIZE;
-export const getAccountPurgeDeleteQueueUrl = (): string =>
-	env.SQS_QUEUE_URL_ACCOUNT_PURGE_DELETE;
 
 export interface FanoutQueues {
 	accountFinalize: QueueProducer<AccountFinalizeEvent>;
-	accountPurgeDelete: GroupedQueueProducer<AccountDataPurgeFinalizeEvent>;
 }
 
 export const sqsFanoutQueues = (): FanoutQueues => ({
 	accountFinalize: createStandardQueueProducer({
 		queueUrl: getAccountFinalizeQueueUrl(),
-	}),
-	accountPurgeDelete: createGroupedQueueProducer({
-		queueUrl: getAccountPurgeDeleteQueueUrl(),
 	}),
 });
 

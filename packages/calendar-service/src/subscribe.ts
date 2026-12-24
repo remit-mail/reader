@@ -9,7 +9,7 @@ import ICAL from "ical.js";
 import { type CalendarResult, calendarFailure } from "./errors.js";
 import { nestsTooDeep, readCalendarComponent } from "./parse.js";
 import { deleteCalendarObjectWrite, prepareCalendarObject } from "./put.js";
-import { CALENDAR_WORK, CalendarWork } from "./work.js";
+import { CALENDAR_WORK, CalendarWork, FEED_READING } from "./work.js";
 
 export const CALENDAR_SUBSCRIPTION_TIMEOUT_MS = 30_000;
 
@@ -32,9 +32,16 @@ export type CalendarFeedFetcher = (
 	init: RequestInit,
 ) => Promise<Response>;
 
+export interface CalendarFeedFailure {
+	ok: false;
+	reason: string;
+	/** The host's limit, when the feed is larger than that. */
+	maxMegabytes?: string;
+}
+
 export type CalendarFeedFetch =
 	| { ok: true; value: string }
-	| { ok: false; reason: string };
+	| CalendarFeedFailure;
 
 export interface CalendarFeedResource {
 	uid: string;
@@ -47,6 +54,8 @@ export interface CalendarFeedSplit {
 	unreadable: number;
 	/** The names of those unreadable events that carry a UID. */
 	unreadableNames: string[];
+	/** The same for every download of a feed in which nothing changed. */
+	digest: string;
 }
 
 export interface CalendarFeedWrite {
@@ -77,7 +86,7 @@ export type CalendarSubscriptionTarget = Pick<
 
 export type CalendarSubscriptionRefresh =
 	| { ok: true; value: CalendarFeedWrite }
-	| { ok: false; reason: string };
+	| CalendarFeedFailure;
 
 /**
  * The URL a subscription is fetched from. `webcal:` is what calendar products
@@ -162,7 +171,7 @@ export const fetchCalendarFeed = async (
 	const declared = Number(response.value.headers.get("content-length") ?? "0");
 	if (declared > maxBytes) {
 		await response.value.body?.cancel();
-		return { ok: false, reason: tooLarge(maxBytes) };
+		return feedTooLarge(maxBytes);
 	}
 
 	const { body } = response.value;
@@ -173,8 +182,14 @@ export const fetchCalendarFeed = async (
 	);
 };
 
-const tooLarge = (maxBytes: number): string =>
-	`the feed is larger than ${Number((maxBytes / (1024 * 1024)).toFixed(1))} MB`;
+const feedTooLarge = (maxBytes: number): CalendarFeedFailure => {
+	const maxMegabytes = String(Number((maxBytes / (1024 * 1024)).toFixed(1)));
+	return {
+		ok: false,
+		reason: `the feed is larger than ${maxMegabytes} MB`,
+		maxMegabytes,
+	};
+};
 const TOO_MUCH_WORK = "the events in the feed take too long to work out";
 
 /**
@@ -196,7 +211,7 @@ const readCapped = async (
 		received += value.byteLength;
 		if (received > maxBytes) {
 			await reader.cancel();
-			return { ok: false, reason: tooLarge(maxBytes) };
+			return feedTooLarge(maxBytes);
 		}
 		text += decoder.decode(value, { stream: true });
 	}
@@ -211,6 +226,40 @@ const readCapped = async (
  */
 const comparable = (icalData: string): string =>
 	icalData.replace(/^DTSTAMP[;:][^\r\n]*\r?\n/gim, "");
+
+const digestOf = (feed: string): string =>
+	createHash("sha256").update(comparable(feed), "utf8").digest("hex");
+
+/** How far the events of a feed were gone through. */
+interface FeedProgress {
+	/** How many of them could not be stored. */
+	skipped: number;
+	/** The event to go on at, or nothing when all of them were gone through. */
+	next?: number | undefined;
+}
+
+/**
+ * What the progress holds for: this code, this feed, the time zone it was read
+ * in and the events that are stored. Every put and delete raises the sequence.
+ */
+const cursorOf = (
+	digest: string,
+	timezone: string,
+	syncSequence: number,
+): string => `${FEED_READING}:${digest}:${timezone}:${syncSequence}:`;
+
+const progressIn = (
+	{ syncCursor, timezone, syncSequence }: CalendarCollectionItem,
+	digest: string,
+): FeedProgress | null => {
+	const cursor = cursorOf(digest, timezone, syncSequence);
+	if (!syncCursor.startsWith(cursor)) return null;
+	const [skipped = 0, next] = syncCursor
+		.slice(cursor.length)
+		.split(":")
+		.map(Number);
+	return { skipped, next };
+};
 
 const resourceNameOf = (uid: string): string =>
 	`${createHash("sha256").update(uid, "utf8").digest("hex").slice(0, 40)}.ics`;
@@ -304,18 +353,29 @@ export const splitCalendarFeed = async (
 		].join("\r\n");
 		size += icalData.length;
 		if (size > SPLIT_GROWTH * maxBytes) {
-			return calendarFailure("MalformedIcalendar", tooLarge(maxBytes));
+			return calendarFailure(
+				"MalformedIcalendar",
+				"the feed grows too large when it is cut into events",
+			);
 		}
 		resources.push({ uid, resourceName: resourceNameOf(uid), icalData });
 	}
 
-	return { ok: true, value: { resources, unreadable, unreadableNames } };
+	return {
+		ok: true,
+		value: {
+			resources,
+			unreadable,
+			unreadableNames,
+			digest: digestOf(icalData),
+		},
+	};
 };
 
-const feedErrorOf = (write: CalendarFeedWrite): string =>
-	write.skipped === 0
+const feedErrorOf = ({ skipped }: FeedProgress): string =>
+	skipped === 0
 		? ""
-		: `${write.skipped} ${write.skipped === 1 ? "event" : "events"} in the feed could not be stored`;
+		: `${skipped} ${skipped === 1 ? "event" : "events"} in the feed could not be stored`;
 
 /**
  * The subscription that was fetched, unless it was paused, removed or replaced
@@ -383,6 +443,19 @@ const commitForSubscription = (
 			: []),
 	]);
 
+const NOTHING_WRITTEN: CalendarFeedWrite = {
+	paused: false,
+	overtaken: false,
+	written: 0,
+	unchanged: 0,
+	removed: 0,
+	skipped: 0,
+};
+
+/** Work done at a stretch, and the pause after it. */
+const TURN_WORK = 500_000;
+const PAUSE_MS = 50;
+
 /** What one commit holds, in about the characters its writes take. */
 const PART_SIZE = 1_000_000;
 const WRITE_SIZE = 1_000;
@@ -447,8 +520,8 @@ const compareWithStored = async (
  *
  * A feed whose events ask for more work than one refresh may spend keeps the
  * events that were worked out and says so on the collection. The next refresh
- * finds those unchanged and goes on after them. A refused event is not stored,
- * so it asks for its work again at every refresh.
+ * goes on after them, and after the events that were refused. A refused event is
+ * only tried again once the feed or the collection changed.
  */
 export const writeCalendarFeed = async (
 	store: ICalendarStore,
@@ -456,14 +529,7 @@ export const writeCalendarFeed = async (
 	split: CalendarFeedSplit,
 	now: number,
 ): Promise<CalendarFeedWrite> => {
-	const write: CalendarFeedWrite = {
-		paused: false,
-		overtaken: false,
-		written: 0,
-		unchanged: 0,
-		removed: 0,
-		skipped: 0,
-	};
+	const write = { ...NOTHING_WRITTEN };
 	const current = await findSubscription(store, target);
 	if (!current) return { ...write, paused: true };
 
@@ -476,8 +542,12 @@ export const writeCalendarFeed = async (
 		return { ...write, overtaken: true };
 	}
 
+	const { skipped, next = 0 } = progressIn(current, split.digest) ?? {
+		skipped: split.unreadable,
+	};
+	const goneThrough = new Set(split.resources.slice(0, next));
 	write.unchanged = split.resources.length - changed.length;
-	write.skipped = split.unreadable;
+	write.skipped = skipped;
 	let expected: CalendarSubscriptionTarget = current;
 	let part: CalendarWrite[] = [];
 	let size = 0;
@@ -505,7 +575,14 @@ export const writeCalendarFeed = async (
 	};
 
 	const work = new CalendarWork(CALENDAR_WORK);
+	let turn = work.left;
+	let stoppedAt: CalendarFeedResource | undefined;
 	for (const resource of changed) {
+		if (goneThrough.has(resource)) continue;
+		if (turn - work.left > TURN_WORK) {
+			await new Promise((resolve) => setTimeout(resolve, PAUSE_MS));
+			turn = work.left;
+		}
 		const put = await prepareCalendarObject(
 			current,
 			{
@@ -516,7 +593,10 @@ export const writeCalendarFeed = async (
 			},
 			new CalendarWork(undefined, work),
 		);
-		if (work.isSpent) break;
+		if (work.isSpent) {
+			stoppedAt = resource;
+			break;
+		}
 		if (!put.ok) {
 			write.skipped += 1;
 			continue;
@@ -535,13 +615,22 @@ export const writeCalendarFeed = async (
 	}
 	// Never back to before a later read that stored these very events.
 	const checkedAt = Math.max(now, current.subscriptionFetchedAt);
+	const cursor = cursorOf(
+		split.digest,
+		current.timezone,
+		expected.syncSequence + part.length,
+	);
 	await commitPart({
 		subscriptionCheckedAt: checkedAt,
-		...(work.isSpent
-			? { subscriptionError: TOO_MUCH_WORK }
+		...(stoppedAt
+			? {
+					subscriptionError: TOO_MUCH_WORK,
+					syncCursor: `${cursor}${write.skipped}:${split.resources.indexOf(stoppedAt)}`,
+				}
 			: {
 					subscriptionFetchedAt: checkedAt,
-					subscriptionError: truncate(feedErrorOf(write)),
+					subscriptionError: feedErrorOf(write),
+					syncCursor: `${cursor}${write.skipped}`,
 				}),
 	});
 	return write;
@@ -568,15 +657,44 @@ export const recordCalendarFeedFailure = async (
 	});
 };
 
+/**
+ * Records a refresh of a feed that was gone through to the end before, and
+ * answers false for any other. It rejects when something was stored since.
+ */
+const skipUnchangedFeed = async (
+	store: ICalendarStore,
+	target: CalendarSubscriptionTarget,
+	feed: string,
+	now: number,
+): Promise<boolean> => {
+	const current = await findSubscription(store, target);
+	const progress = current && progressIn(current, digestOf(feed));
+	if (!progress || progress.next !== undefined) return false;
+	const checkedAt = Math.max(now, current.subscriptionFetchedAt);
+	await commitForSubscription(store, current, [], {
+		subscriptionCheckedAt: checkedAt,
+		subscriptionFetchedAt: checkedAt,
+		subscriptionError: feedErrorOf(progress),
+	});
+	return true;
+};
+
 /** Fetches and cuts a feed, or answers why it cannot be stored. */
 export const readCalendarFeed = async (
 	url: string,
 	fetcher: CalendarFeedFetcher = fetch,
 	maxBytes?: number,
-): Promise<
-	{ ok: true; value: CalendarFeedSplit } | { ok: false; reason: string }
-> => {
-	const fetched = await fetchCalendarFeed(url, fetcher, maxBytes);
+): Promise<{ ok: true; value: CalendarFeedSplit } | CalendarFeedFailure> => {
+	return cutCalendarFeed(
+		await fetchCalendarFeed(url, fetcher, maxBytes),
+		maxBytes,
+	);
+};
+
+const cutCalendarFeed = async (
+	fetched: CalendarFeedFetch,
+	maxBytes?: number,
+): ReturnType<typeof readCalendarFeed> => {
 	if (!fetched.ok) return fetched;
 	const split = await splitCalendarFeed(fetched.value, maxBytes);
 	// The parser's message quotes what the feed answered, and a page can name its
@@ -586,7 +704,8 @@ export const readCalendarFeed = async (
 };
 
 /**
- * One refresh of one subscription. A feed that cannot be read
+ * One refresh of one subscription. A feed in which nothing changed since all of
+ * its events were gone through is not read again. A feed that cannot be read
  * records its reason on the collection and removes nothing. It rejects when
  * another read stored something in the meantime: whoever asked for this one may
  * have asked later than for the other, so it has to run again.
@@ -598,11 +717,18 @@ export const refreshCalendarSubscription = async (
 	fetcher: CalendarFeedFetcher = fetch,
 	maxBytes?: number,
 ): Promise<CalendarSubscriptionRefresh> => {
-	const feed = await readCalendarFeed(
+	const fetched = await fetchCalendarFeed(
 		collection.subscriptionUrl,
 		fetcher,
 		maxBytes,
 	);
+	if (
+		fetched.ok &&
+		(await skipUnchangedFeed(store, collection, fetched.value, now))
+	) {
+		return { ok: true, value: NOTHING_WRITTEN };
+	}
+	const feed = await cutCalendarFeed(fetched, maxBytes);
 	if (!feed.ok) {
 		await recordCalendarFeedFailure(store, collection, feed.reason, now);
 		return feed;

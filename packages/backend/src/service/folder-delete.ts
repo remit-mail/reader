@@ -37,6 +37,7 @@ export interface FolderRef {
 export interface FolderDelete extends FolderRef {
 	requireEmpty: boolean;
 	moveMailTo: string | null;
+	confirmedCount?: number;
 }
 
 /**
@@ -98,6 +99,7 @@ export const deleteFolder = async (
 	await deps.mailboxQueue.deleteMailbox(target.mailboxId, target.accountId, {
 		requireEmpty: target.requireEmpty,
 		moveMailTo: target.moveMailTo,
+		confirmedCount: target.confirmedCount,
 	});
 	return deletable;
 };

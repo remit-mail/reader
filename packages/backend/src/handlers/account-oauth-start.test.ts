@@ -11,15 +11,17 @@ import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { after, before, describe, it } from "node:test";
 import { SecretsManagerClient } from "@aws-sdk/client-secrets-manager";
+import { AccountService } from "@remit/domain-enums";
 import { withTelemetry } from "@remit/logger-lambda/node";
+import type { ProviderList } from "@remit/mail-oauth-service";
+import { microsoftProvider } from "@remit/provider-microsoft";
 import type {
 	APIGatewayProxyEvent,
 	APIGatewayProxyResult,
 	Context,
 } from "aws-lambda";
 import { lambdaHandler } from "../api-fixture.js";
-import type { MsOAuthConfig } from "../config/msoauth.js";
-import { msOAuthCredentialsFromSecret } from "../config/msoauth-secrets-manager.js";
+import { providersFromEnv } from "../config/providers-from-env.js";
 import { testApiConfig } from "../config/test-config.js";
 import type { RemitClient } from "../service/data-client.js";
 import { captureStdout, restoreStdout } from "../stdout-capture-fixture.js";
@@ -30,12 +32,10 @@ const START_PATH = "/accounts/oauth/microsoft/start";
 const SECRET_ARN =
 	"arn:aws:secretsmanager:eu-west-1:000000000000:secret:msoauth-AbCdEf";
 
-const FROM_SECRET: MsOAuthConfig = {
-	mode: "Enabled",
-	redirectUri: `${WEB_ORIGIN}/accounts/oauth/microsoft/callback`,
-	overrides: {},
-	credentials: msOAuthCredentialsFromSecret(SECRET_ARN),
-};
+const FROM_SECRET = providersFromEnv({
+	MSOAUTH_SECRET_ARN: SECRET_ARN,
+	MSOAUTH_REDIRECT_URI: `${WEB_ORIGIN}/accounts/oauth/microsoft/callback`,
+});
 
 const originalSend = SecretsManagerClient.prototype.send;
 let secretString: string | undefined;
@@ -59,13 +59,14 @@ const headerOf = (
 };
 
 const startRequest = (
-	msOAuth: MsOAuthConfig,
+	providers: ProviderList,
 	awsRequestId: string,
+	body: object = { email: "matthijs@example.com" },
 ): Promise<APIGatewayProxyResult> =>
 	withTelemetry(
 		lambdaHandler(
 			async () => client,
-			testApiConfig({ corsAllowedOrigins: [WEB_ORIGIN], msOAuth }),
+			testApiConfig({ corsAllowedOrigins: [WEB_ORIGIN], providers }),
 		),
 	)(
 		{
@@ -73,7 +74,7 @@ const startRequest = (
 			path: START_PATH,
 			headers: {},
 			queryStringParameters: null,
-			body: JSON.stringify({ email: "matthijs@example.com" }),
+			body: JSON.stringify(body),
 			requestContext: {
 				authorizer: {
 					claims: { sub: "cognito-sub", email: "person@example.com" },
@@ -83,10 +84,10 @@ const startRequest = (
 		{ awsRequestId, functionName: "test" } as Context,
 	);
 
-const start = async (msOAuth: MsOAuthConfig): Promise<Outcome> => {
+const start = async (providers: ProviderList): Promise<Outcome> => {
 	const awsRequestId = `req-${randomUUID()}`;
 	const { result: response, logged } = await captureStdout(() =>
-		startRequest(msOAuth, awsRequestId),
+		startRequest(providers, awsRequestId),
 	);
 
 	assert.equal(
@@ -109,21 +110,13 @@ const start = async (msOAuth: MsOAuthConfig): Promise<Outcome> => {
 	return { response, log: JSON.stringify(forThisRequest), logged };
 };
 
-const NO_APP_REGISTERED =
-	"No Microsoft OAuth credentials are configured on this instance";
 const SECRET_UNREADABLE =
 	"does not hold a JSON object with a non-empty clientId and clientSecret";
 
-const assertNamesOnly = (log: string, condition: string): void => {
+const assertSaysUnreadable = (log: string): void => {
 	assert.ok(
-		log.includes(condition),
-		`the log for this request never says ${condition}: ${log}`,
-	);
-	const other =
-		condition === NO_APP_REGISTERED ? SECRET_UNREADABLE : NO_APP_REGISTERED;
-	assert.ok(
-		!log.includes(other),
-		"the log also says the other condition, so the two are indistinguishable",
+		log.includes(SECRET_UNREADABLE),
+		`the log for this request never says ${SECRET_UNREADABLE}: ${log}`,
 	);
 };
 
@@ -154,12 +147,36 @@ after(() => {
 describe("a Microsoft OAuth start on an instance with no Microsoft app", () => {
 	it("answers 501 not_configured, a refusal the wizard can show", async () => {
 		const response = await startRequest(
-			{ mode: "Disabled" },
+			providersFromEnv({}),
 			`req-${randomUUID()}`,
 		);
 
 		assert.equal(response.statusCode, 501);
 		assert.equal(JSON.parse(response.body).code, "not_configured");
+	});
+});
+
+describe("a Microsoft OAuth start for a service the operator doesn't offer", () => {
+	it("answers 400 service_not_offered", async () => {
+		const response = await startRequest(
+			async () => [
+				microsoftProvider({
+					client: {
+						clientId: "client-id",
+						clientSecret: "client-secret",
+						redirectUri: `${WEB_ORIGIN}/accounts/oauth/microsoft/callback`,
+						services: [AccountService.Calendar],
+					},
+				}),
+			],
+			`req-${randomUUID()}`,
+			{ services: [AccountService.Mail, AccountService.Calendar] },
+		);
+
+		assert.equal(response.statusCode, 400, response.body);
+		const { code, message } = JSON.parse(response.body);
+		assert.equal(code, "service_not_offered");
+		assert.match(message, /does not offer Mail through Microsoft/);
 	});
 });
 
@@ -174,7 +191,7 @@ describe("a Microsoft OAuth start that cannot load its credentials", () => {
 			const { response, log } = await start(FROM_SECRET);
 
 			assertGenericFiveHundred(response);
-			assertNamesOnly(log, SECRET_UNREADABLE);
+			assertSaysUnreadable(log);
 		});
 	}
 
@@ -185,7 +202,7 @@ describe("a Microsoft OAuth start that cannot load its credentials", () => {
 		const { response, log, logged } = await start(FROM_SECRET);
 
 		assertGenericFiveHundred(response);
-		assertNamesOnly(log, SECRET_UNREADABLE);
+		assertSaysUnreadable(log);
 		assert.equal(
 			logged.includes(secretMaterial),
 			false,

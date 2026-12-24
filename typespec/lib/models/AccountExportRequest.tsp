@@ -1,9 +1,11 @@
+import "@kattebak/typespec-rust-emitter";
 import "typespec-electrodb-emitter";
 import "@typespec/http";
 
 import "../enums/AccountExportState.tsp";
 import "../scalars/string.tsp";
 
+using Kattebak.Rust;
 using TypeSpec.Http;
 
 namespace RemitImap;
@@ -45,15 +47,18 @@ model AccountExportRequest {
   @doc("Epoch millis when the request was created")
   @visibility(Lifecycle.Read)
   @createdAt
+  @unixTime("milliseconds")
   createdAt: int64;
 
   @doc("Epoch millis when the request was last updated")
   @visibility(Lifecycle.Read)
   @updatedAt
+  @unixTime("milliseconds")
   updatedAt: int64;
 
   @doc("Epoch millis after which the stored archive is reclaimed by its lifecycle policy")
   @visibility(Lifecycle.Read)
+  @unixTime("milliseconds")
   expiresAt?: int64;
 
   @doc("S3 object key of the ZIP archive; present only when state is Ready. The download URL is signed on demand at read time and never stored.")

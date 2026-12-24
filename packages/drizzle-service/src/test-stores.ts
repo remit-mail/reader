@@ -1,6 +1,7 @@
 import { NODE_SQLITE_LIMITS } from "./bound-parameters.js";
 import { type SqliteStores, syncStores } from "./databases.js";
 import {
+	calendarChangeTable,
 	calendarEventIndexTable,
 	calendarObjectTable,
 	calendarTable,
@@ -24,12 +25,13 @@ export const openSqliteTestStores: OpenTestStores = async () => {
 	};
 };
 
-/** The three calendar tables alone on one in-memory node:sqlite handle. */
+/** The tables a calendar commit writes, alone on one in-memory node:sqlite handle. */
 export const openCalendarSqliteTestStores: OpenTestStores = async () => {
 	const { db, immediate, close } = await createSqliteTestDb({
 		calendars: calendarTable,
 		calendarObjects: calendarObjectTable,
 		calendarEventIndexes: calendarEventIndexTable,
+		calendarChanges: calendarChangeTable,
 	});
 	return {
 		stores: syncStores(sharedDatabases({ db, immediate }), NODE_SQLITE_LIMITS),

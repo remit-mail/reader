@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { once } from "node:events";
 import { it } from "node:test";
 import { MailParser } from "mailparser";
+import { parseMail } from "./body-parse.js";
 import { MailSource, textToHtml } from "./mail-source.js";
 
 it("makes the same HTML of a long text as mailparser makes of the whole", () => {
@@ -43,4 +44,23 @@ it("reads the text of a part in place of mailparser", async () => {
 
 	assert.deepEqual(readByMailparser, [""]);
 	assert.equal(source.parser.tree.textContent, "one\ntwo");
+});
+
+it("keeps the addresses above a message forwarded inside a mail", async () => {
+	const { html } = await parseMail(
+		Buffer.from(
+			[
+				"From: dana@example.com",
+				"Content-Type: message/rfc822",
+				"Content-Disposition: inline",
+				"",
+				"From: Carol <carol@example.com>",
+				"Content-Type: text/html",
+				"",
+				"<p>Lunch?</p>",
+			].join("\r\n"),
+		),
+	);
+
+	assert.match(String(html), /mailto:carol@example\.com/);
 });
