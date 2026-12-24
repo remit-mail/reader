@@ -314,13 +314,7 @@ const decide = async (
 		return isNew ? send("") : ask("You had changed it here.");
 	}
 	if (baseIcalData === "") {
-		// It has the event that is new here, so only an equal one is this one.
-		const differs = await changedAtProvider(
-			{ before: icalData, theirs: part.icalData },
-			timezone,
-		);
-		if (differs.ok && differs.value.length === 0) return settle();
-		return ask(isUnknown ? lost : `This event also changed at ${name}.`);
+		return ask(isUnknown ? lost : `This event is already at ${name}.`);
 	}
 	const compared = await compareEventVersions(
 		{ before: baseIcalData, mine: icalData, theirs: part.icalData },

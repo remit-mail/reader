@@ -56,8 +56,8 @@ let w: World;
 let google: RunningFakeGoogle;
 let calendar: CalendarCollectionItem;
 let accessToken: string;
-/** Around each write that leaves for the stand-in. */
-let beforeWrite: (write: RemoteWrite) => Promise<unknown>;
+/** Around each write that leaves for the stand-in. An answer keeps it from leaving. */
+let beforeWrite: (write: RemoteWrite) => Promise<RemoteWriteResult | undefined>;
 let afterWrite: (result: RemoteWriteResult) => Promise<unknown>;
 /** Before each commit of a job, with what it is about to write. */
 let beforeCommit: (writes: readonly CalendarWrite[]) => Promise<unknown>;
@@ -68,7 +68,7 @@ before(async () => {
 });
 after(() => store.close());
 
-const nothing = async (): Promise<void> => {};
+const nothing = async (): Promise<undefined> => undefined;
 
 const provider = (): ListedProvider => {
 	const listed = googleProvider({
@@ -78,8 +78,8 @@ const provider = (): ListedProvider => {
 	assert.ok(calendar);
 	const { write } = calendar;
 	calendar.write = async (token, request) => {
-		await beforeWrite(request);
-		const result = await write(token, request);
+		const result =
+			(await beforeWrite(request)) ?? (await write(token, request));
 		await afterWrite(result);
 		return result;
 	};
@@ -169,6 +169,13 @@ const read = (): Promise<void> =>
 		accountConfigId: w.account.accountConfigId,
 		calendarId: calendar.calendarId,
 	});
+
+const turn = (subscriptionEnabled: boolean) =>
+	w.client.calendarCollection.update(
+		w.account.accountConfigId,
+		calendar.calendarId,
+		{ subscriptionEnabled },
+	);
 
 const queuedOf = (type: string) =>
 	w.queue.sent.filter(({ body }) => body.type === type);
@@ -630,6 +637,21 @@ describe("an answer that gets lost", () => {
 		assert.deepEqual(await mails(), []);
 	});
 
+	it("asks too when only the repeat of it is known not to have landed", async () => {
+		const id = await arrived();
+		await update(id, { summary: "Retro" });
+		await google.failNext({ method: "PATCH", with: "LoseRequest" });
+		await assert.rejects(send());
+		beforeWrite = async () => {
+			beforeWrite = nothing;
+			await google.changeEvent(HOME, id, { location: "Room 2" });
+		};
+		await send(2);
+
+		await assertAsked(id, CalendarChangeState.Conflict, /answer got lost/);
+		assert.deepEqual(await writes(), ["PATCH LoseRequest", "PATCH 412"]);
+	});
+
 	it("goes on with a newer edit once the older one is settled", async () => {
 		const id = await arrived({ attendees: [{ email: GUEST }] });
 		await update(id, { summary: "Retro" });
@@ -688,6 +710,32 @@ describe("something that happens in the middle of a job", () => {
 		await send();
 
 		assert.deepEqual(await writes(), []);
+	});
+
+	it("sends nothing once the calendar is turned off", async () => {
+		const id = await arrived();
+		await update(id, { summary: "Retro" });
+		beforeCommit = async () => {
+			beforeCommit = nothing;
+			await turn(false);
+		};
+		await send();
+
+		assert.deepEqual(await writes(), []);
+		assert.equal((await openChange(id)).state, "Pending");
+	});
+
+	it("doesn't repeat a write that Google keeps turning down", async () => {
+		const id = await arrived();
+		await update(id, { summary: "Retro" });
+		let count = 0;
+		beforeWrite = async () => {
+			count += 1;
+			return { kind: "Stale" };
+		};
+
+		await assert.rejects(send(), /doesn't show what it answered/);
+		assert.equal(count, 1);
 	});
 
 	it("sends an edit that comes while the one before it is under way", async () => {
@@ -751,12 +799,6 @@ describe("something that happens in the middle of a job", () => {
 	it("stores nothing more once the calendar is turned off", async () => {
 		const id = await arrived();
 		await update(id, { summary: "Retro" });
-		const turn = (subscriptionEnabled: boolean) =>
-			w.client.calendarCollection.update(
-				w.account.accountConfigId,
-				calendar.calendarId,
-				{ subscriptionEnabled },
-			);
 		afterWrite = async () => {
 			afterWrite = nothing;
 			await turn(false);
@@ -789,6 +831,19 @@ describe("a change that waits for the person", () => {
 		assert.equal((await inRemit(id))?.summary, "Theirs");
 		assert.match(change.icalData, /Mine/);
 		assert.match(change.baseIcalData, /Planning/);
+	});
+
+	it("doesn't keep one date of a series apart from it after asking", async () => {
+		const id = await arrived(DAILY);
+		await update(id, { summary: "Mine" }, on(DAY_2));
+		await google.changeEvent(HOME, id, { summary: "Theirs" });
+		await send();
+		await assertAsked(id, CalendarChangeState.Conflict, /also changed/);
+		await read();
+		await google.changeEvent(HOME, id, { summary: "Renamed" });
+		await read();
+
+		assert.ok((await shown()).includes("09-02T09:00 Renamed"));
 	});
 
 	it("keeps the person's version when Google deleted the event", async () => {
@@ -833,6 +888,15 @@ describe("a change that waits for the person", () => {
 		);
 		assert.match(change.icalData, /Mine/);
 		assert.equal((await inRemit(id))?.summary, "Planning");
+	});
+
+	it("cuts a long reason to what fits", async () => {
+		const id = await arrived();
+		await update(id, { summary: "Mine" });
+		beforeWrite = async () => ({ kind: "Refused", reason: "x".repeat(600) });
+		await send();
+
+		assert.equal((await openChange(id)).reason.length, 512);
 	});
 
 	it("doesn't hold a refusal of the older edit against the newer one", async () => {
@@ -942,6 +1006,21 @@ describe("a change that waits for the person", () => {
 			assert.deepEqual(await shown(), ["09-01T09:00 Lunch"]);
 		});
 
+		it("keeps a new event in view that the person deleted meanwhile", async () => {
+			const id = await create();
+			await google.failNext({ method: "POST", with: "LoseRequest" });
+			await assert.rejects(send());
+			await remove(id);
+			await isAway();
+			await sendUntilGivenUp();
+
+			assert.deepEqual(await shown(), ["09-01T09:00 Lunch"]);
+			await sendAgain(id);
+			await assertDone(id);
+			assert.deepEqual(await shown(), []);
+			assert.deepEqual(await mails(), []);
+		});
+
 		it("brings a deleted series back, with its own dates after a read", async () => {
 			const id = await arrived({
 				...DAILY,
@@ -1022,15 +1101,7 @@ describe("a change that waits for a sign-in or a calendar", () => {
 				};
 			},
 		],
-		[
-			"the calendar is off",
-			() =>
-				w.client.calendarCollection.update(
-					w.account.accountConfigId,
-					calendar.calendarId,
-					{ subscriptionEnabled: false },
-				),
-		],
+		["the calendar is off", () => turn(false)],
 		[
 			"the account doesn't sync its calendar",
 			() =>
