@@ -164,9 +164,9 @@ const syncCalendarList = async (
 /** Queues every pending change of a calendar again, because its job can be lost. */
 const queuePendingChanges = async (
 	event: SyncCalendarEvent,
-	{ client, queues }: ProcessContext,
+	{ client, queues, log }: ProcessContext,
 ): Promise<void> => {
-	const push = pushCalendarChange(queues.messageManagement);
+	const push = pushCalendarChange(queues.messageManagement, log);
 	for (const change of await openChangesOf(client, event)) {
 		if (change.calendarId !== event.calendarId) continue;
 		if (change.state === CalendarChangeState.Pending) await push(change);

@@ -83,9 +83,9 @@ const besideWaiting = (
 ): { parts: readonly EventPart[]; writes: CalendarWrite[] } => {
 	const { recurrenceId, icalData, baseIcalData } = change;
 	const isIts = ({ at }: RemotePart) => at.recurrenceId === recurrenceId;
-	const last = parts.findLast(
-		(part) => isIts(part) || part.at.recurrenceId === "",
-	);
+	const last = parts
+		.filter((part) => isIts(part) || part.at.recurrenceId === "")
+		.at(-1);
 	if (last?.state === "Cancelled") {
 		if (change.kind === CalendarChangeKind.Delete) {
 			const { accountConfigId, calendarObjectId } = change;
@@ -174,6 +174,7 @@ export const readConnectedCalendar = async (
 		size += added;
 	};
 
+	/** The reason never quotes the event: the log holds nothing a person wrote. */
 	const report = (eventId: string, reason: string): void => {
 		unreadable.add(eventId);
 		log.warn(
@@ -219,7 +220,7 @@ export const readConnectedCalendar = async (
 				icalData,
 			});
 			if (!prepared.ok) {
-				report(resourceName, prepared.error.message);
+				report(resourceName, prepared.error.code);
 				return { ok: false };
 			}
 			etag = prepared.value.object.etag;
@@ -292,7 +293,7 @@ export const readConnectedCalendar = async (
 			timezone,
 		);
 		if (!merged.ok) {
-			report(eventId, merged.error.message);
+			report(eventId, merged.error.code);
 			event.dates = null;
 			return;
 		}
@@ -352,7 +353,7 @@ export const readConnectedCalendar = async (
 			if (!dates || isLeftAlone || etag !== object.etag) continue;
 			const kept = await keepEventDates(object.icalData, dates, timezone);
 			if (kept.ok) await put(resourceName, object, null, kept.value);
-			else report(resourceName, kept.error.message);
+			else report(resourceName, kept.error.code);
 		}
 	};
 

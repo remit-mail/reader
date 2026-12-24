@@ -71,6 +71,7 @@ import {
 	CalendarComponentSet,
 	RecurrenceScope,
 } from "@remit/domain-enums";
+import { logger } from "@remit/logger";
 import type { CreateDraftInput } from "@remit/mailbox-service";
 import {
 	type PushCalendarChange,
@@ -1113,7 +1114,7 @@ const writeDepsOf = (
 	calendarEventDepsOf(
 		calendarDepsOf(ctx.client),
 		(input, part) => ctx.client.outboxQueue.createAndSendScheduled(input, part),
-		pushCalendarChange(ctx.client.queues.messageManagement),
+		pushCalendarChange(ctx.client.queues.messageManagement, logger),
 	);
 
 export const CalendarEventOperations: Record<
