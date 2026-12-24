@@ -228,3 +228,10 @@ model MessageTextConflict is MessagePlacementConflict;
   `code: "attachment_not_copied"` — the storage stopped answering while the file was copied. The draft is as it was, and the same request can succeed. `details` carries `filename`.
   """)
 model CopyOutboxAttachmentConflict is MessagePlacementConflict;
+
+@doc("""
+  The same flat 409 body. `code` is `conflict` when the draft can't be changed now, and one more code tells a change of From apart.
+  
+  `code: "attachment_not_copied"` — the storage stopped answering while a file of the draft was copied for the new From. The draft is as it was, and the same request can succeed. `details` carries `filename`.
+  """)
+model UpdateOutboxMessageConflict is ConflictError;

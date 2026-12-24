@@ -424,7 +424,14 @@ describe("copying a file of a mail to a draft", () => {
 		storage.storeOutboxAttachment = async () => {
 			throw new Error("storage is gone");
 		};
-		await assert.rejects(() => copy(service), /storage is gone/);
+		const unread = new Readable({ read() {} });
+		const files = [Readable.from([file]), unread];
+		await assert.rejects(
+			copy(service, async () => files.shift() ?? assert.fail("a third read")),
+			/storage is gone/,
+		);
+		await new Promise(setImmediate);
+		assert.ok(unread.destroyed);
 		assert.deepEqual(await rows(), []);
 		storage.storeOutboxAttachment = storeOutboxAttachment;
 

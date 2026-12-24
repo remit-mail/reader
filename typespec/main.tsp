@@ -1948,7 +1948,7 @@ namespace RemitApi {
       ifMatch?: string,
     ):
       | OutboxMessageResponse
-      | ConflictError
+      | UpdateOutboxMessageConflict
       | PreconditionFailedError
       | NotFoundError
       | ForbiddenError

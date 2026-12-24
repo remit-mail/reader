@@ -18,8 +18,8 @@ export const STORAGE_SILENCE_LIMIT_MS = 20_000;
  * Runs work on storage for as long as bytes move, however long that takes, and
  * ends it when none did for `STORAGE_SILENCE_LIMIT_MS`. Each piece that goes
  * through a stream given to `watched` counts, and it goes through only once what
- * reads it has taken the one before. The streams are closed when the work ends
- * this way, so a store that waits for the rest stores nothing.
+ * reads it has taken the one before. The streams are closed whichever way the
+ * work ends, so a store that waits for the rest stores nothing.
  */
 export const whileBytesMove = async <T>(
 	filename: string,
@@ -48,7 +48,8 @@ export const whileBytesMove = async <T>(
 				() => {},
 			),
 		);
-	return Promise.race([work(watched), silence]).finally(() =>
-		clearTimeout(timer),
-	);
+	return Promise.race([work(watched), silence]).finally(() => {
+		clearTimeout(timer);
+		stop();
+	});
 };
