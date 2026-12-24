@@ -1,5 +1,6 @@
 import type { AccountItem } from "@remit/data-ports";
 import type { Logger } from "@remit/logger";
+import { sideBySide } from "@remit/mailbox-service";
 import {
 	type CascadeEntity,
 	type CascadeServices,
@@ -73,34 +74,38 @@ const deletePurgedMail = async (
 	const { capabilities, services } = deps;
 	await readRemovedAccount(accountId, deps);
 
-	const entities: CascadeEntity[] = [];
-	for (const { threadMessageId, messageId } of items) {
-		if (threadMessageId !== undefined) {
-			entities.push({
-				entityType: "ThreadMessage",
-				key: { accountConfigId, threadMessageId },
-			});
-		}
-		try {
-			const messageData = await services.messageService.describe(messageId);
-			entities.push({
-				entityType: "Message",
-				key: { accountConfigId, messageId },
-			});
-			collectMessageChildEntities(entities, messageData);
-		} catch (error) {
-			if ((error as { name?: string })?.name === "NotFoundError") {
-				log.info(
-					{ accountConfigId, accountId, messageId },
-					"Message subtree already gone — deleting manifest row only",
-				);
-				continue;
+	const subtrees = await sideBySide(
+		items,
+		async ({ threadMessageId, messageId }) => {
+			const entities: CascadeEntity[] = [];
+			if (threadMessageId !== undefined) {
+				entities.push({
+					entityType: "ThreadMessage",
+					key: { accountConfigId, threadMessageId },
+				});
 			}
-			throw error;
-		}
-	}
+			try {
+				const messageData = await services.messageService.describe(messageId);
+				entities.push({
+					entityType: "Message",
+					key: { accountConfigId, messageId },
+				});
+				collectMessageChildEntities(entities, messageData);
+			} catch (error) {
+				if ((error as { name?: string })?.name === "NotFoundError") {
+					log.info(
+						{ accountConfigId, accountId, messageId },
+						"Message subtree already gone — deleting manifest row only",
+					);
+					return entities;
+				}
+				throw error;
+			}
+			return entities;
+		},
+	);
 
-	await capabilities.cascadeDelete(entities, log);
+	await capabilities.cascadeDelete(subtrees.flat(), log);
 	log.info(
 		{ accountConfigId, accountId, count: items.length },
 		"Per-account purge subtree batch deleted",

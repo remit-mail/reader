@@ -13,6 +13,7 @@ import {
 	placementVerdictRecord,
 } from "./heuristics/classifyPlacement.js";
 import type { PlacementMoveService } from "./placement-move.js";
+import { sideBySide } from "./side-by-side.js";
 
 const NEVER_SPAM_BACKAPPLY_LIMIT = 500;
 
@@ -23,7 +24,7 @@ export interface NeverSpamBackApplyDeps {
 		IMailboxSpecialUseRepository,
 		"findJunkMailbox" | "findInboxMailbox"
 	>;
-	messageService: Pick<IMessageRepository, "listSenderJunk" | "update">;
+	messageService: Pick<IMessageRepository, "listSenderJunk">;
 	placementMoveService: Pick<PlacementMoveService, "moveMessage">;
 	fanoutQueue: Pick<QueueProducer<AccountFanoutEvent>, "send">;
 }
@@ -59,7 +60,8 @@ const NEVER_SPAM_DECISION: PlacementDecision = {
  * move or a spam report has placed, and `moveMessage` binds to the settled row
  * still in Junk, so a user move that lands after the selection wins and the
  * message is counted as skipped. A redelivery re-selects what is still in
- * Junk.
+ * Junk, so the verdict is stored with the move. A message that fails doesn't
+ * stop the others; the delivery fails for it once they are done.
  */
 export const backApplyNeverSpam = async (
 	deps: NeverSpamBackApplyDeps,
@@ -87,44 +89,47 @@ export const backApplyNeverSpam = async (
 	const accounts = await deps.accountService.listMailSourcesByAccountConfig(
 		event.accountConfigId,
 	);
-	let batchFilled = false;
-	for (const account of accounts) {
-		const junk = await deps.mailboxSpecialUseService.findJunkMailbox(
-			account.accountId,
-		);
-		const inbox = await deps.mailboxSpecialUseService.findInboxMailbox(
-			account.accountId,
-		);
+	const mails: Array<{
+		messageId: string;
+		accountId: string;
+		junkMailboxId: string;
+		inboxMailboxId: string;
+	}> = [];
+	let limitReached = false;
+	for (const { accountId } of accounts) {
+		const junk = await deps.mailboxSpecialUseService.findJunkMailbox(accountId);
+		const inbox =
+			await deps.mailboxSpecialUseService.findInboxMailbox(accountId);
 		if (!junk || !inbox) continue;
 		const messages = await deps.messageService.listSenderJunk(
 			junk.mailboxId,
 			event.normalizedEmail,
 			NEVER_SPAM_BACKAPPLY_LIMIT,
 		);
-		const movedBefore = result.moved;
-		for (const message of messages) {
-			const outcome = await deps.placementMoveService.moveMessage(
-				event.accountConfigId,
-				message.messageId,
-				inbox.mailboxId,
-				account.accountId,
-				junk.mailboxId,
-			);
-			if (outcome !== "filed") {
-				result.skipped += 1;
-				continue;
-			}
-			await deps.messageService.update(message.messageId, verdict);
-			result.moved += 1;
-		}
-		if (
-			messages.length === NEVER_SPAM_BACKAPPLY_LIMIT &&
-			result.moved > movedBefore
-		) {
-			batchFilled = true;
+		if (messages.length === NEVER_SPAM_BACKAPPLY_LIMIT) limitReached = true;
+		for (const { messageId } of messages) {
+			mails.push({
+				messageId,
+				accountId,
+				junkMailboxId: junk.mailboxId,
+				inboxMailboxId: inbox.mailboxId,
+			});
 		}
 	}
-	if (!batchFilled) return result;
+	await sideBySide(mails, async (mail) => {
+		const outcome = await deps.placementMoveService.moveMessage(
+			event.accountConfigId,
+			mail.messageId,
+			mail.inboxMailboxId,
+			mail.accountId,
+			mail.junkMailboxId,
+			verdict,
+		);
+		if (outcome === "filed") result.moved += 1;
+		else result.skipped += 1;
+	});
+	// A next round only after one that moved something, so the rounds end.
+	if (!limitReached || result.moved === 0) return result;
 	await deps.fanoutQueue.send({ body: event });
 	return { ...result, outcome: "Continued" };
 };
