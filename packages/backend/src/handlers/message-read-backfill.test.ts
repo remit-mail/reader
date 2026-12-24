@@ -111,7 +111,7 @@ describe("describing an unstored message without its body", () => {
 		const caller = callerWith(clientWithFailingFolderLookup(opened));
 		const request = {
 			params: { messageId: MESSAGE_ID },
-			query: { body: "false" },
+			query: { body: false },
 		};
 
 		const answer = await describeMessage(

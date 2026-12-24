@@ -13,11 +13,13 @@ use std::cell::Cell;
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// How long to wait before asking whether the copy is ready, at first and at most.
 const FIRST_WAIT: Duration = Duration::from_secs(1);
 const LONGEST_WAIT: Duration = Duration::from_secs(15);
+/// A copy that isn't ready by then most likely never will be.
+const PATIENCE: Duration = Duration::from_secs(60 * 60);
 
 /// Lets `export` do all of it, next to the steps that the contract has.
 pub fn add_to_generated(command: Command) -> Command {
@@ -109,6 +111,7 @@ async fn save(
 async fn ready(session: &Session, id: &str) -> Result<AccountExportRequestResponse, Failure> {
     let client = session.client();
     let mut wait = FIRST_WAIT;
+    let end = Instant::now() + PATIENCE;
     loop {
         let export_id = id.to_owned();
         let copy = session.send(&client, &GetExport { export_id }).await?;
@@ -117,6 +120,11 @@ async fn ready(session: &Session, id: &str) -> Result<AccountExportRequestRespon
             AccountExportState::Failed => {
                 let reason = visible(&copy.error_message.unwrap_or_default());
                 return Err(format!("The server couldn't make the copy: {reason}").into());
+            }
+            _ if Instant::now() > end => {
+                let text = "The copy still isn't ready after an hour. Look again later with";
+                let id = visible(id);
+                return Err(format!("{text}: remit export --id {id}").into());
             }
             _ => tokio::time::sleep(wait).await,
         }

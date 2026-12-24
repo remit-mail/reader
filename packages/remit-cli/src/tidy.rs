@@ -1,7 +1,6 @@
 //! Moving mail, taking it back, and erasing it for good. A person points at mail as in `read`,
 //! and every move is written down before it goes out, so that `undo` can put it back.
 
-use crate::api::cli::Effect;
 use crate::api::client::{
     DeleteLabel, DeleteMessages, DescribeMessage, EmptyTrash, GetLabel, GetTrash, MoveMessages,
 };
@@ -18,16 +17,19 @@ use crate::names::{Names, trash};
 use crate::{Failure, Session, numbers};
 use clap::{Arg, ArgMatches, Command};
 use serde_json::Value;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::io::{IsTerminal, Write};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 use tokio::task::JoinSet;
 
 const MAILS: &str = "The mail: numbers in the last list, also as in 2-5, links or message ids";
 const JSON: &str = "Print what the server sent, unchanged, one answer for each request";
 
-/// How long to wait for the mail server while no mail goes through.
-const PATIENCE: Duration = Duration::from_secs(120);
+/// How often to send the same mail while the mail server still works on it. The server waits a few
+/// seconds each time, so with the pauses in between this ends after about two minutes.
+const TRIES: usize = 10;
+const FIRST_PAUSE: Duration = Duration::from_secs(1);
+const LONGEST_PAUSE: Duration = Duration::from_secs(15);
 /// How many mails to look up at the same time.
 const LOOKS: usize = 8;
 
@@ -45,11 +47,10 @@ pub fn commands() -> [Command; 3] {
         Command::new("erase")
             .about("Erase mail that is in Trash for good")
             .arg(mails())
-            .arg(yes())
             .arg(flag("json", JSON))
             .after_help(
-                "It shows the mail and asks first. Mail that isn't in Trash stays: \
-                 move it there with `remit trash`.",
+                "It shows the mail and asks first, so it needs a person in a terminal. Mail that \
+                 isn't in Trash stays: move it there with `remit trash`.",
             ),
         Command::new("undo")
             .about("Put back what the last `remit move` or `remit trash` moved")
@@ -68,9 +69,10 @@ pub fn add_to_generated(command: Command) -> Command {
     let empty = Command::new("empty")
         .about("Erase everything in Trash for good")
         .arg(Arg::new("account").long("account").help(account))
-        .arg(yes())
         .arg(flag("json", "Print what the server sent, unchanged"))
-        .after_help("It says how many mails go, and asks first.");
+        .after_help(
+            "It says how many mails go and asks first, so it needs a person in a terminal.",
+        );
     let label = Arg::new("label").required(true);
     let delete = Command::new("delete")
         .about("Delete a label and the filters that use it")
@@ -99,30 +101,11 @@ fn mails() -> Arg {
     mails.required(true).help(MAILS)
 }
 
-fn yes() -> Arg {
-    let help = match only_a_person_erases() {
-        true => "Doesn't count here: only a person in a terminal can say yes to this",
-        false => "Go on without a question",
-    };
-    flag("yes", help)
-}
-
-/// Whether a script can't erase mail for good. The contract says so with `@needsPerson` on
-/// `permanent`, and without that mark `--yes` counts here too.
-fn only_a_person_erases() -> bool {
-    matches!(deletes().effect, Effect::DestroyByPerson(_))
-}
-
-/// The command of the contract that erases chosen mail.
-fn deletes() -> &'static crate::api::cli::Command {
-    let mut commands = COMMANDS.iter();
-    let own = commands.find(|own| own.name == ["messages", "delete"]);
-    own.expect("the contract erases mail")
-}
-
 /// How many mails the server takes in one request.
 fn most() -> usize {
-    let mut arguments = deletes().arguments.iter();
+    let mut commands = COMMANDS.iter();
+    let own = commands.find(|own| own.name == ["messages", "delete"]);
+    let mut arguments = own.expect("the contract erases mail").arguments.iter();
     let ids = arguments.find(|own| own.name == "message-ids");
     let limits = ids.and_then(|own| own.items);
     limits
@@ -171,7 +154,13 @@ async fn delete_label(session: &Session, matches: &ArgMatches) -> Result<(), Fai
         "This deletes the label \"{name}\" and takes it off all mail. {filters} \
          Its folders stay, with the mail in them."
     );
-    agree(&what, matches.get_flag("yes"), false)?;
+    if !matches.get_flag("yes") {
+        if !can_ask() {
+            let way = "Nothing was sent. Add --yes to go on without a question.";
+            return Err(Failure::wrong_use(format!("{what}\n{way}")));
+        }
+        ask_first(&what)?;
+    }
     let delete = DeleteLabel {
         account_id,
         label_id,
@@ -180,19 +169,8 @@ async fn delete_label(session: &Session, matches: &ArgMatches) -> Result<(), Fai
     tell(&format!("The label \"{name}\" is deleted.\n"))
 }
 
-/// Asks before something goes for good. What only a person may say yes to, needs somebody who
-/// sees the question.
-fn agree(what: &str, is_yes: bool, for_person: bool) -> Result<(), Failure> {
-    if is_yes && !for_person {
-        return Ok(());
-    }
-    if !can_ask() {
-        if for_person {
-            return Err(for_a_person());
-        }
-        let way = "Nothing was sent. Add --yes to go on without a question.";
-        return Err(Failure::wrong_use(format!("{what}\n{way}")));
-    }
+/// Asks somebody who sees the question, before something goes for good.
+fn ask_first(what: &str) -> Result<(), Failure> {
     eprint!("{what}\nGo on? [y/N] ");
     let mut answer = String::new();
     let read = std::io::stdin().read_line(&mut answer);
@@ -207,18 +185,14 @@ fn can_ask() -> bool {
     std::io::stdin().is_terminal() && std::io::stderr().is_terminal()
 }
 
-fn for_a_person() -> Failure {
-    let text = "Nothing was erased. Only a person in a terminal can say yes to erasing mail for \
-                good, so a script can't do this, and --yes doesn't change that. \
-                A script can move mail to Trash with `remit trash`.";
-    Failure::wrong_use(text.to_owned())
-}
-
 /// Stops a script before it asks the server anything.
 fn check_person() -> Result<(), Failure> {
-    match only_a_person_erases() && !can_ask() {
-        true => Err(for_a_person()),
-        false => Ok(()),
+    let text = "Nothing was erased. Only a person in a terminal can say yes to erasing mail for \
+                good, so a script can't do this. A script can move mail to Trash with \
+                `remit trash`.";
+    match can_ask() {
+        true => Ok(()),
+        false => Err(Failure::wrong_use(text.to_owned())),
     }
 }
 
@@ -281,10 +255,7 @@ enum Order {
 /// Why the server did nothing with a request, or may have done something.
 enum Stop {
     /// It still works on an earlier move of this mail, so all mail of the request stayed.
-    Busy {
-        message: String,
-        can_wait: bool,
-    },
+    Busy,
     Refused(Failure),
     Doubtful(Failure),
 }
@@ -297,11 +268,17 @@ struct Report {
     accepted: usize,
     /// Mail that the server didn't touch.
     left: Vec<String>,
+    /// Mail of which the server didn't erase some, and only gave their number.
+    partly: Vec<String>,
+    not_erased: usize,
     /// Mail that the mail server still works on.
     busy: usize,
+    /// Mail that an undo didn't move, and that can still go back.
+    unfinished: usize,
     delayed: usize,
     gone: usize,
     reasons: Vec<String>,
+    /// Nothing more is sent, and a part may have been done.
     is_doubtful: bool,
 }
 
@@ -400,7 +377,7 @@ impl Tidy<'_> {
             report.there = there.len();
             let done = report.moved.len();
             let moves = found.iter().map(|mail| mail.goes_to(to)).collect();
-            self.send(&order, moves, &mut journal, &mut report).await?;
+            self.send(&order, moves, &mut journal, &mut report).await;
             say_there(&mut report, &place);
             self.say_moved(&format!("to {place}"), &report.moved[done..], &found)?;
             if report.is_doubtful {
@@ -410,7 +387,8 @@ impl Tidy<'_> {
         if !report.moved.is_empty() || report.is_doubtful {
             eprintln!("The mail server follows shortly. `remit undo` puts back what moved.");
         }
-        self.finish(&names, report, "Try again later.").await
+        let left = self.left(&mut report).await;
+        finish(&names, report, left.unwrap_or_default(), "Try again later.")
     }
 
     fn say_moved(
@@ -423,13 +401,12 @@ impl Tidy<'_> {
             return Ok(());
         }
         let mut text = format!("Moved {} {place}\n", count(moved.len()));
-        for mail in found {
-            let mut moved = moved.iter();
-            let Some(own) = moved.find(|own| own.message_id.0 == mail.id) else {
-                continue;
-            };
-            let link = own.link.as_deref().map_or(mail.link.clone(), visible);
-            text += &format!("  {}  {link}\n", mail.subject);
+        for own in moved {
+            let mut found = found.iter();
+            let mail = found.find(|mail| mail.id == own.message_id.0);
+            let subject = mail.map_or(String::new(), |mail| format!("{}  ", mail.subject));
+            let link = visible(own.link.as_deref().unwrap_or(&own.message_id.0));
+            text += &format!("  {subject}{link}\n");
         }
         tell(&text)
     }
@@ -452,19 +429,19 @@ impl Tidy<'_> {
         if going.is_empty() {
             let text = "Nothing was erased, because only mail in Trash can be.";
             report.reasons.push(text.to_owned());
-            return self.finish(&names, report, "").await;
+            let left = self.left(&mut report).await;
+            return finish(&names, report, left.unwrap_or_default(), "");
         }
         let list: String = going.iter().map(|mail| mail.line.as_str()).collect();
         let places = orders.iter().map(|(order, _)| names.place(&order.to().0));
         let places: Vec<_> = places.collect();
         let what = erases(going.len(), &places.join(" and "));
-        let is_yes = matches.get_flag("yes");
-        agree(&format!("{list}{what}"), is_yes, only_a_person_erases())?;
+        ask_first(&format!("{list}{what}"))?;
         let mut last = Last::open()?;
         let mut journal = Journal::new(&mut last, &self.session.api);
         for (order, found) in orders {
             let moves = found.iter().map(|mail| mail.goes_to(order.to())).collect();
-            self.send(&order, moves, &mut journal, &mut report).await?;
+            self.send(&order, moves, &mut journal, &mut report).await;
             if report.is_doubtful {
                 break;
             }
@@ -472,7 +449,8 @@ impl Tidy<'_> {
         if report.accepted > 0 && !self.is_json {
             tell(&erased(report.accepted))?;
         }
-        self.finish(&names, report, "Try again later.").await
+        let left = self.left(&mut report).await;
+        finish(&names, report, left.unwrap_or_default(), "Try again later.")
     }
 
     async fn empty(&self, matches: &ArgMatches) -> Result<(), Failure> {
@@ -495,8 +473,9 @@ impl Tidy<'_> {
                 return Ok(());
             }
             let total = number(now.message_count);
-            let is_yes = matches.get_flag("yes");
-            agree(&erases(total, &place), is_yes, only_a_person_erases())?;
+            ask_first(&erases(total, &place))?;
+            // Before the mail goes, so that nothing after it can fail unsaid.
+            let mut last = Last::open()?;
             let empty = EmptyTrash {
                 account_id: account_id.clone(),
                 confirmation: Some(now.confirmation),
@@ -509,12 +488,15 @@ impl Tidy<'_> {
                 }
                 Err(error) => return Err(self.session.explain(error)),
             };
-            Last::open()?.note_erased()?;
-            if self.is_json {
-                return tell(&json_text(&text));
-            }
             let gone = number(answer.deleted_count);
-            tell(&erased(gone))?;
+            tell(&match self.is_json {
+                true => json_text(&text),
+                false => erased(gone),
+            })?;
+            last.note_erased()?;
+            if self.is_json {
+                return Ok(());
+            }
             return match total.saturating_sub(gone) {
                 0 => Ok(()),
                 left => {
@@ -558,54 +540,73 @@ impl Tidy<'_> {
         }
         let mut journal = Journal::new(&mut last, &self.session.api);
         let mut report = Report::default();
+        // The folder that each mail that didn't go back should still be in.
+        let mut from = HashMap::new();
         for group in groups {
             let order = Order::Back {
                 from: Uuid(group[0].to.clone()),
                 to: Uuid(group[0].from.clone()),
             };
-            let done = report.moved.len();
-            self.send(&order, group, &mut journal, &mut report).await?;
+            let (done, stayed) = (report.moved.len(), report.left.len());
+            self.send(&order, group, &mut journal, &mut report).await;
             let place = names.place(&order.to().0);
             say_there(&mut report, &place);
-            let moved = &report.moved[done..];
-            if !self.is_json && !moved.is_empty() {
-                let ids = moved.iter().map(|mail| mail.message_id.0.clone());
-                let (found, _) = self.look(&ids.collect::<Vec<_>>()).await?;
-                self.say_moved(&format!("back to {place}"), moved, &found)?;
+            self.say_moved(&format!("back to {place}"), &report.moved[done..], &[])?;
+            if let Order::Back { from: folder, .. } = &order {
+                let left = report.left[stayed..].iter();
+                from.extend(left.map(|id| (id.clone(), folder.clone())));
             }
             if report.is_doubtful {
                 break;
             }
         }
+        let left = self.left(&mut report).await;
+        let mut others = Vec::new();
+        // Without an answer about what stayed, all of it can still go back.
+        if let Some(left) = left {
+            let (stays, moved): (Vec<_>, Vec<_>) = left
+                .into_iter()
+                .partition(|mail| from.get(&mail.id) == Some(&mail.folder));
+            stays.iter().for_each(|mail| drop(from.remove(&mail.id)));
+            let done: Vec<_> = from.into_keys().collect();
+            last.forget(&done)?;
+            let (going, unfinished): (Vec<_>, Vec<_>) =
+                stays.into_iter().partition(|mail| mail.is_going);
+            report.unfinished = unfinished.len();
+            others.extend(going);
+            others.extend(moved);
+        }
         let later = "`remit undo` goes on with the rest.";
-        self.finish(&names, report, later).await
+        finish(&names, report, others, later)
     }
 
-    /// Sends an order for all this mail, as many mails at a time as the server takes. While the
-    /// mail server still works on a mail, the others go first.
+    /// Sends an order for all this mail, as many mails at a time as the server takes. What goes
+    /// wrong is in the report, next to what was done before that.
     async fn send(
         &self,
         order: &Order,
         moves: Vec<Move>,
         journal: &mut Journal<'_>,
         report: &mut Report,
+    ) {
+        if let Err(failure) = self.send_all(order, &moves, journal, report).await {
+            report.reasons.push(failure.text);
+            report.is_doubtful = true;
+        }
+    }
+
+    async fn send_all(
+        &self,
+        order: &Order,
+        moves: &[Move],
+        journal: &mut Journal<'_>,
+        report: &mut Report,
     ) -> Result<(), Failure> {
-        let mut rest = moves;
-        let mut waiting = Vec::new();
-        let mut patience = Instant::now() + PATIENCE;
-        let mut has_said = false;
-        while !rest.is_empty() || !waiting.is_empty() {
-            if rest.is_empty() {
-                if Instant::now() > patience {
-                    report.busy += waiting.len();
-                    break;
-                }
-                tokio::time::sleep(Duration::from_secs(1)).await;
-                rest = std::mem::take(&mut waiting);
-            }
-            let mut batch: Vec<_> = rest.drain(..most().min(rest.len())).collect();
-            journal.before(order, &batch)?;
-            match self.send_once(order, &ids(&batch)).await {
+        let mut unsent = moves.len();
+        let mut tries = TRIES;
+        for batch in moves.chunks(most()) {
+            journal.before(order, batch)?;
+            match self.send_patiently(order, &ids(batch), tries).await {
                 Ok((text, mut answer)) => {
                     let place = |mail: &BulkMessageOutcome| {
                         let mut batch = batch.iter();
@@ -613,43 +614,32 @@ impl Tidy<'_> {
                     };
                     let moved = answer.messages.iter_mut();
                     moved.for_each(|moved| moved.sort_by_key(place));
-                    patience = Instant::now() + PATIENCE;
-                    journal.after(order, &batch, &answer)?;
+                    let noted = journal.after(order, batch, &answer);
+                    count_in(order, &ids(batch), answer, report);
+                    noted?;
                     if self.is_json {
                         tell(&json_text(&text))?;
                     }
-                    self.count_in(order, &ids(&batch), answer, report).await?;
+                    tries = TRIES;
                 }
-                Err(Stop::Busy { message, can_wait }) => {
-                    journal.nothing(order, &batch)?;
-                    if can_wait && !has_said {
-                        eprintln!("The mail server still works on an earlier move. Waiting.");
-                        has_said = true;
-                    }
-                    let index = batch.iter().position(|own| own.message == message);
-                    let index =
-                        index.ok_or("The server waits for mail that isn't here.".to_owned())?;
-                    let own = batch.remove(index);
-                    match can_wait {
-                        true => waiting.push(own),
-                        false => report.busy += 1,
-                    }
-                    rest.splice(..0, batch);
+                Err(Stop::Busy) => {
+                    journal.nothing(order, batch)?;
+                    report.busy += batch.len();
+                    // The rest most likely waits for the same, so it gets one chance.
+                    tries = 1;
                 }
                 Err(Stop::Refused(failure)) => {
-                    journal.nothing(order, &batch)?;
-                    let stayed = count(batch.len() + rest.len() + waiting.len());
+                    journal.nothing(order, batch)?;
                     report.reasons.push(failure.text);
-                    report.reasons.push(format!("Not done: {stayed}"));
+                    report.reasons.push(format!("Not done: {}", count(unsent)));
                     break;
                 }
                 Err(Stop::Doubtful(failure)) => {
                     journal.doubt(order)?;
                     report.reasons.push(failure.text);
-                    report
-                        .reasons
-                        .push(format!("Not sure: {}", count(batch.len())));
-                    let unsent = rest.len() + waiting.len();
+                    let unsure = count(batch.len());
+                    report.reasons.push(format!("Not sure: {unsure}"));
+                    let unsent = unsent - batch.len();
                     if unsent > 0 {
                         report.reasons.push(format!("Not sent: {}", count(unsent)));
                     }
@@ -657,39 +647,31 @@ impl Tidy<'_> {
                     break;
                 }
             }
+            unsent -= batch.len();
         }
         Ok(())
     }
 
-    async fn count_in(
+    /// Sends the same request again while the mail server still works on mail in it.
+    async fn send_patiently(
         &self,
         order: &Order,
         ids: &[String],
-        answer: MessageBulkOperationResult,
-        report: &mut Report,
-    ) -> Result<(), Failure> {
-        report.accepted += number(answer.success_count);
-        report.delayed += answer.delayed_message_ids.map_or(0, |ids| ids.len());
-        if let Order::Erase { .. } = order {
-            if answer.failure_count > 0 {
-                // The answer only has their number.
-                let (found, gone) = self.look(ids).await?;
-                let left = found.into_iter().filter(|mail| !mail.is_going);
-                report.left.extend(left.map(|mail| mail.id));
-                report.gone += gone;
+        tries: usize,
+    ) -> Result<(String, MessageBulkOperationResult), Stop> {
+        let mut pause = FIRST_PAUSE;
+        for next in 1..tries {
+            match self.send_once(order, ids).await {
+                Err(Stop::Busy) => {}
+                answer => return answer,
             }
-            return Ok(());
+            if next == 1 {
+                eprintln!("The mail server still works on an earlier move. Waiting.");
+            }
+            tokio::time::sleep(pause).await;
+            pause = LONGEST_PAUSE.min(pause * 2);
         }
-        let messages = answer.messages.unwrap_or_default();
-        let known: HashSet<_> = messages.iter().map(|mail| &mail.message_id.0).collect();
-        let left = ids.iter().filter(|id| !known.contains(id));
-        report.left.extend(left.cloned());
-        // A mail that was there already comes from there.
-        let is_there = |mail: &BulkMessageOutcome| mail.mailbox_id == *order.to();
-        let (there, moved): (Vec<_>, Vec<_>) = messages.into_iter().partition(is_there);
-        report.there += there.len();
-        report.moved.extend(moved);
-        Ok(())
+        self.send_once(order, ids).await
     }
 
     async fn send_once(
@@ -731,12 +713,7 @@ impl Tidy<'_> {
             Error::Invalid(_) => false,
             Error::Lost { source, .. } => !source.is_connect(),
             Error::Refused { reply, .. } if code(reply) == "message_placement_unsettled" => {
-                let details = body(reply)["details"].take();
-                let detail = |name: &str| details[name].as_str().unwrap_or_default().to_owned();
-                return Stop::Busy {
-                    message: detail("messageId"),
-                    can_wait: detail("reason") != "unverified",
-                };
+                return Stop::Busy;
             }
             // Something before the server can give up on it, or say that it is too busy.
             Error::Refused { reply, .. } => {
@@ -763,36 +740,87 @@ impl Tidy<'_> {
         Ok((text, http::read::<O>(reply)?))
     }
 
-    /// Says what didn't happen. Then the command has failed, also when the rest did happen.
-    async fn finish(&self, names: &Names, report: Report, later: &str) -> Result<(), Failure> {
-        if report.delayed > 0 {
-            let delayed = count(report.delayed);
-            eprintln!("The mail server gets this later, in about an hour: {delayed}");
+    /// The mail that the server left alone, as it is now. `None` when nobody can say.
+    async fn left(&self, report: &mut Report) -> Option<Vec<Found>> {
+        let asked: Vec<_> = report.left.iter().chain(&report.partly).cloned().collect();
+        let (found, _) = match self.look(&asked).await {
+            Ok(found) => found,
+            Err(failure) => {
+                let left = count(report.left.len() + report.not_erased);
+                report.reasons.push(format!("Left alone: {left}"));
+                report.reasons.push(failure.text);
+                return None;
+            }
+        };
+        let partly: HashSet<_> = report.partly.iter().collect();
+        let (partly, mut left): (Vec<_>, Vec<_>) = found
+            .into_iter()
+            .partition(|mail| partly.contains(&mail.id));
+        let partly: Vec<_> = partly.into_iter().filter(|mail| !mail.is_going).collect();
+        report.gone += report.left.len() - left.len();
+        report.gone += report.not_erased.saturating_sub(partly.len());
+        left.extend(partly);
+        Some(left)
+    }
+}
+
+fn count_in(
+    order: &Order,
+    ids: &[String],
+    answer: MessageBulkOperationResult,
+    report: &mut Report,
+) {
+    report.accepted += number(answer.success_count);
+    report.delayed += answer.delayed_message_ids.map_or(0, |ids| ids.len());
+    if let Order::Erase { .. } = order {
+        if answer.failure_count > 0 {
+            report.not_erased += number(answer.failure_count);
+            report.partly.extend_from_slice(ids);
         }
-        let mut lines = report.reasons;
-        let (left, gone) = self.look(&report.left).await?;
-        for mail in &left {
-            let Found { subject, link, .. } = mail;
-            let place = names.place(&mail.folder.0);
-            lines.push(match mail.is_going {
-                true => format!("Is being erased already: {subject}"),
-                false => format!("Left alone: {subject}\n  {place}  {link}"),
-            });
-        }
-        let gone = report.gone + gone;
-        if gone > 0 {
-            lines.push(format!("No longer there: {}", count(gone)));
-        }
-        if report.busy > 0 {
-            let busy = count(report.busy);
-            lines.push(format!(
-                "The mail server still works on an earlier move: {busy}. {later}"
-            ));
-        }
-        match lines.is_empty() {
-            true => Ok(()),
-            false => Err(lines.join("\n").into()),
-        }
+        return;
+    }
+    let messages = answer.messages.unwrap_or_default();
+    let known: HashSet<_> = messages.iter().map(|mail| &mail.message_id.0).collect();
+    let left = ids.iter().filter(|id| !known.contains(id));
+    report.left.extend(left.cloned());
+    // A mail that was there already comes from there.
+    let is_there = |mail: &BulkMessageOutcome| mail.mailbox_id == *order.to();
+    let (there, moved): (Vec<_>, Vec<_>) = messages.into_iter().partition(is_there);
+    report.there += there.len();
+    report.moved.extend(moved);
+}
+
+/// Says what didn't happen. Then the command has failed, also when the rest did happen.
+fn finish(names: &Names, report: Report, left: Vec<Found>, later: &str) -> Result<(), Failure> {
+    if report.delayed > 0 {
+        let delayed = count(report.delayed);
+        eprintln!("The mail server gets this later, in about an hour: {delayed}");
+    }
+    let mut lines = report.reasons;
+    for mail in &left {
+        let Found { subject, link, .. } = mail;
+        let place = names.place(&mail.folder.0);
+        lines.push(match mail.is_going {
+            true => format!("Is being erased already: {subject}"),
+            false => format!("Left alone: {subject}\n  {place}  {link}"),
+        });
+    }
+    if report.gone > 0 {
+        lines.push(format!("No longer there: {}", count(report.gone)));
+    }
+    if report.unfinished > 0 {
+        let unfinished = count(report.unfinished);
+        lines.push(format!("Not moved back yet: {unfinished}. {later}"));
+    }
+    if report.busy > 0 {
+        let busy = count(report.busy);
+        lines.push(format!(
+            "The mail server still works on an earlier move: {busy}. {later}"
+        ));
+    }
+    match lines.is_empty() {
+        true => Ok(()),
+        false => Err(lines.join("\n").into()),
     }
 }
 
@@ -928,7 +956,12 @@ impl<'a> Journal<'a> {
         match order {
             Order::Erase { .. } if answer.success_count > 0 => self.last.note_erased(),
             Order::Erase { .. } => Ok(()),
-            Order::Back { .. } => self.last.forget(&ids(moves)),
+            // Mail that isn't in the answer can still go back, so it stays in the note.
+            Order::Back { .. } => {
+                let back = answer.messages.iter().flatten();
+                let back: Vec<_> = back.map(|mail| mail.message_id.0.clone()).collect();
+                self.last.forget(&back)
+            }
             Order::Move { to } | Order::Trash { to } => {
                 self.new.without(&ids(moves));
                 let moved = answer.messages.iter().flatten();
@@ -947,7 +980,7 @@ impl<'a> Journal<'a> {
 
 #[cfg(test)]
 mod tests {
-    use super::{Journal, Order, ids};
+    use super::{Journal, Order};
     use crate::api::types::{MessageBulkOperationResult, Uuid};
     use crate::last::{Last, Move};
     use serde_json::json;
@@ -1013,10 +1046,21 @@ mod tests {
         journal.nothing(&work, &moves(&["f"])).unwrap();
         assert_eq!(kept(&last), all);
 
+        // An undo that the server does only partly keeps the rest.
         last.note_erased().unwrap();
-        last.forget(&ids(&moves(&["a"]))).unwrap();
+        let back = Order::Back {
+            from: Uuid("work".to_owned()),
+            to: Uuid("inbox".to_owned()),
+        };
+        let undo = |last: &mut Last, moved: &[(&str, &str)]| {
+            let mut journal = Journal::new(last, "server");
+            let both = moves(&["a", "e"]);
+            journal.after(&back, &both, &answer(moved)).unwrap();
+        };
+        undo(&mut last, &[("a", "work")]);
+        assert_eq!(kept(&last), [pair("e", "inbox")]);
         assert!(last.change().unwrap().erased_since);
-        last.forget(&ids(&moves(&["e"]))).unwrap();
+        undo(&mut last, &[("e", "work")]);
         drop(last);
         assert!(open().change().is_none());
         std::fs::remove_dir_all(&folder).unwrap();

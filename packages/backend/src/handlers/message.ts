@@ -56,6 +56,7 @@ import type {
 	MessageOperationIds,
 	OperationHandler,
 } from "../types.js";
+import { toBoolean } from "./query-boolean.js";
 
 export {
 	GENERIC_FAILURE_REASON,
@@ -280,7 +281,7 @@ export const MessageOperations = {
 
 		// The body may land only now. The rest of the answer stays as it was read
 		// above, so only the text and the parts come from here.
-		const isBodyLeftOut = String(context.request.query?.body) === "false";
+		const isBodyLeftOut = toBoolean(context.request.query?.body) === false;
 		const withBody = isBodyLeftOut
 			? description
 			: await withFetchedBody(client, accountConfigId, accountId, description);

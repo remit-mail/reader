@@ -244,7 +244,7 @@ it("stays signed in until somebody disconnects it, and then says so", async () =
 		["erase", id],
 		["trash", "empty"],
 	]) {
-		const erased = await remit([...command, "--yes"]);
+		const erased = await remit(command);
 		assert.equal(erased.code, 2);
 		assert.match(erased.stderr, /^Nothing was erased. Only a person/);
 	}
