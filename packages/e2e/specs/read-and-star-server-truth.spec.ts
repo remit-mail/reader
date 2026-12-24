@@ -1,0 +1,139 @@
+/**
+ * Read and star, on and off, measured on the mail server.
+ *
+ * `starred.spec.ts` asks whether a star shows in the app. This asks whether it
+ * reached the server, for mail that a second mail program had already read and
+ * starred, and for a folder that refuses the change.
+ */
+import type { BrowserContext, Locator, Page, Response } from "@playwright/test";
+import { ApiClient, waitFor } from "../src/api.js";
+import { expect, test } from "../src/fixtures.js";
+import { expectSameFolders } from "../src/folders.js";
+import {
+	appendMessages,
+	serverFlagsForSubject,
+	setServerMailboxOwnerRights,
+} from "../src/imap.js";
+import { type IsolatedRun, provisionIsolatedRun } from "../src/provision.js";
+
+const STAMP = Date.now();
+const HANDLED_SUBJECT = `Read and starred elsewhere ${STAMP}`;
+const NEW_SUBJECT = `Not read yet ${STAMP}`;
+const LOCKED_FOLDER = `Look only ${STAMP}`;
+const LOCKED_SUBJECT = `Nobody may change this ${STAMP}`;
+
+/** Every right but the two that change a flag: `s` for read, `w` for the rest. */
+const RIGHTS_WITHOUT_FLAGS = "lrtipekxa";
+
+test.describe("Read and star on the mail server", () => {
+	let run: IsolatedRun;
+	let api: ApiClient;
+	let context: BrowserContext;
+	let page: Page;
+
+	test.beforeAll(async ({ browser }) => {
+		run = await provisionIsolatedRun("E2E Read And Star");
+		api = new ApiClient(run);
+		context = await browser.newContext({ storageState: run.storageState });
+		page = await context.newPage();
+	});
+
+	test.afterAll(() => context?.close());
+
+	const row = (subject: string): Locator =>
+		page.locator("[data-message-row]").filter({ hasText: subject });
+
+	const open = async (mailboxId: string, subject: string): Promise<Locator> => {
+		await page.goto(`/mail/${mailboxId}`);
+		await row(subject).click();
+		const article = page.getByRole("article");
+		await expect(article.getByRole("heading", { name: subject })).toBeVisible();
+		return article;
+	};
+
+	const flagsAnswer = (): Promise<Response> =>
+		page.waitForResponse((response) =>
+			/\/messages\/.*flags$/.test(response.url()),
+		);
+
+	const waitForServerFlags = async (
+		subject: string,
+		flags: string[],
+	): Promise<void> => {
+		await expect
+			.poll(
+				async () =>
+					(await serverFlagsForSubject(run.imapUser, "INBOX", subject))
+						.filter((flag) => flag === "\\Seen" || flag === "\\Flagged")
+						.sort(),
+				{ timeout: 30_000 },
+			)
+			.toEqual(flags);
+	};
+
+	test("mail that came in read and starred loses both, and gets both back", async () => {
+		await appendMessages(run.imapUser, [
+			{ subject: HANDLED_SUBJECT, flags: ["\\Seen", "\\Flagged"] },
+			{ subject: NEW_SUBJECT },
+		]);
+		await expectSameFolders(api, run);
+
+		const article = await open(run.inboxId, HANDLED_SUBJECT);
+		await article.getByRole("button", { name: "Remove star" }).click();
+		await expect(
+			article.getByRole("button", { name: "Add star" }),
+		).toBeVisible();
+		await waitForServerFlags(HANDLED_SUBJECT, ["\\Seen"]);
+
+		// Then back to the list: a mail that stays open is read again by itself.
+		const answered = flagsAnswer();
+		await article.getByRole("button", { name: "More actions" }).click();
+		await page.getByRole("menuitem", { name: "Mark as unread" }).click();
+		await answered;
+		await page.goto(`/mail/${run.inboxId}`);
+		await waitForServerFlags(HANDLED_SUBJECT, []);
+		await expectSameFolders(api, run);
+
+		// Opening a mail reads it.
+		await open(run.inboxId, HANDLED_SUBJECT);
+		await waitForServerFlags(HANDLED_SUBJECT, ["\\Seen"]);
+		await article.getByRole("button", { name: "Add star" }).click();
+		await waitForServerFlags(HANDLED_SUBJECT, ["\\Flagged", "\\Seen"]);
+		await waitForServerFlags(NEW_SUBJECT, []);
+		await expectSameFolders(api, run);
+	});
+
+	test("a star that the mail server refuses is not kept", async () => {
+		const { mailboxId } = await api.createSettledMailbox(
+			run.accountId,
+			LOCKED_FOLDER,
+		);
+		await appendMessages(
+			run.imapUser,
+			[{ subject: LOCKED_SUBJECT, flags: ["\\Seen"] }],
+			LOCKED_FOLDER,
+		);
+		await expectSameFolders(api, run);
+		await setServerMailboxOwnerRights(
+			run.imapUser,
+			LOCKED_FOLDER,
+			RIGHTS_WITHOUT_FLAGS,
+		);
+
+		const article = await open(mailboxId, LOCKED_SUBJECT);
+		const answered = flagsAnswer();
+		await article.getByRole("button", { name: "Add star" }).click();
+		expect(await (await answered).json()).toMatchObject({ isStarred: true });
+
+		await waitFor(
+			() => api.listThreads(mailboxId),
+			(mail) => mail.every(({ hasStars }) => !hasStars),
+			{ what: "the refused star to go back" },
+		);
+		await expectSameFolders(api, run);
+		await open(mailboxId, LOCKED_SUBJECT);
+		await expect(
+			article.getByRole("button", { name: "Add star" }),
+		).toBeVisible();
+	});
+});
