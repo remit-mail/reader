@@ -25,6 +25,12 @@ import {
 	renewOutboxAttachment,
 } from "./outbox-attachment.js";
 
+const mayHaveArrivedOf = (context: Context): "Send" | "Refuse" =>
+	(context.request.query as { mayHaveArrived?: boolean }).mayHaveArrived ===
+	false
+		? "Refuse"
+		: "Send";
+
 export const OutboxOperations = {
 	OutboxOperations_createOutboxMessage: async (
 		context: Context,
@@ -75,6 +81,7 @@ export const OutboxDetailOperations = {
 			ctx.identity.accountConfigId,
 			(context.request.params as { outboxMessageId: string }).outboxMessageId,
 			context.request.requestBody as UpdateOutboxMessageInput,
+			mayHaveArrivedOf(context),
 		),
 
 	OutboxDetailOperations_deleteOutboxMessage: async (
@@ -98,7 +105,7 @@ export const OutboxDetailOperations = {
 			ctx.config,
 			ctx.identity.accountConfigId,
 			(context.request.params as { outboxMessageId: string }).outboxMessageId,
-			"Send",
+			mayHaveArrivedOf(context),
 			(context.request.query as { withoutOriginal?: boolean }).withoutOriginal,
 		),
 

@@ -232,6 +232,7 @@ model CreateOutboxMessageInput {
 
   @doc("Whether to send immediately or save as draft")
   @harmlessWhen(false)
+  @needsPerson
   sendImmediately?: boolean = false;
 }
 
@@ -270,7 +271,7 @@ model UpdateOutboxMessageInput {
   @doc("Subject line. Left out it stays as it is; an empty one makes it empty.")
   subject?: string;
 
-  @doc("Plain text body")
+  @doc("Plain text body. When the message has an `htmlBody` too, that is what most recipients see: change both, or make `htmlBody` empty to send plain text.")
   textBody?: string;
 
   @doc("HTML body")

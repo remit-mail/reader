@@ -94,6 +94,23 @@ const incompleteOf = (
 	);
 };
 
+/**
+ * Fills in what the contract has a token say when the request leaves it out. The
+ * API lets an older app leave out whether a mail that may have arrived goes again.
+ */
+const addTokenDefaults = (
+	operation: ReturnType<typeof api.matchOperation>,
+	query: URLSearchParams,
+): void => {
+	for (const parameter of operation?.parameters ?? []) {
+		const marks: Record<string, unknown> = { ...parameter };
+		const name = String(marks.name);
+		if ("x-remit-token-default" in marks && !query.has(name)) {
+			query.set(name, String(marks["x-remit-token-default"]));
+		}
+	}
+};
+
 export const createApiDoor = ({
 	origin,
 	verifier,
@@ -125,6 +142,7 @@ export const createApiDoor = ({
 			headers: {},
 		});
 		if (!operation) return refusal(404, "not_found", "Not found");
+		addTokenDefaults(operation, url.searchParams);
 		return (
 			refusalOf(operation, principal.scopes) ??
 			incompleteOf(operation, url.searchParams) ??

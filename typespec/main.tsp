@@ -1780,7 +1780,7 @@ namespace RemitApi {
     @doc("List the drafts of all accounts, and the mail that is waiting, sent or failed.")
     @extension("x-amazon-apigateway-integration", APIGatewayIntegration)
     @extension("x-remit-scope", "mail:read")
-    @commandName("outbox list")
+    @commandName("drafts list")
     @commandColumns("outboxMessageId", "status", "toAddresses", "subject")
     @get
     op listOutboxMessages(
@@ -1795,7 +1795,7 @@ namespace RemitApi {
     @doc("Get one draft, or one mail that is waiting, sent or failed.")
     @extension("x-amazon-apigateway-integration", APIGatewayIntegration)
     @extension("x-remit-scope", "mail:read")
-    @commandName("outbox get")
+    @commandName("drafts get")
     @get
     op getOutboxMessage(@path outboxMessageId: UUID):
       | OutboxMessageResponse
@@ -1811,8 +1811,14 @@ namespace RemitApi {
     op updateOutboxMessage(
       @path outboxMessageId: UUID,
       @body input: UpdateOutboxMessageInput,
+
+      @doc("Change a mail that may already have arrived, which is one with the status `unfiled`. It becomes a draft again, so a send can deliver it twice. Without this a program with a token gets 409 for such a mail. The app can leave it out, because it shows the reason beside the button.")
+      @extension("x-remit-token-default", false)
+      @query(#{ explode: true })
+      mayHaveArrived?: boolean,
     ):
       | OutboxMessageResponse
+      | ConflictError
       | NotFoundError
       | ForbiddenError
       | UnauthorizedError;
@@ -1832,7 +1838,7 @@ namespace RemitApi {
     @doc("Send a draft, or try a failed one again. A draft on an account whose syncedServices leave out Mail is refused with 400 `mail_sync_off`, and one with a `missingOriginalId` with 400 `forward_original_missing` unless `withoutOriginal` is true. A refused draft stays a draft.")
     @extension("x-amazon-apigateway-integration", APIGatewayIntegration)
     @extension("x-remit-scope", "mail:send")
-    @commandName("outbox send")
+    @commandName("drafts send")
     @toolEffect(ToolEffect.Destroy)
     @post
     @route("/send")
@@ -1842,9 +1848,15 @@ namespace RemitApi {
       @doc("Send a forward although nothing of its original is in it. Default: false")
       @query(#{ explode: true })
       withoutOriginal?: boolean,
+
+      @doc("Send a mail again that may already have arrived, which is one with the status `unfiled`. Without this a program with a token gets 409 for such a mail. The app can leave it out, because it shows the reason beside the button.")
+      @extension("x-remit-token-default", false)
+      @query(#{ explode: true })
+      mayHaveArrived?: boolean,
     ):
       | OutboxMessageResponse
       | ValidationError
+      | ConflictError
       | NotFoundError
       | ForbiddenError
       | UnauthorizedError;
