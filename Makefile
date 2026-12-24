@@ -2,7 +2,7 @@ all: build/remit-openapi3/openapi.json build/remit-openapi3/request-validators.m
 
 build/remit-openapi3/openapi.json: $(shell find typespec/ -type f)
 	npx tsp compile ./typespec
-	echo '{"name":"@remit/api-openapi-spec","version":"0.0.0","description":"Remit API OpenAPI 3 document, generated from TypeSpec, and its precompiled request validators.","exports":{".":"./openapi.json","./openapi.json":"./openapi.json","./request-validators":{"types":"./request-validators.d.mts","default":"./request-validators.mjs"}},"files":["openapi.json","request-validators.mjs","request-validators.d.mts"]}' > build/remit-openapi3/package.json
+	echo '{"name":"@remit/api-openapi-spec","version":"0.0.0","description":"Remit API OpenAPI 3 document, generated from TypeSpec, its precompiled request validators, and the MCP tools of its operations.","exports":{".":"./openapi.json","./openapi.json":"./openapi.json","./request-validators":{"types":"./request-validators.d.mts","default":"./request-validators.mjs"},"./mcp-tools":{"types":"./mcp-tools/index.d.ts","default":"./mcp-tools/index.js"}},"files":["openapi.json","mcp-tools/index.js","mcp-tools/index.d.ts","mcp-tools/package.json","request-validators.mjs","request-validators.d.mts"]}' > build/remit-openapi3/package.json
 
 build/remit-openapi3/request-validators.mjs: build/remit-openapi3/openapi.json npm-scripts/generate-request-validators.mjs
 	node npm-scripts/generate-request-validators.mjs build/remit-openapi3
