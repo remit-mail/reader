@@ -110,6 +110,28 @@ describe("sendMail", () => {
 		assert.equal(result.success, true);
 	});
 
+	it("hands over the message as the server gets it", async () => {
+		const smtp = await spawn();
+		const heard: Buffer[] = [];
+
+		await sendMail(
+			configFor(smtp.port),
+			{
+				...testMessage,
+				// Long enough to leave in pieces.
+				text: ".One\ntwo\r\nthree\n".repeat(20_000),
+			},
+			(piece) => heard.push(piece),
+		);
+
+		const taken = smtp.received
+			.join("")
+			.replace(/\r\n\.\r\n$/, "\r\n")
+			.replace(/^\.\./gm, ".");
+		assert.ok(heard.length > 1);
+		assert.ok(Buffer.concat(heard).equals(Buffer.from(taken)));
+	});
+
 	it("uses XOAUTH2 for access-token credentials", async () => {
 		const server = await spawn();
 		const result = await sendMail(
