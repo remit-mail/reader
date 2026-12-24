@@ -36,7 +36,10 @@ import {
 } from "@remit/mailbox-service";
 import { PASSWORD_NEEDED_TO_SEND } from "@remit/mailbox-service/account-credentials";
 import { outsideClassificationName } from "@remit/mailbox-service/classifier";
-import { MICROSOFT_SERVICE_SCOPES } from "@remit/provider-microsoft";
+import {
+	MICROSOFT_SERVICE_SCOPES,
+	microsoftProvider,
+} from "@remit/provider-microsoft";
 import {
 	createSecretsService,
 	deserializeEncryptedPayload,
@@ -45,7 +48,6 @@ import {
 import type { StorageService } from "@remit/storage-service";
 import type { APIGatewayProxyResult } from "aws-lambda";
 import type { Context } from "openapi-backend";
-import type { ApiConfig } from "../config/api-config.js";
 import { testApiConfig } from "../config/test-config.js";
 import { handleError } from "../error.js";
 import { formatResponse } from "../response.js";
@@ -57,6 +59,15 @@ import { AccountDetailOperations, AccountOperations } from "./account.js";
 import { configOperations } from "./config.js";
 
 const ConfigOperations = configOperations(exportIdentity);
+
+const ASKS = {
+	provider: {
+		key: "asks",
+		name: "Asks",
+		outsideClassificationNeedsConsent: true,
+		signIn: { servicesGranted: () => [AccountService.Mail] },
+	},
+} as unknown as ListedProvider;
 
 let client: RemitClient;
 
@@ -70,11 +81,9 @@ const updateAccount =
 const deleteAccount =
 	AccountDetailOperations.AccountDetailOperations_deleteAccount;
 
-const caller = (
-	config: Partial<ApiConfig> = {},
-): HandlerContext<QueueName> => ({
+const caller = (): HandlerContext<QueueName> => ({
 	client,
-	config: testApiConfig(config),
+	config: testApiConfig(),
 	identity: {
 		kind: "user",
 		accountConfigId: ACCOUNT_CONFIG_ID,
@@ -176,6 +185,7 @@ beforeEach(async () => {
 		configImport: repos.configImport,
 		secrets,
 		getClassificationDefault: async () => ({ state: "None" }),
+		providers: async () => [microsoftProvider({}), ASKS],
 		queues: { accountFanout: fanout, sync: syncs.fifo },
 		outboxQueue: new OutboxQueueService({
 			outboxMessageService: repos.outboxMessage,
@@ -694,16 +704,6 @@ describe("PATCH /accounts/{accountId} with mail servers", () => {
 
 describe("PATCH /accounts/{accountId} with the answer about the classification service", () => {
 	const SERVICE = "https://classify.example";
-	const providers = async () => [
-		{
-			provider: {
-				key: "asks",
-				name: "Asks",
-				outsideClassificationNeedsConsent: true,
-				signIn: { servicesGranted: () => [AccountService.Mail] },
-			},
-		} as unknown as ListedProvider,
-	];
 	const seed = async (authType: AccountItem["authType"]) => {
 		const { accountId } = await seedAccount(authType);
 		return (await accounts.update(accountId, { provider: "asks" })).accountId;
@@ -721,9 +721,7 @@ describe("PATCH /accounts/{accountId} with the answer about the classification s
 		}
 	};
 	const patch = (accountId: string, body: Record<string, unknown>) =>
-		respond(() =>
-			updateAccount(context({ accountId }, body), caller({ providers })),
-		);
+		respond(() => updateAccount(context({ accountId }, body), caller()));
 	const stored = async (accountId: string) =>
 		(
 			await client.accountSetting.get(

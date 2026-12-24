@@ -280,7 +280,7 @@ export interface RemitClientSharedDeps {
 	queues: RemitClientQueues;
 	classificationDefault: ClassificationDefaultStore;
 	spamPipeline: SpamPipeline;
-	/** The same list the API signs people in with. */
+	/** Every provider this host knows. The gate for outside services reads it here. */
 	providers: ProviderList;
 }
 

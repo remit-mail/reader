@@ -469,7 +469,6 @@ const outsideClassificationAnswer = async (
 	client: RemitClient<never>,
 	existing: AccountItem,
 	input: UpdateAccountInput,
-	providers: ProviderList,
 ): Promise<UpsertAccountSettingInput | undefined> => {
 	const {
 		outsideClassification: answer,
@@ -481,7 +480,7 @@ const outsideClassificationAnswer = async (
 			"outsideClassification and outsideClassificationBaseUrl go together. Nothing was saved.",
 		);
 	}
-	const provider = await signInProvider(providers, existing);
+	const provider = await signInProvider(client.providers, existing);
 	const isAsked =
 		provider &&
 		outsideClassificationOf(existing, provider, [], baseUrl) !==
@@ -529,9 +528,8 @@ export const updateAccountFor = async (
 	accountConfigId: string,
 	accountId: string,
 	input: UpdateAccountInput,
-	providers: ProviderList,
 ): Promise<AccountResponse> => {
-	const { account, accountSetting, mailbox, secrets } = client;
+	const { account, accountSetting, mailbox, providers, secrets } = client;
 
 	const existing = await account.get(accountId);
 	unwrap(ownedAccount(existing, accountConfigId, "act"));
@@ -561,12 +559,7 @@ export const updateAccountFor = async (
 		}),
 	};
 
-	const answer = await outsideClassificationAnswer(
-		client,
-		existing,
-		input,
-		providers,
-	);
+	const answer = await outsideClassificationAnswer(client, existing, input);
 	if (answer) await accountSetting.upsert(answer);
 
 	// Display name and the mute flag live in per-account AccountSetting rows
