@@ -82,7 +82,7 @@ export interface IMailboxRepository {
 	deleteMany(accountId: string, mailboxIds: string[]): Promise<void>;
 	/**
 	 * Remove a folder along with the mail it holds (D8): the messages through
-	 * `deleteMessageSubtree`, so the nine per-message child tables go; then the
+	 * `deleteMessageSubtree`, so the ten per-message child tables go; then the
 	 * mailbox's own child rows; then, last, the mailbox row itself.
 	 *
 	 * "Its own child rows" includes a `message_placement_move` marker naming this

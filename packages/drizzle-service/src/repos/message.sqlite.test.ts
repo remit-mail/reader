@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { after, before, describe, test } from "node:test";
+import type { CreateMessageInput } from "@remit/data-ports";
 import { NODE_SQLITE_LIMITS } from "../bound-parameters.js";
 import type { Db } from "../db.js";
 import {
@@ -12,6 +13,7 @@ import type { SqliteHandle } from "../sqlite.js";
 import { createSqliteRepositories } from "../sqlite-repositories.js";
 import { createSqliteTestDb } from "../test-db-sqlite.js";
 import { sharedDatabases } from "../test-sqlite.js";
+import type { MessagePlacementMoveRepo } from "./i4-message-placement-move.js";
 import type { DrizzleMessageRepository } from "./message.js";
 import { messageObjectsInMemory } from "./message-objects.js";
 
@@ -26,6 +28,7 @@ describe("DrizzleMessageRepository (sqlite)", () => {
 	let immediate: SqliteHandle["immediate"];
 	let close: () => Promise<void>;
 	let repo: DrizzleMessageRepository;
+	let markers: MessagePlacementMoveRepo;
 
 	const MESSAGE_ID = "00000000-0000-0000-2222-000000000001";
 	const MAILBOX_ID = "00000000-0000-0000-2222-000000000002";
@@ -49,11 +52,11 @@ describe("DrizzleMessageRepository (sqlite)", () => {
 
 	before(async () => {
 		({ db, immediate, close } = await createSqliteTestDb(SCHEMA));
-		repo = createSqliteRepositories(
+		({ message: repo, placementMove: markers } = createSqliteRepositories(
 			sharedDatabases({ db, immediate }),
 			NODE_SQLITE_LIMITS,
 			messageObjectsInMemory(),
-		).message;
+		));
 	});
 
 	after(async () => {
@@ -284,6 +287,70 @@ describe("DrizzleMessageRepository (sqlite)", () => {
 
 			assert.equal(deleted, true);
 			await assert.rejects(() => repo.get(GONE_ID));
+		});
+	});
+
+	describe("the marker of a move", () => {
+		const DESTINATION_ID = "00000000-0000-0000-2222-00000000000d";
+
+		const seedMarked = async (
+			messageId: string,
+			input: Partial<CreateMessageInput> = {},
+		) => {
+			await repo.create({ ...BASE_INPUT, messageId, ...input });
+			await markers.put({
+				messageId,
+				accountId: "00000000-0000-0000-2222-0000000000a1",
+				accountConfigId: "00000000-0000-0000-2222-0000000000a2",
+				sourceMailboxId: MAILBOX_ID,
+				destinationMailboxId: DESTINATION_ID,
+			});
+		};
+
+		test("goes with a mail that is deleted, and no other marker does", async () => {
+			const erased = "00000000-0000-0000-2222-000000000011";
+			const kept = "00000000-0000-0000-2222-000000000012";
+			await seedMarked(erased);
+			await seedMarked(kept);
+
+			await repo.deleteMany([erased]);
+
+			assert.equal(await markers.find(erased), null);
+			assert.ok(await markers.find(kept));
+		});
+
+		test("goes with the row only while the placement still matches", async () => {
+			const messageId = "00000000-0000-0000-2222-000000000013";
+			await seedMarked(messageId, { uid: 9 });
+
+			await repo.deleteIfPlacement(messageId, { uid: 8 });
+			assert.ok(await markers.find(messageId));
+
+			await repo.deleteIfPlacement(messageId, { uid: 9 });
+			assert.equal(await markers.find(messageId), null);
+		});
+
+		test("stays with a row on its way out when a sync removes its folder's gone mail", async () => {
+			const moving = "00000000-0000-0000-2222-000000000014";
+			const gone = "00000000-0000-0000-2222-000000000015";
+			await seedMarked(moving, {
+				uid: 14,
+				status: "moving",
+				mailboxId: DESTINATION_ID,
+				originalMailboxId: MAILBOX_ID,
+				originalUid: 14,
+			});
+			await seedMarked(gone, { uid: 15 });
+
+			await repo.deleteManyIfPlacement(MAILBOX_ID, [
+				{ messageId: moving, uid: 14 },
+				{ messageId: gone, uid: 15 },
+			]);
+
+			assert.equal((await repo.get(moving)).status, "moving");
+			assert.ok(await markers.find(moving));
+			await assert.rejects(() => repo.get(gone));
+			assert.equal(await markers.find(gone), null);
 		});
 	});
 
