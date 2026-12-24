@@ -1494,6 +1494,8 @@ namespace RemitApi {
     @doc("Microsoft OAuth2 callback endpoint — receives the authorization code from Microsoft and exchanges it for tokens. This endpoint is intentionally unauthenticated: the browser is redirected here by Microsoft after the user grants consent, before any Cognito session is available. CSRF is prevented by an HMAC-signed state parameter.")
     @extension("x-amazon-apigateway-integration", APIGatewayIntegration)
     @extension("x-remit-scope", "account")
+    // A provider adds query parameters of its own, such as `iss`.
+    @extension("x-remit-other-query", true)
     @notTool("Microsoft sends the browser here after signing in. Nobody calls it.")
     @useAuth(NoAuth)
     @get
@@ -1507,10 +1509,6 @@ namespace RemitApi {
 
       @query(#{ explode: true })
       error?: string,
-
-      @doc("What else the provider puts in the address, such as `error_description` or `iss`. Not used.")
-      @query(#{ explode: true })
-      others?: Record<string>,
     ): {
       @statusCode statusCode: 302;
       @header Location: string;
@@ -1558,6 +1556,8 @@ namespace RemitApi {
     @doc("Where the provider sends the browser back. It goes on to the account settings with `connected` or `oauthError` in the query. Unauthenticated on purpose: the browser arrives without a session token, and the signed `state` is what protects it.")
     @extension("x-amazon-apigateway-integration", APIGatewayIntegration)
     @extension("x-remit-scope", "account")
+    // A provider adds query parameters of its own, such as `iss`.
+    @extension("x-remit-other-query", true)
     @notTool("The provider sends the browser here after signing in. Nobody calls it.")
     @useAuth(NoAuth)
     @get
@@ -1573,10 +1573,6 @@ namespace RemitApi {
 
       @query(#{ explode: true })
       error?: string,
-
-      @doc("What else the provider puts in the address, such as `error_description` or `iss`. Not used.")
-      @query(#{ explode: true })
-      others?: Record<string>,
     ): {
       @statusCode statusCode: 302;
       @header Location: string;
