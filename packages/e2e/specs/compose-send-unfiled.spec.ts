@@ -209,13 +209,16 @@ test.describe("A send with no Sent folder to file into (#824)", () => {
 		// Whichever of those three it caught was a coin toss, and the spec's
 		// answers are only about the last one — so the reads are held until the
 		// server has settled the row, and every read the watch gets is of a state
-		// the server already committed. Registered after the draft is written and
-		// before Send: nothing but the watch reads this route in between.
+		// the server already committed. Only the watch is held: the composer reads
+		// a saved draft before it writes to it, and that comes before the send.
 		let openTheGate: (() => void) | undefined;
 		const rowHasSettled = new Promise<void>((resolve) => {
 			openTheGate = resolve;
 		});
-		await holdRoute(page, OUTBOX_DETAIL, { until: rowHasSettled });
+		await holdRoute(page, OUTBOX_DETAIL, {
+			until: rowHasSettled,
+			when: () => sentOutboxMessageId !== undefined,
+		});
 
 		await page.getByRole("button", { name: "Send", exact: true }).click();
 
