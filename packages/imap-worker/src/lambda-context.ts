@@ -22,19 +22,23 @@ export const lambdaEmitEvent = (
 ): EmitEvent =>
 	createEmitEvent({ queues, mailboxLock, metrics: lambdaMetrics });
 
-const buildContext = async (log: Logger): Promise<ProcessContext> => ({
-	client: await getClient(),
-	queues: sqsWorkerQueues(workerQueueUrlsFromEnv()),
-	pool: createConnectionPool(
-		poolOptionsFromEnv(process.env),
-		createConnectionScopeWithCredentials,
-	),
-	metrics: lambdaMetrics,
-	config: imapWorkerConfigFromEnv(process.env),
-	log,
-	oauth: createAccessTokenService(providersFromEnv(process.env)),
-	accountObjects: s3AccountObjects(() => env.S3_BUCKET_NAME),
-});
+const buildContext = async (log: Logger): Promise<ProcessContext> => {
+	const providers = providersFromEnv(process.env);
+	return {
+		client: await getClient(),
+		queues: sqsWorkerQueues(workerQueueUrlsFromEnv()),
+		pool: createConnectionPool(
+			poolOptionsFromEnv(process.env),
+			createConnectionScopeWithCredentials,
+		),
+		metrics: lambdaMetrics,
+		config: imapWorkerConfigFromEnv(process.env),
+		log,
+		oauth: createAccessTokenService(providers),
+		providers,
+		accountObjects: s3AccountObjects(() => env.S3_BUCKET_NAME),
+	};
+};
 
 let context: Promise<ProcessContext> | undefined;
 

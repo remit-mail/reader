@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { AccountAuthType } from "@remit/domain-enums";
 import {
+	linkedProviderOf,
 	shownAuthType,
 	signInFieldsFor,
 	signInProviderOf,
@@ -31,6 +32,7 @@ describe("how an account signs in", () => {
 		const account = { authType: Password, provider: "example" };
 
 		assert.equal(signInProviderOf(account), undefined);
+		assert.equal(linkedProviderOf(account), "example");
 		assert.equal(shownAuthType(account), Password);
 	});
 

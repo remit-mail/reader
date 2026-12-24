@@ -1,7 +1,10 @@
 import type { RemitClient } from "@remit/backend/client";
 import { SYNC_WARNING_SURFACE_ATTEMPTS } from "@remit/data-ports/sync-warning-state";
 import type { Logger, MailFailureKind } from "@remit/logger";
-import type { AccessTokenService } from "@remit/mail-oauth-service";
+import type {
+	AccessTokenService,
+	ProviderList,
+} from "@remit/mail-oauth-service";
 import type { ConnectionPool } from "./connection-pool.js";
 import type { WorkerQueues } from "./queues.js";
 
@@ -66,6 +69,8 @@ export interface ProcessContext {
 	readonly config: ImapWorkerConfig;
 	readonly log: Logger;
 	readonly oauth: TokenService;
+	/** Every provider this host knows, for the calendar part of each. */
+	readonly providers: ProviderList;
 	readonly accountObjects: AccountObjectStore;
 }
 

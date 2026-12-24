@@ -3,7 +3,10 @@ import type {
 	FifoQueueProducer,
 	QueueProducer,
 } from "@remit/data-ports";
-import type { PushCalendarChangeEvent } from "@remit/data-ports/calendar-events";
+import type {
+	PushCalendarChangeEvent,
+	SyncCalendarEvent,
+} from "@remit/data-ports/calendar-events";
 import type {
 	FlagPushEvent,
 	MailboxManagementEvent,
@@ -16,6 +19,7 @@ import type { SyncMailboxesEvent } from "./trigger-sync.js";
 
 export type SyncQueueEvent =
 	| SyncMailboxesEvent
+	| SyncCalendarEvent
 	| FlagPushEvent
 	| MailboxManagementEvent
 	| MessageMoveQueueEvent;

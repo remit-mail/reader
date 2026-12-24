@@ -19,6 +19,15 @@ export const signInProviderOf = ({
 };
 
 /**
+ * The key of the provider an account has a sign-in with, for its mail or only
+ * for its calendar. It stays when the provider ended that sign-in.
+ */
+export const linkedProviderOf = (
+	account: Partial<SignInFields>,
+): string | undefined =>
+	signInProviderOf(account) ?? (account.provider || undefined);
+
+/**
  * What the API and a config file call the sign-in of an account. Both know a
  * Microsoft account by its old form alone.
  */
