@@ -248,7 +248,7 @@ fn confirmation(
                 let changes = account.sign_in.map_or(0, |sign_in| sign_in.open_changes);
                 let what = format!(
                     "This takes the sign-in off {}, and its connected calendars from remit. \
-                     Changes in them that may not have reached the provider, and go for good: {changes}. \
+                     Changes that are lost, because they may not have reached the provider: {changes}. \
                      The calendars at the provider and the mail stay.",
                     visible(&account.email)
                 );
