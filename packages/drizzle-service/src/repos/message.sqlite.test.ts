@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { after, before, describe, test } from "node:test";
+import type { CreateMessageInput } from "@remit/data-ports";
 import { NODE_SQLITE_LIMITS } from "../bound-parameters.js";
 import type { Db } from "../db.js";
 import {
@@ -294,11 +295,7 @@ describe("DrizzleMessageRepository (sqlite)", () => {
 
 		const seedMarked = async (
 			messageId: string,
-			input: Partial<typeof BASE_INPUT> & {
-				status?: "active" | "moving";
-				originalMailboxId?: string;
-				originalUid?: number;
-			} = {},
+			input: Partial<CreateMessageInput> = {},
 		) => {
 			await repo.create({ ...BASE_INPUT, messageId, ...input });
 			await markers.put({
