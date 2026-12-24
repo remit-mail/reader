@@ -14,6 +14,7 @@ import { sameGoogleMailbox } from "./mailbox.js";
 import { googleCalendarReader } from "./read.js";
 import { givenScopes, googleScopes, googleServicesGranted } from "./scopes.js";
 import { classifyGoogleError } from "./token-error.js";
+import { googleCalendarReports } from "./watch.js";
 import { googleCalendarWriter } from "./write.js";
 
 const AUTHORIZATION_ENDPOINT = "https://accounts.google.com/o/oauth2/v2/auth";
@@ -125,6 +126,7 @@ export const googleProvider = ({
 			calendar: {
 				...googleCalendarReader(callCalendar),
 				...googleCalendarWriter(callCalendar),
+				...googleCalendarReports(callCalendar),
 			},
 			mailServer: {
 				imapHosts: ["imap.gmail.com", "imap.googlemail.com"],

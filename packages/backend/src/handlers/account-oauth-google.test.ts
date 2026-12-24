@@ -302,8 +302,12 @@ describe("a person who signs in with Google", () => {
 		assert.ok(team);
 		await client.calendarCollection.update(accountConfigId, team.calendarId, {
 			syncCursor: "cursor",
+			watchedUntil: Date.now(),
 		});
 		await signIn({ accountId });
+		const [asksAgain] =
+			await client.calendarCollection.listByAccountConfig(accountConfigId);
+		assert.equal(asksAgain?.watchedUntil, 0);
 		assert.deepEqual(
 			calendarJobs.sent.slice(1).map((job) => job.body.calendarId),
 			[undefined, team.calendarId],

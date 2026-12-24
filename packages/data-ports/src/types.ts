@@ -946,6 +946,7 @@ export type CreateCalendarCollectionInput = Omit<
 	| "remoteCalendarId"
 	| "syncCursor"
 	| "readOnly"
+	| "watchedUntil"
 > & {
 	color?: CalendarCollectionItem["color"];
 	componentSet?: CalendarCollectionItem["componentSet"];
@@ -967,6 +968,7 @@ export type UpdateCalendarCollectionInput = Partial<
 		| "subscriptionError"
 		| "syncCursor"
 		| "readOnly"
+		| "watchedUntil"
 	>
 >;
 

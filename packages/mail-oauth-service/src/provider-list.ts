@@ -10,9 +10,15 @@ import { RefreshTokenError } from "./types.js";
 /** The client an operator registered at a provider. */
 export interface SignInClient {
 	clientId: string;
-	/** Also signs the state of a sign-in that is under way. */
+	/**
+	 * Also signs the state of a sign-in that is under way, and what a provider
+	 * sends along when it reports a change in a calendar.
+	 */
 	clientSecret: string;
-	/** Where the provider sends the browser back. */
+	/**
+	 * Where the provider sends the browser back. The address for its reports of
+	 * changes in a calendar comes from this one.
+	 */
 	redirectUri: string;
 	/** What the operator offers through this client. */
 	services: readonly AccountServiceName[];

@@ -115,6 +115,11 @@ model CalendarCollection {
   @visibility(Lifecycle.Read)
   readOnly: boolean = false;
 
+  @doc("Until when the provider reports changes in this calendar, in Unix milliseconds. `0` when it was never asked, or has to be asked again. Never leaves the server.")
+  @visibility(Lifecycle.Read)
+  @unixTime("milliseconds", "never")
+  watchedUntil: int64 = 0;
+
   @visibility(Lifecycle.Read)
   @createdAt
   @unixTime("milliseconds")

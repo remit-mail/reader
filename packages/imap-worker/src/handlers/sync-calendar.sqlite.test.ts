@@ -1,5 +1,11 @@
 import assert from "node:assert/strict";
+import { once } from "node:events";
+import { createServer } from "node:http";
+import type { AddressInfo } from "node:net";
 import { after, before, beforeEach, describe, it } from "node:test";
+import { setTimeout } from "node:timers/promises";
+import { publicHandlers } from "@remit/backend/handlers";
+import { type ApiConfig, serveApi } from "@remit/backend/serve";
 import {
 	deleteCalendarObjectWrite,
 	prepareCalendarObject,
@@ -882,6 +888,203 @@ describe("the list of calendars", () => {
 			(await calendars()).map((one) => one.remoteCalendarId).sort(),
 			["family", TEAM].sort(),
 		);
+	});
+});
+
+describe("the reports of changes at a provider", () => {
+	const DAY_MS = 86_400_000;
+	const clientAt = (origin: string) => ({
+		clientId: "client",
+		clientSecret: "secret",
+		redirectUri: `${origin}/api/accounts/oauth/${PROVIDER}/callback`,
+		services: [AccountService.Calendar],
+	});
+
+	beforeEach(() => {
+		provider.client = clientAt("https://remit.example");
+	});
+
+	it("are asked for before a read, and again once less than three days are left", async () => {
+		const month = Date.now() + 30 * DAY_MS;
+		provider.watch = () => ({ until: month });
+		const { calendarId, accountConfigId } = calendar;
+		const leave = (left: number) =>
+			w.client.calendarCollection.update(accountConfigId, calendarId, {
+				watchedUntil: Date.now() + left,
+			});
+
+		await run(job());
+		assert.equal((await row()).watchedUntil, month);
+		await run(job());
+		await leave(3 * DAY_MS + 60_000);
+		await run(job());
+		assert.equal(provider.watches.length, 1);
+		await leave(3 * DAY_MS - 60_000);
+		await run(job());
+
+		assert.equal((await row()).watchedUntil, month);
+		assert.deepEqual(
+			provider.watches.map((asked) => [
+				asked.calendarId,
+				asked.address,
+				asked.after,
+			]),
+			[0, 3].map((after) => [
+				TEAM,
+				`https://remit.example/api/calendar-notifications/${PROVIDER}`,
+				after,
+			]),
+		);
+	});
+
+	for (const [refusal, watch] of [
+		["has none for the calendar", () => null],
+		[
+			"fails",
+			() => {
+				throw new Error("the provider is down");
+			},
+		],
+	] as const) {
+		it(`stop no read when the provider ${refusal}, and the next read asks again`, async () => {
+			provider.watch = watch;
+			provider.put("event", planning("event", "SUMMARY:Planning"));
+
+			await run(job());
+			await run(job());
+
+			assert.deepEqual(await summaries(), ["Planning"]);
+			assert.equal((await row()).subscriptionError, "");
+			assert.equal((await row()).watchedUntil, 0);
+			assert.equal(provider.watches.length, 2);
+		});
+	}
+
+	it("are not asked for by a host without https, or for a calendar that is off", async () => {
+		provider.client = clientAt("http://remit.example");
+		await run(job());
+		provider.client = clientAt("https://remit.example");
+		const { accountConfigId, calendarId } = calendar;
+		await w.client.calendarCollection.update(accountConfigId, calendarId, {
+			subscriptionEnabled: false,
+		});
+		await run(job());
+
+		assert.equal(provider.reads.length, 1);
+		assert.deepEqual(provider.watches, []);
+	});
+
+	it("start one read for each change at the stand-in for Google", async (t) => {
+		const google = await startFakeGoogle();
+		t.after(() => google.close());
+		const email = "ada@example.com";
+		const own = { account: email };
+		await google.addAccount({ email, timeZone: "Europe/Amsterdam" });
+		const accessToken = await google.accessToken(email);
+		const listed = googleProvider({
+			client: {
+				...clientAt(""),
+				redirectUri: "https://remit.example/api/accounts/oauth/google/callback",
+			},
+			overrides: { calendarApi: `${google.origin}/calendar/v3` },
+		});
+		const getAccessToken = async () => ({
+			accessToken,
+			expiresAt: 0,
+			grantedScopes: [],
+		});
+		const ctx = contextFor({ oauth: { getAccessToken } }, listed);
+		await w.client.account.update(w.account.accountId, { provider: "google" });
+		calendar = await connect({ remoteCalendarId: email });
+
+		const providers = async () => [listed];
+		const { handleFetch } = serveApi({ handlers: {}, publicHandlers });
+		const server = createServer(async (request, response) => {
+			const { status } = await handleFetch(
+				new Request(
+					`https://remit.example${request.url?.replace(/^\/api/, "")}`,
+					{
+						method: request.method,
+						headers: request.headers as Record<string, string>,
+					},
+				),
+				{
+					config: { providers, corsAllowedOrigins: [] } as unknown as ApiConfig,
+					client: async () => ({ ...w.client, providers }),
+					identity: async () => ({ kind: "anonymous" }),
+					operator: async () => false,
+					peopleDirectory: async () => null,
+				},
+				"report",
+			);
+			response.writeHead(status).end();
+		});
+		server.listen(0, "127.0.0.1");
+		await once(server, "listening");
+		t.after(() => server.close());
+		const { port } = server.address() as AddressInfo;
+		await google.routeReports(
+			"https://remit.example",
+			`http://127.0.0.1:${port}`,
+		);
+		/** What came of each report, once all have their answer. */
+		const reported = async () => {
+			for (;;) {
+				const reports = await google.reports();
+				if (reports.every(({ outcome }) => outcome !== "Sending")) {
+					return reports.map(({ state, outcome }) => [state, outcome]);
+				}
+				await setTimeout(5);
+			}
+		};
+		const add = (summary: string) =>
+			google.addEvent(own, {
+				summary,
+				start: { dateTime: DAY_1 },
+				end: { dateTime: DAY_2 },
+			});
+		const runQueued = async (count: number) => {
+			const jobs = queuedOf("SYNC_CALENDAR").splice(0);
+			assert.equal(jobs.length, count);
+			w.queue.sent.length = 0;
+			for (const { body } of jobs) {
+				await run(body as unknown as SyncCalendarEvent, ctx);
+			}
+		};
+
+		// Of two jobs at once, the slower one fails and runs again.
+		const both = await Promise.allSettled([run(job(), ctx), run(job(), ctx)]);
+		assert.ok(both.some(({ status }) => status === "fulfilled"));
+		assert.deepEqual(await reported(), [["sync", 204]]);
+		await runQueued(0);
+
+		await add("Heard");
+		assert.deepEqual((await reported()).slice(1), [["exists", 204]]);
+		await runQueued(1);
+		assert.deepEqual(await summaries(), ["Heard"]);
+
+		await google.loseNextReport();
+		await add("Lost");
+		await reported();
+		await runQueued(0);
+		await add("Next");
+		await reported();
+		await runQueued(1);
+		assert.deepEqual(await summaries(), ["Heard", "Lost", "Next"]);
+
+		await w.client.calendarCollection.update(
+			calendar.accountConfigId,
+			calendar.calendarId,
+			{ subscriptionEnabled: false },
+		);
+		await add("Off");
+		assert.deepEqual((await reported()).at(-1), ["exists", 204]);
+		await runQueued(0);
+
+		const writes = (await google.requests()).filter(
+			({ method }) => method !== "GET",
+		);
+		assert.ok(writes.every(({ path }) => path.endsWith("/events/watch")));
 	});
 });
 

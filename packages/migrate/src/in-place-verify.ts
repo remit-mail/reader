@@ -48,6 +48,7 @@ export const FILLED_COLUMNS: ReadonlyMap<string, string> = new Map([
 	["calendar.remote_calendar_id", "app 0007"],
 	["calendar.sync_cursor", "app 0007"],
 	["calendar.read_only", "app 0007"],
+	["calendar.watched_until", "app 0008"],
 	["organize_job_request.rule", "mail 0009"],
 	["message.classifier_scores", "mail 0010"],
 	["organize_job_request.source_mailbox_id", "mail 0012"],

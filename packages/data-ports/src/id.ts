@@ -84,6 +84,22 @@ export const deriveCalendarFeedTokenId = (calendarId: string): string =>
 	base36uuidv5(`calendarfeedtoken:${calendarId}`, REMIT_NAMESPACE);
 
 /**
+ * Identity of a request to a provider to report changes in a calendar. The same
+ * for a whole day of one sign-in, and a provider refuses an id that it knows. So
+ * two jobs at once, or one that stopped before it stored the answer, never make
+ * the provider report each change twice.
+ */
+export const deriveCalendarWatchId = (
+	calendarId: string,
+	refreshTokenHash: string,
+	now: number,
+): string =>
+	base36uuidv5(
+		`calendarwatch:${calendarId}:${refreshTokenHash}:${new Date(now).toISOString().slice(0, 10)}`,
+		REMIT_NAMESPACE,
+	);
+
+/**
  * Identity of a calendar resource (issue #15). Derived from its collection and
  * its resource name — the last path segment of the resource's URL — so a
  * repeated PUT of the same resource rewrites its own row instead of forking a
