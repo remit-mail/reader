@@ -1,22 +1,23 @@
 namespace RemitImap;
 
-@doc("What has become of a suggestion. `Pending` is the only state that asks a person for anything; every other value is a decision already taken, and nothing but an explicit act moves a suggestion out of `Pending`.")
+@doc("What has become of a suggestion. Only one that is `Pending` waits for your answer, and it stays so until you answer it, put it aside, or a newer message replaces it.")
 enum CalendarSuggestionState {
-  @doc("Waiting on the user. The card is offered beside the message.")
+  @doc("It waits for your answer")
   Pending: "Pending",
 
-  @doc("The user added it to a calendar. `acceptedCalendarObjectId` names the resource that was written.")
+  @doc("You added it to a calendar, and `acceptedCalendarObjectId` is the event")
   Accepted: "Accepted",
 
-  @doc("The user said no. Declined from the card, nothing was written and no reply was sent. Declined from the stored event the card wrote, the event stays in the calendar as declined and `acceptedCalendarObjectId` still names it.")
+  @doc("You said no. When you said so on the event in your calendar, the event stays there as declined, and `acceptedCalendarObjectId` is still that event.")
   Declined: "Declined",
 
-  @doc("The user has not committed. Kept distinct from `Pending` so a card that was answered tentatively is not offered again as unanswered.")
+  @doc("You said maybe, and the event is in a calendar as a maybe")
   Tentative: "Tentative",
 
-  @doc("The user waved the card away. Nothing was written, and dismissing with `muteSender` also writes a sender rule so this sender's invitations stop being offered.")
+  @doc("You put it aside without an answer, and nothing was added to a calendar")
   Dismissed: "Dismissed",
 
-  @doc("A later message carried the same UID with a higher SEQUENCE, so this revision is stale. Set by the producer, never by a person, and never on a suggestion the user already answered.")
+  // Set by the producer when a later message has the same UID and a higher SEQUENCE.
+  @doc("A newer message about the same event replaced it before you answered")
   Superseded: "Superseded",
 }

@@ -10,12 +10,12 @@ namespace RemitImap;
 
 @doc("Messages to check again for spam and category (RFC 041).")
 model RescanInput {
-  @doc("The messages to check, all in the account the path names. At most 10 per call; a backfill sends ten per call.")
+  @doc("The messages to check, all of this account, at most 10 in one call")
   @minItems(1)
   @maxItems(10)
   messageIds: UUID[];
 
-  @doc("Also apply placement, moving a message the verdict sends to Junk. Where the mail server empties Junk by itself, that message stays and only gets the label. Without it a rescan writes verdicts, scores and labels only.")
+  @doc("Also move a message that is judged to be spam to Junk. Where the mail server empties Junk by itself, that message stays and only gets the label. Without it messages are only judged and labelled, and none is moved.")
   move?: boolean = false;
 }
 
