@@ -117,6 +117,7 @@ if [ "\${1:-}" = "compose" ]; then
 fi
 case "\${1:-}" in
 info) printf 'Server Version: 27.5.1\\n' ;;
+version) printf '%s\\n' "\${FAKE_API_VERSION:-1.47}" ;;
 esac
 exit 0
 `;
@@ -248,6 +249,27 @@ describe("a deployment states its own compose project", () => {
 			`the running-stack check was scoped elsewhere:\n${run.argv}`,
 		);
 	});
+});
+
+// Compose refuses the stack on an engine below Docker API 1.44. Podman's own
+// CLI, installed as `docker`, answers with Podman's version.
+describe("the installer asks for a container engine the stack runs on", () => {
+	const install = (api) => sandbox().run(baseArgs, { FAKE_API_VERSION: api });
+
+	for (const api of ["1.41", "1.43", "4.9.3", "5.7.1"]) {
+		it(`refuses ${api} and says what is needed`, () => {
+			const run = install(api);
+			assert.notEqual(run.status, 0, run.output);
+			assert.match(run.stderr, /Docker 25 or newer, or Podman 5\.8 or newer/);
+		});
+	}
+
+	for (const api of ["1.44", "1.54", "5.8.0", "6.0.0", "unknown"]) {
+		it(`goes on with ${api}`, () => {
+			const run = install(api);
+			assert.equal(run.status, 0, run.output);
+		});
+	}
 });
 
 describe("re-running the installer over a second deployment", () => {

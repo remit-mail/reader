@@ -448,6 +448,24 @@ that they covered the whole deployment. Update the compose plugin and re-run."
 	local err
 	err="$(docker info 2>&1)" || die "the container daemon is not reachable:
 $err"
+	check_engine_version
+}
+
+# Compose sends healthcheck.start_interval only to an engine on Docker API 1.44,
+# which came with Docker 25 and Podman 5.8, and refuses the whole stack below it.
+# Podman's own CLI, installed as `docker`, answers with Podman's version instead.
+check_engine_version() {
+	local api major minor
+	api="$(docker version --format '{{.Server.APIVersion}}' 2>/dev/null || true)"
+	major="${api%%.*}"
+	minor="${api#*.}"
+	minor="${minor%%.*}"
+	case "$major:$minor" in
+	*[!0-9:]* | :* | *:) return 0 ;;
+	1:*) [ "$minor" -lt 44 ] || return 0 ;;
+	*) [ "$major" -lt 5 ] || { [ "$major" -eq 5 ] && [ "$minor" -lt 8 ]; } || return 0 ;;
+	esac
+	die "this host's container engine is too old; reader needs Docker 25 or newer, or Podman 5.8 or newer. Update it and re-run."
 }
 
 check_arch() {

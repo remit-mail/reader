@@ -2836,20 +2836,36 @@ updater_handoff_field() {
 # reads as STATE_DIR, so the marker lands where a later boot recover looks. The
 # helper mounts the docker socket because it drives compose, not a volume;
 # --entrypoint sh per reader#284; -d so it survives this container's replacement.
+# Only inside the updater: the helper image there carries a docker command, and
+# the one a shell falls back to does not.
 launch_updater_recreate() {
 	_ur_script="docker compose --project-directory '$REMIT_DIR' -f '$REMIT_DIR/$COMPOSE_FILE' --env-file '$REMIT_DIR/.env' up -d updater && : >/state/updater-handoff.done"
+	UPDATER_RECREATE_ISSUED=1
 	capped_run "$HELPER_RUN_TIMEOUT" docker run -d --rm \
 		-v "$DOCKER_SOCKET:/var/run/docker.sock" \
 		-v "$REMIT_DIR:$REMIT_DIR" \
 		-v "$STATE_MOUNT:/state" \
-		--entrypoint sh "$HELPER_IMAGE" -c "$_ur_script" >/dev/null 2>&1 || true
-	UPDATER_RECREATE_ISSUED=1
+		--entrypoint sh "$HELPER_IMAGE" -c "$_ur_script" >/dev/null
 }
 
-replace_updater() {
+# A shell is not the container being replaced, so it recreates the updater
+# itself. REMIT_UPDATE_STATE_DIR is what tells the two apart, as it does for
+# state_dir_is_record.
+recreate_updater() {
 	compose config --services 2>/dev/null | grep -qx updater || return 0
+	if [ -z "${REMIT_UPDATE_STATE_DIR:-}" ]; then
+		compose up -d updater
+		return
+	fi
 	updater_handoff_write
 	launch_updater_recreate
+}
+
+# Takes the outcome and sentence the run ended with. The verdict on the release
+# stands when only the updater stayed behind, so that is added to it.
+replace_updater() {
+	recreate_updater && return 0
+	settle "$1" "$2 The updater, which installs updates from the app, could not be replaced, so it may be on a different version from the rest. Run '$PROG restart' to replace it." "remit restart"
 }
 
 # Run at boot, after recover_run. A handoff left from a previous boot means the
@@ -2878,7 +2894,7 @@ verify_updater_handoff() {
 		printf '%s: finishing an unconfirmed updater self-replace for %s (%s).\n' "$PROG" "$_hrun" "$_htag"
 	fi
 	if compose config --services 2>/dev/null | grep -qx updater; then
-		launch_updater_recreate
+		launch_updater_recreate || true
 	fi
 	rm -f "$STATE_DIR/updater-handoff" "$STATE_DIR/updater-handoff.done"
 	fsync_path "$STATE_DIR"
@@ -2888,7 +2904,8 @@ commit_run() {
 	phase committing "Starting the rest of the services." "remit logs"
 	start_held_back
 	recheck_availability
-	terminate succeeded "This instance is now running $RUN_TARGET.$QUEUE_SETTINGS_NOTE" "remit logs backend"
+	_verdict="This instance is now running $RUN_TARGET.$QUEUE_SETTINGS_NOTE"
+	terminate succeeded "$_verdict" "remit logs backend"
 	# Housekeeping, and last of the work: the verdict is durable before a single
 	# byte is deleted. This run's snapshot and the previous release's images are
 	# retained until the next successful update; every earlier run's snapshot
@@ -2896,7 +2913,7 @@ commit_run() {
 	# container this one starts, and replace_updater recreates the container this
 	# wrapper is running in.
 	prune_snapshots "$RUN_ID"
-	replace_updater
+	replace_updater succeeded "$_verdict"
 }
 
 roll_back() {
@@ -2931,10 +2948,9 @@ roll_back() {
 	if run_gate "$RUN_MIGRATE_BEFORE"; then
 		start_held_back
 		prune_snapshots "$RUN_ID"
-		terminate rolledBack \
-			"$_why. This instance was restored to $RUN_FROM and is serving again." \
-			"remit logs backend"
-		replace_updater
+		_verdict="$_why. This instance was restored to $RUN_FROM and is serving again."
+		terminate rolledBack "$_verdict" "remit logs backend"
+		replace_updater rolledBack "$_verdict"
 		return 0
 	fi
 	terminate rollbackFailed \
