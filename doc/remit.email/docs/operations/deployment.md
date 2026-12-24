@@ -22,6 +22,8 @@ remit config              # the effective configuration, secrets redacted
 remit purge --yes         # destroy the deployment, data included
 ```
 
+Every other command, such as `remit inbox` or `remit accounts`, is for your mail. Those work the same on any computer, and [the command line](../../getting-started/command-line/) explains them.
+
 Apply an `.env` edit with `remit restart`. Compose's own `restart` reuses the old environment and still reports success. The wrapper instead runs `up -d`, recreating what changed.
 
 `remit status` answers what is running. `remit doctor` answers whether anything is wrong: it runs the same checks the alerts fire on, names the accounts behind a stalled sync, and exits 0, 1 or 2, so a cron line makes it a monitoring check as it stands.
