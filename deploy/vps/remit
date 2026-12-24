@@ -3674,15 +3674,16 @@ shows caddy running, then try again."
 # there. compose honours `export K=` and indented keys alike, so the name is
 # matched after stripping either.
 cmd_config() {
-	require_deployment
-	if [ "${1:-}" = "save" ]; then
+	case "${1:-}" in
+	save)
+		require_deployment
 		shift
 		cmd_config_save "$@"
 		return
-	fi
-	if [ $# -gt 0 ]; then
-		command_line config "$@"
-	fi
+		;;
+	?*) command_line config "$@" ;;
+	esac
+	require_deployment
 	awk '
 		/^[ \t]*#/ { next }
 		/^[ \t]*$/ { next }

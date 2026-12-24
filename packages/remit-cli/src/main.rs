@@ -62,6 +62,7 @@ This computer has to trust it once, as your browser does:
        sudo trust anchor reader-root.crt";
 
 /// Why a command stops, for a person.
+#[derive(Debug)]
 struct Failure {
     text: String,
     code: ExitCode,
@@ -73,6 +74,14 @@ impl Failure {
         Self { text, code }
     }
 }
+
+impl std::fmt::Display for Failure {
+    fn fmt(&self, to: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        to.write_str(&self.text)
+    }
+}
+
+impl std::error::Error for Failure {}
 
 impl From<String> for Failure {
     fn from(text: String) -> Self {
@@ -101,6 +110,12 @@ fn main() -> ExitCode {
     let matches = match command().try_get_matches() {
         Ok(matches) => matches,
         Err(error) => {
+            // A lookup in the middle of the arguments, which has a reason and a code of its own.
+            let source = std::error::Error::source(&error);
+            if let Some(failure) = source.and_then(|source| source.downcast_ref::<Failure>()) {
+                eprintln!("{failure}");
+                return failure.code;
+            }
             let _ = error.print();
             let typed = std::env::args_os().skip(1);
             let typed: Vec<_> = typed
@@ -201,16 +216,15 @@ fn take_addresses(command: Command) -> Command {
     command.mut_subcommands(take_addresses)
 }
 
-fn account_id(typed: &str) -> Result<Value, String> {
+/// Looks an address up while the arguments are read, because standard input can be one of them
+/// and can't be read a second time.
+fn account_id(typed: &str) -> Result<Value, Failure> {
     if !typed.contains('@') {
         return Ok(typed.into());
     }
-    let find = || {
-        let session = session()?.ok_or_else(not_signed_in)?;
-        let names = wait(names::Names::read(&session, &session.client()))?;
-        Ok(names.account(typed)?.account_id.0.clone().into())
-    };
-    find().map_err(|failure: Failure| failure.text)
+    let session = session()?.ok_or_else(not_signed_in)?;
+    let names = wait(names::Names::of_accounts(&session, &session.client()))?;
+    Ok(names.account(typed)?.account_id.0.clone().into())
 }
 
 fn settings(path: &str) -> Result<Value, String> {

@@ -278,19 +278,24 @@ it("stays signed in until somebody disconnects it, and then says so", async () =
 	assert.match(tokenless.stderr, /^REMIT_SERVER needs a token/);
 
 	// The machine of a server knows the steps. Settings in a new folder hold no sign-in.
-	const signedOut = await remit(["config", "export"], {
-		env: {
-			XDG_CONFIG_HOME: join(home, "nobody"),
-			REMIT_SIGN_IN_STEPS: "Do this first.",
-			REMIT_PASSWORD: "secret",
-		},
-	});
-	assert.equal(signedOut.code, 1);
-	assert.equal(signedOut.stdout, "");
-	assert.match(
-		signedOut.stderr,
-		/Do this first\.\nREMIT_EMAIL and REMIT_PASSWORD/,
-	);
+	for (const command of [
+		["config", "export"],
+		["sync", "start", EMAIL],
+	]) {
+		const signedOut = await remit(command, {
+			env: {
+				XDG_CONFIG_HOME: join(home, "nobody"),
+				REMIT_SIGN_IN_STEPS: "Do this first.",
+				REMIT_PASSWORD: "secret",
+			},
+		});
+		assert.equal(signedOut.code, 1);
+		assert.equal(signedOut.stdout, "");
+		assert.match(
+			signedOut.stderr,
+			/^You aren't signed in\. Do this first\.\nREMIT_EMAIL and REMIT_PASSWORD/,
+		);
+	}
 
 	// A script can't erase mail for good, with or without a yes.
 	const id = "a".repeat(25);
