@@ -74,16 +74,16 @@ const markMessageBodySyncFailed = async (
 };
 
 /**
- * Resolve every SYNC_MESSAGE_BODY failure that has exhausted the body
- * queue's redelivery budget (see `BODY_SYNC_MAX_ATTEMPTS` in
- * `sync-message-body.ts`) into exactly one of the two terminal outcomes
- * issue #1270 / epic #1281 invariant 3 require.
+ * Settle the rows that still have their UID in this folder after a
+ * SYNC_MESSAGE_BODY failure exhausted the body queue's redelivery budget (see
+ * `BODY_SYNC_MAX_ATTEMPTS` in `sync-message-body.ts`). Each ends in one of the
+ * two terminal outcomes issue #1270 / epic #1281 invariant 3 require.
  *
- * Only a row that still has its UID in this folder is resolved. A move, an
- * erase or a cursor rebuild can finish while the last fetch runs, and this
- * folder then says nothing about where the row is now. Such a row is left as it
- * is and lands in neither list. So does a row whose own move or delete still
- * waits after its mail left this folder: that mutation settles it.
+ * A move, an erase or a cursor rebuild can finish while the last fetch runs,
+ * and this folder then says nothing about where the row is now. Such a row is
+ * left as it is and lands in neither list. The same holds for a row whose own
+ * move or delete still waits after its mail left this folder: that mutation
+ * settles it.
  *
  * 1. EXPECTED — the message no longer exists on IMAP (expunged, or a
  *    UIDVALIDITY change moved it, #1272), confirmed by
@@ -138,16 +138,20 @@ export const resolveExhaustedBodySyncFailures = async (
 		const { messageId } = message;
 
 		if (await isMessageGoneFromOpenMailbox(connection, message.uid)) {
-			if (isPlacementUnsettled(message)) continue;
-
-			const reconciled = await deps.messageService.deleteIfPlacement(
-				messageId,
-				{
+			const removed =
+				!isPlacementUnsettled(message) &&
+				(await deps.messageService.deleteIfPlacement(messageId, {
 					status: message.status,
 					mailboxId: message.mailboxId,
 					uid: message.uid,
-				},
-			);
+				}));
+			if (!removed) {
+				deps.log.info(
+					{ accountId, mailboxId, messageId, uid: message.uid },
+					"Message left this folder and something else is settling its row; row kept",
+				);
+				continue;
+			}
 			deps.log.info(
 				{
 					metric: "body_sync_stale_row_reconciled",
@@ -156,11 +160,10 @@ export const resolveExhaustedBodySyncFailures = async (
 					mailboxId,
 					messageId,
 					uid: message.uid,
-					reconciled,
 				},
 				"Message no longer exists on IMAP after retry exhaustion; stale row reconciled",
 			);
-			if (reconciled) reconciledMessageIds.push(messageId);
+			reconciledMessageIds.push(messageId);
 			continue;
 		}
 

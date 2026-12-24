@@ -323,9 +323,9 @@ export const syncMessageBody = async (
 				}
 
 				// Redelivery budget exhausted: a persistent per-message failure is
-				// never a steady state (epic #1281 invariant 3). Resolve every
-				// failed id into exactly one of the two terminal outcomes instead of
-				// letting the record dead-letter with no diagnosis.
+				// never a steady state (epic #1281 invariant 3). Settle every row
+				// that still has its UID in this folder instead of letting the record
+				// dead-letter with no diagnosis.
 				const { brokenMessageIds } = await resolveExhaustedBodySyncFailures(
 					{
 						messageService,
