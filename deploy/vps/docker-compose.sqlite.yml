@@ -171,6 +171,9 @@ services:
     depends_on:
       backend:
         condition: service_healthy
+        # The gateway keeps the address it looked up. A changed .env recreates the
+        # backend, and its old address can go to another container.
+        restart: true
     # No curl/wget/node in apache/apisix's debian base — resty (OpenResty's
     # own Lua CLI, already on PATH) opens the cosocket itself and checks the
     # generated /health route's status line, so this adds nothing to the image.
@@ -224,9 +227,11 @@ services:
       - "${CADDY_HTTPS_BIND:-0.0.0.0:443}:443"
     environment:
       PUBLIC_ORIGIN: ${PUBLIC_ORIGIN:?set PUBLIC_ORIGIN in .env}
-      # The MCP connector's host (caddy/routes.caddy). Unset, it is a name nothing
-      # resolves, so with the `mcp` profile off no request is routed there.
+      # An address of its own for the MCP connector (caddy/routes.caddy). Unset,
+      # it is a name nothing resolves, and the connector answers on PUBLIC_ORIGIN
+      # while the `mcp` profile is on.
       MCP_PUBLIC_ORIGIN: ${MCP_PUBLIC_ORIGIN:-http://mcp.invalid}
+      COMPOSE_PROFILES: ${COMPOSE_PROFILES:-}
     volumes:
       - ./caddy/routes.caddy:/etc/caddy/routes.caddy:ro
       - ./caddy/${TLS_MODE:-off}.caddy:/etc/caddy/Caddyfile:ro
@@ -549,9 +554,9 @@ services:
     restart: unless-stopped
 
   # ---------------------------------------------------------------------
-  # MCP connector — off by default; `remit mcp enable <origin>` turns it on.
-  # MCP_PUBLIC_ORIGIN and MCP_AUTH_SECRET are not `:?`-guarded because compose
-  # interpolates the whole file before it filters by profile.
+  # MCP connector — on in a new install, and otherwise with `remit mcp enable`.
+  # MCP_AUTH_SECRET is not `:?`-guarded because compose interpolates the whole
+  # file before it filters by profile.
   # ---------------------------------------------------------------------
   mcp:
     image: ghcr.io/remit-mail/reader/mcp-server:${REMIT_TAG:-latest}
@@ -560,6 +565,7 @@ services:
     environment:
       <<: *app-environment
       MCP_PORT: "8080"
+      MCP_PUBLIC_ORIGIN: ${MCP_PUBLIC_ORIGIN:-${PUBLIC_ORIGIN}}
     volumes:
       - message_storage:/data/storage
       - sqlite_data:/data/sqlite

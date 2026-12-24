@@ -1,4 +1,5 @@
-export const ASSETS_PATH_PREFIX = "/assets/";
+// Under /mcp, because the app serves /assets/ on the same address.
+export const ASSETS_PATH_PREFIX = "/mcp/assets/";
 export const STYLESHEET_PATH = `${ASSETS_PATH_PREFIX}pages.css`;
 
 export interface PageAsset {

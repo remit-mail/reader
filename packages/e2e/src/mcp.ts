@@ -52,11 +52,11 @@ const compose = (...args: string[]): void => {
 };
 
 /**
- * Turn the connector on: the origin Caddy routes and the profile that starts the
- * container, both in .env, then the same `up` a restart runs. Returns what puts
- * the stack back.
+ * Turn the connector on: the profile that starts the container, and an origin
+ * when it gets one of its own, both in .env, then the same `up` a restart runs.
+ * Returns what puts the stack back.
  */
-export const enableMcpProfile = (origin: string): (() => void) => {
+export const enableMcpProfile = (origin = ""): (() => void) => {
 	const before = readFileSync(envFile, "utf8");
 	writeFileSync(
 		envFile,
@@ -170,22 +170,20 @@ export const connectAsClient = async (
 	const verifier = randomBytes(32).toString("base64url");
 	const challenge = createHash("sha256").update(verifier).digest("base64url");
 	const resource = `${origin}/mcp`;
-	const toLogin = redirectOf(
-		await fetch(
-			`${metadata.authorization_endpoint}?${new URLSearchParams({
-				response_type: "code",
-				client_id: clientId,
-				redirect_uri: callback,
-				scope,
-				state: "e2e-state",
-				code_challenge: challenge,
-				code_challenge_method: "S256",
-				resource,
-			})}`,
-			{ redirect: "manual" },
-		),
-		origin,
+	// A browser gets a redirect here, and a script the same address as JSON.
+	const authorized = await fetch(
+		`${metadata.authorization_endpoint}?${new URLSearchParams({
+			response_type: "code",
+			client_id: clientId,
+			redirect_uri: callback,
+			scope,
+			state: "e2e-state",
+			code_challenge: challenge,
+			code_challenge_method: "S256",
+			resource,
+		})}`,
 	);
+	const toLogin = new URL(((await authorized.json()) as { url: string }).url);
 
 	const form = (path: string, fields: Record<string, string>, cookie = "") =>
 		fetch(`${origin}${path}`, {
