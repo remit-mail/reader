@@ -46,4 +46,4 @@ export const expectSameFolders = (
 		expect(await listRemitFolders(api, accountId)).toEqual(
 			await listServerFolders(imapUser),
 		);
-	}).toPass({ timeout: 60_000 });
+	}).toPass({ timeout: 30_000 });
