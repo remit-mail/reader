@@ -5,6 +5,7 @@ import {
 	groupAccountOverrides,
 	groupMailboxOverrides,
 } from "./account-overrides.js";
+import { groupSignaturesByAccount } from "./account-signature.js";
 
 const setting = (
 	name: string,
@@ -52,19 +53,12 @@ describe("groupAccountOverrides", () => {
 		assert.equal(grouped.get("acc-1"), undefined);
 	});
 
-	it("ignores a leftover MailboxRole#<mailboxId> row instead of throwing", () => {
-		// Leftover rows from the #963/#964 backfill (superseded by
-		// FolderRoleAppointment, RFC 032 exclusive-folder-appointment #976) must
-		// not make GET /config throw — groupAccountOverrides only reacts to
-		// AccountDisplayName/AccountMuted bases, so this row is simply skipped.
-		const settings = [
+	it("passes over a setting that another release wrote", () => {
+		const grouped = groupAccountOverrides([
 			stringSetting("AccountDisplayName#acc-1", "Alice"),
-			stringSetting("MailboxRole#mb-legacy", "custom"),
-		];
-		assert.doesNotThrow(() => groupAccountOverrides(settings));
-		const grouped = groupAccountOverrides(settings);
-		assert.equal(grouped.get("acc-1")?.displayName, "Alice");
-		assert.equal(grouped.size, 1);
+			stringSetting("FromAnotherRelease#acc-1", "new"),
+		]);
+		assert.deepEqual([...grouped], [["acc-1", { displayName: "Alice" }]]);
 	});
 });
 
@@ -75,14 +69,24 @@ describe("groupMailboxOverrides", () => {
 		assert.equal(grouped.get("mb-1")?.displayNameOverride, "Work");
 	});
 
-	it("ignores a leftover MailboxRole#<mailboxId> row instead of throwing", () => {
-		const settings = [
-			stringSetting("MailboxDisplayName#mb-1", "Work"),
-			stringSetting("MailboxRole#mb-legacy", "custom"),
-		];
-		assert.doesNotThrow(() => groupMailboxOverrides(settings));
-		const grouped = groupMailboxOverrides(settings);
-		assert.equal(grouped.get("mb-1")?.displayNameOverride, "Work");
-		assert.equal(grouped.size, 1);
+	it("passes over a setting that another release wrote", () => {
+		const grouped = groupMailboxOverrides([
+			stringSetting("MailboxDisplayName#mb-1", "Bills"),
+			stringSetting("FromAnotherRelease#mb-1", "new"),
+		]);
+		assert.deepEqual(
+			[...grouped],
+			[["mb-1", { displayNameOverride: "Bills" }]],
+		);
+	});
+});
+
+describe("groupSignaturesByAccount", () => {
+	it("passes over a setting that another release wrote", () => {
+		const grouped = groupSignaturesByAccount([
+			stringSetting("AccountSignaturePlainText#acc-1", "Alice"),
+			stringSetting("FromAnotherRelease#acc-1", "new"),
+		]);
+		assert.deepEqual([...grouped], [["acc-1", { plainText: "Alice" }]]);
 	});
 });

@@ -41,7 +41,7 @@ enum AccountSettingName {
   @doc("The path the appointed mailbox had when the user appointed it, so a folder that later vanishes can still be named back to them (issue #887). Stored per-(account, role): the persisted name is composed as `FolderRoleAppointmentLabel#<accountId>#<role>`. String-valued. Display only — role resolution never reads it, and it is a sibling row rather than a field on the appointment so that guarantee is structural.")
   FolderRoleAppointmentLabel,
 
-  @doc("Deprecated tombstone: superseded by `FolderRoleAppointment` (RFC 032 exclusive-folder-appointment, issue #976). Retained only so `baseSettingName` recognises leftover `MailboxRole#<mailboxId>` rows written by the #963/#964 backfill instead of throwing; readers ignore this base. Do not write new rows under this name. Remove once the row-deletion migration ships.")
+  @doc("Deprecated tombstone: superseded by `FolderRoleAppointment` (RFC 032 exclusive-folder-appointment, issue #976). The #963/#964 backfill left `MailboxRole#<mailboxId>` rows, and readers ignore this base. Do not write new rows under this name. Remove once the row-deletion migration ships.")
   MailboxRole,
 
   @doc("The account calendar invitations, updates and cancellations go out from unless the event editor picks another: `UserSettings.defaultInvitationSenderAccountId`. String-valued (an accountId).")
