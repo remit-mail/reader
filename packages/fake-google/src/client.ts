@@ -9,6 +9,7 @@ const NAMES = Object.keys({
 	addCalendar: true,
 	removeCalendar: true,
 	nextSignIn: true,
+	accessToken: true,
 	endSignIn: true,
 	addEvent: true,
 	changeEvent: true,

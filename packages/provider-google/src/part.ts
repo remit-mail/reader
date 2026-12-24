@@ -6,14 +6,20 @@ import { toICalendar } from "./translate.js";
 export const WRITE_ID = "remitWriteId";
 
 /** Google's event as the part at this address. */
-export const partOf = (event: GoogleEvent, at: PartAddress): RemotePart => ({
-	at,
-	...toICalendar(event, at.calendarId, {
-		// Somebody else's date without its series is an event of its own.
-		withoutSeries:
-			at.recurrenceId === "" && event.recurringEventId !== undefined,
-	}),
-	version: event.etag ?? "",
-	writtenBy: event.extendedProperties?.private?.[WRITE_ID] ?? "",
-	original: event,
-});
+export const partOf = (event: GoogleEvent, at: PartAddress): RemotePart => {
+	// Of a cancelled event Google promises only its ids, and nothing is written to it.
+	if (!event.etag && event.status !== "cancelled") {
+		throw new Error("an event of Google's without a version");
+	}
+	return {
+		at,
+		...toICalendar(event, at.calendarId, {
+			// Somebody else's date without its series is an event of its own.
+			withoutSeries:
+				at.recurrenceId === "" && event.recurringEventId !== undefined,
+		}),
+		version: event.etag ?? "",
+		writtenBy: event.extendedProperties?.private?.[WRITE_ID] ?? "",
+		original: event,
+	};
+};
