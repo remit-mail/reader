@@ -168,7 +168,7 @@ model Account {
   @visibility(Lifecycle.Read)
   syncedServices: AccountService[];
 
-  @doc("OAuth scopes the provider confirmed on the last consent, as full scope URIs. Empty on a password account. A Microsoft account can only select a service these scopes cover; one that lacks it goes back through POST /accounts/oauth/microsoft/start carrying that service.")
+  @doc("OAuth scopes the provider confirmed on the last consent, as full scope URIs. Empty on a password account. An account that signs in with a provider can only select a service these scopes cover; one that lacks it goes back through POST /accounts/oauth/{provider}/start carrying that service.")
   @visibility(Lifecycle.Read)
   grantedScopes: string[] = #[];
 
@@ -177,7 +177,7 @@ model Account {
   @secret
   passwordHash?: string;
 
-  @doc("Encrypted OAuth refresh token (oauthMicrosoft accounts only) — same SerializedEncryptedPayload JSON format as passwordHash")
+  @doc("Encrypted OAuth refresh token (only on an account that signed in with a provider) — same SerializedEncryptedPayload JSON format as passwordHash")
   @visibility(Lifecycle.Read)
   @secret
   oauthRefreshTokenHash?: string;

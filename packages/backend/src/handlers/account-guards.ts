@@ -10,13 +10,17 @@ import {
 	smtpLoginOf,
 } from "@remit/data-ports";
 import {
+	shownAuthType,
+	signInProviderOf,
+} from "@remit/data-ports/account-sign-in";
+import {
 	AccountPasswordRequiredError,
 	BadRequestError,
 	ConflictError,
 } from "@remit/data-ports/errors";
 import { AccountAuthType, AccountService } from "@remit/domain-enums";
 import { type AccountProvider, orderServices } from "@remit/mail-oauth-service";
-import { shownConnection, signInProviderOf } from "@remit/mailbox-service";
+import { shownConnection } from "@remit/mailbox-service";
 import type { AccountOverrides } from "./account-overrides.js";
 import type { AccountSignature } from "./account-signature.js";
 
@@ -78,7 +82,7 @@ export const assertNoDuplicateMailbox = (
 export const assertNotOAuthCreate = (authType: string | undefined): void => {
 	if (authType !== undefined && authType !== AccountAuthType.Password) {
 		throw new BadRequestError(
-			"OAuth accounts must be created via the OAuth connect flow (POST /accounts/oauth/microsoft/start)",
+			"OAuth accounts must be created via the OAuth connect flow (POST /accounts/oauth/{provider}/start)",
 		);
 	}
 };
@@ -230,7 +234,7 @@ export const toAccountResponse = (
 	displayName: overrides.displayName,
 	username: account.username,
 	email: account.email,
-	authType: account.authType ?? AccountAuthType.Password,
+	authType: shownAuthType(account),
 	syncedServices: account.syncedServices,
 	grantedScopes: account.grantedScopes,
 	imapHost: account.imapHost,

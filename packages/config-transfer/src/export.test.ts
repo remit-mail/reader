@@ -571,12 +571,31 @@ test("a flag the format cannot carry is refused by address and by flag", async (
 	});
 });
 
+test("a Microsoft account exports the same from both forms of its row", async () => {
+	const fixture = fullFixture();
+	const before = await exportFixture(fixture);
+	fixture.accounts = fixture.accounts.map((account) =>
+		account.authType === AccountAuthType.OauthMicrosoft
+			? { ...account, authType: AccountAuthType.Oauth, provider: "microsoft" }
+			: account,
+	);
+
+	const { accounts } = await exportFixture(fixture);
+
+	assert.deepEqual(accounts, before.accounts);
+});
+
 test("an account whose sign-in the format can't name is refused by address", async () => {
 	const fixture = fullFixture();
 	const [account] = fixture.accounts;
 	assert.ok(account);
 	fixture.accounts = [
-		{ ...account, email: "me@example.com", authType: AccountAuthType.Oauth },
+		{
+			...account,
+			email: "me@example.com",
+			authType: AccountAuthType.Oauth,
+			provider: "example",
+		},
 	];
 
 	await assert.rejects(

@@ -155,10 +155,11 @@ export const server = http.createServer(async (req, res) => {
 		return;
 	}
 
-	// The web client asks here whether this server has an MCP connector. The app's
-	// address names none, and the page below would read as a failed check. A
-	// cached 404 would outlive the day this path names one.
-	if (req.url === "/.well-known/oauth-protected-resource/mcp") {
+	// The web client and the command line ask here whether this server has an MCP
+	// connector. Caddy sends them to it while it is on, so here it is off, and the
+	// page below would read as a failed check. A cached 404 would outlive the day
+	// it is turned on.
+	if (req.url?.startsWith("/.well-known/oauth-protected-resource")) {
 		res.writeHead(404, { "Cache-Control": "no-store" }).end("not found");
 		return;
 	}

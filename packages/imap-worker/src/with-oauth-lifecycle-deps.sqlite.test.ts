@@ -64,7 +64,9 @@ const REFUSAL =
 let repo: AccountRepo;
 let close: () => void;
 
-const account = async (): Promise<AccountItem> =>
+const account = async (
+	form: Partial<Pick<AccountItem, "authType" | "provider">> = {},
+): Promise<AccountItem> =>
 	repo.create({
 		accountConfigId: "cfg-1",
 		username: "matthijs@example.com",
@@ -77,6 +79,7 @@ const account = async (): Promise<AccountItem> =>
 		imapStartTls: false,
 		isActive: true,
 		connectionState: ConnectionState.Authenticated,
+		...form,
 	});
 
 before(() => {
@@ -94,17 +97,25 @@ after(() => {
 });
 
 describe("the reason an account card reads back", () => {
-	it("keeps the refusal the mail server gave", async () => {
-		const created = await account();
+	for (const [name, form] of [
+		["an account in Microsoft's old form", {}],
+		[
+			"an account of any provider",
+			{ authType: AccountAuthType.Oauth, provider: "example" },
+		],
+	] as const) {
+		it(`keeps the refusal the mail server gave ${name}`, async () => {
+			const created = await account(form);
 
-		await withOAuthLifecycle(deps(), created, noopLogger, async () => {
-			throw new MailConnectionError("auth", REFUSAL);
+			await withOAuthLifecycle(deps(), created, noopLogger, async () => {
+				throw new MailConnectionError("auth", REFUSAL);
+			});
+
+			const stored = await repo.get(created.accountId);
+			assert.equal(stored.connectionState, ConnectionState.ReauthRequired);
+			assert.equal(stored.lastError, REFUSAL);
 		});
-
-		const stored = await repo.get(created.accountId);
-		assert.equal(stored.connectionState, ConnectionState.ReauthRequired);
-		assert.equal(stored.lastError, REFUSAL);
-	});
+	}
 
 	it("drops a reason the account has moved on from", async () => {
 		const created = await account();
