@@ -16,6 +16,7 @@ mod oauth;
 mod outbox;
 mod store;
 mod tidy;
+mod upgrade;
 mod writing;
 
 use api::cli::Effect;
@@ -32,6 +33,12 @@ use std::io::{IsTerminal, Write};
 use std::path::Path;
 use std::process::ExitCode;
 use store::{Place, SignIn};
+
+/// The release says which day it is from. A build of your own doesn't.
+const VERSION: &str = match option_env!("REMIT_VERSION") {
+    Some(version) => version,
+    None => env!("CARGO_PKG_VERSION"),
+};
 
 const ENVIRONMENT: &str = "\
 A script can use a token of its own, which `remit login --print` prints:
@@ -102,7 +109,7 @@ fn main() -> ExitCode {
 fn command() -> Command {
     let hide = |option: Arg| option.hide(true);
     let command = Command::new("remit")
-        .version(env!("CARGO_PKG_VERSION"))
+        .version(VERSION)
         .about("Read and manage your remit mail and calendar")
         .after_help(ENVIRONMENT)
         .subcommand_required(true)
@@ -133,7 +140,7 @@ fn command() -> Command {
     export::add_to_generated(tidy::add_to_generated(command))
 }
 
-fn own_commands() -> [Command; 4] {
+fn own_commands() -> [Command; 5] {
     let flag = |name, help| {
         Arg::new(name)
             .long(name)
@@ -158,6 +165,7 @@ fn own_commands() -> [Command; 4] {
         Command::new("completion")
             .about("Print the script that lets your shell complete the commands")
             .arg(shell.value_parser(clap::value_parser!(Shell))),
+        Command::new("upgrade").about("Replace this program with the newest one"),
     ]
 }
 
@@ -181,6 +189,7 @@ fn run(matches: &ArgMatches) -> Result<(), Failure> {
         Some(("logout", _)) => logout(),
         Some(("status", arguments)) => status(arguments.get_flag("json")),
         Some(("completion", arguments)) => completion(arguments),
+        Some(("upgrade", _)) => Err(upgrade::upgrade().into()),
         Some((name, arguments)) => {
             let session = session()?.ok_or_else(not_signed_in)?;
             match name {

@@ -143,6 +143,15 @@ impl Writing {
         )
     }
 
+    /// For when the server doesn't give the draft. The text stays in the folder that this gives,
+    /// where no command goes on with it.
+    pub fn set_aside(&self, draft: &Uuid) -> Result<PathBuf, String> {
+        let aside = self.folder.with_file_name(format!("left-{draft}"));
+        let moved = std::fs::rename(&self.folder, &aside);
+        moved.map_err(|error| format!("{}: {error}", self.folder.display()))?;
+        Ok(aside)
+    }
+
     /// For when the server has the text, or there is none.
     pub fn remove(&self) -> Result<(), String> {
         let removed = std::fs::remove_dir_all(&self.folder);

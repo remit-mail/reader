@@ -382,7 +382,7 @@ pub async fn attach(
         let stop = |mut failure: Failure, half: &str| {
             let missing = attached[done..].iter();
             let missing: String = missing
-                .map(|path| format!(" --attach {}", visible(&path.to_string_lossy())))
+                .map(|path| to_paste("attach", &path.to_string_lossy()))
                 .collect();
             failure.text += &format!(
                 "\n{} isn't with the mail, so nothing was sent. The mail is kept as draft {id}. \
@@ -394,7 +394,7 @@ pub async fn attach(
         let room = room(reader, id, path).await;
         let room = room.map_err(|failure| stop(failure, ""))?;
         // The server keeps the place of a file that didn't arrive whole.
-        let half = format!(" --remove {}", visible(&room.filename.0));
+        let half = to_paste("remove", &room.filename.0);
         let filled = fill(reader, path, room).await;
         filled.map_err(|failure| stop(failure, &half))?;
     }
@@ -410,6 +410,12 @@ pub async fn attach(
         );
         failure
     })
+}
+
+/// An option in a command that a person can paste, whatever the file is called. The `=` is for
+/// a name that starts with a dash.
+fn to_paste(option: &str, file: &str) -> String {
+    format!(" --{option}='{}'", visible(file).replace('\'', r"'\''"))
 }
 
 fn size(path: &Path) -> Result<i64, String> {
@@ -460,4 +466,24 @@ async fn fill(
         outbox_attachment_id: room.outbox_attachment_id,
     };
     reader.ask(&operation).await.map(drop)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::to_paste;
+    use std::process::Command;
+
+    #[test]
+    fn a_shell_reads_the_name_of_a_file_as_it_is() {
+        for file in [
+            "Annual report.pdf",
+            "Kim's \"$HOME\" `id` \\ *.pdf",
+            "-n.pdf",
+        ] {
+            let line = format!("printf '%s|'{}", to_paste("attach", file));
+            let printed = Command::new("sh").arg("-c").arg(line).output().unwrap();
+            let printed = String::from_utf8(printed.stdout).unwrap();
+            assert_eq!(printed, format!("--attach={file}|"));
+        }
+    }
 }

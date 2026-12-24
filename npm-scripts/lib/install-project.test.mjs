@@ -363,6 +363,21 @@ describe("the wrapper a deployment is managed with", () => {
 		assert.deepEqual(box.onPath(), ["remit"]);
 	});
 
+	it("says so once when it takes the place of the command line", () => {
+		const box = sandbox();
+		const remit = join(box.bindir, "remit");
+		cpSync(BASH, remit, { dereference: true });
+		const args = ["--origin", ORIGIN, "--dir", join(box.cwd, "reader")];
+		const first = box.run(args);
+		assert.equal(first.status, 0, first.output);
+		assert.match(first.stderr, /remit was the remit command line/);
+		assert.match(first.stderr, /sh -s -- .*\/remit-mail\n/);
+		assert.match(readFileSync(remit, "utf8"), /^#!\/bin\/sh\n/);
+		const again = box.run(args);
+		assert.equal(again.status, 0, again.output);
+		assert.doesNotMatch(again.stderr, /command line/);
+	});
+
 	it("is remit-<name> for a named one, beside the default deployment's", () => {
 		const box = sandbox();
 		const first = box.run([

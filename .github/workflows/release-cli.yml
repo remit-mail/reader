@@ -1,0 +1,205 @@
+# Builds the remit command line for each kind of computer and installs it on clean machines.
+# On main it then replaces the files of the GitHub release `cli`, which people install it from.
+#
+# The files have to work before they are released, so a pull request runs everything but
+# the last two jobs.
+name: Release command line
+
+on:
+  push:
+    branches: [main]
+    paths: &paths
+      - .github/workflows/release-cli.yml
+      - npm-scripts/release-cli.sh
+      - npm-scripts/try-cli-install.sh
+      # The Rust generator is pinned in here.
+      - package.json
+      - packages/remit-cli/**
+      - typespec/**
+  pull_request:
+    paths: *paths
+
+# A release that has started finishes first, and only the newest of the others follows it.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+
+jobs:
+  generate:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: ./.github/actions/setup
+      - uses: actions/upload-artifact@v7
+        with:
+          name: rust-client
+          path: build/rust-client
+          if-no-files-found: error
+
+  # The Intel Mac also builds for Apple silicon. GitHub can be short of ARM Macs,
+  # and a release doesn't wait for one: try-cli-arm-mac.yml tries that program afterwards.
+  build:
+    needs: generate
+    strategy:
+      matrix:
+        include:
+          - runner: ubuntu-latest
+            programs: just release x86_64-unknown-linux-musl Linux-x86_64
+          - runner: ubuntu-24.04-arm
+            programs: just release aarch64-unknown-linux-musl Linux-aarch64
+          # Apple silicon refuses a program without a signature, and the linker adds one.
+          - runner: macos-15-intel
+            programs: |
+              just release x86_64-apple-darwin Darwin-x86_64
+              just release aarch64-apple-darwin Darwin-arm64
+              codesign --verify --strict --verbose dist/remit-Darwin-arm64-*
+    name: build (${{ matrix.runner }})
+    runs-on: ${{ matrix.runner }}
+    defaults:
+      run:
+        working-directory: packages/remit-cli
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          name: rust-client
+          path: build/rust-client
+      - uses: extractions/setup-just@v4
+        with:
+          just-version: 1.60.0
+      # With musl the program is one file that needs nothing of the Linux it runs on.
+      - name: Install the C compiler for musl
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update --quiet
+          sudo apt-get install --yes --quiet --no-install-recommends musl-tools
+      - name: Install the pinned Rust toolchain
+        run: rustup toolchain install
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: packages/remit-cli
+      - run: |
+          export REMIT_VERSION="$(git show --no-patch --format='%cs (%h)')"
+          ${{ matrix.programs }}
+      - uses: actions/upload-artifact@v7
+        with:
+          name: program-${{ matrix.runner }}
+          path: packages/remit-cli/dist
+          if-no-files-found: error
+
+  pack:
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: program-*
+          path: dist
+          merge-multiple: true
+      - name: Write the names of the programs in the install script
+        working-directory: dist
+        run: |
+          programs=$(echo remit-*)
+          sed "s/@PROGRAMS@/$programs/" ../packages/remit-cli/install.sh >install.sh
+          ls -l
+      - uses: actions/upload-artifact@v7
+        with:
+          name: release
+          path: dist
+          if-no-files-found: error
+
+  try:
+    needs: pack
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-latest
+            shell: /bin/bash
+          - runner: ubuntu-24.04-arm
+            shell: /bin/bash
+          - runner: macos-15-intel
+            shell: /bin/zsh
+    name: try (${{ matrix.runner }})
+    runs-on: ${{ matrix.runner }}
+    env:
+      SHELL: ${{ matrix.shell }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          name: release
+          path: dist
+      - name: Serve the release
+        run: |
+          python3 -m http.server --directory dist 8000 &
+          curl --retry 20 --retry-delay 1 --retry-connrefused -fsS -o /dev/null http://localhost:8000
+      - name: Install and upgrade
+        run: sh npm-scripts/try-cli-install.sh http://localhost:8000
+      # As root, on a Linux with nothing on it but curl.
+      - name: Install and upgrade in empty containers
+        if: runner.os == 'Linux'
+        run: |
+          try() {
+            docker run --rm --network host --volume "$PWD/npm-scripts:/try:ro" "$1" \
+              sh -euc "$2; sh /try/try-cli-install.sh http://localhost:8000"
+          }
+          try debian:stable-slim 'apt-get update -qq; apt-get install -qq curl >/dev/null'
+          try alpine 'apk add --quiet curl'
+          try fedora 'true'
+
+  publish:
+    if: github.ref == 'refs/heads/main'
+    needs: try
+    runs-on: ubuntu-latest
+    outputs:
+      released: ${{ steps.release.outputs.released }}
+    permissions:
+      actions: read
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          name: release
+          path: dist
+      # Somebody can start an older run again, and its program would take everybody back.
+      - name: Release, unless there is a newer run
+        id: release
+        run: |
+          newest=$(gh run list --workflow release-cli.yml --branch main --event push \
+            --limit 1 --json headSha --jq '.[0].headSha')
+          if [ "$newest" != "$GITHUB_SHA" ]; then
+            echo "::warning::Nothing is released: the run of $newest is newer. Start that one again if it failed."
+            exit
+          fi
+          bash npm-scripts/release-cli.sh dist
+          echo "released=true" >>"$GITHUB_OUTPUT"
+      - name: Running servers still find their own release
+        run: test "$(gh release view --json tagName --jq .tagName)" != cli
+
+  installed:
+    if: needs.publish.outputs.released == 'true'
+    needs: publish
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-latest
+            shell: /bin/bash
+          - runner: macos-15-intel
+            shell: /bin/zsh
+    name: installed (${{ matrix.runner }})
+    runs-on: ${{ matrix.runner }}
+    env:
+      SHELL: ${{ matrix.shell }}
+    steps:
+      - uses: actions/checkout@v7
+      - run: sh npm-scripts/try-cli-install.sh
