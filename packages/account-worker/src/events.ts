@@ -14,15 +14,15 @@ export type AccountDeleteFinalizeEvent = {
 	accountConfigId: string;
 };
 
-/** One message subtree to delete: its manifest row plus the Message it indexes. */
+/** One message subtree to delete: the Message, and its listing once it has one. */
 export type AccountDataPurgeSubtreeItem = {
-	threadMessageId: string;
+	threadMessageId?: string | undefined;
 	messageId: string;
 };
 
 /**
  * Destructive phase of the per-account purge. The fanout worker reads the
- * account's ThreadMessage manifest and emits a stream of these onto the
+ * account's mail in pages and emits a stream of these onto the
  * finalize queue: a series of `subtrees` batches
  * followed by exactly one `container` leftover, with no fan-in counter and no
  * self-re-enqueue. The finalize worker consumes them and already holds the
@@ -30,7 +30,7 @@ export type AccountDataPurgeSubtreeItem = {
  * that is marked as removed.
  *
  * - `subtrees`: delete each `{ threadMessageId, messageId }` subtree (the
- *   Message, its child entities, and the manifest row). Idempotent.
+ *   Message, its child entities, and the listing). Idempotent.
  * - `container`: the last message — delete the mail that is still in the
  *   account's folders, the account-keyed container rows (mailboxes, outbox,
  *   locks), the S3 prefix, the CloudFront cache, and then the account row with

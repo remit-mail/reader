@@ -303,6 +303,5 @@ export interface IThreadMessageRepository {
 			order?: "asc" | "desc";
 		},
 	): Promise<number>;
-	listAllByAccount(accountConfigId: string): Promise<ThreadMessageItem[]>;
 	deleteAllByAccount(accountConfigId: string): Promise<number>;
 }

@@ -257,7 +257,19 @@ describe("the purge of a removed mailbox, over SQLite", () => {
 		const siblingId = await mailboxWith("sibling", 2);
 		const siblingRows = await heldOf("sibling");
 		await repos.account.markRemoved("large", 1);
+		const listed = await stores.mail.db.all(
+			sql`select message_id as messageId, thread_message_id as threadMessageId
+				from thread_message where mailbox_id = ${mailboxId}`,
+		);
 		const { subtrees, container } = await jobsFor("large");
+		const items = subtrees.map((job) =>
+			job.kind === "subtrees" ? job.items : [],
+		);
+		assert.deepEqual(
+			items.map(({ length }) => length),
+			[100, 100, 50],
+		);
+		assert.deepEqual(new Set(items.flat()), new Set(listed));
 		const wholeDelete = cascadeDelete;
 		const batches: number[] = [];
 		cascadeDelete = async (entities, log) => {
@@ -276,6 +288,14 @@ describe("the purge of a removed mailbox, over SQLite", () => {
 		cascadeDelete = wholeDelete;
 		await deliver(container);
 		await nothingIsLeftOf("large", mailboxId);
+
+		queue.sent.length = 0;
+		await deliver({
+			type: "AccountDataPurge",
+			accountId: "large",
+			accountConfigId: ACCOUNT_CONFIG_ID,
+		});
+		assert.deepEqual(queue.sent, []);
 
 		// The batches can still come, on a queue that keeps no order.
 		for (const job of subtrees) await deliver(job);
@@ -377,10 +397,9 @@ describe("the purge of a removed mailbox, over SQLite", () => {
 			noopLogger,
 		);
 		await repos.account.markRemoved("ghost", 1);
-		const { subtrees } = await jobsFor("ghost");
-		assert.equal(subtrees.length, 1);
+		const { container } = await jobsFor("ghost");
 
-		for (const job of subtrees) await deliver(job);
+		await deliver(container);
 
 		assert.deepEqual(await heldOf("thread-ghost-1"), []);
 	});
