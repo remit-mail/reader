@@ -2514,18 +2514,24 @@ baseline_of() {
 	printf '%s' "$_v"
 }
 
-# Condition 1. The container id has to have changed across the recreate before
-# the exit code counts: reading whatever `compose ps -aq migrate` finds is
-# satisfied by the previous run's exited container, so a recreate that silently
-# no-ops would read an old success and pass an update whose migration never ran.
+# When the migrate container last started, and nothing when there is none.
+migrate_started_at() {
+	docker inspect -f '{{.State.StartedAt}}' "$(service_cid migrate)" 2>/dev/null || true
+}
+
+# Condition 1. The one-shot has to have started since the reading in $1 before
+# its exit code counts, or an `up` that silently no-ops passes on the previous
+# run's success. The start time and not the container id: compose starts the
+# same container again when nothing in its configuration moved, as in an update
+# to the version that already runs.
 gate_migrate() {
 	_cid=$(service_cid migrate)
 	if [ -z "$_cid" ]; then
 		GATE_REASON="the database migration never ran"
 		return 2
 	fi
-	if [ -n "$1" ] && [ "$_cid" = "$1" ]; then
-		GATE_REASON="the database migration did not run — its container was never replaced"
+	if [ "$(migrate_started_at)" = "$1" ]; then
+		GATE_REASON="the database migration did not run"
 		return 2
 	fi
 	_status=$(docker inspect -f '{{.State.Status}}' "$_cid" 2>/dev/null || printf unknown)
@@ -2761,15 +2767,15 @@ stop_everything() {
 }
 
 start_gate_set() {
-	# The cid is read once per run, at the first start, and carried from there —
-	# through the breadcrumb into a recovery, and into a rollback. Compose leaves
-	# an already-recreated one-shot alone when nothing in the configuration
-	# moved, so a second read after an interruption hands the gate the same cid
-	# on both sides and rolls a migrated release back over its own database.
-	# `none` is the reading taken when there was no migrate container at all: a
-	# value, so a later run can tell it from never having looked.
+	# Read once per run, at the first start, and carried from there — through the
+	# breadcrumb into a recovery, and into a rollback. A one-shot that is still
+	# running after an interruption is not started again, so a second read would
+	# hand the gate the same time on both sides and roll a migrated release back
+	# over its own database. `none` is the reading taken when there was no
+	# migrate container at all: a value, so a later run can tell it from never
+	# having looked.
 	if [ -z "$RUN_MIGRATE_BEFORE" ]; then
-		RUN_MIGRATE_BEFORE=$(service_cid migrate)
+		RUN_MIGRATE_BEFORE=$(migrate_started_at)
 		if [ -z "$RUN_MIGRATE_BEFORE" ]; then RUN_MIGRATE_BEFORE=none; fi
 	fi
 	breadcrumb_write
@@ -3012,9 +3018,10 @@ run_update() {
 	# nothing would leave it on the gate set alone — queue and backend up, the
 	# origin refusing connections, and the run reporting success. The always-on
 	# stack is where the same command used to leave that box, so that is what is
-	# recorded instead.
+	# recorded instead. The gate set and the front door alone are the same case:
+	# that is what a failed rollback leaves up.
 	RUN_SERVICES=$(running_services)
-	if [ -z "$RUN_SERVICES" ]; then
+	if [ -z "$(services_not_in "$RUN_SERVICES" "$GATE_SET caddy tunnel")" ]; then
 		RUN_SERVICES=$(all_services)
 	fi
 	RUN_MIGRATE_BEFORE=""
