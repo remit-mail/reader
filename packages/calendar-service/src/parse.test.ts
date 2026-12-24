@@ -88,6 +88,32 @@ describe("parseCalendar", () => {
 		}
 	});
 
+	it("refuses a date taken out in a time zone it can't read", async () => {
+		const { code } = await refusalCode(
+			ical(
+				"BEGIN:VCALENDAR",
+				"BEGIN:VTIMEZONE",
+				"TZID:Harbour",
+				"BEGIN:STANDARD",
+				"DTSTART:16010101T000000",
+				"TZOFFSETFROM:+0200",
+				"TZOFFSETTO:+0100",
+				"RRULE:FREQ=MONTHLY;BYYEARDAY=3",
+				"END:STANDARD",
+				"END:VTIMEZONE",
+				"BEGIN:VEVENT",
+				"UID:fixture@example.com",
+				"DTSTART:20260826T090000Z",
+				"RRULE:FREQ=WEEKLY;COUNT=3",
+				"EXDATE;TZID=Harbour:20260902T090000",
+				"END:VEVENT",
+				"END:VCALENDAR",
+			),
+		);
+
+		assert.equal(code, "MalformedIcalendar");
+	});
+
 	it("reads an event whose unreadable value says nothing about when it is", async () => {
 		await parsed(
 			singleEvent(
