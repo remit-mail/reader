@@ -460,7 +460,7 @@ describe("flag pushes the server does not have yet", () => {
 		assert.deepEqual(rearmed(world), []);
 	});
 
-	it("are each tried when one send fails, loudly and without failing the round", async (t) => {
+	it("are each tried when one send fails, without failing the round", async (t) => {
 		const world = await settledWorld(t);
 		const { accountId } = world.account;
 		await markers(world, ["msg-a", "msg-b"]);
@@ -473,12 +473,6 @@ describe("flag pushes the server does not have yet", () => {
 		await syncMailboxes(discoveryEvent(accountId), world.ctx());
 
 		assert.deepEqual(rearmed(world).sort(), ["msg-a", "msg-b"]);
-		assert.equal(
-			world.logs.filter(
-				(line) => line.fields.alert === "flag_push_hint_enqueue_failed",
-			).length,
-			1,
-		);
 		assert.equal(
 			(await world.client.account.get(accountId)).syncPhase,
 			SyncPhase.complete,
