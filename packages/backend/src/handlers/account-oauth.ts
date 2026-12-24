@@ -247,10 +247,24 @@ export const microsoftOAuthCallback: PublicOperationHandler<"sync"> = async (
 	);
 	const oauthTokenUpdatedAt = Date.now();
 
+	if (!provider.mail) throw new Error(`${provider.name} has no mail servers`);
+	const { imap, smtp } = provider.mail;
+	const mailServers = {
+		imapHost: imap.host,
+		imapPort: imap.port,
+		imapTls: imap.tls,
+		imapStartTls: imap.startTls,
+		smtpHost: smtp.host,
+		smtpPort: smtp.port,
+		smtpTls: smtp.tls,
+		smtpStartTls: smtp.startTls,
+	};
+
 	let accountId: string;
 
 	if (existing) {
-		// Reconnect: update the stored token and clear any reauth_required state
+		// Reconnect: store the token and the provider's mail servers, and clear any
+		// reauth_required state
 		const updated = await account.update(
 			existing.accountId,
 			{
@@ -258,6 +272,7 @@ export const microsoftOAuthCallback: PublicOperationHandler<"sync"> = async (
 				oauthTokenUpdatedAt,
 				syncedServices: services,
 				grantedScopes,
+				...mailServers,
 				connectionState: ConnectionState.NotAuthenticated,
 			},
 			["lastError"] as never,
@@ -269,8 +284,6 @@ export const microsoftOAuthCallback: PublicOperationHandler<"sync"> = async (
 			"MS OAuth reconnect: refresh token updated",
 		);
 	} else {
-		if (!provider.mail) throw new Error(`${provider.name} has no mail servers`);
-		const { imap, smtp } = provider.mail;
 		const newAccount = await account.create({
 			accountConfigId,
 			email,
@@ -280,15 +293,8 @@ export const microsoftOAuthCallback: PublicOperationHandler<"sync"> = async (
 			grantedScopes,
 			oauthRefreshTokenHash,
 			oauthTokenUpdatedAt,
-			imapHost: imap.host,
-			imapPort: imap.port,
-			imapTls: imap.tls,
-			imapStartTls: imap.startTls,
+			...mailServers,
 			smtpEnabled: true,
-			smtpHost: smtp.host,
-			smtpPort: smtp.port,
-			smtpTls: smtp.tls,
-			smtpStartTls: smtp.startTls,
 			isActive: true,
 			connectionState: ConnectionState.NotAuthenticated,
 		});

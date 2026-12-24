@@ -501,30 +501,39 @@ export const createS3StorageService = (
 		return response.ContentEncoding === "gzip" ? gunzipSync(buffer) : buffer;
 	};
 
+	const streamObject = async (key: string): Promise<Readable | null> => {
+		const response = await client
+			.send(new GetObjectCommand({ Bucket: bucketName, Key: key }))
+			.catch((error: unknown) => {
+				if (isStorageNotFoundError(error)) return null;
+				throw error;
+			});
+
+		if (!response) return null;
+		if (!response.Body) throw new Error(`Empty response body for ${key}`);
+
+		const source = response.Body as Readable;
+		if (response.ContentEncoding === "gzip") {
+			// Not `pipe`, which passes on neither a failed read nor a cancel:
+			// here either one ends both streams.
+			return pipeline(source, createGunzip(), () => {});
+		}
+		return source;
+	};
+
 	const retrieveMessageBodyStream: StorageService["retrieveMessageBodyStream"] =
-		async (accountConfigId, accountId, messageId) => {
-			const key = buildMessageBodyKey(accountConfigId, accountId, messageId);
+		(accountConfigId, accountId, messageId) =>
+			streamObject(buildMessageBodyKey(accountConfigId, accountId, messageId));
 
-			const response = await client
-				.send(new GetObjectCommand({ Bucket: bucketName, Key: key }))
-				.catch((error: unknown) => {
-					if (isStorageNotFoundError(error)) return null;
-					throw error;
-				});
-
-			if (!response) return null;
-			if (!response.Body) {
-				throw new Error(`Empty response body for message body: ${key}`);
-			}
-
-			const source = response.Body as Readable;
-			if (response.ContentEncoding === "gzip") {
-				// Not `pipe`, which passes on neither a failed read nor a cancel:
-				// here either one ends both streams.
-				return pipeline(source, createGunzip(), () => {});
-			}
-			return source;
-		};
+	const retrieveBodyPartStream: StorageService["retrieveBodyPartStream"] = (
+		accountConfigId,
+		accountId,
+		messageId,
+		partPath,
+	) =>
+		streamObject(
+			buildBodyPartKey(accountConfigId, accountId, messageId, partPath),
+		);
 
 	const exists = async (uri: string): Promise<boolean> => {
 		const { storageKey } = parseStorageUri(uri);
@@ -601,6 +610,7 @@ export const createS3StorageService = (
 		bodyPartExists,
 		retrieveBodyPart: wholeBodyPart(retrieveBodyPartWithin),
 		retrieveBodyPartWithin,
+		retrieveBodyPartStream,
 		storeOutboxAttachment,
 		listOutboxAttachments,
 		listOutboxDraftsWithAttachments,

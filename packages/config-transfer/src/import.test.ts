@@ -202,13 +202,18 @@ const repositoriesOf = (store: Store, accountConfigId: string): any => {
 				store.accounts.push(row);
 				return row;
 			},
-			update: async (accountId: string, patch: Partial<AccountItem>) => {
+			update: async (
+				accountId: string,
+				patch: Partial<AccountItem>,
+				remove: (keyof AccountItem)[] = [],
+			) => {
 				const at = store.accounts.findIndex(
 					(account) => account.accountId === accountId,
 				);
 				if (at === -1)
 					throw new NotFoundError(`Account not found: ${accountId}`);
 				const next = { ...store.accounts[at], ...patch };
+				for (const field of remove) delete next[field];
 				store.accounts[at] = next;
 				return next;
 			},
@@ -1419,6 +1424,7 @@ test("an import with no folders to wait for is complete the moment it lands", as
 			email: "work@example.com",
 			username: "work@example.com",
 			authType: "oauthMicrosoft",
+			imapHost: "outlook.office365.com",
 		}),
 	);
 	discover(store, PASSWORD_ACCOUNT_ID, [
