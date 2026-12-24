@@ -40,6 +40,7 @@ import type { ClassificationDeploymentDefault } from "@remit/data-ports/classifi
 import { ConflictError } from "@remit/data-ports/errors";
 import { AccountAuthType } from "@remit/domain-enums";
 import { logger } from "@remit/logger";
+import type { ProviderList } from "@remit/mail-oauth-service";
 import {
 	BodySyncQueueService,
 	BodySyncService,
@@ -180,6 +181,7 @@ export interface RemitClientCore {
 	mailTransports: MailTransports;
 
 	getClassificationDefault: () => Promise<ClassificationDeploymentDefault>;
+	providers: ProviderList;
 	classificationDefault: ClassificationDefaultStore;
 
 	// RFC 041: the spam service body sync asks, and the evidence it gathers
@@ -278,6 +280,8 @@ export interface RemitClientSharedDeps {
 	queues: RemitClientQueues;
 	classificationDefault: ClassificationDefaultStore;
 	spamPipeline: SpamPipeline;
+	/** The same list the API signs people in with. */
+	providers: ProviderList;
 }
 
 export interface RemitClientDeps extends RemitClientSharedDeps {
@@ -370,6 +374,7 @@ export const createRemitCore = (
 		mailTransports,
 		classificationDefault,
 		spamPipeline,
+		providers,
 	} = deps;
 	return {
 		accountConfig: repositories.accountConfig,
@@ -420,6 +425,7 @@ export const createRemitCore = (
 		classificationDefault,
 		getClassificationDefault: async () =>
 			(await classificationDefault.get()).value,
+		providers,
 		spam: {
 			spamPipeline,
 			domainRegistration: repositories.domainRegistration,
@@ -505,6 +511,8 @@ export const composeReadPathServices = (
 	sync: Pick<SyncQueueServices, "flagQueue">,
 ): ReadPathServices => {
 	const classifierConfig = {
+		account: core.account,
+		providers: core.providers,
 		accountSetting: core.accountSetting,
 		accountConfig: core.accountConfig,
 		getClassificationDefault: core.getClassificationDefault,

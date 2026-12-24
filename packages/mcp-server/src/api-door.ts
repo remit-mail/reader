@@ -83,15 +83,19 @@ const fieldOf = (request: Request, field: string): Promise<unknown> =>
 
 /**
  * Refuses a request with a field the contract keeps from tokens. The app makes
- * and mails something in one request; a program does that in two.
+ * and mails something in one request; a program does that in two. Some fields
+ * are an answer that only the person can give.
  */
 const excessOf = async (
 	operation: object,
 	request: Request,
 ): Promise<Response | undefined> => {
 	const marks: Record<string, unknown> = { ...operation };
-	const refused = marks["x-remit-token-refused-with"] ?? {};
-	for (const [field, reason] of Object.entries(refused)) {
+	const refused = {
+		...Object(marks["x-remit-token-refused-with"]),
+		...Object(marks["x-remit-person-only"]),
+	};
+	for (const [field, reason] of Object.entries<string>(refused)) {
 		const value = await fieldOf(request, field);
 		const isEmpty = Array.isArray(value) && value.length === 0;
 		if (value !== false && !isEmpty) {

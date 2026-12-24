@@ -1,4 +1,5 @@
 import type { SpamPipeline } from "@remit/data-ports";
+import type { ProviderList } from "@remit/mail-oauth-service";
 import { nodeTransport } from "@remit/mailbox-service/node-transport";
 import {
 	createCachedDataKeyProvider,
@@ -46,6 +47,7 @@ export const buildSharedDeps = (
 	queues: RemitClientQueues,
 	classificationDefault: ClassificationDefaultStore,
 	spamPipeline: SpamPipeline,
+	providers: ProviderList,
 ): RemitClientSharedDeps => {
 	const imapTransport = nodeTransport();
 	return {
@@ -60,5 +62,6 @@ export const buildSharedDeps = (
 		queues,
 		classificationDefault,
 		spamPipeline,
+		providers,
 	};
 };

@@ -125,6 +125,7 @@ export const syncMessageBody = async (
 		accountConfig: accountConfigService,
 		label: labelService,
 		getClassificationDefault,
+		providers,
 		spam,
 	} = ctx.client;
 
@@ -250,6 +251,8 @@ export const syncMessageBody = async (
 					accountService,
 				},
 				{
+					account: accountService,
+					providers,
 					accountSetting: accountSettingService,
 					accountConfig: accountConfigService,
 					getClassificationDefault,

@@ -108,6 +108,14 @@ fn command() -> Command {
         })
         .mut_subcommand("events", |events| {
             events.mut_subcommand("create", |create| create.mut_arg("attendees", hide))
+        })
+        // Only a person can answer this, in the app. The server refuses it too.
+        .mut_subcommand("accounts", |accounts| {
+            accounts.mut_subcommand("update", |update| {
+                update
+                    .mut_arg("outside-classification", hide)
+                    .mut_arg("outside-classification-base-url", hide)
+            })
         });
     mail::add_to_attachments(command)
 }

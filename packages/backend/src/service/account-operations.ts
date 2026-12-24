@@ -12,9 +12,11 @@ import type {
 	AccountItem,
 	UpdateAccountInput as AccountUpdate,
 	IAccountRepository,
+	UpsertAccountSettingInput,
 } from "@remit/data-ports";
 import { ensureAccountConfig } from "@remit/data-ports/account-config";
 import { signInProviderOf } from "@remit/data-ports/account-sign-in";
+import { readResolvedClassification } from "@remit/data-ports/classification-resolver";
 import { BadRequestError } from "@remit/data-ports/errors";
 import {
 	AccountAuthType,
@@ -37,6 +39,7 @@ import {
 	settledFolder,
 	testImapConnection,
 } from "@remit/mailbox-service";
+import { outsideClassificationName } from "@remit/mailbox-service/classifier";
 import {
 	deserializeEncryptedPayload,
 	type SecretsService,
@@ -453,12 +456,57 @@ const signInProvider = async (
 	return (await providerByKey(providers, key)).provider;
 };
 
+/**
+ * The answer to the question about the classification service, ready to store.
+ * It counts only for the service the person saw, so it is refused when another
+ * one is set by now.
+ */
+const outsideClassificationAnswer = async (
+	client: RemitClient<never>,
+	existing: AccountItem,
+	input: UpdateAccountInput,
+	providers: ProviderList,
+): Promise<UpsertAccountSettingInput | undefined> => {
+	const {
+		outsideClassification: answer,
+		outsideClassificationBaseUrl: baseUrl,
+	} = input;
+	if (answer === undefined && baseUrl === undefined) return undefined;
+	if (answer === undefined || baseUrl === undefined) {
+		throw new BadRequestError(
+			"outsideClassification and outsideClassificationBaseUrl go together. Nothing was saved.",
+		);
+	}
+	const provider = await signInProvider(providers, existing);
+	if (!provider?.outsideClassificationNeedsConsent) {
+		throw new BadRequestError(
+			`The mail of ${existing.email} needs no answer about the classification service. Nothing was saved.`,
+		);
+	}
+	const { accountConfigId, accountId } = existing;
+	const service = await readResolvedClassification(client, accountConfigId);
+	if (service.state !== "Configured" || service.baseUrl.value !== baseUrl) {
+		const refusal = new BadRequestError(
+			`${baseUrl} is not the classification service that is set now. Nothing was saved.`,
+		);
+		refusal.publicApiError = { code: "classification_service_changed" };
+		throw refusal;
+	}
+	return {
+		accountConfigId,
+		name: outsideClassificationName(accountId),
+		value: { kind: "Map", value: { answer, baseUrl } },
+	};
+};
+
 type AccountSettingField =
 	| "displayName"
 	| "composeLanguages"
 	| "muted"
 	| "signaturePlainText"
-	| "signatureHtml";
+	| "signatureHtml"
+	| "outsideClassification"
+	| "outsideClassificationBaseUrl";
 
 type AccountEntityField = Exclude<
 	keyof UpdateAccountInput,
@@ -504,6 +552,14 @@ export const updateAccountFor = async (
 			connectionState: ConnectionState.NotAuthenticated,
 		}),
 	};
+
+	const answer = await outsideClassificationAnswer(
+		client,
+		existing,
+		input,
+		providers,
+	);
+	if (answer) await accountSetting.upsert(answer);
 
 	// Display name and the mute flag live in per-account AccountSetting rows
 	// (RFC 032), not on the account entity. Display name upserts when supplied;
