@@ -192,8 +192,9 @@ const personKey = (
 const personOf = ({ credentials }: ConfigAccount): string =>
 	personKey(credentials.provider, credentials.providerAccountId);
 
-/** An account without a mail server has only a calendar. */
-const hasMail = (account: ConfigAccount): boolean => account.imap.host !== "";
+/** Its services say so. An account with only a calendar can have a mail server too. */
+const hasMail = ({ imap, syncedServices }: ConfigAccount): boolean =>
+	imap.host !== "" && syncedServices.includes(AccountService.Mail);
 
 /** The provider that the mail in the file signs in with, if any. */
 const mailProviderOf = ({ credentials }: ConfigAccount): string | undefined =>

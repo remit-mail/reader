@@ -835,7 +835,9 @@ describe("the provider of an account, through an export and an import", () => {
 	});
 
 	it("adds the calendar sign-in to a password account, which keeps its password", async () => {
-		for (const account of [WITH_PASSWORD, CALENDAR_ONLY]) {
+		// Microsoft has mail servers, so an account there has them for its calendar too.
+		const withServers = { ...CALENDAR_ONLY, imapHost: "imap.example.net" };
+		for (const account of [WITH_PASSWORD, CALENDAR_ONLY, withServers]) {
 			const file = await fileWith(account);
 			await given({ ...PASSWORD });
 
