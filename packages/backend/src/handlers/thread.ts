@@ -17,6 +17,7 @@ import type {
 	ThreadDetailOperationIds,
 	ThreadOperationIds,
 } from "../types.js";
+import { countOf } from "./unified-threads.js";
 
 const DEFAULT_THREADS_PAGE_SIZE = 50;
 
@@ -204,11 +205,15 @@ export const executeThreadSearch = async (
 	}
 
 	if (wantCount) {
-		response.count = await client.threadMessage.countByMailbox(
+		const count = await client.threadMessage.countByMailbox(
 			accountConfigId,
 			mailboxId,
 			search,
 			{ excludeDeleted: true, order: params.order },
+		);
+		Object.assign(
+			response,
+			countOf({ ...params, searchText: params.query }, count),
 		);
 	}
 
@@ -230,9 +235,11 @@ export const executeThreadSearch = async (
  * breaking ties, so it holds across pages rather than within one response.
  */
 export const buildListThreadMessagesOptions = (query: {
+	continuationToken?: string;
 	order?: "asc" | "desc";
 }) => ({
 	order: query.order ?? ("asc" as const),
+	continuationToken: query.continuationToken,
 	excludeDeleted: true,
 });
 
@@ -374,7 +381,8 @@ export const ThreadDetailOperations: Record<
 	) => {
 		const accountConfigId = ctx.identity.accountConfigId;
 		const { threadId } = context.request.params as { threadId: string };
-		const { order } = context.request.query as {
+		const { continuationToken, order } = context.request.query as {
+			continuationToken?: string;
 			order?: "asc" | "desc";
 		};
 
@@ -382,7 +390,7 @@ export const ThreadDetailOperations: Record<
 		const result = await client.threadMessage.listByThread(
 			threadId,
 			accountConfigId,
-			buildListThreadMessagesOptions({ order }),
+			buildListThreadMessagesOptions({ continuationToken, order }),
 		);
 
 		// Defense-in-depth: the query is already scoped to accountConfigId; assert

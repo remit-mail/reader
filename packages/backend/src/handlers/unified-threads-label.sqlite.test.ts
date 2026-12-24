@@ -222,7 +222,6 @@ describe("listing one label across every account (#1639)", () => {
 			client,
 			ACCOUNT_CONFIG_ID,
 			{
-				starredOnly: false,
 				labelId: priority.labelId,
 				count: true,
 				results: true,
@@ -242,7 +241,6 @@ describe("listing one label across every account (#1639)", () => {
 			client,
 			ACCOUNT_CONFIG_ID,
 			{
-				starredOnly: false,
 				labelId: randomUUID(),
 				count: true,
 				results: true,

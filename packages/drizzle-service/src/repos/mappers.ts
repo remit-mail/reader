@@ -63,9 +63,20 @@ export function toEnvelopeAddressItem(
 	};
 }
 
-export function toBodyPartItem(
-	row: typeof bodyPartTable.$inferSelect,
-): BodyPartItem {
+/**
+ * The parts of a mail in the order of the mail. A query gives them by their id,
+ * which is a hash, and SQL can't sort a path such as `1.10`.
+ */
+export const toBodyPartItems = (
+	rows: readonly (typeof bodyPartTable.$inferSelect)[],
+): BodyPartItem[] =>
+	rows
+		.map(toBodyPartItem)
+		.sort((a, b) =>
+			a.partPath.localeCompare(b.partPath, "en", { numeric: true }),
+		);
+
+function toBodyPartItem(row: typeof bodyPartTable.$inferSelect): BodyPartItem {
 	return {
 		bodyPartId: row.bodyPartId,
 		messageId: row.messageId,

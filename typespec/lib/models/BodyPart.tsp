@@ -179,6 +179,9 @@ model BodyPartResponse {
     | "contentId"
   >;
 
+  @doc("Whether the app lists this part below the mail, as a file it brings. A forwarded mail is one, whatever its disposition. What is attached to that forwarded mail isn't, because it is inside it.")
+  isAttachment: boolean;
+
   @doc("CloudFront-fronted URL for fetching this body part. Cookie-authenticated via Cognito id_token. Path: /content/accounts/{accountConfigId}/{accountId}/messages/{messageId}/parts/{partPath}. Required: handlers must throw rather than emit a placeholder when CONTENT_DELIVERY_DOMAIN is unset.")
   contentUrl: url;
 }

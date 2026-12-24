@@ -674,7 +674,7 @@ export class DrizzleThreadMessageRepository
 	/**
 	 * How many rows a search accepts, or how many conversations they belong to.
 	 * It is one statement. With a text condition it joins the search index with the
-	 * mail and stops at {@link TEXT_SEARCH_COUNT_CAP}.
+	 * mail and stops one past {@link TEXT_SEARCH_COUNT_CAP}.
 	 */
 	private async countMatches(
 		query: Omit<PageQuery, "limit" | "after" | "order"> & {
@@ -733,7 +733,7 @@ export class DrizzleThreadMessageRepository
 					mailInScope(query),
 				),
 			)
-			.limit(TEXT_SEARCH_COUNT_CAP)
+			.limit(TEXT_SEARCH_COUNT_CAP + 1)
 			.as("matched");
 		const [{ count }] = await db
 			.select({ count: sql<number>`cast(count(*) as int)` })
@@ -1123,8 +1123,8 @@ export class DrizzleThreadMessageRepository
 	/**
 	 * The rows `listByFieldTerms` would list after `position`, counted by the
 	 * store: exact when the terms are the whole verdict, and an upper bound for
-	 * a caller that refines the rows further. A text count stops at
-	 * {@link TEXT_SEARCH_COUNT_CAP}.
+	 * a caller that refines the rows further. A text count stops one
+	 * past {@link TEXT_SEARCH_COUNT_CAP}.
 	 */
 	async countByFieldTerms(
 		accountConfigId: string,
@@ -1287,6 +1287,7 @@ export class DrizzleThreadMessageRepository
 		},
 	): Promise<ResultList<ThreadMessageItem>> {
 		const order = options?.order ?? "asc";
+		const limit = options?.limit ?? DEFAULT_LIST_LIMIT;
 		const cursor = options?.continuationToken
 			? decodeDateCursor(options.continuationToken)
 			: null;
@@ -1328,11 +1329,10 @@ export class DrizzleThreadMessageRepository
 					: desc(threadMessageTable.sentDate),
 				asc(threadMessageTable.threadMessageId),
 			)
-			.limit(options?.limit ?? 100);
+			.limit(limit);
 
 		const lastRow = rows[rows.length - 1];
-		const hasMore =
-			options?.limit !== undefined && rows.length === options.limit;
+		const hasMore = rows.length === limit;
 		return {
 			items: rows.map(toItem),
 			continuationToken:

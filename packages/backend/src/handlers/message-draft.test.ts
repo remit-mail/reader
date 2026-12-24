@@ -94,25 +94,25 @@ const TEXT_FILE_MAIL = mail(
 	"",
 	"--b",
 	"Content-Type: text/plain",
-	"",
-	"Thursday?",
-	"--b",
-	"Content-Type: text/plain",
 	'Content-Disposition: attachment; filename="notes.txt"',
 	"",
 	"in notes.txt",
+	"--b",
+	"Content-Type: text/plain",
+	"",
+	"Thursday?",
 	"--b--",
 	"",
 );
 const TEXT_FILE_MAIL_PARTS = {
 	type: "multipart/mixed",
 	childNodes: [
-		{ part: "1", type: "text/plain", size: 9 },
-		{ part: "2", type: "text/plain", size: 12, disposition: "attachment" },
+		{ part: "1", type: "text/plain", size: 12, disposition: "attachment" },
+		{ part: "2", type: "text/plain", size: 9 },
 	],
 };
 
-/** Fixed, because the store lists the parts of a mail by a hash of it. */
+/** Fixed, because the store keeps parts by a hash of it, and with this one part 2 is ahead of part 1. */
 const ACCOUNT_ID = "account-of-the-writer";
 
 let store: Store;
@@ -331,7 +331,7 @@ describe("a draft made from a mail", () => {
 		const [first] = (await store.envelope.listBodyParts(messageId)).filter(
 			(part) => !part.isMultipart,
 		);
-		assert.equal(first.partPath, "2", "the store lists the file first");
+		assert.equal(first.partPath, "1", "the file comes first in the mail");
 
 		const reply = await draft(messageId, { kind: "Reply" });
 		const forward = await draft(messageId, {
@@ -348,7 +348,7 @@ describe("a draft made from a mail", () => {
 			accountConfigId,
 			account.accountId,
 			messageId,
-			"2",
+			"1",
 		);
 		assert.equal(file?.toString(), "in notes.txt");
 	});
