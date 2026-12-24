@@ -254,4 +254,26 @@ test.describe("Moving and deleting while another mail program works", () => {
 		);
 		await expectSameFolders(api, run);
 	});
+
+	test("a move leaves mail alone that was filed elsewhere meanwhile", async () => {
+		const filed = `Filed elsewhere before the move ${STAMP}`;
+		await receive(filed);
+
+		const pressed = Promise.withResolvers<void>();
+		await holdRoute(page, THREADS, { until: pressed.promise });
+		await moveServerMessage(run.imapUser, "INBOX", "Archive", filed);
+		await expectSameFolders(api, run);
+
+		await select(filed);
+		await barMove(page).click();
+		await advanceTo(page, "Folder");
+		await pickFolder(page, FOLDER);
+		const answered = page.waitForResponse(/\/messages\/move$/);
+		await commitButton(page, "Move").click();
+		expect(await (await answered).json()).toMatchObject({ successCount: 0 });
+		pressed.resolve();
+
+		await expectSameFolders(api, run);
+		expect(await listServerSubjects(run.imapUser, "Archive")).toContain(filed);
+	});
 });
