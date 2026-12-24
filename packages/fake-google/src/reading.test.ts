@@ -36,6 +36,8 @@ describe("the list of calendars", () => {
 			],
 		);
 		assert.equal(second.body.nextPageToken, undefined);
+		const own = await api("GET", "/users/me/calendarList/primary");
+		assert.deepEqual(own.body, first.body.items[0]);
 
 		const team = `/calendars/${encodeURIComponent("team@group.calendar.example")}/events`;
 		assert.equal((await api("POST", team, NOON)).status, 403);

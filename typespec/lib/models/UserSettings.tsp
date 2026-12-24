@@ -38,10 +38,10 @@ model UpdateUserSettingsInput {
   @doc("The model to ask for. Empty deletes the saved model, so it is inherited again.")
   classificationModel?: string;
 
-  @doc("The http or https base URL to call. Empty deletes the saved base URL, so it is inherited again. Refused with 400 `invalid_classification_base_url` when it is not a URL, or when no base URL is saved, inherited or given by the preset.")
+  @doc("The http or https base URL to call. Empty deletes the saved base URL, so it is inherited again. Another base URL deletes the saved key, so send `classificationApiKey` with it. Refused with 400 `invalid_classification_base_url` when it is not a URL, or when no base URL is saved, inherited or given by the preset.")
   classificationBaseUrl?: string;
 
-  @doc("The provider's API key. Write-only: stored encrypted and never returned. Refused with 400 `classification_api_key_required` when the preset needs a key and none is saved, or inherited from the deployment for the same preset and base URL.")
+  @doc("The provider's API key. Write-only: stored encrypted and never returned. Refused with 400 `classification_api_key_required` when the preset needs a key and none is saved for the base URL, or inherited from the deployment for the same preset and base URL.")
   classificationApiKey?: string;
 
   @doc("Switch classification on or off. Switching on with no provider in effect is refused with 400 `classification_not_configured`; switching off keeps the provider and key.")
@@ -190,7 +190,7 @@ model ClassificationTestInput {
   @doc("The http or https base URL to call. Empty means the inherited base URL.")
   baseUrl: string;
 
-  @doc("The provider's API key. Empty means the key saved for this preset, or the deployment's key when the preset and base URL match the deployment's.")
+  @doc("The provider's API key. Empty means the key saved for this preset and base URL, or the deployment's key when the preset and base URL match the deployment's.")
   apiKey: string;
 }
 

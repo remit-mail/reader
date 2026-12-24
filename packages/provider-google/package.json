@@ -1,7 +1,7 @@
 {
 	"name": "@remit/provider-google",
 	"version": "0.0.1",
-	"description": "What remit knows of Google: the translation between Google events and iCalendar",
+	"description": "What remit knows of Google: reading its calendars, and the translation between its events and iCalendar",
 	"type": "module",
 	"main": "src/index.ts",
 	"types": "src/index.ts",

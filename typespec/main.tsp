@@ -171,7 +171,7 @@ namespace RemitApi {
       | UnauthorizedError
       | ForbiddenError;
 
-    @doc("Replace the operator deployment classification default. An empty API key keeps the existing key. Operator-only.")
+    @doc("Replace the operator deployment classification default. An empty API key keeps the existing key while the base URL stays the same. Operator-only.")
     @extension("x-amazon-apigateway-integration", APIGatewayIntegration)
     @extension("x-remit-scope", "operator")
     @toolName("set_classification_default")
@@ -456,7 +456,14 @@ namespace RemitApi {
       @doc("Permanently delete the mail in the folder with it. Default: false")
       @query(#{ explode: true })
       @harmlessWhen(false)
+      @needsPerson
       permanent?: boolean = false,
+
+      @doc("The number of messages in the folder, as the user saw it in the question. When the mail server holds another number, the folder stays, marked as failed, and nothing is erased. Without `permanent` only an empty folder goes, so it is 0. A program with a token has to send it, or the answer is 400. `remit` fills it in when it asks a person, and a script gives it itself.")
+      @extension("x-remit-token-required", true)
+      @minValue(0)
+      @query(#{ explode: true })
+      confirmation?: int32,
     ):
       | NoContent
       | ValidationError
@@ -724,7 +731,7 @@ namespace RemitApi {
     @get
     op listCalendars(): CalendarListResponse | UnauthorizedError;
 
-    @doc("Create a calendar collection. Refused with 400 when `urlSegment` is empty or already taken in this account config — the segment is the collection's identity, so a second create under the same one would otherwise silently return the collection that already exists. With `subscriptionUrl` the feed is fetched first and a fetch that fails is refused with 400 `subscription_unreachable`, naming why and never the URL.")
+    @doc("Create a calendar collection. Refused with 400 when `urlSegment` is empty or already taken in this account config — the segment is the collection's identity, so a second create under the same one would otherwise silently return the collection that already exists. With `subscriptionUrl` the feed is fetched first and a fetch that fails is refused with 400 `subscription_unreachable`, naming why and never the URL. A feed over the host's limit is refused with 400 `subscription_too_large`, with that limit in megabytes in `details.maxMegabytes`.")
     @extension("x-amazon-apigateway-integration", APIGatewayIntegration)
     @extension("x-remit-scope", "calendar")
     @commandName("calendars create")
@@ -1054,7 +1061,6 @@ namespace RemitApi {
     @extension("x-amazon-apigateway-integration", APIGatewayIntegration)
     @extension("x-remit-scope", "calendar")
     @commandName("events changes list")
-    @commandColumns("calendarObjectId", "start", "summary")
     @get
     op listOpenCalendarChanges(): OpenCalendarChangeList | UnauthorizedError;
   }
@@ -1136,7 +1142,7 @@ namespace RemitApi {
     @route("/classification-provider")
     op clearClassificationProvider(): UserSettingsResponse | UnauthorizedError;
 
-    @doc("Classify one built-in sample message with the form values, saved or not, and answer with the label or the failure. An empty key uses the saved key. Saved settings stay as they were, and the call counts toward no daily limit.")
+    @doc("Classify one built-in sample message with the form values, saved or not, and answer with the label or the failure. An empty key uses the key saved for the same base URL. Saved settings stay as they were, and the call counts toward no daily limit.")
     @extension("x-amazon-apigateway-integration", APIGatewayIntegration)
     @extension("x-remit-scope", "account")
     @commandName("settings test-classification")
@@ -1291,7 +1297,8 @@ namespace RemitApi {
     op emptyTrash(
       @path accountId: UUID,
 
-      @doc("The `confirmation` of the `getTrash` answer the user agreed to. When Trash holds other messages by now, nothing is erased and the answer is 409 `trash_changed`.")
+      @doc("The `confirmation` of the `getTrash` answer the user agreed to. When Trash holds other messages by now, nothing is erased and the answer is 409 `trash_changed`. The command line has to send it, or the answer is 400.")
+      @extension("x-remit-token-required", true)
       @query(#{ explode: true })
       confirmation?: string,
     ):
@@ -1507,14 +1514,22 @@ namespace RemitApi {
       | ForbiddenError
       | UnauthorizedError;
 
-    @doc("Delete an account and all associated data.")
+    @doc("Remove a mail account from remit. Its drafts and the mail that waits to be sent are erased for good. The mail at the provider stays.")
     @extension("x-amazon-apigateway-integration", APIGatewayIntegration)
     @extension("x-remit-scope", "account")
     @commandName("accounts delete")
     @toolEffect(ToolEffect.Destroy)
     @delete
-    op deleteAccount(@path accountId: UUID):
+    op deleteAccount(
+      @path accountId: UUID,
+
+      @doc("The email address of the account, as the user saw it in the question. With another address nothing is removed and the answer is 400. A program with a token has to send it, or the answer is 400. `remit` fills it in when it asks a person, and a script gives it itself.")
+      @extension("x-remit-token-required", true)
+      @query(#{ explode: true })
+      confirmation?: string,
+    ):
       | DeleteAccountResponse
+      | ValidationError
       | NotFoundError
       | ForbiddenError
       | UnauthorizedError;
@@ -1755,7 +1770,7 @@ namespace RemitApi {
 
   @route("/outbox")
   namespace OutboxOperations {
-    @doc("Write a mail and keep it as a draft, or with `sendImmediately` send it at once. A send-immediately create from an account whose syncedServices leave out Mail is refused with 400 `mail_sync_off`.")
+    @doc("Write a mail and keep it as a draft, or with `sendImmediately` send it at once. A send-immediately create from an account whose syncedServices leave out Mail is refused with 400 `mail_sync_off`, and one with a `missingOriginalId` with 400 `forward_original_missing`.")
     @extension("x-amazon-apigateway-integration", APIGatewayIntegration)
     @extension("x-remit-scope", "mail:send")
     @commandName("drafts create")
@@ -1820,14 +1835,20 @@ namespace RemitApi {
       | ForbiddenError
       | UnauthorizedError;
 
-    @doc("Send a draft, or try a failed one again. A draft on an account whose syncedServices leave out Mail is refused with 400 `mail_sync_off`, and stays a draft.")
+    @doc("Send a draft, or try a failed one again. A draft on an account whose syncedServices leave out Mail is refused with 400 `mail_sync_off`, and one with a `missingOriginalId` with 400 `forward_original_missing` unless `withoutOriginal` is true. A refused draft stays a draft.")
     @extension("x-amazon-apigateway-integration", APIGatewayIntegration)
     @extension("x-remit-scope", "mail:send")
     @commandName("outbox send")
     @toolEffect(ToolEffect.Destroy)
     @post
     @route("/send")
-    op sendOutboxMessage(@path outboxMessageId: UUID):
+    op sendOutboxMessage(
+      @path outboxMessageId: UUID,
+
+      @doc("Send a forward although nothing of its original is in it. Default: false")
+      @query(#{ explode: true })
+      withoutOriginal?: boolean,
+    ):
       | OutboxMessageResponse
       | ValidationError
       | NotFoundError
@@ -2043,8 +2064,17 @@ namespace RemitApi {
     @toolEffect(ToolEffect.Destroy)
     @post
     @route("/delete")
-    op deleteMessages(@body input: DeleteMessagesInput):
+    op deleteMessages(
+      @body input: DeleteMessagesInput,
+
+      @doc("The number of messages to erase, as the user saw it in the question. Only read with `permanent`. When the request has another number of messages, nothing is erased and the answer is 400. With it only messages that are in Trash are erased, and the others count in `failureCount`. A program with a token has to send it with `permanent`, or the answer is 400. `remit` fills it in when it asks a person, and a script gives it itself.")
+      @extension("x-remit-token-required-with", "permanent")
+      @minValue(0)
+      @query(#{ explode: true })
+      confirmation?: int32,
+    ):
       | MessageBulkOperationResult
+      | ValidationError
       | DeleteMessagesConflict
       | NotFoundError
       | ForbiddenError

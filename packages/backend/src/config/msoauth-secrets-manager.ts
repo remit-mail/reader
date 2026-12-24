@@ -2,8 +2,13 @@ import {
 	GetSecretValueCommand,
 	SecretsManagerClient,
 } from "@aws-sdk/client-secrets-manager";
+import type { SignInClient } from "@remit/mail-oauth-service";
 import { z } from "zod";
-import type { MsOAuthCredentials } from "./msoauth.js";
+
+export type MsOAuthCredentials = Pick<
+	SignInClient,
+	"clientId" | "clientSecret"
+>;
 
 const MsOAuthSecret = z.object({
 	clientId: z.string().min(1),

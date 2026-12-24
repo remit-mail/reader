@@ -48,6 +48,10 @@ export const CONSENT_PATH = "/consent";
 export const DEVICE_PATH = "/device";
 export const CONNECTED_APPS_PATH = "/apps";
 export const MCP_PATH = "/mcp";
+/** The API for the command line. A token for it opens nothing else. */
+export const API_PATH = "/mcp/api";
+export const PROTECTED_RESOURCE_METADATA_PATH =
+	"/.well-known/oauth-protected-resource";
 export const SIGN_IN_PATH = "/mcp/sign-in";
 export const CONNECTED_APPS_API_PATH = "/mcp/connected-apps";
 export const REVOKE_CLIENT_API_PATH = "/mcp/revoke-client";
@@ -59,6 +63,9 @@ export const DEVICE_DENY_PATH = "/device/deny";
 
 export const DEVICE_TOKEN_TTL_SECONDS = 90 * 24 * 60 * 60;
 export const BROWSER_TOKEN_TTL_SECONDS = 60 * 60;
+// The library wants an end, and a command line stays signed in until somebody
+// ends it. Every use moves this end again.
+export const COMMAND_LINE_TOKEN_TTL_SECONDS = 10 * 365 * 24 * 60 * 60;
 
 const LOOPBACK_HOSTS = new Set(["127.0.0.1", "localhost", "[::1]"]);
 const REFUSED_REDIRECT_SCHEMES = new Set([
@@ -100,6 +107,7 @@ export interface McpIdentity {
 }
 
 export const mcpResource = (origin: string): string => `${origin}${MCP_PATH}`;
+export const apiResource = (origin: string): string => `${origin}${API_PATH}`;
 
 const modelNames = {
 	oauthClient: { modelName: "mcp_oauth_client" },
@@ -110,6 +118,14 @@ const modelNames = {
 	oauthConsent: { modelName: "mcp_oauth_consent" },
 	oauthClientAssertion: { modelName: "mcp_oauth_client_assertion" },
 };
+
+const deviceTokenTtl = (
+	resources: readonly string[] | undefined,
+	origin: string,
+): number =>
+	resources?.includes(apiResource(origin))
+		? COMMAND_LINE_TOKEN_TTL_SECONDS
+		: DEVICE_TOKEN_TTL_SECONDS;
 
 const buildOAuthOptions = (origin: string): OAuthOptions<Scope[]> => {
 	const resource = mcpResource(origin);
@@ -131,8 +147,12 @@ const buildOAuthOptions = (origin: string): OAuthOptions<Scope[]> => {
 		allowDynamicClientRegistration: true,
 		allowUnauthenticatedClientRegistration: true,
 		clientRegistrationDefaultApplicationType: "infer",
-		resources: [{ identifier: resource, name: "remit mail" }],
+		resources: [
+			{ identifier: resource, name: "remit mail" },
+			{ identifier: apiResource(origin), name: "remit API" },
+		],
 		clientRegistrationDefaultResources: [resource],
+		clientRegistrationAllowedResources: [apiResource(origin)],
 	};
 };
 
@@ -154,6 +174,12 @@ const isDeviceOnlyClient = (body: unknown): boolean => {
 		grantTypes.includes(DEVICE_CODE_GRANT_TYPE) &&
 		!grantTypes.includes("authorization_code")
 	);
+};
+
+const asksForApi = (body: unknown, origin: string): boolean => {
+	if (typeof body !== "object" || body === null) return false;
+	const { resources } = body as { resources?: unknown };
+	return Array.isArray(resources) && resources.includes(apiResource(origin));
 };
 
 const withOfflineAccess = (query: Record<string, unknown>) => {
@@ -215,6 +241,26 @@ const grantOf = (userId: string, clientId: string) => [
 	{ field: "userId", value: userId },
 	{ field: "clientId", value: clientId },
 ];
+
+const disconnect = async (
+	{ context: { adapter } }: GenericEndpointContext,
+	userId: string,
+	clientId: string,
+): Promise<void> => {
+	const grant = grantOf(userId, clientId);
+	const revoked = new Date();
+	await adapter.deleteMany({ model: "oauthConsent", where: grant });
+	await adapter.updateMany({
+		model: "oauthRefreshToken",
+		where: grant,
+		update: { revoked },
+	});
+	await adapter.updateMany({
+		model: "oauthAccessToken",
+		where: grant,
+		update: { revoked },
+	});
+};
 
 const refuseDisabled = async (
 	identity: McpIdentity,
@@ -337,11 +383,12 @@ const subjectSession = (
 
 const remitMcpBridge = (
 	identity: McpIdentity,
-	resource: string,
+	origin: string,
 	oauthOptions: OAuthOptions<Scope[]>,
 	signInEnabled: boolean,
-) =>
-	({
+) => {
+	const resource = mcpResource(origin);
+	return {
 		id: "remit-mcp",
 		endpoints: {
 			...("signIn" in identity.browser
@@ -351,7 +398,7 @@ const remitMcpBridge = (
 				"/mcp/verify-access-token",
 				{
 					method: "POST",
-					body: z.object({ token: z.string() }),
+					body: z.object({ token: z.string(), resource: z.string() }),
 					metadata: { SERVER_ONLY: true },
 				},
 				async (ctx) => {
@@ -368,6 +415,14 @@ const remitMcpBridge = (
 					const clientId = payload.azp ?? payload.client_id;
 					if (typeof payload.sub !== "string" || typeof clientId !== "string") {
 						throw new APIError("UNAUTHORIZED", { error: "invalid_token" });
+					}
+					// Before anything is renewed, so the wrong door never moves the end
+					// of a token. A token for both would open neither.
+					if (payload.aud !== ctx.body.resource) {
+						throw new APIError("UNAUTHORIZED", {
+							error: "invalid_token",
+							error_description: "The access token is for a different resource",
+						});
 					}
 					const consent = await ctx.context.adapter.findOne({
 						model: "oauthConsent",
@@ -402,7 +457,8 @@ const remitMcpBridge = (
 							],
 							update: {
 								expiresAt: new Date(
-									Date.now() + DEVICE_TOKEN_TTL_SECONDS * 1000,
+									Date.now() +
+										deviceTokenTtl([ctx.body.resource], origin) * 1000,
 								),
 							},
 						});
@@ -458,25 +514,11 @@ const remitMcpBridge = (
 					body: z.object({ client_id: z.string().min(1) }),
 				},
 				async (ctx) => {
-					const grant = grantOf(
+					await disconnect(
+						ctx,
 						ctx.context.session.user.id,
 						ctx.body.client_id,
 					);
-					const revoked = new Date();
-					await ctx.context.adapter.deleteMany({
-						model: "oauthConsent",
-						where: grant,
-					});
-					await ctx.context.adapter.updateMany({
-						model: "oauthRefreshToken",
-						where: grant,
-						update: { revoked },
-					});
-					await ctx.context.adapter.updateMany({
-						model: "oauthAccessToken",
-						where: grant,
-						update: { revoked },
-					});
 					return ctx.json({ revoked: true });
 				},
 			),
@@ -540,6 +582,47 @@ const remitMcpBridge = (
 									"redirect_uris must be absolute https or private-use scheme URIs, or http on localhost, 127.0.0.1 or [::1], with no fragment or credentials",
 							});
 						}
+						// Any other grant could give an API token to a browser sign-in, or
+						// one that a refresh keeps alive.
+						const grantTypes = grantTypesOf(ctx.body);
+						if (
+							asksForApi(ctx.body, origin) &&
+							!(
+								grantTypes.length === 1 &&
+								grantTypes[0] === DEVICE_CODE_GRANT_TYPE
+							)
+						) {
+							throw new APIError("BAD_REQUEST", {
+								error: "invalid_client_metadata",
+								error_description: `A client of ${apiResource(origin)} signs in with a device code only`,
+							});
+						}
+					}),
+				},
+				{
+					// `remit logout`. The provider deletes the token and leaves the
+					// entry in the connected apps.
+					matcher: (ctx) => ctx.path === "/oauth2/revoke",
+					handler: createAuthMiddleware(async (ctx) => {
+						if (typeof ctx.body?.token !== "string") return;
+						const token = await getOAuthProviderApi(
+							ctx,
+							oauthOptions,
+						).hashToken(ctx.body.token, "access_token");
+						const grant = await ctx.context.adapter.findOne<{
+							userId: string;
+							clientId: string;
+							resources: string[] | null;
+						}>({
+							model: "oauthAccessToken",
+							where: [{ field: "token", value: token }],
+						});
+						if (
+							grant?.clientId === ctx.body.client_id &&
+							grant?.resources?.includes(apiResource(origin))
+						) {
+							await disconnect(ctx, grant.userId, grant.clientId);
+						}
 					}),
 				},
 			],
@@ -574,7 +657,8 @@ const remitMcpBridge = (
 				},
 			],
 		},
-	}) satisfies BetterAuthPlugin;
+	} satisfies BetterAuthPlugin;
+};
 
 /**
  * The kill switch on the connector's own better-auth instance: with
@@ -680,11 +764,19 @@ const renewableDeviceAuthorization = (
 					...input,
 					provider: {
 						...input.provider,
-						issueTokens: getOAuthProviderApi(
-							input.ctx,
-							{ ...input.opts, disableJwtPlugin: true },
-							input.grantType,
-						).issueTokens,
+						issueTokens: (params) =>
+							getOAuthProviderApi(
+								input.ctx,
+								{
+									...input.opts,
+									disableJwtPlugin: true,
+									accessTokenExpiresIn: deviceTokenTtl(
+										params.resources,
+										origin,
+									),
+								},
+								input.grantType,
+							).issueTokens(params),
 					},
 				});
 		},
@@ -732,7 +824,7 @@ const buildMcpAuthOptions = (
 			renewableDeviceAuthorization(config.origin, database),
 			remitMcpBridge(
 				identity,
-				mcpResource(config.origin),
+				config.origin,
 				oauthOptions,
 				config.signInEnabled,
 			),
@@ -973,21 +1065,12 @@ const createMcpAuthRoutes = (
 			.catch(refusalResponse),
 });
 
-const audienceOf = (aud: unknown): string[] => {
-	if (typeof aud === "string") return [aud];
-	if (Array.isArray(aud)) {
-		return aud.filter((value): value is string => typeof value === "string");
-	}
-	return [];
-};
-
 export const createBetterAuthTokenVerifier = (
 	auth: McpAuth,
-	origin: string,
 ): TokenVerifier => ({
-	async verify(bearer) {
+	async verify(bearer, resource) {
 		const payload = await auth.api
-			.remitMcpVerifyAccessToken({ body: { token: bearer } })
+			.remitMcpVerifyAccessToken({ body: { token: bearer, resource } })
 			.catch((error: unknown) => {
 				if (isAPIError(error)) return error;
 				throw error;
@@ -998,6 +1081,7 @@ export const createBetterAuthTokenVerifier = (
 				"The user disconnected this client",
 				"The account is disabled",
 				"Sign-in is disabled on this server",
+				"The access token is for a different resource",
 			];
 			if (
 				typeof description === "string" &&
@@ -1009,12 +1093,6 @@ export const createBetterAuthTokenVerifier = (
 			return {
 				ok: false,
 				description: "The access token is invalid or expired",
-			};
-		}
-		if (!audienceOf(payload.aud).includes(mcpResource(origin))) {
-			return {
-				ok: false,
-				description: "The access token is for a different resource",
 			};
 		}
 		if (typeof payload.sub !== "string" || payload.sub.length === 0) {

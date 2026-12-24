@@ -63,8 +63,15 @@ export interface GoogleEvent extends EventFields {
 export interface CalendarEntry {
 	id: string;
 	summary?: string;
+	/** What the person calls it. */
+	summaryOverride?: string;
 	timeZone?: string;
-	accessRole?: "owner" | "writer" | "reader";
+	accessRole?:
+		| "owner"
+		| "writer"
+		| "writerWithoutPrivateAccess"
+		| "reader"
+		| "freeBusyReader";
 	selected?: boolean;
 	hidden?: boolean;
 	backgroundColor?: string;

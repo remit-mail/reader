@@ -66,6 +66,7 @@ export interface CalendarDeps {
 export interface CalendarRefusal {
 	code: string;
 	message: string;
+	details?: Record<string, string>;
 }
 
 /**
@@ -81,7 +82,11 @@ export type CalendarOutcome<T> =
 export const refuseCalendar = <T>(
 	code: string,
 	message: string,
-): CalendarOutcome<T> => ({ ok: false, error: { code, message } });
+	details?: Record<string, string>,
+): CalendarOutcome<T> => ({
+	ok: false,
+	error: { code, message, ...(details && { details }) },
+});
 
 /**
  * `CalendarRefusal.code` is this module's and `@remit/calendar-service`'s own
@@ -101,7 +106,11 @@ const wireCode = (code: string): string =>
  */
 export const badRequest = (error: CalendarRefusal) => ({
 	statusCode: 400,
-	body: { code: wireCode(error.code), message: error.message },
+	body: {
+		code: wireCode(error.code),
+		message: error.message,
+		...(error.details && { details: error.details }),
+	},
 });
 
 export const notFound = (message: string) => ({
@@ -270,10 +279,11 @@ const createSubscribedCalendarFor = async (
 
 	const feed = await readCalendarFeed(url.value, fetcher, maxFeedBytes);
 	if (!feed.ok) {
-		return refuseCalendar(
-			"SubscriptionUnreachable",
-			`the calendar was not created: ${feed.reason}`,
-		);
+		const message = `the calendar was not created: ${feed.reason}`;
+		const { maxMegabytes } = feed;
+		return maxMegabytes === undefined
+			? refuseCalendar("SubscriptionUnreachable", message)
+			: refuseCalendar("SubscriptionTooLarge", message, { maxMegabytes });
 	}
 
 	const { repos } = deps.calendarStore;

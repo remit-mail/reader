@@ -5,6 +5,7 @@ import { putUntilOnClock, undefinedZoneOf } from "./time.js";
 import {
 	CalendarWork,
 	EventRefused,
+	nextDate,
 	payForRules,
 	payForText,
 	payForZones,
@@ -153,27 +154,28 @@ const readTimes = (calendar: ParsedCalendar, recurs: boolean): void => {
 	calendar.occurrenceWork = 30 + properties / 10 + months;
 	if (!recurs) return;
 
-	const rules = master.getAllProperties("rrule").length;
+	const rules = master.getAllProperties("rrule");
 	const rdates = master.getAllProperties("rdate");
 	const exdates =
-		rules + rdates.length > 0 ? master.getAllProperties("exdate") : [];
+		rules.length + rdates.length > 0 ? master.getAllProperties("exdate") : [];
 	const dates = [...rdates, ...exdates].reduce(
 		(count, property) => count + property.jCal.length,
 		0,
 	);
-	// ical.js keeps the dates in order by moving the later ones up for each.
-	work.spend(dates * (10 + rules) + (dates * dates) / 2500);
+	work.spend(dates * 10);
 	for (const property of rdates) {
 		for (const time of property.getValues()) time.utcOffset();
 	}
 	for (const property of exdates) {
 		for (const value of property.getValues()) {
-			if (value instanceof ICAL.Period) {
-				work.spend(hoursOf(value.duration) * dates);
-			}
+			if (value instanceof ICAL.Time) value.utcOffset();
 		}
 	}
-	new ICAL.Event(master).iterator();
+	const { startDate } = new ICAL.Event(master);
+	for (const property of rules) {
+		const rule = property.getFirstValue();
+		if (rule instanceof ICAL.Recur) nextDate(rule.iterator(startDate));
+	}
 };
 
 /**

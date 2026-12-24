@@ -1,4 +1,6 @@
+export { GoogleError } from "./call.js";
 export type { GoogleEvent, GoogleGuest, GoogleTime } from "./event.js";
+export { googleCalendarReader } from "./read.js";
 export {
 	fromICalendar,
 	type TranslatedPart,
