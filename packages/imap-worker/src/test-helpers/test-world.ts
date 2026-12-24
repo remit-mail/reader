@@ -36,6 +36,7 @@ import {
 } from "@remit/drizzle-service";
 import { createShippedSqliteFiles } from "@remit/drizzle-service/test-sqlite";
 import type { Logger } from "@remit/logger";
+import type { ProviderList } from "@remit/mail-oauth-service";
 import {
 	eml,
 	FakeImapServer,
@@ -120,7 +121,9 @@ export interface SeededMessage {
  * server at the IMAP port, and a message reaches the store the way mail does:
  * delivered to the server, then synced.
  */
-export const openStore = async (): Promise<{
+export const openStore = async (
+	providers: ProviderList = providersFromEnv({}),
+): Promise<{
 	client: RemitClient;
 	world: (
 		accountConfigId?: string,
@@ -158,7 +161,7 @@ export const openStore = async (): Promise<{
 				delete: async () => {},
 			},
 			[{ name: "Inline", thresholds: { state: "Unset" } }],
-			providersFromEnv({}),
+			providers,
 		),
 		storage,
 	};

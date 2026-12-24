@@ -288,7 +288,7 @@ describe("the Microsoft consent for the services an account syncs", () => {
 		]);
 	});
 
-	it("refuses a consent that comes back without the calendar scope and writes nothing", async () => {
+	it("turns on only the mail when the consent comes back without the calendar scope", async () => {
 		const sub = randomUUID();
 		withheld = new Set(CALENDAR_SCOPES);
 
@@ -297,14 +297,12 @@ describe("the Microsoft consent for the services an account syncs", () => {
 			AccountService.Calendar,
 		]);
 
+		const account = await onlyAccount(sub);
 		assert.equal(
 			location,
-			`${WEB_ORIGIN}/settings/accounts?provider=microsoft&oauthError=scope_not_granted&oauthEmail=person%40example.com&missingServices=Calendar`,
+			`${WEB_ORIGIN}/settings/accounts?provider=microsoft&connected=${encodeURIComponent(account.accountId)}&missingServices=Calendar`,
 		);
-		assert.deepEqual(
-			await client.account.listAllByAccountConfig(deriveAccountConfigId(sub)),
-			[],
-		);
+		assert.deepEqual(account.syncedServices, [AccountService.Mail]);
 	});
 
 	it("adds calendar to a mail account through a second consent", async () => {

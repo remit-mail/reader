@@ -3,6 +3,8 @@ import { after, before, describe, it } from "node:test";
 import { inspect } from "node:util";
 import type { OutboxMessageItem } from "@remit/data-ports";
 import { MailboxSpecialUse, OutboxMessageStatus } from "@remit/domain-enums";
+import { contentHashOf } from "@remit/mailbox-service/content-hash";
+import { eml } from "@remit/mailbox-service/test-helpers/fake-imap";
 import type { AppendSentMessageEvent } from "../events.js";
 import { openStore, type World } from "../test-helpers/test-world.js";
 import { handleAppendSentMessage } from "./append-sent-message.js";
@@ -203,5 +205,54 @@ describe("filing a sent message", () => {
 		await run(a);
 
 		assert.equal(a.w.imap.connections, 0);
+	});
+});
+
+describe("a mail that the server files in Sent by itself", () => {
+	/** Sent out, with the copy that the server keeps under the same Message-ID. */
+	const sentOut = async (copyText = "See you Thursday.") => {
+		const a = await arrange({ sentFolder: false });
+		a.w.imap.addFolder("Sent Mail", { attributes: ["\\Sent"] });
+		const mailWith = (text: string, more: Record<string, string> = {}) =>
+			eml(
+				{
+					...more,
+					"Message-ID": `<${a.outbox.messageIdValue}>`,
+					From: "person@example.com",
+					Date: "Tue, 14 Nov 2023 22:13:20 +0000",
+					Subject: "Quarterly numbers",
+				},
+				text,
+			);
+		a.event.filedContentHash = contentHashOf(mailWith("See you Thursday."));
+		const copy = mailWith(copyText, { Received: "by the server" });
+		return { a, arrives: () => a.w.imap.deliver("Sent Mail", copy) };
+	};
+
+	it("is found there, also when its copy comes late, and never stored again", async () => {
+		const { a, arrives } = await sentOut();
+		await assert.rejects(run(a), /shows no copy/);
+		assert.equal((await outboxRow(a))?.status, OutboxMessageStatus.sent);
+		arrives();
+
+		await run(a, 2);
+
+		assert.equal(await outboxRow(a), undefined);
+		assert.equal(a.w.imap.messages("Sent Mail").length, 1);
+		assert.deepEqual(a.w.imap.commands("APPEND"), []);
+	});
+
+	it("stays in the outbox when only another mail has its Message-ID", async () => {
+		const { a, arrives } = await sentOut("See you on Friday.");
+		arrives();
+		const ordered = a.w.queued().length;
+
+		await run(a, 3);
+
+		const row = await outboxRow(a);
+		assert.equal(row?.status, OutboxMessageStatus.unfiled);
+		assert.match(String(row?.lastError), /Look in Sent before/);
+		assert.deepEqual(a.w.imap.commands("APPEND"), []);
+		assert.equal(a.w.queued().length, ordered);
 	});
 });

@@ -30,6 +30,7 @@ import {
 } from "@remit/drizzle-service/test-sqlite";
 import type { MailFailureKind } from "@remit/logger";
 import { RefreshTokenError } from "@remit/mail-oauth-service";
+import { contentHashOf } from "@remit/mailbox-service/content-hash";
 import { serializeEncryptedPayload } from "@remit/secrets-service";
 import { SmtpConnectionError } from "@remit/smtp-service";
 import {
@@ -807,8 +808,33 @@ describe("handleSendMessage OAuth reauth/ACK contract", () => {
 	const anyProviderAccount = {
 		...oauthAccount,
 		authType: AccountAuthType.Oauth,
-		provider: "example",
+		provider: "google",
 	};
+
+	it("says what went out only when the server files a copy by itself", async () => {
+		for (const [account, filesCopy] of [
+			[anyProviderAccount, true],
+			[oauthAccount, false],
+		] as const) {
+			w.smtp.received.length = 0;
+			w.queue.sent.length = 0;
+			const a = await arrange(w, {
+				account,
+				outbox: { textBody: ".A dot first\nand another line" },
+			});
+
+			await handleSendMessage(a.event, w.ctx, 1);
+
+			const taken = w.smtp.received
+				.join("")
+				.replace(/\r\n\.\r\n$/, "\r\n")
+				.replace(/^\.\./gm, ".");
+			assert.equal(
+				w.queue.sent[0]?.body.filedContentHash,
+				filesCopy ? contentHashOf(Buffer.from(taken)) : undefined,
+			);
+		}
+	});
 
 	it("blocks the message when the account already needs reauth (issue #1152)", async () => {
 		const a = await arrange(w, {
