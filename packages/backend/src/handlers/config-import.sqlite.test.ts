@@ -1002,6 +1002,34 @@ describe("the provider of an account, through an export and an import", () => {
 		});
 	}
 
+	for (const here of [
+		{ provider: "another" },
+		{ providerAccountId: "person-2" },
+	]) {
+		it(`keeps one account for one app password, and the calendar sign-in of ${Object.values(here)} that is here`, async () => {
+			const file = await fileWith(WITH_PASSWORD);
+			const { updatedAt: _before, ...before } = await given({
+				...WITH_PASSWORD,
+				...here,
+				accountId: OTHER_ID,
+			});
+
+			const report = await imported(file);
+
+			assert.deepEqual(report.accountsNeedingCredentials, []);
+			assert.deepEqual(report.warnings, [
+				{
+					code: "sign_in_kept",
+					message:
+						"person@example.com already has another sign-in here, which stays. The one with Example in this file is left out.",
+					details: { accountId: OTHER_ID, provider: "example" },
+				},
+			]);
+			const { updatedAt: _after, ...after } = await onlyAccount();
+			assert.deepEqual(after, before);
+		});
+	}
+
 	it("asks to sign in for the mail first when only the calendar is here", async () => {
 		const file = await fileWith(SIGNED_IN);
 		const before = await given(CALENDAR_ONLY);

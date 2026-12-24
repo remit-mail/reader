@@ -205,11 +205,8 @@ const sameAddress = (account: ConfigAccount, held: AccountItem): boolean =>
 const sameMailSignIn = (account: ConfigAccount, held: AccountItem): boolean =>
 	signInProviderOf(held) === mailProviderOf(account);
 
-/**
- * One address can have an account at two providers, and it can go to somebody
- * else, who has another id at the provider.
- */
-const isAnotherAccount = (
+/** Whether both have a sign-in, at two providers or of two people at one. */
+const hasAnotherSignIn = (
 	account: ConfigAccount,
 	held: AccountItem,
 ): boolean => {
@@ -223,6 +220,15 @@ const isAnotherAccount = (
 		providerAccountId !== held.providerAccountId
 	);
 };
+
+/**
+ * One address can have an account at two providers, and it can go to somebody
+ * else. With an app password on both sides it is one mailbox, so one account.
+ */
+const isAnotherAccount = (account: ConfigAccount, held: AccountItem): boolean =>
+	hasAnotherSignIn(account, held) &&
+	(signInProviderOf(held) !== undefined ||
+		mailProviderOf(account) !== undefined);
 
 /**
  * What makes an account here the one in the file, strongest first. The
@@ -412,7 +418,7 @@ const landAccount = (
  * Says of an account that nobody can sign in to it here, because this instance
  * has no client for its provider or doesn't offer a service that it needs.
  */
-const signInWarnings = (
+const notOfferedWarnings = (
 	account: ConfigAccount,
 	held: AccountItem | undefined,
 	listed: readonly ListedProvider[],
@@ -441,6 +447,33 @@ const signInWarnings = (
 		),
 	];
 };
+
+/** Says that the sign-in in the file is left out, because another one is here. */
+const keptWarnings = (
+	account: ConfigAccount,
+	held: AccountItem | undefined,
+	listed: readonly ListedProvider[],
+): ConfigImportProblem[] => {
+	if (!held || !hasAnotherSignIn(account, held)) return [];
+	if (signsInAnotherWay(held, account)) return [];
+	const key = account.credentials.provider;
+	const name =
+		listed.find(({ provider }) => provider.key === key)?.provider.name ?? key;
+	return [
+		problem(
+			"sign_in_kept",
+			`${held.email} already has another sign-in here, which stays. The one with ${name} in this file is left out.`,
+			{ accountId: held.accountId, provider: key },
+		),
+	];
+};
+
+const signInWarnings = (
+	...account: Parameters<typeof notOfferedWarnings>
+): ConfigImportProblem[] => [
+	...keptWarnings(...account),
+	...notOfferedWarnings(...account),
+];
 
 /**
  * Everything that makes a document unimportable, gathered before the first
