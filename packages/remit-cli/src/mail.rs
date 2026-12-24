@@ -146,7 +146,7 @@ pub fn add_to_attachments(command: Command) -> Command {
     })
 }
 
-fn flag(name: &'static str, help: &'static str) -> Arg {
+pub fn flag(name: &'static str, help: &'static str) -> Arg {
     let flag = Arg::new(name).long(name).action(ArgAction::SetTrue);
     flag.help(help)
 }
@@ -332,6 +332,7 @@ impl Reader<'_> {
     async fn show(&self, message_id: Uuid, indent: &str) -> Result<bool, Failure> {
         let message = DescribeMessage {
             message_id: message_id.clone(),
+            body: None,
         };
         print(&head(&self.send(&message).await?))?;
         let answer = self.client.send(&GetMessageText { message_id }).await;
@@ -360,6 +361,7 @@ impl Reader<'_> {
     async fn save(&self, mail: Mail, matches: &ArgMatches) -> Result<(), Failure> {
         let message = DescribeMessage {
             message_id: Uuid(mail.message),
+            body: None,
         };
         let message = self.send(&message).await?;
         let all = files::attachments(&message.body_parts);
@@ -493,7 +495,7 @@ fn head(mail: &DescribeMessageResponse) -> String {
     text
 }
 
-fn person(person: &EnvelopeAddressResponse) -> String {
+pub fn person(person: &EnvelopeAddressResponse) -> String {
     let address = visible(&person.normalized_email);
     match person.display_name.as_deref().map(str::trim) {
         None | Some("") => address,
@@ -501,12 +503,12 @@ fn person(person: &EnvelopeAddressResponse) -> String {
     }
 }
 
-fn subject(subject: Option<&str>) -> String {
+pub fn subject(subject: Option<&str>) -> String {
     let subject = subject.filter(|subject| !subject.trim().is_empty());
     subject.map_or("(no subject)".to_owned(), visible)
 }
 
-fn moment(milliseconds: i64) -> String {
+pub fn moment(milliseconds: i64) -> String {
     date(milliseconds.div_euclid(1000)).unwrap_or_else(|| "(no date)".to_owned())
 }
 
@@ -540,20 +542,21 @@ fn print(text: &str) -> Result<(), Failure> {
     write(text.as_bytes())
 }
 
-/// Prints what the server sent. A terminal gets a character that it would obey as its JSON
-/// escape, which is the same value.
 fn print_json(text: &str) -> Result<(), Failure> {
+    print(&json_text(text))
+}
+
+/// What the server sent, for the output. A terminal gets a character that it would obey as its
+/// JSON escape, which is the same value.
+pub fn json_text(text: &str) -> String {
     let escape = |character: char| match character {
         '\n' | '\t' => character.to_string(),
         _ if is_control(character) => format!("\\u{:04x}", u32::from(character)),
         _ => character.to_string(),
     };
     match std::io::stdout().is_terminal() {
-        true => print(&format!(
-            "{}\n",
-            text.chars().map(escape).collect::<String>()
-        )),
-        false => print(&format!("{text}\n")),
+        true => format!("{}\n", text.chars().map(escape).collect::<String>()),
+        false => format!("{text}\n"),
     }
 }
 
