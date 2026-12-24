@@ -78,8 +78,9 @@ export interface FlagQueueConfig {
  * `packages/backend/src/derive/pendingMoveCounts.ts`).
  *
  * The service updates BOTH entities locally:
- * - MessageFlag: The canonical flag record
- * - ThreadMessage.isRead / hasStars / star: Denormalized for efficient queries
+ * - ThreadMessage.isRead / hasStars / star: what the person sees, and what decides
+ *   whether a flip changes anything
+ * - MessageFlag: the flags the API returns
  */
 export class FlagQueueService {
 	private messageFlagService: IMessageFlagRepository;
@@ -234,36 +235,15 @@ export class FlagQueueService {
 	};
 
 	/**
-	 * Flip one flag field: persist the pending marker FIRST, then apply
-	 * locally. Every caller in this class routes through here so the marker
-	 * write is never skipped. Returns whether a change actually happened —
-	 * `false` for a redundant flip (already in the desired state), which
-	 * every caller uses to skip the (otherwise redundant) ThreadMessage
-	 * update too.
+	 * Flip one flag field. Returns whether the list row has to change.
 	 *
-	 * Ordering matters (review finding on #1292): a marker written AFTER the
-	 * local `MessageFlag` flip means a crash between the two awaits strands a
-	 * flipped flag with no marker — no hint was ever sent, the pending-only
-	 * drain never finds it (no marker to find), and message-sync never
-	 * rewrites `MessageFlag` from IMAP for an existing row, so nothing else
-	 * reconciles it either. That is a permanent, silent divergence — exactly
-	 * the defect #1273 exists to kill. Writing the marker first (matching
-	 * #1289's `PlacementMoveService.moveMessage` ordering) makes that
-	 * scenario impossible: the marker's existence is the record of how far
-	 * the sequence got, so a crash after it can strand at worst an
-	 * un-applied LOCAL write behind an already-durable marker — recoverable
-	 * (the caller's natural retry re-applies both steps; `put` and
-	 * `addFlag`/`removeFlag` are both idempotent) — never the reverse.
-	 *
-	 * The list row decides whether anything changes, because it is what the
-	 * person sees and acts on. A mail that was read before it first synced has a
-	 * read row and, when an older version stored it, no `\Seen` flag; asking the
-	 * flag made marking it unread do nothing. The flag is written either way, so
-	 * such a mail gets it back.
-	 *
-	 * A redundant flip writes no marker: the read-time unseenCount prediction
-	 * (`applyPendingMoveCountPrediction`) would subtract one for a message IMAP
-	 * already counts as seen, until the marker clears.
+	 * - The marker is written first, so a crash never leaves a flip that the
+	 *   server is not told about.
+	 * - The list row decides whether anything changes, because it is what the
+	 *   person sees. `message_flag` is written either way: a mail that an earlier
+	 *   version stored can lack its flags.
+	 * - A flip that changes nothing writes no marker, because the unread count
+	 *   would be off by one until the marker clears.
 	 */
 	private flipFlag = async (
 		accountId: string,

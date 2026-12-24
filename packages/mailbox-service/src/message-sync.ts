@@ -346,9 +346,8 @@ export class MessageSyncService {
 		 */
 		private flagPushMarkerService?: IMessageFlagPushRepository,
 		/**
-		 * The canonical flag record. Supplied, an inbound metadata change lands
-		 * on the same record the outbound flip path reads, so a user's next
-		 * flip is never dismissed as redundant.
+		 * The flags the API returns and the spam check reads. Supplied, they
+		 * follow what the server says.
 		 */
 		private messageFlagService?: IMessageFlagRepository,
 		/**
@@ -1181,8 +1180,8 @@ export class MessageSyncService {
 	}
 
 	/**
-	 * Bring a stored row's read and star state, and its canonical MessageFlag
-	 * record, in line with the server's flags.
+	 * Bring a stored row's read and star state, and its MessageFlag
+	 * records, in line with the server's flags.
 	 *
 	 * A field with a pending outbound push is left alone: the user flipped it
 	 * locally, IMAP has not been told yet, and the server's answer is
@@ -1229,8 +1228,8 @@ export class MessageSyncService {
 			}
 		}
 
-		// Canonical record first, projection second — the same order the local
-		// flip path uses. A crash between the two leaves the pair inconsistent
+		// The flags first, the list row second — the same order the local flip
+		// path uses. A crash between the two leaves the pair inconsistent
 		// exactly as a crashed local flip would, and the round's watermark has
 		// not moved, so the next round re-fetches the message and re-applies
 		// both writes (each is idempotent).
@@ -1278,7 +1277,7 @@ export class MessageSyncService {
 	}
 
 	/**
-	 * Bring the canonical MessageFlag record in line with the server for the read
+	 * Bring the MessageFlag records in line with the server for the read
 	 * and star state and the RFC 5788 keywords $Junk / $NotJunk. A pending local
 	 * push wins over the server's known-stale answer.
 	 *
