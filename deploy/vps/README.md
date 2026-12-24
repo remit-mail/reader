@@ -555,7 +555,8 @@ systemd-tmpfiles --create /etc/tmpfiles.d/remit-podman.conf
 `docker compose` finds Podman there, so the installer and every `remit` command
 above work unchanged. The `updater` container, which installs updates from the
 app, and the `observability` profile's log viewer use the same path. On a server
-that already runs without the link, add it and run `remit restart --hard`.
+that already runs without the link, add it before the next `remit update`, which
+makes the updater anew.
 
 **Never run `podman-compose` against this deployment.** It silently drops
 `depends_on: condition:` and ignores `profiles:`, so every app container is left
@@ -573,7 +574,8 @@ refuses them (`short-name "caddy:2-alpine" did not resolve to an alias`). Fix:
 echo 'unqualified-search-registries = ["docker.io"]' | sudo tee /etc/containers/registries.conf
 ```
 
-Rootless Podman also runs the stack, with one more setting:
+Rootless Podman also runs the stack. The link then has to point at your own
+socket, `/run/user/<uid>/podman/podman.sock`, and it needs one more setting:
 `net.ipv4.ip_unprivileged_port_start=80` (`sysctl -w`, or persist it in
 `/etc/sysctl.conf`). Compose publishes 80 and 443 in every `TLS_MODE`, and
 rootless Podman refuses to bind ports below that threshold by default.

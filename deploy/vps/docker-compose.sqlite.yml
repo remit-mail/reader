@@ -665,11 +665,9 @@ services:
     # write to the socket file, not a write-shaped Docker API call over it.
     # DOZZLE_ENABLE_ACTIONS is what keeps this container from driving the daemon.
     #
-    # The source is configurable because a Podman host has no
-    # /var/run/docker.sock and refuses the mount rather than creating it, so the
-    # profile does not start there at all without REMIT_DOZZLE_SOCKET pointed at
-    # /run/podman/podman.sock. The target stays /var/run/docker.sock, which is
-    # where dozzle looks by default.
+    # The source is configurable for a host whose socket is elsewhere, such as
+    # Podman without the link README.md sets up. The target stays
+    # /var/run/docker.sock, which is where dozzle looks by default.
     volumes:
       - ${REMIT_DOZZLE_SOCKET:-/var/run/docker.sock}:/var/run/docker.sock:ro
     restart: unless-stopped

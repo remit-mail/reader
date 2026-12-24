@@ -248,7 +248,7 @@ Change the loopback ports in `.env` if something else on the host already holds
 one: `REMIT_DOZZLE_PORT` and `REMIT_VMUI_PORT`. The `127.0.0.1` in front of them
 is not configurable.
 
-On Podman, set `REMIT_DOZZLE_SOCKET=/run/podman/podman.sock` as well, see
+On Podman, the log viewer needs the link to Podman's socket, see
 [Podman](README.md#podman).
 
 ### First queries
