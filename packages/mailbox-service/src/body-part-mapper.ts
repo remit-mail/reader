@@ -1,14 +1,13 @@
 /**
- * Pair every persisted `BodyPart` row with the decoded bytes mailparser
- * produced for the same MIME node. Total function: returns one
- * `BodyPartContentPair` per non-multipart leaf, never undefined, never
- * throws on well-formed input.
+ * Pair every persisted `BodyPart` row with what mailparser found for the same
+ * MIME node: a file, or bytes. Total function: returns one `PairedLeaf` per
+ * non-multipart leaf, never undefined, never throws on well-formed input.
  *
  * Source of truth (per issue #395):
  *   - `partPath`, `contentType`, `contentId`, `dispositionFilename`,
  *     `sizeOctets` — owned by BODYSTRUCTURE (the `BodyPart` row).
- *   - Decoded bytes — owned by mailparser (`parsed.text`, `parsed.html`,
- *     `parsed.attachments[i].content`).
+ *   - Decoded bytes — owned by mailparser (`parsed.text`, `parsed.html`, and
+ *     the file `parsed.attachments[i]` describes).
  *   - `parsed.attachments[i].partId` is also dot-numbered (set at runtime
  *     in `mail-parser.js:860`; missing from `@types/mailparser`; surfaced
  *     here via `./types/mailparser-augment.d.ts`). Structural pairing on
@@ -43,6 +42,7 @@
 /// <reference path="./types/mailparser-augment.d.ts" />
 
 import { Buffer } from "node:buffer";
+import { Readable } from "node:stream";
 import { inspect } from "node:util";
 import type { BodyPartItem } from "@remit/data-ports";
 import { ROOT_PART_PATH } from "@remit/data-ports/id";
@@ -57,12 +57,24 @@ import {
 	MATERIALIZED_SENTINEL_V4_PART_PATH,
 } from "@remit/storage-service";
 import type { Attachment, ParsedMail } from "mailparser";
-import { parseMail } from "./body-parse.js";
+import { BodyParseError, parseMail } from "./body-parse.js";
+import type { OpenMail } from "./mail-source.js";
 
-export interface BodyPartContentPair {
+/** A leaf, and the file of the mail that holds its bytes, or those bytes. */
+export interface PairedLeaf {
 	partPath: string;
 	contentType: string;
-	content: Buffer;
+	source: Attachment | Buffer;
+}
+
+/** Where the parts of a message are stored, each piece by piece. */
+export interface PartStore {
+	store(
+		part: Pick<PairedLeaf, "partPath" | "contentType">,
+		content: Readable,
+	): Promise<void>;
+	/** Opens a part that was stored before. */
+	open(partPath: string): Promise<Readable>;
 }
 
 export type MapperInput = Pick<
@@ -207,14 +219,14 @@ const pairUnownedLeaf = (
 	attachments: readonly Attachment[],
 	consumed: Set<number>,
 	context: MapperContext,
-): { content: Buffer; paired: true } | { paired: false } => {
+): Attachment | undefined => {
 	const contentType = buildContentType(part);
 
 	if (part.contentId) {
 		const byCid = findByContentId(attachments, consumed, part.contentId);
 		if (byCid !== null) {
 			consumed.add(byCid);
-			return { content: attachments[byCid].content, paired: true };
+			return attachments[byCid];
 		}
 	}
 
@@ -226,14 +238,14 @@ const pairUnownedLeaf = (
 		);
 		if (byName !== null) {
 			consumed.add(byName);
-			return { content: attachments[byName].content, paired: true };
+			return attachments[byName];
 		}
 	}
 
 	const byType = findByContentTypeClass(attachments, consumed, contentType);
 	if (byType !== null) {
 		consumed.add(byType);
-		return { content: attachments[byType].content, paired: true };
+		return attachments[byType];
 	}
 
 	const positional = findPositional(attachments, consumed);
@@ -255,27 +267,28 @@ const pairUnownedLeaf = (
 			},
 			"body-part-mapper: positional fallback paired leaf with next residual attachment",
 		);
-		return { content: chosen.content, paired: true };
+		return chosen;
 	}
 
-	return { paired: false };
+	return undefined;
 };
 
-const pathOf = ({ partId }: Attachment): string => partId ?? ROOT_PART_PATH;
+const pathOf = ({ partId }: Pick<Attachment, "partId">): string =>
+	partId ?? ROOT_PART_PATH;
 
 /**
- * Pair body-part rows with mailparser bytes. Returns one pair per
+ * Pair body-part rows with what mailparser found. Returns one pair per
  * non-multipart leaf, in the order the leaves appear in `bodyParts`.
  *
  * Never throws on well-formed input. Leaves with no source bytes get an
  * empty Buffer; the call site does not need a try/catch.
  */
-export const mapBodyPartsToContent = (
+export const pairLeaves = (
 	bodyParts: readonly MapperInput[],
 	parsed: Pick<ParsedMail, "text" | "html" | "attachments">,
 	context: MapperContext = {},
-): BodyPartContentPair[] => {
-	const pairs: BodyPartContentPair[] = [];
+): PairedLeaf[] => {
+	const pairs: PairedLeaf[] = [];
 	const leaves = bodyParts.filter((part) => !part.isMultipart);
 	const leafPaths = new Set(leaves.map((part) => part.partPath));
 	const attachments = parsed.attachments ?? [];
@@ -293,24 +306,24 @@ export const mapBodyPartsToContent = (
 
 		const own = owned.get(partPath);
 		if (own) {
-			pairs.push({ partPath, contentType, content: own.content });
+			pairs.push({ partPath, contentType, source: own });
 			continue;
 		}
 
 		if (contentType in messageText && part.disposition !== "attachment") {
-			pairs.push({ partPath, contentType, content: messageText[contentType] });
+			pairs.push({ partPath, contentType, source: messageText[contentType] });
 			messageText[contentType] = EMPTY_BUFFER;
 			continue;
 		}
 
 		if (part.sizeOctets === 0) {
-			pairs.push({ partPath, contentType, content: EMPTY_BUFFER });
+			pairs.push({ partPath, contentType, source: EMPTY_BUFFER });
 			continue;
 		}
 
-		const result = pairUnownedLeaf(part, unowned, consumed, context);
-		if (result.paired) {
-			pairs.push({ partPath, contentType, content: result.content });
+		const file = pairUnownedLeaf(part, unowned, consumed, context);
+		if (file) {
+			pairs.push({ partPath, contentType, source: file });
 			continue;
 		}
 
@@ -324,75 +337,120 @@ export const mapBodyPartsToContent = (
 			},
 			"body-part-mapper: no source bytes for leaf; pairing with zero-byte buffer",
 		);
-		pairs.push({ partPath, contentType, content: EMPTY_BUFFER });
+		pairs.push({ partPath, contentType, source: EMPTY_BUFFER });
 	}
 
 	return pairs;
 };
 
-/**
- * The parse every part's bytes are paired against. A message/rfc822 part stays
- * one leaf holding the raw forwarded message whatever its disposition, so the
- * forwarded message's own parts come only from parsing it in turn.
- */
-const parsePartSource = (source: Buffer): Promise<ParsedMail> =>
-	parseMail(source, { ignoreEmbedded: true });
+interface UnreadMessage {
+	/** What the paths of its parts start with in the message that carries it. */
+	prefix: string;
+	parts: readonly MapperInput[];
+	open: OpenMail;
+}
 
 /**
- * `mapBodyPartsToContent`, extended to forwarded messages. mailparser hands a
- * message/rfc822 part over as one attachment holding the raw forwarded
- * message, so the parts inside it have no bytes in the parse of the message
- * that carries it. Each forwarded message is parsed on its own and its parts are
- * paired against that parse, with their paths rebased so `<messagePath>.0` is the
- * forwarded message's root — the shape `walkMimeStructure` stores.
+ * Stores the parts of one message while it is read. A message/rfc822 part stays one
+ * leaf holding the raw forwarded message whatever its disposition.
+ *
+ * A file that is a leaf's own is stored as it comes by. The text, and which leaf gets
+ * a file that is no leaf's own, are known only at the end; such files take a second
+ * read.
+ */
+const storeOwnParts = async (
+	{ prefix, parts, open }: UnreadMessage,
+	store: PartStore["store"],
+	context: MapperContext,
+): Promise<void> => {
+	const own = ownParts(parts);
+	const leaves = new Map(
+		own
+			.filter((part) => !part.isMultipart)
+			.map((part) => [part.partPath, buildContentType(part)]),
+	);
+	const storeLeaf = async (
+		partPath: string,
+		content: Readable,
+	): Promise<undefined> => {
+		const contentType = leaves.get(partPath);
+		if (contentType === undefined) return;
+		await store({ partPath: `${prefix}${partPath}`, contentType }, content);
+	};
+
+	const options = { ignoreEmbedded: true };
+	const { files, pairs } = await parseMail(open, options, (file, content) =>
+		storeLeaf(pathOf(file), content),
+	).then(
+		(parsed) => ({
+			files: parsed.attachments,
+			pairs: pairLeaves(own, parsed, context),
+		}),
+		(error: unknown): { files: Attachment[]; pairs: PairedLeaf[] } => {
+			if (prefix === "" || !(error instanceof BodyParseError)) throw error;
+			context.logger?.warn(
+				{
+					messageId: context.messageId,
+					partPath: prefix.slice(0, -1),
+					error: inspect(error),
+				},
+				"body-part-mapper: forwarded message cannot be parsed; its parts are stored empty",
+			);
+			return { files: [], pairs: pairLeaves(own, { attachments: [] }) };
+		},
+	);
+
+	const leafOfFile = new Map<number, string>();
+	for (const { partPath, source } of pairs) {
+		if (Buffer.isBuffer(source)) {
+			await storeLeaf(partPath, Readable.from([source]));
+		} else if (pathOf(source) !== partPath) {
+			leafOfFile.set(files.indexOf(source), partPath);
+		}
+	}
+	if (leafOfFile.size === 0) return;
+	await parseMail(open, options, async (_file, content, at) => {
+		const partPath = leafOfFile.get(at);
+		if (partPath !== undefined) await storeLeaf(partPath, content);
+		return undefined;
+	});
+};
+
+/**
+ * Splits a mail into its parts and stores them, without holding the mail or a whole
+ * file of it. mailparser hands a message/rfc822 part over as one file holding the raw
+ * forwarded message, so the parts inside it do not show in the parse of the message
+ * that carries it. Each forwarded message is read from where it was just stored and
+ * split in turn, with the paths of its parts rebased so `<messagePath>.0` is its
+ * root — the shape `walkMimeStructure` stores.
  *
  * A forwarded message that cannot be parsed keeps its own bytes, and the parts
  * inside it get none.
- *
- * Yields the parts of one message at a time, so a caller holds no more than that.
  */
-export async function* mapMessagePartsToContent(
+export const storeMessageParts = async (
 	bodyParts: readonly MapperInput[],
-	source: Buffer,
+	open: OpenMail,
+	partStore: PartStore,
 	context: MapperContext = {},
-): AsyncGenerator<BodyPartContentPair[]> {
-	const unread = [{ prefix: "", parts: bodyParts, source }];
+): Promise<void> => {
+	const unread: UnreadMessage[] = [{ prefix: "", parts: bodyParts, open }];
 	for (let message = unread.pop(); message; message = unread.pop()) {
 		const { prefix, parts } = message;
-		const pairs = await parsePartSource(message.source).then(
-			(parsed) => mapBodyPartsToContent(ownParts(parts), parsed, context),
-			(error: unknown) => {
-				if (prefix === "") throw error;
-				context.logger?.warn(
-					{
-						messageId: context.messageId,
-						partPath: prefix.slice(0, -1),
-						error: inspect(error),
-					},
-					"body-part-mapper: forwarded message cannot be parsed; its parts are stored empty",
-				);
-				return mapBodyPartsToContent(ownParts(parts), { attachments: [] });
-			},
-		);
+		await storeOwnParts(message, partStore.store, context);
 		for (const { partPath } of outermostMessages(parts)) {
-			const raw = pairs.find((pair) => pair.partPath === partPath);
 			const inner = encapsulatedParts(parts, partPath);
-			if (!raw || inner.length === 0) continue;
+			if (inner.length === 0) continue;
 			unread.push({
 				prefix: `${prefix}${partPath}.`,
 				parts: inner.map((part) => ({
 					...part,
 					partPath: part.partPath.slice(partPath.length + 1),
 				})),
-				source: raw.content,
+				open: () => partStore.open(`${prefix}${partPath}`),
 			});
 		}
-		yield pairs.map((pair) => ({
-			...pair,
-			partPath: `${prefix}${pair.partPath}`,
-		}));
 	}
-}
+};
 
 /**
  * Which sentinel vouches for the stored parts of a message, and whether parts

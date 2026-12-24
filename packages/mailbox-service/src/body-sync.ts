@@ -1,3 +1,4 @@
+import { buffer } from "node:stream/consumers";
 import { inspect } from "node:util";
 import {
 	CalendarWork,
@@ -42,6 +43,7 @@ import {
 } from "@remit/domain-enums";
 import {
 	isStorageNotFoundError,
+	openStoredMail,
 	type ParsedBody,
 	type StorageReference,
 	type StorageService,
@@ -52,8 +54,8 @@ import pMap from "p-map";
 import { recordArrival, spamArrivalOf } from "./arrival-decision.js";
 import { BodyParseError, parseMessageBody } from "./body-parse.js";
 import {
-	mapMessagePartsToContent,
 	materializedSentinelOf,
+	storeMessageParts,
 } from "./body-part-mapper.js";
 import { calendarParts } from "./calendar-parts.js";
 import { consultClassifier } from "./classifier/classifier-consult.js";
@@ -86,6 +88,7 @@ import {
 } from "./folder-placement.js";
 import type { AuthenticationEvidence } from "./heuristics/classifyByHeaders.js";
 import type { FolderPlacement } from "./heuristics/classifyPlacement.js";
+import { type OpenMail, openBuffer } from "./mail-source.js";
 import { denormalizeMessageCategory } from "./message-category.js";
 import { isMessageGoneFromOpenMailbox } from "./message-presence.js";
 import type { PlacementMoveService } from "./placement-move.js";
@@ -105,8 +108,6 @@ import {
 } from "./spam/index.js";
 import type { SyncWarningService } from "./sync-warning.js";
 import { type IImapConnection, MailConnectionError } from "./types.js";
-
-const BODY_PART_STORE_CONCURRENCY = 4;
 
 /**
  * What the byte budget of a batch is counted in. Each release of a semaphore walks
@@ -869,7 +870,7 @@ export class BodySyncService {
 					accountId,
 					messageId,
 					await this.envelopeService.listBodyParts(messageId),
-					body,
+					openBuffer(body),
 				);
 			}
 			const { authResult } = await this.messageService.get(messageId);
@@ -968,7 +969,7 @@ export class BodySyncService {
 				accountId,
 				messageId,
 				await this.envelopeService.listBodyParts(messageId),
-				body,
+				openBuffer(body),
 			);
 		}
 
@@ -1741,11 +1742,10 @@ export class BodySyncService {
 	 * `accounts/{accountConfigId}/{accountId}/messages/{messageId}/parts/{partPath}`
 	 * so they line up with the URL shape `derive/contentUrl.ts` emits.
 	 *
-	 * The mapper is total (#395 PR B): every leaf gets a `BodyPartContentPair`,
-	 * possibly with a zero-byte content for leaves that have no source bytes
-	 * (genuinely empty parts, or pathological inputs the positional fallback
-	 * couldn't pair). No try/catch is needed; the only failure surface here is
-	 * an S3 write itself, which `pMap` surfaces directly.
+	 * Every leaf gets an object, possibly a zero-byte one for a leaf that has no
+	 * source bytes (genuinely empty parts, or pathological inputs the positional
+	 * fallback couldn't pair). The mail is read piece by piece and each part is
+	 * stored as it comes by, so a failed read or write leaves some parts stored.
 	 *
 	 * If `listBodyParts` returns an empty list (e.g. a legacy message synced
 	 * before #133 populated BodyPart rows), this is a no-op.
@@ -1755,7 +1755,7 @@ export class BodySyncService {
 		accountId: string,
 		messageId: string,
 		bodyParts: readonly BodyPartItem[],
-		body: Buffer,
+		open: OpenMail,
 		options?: { skipExisting?: boolean },
 	): Promise<StoreBodyPartContentsResult> {
 		if (bodyParts.length === 0) {
@@ -1766,55 +1766,53 @@ export class BodySyncService {
 			return { stored: 0 };
 		}
 
-		const log = this.log;
-		// A parse of its own: classification and the snippet, which search reads,
-		// need an inline forwarded message's text, which `ignoreEmbedded` keeps out.
-		const messages = mapMessagePartsToContent(bodyParts, body, {
-			messageId,
-			logger:
-				log.warn || log.debug
-					? {
-							warn: (obj, msg) => {
-								log.warn?.(obj, msg);
-							},
-							debug: (obj, msg) => {
-								log.debug?.(obj, msg);
-							},
-						}
-					: undefined,
-		});
-
+		const { log, storageService } = this;
+		const message = [accountConfigId, accountId, messageId] as const;
 		let partCount = 0;
 		let stored = 0;
-		for await (const pairs of messages) {
-			partCount += pairs.length;
-			await pMap(
-				pairs,
-				async (entry) => {
+		// A parse of its own: classification and the snippet, which search reads,
+		// need an inline forwarded message's text, which `ignoreEmbedded` keeps out.
+		await storeMessageParts(
+			bodyParts,
+			open,
+			{
+				store: async ({ partPath, contentType }, content) => {
+					partCount++;
 					if (
 						options?.skipExisting &&
-						(await this.storageService.bodyPartExists(
-							accountConfigId,
-							accountId,
-							messageId,
-							entry.partPath,
-						))
+						(await storageService.bodyPartExists(...message, partPath))
 					) {
 						return;
 					}
-					await this.storageService.storeBodyPart({
+					await storageService.storeBodyPart({
 						accountConfigId,
 						accountId,
 						messageId,
-						partPath: entry.partPath,
-						content: entry.content,
-						contentType: entry.contentType,
+						partPath,
+						content: await buffer(content),
+						contentType,
 					});
 					stored++;
 				},
-				{ concurrency: BODY_PART_STORE_CONCURRENCY },
-			);
-		}
+				open: async (partPath) => {
+					const part = await storageService.retrieveBodyPartStream(
+						...message,
+						partPath,
+					);
+					if (part) return part;
+					throw new Error(
+						`Part ${partPath} of message ${messageId} is missing right after it was stored`,
+					);
+				},
+			},
+			{
+				messageId,
+				logger: {
+					warn: (obj, msg) => log.warn?.(obj, msg),
+					debug: (obj, msg) => log.debug?.(obj, msg),
+				},
+			},
+		);
 
 		this.log.info({ messageId, partCount, stored }, "Body parts stored");
 
@@ -1829,8 +1827,8 @@ export class BodySyncService {
 	 * SPA fetches any `contentUrl`: the part bytes are served directly from S3 by
 	 * CloudFront with no Lambda in the request path, so a missing object would
 	 * surface to the SPA as a hard "body-missing" failure. Generating the parts
-	 * here — re-parsing the stored `body.eml` with the same `mapBodyPartsToContent`
-	 * logic body-sync uses — guarantees every `contentUrl` resolves, while bulk
+	 * here — re-parsing the stored `body.eml` with the same `storeMessageParts`
+	 * body-sync uses — guarantees every `contentUrl` resolves, while bulk
 	 * sync stays at 2 writes/message.
 	 *
 	 * Idempotent: skips any leaf already on S3, so repeat reads cost only HEAD
@@ -1865,18 +1863,17 @@ export class BodySyncService {
 			return { stored: 0 };
 		}
 
-		const body = await this.storageService.retrieve(bodyStorageKey);
 		const result = await this.storeBodyPartContents(
 			accountConfigId,
 			accountId,
 			messageId,
 			bodyParts,
-			body,
+			() => openStoredMail(this.storageService, bodyStorageKey),
 			{ skipExisting: !sentinel.overwrites },
 		);
 
-		// Reaching here means storeBodyPartContents resolved — `pMap` rejects on
-		// any single failed write, so every leaf is now durably on S3. Drop the
+		// Reaching here means storeBodyPartContents resolved — it rejects on any
+		// single failed read or write, so every leaf is now durably on S3. Drop the
 		// sentinel so subsequent opens take the HEAD-only fast path above.
 		await this.storageService.storeBodyPart({
 			accountConfigId,
