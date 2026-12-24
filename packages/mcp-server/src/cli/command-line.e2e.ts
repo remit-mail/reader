@@ -117,10 +117,11 @@ const post = (path: string, fields: Record<string, string>) =>
 const inTerminal = async (
 	args: string[],
 	answer: string,
+	env: object = {},
 ): Promise<{ code: number | null; shown: string }> => {
 	const command = [REMIT, ...args].join(" ");
 	const child = spawn("script", ["-qec", command, "/dev/null"], {
-		env: own,
+		env: { ...own, ...env },
 		stdio: ["pipe", "pipe", "inherit"],
 	});
 	let shown = "";
@@ -370,27 +371,10 @@ const start = (name: string, file: string, env: object = {}): void => {
 	);
 };
 
-/** Runs the command line in a terminal, and says yes when it asks whether to send. */
-const inTerminal = (args: string[], env: object): Promise<string> => {
-	const line = [REMIT, ...args];
-	const child = spawn(
-		"script",
-		isMac
-			? ["-q", "/dev/null", ...line]
-			: ["-qec", line.join(" "), "/dev/null"],
-		{ env: { PATH: process.env.PATH, ...env }, stdio: "pipe" },
-	);
-	let said = "";
-	child.stdout.on("data", (text) => {
-		said += text;
-		if (String(text).includes("Send it?")) child.stdin.write("y\n");
-	});
-	return new Promise((resolve) => {
-		child.on("close", () => resolve(said));
-	});
-};
-
-it("sends a mail once, although the program is killed and the connection drops", async (t) => {
+const isLinux = process.platform === "linux";
+it("sends a mail once, although the program is killed and the connection drops", {
+	skip: !isLinux,
+}, async (t) => {
 	start("queue-sidecar", "src/main.ts", {
 		QUEUE_SIDECAR_PORT: queuePort,
 		QUEUE_SIDECAR_DB: join(home, "queue.db"),
@@ -489,13 +473,14 @@ kill -9 "$(ps -o ppid= -p $PPID | tr -d ' ')"
 		REMIT_TOKEN: scriptToken,
 		EDITOR: editor,
 	};
-	assert.doesNotMatch(await inTerminal(["reply", messageId], env), /Send it/);
+	const killed = await inTerminal(["reply", messageId], "y", env);
+	assert.doesNotMatch(killed.shown, /Send it/);
 	cut = "answer";
-	const lost = await inTerminal(["reply", messageId], env);
-	assert.match(lost, /Going on with the text/);
-	assert.match(lost, /got lost/);
+	const { shown } = await inTerminal(["reply", messageId], "y", env);
+	assert.match(shown, /Going on with the text/);
+	assert.match(shown, /got lost/);
 	cut = undefined;
-	const id = /`remit send (\w+)`/.exec(lost)?.[1] ?? "";
+	const id = /`remit send (\w+)`/.exec(shown)?.[1] ?? "";
 	const again = await remit(["send", id], { env });
 	assert.equal(again.code, 1);
 	assert.match(again.stderr, /cannot be sent again/);
