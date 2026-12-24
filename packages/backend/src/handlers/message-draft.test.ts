@@ -565,7 +565,9 @@ const arrivesAs = async (outboxMessageId: string) => {
 		outbox.accountId,
 		outboxMessageId,
 	);
-	return simpleParser(await renderRawMessage(buildMailMessage(outbox, files)));
+	return simpleParser(await renderRawMessage(buildMailMessage(outbox, files)), {
+		ignoreEmbedded: true,
+	});
 };
 
 const PLAN = Buffer.from("%PDF-1.4 the plan");
