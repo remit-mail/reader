@@ -296,7 +296,7 @@ export class ForwardOriginalMissingError extends BadRequestError {
 
 	constructor(messageId: string) {
 		super(
-			"Nothing of the forwarded mail is in this draft, so it was not sent.",
+			"The forwarded mail is not completely in this draft, so it was not sent.",
 		);
 		this.publicApiError = {
 			code: "forward_original_missing",
