@@ -12,8 +12,6 @@ import { accountSettingTable } from "../schema/i4-account-setting.js";
 import { addressTable } from "../schema/i4-address.js";
 import { mailboxTable } from "../schema/i4-mailbox.js";
 import { mailboxLockTable } from "../schema/i4-mailbox-lock.js";
-import { messageFlagPushTable } from "../schema/i4-message-flag-push.js";
-import { messagePlacementMoveTable } from "../schema/i4-message-placement-move.js";
 import { outboxMessageTable } from "../schema/i4-outbox-message.js";
 import { syncWarningTable } from "../schema/sync-warning.js";
 import { threadMessageTable } from "../schema/thread-message.js";
@@ -54,6 +52,8 @@ const MESSAGE_CHILD_TYPES = new Set([
 	"BodyPart",
 	"BodyPartParameter",
 	"RawMessageStorage",
+	"MessagePlacementMove",
+	"MessageFlagPush",
 ]);
 
 const KEYED_TYPES = new Set([
@@ -65,8 +65,6 @@ const KEYED_TYPES = new Set([
 	"AccountSetting",
 	"Address",
 	"Account",
-	"MessagePlacementMove",
-	"MessageFlagPush",
 ]);
 
 const ACCOUNT_KEYED_MAIL_TABLES = Object.values(mailTables).flatMap((table) => {
@@ -94,7 +92,7 @@ const groupByType = (
  * first, then the app rows, then the search documents of the deleted thread
  * messages. Every statement is keyed, so a rerun after a failure between two
  * batches deletes what is left. Message subtrees
- * (message + ten child tables) are deleted set-wise by message id; the remaining
+ * (message + eleven child tables) are deleted set-wise by message id; the remaining
  * entity types are deleted by their enumerated primary keys. AccountConfig is
  * never deleted here — the caller removes it last through its repository, the
  * cascade-in-progress marker.
@@ -243,31 +241,6 @@ export const runDrizzleCascadeDelete = async (
 		);
 	}
 
-	const placementMoveMessageIds = (
-		grouped.get("MessagePlacementMove") ?? []
-	).map((k) => k.messageId);
-	if (placementMoveMessageIds.length > 0) {
-		items.push(
-			mail
-				.delete(messagePlacementMoveTable)
-				.where(
-					inList(messagePlacementMoveTable.messageId, placementMoveMessageIds),
-				),
-		);
-	}
-
-	const flagPushKeys = grouped.get("MessageFlagPush") ?? [];
-	if (flagPushKeys.length > 0) {
-		items.push(
-			mail.delete(messageFlagPushTable).where(
-				pairInList(
-					messageFlagPushTable.messageId,
-					messageFlagPushTable.flagName,
-					flagPushKeys.map((k) => [k.messageId, k.flagName]),
-				),
-			),
-		);
-	}
 	const searchIndex = new SearchIndex(mail, stores.search);
 	// While the folders still lead to them: a delete that stopped between the mail
 	// and the index left documents that no thread message names any more.

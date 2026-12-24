@@ -40,7 +40,6 @@ import {
 	mailboxTable,
 } from "../schema/i4-mailbox.js";
 import { mailboxLockTable } from "../schema/i4-mailbox-lock.js";
-import { messageFlagPushTable } from "../schema/i4-message-flag-push.js";
 import { messagePlacementMoveTable } from "../schema/i4-message-placement-move.js";
 import { messageTable } from "../schema/message-data.js";
 import { syncWarningTable } from "../schema/sync-warning.js";
@@ -644,9 +643,6 @@ export class MailboxRepo implements IMailboxRepository {
 		await this.db
 			.delete(mailboxLockTable)
 			.where(eq(mailboxLockTable.mailboxId, mailboxId));
-		await this.db
-			.delete(messageFlagPushTable)
-			.where(eq(messageFlagPushTable.mailboxId, mailboxId));
 		await this.db
 			.delete(messagePlacementMoveTable)
 			.where(

@@ -1,4 +1,5 @@
 import * as entities from "@remit/drizzle-sqlite-schema";
+import { messageFlagPushTable } from "./i4-message-flag-push.js";
 import { messagePlacementMoveTable } from "./i4-message-placement-move.js";
 
 const bodyPartParameterTable = entities.bodyPartParameters;
@@ -37,6 +38,7 @@ export const messageDataSchema = {
 	messageFlag: messageFlagTable,
 	messageSearchText: messageSearchTextTable,
 	messagePlacementMove: messagePlacementMoveTable,
+	messageFlagPush: messageFlagPushTable,
 };
 
 export type MessageDataSchema = typeof messageDataSchema;

@@ -13,6 +13,7 @@ import type { SqliteHandle } from "../sqlite.js";
 import { createSqliteRepositories } from "../sqlite-repositories.js";
 import { createSqliteTestDb } from "../test-db-sqlite.js";
 import { sharedDatabases } from "../test-sqlite.js";
+import type { MessageFlagPushRepo } from "./i4-message-flag-push.js";
 import type { MessagePlacementMoveRepo } from "./i4-message-placement-move.js";
 import type { DrizzleMessageRepository } from "./message.js";
 import { messageObjectsInMemory } from "./message-objects.js";
@@ -29,6 +30,7 @@ describe("DrizzleMessageRepository (sqlite)", () => {
 	let close: () => Promise<void>;
 	let repo: DrizzleMessageRepository;
 	let markers: MessagePlacementMoveRepo;
+	let flagPushes: MessageFlagPushRepo;
 
 	const MESSAGE_ID = "00000000-0000-0000-2222-000000000001";
 	const MAILBOX_ID = "00000000-0000-0000-2222-000000000002";
@@ -52,7 +54,11 @@ describe("DrizzleMessageRepository (sqlite)", () => {
 
 	before(async () => {
 		({ db, immediate, close } = await createSqliteTestDb(SCHEMA));
-		({ message: repo, placementMove: markers } = createSqliteRepositories(
+		({
+			message: repo,
+			placementMove: markers,
+			flagPush: flagPushes,
+		} = createSqliteRepositories(
 			sharedDatabases({ db, immediate }),
 			NODE_SQLITE_LIMITS,
 			messageObjectsInMemory(),
@@ -351,6 +357,57 @@ describe("DrizzleMessageRepository (sqlite)", () => {
 			assert.ok(await markers.find(moving));
 			await assert.rejects(() => repo.get(gone));
 			assert.equal(await markers.find(gone), null);
+		});
+	});
+
+	describe("the waiting flag changes of a mail", () => {
+		const FLAGS = ["\\Seen", "\\Flagged"];
+
+		const seedChanged = async (
+			messageId: string,
+			input: Partial<CreateMessageInput> = {},
+		) => {
+			await repo.create({ ...BASE_INPUT, messageId, ...input });
+			for (const flagName of FLAGS) {
+				await flagPushes.put({
+					messageId,
+					flagName,
+					accountId: "00000000-0000-0000-2222-0000000000a1",
+					accountConfigId: "00000000-0000-0000-2222-0000000000a2",
+					mailboxId: MAILBOX_ID,
+					operation: "add",
+				});
+			}
+		};
+
+		const waiting = async (messageId: string) => {
+			const found = await Promise.all(
+				FLAGS.map((flagName) => flagPushes.find(messageId, flagName)),
+			);
+			return found.flatMap((marker) => marker?.flagName ?? []);
+		};
+
+		test("go with a mail that is deleted, and no other change does", async () => {
+			const erased = "00000000-0000-0000-2222-000000000021";
+			const kept = "00000000-0000-0000-2222-000000000022";
+			await seedChanged(erased);
+			await seedChanged(kept);
+
+			await repo.deleteMany([erased]);
+
+			assert.deepEqual(await waiting(erased), []);
+			assert.deepEqual(await waiting(kept), FLAGS);
+		});
+
+		test("go with the row only while the placement still matches", async () => {
+			const messageId = "00000000-0000-0000-2222-000000000023";
+			await seedChanged(messageId, { uid: 23 });
+
+			await repo.deleteIfPlacement(messageId, { uid: 22 });
+			assert.deepEqual(await waiting(messageId), FLAGS);
+
+			await repo.deleteIfPlacement(messageId, { uid: 23 });
+			assert.deepEqual(await waiting(messageId), []);
 		});
 	});
 

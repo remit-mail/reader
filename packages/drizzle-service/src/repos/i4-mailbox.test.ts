@@ -20,6 +20,7 @@ import { createSqliteRepositories } from "../sqlite-repositories.js";
 import { createTestDb, randomId } from "../test-db.js";
 import { sharedDatabases } from "../test-sqlite.js";
 import type { MailboxRepo } from "./i4-mailbox.js";
+import { MessageFlagPushRepo } from "./i4-message-flag-push.js";
 import { deleteMessageSubtree } from "./message.js";
 import { messageObjectsInMemory } from "./message-objects.js";
 import { mailboxCreated } from "./test-helpers.js";
@@ -635,6 +636,34 @@ describe("MailboxRepo", () => {
 				(await repo.get(accountId, spared.mailboxId)).mailboxId,
 				spared.mailboxId,
 			);
+		});
+
+		test("keeps the waiting flag change of a mail that moved to another folder", async () => {
+			const accountId = randomId();
+			const doomed = mailboxCreated(
+				await repo.create(makeMailboxInput(accountId, "Left")),
+			);
+			const spared = mailboxCreated(
+				await repo.create(makeMailboxInput(accountId, "Reached")),
+			);
+			const erased = await seedMessage(doomed.mailboxId, 1);
+			const moved = await seedMessage(spared.mailboxId, 1);
+			const flagPushes = new MessageFlagPushRepo(db as never);
+			for (const messageId of [erased, moved]) {
+				await flagPushes.put({
+					messageId,
+					flagName: "\\Seen",
+					accountId,
+					accountConfigId: "acct",
+					mailboxId: doomed.mailboxId,
+					operation: "add",
+				});
+			}
+
+			await repo.deleteMailboxWithMail(accountId, doomed.mailboxId);
+
+			assert.equal(await flagPushes.find(erased, "\\Seen"), null);
+			assert.ok(await flagPushes.find(moved, "\\Seen"));
 		});
 
 		test("leaves a filter bound to the folder alone", async () => {

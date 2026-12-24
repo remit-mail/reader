@@ -292,6 +292,65 @@ describe("a flag push", () => {
 		);
 	});
 
+	it("leaves no marker once a mail is erased whose flag could not be stored", async () => {
+		const a = await arrange();
+		const event = await markAsRead(a);
+		a.w.imap.failNext.STORE = new Error("Permission denied");
+		await pushFlag(a, event, 3);
+		assert.ok(await a.w.client.flagPush.find(a.message.messageId, SEEN));
+
+		await a.w.client.message.delete(a.message.messageId);
+
+		assert.equal(
+			await a.w.client.flagPush.find(a.message.messageId, SEEN),
+			null,
+		);
+	});
+
+	it("ends without a retry when the mail is erased while its push is read", async () => {
+		const a = await arrange();
+		const event = await markAsRead(a);
+		beforeNext(a.w.client.mailbox, "get", () =>
+			a.w.client.message.delete(a.message.messageId),
+		);
+
+		await pushFlag(a, event);
+
+		assert.equal(a.w.imap.connections, 0);
+		assert.equal(
+			await a.w.client.flagPush.find(a.message.messageId, SEEN),
+			null,
+		);
+	});
+
+	it("keeps the marker when its last attempt finds the mail moved, and stores the flag there", async () => {
+		const a = await arrange();
+		const event = await markAsRead(a);
+		const { messageId, messageIdHeader } = a.message;
+		a.w.imap.failNext.STORE = new Error("Connection reset");
+		a.w.imap.expunge("INBOX", a.message.uid);
+		a.w.imap.deliver("Junk", mail(messageIdHeader));
+		const [junkUid] = a.w.imap.uids("Junk", messageIdHeader);
+		beforeNext(a.w.client.message, "deleteIfPlacement", () =>
+			a.w.client.message.transitionPlacement(
+				messageId,
+				{ uid: a.message.uid },
+				{ mailboxId: a.junk.mailboxId, uid: junkUid },
+			),
+		);
+
+		await pushFlag(a, event, 3);
+
+		// The next round sends only a pending marker again.
+		assert.equal(
+			(await a.w.client.flagPush.find(messageId, SEEN))?.state,
+			"pending",
+		);
+		await pushFlag(a, event);
+		assert.deepEqual(seenOnServer(a, "Junk"), [true]);
+		assert.equal(await a.w.client.flagPush.find(messageId, SEEN), null);
+	});
+
 	it("keeps the marker and redelivers when the connection drops", async () => {
 		const a = await arrange();
 		const event = await markAsRead(a);
