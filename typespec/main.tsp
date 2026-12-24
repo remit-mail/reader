@@ -1026,6 +1026,7 @@ namespace RemitApi {
       `If-Match` makes the write conditional on the etag the caller read. A
       mismatch is 412: somebody replaced the resource in between, and applying
       this patch would discard their change without either of them seeing it.
+      A program with a token always gives it.
       
       In a connected calendar the event answers with `change.state` `Pending`
       until the provider has the edit. An edit that has to wait for another open
@@ -1059,6 +1060,7 @@ namespace RemitApi {
       recurrenceId?: string,
 
       @doc("The `etag` of the event you read. When the event changed since, the call is refused with 412 and changes nothing.")
+      @extension("x-remit-token-required", true)
       @toolInputName("ifMatch")
       @header("If-Match")
       ifMatch?: string,

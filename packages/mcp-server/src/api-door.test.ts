@@ -25,11 +25,12 @@ const doorFor = (scopes: readonly string[]) => {
 		method: string,
 		path: string,
 		body = method === "GET" ? undefined : "{}",
+		version = "e",
 	): Promise<Response> =>
 		door(
 			new Request(`${ORIGIN}/mcp/api${path}`, {
 				method,
-				headers: { authorization: "Bearer t" },
+				headers: { authorization: "Bearer t", "if-match": version },
 				body,
 			}),
 		);
@@ -159,6 +160,15 @@ describe("the permissions of the token door", () => {
 		assert.equal((await call("POST", "/outbox", draft)).status, 200);
 		const alone = JSON.stringify({ attendees: [] });
 		assert.equal((await call("POST", "/calendar-events", alone)).status, 200);
+	});
+
+	it("changes an event only from the version that was read", async () => {
+		const { call, served } = doorFor(MCP_SCOPES);
+		const refused = await call("PATCH", "/calendar-events/x", "{}", "");
+		assert.equal(refused.status, 400);
+		assert.match((await bodyOf(refused)).message, /If-Match is required/);
+		assert.deepEqual(served, []);
+		assert.equal((await call("PATCH", "/calendar-events/x")).status, 200);
 	});
 
 	it("reads a path the way the router that runs it does", async () => {
