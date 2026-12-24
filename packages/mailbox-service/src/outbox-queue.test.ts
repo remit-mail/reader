@@ -12,6 +12,7 @@
 
 import assert from "node:assert/strict";
 import { afterEach, beforeEach, describe, it } from "node:test";
+import { inspect } from "node:util";
 import type {
 	AccountItem,
 	IAccountRepository,
@@ -20,6 +21,7 @@ import type {
 	OutboxMessageItem,
 } from "@remit/data-ports";
 import {
+	answerOf,
 	BadRequestError,
 	ForwardOriginalMissingError,
 	MailSyncOffError,
@@ -158,7 +160,12 @@ describe("OutboxQueueService and a message with nowhere to go", () => {
 			() => harness.service.send(ACCOUNT_CONFIG_ID, OUTBOX_MESSAGE_ID),
 			(error: unknown) => {
 				assert.ok(error instanceof BadRequestError);
-				assert.match(error.message, /"report\.pdf" has not finished uploading/);
+				assert.match(error.message, /^Attachment att-1 has not finished/);
+				assert.doesNotMatch(inspect(error), /report\.pdf/);
+				assert.match(
+					answerOf(error),
+					/"report\.pdf" has not finished uploading/,
+				);
 				return true;
 			},
 		);
