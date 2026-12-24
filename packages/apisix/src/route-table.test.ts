@@ -7,6 +7,7 @@ import {
 } from "./route-table.js";
 
 const CALLBACK = "/accounts/oauth/microsoft/callback";
+const ANY_CALLBACK = "/accounts/oauth/{provider}/callback";
 const NEIGHBOUR = "/accounts/oauth/microsoft/start";
 const FEED = "/feeds/calendar/{feedToken}.ics";
 
@@ -48,6 +49,33 @@ test("the feed exemption is pinned to the shape of a token, not to the prefix", 
 		false,
 	);
 	assert.equal(uri.test("/feeds/calendar/anything-else"), false);
+});
+
+test("the callback of one listed provider is public, and no other's", () => {
+	const config = renderConfig({
+		routes: buildRoutes([ANY_CALLBACK]),
+		oidcPlugin: OIDC_PLUGIN,
+		backendHost: "backend",
+		backendPort: 5436,
+	});
+
+	const block = routeBlock(config, "/accounts/oauth/:provider/callback");
+	assert.match(block, /methods:\n {6}- GET/);
+	assert.equal(block.includes("openid-connect"), false);
+	const [field, operator, pattern] = JSON.parse(
+		block.match(/^ {6}- (\[.+\])$/m)?.[1] ?? "[]",
+	) as string[];
+	assert.equal(field, "uri");
+	assert.equal(operator, "~~");
+	const uri = new RegExp(pattern as string);
+	assert.ok(uri.test("/accounts/oauth/google/callback"));
+	for (const other of [
+		"/accounts/oauth/example/callback",
+		"/accounts/oauth/google/callback/",
+		"/accounts/oauth/google/start",
+		"/x/accounts/oauth/google/callback",
+	])
+		assert.equal(uri.test(other), false, other);
 });
 
 test("a route with no exemption carries no vars condition", () => {
@@ -108,7 +136,11 @@ test("only a listed path is exempt", () => {
 });
 
 test("an exemption the spec no longer declares fails the generator", () => {
-	assert.throws(() => assertPublicRoutesExist([NEIGHBOUR, FEED]), /callback/);
-	assert.throws(() => assertPublicRoutesExist([CALLBACK, NEIGHBOUR]), /feeds/);
-	assertPublicRoutesExist([CALLBACK, NEIGHBOUR, FEED]);
+	const callbacks = [CALLBACK, ANY_CALLBACK];
+	assert.throws(
+		() => assertPublicRoutesExist([ANY_CALLBACK, FEED]),
+		/microsoft\/callback/,
+	);
+	assert.throws(() => assertPublicRoutesExist(callbacks), /feeds/);
+	assertPublicRoutesExist([...callbacks, FEED]);
 });

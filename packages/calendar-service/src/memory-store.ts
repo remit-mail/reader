@@ -400,7 +400,11 @@ export class MemoryCalendarStore implements ICalendarStore {
 			calendarEventIndex: this.eventIndexRepo,
 			calendarSuggestion: this.suggestionRepo,
 			calendarFeedToken: this.feedTokenRepo,
-			calendarChange: { find: async () => null, list: async () => [] },
+			calendarChange: {
+				find: async () => null,
+				list: async () => [],
+				countByAccount: async () => new Map(),
+			},
 		};
 	}
 

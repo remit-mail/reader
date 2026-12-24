@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { after, before, beforeEach, describe, test } from "node:test";
 import {
+	AccountAuthType,
 	AccountService,
 	CalendarChangeKind,
 	CalendarChangeState,
@@ -34,7 +35,8 @@ import type {
 export type CalendarAccount = Pick<
 	AccountItem,
 	"accountId" | "accountConfigId" | "syncedServices" | "deletedAt"
->;
+> &
+	Partial<Pick<AccountItem, "authType">>;
 
 export interface CalendarStoreConformanceHarness {
 	createStore(): Promise<ICalendarStore>;
@@ -430,6 +432,36 @@ export function calendarStoreConformance(
 				);
 			});
 
+			test("is counted for its own person and account only", async () => {
+				const first = account.accountId;
+				await store.commit([
+					putChange(changeOf("ferry")),
+					putChange(changeOf("lock")),
+				]);
+				account = { ...account, accountId: harness.makeId() };
+				await harness.saveAccount(account);
+				await connect();
+				const second = (await calendars()).find(
+					({ accountId }) => accountId === account.accountId,
+				);
+				assert.ok(second);
+				calendar = second;
+				await store.commit([putChange(changeOf("ferry"))]);
+				const { calendarChange } = store.repos;
+
+				assert.deepEqual(
+					await calendarChange.countByAccount(calendar.accountConfigId),
+					new Map([
+						[first, 2],
+						[account.accountId, 1],
+					]),
+				);
+				assert.deepEqual(
+					await calendarChange.countByAccount(harness.makeId()),
+					new Map(),
+				);
+			});
+
 			test("goes with its calendar, unless the calendar has to be without one", async () => {
 				const takeAway: CalendarWrite = {
 					kind: "DeleteCollection",
@@ -446,6 +478,59 @@ export function calendarStoreConformance(
 				await store.commit([asRead(), takeAway]);
 				assert.deepEqual(await calendars(), []);
 				assert.deepEqual(await changes(), []);
+			});
+		});
+
+		describe("taking the sign-in off an account", () => {
+			const removeSignIn = (openChanges?: number): CalendarWrite => ({
+				kind: "RemoveSignIn",
+				accountConfigId: account.accountConfigId,
+				accountId: account.accountId,
+				openChanges,
+			});
+
+			test("takes its calendars and their open changes, and no other", async () => {
+				const own = await store.repos.calendarCollection.create({
+					accountConfigId: account.accountConfigId,
+					urlSegment: "own",
+					displayName: "Own",
+					color: "Cal1",
+					timezone: "Europe/Amsterdam",
+				});
+				await store.commit([
+					put("ferry", "Ferry"),
+					putChange(changeOf("ferry")),
+				]);
+				const other = calendar;
+				account = { ...account, accountId: harness.makeId() };
+				await harness.saveAccount(account);
+				await connect();
+				account = { ...account, accountId: other.accountId };
+
+				await writesNothing([removeSignIn(0)]);
+				await store.commit([removeSignIn(1)]);
+
+				const left = await calendars();
+				assert.equal(left.length, 2);
+				assert.ok(left.some(({ calendarId }) => calendarId === own.calendarId));
+				assert.ok(
+					!left.some(({ calendarId }) => calendarId === other.calendarId),
+				);
+				assert.deepEqual(await changes(), []);
+				assert.deepEqual(
+					await store.repos.calendarObject.listByCalendar(other.calendarId),
+					[],
+				);
+			});
+
+			test("takes nothing when its mail uses the sign-in, or when it was removed", async () => {
+				for (const now of [
+					{ authType: AccountAuthType.Oauth },
+					{ deletedAt: Date.now() },
+				]) {
+					await harness.saveAccount({ ...account, ...now });
+					await writesNothing([removeSignIn()]);
+				}
 			});
 		});
 
