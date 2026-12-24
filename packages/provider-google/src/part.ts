@@ -7,7 +7,10 @@ export const WRITE_ID = "remitWriteId";
 
 /** Google's event as the part at this address. */
 export const partOf = (event: GoogleEvent, at: PartAddress): RemotePart => {
-	if (!event.etag) throw new Error("an event of Google's without a version");
+	// Of a cancelled event Google promises only its ids, and nothing is written to it.
+	if (!event.etag && event.status !== "cancelled") {
+		throw new Error("an event of Google's without a version");
+	}
 	return {
 		at,
 		...toICalendar(event, at.calendarId, {
@@ -15,7 +18,7 @@ export const partOf = (event: GoogleEvent, at: PartAddress): RemotePart => {
 			withoutSeries:
 				at.recurrenceId === "" && event.recurringEventId !== undefined,
 		}),
-		version: event.etag,
+		version: event.etag ?? "",
 		writtenBy: event.extendedProperties?.private?.[WRITE_ID] ?? "",
 		original: event,
 	};

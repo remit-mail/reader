@@ -411,6 +411,37 @@ describe("an event that can't be translated", () => {
 		]);
 		assert.equal((await partAt("strange"))?.state, "Cancelled");
 	});
+
+	it("hears of a deletion that comes with no more than its ids", async () => {
+		// The stand-in always gives a version, and Google doesn't promise one.
+		const items = [
+			{ id: "series", etag: '"1"', ...WEEKLY },
+			{
+				id: "series_20260406T070000Z",
+				status: "cancelled",
+				recurringEventId: "series",
+				originalStartTime: {
+					dateTime: "2026-04-06T09:00:00+02:00",
+					timeZone: AMSTERDAM,
+				},
+			},
+			{ id: "gone", status: "cancelled" },
+		];
+		const { readChanges } = googleCalendarReader(
+			async <T>() =>
+				({ items, timeZone: AMSTERDAM, nextSyncToken: "next" }) as T,
+		);
+
+		const parts: (RemotePart | UnreadablePart)[] = [];
+		for await (const change of readChanges("", PERSON, "cursor")) {
+			if (change.kind === "Part") parts.push(change.part);
+		}
+		assert.deepEqual(listed(parts), [
+			["series", "", "Present"],
+			["series", "2026-04-06T07:00:00Z", "Cancelled"],
+			["gone", "", "Cancelled"],
+		]);
+	});
 });
 
 describe("reading one part", () => {
