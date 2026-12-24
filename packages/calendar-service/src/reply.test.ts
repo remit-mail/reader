@@ -1,9 +1,9 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { MemoryCalendarStore } from "./memory-store.js";
+import { MemoryCalendarStore, storeEvent } from "./memory-store.js";
 import { parseCalendar } from "./parse.js";
 import { attendeesOf } from "./participation.js";
-import { provisionDefaultCalendar, putCalendarObject } from "./put.js";
+import { provisionDefaultCalendar } from "./put.js";
 import { recordCalendarReply, replyOvertakes } from "./reply.js";
 import { CalendarWork } from "./work.js";
 
@@ -47,14 +47,13 @@ const reply = (partstat: string, stamp: string, sequence = 1) =>
 const seeded = async (icalData: string) => {
 	const store = new MemoryCalendarStore();
 	const collection = await provisionDefaultCalendar(store, ACCOUNT_CONFIG_ID);
-	const stored = await putCalendarObject(store, {
+	const stored = await storeEvent(store, {
 		accountConfigId: ACCOUNT_CONFIG_ID,
 		calendarId: collection.calendarId,
 		resourceName: "meeting.ics",
 		icalData,
 	});
-	assert.ok(stored.ok);
-	return { store, object: stored.value };
+	return { store, object: stored };
 };
 
 const annOf = async (

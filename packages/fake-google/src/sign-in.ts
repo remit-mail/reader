@@ -74,6 +74,11 @@ export class SignIn {
 		this.#answers.push(answer);
 	}
 
+	accessTokenOf(email: string, scopes: string[]): string {
+		return this.#accessToken({ account: this.#account(email), scopes })
+			.access_token;
+	}
+
 	end(email: string) {
 		this.#account(email).granted.clear();
 		for (const tokens of [

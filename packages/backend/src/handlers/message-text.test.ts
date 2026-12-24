@@ -84,6 +84,7 @@ const mailIn = async (
 				smtp: queue,
 				messageManagement: queue,
 				body: queue,
+				calendar: queue,
 			},
 			{
 				get: async () => ({ value: { state: "None" }, source: "Config" }),

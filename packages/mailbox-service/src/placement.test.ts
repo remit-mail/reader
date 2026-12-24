@@ -158,6 +158,28 @@ describe("a classification filing", () => {
 		assert.equal(sender.flags.junkOnly?.value, true);
 	});
 
+	it("withholds the sender on the retry of a call that broke after the move", async () => {
+		const messageId = await arriveAt(
+			store,
+			imap,
+			account,
+			inbox,
+			eml({ From: "Spam <spam@example.com>" }),
+		);
+		beforeNext(store.address, "reconcileJunkOnlyForMessage", async () => {
+			throw new Error("broke after the move");
+		});
+		await assert.rejects(file(messageId, junk), /broke after the move/);
+
+		await file(messageId, junk);
+
+		const sender = await store.address.getAddress(
+			account.accountConfigId,
+			deriveAddressId(account.accountConfigId, "spam@example.com"),
+		);
+		assert.equal(sender.flags.junkOnly?.value, true);
+	});
+
 	it("does nothing for a message already in the destination", async () => {
 		const messageId = await rowIn(junk, 42);
 

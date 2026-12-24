@@ -47,6 +47,7 @@
 		"@remit/logger-lambda": "*",
 		"@remit/drizzle-service": "*",
 		"@remit/backend": "*",
+		"@remit/mailbox-service": "*",
 		"@remit/sqs-client": "*",
 		"@remit/storage-service": "*",
 		"@remit/electrodb-entities": "*",
@@ -60,7 +61,6 @@
 	},
 	"devDependencies": {
 		"@aws-sdk/core": "*",
-		"@remit/mailbox-service": "*",
 		"esbuild": "^0.28.1"
 	},
 	"license": "MIT",

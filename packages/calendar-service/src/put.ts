@@ -89,21 +89,6 @@ export const readWrittenObject = (
 		deriveCalendarObjectId(write.object.calendarId, write.object.resourceName),
 	);
 
-/** Writes one calendar resource into its collection. */
-export const putCalendarObject = async (
-	store: ICalendarStore,
-	input: PutCalendarObjectInput,
-): Promise<CalendarResult<CalendarObjectItem>> => {
-	const collection = await store.repos.calendarCollection.get(
-		input.accountConfigId,
-		input.calendarId,
-	);
-	const write = await prepareCalendarObject(collection, input);
-	if (!write.ok) return write;
-	await store.commit([write.value]);
-	return { ok: true, value: await readWrittenObject(store, write.value) };
-};
-
 /**
  * Removes a resource and the occurrences it produced — an object dropped
  * without its occurrence rows leaves a calendar showing events no resource
@@ -114,17 +99,6 @@ export const deleteCalendarObjectWrite = (input: {
 	calendarId: string;
 	calendarObjectId: string;
 }): DeleteCalendarObjectWrite => ({ kind: "DeleteObject", ...input });
-
-export const deleteCalendarObject = async (
-	store: ICalendarStore,
-	input: {
-		accountConfigId: string;
-		calendarId: string;
-		calendarObjectId: string;
-	},
-): Promise<void> => {
-	await store.commit([deleteCalendarObjectWrite(input)]);
-};
 
 /**
  * The collection an account config stores events in until someone makes

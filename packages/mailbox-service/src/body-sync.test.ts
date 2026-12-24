@@ -3,8 +3,8 @@ import { afterEach, beforeEach, describe, it } from "node:test";
 import {
 	DEFAULT_CALENDAR_URL_SEGMENT,
 	provisionDefaultCalendar,
-	putCalendarObject,
 } from "@remit/calendar-service";
+import { storeEvent } from "@remit/calendar-service/memory-store";
 import {
 	type AccountItem,
 	type AddressFlags,
@@ -1016,13 +1016,12 @@ describe("mail-derived calendar suggestions", () => {
 				"END:VEVENT",
 				"END:VCALENDAR",
 			].join("\r\n");
-		const stored = await putCalendarObject(world.store.calendarStore, {
+		const stored = await storeEvent(world.store.calendarStore, {
 			accountConfigId: world.account.accountConfigId,
 			calendarId: collection.calendarId,
 			resourceName: "organized-1.ics",
 			icalData: event([]),
 		});
-		assert.ok(stored.ok);
 		const reply = event(["METHOD:REPLY"]).replace(
 			"DTSTAMP:20260801T090000Z",
 			"DTSTAMP:20260802T090000Z",
@@ -1045,7 +1044,7 @@ describe("mail-derived calendar suggestions", () => {
 
 		const object = await world.store.calendarObject.get(
 			collection.calendarId,
-			stored.value.calendarObjectId,
+			stored.calendarObjectId,
 		);
 		assert.match(
 			object.icalData.replace(/\r\n[ \t]/g, ""),
@@ -1081,7 +1080,7 @@ describe("mail-derived calendar suggestions", () => {
 			store.calendarStore,
 			account.accountConfigId,
 		);
-		const stored = await putCalendarObject(store.calendarStore, {
+		await storeEvent(store.calendarStore, {
 			accountConfigId: account.accountConfigId,
 			calendarId: collection.calendarId,
 			resourceName: "own.ics",
@@ -1089,7 +1088,6 @@ describe("mail-derived calendar suggestions", () => {
 				.slice(own.indexOf("BEGIN:VCALENDAR"), own.indexOf("--bnd--"))
 				.replace("METHOD:REQUEST\r\n", ""),
 		});
-		assert.ok(stored.ok);
 		const held = await arrive(Buffer.from(own), sent);
 		const elsewhere = await arrive(
 			Buffer.from(own.replace(ICAL_UID, "elsewhere@example.test")),
