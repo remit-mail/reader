@@ -4003,6 +4003,7 @@ mcp_disable() {
 	set_var COMPOSE_PROFILES "$(profiles_without_mcp "$(current_profiles)")"
 	set_var MCP_PUBLIC_ORIGIN ""
 	compose_all rm --force --stop mcp
+	profile_hold_write "$(services_not_in "$(profile_hold_read)" mcp)"
 	apply
 	if [ -n "$_was" ]; then
 		printf '\nMCP connector off. Nothing answers at %s now.\n' "$_was"
