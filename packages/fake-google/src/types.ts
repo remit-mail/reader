@@ -132,6 +132,26 @@ export interface ChangeReport {
 	outcome: number | "Sending" | "Lost" | "Unreachable" | "NoRoute";
 }
 
+/** A mail that went out over SMTP, as Gmail files its copy in Sent. */
+export interface SentMail {
+	account: string;
+	to: string[];
+	/** One character per byte. */
+	content: string;
+}
+
+export interface MailServers {
+	imap: MailServerAddress;
+	smtp: MailServerAddress;
+}
+
+export interface MailServerAddress {
+	host: string;
+	port: number;
+	tls: boolean;
+	startTls: boolean;
+}
+
 /** What a test can ask of the stand-in, and what Google itself has no call for. */
 export interface Controls {
 	addAccount(account: { email: string; id?: string; timeZone?: string }): void;
@@ -155,6 +175,12 @@ export interface Controls {
 	deleteEvent(place: Place, eventId: string): void;
 	/** Every cursor handed out for this calendar answers 410 from now on. */
 	expireCursors(place: Place): void;
+
+	/** Where its IMAP and SMTP server listen. */
+	mailServers(): MailServers;
+	/** The next login at this server fails, whatever the token. */
+	refuseNextLogin(server: keyof MailServers): void;
+	sentMails(): SentMail[];
 
 	failNext(failure: Failure): void;
 	/** Moves Google's clock, so tokens and reports run out. */

@@ -284,7 +284,7 @@ const checkMailLogins = async (
 	const result = await testMailLogins(
 		mailTransports,
 		mailLoginOf(provider, email),
-		{ kind: "oauth", accessToken },
+		{ kind: "accessToken", accessToken },
 	);
 	if (result.imapSuccess && result.smtpSuccess) {
 		return token.refreshToken ?? refreshToken;

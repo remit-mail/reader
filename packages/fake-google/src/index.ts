@@ -128,6 +128,7 @@ export const startFakeGoogle = async ({
 		server.once("error", reject);
 		server.listen(port, host, resolve);
 	});
+	await google.mail.listen(host);
 	const { port: bound } = server.address() as AddressInfo;
 	const origin = `http://127.0.0.1:${bound}`;
 	return {
@@ -137,6 +138,7 @@ export const startFakeGoogle = async ({
 		close: () =>
 			new Promise((resolve) => {
 				google.reports.close();
+				google.mail.close();
 				server.close(() => resolve());
 				server.closeAllConnections();
 			}),
