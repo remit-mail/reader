@@ -175,8 +175,24 @@ const classifySmtpError = (
 const isRefusedMessage = ({ code, responseCode = 0 }: SmtpFailure): boolean =>
 	code === "EMESSAGE" && responseCode >= 400 && responseCode < 600;
 
+/** The message with the line ends it gets on its way to the server. */
+const withWireLineEnds = async function* (
+	content: AsyncIterable<Buffer>,
+): AsyncGenerator<Buffer> {
+	let held = "";
+	for await (const piece of content) {
+		const text = held + piece.toString("latin1");
+		// Its line feed can be in the next piece.
+		held = text.endsWith("\r") ? "\r" : "";
+		const whole = text.slice(0, text.length - held.length);
+		yield Buffer.from(whole.replace(/\r\n|\r|\n/g, "\r\n"), "latin1");
+	}
+	if (held) yield Buffer.from("\r\n");
+};
+
 /**
- * Send email via SMTP using Nodemailer.
+ * Send email via SMTP using Nodemailer. `onContent` gets the message piece by
+ * piece, as the server gets it.
  *
  * Once this settles without `afterData`, the message can no longer arrive:
  * nodemailer takes the message off the socket before it reports a failure, and
@@ -185,12 +201,16 @@ const isRefusedMessage = ({ code, responseCode = 0 }: SmtpFailure): boolean =>
 export const sendMail = async (
 	config: SmtpConfig,
 	message: MailMessage,
+	onContent: (piece: Buffer) => void = () => {},
 ): Promise<SendResult> => {
 	const transporter = transporterFor(config, 300_000);
 	// Set before the end of the message goes out: from here the server may hold a copy.
 	let afterData = false;
 	const markEnd = async function* (content: AsyncIterable<Buffer>) {
-		yield* content;
+		for await (const piece of withWireLineEnds(content)) {
+			onContent(piece);
+			yield piece;
+		}
 		afterData = true;
 	};
 	transporter.use("stream", (mail, done) => {

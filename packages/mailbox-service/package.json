@@ -33,6 +33,10 @@
       "types": "./src/account-credentials.ts",
       "default": "./src/account-credentials.ts"
     },
+    "./content-hash": {
+      "types": "./src/content-hash.ts",
+      "default": "./src/content-hash.ts"
+    },
     "./in-turn": {
       "types": "./src/in-turn.ts",
       "default": "./src/in-turn.ts"
@@ -124,6 +128,10 @@
       "./account-credentials": {
         "types": "./dist/account-credentials.d.ts",
         "default": "./dist/account-credentials.js"
+      },
+      "./content-hash": {
+        "types": "./dist/content-hash.d.ts",
+        "default": "./dist/content-hash.js"
       },
       "./in-turn": {
         "types": "./dist/in-turn.d.ts",

@@ -21,4 +21,9 @@ export type SmtpEvent = SendMessageEvent | ProcessOutboxEvent;
 export interface AppendSentMessageEvent extends BaseEvent {
 	type: "APPEND_SENT_MESSAGE";
 	outboxMessageId: string;
+	/**
+	 * `contentHashOf` the mail as it went out, when the server that took it files a
+	 * copy in Sent by itself. Then that copy is looked for, and none is stored.
+	 */
+	filedContentHash?: string;
 }

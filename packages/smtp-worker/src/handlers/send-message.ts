@@ -1,4 +1,5 @@
 import type {
+	AccountItem,
 	OutboxMessageItem,
 	QueueProducer,
 	UpdateOutboxMessageInput,
@@ -10,6 +11,8 @@ import { type ConnectionState, OutboxMessageStatus } from "@remit/domain-enums";
 import { createLogger, type MailFailureKind } from "@remit/logger";
 import {
 	type AccessTokenService,
+	type ProviderList,
+	providerByKey,
 	RefreshTokenError,
 } from "@remit/mail-oauth-service";
 // Subpath import, not the package root: the root barrel re-exports the whole
@@ -18,9 +21,11 @@ import {
 // ever calls resolveConnectionCredentials.
 import {
 	type AccountCredentialsDeps,
+	hasStoredCredential,
 	PASSWORD_NEEDED_TO_SEND,
 	resolveConnectionCredentials,
 } from "@remit/mailbox-service/account-credentials";
+import { contentHasher } from "@remit/mailbox-service/content-hash";
 import { inTurn } from "@remit/mailbox-service/in-turn";
 import {
 	loadOutboxAttachmentContents,
@@ -53,6 +58,7 @@ export interface SendMessageContext {
 	storage: AttachmentReader;
 	messageManagement: QueueProducer<AppendSentMessageEvent>;
 	tokenService: AccessTokenService;
+	providers: ProviderList;
 	getSocket: SmtpGetSocket;
 	maxAttempts: number;
 	turns: SendTurns;
@@ -128,16 +134,29 @@ const emitAppendSentMessage = (
 	ctx: SendMessageContext,
 	accountId: string,
 	outboxMessageId: string,
+	filedContentHash?: string,
 ): Promise<void> =>
 	ctx.messageManagement.send({
 		body: {
 			type: "APPEND_SENT_MESSAGE",
 			accountId,
 			outboxMessageId,
+			filedContentHash,
 			eventId: crypto.randomUUID(),
 			timestamp: Date.now(),
 		},
 	});
+
+/** Whether the server that this account sends through files a copy in Sent. */
+const savesSentCopy = async (
+	providers: ProviderList,
+	account: AccountItem,
+): Promise<boolean> => {
+	const key = signInProviderOf(account);
+	if (!key) return false;
+	const { provider } = await providerByKey(providers, key);
+	return provider.mail?.savesSentCopy ?? false;
+};
 
 const UNFILED_NOT_QUEUED =
 	"Sent, but not filed: the copy for the Sent folder could not be queued.";
@@ -405,9 +424,10 @@ const sendQueued = async (
 		log.error({ accountId, reason: resolved.reason }, "SMTP not configured");
 		if (!blocked || resolved.reason !== PASSWORD_NEEDED_TO_SEND) return;
 		// Saving the password sends the messages that are `blocked` by then. A
-		// password saved right before this write has not seen this one.
+		// password saved right before this write has not seen this one, and neither
+		// has a sign-in that took the place of the password.
 		const saved = await ports.account.get(accountId);
-		if (!saved.smtpPasswordHash && !saved.passwordHash) return;
+		if (!saved.smtpPasswordHash && !hasStoredCredential(saved)) return;
 		await ports.outboxMessage.updateIfUnchanged(accountConfigId, blocked, {
 			status: OutboxMessageStatus.queued,
 			lastError: null,
@@ -437,6 +457,8 @@ const sendQueued = async (
 	});
 	if (attachments === null) return;
 
+	const filesCopy = await savesSentCopy(ctx.providers, account);
+	const content = contentHasher();
 	const message = buildMailMessage(
 		outbox,
 		attachments,
@@ -470,7 +492,7 @@ const sendQueued = async (
 	);
 	let result: SendResult;
 	try {
-		result = await sendMail(smtpConfig, message);
+		result = await sendMail(smtpConfig, message, content.add);
 	} catch (err) {
 		// A terminal SMTP auth rejection (e.g. expired OAuth token surfaced at
 		// connect time) flips the account to reauth_required and ACKs.
@@ -560,18 +582,21 @@ const sendQueued = async (
 		// leaves it at `sent` — a delivered message the Outbox hides and no Sent
 		// folder holds. Settle it here instead: the send itself is done, so
 		// throwing would only redeliver an event that cannot re-send.
-		await emitAppendSentMessage(ctx, accountId, outboxMessageId).catch(
-			async (error: unknown) => {
-				log.error(
-					{ outboxMessageId, error: String(error) },
-					"Failed to enqueue APPEND_SENT_MESSAGE; settling the row as unfiled",
-				);
-				await ports.outboxMessage.updateIfUnchanged(accountConfigId, sent, {
-					status: OutboxMessageStatus.unfiled,
-					lastError: UNFILED_NOT_QUEUED,
-				});
-			},
-		);
+		await emitAppendSentMessage(
+			ctx,
+			accountId,
+			outboxMessageId,
+			filesCopy ? content.digest() : undefined,
+		).catch(async (error: unknown) => {
+			log.error(
+				{ outboxMessageId, error: String(error) },
+				"Failed to enqueue APPEND_SENT_MESSAGE; settling the row as unfiled",
+			);
+			await ports.outboxMessage.updateIfUnchanged(accountConfigId, sent, {
+				status: OutboxMessageStatus.unfiled,
+				lastError: UNFILED_NOT_QUEUED,
+			});
+		});
 		return;
 	}
 

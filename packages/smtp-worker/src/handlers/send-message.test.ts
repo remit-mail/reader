@@ -4,6 +4,7 @@ import net from "node:net";
 import { afterEach, beforeEach, describe, it } from "node:test";
 import { setTimeout } from "node:timers/promises";
 import { inspect } from "node:util";
+import { providersFromEnv } from "@remit/backend/providers-from-env";
 import type {
 	CreateAccountInput,
 	CreateOutboxMessageInput,
@@ -105,6 +106,7 @@ const openWorld = async (smtpOptions: FakeSmtpOptions = {}): Promise<World> => {
 				return { accessToken: "access-token", expiresAt: 0, grantedScopes: [] };
 			},
 		},
+		providers: providersFromEnv({}),
 		getSocket: (request, callback) => {
 			requests.push({ host: request.host, port: request.port });
 			const connection = net.connect(smtp.port, "127.0.0.1", () =>

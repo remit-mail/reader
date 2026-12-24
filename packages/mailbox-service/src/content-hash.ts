@@ -52,20 +52,32 @@ const digestOf = (hash: Hash): string => `sha256:${hash.digest("hex")}`;
  */
 export const contentHashOf = (raw: Buffer): string => digestOf(hashFrom(raw));
 
-/** `contentHashOf` a mail that is read piece by piece. */
-export const contentHashOfStream = async (mail: Readable): Promise<string> => {
+/** `contentHashOf` a mail that passes by piece by piece. */
+export const contentHasher = (): {
+	add: (piece: Buffer) => void;
+	digest: () => string;
+} => {
 	const start: Buffer[] = [];
 	let end = Buffer.alloc(0);
 	let hash: Hash | undefined;
-	for await (const piece of mail) {
-		if (hash) {
-			hash.update(piece);
-			continue;
-		}
-		start.push(piece);
-		// A blank line can lie across two pieces.
-		end = Buffer.concat([end.subarray(-2), piece]);
-		if (blankLineOf(end) !== undefined) hash = hashFrom(Buffer.concat(start));
-	}
-	return digestOf(hash ?? hashFrom(Buffer.concat(start)));
+	return {
+		add: (piece) => {
+			if (hash) {
+				hash.update(piece);
+				return;
+			}
+			start.push(piece);
+			// A blank line can lie across two pieces.
+			end = Buffer.concat([end.subarray(-2), piece]);
+			if (blankLineOf(end) !== undefined) hash = hashFrom(Buffer.concat(start));
+		},
+		digest: () => digestOf(hash ?? hashFrom(Buffer.concat(start))),
+	};
+};
+
+/** `contentHashOf` a mail that is read piece by piece. */
+export const contentHashOfStream = async (mail: Readable): Promise<string> => {
+	const hasher = contentHasher();
+	for await (const piece of mail) hasher.add(piece);
+	return hasher.digest();
 };
