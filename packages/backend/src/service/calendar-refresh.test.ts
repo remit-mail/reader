@@ -280,6 +280,46 @@ describe("runCalendarRefresh", () => {
 		assert.deepEqual(asked, [refused.subscriptionUrl]);
 	});
 
+	for (const [answer, response] of [
+		["events", () => new Response(FEED)],
+		["an error", () => new Response("gone", { status: 410 })],
+	] as const) {
+		it(`writes nothing when a feed answers ${answer} after its subscription was replaced or removed`, async () => {
+			const person = `moved-${answer}`;
+			const replaced = await subscribe(person, "replaced");
+			const removed = await subscribe(person, "removed");
+
+			await runCalendarRefresh(client, lookBy(person), log, {
+				fetcher: async (url) => {
+					const { calendarId, urlSegment } =
+						url === replaced.subscriptionUrl ? replaced : removed;
+					await client.calendarCollection.delete(person, calendarId);
+					if (urlSegment === "replaced") {
+						await client.calendarCollection.create({
+							accountConfigId: person,
+							urlSegment,
+							displayName: "Another feed",
+							source: CalendarSource.Subscribed,
+							subscriptionUrl: "https://calendar.example/another.ics",
+							subscriptionEnabled: true,
+						});
+					}
+					return response();
+				},
+			});
+
+			const [left, ...others] =
+				await client.calendarCollection.listByAccountConfig(person);
+			assert.deepEqual(others, []);
+			assert.equal(left?.displayName, "Another feed");
+			assert.equal(left?.subscriptionCheckedAt, 0);
+			assert.equal(left?.subscriptionError, "");
+			for (const calendar of [replaced, removed]) {
+				assert.deepEqual(await summariesOf(calendar), []);
+			}
+		});
+	}
+
 	it("keeps an event it can't read out of the log, and says on the calendar that it is missing", async () => {
 		const calendar = await subscribe("garbled", "harbour");
 
