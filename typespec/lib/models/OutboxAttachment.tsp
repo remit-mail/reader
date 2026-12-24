@@ -89,13 +89,13 @@ model OutboxAttachment {
 
 @doc("What the client intends to attach, before any bytes move")
 model MintOutboxAttachmentInput {
-  @doc("Filename as the sender picked it. Sanitized server-side.")
+  @doc("The name of the file. The server takes out what a file name can't have.")
   filename: String256;
 
-  @doc("Media type the browser reported. Recorded, never trusted for rendering.")
+  @doc("The kind of file, such as `application/pdf`. It is kept as you give it, and never trusted when the file is shown.")
   contentType: String256;
 
-  @doc("Exact size of the file. The upload is bound to this number.")
+  @doc("The size of the file in bytes. The upload has to be exactly this large.")
   @minValue(1)
   sizeBytes: int64;
 }
