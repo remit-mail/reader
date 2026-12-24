@@ -24,9 +24,10 @@
 	}
 }
 
-# The MCP connector's host. Sites that hold a certificate import mcp_proxy
-# under {$MCP_PUBLIC_ORIGIN}; the catch-all :80 sites (off, tunnel) match it by
-# host with mcp_route. X-Remit-Client-IP is overwritten, as in routes below.
+# The MCP connector on an address of its own. Sites that hold a certificate
+# import mcp_proxy under {$MCP_PUBLIC_ORIGIN}; the catch-all :80 sites (off,
+# tunnel) match it by host with mcp_route. Without one, routes below serves it on
+# the app's address. X-Remit-Client-IP is overwritten, as in routes below.
 # flush_interval -1 keeps server-sent events unbuffered.
 
 (mcp_proxy) {
@@ -81,7 +82,26 @@
 	#                   an attachment upload authorized by the signature in its own
 	#                   URL, so apisix's bearer gate would refuse it and there is no
 	#                   openapi route for it to match)
+	#   the MCP connector's paths -> mcp, while its compose profile is on
 	#   everything else -> the web static server (the SPA and its assets)
+
+	# Also where the connector has an address of its own: this document says so.
+	@mcp_metadata {
+		expression `"mcp" in "{$COMPOSE_PROFILES}".split(",")`
+		path /.well-known/oauth-protected-resource*
+	}
+	route @mcp_metadata {
+		import mcp_proxy
+	}
+
+	@mcp_here {
+		expression `"mcp" in "{$COMPOSE_PROFILES}".split(",") && "{$MCP_PUBLIC_ORIGIN}" == "http://mcp.invalid"`
+		path /mcp /mcp/* /auth/* /login /consent /device /apps /.well-known/oauth-authorization-server* /.well-known/openid-configuration*
+	}
+	route @mcp_here {
+		import mcp_proxy
+	}
+
 	route /api/auth/* {
 		reverse_proxy apisix:9080 {
 			import upstream
