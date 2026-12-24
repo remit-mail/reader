@@ -203,7 +203,7 @@ describe("the Microsoft OAuth callback", () => {
 		assert.ok(connected, "the callback stored the account it redirects to");
 		assert.equal(
 			location,
-			`${WEB_ORIGIN}/settings/accounts?connected=${encodeURIComponent(connected.accountId)}`,
+			`${WEB_ORIGIN}/settings/accounts?provider=microsoft&connected=${encodeURIComponent(connected.accountId)}`,
 		);
 	});
 
@@ -233,12 +233,15 @@ describe("the Microsoft OAuth callback", () => {
 	});
 
 	it("sends a refused consent back with the reason Microsoft gave", async () => {
-		const response = await callback({ error: "access_denied" });
+		const response = await callback({
+			error: "access_denied",
+			error_description: "The person pressed Cancel.",
+		});
 
 		assert.equal(response.statusCode, 302, response.body);
 		assert.equal(
 			headerOf(response, "location"),
-			`${WEB_ORIGIN}/settings/accounts?oauthError=access_denied`,
+			`${WEB_ORIGIN}/settings/accounts?provider=microsoft&oauthError=access_denied`,
 		);
 	});
 });

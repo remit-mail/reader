@@ -224,6 +224,11 @@ export type MessageCalendarSuggestionOperationIds = MatchPrefix<
 	OperationIds
 >;
 
+export type AccountSignInOperationIds = MatchPrefix<
+	"AccountSignInOperations_",
+	OperationIds
+>;
+
 export type CalendarSuggestionActionOperationIds = MatchPrefix<
 	"CalendarSuggestionActionOperations_",
 	OperationIds
@@ -264,7 +269,6 @@ export type PublicOperationIds =
  * handler and the entry here change places in one step (issue #1817).
  */
 export type PendingOperationIds =
-	| "AccountSignInOperations_disconnectSignIn"
 	| "CalendarChangeOperations_listOpenCalendarChanges"
 	| "CalendarEventChangeOperations_resolveCalendarChange";
 

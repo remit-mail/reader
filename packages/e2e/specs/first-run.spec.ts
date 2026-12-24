@@ -40,10 +40,11 @@ test.describe("First run", () => {
 
 		await page.getByRole("button", { name: /add your first account/i }).click();
 		await expect(
-			page.getByRole("heading", { name: /how does this account connect/i }),
+			page.getByRole("heading", { name: /which account do you want to add/i }),
 		).toBeVisible({ timeout: 10_000 });
 
-		await page.getByRole("button", { name: /continue with imap/i }).click();
+		await page.getByRole("button", { name: /^another mail account/i }).click();
+		await page.getByRole("button", { name: "Continue", exact: true }).click();
 		await expect(
 			page.getByRole("heading", { name: /what's the email address/i }),
 		).toBeVisible({ timeout: 10_000 });

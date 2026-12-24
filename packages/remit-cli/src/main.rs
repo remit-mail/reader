@@ -331,7 +331,7 @@ fn confirmation(
     let text = |name| value(name).and_then(Value::as_str).unwrap_or_default();
     let is_erasing = matches!(
         command.name,
-        ["messages" | "folders" | "accounts", "delete"]
+        ["messages" | "folders" | "accounts", "delete"] | ["accounts", "remove-sign-in"]
     );
     if !is_erasing || value("confirmation").is_some() {
         return Ok(None);
@@ -396,6 +396,17 @@ fn confirmation(
             let Some(account) = accounts.find(|account| account.account_id.0 == id) else {
                 return Err(format!("You have no mail account with the id {id}.").into());
             };
+            if command.name[1] == "remove-sign-in" {
+                let changes = account.sign_in.map_or(0, |sign_in| sign_in.open_changes);
+                let what = format!(
+                    "This takes the sign-in off {}, and its connected calendars from remit. \
+                     Changes that are lost, because they may not have reached the provider: {changes}. \
+                     The calendars at the provider and the mail stay.",
+                    visible(&account.email)
+                );
+                eprintln!("{what}");
+                return Ok(Some(changes.to_string()));
+            }
             let what = format!(
                 "This removes {} from remit, and erases its drafts and the mail that waits to be \
                  sent for good. The mail at the provider stays.",

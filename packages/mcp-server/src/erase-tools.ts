@@ -3,7 +3,11 @@ import {
 	BulkMessageInputSchema,
 	TestConnectionInputSchema,
 } from "@remit/api-zod-schemas";
-import { deleteAccountFor } from "@remit/backend/account-operations";
+import {
+	deleteAccountFor,
+	disconnectSignInFor,
+	removableSignInOf,
+} from "@remit/backend/account-operations";
 import { MessageStatus } from "@remit/domain-enums";
 import {
 	accept,
@@ -238,7 +242,7 @@ export const registerEraseTools = (
 	);
 };
 
-export const registerAccountEraseTool = (
+export const registerAccountEraseTools = (
 	server: McpServer,
 	{ client }: McpDeps,
 	accountConfigId: string,
@@ -272,6 +276,47 @@ export const registerAccountEraseTool = (
 			}
 			return asJson(
 				await deleteAccountFor(client, accountConfigId, accountId, email),
+			);
+		},
+	);
+
+	server.registerTool(
+		"disconnect_sign_in",
+		{
+			description:
+				"Take the sign-in with a provider off an email account whose mail uses an app password, in two calls. Its connected calendars go from remit, and changes that have not reached the provider are erased for good; the calendars at the provider and the mail stay. The first call removes nothing: it answers with a question that names the account and the number of those changes, and a confirmation. Put that question to the user, and call again with the confirmation only when they agree.",
+			annotations: ERASE,
+			inputSchema: {
+				accountId: TestConnectionInputSchema.shape.accountId.unwrap(),
+				confirmation: confirmationInput,
+			},
+		},
+		async ({ accountId, confirmation }) => {
+			const { email, openChanges } = await removableSignInOf(
+				client,
+				accountConfigId,
+				accountId,
+			);
+			// Not the number itself, which an assistant can read without asking.
+			const expected = confirmationOf([accountId, String(openChanges)]);
+			if (confirmation !== expected) {
+				const lost =
+					openChanges > 0
+						? ` ${plural(openChanges, "change", "changes")} in them may not have reached the provider, and cannot be restored.`
+						: "";
+				return asJson({
+					question: `Take the sign-in off ${email}? Its connected calendars go from remit.${lost} The calendars at the provider and the mail stay.`,
+					confirmation: expected,
+					message: `Nothing is removed yet. ${NEXT}`,
+				});
+			}
+			return asJson(
+				await disconnectSignInFor(
+					client,
+					accountConfigId,
+					accountId,
+					openChanges,
+				),
 			);
 		},
 	);
