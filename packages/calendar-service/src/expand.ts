@@ -332,7 +332,8 @@ const walkOccurrences = (
 	let lastIteratedStart = "";
 
 	for (const slot of datesOf(calendar, collectionTimezone)) {
-		if (slot.removed) continue;
+		// A rule gives the same moment twice when the clock skips an hour.
+		if (slot.removed || claimed.has(slot.isoUtc)) continue;
 		if (
 			slot.instantMs > bounds.throughMs ||
 			occurrences.length >= bounds.maxOccurrences ||

@@ -1106,19 +1106,22 @@ const unsplittable = <T>(reason: string): CalendarResult<T> =>
 		`${reason}, so nothing was changed. Pick only this event, or the whole series.`,
 	);
 
-/** The dates a series shows, up to a moment and no more than asked for. */
+/**
+ * The dates a series shows, up to a moment and no more than asked for. Each
+ * once: a rule gives the same moment twice when the clock skips an hour.
+ */
 const shownDates = (
 	calendar: ParsedCalendar,
 	collectionTimezone: string,
 	throughMs: number,
 	most: number,
 ): number[] => {
-	const shown: number[] = [];
+	const shown = new Set<number>();
 	for (const { removed, instantMs } of datesOf(calendar, collectionTimezone)) {
-		if (instantMs > throughMs || shown.length >= most) break;
-		if (!removed) shown.push(instantMs);
+		if (instantMs > throughMs || shown.size >= most) break;
+		if (!removed) shown.add(instantMs);
 	}
-	return shown;
+	return [...shown];
 };
 
 /** The dates one half of a split has to show, up to a moment. */
