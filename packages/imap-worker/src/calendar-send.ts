@@ -393,8 +393,8 @@ export interface CalendarChangeSender {
  *
  * Every write goes out at most once per run. When the provider then still shows
  * the event as it was, this rejects and the queue offers the job again. It also
- * rejects when there is no answer, or when the event keeps changing, and the
- * attempt stays for the next run.
+ * rejects when there is no answer, and then the attempt stays for the next run,
+ * or when the event keeps changing.
  */
 export const sendOpenChange = async (
 	{ client, tokenOf, log }: CalendarChangeSender,
