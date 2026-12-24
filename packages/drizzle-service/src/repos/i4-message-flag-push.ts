@@ -2,9 +2,10 @@ import type {
 	MessageFlagPushItem,
 	PutMessageFlagPushInput,
 } from "@remit/data-ports";
-import { and, eq } from "drizzle-orm";
+import { and, eq, getColumns } from "drizzle-orm";
 import type { RepositoryDb } from "../db.js";
 import { messageFlagPushTable } from "../schema/i4-message-flag-push.js";
+import { messageTable } from "../schema/message-data.js";
 import { inList } from "./in-list.js";
 
 type DB = RepositoryDb;
@@ -145,12 +146,20 @@ export class MessageFlagPushRepo {
 	listByAccountId = (accountId: string): Promise<MessageFlagPushItem[]> =>
 		this.listByAccountIds([accountId]);
 
+	/**
+	 * Only the markers whose mail still exists. A marker can outlive its mail, and
+	 * then it changes no folder's count.
+	 */
 	listByAccountIds = async (
 		accountIds: readonly string[],
 	): Promise<MessageFlagPushItem[]> => {
 		const rows = await this.db
-			.select()
+			.select(getColumns(messageFlagPushTable))
 			.from(messageFlagPushTable)
+			.innerJoin(
+				messageTable,
+				eq(messageTable.messageId, messageFlagPushTable.messageId),
+			)
 			.where(inList(messageFlagPushTable.accountId, accountIds));
 		return rows.map(rowToItem);
 	};

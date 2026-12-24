@@ -72,12 +72,6 @@ const fullServices = (): CascadeServices =>
 		mailboxLockService: {
 			listByAccount: async () => [{ mailboxId: "mbx-1", eventName: "expunge" }],
 		},
-		messagePlacementMoveService: {
-			listByAccountId: async () => [{ messageId: "msg-1" }],
-		},
-		messageFlagPushService: {
-			listByAccountId: async () => [{ messageId: "msg-1", flagName: "\\Seen" }],
-		},
 		threadMessageService: {
 			listAllByAccount: async () => [{ threadMessageId: "tm-1" }],
 		},
@@ -113,8 +107,6 @@ describe("enumerateCascadeEntities", () => {
 			"MessageFlag",
 			"OutboxMessage",
 			"MailboxLock",
-			"MessagePlacementMove",
-			"MessageFlagPush",
 			"ThreadMessage",
 			"AccountSetting",
 			"Filter",
