@@ -114,6 +114,41 @@ describe("updateFlags keeps the star and its colour in step", () => {
 	});
 });
 
+describe("a mail listed as read and starred without its flags", () => {
+	beforeEach(async () => {
+		messageId = (
+			await seedMessage(store, account, inbox, 2, {
+				threadMessage: { isRead: true, hasStars: true, star: "yellow" },
+			})
+		).message.messageId;
+	});
+
+	it("is marked unread and loses its star, on the server too", async () => {
+		const result = await update({ isRead: false, isStarred: false });
+
+		assert.deepEqual(result, { messageId, isRead: false, isStarred: false });
+		assert.equal((await listing()).isRead, false);
+		assert.equal(
+			(await store.flagPush.find(messageId, MessageSystemFlag.Seen))?.operation,
+			"remove",
+		);
+		assert.equal(await owedFlagged(), "remove");
+	});
+
+	it("gets its flag back and owes the server nothing when it is marked read", async () => {
+		const result = await update({ isRead: true });
+
+		assert.deepEqual(result, { messageId, isRead: true, isStarred: true });
+		assert.ok(
+			await store.messageFlag.hasFlag(messageId, MessageSystemFlag.Seen),
+		);
+		assert.equal(
+			await store.flagPush.find(messageId, MessageSystemFlag.Seen),
+			null,
+		);
+	});
+});
+
 describe("a flag push that exhausted its retries", () => {
 	const resolve = async (
 		connect: () => FakeImapConnection,
