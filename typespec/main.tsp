@@ -946,10 +946,12 @@ namespace RemitApi {
       
       Refused with 400 when `from` and `to` are not ISO 8601 date-times, when
       `to` is not after `from`, or when the window is wider than a year.
+
+      Events of a subscribed calendar can be old. `calendars refresh` reads them again.
       """)
     @extension("x-amazon-apigateway-integration", APIGatewayIntegration)
     @extension("x-remit-scope", "calendar")
-    @toolDescription("List the events in a time window of at most a year, with every occurrence of a repeating event. Each occurrence has the calendarObjectId, calendarId, recurrenceId and etag that the other event tools take.")
+    @toolDescription("List the events in a time window of at most a year, with every occurrence of a repeating event. Each occurrence has the calendarObjectId, calendarId, recurrenceId and etag that the other event tools take. Events of a subscribed calendar can be old. `refresh_calendars` reads them again.")
     @commandName("events list")
     @commandColumns("calendarObjectId", "start", "end", "summary")
     @get
@@ -1157,10 +1159,10 @@ namespace RemitApi {
 
   @route("/calendar-free-busy")
   namespace CalendarFreeBusyOperations {
-    @doc("List when the caller is busy in a window, merged across every calendar they hold. Backs the clash check beside a mail invitation and the free-stretch maths in the day strip, neither of which should have to fetch every event and merge them itself. Refused with 400 on the same window rules as the event listing.")
+    @doc("List when the caller is busy in a window, merged across every calendar they hold. Backs the clash check beside a mail invitation and the free-stretch maths in the day strip, neither of which should have to fetch every event and merge them itself. Refused with 400 on the same window rules as the event listing. Events of a subscribed calendar can be old. `calendars refresh` reads them again.")
     @extension("x-amazon-apigateway-integration", APIGatewayIntegration)
     @extension("x-remit-scope", "calendar")
-    @toolDescription("List when you are busy in a time window of at most a year, over all your calendars together.")
+    @toolDescription("List when you are busy in a time window of at most a year, over all your calendars together. Events of a subscribed calendar can be old. `refresh_calendars` reads them again.")
     @commandName("events busy")
     @commandColumns("start", "end")
     @get
