@@ -168,6 +168,7 @@ beforeEach(async () => {
 		accountSetting: repos.accountSetting,
 		mailbox: repos.mailbox,
 		configImport: repos.configImport,
+		calendarStore: repos.calendarStore,
 		secrets,
 		queues: { accountFanout: fanout, sync: syncs.fifo },
 		outboxQueue: new OutboxQueueService({

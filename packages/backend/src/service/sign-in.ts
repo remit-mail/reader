@@ -47,12 +47,19 @@ const isMailSignInEnded = (account: AccountItem): boolean =>
 	signInProviderOf(account) !== undefined &&
 	shownConnection(account).connectionState === ConnectionState.ReauthRequired;
 
-/** `provider` is the one the account is linked with. */
+/**
+ * The sign-in of an account as the API shows it. Absent when it never had one,
+ * and for a provider that this version doesn't know: after a rollback the
+ * account still has to show.
+ */
 export const toAccountSignIn = (
 	account: AccountItem,
-	provider: AccountProvider,
+	listed: readonly ListedProvider[],
 	openChanges: number,
-): AccountSignIn => {
+): AccountSignIn | undefined => {
+	const key = linkedProviderOf(account);
+	const provider = listed.find((entry) => entry.provider.key === key)?.provider;
+	if (!provider) return undefined;
 	const grantedServices = provider.signIn.servicesGranted(
 		account.grantedScopes,
 	);

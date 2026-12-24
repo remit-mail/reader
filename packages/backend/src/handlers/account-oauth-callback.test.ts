@@ -151,7 +151,7 @@ describe("the Microsoft OAuth callback", () => {
 		assert.ok(connected, "the callback stored the account it redirects to");
 		assert.equal(
 			location,
-			`${WEB_ORIGIN}/settings/accounts?connected=${encodeURIComponent(connected.accountId)}`,
+			`${WEB_ORIGIN}/settings/accounts?provider=microsoft&connected=${encodeURIComponent(connected.accountId)}`,
 		);
 	});
 
@@ -193,7 +193,7 @@ describe("the Microsoft OAuth callback", () => {
 		assert.equal(response.statusCode, 302, response.body);
 		assert.equal(
 			headerOf(response, "location"),
-			`${WEB_ORIGIN}/settings/accounts?oauthError=access_denied`,
+			`${WEB_ORIGIN}/settings/accounts?provider=microsoft&oauthError=access_denied`,
 		);
 	});
 });

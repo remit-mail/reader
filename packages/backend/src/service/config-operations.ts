@@ -12,15 +12,10 @@ import {
 	pendingImportOf,
 	readConfigForExport,
 } from "@remit/config-transfer";
-import type {
-	AccountConfigItem,
-	AccountItem,
-	MailboxItem,
-} from "@remit/data-ports";
-import { linkedProviderOf } from "@remit/data-ports/account-sign-in";
+import type { AccountConfigItem, MailboxItem } from "@remit/data-ports";
 import { ConfigNotEmptyError } from "@remit/data-ports/errors";
 import type { CanonicalMailboxRoleValue } from "@remit/data-ports/folder-role";
-import { listedProvider, type ProviderList } from "@remit/mail-oauth-service";
+import type { ProviderList } from "@remit/mail-oauth-service";
 import { toAccountResponse } from "../handlers/account-guards.js";
 import {
 	type AccountOverrides,
@@ -93,6 +88,9 @@ export const getConfigFor = async (
 	const importsRead = startRead(
 		client.configImport.listByAccountConfig(accountConfigId),
 	);
+	const openChangesRead = startRead(
+		client.calendarStore.repos.calendarChange.list(accountConfigId),
+	);
 	const providersRead = startRead(providers());
 	const [accountConfig] = await client.accountConfig.get([accountConfigId]);
 	if (!accountConfig) {
@@ -123,11 +121,6 @@ export const getConfigFor = async (
 		overridesByAccount.get(accountId) ?? {};
 
 	const listed = await providersRead;
-	const openChangesRead = startRead(
-		activeAccounts.some(linkedProviderOf)
-			? client.calendarStore.repos.calendarChange.list(accountConfigId)
-			: Promise.resolve([]),
-	);
 
 	// One mailbox list per account, fetched in parallel: `findFolderForRole`
 	// needs each account's folders to fill any role the user hasn't appointed
@@ -148,16 +141,6 @@ export const getConfigFor = async (
 	const pendingImport = pendingImportOf(await importsRead);
 
 	const openChanges = await openChangesRead;
-	const signInOf = (acc: AccountItem) => {
-		const key = linkedProviderOf(acc);
-		if (!key) return undefined;
-		return toAccountSignIn(
-			acc,
-			listedProvider(listed, key).provider,
-			openChanges.filter(({ accountId }) => accountId === acc.accountId).length,
-		);
-	};
-
 	return {
 		accountConfig: toAccountConfigResponse(accountConfig),
 		...(pendingImport ? { pendingImport } : {}),
@@ -172,7 +155,12 @@ export const getConfigFor = async (
 					appointmentsByAccount.get(acc.accountId) ?? new Map(),
 					mailboxesByAccount.get(acc.accountId) ?? [],
 				),
-				signInOf(acc),
+				toAccountSignIn(
+					acc,
+					listed,
+					openChanges.filter(({ accountId }) => accountId === acc.accountId)
+						.length,
+				),
 			),
 		),
 	};

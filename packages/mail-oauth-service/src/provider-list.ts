@@ -53,16 +53,13 @@ export const requireClient = (
  */
 export type ProviderList = () => Promise<readonly ListedProvider[]>;
 
-export const listedProvider = (
-	listed: readonly ListedProvider[],
-	key: string,
-): ListedProvider => {
-	const entry = listed.find(({ provider }) => provider.key === key);
-	if (!entry) throw new Error(`This host lists no provider "${key}"`);
-	return entry;
-};
-
 export const providerByKey = async (
 	providers: ProviderList,
 	key: string,
-): Promise<ListedProvider> => listedProvider(await providers(), key);
+): Promise<ListedProvider> => {
+	const listed = (await providers()).find(
+		({ provider }) => provider.key === key,
+	);
+	if (!listed) throw new Error(`This host lists no provider "${key}"`);
+	return listed;
+};

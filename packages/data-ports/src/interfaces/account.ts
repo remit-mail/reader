@@ -11,7 +11,8 @@ import type {
 export interface IAccountRepository {
 	/**
 	 * Throws `AccountOvertakenError` when the person already has an account for
-	 * this `providerAccountId`, so two sign-ins at once make one row.
+	 * this `providerAccountId`, so two sign-ins at once make one row, and when the
+	 * `accountId` is taken.
 	 */
 	create(input: CreateAccountInput): Promise<AccountItem>;
 	get(accountId: string): Promise<AccountItem>;

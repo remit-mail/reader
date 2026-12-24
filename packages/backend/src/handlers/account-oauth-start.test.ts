@@ -120,12 +120,9 @@ const assertSaysUnreadable = (log: string): void => {
 	);
 };
 
-const assertGenericFiveHundred = (response: APIGatewayProxyResult): void => {
-	assert.equal(response.statusCode, 500);
-	assert.deepEqual(JSON.parse(response.body), {
-		code: "internal_error",
-		message: "Internal server error",
-	});
+const assertNotConfigured = (response: APIGatewayProxyResult): void => {
+	assert.equal(response.statusCode, 501);
+	assert.equal(JSON.parse(response.body).code, "not_configured");
 };
 
 before(async () => {
@@ -190,7 +187,7 @@ describe("a Microsoft OAuth start that cannot load its credentials", () => {
 
 			const { response, log } = await start(FROM_SECRET);
 
-			assertGenericFiveHundred(response);
+			assertNotConfigured(response);
 			assertSaysUnreadable(log);
 		});
 	}
@@ -201,7 +198,7 @@ describe("a Microsoft OAuth start that cannot load its credentials", () => {
 
 		const { response, log, logged } = await start(FROM_SECRET);
 
-		assertGenericFiveHundred(response);
+		assertNotConfigured(response);
 		assertSaysUnreadable(log);
 		assert.equal(
 			logged.includes(secretMaterial),

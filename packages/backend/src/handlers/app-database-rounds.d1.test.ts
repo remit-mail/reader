@@ -201,11 +201,12 @@ describe("what a request asks the app database, on D1", () => {
 		},
 	);
 
-	test("the settings ask four questions together", LIMIT, async () => {
-		assert.deepEqual(await asked(4, () => get(reader, "/config")), [
+	test("the settings ask five questions together", LIMIT, async () => {
+		assert.deepEqual(await asked(5, () => get(reader, "/config")), [
 			"account",
 			"account_config",
 			"account_setting",
+			"calendar_change",
 			"config_import",
 		]);
 	});
@@ -226,7 +227,12 @@ describe("what a request asks the app database, on D1", () => {
 	});
 
 	test("a refused read fails the settings of a config, and not of a missing one", async () => {
-		const reads = ["account", "account_setting", "config_import"];
+		const reads = [
+			"account",
+			"account_setting",
+			"calendar_change",
+			"config_import",
+		];
 		for (const read of reads) {
 			const { statusCode } = await refusing([read], () =>
 				get(reader, "/config"),

@@ -97,9 +97,8 @@ const accountResponseFor = async (
 ): Promise<AccountResponse> => {
 	const { accountSetting, mailbox, calendarStore } = client;
 	const { accountConfigId, accountId } = account;
-	const provider = await linkedProvider(providers, account);
-	const [signature, overrides, folderAppointments, changes] = await Promise.all(
-		[
+	const [signature, overrides, folderAppointments, openChanges, listed] =
+		await Promise.all([
 			loadSignatureForAccount(accountSetting, accountConfigId, accountId),
 			loadAccountOverrides(accountSetting, accountConfigId, accountId),
 			resolveAccountFolderAppointments(
@@ -107,17 +106,15 @@ const accountResponseFor = async (
 				accountConfigId,
 				accountId,
 			),
-			provider
-				? calendarStore.repos.calendarChange.list(accountConfigId, accountId)
-				: [],
-		],
-	);
+			calendarStore.repos.calendarChange.list(accountConfigId, accountId),
+			providers(),
+		]);
 	return toAccountResponse(
 		account,
 		signature,
 		overrides,
 		folderAppointments,
-		provider && toAccountSignIn(account, provider, changes.length),
+		toAccountSignIn(account, listed, openChanges.length),
 	);
 };
 
@@ -305,7 +302,7 @@ export const createAccountFor = async (
 	assertPasswordProvided(input.authType, input.password);
 
 	const syncedServices = resolveSyncedServices(
-		{ grantedScopes: [] },
+		{ authType: AccountAuthType.Password, provider: "", grantedScopes: [] },
 		input.syncedServices ?? [AccountService.Mail],
 		undefined,
 	);

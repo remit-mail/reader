@@ -149,7 +149,7 @@ const onlyAccount = async (sub: string) => {
 };
 
 const connectedTo = (accountId: string): string =>
-	`${WEB_ORIGIN}/settings/accounts?connected=${accountId}`;
+	`${WEB_ORIGIN}/settings/accounts?provider=example&connected=${accountId}`;
 
 before(async () => {
 	_resetForTest();

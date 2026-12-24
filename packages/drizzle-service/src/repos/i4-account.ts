@@ -123,14 +123,7 @@ export class AccountRepo implements IAccountRepository {
 				createdAt: now,
 				updatedAt: now,
 			})
-			.onConflictDoNothing({
-				target: [
-					accountTable.accountConfigId,
-					accountTable.provider,
-					accountTable.providerAccountId,
-				],
-				where: sql`provider_account_id <> '' AND deleted_at IS NULL`,
-			})
+			.onConflictDoNothing()
 			.returning();
 		if (!row) throw new AccountOvertakenError();
 		return rowToAccount(row);
