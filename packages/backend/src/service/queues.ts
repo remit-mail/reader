@@ -3,6 +3,7 @@ import type {
 	FifoQueueProducer,
 	QueueProducer,
 } from "@remit/data-ports";
+import type { PushCalendarChangeEvent } from "@remit/data-ports/calendar-events";
 import type {
 	FlagPushEvent,
 	MailboxManagementEvent,
@@ -23,7 +24,9 @@ export interface RemitClientQueues {
 	sync: FifoQueueProducer<SyncQueueEvent>;
 	accountFanout: QueueProducer<AccountFanoutEvent>;
 	smtp: QueueProducer<SendMessageEvent>;
-	messageManagement: QueueProducer<PlacementMovePushEvent>;
+	messageManagement: QueueProducer<
+		PlacementMovePushEvent | PushCalendarChangeEvent
+	>;
 	body: QueueProducer<SyncMessageBodyEvent>;
 }
 

@@ -33,6 +33,11 @@ import {
 	normalizeCalendarUrlSegment,
 } from "@remit/data-ports/id";
 import { CalendarSuggestionState } from "@remit/domain-enums";
+import {
+	type PutCalendarObjectInput,
+	prepareCalendarObject,
+	readWrittenObject,
+} from "./put.js";
 
 // The class the port's conformance suite requires a repository to throw for an
 // absent row, so a caller that branches on it — the calendar feed answers 404 to
@@ -524,3 +529,18 @@ export class MemoryCalendarStore implements ICalendarStore {
 		}
 	}
 }
+
+/** Puts an event into a calendar for a test, and gives back what is stored. */
+export const storeEvent = async (
+	store: ICalendarStore,
+	input: PutCalendarObjectInput,
+): Promise<CalendarObjectItem> => {
+	const collection = await store.repos.calendarCollection.get(
+		input.accountConfigId,
+		input.calendarId,
+	);
+	const write = await prepareCalendarObject(collection, input);
+	if (!write.ok) throw new Error(write.error.message);
+	await store.commit([write.value]);
+	return readWrittenObject(store, write.value);
+};

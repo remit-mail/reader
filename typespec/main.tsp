@@ -1031,7 +1031,7 @@ namespace RemitApi {
       read, or that is turned off, with 400 `read_only_calendar`. In an event
       with `organizedElsewhere`, a change of the title, description, place,
       time, repeat rule or guests is refused with 400 `not_organizer`; the
-      person's own answer and a delete go through.
+      person's own answer goes through.
       """)
     @extension("x-amazon-apigateway-integration", APIGatewayIntegration)
     @extension("x-remit-scope", "calendar")
@@ -1081,6 +1081,10 @@ namespace RemitApi {
       calendar that the person can only read, or that is turned off. There, one
       that has to wait for another open change of the event is refused with 409
       `change_open`; deleting the whole event never waits.
+      
+      In an event with `organizedElsewhere`, `Following` is refused with 400
+      `not_organizer`: it would change the repeat rule. `This` and `All` go
+      through.
       
       Answers 200 with the cancellations it queued: one per guest when the
       reader organizes the event, none otherwise.
