@@ -1,10 +1,11 @@
 /**
  * The MCP connector on the packaged deployment (remit-mail/remit#1342).
  *
- * With the `mcp` profile off, which is how every deployment starts, nothing
- * answers MCP at the connector's host or at the instance's own. With it on, a
- * client registers, signs in with the remit password, gets a token, and reads
- * mail through a tool — and what the tool returns is what Dovecot holds.
+ * With the `mcp` profile off nothing answers MCP at the connector's host or at
+ * the instance's own. With it on, a client registers, signs in with the remit
+ * password, gets a token, and reads mail through a tool — and what the tool
+ * returns is what Dovecot holds. A new install has it on at the instance's own
+ * address, next to the app.
  *
  * One serial file, because the profile is stack state: the off half runs first,
  * the on half turns the profile on, and the stack is put back when it is done.
@@ -66,6 +67,41 @@ test.describe("the MCP connector with the profile off", () => {
 	});
 });
 
+test.describe("the MCP connector on the instance's own address", () => {
+	imageStackOnly("the mcp profile is a compose service of the packaged stack");
+
+	let restore: (() => void) | undefined;
+
+	test.beforeAll(() => {
+		test.setTimeout(300_000);
+		restore = enableMcpProfile();
+	});
+
+	test.afterAll(() => {
+		test.setTimeout(300_000);
+		restore?.();
+	});
+
+	test("a device code approved there reads mail, and the app still loads", async ({
+		page,
+		run,
+	}) => {
+		test.setTimeout(180_000);
+		const token = await connectWithDeviceCode(baseUrl, run);
+		const listed = (await callTool(baseUrl, token, "list_mailboxes", {})) as {
+			accounts: { accountId: string }[];
+		};
+		expect(listed.accounts.map((account) => account.accountId)).toContain(
+			run.accountId,
+		);
+
+		await page.goto("/settings/connected-apps");
+		await expect(
+			page.getByRole("link", { name: "Open connected apps" }),
+		).toHaveAttribute("href", `${baseUrl}/apps`);
+	});
+});
+
 test.describe("the MCP connector with the profile on", () => {
 	imageStackOnly("the mcp profile is a compose service of the packaged stack");
 
@@ -89,10 +125,14 @@ test.describe("the MCP connector with the profile on", () => {
 		);
 	});
 
-	test("is still not served at the instance's own origin", async () => {
-		for (const response of await Promise.all(probes(baseUrl))) {
-			expect(await isMcpAnswer(response), response.url).toBe(false);
-		}
+	test("the instance's own origin says where it is, and serves nothing else of it", async () => {
+		const [server, resource, tools] = await Promise.all(probes(baseUrl));
+		expect(await resource.json()).toMatchObject({
+			resource: `${mcpOrigin()}/mcp`,
+			authorization_servers: [mcpOrigin()],
+		});
+		expect(await isMcpAnswer(server)).toBe(false);
+		expect(await isMcpAnswer(tools)).toBe(false);
 	});
 
 	// In a folder of its own, removed afterwards: later specs count INBOX exactly.

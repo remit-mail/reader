@@ -2,7 +2,7 @@ import tailwindcss from "@tailwindcss/vite";
 import { defineConfig } from "vite";
 
 export default defineConfig({
-	base: "/assets/",
+	base: "/mcp/assets/",
 	plugins: [tailwindcss()],
 	publicDir: false,
 	build: {
