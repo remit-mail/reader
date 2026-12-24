@@ -6,7 +6,7 @@
 # It goes in ~/.local/bin, or for root in /usr/local/bin. To choose the file yourself:
 #
 #   curl -fsSL https://github.com/remit-mail/reader/releases/download/cli/install.sh |
-#     sh -s -- ~/bin/remit-mail
+#     sh -s -- ~/bin/remit
 #
 # `remit upgrade` runs this script too, for the file it was started from.
 #
@@ -26,12 +26,12 @@ checksum() {
 	if command -v sha256sum >/dev/null; then sha256sum; else shasum -a 256; fi <"$1" | cut -d ' ' -f 1
 }
 
-# The server's own command is a script that is called remit too.
+# The server's own command is a script that is called remit too, and it runs this program.
 refuse_server_command() {
 	[ "$(head -c 2 "$1" 2>/dev/null)" = "#!" ] || return 0
-	die "On this computer, $1 is the command that manages your remit server.
-It stays as it is, and nothing was installed. Give the command line another name:
-  curl -fsSL $RELEASE/install.sh | sh -s -- $folder/remit-mail"
+	die "On this computer, $1 manages your remit server, and the command line is part of it.
+You need nothing else, so nothing was installed. Sign in with: remit login <address of your remit server>
+If it doesn't know that command, bring the server up to date first: remit update"
 }
 
 # Makes the shell of this person find the program, from the next terminal on.

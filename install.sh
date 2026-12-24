@@ -740,16 +740,16 @@ place_wrapper() {
 	[ "$DRY_RUN" = "1" ] && return 0
 	local bindir="${REMIT_BINDIR:-/usr/local/bin}"
 	if [ -w "$bindir" ]; then
-		# Until task 24 of reader#1760 the two can't share a name. A wrapper is a script.
-		if [ -f "$bindir/$WRAPPER_NAME" ] && [ "$(head -c 2 "$bindir/$WRAPPER_NAME")" != "#!" ]; then
-			warn "$bindir/$WRAPPER_NAME was the remit command line. From now on it manages this server.
-To install the command line again, under another name:
-  curl -fsSL https://github.com/$REPO/releases/download/cli/install.sh | sh -s -- $bindir/remit-mail"
-		fi
 		printf '#!/bin/sh\nexec "%s/remit" "$@"\n' "$DIR" >"$bindir/$WRAPPER_NAME"
 		chmod +x "$bindir/$WRAPPER_NAME"
 		WRAPPER_ON_PATH="$bindir/$WRAPPER_NAME"
 		say "  $WRAPPER_NAME: installed at $bindir/$WRAPPER_NAME"
+		# The command line on its own can't manage a server, and this one does both.
+		local found
+		found="$(command -v "$WRAPPER_NAME" || true)"
+		[ -z "$found" ] || [ "$(head -c 2 "$found")" = "#!" ] ||
+			warn "$found is another remit, which can't manage this server. Remove it: rm $found
+The one in $bindir does the same and more, and you stay signed in."
 	else
 		say "  $WRAPPER_NAME: wrapper written to $src (not on PATH — see the summary)"
 	fi

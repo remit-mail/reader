@@ -32,11 +32,7 @@ const notServer = [
 	"docker-compose.localhost-*",
 	"localhost-*",
 	"packages/e2e/**",
-	"packages/remit-cli/**/*.rs",
-	"packages/remit-cli/Cargo.*",
-	"packages/remit-cli/install.sh",
-	"packages/remit-cli/justfile",
-	"packages/remit-cli/rust-toolchain.toml",
+	"packages/remit-cli/**",
 ].map((path) => `:(exclude,glob)${path}`);
 
 // A `!` is about the packages, so it has no rule. The first rule matches every

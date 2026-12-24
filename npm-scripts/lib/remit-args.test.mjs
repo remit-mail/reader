@@ -65,13 +65,32 @@ function dispatchedSubcommands() {
 	return names;
 }
 
+// The release of the command line, with a stand-in for its install script. The
+// program it installs says how it was called, and what reaches it.
+const RELEASE = mkdtempSync(join(TMP_ROOT, "remit-args-release-"));
+sandboxes.push(RELEASE);
+writeFileSync(
+	join(RELEASE, "install.sh"),
+	`echo "Downloading"
+mkdir -p "$(dirname "$1")"
+cat >"$1" <<'PROGRAM'
+#!/bin/sh
+echo "program $*"
+echo "settings \${XDG_CONFIG_HOME:-} certificate \${SSL_CERT_FILE:-}"
+[ "$*" != "config import" ] || cat
+exit 7
+PROGRAM
+chmod +x "$1"
+`,
+);
+
 // A docker that records what it was asked for, does nothing and succeeds. It
 // answers only the volume list, because purge stops without one.
 // Argument handling is decided before the stack is touched, so what compose
 // would have answered cannot change the verdict — and a stand-in that succeeds
 // is the hostile case: a verb that swallows its argument runs to the end of its
 // normal path and exits 0.
-function run(args, dotenv = []) {
+function run(args, dotenv = [], env = {}, input = "") {
 	const dir = mkdtempSync(join(TMP_ROOT, "remit-args-"));
 	sandboxes.push(dir);
 	const deployment = join(dir, "deployment");
@@ -84,7 +103,9 @@ function run(args, dotenv = []) {
 		[
 			"REMIT_TAG=v1.0.0",
 			`PUBLIC_ORIGIN=${ORIGIN}`,
-			"TLS_MODE=internal",
+			...(dotenv.some((line) => line.startsWith("TLS_MODE="))
+				? []
+				: ["TLS_MODE=internal"]),
 			...dotenv,
 			"",
 		].join("\n"),
@@ -95,7 +116,10 @@ function run(args, dotenv = []) {
 		join(bin, "docker"),
 		`#!/bin/sh
 printf '%s\\n' "$*" >>"$ARGV_LOG"
-case "$*" in *"config --volumes") echo sqlite_data ;; esac
+case "$*" in
+*"config --volumes") echo sqlite_data ;;
+*"exec -T caddy cat"*) cat; echo root ;;
+esac
 exit 0
 `,
 		{ mode: 0o755 },
@@ -103,6 +127,7 @@ exit 0
 
 	const result = spawnSync("sh", [REMIT, ...args], {
 		encoding: "utf8",
+		input,
 		// `config save` writes beside the file it is given, so a relative path
 		// has to land somewhere the sandbox owns.
 		cwd: dir,
@@ -111,6 +136,8 @@ exit 0
 			HOME: dir,
 			REMIT_DIR: deployment,
 			ARGV_LOG: argv,
+			REMIT_RELEASE: `file://${RELEASE}`,
+			...env,
 		},
 	});
 	return { ...result, argv: readFileSync(argv, "utf8") };
@@ -239,7 +266,7 @@ const CASES = {
 			},
 			{
 				args: ["export"],
-				proof: / migrate node remit-cli\.mjs config export$/m,
+				proof: /^program config export$/m,
 			},
 		],
 		refuses: [
@@ -372,10 +399,11 @@ const CASES = {
 	},
 	help: {
 		refusal: /^remit: help: unknown argument/m,
-		takes: [{ args: [], proof: /^Usage: remit <command>/m }],
-		refuses: [
-			{ args: ["zzz"], message: /^remit: help: unknown argument 'zzz'/m },
+		takes: [
+			{ args: [], proof: /^Usage: remit <command>/m },
+			{ args: ["inbox"], proof: /^program help inbox$/m },
 		],
+		refuses: [],
 	},
 	"--help": {
 		refusal: /^remit: --help: unknown argument/m,
@@ -439,25 +467,43 @@ for (const [command, spec] of Object.entries(CASES)) {
 	});
 }
 
-describe("what remit hands to the API package", () => {
-	it("runs every command it does not own, and status's second half, in the migrate container", () => {
-		for (const [args, call] of [
-			[
-				["accounts", "add", "--email", "me@example.com"],
-				"accounts add --email me@example.com",
-			],
-			[["sync", "me@example.com"], "sync me@example.com"],
-			[["status"], "status"],
-		]) {
+describe("what remit hands to the command line", () => {
+	it("is every command it does not own, with the exit code that comes back", () => {
+		for (const args of [["accounts"], ["login", ORIGIN], ["help", "inbox"]]) {
 			const result = run(args);
+			assert.equal(result.status, 7);
 			assert.match(
-				result.argv,
-				new RegExp(
-					` run --rm --no-deps -T -e REMIT_EMAIL -e REMIT_PASSWORD -e REMIT_TOKEN -e REMIT_ACCOUNT_PASSWORD migrate node remit-cli\\.mjs ${call}$`,
-					"m",
-				),
-				args.join(" "),
+				result.stdout,
+				new RegExp(`^program ${args.join(" ")}$`, "m"),
 			);
+			// A download says so where it can't get mixed up with the answer.
+			assert.doesNotMatch(result.stdout, /Downloading/);
+			assert.match(result.stderr, /Downloading/);
 		}
+	});
+
+	it("is standard input too, although it asks Caddy for its certificate", () => {
+		const { stdout } = run(["config", "import"], [], {}, "the settings");
+		assert.match(stdout, /certificate \S+\/remit-root\.crt\nthe settings$/);
+	});
+
+	it("is only its own certificate, and not for the download of an upgrade", () => {
+		assert.match(run(["upgrade"]).stdout, /certificate $/m);
+		const { stdout } = run(["accounts"], ["TLS_MODE=acme"]);
+		assert.match(stdout, /certificate $/m);
+	});
+
+	it("is never a sign-in that no longer works", () => {
+		const env = { REMIT_EMAIL: "me@example.com", REMIT_PASSWORD: "secret" };
+		const { status, stdout, stderr } = run(["accounts"], [], env);
+		assert.equal(status, 1);
+		assert.equal(stdout, "");
+		assert.match(stderr, /remit login <address>/);
+	});
+
+	it("is nothing in status until somebody has the program", () => {
+		const { status, stdout } = run(["status"]);
+		assert.equal(status, 0);
+		assert.match(stdout, new RegExp(`sign in with 'remit login ${ORIGIN}'`));
 	});
 });

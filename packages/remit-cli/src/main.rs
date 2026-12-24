@@ -14,6 +14,7 @@ mod names;
 mod numbers;
 mod oauth;
 mod outbox;
+mod short;
 mod store;
 mod tidy;
 mod upgrade;
@@ -120,6 +121,7 @@ fn command() -> Command {
         .subcommand(edit::command())
         .subcommands(outbox::commands())
         .subcommands(tidy::commands())
+        .subcommand(short::command())
         .subcommands(api::cli::subcommands())
         // Only the app makes and mails something in one request. The server refuses these.
         .mut_subcommand("drafts", |drafts| {
@@ -137,7 +139,8 @@ fn command() -> Command {
             })
         });
     let command = mail::add_to_attachments(command);
-    export::add_to_generated(tidy::add_to_generated(command))
+    let command = export::add_to_generated(tidy::add_to_generated(command));
+    short::add_to_generated(command)
 }
 
 fn own_commands() -> [Command; 5] {
@@ -170,6 +173,16 @@ fn own_commands() -> [Command; 5] {
 }
 
 fn run(matches: &ArgMatches) -> Result<(), Failure> {
+    if short::is_short(matches) {
+        let session = session()?.ok_or_else(not_signed_in)?;
+        return match wait(short::run(&session, matches))? {
+            Some(words) => {
+                let words = std::iter::once("remit".to_owned()).chain(words);
+                run(&command().get_matches_from(words))
+            }
+            None => Ok(()),
+        };
+    }
     if let Some((command, arguments)) = api::cli::find(matches) {
         let session = session()?.ok_or_else(not_signed_in)?;
         let client = session.client();
@@ -507,7 +520,10 @@ fn status(is_json: bool) -> Result<(), Failure> {
     if !is_json {
         println!("You are signed in to {server}, {place}.");
         for account in config.accounts {
-            println!("  {}", visible(&account.email));
+            let state = account.connection_state.value();
+            let error = account.last_error.unwrap_or_default();
+            let line = format!("{}  {state}  {error}", account.email);
+            println!("  {}", visible(line.trim_end()));
         }
     }
     Ok(())
@@ -541,6 +557,29 @@ mod tests {
         }
     }
 
+    /// The words that a person or a script can type on the machine of a server.
+    #[test]
+    fn a_short_form_is_known_from_the_whole_command() {
+        for (typed, is_short) in [
+            ("accounts", true),
+            ("accounts add --email a@b.c --imap-host b.c", true),
+            ("accounts list", false),
+            ("sync a@b.c", true),
+            ("sync start aaaaaaaaaaaaaaaaaaaaaaaaa", false),
+            ("filters a@b.c", true),
+            ("folder-role a@b.c Trash none", true),
+            ("config export", true),
+            ("config export --json", false),
+            ("config import", true),
+            ("config import --apply --merge", true),
+            ("config import --document {}", false),
+        ] {
+            let words = std::iter::once("remit").chain(typed.split(' '));
+            let matches = super::command().get_matches_from(words);
+            assert_eq!(super::short::is_short(&matches), is_short, "{typed}");
+        }
+    }
+
     /// A new operation can get a name that is taken here.
     #[test]
     fn no_command_of_the_contract_has_a_name_from_here() {
@@ -551,13 +590,16 @@ mod tests {
             .chain([super::edit::command()])
             .chain(super::outbox::commands())
             .chain(super::tidy::commands())
+            .chain([super::short::command()])
         {
             let generated = super::api::cli::subcommands();
             let mut names = generated.iter().map(clap::Command::get_name);
             assert!(names.all(|name| name != own.get_name()), "{own}");
         }
         let mut names = super::api::commands::COMMANDS.iter().map(|own| own.name);
-        let inner: [&[_]; 5] = [
+        let inner: [&[_]; 7] = [
+            &["accounts", "add"],
+            &["accounts", "test"],
             &["attachments", "save"],
             &["trash"],
             &["trash", "empty"],

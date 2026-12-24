@@ -89,12 +89,18 @@ const own = {
 /** Runs the command line, and hands over what it says while it runs. */
 const remit = (
 	args: string[],
-	{ env = {}, said }: { env?: object; said?: (text: string) => void } = {},
+	{
+		env = {},
+		said,
+		input = "",
+	}: { env?: object; said?: (text: string) => void; input?: string } = {},
 ): Promise<Outcome> => {
 	const child = spawn(REMIT, args, {
 		env: { ...own, ...env },
-		stdio: ["ignore", "pipe", "pipe"],
+		stdio: ["pipe", "pipe", "pipe"],
 	});
+	// The program can end without reading it.
+	child.stdin.on("error", () => {}).end(input);
 	const outcome: Outcome = { code: null, stdout: "", stderr: "" };
 	child.stdout.on("data", (text) => {
 		outcome.stdout += text;
@@ -599,4 +605,41 @@ kill -9 "$(ps -o ppid= -p $PPID | tr -d ' ')"
 	const fresh = await inTerminal(another, "n", env);
 	assert.match(fresh.shown, /You wrote nothing/);
 	assert.equal(readFileSync(left, "utf8"), "Not sent yet.");
+});
+
+// Scripts on the machine of a server have these from before this program.
+it("takes the short forms, with names and files instead of ids", async () => {
+	const env = {
+		REMIT_TOKEN: scriptToken,
+		REMIT_SERVER: origin,
+		REMIT_ACCOUNT_PASSWORD: PASSWORD,
+	};
+	const run = (command: string, input = "") =>
+		remit(command.split(" "), { env, input });
+	const second = "second@remit.test";
+	const servers = `--email ${second} --imap-host 127.0.0.1 --imap-port 1`;
+	const tested = await run(`accounts test ${servers}`);
+	assert.equal(tested.code, 1);
+	assert.match(tested.stdout, /^IMAP: failed/);
+	const added = await run(`accounts add ${servers}`);
+	assert.equal(added.code, 0, added.stderr);
+	const id = /^Added second@remit\.test \((\w+)\)/.exec(added.stdout)?.[1];
+	assert.ok(id, added.stdout);
+	const listed = await run("accounts");
+	assert.match(listed.stdout, new RegExp(`${id} +${second}`));
+	assert.match((await run("status")).stdout, new RegExp(`  ${second}  \\w+`));
+
+	assert.equal((await run(`filters ${second}`)).code, 0);
+	assert.equal((await run(`folder-role ${second} Trash none`)).code, 0);
+	const unknown = await run("sync nobody@remit.test");
+	assert.equal(unknown.code, 2);
+	assert.match(unknown.stderr, /No account is called "nobody@remit\.test"/);
+
+	const exported = await run("config export");
+	assert.ok(JSON.parse(exported.stdout).schemaVersion, exported.stderr);
+	const checked = await run("config import --merge", exported.stdout);
+	assert.equal(checked.code, 0, checked.stderr);
+	assert.match(checked.stdout, /Nothing changed yet/);
+	assert.equal((await run("config import", "not settings")).code, 2);
+	assert.equal((await run("config import", "{}")).code, 1);
 });
