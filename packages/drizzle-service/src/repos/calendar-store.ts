@@ -14,12 +14,17 @@ import {
 	deriveCalendarId,
 	deriveCalendarObjectId,
 } from "@remit/data-ports/id";
-import { AccountService, CalendarSource } from "@remit/domain-enums";
+import {
+	AccountAuthType,
+	AccountService,
+	CalendarSource,
+} from "@remit/domain-enums";
 import {
 	and,
 	eq,
 	exists,
 	getColumns,
+	inArray,
 	isNull,
 	like,
 	lt,
@@ -532,32 +537,83 @@ export class DrizzleCalendarStore implements ICalendarStore {
 						.where(this.collection(write.accountConfigId, write.calendarId)),
 				];
 			case "DeleteCollection":
+				return this.deleteCalendars(
+					this.collection(write.accountConfigId, write.calendarId),
+				);
+			case "RemoveSignIn": {
+				const { accountConfigId, accountId, openChanges } = write;
+				const account = and(
+					eq(accountTable.accountId, accountId),
+					eq(accountTable.accountConfigId, accountConfigId),
+					eq(accountTable.authType, AccountAuthType.Password),
+					isNull(accountTable.deletedAt),
+				);
 				return [
-					this.db.delete(calendarChangeTable).where(this.changesOf(write)),
-					this.db
-						.delete(calendarTaskTable)
-						.where(eq(calendarTaskTable.calendarId, write.calendarId)),
-					this.db
-						.delete(calendarEventIndexTable)
-						.where(eq(calendarEventIndexTable.calendarId, write.calendarId)),
-					this.db
-						.delete(calendarObjectTable)
-						.where(eq(calendarObjectTable.calendarId, write.calendarId)),
-					this.db
-						.delete(calendarFeedTokenTable)
-						.where(
-							and(
-								eq(
-									calendarFeedTokenTable.accountConfigId,
-									write.accountConfigId,
-								),
-								eq(calendarFeedTokenTable.calendarId, write.calendarId),
+					this.guard(
+						and(
+							exists(
+								this.db
+									.select({ accountId: accountTable.accountId })
+									.from(accountTable)
+									.where(account),
 							),
+							openChanges === undefined
+								? undefined
+								: eq(
+										this.db.$count(
+											calendarChangeTable,
+											and(
+												eq(
+													calendarChangeTable.accountConfigId,
+													accountConfigId,
+												),
+												eq(calendarChangeTable.accountId, accountId),
+											),
+										),
+										openChanges,
+									),
 						),
+					),
+					...this.deleteCalendars(
+						and(
+							eq(calendarTable.accountConfigId, accountConfigId),
+							eq(calendarTable.accountId, accountId),
+						),
+					),
 					this.db
-						.delete(calendarTable)
-						.where(this.collection(write.accountConfigId, write.calendarId)),
+						.update(accountTable)
+						.set({
+							provider: "",
+							providerAccountId: "",
+							oauthRefreshTokenHash: null,
+							oauthTokenUpdatedAt: null,
+							grantedScopes: [],
+							syncedServices: [AccountService.Mail],
+							updatedAt: now,
+						})
+						.where(account),
 				];
+			}
 		}
+	}
+
+	/** Every row of the calendars that match, the calendars themselves last. */
+	private deleteCalendars(calendars: SQL | undefined): SqliteBatchItem[] {
+		const ids = this.db
+			.select({ calendarId: calendarTable.calendarId })
+			.from(calendarTable)
+			.where(calendars);
+		return [
+			...[
+				calendarChangeTable,
+				calendarTaskTable,
+				calendarEventIndexTable,
+				calendarObjectTable,
+				calendarFeedTokenTable,
+			].map((table) =>
+				this.db.delete(table).where(inArray(table.calendarId, ids)),
+			),
+			this.db.delete(calendarTable).where(calendars),
+		];
 	}
 }

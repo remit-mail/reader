@@ -9,6 +9,11 @@ import type {
 } from "../types.js";
 
 export interface IAccountRepository {
+	/**
+	 * Throws `AccountOvertakenError` when the person already has an account for
+	 * this `providerAccountId`, so two sign-ins at once make one row, and when the
+	 * `accountId` is taken.
+	 */
 	create(input: CreateAccountInput): Promise<AccountItem>;
 	get(accountId: string): Promise<AccountItem>;
 	get(accountIds: string[]): Promise<AccountItem[]>;
@@ -26,6 +31,16 @@ export interface IAccountRepository {
 		input: UpdateAccountInput,
 		remove?: RemovableAccountField[],
 	): Promise<AccountItem | null>;
+	/**
+	 * `updateUnchanged` for a new sign-in, only while the sign-in is as in `read`
+	 * too. Throws `AccountOvertakenError` otherwise. A sync can renew the token of
+	 * a sign-in, so no other write waits for that.
+	 */
+	updateAsRead(
+		read: AccountItem,
+		input: UpdateAccountInput,
+		remove?: RemovableAccountField[],
+	): Promise<AccountItem>;
 	markAuthenticated(accountId: string): Promise<AccountItem>;
 	/**
 	 * Mark an account as removed and forget its password and sign-in token in the
