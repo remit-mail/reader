@@ -113,7 +113,8 @@ const incompleteOf = async (
 	const query = new URL(request.url).searchParams;
 	for (const parameter of operation?.parameters ?? []) {
 		const marks: Record<string, unknown> = { ...parameter };
-		if (query.has(String(marks.name))) continue;
+		const given = marks.in === "header" ? request.headers : query;
+		if (given.get(String(marks.name))) continue;
 		const field = marks["x-remit-token-required-with"];
 		const isRequired =
 			marks["x-remit-token-required"] === true ||
