@@ -116,14 +116,15 @@ type ServerSettings = Pick<
 
 export interface ServerUpdate {
 	settings: ServerSettings;
-	/** The password of the account is for the new SMTP server too. */
+	/** Sending goes on with the password of the account. */
 	dropsSmtpPassword: boolean;
 }
 
 /**
  * The server settings an update saves. Another server needs its password in the
- * same update. So does an account that waits for its password: when it has
- * a login of its own for sending, it needs both.
+ * same update, and so does another login for sending, or none any more, when an
+ * SMTP password is saved. An account that waits for its password needs both when
+ * it has a login of its own for sending.
  */
 export const resolveServerUpdate = (
 	account: AccountItem,
@@ -146,8 +147,9 @@ export const resolveServerUpdate = (
 		smtpUsername: input.smtpUsername ?? account.smtpUsername,
 	};
 	const changed = changedServers(account, next);
+	const signInProvider = signInProviderOf(account);
 
-	if (signInProviderOf(account) && (changed.imap || changed.smtp)) {
+	if (signInProvider && (changed.imap || changed.smtp)) {
 		throw new BadRequestError(
 			`${account.email} signs in with its provider, so its mail servers can't be changed.`,
 		);
@@ -155,10 +157,16 @@ export const resolveServerUpdate = (
 	if (changed.imap && !input.password) {
 		throw new AccountPasswordRequiredError(account.email, next.imapHost);
 	}
-	const hasOwnLogin =
-		next.smtpHost.trim() !== "" && smtpLoginOf(next) !== next.username;
-	const needsSmtpPassword =
+	const hasSmtpServer = next.smtpHost.trim() !== "";
+	const hasOwnLogin = hasSmtpServer && smtpLoginOf(next) !== next.username;
+	const outdatesSmtpPassword =
 		changed.smtp ||
+		(hasSmtpServer &&
+			!signInProvider &&
+			Boolean(account.smtpPasswordHash) &&
+			smtpLoginOf(account) !== smtpLoginOf(next));
+	const needsSmtpPassword =
+		outdatesSmtpPassword ||
 		(hasOwnLogin &&
 			Boolean(input.password) &&
 			!account.passwordHash &&
@@ -183,7 +191,7 @@ export const resolveServerUpdate = (
 			smtpTls: input.smtpTls,
 			smtpStartTls: input.smtpStartTls,
 		},
-		dropsSmtpPassword: changed.smtp && !input.smtpPassword,
+		dropsSmtpPassword: outdatesSmtpPassword && !input.smtpPassword,
 	};
 };
 

@@ -1,11 +1,15 @@
-import type { IMessageRepository, MessageItem } from "@remit/data-ports";
+import type {
+	IMessageFlagPushRepository,
+	IMessageRepository,
+	MessageItem,
+} from "@remit/data-ports";
 import type { FlagPushLogger } from "./flag-push.js";
 import { isMessageGoneFromOpenMailbox } from "./message-presence.js";
 import type { IImapConnection } from "./types.js";
 
 export interface ResolveExhaustedFlagPushDeps {
 	messageService: Pick<IMessageRepository, "deleteIfPlacement">;
-	markerService: { delete(messageId: string, flagName: string): Promise<void> };
+	markerService: Pick<IMessageFlagPushRepository, "find" | "updateState">;
 	log: FlagPushLogger;
 }
 
@@ -37,8 +41,10 @@ export interface ResolveExhaustedFlagPushResult {
  * 1. RECONCILED (expected) — the message no longer exists at its mailbox on
  *    IMAP, confirmed by {@link isMessageGoneFromOpenMailbox} rather than by a
  *    FETCH coming back empty. Per invariant 2, an external delete supersedes
- *    the marker entirely: the marker is dropped and the stale
- *    Message/ThreadMessage rows are deleted via `deleteIfPlacement`.
+ *    the marker entirely: `deleteIfPlacement` deletes the stale
+ *    Message/ThreadMessage rows and the marker with them. When it deletes
+ *    nothing, something else changed the row's place first. Then the marker
+ *    goes back to `pending`, and the next sync round pushes it from there.
  *    Metric only, no alarm — routine.
  * 2. BROKEN — the message still exists, but the flag push keeps failing.
  *    Broken code or a broken account, not a transient blip. The marker is
@@ -77,11 +83,13 @@ export const resolveExhaustedFlagPushFailure = async (
 	await connection.openBox(mailboxPath, true);
 
 	if (await isMessageGoneFromOpenMailbox(connection, uid)) {
-		await deps.markerService.delete(messageId, flagName);
 		const reconciled = await deps.messageService.deleteIfPlacement(
 			messageId,
 			input.placement,
 		);
+		if (!reconciled && (await deps.markerService.find(messageId, flagName))) {
+			await deps.markerService.updateState(messageId, flagName, "pending");
+		}
 		deps.log.info(
 			{
 				metric: "flag_push_stale_row_reconciled",
@@ -93,7 +101,7 @@ export const resolveExhaustedFlagPushFailure = async (
 				mailboxPath,
 				reconciled,
 			},
-			"Message no longer at its flag-push mailbox after retry exhaustion (external delete); marker dropped, stale row reconciled",
+			"Message no longer at its flag-push mailbox after retry exhaustion; its row and marker are removed, unless the row changed place meanwhile",
 		);
 		return { outcome: "reconciled" };
 	}

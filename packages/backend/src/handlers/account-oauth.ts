@@ -26,7 +26,7 @@ import {
 	signState,
 	verifyState,
 } from "../oauth-state.js";
-import { rawApiResponse } from "../response.js";
+import { type RawApiResponse, rawApiResponse } from "../response.js";
 import {
 	disconnectSignInFor,
 	triggerAccountSyncSafe,
@@ -39,6 +39,13 @@ import {
 	servicesOfSignIn,
 	takesSignInOf,
 } from "../service/sign-in.js";
+import {
+	canFinish,
+	finishedCookie,
+	SIGN_IN_SECONDS,
+	startAgainPage,
+	startedCookie,
+} from "../sign-in-browser.js";
 import type {
 	AccountSignInOperationIds,
 	HandlerContext,
@@ -77,7 +84,10 @@ export const oauthCallback: PublicOperationHandler<"sync"> = async (
 	// Marked raw so the response formatter forwards the Location header
 	// instead of serializing this object as a JSON body. The browser comes back
 	// from the provider here, so a dropped Location is a blank page.
-	const comeBack = (outcome: SignInOutcome): APIGatewayProxyResult =>
+	const comeBack = (
+		outcome: SignInOutcome,
+		cookie?: string,
+	): APIGatewayProxyResult =>
 		rawApiResponse({
 			statusCode: 302,
 			headers: {
@@ -86,6 +96,7 @@ export const oauthCallback: PublicOperationHandler<"sync"> = async (
 					providerKey,
 					outcome,
 				),
+				...(cookie && { "Set-Cookie": cookie }),
 			},
 			body: "",
 		});
@@ -131,12 +142,8 @@ export const oauthCallback: PublicOperationHandler<"sync"> = async (
 	// A bad/expired/forged state is a security-relevant signal (CSRF
 	// attempt, clock skew, or a stale callback) — must not be swallowed
 	// silently. Warn so it's observable; still redirect the user cleanly.
-	const statePayload = await verifyState(state, client.clientSecret)
-		.then((payload) => {
-			if ((payload.provider ?? providerKey) === providerKey) return payload;
-			throw new Error("The state belongs to a sign-in with another provider");
-		})
-		.catch((err: unknown) => {
+	const statePayload = await verifyState(state, client.clientSecret).catch(
+		(err: unknown) => {
 			logger.warn(
 				{
 					alert: "oauth_callback_failed",
@@ -148,8 +155,23 @@ export const oauthCallback: PublicOperationHandler<"sync"> = async (
 				"OAuth callback: state verification failed",
 			);
 			return null;
-		});
+		},
+	);
 	if (statePayload === null) return refuse("invalid_state");
+
+	if (
+		statePayload.provider !== providerKey ||
+		!canFinish(client, statePayload, context.request.cookies)
+	) {
+		logger.warn(
+			{ provider: providerKey, expiresAt: statePayload.expiresAt },
+			"OAuth callback: the sign-in has to start again in this browser",
+		);
+		return startAgainPage(getWebOrigin(ctx.config.corsAllowedOrigins));
+	}
+	const finish = (outcome: SignInOutcome) =>
+		comeBack(outcome, finishedCookie(client, statePayload.nonce));
+	const finishRefused = (code: string) => finish({ kind: "Refused", code });
 
 	const { accountConfigId, services: asked } = statePayload;
 
@@ -162,14 +184,14 @@ export const oauthCallback: PublicOperationHandler<"sync"> = async (
 			);
 			return null;
 		});
-	if (signedIn === null) return refuse("exchange_failed");
+	if (signedIn === null) return finishRefused("exchange_failed");
 
 	if (!signedIn.refreshToken) {
 		logger.error(
 			{ provider: providerKey, accountConfigId },
 			"OAuth token exchange returned no refresh_token",
 		);
-		return refuse("exchange_failed");
+		return finishRefused("exchange_failed");
 	}
 
 	// Also empty when the provider hasn't verified it.
@@ -183,7 +205,7 @@ export const oauthCallback: PublicOperationHandler<"sync"> = async (
 			},
 			"OAuth: could not extract email from token claims",
 		);
-		return refuse("missing_email");
+		return finishRefused("missing_email");
 	}
 
 	const outcome = await connectAccount(
@@ -192,13 +214,13 @@ export const oauthCallback: PublicOperationHandler<"sync"> = async (
 		statePayload,
 		signedIn,
 	);
-	if (outcome.kind !== "Connected") return comeBack(outcome);
+	if (outcome.kind !== "Connected") return finish(outcome);
 
 	const { account } = outcome;
 	if (servicesOfSignIn(account).includes(AccountService.Mail)) {
 		await triggerAccountSyncSafe(ctx.client, account.accountId);
 	}
-	return comeBack({ kind: "Connected", accountId: account.accountId });
+	return finish({ kind: "Connected", accountId: account.accountId });
 };
 
 export interface SignInNotConfigured {
@@ -254,7 +276,7 @@ const startSignIn = async (
 	context: Context,
 	ctx: HandlerContext,
 	listed: ListedProvider & { client: SignInClient },
-): Promise<{ authorizationUrl: string }> => {
+): Promise<RawApiResponse> => {
 	const { provider, client } = listed;
 	const accountConfigId = ctx.identity.accountConfigId;
 
@@ -290,6 +312,7 @@ const startSignIn = async (
 	const statePayload: OAuthState = {
 		accountConfigId,
 		nonce,
+		expiresAt: Date.now() + SIGN_IN_SECONDS * 1000,
 		provider: provider.key,
 		services,
 		picked,
@@ -310,14 +333,21 @@ const startSignIn = async (
 		"OAuth start initiated",
 	);
 
-	return { authorizationUrl };
+	return rawApiResponse({
+		statusCode: 200,
+		headers: {
+			"Content-Type": "application/json",
+			"Set-Cookie": startedCookie(client, nonce),
+		},
+		body: JSON.stringify({ authorizationUrl }),
+	});
 };
 
 export const MicrosoftOAuthOperations = {
 	MicrosoftOAuthOperations_microsoftOAuthStart: async (
 		context: Context,
 		ctx: HandlerContext,
-	): Promise<{ authorizationUrl: string } | SignInNotConfigured> => {
+	): Promise<RawApiResponse | SignInNotConfigured> => {
 		const { provider, client } = await providerByKey(
 			ctx.config.providers,
 			providerKeyOf(context),
@@ -334,7 +364,7 @@ export const OAuthOperations = {
 	OAuthOperations_oauthStart: async (
 		context: Context,
 		ctx: HandlerContext,
-	): Promise<{ authorizationUrl: string }> => {
+	): Promise<RawApiResponse> => {
 		const key = providerKeyOf(context);
 		const listed = (await ctx.config.providers()).find(
 			({ provider }) => provider.key === key,

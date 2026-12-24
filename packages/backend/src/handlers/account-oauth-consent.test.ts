@@ -32,6 +32,7 @@ import { testApiConfig } from "../config/test-config.js";
 import { signState } from "../oauth-state.js";
 import { _resetForTest, type RemitClient } from "../service/data-client.js";
 import { createCalendarSqliteClient } from "./calendar-sqlite-fixture.js";
+import { cookieOfStart } from "./sign-in-cookie-fixture.js";
 
 const CLIENT_SECRET = "consent-test-client-secret";
 const WEB_ORIGIN = "https://mail.example.com";
@@ -116,12 +117,13 @@ const request = (
 	path: string,
 	body: unknown,
 	queryStringParameters: Record<string, string> | null = null,
+	cookie?: string,
 ): Promise<APIGatewayProxyResult> =>
 	handler(
 		{
 			httpMethod,
 			path,
-			headers: { "content-type": "application/json" },
+			headers: { "content-type": "application/json", cookie },
 			queryStringParameters,
 			body: body === null ? null : JSON.stringify(body),
 			requestContext: {
@@ -168,6 +170,7 @@ const comeBack = async (sub: string, state: string): Promise<string> => {
 		"/accounts/oauth/microsoft/callback",
 		null,
 		{ code: "auth-code", state },
+		cookieOfStart(state),
 	);
 	assert.equal(response.statusCode, 302, response.body);
 	const location = headerOf(response, "location");
@@ -463,8 +466,8 @@ describe("an account that already signed in with Microsoft", () => {
 		});
 	}
 
-	// Such a state names mail alone: one signed before the update, one of a
-	// sign-in that named no address, or one that named another address.
+	// Such a state names mail alone: one of a sign-in that named no address, or
+	// one that named another address.
 	it("keeps mail and calendar when the state doesn't know about the calendar", async () => {
 		const sub = randomUUID();
 		const { accountId } = await signedInBefore(sub);
@@ -478,7 +481,10 @@ describe("an account that already signed in with Microsoft", () => {
 					{
 						accountConfigId: deriveAccountConfigId(sub),
 						nonce: "nonce",
+						expiresAt: Date.now() + 60_000,
+						provider: "microsoft",
 						services: [AccountService.Mail],
+						picked: [AccountService.Mail],
 					},
 					CLIENT_SECRET,
 				),

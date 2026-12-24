@@ -23,11 +23,21 @@ export interface IAccountRepository {
 		remove?: RemovableAccountField[],
 	): Promise<AccountItem>;
 	/**
-	 * Updates an account only while it isn't removed and still holds the sign-in
-	 * that was read. Throws `AccountOvertakenError` otherwise.
+	 * `update`, only while the account is not removed and its servers, logins and
+	 * passwords are as in `read`. Writes nothing and answers `null` otherwise.
+	 */
+	updateUnchanged(
+		read: AccountItem,
+		input: UpdateAccountInput,
+		remove?: RemovableAccountField[],
+	): Promise<AccountItem | null>;
+	/**
+	 * `updateUnchanged` for a new sign-in, only while the sign-in is as in `read`
+	 * too. Throws `AccountOvertakenError` otherwise. A sync can renew the token of
+	 * a sign-in, so no other write waits for that.
 	 */
 	updateAsRead(
-		read: Pick<AccountItem, "accountId" | "oauthRefreshTokenHash">,
+		read: AccountItem,
 		input: UpdateAccountInput,
 		remove?: RemovableAccountField[],
 	): Promise<AccountItem>;

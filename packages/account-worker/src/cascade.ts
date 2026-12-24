@@ -10,10 +10,8 @@ import type {
 	ILabelRepository,
 	IMailboxLockRepository,
 	IMailboxRepository,
-	IMessageFlagPushRepository,
 	IMessageFlagRepository,
 	IMessageLabelRepository,
-	IMessagePlacementMoveRepository,
 	IMessageRepository,
 	IOutboxMessageRepository,
 	IThreadMessageRepository,
@@ -37,8 +35,6 @@ export interface CascadeServices {
 	outboxMessageService: IOutboxMessageRepository;
 	threadMessageService: IThreadMessageRepository;
 	mailboxLockService: IMailboxLockRepository;
-	messagePlacementMoveService: IMessagePlacementMoveRepository;
-	messageFlagPushService: IMessageFlagPushRepository;
 	accountExportRequestService: IAccountExportRequestRepository;
 	accountSettingService: IAccountSettingRepository;
 	filterService: IFilterRepository;
@@ -58,8 +54,6 @@ export type CascadeRepositories = Pick<
 	| "outboxMessage"
 	| "threadMessage"
 	| "mailboxLock"
-	| "placementMove"
-	| "flagPush"
 	| "accountExportRequest"
 	| "accountSetting"
 	| "filter"
@@ -80,8 +74,6 @@ export const cascadeServicesOf = (
 	outboxMessageService: client.outboxMessage,
 	threadMessageService: client.threadMessage,
 	mailboxLockService: client.mailboxLock,
-	messagePlacementMoveService: client.placementMove,
-	messageFlagPushService: client.flagPush,
 	accountExportRequestService: client.accountExportRequest,
 	accountSettingService: client.accountSetting,
 	filterService: client.filter,
@@ -157,8 +149,6 @@ export const enumerateCascadeEntities = async (
 		outboxMessageService,
 		threadMessageService,
 		mailboxLockService,
-		messagePlacementMoveService,
-		messageFlagPushService,
 		accountSettingService,
 		filterService,
 		labelService,
@@ -212,26 +202,6 @@ export const enumerateCascadeEntities = async (
 			entities.push({
 				entityType: "MailboxLock",
 				key: { mailboxId: lock.mailboxId, eventName: lock.eventName },
-			});
-		}
-
-		const placementMoves = await messagePlacementMoveService.listByAccountId(
-			account.accountId,
-		);
-		for (const move of placementMoves) {
-			entities.push({
-				entityType: "MessagePlacementMove",
-				key: { messageId: move.messageId },
-			});
-		}
-
-		const flagPushes = await messageFlagPushService.listByAccountId(
-			account.accountId,
-		);
-		for (const push of flagPushes) {
-			entities.push({
-				entityType: "MessageFlagPush",
-				key: { messageId: push.messageId, flagName: push.flagName },
 			});
 		}
 	}

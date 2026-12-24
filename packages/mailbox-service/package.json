@@ -33,6 +33,10 @@
       "types": "./src/account-credentials.ts",
       "default": "./src/account-credentials.ts"
     },
+    "./in-turn": {
+      "types": "./src/in-turn.ts",
+      "default": "./src/in-turn.ts"
+    },
     "./outbox-attachment-content": {
       "types": "./src/outbox-attachment-content.ts",
       "default": "./src/outbox-attachment-content.ts"
@@ -119,6 +123,10 @@
       "./account-credentials": {
         "types": "./dist/account-credentials.d.ts",
         "default": "./dist/account-credentials.js"
+      },
+      "./in-turn": {
+        "types": "./dist/in-turn.d.ts",
+        "default": "./dist/in-turn.js"
       },
       "./outbox-attachment-content": {
         "types": "./dist/outbox-attachment-content.d.ts",

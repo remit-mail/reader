@@ -251,7 +251,7 @@ export type FinishedSignIn =
 const connectOnce = async (
 	client: RemitClient<never>,
 	provider: AccountProvider,
-	{ accountConfigId, accountId, services: asked, picked = asked }: OAuthState,
+	{ accountConfigId, accountId, services: asked, picked }: OAuthState,
 	signedIn: SignInGrant,
 ): Promise<FinishedSignIn> => {
 	const target = targetOf(

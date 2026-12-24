@@ -3469,16 +3469,37 @@ volume_purpose() {
 	esac
 }
 
-# Every volume the project declares, all profiles. An empty list would be a
-# confirmation prompt that understates what it is about to destroy, so it is a
-# failure rather than an empty section.
-purge_volume_list() {
-	_vols=$(compose_all config --volumes 2>/dev/null | grep -v '^[[:space:]]*$' || true)
-	[ -n "$_vols" ] ||
-		die "cannot read the volume list from $COMPOSE_FILE — refusing to ask you to confirm a purge without showing what it destroys"
-	printf '%s\n' "$_vols" | while IFS= read -r _v; do
-		printf '  %-21s %s\n' "$_v" "$(volume_purpose "$_v")"
+# Removes the listed volumes that `down -v` left, and prints what is still there
+# after that, one per line. Fails when docker can't say.
+#
+# Compose exits 0 for a volume it skips: one that a container still uses, and
+# since 5.7 also one without its own label. sqlite_data has no label when the
+# first install read it with `docker run` before Compose could create it.
+purge_leftovers() {
+	_project=$(compose_project)
+	_label=com.docker.compose.project
+	_present=$(docker volume ls -q) || return 1
+	for _v in $1; do
+		_name="${_project}_$_v"
+		printf '%s\n' "$_present" | grep -qxF "$_name" || continue
+		if _owner=$(docker volume inspect -f "{{index .Labels \"$_label\"}}" "$_name") &&
+			{ [ -z "$_owner" ] || [ "$_owner" = "$_project" ]; } &&
+			docker volume rm "$_name" >/dev/null; then
+			printf ' Volume %s Removed after all\n' "$_name" >&2
+			continue
+		fi
+		printf 'volume %s\n' "$_name"
 	done
+	docker ps -a --filter "label=$_label=$_project" --format 'container {{.Names}}' || return 1
+	docker network ls --filter "label=$_label=$_project" --format 'network {{.Name}}' || return 1
+}
+
+# An update run from a shell keeps its database copy in the install directory,
+# which a purge leaves alone.
+purge_snapshot_note() {
+	[ -n "$(ls -A "$STATE_DIR/snapshots" 2>/dev/null)" ] || return 0
+	printf '\nA copy of the database from before the last update stays in\n  %s\n' "$STATE_DIR/snapshots"
+	printf 'It holds your accounts too. Delete it yourself if you want it gone.\n'
 }
 
 # The one destructive command. --yes is the confirmation: the wrapper has to
@@ -3495,6 +3516,11 @@ cmd_purge() {
 		*) die "purge: unknown option '$1'" ;;
 		esac
 	done
+	# Every volume the project declares, all profiles. An empty list would
+	# understate what a purge destroys, so it is a failure.
+	_vols=$(compose_all config --volumes) || _vols=""
+	[ -n "$_vols" ] ||
+		die "purge: cannot read the volume list from $COMPOSE_FILE, so nothing was touched"
 	if [ "$_yes" != "1" ]; then
 		cat >&2 <<EOF
 purge would destroy this deployment's data. Nothing has been touched.
@@ -3502,7 +3528,9 @@ purge would destroy this deployment's data. Nothing has been touched.
 It removes every container and network, and these volumes:
 
 EOF
-		purge_volume_list >&2
+		for _v in $_vols; do
+			printf '  %-21s %s\n' "$_v" "$(volume_purpose "$_v")"
+		done >&2
 		cat >&2 <<EOF
 
 Your accounts and everything you have organised in the app are gone with
@@ -3520,18 +3548,30 @@ same project name loses its data here too.
 To stop serving without destroying anything, use 'remit down'.
 Run 'remit purge --yes' if this is what you want.
 EOF
+		purge_snapshot_note >&2
 		exit 1
 	fi
 	# All profiles: without it the optional containers survive the command whose
 	# whole contract is that nothing is left, dozzle keeps the docker socket
 	# under restart: unless-stopped, its volume keeps the per-account series, and
 	# the network cannot be removed because something is still on it.
-	compose_all down -v --remove-orphans
+	_down=0
+	compose_all down -v --remove-orphans || _down=$?
+	_left=$(purge_leftovers "$_vols") ||
+		die "purge: docker did not say what is left, so your data may still be there. Run '$PROG purge --yes' again."
+	[ -z "$_left" ] ||
+		die "purge: not everything is gone. Still there:
+$(printf '%s\n' "$_left" | sed 's/^/  /')
+The messages above say why. Remove any other container that uses these, then
+run '$PROG purge --yes' again."
+	[ "$_down" = "0" ] ||
+		die "purge: docker compose failed, see above. Run '$PROG purge --yes' again."
 	# Nothing survives this, so a record of what to bring back is a record of
 	# containers that no longer exist.
 	profile_hold_write ""
 	printf "\nremit is purged. %s/.env and the compose files are untouched;\n" "$REMIT_DIR"
 	printf "'remit restart' brings up an empty stack.\n"
+	purge_snapshot_note
 }
 
 # The policy of which dead-letter queues are safe to replay lives in the

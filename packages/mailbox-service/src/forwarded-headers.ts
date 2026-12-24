@@ -1,5 +1,6 @@
 import type { AddressObject } from "mailparser";
 import { parseMail } from "./body-parse.js";
+import { openBuffer } from "./mail-source.js";
 
 const ADDRESS_HEADERS = ["from", "to", "cc"] as const;
 
@@ -46,8 +47,9 @@ export const forwardedHeaders = async (
 ): Promise<ForwardedHeaders> => {
 	const block = headerBlock(source);
 	if (block.length > HEADER_BLOCK_BYTES) return NO_HEADERS_READ;
-	const { from, to, cc, subject, date, headers, headerLines } =
-		await parseMail(block);
+	const { from, to, cc, subject, date, headers, headerLines } = await parseMail(
+		openBuffer(block),
+	);
 	return {
 		from: addressText(from),
 		to: addressText(to),

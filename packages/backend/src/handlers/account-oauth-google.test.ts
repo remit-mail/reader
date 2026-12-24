@@ -30,6 +30,7 @@ import { testApiConfig } from "../config/test-config.js";
 import { signState } from "../oauth-state.js";
 import { _resetForTest, type RemitClient } from "../service/data-client.js";
 import { createCalendarSqliteClient } from "./calendar-sqlite-fixture.js";
+import { cookieOfStart } from "./sign-in-cookie-fixture.js";
 
 const WEB_ORIGIN = "https://mail.example.com";
 const CALLBACK = "/accounts/oauth/google/callback";
@@ -47,12 +48,13 @@ const request = async (
 	path: string,
 	body: unknown = null,
 	queryStringParameters: Record<string, string> | null = null,
+	cookie?: string,
 ): Promise<APIGatewayProxyResult> =>
 	handler(
 		{
 			httpMethod,
 			path,
-			headers: { "content-type": "application/json" },
+			headers: { "content-type": "application/json", cookie },
 			queryStringParameters,
 			body: body === null ? null : JSON.stringify(body),
 			requestContext: {
@@ -90,7 +92,13 @@ const consent = async (
 
 /** What the app finds in its address after the callback. */
 const comeBack = async (query: Record<string, string>) => {
-	const response = await request("GET", CALLBACK, null, query);
+	const response = await request(
+		"GET",
+		CALLBACK,
+		null,
+		query,
+		cookieOfStart(query.state),
+	);
 	assert.equal(response.statusCode, 302, response.body);
 	const location = new URL(String(response.headers?.Location));
 	assert.equal(
@@ -332,16 +340,23 @@ describe("a person who signs in with Google", () => {
 			{
 				accountConfigId: deriveAccountConfigId(sub),
 				nonce: "nonce",
+				expiresAt: Date.now() + 60_000,
 				provider: "example",
 				services: [Calendar],
+				picked: [Calendar],
 			},
 			google.client.secret,
 		);
 
-		assert.deepEqual(await comeBack({ code, state }), {
-			provider: "google",
-			oauthError: "invalid_state",
-		});
+		const response = await request(
+			"GET",
+			CALLBACK,
+			null,
+			{ code, state },
+			cookieOfStart(state),
+		);
+
+		assert.equal(response.statusCode, 400);
 		assert.deepEqual(await accounts(), []);
 	});
 });
@@ -454,6 +469,43 @@ describe("an account with an app password", () => {
 		assert.equal((await onlyAccount()).imapHost, "imap.example.com");
 		const again = await request("POST", "/accounts", appPasswordInput(email));
 		assert.equal(again.statusCode, 409);
+	});
+
+	it("keeps its mail when its person signs in again at the same moment", async () => {
+		const { email } = await person();
+		const { connected } = await signIn({ email });
+		const back = await consent({ email });
+
+		readAccountsAtOnce();
+		await Promise.all([addAppPassword(email), comeBack(back)]);
+
+		const account = await onlyAccount();
+		assert.equal(account.accountId, connected);
+		assert.equal(account.authType, AccountAuthType.Password);
+		assert.equal(account.imapHost, "imap.example.com");
+		assert.deepEqual(account.syncedServices, [Mail, Calendar]);
+		assert.equal((await config()).accounts[0].signIn?.state, "Active");
+	});
+
+	it("is saved once when it is sent twice at the same moment", async () => {
+		const { email } = await person();
+		await signIn({ email });
+		const add = (server: string) =>
+			request("POST", "/accounts", {
+				...appPasswordInput(email),
+				imapHost: `imap.${server}`,
+				smtpHost: `smtp.${server}`,
+			});
+
+		readAccountsAtOnce();
+		const sent = await Promise.all([add("example.com"), add("example.org")]);
+
+		const saved = sent.findIndex(({ statusCode }) => statusCode === 200);
+		assert.equal(sent[1 - saved]?.statusCode, 409);
+		const server = ["example.com", "example.org"][saved];
+		const account = await onlyAccount();
+		assert.equal(account.imapHost, `imap.${server}`);
+		assert.equal(account.smtpHost, `smtp.${server}`);
 	});
 });
 

@@ -5,7 +5,7 @@
  * Provides the same interface but uses ImapFlow under the hood.
  */
 
-import type { Transform } from "node:stream";
+import { Readable, type Transform } from "node:stream";
 import type { ImapFlow, StatusQuery } from "imapflow";
 import { AddressListBound } from "./address-list-bound.js";
 import { statusOrThrow } from "./mailbox-status.js";
@@ -25,7 +25,12 @@ import type {
 	MailboxStatusRead,
 	MailCredentials,
 } from "./types.js";
-import { ExpungeRefusedError, MailConnectionError } from "./types.js";
+import {
+	ExpungeRefusedError,
+	FETCHED_PIECE_BYTES,
+	MailConnectionError,
+	MailCutOffError,
+} from "./types.js";
 
 /**
  * Convert an envelope date into an ISO string, tolerating non-Date values.
@@ -834,6 +839,71 @@ export class ImapFlowConnection {
 		}
 
 		return null;
+	};
+
+	openMessageBody = async (uid: number): Promise<Readable | null> => {
+		this.ensureConnected();
+		const { client } = this;
+
+		if (!client) {
+			throw new Error("Not connected to IMAP server");
+		}
+
+		if (!this.currentMailbox) {
+			throw new Error("No mailbox selected");
+		}
+
+		const { mailbox } = client;
+		const failureOf = (error: unknown): unknown =>
+			(error as { code?: string }).code === "DownloadIncomplete"
+				? new MailCutOffError(uid)
+				: (classifyImapError(
+						error,
+						`${this.config.host}:${this.config.port}`,
+					) ?? error);
+		const { content, meta } = await client
+			.download(String(uid), undefined, {
+				uid: true,
+				chunkSize: FETCHED_PIECE_BYTES,
+			})
+			.catch((error: unknown) => {
+				throw failureOf(error);
+			});
+		const checkConnection = (): void => {
+			if (client.usable && client.mailbox) return;
+			throw new MailConnectionError(
+				"network",
+				`IMAP connection lost while downloading message UID ${uid}`,
+			);
+		};
+		if (!content) {
+			checkConnection();
+			return null;
+		}
+
+		const pieces = async function* (): AsyncGenerator<Buffer> {
+			let bytes = 0;
+			try {
+				for await (const piece of content) {
+					checkConnection();
+					// The number stands for another mail once the folder is opened again.
+					if (client.mailbox !== mailbox) throw new MailCutOffError(uid);
+					bytes += piece.length;
+					yield piece;
+				}
+			} catch (error) {
+				throw failureOf(error);
+			}
+			// Dovecot answers a mail expunged meanwhile with no data and no error, which
+			// imapflow takes for its end.
+			const mayBeCut = bytes % FETCHED_PIECE_BYTES === 0;
+			if (mayBeCut && bytes < (meta.expectedSize ?? 0)) {
+				throw new MailCutOffError(uid);
+			}
+		};
+		const mail = Readable.from(pieces(), { objectMode: false });
+		// A stream closed before it is read never starts the pieces.
+		return mail.once("close", () => content.destroy());
 	};
 
 	async *fetchMessageBodies(

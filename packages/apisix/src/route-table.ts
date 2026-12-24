@@ -20,10 +20,10 @@ const GOOGLE_CALLBACK_URI_PATTERN = "^/accounts/oauth/google/callback$";
  *
  * A provider redirects the browser here after consent, so the request arrives
  * with no Authorization header and nothing to mint one from; gating it 401s the
- * OAuth flow before the proxy hop. The HMAC-signed `state` parameter the handler
- * validates is what protects the callback, not a token. The spec has one path
- * for every provider but Microsoft, so a condition lets through only the exact
- * path of a provider that is listed here.
+ * OAuth flow before the proxy hop. The handler checks the HMAC-signed `state`
+ * parameter and the cookie of the browser that started the sign-in, not a token.
+ * The spec has one path for every provider but Microsoft, so a condition lets
+ * through only the exact path of a provider that is listed here.
  *
  * A calendar feed is the same shape of problem: Apple Calendar, Google Calendar
  * and Thunderbird poll a URL and send no credential, so the token in the path is

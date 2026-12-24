@@ -27,6 +27,7 @@ import { telemetryHandler } from "../api-fixture.js";
 import { testApiConfig } from "../config/test-config.js";
 import { _resetForTest, type RemitClient } from "../service/data-client.js";
 import { createCalendarSqliteClient } from "./calendar-sqlite-fixture.js";
+import { cookieOfStart } from "./sign-in-cookie-fixture.js";
 
 const WEB_ORIGIN = "https://mail.example.com";
 const EMAIL = "person@example.com";
@@ -107,12 +108,13 @@ const request = (
 	path: string,
 	body: unknown = null,
 	queryStringParameters: Record<string, string> | null = null,
+	cookie?: string,
 ): Promise<APIGatewayProxyResult> =>
 	handler(
 		{
 			httpMethod,
 			path,
-			headers: { "content-type": "application/json" },
+			headers: { "content-type": "application/json", cookie },
 			queryStringParameters,
 			body: body === null ? null : JSON.stringify(body),
 			requestContext: {
@@ -131,12 +133,14 @@ const signIn = async (sub: string, body: object): Promise<string> => {
 	);
 	assert.equal(started.statusCode, 200, started.body);
 	const page = new URL(JSON.parse(started.body).authorizationUrl);
+	const state = page.searchParams.get("state") ?? "";
 	const back = await request(
 		sub,
 		"GET",
 		"/accounts/oauth/example/callback",
 		null,
-		{ code: "code", state: page.searchParams.get("state") ?? "" },
+		{ code: "code", state },
+		cookieOfStart(state),
 	);
 	assert.equal(back.statusCode, 302, back.body);
 	return String(back.headers?.Location);

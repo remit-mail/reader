@@ -22,7 +22,10 @@ describe("HMAC state signing", () => {
 		const payload: OAuthState = {
 			accountConfigId: "acc-config-1",
 			nonce: "deadbeef",
+			expiresAt: Date.now() + 60_000,
+			provider: "microsoft",
 			services: [AccountService.Mail],
+			picked: [AccountService.Mail],
 		};
 
 		const state = await signState(payload, SECRET);
@@ -36,7 +39,10 @@ describe("HMAC state signing", () => {
 		const payload: OAuthState = {
 			accountConfigId: "acc-config-1",
 			nonce: "deadbeef",
+			expiresAt: Date.now() + 60_000,
+			provider: "microsoft",
 			services: [AccountService.Mail],
+			picked: [AccountService.Mail],
 		};
 
 		const state = await signState(payload, SECRET);
@@ -61,7 +67,10 @@ describe("HMAC state signing", () => {
 		const payload: OAuthState = {
 			accountConfigId: "acc-config-1",
 			nonce: "deadbeef",
+			expiresAt: Date.now() + 60_000,
+			provider: "microsoft",
 			services: [AccountService.Mail],
+			picked: [AccountService.Mail],
 		};
 
 		const state = await signState(payload, SECRET);
@@ -76,7 +85,10 @@ describe("HMAC state signing", () => {
 		const payload: OAuthState = {
 			accountConfigId: "acc-config-1",
 			nonce: "deadbeef",
+			expiresAt: Date.now() + 60_000,
+			provider: "microsoft",
 			services: [AccountService.Mail],
+			picked: [AccountService.Mail],
 		};
 
 		const state = await signState(payload, SECRET);
@@ -93,26 +105,15 @@ describe("HMAC state signing", () => {
 		);
 	});
 
-	it("reads a state signed before services existed as mail only", async () => {
-		const state = await signState(
-			{
-				accountConfigId: "acc-config-1",
-				nonce: "deadbeef",
-			} as OAuthState,
-			SECRET,
-		);
-
-		assert.deepEqual((await verifyState(state, SECRET)).services, [
-			AccountService.Mail,
-		]);
-	});
-
 	it("rejects a state that names no requested services", async () => {
 		const state = await signState(
 			{
 				accountConfigId: "acc-config-1",
 				nonce: "deadbeef",
+				expiresAt: Date.now() + 60_000,
+				provider: "microsoft",
 				services: [],
+				picked: [],
 			},
 			SECRET,
 		);
@@ -128,7 +129,10 @@ describe("HMAC state signing", () => {
 			{
 				accountConfigId: "acc-config-1",
 				nonce: "deadbeef",
+				expiresAt: Date.now() + 60_000,
+				provider: "microsoft",
 				services: [AccountService.Mail, AccountService.Calendar],
+				picked: [AccountService.Mail, AccountService.Calendar],
 			},
 			SECRET,
 		);
@@ -137,19 +141,6 @@ describe("HMAC state signing", () => {
 			AccountService.Mail,
 			AccountService.Calendar,
 		]);
-	});
-
-	it("accepts a legacy signed state from a day ago", async () => {
-		const legacy: OAuthState & { timestamp: number } = {
-			accountConfigId: "acc-config-1",
-			nonce: "deadbeef",
-			timestamp: Date.now() - 24 * 60 * 60 * 1000,
-			services: [AccountService.Mail],
-		};
-
-		const state = await signState(legacy, SECRET);
-
-		assert.deepEqual(await verifyState(state, SECRET), legacy);
 	});
 });
 

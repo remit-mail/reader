@@ -180,7 +180,14 @@ export const handleFlagPush = async (
 	// The row again, after its folder: a cursor rebuild in between gave it another
 	// UID, and the one read first names another mail now.
 	const [current] = await messageService.get([messageId]);
-	if (current?.uid !== message.uid || current.mailboxId !== message.mailboxId) {
+	if (!current) {
+		log.info(
+			{ messageId, flagName, accountId },
+			"Message was removed while its flag push was read; its marker went with it",
+		);
+		return;
+	}
+	if (current.uid !== message.uid || current.mailboxId !== message.mailboxId) {
 		await markerService.updateState(messageId, flagName, "pending");
 		log.info(
 			{ messageId, flagName, accountId },

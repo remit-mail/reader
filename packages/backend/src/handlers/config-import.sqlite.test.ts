@@ -517,7 +517,7 @@ describe("an import onto an account that is already there", () => {
 		});
 	}
 
-	it("keeps the account password when the SMTP server goes away with its login", async () => {
+	it("keeps the passwords when the SMTP server goes away with its login, and asks when it comes back", async () => {
 		const source = await givenPasswordAccount();
 
 		const report = await importDocument(
@@ -528,8 +528,139 @@ describe("an import onto an account that is already there", () => {
 
 		assert.deepEqual(report.accountsNeedingCredentials, []);
 		const stored = await repos.account.get(ACCOUNT_ID);
+		assert.equal(stored.smtpHost, "");
 		assert.equal(stored.passwordHash, "stored");
-		assert.equal(stored.smtpPasswordHash, undefined);
+		assert.equal(stored.smtpPasswordHash, "stored-smtp");
+
+		const back = await importDocument(source);
+
+		assert.deepEqual(back.accountsNeedingCredentials, [ACCOUNT_ID]);
+		const waiting = await repos.account.get(ACCOUNT_ID);
+		assert.equal(waiting.passwordHash, undefined);
+		assert.equal(waiting.smtpPasswordHash, undefined);
+	});
+
+	const OTHER_ID = "b3a1d0c75e644f1b8c2a77e9d";
+	const here = { accountId: ACCOUNT_ID, email: "person@example.com" };
+	for (const { title, entries } of [
+		{
+			title: "two entries for one account, by its id and by its address",
+			entries: [
+				{ ...here, email: "other@example.com" },
+				{ ...here, accountId: OTHER_ID },
+			],
+		},
+		{
+			title: "one id for an account here and a new one",
+			entries: [
+				{ ...here, accountId: OTHER_ID },
+				{ accountId: OTHER_ID, email: "other@example.com" },
+			],
+		},
+		{
+			title: "one id for two new accounts",
+			entries: [
+				{ accountId: OTHER_ID, email: "other@example.com" },
+				{ accountId: OTHER_ID, email: "third@example.com" },
+			],
+		},
+	]) {
+		it(`refuses ${title}, in either order and in the preview too`, async () => {
+			const source = await givenPasswordAccount();
+			const [entry] = source.accounts as object[];
+			const before = await repos.account.get(ACCOUNT_ID);
+
+			for (const ordered of [entries, entries.toReversed()]) {
+				for (const mode of ["validate", "apply"] as const) {
+					const report = await importDocument(
+						{
+							...source,
+							accounts: ordered.map((patch) => ({ ...entry, ...patch })),
+						},
+						mode,
+					);
+
+					assert.equal(report.valid, false);
+					assert.deepEqual(
+						report.errors.map(({ code }) => code),
+						["duplicate_key"],
+					);
+					assert.deepEqual(
+						await repos.account.listAllByAccountConfig(ACCOUNT_CONFIG_ID),
+						[before],
+					);
+				}
+			}
+		});
+	}
+
+	it("keeps what somebody saves while it runs, unless the file changes it", async (t) => {
+		const source = await givenPasswordAccount();
+		const saved = { smtpEnabled: false, imapStartTls: true };
+		const read = repos.account.listAllByAccountConfig.bind(repos.account);
+		t.mock.method(
+			repos.account,
+			"listAllByAccountConfig",
+			async (accountConfigId: string) => {
+				const accounts = await read(accountConfigId);
+				await repos.account.update(ACCOUNT_ID, saved);
+				return accounts;
+			},
+		);
+
+		const file = withServers(source, { imap: { host: "IMAP.example.com" } });
+		const report = await importDocument({
+			...file,
+			accounts: file.accounts.map((account) => ({
+				...account,
+				email: "other@example.com",
+			})),
+		});
+
+		assert.equal(report.applied, true);
+		const stored = await repos.account.get(ACCOUNT_ID);
+		assert.equal(stored.email, "other@example.com");
+		assert.deepEqual({ ...stored, ...saved }, stored);
+	});
+
+	it("stops when the SMTP server changes while it runs, and finishes the next time", async (t) => {
+		const source = await givenPasswordAccount();
+		const file = withServers(source, { imap: { startTls: true } });
+		const before = await repos.account.get(ACCOUNT_ID);
+		const read = repos.account.listAllByAccountConfig.bind(repos.account);
+		t.mock.method(
+			repos.account,
+			"listAllByAccountConfig",
+			async (accountConfigId: string) => {
+				const accounts = await read(accountConfigId);
+				await repos.account.update(ACCOUNT_ID, {
+					smtpHost: "smtp.example.net",
+				});
+				return accounts;
+			},
+			{ times: 1 },
+		);
+
+		const report = await importDocument(file);
+
+		assert.equal(report.applied, false);
+		assert.deepEqual(
+			report.errors.map(({ code }) => code),
+			["import_write_failed"],
+		);
+		assert.match(
+			report.errors[0]?.message ?? "",
+			/changed during the import\..* import the same file again/,
+		);
+		const stored = await repos.account.get(ACCOUNT_ID);
+		assert.deepEqual(stored, {
+			...before,
+			smtpHost: "smtp.example.net",
+			updatedAt: stored.updatedAt,
+		});
+
+		assert.equal((await importDocument(file)).applied, true);
+		assert.equal((await repos.account.get(ACCOUNT_ID)).imapStartTls, true);
 	});
 
 	const signedInWith = (provider: string) =>

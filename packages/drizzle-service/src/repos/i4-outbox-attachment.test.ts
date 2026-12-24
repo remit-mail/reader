@@ -267,6 +267,25 @@ describe("OutboxAttachmentRepo.renew", () => {
 		assert.deepStrictEqual(await repo.listByOutboxMessage(cfg, draft), []);
 	});
 
+	test("releases a reservation, but not a file that is stored", async () => {
+		const cfg = randomId();
+		const draft = randomId();
+		const [pending, stored] = [input(cfg, draft, 100), input(cfg, draft, 100)];
+		await repo.reserve(pending, CAP);
+		await repo.reserve(stored, CAP);
+		await repo.markStored(cfg, stored.outboxAttachmentId, 100, CAP);
+
+		await repo.release(cfg, pending.outboxAttachmentId);
+		await repo.release(cfg, stored.outboxAttachmentId);
+
+		assert.deepStrictEqual(
+			(await repo.listByOutboxMessage(cfg, draft)).map(
+				({ outboxAttachmentId }) => outboxAttachmentId,
+			),
+			[stored.outboxAttachmentId],
+		);
+	});
+
 	test("rechecks bytes and count without deleting a lapsed reservation", async () => {
 		const cfg = randomId();
 		const draft = randomId();

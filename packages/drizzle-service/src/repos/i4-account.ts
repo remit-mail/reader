@@ -33,6 +33,29 @@ const LAST_ERROR_MAX_LENGTH = 500;
 const clampLastError = (value: string | undefined): string | undefined =>
 	value === undefined ? undefined : value.slice(0, LAST_ERROR_MAX_LENGTH);
 
+/** Leaves out what a sync writes, so a sync that runs never counts as a change. */
+const isUnchanged = (read: AccountItem) =>
+	and(
+		eq(accountTable.accountId, read.accountId),
+		isNull(accountTable.deletedAt),
+		eq(accountTable.username, read.username),
+		eq(accountTable.authType, read.authType),
+		eq(accountTable.provider, read.provider),
+		eq(accountTable.imapHost, read.imapHost),
+		eq(accountTable.imapPort, read.imapPort),
+		eq(accountTable.imapTls, read.imapTls),
+		eq(accountTable.smtpHost, read.smtpHost),
+		eq(accountTable.smtpPort, read.smtpPort),
+		eq(accountTable.smtpTls, read.smtpTls),
+		eq(accountTable.smtpUsername, read.smtpUsername),
+		read.passwordHash === undefined
+			? isNull(accountTable.passwordHash)
+			: eq(accountTable.passwordHash, read.passwordHash),
+		read.smtpPasswordHash === undefined
+			? isNull(accountTable.smtpPasswordHash)
+			: eq(accountTable.smtpPasswordHash, read.smtpPasswordHash),
+	);
+
 export function rowToAccount(
 	row: typeof accountTable.$inferSelect,
 ): AccountItem {
@@ -164,21 +187,26 @@ export class AccountRepo implements IAccountRepository {
 		return rowToAccount(row);
 	}
 
+	async updateUnchanged(
+		read: AccountItem,
+		input: UpdateAccountInput,
+		remove?: RemovableAccountField[],
+	): Promise<AccountItem | null> {
+		const row = await this.updateWhere(isUnchanged(read), input, remove);
+		return row ? rowToAccount(row) : null;
+	}
+
 	async updateAsRead(
-		{
-			accountId,
-			oauthRefreshTokenHash,
-		}: Pick<AccountItem, "accountId" | "oauthRefreshTokenHash">,
+		read: AccountItem,
 		input: UpdateAccountInput,
 		remove?: RemovableAccountField[],
 	): Promise<AccountItem> {
 		const row = await this.updateWhere(
 			and(
-				eq(accountTable.accountId, accountId),
-				isNull(accountTable.deletedAt),
-				oauthRefreshTokenHash === undefined
+				isUnchanged(read),
+				read.oauthRefreshTokenHash === undefined
 					? isNull(accountTable.oauthRefreshTokenHash)
-					: eq(accountTable.oauthRefreshTokenHash, oauthRefreshTokenHash),
+					: eq(accountTable.oauthRefreshTokenHash, read.oauthRefreshTokenHash),
 			),
 			input,
 			remove,
