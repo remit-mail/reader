@@ -15,7 +15,7 @@ model RescanInput {
   @maxItems(10)
   messageIds: UUID[];
 
-  @doc("Also apply placement, moving a message the verdict sends to Junk. Without it a rescan writes verdicts, scores and labels only.")
+  @doc("Also apply placement, moving a message the verdict sends to Junk. Where the mail server empties Junk by itself, that message stays and only gets the label. Without it a rescan writes verdicts, scores and labels only.")
   move?: boolean = false;
 }
 

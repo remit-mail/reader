@@ -12,7 +12,7 @@ import type {
 	RescanSuccessItem,
 } from "@remit/data-ports";
 import { readResolvedSpamSettings } from "@remit/data-ports";
-import { isNotFoundError } from "@remit/data-ports/errors";
+import { isNotFoundError, NotFoundError } from "@remit/data-ports/errors";
 import {
 	AuthResultVerdict,
 	ClassificationFailureKind,
@@ -21,6 +21,7 @@ import {
 	SenderOverride,
 	SpamModelOutcome,
 } from "@remit/domain-enums";
+import { foldersEmptiedAt } from "@remit/mail-oauth-service";
 import { computeChecksum, type StorageService } from "@remit/storage-service";
 import { recordArrival, spamArrivalOf } from "../arrival-decision.js";
 import { parseMessageBody } from "../body-parse.js";
@@ -41,13 +42,14 @@ import {
 	denormalizeMessageCategory,
 	type MessageCategoryDenormalizeDeps,
 } from "../message-category.js";
-import type { PlaceMessageDeps } from "../place-message.js";
+import type { PlaceMessageDeps, PlaceMessageInput } from "../place-message.js";
 import { isPlacementUnsettled } from "../placement-settled.js";
 import { readMailSenderPlacement } from "../sender-placement.js";
 import {
 	decideSpamVerdict,
 	type SpamConfig,
 	spamClearsJunk,
+	spamKindOf,
 	spamPlacementOf,
 } from "./index.js";
 import { removeSpamLabels } from "./spam-labels.js";
@@ -89,6 +91,7 @@ interface RescanCall {
 	move: boolean;
 	gate: ClassifierGate;
 	ownAddresses: string[];
+	emptiedByServer: PlaceMessageInput["emptiedByServer"];
 }
 
 type Outcome =
@@ -152,12 +155,22 @@ export class RescanService {
 			this.deps.classifier,
 			account.accountConfigId,
 		);
-		const ownAddresses = (
-			await this.deps.spam.accountService.listAllByAccountConfig(
-				account.accountConfigId,
-			)
-		).map((owned) => owned.email);
-		const call: RescanCall = { move: input.move, gate, ownAddresses };
+		const owned = await this.deps.spam.accountService.listAllByAccountConfig(
+			account.accountConfigId,
+		);
+		const mailAccount = owned.find(
+			({ accountId }) => accountId === account.accountId,
+		);
+		if (!mailAccount) {
+			throw new NotFoundError(`Account ${account.accountId} not found`);
+		}
+		const call: RescanCall = {
+			move: input.move,
+			gate,
+			ownAddresses: owned.map(({ email }) => email),
+			emptiedByServer: () =>
+				foldersEmptiedAt(this.deps.spam.providers, mailAccount.imapHost),
+		};
 		const outcomes = await Promise.all(
 			[...new Set(input.messageIds)].map((messageId) =>
 				this.rescanOne(account, call, messageId),
@@ -179,7 +192,7 @@ export class RescanService {
 		messageId: string,
 	): Promise<Outcome> {
 		const { deps } = this;
-		const { move, gate, ownAddresses } = call;
+		const { move, gate, ownAddresses, emptiedByServer } = call;
 		const message = await deps.message
 			.get(messageId)
 			.catch((error: unknown) => {
@@ -300,6 +313,7 @@ export class RescanService {
 									authentication.dmarc,
 								),
 							},
+							emptiedByServer,
 						}
 					: undefined,
 		});
@@ -311,7 +325,13 @@ export class RescanService {
 				{ category: update.category },
 			);
 		}
-		await this.dropStaleSpamLabel(accountConfigId, message, settings, labels);
+		await this.dropStaleSpamLabel(
+			accountConfigId,
+			message,
+			settings,
+			labels,
+			move,
+		);
 		await deps.message.update(messageId, update);
 		return {
 			ok: true,
@@ -327,13 +347,18 @@ export class RescanService {
 	/**
 	 * A rescan replaces the verdict, so the label the previous verdict placed
 	 * goes with it unless the new verdict carries it too. A reported or
-	 * Junk-flagged message keeps its label: the owner put it there.
+	 * Junk-flagged message keeps its label: the owner put it there. The label of
+	 * mail that was kept out of Junk goes only when placement was decided again.
 	 */
 	private async dropStaleSpamLabel(
 		accountConfigId: string,
-		message: Pick<MessageItem, "messageId" | "spamVerdict" | "spamReport">,
+		message: Pick<
+			MessageItem,
+			"messageId" | "spamVerdict" | "spamReport" | "placementVerdict"
+		>,
 		settings: Parameters<typeof spamPlacementOf>[1],
 		kept: readonly string[],
+		placedAgain: boolean,
 	): Promise<void> {
 		const { messageFlag, messageLabel, spam } = this.deps;
 		if (message.spamReport) return;
@@ -341,12 +366,17 @@ export class RescanService {
 			return;
 		}
 		const previous = spamPlacementOf(message.spamVerdict, settings);
-		if (previous.action === "None") return;
+		const wasKeptFromJunk = message.placementVerdict?.dryRun === true;
+		if (previous.action === "None" && !(placedAgain && wasKeptFromJunk)) return;
 		await removeSpamLabels(
 			{ label: spam.labelService, messageLabel },
 			accountConfigId,
 			message.messageId,
-			[previous.label],
+			[
+				previous.action === "None"
+					? spamKindOf(message.spamVerdict)
+					: previous.label,
+			],
 			kept,
 		);
 	}

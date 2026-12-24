@@ -5,6 +5,7 @@ import {
 	openSqliteDatabases,
 	sqliteDatabasePathsFromEnv,
 } from "@remit/drizzle-service";
+import type { ProviderList } from "@remit/mail-oauth-service";
 import {
 	type ClassificationDefaultStore,
 	createRemitClient,
@@ -34,11 +35,13 @@ export const composeSqliteClient = async (
 export const buildSqliteClient = (
 	classificationDefault: ClassificationDefaultStore,
 	spamPipeline: SpamPipeline,
+	providers: ProviderList,
 ): Promise<RemitClient> =>
 	composeSqliteClient(
 		buildSharedDeps(
 			sqsQueues(sqsQueueUrlsFromEnv()),
 			classificationDefault,
 			spamPipeline,
+			providers,
 		),
 	);

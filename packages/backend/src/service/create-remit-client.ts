@@ -40,6 +40,7 @@ import type { ClassificationDeploymentDefault } from "@remit/data-ports/classifi
 import { ConflictError } from "@remit/data-ports/errors";
 import { AccountAuthType } from "@remit/domain-enums";
 import { logger } from "@remit/logger";
+import type { ProviderList } from "@remit/mail-oauth-service";
 import {
 	BodySyncQueueService,
 	BodySyncService,
@@ -278,6 +279,7 @@ export interface RemitClientSharedDeps {
 	queues: RemitClientQueues;
 	classificationDefault: ClassificationDefaultStore;
 	spamPipeline: SpamPipeline;
+	providers: ProviderList;
 }
 
 export interface RemitClientDeps extends RemitClientSharedDeps {
@@ -370,6 +372,7 @@ export const createRemitCore = (
 		mailTransports,
 		classificationDefault,
 		spamPipeline,
+		providers,
 	} = deps;
 	return {
 		accountConfig: repositories.accountConfig,
@@ -422,6 +425,7 @@ export const createRemitCore = (
 			(await classificationDefault.get()).value,
 		spam: {
 			spamPipeline,
+			providers,
 			domainRegistration: repositories.domainRegistration,
 			rdap: new RdapClient(fetch),
 			accountService: repositories.account,

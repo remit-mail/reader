@@ -24,10 +24,12 @@ import {
 	PlacementConfidence,
 	SenderTrust,
 } from "@remit/domain-enums";
+import type { ProviderList } from "@remit/mail-oauth-service";
 import {
 	createSecretsService,
 	serializeEncryptedPayload,
 } from "@remit/secrets-service";
+import type { StorageService } from "@remit/storage-service";
 import { BodySyncService } from "./body-sync.js";
 import { CLASSIFIER_LABELS } from "./classifier/index.js";
 import { PlacementMoveService } from "./placement-move.js";
@@ -46,10 +48,12 @@ import {
 	startStubHttpServer,
 } from "./test-helpers/stub-http-server.js";
 import {
+	emptiesJunk,
 	messageAtUid,
 	openStore,
 	type RecordingQueue,
 	recordingQueue,
+	rescanServiceFor,
 	type Store,
 	seedAccount,
 	seedMailbox,
@@ -107,6 +111,7 @@ const COLLEAGUE = eml(
 
 interface World {
 	store: Store;
+	storage: StorageService;
 	imap: FakeImapServer;
 	queue: RecordingQueue;
 	account: AccountItem;
@@ -137,6 +142,7 @@ beforeEach(async () => {
 	}
 	world = {
 		store,
+		storage: store.storage(),
 		imap,
 		queue: recordingQueue(),
 		account,
@@ -180,6 +186,7 @@ const bodySync = (
 	filters = false,
 	spamPipeline: SpamPipeline = DEFAULT_SPAM_PIPELINE,
 	placement = true,
+	providers: ProviderList = async () => [],
 ): BodySyncService => {
 	const { store } = world;
 	const placementMoveService = new PlacementMoveService({
@@ -193,13 +200,13 @@ const bodySync = (
 	});
 	return new BodySyncService(
 		store.message,
-		store.storage(),
+		world.storage,
 		store.threadMessage,
 		store.address,
 		store.mailboxSpecialUse,
 		store.envelope,
 		new SyncWarningService(store.syncWarning),
-		{ ...spamConfigFor(store), spamPipeline },
+		{ ...spamConfigFor(store), spamPipeline, providers },
 		silentLog,
 		placement
 			? {
@@ -521,6 +528,41 @@ describe("body sync with a saved classification provider", () => {
 		assert.equal(row.mailboxId, world.junk.mailboxId);
 		assert.equal(row.movedByRemit, true);
 		assert.equal(row.category, expected);
+	});
+
+	it("labels a spam answer in place when the mail server empties Junk, until a rescan clears it", async () => {
+		await saveProvider();
+		world.reply = decision([[ClassificationLabel.Spam, 0.95]]);
+		const messageId = await arrive(SHOP);
+
+		await sync(
+			bodySync(true, false, DEFAULT_SPAM_PIPELINE, true, emptiesJunk),
+			[messageId],
+		);
+
+		const { store, account, inbox } = world;
+		assert.equal(
+			(await store.message.get(messageId)).mailboxId,
+			inbox.mailboxId,
+		);
+		assert.deepEqual(await labelNames(messageId), ["Spam"]);
+
+		const rescan = (move: boolean) =>
+			rescanServiceFor(store, world.storage, world.queue, {
+				...spamConfigFor(store),
+				providers: emptiesJunk,
+			}).rescan(account, { messageIds: [messageId], move });
+		const still = await rescan(true);
+		assert.equal(still.successful[0]?.moved, false);
+		assert.deepEqual(still.successful[0]?.labels, ["Spam"]);
+		assert.deepEqual(await labelNames(messageId), ["Spam"]);
+
+		await rescan(false);
+		assert.deepEqual(await labelNames(messageId), ["Spam"]);
+
+		world.reply = decision([[ClassificationLabel.Marketing, 0.95]]);
+		await rescan(true);
+		assert.deepEqual(await labelNames(messageId), []);
 	});
 
 	it("keeps a never-spam sender out of Junk", async () => {

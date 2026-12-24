@@ -100,7 +100,7 @@ model MessageProviderSpam {
   source?: string;
 }
 
-@doc("Remit's placement decision for a message, recorded at body-sync time. Present only when Remit decided to act (action != leave); absent when the message was left in place or synced before placement rolled out. Written in dry-run too, so the dark-ship verdict distribution is queryable before moves are enabled.")
+@doc("Remit's placement decision for a message, recorded at body-sync time. Present only when Remit decided to act (action != leave); absent when the message was left in place or synced before placement rolled out. Also written when the message was kept out of a Junk folder that the mail server empties (`dryRun`).")
 model MessagePlacementVerdict {
   @doc("The direction Remit decided to move the message.")
   action: PlacementAction;
@@ -114,7 +114,7 @@ model MessagePlacementVerdict {
   @doc("Deterministic signals the verdict was based on, for diagnostics.")
   reasons: PlacementReason[];
 
-  @doc("True when the dark-ship flag was off, so the move was computed but not enqueued (would-move only). False when a real IMAP move was enqueued.")
+  @doc("True when the message was judged junk and stays where it is, because the mail server empties its Junk folder by itself. False otherwise.")
   dryRun: boolean;
 
   @doc("Body-sync timestamp the verdict was decided at (epoch millis).")

@@ -84,9 +84,7 @@ const example: ListedProvider = {
 				tls: true,
 				startTls: false,
 			},
-			imapHosts: ["imap.example.test"],
 			savesSentCopy: false,
-			emptiedByServer: [],
 		},
 	},
 };

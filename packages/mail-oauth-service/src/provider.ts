@@ -3,6 +3,9 @@ import type { AccountService, CanonicalMailboxRole } from "@remit/domain-enums";
 export type AccountServiceName =
 	(typeof AccountService)[keyof typeof AccountService];
 
+export type FolderRole =
+	(typeof CanonicalMailboxRole)[keyof typeof CanonicalMailboxRole];
+
 /**
  * What a provider package brings: how its sign-in works, and a mail part and a
  * calendar part when it has them. The core knows a provider only by this shape.
@@ -30,15 +33,22 @@ export interface AccountProvider {
 		/** Whether two addresses are one mailbox at this provider. */
 		sameMailbox(a: string, b: string): boolean;
 	};
+	/** Holds for every account on its mail server, also one with an app password. */
+	mailServer?: {
+		/** Every name its IMAP server goes by. */
+		imapHosts: string[];
+		/**
+		 * Folders the provider empties by itself. The spam check leaves mail where it
+		 * is instead of moving it there.
+		 */
+		emptiedByServer: FolderRole[];
+	};
+	/** What a sign-in for mail connects to. */
 	mail?: {
 		imap: ServerAddress;
 		smtp: ServerAddress;
-		/** Every name its IMAP server goes by. */
-		imapHosts: string[];
 		/** The server files a copy of a sent mail in Sent by itself. */
 		savesSentCopy: boolean;
-		/** Folders the provider empties by itself. */
-		emptiedByServer: (typeof CanonicalMailboxRole)[keyof typeof CanonicalMailboxRole][];
 	};
 	/** Speaks iCalendar, so the core never sees the provider's own format. */
 	calendar?: {

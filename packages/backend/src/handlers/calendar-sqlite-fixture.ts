@@ -31,6 +31,7 @@ export const createCalendarSqliteClient = async (): Promise<{
 				delete: async () => {},
 			},
 			[{ name: "Inline", thresholds: { state: "Unset" } }],
+			async () => [],
 		),
 		cleanup: () => rmSync(directory, { recursive: true, force: true }),
 	};
