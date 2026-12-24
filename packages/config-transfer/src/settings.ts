@@ -1,5 +1,5 @@
 import type { AccountSettingItem } from "@remit/data-ports";
-import { SETTING_NAME_SEPARATOR } from "@remit/data-ports/account-settings";
+import { splitSettingName } from "@remit/data-ports/account-settings";
 import {
 	type CanonicalMailboxRoleValue,
 	parseFolderRoleAppointmentLabelName,
@@ -61,15 +61,6 @@ const emptyMailboxView = (): MailboxSettingsView => ({
 	muted: null,
 });
 
-const splitName = (name: string): { base: string; target: string } => {
-	const index = name.indexOf(SETTING_NAME_SEPARATOR);
-	if (index === -1) return { base: name, target: "" };
-	return {
-		base: name.slice(0, index),
-		target: name.slice(index + SETTING_NAME_SEPARATOR.length),
-	};
-};
-
 const stringOf = (item: AccountSettingItem): string | undefined =>
 	item.value.kind === "String" ? item.value.value : undefined;
 
@@ -120,7 +111,7 @@ export const readSettings = (settings: AccountSettingItem[]): SettingsView => {
 			continue;
 		}
 
-		const { base, target } = splitName(setting.name);
+		const { base, target } = splitSettingName(setting.name);
 
 		if (base === AccountSettingName.DefaultComposerFormat) {
 			view.defaultComposerFormat = stringOf(setting);
