@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import type {
 	FifoQueueProducer,
 	IMessageFlagPushRepository,
+	MessageFlagPushItem,
 } from "@remit/data-ports";
 
 /**
@@ -82,7 +83,7 @@ export class FlagPushService {
 		mailboxId: string;
 		flagName: string;
 		operation: FlagPushOperationValue;
-	}): Promise<void> => {
+	}): Promise<MessageFlagPushItem> => {
 		const {
 			accountId,
 			accountConfigId,
@@ -92,7 +93,7 @@ export class FlagPushService {
 			operation,
 		} = params;
 
-		await this.markerService.put({
+		return this.markerService.put({
 			messageId,
 			flagName,
 			accountId,
@@ -107,12 +108,9 @@ export class FlagPushService {
 	 * is quick can already undo a refused change, and a local write after that
 	 * would show the change for good.
 	 */
-	wake = async (params: {
-		accountId: string;
-		accountConfigId: string;
-		messageId: string;
-		flagName: string;
-	}): Promise<void> => {
+	wake = async (marker: MessageFlagPushItem): Promise<void> => {
+		const { accountId, accountConfigId, messageId, flagName } = marker;
+		const params = { accountId, accountConfigId, messageId, flagName };
 		const event: FlagPushEvent = {
 			type: "FLAG_PUSH",
 			eventId: randomUUID(),
@@ -129,15 +127,15 @@ export class FlagPushService {
 		await this.queue
 			.send({
 				body: event,
-				groupId: params.accountId,
+				groupId: accountId,
 				deduplicationId: event.eventId,
 			})
 			.then(async () => {
-				// Only advance past `pending` once the hint is CONFIRMED sent: the
-				// periodic drain (`sync-mailboxes.ts`) sends every marker again that
-				// is not `queued`. The worker can have the marker, or be done with it,
-				// before this runs, and then it stays as the worker left it.
-				await this.markerService.markQueued(params.messageId, params.flagName);
+				// Only once the hint is CONFIRMED sent: the periodic drain
+				// (`sync-mailboxes.ts`) sends every marker again that has no hint on
+				// its way. The worker can have the marker, or be done with it, before
+				// this runs, and then it stays as the worker left it.
+				await this.markerService.markWoken(marker);
 				this.log.info(
 					{ eventId: event.eventId, ...params },
 					"Enqueued FLAG_PUSH wake-up hint",

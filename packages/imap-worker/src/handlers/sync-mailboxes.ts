@@ -363,9 +363,10 @@ const syncMailboxesForAccount = async (
  * Wake the worker again for the flag pushes the server doesn't have yet: the
  * wake-up never reached the queue, or a worker picked it up and could not settle
  * it. This runs once the server answered, so changes don't pile up in the queue
- * while it is away. Rounds that wait behind each other can send one change more
- * than once, and the later ones find no marker. The round does it rather than
- * message sync, because an unchanged folder skips message sync.
+ * while it is away. A change with a wake-up on its way gets no second one. Whether
+ * a change is too old to go out is for the job to decide, which has the mail at
+ * hand. The round does it rather than message sync, because an unchanged folder
+ * skips message sync.
  */
 const wakeOwedFlagPushes = async (
 	{
@@ -383,12 +384,9 @@ const wakeOwedFlagPushes = async (
 		"Found flag-push marker(s) the server does not have yet; sending them again",
 	);
 
-	await pMap(
-		owed,
-		({ accountConfigId, messageId, flagName }) =>
-			flagPushQueue.wake({ accountId, accountConfigId, messageId, flagName }),
-		{ concurrency: FLAG_PUSH_DRAIN_CONCURRENCY },
-	);
+	await pMap(owed, (marker) => flagPushQueue.wake(marker), {
+		concurrency: FLAG_PUSH_DRAIN_CONCURRENCY,
+	});
 };
 
 type SyncMessagesInput = Omit<SyncMessagesEvent, "eventId" | "timestamp">;

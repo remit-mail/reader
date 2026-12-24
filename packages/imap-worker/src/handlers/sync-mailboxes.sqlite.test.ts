@@ -427,14 +427,23 @@ describe("flag pushes the server does not have yet", () => {
 			.filter((body) => body.type === "FLAG_PUSH")
 			.map((body) => body.messageId);
 
-	it("are re-armed by a quiet round, which leaves the ones with a wake-up on its way", async (t) => {
+	it("are re-armed by a quiet round, and only once by two rounds before their jobs run", async (t) => {
 		const world = await settledWorld(t);
+		const { accountId } = world.account;
 		await markers(world, ["msg-pending", "msg-queued", "msg-processing"]);
-		for (const state of ["queued", "processing"] as const) {
-			await world.client.flagPush.updateState(`msg-${state}`, "\\Seen", state);
+		for (const marker of await world.client.flagPush.listUnqueuedByAccountId(
+			accountId,
+		)) {
+			if (marker.messageId === "msg-queued") {
+				await world.client.flagPush.markWoken(marker);
+			}
+			if (marker.messageId === "msg-processing") {
+				await world.client.flagPush.markTried(marker);
+			}
 		}
 
-		await syncMailboxes(discoveryEvent(world.account.accountId), world.ctx());
+		await syncMailboxes(discoveryEvent(accountId), world.ctx());
+		await syncMailboxes(discoveryEvent(accountId), world.ctx());
 
 		assert.deepEqual(rearmed(world).sort(), ["msg-pending", "msg-processing"]);
 	});
