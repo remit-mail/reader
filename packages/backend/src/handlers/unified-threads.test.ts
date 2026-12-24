@@ -644,13 +644,43 @@ describe("executeUnifiedThreadListing", () => {
 			return calls.flatMap(({ mailboxIds }) => [...(mailboxIds ?? [])]);
 		};
 
-		assert.deepEqual(await read({ mailboxId: "m2-trash" }), ["m2-trash"]);
-		assert.deepEqual(await read({ mailboxId: "m-archive" }), ["m-archive"]);
+		assert.deepEqual(await read({ wholeFolderId: "m2-trash" }), ["m2-trash"]);
+		assert.deepEqual(await read({ wholeFolderId: "m-archive" }), ["m-archive"]);
 		assert.deepEqual(
-			await read({ mailboxId: "m2-trash", accountId: "a1" }),
+			await read({ wholeFolderId: "m2-trash", accountId: "a1" }),
 			[],
 		);
-		assert.deepEqual(await read({ mailboxId: "m-unknown" }), []);
+		assert.deepEqual(await read({ wholeFolderId: "m-unknown" }), []);
+	});
+
+	// The app adds up this count over every Spam folder there is, and shows it as
+	// the part of the search that is in Spam.
+	test("a folder that the search leaves out counts as nothing", async () => {
+		const calls: Call[] = [];
+		const client = {
+			...buildListingClient(calls, 7),
+			mailbox: {
+				listAllByAccount: async (accountId: string) => [
+					mailbox(`${accountId}-junk`, accountId, "Junk", ["Junk"]),
+				],
+			},
+			accountSetting: {
+				listByAccountConfig: async () => [mutedSetting("AccountMuted", "a1")],
+			},
+		} as unknown as UnifiedThreadClient;
+		const counted = async (scope: Partial<UnifiedThreadParams>) => {
+			const { count } = await executeUnifiedThreadListing(
+				client,
+				CONFIG_ID,
+				params({ searchText: "x", count: true, results: false, ...scope }),
+			);
+			return count;
+		};
+
+		assert.equal(await counted({ mailboxId: "a2-junk" }), 7);
+		assert.equal(await counted({ mailboxId: "a1-junk" }), 0);
+		assert.equal(await counted({ mailboxId: "a2-junk", starred: true }), 0);
+		assert.equal(calls.length, 1);
 	});
 
 	test("says when a count with text stopped before the end", async () => {

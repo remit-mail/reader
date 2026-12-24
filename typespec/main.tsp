@@ -1585,7 +1585,7 @@ namespace RemitApi {
       
       Account scope: `accountId` narrows every mode to the mailboxes of one account. The scope is built from the account's own mailboxes, so the listing, the count and the search all answer over the same set. Without it the listing is the cross-account aggregate.
       
-      Folder scope: `mailboxId` reads that one folder and no other, whichever it is: also Trash, Junk, a muted one, or one of a muted account. The other filters still apply, and `accountId` is a further AND — a folder of another account matches nothing. It is how a caller asks what one folder holds of a cross-account search, counted in the same conversations the unscoped listing renders.
+      Folder scope: `mailboxId` narrows the same scope to one folder, and composes with `accountId` as a further AND — a folder of another account leaves the scope empty and matches nothing. It is how a caller asks what one folder holds of a cross-account search, counted in the same conversations the unscoped listing renders. A folder the scope already excludes — Trash, a muted one, one of a muted account — stays excluded. `wholeFolderId` replaces the scope instead: it reads that one folder, whichever it is.
       
       Muted senders: `muted=false` excludes rows whose From address is muted, `muted=true` returns only those, and omitting it filters nothing. Muting is a property of the address rather than a column on the row, so this is the one predicate that reaches outside the ThreadMessage table; it applies to the listing and the `count` alike, which is what lets a caller that hides muted mail state a number that is the size of what it renders.
       
@@ -1628,13 +1628,17 @@ namespace RemitApi {
       @query(#{ explode: true })
       accountId?: UUID,
 
-      @doc("Only mail in this folder, whichever it is, also Trash or a muted one.")
+      @doc("Only what the listing finds in this folder. A folder that the listing doesn't reach has none, such as Trash or a muted one. `wholeFolderId` lists those too.")
       @query(#{ explode: true })
       mailboxId?: UUID,
 
       @doc("Look in every folder except Trash and muted ones, as with `query`, and not only in the inbox.")
       @query(#{ explode: true })
       everywhere?: boolean,
+
+      @doc("List this one folder by itself, whichever it is, also Trash, Junk or a muted one. The filters still apply.")
+      @query(#{ explode: true })
+      wholeFolderId?: UUID,
 
       @doc("Only mail with this label, in any folder except Trash: the mail in the label's own folders, and the mail that the label was put on. An unknown label has none.")
       @query(#{ explode: true })
