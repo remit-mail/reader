@@ -26,13 +26,12 @@ import { LongList, type PieceStore, type ZipFile, zipOf } from "../zip.js";
 
 const THIRTY_DAYS_MILLIS = 30 * 24 * 60 * 60 * 1000;
 
-/** As many texts as a sync asks for in one job. */
-const TEXTS_PER_JOB = 200;
-
 export interface ProcessAccountExportDeps {
 	services: CascadeServices;
 	storageService: StorageService;
 	bodyQueue: Pick<QueueProducer<SyncMessageBodyEvent>, "send">;
+	/** As many texts as a sync asks for in one job. */
+	bodyBatchSize: number;
 }
 
 interface CopyTally {
@@ -90,14 +89,17 @@ const unsavedMailsIn = async (
  */
 const askForTexts = async (
 	mails: readonly AccountMail[],
-	bodyQueue: ProcessAccountExportDeps["bodyQueue"],
+	{
+		bodyQueue,
+		bodyBatchSize,
+	}: Pick<ProcessAccountExportDeps, "bodyQueue" | "bodyBatchSize">,
 ): Promise<void> => {
 	const jobs = Map.groupBy(mails, ({ mailboxId, bodyStorageKey }) =>
 		JSON.stringify([mailboxId, bodyStorageKey !== undefined]),
 	);
 	for (const inFolder of jobs.values()) {
 		const [{ accountId, mailboxId, bodyStorageKey }] = inFolder;
-		for (let from = 0; from < inFolder.length; from += TEXTS_PER_JOB) {
+		for (let from = 0; from < inFolder.length; from += bodyBatchSize) {
 			await bodyQueue.send({
 				body: {
 					type: "SYNC_MESSAGE_BODY",
@@ -106,7 +108,7 @@ const askForTexts = async (
 					accountId,
 					mailboxId,
 					messageIds: inFolder
-						.slice(from, from + TEXTS_PER_JOB)
+						.slice(from, from + bodyBatchSize)
 						.map(({ messageId }) => messageId),
 					force: bodyStorageKey !== undefined,
 				},
@@ -124,8 +126,9 @@ async function* filesOfCopy(
 	askedAt: number,
 	tally: CopyTally,
 	missing: LongList,
-	{ services, storageService, bodyQueue }: ProcessAccountExportDeps,
+	deps: ProcessAccountExportDeps,
 ): AsyncGenerator<ZipFile> {
+	const { services, storageService } = deps;
 	const accounts =
 		await services.accountService.listAllByAccountConfig(accountConfigId);
 	const emailOf = new Map(
@@ -184,7 +187,7 @@ async function* filesOfCopy(
 		}
 		await askForTexts(
 			withoutText.filter(({ accountId }) => syncsMail.has(accountId)),
-			bodyQueue,
+			deps,
 		);
 	}
 

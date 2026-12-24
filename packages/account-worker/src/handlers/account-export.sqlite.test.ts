@@ -253,6 +253,7 @@ describe("processAccountExport over SQLite repositories and filesystem storage",
 			services: cascadeServicesOf(repositories),
 			storageService: tracked.storage,
 			bodyQueue,
+			bodyBatchSize: 1,
 		});
 
 		const request = await repositories.accountExportRequest.get(
@@ -323,6 +324,7 @@ describe("processAccountExport over SQLite repositories and filesystem storage",
 			services: cascadeServicesOf(repositories),
 			storageService: tracked.storage,
 			bodyQueue,
+			bodyBatchSize: 1,
 		});
 
 		const request = await repositories.accountExportRequest.get(
@@ -354,7 +356,7 @@ describe("processAccountExport over SQLite repositories and filesystem storage",
 		assert.equal((await requestOf(event)).missingMailCount, 0);
 		assert.match(
 			(await filesOf(event)).get("about-this-copy.txt") ?? "",
-			/Mails in this copy: 3\nMails that are missing: 0\n\nIt has all mail that Remit had at that moment\.\nMail that came in later can be missing without being counted\.\n$/,
+			/Mails in this copy: 3\nMails that are missing: 0\n\nIt has all mail that Remit had at that moment\.\nMail that Remit hadn't read from your mail server by then can be missing\nwithout being counted\. So can mail that came in later\.\n$/,
 		);
 	});
 
@@ -457,7 +459,8 @@ describe("processAccountExport over SQLite repositories and filesystem storage",
 			"from there again, so ask for a new copy later. If a mail is still missing",
 			"then, save it from your mail server yourself.",
 			"It has all other mail that Remit had at that moment.",
-			"Mail that came in later can be missing without being counted.",
+			"Mail that Remit hadn't read from your mail server by then can be missing",
+			"without being counted. So can mail that came in later.",
 			"",
 			"u@example.com | INBOX | 2023-11-14 22:13 UTC | anna@example.com | Notes of Monday",
 			"u@example.com | INBOX | a mail that Remit was just adding",
@@ -547,7 +550,8 @@ describe("processAccountExport over SQLite repositories and filesystem storage",
 			asked.map(({ eventId: _, timestamp: __, ...job }) => job),
 			[
 				{ force: true, uids: [1] },
-				{ force: false, uids: [2, 3] },
+				{ force: false, uids: [2] },
+				{ force: false, uids: [3] },
 			].map(({ force, uids }) => ({
 				type: "SYNC_MESSAGE_BODY",
 				accountId,
@@ -595,6 +599,7 @@ describe("processAccountExport over SQLite repositories and filesystem storage",
 			services: deps.services ?? cascadeServicesOf(repositories),
 			storageService: tracked.storage,
 			bodyQueue,
+			bodyBatchSize: 1,
 		}).then(
 			() => assert.fail("the copy did not fail"),
 			(reason) => reason,
@@ -681,6 +686,7 @@ describe("processAccountExport over SQLite repositories and filesystem storage",
 			services: cascadeServicesOf(repositories),
 			storageService,
 			bodyQueue,
+			bodyBatchSize: 1,
 		});
 
 	const requestOf = (event: AccountExportEvent) =>

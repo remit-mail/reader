@@ -83,6 +83,7 @@ export const aboutCopy = (
 					"then, save it from your mail server yourself.",
 					"It has all other mail that Remit had at that moment.",
 				]),
-		"Mail that came in later can be missing without being counted.",
+		"Mail that Remit hadn't read from your mail server by then can be missing",
+		"without being counted. So can mail that came in later.",
 		"",
 	].join("\n") + (missing === 0 ? "" : "\n");

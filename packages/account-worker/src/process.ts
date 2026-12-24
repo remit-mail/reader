@@ -63,6 +63,8 @@ export type AccountPurgeEvent =
 
 export interface AccountExportContext {
 	client: RemitClient;
+	/** The same number as `ImapWorkerConfig.bodyBatchSize`. */
+	bodyBatchSize: number;
 }
 
 export interface AccountPurgeContext {
@@ -111,6 +113,7 @@ export const processAccountExportEvent = (
 		services: cascadeServicesOf(ctx.client),
 		storageService: ctx.client.storage,
 		bodyQueue: ctx.client.queues.body,
+		bodyBatchSize: ctx.bodyBatchSize,
 	});
 
 export const processAccountPurgeEvent = (
