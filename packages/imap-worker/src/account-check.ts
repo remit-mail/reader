@@ -1,4 +1,5 @@
-import type { AccountItem } from "@remit/data-ports";
+import type { AccountItem, IAccountRepository } from "@remit/data-ports";
+import { AccountRemovedError } from "@remit/data-ports/errors";
 import { AccountService } from "@remit/domain-enums";
 import type { Logger } from "@remit/logger";
 
@@ -66,6 +67,24 @@ export const isAccountDeleted = (
 	}
 	return false;
 };
+
+/**
+ * Reads the account again and throws once the person has removed it. A running
+ * sync calls it right before it stores. A row that is gone was cleaned up. One
+ * with another `createdAt` was imported again since: it has the same id, but the
+ * sync is not of that mailbox.
+ */
+export const stopWhenRemoved =
+	(accounts: IAccountRepository, started: AccountItem) =>
+	async (): Promise<void> => {
+		const [current] = await accounts.get([started.accountId]);
+		if (
+			current?.createdAt !== started.createdAt ||
+			current.deletedAt !== undefined
+		) {
+			throw new AccountRemovedError(started.accountId);
+		}
+	};
 
 /**
  * Check if an account requires re-authentication (e.g. OAuth token revoked).

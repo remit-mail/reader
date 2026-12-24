@@ -285,7 +285,7 @@ export const undefinedZoneOf = (component: ICAL.Component): string => {
 };
 
 /** What the clock of a zone shows at a moment, as a time without a zone. */
-const onClockOf = (zone: string, instantMs: number): ICAL.Time =>
+export const onClockOf = (zone: string, instantMs: number): ICAL.Time =>
 	ICAL.Time.fromData({ ...civilInZone(instantMs, zone), isDate: false });
 
 /**
@@ -302,6 +302,49 @@ export const putUntilOnClock = (rule: ICAL.Recur, zone: string): void => {
 export const tzidOf = (property: ICAL.Property | null): string => {
 	const tzid = property?.getParameter("tzid");
 	return typeof tzid === "string" ? tzid : "";
+};
+
+/** What a series counts its hours on. */
+export interface SeriesClock {
+	start: ICAL.Time;
+	tzid: string;
+}
+
+/** What the clock of a series shows at a time. A date without a time stays one. */
+export const seriesWallTime = (
+	time: ICAL.Time,
+	tzid: string,
+	series: SeriesClock,
+	collectionTimezone: string,
+): ICAL.Time => {
+	const { zone } = series.start;
+	if (time.isDate || (time.zone === zone && tzid === series.tzid)) {
+		return time.clone();
+	}
+	const { instantMs } = resolveTime(time, tzid, collectionTimezone);
+	if (zone !== ICAL.Timezone.localTimezone) {
+		return ICAL.Time.fromJSDate(new Date(instantMs), true).convertToZone(zone);
+	}
+	const clock = [series.tzid, collectionTimezone].find(isKnownZone) ?? "UTC";
+	return onClockOf(clock, instantMs);
+};
+
+/**
+ * The same moment on the clock of a series. In UTC when that clock can't say
+ * which moment is meant, as in the hour it shows twice.
+ */
+export const onSeriesClock = (
+	time: ICAL.Time,
+	tzid: string,
+	series: SeriesClock,
+	collectionTimezone: string,
+): ICAL.Time => {
+	const { instantMs } = resolveTime(time, tzid, collectionTimezone);
+	const shown = seriesWallTime(time, tzid, series, collectionTimezone);
+	return resolveTime(shown, series.tzid, collectionTimezone).instantMs ===
+		instantMs
+		? shown
+		: ICAL.Time.fromJSDate(new Date(instantMs), true);
 };
 
 /** The zone a component's DTSTART was written in. */

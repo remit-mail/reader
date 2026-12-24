@@ -3,7 +3,6 @@ import { describe, it } from "node:test";
 import type {
 	IMailboxRepository,
 	IMailboxSpecialUseRepository,
-	MailboxItem,
 } from "@remit/data-ports";
 import { deriveMessageId, deriveThreadId } from "@remit/data-ports/id";
 import {
@@ -20,7 +19,6 @@ import type { ImapMessage } from "@remit/mailbox-service/types";
 
 const ACCOUNT = "acct-1";
 const CONFIG = "cfg-1";
-const MAILBOX = { mailboxId: "mbx-1", fullPath: "INBOX" } as MailboxItem;
 const ROLES = {
 	junkMailboxId: null,
 	trashMailboxId: null,
@@ -69,6 +67,24 @@ const syncInOrder = async (
 		NODE_SQLITE_LIMITS,
 		messageObjectsInMemory(),
 	);
+	const folder = await repos.mailbox.create({
+		accountId: ACCOUNT,
+		namespacePrefix: "",
+		hierarchyDelimiter: "/",
+		fullPath: "INBOX",
+		uidValidity: 1,
+		uidNext: 1,
+		highestModseq: "0",
+		messageCount: 0,
+		unseenCount: 0,
+		deletedCount: 0,
+		totalSize: 0,
+		lastSyncUid: 0,
+		highWaterMarkUid: 0,
+		lastMessageSyncAt: 0,
+		statusRefused: false,
+	});
+	assert.equal(folder.outcome, "Created");
 	const service = new MessageSyncService(
 		{} as never,
 		{} as IMailboxRepository,
@@ -79,6 +95,7 @@ const syncInOrder = async (
 		repos.threadMessage,
 		new SyncWarningService(repos.syncWarning),
 		{} as never,
+		async () => {},
 	);
 	const save = (
 		service as unknown as {
@@ -88,7 +105,7 @@ const syncInOrder = async (
 	for (const [i, msg] of messages.entries()) {
 		const saved = await save(
 			{
-				mailbox: MAILBOX,
+				mailbox: folder.mailbox,
 				accountId: ACCOUNT,
 				accountConfigId: CONFIG,
 				roles: ROLES,

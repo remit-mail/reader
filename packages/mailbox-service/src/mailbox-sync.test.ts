@@ -63,7 +63,12 @@ const sweep = (connection: FakeImapConnection = imap.connection()) =>
 		store.mailbox,
 		store.mailboxSpecialUse,
 		silentLog,
-	).syncMailboxes({ accountId: account.accountId }, connection, new Set());
+	).syncMailboxes(
+		{ accountId: account.accountId },
+		connection,
+		new Set(),
+		async () => {},
+	);
 
 const rows = async () =>
 	(await store.mailbox.listAllByAccount(account.accountId)).sort((a, b) =>

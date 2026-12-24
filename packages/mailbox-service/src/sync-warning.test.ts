@@ -56,6 +56,7 @@ const syncHeaders = (
 		store.threadMessage,
 		new SyncWarningService(syncWarnings),
 		store.storage(),
+		async () => {},
 		silentLog,
 		store.flagPush,
 		store.messageFlag,
