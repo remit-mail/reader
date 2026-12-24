@@ -29,7 +29,7 @@ export interface ConfigImportRepositories {
 	};
 	account: Pick<
 		IAccountRepository,
-		"listAllByAccountConfig" | "create" | "update"
+		"listAllByAccountConfig" | "create" | "updateUnchanged"
 	>;
 	accountSetting: Pick<
 		IAccountSettingRepository,

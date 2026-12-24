@@ -4,7 +4,8 @@ use crate::api::client::{GetConfig, ListSidebar};
 use crate::api::http::Client;
 use crate::api::runtime::visible;
 use crate::api::types::{
-    AccountResponse, CanonicalMailboxRole, SidebarFolderRow, SidebarLabelRow, SidebarRow, Uuid,
+    AccountResponse, AccountService, CanonicalMailboxRole, SidebarFolderRow, SidebarLabelRow,
+    SidebarRow, Uuid,
 };
 use crate::{Failure, Session};
 
@@ -53,15 +54,22 @@ impl Names {
         only("account", wanted, &all, &named(&all, wanted, names), shown)
     }
 
-    /// The account with this name. Without a name there has to be only one.
+    /// The account with this name. Without a name there has to be only one that has mail.
     pub fn one_account(&self, wanted: Option<&String>) -> Result<&AccountResponse, Failure> {
-        match (wanted, self.accounts.as_slice()) {
-            (Some(wanted), _) => self.account(wanted),
-            (None, [account]) => Ok(account),
-            (None, all) => {
-                let all = all.iter().map(|account| visible(&account.email));
-                let all: Vec<_> = all.collect();
-                let text = format!("Say which account with --account: {}", all.join(", "));
+        if let Some(wanted) = wanted {
+            return self.account(wanted);
+        }
+        let has_mail = |own: &&AccountResponse| own.synced_services.contains(&AccountService::Mail);
+        let all: Vec<_> = self.accounts.iter().filter(has_mail).collect();
+        match all.as_slice() {
+            [one] => Ok(one),
+            [] => Err(Failure::wrong_use(
+                "You have no account that has mail.".to_owned(),
+            )),
+            all => {
+                let all = all.iter().map(|own| format!("\n  {}", visible(&own.email)));
+                let all: String = all.collect();
+                let text = format!("Say which account with --account:{all}");
                 Err(Failure::wrong_use(text))
             }
         }

@@ -1,12 +1,12 @@
 import type {
 	CreateMessageDraftInput,
-	OutboxMessageResponse,
+	MessageDraftResponse,
 } from "@remit/api-openapi-types";
 import type { EnvelopeAddressItem } from "@remit/data-ports";
 import { BadRequestError } from "@remit/data-ports/errors";
 import { costOf, memoryOf } from "@remit/data-ports/memory";
 import {
-	attachmentParts,
+	forwardedParts,
 	renderablePart,
 } from "@remit/data-ports/message-parts";
 import {
@@ -22,14 +22,24 @@ import {
 	replySubject,
 	replyThread,
 } from "@remit/data-ports/reply-envelope";
-import { AddressRole, MessageDraftKind } from "@remit/domain-enums";
-import { ownedMessages } from "@remit/mailbox-service";
+import {
+	AddressRole,
+	MessageDraftKind,
+	OutboxAttachmentRejectionReason,
+} from "@remit/domain-enums";
+import {
+	type OutboxAttachmentRejectionReasonValue,
+	ownedMessages,
+} from "@remit/mailbox-service";
 import type { ApiConfig } from "../config/api-config.js";
 import { loadSignatureForAccount } from "../handlers/account-signature.js";
+import { copyPartToDraft } from "./copied-attachment-operations.js";
 import type { RemitClient } from "./data-client.js";
-import { responseFilename } from "./message-attachment-operations.js";
 import { openMessageText } from "./message-body.js";
-import { createOutboxMessageFor } from "./outbox-operations.js";
+import {
+	createOutboxMessageFor,
+	updateOutboxMessageFor,
+} from "./outbox-operations.js";
 import { unwrap } from "./refusal.js";
 
 type DraftClient = RemitClient<"sync" | "messageManagement" | "body" | "smtp">;
@@ -66,22 +76,33 @@ const notIn = (listed: readonly string[]) => {
 /** Whom the draft goes to: the people answered, and whoever the caller adds. */
 const recipientsOf = (
 	envelope: ReturnType<typeof envelopeOf>,
-	{ kind, toAddresses: added = [] }: CreateMessageDraftInput,
+	{
+		kind,
+		toAddresses: added = [],
+		ccAddresses: copies = [],
+		bccAddresses: hidden = [],
+	}: CreateMessageDraftInput,
 	ownEmail: string,
-): { toAddresses: string[]; ccAddresses?: string[] } => {
-	if (kind === MessageDraftKind.Forward) return { toAddresses: added };
-	const answered = emails(replyRecipients(envelope));
+) => {
+	const isForward = kind === MessageDraftKind.Forward;
+	const answered = isForward ? [] : emails(replyRecipients(envelope));
 	const toAddresses = [...answered, ...added.filter(notIn(answered))];
-	if (kind === MessageDraftKind.Reply) return { toAddresses };
+	const others =
+		kind === MessageDraftKind.ReplyAll
+			? emails(replyAllCopies(envelope, ownEmail)).filter(notIn(toAddresses))
+			: [];
+	const ccAddresses = [
+		...others,
+		...copies.filter(notIn([...toAddresses, ...others])),
+	];
 	return {
 		toAddresses,
-		ccAddresses: emails(replyAllCopies(envelope, ownEmail)).filter(
-			notIn(toAddresses),
-		),
+		ccAddresses,
+		bccAddresses: hidden.filter(notIn([...toAddresses, ...ccAddresses])),
 	};
 };
 
-const bodiesOf = (above: QuotedBlock, quoted: QuotedBlock | undefined) => ({
+const bodiesOf = (above: QuotedBlock, quoted?: QuotedBlock) => ({
 	textBody: quoted ? textAboveQuote(above.text, quoted.text) : above.text,
 	htmlBody: `${above.html}${quoted?.html ?? ""}`,
 });
@@ -95,18 +116,35 @@ const DRAFT_COST = { any: 7, line: 10, tab: 10, escaped: 12, control: 28 };
 /** A character of the original, which stays in memory beside the draft. */
 const ORIGINAL_COST = 2;
 
-/** What a forward does not take along, by the name the reader sees. */
-const attachmentNames = ({ bodyPart }: Description): string[] =>
-	attachmentParts(bodyPart).map(
-		(part) =>
-			responseFilename(part) ??
-			`${part.mediaType}/${part.mediaSubtype}`.toLowerCase(),
-	);
+/**
+ * What is wrong with the file itself, or with the room on the draft. Any other
+ * reason says that the copying went wrong, and then the forward is not complete.
+ */
+const CANNOT_COME_ALONG: ReadonlySet<OutboxAttachmentRejectionReasonValue> =
+	new Set([
+		OutboxAttachmentRejectionReason.EmptyFile,
+		OutboxAttachmentRejectionReason.FileTooLarge,
+		OutboxAttachmentRejectionReason.MessageTooLarge,
+		OutboxAttachmentRejectionReason.TooManyAttachments,
+	]);
 
-export interface MessageDraft {
-	draft: OutboxMessageResponse;
-	attachmentsLeftBehind: string[];
-}
+/** The start of a picture's address, where HTML or CSS has an address. */
+const WRITTEN_PICTURE = /[="'(]\s*data:image\//i;
+
+/**
+ * The stored text shows a picture that has a part of its own in the same way,
+ * so one without a part is seen only when the mail has no picture part.
+ */
+const picturesLeftBehind = (
+	text: string,
+	files: Description["bodyPart"],
+): string[] =>
+	WRITTEN_PICTURE.test(text) &&
+	!files.some(({ mediaType }) => mediaType.toUpperCase() === "IMAGE")
+		? [
+				"There is a picture in the text that is not a file of its own, so it could not come along.",
+			]
+		: [];
 
 export const createMessageDraftFor = async (
 	client: DraftClient,
@@ -114,16 +152,17 @@ export const createMessageDraftFor = async (
 	accountConfigId: string,
 	messageId: string,
 	input: CreateMessageDraftInput,
-): Promise<MessageDraft> => {
+): Promise<MessageDraftResponse> => {
 	const accountId = unwrap(
 		await ownedMessages(client, [messageId], accountConfigId, "read"),
 	);
 	const sendFrom = input.accountId ?? accountId;
-	const [{ description, read }, receivedBy, signature] = await Promise.all([
-		openMessageText(client, accountConfigId, accountId, messageId),
-		client.account.get(accountId),
-		loadSignatureForAccount(client.accountSetting, accountConfigId, sendFrom),
-	]);
+	const [{ description, read, readFile }, receivedBy, signature] =
+		await Promise.all([
+			openMessageText(client, accountConfigId, accountId, messageId),
+			client.account.get(accountId),
+			loadSignatureForAccount(client.accountSetting, accountConfigId, sendFrom),
+		]);
 	const envelope = envelopeOf(description);
 	const recipients = recipientsOf(envelope, input, receivedBy.email);
 	if (recipients.toAddresses.length === 0) {
@@ -134,24 +173,27 @@ export const createMessageDraftFor = async (
 
 	const isForward = input.kind === MessageDraftKind.Forward;
 	const part = renderablePart(description.bodyPart);
-	if (isForward && !part) {
+	const files = isForward ? forwardedParts(description.bodyPart) : [];
+	if (isForward && !part && files.length === 0) {
 		throw new BadRequestError(
-			"This message holds attachments only, and a forward leaves attachments behind, so nothing of it would arrive.",
+			"This message has no text and no files, so nothing of it would arrive.",
 		);
 	}
-	const text = part ? await read(part, config.textMemoryBytes) : "";
-	const quoted =
-		part &&
-		buildQuotedBlock(
-			isForward ? "forward" : "reply",
-			envelope,
-			{
-				kind: part.mediaSubtype.toUpperCase() === "HTML" ? "html" : "text",
-				content: text,
-			},
-			QUOTED_DATE,
-			config.textMemoryBytes,
-		);
+	// A forward without text still needs the message to be stored, for its files.
+	const isQuoted = isForward || part !== undefined;
+	const text = isQuoted ? await read(part, config.textMemoryBytes) : "";
+	const quoted = isQuoted
+		? buildQuotedBlock(
+				isForward ? "forward" : "reply",
+				envelope,
+				{
+					kind: part?.mediaSubtype.toUpperCase() === "HTML" ? "html" : "text",
+					content: text,
+				},
+				QUOTED_DATE,
+				config.textMemoryBytes,
+			)
+		: undefined;
 	if (quoted) {
 		memoryOf(config.textMemoryBytes)(
 			text.length * ORIGINAL_COST +
@@ -160,22 +202,58 @@ export const createMessageDraftFor = async (
 		);
 	}
 
-	const draft = await createOutboxMessageFor(client, config, accountConfigId, {
-		accountId: sendFrom,
-		...recipients,
-		...bodiesOf(
-			writtenAboveSignature(input.textBody ?? "", signature.plainText ?? ""),
-			quoted,
-		),
-		...(isForward
-			? { subject: forwardSubject(envelope.subject) }
-			: {
-					subject: replySubject(envelope.subject),
-					...replyThread(envelope.messageIdValue, description.messageReference),
-				}),
-	});
-	return {
-		draft,
-		attachmentsLeftBehind: isForward ? attachmentNames(description) : [],
-	};
+	const above = writtenAboveSignature(
+		input.textBody ?? "",
+		signature.plainText ?? "",
+	);
+	if (!isForward) {
+		return createOutboxMessageFor(client, config, accountConfigId, {
+			accountId: sendFrom,
+			...recipients,
+			...bodiesOf(above, quoted),
+			subject: replySubject(envelope.subject),
+			...replyThread(envelope.messageIdValue, description.messageReference),
+		});
+	}
+
+	// The quote goes in last. Until then nobody can send the draft, so a forward
+	// that stops halfway never goes out without a file.
+	const { outboxMessageId } = await createOutboxMessageFor(
+		client,
+		config,
+		accountConfigId,
+		{
+			accountId: sendFrom,
+			...recipients,
+			...bodiesOf(above),
+			subject: forwardSubject(envelope.subject),
+			missingOriginalId: messageId,
+		},
+	);
+	const attachmentsLeftBehind = picturesLeftBehind(text, files);
+	// One at a time, so only one file is in memory.
+	for (const file of files) {
+		const copied = await copyPartToDraft(
+			client,
+			{ accountConfigId, outboxMessageId },
+			file,
+			readFile,
+		);
+		if (copied.outcome === "Completed") continue;
+		const { reason, message } = copied.rejection;
+		if (!CANNOT_COME_ALONG.has(reason)) {
+			throw new Error(
+				`Part ${file.partPath} of message ${messageId} was not copied to draft ${outboxMessageId}: ${reason}`,
+			);
+		}
+		attachmentsLeftBehind.push(message);
+	}
+	const draft = await updateOutboxMessageFor(
+		client,
+		config,
+		accountConfigId,
+		outboxMessageId,
+		{ ...bodiesOf(above, quoted), missingOriginalId: null },
+	);
+	return { ...draft, attachmentsLeftBehind };
 };

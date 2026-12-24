@@ -62,9 +62,10 @@ model RequestValidationDetail {
   in `details.maxMegabytes`. The outbox answers `mail_sync_off` to a
   send from an account whose `syncedServices` leave out `Mail`, with the
   account in `details.accountId`, and `forward_original_missing` to a send of a
-  forward that has nothing of its original in it, with the id of the original in
+  forward that does not have its whole original in it, with the id of the original in
   `details.messageId`. An account update answers `account_password_required` to
-  another mail server without its password.
+  another mail server without its password, and to another login for sending, or
+  none any more, when that needs one.
   
   A connected calendar answers `read_only_calendar`, `scope_not_supported`,
   `connected_calendar` and `answer_in_connected_calendar`, and a sign-in

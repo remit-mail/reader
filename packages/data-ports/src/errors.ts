@@ -56,6 +56,12 @@ export class ConflictError extends HTTPError {
 	public override statusCode = 409;
 }
 
+/** Somebody else changed the resource since the caller read it. */
+export class PreconditionFailedError extends HTTPError {
+	override name = "PreconditionFailedError";
+	public override statusCode = 412;
+}
+
 /**
  * A destructive action refused because the role it needs is unresolved. The
  * client reads `code` and words its prompt from `details` — never from the
@@ -81,8 +87,9 @@ export class FolderRoleUnresolvedError extends ConflictError {
 }
 
 /**
- * Another mail server was saved without the password for it. Its own code, so
- * that the app can ask for the password where the person is.
+ * Another mail server or another login for sending was saved, or the separate
+ * login removed, without the password for it. Its own code, so that the app can ask for the
+ * password where the person is.
  */
 export class AccountPasswordRequiredError extends BadRequestError {
 	override name = "AccountPasswordRequiredError";
@@ -296,7 +303,7 @@ export class ForwardOriginalMissingError extends BadRequestError {
 
 	constructor(messageId: string) {
 		super(
-			"Nothing of the forwarded mail is in this draft, so it was not sent.",
+			"The forwarded mail is not completely in this draft, so it was not sent.",
 		);
 		this.publicApiError = {
 			code: "forward_original_missing",

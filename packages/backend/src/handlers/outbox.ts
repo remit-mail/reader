@@ -19,11 +19,25 @@ import type {
 	OutboxDetailOperationIds,
 	OutboxOperationIds,
 } from "../types.js";
+import { readIfMatch } from "./calendar-event.js";
 import {
 	completeOutboxAttachment,
+	copyOutboxAttachment,
 	mintOutboxAttachment,
 	renewOutboxAttachment,
 } from "./outbox-attachment.js";
+
+const mayHaveArrivedOf = (context: Context): "Send" | "Refuse" =>
+	(context.request.query as { mayHaveArrived?: boolean }).mayHaveArrived ===
+	false
+		? "Refuse"
+		: "Send";
+
+/** The `updatedAt` of the draft the caller read. No version, or `*`, asks nothing. */
+const readUpdatedAtOf = (context: Context): number | undefined => {
+	const version = readIfMatch(context)?.replace(/^W\/|"/g, "");
+	return version && version !== "*" ? Number(version) : undefined;
+};
 
 export const OutboxOperations = {
 	OutboxOperations_createOutboxMessage: async (
@@ -75,6 +89,8 @@ export const OutboxDetailOperations = {
 			ctx.identity.accountConfigId,
 			(context.request.params as { outboxMessageId: string }).outboxMessageId,
 			context.request.requestBody as UpdateOutboxMessageInput,
+			mayHaveArrivedOf(context),
+			readUpdatedAtOf(context),
 		),
 
 	OutboxDetailOperations_deleteOutboxMessage: async (
@@ -98,11 +114,12 @@ export const OutboxDetailOperations = {
 			ctx.config,
 			ctx.identity.accountConfigId,
 			(context.request.params as { outboxMessageId: string }).outboxMessageId,
-			"Send",
+			mayHaveArrivedOf(context),
 			(context.request.query as { withoutOriginal?: boolean }).withoutOriginal,
 		),
 
 	OutboxDetailOperations_mintOutboxAttachment: mintOutboxAttachment,
+	OutboxDetailOperations_copyOutboxAttachment: copyOutboxAttachment,
 } satisfies Record<
 	OutboxDetailOperationIds,
 	OperationHandler<OutboxDetailOperationIds, QueueName>

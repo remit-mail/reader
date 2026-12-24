@@ -145,6 +145,41 @@ describe("the permissions of the token door", () => {
 			assert.equal((await call("POST", "/messages/delete", body)).status, 200);
 	});
 
+	it("lets no mail that may have arrived go again, unless the token says so", async () => {
+		const asked: string[] = [];
+		const door = createApiDoor({
+			origin: ORIGIN,
+			verifier: {
+				verify: async () => ({
+					ok: true,
+					principal: { userId: "u", scopes: MCP_SCOPES },
+				}),
+			},
+			serveApi: async (request) => {
+				asked.push(new URL(request.url).search);
+				return Response.json({});
+			},
+		});
+		for (const [method, path] of [
+			["POST", "/outbox/x/send"],
+			["PATCH", "/outbox/x"],
+			["POST", "/outbox/x/send?mayHaveArrived=true"],
+			["GET", "/outbox/x"],
+		])
+			await door(
+				new Request(`${ORIGIN}/mcp/api${path}`, {
+					method,
+					headers: { authorization: "Bearer t" },
+				}),
+			);
+		assert.deepEqual(asked, [
+			"?mayHaveArrived=false",
+			"?mayHaveArrived=false",
+			"?mayHaveArrived=true",
+			"",
+		]);
+	});
+
 	it("makes a mail or an event without mailing anybody", async () => {
 		const { call, served } = doorFor(MCP_SCOPES);
 		for (const [path, field] of [

@@ -100,6 +100,16 @@ model MintOutboxAttachmentInput {
   sizeBytes: int64;
 }
 
+@doc("A file of a received mail to put on a draft")
+model CopyOutboxAttachmentInput {
+  @doc("The mail that has the file")
+  messageId: UUID;
+
+  @doc("The part of that mail, as its description gives it")
+  @minLength(1)
+  partPath: string;
+}
+
 @doc("A file supplied inline to an MCP attachment tool")
 model InlineOutboxAttachmentInput {
   @doc("Filename as the sender picked it. Sanitized server-side.")
