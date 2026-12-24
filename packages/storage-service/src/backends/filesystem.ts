@@ -98,7 +98,6 @@ export const createFilesystemStorageService = (
 	};
 
 	const partialRoot = join(basePath, PARTIAL_DIRECTORY);
-	let hasRemovedAbandoned = false;
 
 	/** Takes what a stop in the middle of a write left behind. */
 	const removeAbandoned = async (): Promise<void> => {
@@ -120,10 +119,7 @@ export const createFilesystemStorageService = (
 	 */
 	const writeWhole = async (fullPath: string, body: Buffer): Promise<void> => {
 		await mkdir(partialRoot, { recursive: true });
-		if (!hasRemovedAbandoned) {
-			await removeAbandoned();
-			hasRemovedAbandoned = true;
-		}
+		await removeAbandoned();
 		const partial = join(partialRoot, randomUUID());
 		try {
 			await writeFile(partial, body);
