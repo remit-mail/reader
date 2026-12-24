@@ -1,5 +1,6 @@
 //! The remit command line. What it asks the server comes from the contract. Written here are
-//! signing in and out, finding, reading and moving mail, and saving a copy of all of it.
+//! signing in and out, finding, reading and moving mail, saving a copy of all of it, and the
+//! question before something is erased.
 
 #[path = "../../../build/rust-client/mod.rs"]
 mod api;

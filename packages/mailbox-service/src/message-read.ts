@@ -9,7 +9,7 @@ import {
 	buildBodyPartKey,
 	isStorageNotFoundError,
 	MATERIALIZED_SENTINEL_PART_PATH,
-	MATERIALIZED_SENTINEL_V3_PART_PATH,
+	MATERIALIZED_SENTINEL_V4_PART_PATH,
 	type StorageService,
 } from "@remit/storage-service";
 import { isMessageBodySyncBroken } from "./body-sync-terminal.js";
@@ -57,7 +57,7 @@ const dropSentinels = (
 	messageId: string,
 ): Promise<void> =>
 	storage.deleteKeys(
-		[MATERIALIZED_SENTINEL_PART_PATH, MATERIALIZED_SENTINEL_V3_PART_PATH].map(
+		[MATERIALIZED_SENTINEL_PART_PATH, MATERIALIZED_SENTINEL_V4_PART_PATH].map(
 			(sentinel) =>
 				buildBodyPartKey(accountConfigId, accountId, messageId, sentinel),
 		),

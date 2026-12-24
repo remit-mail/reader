@@ -13,7 +13,7 @@ import type {
 	IThreadMessageRepository,
 	MailboxLease,
 } from "@remit/data-ports";
-import { LostLeaseError } from "@remit/data-ports/errors";
+import { AccountRemovedError, LostLeaseError } from "@remit/data-ports/errors";
 import { SyncPhase } from "@remit/domain-enums";
 import type { Logger } from "@remit/logger";
 import { RefreshTokenError } from "@remit/mail-oauth-service";
@@ -31,6 +31,7 @@ import {
 	isAccountDeleted,
 	isMailSyncDisabled,
 	isUnsyncableHost,
+	stopWhenRemoved,
 } from "../account-check.js";
 import type { BorrowedConnection } from "../connection-pool.js";
 import type {
@@ -182,8 +183,10 @@ export const syncMessages = async (
 							log,
 						);
 					} catch (err) {
-						// Auth failures are handled by the wrapper — rethrow untouched.
+						// Auth failures are handled by the wrapper, and the stop of a
+						// removed account by the processor — rethrow untouched.
 						if (
+							err instanceof AccountRemovedError ||
 							err instanceof RefreshTokenError ||
 							(err instanceof MailConnectionError && err.kind === "auth")
 						) {
@@ -352,6 +355,7 @@ const syncMailboxMessages = async (
 			threadMessageService,
 			new SyncWarningService(syncWarningRepository),
 			storage,
+			stopWhenRemoved(accountService, account),
 			log,
 			flagPushMarkerService,
 			messageFlagService,
