@@ -7,6 +7,7 @@
 import assert from "node:assert/strict";
 import { after, before, describe, it, type TestContext } from "node:test";
 import { setTimeout } from "node:timers/promises";
+import { handlers } from "@remit/backend/handlers";
 import type { MailboxItem } from "@remit/data-ports";
 import {
 	ConnectionState,
@@ -559,6 +560,17 @@ describe("a flag change that waited", () => {
 		return listed;
 	};
 
+	/** The unread count of INBOX in the folder list, waiting changes included. */
+	const unreadInApp = async (a: Arranged) => {
+		const { accountConfigId, accountId } = a.w.account;
+		const { items } = (await handlers.MailboxOperations_listMailboxes(
+			{ request: { params: { accountId }, query: {} } } as never,
+			{ client: a.w.client, identity: { accountConfigId } } as never,
+		)) as { items: Array<{ mailboxId: string; unseenCount: number }> };
+		return items.find((item) => item.mailboxId === a.inbox.mailboxId)
+			?.unseenCount;
+	};
+
 	const flagsOnServer = (a: Arranged) =>
 		a.w.imap.flagsOf("INBOX", a.message.uid);
 
@@ -588,11 +600,12 @@ describe("a flag change that waited", () => {
 			assert.deepEqual(await flagsInApp(a), change.wanted);
 		});
 
-		it(`is dropped after the time limit, and the app shows what the server has: ${name}`, async (t) => {
+		it(`is dropped after the time limit, and the list, the flags and the unread count match the server: ${name}`, async (t) => {
 			const tick = clock(t);
 			for (const onServer of [change.before, change.wanted]) {
 				const { a, event } = await missed(change);
 				a.w.imap.store("INBOX", [a.message.uid], onServer);
+				await a.w.sync(a.inbox.mailboxId);
 
 				tick(LATE);
 				await pushFlag(a, event);
@@ -600,6 +613,7 @@ describe("a flag change that waited", () => {
 				assert.deepEqual(a.w.imap.commands("STORE"), []);
 				assert.deepEqual(flagsOnServer(a), onServer);
 				assert.deepEqual(await flagsInApp(a), onServer);
+				assert.equal(await unreadInApp(a), onServer.includes(SEEN) ? 0 : 1);
 			}
 		});
 	}
