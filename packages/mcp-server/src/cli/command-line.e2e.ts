@@ -457,14 +457,20 @@ kill -9 "$(ps -o ppid= -p $PPID | tr -d ' ')"
 	assert.equal(again.code, 1);
 	assert.match(again.stderr, /cannot be sent again/);
 
-	const typed = ["--to", "lee@example.com", "--text-body", "A new mail."];
-	cut = "request";
-	const unheard = await remit(["write", ...typed, "--yes"], { env });
-	assert.equal(unheard.code, 1);
-	cut = undefined;
-	const [, draft = ""] = /Sending draft (\w+)/.exec(unheard.stderr) ?? [];
-	const sent = await remit(["send", draft], { env });
-	assert.equal(sent.code, 0, sent.stderr);
+	// A script that runs the whole command again gets the same mail, whichever way was lost.
+	let draft = "";
+	for (const lost of ["request", "answer"] as const) {
+		const text = `The ${lost} got lost.`;
+		const write = ["write", "--to", "lee@example.com", "--text-body", text];
+		cut = lost;
+		const unheard = await remit([...write, "--yes"], { env });
+		assert.equal(unheard.code, 1);
+		[, draft = ""] = /Sending draft (\w+)/.exec(unheard.stderr) ?? [];
+		cut = undefined;
+		const repeated = await remit([...write, "--yes"], { env });
+		assert.equal(repeated.code, 0, repeated.stderr);
+		assert.match(repeated.stderr, new RegExp(`as draft ${draft}`));
+	}
 
 	// The worker takes one job after the other, so a second reply would be here by now.
 	await until(
@@ -474,7 +480,8 @@ kill -9 "$(ps -o ppid= -p $PPID | tr -d ' ')"
 	);
 	assert.equal((await remit(["send", id], { env })).code, 1);
 	const mails = smtp.received.join("").split("\r\n.\r\n").slice(0, -1);
-	assert.equal(mails.length, 2);
+	assert.equal(mails.length, 3);
 	assert.match(mails[0] ?? "", /Friday is fine\..*> On Friday\?/s);
-	assert.match(mails[1] ?? "", /A new mail\./);
+	assert.match(mails[1] ?? "", /The request got lost\./);
+	assert.match(mails[2] ?? "", /The answer got lost\./);
 });

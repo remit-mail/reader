@@ -7,7 +7,7 @@ use crate::api::runtime::visible;
 use crate::api::types::{OutboxMessageResponse, OutboxMessageStatus, Uuid};
 use crate::mail::{Reader, flag, is_terminal, lines, moment, print, print_json, subject};
 use crate::numbers::{ID_LENGTH, is_id};
-use crate::{Failure, store};
+use crate::{Failure, store, unsure};
 use clap::{Arg, ArgMatches, Command};
 use std::path::PathBuf;
 
@@ -86,23 +86,68 @@ async fn send_again(
     send(reader, &operation, is_json).await
 }
 
+/// Goes on with a mail whose send had no answer. When it went out, that is what was asked.
+pub async fn go_on(reader: &Reader<'_>, id: Uuid, is_json: bool) -> Result<(), Failure> {
+    eprintln!(
+        "You sent this mail before, as draft {id}, and its answer got lost. Going on with that one."
+    );
+    let operation = GetOutboxMessage {
+        outbox_message_id: id.clone(),
+    };
+    let (text, mail) = match reader.try_ask(&operation).await {
+        Err(Error::Refused { reply, .. }) if reply.status == 404 => {
+            unsure::forget(&id)?;
+            eprintln!(
+                "It isn't in the outbox any more: it was sent, or somebody deleted it. Look in Sent. \
+                 To send it once more, run the command again."
+            );
+            return Ok(());
+        }
+        found => found.map_err(|error| explain(reader, &id, error))?,
+    };
+    let is_on_its_way = matches!(
+        mail.status,
+        OutboxMessageStatus::Queued | OutboxMessageStatus::Sending | OutboxMessageStatus::Sent
+    );
+    if !is_on_its_way {
+        return send_again(reader, id, None, is_json).await;
+    }
+    unsure::forget(&id)?;
+    told(&text, &mail, is_json)
+}
+
 /// Sends a draft once. When the answer gets lost it says so, and leaves the rest to a person.
 pub async fn send(
     reader: &Reader<'_>,
     operation: &SendOutboxMessage,
     is_json: bool,
 ) -> Result<(), Failure> {
+    let id = &operation.outbox_message_id;
     let answer = reader.try_ask(operation).await;
-    let answer = answer.map_err(|error| explain(reader, &operation.outbox_message_id, error));
-    let (text, mail) = answer?;
+    if !matches!(&answer, Err(error) if is_doubtful(error)) {
+        unsure::forget(id)?;
+    }
+    let (text, mail) = answer.map_err(|error| explain(reader, id, error))?;
+    told(&text, &mail, is_json)
+}
+
+fn told(text: &str, mail: &OutboxMessageResponse, is_json: bool) -> Result<(), Failure> {
     if is_json {
-        return print_json(&text);
+        return print_json(text);
     }
     print(&format!(
         "On its way to {}: {}\n`remit outbox` shows it until it is in Sent, and says why when it fails.\n",
-        recipients(&mail),
+        recipients(mail),
         subject(mail.subject.as_deref()),
     ))
+}
+
+/// Whether the server can have done it all the same.
+pub fn is_doubtful<R>(error: &Error<R>) -> bool {
+    match error {
+        Error::Refused { reply, .. } => !(400..500).contains(&reply.status) || reply.status == 429,
+        _ => true,
+    }
 }
 
 /// The server's own sentence, and what a person can do about it.
@@ -116,8 +161,10 @@ fn explain<R: std::fmt::Debug>(reader: &Reader, id: &Uuid, error: Error<R>) -> F
         Error::Refused { reply, .. } if code(&reply.text) == "forward_original_missing" => {
             "Add --without-original to send it all the same.".to_owned()
         }
-        Error::Refused { reply, .. } if reply.status < 500 && reply.status != 429 => String::new(),
-        _ => format!("To be sure, run `remit send {id}`. That never sends it twice."),
+        error if is_doubtful(error) => {
+            format!("To be sure, run `remit send {id}`. That never sends it twice.")
+        }
+        _ => String::new(),
     };
     let mut failure = reader.session.explain(error);
     if !advice.is_empty() {
