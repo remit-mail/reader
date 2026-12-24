@@ -1,0 +1,119 @@
+import {
+	type IssuedToken,
+	type ListedProvider,
+	parseJwtClaims,
+	RefreshTokenError,
+	requestToken,
+	requireClient,
+	type SignInClient,
+	type SignInGrant,
+} from "@remit/mail-oauth-service";
+import { sameGoogleMailbox } from "./mailbox.js";
+import { givenScopes, googleScopes, googleServicesGranted } from "./scopes.js";
+import { classifyGoogleError } from "./token-error.js";
+
+const AUTHORIZATION_ENDPOINT = "https://accounts.google.com/o/oauth2/v2/auth";
+const TOKEN_ENDPOINT = "https://oauth2.googleapis.com/token";
+
+/** What a host puts in Google's place, to run against a stand-in. */
+export interface GoogleOverrides {
+	authorizationEndpoint?: string;
+	tokenEndpoint?: string;
+}
+
+export interface GoogleOptions {
+	client?: SignInClient;
+	overrides?: GoogleOverrides;
+}
+
+/**
+ * Who signed in. The ID token comes straight from Google, so its signature
+ * doesn't matter: https://developers.google.com/identity/openid-connect/openid-connect
+ */
+const personOf = ({
+	idToken = "",
+}: IssuedToken): Pick<SignInGrant, "providerAccountId" | "email"> => {
+	const claims = parseJwtClaims(idToken);
+	// An empty id would leave it to the address who somebody is, and an address
+	// can go to another person.
+	if (!claims?.sub) {
+		throw new RefreshTokenError({ kind: "transient", code: "no_account_id" });
+	}
+	const { sub, email, email_verified: isTheirs } = claims;
+	return {
+		providerAccountId: String(sub),
+		// It finds an account with an app password, so it has to be theirs.
+		email: isTheirs && email ? String(email) : "",
+	};
+};
+
+/** Google for a host's provider list. */
+export const googleProvider = ({
+	client,
+	overrides = {},
+}: GoogleOptions): ListedProvider => {
+	const issueToken = (grant: Record<string, string>): Promise<IssuedToken> => {
+		const { clientId, clientSecret } = requireClient(client);
+		return requestToken(
+			overrides.tokenEndpoint ?? TOKEN_ENDPOINT,
+			{ ...grant, client_id: clientId, client_secret: clientSecret },
+			classifyGoogleError,
+		);
+	};
+
+	return {
+		client,
+		provider: {
+			key: "google",
+			name: "Google",
+			outsideClassificationNeedsConsent: true,
+			signIn: {
+				authorizationUrl: ({ state, services, email }) => {
+					const { clientId, redirectUri } = requireClient(client);
+					const url = new URL(
+						overrides.authorizationEndpoint ?? AUTHORIZATION_ENDPOINT,
+					);
+					url.search = new URLSearchParams({
+						client_id: clientId,
+						response_type: "code",
+						scope: googleScopes(services).join(" "),
+						redirect_uri: redirectUri,
+						state,
+						// Without both, a second sign-in brings no refresh token.
+						access_type: "offline",
+						prompt: "consent",
+						...(email && { login_hint: email }),
+					}).toString();
+					return url.href;
+				},
+				// One token covers every service, so what was asked for doesn't matter
+				// here or in a refresh. The scopes say what the person gave.
+				redeem: async (code) => {
+					const issued = await issueToken({
+						grant_type: "authorization_code",
+						code,
+						redirect_uri: requireClient(client).redirectUri,
+					});
+					return {
+						...personOf(issued),
+						refreshToken: issued.refreshToken,
+						grantedScopes: givenScopes(issued.scope),
+					};
+				},
+				servicesGranted: googleServicesGranted,
+				refresh: async (refreshToken) => {
+					const {
+						scope,
+						idToken: _idToken,
+						...token
+					} = await issueToken({
+						grant_type: "refresh_token",
+						refresh_token: refreshToken,
+					});
+					return { ...token, grantedScopes: givenScopes(scope) };
+				},
+				sameMailbox: sameGoogleMailbox,
+			},
+		},
+	};
+};
