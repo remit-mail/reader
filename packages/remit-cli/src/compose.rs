@@ -407,7 +407,12 @@ pub async fn attach(
     let operation = GetOutboxMessage {
         outbox_message_id: id.clone(),
     };
-    reader.ask(&operation).await
+    reader.ask(&operation).await.map_err(|mut failure| {
+        failure.text += &format!(
+            "\nNothing was sent. The mail is kept as draft {id}. To send it: remit send {id}"
+        );
+        failure
+    })
 }
 
 fn size(path: &Path) -> Result<i64, String> {
