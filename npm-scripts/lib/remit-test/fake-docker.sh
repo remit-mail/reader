@@ -26,6 +26,14 @@
 #   restarts=N                RestartCount from the second inspect onwards
 #   services=...              services with a container, space separated
 #   data_probe=ok|fail        whether the sqlite volume can be read at all
+#   unlabelled_volumes=...    volumes something other than compose created, which
+#                             `down -v` skips with exit 0, as Compose 5.7 does
+#   held_volumes=...          volumes a container still uses: `down -v` skips
+#                             them with exit 0 and `volume rm` refuses them
+#   foreign_volumes=...       volumes labelled with another compose project
+#   network_left=...          a network `down` left, which it does with exit 0
+#   down_exit=N               exit code of the compose down
+#   volume_ls=ok|fail         whether `volume ls` answers
 #   all_services=...          overrides what `compose config --services` lists;
 #                             unset, it is read from the compose file the -f
 #                             argument names, the way compose reads it
@@ -466,11 +474,14 @@ compose_cmd() {
 		case " $* " in
 		*" -v "* | *" --volumes "*)
 			for _v in $(volume_names); do
-				printf '%s\n' "$_v" >>"$S/volumes-removed"
+				case " $(val unlabelled_volumes "") $(val held_volumes "") $(val foreign_volumes "") " in
+				*" $_v "*) printf 'remit_%s\n' "$_v" >>"$S/volumes-kept" ;;
+				*) printf '%s\n' "$_v" >>"$S/volumes-removed" ;;
+				esac
 			done
 			;;
 		esac
-		exit 0
+		exit "$(val down_exit 0)"
 		;;
 	up)
 		_svcs=""
@@ -1107,8 +1118,38 @@ volume)
 	shift
 	log "volume $*"
 	if [ "$(val updater_volume present)" = "unreachable" ]; then exit 1; fi
-	if [ "${1:-}" = "ls" ]; then exit 0; fi
+	case "${1:-}" in
+	ls)
+		if [ "$(val volume_ls ok)" = "fail" ]; then exit 1; fi
+		cat "$S/volumes-kept" 2>/dev/null || true
+		exit 0
+		;;
+	rm)
+		case " $(val held_volumes "") " in
+		*" ${2#remit_} "*)
+			printf 'Error response from daemon: remove %s: volume is in use\n' "$2" >&2
+			exit 1
+			;;
+		esac
+		printf '%s\n' "${2#remit_}" >>"$S/volumes-removed"
+		exit 0
+		;;
+	inspect)
+		if [ "${2:-}" = "-f" ]; then
+			case " $(val foreign_volumes "") " in
+			*" ${4#remit_} "*) printf 'other\n' ;;
+			*) printf '\n' ;;
+			esac
+			exit 0
+		fi
+		;;
+	esac
 	if [ "$(val updater_volume present)" = "absent" ]; then exit 1; fi
+	exit 0
+	;;
+network)
+	log "$*"
+	if [ -n "$(val network_left "")" ]; then printf '  network %s\n' "$(val network_left "")"; fi
 	exit 0
 	;;
 *)

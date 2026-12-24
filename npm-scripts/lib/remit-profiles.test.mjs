@@ -246,6 +246,65 @@ describe("remit purge destroys the optional profiles too", () => {
 	});
 });
 
+describe("remit purge says it is done only when the data is gone", () => {
+	const purge = (scenario) => {
+		const box = sandbox({ scenario });
+		return { box, result: box.run(["purge", "--yes"]) };
+	};
+	const assertNotDone = (result) => {
+		assert.equal(result.status, 1);
+		assert.doesNotMatch(result.stdout, /remit is purged/);
+	};
+
+	it("removes a volume that compose skips because it did not create it", () => {
+		const { box, result } = purge({ unlabelled_volumes: "sqlite_data" });
+		assert.equal(result.status, 0, result.stderr);
+		assert.match(result.stdout, /remit is purged/);
+		assert.ok(box.volumesRemoved().includes("sqlite_data"));
+	});
+
+	it("fails and lists every volume a container still uses", () => {
+		const { box, result } = purge({
+			unlabelled_volumes: "sqlite_data",
+			held_volumes: "message_storage queue_data",
+		});
+		assertNotDone(result);
+		assert.match(result.stderr, /^ {2}volume remit_message_storage$/m);
+		assert.match(result.stderr, /^ {2}volume remit_queue_data$/m);
+		assert.doesNotMatch(result.stderr, /^ {2}volume remit_sqlite_data$/m);
+		assert.ok(box.volumesRemoved().includes("sqlite_data"));
+	});
+
+	it("leaves a volume of another project alone and says it is there", () => {
+		const { box, result } = purge({ foreign_volumes: "caddy_data" });
+		assertNotDone(result);
+		assert.match(result.stderr, /^ {2}volume remit_caddy_data$/m);
+		assert.ok(!box.volumesRemoved().includes("caddy_data"));
+	});
+
+	it("fails when a network stays", () => {
+		const { result } = purge({ network_left: "remit_default" });
+		assertNotDone(result);
+		assert.match(result.stderr, /^ {2}network remit_default$/m);
+	});
+
+	it("fails when compose fails or docker can't say what is left", () => {
+		assertNotDone(purge({ down_exit: 1 }).result);
+		assertNotDone(purge({ volume_ls: "fail" }).result);
+	});
+
+	it("says that the database copy of a shell update stays", () => {
+		const box = sandbox();
+		const snapshots = join(box.env.REMIT_DIR, ".update", "snapshots");
+		mkdirSync(join(snapshots, "run-1"), { recursive: true });
+		for (const args of [["purge"], ["purge", "--yes"]]) {
+			const result = box.run(args);
+			assert.ok((result.stdout + result.stderr).includes(snapshots));
+		}
+		assert.ok(existsSync(join(snapshots, "run-1")));
+	});
+});
+
 describe("the purge confirmation lists what purge actually destroys", () => {
 	const box = sandbox();
 	const result = box.run(["purge"]);
