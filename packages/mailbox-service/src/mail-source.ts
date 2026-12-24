@@ -7,12 +7,20 @@ export interface TextPart {
 	/** The decoded bytes of a text. mailparser reads the last stream it sets. */
 	contentStream?: Readable;
 	textContent?: string;
+	/** Decodes the content of the part. mailparser waits for the end of it. */
+	decoder?: Readable;
 	children: TextPart[];
+}
+
+/** A part as the mail is split, before mailparser makes one of its own of it. */
+interface SplitPart {
+	/** Whether it is a message forwarded inside the mail that is read as part of it. */
+	messageNode?: boolean;
 }
 
 /** The part of its parser that mailparser does not describe. */
 interface TextParser {
-	createNode: (part: unknown) => TextPart;
+	createNode: (part: SplitPart) => TextPart;
 	processHeaders: (lines: readonly HeaderLine[]) => unknown;
 	getAddressesHTML: (addresses: unknown) => string;
 	/** The headers of the mail itself, once those are read. */
@@ -74,6 +82,15 @@ const readText = (part: TextPart): TextPart => {
 	});
 };
 
+/** A message read as part of the mail has no content of its own, only parts. */
+const withoutMessageContent =
+	(createNode: TextParser["createNode"]): TextParser["createNode"] =>
+	(part) => {
+		const node = createNode(part);
+		if (part.messageNode) node.decoder = undefined;
+		return node;
+	};
+
 /** The start of a text up to the end of a line, a word or a whole character. */
 const stretchOf = (text: string, at: number): string => {
 	const stretch = text.slice(at, at + TEXT_HELD);
@@ -133,7 +150,7 @@ export class MailSource extends Readable {
 
 	override pipe<T extends NodeJS.WritableStream>(target: T): T {
 		const parser = target as T & TextParser;
-		const createNode = parser.createNode.bind(parser);
+		const createNode = withoutMessageContent(parser.createNode.bind(parser));
 		const processHeaders = parser.processHeaders.bind(parser);
 		const addressesToHtml = parser.getAddressesHTML.bind(parser);
 		const convert = parser.textToHtml.bind(parser);
