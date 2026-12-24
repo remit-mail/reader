@@ -38,16 +38,16 @@ namespace RemitImap;
 model CreateCalendarInput {
   ...OmitProperties<Create<CalendarCollection>, "color" | "timezone">;
 
-  @doc("Path segment addressing this collection, unique within the account config. Case-folded on write, so \"Work\" and \"work\" name the same collection and the second create is refused rather than silently merged into the first.")
+  @doc("The part of an address that stands for this calendar, such as `work`. Another calendar of yours can't have the same one, and capitals make no difference.")
   urlSegment: String64;
 
-  @doc("Display colour slot. Absent takes the collection's own default.")
+  @doc("The color of the calendar. Left out, it gets the default one.")
   color?: CalendarColor;
 
-  @doc("IANA time zone this collection's floating times are read in. Absent reads them as UTC.")
+  @doc("The time zone, such as `Europe/Amsterdam`, for all-day events and for times that come without one. Left out, it is UTC.")
   timezone?: String64;
 
-  @doc("A read-only iCalendar URL to subscribe the collection to. `http`, `https` and `webcal` are accepted. The server fetches it once before creating anything and refuses with 400 when the fetch fails, so a mistyped address leaves no empty calendar behind. The collection is then `Subscribed`: it refuses event writes, and `refreshCalendars` brings it back in step with the feed.")
+  @doc("The address of a calendar to subscribe to, in the iCalendar format, over `http`, `https` or `webcal`. The server reads it once first, and when that fails no calendar is made (400). You can only read the events of such a calendar, and a refresh gets what changed in it.")
   subscriptionUrl?: String2048;
 }
 
@@ -288,43 +288,43 @@ model CalendarEventDeleteResponse {
   `+02:00` becomes an 08:00 meeting in November.
   """)
 model CreateCalendarEventInput {
-  @doc("Collection to write the event into")
+  @doc("The calendar to put the event in")
   calendarId: UUID;
 
-  @doc("SUMMARY of the event")
+  @doc("The title of the event")
   summary: String512;
 
-  @doc("DESCRIPTION of the event. Absent writes none.")
+  @doc("The description of the event. Left out, it has none.")
   description?: String2048;
 
-  @doc("LOCATION of the event. Absent writes none.")
+  @doc("Where the event is. Left out, it has no place.")
   location?: String512;
 
   @doc("When the event starts: an ISO 8601 date-time with zone offset, or a `YYYY-MM-DD` date when `allDay` is set.")
   start: String64;
 
-  @doc("When the event ends, in the same form as `start`. Exclusive for an all-day event, per RFC 5545 3.6.1.")
+  @doc("When the event ends, in the same form as `start`. For an all-day event this is the day after its last day.")
   end: String64;
 
-  @doc("Whether this is an all-day event, whose times are civil dates rather than instants")
+  @doc("Whether the event is all day. Its `start` and `end` are then dates without a time.")
   allDay?: boolean;
 
-  @doc("IANA time zone the event is anchored in, e.g. \"Europe/Amsterdam\", written as the DTSTART TZID. Absent anchors the event in UTC. Refused with 400 when the zone is one this server cannot resolve — a calendar that accepted an unknown zone would draw the event hours away from where it belongs.")
+  @doc("The time zone of the event, such as `Europe/Amsterdam`. Left out, it is UTC. Refused (400) when this server doesn't know the time zone.")
   timeZone?: String64;
 
-  @doc("STATUS of the event")
+  @doc("Whether the event is certain")
   status?: CalendarEventStatus;
 
-  @doc("TRANSP of the event — whether it consumes free/busy time")
+  @doc("Whether the event makes you busy: `Opaque` does, and `Transparent` doesn't")
   transparency?: CalendarTransparency;
 
-  @doc("RRULE value for a recurring event, e.g. \"FREQ=WEEKLY;BYDAY=MO\" (RFC 5545 3.8.5.3), without the property name. `\"\"` creates a single event. Refused with 400 when it is not a rule this server can read.")
+  @doc("How the event repeats, as an iCalendar rule (RRULE) such as `FREQ=WEEKLY;BYDAY=MO` for every Monday. Empty or left out, the event doesn't repeat. Refused (400) when this server can't read the rule.")
   recurrenceRule?: String512;
 
   @doc("The guests. Each gets an invitation from the organizer's account, queued in the same write. Absent or empty creates an event nobody is invited to.")
   attendees?: CalendarAttendeeInput[];
 
-  @doc("The account the event is organized and its invitations sent from. Refused with 400 `unknown_organizer` when it is not an account of the caller's account config, or `organizer_cannot_send` when that account has Mail turned off. Absent, an event with guests is sent from the default invitation sender in effect (`getUserSettings`).")
+  @doc("The account that organizes the event and sends the invitations. Refused when it is none of your accounts (400 `unknown_organizer`), or when it has Mail turned off (400 `organizer_cannot_send`). Left out, an event with guests is sent from the account that your settings have for invitations (`getUserSettings`).")
   organizerAccountId?: UUID;
 }
 
@@ -340,30 +340,30 @@ model UpdateCalendarEventInput {
   @doc("When the event starts: an ISO 8601 date-time with zone offset, or a `YYYY-MM-DD` date when `allDay` is set.")
   start?: String64;
 
-  @doc("When the event ends, in the same form as `start`. Exclusive for an all-day event.")
+  @doc("When the event ends, in the same form as `start`. For an all-day event this is the day after its last day.")
   end?: String64;
 
   allDay?: boolean;
 
-  @doc("IANA time zone the event is anchored in, e.g. \"Europe/Amsterdam\"")
+  @doc("The time zone of the event, such as `Europe/Amsterdam`")
   timeZone?: String64;
 
-  @doc("STATUS of the event")
+  @doc("Whether the event is certain")
   status?: CalendarEventStatus;
 
-  @doc("TRANSP of the event — whether it consumes free/busy time")
+  @doc("Whether the event makes you busy: `Opaque` does, and `Transparent` doesn't")
   transparency?: CalendarTransparency;
 
-  @doc("RRULE value, or `\"\"` to drop the rule. Only meaningful with `scope=All` or `scope=Following`: an override is one occurrence and carries no rule of its own.")
+  @doc("How the event repeats, as an iCalendar rule (RRULE) such as `FREQ=WEEKLY;BYDAY=MO` for every Monday. Empty, it no longer repeats. This is for the `scope` `All` or `Following`: one occurrence has no rule of its own.")
   recurrenceRule?: String512;
 
-  @doc("The whole guest list after the edit. A new guest gets an invitation and a removed one a cancellation. Refused with 400 `not_organizer` on an event the reader does not organize.")
+  @doc("All guests after the change. A new guest gets an invitation, and one who is no longer in it gets a cancellation. Refused (400 `not_organizer`) for an event that you don't organize.")
   attendees?: CalendarAttendeeInput[];
 
-  @doc("The account that organizes the event, for an event that names no organizer yet. Refused with 400 `not_organizer` when the event already names a different one: the organizer never changes.")
+  @doc("The account that organizes the event, when it has no organizer yet. Refused (400 `not_organizer`) when it has another one: the organizer never changes.")
   organizerAccountId?: UUID;
 
-  @doc("The reader's answer as a guest. Writes their PARTSTAT and queues a REPLY to the organizer. `scope` `This` answers one occurrence and `All` the series; `Following` is refused with 400. Refused with 400 `not_a_guest` when the reader organizes the event or is not on its guest list.")
+  @doc("Your answer as a guest, which is also mailed to the organizer. With the `scope` `This` it is for one occurrence, and with `All` for the series. `Following` is refused (400). Refused (400 `not_a_guest`) when you organize the event or are not one of its guests.")
   answer?: CalendarInviteAnswer;
 }
 
@@ -498,22 +498,22 @@ model CalendarTaskListResponse {
 
 @doc("Input for creating a task. The server builds the VTODO.")
 model CreateCalendarTaskInput {
-  @doc("Collection to write the task into. Absent writes it into the account config's task collection. Refused with 400 when it names a collection that is not `VtodoOnly`.")
+  @doc("The calendar to put the task in. Left out, it goes into your own task calendar. Refused (400) for a calendar that is not for tasks (`VtodoOnly`).")
   calendarId?: UUID;
 
-  @doc("SUMMARY of the task")
+  @doc("The title of the task")
   summary: String512;
 
-  @doc("DESCRIPTION of the task. Absent writes none.")
+  @doc("The description of the task. Left out, it has none.")
   description?: String2048;
 
   @doc("When the task is due: an ISO 8601 date-time with zone offset, or a `YYYY-MM-DD` date when `allDay` is set.")
   due: String64;
 
-  @doc("Whether the task is due on a day rather than at a time")
+  @doc("Whether the task is due on a day, without a time")
   allDay?: boolean;
 
-  @doc("IANA time zone the due time is anchored in. Absent anchors it in UTC.")
+  @doc("The time zone of the due time, such as `Europe/Amsterdam`. Left out, it is UTC.")
   timeZone?: String64;
 }
 
@@ -525,6 +525,6 @@ model UpdateCalendarTaskInput {
   allDay?: boolean;
   timeZone?: String64;
 
-  @doc("Marks the task done (`STATUS:COMPLETED`) or not done again (`STATUS:NEEDS-ACTION`)")
+  @doc("Whether the task is done. `false` makes it open again.")
   completed?: boolean;
 }

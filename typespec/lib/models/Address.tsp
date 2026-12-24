@@ -302,10 +302,10 @@ model UpdateAddressFlagsInput {
 
 @doc("Input for updating an Address (currently flag updates only)")
 model UpdateAddressInput {
-  @doc("Per-flag merge update; omitted flags are untouched")
+  @doc("What to set for the sender. Each takes a `value`, and in `setAt` the time you set it, in milliseconds since 1970. What you leave out stays as it is.")
   flags?: UpdateAddressFlagsInput;
 
-  @doc("Flag keys to remove from the sparse map, leaving the rest untouched. This is the removal form for every flag, whatever its value type — clearing `category` reverts the sender to automatic classification. Applied after `flags`, so a key named in both ends up removed. Removing an absent flag succeeds and changes nothing.")
+  @doc("What to take off the sender again. Without `category`, remit chooses the category of their mail itself again. This goes after `flags`, so what is in both is taken off. Taking off what is not there changes nothing.")
   clearFlags?: AddressFlagKey[];
 }
 

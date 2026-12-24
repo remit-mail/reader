@@ -134,15 +134,17 @@ model Filter {
   @visibility(Lifecycle.Read)
   accountConfigId: UUID;
 
-  @doc("Plain-language name or editable label for this filter")
+  @doc("The name of the filter")
   @visibility(Lifecycle.Create, Lifecycle.Read, Lifecycle.Update)
   name: String256;
 
-  @doc("Standing (permanent) or Temporary (expires). Governs whether expiresAt/ttl are present (RFC 034 Decision 1). Mutable on update (reader #266): switching scope re-derives ttl and re-evaluates state from expiresAt, and bumps ruleChangedAt so a lapsed filter's back-application can be offered again.")
+  // A change derives ttl again, evaluates state again from expiresAt, and sets ruleChangedAt.
+  @doc("Whether the filter works until you delete it (`Standing`) or until a date (`Temporary`)")
   @visibility(Lifecycle.Create, Lifecycle.Read, Lifecycle.Update)
   scope: FilterScope;
 
-  @doc("ISO 8601 date-time with zone offset, present only when scope is Temporary (RFC 034 Decision 1.1) — a business date, not an epoch instant. Every evaluation compares `now` against this value directly; it is the source of truth for whether a Temporary filter is still active, independent of `state` or row existence. Mutable on update (reader #266), alongside scope — moving the date bumps ruleChangedAt the same way a scope change does.")
+  // Every evaluation compares now with this value, whatever state says. A change sets ruleChangedAt.
+  @doc("Until when a `Temporary` filter works, an ISO 8601 date-time with a zone offset. A `Temporary` filter needs it, and a `Standing` one has none.")
   @visibility(Lifecycle.Create, Lifecycle.Read, Lifecycle.Update)
   expiresAt?: string;
 
@@ -150,7 +152,9 @@ model Filter {
   @visibility(Lifecycle.Create, Lifecycle.Read)
   ttl?: int64;
 
-  @doc("Whether this filter runs, backing byAccountAndState (RFC 034 Decision 1.2). Starts Active. The user sets Active or Disabled on update; the system sets Disabled when the filter cannot work as designed, and records why in disabledReason. Expired is lazily patched the first time something reads a Temporary filter past its expiresAt, which stays the correctness source for expiry.")
+  // Backs byAccountAndState. Expired is written the first time something reads a Temporary
+  // filter past its expiresAt.
+  @doc("Whether the filter works. A new one is `Active`, and you can change it to `Disabled` and back. Remit makes it `Disabled` itself when it can't work, with the reason in `disabledReason`, and `Expired` once its date has passed.")
   @visibility(Lifecycle.Read, Lifecycle.Update)
   state: FilterState = FilterState.Active;
 
@@ -168,11 +172,11 @@ model Filter {
   @unixTime("seconds")
   actionChangedAt: int64;
 
-  @doc("How literalClauses combine.")
+  @doc("Whether a mail has to match all of `literalClauses` (`And`) or one of them (`Or`)")
   @visibility(Lifecycle.Create, Lifecycle.Read, Lifecycle.Update)
   matchOperator: FilterMatchOperator = FilterMatchOperator.And;
 
-  @doc("Literal from/subject/has-words predicate clauses (RFC 031). Empty when the rule is not leaves under one allof or anyof.")
+  @doc("What a mail has to match: a list with a `field` and a `value` each. The `field` is `From`, `Subject`, `HasWords`, `ListId` for a mailing list, or `FromDomain` for the domain of the sender. Empty when the filter has a `rule` that such a list can't say.")
   @visibility(Lifecycle.Create, Lifecycle.Read, Lifecycle.Update)
   literalClauses: FilterClause[];
 
@@ -180,19 +184,19 @@ model Filter {
   @visibility(Lifecycle.Read)
   rule: FilterRule = #{ version: 0 };
 
-  @doc("Evaluation order (RFC 040). Lower runs first; ties go to the newest actionChangedAt, then to filterId. The first move a message reaches wins.")
+  @doc("The order in which filters work: the lowest number goes first. With the same number, the one whose rule or action changed last goes first (`actionChangedAt`, and then `filterId`). The first filter that moves a mail decides where it goes.")
   @visibility(Lifecycle.Create, Lifecycle.Read, Lifecycle.Update)
   priority: int32 = 0;
 
-  @doc("When set, a match ends evaluation for that message after this filter's own actions (RFC 040, Sieve `stop`).")
+  @doc("Whether the filters after this one skip a mail that this one matches")
   @visibility(Lifecycle.Create, Lifecycle.Read, Lifecycle.Update)
   stop: boolean = false;
 
-  @doc("Label applied when this filter matches — additive action, any number of filters can independently apply their own label (RFC 034 Decision 3.1). The named sentinel `\"None\"` means no label action; never an empty/optional field.")
+  @doc("The label to put on the mail. Every filter that matches can put on its own. `None` puts on none. A label with folders also moves the mail into its folder, so with such a label `actionMailboxId` stays `None`.")
   @visibility(Lifecycle.Create, Lifecycle.Read, Lifecycle.Update)
   actionLabelId: string = "None";
 
-  @doc("Mailbox matched messages are moved into — exclusive action, since a message lives in exactly one mailbox (RFC 034 Decision 3.1). On conflict between filters, the one with the latest actionChangedAt wins. `\"None\"` means no move action.")
+  @doc("The folder to move the mail to. `None` moves nothing. A mail goes to one folder only: that of the first filter in the order that moves it.")
   @visibility(Lifecycle.Create, Lifecycle.Read, Lifecycle.Update)
   actionMailboxId: string = "None";
 
@@ -223,16 +227,16 @@ model CreateFilterInput {
     "ttl" | "literalClauses" | "priority" | "stop"
   >;
 
-  @doc("Evaluation order (RFC 040). Lower runs first. Defaults to 0.")
+  @doc("The order in which filters work: the lowest number goes first. Defaults to 0.")
   priority?: int32;
 
-  @doc("When set, a match ends evaluation for that message after this filter's own actions (RFC 040, Sieve `stop`). Defaults to false.")
+  @doc("Whether the filters after this one skip a mail that this one matches. Defaults to false.")
   stop?: boolean;
 
-  @doc("Literal clauses combined by matchOperator. Send these or rule, never both.")
+  @doc("What a mail has to match: a list with a `field` and a `value` each. The `field` is `From`, `Subject`, `HasWords`, `ListId` for a mailing list, or `FromDomain` for the domain of the sender. Send these or `rule`, never both.")
   literalClauses?: FilterClause[];
 
-  @doc("The rule as a test tree (RFC 040). Send this or literalClauses, never both. The server caps a rule at 50 leaves and 5 levels.")
+  @doc("What a mail has to match, as a tree of tests that are joined with `allof`, `anyof` and `not`. It holds at most 50 tests, 5 levels deep. Send this or `literalClauses`, never both.")
   rule?: FilterRuleV1;
 }
 
@@ -253,7 +257,7 @@ model CreateFilterInput {
 model UpdateFilterInput {
   ...OptionalProperties<Update<Filter>>;
 
-  @doc("Replaces the rule (RFC 040). Never sent with matchOperator or literalClauses. The server caps a rule at 50 leaves and 5 levels.")
+  @doc("What a mail has to match, as a tree of tests that are joined with `allof`, `anyof` and `not`. It holds at most 50 tests, 5 levels deep. It replaces the rule that the filter has. Never send it with `matchOperator` or `literalClauses`.")
   rule?: FilterRuleV1;
 }
 

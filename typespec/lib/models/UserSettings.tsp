@@ -29,32 +29,32 @@ model UserSettingsResponse {
 
 @doc("A change to the caller's settings. Every field is optional and absence means untouched.")
 model UpdateUserSettingsInput {
-  @doc("The account invitations go out from by default. Refused with 400 `unknown_sender` when it is not an account of the caller's account config that sends mail. Cleared with `clearDefaultInvitationSender`.")
+  @doc("The account that calendar invitations go out from by default. Refused (400 `unknown_sender`) when it is not one of your accounts that sends mail. `clearDefaultInvitationSender` takes the choice back.")
   defaultInvitationSenderAccountId?: UUID;
 
-  @doc("Save a classification provider. Saving another preset deletes the stored key, model and base URL. Without it, the classification fields below apply to the provider in effect, saved or inherited from the deployment.")
+  @doc("The classification provider, the service that sorts your mail into categories. Saving another one deletes the saved key, model and base URL. Without it, the classification settings below are for the provider in use, whether you saved it or it is the default of this server.")
   classificationPresetId?: ClassificationPresetId;
 
-  @doc("The model to ask for. Empty deletes the saved model, so it is inherited again.")
+  @doc("The model that the classification provider uses. Empty deletes the saved one, and the default is used again.")
   classificationModel?: string;
 
-  @doc("The http or https base URL to call. Empty deletes the saved base URL, so it is inherited again. Another base URL deletes the saved key, so send `classificationApiKey` with it. Refused with 400 `invalid_classification_base_url` when it is not a URL, or when no base URL is saved, inherited or given by the preset.")
+  @doc("The address of the classification provider, a base URL with http or https. Empty deletes the saved one, and the default is used again. Another address deletes the saved key, so send `classificationApiKey` with it. Refused (400 `invalid_classification_base_url`) when it is not a URL, or when there is no address left: none saved, and no default.")
   classificationBaseUrl?: string;
 
-  @doc("The provider's API key. Write-only: stored encrypted and never returned. Refused with 400 `classification_api_key_required` when the preset needs a key and none is saved for the base URL, or inherited from the deployment for the same preset and base URL.")
+  @doc("The API key of the classification provider. It is saved encrypted and never shown again. Refused (400 `classification_api_key_required`) when the provider needs a key and there is none for this address, saved or as the default of this server.")
   classificationApiKey?: string;
 
-  @doc("Switch classification on or off. Switching on with no provider in effect is refused with 400 `classification_not_configured`; switching off keeps the provider and key.")
+  @doc("Turn sorting mail into categories by the provider on or off. Off, the provider and its key stay saved. Turning it on is refused (400 `classification_not_configured`) when there is no provider.")
   classificationEnabled?: boolean;
 
-  @doc("The most classification calls per mail account per UTC day. Needs a provider in effect, saved or inherited.")
+  @doc("How many times a day (UTC) the classification provider may be asked, for each mail account. Needs a provider, saved or the default of this server.")
   @minValue(1)
   classificationDailyLimit?: int32;
 
-  @doc("What a `Junk` verdict of kind `Spam` does: move the message to Junk, or warn only. Applies to mail arriving from now on.")
+  @doc("What happens with mail that is judged to be spam (a `Junk` verdict of kind `Spam`): it goes to Junk, or only gets a label. This is for mail that arrives from now on.")
   spamPlacementSpam?: SpamLabelPlacement;
 
-  @doc("What a `Junk` verdict of kind `Phishing` does: move the message to Junk, or warn only. Applies to mail arriving from now on.")
+  @doc("What happens with mail that is judged to be phishing (a `Junk` verdict of kind `Phishing`): it goes to Junk, or only gets a label. This is for mail that arrives from now on.")
   spamPlacementPhishing?: SpamLabelPlacement;
 }
 
@@ -184,13 +184,13 @@ union ClassificationSettings {
 model ClassificationTestInput {
   presetId: ClassificationPresetId;
 
-  @doc("The model to ask for. Empty means the inherited model.")
+  @doc("The model to try. Empty means the default one.")
   `model`: string;
 
-  @doc("The http or https base URL to call. Empty means the inherited base URL.")
+  @doc("The address of the provider, a base URL with http or https. Empty means the default one.")
   baseUrl: string;
 
-  @doc("The provider's API key. Empty means the key saved for this preset and base URL, or the deployment's key when the preset and base URL match the deployment's.")
+  @doc("The API key of the provider. Empty means the key that is saved for this provider and address, or the key of this server when both are the default of this server.")
   apiKey: string;
 }
 

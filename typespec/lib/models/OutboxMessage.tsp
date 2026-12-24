@@ -226,13 +226,13 @@ model CreateOutboxMessageInput {
   @doc("Plain text body")
   textBody?: string;
 
-  @doc("HTML body")
+  @doc("The text as HTML")
   htmlBody?: string;
 
-  @doc("For replies: parent message's Message-ID")
+  @doc("For a reply: the Message-ID of the mail it answers")
   inReplyTo?: string;
 
-  @doc("For replies: full References chain from parent")
+  @doc("For a reply: the Message-IDs of all earlier mail in the conversation, the oldest first")
   references?: string[];
 
   @doc("For a forward that does not have the whole original in it yet: the message it forwards. A send is refused while this is set.")
@@ -266,10 +266,10 @@ model CreateMessageDraftInput {
 
 @doc("Input for updating a draft outbox message")
 model UpdateOutboxMessageInput {
-  @doc("The account to send from. Absent: the account the message already has. Another account gives the message a new outboxMessageId: the answer carries it, and the old one gives 404 from then on. Refused with 409 for a message that was ever handed to a send, also when it failed and was edited since, for a calendar message, and while a file the draft keeps is still uploading.")
+  @doc("The account to send from. Left out, it stays the account that the draft has. With another account the draft gets a new `outboxMessageId`, which is in the answer, and the old one no longer works (404). Refused (409) for a mail that was ever handed to a send, also when it failed and was edited since, for a calendar message, and while a file of the draft is still uploading.")
   accountId?: UUID;
 
-  @doc("The files this draft keeps. A file that is not in the list is removed with its bytes, and an empty list removes them all. Without the list every file stays.")
+  @doc("The files that stay on the draft. A file that is not in the list is erased, and an empty list erases them all. Without the list every file stays.")
   attachmentIds?: UUID[];
 
   @doc("Recipient addresses (To). Left out they stay as they are; an empty list takes everybody out.")
@@ -287,13 +287,13 @@ model UpdateOutboxMessageInput {
   @doc("Plain text body. When the message has an `htmlBody` too, that is what most recipients see: change both, or make `htmlBody` empty to send plain text.")
   textBody?: string;
 
-  @doc("HTML body")
+  @doc("The text as HTML")
   htmlBody?: string;
 
-  @doc("For replies: parent message's Message-ID")
+  @doc("For a reply: the Message-ID of the mail it answers")
   inReplyTo?: string;
 
-  @doc("For replies: full References chain from parent")
+  @doc("For a reply: the Message-IDs of all earlier mail in the conversation, the oldest first")
   references?: string[];
 
   @doc("Pass `null` in the same call that puts the text of the original in the draft, once its files are in. Left out, it stays as it was.")

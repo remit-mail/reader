@@ -53,7 +53,7 @@ namespace RemitApi {
       | ValidationError
       | UnauthorizedError;
 
-    @doc("List wellknown senders the user has not yet promoted to VIP. Ranked by `replyCount + inboundCount` desc with `lastInboundAt` desc as the tie-breaker. Capped at 10.")
+    @doc("List senders you often have mail with who aren't VIP yet, at most 10. The ones with the most mail and answers come first (`replyCount` + `inboundCount`), and then the ones who wrote last (`lastInboundAt`).")
     @extension("x-amazon-apigateway-integration", APIGatewayIntegration)
     @extension("x-remit-scope", "mail:read")
     @toolDescription("List frequent correspondents that are not yet VIPs.")
@@ -63,7 +63,7 @@ namespace RemitApi {
     @route("/vip-suggestions")
     op listVipSuggestions(): VipSuggestionsResponse | UnauthorizedError;
 
-    @doc("Request an export of all account data as a ZIP archive of .eml files. Returns immediately with an exportId; check GET /me/export/{exportId} for status and downloadUrl.")
+    @doc("Ask the server for a copy of all your mail, as a ZIP file with an .eml file for each mail. It answers at once with an `exportId`, and makes the copy after that. The status of the export (`getExport`) says when it is ready and where to download it.")
     @extension("x-amazon-apigateway-integration", APIGatewayIntegration)
     @extension("x-remit-scope", "account")
     @toolDescription("Ask for a copy of all mail as a ZIP of .eml files. Returns an exportId; pass it to get_export for the download link.")
@@ -73,7 +73,7 @@ namespace RemitApi {
     @route("/export")
     op createExport(): CreateExportResponse | UnauthorizedError;
 
-    @doc("Get the status of a previously requested data export. When state is Ready, downloadUrl holds a link to the ZIP archive. Depending on the deployment it expires or needs a signed-in browser; ask again for a current one.")
+    @doc("Show whether a copy of all your mail is ready, and where to download it. When `state` is `Ready`, `downloadUrl` is the address of the ZIP file. On some servers that address stops working after a while or opens only where you are signed in; ask again for a current one.")
     @extension("x-amazon-apigateway-integration", APIGatewayIntegration)
     @extension("x-remit-scope", "mail:read")
     @toolDescription("Get the state of a copy of all mail that create_export asked for. When state is Ready, downloadUrl is where this server offers the ZIP. Give it to the user: it holds all of their mail. Depending on the server, the link may stop working after a while or open only where the user is signed in; call again for a current one. While state is Pending or Processing, call again later.")
@@ -86,7 +86,7 @@ namespace RemitApi {
       exportId: string,
     ): AccountExportRequestResponse | NotFoundError | UnauthorizedError;
 
-    @doc("List every message sync could not read, and every warning about sync, over all mail accounts. Backs the quarantine section in settings (issue #72). Unpaginated: the list is small by design, and an entry is a defect waiting to be reported rather than a page of mail.")
+    @doc("List the mail that could not be read from the mail server, and the warnings about fetching mail, for all accounts together. The whole list comes at once.")
     @extension("x-amazon-apigateway-integration", APIGatewayIntegration)
     @extension("x-remit-scope", "mail:read")
     @toolDescription("List messages and warnings the sync path could not process.")
@@ -110,7 +110,7 @@ namespace RemitApi {
     @get
     op getConfig(): ConfigDescriptionResponse | UnauthorizedError;
 
-    @doc("Export every configured setting for the caller as one versioned JSON document. Contains no credentials: no IMAP/SMTP password and no OAuth token, encrypted or otherwise, and the credential fields are structurally absent rather than blank. The document's own shape is not defined here - it is defined by the published JSON Schema for its `schemaVersion` (build/config-schema/reader-config.v<N>.schema.json), so a file keeps validating independent of this API's models.")
+    @doc("Export your settings as one JSON document, to keep or to load into another remit. It has no passwords and no sign-ins: the fields for those are not there at all. `schemaVersion` says which version of the published JSON Schema describes the document (`reader-config.v<N>.schema.json`).")
     @extension("x-amazon-apigateway-integration", APIGatewayIntegration)
     @extension("x-remit-scope", "account")
     @toolDescription("Export your configuration without credentials.")
@@ -119,7 +119,15 @@ namespace RemitApi {
     @route("/export")
     op exportConfig(): ConfigExportResponse | UnauthorizedError;
 
-    @doc("Validate, or validate and apply, a config document. `mode: validate` (the default) writes nothing and returns the same report an apply would. `onExisting: abort` (the default) refuses with 409 when this configuration already holds accounts, labels, filters or address flags. Nothing is written until the whole document has validated; a write failure after that aborts the remainder and the report names exactly what landed. Imported accounts arrive inactive with `connectionState: credentials_missing` (or `reauth_required` for OAuth) - the credentials the file deliberately omits are re-entered per account afterwards. The same goes for an account that is already here when the file gives it another mail server, or another login for sending or none any more: its mail stays, and it goes on once it has its password. A separate SMTP password stays while the SMTP server and the login there are the same. A sign-in with a provider that is already here stays too, unless the mail of the account gets another way to sign in. An account whose provider nobody can sign in with here is imported all the same, with the warning `sign_in_not_offered`. A file that gives another mail server to an account that signs in with a provider is refused.")
+    @doc("""
+      Load exported settings, or only check them. With `mode` `validate`, the default, nothing is written and you get the same report as from loading them. With `apply` they are written, once the whole document is found good. When a write fails after that, the rest is left out, and the report says exactly what was written.
+
+      When there are already accounts, labels, filters or choices about senders, the document is refused (409 `config_not_empty`), unless `onExisting` is `merge`.
+
+      The document has no passwords and no sign-ins. So a new account starts inactive, until you give its password (`connectionState` is `credentials_missing`) or sign in again (`reauth_required`). An account that is already here waits for its password too when the document gives it another mail server, or another login for sending or none any more. Its mail stays. A separate password for sending stays while the server and the login for sending are the same. A sign-in with a provider that is already here stays too, unless the mail of the account gets another way to sign in.
+
+      An account of a provider that nobody can sign in with here is loaded all the same, with the warning `sign_in_not_offered`. A document that gives another mail server to an account that signs in with a provider is refused.
+      """)
     @extension("x-amazon-apigateway-integration", APIGatewayIntegration)
     @extension("x-remit-scope", "account")
     @toolDescription("Validate or apply an exported configuration document. An imported account stays inactive until its credentials are entered again, because the document has none. An account that is already here waits for its password too when the document gives it another mail server, or another login for sending or none any more.")
@@ -432,7 +440,11 @@ namespace RemitApi {
       | NotFoundError
       | UnauthorizedError;
 
-    @doc("Rename a folder, or dismiss a folder mutation that failed. `fullPath` records the rename target over the folder and everything under it; the folder keeps the path the mail server holds until the rename lands. A `fullPath` equal to the folder's current one is a dismissal: it clears a failed rename or delete and enqueues nothing. Refused with 400 for INBOX at either end, a name reserved for a system folder, and a name another folder already has; with 409 when a mutation is already in flight on the folder or on anything inside it.")
+    @doc("""
+      Rename a folder, or clear a rename or delete of it that failed. `fullPath` is the new path of the folder, and the folders inside it move along. The folder keeps its old path until the mail server confirms the new one. With the path it already has nothing is renamed, and a rename or delete that failed is cleared. Without `fullPath` you can mute the folder or change the name that remit shows for it, and the mail server is left alone.
+
+      Refused (400) to and from INBOX, for a name that is kept for a system folder, and for a name that another folder already has. Refused (409) while the folder or one inside it is still being changed.
+      """)
     @extension("x-amazon-apigateway-integration", APIGatewayIntegration)
     @extension("x-remit-scope", "mail:rules")
     @toolName("rename_folder")
@@ -451,7 +463,11 @@ namespace RemitApi {
       | ForbiddenError
       | UnauthorizedError;
 
-    @doc("Delete a folder, and with `permanent` erase the mail in it for good. The folder stays listed, marked as being deleted, until the mail server confirms it. Without `permanent` the folder is deleted only while the mail server holds no mail in it; otherwise it stays, marked as failed, and says how much mail it holds. Refused with 400 for INBOX, for a folder with folders inside it, and for a folder a filter or a canonical role is bound to — the message names each binding; with 409 when a mutation is already in flight on it.")
+    @doc("""
+      Delete a folder, and with `permanent` erase the mail in it for good. The folder stays in the list, marked as being deleted, until the mail server confirms it. Without `permanent` the folder is deleted only while the mail server holds no mail in it. Otherwise it stays, marked as failed, and says how much mail it holds.
+
+      Refused (400) for INBOX, for a folder with folders inside it, and for a folder that a filter uses or that has a role, such as Sent or Trash. The message says which. Refused (409) while the folder is still being changed.
+      """)
     @extension("x-amazon-apigateway-integration", APIGatewayIntegration)
     @extension("x-remit-scope", "mail:actions")
     @toolName("delete_folder")
@@ -488,7 +504,7 @@ namespace RemitApi {
 
   @route("/accounts/{accountId}/folder-roles/{role}")
   namespace FolderRoleOperations {
-    @doc("Choose which folder is Trash, Sent, Junk and so on, or clear the choice. Exclusive by construction: the role always resolves to exactly one mailbox, so appointing a new one silently replaces whichever mailbox previously held it — there is no second place a duplicate appointment could live. Returns the account with its refreshed folderAppointments.")
+    @doc("Choose which folder is Trash, Sent, Junk and so on, or clear the choice. A role has one folder, so a new choice replaces the one before it. Answers with the account and its `folderAppointments`.")
     @extension("x-amazon-apigateway-integration", APIGatewayIntegration)
     @extension("x-remit-scope", "mail:actions")
     @commandName("folders role")
@@ -513,7 +529,7 @@ namespace RemitApi {
 
   @route("/accounts/{accountId}/filters")
   namespace FilterOperations {
-    @doc("List the caller's filters, whichever account they act on. Reading the list turns off a temporary filter whose time has passed.")
+    @doc("List your filters, whichever account they act on. Reading the list turns off a temporary filter whose time has passed.")
     @extension("x-amazon-apigateway-integration", APIGatewayIntegration)
     @extension("x-remit-scope", "mail:rules")
     @commandName("filters list")
@@ -626,7 +642,7 @@ namespace RemitApi {
 
   @route("/accounts/{accountId}/labels")
   namespace LabelOperations {
-    @doc("List the caller's labels, each with its folder in every account and the number of filters that use it. Labels belong to all accounts together.")
+    @doc("List your labels, each with its folder in every account and the number of filters that use it. Labels belong to all accounts together.")
     @extension("x-amazon-apigateway-integration", APIGatewayIntegration)
     @extension("x-remit-scope", "mail:read")
     @extension("x-remit-tool", "list_labels")
@@ -646,7 +662,7 @@ namespace RemitApi {
       | NotFoundError
       | UnauthorizedError;
 
-    @doc("Create a label. It works in every account of the caller, not only in the one in the address.")
+    @doc("Create a label. It works in all your accounts, not only in the one that you give here.")
     @extension("x-amazon-apigateway-integration", APIGatewayIntegration)
     @extension("x-remit-scope", "mail:rules")
     @extension("x-remit-tool", "create_label")
@@ -725,7 +741,7 @@ namespace RemitApi {
 
   @route("/accounts/{accountId}/organize")
   namespace OrganizeOperations {
-    @doc("Move or label every message that matches, once, at most 500 in one call. This is the one-time \"all like these\" back-apply. Returns immediately with an organizeJobId; poll GET /accounts/{accountId}/organize/{organizeJobId} for state, counts, remainingCount and the nextPosition that continues the selection. Never creates a Filter row (RFC 034 recap).")
+    @doc("Move or label every message that matches, once, at most 500 in one call. It makes no filter, so new mail is left alone. It answers at once with an `organizeJobId`, and does the work after that. The status of the job (`getOrganizeJob`) gives its `state` and its counts, how many messages are left in `remainingCount`, and the `nextPosition` to go on from in a next call.")
     @extension("x-amazon-apigateway-integration", APIGatewayIntegration)
     @extension("x-remit-scope", "mail:rules")
     @extension("x-remit-tool", "apply_filter")
@@ -739,7 +755,7 @@ namespace RemitApi {
       | ForbiddenError
       | UnauthorizedError;
 
-    @doc("List the messages that a back-apply with the same input would move or label, and change nothing. The previewed set equals the set a job with the same input would apply to.")
+    @doc("List the messages that the same input would move or label, and change nothing. They are the messages that one call would change, so at most 500. A saved filter can't be previewed: with a `filterId` it is refused (400).")
     @extension("x-amazon-apigateway-integration", APIGatewayIntegration)
     @extension("x-remit-scope", "mail:read")
     @commandName("organize preview")
@@ -755,7 +771,7 @@ namespace RemitApi {
 
   @route("/accounts/{accountId}/organize/{organizeJobId}")
   namespace OrganizeJobDetailOperations {
-    @doc("Get the status of a back-apply job. It holds the matched, applied and failed counts, how many messages still match after this batch, and the nextPosition that continues the selection. Terminal states are Complete and Failed.")
+    @doc("Show how far a job that moves or labels mail is. It says how many messages matched, how many were changed and how many failed, how many still match after these, and the `nextPosition` to go on from. The job is done when `state` is `Complete` or `Failed`.")
     @extension("x-amazon-apigateway-integration", APIGatewayIntegration)
     @extension("x-remit-scope", "mail:rules")
     @commandName("organize status")
@@ -772,7 +788,7 @@ namespace RemitApi {
 
   @route("/calendars")
   namespace CalendarOperations {
-    @doc("List the caller's calendar collections. Provisions the account config's default collection when it has none, so a first read never comes back empty and no client has to know how a calendar gets made.")
+    @doc("List your calendars. When you have none yet a first one is made, so the list is never empty.")
     @extension("x-amazon-apigateway-integration", APIGatewayIntegration)
     @extension("x-remit-scope", "calendar")
     @toolDescription("List your calendars. One with componentSet VtodoOnly holds tasks, the others hold events.")
@@ -781,7 +797,7 @@ namespace RemitApi {
     @get
     op listCalendars(): CalendarListResponse | UnauthorizedError;
 
-    @doc("Create a calendar collection. Refused with 400 when `urlSegment` is empty or already taken in this account config — the segment is the collection's identity, so a second create under the same one would otherwise silently return the collection that already exists. With `subscriptionUrl` the feed is fetched first and a fetch that fails is refused with 400 `subscription_unreachable`, naming why and never the URL. A feed over the host's limit is refused with 400 `subscription_too_large`, with that limit in megabytes in `details.maxMegabytes`.")
+    @doc("Create a calendar, or subscribe to one with `subscriptionUrl`. Refused (400) when `urlSegment` is empty or another of your calendars has it. A calendar to subscribe to is read first. It is refused when that fails (400 `subscription_unreachable`, with the reason and without the address), and when it is larger than this server takes (400 `subscription_too_large`, with the most it takes in `details.maxMegabytes`).")
     @extension("x-amazon-apigateway-integration", APIGatewayIntegration)
     @extension("x-remit-scope", "calendar")
     @toolDescription("Create a calendar. Refused when another of your calendars has the same urlSegment, or when nothing can be read at subscriptionUrl.")
@@ -794,13 +810,7 @@ namespace RemitApi {
       | ValidationError
       | UnauthorizedError;
 
-    @doc("""
-      Read the caller's calendars that come from somewhere else again. A client
-      asks for this when somebody opens or refreshes the calendar, and again
-      while it stays in view. It answers before anything is read, so the stored
-      events can show at once. Today it reads every `Subscribed` collection
-      whose `subscriptionEnabled` is on.
-      """)
+    @doc("Read your subscribed calendars again, to get what changed in them. It answers before they are read, so the events that are here can show at once. A calendar with `subscriptionEnabled` off is not read.")
     @extension("x-amazon-apigateway-integration", APIGatewayIntegration)
     @extension("x-remit-scope", "calendar")
     @toolDescription("Read your subscribed calendars again. Returns before they are read: a calendar in list_calendars has been read once its subscriptionCheckedAt is at or past the requestedAt returned here, and its subscriptionError says what went wrong, if anything.")
@@ -824,7 +834,7 @@ namespace RemitApi {
       | NotFoundError
       | UnauthorizedError;
 
-    @doc("Update a calendar collection. `subscriptionEnabled` is refused with 400 `not_subscribed` on a collection that is neither `Subscribed` nor `Connected`. Turning it off stops the refresh and removes nothing.")
+    @doc("Change a calendar. `subscriptionEnabled` is only for a calendar that you subscribed to or that is connected to a provider, and is refused for any other (400 `not_subscribed`). Turning it off removes nothing: the calendar is just not read again.")
     @extension("x-amazon-apigateway-integration", APIGatewayIntegration)
     @extension("x-remit-scope", "calendar")
     @toolDescription("Change a calendar. A field you leave out stays as it is. subscriptionEnabled is only for a calendar that comes from somewhere else: false stops reading it again and removes nothing.")
@@ -836,7 +846,7 @@ namespace RemitApi {
       @body input: UpdateCalendarInput,
     ): CalendarResponse | ValidationError | NotFoundError | UnauthorizedError;
 
-    @doc("Delete a calendar collection and every event in it. Refused with 400 `connected_calendar` for a connected one, which is turned off instead, and with 400 for the account's default collection: it is the one place an accepted invitation or a first event can land, and an account with no calendar has nowhere to put an event.")
+    @doc("Delete a calendar and every event or task in it. Refused for your default calendar (400), and for a connected one (400 `connected_calendar`), which you can turn off instead.")
     @extension("x-amazon-apigateway-integration", APIGatewayIntegration)
     @extension("x-remit-scope", "calendar")
     @toolDescription("Delete a calendar and every event or task in it. Refused for the default calendar, and for a connected one, which update_calendar can turn off instead.")
@@ -849,11 +859,7 @@ namespace RemitApi {
       | NotFoundError
       | UnauthorizedError;
 
-    @doc("""
-      Read whether this calendar has a feed address. Absent (404) until one is
-      minted. The token is not here: it is stored as a hash, so the only
-      moment it exists in the clear is the answer to the write below.
-      """)
+    @doc("Show whether a calendar has a secret address, which other calendar programs can subscribe to. 404 when it has none. The address itself is not in the answer: only making it gives it.")
     @extension("x-amazon-apigateway-integration", APIGatewayIntegration)
     @extension("x-remit-scope", "calendar")
     @toolDescription("Read whether a calendar has a feed address, the secret address other calendar programs subscribe to. Refused as not_found when it has none. Only put_calendar_feed ever returns the token.")
@@ -866,13 +872,9 @@ namespace RemitApi {
       | UnauthorizedError;
 
     @doc("""
-      Make a secret address for a calendar, or replace the one it has, and answer with its token in the clear. Idempotent in address rather than in value:
-      one calendar holds one token, so a second call rotates — the previous
-      URL stops resolving, which is how a subscription handed to the wrong
-      person is taken back.
-      
-      This is the only response that ever carries the plaintext. A client that
-      does not keep it rotates again.
+      Make a secret address for a calendar, or replace the one it has. Other calendar programs can subscribe to it. The answer has the token of the address, `/feeds/calendar/{feedToken}.ics`, and no other answer gives it again, so keep it.
+
+      A calendar has one secret address. Making another one stops the old one, so a program that subscribed to that one no longer gets the calendar.
       """)
     @extension("x-amazon-apigateway-integration", APIGatewayIntegration)
     @extension("x-remit-scope", "calendar")
@@ -887,7 +889,7 @@ namespace RemitApi {
       | NotFoundError
       | UnauthorizedError;
 
-    @doc("Revoke the calendar's feed address. Every subscribed client starts getting 404 on its next poll. Answered 404 when the calendar has no feed, so a revoke is never reported as having taken something away that was not there.")
+    @doc("Take back the secret address of a calendar. Every calendar program that subscribed to it stops getting the calendar. 404 when the calendar has no such address.")
     @extension("x-amazon-apigateway-integration", APIGatewayIntegration)
     @extension("x-remit-scope", "calendar")
     @toolDescription("Revoke a calendar feed address. Every calendar program that subscribed to it stops getting the calendar.")
@@ -940,18 +942,7 @@ namespace RemitApi {
   @route("/calendar-events")
   namespace CalendarEventOperations {
     @doc("""
-      List the events in a window, with every occurrence of a series. The server does the recurrence
-      expansion and the client renders instances — no RRULE is ever evaluated
-      in a browser, so a week grid and a day strip agree with each other and
-      with what a native client will later read over CalDAV.
-      
-      Occurrences are served from the stored occurrence index. A series whose
-      index stops before `to` — an open-ended event older than the expansion
-      horizon — is expanded live for this window instead, and nothing
-      unbounded is written to serve a read.
-      
-      Refused with 400 when `from` and `to` are not ISO 8601 date-times, when
-      `to` is not after `from`, or when the window is wider than a year.
+      List the events between two moments, with every occurrence of a repeating event. Each occurrence has the ids that changing or deleting it needs. Refused (400) when `from` or `to` is not an ISO 8601 date-time with a zone offset, when `to` is not after `from`, or when they are more than a year apart.
 
       Events of a subscribed calendar can be old. `calendars refresh` reads them again.
       """)
@@ -962,19 +953,19 @@ namespace RemitApi {
     @commandColumns("calendarObjectId", "start", "end", "summary")
     @get
     op listCalendarEvents(
-      @doc("Start of the window, an ISO 8601 date-time with zone offset. Inclusive.")
+      @doc("List from this moment on, an ISO 8601 date-time with a zone offset such as `2026-12-24T00:00:00+01:00`.")
       @query(#{ explode: true })
       from: string,
 
-      @doc("End of the window, an ISO 8601 date-time with zone offset. Exclusive.")
+      @doc("List up to this moment, which is itself not in the list. In the same form as `from`.")
       @query(#{ explode: true })
       to: string,
 
-      @doc("Restrict to these collections, repeated once per calendar. Omitted means every calendar the caller holds.")
+      @doc("Only events of this calendar. Give it once for each calendar. Without it, those of all your calendars.")
       @query(#{ explode: true })
       calendarId?: UUID[],
 
-      @doc("Restrict to the occurrences of this one resource, read from it alone rather than from its collection. A resource none of the listed collections holds lists nothing.")
+      @doc("Only this event, with each of its occurrences. The list is empty when none of the calendars you ask for has it.")
       @query(#{ explode: true })
       calendarObjectId?: UUID,
     ):
@@ -983,7 +974,7 @@ namespace RemitApi {
       | NotFoundError
       | UnauthorizedError;
 
-    @doc("Create an event, and mail an invitation to its guests. A program with a token makes the event first, and adds the guests with an update. The server builds the VEVENT and writes it through the single calendar write path — the same one an accepted invitation and a later CalDAV PUT go through — so the object, its expanded occurrences and the collection's sync sequence land together or not at all. Refused with 400 `read_only_calendar` for a `Subscribed` collection, whose events belong to the feed, and for a connected calendar the person can only read or that is turned off.")
+    @doc("Create an event, and mail an invitation to its guests. A program with a token makes the event first, and adds the guests with an update. Refused (400 `read_only_calendar`) for a calendar you can only read, such as a subscribed one, and for a connected calendar that is turned off.")
     @extension("x-amazon-apigateway-integration", APIGatewayIntegration)
     @extension("x-remit-scope", "calendar")
     @toolDescription("Create an event and mail an invitation to each of its guests. Refused for a calendar you can only read, such as a subscribed one.")
@@ -1003,7 +994,7 @@ namespace RemitApi {
 
   @route("/calendar-events/{calendarObjectId}")
   namespace CalendarEventDetailOperations {
-    @doc("Get one stored event, including its canonical iCalendar text and its etag.")
+    @doc("Show one event, with its guests, its iCalendar text and its `etag`, which a change of the event takes.")
     @extension("x-amazon-apigateway-integration", APIGatewayIntegration)
     @extension("x-remit-scope", "calendar")
     @commandName("events get")
@@ -1011,7 +1002,7 @@ namespace RemitApi {
     op getCalendarEvent(
       @path calendarObjectId: UUID,
 
-      @doc("Collection the resource lives in. A resource is addressed by its collection and its own id, which is what a client holds: every occurrence a listing returns carries both. Omitted, the resource is looked for in every collection the caller holds.")
+      @doc("The calendar that the event is in. Without it the event is looked for in all your calendars.")
       @query(#{ explode: true })
       calendarId?: UUID,
     ):
@@ -1021,31 +1012,15 @@ namespace RemitApi {
       | UnauthorizedError;
 
     @doc("""
-      Update an event, and mail the change to its guests, or an answer to its organizer. `scope` says what the caller meant by editing one
-      drawing of a series: `All` rewrites the master, `This` writes a
-      RECURRENCE-ID override for the named occurrence, and `Following` splits
-      the series — the master's rule is truncated and a second resource carries
-      the remainder under a UID of its own.
-      
-      `recurrenceId` is required for `This` and `Following` and is refused with
-      400 otherwise, along with a scope other than `All` on an event that does
-      not recur, and a `recurrenceId` naming no occurrence of the series.
-      
-      `If-Match` makes the write conditional on the etag the caller read. A
-      mismatch is 412: somebody replaced the resource in between, and applying
-      this patch would discard their change without either of them seeing it.
-      A program with a token always gives it.
-      
-      In a connected calendar the event answers with `change.state` `Pending`
-      until the provider has the edit. When the edit can't be put on its way,
-      nothing is saved and the answer is 500, so the same request can be sent
-      again. That also holds for a new event and for a delete. An edit that has to wait for another open
-      change of the event is refused with 409 `change_open`, `Following` with
-      400 `scope_not_supported`, and any edit of a calendar the person can only
-      read, or that is turned off, with 400 `read_only_calendar`. In an event
-      with `organizedElsewhere`, a change of the title, description, place,
-      time, repeat rule or guests is refused with 400 `not_organizer`; the
-      person's own answer goes through.
+      Change an event, and mail the change to its guests, or your answer to its organizer. In a repeating event, `scope` says what changes: `All` the whole series, `This` one occurrence, and `Following` that occurrence and every later one, which then become an event of their own.
+
+      `This` and `Following` need the `recurrenceId` of the occurrence. Refused (400) for a `recurrenceId` that the series doesn't have, and for `This` or `Following` in an event that doesn't repeat.
+
+      `If-Match` takes the `etag` of the event you read. When somebody changed the event since, nothing is saved (412). A program with a token always gives it.
+
+      In a connected calendar `change.state` is `Pending` until the provider has the change. When the change can't be put on its way, nothing is saved and the answer is 500, so you can send the same request again. That also holds for a new event and for a delete. A change that has to wait for another open change of the event is refused (409 `change_open`), and so is `Following` (400 `scope_not_supported`), and any change in a calendar that you can only read or that is turned off (400 `read_only_calendar`).
+
+      In an event with `organizedElsewhere`, a change of the title, description, place, time, repeat rule or guests is refused (400 `not_organizer`). Your own answer goes through.
       """)
     @extension("x-amazon-apigateway-integration", APIGatewayIntegration)
     @extension("x-remit-scope", "calendar")
@@ -1057,15 +1032,15 @@ namespace RemitApi {
     op updateCalendarEvent(
       @path calendarObjectId: UUID,
 
-      @doc("Collection the resource lives in")
+      @doc("The calendar that the event is in")
       @query(#{ explode: true })
       calendarId: UUID,
 
-      @doc("Which occurrences this update applies to. Defaults to `All`.")
+      @doc("What changes in a repeating event. Defaults to `All`.")
       @query(#{ explode: true })
       scope?: RecurrenceScope,
 
-      @doc("RECURRENCE-ID of the occurrence the update is anchored at, as the ISO 8601 UTC instant a listing returned. Required for `This` and `Following`. Optional for `All`, where it names the occurrence the edit was made from: a start or end in the patch is that occurrence's new time, and the whole series moves by as much.")
+      @doc("The occurrence to change in a repeating event: the `recurrenceId` that the list of events gives, an ISO 8601 date-time in UTC. Needed for `This` and `Following`. With `All` you can leave it out. Give it when a new start or end is that of this occurrence: the whole series then moves by as much.")
       @query(#{ explode: true })
       recurrenceId?: string,
 
@@ -1085,24 +1060,15 @@ namespace RemitApi {
       | UnauthorizedError;
 
     @doc("""
-      Delete an event, and mail its guests that it is cancelled. `All` removes the resource and every occurrence it
-      produced; `This` writes an EXDATE for the named occurrence and keeps the
-      rest of the series; `Following` truncates the series to end just before
-      it.
-      
-      Same refusals and the same `If-Match` precondition as the update.
-      An event in a `Subscribed` collection is refused with 400
-      `read_only_calendar`, here and on the update. So is one in a connected
-      calendar that the person can only read, or that is turned off. There, one
-      that has to wait for another open change of the event is refused with 409
-      `change_open`; deleting the whole event never waits.
-      
-      In an event with `organizedElsewhere`, `Following` is refused with 400
-      `not_organizer`: it would change the repeat rule. `This` and `All` go
-      through.
-      
-      Answers 200 with the cancellations it queued: one per guest when the
-      reader organizes the event, none otherwise.
+      Delete an event, and mail its guests that it is cancelled. In a repeating event, `scope` says what goes: `All` the whole series, `This` one occurrence, and `Following` that occurrence and every later one.
+
+      `This` and `Following` need the `recurrenceId` of the occurrence. `If-Match` takes the `etag` of the event you read, and when somebody changed the event since, nothing is deleted (412). What a change is refused for, a delete is refused for too.
+
+      So it is refused (400 `read_only_calendar`) for a calendar you can only read, such as a subscribed one, and for a connected calendar that is turned off. In a connected calendar a delete that has to wait for another open change of the event is refused (409 `change_open`). Deleting the whole event never waits.
+
+      In an event with `organizedElsewhere`, `Following` is refused (400 `not_organizer`). `This` and `All` go through.
+
+      Answers with the cancellations that go out, in `sends`: one for each guest when you organize the event, and none otherwise.
       """)
     @extension("x-amazon-apigateway-integration", APIGatewayIntegration)
     @extension("x-remit-scope", "calendar")
@@ -1114,15 +1080,15 @@ namespace RemitApi {
     op deleteCalendarEvent(
       @path calendarObjectId: UUID,
 
-      @doc("Collection the resource lives in")
+      @doc("The calendar that the event is in")
       @query(#{ explode: true })
       calendarId: UUID,
 
-      @doc("Which occurrences this delete applies to. Defaults to `All`.")
+      @doc("What to delete of a repeating event. Defaults to `All`.")
       @query(#{ explode: true })
       scope?: RecurrenceScope,
 
-      @doc("RECURRENCE-ID of the occurrence the delete is anchored at. Required for `This` and `Following`.")
+      @doc("The occurrence to delete from, in a repeating event: the `recurrenceId` that the list of events gives. Needed for `This` and `Following`.")
       @query(#{ explode: true })
       recurrenceId?: string,
 
@@ -1141,7 +1107,7 @@ namespace RemitApi {
 
   @route("/calendar-changes")
   namespace CalendarChangeOperations {
-    @doc("List every change in a connected calendar that waits for the person. A change that only waits for the provider is on its event.")
+    @doc("List every change in a connected calendar that waits for your answer. A change that only waits for the provider is on its event.")
     @extension("x-amazon-apigateway-integration", APIGatewayIntegration)
     @extension("x-remit-scope", "calendar")
     @commandName("events changes list")
@@ -1151,7 +1117,7 @@ namespace RemitApi {
 
   @route("/calendar-events/{calendarObjectId}/change")
   namespace CalendarEventChangeOperations {
-    @doc("Answer a change that waits for the person. `Mine` sends the person's version again, and `Theirs` drops it. Answers 204 when no event is left, and 409 `change_replaced` when the open change of the event is no longer the one in `changeId`.")
+    @doc("Answer a change in a connected calendar that waits for you. `Mine` sends your version again, and `Theirs` drops it for the one of the provider. The answer is empty (204) when no event is left. Refused (409 `change_replaced`) when the open change of the event is no longer the one in `changeId`.")
     @extension("x-amazon-apigateway-integration", APIGatewayIntegration)
     @extension("x-remit-scope", "calendar")
     @commandName("events changes resolve")
@@ -1171,7 +1137,7 @@ namespace RemitApi {
 
   @route("/calendar-free-busy")
   namespace CalendarFreeBusyOperations {
-    @doc("List when the caller is busy in a window, merged across every calendar they hold. Backs the clash check beside a mail invitation and the free-stretch maths in the day strip, neither of which should have to fetch every event and merge them itself. Refused with 400 on the same window rules as the event listing. Events of a subscribed calendar can be old. `calendars refresh` reads them again.")
+    @doc("List when you are busy between two moments, over all your calendars together. The moments have the same limits as for the list of events (400). Events of a subscribed calendar can be old. `calendars refresh` reads them again.")
     @extension("x-amazon-apigateway-integration", APIGatewayIntegration)
     @extension("x-remit-scope", "calendar")
     @toolDescription("List when you are busy in a time window of at most a year, over all your calendars together. Events of a subscribed calendar can be old. `refresh_calendars` reads them again.")
@@ -1179,11 +1145,11 @@ namespace RemitApi {
     @commandColumns("start", "end")
     @get
     op listCalendarFreeBusy(
-      @doc("Start of the window, an ISO 8601 date-time with zone offset. Inclusive.")
+      @doc("List from this moment on, an ISO 8601 date-time with a zone offset such as `2026-12-24T00:00:00+01:00`.")
       @query(#{ explode: true })
       from: string,
 
-      @doc("End of the window, an ISO 8601 date-time with zone offset. Exclusive.")
+      @doc("List up to this moment, which is itself not in the list. In the same form as `from`.")
       @query(#{ explode: true })
       to: string,
     ): CalendarFreeBusyResponse | ValidationError | UnauthorizedError;
@@ -1191,15 +1157,18 @@ namespace RemitApi {
 
   @route("/settings")
   namespace UserSettingsOperations {
-    @doc("Read the caller's settings.")
+    @doc("Show your settings, with those for classification and spam.")
     @extension("x-amazon-apigateway-integration", APIGatewayIntegration)
     @extension("x-remit-scope", "account")
     @toolDescription("Read your settings, including classification and spam settings.")
     @commandName("settings get")
     @get
-    op getUserSettings(): UserSettingsResponse | UnauthorizedError;
+    op getUserSettings():
+      | UserSettingsResponse
+      | NotFoundError
+      | UnauthorizedError;
 
-    @doc("Change the caller's settings. Answers with every setting as it now stands.")
+    @doc("Change your settings. Answers with every setting as it now stands.")
     @extension("x-amazon-apigateway-integration", APIGatewayIntegration)
     @extension("x-remit-scope", "account")
     @toolDescription("Change your settings and return their current values.")
@@ -1221,7 +1190,7 @@ namespace RemitApi {
     @route("/default-invitation-sender")
     op clearDefaultInvitationSender(): UserSettingsResponse | UnauthorizedError;
 
-    @doc("Delete the saved classification provider, its key and every classification setting. Classification is then off. Answers with every setting as it now stands.")
+    @doc("Delete the saved classification provider, the service that sorts your mail into categories, with its key and all its settings. Classification is then off. Answers with every setting as it now stands.")
     @extension("x-amazon-apigateway-integration", APIGatewayIntegration)
     @extension("x-remit-scope", "account")
     @commandName("settings clear-classification")
@@ -1230,7 +1199,7 @@ namespace RemitApi {
     @route("/classification-provider")
     op clearClassificationProvider(): UserSettingsResponse | UnauthorizedError;
 
-    @doc("Classify one built-in sample message with the form values, saved or not, and answer with the label or the failure. An empty key uses the key saved for the same base URL. Saved settings stay as they were, and the call counts toward no daily limit.")
+    @doc("Try a classification provider on one built-in sample message, and show the label it gives or what went wrong. The provider doesn't have to be saved. An empty key uses the key saved for the same base URL. Nothing is saved, and the try doesn't count toward a daily limit.")
     @extension("x-amazon-apigateway-integration", APIGatewayIntegration)
     @extension("x-remit-scope", "account")
     @toolOpenWorld(true)
@@ -1246,14 +1215,14 @@ namespace RemitApi {
 
   @route("/classification-stats")
   namespace ClassificationStatsOperations {
-    @doc("Count what the classifier and the spam service decided for mail that arrived on or after `since`, and how often the reader corrected it. Refused with 400 when `since` is not an ISO 8601 date-time with zone offset.")
+    @doc("Count what the classifier and the spam service decided about your mail since a moment, and how often you corrected them. Refused (400) when `since` is not an ISO 8601 date-time with a zone offset.")
     @extension("x-amazon-apigateway-integration", APIGatewayIntegration)
     @extension("x-remit-scope", "mail:read")
     @toolName("classifier_stats")
     @commandName("spam stats")
     @get
     op getClassificationStats(
-      @doc("Start of the window, an ISO 8601 date-time with zone offset. Inclusive.")
+      @doc("Count mail that arrived from this moment on, an ISO 8601 date-time with a zone offset such as `2026-12-24T00:00:00+01:00`.")
       @query(#{ explode: true })
       since: string,
     ): ClassifierStats | ValidationError | UnauthorizedError;
@@ -1261,7 +1230,7 @@ namespace RemitApi {
 
   @route("/calendar-tasks")
   namespace CalendarTaskOperations {
-    @doc("List the tasks due in a window, across every task collection the caller holds, in due order. Refused with 400 on the same window rules as the event listing.")
+    @doc("List the tasks that are due between two moments, over all your task calendars, in the order they are due. The moments have the same limits as for the list of events (400).")
     @extension("x-amazon-apigateway-integration", APIGatewayIntegration)
     @extension("x-remit-scope", "calendar")
     @toolDescription("List the tasks due in a time window of at most a year, over all your task calendars, in the order they are due.")
@@ -1269,15 +1238,15 @@ namespace RemitApi {
     @commandColumns("calendarTaskId", "due", "summary")
     @get
     op listCalendarTasks(
-      @doc("Start of the window, an ISO 8601 date-time with zone offset. Inclusive.")
+      @doc("List from this moment on, an ISO 8601 date-time with a zone offset such as `2026-12-24T00:00:00+01:00`.")
       @query(#{ explode: true })
       from: string,
 
-      @doc("End of the window, an ISO 8601 date-time with zone offset. Exclusive.")
+      @doc("List up to this moment, which is itself not in the list. In the same form as `from`.")
       @query(#{ explode: true })
       to: string,
 
-      @doc("Restrict to these task collections, repeated once per calendar. Omitted means every one the caller holds.")
+      @doc("Only tasks of this calendar. Give it once for each calendar. Without it, those of all your task calendars.")
       @query(#{ explode: true })
       calendarId?: UUID[],
     ):
@@ -1286,7 +1255,7 @@ namespace RemitApi {
       | NotFoundError
       | UnauthorizedError;
 
-    @doc("Create a task. Refused with 400 `not_a_task_calendar` when `calendarId` names an event collection.")
+    @doc("Create a task. Refused (400 `not_a_task_calendar`) when `calendarId` is a calendar for events.")
     @extension("x-amazon-apigateway-integration", APIGatewayIntegration)
     @extension("x-remit-scope", "calendar")
     @commandName("tasks create")
@@ -1301,7 +1270,7 @@ namespace RemitApi {
 
   @route("/calendar-tasks/{calendarTaskId}")
   namespace CalendarTaskDetailOperations {
-    @doc("Get one task, with its iCalendar text and its etag.")
+    @doc("Show one task, with its iCalendar text and its `etag`, which a change of the task takes.")
     @extension("x-amazon-apigateway-integration", APIGatewayIntegration)
     @extension("x-remit-scope", "calendar")
     @commandName("tasks get")
@@ -1309,12 +1278,12 @@ namespace RemitApi {
     op getCalendarTask(
       @path calendarTaskId: UUID,
 
-      @doc("Collection the task lives in. Omitted, it is looked for in every task collection the caller holds.")
+      @doc("The calendar that the task is in. Without it the task is looked for in all your task calendars.")
       @query(#{ explode: true })
       calendarId?: UUID,
     ): CalendarTaskResponse | NotFoundError | UnauthorizedError;
 
-    @doc("Update a task. `If-Match` makes the write conditional on the etag the caller read; a mismatch is 412.")
+    @doc("Change a task. `If-Match` takes the `etag` of the task you read, and when the task changed since, nothing is saved (412).")
     @extension("x-amazon-apigateway-integration", APIGatewayIntegration)
     @extension("x-remit-scope", "calendar")
     @toolDescription("Change a task. A field you leave out stays as it is.")
@@ -1324,7 +1293,7 @@ namespace RemitApi {
     op updateCalendarTask(
       @path calendarTaskId: UUID,
 
-      @doc("Collection the task lives in")
+      @doc("The calendar that the task is in")
       @query(#{ explode: true })
       calendarId: UUID,
 
@@ -1341,7 +1310,7 @@ namespace RemitApi {
       | PreconditionFailedError
       | UnauthorizedError;
 
-    @doc("Delete a task. Same `If-Match` precondition as the update.")
+    @doc("Delete a task. `If-Match` takes the `etag` of the task you read, and when the task changed since, nothing is deleted (412).")
     @extension("x-amazon-apigateway-integration", APIGatewayIntegration)
     @extension("x-remit-scope", "calendar")
     @toolDescription("Delete a task.")
@@ -1351,7 +1320,7 @@ namespace RemitApi {
     op deleteCalendarTask(
       @path calendarTaskId: UUID,
 
-      @doc("Collection the task lives in")
+      @doc("The calendar that the task is in")
       @query(#{ explode: true })
       calendarId: UUID,
 
@@ -1426,7 +1395,7 @@ namespace RemitApi {
       | ForbiddenError
       | UnauthorizedError;
 
-    @doc("Get the sync status of an account, with the progress of each folder. The progress is computed from watermarks. Read-only — does not write or contend with the mailbox sync lock (RFC 023).")
+    @doc("Show how far fetching the mail of an account is, with the progress of each folder. The number of messages fetched so far is an estimate. Changes nothing.")
     @extension("x-amazon-apigateway-integration", APIGatewayIntegration)
     @extension("x-remit-scope", "account")
     @toolDescription("Get account and mailbox sync progress.")
@@ -1628,7 +1597,7 @@ namespace RemitApi {
 
   @route("/accounts/{accountId}")
   namespace AccountDetailOperations {
-    @doc("Update an existing account. Answers 409 and saves nothing when its mail servers, login or password changed at the same moment.")
+    @doc("Change a mail account. When its mail servers, login or password changed at the same moment, nothing is saved (409).")
     @extension("x-amazon-apigateway-integration", APIGatewayIntegration)
     @extension("x-remit-scope", "account")
     @toolOpenWorld(true)
@@ -1676,11 +1645,11 @@ namespace RemitApi {
   @route("/threads/{threadId}/messages")
   namespace ThreadDetailOperations {
     @doc("""
-      List the messages of a conversation, whichever folder they are in. A conversation spans INBOX, Sent, Archive and any folder the user filed a message in, so it is never scoped to one mailbox. Soft-deleted messages (including anything moved to Trash) are excluded.
-      
-      One entry per piece of mail. A message synced from several folders is stored once, and where a second row exists for the same Message-ID — a copy taken with `copyMessages`, which gives its copy a fresh message id — the oldest is returned and the rest are dropped.
-      
-      Ordering: oldest first, by the date the message was sent, with `threadMessageId` breaking ties. A conversation is read in the order it happened, so a reply always follows the message it answers. Pass `order=desc` for the reverse.
+      List the messages of a conversation, whichever folders they are in. Messages that were deleted or that are in Trash are left out.
+
+      A mail that is in more than one folder is in the list once. When there are copies of a mail, the oldest one is listed.
+
+      The oldest message comes first, by the date it was sent. `order=desc` turns that around.
       """)
     @extension("x-amazon-apigateway-integration", APIGatewayIntegration)
     @extension("x-remit-scope", "mail:read")
@@ -1703,41 +1672,17 @@ namespace RemitApi {
   @route("/threads")
   namespace UnifiedThreadOperations {
     @doc("""
-      List the inbox of all accounts together, newest first. With `query` or `everywhere` it reaches every folder except Trash. The rows are the threads of all non-muted accounts of the caller, ordered by sentDate desc (search mode ranks sender matches first, see below). Each row carries an attached `accountId` (derived from a mailboxId→accountId map at read time) plus the usual `senderTrust` enrichment; `category` is served from the ThreadMessage row. Served by the `byDate` LSI1 (pk = the caller's account config), so the caller can never see another account config's threads.
-      
-      INBOX scope: results are filtered to each account's top-level INBOX, matched by exact path `fullPath === "INBOX"` (RFC 6154 defines no Inbox special-use). By design this excludes namespaced sub-paths like `INBOX/Receipts` and non-English server primaries — the unified inbox is each account's primary INBOX, not its sub-folders. Soft-deleted rows are also excluded.
-      
-      Mute exclusion: muted accounts and muted mailboxes are excluded. The inbox/mute filter set is rebuilt per page from live state, so muting/unmuting a mailbox mid-pagination takes effect on the next page (never retroactively).
-      
-      Pagination: pass the returned `continuationToken` to fetch the next page; keep paging until it is absent. In the default (INBOX) mode the INBOX/deleted filter is applied after the index read with a bounded read window per request, so a page may return FEWER than `limit` rows while still carrying a `continuationToken` — treat the presence of the token (not a full page) as the "more results" signal. No rows are skipped or duplicated across pages.
-      
-      Starred mode (`starred=true`): served by the `byStarred` LSI4 instead. A star is a marker on the mail rather than on its placement, so the INBOX scope does not apply and a starred thread in Archive is still returned. Excluded are muted and soft-deleted rows as usual, plus the folders a star never surfaces from: Junk, Trash, and Gmail's All Mail (a second copy of everything, whose rows would otherwise double every starred message). All filtering happens in the query, so a page is short only when the results are exhausted. Rows are per mailbox: the same mail filed in two folders is two rows sharing a `threadId`, and a client rendering one row per conversation collapses by `threadId` across the pages it has accumulated.
-      
-      Search mode (`query=<text>`): the listing widens past the INBOX scope to every non-muted mailbox of every non-muted account, and returns only rows whose subject, From address or body text matches the text. This is the unscoped search of the daily brief: one query reaching every folder of every account. Whitespace splits the text into terms and every term must match (AND), each against subject OR From OR body. Matching is case-insensitive substring, not tokenized full-text, so it does not stem. Rows come in two tiers: a row whose From matches any term ranks above a row that only mentions the terms in its subject or body text, and each tier runs in date order.
-      
-      Body text is the stored preview the row carries — the first prose of the message with quoted replies removed, which is the same text the row renders under its subject. A term further into a long message is not reached; a term the reader can see on the row is.
-      
-      Search scope: every non-muted mailbox EXCEPT Trash. The scope is defined by what it excludes, so anything a server offers that is not on that list is searched — Spam, Drafts and Gmail's virtual folders (All Mail, Starred, Important) included. Spam is deliberately in scope: the point of an unscoped search is that it reaches the folders the user did not think to look in. Combining `query` with `starred=true` searches the starred scope instead.
-      
-      Duplicates: a virtual folder holds a second copy of mail that also lives in a real folder, so a backend keying a row by its mailbox returns the same message several times — a starred, Important Gmail inbox message four times. The extras are dropped from the response by message identity, keeping the copy in a real folder, so one message is one row. This is done after the read rather than by barring those folders from the scope, because a message whose only stored row sits in one of them would otherwise become unfindable. De-duplication is per page: a duplicate split across a page boundary survives, the same caveat that applies to collapsing by `threadId`. A page may therefore return fewer rows than `limit` while still carrying a `continuationToken`.
-      
-      Search mode and pagination: `limit` is a page size over MATCHES, capped server-side at 500. A page may be shorter than `limit` for two reasons — the matches ran out, or duplicates were dropped from it — so treat the presence of a `continuationToken` as the "more results" signal rather than a full page. Page until the token is absent.
-      
-      What a row is in search mode: one per message, not one per mailbox. This differs from the starred mode above, where the same mail filed in two folders is two rows sharing a `threadId`. Collapsing by `threadId` is still a client's job if it renders one row per CONVERSATION, since distinct messages in one thread remain distinct rows here.
-      
-      Callers that omit `query` are unaffected: the INBOX (and starred) listings behave exactly as before.
-      
-      Row filters: `category`, `unread` and `attachments` are columns on the ThreadMessage row, so each is a predicate inside the query rather than a pass over what a page returned. They compose with every mode above — INBOX, starred and search alike — and a page therefore comes back full of matches however rare the criterion is. This is what the cross-account collections need: filtering the pages a client happens to have loaded shows an empty list whenever the matching mail sits below the newest page (#308).
-      
-      Field filters: `from` and `subject` each match one field, which the single `query` cannot express — it matches both at once. They compose with `query` and with each other as further AND terms.
-      
-      Account scope: `accountId` narrows every mode to the mailboxes of one account. The scope is built from the account's own mailboxes, so the listing, the count and the search all answer over the same set. Without it the listing is the cross-account aggregate.
-      
-      Folder scope: `mailboxId` narrows the same scope to one folder, and composes with `accountId` as a further AND — a folder of another account leaves the scope empty and matches nothing. It is how a caller asks what one folder holds of a cross-account search, counted in the same conversations the unscoped listing renders. A folder the scope already excludes — Trash, a muted one, one of a muted account — stays excluded. `wholeFolderId` replaces the scope instead: it reads that one folder, whichever it is.
-      
-      Muted senders: `muted=false` excludes rows whose From address is muted, `muted=true` returns only those, and omitting it filters nothing. Muting is a property of the address rather than a column on the row, so this is the one predicate that reaches outside the ThreadMessage table; it applies to the listing and the `count` alike, which is what lets a caller that hides muted mail state a number that is the size of what it renders.
-      
-      Counting: `count=true` answers how many CONVERSATIONS match, over the whole scope and independent of `limit`. `results=false` omits the rows, which is how a header total is read without also paying for a page of mail. Conversations rather than rows because that is what this listing renders: a row is per mailbox, so the same mail filed in two folders is two rows sharing a `threadId`, and clients collapse by it. Counting rows would put a third number beside a list that shows a second one.
+      List the inbox of all accounts together, newest first. With `query` or `everywhere` it reaches every folder except Trash. Muted accounts, muted folders and deleted mail are left out. The inbox is the folder INBOX alone, without the folders inside it, such as `INBOX/Receipts`.
+
+      With `starred` it lists your starred mail in every folder except Junk, Trash and Gmail's All Mail. A mail that is in two folders is then in the list twice, with the same `threadId`.
+
+      With `query` it lists mail that has every word you give in its subject, its sender or its text. A word also finds longer words that start with it, and capitals and accents make no difference. Quoted replies in the text are not searched. Mail whose sender has one of the words comes first, then the rest, and each of the two is in the order of the dates. Spam, Drafts and Gmail's own folders, such as Important, are searched too. With `starred` as well, it searches your starred mail. A mail that is in more than one folder is once on a page.
+
+      `from`, `subject`, `category`, `unread`, `attachments`, `muted`, `before` and `after` each narrow the list further, over all of the mail and not only over one page. `accountId` narrows it to one account and `mailboxId` to one folder. A folder that the list doesn't reach, such as Trash or a muted one, then gives nothing. `wholeFolderId` lists one folder by itself, whichever it is.
+
+      With `count` it also says how many conversations match, over all pages. A search for text stops counting at a thousand, and then `hasMoreThanCount` is true. With `results=false` only the count comes back.
+
+      `limit` is the size of a page, and at most 500 when you search. A page can have fewer rows than that while there are more, so pass the returned `continuationToken` to fetch the next page, and keep paging until it is absent. A row is one message, not one conversation: rows with the same `threadId` belong together. When a folder is muted or unmuted in between, that counts from the next page.
       """)
     @extension("x-amazon-apigateway-integration", APIGatewayIntegration)
     @extension("x-remit-scope", "mail:read")
@@ -1760,7 +1705,7 @@ namespace RemitApi {
       @query(#{ explode: true })
       starred?: boolean,
 
-      @doc("Words to look for in the subject, the sender and the first text of a mail. Every word has to match. It looks in every folder except Trash.")
+      @doc("Words to look for in the subject, the sender and the text of a mail. Every word has to match. It looks in every folder except Trash.")
       @query(#{ explode: true })
       query?: string,
 
@@ -1864,15 +1809,15 @@ namespace RemitApi {
       @query(#{ explode: true })
       order?: SortOrder,
 
-      @doc("Free text to match against subject, From address and body text. Whitespace splits it into terms and every term must match, each against any one of the three. Body text is the stored preview the row carries — the first prose of the message with quoted replies removed — so a term further into a long message is not reached; a term the reader can see on the row is. Matching is accent- and case-insensitive substring, not tokenized full-text, so it neither stems nor ranks.")
+      @doc("Words to look for in the subject, the sender and the text of a mail. Every word has to match, each in any of the three. A word also finds longer words that start with it, and capitals and accents make no difference. Quoted replies in the text are not searched.")
       @query(#{ explode: true })
       query?: string,
 
-      @doc("Match the subject alone, where `query` matches all three fields at once.")
+      @doc("Only mail with this text in the subject.")
       @query(#{ explode: true })
       subject?: string,
 
-      @doc("Match the From address or display name alone, where `query` matches all three fields at once.")
+      @doc("Only mail whose sender has this text in the name or the address.")
       @query(#{ explode: true })
       from?: string,
 
@@ -1885,27 +1830,27 @@ namespace RemitApi {
       @query(#{ explode: true })
       attachments?: boolean,
 
-      @doc("Filter to messages whose From address has one of these trust levels. Applied as a SQL predicate over the whole mailbox, so a page comes back full of matches.")
+      @doc("Only mail of senders that you know this well. Give it once for each level.")
       @query(#{ explode: true })
       senderTrust?: SenderTrust[],
 
-      @doc("Filter to messages with one of these header-derived categories. Applied as a SQL predicate over the whole mailbox, so a page comes back full of matches however rare the category is. `uncategorized` is one of them.")
+      @doc("Only mail in one of these categories. `uncategorized` is the mail that has none.")
       @query(#{ explode: true })
       category?: MessageCategory[],
 
-      @doc("Filter on the DKIM signal. `false` matches only mail whose checked signature matches the sender. Mail judged before `signerDomain` was written never matches `false`.")
+      @doc("Only mail whose DKIM signature doesn't match its sender, or with `false` only mail whose checked signature does. With `false`, older mail that was judged without keeping who signed it (`signerDomain`) is left out.")
       @query(#{ explode: true })
       dkimMismatch?: boolean,
 
-      @doc("Include how many messages the query matches, exactly, over the whole mailbox. Opt-in because it is a second read over the entire match set rather than a by-product of the page: ask for it on a deliberate act, never on a keystroke.")
+      @doc("Also say how many messages match, in the whole folder. It reads every match, so ask for it only when somebody wants the number. A search for text stops counting at a thousand, and then `hasMoreThanCount` is true.")
       @query(#{ explode: true })
       count?: boolean,
 
-      @doc("Return matching rows. Default true; set false for a count-only response.")
+      @doc("With `false` the answer has no mail, only the count. Default: true")
       @query(#{ explode: true })
       results?: boolean,
 
-      @doc("Page size for the rows returned, capped server-side at 500. It bounds this page and nothing else: `count` is over the whole mailbox and does not move when this does.")
+      @doc("How many messages come at once, at most 500. The count is over the whole folder, whatever this is.")
       @query(#{ explode: true })
       limit?: int32,
     ): ThreadSearchResponse | ValidationError | UnauthorizedError;
@@ -1917,7 +1862,7 @@ namespace RemitApi {
 
   @route("/outbox")
   namespace OutboxOperations {
-    @doc("Write a mail and keep it as a draft, to send by its id. The app can also send it at once with `sendImmediately`, and a program with a token can't. Sending at once is refused with 400 `mail_sync_off` from an account whose syncedServices leave out Mail, and with 400 `forward_original_missing` for a mail with a `missingOriginalId`.")
+    @doc("Write a mail and keep it as a draft, to send by its id. The app can also send it at once with `sendImmediately`, and a program with a token can't. Sending at once is refused from an account with Mail turned off (400 `mail_sync_off`), and for a forward that doesn't have its whole original yet (400 `forward_original_missing`).")
     @extension("x-amazon-apigateway-integration", APIGatewayIntegration)
     @extension("x-remit-scope", "mail:send")
     @extension("x-remit-token-refused-with", #{
@@ -1958,7 +1903,7 @@ namespace RemitApi {
       | NotFoundError
       | UnauthorizedError;
 
-    @doc("Change a draft. A field that is left out stays as it is, and a recipient field or a subject that is given empty is made empty. With `attachmentIds` the files that are not in it are removed; without it every file stays. `If-Match` with the `updatedAt` that the caller read makes the change conditional: when somebody changed the draft since, it is refused with 412 and nothing is saved.")
+    @doc("Change a draft. A field that is left out stays as it is, and a recipient field or a subject that is given empty is made empty. With `attachmentIds` the files that are not in it are removed; without it every file stays. `If-Match` takes the `updatedAt` of the draft you read, and when somebody changed the draft since, nothing is saved (412).")
     @extension("x-amazon-apigateway-integration", APIGatewayIntegration)
     @extension("x-remit-scope", "mail:send")
     @commandName("drafts update")
@@ -1983,7 +1928,7 @@ namespace RemitApi {
       | ForbiddenError
       | UnauthorizedError;
 
-    @doc("Delete a draft or failed outbox message.")
+    @doc("Delete a draft, or a mail that could not be sent.")
     @extension("x-amazon-apigateway-integration", APIGatewayIntegration)
     @extension("x-remit-scope", "mail:send")
     @commandName("drafts delete")
@@ -1995,7 +1940,7 @@ namespace RemitApi {
       | ForbiddenError
       | UnauthorizedError;
 
-    @doc("Send a draft, or try a failed one again. A draft on an account whose syncedServices leave out Mail is refused with 400 `mail_sync_off`, and one with a `missingOriginalId` with 400 `forward_original_missing` unless `withoutOriginal` is true. A refused draft stays a draft.")
+    @doc("Send a draft, or try a failed one again. Refused from an account with Mail turned off (400 `mail_sync_off`), and for a forward that doesn't have its whole original (400 `forward_original_missing`), unless `withoutOriginal` is true. A refused draft stays a draft.")
     @extension("x-amazon-apigateway-integration", APIGatewayIntegration)
     @extension("x-remit-scope", "mail:send")
     @commandName("drafts send")
@@ -2076,7 +2021,7 @@ namespace RemitApi {
       | ForbiddenError
       | UnauthorizedError;
 
-    @doc("Confirm that the file for an attachment is uploaded, by checking what storage holds.")
+    @doc("Say that the file for an attachment is uploaded, so that it goes along with the draft. The server checks that it has the file.")
     @extension("x-amazon-apigateway-integration", APIGatewayIntegration)
     @extension("x-remit-scope", "mail:send")
     @commandName("attachments complete")
@@ -2106,7 +2051,7 @@ namespace RemitApi {
       @query(#{ explode: true }) q: string,
       @query(#{ explode: true }) limit?: int32,
 
-      @doc("Only addresses whose flag of this name is set to `value: true`")
+      @doc("Only senders with this mark")
       @query(#{ explode: true })
       flag?: AddressTrustFlag,
     ): ResultList<AddressResponse> | UnauthorizedError;
@@ -2152,7 +2097,7 @@ namespace RemitApi {
       | UnprocessableEntityError
       | UnauthorizedError;
 
-    @doc("Get the raw RFC822/MIME source of a message (headers and body) for inspection.")
+    @doc("Show a message exactly as the mail server has it, with all its headers. That is its RFC 822 (MIME) source.")
     @extension("x-amazon-apigateway-integration", APIGatewayIntegration)
     @extension("x-remit-scope", "mail:read")
     @commandName("messages raw")
@@ -2220,7 +2165,7 @@ namespace RemitApi {
 
   @route("/accounts/{accountId}/messages")
   namespace AccountMessageOperations {
-    @doc("Check up to 10 messages again for spam and for their category, and answer once they are done. The category classifier and the spam service judge them (RFC 041). Sets a category only on mail that is still uncategorized, and never labels a message the owner marked Not spam. Writes verdicts and labels; with `move` it also applies placement. The call succeeds when some messages fail: each lands in `successful` or `failed`.")
+    @doc("Check up to 10 messages again for spam and for their category, and answer once they are done. Only a message without a category gets one, and a message that you marked as not spam gets no label. With `move` it also moves spam to Junk. When some messages can't be checked, the others still are: each one is in `successful` or in `failed`.")
     @extension("x-amazon-apigateway-integration", APIGatewayIntegration)
     @extension("x-remit-scope", "mail:rules")
     @commandName("spam check")
@@ -2304,7 +2249,7 @@ namespace RemitApi {
       | ForbiddenError
       | UnauthorizedError;
 
-    @doc("Put a label on messages, or take it off. This is the manual \"just these\" scope (RFC 034 recap, issue #26). `appliedByFilterId` stays absent on the resulting `MessageLabel` rows; that provenance is reserved for filter/organize applies.")
+    @doc("Put a label on messages, or take it off. A label that a filter put on has that filter in `appliedByFilterId`, and one that you put on here has not.")
     @extension("x-amazon-apigateway-integration", APIGatewayIntegration)
     @extension("x-remit-scope", "mail:actions")
     @commandName("label")
@@ -2317,7 +2262,7 @@ namespace RemitApi {
       | ForbiddenError
       | UnauthorizedError;
 
-    @doc("Report messages as spam: block the sender and move each message to the account's Junk folder. The block is `Address.flags.blocked`. Skips the block (but still moves the message) when the sender is the account's own address. One call replaces composing the old separate `Block` and `Mark spam` actions — a single user intent, a single failure story. The sender block is written first and does not wait on the move; a failed move never rolls it back. Idempotent under a repeated call.")
+    @doc("Report messages as spam: block the sender and move each message to the account's Junk folder. The sender gets the mark `blocked`. A message from the address of the account itself is moved too, and that address is not blocked. The sender is blocked first, and stays blocked when the move fails. Reporting a message again does no harm.")
     @extension("x-amazon-apigateway-integration", APIGatewayIntegration)
     @extension("x-remit-scope", "mail:actions")
     @commandName("spam report")
@@ -2330,7 +2275,7 @@ namespace RemitApi {
       | ForbiddenError
       | UnauthorizedError;
 
-    @doc("Undo a spam report: unblock the sender and move each message back to the folder it came from. It clears the sender's `blocked` flag (never promotes to trusted/wellknown) and reads the folder from `Message.originalMailboxId`. A message in Junk with no `spamReport` and no `originalMailboxId` is Remit's own Junk verdict: it moves to the Inbox and the sender gets `neverSpam`. A message whose move is still in flight waits for it to settle, then fails with \"has not settled yet\". Idempotent under a repeated call. Each message is processed independently and concurrently, so the request's total wait is bounded by one message's settle timeout rather than accumulating across the batch.")
+    @doc("Undo a spam report: unblock the sender and move each message back to the folder it came from. The sender is no longer `blocked`, and doesn't become trusted by it. A message that remit itself put in Junk goes to the inbox, and its sender gets the mark `neverSpam`. A message that is still being moved is waited for, and fails with \"has not settled yet\" when that takes too long. The other messages go on meanwhile. Undoing it again does no harm.")
     @extension("x-amazon-apigateway-integration", APIGatewayIntegration)
     @extension("x-remit-scope", "mail:actions")
     @commandName("spam undo")
@@ -2350,7 +2295,7 @@ namespace RemitApi {
 
   @route("/calendar-suggestions")
   namespace CalendarSuggestionOperations {
-    @doc("List the caller's suggestions in one state, newest first. `Pending` is the set that is waiting on a person and the one a client normally asks for.")
+    @doc("List the events suggested from your mail in one state, newest first. The ones that are `Pending` wait for your answer.")
     @extension("x-amazon-apigateway-integration", APIGatewayIntegration)
     @extension("x-remit-scope", "calendar")
     @toolDescription("List the events suggested from your mail in one state, newest first. Pending ones wait for your answer. Pass the returned continuationToken for the next page.")
@@ -2371,7 +2316,7 @@ namespace RemitApi {
 
   @route("/messages/{messageId}/calendar-suggestions")
   namespace MessageCalendarSuggestionOperations {
-    @doc("List every suggestion read out of one message, in whatever state each has reached — a superseded revision included, so the card can say which revision replaced it.")
+    @doc("List every event suggested from one message, whatever its state. One that a newer message replaced is in it too, and says which.")
     @extension("x-amazon-apigateway-integration", APIGatewayIntegration)
     @extension("x-remit-scope", "calendar")
     @toolDescription("List every calendar suggestion found in one message, whatever its state.")
@@ -2387,29 +2332,11 @@ namespace RemitApi {
   @route("/calendar-suggestions/{suggestionId}")
   namespace CalendarSuggestionActionOperations {
     @doc("""
-      Add the suggested event to a calendar. One transaction: a VCALENDAR is
-      built from the invitation's own bytes, keeping its UID and SEQUENCE and
-      marking the user `ATTENDEE;PARTSTAT=ACCEPTED`, and written through the
-      same service function every other calendar write goes through — so a web
-      edit and a native edit of that event cannot diverge. Accepting a `Cancel`
-      suggestion writes `STATUS:CANCELLED` on the resource the same way.
-      
-      `answer: Tentative` writes the same resource with `PARTSTAT=TENTATIVE`
-      and moves the suggestion to `Tentative` instead of `Accepted`.
-      
-      No reply is sent to the organizer. This endpoint sends no mail at all,
-      and the card says so.
-      
-      Idempotent: accepting an already-accepted suggestion rewrites the same
-      resource and returns the same suggestion, because both the resource id
-      and the suggestion id are derived rather than minted.
-      
-      400 when the suggestion is not one that can be accepted — already
-      answered otherwise, dismissed or superseded — when a `Cancel` suggestion
-      is answered `Tentative`, or when its iCalendar will not parse.
-      
-      409 `change_open` when the answer has to wait for an open change of the
-      event in a connected calendar.
+      Add the suggested event to a calendar. With `answer` `Tentative` it is added as a maybe, and the suggestion becomes `Tentative` instead of `Accepted`. When the suggestion is a cancellation (`Cancel`), the event in the calendar is marked as cancelled. The organizer gets no mail.
+
+      Accepting a suggestion again gives the same event, not a second one.
+
+      Refused (400) when the suggestion already has another answer, was put aside or was replaced by a newer one, when a cancellation is answered with `Tentative`, when the calendar is a subscribed one, and when the invitation can't be read. Refused (409 `change_open`) when the answer has to wait for another open change of the event in a connected calendar.
       """)
     @extension("x-amazon-apigateway-integration", APIGatewayIntegration)
     @extension("x-remit-scope", "calendar")
@@ -2428,7 +2355,7 @@ namespace RemitApi {
       | ConflictError
       | UnauthorizedError;
 
-    @doc("Say no to a suggested event. Writes no calendar object and sends no reply to the organizer. Idempotent; 400 when the suggestion was already accepted, since a resource exists and declining would not remove it, and 409 `change_open` when the answer has to wait for an open change of the event in a connected calendar.")
+    @doc("Say no to a suggested event. Nothing changes in a calendar, and the organizer gets no mail. Saying no again does no harm. Refused (400) when the suggestion already has another answer or was replaced by a newer one. Reopening it takes an answer back. Refused (409 `change_open`) when the answer has to wait for another open change of the event in a connected calendar.")
     @extension("x-amazon-apigateway-integration", APIGatewayIntegration)
     @extension("x-remit-scope", "calendar")
     @toolDescription("Decline a calendar suggestion. Sends no mail to the organizer. Refused once it was accepted; reopen_calendar_suggestion takes that back.")
@@ -2443,7 +2370,7 @@ namespace RemitApi {
       | ConflictError
       | UnauthorizedError;
 
-    @doc("Put a suggested event aside without an answer. Writes no calendar object. With `muteSender`, also writes a standing `Filter` rule on the message's sender so their invitations stop being offered. Idempotent; 400 when the suggestion was already accepted.")
+    @doc("Put a suggested event aside without an answer. Nothing changes in a calendar. With `muteSender` the events in mail of its sender are no longer suggested either, by a filter that is made for it. Doing it again does no harm. Refused (400) when the suggestion already has an answer or was replaced by a newer one. Reopening it takes an answer back.")
     @extension("x-amazon-apigateway-integration", APIGatewayIntegration)
     @extension("x-remit-scope", "calendar")
     @toolDescription("Dismiss a calendar suggestion without an answer, and optionally mute its sender. Refused once it was accepted; reopen_calendar_suggestion takes that back.")
@@ -2461,25 +2388,9 @@ namespace RemitApi {
       | UnauthorizedError;
 
     @doc("""
-      Take the answer to a suggested event back, and remove the event it added. An accepted, tentative, declined or dismissed
-      suggestion returns to `Pending`, so the card asks again. One
-      transaction: the suggestion is settled `Pending` with
-      `acceptedCalendarObjectId: ""`, and the calendar object an accept or a
-      maybe wrote is removed with its occurrences and every remainder a
-      this-and-following edit split off it in that calendar, unless another
-      suggestion is still answered into that object; then the object stays with
-      that answer. A sender rule written by
-      `dismiss{muteSender}` stays; it is a rule of its own, edited where rules
-      are.
-      
-      No mail is sent. Idempotent: a `Pending` suggestion is returned as it is.
-      
-      400 when the suggestion is `Superseded`, which a later revision retired,
-      a `Cancel`, whose answer rewrote an event it cannot restore, or its
-      `answerOvertakenBy` is `Cancellation`, because a cancellation is terminal.
-      
-      409 `change_open` when taking the answer back has to wait for an open
-      change of the event in a connected calendar.
+      Take the answer to a suggested event back, and remove the event it added. The suggestion is `Pending` again, also when you had declined it or put it aside. When you had changed the event from one occurrence on, the later part is removed too. The event stays when the answer to another suggestion still uses it. A filter that `muteSender` made stays, and you can delete it with your other filters. No mail is sent. A suggestion that is `Pending` already stays as it is.
+
+      Refused (400) for a suggestion that a newer one replaced (`Superseded`), for a cancellation (`Cancel`), and when the event was cancelled since (`answerOvertakenBy` is `Cancellation`). Refused (409 `change_open`) when taking the answer back has to wait for another open change of the event in a connected calendar.
       """)
     @extension("x-amazon-apigateway-integration", APIGatewayIntegration)
     @extension("x-remit-scope", "calendar")

@@ -26,6 +26,7 @@ model FolderAppointment {
 
 @doc("Input for PUT /accounts/{accountId}/folder-roles/{role}. Appoints the mailbox to the role, replacing whichever mailbox previously held it (exclusive by construction — the map has one slot per role). Pass `mailboxId: null` to clear the role back to unfilled.")
 model AppointFolderRoleInput {
-  @doc("Mailbox to appoint to the role, or `null` to clear the appointment. The handler checks that it is a UUID.")
+  // The handler checks that it is a UUID.
+  @doc("The folder that gets the role, or `null` for none")
   mailboxId: string | null;
 }

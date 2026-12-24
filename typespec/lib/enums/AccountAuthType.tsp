@@ -2,12 +2,13 @@ namespace RemitImap;
 
 @doc("How the mail of an account signs in.")
 enum AccountAuthType {
-  @doc("Traditional password-based authentication (IMAP LOGIN / AUTH PLAIN)")
+  @doc("With a password, or an app password from the provider")
   Password: "password",
 
-  @doc("Sign-in with the provider in `Account.provider`, over XOAUTH2. The token is managed via the OAuth connect flow.")
+  @doc("With a sign-in at the provider, which you do in the app")
   Oauth: "oauth",
 
-  @doc("Old form of `Oauth` with provider `microsoft`. Read until the mail release rewrites the last row, and then removed.")
+  // Read until the mail release rewrites the last row, and then removed.
+  @doc("The older form of `oauth` for a Microsoft account")
   OauthMicrosoft: "oauthMicrosoft",
 }

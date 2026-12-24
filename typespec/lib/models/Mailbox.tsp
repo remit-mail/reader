@@ -57,7 +57,7 @@ model Mailbox {
   @visibility(Lifecycle.Read)
   accountId: UUID;
 
-  @doc("Namespace type: personal, other_users, or shared")
+  @doc("Whose folder it is")
   @visibility(Lifecycle.Create, Lifecycle.Read)
   namespaceType: NamespaceType = NamespaceType.Personal;
 
@@ -71,7 +71,7 @@ model Mailbox {
   @maxLength(1)
   hierarchyDelimiter: string;
 
-  @doc("Complete mailbox path including hierarchy")
+  @doc("The whole path of the folder, such as `Work/Invoices`")
   @visibility(Lifecycle.Create, Lifecycle.Read, Lifecycle.Update)
   @minLength(1)
   fullPath: String512;
@@ -275,13 +275,13 @@ model CreateMailboxInput is Create<Mailbox>;
 
 @doc("Input for updating a mailbox. Rename (IMAP sync) is triggered only when `fullPath` is provided. The `muted` flag and the `displayNameOverride` override can be updated independently without triggering IMAP machinery; pass `null` to clear either. The canonical role a folder fills is appointed separately — see FolderRoleOperations.appointFolderRole (RFC 032 exclusive-folder-appointment).")
 model RenameMailboxInput {
-  @doc("New full path (triggers IMAP rename when present)")
+  @doc("The new path of the folder, such as `Work/Invoices`. Only this renames the folder at the mail server.")
   fullPath?: String512;
 
-  @doc("Mute flag. Pass a MutedFlag object to mute; pass `null` to clear the mute.")
+  @doc("Mute the folder, so its mail stays out of the lists of all accounts together. Takes a `value` of true or false, and in `setAt` the time you set it, in milliseconds since 1970. `null` ends it.")
   muted?: MutedFlag | null;
 
-  @doc("Sidebar display-name override. Pass a string to set; pass `null` to clear (UI falls back to the canonical/derived label).")
+  @doc("The name that remit shows for the folder. The folder keeps its own name at the mail server. `null` takes this name away again.")
   @maxLength(256)
   displayNameOverride?: string | null;
 }

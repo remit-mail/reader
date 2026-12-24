@@ -1,6 +1,6 @@
 namespace RemitImap;
 
-@doc("A classification provider preset: a known provider with its adapter shape, default base URL and default model.")
+@doc("The classification provider, the service that sorts mail into categories. Each has a default model, and most have a default address.")
 enum ClassificationPresetId {
   Jev: "Jev",
   Jina: "Jina",

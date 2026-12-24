@@ -19,22 +19,22 @@ namespace RemitImap;
   rule.
   """)
 model OrganizeInput {
-  @doc("Start the pass at this position: the nextPosition of a finished job, to continue its selection. Send the predicate and action, or the filterId, that job ran.")
+  @doc("Where to go on: the `nextPosition` of a finished job. Send the rest of the input as that job had it. With a `filterId`, leave out `literalClauses`, `actionLabelId` and `actionMailboxId`.")
   startPosition?: string;
 
-  @doc("Back-apply this standing filter instead of the predicate in this body. The server reads the filter's persisted predicate and action, runs the pass over the inbox, and skips a move another active filter outranks, as index time does. The predicate and action fields of this body are ignored when it is set.")
+  @doc("Run this saved filter over the mail that is in the inbox now. The clauses, the label and the folder are then those of the filter, and the ones you send are ignored. A message that another active filter moves first is not moved.")
   filterId?: UUID;
 
-  @doc("How literalClauses combine. Meaningless when literalClauses is empty.")
+  @doc("Whether a mail has to match all of `literalClauses` (`And`) or one of them (`Or`)")
   matchOperator: FilterMatchOperator = FilterMatchOperator.And;
 
-  @doc("Literal from/subject/has-words clauses (RFC 031), reusing the Filter predicate shape.")
+  @doc("What a mail has to match: a list with a `field` and a `value` each. The `field` is `From`, `Subject`, `HasWords`, `ListId` for a mailing list, or `FromDomain` for the domain of the sender.")
   literalClauses: FilterClause[] = #[];
 
-  @doc("Label applied to every matching message — additive action (RFC 034 Decision 3.1). The `\"None\"` sentinel means no label action.")
+  @doc("The label to put on every message that matches. `None` puts on none.")
   actionLabelId: string = "None";
 
-  @doc("Mailbox every matching message is moved into — exclusive action (RFC 034 Decision 3.1). The `\"None\"` sentinel means no move action.")
+  @doc("The folder to move every message that matches to. `None` moves nothing.")
   actionMailboxId: string = "None";
 }
 

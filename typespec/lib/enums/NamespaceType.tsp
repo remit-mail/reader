@@ -2,12 +2,12 @@ namespace RemitImap;
 
 @doc("IMAP namespace types per RFC 9051 Section 6.3.10")
 enum NamespaceType {
-  @doc("User's personal mailboxes")
+  @doc("Your own folder")
   Personal: "personal",
 
-  @doc("Other users' mailboxes (shared to this user)")
+  @doc("A folder of somebody else that they share with you")
   OtherUsers: "other_users",
 
-  @doc("Shared/public mailboxes")
+  @doc("A folder that everybody shares")
   Shared: "shared",
 }
