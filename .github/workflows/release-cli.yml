@@ -97,9 +97,7 @@ jobs:
           cp -R dist "$release"
           programs=$(cd dist && echo remit-*)
           sed "s/@PROGRAMS@/$programs/" install.sh >"$release/install.sh"
-          python3 -m http.server --directory "$release" 8000 &
-          curl --retry 20 --retry-delay 1 --retry-connrefused -fsS -o /dev/null http://localhost:8000
-          sh ../../npm-scripts/try-cli-install.sh http://localhost:8000
+          sh ../../npm-scripts/try-cli-install.sh "file://$release"
       - uses: actions/upload-artifact@v7
         with:
           name: program-${{ matrix.runner }}
