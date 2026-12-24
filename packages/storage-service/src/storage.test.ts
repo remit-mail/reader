@@ -593,6 +593,32 @@ describe("createFilesystemStorageService", () => {
 		assert.strictEqual(item.sizeBytes, content.length);
 	});
 
+	test("storeOutboxAttachment never shows half a file while it is stored again", async () => {
+		const storage = createFilesystemStorageService(testBasePath);
+		const ids = ["cfg1", "acc123", "draft-again", "att1"] as const;
+		const store = () =>
+			storage.storeOutboxAttachment({
+				accountConfigId: ids[0],
+				accountId: ids[1],
+				outboxMessageId: ids[2],
+				outboxAttachmentId: ids[3],
+				content: Buffer.alloc(8 * 1024 * 1024, 0x61),
+			});
+		await store();
+
+		let storing = true;
+		const again = store().finally(() => {
+			storing = false;
+		});
+		const sizes = new Set<number | undefined>();
+		while (storing) {
+			sizes.add((await storage.statOutboxAttachment(...ids))?.sizeBytes);
+		}
+		await again;
+
+		assert.deepStrictEqual([...sizes], [8 * 1024 * 1024]);
+	});
+
 	test("listOutboxAttachments returns only the named draft, and every object in it", async () => {
 		const storage = createFilesystemStorageService(testBasePath);
 		for (const id of ["a", "b", "c"]) {

@@ -1,9 +1,11 @@
+import { randomUUID } from "node:crypto";
 import { createReadStream, createWriteStream } from "node:fs";
 import {
 	mkdir,
 	open,
 	readdir,
 	readFile,
+	rename,
 	rm,
 	rmdir,
 	stat,
@@ -186,7 +188,7 @@ export const createFilesystemStorageService = (
 			: source;
 	};
 
-	const storeOutboxAttachment: StorageService["storeOutboxAttachment"] = (
+	const storeOutboxAttachment: StorageService["storeOutboxAttachment"] = async (
 		params,
 	) => {
 		const {
@@ -196,16 +198,24 @@ export const createFilesystemStorageService = (
 			outboxAttachmentId,
 			content,
 		} = params;
-		return storeInternal({
-			key: buildOutboxAttachmentKey(
-				accountConfigId,
-				accountId,
-				outboxMessageId,
-				outboxAttachmentId,
-			),
+		const storageKey = buildOutboxAttachmentKey(
+			accountConfigId,
+			accountId,
+			outboxMessageId,
+			outboxAttachmentId,
+		);
+		// Two copies of one file can be written at the same moment, while a third
+		// request reads it. So a file is there whole or not at all, as on S3. The
+		// sweep takes what a stop leaves behind.
+		const partKey = `${storageKey}.${randomUUID()}`;
+		const stored = await storeInternal({
+			key: partKey,
 			content,
 			compress: false,
 		});
+		const fullPath = join(basePath, storageKey);
+		await rename(join(basePath, partKey), fullPath);
+		return { ...stored, uri: `file://${fullPath}`, storageKey };
 	};
 
 	const listOutboxAttachments: StorageService["listOutboxAttachments"] = async (

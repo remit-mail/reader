@@ -357,14 +357,13 @@ export const MessageOperations = {
 		ctx: HandlerContext<"sync" | "messageManagement" | "body" | "smtp">,
 	) => {
 		const { messageId } = context.request.params as { messageId: string };
-		const { draft } = await createMessageDraftFor(
+		return createMessageDraftFor(
 			ctx.client,
 			ctx.config,
 			ctx.identity.accountConfigId,
 			messageId,
 			context.request.requestBody as CreateMessageDraftInput,
 		);
-		return draft;
 	},
 } satisfies Record<
 	MessageOperationIds,

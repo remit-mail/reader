@@ -99,3 +99,32 @@ export const isAttachment = (part: DescribedPart): boolean =>
 export const attachmentParts = <T extends DescribedPart>(
 	parts: readonly T[],
 ): T[] => ownParts(parts).filter(isAttachment);
+
+/** What a mail client joins to the text it shows, unless marked as a file. */
+const JOINED_TO_TEXT: ReadonlySet<string> = new Set([
+	"text/plain",
+	"text/html",
+	"message/delivery-status",
+]);
+
+const isForwardedFile = (
+	part: DescribedPart & { dispositionFilename?: string },
+): boolean => {
+	if (part.isMultipart) return false;
+	if (part.disposition === "attachment") return true;
+	const type = `${part.mediaType}/${part.mediaSubtype}`.toLowerCase();
+	if (JOINED_TO_TEXT.has(type)) return false;
+	return !type.startsWith("text/") || part.dispositionFilename !== undefined;
+};
+
+/**
+ * What a forward takes along as files: every part of the message itself except
+ * its text, which the quote has. So pictures in the text count too, and a
+ * forwarded message goes whole. Another kind of text counts only with a file
+ * name, which keeps the hidden calendar part of an invitation out.
+ */
+export const forwardedParts = <
+	T extends DescribedPart & { dispositionFilename?: string },
+>(
+	parts: readonly T[],
+): T[] => ownParts(parts).filter(isForwardedFile);

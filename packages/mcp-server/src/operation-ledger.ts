@@ -95,6 +95,8 @@ export const operationLedger = {
 		"complete_outbox_attachment",
 	OutboxAttachmentOperations_renewOutboxAttachment:
 		"upload renewal stays in the API; mint_outbox_attachment reserves again",
+	OutboxDetailOperations_copyOutboxAttachment:
+		"create_message_draft brings the files of a forward; one by one is for the app",
 	OutboxDetailOperations_deleteOutboxMessage: "delete_outbox_message",
 	OutboxDetailOperations_getOutboxMessage: "get_outbox_message",
 	OutboxDetailOperations_mintOutboxAttachment: "mint_outbox_attachment",

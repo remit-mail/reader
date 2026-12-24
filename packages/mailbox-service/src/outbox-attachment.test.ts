@@ -400,6 +400,58 @@ describe("the cap under concurrency", () => {
 	});
 });
 
+describe("copying a file of a mail to a draft", () => {
+	const file = Buffer.from("%PDF the plan");
+	const copy = (
+		service: OutboxAttachmentService,
+		read: (maxBytes: number) => Promise<Buffer | undefined> = async () => file,
+	) =>
+		service.copy({
+			accountConfigId: ACCOUNT_CONFIG_ID,
+			outboxMessageId: draftId,
+			messageId: "msg-1",
+			partPath: "2",
+			filename: "plan.pdf",
+			contentType: "application/pdf",
+			read,
+		});
+
+	it("finishes a copy that stopped before its bytes were stored", async () => {
+		const clock = { seconds: 1_000_000 };
+		const { service, storage } = await build(
+			OutboxMessageStatus.draft,
+			() => clock.seconds,
+		);
+		const { storeOutboxAttachment } = storage;
+		storage.storeOutboxAttachment = async () => {
+			throw new Error("storage is gone");
+		};
+		await assert.rejects(() => copy(service), /storage is gone/);
+		storage.storeOutboxAttachment = storeOutboxAttachment;
+		clock.seconds += UPLOAD_URL_TTL_SECONDS + 1;
+
+		assert.equal((await copy(service)).outcome, "Completed");
+		assert.deepEqual(
+			(await rows()).map(({ state }) => state),
+			["Stored"],
+		);
+	});
+
+	it("refuses a file over the limit without holding room for it", async () => {
+		const { service } = await build();
+
+		const result = await copy(service, async (maxBytes) =>
+			maxBytes === OUTBOX_ATTACHMENT_MAX_TOTAL_BYTES ? undefined : file,
+		);
+
+		assert.equal(
+			result.outcome === "Rejected" && result.rejection.reason,
+			OutboxAttachmentRejectionReason.FileTooLarge,
+		);
+		assert.deepEqual(await rows(), []);
+	});
+});
+
 describe("completing an attachment", () => {
 	it("believes storage about the size and moves the row to Stored", async () => {
 		const { service, storage } = await build();
