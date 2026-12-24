@@ -755,7 +755,7 @@ namespace RemitApi {
       | ForbiddenError
       | UnauthorizedError;
 
-    @doc("List the messages that the same input would move or label, and change nothing. They are the messages that one call would change, so at most 500. A saved filter can't be previewed: with a `filterId` it is refused (400).")
+    @doc("List the messages that the same input would move or label, and change nothing. It lists at most 500, and always starts at the first match, also with a `startPosition`. A saved filter can't be previewed: with a `filterId` it is refused (400).")
     @extension("x-amazon-apigateway-integration", APIGatewayIntegration)
     @extension("x-remit-scope", "mail:read")
     @commandName("organize preview")
@@ -1062,9 +1062,9 @@ namespace RemitApi {
     @doc("""
       Delete an event, and mail its guests that it is cancelled. In a repeating event, `scope` says what goes: `All` the whole series, `This` one occurrence, and `Following` that occurrence and every later one.
 
-      `This` and `Following` need the `recurrenceId` of the occurrence. `If-Match` takes the `etag` of the event you read, and when somebody changed the event since, nothing is deleted (412). What a change is refused for, a delete is refused for too.
+      `This` and `Following` need the `recurrenceId` of an occurrence that the series has, and are refused (400) for an event that doesn't repeat. `If-Match` takes the `etag` of the event you read, and when somebody changed the event since, nothing is deleted (412).
 
-      So it is refused (400 `read_only_calendar`) for a calendar you can only read, such as a subscribed one, and for a connected calendar that is turned off. In a connected calendar a delete that has to wait for another open change of the event is refused (409 `change_open`). Deleting the whole event never waits.
+      Refused (400 `read_only_calendar`) for a calendar you can only read, such as a subscribed one, and for a connected calendar that is turned off. In a connected calendar a delete that has to wait for another open change of the event is refused (409 `change_open`). Deleting the whole event never waits.
 
       In an event with `organizedElsewhere`, `Following` is refused (400 `not_organizer`). `This` and `All` go through.
 
@@ -2355,7 +2355,7 @@ namespace RemitApi {
       | ConflictError
       | UnauthorizedError;
 
-    @doc("Say no to a suggested event. Nothing changes in a calendar, and the organizer gets no mail. Saying no again does no harm. Refused (400) when the suggestion already has another answer or was replaced by a newer one. Reopening it takes an answer back. Refused (409 `change_open`) when the answer has to wait for another open change of the event in a connected calendar.")
+    @doc("Say no to a suggested event. Nothing changes in a calendar, and the organizer gets no mail. Saying no again does no harm. Refused (400) when the suggestion already has another answer, was put aside or was replaced by a newer one. Reopening it takes an answer back. Refused (409 `change_open`) when the answer has to wait for another open change of the event in a connected calendar.")
     @extension("x-amazon-apigateway-integration", APIGatewayIntegration)
     @extension("x-remit-scope", "calendar")
     @toolDescription("Decline a calendar suggestion. Sends no mail to the organizer. Refused once it was accepted; reopen_calendar_suggestion takes that back.")

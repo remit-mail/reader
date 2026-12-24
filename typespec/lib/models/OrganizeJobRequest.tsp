@@ -28,7 +28,7 @@ model OrganizeInput {
   @doc("Whether a mail has to match all of `literalClauses` (`And`) or one of them (`Or`)")
   matchOperator: FilterMatchOperator = FilterMatchOperator.And;
 
-  @doc("What a mail has to match: a list with a `field` and a `value` each. The `field` is `From`, `Subject`, `HasWords`, `ListId` for a mailing list, or `FromDomain` for the domain of the sender.")
+  @doc("What a mail has to match: a list with a `field` and a `value` each. The `field` is `From`, `Subject`, `ListId` for a mailing list, or `FromDomain` for the domain of the sender. `HasWords` is refused (400).")
   literalClauses: FilterClause[] = #[];
 
   @doc("The label to put on every message that matches. `None` puts on none.")
