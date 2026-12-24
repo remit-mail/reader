@@ -145,7 +145,7 @@ const emitAppendSentMessage = (
 			type: "APPEND_SENT_MESSAGE",
 			accountId,
 			outboxMessageId,
-			filedContentHash,
+			...(filedContentHash && { filedContentHash }),
 			eventId: crypto.randomUUID(),
 			timestamp: Date.now(),
 		},
