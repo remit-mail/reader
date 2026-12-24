@@ -17,6 +17,7 @@ use crate::names::Names;
 use crate::outbox::{self, ask, yes};
 use crate::writing::{Writing, text_of};
 use crate::{Failure, files, numbers, unsure};
+use clap::builder::Resettable;
 use clap::{Arg, ArgAction, ArgMatches, Command};
 use serde_json::Value;
 use std::hash::Hash;
@@ -113,7 +114,9 @@ pub fn option(command: &str, name: &str) -> Arg {
     let command = drafts.and_then(|drafts| drafts.find_subcommand(command));
     let mut options = command.into_iter().flat_map(Command::get_arguments);
     let option = options.find(|option| option.get_id() == name);
-    option.expect("the contract has it").clone()
+    let option = option.expect("the contract has it").clone();
+    // In the help it stands where the command here puts it.
+    option.display_order(Resettable::Reset)
 }
 
 pub fn value(matches: &ArgMatches, name: &str) -> Option<String> {
@@ -403,12 +406,16 @@ pub async fn finish(
 ) -> Result<(), Failure> {
     let (mut text, mut mail) = draft;
     let id = mail.outbox_message_id.clone();
-    for path in attached {
+    for (done, path) in attached.iter().enumerate() {
         let result = attach(reader, &id, path).await;
         result.map_err(|mut failure| {
+            let missing = attached[done..].iter();
+            let missing: String = missing
+                .map(|path| format!(" --attach {}", visible(&path.to_string_lossy())))
+                .collect();
             failure.text += &format!(
                 "\n{} isn't with the mail, so nothing was sent. The mail is kept as draft {id}. \
-                 Add the file with: remit edit {id} --attach",
+                 To go on: remit edit {id}{missing}",
                 visible(&path.to_string_lossy())
             );
             failure

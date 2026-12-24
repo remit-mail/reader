@@ -28,7 +28,7 @@ const NOTHING: UpdateOutboxMessageInput = UpdateOutboxMessageInput {
 
 pub fn command() -> Command {
     let instead = |name, alias, help: &str| {
-        let option = option("create", name).help(help.to_owned());
+        let option = option("from-message", name).help(help.to_owned());
         option.visible_alias(alias)
     };
     let [text, file] = compose::text("create");

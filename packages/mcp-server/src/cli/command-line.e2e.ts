@@ -512,4 +512,31 @@ kill -9 "$(ps -o ppid= -p $PPID | tr -d ' ')"
 	assert.match(mails[0] ?? "", /Friday is fine\..*> On Friday\?/s);
 	assert.match(mails[1] ?? "", /The request got lost\./);
 	assert.match(mails[2] ?? "", /The answer got lost\./);
+
+	// Somebody changes a draft in the app while it is open in the editor.
+	const kept = await remit(
+		["write", "--to", "lee@example.com", "--text-body", "First.", "--json"],
+		{ env },
+	);
+	const { outboxMessageId } = JSON.parse(kept.stdout);
+	writeFileSync(
+		editor,
+		`#!/bin/sh
+"${REMIT}" drafts update ${outboxMessageId} --text-body "From the app." >/dev/null
+{ echo "Mine."; cat "$1"; } > "$0.text" && cat "$0.text" > "$1"
+`,
+	);
+	const late = await inTerminal(["edit", outboxMessageId], "y", env);
+	assert.match(late.shown, /changed somewhere else since you opened it/);
+	writeFileSync(editor, "#!/bin/sh\n");
+	const next = await inTerminal(["edit", outboxMessageId], "n", env);
+	assert.match(next.shown, /What is below the line has changed/);
+	const { textBody, status } = await store.outboxMessage.get(
+		account.accountConfigId,
+		outboxMessageId,
+	);
+	assert.deepEqual(
+		{ textBody, status },
+		{ textBody: "Mine.\nFirst.", status: "draft" },
+	);
 });
