@@ -9,6 +9,7 @@
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
 import {
+	appendFileSync,
 	chmodSync,
 	copyFileSync,
 	existsSync,
@@ -1670,8 +1671,8 @@ describe("the snapshot of an install that names a file per database", () => {
 describe("gate condition 1 — this run's migrate", () => {
 	const box = sandbox({
 		scenario: {
-			migrate_recreate: "no",
-			migrate_recreate2: "yes",
+			migrate_starts: "no",
+			migrate_starts2: "yes",
 			migrate_exit: 0,
 			probe: "ok",
 			probe2: "ok",
@@ -1679,10 +1680,64 @@ describe("gate condition 1 — this run's migrate", () => {
 	});
 	box.run(["update"]);
 
-	it("fails when the recreate silently no-ops, rather than reading the previous run's success", () => {
+	it("fails when the `up` silently no-ops, rather than reading the previous run's success", () => {
 		const run = box.stateJson().run;
 		assert.equal(run.outcome, "rolledBack");
-		assert.match(run.message, /never replaced/);
+		assert.match(run.message, /migration did not run/);
+	});
+});
+
+// Compose starts the same migrate container again when neither .env nor the
+// compose file moved.
+describe("remit update — to the version that already runs", () => {
+	const upToDate = (scenario) => {
+		const box = sandbox({ scenario: { probe: "ok", ...scenario } });
+		assert.equal(box.run(["update", "--tag", "v1.5.0"]).status, 0);
+		return box;
+	};
+
+	it("succeeds and leaves every service running", () => {
+		const box = upToDate();
+		const before = migrateCid(box);
+		const running = box.running();
+		const result = box.run(["update", "--tag", "v1.5.0"]);
+		assert.equal(result.status, 0, result.stderr);
+		assert.equal(migrateCid(box), before);
+		assert.equal(box.stateJson().run.outcome, "succeeded");
+		assert.deepEqual(box.running(), running);
+	});
+
+	it("brings the server back when the migration really fails", () => {
+		const box = upToDate({ migrate_exit2: 0 });
+		const running = box.running();
+		appendFileSync(join(box.fake, "scenario"), "\nmigrate_exit=1");
+		box.run(["update", "--tag", "v1.5.0"]);
+		const run = box.stateJson().run;
+		assert.equal(run.outcome, "rolledBack");
+		assert.match(run.message, /migration failed \(exit 1\)/);
+		assert.deepEqual(box.running(), running);
+	});
+
+	it("starts the whole stack where a failed rollback left only the gate set up", () => {
+		const box = sandbox({
+			scenario: { probe: "ok", services: "queue backend caddy" },
+		});
+		const result = box.run(["update", "--tag", "v1.0.0"]);
+		assert.equal(result.status, 0, result.stderr);
+		assert.deepEqual(box.running(), WHOLE_STACK);
+	});
+});
+
+describe("remit update — fails before the new release's migrate starts", () => {
+	it("brings the server back on the version it ran", () => {
+		const box = sandbox({ scenario: { probe: "ok" } });
+		const running = box.running();
+		// A directory in the way of a staged file is a rename that fails.
+		mkdirSync(join(box.deployment, "queues.json.incoming"));
+		box.run(["update"]);
+		assert.equal(box.stateJson().run.outcome, "rolledBack");
+		assert.equal(box.dotenv("REMIT_TAG"), "v1.0.0");
+		assert.deepEqual(box.running(), running);
 	});
 });
 
@@ -2566,6 +2621,37 @@ describe("a run interrupted after its verdict is never rolled back (reader#494)"
 
 	it("brings the app plane back up", () => {
 		assert.ok(box.log().includes("compose up -d queue migrate backend"));
+	});
+});
+
+describe("the command a recovery that could not install its files tells people to run", () => {
+	it("finishes the update with the whole stack up", () => {
+		const box = sandbox({
+			tag: "v1.5.0",
+			scenario: { probe: "ok", services: "queue backend caddy" },
+		});
+		mkdirSync(join(box.state, "host-files", "run-1", "incoming"), {
+			recursive: true,
+		});
+		box.writeBreadcrumb({
+			runId: "run-1",
+			fromVersion: "v1.0.0",
+			targetVersion: "v1.5.0",
+			startedAt: "2026-07-20T08:00:00Z",
+			snapshot: join(box.state, "snapshots", "run-1"),
+			services: ALL_SERVICES,
+			migrateBefore: "before",
+			phase: "committing",
+		});
+		box.run(["update", "--recover"]);
+		const { outcome, message } = box.stateJson().run;
+		assert.equal(outcome, "rollbackFailed");
+		const [, command] = message.match(/run 'remit (update --tag \S+)'/);
+
+		const result = box.run(command.split(" "));
+		assert.equal(result.status, 0, result.stderr);
+		assert.equal(box.stateJson().run.outcome, "succeeded");
+		assert.deepEqual(box.running(), WHOLE_STACK);
 	});
 });
 
