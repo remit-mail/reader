@@ -10,6 +10,10 @@ import {
 	signInFieldsFor,
 	signInProviderOf,
 } from "@remit/data-ports/account-sign-in";
+import type {
+	ClassificationSettingRow,
+	ResolvedClassification,
+} from "@remit/data-ports/classification-resolver";
 import { AccountOvertakenError } from "@remit/data-ports/errors";
 import {
 	AccountService,
@@ -28,6 +32,7 @@ import {
 	type SignInOutcome,
 } from "@remit/mail-oauth-service";
 import { encryptRefreshToken, shownConnection } from "@remit/mailbox-service";
+import { outsideClassificationOf } from "@remit/mailbox-service/classifier";
 import type { OAuthState } from "../oauth-state.js";
 import type { RemitClient } from "./data-client.js";
 
@@ -43,6 +48,12 @@ export const signInProvidersOf = (
 		}))
 		.filter(({ services }) => services.length > 0);
 
+/** The address that mail would go to now, if a service is set. */
+export const serviceAddressOf = (
+	service: ResolvedClassification,
+): string | undefined =>
+	service.state === "Configured" ? service.baseUrl.value : undefined;
+
 const isMailSignInEnded = (account: AccountItem): boolean =>
 	signInProviderOf(account) !== undefined &&
 	shownConnection(account).connectionState === ConnectionState.ReauthRequired;
@@ -56,6 +67,10 @@ export const toAccountSignIn = (
 	account: AccountItem,
 	listed: readonly ListedProvider[],
 	openChanges: number,
+	classification: {
+		settings: readonly ClassificationSettingRow[];
+		baseUrl: string | undefined;
+	},
 ): AccountSignIn | undefined => {
 	const key = linkedProviderOf(account);
 	const provider = listed.find((entry) => entry.provider.key === key)?.provider;
@@ -74,10 +89,14 @@ export const toAccountSignIn = (
 				? AccountSignInState.Ended
 				: AccountSignInState.Active,
 		grantedServices,
-		outsideClassification:
-			bringsMail && provider.outsideClassificationNeedsConsent
-				? OutsideClassification.NotAsked
-				: OutsideClassification.NotNeeded,
+		outsideClassification: bringsMail
+			? outsideClassificationOf(
+					account,
+					provider,
+					classification.settings,
+					classification.baseUrl,
+				)
+			: OutsideClassification.NotNeeded,
 		openChanges,
 	};
 };

@@ -13,9 +13,9 @@ import {
 	readConfigForExport,
 } from "@remit/config-transfer";
 import type { AccountConfigItem, MailboxItem } from "@remit/data-ports";
+import { resolveClassification } from "@remit/data-ports/classification-resolver";
 import { ConfigNotEmptyError } from "@remit/data-ports/errors";
 import type { CanonicalMailboxRoleValue } from "@remit/data-ports/folder-role";
-import type { ProviderList } from "@remit/mail-oauth-service";
 import { toAccountResponse } from "../handlers/account-guards.js";
 import {
 	type AccountOverrides,
@@ -31,7 +31,11 @@ import {
 	writeFolderRoleAppointment,
 } from "../handlers/folder-role-appointments.js";
 import type { RemitClient } from "./data-client.js";
-import { signInProvidersOf, toAccountSignIn } from "./sign-in.js";
+import {
+	serviceAddressOf,
+	signInProvidersOf,
+	toAccountSignIn,
+} from "./sign-in.js";
 import { startRead } from "./start-read.js";
 
 const toAccountConfigResponse = (
@@ -77,7 +81,6 @@ export const getConfigFor = async (
 	client: RemitClient<never>,
 	accountConfigId: string,
 	commit: string,
-	providers: ProviderList,
 ): Promise<ConfigDescriptionResponse> => {
 	const accountsRead = startRead(
 		client.account.listAllByAccountConfig(accountConfigId),
@@ -91,7 +94,8 @@ export const getConfigFor = async (
 	const openChangesRead = startRead(
 		client.calendarStore.repos.calendarChange.list(accountConfigId),
 	);
-	const providersRead = startRead(providers());
+	const providersRead = startRead(client.providers());
+	const deploymentRead = startRead(client.getClassificationDefault());
 	const [accountConfig] = await client.accountConfig.get([accountConfigId]);
 	if (!accountConfig) {
 		return emptyConfigResponse(
@@ -141,6 +145,13 @@ export const getConfigFor = async (
 	const pendingImport = pendingImportOf(await importsRead);
 
 	const openChanges = await openChangesRead;
+	const baseUrl = serviceAddressOf(
+		resolveClassification({
+			rows: allSettings,
+			deployment: await deploymentRead,
+			accountConfigCreatedAt: accountConfig.createdAt,
+		}),
+	);
 	return {
 		accountConfig: toAccountConfigResponse(accountConfig),
 		...(pendingImport ? { pendingImport } : {}),
@@ -160,6 +171,7 @@ export const getConfigFor = async (
 					listed,
 					openChanges.filter(({ accountId }) => accountId === acc.accountId)
 						.length,
+					{ settings: allSettings, baseUrl },
 				),
 			),
 		),

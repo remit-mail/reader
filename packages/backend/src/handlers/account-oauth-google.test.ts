@@ -168,7 +168,6 @@ before(async () => {
 	process.env.AWS_ACCESS_KEY_ID = "test";
 	process.env.AWS_SECRET_ACCESS_KEY = "test";
 	google = await startFakeGoogle();
-	({ client, cleanup } = await createCalendarSqliteClient());
 	const providers = [
 		googleProvider({
 			client: {
@@ -184,6 +183,9 @@ before(async () => {
 		}),
 		microsoftProvider({}),
 	];
+	({ client, cleanup } = await createCalendarSqliteClient(
+		async () => providers,
+	));
 	handler = telemetryHandler(
 		client,
 		testApiConfig({

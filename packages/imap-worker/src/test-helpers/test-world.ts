@@ -152,6 +152,7 @@ export const openStore = async (): Promise<{
 				delete: async () => {},
 			},
 			[{ name: "Inline", thresholds: { state: "Unset" } }],
+			async () => [],
 		),
 		storage,
 	};

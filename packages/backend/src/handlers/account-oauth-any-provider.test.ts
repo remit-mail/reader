@@ -163,7 +163,7 @@ before(async () => {
 	process.env.AWS_REGION = "eu-west-1";
 	process.env.AWS_ACCESS_KEY_ID = "test";
 	process.env.AWS_SECRET_ACCESS_KEY = "test";
-	({ client, cleanup } = await createCalendarSqliteClient());
+	({ client, cleanup } = await createCalendarSqliteClient(providers));
 	handler = telemetryHandler(
 		client,
 		testApiConfig({

@@ -23,6 +23,7 @@ import {
 import {
 	AccountAuthType,
 	AccountService,
+	AccountSettingName,
 	ConnectionState,
 	OutboxMessageStatus,
 } from "@remit/domain-enums";
@@ -37,13 +38,18 @@ import {
 	createShippedSqliteDb,
 	sharedDatabases,
 } from "@remit/drizzle-service/test-sqlite";
+import type { ListedProvider } from "@remit/mail-oauth-service";
 import {
 	OutboxAttachmentService,
 	OutboxQueueService,
 } from "@remit/mailbox-service";
 import { PASSWORD_NEEDED_TO_SEND } from "@remit/mailbox-service/account-credentials";
+import { outsideClassificationName } from "@remit/mailbox-service/classifier";
 import { nodeTransport } from "@remit/mailbox-service/node-transport";
-import { MICROSOFT_SERVICE_SCOPES } from "@remit/provider-microsoft";
+import {
+	MICROSOFT_SERVICE_SCOPES,
+	microsoftProvider,
+} from "@remit/provider-microsoft";
 import {
 	createSecretsService,
 	deserializeEncryptedPayload,
@@ -64,6 +70,15 @@ import { AccountDetailOperations, AccountOperations } from "./account.js";
 import { configOperations } from "./config.js";
 
 const ConfigOperations = configOperations(exportIdentity);
+
+const ASKS = {
+	provider: {
+		key: "asks",
+		name: "Asks",
+		outsideClassificationNeedsConsent: true,
+		signIn: { servicesGranted: () => [AccountService.Mail] },
+	},
+} as unknown as ListedProvider;
 
 let client: RemitClient;
 
@@ -182,6 +197,8 @@ beforeEach(async () => {
 		configImport: repos.configImport,
 		calendarStore: repos.calendarStore,
 		secrets,
+		getClassificationDefault: async () => ({ state: "None" }),
+		providers: async () => [microsoftProvider({}), ASKS],
 		queues: { accountFanout: fanout, sync: syncs.fifo },
 		mailTransports: { imap: nodeTransport, smtp: directSmtpSocket },
 		outboxQueue: new OutboxQueueService({
@@ -201,6 +218,21 @@ beforeEach(async () => {
 afterEach(() => {
 	close();
 });
+
+/** Saves `change` right after the next request read the account. */
+const changeOnceRead = (t: TestContext, change: Partial<AccountItem>) => {
+	t.mock.method(
+		accounts,
+		"get",
+		async (accountId: string) => {
+			const [account] =
+				await accounts.listAllByAccountConfig(ACCOUNT_CONFIG_ID);
+			await accounts.update(accountId, change);
+			return account;
+		},
+		{ times: 1 },
+	);
+};
 
 describe("the services an account syncs", () => {
 	it("reads mail for an account that never chose", async () => {
@@ -531,21 +563,6 @@ describe("PATCH /accounts/{accountId} with mail servers", () => {
 			assert.notEqual(listed[0]?.displayName, "Person");
 		});
 	}
-
-	/** Saves `change` right after the next request read the account. */
-	const changeOnceRead = (t: TestContext, change: Partial<AccountItem>) => {
-		t.mock.method(
-			accounts,
-			"get",
-			async (accountId: string) => {
-				const [account] =
-					await accounts.listAllByAccountConfig(ACCOUNT_CONFIG_ID);
-				await accounts.update(accountId, change);
-				return account;
-			},
-			{ times: 1 },
-		);
-	};
 
 	it("saves nothing when the IMAP server changes at the same time", async (t) => {
 		const account = await seed();
@@ -975,5 +992,119 @@ describe("PATCH /accounts/{accountId} with mail servers", () => {
 			(await accounts.get(account.accountId)).smtpPasswordHash,
 			"stored-smtp",
 		);
+	});
+});
+
+describe("PATCH /accounts/{accountId} with the answer about the classification service", () => {
+	const SERVICE = "https://classify.example";
+	const seed = async (authType: AccountItem["authType"]) => {
+		const { accountId } = await seedAccount(authType);
+		return (await accounts.update(accountId, { provider: "asks" })).accountId;
+	};
+	const setService = async (baseUrl: string) => {
+		for (const [name, value] of [
+			[AccountSettingName.ClassificationPresetId, "Local"],
+			[AccountSettingName.ClassificationBaseUrl, baseUrl],
+		]) {
+			await client.accountSetting.upsert({
+				accountConfigId: ACCOUNT_CONFIG_ID,
+				name,
+				value: { kind: "String", value },
+			});
+		}
+	};
+	const patch = (accountId: string, body: Record<string, unknown>) =>
+		respond(() => updateAccount(context({ accountId }, body), caller()));
+	const stored = async (accountId: string) =>
+		(
+			await client.accountSetting.get(
+				ACCOUNT_CONFIG_ID,
+				outsideClassificationName(accountId),
+			)
+		)?.value.value;
+
+	it("stores the answer with the address of the service, and the last one counts", async () => {
+		const accountId = await seed(AccountAuthType.Oauth);
+		await setService(SERVICE);
+
+		for (const answer of ["Allowed", "Refused"]) {
+			const response = await patch(accountId, {
+				outsideClassification: answer,
+				outsideClassificationBaseUrl: SERVICE,
+			});
+			assert.equal(response.statusCode, 200, response.body);
+			assert.deepEqual(await stored(accountId), { answer, baseUrl: SERVICE });
+			assert.equal(
+				bodyOf<AccountResponse>(response).signIn?.outsideClassification,
+				answer,
+			);
+		}
+	});
+
+	it("saves nothing when another service, or none, is set by now", async () => {
+		const accountId = await seed(AccountAuthType.Oauth);
+		const yes = {
+			displayName: "Changed",
+			outsideClassification: "Allowed",
+			outsideClassificationBaseUrl: SERVICE,
+		};
+
+		for (const prepare of [
+			async () => {},
+			() => setService("https://another.example"),
+		]) {
+			await prepare();
+			const response = await patch(accountId, yes);
+			assert.equal(response.statusCode, 400);
+			assert.equal(
+				bodyOf<{ code: string }>(response).code,
+				"classification_service_changed",
+			);
+		}
+		assert.deepEqual(
+			await client.accountSetting
+				.listByAccountConfig(ACCOUNT_CONFIG_ID)
+				.then((rows) => rows.filter(({ name }) => name.includes(accountId))),
+			[],
+		);
+	});
+
+	it("stores no answer when the account changes at the same time", async (t) => {
+		const accountId = await seed(AccountAuthType.Oauth);
+		await setService(SERVICE);
+		changeOnceRead(t, { provider: "microsoft" });
+
+		const response = await patch(accountId, {
+			outsideClassification: "Allowed",
+			outsideClassificationBaseUrl: SERVICE,
+		});
+
+		assert.equal(response.statusCode, 409);
+		assert.equal(await stored(accountId), undefined);
+	});
+
+	it("refuses an answer without the address it is for", async () => {
+		const accountId = await seed(AccountAuthType.Oauth);
+		await setService(SERVICE);
+
+		const response = await patch(accountId, {
+			outsideClassification: "Allowed",
+		});
+
+		assert.equal(response.statusCode, 400);
+		assert.equal(await stored(accountId), undefined);
+	});
+
+	it("refuses an answer for mail that comes in with an app password", async () => {
+		const accountId = await seed(AccountAuthType.Password);
+		await setService(SERVICE);
+
+		const response = await patch(accountId, {
+			outsideClassification: "Allowed",
+			outsideClassificationBaseUrl: SERVICE,
+		});
+
+		assert.equal(response.statusCode, 400);
+		assert.equal(await stored(accountId), undefined);
 	});
 });

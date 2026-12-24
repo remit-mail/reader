@@ -225,7 +225,6 @@ export const registerMailActionWriteTools = (
 					accountId,
 					role,
 					input,
-					deps.apiConfig.providers,
 				),
 			),
 	);

@@ -7,6 +7,7 @@ import "../enums/AccountAuthType.tsp";
 import "../enums/AccountService.tsp";
 import "../enums/AccountSignInState.tsp";
 import "../enums/OutsideClassification.tsp";
+import "../enums/OutsideClassificationAnswer.tsp";
 import "../enums/ConnectionState.tsp";
 import "../enums/AccountConfigState.tsp";
 import "../enums/SyncPhase.tsp";
@@ -659,6 +660,12 @@ model UpdateAccountInput {
 
   @doc("Account-level mute flag. Pass a MutedFlag object to mute; pass `null` to clear the mute.")
   muted?: MutedFlag | null;
+
+  @doc("Whether mail of this account may go to the classification service at `outsideClassificationBaseUrl`. Only for an account whose `signIn.outsideClassification` isn't `NotNeeded`, and refused with 400 on any other. Only a person can give this answer, in the app: a program with a token and an assistant can't.")
+  outsideClassification?: OutsideClassificationAnswer;
+
+  @doc("The address of the service that the person saw in the question, as `classification.baseUrl` of the user settings. Goes with `outsideClassification`. Refused with 400 `classification_service_changed` when another service is set by now, and then nothing is saved.")
+  outsideClassificationBaseUrl?: string;
 }
 
 // TODO(#471): OAuth accounts will omit password here; the worker will fetch the

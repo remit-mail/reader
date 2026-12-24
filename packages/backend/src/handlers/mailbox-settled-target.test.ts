@@ -91,6 +91,9 @@ const world = (syncStatus: MailboxItem["syncStatus"]): Writes => {
 			},
 		},
 		label: { listByAccountConfig: async () => [] },
+		providers: testApiConfig().providers,
+		getClassificationDefault: async () => ({ state: "None" }),
+		accountConfig: { get: async () => [] },
 		calendarStore: { repos: { calendarChange: { list: async () => [] } } },
 		labelMailbox: { listByLabel: async () => [] },
 		organizeJobRequest: {
@@ -102,6 +105,7 @@ const world = (syncStatus: MailboxItem["syncStatus"]): Writes => {
 		},
 		accountSetting: {
 			get: async () => null,
+			getMany: async () => [],
 			upsert: async (item: unknown) => {
 				writes.appointments.push(item);
 				return item;

@@ -244,7 +244,7 @@ export const registerEraseTools = (
 
 export const registerAccountEraseTools = (
 	server: McpServer,
-	{ client, apiConfig }: McpDeps,
+	{ client }: McpDeps,
 	accountConfigId: string,
 ): void => {
 	server.registerTool(
@@ -315,7 +315,6 @@ export const registerAccountEraseTools = (
 					client,
 					accountConfigId,
 					accountId,
-					apiConfig.providers,
 					openChanges,
 				),
 			);

@@ -42,6 +42,7 @@ const setupSync = async (t: TestContext, queue: RecordingQueue) => {
 				delete: async () => {},
 			},
 			[{ name: "Inline", thresholds: { state: "Unset" } }],
+			async () => [],
 		),
 		repositories: store,
 		storage: store.storage(),

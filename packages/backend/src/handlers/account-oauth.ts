@@ -395,7 +395,6 @@ export const AccountSignInOperations = {
 			ctx.client,
 			ctx.identity.accountConfigId,
 			accountId,
-			ctx.config.providers,
 			confirmation,
 		);
 	},

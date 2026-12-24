@@ -121,7 +121,12 @@ describe("what a request asks the app database, on D1", () => {
 		query: Record<string, string> = {},
 	): Promise<{ statusCode: number; body: T }> => {
 		const { statusCode, body } = await lambdaHandler(
-			async () => repos as unknown as RemitClient,
+			async () =>
+				({
+					...repos,
+					providers: testApiConfig().providers,
+					getClassificationDefault: async () => ({ state: "None" }),
+				}) as unknown as RemitClient,
 			testApiConfig(),
 		)(
 			{
