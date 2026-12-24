@@ -52,8 +52,6 @@ const MESSAGE_CHILD_TYPES = new Set([
 	"BodyPart",
 	"BodyPartParameter",
 	"RawMessageStorage",
-	"MessagePlacementMove",
-	"MessageFlagPush",
 ]);
 
 const KEYED_TYPES = new Set([

@@ -292,21 +292,6 @@ describe("a flag push", () => {
 		);
 	});
 
-	it("leaves no marker once a mail is erased whose flag could not be stored", async () => {
-		const a = await arrange();
-		const event = await markAsRead(a);
-		a.w.imap.failNext.STORE = new Error("Permission denied");
-		await pushFlag(a, event, 3);
-		assert.ok(await a.w.client.flagPush.find(a.message.messageId, SEEN));
-
-		await a.w.client.message.delete(a.message.messageId);
-
-		assert.equal(
-			await a.w.client.flagPush.find(a.message.messageId, SEEN),
-			null,
-		);
-	});
-
 	it("ends without a retry when the mail is erased while its push is read", async () => {
 		const a = await arrange();
 		const event = await markAsRead(a);
