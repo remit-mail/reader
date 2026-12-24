@@ -1851,7 +1851,7 @@ namespace RemitApi {
 
   @route("/outbox")
   namespace OutboxOperations {
-    @doc("Write a mail and keep it as a draft, to send by its id. The app can also send it at once with `sendImmediately`, and a program with a token can't. That is refused from an account whose syncedServices leave out Mail with 400 `mail_sync_off`, and for a mail with a `missingOriginalId` with 400 `forward_original_missing`.")
+    @doc("Write a mail and keep it as a draft, to send by its id. The app can also send it at once with `sendImmediately`, and a program with a token can't. Sending at once is refused with 400 `mail_sync_off` from an account whose syncedServices leave out Mail, and with 400 `forward_original_missing` for a mail with a `missingOriginalId`.")
     @extension("x-amazon-apigateway-integration", APIGatewayIntegration)
     @extension("x-remit-scope", "mail:send")
     @extension("x-remit-token-refused-with", #{

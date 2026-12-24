@@ -71,13 +71,13 @@ const refusalOf = (
 	);
 };
 
-/** Whether the body turns a field on. A body that can't be read counts as one that does. */
-const turnsOn = (request: Request, field: string): Promise<boolean> =>
+/** What the body has for a field, or false. A body that can't be read has it on. */
+const fieldOf = (request: Request, field: string): Promise<unknown> =>
 	request
 		.clone()
 		.json()
 		.then(
-			(body) => (body?.[field] ?? false) !== false,
+			(body) => body?.[field] ?? false,
 			() => true,
 		);
 
@@ -92,7 +92,9 @@ const excessOf = async (
 	const marks: Record<string, unknown> = { ...operation };
 	const refused = marks["x-remit-token-refused-with"] ?? {};
 	for (const [field, reason] of Object.entries(refused)) {
-		if (await turnsOn(request, field)) {
+		const value = await fieldOf(request, field);
+		const isEmpty = Array.isArray(value) && value.length === 0;
+		if (value !== false && !isEmpty) {
 			return refusal(400, "invalid_request", reason);
 		}
 	}
@@ -115,7 +117,7 @@ const incompleteOf = async (
 		const field = marks["x-remit-token-required-with"];
 		const isRequired =
 			marks["x-remit-token-required"] === true ||
-			(typeof field === "string" && (await turnsOn(request, field)));
+			(typeof field === "string" && (await fieldOf(request, field)) !== false);
 		if (!isRequired) continue;
 		return refusal(
 			400,
