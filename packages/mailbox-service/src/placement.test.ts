@@ -223,6 +223,25 @@ describe("a classification filing", () => {
 		assert.equal(queue.length, 1);
 	});
 
+	it("drops the marker of a call that broke when a delete claims the message before the retry", async () => {
+		const messageId = await rowIn(inbox, 42);
+		beforeNext(store.message, "transitionPlacement", async () => {
+			throw new Error("broke after the marker");
+		});
+		await assert.rejects(file(messageId, archive), /broke after the marker/);
+		await userMoves().deleteMessages(
+			account.accountConfigId,
+			[messageId],
+			account.accountId,
+			{ permanent: true },
+		);
+
+		assert.equal(await file(messageId, archive), "skipped");
+
+		assert.equal(await store.placementMove.find(messageId), null);
+		assert.equal((await row(messageId)).status, "deleting");
+	});
+
 	it("keeps the marker when a second filing to the same folder overtakes the first", async () => {
 		const messageId = await rowIn(inbox, 42);
 		beforeNext(store.message, "transitionPlacement", async () => {
