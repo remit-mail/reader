@@ -568,4 +568,17 @@ kill -9 "$(ps -o ppid= -p $PPID | tr -d ' ')"
 		{ textBody, status },
 		{ textBody: "Mine.\nFirst.", status: "draft" },
 	);
+
+	// A forward without its original only goes out when somebody says so.
+	const forward = await drafted("For you.");
+	await store.outboxMessage.update(account.accountConfigId, forward, {
+		missingOriginalId: messageId,
+	});
+	const refused = await remit(["send", forward], { env });
+	assert.equal(refused.code, 1);
+	assert.match(refused.stderr, /not completely in this draft/);
+	assert.match(refused.stderr, /forward_original_missing/);
+	const chosen = await remit(["send", forward, "--without-original"], { env });
+	assert.equal(chosen.code, 0, chosen.stderr);
+	await until(() => sent(forward));
 });
