@@ -5,6 +5,6 @@ enum FilterState {
   Active: "Active",
   Expired: "Expired",
 
-  @doc("Turned off, by the user or by the system when the filter cannot work as designed. Evaluation skips it.")
+  @doc("It is turned off, by you or because it can't work, and does nothing with new mail")
   Disabled: "Disabled",
 }

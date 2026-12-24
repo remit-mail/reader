@@ -1,8 +1,8 @@
 namespace RemitImap;
 
-@doc("The fixed anchor set of canonical mailbox roles a user appoints to a folder (RFC 032 exclusive-folder-appointment, issue #976). Mirrors the IMAP SPECIAL-USE roles (RFC 6154). Each role resolves to at most one mailbox per account — see FolderAppointment.")
+@doc("What a folder is for, such as Sent or Trash. In an account each role has at most one folder. The roles are those of IMAP SPECIAL-USE (RFC 6154), with the inbox added.")
 enum CanonicalMailboxRole {
-  @doc("Inbox / primary mailbox")
+  @doc("The inbox")
   Inbox: "Inbox",
 
   @doc("Draft messages")
@@ -20,9 +20,9 @@ enum CanonicalMailboxRole {
   @doc("Deleted/trash messages")
   Trash: "Trash",
 
-  @doc("All messages (virtual folder)")
+  @doc("All mail together, such as All Mail in Gmail")
   All: "All",
 
-  @doc("Flagged/starred messages")
+  @doc("Starred messages")
   Flagged: "Flagged",
 }

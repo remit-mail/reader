@@ -35,7 +35,7 @@ model Label {
   @visibility(Lifecycle.Read)
   accountConfigId: UUID;
 
-  @doc("Human-readable label name (display)")
+  @doc("The name of the label")
   @visibility(Lifecycle.Create, Lifecycle.Read, Lifecycle.Update)
   name: String140;
 
@@ -43,7 +43,7 @@ model Label {
   @visibility(Lifecycle.Read)
   normalizedName: String140;
 
-  @doc("Display color for this label")
+  @doc("The color of the label")
   @visibility(Lifecycle.Create, Lifecycle.Read, Lifecycle.Update)
   color: LabelColor = LabelColor.Default;
 
