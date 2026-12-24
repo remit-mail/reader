@@ -1,5 +1,6 @@
 import {
 	CALENDAR_PRODID,
+	CANCELLED_DATE_PARAMETER,
 	civilInZone,
 	isResolvableZone,
 	PROVIDER_EVENT_PROPERTY,
@@ -199,7 +200,11 @@ const readEvent = (event: ICAL.Component): GoogleEvent => {
 	const recurrence = event
 		.getAllProperties()
 		.filter(({ name }) => RECURRENCE.includes(name))
-		.map((property) => property.toICALString());
+		.map((property) => {
+			// Only remit's own copy needs it.
+			property.removeParameter(CANCELLED_DATE_PARAMETER);
+			return property.toICALString();
+		});
 	const guests = event.getAllProperties("attendee").map(readGuest);
 	const sequence = event.getFirstPropertyValue("sequence");
 	return defined({

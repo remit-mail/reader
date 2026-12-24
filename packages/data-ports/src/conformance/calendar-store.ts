@@ -482,11 +482,11 @@ export function calendarStoreConformance(
 		});
 
 		describe("taking the sign-in off an account", () => {
-			const removeSignIn = (openChanges?: number): CalendarWrite => ({
+			const removeSignIn = (...changeIds: string[]): CalendarWrite => ({
 				kind: "RemoveSignIn",
 				accountConfigId: account.accountConfigId,
 				accountId: account.accountId,
-				openChanges,
+				changeIds,
 			});
 
 			test("takes its calendars and their open changes, and no other", async () => {
@@ -497,18 +497,23 @@ export function calendarStoreConformance(
 					color: "Cal1",
 					timezone: "Europe/Amsterdam",
 				});
+				const { changeId, ...change } = changeOf("ferry");
+				const first = harness.makeId();
 				await store.commit([
 					put("ferry", "Ferry"),
-					putChange(changeOf("ferry")),
+					putChange({ ...change, changeId: first }),
 				]);
+				// Edited again: the same change, under another id.
+				await store.commit([putChange({ ...change, changeId })]);
 				const other = calendar;
 				account = { ...account, accountId: harness.makeId() };
 				await harness.saveAccount(account);
 				await connect();
 				account = { ...account, accountId: other.accountId };
 
-				await writesNothing([removeSignIn(0)]);
-				await store.commit([removeSignIn(1)]);
+				await writesNothing([removeSignIn()]);
+				await writesNothing([removeSignIn(first)]);
+				await store.commit([removeSignIn(changeId)]);
 
 				const left = await calendars();
 				assert.equal(left.length, 2);

@@ -5,12 +5,23 @@ import { refreshCalendarSubscription } from "@remit/calendar-service";
 import type {
 	CalendarCollectionItem,
 	CalendarRefreshEvent,
+	CreateAccountInput,
 } from "@remit/data-ports";
-import { recordingQueue } from "@remit/data-ports/recording-queue";
-import { CalendarSource } from "@remit/domain-enums";
+import {
+	failingQueue,
+	recordingQueue,
+} from "@remit/data-ports/recording-queue";
+import {
+	AccountAuthType,
+	AccountService,
+	CalendarSource,
+	ConnectionState,
+} from "@remit/domain-enums";
 import { createJsonLogger } from "@remit/logger";
+import { microsoftProvider } from "@remit/provider-microsoft";
 import { createCalendarSqliteClient } from "../handlers/calendar-sqlite-fixture.js";
 import {
+	type CalendarSignIn,
 	requestCalendarRefresh,
 	runCalendarRefresh,
 } from "./calendar-refresh.js";
@@ -39,7 +50,12 @@ let client: RemitClient;
 let cleanup: () => void;
 
 before(async () => {
-	({ client, cleanup } = await createCalendarSqliteClient());
+	const { provider } = microsoftProvider({});
+	const calendar = {} as CalendarSignIn["calendar"];
+	({ client, cleanup } = await createCalendarSqliteClient(async () => [
+		{ provider },
+		{ provider: { ...provider, key: "example", calendar } },
+	]));
 });
 after(() => cleanup());
 
@@ -74,12 +90,13 @@ const summariesOf = async ({ calendarId }: CalendarCollectionItem) =>
 describe("requestCalendarRefresh", () => {
 	const requested = async (accountConfigId: string) => {
 		const accountFanout = recordingQueue();
+		const calendar = recordingQueue();
 		await requestCalendarRefresh(
-			{ ...client, queues: { accountFanout } },
+			{ ...client, queues: { accountFanout, calendar } },
 			accountConfigId,
 			1_000,
 		);
-		return accountFanout.sent.map(({ body }) => body);
+		return [...accountFanout.sent, ...calendar.sent].map(({ body }) => body);
 	};
 
 	it("queues one read for a person however many calendars they subscribe to", async () => {
@@ -95,6 +112,98 @@ describe("requestCalendarRefresh", () => {
 		await subscribe("paused", "harbour", false);
 
 		assert.deepEqual(await requested("paused"), []);
+	});
+
+	it("queues a read of the list of each account to look at, and beside it of each calendar that is on and was read before", async () => {
+		const accountConfigId = "connected";
+		await client.accountConfig.create({ accountConfigId, userId: "connected" });
+		const connect = async (
+			calendars: Record<string, boolean>,
+			settings: Partial<CreateAccountInput> = {},
+		) => {
+			const { accountId } = await client.account.create({
+				accountConfigId,
+				username: "reader@example.com",
+				email: "reader@example.com",
+				authType: AccountAuthType.Oauth,
+				provider: "example",
+				oauthRefreshTokenHash: "refresh",
+				syncedServices: [AccountService.Calendar],
+				imapHost: "imap.example.com",
+				imapPort: 993,
+				imapTls: true,
+				imapStartTls: false,
+				isActive: true,
+				connectionState: ConnectionState.Authenticated,
+				...settings,
+			});
+			for (const [name, subscriptionEnabled] of Object.entries(calendars)) {
+				await client.calendarStore.commit([
+					{
+						kind: "ConnectCalendar",
+						calendar: {
+							accountConfigId,
+							accountId,
+							remoteCalendarId: `${name}@example.com`,
+							displayName: name,
+							color: "Cal1",
+							timezone: "Europe/Amsterdam",
+							readOnly: false,
+							subscriptionEnabled,
+						},
+					},
+				]);
+			}
+			return accountId;
+		};
+		const accountId = await connect({ team: true, family: true, old: false });
+		await connect({ paused: false });
+		// The read right after its sign-in got lost.
+		const unread = await connect({});
+		await connect({}, { syncedServices: [AccountService.Mail] });
+		await connect({}, { oauthRefreshTokenHash: undefined });
+		await connect({}, { provider: "microsoft" });
+
+		const held =
+			await client.calendarCollection.listByAccountConfig(accountConfigId);
+		const readBefore = held.filter(({ displayName }) =>
+			["team", "old"].includes(displayName),
+		);
+		for (const { calendarId } of readBefore) {
+			await client.calendarCollection.update(accountConfigId, calendarId, {
+				syncCursor: "cursor",
+			});
+		}
+		const team = held.find(({ displayName }) => displayName === "team");
+		assert.ok(team);
+
+		const events = await requested(accountConfigId);
+
+		const read = { type: "SYNC_CALENDAR", accountConfigId, timestamp: 1_000 };
+		assert.deepEqual(
+			new Set(events.map(({ eventId: _, ...event }) => event)),
+			new Set([
+				{ ...read, accountId },
+				{ ...read, accountId, calendarId: team.calendarId },
+				{ ...read, accountId: unread },
+			]),
+		);
+
+		const isDown = new Error("the queue is down");
+		await assert.rejects(
+			requestCalendarRefresh(
+				{
+					...client,
+					queues: {
+						accountFanout: recordingQueue(),
+						calendar: failingQueue(isDown),
+					},
+				},
+				accountConfigId,
+				1_000,
+			),
+			isDown,
+		);
 	});
 });
 

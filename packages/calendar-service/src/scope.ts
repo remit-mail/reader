@@ -89,7 +89,7 @@ const cloneCalendar = (
 const takesTzid = (time: ICAL.Time, tzid: string): boolean =>
 	!time.isDate && tzid !== "" && time.zone !== ICAL.Timezone.utcTimezone;
 
-const timeProperty = (
+export const timeProperty = (
 	name: string,
 	time: ICAL.Time,
 	tzid: string,
@@ -223,8 +223,8 @@ const keepOverrides = (
 	calendar.overrides = kept;
 };
 
-/** Drops the values of one repeating date property on a side of a split point. */
-const keepDateValues = (
+/** Drops the values of one repeating date property that `keep` doesn't want. */
+export const keepDateValues = (
 	master: ICAL.Component,
 	name: string,
 	collectionTimezone: string,

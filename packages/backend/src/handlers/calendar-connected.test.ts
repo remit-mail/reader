@@ -8,8 +8,10 @@ import type {
 	ConnectCalendarWrite,
 	PutCalendarChangeInput,
 } from "@remit/data-ports";
+import { linkedProviderOf } from "@remit/data-ports/account-sign-in";
 import type { PushCalendarChangeEvent } from "@remit/data-ports/calendar-events";
 import { base36uuid, deriveAccountConfigId } from "@remit/data-ports/id";
+import { recordingQueue } from "@remit/data-ports/recording-queue";
 import {
 	AccountAuthType,
 	AccountService,
@@ -19,8 +21,10 @@ import {
 import type { Context } from "openapi-backend";
 import { testApiConfig } from "../config/test-config.js";
 import { handleError } from "../error.js";
+import { disconnectSignInFor } from "../service/account-operations.js";
 import type { RemitClient } from "../service/data-client.js";
 import type { HandlerContext } from "../types.js";
+import { CalendarDetailOperations } from "./calendar.js";
 import {
 	CalendarEventDetailOperations,
 	CalendarEventOperations,
@@ -122,13 +126,11 @@ beforeEach(async () => {
 			queues: {
 				...client.queues,
 				calendar: {
-					kind: "Standard",
 					send: async ({ body }) => {
 						await beforeSend();
 						assert.equal(body.type, "PUSH_CALENDAR_CHANGE");
 						jobs.push(body as PushCalendarChangeEvent);
 					},
-					sendBatch: async () => assert.fail("one job at a time"),
 				},
 			},
 		},
@@ -700,6 +702,35 @@ describe("a refused edit in a connected calendar", () => {
 		);
 	});
 
+	it("queues a read of the calendar when the person turns it on, and only then", async () => {
+		const queue = recordingQueue();
+		const patch = (requestBody: Record<string, unknown>) =>
+			CalendarDetailOperations.CalendarDetailOperations_updateCalendar(
+				contextOf({
+					params: { calendarId: calendar.calendarId },
+					requestBody,
+				}),
+				{
+					...caller,
+					client: { ...client, queues: { calendar: queue } },
+				},
+			);
+
+		await patch({ subscriptionEnabled: false });
+		await patch({ displayName: "Our team" });
+		assert.equal(queue.sent.length, 0);
+		await patch({ subscriptionEnabled: true });
+
+		assert.deepEqual(
+			queue.sent.map(({ body }) => [
+				body.type,
+				body.accountId,
+				body.calendarId,
+			]),
+			[["SYNC_CALENDAR", accountId, calendar.calendarId]],
+		);
+	});
+
 	it("saves nothing when a series with two repeat rules can't move", async () => {
 		const object = await arrived([DAILY, "RRULE:FREQ=WEEKLY;COUNT=5"]);
 
@@ -952,5 +983,55 @@ describe("an edit whose job can't be queued", () => {
 		assert.match(change.icalData, /SUMMARY:Retro/);
 		assert.match(change.icalData, /LOCATION:Room 4/);
 		await assertQueued(object);
+	});
+});
+
+describe("an edit in the middle of a disconnect", () => {
+	const disconnect = () =>
+		disconnectSignInFor(
+			caller.client,
+			caller.identity.accountConfigId,
+			accountId,
+			1,
+		);
+
+	beforeEach(async () => {
+		await client.account.update(accountId, {
+			authType: AccountAuthType.Password,
+			provider: "example",
+		});
+	});
+
+	for (const [which, edit] of [
+		["a second edit of the event that waits", { location: "Room 4" }],
+		["an edit of another event", undefined],
+	] as const) {
+		it(`stops it with a 409 when it is ${which}`, async () => {
+			const object = await arrived();
+			await update(object, { summary: "Retro" });
+			overtakeWith(() => (edit ? update(object, edit) : create({})));
+
+			const error = await disconnect().then(
+				() => assert.fail("the disconnect has to stop"),
+				(thrown: unknown) => thrown,
+			);
+
+			assert.equal((await handleError(error)).statusCode, 409);
+			const { icalData } = await openChange(object);
+			assert.match(icalData, /SUMMARY:Retro/);
+			if (edit) assert.match(icalData, /LOCATION:Room 4/);
+			assert.ok(linkedProviderOf(await client.account.get(accountId)));
+		});
+	}
+
+	it("lets it through when a job only noted its attempt", async () => {
+		const object = await arrived();
+		await update(object, { summary: "Retro" });
+		overtakeWith(() => settleAs(object, { attempt: ATTEMPT }));
+
+		await disconnect();
+
+		assert.equal(await changeOf(object), null);
+		assert.deepEqual(await storedIn(calendar), []);
 	});
 });

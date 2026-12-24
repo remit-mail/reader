@@ -10,6 +10,10 @@ import type {
 import type { AccountItem } from "@remit/data-ports";
 import { deriveAccountConfigId } from "@remit/data-ports/id";
 import {
+	type RecordingQueue,
+	recordingQueue,
+} from "@remit/data-ports/recording-queue";
+import {
 	AccountAuthType,
 	AccountService,
 	CalendarChangeKind,
@@ -42,6 +46,7 @@ let client: RemitClient;
 let cleanup: () => void;
 let handler: ReturnType<typeof telemetryHandler>;
 let sub: string;
+let calendarJobs: RecordingQueue;
 
 const request = async (
 	httpMethod: string,
@@ -186,6 +191,11 @@ before(async () => {
 	({ client, cleanup } = await createCalendarSqliteClient(
 		async () => providers,
 	));
+	calendarJobs = recordingQueue();
+	client = {
+		...client,
+		queues: { ...client.queues, calendar: calendarJobs },
+	} as RemitClient;
 	handler = telemetryHandler(
 		client,
 		testApiConfig({
@@ -197,6 +207,7 @@ before(async () => {
 
 beforeEach(() => {
 	sub = randomUUID();
+	calendarJobs.sent.length = 0;
 });
 
 after(async () => {
@@ -257,6 +268,53 @@ describe("a person who signs in with Google", () => {
 			outsideClassification: "NotNeeded",
 			openChanges: 0,
 		});
+	});
+
+	it("gets the first read of their calendars, also when it can't be queued", async () => {
+		const { email } = await person();
+		await signIn({ email });
+		const { accountId, accountConfigId } = await onlyAccount();
+
+		const [{ body }, ...more] = calendarJobs.sent;
+		assert.deepEqual(more, []);
+		assert.deepEqual(
+			[body.type, body.accountId, body.accountConfigId, body.calendarId],
+			["SYNC_CALENDAR", accountId, accountConfigId, undefined],
+		);
+
+		await client.calendarStore.commit([
+			{
+				kind: "ConnectCalendar",
+				calendar: {
+					accountConfigId,
+					accountId,
+					remoteCalendarId: "team@example.com",
+					displayName: "Team",
+					color: CalendarColor.Cal1,
+					timezone: "Europe/Amsterdam",
+					readOnly: false,
+					subscriptionEnabled: true,
+				},
+			},
+		]);
+		const [team] =
+			await client.calendarCollection.listByAccountConfig(accountConfigId);
+		assert.ok(team);
+		await client.calendarCollection.update(accountConfigId, team.calendarId, {
+			syncCursor: "cursor",
+		});
+		await signIn({ accountId });
+		assert.deepEqual(
+			calendarJobs.sent.slice(1).map((job) => job.body.calendarId),
+			[undefined, team.calendarId],
+		);
+
+		calendarJobs.answer(async () => {
+			throw new Error("the queue is down");
+		});
+		const again = await signIn({ accountId });
+		calendarJobs.answer(async () => ({}));
+		assert.equal(again.connected, accountId);
 	});
 
 	it("has one account after two callbacks at once", async () => {

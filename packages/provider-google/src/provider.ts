@@ -9,9 +9,12 @@ import {
 	type SignInClient,
 	type SignInGrant,
 } from "@remit/mail-oauth-service";
+import { googleCaller } from "./call.js";
 import { sameGoogleMailbox } from "./mailbox.js";
+import { googleCalendarReader } from "./read.js";
 import { givenScopes, googleScopes, googleServicesGranted } from "./scopes.js";
 import { classifyGoogleError } from "./token-error.js";
+import { googleCalendarWriter } from "./write.js";
 
 const AUTHORIZATION_ENDPOINT = "https://accounts.google.com/o/oauth2/v2/auth";
 const TOKEN_ENDPOINT = "https://oauth2.googleapis.com/token";
@@ -20,6 +23,8 @@ const TOKEN_ENDPOINT = "https://oauth2.googleapis.com/token";
 export interface GoogleOverrides {
 	authorizationEndpoint?: string;
 	tokenEndpoint?: string;
+	/** The root of the Calendar API. */
+	calendarApi?: string;
 }
 
 export interface GoogleOptions {
@@ -61,6 +66,8 @@ export const googleProvider = ({
 			classifyGoogleError,
 		);
 	};
+
+	const callCalendar = googleCaller(overrides.calendarApi);
 
 	return {
 		client,
@@ -114,6 +121,10 @@ export const googleProvider = ({
 					return { ...token, grantedScopes: givenScopes(scope) };
 				},
 				sameMailbox: sameGoogleMailbox,
+			},
+			calendar: {
+				...googleCalendarReader(callCalendar),
+				...googleCalendarWriter(callCalendar),
 			},
 			mailServer: {
 				imapHosts: ["imap.gmail.com", "imap.googlemail.com"],
