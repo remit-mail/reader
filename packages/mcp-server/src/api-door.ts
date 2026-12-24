@@ -71,27 +71,41 @@ const refusalOf = (
 	);
 };
 
-/**
- * Refuses a request without a parameter the contract marks for tokens. The API
- * lets an older app leave out the `confirmation` that says which mail to erase.
- */
-const incompleteOf = (
-	operation: ReturnType<typeof api.matchOperation>,
-	query: URLSearchParams,
-): Response | undefined => {
-	const missing = operation?.parameters
-		?.map((parameter): Record<string, unknown> => ({ ...parameter }))
-		.find(
-			(parameter) =>
-				parameter["x-remit-token-required"] === true &&
-				!query.has(String(parameter.name)),
+/** Whether the body turns a field on. A body that can't be read counts as one that does. */
+const turnsOn = (request: Request, field: string): Promise<boolean> =>
+	request
+		.clone()
+		.json()
+		.then(
+			(body) => (body?.[field] ?? false) !== false,
+			() => true,
 		);
-	if (!missing) return undefined;
-	return refusal(
-		400,
-		"invalid_request",
-		`Invalid request: ${missing.name} is required.`,
-	);
+
+/**
+ * Refuses a request without a parameter the contract marks for tokens, always or
+ * only with a field of the body. The API lets an older app leave out the
+ * `confirmation` that says what to erase.
+ */
+const incompleteOf = async (
+	operation: ReturnType<typeof api.matchOperation>,
+	request: Request,
+): Promise<Response | undefined> => {
+	const query = new URL(request.url).searchParams;
+	for (const parameter of operation?.parameters ?? []) {
+		const marks: Record<string, unknown> = { ...parameter };
+		if (query.has(String(marks.name))) continue;
+		const field = marks["x-remit-token-required-with"];
+		const isRequired =
+			marks["x-remit-token-required"] === true ||
+			(typeof field === "string" && (await turnsOn(request, field)));
+		if (!isRequired) continue;
+		return refusal(
+			400,
+			"invalid_request",
+			`Invalid request: ${marks.name} is required.`,
+		);
+	}
+	return undefined;
 };
 
 export const createApiDoor = ({
@@ -125,12 +139,13 @@ export const createApiDoor = ({
 			headers: {},
 		});
 		if (!operation) return refusal(404, "not_found", "Not found");
+		// Copied first: the request of the Node server is a stand-in, which
+		// can't be the second argument.
+		const forwarded = new Request(url, new Request(request));
 		return (
 			refusalOf(operation, principal.scopes) ??
-			incompleteOf(operation, url.searchParams) ??
-			// Copied first: the request of the Node server is a stand-in, which
-			// can't be the second argument.
-			serveApi(new Request(url, new Request(request)), principal, correlationId)
+			(await incompleteOf(operation, forwarded)) ??
+			serveApi(forwarded, principal, correlationId)
 		);
 	};
 

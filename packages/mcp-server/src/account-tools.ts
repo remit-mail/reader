@@ -9,7 +9,6 @@ import {
 } from "@remit/api-zod-schemas";
 import {
 	createAccountFor,
-	deleteAccountFor,
 	testConnectionFor,
 	updateAccountFor,
 } from "@remit/backend/account-operations";
@@ -209,16 +208,6 @@ export const registerAccountTools = (
 					deps.apiConfig.providers,
 				),
 			),
-	);
-	server.registerTool(
-		"delete_account",
-		{
-			description: "Delete an email account and its associated data.",
-			annotations: DESTRUCTIVE,
-			inputSchema: { accountId: accountIdSchema },
-		},
-		async ({ accountId }) =>
-			asJson(await deleteAccountFor(deps.client, accountConfigId, accountId)),
 	);
 	server.registerTool(
 		"trigger_sync",
