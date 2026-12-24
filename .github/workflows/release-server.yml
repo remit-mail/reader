@@ -2,8 +2,8 @@
 # workflow makes the vX.Y.Z tag and starts release.yml on it.
 #
 # Every finished CI run of main starts it, a failed one too. It looks up the
-# newest commit whose own CI passed instead of taking the commit of the event,
-# so a waiting run that is replaced by a newer one loses no change.
+# newest commit whose own CI passed instead of only taking the commit of the
+# event, so a waiting run that is replaced by a newer one loses no change.
 #
 # To switch it off, disable this workflow in the Actions tab. Releasing by hand
 # with `npm run release:tag` keeps working.
@@ -32,21 +32,24 @@ jobs:
       GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
       GH_REPO: ${{ github.repository }}
     steps:
-      - name: Find the newest commit whose CI passed
-        id: commit
+      - uses: actions/checkout@v7
+        with:
+          ref: main
+          fetch-depth: 0
+
+      # GitHub's list can miss a run that has just passed, so the commit of the
+      # event wins unless the listed one contains it. semantic-release releases
+      # from a branch, so main is moved to the commit.
+      - name: Switch to the newest commit whose CI passed
+        env:
+          PASSED: ${{ github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.head_sha || '' }}
         run: |
           sha=$(gh run list --workflow ci.yml --branch main --event push \
             --status success --limit 1 --json headSha --jq '.[0].headSha')
-          echo "sha=$sha" >>"$GITHUB_OUTPUT"
-
-      - uses: actions/checkout@v7
-        with:
-          ref: ${{ steps.commit.outputs.sha }}
-          fetch-depth: 0
-
-      # semantic-release releases from a branch, and a checkout of a commit has
-      # none.
-      - run: git switch --force-create main
+          if [ -n "$PASSED" ] && ! git merge-base --is-ancestor "$PASSED" "$sha"; then
+            sha=$PASSED
+          fi
+          git switch --force-create main "$sha"
 
       - uses: ./.github/actions/setup
         with:
