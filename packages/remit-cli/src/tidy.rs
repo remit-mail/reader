@@ -278,8 +278,12 @@ struct Report {
     delayed: usize,
     gone: usize,
     reasons: Vec<String>,
-    /// Nothing more is sent, and a part may have been done.
-    is_doubtful: bool,
+    /// Mail of which nobody knows whether the server did it.
+    unsure: usize,
+    /// Mail that never went out, or that the server refused.
+    undone: usize,
+    /// Nothing more is sent.
+    has_stopped: bool,
 }
 
 struct Tidy<'a> {
@@ -380,15 +384,12 @@ impl Tidy<'_> {
             self.send(&order, moves, &mut journal, &mut report).await;
             say_there(&mut report, &place);
             self.say_moved(&format!("to {place}"), &report.moved[done..], &found)?;
-            if report.is_doubtful {
-                break;
-            }
         }
-        if !report.moved.is_empty() || report.is_doubtful {
+        if !report.moved.is_empty() || report.unsure > 0 {
             eprintln!("The mail server follows shortly. `remit undo` puts back what moved.");
         }
         let left = self.left(&mut report).await;
-        finish(&names, report, left.unwrap_or_default(), "Try again later.")
+        finish(&names, report, left, "Try again later.")
     }
 
     fn say_moved(
@@ -430,7 +431,7 @@ impl Tidy<'_> {
             let text = "Nothing was erased, because only mail in Trash can be.";
             report.reasons.push(text.to_owned());
             let left = self.left(&mut report).await;
-            return finish(&names, report, left.unwrap_or_default(), "");
+            return finish(&names, report, left, "");
         }
         let list: String = going.iter().map(|mail| mail.line.as_str()).collect();
         let places = orders.iter().map(|(order, _)| names.place(&order.to().0));
@@ -442,15 +443,12 @@ impl Tidy<'_> {
         for (order, found) in orders {
             let moves = found.iter().map(|mail| mail.goes_to(order.to())).collect();
             self.send(&order, moves, &mut journal, &mut report).await;
-            if report.is_doubtful {
-                break;
-            }
         }
         if report.accepted > 0 && !self.is_json {
             tell(&erased(report.accepted))?;
         }
         let left = self.left(&mut report).await;
-        finish(&names, report, left.unwrap_or_default(), "Try again later.")
+        finish(&names, report, left, "Try again later.")
     }
 
     async fn empty(&self, matches: &ArgMatches) -> Result<(), Failure> {
@@ -556,13 +554,11 @@ impl Tidy<'_> {
                 let left = report.left[stayed..].iter();
                 from.extend(left.map(|id| (id.clone(), folder.clone())));
             }
-            if report.is_doubtful {
-                break;
-            }
         }
         let left = self.left(&mut report).await;
         let mut others = Vec::new();
         // Without an answer about what stayed, all of it can still go back.
+        report.unfinished = from.len();
         if let Some(left) = left {
             let (stays, moved): (Vec<_>, Vec<_>) = left
                 .into_iter()
@@ -576,8 +572,9 @@ impl Tidy<'_> {
             others.extend(going);
             others.extend(moved);
         }
+        report.unfinished += std::mem::take(&mut report.undone);
         let later = "`remit undo` goes on with the rest.";
-        finish(&names, report, others, later)
+        finish(&names, report, Some(others), later)
     }
 
     /// Sends an order for all this mail, as many mails at a time as the server takes. What goes
@@ -589,9 +586,13 @@ impl Tidy<'_> {
         journal: &mut Journal<'_>,
         report: &mut Report,
     ) {
+        report.undone += moves.len();
+        if report.has_stopped {
+            return;
+        }
         if let Err(failure) = self.send_all(order, &moves, journal, report).await {
             report.reasons.push(failure.text);
-            report.is_doubtful = true;
+            report.has_stopped = true;
         }
     }
 
@@ -602,10 +603,10 @@ impl Tidy<'_> {
         journal: &mut Journal<'_>,
         report: &mut Report,
     ) -> Result<(), Failure> {
-        let mut unsent = moves.len();
-        let mut tries = TRIES;
         for batch in moves.chunks(most()) {
             journal.before(order, batch)?;
+            // What comes after mail that kept waiting most likely waits for the same.
+            let tries = if report.busy > 0 { 1 } else { TRIES };
             match self.send_patiently(order, &ids(batch), tries).await {
                 Ok((text, mut answer)) => {
                     let place = |mail: &BulkMessageOutcome| {
@@ -616,38 +617,28 @@ impl Tidy<'_> {
                     moved.for_each(|moved| moved.sort_by_key(place));
                     let noted = journal.after(order, batch, &answer);
                     count_in(order, &ids(batch), answer, report);
+                    report.undone -= batch.len();
                     noted?;
                     if self.is_json {
                         tell(&json_text(&text))?;
                     }
-                    tries = TRIES;
                 }
                 Err(Stop::Busy) => {
-                    journal.nothing(order, batch)?;
                     report.busy += batch.len();
-                    // The rest most likely waits for the same, so it gets one chance.
-                    tries = 1;
+                    report.undone -= batch.len();
+                    journal.nothing(order, batch)?;
                 }
                 Err(Stop::Refused(failure)) => {
-                    journal.nothing(order, batch)?;
                     report.reasons.push(failure.text);
-                    report.reasons.push(format!("Not done: {}", count(unsent)));
-                    break;
+                    return Ok(journal.nothing(order, batch)?);
                 }
                 Err(Stop::Doubtful(failure)) => {
+                    report.unsure += batch.len();
+                    report.undone -= batch.len();
                     journal.doubt(order)?;
-                    report.reasons.push(failure.text);
-                    let unsure = count(batch.len());
-                    report.reasons.push(format!("Not sure: {unsure}"));
-                    let unsent = unsent - batch.len();
-                    if unsent > 0 {
-                        report.reasons.push(format!("Not sent: {}", count(unsent)));
-                    }
-                    report.is_doubtful = true;
-                    break;
+                    return Err(failure);
                 }
             }
-            unsent -= batch.len();
         }
         Ok(())
     }
@@ -746,8 +737,6 @@ impl Tidy<'_> {
         let (found, _) = match self.look(&asked).await {
             Ok(found) => found,
             Err(failure) => {
-                let left = count(report.left.len() + report.not_erased);
-                report.reasons.push(format!("Left alone: {left}"));
                 report.reasons.push(failure.text);
                 return None;
             }
@@ -791,13 +780,28 @@ fn count_in(
 }
 
 /// Says what didn't happen. Then the command has failed, also when the rest did happen.
-fn finish(names: &Names, report: Report, left: Vec<Found>, later: &str) -> Result<(), Failure> {
+fn finish(
+    names: &Names,
+    report: Report,
+    left: Option<Vec<Found>>,
+    later: &str,
+) -> Result<(), Failure> {
     if report.delayed > 0 {
         let delayed = count(report.delayed);
         eprintln!("The mail server gets this later, in about an hour: {delayed}");
     }
     let mut lines = report.reasons;
-    for mail in &left {
+    if report.unsure > 0 {
+        lines.push(format!("Not sure: {}", count(report.unsure)));
+    }
+    if report.undone > 0 {
+        lines.push(format!("Not done: {}", count(report.undone)));
+    }
+    if left.is_none() {
+        let left = count(report.left.len() + report.not_erased);
+        lines.push(format!("Left alone: {left}"));
+    }
+    for mail in left.iter().flatten() {
         let Found { subject, link, .. } = mail;
         let place = names.place(&mail.folder.0);
         lines.push(match mail.is_going {
