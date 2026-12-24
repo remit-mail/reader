@@ -33,6 +33,7 @@ import {
 } from "../service/account-operations.js";
 import type { QueueName } from "../service/queues.js";
 import {
+	addressOf,
 	connectAccount,
 	hasAddress,
 	servicesOfSignIn,
@@ -300,7 +301,7 @@ const startSignIn = async (
 	const authorizationUrl = provider.signIn.authorizationUrl({
 		state,
 		services,
-		email,
+		email: email ?? (existing && addressOf(existing)),
 	});
 
 	// biome-ignore lint/plugin/no-logger-info: OAuth initiation is an audit-grade signal

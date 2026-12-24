@@ -1432,7 +1432,7 @@ namespace RemitApi {
 
   @route("/accounts")
   namespace AccountOperations {
-    @doc("Add a mail account.")
+    @doc("Add a mail account. When the person signed in with a provider for this address and it has only their calendar, the mail goes on that account.")
     @extension("x-amazon-apigateway-integration", APIGatewayIntegration)
     @extension("x-remit-scope", "account")
     @toolOpenWorld(true)
@@ -1507,6 +1507,10 @@ namespace RemitApi {
 
       @query(#{ explode: true })
       error?: string,
+
+      @doc("What else the provider puts in the address, such as `error_description` or `iss`. Not used.")
+      @query(#{ explode: true })
+      others?: Record<string>,
     ): {
       @statusCode statusCode: 302;
       @header Location: string;
@@ -1569,6 +1573,10 @@ namespace RemitApi {
 
       @query(#{ explode: true })
       error?: string,
+
+      @doc("What else the provider puts in the address, such as `error_description` or `iss`. Not used.")
+      @query(#{ explode: true })
+      others?: Record<string>,
     ): {
       @statusCode statusCode: 302;
       @header Location: string;

@@ -99,7 +99,7 @@ export const takesSignInOf = (
 	[undefined, provider.key].includes(linkedProviderOf(account));
 
 /** Some mail servers take only the part before the @ as the login. */
-const addressOf = ({ username, email }: AccountItem): string =>
+export const addressOf = ({ username, email }: AccountItem): string =>
 	username.includes("@") ? username : email;
 
 export const hasAddress = (

@@ -412,6 +412,12 @@ export const testConnectionFor = async (
 		const existingAccount = await account.get(input.accountId);
 		unwrap(ownedAccount(existingAccount, accountConfigId, "read"));
 
+		if (!existingAccount.imapHost) {
+			throw new BadRequestError(
+				`${existingAccount.email} has only a calendar here, so there is no mail server to test.`,
+			);
+		}
+
 		if (signInProviderOf(existingAccount)) {
 			return testOAuthConnection(
 				providers,

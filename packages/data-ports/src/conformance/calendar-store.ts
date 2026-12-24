@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { after, before, beforeEach, describe, test } from "node:test";
 import {
+	AccountAuthType,
 	AccountService,
 	CalendarChangeKind,
 	CalendarChangeState,
@@ -34,7 +35,8 @@ import type {
 export type CalendarAccount = Pick<
 	AccountItem,
 	"accountId" | "accountConfigId" | "syncedServices" | "deletedAt"
->;
+> &
+	Partial<Pick<AccountItem, "authType">>;
 
 export interface CalendarStoreConformanceHarness {
 	createStore(): Promise<ICalendarStore>;
@@ -446,6 +448,57 @@ export function calendarStoreConformance(
 				await store.commit([asRead(), takeAway]);
 				assert.deepEqual(await calendars(), []);
 				assert.deepEqual(await changes(), []);
+			});
+		});
+
+		describe("taking the sign-in off an account", () => {
+			const removeSignIn = (): CalendarWrite => ({
+				kind: "RemoveSignIn",
+				accountConfigId: account.accountConfigId,
+				accountId: account.accountId,
+			});
+
+			test("takes its calendars and their open changes, and no other", async () => {
+				const own = await store.repos.calendarCollection.create({
+					accountConfigId: account.accountConfigId,
+					urlSegment: "own",
+					displayName: "Own",
+					color: "Cal1",
+					timezone: "Europe/Amsterdam",
+				});
+				await store.commit([
+					put("ferry", "Ferry"),
+					putChange(changeOf("ferry")),
+				]);
+				const other = calendar;
+				account = { ...account, accountId: harness.makeId() };
+				await harness.saveAccount(account);
+				await connect();
+				account = { ...account, accountId: other.accountId };
+
+				await store.commit([removeSignIn()]);
+
+				const left = await calendars();
+				assert.equal(left.length, 2);
+				assert.ok(left.some(({ calendarId }) => calendarId === own.calendarId));
+				assert.ok(
+					!left.some(({ calendarId }) => calendarId === other.calendarId),
+				);
+				assert.deepEqual(await changes(), []);
+				assert.deepEqual(
+					await store.repos.calendarObject.listByCalendar(other.calendarId),
+					[],
+				);
+			});
+
+			test("takes nothing when its mail uses the sign-in, or when it was removed", async () => {
+				for (const now of [
+					{ authType: AccountAuthType.Oauth },
+					{ deletedAt: Date.now() },
+				]) {
+					await harness.saveAccount({ ...account, ...now });
+					await writesNothing([removeSignIn()]);
+				}
 			});
 		});
 

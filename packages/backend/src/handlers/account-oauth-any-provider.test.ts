@@ -7,6 +7,7 @@ import { randomUUID } from "node:crypto";
 import { after, before, beforeEach, describe, it } from "node:test";
 import type {
 	AccountResponse,
+	ConfigDescriptionResponse,
 	TestConnectionResponse,
 } from "@remit/api-openapi-types";
 import { deriveAccountConfigId } from "@remit/data-ports/id";
@@ -33,6 +34,7 @@ const { Mail, Calendar } = AccountService;
 
 let refreshToken: string;
 let ended: Set<string>;
+let email: string;
 
 const example: ListedProvider = {
 	client: {
@@ -50,7 +52,7 @@ const example: ListedProvider = {
 				`https://example.test/authorize?${new URLSearchParams({ state, scope: services.join(" ") })}`,
 			redeem: async (_code, services) => ({
 				providerAccountId: "example-person-1",
-				email: EMAIL,
+				email,
 				refreshToken,
 				grantedScopes: [...services],
 			}),
@@ -176,6 +178,7 @@ before(async () => {
 beforeEach(() => {
 	refreshToken = "first-token";
 	ended = new Set();
+	email = EMAIL;
 });
 
 after(() => {
@@ -256,6 +259,68 @@ describe("a provider that only the host knows", () => {
 		);
 		assert.equal(refused.statusCode, 400);
 		assert.match(refused.body, /POST \/accounts\/oauth\/example\/start/);
+	});
+
+	it("refuses a person without an address, because it may not be theirs", async () => {
+		const sub = randomUUID();
+		email = "";
+
+		assert.equal(
+			await signIn(sub, { services: [Calendar] }),
+			`${WEB_ORIGIN}/settings/accounts?provider=example&oauthError=missing_email`,
+		);
+	});
+
+	it("never takes the place of an app password", async () => {
+		const sub = randomUUID();
+		const accountConfigId = deriveAccountConfigId(sub);
+		const addAccount = () =>
+			client.account.create({
+				accountConfigId,
+				email: EMAIL,
+				username: EMAIL,
+				passwordHash: "app-password-ciphertext",
+				imapHost: "imap.example.test",
+				imapPort: 993,
+				imapTls: true,
+				imapStartTls: false,
+				isActive: true,
+				connectionState: ConnectionState.Authenticated,
+			});
+		const { accountId } = await addAccount();
+
+		const beside = await signIn(sub, { services: [Mail] });
+
+		assert.notEqual(beside, connectedTo(accountId));
+		await client.account.delete(beside.split("connected=")[1]);
+		await signIn(sub, { services: [Calendar] });
+		const before = await onlyAccount(sub);
+		assert.equal(
+			await signIn(sub, { services: [Mail] }),
+			`${WEB_ORIGIN}/settings/accounts?provider=example&oauthError=mail_uses_app_password`,
+		);
+		assert.deepEqual(await onlyAccount(sub), before);
+	});
+
+	it("shows an account that ended for its mail, and one that this version doesn't know", async () => {
+		const sub = randomUUID();
+		await signIn(sub, { services: [Mail] });
+		const { accountId } = await onlyAccount(sub);
+		const shown = async () => {
+			const response = await request(sub, "GET", "/config");
+			assert.equal(response.statusCode, 200, response.body);
+			const [account] = (JSON.parse(response.body) as ConfigDescriptionResponse)
+				.accounts;
+			return account.signIn?.state;
+		};
+
+		assert.equal(await shown(), "Active");
+		await client.account.update(accountId, {
+			connectionState: ConnectionState.ReauthRequired,
+		});
+		assert.equal(await shown(), "Ended");
+		await client.account.update(accountId, { provider: "unlisted" });
+		assert.equal(await shown(), undefined);
 	});
 
 	it("answers 404 to a start without a client, listed or not", async () => {
