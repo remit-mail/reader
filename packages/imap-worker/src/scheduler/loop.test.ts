@@ -10,8 +10,6 @@ const RESULT: SchedulerTickResult = {
 	skipped: 0,
 	swept: 0,
 	sweepFailed: 0,
-	subscriptionsRefreshed: 0,
-	subscriptionsFailed: 0,
 	redriven: 0,
 	redriveFailed: 0,
 };
