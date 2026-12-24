@@ -34,6 +34,7 @@ namespace RemitImap;
 
 @useAuth(CognitoAuthorizer)
 @service(#{ title: "Remit Mail Inspector API" })
+@toolOpenWorld(false)
 @server("https://api.remit.example.com", "Remit API Server")
 namespace RemitApi {
   // ============================================
@@ -583,11 +584,43 @@ namespace RemitApi {
   // Label Operations (RFC 030 labels, #26)
   // ============================================
 
+  @route("/labels")
+  namespace UnifiedLabelOperations {
+    @doc("List the caller's labels by name, each with its unread conversations and its folder in every account. Every label is in the one answer.")
+    @extension("x-amazon-apigateway-integration", APIGatewayIntegration)
+    @extension("x-remit-scope", "mail:read")
+    @toolName("list_labels")
+    @toolDescription("List the user's labels, each with unreadCount, its unread conversations over all accounts; list_threads with that label and unread lists them. Each label lists its folder in every mail account, with state Present, Pending (the mail server has not confirmed it yet) or Missing, and the mailboxId of a folder that is there.")
+    @notCommand("The command `labels list` lists them.")
+    @get
+    op listAllLabels(): LabelOverviewResponse | UnauthorizedError;
+
+    @doc("""
+      Create a label and its folder in every account. A label with the same name
+      is used again, and only the folders that are missing are made, so a second
+      call finishes what the first one left. It answers without waiting for the
+      mail servers: a new folder is `Pending` until its server confirms it.
+      """)
+    @extension("x-amazon-apigateway-integration", APIGatewayIntegration)
+    @extension("x-remit-scope", "mail:rules")
+    @toolName("create_label")
+    @toolDescription("Create a label and its folder in every mail account, under the account's remit folder. A label with the same name is reused, and calling again creates only the folders that are missing. Returns each folder's state; a Pending folder settles once the mail server confirms it, which list_labels shows.")
+    @toolIdempotent(true)
+    @notCommand("The command `labels create` creates one.")
+    @toolEffect(ToolEffect.Change)
+    @post
+    op createLabelWithFolders(@body input: CreateLabelWithFoldersInput):
+      | LabelWithFoldersResponse
+      | ValidationError
+      | UnauthorizedError;
+  }
+
   @route("/accounts/{accountId}/labels")
   namespace LabelOperations {
     @doc("List the caller's labels, each with its folder in every account and the number of filters that use it. Labels belong to all accounts together.")
     @extension("x-amazon-apigateway-integration", APIGatewayIntegration)
     @extension("x-remit-scope", "mail:read")
+    @toolName("list_account_labels")
     @commandName("labels list")
     @commandColumns("labelId", "name", "color")
     @get
@@ -606,6 +639,7 @@ namespace RemitApi {
     @doc("Create a label. It works in every account of the caller, not only in the one in the address.")
     @extension("x-amazon-apigateway-integration", APIGatewayIntegration)
     @extension("x-remit-scope", "mail:rules")
+    @toolName("create_account_label")
     @commandName("labels create")
     @toolEffect(ToolEffect.Change)
     @post
@@ -631,6 +665,7 @@ namespace RemitApi {
     @doc("Change the name or the color of a label.")
     @extension("x-amazon-apigateway-integration", APIGatewayIntegration)
     @extension("x-remit-scope", "mail:actions")
+    @toolIdempotent(true)
     @commandName("labels update")
     @toolEffect(ToolEffect.Change)
     @patch(#{ implicitOptionality: true })
@@ -726,6 +761,7 @@ namespace RemitApi {
     @doc("List the caller's calendar collections. Provisions the account config's default collection when it has none, so a first read never comes back empty and no client has to know how a calendar gets made.")
     @extension("x-amazon-apigateway-integration", APIGatewayIntegration)
     @extension("x-remit-scope", "calendar")
+    @toolDescription("List your calendars. One with componentSet VtodoOnly holds tasks, the others hold events.")
     @commandName("calendars list")
     @commandColumns("calendarId", "displayName", "source")
     @get
@@ -734,6 +770,8 @@ namespace RemitApi {
     @doc("Create a calendar collection. Refused with 400 when `urlSegment` is empty or already taken in this account config — the segment is the collection's identity, so a second create under the same one would otherwise silently return the collection that already exists. With `subscriptionUrl` the feed is fetched first and a fetch that fails is refused with 400 `subscription_unreachable`, naming why and never the URL. A feed over the host's limit is refused with 400 `subscription_too_large`, with that limit in megabytes in `details.maxMegabytes`.")
     @extension("x-amazon-apigateway-integration", APIGatewayIntegration)
     @extension("x-remit-scope", "calendar")
+    @toolDescription("Create a calendar. Refused when another of your calendars has the same urlSegment, or when nothing can be read at subscriptionUrl.")
+    @toolOpenWorld(true)
     @commandName("calendars create")
     @toolEffect(ToolEffect.Change)
     @post
@@ -751,6 +789,8 @@ namespace RemitApi {
       """)
     @extension("x-amazon-apigateway-integration", APIGatewayIntegration)
     @extension("x-remit-scope", "calendar")
+    @toolDescription("Read your subscribed calendars again. Returns before they are read: a calendar in list_calendars has been read once its subscriptionCheckedAt is at or past the requestedAt returned here, and its subscriptionError says what went wrong, if anything.")
+    @toolOpenWorld(true)
     @commandName("calendars refresh")
     @toolEffect(ToolEffect.Change)
     @post
@@ -773,6 +813,7 @@ namespace RemitApi {
     @doc("Update a calendar collection. `subscriptionEnabled` is refused with 400 `not_subscribed` on a collection that is neither `Subscribed` nor `Connected`. Turning it off stops the refresh and removes nothing.")
     @extension("x-amazon-apigateway-integration", APIGatewayIntegration)
     @extension("x-remit-scope", "calendar")
+    @toolDescription("Change a calendar. A field you leave out stays as it is. subscriptionEnabled is only for a calendar that comes from somewhere else: false stops reading it again and removes nothing.")
     @commandName("calendars update")
     @toolEffect(ToolEffect.Change)
     @patch(#{ implicitOptionality: true })
@@ -784,6 +825,7 @@ namespace RemitApi {
     @doc("Delete a calendar collection and every event in it. Refused with 400 `connected_calendar` for a connected one, which is turned off instead, and with 400 for the account's default collection: it is the one place an accepted invitation or a first event can land, and an account with no calendar has nowhere to put an event.")
     @extension("x-amazon-apigateway-integration", APIGatewayIntegration)
     @extension("x-remit-scope", "calendar")
+    @toolDescription("Delete a calendar and every event or task in it. Refused for the default calendar, and for a connected one, which update_calendar can turn off instead.")
     @commandName("calendars delete")
     @toolEffect(ToolEffect.Destroy)
     @delete
@@ -800,6 +842,7 @@ namespace RemitApi {
       """)
     @extension("x-amazon-apigateway-integration", APIGatewayIntegration)
     @extension("x-remit-scope", "calendar")
+    @toolDescription("Read whether a calendar has a feed address, the secret address other calendar programs subscribe to. Refused as not_found when it has none. Only put_calendar_feed ever returns the token.")
     @commandName("calendars feed get")
     @get
     @route("/feed")
@@ -819,6 +862,8 @@ namespace RemitApi {
       """)
     @extension("x-amazon-apigateway-integration", APIGatewayIntegration)
     @extension("x-remit-scope", "calendar")
+    @toolDescription("Make a feed address for a calendar and return its secret token, or replace the one it has: the old address stops working. The token is returned this once.")
+    @toolIdempotent(false)
     @commandName("calendars feed create")
     @toolEffect(ToolEffect.Destroy)
     @put
@@ -831,6 +876,7 @@ namespace RemitApi {
     @doc("Revoke the calendar's feed address. Every subscribed client starts getting 404 on its next poll. Answered 404 when the calendar has no feed, so a revoke is never reported as having taken something away that was not there.")
     @extension("x-amazon-apigateway-integration", APIGatewayIntegration)
     @extension("x-remit-scope", "calendar")
+    @toolDescription("Revoke a calendar feed address. Every calendar program that subscribed to it stops getting the calendar.")
     @commandName("calendars feed revoke")
     @toolEffect(ToolEffect.Destroy)
     @delete
@@ -895,6 +941,7 @@ namespace RemitApi {
       """)
     @extension("x-amazon-apigateway-integration", APIGatewayIntegration)
     @extension("x-remit-scope", "calendar")
+    @toolDescription("List the events in a time window of at most a year, with every occurrence of a repeating event. Each occurrence has the calendarObjectId, calendarId, recurrenceId and etag that the other event tools take.")
     @commandName("events list")
     @commandColumns("calendarObjectId", "start", "end", "summary")
     @get
@@ -923,6 +970,8 @@ namespace RemitApi {
     @doc("Create an event, and mail an invitation to its guests. The server builds the VEVENT and writes it through the single calendar write path — the same one an accepted invitation and a later CalDAV PUT go through — so the object, its expanded occurrences and the collection's sync sequence land together or not at all. Refused with 400 `read_only_calendar` for a `Subscribed` collection, whose events belong to the feed, and for a connected calendar the person can only read or that is turned off.")
     @extension("x-amazon-apigateway-integration", APIGatewayIntegration)
     @extension("x-remit-scope", "calendar")
+    @toolDescription("Create an event and mail an invitation to each of its guests. Refused for a calendar you can only read, such as a subscribed one.")
+    @toolOpenWorld(true)
     @commandName("events create")
     @toolEffect(ToolEffect.Destroy)
     @post
@@ -978,6 +1027,8 @@ namespace RemitApi {
       """)
     @extension("x-amazon-apigateway-integration", APIGatewayIntegration)
     @extension("x-remit-scope", "calendar")
+    @toolDescription("Change an event and mail the change to its guests, or your answer to its organizer. A field you leave out stays as it is. In a repeating event, scope says what changes: All the whole series, This one occurrence, Following that occurrence and every later one. This and Following need the recurrenceId of the occurrence.")
+    @toolOpenWorld(true)
     @commandName("events update")
     @toolEffect(ToolEffect.Destroy)
     @patch(#{ implicitOptionality: true })
@@ -996,6 +1047,8 @@ namespace RemitApi {
       @query(#{ explode: true })
       recurrenceId?: string,
 
+      @doc("The `etag` of the event you read. When the event changed since, the call is refused with 412 and changes nothing.")
+      @toolInputName("ifMatch")
       @header("If-Match")
       ifMatch?: string,
 
@@ -1026,6 +1079,8 @@ namespace RemitApi {
       """)
     @extension("x-amazon-apigateway-integration", APIGatewayIntegration)
     @extension("x-remit-scope", "calendar")
+    @toolDescription("Delete an event and mail its guests that it is cancelled. In a repeating event, scope says what goes: All the whole series, This one occurrence, Following that occurrence and every later one. This and Following need the recurrenceId of the occurrence.")
+    @toolOpenWorld(true)
     @commandName("events delete")
     @toolEffect(ToolEffect.Destroy)
     @delete
@@ -1044,6 +1099,8 @@ namespace RemitApi {
       @query(#{ explode: true })
       recurrenceId?: string,
 
+      @doc("The `etag` of the event you read. When the event changed since, the call is refused with 412 and changes nothing.")
+      @toolInputName("ifMatch")
       @header("If-Match")
       ifMatch?: string,
     ):
@@ -1090,6 +1147,7 @@ namespace RemitApi {
     @doc("List when the caller is busy in a window, merged across every calendar they hold. Backs the clash check beside a mail invitation and the free-stretch maths in the day strip, neither of which should have to fetch every event and merge them itself. Refused with 400 on the same window rules as the event listing.")
     @extension("x-amazon-apigateway-integration", APIGatewayIntegration)
     @extension("x-remit-scope", "calendar")
+    @toolDescription("List when you are busy in a time window of at most a year, over all your calendars together.")
     @commandName("events busy")
     @commandColumns("start", "end")
     @get
@@ -1175,6 +1233,7 @@ namespace RemitApi {
     @doc("List the tasks due in a window, across every task collection the caller holds, in due order. Refused with 400 on the same window rules as the event listing.")
     @extension("x-amazon-apigateway-integration", APIGatewayIntegration)
     @extension("x-remit-scope", "calendar")
+    @toolDescription("List the tasks due in a time window of at most a year, over all your task calendars, in the order they are due.")
     @commandName("tasks list")
     @commandColumns("calendarTaskId", "due", "summary")
     @get
@@ -1227,6 +1286,7 @@ namespace RemitApi {
     @doc("Update a task. `If-Match` makes the write conditional on the etag the caller read; a mismatch is 412.")
     @extension("x-amazon-apigateway-integration", APIGatewayIntegration)
     @extension("x-remit-scope", "calendar")
+    @toolDescription("Change a task. A field you leave out stays as it is.")
     @commandName("tasks update")
     @toolEffect(ToolEffect.Change)
     @patch(#{ implicitOptionality: true })
@@ -1237,6 +1297,8 @@ namespace RemitApi {
       @query(#{ explode: true })
       calendarId: UUID,
 
+      @doc("The `etag` of the task you read. When the task changed since, the call is refused with 412 and changes nothing.")
+      @toolInputName("ifMatch")
       @header("If-Match")
       ifMatch?: string,
 
@@ -1251,6 +1313,7 @@ namespace RemitApi {
     @doc("Delete a task. Same `If-Match` precondition as the update.")
     @extension("x-amazon-apigateway-integration", APIGatewayIntegration)
     @extension("x-remit-scope", "calendar")
+    @toolDescription("Delete a task.")
     @commandName("tasks delete")
     @toolEffect(ToolEffect.Destroy)
     @delete
@@ -1261,6 +1324,8 @@ namespace RemitApi {
       @query(#{ explode: true })
       calendarId: UUID,
 
+      @doc("The `etag` of the task you read. When the task changed since, the call is refused with 412 and changes nothing.")
+      @toolInputName("ifMatch")
       @header("If-Match")
       ifMatch?: string,
     ):
@@ -2158,6 +2223,7 @@ namespace RemitApi {
     @doc("List the caller's suggestions in one state, newest first. `Pending` is the set that is waiting on a person and the one a client normally asks for.")
     @extension("x-amazon-apigateway-integration", APIGatewayIntegration)
     @extension("x-remit-scope", "calendar")
+    @toolDescription("List the events suggested from your mail in one state, newest first. Pending ones wait for your answer. Pass the returned continuationToken for the next page.")
     @commandName("suggestions list")
     @commandColumns("suggestionId", "dtStart", "summary")
     @get
@@ -2178,6 +2244,7 @@ namespace RemitApi {
     @doc("List every suggestion read out of one message, in whatever state each has reached — a superseded revision included, so the card can say which revision replaced it.")
     @extension("x-amazon-apigateway-integration", APIGatewayIntegration)
     @extension("x-remit-scope", "calendar")
+    @toolDescription("List every calendar suggestion found in one message, whatever its state.")
     @commandName("suggestions for-message")
     @commandColumns("suggestionId", "state", "dtStart", "summary")
     @get
@@ -2216,6 +2283,7 @@ namespace RemitApi {
       """)
     @extension("x-amazon-apigateway-integration", APIGatewayIntegration)
     @extension("x-remit-scope", "calendar")
+    @toolDescription("Accept or tentatively accept a calendar suggestion: it adds the event to a calendar, or marks it cancelled when the suggestion is a cancellation. Sends no mail to the organizer.")
     @commandName("suggestions accept")
     @toolEffect(ToolEffect.Change)
     @post
@@ -2233,6 +2301,7 @@ namespace RemitApi {
     @doc("Say no to a suggested event. Writes no calendar object and sends no reply to the organizer. Idempotent; 400 when the suggestion was already accepted, since a resource exists and declining would not remove it, and 409 `change_open` when the answer has to wait for an open change of the event in a connected calendar.")
     @extension("x-amazon-apigateway-integration", APIGatewayIntegration)
     @extension("x-remit-scope", "calendar")
+    @toolDescription("Decline a calendar suggestion. Sends no mail to the organizer. Refused once it was accepted; reopen_calendar_suggestion takes that back.")
     @commandName("suggestions decline")
     @toolEffect(ToolEffect.Change)
     @post
@@ -2247,6 +2316,7 @@ namespace RemitApi {
     @doc("Put a suggested event aside without an answer. Writes no calendar object. With `muteSender`, also writes a standing `Filter` rule on the message's sender so their invitations stop being offered. Idempotent; 400 when the suggestion was already accepted.")
     @extension("x-amazon-apigateway-integration", APIGatewayIntegration)
     @extension("x-remit-scope", "calendar")
+    @toolDescription("Dismiss a calendar suggestion without an answer, and optionally mute its sender. Refused once it was accepted; reopen_calendar_suggestion takes that back.")
     @commandName("suggestions dismiss")
     @toolEffect(ToolEffect.Change)
     @post
@@ -2283,6 +2353,7 @@ namespace RemitApi {
       """)
     @extension("x-amazon-apigateway-integration", APIGatewayIntegration)
     @extension("x-remit-scope", "calendar")
+    @toolDescription("Return an answered or dismissed suggestion to pending, deleting the calendar event written by an accept when no other answer still uses it.")
     @commandName("suggestions reopen")
     @toolEffect(ToolEffect.Destroy)
     @post
