@@ -1,6 +1,7 @@
 import type {
 	AccountResponse,
 	AccountService as AccountServiceName,
+	AccountSignIn,
 	FolderAppointment,
 	UpdateAccountInput,
 } from "@remit/api-openapi-types";
@@ -194,9 +195,9 @@ export const resolveServerUpdate = (
 	};
 };
 
-/** `provider` is the one the account signs in with, if it does. */
+/** `provider` is the one the account is linked with, if it is. */
 export const resolveSyncedServices = (
-	account: Pick<AccountItem, "grantedScopes">,
+	account: Pick<AccountItem, "authType" | "provider" | "grantedScopes">,
 	requested: readonly AccountServiceName[],
 	provider: AccountProvider | undefined,
 ): AccountServiceName[] => {
@@ -214,11 +215,14 @@ export const resolveSyncedServices = (
 		}
 		return services;
 	}
-	const granted = provider.signIn.servicesGranted(account.grantedScopes);
+	const granted: AccountServiceName[] = provider.signIn.servicesGranted(
+		account.grantedScopes,
+	);
+	if (!signInProviderOf(account)) granted.push(AccountService.Mail);
 	const uncovered = services.filter((service) => !granted.includes(service));
 	if (uncovered.length > 0) {
 		throw new BadRequestError(
-			`This account's granted scopes lack ${uncovered.join(", ")}. Consent to them through POST /accounts/oauth/${provider.key}/start with services ${JSON.stringify(services)}, then sign in to ${provider.name} again.`,
+			`This account's granted scopes lack ${uncovered.join(", ")}. Consent to them through POST /accounts/oauth/${provider.key}/start with services ${JSON.stringify(uncovered)}, then sign in to ${provider.name} again.`,
 		);
 	}
 	return services;
@@ -236,6 +240,7 @@ export const toAccountResponse = (
 	signature: AccountSignature = {},
 	overrides: AccountOverrides = {},
 	folderAppointments: FolderAppointment[] = [],
+	signIn?: AccountSignIn,
 ): AccountResponse => ({
 	accountId: account.accountId,
 	accountConfigId: account.accountConfigId,
@@ -272,4 +277,5 @@ export const toAccountResponse = (
 	createdAt: account.createdAt,
 	updatedAt: account.updatedAt,
 	folderAppointments,
+	signIn,
 });

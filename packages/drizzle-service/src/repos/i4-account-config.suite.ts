@@ -1,5 +1,6 @@
 import assert from "node:assert";
 import { after, before, describe, test } from "node:test";
+import { ConflictError } from "@remit/data-ports/errors";
 import { randomId } from "../id.js";
 import {
 	composeSqliteRepositories,
@@ -42,6 +43,14 @@ export const accountConfigRepoSuite = (open: OpenTestStores): void => {
 			assert.equal(fetched.accountConfigId, cfg.accountConfigId);
 
 			await repo.delete(cfg.accountConfigId);
+		});
+
+		test("one of two who make the same config is told it is there", async () => {
+			const input = { userId: randomId(), accountConfigId: randomId() };
+			await repo.create(input);
+
+			await assert.rejects(repo.create(input), ConflictError);
+			await repo.delete(input.accountConfigId);
 		});
 
 		test("batchGet: WHERE id = ANY($1)", async () => {

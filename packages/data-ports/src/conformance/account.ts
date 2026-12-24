@@ -6,6 +6,7 @@ import {
 	ConnectionState,
 	SyncPhase,
 } from "@remit/domain-enums";
+import { AccountOvertakenError } from "../errors.js";
 import type { IAccountRepository } from "../interfaces/account.js";
 import type { CreateAccountInput, UpdateAccountInput } from "../types.js";
 import type { RepositoryConformanceHarness } from "./harness.js";
@@ -236,6 +237,55 @@ export function accountRepositoryConformance(
 			assert.equal(stored.oauthRefreshTokenHash, undefined);
 			assert.equal(stored.oauthTokenUpdatedAt, undefined);
 			assert.deepEqual(stored.grantedScopes, []);
+		});
+
+		test("one person at a provider gets one account, and another one after it is removed", async () => {
+			const accountConfigId = harness.makeId();
+			const signedIn = {
+				...accountInput(accountConfigId),
+				provider: "example",
+				providerAccountId: "person-1",
+			};
+			const first = await repo.create(signedIn);
+
+			await assert.rejects(repo.create(signedIn), AccountOvertakenError);
+			await repo.create({ ...signedIn, providerAccountId: "person-2" });
+			await repo.create({ ...signedIn, provider: "another" });
+			await repo.create({ ...signedIn, accountConfigId: harness.makeId() });
+			await repo.create(accountInput(accountConfigId));
+			await repo.create(accountInput(accountConfigId));
+			await repo.markRemoved(first.accountId, 1_700_000_000_006);
+			await repo.create(signedIn);
+
+			const all = await repo.listAllByAccountConfig(accountConfigId);
+			assert.equal(all.length, 6);
+		});
+
+		test("a write of a sign-in lands only on the account that was read", async () => {
+			const read = await repo.create(accountInput(harness.makeId()));
+			const signIn = (token: string) => ({ oauthRefreshTokenHash: token });
+
+			const first = await repo.updateAsRead(read, signIn("first"));
+			await assert.rejects(
+				repo.updateAsRead(read, signIn("late")),
+				AccountOvertakenError,
+			);
+			const second = await repo.updateAsRead(first, signIn("second"));
+			await repo.update(read.accountId, { imapHost: "imap.example.org" });
+			await assert.rejects(
+				repo.updateAsRead(second, signIn("late")),
+				AccountOvertakenError,
+			);
+			await repo.markRemoved(read.accountId, 1_700_000_000_006);
+			for (const known of [read, second]) {
+				await assert.rejects(
+					repo.updateAsRead(known, signIn("late")),
+					AccountOvertakenError,
+				);
+			}
+
+			const stored = await repo.get(read.accountId);
+			assert.equal(stored.oauthRefreshTokenHash, undefined);
 		});
 
 		test("marking an account that is already gone is no error", async () => {

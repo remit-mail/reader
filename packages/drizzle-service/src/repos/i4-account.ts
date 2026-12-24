@@ -10,6 +10,7 @@ import type {
 	UpdateAccountInput,
 } from "@remit/data-ports";
 import { decodeToken, encodeToken } from "@remit/data-ports/continuation-token";
+import { AccountOvertakenError } from "@remit/data-ports/errors";
 import { AccountService, SyncPhase } from "@remit/domain-enums";
 import { and, asc, eq, gt, isNull, like, or, type SQL, sql } from "drizzle-orm";
 import type { RepositoryDb } from "../db.js";
@@ -145,7 +146,9 @@ export class AccountRepo implements IAccountRepository {
 				createdAt: now,
 				updatedAt: now,
 			})
+			.onConflictDoNothing()
 			.returning();
+		if (!row) throw new AccountOvertakenError();
 		return rowToAccount(row);
 	}
 
@@ -191,6 +194,25 @@ export class AccountRepo implements IAccountRepository {
 	): Promise<AccountItem | null> {
 		const row = await this.updateWhere(isUnchanged(read), input, remove);
 		return row ? rowToAccount(row) : null;
+	}
+
+	async updateAsRead(
+		read: AccountItem,
+		input: UpdateAccountInput,
+		remove?: RemovableAccountField[],
+	): Promise<AccountItem> {
+		const row = await this.updateWhere(
+			and(
+				isUnchanged(read),
+				read.oauthRefreshTokenHash === undefined
+					? isNull(accountTable.oauthRefreshTokenHash)
+					: eq(accountTable.oauthRefreshTokenHash, read.oauthRefreshTokenHash),
+			),
+			input,
+			remove,
+		);
+		if (!row) throw new AccountOvertakenError();
+		return rowToAccount(row);
 	}
 
 	private async updateWhere(
