@@ -118,7 +118,7 @@ beforeEach(async () => {
 			...client,
 			outboxQueue: {
 				...client.outboxQueue,
-				createAndSendScheduled: async () => {
+				storeScheduled: async () => {
 					mails += 1;
 					throw new Error("remit mails nobody about a connected calendar");
 				},

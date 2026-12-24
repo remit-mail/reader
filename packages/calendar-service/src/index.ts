@@ -143,6 +143,7 @@ export {
 	type SchedulingMessage,
 	type SchedulingMessageInput,
 	type SchedulingMethod,
+	saysTheSame,
 	schedulingSubject,
 } from "./scheduling.js";
 export {

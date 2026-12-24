@@ -1018,6 +1018,8 @@ namespace RemitApi {
 
       `If-Match` takes the `etag` of the event you read. When somebody changed the event since, nothing is saved (412). A program with a token always gives it.
 
+      A change that says what the event has already mails no guest again. It only queues the mails about the event that were never sent.
+
       In a connected calendar `change.state` is `Pending` until the provider has the change. When the change can't be put on its way, nothing is saved and the answer is 500, so you can send the same request again. That also holds for a new event and for a delete. A change that has to wait for another open change of the event is refused (409 `change_open`), and so is `Following` (400 `scope_not_supported`), and any change in a calendar that you can only read or that is turned off (400 `read_only_calendar`).
 
       In an event with `organizedElsewhere`, a change of the title, description, place, time, repeat rule or guests is refused (400 `not_organizer`). Your own answer goes through.
@@ -1069,6 +1071,8 @@ namespace RemitApi {
       In an event with `organizedElsewhere`, `Following` is refused (400 `not_organizer`). `This` and `All` go through.
 
       Answers with the cancellations that go out, in `sends`: one for each guest when you organize the event, and none otherwise.
+
+      When the event is gone already and some of its cancellations were never sent, those go out now, and `sends` has them. Otherwise the answer is 404.
       """)
     @extension("x-amazon-apigateway-integration", APIGatewayIntegration)
     @extension("x-remit-scope", "calendar")

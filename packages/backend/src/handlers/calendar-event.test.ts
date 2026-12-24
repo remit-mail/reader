@@ -428,6 +428,45 @@ describe("GET /calendar-events/{calendarObjectId} without a calendar", () => {
 });
 
 describe("POST /calendar-events", () => {
+	it("refuses an id for the event that is no lower-case UUID without hyphens", async () => {
+		const { caller } = anAccount();
+		const calendarId = await defaultCalendarId(caller);
+		const handleApiEvent = lambdaHandler(
+			async () => caller.client,
+			testApiConfig(),
+			caller.identity,
+		);
+		const create = (eventId: string) =>
+			handleApiEvent(
+				{
+					httpMethod: "POST",
+					path: "/calendar-events",
+					headers: { "content-type": "application/json" },
+					body: JSON.stringify({
+						calendarId,
+						eventId,
+						summary: "Lunch",
+						start: "2026-09-07T12:00:00Z",
+						end: "2026-09-07T13:00:00Z",
+					}),
+					requestContext: {},
+				} as unknown as LambdaEvent,
+				{ awsRequestId: "calendar-event-id" } as LambdaContext,
+			);
+
+		for (const eventId of [
+			"",
+			"0123456789abcdef",
+			"0123456789ABCDEF0123456789ABCDEF",
+			"01234567-89ab-cdef-0123-456789abcdef",
+		]) {
+			const refused = await create(eventId);
+			assert.equal(refused.statusCode, 400, refused.body);
+		}
+		const made = await create("0123456789abcdef0123456789abcdef");
+		assert.equal(made.statusCode, 200, made.body);
+	});
+
 	it("refuses a recurrence rule it cannot read and writes nothing", async () => {
 		const { caller } = anAccount();
 		const calendarId = await defaultCalendarId(caller);

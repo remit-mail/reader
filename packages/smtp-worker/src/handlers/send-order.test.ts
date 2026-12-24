@@ -109,6 +109,9 @@ const openWorld = async () => {
 		const { outboxMessage } = repos;
 		const outboxMessageService = Object.assign(Object.create(outboxMessage), {
 			create: stepped(outboxMessage.create.bind(outboxMessage)),
+			createScheduled: stepped(
+				outboxMessage.createScheduled.bind(outboxMessage),
+			),
 			updateIfStatus: stepped(outboxMessage.updateIfStatus.bind(outboxMessage)),
 			updateIfUnchanged: stepped(
 				outboxMessage.updateIfUnchanged.bind(outboxMessage),
@@ -194,14 +197,22 @@ const WAYS: Record<string, () => Promise<Send>> = {
 			service.send(ACCOUNT_CONFIG_ID, outboxMessageId, "Send", true);
 	},
 	createAndSend: async () => (service) => service.createAndSend(message()),
-	createAndSendScheduled: async () => (service) =>
-		service.createAndSendScheduled(message(), {
-			calendarObjectId: "event-1",
-			recipient: "bob@example.com",
-			method: "Request",
-			sequence: 0,
-			icalData: "BEGIN:VCALENDAR\r\nEND:VCALENDAR\r\n",
-		}),
+	sendScheduled: async () => (service) =>
+		service
+			.storeScheduled([
+				{
+					message: message(),
+					part: {
+						calendarObjectId: "event-1",
+						recipient: "bob@example.com",
+						method: "Request",
+						sequence: 0,
+						icalData: "BEGIN:VCALENDAR\r\nEND:VCALENDAR\r\n",
+					},
+				},
+			])
+			.then((stored) => service.sendScheduled(stored))
+			.then(([sent]) => sent),
 };
 
 const FILE = {

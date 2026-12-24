@@ -1,10 +1,10 @@
 import type {
 	CreateOutboxMessageInput,
-	CreateOutboxSchedulingPartInput,
 	IOutboxMessageRepository,
 	OutboxMessageItem,
 	OutboxMessageMove,
 	ResultList,
+	ScheduledOutboxMessageInput,
 	UpdateOutboxMessageInput,
 } from "@remit/data-ports";
 import { decodeToken } from "@remit/data-ports/continuation-token";
@@ -24,6 +24,7 @@ import {
 	sql,
 } from "drizzle-orm";
 import type { WriteBatch } from "../batch.js";
+import { chunkRows } from "../bound-parameters.js";
 import type { RepositoryDb } from "../db.js";
 import { ForbiddenError, NotFoundError } from "../error.js";
 import { resultList } from "../pagination.js";
@@ -65,62 +66,87 @@ function rowToOutboxMessage(
 	};
 }
 
+const newRow = (input: CreateOutboxMessageInput, now: number) => ({
+	outboxMessageId: base36uuid(),
+	accountId: input.accountId,
+	accountConfigId: input.accountConfigId,
+	fromAddress: input.fromAddress,
+	fromName: input.fromName,
+	toAddresses: input.toAddresses ?? [],
+	ccAddresses: input.ccAddresses ?? [],
+	bccAddresses: input.bccAddresses ?? [],
+	replyToAddress: input.replyToAddress,
+	subject: input.subject,
+	messageIdValue: input.messageIdValue,
+	inReplyTo: input.inReplyTo,
+	references: input.references ?? [],
+	textBody: input.textBody,
+	htmlBody: input.htmlBody,
+	missingOriginalId: input.missingOriginalId,
+	status: input.status,
+	lastError: input.lastError,
+	lastSmtpCode: input.lastSmtpCode,
+	sentAt: input.sentAt,
+	smtpMessageId: input.smtpMessageId,
+	createdAt: now,
+	updatedAt: now,
+});
+
 export class OutboxMessageRepo implements IOutboxMessageRepository {
 	constructor(
 		private db: DB,
 		private batch: WriteBatch,
+		private maxBoundParameters: number,
 	) {}
 
-	async create(
-		input: CreateOutboxMessageInput,
-		schedulingPart?: CreateOutboxSchedulingPartInput,
-	): Promise<OutboxMessageItem> {
-		const now = Date.now();
-		const outboxMessageId = base36uuid();
-		const insert = this.db
+	async create(input: CreateOutboxMessageInput): Promise<OutboxMessageItem> {
+		const [row] = await this.db
 			.insert(outboxMessageTable)
-			.values({
-				outboxMessageId,
-				accountId: input.accountId,
-				accountConfigId: input.accountConfigId,
-				fromAddress: input.fromAddress,
-				fromName: input.fromName,
-				toAddresses: input.toAddresses ?? [],
-				ccAddresses: input.ccAddresses ?? [],
-				bccAddresses: input.bccAddresses ?? [],
-				replyToAddress: input.replyToAddress,
-				subject: input.subject,
-				messageIdValue: input.messageIdValue,
-				inReplyTo: input.inReplyTo,
-				references: input.references ?? [],
-				textBody: input.textBody,
-				htmlBody: input.htmlBody,
-				missingOriginalId: input.missingOriginalId,
-				status: input.status,
-				lastError: input.lastError,
-				lastSmtpCode: input.lastSmtpCode,
-				sentAt: input.sentAt,
-				smtpMessageId: input.smtpMessageId,
-				createdAt: now,
-				updatedAt: now,
-			})
+			.values(newRow(input, Date.now()))
 			.returning();
-		if (!schedulingPart) {
-			const [row] = await insert;
-			return rowToOutboxMessage(row);
-		}
-		const [rows] = await this.batch([
-			insert,
-			this.db.insert(outboxSchedulingPartTable).values({
-				...schedulingPart,
-				outboxMessageId,
-				accountConfigId: input.accountConfigId,
-				createdAt: now,
-				updatedAt: now,
-			}),
-		]);
-		const [row] = rows as (typeof outboxMessageTable.$inferSelect)[];
 		return rowToOutboxMessage(row);
+	}
+
+	async createScheduled(
+		messages: readonly ScheduledOutboxMessageInput[],
+	): Promise<OutboxMessageItem[]> {
+		const now = Date.now();
+		const rows = messages.map(({ message }) => newRow(message, now));
+		const parts = messages.map(({ part }, index) => ({
+			...part,
+			outboxMessageId: rows[index].outboxMessageId,
+			accountConfigId: rows[index].accountConfigId,
+			createdAt: now,
+			updatedAt: now,
+		}));
+		const inserts = chunkRows(
+			outboxMessageTable,
+			rows,
+			this.maxBoundParameters,
+		).map((chunk) =>
+			this.db.insert(outboxMessageTable).values(chunk).returning(),
+		);
+		const written = await this.batch([
+			...inserts,
+			...chunkRows(
+				outboxSchedulingPartTable,
+				parts,
+				this.maxBoundParameters,
+			).map((chunk) => this.db.insert(outboxSchedulingPartTable).values(chunk)),
+		]);
+		const stored = new Map(
+			(
+				written.slice(
+					0,
+					inserts.length,
+				) as (typeof outboxMessageTable.$inferSelect)[][]
+			)
+				.flat()
+				.map((row) => [row.outboxMessageId, rowToOutboxMessage(row)]),
+		);
+		return rows.map(
+			({ outboxMessageId }) => stored.get(outboxMessageId) as OutboxMessageItem,
+		);
 	}
 
 	async get(
@@ -278,6 +304,7 @@ export class OutboxMessageRepo implements IOutboxMessageRepository {
 	async deleteMany(
 		accountConfigId: string,
 		outboxMessageIds: string[],
+		status?: OutboxMessageItem["status"],
 	): Promise<void> {
 		if (outboxMessageIds.length === 0) return;
 		await this.batch([
@@ -287,6 +314,7 @@ export class OutboxMessageRepo implements IOutboxMessageRepository {
 					and(
 						eq(outboxMessageTable.accountConfigId, accountConfigId),
 						inList(outboxMessageTable.outboxMessageId, outboxMessageIds),
+						status && eq(outboxMessageTable.status, status),
 					),
 				),
 			this.db
@@ -295,6 +323,17 @@ export class OutboxMessageRepo implements IOutboxMessageRepository {
 					and(
 						eq(outboxSchedulingPartTable.accountConfigId, accountConfigId),
 						inList(outboxSchedulingPartTable.outboxMessageId, outboxMessageIds),
+						notExists(
+							this.db
+								.select()
+								.from(outboxMessageTable)
+								.where(
+									eq(
+										outboxMessageTable.outboxMessageId,
+										outboxSchedulingPartTable.outboxMessageId,
+									),
+								),
+						),
 					),
 				),
 		]);

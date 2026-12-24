@@ -315,3 +315,27 @@ export const schedulingSubject = (
 	}
 	return `Invitation: ${title}`;
 };
+
+const NOT_SAID = new Set(["method", "dtstamp", "sequence"]);
+
+const sayingOf = (component: ICAL.Component): string =>
+	JSON.stringify([
+		component.name,
+		component
+			.getAllProperties()
+			.filter((property) => !NOT_SAID.has(property.name))
+			.map((property) => JSON.stringify(property.toJSON()))
+			.sort(),
+		component.getAllSubcomponents().map(sayingOf).sort(),
+	]);
+
+/**
+ * Whether two resources tell a guest the same about an event. The order of the
+ * lines doesn't count, nor when and as which revision they were written.
+ */
+export const saysTheSame = async (
+	one: string,
+	other: string,
+): Promise<boolean> =>
+	sayingOf((await parsedOrThrow(one)).component) ===
+	sayingOf((await parsedOrThrow(other)).component);

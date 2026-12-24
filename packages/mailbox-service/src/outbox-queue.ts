@@ -534,50 +534,63 @@ export class OutboxQueueService {
 	};
 
 	/**
-	 * Queues one calendar scheduling message — an invitation, a cancellation or
-	 * a reply — with its `text/calendar` part.
-	 *
-	 * The row is the pending record and lands first. An enqueue that fails
-	 * leaves it `failed` and answers with that row rather than throwing: the
-	 * calendar write it follows is already committed, and the person needs the
-	 * failed send in front of them, with `send` as the retry, not an error that
-	 * hides which guests were reached.
+	 * Stores the calendar messages of one save, all of them or none. They are not
+	 * sent before `sendScheduled`, and say so in the Outbox until then.
 	 */
-	createAndSendScheduled = async (
-		input: CreateDraftInput,
-		schedulingPart: CreateOutboxSchedulingPartInput,
-	): Promise<OutboxMessageItem> => {
-		const domain = extractDomain(input.fromAddress);
-		const outbox = await this.outboxMessageService.create(
-			{
-				accountId: input.accountId,
-				accountConfigId: input.accountConfigId,
-				fromAddress: input.fromAddress,
-				fromName: input.fromName,
-				toAddresses: input.toAddresses,
-				subject: input.subject,
-				textBody: input.textBody,
-				messageIdValue: generateMessageId(domain),
-				...NOT_HANDED_OVER,
-			},
-			schedulingPart,
+	storeScheduled = (
+		messages: readonly {
+			message: CreateDraftInput;
+			part: CreateOutboxSchedulingPartInput;
+		}[],
+	): Promise<OutboxMessageItem[]> =>
+		this.outboxMessageService.createScheduled(
+			messages.map(({ message, part }) => ({
+				message: {
+					...message,
+					messageIdValue: generateMessageId(extractDomain(message.fromAddress)),
+					...NOT_HANDED_OVER,
+				},
+				part,
+			})),
 		);
-		const refused = await this.enqueueSend(outbox).then(
-			() => false,
-			(error: unknown) => {
-				this.log.error(
-					{ outboxMessageId: outbox.outboxMessageId, error: String(error) },
-					"The queue refused a calendar scheduling message",
-				);
-				return true;
-			},
-		);
-		if (!refused) return this.markNewQueued(outbox);
-		return this.outboxMessageService.get(
-			input.accountConfigId,
-			outbox.outboxMessageId,
-		);
+
+	/**
+	 * Queues stored calendar messages, each once.
+	 *
+	 * One that the queue refuses stays `failed`, and the answer has that row. The
+	 * event is saved and other guests may have their mail, so the person sees
+	 * who was not reached, with `send` as the retry.
+	 */
+	sendScheduled = async (
+		stored: readonly OutboxMessageItem[],
+	): Promise<OutboxMessageItem[]> => {
+		const rows: OutboxMessageItem[] = [];
+		for (const row of stored) {
+			const isQueued = await this.enqueueSend(row).then(
+				() => true,
+				(error: unknown) => {
+					this.log.error(
+						{ outboxMessageId: row.outboxMessageId, error: String(error) },
+						"The queue refused a calendar scheduling message",
+					);
+					return false;
+				},
+			);
+			rows.push(isQueued ? await this.markNewQueued(row) : row);
+		}
+		return rows;
 	};
+
+	/** Takes stored calendar messages out of the Outbox, as far as they are still not sent. */
+	dropScheduled = (
+		accountConfigId: string,
+		outboxMessageIds: string[],
+	): Promise<void> =>
+		this.outboxMessageService.deleteMany(
+			accountConfigId,
+			outboxMessageIds,
+			OutboxMessageStatus.failed,
+		);
 
 	deleteDraft = async (
 		accountConfigId: string,
