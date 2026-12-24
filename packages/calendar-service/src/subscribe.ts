@@ -513,7 +513,7 @@ const NOTHING_WRITTEN: CalendarFeedWrite = {
 const TURN_WORK = 500_000;
 const PAUSE_MS = 50;
 
-/** What one commit holds, in about the bytes its statements take. */
+/** What one commit holds, in about the size of its statements. */
 const PART_SIZE = 3_000_000;
 const WRITE_SIZE = 30_000;
 const OCCURRENCE_SIZE = 1_500;

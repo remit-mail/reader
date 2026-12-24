@@ -293,6 +293,66 @@ describe("splitCalendarFeed", () => {
 		assert.deepEqual(first.value.resources, second.value.resources);
 	});
 
+	it("keeps an event together with what the feed says about it further on", async () => {
+		const split = await splitCalendarFeed(
+			ical(
+				"BEGIN:VCALENDAR",
+				"BEGIN:VEVENT",
+				"UID:rounds@example.com",
+				"DTSTART;TZID=Harbour:20261005T090000",
+				"RRULE:FREQ=WEEKLY;COUNT=3",
+				"END:VEVENT",
+				"BEGIN:VEVENT",
+				"UID:other@example.com",
+				"DTSTART:20261008T140000Z",
+				"END:VEVENT",
+				"BEGIN:VEVENT",
+				"UID:rounds@example.com",
+				"RECURRENCE-ID;TZID=Harbour:20261012T090000",
+				"DTSTART;TZID=Harbour:20261012T110000",
+				"END:VEVENT",
+				"BEGIN:VTIMEZONE",
+				"TZID:Harbour",
+				"BEGIN:STANDARD",
+				"DTSTART:19700101T000000",
+				"TZOFFSETFROM:+0200",
+				"TZOFFSETTO:+0200",
+				"END:STANDARD",
+				"END:VTIMEZONE",
+				"VERSION:2.0",
+				"END:VCALENDAR",
+			),
+		);
+		assert.ok(split.ok);
+		assert.equal(split.value.resources.length, 2);
+		assert.equal(
+			split.value.resources[0]?.icalData,
+			[
+				"BEGIN:VCALENDAR",
+				"VERSION:2.0",
+				"BEGIN:VTIMEZONE",
+				"TZID:Harbour",
+				"BEGIN:STANDARD",
+				"DTSTART:19700101T000000",
+				"TZOFFSETFROM:+0200",
+				"TZOFFSETTO:+0200",
+				"END:STANDARD",
+				"END:VTIMEZONE",
+				"BEGIN:VEVENT",
+				"UID:rounds@example.com",
+				"DTSTART;TZID=Harbour:20261005T090000",
+				"RRULE:FREQ=WEEKLY;COUNT=3",
+				"END:VEVENT",
+				"BEGIN:VEVENT",
+				"UID:rounds@example.com",
+				"RECURRENCE-ID;TZID=Harbour:20261012T090000",
+				"DTSTART;TZID=Harbour:20261012T110000",
+				"END:VEVENT",
+				"END:VCALENDAR",
+			].join("\r\n"),
+		);
+	});
+
 	it("counts an event with no UID instead of storing it", async () => {
 		const split = await splitCalendarFeed(
 			ical(
@@ -696,6 +756,29 @@ describe("refreshCalendarSubscription", () => {
 		assert.equal((await drawn(store, collection)).length, 7);
 	});
 
+	it("keeps every event when the download ends halfway", async () => {
+		const { store, collection } = await subscribed();
+		await writeFeed(store, collection, GOOGLE_FEED, 5_000);
+		const events = [...GOOGLE_FEED.matchAll(/END:VEVENT\r\n/g)];
+
+		for (const { index } of [...events, { index: 1_000 }]) {
+			const refreshed = await refreshCalendarSubscription(
+				store,
+				await asStored(store, collection),
+				9_000,
+				answering(GOOGLE_FEED.slice(0, index + "END:VEVENT\r\n".length)),
+			);
+
+			assert.deepEqual(refreshed, {
+				ok: false,
+				reason: "the feed is not a calendar",
+			});
+		}
+		assert.equal((await drawn(store, collection)).length, 7);
+		const stored = await asStored(store, collection);
+		assert.equal(stored.subscriptionFetchedAt, 5_000);
+	});
+
 	it("states that a page is not a calendar and repeats none of it", async () => {
 		const { store, collection } = await subscribed();
 
@@ -818,6 +901,21 @@ describe("refreshCalendarSubscription on a feed it read before", () => {
 				summary.startsWith("Moved: "),
 			),
 		);
+	});
+
+	it("stores only the event that changed when every export stamp differs", async () => {
+		const { refresh } = await subscribedTo(GOOGLE_FEED);
+
+		const changed = GOOGLE_FEED.replace(
+			/^DTSTAMP:.*$/gm,
+			"DTSTAMP:20270101T000000Z",
+		).replace("SUMMARY:Quay offsite", "SUMMARY:Quay offsite moved");
+
+		assert.deepEqual(await refresh(changed), {
+			...SKIPPED,
+			written: 1,
+			unchanged: 2,
+		});
 	});
 
 	it("keeps saying that an event is missing, also after a failed download", async () => {

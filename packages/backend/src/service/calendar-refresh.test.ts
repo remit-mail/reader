@@ -99,11 +99,14 @@ describe("requestCalendarRefresh", () => {
 });
 
 describe("runCalendarRefresh", () => {
-	it("stores a change while a feed asked before it hangs, and never logs an address", {
+	it("stores a change while the feeds asked before it hang, and never logs an address", {
 		timeout: 10_000,
 	}, async ({ signal }) => {
-		const changed = await subscribe("reader", "changed");
 		const hanging = await subscribe("reader", "a-hanging");
+		for (const segment of ["b-hanging", "c-hanging", "d-hanging"]) {
+			await subscribe("reader", segment);
+		}
+		const changed = await subscribe("reader", "e-changed");
 		const paused = await subscribe("reader", "paused", false);
 		const neighbour = await subscribe("neighbour", "harbour");
 		const cutOff = Promise.withResolvers<Response>();
@@ -112,7 +115,7 @@ describe("runCalendarRefresh", () => {
 		const run = runCalendarRefresh(client, lookBy("reader"), log, {
 			fetcher: async (url) => {
 				asked.push(url);
-				if (url === hanging.subscriptionUrl) return cutOff.promise;
+				if (url.includes("-hanging")) return cutOff.promise;
 				return new Response(FEED);
 			},
 		});
@@ -128,7 +131,7 @@ describe("runCalendarRefresh", () => {
 		await run;
 
 		assert.notEqual((await stored(hanging)).subscriptionError, "");
-		assert.deepEqual(asked, [hanging.subscriptionUrl, changed.subscriptionUrl]);
+		assert.equal(asked.length, 5);
 		for (const { calendarId } of [paused, neighbour]) {
 			assert.deepEqual(
 				await client.calendarObject.listByCalendar(calendarId),
@@ -166,6 +169,34 @@ describe("runCalendarRefresh", () => {
 
 		assert.equal(await mostAtOnce(1), 1);
 		assert.equal(await mostAtOnce(), 5);
+	});
+
+	it("stores one calendar after the other", async () => {
+		for (const segment of ["a", "b", "c"]) await subscribe("in-turn", segment);
+		let open = 0;
+		let most = 0;
+		const { calendarStore } = client;
+
+		await runCalendarRefresh(
+			{
+				...client,
+				calendarStore: {
+					repos: calendarStore.repos,
+					commit: async (writes) => {
+						open += 1;
+						most = Math.max(most, open);
+						await nextTurn();
+						open -= 1;
+						return calendarStore.commit(writes);
+					},
+				},
+			},
+			lookBy("in-turn"),
+			log,
+			{ fetcher: async () => new Response(FEED) },
+		);
+
+		assert.equal(most, 1);
 	});
 
 	it("fails when an earlier read stores in the meantime, and reads again on the next delivery", async () => {

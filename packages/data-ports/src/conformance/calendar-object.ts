@@ -221,6 +221,41 @@ export function calendarObjectRepositoryConformance(
 			assert.equal(objects[0]?.calendarObjectId, mine.calendarObjectId);
 		});
 
+		test("listVersions gives the tag and the first export stamp of each resource", async () => {
+			const calendarId = harness.makeId();
+			const stamped = (...stamps: string[]) =>
+				["BEGIN:VEVENT", ...stamps, "END:VEVENT", ""].join("\r\n");
+			const resources = {
+				"none.ics": stamped("SUMMARY:DTSTAMP"),
+				"one.ics": stamped("DTSTAMP:20260826T090000Z"),
+				"two.ics": stamped("DTSTAMP;X-A=1:20260826", "DTSTAMP:20260827"),
+			};
+			for (const [resourceName, icalData] of Object.entries(resources)) {
+				await repo.put(
+					objectInput(calendarId, {
+						resourceName,
+						icalData,
+						etag: `tag of ${resourceName}`,
+					}),
+				);
+			}
+			await repo.put(objectInput(harness.makeId()));
+
+			assert.deepEqual(await repo.listVersions(calendarId), [
+				{ resourceName: "none.ics", etag: "tag of none.ics", exportStamp: "" },
+				{
+					resourceName: "one.ics",
+					etag: "tag of one.ics",
+					exportStamp: "DTSTAMP:20260826T090000Z\r\n",
+				},
+				{
+					resourceName: "two.ics",
+					etag: "tag of two.ics",
+					exportStamp: "DTSTAMP;X-A=1:20260826\r\n",
+				},
+			]);
+		});
+
 		test("listChangedSince returns later writes in change order, excluding the token itself", async () => {
 			const calendarId = harness.makeId();
 
