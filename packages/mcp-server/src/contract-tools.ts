@@ -12,8 +12,8 @@ import { asJson } from "./tool-result.js";
 /**
  * The tools that are their operation in the contract and nothing more. Their
  * name, texts, input and hints come from `typespec/`; every other tool is
- * written by hand in this package. So is one whose operation has a
- * `x-remit-token-required`: these tools call the API past the check of it.
+ * written by hand in this package. So is one whose operation needs a
+ * `confirmation`: these tools call the API past the check of the token door.
  */
 const CONTRACT_TOOLS: readonly ToolName<"RemitImap.RemitApi">[] = [
 	"list_labels",
