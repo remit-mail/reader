@@ -208,9 +208,13 @@ const textToSend = async ({
 
 /** What the provider said to the last write of this run. */
 interface Answer {
-	writeId: string;
+	attempt: Attempt;
 	result: RemoteWriteResult;
 }
+
+/** The provider takes one write with this id at most over this version. */
+const copyOf = ({ writeId, version }: Attempt): string =>
+	`${writeId} ${version}`;
 
 type Step =
 	| { kind: "Settle" }
@@ -271,7 +275,9 @@ const decide = async (
 
 	let isUnknown = false;
 	if (attempt && landed === null) {
-		const said = answer?.writeId === attempt.writeId ? answer.result : null;
+		const isAnswered =
+			answer !== null && copyOf(answer.attempt) === copyOf(attempt);
+		const said = isAnswered ? answer.result : null;
 		if (said?.kind === "Refused") {
 			// A newer edit can be one that the provider takes.
 			const isWhole = attempt.icalData === (await textToSend(change));
@@ -457,7 +463,7 @@ export const sendOpenChange = async (
 		}
 
 		const { attempt } = step;
-		const copy = `${attempt.writeId} ${attempt.version}`;
+		const copy = copyOf(attempt);
 		if (sent.has(copy)) {
 			throw new Error("The provider doesn't show what it answered to a write");
 		}
@@ -466,7 +472,7 @@ export const sendOpenChange = async (
 		if (!(await commitAsRead(client, open, writes))) continue;
 		sent.add(copy);
 		const result = await signIn.calendar.write(token, write);
-		answer = { writeId: attempt.writeId, result };
+		answer = { attempt, result };
 		hasLanded ||= result.kind === "Written" || result.kind === "Gone";
 		if (result.kind === "Written") known = result.part;
 	}
