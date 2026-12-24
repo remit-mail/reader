@@ -76,6 +76,21 @@ describe("OutboxAttachmentRepo.reserve", () => {
 		assert.strictEqual((await repo.listByOutboxMessage(cfg, draft)).length, 3);
 	});
 
+	test("answers with the row of an id the draft already has, also when the draft is full", async () => {
+		const cfg = randomId();
+		const draft = randomId();
+		const file = input(cfg, draft, 1000);
+
+		const both = await Promise.all([
+			repo.reserve(file, CAP),
+			repo.reserve(file, CAP),
+		]);
+
+		assert.strictEqual(both[0].outcome, "Reserved");
+		assert.deepStrictEqual(both[1], both[0]);
+		assert.strictEqual((await repo.listByOutboxMessage(cfg, draft)).length, 1);
+	});
+
 	test("holds the cap when reservations arrive together", async () => {
 		// Counting and inserting are one transaction, so concurrent callers are
 		// ordered by the database rather than each measuring a draft none of them

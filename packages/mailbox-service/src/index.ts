@@ -331,6 +331,7 @@ export {
 export {
 	type CompleteOutboxAttachmentInput,
 	type CompleteOutboxAttachmentOutcome,
+	type CopyOutboxAttachmentInput,
 	type InlineOutboxAttachmentReservation,
 	type MintOutboxAttachmentInput,
 	type MintOutboxAttachmentOutcome,

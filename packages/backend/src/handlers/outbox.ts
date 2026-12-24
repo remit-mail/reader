@@ -22,6 +22,7 @@ import type {
 import { readIfMatch } from "./calendar-event.js";
 import {
 	completeOutboxAttachment,
+	copyOutboxAttachment,
 	mintOutboxAttachment,
 	renewOutboxAttachment,
 } from "./outbox-attachment.js";
@@ -118,6 +119,7 @@ export const OutboxDetailOperations = {
 		),
 
 	OutboxDetailOperations_mintOutboxAttachment: mintOutboxAttachment,
+	OutboxDetailOperations_copyOutboxAttachment: copyOutboxAttachment,
 } satisfies Record<
 	OutboxDetailOperationIds,
 	OperationHandler<OutboxDetailOperationIds, QueueName>

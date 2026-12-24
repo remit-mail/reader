@@ -100,7 +100,7 @@ model OutboxMessage {
   @visibility(Lifecycle.Read)
   htmlBody?: string;
 
-  @doc("The message this draft forwards, while nothing of it is in the draft. Absent when the original is in it, and for every other mail.")
+  @doc("The message this draft forwards, while its text or one of its files is not in the draft yet. Absent when the original is in it, and for every other mail.")
   @visibility(Lifecycle.Read)
   missingOriginalId?: UUID;
 
@@ -193,6 +193,14 @@ model OutboxMessageResponse {
   attachments: OutboxAttachmentResponse[];
 }
 
+@doc("A draft made from a message")
+model MessageDraftResponse {
+  ...OutboxMessageResponse;
+
+  @doc("What a forward could not take along, with the reason, one sentence each. Empty when everything came along, absent for a reply.")
+  attachmentsLeftBehind?: string[];
+}
+
 // ============================================
 // API Input Models
 // ============================================
@@ -227,7 +235,7 @@ model CreateOutboxMessageInput {
   @doc("For replies: full References chain from parent")
   references?: string[];
 
-  @doc("For a forward that has nothing of the original in it yet: the message it forwards. A send is refused while this is set.")
+  @doc("For a forward that does not have the whole original in it yet: the message it forwards. A send is refused while this is set.")
   missingOriginalId?: UUID;
 
   @doc("Whether to send immediately or save as draft")
@@ -288,7 +296,7 @@ model UpdateOutboxMessageInput {
   @doc("For replies: full References chain from parent")
   references?: string[];
 
-  @doc("Pass `null` in the same call that puts the original in the draft. Left out, it stays as it was.")
+  @doc("Pass `null` in the same call that puts the text of the original in the draft, once its files are in. Left out, it stays as it was.")
   missingOriginalId?: string | null;
 }
 
