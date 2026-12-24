@@ -102,11 +102,17 @@ pub async fn go_on(
     };
     let draft = match reader.try_ask(&operation).await {
         Err(Error::Refused { reply, .. }) if reply.status == 404 => {
+            // It can also be a draft of another server, or of somebody else on this one.
+            let folder = writing.set_aside(&id)?;
             eprintln!(
-                "It isn't in the outbox any more: it was sent, or somebody deleted it. Look in Sent. \
-                 To write another mail, run the command again."
+                "It isn't in this outbox: it was sent, somebody deleted it, or you made it with \
+                 another sign-in. Look in Sent, or in `remit outbox` with that sign-in.\n\
+                 Your text is still on this computer, in {}. Delete that folder if you don't need \
+                 it any more.\n\
+                 To write another mail, run the command again.",
+                folder.display()
             );
-            return Ok(writing.remove()?);
+            return Ok(());
         }
         found => found.map_err(|error| explain(reader, &id, error))?,
     };
