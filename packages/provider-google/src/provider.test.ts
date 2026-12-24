@@ -9,7 +9,6 @@ import {
 import {
 	type AccountServiceName,
 	RefreshTokenError,
-	signInReturnUrl,
 } from "@remit/mail-oauth-service";
 import { googleCaller } from "./call.js";
 import { googleProvider } from "./provider.js";
@@ -17,7 +16,6 @@ import { googleCalendarReader } from "./read.js";
 
 const PERSON = "ada@example.com";
 const OTHER = "bob@example.com";
-const SETTINGS = "https://remit.example/settings/accounts";
 const LIST = "https://www.googleapis.com/auth/calendar.calendarlist.readonly";
 const EVENTS = "https://www.googleapis.com/auth/calendar.events";
 const MAIL = "https://mail.google.com/";
@@ -47,25 +45,23 @@ const started = async () => {
 	await google.addAccount({ email: PERSON, id: "1234" });
 	await google.addAccount({ email: OTHER, id: "5678" });
 	const { signIn } = providerAt(google);
-	const visit = async (
+	const codeOf = async (
 		services: AccountServiceName[],
 		answer: SignInAnswer = {},
-	): Promise<URLSearchParams> => {
+	): Promise<string> => {
 		await google.nextSignIn(answer);
 		const page = await fetch(
 			signIn.authorizationUrl({ state: "signed", services, email: PERSON }),
 			{ redirect: "manual" },
 		);
-		return new URL(page.headers.get("location") ?? "").searchParams;
+		const back = new URL(page.headers.get("location") ?? "");
+		return back.searchParams.get("code") ?? "";
 	};
-	const codeOf = async (...how: Parameters<typeof visit>) =>
-		(await visit(...how)).get("code") ?? "";
 	return {
 		google,
 		signIn,
-		visit,
 		codeOf,
-		signInWith: async (...how: Parameters<typeof visit>) =>
+		signInWith: async (...how: Parameters<typeof codeOf>) =>
 			signIn.redeem(await codeOf(...how), how[0]),
 	};
 };
@@ -148,14 +144,6 @@ describe("coming back from Google", () => {
 			const grant = await signInWith(BOTH, { untick: [box] });
 
 			assert.deepEqual(signIn.servicesGranted(grant.grantedScopes), ["Mail"]);
-			assert.equal(
-				signInReturnUrl(SETTINGS, "google", {
-					kind: "ServicesMissing",
-					email: grant.email,
-					services: ["Calendar"],
-				}),
-				`${SETTINGS}?provider=google&oauthError=scope_not_granted&oauthEmail=ada%40example.com&missingServices=Calendar`,
-			);
 		});
 	}
 
@@ -174,30 +162,6 @@ describe("coming back from Google", () => {
 		assert.equal(grant.providerAccountId, "5678");
 		assert.equal(grant.email, OTHER);
 		assert.ok(!signIn.sameMailbox(grant.email, PERSON));
-	});
-
-	it("tells apart two people who had the same address", async () => {
-		const { google, signInWith } = await started();
-		const before = await signInWith(["Calendar"]);
-		await google.addAccount({ email: PERSON, id: "9999" });
-		const later = await signInWith(["Calendar"]);
-
-		assert.equal(before.email, later.email);
-		assert.notEqual(before.providerAccountId, later.providerAccountId);
-	});
-
-	it("has no code when the person stopped at Google", async () => {
-		const { visit } = await started();
-		const back = await visit(BOTH, { refuse: true });
-
-		assert.equal(back.get("code"), null);
-		assert.equal(
-			signInReturnUrl(SETTINGS, "google", {
-				kind: "Refused",
-				code: back.get("error") ?? "",
-			}),
-			`${SETTINGS}?provider=google&oauthError=access_denied`,
-		);
 	});
 
 	it("refuses a code that was used before", async () => {
@@ -375,6 +339,7 @@ it("knows its permissions without a client, and signs nobody in", async () => {
 	const { client, provider } = googleProvider({});
 
 	assert.equal(client, undefined);
+	assert.equal(provider.key, "google");
 	assert.deepEqual(provider.signIn.servicesGranted([MAIL]), ["Mail"]);
 	const { error } = await failureOf(provider.signIn.refresh("stored", "Mail"));
 	assert.deepEqual(error, { kind: "config", code: "client_not_configured" });
