@@ -49,6 +49,7 @@ import {
 	spamConfigFor,
 	syncFolder,
 } from "./test-helpers/test-store.js";
+import { MailConnectionError, MailCutOffError } from "./types.js";
 
 const LINKEDIN = eml(
 	{
@@ -1220,6 +1221,139 @@ describe("mail-derived calendar suggestions", () => {
 
 		assert.ok((await messageRow(messageId)).bodyStorageKey);
 		assert.deepEqual(await suggestions(messageId), []);
+	});
+});
+
+describe("a large mail is stored as it comes", () => {
+	const largeMail = (subject: string): Buffer =>
+		eml(
+			{ From: "Sender <someone@example.com>", Subject: subject },
+			`${subject} ${"0123456789 ".repeat(500_000)}`,
+		);
+
+	let storage: StorageService;
+	beforeEach(() => {
+		storage = world.store.storage();
+	});
+
+	const storedBody = (messageId: string) =>
+		storage.retrieveMessageBody(
+			world.account.accountConfigId,
+			world.account.accountId,
+			messageId,
+		);
+
+	/** Something happens once, before the second piece of a mail is fetched. */
+	const beforeSecondPiece = (happens: () => void): void => {
+		let pieces = 0;
+		world.imap.onFetchBody = async () => {
+			if (++pieces === 2) happens();
+		};
+	};
+
+	const assertStored = async (messageId: string, raw: Buffer) => {
+		assert.ok((await storedBody(messageId))?.equals(raw));
+		const row = await messageRow(messageId);
+		assert.ok(row.bodyStorageKey);
+		assert.equal(row.contentHash, contentHashOf(raw));
+		assert.equal(
+			row.authResult?.bodyOrigin?.checksumSha256,
+			computeChecksum(raw),
+		);
+	};
+
+	const assertNotStored = async (messageId: string) => {
+		assert.equal(await storedBody(messageId), null);
+		assert.equal((await messageRow(messageId)).bodyStorageKey, undefined);
+	};
+
+	it("whole, with the hash and the checksum it has when it is fetched at once", async () => {
+		const mails = [largeMail("one"), PERSONAL, largeMail("two")];
+		const messageIds: string[] = [];
+		for (const mail of mails) messageIds.push(await arrive(mail));
+
+		const result = await sync(bodySync({ storage }), messageIds);
+
+		assert.deepEqual(new Set(result.syncedMessageIds), new Set(messageIds));
+		for (const [at, mail] of mails.entries()) {
+			await assertStored(messageIds[at], mail);
+		}
+	});
+
+	it("not at all when it is gone halfway, and the next one is", async () => {
+		const next = largeMail("next");
+		const messageIds = [await arrive(largeMail("gone")), await arrive(next)];
+		const { uid } = await messageRow(messageIds[0]);
+		beforeSecondPiece(() => world.imap.expunge("INBOX", uid));
+
+		const result = await sync(
+			bodySync({ storage, quarantine: true }),
+			messageIds,
+		);
+
+		assert.deepEqual(result.failedMessageIds, [messageIds[0]]);
+		await assertNotStored(messageIds[0]);
+		await assertStored(messageIds[1], next);
+	});
+
+	it("not at all when the connection is lost, and whole on the next try", async () => {
+		const mails = [largeMail("one"), largeMail("two")];
+		const messageIds = [await arrive(mails[0]), await arrive(mails[1])];
+		beforeSecondPiece(() => {
+			throw new MailConnectionError("network", "socket hang up");
+		});
+
+		const cutOff = await sync(
+			bodySync({ storage, quarantine: true }),
+			messageIds,
+		);
+
+		assert.deepEqual(cutOff.failedMessageIds, messageIds);
+		for (const messageId of messageIds) await assertNotStored(messageId);
+
+		const again = await sync(bodySync({ storage }), cutOff.failedMessageIds);
+		assert.deepEqual(again.syncedMessageIds, messageIds);
+		await assertStored(messageIds[0], mails[0]);
+	});
+
+	it("not at all when it is gone while it is opened, which the next opening settles", async () => {
+		const messageId = await arrive(largeMail("opened"));
+		const { uid } = await messageRow(messageId);
+		beforeSecondPiece(() => world.imap.expunge("INBOX", uid));
+
+		await assert.rejects(
+			read(bodySync({ storage }), messageId),
+			MailCutOffError,
+		);
+		await assertNotStored(messageId);
+		await assert.rejects(
+			read(bodySync({ storage }), messageId),
+			MessageGoneFromServerError,
+		);
+	});
+
+	it("and fails the batch, not the mail, when it cannot be read back", async () => {
+		const messageId = await arrive(largeMail("unreadable storage"));
+		const awayAfterwards: StorageService = {
+			...storage,
+			retrieveStream: async () => {
+				throw new Error("storage is away");
+			},
+		};
+
+		await assert.rejects(
+			sync(bodySync({ storage: awayAfterwards, quarantine: true }), [
+				messageId,
+			]),
+			/storage is away/,
+		);
+
+		assert.deepEqual(
+			await world.store.quarantine.listByAccountConfigId(
+				world.account.accountConfigId,
+			),
+			[],
+		);
 	});
 });
 
