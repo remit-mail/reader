@@ -15,6 +15,7 @@ import {
 	buildOutboxAttachmentKey,
 	UPLOAD_URL_TTL_SECONDS,
 } from "@remit/storage-service";
+import { inTurn } from "./in-turn.js";
 import {
 	loadOutboxAttachmentContents,
 	type OutboxAttachmentContent,
@@ -134,17 +135,30 @@ export interface OutboxAttachmentConfig {
 const formatBytes = (bytes: number): string =>
 	`${(bytes / (1024 * 1024)).toFixed(1)} MB`;
 
+/**
+ * The copies that run or wait, by person. They go with the repository: a host
+ * can have more than one service on it, and a copy that never ended on a
+ * repository that is gone must not hold up the next one.
+ */
+const copyTurnsOf = new WeakMap<
+	IOutboxAttachmentRepository,
+	Map<string, Promise<unknown>>
+>();
+
 export class OutboxAttachmentService {
 	private readonly outboxMessageService: IOutboxMessageRepository;
 	private readonly attachments: IOutboxAttachmentRepository;
 	private readonly storage: StorageService;
 	private readonly now: () => number;
+	private readonly copyTurns: Map<string, Promise<unknown>>;
 
 	constructor(config: OutboxAttachmentConfig) {
 		this.outboxMessageService = config.outboxMessageService;
 		this.attachments = config.outboxAttachmentService;
 		this.storage = config.storage;
 		this.now = config.now ?? (() => Math.floor(Date.now() / 1000));
+		this.copyTurns = copyTurnsOf.get(this.attachments) ?? new Map();
+		copyTurnsOf.set(this.attachments, this.copyTurns);
 	}
 
 	/**
@@ -286,7 +300,12 @@ export class OutboxAttachmentService {
 	 * Puts a file of a received mail on a draft. A copy that is there is the
 	 * answer, and one that stopped halfway is finished.
 	 */
-	copy = async (
+	copy = (
+		input: CopyOutboxAttachmentInput,
+	): Promise<CompleteOutboxAttachmentOutcome> =>
+		inTurn(this.copyTurns, input.accountConfigId, () => this.copyNow(input));
+
+	private copyNow = async (
 		input: CopyOutboxAttachmentInput,
 	): Promise<CompleteOutboxAttachmentOutcome> => {
 		const { accountConfigId, outboxMessageId, filename, contentType } = input;
@@ -676,7 +695,16 @@ export class OutboxAttachmentService {
 	 * go through leaves the draft whole; the sweep collects what is left over
 	 * once the draft is gone.
 	 */
-	copyFor = async (
+	copyFor = (
+		draft: OutboxMessageItem,
+		to: { accountId: string; outboxMessageId: string },
+		keepIds?: readonly string[],
+	): Promise<OutboxMessageMove["files"]> =>
+		inTurn(this.copyTurns, draft.accountConfigId, () =>
+			this.copyAllNow(draft, to, keepIds),
+		);
+
+	private copyAllNow = async (
 		draft: OutboxMessageItem,
 		to: { accountId: string; outboxMessageId: string },
 		keepIds?: readonly string[],
