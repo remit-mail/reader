@@ -79,8 +79,8 @@ export const aboutCopy = (
 			: [
 					"The missing mails are listed below, because Remit didn't have them, or their",
 					"text, yet. Don't remove them from your mail server. Remit tries to get them",
-					"from there again, so ask for a new copy later. Save a mail that is missing",
-					"then as well from your mail server yourself.",
+					"from there again, so ask for a new copy later. If a mail is still missing",
+					"then, save it from your mail server yourself.",
 					"It has all other mail that Remit had at that moment.",
 				]),
 		"Mail that came in later can be missing without being counted.",

@@ -131,6 +131,13 @@ async function* filesOfCopy(
 	const emailOf = new Map(
 		accounts.map(({ accountId, email }) => [accountId, email]),
 	);
+	// An account can stop syncing mail and keep what it has. Remit leaves its
+	// mailbox alone then, also for a text that is missing.
+	const syncsMail = new Set(
+		accounts
+			.filter(({ syncedServices }) => syncedServices.includes("Mail"))
+			.map(({ accountId }) => accountId),
+	);
 	const mailsIn = new Map<string, number>();
 
 	for await (const page of mailPagesOf(services, [...emailOf.keys()])) {
@@ -175,7 +182,10 @@ async function* filesOfCopy(
 			);
 			tally.missing += 1;
 		}
-		await askForTexts(withoutText, bodyQueue);
+		await askForTexts(
+			withoutText.filter(({ accountId }) => syncsMail.has(accountId)),
+			bodyQueue,
+		);
 	}
 
 	for (const { accountId, email } of accounts) {

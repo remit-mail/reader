@@ -454,8 +454,8 @@ describe("processAccountExport over SQLite repositories and filesystem storage",
 			"",
 			"The missing mails are listed below, because Remit didn't have them, or their",
 			"text, yet. Don't remove them from your mail server. Remit tries to get them",
-			"from there again, so ask for a new copy later. Save a mail that is missing",
-			"then as well from your mail server yourself.",
+			"from there again, so ask for a new copy later. If a mail is still missing",
+			"then, save it from your mail server yourself.",
 			"It has all other mail that Remit had at that moment.",
 			"Mail that came in later can be missing without being counted.",
 			"",
@@ -509,6 +509,23 @@ describe("processAccountExport over SQLite repositories and filesystem storage",
 		);
 		assert.equal(files.size, MESSAGE_COUNT + 2);
 		assert.equal((await requestOf(event)).missingMailCount, 1);
+	});
+
+	it("leaves the mailbox alone when the account no longer syncs mail", async () => {
+		const event = { type: "AccountExport" as const, ...(await seedTenant()) };
+		const accountId = `${event.accountConfigId}-acc`;
+		await repositories.account.update(accountId, {
+			syncedServices: ["Calendar"],
+		});
+		await storage.deletePrefix(
+			`accounts/${event.accountConfigId}/${accountId}/messages/${event.accountConfigId}-msg-2/`,
+		);
+		asked.length = 0;
+
+		await run(event);
+
+		assert.equal((await requestOf(event)).missingMailCount, 1);
+		assert.deepEqual(asked, []);
 	});
 
 	it("asks for the texts that are missing, so that a next copy has them", async () => {
