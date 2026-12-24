@@ -12,6 +12,7 @@
 
 import assert from "node:assert/strict";
 import { afterEach, beforeEach, describe, it } from "node:test";
+import { inspect } from "node:util";
 import type {
 	AccountItem,
 	IAccountRepository,
@@ -20,6 +21,7 @@ import type {
 	OutboxMessageItem,
 } from "@remit/data-ports";
 import {
+	answerOf,
 	BadRequestError,
 	ForwardOriginalMissingError,
 	MailSyncOffError,
@@ -158,7 +160,12 @@ describe("OutboxQueueService and a message with nowhere to go", () => {
 			() => harness.service.send(ACCOUNT_CONFIG_ID, OUTBOX_MESSAGE_ID),
 			(error: unknown) => {
 				assert.ok(error instanceof BadRequestError);
-				assert.match(error.message, /"report\.pdf" has not finished uploading/);
+				assert.match(error.message, /^Attachment att-1 has not finished/);
+				assert.doesNotMatch(inspect(error), /report\.pdf/);
+				assert.match(
+					answerOf(error),
+					/"report\.pdf" has not finished uploading/,
+				);
 				return true;
 			},
 		);
@@ -381,6 +388,73 @@ describe("OutboxQueueService and a forward without its original", () => {
 		);
 		assert.deepEqual(items, []);
 		assert.deepEqual(queue.sent, []);
+	});
+});
+
+describe("OutboxQueueService and mail that waits for a password", () => {
+	it("orders each waiting message once and leaves the rest", async (t) => {
+		const store = await openStore();
+		t.after(() => store.close());
+		const { accountId, accountConfigId } = await seedAccount(store);
+		const queue = recordingQueue();
+		const service = new OutboxQueueService({
+			outboxMessageService: store.outboxMessage,
+			outboxAttachmentService: new OutboxAttachmentService({
+				outboxMessageService: store.outboxMessage,
+				outboxAttachmentService: store.outboxAttachment,
+				storage: store.storage(),
+			}),
+			outboxSchedulingPartService: store.outboxSchedulingPart,
+			accountService: store.account,
+			queue,
+		});
+		const stored = async (
+			patch: Pick<OutboxMessageItem, "status" | "lastError">,
+		) => {
+			const { outboxMessageId } = await service.createDraft({
+				accountId,
+				accountConfigId,
+				fromAddress: "me@example.com",
+				toAddresses: ["them@example.com"],
+			});
+			await store.outboxMessage.update(accountConfigId, outboxMessageId, patch);
+			return outboxMessageId;
+		};
+		const waiting = await stored({
+			status: OutboxMessageStatus.blocked,
+			// Written out, because stored messages carry this text.
+			lastError:
+				"This account needs its password before it can send. Open Settings → Accounts and enter it. This message then goes out by itself.",
+		});
+		const left = [
+			await stored({
+				status: OutboxMessageStatus.blocked,
+				lastError: "Sending is off for this account",
+			}),
+			await stored({ status: OutboxMessageStatus.draft }),
+			await stored({ status: OutboxMessageStatus.sent }),
+		];
+
+		await service.sendWaitingForPassword(accountId);
+		await service.sendWaitingForPassword(accountId);
+
+		assert.deepEqual(
+			queue.sent.map(({ body }) => body.outboxMessageId),
+			[waiting],
+		);
+		const { items } = await store.outboxMessage.listByAccount(accountId);
+		const statusOf = new Map(
+			items.map((item) => [item.outboxMessageId, item.status]),
+		);
+		assert.equal(statusOf.get(waiting), OutboxMessageStatus.queued);
+		assert.deepEqual(
+			left.map((id) => statusOf.get(id)),
+			[
+				OutboxMessageStatus.blocked,
+				OutboxMessageStatus.draft,
+				OutboxMessageStatus.sent,
+			],
+		);
 	});
 });
 

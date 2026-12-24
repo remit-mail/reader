@@ -5,7 +5,6 @@ import type { ScheduledHandler } from "aws-lambda";
 import { lambdaEmitEvent } from "../lambda-context.js";
 import type { WorkerQueues } from "../queues.js";
 import { sqsWorkerQueues, workerQueueUrlsFromEnv } from "../sqs-queues.js";
-import { buildCalendarSubscriptionRefresh } from "./calendar-subscriptions.js";
 import { getOfflineIntervalMs, getTickIntervalMs } from "./config.js";
 import {
 	buildAttachmentSweep,
@@ -50,10 +49,6 @@ export const buildScheduledHandler = (queues: WorkerQueues): ScheduledHandler =>
 			// to block storage, so nothing refuses an upload against a draft that is
 			// already gone and this sweep is the only thing that collects it.
 			sweepAttachments: buildAttachmentSweep(client, log),
-			refreshCalendarSubscriptions: buildCalendarSubscriptionRefresh(
-				client,
-				log,
-			),
 			redriveStrandedPlacements: (account, tickNow) =>
 				redriveStrandedPlacements(
 					{

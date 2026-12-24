@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import type { ApiError, FolderRoleConflict } from "@remit/api-openapi-types";
 import {
+	AttachmentNotCopiedError,
 	BadRequestError,
 	ClientError,
 	ConflictError,
@@ -115,6 +116,27 @@ describe("handleError coded refusals", () => {
 			code: "folder_role_unresolved",
 			details: { role: "Trash", reason: "none", accountId: "account-7" },
 		});
+	});
+
+	it("names a file in the answer, and by its id in the log", async () => {
+		const { result: response, logged } = await captureStdout(() =>
+			handleError(
+				new AttachmentNotCopiedError({
+					outboxAttachmentId: "att-1",
+					filename: "plan.pdf",
+				}),
+			),
+		);
+
+		assert.equal(response.statusCode, 409);
+		assert.deepEqual(parseBody(response.body), {
+			code: "attachment_not_copied",
+			message:
+				'"plan.pdf" could not be copied, because the storage stopped answering. Try again.',
+			details: { filename: "plan.pdf" },
+		});
+		assert.match(logged, /Attachment att-1 could not be copied/);
+		assert.doesNotMatch(logged, /plan\.pdf/);
 	});
 
 	it("keeps an unhandled 500 to a code and a message — no stack, no cause, no details", async () => {

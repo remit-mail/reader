@@ -326,7 +326,11 @@ export type RemovableAccountField =
 	| "lastError"
 	| "lastConnectedAt"
 	| "lastSyncAt"
-	| "syncPhase";
+	| "syncPhase"
+	| "passwordHash"
+	| "smtpPasswordHash"
+	| "oauthRefreshTokenHash"
+	| "oauthTokenUpdatedAt";
 
 export type CreateAccountConfigInput = Omit<
 	AccountConfigItem,
@@ -650,10 +654,13 @@ export type UpdateMessageInput = Partial<
 		| "originalMailboxId"
 		| "originalUid"
 		| "authenticity"
+		| "placementVerdict"
 	>
 > & {
 	/** `null` clears it: checking a message again can find no signature that counts. */
 	authenticity?: CreateMessageInput["authenticity"] | null;
+	/** `null` clears it: a later check can clear mail that was kept out of Junk. */
+	placementVerdict?: CreateMessageInput["placementVerdict"] | null;
 };
 
 /**

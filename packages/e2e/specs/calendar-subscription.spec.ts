@@ -154,6 +154,53 @@ test.describe("Subscribing to a calendar feed", () => {
 		await api.deleteCalendar(source.calendarId);
 	});
 
+	test("brings in a change once somebody opens the calendar", async ({
+		page,
+		api,
+	}) => {
+		const run = Date.now().toString(36);
+		const source = await api.createCalendar({
+			urlSegment: `look-source-${run}`,
+			displayName: `Look source ${run}`,
+		});
+		const publish = (summary: string, hour: string) =>
+			api.createCalendarEvent({
+				calendarId: source.calendarId,
+				summary,
+				start: `2026-11-18T${hour}:00:00+00:00`,
+				end: `2026-11-18T${hour}:30:00+00:00`,
+			});
+		const known = `Dredger inspection ${run}`;
+		const added = `Crane inspection ${run}`;
+		await publish(known, "09");
+		const { feedToken } = await api.putCalendarFeed(source.calendarId);
+		const subscribed = await api.createCalendar({
+			urlSegment: `look-feed-${run}`,
+			displayName: `Look feed ${run}`,
+			subscriptionUrl: `${webFromStack}/feeds/calendar/${feedToken}.ics`,
+		});
+		await publish(added, "13");
+		const stored = drawn(
+			await api.listCalendarEvents(WINDOW.from, WINDOW.to),
+			subscribed.calendarId,
+		);
+		expect(stored.map(({ summary }) => summary)).toEqual([known]);
+
+		await page.goto(
+			`/calendar/week/2026-11-18?calendarId=${subscribed.calendarId}`,
+		);
+
+		await expect(page.getByRole("button", { name: known })).toBeVisible({
+			timeout: 30_000,
+		});
+		await expect(page.getByRole("button", { name: added })).toBeVisible({
+			timeout: 15_000,
+		});
+
+		await api.deleteCalendar(subscribed.calendarId);
+		await api.deleteCalendar(source.calendarId);
+	});
+
 	test("refuses an address that does not answer, and adds no calendar", async ({
 		page,
 		api,

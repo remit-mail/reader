@@ -280,7 +280,7 @@ model EnvelopeAddressResponse {
 // API Input Models
 // ============================================
 
-@doc("Patch payload for AddressFlags entries. Sets the flags named here and leaves the others untouched. Removal travels in `UpdateAddressInput.clearFlags`, not here: the `null` alternative below is unreachable over OAS 3.0, where a nullable `$ref` emits as `allOf` and the request validator drops the `nullable` — and no `null` form exists at all for `category`, whose value is an enum with no false-equivalent member.")
+@doc("Patch payload for AddressFlags entries. Sets the flags named here and leaves the others untouched. A flag set to `null` is removed, as naming it in `UpdateAddressInput.clearFlags` does.")
 model UpdateAddressFlagsInput {
   trusted?: TrustedFlag | null;
   blocked?: BlockedFlag | null;

@@ -256,6 +256,20 @@ export const quarantineMessageIdHash = (
 	return `sha256:${digest}`;
 };
 
+/**
+ * Identity of a file copied from a mail to a draft. The same file asked for
+ * twice, or twice at once, is one row and one stored object.
+ */
+export const deriveCopiedAttachmentId = (
+	outboxMessageId: string,
+	messageId: string,
+	partPath: string,
+): string =>
+	base36uuidv5(
+		`copiedattachment:${outboxMessageId}:${messageId}:${partPath}`,
+		REMIT_NAMESPACE,
+	);
+
 /** Identity of a message Remit moved out of spam, the same on every sighting. */
 export const deriveJunkRescueId = (
 	accountId: string,

@@ -71,15 +71,39 @@ const refusalOf = (
 	);
 };
 
-/** Whether the body turns a field on. A body that can't be read counts as one that does. */
-const turnsOn = (request: Request, field: string): Promise<boolean> =>
+/** What the body has for a field, or false. A body that can't be read has it on. */
+const fieldOf = (request: Request, field: string): Promise<unknown> =>
 	request
 		.clone()
 		.json()
 		.then(
-			(body) => (body?.[field] ?? false) !== false,
+			(body) => body?.[field] ?? false,
 			() => true,
 		);
+
+/**
+ * Refuses a request with a field the contract keeps from tokens. The app makes
+ * and mails something in one request; a program does that in two. Some fields
+ * are an answer that only the person can give.
+ */
+const excessOf = async (
+	operation: object,
+	request: Request,
+): Promise<Response | undefined> => {
+	const marks: Record<string, unknown> = { ...operation };
+	const refused = {
+		...Object(marks["x-remit-token-refused-with"]),
+		...Object(marks["x-remit-person-only"]),
+	};
+	for (const [field, reason] of Object.entries<string>(refused)) {
+		const value = await fieldOf(request, field);
+		const isEmpty = Array.isArray(value) && value.length === 0;
+		if (value !== false && !isEmpty) {
+			return refusal(400, "invalid_request", reason);
+		}
+	}
+	return undefined;
+};
 
 /**
  * Refuses a request without a parameter the contract marks for tokens, always or
@@ -93,11 +117,12 @@ const incompleteOf = async (
 	const query = new URL(request.url).searchParams;
 	for (const parameter of operation?.parameters ?? []) {
 		const marks: Record<string, unknown> = { ...parameter };
-		if (query.has(String(marks.name))) continue;
+		const given = marks.in === "header" ? request.headers : query;
+		if (given.get(String(marks.name))) continue;
 		const field = marks["x-remit-token-required-with"];
 		const isRequired =
 			marks["x-remit-token-required"] === true ||
-			(typeof field === "string" && (await turnsOn(request, field)));
+			(typeof field === "string" && (await fieldOf(request, field)) !== false);
 		if (!isRequired) continue;
 		return refusal(
 			400,
@@ -106,6 +131,23 @@ const incompleteOf = async (
 		);
 	}
 	return undefined;
+};
+
+/**
+ * Fills in what the contract has a token say when the request leaves it out. The
+ * API lets an older app leave out whether a mail that may have arrived goes again.
+ */
+const addTokenDefaults = (
+	operation: ReturnType<typeof api.matchOperation>,
+	query: URLSearchParams,
+): void => {
+	for (const parameter of operation?.parameters ?? []) {
+		const marks: Record<string, unknown> = { ...parameter };
+		const name = String(marks.name);
+		if ("x-remit-token-default" in marks && !query.has(name)) {
+			query.set(name, String(marks["x-remit-token-default"]));
+		}
+	}
 };
 
 export const createApiDoor = ({
@@ -139,12 +181,14 @@ export const createApiDoor = ({
 			headers: {},
 		});
 		if (!operation) return refusal(404, "not_found", "Not found");
+		addTokenDefaults(operation, url.searchParams);
 		// Copied first: the request of the Node server is a stand-in, which
 		// can't be the second argument.
 		const forwarded = new Request(url, new Request(request));
 		return (
 			refusalOf(operation, principal.scopes) ??
 			(await incompleteOf(operation, forwarded)) ??
+			(await excessOf(operation, forwarded)) ??
 			serveApi(forwarded, principal, correlationId)
 		);
 	};

@@ -115,15 +115,19 @@ fn reason(error: keyring::Error) -> String {
 }
 
 fn folder() -> Result<PathBuf, String> {
-    let base = std::env::var_os("XDG_CONFIG_HOME")
-        .map(PathBuf::from)
-        .filter(|path| path.is_absolute())
-        .or_else(|| Some(std::env::home_dir()?.join(".config")))
-        .ok_or("This computer doesn't say where your home folder is.")?;
-    Ok(base.join("remit"))
+    Ok(base("XDG_CONFIG_HOME", ".config")?.join("remit"))
 }
 
-fn read<T: DeserializeOwned>(path: &Path) -> Result<Option<T>, String> {
+/// The folder that a variable names, or else its usual place in the home folder.
+pub fn base(variable: &str, usual: &str) -> Result<PathBuf, String> {
+    std::env::var_os(variable)
+        .map(PathBuf::from)
+        .filter(|path| path.is_absolute())
+        .or_else(|| Some(std::env::home_dir()?.join(usual)))
+        .ok_or("This computer doesn't say where your home folder is.".to_owned())
+}
+
+pub fn read<T: DeserializeOwned>(path: &Path) -> Result<Option<T>, String> {
     let text = match std::fs::read_to_string(path) {
         Err(error) if error.kind() == ErrorKind::NotFound => return Ok(None),
         text => text.map_err(|error| at(path, error))?,
@@ -132,11 +136,18 @@ fn read<T: DeserializeOwned>(path: &Path) -> Result<Option<T>, String> {
     Ok(Some(value))
 }
 
+/// Writes a value as JSON, for only its owner to read.
+pub fn write<T: Serialize>(path: &Path, value: &T) -> Result<(), String> {
+    write_text(
+        path,
+        &serde_json::to_string_pretty(value).expect("it is plain JSON"),
+    )
+}
+
 /// Writes a file that only its owner can read. The old one stays until the new one is whole.
-fn write<T: Serialize>(path: &Path, value: &T) -> Result<(), String> {
+pub fn write_text(path: &Path, text: &str) -> Result<(), String> {
     let folder = path.parent().expect("the path is in a folder");
     let new = path.with_extension("new");
-    let text = serde_json::to_string_pretty(value).expect("it is plain JSON");
     let write = || {
         let mut folders = DirBuilder::new();
         folders.recursive(true).mode(0o700).create(folder)?;
@@ -151,7 +162,7 @@ fn write<T: Serialize>(path: &Path, value: &T) -> Result<(), String> {
 }
 
 /// Whether there was a file.
-fn remove(path: &Path) -> Result<bool, String> {
+pub fn remove(path: &Path) -> Result<bool, String> {
     match std::fs::remove_file(path) {
         Ok(()) => Ok(true),
         Err(error) if error.kind() == ErrorKind::NotFound => Ok(false),

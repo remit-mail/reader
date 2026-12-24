@@ -65,7 +65,8 @@ function dispatchedSubcommands() {
 	return names;
 }
 
-// A docker that records what it was asked for, does nothing and succeeds.
+// A docker that records what it was asked for, does nothing and succeeds. It
+// answers only the volume list, because purge stops without one.
 // Argument handling is decided before the stack is touched, so what compose
 // would have answered cannot change the verdict — and a stand-in that succeeds
 // is the hostile case: a verb that swallows its argument runs to the end of its
@@ -92,7 +93,11 @@ function run(args, dotenv = []) {
 	writeFileSync(argv, "");
 	writeFileSync(
 		join(bin, "docker"),
-		'#!/bin/sh\nprintf "%s\\n" "$*" >>"$ARGV_LOG"\nexit 0\n',
+		`#!/bin/sh
+printf '%s\\n' "$*" >>"$ARGV_LOG"
+case "$*" in *"config --volumes") echo sqlite_data ;; esac
+exit 0
+`,
 		{ mode: 0o755 },
 	);
 
@@ -281,7 +286,8 @@ const CASES = {
 		refuses: [
 			{
 				args: [],
-				message: /^remit: mcp: needs 'enable <origin>', 'disable' or 'login'/m,
+				message:
+					/^remit: mcp: needs 'enable \[origin\]', 'disable' or 'login'/m,
 			},
 			{ args: ["zzz"], message: /^remit: mcp: unknown subcommand 'zzz'/m },
 			{

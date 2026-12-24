@@ -7,6 +7,7 @@ import type {
 	AccountResponse,
 	AccountService as AccountServiceName,
 } from "@remit/api-openapi-types";
+import type { AccountItem } from "@remit/data-ports";
 import { deriveAccountConfigId } from "@remit/data-ports/id";
 import {
 	AccountAuthType,
@@ -31,6 +32,7 @@ import { testApiConfig } from "../config/test-config.js";
 import { signState } from "../oauth-state.js";
 import { _resetForTest, type RemitClient } from "../service/data-client.js";
 import { createCalendarSqliteClient } from "./calendar-sqlite-fixture.js";
+import { cookieOfStart } from "./sign-in-cookie-fixture.js";
 
 const CLIENT_SECRET = "consent-test-client-secret";
 const WEB_ORIGIN = "https://mail.example.com";
@@ -115,12 +117,13 @@ const request = (
 	path: string,
 	body: unknown,
 	queryStringParameters: Record<string, string> | null = null,
+	cookie?: string,
 ): Promise<APIGatewayProxyResult> =>
 	handler(
 		{
 			httpMethod,
 			path,
-			headers: { "content-type": "application/json" },
+			headers: { "content-type": "application/json", cookie },
 			queryStringParameters,
 			body: body === null ? null : JSON.stringify(body),
 			requestContext: {
@@ -167,6 +170,7 @@ const comeBack = async (sub: string, state: string): Promise<string> => {
 		"/accounts/oauth/microsoft/callback",
 		null,
 		{ code: "auth-code", state },
+		cookieOfStart(state),
 	);
 	assert.equal(response.statusCode, 302, response.body);
 	const location = headerOf(response, "location");
@@ -276,6 +280,9 @@ describe("the Microsoft consent for the services an account syncs", () => {
 		);
 		assert.deepEqual(account.syncedServices, [AccountService.Calendar]);
 		assert.deepEqual(account.grantedScopes, CALENDAR_SCOPES);
+		// The version before this one can't read the new form.
+		assert.equal(account.authType, AccountAuthType.OauthMicrosoft);
+		assert.equal(account.provider, "");
 		assert.deepEqual(redemptions, [
 			[...CALENDAR_SCOPES, "offline_access", "openid", "email"],
 		]);
@@ -349,11 +356,15 @@ describe("the Microsoft consent for the services an account syncs", () => {
 	});
 });
 
-describe("an account that signed in with Microsoft before the provider list", () => {
+describe("an account that already signed in with Microsoft", () => {
 	const REDEEMED_BOTH = [MAIL_SCOPES, CALENDAR_SCOPES];
+	const NEW_FORM = { authType: AccountAuthType.Oauth, provider: "microsoft" };
 
 	/** The columns the callback wrote at af64f1ef, and none that came later. */
-	const signedInBefore = async (sub: string) =>
+	const signedInBefore = async (
+		sub: string,
+		form: Partial<Pick<AccountItem, "authType" | "provider">> = {},
+	) =>
 		client.account.create({
 			accountConfigId: deriveAccountConfigId(sub),
 			email: "Person@example.com",
@@ -378,6 +389,7 @@ describe("an account that signed in with Microsoft before the provider list", ()
 			isActive: true,
 			connectionState: ConnectionState.ReauthRequired,
 			lastError: "Microsoft ended the sign-in",
+			...form,
 		});
 
 	const assertSignedInAgain = async (
@@ -407,47 +419,55 @@ describe("an account that signed in with Microsoft before the provider list", ()
 		);
 	};
 
-	it("gets its mail token from the refresh token it already had", async () => {
-		const account = await signedInBefore(randomUUID());
+	for (const [name, form] of [
+		["old", {}],
+		["new", NEW_FORM],
+	] as const) {
+		it(`gets its mail token from the refresh token it already had, in the ${name} form`, async () => {
+			const account = await signedInBefore(randomUUID(), form);
 
-		const resolution = await resolveConnectionCredentials(account, {
-			secrets: client.secrets,
-			tokenService: createAccessTokenService(providers),
-			persistRotatedToken: async () => {},
+			const resolution = await resolveConnectionCredentials(account, {
+				secrets: client.secrets,
+				tokenService: createAccessTokenService(providers),
+				persistRotatedToken: async () => {},
+			});
+
+			assert.deepEqual(resolution, {
+				status: "resolved",
+				credentials: { kind: "accessToken", accessToken: "access-token" },
+			});
+			assert.deepEqual(presented, ["token-from-before"]);
+			assert.deepEqual(redemptions, [
+				[...MAIL_SCOPES, "offline_access", "openid", "email"],
+			]);
 		});
 
-		assert.deepEqual(resolution, {
-			status: "resolved",
-			credentials: { kind: "accessToken", accessToken: "access-token" },
+		it(`keeps mail and calendar when it signs in again with only its address, in the ${name} form`, async () => {
+			const sub = randomUUID();
+			const { accountId, authType, provider } = await signedInBefore(sub, form);
+
+			const page = await startConsent(sub, undefined);
+			assert.deepEqual(
+				page.searchParams
+					.get("scope")
+					?.split(" ")
+					.filter((scope) => scope.includes("://")),
+				[...MAIL_SCOPES, ...CALENDAR_SCOPES],
+			);
+
+			await assertSignedInAgain(
+				sub,
+				accountId,
+				await comeBack(sub, page.searchParams.get("state") ?? ""),
+			);
+			const account = await onlyAccount(sub);
+			assert.equal(account.authType, authType);
+			assert.equal(account.provider, provider);
 		});
-		assert.deepEqual(presented, ["token-from-before"]);
-		assert.deepEqual(redemptions, [
-			[...MAIL_SCOPES, "offline_access", "openid", "email"],
-		]);
-	});
+	}
 
-	it("keeps mail and calendar when it signs in again with only its address", async () => {
-		const sub = randomUUID();
-		const { accountId } = await signedInBefore(sub);
-
-		const page = await startConsent(sub, undefined);
-		assert.deepEqual(
-			page.searchParams
-				.get("scope")
-				?.split(" ")
-				.filter((scope) => scope.includes("://")),
-			[...MAIL_SCOPES, ...CALENDAR_SCOPES],
-		);
-
-		await assertSignedInAgain(
-			sub,
-			accountId,
-			await comeBack(sub, page.searchParams.get("state") ?? ""),
-		);
-	});
-
-	// Such a state names mail alone: one signed before the update, one of a
-	// sign-in that named no address, or one that named another address.
+	// Such a state names mail alone: one of a sign-in that named no address, or
+	// one that named another address.
 	it("keeps mail and calendar when the state doesn't know about the calendar", async () => {
 		const sub = randomUUID();
 		const { accountId } = await signedInBefore(sub);
@@ -461,7 +481,9 @@ describe("an account that signed in with Microsoft before the provider list", ()
 					{
 						accountConfigId: deriveAccountConfigId(sub),
 						nonce: "nonce",
+						expiresAt: Date.now() + 60_000,
 						services: [AccountService.Mail],
+						picked: [AccountService.Mail],
 					},
 					CLIENT_SECRET,
 				),

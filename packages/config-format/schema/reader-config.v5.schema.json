@@ -8,7 +8,7 @@
 		},
 		"schemaVersion": {
 			"type": "number",
-			"const": 4
+			"const": 5
 		},
 		"generator": {
 			"type": "object",
@@ -87,32 +87,70 @@
 						"type": "string",
 						"minLength": 1
 					},
-					"authType": {
-						"type": "string",
-						"enum": [
-							"password",
-							"oauthMicrosoft"
+					"credentials": {
+						"oneOf": [
+							{
+								"type": "object",
+								"properties": {
+									"required": {
+										"type": "string",
+										"const": "password"
+									},
+									"provider": {
+										"type": "string",
+										"maxLength": 64,
+										"description": "Empty without a sign-in."
+									},
+									"providerAccountId": {
+										"type": "string",
+										"maxLength": 256,
+										"description": "The provider's own id of the person, which stays the same when the address changes. Empty when the provider gives none."
+									}
+								},
+								"required": [
+									"required",
+									"provider",
+									"providerAccountId"
+								],
+								"additionalProperties": false
+							},
+							{
+								"type": "object",
+								"properties": {
+									"required": {
+										"type": "string",
+										"const": "oauth"
+									},
+									"provider": {
+										"type": "string",
+										"minLength": 1,
+										"maxLength": 64
+									},
+									"providerAccountId": {
+										"type": "string",
+										"maxLength": 256,
+										"description": "The provider's own id of the person, which stays the same when the address changes. Empty when the provider gives none."
+									}
+								},
+								"required": [
+									"required",
+									"provider",
+									"providerAccountId"
+								],
+								"additionalProperties": false
+							}
 						]
 					},
-					"credentials": {
-						"type": "object",
-						"properties": {
-							"required": {
-								"type": "string",
-								"enum": [
-									"password",
-									"oauth"
-								]
-							},
-							"provider": {
-								"type": "string",
-								"const": "microsoft"
-							}
-						},
-						"required": [
-							"required"
-						],
-						"additionalProperties": false
+					"syncedServices": {
+						"minItems": 1,
+						"type": "array",
+						"items": {
+							"type": "string",
+							"enum": [
+								"Mail",
+								"Calendar"
+							]
+						}
 					},
 					"isActive": {
 						"type": "boolean"
@@ -122,7 +160,7 @@
 						"properties": {
 							"host": {
 								"type": "string",
-								"minLength": 1
+								"description": "Empty on an account that has only a calendar, at a provider without mail servers."
 							},
 							"port": {
 								"type": "integer",
@@ -344,8 +382,8 @@
 					"accountId",
 					"email",
 					"username",
-					"authType",
 					"credentials",
+					"syncedServices",
 					"isActive",
 					"imap",
 					"smtp",
@@ -1051,6 +1089,6 @@
 			]
 		}
 	},
-	"$id": "https://schemas.remit.email/reader-config.v4.schema.json",
-	"title": "reader configuration document, v4"
+	"$id": "https://schemas.remit.email/reader-config.v5.schema.json",
+	"title": "reader configuration document, v5"
 }

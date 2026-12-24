@@ -277,6 +277,31 @@ describe("deleteCalendarFor", () => {
 		assert.equal((await account.collections()).length, 2);
 	});
 
+	it("keeps a connected calendar, which is turned off instead", async () => {
+		const account = anAccount();
+		const connected = await client.calendarCollection.createExclusive({
+			accountConfigId: account.accountConfigId,
+			urlSegment: "family",
+			displayName: "Family",
+			source: CalendarSource.Connected,
+		});
+		assert.ok(connected);
+
+		const refused = await deleteCalendar(
+			contextOf({ params: { calendarId: connected.calendarId } }),
+			account.caller(),
+		);
+
+		assert.equal(refused.statusCode, 400);
+		assert.equal((refused.body as { code: string }).code, "connected_calendar");
+		assert.ok(
+			await client.calendarCollection.get(
+				account.accountConfigId,
+				connected.calendarId,
+			),
+		);
+	});
+
 	it("takes the events and their occurrences with a calendar it does remove", async () => {
 		const account = anAccount();
 		const deps = account.eventDeps();
@@ -1181,13 +1206,6 @@ describe("a subscribed calendar", () => {
 		assert.deepEqual(
 			(await account.objects()).map((object) => object.etag).sort(),
 			held.map((object) => object.etag).sort(),
-		);
-		const enabled = await client.calendarCollection.listEnabledSubscriptions();
-		assert.equal(
-			enabled.some(
-				(collection) => collection.calendarId === created.value.calendarId,
-			),
-			false,
 		);
 
 		const resumed = await updateCalendarFor(

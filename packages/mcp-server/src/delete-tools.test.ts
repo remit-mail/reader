@@ -17,6 +17,7 @@ import { silentLog } from "@remit/mailbox-service/test-helpers/test-store";
 import { MCP_RULES_SCOPE } from "./auth/scopes.js";
 import type { McpDeps } from "./deps.js";
 import { createMcpHandler } from "./server.js";
+import { testApi } from "./test-rule-deps.js";
 
 type MailboxEvent = Parameters<typeof processMailboxManagement>[0];
 
@@ -67,7 +68,7 @@ beforeEach(async () => {
 	const { client } = mine;
 	deps = {
 		apiConfig: { publicOrigin: "https://mail.example.com" } as never,
-		calendarClient: () => undefined as never,
+		apiClient: testApi(client),
 		client,
 		logger: silentLog,
 		operatorClient: () => undefined as never,

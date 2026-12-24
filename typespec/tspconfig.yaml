@@ -6,6 +6,7 @@ emit:
   - "@kattebak/typespec-openapi-types-emitter"
   - "@kattebak/typespec-drizzle-orm-generator"
   - "@kattebak/typespec-rust-emitter"
+  - "@kattebak/typespec-mcp-emitter"
 options:
   "@kattebak/typespec-drizzle-orm-generator":
     emitter-output-dir: "{cwd}/build/drizzle-entities"
@@ -38,3 +39,6 @@ options:
   "@kattebak/typespec-rust-emitter":
     emitter-output-dir: "{cwd}/build/rust-client"
     permission-extension: "x-remit-scope"
+  "@kattebak/typespec-mcp-emitter":
+    emitter-output-dir: "{cwd}/build/remit-openapi3/mcp-tools"
+    package-name: "mcp-tools"

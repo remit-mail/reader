@@ -14,6 +14,8 @@ import {
 import {
 	BodySyncQueueService,
 	BodySyncService,
+	OUTBOX_ATTACHMENT_MAX_COUNT,
+	OUTBOX_ATTACHMENT_MAX_TOTAL_BYTES,
 	OutboxAttachmentService,
 	OutboxQueueService,
 	SyncWarningService,
@@ -29,7 +31,9 @@ import {
 	spamConfigFor,
 	syncFolder,
 } from "@remit/mailbox-service/test-helpers/test-store";
+import { buildMailMessage, renderRawMessage } from "@remit/smtp-service";
 import { buildBodyPartKey, buildMessageBodyKey } from "@remit/storage-service";
+import { simpleParser } from "mailparser";
 import type { Context } from "openapi-backend";
 import { testApiConfig } from "../config/test-config.js";
 import { handleError } from "../error.js";
@@ -37,6 +41,7 @@ import { formatResponse } from "../response.js";
 import type { RemitClient } from "../service/data-client.js";
 import { upsertAccountSignature } from "./account-signature.js";
 import { MessageOperations } from "./message.js";
+import { copyOutboxAttachment } from "./outbox-attachment.js";
 
 const SUB = "sub-message-draft";
 const accountConfigId = deriveAccountConfigId(SUB);
@@ -78,7 +83,12 @@ const HTML_MAIL = mail(
 	"",
 );
 
-const PDF = { type: "application/pdf", size: 8, disposition: "attachment" };
+const PDF = {
+	type: "application/pdf",
+	size: 8,
+	disposition: "attachment",
+	dispositionParameters: { filename: "menu.pdf" },
+};
 const HTML_MAIL_PARTS = {
 	type: "multipart/mixed",
 	childNodes: [
@@ -92,25 +102,25 @@ const TEXT_FILE_MAIL = mail(
 	"",
 	"--b",
 	"Content-Type: text/plain",
-	"",
-	"Thursday?",
-	"--b",
-	"Content-Type: text/plain",
 	'Content-Disposition: attachment; filename="notes.txt"',
 	"",
 	"in notes.txt",
+	"--b",
+	"Content-Type: text/plain",
+	"",
+	"Thursday?",
 	"--b--",
 	"",
 );
 const TEXT_FILE_MAIL_PARTS = {
 	type: "multipart/mixed",
 	childNodes: [
-		{ part: "1", type: "text/plain", size: 9 },
-		{ part: "2", type: "text/plain", size: 12, disposition: "attachment" },
+		{ part: "1", type: "text/plain", size: 12, disposition: "attachment" },
+		{ part: "2", type: "text/plain", size: 9 },
 	],
 };
 
-/** Fixed, because the store lists the parts of a mail by a hash of it. */
+/** Fixed, because the store keeps parts by a hash of it, and with this one part 2 is ahead of part 1. */
 const ACCOUNT_ID = "account-of-the-writer";
 
 let store: Store;
@@ -240,6 +250,8 @@ describe("a draft made from a mail", () => {
 			kind: "ReplyAll",
 			textBody: "Yes, <12:30>.",
 			toAddresses: ["KIM@example.com", "new@example.com"],
+			ccAddresses: ["SAM@example.com", "lee@example.com"],
+			bccAddresses: ["dana@example.com", "robin@example.com"],
 		});
 
 		assert.equal(status, 200, JSON.stringify(body));
@@ -251,7 +263,8 @@ describe("a draft made from a mail", () => {
 			"KIM@example.com",
 			"new@example.com",
 		]);
-		assert.deepEqual(body.ccAddresses, ["sam@example.com"]);
+		assert.deepEqual(body.ccAddresses, ["sam@example.com", "lee@example.com"]);
+		assert.deepEqual(body.bccAddresses, ["robin@example.com"]);
 		assert.equal(body.subject, "Re: Lunch");
 		assert.equal(body.inReplyTo, "m2@example.com");
 		assert.deepEqual(body.references, [
@@ -304,7 +317,7 @@ describe("a draft made from a mail", () => {
 		);
 	});
 
-	it("forwards to whom it is told, outside the thread and without files", async () => {
+	it("forwards to whom it is told, outside the thread and with its files", async () => {
 		const messageId = await arrive();
 
 		const { body } = await draft(messageId, {
@@ -317,7 +330,15 @@ describe("a draft made from a mail", () => {
 		assert.equal(body.subject, "Fwd: Lunch");
 		assert.equal(body.inReplyTo, undefined);
 		assert.deepEqual(body.references, []);
-		assert.deepEqual(body.attachments, []);
+		assert.deepEqual(
+			body.attachments.map(({ filename, state }: Record<string, string>) => [
+				filename,
+				state,
+			]),
+			[["menu.pdf", "Stored"]],
+		);
+		assert.deepEqual(body.attachmentsLeftBehind, []);
+		assert.equal(body.missingOriginalId, undefined);
 		assert.match(
 			body.textBody,
 			/^-+ Forwarded message -+\nFrom: Dana Whitfield <dana@example\.com>\nDate: .+\nSubject: Lunch\nTo: Me <me@example\.com>, sam@example\.com\nCc: kim@example\.com\n\nThursday\?$/,
@@ -329,7 +350,7 @@ describe("a draft made from a mail", () => {
 		const [first] = (await store.envelope.listBodyParts(messageId)).filter(
 			(part) => !part.isMultipart,
 		);
-		assert.equal(first.partPath, "2", "the store lists the file first");
+		assert.equal(first.partPath, "1", "the file comes first in the mail");
 
 		const reply = await draft(messageId, { kind: "Reply" });
 		const forward = await draft(messageId, {
@@ -346,23 +367,24 @@ describe("a draft made from a mail", () => {
 			accountConfigId,
 			account.accountId,
 			messageId,
-			"2",
+			"1",
 		);
 		assert.equal(file?.toString(), "in notes.txt");
 	});
 
-	it("answers a mail with only attachments without a quote, and refuses to forward it", async () => {
+	it("answers a mail with only attachments without a quote, and forwards its head and its file", async () => {
 		const messageId = await arrive(mail(...ATTACHMENT, ""), PDF);
 
 		const forward = await draft(messageId, {
 			kind: "Forward",
 			toAddresses: ["new@example.com"],
 		});
-		assert.equal(forward.status, 400);
-		assert.deepEqual(await drafts(), []);
+		assert.match(forward.body.textBody, /Cc: kim@example\.com\s*$/);
+		assert.equal(forward.body.attachments.length, 1);
 
 		const reply = await draft(messageId, { kind: "Reply", textBody: "Thanks" });
 		assert.equal(reply.body.textBody, "Thanks");
+		assert.equal(reply.body.attachmentsLeftBehind, undefined);
 		assert.deepEqual(reply.body.toAddresses, ["dana@example.com"]);
 		assert.deepEqual(reply.body.ccAddresses, []);
 		assert.deepEqual((await describeMail(messageId)).body.body, {
@@ -494,6 +516,30 @@ describe("a draft that cannot be made", () => {
 		}
 	});
 
+	it("is not refused for its pictures, which the quote leaves out", async () => {
+		const config = testApiConfig({ textMemoryBytes: 1024 * 1024 });
+		const picture = `data:image/png;base64,${"A".repeat(2_000_000)}`;
+		const messageId = await arrive(
+			mail(
+				"Content-Type: text/html; charset=utf-8",
+				"",
+				`<p>Thursday?</p><img src="${picture}">`,
+			),
+			{ type: "text/html" },
+		);
+
+		const { status, body } = await draft(
+			messageId,
+			{ kind: "Reply" },
+			SUB,
+			config,
+		);
+
+		assert.equal(status, 200, JSON.stringify(body));
+		assert.match(body.textBody, /wrote:\n> Thursday\?$/);
+		assert.doesNotMatch(body.htmlBody, /base64/);
+	});
+
 	it("is refused for good for a mail the parser rejects", async () => {
 		const parts = Array.from({ length: 1001 }, () => ["--b", "", "x"]).flat();
 		const messageId = await arrive(
@@ -525,5 +571,453 @@ describe("a draft that cannot be made", () => {
 
 		assert.deepEqual(statuses, [400, 404, 403]);
 		assert.deepEqual(await drafts(), []);
+	});
+});
+
+/** The mail a forward goes out as, read back the way its receiver reads it. */
+const arrivesAs = async (outboxMessageId: string) => {
+	const outbox = await store.outboxMessage.get(
+		accountConfigId,
+		outboxMessageId,
+	);
+	const files = await client.outboxAttachment.contentsFor(
+		accountConfigId,
+		outbox.accountId,
+		outboxMessageId,
+	);
+	return simpleParser(await renderRawMessage(buildMailMessage(outbox, files)), {
+		ignoreEmbedded: true,
+	});
+};
+
+const PLAN = Buffer.from("%PDF-1.4 the plan");
+const PICTURE = Buffer.from(
+	"iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==",
+	"base64",
+);
+const FORWARDED = Buffer.from(
+	"From: kim@example.com\r\nSubject: Earlier\r\n\r\nThe earlier mail\r\n",
+);
+
+interface Part {
+	type: string;
+	headers?: string[];
+	content?: Buffer;
+	parts?: Part[];
+	structure?: { disposition?: string; id?: string; name?: string };
+}
+
+const linesOf = ({ type, headers = [], content, parts }: Part): string[] => {
+	if (parts) {
+		const boundary = `b-${type.replace("/", "-")}`;
+		return [
+			`Content-Type: ${type}; boundary="${boundary}"`,
+			"",
+			...parts.flatMap((part) => [`--${boundary}`, ...linesOf(part)]),
+			`--${boundary}--`,
+			"",
+		];
+	}
+	const isText = /^(?:text|message)\//.test(type);
+	return [
+		`Content-Type: ${type}`,
+		...headers,
+		...(isText ? [] : ["Content-Transfer-Encoding: base64"]),
+		"",
+		content?.toString(isText ? "utf8" : "base64") ?? "",
+	];
+};
+
+const structureOf = (
+	{ type, content, parts, structure = {} }: Part,
+	path = "",
+): { type: string } => {
+	if (parts) {
+		const childNodes = parts.map((part, index) =>
+			structureOf(part, `${path}${path && "."}${index + 1}`),
+		);
+		return { ...(path && { part: path }), type, childNodes } as {
+			type: string;
+		};
+	}
+	const { name, ...known } = structure;
+	return {
+		part: path || "1",
+		type,
+		size: content?.byteLength,
+		...known,
+		...(name && { dispositionParameters: { filename: name } }),
+	} as { type: string };
+};
+
+const file = (
+	type: string,
+	disposition: string,
+	name: string,
+	content: Buffer,
+): Part => ({
+	type,
+	headers: [`Content-Disposition: ${disposition}; filename="${name}"`],
+	content,
+	structure: { disposition, name },
+});
+
+const TEXT: Part = { type: "text/plain", content: Buffer.from("The text") };
+const FILE = file("application/pdf", "attachment", "plan.pdf", PLAN);
+const PASTED: Part = {
+	type: "image/png",
+	headers: [
+		"Content-ID: <picture@example.com>",
+		'Content-Disposition: inline; filename="picture.png"',
+	],
+	content: PICTURE,
+	structure: {
+		disposition: "inline",
+		id: "<picture@example.com>",
+		name: "picture.png",
+	},
+};
+const html = (words: string): Part => ({
+	type: "text/html",
+	content: Buffer.from(`${words}<img src="cid:picture@example.com">`),
+});
+const mixed = (...parts: Part[]): Part => ({ type: "multipart/mixed", parts });
+const related = (...parts: Part[]): Part => ({
+	type: "multipart/related",
+	parts,
+});
+
+const ORIGINALS: {
+	what: string;
+	original: Part;
+	files: [string, Buffer][];
+	text?: RegExp;
+}[] = [
+	{
+		what: "a file",
+		original: mixed(TEXT, FILE),
+		files: [["plan.pdf", PLAN]],
+		text: /The text/,
+	},
+	{
+		what: "a picture pasted into its text",
+		original: related(html("<p>The text</p>"), PASTED),
+		files: [["picture.png", PICTURE]],
+		text: /The text/,
+	},
+	{
+		what: "a pasted picture and a file",
+		original: mixed(related(html("<p>The text</p>"), PASTED), FILE),
+		files: [
+			["picture.png", PICTURE],
+			["plan.pdf", PLAN],
+		],
+		text: /The text/,
+	},
+	{
+		what: "only a pasted picture",
+		original: related(html(""), PASTED),
+		files: [["picture.png", PICTURE]],
+	},
+	{
+		what: "a photo as a phone sends it, shown in the mail and in no text",
+		original: mixed(TEXT, file("image/png", "inline", "photo.png", PICTURE)),
+		files: [["photo.png", PICTURE]],
+		text: /The text/,
+	},
+	{
+		what: "a picture and nothing else",
+		original: file("image/png", "inline", "photo.png", PICTURE),
+		files: [["photo.png", PICTURE]],
+	},
+	{
+		what: "a file and nothing else",
+		original: mixed(FILE),
+		files: [["plan.pdf", PLAN]],
+	},
+	{
+		what: "a mail inside it",
+		original: mixed(
+			TEXT,
+			file("message/rfc822", "attachment", "earlier.eml", FORWARDED),
+		),
+		files: [["earlier.eml", FORWARDED]],
+		text: /The text/,
+	},
+];
+
+describe("a forward of a mail with", () => {
+	for (const { what, original, files, text } of ORIGINALS) {
+		it(`${what} brings all of it to the receiver`, async () => {
+			const messageId = await arrive(
+				mail(...linesOf(original)),
+				structureOf(original),
+			);
+
+			const made = await draft(messageId, {
+				kind: "Forward",
+				toAddresses: ["new@example.com"],
+			});
+
+			assert.equal(made.status, 200, made.body.message);
+			const arrived = await arrivesAs(made.body.outboxMessageId);
+			assert.match(arrived.text ?? "", /Forwarded message/);
+			if (text) assert.match(arrived.text ?? "", text);
+			assert.deepEqual(
+				arrived.attachments.map(({ filename, content }) => [
+					filename,
+					content.toString("latin1").trim(),
+				]),
+				files.map(([name, content]) => [
+					name,
+					content.toString("latin1").trim(),
+				]),
+			);
+		});
+	}
+});
+
+describe("a forward that cannot take everything along", () => {
+	const forwardOf = async (original: Part) => {
+		const messageId = await arrive(
+			mail(...linesOf(original)),
+			structureOf(original),
+		);
+		return draft(messageId, {
+			kind: "Forward",
+			toAddresses: ["new@example.com"],
+		});
+	};
+
+	it("takes as many files as a mail can have, and says which one stayed", async () => {
+		const files = Array.from({ length: 26 }, (_, index) =>
+			file("application/pdf", "attachment", `${index + 1}.pdf`, PLAN),
+		);
+
+		const { body } = await forwardOf(mixed(TEXT, ...files));
+
+		assert.equal(body.attachments.length, 25);
+		assert.equal(body.attachmentsLeftBehind.length, 1);
+		assert.match(body.attachmentsLeftBehind[0], /25 files.+"26\.pdf"/);
+	});
+
+	it("says so for a picture that has no part, and not for one that has", async () => {
+		const written: Part = {
+			type: "text/html",
+			content: Buffer.from('<img src="data:image/png;base64,iVBORw0KGgo=">'),
+		};
+
+		const alone = await forwardOf(mixed(written));
+		const pasted = await forwardOf(related(html("<p>The text</p>"), PASTED));
+
+		assert.match(
+			alone.body.attachmentsLeftBehind.join(),
+			/a picture in the text/,
+		);
+		assert.deepEqual(pasted.body.attachmentsLeftBehind, []);
+	});
+
+	it("is refused for a mail with nothing to forward", async () => {
+		const { status } = await forwardOf({
+			type: "text/calendar",
+			content: Buffer.from("BEGIN:VCALENDAR"),
+		});
+
+		assert.equal(status, 400);
+		assert.deepEqual(await drafts(), []);
+	});
+
+	for (const { what, fail } of [
+		{
+			what: "storage fails",
+			fail: async () => {
+				throw new Error("storage is gone");
+			},
+		},
+		{
+			what: "a copy disappears before it is confirmed",
+			fail: ({ outboxAttachmentId }: { outboxAttachmentId: string }) =>
+				store.outboxAttachment.deleteMany(accountConfigId, [
+					outboxAttachmentId,
+				]),
+		},
+	]) {
+		it(`leaves a draft that nobody can send when ${what} halfway`, async () => {
+			const { storeOutboxAttachment } = client.storage;
+			let stored = 0;
+			client.storage.storeOutboxAttachment = async (params) => {
+				stored += 1;
+				if (stored === 2) await fail(params);
+				return storeOutboxAttachment(params);
+			};
+
+			const { status } = await forwardOf(mixed(TEXT, FILE, FILE));
+
+			assert.equal(status, 500);
+			const [{ outboxMessageId, textBody }] = await drafts();
+			assert.doesNotMatch(textBody ?? "", /Forwarded message/);
+			await assert.rejects(
+				() => client.outboxQueue.send(accountConfigId, outboxMessageId),
+				{ name: "ForwardOriginalMissingError" },
+			);
+		});
+	}
+});
+
+describe("copying one file of a mail to a draft", () => {
+	const newDraft = (configId = accountConfigId) =>
+		store.outboxMessage.create({
+			accountId: account.accountId,
+			accountConfigId: configId,
+			fromAddress: "me@example.com",
+			toAddresses: ["new@example.com"],
+			messageIdValue: `<${Math.random()}@example.com>`,
+			status: "draft",
+		});
+
+	const copy = (
+		outboxMessageId: string,
+		messageId: string,
+		partPath = "2",
+		sub = SUB,
+	) =>
+		answer(
+			copyOutboxAttachment(
+				{
+					request: {
+						params: { outboxMessageId },
+						requestBody: { messageId, partPath },
+					},
+				} as unknown as Context,
+				contextOf(sub),
+			),
+		);
+
+	const filesOn = (outboxMessageId: string) =>
+		client.outboxAttachment.listFor(accountConfigId, outboxMessageId);
+
+	it("gives the same file for a second call, and for two calls at once", async () => {
+		const messageId = await arrive();
+		const [once, together] = [await newDraft(), await newDraft()].map(
+			({ outboxMessageId }) => outboxMessageId,
+		);
+
+		const first = await copy(once, messageId);
+		const second = await copy(once, messageId);
+		const both = await Promise.all([
+			copy(together, messageId),
+			copy(together, messageId),
+		]);
+
+		assert.equal(first.status, 200, JSON.stringify(first.body));
+		assert.equal(first.body.filename, "menu.pdf");
+		assert.equal(first.body.state, "Stored");
+		assert.deepEqual(second, first);
+		assert.equal(both[0].status, 200, JSON.stringify(both[0].body));
+		assert.deepEqual(both[1], both[0]);
+		assert.equal((await filesOn(once)).length, 1);
+		assert.equal((await filesOn(together)).length, 1);
+		assert.notEqual(
+			first.body.outboxAttachmentId,
+			both[0].body.outboxAttachmentId,
+		);
+	});
+
+	it("refuses a file that the draft has no room for, and leaves the draft as it was", async () => {
+		const messageId = await arrive();
+		for (const [reason, count, sizeBytes] of [
+			["MessageTooLarge", 1, OUTBOX_ATTACHMENT_MAX_TOTAL_BYTES],
+			["TooManyAttachments", OUTBOX_ATTACHMENT_MAX_COUNT, 1],
+		] as const) {
+			const { outboxMessageId } = await newDraft();
+			for (let held = 0; held < count; held += 1) {
+				await client.outboxAttachment.mint({
+					accountConfigId,
+					outboxMessageId,
+					filename: "held.bin",
+					contentType: "application/octet-stream",
+					sizeBytes,
+				});
+			}
+
+			const { status, body } = await copy(outboxMessageId, messageId);
+
+			assert.equal(status, 413);
+			assert.equal(body.reason, reason);
+			assert.match(body.message, /menu\.pdf/);
+			assert.equal((await filesOn(outboxMessageId)).length, count);
+		}
+	});
+
+	it("refuses somebody else's mail or draft, and a part that is no file", async () => {
+		const messageId = await arrive();
+		const other = deriveAccountConfigId("sub-other");
+		const mine = await newDraft();
+		const theirs = await newDraft(other);
+
+		const statuses = [
+			await copy(theirs.outboxMessageId, messageId, "2", "sub-other"),
+			await copy(theirs.outboxMessageId, messageId),
+			await copy(mine.outboxMessageId, messageId, "1"),
+			await copy(mine.outboxMessageId, messageId, ".materialized"),
+		].map(({ status }) => status);
+
+		assert.deepEqual(statuses, [404, 403, 404, 404]);
+		assert.deepEqual(await filesOn(mine.outboxMessageId), []);
+		assert.deepEqual(
+			await client.outboxAttachment.listFor(other, theirs.outboxMessageId),
+			[],
+		);
+	});
+
+	it("answers 409 and asks for the mail while it is not stored, and copies it after", async () => {
+		const messageId = await arrive();
+		const { outboxMessageId } = await newDraft();
+		await copy((await newDraft()).outboxMessageId, messageId);
+		const ids = [accountConfigId, account.accountId, messageId] as const;
+		const raw = await client.storage.retrieveMessageBody(...ids);
+		assert.ok(raw);
+		await client.storage.deleteKeys([
+			buildMessageBodyKey(...ids),
+			buildBodyPartKey(...ids, "2"),
+		]);
+
+		const pending = await copy(outboxMessageId, messageId);
+		assert.equal(pending.status, 409);
+		assert.equal(pending.body.code, "message_text_pending");
+		assert.equal(bodies.sent.length, 1);
+		assert.deepEqual(await filesOn(outboxMessageId), []);
+
+		await client.storage.storeMessageBody({
+			accountConfigId,
+			accountId: account.accountId,
+			messageId,
+			content: raw,
+		});
+		assert.equal((await copy(outboxMessageId, messageId)).status, 200);
+	});
+
+	it("gives a picture without a usable name one", async () => {
+		const nameless: Part = { type: "image/svg+xml", content: PICTURE };
+		const original = mixed(
+			TEXT,
+			nameless,
+			file("image/png", "inline", "..", PICTURE),
+		);
+		const messageId = await arrive(
+			mail(...linesOf(original)),
+			structureOf(original),
+		);
+		const { outboxMessageId } = await newDraft();
+
+		const copies = [
+			await copy(outboxMessageId, messageId, "2"),
+			await copy(outboxMessageId, messageId, "3"),
+		];
+
+		assert.deepEqual(
+			copies.map(({ body }) => body.filename),
+			["picture.svg", "picture.png"],
+		);
 	});
 });

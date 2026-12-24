@@ -54,6 +54,8 @@ import {
 } from "../id.js";
 import { resultList } from "../pagination.js";
 import { mailboxTable } from "../schema/i4-mailbox.js";
+import { messageFlagPushTable } from "../schema/i4-message-flag-push.js";
+import { messagePlacementMoveTable } from "../schema/i4-message-placement-move.js";
 import {
 	bodyPartParameterTable,
 	bodyPartTable,
@@ -70,7 +72,7 @@ import { threadMessageTable } from "../schema/thread-message.js";
 import type { SearchIndex } from "../search/thread-message-search.js";
 import { inList, pairInList } from "./in-list.js";
 import {
-	toBodyPartItem,
+	toBodyPartItems,
 	toBodyPartParameterItem,
 	toEnvelopeAddressItem,
 	toEnvelopeItem,
@@ -249,6 +251,22 @@ export function deleteMessageSubtree(
 				and(
 					inList(messageSearchTextTable.messageId, messageIds),
 					guard?.(messageSearchTextTable.messageId),
+				),
+			),
+		db
+			.delete(messagePlacementMoveTable)
+			.where(
+				and(
+					inList(messagePlacementMoveTable.messageId, messageIds),
+					guard?.(messagePlacementMoveTable.messageId),
+				),
+			),
+		db
+			.delete(messageFlagPushTable)
+			.where(
+				and(
+					inList(messageFlagPushTable.messageId, messageIds),
+					guard?.(messageFlagPushTable.messageId),
 				),
 			),
 		db
@@ -643,7 +661,7 @@ export class DrizzleMessageRepository implements IMessageRepository {
 			envelope: envelopes.map(toEnvelopeItem),
 			messageReference: messageReferences.map(toMessageReferenceItem),
 			envelopeAddress: envelopeAddresses.map(toEnvelopeAddressItem),
-			bodyPart: bodyParts.map(toBodyPartItem),
+			bodyPart: toBodyPartItems(bodyParts),
 			bodyPartParameter: bodyPartParameters.map(toBodyPartParameterItem),
 			rawMessageStorage: rawMessageStorages.map(toRawMessageStorageItem),
 		};

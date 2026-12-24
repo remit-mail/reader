@@ -108,6 +108,10 @@ export const classifierMayJunk = (
 	return decider.thresholds.state === "Unset";
 };
 
+/** The label for a message that was judged junk without a `Junk` verdict. */
+export const spamKindOf = (verdict: MessageSpamVerdict): Kind =>
+	verdict.state === "Checked" ? verdict.kind : SpamKind.Spam;
+
 const NONE: SpamPlacement = { action: "None" };
 
 const placementFor = (

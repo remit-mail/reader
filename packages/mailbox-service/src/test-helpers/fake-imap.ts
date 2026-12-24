@@ -1,3 +1,4 @@
+import { Readable } from "node:stream";
 import { simpleParser } from "mailparser";
 import { statusOrThrow } from "../mailbox-status.js";
 import type {
@@ -15,6 +16,11 @@ import type {
 	ImapMessage,
 	ImapNamespaces,
 	MailboxStatusRead,
+} from "../types.js";
+import {
+	FETCHED_PIECE_BYTES,
+	FlagRefusedError,
+	MailCutOffError,
 } from "../types.js";
 
 interface StoredMessage {
@@ -591,6 +597,23 @@ export class FakeImapConnection implements IImapConnection {
 		return this.open().messages.get(uid)?.raw ?? null;
 	};
 
+	openMessageBody = async (uid: number): Promise<Readable | null> => {
+		this.server.run("BODY", `${this.selected} ${uid} in pieces`);
+		const folder = this.open();
+		const raw = folder.messages.get(uid)?.raw;
+		if (!raw) return null;
+		const { server } = this;
+		const pieces = async function* (): AsyncGenerator<Buffer> {
+			for (let at = 0; at < raw.length; at += FETCHED_PIECE_BYTES) {
+				await server.onFetchBody(uid);
+				if (folder.messages.get(uid)?.raw !== raw)
+					throw new MailCutOffError(uid);
+				yield raw.subarray(at, at + FETCHED_PIECE_BYTES);
+			}
+		};
+		return Readable.from(pieces(), { objectMode: false });
+	};
+
 	async *fetchMessageBodies(
 		uids: number[],
 	): AsyncGenerator<{ uid: number; source: Buffer }> {
@@ -602,40 +625,26 @@ export class FakeImapConnection implements IImapConnection {
 		}
 	}
 
-	private touch = (
-		detail: string,
-		uids: number[],
-		change: (flags: Set<string>) => void,
-	) => {
+	changeFlag = async (
+		uid: number,
+		flagName: string,
+		operation: "add" | "remove",
+	): Promise<void> => {
+		const { selected } = this;
 		this.server.run(
 			"STORE",
-			`${this.selected} ${this.uidList(uids)} ${detail}`,
+			`${selected} ${uid} ${operation === "add" ? "+" : "-"}${flagName}`,
 		);
-		const folder = this.writable();
-		const modseq = this.server.bumpModseq(folder);
-		for (const uid of uids) {
-			const stored = folder.messages.get(uid);
-			if (!stored) continue;
-			change(stored.flags);
-			stored.modseq = modseq;
+		if (this.server.ignoreNext.delete("STORE")) {
+			throw new FlagRefusedError(`${selected}`, uid, flagName);
 		}
+		const folder = this.writable();
+		const stored = folder.messages.get(uid);
+		if (!stored) return;
+		if (operation === "add") stored.flags.add(flagName);
+		else stored.flags.delete(flagName);
+		stored.modseq = this.server.bumpModseq(folder);
 	};
-
-	addFlags = async (uids: number[], flags: string[]): Promise<void> =>
-		this.touch(`+${flags.join(" ")}`, uids, (set) => {
-			for (const flag of flags) set.add(flag);
-		});
-
-	removeFlags = async (uids: number[], flags: string[]): Promise<void> =>
-		this.touch(`-${flags.join(" ")}`, uids, (set) => {
-			for (const flag of flags) set.delete(flag);
-		});
-
-	setFlags = async (uids: number[], flags: string[]): Promise<void> =>
-		this.touch(flags.join(" "), uids, (set) => {
-			set.clear();
-			for (const flag of flags) set.add(flag);
-		});
 
 	createMailbox = async (
 		path: string,

@@ -1,4 +1,3 @@
-import { CanonicalMailboxRole } from "@remit/domain-enums";
 import {
 	type AccessToken,
 	type AccountServiceName,
@@ -6,9 +5,9 @@ import {
 	type ListedProvider,
 	orderServices,
 	parseJwtClaims,
-	RefreshTokenError,
 	redeemServices,
 	requestToken,
+	requireClient,
 	type ServerAddress,
 	type SignInClient,
 } from "@remit/mail-oauth-service";
@@ -63,19 +62,11 @@ export const microsoftProvider = ({
 	client,
 	overrides = {},
 }: MicrosoftOptions): ListedProvider => {
-	const requireClient = (): SignInClient => {
-		if (client) return client;
-		throw new RefreshTokenError({
-			kind: "config",
-			code: "client_not_configured",
-		});
-	};
-
 	const issueToken = (
 		service: AccountServiceName,
 		grant: Record<string, string>,
 	): Promise<IssuedToken> => {
-		const { clientId, clientSecret } = requireClient();
+		const { clientId, clientSecret } = requireClient(client);
 		return requestToken(
 			overrides.tokenEndpoint ?? TOKEN_ENDPOINT,
 			{
@@ -112,7 +103,7 @@ export const microsoftProvider = ({
 			outsideClassificationNeedsConsent: false,
 			signIn: {
 				authorizationUrl: ({ state, services, email }) => {
-					const { clientId, redirectUri } = requireClient();
+					const { clientId, redirectUri } = requireClient(client);
 					const url = new URL(AUTHORIZATION_ENDPOINT);
 					url.searchParams.set("client_id", clientId);
 					url.searchParams.set("response_type", "code");
@@ -129,7 +120,7 @@ export const microsoftProvider = ({
 					const issued = await issueToken(first, {
 						grant_type: "authorization_code",
 						code,
-						redirect_uri: requireClient().redirectUri,
+						redirect_uri: requireClient(client).redirectUri,
 					});
 					return redeemServices(
 						refresh,
@@ -146,17 +137,18 @@ export const microsoftProvider = ({
 				refresh,
 				sameMailbox: (a, b) => a.toLowerCase() === b.toLowerCase(),
 			},
+			mailServer: {
+				imapHosts: [IMAP_SERVER.host, "imap-mail.outlook.com"],
+				// Outlook.com empties Junk after 30 days as well, and the spam check goes
+				// on moving mail there.
+				spamCheckKeepsOutOf: [],
+			},
 			mail: {
 				imap: overrides.imapServer ?? IMAP_SERVER,
 				smtp: overrides.smtpServer ?? SMTP_SERVER,
-				imapHosts: [IMAP_SERVER.host, "imap-mail.outlook.com"],
 				// Exchange files one too, unless an admin turned that off for the
 				// mailbox. Without remit's own copy such a mail would be in no folder.
 				savesSentCopy: false,
-				emptiedByServer: [
-					CanonicalMailboxRole.Junk,
-					CanonicalMailboxRole.Trash,
-				],
 			},
 		},
 	};

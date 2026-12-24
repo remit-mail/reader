@@ -26,9 +26,6 @@ model SpamLink {
 
 @doc("The message as Remit parsed it once, so a backend needs no MIME parser.")
 model SpamRequestMessage {
-  @doc("The RFC 822 message, base64.")
-  raw: string;
-
   headers: SpamHeader[];
   text: string;
   html: string;

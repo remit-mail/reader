@@ -10,6 +10,7 @@ import type {
 	IMailboxRepository,
 	UpdateAccountConfigInput,
 } from "@remit/data-ports";
+import type { ProviderList } from "@remit/mail-oauth-service";
 
 /**
  * Everything the import reads and writes, and nothing else. Repositories rather
@@ -28,7 +29,7 @@ export interface ConfigImportRepositories {
 	};
 	account: Pick<
 		IAccountRepository,
-		"listAllByAccountConfig" | "create" | "update"
+		"listAllByAccountConfig" | "create" | "updateUnchanged"
 	>;
 	accountSetting: Pick<
 		IAccountSettingRepository,
@@ -69,5 +70,7 @@ export type AppointFolderRole = (
 export interface ConfigImportDeps {
 	repositories: ConfigImportRepositories;
 	appointFolderRole: AppointFolderRole;
+	/** Whether somebody can sign in here with the provider of an account. */
+	providers: ProviderList;
 	now?: () => number;
 }

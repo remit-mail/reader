@@ -77,6 +77,13 @@ const MESSAGE_SAVE_CONCURRENCY = 10;
 /** Few enough that this many messages at their bound fit in memory beside a full round. */
 const MESSAGES_PER_FETCH = 50;
 
+const MIRRORED_FLAGS = [
+	MessageSystemFlag.Seen,
+	MessageSystemFlag.Flagged,
+	MessageKeywordFlag.Junk,
+	MessageKeywordFlag.NotJunk,
+];
+
 export type AddressSighting = "junk" | "discarded" | "correspondent";
 
 /** The account's Junk and Trash mailboxes, resolved once per batch. */
@@ -339,9 +346,8 @@ export class MessageSyncService {
 		 */
 		private flagPushMarkerService?: IMessageFlagPushRepository,
 		/**
-		 * The canonical flag record. Supplied, an inbound metadata change lands
-		 * on the same record the outbound flip path reads, so a user's next
-		 * flip is never dismissed as redundant.
+		 * The flags the API returns and the spam check reads. Supplied, they
+		 * follow what the server says.
 		 */
 		private messageFlagService?: IMessageFlagRepository,
 		/**
@@ -1174,9 +1180,8 @@ export class MessageSyncService {
 	}
 
 	/**
-	 * Bring a stored row's read and star state, and the $Junk/$NotJunk
-	 * keywords on the canonical MessageFlag record, in line with the
-	 * server's flags.
+	 * Bring a stored row's read and star state, and its MessageFlag
+	 * records, in line with the server's flags.
 	 *
 	 * A field with a pending outbound push is left alone: the user flipped it
 	 * locally, IMAP has not been told yet, and the server's answer is
@@ -1223,44 +1228,14 @@ export class MessageSyncService {
 			}
 		}
 
-		await this.mirrorKeywordFlag(
-			existing.messageId,
-			MessageKeywordFlag.Junk,
-			flags,
-		);
-		await this.mirrorKeywordFlag(
-			existing.messageId,
-			MessageKeywordFlag.NotJunk,
-			flags,
-		);
-
-		if (Object.keys(updates).length === 0) return;
-
-		// MessageFlag is the canonical flag record — `FlagQueueService` reads it
-		// to decide whether a user's flip is redundant, and the API answers
-		// read/starred from it. Writing only the denormalized row would leave
-		// the two disagreeing, and the next local flip would be dismissed as
-		// already-in-state: a click that does nothing.
-		//
-		// Canonical record first, projection second — the same order the local
-		// flip path uses. A crash between the two leaves the pair inconsistent
+		// The flags first, the list row second — the same order the local flip
+		// path uses. A crash between the two leaves the pair inconsistent
 		// exactly as a crashed local flip would, and the round's watermark has
 		// not moved, so the next round re-fetches the message and re-applies
 		// both writes (each is idempotent).
-		if (updates.isRead !== undefined) {
-			await this.setMessageFlag(
-				existing.messageId,
-				MessageSystemFlag.Seen,
-				updates.isRead,
-			);
-		}
-		if (updates.hasStars !== undefined) {
-			await this.setMessageFlag(
-				existing.messageId,
-				MessageSystemFlag.Flagged,
-				updates.hasStars,
-			);
-		}
+		await this.mirrorFlags(existing.messageId, flags);
+
+		if (Object.keys(updates).length === 0) return;
 
 		await this.threadMessageService.update(
 			existing.accountConfigId,
@@ -1292,23 +1267,6 @@ export class MessageSyncService {
 		);
 	}
 
-	/**
-	 * Set or clear one flag on the canonical record. Both repository calls are
-	 * idempotent, so a re-applied change is a no-op rather than a conflict.
-	 */
-	private async setMessageFlag(
-		messageId: string,
-		flagName: string,
-		present: boolean,
-	): Promise<void> {
-		if (!this.messageFlagService) return;
-		if (present) {
-			await this.messageFlagService.addFlag(messageId, flagName);
-			return;
-		}
-		await this.messageFlagService.removeFlag(messageId, flagName);
-	}
-
 	private async hasPendingPush(
 		messageId: string,
 		flagName: string,
@@ -1319,29 +1277,31 @@ export class MessageSyncService {
 	}
 
 	/**
-	 * Mirror one RFC 5788 keyword ($Junk / $NotJunk) from the server into the
-	 * canonical MessageFlag record, guarded the same way as the system flags:
-	 * a pending local push wins over the server's known-stale answer.
+	 * Bring the MessageFlag records in line with the server for the read
+	 * and star state and the RFC 5788 keywords $Junk / $NotJunk. A pending local
+	 * push wins over the server's known-stale answer.
 	 *
 	 * This mailbox is never remit-only — Apple Mail or another IMAP client is
-	 * routinely connected too — so the keyword is message state, nothing
-	 * more. It never reaches the Address model: reading another client's
-	 * keyword as a standing rule about the sender is the exact fight this
-	 * mirror must not pick.
+	 * routinely connected too — so a keyword is message state, nothing more. It
+	 * never reaches the Address model: reading another client's keyword as a
+	 * standing rule about the sender is the exact fight this mirror must not pick.
 	 */
-	private async mirrorKeywordFlag(
+	private async mirrorFlags(
 		messageId: string,
-		flagName: string,
 		serverFlags: string[],
 	): Promise<void> {
 		if (!this.messageFlagService) return;
-		if (await this.hasPendingPush(messageId, flagName)) return;
-
-		const present = serverFlags.includes(flagName);
-		const hasFlag = await this.messageFlagService.hasFlag(messageId, flagName);
-		if (hasFlag === present) return;
-
-		await this.setMessageFlag(messageId, flagName, present);
+		const held = await this.messageFlagService.getFlags(messageId);
+		for (const flagName of MIRRORED_FLAGS) {
+			const present = serverFlags.includes(flagName);
+			if (held.some((flag) => flag.flagName === flagName) === present) continue;
+			if (await this.hasPendingPush(messageId, flagName)) continue;
+			if (present) {
+				await this.messageFlagService.addFlag(messageId, flagName);
+			} else {
+				await this.messageFlagService.removeFlag(messageId, flagName);
+			}
+		}
 	}
 
 	/**
@@ -1531,6 +1491,8 @@ export class MessageSyncService {
 			bodyParts,
 		});
 		if (!stored) return false;
+
+		await this.mirrorFlags(messageId, msg.flags);
 
 		// Withholding reads the pointer, so it is re-derived whenever the
 		// pointer could have changed the answer: a save into Junk, and a

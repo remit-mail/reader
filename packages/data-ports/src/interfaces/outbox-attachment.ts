@@ -33,7 +33,7 @@ export type ReserveOutboxAttachmentResult =
 	| { outcome: "OverCountCap"; usedBytes: number };
 
 export interface IOutboxAttachmentRepository {
-	/** Atomically claim room on a draft under the supplied caps, counting rows that satisfy holdsRoom. */
+	/** Atomically claim room on a draft under the supplied caps, counting rows that satisfy holdsRoom. An id the draft already has keeps its row, which is the answer. */
 	reserve(
 		input: CreateOutboxAttachmentInput,
 		cap: OutboxAttachmentCap,
@@ -70,6 +70,9 @@ export interface IOutboxAttachmentRepository {
 		sizeBytes: number,
 		cap: OutboxAttachmentCap,
 	): Promise<OutboxAttachmentItem | null>;
+
+	/** Give back the room of one Pending row. A Stored one stays: another request finished it. */
+	release(accountConfigId: string, outboxAttachmentId: string): Promise<void>;
 
 	/** Drop specific attachments from a draft. */
 	deleteMany(

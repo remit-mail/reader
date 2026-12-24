@@ -117,6 +117,7 @@ if [ "\${1:-}" = "compose" ]; then
 fi
 case "\${1:-}" in
 info) printf 'Server Version: 27.5.1\\n' ;;
+version) printf '%s\\n' "\${FAKE_ENGINE_VERSION-27.5.1}" ;;
 esac
 exit 0
 `;
@@ -247,6 +248,36 @@ describe("a deployment states its own compose project", () => {
 			run.argv.includes("com.docker.compose.project=beta"),
 			`the running-stack check was scoped elsewhere:\n${run.argv}`,
 		);
+	});
+});
+
+// Docker and Podman both answer with their own version, on one scale.
+describe("the installer asks for a container engine the stack runs on", () => {
+	const install = (version) =>
+		sandbox().run(baseArgs, { FAKE_ENGINE_VERSION: version });
+	const needs = /Docker 25 or newer, or Podman 5\.8\.2 or newer/;
+
+	for (const version of ["24.0.9", "5.8.1"]) {
+		it(`refuses ${version} and says what is needed`, () => {
+			const run = install(version);
+			assert.notEqual(run.status, 0, run.output);
+			assert.match(run.stderr, needs);
+		});
+	}
+
+	for (const version of ["25.0.0", "5.8.2"]) {
+		it(`goes on with ${version}`, () => {
+			const run = install(version);
+			assert.equal(run.status, 0, run.output);
+			assert.doesNotMatch(run.stderr, needs);
+		});
+	}
+
+	it("warns when the version can't be read, and goes on", () => {
+		const run = install("");
+		assert.equal(run.status, 0, run.output);
+		assert.match(run.stderr, /warning: cannot read the version/);
+		assert.match(run.stderr, needs);
 	});
 });
 
