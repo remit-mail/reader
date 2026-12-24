@@ -3,7 +3,9 @@
 use crate::api::client::{GetConfig, ListSidebar};
 use crate::api::http::Client;
 use crate::api::runtime::visible;
-use crate::api::types::{AccountResponse, SidebarFolderRow, SidebarLabelRow, SidebarRow};
+use crate::api::types::{
+    AccountResponse, CanonicalMailboxRole, SidebarFolderRow, SidebarLabelRow, SidebarRow, Uuid,
+};
 use crate::{Failure, Session};
 
 pub struct Names {
@@ -49,6 +51,44 @@ impl Names {
         };
         let shown = |account: &AccountResponse| visible(&account.email);
         only("account", wanted, &all, &named(&all, wanted, names), shown)
+    }
+
+    /// The account with this name. Without a name there has to be only one.
+    pub fn one_account(&self, wanted: Option<&String>) -> Result<&AccountResponse, Failure> {
+        match (wanted, self.accounts.as_slice()) {
+            (Some(wanted), _) => self.account(wanted),
+            (None, [account]) => Ok(account),
+            (None, all) => {
+                let all = all.iter().map(|account| visible(&account.email));
+                let all: Vec<_> = all.collect();
+                let text = format!("Say which account with --account: {}", all.join(", "));
+                Err(Failure::wrong_use(text))
+            }
+        }
+    }
+
+    /// A label belongs to all accounts, and the API wants one of them.
+    pub fn any_account(&self) -> Result<&AccountResponse, Failure> {
+        let account = self.accounts.first();
+        account.ok_or_else(|| "There is no mail account in remit.".to_owned().into())
+    }
+
+    /// How many mails the mail servers have, counted in every folder.
+    pub fn mail_count(&self) -> u64 {
+        let counts = self.folders.iter().map(|folder| folder.message_count);
+        counts.map(|count| u64::from(count.unsigned_abs())).sum()
+    }
+
+    fn by_id(&self, account_id: &Uuid) -> Option<&AccountResponse> {
+        let mut accounts = self.accounts.iter();
+        accounts.find(|account| account.account_id == *account_id)
+    }
+
+    /// The account that a folder belongs to.
+    pub fn account_of(&self, mailbox_id: &Uuid) -> Option<&AccountResponse> {
+        let mut folders = self.folders.iter();
+        let folder = folders.find(|folder| folder.mailbox_id == *mailbox_id)?;
+        self.by_id(&folder.account_id)
     }
 
     pub fn label(&self, wanted: &str) -> Result<&SidebarLabelRow, Failure> {
@@ -101,6 +141,13 @@ impl Names {
             None => path,
         }
     }
+}
+
+/// The folder that the server uses as the Trash of an account.
+pub fn trash(account: &AccountResponse) -> Option<&Uuid> {
+    let mut roles = account.folder_appointments.iter();
+    let trash = roles.find(|own| own.role == CanonicalMailboxRole::Trash)?;
+    trash.mailbox_id.as_ref()
 }
 
 /// Everything with this name. Capitals count only when the exact name is there.
