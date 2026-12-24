@@ -21,8 +21,8 @@ port (`deploy/vps/docker-compose.e2e.yml`). It runs every spec, the packaged
 edge included.
 
 **The source stack** (`npm run e2e:dev`) is the same deployment shape assembled
-from the worktree — the queue sidecar, the migrator, the backend, the imap and
-smtp workers, and the vite dev server, all from source, with the same mail
+from the worktree — the queue sidecar, the migrator, the backend, the imap, smtp
+and account workers, the assistant connector, and the vite dev server, all from source, with the same mail
 containers (`deploy/vps/docker-compose.dovecot.yml`). It is cheap enough to run
 on a pull request, which makes it the regression guard.
 
@@ -59,8 +59,10 @@ What the source stack does not have is the packaged edge: no Caddy, no APISIX.
 The browser talks to vite, whose proxy table mirrors the Caddy routing 1:1.
 Specs that assert something ABOUT the edge therefore have nothing to assert
 against there, and are skipped by name — see `src/stack.ts`, and the annotation
-each skipped test carries in the report. Today that is `gateway.spec.ts` and
-nothing else.
+each skipped test carries in the report. Today that is `gateway.spec.ts`,
+`metrics-not-public.spec.ts`, and the four tests of `mcp-connector.spec.ts` that
+switch the packaged connector on or off or look for it at the app's own address.
+On this stack the connector always runs, on a port of its own.
 
 Both also get a stand-in for Microsoft's token endpoint
 (`docker/test/fake-microsoft/token-server.mjs`), which the backend reaches through
@@ -92,12 +94,12 @@ npm run e2e:test         # run the suite against whichever stack is up
 between runs, and it reads its configuration from the generated env whichever
 lane wrote it, so it needs no argument to know which one it is talking to.
 
-The source stack needs the monorepo installed and generated (`npm ci && make`). Ten ports move it if something else is in the
+The source stack needs the monorepo installed and generated (`npm ci && make`). Twelve ports move it if something else is in the
 way: `E2E_HTTP_PORT`, `E2E_IMAP_PORT`, `E2E_IMAP_NAMED_TRASH_PORT`,
 `E2E_SMTP_PORT`, `E2E_SMTP_HTTP_PORT`, `E2E_SMTP_REJECT_PORT`,
 `E2E_SMTP_REJECT_HTTP_PORT`, `SERVER_PORT`, `QUEUE_SIDECAR_PORT`,
-`E2E_MSOAUTH_TOKEN_PORT`. Setting `E2E_DEV_SLOT` instead derives all ten from
-the slot name, which is how several
+`E2E_MSOAUTH_TOKEN_PORT`, `E2E_PEOPLE_SERVER_PORT`, `E2E_MCP_PORT`. Setting
+`E2E_DEV_SLOT` instead derives all twelve from the slot name, which is how several
 lanes share one host.
 
 ## Isolation

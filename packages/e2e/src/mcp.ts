@@ -3,8 +3,9 @@
  * profile switched the way `remit mcp enable` switches it, and the OAuth flow a
  * client such as Claude Code runs against it.
  *
- * Image stack only. The profile is a compose service of the packaged deployment,
- * and the stack is the one `npm run e2e:up` started from deploy/vps.
+ * Only the profile needs the image stack: it is a compose service of the packaged
+ * deployment that `npm run e2e:up` started from deploy/vps. The source-built stack
+ * always runs the connector, at the same `mcpOrigin()`.
  */
 import { execFileSync } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
@@ -25,7 +26,10 @@ const envFile = join(deployDir, ".env");
 
 const DEVICE_CODE_GRANT = "urn:ietf:params:oauth:grant-type:device_code";
 
-/** The connector's origin: a second loopback port on the same Caddy. */
+/**
+ * The connector's origin: a second loopback port on the same Caddy, or the
+ * connector's own port on the source-built stack.
+ */
 export const mcpOrigin = (): string => {
 	const port = process.env.E2E_MCP_PORT;
 	if (!port) throw new Error("E2E_MCP_PORT is not set — run via `npm run e2e`");

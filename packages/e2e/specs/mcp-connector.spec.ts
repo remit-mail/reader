@@ -9,6 +9,8 @@
  *
  * One serial file, because the profile is stack state: the off half runs first,
  * the on half turns the profile on, and the stack is put back when it is done.
+ * The source-built stack has no profile and always runs the connector, so there
+ * the on half runs without the switch, and the tests about the packaging don't.
  */
 import { randomUUID } from "node:crypto";
 import { waitFor } from "../src/api.js";
@@ -30,7 +32,7 @@ import {
 	mcpOrigin,
 	mcpRequest,
 } from "../src/mcp.js";
-import { imageStackOnly } from "../src/stack.js";
+import { imageStackOnly, isDevStack } from "../src/stack.js";
 
 test.describe.configure({ mode: "serial" });
 
@@ -103,11 +105,10 @@ test.describe("the MCP connector on the instance's own address", () => {
 });
 
 test.describe("the MCP connector with the profile on", () => {
-	imageStackOnly("the mcp profile is a compose service of the packaged stack");
-
 	let restore: (() => void) | undefined;
 
 	test.beforeAll(() => {
+		if (isDevStack) return;
 		test.setTimeout(300_000);
 		restore = enableMcpProfile(mcpOrigin());
 	});
@@ -125,14 +126,18 @@ test.describe("the MCP connector with the profile on", () => {
 		);
 	});
 
-	test("the instance's own origin says where it is, and serves nothing else of it", async () => {
-		const [server, resource, tools] = await Promise.all(probes(baseUrl));
-		expect(await resource.json()).toMatchObject({
-			resource: `${mcpOrigin()}/mcp`,
-			authorization_servers: [mcpOrigin()],
+	test.describe("next to the app", () => {
+		imageStackOnly("the packaged edge answers for the connector's address");
+
+		test("the instance's own origin says where it is, and serves nothing else of it", async () => {
+			const [server, resource, tools] = await Promise.all(probes(baseUrl));
+			expect(await resource.json()).toMatchObject({
+				resource: `${mcpOrigin()}/mcp`,
+				authorization_servers: [mcpOrigin()],
+			});
+			expect(await isMcpAnswer(server)).toBe(false);
+			expect(await isMcpAnswer(tools)).toBe(false);
 		});
-		expect(await isMcpAnswer(server)).toBe(false);
-		expect(await isMcpAnswer(tools)).toBe(false);
 	});
 
 	// In a folder of its own, removed afterwards: later specs count INBOX exactly.
