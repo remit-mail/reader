@@ -3,15 +3,7 @@ import type {
 	MessageFlagPushItem,
 	PutMessageFlagPushInput,
 } from "@remit/data-ports";
-import {
-	and,
-	eq,
-	getColumns,
-	inArray,
-	not,
-	notInArray,
-	sql,
-} from "drizzle-orm";
+import { and, eq, getColumns, lt, ne, or } from "drizzle-orm";
 import type { RepositoryDb } from "../db.js";
 import { messageFlagPushTable } from "../schema/i4-message-flag-push.js";
 import { messageTable } from "../schema/message-data.js";
@@ -32,11 +24,6 @@ const isStill = ({ messageId, flagName, operation, createdAt }: FlagChange) =>
 		eq(messageFlagPushTable.operation, operation),
 		eq(messageFlagPushTable.createdAt, createdAt),
 	);
-
-const wasTried = inArray(messageFlagPushTable.state, [
-	"processing",
-	"retrying",
-]);
 
 function rowToItem(
 	row: typeof messageFlagPushTable.$inferSelect,
@@ -126,32 +113,27 @@ export class MessageFlagPushRepo {
 	markTried = async (change: FlagChange): Promise<void> => {
 		await this.db
 			.update(messageFlagPushTable)
-			.set({
-				state: "processing",
-				updatedAt: sql`case when ${wasTried} then ${messageFlagPushTable.updatedAt} else ${Date.now()} end`,
-			})
-			.where(isStill(change));
+			.set({ state: "processing", updatedAt: Date.now() })
+			.where(
+				and(isStill(change), ne(messageFlagPushTable.state, "processing")),
+			);
 	};
 
 	markUntried = async (change: FlagChange): Promise<void> => {
 		await this.db
 			.update(messageFlagPushTable)
 			.set({ state: "pending", updatedAt: Date.now() })
-			.where(and(isStill(change), not(wasTried)));
+			.where(isStill(change));
 	};
 
 	markWoken = async (marker: MessageFlagPushItem): Promise<void> => {
 		await this.db
 			.update(messageFlagPushTable)
-			.set(
-				marker.state === "processing"
-					? { state: "retrying" }
-					: { state: "queued", updatedAt: Date.now() },
-			)
+			.set({ state: "queued", updatedAt: Date.now() })
 			.where(
 				and(
 					isStill(marker),
-					eq(messageFlagPushTable.state, marker.state),
+					eq(messageFlagPushTable.state, "pending"),
 					eq(messageFlagPushTable.updatedAt, marker.updatedAt),
 				),
 			);
@@ -184,6 +166,7 @@ export class MessageFlagPushRepo {
 
 	listUnqueuedByAccountId = async (
 		accountId: string,
+		queuedBefore: number,
 	): Promise<MessageFlagPushItem[]> => {
 		const rows = await this.db
 			.select()
@@ -191,7 +174,10 @@ export class MessageFlagPushRepo {
 			.where(
 				and(
 					eq(messageFlagPushTable.accountId, accountId),
-					notInArray(messageFlagPushTable.state, ["queued", "retrying"]),
+					or(
+						ne(messageFlagPushTable.state, "queued"),
+						lt(messageFlagPushTable.createdAt, queuedBefore),
+					),
 				),
 			);
 		return rows.map(rowToItem);

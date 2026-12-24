@@ -116,9 +116,7 @@ describe("MessageFlagPushRepo (relational counterpart to MessageFlagPushService)
 		assert.equal(first.state, "processing");
 
 		await setTimeout(5);
-		await repo.markUntried(put);
 		await repo.markWoken(first);
-		assert.deepEqual(await read(), { ...first, state: "retrying" });
 		await repo.markTried(put);
 		assert.deepEqual(await read(), first);
 	});

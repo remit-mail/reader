@@ -8,11 +8,8 @@ enum MessageFlagPushState {
   @doc("The SQS wake-up hint was sent. The push is in flight; the reconciler (single-marker handler or the periodic drain) will pick it up.")
   queued: "queued",
 
-  @doc("The push worker tried the marker or had to put it off, for example because the mail server was out of reach. It stays here until the periodic drain sends it again, and `updatedAt` stays at the first try. A marker that only waited in the queue, or for a move of Remit's own, is not here.")
+  @doc("The push worker tried the marker or had to put it off, for example because the mail server was out of reach. It stays here while the periodic drain sends it again, and `updatedAt` stays at the first try. A marker that only waited in the queue, or for a move of Remit's own, is not here.")
   processing: "processing",
-
-  @doc("The periodic drain sent the wake-up of a `processing` marker again. Like `queued`, so that the next drain sends no second one, but it still says that the marker was tried before.")
-  retrying: "retrying",
 
   @doc("Confirmed IMAP acknowledgement. Terminal — the marker is deleted immediately upon reaching this state (epic invariant 4: no lingering row once the flip is no longer pending), so this value is written only transiently, if at all, before the delete.")
   processed: "processed",

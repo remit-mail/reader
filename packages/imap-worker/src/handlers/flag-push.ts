@@ -1,5 +1,6 @@
 import type { MessageFlagPushItem } from "@remit/data-ports";
 import { isNotFoundError } from "@remit/data-ports/errors";
+import { MessageSystemFlag } from "@remit/domain-enums";
 import {
 	FlagRefusedError,
 	guardConnectionCursor,
@@ -25,8 +26,9 @@ import { buildLifecycleDeps } from "../with-oauth-lifecycle-deps.js";
  * - `afterFirstTry` is longer than the retries of one job take, also when a
  *   release holds them up.
  * - `untried` is for a change that nobody tried since the person made it. Many
- *   changes at once wait in line behind each other, so it is much longer. It stops
- *   one whose job never got into the queue, or that a restore brought back.
+ *   changes at once wait in line behind each other, so it is much longer. After
+ *   it the job counts as lost, and the next sync round sends one that drops the
+ *   change.
  */
 export const FLAG_PUSH_TIME_LIMIT_MS = {
 	afterFirstTry: 20 * 60 * 1000,
@@ -34,7 +36,7 @@ export const FLAG_PUSH_TIME_LIMIT_MS = {
 };
 
 const wasTried = ({ state }: MessageFlagPushItem): boolean =>
-	state === "processing" || state === "retrying";
+	state === "processing";
 
 const isTooLate = (marker: MessageFlagPushItem): boolean =>
 	wasTried(marker)
@@ -78,9 +80,16 @@ export const handleFlagPush = async (
 	ctx: ProcessContext,
 	receiveCount: number,
 ): Promise<void> => {
-	const { log } = ctx;
-	const { flagPush: markerService } = ctx.client;
-	const { accountId, messageId, flagName } = event;
+	const { log, pool, metrics, config } = ctx;
+	const {
+		account: accountService,
+		mailbox: mailboxService,
+		message: messageService,
+		flagPush: markerService,
+		flagQueue,
+		secrets,
+	} = ctx.client;
+	const { accountId, accountConfigId, messageId, flagName } = event;
 
 	const marker = await markerService.find(messageId, flagName);
 	if (!marker) {
@@ -91,30 +100,9 @@ export const handleFlagPush = async (
 		return;
 	}
 
-	// The wake-up that `retrying` speaks of has arrived.
-	if (wasTried(marker)) await markerService.markTried(marker);
-
-	await pushChange(marker, ctx, receiveCount).catch(async (error: unknown) => {
-		await markerService.markTried(marker);
-		throw error;
-	});
-};
-
-const pushChange = async (
-	marker: MessageFlagPushItem,
-	ctx: ProcessContext,
-	receiveCount: number,
-): Promise<void> => {
-	const { log, pool, metrics, config } = ctx;
-	const {
-		account: accountService,
-		mailbox: mailboxService,
-		message: messageService,
-		flagPush: markerService,
-		flagQueue,
-		secrets,
-	} = ctx.client;
-	const { accountId, accountConfigId, messageId, flagName } = marker;
+	// Every way out from here on is a try, also a worker that is stopped halfway,
+	// except the two that say otherwise. `marker` keeps the state from before.
+	await markerService.markTried(marker);
 
 	const account = await accountService.get(accountId);
 	if (!account) {
@@ -167,9 +155,7 @@ const pushChange = async (
 		const reached = await onServer(async (scope) => {
 			await scope.getConnection();
 		});
-		await (reached
-			? markerService.markUntried(marker)
-			: markerService.markTried(marker));
+		if (reached && !wasTried(marker)) await markerService.markUntried(marker);
 		log.info(
 			{ messageId, flagName, accountId },
 			"Message has a move in flight; pausing outbound flag push until it settles",
@@ -180,7 +166,6 @@ const pushChange = async (
 	// A cursor rebuild could not tell which mail is the row's own, and sync settles
 	// that.
 	if (message.uid === 0) {
-		await markerService.markTried(marker);
 		log.info(
 			{ messageId, flagName, accountId },
 			"Message has no UID; pausing outbound flag push until sync finds its mail",
@@ -212,7 +197,6 @@ const pushChange = async (
 	// paused never even borrows a connection. Optimization only — the
 	// guardConnectionCursor wrap below is the structural guarantee (#1272).
 	if (isCursorRebuildNeeded(mailbox.cursorState)) {
-		await markerService.markTried(marker);
 		log.info(
 			{ messageId, flagName, accountId, cursorState: mailbox.cursorState },
 			"Mailbox cursor not normal; pausing outbound flag push this round",
@@ -231,7 +215,7 @@ const pushChange = async (
 		return;
 	}
 	if (current.uid !== message.uid || current.mailboxId !== message.mailboxId) {
-		await markerService.markUntried(marker);
+		if (!wasTried(marker)) await markerService.markUntried(marker);
 		log.info(
 			{ messageId, flagName, accountId },
 			"Message changed place while its flag push was read; pausing the push until the next sync",
@@ -239,27 +223,40 @@ const pushChange = async (
 		return;
 	}
 
-	/** The mail as it is on the server, unless the person changed it once more. */
-	const dropFor = async (present: boolean): Promise<void> => {
+	/** False when another job settled the change, or the person made another one. */
+	const isStillAsked = async (): Promise<boolean> => {
 		const latest = await markerService.find(messageId, flagName);
-		if (
-			latest?.operation !== marker.operation ||
-			latest.createdAt !== marker.createdAt
-		) {
-			return;
+		return (
+			latest?.operation === marker.operation &&
+			latest.createdAt === marker.createdAt
+		);
+	};
+
+	/** The app shows the flag as `present` says, or as it already did when nobody knows. */
+	const drop = async (present?: boolean): Promise<void> => {
+		if (!(await isStillAsked())) return;
+		if (present !== undefined) {
+			await flagQueue.showServerState(marker, present);
 		}
-		await flagQueue.showServerState(marker, present);
 		await markerService.delete(marker);
 	};
 
-	const undo = (): Promise<void> => dropFor(marker.operation === "remove");
+	// A read or star change is only owed when it turned the flag around. A keyword
+	// is also taken off a mail that never had it, so there is no state to go back to.
+	const undo = (): Promise<void> =>
+		drop(
+			flagName === MessageSystemFlag.Seen ||
+				flagName === MessageSystemFlag.Flagged
+				? marker.operation === "remove"
+				: undefined,
+		);
 
 	const isLate = isTooLate(marker);
 
 	const dropLate = async (connection: IImapConnection): Promise<void> => {
 		const [served] = await connection.fetchMessages([message.uid]);
 		if (served) {
-			await dropFor(served.flags.includes(flagName));
+			await drop(served.flags.includes(flagName));
 		} else if (await isMessageGoneFromOpenMailbox(connection, message.uid)) {
 			await markerService.delete(marker);
 		} else {
@@ -271,7 +268,7 @@ const pushChange = async (
 		);
 	};
 
-	const ran = await onServer(async (scope) => {
+	await onServer(async (scope) => {
 		const getGuardedConnection = async (): Promise<IImapConnection> =>
 			guardConnectionCursor(
 				await scope.getConnection(),
@@ -282,7 +279,10 @@ const pushChange = async (
 
 		await getGuardedConnection()
 			.then(async (connection) => {
-				await markerService.markTried(marker);
+				// Two jobs for one change can wait for the same connection. Storing it a
+				// second time would undo what another device did in between.
+				if (!(await isStillAsked())) return;
+
 				// A session that already had the folder open can answer with flags from
 				// before another device changed them, so a late change selects it again.
 				await connection.openBox(mailbox.fullPath, false, isLate);
@@ -325,9 +325,8 @@ const pushChange = async (
 				}
 
 				// Transient push failure — expected (connections drop). No alarm;
-				// queue redelivery retries from the still-durable marker. A late
-				// change can only be dropped, and that takes the server's answer.
-				if (receiveCount < config.attempts.flagPush || isLate) {
+				// queue redelivery retries from the still-durable marker.
+				if (receiveCount < config.attempts.flagPush) {
 					throw error;
 				}
 
@@ -383,5 +382,4 @@ const pushChange = async (
 				);
 			});
 	});
-	if (!ran) await markerService.markTried(marker);
 };

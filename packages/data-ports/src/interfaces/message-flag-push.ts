@@ -19,7 +19,10 @@ export interface IMessageFlagPushRepository {
 	markTried(change: FlagChange): Promise<void>;
 	/** Says that nobody tried the change yet and that no wake-up is on its way. */
 	markUntried(change: FlagChange): Promise<void>;
-	/** Says that a wake-up is on its way, unless a worker had the marker since it was read. */
+	/**
+	 * Says that a wake-up is on its way for a change that nobody tried yet, unless a
+	 * worker had the marker since it was read. A tried one stays as it is.
+	 */
 	markWoken(marker: MessageFlagPushItem): Promise<void>;
 	/** Only while the marker still asks for that change. */
 	delete(change: FlagChange): Promise<void>;
@@ -27,6 +30,12 @@ export interface IMessageFlagPushRepository {
 	listByAccountIds(
 		accountIds: readonly string[],
 	): Promise<MessageFlagPushItem[]>;
-	/** The markers without a wake-up on its way. */
-	listUnqueuedByAccountId(accountId: string): Promise<MessageFlagPushItem[]>;
+	/**
+	 * The markers without a first wake-up on its way. The wake-up of a change made
+	 * before `queuedBefore` counts as lost.
+	 */
+	listUnqueuedByAccountId(
+		accountId: string,
+		queuedBefore: number,
+	): Promise<MessageFlagPushItem[]>;
 }

@@ -161,7 +161,7 @@ const star = (a: Arranged) =>
 /** Whether the next sync round sends the change again. */
 const isOwed = async (a: Arranged): Promise<boolean> =>
 	(
-		await a.w.client.flagPush.listUnqueuedByAccountId(a.w.account.accountId)
+		await a.w.client.flagPush.listUnqueuedByAccountId(a.w.account.accountId, 0)
 	).some((marker) => marker.messageId === a.message.messageId);
 
 const shown = async (a: Arranged) => {
@@ -381,6 +381,26 @@ describe("a flag push", () => {
 			const { isRead, owed } = await shown(a);
 			assert.deepEqual({ isRead, owed }, { isRead: false, owed: 0 }, verb);
 		}
+	});
+
+	it("leaves a keyword in the app alone when the last attempt fails", async () => {
+		const a = await arrange();
+		const event = await markAsRead(a);
+		await pushFlag(a, event);
+		await a.w.client.flagPush.put({
+			messageId: a.message.messageId,
+			flagName: "$Junk",
+			accountId: a.w.account.accountId,
+			accountConfigId: a.w.account.accountConfigId,
+			mailboxId: a.inbox.mailboxId,
+			operation: "remove",
+		});
+		a.w.imap.failNext.STORE = new Error("Command failed");
+
+		await pushFlag(a, { ...event, flagName: "$Junk" }, 3);
+
+		const { flags, owed } = await shown(a);
+		assert.deepEqual({ flags, owed }, { flags: [SEEN], owed: 0 });
 	});
 
 	it("shows the mail as it was when the connection broke in every attempt", async () => {
@@ -693,6 +713,44 @@ describe("a flag change that waited", () => {
 		}
 	});
 
+	it("is dropped by a round after a day when its job was lost", async (t) => {
+		const tick = clock(t);
+		const a = await arrange();
+		await make(a, { isRead: true });
+		const jobs = () =>
+			a.w.queued().filter((body) => body.type === "FLAG_PUSH").length;
+		assert.equal(jobs(), 1);
+
+		tick(60 * 60 * 1000);
+		await round(a);
+		assert.equal(jobs(), 1);
+
+		tick(NEXT_DAY);
+		await round(a);
+		assert.equal(jobs(), 2);
+		await pushFlag(a, queuedOf<FlagPushEvent>(a.w, "FLAG_PUSH"));
+
+		assert.deepEqual(a.w.imap.commands("STORE"), []);
+		assert.deepEqual(await flagsInApp(a), []);
+	});
+
+	it("goes out once when two of its jobs wait for the connection", async () => {
+		const { a, event } = await missed(changes[0]);
+		const pool = a.w.connectVia(() => ({
+			getConnection: async () => {
+				await pushFlag(a, event);
+				a.w.imap.store("INBOX", [a.message.uid], []);
+				return a.w.imap.connection();
+			},
+			disconnect: async () => {},
+		}));
+
+		await handleFlagPush(event, a.w.ctx({ pool }), 1);
+
+		assert.equal(a.w.imap.commands("STORE").length, 1);
+		assert.deepEqual(flagsOnServer(a), []);
+	});
+
 	it("is dropped after the time limit when the move it waited for could not reach the server either", async (t) => {
 		const tick = clock(t);
 		const a = await arrange();
@@ -708,9 +766,10 @@ describe("a flag change that waited", () => {
 		assert.deepEqual(await flagsInApp(a), []);
 	});
 
-	it("has its time limit while the account has to sign in again", async (t) => {
+	it("has its time limit while the account has to sign in again, also behind a move", async (t) => {
 		const tick = clock(t);
 		const a = await arrange();
+		const move = await moveToJunk(a);
 		const event = await markAsRead(a);
 		const { accountId } = a.w.account;
 		const connectionState = (state: ConnectionStateValue) =>
@@ -721,9 +780,33 @@ describe("a flag change that waited", () => {
 		await connectionState(ConnectionState.Authenticated);
 
 		tick(LATE);
+		await pushMove(a, move);
 		await pushFlag(a, event);
 
-		assert.deepEqual(flagsOnServer(a), []);
+		assert.deepEqual(seenOnServer(a, "Junk"), [false]);
+		assert.deepEqual(await flagsInApp(a), []);
+	});
+
+	it("gets no more time from what it waits for after its first try", async (t) => {
+		const tick = clock(t);
+		const { a, event } = await missed(changes[0]);
+		const { messageId, uid } = a.message;
+		const renumber = (from: number, to: number) =>
+			a.w.client.message.renumberUids(a.inbox.mailboxId, [
+				{ messageId, uid: from, newUid: to },
+			]);
+		beforeNext(a.w.client.mailbox, "get", () => renumber(uid, 9));
+		await pushFlag(a, event);
+		assert.ok(await isOwed(a));
+		await renumber(9, uid);
+		const move = await moveToJunk(a);
+		await pushFlag(a, event);
+
+		tick(LATE);
+		await pushMove(a, move);
+		await pushFlag(a, event);
+
+		assert.deepEqual(seenOnServer(a, "Junk"), [false]);
 		assert.deepEqual(await flagsInApp(a), []);
 	});
 
@@ -752,6 +835,26 @@ describe("a flag change that waited", () => {
 
 		assert.deepEqual(flagsOnServer(a), [SEEN]);
 		assert.deepEqual(await flagsInApp(a), [SEEN]);
+	});
+
+	it("ends at the last attempt when its folder doesn't open, and waits when the server is away", async (t) => {
+		const tick = clock(t);
+		const { a, event } = await missed(changes[0]);
+		const { failNext } = a.w.imap;
+		tick(LATE);
+
+		await assert.rejects(handleFlagPush(event, away(a), 3), /ECONNREFUSED/);
+		assert.ok(await isOwed(a));
+
+		failNext.SELECT = new Error("Command failed");
+		await assert.rejects(pushFlag(a, event, 2), /Command failed/);
+		assert.ok(await isOwed(a));
+
+		failNext.SELECT = new Error("Command failed");
+		failNext.EXAMINE = new Error("Command failed");
+		await pushFlag(a, event, 3);
+		assert.deepEqual(a.w.imap.commands("STORE"), []);
+		assert.deepEqual(await flagsInApp(a), []);
 	});
 
 	it("is given up when another client deleted the mail", async (t) => {
