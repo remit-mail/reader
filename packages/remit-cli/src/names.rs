@@ -16,9 +16,17 @@ pub struct Names {
 }
 
 impl Names {
+    /// Only the accounts, which takes one request.
+    pub async fn of_accounts(session: &Session, client: &Client) -> Result<Self, Failure> {
+        Ok(Self {
+            accounts: session.send(client, &GetConfig {}).await?.accounts,
+            folders: Vec::new(),
+            labels: Vec::new(),
+        })
+    }
+
     pub async fn read(session: &Session, client: &Client) -> Result<Self, Failure> {
-        let accounts = session.send(client, &GetConfig {}).await?.accounts;
-        let (mut folders, mut labels) = (Vec::new(), Vec::new());
+        let mut names = Self::of_accounts(session, client).await?;
         let mut sidebar = ListSidebar {
             continuation_token: None,
         };
@@ -26,8 +34,8 @@ impl Names {
             let page = session.send(client, &sidebar).await?;
             for row in page.items {
                 match row {
-                    SidebarRow::Folder(folder) => folders.push(*folder),
-                    SidebarRow::Label(label) => labels.push(*label),
+                    SidebarRow::Folder(folder) => names.folders.push(*folder),
+                    SidebarRow::Label(label) => names.labels.push(*label),
                     SidebarRow::Unknown(_) => {}
                 }
             }
@@ -36,11 +44,7 @@ impl Names {
                 break;
             }
         }
-        Ok(Self {
-            accounts,
-            folders,
-            labels,
-        })
+        Ok(names)
     }
 
     pub fn account(&self, wanted: &str) -> Result<&AccountResponse, Failure> {

@@ -424,6 +424,36 @@ describe("DELETE /accounts/{accountId}", () => {
 		assert.deepEqual(await listedAccountIds(), []);
 	});
 
+	it("lets the same account be added again before the old one is cleared", async () => {
+		const { accountId, email, username, imapHost } = await seedAccount(
+			AccountAuthType.Password,
+		);
+		await respond(() => deleteAccount(context({ accountId }), caller()));
+
+		const response = await respond(() =>
+			createAccount(
+				context(
+					{},
+					{
+						email,
+						username,
+						password: "hunter2",
+						imapHost,
+						imapPort: 993,
+						imapTls: true,
+						imapStartTls: false,
+					},
+				),
+				caller(),
+			),
+		);
+
+		assert.equal(response.statusCode, 200);
+		const added = bodyOf<AccountResponse>(response).accountId;
+		assert.notEqual(added, accountId);
+		assert.deepEqual(await listedAccountIds(), [added]);
+	});
+
 	it("answers 404 for an account already deleted", async () => {
 		const account = await seedAccount(AccountAuthType.Password);
 		await respond(() =>

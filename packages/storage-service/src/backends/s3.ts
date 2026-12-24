@@ -674,6 +674,8 @@ export const createS3StorageService = (
 		exists,
 		delete: del,
 		storeExportArchiveStream,
+		retrieveExportArchiveStream: (accountConfigId, archiveId) =>
+			streamExisting(buildExportArchiveKey(accountConfigId, archiveId)),
 		deleteExportArchive,
 		getPresignedDownloadUrl,
 	};

@@ -87,6 +87,15 @@ export type OutboxSchedulingPartItem = z.infer<
 	typeof OutboxSchedulingPartSchema
 >;
 
+/** One mail of an account: what leads to its rows, and the folder it is in. */
+export interface AccountMail {
+	messageId: string;
+	/** Absent while a sync has stored the mail and not yet listed it. */
+	threadMessageId?: string;
+	accountId: string;
+	mailboxPath: string;
+}
+
 /**
  * The scheduling part an outbox message is created with. Its `outboxMessageId`
  * and `accountConfigId` are the message's own.
@@ -699,8 +708,8 @@ export type PlacementTransitionInput = {
 	originalMailboxId?: string | null;
 	originalUid?: number | null;
 	/**
-	 * Lists the message there again, in the same batch: a hand-back that stopped
-	 * between the row and its listing would leave mail that no list shows.
+	 * Lists the message there, in the same batch: a call that stopped between the
+	 * row and its listing would leave mail that no list shows, or the wrong one.
 	 */
 	listedAt?: { mailboxId: string; uid: number };
 } & Pick<

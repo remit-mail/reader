@@ -1651,16 +1651,6 @@ export class DrizzleThreadMessageRepository
 		);
 	}
 
-	async listAllByAccount(
-		accountConfigId: string,
-	): Promise<ThreadMessageItem[]> {
-		const rows = await this.db
-			.select()
-			.from(threadMessageTable)
-			.where(eq(threadMessageTable.accountConfigId, accountConfigId));
-		return rows.map(toItem);
-	}
-
 	async deleteAllByAccount(accountConfigId: string): Promise<number> {
 		const result = await this.db
 			.delete(threadMessageTable)

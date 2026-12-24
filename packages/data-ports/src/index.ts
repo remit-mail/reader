@@ -181,6 +181,7 @@ export type {
 	AccountDescription,
 	AccountExportRequestItem,
 	AccountItem,
+	AccountMail,
 	AccountSchedulerPage,
 	AccountSettingItem,
 	AccountSettingValue,

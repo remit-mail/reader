@@ -9,8 +9,8 @@ import { processAccountFanout } from "./account-fanout.js";
 const buildServices = (): CascadeServices =>
 	({
 		accountConfigService: { get: async () => [{ userId: "user-1" }] },
-		accountService: { describe: async () => ({ mailbox: [] }) },
-		threadMessageService: { listAllByAccount: async () => [] },
+		accountService: { get: async () => [{ accountId: "acc-1" }] },
+		messageService: { listByAccounts: async () => ({ items: [] }) },
 	}) as unknown as CascadeServices;
 
 const signOut = async () => {};
