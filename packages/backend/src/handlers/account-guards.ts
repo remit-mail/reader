@@ -121,8 +121,9 @@ export interface ServerUpdate {
 
 /**
  * The server settings an update saves. Another server needs its password in the
- * same update, and so does an account that no longer has a login of its own for
- * sending. An account that waits for its password needs both when it has one.
+ * same update, and so does another login for sending, or none any more, when an
+ * SMTP password is saved. An account that waits for its password needs both when
+ * it has a login of its own for sending.
  */
 export const resolveServerUpdate = (
 	account: AccountItem,
@@ -157,12 +158,14 @@ export const resolveServerUpdate = (
 	}
 	const hasSmtpServer = next.smtpHost.trim() !== "";
 	const hasOwnLogin = hasSmtpServer && smtpLoginOf(next) !== next.username;
-	const losesOwnLogin =
-		smtpLoginOf(account) !== account.username &&
-		smtpLoginOf(next) === next.username;
-	const needsSmtpPassword =
+	const outdatesSmtpPassword =
 		changed.smtp ||
-		(losesOwnLogin && hasSmtpServer && !signInProvider) ||
+		(hasSmtpServer &&
+			!signInProvider &&
+			Boolean(account.smtpPasswordHash) &&
+			smtpLoginOf(account) !== smtpLoginOf(next));
+	const needsSmtpPassword =
+		outdatesSmtpPassword ||
 		(hasOwnLogin &&
 			Boolean(input.password) &&
 			!account.passwordHash &&
@@ -187,7 +190,7 @@ export const resolveServerUpdate = (
 			smtpTls: input.smtpTls,
 			smtpStartTls: input.smtpStartTls,
 		},
-		dropsSmtpPassword: (changed.smtp || losesOwnLogin) && !input.smtpPassword,
+		dropsSmtpPassword: outdatesSmtpPassword && !input.smtpPassword,
 	};
 };
 
