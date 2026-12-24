@@ -30,6 +30,7 @@ import {
 import { logger } from "@remit/logger";
 import {
 	type AccountProvider,
+	bringsNoMail,
 	createAccessTokenService,
 	orderServices,
 	type ProviderList,
@@ -309,11 +310,8 @@ const calendarOnlyAccount = async (
 		return (
 			provider &&
 			!account.deletedAt &&
-			!account.syncedServices.includes(AccountService.Mail) &&
-			hasAddress(account, provider, address) &&
-			!provider.signIn
-				.servicesGranted(account.grantedScopes)
-				.includes(AccountService.Mail)
+			bringsNoMail(provider, account) &&
+			hasAddress(account, provider, address)
 		);
 	});
 };
