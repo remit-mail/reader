@@ -12,6 +12,7 @@ import { expect, test } from "../src/fixtures.js";
 import { expectSameFolders } from "../src/folders.js";
 import {
 	appendMessages,
+	expungeServerMessage,
 	listServerSubjects,
 	moveServerMessage,
 	waitForServerMailbox,
@@ -114,6 +115,13 @@ test.describe("Moving and deleting while another mail program works", () => {
 		);
 		await serverHolds("Trash", [trashedElsewhere, trashedHere]);
 		await expect(page.getByText("1 of 2 deleted.")).toBeVisible();
+		await expectSameFolders(api, run);
+	});
+
+	test("mail that another program erased leaves Remit too", async () => {
+		const erased = `Erased elsewhere ${STAMP}`;
+		await receive(erased);
+		await expungeServerMessage(run.imapUser, "INBOX", erased);
 		await expectSameFolders(api, run);
 	});
 
