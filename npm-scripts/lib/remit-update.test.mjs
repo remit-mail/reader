@@ -1733,8 +1733,11 @@ describe("remit update — fails before the new release's migrate starts", () =>
 		const box = sandbox({ scenario: { probe: "ok" } });
 		const running = box.running();
 		// A directory in the way of a staged file is a rename that fails.
-		mkdirSync(join(box.deployment, "queues.json.incoming"));
+		const blocker = join(box.deployment, "queues.json.incoming");
+		mkdirSync(blocker);
 		box.run(["update"]);
+		// The run gave it the file's mode, which the cleanup cannot enter.
+		chmodSync(blocker, 0o755);
 		assert.equal(box.stateJson().run.outcome, "rolledBack");
 		assert.equal(box.dotenv("REMIT_TAG"), "v1.0.0");
 		assert.deepEqual(box.running(), running);
@@ -2244,7 +2247,7 @@ describe("the control seam", () => {
 			startedAt: "2026-07-20T08:00:00Z",
 			snapshot: join(box.state, "snapshots", "run-1"),
 			services: ALL_SERVICES,
-			migrateBefore: "cmigrate-old",
+			migrateBefore: "an-earlier-start",
 			phase: "stopping",
 		});
 		writeFileSync(
@@ -2470,7 +2473,7 @@ describe("recovery branches on the recorded phase", () => {
 			startedAt: "2026-07-20T08:00:00Z",
 			snapshot: join(box.state, "snapshots", "run-1"),
 			services: ALL_SERVICES,
-			migrateBefore: "cmigrate-old",
+			migrateBefore: "an-earlier-start",
 			phase,
 		});
 		mkdirSync(join(box.state, "snapshots", "run-1"), { recursive: true });
@@ -2557,7 +2560,7 @@ function interruptedAfterTheMigration(phase, scenario = {}) {
 		startedAt: "2026-07-20T08:00:00Z",
 		snapshot: dirname(snapshot),
 		services: ALL_SERVICES,
-		migrateBefore: "cmigrate-old",
+		migrateBefore: "an-earlier-start",
 		phase,
 	});
 	return box;
@@ -2565,11 +2568,14 @@ function interruptedAfterTheMigration(phase, scenario = {}) {
 
 const migrateCid = (box) => readFileSync(join(box.fake, "cid-migrate"), "utf8");
 
-// The gate reads the migrate container id from before the update, and after an
-// interruption the breadcrumb is the only place that survives. Nothing in the
-// deployment has moved since, so compose reuses the exited one-shot.
-describe("the gate honours the recorded migrate container (reader#494)", () => {
-	const box = interruptedAfterTheMigration("verifying");
+// The gate reads when migrate last started before the update, and after an
+// interruption the breadcrumb is the only place that survives. An `up` that
+// starts migrate no second time leaves only that reading to tell the update's
+// own run by.
+describe("the gate honours the recorded start of migrate (reader#494)", () => {
+	const box = interruptedAfterTheMigration("verifying", {
+		migrate_starts: "no",
+	});
 	const before = migrateCid(box);
 	const result = box.run(["update", "--recover"]);
 
@@ -3490,7 +3496,7 @@ describe("remit update --recover from a host shell", () => {
 				"startedAt=2026-07-20T08:00:00Z",
 				`snapshot=${join(b.updaterState, "snapshots", "run-1")}`,
 				`services=${ALL_SERVICES}`,
-				"migrateBefore=cmigrate-old",
+				"migrateBefore=an-earlier-start",
 				"phase=snapshotting",
 				"",
 			].join("\n"),
