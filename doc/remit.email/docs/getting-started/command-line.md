@@ -125,7 +125,18 @@ export REMIT_SERVER="mail.example.com"
 remit search invoice --json
 ```
 
-`--json` prints what the server sent, for another program to read. Keep the token secret: whoever has it can read your mail and send mail as you.
+`--json` prints what the server sent, for another program to read. A command that didn't do everything ends with an error, so a script can trust the exit code instead of reading the output. Is your mail server still reachable, for example?
+
+```bash
+remit accounts test-connection --account-id anna@example.com \
+  --username anna@example.com --imap-host imap.example.com --imap-port 993 \
+  --imap-tls=true --imap-start-tls=false ||
+  echo "Remit can't connect to the mail server"
+```
+
+Without a password it tests the settings that are saved for the account. When a connection fails, the command prints the reason and ends with an error. It does the same when sending was tested and doesn't work.
+
+Keep the token secret: whoever has it can read your mail and send mail as you.
 
 With `--text-body`, writing a mail makes a draft and sends nothing. Sending is a second command, with the `outboxMessageId` that the first one prints:
 

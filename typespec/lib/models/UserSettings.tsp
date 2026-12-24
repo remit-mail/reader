@@ -1,6 +1,9 @@
+import "@kattebak/typespec-rust-emitter";
 import "@typespec/http";
 
 import "../scalars/string.tsp";
+
+using Kattebak.Rust;
 
 namespace RemitImap;
 
@@ -210,6 +213,7 @@ model ClassificationTestPassed {
 
 @doc("The provider call gave no usable answer.")
 model ClassificationTestFailed {
+  @failsWhen("Failed")
   state: "Failed";
 
   @doc("How long the provider call took, in milliseconds.")

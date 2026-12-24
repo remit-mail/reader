@@ -458,6 +458,22 @@ it("sends a mail once, although the program is killed and the connection drops",
 	const account = await made.json();
 	assert.equal(made.status, 200, JSON.stringify(account));
 
+	// Nothing listens on the port for reading mail, and sending works.
+	const tested = await remit(
+		[
+			...["accounts", "test-connection", "--json", "--account-id"],
+			...[account.accountId, "--username", EMAIL],
+			...["--imap-host", "127.0.0.1", "--imap-port", "1"],
+			...["--imap-tls=false", "--imap-start-tls=false"],
+		],
+		{ env: { REMIT_TOKEN: scriptToken, REMIT_SERVER: origin } },
+	);
+	assert.equal(tested.code, 1, tested.stderr);
+	assert.match(tested.stderr, /imapSuccess is false/);
+	const { imapError, ...connections } = JSON.parse(tested.stdout);
+	assert.deepEqual(connections, { imapSuccess: false, smtpSuccess: true });
+	assert.ok(imapError);
+
 	const raw = Buffer.from(
 		"From: Lee <lee@example.com>\r\nTo: owner@remit.test\r\nSubject: Lunch\r\n\r\nOn Friday?\r\n",
 	);
