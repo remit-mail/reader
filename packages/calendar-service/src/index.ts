@@ -108,6 +108,7 @@ export {
 	type MergedEvent,
 	mergeEventParts,
 	withoutGuests,
+	withProviderFieldsOf,
 } from "./provider-event.js";
 export {
 	DEFAULT_CALENDAR_URL_SEGMENT,

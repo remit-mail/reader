@@ -1,4 +1,9 @@
-import { type EventPart, withoutGuests } from "@remit/calendar-service";
+import {
+	type CalendarResult,
+	type EventPart,
+	withoutGuests,
+	withProviderFieldsOf,
+} from "@remit/calendar-service";
 import type { CalendarChangeItem, CalendarWrite } from "@remit/data-ports";
 import { deriveCalendarWriteId } from "@remit/data-ports/id";
 import { CalendarChangeKind } from "@remit/domain-enums";
@@ -12,32 +17,49 @@ export const putChange = ({
 	...change
 }: CalendarChangeItem): CalendarWrite => ({ kind: "PutChange", change });
 
-/** A new event goes in without its guests, so a repeat of it can't mail anybody. */
-export const withoutGuestsOf = async (icalData: string): Promise<string> => {
-	const text = await withoutGuests(icalData);
-	if (!text.ok) {
-		throw new Error(`a stored change can't be read: ${text.error.code}`);
-	}
-	return text.value;
+const readable = (text: CalendarResult<string>): string => {
+	if (text.ok) return text.value;
+	throw new Error(`a stored change can't be read: ${text.error.code}`);
 };
 
-/**
- * What the write of this change said that landed on the part, also when somebody
- * changed the event since. Null when remit's last write there is of another
- * change. A change can have no attempt and still have landed: the database was
- * put back to an earlier moment then.
- */
-export const landedTextOf = async (
+/** A new event goes in without its guests, so a repeat of it can't mail anybody. */
+export const withoutGuestsOf = async (icalData: string): Promise<string> =>
+	readable(await withoutGuests(icalData));
+
+const landedTextOf = async (
 	{ attempt, changeId, icalData }: CalendarChangeItem,
-	{ writtenBy }: RemotePart,
+	writtenBy: string,
 ): Promise<string | null> => {
 	if (writtenBy === "") return null;
 	if (writtenBy === attempt?.writeId) return attempt.icalData;
-	if (icalData === "") return null;
-	for (const text of [icalData, await withoutGuestsOf(icalData)]) {
-		if (writtenBy === deriveCalendarWriteId(changeId, text)) return text;
-	}
-	return null;
+	const texts = [icalData, icalData && (await withoutGuestsOf(icalData))];
+	return (
+		texts.find((text) => writtenBy === deriveCalendarWriteId(changeId, text)) ??
+		null
+	);
+};
+
+/**
+ * The write of this change that landed on the part, also when somebody changed
+ * the event since or brought a deleted one back. Null when remit's last write
+ * there is another one. A change can have no attempt and still have landed: the
+ * database was put back to an earlier moment then.
+ */
+export const landedOn = async (
+	change: CalendarChangeItem,
+	{ writtenBy, icalData }: RemotePart,
+): Promise<{
+	/** Nothing of the change is left to send. */
+	isWhole: boolean;
+	/** What the rest of the change starts from. It holds the id of the write. */
+	baseIcalData: string;
+} | null> => {
+	const text = await landedTextOf(change, writtenBy);
+	if (text === null) return null;
+	return {
+		isWhole: text === change.icalData,
+		baseIcalData: text && readable(await withProviderFieldsOf(text, icalData)),
+	};
 };
 
 /**
@@ -63,8 +85,8 @@ export const besideWaiting = async (
 	const last = parts
 		.filter((part) => isIts(part) || part.at.recurrenceId === "")
 		.at(-1);
-	const landed = last && isIts(last) ? await landedTextOf(change, last) : null;
-	if (landed !== null && landed === icalData) return { parts, writes: [done] };
+	const landed = last && isIts(last) ? await landedOn(change, last) : null;
+	if (landed?.isWhole) return { parts, writes: [done] };
 	if (last?.state === "Cancelled") {
 		if (kind === CalendarChangeKind.Delete) return { parts, writes: [done] };
 		const theirs = { at: { ...last.at, recurrenceId }, icalData };
@@ -77,9 +99,10 @@ export const besideWaiting = async (
 				baseIcalData === "" ? [] : [putChange({ ...change, baseIcalData: "" })],
 		};
 	}
-	if (landed !== null && landed !== baseIcalData) {
+	if (landed && landed.baseIcalData !== baseIcalData) {
 		const { attempt: _, ...rest } = change;
-		return { parts, writes: [putChange({ ...rest, baseIcalData: landed })] };
+		const { baseIcalData } = landed;
+		return { parts, writes: [putChange({ ...rest, baseIcalData })] };
 	}
 	const isBack = last && isIts(last) && baseIcalData === "";
 	return {

@@ -152,6 +152,7 @@ export class MadeUpProvider {
 			findInvitation: () => {
 				throw new Error("a read looks for no invitation");
 			},
+			writtenByOf: () => "",
 			write: () => {
 				throw new Error("a read writes nothing at the provider");
 			},

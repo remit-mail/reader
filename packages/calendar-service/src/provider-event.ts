@@ -2,6 +2,7 @@ import type { RemotePart } from "@remit/mail-oauth-service";
 import ICAL from "ical.js";
 import { type CalendarResult, calendarFailure } from "./errors.js";
 import { overridesBySlot } from "./expand.js";
+import { PROVIDER_EVENT_PROPERTY } from "./feed.js";
 import {
 	type ParsedCalendar,
 	parseCalendar,
@@ -220,6 +221,25 @@ export const withoutGuests = async (
 	if (!event?.hasProperty("attendee")) return { ok: true, value: icalData };
 	event.removeAllProperties("attendee");
 	return { ok: true, value: serializeCalendar(read.value) };
+};
+
+/** The text with the provider's own fields of another version of the same part. */
+export const withProviderFieldsOf = async (
+	icalData: string,
+	from: string,
+): Promise<CalendarResult<string>> => {
+	const [to, source] = await Promise.all(
+		[icalData, from].map(readCalendarComponent),
+	);
+	if (!to.ok) return to;
+	if (!source.ok) return source;
+	const event = to.value.getFirstSubcomponent("vevent");
+	const fields = source.value
+		.getFirstSubcomponent("vevent")
+		?.getFirstPropertyValue(PROVIDER_EVENT_PROPERTY);
+	event?.removeAllProperties(PROVIDER_EVENT_PROPERTY);
+	if (fields) event?.addPropertyWithValue(PROVIDER_EVENT_PROPERTY, fields);
+	return { ok: true, value: serializeCalendar(to.value) };
 };
 
 /** The stored event without the changed and cancelled dates that aren't listed. */

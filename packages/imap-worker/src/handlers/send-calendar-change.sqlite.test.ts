@@ -418,7 +418,7 @@ describe("a change that reaches Google", () => {
 		await send();
 		await assertDone(id);
 
-		assert.deepEqual(await writes(), ["DELETE 204", "PATCH 200"]);
+		assert.deepEqual(await writes(), ["PATCH 200", "PATCH 200"]);
 		assert.equal((await atGoogle(id)).etag, etag);
 		const dates = [
 			"09-01T09:00 Planning",
@@ -561,7 +561,7 @@ describe("an answer that gets lost", () => {
 					await remove(id);
 					return id;
 				},
-				lost: { method: "DELETE" },
+				lost: { method: "PATCH" },
 				mailed: [`Cancellation ${GUEST}`],
 				writesInAll: 1,
 			},
@@ -574,7 +574,7 @@ describe("an answer that gets lost", () => {
 					await remove(id, {}, on(DAY_2));
 					return id;
 				},
-				lost: { method: "DELETE" },
+				lost: { method: "PATCH" },
 				mailed: [`Cancellation ${GUEST}`],
 				writesInAll: 1,
 			},
@@ -665,6 +665,21 @@ describe("an answer that gets lost", () => {
 		assert.deepEqual(await writes(), ["PATCH LoseAnswer", "PATCH 200"]);
 		const { summary, location } = await atGoogle(id);
 		assert.deepEqual([summary, location], ["Retro", "Room 4"]);
+		await assertDone(id);
+	});
+
+	it("doesn't repeat a save that the person's delete overtakes", async () => {
+		const id = await arrived({ attendees: [{ email: GUEST }] });
+		await google.changeEvent(HOME, id, { location: "Room 2" });
+		await update(id, { summary: "Retro" });
+		await google.failNext({ method: "PATCH", with: "LoseRequest" });
+		await assert.rejects(send(DELIVERIES));
+		await read();
+		await remove(id);
+		await send();
+
+		assert.deepEqual(await writes(), ["PATCH LoseRequest", "PATCH 200"]);
+		assert.deepEqual(await mails(), [`Cancellation ${GUEST}`]);
 		await assertDone(id);
 	});
 
@@ -1251,6 +1266,47 @@ describe("a database that was put back to an earlier moment", () => {
 		}
 		assert.equal((await mails()).length, 2);
 	});
+
+	it("asks when a later change reached Google, and the old value is back", async () => {
+		const id = await arrived({ attendees: [{ email: GUEST }] });
+		await update(id, { summary: "Retro" });
+		const restore = await putBack(id);
+		await send();
+		await update(id, { location: "Room 4" });
+		await send();
+		await google.changeEvent(HOME, id, { summary: "Planning" });
+		await restore();
+		await send();
+
+		await assertAsked(id, CalendarChangeState.Conflict, /can't tell/);
+		assert.equal((await mails()).length, 2);
+	});
+
+	for (const [name, event, query, date] of [
+		["an event", {}, {}, ""],
+		["one date", DAILY, on(DAY_2), "_20260902T090000Z"],
+	] as const) {
+		it(`doesn't delete ${name} again that somebody at Google brought back`, async () => {
+			const id = await arrived({ ...event, attendees: [{ email: GUEST }] });
+			const before = await shown();
+			const object = await inRemit(id);
+			assert.ok(object);
+			await remove(id, {}, query);
+			const change = await openChange(id);
+			await send();
+			await google.changeEvent(HOME, `${id}${date}`, { status: "confirmed" });
+			await commit(
+				await eventWrite(change, object.icalData),
+				putChange(change),
+			);
+			await send();
+
+			assert.equal((await atGoogle(`${id}${date}`)).status, "confirmed");
+			assert.deepEqual(await mails(), [`Cancellation ${GUEST}`]);
+			await assertDone(id);
+			assert.deepEqual(await shown(), before);
+		});
+	}
 
 	it("makes no second event, and invites nobody twice", async () => {
 		const id = await create(guests(GUEST));

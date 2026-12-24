@@ -7,7 +7,7 @@ import type {
 } from "@remit/mail-oauth-service";
 import { type CallGoogle, GoogleError, googleCaller } from "./call.js";
 import type { GoogleEvent, GoogleGuest, GoogleTime } from "./event.js";
-import { partOf, WRITE_ID } from "./part.js";
+import { partOf, WRITE_ID, writtenByOf } from "./part.js";
 import { fromICalendar } from "./translate.js";
 
 type Write<Kind extends RemoteWrite["kind"]> = Extract<
@@ -211,15 +211,17 @@ const save = async (
 	return { kind: "Written", part: partOf(saved, read.at) };
 };
 
+/** Not a DELETE: that takes no write id along. To Google "cancelled" is deleted. */
 const remove = async (
 	call: CallGoogle,
 	token: string,
-	{ read }: Write<"Delete">,
+	{ writeId, read }: Write<"Delete">,
 ): Promise<RemoteWriteResult> => {
 	await call(token, {
-		method: "DELETE",
+		method: "PATCH",
 		path: ["calendars", read.at.calendarId, "events", idOf(read.original)],
 		query: { sendUpdates: "all" },
+		body: { status: "cancelled", ...writtenBy(writeId) },
 		ifMatch: read.version,
 	});
 	return { kind: "Gone" };
@@ -298,7 +300,8 @@ const send = (
  */
 export const googleCalendarWriter = (
 	call = googleCaller(),
-): Pick<NonNullable<AccountProvider["calendar"]>, "write"> => ({
+): Pick<NonNullable<AccountProvider["calendar"]>, "write" | "writtenByOf"> => ({
+	writtenByOf: (icalData) => writtenByOf(fromICalendar(icalData)),
 	write: async (token, write) => {
 		if (write.kind !== "Create" && write.read.state === "Cancelled") {
 			return { kind: "Gone" };

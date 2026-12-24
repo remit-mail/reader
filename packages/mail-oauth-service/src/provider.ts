@@ -80,6 +80,8 @@ export interface AccountProvider {
 			icalUid: string,
 			recurrenceId: string,
 		): Promise<RemotePart | UnreadablePart | null>;
+		/** The `writtenBy` that a part had when the calendar store kept this text of it. */
+		writtenByOf(icalData: string): string;
 		/** No answer is not a result: the call throws, and the job reads before it does anything else. */
 		write(token: string, write: RemoteWrite): Promise<RemoteWriteResult>;
 	};
@@ -208,7 +210,8 @@ export type RemoteWrite =
 			icalData: string;
 			changed: EventField[];
 	  }
-	| { kind: "Delete"; read: RemotePart };
+	/** Leaves its id on the event too, so a delete that somebody undid still shows. */
+	| { kind: "Delete"; writeId: string; read: RemotePart };
 
 export type RemoteWriteResult =
 	| { kind: "Written"; part: RemotePart }

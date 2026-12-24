@@ -80,7 +80,7 @@ const signedIn = async () => {
 			icalData: toICalendar(event, PERSON).icalData,
 		});
 	const remove = (part: RemotePart) =>
-		write(token, { kind: "Delete", read: part });
+		write(token, { kind: "Delete", writeId: "delete", read: part });
 	const mails = async () =>
 		(await google.messages()).map(({ kind, to }) => `${kind} ${to}`);
 	const writes = async () =>
@@ -519,12 +519,37 @@ describe("a delete", () => {
 		const { google, add, read, remove, mails } = await signedIn();
 		const id = await add({ ...LUNCH, attendees: [{ email: GUEST }] });
 		const seen = await read(id);
-		await google.failNext({ method: "DELETE", with: "LoseAnswer" });
+		await google.failNext({ method: "PATCH", with: "LoseAnswer" });
 
 		await assert.rejects(remove(seen));
 		assert.deepEqual(await remove(seen), { kind: "Stale" });
 		assert.equal((await read(id)).state, "Cancelled");
 		assert.deepEqual(await mails(), [`Cancellation ${GUEST}`]);
+	});
+
+	it("still shows on an event that somebody brought back", async () => {
+		const { google, add, read, remove } = await signedIn();
+		const id = await add(LUNCH);
+		assert.deepEqual(await remove(await read(id)), { kind: "Gone" });
+		await google.changeEvent(HOME, id, { status: "confirmed" });
+
+		const { state, writtenBy, icalData } = await read(id);
+		assert.equal(state, "Present");
+		assert.equal(writtenBy, "delete");
+		assert.equal(googleCalendarWriter().writtenByOf(icalData), "delete");
+	});
+
+	it("takes somebody else's event out of the person's own calendar", async () => {
+		const { add, read, remove, mails } = await signedIn();
+		const id = await add({
+			...LUNCH,
+			organizer: { email: GUEST },
+			attendees: [{ email: GUEST }, { email: PERSON }],
+		});
+
+		assert.deepEqual(await remove(await read(id)), { kind: "Gone" });
+		assert.equal((await read(id)).state, "Cancelled");
+		assert.deepEqual(await mails(), [`Answer ${GUEST}`]);
 	});
 
 	it("leaves an event that changed in the meantime", async () => {
@@ -548,7 +573,7 @@ describe("a delete", () => {
 		const seen = await read(id, { calendarId: calendar });
 
 		await google.failNext({
-			method: "DELETE",
+			method: "PATCH",
 			with: { status: 410, reason: "deleted" },
 		});
 		assert.deepEqual(await remove(seen), { kind: "Gone" });

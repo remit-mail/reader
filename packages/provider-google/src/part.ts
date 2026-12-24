@@ -5,6 +5,9 @@ import { toICalendar } from "./translate.js";
 /** The private property of an event that holds the id of remit's last write. */
 export const WRITE_ID = "remitWriteId";
 
+export const writtenByOf = ({ extendedProperties }: GoogleEvent): string =>
+	extendedProperties?.private?.[WRITE_ID] ?? "";
+
 /** Google's event as the part at this address. */
 export const partOf = (event: GoogleEvent, at: PartAddress): RemotePart => {
 	// Of a cancelled event Google promises only its ids, and nothing is written to it.
@@ -19,7 +22,7 @@ export const partOf = (event: GoogleEvent, at: PartAddress): RemotePart => {
 				at.recurrenceId === "" && event.recurringEventId !== undefined,
 		}),
 		version: event.etag ?? "",
-		writtenBy: event.extendedProperties?.private?.[WRITE_ID] ?? "",
+		writtenBy: writtenByOf(event),
 		original: event,
 	};
 };

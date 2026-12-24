@@ -30,7 +30,7 @@ import type {
 } from "@remit/mail-oauth-service";
 import {
 	besideWaiting,
-	landedTextOf,
+	landedOn,
 	putChange,
 	withoutGuestsOf,
 } from "./calendar-change.js";
@@ -232,7 +232,9 @@ interface Decision {
  * nothing.
  *
  * An attempt comes first. It landed when its id is on the part, or when it is a
- * delete and the part is gone. While the part still has the version that the
+ * delete and the part is gone. An id that remit doesn't know is a later write of
+ * its own, from before the database was put back. The person is asked then,
+ * because this change can have landed before that one. While the part still has the version that the
  * attempt replaces, the same attempt goes out again: the provider takes one copy
  * at most. With another version nobody can tell, and the person is asked. Only
  * when the one copy that left was refused is it sure that nothing landed.
@@ -241,15 +243,16 @@ interface Decision {
  * when one field changed on both sides.
  */
 const decide = async (
-	{ change: open, calendar, signIn: { name } }: OpenChange,
+	{ change: open, calendar, signIn }: OpenChange,
 	part: RemotePart | null,
 	answer: Answer | null,
 ): Promise<Decision> => {
 	const { timezone } = calendar;
+	const { name } = signIn;
 	const isGone = part?.state !== "Present";
-	const landed = part ? await landedTextOf(open, part) : null;
+	const landed = part && (await landedOn(open, part));
 	const { attempt, ...rest } = open;
-	const change = landed === null ? rest : { ...rest, baseIcalData: landed };
+	const change = landed ? { ...rest, baseIcalData: landed.baseIcalData } : rest;
 	const { kind, icalData, baseIcalData, recurrenceId } = change;
 
 	const settle = (): Decision => ({ change, step: { kind: "Settle" } });
@@ -273,8 +276,9 @@ const decide = async (
 		};
 	};
 
-	let isUnknown = false;
-	if (attempt && landed === null) {
+	if (landed?.isWhole) return settle();
+	let unknown = "";
+	if (attempt && !landed) {
 		const isAnswered =
 			answer !== null && copyOf(answer.attempt) === copyOf(attempt);
 		const said = isAnswered ? answer.result : null;
@@ -287,18 +291,28 @@ const decide = async (
 				attempt.version === ""
 					? part === null
 					: !isGone && part.version === attempt.version;
-			if (isUntouched) {
+			// Of a save and the delete after it the provider takes one, so only the delete goes.
+			const isOvertaken =
+				kind === CalendarChangeKind.Delete &&
+				attempt.version !== "" &&
+				attempt.icalData !== "";
+			if (isUntouched && !isOvertaken) {
 				const again = { ...attempt, sentAgain: true };
 				return { change, step: { kind: "Send", attempt: again } };
 			}
-			isUnknown = !isGone;
+			if (!isUntouched) {
+				unknown = `${name}'s answer got lost, so Remit can't tell if your change arrived.`;
+			}
 		}
 	}
-	const lost = `${name}'s answer got lost, so Remit can't tell if your change arrived.`;
+	const known = baseIcalData && signIn.calendar.writtenByOf(baseIcalData);
+	if (part && !landed && part.writtenBy !== "" && part.writtenBy !== known) {
+		unknown ||= `Remit can't tell if your change already arrived at ${name}.`;
+	}
 
 	if (kind === CalendarChangeKind.Delete) {
 		if (isGone) return settle();
-		if (isUnknown) return ask(lost);
+		if (unknown) return ask(unknown);
 		const changed = await changedAtProvider(
 			{ before: baseIcalData, theirs: part.icalData },
 			timezone,
@@ -314,7 +328,7 @@ const decide = async (
 		return isNew ? send("") : ask("You had changed it here.");
 	}
 	if (baseIcalData === "") {
-		return ask(isUnknown ? lost : `This event is already at ${name}.`);
+		return ask(unknown || `This event is already at ${name}.`);
 	}
 	const compared = await compareEventVersions(
 		{ before: baseIcalData, mine: icalData, theirs: part.icalData },
@@ -323,7 +337,7 @@ const decide = async (
 	if (!compared.ok) return ask(`Remit can't read this event at ${name}.`);
 	const waiting = compared.value.filter(({ outcome }) => outcome !== "Landed");
 	if (waiting.length === 0) return settle();
-	if (isUnknown) return ask(lost);
+	if (unknown) return ask(unknown);
 	return waiting.some(({ outcome }) => outcome === "Conflict")
 		? ask(`This event also changed at ${name}.`)
 		: send(part.version);
@@ -344,7 +358,7 @@ const writeOf = async (
 		if (kind !== CalendarChangeKind.Delete) {
 			throw new Error("only the person's own delete takes an event away");
 		}
-		return { kind: "Delete", read };
+		return { kind: "Delete", writeId, read };
 	}
 	const compared = await compareEventVersions(
 		{ before: baseIcalData, mine: icalData, theirs: read.icalData },
