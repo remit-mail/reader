@@ -8,6 +8,7 @@ import {
 
 const CALLBACK = "/accounts/oauth/microsoft/callback";
 const ANY_CALLBACK = "/accounts/oauth/{provider}/callback";
+const REPORTS = "/calendar-notifications/{provider}";
 const NEIGHBOUR = "/accounts/oauth/microsoft/start";
 const FEED = "/feeds/calendar/{feedToken}.ics";
 
@@ -80,7 +81,7 @@ test("the callback of one listed provider is public, and no other's", () => {
 
 test("the reports of one listed provider come in without a login, and no other's", () => {
 	const config = renderConfig({
-		routes: buildRoutes(["/calendar-notifications/{provider}"]),
+		routes: buildRoutes([REPORTS]),
 		oidcPlugin: OIDC_PLUGIN,
 		backendHost: "backend",
 		backendPort: 5436,
@@ -166,6 +167,9 @@ test("an exemption the spec no longer declares fails the generator", () => {
 		() => assertPublicRoutesExist([ANY_CALLBACK, FEED]),
 		/microsoft\/callback/,
 	);
-	assert.throws(() => assertPublicRoutesExist(callbacks), /feeds/);
-	assertPublicRoutesExist([...callbacks, FEED]);
+	assert.throws(
+		() => assertPublicRoutesExist([...callbacks, REPORTS]),
+		/feeds/,
+	);
+	assertPublicRoutesExist([...callbacks, REPORTS, FEED]);
 });
