@@ -323,7 +323,10 @@ impl Tidy<'_> {
             {
                 let client = self.client.clone();
                 let message_id = Uuid(id.clone());
-                let ask = DescribeMessage { message_id };
+                let ask = DescribeMessage {
+                    message_id,
+                    body: Some(false),
+                };
                 asked.spawn(async move { (index, client.send(&ask).await) });
             }
             let Some(answer) = asked.join_next().await else {

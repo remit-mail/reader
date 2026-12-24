@@ -280,21 +280,16 @@ export const MessageOperations = {
 
 		// The body may land only now. The rest of the answer stays as it was read
 		// above, so only the text and the parts come from here.
-		const withBody = await withFetchedBody(
-			client,
-			accountConfigId,
-			accountId,
-			description,
-		);
+		const isBodyLeftOut = String(context.request.query?.body) === "false";
+		const withBody = isBodyLeftOut
+			? description
+			: await withFetchedBody(client, accountConfigId, accountId, description);
 		// Content delivery serves each part straight from storage, with no code in
 		// the request path. This read also stores the parts that sync deferred, so
 		// every contentUrl below resolves on first open.
-		const body = await describedText(
-			client,
-			accountConfigId,
-			accountId,
-			withBody,
-		);
+		const body = isBodyLeftOut
+			? undefined
+			: await describedText(client, accountConfigId, accountId, withBody);
 
 		const bodyParts = buildBodyPartResponses(withBody.bodyPart, {
 			contentDeliveryDomain: ctx.config.contentDeliveryDomain,

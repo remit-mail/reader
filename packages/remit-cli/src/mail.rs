@@ -331,6 +331,7 @@ impl Reader<'_> {
     async fn show(&self, message_id: Uuid, indent: &str) -> Result<bool, Failure> {
         let message = DescribeMessage {
             message_id: message_id.clone(),
+            body: None,
         };
         print(&head(&self.send(&message).await?))?;
         let answer = self.client.send(&GetMessageText { message_id }).await;
@@ -359,6 +360,7 @@ impl Reader<'_> {
     async fn save(&self, mail: Mail, matches: &ArgMatches) -> Result<(), Failure> {
         let message = DescribeMessage {
             message_id: Uuid(mail.message),
+            body: None,
         };
         let message = self.send(&message).await?;
         let all = files::attachments(&message.body_parts);
