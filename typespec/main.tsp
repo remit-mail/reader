@@ -1608,6 +1608,10 @@ namespace RemitApi {
     @extension("x-remit-scope", "account")
     @toolOpenWorld(true)
     @toolDescription("Change an email account and return its current configuration.")
+    @extension("x-remit-person-only", #{
+      outsideClassification: "Only a person can say whether mail may go to the classification service. They do that in the app, in the settings of the account.",
+      outsideClassificationBaseUrl: "Only a person can say whether mail may go to the classification service. They do that in the app, in the settings of the account.",
+    })
     @commandName("accounts update")
     @toolEffect(ToolEffect.Change)
     @patch(#{ implicitOptionality: true })

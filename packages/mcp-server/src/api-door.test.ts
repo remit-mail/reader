@@ -197,6 +197,21 @@ describe("the permissions of the token door", () => {
 		assert.equal((await call("POST", "/calendar-events", alone)).status, 200);
 	});
 
+	it("lets no program say that mail may go to the classification service", async () => {
+		const { call, served } = doorFor(MCP_SCOPES);
+		const answer = {
+			displayName: "Work",
+			outsideClassification: "Allowed",
+			outsideClassificationBaseUrl: "https://classify.example",
+		};
+		const refused = await call("PATCH", "/accounts/x", JSON.stringify(answer));
+		assert.equal(refused.status, 400);
+		assert.match((await bodyOf(refused)).message, /Only a person/);
+		assert.deepEqual(served, []);
+		const name = JSON.stringify({ displayName: "Work" });
+		assert.equal((await call("PATCH", "/accounts/x", name)).status, 200);
+	});
+
 	it("changes an event only from the version that was read", async () => {
 		const { call, served } = doorFor(MCP_SCOPES);
 		const refused = await call("PATCH", "/calendar-events/x", "{}", "");

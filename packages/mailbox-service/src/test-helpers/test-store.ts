@@ -22,6 +22,7 @@ import {
 } from "@remit/drizzle-service";
 import { openSqlite } from "@remit/drizzle-service/sqlite";
 import { applyShippedMigrations } from "@remit/drizzle-service/test-sqlite";
+import type { ProviderList } from "@remit/mail-oauth-service";
 import type { StorageService } from "@remit/storage-service";
 import { createFilesystemStorageService } from "@remit/storage-service/filesystem";
 import { MessageSyncService } from "../message-sync.js";
@@ -263,6 +264,7 @@ export const rescanServiceFor = (
 	storage: StorageService,
 	queue: RecordingQueue,
 	spam: SpamConfig = spamConfigFor(store),
+	providers: ProviderList = async () => [],
 ): RescanService =>
 	new RescanService({
 		message: store.message,
@@ -274,6 +276,8 @@ export const rescanServiceFor = (
 		storage,
 		spam,
 		classifier: {
+			account: store.account,
+			providers,
 			accountSetting: store.accountSetting,
 			accountConfig: store.accountConfig,
 			getClassificationDefault: async () => ({ state: "None" }),
