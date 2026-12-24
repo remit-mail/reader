@@ -1,24 +1,24 @@
 import { randomBytes } from "node:crypto";
 import type {
 	AccountService as AccountServiceName,
-	MicrosoftOAuthStartRequest,
+	OAuthStartRequest,
 } from "@remit/api-openapi-types";
 import type { AccountItem } from "@remit/data-ports";
 import { ensureAccountConfig } from "@remit/data-ports/account-config";
-import { BadRequestError } from "@remit/data-ports/errors";
 import {
-	AccountAuthType,
-	AccountService,
-	ConnectionState,
-} from "@remit/domain-enums";
+	signInFieldsFor,
+	signInProviderOf,
+} from "@remit/data-ports/account-sign-in";
+import { BadRequestError, NotFoundError } from "@remit/data-ports/errors";
+import { AccountService, ConnectionState } from "@remit/domain-enums";
 import { logger } from "@remit/logger";
 import {
 	type AccountProvider,
 	orderServices,
 	providerByKey,
 	redeemServices,
+	type SignInClient,
 } from "@remit/mail-oauth-service";
-import { signInProviderOf } from "@remit/mailbox-service";
 import { serializeEncryptedPayload } from "@remit/secrets-service";
 import type { APIGatewayProxyResult } from "aws-lambda";
 import type { Context } from "openapi-backend";
@@ -29,11 +29,19 @@ import {
 	signState,
 	verifyState,
 } from "../oauth-state.js";
-import { rawApiResponse } from "../response.js";
+import { type RawApiResponse, rawApiResponse } from "../response.js";
 import type { QueueName } from "../service/queues.js";
+import {
+	canFinish,
+	finishedCookie,
+	SIGN_IN_SECONDS,
+	startAgainPage,
+	startedCookie,
+} from "../sign-in-browser.js";
 import type {
 	HandlerContext,
 	MicrosoftOAuthOperationIds,
+	OAuthOperationIds,
 	OperationHandler,
 	PublicHandlerContext,
 	PublicOperationHandler,
@@ -41,7 +49,12 @@ import type {
 } from "../types.js";
 import { triggerAccountSyncSafe } from "./account.js";
 
-const MICROSOFT = "microsoft";
+/**
+ * The provider a request is about, from `/accounts/oauth/{provider}/…`.
+ * Microsoft's own operations have the same address, with the key written out.
+ */
+const providerKeyOf = (context: Context): string =>
+	context.request.path.split("/accounts/oauth/")[1].split("/")[0];
 
 /** The account that already signs in with this provider for this mailbox. */
 const findSignedInAccount = (
@@ -78,7 +91,7 @@ const scopeRefusalUrl = (
 
 // ─── Handlers ────────────────────────────────────────────────────────────────
 
-export const microsoftOAuthCallback: PublicOperationHandler<"sync"> = async (
+export const oauthCallback: PublicOperationHandler<"sync"> = async (
 	context: Context,
 	ctx: PublicHandlerContext<"sync">,
 ): Promise<APIGatewayProxyResult> => {
@@ -86,8 +99,8 @@ export const microsoftOAuthCallback: PublicOperationHandler<"sync"> = async (
 	const qs = context.request.query as Record<string, string | undefined>;
 
 	// Marked raw so the response formatter forwards the Location header
-	// instead of serializing this object as a JSON body. Microsoft's browser
-	// redirect lands here, so a dropped Location is a blank page.
+	// instead of serializing this object as a JSON body. The browser comes back
+	// from the provider here, so a dropped Location is a blank page.
 	const redirect = (url: string): APIGatewayProxyResult =>
 		rawApiResponse({
 			statusCode: 302,
@@ -95,7 +108,7 @@ export const microsoftOAuthCallback: PublicOperationHandler<"sync"> = async (
 			body: "",
 		});
 
-	// If Microsoft returned an error, pass it through to the frontend
+	// If the provider returned an error, pass it through to the frontend
 	if (qs.error) {
 		return redirect(oauthRefusalUrl(webOrigin, qs.error));
 	}
@@ -107,23 +120,25 @@ export const microsoftOAuthCallback: PublicOperationHandler<"sync"> = async (
 		return redirect(oauthRefusalUrl(webOrigin, "missing_params"));
 	}
 
-	const loaded = await providerByKey(ctx.config.providers, MICROSOFT)
+	const providerKey = providerKeyOf(context);
+	const loaded = await providerByKey(ctx.config.providers, providerKey)
 		.then(({ provider, client }) => {
 			if (client) return { provider, client };
-			throw new Error("This instance has no Microsoft client");
+			throw new Error(`This instance has no ${provider.name} client`);
 		})
 		.catch((err: unknown) => {
 			logger.error(
 				{
 					alert: "oauth_callback_failed",
 					reason: "config_error",
+					provider: providerKey,
 					errorName: (err as { name?: string })?.name,
 					errorCode:
 						(err as { Code?: string })?.Code ??
 						(err as { code?: string })?.code,
 					error: err,
 				},
-				"MS OAuth callback: failed to load OAuth config",
+				"OAuth callback: failed to load OAuth config",
 			);
 			return null;
 		});
@@ -141,10 +156,11 @@ export const microsoftOAuthCallback: PublicOperationHandler<"sync"> = async (
 				{
 					alert: "oauth_callback_failed",
 					reason: "invalid_state",
+					provider: providerKey,
 					errorName: (err as { name?: string })?.name,
 					error: err,
 				},
-				"MS OAuth callback: state verification failed",
+				"OAuth callback: state verification failed",
 			);
 			return null;
 		},
@@ -152,26 +168,43 @@ export const microsoftOAuthCallback: PublicOperationHandler<"sync"> = async (
 	if (statePayload === null)
 		return redirect(oauthRefusalUrl(webOrigin, "invalid_state"));
 
-	const { accountConfigId, services: asked, picked = asked } = statePayload;
+	if (!canFinish(client, statePayload, context.request.cookies)) {
+		logger.warn(
+			{ provider: providerKey, expiresAt: statePayload.expiresAt },
+			"OAuth callback: the sign-in has to start again in this browser",
+		);
+		return startAgainPage(webOrigin);
+	}
+	const finish = (url: string): APIGatewayProxyResult =>
+		rawApiResponse({
+			statusCode: 302,
+			headers: {
+				Location: url,
+				"Set-Cookie": finishedCookie(client, statePayload.nonce),
+			},
+			body: "",
+		});
+
+	const { accountConfigId, services: asked, picked } = statePayload;
 
 	const signedIn = await provider.signIn
 		.redeem(code, asked)
 		.catch((err: unknown) => {
 			logger.error(
-				{ accountConfigId, error: err },
-				"MS OAuth code exchange failed",
+				{ provider: providerKey, accountConfigId, error: err },
+				"OAuth code exchange failed",
 			);
 			return null;
 		});
 	if (signedIn === null)
-		return redirect(oauthRefusalUrl(webOrigin, "exchange_failed"));
+		return finish(oauthRefusalUrl(webOrigin, "exchange_failed"));
 
 	if (!signedIn.refreshToken) {
 		logger.error(
-			{ accountConfigId },
-			"MS OAuth token exchange returned no refresh_token",
+			{ provider: providerKey, accountConfigId },
+			"OAuth token exchange returned no refresh_token",
 		);
-		return redirect(oauthRefusalUrl(webOrigin, "exchange_failed"));
+		return finish(oauthRefusalUrl(webOrigin, "exchange_failed"));
 	}
 
 	const { email } = signedIn;
@@ -180,11 +213,12 @@ export const microsoftOAuthCallback: PublicOperationHandler<"sync"> = async (
 			{
 				alert: "oauth_callback_failed",
 				reason: "missing_email",
+				provider: providerKey,
 				accountConfigId,
 			},
-			"MS OAuth: could not extract email from token claims",
+			"OAuth: could not extract email from token claims",
 		);
-		return redirect(oauthRefusalUrl(webOrigin, "missing_email"));
+		return finish(oauthRefusalUrl(webOrigin, "missing_email"));
 	}
 
 	const { account, accountConfig, secrets } = ctx.client;
@@ -210,13 +244,13 @@ export const microsoftOAuthCallback: PublicOperationHandler<"sync"> = async (
 		services.filter((service) => !asked.includes(service)),
 	).catch((err: unknown) => {
 		logger.error(
-			{ accountConfigId, error: err },
-			"MS OAuth: redeeming what the account already syncs failed",
+			{ provider: providerKey, accountConfigId, error: err },
+			"OAuth: redeeming what the account already syncs failed",
 		);
 		return null;
 	});
 	if (!grant?.refreshToken)
-		return redirect(oauthRefusalUrl(webOrigin, "exchange_failed"));
+		return finish(oauthRefusalUrl(webOrigin, "exchange_failed"));
 
 	const { grantedScopes } = grant;
 	const grantedServices = provider.signIn.servicesGranted(grantedScopes);
@@ -228,13 +262,14 @@ export const microsoftOAuthCallback: PublicOperationHandler<"sync"> = async (
 			{
 				alert: "oauth_callback_failed",
 				reason: "scope_not_granted",
+				provider: providerKey,
 				accountConfigId,
 				missingServices,
 				grantedScopes,
 			},
-			"MS OAuth callback: granted scopes lack a requested service",
+			"OAuth callback: granted scopes lack a requested service",
 		);
-		return redirect(scopeRefusalUrl(webOrigin, email, missingServices));
+		return finish(scopeRefusalUrl(webOrigin, email, missingServices));
 	}
 
 	// Ensure the account config row exists for this user
@@ -280,15 +315,16 @@ export const microsoftOAuthCallback: PublicOperationHandler<"sync"> = async (
 		accountId = updated.accountId;
 		// biome-ignore lint/plugin/no-logger-info: OAuth reconnect is an audit-grade signal
 		logger.info(
-			{ accountConfigId, accountId },
-			"MS OAuth reconnect: refresh token updated",
+			{ provider: providerKey, accountConfigId, accountId },
+			"OAuth reconnect: refresh token updated",
 		);
 	} else {
 		const newAccount = await account.create({
 			accountConfigId,
 			email,
 			username: email,
-			authType: AccountAuthType.OauthMicrosoft,
+			...signInFieldsFor(provider.key),
+			providerAccountId: grant.providerAccountId,
 			syncedServices: services,
 			grantedScopes,
 			oauthRefreshTokenHash,
@@ -301,8 +337,8 @@ export const microsoftOAuthCallback: PublicOperationHandler<"sync"> = async (
 		accountId = newAccount.accountId;
 		// biome-ignore lint/plugin/no-logger-info: OAuth account creation is an audit-grade signal
 		logger.info(
-			{ accountConfigId, accountId },
-			"MS OAuth: new account created",
+			{ provider: providerKey, accountConfigId, accountId },
+			"OAuth: new account created",
 		);
 	}
 
@@ -310,7 +346,7 @@ export const microsoftOAuthCallback: PublicOperationHandler<"sync"> = async (
 		await triggerAccountSyncSafe(ctx.client, accountId);
 	}
 
-	return redirect(
+	return finish(
 		`${webOrigin}${ACCOUNT_SETTINGS_ROUTE}?connected=${encodeURIComponent(accountId)}`,
 	);
 };
@@ -321,83 +357,120 @@ export interface SignInNotConfigured {
 }
 
 /**
- * An instance with no Microsoft app answers the start of a sign-in with a
- * refusal the onboarding wizard can show, rather than the 500 the config load
- * would otherwise throw.
+ * An instance without a client answers the start of a Microsoft sign-in with a
+ * refusal the onboarding wizard can show. The app offers that one everywhere,
+ * and any other provider only where it has a client.
  */
-const signInNotConfigured = (): SignInNotConfigured => ({
+const signInNotConfigured = ({
+	name,
+}: AccountProvider): SignInNotConfigured => ({
 	statusCode: 501,
 	body: {
 		code: "not_configured",
-		message:
-			"Microsoft sign-in is not configured on this instance; connect the account with an app password instead.",
+		message: `${name} sign-in is not configured on this instance; connect the account with an app password instead.`,
 	},
 });
+
+const startSignIn = async (
+	context: Context,
+	ctx: HandlerContext,
+	provider: AccountProvider,
+	client: SignInClient,
+): Promise<RawApiResponse> => {
+	const accountConfigId = ctx.identity.accountConfigId;
+
+	const { email, services: picked = [AccountService.Mail] } = context.request
+		.requestBody as OAuthStartRequest;
+	const notOffered = picked.filter(
+		(service) => !client.services.includes(service),
+	);
+	if (notOffered.length > 0) {
+		const refusal = new BadRequestError(
+			`This instance does not offer ${notOffered.join(", ")} through ${provider.name}.`,
+		);
+		refusal.publicApiError = { code: "service_not_offered" };
+		throw refusal;
+	}
+
+	// A new sign-in turns nothing off, so it also asks for what the account
+	// already syncs.
+	const existing =
+		email &&
+		findSignedInAccount(
+			await ctx.client.account.listAllByAccountConfig(accountConfigId),
+			provider,
+			email,
+		);
+	const services = orderServices([
+		...picked,
+		...(existing ? existing.syncedServices : []),
+	]);
+
+	const nonce = randomBytes(16).toString("hex");
+	const statePayload: OAuthState = {
+		accountConfigId,
+		nonce,
+		expiresAt: Date.now() + SIGN_IN_SECONDS * 1000,
+		services,
+		picked,
+	};
+
+	const state = await signState(statePayload, client.clientSecret);
+
+	const authorizationUrl = provider.signIn.authorizationUrl({
+		state,
+		services,
+		email,
+	});
+
+	// biome-ignore lint/plugin/no-logger-info: OAuth initiation is an audit-grade signal
+	logger.info(
+		{ provider: provider.key, accountConfigId, services },
+		"OAuth start initiated",
+	);
+
+	return rawApiResponse({
+		statusCode: 200,
+		headers: {
+			"Content-Type": "application/json",
+			"Set-Cookie": startedCookie(client, nonce),
+		},
+		body: JSON.stringify({ authorizationUrl }),
+	});
+};
 
 export const MicrosoftOAuthOperations = {
 	MicrosoftOAuthOperations_microsoftOAuthStart: async (
 		context: Context,
 		ctx: HandlerContext,
-	): Promise<{ authorizationUrl: string } | SignInNotConfigured> => {
+	): Promise<RawApiResponse | SignInNotConfigured> => {
 		const { provider, client } = await providerByKey(
 			ctx.config.providers,
-			MICROSOFT,
+			providerKeyOf(context),
 		);
-		if (!client) return signInNotConfigured();
-		const accountConfigId = ctx.identity.accountConfigId;
-
-		const { email, services: picked = [AccountService.Mail] } = context.request
-			.requestBody as MicrosoftOAuthStartRequest;
-		const notOffered = picked.filter(
-			(service) => !client.services.includes(service),
-		);
-		if (notOffered.length > 0) {
-			const refusal = new BadRequestError(
-				`This instance does not offer ${notOffered.join(", ")} through ${provider.name}.`,
-			);
-			refusal.publicApiError = { code: "service_not_offered" };
-			throw refusal;
-		}
-
-		// A new sign-in turns nothing off, so it also asks for what the account
-		// already syncs.
-		const existing =
-			email &&
-			findSignedInAccount(
-				await ctx.client.account.listAllByAccountConfig(accountConfigId),
-				provider,
-				email,
-			);
-		const services = orderServices([
-			...picked,
-			...(existing ? existing.syncedServices : []),
-		]);
-
-		const nonce = randomBytes(16).toString("hex");
-		const statePayload: OAuthState = {
-			accountConfigId,
-			nonce,
-			services,
-			picked,
-		};
-
-		const state = await signState(statePayload, client.clientSecret);
-
-		const authorizationUrl = provider.signIn.authorizationUrl({
-			state,
-			services,
-			email,
-		});
-
-		// biome-ignore lint/plugin/no-logger-info: OAuth initiation is an audit-grade signal
-		logger.info(
-			{ accountConfigId, services },
-			"Microsoft OAuth start initiated",
-		);
-
-		return { authorizationUrl };
+		if (!client) return signInNotConfigured(provider);
+		return startSignIn(context, ctx, provider, client);
 	},
 } satisfies Record<
 	Exclude<MicrosoftOAuthOperationIds, PublicOperationIds>,
 	OperationHandler<MicrosoftOAuthOperationIds, QueueName>
+>;
+
+export const OAuthOperations = {
+	OAuthOperations_oauthStart: async (
+		context: Context,
+		ctx: HandlerContext,
+	): Promise<RawApiResponse> => {
+		const key = providerKeyOf(context);
+		const listed = (await ctx.config.providers()).find(
+			({ provider }) => provider.key === key,
+		);
+		if (!listed?.client) {
+			throw new NotFoundError(`Nobody can sign in with "${key}" here`);
+		}
+		return startSignIn(context, ctx, listed.provider, listed.client);
+	},
+} satisfies Record<
+	Exclude<OAuthOperationIds, PublicOperationIds>,
+	OperationHandler<OAuthOperationIds, QueueName>
 >;

@@ -62,9 +62,10 @@ model RequestValidationDetail {
   in `details.maxMegabytes`. The outbox answers `mail_sync_off` to a
   send from an account whose `syncedServices` leave out `Mail`, with the
   account in `details.accountId`, and `forward_original_missing` to a send of a
-  forward that has nothing of its original in it, with the id of the original in
+  forward that does not have its whole original in it, with the id of the original in
   `details.messageId`. An account update answers `account_password_required` to
-  another mail server without its password.
+  another mail server without its password, and to another login for sending, or
+  none any more, when that needs one.
   
   A connected calendar answers `read_only_calendar`, `scope_not_supported`,
   `connected_calendar` and `answer_in_connected_calendar`, and a sign-in
@@ -176,7 +177,7 @@ model MailboxNotSettled {
 @doc("""
   The same flat 409 body, for a message whose folder and uid do not name the same message.
   
-  `code: "message_placement_unsettled"` — the message is mid-move, so its row names the destination folder while its uid still belongs to the source; acting on that pair would hit whatever the destination holds at that uid. `details` carries `accountId`, `messageId` and `reason`, one of: `in_flight` (the move is still running, and the same request succeeds once it confirms) or `unverified` (the move gave up without confirming, so where the message sits is unknown until the folder is resynced).
+  `code: "message_placement_unsettled"` — the message is mid-move, so its row names the destination folder while its uid still belongs to the source; acting on that pair would hit whatever the destination holds at that uid. `details` carries `accountId`, `messageId` and `reason`, which is `in_flight`: the move is still running, and the same request succeeds once it confirms.
   """)
 model MessagePlacementConflict {
   @statusCode statusCode: 409;
@@ -184,9 +185,11 @@ model MessagePlacementConflict {
 }
 
 @doc("""
-  The same flat 409 body, with the two codes this endpoint can answer with. No draft was made.
+  The same flat 409 body, with the three codes this endpoint can answer with. No draft was made, except for `attachment_not_copied`.
   
   `code: "message_text_pending"` — the text of the message is not stored yet, so it cannot be quoted. `details` carries `messageId`, and the same request succeeds once the text has been fetched.
+  
+  `code: "attachment_not_copied"` — the storage stopped answering while a file of a forward was copied. The draft that was started has no original in it, so it is not the forward; the same request makes a new one. `details` carries `filename`.
   
   `code: "message_placement_unsettled"` — as `MessagePlacementConflict`, with `details` carrying `accountId`, `messageId` and `reason`.
   """)
@@ -218,3 +221,17 @@ model EmptyTrashConflict is FolderRoleConflict;
   `code: "message_placement_unsettled"` — as `MessagePlacementConflict`, with `details` carrying `accountId`, `messageId` and `reason`.
   """)
 model MessageTextConflict is MessagePlacementConflict;
+
+@doc("""
+  The same flat 409 body, with the codes of `MessageTextConflict` and one more.
+  
+  `code: "attachment_not_copied"` — the storage stopped answering while the file was copied. The draft is as it was, and the same request can succeed. `details` carries `filename`.
+  """)
+model CopyOutboxAttachmentConflict is MessagePlacementConflict;
+
+@doc("""
+  The same flat 409 body. `code` is `conflict` when the draft can't be changed now, and one more code tells a change of From apart.
+  
+  `code: "attachment_not_copied"` — the storage stopped answering while a file of the draft was copied for the new From. The draft is as it was, and the same request can succeed. `details` carries `filename`.
+  """)
+model UpdateOutboxMessageConflict is ConflictError;

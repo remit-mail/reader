@@ -94,3 +94,4 @@ localhost-dev-sqlite.local.env
 
 # The Rust command line
 packages/remit-cli/target/
+packages/remit-cli/dist/

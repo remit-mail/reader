@@ -14,7 +14,6 @@ export {
 	resolveConnectionCredentials,
 	type StoredCredentialFields,
 	shownConnection,
-	signInProviderOf,
 } from "./account-credentials.js";
 export {
 	hasChildren,
@@ -292,6 +291,7 @@ export {
 	type BodyReadMissInput,
 	type BodySyncCue,
 	type MaterializeLogger,
+	openStoredPart,
 	type PartFilter,
 	readStoredParts,
 	resolveBodyReadMiss,
@@ -332,6 +332,7 @@ export {
 export {
 	type CompleteOutboxAttachmentInput,
 	type CompleteOutboxAttachmentOutcome,
+	type CopyOutboxAttachmentInput,
 	type InlineOutboxAttachmentReservation,
 	type MintOutboxAttachmentInput,
 	type MintOutboxAttachmentOutcome,
@@ -475,4 +476,8 @@ export type {
 	MailConnectionErrorKind,
 	MailCredentials,
 } from "./types.js";
-export { ExpungeRefusedError, MailConnectionError } from "./types.js";
+export {
+	ExpungeRefusedError,
+	FlagRefusedError,
+	MailConnectionError,
+} from "./types.js";

@@ -12,8 +12,8 @@ import { asJson } from "./tool-result.js";
 /**
  * The tools that are their operation in the contract and nothing more. Their
  * name, texts, input and hints come from `typespec/`; every other tool is
- * written by hand in this package. So is one whose operation has a
- * `x-remit-token-required`: these tools call the API past the check of it.
+ * written by hand in this package. So is one whose operation needs a
+ * `confirmation`: these tools call the API past the check of the token door.
  */
 const CONTRACT_TOOLS: readonly ToolName<"RemitImap.RemitApi">[] = [
 	"list_labels",
@@ -77,15 +77,32 @@ const CONTRACT_TOOLS: readonly ToolName<"RemitImap.RemitApi">[] = [
 	"reset_person_factors",
 ];
 
-/** The permissions the contract asks for; an operation with two needs both. */
-const scopesOf = ({ binding }: Tool): string[] => {
+const operationOf = ({ binding }: Tool): Record<string, unknown> => {
 	const path: Record<string, unknown> = {
 		...OpenAPISpec.paths?.[binding.path],
 	};
-	const operation: Record<string, unknown> = Object(
-		path[binding.method.toLowerCase()],
-	);
-	return String(operation["x-remit-scope"]).split(" ");
+	return Object(path[binding.method.toLowerCase()]);
+};
+
+/** The permissions the contract asks for; an operation with two needs both. */
+const scopesOf = (tool: Tool): string[] =>
+	String(operationOf(tool)["x-remit-scope"]).split(" ");
+
+/** A tool without the inputs that are an answer of the person, not of an assistant. */
+const withoutPersonOnly = (tool: Tool): Tool => {
+	const personOnly = Object(operationOf(tool)["x-remit-person-only"]);
+	const { properties } = tool.inputSchema;
+	return {
+		...tool,
+		inputSchema: {
+			...tool.inputSchema,
+			properties: Object.fromEntries(
+				Object.entries(properties).filter(
+					([name]) => !Object.hasOwn(personOnly, name),
+				),
+			),
+		},
+	};
 };
 
 /**
@@ -133,6 +150,7 @@ const requestOf = ({ binding }: Tool, given: Record<string, unknown>) => {
 
 const contractTools = catalogues["RemitImap.RemitApi"].tools
 	.filter(({ name }) => CONTRACT_TOOLS.includes(name))
+	.map(withoutPersonOnly)
 	.map((tool) => ({
 		tool,
 		scopes: scopesOf(tool),

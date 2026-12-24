@@ -2,6 +2,7 @@ import type { IMessageRepository } from "@remit/data-ports";
 import type { StorageService } from "@remit/storage-service";
 import type { BodySyncLogger } from "./body-sync.js";
 import { isMessageGoneFromOpenMailbox } from "./message-presence.js";
+import { isPlacementUnsettled, uidMailboxIdOf } from "./placement-settled.js";
 import type { IImapConnection } from "./types.js";
 
 /**
@@ -73,11 +74,16 @@ const markMessageBodySyncFailed = async (
 };
 
 /**
- * Resolve every SYNC_MESSAGE_BODY failure that has exhausted the body
- * queue's redelivery budget (see `BODY_SYNC_MAX_ATTEMPTS` in
- * `sync-message-body.ts`) into exactly one of the two terminal outcomes
- * issue #1270 / epic #1281 invariant 3 require. There is no third, softer
- * outcome — every failed id lands in one of the two result lists.
+ * Settle the rows that still have their UID in this folder after a
+ * SYNC_MESSAGE_BODY failure exhausted the body queue's redelivery budget (see
+ * `BODY_SYNC_MAX_ATTEMPTS` in `sync-message-body.ts`). Each ends in one of the
+ * two terminal outcomes issue #1270 / epic #1281 invariant 3 require.
+ *
+ * A move, an erase or a cursor rebuild can finish while the last fetch runs,
+ * and this folder then says nothing about where the row is now. Such a row is
+ * left as it is and lands in neither list. The same holds for a row whose own
+ * move or delete still waits after its mail left this folder: that mutation
+ * settles it.
  *
  * 1. EXPECTED — the message no longer exists on IMAP (expunged, or a
  *    UIDVALIDITY change moved it, #1272), confirmed by
@@ -114,25 +120,38 @@ export const resolveExhaustedBodySyncFailures = async (
 	const reconciledMessageIds: string[] = [];
 	const brokenMessageIds: string[] = [];
 
-	if (failedMessageIds.length === 0) {
+	const rows = await deps.messageService.get(failedMessageIds);
+	const stillHere = rows.filter(
+		(row) => row.uid > 0 && uidMailboxIdOf(row) === mailboxId,
+	);
+	if (stillHere.length === 0) {
 		return { reconciledMessageIds, brokenMessageIds };
 	}
 
+	// Selected again, and after the rows were read: an open session can keep the
+	// numbers of before a UIDVALIDITY change, and a row that a rebuild already
+	// renumbered would look gone in it.
 	const connection = await getConnection();
-	await connection.openBox(mailboxPath);
+	await connection.openBox(mailboxPath, true, true);
 
-	for (const messageId of failedMessageIds) {
-		const message = await deps.messageService.get(messageId);
+	for (const message of stillHere) {
+		const { messageId } = message;
 
 		if (await isMessageGoneFromOpenMailbox(connection, message.uid)) {
-			const reconciled = await deps.messageService.deleteIfPlacement(
-				messageId,
-				{
+			const removed =
+				!isPlacementUnsettled(message) &&
+				(await deps.messageService.deleteIfPlacement(messageId, {
 					status: message.status,
 					mailboxId: message.mailboxId,
 					uid: message.uid,
-				},
-			);
+				}));
+			if (!removed) {
+				deps.log.info(
+					{ accountId, mailboxId, messageId, uid: message.uid },
+					"Message left this folder, but its row changed or waits for its own move or delete; nothing removed",
+				);
+				continue;
+			}
 			deps.log.info(
 				{
 					metric: "body_sync_stale_row_reconciled",
@@ -141,7 +160,6 @@ export const resolveExhaustedBodySyncFailures = async (
 					mailboxId,
 					messageId,
 					uid: message.uid,
-					reconciled,
 				},
 				"Message no longer exists on IMAP after retry exhaustion; stale row reconciled",
 			);

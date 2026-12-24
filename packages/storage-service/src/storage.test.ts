@@ -1,8 +1,9 @@
 import assert from "node:assert";
 import { createHash, randomBytes } from "node:crypto";
-import { rm, writeFile } from "node:fs/promises";
+import { mkdir, readdir, rm, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { Readable } from "node:stream";
 import { buffer } from "node:stream/consumers";
 import { describe, test } from "node:test";
 import { ContentEncoding, StorageType } from "@remit/domain-enums";
@@ -593,6 +594,59 @@ describe("createFilesystemStorageService", () => {
 		assert.strictEqual(item.sizeBytes, content.length);
 	});
 
+	test("storeOutboxAttachment never shows half a file while it is stored again", async () => {
+		const storage = createFilesystemStorageService(testBasePath);
+		const ids = ["cfg1", "acc123", "draft-again", "att1"] as const;
+		const store = () =>
+			storage.storeOutboxAttachment({
+				accountConfigId: ids[0],
+				accountId: ids[1],
+				outboxMessageId: ids[2],
+				outboxAttachmentId: ids[3],
+				content: Buffer.alloc(8 * 1024 * 1024, 0x61),
+			});
+		await store();
+
+		let storing = true;
+		const again = store().finally(() => {
+			storing = false;
+		});
+		const seen = new Set<string>();
+		while (storing) {
+			const listed = await storage.listOutboxAttachments(
+				ids[0],
+				ids[1],
+				ids[2],
+			);
+			for (const { outboxAttachmentId, sizeBytes } of listed) {
+				seen.add(`${outboxAttachmentId} ${sizeBytes}`);
+			}
+		}
+		await again;
+
+		assert.deepStrictEqual([...seen], [`att1 ${8 * 1024 * 1024}`]);
+	});
+
+	test("a write removes what an earlier process left half written, and no write that is going on", async () => {
+		const root = join(testBasePath, "after-a-stop");
+		const partials = join(root, ".partial");
+		await mkdir(partials, { recursive: true });
+		await writeFile(join(partials, "old"), "half");
+		await writeFile(join(partials, "going-on"), "half");
+		const longAgo = new Date(Date.now() - 2 * 60 * 60 * 1000);
+		await utimes(join(partials, "old"), longAgo, longAgo);
+
+		await createFilesystemStorageService(root).storeBodyPart({
+			accountConfigId: "cfg1",
+			accountId: "acc123",
+			messageId: "msg1",
+			partPath: "1",
+			content: Buffer.from("whole"),
+		});
+
+		assert.deepStrictEqual(await readdir(partials), ["going-on"]);
+	});
+
 	test("listOutboxAttachments returns only the named draft, and every object in it", async () => {
 		const storage = createFilesystemStorageService(testBasePath);
 		for (const id of ["a", "b", "c"]) {
@@ -683,4 +737,57 @@ describe("createFilesystemStorageService", () => {
 	test("cleanup test directory", async () => {
 		await rm(testBasePath, { recursive: true, force: true });
 	});
+});
+
+describe("a mail stored piece by piece", () => {
+	const ids = { accountConfigId: "cfg", accountId: "acc", messageId: "msg" };
+	const mail = randomBytes(300_000);
+
+	function* pieces(until = mail.length): Generator<Buffer> {
+		for (let at = 0; at < until; at += 65_536) {
+			yield mail.subarray(at, Math.min(at + 65_536, until));
+		}
+		if (until < mail.length) throw new Error("the rest did not come");
+	}
+
+	for (const [name, open] of Object.entries({
+		"file system": createFilesystemStorageService,
+		mock: () => createMockStorageService(),
+	})) {
+		test(`the ${name} store gives back what came, as it does for a whole one`, async (t) => {
+			const root = join(tmpdir(), `mail-${randomBytes(8).toString("hex")}`);
+			t.after(() => rm(root, { recursive: true, force: true }));
+			const storage = open(root);
+			const whole = await storage.storeMessageBody({ ...ids, content: mail });
+
+			const ref = await storage.storeMessageBody({
+				...ids,
+				content: Readable.from(pieces()),
+			});
+
+			assert.deepEqual(ref, { ...whole, sizeBytes: ref.sizeBytes });
+			const read = await buffer(await storage.retrieveStream(ref.uri));
+			assert.ok(read.equals(mail));
+		});
+
+		test(`the ${name} store keeps nothing of a mail that breaks off, and the next try ends right`, async (t) => {
+			const root = join(tmpdir(), `mail-${randomBytes(8).toString("hex")}`);
+			t.after(() => rm(root, { recursive: true, force: true }));
+			const storage = open(root);
+			const store = (content: Readable) =>
+				storage.storeMessageBody({ ...ids, content });
+			const { uri } = await store(Readable.from(pieces()));
+			await storage.delete(uri);
+
+			await assert.rejects(store(Readable.from(pieces(200_000))), {
+				message: "the rest did not come",
+			});
+			await assert.rejects(storage.retrieveStream(uri), isStorageNotFoundError);
+
+			await store(Readable.from(pieces()));
+			assert.ok((await storage.retrieve(uri)).equals(mail));
+			await assert.rejects(store(Readable.from(pieces(200_000))));
+			assert.ok((await storage.retrieve(uri)).equals(mail));
+		});
+	}
 });

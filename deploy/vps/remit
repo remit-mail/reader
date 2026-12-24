@@ -1857,6 +1857,7 @@ settle_refused_request() {
 # so leaving it alone is right in both directions.
 
 # Every helper `docker run` goes through here, so none can outlive its phase.
+# One that mounts a host path adds label=disable, as the compose file does.
 # timeout is the parent, not a flag inside the container, because the failure it
 # guards against is the container never returning at all — an entrypoint that
 # ignores its command, or a daemon that stops answering. Its exit status is the
@@ -1993,7 +1994,7 @@ volume_run() {
 	if [ -n "$SNAPSHOT_LIB_MOUNT" ]; then
 		set -- "$@" -v "$SNAPSHOT_LIB_MOUNT:/snapshot-db.sh:ro"
 	fi
-	capped_run "$HELPER_RUN_TIMEOUT" docker run --rm "$@" --entrypoint sh "$HELPER_IMAGE" -c "$_vr_script"
+	capped_run "$HELPER_RUN_TIMEOUT" docker run --rm --security-opt label=disable "$@" --entrypoint sh "$HELPER_IMAGE" -c "$_vr_script"
 }
 
 # VACUUM INTO against the live databases, before anything is stopped. sqlite3 is
@@ -2254,7 +2255,7 @@ validate_queue_settings() {
 	_vqs_image=$(docker compose --project-directory "$REMIT_DIR" \
 		-f "$2/$(host_asset_local docker-compose.sqlite.yml)" \
 		--env-file "$REMIT_DIR/.env" config --images queue | grep '/queue-sidecar:') || return 1
-	capped_run "$HELPER_RUN_TIMEOUT" docker run --rm --user root \
+	capped_run "$HELPER_RUN_TIMEOUT" docker run --rm --security-opt label=disable --user root \
 		-v "$STATE_MOUNT:/state:ro" \
 		--entrypoint node "$_vqs_image" \
 		check-queues.mjs "/state/host-files/$1/incoming/queues.json"
@@ -2276,7 +2277,7 @@ validate_caddy_files() {
 	done
 	_vcf_mcp=$(get_var MCP_PUBLIC_ORIGIN)
 	[ -n "$_vcf_mcp" ] || _vcf_mcp=$MCP_UNSET_ORIGIN
-	capped_run "$HELPER_RUN_TIMEOUT" docker run --rm \
+	capped_run "$HELPER_RUN_TIMEOUT" docker run --rm --security-opt label=disable \
 		-v "$STATE_MOUNT:/state:ro" \
 		-e "PUBLIC_ORIGIN=$(get_var PUBLIC_ORIGIN)" \
 		-e "MCP_PUBLIC_ORIGIN=$_vcf_mcp" \
@@ -2712,7 +2713,7 @@ assert_bind_identity() {
 	# file in the operator's directory (reader#273). The directory's uid:gid, not
 	# its mode — the marker is transient and its own mode does not matter.
 	restore_owner_mode "$_id_marker" "$(stat -c '%u %g' "$REMIT_DIR" 2>/dev/null || stat -f '%u %g' "$REMIT_DIR" 2>/dev/null)"
-	_id_seen=$(capped_run "$HELPER_RUN_TIMEOUT" docker run --rm -v "$REMIT_DIR:$REMIT_DIR" --entrypoint sh "$HELPER_IMAGE" \
+	_id_seen=$(capped_run "$HELPER_RUN_TIMEOUT" docker run --rm --security-opt label=disable -v "$REMIT_DIR:$REMIT_DIR" --entrypoint sh "$HELPER_IMAGE" \
 		-c "cat '$REMIT_DIR/.remit-mount-identity' 2>/dev/null" 2>/dev/null || true)
 	rm -f "$_id_marker"
 	[ "$_id_seen" = "$_id_token" ]
@@ -2836,20 +2837,41 @@ updater_handoff_field() {
 # reads as STATE_DIR, so the marker lands where a later boot recover looks. The
 # helper mounts the docker socket because it drives compose, not a volume;
 # --entrypoint sh per reader#284; -d so it survives this container's replacement.
+# Only inside the updater: the helper image there carries a docker command, and
+# the one a shell falls back to does not.
 launch_updater_recreate() {
 	_ur_script="docker compose --project-directory '$REMIT_DIR' -f '$REMIT_DIR/$COMPOSE_FILE' --env-file '$REMIT_DIR/.env' up -d updater && : >/state/updater-handoff.done"
-	capped_run "$HELPER_RUN_TIMEOUT" docker run -d --rm \
+	UPDATER_RECREATE_ISSUED=1
+	capped_run "$HELPER_RUN_TIMEOUT" docker run -d --rm --security-opt label=disable \
 		-v "$DOCKER_SOCKET:/var/run/docker.sock" \
 		-v "$REMIT_DIR:$REMIT_DIR" \
 		-v "$STATE_MOUNT:/state" \
-		--entrypoint sh "$HELPER_IMAGE" -c "$_ur_script" >/dev/null 2>&1 || true
-	UPDATER_RECREATE_ISSUED=1
+		--entrypoint sh "$HELPER_IMAGE" -c "$_ur_script" >/dev/null
 }
 
-replace_updater() {
+# A shell is not the container being replaced, so it recreates the updater
+# itself. REMIT_UPDATE_STATE_DIR is what tells the two apart, as it does for
+# state_dir_is_record.
+recreate_updater() {
 	compose config --services 2>/dev/null | grep -qx updater || return 0
+	if [ -z "${REMIT_UPDATE_STATE_DIR:-}" ]; then
+		compose up -d updater
+		return
+	fi
 	updater_handoff_write
 	launch_updater_recreate
+}
+
+# Takes the outcome and sentence the run ended with. The verdict on the release
+# stands when only the updater stayed behind, so that is added to it.
+replace_updater() {
+	recreate_updater && return 0
+	_behind="The updater, which installs updates from the app, could not be replaced, so it may be on a different version from the rest. Run '$PROG restart' to replace it."
+	settle "$1" "$2 $_behind" "remit restart"
+	# install.sh runs this quiet and then removes the recorded outcome.
+	if [ "${REMIT_QUIET:-0}" = "1" ]; then
+		printf '%s\n' "$_behind" >&2
+	fi
 }
 
 # Run at boot, after recover_run. A handoff left from a previous boot means the
@@ -2878,7 +2900,7 @@ verify_updater_handoff() {
 		printf '%s: finishing an unconfirmed updater self-replace for %s (%s).\n' "$PROG" "$_hrun" "$_htag"
 	fi
 	if compose config --services 2>/dev/null | grep -qx updater; then
-		launch_updater_recreate
+		launch_updater_recreate || true
 	fi
 	rm -f "$STATE_DIR/updater-handoff" "$STATE_DIR/updater-handoff.done"
 	fsync_path "$STATE_DIR"
@@ -2888,7 +2910,8 @@ commit_run() {
 	phase committing "Starting the rest of the services." "remit logs"
 	start_held_back
 	recheck_availability
-	terminate succeeded "This instance is now running $RUN_TARGET.$QUEUE_SETTINGS_NOTE" "remit logs backend"
+	_verdict="This instance is now running $RUN_TARGET.$QUEUE_SETTINGS_NOTE"
+	terminate succeeded "$_verdict" "remit logs backend"
 	# Housekeeping, and last of the work: the verdict is durable before a single
 	# byte is deleted. This run's snapshot and the previous release's images are
 	# retained until the next successful update; every earlier run's snapshot
@@ -2896,7 +2919,7 @@ commit_run() {
 	# container this one starts, and replace_updater recreates the container this
 	# wrapper is running in.
 	prune_snapshots "$RUN_ID"
-	replace_updater
+	replace_updater succeeded "$_verdict"
 }
 
 roll_back() {
@@ -2931,10 +2954,9 @@ roll_back() {
 	if run_gate "$RUN_MIGRATE_BEFORE"; then
 		start_held_back
 		prune_snapshots "$RUN_ID"
-		terminate rolledBack \
-			"$_why. This instance was restored to $RUN_FROM and is serving again." \
-			"remit logs backend"
-		replace_updater
+		_verdict="$_why. This instance was restored to $RUN_FROM and is serving again."
+		terminate rolledBack "$_verdict" "remit logs backend"
+		replace_updater rolledBack "$_verdict"
 		return 0
 	fi
 	terminate rollbackFailed \
@@ -3469,16 +3491,37 @@ volume_purpose() {
 	esac
 }
 
-# Every volume the project declares, all profiles. An empty list would be a
-# confirmation prompt that understates what it is about to destroy, so it is a
-# failure rather than an empty section.
-purge_volume_list() {
-	_vols=$(compose_all config --volumes 2>/dev/null | grep -v '^[[:space:]]*$' || true)
-	[ -n "$_vols" ] ||
-		die "cannot read the volume list from $COMPOSE_FILE — refusing to ask you to confirm a purge without showing what it destroys"
-	printf '%s\n' "$_vols" | while IFS= read -r _v; do
-		printf '  %-21s %s\n' "$_v" "$(volume_purpose "$_v")"
+# Removes the listed volumes that `down -v` left, and prints what is still there
+# after that, one per line. Fails when docker can't say.
+#
+# Compose exits 0 for a volume it skips: one that a container still uses, and
+# since 5.7 also one without its own label. sqlite_data has no label when the
+# first install read it with `docker run` before Compose could create it.
+purge_leftovers() {
+	_project=$(compose_project)
+	_label=com.docker.compose.project
+	_present=$(docker volume ls -q) || return 1
+	for _v in $1; do
+		_name="${_project}_$_v"
+		printf '%s\n' "$_present" | grep -qxF "$_name" || continue
+		if _owner=$(docker volume inspect -f "{{index .Labels \"$_label\"}}" "$_name") &&
+			{ [ -z "$_owner" ] || [ "$_owner" = "$_project" ]; } &&
+			docker volume rm "$_name" >/dev/null; then
+			printf ' Volume %s Removed after all\n' "$_name" >&2
+			continue
+		fi
+		printf 'volume %s\n' "$_name"
 	done
+	docker ps -a --filter "label=$_label=$_project" --format 'container {{.Names}}' || return 1
+	docker network ls --filter "label=$_label=$_project" --format 'network {{.Name}}' || return 1
+}
+
+# An update run from a shell keeps its database copy in the install directory,
+# which a purge leaves alone.
+purge_snapshot_note() {
+	[ -n "$(ls -A "$STATE_DIR/snapshots" 2>/dev/null)" ] || return 0
+	printf '\nA copy of the database from before the last update stays in\n  %s\n' "$STATE_DIR/snapshots"
+	printf 'It holds your accounts too. Delete it yourself if you want it gone.\n'
 }
 
 # The one destructive command. --yes is the confirmation: the wrapper has to
@@ -3495,6 +3538,11 @@ cmd_purge() {
 		*) die "purge: unknown option '$1'" ;;
 		esac
 	done
+	# Every volume the project declares, all profiles. An empty list would
+	# understate what a purge destroys, so it is a failure.
+	_vols=$(compose_all config --volumes) || _vols=""
+	[ -n "$_vols" ] ||
+		die "purge: cannot read the volume list from $COMPOSE_FILE, so nothing was touched"
 	if [ "$_yes" != "1" ]; then
 		cat >&2 <<EOF
 purge would destroy this deployment's data. Nothing has been touched.
@@ -3502,7 +3550,9 @@ purge would destroy this deployment's data. Nothing has been touched.
 It removes every container and network, and these volumes:
 
 EOF
-		purge_volume_list >&2
+		for _v in $_vols; do
+			printf '  %-21s %s\n' "$_v" "$(volume_purpose "$_v")"
+		done >&2
 		cat >&2 <<EOF
 
 Your accounts and everything you have organised in the app are gone with
@@ -3520,18 +3570,30 @@ same project name loses its data here too.
 To stop serving without destroying anything, use 'remit down'.
 Run 'remit purge --yes' if this is what you want.
 EOF
+		purge_snapshot_note >&2
 		exit 1
 	fi
 	# All profiles: without it the optional containers survive the command whose
 	# whole contract is that nothing is left, dozzle keeps the docker socket
 	# under restart: unless-stopped, its volume keeps the per-account series, and
 	# the network cannot be removed because something is still on it.
-	compose_all down -v --remove-orphans
+	_down=0
+	compose_all down -v --remove-orphans || _down=$?
+	_left=$(purge_leftovers "$_vols") ||
+		die "purge: docker did not say what is left, so your data may still be there. Run '$PROG purge --yes' again."
+	[ -z "$_left" ] ||
+		die "purge: not everything is gone. Still there:
+$(printf '%s\n' "$_left" | sed 's/^/  /')
+The messages above say why. Remove any other container that uses these, then
+run '$PROG purge --yes' again."
+	[ "$_down" = "0" ] ||
+		die "purge: docker compose failed, see above. Run '$PROG purge --yes' again."
 	# Nothing survives this, so a record of what to bring back is a record of
 	# containers that no longer exist.
 	profile_hold_write ""
 	printf "\nremit is purged. %s/.env and the compose files are untouched;\n" "$REMIT_DIR"
 	printf "'remit restart' brings up an empty stack.\n"
+	purge_snapshot_note
 }
 
 # The policy of which dead-letter queues are safe to replay lives in the

@@ -1,5 +1,6 @@
 import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
 import {
+	answerOf,
 	isNotFoundError,
 	MessagePlacementUnsettledError,
 } from "@remit/data-ports/errors";
@@ -13,6 +14,9 @@ export const toolError = (message: string): CallToolResult => ({
 	isError: true,
 	content: [{ type: "text", text: message }],
 });
+
+export const answered = (error: unknown): CallToolResult =>
+	toolError(answerOf(error));
 
 const REFUSAL_FIX: Record<Refusal["kind"], string> = {
 	Invalid: "",

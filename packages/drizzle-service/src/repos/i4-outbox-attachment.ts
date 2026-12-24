@@ -126,7 +126,10 @@ export class OutboxAttachmentRepo implements IOutboxAttachmentRepository {
 			);
 	}
 
-	/** The quota summary and guarded insert run in one atomic batch. */
+	/**
+	 * The quota summary and guarded insert run in one atomic batch. An id that is
+	 * already on the draft stays as it is, and is the answer.
+	 */
 	async reserve(
 		input: CreateOutboxAttachmentInput,
 		cap: OutboxAttachmentCap,
@@ -139,7 +142,7 @@ export class OutboxAttachmentRepo implements IOutboxAttachmentRepository {
 			input.sizeBytes,
 			cap,
 		);
-		const [summaries, inserted] = await this.batch([
+		const [summaries, , , [row]] = await this.batch([
 			this.db.select(quota.summary).from(sql`(select 1)`),
 			this.db
 				.insert(outboxAttachmentTable)
@@ -171,10 +174,22 @@ export class OutboxAttachmentRepo implements IOutboxAttachmentRepository {
 						.from(sql`(select 1)`)
 						.where(quota.fits),
 				)
-				.returning(),
+				.onConflictDoNothing(),
 			this.messageChanged(input.accountConfigId, input.outboxAttachmentId),
+			this.db
+				.select()
+				.from(outboxAttachmentTable)
+				.where(
+					and(
+						eq(outboxAttachmentTable.accountConfigId, input.accountConfigId),
+						eq(outboxAttachmentTable.outboxMessageId, input.outboxMessageId),
+						eq(
+							outboxAttachmentTable.outboxAttachmentId,
+							input.outboxAttachmentId,
+						),
+					),
+				),
 		] as const);
-		const [row] = inserted;
 		if (row) return { outcome: "Reserved", item: rowToOutboxAttachment(row) };
 		const [summary] = summaries;
 		return {
@@ -349,6 +364,21 @@ export class OutboxAttachmentRepo implements IOutboxAttachmentRepository {
 			)
 			.returning();
 		return rows.map((row) => row.outboxAttachmentId);
+	}
+
+	async release(
+		accountConfigId: string,
+		outboxAttachmentId: string,
+	): Promise<void> {
+		await this.db
+			.delete(outboxAttachmentTable)
+			.where(
+				and(
+					eq(outboxAttachmentTable.accountConfigId, accountConfigId),
+					eq(outboxAttachmentTable.outboxAttachmentId, outboxAttachmentId),
+					eq(outboxAttachmentTable.state, "Pending"),
+				),
+			);
 	}
 
 	async deleteMany(

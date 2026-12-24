@@ -82,13 +82,15 @@ export interface IMailboxRepository {
 	deleteMany(accountId: string, mailboxIds: string[]): Promise<void>;
 	/**
 	 * Remove a folder along with the mail it holds (D8): the messages through
-	 * `deleteMessageSubtree`, so the nine per-message child tables go; then the
+	 * `deleteMessageSubtree`, so the eleven per-message child tables go; then the
 	 * mailbox's own child rows; then, last, the mailbox row itself.
 	 *
 	 * "Its own child rows" includes a `message_placement_move` marker naming this
 	 * folder as a move's *destination*, not only as its source. The folder it
 	 * points at is gone, so the move it records can never land, and leaving the
 	 * marker behind holds a message elsewhere in the account unsettled forever.
+	 * A `message_flag_push` marker goes only with its mail: one that names this
+	 * folder can belong to a mail that has moved out, and still owes its push.
 	 *
 	 * Ordered, batched and resumable rather than one transaction — the caller
 	 * keeps the row `deleting` until this returns, so a redelivery re-enters and

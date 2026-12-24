@@ -2,6 +2,7 @@
  * Types for the remit-mailbox-service
  */
 
+import type { Readable } from "node:stream";
 import type { ImapTransport } from "imapflow";
 
 export type { ImapTransport };
@@ -39,11 +40,30 @@ export class MailConnectionError extends Error {
 	}
 }
 
+/** How much of a mail is fetched at once. A larger mail is stored as its pieces come. */
+export const FETCHED_PIECE_BYTES = 2 * 1024 * 1024;
+
+/** The rest of a mail that is read in pieces did not come: it, or its folder, is not what it was. */
+export class MailCutOffError extends Error {
+	constructor(uid: number) {
+		super(`Message UID ${uid} changed on the server while it was fetched`);
+		this.name = "MailCutOffError";
+	}
+}
+
 /** The mail server would not erase mail it still holds. */
 export class ExpungeRefusedError extends Error {
 	constructor(mailboxPath: string) {
 		super(`IMAP EXPUNGE refused in ${mailboxPath}`);
 		this.name = "ExpungeRefusedError";
+	}
+}
+
+/** The server answered, and the message still has the read or star state from before. */
+export class FlagRefusedError extends Error {
+	constructor(mailboxPath: string, uid: number, flagName: string) {
+		super(`IMAP STORE of ${flagName} on UID ${uid} refused in ${mailboxPath}`);
+		this.name = "FlagRefusedError";
 	}
 }
 
@@ -305,6 +325,12 @@ export interface IImapConnection {
 	fetchEnvelopeSnapshots(uids: number[]): Promise<ImapEnvelopeSnapshot[]>;
 	fetchMessageBody(uid: number): Promise<Buffer | null>;
 	/**
+	 * `fetchMessageBody`, one piece of {@link FETCHED_PIECE_BYTES} at a time. The
+	 * stream fails with a {@link MailCutOffError} unless all of it is the one mail.
+	 * The connection fetches nothing else until the stream ends or is destroyed.
+	 */
+	openMessageBody(uid: number): Promise<Readable | null>;
+	/**
 	 * Fetch full message bodies for many UIDs in ONE pipelined ranged UID FETCH.
 	 * Yields `{ uid, source }` per message. Requires a mailbox to be open (one
 	 * SELECT for the whole batch).
@@ -313,20 +339,15 @@ export interface IImapConnection {
 		uids: number[],
 	): AsyncGenerator<{ uid: number; source: Buffer }>;
 	/**
-	 * Add flags to messages by UID.
-	 * Requires mailbox to be open.
+	 * Add or remove one flag of one message. Requires the mailbox to be open for
+	 * writing. Throws {@link FlagRefusedError} when the server still shows the
+	 * read or star state from before.
 	 */
-	addFlags(uids: number[], flags: string[]): Promise<void>;
-	/**
-	 * Remove flags from messages by UID.
-	 * Requires mailbox to be open.
-	 */
-	removeFlags(uids: number[], flags: string[]): Promise<void>;
-	/**
-	 * Replace all flags on messages by UID.
-	 * Requires mailbox to be open.
-	 */
-	setFlags(uids: number[], flags: string[]): Promise<void>;
+	changeFlag(
+		uid: number,
+		flagName: string,
+		operation: "add" | "remove",
+	): Promise<void>;
 	/**
 	 * Create a new mailbox.
 	 */

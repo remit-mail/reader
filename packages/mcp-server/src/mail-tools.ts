@@ -23,7 +23,7 @@ import {
 import { isNotFoundError } from "@remit/data-ports/errors";
 import { z } from "zod";
 import type { McpDeps } from "./deps.js";
-import { asJson, toolError } from "./tool-result.js";
+import { answered, asJson, toolError } from "./tool-result.js";
 
 export const MCP_ATTACHMENT_MAX_BYTES = 5 * 1024 * 1024;
 
@@ -63,7 +63,7 @@ const MAY_HAVE_ARRIVED =
 
 /** A sent message leaves the outbox once it is filed, so its id stops working. */
 const orGone = (error: unknown) => {
-	if (!isNotFoundError(error)) throw error;
+	if (!isNotFoundError(error)) return answered(error);
 	return toolError(
 		"No outgoing message has this id. It may have moved to another account under a new id: look for it in list_outbox_messages. Or it may have been sent and filed in the Sent folder, or deleted. Look in Sent before writing it again.",
 	);
@@ -142,22 +142,20 @@ export const registerMailTools = (
 				...UpdateOutboxMessageInputSchema.shape,
 				missingOriginalId:
 					UpdateOutboxMessageInputSchema.shape.missingOriginalId.describe(
-						"Pass null in the same call that puts the original of a forward in the draft. Left out, it stays as it was.",
+						"Pass null in the same call that puts the text of the original in a forward, once its files are in. Left out, it stays as it was.",
 					),
 			},
 			annotations: WRITE,
 		},
 		async ({ outboxMessageId, ...input }) =>
-			asJson(
-				await updateOutboxMessageFor(
-					deps.client,
-					deps.apiConfig,
-					accountConfigId,
-					outboxMessageId,
-					input,
-					"Refuse",
-				),
-			),
+			updateOutboxMessageFor(
+				deps.client,
+				deps.apiConfig,
+				accountConfigId,
+				outboxMessageId,
+				input,
+				"Refuse",
+			).then(asJson, answered),
 	);
 	server.registerTool(
 		"delete_outbox_message",
@@ -178,14 +176,14 @@ export const registerMailTools = (
 	server.registerTool(
 		"send_outbox_message",
 		{
-			description: `Queue a draft message for sending. Read status in the answer: it is usually queued, but it can already be one of the others. get_outbox_message later shows sent, blocked (SMTP is disabled or has no usable credential), failed (the send failed), unfiled (delivery is uncertain, or the message was delivered but could not be filed to Sent), or the message is gone once it is filed to Sent. blocked, failed and unfiled carry the reason in lastError. A forward that has a missingOriginalId holds nothing of the message with that id, so sending it is refused: make a new draft of that message with create_message_draft, or ask the user before you send it withoutOriginal. ${MAY_HAVE_ARRIVED}`,
+			description: `Queue a draft message for sending. Read status in the answer: it is usually queued, but it can already be one of the others. get_outbox_message later shows sent, blocked (SMTP is disabled or has no usable credential), failed (the send failed), unfiled (delivery is uncertain, or the message was delivered but could not be filed to Sent), or the message is gone once it is filed to Sent. blocked, failed and unfiled carry the reason in lastError. A forward that has a missingOriginalId does not hold the whole message with that id, so sending it is refused: make a new draft of that message with create_message_draft, or ask the user before you send it withoutOriginal. ${MAY_HAVE_ARRIVED}`,
 			inputSchema: {
 				outboxMessageId,
 				withoutOriginal: z
 					.boolean()
 					.optional()
 					.describe(
-						"Send a forward although nothing of its original is in it. Only when the user chose that.",
+						"Send a forward although its original is not in it, or not all of it. Only when the user chose that.",
 					),
 			},
 			annotations: { ...WRITE, openWorldHint: true },
@@ -291,7 +289,7 @@ export const registerMessageDraftTool = (
 		"create_message_draft",
 		{
 			description:
-				"Create a draft that answers a message or forwards it, with the recipients, subject, thread, signature and quoted original filled in. It is not sent: show it to the user, then use send_outbox_message. A forward leaves the attachments of the original behind and names them in attachmentsLeftBehind.",
+				"Create a draft that answers a message or forwards it, with the recipients, subject, thread, signature and quoted original filled in. It is not sent: show it to the user, then use send_outbox_message. A forward brings the files and pictures of the original. attachmentsLeftBehind says what could not come along and why: tell the user before you send it.",
 			inputSchema: {
 				messageId: z
 					.string()
@@ -306,24 +304,25 @@ export const registerMessageDraftTool = (
 				toAddresses: draftInput.toAddresses.describe(
 					"Needed for a forward. Added to the recipients of a reply.",
 				),
+				ccAddresses: draftInput.ccAddresses.describe(
+					"Who gets a copy, besides those of a ReplyAll.",
+				),
+				bccAddresses: draftInput.bccAddresses.describe(
+					"Who gets a copy that nobody else sees.",
+				),
 				accountId: draftInput.accountId.describe(
 					"The account to send from. Absent: the account that received the message.",
 				),
 			},
 			annotations: WRITE,
 		},
-		async ({ messageId, ...input }) => {
-			const { draft, attachmentsLeftBehind } = await createMessageDraftFor(
+		async ({ messageId, ...input }) =>
+			createMessageDraftFor(
 				deps.client,
 				deps.apiConfig,
 				accountConfigId,
 				messageId,
 				input,
-			);
-			return asJson({
-				...draft,
-				...(attachmentsLeftBehind.length > 0 && { attachmentsLeftBehind }),
-			});
-		},
+			).then(asJson, answered),
 	);
 };

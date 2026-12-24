@@ -13,12 +13,15 @@ export type { FolderRoleUnresolvedReason };
  */
 export interface PublicApiError {
 	code: string;
+	/** What the person reads, when the error's own message says less. */
+	message?: string;
 	details?: Record<string, string>;
 }
 
 export const isPublicApiError = (value: unknown): value is PublicApiError => {
 	if (typeof value !== "object" || value === null) return false;
 	if (!("code" in value) || typeof value.code !== "string") return false;
+	if ("message" in value && typeof value.message !== "string") return false;
 	if (!("details" in value) || value.details === undefined) return true;
 	if (typeof value.details !== "object" || value.details === null) return false;
 	return Object.values(value.details).every(
@@ -30,6 +33,27 @@ export class HTTPError extends Error {
 	public statusCode = 500;
 	publicApiError?: PublicApiError;
 }
+
+/**
+ * Gives an error about a file the answer that its person reads, with the file's
+ * name in it. Errors get logged, and there a file goes by its id: the error's
+ * own message has the id, and a logger does not print this answer.
+ */
+export const withFileAnswer = <E extends HTTPError>(
+	error: E,
+	answer: PublicApiError & { message: string },
+): E =>
+	Object.defineProperty(error, "publicApiError", {
+		value: answer,
+		enumerable: false,
+	});
+
+/** The sentence for the person whose request ended in this error. */
+export const answerOf = (error: unknown): string => {
+	if (!(error instanceof Error)) return String(error);
+	const answer = "publicApiError" in error ? error.publicApiError : undefined;
+	return (isPublicApiError(answer) && answer.message) || error.message;
+};
 
 export class BadRequestError extends HTTPError {
 	override name = "BadRequestError";
@@ -54,6 +78,12 @@ export class NotFoundError extends HTTPError {
 export class ConflictError extends HTTPError {
 	override name = "ConflictError";
 	public override statusCode = 409;
+}
+
+/** Somebody else changed the resource since the caller read it. */
+export class PreconditionFailedError extends HTTPError {
+	override name = "PreconditionFailedError";
+	public override statusCode = 412;
 }
 
 /**
@@ -81,8 +111,9 @@ export class FolderRoleUnresolvedError extends ConflictError {
 }
 
 /**
- * Another mail server was saved without the password for it. Its own code, so
- * that the app can ask for the password where the person is.
+ * Another mail server or another login for sending was saved, or the separate
+ * login removed, without the password for it. Its own code, so that the app can ask for the
+ * password where the person is.
  */
 export class AccountPasswordRequiredError extends BadRequestError {
 	override name = "AccountPasswordRequiredError";
@@ -160,6 +191,30 @@ export class MessageTextPendingError extends ConflictError {
 			code: "message_text_pending",
 			details: { messageId },
 		};
+	}
+}
+
+export interface AttachmentName {
+	outboxAttachmentId: string;
+	filename: string;
+}
+
+/**
+ * Storage stopped answering while a file was copied to a draft. Its own code,
+ * because the draft is as it was and the same request can succeed.
+ */
+export class AttachmentNotCopiedError extends ConflictError {
+	override name = "AttachmentNotCopiedError";
+
+	constructor({ outboxAttachmentId, filename }: AttachmentName) {
+		super(
+			`Attachment ${outboxAttachmentId} could not be copied, because the storage stopped answering.`,
+		);
+		withFileAnswer(this, {
+			code: "attachment_not_copied",
+			message: `"${filename}" could not be copied, because the storage stopped answering. Try again.`,
+			details: { filename },
+		});
 	}
 }
 
@@ -296,7 +351,7 @@ export class ForwardOriginalMissingError extends BadRequestError {
 
 	constructor(messageId: string) {
 		super(
-			"Nothing of the forwarded mail is in this draft, so it was not sent.",
+			"The forwarded mail is not completely in this draft, so it was not sent.",
 		);
 		this.publicApiError = {
 			code: "forward_original_missing",

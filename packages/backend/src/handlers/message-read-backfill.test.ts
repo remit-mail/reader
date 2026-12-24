@@ -104,3 +104,23 @@ describe("reading an unstored message when the folder lookup fails", () => {
 		});
 	}
 });
+
+describe("describing an unstored message without its body", () => {
+	it("answers, and asks the mail server for nothing", async () => {
+		const opened: string[] = [];
+		const caller = callerWith(clientWithFailingFolderLookup(opened));
+		const request = {
+			params: { messageId: MESSAGE_ID },
+			query: { body: false },
+		};
+
+		const answer = await describeMessage(
+			{ request } as unknown as Context,
+			caller,
+		);
+
+		assert.equal(answer.message.mailboxId, MAILBOX_ID);
+		assert.equal(answer.body, undefined);
+		assert.deepEqual(opened, []);
+	});
+});

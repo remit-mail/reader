@@ -1,4 +1,7 @@
-import { SpamLabelPlacementSchema } from "@remit/api-zod-schemas";
+import {
+	OutsideClassificationAnswerSchema,
+	SpamLabelPlacementSchema,
+} from "@remit/api-zod-schemas";
 import { AccountSettingName } from "@remit/domain-enums";
 import { z } from "zod";
 import {
@@ -53,6 +56,14 @@ export const CiphertextSettingSchema = z.object({
 		authTag: z.string(),
 		/** The address the secret was saved for. Rows from before this field lack it. */
 		baseUrl: z.string().optional(),
+	}),
+});
+export const OutsideClassificationSettingSchema = z.object({
+	kind: z.literal("Map"),
+	value: z.object({
+		answer: OutsideClassificationAnswerSchema,
+		/** The address of the service the answer is about. */
+		baseUrl: z.string(),
 	}),
 });
 export const DailyCountSettingSchema = z.object({
@@ -122,6 +133,8 @@ export const accountSettingRegistry = {
 	[AccountSettingName.ClassificationEnabled]: BooleanSettingSchema,
 	[AccountSettingName.ClassificationDailyLimit]: NumberSettingSchema,
 	[AccountSettingName.ClassificationUsage]: DailyCountSettingSchema,
+	[AccountSettingName.OutsideClassification]:
+		OutsideClassificationSettingSchema,
 	[AccountSettingName.SpamPlacementSpam]: SpamLabelPlacementSettingSchema,
 	[AccountSettingName.SpamPlacementPhishing]: SpamLabelPlacementSettingSchema,
 } as const satisfies Record<AccountSettingNameValue, z.ZodTypeAny>;

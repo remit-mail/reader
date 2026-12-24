@@ -14,6 +14,7 @@ import {
 	MessageSyncStatus,
 } from "@remit/domain-enums";
 import {
+	awaitsMoveBetween,
 	isPlacementUnsettled,
 	waitForPlacementToSettle,
 } from "./placement-settled.js";
@@ -85,12 +86,13 @@ const DEFAULT_MOVE_SETTLE_POLL_MS = 250;
  * repeated failure reaches the alarmed message-mgmt DLQ, never absorbed).
  *
  * Recovery is driven by the marker's explicit state engine (`pending ->
- * queued -> processing -> processed`, `MessagePlacementMoveState`), not by
- * comparing the message's current location against the requested
- * destination — that comparison alone cannot tell "already confirmed" apart
- * from "local move landed but the enqueue never did" (the defect this issue
- * originally fixes). A retry always re-fetches the marker and drives it
- * forward from whichever state it is actually in.
+ * queued -> processing -> processed`, `MessagePlacementMoveState`), and for a
+ * `pending` marker by the folder of the row too. The marker is stored before
+ * the row moves: a row still in the source folder has the whole move ahead of
+ * it, any other row only lacks the enqueue. Comparing the location against the
+ * requested destination alone cannot tell "already confirmed" apart from "local
+ * move landed but the enqueue never did". A retry always re-fetches the marker
+ * and drives it forward from whichever state it is actually in.
  */
 export class PlacementMoveService {
 	private messageService: IMessageRepository;
@@ -129,14 +131,18 @@ export class PlacementMoveService {
 		let message = await this.messageService.get(messageId);
 
 		// Recovery: a marker already exists for THIS message and destination —
-		// from an earlier (possibly partially-failed) call. The marker's STATE,
-		// not a comparison against the message's current location, decides what
-		// happens next (PR #1289 review finding 1 + design amendment: an
-		// explicit pending -> queued -> processing -> processed engine).
+		// from an earlier (possibly partially-failed) call. Its state decides what
+		// happens next. The marker is stored before the row moves, so a pending
+		// marker whose row is still in the source folder belongs to a call that
+		// broke in between: that move is made below, as a fresh one.
 		const existingMarker = await this.markerService.find(messageId);
 		if (
 			existingMarker &&
-			existingMarker.destinationMailboxId === destinationMailboxId
+			existingMarker.destinationMailboxId === destinationMailboxId &&
+			!(
+				existingMarker.state === "pending" &&
+				message.mailboxId === existingMarker.sourceMailboxId
+			)
 		) {
 			if (existingMarker.state === "pending") {
 				// Local move + marker already committed; only the enqueue is
@@ -168,7 +174,10 @@ export class PlacementMoveService {
 		// message to go, and a classification filing behind it has nothing left to
 		// file. Skipping is the answer, and it is a clean one — throwing would
 		// burn the ceiling and then drive an ordinary sequence toward the DLQ.
+		// A deleting row waits for no move, so a marker that a broken call left
+		// goes too: removing the row would not remove it.
 		if (message.status === MessageStatus.deleting) {
+			await this.markerService.delete(messageId);
 			this.log.info(
 				{ messageId, accountId, destinationMailboxId },
 				"Placement move not applied: this message is being deleted",
@@ -182,6 +191,7 @@ export class PlacementMoveService {
 				pollMs: this.moveSettlePollMs,
 			});
 			if (message.status === MessageStatus.deleting) {
+				await this.markerService.delete(messageId);
 				this.log.info(
 					{ messageId, accountId, destinationMailboxId },
 					"Placement move not applied: a delete claimed this message while the earlier move settled",
@@ -263,7 +273,8 @@ export class PlacementMoveService {
 		// The marker goes with the loss. It is the record that a move owes IMAP a
 		// push, and this move is not happening, so leaving it would send the
 		// reconciler after a placement nobody wrote and would inflate the folder
-		// counts it predicts.
+		// counts it predicts. Unless the row waits for a move between the same two
+		// folders: a message has one marker, and the winner's push may need it.
 		const filed = await this.messageService.transitionPlacement(
 			messageId,
 			{
@@ -281,6 +292,22 @@ export class PlacementMoveService {
 			},
 		);
 		if (!filed) {
+			const [current] = await this.messageService.get([messageId]);
+			if (
+				current &&
+				awaitsMoveBetween(current, sourceMailboxId, destinationMailboxId)
+			) {
+				// Another filing or the user's own move; the row does not say which.
+				// Only the push, not the state: the winner's push can be working on
+				// the marker or have dropped it already. A user's move does not know
+				// about the marker, so this push is what drops it then.
+				await this.enqueuePush({ accountId, accountConfigId, messageId });
+				this.log.info(
+					{ messageId, accountId, sourceMailboxId, destinationMailboxId },
+					"Another move between the same two folders claimed this message first; marker kept for the IMAP push",
+				);
+				return "filed";
+			}
 			await this.markerService.delete(messageId);
 			this.log.info(
 				{ messageId, accountId, sourceMailboxId, destinationMailboxId },

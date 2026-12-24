@@ -17,6 +17,6 @@ enum ConnectionState {
   @doc("OAuth token expired or revoked — user must re-authenticate via the OAuth connect flow")
   ReauthRequired: "reauth_required",
 
-  @doc("The account has no password yet, so it does not sync or send: a configuration file brought it in, or gave it another mail server. Saving the password ends this state. The OAuth counterpart is `reauth_required`.")
+  @doc("The account has no password yet, so it does not sync or send: a configuration file brought it in, or gave it another mail server or another login for sending. Saving the password ends this state. The OAuth counterpart is `reauth_required`.")
   CredentialsMissing: "credentials_missing",
 }

@@ -198,7 +198,7 @@ test("a configuration exports as a document the current schema accepts", async (
 
 	assert.equal(ReaderConfigDocumentSchema.safeParse(document).success, true);
 	assert.equal(document.kind, "reader.config");
-	assert.equal(document.schemaVersion, 4);
+	assert.equal(document.schemaVersion, 5);
 	assert.deepEqual(document.provenance, {
 		accountConfigId: ACCOUNT_CONFIG_ID,
 		instance: "reader.ischen.nl",
@@ -235,10 +235,15 @@ test("each account declares the credential it will need back", async () => {
 	const document = await exportFixture(fullFixture());
 	const [password, oauth] = document.accounts;
 
-	assert.deepEqual(password?.credentials, { required: "password" });
+	assert.deepEqual(password?.credentials, {
+		required: "password",
+		provider: "",
+		providerAccountId: "",
+	});
 	assert.deepEqual(oauth?.credentials, {
 		required: "oauth",
 		provider: "microsoft",
+		providerAccountId: "",
 	});
 });
 
@@ -571,17 +576,29 @@ test("a flag the format cannot carry is refused by address and by flag", async (
 	});
 });
 
-test("an account whose sign-in the format can't name is refused by address", async () => {
+test("a Microsoft account exports the same from both forms of its row", async () => {
 	const fixture = fullFixture();
-	const [account] = fixture.accounts;
-	assert.ok(account);
+	const before = await exportFixture(fixture);
+	fixture.accounts = fixture.accounts.map((account) =>
+		account.authType === AccountAuthType.OauthMicrosoft
+			? { ...account, authType: AccountAuthType.Oauth, provider: "microsoft" }
+			: account,
+	);
+
+	const { accounts } = await exportFixture(fixture);
+
+	assert.deepEqual(accounts, before.accounts);
+});
+
+test("an account the format refuses is named by its address", async () => {
+	const fixture = fullFixture();
 	fixture.accounts = [
-		{ ...account, email: "me@example.com", authType: AccountAuthType.Oauth },
+		{ ...passwordAccount(), email: "me@example.com", username: "" },
 	];
 
 	await assert.rejects(
 		exportFixture(fixture),
-		/accounts\[me@example\.com\]\.authType/,
+		/accounts\[me@example\.com\]\.username/,
 	);
 });
 

@@ -60,10 +60,10 @@ ships. See the README for the rest of the dev commands.
 
 ## The command line
 
-The Rust in `packages/remit-cli` signs in and out, finds and reads mail, and
-saves attachments. All its other commands come from the contract: `make` writes
-them to `build/rust-client`, and the crate compiles that as it is. You need
-[just](https://just.systems) and Rust.
+The Rust in `packages/remit-cli` signs in and out, finds, reads, writes, sends
+and tidies mail, and saves attachments and a copy of all mail. All its other
+commands come from the contract: `make` writes them to `build/rust-client`, and
+the crate compiles that as it is. You need [just](https://just.systems) and Rust.
 
 ```
 make
@@ -73,6 +73,12 @@ just build
 
 CI runs `just lint` and `just test`, and signs the program in at the real server
 with `npm run test:command-line -w @remit/mcp-server`.
+
+People install it from the GitHub release `cli`. A merge to `main` that changes the
+program or the contract builds it for Linux and macOS, installs it on clean machines, and
+then replaces the files of that release. A pull request does the same without the last
+step. `cli` stays a pre-release, because running servers look for their update in the
+latest release.
 
 ## Changing the UI
 

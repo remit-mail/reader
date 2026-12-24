@@ -31,10 +31,11 @@ while it runs. `--help` lists every flag; the ones that matter are `--tls-mode`,
 assets, writes `.env` and validates the compose file without pulling images or
 starting anything.
 
-The host checks run before anything changes: a container engine and the Compose
-v2 plugin (real Compose, not podman-compose, 2.30 or newer), amd64 (no arm64
-image is built), and the host ports that mode publishes, 80 and 443 or the
-loopback port under `--tls-mode tunnel`. `--origin` is normalized against
+The host checks run before anything changes: a container engine (Docker 25 or
+newer, or [Podman](#podman) 5.8.2 or newer) and the Compose v2 plugin (real
+Compose, not podman-compose, 2.30 or newer), amd64 (no arm64 image is built), and
+the host ports that mode publishes, 80 and 443 or the loopback port under
+`--tls-mode tunnel`. `--origin` is normalized against
 `--tls-mode`: an `http://` origin is upgraded to `https://` under the default
 `internal` mode, `--tls-mode off` requires an `http://` origin, and `--tls-mode
 tunnel` requires an `https://` one it will not guess at.
@@ -97,8 +98,11 @@ settings all come back with `remit restart`.
 
 `remit purge` removes the containers and every data volume, `sqlite_data`
 included, so accounts and everything organised in the app do not come back.
-Without `--yes` it only prints what would go. The install directory survives
-either way, `.env` and its `FAKE_KMS_DATAKEY` included.
+Without `--yes` it only prints what would go. If something can't be removed, it
+says what is still there and ends with an error. The install directory survives
+either way, `.env` and its `FAKE_KMS_DATAKEY` included. So does the database
+copy that `remit update` at a shell keeps in `.update/snapshots`; purge says so
+when there is one.
 
 Apply an `.env` edit with `remit restart`, not `docker compose restart`.
 Compose's `restart` reuses the existing containers with the environment they
@@ -433,6 +437,8 @@ in order:
 9. On a pass the held-back services start and the update is done. Held back is
    what was running when the run began, so a service you had stopped stays
    stopped; on a box where nothing was running it is the whole always-on stack.
+   The updater is replaced last, which also starts one you had stopped. If only
+   that fails, the update stands and its outcome says to run `remit restart`.
 10. On a failure the snapshot, the wrapper, the compose file, `queues.json`, the
     Caddy files and the previous tag are restored, the gate runs again, and the
     outcome is `rolledBack`, or `rollbackFailed`.
@@ -528,52 +534,64 @@ remit restart
 
 Then sign up again on `PUBLIC_ORIGIN` — set `SELF_SIGN_UP_ENABLED=true` in
 `.env` first if you closed it — import the file from Settings → Advanced, and
-give each account its password again, because the export carries no credential
-and no OAuth token. Mail re-syncs from IMAP.
+give each account its password again, or sign in again at its provider, because
+the export carries no credential and no OAuth token. Mail re-syncs from IMAP.
 
 Every thread URL bookmarked before the drop names an id nothing holds any more.
 
 ## Podman
 
-One path is supported: **rootful Podman driving real Compose v2 over Podman's
-Docker-compatible socket**, not podman-compose.
+One path is supported: **rootful Podman 5.8.2 or newer driving real Compose v2
+over Podman's Docker-compatible socket**, not podman-compose. `podman --version`
+says what you have. Below 5.8 the updater can't start the stack and some health
+checks never pass, and on 5.8.0 and 5.8.1 the containers stay down after a
+reboot. The 4.9.3 in Ubuntu 24.04 is too old; Docker is the simpler choice there.
+
+**Don't do this on a server that also runs Docker.** The link below replaces
+Docker's own socket, at every boot again, and every `docker` command then talks to
+Podman. Install reader on that Docker instead, and skip this section.
+
+Run this as root once, before the installer. It puts Podman's socket where Docker
+has its own, and brings the containers back after a reboot:
 
 ```bash
 systemctl enable --now podman.socket
-export DOCKER_HOST=unix:///run/podman/podman.sock
+systemctl enable podman-restart.service
+echo 'L+ /run/docker.sock - - - - /run/podman/podman.sock' >/etc/tmpfiles.d/remit-podman.conf
+systemd-tmpfiles --create /etc/tmpfiles.d/remit-podman.conf
 ```
 
-`docker compose` behaves as documented once it is talking to that socket, so the
-installer and every `remit` command above work unchanged.
+`docker compose` finds Podman there, so the installer and every `remit` command
+above work unchanged. The `updater` container, which installs updates from the
+app, and the `observability` profile's log viewer use the same path. On a server
+that already runs without them, run these lines before the next `remit update`,
+which makes the updater anew.
 
 **Never run `podman-compose` against this deployment.** It silently drops
 `depends_on: condition:` and ignores `profiles:`, so every app container is left
 in `Created` while the command exits `0`. The installer refuses to proceed if
 `docker compose` resolves to podman-compose.
 
-Two host settings need attention before the first start, both checked by the
-installer:
+**SELinux can stay on.** The containers that read files from the install directory
+or use Podman's socket run with `label=disable`, which lifts SELinux's separation
+for those containers only. On Fedora 44 with SELinux enforcing and Podman 5.8.11
+the installer finished, with the web app and the backend healthy. Updating,
+fetching mail, and the `backup` and `observability` profiles haven't been tried
+with SELinux.
 
-- **Short image names.** The `ghcr.io/remit-mail/reader/*` images are fully
-  qualified and unaffected; the upstream images (`caddy`, `alpine`, and
-  `amir20/dozzle` and `victoriametrics/victoria-metrics` behind the
-  `observability` profile) are pulled by short name. A fresh Podman install has
-  no unqualified-search-registries and refuses them
-  (`short-name "caddy:2-alpine" did not resolve to an alias`). Fix:
-  ```
-  echo 'unqualified-search-registries = ["docker.io"]' | sudo tee /etc/containers/registries.conf
-  ```
+**Short image names** need one more setting before the first start. The
+`ghcr.io/remit-mail/reader/*` images are fully qualified and unaffected; the
+upstream images (`caddy`, `alpine`, and `amir20/dozzle` and
+`victoriametrics/victoria-metrics` behind the `observability` profile) are pulled
+by short name. A fresh Podman install has no unqualified-search-registries and
+refuses them (`short-name "caddy:2-alpine" did not resolve to an alias`). Fix:
 
-- **The observability profile's log viewer needs the socket path.** dozzle reads
-  container logs from the host socket, and the compose default is Docker's
-  `/var/run/docker.sock`, which does not exist on a Podman host. Point it at
-  Podman's socket in `.env`:
-  ```
-  REMIT_DOZZLE_SOCKET=/run/podman/podman.sock
-  ```
-  `victoriametrics` needs nothing; it reads over the network, not the socket.
+```bash
+echo 'unqualified-search-registries = ["docker.io"]' >/etc/containers/registries.conf
+```
 
-Rootless Podman also runs the stack, with one more setting:
+Rootless Podman is outside the steps above: updating from the app and coming back
+after a reboot haven't been tried there. It also needs
 `net.ipv4.ip_unprivileged_port_start=80` (`sysctl -w`, or persist it in
 `/etc/sysctl.conf`). Compose publishes 80 and 443 in every `TLS_MODE`, and
 rootless Podman refuses to bind ports below that threshold by default.

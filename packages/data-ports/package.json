@@ -17,6 +17,10 @@
 			"types": "./src/account-config.ts",
 			"default": "./src/account-config.ts"
 		},
+		"./account-sign-in": {
+			"types": "./src/account-sign-in.ts",
+			"default": "./src/account-sign-in.ts"
+		},
 		"./errors": {
 			"types": "./src/errors.ts",
 			"default": "./src/errors.ts"

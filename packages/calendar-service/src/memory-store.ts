@@ -121,11 +121,6 @@ export class MemoryCalendarStore implements ICalendarStore {
 			if (this.collections.has(calendarId)) return null;
 			return this.collectionRepo.create(input);
 		},
-		listEnabledSubscriptions: async () =>
-			[...this.collections.values()].filter(
-				(collection) =>
-					collection.source === "Subscribed" && collection.subscriptionEnabled,
-			),
 		findByUrlSegment: async (accountConfigId: string, urlSegment: string) =>
 			this.collections.get(deriveCalendarId(accountConfigId, urlSegment)) ??
 			null,

@@ -82,6 +82,7 @@ const arriveInJunk = async (
 			junk: false,
 			move: true,
 			junkExit: { state: "Arrival", cleared },
+			spamCheckKeepsOutOf: async () => [],
 			now: 1,
 		},
 	);

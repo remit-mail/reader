@@ -47,6 +47,7 @@ const staleInboxRow = async (t: TestContext) => {
 				delete: async () => {},
 			},
 			[{ name: "Inline", thresholds: { state: "Unset" } }],
+			async () => [],
 		),
 		repositories: store,
 		storage: store.storage(),

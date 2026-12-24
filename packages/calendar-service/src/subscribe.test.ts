@@ -9,7 +9,6 @@ import { parseCalendar } from "./parse.js";
 import {
 	type CalendarFeedFetcher,
 	fetchCalendarFeed,
-	isSubscriptionDue,
 	readSubscriptionUrl,
 	refreshCalendarSubscription,
 	splitCalendarFeed,
@@ -900,17 +899,5 @@ describe("refreshCalendarSubscription on a feed it read before", () => {
 
 		assert.deepEqual(await refresh(GOOGLE_FEED), { ...SKIPPED, unchanged: 3 });
 		assert.deepEqual(await refresh(GOOGLE_FEED), SKIPPED);
-	});
-});
-
-describe("isSubscriptionDue", () => {
-	it("is due once the last fetch is an interval old, failed or not", async () => {
-		const { collection } = await subscribed();
-		const checked = { ...collection, subscriptionCheckedAt: 10_000 };
-
-		assert.equal(isSubscriptionDue(checked, 10_000 + 899, 900), false);
-		assert.equal(isSubscriptionDue(checked, 10_000 + 900, 900), true);
-		assert.equal(isSubscriptionDue(collection, 1, 900), false);
-		assert.equal(isSubscriptionDue(collection, 900, 900), true);
 	});
 });

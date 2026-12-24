@@ -11,6 +11,7 @@ import type {
 	SpamSettingsDeps,
 } from "@remit/data-ports";
 import { SpamJudgeName } from "@remit/domain-enums";
+import type { ProviderList } from "@remit/mail-oauth-service";
 import type { ParsedMail } from "mailparser";
 import type { ClassificationLabelDeps } from "../classification-labels.js";
 import type { FilterDecision } from "../filters/pipeline.js";
@@ -38,6 +39,7 @@ export {
 	classifierMayJunk,
 	type SpamPlacement,
 	spamClearsJunk,
+	spamKindOf,
 	spamPlacementOf,
 } from "./placement.js";
 export { parseRdapRegistration, RdapClient, type RdapFetch } from "./rdap.js";
@@ -47,12 +49,13 @@ const judgeFor = (
 	config: SpamJudgeConfig,
 	model: SpamModelAccess,
 	now: number,
+	raw: SpamArrival["raw"],
 ): SpamJudge => {
 	switch (config.name) {
 		case SpamJudgeName.Inline:
 			return new InlineJudge(config.thresholds);
 		case SpamJudgeName.Rspamd:
-			return new RspamdJudge(config.url);
+			return new RspamdJudge(config.url, raw);
 		case SpamJudgeName.Model:
 			return new ModelJudge(config.thresholds, model, now);
 		default:
@@ -65,11 +68,12 @@ export const spamServiceFor = (
 	pipeline: SpamPipeline,
 	model: SpamModelAccess,
 	now: number,
+	raw: SpamArrival["raw"],
 ): SpamService =>
 	new SpamPipelineService(
 		pipeline.map((config) => ({
 			name: config.name,
-			judge: judgeFor(config, model, now),
+			judge: judgeFor(config, model, now, raw),
 		})),
 	);
 
@@ -78,6 +82,8 @@ export interface SpamConfig extends SpamSettingsDeps {
 	domainRegistration: IDomainRegistrationRepository;
 	rdap: Pick<RdapClient, "lookup">;
 	accountService: Pick<IAccountRepository, "listAllByAccountConfig">;
+	/** Says in which folders of a mail server the check may not put mail. */
+	providers: ProviderList;
 	labelService: ClassificationLabelDeps;
 	messageLabelService: Pick<IMessageLabelRepository, "apply">;
 	logger: RdapLogger;
@@ -88,7 +94,8 @@ export interface SpamArrival {
 	fromEmail: string | null;
 	rcpt: string[];
 	parsed: ParsedMail;
-	raw: Buffer;
+	/** Loads the mail as it was sent, which only rspamd reads. */
+	raw: () => Promise<NonSharedBuffer>;
 	internalDate: number;
 	sender: SenderPlacement;
 	filterDecision: FilterDecision;
@@ -126,7 +133,6 @@ export const decideSpamVerdict = async (
 		: null;
 	const request = buildSpamRequest(
 		arrival.parsed,
-		arrival.raw,
 		arrival.authentication,
 		{
 			rcpt: arrival.rcpt,
@@ -147,7 +153,10 @@ export const decideSpamVerdict = async (
 		},
 		tldts,
 	);
-	return spamServiceFor(config.spamPipeline, arrival.model, Date.now()).check(
-		request,
-	);
+	return spamServiceFor(
+		config.spamPipeline,
+		arrival.model,
+		Date.now(),
+		arrival.raw,
+	).check(request);
 };

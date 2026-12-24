@@ -170,7 +170,7 @@ test("a credential smuggled into the requirement declaration is refused", () => 
 test("a declared credential requirement is what a valid document carries instead", () => {
 	const parsed = readConfigDocument(document());
 
-	assert.deepEqual(parsed.accounts[0]?.credentials, { required: "password" });
+	assert.equal(parsed.accounts[0]?.credentials.required, "password");
 	assert.equal(Object.hasOwn(parsed.accounts[0] as object, "password"), false);
 });
 

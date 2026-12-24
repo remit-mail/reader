@@ -448,6 +448,27 @@ that they covered the whole deployment. Update the compose plugin and re-run."
 	local err
 	err="$(docker info 2>&1)" || die "the container daemon is not reachable:
 $err"
+	check_engine_version
+}
+
+# Below Docker 25 and Podman 5.8 the Compose inside the updater refuses the stack,
+# because of healthcheck.start_interval, and on Podman some health checks never
+# pass. On Podman 5.8.0 and 5.8.1 the containers stay down after a reboot.
+# An engine answers with its own version, and Docker's went from 1.13 to 17, so
+# the two never overlap.
+check_engine_version() {
+	local ver major minor patch needs="Docker 25 or newer, or Podman 5.8.2 or newer"
+	ver="$(docker version --format '{{.Server.Version}}' 2>/dev/null || true)"
+	IFS=. read -r major minor patch _ <<<"${ver%%[!0-9.]*}"
+	if [ -z "$major" ]; then
+		warn "cannot read the version of this host's container engine. reader needs $needs."
+		return 0
+	fi
+	[ "$major" -lt 25 ] || return 0
+	if [ "$major" -lt 17 ] && [ "$((10#$major * 10000 + 10#${minor:-0} * 100 + 10#${patch:-0}))" -ge 50802 ]; then
+		return 0
+	fi
+	die "this host's container engine is $ver, which is too old; reader needs $needs. Update it and re-run."
 }
 
 check_arch() {
@@ -719,6 +740,12 @@ place_wrapper() {
 	[ "$DRY_RUN" = "1" ] && return 0
 	local bindir="${REMIT_BINDIR:-/usr/local/bin}"
 	if [ -w "$bindir" ]; then
+		# Until task 24 of reader#1760 the two can't share a name. A wrapper is a script.
+		if [ -f "$bindir/$WRAPPER_NAME" ] && [ "$(head -c 2 "$bindir/$WRAPPER_NAME")" != "#!" ]; then
+			warn "$bindir/$WRAPPER_NAME was the remit command line. From now on it manages this server.
+To install the command line again, under another name:
+  curl -fsSL https://github.com/$REPO/releases/download/cli/install.sh | sh -s -- $bindir/remit-mail"
+		fi
 		printf '#!/bin/sh\nexec "%s/remit" "$@"\n' "$DIR" >"$bindir/$WRAPPER_NAME"
 		chmod +x "$bindir/$WRAPPER_NAME"
 		WRAPPER_ON_PATH="$bindir/$WRAPPER_NAME"

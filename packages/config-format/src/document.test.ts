@@ -1,7 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
-	AccountAuthType,
 	CanonicalMailboxRole,
 	LabelColor,
 	MessageCategory,
@@ -17,11 +16,12 @@ import {
 	ReaderConfigDocumentSchema,
 } from "./document.js";
 import { readGoldenConfigDocument } from "./fixtures.js";
+import { readConfigDocument } from "./read.js";
 
 const goldenAccount = () =>
 	structuredClone(
-		(readGoldenConfigDocument() as { accounts: unknown[] }).accounts[0],
-	) as Record<string, unknown>;
+		readConfigDocument(readGoldenConfigDocument()).accounts[0],
+	) as unknown as Record<string, unknown>;
 
 test("the account schema is strict at every level it defines", () => {
 	for (const mutate of [
@@ -43,19 +43,36 @@ test("the account schema is strict at every level it defines", () => {
 });
 
 test("an account declares which credential it needs, and never more", () => {
-	const account = goldenAccount();
-	account.credentials = { required: "certificate" };
+	const accepts = (credentials: unknown) =>
+		AccountSchema.safeParse({ ...goldenAccount(), credentials }).success;
+	const person = { provider: "example", providerAccountId: "person-1" };
+	const nobody = { provider: "", providerAccountId: "" };
 
+	assert.equal(accepts({ required: "password", ...nobody }), true);
+	assert.equal(accepts({ required: "password", ...person }), true);
+	assert.equal(accepts({ required: "oauth", ...person }), true);
+	assert.equal(accepts({ required: "oauth", ...nobody }), false);
+	assert.equal(accepts({ required: "certificate", ...person }), false);
+	assert.equal(accepts({ required: "oauth", ...person, scopes: [] }), false);
+});
+
+test("only an account that signs in with a provider can go without a mail server", () => {
+	const account = goldenAccount();
+	account.imap = { ...(account.imap as object), host: "" };
 	assert.equal(AccountSchema.safeParse(account).success, false);
+
+	account.credentials = {
+		required: "oauth",
+		provider: "example",
+		providerAccountId: "",
+	};
+	assert.equal(AccountSchema.safeParse(account).success, true);
 });
 
 test("enum values come from the domain, so a stale spelling is rejected", () => {
 	const account = goldenAccount();
-	account.authType = "oauthGoogle";
+	account.syncedServices = ["Contacts"];
 	assert.equal(AccountSchema.safeParse(account).success, false);
-
-	account.authType = AccountAuthType.OauthMicrosoft;
-	assert.equal(AccountSchema.safeParse(account).success, true);
 
 	assert.equal(
 		LabelSchema.safeParse({ name: "x", color: "Chartreuse" }).success,

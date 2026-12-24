@@ -21,9 +21,12 @@ import type {
 	MailboxItem,
 	PendingConfigImportRefs,
 } from "@remit/data-ports";
+import {
+	linkedProviderOf,
+	signInProviderOf,
+} from "@remit/data-ports/account-sign-in";
 import { NotFoundError } from "@remit/data-ports/errors";
 import {
-	AccountAuthType,
 	ConfigImportRefKind,
 	FilterDisabledReason,
 	FilterState,
@@ -65,21 +68,13 @@ export class ConfigExportRefusedError extends Error {
 }
 
 /** Which credential the account needs before it can sync again. */
-const credentialsFor = (account: AccountItem): ConfigAccount["credentials"] =>
-	account.authType === AccountAuthType.OauthMicrosoft
-		? { required: "oauth", provider: "microsoft" }
-		: { required: "password" };
-
-/**
- * An account as the row holds it. The format has no name for every sign-in a
- * row can have, and its schema refuses the ones it can't name.
- */
-type AccountCandidate = Omit<ConfigAccount, "authType"> &
-	Pick<AccountItem, "authType">;
-
-type DocumentCandidate = Omit<ReaderConfigDocument, "accounts"> & {
-	accounts: AccountCandidate[];
-};
+const credentialsFor = (
+	account: AccountItem,
+): ConfigAccount["credentials"] => ({
+	required: signInProviderOf(account) === undefined ? "password" : "oauth",
+	provider: linkedProviderOf(account) ?? "",
+	providerAccountId: account.providerAccountId,
+});
 
 /**
  * A flag as the rows actually hold it. `setAt` arrived after the first flags
@@ -217,15 +212,15 @@ const toConfigAccount = (
 	pinned: readonly string[],
 	index: MailboxIndex,
 	byMailbox: ReadonlyMap<string, MailboxSettingsView>,
-): AccountCandidate => ({
+): ConfigAccount => ({
 	// Field by field, never a spread of the stored row: the credential fields
 	// are absent because nothing here names them, which is a guarantee that
 	// survives a new column arriving on the entity.
 	accountId: account.accountId,
 	email: account.email,
 	username: account.username,
-	authType: account.authType,
 	credentials: credentialsFor(account),
+	syncedServices: account.syncedServices,
 	isActive: account.isActive,
 	imap: {
 		host: account.imapHost,
@@ -405,7 +400,7 @@ const readAddresses = async (
  */
 const refusalLocation = (
 	path: readonly PropertyKey[],
-	document: DocumentCandidate,
+	document: ReaderConfigDocument,
 ): string => {
 	const [head, index, ...rest] = path;
 	if (typeof index !== "number") return formatPath(path);
@@ -478,7 +473,7 @@ export const readConfigForExport = async (
 	const awaitedFolders = awaitedFoldersOf(pendingRefs, liveAccounts);
 	const addresses = await readAddresses(repositories, accountConfigId);
 
-	const document: DocumentCandidate = {
+	const document: ReaderConfigDocument = {
 		kind: CONFIG_KIND,
 		schemaVersion: CURRENT_SCHEMA_VERSION,
 		generator: {

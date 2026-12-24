@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
 import { after, before, describe, test } from "node:test";
+import { setTimeout } from "node:timers/promises";
 import type { Db } from "../db.js";
+import { messageTable } from "../schema/message-data.js";
 import { createTestDb, randomId } from "../test-db.js";
 import { MessageFlagPushRepo } from "./i4-message-flag-push.js";
 
@@ -27,6 +29,24 @@ describe("MessageFlagPushRepo (relational counterpart to MessageFlagPushService)
 		operation: "add" as const,
 		...overrides,
 	});
+
+	const seedMail = async ({
+		messageId,
+		mailboxId,
+	}: ReturnType<typeof seedInput>) => {
+		await db.insert(messageTable).values({
+			messageId,
+			mailboxId,
+			uid: 1,
+			sequenceNumber: 1,
+			rfc822Size: 1,
+			internalDate: 0,
+			envelopeId: randomId(),
+			rootBodyPartId: randomId(),
+			createdAt: 0,
+			updatedAt: 0,
+		});
+	};
 
 	before(async () => {
 		({ db, close } = await createTestDb());
@@ -81,39 +101,52 @@ describe("MessageFlagPushRepo (relational counterpart to MessageFlagPushService)
 		);
 	});
 
-	test("updateState advances the state engine without touching other fields", async () => {
-		const input = seedInput();
-		await repo.put(input);
+	test("markTried keeps the time of the first try, also when a wake-up is sent again", async () => {
+		const put = await repo.put(seedInput());
+		const read = async () => {
+			const found = await repo.find(put.messageId, put.flagName);
+			assert.ok(found);
+			return found;
+		};
 
-		const queued = await repo.updateState(
-			input.messageId,
-			input.flagName,
-			"queued",
-		);
-		assert.equal(queued.state, "queued");
-		assert.equal(queued.operation, input.operation);
+		await repo.markWoken(put);
+		assert.equal((await read()).state, "queued");
+		await repo.markTried(put);
+		const first = await read();
+		assert.equal(first.state, "processing");
 
-		const processing = await repo.updateState(
-			input.messageId,
-			input.flagName,
-			"processing",
-		);
-		assert.equal(processing.state, "processing");
-
-		const found = await repo.find(input.messageId, input.flagName);
-		assert.equal(found?.state, "processing");
+		await setTimeout(5);
+		await repo.markWoken(first);
+		await repo.markTried(put);
+		assert.deepEqual(await read(), first);
 	});
 
-	test("updateState throws on a marker that does not exist", async () => {
-		await assert.rejects(() =>
-			repo.updateState(randomId(), "\\Seen", "queued"),
-		);
+	test("markWoken leaves a marker alone that a worker had since it was read", async () => {
+		const put = await repo.put(seedInput());
+		await setTimeout(5);
+		await repo.markUntried(put);
+
+		await repo.markWoken(put);
+
+		const found = await repo.find(put.messageId, put.flagName);
+		assert.equal(found?.state, "pending");
+	});
+
+	test("delete and markTried leave a later change of the same flag alone, also one with the same operation", async () => {
+		const input = seedInput();
+		const first = await repo.put(input);
+		await setTimeout(5);
+		const second = await repo.put(input);
+
+		await repo.markTried(first);
+		await repo.delete(first);
+
+		assert.deepEqual(await repo.find(input.messageId, input.flagName), second);
 	});
 
 	test("put resets state back to pending — a fresh flip always starts a new lifecycle", async () => {
 		const input = seedInput();
-		await repo.put(input);
-		await repo.updateState(input.messageId, input.flagName, "processing");
+		await repo.markTried(await repo.put(input));
 
 		await repo.put(
 			seedInput({ messageId: input.messageId, flagName: input.flagName }),
@@ -127,7 +160,7 @@ describe("MessageFlagPushRepo (relational counterpart to MessageFlagPushService)
 		const input = seedInput();
 		const first = await repo.put(input);
 
-		await new Promise((resolve) => setTimeout(resolve, 5));
+		await setTimeout(5);
 
 		const second = await repo.put(
 			seedInput({
@@ -156,15 +189,16 @@ describe("MessageFlagPushRepo (relational counterpart to MessageFlagPushService)
 
 	test("delete clears the marker (confirmed push / external delete)", async () => {
 		const input = seedInput();
-		await repo.put(input);
-		await repo.delete(input.messageId, input.flagName);
+		await repo.delete(await repo.put(input));
 
 		const found = await repo.find(input.messageId, input.flagName);
 		assert.equal(found, null);
 	});
 
 	test("delete on an absent marker is a no-op, never throws", async () => {
-		await assert.doesNotReject(() => repo.delete(randomId(), "\\Seen"));
+		await assert.doesNotReject(() =>
+			repo.delete({ ...seedInput(), createdAt: 1 }),
+		);
 	});
 
 	test("listByAccountId returns every pending marker for the account, none for another", async () => {
@@ -178,11 +212,27 @@ describe("MessageFlagPushRepo (relational counterpart to MessageFlagPushService)
 		await repo.put(first);
 		await repo.put(second);
 		await repo.put(foreign);
+		for (const input of [first, second, foreign]) await seedMail(input);
 
 		const markers = await repo.listByAccountId(accountId);
 		const messageIds = markers.map((m) => m.messageId).sort();
 
 		assert.deepEqual(messageIds, [first.messageId, second.messageId].sort());
+	});
+
+	test("listByAccountId leaves out a marker whose mail no longer exists", async () => {
+		const accountId = randomId();
+		const kept = seedInput({ accountId });
+		await repo.put(kept);
+		await seedMail(kept);
+		await repo.put(seedInput({ accountId }));
+
+		const markers = await repo.listByAccountId(accountId);
+
+		assert.deepEqual(
+			markers.map((marker) => marker.messageId),
+			[kept.messageId],
+		);
 	});
 
 	test("listByAccountId returns an empty list for an account with no pending pushes", async () => {
