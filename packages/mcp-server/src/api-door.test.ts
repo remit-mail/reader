@@ -21,11 +21,16 @@ const doorFor = (scopes: readonly string[]) => {
 			return Response.json({});
 		},
 	});
-	const call = (method: string, path: string): Promise<Response> =>
+	const call = (
+		method: string,
+		path: string,
+		body?: string,
+	): Promise<Response> =>
 		door(
 			new Request(`${ORIGIN}/mcp/api${path}`, {
 				method,
 				headers: { authorization: "Bearer t" },
+				body,
 			}),
 		);
 	return { call, served };
@@ -111,14 +116,32 @@ describe("the permissions of the token door", () => {
 		assert.equal((await both.call("POST", "/messages/x/draft")).status, 200);
 	});
 
-	it("empties Trash only with the confirmation a person agreed to", async () => {
-		const { call, served } = doorFor(["mail:actions"]);
-		const refused = await call("POST", "/accounts/x/trash/empty");
-		assert.equal(refused.status, 400);
-		assert.equal((await bodyOf(refused)).code, "invalid_request");
-		assert.deepEqual(served, []);
-		const confirmed = "/accounts/x/trash/empty?confirmation=c";
-		assert.equal((await call("POST", confirmed)).status, 200);
+	for (const [erased, method, path, body] of [
+		["Trash", "POST", "/accounts/x/trash/empty"],
+		["a folder", "DELETE", "/accounts/x/mailboxes/x?permanent=true"],
+		["an empty folder", "DELETE", "/accounts/x/mailboxes/x"],
+		["a mail account", "DELETE", "/accounts/x"],
+		["chosen mail", "POST", "/messages/delete", '{"permanent":true}'],
+		// The API reads these as true, or refuses them.
+		["mail with a text", "POST", "/messages/delete", '{"permanent":"true"}'],
+		["mail with a number", "POST", "/messages/delete", '{"permanent":1}'],
+		["mail without a body it can read", "POST", "/messages/delete", "{"],
+	] as const) {
+		it(`erases ${erased} only with a confirmation`, async () => {
+			const { call, served } = doorFor(["mail:actions", "account"]);
+			const refused = await call(method, path, body);
+			assert.equal(refused.status, 400);
+			assert.equal((await bodyOf(refused)).code, "invalid_request");
+			assert.deepEqual(served, []);
+			const confirmed = `${path}${path.includes("?") ? "&" : "?"}confirmation=1`;
+			assert.equal((await call(method, confirmed, body)).status, 200);
+		});
+	}
+
+	it("moves mail to Trash without a confirmation", async () => {
+		const { call } = doorFor(["mail:actions"]);
+		for (const body of ["{}", '{"permanent":false}'])
+			assert.equal((await call("POST", "/messages/delete", body)).status, 200);
 	});
 
 	it("reads a path the way the router that runs it does", async () => {

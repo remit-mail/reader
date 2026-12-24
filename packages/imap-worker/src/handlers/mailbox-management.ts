@@ -382,6 +382,7 @@ const handleDelete = async (
 		uidValidity: event.uidValidity ?? 0,
 		requireEmpty: event.requireEmpty === true,
 		moveMailTo: event.moveMailTo,
+		confirmedCount: event.confirmedCount,
 	};
 
 	log.info({ event: event.type, accountId, mailboxId, path }, "Handling event");

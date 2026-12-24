@@ -461,6 +461,12 @@ namespace RemitApi {
       @harmlessWhen(false)
       @needsPerson
       permanent?: boolean = false,
+
+      @doc("The number of messages in the folder, as the user saw it in the question. When the mail server holds another number, the folder stays, marked as failed, and nothing is erased. Without `permanent` only an empty folder goes, so it is 0. A program with a token has to send it, or the answer is 400. `remit` fills it in when it asks a person, and a script gives it itself.")
+      @extension("x-remit-token-required", true)
+      @minValue(0)
+      @query(#{ explode: true })
+      confirmation?: int32,
     ):
       | NoContent
       | ValidationError
@@ -1593,15 +1599,22 @@ namespace RemitApi {
       | ForbiddenError
       | UnauthorizedError;
 
-    @doc("Delete an account and all associated data.")
+    @doc("Remove a mail account from remit. Its drafts and the mail that waits to be sent are erased for good. The mail at the provider stays.")
     @extension("x-amazon-apigateway-integration", APIGatewayIntegration)
     @extension("x-remit-scope", "account")
-    @toolDescription("Delete an email account and its associated data.")
     @commandName("accounts delete")
     @toolEffect(ToolEffect.Destroy)
     @delete
-    op deleteAccount(@path accountId: UUID):
+    op deleteAccount(
+      @path accountId: UUID,
+
+      @doc("The email address of the account, as the user saw it in the question. With another address nothing is removed and the answer is 400. A program with a token has to send it, or the answer is 400. `remit` fills it in when it asks a person, and a script gives it itself.")
+      @extension("x-remit-token-required", true)
+      @query(#{ explode: true })
+      confirmation?: string,
+    ):
       | DeleteAccountResponse
+      | ValidationError
       | NotFoundError
       | ForbiddenError
       | UnauthorizedError;
@@ -2139,8 +2152,17 @@ namespace RemitApi {
     @toolEffect(ToolEffect.Destroy)
     @post
     @route("/delete")
-    op deleteMessages(@body input: DeleteMessagesInput):
+    op deleteMessages(
+      @body input: DeleteMessagesInput,
+
+      @doc("The number of messages to erase, as the user saw it in the question. Only read with `permanent`. When the request has another number of messages, nothing is erased and the answer is 400. With it only messages that are in Trash are erased, and the others count in `failureCount`. A program with a token has to send it with `permanent`, or the answer is 400. `remit` fills it in when it asks a person, and a script gives it itself.")
+      @extension("x-remit-token-required-with", "permanent")
+      @minValue(0)
+      @query(#{ explode: true })
+      confirmation?: int32,
+    ):
       | MessageBulkOperationResult
+      | ValidationError
       | DeleteMessagesConflict
       | NotFoundError
       | ForbiddenError

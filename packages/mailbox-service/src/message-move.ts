@@ -284,6 +284,8 @@ export interface DeleteOptions {
 	permanent?: boolean;
 	/** The folder the caller decided the delete in. A message that has left it is refused. */
 	expectedMailboxId?: string;
+	/** Refuse a permanent delete of a message that is not in Trash. */
+	onlyInTrash?: boolean;
 }
 
 export interface MoveOptions {
@@ -373,7 +375,7 @@ export class MessageMoveService {
 	 *
 	 * @param messageId - Message to delete
 	 * @param accountId - Account ID
-	 * @param options - Delete options (permanent, expectedMailboxId)
+	 * @param options - Delete options (permanent, expectedMailboxId, onlyInTrash)
 	 */
 	deleteMessage = async (
 		accountConfigId: string,
@@ -393,7 +395,7 @@ export class MessageMoveService {
 	 *
 	 * @param messageIds - Messages to delete
 	 * @param accountId - Account ID
-	 * @param options - Delete options (permanent, expectedMailboxId)
+	 * @param options - Delete options (permanent, expectedMailboxId, onlyInTrash)
 	 */
 	deleteMessages = async (
 		accountConfigId: string,
@@ -443,6 +445,18 @@ export class MessageMoveService {
 
 		const trashMailbox = trashGate ? trashGate.mailbox : null;
 
+		const erasedFrom =
+			options.permanent === true && options.onlyInTrash
+				? requireTrashMailbox(
+						await this.mailboxSpecialUseService.resolveTrashRole(accountId),
+						"confirmed",
+						accountId,
+					).mailboxId
+				: undefined;
+		const decidedIn = [options.expectedMailboxId, erasedFrom].filter(
+			(mailboxId) => mailboxId !== undefined,
+		);
+
 		// Group messages by operation type
 		type DeleteEntry = {
 			messageId: string;
@@ -479,10 +493,7 @@ export class MessageMoveService {
 				continue;
 			}
 
-			if (
-				options.expectedMailboxId !== undefined &&
-				message.mailboxId !== options.expectedMailboxId
-			) {
+			if (decidedIn.some((mailboxId) => mailboxId !== message.mailboxId)) {
 				refused.push(message.messageId);
 				this.log.info(
 					{ accountId, messageId: message.messageId },
