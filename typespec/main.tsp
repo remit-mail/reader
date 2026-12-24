@@ -967,11 +967,14 @@ namespace RemitApi {
       | NotFoundError
       | UnauthorizedError;
 
-    @doc("Create an event, and mail an invitation to its guests. The server builds the VEVENT and writes it through the single calendar write path — the same one an accepted invitation and a later CalDAV PUT go through — so the object, its expanded occurrences and the collection's sync sequence land together or not at all. Refused with 400 `read_only_calendar` for a `Subscribed` collection, whose events belong to the feed, and for a connected calendar the person can only read or that is turned off.")
+    @doc("Create an event, and mail an invitation to its guests. A program with a token makes the event first, and adds the guests with an update. The server builds the VEVENT and writes it through the single calendar write path — the same one an accepted invitation and a later CalDAV PUT go through — so the object, its expanded occurrences and the collection's sync sequence land together or not at all. Refused with 400 `read_only_calendar` for a `Subscribed` collection, whose events belong to the feed, and for a connected calendar the person can only read or that is turned off.")
     @extension("x-amazon-apigateway-integration", APIGatewayIntegration)
     @extension("x-remit-scope", "calendar")
     @toolDescription("Create an event and mail an invitation to each of its guests. Refused for a calendar you can only read, such as a subscribed one.")
     @toolOpenWorld(true)
+    @extension("x-remit-token-refused-with", #{
+      attendees: "An event is made without guests first. Add them with an update of the event, which mails the invitations.",
+    })
     @commandName("events create")
     @toolEffect(ToolEffect.Destroy)
     @post
@@ -1047,8 +1050,9 @@ namespace RemitApi {
       @query(#{ explode: true })
       recurrenceId?: string,
 
-      @doc("The `etag` of the event you read. When the event changed since, the call is refused with 412 and changes nothing.")
+      @doc("The `etag` of the event you read. When the event changed since, the call is refused with 412 and changes nothing. A program with a token always has to give it, because an update mails the guests.")
       @toolInputName("ifMatch")
+      @extension("x-remit-token-required", true)
       @header("If-Match")
       ifMatch?: string,
 
@@ -1835,9 +1839,12 @@ namespace RemitApi {
 
   @route("/outbox")
   namespace OutboxOperations {
-    @doc("Write a mail and keep it as a draft, or with `sendImmediately` send it at once. A send-immediately create from an account whose syncedServices leave out Mail is refused with 400 `mail_sync_off`, and one with a `missingOriginalId` with 400 `forward_original_missing`.")
+    @doc("Write a mail and keep it as a draft. Send it by its id with `sendOutboxMessage`. The app can also send it at once with `sendImmediately`; a program with a token can't. A send-immediately create from an account whose syncedServices leave out Mail is refused with 400 `mail_sync_off`, and one with a `missingOriginalId` with 400 `forward_original_missing`.")
     @extension("x-amazon-apigateway-integration", APIGatewayIntegration)
     @extension("x-remit-scope", "mail:send")
+    @extension("x-remit-token-refused-with", #{
+      sendImmediately: "A mail is made as a draft first, and then sent by its id. Leave out sendImmediately.",
+    })
     @commandName("drafts create")
     @toolEffect(ToolEffect.Destroy)
     @post

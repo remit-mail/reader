@@ -82,9 +82,27 @@ const turnsOn = (request: Request, field: string): Promise<boolean> =>
 		);
 
 /**
+ * Refuses a request with a field the contract keeps from tokens. The app makes
+ * and mails something in one request; a program does that in two.
+ */
+const excessOf = async (
+	operation: object,
+	request: Request,
+): Promise<Response | undefined> => {
+	const marks: Record<string, unknown> = { ...operation };
+	const refused = marks["x-remit-token-refused-with"] ?? {};
+	for (const [field, reason] of Object.entries(refused)) {
+		if (await turnsOn(request, field)) {
+			return refusal(400, "invalid_request", reason);
+		}
+	}
+	return undefined;
+};
+
+/**
  * Refuses a request without a parameter the contract marks for tokens, always or
  * only with a field of the body. The API lets an older app leave out the
- * `confirmation` that says what to erase.
+ * `confirmation` that says what to erase, and the version of the event to change.
  */
 const incompleteOf = async (
 	operation: ReturnType<typeof api.matchOperation>,
@@ -93,7 +111,8 @@ const incompleteOf = async (
 	const query = new URL(request.url).searchParams;
 	for (const parameter of operation?.parameters ?? []) {
 		const marks: Record<string, unknown> = { ...parameter };
-		if (query.has(String(marks.name))) continue;
+		const given = marks.in === "header" ? request.headers : query;
+		if (given.has(String(marks.name))) continue;
 		const field = marks["x-remit-token-required-with"];
 		const isRequired =
 			marks["x-remit-token-required"] === true ||
@@ -145,6 +164,7 @@ export const createApiDoor = ({
 		return (
 			refusalOf(operation, principal.scopes) ??
 			(await incompleteOf(operation, forwarded)) ??
+			(await excessOf(operation, forwarded)) ??
 			serveApi(forwarded, principal, correlationId)
 		);
 	};
