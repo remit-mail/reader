@@ -22,6 +22,8 @@ const ALLOWED_BUILTINS = [
 	"node:os",
 	"node:path",
 	"node:stream",
+	"node:stream/consumers",
+	"node:stream/promises",
 	"node:string_decoder",
 	"node:tls",
 	"node:url",
