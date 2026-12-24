@@ -2,11 +2,22 @@ import type {
 	AccountResponse,
 	AccountService as AccountServiceName,
 	FolderAppointment,
+	UpdateAccountInput,
 } from "@remit/api-openapi-types";
-import type { AccountItem } from "@remit/data-ports";
-import { BadRequestError, ConflictError } from "@remit/data-ports/errors";
+import {
+	type AccountItem,
+	changedServers,
+	sendsWithOwnLogin,
+	smtpLoginOf,
+} from "@remit/data-ports";
+import {
+	AccountPasswordRequiredError,
+	BadRequestError,
+	ConflictError,
+} from "@remit/data-ports/errors";
 import { AccountAuthType, AccountService } from "@remit/domain-enums";
 import { type AccountProvider, orderServices } from "@remit/mail-oauth-service";
+import { shownConnection, signInProviderOf } from "@remit/mailbox-service";
 import type { AccountOverrides } from "./account-overrides.js";
 import type { AccountSignature } from "./account-signature.js";
 
@@ -86,6 +97,92 @@ export const assertPasswordProvided = (
 	}
 };
 
+type ServerSettings = Pick<
+	UpdateAccountInput,
+	| "imapHost"
+	| "imapPort"
+	| "imapTls"
+	| "imapStartTls"
+	| "smtpEnabled"
+	| "smtpHost"
+	| "smtpPort"
+	| "smtpTls"
+	| "smtpStartTls"
+>;
+
+export interface ServerUpdate {
+	settings: ServerSettings;
+	/** The password of the account is for the new SMTP server too. */
+	dropsSmtpPassword: boolean;
+}
+
+/**
+ * The server settings an update saves. Another server needs its password in the
+ * same update. So does an account that waits for its password: when it sends
+ * with a login of its own, it needs both.
+ */
+export const resolveServerUpdate = (
+	account: AccountItem,
+	input: UpdateAccountInput,
+): ServerUpdate => {
+	// RFC 032 Tier 2: keep the explicit send-capability marker in sync. When a
+	// caller changes the SMTP host without passing smtpEnabled, derive it from
+	// host presence so the marker can't drift from the config.
+	const smtpEnabled =
+		input.smtpEnabled ??
+		(input.smtpHost === undefined ? undefined : Boolean(input.smtpHost));
+	const next = {
+		username: account.username,
+		imapHost: input.imapHost ?? account.imapHost,
+		imapPort: input.imapPort ?? account.imapPort,
+		imapTls: input.imapTls ?? account.imapTls,
+		smtpEnabled: smtpEnabled ?? account.smtpEnabled,
+		smtpHost: input.smtpHost ?? account.smtpHost,
+		smtpPort: input.smtpPort ?? account.smtpPort,
+		smtpTls: input.smtpTls ?? account.smtpTls,
+		smtpUsername: input.smtpUsername ?? account.smtpUsername,
+	};
+	const changed = changedServers(account, next);
+
+	if (signInProviderOf(account) && (changed.imap || changed.smtp)) {
+		throw new BadRequestError(
+			`${account.email} signs in with its provider, so its mail servers can't be changed.`,
+		);
+	}
+	if (changed.imap && !input.password) {
+		throw new AccountPasswordRequiredError(account.email, next.imapHost);
+	}
+	const hasOwnLogin = sendsWithOwnLogin(next);
+	const needsSmtpPassword =
+		changed.smtp ||
+		(hasOwnLogin &&
+			Boolean(input.password) &&
+			!account.passwordHash &&
+			!account.smtpPasswordHash);
+	const smtpPassword =
+		input.smtpPassword || (hasOwnLogin ? undefined : input.password);
+	if (needsSmtpPassword && !smtpPassword) {
+		throw new AccountPasswordRequiredError(
+			hasOwnLogin ? smtpLoginOf(next) : account.email,
+			next.smtpHost,
+		);
+	}
+	return {
+		settings: {
+			imapHost: input.imapHost,
+			imapPort: input.imapPort,
+			imapTls: input.imapTls,
+			imapStartTls: input.imapStartTls,
+			smtpEnabled,
+			smtpHost: input.smtpHost,
+			smtpPort: input.smtpPort,
+			smtpTls: input.smtpTls,
+			smtpStartTls: input.smtpStartTls,
+		},
+		dropsSmtpPassword: changed.smtp && !input.smtpPassword,
+	};
+};
+
 /** `provider` is the one the account signs in with, if it does. */
 export const resolveSyncedServices = (
 	account: Pick<AccountItem, "grantedScopes">,
@@ -154,10 +251,9 @@ export const toAccountResponse = (
 	signatureHtml: signature.html,
 	composeLanguages: overrides.composeLanguages,
 	isActive: account.isActive,
-	connectionState: account.connectionState,
+	...shownConnection(account),
 	lastConnectedAt: account.lastConnectedAt,
 	lastSyncAt: account.lastSyncAt,
-	lastError: account.lastError,
 	syncPhase: account.syncPhase,
 	mailboxCountTotal: account.mailboxCountTotal,
 	mailboxCountSynced: account.mailboxCountSynced,

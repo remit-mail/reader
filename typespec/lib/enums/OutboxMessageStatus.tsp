@@ -20,6 +20,6 @@ enum OutboxMessageStatus {
   @doc("Permanent failure - exceeded retries or non-retryable error")
   failed: "failed",
 
-  @doc("Cannot be sent until account is reconfigured (e.g. SMTP not configured). Distinct from `failed` — no auto-retry, requires user action.")
+  @doc("Cannot be sent until account is reconfigured (e.g. SMTP not configured). Distinct from `failed` — no auto-retry, requires user action. Only a message that waits for the password of its account goes out by itself, once that password is saved.")
   blocked: "blocked",
 }

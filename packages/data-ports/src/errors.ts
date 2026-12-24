@@ -81,6 +81,19 @@ export class FolderRoleUnresolvedError extends ConflictError {
 }
 
 /**
+ * Another mail server was saved without the password for it. Its own code, so
+ * that the app can ask for the password where the person is.
+ */
+export class AccountPasswordRequiredError extends BadRequestError {
+	override name = "AccountPasswordRequiredError";
+
+	constructor(login: string, host: string) {
+		super(`Enter the password of ${login} for ${host}. Nothing was saved.`);
+		this.publicApiError = { code: "account_password_required" };
+	}
+}
+
+/**
  * A durable reference cannot be bound to a mailbox whose own mutation has not
  * settled (folder-rename-and-delete.md D12, imap-mutations R2: wait). Its own
  * code, because the role is not unresolved — the target is: the client words a

@@ -113,7 +113,7 @@ namespace RemitApi {
     @route("/export")
     op exportConfig(): ConfigExportResponse | UnauthorizedError;
 
-    @doc("Validate, or validate and apply, a config document. `mode: validate` (the default) writes nothing and returns the same report an apply would. `onExisting: abort` (the default) refuses with 409 when this configuration already holds accounts, labels, filters or address flags. Nothing is written until the whole document has validated; a write failure after that aborts the remainder and the report names exactly what landed. Imported accounts arrive inactive with `connectionState: credentials_missing` (or `reauth_required` for OAuth) - the credentials the file deliberately omits are re-entered per account afterwards.")
+    @doc("Validate, or validate and apply, a config document. `mode: validate` (the default) writes nothing and returns the same report an apply would. `onExisting: abort` (the default) refuses with 409 when this configuration already holds accounts, labels, filters or address flags. Nothing is written until the whole document has validated; a write failure after that aborts the remainder and the report names exactly what landed. Imported accounts arrive inactive with `connectionState: credentials_missing` (or `reauth_required` for OAuth) - the credentials the file deliberately omits are re-entered per account afterwards. The same goes for an account that is already here when the file gives it another mail server: its mail stays, and it goes on once it has its password. A separate SMTP password stays while the SMTP server and the login there are the same. A file that gives another mail server to an account that signs in with a provider is refused.")
     @extension("x-amazon-apigateway-integration", APIGatewayIntegration)
     @extension("x-remit-scope", "account")
     @commandName("config import")
@@ -1575,6 +1575,7 @@ namespace RemitApi {
     @patch(#{ implicitOptionality: true })
     op updateAccount(@path accountId: UUID, @body input: UpdateAccountInput):
       | AccountResponse
+      | ValidationError
       | NotFoundError
       | ForbiddenError
       | UnauthorizedError;
