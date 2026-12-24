@@ -182,8 +182,8 @@ async fn import(session: &Session, matches: &ArgMatches) -> Result<Option<Vec<St
         "onExisting": if is_on("merge") { "merge" } else { "abort" },
     });
     let body = serde_json::from_value(body).expect("it has every field");
-    let report = session.send(&session.client(), &ImportConfig { body });
-    let report = report.await?;
+    let client = session.client();
+    let report = session.send(&client, &ImportConfig { body }).await?;
     for (kind, notes) in [("error", &report.errors), ("warning", &report.warnings)] {
         for note in notes {
             tell(&format!("{kind}: {}\n", visible(&note.message)))?;

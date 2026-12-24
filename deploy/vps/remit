@@ -1036,11 +1036,12 @@ cmd_status() {
 	printf '\n'
 	compose ps
 	printf '\n'
-	if [ ! -x "$COMMAND_LINE" ]; then
-		printf "To see your mail accounts here too, sign in with '%s login %s'.\n" "$PROG" "$_origin"
+	# What runs here doesn't depend on a sign-in, so nothing below is an error.
+	if ! signed_in; then
+		printf 'Your mail accounts are left out, because you are not signed in. %s\n' "$(sign_in_steps)"
 		return 0
 	fi
-	command_line status
+	(command_line status) || printf 'Your mail accounts are left out, for the reason above.\n'
 }
 
 # --- self-update ------------------------------------------------------------
@@ -2915,6 +2916,10 @@ commit_run() {
 	start_held_back
 	recheck_availability
 	_verdict="This instance is now running $RUN_TARGET.$QUEUE_SETTINGS_NOTE"
+	# Only an update from a release that still signed in with a password.
+	if grep -q '^api_in_stack()' "$(host_files_dir "$RUN_ID")/installed/remit" 2>/dev/null; then
+		_verdict="$_verdict The commands for mail and settings, such as '$PROG accounts' and '$PROG config export', now need a new sign-in, also in scripts. $(sign_in_steps) Managing the server needs no sign-in."
+	fi
 	terminate succeeded "$_verdict" "remit logs backend"
 	# Housekeeping, and last of the work: the verdict is durable before a single
 	# byte is deleted. This run's snapshot and the previous release's images are
@@ -4208,19 +4213,31 @@ path_entry_stale() {
 COMMAND_LINE="${XDG_DATA_HOME:-${HOME:-}/.local/share}/remit/remit"
 COMMAND_LINE_RELEASE="${REMIT_RELEASE:-https://github.com/remit-mail/reader/releases/download/cli}"
 
+# A second deployment is another server, and a sign-in is for one.
+SIGN_IN_HOME="${XDG_CONFIG_HOME:-${HOME:-}/.config}"
+[ "$PROG" = "remit" ] || SIGN_IN_HOME="$SIGN_IN_HOME/$PROG"
+
+signed_in() {
+	[ -n "${REMIT_TOKEN:-}" ] || [ -e "$SIGN_IN_HOME/remit/config.json" ]
+}
+
+# The exact steps for this server, for the person who uses the command line.
+sign_in_steps() {
+	case ",$(current_profiles)," in
+	*",$MCP_PROFILE,"*) ;;
+	*) printf "First turn the connector on with '%s mcp enable'. " "$PROG" ;;
+	esac
+	printf "Sign in once with '%s login %s'." "$PROG" "$(get_var PUBLIC_ORIGIN)"
+}
+
 command_line() {
 	require_deployment
-	[ -z "${REMIT_API_URL:-}${REMIT_PASSWORD:-}" ] ||
-		die "REMIT_API_URL, REMIT_EMAIL and REMIT_PASSWORD don't work any more, so unset them. Sign in once with '$PROG login <address>'. A script gets a token with '$PROG login <address> --print', and uses it as REMIT_TOKEN, with the address as REMIT_SERVER."
+	[ -z "${REMIT_API_URL:-}" ] ||
+		die "REMIT_API_URL doesn't work any more, so nothing was done. Unset it, and sign in to that server with '$PROG login <address>'."
 	if [ ! -x "$COMMAND_LINE" ]; then
-		_script=$(curl -fsSL "$COMMAND_LINE_RELEASE/install.sh") ||
-			die "$1: can't download the remit command line from $COMMAND_LINE_RELEASE"
-		sh -c "$_script" install.sh "$COMMAND_LINE" >&2 || exit 1
-	fi
-	# A second deployment is another server, and a sign-in is for one.
-	if [ "$PROG" != "remit" ]; then
-		export XDG_CONFIG_HOME="${XDG_CONFIG_HOME:-$HOME/.config}/$PROG"
-		export XDG_STATE_HOME="${XDG_STATE_HOME:-$HOME/.local/state}/$PROG"
+		_script=$(curl -fsSL "$COMMAND_LINE_RELEASE/install.sh") &&
+			sh -c "$_script" install.sh "$COMMAND_LINE" >&2 ||
+			die "$1: nothing was done, because the program for mail isn't on this computer yet and can't be downloaded from $COMMAND_LINE_RELEASE. The commands that manage the server work without it."
 	fi
 	# In this mode the certificate comes from Caddy's own CA, which this machine
 	# doesn't trust by itself. An upgrade only talks to the release.
@@ -4232,7 +4249,18 @@ command_line() {
 		export SSL_CERT_FILE="$_root" SSL_CERT_DIR=/etc/ssl/certs
 	fi
 	rm -f "$_root.$$"
-	exec "$COMMAND_LINE" "$@"
+	if [ "$PROG" != "remit" ]; then
+		export XDG_CONFIG_HOME="$SIGN_IN_HOME"
+		export XDG_STATE_HOME="${XDG_STATE_HOME:-$HOME/.local/state}/$PROG"
+	fi
+	_clc=0
+	"$COMMAND_LINE" "$@" || _clc=$?
+	if [ "$_clc" = "1" ] && [ "$1" != "login" ] && ! signed_in; then
+		printf "Nothing was done. %s\n" "$(sign_in_steps)" >&2
+		printf "REMIT_EMAIL and REMIT_PASSWORD don't sign in any more. A script can also use REMIT_TOKEN and REMIT_SERVER, see '%s login --print'.\n" "$PROG" >&2
+		printf "'%s config save <file>' saves your settings without a sign-in.\n" "$PROG" >&2
+	fi
+	exit "$_clc"
 }
 
 main() {

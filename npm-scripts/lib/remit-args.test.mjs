@@ -78,7 +78,7 @@ cat >"$1" <<'PROGRAM'
 echo "program $*"
 echo "settings \${XDG_CONFIG_HOME:-} certificate \${SSL_CERT_FILE:-}"
 [ "$*" != "config import" ] || cat
-exit 7
+exit "\${PROGRAM_CODE:-7}"
 PROGRAM
 chmod +x "$1"
 `,
@@ -493,17 +493,40 @@ describe("what remit hands to the command line", () => {
 		assert.match(stdout, /certificate $/m);
 	});
 
-	it("is never a sign-in that no longer works", () => {
-		const env = { REMIT_EMAIL: "me@example.com", REMIT_PASSWORD: "secret" };
-		const { status, stdout, stderr } = run(["accounts"], [], env);
-		assert.equal(status, 1);
-		assert.equal(stdout, "");
-		assert.match(stderr, /remit login <address>/);
+	// A nightly `config export` with a password has to be noticed.
+	it("ends with an error and the exact steps where nobody signed in", () => {
+		const env = {
+			REMIT_EMAIL: "me@example.com",
+			REMIT_PASSWORD: "secret",
+			PROGRAM_CODE: "1",
+		};
+		const off = run(["config", "export"], [], env);
+		assert.equal(off.status, 1);
+		assert.match(off.stderr, /'remit mcp enable'/);
+		assert.match(off.stderr, new RegExp(`'remit login ${ORIGIN}'`));
+		assert.match(off.stderr, /'remit config save <file>'/);
+		const on = run(["config", "export"], ["COMPOSE_PROFILES=mcp"], env);
+		assert.doesNotMatch(on.stderr, /mcp enable/);
 	});
 
-	it("is nothing in status until somebody has the program", () => {
-		const { status, stdout } = run(["status"]);
-		assert.equal(status, 0);
-		assert.match(stdout, new RegExp(`sign in with 'remit login ${ORIGIN}'`));
+	it("says what is missing when it can't be downloaded", () => {
+		const env = { REMIT_RELEASE: "file:///nowhere" };
+		const { status, stdout, stderr } = run(["config", "export"], [], env);
+		assert.equal(status, 1);
+		assert.equal(stdout, "");
+		assert.match(stderr, /can't be downloaded from file:\/\/\/nowhere/);
+	});
+
+	it("never makes status fail", () => {
+		const signedOut = run(["status"]);
+		assert.equal(signedOut.status, 0);
+		assert.match(
+			signedOut.stdout,
+			new RegExp(`mcp enable'\\. Sign in once with 'remit login ${ORIGIN}'`),
+		);
+		const env = { REMIT_TOKEN: "token", REMIT_RELEASE: "file:///nowhere" };
+		const missing = run(["status"], [], env);
+		assert.equal(missing.status, 0);
+		assert.match(missing.stdout, /left out, for the reason above/);
 	});
 });

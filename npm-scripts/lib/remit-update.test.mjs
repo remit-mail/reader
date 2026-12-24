@@ -1323,6 +1323,33 @@ describe("remit update — a release that leaves queues.json unchanged", () => {
 	});
 });
 
+describe("remit update — from a release that signed in with a password", () => {
+	for (const connector of ["off", "on"]) {
+		it(`names the steps with the connector ${connector}, and doesn't turn it on`, () => {
+			const box = sandbox({
+				scenario: { probe: "ok", migrate_exit: 0 },
+				installedWrapper: `${WRAPPER_SOURCE}\napi_in_stack() {\n\t:\n}\n`,
+			});
+			const env = join(box.deployment, ".env");
+			const profiles = connector === "on" ? "internal,mcp" : "internal";
+			writeFileSync(
+				env,
+				readFileSync(env, "utf8").replace(
+					COMPOSE_PROFILES_LINE,
+					`COMPOSE_PROFILES=${profiles}`,
+				),
+			);
+			const result = box.run(["update"]);
+			assert.equal(result.status, 0, result.stderr);
+			const { message } = box.stateJson().run;
+			assert.match(message, /'remit login https:\/\/mail\.example\.test'/);
+			assert.equal(message.includes("remit mcp enable"), connector === "off");
+			assert.ok(result.stdout.includes(message), result.stdout);
+			assert.equal(box.dotenv("COMPOSE_PROFILES"), profiles);
+		});
+	}
+});
+
 // What the asset base names is a shell script this box then runs as root, so
 // it is not read on the same terms as any other setting: https, and the origin
 // the manifest is already trusted from unless the deployment says otherwise.
