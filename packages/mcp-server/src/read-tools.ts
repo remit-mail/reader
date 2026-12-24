@@ -309,7 +309,7 @@ const readAppList = (
 			from: args.from,
 			subject: args.subject,
 			accountId: args.accountId,
-			mailboxId: args.mailboxId,
+			wholeFolderId: args.mailboxId,
 			labelId: label?.labelId,
 			category: args.category,
 			unread: args.unread,
@@ -419,14 +419,7 @@ const findMail = async (
 		count,
 	} = await (reach === "AppList" || args.mailboxId
 		? readAppList(deps, accountConfigId, args, sent.value, label, context)
-		: readEveryFolder(
-				deps,
-				accountConfigId,
-				args,
-				sent.value,
-				label,
-				context,
-			));
+		: readEveryFolder(deps, accountConfigId, args, sent.value, label, context));
 	const [found, labelsFor] = await Promise.all([
 		withMessages(deps, rows),
 		labelsOf(

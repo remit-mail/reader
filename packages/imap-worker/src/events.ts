@@ -96,6 +96,8 @@ export interface MailboxDeleteEvent extends BaseEvent {
 	requireEmpty: boolean;
 	/** Move everything the server holds in the folder here before the delete. */
 	moveMailTo: string | null;
+	/** How many messages the person agreed to erase with the folder. */
+	confirmedCount?: number;
 }
 
 export type MailboxManagementEvent =

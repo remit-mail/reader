@@ -204,10 +204,7 @@ describe("a mail-off account in the unified surfaces (#1181)", () => {
 			await unifiedThreadIds({ searchText: "hello" }),
 			mailSources,
 		);
-		assert.deepEqual(
-			await unifiedThreadIds({ starred: true }),
-			mailSources,
-		);
+		assert.deepEqual(await unifiedThreadIds({ starred: true }), mailSources);
 
 		const opened = await listThreadsAsCaller(calendarOnly.mailboxId);
 		assert.deepEqual(

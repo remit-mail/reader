@@ -1,3 +1,4 @@
+import { microsoftProvider } from "@remit/provider-microsoft";
 import type { ApiConfig, AuthConfig } from "./api-config.js";
 
 export const testSelfHostAuth = (
@@ -17,7 +18,7 @@ export const testApiConfig = (
 	corsAllowedOrigins: [],
 	publicOrigin: "https://reader.test",
 	contentDeliveryDomain: "https://content.test",
-	msOAuth: { mode: "Disabled" },
+	providers: async () => [microsoftProvider({})],
 	selfUpdate: "Disabled",
 	updateControlDir: "/data/control",
 	commit: "dev",

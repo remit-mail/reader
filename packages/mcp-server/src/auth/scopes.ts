@@ -22,9 +22,10 @@ const SCOPE_DESCRIPTIONS: Readonly<Record<string, string>> = {
 	[MCP_READ_SCOPE]: "Read your mail, drafts and outbox",
 	[MCP_RULES_SCOPE]: "Create and change folders and filters, and move mail",
 	[MCP_ACTIONS_SCOPE]:
-		"Change mail and sender settings, report spam, and permanently empty Trash",
+		"Change mail and sender settings, report spam, empty Trash, and erase mail and folders for good",
 	[MCP_SEND_SCOPE]: "Compose and send mail",
-	[MCP_ACCOUNT_SCOPE]: "Manage your settings, accounts, and configuration",
+	[MCP_ACCOUNT_SCOPE]:
+		"Manage your settings and configuration, and add, change, and remove mail accounts",
 	[MCP_CALENDAR_SCOPE]: "Manage your calendars, events, tasks, and invitations",
 	[MCP_OPERATOR_SCOPE]: "Administer this remit server",
 	[OFFLINE_ACCESS_SCOPE]: "Stay connected until you disconnect it",

@@ -3,6 +3,7 @@
 // sends. `just build` in packages/remit-cli makes the program.
 import assert from "node:assert/strict";
 import { type ChildProcess, spawn } from "node:child_process";
+import { once } from "node:events";
 import {
 	existsSync,
 	mkdirSync,
@@ -74,20 +75,21 @@ const freePort = (): Promise<number> =>
 		});
 	});
 
+const own = {
+	PATH: process.env.PATH,
+	HOME: home,
+	XDG_CONFIG_HOME: join(home, ".config"),
+	// Left out, it is the session of the user, which can have a keyring.
+	DBUS_SESSION_BUS_ADDRESS: "unix:path=/dev/null",
+};
+
 /** Runs the command line, and hands over what it says while it runs. */
 const remit = (
 	args: string[],
 	{ env = {}, said }: { env?: object; said?: (text: string) => void } = {},
 ): Promise<Outcome> => {
 	const child = spawn(REMIT, args, {
-		env: {
-			PATH: process.env.PATH,
-			HOME: home,
-			XDG_CONFIG_HOME: join(home, ".config"),
-			// Left out, it is the session of the user, which can have a keyring.
-			DBUS_SESSION_BUS_ADDRESS: "unix:path=/dev/null",
-			...env,
-		},
+		env: { ...own, ...env },
 		stdio: ["ignore", "pipe", "pipe"],
 	});
 	const outcome: Outcome = { code: null, stdout: "", stderr: "" };
@@ -110,6 +112,25 @@ const post = (path: string, fields: Record<string, string>) =>
 		body: new URLSearchParams(fields),
 		redirect: "manual",
 	});
+
+/** Runs the command line in a terminal, where a person types the answer. Linux only. */
+const inTerminal = async (
+	args: string[],
+	answer: string,
+): Promise<{ code: number | null; shown: string }> => {
+	const command = [REMIT, ...args].join(" ");
+	const child = spawn("script", ["-qec", command, "/dev/null"], {
+		env: own,
+		stdio: ["pipe", "pipe", "inherit"],
+	});
+	let shown = "";
+	child.stdout.on("data", (text) => {
+		shown += text;
+		if (shown.endsWith("[y/N] ")) child.stdin.write(`${answer}\n`);
+	});
+	const [code] = await once(child, "close");
+	return { code, shown };
+};
 
 /** Signs in, and answers on the page as soon as the link is there. */
 const login = async (
@@ -257,6 +278,28 @@ it("stays signed in until somebody disconnects it, and then says so", async () =
 			assert.equal(erased.code, 2);
 			assert.match(erased.stderr, /A person has to confirm it in a terminal/);
 		}
+	}
+
+	// It has to say itself which account goes. An empty folder needs nothing.
+	const removal = ["accounts", "delete", id, "--yes"];
+	const unconfirmed = await remit(removal);
+	assert.match(unconfirmed.stderr, /confirmation is required/);
+	const confirmed = await remit([...removal, "--confirmation", EMAIL]);
+	const emptyFolder = await remit(["folders", "delete", id, id]);
+	for (const { code, stderr } of [confirmed, emptyFolder]) {
+		assert.equal(code, 1);
+		assert.match(stderr, /not found/i);
+	}
+
+	// A person sees how many go, and types nothing but the answer.
+	if (process.platform === "linux") {
+		const erase = ["messages", "delete", "--message-ids", id, "--permanent"];
+		const refused = await inTerminal(erase, "n");
+		assert.match(refused.shown, /This erases 1 message from the mail server/);
+		assert.match(refused.shown, /Nothing was sent/);
+		const agreed = await inTerminal(erase, "y");
+		assert.match(agreed.shown, /failureCount is 1/);
+		assert.equal(agreed.code, 1);
 	}
 
 	const { clientId } = JSON.parse(

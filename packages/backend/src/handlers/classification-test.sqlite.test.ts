@@ -173,6 +173,7 @@ describe("a classification test", () => {
 	it("passes with the label and latency, and leaves saved settings and the switch as they were", async () => {
 		await patch({
 			classificationPresetId: ClassificationPresetId.Jev,
+			classificationBaseUrl: provider.baseUrl,
 			classificationApiKey: SAVED_KEY,
 			classificationEnabled: true,
 		});
@@ -192,6 +193,7 @@ describe("a classification test", () => {
 	it("leaves every daily count as it was", async () => {
 		await patch({
 			classificationPresetId: ClassificationPresetId.Jev,
+			classificationBaseUrl: provider.baseUrl,
 			classificationApiKey: SAVED_KEY,
 			classificationEnabled: true,
 		});
@@ -219,6 +221,7 @@ describe("a classification test", () => {
 	it("with an empty key field sends the saved key", async () => {
 		await patch({
 			classificationPresetId: ClassificationPresetId.Jev,
+			classificationBaseUrl: provider.baseUrl,
 			classificationApiKey: SAVED_KEY,
 		});
 
@@ -227,9 +230,23 @@ describe("a classification test", () => {
 		assert.equal(sentAuthorization(), `Bearer ${SAVED_KEY}`);
 	});
 
+	it("with an empty key field asks for the key when the base URL is another one, and calls nobody", async () => {
+		await patch({
+			classificationPresetId: ClassificationPresetId.Jev,
+			classificationApiKey: SAVED_KEY,
+		});
+
+		const answered = await testProvider(jevForm(""));
+
+		assert.equal(answered.statusCode, 400);
+		assert.match(answered.body, /classification_api_key_required/);
+		assert.equal(provider.requests.length, 0);
+	});
+
 	it("with a key in the form sends that key and saves nothing", async () => {
 		await patch({
 			classificationPresetId: ClassificationPresetId.Jev,
+			classificationBaseUrl: provider.baseUrl,
 			classificationApiKey: SAVED_KEY,
 		});
 		const before = await classificationRows();

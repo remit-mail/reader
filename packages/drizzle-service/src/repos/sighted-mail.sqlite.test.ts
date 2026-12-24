@@ -98,6 +98,32 @@ describe("saving a sighted mail", () => {
 		assert.equal(data.bodyPartParameter[0].parameterValue, "utf-8");
 	});
 
+	test("its parts are read in the order of the mail", async () => {
+		const paths = ["10", "2.1", "1", "2", "2.10", "2.9"];
+		await repos.message.saveSighted(
+			sighted(
+				"parts",
+				{ mailboxId: "inbox", uid: 5 },
+				{ kind: "Create" },
+				"p",
+				{
+					bodyParts: paths.map((partPath) => part({ partPath })),
+				},
+			),
+		);
+
+		const inOrder = ["1", "2", "2.1", "2.9", "2.10", "10"];
+		for (const { bodyPart } of [
+			await repos.message.describe("parts"),
+			await repos.envelope.getMessageData("parts"),
+		]) {
+			assert.deepEqual(
+				bodyPart.map(({ partPath }) => partPath),
+				inOrder,
+			);
+		}
+	});
+
 	test("saving it again repeats nothing", async () => {
 		const save = sighted("again", inbox, { kind: "Create" }, "again");
 		await repos.message.saveSighted(save);

@@ -436,6 +436,29 @@ export const scopeToAccount = (
 };
 
 /**
+ * Narrow a mailbox scope to one folder.
+ *
+ * Intersects rather than replaces: a folder the mode's own scope does not hold —
+ * Trash, a muted folder, one of a muted account, one of another account when
+ * `accountId` narrowed first — leaves the empty set and matches nothing. A
+ * caller asking what one folder holds of a search must not be handed a folder
+ * the search itself does not reach.
+ *
+ * This is what makes a per-folder count of a cross-account search exact. The
+ * spam offer states how much of the search sits in a junk folder; before the
+ * parameter existed the only number available was the junk share of the page
+ * the client had loaded, which is a page length presented as a folder total
+ * (#313).
+ */
+export const scopeToMailbox = (
+	mailboxIds: Set<string>,
+	mailboxId: string | undefined,
+): Set<string> => {
+	if (mailboxId === undefined) return mailboxIds;
+	return new Set(mailboxIds.has(mailboxId) ? [mailboxId] : []);
+};
+
+/**
  * What a label covers: the mail in its folders and the mail it was applied to,
  * as one predicate, so a listing, a search and a count agree.
  */
@@ -498,6 +521,7 @@ export type UnifiedThreadParams = {
 	accountId?: string;
 	mailboxId?: string;
 	everywhere?: boolean;
+	wholeFolderId?: string;
 	labelId?: string;
 	category?: MessageCategory[];
 	unread?: boolean;
@@ -536,7 +560,7 @@ export const readUnifiedThreads = async (
 	params: UnifiedThreadParams,
 	sources: MailSources,
 ): Promise<UnifiedThreadPage> => {
-	const { accountId, mailboxId, starred } = params;
+	const { accountId, starred, wholeFolderId } = params;
 	const {
 		mailboxIdToAccountId,
 		inboxMailboxIds,
@@ -550,28 +574,31 @@ export const readUnifiedThreads = async (
 			? undefined
 			: await labelScopeOf(client, params.labelId);
 
-	// Asked for by itself, a folder is read even where no search reaches it.
+	// A folder asked for by itself is read even where no search reaches it.
 	const folder = sources.mailboxes.find(
-		(mailbox) =>
-			mailbox.mailboxId === mailboxId &&
-			(accountId === undefined || mailbox.accountId === accountId),
+		({ mailboxId }) => mailboxId === wholeFolderId,
 	);
 	if (folder) mailboxIdToAccountId.set(folder.mailboxId, folder.accountId);
 
 	const everywhere = params.everywhere === true || Boolean(params.searchText);
-	const searching = everywhere || mailboxId !== undefined;
-	// `starred=true` narrows a search too. A label replaces INBOX as the listing
-	// scope: its mail sits anywhere a search reaches, Junk included.
-	const reached = starred
-		? starredMailboxIds
-		: everywhere || label
-			? searchMailboxIds
-			: inboxMailboxIds;
-	// The listing, the search and the count all read this one, so they agree.
-	const scope =
-		mailboxId === undefined
-			? scopeToAccount(reached, mailboxIdToAccountId, accountId)
-			: new Set(folder ? [folder.mailboxId] : []);
+	const searching = everywhere || wholeFolderId !== undefined;
+	const reached = (): Set<string> => {
+		if (wholeFolderId !== undefined) {
+			return new Set(folder ? [folder.mailboxId] : []);
+		}
+		// `starred=true` narrows a search too.
+		if (starred) return starredMailboxIds;
+		// A label replaces INBOX as the listing scope: its mail sits anywhere a
+		// search reaches, Junk included.
+		return everywhere || label ? searchMailboxIds : inboxMailboxIds;
+	};
+	// The listing, the search and the count all read this one scope, so they agree.
+	// Account first, folder second: the folder intersects what the account left, so
+	// a folder of another account narrows to nothing rather than reinstating one.
+	const scope = scopeToMailbox(
+		scopeToAccount(reached(), mailboxIdToAccountId, accountId),
+		params.mailboxId,
+	);
 
 	const search = {
 		...buildUnifiedThreadSearch(params),
@@ -642,7 +669,7 @@ export const countOf = (
 	}: Pick<UnifiedThreadParams, "searchText" | "from" | "subject">,
 	count: number,
 ): Pick<ThreadSearchResponse, "count" | "hasMoreThanCount"> => ({
-	...(Boolean(searchText || from || subject) && count > TEXT_SEARCH_COUNT_CAP
+	...((searchText || from || subject) && count > TEXT_SEARCH_COUNT_CAP
 		? { count: TEXT_SEARCH_COUNT_CAP, hasMoreThanCount: true }
 		: { count }),
 });
@@ -660,7 +687,7 @@ export const executeUnifiedThreadListing = async (
 	const sources = await readMailSources(
 		accountConfigId,
 		client,
-		params.mailboxId !== undefined,
+		params.wholeFolderId !== undefined,
 	);
 	const { rows, continuationToken, count, mailboxIdToAccountId } =
 		await readUnifiedThreads(client, accountConfigId, params, sources);
@@ -729,6 +756,7 @@ export const UnifiedThreadOperations: Record<
 			accountId,
 			mailboxId,
 			everywhere,
+			wholeFolderId,
 			labelId,
 			category,
 			unread,
@@ -749,6 +777,7 @@ export const UnifiedThreadOperations: Record<
 			accountId?: string;
 			mailboxId?: string;
 			everywhere?: boolean | string;
+			wholeFolderId?: string;
 			labelId?: string;
 			category?: MessageCategory | MessageCategory[];
 			unread?: boolean | string;
@@ -785,6 +814,7 @@ export const UnifiedThreadOperations: Record<
 				accountId: accountId || undefined,
 				mailboxId: mailboxId || undefined,
 				everywhere: toBoolean(everywhere) === true,
+				wholeFolderId: wholeFolderId || undefined,
 				labelId: labelId || undefined,
 				category: toArray(category),
 				unread: toBoolean(unread),

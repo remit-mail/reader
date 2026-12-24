@@ -76,9 +76,7 @@ export const toBodyPartItems = (
 			a.partPath.localeCompare(b.partPath, "en", { numeric: true }),
 		);
 
-function toBodyPartItem(
-	row: typeof bodyPartTable.$inferSelect,
-): BodyPartItem {
+function toBodyPartItem(row: typeof bodyPartTable.$inferSelect): BodyPartItem {
 	return {
 		bodyPartId: row.bodyPartId,
 		messageId: row.messageId,

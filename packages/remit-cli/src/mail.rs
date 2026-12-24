@@ -21,11 +21,12 @@ use std::io::{ErrorKind, IsTerminal, Write};
 use std::path::PathBuf;
 
 /// What `inbox` and `search` say with an argument of their own, or don't need.
-const OWN: [&str; 8] = [
+const OWN: [&str; 9] = [
     "accountId",
     "mailboxId",
     "labelId",
     "everywhere",
+    "wholeFolderId",
     "query",
     "count",
     "results",
@@ -244,7 +245,7 @@ impl Reader<'_> {
             }
             if let Some(name) = folder {
                 let folder = names.folder(name, account)?;
-                fields.insert("mailboxId".to_owned(), json!(folder.mailbox_id));
+                fields.insert("wholeFolderId".to_owned(), json!(folder.mailbox_id));
             }
             if let Some(name) = label {
                 fields.insert("labelId".to_owned(), json!(names.label(name)?.label_id));
