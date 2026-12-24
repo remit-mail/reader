@@ -13,15 +13,17 @@
  * the on half runs without the switch, and the tests about the packaging don't.
  */
 import { randomUUID } from "node:crypto";
-import { waitFor } from "../src/api.js";
+import { ApiClient, waitFor } from "../src/api.js";
 import { baseUrl } from "../src/env.js";
 import { expect, test } from "../src/fixtures.js";
+import { expectSameFolders } from "../src/folders.js";
 import {
 	appendMessages,
 	createServerMailbox,
 	deleteServerMailbox,
 	listServerMailboxes,
 	listServerSubjects,
+	moveServerMessage,
 	waitForServerMailbox,
 } from "../src/imap.js";
 import {
@@ -32,6 +34,7 @@ import {
 	mcpOrigin,
 	mcpRequest,
 } from "../src/mcp.js";
+import { provisionIsolatedRun } from "../src/provision.js";
 import { imageStackOnly, isDevStack } from "../src/stack.js";
 
 test.describe.configure({ mode: "serial" });
@@ -346,6 +349,57 @@ test.describe("the MCP connector with the profile on", () => {
 			await deleteServerMailbox(run.imapUser, target);
 			await api.triggerSync(run.accountId);
 		}
+	});
+
+	test("undo_move puts a mail back on Dovecot, and leaves one that went on", async () => {
+		const own = await provisionIsolatedRun("E2E Assistant Undo", [
+			{ subject: "Put back by the assistant" },
+			{ subject: "Filed again elsewhere" },
+		]);
+		const api = new ApiClient(own);
+		const folder = await api.createSettledMailbox(own.accountId, "Assistant");
+		const [putBack, filedAgain] = await Promise.all(
+			["Put back by the assistant", "Filed again elsewhere"].map((subject) =>
+				api.messageIdForSubject(own.inboxId, subject),
+			),
+		);
+		const token = await connectAsClient(
+			mcpOrigin(),
+			own,
+			"mail:read mail:rules",
+		);
+
+		const { undo } = (await callTool(mcpOrigin(), token, "move_messages", {
+			messageIds: [putBack, filedAgain],
+			mailboxId: folder.mailboxId,
+		})) as { undo: unknown[] };
+		await waitForServerMailbox(
+			own.imapUser,
+			"Assistant",
+			(subjects) => subjects.length === 2,
+			{ what: "both mails to reach the folder" },
+		);
+		await moveServerMessage(
+			own.imapUser,
+			"Assistant",
+			"Archive",
+			"Filed again elsewhere",
+		);
+		await expectSameFolders(api, own);
+
+		expect(
+			await callTool(mcpOrigin(), token, "undo_move", { undo }),
+		).toMatchObject({ movedBack: 1, notMoved: [filedAgain] });
+		await waitForServerMailbox(
+			own.imapUser,
+			"INBOX",
+			(subjects) => subjects.includes("Put back by the assistant"),
+			{ what: "the mail to come back" },
+		);
+		await expectSameFolders(api, own);
+		expect(await listServerSubjects(own.imapUser, "Archive")).toEqual([
+			"Filed again elsewhere",
+		]);
 	});
 
 	test("a device code approved on the device page reads mail through a tool", async ({
