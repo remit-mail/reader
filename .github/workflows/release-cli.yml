@@ -159,7 +159,6 @@ jobs:
     outputs:
       released: ${{ steps.release.outputs.released }}
     permissions:
-      actions: read
       contents: write
     env:
       GH_TOKEN: ${{ github.token }}
@@ -171,14 +170,23 @@ jobs:
           name: release
           path: dist
       # Somebody can start an older run again, and its program would take everybody back.
-      - name: Release, unless there is a newer run
+      # The released program knows its commit. Newer runs that still wait don't count.
+      - name: Release, unless something newer is released
         id: release
         run: |
-          newest=$(gh run list --workflow release-cli.yml --branch main --event push \
-            --limit 1 --json headSha --jq '.[0].headSha')
-          if [ "$newest" != "$GITHUB_SHA" ]; then
-            echo "::warning::Nothing is released: the run of $newest is newer. Start that one again if it failed."
-            exit
+          files=$(gh api --paginate "repos/$GH_REPO/releases" \
+            --jq '.[] | select(.tag_name == "cli") | .assets[].name')
+          # Without its install script the release is broken, and this run repairs it.
+          if grep -qxF install.sh <<<"$files"; then
+            curl -fsSL "https://github.com/$GH_REPO/releases/download/cli/install.sh" |
+              sh -s -- "$RUNNER_TEMP/remit"
+            version=$("$RUNNER_TEMP/remit" --version)
+            released=$(sed 's/.*(\(.*\))$/\1/' <<<"$version")
+            order=$(gh api "repos/$GH_REPO/compare/$released...$GITHUB_SHA" --jq .status)
+            if [ "$order" != ahead ] && [ "$order" != identical ]; then
+              echo "::warning::Nothing is released: $version is out already, and this commit isn't newer."
+              exit
+            fi
           fi
           bash npm-scripts/release-cli.sh dist
           echo "released=true" >>"$GITHUB_OUTPUT"
