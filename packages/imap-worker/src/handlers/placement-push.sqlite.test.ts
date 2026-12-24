@@ -518,7 +518,7 @@ describe("a flag push", () => {
 
 describe("a flag change that waited", () => {
 	const LATE = FLAG_PUSH_TIME_LIMIT_MS.afterFirstTry + 1;
-	const NEXT_DAY = FLAG_PUSH_TIME_LIMIT_MS.untried + 1;
+	const NEXT_DAY = FLAG_PUSH_TIME_LIMIT_MS.afterMade + 1;
 	const changes = [
 		{ input: { isRead: true }, flag: SEEN, before: [], wanted: [SEEN] },
 		{ input: { isRead: false }, flag: SEEN, before: [SEEN], wanted: [] },
@@ -711,6 +711,19 @@ describe("a flag change that waited", () => {
 			assert.deepEqual(flagsOnServer(a), onServer);
 			assert.deepEqual(await flagsInApp(a), onServer);
 		}
+	});
+
+	it("is dropped after a day, also when its first try is only then and fails", async (t) => {
+		const tick = clock(t);
+		const a = await arrange();
+		const event = await make(a, { isRead: true });
+
+		tick(NEXT_DAY);
+		await assert.rejects(handleFlagPush(event, away(a), 1), /ECONNREFUSED/);
+		await pushFlag(a, event, 2);
+
+		assert.deepEqual(a.w.imap.commands("STORE"), []);
+		assert.deepEqual(await flagsInApp(a), []);
 	});
 
 	it("is dropped by a round after a day when its job was lost", async (t) => {

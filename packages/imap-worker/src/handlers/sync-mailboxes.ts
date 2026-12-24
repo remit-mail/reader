@@ -380,7 +380,7 @@ const wakeOwedFlagPushes = async (
 ): Promise<void> => {
 	const owed = await flagPush.listUnqueuedByAccountId(
 		accountId,
-		Date.now() - FLAG_PUSH_TIME_LIMIT_MS.untried,
+		Date.now() - FLAG_PUSH_TIME_LIMIT_MS.afterMade,
 	);
 	if (owed.length === 0) return;
 

@@ -25,23 +25,22 @@ import { buildLifecycleDeps } from "../with-oauth-lifecycle-deps.js";
  *
  * - `afterFirstTry` is longer than the retries of one job take, also when a
  *   release holds them up.
- * - `untried` is for a change that nobody tried since the person made it. Many
- *   changes at once wait in line behind each other, so it is much longer. After
- *   it the job counts as lost, and the next sync round sends one that drops the
- *   change.
+ * - `afterMade` is much longer, because many changes at once wait in line behind
+ *   each other before their first try. After it the job counts as lost, and the
+ *   next sync round sends one that drops the change.
  */
 export const FLAG_PUSH_TIME_LIMIT_MS = {
 	afterFirstTry: 20 * 60 * 1000,
-	untried: 24 * 60 * 60 * 1000,
+	afterMade: 24 * 60 * 60 * 1000,
 };
 
 const wasTried = ({ state }: MessageFlagPushItem): boolean =>
 	state === "processing";
 
 const isTooLate = (marker: MessageFlagPushItem): boolean =>
-	wasTried(marker)
-		? Date.now() - marker.updatedAt > FLAG_PUSH_TIME_LIMIT_MS.afterFirstTry
-		: Date.now() - marker.createdAt > FLAG_PUSH_TIME_LIMIT_MS.untried;
+	Date.now() - marker.createdAt > FLAG_PUSH_TIME_LIMIT_MS.afterMade ||
+	(wasTried(marker) &&
+		Date.now() - marker.updatedAt > FLAG_PUSH_TIME_LIMIT_MS.afterFirstTry);
 
 /**
  * Handle FLAG_PUSH events (issue #1273, epic #1281). Drains ONE pending
