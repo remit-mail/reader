@@ -15,6 +15,7 @@ import type {
 	SentDateRange,
 	ThreadMessageItem,
 } from "@remit/data-ports";
+import { TEXT_SEARCH_COUNT_CAP } from "@remit/data-ports";
 import { isVirtualCopyMailbox } from "@remit/data-ports/virtual-copy";
 import { AccountService, MailboxSpecialUse } from "@remit/domain-enums";
 import { sentDateRange } from "@remit/mailbox-service";
@@ -157,6 +158,7 @@ export interface MailSources {
 const readMailSources = async (
 	accountConfigId: string,
 	client: InboxMapClient,
+	withMuted: boolean,
 ): Promise<MailSources> => {
 	const [accounts, settings] = await Promise.all([
 		client.account.listMailSourcesByAccountConfig(accountConfigId),
@@ -164,7 +166,7 @@ const readMailSources = async (
 	]);
 	const isMuted = mutedTargets(settings);
 	const mailboxes = await pMap(
-		accounts.filter(({ accountId }) => !isMuted(accountId)),
+		accounts.filter(({ accountId }) => withMuted || !isMuted(accountId)),
 		({ accountId }) => client.mailbox.listAllByAccount(accountId),
 		{ concurrency: MAILBOX_LIST_CONCURRENCY },
 	);
@@ -518,6 +520,7 @@ export type UnifiedThreadParams = {
 	subject?: string;
 	accountId?: string;
 	mailboxId?: string;
+	everywhere?: boolean;
 	labelId?: string;
 	category?: MessageCategory[];
 	unread?: boolean;
@@ -557,7 +560,8 @@ export const readUnifiedThreads = async (
 	sources: MailSources,
 ): Promise<UnifiedThreadPage> => {
 	const searching =
-		params.searchText !== undefined && params.searchText.length > 0;
+		params.everywhere === true ||
+		(params.searchText !== undefined && params.searchText.length > 0);
 	const {
 		mailboxIdToAccountId,
 		inboxMailboxIds: everyInboxMailboxId,
@@ -588,9 +592,23 @@ export const readUnifiedThreads = async (
 	const starredMailboxIds = narrow(everyStarredMailboxId);
 	const searchMailboxIds = narrow(everySearchMailboxId);
 
+	// Asked for by itself, a folder is read even where no search reaches it.
+	const folder = params.everywhere
+		? sources.mailboxes.find(
+				({ mailboxId, accountId }) =>
+					mailboxId === params.mailboxId &&
+					(params.accountId ?? accountId) === accountId,
+			)
+		: undefined;
+	if (folder) mailboxIdToAccountId.set(folder.mailboxId, folder.accountId);
+
 	// Search widens past INBOX to every folder it may reach; `starred=true`
 	// still narrows it to the starred scope, so the two compose.
-	const searchScope = params.starredOnly ? starredMailboxIds : searchMailboxIds;
+	const searchScope = folder
+		? new Set([folder.mailboxId])
+		: params.starredOnly
+			? starredMailboxIds
+			: searchMailboxIds;
 	const scope = searching
 		? searchScope
 		: params.starredOnly
@@ -657,6 +675,20 @@ export const readUnifiedThreads = async (
 	return response;
 };
 
+/** A count, and whether it stopped before the end, which only one with text does. */
+export const countOf = (
+	{
+		searchText,
+		from,
+		subject,
+	}: Pick<UnifiedThreadParams, "searchText" | "from" | "subject">,
+	count: number,
+): Pick<ThreadSearchResponse, "count" | "hasMoreThanCount"> => ({
+	count,
+	...(Boolean(searchText || from || subject) &&
+		count >= TEXT_SEARCH_COUNT_CAP && { hasMoreThanCount: true }),
+});
+
 /** {@link readUnifiedThreads} in the shape the API answers with. */
 export const executeUnifiedThreadListing = async (
 	client: UnifiedThreadClient,
@@ -667,7 +699,11 @@ export const executeUnifiedThreadListing = async (
 	const labels = params.results
 		? startRead(client.label.listByAccountConfig(accountConfigId))
 		: undefined;
-	const sources = await readMailSources(accountConfigId, client);
+	const sources = await readMailSources(
+		accountConfigId,
+		client,
+		params.everywhere === true,
+	);
 	const { rows, continuationToken, count, mailboxIdToAccountId } =
 		await readUnifiedThreads(client, accountConfigId, params, sources);
 	return {
@@ -687,7 +723,7 @@ export const executeUnifiedThreadListing = async (
 					continuationToken,
 				}
 			: {}),
-		...(count === undefined ? {} : { count }),
+		...(count === undefined ? {} : countOf(params, count)),
 	};
 };
 
@@ -734,6 +770,7 @@ export const UnifiedThreadOperations: Record<
 			subject,
 			accountId,
 			mailboxId,
+			everywhere,
 			labelId,
 			category,
 			unread,
@@ -753,6 +790,7 @@ export const UnifiedThreadOperations: Record<
 			subject?: string;
 			accountId?: string;
 			mailboxId?: string;
+			everywhere?: boolean | string;
 			labelId?: string;
 			category?: MessageCategory | MessageCategory[];
 			unread?: boolean | string;
@@ -788,6 +826,7 @@ export const UnifiedThreadOperations: Record<
 				subject: subjectText || undefined,
 				accountId: accountId || undefined,
 				mailboxId: mailboxId || undefined,
+				everywhere: toBoolean(everywhere) === true,
 				labelId: labelId || undefined,
 				category: toArray(category),
 				unread: toBoolean(unread),

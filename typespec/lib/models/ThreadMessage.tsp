@@ -332,9 +332,9 @@ model ThreadSearchResponse {
   continuationToken?: String800;
 
   @doc("""
-    How much the query matches, over the whole scope. Exact: no page size bounds
-    it, no cursor narrows it, so it is the same number on the first page and the
-    last. Present only when `count=true`.
+    How much the query matches, over the whole scope. No page size bounds it and
+    no cursor narrows it, so it is the same number on the first page and the
+    last. Exact, unless `hasMoreThanCount` is there. Present only when `count=true`.
     
     Each operation counts what it lists. `searchThreads` lists messages of one
     mailbox and counts messages. `listAllThreads` counts CONVERSATIONS across
@@ -345,6 +345,9 @@ model ThreadSearchResponse {
     the rows beneath it would be a third number for the same set.
     """)
   count?: int32;
+
+  @doc("True when more matches than `count` says: a search for text stops counting at a thousand. Absent when `count` is exact.")
+  hasMoreThanCount?: boolean;
 }
 
 @doc("A page of thread messages.")

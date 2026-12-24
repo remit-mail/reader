@@ -1551,11 +1551,15 @@ namespace RemitApi {
     @extension("x-amazon-apigateway-integration", APIGatewayIntegration)
     @extension("x-remit-scope", "mail:read")
     @toolName("get_thread")
-    @commandName("thread")
+    @commandName("messages thread")
     @commandColumns("messageId", "sentDate", "fromEmail", "subject")
     @get
     op listThreadMessages(
       @path threadId: UUID,
+
+      @query(#{ explode: true })
+      @continuationToken
+      continuationToken?: string,
 
       @query(#{ explode: true })
       order?: SortOrder,
@@ -1565,7 +1569,7 @@ namespace RemitApi {
   @route("/threads")
   namespace UnifiedThreadOperations {
     @doc("""
-      List the inbox of all accounts together, newest first. With `query` it searches every folder except Trash. The rows are the threads of all non-muted accounts of the caller, ordered by sentDate desc (search mode ranks sender matches first, see below). Each row carries an attached `accountId` (derived from a mailboxId→accountId map at read time) plus the usual `senderTrust` enrichment; `category` is served from the ThreadMessage row. Served by the `byDate` LSI1 (pk = the caller's account config), so the caller can never see another account config's threads.
+      List the inbox of all accounts together, newest first. With `query` or `everywhere` it reaches every folder except Trash. The rows are the threads of all non-muted accounts of the caller, ordered by sentDate desc (search mode ranks sender matches first, see below). Each row carries an attached `accountId` (derived from a mailboxId→accountId map at read time) plus the usual `senderTrust` enrichment; `category` is served from the ThreadMessage row. Served by the `byDate` LSI1 (pk = the caller's account config), so the caller can never see another account config's threads.
       
       INBOX scope: results are filtered to each account's top-level INBOX, matched by exact path `fullPath === "INBOX"` (RFC 6154 defines no Inbox special-use). By design this excludes namespaced sub-paths like `INBOX/Receipts` and non-English server primaries — the unified inbox is each account's primary INBOX, not its sub-folders. Soft-deleted rows are also excluded.
       
@@ -1583,7 +1587,7 @@ namespace RemitApi {
       
       Duplicates: a virtual folder holds a second copy of mail that also lives in a real folder, so a backend keying a row by its mailbox returns the same message several times — a starred, Important Gmail inbox message four times. The extras are dropped from the response by message identity, keeping the copy in a real folder, so one message is one row. This is done after the read rather than by barring those folders from the scope, because a message whose only stored row sits in one of them would otherwise become unfindable. De-duplication is per page: a duplicate split across a page boundary survives, the same caveat that applies to collapsing by `threadId`. A page may therefore return fewer rows than `limit` while still carrying a `continuationToken`.
       
-      Search mode and pagination: `limit` is a page size over MATCHES, capped server-side at 500. A page may be shorter than `limit` for two reasons — the matches ran out, or duplicates were dropped from it — so treat the presence of a `continuationToken` as the "more results" signal rather than a full page. There is no total match count; page until the token is absent.
+      Search mode and pagination: `limit` is a page size over MATCHES, capped server-side at 500. A page may be shorter than `limit` for two reasons — the matches ran out, or duplicates were dropped from it — so treat the presence of a `continuationToken` as the "more results" signal rather than a full page. Page until the token is absent.
       
       What a row is in search mode: one per message, not one per mailbox. This differs from the starred mode above, where the same mail filed in two folders is two rows sharing a `threadId`. Collapsing by `threadId` is still a client's job if it renders one row per CONVERSATION, since distinct messages in one thread remain distinct rows here.
       
@@ -1595,7 +1599,7 @@ namespace RemitApi {
       
       Account scope: `accountId` narrows every mode to the mailboxes of one account. The scope is built from the account's own mailboxes, so the listing, the count and the search all answer over the same set. Without it the listing is the cross-account aggregate.
       
-      Folder scope: `mailboxId` narrows the same scope to one folder, and composes with `accountId` as a further AND — a folder of another account leaves the scope empty and matches nothing. It is how a caller asks what one folder holds of a cross-account search, counted in the same conversations the unscoped listing renders. A folder the scope already excludes — Trash, a muted one, one of a muted account — stays excluded.
+      Folder scope: `mailboxId` narrows the same scope to one folder, and composes with `accountId` as a further AND — a folder of another account leaves the scope empty and matches nothing. It is how a caller asks what one folder holds of a cross-account search, counted in the same conversations the unscoped listing renders. A folder the scope already excludes — Trash, a muted one, one of a muted account — stays excluded, unless `everywhere` asks for it.
       
       Muted senders: `muted=false` excludes rows whose From address is muted, `muted=true` returns only those, and omitting it filters nothing. Muting is a property of the address rather than a column on the row, so this is the one predicate that reaches outside the ThreadMessage table; it applies to the listing and the `count` alike, which is what lets a caller that hides muted mail state a number that is the size of what it renders.
       
@@ -1604,7 +1608,7 @@ namespace RemitApi {
     @extension("x-amazon-apigateway-integration", APIGatewayIntegration)
     @extension("x-remit-scope", "mail:read")
     @toolName("list_threads")
-    @commandName("inbox")
+    @commandName("messages list")
     @commandColumns("threadId", "messageId", "sentDate", "fromEmail", "subject")
     @get
     op listAllThreads(
@@ -1618,63 +1622,67 @@ namespace RemitApi {
       @query(#{ explode: true })
       limit?: int32,
 
-      @doc("When true, return only starred threads — every starred thread in the config, across all non-muted mailboxes, not just the INBOX scope. Starredness is read from `hasStars`, the boolean of record.")
+      @doc("Only starred mail. It can be in any folder, except Trash, Junk and Gmail's All Mail.")
       @query(#{ explode: true })
       starred?: boolean,
 
-      @doc("Free text to match against subject, From address and body text. Supplying it switches the listing into search mode, which widens the scope past INBOX to every non-muted mailbox — see the operation description. Omitting it leaves the listing unchanged.")
+      @doc("Words to look for in the subject, the sender and the first text of a mail. Every word has to match. It looks in every folder except Trash.")
       @query(#{ explode: true })
       query?: string,
 
-      @doc("Match the From address or display name against this text. One field, where `query` matches subject and From at once, so `from:` can be asked for on its own. Applied as a SQL predicate over the whole scope; it does not widen the scope the way `query` does.")
+      @doc("Only mail whose sender has this text in the name or the address.")
       @query(#{ explode: true })
       from?: string,
 
-      @doc("Match the subject against this text. One field, where `query` matches subject and From at once, so `subject:` can be asked for on its own. Applied as a SQL predicate over the whole scope; it does not widen the scope the way `query` does.")
+      @doc("Only mail with this text in the subject.")
       @query(#{ explode: true })
       subject?: string,
 
-      @doc("Narrow every mode to one account's mailboxes. The listing, the search and the `count` all read the same narrowed scope, so a count is the size of what the caller renders rather than of the cross-account aggregate. An account the caller does not own, or one that is muted, holds no mailboxes here and matches nothing.")
+      @doc("Only mail of this account. An unknown or muted account has none.")
       @query(#{ explode: true })
       accountId?: UUID,
 
-      @doc("Narrow every mode to one folder. Applied to the same scope `accountId` narrows, and after it, so the two compose and a folder of another account matches nothing. A folder outside the scope — Trash, a muted folder, one of a muted account — matches nothing either. The listing, the search and the `count` all read the narrowed scope, which is what lets a caller ask how much of a cross-account search one folder holds and get the conversations that folder would render, not a page's share of them.")
+      @doc("Only mail in this folder. A folder that the listing doesn't reach has none, such as Trash, unless `everywhere` asks for it.")
       @query(#{ explode: true })
       mailboxId?: UUID,
 
-      @doc("List one label across every account: replaces the INBOX scope with the mail in that label's folder in each non-muted account, plus the mail the label was applied to, by a filter or by Remit (`Spam`, `Phishing`), in any folder a search reaches. Composes with `query`, the field and row filters, `accountId`, `mailboxId` and `count` as a further narrowing of the same scope. A label the caller does not own matches nothing.")
+      @doc("Look in every folder except Trash, as with `query`, and not only in the inbox. Together with `mailboxId` it is that one folder, also when it is Trash or muted.")
+      @query(#{ explode: true })
+      everywhere?: boolean,
+
+      @doc("Only mail with this label, in any folder except Trash: the mail in the label's own folders, and the mail that the label was put on. An unknown label has none.")
       @query(#{ explode: true })
       labelId?: UUID,
 
-      @doc("Filter by whether the From address is muted. `false` excludes muted senders, `true` returns only them, and omitting it filters nothing. Muting lives on the Address rather than on the row, so this is evaluated against the sender's flags; it narrows the `count` exactly as it narrows the listing.")
+      @doc("Only mail of senders you muted, or with `false` none of it. Without it, muting changes nothing.")
       @query(#{ explode: true })
       muted?: boolean,
 
-      @doc("Filter to messages with one of these header-derived categories, as a union over the values given. Applied as a SQL predicate over the whole scope, so a page comes back full of matches however rare the category is. `uncategorized` is one of them — the pending state's name, never the absence of one.")
+      @doc("Only mail in one of these categories. `uncategorized` is the mail that has none yet.")
       @query(#{ explode: true })
       category?: MessageCategory[],
 
-      @doc("When true, return only unread messages. A column on the row, so it narrows the query rather than the page.")
+      @doc("Only unread mail, or with `false` only mail that was read.")
       @query(#{ explode: true })
       unread?: boolean,
 
-      @doc("When true, return only messages carrying an attachment. A column on the row, so it narrows the query rather than the page.")
+      @doc("Only mail with an attachment, or with `false` only mail without one.")
       @query(#{ explode: true })
       attachments?: boolean,
 
-      @doc("Only messages dated before this instant, exclusive. An ISO 8601 date-time with a zone offset, matched against the message date. Composes with `after` into a range and with every mode, and narrows the `count` as it narrows the listing.")
+      @doc("Only mail dated before this moment, an ISO 8601 date-time with a zone offset.")
       @query(#{ explode: true })
       before?: offsetDateTime,
 
-      @doc("Only messages dated at or after this instant. An ISO 8601 date-time with a zone offset, matched against the message date. Composes with `before` into a range and with every mode, and narrows the `count` as it narrows the listing.")
+      @doc("Only mail dated at or after this moment, an ISO 8601 date-time with a zone offset.")
       @query(#{ explode: true })
       after?: offsetDateTime,
 
-      @doc("Include how many conversations the listing matches, exactly, over the whole scope. Opt-in because it is a second read over the entire match set rather than a by-product of the page: ask for it on a deliberate act, never on a keystroke.")
+      @doc("Also say how many conversations match, over all pages. It reads every match, so ask for it only when somebody wants the number.")
       @query(#{ explode: true })
       count?: boolean,
 
-      @doc("Return matching rows. Default true; set false for a count-only response.")
+      @doc("With `false` the answer has no mail, only the count.")
       @query(#{ explode: true })
       results?: boolean,
     ): ThreadSearchResponse | ValidationError | UnauthorizedError;

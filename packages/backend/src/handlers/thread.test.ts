@@ -67,10 +67,15 @@ const ownership = {
 
 describe("buildListThreadMessagesOptions", () => {
 	it("defaults to oldest-first and hides soft-deleted messages", () => {
-		assert.deepEqual(buildListThreadMessagesOptions({}), {
-			order: "asc",
-			excludeDeleted: true,
-		});
+		assert.deepEqual(
+			buildListThreadMessagesOptions({ continuationToken: "page-2" }),
+			{
+				order: "asc",
+				continuationToken: "page-2",
+				limit: 100,
+				excludeDeleted: true,
+			},
+		);
 	});
 
 	it("honours an explicit order", () => {

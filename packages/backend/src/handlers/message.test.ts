@@ -8,10 +8,35 @@ import type { Context } from "openapi-backend";
 import { testApiConfig } from "../config/test-config.js";
 import type { RemitClient } from "../service/data-client.js";
 import {
+	buildBodyPartResponses,
 	GENERIC_FAILURE_REASON,
 	MessageBulkOperations,
 	settleSpamReportBulk,
 } from "./message.js";
+
+it("gives the parts in the order of the mail", () => {
+	const part = (partPath: string) => ({
+		bodyPartId: partPath,
+		partPath,
+		mediaType: "TEXT",
+		mediaSubtype: "plain",
+		sizeOctets: 1,
+		isMultipart: false,
+	});
+	const parts = buildBodyPartResponses(
+		["10", "2.1", "1", "2", "2.10", "2.9"].map(part),
+		{
+			contentDeliveryDomain: "https://mail.example.org",
+			accountConfigId: "config",
+			accountId: "account",
+			messageId: "message",
+		},
+	);
+	assert.deepEqual(
+		parts.map(({ partPath }) => partPath),
+		["1", "2", "2.1", "2.9", "2.10", "10"],
+	);
+});
 
 describe("settleSpamReportBulk", () => {
 	it("aggregates successes and failures, surfacing the one allowlisted reason verbatim", async () => {
