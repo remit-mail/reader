@@ -192,6 +192,8 @@ export type MicrosoftOAuthOperationIds = MatchPrefix<
 	OperationIds
 >;
 
+export type OAuthOperationIds = MatchPrefix<"OAuthOperations_", OperationIds>;
+
 export type ClassificationStatsOperationIds = MatchPrefix<
 	"ClassificationStatsOperations_",
 	OperationIds
@@ -262,8 +264,6 @@ export type PublicOperationIds =
  * handler and the entry here change places in one step (issue #1817).
  */
 export type PendingOperationIds =
-	| "OAuthOperations_oauthStart"
-	| "OAuthOperations_oauthCallback"
 	| "AccountSignInOperations_disconnectSignIn"
 	| "CalendarChangeOperations_listOpenCalendarChanges"
 	| "CalendarEventChangeOperations_resolveCalendarChange";
