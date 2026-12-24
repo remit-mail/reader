@@ -284,7 +284,8 @@ describe("runCalendarRefresh", () => {
 		["events", () => new Response(FEED)],
 		["an error", () => new Response("gone", { status: 410 })],
 	] as const) {
-		it(`writes nothing when a feed answers ${answer} after its subscription was replaced or removed`, async () => {
+		it(`writes nothing when a feed answers ${answer} after its subscription was replaced or removed`, async (t) => {
+			t.mock.timers.enable({ apis: ["Date"], now: Date.now() });
 			const person = `moved-${answer}`;
 			const replaced = await subscribe(person, "replaced");
 			const removed = await subscribe(person, "removed");
