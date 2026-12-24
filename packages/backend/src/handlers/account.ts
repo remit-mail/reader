@@ -60,7 +60,6 @@ export const AccountDetailOperations = {
 			ctx.identity.accountConfigId,
 			accountId,
 			context.request.requestBody as UpdateAccountInput,
-			ctx.config.providers,
 		);
 	},
 	AccountDetailOperations_deleteAccount: async (

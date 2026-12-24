@@ -30,18 +30,32 @@ const parseSecret = (raw: string): unknown => {
 	}
 };
 
-export const msOAuthCredentialsFromSecret =
-	(secretArn: string) => async (): Promise<MsOAuthCredentials> => {
-		const result = await secretsManager().send(
-			new GetSecretValueCommand({ SecretId: secretArn }),
+const readSecret = async (secretArn: string): Promise<MsOAuthCredentials> => {
+	const result = await secretsManager().send(
+		new GetSecretValueCommand({ SecretId: secretArn }),
+	);
+	const parsed = MsOAuthSecret.safeParse(
+		parseSecret(result.SecretString ?? ""),
+	);
+	if (!parsed.success) {
+		throw new Error(
+			"The Microsoft OAuth secret named by MSOAUTH_SECRET_ARN does not hold a JSON object with a non-empty clientId and clientSecret",
 		);
-		const parsed = MsOAuthSecret.safeParse(
-			parseSecret(result.SecretString ?? ""),
-		);
-		if (!parsed.success) {
-			throw new Error(
-				"The Microsoft OAuth secret named by MSOAUTH_SECRET_ARN does not hold a JSON object with a non-empty clientId and clientSecret",
-			);
-		}
-		return parsed.data;
+	}
+	return parsed.data;
+};
+
+/** Short enough that a rotated secret works without a restart. */
+const KEEP_MS = 5 * 60 * 1000;
+
+export const msOAuthCredentialsFromSecret = (
+	secretArn: string,
+): (() => Promise<MsOAuthCredentials>) => {
+	let kept: { credentials: MsOAuthCredentials; until: number } | undefined;
+	return async () => {
+		if (kept && kept.until > Date.now()) return kept.credentials;
+		const credentials = await readSecret(secretArn);
+		kept = { credentials, until: Date.now() + KEEP_MS };
+		return credentials;
 	};
+};

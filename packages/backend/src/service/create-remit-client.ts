@@ -181,6 +181,7 @@ export interface RemitClientCore {
 	mailTransports: MailTransports;
 
 	getClassificationDefault: () => Promise<ClassificationDeploymentDefault>;
+	providers: ProviderList;
 	classificationDefault: ClassificationDefaultStore;
 
 	// RFC 041: the spam service body sync asks, and the evidence it gathers
@@ -280,6 +281,7 @@ export interface RemitClientSharedDeps {
 	queues: RemitClientQueues;
 	classificationDefault: ClassificationDefaultStore;
 	spamPipeline: SpamPipeline;
+	/** Every provider this host knows. The gate for outside services and the spam check read it here. */
 	providers: ProviderList;
 }
 
@@ -421,6 +423,7 @@ export const createRemitCore = (
 		classificationDefault,
 		getClassificationDefault: async () =>
 			(await classificationDefault.get()).value,
+		providers,
 		spam: {
 			spamPipeline,
 			providers,
@@ -508,6 +511,8 @@ export const composeReadPathServices = (
 	sync: Pick<SyncQueueServices, "flagQueue">,
 ): ReadPathServices => {
 	const classifierConfig = {
+		account: core.account,
+		providers: core.providers,
 		accountSetting: core.accountSetting,
 		accountConfig: core.accountConfig,
 		getClassificationDefault: core.getClassificationDefault,

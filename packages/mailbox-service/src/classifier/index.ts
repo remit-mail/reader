@@ -8,6 +8,10 @@ export {
 	type ClassifierScore,
 	classifyWithProvider,
 } from "./classifier-adapter.js";
+export {
+	outsideClassificationName,
+	outsideClassificationOf,
+} from "./outside-classification.js";
 
 export const CLASSIFIER_LABELS: readonly ClassificationLabelValue[] =
 	Object.values(ClassificationLabel);

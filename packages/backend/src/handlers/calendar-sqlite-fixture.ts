@@ -2,6 +2,8 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createShippedSqliteFiles } from "@remit/drizzle-service/test-sqlite";
+import type { ProviderList } from "@remit/mail-oauth-service";
+import { testApiConfig } from "../config/test-config.js";
 import { buildSqliteClient } from "../service/compose-sqlite.js";
 import type { RemitClient } from "../service/data-client.js";
 
@@ -17,7 +19,9 @@ import type { RemitClient } from "../service/data-client.js";
  * One per test file: every row is scoped by account config, so a test that
  * mints its own account config sees only what it wrote.
  */
-export const createCalendarSqliteClient = async (): Promise<{
+export const createCalendarSqliteClient = async (
+	providers: ProviderList = testApiConfig().providers,
+): Promise<{
 	client: RemitClient;
 	cleanup: () => void;
 }> => {
@@ -31,7 +35,7 @@ export const createCalendarSqliteClient = async (): Promise<{
 				delete: async () => {},
 			},
 			[{ name: "Inline", thresholds: { state: "Unset" } }],
-			async () => [],
+			providers,
 		),
 		cleanup: () => rmSync(directory, { recursive: true, force: true }),
 	};

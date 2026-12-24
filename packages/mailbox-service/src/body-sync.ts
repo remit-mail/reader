@@ -1783,7 +1783,7 @@ export class BodySyncService {
 			}),
 			classifierGate: once(async () =>
 				classifierConfig
-					? readClassifierGate(classifierConfig, accountConfigId)
+					? readClassifierGate(classifierConfig, { accountId, accountConfigId })
 					: CLASSIFIER_OFF,
 			),
 			ownAddresses: once(async () =>
