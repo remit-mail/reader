@@ -15,6 +15,7 @@ import {
 	buildOutboxAttachmentKey,
 	UPLOAD_URL_TTL_SECONDS,
 } from "@remit/storage-service";
+import { inTurn } from "./in-turn.js";
 import {
 	loadOutboxAttachmentContents,
 	type OutboxAttachmentContent,
@@ -135,11 +136,11 @@ const formatBytes = (bytes: number): string =>
 	`${(bytes / (1024 * 1024)).toFixed(1)} MB`;
 
 /**
- * The last copy each person asked for. It goes with the repository: a host can
- * have more than one service on it, and a copy that never ended on a repository
- * that is gone must not hold up the next one.
+ * The copies that run or wait, by person. They go with the repository: a host
+ * can have more than one service on it, and a copy that never ended on a
+ * repository that is gone must not hold up the next one.
  */
-const lastCopies = new WeakMap<
+const copyTurnsOf = new WeakMap<
 	IOutboxAttachmentRepository,
 	Map<string, Promise<unknown>>
 >();
@@ -149,12 +150,15 @@ export class OutboxAttachmentService {
 	private readonly attachments: IOutboxAttachmentRepository;
 	private readonly storage: StorageService;
 	private readonly now: () => number;
+	private readonly copyTurns: Map<string, Promise<unknown>>;
 
 	constructor(config: OutboxAttachmentConfig) {
 		this.outboxMessageService = config.outboxMessageService;
 		this.attachments = config.outboxAttachmentService;
 		this.storage = config.storage;
 		this.now = config.now ?? (() => Math.floor(Date.now() / 1000));
+		this.copyTurns = copyTurnsOf.get(this.attachments) ?? new Map();
+		copyTurnsOf.set(this.attachments, this.copyTurns);
 	}
 
 	/**
@@ -292,22 +296,6 @@ export class OutboxAttachmentService {
 		return { outcome: "Minted", reservation: this.reservationOf(row) };
 	};
 
-	/** Starts a copy once the person's earlier ones have ended, well or not. */
-	private inTurn = <T>(
-		accountConfigId: string,
-		copy: () => Promise<T>,
-	): Promise<T> => {
-		const copies =
-			lastCopies.get(this.attachments) ?? new Map<string, Promise<unknown>>();
-		lastCopies.set(this.attachments, copies);
-		const turn = (copies.get(accountConfigId) ?? Promise.resolve()).then(
-			copy,
-			copy,
-		);
-		copies.set(accountConfigId, turn);
-		return turn;
-	};
-
 	/**
 	 * Puts a file of a received mail on a draft. A copy that is there is the
 	 * answer, and one that stopped halfway is finished.
@@ -315,7 +303,7 @@ export class OutboxAttachmentService {
 	copy = (
 		input: CopyOutboxAttachmentInput,
 	): Promise<CompleteOutboxAttachmentOutcome> =>
-		this.inTurn(input.accountConfigId, () => this.copyNow(input));
+		inTurn(this.copyTurns, input.accountConfigId, () => this.copyNow(input));
 
 	private copyNow = async (
 		input: CopyOutboxAttachmentInput,
@@ -712,7 +700,7 @@ export class OutboxAttachmentService {
 		to: { accountId: string; outboxMessageId: string },
 		keepIds?: readonly string[],
 	): Promise<OutboxMessageMove["files"]> =>
-		this.inTurn(draft.accountConfigId, () =>
+		inTurn(this.copyTurns, draft.accountConfigId, () =>
 			this.copyAllNow(draft, to, keepIds),
 		);
 
