@@ -60,7 +60,7 @@ describe("GET /accounts/oauth/microsoft/callback through the dev-server's own ap
 		assert.equal(response.status, 302);
 		assert.equal(
 			response.headers.get("location"),
-			`${WEB_ORIGIN}/settings/accounts?oauthError=access_denied`,
+			`${WEB_ORIGIN}/settings/accounts?provider=microsoft&oauthError=access_denied`,
 		);
 	});
 });

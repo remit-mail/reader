@@ -91,6 +91,7 @@ const world = (syncStatus: MailboxItem["syncStatus"]): Writes => {
 			},
 		},
 		label: { listByAccountConfig: async () => [] },
+		calendarStore: { repos: { calendarChange: { list: async () => [] } } },
 		labelMailbox: { listByLabel: async () => [] },
 		organizeJobRequest: {
 			create: async (input: Record<string, unknown>) => ({

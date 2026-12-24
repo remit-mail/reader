@@ -59,6 +59,7 @@ const CONTRACT_TOOLS: readonly ToolName<"RemitImap.RemitApi">[] = [
 	"create_account",
 	"test_connection",
 	"update_account",
+	"disconnect_sign_in",
 	"trigger_sync",
 	"get_sync_status",
 	"get_classification_default",
