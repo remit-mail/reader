@@ -237,7 +237,7 @@ export class FlagQueueService {
 	};
 
 	/**
-	 * Flip one flag field. Returns whether the list row has to change.
+	 * Flip one flag field. Returns the marker when the list row has to change.
 	 *
 	 * - The marker is written first, so a crash never leaves a flip that the
 	 *   server is not told about.
@@ -254,7 +254,7 @@ export class FlagQueueService {
 		mailboxId: string,
 		flagName: FlippedFlag,
 		operation: FlagPushOperationValue,
-	): Promise<boolean> => {
+	): Promise<MessageFlagPushItem | undefined> => {
 		const listing = await this.threadMessageService.findByMessageId(
 			accountConfigId,
 			messageId,
@@ -263,16 +263,16 @@ export class FlagQueueService {
 			flagName === MessageSystemFlag.Seen ? listing?.isRead : listing?.hasStars;
 		const changes = (operation === "add") !== (present ?? false);
 
-		if (changes) {
-			await this.flagPushService.flip({
-				accountId,
-				accountConfigId,
-				messageId,
-				mailboxId,
-				flagName,
-				operation,
-			});
-		}
+		const marker = changes
+			? await this.flagPushService.flip({
+					accountId,
+					accountConfigId,
+					messageId,
+					mailboxId,
+					flagName,
+					operation,
+				})
+			: undefined;
 
 		if (operation === "add") {
 			await this.messageFlagService.addFlag(messageId, flagName);
@@ -280,7 +280,7 @@ export class FlagQueueService {
 			await this.messageFlagService.removeFlag(messageId, flagName);
 		}
 
-		return changes;
+		return marker;
 	};
 
 	/** The marker, then what the app shows, then the wake-up. */
@@ -290,7 +290,7 @@ export class FlagQueueService {
 		{ messageId, mailboxId }: MessageItem,
 		isRead: boolean,
 	): Promise<boolean> => {
-		const changed = await this.flipFlag(
+		const marker = await this.flipFlag(
 			accountId,
 			accountConfigId,
 			messageId,
@@ -298,16 +298,10 @@ export class FlagQueueService {
 			MessageSystemFlag.Seen,
 			isRead ? "add" : "remove",
 		);
-		if (changed) {
-			await this.updateThreadMessageIsRead(accountConfigId, messageId, isRead);
-			await this.flagPushService.wake({
-				accountId,
-				accountConfigId,
-				messageId,
-				flagName: MessageSystemFlag.Seen,
-			});
-		}
-		return changed;
+		if (!marker) return false;
+		await this.updateThreadMessageIsRead(accountConfigId, messageId, isRead);
+		await this.flagPushService.wake(marker);
+		return true;
 	};
 
 	/**
@@ -412,7 +406,7 @@ export class FlagQueueService {
 			const color =
 				input.starColor ?? (starred ? StarColor.Yellow : StarColor.None);
 
-			const changed = await this.flipFlag(
+			const marker = await this.flipFlag(
 				accountId,
 				accountConfigId,
 				messageId,
@@ -426,14 +420,7 @@ export class FlagQueueService {
 				hasStars: starred,
 				star: color,
 			});
-			if (changed) {
-				await this.flagPushService.wake({
-					accountId,
-					accountConfigId,
-					messageId,
-					flagName: MessageSystemFlag.Flagged,
-				});
-			}
+			if (marker) await this.flagPushService.wake(marker);
 		}
 
 		// Return current state
@@ -453,25 +440,18 @@ export class FlagQueueService {
 	};
 
 	/**
-	 * Show a mail again as it was before a change the mail server did not take.
+	 * Show the state the mail server has instead of a change it does not get.
 	 * The caller drops the marker after this, so a worker that stops in between
-	 * leaves a change that is still owed. A keyword has no local state to undo.
+	 * leaves a change that is still owed.
 	 */
-	undo = async (
-		change: Pick<
-			MessageFlagPushItem,
-			"accountConfigId" | "messageId" | "flagName" | "operation"
-		>,
+	showServerState = async (
+		{
+			accountConfigId,
+			messageId,
+			flagName,
+		}: Pick<MessageFlagPushItem, "accountConfigId" | "messageId" | "flagName">,
+		present: boolean,
 	): Promise<void> => {
-		const { accountConfigId, messageId, flagName } = change;
-		if (
-			flagName !== MessageSystemFlag.Seen &&
-			flagName !== MessageSystemFlag.Flagged
-		) {
-			return;
-		}
-
-		const present = change.operation === "remove";
 		if (present) {
 			await this.messageFlagService.addFlag(messageId, flagName);
 		} else {
@@ -482,6 +462,14 @@ export class FlagQueueService {
 			await this.updateThreadMessageIsRead(accountConfigId, messageId, present);
 			return;
 		}
+		if (flagName !== MessageSystemFlag.Flagged) return;
+
+		// A star that stays keeps the colour the person gave it.
+		const listing = await this.threadMessageService.findByMessageId(
+			accountConfigId,
+			messageId,
+		);
+		if (listing?.hasStars === present) return;
 		await this.updateThreadMessageStars(accountConfigId, messageId, {
 			hasStars: present,
 			star: present ? StarColor.Yellow : StarColor.None,

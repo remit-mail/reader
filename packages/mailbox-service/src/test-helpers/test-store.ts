@@ -252,6 +252,7 @@ export const spamConfigFor = (
 	domainRegistration: store.domainRegistration,
 	rdap: { lookup: async () => undefined },
 	accountService: store.account,
+	providers: async () => [],
 	accountSetting: store.accountSetting,
 	labelService: store.label,
 	messageLabelService: store.messageLabel,

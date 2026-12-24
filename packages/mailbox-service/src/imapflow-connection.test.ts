@@ -774,8 +774,15 @@ describe("ImapFlowConnection.deleteMessages", () => {
 });
 
 describe("ImapFlowConnection.changeFlag", () => {
-	/** imapflow answers a STORE with `answer`, and the search after it with `matched`. */
-	const changing = (answer: boolean, matched: number[] | false) => {
+	/**
+	 * imapflow answers a STORE with `answer`, the search after it with `matched`, and
+	 * a fetch of the mail with `flags`, or without the mail.
+	 */
+	const changing = (
+		answer: boolean,
+		matched: number[] | false,
+		flags?: string[],
+	) => {
 		const searches: unknown[] = [];
 		const connection = buildConnectionWithClient({
 			messageFlagsAdd: async () => answer,
@@ -784,6 +791,7 @@ describe("ImapFlowConnection.changeFlag", () => {
 				searches.push(query);
 				return matched;
 			},
+			fetchOne: async () => flags && { uid: 5, seq: 1, flags: new Set(flags) },
 		});
 		Object.assign(connection as unknown as Record<string, unknown>, {
 			currentMailbox: "INBOX",
@@ -795,10 +803,34 @@ describe("ImapFlowConnection.changeFlag", () => {
 		for (const answer of [true, false]) {
 			await changing(answer, []).connection.changeFlag(5, "\\Seen", "add");
 			await assert.rejects(
-				changing(answer, [5]).connection.changeFlag(5, "\\Seen", "add"),
+				changing(answer, [5], []).connection.changeFlag(5, "\\Seen", "add"),
+				FlagRefusedError,
+			);
+			await assert.rejects(
+				changing(answer, [5], ["\\Seen"]).connection.changeFlag(
+					5,
+					"\\Seen",
+					"remove",
+				),
 				FlagRefusedError,
 			);
 		}
+	});
+
+	it("believes the mail itself when the search still finds the old state", async () => {
+		await changing(true, [5], ["\\Seen"]).connection.changeFlag(
+			5,
+			"\\Seen",
+			"add",
+		);
+		await changing(true, [5], []).connection.changeFlag(5, "\\Seen", "remove");
+	});
+
+	it("fails without a verdict when the server gives no flags", async () => {
+		await assert.rejects(
+			changing(true, [5]).connection.changeFlag(5, "\\Seen", "add"),
+			/No flags for uid 5/,
+		);
 	});
 
 	it("looks for the state from before the change", async () => {

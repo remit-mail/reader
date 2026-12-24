@@ -1,8 +1,13 @@
 import assert from "node:assert/strict";
 import { Readable } from "node:stream";
 import { afterEach, describe, it, type TestContext } from "node:test";
+import { inspect } from "node:util";
 import type { OutboxMessageItem } from "@remit/data-ports";
-import { ForbiddenError } from "@remit/data-ports/errors";
+import {
+	AttachmentNotCopiedError,
+	answerOf,
+	ForbiddenError,
+} from "@remit/data-ports/errors";
 import {
 	OutboxAttachmentRejectionReason,
 	OutboxMessageStatus,
@@ -481,10 +486,13 @@ describe("copying a file of a mail to a draft", () => {
 			},
 		});
 	};
-	const notCopied = {
-		name: "AttachmentNotCopiedError",
-		statusCode: 409,
-		message: /"plan\.pdf" could not be copied/,
+	const notCopied = (error: unknown): boolean => {
+		assert.ok(error instanceof AttachmentNotCopiedError);
+		assert.equal(error.statusCode, 409);
+		assert.match(error.message, /^Attachment \w+ could not be copied/);
+		assert.doesNotMatch(inspect(error), /plan\.pdf/);
+		assert.match(answerOf(error), /^"plan\.pdf" could not be copied/);
+		return true;
 	};
 
 	it("stops when a read or a write is silent, and goes on with the next copy", async (t) => {

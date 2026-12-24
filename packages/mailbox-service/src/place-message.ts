@@ -4,8 +4,10 @@ import type {
 	MessageItem,
 	UpdateMessageInput,
 } from "@remit/data-ports";
+import { ROLE_SPECIAL_USE } from "@remit/data-ports/folder-role";
 import { isValidMessageId } from "@remit/data-ports/id";
 import { PlacementReason } from "@remit/domain-enums";
+import type { FolderRole } from "@remit/mail-oauth-service";
 import type { ParsedMail } from "mailparser";
 import type { FolderRoleMailboxes } from "./folder-placement.js";
 import {
@@ -20,7 +22,7 @@ import type { SenderPlacement } from "./sender-placement.js";
 export interface PlaceMessageDeps {
 	mailboxSpecialUseService: Pick<
 		IMailboxSpecialUseRepository,
-		"findArchiveMailbox"
+		"findArchiveMailbox" | "listByMailboxId"
 	>;
 	placementMoveService: Pick<PlacementMoveService, "moveMessage">;
 	junkRescueService: IJunkRescueRepository;
@@ -38,6 +40,8 @@ export interface PlaceMessageInput {
 	junk: boolean;
 	move: boolean;
 	junkExit: JunkExit;
+	/** Where the spam check may not put mail of this account. */
+	spamCheckKeepsOutOf: () => Promise<readonly FolderRole[]>;
 	now: number;
 }
 
@@ -48,6 +52,8 @@ export type PlacementUpdate = Pick<
 
 export type PlaceMessageResult =
 	| { state: "Skipped" }
+	/** Judged junk, and left where it is because the server empties Junk. */
+	| { state: "KeptFromJunk"; update: PlacementUpdate }
 	| { state: "Decided"; update: PlacementUpdate };
 
 /** A rescue is recorded by content hash; older records hold the Message-ID header. */
@@ -59,6 +65,20 @@ const recordedIdentitiesOf = (
 		? [contentHash, messageId]
 		: [contentHash];
 
+/** Asks the server's own flag, because a person can appoint any folder as Junk. */
+const mayNotMoveTo = async (
+	deps: PlaceMessageDeps,
+	{ spamCheckKeepsOutOf }: PlaceMessageInput,
+	mailboxId: string,
+): Promise<boolean> => {
+	const roles = await spamCheckKeepsOutOf();
+	if (roles.length === 0) return false;
+	const flags = await deps.mailboxSpecialUseService.listByMailboxId(mailboxId);
+	return flags.some(({ specialUse }) =>
+		roles.some((role) => ROLE_SPECIAL_USE[role] === specialUse),
+	);
+};
+
 /**
  * Moves a message where {@link decidePlacement} says. Once Remit has recorded
  * that it rescued a message from Junk, it leaves that mail there when something
@@ -69,6 +89,9 @@ const recordedIdentitiesOf = (
  *
  * A sender marked Never in Spam is the owner's standing rule, so that mail
  * leaves Junk on every arrival.
+ *
+ * Junk mail stays where it is when the mail server empties the Junk folder, or a
+ * wrong answer would cost the person that mail.
  */
 export const placeMessage = async (
 	deps: PlaceMessageDeps,
@@ -104,6 +127,19 @@ export const placeMessage = async (
 				}[destination];
 	if (!input.move || !target || target.mailboxId === message.mailboxId) {
 		return { state: "Decided", update: decided };
+	}
+
+	if (
+		destination === "junk" &&
+		(await mayNotMoveTo(deps, input, target.mailboxId))
+	) {
+		return {
+			state: "KeptFromJunk",
+			update: {
+				...decided,
+				...(record ? { placementVerdict: { ...record, dryRun: true } } : {}),
+			},
+		};
 	}
 
 	const isRescue =

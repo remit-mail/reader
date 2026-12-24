@@ -13,12 +13,15 @@ export type { FolderRoleUnresolvedReason };
  */
 export interface PublicApiError {
 	code: string;
+	/** What the person reads, when the error's own message says less. */
+	message?: string;
 	details?: Record<string, string>;
 }
 
 export const isPublicApiError = (value: unknown): value is PublicApiError => {
 	if (typeof value !== "object" || value === null) return false;
 	if (!("code" in value) || typeof value.code !== "string") return false;
+	if ("message" in value && typeof value.message !== "string") return false;
 	if (!("details" in value) || value.details === undefined) return true;
 	if (typeof value.details !== "object" || value.details === null) return false;
 	return Object.values(value.details).every(
@@ -30,6 +33,27 @@ export class HTTPError extends Error {
 	public statusCode = 500;
 	publicApiError?: PublicApiError;
 }
+
+/**
+ * Gives an error about a file the answer that its person reads, with the file's
+ * name in it. Errors get logged, and there a file goes by its id: the error's
+ * own message has the id, and a logger does not print this answer.
+ */
+export const withFileAnswer = <E extends HTTPError>(
+	error: E,
+	answer: PublicApiError & { message: string },
+): E =>
+	Object.defineProperty(error, "publicApiError", {
+		value: answer,
+		enumerable: false,
+	});
+
+/** The sentence for the person whose request ended in this error. */
+export const answerOf = (error: unknown): string => {
+	if (!(error instanceof Error)) return String(error);
+	const answer = "publicApiError" in error ? error.publicApiError : undefined;
+	return (isPublicApiError(answer) && answer.message) || error.message;
+};
 
 export class BadRequestError extends HTTPError {
 	override name = "BadRequestError";
@@ -170,6 +194,11 @@ export class MessageTextPendingError extends ConflictError {
 	}
 }
 
+export interface AttachmentName {
+	outboxAttachmentId: string;
+	filename: string;
+}
+
 /**
  * Storage stopped answering while a file was copied to a draft. Its own code,
  * because the draft is as it was and the same request can succeed.
@@ -177,14 +206,15 @@ export class MessageTextPendingError extends ConflictError {
 export class AttachmentNotCopiedError extends ConflictError {
 	override name = "AttachmentNotCopiedError";
 
-	constructor(filename: string) {
+	constructor({ outboxAttachmentId, filename }: AttachmentName) {
 		super(
-			`"${filename}" could not be copied, because the storage stopped answering. Try again.`,
+			`Attachment ${outboxAttachmentId} could not be copied, because the storage stopped answering.`,
 		);
-		this.publicApiError = {
+		withFileAnswer(this, {
 			code: "attachment_not_copied",
+			message: `"${filename}" could not be copied, because the storage stopped answering. Try again.`,
 			details: { filename },
-		};
+		});
 	}
 }
 

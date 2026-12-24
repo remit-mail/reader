@@ -281,7 +281,7 @@ export interface RemitClientSharedDeps {
 	queues: RemitClientQueues;
 	classificationDefault: ClassificationDefaultStore;
 	spamPipeline: SpamPipeline;
-	/** Every provider this host knows. The gate for outside services reads it here. */
+	/** Every provider this host knows. The gate for outside services and the spam check read it here. */
 	providers: ProviderList;
 }
 
@@ -426,6 +426,7 @@ export const createRemitCore = (
 		providers,
 		spam: {
 			spamPipeline,
+			providers,
 			domainRegistration: repositories.domainRegistration,
 			rdap: new RdapClient(fetch),
 			accountService: repositories.account,

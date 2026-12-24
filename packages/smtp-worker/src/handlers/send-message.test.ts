@@ -3,6 +3,7 @@ import { randomUUID } from "node:crypto";
 import net from "node:net";
 import { afterEach, beforeEach, describe, it } from "node:test";
 import { setTimeout } from "node:timers/promises";
+import { inspect } from "node:util";
 import type {
 	CreateAccountInput,
 	CreateOutboxMessageInput,
@@ -212,9 +213,9 @@ const accountRow = (w: World, a: Arranged) => w.repos.account.get(a.accountId);
 const attach = async (
 	w: World,
 	a: Arranged,
-	file: { filename: string; content: Buffer | null },
+	file: { id?: string; filename: string; content: Buffer | null },
 ): Promise<void> => {
-	const outboxAttachmentId = `att-${file.filename}`;
+	const outboxAttachmentId = file.id ?? `att-${file.filename}`;
 	const reserved = await w.repos.outboxAttachment.reserve(
 		{
 			outboxAttachmentId,
@@ -224,7 +225,7 @@ const attach = async (
 			filename: file.filename,
 			contentType: "application/pdf",
 			sizeBytes: file.content?.length ?? 4,
-			storageKey: `key/${file.filename}`,
+			storageKey: `key/${outboxAttachmentId}`,
 			reservationExpiresAt: Math.floor(Date.now() / 1000) + 3600,
 		},
 		{
@@ -337,9 +338,20 @@ describe("handleSendMessage", () => {
 
 	it("retries a message whose files could not be read, below the budget", async () => {
 		const a = await arrange(w);
-		await attach(w, a, { filename: "payroll.xlsx", content: null });
+		await attach(w, a, {
+			id: "att-1",
+			filename: "payroll.xlsx",
+			content: null,
+		});
 
-		await assert.rejects(() => handleSendMessage(a.event, w.ctx, 1));
+		await assert.rejects(
+			() => handleSendMessage(a.event, w.ctx, 1),
+			(error: unknown) => {
+				assert.match(inspect(error), /Attachment att-1 could not be read/);
+				assert.doesNotMatch(inspect(error), /payroll\.xlsx/);
+				return true;
+			},
+		);
 
 		assert.deepEqual(w.requests, [], "never dialled the server");
 		assert.equal((await outboxRow(w, a)).status, OutboxMessageStatus.queued);

@@ -39,6 +39,7 @@ import type { SyncMailboxesEvent, SyncMessagesEvent } from "../events.js";
 import { isStale } from "../freshness.js";
 import { withOAuthLifecycle } from "../with-oauth-lifecycle.js";
 import { buildLifecycleDeps } from "../with-oauth-lifecycle-deps.js";
+import { FLAG_PUSH_TIME_LIMIT_MS } from "./flag-push.js";
 import { createImportedFolder } from "./imported-folder.js";
 import { orderMailboxesForSync } from "./mailbox-sync-order.js";
 
@@ -360,12 +361,14 @@ const syncMailboxesForAccount = async (
 };
 
 /**
- * Wake the worker again for the flag pushes the server doesn't have yet: the
- * wake-up never reached the queue, or a worker picked it up and could not settle
- * it. This runs once the server answered, so changes don't pile up in the queue
- * while it is away. Rounds that wait behind each other can send one change more
- * than once, and the later ones find no marker. The round does it rather than
- * message sync, because an unchanged folder skips message sync.
+ * Wake the worker again for the flag pushes the server doesn't have yet: the wake-
+ * up never reached the queue or got lost from it, or a worker picked it up and
+ * could not settle it. This runs once the server answered, so changes don't pile
+ * up in the queue while it is away. Rounds that wait behind each other can send
+ * one change more than once, and the later jobs then find it done. Whether a
+ * change is too old to go out is for the job to decide, which has the mail at
+ * hand. The round does it rather than message sync, because an unchanged folder
+ * skips message sync.
  */
 const wakeOwedFlagPushes = async (
 	{
@@ -375,7 +378,10 @@ const wakeOwedFlagPushes = async (
 	{ accountId }: AccountItem,
 	log: Logger,
 ): Promise<void> => {
-	const owed = await flagPush.listUnqueuedByAccountId(accountId);
+	const owed = await flagPush.listUnqueuedByAccountId(
+		accountId,
+		Date.now() - FLAG_PUSH_TIME_LIMIT_MS.afterMade,
+	);
 	if (owed.length === 0) return;
 
 	log.info(
@@ -383,12 +389,9 @@ const wakeOwedFlagPushes = async (
 		"Found flag-push marker(s) the server does not have yet; sending them again",
 	);
 
-	await pMap(
-		owed,
-		({ accountConfigId, messageId, flagName }) =>
-			flagPushQueue.wake({ accountId, accountConfigId, messageId, flagName }),
-		{ concurrency: FLAG_PUSH_DRAIN_CONCURRENCY },
-	);
+	await pMap(owed, (marker) => flagPushQueue.wake(marker), {
+		concurrency: FLAG_PUSH_DRAIN_CONCURRENCY,
+	});
 };
 
 type SyncMessagesInput = Omit<SyncMessagesEvent, "eventId" | "timestamp">;

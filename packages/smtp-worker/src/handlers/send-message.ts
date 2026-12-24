@@ -160,7 +160,7 @@ const UNFILED_CONNECTION_LOST =
  */
 const attachmentFailureReason = (error: unknown): string =>
 	error instanceof OutboxAttachmentUnavailableError
-		? `${error.message}, so this message was not sent. Remove "${error.filename}", attach it again, and send.`
+		? `${error.answer}, so this message was not sent. Remove "${error.filename}", attach it again, and send.`
 		: `The files on this message could not be read (${error instanceof Error ? error.message : String(error)}), so it was not sent. Send it again.`;
 
 const UNFILED_SEND_STOPPED =

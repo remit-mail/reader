@@ -15,6 +15,7 @@ import {
 	isNotFoundError,
 	MailSyncOffError,
 	PreconditionFailedError,
+	withFileAnswer,
 } from "@remit/data-ports/errors";
 import { bareMessageId, base36uuid } from "@remit/data-ports/id";
 import { AccountService, OutboxMessageStatus } from "@remit/domain-enums";
@@ -450,8 +451,14 @@ export class OutboxQueueService {
 			outboxMessageId,
 		);
 		if (unfinished) {
-			throw new BadRequestError(
-				`"${unfinished.filename}" has not finished uploading. Wait for it, or remove it, and send again.`,
+			throw withFileAnswer(
+				new BadRequestError(
+					`Attachment ${unfinished.outboxAttachmentId} has not finished uploading.`,
+				),
+				{
+					code: "invalid_request",
+					message: `"${unfinished.filename}" has not finished uploading. Wait for it, or remove it, and send again.`,
+				},
 			);
 		}
 
