@@ -169,8 +169,8 @@ pub async fn run(reader: &Reader<'_>, name: &str, matches: &ArgMatches) -> Resul
             return Err(Failure::wrong_use(text.to_owned()));
         }
         None => Text::Editor(match name {
-            "write" => Writing::open(name, &reader.session.api)?,
-            name => Writing::open(&format!("{name}-{}", mail(matches)?), &reader.session.api)?,
+            "write" => Writing::open(name)?,
+            name => Writing::open(&format!("{name}-{}", mail(matches)?))?,
         }),
     };
     if let Text::Editor(writing) = &text
@@ -190,7 +190,7 @@ pub async fn run(reader: &Reader<'_>, name: &str, matches: &ArgMatches) -> Resul
                 writing.remove()?;
             }
             let draft = draft?;
-            writing.note(&draft.1.outbox_message_id, &reader.session.api)?;
+            writing.note(&draft.1.outbox_message_id)?;
             outbox::offer(reader, &draft, Some(&writing), is_json).await
         }
     }

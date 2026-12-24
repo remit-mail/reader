@@ -109,7 +109,7 @@ pub async fn run(reader: &Reader<'_>, matches: &ArgMatches) -> Result<(), Failur
         refuse_only_html(&mail)?;
     }
     if is_open {
-        let own = Writing::open(&format!("edit-{id}"), &reader.session.api)?;
+        let own = Writing::open(&format!("edit-{id}"))?;
         let below = format!("The draft on the server:\n\n{}", outbox::whole(&mail));
         body.text_body = own.edit(mail.text_body.as_deref().unwrap_or_default(), &below)?;
         if body.text_body.as_deref() == Some("") {

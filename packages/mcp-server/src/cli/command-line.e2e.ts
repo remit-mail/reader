@@ -581,4 +581,19 @@ kill -9 "$(ps -o ppid= -p $PPID | tr -d ' ')"
 	const chosen = await remit(["send", forward, "--without-original"], { env });
 	assert.equal(chosen.code, 0, chosen.stderr);
 	await until(() => sent(forward));
+
+	// A draft that this sign-in can't see can be somebody else's, so its text stays.
+	const writing = join(env.XDG_STATE_HOME, "remit/writing");
+	const gone = "a".repeat(25);
+	mkdirSync(join(writing, "write"), { recursive: true });
+	writeFileSync(join(writing, "write/mail.txt"), "Not sent yet.");
+	writeFileSync(join(writing, "write/draft"), gone);
+	const another = ["write", "--to", "lee@example.com", "--subject", "Lunch"];
+	const unseen = await inTerminal(another, "n", env);
+	assert.match(unseen.shown, /Your text is still on this computer/);
+	const left = join(writing, `left-${gone}`, "mail.txt");
+	assert.equal(readFileSync(left, "utf8"), "Not sent yet.");
+	const fresh = await inTerminal(another, "n", env);
+	assert.match(fresh.shown, /You wrote nothing/);
+	assert.equal(readFileSync(left, "utf8"), "Not sent yet.");
 });

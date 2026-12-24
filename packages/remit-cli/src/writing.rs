@@ -3,13 +3,12 @@
 //! with it.
 
 use crate::Failure;
-use crate::api::runtime::visible;
 use crate::api::types::Uuid;
 use signal_hook::consts::SIGINT;
 use std::fs::{DirBuilder, DirEntry, File, TryLockError};
 use std::io::ErrorKind;
 use std::os::unix::fs::DirBuilderExt;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::process::Command;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -26,19 +25,14 @@ pub struct Writing {
 
 impl Writing {
     /// The text with a name such as `write` that somebody didn't finish, or a new one. A text
-    /// that another program is busy with stays alone, and so does one with its draft on another
-    /// server than this one.
-    pub fn open(name: &str, api: &str) -> Result<Self, String> {
+    /// that another program is busy with stays alone.
+    pub fn open(name: &str) -> Result<Self, String> {
         let all = crate::store::base("XDG_STATE_HOME", ".local/state")?.join("remit/writing");
-        Self::at(&all, name, api)
-    }
-
-    fn at(all: &Path, name: &str, api: &str) -> Result<Self, String> {
         let mut folders = DirBuilder::new();
         let folders = folders.recursive(true).mode(0o700);
         let failed = |error: std::io::Error| format!("{}: {error}", all.display());
-        folders.create(all).map_err(failed)?;
-        let entries: std::io::Result<Vec<_>> = std::fs::read_dir(all).map_err(failed)?.collect();
+        folders.create(&all).map_err(failed)?;
+        let entries: std::io::Result<Vec<_>> = std::fs::read_dir(&all).map_err(failed)?.collect();
         let mut left: Vec<_> = entries
             .map_err(failed)?
             .iter()
@@ -55,27 +49,16 @@ impl Writing {
             1 => all.join(name),
             _ => all.join(format!("{name}-{copy}")),
         });
-        let new = new.filter(|folder| !folder.join(TEXT).exists());
         for folder in left.into_iter().chain(new) {
             let failed = |error: std::io::Error| format!("{}: {error}", folder.display());
             folders.create(&folder).map_err(failed)?;
             let lock = File::open(&folder).map_err(failed)?;
             match lock.try_lock() {
                 Ok(()) => {
-                    let own = Self {
+                    return Ok(Self {
                         folder,
                         _lock: lock,
-                    };
-                    match own.noted()? {
-                        Some((draft, server)) if server != api => eprintln!(
-                            "You didn't finish draft {draft}, which is on another server: {}.\n\
-                             Its text stays on this computer, in {}. The same command goes on \
-                             with it when you use that server again.",
-                            visible(&server),
-                            own.path().display(),
-                        ),
-                        _ => return Ok(own),
-                    }
+                    });
                 }
                 Err(TryLockError::WouldBlock) => {}
                 Err(TryLockError::Error(error)) => return Err(failed(error)),
@@ -84,24 +67,17 @@ impl Writing {
         unreachable!("the numbers don't end")
     }
 
-    /// Keeps the id of the draft that the text is in, and its server, from before it can be sent.
-    pub fn note(&self, draft: &Uuid, api: &str) -> Result<(), String> {
-        crate::store::write_text(&self.folder.join(DRAFT), &format!("{draft}\n{api}"))
+    /// Keeps the id of the draft that the text is in, from before it can be sent.
+    pub fn note(&self, draft: &Uuid) -> Result<(), String> {
+        crate::store::write_text(&self.folder.join(DRAFT), &draft.0)
     }
 
     pub fn draft(&self) -> Result<Option<Uuid>, String> {
-        Ok(self.noted()?.map(|(draft, _)| draft))
-    }
-
-    fn noted(&self) -> Result<Option<(Uuid, String)>, String> {
         let path = self.folder.join(DRAFT);
         match std::fs::read_to_string(&path) {
             Err(error) if error.kind() == ErrorKind::NotFound => Ok(None),
             Err(error) => Err(format!("{}: {error}", path.display())),
-            Ok(text) => {
-                let (id, api) = text.split_once('\n').unwrap_or((&text, ""));
-                Ok(Some((Uuid(id.to_owned()), api.to_owned())))
-            }
+            Ok(id) => Ok(Some(Uuid(id))),
         }
     }
 
@@ -167,6 +143,15 @@ impl Writing {
         )
     }
 
+    /// For when the server doesn't give the draft. The text stays in the folder that this gives,
+    /// where no command goes on with it.
+    pub fn set_aside(&self, draft: &Uuid) -> Result<PathBuf, String> {
+        let aside = self.folder.with_file_name(format!("left-{draft}"));
+        let moved = std::fs::rename(&self.folder, &aside);
+        moved.map_err(|error| format!("{}: {error}", self.folder.display()))?;
+        Ok(aside)
+    }
+
     /// For when the server has the text, or there is none.
     pub fn remove(&self) -> Result<(), String> {
         let removed = std::fs::remove_dir_all(&self.folder);
@@ -180,7 +165,7 @@ fn written(text: &str) -> &str {
     above.trim_start_matches(['\r', '\n']).trim_end()
 }
 
-fn run_editor(path: &Path) -> Result<(), String> {
+fn run_editor(path: &std::path::Path) -> Result<(), String> {
     let mut chosen = ["VISUAL", "EDITOR"]
         .into_iter()
         .filter_map(crate::environment);
@@ -217,30 +202,7 @@ pub fn text_of(path: &str) -> Result<String, Failure> {
 
 #[cfg(test)]
 mod tests {
-    use super::{RULER, Writing, written};
-    use crate::api::types::Uuid;
-
-    #[test]
-    fn a_text_waits_for_the_server_that_has_its_draft() {
-        let all = std::env::temp_dir().join(format!("remit-writing-{}", std::process::id()));
-        let open = |api| Writing::at(&all, "write", api).unwrap();
-        let own = open("https://one.test/mcp/api");
-        std::fs::write(own.path(), "Hello").unwrap();
-        let draft = Uuid("a".repeat(25));
-        own.note(&draft, "https://one.test/mcp/api").unwrap();
-        let folder = own.folder.clone();
-        drop(own);
-
-        let other = open("https://two.test/mcp/api");
-        assert_ne!(other.folder, folder);
-        assert!(other.draft().unwrap().is_none());
-
-        let own = open("https://one.test/mcp/api");
-        assert_eq!(own.folder, folder);
-        assert_eq!(own.draft().unwrap().unwrap().0, draft.0);
-        assert_eq!(std::fs::read_to_string(own.path()).unwrap(), "Hello");
-        std::fs::remove_dir_all(all).unwrap();
-    }
+    use super::{RULER, written};
 
     #[test]
     fn only_what_is_above_the_ruler_is_sent() {
