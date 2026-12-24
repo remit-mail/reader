@@ -1,0 +1,1 @@
+ALTER TABLE `account_export_request` ADD `missing_mail_count` integer;

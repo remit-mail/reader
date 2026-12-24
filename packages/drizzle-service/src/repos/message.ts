@@ -1138,7 +1138,10 @@ export class DrizzleMessageRepository implements IMessageRepository {
 					string | null
 				>`(select ${threadMessageTable.threadMessageId} from ${threadMessageTable} where ${threadMessageTable.messageId} = ${messageTable.messageId} limit 1)`,
 				accountId: mailboxTable.accountId,
+				mailboxId: messageTable.mailboxId,
 				mailboxPath: mailboxTable.fullPath,
+				status: messageTable.status,
+				bodyStorageKey: messageTable.bodyStorageKey,
 			})
 			.from(messageTable)
 			.crossJoin(mailboxTable)
@@ -1153,10 +1156,13 @@ export class DrizzleMessageRepository implements IMessageRepository {
 			.limit(options?.limit ?? 100);
 		const last = rows.at(-1);
 		return {
-			items: rows.map(({ row: _, threadMessageId, ...mail }) => ({
-				...mail,
-				threadMessageId: threadMessageId ?? undefined,
-			})),
+			items: rows.map(
+				({ row: _, threadMessageId, bodyStorageKey, ...mail }) => ({
+					...mail,
+					threadMessageId: threadMessageId ?? undefined,
+					bodyStorageKey: bodyStorageKey ?? undefined,
+				}),
+			),
 			continuationToken: last && encodeToken({ row: last.row }),
 		};
 	}

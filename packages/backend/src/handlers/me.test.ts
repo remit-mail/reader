@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { after, before, describe, it, mock } from "node:test";
 import type {
 	AccountExportRequestResponse,
+	CreateExportResponse,
 	QuarantineListResponse,
 } from "@remit/api-openapi-types";
 import { deriveAccountConfigId } from "@remit/data-ports/id";
@@ -185,5 +186,42 @@ describe("MeOperations_getExport", () => {
 		await assert.rejects(getExport("export-stranger", exportId), {
 			name: "NotFoundError",
 		});
+	});
+
+	it("says how many mails are missing, and drops the error of an earlier try", async () => {
+		const exportId = await requestExport("export-retried");
+		await client.accountExportRequest.update(exportId, {
+			state: "Failed",
+			errorMessage: "the disk was full",
+		});
+		const failed = await getExport("export-retried", exportId);
+		assert.equal(failed.errorMessage, "the disk was full");
+
+		await client.accountExportRequest.update(exportId, {
+			state: "Ready",
+			missingMailCount: 2,
+		});
+
+		const ready = await getExport("export-retried", exportId);
+		assert.equal(ready.state, "Ready");
+		assert.equal(ready.missingMailCount, 2);
+		assert.equal(ready.errorMessage, undefined);
+	});
+
+	it("ends at once for somebody without a mail account", async () => {
+		const { exportId } = (await MeOperations.MeOperations_createExport(
+			{} as Context,
+			callerOf("export-without-account"),
+		)) as CreateExportResponse;
+
+		const { state, errorMessage } = await getExport(
+			"export-without-account",
+			exportId,
+		);
+		assert.equal(state, "Failed");
+		assert.equal(
+			errorMessage,
+			"There is no mail account, so there is nothing to copy.",
+		);
 	});
 });

@@ -4,9 +4,9 @@ import { buffer } from "node:stream/consumers";
 import { describe, it } from "node:test";
 import { contentsOf, filesIn } from "./test-helpers/zip-reader.js";
 import {
-	type ContentsStore,
 	contentsLine,
 	ending,
+	type PieceStore,
 	sizesAfter,
 	type ZipFile,
 	zipOf,
@@ -16,7 +16,7 @@ const FOUR_BYTES = 0xffffffff;
 
 describe("zipOf", () => {
 	const pieces: Buffer[] = [];
-	const contents: ContentsStore = {
+	const contents: PieceStore = {
 		write: async (piece, bytes) => {
 			pieces[piece] = Buffer.from(bytes);
 		},

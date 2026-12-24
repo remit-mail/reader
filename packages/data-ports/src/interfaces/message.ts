@@ -61,9 +61,11 @@ export interface IMessageRepository {
 	listAllByMailbox(mailboxId: string): Promise<MessageItem[]>;
 	/**
 	 * The mail in all folders of these accounts, in the order the rows were made.
-	 * A mail keeps its place when it moves, and one that arrives gets in at the
-	 * end, so no page misses it. Each page that holds mail has a token, because
-	 * more can arrive; the first empty page is the end.
+	 * A mail keeps its place when it moves, so no page misses mail that was there
+	 * at the first one. A mail that arrives gets in at the end, or gets the place
+	 * of a last mail that has gone, which can be behind the token. Each page that
+	 * holds mail has a token, because more can arrive; the first empty page is the
+	 * end.
 	 */
 	listByAccounts(
 		accountIds: readonly string[],

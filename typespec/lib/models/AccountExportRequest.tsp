@@ -69,6 +69,10 @@ model AccountExportRequest {
   @visibility(Lifecycle.Read)
   downloadUrl?: string;
 
+  @doc("How many mails are missing from the archive, because their text or the mails themselves weren't in Remit yet when it was made. about-this-copy.txt in the archive lists them. 0 when the archive holds all mail up to createdAt; mail that came later can be missing without being counted. While a folder is read for the first time, this can also count mail that the archive holds from another folder. Absent until state is Ready, and in a copy from before servers counted this")
+  @visibility(Lifecycle.Read)
+  missingMailCount?: int32;
+
   @doc("Human-readable error message; present only when state is Failed")
   @visibility(Lifecycle.Read)
   errorMessage?: string;
@@ -94,5 +98,6 @@ model AccountExportRequestResponse is PickProperties<
   | "expiresAt"
   | "objectKey"
   | "downloadUrl"
+  | "missingMailCount"
   | "errorMessage"
 >;

@@ -28,6 +28,7 @@ function rowToItem(
 		expiresAt: row.expiresAt ?? undefined,
 		objectKey: row.objectKey ?? undefined,
 		downloadUrl: row.downloadUrl ?? undefined,
+		missingMailCount: row.missingMailCount ?? undefined,
 		errorMessage: row.errorMessage ?? undefined,
 	};
 }
@@ -89,6 +90,8 @@ export class AccountExportRequestRepo
 		if (input.errorMessage !== undefined)
 			updates.errorMessage = input.errorMessage;
 		if (input.objectKey !== undefined) updates.objectKey = input.objectKey;
+		if (input.missingMailCount !== undefined)
+			updates.missingMailCount = input.missingMailCount;
 
 		const [row] = await this.db
 			.update(accountExportRequestTable)

@@ -93,7 +93,11 @@ export interface AccountMail {
 	/** Absent while a sync has stored the mail and not yet listed it. */
 	threadMessageId?: string;
 	accountId: string;
+	mailboxId: string;
 	mailboxPath: string;
+	status: MessageItem["status"];
+	/** Where its text is. Mails that are copies of each other share one text. */
+	bodyStorageKey?: string;
 }
 
 /**
@@ -257,6 +261,7 @@ export type AccountExportRequestItem = {
 	expiresAt?: number;
 	objectKey?: string;
 	downloadUrl?: string;
+	missingMailCount?: number;
 	errorMessage?: string;
 };
 
@@ -356,9 +361,10 @@ export type CreateAccountExportRequestInput = Omit<
 >;
 
 export type UpdateAccountExportRequestInput = Partial<
-	Pick<AccountExportRequestItem, "state" | "expiresAt" | "errorMessage"> & {
-		objectKey?: string;
-	}
+	Pick<
+		AccountExportRequestItem,
+		"state" | "expiresAt" | "errorMessage" | "objectKey" | "missingMailCount"
+	>
 >;
 
 export type OrganizeJobRequestItem = Omit<

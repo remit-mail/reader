@@ -1,0 +1,71 @@
+import type { AccountMail, ThreadMessageItem } from "@remit/data-ports";
+
+/** The file in the archive that says what the copy holds, and what it doesn't. */
+export const ABOUT_COPY = "about-this-copy.txt";
+
+const moment = (at: number): string =>
+	`${new Date(at).toISOString().slice(0, 16).replace("T", " ")} UTC`;
+
+// A subject is as long as its sender made it, and can hold line breaks.
+const MAX_FIELD = 200;
+const field = (text: string): string =>
+	text
+		.replace(/[\s\p{Cc}]+/gu, " ")
+		.trim()
+		.slice(0, MAX_FIELD);
+
+const line = (...fields: string[]): Buffer =>
+	Buffer.from(`${fields.map(field).join(" | ")}\n`);
+
+/** One mail that is missing. `listed` is absent until a sync has listed it. */
+export const missingMailLine = (
+	accountEmail: string,
+	{ mailboxPath }: Pick<AccountMail, "mailboxPath">,
+	listed:
+		| Pick<ThreadMessageItem, "sentDate" | "fromEmail" | "subject">
+		| undefined,
+): Buffer =>
+	listed
+		? line(
+				accountEmail,
+				mailboxPath,
+				moment(listed.sentDate),
+				listed.fromEmail || "(no sender)",
+				listed.subject || "(no subject)",
+			)
+		: line(accountEmail, mailboxPath, "a mail that Remit was just adding");
+
+export const unreadFolderLine = (
+	accountEmail: string,
+	mailboxPath: string,
+	mails: number,
+): Buffer =>
+	line(
+		accountEmail,
+		mailboxPath,
+		`up to ${mails} mails that Remit hadn't read from the mail server yet`,
+	);
+
+/** All of the file but the lines of what is missing, which come after it. */
+export const aboutCopy = (
+	askedAt: number,
+	mails: number,
+	missing: number,
+): string =>
+	[
+		`A copy of your mail in Remit, asked for on ${moment(askedAt)}.`,
+		"",
+		`Mails in this copy: ${mails}`,
+		`Mails that are missing: ${missing}`,
+		"",
+		...(missing === 0
+			? ["It has all mail that Remit had at that moment."]
+			: [
+					"The missing mails are listed below, because Remit didn't have them, or their",
+					"text, yet. Don't remove them from your mail server. Open a missing mail in",
+					"Remit to load it, or wait until Remit has read the folder, and ask for a new",
+					"copy. It has all other mail that Remit had at that moment.",
+				]),
+		"Mail that came in later can be missing without being counted.",
+		"",
+	].join("\n") + (missing === 0 ? "" : "\n");
