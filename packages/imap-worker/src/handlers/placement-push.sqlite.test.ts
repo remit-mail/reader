@@ -182,6 +182,16 @@ const shown = async (a: Arranged) => {
 	};
 };
 
+/** `lastChangeUndoneAt` in the sync status. */
+const undoneAt = async ({ w }: Arranged): Promise<number | undefined> => {
+	const { accountConfigId, accountId } = w.account;
+	const status = (await handlers.SyncOperations_getSyncStatus(
+		{ request: { params: { accountId } } } as never,
+		{ client: w.client, identity: { accountConfigId } } as never,
+	)) as { lastChangeUndoneAt?: number };
+	return status.lastChangeUndoneAt;
+};
+
 describe("a flag push", () => {
 	it("stores the flag on the server and clears its marker", async () => {
 		const a = await arrange();
@@ -401,6 +411,7 @@ describe("a flag push", () => {
 
 		const { flags, owed } = await shown(a);
 		assert.deepEqual({ flags, owed }, { flags: [SEEN], owed: 0 });
+		assert.equal(await undoneAt(a), undefined);
 	});
 
 	it("shows the mail as it was when the connection broke in every attempt", async () => {
@@ -879,6 +890,98 @@ describe("a flag change that waited", () => {
 		await pushFlag(a, event);
 
 		assert.equal((await shown(a)).owed, 0);
+	});
+
+	describe("in the sync status", () => {
+		const inApp = async (a: Arranged) => ({
+			flags: await flagsInApp(a),
+			unread: await unreadInApp(a),
+		});
+
+		/** What the app reads right before the time moves. */
+		const inAppWhenItMoves = (a: Arranged) => {
+			const read: Awaited<ReturnType<typeof inApp>>[] = [];
+			beforeNext(a.w.client.accountSetting, "upsert", async () => {
+				read.push(await inApp(a));
+			});
+			return read;
+		};
+
+		const asOnServer = (flags: string[]) => ({
+			flags,
+			unread: flags.includes(SEEN) ? 0 : 1,
+		});
+
+		for (const change of changes) {
+			const name = JSON.stringify(change.input);
+
+			it(`moves once a refused change is undone, and the app then reads what is true: ${name}`, async () => {
+				const { a, event } = await missed(change);
+				assert.equal(await undoneAt(a), undefined);
+				const read = inAppWhenItMoves(a);
+				const from = Date.now();
+				a.w.imap.ignoreNext.add("STORE");
+
+				await pushFlag(a, event);
+
+				assert.deepEqual(read, [asOnServer(change.before)]);
+				assert.ok(Number(await undoneAt(a)) >= from);
+			});
+
+			it(`moves once a late change is dropped, and the app then reads what is true: ${name}`, async (t) => {
+				const tick = clock(t);
+				for (const onServer of [change.before, change.wanted]) {
+					const { a, event } = await missed(change);
+					a.w.imap.store("INBOX", [a.message.uid], onServer);
+					await a.w.sync(a.inbox.mailboxId);
+					assert.equal(await undoneAt(a), undefined);
+					const read = inAppWhenItMoves(a);
+					tick(LATE);
+
+					await pushFlag(a, event);
+
+					assert.deepEqual(read, [asOnServer(onServer)]);
+					assert.equal(await undoneAt(a), Date.now());
+				}
+			});
+
+			it(`stays as it was when the change arrives: ${name}`, async (t) => {
+				const tick = clock(t);
+				const { a, event } = await missed(change);
+				a.w.imap.ignoreNext.add("STORE");
+				await pushFlag(a, event);
+				const before = await undoneAt(a);
+				assert.ok(before);
+				tick(1000);
+
+				await pushFlag(a, await make(a, change.input));
+
+				assert.deepEqual(flagsOnServer(a), change.wanted);
+				assert.equal(await undoneAt(a), before);
+			});
+		}
+
+		it("moves at the next attempt when the worker stopped right after the undo", async () => {
+			const { a, event } = await missed(changes[0]);
+			a.w.imap.ignoreNext.add("STORE");
+			beforeNext(a.w.client.accountSetting, "upsert", async () => {
+				throw new Error("no database");
+			});
+			await assert.rejects(pushFlag(a, event), /no database/);
+			assert.deepEqual(await inApp(a), asOnServer([]));
+			assert.equal(await undoneAt(a), undefined);
+
+			await pushFlag(a, event, 2);
+
+			assert.ok(await undoneAt(a));
+		});
+
+		it("stays absent when another job for the change finds it done", async () => {
+			const { a, event } = await missed(changes[0]);
+			await pushFlag(a, event);
+			await pushFlag(a, event);
+			assert.equal(await undoneAt(a), undefined);
+		});
 	});
 });
 
