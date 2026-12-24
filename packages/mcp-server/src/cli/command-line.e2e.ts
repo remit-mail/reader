@@ -89,12 +89,18 @@ const own = {
 /** Runs the command line, and hands over what it says while it runs. */
 const remit = (
 	args: string[],
-	{ env = {}, said }: { env?: object; said?: (text: string) => void } = {},
+	{
+		env = {},
+		said,
+		input = "",
+	}: { env?: object; said?: (text: string) => void; input?: string } = {},
 ): Promise<Outcome> => {
 	const child = spawn(REMIT, args, {
 		env: { ...own, ...env },
-		stdio: ["ignore", "pipe", "pipe"],
+		stdio: ["pipe", "pipe", "pipe"],
 	});
+	// The program can end without reading it.
+	child.stdin.on("error", () => {}).end(input);
 	const outcome: Outcome = { code: null, stdout: "", stderr: "" };
 	child.stdout.on("data", (text) => {
 		outcome.stdout += text;
@@ -270,6 +276,26 @@ it("stays signed in until somebody disconnects it, and then says so", async () =
 	const tokenless = await remit(["accounts", "list"], { env });
 	assert.equal(tokenless.code, 1);
 	assert.match(tokenless.stderr, /^REMIT_SERVER needs a token/);
+
+	// The machine of a server knows the steps. Settings in a new folder hold no sign-in.
+	for (const command of [
+		["config", "export"],
+		["sync", "start", EMAIL],
+	]) {
+		const signedOut = await remit(command, {
+			env: {
+				XDG_CONFIG_HOME: join(home, "nobody"),
+				REMIT_SIGN_IN_STEPS: "Do this first.",
+				REMIT_PASSWORD: "secret",
+			},
+		});
+		assert.equal(signedOut.code, 1);
+		assert.equal(signedOut.stdout, "");
+		assert.match(
+			signedOut.stderr,
+			/^You aren't signed in\. Do this first\.\nREMIT_EMAIL and REMIT_PASSWORD/,
+		);
+	}
 
 	// A script can't erase mail for good, with or without a yes.
 	const id = "a".repeat(25);
@@ -599,4 +625,47 @@ kill -9 "$(ps -o ppid= -p $PPID | tr -d ' ')"
 	const fresh = await inTerminal(another, "n", env);
 	assert.match(fresh.shown, /You wrote nothing/);
 	assert.equal(readFileSync(left, "utf8"), "Not sent yet.");
+});
+
+it("takes the address of an account, and loads the settings that it saved", async () => {
+	const env = { REMIT_TOKEN: scriptToken, REMIT_SERVER: origin };
+	const run = (command: string, input = "") =>
+		remit(command.split(" "), { env, input });
+	const second = "second@remit.test";
+	const servers = "--imap-host 127.0.0.1 --imap-port 1 --imap-tls=false";
+	const added = await run(
+		`accounts create --email ${second} ${servers} --imap-start-tls=false --password-file -`,
+		PASSWORD,
+	);
+	assert.equal(added.code, 0, added.stderr);
+	const listed = await run("accounts");
+	assert.match(listed.stdout, new RegExp(` ${second} `));
+	assert.match((await run("status")).stdout, new RegExp(`  ${second}  \\w+`));
+
+	assert.equal((await run(`filters list ${second}`)).code, 0);
+	const unknown = await run("sync start nobody@remit.test");
+	assert.equal(unknown.code, 2);
+	assert.match(unknown.stderr, /No account is called "nobody@remit\.test"/);
+	const before = await run(`sync ${second}`);
+	assert.equal(before.code, 2);
+	assert.match(before.stderr, /remit sync start <account>/);
+
+	const saved = join(home, "remit.json");
+	const exported = await run("config export");
+	assert.ok(JSON.parse(exported.stdout).schemaVersion, exported.stderr);
+	writeFileSync(saved, exported.stdout);
+	const removal = `accounts delete ${second} --yes --confirmation ${second}`;
+	assert.equal((await run(removal)).code, 0);
+	// The worker that clears a removed account doesn't run here.
+	const database = openSqlite({ filename: databases.app, mode: "open" });
+	database.exec("DELETE FROM account WHERE deleted_at IS NOT NULL");
+	database.close();
+	const loading = "--mode apply --on-existing merge";
+	const loaded = await run(`config import --document ${saved} ${loading}`);
+	assert.equal(loaded.code, 0, loaded.stdout + loaded.stderr);
+	assert.match((await run("accounts")).stdout, new RegExp(` ${second} `));
+	const checked = `config import --document - --on-existing merge`;
+	assert.equal((await run(checked, exported.stdout)).code, 0);
+	assert.equal((await run(checked, "")).code, 2);
+	assert.notEqual((await run(checked, "{}")).code, 0);
 });

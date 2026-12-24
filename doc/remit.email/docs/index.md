@@ -32,6 +32,7 @@ A 2 vCPU / 4 GB box is enough. [Install](getting-started/install/) walks through
 ## Where to go next
 
 - [Getting started](getting-started/install/): install, add your first account, stay current.
+- [The command line](getting-started/command-line/): read, write and tidy your mail in a terminal.
 - [Architecture](architecture/overview/): how the pieces fit, and the rules that keep IMAP the source of truth.
 - [Operations](operations/deployment/): running it, backing it up, updating it.
 - [Security](security/): the model as it stands, and what is still planned.

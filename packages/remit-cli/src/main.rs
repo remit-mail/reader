@@ -20,10 +20,11 @@ mod upgrade;
 mod writing;
 
 use api::cli::Effect;
-use api::client::{GetConfig, GetMailbox};
+use api::client::{ExportConfig, GetConfig, GetMailbox};
 use api::http::{Client, Error, Operation, Reply};
 use api::runtime::visible;
 use api::types::Uuid;
+use clap::error::ErrorKind;
 use clap::{Arg, ArgAction, ArgMatches, Command};
 use clap_complete::Shell;
 use serde_json::{Value, json};
@@ -61,6 +62,7 @@ This computer has to trust it once, as your browser does:
        sudo trust anchor reader-root.crt";
 
 /// Why a command stops, for a person.
+#[derive(Debug)]
 struct Failure {
     text: String,
     code: ExitCode,
@@ -72,6 +74,14 @@ impl Failure {
         Self { text, code }
     }
 }
+
+impl std::fmt::Display for Failure {
+    fn fmt(&self, to: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        to.write_str(&self.text)
+    }
+}
+
+impl std::error::Error for Failure {}
 
 impl From<String> for Failure {
     fn from(text: String) -> Self {
@@ -97,7 +107,31 @@ struct Session {
 }
 
 fn main() -> ExitCode {
-    match run(&command().get_matches()) {
+    let matches = match command().try_get_matches() {
+        Ok(matches) => matches,
+        Err(error) => {
+            // A lookup in the middle of the arguments, which has a reason and a code of its own.
+            let source = std::error::Error::source(&error);
+            if let Some(failure) = source.and_then(|source| source.downcast_ref::<Failure>()) {
+                eprintln!("{failure}");
+                return failure.code;
+            }
+            let _ = error.print();
+            let typed = std::env::args_os().skip(1);
+            let typed: Vec<_> = typed
+                .map(|word| word.to_string_lossy().into_owned())
+                .collect();
+            if let Some(now) = renamed(error.kind(), &typed) {
+                eprintln!("\nThis is another command now: remit {now}");
+            }
+            return if error.use_stderr() {
+                ExitCode::from(2)
+            } else {
+                ExitCode::SUCCESS
+            };
+        }
+    };
+    match run(&matches) {
         Ok(()) => ExitCode::SUCCESS,
         Err(Failure { text, code }) => {
             eprintln!("{text}");
@@ -120,7 +154,7 @@ fn command() -> Command {
         .subcommand(edit::command())
         .subcommands(outbox::commands())
         .subcommands(tidy::commands())
-        .subcommands(api::cli::subcommands())
+        .subcommands(api::cli::subcommands().into_iter().map(take_addresses))
         // Only the app makes and mails something in one request. The server refuses these.
         .mut_subcommand("drafts", |drafts| {
             drafts.mut_subcommand("create", |create| create.mut_arg("send-immediately", hide))
@@ -135,9 +169,95 @@ fn command() -> Command {
                     .mut_arg("outside-classification", hide)
                     .mut_arg("outside-classification-base-url", hide)
             })
+        })
+        .mut_subcommand("accounts", |accounts| {
+            let accounts =
+                accounts.about("List your mail accounts, or add, change and remove them");
+            accounts
+                .subcommand_required(false)
+                .arg_required_else_help(false)
+        })
+        // The settings are one file, the same as from `remit config save` on a server.
+        .mut_subcommand("config", |config| {
+            config
+                .mut_subcommand("export", |export| {
+                    let export = export.mut_arg("json", hide);
+                    export.after_help("Save them with: remit config export > remit.json")
+                })
+                .mut_subcommand("import", |import| {
+                    import.mut_arg("document", |document| {
+                        document.value_name("file").value_parser(settings).help(
+                            "The file that `remit config export` made, or - for standard input",
+                        )
+                    })
+                })
         });
     let command = mail::add_to_attachments(command);
     export::add_to_generated(tidy::add_to_generated(command))
+}
+
+/// Lets every command of the contract that wants the id of an account take its address too.
+fn take_addresses(command: Command) -> Command {
+    let command = command.mut_args(|own| {
+        let is_id = own.get_id().as_str().ends_with("account-id");
+        // The argument that clears one takes no value.
+        if !is_id || !own.get_action().takes_values() {
+            return own;
+        }
+        let has_help = own
+            .get_help()
+            .is_some_and(|help| !help.to_string().is_empty());
+        let own = own.value_parser(account_id);
+        match has_help {
+            true => own,
+            false => own.help("The address of the account, or its id"),
+        }
+    });
+    command.mut_subcommands(take_addresses)
+}
+
+/// Looks an address up while the arguments are read, because standard input can be one of them
+/// and can't be read a second time.
+fn account_id(typed: &str) -> Result<Value, Failure> {
+    if !typed.contains('@') {
+        return Ok(typed.into());
+    }
+    let session = session()?.ok_or_else(not_signed_in)?;
+    let names = wait(names::Names::of_accounts(&session, &session.client()))?;
+    Ok(names.account(typed)?.account_id.0.clone().into())
+}
+
+fn settings(path: &str) -> Result<Value, String> {
+    let text = writing::text_of(path).map_err(|failure| failure.text)?;
+    serde_json::from_str(&text).map_err(|error| format!("it isn't a file with settings: {error}"))
+}
+
+/// The commands that a server had before this program, and what does the same now.
+const BEFORE: [(&str, &str); 7] = [
+    ("accounts add", "accounts create"),
+    ("accounts test", "accounts test-connection"),
+    ("sync", "sync start <account>"),
+    ("filters", "filters list <account>"),
+    (
+        "folder-role",
+        "folders role <account> <role> --mailbox-id <folder-id>",
+    ),
+    ("config import --apply", IMPORT),
+    ("config import --merge", IMPORT),
+];
+const IMPORT: &str = "config import --document <file> --mode apply [--on-existing merge]";
+
+fn renamed(kind: ErrorKind, typed: &[String]) -> Option<&'static str> {
+    let is_old = |before: &str| {
+        let is_wrong = match before.contains("--") {
+            true => kind == ErrorKind::UnknownArgument,
+            false => kind == ErrorKind::InvalidSubcommand,
+        };
+        let words: Vec<_> = before.split(' ').collect();
+        is_wrong && typed.len() >= words.len() && words.iter().zip(typed).all(|(a, b)| a == b)
+    };
+    let found = BEFORE.iter().find(|(before, _)| is_old(before));
+    found.map(|(_, now)| *now)
 }
 
 fn own_commands() -> [Command; 5] {
@@ -170,9 +290,19 @@ fn own_commands() -> [Command; 5] {
 }
 
 fn run(matches: &ArgMatches) -> Result<(), Failure> {
+    if let Some(("accounts", own)) = matches.subcommand()
+        && own.subcommand().is_none()
+    {
+        return run(&command().get_matches_from(["remit", "accounts", "list"]));
+    }
     if let Some((command, arguments)) = api::cli::find(matches) {
         let session = session()?.ok_or_else(not_signed_in)?;
         let client = session.client();
+        if command.name == ["config", "export"] {
+            let exported = wait(session.send(&client, &ExportConfig {}))?;
+            let text = serde_json::to_string_pretty(&exported.document).expect("it is plain JSON");
+            return mail::tell(&mail::json_text(&text));
+        }
         let run = |arguments: &ArgMatches| {
             wait(command.run(&client, arguments)).map_err(|error| session.explain(error))
         };
@@ -428,8 +558,15 @@ impl Session {
 }
 
 fn not_signed_in() -> Failure {
-    let text = "You aren't signed in. Sign in with: remit login <address of your remit server>";
-    text.to_owned().into()
+    // On the machine of a server, `remit` knows its address and whether the connector is on.
+    let steps = environment("REMIT_SIGN_IN_STEPS")
+        .unwrap_or_else(|| "Sign in with: remit login <address of your remit server>".to_owned());
+    let mut text = format!("You aren't signed in. {steps}");
+    if environment("REMIT_PASSWORD").is_some() {
+        text += "\nREMIT_EMAIL and REMIT_PASSWORD don't sign in any more. \
+                 A script uses REMIT_TOKEN and REMIT_SERVER: remit login --print";
+    }
+    text.into()
 }
 
 fn login(arguments: &ArgMatches) -> Result<(), Failure> {
@@ -518,7 +655,10 @@ fn status(is_json: bool) -> Result<(), Failure> {
     if !is_json {
         println!("You are signed in to {server}, {place}.");
         for account in config.accounts {
-            println!("  {}", visible(&account.email));
+            let state = account.connection_state.value();
+            let error = account.last_error.unwrap_or_default();
+            let line = format!("{}  {state}  {error}", account.email);
+            println!("  {}", visible(line.trim_end()));
         }
     }
     Ok(())
@@ -549,6 +689,27 @@ mod tests {
         ] {
             let found = arguments.get_one::<serde_json::Value>(name);
             assert_eq!(found.and_then(|found| found.as_str()), Some(value));
+        }
+    }
+
+    #[test]
+    fn a_command_from_before_says_what_it_is_now() {
+        for (typed, now) in [
+            ("accounts add --email a@b.c", Some("accounts create")),
+            (
+                "accounts test --email a@b.c",
+                Some("accounts test-connection"),
+            ),
+            ("sync a@b.c", Some("sync start <account>")),
+            ("sync start", None),
+            ("filters a@b.c", Some("filters list <account>")),
+            ("config import --apply", Some(super::IMPORT)),
+            ("config import --other", None),
+        ] {
+            let typed: Vec<_> = typed.split(' ').map(str::to_owned).collect();
+            let words = ["remit".to_owned()].into_iter().chain(typed.clone());
+            let error = super::command().try_get_matches_from(words).unwrap_err();
+            assert_eq!(super::renamed(error.kind(), &typed), now, "{typed:?}");
         }
     }
 
