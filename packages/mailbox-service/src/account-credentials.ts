@@ -9,8 +9,12 @@
  */
 
 import type { AccountItem } from "@remit/data-ports";
-import { AccountAuthType, ConnectionState } from "@remit/domain-enums";
-import type { MailOAuthService } from "@remit/mail-oauth-service";
+import {
+	AccountAuthType,
+	AccountService,
+	ConnectionState,
+} from "@remit/domain-enums";
+import type { AccessTokenService } from "@remit/mail-oauth-service";
 import { RefreshTokenError } from "@remit/mail-oauth-service";
 import {
 	deserializeEncryptedPayload,
@@ -52,24 +56,35 @@ export type CredentialResolution =
 
 type StoredCredential =
 	| { readonly status: "password"; readonly passwordHash: string }
-	| { readonly status: "oauthMicrosoft"; readonly refreshTokenHash: string }
+	| {
+			readonly status: "signIn";
+			readonly provider: string;
+			readonly refreshTokenHash: string;
+	  }
 	| MissingCredential;
+
+/** The key of the provider this account signs in with, if it does. */
+export const signInProviderOf = (
+	account: Pick<StoredCredentialFields, "authType">,
+): string | undefined =>
+	account.authType === AccountAuthType.OauthMicrosoft ? "microsoft" : undefined;
 
 const readStoredCredential = (
 	account: StoredCredentialFields,
 ): StoredCredential => {
-	const authType = account.authType ?? AccountAuthType.Password;
+	const provider = signInProviderOf(account);
 
-	if (authType === AccountAuthType.OauthMicrosoft) {
+	if (provider) {
 		if (!account.oauthRefreshTokenHash) {
 			return {
 				status: "missing",
 				terminalState: ConnectionState.ReauthRequired,
-				reason: "authType=oauthMicrosoft but no oauthRefreshTokenHash",
+				reason: `authType=${account.authType} but no oauthRefreshTokenHash`,
 			};
 		}
 		return {
-			status: "oauthMicrosoft",
+			status: "signIn",
+			provider,
 			refreshTokenHash: account.oauthRefreshTokenHash,
 		};
 	}
@@ -125,7 +140,7 @@ export const PASSWORD_NEEDED_TO_SEND =
 
 export interface AccountCredentialsDeps {
 	secrets: Pick<SecretsService, "decrypt" | "encrypt">;
-	tokenService: Pick<MailOAuthService, "getAccessToken">;
+	tokenService: AccessTokenService;
 	/**
 	 * Called when the OAuth provider rotated the refresh token.
 	 * Must be awaited BEFORE the credentials are returned so the new token
@@ -164,11 +179,12 @@ export const resolveConnectionCredentials = async (
 		return stored;
 	}
 
-	if (stored.status === "oauthMicrosoft") {
+	if (stored.status === "signIn") {
 		return {
 			status: "resolved",
 			credentials: await resolveOauthCredentials(
 				account.accountId,
+				stored.provider,
 				stored.refreshTokenHash,
 				deps,
 			),
@@ -196,6 +212,7 @@ const resolvePasswordCredentials = async (
 
 const resolveOauthCredentials = async (
 	accountId: string,
+	provider: string,
 	refreshTokenHash: string,
 	deps: AccountCredentialsDeps,
 ): Promise<MailCredentials> => {
@@ -204,22 +221,24 @@ const resolveOauthCredentials = async (
 	);
 
 	// getAccessToken throws RefreshTokenError on failure
-	const tokenSet = await deps.tokenService.getAccessToken(
+	const token = await deps.tokenService.getAccessToken({
 		accountId,
+		provider,
+		service: AccountService.Mail,
 		refreshToken,
-	);
+	});
 
 	// If the provider rotated the refresh token, persist it BEFORE returning.
 	// This guarantees the new token is stored even if a subsequent error occurs.
-	if (tokenSet.refreshToken) {
-		const encryptedPayload = await deps.secrets.encrypt(tokenSet.refreshToken);
+	if (token.refreshToken) {
+		const encryptedPayload = await deps.secrets.encrypt(token.refreshToken);
 		const encryptedHash = JSON.stringify(
 			serializeEncryptedPayload(encryptedPayload),
 		);
 		await deps.persistRotatedToken(accountId, encryptedHash, Date.now());
 	}
 
-	return { kind: "accessToken", accessToken: tokenSet.accessToken };
+	return { kind: "accessToken", accessToken: token.accessToken };
 };
 
 /**

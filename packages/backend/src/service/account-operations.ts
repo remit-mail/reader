@@ -14,6 +14,7 @@ import type {
 	IAccountRepository,
 } from "@remit/data-ports";
 import { ensureAccountConfig } from "@remit/data-ports/account-config";
+import { BadRequestError } from "@remit/data-ports/errors";
 import {
 	AccountAuthType,
 	AccountService,
@@ -21,8 +22,10 @@ import {
 } from "@remit/domain-enums";
 import { logger } from "@remit/logger";
 import {
-	createMailOAuthService,
-	microsoftProviderConfig,
+	type AccountProvider,
+	createAccessTokenService,
+	type ProviderList,
+	providerByKey,
 	RefreshTokenError,
 } from "@remit/mail-oauth-service";
 import {
@@ -31,6 +34,7 @@ import {
 	ownedAccount,
 	resolveConnectionCredentials,
 	settledFolder,
+	signInProviderOf,
 	testImapConnection,
 } from "@remit/mailbox-service";
 import {
@@ -39,7 +43,6 @@ import {
 	serializeEncryptedPayload,
 } from "@remit/secrets-service";
 import { verifySmtpConnection } from "@remit/smtp-service";
-import { loadMsOAuth, type MsOAuthConfig } from "../config/msoauth.js";
 import {
 	assertNoDuplicateMailbox,
 	assertNotOAuthCreate,
@@ -136,7 +139,7 @@ export const triggerAccountSyncSafe = async (
 };
 
 /**
- * Test connectivity for an OAuth (Microsoft) account.
+ * Test connectivity for an account that signs in with a provider.
  *
  * Mints an access token from the stored refresh token via
  * resolveConnectionCredentials (the single authType branch), then runs the
@@ -147,26 +150,17 @@ export const triggerAccountSyncSafe = async (
  * so the UI can route the user into the OAuth re-auth flow.
  */
 const testOAuthConnection = async (
-	msOAuth: MsOAuthConfig,
+	providers: ProviderList,
 	existingAccount: AccountItem,
 	account: IAccountRepository,
 	secrets: SecretsService,
 	mailTransports: MailTransports,
 ): Promise<TestConnectionResponse> => {
-	const { config, credentials: app } = await loadMsOAuth(msOAuth);
-	const tokenService = createMailOAuthService(
-		microsoftProviderConfig({
-			clientId: app.clientId,
-			clientSecret: app.clientSecret,
-			overrides: config.overrides,
-		}),
-	);
-
 	let resolution: Awaited<ReturnType<typeof resolveConnectionCredentials>>;
 	try {
 		resolution = await resolveConnectionCredentials(existingAccount, {
 			secrets,
-			tokenService,
+			tokenService: createAccessTokenService(providers),
 			persistRotatedToken: async (id, encryptedHash, updatedAt) => {
 				await account.update(id, {
 					oauthRefreshTokenHash: encryptedHash,
@@ -248,8 +242,9 @@ export const createAccountFor = async (
 	assertPasswordProvided(input.authType, input.password);
 
 	const syncedServices = resolveSyncedServices(
-		{ authType: AccountAuthType.Password, grantedScopes: [] },
+		{ grantedScopes: [] },
 		input.syncedServices ?? [AccountService.Mail],
+		undefined,
 	);
 
 	const { account, accountConfig, accountSetting, mailbox, secrets } = client;
@@ -332,7 +327,7 @@ export const testConnectionFor = async (
 	client: RemitClient<never>,
 	accountConfigId: string,
 	input: TestConnectionInput,
-	msOAuth: MsOAuthConfig,
+	providers: ProviderList,
 ): Promise<TestConnectionResponse> => {
 	const { account, secrets, mailTransports } = client;
 	let connection = input;
@@ -345,10 +340,9 @@ export const testConnectionFor = async (
 		const existingAccount = await account.get(input.accountId);
 		unwrap(ownedAccount(existingAccount, accountConfigId, "read"));
 
-		const authType = existingAccount.authType ?? "password";
-		if (authType === "oauthMicrosoft") {
+		if (signInProviderOf(existingAccount)) {
 			return testOAuthConnection(
-				msOAuth,
+				providers,
 				existingAccount,
 				account,
 				secrets,
@@ -450,6 +444,15 @@ const encryptedSecret = async (
 			)
 		: undefined;
 
+const signInProvider = async (
+	providers: ProviderList,
+	account: AccountItem,
+): Promise<AccountProvider | undefined> => {
+	const key = signInProviderOf(account);
+	if (!key) return undefined;
+	return (await providerByKey(providers, key)).provider;
+};
+
 type AccountSettingField =
 	| "displayName"
 	| "composeLanguages"
@@ -470,6 +473,7 @@ export const updateAccountFor = async (
 	accountConfigId: string,
 	accountId: string,
 	input: UpdateAccountInput,
+	providers: ProviderList,
 ): Promise<AccountResponse> => {
 	const { account, accountSetting, mailbox, secrets } = client;
 
@@ -483,7 +487,11 @@ export const updateAccountFor = async (
 		syncedServices:
 			input.syncedServices === undefined
 				? undefined
-				: resolveSyncedServices(existing, input.syncedServices),
+				: resolveSyncedServices(
+						existing,
+						input.syncedServices,
+						await signInProvider(providers, existing),
+					),
 	};
 	const getsMissingPassword =
 		Boolean(input.password) && !hasStoredCredential(existing);
@@ -566,11 +574,17 @@ export const deleteAccountFor = async (
 	client: RemitClient<"accountFanout">,
 	accountConfigId: string,
 	accountId: string,
+	confirmation?: string,
 ): Promise<DeleteAccountResponse> => {
 	const { account } = client;
 
 	const existing = await account.get(accountId);
 	unwrap(ownedAccount(existing, accountConfigId, "act"));
+	if (confirmation !== undefined && confirmation !== existing.email) {
+		throw new BadRequestError(
+			"The confirmation is not the email address of this account, so nothing was removed.",
+		);
+	}
 
 	const deletedAt = Date.now();
 	await deleteAccount(

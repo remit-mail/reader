@@ -42,7 +42,7 @@ export const AccountOperations = {
 			ctx.client,
 			ctx.identity.accountConfigId,
 			context.request.requestBody as TestConnectionInput,
-			ctx.config.msOAuth,
+			ctx.config.providers,
 		),
 } satisfies Record<
 	AccountOperationIds,
@@ -60,6 +60,7 @@ export const AccountDetailOperations = {
 			ctx.identity.accountConfigId,
 			accountId,
 			context.request.requestBody as UpdateAccountInput,
+			ctx.config.providers,
 		);
 	},
 	AccountDetailOperations_deleteAccount: async (
@@ -67,10 +68,14 @@ export const AccountDetailOperations = {
 		ctx: HandlerContext<"accountFanout">,
 	): Promise<DeleteAccountResponse> => {
 		const { accountId } = context.request.params as { accountId: string };
+		const { confirmation } = context.request.query as {
+			confirmation?: string;
+		};
 		return deleteAccountFor(
 			ctx.client,
 			ctx.identity.accountConfigId,
 			accountId,
+			confirmation,
 		);
 	},
 } satisfies Record<

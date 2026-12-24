@@ -1,0 +1,16 @@
+default:
+    @just --list
+
+fix:
+    cargo fmt
+
+lint:
+    cargo fmt --check
+    cargo clippy --locked --release --all-targets -- -D warnings
+
+test:
+    cargo test --locked --release
+
+# The program lands in target/release/remit.
+build:
+    cargo build --locked --release

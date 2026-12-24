@@ -116,16 +116,32 @@ const defaultBaseUrlOf = (
 		? undefined
 		: { value: defaultBaseUrl, source: ValueSource.Default };
 
-const apiKeyOf = <Saved>(
+/** A key saved before keys carried a base URL is for the saved one, or else the preset's own. */
+const keyBaseUrlOf = (
+	ciphertext: ClassificationApiKeyCiphertext,
+	presetId: ClassificationPresetId,
+	baseUrl: Sourced<string>,
+): string | undefined =>
+	ciphertext.baseUrl ??
+	(baseUrl.source === ValueSource.Saved
+		? baseUrl.value
+		: CLASSIFICATION_PRESETS[presetId].defaultBaseUrl);
+
+const apiKeyOf = <Saved extends Partial<SavedClassificationApiKey>>(
 	saved: Saved | undefined,
 	deployed: Configured | undefined,
 	presetId: ClassificationPresetId,
-	baseUrl: string,
+	baseUrl: Sourced<string>,
 ): ResolvedClassificationApiKey<Saved> => {
-	if (saved !== undefined) {
+	const ciphertext = saved?.ciphertext;
+	if (
+		saved !== undefined &&
+		(ciphertext === undefined ||
+			keyBaseUrlOf(ciphertext, presetId, baseUrl) === baseUrl.value)
+	) {
 		return { ...saved, source: ValueSource.Saved };
 	}
-	if (deployed?.presetId === presetId && deployed.baseUrl === baseUrl) {
+	if (deployed?.presetId === presetId && deployed.baseUrl === baseUrl.value) {
 		return {
 			source: ValueSource.Deployment,
 			apiKey: deployed.apiKey,
@@ -141,7 +157,9 @@ export const savedClassificationApiKey = (
 	return ciphertext === undefined ? undefined : { ciphertext };
 };
 
-export const resolveClassificationWith = <Saved>(
+export const resolveClassificationWith = <
+	Saved extends Partial<SavedClassificationApiKey>,
+>(
 	{ rows, deployment, accountConfigCreatedAt }: ClassificationResolverInput,
 	savedApiKey: Saved | undefined,
 ): ResolvedClassification<Saved> => {
@@ -173,7 +191,7 @@ export const resolveClassificationWith = <Saved>(
 			reason: UnrunnableReason.NoBaseUrl,
 		};
 	}
-	const apiKey = apiKeyOf(savedApiKey, deployed, presetId.value, baseUrl.value);
+	const apiKey = apiKeyOf(savedApiKey, deployed, presetId.value, baseUrl);
 	if (preset.needsKey && apiKey.source === ValueSource.Default) {
 		return {
 			state: "Unrunnable",

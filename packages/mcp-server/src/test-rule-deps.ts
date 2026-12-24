@@ -26,7 +26,7 @@ export const testApiConfig = (origin: string): ApiConfig => ({
 	corsAllowedOrigins: [],
 	publicOrigin: origin,
 	contentDeliveryDomain: origin,
-	msOAuth: { mode: "Disabled" },
+	providers: async () => [],
 	selfUpdate: "Disabled",
 	updateControlDir: "/tmp/unused",
 	commit: "test",

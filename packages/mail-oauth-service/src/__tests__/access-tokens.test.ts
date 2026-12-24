@@ -1,0 +1,135 @@
+import assert from "node:assert/strict";
+import { describe, test } from "node:test";
+import { AccountService } from "@remit/domain-enums";
+import {
+	type AccessToken,
+	type AccountServiceName,
+	createAccessTokenService,
+	type ListedProvider,
+	type ProviderList,
+	RefreshTokenError,
+} from "../index.js";
+
+type Refresh = (
+	refreshToken: string,
+	service: AccountServiceName,
+) => Promise<AccessToken>;
+
+const tokenFor = (accessToken: string, expiresIn = 3600): AccessToken => ({
+	accessToken,
+	expiresAt: Math.floor(Date.now() / 1000) + expiresIn,
+	grantedScopes: [],
+});
+
+const listing =
+	(refresh: Refresh): ProviderList =>
+	async () => [
+		{
+			provider: { key: "made-up", signIn: { refresh } },
+		} as unknown as ListedProvider,
+	];
+
+const request = {
+	accountId: "account-1",
+	provider: "made-up",
+	service: AccountService.Mail,
+	refreshToken: "refresh-token",
+};
+
+describe("the access tokens of an account", () => {
+	test("one that still holds is handed out again", async () => {
+		const asked: string[] = [];
+		const tokens = createAccessTokenService(
+			listing(async (refreshToken, service) => {
+				asked.push(`${refreshToken} ${service}`);
+				return tokenFor("access");
+			}),
+		);
+
+		assert.equal((await tokens.getAccessToken(request)).accessToken, "access");
+		assert.equal((await tokens.getAccessToken(request)).accessToken, "access");
+		assert.deepEqual(asked, ["refresh-token Mail"]);
+	});
+
+	test("a replaced refresh token is handed out once, so it can't undo a later sign-in", async () => {
+		const tokens = createAccessTokenService(
+			listing(async () => ({ ...tokenFor("access"), refreshToken: "newer" })),
+		);
+
+		assert.equal((await tokens.getAccessToken(request)).refreshToken, "newer");
+		assert.equal(
+			(await tokens.getAccessToken(request)).refreshToken,
+			undefined,
+		);
+	});
+
+	test("one that ends within five minutes is replaced", async () => {
+		const issued = [tokenFor("first", 4 * 60), tokenFor("second")];
+		const tokens = createAccessTokenService(
+			listing(async () => issued.shift() ?? assert.fail("a third refresh")),
+		);
+
+		assert.equal((await tokens.getAccessToken(request)).accessToken, "first");
+		assert.equal((await tokens.getAccessToken(request)).accessToken, "second");
+	});
+
+	test("ten callers at once share one refresh", async () => {
+		let refreshes = 0;
+		const tokens = createAccessTokenService(
+			listing(async () => tokenFor(`access-${++refreshes}`)),
+		);
+
+		const answers = await Promise.all(
+			Array.from({ length: 10 }, () => tokens.getAccessToken(request)),
+		);
+
+		assert.deepEqual(
+			new Set(answers.map(({ accessToken }) => accessToken)),
+			new Set(["access-1"]),
+		);
+	});
+
+	test("each account and each service has its own", async () => {
+		let refreshes = 0;
+		const tokens = createAccessTokenService(
+			listing(async () => tokenFor(`access-${++refreshes}`)),
+		);
+
+		await tokens.getAccessToken(request);
+		await tokens.getAccessToken({ ...request, accountId: "account-2" });
+		await tokens.getAccessToken({
+			...request,
+			service: AccountService.Calendar,
+		});
+
+		assert.equal(refreshes, 3);
+	});
+
+	test("a failed refresh reaches the caller and isn't kept", async () => {
+		const refused = new RefreshTokenError({
+			kind: "transient",
+			code: "network_error",
+		});
+		const outcomes: (() => AccessToken)[] = [
+			() => {
+				throw refused;
+			},
+			() => tokenFor("access"),
+		];
+		const tokens = createAccessTokenService(
+			listing(async () => (outcomes.shift() ?? assert.fail())()),
+		);
+
+		await assert.rejects(tokens.getAccessToken(request), refused);
+		assert.equal((await tokens.getAccessToken(request)).accessToken, "access");
+	});
+
+	test("a provider this host doesn't list is an error", async () => {
+		const tokens = createAccessTokenService(async () => []);
+
+		await assert.rejects(
+			tokens.getAccessToken(request),
+			/lists no provider "made-up"/,
+		);
+	});
+});

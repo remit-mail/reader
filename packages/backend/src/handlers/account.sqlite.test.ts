@@ -28,12 +28,12 @@ import {
 	createShippedSqliteDb,
 	sharedDatabases,
 } from "@remit/drizzle-service/test-sqlite";
-import { MICROSOFT_SERVICE_SCOPES } from "@remit/mail-oauth-service";
 import {
 	OutboxAttachmentService,
 	OutboxQueueService,
 } from "@remit/mailbox-service";
 import { PASSWORD_NEEDED_TO_SEND } from "@remit/mailbox-service/account-credentials";
+import { MICROSOFT_SERVICE_SCOPES } from "@remit/provider-microsoft";
 import {
 	createSecretsService,
 	deserializeEncryptedPayload,
@@ -80,7 +80,9 @@ const caller = (): HandlerContext<QueueName> => ({
 const context = (
 	params: Record<string, string> = {},
 	requestBody?: unknown,
-): Context => ({ request: { params, requestBody } }) as unknown as Context;
+	query: Record<string, string> = {},
+): Context =>
+	({ request: { params, requestBody, query } }) as unknown as Context;
 
 const respond = async (
 	run: () => Promise<unknown>,
@@ -324,6 +326,28 @@ describe("DELETE /accounts/{accountId}", () => {
 		assert.equal(stored.deletedAt, deletedAt);
 		assert.equal(stored.isActive, false);
 		assert.equal(fanout.sent.length, 1);
+		assert.deepEqual(await listedAccountIds(), []);
+	});
+
+	it("removes an account only with its own address as the confirmation", async () => {
+		const account = await seedAccount(AccountAuthType.Password);
+		const confirm = (confirmation: string) =>
+			respond(() =>
+				deleteAccount(
+					context({ accountId: account.accountId }, undefined, {
+						confirmation,
+					}),
+					caller(),
+				),
+			);
+
+		for (const wrong of ["", "someone.else@example.com"]) {
+			assert.equal((await confirm(wrong)).statusCode, 400);
+			assert.deepEqual(await listedAccountIds(), [account.accountId]);
+			assert.deepEqual(fanout.sent, []);
+		}
+
+		assert.equal((await confirm(account.email)).statusCode, 200);
 		assert.deepEqual(await listedAccountIds(), []);
 	});
 

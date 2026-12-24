@@ -1,4 +1,8 @@
-import type { CreateMailboxResult, MailboxItem } from "@remit/data-ports";
+import type {
+	CreateMailboxResult,
+	IMailboxRepository,
+	MailboxItem,
+} from "@remit/data-ports";
 import type { Db } from "../db.js";
 import { messageDataSchema } from "../schema/message-data.js";
 import type { SqliteConnection, SqliteHandle } from "../sqlite.js";
@@ -25,4 +29,29 @@ export const mailboxCreated = (result: CreateMailboxResult): MailboxItem => {
 		throw new Error("The account already has a folder at that path");
 	}
 	return result.mailbox;
+};
+
+/** A folder for a test to save mail in. Resolves its id. */
+export const folderAt = async (
+	mailboxes: IMailboxRepository,
+	fullPath: string,
+): Promise<string> => {
+	const created = await mailboxes.create({
+		accountId: "account",
+		namespacePrefix: "",
+		hierarchyDelimiter: "/",
+		fullPath,
+		uidValidity: 1,
+		uidNext: 1,
+		highestModseq: "0",
+		messageCount: 0,
+		unseenCount: 0,
+		deletedCount: 0,
+		totalSize: 0,
+		lastSyncUid: 0,
+		highWaterMarkUid: 0,
+		lastMessageSyncAt: 0,
+		statusRefused: false,
+	});
+	return mailboxCreated(created).mailboxId;
 };

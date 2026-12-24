@@ -16,11 +16,8 @@ import {
 	ConflictError,
 } from "@remit/data-ports/errors";
 import { AccountAuthType, AccountService } from "@remit/domain-enums";
-import {
-	microsoftServicesGranted,
-	orderServices,
-} from "@remit/mail-oauth-service";
-import { shownConnection } from "@remit/mailbox-service";
+import { type AccountProvider, orderServices } from "@remit/mail-oauth-service";
+import { shownConnection, signInProviderOf } from "@remit/mailbox-service";
 import type { AccountOverrides } from "./account-overrides.js";
 import type { AccountSignature } from "./account-signature.js";
 
@@ -147,11 +144,7 @@ export const resolveServerUpdate = (
 	};
 	const changed = changedServers(account, next);
 
-	if (
-		(account.authType ?? AccountAuthType.Password) !==
-			AccountAuthType.Password &&
-		(changed.imap || changed.smtp)
-	) {
+	if (signInProviderOf(account) && (changed.imap || changed.smtp)) {
 		throw new BadRequestError(
 			`${account.email} signs in with its provider, so its mail servers can't be changed.`,
 		);
@@ -190,9 +183,11 @@ export const resolveServerUpdate = (
 	};
 };
 
+/** `provider` is the one the account signs in with, if it does. */
 export const resolveSyncedServices = (
-	account: Pick<AccountItem, "authType" | "grantedScopes">,
+	account: Pick<AccountItem, "grantedScopes">,
 	requested: readonly AccountServiceName[],
+	provider: AccountProvider | undefined,
 ): AccountServiceName[] => {
 	const services = orderServices(requested);
 	if (services.length === 0) {
@@ -200,7 +195,7 @@ export const resolveSyncedServices = (
 			"syncedServices must name at least one service. To stop syncing an account entirely, delete it with DELETE /accounts/{accountId}.",
 		);
 	}
-	if (account.authType !== AccountAuthType.OauthMicrosoft) {
+	if (!provider) {
 		if (services.some((service) => service !== AccountService.Mail)) {
 			throw new BadRequestError(
 				`A password account syncs mail only, so syncedServices must be ["${AccountService.Mail}"].`,
@@ -208,11 +203,11 @@ export const resolveSyncedServices = (
 		}
 		return services;
 	}
-	const granted = microsoftServicesGranted(account.grantedScopes);
+	const granted = provider.signIn.servicesGranted(account.grantedScopes);
 	const uncovered = services.filter((service) => !granted.includes(service));
 	if (uncovered.length > 0) {
 		throw new BadRequestError(
-			`This account's granted scopes lack ${uncovered.join(", ")}. Consent to them through POST /accounts/oauth/microsoft/start with services ${JSON.stringify(services)}, then sign in to Microsoft again.`,
+			`This account's granted scopes lack ${uncovered.join(", ")}. Consent to them through POST /accounts/oauth/${provider.key}/start with services ${JSON.stringify(services)}, then sign in to ${provider.name} again.`,
 		);
 	}
 	return services;

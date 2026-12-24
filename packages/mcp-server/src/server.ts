@@ -20,7 +20,7 @@ import {
 import { registerCalendarTools } from "./calendar-tools.js";
 import { registerDeleteTools } from "./delete-tools.js";
 import type { McpDeps } from "./deps.js";
-import { registerEraseTools } from "./erase-tools.js";
+import { registerAccountEraseTool, registerEraseTools } from "./erase-tools.js";
 import { registerFilterTools } from "./filter-tools.js";
 import { registerFolderTools } from "./folder-tools.js";
 import {
@@ -115,6 +115,11 @@ const buildServer = (
 	}
 	if (principal.scopes.includes(MCP_ACCOUNT_SCOPE)) {
 		registerAccountTools(server, deps, principal.userId);
+		registerAccountEraseTool(
+			server,
+			deps,
+			deriveAccountConfigId(principal.userId),
+		);
 	}
 	if (principal.scopes.includes(MCP_CALENDAR_SCOPE)) {
 		registerCalendarTools(

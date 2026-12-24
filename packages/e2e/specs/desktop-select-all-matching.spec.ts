@@ -8,8 +8,8 @@
  *
  * Since #508 that verb walks the selection wizard, so the claim held against
  * the backend is made twice: nothing has moved while the review screen is
- * naming the predicate and its server count, and everything has once the run
- * screen says so.
+ * naming the search and its count, and everything has once the run screen says
+ * so.
  *
  * The default Playwright project is Desktop Chrome (≥1024 wide), so the desktop
  * two-pane layout renders — no viewport override.
@@ -39,14 +39,14 @@ const toolbarText = (page: Page, text: string): Locator => page.getByText(text);
  *  its own bottom. */
 const LOAD_MORE_TRIGGER_PX = 200;
 
-/** The page size `useEscalatedActions` pages its run requests at, which is what
- *  tells them apart from the list's browsing query. */
-const ESCALATION_PAGE_SIZE = "100";
+/** The page size `useEscalatedActions` reads the whole search at, which is what
+ *  tells its requests apart from the list's browsing query. */
+const ESCALATION_PAGE_SIZE = "500";
 
 /**
- * The list's own browsing request for one query. Never `useEscalatedActions`'s
- * count or run requests: the count asks for `count=true` and no rows, and the
- * run pages at its own size, which since #306 the browsing query never uses.
+ * The list's own browsing request for one query. Never the header's count, which
+ * asks for `count=true` and no rows, nor `useEscalatedActions`'s read of the whole
+ * search, which pages at its own size.
  */
 const isBrowsingSearchRequest = (url: string, query: string): boolean => {
 	const parsed = new URL(url);
@@ -98,8 +98,8 @@ const gotoSearch = async (
 /**
  * Forces `hasMore` true for one mailbox search term without seeding more
  * matches than a page holds. Only the list's own browsing request is touched;
- * `useEscalatedActions`'s count and run requests are handed straight through,
- * identified by what they ask for — a count with no rows, or the run's own page
+ * the header's count and `useEscalatedActions`'s read are handed straight through,
+ * identified by what they ask for — a count with no rows, or that read's own page
  * size. Real items are handed through untouched; only a `continuationToken` is
  * injected when the response lacked one. Returns a release that stops forcing.
  */
@@ -245,8 +245,8 @@ test.describe("Desktop select-all-matching over search results", () => {
 		await expect(offer).toBeVisible();
 		await offer.click();
 
-		// Past counting: the selection is now the predicate, its total named. The
-		// count is real — escalate() asks the server how many match, unmocked.
+		// Past counting: the selection is now the whole search, its total named. The
+		// count is real — escalate() reads every match from the server, unmocked.
 		await expect(
 			toolbarText(page, `All ${COUNT} matching "${QUERY}" selected`),
 		).toBeVisible({ timeout: 15_000 });
@@ -269,7 +269,7 @@ test.describe("Desktop select-all-matching over search results", () => {
 		await pickFolder(page, "Archive");
 		await advanceTo(page, "Review");
 
-		// The review names the server's count before any mail is touched.
+		// The review names the count before any mail is touched.
 		await expect(
 			page.getByText(
 				`Move all ${COUNT} messages matching "${QUERY}" to Archive`,
