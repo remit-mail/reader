@@ -5,20 +5,18 @@ use crate::api::client::{
     DeleteLabel, DeleteMessages, DescribeMessage, EmptyTrash, GetLabel, GetTrash, MoveMessages,
 };
 use crate::api::commands::COMMANDS;
-use crate::api::http::{self, Client, Error, Operation, Reply};
+use crate::api::http::Error;
 use crate::api::runtime::visible;
 use crate::api::types::{
     AccountResponse, BulkMessageOutcome, DeleteMessagesInput, DescribeMessageResponse,
     MessageBulkOperationResult, MessageStatus, MoveMessagesInput, Uuid,
 };
 use crate::last::{Change, Last, Move};
-use crate::mail::{flag, json_text, moment, person, subject};
+use crate::mail::{Reader, can_ask, flag, json_text, moment, person, subject, tell, yes};
 use crate::names::{Names, trash};
-use crate::{Failure, Session, numbers};
+use crate::{Failure, Session, code, is_doubtful, numbers};
 use clap::{Arg, ArgMatches, Command};
-use serde_json::Value;
 use std::collections::{HashMap, HashSet};
-use std::io::{IsTerminal, Write};
 use std::time::Duration;
 use tokio::task::JoinSet;
 
@@ -118,9 +116,9 @@ pub async fn run(session: &Session, name: &str, matches: &ArgMatches) -> Result<
     if name == "delete" {
         return delete_label(session, matches).await;
     }
+    let client = session.client();
     let tidy = Tidy {
-        session,
-        client: session.client(),
+        reader: Reader { session, client },
         is_json: matches.get_flag("json"),
     };
     match name {
@@ -171,18 +169,10 @@ async fn delete_label(session: &Session, matches: &ArgMatches) -> Result<(), Fai
 
 /// Asks somebody who sees the question, before something goes for good.
 fn ask_first(what: &str) -> Result<(), Failure> {
-    eprint!("{what}\nGo on? [y/N] ");
-    let mut answer = String::new();
-    let read = std::io::stdin().read_line(&mut answer);
-    read.map_err(|error| error.to_string())?;
-    match answer.trim() {
-        "y" | "Y" | "yes" => Ok(()),
-        _ => Err(Failure::wrong_use("Nothing was sent.".to_owned())),
+    match yes(&format!("{what}\nGo on?"))? {
+        true => Ok(()),
+        false => Err(Failure::wrong_use("Nothing was sent.".to_owned())),
     }
-}
-
-fn can_ask() -> bool {
-    std::io::stdin().is_terminal() && std::io::stderr().is_terminal()
 }
 
 /// Stops a script before it asks the server anything.
@@ -194,13 +184,6 @@ fn check_person() -> Result<(), Failure> {
         true => Ok(()),
         false => Err(Failure::wrong_use(text.to_owned())),
     }
-}
-
-/// The result of a change has to arrive, so a reader that has gone is an error too.
-fn tell(text: &str) -> Result<(), Failure> {
-    let mut out = std::io::stdout();
-    let written = out.write_all(text.as_bytes()).and_then(|()| out.flush());
-    written.map_err(|error| Error::<()>::Output(error).into())
 }
 
 fn count(mails: usize) -> String {
@@ -287,8 +270,7 @@ struct Report {
 }
 
 struct Tidy<'a> {
-    session: &'a Session,
-    client: Client,
+    reader: Reader<'a>,
     is_json: bool,
 }
 
@@ -302,7 +284,7 @@ impl Tidy<'_> {
             while asked.len() < LOOKS
                 && let Some((index, id)) = rest.next()
             {
-                let client = self.client.clone();
+                let client = self.reader.client.clone();
                 let message_id = Uuid(id.clone());
                 let ask = DescribeMessage {
                     message_id,
@@ -316,7 +298,7 @@ impl Tidy<'_> {
             match answer.expect("a request doesn't panic") {
                 (index, Ok(mail)) => found[index] = Some(mail.into()),
                 (_, Err(Error::Refused { reply, .. })) if reply.status == 404 => {}
-                (_, Err(error)) => return Err(self.session.explain(error)),
+                (_, Err(error)) => return Err(self.reader.session.explain(error)),
             }
         }
         let found: Vec<_> = found.into_iter().flatten().collect();
@@ -356,7 +338,7 @@ impl Tidy<'_> {
 
     /// Moves mail to a folder, or to Trash without one.
     async fn move_to(&self, matches: &ArgMatches, to: Option<&String>) -> Result<(), Failure> {
-        let names = Names::read(self.session, &self.client).await?;
+        let names = Names::read(self.reader.session, &self.reader.client).await?;
         let (all, mut report) = self.chosen(matches, &names).await?;
         let mut orders = Vec::new();
         // Every folder is known before the first mail moves.
@@ -372,7 +354,7 @@ impl Tidy<'_> {
             orders.push((order, found));
         }
         let mut last = Last::open()?;
-        let mut journal = Journal::new(&mut last, &self.session.api);
+        let mut journal = Journal::new(&mut last, &self.reader.session.api);
         for (order, found) in orders {
             let to = order.to();
             let place = names.place(&to.0);
@@ -414,7 +396,7 @@ impl Tidy<'_> {
 
     async fn erase(&self, matches: &ArgMatches) -> Result<(), Failure> {
         check_person()?;
-        let names = Names::read(self.session, &self.client).await?;
+        let names = Names::read(self.reader.session, &self.reader.client).await?;
         let (all, mut report) = self.chosen(matches, &names).await?;
         let mut orders = Vec::new();
         for (account, found) in all {
@@ -439,7 +421,7 @@ impl Tidy<'_> {
         let what = erases(going.len(), &places.join(" and "));
         ask_first(&format!("{list}{what}"))?;
         let mut last = Last::open()?;
-        let mut journal = Journal::new(&mut last, &self.session.api);
+        let mut journal = Journal::new(&mut last, &self.reader.session.api);
         for (order, found) in orders {
             let moves = found.iter().map(|mail| mail.goes_to(order.to())).collect();
             self.send(&order, moves, &mut journal, &mut report).await;
@@ -453,7 +435,7 @@ impl Tidy<'_> {
 
     async fn empty(&self, matches: &ArgMatches) -> Result<(), Failure> {
         check_person()?;
-        let names = Names::read(self.session, &self.client).await?;
+        let names = Names::read(self.reader.session, &self.reader.client).await?;
         let account = names.one_account(matches.get_one("account"))?;
         let account_id = account.account_id.clone();
         let place = names.place(&trash_of(account)?.0);
@@ -461,7 +443,7 @@ impl Tidy<'_> {
             let get = GetTrash {
                 account_id: account_id.clone(),
             };
-            let now = self.session.send(&self.client, &get).await?;
+            let now = self.reader.session.send(&self.reader.client, &get).await?;
             if now.arriving_count > 0 {
                 let arriving = count(number(now.arriving_count));
                 eprintln!("Still on the way to {place}, and not erased now: {arriving}");
@@ -478,13 +460,13 @@ impl Tidy<'_> {
                 account_id: account_id.clone(),
                 confirmation: Some(now.confirmation),
             };
-            let (text, answer) = match self.ask(&empty).await {
+            let (text, answer) = match self.reader.try_ask(&empty).await {
                 Ok(answer) => answer,
                 Err(Error::Refused { reply, .. }) if code(&reply) == "trash_changed" => {
                     eprintln!("{place} holds other mail by now, so nothing was erased.");
                     continue;
                 }
-                Err(error) => return Err(self.session.explain(error)),
+                Err(error) => return Err(self.reader.session.explain(error)),
             };
             let gone = number(answer.deleted_count);
             tell(&match self.is_json {
@@ -512,7 +494,7 @@ impl Tidy<'_> {
                         moved can go back, and erased mail can't.";
             return Err(text.to_owned().into());
         };
-        if change.api != self.session.api {
+        if change.api != self.reader.session.api {
             let text = format!(
                 "The last move was on another server: {}. Sign in there to undo it.",
                 visible(&change.api)
@@ -524,7 +506,7 @@ impl Tidy<'_> {
                 "The mail you erased can't come back. This only undoes the move before that."
             );
         }
-        let names = Names::read(self.session, &self.client).await?;
+        let names = Names::read(self.reader.session, &self.reader.client).await?;
         let mut groups: Vec<Vec<Move>> = Vec::new();
         for own in change.moves {
             let is_same = |group: &&mut Vec<Move>| {
@@ -536,7 +518,7 @@ impl Tidy<'_> {
                 None => groups.push(vec![own]),
             }
         }
-        let mut journal = Journal::new(&mut last, &self.session.api);
+        let mut journal = Journal::new(&mut last, &self.reader.session.api);
         let mut report = Report::default();
         // The folder that each mail that didn't go back should still be in.
         let mut from = HashMap::new();
@@ -573,6 +555,13 @@ impl Tidy<'_> {
             others.extend(moved);
         }
         report.unfinished += std::mem::take(&mut report.undone);
+        // The server counts mail that is back already as done.
+        if report.unsure > 0 {
+            let unsure = count(std::mem::take(&mut report.unsure));
+            report.reasons.push(format!(
+                "Not sure: {unsure}. You can safely give `remit undo` again."
+            ));
+        }
         let later = "`remit undo` goes on with the rest.";
         finish(&names, report, Some(others), later)
     }
@@ -687,7 +676,11 @@ impl Tidy<'_> {
                         expected_mailbox_id: trash,
                     },
                 };
-                return self.ask(&delete).await.map_err(|error| self.stop(error));
+                return self
+                    .reader
+                    .try_ask(&delete)
+                    .await
+                    .map_err(|error| self.stop(error));
             }
         };
         let body = MoveMessagesInput {
@@ -695,40 +688,22 @@ impl Tidy<'_> {
             destination_mailbox_id,
             expected_mailbox_id,
         };
-        let answer = self.ask(&MoveMessages { body }).await;
+        let answer = self.reader.try_ask(&MoveMessages { body }).await;
         answer.map_err(|error| self.stop(error))
     }
 
     fn stop<R: std::fmt::Debug>(&self, error: Error<R>) -> Stop {
-        let is_doubtful = match &error {
-            Error::Invalid(_) => false,
-            Error::Lost { source, .. } => !source.is_connect(),
-            Error::Refused { reply, .. } if code(reply) == "message_placement_unsettled" => {
-                return Stop::Busy;
-            }
-            // Something before the server can give up on it, or say that it is too busy.
-            Error::Refused { reply, .. } => {
-                !(400..500).contains(&reply.status) || matches!(reply.status, 408 | 429)
-            }
-            Error::Unreadable { .. } | Error::Incomplete(_) | Error::Output(_) => true,
-        };
-        let failure = self.session.explain(error);
+        if let Error::Refused { reply, .. } = &error
+            && code(reply) == "message_placement_unsettled"
+        {
+            return Stop::Busy;
+        }
+        let is_doubtful = is_doubtful(&error);
+        let failure = self.reader.session.explain(error);
         match is_doubtful {
             true => Stop::Doubtful(failure),
             false => Stop::Refused(failure),
         }
-    }
-
-    /// Sends an operation, and gives the text of the answer next to the answer itself.
-    async fn ask<O: Operation>(
-        &self,
-        operation: &O,
-    ) -> Result<(String, O::Answer), Error<O::Refusal>> {
-        let fields = serde_json::to_value(operation);
-        let fields = fields.map_err(|error| Error::Invalid(error.to_string()))?;
-        let reply = self.client.call(&O::CALL, &fields).await?;
-        let text = reply.text.clone();
-        Ok((text, http::read::<O>(reply)?))
     }
 
     /// The mail that the server left alone, as it is now. `None` when nobody can say.
@@ -879,15 +854,6 @@ fn trash_of(account: &AccountResponse) -> Result<&Uuid, Failure> {
         let email = visible(&account.email);
         format!("{email} has no Trash folder. Choose one with `remit folders role`.").into()
     })
-}
-
-fn body(reply: &Reply) -> Value {
-    reply.json().unwrap_or_default()
-}
-
-fn code(reply: &Reply) -> String {
-    let body = body(reply);
-    body["code"].as_str().unwrap_or_default().to_owned()
 }
 
 fn ids(moves: &[Move]) -> Vec<String> {
