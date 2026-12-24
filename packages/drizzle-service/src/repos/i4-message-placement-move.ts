@@ -2,9 +2,10 @@ import type {
 	MessagePlacementMoveItem,
 	PutMessagePlacementMoveInput,
 } from "@remit/data-ports";
-import { eq } from "drizzle-orm";
+import { eq, getColumns } from "drizzle-orm";
 import type { RepositoryDb } from "../db.js";
 import { messagePlacementMoveTable } from "../schema/i4-message-placement-move.js";
+import { messageTable } from "../schema/message-data.js";
 import { inList } from "./in-list.js";
 
 type DB = RepositoryDb;
@@ -122,12 +123,20 @@ export class MessagePlacementMoveRepo {
 	listByAccountId = (accountId: string): Promise<MessagePlacementMoveItem[]> =>
 		this.listByAccountIds([accountId]);
 
+	/**
+	 * Only the markers whose mail still exists. An earlier release left the marker
+	 * of an erased mail behind, and such a move changes no folder's count.
+	 */
 	listByAccountIds = async (
 		accountIds: readonly string[],
 	): Promise<MessagePlacementMoveItem[]> => {
 		const rows = await this.db
-			.select()
+			.select(getColumns(messagePlacementMoveTable))
 			.from(messagePlacementMoveTable)
+			.innerJoin(
+				messageTable,
+				eq(messageTable.messageId, messagePlacementMoveTable.messageId),
+			)
 			.where(inList(messagePlacementMoveTable.accountId, accountIds));
 		return rows.map(rowToItem);
 	};
