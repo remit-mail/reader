@@ -157,6 +157,8 @@ describe("the permissions of the token door", () => {
 		assert.deepEqual(served, []);
 		const draft = JSON.stringify({ sendImmediately: false });
 		assert.equal((await call("POST", "/outbox", draft)).status, 200);
+		const alone = JSON.stringify({ attendees: [] });
+		assert.equal((await call("POST", "/calendar-events", alone)).status, 200);
 	});
 
 	it("reads a path the way the router that runs it does", async () => {
