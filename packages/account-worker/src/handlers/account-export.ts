@@ -1,7 +1,13 @@
 import { Readable } from "node:stream";
-import type { AccountMail } from "@remit/data-ports";
+import type {
+	AccountMail,
+	MailboxItem,
+	QueueProducer,
+	SyncWarningItem,
+} from "@remit/data-ports";
 import { base36uuid } from "@remit/data-ports/id";
 import type { Logger } from "@remit/logger";
+import type { SyncMessageBodyEvent } from "@remit/mailbox-service";
 import {
 	isStorageNotFoundError,
 	type StorageService,
@@ -11,6 +17,7 @@ import {
 	aboutCopy,
 	missingMailLine,
 	unreadFolderLine,
+	unsavedMailLine,
 } from "../about-copy.js";
 import type { CascadeServices } from "../cascade.js";
 import type { AccountExportEvent } from "../events.js";
@@ -19,9 +26,13 @@ import { LongList, type PieceStore, type ZipFile, zipOf } from "../zip.js";
 
 const THIRTY_DAYS_MILLIS = 30 * 24 * 60 * 60 * 1000;
 
+/** As many texts as a sync asks for in one job. */
+const TEXTS_PER_JOB = 200;
+
 export interface ProcessAccountExportDeps {
 	services: CascadeServices;
 	storageService: StorageService;
+	bodyQueue: Pick<QueueProducer<SyncMessageBodyEvent>, "send">;
 }
 
 interface CopyTally {
@@ -53,6 +64,58 @@ const openText = async (
 };
 
 /**
+ * What a sync could not save of this folder. The same kind of warning is kept for
+ * a mail that is here and whose flags could not be stored.
+ */
+const unsavedMailsIn = async (
+	{ mailboxId, uidValidity }: MailboxItem,
+	{ messageService, syncWarningService }: CascadeServices,
+): Promise<SyncWarningItem[]> => {
+	const warnings = (await syncWarningService.listByMailboxId(mailboxId)).filter(
+		(warning) =>
+			warning.stage === "Header" && warning.uidValidity === uidValidity,
+	);
+	if (warnings.length === 0) return [];
+	const saved = await messageService.listByUids(
+		mailboxId,
+		warnings.map(({ uid }) => uid),
+	);
+	const savedUids = new Set(saved.map(({ uid }) => uid));
+	return warnings.filter(({ uid }) => !savedUids.has(uid));
+};
+
+/**
+ * Ask for the texts that are missing, so that a next copy has them. A sync asks
+ * for each text once, and nothing asks again when that job has used up its tries.
+ */
+const askForTexts = async (
+	mails: readonly AccountMail[],
+	bodyQueue: ProcessAccountExportDeps["bodyQueue"],
+): Promise<void> => {
+	const jobs = Map.groupBy(mails, ({ mailboxId, bodyStorageKey }) =>
+		JSON.stringify([mailboxId, bodyStorageKey !== undefined]),
+	);
+	for (const inFolder of jobs.values()) {
+		const [{ accountId, mailboxId, bodyStorageKey }] = inFolder;
+		for (let from = 0; from < inFolder.length; from += TEXTS_PER_JOB) {
+			await bodyQueue.send({
+				body: {
+					type: "SYNC_MESSAGE_BODY",
+					eventId: base36uuid(),
+					timestamp: Date.now(),
+					accountId,
+					mailboxId,
+					messageIds: inFolder
+						.slice(from, from + TEXTS_PER_JOB)
+						.map(({ messageId }) => messageId),
+					force: bodyStorageKey !== undefined,
+				},
+			});
+		}
+	}
+};
+
+/**
  * Every mail, and at the end the file that says what the copy holds. `tally`
  * is complete once that file is given.
  */
@@ -61,7 +124,7 @@ async function* filesOfCopy(
 	askedAt: number,
 	tally: CopyTally,
 	missing: LongList,
-	{ services, storageService }: ProcessAccountExportDeps,
+	{ services, storageService, bodyQueue }: ProcessAccountExportDeps,
 ): AsyncGenerator<ZipFile> {
 	const accounts =
 		await services.accountService.listAllByAccountConfig(accountConfigId);
@@ -76,7 +139,10 @@ async function* filesOfCopy(
 			// What is left of a copy that never reached the mail server.
 			if (mail.status === "deleted") continue;
 			const { accountId, mailboxId, mailboxPath, messageId } = mail;
-			mailsIn.set(mailboxId, (mailsIn.get(mailboxId) ?? 0) + 1);
+			// The server's own count of a folder has no mail that we just put there.
+			if (mail.status === "active") {
+				mailsIn.set(mailboxId, (mailsIn.get(mailboxId) ?? 0) + 1);
+			}
 			const body = await openText(storageService, accountConfigId, mail);
 			if (!body) {
 				withoutText.push(mail);
@@ -109,12 +175,20 @@ async function* filesOfCopy(
 			);
 			tally.missing += 1;
 		}
+		await askForTexts(withoutText, bodyQueue);
 	}
 
 	for (const { accountId, email } of accounts) {
 		const folders = await services.mailboxService.listAllByAccount(accountId);
 		for (const folder of folders) {
-			if (folder.initialSyncCompletedAt !== undefined) continue;
+			if (folder.initialSyncCompletedAt !== undefined) {
+				const unsaved = await unsavedMailsIn(folder, services);
+				for (const warning of unsaved) {
+					await missing.add(unsavedMailLine(email, folder.fullPath, warning));
+				}
+				tally.missing += unsaved.length;
+				continue;
+			}
 			const unread = folder.messageCount - (mailsIn.get(folder.mailboxId) ?? 0);
 			if (unread <= 0) continue;
 			await missing.add(unreadFolderLine(email, folder.fullPath, unread));

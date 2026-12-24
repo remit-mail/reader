@@ -110,6 +110,7 @@ export const processAccountExportEvent = (
 	processAccountExport(event, log, {
 		services: cascadeServicesOf(ctx.client),
 		storageService: ctx.client.storage,
+		bodyQueue: ctx.client.queues.body,
 	});
 
 export const processAccountPurgeEvent = (

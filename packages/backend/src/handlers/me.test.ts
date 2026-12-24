@@ -224,4 +224,41 @@ describe("MeOperations_getExport", () => {
 			"There is no mail account, so there is nothing to copy.",
 		);
 	});
+
+	it("copies the mail of an account that no longer syncs mail", async () => {
+		const sub = "export-calendar-only";
+		await client.account.create({
+			accountConfigId: deriveAccountConfigId(sub),
+			username: sub,
+			email: `${sub}@example.com`,
+			passwordHash: "",
+			imapHost: "imap.example.com",
+			imapPort: 993,
+			imapTls: true,
+			imapStartTls: false,
+			smtpEnabled: false,
+			smtpPort: 587,
+			isActive: true,
+			connectionState: "authenticated",
+			syncedServices: ["Calendar"],
+		});
+		const send = mock.fn(async () => {});
+
+		const { exportId } = (await MeOperations.MeOperations_createExport(
+			{} as Context,
+			{
+				...callerOf(sub),
+				client: {
+					...client,
+					queues: {
+						...client.queues,
+						accountFanout: { ...client.queues.accountFanout, send },
+					},
+				},
+			},
+		)) as CreateExportResponse;
+
+		assert.equal((await getExport(sub, exportId)).state, "Pending");
+		assert.equal(send.mock.callCount(), 1);
+	});
 });

@@ -42,8 +42,7 @@ export const createExportFor = async (
 	accountConfigId: string,
 	userId: string,
 ): Promise<CreateExportResponse> => {
-	const accounts =
-		await client.account.listMailSourcesByAccountConfig(accountConfigId);
+	const accounts = await client.account.listAllByAccountConfig(accountConfigId);
 	if (accounts.length === 0) {
 		const { accountExportRequestId } = await client.accountExportRequest.create(
 			{

@@ -1,4 +1,8 @@
-import type { AccountMail, ThreadMessageItem } from "@remit/data-ports";
+import type {
+	AccountMail,
+	SyncWarningItem,
+	ThreadMessageItem,
+} from "@remit/data-ports";
 
 /** The file in the archive that says what the copy holds, and what it doesn't. */
 export const ABOUT_COPY = "about-this-copy.txt";
@@ -35,6 +39,18 @@ export const missingMailLine = (
 			)
 		: line(accountEmail, mailboxPath, "a mail that Remit was just adding");
 
+/** A mail that no sync could save, so all there is of it is its number. */
+export const unsavedMailLine = (
+	accountEmail: string,
+	mailboxPath: string,
+	{ uid, createdAt }: Pick<SyncWarningItem, "uid" | "createdAt">,
+): Buffer =>
+	line(
+		accountEmail,
+		mailboxPath,
+		`a mail that Remit can't read since ${moment(createdAt)}, number ${uid} on the mail server`,
+	);
+
 export const unreadFolderLine = (
 	accountEmail: string,
 	mailboxPath: string,
@@ -62,9 +78,10 @@ export const aboutCopy = (
 			? ["It has all mail that Remit had at that moment."]
 			: [
 					"The missing mails are listed below, because Remit didn't have them, or their",
-					"text, yet. Don't remove them from your mail server. Open a missing mail in",
-					"Remit to load it, or wait until Remit has read the folder, and ask for a new",
-					"copy. It has all other mail that Remit had at that moment.",
+					"text, yet. Don't remove them from your mail server. Remit tries to get them",
+					"from there again, so ask for a new copy later. Save a mail that is missing",
+					"then as well from your mail server yourself.",
+					"It has all other mail that Remit had at that moment.",
 				]),
 		"Mail that came in later can be missing without being counted.",
 		"",

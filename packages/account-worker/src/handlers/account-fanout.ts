@@ -52,6 +52,7 @@ export const processAccountFanout = async (
 		await processAccountExport(event, log, {
 			services,
 			storageService: getStorageService(),
+			bodyQueue: (await getClient()).queues.body,
 		});
 		return;
 	}
