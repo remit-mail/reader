@@ -74,6 +74,12 @@ just build
 CI runs `just lint` and `just test`, and signs the program in at the real server
 with `npm run test:command-line -w @remit/mcp-server`.
 
+People install it from the GitHub release `cli`. A merge to `main` that changes the
+program or the contract builds it for Linux and macOS, installs it on clean machines, and
+then replaces the files of that release. A pull request does the same without the last
+step. `cli` stays a pre-release, because running servers look for their update in the
+latest release.
+
 ## Changing the UI
 
 The components, the web client and the Storybook live in
