@@ -121,7 +121,7 @@ namespace RemitApi {
     @doc("Validate, or validate and apply, a config document. `mode: validate` (the default) writes nothing and returns the same report an apply would. `onExisting: abort` (the default) refuses with 409 when this configuration already holds accounts, labels, filters or address flags. Nothing is written until the whole document has validated; a write failure after that aborts the remainder and the report names exactly what landed. Imported accounts arrive inactive with `connectionState: credentials_missing` (or `reauth_required` for OAuth) - the credentials the file deliberately omits are re-entered per account afterwards. The same goes for an account that is already here when the file gives it another mail server: its mail stays, and it goes on once it has its password. A separate SMTP password stays while the SMTP server and the login there are the same. A file that gives another mail server to an account that signs in with a provider is refused.")
     @extension("x-amazon-apigateway-integration", APIGatewayIntegration)
     @extension("x-remit-scope", "account")
-    @toolDescription("Validate or apply an exported configuration document. An imported account stays inactive until its credentials are entered again, because the document has none.")
+    @toolDescription("Validate or apply an exported configuration document. An imported account stays inactive until its credentials are entered again, because the document has none. An account that is already here waits for its password too when the document gives it another mail server.")
     @commandName("config import")
     @toolEffect(ToolEffect.Change)
     @post
@@ -1443,7 +1443,7 @@ namespace RemitApi {
     @extension("x-amazon-apigateway-integration", APIGatewayIntegration)
     @extension("x-remit-scope", "account")
     @toolOpenWorld(true)
-    @toolDescription("Test an IMAP and optional SMTP connection without saving it. With accountId and no password, it tests what is saved for that account, whatever the other arguments say.")
+    @toolDescription("Test an IMAP and optional SMTP connection without saving it. With accountId and no password, it tests what is saved for that account, and of the other arguments it uses only smtpPassword.")
     @commandName("accounts test-connection")
     @toolEffect(ToolEffect.Read)
     @post
@@ -1589,6 +1589,7 @@ namespace RemitApi {
     @doc("Update an existing account.")
     @extension("x-amazon-apigateway-integration", APIGatewayIntegration)
     @extension("x-remit-scope", "account")
+    @toolOpenWorld(true)
     @toolDescription("Change an email account and return its current configuration.")
     @commandName("accounts update")
     @toolEffect(ToolEffect.Change)
