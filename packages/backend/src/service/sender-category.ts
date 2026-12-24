@@ -1,5 +1,5 @@
 import type { MessageCategoryValue } from "@remit/mailbox-service";
-import { denormalizeMessageCategory } from "@remit/mailbox-service";
+import { denormalizeMessageCategory, sideBySide } from "@remit/mailbox-service";
 import type { RemitClient } from "./data-client.js";
 
 /**
@@ -118,18 +118,12 @@ export const backApplySenderCategory = async (
 		await deps.client.message.update(messageId, { category });
 	};
 
-	let applied = 0;
-	let failed = 0;
-	for (const messageId of messageIds) {
-		const ok = await relabel(messageId)
+	const relabelled = await sideBySide(messageIds, (messageId) =>
+		relabel(messageId)
 			.then(() => true)
-			.catch(() => false);
-		if (ok) {
-			applied += 1;
-		} else {
-			failed += 1;
-		}
-	}
-
-	return { matched: messageIds.length, applied, failed };
+			.catch(() => false),
+	);
+	const matched = messageIds.length;
+	const applied = relabelled.filter(Boolean).length;
+	return { matched, applied, failed: matched - applied };
 };
