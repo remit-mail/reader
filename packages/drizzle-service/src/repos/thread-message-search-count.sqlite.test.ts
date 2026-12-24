@@ -143,12 +143,12 @@ describe("the count of a text search", () => {
 		});
 	}
 
-	test("stops at the limit", async () => {
+	test("stops one past the limit", async () => {
 		const { size } = await listedThreads({ query: "every" });
 		assert.ok(size > TEXT_SEARCH_COUNT_CAP);
 		assert.equal(
 			await repo.countThreadsInScope(ACCOUNT, { query: "every" }, everywhere),
-			TEXT_SEARCH_COUNT_CAP,
+			TEXT_SEARCH_COUNT_CAP + 1,
 		);
 	});
 

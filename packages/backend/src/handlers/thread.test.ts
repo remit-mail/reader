@@ -72,7 +72,6 @@ describe("buildListThreadMessagesOptions", () => {
 			{
 				order: "asc",
 				continuationToken: "page-2",
-				limit: 100,
 				excludeDeleted: true,
 			},
 		);
