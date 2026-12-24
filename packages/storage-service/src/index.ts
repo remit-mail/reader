@@ -62,6 +62,7 @@ export {
 	type StorageTypeValue,
 	type StoreBodyPartParams,
 	type StoreDeduplicatedParams,
+	type StoredContent,
 	type StoreMessageBodyParams,
 	type StoreOutboxAttachmentParams,
 	type StoreParsedBodyParams,

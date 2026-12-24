@@ -5,7 +5,7 @@
  * move that has not settled (#496).
  */
 import assert from "node:assert/strict";
-import { after, before, describe, it, mock } from "node:test";
+import { after, before, describe, it } from "node:test";
 import type { MailboxItem } from "@remit/data-ports";
 import {
 	MailboxCursorState,
@@ -15,6 +15,7 @@ import {
 	MessageSyncStatus,
 } from "@remit/domain-enums";
 import { PlacementMoveService } from "@remit/mailbox-service";
+import { beforeNext } from "@remit/mailbox-service/test-helpers/test-store";
 import type { FlagPushEvent, PlacementMovePushEvent } from "../events.js";
 import {
 	mail,
@@ -23,10 +24,11 @@ import {
 	unnamedMail,
 	type World,
 } from "../test-helpers/test-world.js";
-import { FLAG_PUSH_DEFER_MAX_MS, handleFlagPush } from "./flag-push.js";
+import { handleFlagPush } from "./flag-push.js";
 import { handlePlacementMovePush } from "./placement-move-push.js";
 
 const SEEN = "\\Seen";
+const FLAGGED = "\\Flagged";
 
 let store: Awaited<ReturnType<typeof openStore>>;
 
@@ -94,6 +96,40 @@ const moveToJunk = async (a: Arranged): Promise<PlacementMovePushEvent> => {
 	return queuedOf<PlacementMovePushEvent>(a.w, "PLACEMENT_MOVE_PUSH");
 };
 
+/** Two calls make the same move, and the second one gets the row first. */
+const moveToJunkOvertaken = async (
+	a: Arranged,
+	beforeOvertakenSends: (
+		winner: PlacementMovePushEvent,
+	) => Promise<void> = async () => {},
+): Promise<PlacementMovePushEvent[]> => {
+	const { message, queues } = a.w.client;
+	beforeNext(message, "transitionPlacement", async () => {
+		const winner = await moveToJunk(a);
+		beforeNext(queues.messageManagement, "send", () =>
+			beforeOvertakenSends(winner),
+		);
+	});
+	await moveToJunk(a);
+	return a.w
+		.queued()
+		.filter(
+			(body) => body.type === "PLACEMENT_MOVE_PUSH",
+		) as unknown as PlacementMovePushEvent[];
+};
+
+const assertMovedOnce = async (a: Arranged): Promise<void> => {
+	const { messageId, messageIdHeader } = a.message;
+	const junkUids = a.w.imap.uids("Junk", messageIdHeader);
+	assert.equal(junkUids.length, 1);
+	assert.deepEqual(a.w.imap.uids("INBOX", messageIdHeader), []);
+	const row = await a.w.row(messageId);
+	assert.equal(row?.mailboxId, a.junk.mailboxId);
+	assert.equal(row?.uid, junkUids[0]);
+	assert.equal(row?.status, MessageStatus.active);
+	assert.equal(await a.w.client.placementMove.find(messageId), null);
+};
+
 const pushFlag = (a: Arranged, event: FlagPushEvent, receiveCount = 1) =>
 	handleFlagPush(event, a.w.ctx(), receiveCount);
 
@@ -108,6 +144,38 @@ const seenOnServer = (a: Arranged, path: string): boolean[] =>
 		.messages(path)
 		.filter((m) => m.messageIdHeader === a.message.messageIdHeader)
 		.map((m) => m.flags.includes(SEEN));
+
+const star = (a: Arranged) =>
+	a.w.client.flagQueue.updateFlags(
+		a.w.account.accountConfigId,
+		a.message.messageId,
+		a.w.account.accountId,
+		{ isStarred: true },
+	);
+
+/** Whether the next sync round sends the change again. */
+const isOwed = async (a: Arranged): Promise<boolean> =>
+	(
+		await a.w.client.flagPush.listUnqueuedByAccountId(a.w.account.accountId)
+	).some((marker) => marker.messageId === a.message.messageId);
+
+const shown = async (a: Arranged) => {
+	const { accountConfigId, accountId } = a.w.account;
+	const { messageId } = a.message;
+	const row = await a.w.client.threadMessage.findByMessageId(
+		accountConfigId,
+		messageId,
+	);
+	return {
+		isRead: row?.isRead,
+		hasStars: row?.hasStars,
+		star: row?.star,
+		flags: (await a.w.client.messageFlag.getFlags(messageId)).map(
+			(flag) => flag.flagName,
+		),
+		owed: (await a.w.client.flagPush.listByAccountId(accountId)).length,
+	};
+};
 
 describe("a flag push", () => {
 	it("stores the flag on the server and clears its marker", async () => {
@@ -131,10 +199,7 @@ describe("a flag push", () => {
 		await pushFlag(a, event);
 
 		assert.equal(a.w.imap.connections, 0);
-		assert.equal(
-			(await a.w.client.flagPush.find(a.message.messageId, SEEN))?.state,
-			"pending",
-		);
+		assert.ok(await isOwed(a));
 		assert.deepEqual(seenOnServer(a, "INBOX"), [false]);
 	});
 
@@ -153,28 +218,6 @@ describe("a flag push", () => {
 			await a.w.client.flagPush.find(a.message.messageId, SEEN),
 			null,
 		);
-	});
-
-	// A move that never settles would otherwise park the flag forever, one
-	// queue round trip per sync tick.
-	it("drops the marker without connecting once the move has been stuck past the window", async (t) => {
-		const a = await arrange();
-		await moveToJunk(a);
-		const event = await markAsRead(a);
-		mock.timers.enable({
-			apis: ["Date"],
-			now: Date.now() + FLAG_PUSH_DEFER_MAX_MS + 1,
-		});
-		t.after(() => mock.timers.reset());
-
-		await pushFlag(a, event);
-
-		assert.equal(a.w.imap.connections, 0);
-		assert.equal(
-			await a.w.client.flagPush.find(a.message.messageId, SEEN),
-			null,
-		);
-		assert.deepEqual(seenOnServer(a, "INBOX"), [false]);
 	});
 
 	it("drops the marker without connecting when the mailbox was deleted", async () => {
@@ -215,7 +258,7 @@ describe("a flag push", () => {
 		await pushFlag(a, event);
 
 		assert.equal(a.w.imap.connections, 0);
-		assert.ok(await a.w.client.flagPush.find(a.message.messageId, SEEN));
+		assert.ok(await isOwed(a));
 	});
 
 	it("stores nothing when the mailbox's UIDVALIDITY changed under it", async () => {
@@ -226,7 +269,7 @@ describe("a flag push", () => {
 		await pushFlag(a, event);
 
 		assert.deepEqual(a.w.imap.commands("STORE"), []);
-		assert.ok(await a.w.client.flagPush.find(a.message.messageId, SEEN));
+		assert.ok(await isOwed(a));
 	});
 
 	// The rebuild renumbers the row between the two reads of this push.
@@ -251,10 +294,47 @@ describe("a flag push", () => {
 		);
 
 		assert.deepEqual(a.w.imap.commands("STORE"), []);
-		assert.equal(
-			(await a.w.client.flagPush.find(a.message.messageId, SEEN))?.state,
-			"pending",
+		assert.ok(await isOwed(a));
+	});
+
+	it("ends without a retry when the mail is erased while its push is read", async () => {
+		const a = await arrange();
+		const event = await markAsRead(a);
+		beforeNext(a.w.client.mailbox, "get", () =>
+			a.w.client.message.delete(a.message.messageId),
 		);
+
+		await pushFlag(a, event);
+
+		assert.equal(a.w.imap.connections, 0);
+		assert.equal(
+			await a.w.client.flagPush.find(a.message.messageId, SEEN),
+			null,
+		);
+	});
+
+	it("keeps the marker when its last attempt finds the mail moved, and stores the flag there", async () => {
+		const a = await arrange();
+		const event = await markAsRead(a);
+		const { messageId, messageIdHeader } = a.message;
+		a.w.imap.failNext.STORE = new Error("Connection reset");
+		a.w.imap.expunge("INBOX", a.message.uid);
+		a.w.imap.deliver("Junk", mail(messageIdHeader));
+		const [junkUid] = a.w.imap.uids("Junk", messageIdHeader);
+		beforeNext(a.w.client.message, "deleteIfPlacement", () =>
+			a.w.client.message.transitionPlacement(
+				messageId,
+				{ uid: a.message.uid },
+				{ mailboxId: a.junk.mailboxId, uid: junkUid },
+			),
+		);
+
+		await pushFlag(a, event, 3);
+
+		assert.ok(await isOwed(a));
+		await pushFlag(a, event);
+		assert.deepEqual(seenOnServer(a, "Junk"), [true]);
+		assert.equal(await a.w.client.flagPush.find(messageId, SEEN), null);
 	});
 
 	it("keeps the marker and redelivers when the connection drops", async () => {
@@ -264,7 +344,135 @@ describe("a flag push", () => {
 
 		await assert.rejects(pushFlag(a, event), /Connection reset/);
 
-		assert.ok(await a.w.client.flagPush.find(a.message.messageId, SEEN));
+		assert.ok(await isOwed(a));
+	});
+
+	it("shows the mail as it was at once when the server does not take the change", async () => {
+		const a = await arrange();
+		const event = await markAsRead(a);
+		await star(a);
+		a.w.imap.ignoreNext.add("STORE");
+		await pushFlag(a, event);
+		a.w.imap.ignoreNext.add("STORE");
+		await pushFlag(a, { ...event, flagName: FLAGGED });
+
+		assert.deepEqual(await shown(a), {
+			isRead: false,
+			hasStars: false,
+			star: "none",
+			flags: [],
+			owed: 0,
+		});
+	});
+
+	it("shows the mail as it was when the last attempt fails and the server still answers", async () => {
+		for (const verb of ["STORE", "SELECT", "EXAMINE"] as const) {
+			const a = await arrange();
+			const event = await markAsRead(a);
+			a.w.imap.failNext.STORE = new Error("Connection reset");
+			a.w.imap.failNext[verb] = new Error("Command failed");
+
+			await pushFlag(a, event, 3);
+
+			const { isRead, owed } = await shown(a);
+			assert.deepEqual({ isRead, owed }, { isRead: false, owed: 0 }, verb);
+		}
+	});
+
+	it("shows the mail as it was when the connection broke in every attempt", async () => {
+		const a = await arrange();
+		const event = await markAsRead(a);
+		const pool = a.w.connectVia(() => {
+			const connection = a.w.imap.connection();
+			connection.changeFlag = async () => {
+				Object.assign(connection, { isConnected: false });
+				throw new Error("Connection reset");
+			};
+			const { openBox } = connection;
+			connection.openBox = async (...box) => {
+				if (!connection.isConnected) throw new Error("Not connected");
+				return openBox(...box);
+			};
+			return {
+				getConnection: async () => connection,
+				disconnect: async () => {},
+			};
+		});
+
+		await handleFlagPush(event, a.w.ctx({ pool }), 3);
+
+		const { isRead, owed } = await shown(a);
+		assert.deepEqual({ isRead, owed }, { isRead: false, owed: 0 });
+	});
+
+	it("still owes the change when the server cannot be reached at the last attempt", async () => {
+		const a = await arrange();
+		const event = await markAsRead(a);
+		const pool = a.w.connectVia(() => ({
+			getConnection: async () => {
+				throw new Error("ECONNREFUSED");
+			},
+			disconnect: async () => {},
+		}));
+
+		await assert.rejects(
+			handleFlagPush(event, a.w.ctx({ pool }), 3),
+			/ECONNREFUSED/,
+		);
+
+		assert.ok(await isOwed(a));
+		assert.equal((await shown(a)).isRead, true);
+	});
+
+	it("keeps the mail and the change when the server renumbered the folder before the last attempt asks again", async () => {
+		const a = await arrange();
+		const event = await markAsRead(a);
+		const { messageId, uid } = a.message;
+		const pool = a.w.connectVia(() => {
+			const connection = a.w.imap.connection();
+			const changeFlag = connection.changeFlag;
+			connection.changeFlag = async (...change) => {
+				a.w.imap.renumber("INBOX", 99);
+				a.w.imap.expunge("INBOX", uid);
+				a.w.imap.failNext.STORE = new Error("Connection reset");
+				return changeFlag(...change);
+			};
+			return {
+				getConnection: async () => connection,
+				disconnect: async () => {},
+			};
+		});
+
+		await handleFlagPush(event, a.w.ctx({ pool }), 3);
+
+		assert.equal((await a.w.row(messageId))?.uid, uid);
+		assert.equal((await shown(a)).isRead, true);
+		assert.ok(await isOwed(a));
+		assert.equal(
+			(await a.w.client.mailbox.get(a.w.account.accountId, a.inbox.mailboxId))
+				.cursorState,
+			MailboxCursorState.cursor_invalid,
+		);
+	});
+
+	it("keeps the change that was made while the one before it was stored", async () => {
+		const a = await arrange();
+		const event = await markAsRead(a);
+		const { accountConfigId, accountId } = a.w.account;
+		beforeNext(a.w.client.flagPush, "delete", () =>
+			a.w.client.flagQueue.markAsUnread(
+				accountConfigId,
+				a.message.messageId,
+				accountId,
+			),
+		);
+
+		await pushFlag(a, event);
+		assert.deepEqual(seenOnServer(a, "INBOX"), [true]);
+		await pushFlag(a, queuedOf<FlagPushEvent>(a.w, "FLAG_PUSH"));
+
+		assert.deepEqual(seenOnServer(a, "INBOX"), [false]);
+		assert.equal((await shown(a)).owed, 0);
 	});
 });
 
@@ -457,6 +665,28 @@ describe("a placement move push", () => {
 		);
 	});
 
+	it("moves once when the push of the same move finished before the overtaken call sent its own", async () => {
+		const a = await arrange();
+		const [, overtaken] = await moveToJunkOvertaken(a, (winner) =>
+			pushMove(a, winner),
+		);
+
+		await pushMove(a, overtaken);
+
+		assert.equal(a.w.imap.commands("MOVE").length, 1);
+		await assertMovedOnce(a);
+	});
+
+	it("moves once when two pushes of the same move overlap", async () => {
+		const a = await arrange();
+		const pushes = await moveToJunkOvertaken(a);
+		assert.equal(pushes.length, 2);
+
+		await Promise.all(pushes.map((event) => pushMove(a, event)));
+
+		await assertMovedOnce(a);
+	});
+
 	it("drops the marker without connecting when a newer move took the message elsewhere", async () => {
 		const a = await arrange();
 		const event = await moveToJunk(a);
@@ -502,5 +732,19 @@ describe("a placement move push", () => {
 		assert.equal(a.w.imap.connections, 0);
 		assert.ok(await a.w.client.placementMove.find(a.message.messageId));
 		assert.deepEqual(a.w.imap.uids("INBOX"), [a.message.uid]);
+	});
+
+	it("ends without connecting when the mail was removed before its push", async () => {
+		const a = await arrange();
+		const event = await moveToJunk(a);
+		await a.w.client.message.delete(a.message.messageId);
+
+		await pushMove(a, event);
+
+		assert.equal(a.w.imap.connections, 0);
+		assert.equal(
+			await a.w.client.placementMove.find(a.message.messageId),
+			null,
+		);
 	});
 });

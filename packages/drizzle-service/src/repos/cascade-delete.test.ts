@@ -299,18 +299,6 @@ describe("runDrizzleCascadeDelete", () => {
 		},
 		{ entityType: "Address", key: { addressId: ADDRESS_ID } },
 		{ entityType: "Account", key: { accountId: ACCOUNT_ID } },
-		{
-			entityType: "MessagePlacementMove",
-			key: { messageId: MESSAGE_ID },
-		},
-		{
-			entityType: "MessageFlagPush",
-			key: { messageId: MESSAGE_ID, flagName: "\\Seen" },
-		},
-		{
-			entityType: "MessageFlagPush",
-			key: { messageId: MESSAGE_ID, flagName: "\\Flagged" },
-		},
 	];
 
 	test("deletes every enumerated row across all tables", async () => {

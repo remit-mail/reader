@@ -21,6 +21,7 @@ import {
 	PASSWORD_NEEDED_TO_SEND,
 	resolveConnectionCredentials,
 } from "@remit/mailbox-service/account-credentials";
+import { inTurn } from "@remit/mailbox-service/in-turn";
 import {
 	loadOutboxAttachmentContents,
 	OutboxAttachmentUnavailableError,
@@ -44,7 +45,7 @@ import {
 	resolveSmtpConfig,
 	type SmtpCredentials,
 } from "./resolve-smtp-config.js";
-import { inTurn, type SendTurns } from "./send-turns.js";
+import type { SendTurns } from "./send-turns.js";
 
 export interface SendMessageContext {
 	ports: SmtpDataPorts;

@@ -1206,13 +1206,6 @@ describe("a subscribed calendar", () => {
 			(await account.objects()).map((object) => object.etag).sort(),
 			held.map((object) => object.etag).sort(),
 		);
-		const enabled = await client.calendarCollection.listEnabledSubscriptions();
-		assert.equal(
-			enabled.some(
-				(collection) => collection.calendarId === created.value.calendarId,
-			),
-			false,
-		);
 
 		const resumed = await updateCalendarFor(
 			account.deps(),

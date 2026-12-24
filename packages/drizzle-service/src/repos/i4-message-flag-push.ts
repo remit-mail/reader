@@ -2,9 +2,10 @@ import type {
 	MessageFlagPushItem,
 	PutMessageFlagPushInput,
 } from "@remit/data-ports";
-import { and, eq } from "drizzle-orm";
+import { and, eq, getColumns, ne } from "drizzle-orm";
 import type { RepositoryDb } from "../db.js";
 import { messageFlagPushTable } from "../schema/i4-message-flag-push.js";
+import { messageTable } from "../schema/message-data.js";
 import { inList } from "./in-list.js";
 
 type DB = RepositoryDb;
@@ -34,7 +35,7 @@ function rowToItem(
 /**
  * Relational counterpart to `MessageFlagPushService` (remit-electrodb-service).
  * Same public shape (`put`/`find`/`updateState`/`delete`/`listByAccountId`/
- * `listPendingByAccountId`) so both backends satisfy the same structural contract
+ * `listUnqueuedByAccountId`) so both backends satisfy the same structural contract
  * for read-time unseenCount prediction (issue #1273, epic #1281 invariant 4)
  * and the account-worker cascade delete.
  *
@@ -54,9 +55,7 @@ export class MessageFlagPushRepo {
 		// whatever state (or age) the row it replaces was in. The conflict path
 		// must reset createdAt explicitly: onConflictDoUpdate only touches the
 		// columns named in `set`, so an omission here would let a replacing put
-		// silently inherit the original row's createdAt (its age then misreads
-		// as a stuck deferred marker elsewhere — see flag-push.ts's defer-max
-		// check, which measures a marker's age off exactly this field).
+		// silently inherit the original row's createdAt.
 		const [row] = await this.db
 			.insert(messageFlagPushTable)
 			.values({
@@ -131,13 +130,31 @@ export class MessageFlagPushRepo {
 		return rowToItem(row);
 	};
 
-	delete = async (messageId: string, flagName: string): Promise<void> => {
+	markQueued = async (messageId: string, flagName: string): Promise<void> => {
+		await this.db
+			.update(messageFlagPushTable)
+			.set({ state: "queued", updatedAt: Date.now() })
+			.where(
+				and(
+					eq(messageFlagPushTable.messageId, messageId),
+					eq(messageFlagPushTable.flagName, flagName),
+					eq(messageFlagPushTable.state, "pending"),
+				),
+			);
+	};
+
+	delete = async (
+		messageId: string,
+		flagName: string,
+		operation: FlagPushOperation,
+	): Promise<void> => {
 		await this.db
 			.delete(messageFlagPushTable)
 			.where(
 				and(
 					eq(messageFlagPushTable.messageId, messageId),
 					eq(messageFlagPushTable.flagName, flagName),
+					eq(messageFlagPushTable.operation, operation),
 				),
 			);
 	};
@@ -145,17 +162,25 @@ export class MessageFlagPushRepo {
 	listByAccountId = (accountId: string): Promise<MessageFlagPushItem[]> =>
 		this.listByAccountIds([accountId]);
 
+	/**
+	 * Only the markers whose mail still exists. A marker can outlive its mail, and
+	 * then it changes no folder's count.
+	 */
 	listByAccountIds = async (
 		accountIds: readonly string[],
 	): Promise<MessageFlagPushItem[]> => {
 		const rows = await this.db
-			.select()
+			.select(getColumns(messageFlagPushTable))
 			.from(messageFlagPushTable)
+			.innerJoin(
+				messageTable,
+				eq(messageTable.messageId, messageFlagPushTable.messageId),
+			)
 			.where(inList(messageFlagPushTable.accountId, accountIds));
 		return rows.map(rowToItem);
 	};
 
-	listPendingByAccountId = async (
+	listUnqueuedByAccountId = async (
 		accountId: string,
 	): Promise<MessageFlagPushItem[]> => {
 		const rows = await this.db
@@ -164,7 +189,7 @@ export class MessageFlagPushRepo {
 			.where(
 				and(
 					eq(messageFlagPushTable.accountId, accountId),
-					eq(messageFlagPushTable.state, "pending"),
+					ne(messageFlagPushTable.state, "queued"),
 				),
 			);
 		return rows.map(rowToItem);

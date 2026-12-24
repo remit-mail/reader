@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { after, before, describe, test } from "node:test";
 import type { Db } from "../db.js";
+import { messageTable } from "../schema/message-data.js";
 import { createTestDb, randomId } from "../test-db.js";
 import { MessageFlagPushRepo } from "./i4-message-flag-push.js";
 
@@ -27,6 +28,24 @@ describe("MessageFlagPushRepo (relational counterpart to MessageFlagPushService)
 		operation: "add" as const,
 		...overrides,
 	});
+
+	const seedMail = async ({
+		messageId,
+		mailboxId,
+	}: ReturnType<typeof seedInput>) => {
+		await db.insert(messageTable).values({
+			messageId,
+			mailboxId,
+			uid: 1,
+			sequenceNumber: 1,
+			rfc822Size: 1,
+			internalDate: 0,
+			envelopeId: randomId(),
+			rootBodyPartId: randomId(),
+			createdAt: 0,
+			updatedAt: 0,
+		});
+	};
 
 	before(async () => {
 		({ db, close } = await createTestDb());
@@ -104,6 +123,18 @@ describe("MessageFlagPushRepo (relational counterpart to MessageFlagPushService)
 		assert.equal(found?.state, "processing");
 	});
 
+	test("markQueued leaves a marker alone that a worker has or is done with", async () => {
+		const input = seedInput();
+		await repo.put(input);
+		await repo.updateState(input.messageId, input.flagName, "processing");
+
+		await repo.markQueued(input.messageId, input.flagName);
+		await repo.markQueued(randomId(), input.flagName);
+
+		const found = await repo.find(input.messageId, input.flagName);
+		assert.equal(found?.state, "processing");
+	});
+
 	test("updateState throws on a marker that does not exist", async () => {
 		await assert.rejects(() =>
 			repo.updateState(randomId(), "\\Seen", "queued"),
@@ -157,14 +188,14 @@ describe("MessageFlagPushRepo (relational counterpart to MessageFlagPushService)
 	test("delete clears the marker (confirmed push / external delete)", async () => {
 		const input = seedInput();
 		await repo.put(input);
-		await repo.delete(input.messageId, input.flagName);
+		await repo.delete(input.messageId, input.flagName, input.operation);
 
 		const found = await repo.find(input.messageId, input.flagName);
 		assert.equal(found, null);
 	});
 
 	test("delete on an absent marker is a no-op, never throws", async () => {
-		await assert.doesNotReject(() => repo.delete(randomId(), "\\Seen"));
+		await assert.doesNotReject(() => repo.delete(randomId(), "\\Seen", "add"));
 	});
 
 	test("listByAccountId returns every pending marker for the account, none for another", async () => {
@@ -178,11 +209,27 @@ describe("MessageFlagPushRepo (relational counterpart to MessageFlagPushService)
 		await repo.put(first);
 		await repo.put(second);
 		await repo.put(foreign);
+		for (const input of [first, second, foreign]) await seedMail(input);
 
 		const markers = await repo.listByAccountId(accountId);
 		const messageIds = markers.map((m) => m.messageId).sort();
 
 		assert.deepEqual(messageIds, [first.messageId, second.messageId].sort());
+	});
+
+	test("listByAccountId leaves out a marker whose mail no longer exists", async () => {
+		const accountId = randomId();
+		const kept = seedInput({ accountId });
+		await repo.put(kept);
+		await seedMail(kept);
+		await repo.put(seedInput({ accountId }));
+
+		const markers = await repo.listByAccountId(accountId);
+
+		assert.deepEqual(
+			markers.map((marker) => marker.messageId),
+			[kept.messageId],
+		);
 	});
 
 	test("listByAccountId returns an empty list for an account with no pending pushes", async () => {

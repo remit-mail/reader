@@ -1,3 +1,4 @@
+import { buffer } from "node:stream/consumers";
 import { inspect } from "node:util";
 import {
 	CalendarWork,
@@ -45,6 +46,7 @@ import {
 	type ParsedBody,
 	type StorageReference,
 	type StorageService,
+	type StoredContent,
 } from "@remit/storage-service";
 import { Semaphore } from "async-mutex";
 import type { ParsedMail } from "mailparser";
@@ -52,8 +54,8 @@ import pMap from "p-map";
 import { recordArrival, spamArrivalOf } from "./arrival-decision.js";
 import { BodyParseError, parseMessageBody } from "./body-parse.js";
 import {
-	mapMessagePartsToContent,
 	materializedSentinelOf,
+	storeMessageParts,
 } from "./body-part-mapper.js";
 import { calendarParts } from "./calendar-parts.js";
 import { consultClassifier } from "./classifier/classifier-consult.js";
@@ -68,7 +70,7 @@ import {
 	classifyParsedMessage,
 	extractPrimaryFromEmail,
 } from "./classify-message.js";
-import { contentHashOf } from "./content-hash.js";
+import { contentHashOfStream } from "./content-hash.js";
 import { extractListId } from "./filters/list-id.js";
 import {
 	type FilterConfig,
@@ -86,6 +88,7 @@ import {
 } from "./folder-placement.js";
 import type { AuthenticationEvidence } from "./heuristics/classifyByHeaders.js";
 import type { FolderPlacement } from "./heuristics/classifyPlacement.js";
+import { type OpenMail, openBuffer } from "./mail-source.js";
 import { denormalizeMessageCategory } from "./message-category.js";
 import { isMessageGoneFromOpenMailbox } from "./message-presence.js";
 import type { PlacementMoveService } from "./placement-move.js";
@@ -104,9 +107,12 @@ import {
 	spamPlacementOf,
 } from "./spam/index.js";
 import type { SyncWarningService } from "./sync-warning.js";
-import { type IImapConnection, MailConnectionError } from "./types.js";
-
-const BODY_PART_STORE_CONCURRENCY = 4;
+import {
+	FETCHED_PIECE_BYTES,
+	type IImapConnection,
+	MailConnectionError,
+	MailCutOffError,
+} from "./types.js";
 
 /**
  * What the byte budget of a batch is counted in. Each release of a semaphore walks
@@ -382,6 +388,8 @@ const once = <T>(load: () => Promise<T>): (() => Promise<T>) => {
 
 type StoreOutcome =
 	| { kind: "Stored" }
+	/** The mail did not come whole, so nothing of it is stored. */
+	| { kind: "CutOff"; error: unknown }
 	| { kind: "Quarantined" }
 	| { kind: "Failed"; error: unknown };
 
@@ -436,6 +444,7 @@ export class BodySyncService {
 		// messageId so we can match FETCH rows back and re-enqueue any UID the
 		// server never returns.
 		const pending = new Map<number, string>();
+		const large = new Set<number>();
 		// Message IDs in this batch whose row already carried `bodyStorageKey`
 		// when `force` re-added them to `pending`: a forced re-fetch of an
 		// already-stored body is a re-store (issue #1011) — bytes only, no
@@ -498,6 +507,7 @@ export class BodySyncService {
 			}
 			if (message.bodyStorageKey) reStoredMessageIds.add(messageId);
 			pending.set(message.uid, messageId);
+			if (message.rfc822Size > FETCHED_PIECE_BYTES) large.add(message.uid);
 			internalDates.set(messageId, message.internalDate);
 		}
 
@@ -554,7 +564,9 @@ export class BodySyncService {
 			messageId: string;
 			body: Buffer;
 		}> {
-			const rows = connection.fetchMessageBodies([...pending.keys()]);
+			const rows = connection.fetchMessageBodies(
+				[...pending.keys()].filter((uid) => !large.has(uid)),
+			);
 			for (;;) {
 				const step = await rows.next().catch(endStream);
 				if (!step || step.done) return;
@@ -569,37 +581,59 @@ export class BodySyncService {
 			}
 		}
 
+		const store = async (
+			uid: number,
+			messageId: string,
+			body: StoredContent,
+		): Promise<{ uid: number; messageId: string; outcome: StoreOutcome }> => {
+			const outcome = await this.storeFetchedBody(
+				messageId,
+				accountId,
+				accountConfigId,
+				body,
+				{
+					placement: folder.placement,
+					folderSynced: folderSynced(folder),
+					folderCreatedAt: folder.createdAt,
+					internalDate: internalDateOf(internalDates, messageId),
+				},
+				reStoredMessageIds.has(messageId),
+				lookups,
+				location,
+			);
+			if (outcome.kind === "Failed") stream.failed = true;
+			return { uid, messageId, outcome };
+		};
+
 		const stored = await pMap(
 			fetchedBodies(),
-			async ({ uid, messageId, body }) => {
-				// A body larger than the whole budget takes all of it and goes alone.
-				const outcome = await budget.runExclusive(
-					() =>
-						this.storeFetchedBody(
-							messageId,
-							accountId,
-							accountConfigId,
-							body,
-							{
-								placement: folder.placement,
-								folderSynced: folderSynced(folder),
-								folderCreatedAt: folder.createdAt,
-								internalDate: internalDateOf(internalDates, messageId),
-							},
-							reStoredMessageIds.has(messageId),
-							lookups,
-							location,
-						),
+			// A body larger than the whole budget takes all of it and goes alone.
+			({ uid, messageId, body }) =>
+				budget.runExclusive(
+					() => store(uid, messageId, body),
 					Math.min(
 						Math.max(1, Math.ceil(body.length / BUDGET_UNIT_BYTES)),
 						budgetUnits,
 					),
-				);
-				if (outcome.kind === "Failed") stream.failed = true;
-				return { uid, messageId, outcome };
-			},
+				),
 			{ concurrency },
 		);
+
+		for (const [uid, messageId] of [...pending]) {
+			if (!large.has(uid)) continue;
+			if (stream.failed || stream.lost || stream.fault) break;
+			const body = await connection.openMessageBody(uid).catch(endStream);
+			if (!body) continue;
+			const result = await store(uid, messageId, body);
+			stored.push(result);
+			// Without its connection, the batch ends as it does for the smaller mails.
+			if (
+				result.outcome.kind === "CutOff" &&
+				isConnectionDrop(result.outcome.error)
+			) {
+				endStream(result.outcome.error);
+			}
+		}
 
 		const syncedMessageIds: string[] = [];
 		const syncedUids: number[] = [];
@@ -622,7 +656,7 @@ export class BodySyncService {
 		if (faults.length > 0) throw faults[0];
 		if (stream.fault) throw stream.fault.error;
 
-		// Anything still pending was never yielded (mid-stream drop or a UID the
+		// Anything still pending did not come whole (mid-stream drop or a UID the
 		// server silently omitted) — re-enqueue it.
 		const failedMessageIds = [...pending.values()];
 		const connectionLost = stream.lost;
@@ -719,7 +753,7 @@ export class BodySyncService {
 		messageId: string,
 		accountId: string,
 		accountConfigId: string,
-		body: Buffer,
+		body: StoredContent,
 		arrival: Arrival,
 		isReStore: boolean,
 		lookups: BatchLookups,
@@ -729,19 +763,18 @@ export class BodySyncService {
 			mailboxPath: string;
 		},
 	): Promise<StoreOutcome> {
-		const stored = await this.storageService
-			.storeMessageBody({
-				accountConfigId,
-				accountId,
-				messageId,
-				content: body,
-			})
-			.then((ref) =>
+		const stored = await this.storeMail(
+			accountConfigId,
+			accountId,
+			messageId,
+			body,
+		)
+			.then(({ ref, open }) =>
 				this.applyPostStoreSteps(
 					messageId,
 					accountId,
 					accountConfigId,
-					body,
+					open,
 					ref,
 					arrival,
 					isReStore,
@@ -757,6 +790,13 @@ export class BodySyncService {
 		const { error } = stored;
 		// A person removed the account, which is no fault to report.
 		if (error instanceof AccountRemovedError) return stored;
+		if (error instanceof MailCutOffError || isConnectionDrop(error)) {
+			this.log.info(
+				{ messageId, accountId, error: (error as Error).message },
+				"Mail did not come whole; nothing of it stored",
+			);
+			return { kind: "CutOff", error };
+		}
 
 		// The one error in this frame that is the message's own fault. It
 		// reaches here from the parse call and nowhere else, so the S3, DB and
@@ -782,6 +822,26 @@ export class BodySyncService {
 				error: recordError,
 			}),
 		);
+	}
+
+	/** Stores a mail, and opens it from what is still held, or from the storage. */
+	private async storeMail(
+		accountConfigId: string,
+		accountId: string,
+		messageId: string,
+		content: StoredContent,
+	): Promise<{ ref: StorageReference; open: OpenMail }> {
+		const ref = await this.storageService
+			.storeMessageBody({ accountConfigId, accountId, messageId, content })
+			.finally(() => {
+				if (!Buffer.isBuffer(content)) content.destroy();
+			});
+		return {
+			ref,
+			open: Buffer.isBuffer(content)
+				? openBuffer(content)
+				: () => this.storageService.retrieveStream(ref.uri),
+		};
 	}
 
 	/**
@@ -810,7 +870,7 @@ export class BodySyncService {
 		messageId: string,
 		accountId: string,
 		accountConfigId: string,
-		body: Buffer,
+		open: OpenMail,
 		bodyRef: Pick<StorageReference, "uri" | "checksumSha256">,
 		arrival: Arrival,
 		/**
@@ -832,8 +892,8 @@ export class BodySyncService {
 		// and quarantine only this one (issue #72). The ThreadMessage write these
 		// feed happens later, alongside the Message write (see below), once the
 		// write-once category is decided.
-		const parsed = await parseMessageBody(body);
-		const contentHash = contentHashOf(body);
+		const parsed = await parseMessageBody(open);
+		const contentHash = await contentHashOfStream(await open());
 		const bodyOrigin = {
 			imapHost: lookups.imapHost,
 			checksumSha256: bodyRef.checksumSha256,
@@ -869,7 +929,7 @@ export class BodySyncService {
 					accountId,
 					messageId,
 					await this.envelopeService.listBodyParts(messageId),
-					body,
+					open,
 				);
 			}
 			const { authResult } = await this.messageService.get(messageId);
@@ -927,7 +987,7 @@ export class BodySyncService {
 						spamArrivalOf({
 							account: { accountId, accountConfigId },
 							parsed,
-							raw: body,
+							raw: async () => buffer(await open()),
 							internalDate: arrival.internalDate,
 							sender: await senderPlacement(),
 							filterDecision,
@@ -968,7 +1028,7 @@ export class BodySyncService {
 				accountId,
 				messageId,
 				await this.envelopeService.listBodyParts(messageId),
-				body,
+				open,
 			);
 		}
 
@@ -1156,13 +1216,17 @@ export class BodySyncService {
 	): Promise<FetchBodyResult> {
 		const message = await this.messageService.get(messageId);
 
-		let stored: Buffer | undefined;
+		let parsed: ParsedMail | undefined;
 		if (message.bodyStorageKey) {
 			// Body already stored, try to retrieve from storage
 			this.log.debug?.({ messageId }, "Retrieving body from storage");
 			try {
-				stored = await this.storageService.retrieve(message.bodyStorageKey);
+				const { bodyStorageKey } = message;
+				parsed = await parseMessageBody(() =>
+					this.storageService.retrieveStream(bodyStorageKey),
+				);
 			} catch (err) {
+				if (err instanceof BodyParseError) throw err;
 				// Only a genuinely-missing object (NoSuchKey) is a safe IMAP
 				// fallback — that's the cross-environment / never-stored case.
 				// A permission/infra error (AccessDenied, throttle) must NOT be
@@ -1187,23 +1251,19 @@ export class BodySyncService {
 			}
 		}
 
-		let parsed: ParsedMail;
-
-		if (stored) {
-			parsed = await parseMessageBody(stored);
-		} else {
+		if (!parsed) {
 			const { body, imapHost } = await this.fetchFromImap(
 				message,
 				accountId,
 				folder,
 				getConnection,
 			);
-			const ref = await this.storageService.storeMessageBody({
+			const { ref, open } = await this.storeMail(
 				accountConfigId,
 				accountId,
 				messageId,
-				content: body,
-			});
+				body,
+			);
 
 			// A store from here is a re-store exactly when the row already claimed
 			// a stored body — the NoSuchKey fallback above; a row with no
@@ -1213,7 +1273,7 @@ export class BodySyncService {
 				messageId,
 				accountId,
 				accountConfigId,
-				body,
+				open,
 				ref,
 				{
 					placement: folder.placement,
@@ -1243,8 +1303,8 @@ export class BodySyncService {
 		accountId: string,
 		{ mailboxId, fullPath: mailboxPath }: BodySyncFolder,
 		getConnection: ConnectionGetter,
-	): Promise<{ body: Buffer; imapHost: string }> {
-		const { messageId, uid } = message;
+	): Promise<{ body: StoredContent; imapHost: string }> {
+		const { messageId, uid, rfc822Size } = message;
 		if (!hasUidIn(message, mailboxId)) {
 			throw new MessagePlacementUnsettledError(
 				`Message ${messageId} has no UID in ${mailboxPath} to fetch its body by`,
@@ -1256,7 +1316,10 @@ export class BodySyncService {
 		this.log.debug?.({ uid }, "Fetching body from IMAP");
 		const connection = await getConnection();
 		await connection.openBox(mailboxPath);
-		const body = await connection.fetchMessageBody(uid);
+		const body =
+			rfc822Size > FETCHED_PIECE_BYTES
+				? await connection.openMessageBody(uid)
+				: await connection.fetchMessageBody(uid);
 		if (body) return { body, imapHost: connection.host };
 
 		if (!(await isMessageGoneFromOpenMailbox(connection, uid))) {
@@ -1710,7 +1773,7 @@ export class BodySyncService {
 			}),
 			classifierGate: once(async () =>
 				classifierConfig
-					? readClassifierGate(classifierConfig, accountConfigId)
+					? readClassifierGate(classifierConfig, { accountId, accountConfigId })
 					: CLASSIFIER_OFF,
 			),
 			ownAddresses: once(async () =>
@@ -1741,11 +1804,10 @@ export class BodySyncService {
 	 * `accounts/{accountConfigId}/{accountId}/messages/{messageId}/parts/{partPath}`
 	 * so they line up with the URL shape `derive/contentUrl.ts` emits.
 	 *
-	 * The mapper is total (#395 PR B): every leaf gets a `BodyPartContentPair`,
-	 * possibly with a zero-byte content for leaves that have no source bytes
-	 * (genuinely empty parts, or pathological inputs the positional fallback
-	 * couldn't pair). No try/catch is needed; the only failure surface here is
-	 * an S3 write itself, which `pMap` surfaces directly.
+	 * Every leaf gets an object, possibly a zero-byte one for a leaf that has no
+	 * source bytes (genuinely empty parts, or pathological inputs the positional
+	 * fallback couldn't pair). The mail is read piece by piece and each part is
+	 * stored as it comes by, so a failed read or write leaves some parts stored.
 	 *
 	 * If `listBodyParts` returns an empty list (e.g. a legacy message synced
 	 * before #133 populated BodyPart rows), this is a no-op.
@@ -1755,7 +1817,7 @@ export class BodySyncService {
 		accountId: string,
 		messageId: string,
 		bodyParts: readonly BodyPartItem[],
-		body: Buffer,
+		open: OpenMail,
 		options?: { skipExisting?: boolean },
 	): Promise<StoreBodyPartContentsResult> {
 		if (bodyParts.length === 0) {
@@ -1766,55 +1828,53 @@ export class BodySyncService {
 			return { stored: 0 };
 		}
 
-		const log = this.log;
-		// A parse of its own: classification and the snippet, which search reads,
-		// need an inline forwarded message's text, which `ignoreEmbedded` keeps out.
-		const messages = mapMessagePartsToContent(bodyParts, body, {
-			messageId,
-			logger:
-				log.warn || log.debug
-					? {
-							warn: (obj, msg) => {
-								log.warn?.(obj, msg);
-							},
-							debug: (obj, msg) => {
-								log.debug?.(obj, msg);
-							},
-						}
-					: undefined,
-		});
-
+		const { log, storageService } = this;
+		const message = [accountConfigId, accountId, messageId] as const;
 		let partCount = 0;
 		let stored = 0;
-		for await (const pairs of messages) {
-			partCount += pairs.length;
-			await pMap(
-				pairs,
-				async (entry) => {
+		// A parse of its own: classification and the snippet, which search reads,
+		// need an inline forwarded message's text, which `ignoreEmbedded` keeps out.
+		await storeMessageParts(
+			bodyParts,
+			open,
+			{
+				store: async ({ partPath, contentType }, content) => {
+					partCount++;
 					if (
 						options?.skipExisting &&
-						(await this.storageService.bodyPartExists(
-							accountConfigId,
-							accountId,
-							messageId,
-							entry.partPath,
-						))
+						(await storageService.bodyPartExists(...message, partPath))
 					) {
 						return;
 					}
-					await this.storageService.storeBodyPart({
+					await storageService.storeBodyPart({
 						accountConfigId,
 						accountId,
 						messageId,
-						partPath: entry.partPath,
-						content: entry.content,
-						contentType: entry.contentType,
+						partPath,
+						content,
+						contentType,
 					});
 					stored++;
 				},
-				{ concurrency: BODY_PART_STORE_CONCURRENCY },
-			);
-		}
+				open: async (partPath) => {
+					const part = await storageService.retrieveBodyPartStream(
+						...message,
+						partPath,
+					);
+					if (part) return part;
+					throw new Error(
+						`Part ${partPath} of message ${messageId} is missing right after it was stored`,
+					);
+				},
+			},
+			{
+				messageId,
+				logger: {
+					warn: (obj, msg) => log.warn?.(obj, msg),
+					debug: (obj, msg) => log.debug?.(obj, msg),
+				},
+			},
+		);
 
 		this.log.info({ messageId, partCount, stored }, "Body parts stored");
 
@@ -1829,8 +1889,8 @@ export class BodySyncService {
 	 * SPA fetches any `contentUrl`: the part bytes are served directly from S3 by
 	 * CloudFront with no Lambda in the request path, so a missing object would
 	 * surface to the SPA as a hard "body-missing" failure. Generating the parts
-	 * here — re-parsing the stored `body.eml` with the same `mapBodyPartsToContent`
-	 * logic body-sync uses — guarantees every `contentUrl` resolves, while bulk
+	 * here — re-parsing the stored `body.eml` with the same `storeMessageParts`
+	 * body-sync uses — guarantees every `contentUrl` resolves, while bulk
 	 * sync stays at 2 writes/message.
 	 *
 	 * Idempotent: skips any leaf already on S3, so repeat reads cost only HEAD
@@ -1865,18 +1925,17 @@ export class BodySyncService {
 			return { stored: 0 };
 		}
 
-		const body = await this.storageService.retrieve(bodyStorageKey);
 		const result = await this.storeBodyPartContents(
 			accountConfigId,
 			accountId,
 			messageId,
 			bodyParts,
-			body,
+			() => this.storageService.retrieveStream(bodyStorageKey),
 			{ skipExisting: !sentinel.overwrites },
 		);
 
-		// Reaching here means storeBodyPartContents resolved — `pMap` rejects on
-		// any single failed write, so every leaf is now durably on S3. Drop the
+		// Reaching here means storeBodyPartContents resolved — it rejects on any
+		// single failed read or write, so every leaf is now durably on S3. Drop the
 		// sentinel so subsequent opens take the HEAD-only fast path above.
 		await this.storageService.storeBodyPart({
 			accountConfigId,

@@ -13,7 +13,7 @@ import {
 import type { ApiConfig } from "../config/api-config.js";
 import type { RemitClient } from "./data-client.js";
 import { responseFilename } from "./message-attachment-operations.js";
-import { openMessageText, type ReadFile } from "./message-body.js";
+import { type OpenFile, openMessageText } from "./message-body.js";
 import {
 	type OutboxAttachmentRejectionResponse,
 	refuseAttachment,
@@ -33,7 +33,7 @@ export const copyPartToDraft = (
 	client: RemitClient<never>,
 	draft: { accountConfigId: string; outboxMessageId: string },
 	part: BodyPartItem,
-	readFile: ReadFile,
+	openFile: OpenFile,
 ): Promise<CompleteOutboxAttachmentOutcome> =>
 	client.outboxAttachment.copy({
 		...draft,
@@ -43,7 +43,7 @@ export const copyPartToDraft = (
 			sanitizeAttachmentFilename(responseFilename(part) ?? "") ??
 			nameless(part),
 		contentType: `${part.mediaType}/${part.mediaSubtype}`,
-		read: (maxBytes) => readFile(part, maxBytes),
+		open: () => openFile(part),
 	});
 
 export const copyOutboxAttachmentFor = async (
@@ -56,7 +56,7 @@ export const copyOutboxAttachmentFor = async (
 	const accountId = unwrap(
 		await ownedMessages(client, [messageId], accountConfigId, "read"),
 	);
-	const { description, readFile } = await openMessageText(
+	const { description, read, openFile } = await openMessageText(
 		client,
 		accountConfigId,
 		accountId,
@@ -68,11 +68,14 @@ export const copyOutboxAttachmentFor = async (
 	if (!part) {
 		throw new NotFoundError(`Message ${messageId} has no file ${partPath}`);
 	}
+	// Splitting a mail that nobody opened yet takes as long as it takes. A copy
+	// waits only for the bytes of its file, so that comes first.
+	await read(undefined, 0);
 	const copied = await copyPartToDraft(
 		client,
 		{ accountConfigId, outboxMessageId },
 		part,
-		readFile,
+		openFile,
 	);
 	return copied.outcome === "Rejected"
 		? refuseAttachment(copied.rejection)

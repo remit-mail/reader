@@ -157,7 +157,7 @@ export const createMessageDraftFor = async (
 		await ownedMessages(client, [messageId], accountConfigId, "read"),
 	);
 	const sendFrom = input.accountId ?? accountId;
-	const [{ description, read, readFile }, receivedBy, signature] =
+	const [{ description, read, openFile }, receivedBy, signature] =
 		await Promise.all([
 			openMessageText(client, accountConfigId, accountId, messageId),
 			client.account.get(accountId),
@@ -231,13 +231,12 @@ export const createMessageDraftFor = async (
 		},
 	);
 	const attachmentsLeftBehind = picturesLeftBehind(text, files);
-	// One at a time, so only one file is in memory.
 	for (const file of files) {
 		const copied = await copyPartToDraft(
 			client,
 			{ accountConfigId, outboxMessageId },
 			file,
-			readFile,
+			openFile,
 		);
 		if (copied.outcome === "Completed") continue;
 		const { reason, message } = copied.rejection;

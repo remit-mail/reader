@@ -97,8 +97,11 @@ settings all come back with `remit restart`.
 
 `remit purge` removes the containers and every data volume, `sqlite_data`
 included, so accounts and everything organised in the app do not come back.
-Without `--yes` it only prints what would go. The install directory survives
-either way, `.env` and its `FAKE_KMS_DATAKEY` included.
+Without `--yes` it only prints what would go. If something can't be removed, it
+says what is still there and ends with an error. The install directory survives
+either way, `.env` and its `FAKE_KMS_DATAKEY` included. So does the database
+copy that `remit update` at a shell keeps in `.update/snapshots`; purge says so
+when there is one.
 
 Apply an `.env` edit with `remit restart`, not `docker compose restart`.
 Compose's `restart` reuses the existing containers with the environment they

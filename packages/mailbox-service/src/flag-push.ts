@@ -41,11 +41,9 @@ export interface FlagPushConfig {
 export type FlagPushOperationValue = "add" | "remove";
 
 /**
- * Writes a pending flag-push marker and best-effort enqueues a wake-up hint
- * (issue #1273, epic #1281). Called AFTER the caller (`FlagQueueService`) has
- * already durably written the local `MessageFlag`/`ThreadMessage` state in
- * the SAME request — the user's intent is durable the moment `flip` writes
- * the marker, before the enqueue even runs.
+ * `flip` writes a pending flag-push marker, and `wake` sends a best-effort
+ * wake-up hint for it (issue #1273, epic #1281). The caller writes the local
+ * state in between. The user's intent is durable the moment `flip` returns.
  *
  * Mirrors `PlacementMoveService` (#1289)'s marker lifecycle, scoped per
  * (`messageId`, `flagName`) instead of per `messageId` — a message can carry
@@ -102,11 +100,14 @@ export class FlagPushService {
 			mailboxId,
 			operation,
 		});
-
-		await this.enqueueHint({ accountId, accountConfigId, messageId, flagName });
 	};
 
-	private enqueueHint = async (params: {
+	/**
+	 * Tell the worker about a marker. Call it after the local write: a worker that
+	 * is quick can already undo a refused change, and a local write after that
+	 * would show the change for good.
+	 */
+	wake = async (params: {
 		accountId: string;
 		accountConfigId: string;
 		messageId: string;
@@ -132,37 +133,11 @@ export class FlagPushService {
 				deduplicationId: event.eventId,
 			})
 			.then(async () => {
-				// Only advance past `pending` once the hint is CONFIRMED sent — a
-				// marker still `pending` is exactly the periodic drain's query
-				// target (`sync-mailboxes.ts`'s `drainPendingFlagPushes`), so a
-				// failed send below must leave it there, never here.
-				await this.markerService
-					.updateState(params.messageId, params.flagName, "queued")
-					.catch(async (error: unknown) => {
-						// Fast-path race (review finding on #1292): the worker can
-						// drain AND delete the marker before this transition runs —
-						// SQS delivery + processing can outrun this .then(). The
-						// enqueue itself already succeeded, so re-check whether the
-						// marker still exists before treating this as an infra
-						// failure: if it's already gone, the push already completed
-						// and this is expected, routine — never the
-						// flag_push_hint_enqueue_failed alarm shape. Any OTHER
-						// failure (e.g. the re-check itself fails because the
-						// backend is genuinely down) still propagates to the outer
-						// catch below.
-						const stillPending = await this.markerService.find(
-							params.messageId,
-							params.flagName,
-						);
-						if (!stillPending) {
-							this.log.info(
-								{ eventId: event.eventId, ...params },
-								"Marker already drained before the queued-state transition (fast-path race, harmless)",
-							);
-							return;
-						}
-						throw error;
-					});
+				// Only advance past `pending` once the hint is CONFIRMED sent: the
+				// periodic drain (`sync-mailboxes.ts`) sends every marker again that
+				// is not `queued`. The worker can have the marker, or be done with it,
+				// before this runs, and then it stays as the worker left it.
+				await this.markerService.markQueued(params.messageId, params.flagName);
 				this.log.info(
 					{ eventId: event.eventId, ...params },
 					"Enqueued FLAG_PUSH wake-up hint",

@@ -152,7 +152,6 @@ export {
 	type CalendarSubscriptionRefresh,
 	type CalendarSubscriptionTarget,
 	fetchCalendarFeed,
-	isSubscriptionDue,
 	readCalendarFeed,
 	readSubscriptionUrl,
 	recordCalendarFeedFailure,

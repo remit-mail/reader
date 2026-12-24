@@ -46,6 +46,7 @@ import "./AccountService.tsp";
 import "./AccountSettingName.tsp";
 import "./AccountSignInState.tsp";
 import "./OutsideClassification.tsp";
+import "./OutsideClassificationAnswer.tsp";
 import "./SyncPhase.tsp";
 import "./AccountExportState.tsp";
 import "./OrganizeJobState.tsp";

@@ -5,7 +5,7 @@ import {
 	type Client,
 	createClient,
 } from "../../../build/remit-client/client/index.js";
-import { MCP_CALENDAR_SCOPE } from "./auth/scopes.js";
+import { MCP_ACCOUNT_SCOPE, MCP_CALENDAR_SCOPE } from "./auth/scopes.js";
 import type { McpDeps } from "./deps.js";
 import { createMcpHandler } from "./server.js";
 import { callTool } from "./test-call-tool.js";
@@ -127,5 +127,36 @@ describe("the arguments of a contract tool", () => {
 			(await refusalOf(api, "list_calendars", { please: true })) ?? "",
 			/Unrecognized key: "please"/,
 		);
+	});
+});
+
+describe("update_account", () => {
+	it("takes no answer about the classification service from an assistant", async () => {
+		const sent: unknown[] = [];
+		const client = createClient({
+			baseUrl: ORIGIN,
+			fetch: async (request) => {
+				sent.push(await new Request(request).json());
+				return Response.json({});
+			},
+		});
+		const handler = createMcpHandler(
+			{ userId: USER_ID, scopes: [MCP_ACCOUNT_SCOPE] },
+			{ apiClient: () => client } as unknown as McpDeps,
+			false,
+		);
+		const change = { accountId: MISSING_ID, displayName: "Work" };
+
+		const refused = await callTool(handler, "update_account", {
+			...change,
+			outsideClassification: "Allowed",
+			outsideClassificationBaseUrl: "https://classify.example",
+		});
+		assert.equal(refused.isError, true);
+		assert.match(refused.content[0]?.text ?? "", /outsideClassification/);
+		assert.deepEqual(sent, []);
+
+		await callTool(handler, "update_account", change);
+		assert.deepEqual(sent, [{ displayName: "Work" }]);
 	});
 });

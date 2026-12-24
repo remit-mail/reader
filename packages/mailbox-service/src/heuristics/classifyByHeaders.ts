@@ -1,5 +1,6 @@
 import { AuthResultVerdict, MessageCategory } from "@remit/domain-enums";
-import type { Attachment, HeaderLines, Headers, ParsedMail } from "mailparser";
+import type { HeaderLines, Headers, ParsedMail } from "mailparser";
+import { isCalendar } from "../calendar-parts.js";
 import {
 	type AuthenticationResult,
 	type AuthenticationSource,
@@ -81,7 +82,9 @@ export const classifyByHeaders = (parsed: ParsedMail): Category => {
 	const headers = parsed.headers;
 	const lines = parsed.headerLines;
 
-	if (hasCalendarPart(parsed.attachments)) return MessageCategory.transactional;
+	if (parsed.attachments?.some(isCalendar)) {
+		return MessageCategory.transactional;
+	}
 
 	const fromDomain = getFromDomain(parsed);
 
@@ -331,16 +334,6 @@ const matchesPrecedence = (headers: Headers): boolean => {
 	return (
 		normalized === "bulk" || normalized === "list" || normalized === "junk"
 	);
-};
-
-const hasCalendarPart = (attachments: Attachment[] | undefined): boolean => {
-	if (!attachments) return false;
-	for (const att of attachments) {
-		if ((att.contentType ?? "").toLowerCase().startsWith("text/calendar")) {
-			return true;
-		}
-	}
-	return false;
 };
 
 /**

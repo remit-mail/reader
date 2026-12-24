@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { after, before, describe, test } from "node:test";
 import type { Db } from "../db.js";
+import { messageTable } from "../schema/message-data.js";
 import { createTestDb, randomId } from "../test-db.js";
 import { MessagePlacementMoveRepo } from "./i4-message-placement-move.js";
 
@@ -25,6 +26,24 @@ describe("MessagePlacementMoveRepo (relational counterpart to MessagePlacementMo
 		destinationMailboxId: randomId(),
 		...overrides,
 	});
+
+	const seedMail = async ({
+		messageId,
+		destinationMailboxId,
+	}: ReturnType<typeof seedInput>) => {
+		await db.insert(messageTable).values({
+			messageId,
+			mailboxId: destinationMailboxId,
+			uid: 1,
+			sequenceNumber: 1,
+			rfc822Size: 1,
+			internalDate: 0,
+			envelopeId: randomId(),
+			rootBodyPartId: randomId(),
+			createdAt: 0,
+			updatedAt: 0,
+		});
+	};
 
 	before(async () => {
 		({ db, close } = await createTestDb());
@@ -122,11 +141,27 @@ describe("MessagePlacementMoveRepo (relational counterpart to MessagePlacementMo
 		await repo.put(first);
 		await repo.put(second);
 		await repo.put(foreign);
+		for (const input of [first, second, foreign]) await seedMail(input);
 
 		const markers = await repo.listByAccountId(accountId);
 		const messageIds = markers.map((m) => m.messageId).sort();
 
 		assert.deepEqual(messageIds, [first.messageId, second.messageId].sort());
+	});
+
+	test("listByAccountId leaves out a marker whose mail no longer exists", async () => {
+		const accountId = randomId();
+		const kept = seedInput({ accountId });
+		await repo.put(kept);
+		await seedMail(kept);
+		await repo.put(seedInput({ accountId }));
+
+		const markers = await repo.listByAccountId(accountId);
+
+		assert.deepEqual(
+			markers.map((marker) => marker.messageId),
+			[kept.messageId],
+		);
 	});
 
 	test("listByAccountId returns an empty list for an account with no pending moves", async () => {
