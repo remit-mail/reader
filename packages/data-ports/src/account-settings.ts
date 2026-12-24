@@ -133,6 +133,7 @@ export const accountSettingRegistry = {
 	[AccountSettingName.ClassificationEnabled]: BooleanSettingSchema,
 	[AccountSettingName.ClassificationDailyLimit]: NumberSettingSchema,
 	[AccountSettingName.ClassificationUsage]: DailyCountSettingSchema,
+	[AccountSettingName.LastChangeUndoneAt]: NumberSettingSchema,
 	[AccountSettingName.OutsideClassification]:
 		OutsideClassificationSettingSchema,
 	[AccountSettingName.SpamPlacementSpam]: SpamLabelPlacementSettingSchema,

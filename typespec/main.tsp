@@ -1414,10 +1414,10 @@ namespace RemitApi {
       | ForbiddenError
       | UnauthorizedError;
 
-    @doc("Get the sync status of an account, with the progress of each folder. The progress is computed from watermarks. Read-only — does not write or contend with the mailbox sync lock (RFC 023).")
+    @doc("Get the sync status of an account, with the progress of each folder and when a read or star change was last undone. The progress is computed from watermarks. Read-only — does not write or contend with the mailbox sync lock (RFC 023).")
     @extension("x-amazon-apigateway-integration", APIGatewayIntegration)
     @extension("x-remit-scope", "account")
-    @toolDescription("Get account and mailbox sync progress.")
+    @toolDescription("Get account and mailbox sync progress. lastChangeUndoneAt is when a read, unread or star change was last undone, because the mail server refused it or it came too late; it doesn't say which message. When it is later than a change you made, read that message again and tell the user if the change is gone.")
     @commandName("sync status")
     @get
     @route("/status")

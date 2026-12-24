@@ -381,6 +381,10 @@ model AccountSyncStatusResponse {
   @unixTime("milliseconds")
   syncRequestedAt?: int64;
 
+  @doc("When a read, unread or star change was last undone, in Unix milliseconds, because the mail server refused it or it didn't reach the server in time. When this time differs from the one you saw before, read the messages and the unread counts of the folders again: they no longer show that change. A change that reaches the mail server doesn't move it. Absent when no change was ever undone.")
+  @unixTime("milliseconds")
+  lastChangeUndoneAt?: int64;
+
   @doc("Per-mailbox sync progress")
   mailboxes: MailboxSyncProgress[];
 }

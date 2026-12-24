@@ -1,6 +1,7 @@
 import type { MessageFlagPushItem } from "@remit/data-ports";
+import { composeSettingName } from "@remit/data-ports/account-settings";
 import { isNotFoundError } from "@remit/data-ports/errors";
-import { MessageSystemFlag } from "@remit/domain-enums";
+import { AccountSettingName, MessageSystemFlag } from "@remit/domain-enums";
 import {
 	FlagRefusedError,
 	guardConnectionCursor,
@@ -82,6 +83,7 @@ export const handleFlagPush = async (
 	const { log, pool, metrics, config } = ctx;
 	const {
 		account: accountService,
+		accountSetting: accountSettingService,
 		mailbox: mailboxService,
 		message: messageService,
 		flagPush: markerService,
@@ -90,8 +92,31 @@ export const handleFlagPush = async (
 	} = ctx.client;
 	const { accountId, accountConfigId, messageId, flagName } = event;
 
+	const isReadOrStar =
+		flagName === MessageSystemFlag.Seen ||
+		flagName === MessageSystemFlag.Flagged;
+
+	/**
+	 * Tells the app to read again, through the sync status. The unread count follows
+	 * the marker, so this comes after the marker is gone.
+	 */
+	const tellUndone = async (): Promise<void> => {
+		if (!isReadOrStar) return;
+		await accountSettingService.upsert({
+			accountConfigId,
+			name: composeSettingName(
+				AccountSettingName.LastChangeUndoneAt,
+				accountId,
+			),
+			value: { kind: "Number", value: Date.now() },
+		});
+	};
+
 	const marker = await markerService.find(messageId, flagName);
 	if (!marker) {
+		// The attempt before this one can have stopped between the two. Nothing says
+		// whether it did, and an app that reads once too often shows nothing wrong.
+		if (receiveCount > 1) await tellUndone();
 		log.info(
 			{ messageId, flagName, accountId },
 			"No pending flag-push marker (already confirmed or superseded); nothing to push",
@@ -238,17 +263,13 @@ export const handleFlagPush = async (
 			await flagQueue.showServerState(marker, present);
 		}
 		await markerService.delete(marker);
+		await tellUndone();
 	};
 
 	// A read or star change is only owed when it turned the flag around. A keyword
 	// is also taken off a mail that never had it, so there is no state to go back to.
 	const undo = (): Promise<void> =>
-		drop(
-			flagName === MessageSystemFlag.Seen ||
-				flagName === MessageSystemFlag.Flagged
-				? marker.operation === "remove"
-				: undefined,
-		);
+		drop(isReadOrStar ? marker.operation === "remove" : undefined);
 
 	const isLate = isTooLate(marker);
 
