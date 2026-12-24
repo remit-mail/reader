@@ -71,15 +71,35 @@ const refusalOf = (
 	);
 };
 
-/** Whether the body turns a field on. A body that can't be read counts as one that does. */
-const turnsOn = (request: Request, field: string): Promise<boolean> =>
+/** What the body has for a field, or false. A body that can't be read has it on. */
+const fieldOf = (request: Request, field: string): Promise<unknown> =>
 	request
 		.clone()
 		.json()
 		.then(
-			(body) => (body?.[field] ?? false) !== false,
+			(body) => body?.[field] ?? false,
 			() => true,
 		);
+
+/**
+ * Refuses a request with a field the contract keeps from tokens. The app makes
+ * and mails something in one request; a program does that in two.
+ */
+const excessOf = async (
+	operation: object,
+	request: Request,
+): Promise<Response | undefined> => {
+	const marks: Record<string, unknown> = { ...operation };
+	const refused = marks["x-remit-token-refused-with"] ?? {};
+	for (const [field, reason] of Object.entries(refused)) {
+		const value = await fieldOf(request, field);
+		const isEmpty = Array.isArray(value) && value.length === 0;
+		if (value !== false && !isEmpty) {
+			return refusal(400, "invalid_request", reason);
+		}
+	}
+	return undefined;
+};
 
 /**
  * Refuses a request without a parameter the contract marks for tokens, always or
@@ -93,11 +113,12 @@ const incompleteOf = async (
 	const query = new URL(request.url).searchParams;
 	for (const parameter of operation?.parameters ?? []) {
 		const marks: Record<string, unknown> = { ...parameter };
-		if (query.has(String(marks.name))) continue;
+		const given = marks.in === "header" ? request.headers : query;
+		if (given.get(String(marks.name))) continue;
 		const field = marks["x-remit-token-required-with"];
 		const isRequired =
 			marks["x-remit-token-required"] === true ||
-			(typeof field === "string" && (await turnsOn(request, field)));
+			(typeof field === "string" && (await fieldOf(request, field)) !== false);
 		if (!isRequired) continue;
 		return refusal(
 			400,
@@ -145,6 +166,7 @@ export const createApiDoor = ({
 		return (
 			refusalOf(operation, principal.scopes) ??
 			(await incompleteOf(operation, forwarded)) ??
+			(await excessOf(operation, forwarded)) ??
 			serveApi(forwarded, principal, correlationId)
 		);
 	};
