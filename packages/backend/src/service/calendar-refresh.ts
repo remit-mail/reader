@@ -94,8 +94,9 @@ export const requestCalendarSync = (
 
 /**
  * Queues a read of an account's list of calendars and, beside it, of each that is
- * on. So a list that can't be read holds up no calendar, and each says for itself
- * what is wrong.
+ * on. So a list that can't be read holds up no calendar that was read before, and
+ * each of those says for itself what is wrong. The job for the list queues the
+ * others, because two first reads of one calendar would stop each other.
  */
 export const requestAccountCalendars = async (
 	queue: CalendarQueue,
@@ -109,8 +110,8 @@ export const requestAccountCalendars = async (
 	const ofAccount = { accountId, accountConfigId, requestedAt };
 	await requestCalendarSync(queue, ofAccount);
 	for (const calendar of connectedTo(accountId, calendars)) {
-		const { calendarId, subscriptionEnabled } = calendar;
-		if (!subscriptionEnabled) continue;
+		const { calendarId, subscriptionEnabled, syncCursor } = calendar;
+		if (!subscriptionEnabled || syncCursor === "") continue;
 		await requestCalendarSync(queue, { ...ofAccount, calendarId });
 	}
 };
