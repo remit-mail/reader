@@ -108,6 +108,26 @@ describe("saving a sighted mail", () => {
 		assert.equal(data.bodyPartParameter[0].parameterValue, "utf-8");
 	});
 
+	test("its parts are read in the order of the mail", async () => {
+		const paths = ["10", "2.1", "1", "2", "2.10", "2.9"];
+		await repos.message.saveSighted(
+			sighted("parts", inbox, { kind: "Create" }, "parts", {
+				bodyParts: paths.map((partPath) => part({ partPath })),
+			}),
+		);
+
+		const inOrder = ["1", "2", "2.1", "2.9", "2.10", "10"];
+		for (const { bodyPart } of [
+			await repos.message.describe("parts"),
+			await repos.envelope.getMessageData("parts"),
+		]) {
+			assert.deepEqual(
+				bodyPart.map(({ partPath }) => partPath),
+				inOrder,
+			);
+		}
+	});
+
 	test("a mail whose folder is gone is not saved, and nor is its text", async () => {
 		const mailboxId = await folderAt(repos.mailbox, "Removed");
 		await repos.mailbox.delete("account", mailboxId);

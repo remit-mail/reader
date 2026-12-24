@@ -26,6 +26,7 @@ import type { BrowserContext } from "@playwright/test";
 import { ApiClient, waitFor } from "../src/api.js";
 import {
 	baseUrl,
+	imap,
 	rejectingSmtpFromStack,
 	rejectingSmtpSinkApi,
 	smtpFromStack,
@@ -173,6 +174,7 @@ test.describe("A send the outgoing server refuses (#925)", () => {
 		await api.updateAccount(run.accountId, {
 			smtpHost: smtpFromStack.host,
 			smtpPort: smtpFromStack.port,
+			password: imap.password,
 		});
 
 		await retry.click();

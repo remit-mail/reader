@@ -171,8 +171,9 @@ describe("parts that were once stored wrong", () => {
 		assert.equal(materializedSentinelOf(parts).overwrites, true);
 	});
 
-	it("are stored again for a text file and for a part without a size", () => {
+	it("are stored again for a text file, a part without a size and a second text", () => {
 		for (const tree of [
+			multipart("mixed", text("a"), text("footer")),
 			multipart("mixed", html("a"), file("text/plain", "notes.txt")),
 			multipart("mixed", text("a"), file("application/pdf", "a.pdf", "")),
 		]) {
@@ -188,7 +189,6 @@ describe("parts that were once stored wrong", () => {
 			multipart(
 				"mixed",
 				multipart("alternative", text("a"), html("b")),
-				text("footer"),
 				file("application/pdf", "a.pdf"),
 			),
 		);
