@@ -71,6 +71,11 @@ export class Google {
 			);
 		},
 		nextSignIn: (answer) => this.signIn.answerNext(answer),
+		accessToken: (account) =>
+			this.signIn.accessTokenOf(account, [
+				`${SCOPE}.calendarlist.readonly`,
+				`${SCOPE}.events`,
+			]),
 		endSignIn: (account) => this.signIn.end(account),
 		addEvent: (place, event, { hidden } = {}) =>
 			this.#at(place).add(event, hidden),
