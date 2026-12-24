@@ -109,10 +109,10 @@ model ConfigImport {
 
 @doc("Request body for POST /config/import")
 model ImportConfigInput {
-  @doc("`validate` writes nothing; `apply` writes.")
+  @doc("Whether to load the settings or only check them. Defaults to `validate`.")
   mode?: ConfigImportMode = ConfigImportMode.Validate;
 
-  @doc("What to do when this configuration is not empty.")
+  @doc("What to do when there are settings here already. Defaults to `abort`.")
   onExisting?: ConfigImportOnExisting = ConfigImportOnExisting.Abort;
 
   @doc("The config document, as exported.")

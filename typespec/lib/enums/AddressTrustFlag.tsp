@@ -2,12 +2,12 @@ namespace RemitImap;
 
 @doc("Names a boolean trust flag of `AddressFlags` that `GET /addresses/search` can filter on")
 enum AddressTrustFlag {
-  @doc("AddressFlags.neverSpam")
+  @doc("Their mail is never treated as spam")
   NeverSpam: "neverSpam",
 
-  @doc("AddressFlags.blocked")
+  @doc("Their mail goes to Junk")
   Blocked: "blocked",
 
-  @doc("AddressFlags.vip")
+  @doc("Senders you made VIP")
   Vip: "vip",
 }
