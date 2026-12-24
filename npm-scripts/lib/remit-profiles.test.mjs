@@ -293,6 +293,14 @@ describe("remit purge says it is done only when the data is gone", () => {
 		assertNotDone(purge({ volume_ls: "fail" }).result);
 	});
 
+	it("touches nothing and shows why when compose can't read the file", () => {
+		const { box, result } = purge({ config_volumes: "fail" });
+		assertNotDone(result);
+		assert.match(result.stderr, /required variable REMIT_TAG is missing/);
+		assert.equal(box.isUp("backend"), true);
+		assert.deepEqual(box.volumesRemoved(), []);
+	});
+
 	it("says that the database copy of a shell update stays", () => {
 		const box = sandbox();
 		const snapshots = join(box.env.REMIT_DIR, ".update", "snapshots");

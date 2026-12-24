@@ -3518,7 +3518,7 @@ cmd_purge() {
 	done
 	# Every volume the project declares, all profiles. An empty list would
 	# understate what a purge destroys, so it is a failure.
-	_vols=$(compose_all config --volumes 2>/dev/null | grep -v '^[[:space:]]*$' || true)
+	_vols=$(compose_all config --volumes) || _vols=""
 	[ -n "$_vols" ] ||
 		die "purge: cannot read the volume list from $COMPOSE_FILE, so nothing was touched"
 	if [ "$_yes" != "1" ]; then

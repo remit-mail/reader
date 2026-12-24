@@ -33,6 +33,7 @@
 #   foreign_volumes=...       volumes labelled with another compose project
 #   network_left=...          a network `down` left, which it does with exit 0
 #   down_exit=N               exit code of the compose down
+#   config_volumes=ok|fail    whether `config --volumes` renders the file
 #   volume_ls=ok|fail         whether `volume ls` answers
 #   all_services=...          overrides what `compose config --services` lists;
 #                             unset, it is read from the compose file the -f
@@ -568,6 +569,10 @@ compose_cmd() {
 			'
 			;;
 		*" --volumes "*)
+			if [ "$(val config_volumes ok)" = "fail" ]; then
+				printf 'error: required variable REMIT_TAG is missing a value\n' >&2
+				exit 1
+			fi
 			volume_names
 			;;
 		*" --images "*)
