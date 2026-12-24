@@ -129,6 +129,7 @@ const repositoriesWithFilter = (
 		},
 		envelope: { listBodyParts: async () => [] },
 		placementMove: {},
+		outboxAttachment: {},
 		mailboxSpecialUse: {
 			findJunkMailbox: async () => null,
 			findInboxMailbox: async () => ({
