@@ -1,11 +1,17 @@
 import assert from "node:assert/strict";
-import { after, describe, test } from "node:test";
+import { after, before, describe, test } from "node:test";
 import type { BodyPartUpsertInput, SightedMailWrite } from "@remit/data-ports";
 import { AddressRole, ReferenceType } from "@remit/domain-enums";
+import { eq } from "drizzle-orm";
 import { NODE_SQLITE_LIMITS } from "../bound-parameters.js";
+import {
+	envelopeTable,
+	messageSearchTextTable,
+} from "../schema/message-data.js";
 import { createSqliteRepositories } from "../sqlite-repositories.js";
 import { createShippedSqliteDb, sharedDatabases } from "../test-sqlite.js";
 import { messageObjectsInMemory } from "./message-objects.js";
+import { folderAt } from "./test-helpers.js";
 
 const DATE = 1_700_000_000_000;
 
@@ -67,8 +73,12 @@ describe("saving a sighted mail", () => {
 		NODE_SQLITE_LIMITS,
 		messageObjectsInMemory(),
 	);
-	const inbox = { mailboxId: "inbox", uid: 1 };
-	const archive = { mailboxId: "archive", uid: 9 };
+	const inbox = { mailboxId: "", uid: 1 };
+	const archive = { mailboxId: "", uid: 9 };
+	before(async () => {
+		inbox.mailboxId = await folderAt(repos.mailbox, "INBOX");
+		archive.mailboxId = await folderAt(repos.mailbox, "Archive");
+	});
 
 	const storedSubjects = async (messageId: string) => {
 		const data = await repos.envelope.getMessageData(messageId);
@@ -101,15 +111,9 @@ describe("saving a sighted mail", () => {
 	test("its parts are read in the order of the mail", async () => {
 		const paths = ["10", "2.1", "1", "2", "2.10", "2.9"];
 		await repos.message.saveSighted(
-			sighted(
-				"parts",
-				{ mailboxId: "inbox", uid: 5 },
-				{ kind: "Create" },
-				"p",
-				{
-					bodyParts: paths.map((partPath) => part({ partPath })),
-				},
-			),
+			sighted("parts", inbox, { kind: "Create" }, "parts", {
+				bodyParts: paths.map((partPath) => part({ partPath })),
+			}),
 		);
 
 		const inOrder = ["1", "2", "2.1", "2.9", "2.10", "10"];
@@ -122,6 +126,45 @@ describe("saving a sighted mail", () => {
 				inOrder,
 			);
 		}
+	});
+
+	test("a mail whose folder is gone is not saved, and nor is its text", async () => {
+		const mailboxId = await folderAt(repos.mailbox, "Removed");
+		await repos.mailbox.delete("account", mailboxId);
+
+		const row = await repos.message.saveSighted(
+			sighted("late", { mailboxId, uid: 1 }, { kind: "Create" }, "late"),
+		);
+		await repos.message.setSearchText("late", "the whole text");
+
+		assert.equal(row, undefined);
+		for (const table of [envelopeTable, messageSearchTextTable]) {
+			assert.deepEqual(
+				await db.select().from(table).where(eq(table.messageId, "late")),
+				[],
+			);
+		}
+	});
+
+	test("a mail stays where it is when the folder it moved to is gone", async () => {
+		const mailboxId = await folderAt(repos.mailbox, "Emptied");
+		await repos.mailbox.delete("account", mailboxId);
+		await repos.message.saveSighted(
+			sighted("kept", inbox, { kind: "Create" }, "kept"),
+		);
+
+		const row = await repos.message.saveSighted(
+			sighted(
+				"kept",
+				{ mailboxId, uid: 2 },
+				{ kind: "Move", from: inbox },
+				"moved",
+			),
+		);
+
+		assert.equal(row, undefined);
+		assert.equal((await repos.message.get("kept")).mailboxId, inbox.mailboxId);
+		assert.deepEqual(await storedSubjects("kept"), allFrom("kept"));
 	});
 
 	test("saving it again repeats nothing", async () => {
@@ -154,7 +197,10 @@ describe("saving a sighted mail", () => {
 			assert.equal(row, undefined);
 			assert.deepEqual(await storedSubjects(messageId), allFrom("winner"));
 			assert.equal((await repos.envelope.listBodyParts(messageId)).length, 1);
-			assert.equal((await repos.message.get(messageId)).mailboxId, "inbox");
+			assert.equal(
+				(await repos.message.get(messageId)).mailboxId,
+				inbox.mailboxId,
+			);
 		});
 	}
 
@@ -166,8 +212,7 @@ describe("saving a sighted mail", () => {
 			accountConfigId: "config",
 			threadId: "mover",
 			messageId: "mover",
-			mailboxId: "inbox",
-			uid: 1,
+			...inbox,
 			referenceOrder: 0,
 			internalDate: DATE,
 			sentDate: DATE,
@@ -181,12 +226,12 @@ describe("saving a sighted mail", () => {
 			sighted("mover", archive, { kind: "Move", from: inbox }, "mover"),
 		);
 
-		assert.equal(row?.mailboxId, "archive");
+		assert.equal(row?.mailboxId, archive.mailboxId);
 		const listing = await repos.threadMessage.findByMessageId(
 			"config",
 			"mover",
 		);
-		assert.equal(listing?.mailboxId, "archive");
+		assert.equal(listing?.mailboxId, archive.mailboxId);
 		assert.equal(listing?.uid, 9);
 	});
 

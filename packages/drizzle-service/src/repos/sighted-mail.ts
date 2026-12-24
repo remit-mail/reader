@@ -26,7 +26,7 @@ import {
 } from "../schema/message-data.js";
 
 /** An INSERT of these rows that writes none of them unless `guard` holds. */
-const insertWhere = <T extends SQLiteTable>(
+export const insertWhere = <T extends SQLiteTable>(
 	db: RepositoryDb,
 	table: T,
 	rows: readonly InferInsertModel<T>[],
@@ -35,7 +35,7 @@ const insertWhere = <T extends SQLiteTable>(
 	const columns = Object.entries(getTableColumns(table));
 	const cells = rows.map((row) =>
 		columns.map(([name, column]) => {
-			const value = Reflect.get(row, name);
+			const value = Reflect.get(row, name) ?? column.default;
 			return value === undefined || value === null
 				? null
 				: column.mapToDriverValue(value);
