@@ -1,6 +1,9 @@
 import assert from "node:assert/strict";
 import { after, before, beforeEach, describe, it } from "node:test";
-import { prepareCalendarObject } from "@remit/calendar-service";
+import {
+	prepareCalendarObject,
+	recordCalendarReply,
+} from "@remit/calendar-service";
 import type { CalendarObjectItem, QueueProducer } from "@remit/data-ports";
 import { base36uuid, deriveAccountConfigId } from "@remit/data-ports/id";
 import {
@@ -43,6 +46,8 @@ const LUNCH = {
 	end: "2026-09-02T11:00:00Z",
 };
 
+const WEEKLY = { recurrenceRule: "FREQ=WEEKLY" };
+
 type Caller = HandlerContext<"smtp" | "calendar">;
 type Answer = CalendarObjectItem & {
 	statusCode?: number;
@@ -82,7 +87,7 @@ const HOSTS: Record<
 			messageObjectsInMemory(),
 		);
 		return {
-			client: { ...client, ...repositories } as RemitClient,
+			client: { ...client, ...repositories } as unknown as RemitClient,
 			close: async () => {
 				await close();
 				cleanup();
@@ -96,6 +101,8 @@ const people = (...emails: string[]) =>
 
 for (const [host, open] of Object.entries(HOSTS)) {
 	describe(`trying again after an error, on ${host}`, () => {
+		/** There, one of the tests about an update covers the others. */
+		const isSlow = host === "Cloudflare";
 		let client: RemitClient;
 		let close: () => Promise<void>;
 		let caller: Caller;
@@ -242,7 +249,10 @@ for (const [host, open] of Object.entries(HOSTS)) {
 			return items.map((row) => `${row.toAddresses[0]} ${row.status}`).sort();
 		};
 
-		/** Sends what is queued the way the worker does, which can get a job again. */
+		/**
+		 * Sends what is queued the way the worker does, which can get a job again.
+		 * The worker itself is tested in `send-order.test.ts` of the smtp-worker.
+		 */
 		const deliver = async (): Promise<void> => {
 			for (const job of jobs.splice(0).flatMap((one) => [one, one])) {
 				const { accountConfigId } = await client.account.get(job.accountId);
@@ -377,8 +387,7 @@ for (const [host, open] of Object.entries(HOSTS)) {
 				[`Cancel ${CLEO}`, `Request ${ANNA}`, `Request ${BEN}`],
 			],
 		] as const) {
-			// The update that also cancels covers both on Cloudflare, where each try is slow.
-			const skip = host === "Cloudflare" && what !== "a guest less";
+			const skip = isSlow && what !== "a guest less";
 			it(`mails every guest once about ${what}`, { skip }, async () => {
 				await afterEveryError(async (failing, check) => {
 					const event = await invited();
@@ -444,7 +453,7 @@ for (const [host, open] of Object.entries(HOSTS)) {
 				accountConfigId: caller.identity.accountConfigId,
 				urlSegment: "work",
 				displayName: "Work",
-				source: "Custom",
+				source: "UserCreated",
 			});
 			assert.ok(other);
 			const eventId = anEventId();
@@ -581,6 +590,154 @@ for (const [host, open] of Object.entries(HOSTS)) {
 			]);
 		});
 
+		/** The first try saved the event, and the mail of one guest wasn't queued. */
+		const savedWithoutReaching = async (
+			guest: number,
+			attempt: Try,
+		): Promise<Answer> => {
+			let queued = 0;
+			onStep = async (step) => {
+				if (step === "queue") queued += 1;
+				if (step === "queue" && queued === guest) throw new Error("not now");
+			};
+			const saved = await attempt();
+			onStep = async () => {};
+			await deliver();
+			return saved;
+		};
+
+		for (const [what, series, date] of [
+			["an event", {}, ""],
+			["a series", WEEKLY, ""],
+			["one date of a series", WEEKLY, "20260909T100000Z"],
+		] as const) {
+			it(`reaches the guest who was missed after another one answered for ${what}`, async () => {
+				const saved = await savedWithoutReaching(2, create(series));
+				assert.deepEqual(await outbox(), [`${BEN} failed`]);
+				const { calendarStore } = client;
+				const outcome = await recordCalendarReply(calendarStore, {
+					accountConfigId: caller.identity.accountConfigId,
+					selfAddresses: [OWN],
+					icalData: answerOf(ANNA, saved.icalUid, date),
+				});
+				assert.equal(outcome, "Recorded");
+				mails = [];
+
+				const again = await update(await read(saved), LUNCH)();
+				await deliver();
+
+				assert.deepEqual(
+					again.sends.map(({ email }) => email),
+					[BEN],
+				);
+				assert.deepEqual(mails, [`Request ${BEN}`]);
+				assert.deepEqual(await outbox(), []);
+			});
+		}
+
+		it("mails every guest of a series once about a change of one date", {
+			skip: isSlow,
+		}, async () => {
+			await afterEveryError(async (failing, check) => {
+				const event = await create(WEEKLY)();
+				await deliver();
+				mails = [];
+				const change = {
+					scope: "This",
+					recurrenceId: "2026-09-09T10:00:00Z",
+					summary: "Dinner",
+				};
+
+				await failing(update(event, change));
+				await saveAgain(event, change);
+
+				await check([`Request ${ANNA}`, `Request ${BEN}`, `Request ${CLEO}`]);
+			});
+		});
+
+		it("keeps the mails about a date that was taken out in the Outbox, and sends them at the next save of the series", async () => {
+			const event = await create(WEEKLY)();
+			await deliver();
+			mails = [];
+			const removeDate: Try = () =>
+				ask(deleteEvent as never, {
+					...addressed(event),
+					query: {
+						calendarId,
+						scope: "This",
+						recurrenceId: "2026-09-09T10:00:00Z",
+					},
+				});
+
+			await savedWithoutReaching(2, removeDate);
+			assert.deepEqual(await outbox(), [`${BEN} failed`]);
+			await update(await read(event), LUNCH)();
+			await deliver();
+
+			assert.deepEqual(mails.sort(), [
+				`Request ${ANNA}`,
+				`Request ${BEN}`,
+				`Request ${CLEO}`,
+			]);
+		});
+
+		it("sends the last answer when an earlier one never went out", async () => {
+			const event = await invitation();
+			const answer =
+				(answered: string): Try =>
+				async () =>
+					update(await read(event), { answer: answered })();
+
+			await savedWithoutReaching(1, answer("Accepted"));
+			await answer("Declined")();
+			await deliver();
+
+			assert.deepEqual(mails, [`Reply ${ANNA}`]);
+			assert.deepEqual(await outbox(), []);
+		});
+
+		it("sends the last answer for each date of a series", async () => {
+			const event = await invitation(["RRULE:FREQ=WEEKLY"]);
+			const answer =
+				(day: string, answered: string): Try =>
+				async () =>
+					update(await read(event), {
+						scope: "This",
+						recurrenceId: `2026-09-${day}T10:00:00Z`,
+						answer: answered,
+					})();
+
+			await savedWithoutReaching(1, answer("09", "Accepted"));
+			await answer("16", "Accepted")();
+			await answer("09", "Declined")();
+			await deliver();
+
+			assert.deepEqual(mails, [`Reply ${ANNA}`, `Reply ${ANNA}`]);
+			assert.deepEqual(await outbox(), []);
+		});
+
+		it("still tells a guest that an event is gone when a new one was made under its id", async () => {
+			const eventId = anEventId();
+			const first = await create({ eventId })();
+			await deliver();
+			await savedWithoutReaching(2, remove(first));
+			mails = [];
+
+			const made = await create({ eventId })();
+			await deliver();
+			assert.deepEqual(await outbox(), [`${BEN} failed`]);
+			await update(made, LUNCH)();
+			await deliver();
+
+			assert.deepEqual(mails.sort(), [
+				`Cancel ${BEN}`,
+				`Request ${ANNA}`,
+				`Request ${BEN}`,
+				`Request ${CLEO}`,
+			]);
+			assert.deepEqual(await outbox(), []);
+		});
+
 		it("says that an event is gone when every guest was told", async () => {
 			const event = await invited();
 			await remove(event)();
@@ -610,7 +767,9 @@ for (const [host, open] of Object.entries(HOSTS)) {
 		});
 
 		/** An event of somebody else, with the reader as its guest. */
-		const invitation = async (): Promise<CalendarObjectItem> => {
+		const invitation = async (
+			series: string[] = [],
+		): Promise<CalendarObjectItem> => {
 			const uid = base36uuid();
 			const write = await prepareCalendarObject(
 				{ timezone: "Europe/Amsterdam" },
@@ -628,6 +787,7 @@ for (const [host, open] of Object.entries(HOSTS)) {
 						"DTSTART:20260902T100000Z",
 						"DTEND:20260902T110000Z",
 						"SUMMARY:Party",
+						...series,
 						`ORGANIZER:mailto:${ANNA}`,
 						`ATTENDEE;PARTSTAT=NEEDS-ACTION:mailto:${OWN}`,
 						"END:VEVENT",
@@ -644,6 +804,33 @@ for (const [host, open] of Object.entries(HOSTS)) {
 		};
 	});
 }
+
+/** The reply of a guest who comes to the event, or to one date of it. */
+const answerOf = (guest: string, uid: string, date: string): string =>
+	[
+		"BEGIN:VCALENDAR",
+		"VERSION:2.0",
+		"PRODID:-//example//EN",
+		"METHOD:REPLY",
+		"BEGIN:VEVENT",
+		`UID:${uid}`,
+		"DTSTAMP:20260901T090000Z",
+		"DTSTART:20260902T100000Z",
+		...(date === ""
+			? []
+			: [
+					"END:VEVENT",
+					"BEGIN:VEVENT",
+					`UID:${uid}`,
+					"DTSTAMP:20260901T090000Z",
+					`RECURRENCE-ID:${date}`,
+					`DTSTART:${date}`,
+				]),
+		`ATTENDEE;PARTSTAT=ACCEPTED:mailto:${guest}`,
+		"END:VEVENT",
+		"END:VCALENDAR",
+		"",
+	].join("\r\n");
 
 let made = 0;
 const anEventId = (): string => {

@@ -432,7 +432,7 @@ describe("POST /calendar-events", () => {
 		const { caller } = anAccount();
 		const calendarId = await defaultCalendarId(caller);
 		const handleApiEvent = lambdaHandler(
-			async () => caller.client,
+			async () => client,
 			testApiConfig(),
 			caller.identity,
 		);

@@ -1,8 +1,8 @@
 import type { CalendarSchedulingSend } from "@remit/api-openapi-types";
 import {
 	buildSchedulingMessage,
+	messageSubjectOf,
 	type SchedulingSends,
-	saysTheSame,
 	schedulingBody,
 	schedulingSubject,
 } from "@remit/calendar-service";
@@ -21,14 +21,17 @@ export type SchedulingOutbox = Pick<
 	"storeScheduled" | "sendScheduled" | "dropScheduled"
 >;
 
-interface CalendarSendsDeps {
-	now: () => Date;
-	outbox: SchedulingOutbox;
+interface EventMailDeps {
 	outboxMessage: Pick<IOutboxMessageRepository, "get">;
 	outboxSchedulingPart: Pick<
 		IOutboxSchedulingPartRepository,
 		"listByCalendarObject"
 	>;
+}
+
+interface CalendarSendsDeps extends EventMailDeps {
+	now: () => Date;
+	outbox: SchedulingOutbox;
 }
 
 type Sends = SchedulingSends<Pick<AccountItem, "accountId" | "email">>;
@@ -37,7 +40,7 @@ type Part = Pick<
 	"calendarObjectId" | "recipient" | "method" | "sequence" | "icalData"
 >;
 
-interface UnsentMessage {
+interface EventMail {
 	part: Part;
 	row: OutboxMessageItem;
 }
@@ -81,44 +84,59 @@ const messagesOf = (
 		}),
 	);
 
-const unsentAbout = async (
-	deps: CalendarSendsDeps,
+/** The mails about an event that are in the outbox. */
+export const mailsAbout = async (
+	deps: EventMailDeps,
 	accountConfigId: string,
 	calendarObjectId: string,
-): Promise<UnsentMessage[]> => {
+): Promise<EventMail[]> => {
 	const parts = await deps.outboxSchedulingPart.listByCalendarObject(
 		accountConfigId,
 		calendarObjectId,
 	);
+	if (parts.length === 0) return [];
 	const rows = await deps.outboxMessage.get(
 		accountConfigId,
 		parts.map((part) => part.outboxMessageId),
 	);
-	const unsent = new Map(
-		rows
-			.filter((row) => row.status === OutboxMessageStatus.failed)
-			.map((row) => [row.outboxMessageId, row]),
-	);
+	const byId = new Map(rows.map((row) => [row.outboxMessageId, row]));
 	return parts.flatMap((part) => {
-		const row = unsent.get(part.outboxMessageId);
+		const row = byId.get(part.outboxMessageId);
 		return row ? [{ part, row }] : [];
 	});
 };
 
-/**
- * Whether a guest who gets `next` has no use for `earlier`. An invitation and a
- * cancellation are about the whole event. An answer can be about one date, so it
- * only takes the place of the same answer.
- */
-const isOvertaken = async (earlier: Part, next: Part): Promise<boolean> => {
-	if (earlier.recipient !== next.recipient) return false;
-	const { Reply } = CalendarInviteMethod;
-	if (earlier.method !== Reply && next.method !== Reply) return true;
-	return (
-		earlier.method === next.method &&
-		(await saysTheSame(earlier.icalData, next.icalData))
-	);
+export const sendOf = ({ part, row }: EventMail): CalendarSchedulingSend => ({
+	email: part.recipient,
+	outboxMessageId: row.outboxMessageId,
+	method: part.method as CalendarSchedulingSend["method"],
+	status: row.status,
+});
+
+const unsentAbout = async (
+	deps: CalendarSendsDeps,
+	accountConfigId: string,
+	calendarObjectId: string,
+): Promise<EventMail[]> => {
+	const mails = await mailsAbout(deps, accountConfigId, calendarObjectId);
+	return mails.filter(({ row }) => row.status === OutboxMessageStatus.failed);
 };
+
+const isReply = ({ method }: Part): boolean =>
+	method === CalendarInviteMethod.Reply;
+
+/**
+ * Whether a guest who gets `next` has no use for `earlier`, which is about the
+ * same `calendarObjectId`. A cancellation stays when `next` is about a newer
+ * event under that id, because the guest still has the older one. An answer
+ * stays when `next` answers for another date.
+ */
+const isOvertaken = async (earlier: Part, next: Part): Promise<boolean> =>
+	earlier.recipient === next.recipient &&
+	isReply(earlier) === isReply(next) &&
+	(earlier.method === CalendarInviteMethod.Request ||
+		(await messageSubjectOf(earlier.icalData)) ===
+			(await messageSubjectOf(next.icalData)));
 
 const overtakenBy = async (
 	deps: CalendarSendsDeps,
@@ -140,15 +158,10 @@ const overtakenBy = async (
 
 const send = async (
 	deps: CalendarSendsDeps,
-	stored: readonly UnsentMessage[],
+	stored: readonly EventMail[],
 ): Promise<CalendarSchedulingSend[]> => {
 	const rows = await deps.outbox.sendScheduled(stored.map(({ row }) => row));
-	return rows.map((row, index) => ({
-		email: stored[index].part.recipient,
-		outboxMessageId: row.outboxMessageId,
-		method: stored[index].part.method as CalendarSchedulingSend["method"],
-		status: row.status,
-	}));
+	return rows.map((row, index) => sendOf({ part: stored[index].part, row }));
 };
 
 /**
@@ -163,31 +176,26 @@ const send = async (
  * Only then the messages go. Otherwise the event may be saved after all, and the
  * same edit again sends them.
  */
-export const saveAndSend = async <T extends { ok: boolean }>(
+export const saveAndSend = async <T>(
 	deps: CalendarSendsDeps,
 	accountConfigId: string,
-	sends: Sends | null,
+	sends: Sends,
 	save: () => Promise<T>,
 	isUnsaved: (error: unknown) => Promise<boolean>,
 ): Promise<{ saved: T; sends: CalendarSchedulingSend[] }> => {
-	if (!sends) return { saved: await save(), sends: [] };
 	const messages = await messagesOf(deps, accountConfigId, sends);
 	const parts = messages.map(({ part }) => part);
 	const overtaken = await overtakenBy(deps, accountConfigId, parts);
 	const rows = await deps.outbox.storeScheduled(messages);
-	const drop = () =>
-		deps.outbox.dropScheduled(
-			accountConfigId,
-			rows.map((row) => row.outboxMessageId),
-		);
 	const saved = await save().catch(async (error: unknown) => {
-		if (await isUnsaved(error)) await drop();
+		if (await isUnsaved(error)) {
+			await deps.outbox.dropScheduled(
+				accountConfigId,
+				rows.map((row) => row.outboxMessageId),
+			);
+		}
 		throw error;
 	});
-	if (!saved.ok) {
-		await drop();
-		return { saved, sends: [] };
-	}
 	await deps.outbox.dropScheduled(accountConfigId, overtaken);
 	return {
 		saved,
@@ -205,13 +213,16 @@ export const sendUnsent = async (
 	calendarObjectId: string,
 	isOwed: (part: Part) => boolean | Promise<boolean>,
 ): Promise<CalendarSchedulingSend[]> => {
-	const owed = new Map<string, UnsentMessage>();
-	for (const unsent of await unsentAbout(
+	const owed = new Map<string, EventMail>();
+	for (const mail of await unsentAbout(
 		deps,
 		accountConfigId,
 		calendarObjectId,
 	)) {
-		if (await isOwed(unsent.part)) owed.set(unsent.part.recipient, unsent);
+		const { part } = mail;
+		if (!(await isOwed(part))) continue;
+		const subject = await messageSubjectOf(part.icalData);
+		owed.set(`${part.recipient} ${subject}`, mail);
 	}
 	return send(deps, [...owed.values()]);
 };

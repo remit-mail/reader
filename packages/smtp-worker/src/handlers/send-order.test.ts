@@ -302,6 +302,44 @@ for (const [way, prepare] of Object.entries(WAYS)) {
 	});
 }
 
+describe("a calendar mail that an earlier try stored", () => {
+	const store = async () => (await WAYS.sendScheduled())(w.service());
+	const stored = async (): Promise<OutboxMessageItem> => {
+		await stopAfter(1, await WAYS.sendScheduled());
+		const row = await w.row();
+		assert.ok(row);
+		assert.equal(row.status, OutboxMessageStatus.failed);
+		return row;
+	};
+
+	it("goes out once when two tries queue it", async () => {
+		const row = await stored();
+
+		await Promise.all([
+			w.service().sendScheduled([row]),
+			w.service().sendScheduled([row]),
+		]);
+		await w.deliver();
+
+		assert.equal(w.mails(), 1);
+		assert.equal((await w.row())?.status, OutboxMessageStatus.sent);
+	});
+
+	it("doesn't go out when a newer one took its place", async () => {
+		const row = await stored();
+		await w.service().dropScheduled(ACCOUNT_CONFIG_ID, [row.outboxMessageId]);
+
+		await store();
+		await w
+			.service()
+			.sendScheduled([row])
+			.catch(() => {});
+		await w.deliver();
+
+		assert.equal(w.mails(), 1);
+	});
+});
+
 describe("a forward that has nothing of its original in it", () => {
 	const saved = async (): Promise<string> =>
 		(await w.service().createDraft(forward())).outboxMessageId;

@@ -131,6 +131,7 @@ export {
 	recurrenceSlotOf,
 	replyOvertakes,
 } from "./reply.js";
+export { messageSubjectOf, saysTheSame } from "./says-the-same.js";
 export {
 	applyAnswer,
 	applyGuestList,
@@ -143,7 +144,6 @@ export {
 	type SchedulingMessage,
 	type SchedulingMessageInput,
 	type SchedulingMethod,
-	saysTheSame,
 	schedulingSubject,
 } from "./scheduling.js";
 export {
