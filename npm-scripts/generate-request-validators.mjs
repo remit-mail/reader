@@ -18,7 +18,20 @@ import { OpenAPIBackend } from "openapi-backend";
 const dir = process.argv[2];
 if (!dir) throw new Error("usage: generate-request-validators.mjs <dir>");
 
-const definition = JSON.parse(readFileSync(join(dir, "openapi.json"), "utf8"));
+/**
+ * OpenAPI 3.0 writes "this model, or null" as `allOf` beside `nullable`. To ajv
+ * that is the model alone, so it would refuse the null the contract allows.
+ */
+const allowNull = (_key, schema) => {
+	if (schema?.nullable !== true || !Array.isArray(schema.allOf)) return schema;
+	const { nullable, type, allOf, ...rest } = schema;
+	return { ...rest, anyOf: [{ allOf }, { enum: [null] }] };
+};
+
+const definition = JSON.parse(
+	readFileSync(join(dir, "openapi.json"), "utf8"),
+	allowNull,
+);
 
 const FORMAT_FUNCTIONS = {
 	int32: "(value) => value >= -(2 ** 31) && value < 2 ** 31",

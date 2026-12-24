@@ -1,11 +1,13 @@
-import { createClient } from "@remit/api-http-client/client/index.js";
+import {
+	type Client,
+	createClient,
+} from "@remit/api-http-client/client/index.js";
 import type { PeopleDirectory } from "@remit/auth-service/people";
 import type { RemitClient } from "@remit/backend/create-remit-client";
 import { handlers, publicHandlers } from "@remit/backend/handlers";
 import type { ApiConfig } from "@remit/backend/serve";
 import { serveApi } from "@remit/backend/serve";
 import { deriveAccountConfigId } from "@remit/data-ports/id";
-import type { OperatorClient } from "./operator-tools.js";
 
 const api = serveApi({ handlers, publicHandlers });
 
@@ -19,7 +21,7 @@ export const createOperatorClient = (
 	origin: string,
 	host: OperatorApiHost,
 	userId: string,
-): OperatorClient =>
+): Client =>
 	createClient({
 		baseUrl: origin,
 		fetch: (request, init) =>
