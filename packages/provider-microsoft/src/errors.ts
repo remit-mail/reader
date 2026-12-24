@@ -1,4 +1,7 @@
-import type { RefreshError } from "./types.js";
+import type {
+	RefreshError,
+	TokenErrorResponse,
+} from "@remit/mail-oauth-service";
 
 /**
  * AAD error codes that require the user to re-authenticate (invalid_grant family).
@@ -38,12 +41,8 @@ const CONFIG_CODES = new Set([
 	70011, // Invalid, unknown, or malformed scope
 ]);
 
-export interface MicrosoftTokenErrorResponse {
-	error: string;
-	error_description?: string;
+interface MicrosoftTokenError extends TokenErrorResponse {
 	error_codes?: number[];
-	correlation_id?: string;
-	trace_id?: string;
 }
 
 /**
@@ -54,7 +53,7 @@ export interface MicrosoftTokenErrorResponse {
  */
 export function classifyMicrosoftError(
 	httpStatus: number,
-	body: MicrosoftTokenErrorResponse,
+	body: MicrosoftTokenError,
 ): RefreshError {
 	const errorCode = body.error ?? "unknown";
 	const errorCodes = body.error_codes ?? [];

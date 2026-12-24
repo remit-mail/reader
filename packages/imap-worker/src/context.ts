@@ -1,13 +1,13 @@
 import type { RemitClient } from "@remit/backend/client";
 import { SYNC_WARNING_SURFACE_ATTEMPTS } from "@remit/data-ports/sync-warning-state";
 import type { Logger, MailFailureKind } from "@remit/logger";
-import type { MailOAuthService } from "@remit/mail-oauth-service";
+import type { AccessTokenService } from "@remit/mail-oauth-service";
 import type { ConnectionPool } from "./connection-pool.js";
 import type { WorkerQueues } from "./queues.js";
 
 export type ImapWorkerQueueName = "sync";
 
-export type TokenService = Pick<MailOAuthService, "getAccessToken">;
+export type TokenService = AccessTokenService;
 
 export type ImapFailureKind = MailFailureKind;
 

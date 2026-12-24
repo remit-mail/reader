@@ -114,7 +114,7 @@ export const registerAccountTools = (
 			const result = await testClassificationProviderFor(
 				deps.client,
 				deriveAccountConfigId(userId),
-				input.apiKey === "" ? { ...input, baseUrl: "" } : input,
+				input,
 			);
 			if (!result.ok) throw new Error(result.error.message);
 			return asJson(result.value);
@@ -183,7 +183,7 @@ export const registerAccountTools = (
 					deps.client,
 					accountConfigId,
 					input,
-					deps.apiConfig.msOAuth,
+					deps.apiConfig.providers,
 				),
 			),
 	);
@@ -200,7 +200,13 @@ export const registerAccountTools = (
 		},
 		async ({ accountId, ...input }) =>
 			asJson(
-				await updateAccountFor(deps.client, accountConfigId, accountId, input),
+				await updateAccountFor(
+					deps.client,
+					accountConfigId,
+					accountId,
+					input,
+					deps.apiConfig.providers,
+				),
 			),
 	);
 	server.registerTool(

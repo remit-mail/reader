@@ -1,4 +1,4 @@
-import type { MsOAuthConfig } from "./msoauth.js";
+import type { ProviderList } from "@remit/mail-oauth-service";
 
 export type Switch = "Enabled" | "Disabled";
 
@@ -20,7 +20,8 @@ export interface ApiConfig {
 	corsAllowedOrigins: readonly string[];
 	publicOrigin: string;
 	contentDeliveryDomain: string;
-	msOAuth: MsOAuthConfig;
+	/** The providers a person can sign in with, and the ones only known here. */
+	providers: ProviderList;
 	selfUpdate: SelfUpdate;
 	updateControlDir: string;
 	commit: string;
