@@ -2658,6 +2658,85 @@ describe("a run interrupted after its verdict is never rolled back (reader#494)"
 	});
 });
 
+describe("everything that ran before an update runs again", () => {
+	const HELD = ".remit-profiles-held";
+	const RAN = `${ALL_SERVICES} backup`;
+	const stop = (box, ...services) => {
+		for (const service of services) rmSync(join(box.fake, `up-${service}`));
+	};
+
+	// What an update leaves that was cut off, or could not go back: the services
+	// it had stopped are down, and the list of them is beside .env.
+	const halfStarted = () => {
+		const box = sandbox({ scenario: { probe: "ok", services: RAN } });
+		stop(box, "web", "apisix", "imap-worker", "backup");
+		writeFileSync(join(box.deployment, HELD), `${RAN}\n`);
+		return box;
+	};
+
+	it("starts what an earlier update had stopped, and nothing else", () => {
+		const box = halfStarted();
+		const result = box.run(["update", "--tag", "v1.5.0"]);
+		assert.equal(result.status, 0, result.stderr);
+		assert.deepEqual(box.running(), RAN.split(" ").sort());
+		assert.ok(!existsSync(join(box.deployment, HELD)));
+	});
+
+	it("leaves a list for the next update when it cannot go back", () => {
+		const box = sandbox({
+			scenario: { probe: "fail", probe2: "fail", services: RAN },
+		});
+		box.run(["update"]);
+		assert.equal(box.stateJson().run.outcome, "rollbackFailed");
+		assert.ok(!box.running().includes("backup"));
+
+		rmSync(join(box.fake, "restored"));
+		writeFileSync(join(box.fake, "scenario"), `probe=ok\nservices=${RAN}`);
+		const result = box.run(["update", "--tag", "v1.5.0"]);
+		assert.equal(result.status, 0, result.stderr);
+		assert.deepEqual(box.running(), RAN.split(" ").sort());
+	});
+
+	it("starts a service again that kept restarting", () => {
+		const box = sandbox({
+			scenario: { probe: "ok", restarting: "imap-worker" },
+		});
+		assert.equal(box.run(["update"]).status, 0);
+		assert.ok(box.running().includes("imap-worker"));
+	});
+
+	it("does not trip over a listed service that no longer exists", () => {
+		const box = halfStarted();
+		writeFileSync(join(box.deployment, HELD), `${RAN} removed-service\n`);
+		const result = box.run(["update", "--tag", "v1.5.0"]);
+		assert.equal(result.status, 0, result.stderr);
+		assert.ok(box.running().includes("web"));
+	});
+});
+
+describe("an update whose services do not start", () => {
+	const failsToStart = (scenario) => {
+		const box = sandbox({ scenario: { probe: "ok", ...scenario } });
+		const result = box.run(["update"]);
+		return { result, message: box.stateJson().run.message };
+	};
+
+	it("says that the migration failed, and shows its output", () => {
+		const { result, message } = failsToStart({
+			migrate_blocks_up: "yes",
+			migrate_exit: 1,
+			migrate_exit2: 0,
+		});
+		assert.match(message, /^the database migration failed \(exit 1\)/);
+		assert.match(result.stderr, /migrate logs/);
+	});
+
+	it("does not blame the migration for another service", () => {
+		const { message } = failsToStart({ up_fail: "queue" });
+		assert.match(message, /^v1\.5\.0's services could not be started/);
+	});
+});
+
 // The old version serves again, so the database holds what people stored since.
 describe("a server that went back keeps what is stored after that", () => {
 	const STORED = "stored after it went back";

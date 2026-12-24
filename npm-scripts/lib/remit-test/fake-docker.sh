@@ -14,6 +14,7 @@
 #   restore=ok|fail           the restore helper container
 #   migrate_exit=N            this run's migrate exit code
 #   migrate_exit2=N           the same after a restore, for the rollback's gate
+#   migrate_blocks_up=yes|no  whether a failed migrate fails the `up` too
 #   migrate_starts=yes|no     whether `up -d` starts the migrate one-shot
 #   run_exit=N                exit code of the `compose run` one-shot
 #   parse=ok|refused          whether docker accepts the `node -e` parse at all
@@ -536,6 +537,11 @@ compose_cmd() {
 		fi
 		# migrate and volume-init are one-shots: they exit, they do not stay up.
 		rm -f "$S/up-migrate" "$S/up-volume-init"
+		# The backend waits for migrate to succeed, so `up` fails with it.
+		if [ "$(val migrate_blocks_up no)" = "yes" ] && [ "$(pick migrate_exit 0)" != "0" ]; then
+			printf 'service "migrate" did not complete successfully\n' >&2
+			exit 1
+		fi
 		exit 0
 		;;
 	config)
