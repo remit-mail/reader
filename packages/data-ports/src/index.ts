@@ -116,6 +116,7 @@ export type {
 	OutboxMessageMove,
 } from "./interfaces/outbox-message.js";
 export {
+	APPENDED_UID_BY_SERVER,
 	APPENDED_UID_NONE,
 	APPENDED_UID_UNREPORTED,
 	isSentCopyFiled,

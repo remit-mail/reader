@@ -3,7 +3,10 @@ import { after, before, describe, it } from "node:test";
 import { inspect } from "node:util";
 import type { OutboxMessageItem } from "@remit/data-ports";
 import { MailboxSpecialUse, OutboxMessageStatus } from "@remit/domain-enums";
-import { contentHashOf } from "@remit/mailbox-service/content-hash";
+import {
+	contentHashOf,
+	SENT_COPY_HEADERS,
+} from "@remit/mailbox-service/content-hash";
 import { eml } from "@remit/mailbox-service/test-helpers/fake-imap";
 import type { AppendSentMessageEvent } from "../events.js";
 import { openStore, type World } from "../test-helpers/test-world.js";
@@ -209,28 +212,35 @@ describe("filing a sent message", () => {
 });
 
 describe("a mail that the server files in Sent by itself", () => {
+	const TEXT = "See you Thursday.";
+
 	/** Sent out, with the copy that the server keeps under the same Message-ID. */
-	const sentOut = async (copyText = "See you Thursday.") => {
+	const sentOut = async ({
+		folder = { path: "Sent Mail", use: "\\Sent" },
+		copy: { text = TEXT, ...headers } = {},
+	}: {
+		folder?: { path: string; use: string };
+		copy?: Record<string, string>;
+	} = {}) => {
 		const a = await arrange({ sentFolder: false });
-		a.w.imap.addFolder("Sent Mail", { attributes: ["\\Sent"] });
-		const mailWith = (text: string, more: Record<string, string> = {}) =>
-			eml(
-				{
-					...more,
-					"Message-ID": `<${a.outbox.messageIdValue}>`,
-					From: "person@example.com",
-					Date: "Tue, 14 Nov 2023 22:13:20 +0000",
-					Subject: "Quarterly numbers",
-				},
-				text,
-			);
-		a.event.filedContentHash = contentHashOf(mailWith("See you Thursday."));
-		const copy = mailWith(copyText, { Received: "by the server" });
-		return { a, arrives: () => a.w.imap.deliver("Sent Mail", copy) };
+		a.w.imap.addFolder(folder.path, { attributes: [folder.use] });
+		const mail = {
+			"Message-ID": `<${a.outbox.messageIdValue}>`,
+			From: "person@example.com",
+			Date: "Tue, 14 Nov 2023 22:13:20 +0000",
+			Subject: "Quarterly numbers",
+		};
+		a.event.filedContentHash = contentHashOf(
+			eml(mail, TEXT),
+			SENT_COPY_HEADERS,
+		);
+		const copy = eml({ Received: "by the server", ...mail, ...headers }, text);
+		const arrives = () => a.w.imap.deliver(folder.path, copy);
+		return { a, arrives, folder };
 	};
 
 	it("is found there, also when its copy comes late, and never stored again", async () => {
-		const { a, arrives } = await sentOut();
+		const { a, arrives, folder } = await sentOut();
 		await assert.rejects(run(a), /shows no copy/);
 		assert.equal((await outboxRow(a))?.status, OutboxMessageStatus.sent);
 		arrives();
@@ -238,21 +248,44 @@ describe("a mail that the server files in Sent by itself", () => {
 		await run(a, 2);
 
 		assert.equal(await outboxRow(a), undefined);
-		assert.equal(a.w.imap.messages("Sent Mail").length, 1);
+		assert.equal(a.w.imap.messages(folder.path).length, 1);
 		assert.deepEqual(a.w.imap.commands("APPEND"), []);
 	});
 
-	it("stays in the outbox when only another mail has its Message-ID", async () => {
-		const { a, arrives } = await sentOut("See you on Friday.");
+	for (const [name, options] of Object.entries({
+		"the server wrote another From on it": {
+			copy: { From: "somebody@example.com" },
+		},
+		"Sent is hidden and only All Mail has it": {
+			folder: { path: "All Mail", use: "\\All" },
+		},
+	})) {
+		it(`is found when ${name}`, async () => {
+			const { a, arrives } = await sentOut(options);
+			arrives();
+
+			await run(a);
+
+			assert.equal(await outboxRow(a), undefined);
+			assert.deepEqual(a.w.imap.commands("APPEND"), []);
+		});
+	}
+
+	it("stays sent with its text when only another mail has its Message-ID", async () => {
+		const { a, arrives } = await sentOut({
+			copy: { text: "See you on Friday." },
+		});
 		arrives();
 		const ordered = a.w.queued().length;
 
 		await run(a, 3);
 
 		const row = await outboxRow(a);
-		assert.equal(row?.status, OutboxMessageStatus.unfiled);
-		assert.match(String(row?.lastError), /Look in Sent before/);
+		assert.equal(row?.status, OutboxMessageStatus.sent);
+		assert.equal(row?.lastError, undefined);
+		assert.equal(row?.textBody, TEXT);
 		assert.deepEqual(a.w.imap.commands("APPEND"), []);
 		assert.equal(a.w.queued().length, ordered);
+		assert.match(inspect(a.w.logs, { depth: null }), /shows no copy/);
 	});
 });

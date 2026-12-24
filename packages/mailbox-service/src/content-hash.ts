@@ -2,7 +2,22 @@ import { createHash, type Hash } from "node:crypto";
 import type { Readable } from "node:stream";
 import { isValidMessageId } from "@remit/data-ports/id";
 
-const IDENTITY_HEADERS = new Set(["date", "from", "subject", "message-id"]);
+const IDENTITY_HEADERS: ReadonlySet<string> = new Set([
+	"date",
+	"from",
+	"subject",
+	"message-id",
+]);
+
+/**
+ * For the copy that a server files of a mail it sent. From stays out, because the
+ * server can write another one there when the person may not send as that address.
+ */
+export const SENT_COPY_HEADERS: ReadonlySet<string> = new Set([
+	"date",
+	"subject",
+	"message-id",
+]);
 const CR = 0x0d;
 
 /** Where the line feed before the first blank line is. */
@@ -19,15 +34,18 @@ const headerEndOf = (raw: Buffer): number => {
 	return end < raw.length && raw[end - 1] === CR ? end - 1 : end;
 };
 
-const isIdentityHeader = (line: string): boolean => {
+const isIdentityHeader = (
+	line: string,
+	headers: ReadonlySet<string>,
+): boolean => {
 	const colon = line.indexOf(":");
 	const name = line.slice(0, Math.max(colon, 0)).trim().toLowerCase();
-	if (!IDENTITY_HEADERS.has(name)) return false;
+	if (!headers.has(name)) return false;
 	return name !== "message-id" || isValidMessageId(line.slice(colon + 1));
 };
 
 /** The hash of a mail up to the end of `start`, which holds all of its headers. */
-const hashFrom = (start: Buffer): Hash => {
+const hashFrom = (start: Buffer, headers: ReadonlySet<string>): Hash => {
 	const headerEnd = headerEndOf(start);
 	const headerLines = start
 		.toString("latin1", 0, headerEnd)
@@ -35,7 +53,8 @@ const hashFrom = (start: Buffer): Hash => {
 		.map((line) => line.replace(/\r?\n/g, "\r\n"));
 
 	const hash = createHash("sha256");
-	for (const line of headerLines.filter(isIdentityHeader)) {
+	for (const line of headerLines) {
+		if (!isIdentityHeader(line, headers)) continue;
 		hash.update(`${line}\r\n`);
 	}
 	return hash.update(start.subarray(headerEnd));
@@ -50,10 +69,15 @@ const digestOf = (hash: Hash): string => `sha256:${hash.digest("hex")}`;
  * A missing or empty Message-ID line is skipped, so mail without one keeps the
  * hash its junk rescue was recorded under.
  */
-export const contentHashOf = (raw: Buffer): string => digestOf(hashFrom(raw));
+export const contentHashOf = (
+	raw: Buffer,
+	headers = IDENTITY_HEADERS,
+): string => digestOf(hashFrom(raw, headers));
 
 /** `contentHashOf` a mail that passes by piece by piece. */
-export const contentHasher = (): {
+export const contentHasher = (
+	headers = IDENTITY_HEADERS,
+): {
 	add: (piece: Buffer) => void;
 	digest: () => string;
 } => {
@@ -69,15 +93,19 @@ export const contentHasher = (): {
 			start.push(piece);
 			// A blank line can lie across two pieces.
 			end = Buffer.concat([end.subarray(-2), piece]);
-			if (blankLineOf(end) !== undefined) hash = hashFrom(Buffer.concat(start));
+			if (blankLineOf(end) !== undefined)
+				hash = hashFrom(Buffer.concat(start), headers);
 		},
-		digest: () => digestOf(hash ?? hashFrom(Buffer.concat(start))),
+		digest: () => digestOf(hash ?? hashFrom(Buffer.concat(start), headers)),
 	};
 };
 
 /** `contentHashOf` a mail that is read piece by piece. */
-export const contentHashOfStream = async (mail: Readable): Promise<string> => {
-	const hasher = contentHasher();
+export const contentHashOfStream = async (
+	mail: Readable,
+	headers = IDENTITY_HEADERS,
+): Promise<string> => {
+	const hasher = contentHasher(headers);
 	for await (const piece of mail) hasher.add(piece);
 	return hasher.digest();
 };

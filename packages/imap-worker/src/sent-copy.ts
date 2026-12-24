@@ -1,5 +1,8 @@
 import { wireMessageId } from "@remit/data-ports/id";
-import { contentHashOfStream } from "@remit/mailbox-service/content-hash";
+import {
+	contentHashOfStream,
+	SENT_COPY_HEADERS,
+} from "@remit/mailbox-service/content-hash";
 import type { IImapConnection } from "@remit/mailbox-service/types";
 
 export class SentCopyNotFoundError extends Error {
@@ -8,6 +11,9 @@ export class SentCopyNotFoundError extends Error {
 		this.name = "SentCopyNotFoundError";
 	}
 }
+
+/** A person can hide Sent from mail programs. All Mail has the copy too. */
+const FOLDERS = ["\\sent", "\\all"];
 
 /**
  * The UID of the copy that the mail server filed in its own Sent folder. Only
@@ -22,18 +28,26 @@ export const findSentCopy = async (
 	messageIdValue: string,
 	contentHash: string,
 ): Promise<number> => {
-	const sent = (await connection.listMailboxes()).find(({ attributes }) =>
-		attributes.some((attribute) => attribute.toLowerCase() === "\\sent"),
+	const mailboxes = await connection.listMailboxes();
+	const folders = FOLDERS.flatMap((use) =>
+		mailboxes.filter(({ attributes }) =>
+			attributes.some((attribute) => attribute.toLowerCase() === use),
+		),
 	);
-	if (!sent) throw new SentCopyNotFoundError();
-	// Selected anew: a session that has the folder open can miss a mail that just came.
-	await connection.openBox(sent.fullPath, true, true);
-	const uids = await connection.search([
-		["HEADER", "Message-ID", wireMessageId(messageIdValue)],
-	]);
-	for (const uid of uids) {
-		const mail = await connection.openMessageBody(uid);
-		if (mail && (await contentHashOfStream(mail)) === contentHash) return uid;
+	for (const { fullPath } of folders) {
+		// Selected anew: a session that has the folder open can miss a mail that just came.
+		await connection.openBox(fullPath, true, true);
+		const uids = await connection.search([
+			["HEADER", "Message-ID", wireMessageId(messageIdValue)],
+		]);
+		for (const uid of uids) {
+			const mail = await connection.openMessageBody(uid);
+			if (
+				mail &&
+				(await contentHashOfStream(mail, SENT_COPY_HEADERS)) === contentHash
+			)
+				return uid;
+		}
 	}
 	throw new SentCopyNotFoundError();
 };

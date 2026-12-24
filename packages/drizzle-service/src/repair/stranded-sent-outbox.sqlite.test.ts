@@ -10,6 +10,7 @@ import type { SqliteRepairClient } from "./client.js";
 
 import assert from "node:assert/strict";
 import { after, before, describe, test } from "node:test";
+import { APPENDED_UID_BY_SERVER } from "@remit/data-ports";
 import {
 	openMemorySqlite,
 	type SqliteConnection,
@@ -121,6 +122,18 @@ describe("outbox rows stranded at sent", () => {
 
 		assert.equal(report.stranded, 0);
 		assert.equal(read("in-flight")?.status, "sent");
+	});
+
+	test("leaves a message alone whose copy the server files by itself", async () => {
+		const old = Date.now() - STRANDED_AFTER_MILLIS - 1000;
+		insert("by-server", "sent", old, APPENDED_UID_BY_SERVER);
+		attach("by-server");
+
+		const report = await sweepStrandedSentOutbox(clientOver(sqlite), "repair");
+
+		assert.equal(report.stranded, 0);
+		assert.deepEqual(read("by-server"), { status: "sent", last_error: null });
+		assert.equal(attachmentCount("by-server"), 1);
 	});
 
 	test("touches no other status", async () => {

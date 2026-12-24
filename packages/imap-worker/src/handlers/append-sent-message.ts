@@ -14,7 +14,7 @@ import {
 import { isAccountDeleted } from "../account-check.js";
 import type { ProcessContext } from "../context.js";
 import type { AppendSentMessageEvent } from "../events.js";
-import { findSentCopy, SentCopyNotFoundError } from "../sent-copy.js";
+import { findSentCopy } from "../sent-copy.js";
 import { withOAuthLifecycle } from "../with-oauth-lifecycle.js";
 import { buildLifecycleDeps } from "../with-oauth-lifecycle-deps.js";
 
@@ -23,17 +23,6 @@ const UNFILED_NO_SENT_MAILBOX =
 
 const UNFILED_SIGNED_OUT =
 	"Sent, but not filed: this account has to be signed in again before a copy can be stored in Sent.";
-
-const UNFILED_SIGNED_OUT_BEFORE_SEARCH =
-	"Sent, but the copy in Sent wasn't checked: this account has to be signed in again first. Look in Sent before you send it again.";
-
-const UNFILED_COPY_NOT_FOUND =
-	"Sent, but the copy that the mail server keeps in Sent wasn't found. Look in Sent before you send it again.";
-
-const unfiledSearchFailed = (error: unknown): string =>
-	error instanceof SentCopyNotFoundError
-		? UNFILED_COPY_NOT_FOUND
-		: `Sent, but the mail server didn't let Remit look for the copy in Sent (${error instanceof Error ? error.message : String(error)}). Look there before you send it again.`;
 
 const ROW_SURVIVED_ITS_DELETE =
 	"Sent message was filed but its outbox row survived its delete and stays hidden until the boot-time repair";
@@ -51,10 +40,8 @@ type WithConnection = <T>(
 interface Filing {
 	/** Ends when the copy is there, with its UID. */
 	run: (withConnection: WithConnection) => Promise<number>;
-	signedOut: string;
-	failed: (error: unknown) => string;
-	/** What it was about, for the log. */
-	place: string;
+	/** After the last attempt. Without an error the account has to sign in again. */
+	giveUp: (error?: unknown) => Promise<void>;
 }
 
 export const handleAppendSentMessage = async (
@@ -178,9 +165,13 @@ export const handleAppendSentMessage = async (
 		if (!mailbox) return null;
 		const { fullPath } = mailbox;
 		return {
-			signedOut: UNFILED_SIGNED_OUT,
-			failed: (error) => unfiledAppendRefused(fullPath, error),
-			place: fullPath,
+			giveUp: (error) =>
+				error === undefined
+					? settleUnfiled(UNFILED_SIGNED_OUT)
+					: settleUnfiled(
+							unfiledAppendRefused(fullPath, error),
+							`${fullPath}: ${String(error)}`,
+						),
 			run: async (withConnection) => {
 				// Inside the retried unit: a file that cannot be read is retried below
 				// the budget and settles `unfiled` at it, rather than dead-lettering a
@@ -216,9 +207,21 @@ export const handleAppendSentMessage = async (
 	};
 
 	const findCopy = (contentHash: string): Filing => ({
-		signedOut: UNFILED_SIGNED_OUT_BEFORE_SEARCH,
-		failed: unfiledSearchFailed,
-		place: "The copy that the server files",
+		// The server took the mail, so it is sent, whether its copy shows or not. The
+		// row stays at `sent`, which the Outbox hides, and keeps the text.
+		giveUp: async (error) => {
+			log.warn(
+				{
+					accountId,
+					outboxMessageId,
+					reason:
+						error === undefined
+							? "the account has to sign in again"
+							: String(error),
+				},
+				"Didn't find the copy that the server files in Sent, so the sent outbox row stays",
+			);
+		},
 		run: (withConnection) =>
 			withConnection((connection) =>
 				findSentCopy(connection, outbox.messageIdValue, contentHash),
@@ -295,12 +298,5 @@ export const handleAppendSentMessage = async (
 	// A terminal auth failure returns here without throwing — withOAuthLifecycle
 	// flips the account to reauth_required and ACKs the record, which without
 	// this would leave the row at `sent` and the message nowhere.
-	if (!failure) {
-		await settleUnfiled(filing.signedOut);
-		return;
-	}
-	await settleUnfiled(
-		filing.failed(failure),
-		`${filing.place}: ${String(failure)}`,
-	);
+	await filing.giveUp(failure ?? undefined);
 };

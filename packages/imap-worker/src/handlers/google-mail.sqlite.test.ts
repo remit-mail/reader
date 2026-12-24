@@ -11,7 +11,11 @@ import {
 	type RecordingQueue,
 	recordingQueue,
 } from "@remit/data-ports/recording-queue";
-import { AccountAuthType, AccountService } from "@remit/domain-enums";
+import {
+	AccountAuthType,
+	AccountService,
+	OutboxMessageStatus,
+} from "@remit/domain-enums";
 import { type RunningFakeGoogle, startFakeGoogle } from "@remit/fake-google";
 import {
 	createAccessTokenService,
@@ -139,10 +143,8 @@ describe("a Gmail account that goes over to the sign-in", () => {
 		assert.deepEqual(imap.messages("INBOX"), atGoogle);
 	});
 
-	it("sends a mail once, and finds the one copy that Google files", async () => {
-		const w = await withAppPassword();
-		await signIn(w);
-		const { client, account } = w;
+	/** Sends a mail, with the job delivered twice, and answers how its copy is looked for. */
+	const sends = async ({ client, account, ctx }: World) => {
 		const filing: RecordingQueue = recordingQueue();
 		const sender: SendMessageContext = {
 			ports: await buildDataPortsFromEnv(),
@@ -156,11 +158,13 @@ describe("a Gmail account that goes over to the sign-in", () => {
 			turns: new Map(),
 			recordSmtpFailure: () => {},
 		};
-		const outbox = await client.outboxQueue.createAndSend({
-			accountId: account.accountId,
-			accountConfigId: account.accountConfigId,
+		const { accountId, accountConfigId } = account;
+		const to = `${randomUUID()}@example.com`;
+		const { outboxMessageId } = await client.outboxQueue.createAndSend({
+			accountId,
+			accountConfigId,
 			fromAddress: PERSON,
-			toAddresses: ["friend@example.com"],
+			toAddresses: [to],
 			subject: "Één mail",
 			textBody: ".A dot first\nand a line\r\nin two ways, with é",
 			htmlBody: "<p>Hi</p>\n<p>é</p>",
@@ -169,38 +173,59 @@ describe("a Gmail account that goes over to the sign-in", () => {
 			type: "SEND_MESSAGE",
 			eventId: randomUUID(),
 			timestamp: Date.now(),
-			accountId: account.accountId,
-			outboxMessageId: outbox.outboxMessageId,
+			accountId,
+			outboxMessageId,
 		};
-
 		await handleSendMessage(order, sender, 1);
 		await handleSendMessage(order, sender, 2);
 
 		const [filed, ...more] = filing.sent;
 		assert.ok(filed);
 		assert.deepEqual(more, []);
-		const file = () =>
-			handleAppendSentMessage(
-				filed.body as unknown as AppendSentMessageEvent,
-				w.ctx({
-					oauth,
-					pool: createConnectionPool(
-						{ size: 1, overflow: "Open" },
-						createConnectionScopeWithCredentials,
-					),
-				}),
-				1,
-			);
+		return {
+			file: () =>
+				handleAppendSentMessage(
+					filed.body as unknown as AppendSentMessageEvent,
+					ctx({
+						oauth,
+						pool: createConnectionPool(
+							{ size: 1, overflow: "Open" },
+							createConnectionScopeWithCredentials,
+						),
+					}),
+					1,
+				),
+			row: () => client.outboxMessage.get(accountConfigId, outboxMessageId),
+			copies: async () =>
+				(await google.sentMails()).filter((mail) => mail.to.includes(to))
+					.length,
+		};
+	};
+
+	it("sends a mail once, and finds the one copy that Google files", async () => {
+		const w = await withAppPassword();
+		await signIn(w);
+		const { file, row, copies } = await sends(w);
+
 		await file();
 		await file();
 
-		const sent = await google.sentMails();
-		assert.deepEqual(
-			sent.map(({ to }) => to),
-			[["friend@example.com"]],
-		);
-		await assert.rejects(
-			client.outboxMessage.get(account.accountConfigId, outbox.outboxMessageId),
-		);
+		assert.equal(await copies(), 1);
+		await assert.rejects(row());
+	});
+
+	it("has sent a mail, also when the sign-in ends before its copy is found", async () => {
+		const w = await withAppPassword();
+		await signIn(w);
+		const { file, row, copies } = await sends(w);
+		await google.endSignIn(PERSON);
+
+		await file();
+
+		assert.equal(await copies(), 1);
+		const { status, lastError, textBody } = await row();
+		assert.equal(status, OutboxMessageStatus.sent);
+		assert.equal(lastError, undefined);
+		assert.match(textBody ?? "", /A dot first/);
 	});
 });

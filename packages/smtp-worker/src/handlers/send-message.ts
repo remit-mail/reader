@@ -4,6 +4,7 @@ import type {
 	QueueProducer,
 	UpdateOutboxMessageInput,
 } from "@remit/data-ports";
+import { APPENDED_UID_BY_SERVER } from "@remit/data-ports";
 import { signInProviderOf } from "@remit/data-ports/account-sign-in";
 import { isNotFoundError } from "@remit/data-ports/errors";
 import { deriveAddressId, deriveMessageId } from "@remit/data-ports/id";
@@ -25,7 +26,10 @@ import {
 	PASSWORD_NEEDED_TO_SEND,
 	resolveConnectionCredentials,
 } from "@remit/mailbox-service/account-credentials";
-import { contentHasher } from "@remit/mailbox-service/content-hash";
+import {
+	contentHasher,
+	SENT_COPY_HEADERS,
+} from "@remit/mailbox-service/content-hash";
 import { inTurn } from "@remit/mailbox-service/in-turn";
 import {
 	loadOutboxAttachmentContents,
@@ -458,7 +462,7 @@ const sendQueued = async (
 	if (attachments === null) return;
 
 	const filesCopy = await savesSentCopy(ctx.providers, account);
-	const content = contentHasher();
+	const content = contentHasher(SENT_COPY_HEADERS);
 	const message = buildMailMessage(
 		outbox,
 		attachments,
@@ -553,6 +557,7 @@ const sendQueued = async (
 			smtpMessageId: result.messageId,
 			lastError: null,
 			lastSmtpCode: null,
+			...(filesCopy && { appendedUid: APPENDED_UID_BY_SERVER }),
 		});
 		if (!sent) {
 			log.warn(
@@ -581,7 +586,8 @@ const sendQueued = async (
 		// The filing is what deletes this row, so an enqueue that never lands
 		// leaves it at `sent` — a delivered message the Outbox hides and no Sent
 		// folder holds. Settle it here instead: the send itself is done, so
-		// throwing would only redeliver an event that cannot re-send.
+		// throwing would only redeliver an event that cannot re-send. When the
+		// server files the copy itself nothing is missing, and the row stays sent.
 		await emitAppendSentMessage(
 			ctx,
 			accountId,
@@ -590,8 +596,11 @@ const sendQueued = async (
 		).catch(async (error: unknown) => {
 			log.error(
 				{ outboxMessageId, error: String(error) },
-				"Failed to enqueue APPEND_SENT_MESSAGE; settling the row as unfiled",
+				filesCopy
+					? "Failed to enqueue the search for the copy in Sent; the row stays sent"
+					: "Failed to enqueue APPEND_SENT_MESSAGE; settling the row as unfiled",
 			);
+			if (filesCopy) return;
 			await ports.outboxMessage.updateIfUnchanged(accountConfigId, sent, {
 				status: OutboxMessageStatus.unfiled,
 				lastError: UNFILED_NOT_QUEUED,

@@ -17,6 +17,13 @@ export const APPENDED_UID_NONE = 0;
 export const APPENDED_UID_UNREPORTED = -1;
 
 /**
+ * `appendedUid` of a sent mail when the server that took it files the copy in
+ * Sent by itself. Written together with `sent`, so whatever happens to the search
+ * for that copy, the row stays sent. It keeps the text until the copy is found.
+ */
+export const APPENDED_UID_BY_SERVER = -2;
+
+/**
  * Whether the copy in Sent exists. One definition, because the handler deciding
  * whether to APPEND and the repair deciding what a stranded row means both have
  * to agree on it exactly.

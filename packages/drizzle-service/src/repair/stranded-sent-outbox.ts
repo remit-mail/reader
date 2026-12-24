@@ -26,6 +26,11 @@ import type { SqliteRepairClient } from "./client.js";
  * scheduler's attachment sweep, which is where every object that outlives its
  * row already ends up.
  *
+ * A third value, `-2`, is no stranded row at all: the server that took the
+ * message files the copy itself, and the row stays at `sent` with the text when
+ * that copy was not found. Nothing is wrong with such a message, so it is left
+ * alone.
+ *
  * The age bound is what separates a stranded row from an ordinary one. A
  * message sent seconds before a restart has its APPEND event still queued, and
  * that event settles the row itself once the workers come back; rewriting it
@@ -65,7 +70,8 @@ const STRANDED_SENT_REASON =
  * the count and a write, or between the two deletes, is counted and not written
  * or has its files taken and its row left.
  */
-const STRANDED = "status = 'sent' AND coalesce(sent_at, updated_at) < ?";
+const STRANDED =
+	"status = 'sent' AND appended_uid <> -2 AND coalesce(sent_at, updated_at) < ?";
 
 /**
  * `isSentCopyFiled` in @remit/data-ports, in SQL. Only the two values that mean

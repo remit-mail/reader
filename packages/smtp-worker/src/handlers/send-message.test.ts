@@ -9,6 +9,7 @@ import type {
 	CreateAccountInput,
 	CreateOutboxMessageInput,
 } from "@remit/data-ports";
+import { APPENDED_UID_BY_SERVER } from "@remit/data-ports";
 import { deriveAddressId } from "@remit/data-ports/id";
 import {
 	type RecordingQueue,
@@ -30,7 +31,10 @@ import {
 } from "@remit/drizzle-service/test-sqlite";
 import type { MailFailureKind } from "@remit/logger";
 import { RefreshTokenError } from "@remit/mail-oauth-service";
-import { contentHashOf } from "@remit/mailbox-service/content-hash";
+import {
+	contentHashOf,
+	SENT_COPY_HEADERS,
+} from "@remit/mailbox-service/content-hash";
 import { serializeEncryptedPayload } from "@remit/secrets-service";
 import { SmtpConnectionError } from "@remit/smtp-service";
 import {
@@ -831,9 +835,26 @@ describe("handleSendMessage OAuth reauth/ACK contract", () => {
 				.replace(/^\.\./gm, ".");
 			assert.equal(
 				w.queue.sent[0]?.body.filedContentHash,
-				filesCopy ? contentHashOf(Buffer.from(taken)) : undefined,
+				filesCopy
+					? contentHashOf(Buffer.from(taken), SENT_COPY_HEADERS)
+					: undefined,
 			);
 		}
+	});
+
+	it("is sent, also when the search for the server's own copy can't be queued", async () => {
+		const a = await arrange(w, { account: anyProviderAccount });
+		w.queue.answer(async () => {
+			throw new Error("the queue is down");
+		});
+
+		await handleSendMessage(a.event, w.ctx, 1);
+
+		const row = await outboxRow(w, a);
+		assert.equal(row.status, OutboxMessageStatus.sent);
+		assert.equal(row.lastError, undefined);
+		assert.equal(row.appendedUid, APPENDED_UID_BY_SERVER);
+		assert.equal(row.textBody, "Hello Bob");
 	});
 
 	it("blocks the message when the account already needs reauth (issue #1152)", async () => {

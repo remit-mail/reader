@@ -25,7 +25,7 @@ describe("contentHashOf", () => {
 			eml({ ...HEADERS, From: "Other <other@example.com>" }),
 			eml({ ...HEADERS, Subject: "Another" }),
 			eml({ ...HEADERS, "Message-ID": "<resend@example.com>" }),
-		].map(contentHashOf);
+		].map((mail) => contentHashOf(mail));
 
 		assert.equal(new Set(hashes).size, hashes.length);
 	});
