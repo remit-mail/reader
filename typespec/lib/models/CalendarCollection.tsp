@@ -53,11 +53,11 @@ model CalendarCollection {
   @visibility(Lifecycle.Read)
   urlSegment: String64;
 
-  @doc("Human-readable collection name (display)")
+  @doc("The name of the calendar")
   @visibility(Lifecycle.Create, Lifecycle.Read, Lifecycle.Update)
   displayName: String140;
 
-  @doc("Display color slot for this collection")
+  @doc("The color of the calendar")
   @visibility(Lifecycle.Create, Lifecycle.Read, Lifecycle.Update)
   color: CalendarColor = CalendarColor.Cal1;
 
@@ -69,7 +69,7 @@ model CalendarCollection {
   @visibility(Lifecycle.Read)
   source: CalendarSource = CalendarSource.UserCreated;
 
-  @doc("IANA time zone this collection's floating times are read in, e.g. \"Europe/Amsterdam\". `\"\"` when none is set, which reads as UTC.")
+  @doc("The time zone, such as `Europe/Amsterdam`, for all-day events and for times that come without one. Empty means UTC.")
   @visibility(Lifecycle.Create, Lifecycle.Read, Lifecycle.Update)
   timezone: String64 = "";
 
@@ -81,7 +81,7 @@ model CalendarCollection {
   @visibility(Lifecycle.Read)
   subscriptionUrl: String2048 = "";
 
-  @doc("Whether a refresh reads this collection again: a `Subscribed` one from `subscriptionUrl`, a `Connected` one from its provider. Turning it off stops the refresh and keeps every stored event. The events of a `Connected` one that is off are left out of the event list and of busy time until it is on again. Always `false` on every other collection.")
+  @doc("Whether the calendar is read again to get what changed in it: a `Subscribed` one from `subscriptionUrl`, and a `Connected` one from its provider. Turning it off removes no events. While a `Connected` one is off, its events are left out of the event list and of busy time. Always `false` for every other calendar.")
   @visibility(Lifecycle.Read, Lifecycle.Update)
   subscriptionEnabled: boolean = false;
 
