@@ -1,4 +1,9 @@
-import { Readable } from "node:stream";
+import {
+	pipeline,
+	Readable,
+	Transform,
+	type TransformCallback,
+} from "node:stream";
 import { buffer } from "node:stream/consumers";
 import { finished } from "node:stream/promises";
 import type { Attachment, AttachmentStream } from "mailparser";
@@ -173,7 +178,7 @@ const isFile = (item: unknown): item is AttachmentStream =>
  * A mail to parse, read piece by piece. simpleParser keeps its parser to itself, but
  * pipes the mail into it.
  */
-export class MailSource extends Readable {
+export class MailSource extends Transform {
 	parser?: TextParser;
 	/** How much of the mail is read. */
 	bytes = 0;
@@ -182,7 +187,6 @@ export class MailSource extends Readable {
 	/** The pictures the HTML shows whose link was read before them. */
 	readonly pictures = new Map<unknown, Buffer>();
 
-	private readonly pieces: AsyncIterator<Buffer>;
 	private files = 0;
 
 	constructor(
@@ -192,31 +196,24 @@ export class MailSource extends Readable {
 		private readonly linked: Set<string> = new Set(),
 	) {
 		super();
-		this.pieces = mail[Symbol.asyncIterator]();
+		pipeline(mail, this, () => {});
 	}
 
-	override _read(): void {
-		this.pieces.next().then(
-			({ value, done }) => {
-				if (done) {
-					this.push(null);
-					return;
-				}
-				this.bytes += value.length;
-				this.push(value);
-			},
-			(error: unknown) => this.fail(error),
-		);
+	override _transform(
+		piece: Buffer,
+		_encoding: BufferEncoding,
+		done: TransformCallback,
+	): void {
+		this.bytes += piece.length;
+		done(null, piece);
 	}
 
 	override _destroy(
 		error: Error | null,
 		done: (error?: Error | null) => void,
 	): void {
-		Promise.resolve(this.pieces.return?.()).then(
-			() => done(error),
-			() => done(error),
-		);
+		if (error) this.failure ??= { error };
+		done(error);
 	}
 
 	private fail(error: unknown): void {
@@ -277,6 +274,8 @@ export class MailSource extends Readable {
 		parser.push = (item) => {
 			if (isFile(item)) {
 				const { content } = item;
+				// A mail that ends in the headers of a file leaves it without a type.
+				item.contentType ||= "application/octet-stream";
 				item.content = Readable.from(
 					this.keptOf(item, content as Readable, this.files++),
 				);

@@ -105,7 +105,7 @@ const withPictures = (
  *
  * The mail is read piece by piece. A file goes to `take` as it comes by, and its
  * content is empty in the result unless `take` returns it. A mail whose pictures come
- * before the HTML that shows them is read again, so `take` can get a file twice.
+ * before the HTML that shows them is read again for that HTML.
  */
 export const parseMail = async (
 	open: OpenMail,
@@ -126,8 +126,11 @@ export const parseMail = async (
 	if (!parser) return parsed;
 
 	Object.assign(settings, { maxInlinedImagesSize: stream.bytes });
-	const { html, missed } = await withPictures(parser, pictures);
-	if (missed.size > 0) return parseMail(open, options, take, missed);
+	let { html, missed } = await withPictures(parser, pictures);
+	if (missed.size > 0) {
+		pictures.clear();
+		({ html = false } = await parseMail(open, options, undefined, missed));
+	}
 	const mail: ParsedMail = { ...parsed, html };
 	if (!parser.hasText || !parser.hasHtml) return mail;
 	convertHtml(parser.tree);

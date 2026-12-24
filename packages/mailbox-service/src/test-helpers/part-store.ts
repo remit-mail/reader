@@ -15,6 +15,7 @@ export const partsOf = async (
 	const parts = new Map<string, Buffer>();
 	const store: PartStore = {
 		store: async ({ partPath }, content) => {
+			if (parts.has(partPath)) throw new Error(`${partPath} is stored twice`);
 			parts.set(partPath, await buffer(content));
 		},
 		open: async (partPath) => {

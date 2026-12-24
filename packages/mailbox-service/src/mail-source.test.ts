@@ -182,4 +182,20 @@ describe("a read that breaks off", () => {
 		);
 		assert.deepEqual(taken, [0]);
 	});
+
+	it("does not wait for the rest of the mail once a file could not be stored", async () => {
+		const start = await buffer(await mailOf(FILE, "x".repeat(200_000))());
+		const halted = new Readable({ read: () => {} });
+		halted.push(start);
+
+		await assert.rejects(
+			parseMail(
+				() => halted,
+				{},
+				() => Promise.reject(broken),
+			),
+			(error) => error === broken,
+		);
+		assert.ok(halted.destroyed);
+	});
 });

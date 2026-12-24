@@ -283,7 +283,7 @@ const pathOf = ({ partId }: Pick<Attachment, "partId">): string =>
  * Never throws on well-formed input. Leaves with no source bytes get an
  * empty Buffer; the call site does not need a try/catch.
  */
-export const pairLeaves = (
+const pairLeaves = (
 	bodyParts: readonly MapperInput[],
 	parsed: Pick<ParsedMail, "text" | "html" | "attachments">,
 	context: MapperContext = {},

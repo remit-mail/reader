@@ -573,32 +573,24 @@ export const isStorageNotFoundError = (error: unknown): boolean => {
 };
 
 const STORED_MAIL_KEY =
-	/(?:^|\/)accounts\/([^/]+)\/([^/]+)\/messages\/([^/]+)\/[^/]+$/;
-
-/** Named as a storage names a missing object, for `isStorageNotFoundError`. */
-class MissingMailError extends Error {
-	override readonly name = "NoSuchKey";
-}
+	/(?:^|\/)accounts\/([^/]+)\/([^/]+)\/messages\/([^/]+)\/body\.eml$/;
 
 /**
  * The stored mail a `bodyStorageKey` stands for, to read piece by piece. A copy has
  * the key of the mail it was copied from, so the message's own id would not find it.
+ * A key of the older layout has no stream: that mail is read whole, and so is one
+ * that is missing, for the error the storage itself gives.
  */
 export const openStoredMail = async (
-	storage: Pick<StorageService, "retrieveMessageBodyStream">,
+	storage: Pick<StorageService, "retrieve" | "retrieveMessageBodyStream">,
 	bodyStorageKey: string,
 ): Promise<Readable> => {
 	const owner =
 		parseStorageUri(bodyStorageKey).storageKey.match(STORED_MAIL_KEY);
-	if (!owner) throw new Error(`${bodyStorageKey} is not a message body key`);
-	const [, accountConfigId, accountId, messageId] = owner;
-	const mail = await storage.retrieveMessageBodyStream(
-		accountConfigId,
-		accountId,
-		messageId,
-	);
-	if (!mail) throw new MissingMailError(`${bodyStorageKey} is not stored`);
-	return mail;
+	const mail =
+		owner &&
+		(await storage.retrieveMessageBodyStream(owner[1], owner[2], owner[3]));
+	return mail ?? Readable.from([await storage.retrieve(bodyStorageKey)]);
 };
 
 /**
