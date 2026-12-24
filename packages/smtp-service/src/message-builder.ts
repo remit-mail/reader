@@ -1,3 +1,4 @@
+import { Readable } from "node:stream";
 import type {
 	OutboxMessageItem,
 	OutboxSchedulingPartItem,
@@ -80,6 +81,27 @@ export const buildMailMessage = (
 		: undefined,
 });
 
+// 57 bytes make one full base64 line.
+export const SLICE_BYTES = 57 * 1024;
+
+const slicesOf = function* (content: Buffer): Generator<Buffer> {
+	for (let at = 0; at < content.byteLength; at += SLICE_BYTES) {
+		yield content.subarray(at, at + SLICE_BYTES);
+	}
+};
+
+/**
+ * Nodemailer encodes a Buffer in one go, which holds a large file several times
+ * over, so a file goes to it in slices. A mail as a file stays whole: nodemailer
+ * reads all of it to choose the encoding it declares.
+ */
+const encodableContent = ({
+	content,
+	contentType,
+}: MailAttachment): Buffer | Readable =>
+	/^message\//i.test(contentType) ? content : Readable.from(slicesOf(content));
+
+/** Good for one message: nodemailer reads the files as it builds it. */
 export const toNodemailerOptions = (message: MailMessage): SendMailOptions => ({
 	from: message.from,
 	to: message.to,
@@ -95,7 +117,7 @@ export const toNodemailerOptions = (message: MailMessage): SendMailOptions => ({
 	date: message.date,
 	attachments: message.attachments?.map((a) => ({
 		filename: a.filename,
-		content: a.content,
+		content: encodableContent(a),
 		contentType: a.contentType,
 		cid: a.cid,
 		contentDisposition: a.contentDisposition,
@@ -108,11 +130,21 @@ export const renderRawMessage = async (
 	message: MailMessage,
 ): Promise<Buffer> => {
 	const transport = nodemailer.createTransport({ streamTransport: true });
-	const info = await transport.sendMail(toNodemailerOptions(message));
+	const render = async (): Promise<AsyncIterable<Buffer>> => {
+		const info = await transport.sendMail(toNodemailerOptions(message));
+		return info.message as AsyncIterable<Buffer>;
+	};
 
-	const chunks: Buffer[] = [];
-	for await (const chunk of info.message as AsyncIterable<Buffer>) {
-		chunks.push(chunk);
+	// Measured first and then written in place: joining the pieces of a finished
+	// message holds all of it twice.
+	let length = 0;
+	for await (const chunk of await render()) length += chunk.byteLength;
+
+	const raw = Buffer.alloc(length);
+	let at = 0;
+	for await (const chunk of await render()) {
+		raw.set(chunk, at);
+		at += chunk.byteLength;
 	}
-	return Buffer.concat(chunks);
+	return raw;
 };
