@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { after, before, describe, it } from "node:test";
+import { inspect } from "node:util";
 import type { OutboxMessageItem } from "@remit/data-ports";
 import { MailboxSpecialUse, OutboxMessageStatus } from "@remit/domain-enums";
 import type { AppendSentMessageEvent } from "../events.js";
@@ -145,6 +146,36 @@ describe("filing a sent message", () => {
 		const row = await outboxRow(a);
 		assert.equal(row?.status, OutboxMessageStatus.unfiled);
 		assert.match(String(row?.lastError), /Mailbox is full/);
+	});
+
+	it("names a file that is gone on the row, and by its id in the log", async () => {
+		const a = await arrange({ attachment: Buffer.from("q1,q2\n1,2\n") });
+		const { accountConfigId, accountId } = a.w.account;
+		const { outboxMessageId } = a.outbox;
+		const [file] = await a.w.client.outboxAttachment.listFor(
+			accountConfigId,
+			outboxMessageId,
+		);
+		assert.ok(file);
+		await a.w.client.storage.deleteOutboxAttachment(
+			accountConfigId,
+			accountId,
+			outboxMessageId,
+			file.outboxAttachmentId,
+		);
+
+		await run(a, 3);
+
+		const row = await outboxRow(a);
+		assert.equal(row?.status, OutboxMessageStatus.unfiled);
+		assert.match(String(row?.lastError), /"numbers\.csv" could not be read/);
+		const logged = inspect(a.w.logs, { depth: null });
+		assert.ok(
+			logged.includes(
+				`Attachment ${file.outboxAttachmentId} could not be read`,
+			),
+		);
+		assert.doesNotMatch(logged, /numbers\.csv/);
 	});
 
 	// #858: a redelivery after the APPEND landed must not file a second copy.

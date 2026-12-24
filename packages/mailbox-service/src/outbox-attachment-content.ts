@@ -1,5 +1,6 @@
 import type { IOutboxAttachmentRepository } from "@remit/data-ports";
 import { holdsRoom } from "@remit/data-ports";
+import type { AttachmentName } from "@remit/data-ports/errors";
 import type { StorageService } from "@remit/storage-service";
 
 export interface OutboxAttachmentContent {
@@ -14,16 +15,32 @@ export const outboxAttachmentContentId = (outboxAttachmentId: string): string =>
 
 /**
  * A file on a message that cannot be put into it. Carries the file's name so
- * whoever settles the message can tell the sender which file to fix.
+ * whoever settles the message can tell the sender which file to fix. A log gets
+ * the id: the name is private, so that nothing prints it with the error.
  */
 export class OutboxAttachmentUnavailableError extends Error {
+	readonly #filename: string;
+
 	constructor(
-		readonly filename: string,
+		{ outboxAttachmentId, filename }: AttachmentName,
 		readonly detail: string,
 		options?: { cause: unknown },
 	) {
-		super(`"${filename}" could not be read: ${detail}`, options);
+		super(
+			`Attachment ${outboxAttachmentId} could not be read: ${detail}`,
+			options,
+		);
 		this.name = "OutboxAttachmentUnavailableError";
+		this.#filename = filename;
+	}
+
+	get filename(): string {
+		return this.#filename;
+	}
+
+	/** The message as the sender reads it. */
+	get answer(): string {
+		return `"${this.#filename}" could not be read: ${this.detail}`;
 	}
 }
 
@@ -64,7 +81,7 @@ export const loadOutboxAttachmentContents = async (
 	const unfinished = live.find((item) => item.state !== "Stored");
 	if (unfinished) {
 		throw new OutboxAttachmentUnavailableError(
-			unfinished.filename,
+			unfinished,
 			`attachment ${unfinished.outboxAttachmentId} never finished uploading`,
 		);
 	}
@@ -82,14 +99,14 @@ export const loadOutboxAttachmentContents = async (
 				)
 				.catch((error: unknown) => {
 					throw new OutboxAttachmentUnavailableError(
-						item.filename,
+						item,
 						`storage failed (${describeCause(error)})`,
 						{ cause: error },
 					);
 				});
 			if (content === null) {
 				throw new OutboxAttachmentUnavailableError(
-					item.filename,
+					item,
 					`nothing is stored at ${item.storageKey}`,
 				);
 			}

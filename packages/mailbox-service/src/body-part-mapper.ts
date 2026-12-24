@@ -264,7 +264,6 @@ const pairUnownedLeaf = (
 				leafContentType: contentType,
 				chosenAttachmentPartId: chosen.partId ?? null,
 				chosenAttachmentContentType: chosen.contentType ?? null,
-				chosenAttachmentFilename: chosen.filename ?? null,
 			},
 			"body-part-mapper: positional fallback paired leaf with next residual attachment",
 		);
@@ -333,8 +332,6 @@ const pairLeaves = (
 				messageId: context.messageId,
 				partPath: part.partPath,
 				contentType,
-				contentId: part.contentId,
-				filename: part.dispositionFilename,
 			},
 			"body-part-mapper: no source bytes for leaf; pairing with zero-byte buffer",
 		);

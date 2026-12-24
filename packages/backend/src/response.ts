@@ -132,28 +132,11 @@ export const postResponseHandler = (
 
 	const { operationId } = operation;
 
-	const errorDetails: Record<string, unknown> = {
-		errors,
-		operationId,
-		responseKeys: Object.keys(response),
-	};
-
-	errors?.forEach((error) => {
-		if (error.instancePath) {
-			const pathParts = error.instancePath.split("/").filter(Boolean);
-			let value = response;
-			for (const part of pathParts) {
-				value = value?.[part];
-			}
-			errorDetails[`problematicValue_${error.instancePath}`] = {
-				path: error.instancePath,
-				value: JSON.stringify(value).substring(0, 500),
-				error: error.message,
-			};
-		}
-	});
-
-	logger.error(errorDetails, "Response validation failed");
+	// Where the answer is wrong and why. What it holds stays with the person.
+	logger.error(
+		{ errors, operationId, responseKeys: Object.keys(response) },
+		"Response validation failed",
+	);
 
 	return formatResponse(response, 200);
 };

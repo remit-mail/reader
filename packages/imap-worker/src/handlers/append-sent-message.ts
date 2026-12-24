@@ -27,7 +27,7 @@ const ROW_SURVIVED_ITS_DELETE =
 
 const unfiledAppendRefused = (fullPath: string, error: unknown): string =>
 	error instanceof OutboxAttachmentUnavailableError
-		? `Sent, but not filed: the copy for ${fullPath} could not be built because ${error.message}.`
+		? `Sent, but not filed: the copy for ${fullPath} could not be built because ${error.answer}.`
 		: `Sent, but not filed: the mail server refused to store a copy in ${fullPath} (${error instanceof Error ? error.message : String(error)}).`;
 
 export const handleAppendSentMessage = async (
@@ -83,9 +83,12 @@ export const handleAppendSentMessage = async (
 	// row as `unfiled` keeps it in the Outbox list rather than deleting it, so a
 	// delivered message stays readable somewhere. Every path out of this handler
 	// that is not a confirmed APPEND ends here.
-	const settleUnfiled = async (reason: string): Promise<void> => {
+	const settleUnfiled = async (
+		reason: string,
+		logged = reason,
+	): Promise<void> => {
 		log.error(
-			{ accountId, outboxMessageId, reason },
+			{ accountId, outboxMessageId, reason: logged },
 			"Sent message could not be filed, settling the outbox row as unfiled",
 		);
 		await outboxMessageService.update(
@@ -246,9 +249,12 @@ export const handleAppendSentMessage = async (
 	// A terminal auth failure returns here without throwing — withOAuthLifecycle
 	// flips the account to reauth_required and ACKs the record, which without
 	// this would leave the row at `sent` and the message nowhere.
+	if (!failure) {
+		await settleUnfiled(UNFILED_SIGNED_OUT);
+		return;
+	}
 	await settleUnfiled(
-		failure
-			? unfiledAppendRefused(sentMailbox.fullPath, failure)
-			: UNFILED_SIGNED_OUT,
+		unfiledAppendRefused(sentMailbox.fullPath, failure),
+		String(failure),
 	);
 };

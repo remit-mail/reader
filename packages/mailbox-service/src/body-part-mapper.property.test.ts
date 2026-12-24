@@ -313,6 +313,47 @@ describe("body-part-mapper property: cid casing + angle-bracket insensitivity", 
 	});
 });
 
+describe("body-part-mapper logging", () => {
+	it("says which leaf was guessed or stays empty by its path, not by a file's name", async () => {
+		const row = (partPath: string, filename: string): MapperInput => ({
+			partPath,
+			mediaType: "TEXT",
+			mediaSubtype: "CSV",
+			isMultipart: false,
+			disposition: "attachment",
+			dispositionFilename: filename,
+			contentId: `<${filename}@example.com>`,
+		});
+		const mail = [
+			"MIME-Version: 1.0",
+			'Content-Type: application/pdf; name="plan.pdf"',
+			'Content-Disposition: attachment; filename="plan.pdf"',
+			"",
+			"%PDF-1.4",
+		].join("\r\n");
+		const lines: Record<string, unknown>[] = [];
+		const log = (fields: Record<string, unknown>) => lines.push(fields);
+
+		await partsOf(
+			[row("2", "sums.csv"), row("3", "sums.csv")],
+			Buffer.from(mail),
+			{
+				messageId: "msg-1",
+				logger: { warn: log, debug: log },
+			},
+		);
+
+		assert.deepEqual(
+			lines.map(({ messageId, partPath }) => [messageId, partPath]),
+			[
+				["msg-1", "2"],
+				["msg-1", "3"],
+			],
+		);
+		assert.doesNotMatch(inspect(lines), /plan\.pdf|sums\.csv/);
+	});
+});
+
 /* -------------------------------------------------------------------- */
 /* Helpers                                                              */
 /* -------------------------------------------------------------------- */
