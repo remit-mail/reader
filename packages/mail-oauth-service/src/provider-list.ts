@@ -54,8 +54,8 @@ export const providerByKey = async (
 	return listed;
 };
 
-/** The folders that the provider behind this IMAP server empties by itself. */
-export const foldersEmptiedAt = async (
+/** Where the spam check may not put mail of an account on this IMAP server. */
+export const foldersSpamCheckKeepsOutOf = async (
 	providers: ProviderList,
 	imapHost: string,
 ): Promise<readonly FolderRole[]> => {
@@ -63,5 +63,5 @@ export const foldersEmptiedAt = async (
 	const server = (await providers())
 		.map(({ provider }) => provider.mailServer)
 		.find((known) => known?.imapHosts.includes(host));
-	return server?.emptiedByServer ?? [];
+	return server?.spamCheckKeepsOutOf ?? [];
 };

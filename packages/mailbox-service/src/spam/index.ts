@@ -82,7 +82,7 @@ export interface SpamConfig extends SpamSettingsDeps {
 	domainRegistration: IDomainRegistrationRepository;
 	rdap: Pick<RdapClient, "lookup">;
 	accountService: Pick<IAccountRepository, "listAllByAccountConfig">;
-	/** Says which folders a mail server empties, where the check moves nothing. */
+	/** Says in which folders of a mail server the check may not put mail. */
 	providers: ProviderList;
 	labelService: ClassificationLabelDeps;
 	messageLabelService: Pick<IMessageLabelRepository, "apply">;

@@ -38,10 +38,10 @@ export interface AccountProvider {
 		/** Every name its IMAP server goes by. */
 		imapHosts: string[];
 		/**
-		 * Folders the provider empties by itself. The spam check leaves mail where it
-		 * is instead of moving it there.
+		 * Folders the provider empties by itself, where the spam check may not put
+		 * mail. It leaves the mail where it is.
 		 */
-		emptiedByServer: FolderRole[];
+		spamCheckKeepsOutOf: FolderRole[];
 	};
 	/** What a sign-in for mail connects to. */
 	mail?: {

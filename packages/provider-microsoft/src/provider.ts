@@ -139,9 +139,9 @@ export const microsoftProvider = ({
 			},
 			mailServer: {
 				imapHosts: [IMAP_SERVER.host, "imap-mail.outlook.com"],
-				// Outlook.com empties Junk and Deleted Items after 30 days as well. They
-				// are left out, so the spam check goes on moving mail to Junk there.
-				emptiedByServer: [],
+				// Outlook.com empties Junk after 30 days as well, and the spam check goes
+				// on moving mail there.
+				spamCheckKeepsOutOf: [],
 			},
 			mail: {
 				imap: overrides.imapServer ?? IMAP_SERVER,

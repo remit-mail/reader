@@ -16,12 +16,12 @@ import {
 	SpamReasonName,
 } from "@remit/domain-enums";
 import type { ProviderList } from "@remit/mail-oauth-service";
+import { googleProvider } from "@remit/provider-google";
 import { BodySyncService } from "./body-sync.js";
 import { PlacementMoveService } from "./placement-move.js";
 import { SyncWarningService } from "./sync-warning.js";
 import { eml, FakeImapServer } from "./test-helpers/fake-imap.js";
 import {
-	emptiesJunk,
 	messageAtUid,
 	openStore,
 	type RecordingQueue,
@@ -57,8 +57,9 @@ let world: World;
 
 beforeEach(async () => {
 	const store = await openStore();
-	const account = await seedAccount(store);
+	const account = await seedAccount(store, { imapHost: "imap.gmail.com" });
 	const imap = new FakeImapServer();
+	imap.host = account.imapHost;
 	for (const path of ["INBOX", "Junk"]) imap.addFolder(path);
 	const inbox = await seedMailbox(store, account, "INBOX");
 	const junk = await seedMailbox(store, account, "Junk", {
@@ -82,6 +83,8 @@ beforeEach(async () => {
 afterEach(async () => {
 	await world.store.close();
 });
+
+const gmail: ProviderList = async () => [googleProvider({})];
 
 const bodySync = (
 	thresholds: SpamThresholds,
@@ -285,7 +288,7 @@ describe("body sync where the mail server empties Junk", () => {
 		const messageId = await arriveAndSync(
 			STRANGER,
 			JUNK_FROM_A_SCORE_OF_005,
-			emptiesJunk,
+			gmail,
 		);
 
 		const { store, account, inbox, queue } = world;
@@ -316,7 +319,7 @@ describe("body sync where the mail server empties Junk", () => {
 		const messageId = await arriveAndSync(
 			STRANGER,
 			JUNK_FROM_A_SCORE_OF_005,
-			emptiesJunk,
+			gmail,
 		);
 
 		const row = await store.message.get(messageId);

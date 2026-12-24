@@ -25,6 +25,7 @@ import {
 	SenderTrust,
 } from "@remit/domain-enums";
 import type { ProviderList } from "@remit/mail-oauth-service";
+import { googleProvider } from "@remit/provider-google";
 import {
 	createSecretsService,
 	serializeEncryptedPayload,
@@ -48,7 +49,6 @@ import {
 	startStubHttpServer,
 } from "./test-helpers/stub-http-server.js";
 import {
-	emptiesJunk,
 	messageAtUid,
 	openStore,
 	type RecordingQueue,
@@ -528,41 +528,6 @@ describe("body sync with a saved classification provider", () => {
 		assert.equal(row.mailboxId, world.junk.mailboxId);
 		assert.equal(row.movedByRemit, true);
 		assert.equal(row.category, expected);
-	});
-
-	it("labels a spam answer in place when the mail server empties Junk, until a rescan clears it", async () => {
-		await saveProvider();
-		world.reply = decision([[ClassificationLabel.Spam, 0.95]]);
-		const messageId = await arrive(SHOP);
-
-		await sync(
-			bodySync(true, false, DEFAULT_SPAM_PIPELINE, true, emptiesJunk),
-			[messageId],
-		);
-
-		const { store, account, inbox } = world;
-		assert.equal(
-			(await store.message.get(messageId)).mailboxId,
-			inbox.mailboxId,
-		);
-		assert.deepEqual(await labelNames(messageId), ["Spam"]);
-
-		const rescan = (move: boolean) =>
-			rescanServiceFor(store, world.storage, world.queue, {
-				...spamConfigFor(store),
-				providers: emptiesJunk,
-			}).rescan(account, { messageIds: [messageId], move });
-		const still = await rescan(true);
-		assert.equal(still.successful[0]?.moved, false);
-		assert.deepEqual(still.successful[0]?.labels, ["Spam"]);
-		assert.deepEqual(await labelNames(messageId), ["Spam"]);
-
-		await rescan(false);
-		assert.deepEqual(await labelNames(messageId), ["Spam"]);
-
-		world.reply = decision([[ClassificationLabel.Marketing, 0.95]]);
-		await rescan(true);
-		assert.deepEqual(await labelNames(messageId), []);
 	});
 
 	it("keeps a never-spam sender out of Junk", async () => {
@@ -1331,5 +1296,95 @@ describe("body sync on the deployment classification default", () => {
 		await syncOne(COLLEAGUE);
 
 		assert.equal(world.provider.requests.length, 0);
+	});
+});
+
+describe("a rescan of mail that Gmail's Spam folder would have deleted", () => {
+	const gmail: ProviderList = async () => [googleProvider({})];
+
+	const answer = (label: keyof typeof ClassificationLabel) => {
+		world.reply = decision([[ClassificationLabel[label], 0.95]]);
+	};
+
+	const keptAs = async (label: "Spam" | "Phishing"): Promise<string> => {
+		await saveProvider();
+		answer(label);
+		const messageId = await arrive(SHOP);
+		await sync(bodySync(true, false, DEFAULT_SPAM_PIPELINE, true, gmail), [
+			messageId,
+		]);
+		const row = await world.store.message.get(messageId);
+		assert.equal(row.mailboxId, world.inbox.mailboxId);
+		assert.equal(row.placementVerdict?.dryRun, true);
+		assert.deepEqual(await labelNames(messageId), [label]);
+		return messageId;
+	};
+
+	const rescan = async (messageId: string, move: boolean) => {
+		const { store, storage, queue, account } = world;
+		const { successful } = await rescanServiceFor(store, storage, queue, {
+			...spamConfigFor(store),
+			providers: gmail,
+		}).rescan(account, { messageIds: [messageId], move });
+		assert.equal(successful[0]?.moved, false);
+	};
+
+	for (const move of [true, false]) {
+		it(`keeps the label while the answer is spam, with move ${move}`, async () => {
+			const messageId = await keptAs("Spam");
+
+			await rescan(messageId, move);
+
+			assert.deepEqual(await labelNames(messageId), ["Spam"]);
+		});
+
+		it(`takes the label and the record off when it clears the mail, with move ${move}`, async () => {
+			const messageId = await keptAs("Spam");
+			answer("Marketing");
+
+			await rescan(messageId, move);
+
+			assert.deepEqual(await labelNames(messageId), []);
+			assert.equal(
+				(await world.store.message.get(messageId)).placementVerdict,
+				undefined,
+			);
+		});
+	}
+
+	it("keeps the label on spam that the person archived", async () => {
+		const messageId = await keptAs("Spam");
+		const archive = await seedMailbox(world.store, world.account, "Archive");
+		const { status, mailboxId, uid } = await world.store.message.get(messageId);
+		await world.store.message.transitionPlacement(
+			messageId,
+			{ status, mailboxId, uid },
+			{ status, mailboxId: archive.mailboxId, uid },
+		);
+
+		await rescan(messageId, true);
+
+		assert.deepEqual(await labelNames(messageId), ["Spam"]);
+	});
+
+	it("keeps the label when nobody was asked", async () => {
+		const messageId = await keptAs("Spam");
+		await saveProvider(world.provider.baseUrl, false);
+
+		await rescan(messageId, true);
+
+		assert.deepEqual(await labelNames(messageId), ["Spam"]);
+	});
+
+	it("takes off the label of another kind than the last verdict", async () => {
+		const messageId = await keptAs("Phishing");
+		answer("Spam");
+		await rescan(messageId, false);
+		assert.deepEqual(await labelNames(messageId), ["Phishing"]);
+
+		answer("Marketing");
+		await rescan(messageId, true);
+
+		assert.deepEqual(await labelNames(messageId), []);
 	});
 });

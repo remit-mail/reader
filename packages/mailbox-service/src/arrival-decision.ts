@@ -85,7 +85,7 @@ export interface ArrivalPlacement {
 	sender: SenderPlacement;
 	move: boolean;
 	junkExit: JunkExit;
-	emptiedByServer: PlaceMessageInput["emptiedByServer"];
+	spamCheckKeepsOutOf: PlaceMessageInput["spamCheckKeepsOutOf"];
 }
 
 export interface ArrivalRecordInput {
@@ -102,9 +102,9 @@ export interface ArrivalRecordInput {
 }
 
 const place = (
-	spam: Pick<SpamConfig, "spamPipeline">,
 	input: ArrivalRecordInput,
 	placement: ArrivalPlacement,
+	junk: boolean,
 ): Promise<PlaceMessageResult> =>
 	placeMessage(placement.deps, {
 		account: input.account,
@@ -114,13 +114,10 @@ const place = (
 		placement: placementOf(placement.row.mailboxId, placement.roles),
 		roles: placement.roles,
 		sender: placement.sender,
-		junk:
-			(input.classifierVerdict.kind === "Junk" &&
-				classifierMayJunk(input.spamVerdict, spam.spamPipeline)) ||
-			input.spamPlacement.action === "Junk",
+		junk,
 		move: placement.move,
 		junkExit: placement.junkExit,
-		emptiedByServer: placement.emptiedByServer,
+		spamCheckKeepsOutOf: placement.spamCheckKeepsOutOf,
 		now: Date.now(),
 	});
 
@@ -141,11 +138,16 @@ export const recordArrival = async (
 ): Promise<{
 	update: UpdateMessageInput & { category: MessageCategoryValue };
 	labels: string[];
+	junk: boolean;
 	keptFromJunk: boolean;
 }> => {
 	const { account, messageId, gate, classifierVerdict } = input;
+	const junk =
+		(classifierVerdict.kind === "Junk" &&
+			classifierMayJunk(input.spamVerdict, spam.spamPipeline)) ||
+		input.spamPlacement.action === "Junk";
 	const placed: PlaceMessageResult = input.placement
-		? await place(spam, input, input.placement)
+		? await place(input, input.placement, junk)
 		: { state: "Skipped" };
 	const keptFromJunk = placed.state === "KeptFromJunk";
 	const spamLabel =
@@ -191,6 +193,7 @@ export const recordArrival = async (
 			...(placed.state === "Skipped" ? {} : placed.update),
 		},
 		labels: labels.map((label) => label.name),
+		junk,
 		keptFromJunk,
 	};
 };

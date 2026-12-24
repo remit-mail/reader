@@ -13,11 +13,7 @@ import type {
 import { DEFAULT_SPAM_PIPELINE } from "@remit/data-ports";
 import { base36uuid } from "@remit/data-ports/id";
 import type { RecordingQueue } from "@remit/data-ports/recording-queue";
-import {
-	AccountAuthType,
-	CanonicalMailboxRole,
-	ConnectionState,
-} from "@remit/domain-enums";
+import { AccountAuthType, ConnectionState } from "@remit/domain-enums";
 import {
 	createSqliteRepositories,
 	messageObjectsInMemory,
@@ -26,7 +22,6 @@ import {
 } from "@remit/drizzle-service";
 import { openSqlite } from "@remit/drizzle-service/sqlite";
 import { applyShippedMigrations } from "@remit/drizzle-service/test-sqlite";
-import type { ListedProvider, ProviderList } from "@remit/mail-oauth-service";
 import type { StorageService } from "@remit/storage-service";
 import { createFilesystemStorageService } from "@remit/storage-service/filesystem";
 import { MessageSyncService } from "../message-sync.js";
@@ -262,18 +257,6 @@ export const spamConfigFor = (
 	messageLabelService: store.messageLabel,
 	logger: silentLog,
 });
-
-/** A provider whose mail server is the fake one, and which empties Junk there. */
-export const emptiesJunk: ProviderList = async () => [
-	{
-		provider: {
-			mailServer: {
-				imapHosts: ["imap.example.com", "imap.gmail.com"],
-				emptiedByServer: [CanonicalMailboxRole.Junk],
-			},
-		},
-	} as unknown as ListedProvider,
-];
 
 /** Rescan over the store, its classifier keyed with the classifier stub's secrets. */
 export const rescanServiceFor = (

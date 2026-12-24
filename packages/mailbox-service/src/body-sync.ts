@@ -41,7 +41,10 @@ import {
 	QuarantineFailureStage,
 	SyncWarningStage,
 } from "@remit/domain-enums";
-import { type FolderRole, foldersEmptiedAt } from "@remit/mail-oauth-service";
+import {
+	type FolderRole,
+	foldersSpamCheckKeepsOutOf,
+} from "@remit/mail-oauth-service";
 import {
 	isStorageNotFoundError,
 	type ParsedBody,
@@ -369,7 +372,7 @@ interface BatchLookups {
 	ownAddresses: () => Promise<string[]>;
 	/** Of the connection that fetched the mail: the mail's own provider. */
 	imapHost: string;
-	emptiedByServer: () => Promise<readonly FolderRole[]>;
+	spamCheckKeepsOutOf: () => Promise<readonly FolderRole[]>;
 	spamSettings: () => Promise<SpamSettingsItem>;
 }
 
@@ -1125,7 +1128,7 @@ export class BodySyncService {
 										)
 									: undefined,
 							},
-							emptiedByServer: lookups.emptiedByServer,
+							spamCheckKeepsOutOf: lookups.spamCheckKeepsOutOf,
 						}
 					: undefined,
 			},
@@ -1791,8 +1794,8 @@ export class BodySyncService {
 				).map((account) => account.email),
 			),
 			imapHost,
-			emptiedByServer: once(() =>
-				foldersEmptiedAt(this.spamConfig.providers, imapHost),
+			spamCheckKeepsOutOf: once(() =>
+				foldersSpamCheckKeepsOutOf(this.spamConfig.providers, imapHost),
 			),
 			spamSettings: once(() =>
 				readResolvedSpamSettings(this.spamConfig, accountConfigId),

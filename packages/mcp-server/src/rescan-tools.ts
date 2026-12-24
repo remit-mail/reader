@@ -54,7 +54,7 @@ export const registerRescanTools = (
 				messageIds,
 			);
 			const { successful, failed } = await deps.client.rescan.rescan(
-				{ accountId, accountConfigId },
+				{ accountId, accountConfigId, imapHost: owned.value.imapHost },
 				{ messageIds, move },
 			);
 			return asJson({

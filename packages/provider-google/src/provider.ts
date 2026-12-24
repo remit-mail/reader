@@ -118,7 +118,7 @@ export const googleProvider = ({
 			mailServer: {
 				imapHosts: ["imap.gmail.com", "imap.googlemail.com"],
 				// After 30 days: https://support.google.com/mail/answer/7015314
-				emptiedByServer: [
+				spamCheckKeepsOutOf: [
 					CanonicalMailboxRole.Junk,
 					CanonicalMailboxRole.Trash,
 				],

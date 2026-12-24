@@ -40,8 +40,8 @@ export interface PlaceMessageInput {
 	junk: boolean;
 	move: boolean;
 	junkExit: JunkExit;
-	/** The folders this account's mail server empties by itself. */
-	emptiedByServer: () => Promise<readonly FolderRole[]>;
+	/** Where the spam check may not put mail of this account. */
+	spamCheckKeepsOutOf: () => Promise<readonly FolderRole[]>;
 	now: number;
 }
 
@@ -66,12 +66,12 @@ const recordedIdentitiesOf = (
 		: [contentHash];
 
 /** Asks the server's own flag, because a person can appoint any folder as Junk. */
-const isEmptiedByServer = async (
+const mayNotMoveTo = async (
 	deps: PlaceMessageDeps,
-	{ emptiedByServer }: PlaceMessageInput,
+	{ spamCheckKeepsOutOf }: PlaceMessageInput,
 	mailboxId: string,
 ): Promise<boolean> => {
-	const roles = await emptiedByServer();
+	const roles = await spamCheckKeepsOutOf();
 	if (roles.length === 0) return false;
 	const flags = await deps.mailboxSpecialUseService.listByMailboxId(mailboxId);
 	return flags.some(({ specialUse }) =>
@@ -131,7 +131,7 @@ export const placeMessage = async (
 
 	if (
 		destination === "junk" &&
-		(await isEmptiedByServer(deps, input, target.mailboxId))
+		(await mayNotMoveTo(deps, input, target.mailboxId))
 	) {
 		return {
 			state: "KeptFromJunk",
