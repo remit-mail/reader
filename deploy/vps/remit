@@ -4270,7 +4270,7 @@ main() {
 		[ $# -eq 0 ] || [ "$_cmd" != "help" ] || command_line help "$@"
 		[ $# -eq 0 ] || die "$_cmd: unknown argument '$1' — $_cmd takes no arguments"
 		usage
-		[ ! -x "$COMMAND_LINE" ] || { echo && command_line --help; }
+		[ ! -x "$COMMAND_LINE" ] || { echo && "$COMMAND_LINE" --help; }
 		;;
 	*) command_line "$_cmd" "$@" ;;
 	esac
