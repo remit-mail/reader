@@ -514,6 +514,18 @@ describe("a series", () => {
 		assert.equal(provider.reads.at(-1)?.cursor, "");
 	});
 
+	it("keeps its dates when a read of the whole calendar can't read it", async () => {
+		const before = await shown();
+		provider.garble("daily");
+		// The part that can't be read doesn't say which date it is.
+		provider.forget("daily", DAY_2);
+		provider.expireCursors();
+
+		await run(job());
+
+		assert.deepEqual(await shown(), before);
+	});
+
 	it("shows a cancelled date again once the provider has it back", async () => {
 		provider.put(
 			"daily",
@@ -561,6 +573,18 @@ describe("a person's change that waits", () => {
 		await run(job());
 
 		assert.deepEqual(await summaries(), ["Mine", "New"]);
+	});
+
+	it("isn't taken out by a read of the whole calendar that began before it landed", async () => {
+		provider.expireCursors();
+		provider.beforeDone = async () => {
+			await changeInRemit("new", planning("new", "SUMMARY:New"));
+			await settle("new");
+		};
+
+		await run(job());
+
+		assert.deepEqual(await summaries(), ["New", "Planning"]);
 	});
 
 	const GUEST = "ATTENDEE;PARTSTAT=ACCEPTED:mailto:guest@example.org";
