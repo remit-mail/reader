@@ -377,10 +377,9 @@ describe("the purge of a removed mailbox, over SQLite", () => {
 			noopLogger,
 		);
 		await repos.account.markRemoved("ghost", 1);
-		const { subtrees } = await jobsFor("ghost");
-		assert.equal(subtrees.length, 1);
+		const { container } = await jobsFor("ghost");
 
-		for (const job of subtrees) await deliver(job);
+		await deliver(container);
 
 		assert.deepEqual(await heldOf("thread-ghost-1"), []);
 	});

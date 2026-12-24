@@ -4,6 +4,7 @@ import {
 	mkdir,
 	mkdtemp,
 	readdir,
+	readFile,
 	symlink,
 	truncate,
 	unlink,
@@ -29,10 +30,10 @@ import {
 	type StorageService,
 } from "@remit/storage-service";
 import { createFilesystemStorageService } from "@remit/storage-service/filesystem";
-import { ZipArchive } from "archiver";
-import { sql } from "drizzle-orm";
+import { eq, sql } from "drizzle-orm";
 import { cascadeServicesOf } from "../cascade.js";
 import type { AccountExportEvent } from "../events.js";
+import { filesIn } from "../test-helpers/zip-reader.js";
 import {
 	type ProcessAccountExportDeps,
 	processAccountExport,
@@ -254,6 +255,53 @@ describe("processAccountExport over SQLite repositories and filesystem storage",
 		assert.deepEqual(await archivesOf(event), [request.objectKey]);
 	});
 
+	it("holds a mail that arrives and one that moves while it runs", async () => {
+		const event = { type: "AccountExport" as const, ...(await seedTenant()) };
+		const { accountConfigId } = event;
+		const [inbox] = await databases.mail
+			.select()
+			.from(mailboxTable)
+			.where(eq(mailboxTable.mailboxId, `${accountConfigId}-mbx`));
+		const [mail] = await databases.mail
+			.select()
+			.from(messageTable)
+			.where(eq(messageTable.messageId, `${accountConfigId}-msg-3`));
+		assert.ok(inbox && mail);
+		const tracked = trackingOpenBodies(storage, async () => {
+			const mailboxId = `${accountConfigId}-new`;
+			await databases.mail
+				.insert(mailboxTable)
+				.values({ ...inbox, mailboxId, fullPath: "New" });
+			await databases.mail
+				.update(messageTable)
+				.set({ mailboxId })
+				.where(eq(messageTable.messageId, mail.messageId));
+			await databases.mail.insert(messageTable).values({
+				...mail,
+				messageId: `${accountConfigId}-msg-0`,
+				mailboxId,
+				uid: 4,
+			});
+			await storeBody(event, 0, Buffer.from("Subject: late\r\n\r\nbody"));
+		});
+
+		await run(event, tracked.storage);
+
+		const { objectKey } = await requestOf(event);
+		const files = filesIn(
+			await readFile(join(directory, "storage", objectKey ?? "")),
+		);
+		const bodyOf = (uid: number) =>
+			[...files].find(([name]) => name.endsWith(`-msg-${uid}.eml`))?.[1];
+		assert.deepEqual([0, 1, 2, 3].map(bodyOf), [
+			"Subject: late\r\n\r\nbody",
+			"Subject: message 1\r\n\r\nbody",
+			"Subject: message 2\r\n\r\nbody",
+			"Subject: message 3\r\n\r\nbody",
+		]);
+		assert.equal(files.size, 4);
+	});
+
 	it("leaves no archive when the account config is deleted while it runs", async () => {
 		const event = { type: "AccountExport" as const, ...(await seedTenant()) };
 		const tracked = trackingOpenBodies(storage, async () => {
@@ -335,8 +383,12 @@ describe("processAccountExport over SQLite repositories and filesystem storage",
 		event: AccountExportEvent,
 		deps: Partial<ProcessAccountExportDeps> = {},
 	) => {
-		const append = t.mock.method(ZipArchive.prototype, "append");
-		const tracked = trackingOpenBodies(deps.storageService ?? storage);
+		const target = deps.storageService ?? storage;
+		const store = t.mock.fn(target.storeExportArchiveStream);
+		const tracked = trackingOpenBodies({
+			...target,
+			storeExportArchiveStream: store,
+		});
 		const error = await processAccountExport(event, noopLogger, {
 			services: deps.services ?? cascadeServicesOf(repositories),
 			storageService: tracked.storage,
@@ -345,8 +397,11 @@ describe("processAccountExport over SQLite repositories and filesystem storage",
 			(reason) => reason,
 		);
 
-		const archive = append.mock.calls[0]?.this as ZipArchive;
-		assert.equal(archive.readableEnded, true, "the ZIP is still open");
+		assert.equal(
+			store.mock.calls[0]?.arguments[2].closed,
+			true,
+			"the ZIP is still open",
+		);
 		assert.equal(tracked.open(), 0, "a mail body is still open");
 		const { state, errorMessage } = await repositories.accountExportRequest.get(
 			event.accountExportRequestId,

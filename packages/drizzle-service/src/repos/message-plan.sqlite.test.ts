@@ -123,6 +123,22 @@ describe("message lookups without sqlite_stat1", () => {
 		);
 	});
 
+	test("listByAccounts goes on from its token, and sorts nothing", async () => {
+		const plan = queryPlan(
+			sqlite,
+			await selectsIssuedDuring(() => repos.message.listByAccounts(["a"])),
+		);
+
+		assert.ok(
+			plan.includes("SEARCH message USING INTEGER PRIMARY KEY (rowid>?)"),
+			plan.join(" | "),
+		);
+		assert.deepEqual(
+			plan.filter((detail) => /TEMP B-TREE/.test(detail)),
+			[],
+		);
+	});
+
 	test("listIdentityCandidates searches by date and by id, and never walks the mail", async () => {
 		const plan = queryPlan(
 			sqlite,

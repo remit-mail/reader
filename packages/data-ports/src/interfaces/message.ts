@@ -1,5 +1,6 @@
 import type { ClassifierStatsItem } from "../classifier-scores.js";
 import type {
+	AccountMail,
 	CreateMessageInput,
 	IdentityCandidate,
 	MessageDescription,
@@ -58,6 +59,16 @@ export interface IMessageRepository {
 		options?: { limit?: number; continuationToken?: string },
 	): Promise<ResultList<MessageItem>>;
 	listAllByMailbox(mailboxId: string): Promise<MessageItem[]>;
+	/**
+	 * The mail in all folders of these accounts, in the order the rows were made.
+	 * A mail keeps its place when it moves, and one that arrives gets in at the
+	 * end, so no page misses it. Each page that holds mail has a token, because
+	 * more can arrive; the first empty page is the end.
+	 */
+	listByAccounts(
+		accountIds: readonly string[],
+		options?: { limit?: number; continuationToken?: string },
+	): Promise<ResultList<AccountMail>>;
 	/**
 	 * Every row in this folder, and every row a move or delete of our own is
 	 * taking out of it, as one read: a row that settles meanwhile is never missed.

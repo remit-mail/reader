@@ -95,7 +95,7 @@ const deletePurgedMail = async (
 				if ((error as { name?: string })?.name === "NotFoundError") {
 					log.info(
 						{ accountConfigId, accountId, messageId },
-						"Message subtree already gone — deleting manifest row only",
+						"Message subtree already gone — deleting its listing only",
 					);
 					return entities;
 				}
@@ -174,7 +174,7 @@ const processPurgeContainer = async (
 	await capabilities.invalidateContent(`${accountConfigId}/${accountId}`, log);
 
 	// Step 2: the mail no `subtrees` batch deleted: one that failed or has yet to
-	// run, and what a running sync stored after the fanout read the manifest.
+	// run, and what a running sync stored after the fanout read the mail.
 	const mailboxes = await services.mailboxService.listAllByAccount(accountId);
 	const deleteMailLeft = async (): Promise<void> => {
 		for (const { mailboxId } of mailboxes) {

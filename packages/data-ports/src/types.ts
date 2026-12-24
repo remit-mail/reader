@@ -87,6 +87,15 @@ export type OutboxSchedulingPartItem = z.infer<
 	typeof OutboxSchedulingPartSchema
 >;
 
+/** One mail of an account: what leads to its rows, and the folder it is in. */
+export interface AccountMail {
+	messageId: string;
+	/** Absent while a sync has stored the mail and not yet listed it. */
+	threadMessageId?: string;
+	accountId: string;
+	mailboxPath: string;
+}
+
 /**
  * The scheduling part an outbox message is created with. Its `outboxMessageId`
  * and `accountConfigId` are the message's own.
