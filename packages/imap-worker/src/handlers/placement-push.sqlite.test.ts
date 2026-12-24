@@ -518,7 +518,7 @@ describe("a flag push", () => {
 
 describe("a flag change that waited", () => {
 	const LATE = FLAG_PUSH_TIME_LIMIT_MS.afterFirstTry + 1;
-	const NEXT_DAY = FLAG_PUSH_TIME_LIMIT_MS.untried + 1;
+	const NEXT_DAY = FLAG_PUSH_TIME_LIMIT_MS.afterMade + 1;
 	const changes = [
 		{ input: { isRead: true }, flag: SEEN, before: [], wanted: [SEEN] },
 		{ input: { isRead: false }, flag: SEEN, before: [SEEN], wanted: [] },
