@@ -433,17 +433,28 @@ export function calendarStoreConformance(
 			});
 
 			test("is counted for its own person and account only", async () => {
+				const first = account.accountId;
 				await store.commit([
-					put("ferry", "Ferry"),
-					put("lock", "Lock"),
 					putChange(changeOf("ferry")),
 					putChange(changeOf("lock")),
 				]);
+				account = { ...account, accountId: harness.makeId() };
+				await harness.saveAccount(account);
+				await connect();
+				const second = (await calendars()).find(
+					({ accountId }) => accountId === account.accountId,
+				);
+				assert.ok(second);
+				calendar = second;
+				await store.commit([putChange(changeOf("ferry"))]);
 				const { calendarChange } = store.repos;
 
 				assert.deepEqual(
 					await calendarChange.countByAccount(calendar.accountConfigId),
-					new Map([[account.accountId, 2]]),
+					new Map([
+						[first, 2],
+						[account.accountId, 1],
+					]),
 				);
 				assert.deepEqual(
 					await calendarChange.countByAccount(harness.makeId()),
