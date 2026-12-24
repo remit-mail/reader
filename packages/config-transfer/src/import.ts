@@ -617,9 +617,9 @@ const applyDocument = async (
 			// `isActive` is left alone: once it has its password, the account goes on
 			// as before.
 			const outdated = outdatedCredentials(held, account);
-			await write(ConfigImportSection.Accounts, account.email, () =>
-				repositories.account.update(
-					held.accountId,
+			await write(ConfigImportSection.Accounts, account.email, async () => {
+				const updated = await repositories.account.updateUnchanged(
+					held,
 					{
 						...changedFields(held, {
 							...endpoints,
@@ -631,8 +631,12 @@ const applyDocument = async (
 						...(outdated.account ? ACCOUNT_CREDENTIAL_FIELDS : []),
 						...(outdated.smtp ? (["smtpPasswordHash"] as const) : []),
 					],
-				),
-			);
+				);
+				if (updated === null)
+					throw new Error(
+						"its mail servers, login or password changed during the import.",
+					);
+			});
 			if (outdated.account) accountsNeedingCredentials.push(held.accountId);
 			liveAccountId.set(account.accountId, held.accountId);
 			record(

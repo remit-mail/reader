@@ -1,11 +1,16 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import type { OutboxMessageItem } from "@remit/data-ports";
+import nodemailer from "nodemailer";
 import {
 	buildMailMessage,
 	type MailAttachment,
+	type MailMessage,
 	renderRawMessage,
+	SLICE_BYTES,
 } from "./message-builder.js";
+import { directSmtpSocket, sendMail } from "./smtp-client.js";
+import { startFakeSmtp } from "./test-fake-smtp.js";
 
 const baseOutbox = (
 	overrides: Partial<OutboxMessageItem> = {},
@@ -412,4 +417,131 @@ describe("a calendar scheduling message", () => {
 
 		assert.doesNotMatch(raw, /text\/calendar/);
 	});
+});
+
+describe("a file goes into the message in slices", () => {
+	const bytes = (length: number): Buffer =>
+		Buffer.from(Array.from({ length }, (_, i) => (i * 31 + (i >> 8)) % 256));
+	const dottedLines = (length: number): Buffer =>
+		Buffer.alloc(
+			length,
+			"Subject: inner\r\n\r\n.a line that starts with a dot\r\n",
+		);
+
+	const messageWith = (attachments: MailAttachment[]): MailMessage =>
+		buildMailMessage(
+			baseOutbox({
+				subject: "Files",
+				textBody: "See the files.",
+				htmlBody: '<p>See <img src="cid:shown@remit"></p>',
+				sentAt: 1_700_000_000_000,
+			}),
+			attachments,
+			{ method: "Request", icalData: "BEGIN:VCALENDAR\r\nEND:VCALENDAR\r\n" },
+		);
+
+	// The message as nodemailer builds it when it holds every file whole.
+	const builtWhole = async (
+		message: MailMessage,
+		newline?: string,
+	): Promise<string> => {
+		const transport = nodemailer.createTransport({
+			streamTransport: true,
+			buffer: true,
+			...(newline && { newline }),
+		});
+		return String((await transport.sendMail(message)).message);
+	};
+
+	// Nodemailer draws a new boundary for every message it builds.
+	const comparable = (raw: string): string =>
+		raw.replace(/--_NmP-[0-9a-f]{16}-/g, "--_NmP-");
+
+	const sentOverSmtp = async (message: MailMessage): Promise<string> => {
+		const server = await startFakeSmtp();
+		const result = await sendMail(
+			{
+				host: "127.0.0.1",
+				port: server.port,
+				secure: false,
+				user: "user@example.com",
+				credentials: { kind: "password", password: "secret" },
+				getSocket: directSmtpSocket,
+			},
+			message,
+		).finally(() => server.close());
+		assert.equal(result.success, true);
+		return server.received
+			.join("")
+			.replace(/\r\n\.\r\n$/, "\r\n")
+			.replace(/^\.\./gm, ".");
+	};
+
+	const cases: Record<string, MailAttachment[]> = {
+		"a mail as a file, in plain text": [
+			{
+				filename: "inner.eml",
+				content: dottedLines(2 * SLICE_BYTES + 5),
+				contentType: "message/rfc822",
+			},
+		],
+		"a mail as a file, with accents": [
+			{
+				filename: "inner.eml",
+				content: Buffer.from("r\xe9sum\xe9\r\n".repeat(9000), "latin1"),
+				contentType: "message/rfc822",
+			},
+		],
+		"a picture in the text, a text file and an empty file": [
+			{
+				filename: "shown.png",
+				content: bytes(3 * SLICE_BYTES - 1),
+				contentType: "image/png",
+				cid: "shown@remit",
+			},
+			{
+				filename: "notes.txt",
+				content: dottedLines(SLICE_BYTES + 2),
+				contentType: "text/plain",
+			},
+			{
+				filename: "empty.bin",
+				content: Buffer.alloc(0),
+				contentType: "application/octet-stream",
+			},
+		],
+	};
+	for (const length of [
+		1,
+		57,
+		58,
+		SLICE_BYTES - 1,
+		SLICE_BYTES,
+		SLICE_BYTES + 1,
+		2 * SLICE_BYTES - 1,
+		2 * SLICE_BYTES,
+		2 * SLICE_BYTES + 1,
+	]) {
+		cases[`a file of ${length} bytes`] = [
+			{
+				filename: "file.pdf",
+				content: bytes(length),
+				contentType: "application/pdf",
+			},
+		];
+	}
+
+	for (const [name, attachments] of Object.entries(cases)) {
+		it(`leaves the mail and its copy for Sent as they were: ${name}`, async () => {
+			const message = messageWith(attachments);
+
+			const copy = String(await renderRawMessage(message));
+			const sent = await sentOverSmtp(message);
+
+			assert.ok(comparable(copy) === comparable(await builtWhole(message)));
+			assert.ok(
+				comparable(sent) === comparable(await builtWhole(message, "\r\n")),
+			);
+		});
+	}
 });

@@ -596,21 +596,14 @@ describe("an import onto an account that is already there", () => {
 
 	it("keeps what somebody saves while it runs, unless the file changes it", async (t) => {
 		const source = await givenPasswordAccount();
-		const saved = {
-			imapHost: "imap.example.net",
-			smtpHost: "smtp.example.net",
-			smtpPort: 465,
-			smtpTls: true,
-			smtpUsername: "",
-			passwordHash: "new",
-		};
+		const saved = { smtpEnabled: false, imapStartTls: true };
 		const read = repos.account.listAllByAccountConfig.bind(repos.account);
 		t.mock.method(
 			repos.account,
 			"listAllByAccountConfig",
 			async (accountConfigId: string) => {
 				const accounts = await read(accountConfigId);
-				await repos.account.update(ACCOUNT_ID, saved, ["smtpPasswordHash"]);
+				await repos.account.update(ACCOUNT_ID, saved);
 				return accounts;
 			},
 		);
@@ -627,8 +620,47 @@ describe("an import onto an account that is already there", () => {
 		assert.equal(report.applied, true);
 		const stored = await repos.account.get(ACCOUNT_ID);
 		assert.equal(stored.email, "other@example.com");
-		assert.equal(stored.smtpPasswordHash, undefined);
 		assert.deepEqual({ ...stored, ...saved }, stored);
+	});
+
+	it("stops when the SMTP server changes while it runs, and finishes the next time", async (t) => {
+		const source = await givenPasswordAccount();
+		const file = withServers(source, { imap: { startTls: true } });
+		const before = await repos.account.get(ACCOUNT_ID);
+		const read = repos.account.listAllByAccountConfig.bind(repos.account);
+		t.mock.method(
+			repos.account,
+			"listAllByAccountConfig",
+			async (accountConfigId: string) => {
+				const accounts = await read(accountConfigId);
+				await repos.account.update(ACCOUNT_ID, {
+					smtpHost: "smtp.example.net",
+				});
+				return accounts;
+			},
+			{ times: 1 },
+		);
+
+		const report = await importDocument(file);
+
+		assert.equal(report.applied, false);
+		assert.deepEqual(
+			report.errors.map(({ code }) => code),
+			["import_write_failed"],
+		);
+		assert.match(
+			report.errors[0]?.message ?? "",
+			/changed during the import\..* import the same file again/,
+		);
+		const stored = await repos.account.get(ACCOUNT_ID);
+		assert.deepEqual(stored, {
+			...before,
+			smtpHost: "smtp.example.net",
+			updatedAt: stored.updatedAt,
+		});
+
+		assert.equal((await importDocument(file)).applied, true);
+		assert.equal((await repos.account.get(ACCOUNT_ID)).imapStartTls, true);
 	});
 
 	const signedInWith = (provider: string) =>
