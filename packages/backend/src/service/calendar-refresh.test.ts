@@ -7,7 +7,12 @@ import type {
 	CalendarRefreshEvent,
 } from "@remit/data-ports";
 import { recordingQueue } from "@remit/data-ports/recording-queue";
-import { CalendarSource } from "@remit/domain-enums";
+import {
+	AccountAuthType,
+	AccountService,
+	CalendarSource,
+	ConnectionState,
+} from "@remit/domain-enums";
 import { createJsonLogger } from "@remit/logger";
 import { createCalendarSqliteClient } from "../handlers/calendar-sqlite-fixture.js";
 import {
@@ -74,12 +79,16 @@ const summariesOf = async ({ calendarId }: CalendarCollectionItem) =>
 describe("requestCalendarRefresh", () => {
 	const requested = async (accountConfigId: string) => {
 		const accountFanout = recordingQueue();
+		const sync = recordingQueue();
 		await requestCalendarRefresh(
-			{ ...client, queues: { accountFanout } },
+			{ ...client, queues: { accountFanout, sync: sync.fifo } },
 			accountConfigId,
 			1_000,
 		);
-		return accountFanout.sent.map(({ body }) => body);
+		assert.ok(
+			sync.sent.every(({ groupId, body }) => groupId !== body.accountId),
+		);
+		return [...accountFanout.sent, ...sync.sent].map(({ body }) => body);
 	};
 
 	it("queues one read for a person however many calendars they subscribe to", async () => {
@@ -95,6 +104,57 @@ describe("requestCalendarRefresh", () => {
 		await subscribe("paused", "harbour", false);
 
 		assert.deepEqual(await requested("paused"), []);
+	});
+
+	it("queues one read for each account with a connected calendar that is on", async () => {
+		const accountConfigId = "connected";
+		await client.accountConfig.create({ accountConfigId, userId: "connected" });
+		const connect = async (calendars: Record<string, boolean>) => {
+			const { accountId } = await client.account.create({
+				accountConfigId,
+				username: "reader@example.com",
+				email: "reader@example.com",
+				authType: AccountAuthType.Oauth,
+				syncedServices: [AccountService.Calendar],
+				imapHost: "imap.example.com",
+				imapPort: 993,
+				imapTls: true,
+				imapStartTls: false,
+				isActive: true,
+				connectionState: ConnectionState.Authenticated,
+			});
+			for (const [name, subscriptionEnabled] of Object.entries(calendars)) {
+				await client.calendarStore.commit([
+					{
+						kind: "ConnectCalendar",
+						calendar: {
+							accountConfigId,
+							accountId,
+							remoteCalendarId: `${name}@example.com`,
+							displayName: name,
+							color: "Cal1",
+							timezone: "Europe/Amsterdam",
+							readOnly: false,
+							subscriptionEnabled,
+						},
+					},
+				]);
+			}
+			return accountId;
+		};
+		const accountId = await connect({ team: true, family: true, old: false });
+		await connect({ paused: false });
+
+		const [event, ...more] = await requested(accountConfigId);
+
+		assert.deepEqual(more, []);
+		const { eventId: _, ...read } = event ?? {};
+		assert.deepEqual(read, {
+			type: "SYNC_CALENDAR",
+			accountId,
+			accountConfigId,
+			timestamp: 1_000,
+		});
 	});
 });
 

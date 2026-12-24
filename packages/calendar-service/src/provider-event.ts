@@ -106,7 +106,8 @@ const bySlot = <T>(dates: Map<string, T>): T[] =>
 /** The dates go in one order, so the same event is the same text each time. */
 const putTogether = (event: HeldEvent): string => {
 	if (event.text !== null && !hasDates(event)) return event.text;
-	for (const exdate of bySlot(event.cancelled)) event.master.addProperty(exdate);
+	for (const exdate of bySlot(event.cancelled))
+		event.master.addProperty(exdate);
 	for (const date of bySlot(event.changed)) {
 		event.calendar.addSubcomponent(date);
 	}

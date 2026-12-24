@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import {
 	attendeesOf,
+	CANCELLED_DATE_PARAMETER,
 	expandCalendar,
 	organizerOf,
 	type ParsedCalendar,
@@ -273,6 +274,21 @@ describe("a series", () => {
 				],
 			}),
 		);
+	});
+
+	it("doesn't tell Google how remit marks a cancelled date", () => {
+		const recurrence = [
+			"RRULE:FREQ=DAILY;COUNT=5",
+			"EXDATE;TZID=Europe/Amsterdam:20260311T100000",
+		];
+		const { icalData } = toICalendar(event({ recurrence }), CALENDAR);
+		const marked = icalData.replace(
+			"EXDATE;",
+			`EXDATE;${CANCELLED_DATE_PARAMETER}=TRUE;`,
+		);
+
+		assert.notEqual(marked, icalData);
+		assert.deepEqual(fromICalendar(marked), fromICalendar(icalData));
 	});
 
 	it("keeps its hour when the clock changes, and its last date", async () => {

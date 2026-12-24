@@ -11,6 +11,7 @@ import type {
 } from "@remit/data-ports";
 import type { PushCalendarChangeEvent } from "@remit/data-ports/calendar-events";
 import { base36uuid, deriveAccountConfigId } from "@remit/data-ports/id";
+import { recordingQueue } from "@remit/data-ports/recording-queue";
 import {
 	AccountAuthType,
 	AccountService,
@@ -21,6 +22,7 @@ import type { Context } from "openapi-backend";
 import { testApiConfig } from "../config/test-config.js";
 import type { RemitClient } from "../service/data-client.js";
 import type { HandlerContext } from "../types.js";
+import { CalendarDetailOperations } from "./calendar.js";
 import {
 	CalendarEventDetailOperations,
 	CalendarEventOperations,
@@ -704,6 +706,31 @@ describe("a refused edit in a connected calendar", () => {
 			() => update(object, { summary: "Retro" }, on(DAY_3, "Following")),
 			400,
 			"scope_not_supported",
+		);
+	});
+
+	it("queues a read of the calendar when the person turns it on, and only then", async () => {
+		const sync = recordingQueue();
+		const patch = (requestBody: Record<string, unknown>) =>
+			CalendarDetailOperations.CalendarDetailOperations_updateCalendar(
+				contextOf({
+					params: { calendarId: calendar.calendarId },
+					requestBody,
+				}),
+				{
+					...caller,
+					client: { ...client, queues: { sync: sync.fifo } },
+				},
+			);
+
+		await patch({ subscriptionEnabled: false });
+		await patch({ displayName: "Our team" });
+		assert.equal(sync.sent.length, 0);
+		await patch({ subscriptionEnabled: true });
+
+		assert.deepEqual(
+			sync.sent.map(({ body }) => [body.type, body.accountId, body.calendarId]),
+			[["SYNC_CALENDAR", accountId, calendar.calendarId]],
 		);
 	});
 

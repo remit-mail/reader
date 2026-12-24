@@ -60,7 +60,12 @@ const isStoredAs = (
 	);
 
 const putChange = (
-	{ accountId: _, createdAt: __, updatedAt: ___, ...change }: CalendarChangeItem,
+	{
+		accountId: _,
+		createdAt: __,
+		updatedAt: ___,
+		...change
+	}: CalendarChangeItem,
 	baseIcalData: string,
 ): CalendarWrite => ({
 	kind: "PutChange",
@@ -396,7 +401,8 @@ export const readConnectedCalendar = async (
 		});
 		return "Done";
 	}
-	if (!needsFullRead) throw new Error("The provider ended a read without a cursor");
+	if (!needsFullRead)
+		throw new Error("The provider ended a read without a cursor");
 	await commit();
 	return "NeedsFullRead";
 };
