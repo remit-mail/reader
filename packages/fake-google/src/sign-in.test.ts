@@ -136,6 +136,15 @@ describe("the sign-in", () => {
 		assert.equal((await renewed("GET", EVENTS)).status, 200);
 	});
 
+	it("hands out a token for the calendar without the sign-in page", async () => {
+		const { google } = await signedIn();
+		const api = apiWith(google, await google.accessToken(PERSON));
+		assert.equal((await api("GET", EVENTS)).status, 200);
+		assert.equal((await api("GET", "/users/me/calendarList")).status, 200);
+		await google.endSignIn(PERSON);
+		assert.equal((await api("GET", EVENTS)).status, 401);
+	});
+
 	it("ends a sign-in on request, until the person signs in again", async () => {
 		const { google, api, tokens } = await signedIn();
 		await google.endSignIn(PERSON);
