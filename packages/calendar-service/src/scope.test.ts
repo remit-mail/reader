@@ -692,6 +692,254 @@ describe("splitting a series that repeats a fixed number of times", () => {
 	});
 });
 
+describe("a cut that a rule can't always say", () => {
+	const { Following } = RecurrenceScope;
+	const shown = async (icalData: string) =>
+		expandCalendar(await read(icalData), "").occurrences.map(
+			(occurrence) => occurrence.startAt,
+		);
+	/** What both cuts leave, or why they are refused. */
+	const cuts = async (icalData: string, at: string) => {
+		const cut = await applyScopedDelete(
+			await read(icalData),
+			"",
+			input(Following, at),
+		);
+		const split = await applyScopedUpdate(
+			await read(icalData),
+			"",
+			input(Following, at),
+			{ summary: "Renamed" },
+		);
+		return {
+			deleted:
+				cut.ok && cut.value.kind === "Replace"
+					? await shown(cut.value.icalData)
+					: cut,
+			changed:
+				split.ok && split.value.kind === "Split"
+					? [
+							await shown(split.value.icalData),
+							await shown(split.value.following),
+						]
+					: split.ok || split.error.code,
+		};
+	};
+
+	describe("with two repeat rules", () => {
+		const mondaysAnd = (second: string, ...lines: string[]) =>
+			singleEvent(
+				"DTSTART;TZID=Europe/Amsterdam:20261005T090000",
+				"DTEND;TZID=Europe/Amsterdam:20261005T100000",
+				"RRULE:FREQ=WEEKLY;BYDAY=MO",
+				`RRULE:${second}`,
+				...lines,
+			);
+
+		const thursdayOff = "EXDATE;TZID=Europe/Amsterdam:20261008T090000";
+		for (const [second, lines, at, left] of [
+			["FREQ=WEEKLY;BYDAY=TH", [], 19, ["05", "08", "12", "15"]],
+			["FREQ=WEEKLY;BYDAY=TH", [], 22, ["05", "08", "12", "15", "19"]],
+			[
+				"FREQ=DAILY;COUNT=30",
+				[],
+				12,
+				["05", "06", "07", "08", "09", "10", "11"],
+			],
+			["FREQ=DAILY;COUNT=3", [], 12, ["05", "06", "07"]],
+			["FREQ=MONTHLY;BYMONTHDAY=20", [], 26, ["05", "12", "19", "20"]],
+			[
+				"FREQ=WEEKLY;BYDAY=TH;UNTIL=20261231T080000Z",
+				[thursdayOff],
+				22,
+				["05", "12", "15", "19"],
+			],
+		] as const) {
+			it(`keeps October ${left.join(", ")} when ${second} is cut on the ${at}th`, async () => {
+				const hour = at < 25 ? "07" : "08";
+				const { deleted, changed } = await cuts(
+					mondaysAnd(second, ...lines),
+					`2026-10-${at}T${hour}:00:00Z`,
+				);
+
+				assert.deepEqual(
+					deleted,
+					left.map((day) => `2026-10-${day}T07:00:00Z`),
+				);
+				assert.equal(changed, "UnsplittableSeries");
+			});
+		}
+
+		const thursdays = mondaysAnd(
+			"FREQ=WEEKLY;BYDAY=TH;UNTIL=20261022T070000Z",
+			thursdayOff,
+		);
+		const edit = async (patch: Parameters<typeof applyScopedUpdate>[3]) =>
+			applyScopedUpdate(
+				await read(thursdays),
+				"",
+				input(RecurrenceScope.All, "2026-10-15T07:00:00Z"),
+				patch,
+			);
+		const at = (start: string, end: string, timeZone = "Europe/Amsterdam") => ({
+			start: `2026-10-${start}:00+02:00`,
+			end: `2026-10-${end}:00+02:00`,
+			timeZone,
+		});
+
+		for (const [move, patch] of Object.entries({
+			"another day": at("16T09:00", "16T10:00"),
+			"another hour": at("15T10:00", "15T11:00"),
+			"the same hour in another time zone": {
+				start: "2026-10-15T09:00:00+01:00",
+				end: "2026-10-15T10:00:00+01:00",
+				timeZone: "Europe/London",
+			},
+			"whole days": { allDay: true, start: "2026-10-15", end: "2026-10-16" },
+		})) {
+			it(`refuses to move the whole series to ${move}`, async () => {
+				const write = await edit(patch);
+
+				assert.ok(!write.ok);
+				assert.equal(write.error.code, "UnmovableRecurrenceRule");
+			});
+		}
+
+		it("still takes an edit of the whole series that moves nothing", async () => {
+			const write = await edit({
+				summary: "Renamed",
+				...at("15T09:00", "15T11:00"),
+			});
+
+			assert.deepEqual(await shown(replaced(write)), await shown(thursdays));
+		});
+
+		it("takes a new title from the first date on, as that is the whole series", async () => {
+			const write = await applyScopedUpdate(
+				await read(thursdays),
+				"",
+				input(Following, "2026-10-05T07:00:00Z"),
+				{ summary: "Renamed" },
+			);
+
+			assert.deepEqual(await shown(replaced(write)), await shown(thursdays));
+		});
+
+		it("still moves the whole series with a new repeat", async () => {
+			const write = await edit({
+				...at("15T10:00", "15T11:00"),
+				recurrenceRule: "FREQ=DAILY;COUNT=2",
+			});
+
+			assert.deepEqual(await shown(replaced(write)), [
+				"2026-10-05T08:00:00Z",
+				"2026-10-06T08:00:00Z",
+			]);
+		});
+	});
+
+	describe("with a rule that repeats within the hour the clock skips", () => {
+		const from = (start: string, rule: string) => {
+			const [zone, time] = start.split(" ");
+			return singleEvent(
+				`DTSTART;TZID=${zone}:${time}`,
+				"DURATION:PT10M",
+				`RRULE:${rule}`,
+			);
+		};
+
+		for (const [start, cutAt] of [
+			["Europe/Amsterdam 20260328T233000", "2026-03-29T01:30:00Z"],
+			["Europe/Amsterdam 20260328T233000", "2026-03-29T02:30:00Z"],
+			["Europe/Amsterdam 20260328T230000", "2026-03-29T01:00:00Z"],
+			["America/New_York 20260307T230000", "2026-03-08T07:00:00Z"],
+		] as const) {
+			for (const rule of ["FREQ=HOURLY", "FREQ=HOURLY;COUNT=12"]) {
+				it(`keeps every date of ${rule} from ${start}, cut at ${cutAt}`, async () => {
+					const icalData = from(start, rule);
+					const dates = await shown(icalData);
+					const { deleted, changed } = await cuts(icalData, cutAt);
+
+					const before = dates.filter((date) => date < cutAt);
+					assert.deepEqual(deleted, before);
+					assert.ok(Array.isArray(changed), `refused: ${changed}`);
+					assert.deepEqual(changed[0], before);
+					// A series without an end shows more of the rest than it showed whole.
+					const after = dates.filter((date) => date >= cutAt);
+					assert.deepEqual(changed[1]?.slice(0, after.length), after);
+				});
+			}
+		}
+
+		it("refuses to cut where the dates run out of order", async () => {
+			const { deleted, changed } = await cuts(
+				from("Europe/Amsterdam 20260328T233000", "FREQ=MINUTELY;INTERVAL=20"),
+				"2026-03-29T01:30:00Z",
+			);
+
+			assert.ok(!Array.isArray(deleted) && !deleted.ok);
+			assert.equal(deleted.error.code, "UnsplittableSeries");
+			assert.equal(changed, "UnsplittableSeries");
+		});
+	});
+
+	it("still cuts a yearly event that brings its own time zone", async () => {
+		const birthday = ical(
+			"BEGIN:VCALENDAR",
+			"VERSION:2.0",
+			...AMSTERDAM_VTIMEZONE,
+			"BEGIN:VEVENT",
+			"UID:birthday@example.com",
+			"DTSTART;TZID=Europe/Amsterdam:20240105T090000",
+			"DTEND;TZID=Europe/Amsterdam:20240105T100000",
+			"RRULE:FREQ=YEARLY",
+			"END:VEVENT",
+			"END:VCALENDAR",
+		);
+		const { deleted, changed } = await cuts(birthday, "2026-01-05T08:00:00Z");
+
+		assert.deepEqual(deleted, ["2024-01-05T08:00:00Z", "2025-01-05T08:00:00Z"]);
+		assert.ok(Array.isArray(changed));
+	});
+
+	it("still cuts a series that took over half of its budget to walk", async () => {
+		const cut = await applyScopedDelete(
+			await read(
+				singleEvent(
+					"DTSTART:20200101T000000Z",
+					"DURATION:PT10M",
+					"RRULE:FREQ=HOURLY;BYDAY=MO,TU,WE,TH,FR,SA,SU",
+				),
+			),
+			"",
+			input(Following, "2025-06-23T00:00:00Z"),
+		);
+
+		assert.ok(cut.ok, JSON.stringify(cut));
+	});
+
+	it("refuses to split off dates that an earlier change moved", async () => {
+		const { deleted, changed } = await cuts(
+			withOverride(
+				[
+					"DTSTART;TZID=Europe/Amsterdam:20260105T090000",
+					"DTEND;TZID=Europe/Amsterdam:20260105T100000",
+					"RRULE:FREQ=WEEKLY;COUNT=4",
+				],
+				[
+					"RECURRENCE-ID;RANGE=THISANDFUTURE;TZID=Europe/Amsterdam:20260112T090000",
+					"DTSTART;TZID=Europe/Amsterdam:20260112T140000",
+					"DTEND;TZID=Europe/Amsterdam:20260112T150000",
+				],
+			),
+			"2026-01-19T08:00:00Z",
+		);
+
+		assert.deepEqual(deleted, ["2026-01-05T08:00:00Z", "2026-01-12T13:00:00Z"]);
+		assert.equal(changed, "UnsplittableSeries");
+	});
+});
+
 describe("a series with dates that somebody added", () => {
 	const daily = (rule: string, ...lines: string[]) =>
 		singleEvent(
