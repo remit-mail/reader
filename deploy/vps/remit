@@ -4243,6 +4243,11 @@ COMMAND_LINE_RELEASE="${REMIT_RELEASE:-https://github.com/remit-mail/reader/rele
 SIGN_IN_HOME="${XDG_CONFIG_HOME:-${HOME:-}/.config}"
 [ "$PROG" = "remit" ] || SIGN_IN_HOME="$SIGN_IN_HOME/$PROG"
 
+# Whether the help above lists it.
+is_own_command() {
+	usage | awk -v own="$1" '/^  [a-z]/ && $1 == own { found = 1 } END { exit !found }'
+}
+
 signed_in() {
 	[ -n "${REMIT_TOKEN:-}" ] || [ -e "$SIGN_IN_HOME/remit/config.json" ]
 }
@@ -4256,8 +4261,9 @@ sign_in_steps() {
 	printf "Sign in once with '%s login %s'." "$PROG" "$(get_var PUBLIC_ORIGIN)"
 }
 
+# Mail needs nothing of this server, so it also works for a person who can't
+# read its settings. The program then can't give the exact steps.
 command_line() {
-	require_deployment
 	[ -z "${REMIT_API_URL:-}" ] ||
 		die "REMIT_API_URL doesn't work any more, so nothing was done. Unset it, and sign in to that server with '$PROG login <address>'."
 	if [ ! -x "$COMMAND_LINE" ]; then
@@ -4266,28 +4272,25 @@ command_line() {
 			die "$1: nothing was done, because the program for mail isn't on this computer yet and can't be downloaded from $COMMAND_LINE_RELEASE. The commands that manage the server work without it."
 		fi
 	fi
-	# In this mode the certificate comes from Caddy's own CA, which this machine
-	# doesn't trust by itself. An upgrade only talks to the release.
-	_root="${COMMAND_LINE%/*}/$PROG-root.crt"
-	if [ "$1" != "upgrade" ] && [ "$(get_var TLS_MODE)" = "internal" ] &&
-		compose exec -T caddy cat /data/caddy/pki/authorities/local/root.crt \
-			</dev/null >"$_root.$$" 2>/dev/null; then
-		mv "$_root.$$" "$_root"
-		export SSL_CERT_FILE="$_root" SSL_CERT_DIR=/etc/ssl/certs
+	if [ -r "$REMIT_DIR/.env" ]; then
+		REMIT_SIGN_IN_STEPS=$(sign_in_steps)
+		export REMIT_SIGN_IN_STEPS
+		# In this mode the certificate comes from Caddy's own CA, which this
+		# machine doesn't trust by itself. An upgrade only talks to the release.
+		_root="${COMMAND_LINE%/*}/$PROG-root.crt"
+		if [ "$1" != "upgrade" ] && [ "$(get_var TLS_MODE)" = "internal" ] &&
+			compose exec -T caddy cat /data/caddy/pki/authorities/local/root.crt \
+				</dev/null >"$_root.$$" 2>/dev/null; then
+			mv "$_root.$$" "$_root"
+			export SSL_CERT_FILE="$_root" SSL_CERT_DIR=/etc/ssl/certs
+		fi
+		rm -f "$_root.$$"
 	fi
-	rm -f "$_root.$$"
 	if [ "$PROG" != "remit" ]; then
 		export XDG_CONFIG_HOME="$SIGN_IN_HOME"
 		export XDG_STATE_HOME="${XDG_STATE_HOME:-$HOME/.local/state}/$PROG"
 	fi
-	_clc=0
-	"$COMMAND_LINE" "$@" || _clc=$?
-	if [ "$_clc" = "1" ] && [ "$1" != "login" ] && ! signed_in; then
-		printf "Nothing was done. %s\n" "$(sign_in_steps)" >&2
-		printf "REMIT_EMAIL and REMIT_PASSWORD don't sign in any more. A script can also use REMIT_TOKEN and REMIT_SERVER, see '%s login --print'.\n" "$PROG" >&2
-		printf "'%s config save <file>' saves your settings without a sign-in.\n" "$PROG" >&2
-	fi
-	exit "$_clc"
+	exec "$COMMAND_LINE" "$@"
 }
 
 main() {
@@ -4322,7 +4325,10 @@ main() {
 		probe_host "$1"
 		;;
 	help | --help | -h)
-		[ $# -eq 0 ] || [ "$_cmd" != "help" ] || command_line help "$@"
+		if [ "$_cmd" = "help" ] && [ $# -gt 0 ]; then
+			is_own_command "$1" || command_line help "$@"
+			shift $#
+		fi
 		[ $# -eq 0 ] || die "$_cmd: unknown argument '$1' — $_cmd takes no arguments"
 		usage
 		[ ! -x "$COMMAND_LINE" ] || { echo && "$COMMAND_LINE" --help; }

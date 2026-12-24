@@ -430,8 +430,15 @@ impl Session {
 }
 
 fn not_signed_in() -> Failure {
-    let text = "You aren't signed in. Sign in with: remit login <address of your remit server>";
-    text.to_owned().into()
+    // On the machine of a server, `remit` knows its address and whether the connector is on.
+    let steps = environment("REMIT_SIGN_IN_STEPS")
+        .unwrap_or_else(|| "Sign in with: remit login <address of your remit server>".to_owned());
+    let mut text = format!("You aren't signed in. {steps}");
+    if environment("REMIT_PASSWORD").is_some() {
+        text += "\nREMIT_EMAIL and REMIT_PASSWORD don't sign in any more. \
+                 A script uses REMIT_TOKEN and REMIT_SERVER: remit login --print";
+    }
+    text.into()
 }
 
 fn login(arguments: &ArgMatches) -> Result<(), Failure> {

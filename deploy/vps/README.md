@@ -127,9 +127,7 @@ Sign in once with `remit login <address>`. A script uses `REMIT_TOKEN`, which
 `remit login <address> --print` gives, together with `REMIT_SERVER`.
 `REMIT_EMAIL` and `REMIT_PASSWORD` no longer sign in, and `--target`, `--api-url`
 and `REMIT_API_URL` are gone: `remit login` takes the address of any server.
-After an update from a release that had them, whoever uses these commands on the
-server turns the connector on if it is off and signs in, once. The commands that
-manage the server need no sign-in.
+The commands that manage the server need no sign-in.
 
 For a scheduled copy of the settings use `remit config save <file>`. It needs no
 sign-in and keeps the previous file when it fails. `remit config export > <file>`

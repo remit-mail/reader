@@ -76,9 +76,10 @@ mkdir -p "$(dirname "$1")"
 cat >"$1" <<'PROGRAM'
 #!/bin/sh
 echo "program $*"
+echo "steps \${REMIT_SIGN_IN_STEPS:-}"
 echo "settings \${XDG_CONFIG_HOME:-} certificate \${SSL_CERT_FILE:-}"
 [ "$*" != "config import" ] || cat
-exit "\${PROGRAM_CODE:-7}"
+exit 7
 PROGRAM
 chmod +x "$1"
 `,
@@ -402,6 +403,7 @@ const CASES = {
 		takes: [
 			{ args: [], proof: /^Usage: remit <command>/m },
 			{ args: ["inbox"], proof: /^program help inbox$/m },
+			{ args: ["restart"], proof: /^Usage: remit <command>/m },
 		],
 		refuses: [],
 	},
@@ -493,20 +495,12 @@ describe("what remit hands to the command line", () => {
 		assert.match(stdout, /certificate $/m);
 	});
 
-	// A nightly `config export` with a password has to be noticed.
-	it("ends with an error and the exact steps where nobody signed in", () => {
-		const env = {
-			REMIT_EMAIL: "me@example.com",
-			REMIT_PASSWORD: "secret",
-			PROGRAM_CODE: "1",
-		};
-		const off = run(["config", "export"], [], env);
-		assert.equal(off.status, 1);
-		assert.match(off.stderr, /'remit mcp enable'/);
-		assert.match(off.stderr, new RegExp(`'remit login ${ORIGIN}'`));
-		assert.match(off.stderr, /'remit config save <file>'/);
-		const on = run(["config", "export"], ["COMPOSE_PROFILES=mcp"], env);
-		assert.doesNotMatch(on.stderr, /mcp enable/);
+	it("comes with the exact steps for a person who isn't signed in", () => {
+		const off = run(["accounts"]).stdout;
+		assert.match(off, /^steps .*'remit mcp enable'/m);
+		assert.match(off, new RegExp(`'remit login ${ORIGIN}'`));
+		const on = run(["accounts"], ["COMPOSE_PROFILES=mcp"]).stdout;
+		assert.match(on, /^steps Sign in once/m);
 	});
 
 	it("says what is missing when it can't be downloaded", () => {
