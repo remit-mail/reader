@@ -107,7 +107,7 @@ remit config import --document remit.json
 remit config import --document remit.json --mode apply
 ```
 
-If there are settings already, add `--on-existing merge`. Then the file wins where both have something, and nothing is removed. Your accounts ask for their password again afterwards.
+If there are settings already, add `--on-existing merge`. Then the file wins where both have something, and nothing is removed. An account that wasn't there yet asks for its password afterwards.
 
 ## In a script
 
