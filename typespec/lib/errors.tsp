@@ -185,9 +185,11 @@ model MessagePlacementConflict {
 }
 
 @doc("""
-  The same flat 409 body, with the two codes this endpoint can answer with. No draft was made.
+  The same flat 409 body, with the three codes this endpoint can answer with. No draft was made, except for `attachment_not_copied`.
   
   `code: "message_text_pending"` — the text of the message is not stored yet, so it cannot be quoted. `details` carries `messageId`, and the same request succeeds once the text has been fetched.
+  
+  `code: "attachment_not_copied"` — the storage stopped answering while a file of a forward was copied. The draft that was started has no original in it, so it is not the forward; the same request makes a new one. `details` carries `filename`.
   
   `code: "message_placement_unsettled"` — as `MessagePlacementConflict`, with `details` carrying `accountId`, `messageId` and `reason`.
   """)
@@ -219,3 +221,10 @@ model EmptyTrashConflict is FolderRoleConflict;
   `code: "message_placement_unsettled"` — as `MessagePlacementConflict`, with `details` carrying `accountId`, `messageId` and `reason`.
   """)
 model MessageTextConflict is MessagePlacementConflict;
+
+@doc("""
+  The same flat 409 body, with the codes of `MessageTextConflict` and one more.
+  
+  `code: "attachment_not_copied"` — the storage stopped answering while the file was copied. The draft is as it was, and the same request can succeed. `details` carries `filename`.
+  """)
+model CopyOutboxAttachmentConflict is MessagePlacementConflict;

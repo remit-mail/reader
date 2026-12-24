@@ -291,6 +291,7 @@ export {
 	type BodyReadMissInput,
 	type BodySyncCue,
 	type MaterializeLogger,
+	openStoredPart,
 	type PartFilter,
 	readStoredParts,
 	resolveBodyReadMiss,
@@ -478,5 +479,4 @@ export type {
 export {
 	ExpungeRefusedError,
 	MailConnectionError,
-	MailCutOffError,
 } from "./types.js";

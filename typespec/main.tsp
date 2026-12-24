@@ -2019,7 +2019,7 @@ namespace RemitApi {
     ):
       | OutboxAttachmentResponse
       | OutboxAttachmentRejected
-      | MessageTextConflict
+      | CopyOutboxAttachmentConflict
       | NotFoundError
       | UnprocessableEntityError
       | ForbiddenError

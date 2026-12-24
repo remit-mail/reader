@@ -254,7 +254,7 @@ export const createFilesystemStorageService = (
 				outboxMessageId,
 				outboxAttachmentId,
 			),
-			content,
+			content: Buffer.isBuffer(content) ? content : content.stream,
 			compress: false,
 		});
 	};
@@ -384,6 +384,17 @@ export const createFilesystemStorageService = (
 			if (isStorageNotFoundError(error)) return null;
 			throw error;
 		});
+
+	// Not `streamObject`: a file that is a gzip itself goes out as it is.
+	const retrieveOutboxAttachmentStream: StorageService["retrieveOutboxAttachmentStream"] =
+		(...ids) =>
+			open(join(basePath, buildOutboxAttachmentKey(...ids))).then(
+				(file) => file.createReadStream(),
+				(error: unknown) => {
+					if (isStorageNotFoundError(error)) return null;
+					throw error;
+				},
+			);
 
 	// This backend has no presigned anything, so the URL addresses the
 	// deployment's own upload route. Its authority is the same HMAC the read side
@@ -541,6 +552,7 @@ export const createFilesystemStorageService = (
 		deleteOutboxAttachment,
 		statOutboxAttachment,
 		retrieveOutboxAttachment,
+		retrieveOutboxAttachmentStream,
 		createOutboxAttachmentUploadUrl,
 		storeDeduplicated,
 		storeParsedBody,

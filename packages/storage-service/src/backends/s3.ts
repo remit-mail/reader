@@ -1,6 +1,5 @@
-import { PassThrough, pipeline, type Readable } from "node:stream";
-import { promisify } from "node:util";
-import { createGunzip, createGzip, gunzipSync, gzip } from "node:zlib";
+import { pipeline, Readable } from "node:stream";
+import { createGunzip, createGzip, gunzipSync } from "node:zlib";
 import {
 	DeleteObjectCommand,
 	DeleteObjectsCommand,
@@ -37,15 +36,12 @@ import {
 } from "../storage.js";
 import { parseStorageUri } from "../uri.js";
 
-const gzipAsync = promisify(gzip);
-
 const STORAGE_DELETE_BATCH_SIZE = 1000;
 
 interface StoreParams {
 	key: string;
 	content: StoredContent;
 	contentType?: string;
-	compress?: boolean;
 }
 
 export const createS3StorageService = (
@@ -69,65 +65,46 @@ export const createS3StorageService = (
 		});
 	};
 
-	const storeStream = async (
-		content: Readable,
-		{ key, contentType, compress = true }: Omit<StoreParams, "content">,
-	): Promise<StorageReference> => {
+	const referenceOf = (
+		key: string,
+		sizeBytes: number,
+		checksumSha256: string,
+		contentEncoding: StorageReference["contentEncoding"],
+	): StorageReference => ({
+		uri: `s3://${bucketName}/${key}`,
+		storageType: StorageType.S3,
+		storageLocation: bucketName,
+		storageKey: key,
+		sizeBytes,
+		checksumSha256,
+		contentEncoding,
+	});
+
+	const storeInternal = async ({
+		key,
+		content,
+		contentType,
+	}: StoreParams): Promise<StorageReference> => {
 		const meter = new ContentMeter();
 		const stored = new ContentMeter();
 		await uploadStream({
 			Key: key,
 			Body: pipeline(
-				content,
+				Buffer.isBuffer(content) ? Readable.from([content]) : content,
 				meter,
-				compress ? createGzip() : new PassThrough(),
+				createGzip(),
 				stored,
 				() => {},
 			),
 			ContentType: contentType,
-			ContentEncoding: compress ? "gzip" : undefined,
+			ContentEncoding: "gzip",
 		});
-		return {
-			uri: `s3://${bucketName}/${key}`,
-			storageType: StorageType.S3,
-			storageLocation: bucketName,
-			storageKey: key,
-			sizeBytes: stored.bytes,
-			checksumSha256: meter.checksumSha256(),
-			contentEncoding: compress ? ContentEncoding.Gzip : ContentEncoding.None,
-		};
-	};
-
-	const storeInternal = async (
-		params: StoreParams,
-	): Promise<StorageReference> => {
-		const { key, content, contentType, compress = true } = params;
-		if (!Buffer.isBuffer(content)) return storeStream(content, params);
-		const contentChecksumSha256 = computeChecksum(content);
-		const contentEncoding = compress
-			? ContentEncoding.Gzip
-			: ContentEncoding.None;
-		const body = compress ? await gzipAsync(content) : content;
-
-		await client.send(
-			new PutObjectCommand({
-				Bucket: bucketName,
-				Key: key,
-				Body: body,
-				ContentType: contentType,
-				ContentEncoding: compress ? "gzip" : undefined,
-			}),
+		return referenceOf(
+			key,
+			stored.bytes,
+			meter.checksumSha256(),
+			ContentEncoding.Gzip,
 		);
-
-		return {
-			uri: `s3://${bucketName}/${key}`,
-			storageType: StorageType.S3,
-			storageLocation: bucketName,
-			storageKey: key,
-			sizeBytes: body.length,
-			checksumSha256: contentChecksumSha256,
-			contentEncoding,
-		};
 	};
 
 	const storeMessageBody: StorageService["storeMessageBody"] = (params) => {
@@ -207,31 +184,49 @@ export const createS3StorageService = (
 			return content ? { state: "Stored", content } : { state: "TooLarge" };
 		};
 
-	const storeOutboxAttachment: StorageService["storeOutboxAttachment"] = (
+	// One request, because the size is known: the bytes leave as they come, and
+	// no part of the file waits in memory.
+	const storeOutboxAttachment: StorageService["storeOutboxAttachment"] = async (
 		params,
 	) => {
-		const {
-			accountConfigId,
-			accountId,
-			outboxMessageId,
-			outboxAttachmentId,
-			content,
-		} = params;
+		const { content } = params;
+		const isWhole = Buffer.isBuffer(content);
+		const sizeBytes = isWhole ? content.byteLength : content.sizeBytes;
+		const key = buildOutboxAttachmentKey(
+			params.accountConfigId,
+			params.accountId,
+			params.outboxMessageId,
+			params.outboxAttachmentId,
+		);
+		const meter = new ContentMeter();
+		const broken = new AbortController();
 		// `application/octet-stream` rather than the uploader's declared type:
 		// the object is only ever read back to build a MIME part, and a stored
 		// `text/html` would be a type any future signed-URL read path could be
 		// tricked into serving from the content origin.
-		return storeInternal({
-			key: buildOutboxAttachmentKey(
-				accountConfigId,
-				accountId,
-				outboxMessageId,
-				outboxAttachmentId,
-			),
-			content,
-			contentType: "application/octet-stream",
-			compress: false,
+		const put = new PutObjectCommand({
+			Bucket: bucketName,
+			Key: key,
+			Body: isWhole
+				? content
+				: pipeline(content.stream, meter, (error) => {
+						// The client doesn't notice a body that fails, and would wait for it.
+						if (error) broken.abort(error);
+					}),
+			ContentLength: sizeBytes,
+			ContentType: "application/octet-stream",
 		});
+		await client
+			.send(put, { abortSignal: broken.signal })
+			.catch((error: unknown) => {
+				throw broken.signal.reason ?? error;
+			});
+		return referenceOf(
+			key,
+			sizeBytes,
+			isWhole ? computeChecksum(content) : meter.checksumSha256(),
+			ContentEncoding.None,
+		);
 	};
 
 	const listOutboxAttachments: StorageService["listOutboxAttachments"] = async (
@@ -577,6 +572,9 @@ export const createS3StorageService = (
 		(accountConfigId, accountId, messageId) =>
 			streamObject(buildMessageBodyKey(accountConfigId, accountId, messageId));
 
+	const retrieveOutboxAttachmentStream: StorageService["retrieveOutboxAttachmentStream"] =
+		(...ids) => streamObject(buildOutboxAttachmentKey(...ids));
+
 	const retrieveBodyPartStream: StorageService["retrieveBodyPartStream"] = (
 		accountConfigId,
 		accountId,
@@ -664,6 +662,7 @@ export const createS3StorageService = (
 		deleteOutboxAttachment,
 		statOutboxAttachment,
 		retrieveOutboxAttachment,
+		retrieveOutboxAttachmentStream,
 		createOutboxAttachmentUploadUrl,
 		storeDeduplicated,
 		storeParsedBody,

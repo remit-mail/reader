@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
-import { afterEach, describe, it } from "node:test";
+import { Readable } from "node:stream";
+import { afterEach, describe, it, type TestContext } from "node:test";
 import type { OutboxMessageItem } from "@remit/data-ports";
 import { ForbiddenError } from "@remit/data-ports/errors";
 import {
@@ -16,6 +17,7 @@ import {
 	OutboxAttachmentService,
 } from "./outbox-attachment.js";
 import { openStore, type Store } from "./test-helpers/test-store.js";
+import { STORAGE_SILENCE_LIMIT_MS } from "./while-bytes-move.js";
 
 const ACCOUNT_CONFIG_ID = "cfg-679";
 const ACCOUNT_ID = "acc-679";
@@ -404,7 +406,7 @@ describe("copying a file of a mail to a draft", () => {
 	const file = Buffer.from("%PDF the plan");
 	const copy = (
 		service: OutboxAttachmentService,
-		read: (maxBytes: number) => Promise<Buffer | undefined> = async () => file,
+		open: () => Promise<Readable> = async () => Readable.from([file]),
 	) =>
 		service.copy({
 			accountConfigId: ACCOUNT_CONFIG_ID,
@@ -413,22 +415,18 @@ describe("copying a file of a mail to a draft", () => {
 			partPath: "2",
 			filename: "plan.pdf",
 			contentType: "application/pdf",
-			read,
+			open,
 		});
 
-	it("finishes a copy that stopped before its bytes were stored", async () => {
-		const clock = { seconds: 1_000_000 };
-		const { service, storage } = await build(
-			OutboxMessageStatus.draft,
-			() => clock.seconds,
-		);
+	it("leaves nothing on the draft when it fails, and the next try works", async () => {
+		const { service, storage } = await build();
 		const { storeOutboxAttachment } = storage;
 		storage.storeOutboxAttachment = async () => {
 			throw new Error("storage is gone");
 		};
 		await assert.rejects(() => copy(service), /storage is gone/);
+		assert.deepEqual(await rows(), []);
 		storage.storeOutboxAttachment = storeOutboxAttachment;
-		clock.seconds += UPLOAD_URL_TTL_SECONDS + 1;
 
 		assert.equal((await copy(service)).outcome, "Completed");
 		assert.deepEqual(
@@ -454,8 +452,8 @@ describe("copying a file of a mail to a draft", () => {
 	it("refuses a file over the limit without holding room for it", async () => {
 		const { service } = await build();
 
-		const result = await copy(service, async (maxBytes) =>
-			maxBytes === OUTBOX_ATTACHMENT_MAX_TOTAL_BYTES ? undefined : file,
+		const result = await copy(service, async () =>
+			Readable.from([Buffer.alloc(OUTBOX_ATTACHMENT_MAX_TOTAL_BYTES), file]),
 		);
 
 		assert.equal(
@@ -463,6 +461,99 @@ describe("copying a file of a mail to a draft", () => {
 			OutboxAttachmentRejectionReason.FileTooLarge,
 		);
 		assert.deepEqual(await rows(), []);
+	});
+
+	const LIMIT = STORAGE_SILENCE_LIMIT_MS;
+	/** The first bytes of the file, and then nothing for as long as storage may be silent. */
+	const silentFile = (t: TestContext) => {
+		const first = file.subarray(0, 4);
+		return new Readable({
+			read() {
+				if (this.readableDidRead) t.mock.timers.tick(LIMIT);
+				else this.push(first);
+			},
+		});
+	};
+	const notCopied = {
+		name: "AttachmentNotCopiedError",
+		statusCode: 409,
+		message: /"plan\.pdf" could not be copied/,
+	};
+
+	it("stops when a read or a write is silent, and goes on with the next copy", async (t) => {
+		t.mock.timers.enable({ apis: ["setTimeout"] });
+		const { service, storage } = await build();
+		const { storeOutboxAttachment } = storage;
+		let opened = 0;
+
+		const silentForItsSize = copy(service, async () => silentFile(t));
+		const silentForItsBytes = copy(service, async () => {
+			opened += 1;
+			return opened === 1 ? Readable.from([file]) : silentFile(t);
+		});
+		await assert.rejects(silentForItsSize, notCopied);
+		await assert.rejects(silentForItsBytes, notCopied);
+		storage.storeOutboxAttachment = () => {
+			t.mock.timers.tick(LIMIT);
+			return new Promise(() => {});
+		};
+		await assert.rejects(copy(service), notCopied);
+		assert.deepEqual(await rows(), []);
+		assert.deepEqual(
+			await storage.listOutboxAttachments(
+				ACCOUNT_CONFIG_ID,
+				ACCOUNT_ID,
+				draftId,
+			),
+			[],
+		);
+
+		storage.storeOutboxAttachment = storeOutboxAttachment;
+		assert.equal((await copy(service)).outcome, "Completed");
+	});
+
+	it("finishes a slow file, however long all of it takes", async (t) => {
+		t.mock.timers.enable({ apis: ["setTimeout"] });
+		const { service } = await build();
+		const slowly = async function* () {
+			for (const byte of file) {
+				t.mock.timers.tick(LIMIT - 1);
+				yield Buffer.from([byte]);
+			}
+		};
+
+		const copied = await copy(service, async () => Readable.from(slowly()));
+
+		assert.equal(copied.outcome, "Completed");
+	});
+
+	it("leaves a draft with its files when a new From cannot copy them", async (t) => {
+		t.mock.timers.enable({ apis: ["setTimeout"] });
+		const { service, storage } = await build();
+		await copy(service);
+		const before = await rows();
+		storage.retrieveOutboxAttachmentStream = async () => silentFile(t);
+
+		await assert.rejects(
+			service.copyFor(
+				await store.outboxMessage.get(ACCOUNT_CONFIG_ID, draftId),
+				{
+					accountId: "acc-new",
+					outboxMessageId: "moved",
+				},
+			),
+			notCopied,
+		);
+
+		assert.deepEqual(await rows(), before);
+		assert.deepEqual(
+			await storage.listOutboxAttachments(
+				ACCOUNT_CONFIG_ID,
+				"acc-new",
+				"moved",
+			),
+			[],
+		);
 	});
 });
 
@@ -484,7 +575,7 @@ describe("copying files at the same moment", () => {
 		service: OutboxAttachmentService,
 		{ accountConfigId, outboxMessageId }: OutboxMessageItem,
 		partPath: string,
-		read: () => Promise<Buffer> = async () => content,
+		open: () => Promise<Readable> = async () => Readable.from([content]),
 	) =>
 		service.copy({
 			accountConfigId,
@@ -493,7 +584,7 @@ describe("copying files at the same moment", () => {
 			partPath,
 			filename: `${partPath}.pdf`,
 			contentType: "application/pdf",
-			read,
+			open,
 		});
 
 	it("copies one file at a time for one person, whichever way the copy starts", async () => {
@@ -511,27 +602,21 @@ describe("copying files at the same moment", () => {
 
 		let running = 0;
 		let most = 0;
-		const started = async <T>(value: T): Promise<T> => {
+		const { storeOutboxAttachment } = storage;
+		storage.storeOutboxAttachment = async (params) => {
 			running += 1;
 			most = Math.max(most, running);
 			await new Promise(setImmediate);
-			return value;
-		};
-		const { retrieveOutboxAttachment, storeOutboxAttachment } = storage;
-		storage.retrieveOutboxAttachment = async (...args) =>
-			started(await retrieveOutboxAttachment(...args));
-		storage.storeOutboxAttachment = async (params) => {
 			const stored = await storeOutboxAttachment(params);
 			running -= 1;
 			return stored;
 		};
-		const read = () => started(content);
 
 		const [first, second, again, , moved] = await Promise.all([
-			copyTo(service, forward, "2", read),
-			copyTo(secondService, forward, "3", read),
-			copyTo(secondService, forward, "2", read),
-			copyTo(service, another, "2", read),
+			copyTo(service, forward, "2"),
+			copyTo(secondService, forward, "3"),
+			copyTo(secondService, forward, "2"),
+			copyTo(service, another, "2"),
 			service.copyFor(moving, {
 				accountId: "acc-new",
 				outboxMessageId: "moved",
@@ -571,11 +656,14 @@ describe("copying files at the same moment", () => {
 	it("lets another person's file through while one is copied", async () => {
 		const { service } = await build();
 		const [mine, theirs] = [await newDraft(), await newDraft(OTHER_CONFIG_ID)];
-		const { promise: held, resolve: release } = Promise.withResolvers<Buffer>();
-		const waiting = copyTo(service, mine, "2", () => held);
+		const { promise: held, resolve: release } = Promise.withResolvers<void>();
+		const waiting = copyTo(service, mine, "2", async () => {
+			await held;
+			return Readable.from([content]);
+		});
 
 		const passed = await copyTo(service, theirs, "2");
-		release(content);
+		release();
 
 		assert.equal(passed.outcome, "Completed");
 		assert.equal((await waiting).outcome, "Completed");

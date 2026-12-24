@@ -171,6 +171,24 @@ export class MessageTextPendingError extends ConflictError {
 }
 
 /**
+ * Storage stopped answering while a file was copied to a draft. Its own code,
+ * because the draft is as it was and the same request can succeed.
+ */
+export class AttachmentNotCopiedError extends ConflictError {
+	override name = "AttachmentNotCopiedError";
+
+	constructor(filename: string) {
+		super(
+			`"${filename}" could not be copied, because the storage stopped answering. Try again.`,
+		);
+		this.publicApiError = {
+			code: "attachment_not_copied",
+			details: { filename },
+		};
+	}
+}
+
+/**
  * The row named a message the mail server no longer holds at that UID —
  * another client expunged it or moved it away. Distinct from a plain
  * not-found so the client can say where the message went rather than
