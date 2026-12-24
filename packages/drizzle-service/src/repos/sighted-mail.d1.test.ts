@@ -4,20 +4,26 @@ import { AddressRole, ReferenceType } from "@remit/domain-enums";
 import { composeSqliteRepositories } from "../sqlite-repositories.js";
 import { openD1TestStore } from "../test-d1.js";
 import { messageObjectsInMemory } from "./message-objects.js";
+import { folderAt } from "./test-helpers.js";
 
 const { store, close } = await openD1TestStore("mail");
 after(close);
-const { message: messages, envelope: envelopes } = composeSqliteRepositories(
+const {
+	message: messages,
+	envelope: envelopes,
+	mailbox: mailboxes,
+} = composeSqliteRepositories(
 	{ app: store, mail: store, search: store },
 	messageObjectsInMemory(),
 );
 const thirty = Array.from({ length: 30 }, (_, index) => index);
 
 test("a mail with thirty of everything saves within D1's 100 bound parameters", async () => {
+	const mailboxId = await folderAt(mailboxes, "INBOX");
 	const saved = await messages.saveSighted({
 		message: {
 			messageId: "thirty",
-			mailboxId: "inbox",
+			mailboxId,
 			uid: 1,
 			sequenceNumber: 1,
 			rfc822Size: 100,
@@ -55,7 +61,7 @@ test("a mail with thirty of everything saves within D1's 100 bound parameters", 
 	assert.equal(data.bodyPart.length, 30);
 	assert.equal(data.bodyPartParameter.length, 30);
 
-	await messages.renumberUids("inbox", [
+	await messages.renumberUids(mailboxId, [
 		{ messageId: "thirty", uid: 1, newUid: 7 },
 	]);
 	assert.equal((await messages.get("thirty")).uid, 7);

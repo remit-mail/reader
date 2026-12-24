@@ -36,6 +36,7 @@ import {
 	ownedMessages,
 	readClassifierStats,
 	sentDateRange,
+	shownConnection,
 } from "@remit/mailbox-service";
 import { z } from "zod";
 import type { McpDeps } from "./deps.js";
@@ -556,7 +557,7 @@ export const registerReadTools = (
 				accounts.map(async (account) => ({
 					accountId: account.accountId,
 					email: account.email,
-					connectionState: account.connectionState,
+					connectionState: shownConnection(account).connectionState,
 					mailboxes: (
 						await deps.client.mailbox.listAllByAccount(account.accountId)
 					).map((mailbox) => ({

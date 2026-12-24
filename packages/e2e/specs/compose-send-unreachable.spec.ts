@@ -19,7 +19,7 @@
 
 import type { BrowserContext } from "@playwright/test";
 import { ApiClient, waitFor } from "../src/api.js";
-import { baseUrl, smtpFromStack } from "../src/env.js";
+import { baseUrl, imap, smtpFromStack } from "../src/env.js";
 import { expect, test } from "../src/fixtures.js";
 import { waitForOutboxStatus, waitForSettledOutboxRow } from "../src/outbox.js";
 import { expectNoFatalOverlay } from "../src/overlay.js";
@@ -142,6 +142,7 @@ test.describe("A send that never reaches the outgoing server (#951)", () => {
 		await api.updateAccount(run.accountId, {
 			smtpHost: smtpFromStack.host,
 			smtpPort: smtpFromStack.port,
+			password: imap.password,
 		});
 
 		await retry.click();

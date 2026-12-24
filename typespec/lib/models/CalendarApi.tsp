@@ -28,16 +28,13 @@ namespace RemitImap;
 // Collections
 // ============================================
 
-@doc("""
-  Input for creating a calendar collection (issue #15).
-  
-  `urlSegment` is supplied rather than derived from the display name: it is the
-  collection's identity — `calendarId` is a hash of it — and the path a CalDAV
-  client will later bookmark. Slugging a name would make two calendars called
-  "Work" one row, and a rename would either move a bookmarked path or leave a
-  segment that no longer matches anything a person recognises. The name is the
-  mutable overlay; this is the address.
-  """)
+// `urlSegment` is supplied rather than derived from the display name: it is the
+// collection's identity — `calendarId` is a hash of it — and the path a CalDAV
+// client will later bookmark. Slugging a name would make two calendars called
+// "Work" one row, and a rename would either move a bookmarked path or leave a
+// segment that no longer matches anything a person recognises. The name is the
+// mutable overlay; this is the address.
+@doc("Input for creating a calendar. `displayName` can change later and `urlSegment` can't.")
 model CreateCalendarInput {
   ...OmitProperties<Create<CalendarCollection>, "color" | "timezone">;
 
@@ -54,8 +51,10 @@ model CreateCalendarInput {
   subscriptionUrl?: String2048;
 }
 
-@doc("Input for updating a calendar collection. The name, colour and timezone are the mutable overlay, and `subscriptionEnabled` turns a `Subscribed` or `Connected` collection off and on. `urlSegment` is not among them, because it is the collection's identity and the path a client has bookmarked.")
-model UpdateCalendarInput is Update<CalendarCollection>;
+@doc("Input for updating a calendar. A field that is left out stays as it is.")
+model UpdateCalendarInput {
+  ...OptionalProperties<OmitDefaults<Update<CalendarCollection>>>;
+}
 
 @doc("A calendar collection as the API returns it.")
 model CalendarResponse {
@@ -278,13 +277,11 @@ model CalendarEventDeleteResponse {
   sends: CalendarSchedulingSend[];
 }
 
+// The server builds the VEVENT and writes it through the single calendar write
+// path, so an event created here, one accepted from an invitation, and one PUT
+// over CalDAV are the same bytes written the same way.
 @doc("""
-  Input for creating an event (issue #15). The server builds the VEVENT and
-  writes it through the single calendar write path, so an event created here,
-  one accepted from an invitation, and one PUT over CalDAV are the same bytes
-  written the same way.
-  
-  Times are ISO 8601 with zone offset — or a bare `YYYY-MM-DD` date when
+  Input for creating an event. Times are ISO 8601 with zone offset — or a bare `YYYY-MM-DD` date when
   `allDay` is set. The offset pins the instant; `timeZone` names the zone the
   event is anchored in, which is what a recurring event needs to survive a DST
   transition. An offset alone cannot: a weekly 09:00 meeting written as
@@ -331,25 +328,30 @@ model CreateCalendarEventInput {
   organizerAccountId?: UUID;
 }
 
-@doc("""
-  Input for updating an event. Every field is optional and absence means
-  untouched — a patch that carries only `summary` renames the event and moves
-  nothing.
-  
-  What the patch applies to is the `scope` parameter's business: `All` rewrites
-  the master, `This` writes a RECURRENCE-ID override for one occurrence, and
-  `Following` splits the series at one occurrence and applies the patch to the
-  remainder.
-  """)
+// `All` rewrites the master, `This` writes a RECURRENCE-ID override for one
+// occurrence, and `Following` splits the series at one occurrence and applies
+// the patch to the remainder.
+@doc("Input for updating an event. A field left out stays as it is. The `scope` parameter says which occurrences the patch applies to.")
 model UpdateCalendarEventInput {
   summary?: String512;
   description?: String2048;
   location?: String512;
+
+  @doc("When the event starts: an ISO 8601 date-time with zone offset, or a `YYYY-MM-DD` date when `allDay` is set.")
   start?: String64;
+
+  @doc("When the event ends, in the same form as `start`. Exclusive for an all-day event.")
   end?: String64;
+
   allDay?: boolean;
+
+  @doc("IANA time zone the event is anchored in, e.g. \"Europe/Amsterdam\"")
   timeZone?: String64;
+
+  @doc("STATUS of the event")
   status?: CalendarEventStatus;
+
+  @doc("TRANSP of the event — whether it consumes free/busy time")
   transparency?: CalendarTransparency;
 
   @doc("RRULE value, or `\"\"` to drop the rule. Only meaningful with `scope=All` or `scope=Following`: an override is one occurrence and carries no rule of its own.")

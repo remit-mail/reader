@@ -745,6 +745,33 @@ describe("handleSendMessage OAuth reauth/ACK contract", () => {
 		assert.equal((await outboxRow(w, a)).status, OutboxMessageStatus.blocked);
 	});
 
+	it("sends a message whose password was saved while it was being set aside", async () => {
+		const a = await arrange(w, { account: { passwordHash: undefined } });
+		const savedMeanwhile: SendMessageContext = {
+			...w.ctx,
+			ports: {
+				...w.repos,
+				outboxMessage: Object.assign(Object.create(w.repos.outboxMessage), {
+					updateIfUnchanged: async (
+						...args: Parameters<typeof w.repos.outboxMessage.updateIfUnchanged>
+					) => {
+						if (args[2].status === OutboxMessageStatus.blocked) {
+							await w.repos.account.update(a.accountId, {
+								passwordHash: storedSecret("smtp-password"),
+							});
+						}
+						return w.repos.outboxMessage.updateIfUnchanged(...args);
+					},
+				}),
+			},
+		};
+
+		await handleSendMessage(a.event, savedMeanwhile, MAX_ATTEMPTS);
+
+		assert.equal(w.requests.length, 1);
+		assert.equal((await outboxRow(w, a)).status, OutboxMessageStatus.sent);
+	});
+
 	it("rethrows a transient refresh failure without flipping the account", async () => {
 		const a = await arrange(w, { account: oauthAccount });
 

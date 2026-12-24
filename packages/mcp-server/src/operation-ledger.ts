@@ -127,6 +127,8 @@ export const operationLedger = {
 	ThreadOperations_searchThreads: "search_threads",
 	TrashOperations_emptyTrash: "empty_trash",
 	TrashOperations_getTrash: "empty_trash",
+	UnifiedLabelOperations_createLabelWithFolders: "create_label",
+	UnifiedLabelOperations_listAllLabels: "list_labels",
 	UnifiedThreadOperations_listAllThreads: "list_threads",
 	UserSettingsOperations_clearClassificationProvider:
 		"clear_classification_provider",

@@ -42,6 +42,7 @@
 		"@remit/api-openapi-types": "*",
 		"@remit/data-ports": "*",
 		"@remit/domain-enums": "*",
+		"@remit/mail-oauth-service": "*",
 		"ical.js": "^2.2.1"
 	},
 	"license": "MIT",

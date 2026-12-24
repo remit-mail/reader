@@ -94,14 +94,41 @@ const readStoredCredential = (
 /**
  * Whether the account holds the credential its authType requires.
  *
- * Keyed on the stored credential, never on `connectionState`: PATCH
- * /accounts/{id} writes a password without clearing `credentials_missing` —
- * only a successful connect clears it, via markAuthenticated — so a
- * state-based check would go on skipping an account that can sync perfectly
- * well.
+ * Keyed on the stored credential, never on `connectionState`: a sync that was
+ * running when the credential went away still writes that field.
  */
 export const hasStoredCredential = (account: StoredCredentialFields): boolean =>
 	readStoredCredential(account).status !== "missing";
+
+/**
+ * What to tell a person about the connection. Whether a credential is missing
+ * comes from the stored one: a sync or a send that read the account earlier can
+ * still write `credentials_missing` after the password was saved.
+ */
+export const shownConnection = (
+	account: StoredCredentialFields &
+		Pick<AccountItem, "connectionState" | "lastError">,
+): Pick<AccountItem, "connectionState" | "lastError"> => {
+	const stored = readStoredCredential(account);
+	if (stored.status === "missing") {
+		return { connectionState: stored.terminalState, lastError: undefined };
+	}
+	return {
+		connectionState:
+			account.connectionState === ConnectionState.CredentialsMissing
+				? ConnectionState.NotAuthenticated
+				: account.connectionState,
+		lastError: account.lastError,
+	};
+};
+
+/**
+ * Why a send stopped at an account without a password. The message stays
+ * `blocked` with this reason, and saving the password orders its send. Stored
+ * messages carry this text, so another wording has to find the old one too.
+ */
+export const PASSWORD_NEEDED_TO_SEND =
+	"This account needs its password before it can send. Open Settings → Accounts and enter it. This message then goes out by itself.";
 
 export interface AccountCredentialsDeps {
 	secrets: Pick<SecretsService, "decrypt" | "encrypt">;

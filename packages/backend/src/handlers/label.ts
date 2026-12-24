@@ -1,5 +1,8 @@
 import type {
 	CreateLabelInput as CreateLabelRequestBody,
+	CreateLabelWithFoldersInput,
+	LabelOverviewResponse,
+	LabelWithFoldersResponse,
 	UpdateLabelInput as UpdateLabelRequestBody,
 } from "@remit/api-openapi-types";
 import type {
@@ -8,7 +11,12 @@ import type {
 	LabelItem,
 	UpdateLabelInput,
 } from "@remit/data-ports";
-import { labelFoldersFor, ownedAccount } from "@remit/mailbox-service";
+import { logger } from "@remit/logger";
+import {
+	createLabelWithFolders,
+	labelFoldersFor,
+	ownedAccount,
+} from "@remit/mailbox-service";
 import {
 	deleteLabelWithCascade,
 	findFiltersForLabel,
@@ -18,13 +26,16 @@ import {
 	toLabelResponse,
 	updateLabelFor,
 } from "../service/label-operations.js";
+import type { QueueName } from "../service/queues.js";
 import { unwrap } from "../service/refusal.js";
 import type {
 	HandlerContext,
 	LabelDetailOperationIds,
 	LabelOperationIds,
 	OperationHandler,
+	UnifiedLabelOperationIds,
 } from "../types.js";
+import { labelsWithUnread } from "./sidebar.js";
 
 /**
  * Minimal label-service surface the CRUD handlers need — declared as a `Pick`
@@ -53,6 +64,54 @@ export interface LabelCrudDeps {
 		removeAllByLabelId(accountConfigId: string, labelId: string): Promise<void>;
 	};
 }
+
+export const UnifiedLabelOperations: Record<
+	UnifiedLabelOperationIds,
+	OperationHandler<UnifiedLabelOperationIds, QueueName>
+> = {
+	UnifiedLabelOperations_listAllLabels: async (
+		_context,
+		ctx: HandlerContext<QueueName>,
+	): Promise<LabelOverviewResponse> => {
+		const labels = await labelsWithUnread(
+			ctx.client,
+			ctx.identity.accountConfigId,
+		);
+		return {
+			labels: labels
+				.map(({ labelId, name, color, unreadCount, folders }) => ({
+					labelId,
+					name,
+					color,
+					unreadCount,
+					folders,
+				}))
+				.sort((left, right) => left.name.localeCompare(right.name)),
+		};
+	},
+
+	// Answers before the mail servers do: a new folder is `Pending`, and the next
+	// list reconciles it.
+	UnifiedLabelOperations_createLabelWithFolders: async (
+		context,
+		ctx: HandlerContext<QueueName>,
+	): Promise<LabelWithFoldersResponse> => {
+		const { account, mailbox, label, labelMailbox, mailboxQueue } = ctx.client;
+		const created = unwrap(
+			await createLabelWithFolders(
+				{ account, mailbox, label, labelMailbox, mailboxQueue, log: logger },
+				ctx.identity.accountConfigId,
+				context.request.requestBody as CreateLabelWithFoldersInput,
+			),
+		);
+		return {
+			labelId: created.label.labelId,
+			name: created.label.name,
+			color: created.label.color,
+			folders: created.folders,
+		};
+	},
+};
 
 export const LabelOperations: Record<
 	LabelOperationIds,

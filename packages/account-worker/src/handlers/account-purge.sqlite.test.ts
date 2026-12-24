@@ -235,6 +235,23 @@ describe("the purge of a removed mailbox, over SQLite", () => {
 		await nothingIsLeftOf("late-sync", mailboxId);
 	});
 
+	it("takes the mail a running sync stored between the last look in the folders and their delete", async () => {
+		const mailboxId = await mailboxWith("last-moment", 1);
+		await repos.account.markRemoved("last-moment", 1);
+		const { container } = await jobsFor("last-moment");
+		const deleteRows = cascadeDelete;
+		cascadeDelete = async (entities, log) => {
+			if (entities.some(({ entityType }) => entityType === "Mailbox")) {
+				await storeMail("last-moment", mailboxId, 2);
+			}
+			await deleteRows(entities, log);
+		};
+
+		await deliver(container);
+
+		await nothingIsLeftOf("last-moment", mailboxId);
+	});
+
 	it("deletes a large mailbox in batches, and goes on where a stop left it", async () => {
 		const mailboxId = await mailboxWith("large", 250);
 		const siblingId = await mailboxWith("sibling", 2);

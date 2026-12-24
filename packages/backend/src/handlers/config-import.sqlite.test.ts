@@ -418,3 +418,158 @@ describe("two imports of the same configuration at once", () => {
 		assert.equal((await importDocument(after)).valid, true);
 	});
 });
+
+describe("an import onto an account that is already there", () => {
+	const givenPasswordAccount = async (): Promise<ExportedDocument> => {
+		await givenAccount();
+		await repos.account.update(ACCOUNT_ID, {
+			passwordHash: "stored",
+			smtpEnabled: true,
+			smtpHost: "smtp.example.com",
+			smtpUsername: "sender",
+			smtpPasswordHash: "stored-smtp",
+			isActive: true,
+			connectionState: "authenticated",
+		});
+		return exportDocument();
+	};
+	const withServers = (
+		source: ExportedDocument,
+		{ imap, smtp }: { imap?: object; smtp?: object },
+	) => ({
+		...source,
+		accounts: (source.accounts as { imap: object; smtp: object }[]).map(
+			(account) => ({
+				...account,
+				imap: { ...account.imap, ...imap },
+				smtp: { ...account.smtp, ...smtp },
+			}),
+		),
+	});
+	const shownAccount = async () => {
+		const [account] = (await getConfig()).accounts;
+		assert.ok(account);
+		return account;
+	};
+
+	it("keeps the password when the servers are the same", async () => {
+		const source = await givenPasswordAccount();
+
+		const report = await importDocument(source);
+
+		assert.deepEqual(report.accountsNeedingCredentials, []);
+		assert.equal((await repos.account.get(ACCOUNT_ID)).passwordHash, "stored");
+		assert.equal((await shownAccount()).connectionState, "authenticated");
+	});
+
+	it("asks for the password of another IMAP server, and keeps the mail and the SMTP password", async () => {
+		const source = await givenPasswordAccount();
+		const folder = await givenFolder("INBOX");
+
+		const report = await importDocument(
+			withServers(source, { imap: { host: "imap.example.net" } }),
+		);
+		// A sync that started before the import ends after it.
+		await repos.account.markAuthenticated(ACCOUNT_ID);
+
+		assert.deepEqual(report.accountsNeedingCredentials, [ACCOUNT_ID]);
+		const stored = await repos.account.get(ACCOUNT_ID);
+		assert.equal(stored.imapHost, "imap.example.net");
+		assert.equal(stored.passwordHash, undefined);
+		assert.equal(stored.smtpPasswordHash, "stored-smtp");
+		assert.equal(stored.isActive, true);
+		const shown = await shownAccount();
+		assert.equal(shown.connectionState, "credentials_missing");
+		assert.equal(shown.lastError, undefined);
+		assert.deepEqual(
+			(await repos.mailbox.listAllByAccount(ACCOUNT_ID)).map(
+				({ mailboxId }) => mailboxId,
+			),
+			[folder],
+		);
+	});
+
+	for (const smtp of [{ host: "smtp.example.net" }, { username: "other" }]) {
+		it(`asks for both passwords with ${JSON.stringify(smtp)} for sending`, async () => {
+			const source = await givenPasswordAccount();
+
+			const report = await importDocument(withServers(source, { smtp }));
+
+			assert.deepEqual(report.accountsNeedingCredentials, [ACCOUNT_ID]);
+			const stored = await repos.account.get(ACCOUNT_ID);
+			assert.equal(stored.passwordHash, undefined);
+			assert.equal(stored.smtpPasswordHash, undefined);
+		});
+	}
+
+	it("goes on with the account password when sending loses its own login", async () => {
+		const source = await givenPasswordAccount();
+
+		const report = await importDocument(
+			withServers(source, { smtp: { username: "" } }),
+		);
+
+		assert.deepEqual(report.accountsNeedingCredentials, []);
+		const stored = await repos.account.get(ACCOUNT_ID);
+		assert.equal(stored.passwordHash, "stored");
+		assert.equal(stored.smtpPasswordHash, undefined);
+	});
+
+	const signedInWith = (provider: string) =>
+		repos.account.update(
+			ACCOUNT_ID,
+			{
+				authType: "oauth",
+				provider,
+				providerAccountId: "person-1",
+				oauthRefreshTokenHash: "stored-token",
+			},
+			["passwordHash", "smtpPasswordHash"],
+		);
+
+	it("keeps the sign-in of a Microsoft account, and the form its row has", async () => {
+		await givenPasswordAccount();
+		await signedInWith("microsoft");
+
+		const report = await importDocument(await exportDocument());
+
+		assert.deepEqual(report.accountsNeedingCredentials, []);
+		const stored = await repos.account.get(ACCOUNT_ID);
+		assert.equal(stored.authType, "oauth");
+		assert.equal(stored.provider, "microsoft");
+		assert.equal(stored.oauthRefreshTokenHash, "stored-token");
+		assert.equal((await shownAccount()).connectionState, "authenticated");
+	});
+
+	it("takes the sign-in of any provider away when the file has a password account", async () => {
+		const source = await givenPasswordAccount();
+		await signedInWith("example");
+
+		const report = await importDocument(source);
+
+		assert.deepEqual(report.accountsNeedingCredentials, [ACCOUNT_ID]);
+		const stored = await repos.account.get(ACCOUNT_ID);
+		assert.equal(stored.authType, "password");
+		assert.equal(stored.provider, "");
+		assert.equal(stored.providerAccountId, "");
+		assert.equal(stored.oauthRefreshTokenHash, undefined);
+		assert.equal((await shownAccount()).connectionState, "credentials_missing");
+	});
+
+	it("refuses other servers for an account of any provider", async () => {
+		const source = await givenPasswordAccount();
+		await signedInWith("example");
+		const before = await repos.account.get(ACCOUNT_ID);
+
+		const report = await importDocument(
+			withServers(source, { imap: { host: "imap.example.net" } }),
+		);
+
+		assert.equal(report.valid, false);
+		assert.deepEqual(
+			report.errors.map(({ code }) => code),
+			["account_servers_fixed"],
+		);
+		assert.deepEqual(await repos.account.get(ACCOUNT_ID), before);
+	});
+});
