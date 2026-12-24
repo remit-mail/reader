@@ -5,7 +5,6 @@ import type {
 	MaterializeLogger,
 	OrganizeJobLogger,
 } from "@remit/mailbox-service";
-import type { OperatorClient } from "./operator-tools.js";
 
 export const FOLDER_SETTLE_TIMEOUT_MS = 20_000;
 export const FOLDER_POLL_INTERVAL_MS = 500;
@@ -28,7 +27,7 @@ export interface MoveToolDeps {
 export interface McpDeps {
 	apiClient: (userId: string) => Client;
 	client: RemitClient;
-	operatorClient: (userId: string) => OperatorClient;
+	operatorClient: (userId: string) => Client;
 	apiConfig: ApiConfig;
 	logger: MaterializeLogger & OrganizeJobLogger;
 	folders: FolderToolDeps;
@@ -39,7 +38,7 @@ export interface McpDepsExtras {
 	apiConfig: McpDeps["apiConfig"];
 	apiClient: (userId: string) => Client;
 	logger: MaterializeLogger & OrganizeJobLogger;
-	operatorClient: (userId: string) => OperatorClient;
+	operatorClient: (userId: string) => Client;
 	settle: FolderToolDeps;
 }
 

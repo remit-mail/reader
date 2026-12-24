@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
 import { after, before, describe, it } from "node:test";
+import { catalogues } from "@remit/api-openapi-spec/mcp-tools";
 import { OpenAPISpec } from "@remit/backend/api";
+import { handlers } from "@remit/backend/handlers";
 import type { AccountItem, MailboxItem } from "@remit/data-ports";
 import { deriveAccountConfigId } from "@remit/data-ports/id";
 import { recordingQueue } from "@remit/data-ports/recording-queue";
@@ -33,7 +35,6 @@ import {
 	MCP_SEND_SCOPE,
 } from "./auth/scopes.js";
 import type { McpDeps } from "./deps.js";
-import { operationLedger } from "./operation-ledger.js";
 import { createMcpHandler, type McpRequestHandler } from "./server.js";
 import { ruleDeps, testClient } from "./test-rule-deps.js";
 
@@ -265,7 +266,7 @@ describe("the read tools behind mail:read", () => {
 	});
 });
 
-describe("the permission of a tool", () => {
+describe("the tool of an operation", () => {
 	// These tools do something else than the operation under them: two never erase,
 	// and the first call of empty_trash only counts.
 	const OTHER_PERMISSION = [
@@ -274,23 +275,36 @@ describe("the permission of a tool", () => {
 		"TrashOperations_getTrash empty_trash",
 	];
 
-	it("is the one the contract asks for the operation it does", async () => {
-		const scopeOf = new Map(
-			Object.values(OpenAPISpec.paths ?? {})
-				.flatMap((item) =>
-					Object.values(
-						(item ?? {}) as Record<string, Record<string, unknown>>,
-					),
-				)
-				.map((operation) => [
-					operation.operationId,
-					String(operation["x-remit-scope"]).split(" "),
-				]),
-		);
+	const marksOf = new Map(
+		Object.values(OpenAPISpec.paths ?? {})
+			.flatMap((item) =>
+				Object.values((item ?? {}) as Record<string, Record<string, unknown>>),
+			)
+			.map((marks) => [marks.operationId, marks]),
+	);
+	/** Every operation this server runs, with the tools that do it. */
+	const operations = catalogues["RemitImap.RemitApi"].tools
+		.filter(({ binding }) => binding.operationId in handlers)
+		.map(({ name, binding: { operationId } }) => {
+			const marks = marksOf.get(operationId) ?? {};
+			return {
+				operationId,
+				tools: String(marks["x-remit-tool"] ?? name).split(" "),
+				needed: String(marks["x-remit-scope"]).split(" "),
+			};
+		});
+
+	it("exists for every operation the contract doesn't keep off the tools", async () => {
 		const all = await toolNames([...MCP_SCOPES, MCP_OPERATOR_SCOPE], true);
+		assert.deepEqual(
+			operations.filter(({ tools }) => !tools.every((t) => all.includes(t))),
+			[],
+		);
+	});
+
+	it("asks for the permission the contract gives the operation", async () => {
 		const different: string[] = [];
-		for (const [operation, entry] of Object.entries(operationLedger)) {
-			const needed = scopeOf.get(operation) ?? [];
+		for (const { operationId, tools, needed } of operations) {
 			const opened = await toolNames(needed, true);
 			const openedWithLess = await Promise.all(
 				needed.map((scope) =>
@@ -300,10 +314,9 @@ describe("the permission of a tool", () => {
 					),
 				),
 			);
-			for (const tool of entry.split(" / ")) {
-				if (!all.includes(tool)) continue;
+			for (const tool of tools) {
 				if (!opened.includes(tool) || openedWithLess.flat().includes(tool)) {
-					different.push(`${operation} ${tool}`);
+					different.push(`${operationId} ${tool}`);
 				}
 			}
 		}

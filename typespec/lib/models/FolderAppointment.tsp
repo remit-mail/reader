@@ -26,6 +26,6 @@ model FolderAppointment {
 
 @doc("Input for PUT /accounts/{accountId}/folder-roles/{role}. Appoints the mailbox to the role, replacing whichever mailbox previously held it (exclusive by construction — the map has one slot per role). Pass `mailboxId: null` to clear the role back to unfilled.")
 model AppointFolderRoleInput {
-  @doc("Mailbox to appoint to the role, or `null` to clear the appointment. Typed as an inline nullable string rather than `UUID | null`: a named scalar union renders as allOf + nullable with no sibling type, which openapi-backend's AJV rejects for a `null` value — the same gotcha documented on RenameMailboxInput.displayNameOverride. An inline string keeps `null` valid at the wire; the handler validates the value as a UUID.")
+  @doc("Mailbox to appoint to the role, or `null` to clear the appointment. The handler checks that it is a UUID.")
   mailboxId: string | null;
 }
