@@ -503,7 +503,9 @@ describe("copying files at the same moment", () => {
 			outboxAttachmentService: store.outboxAttachment,
 			storage,
 		});
-		const [forward, moving] = [await newDraft(), await newDraft()];
+		const forward = await newDraft();
+		const another = await newDraft();
+		const moving = await newDraft();
 		await copyTo(service, moving, "2");
 		await copyTo(service, moving, "3");
 
@@ -529,7 +531,7 @@ describe("copying files at the same moment", () => {
 			copyTo(service, forward, "2", read),
 			copyTo(secondService, forward, "3", read),
 			copyTo(secondService, forward, "2", read),
-			copyTo(service, await newDraft(), "2", read),
+			copyTo(service, another, "2", read),
 			service.copyFor(moving, {
 				accountId: "acc-new",
 				outboxMessageId: "moved",

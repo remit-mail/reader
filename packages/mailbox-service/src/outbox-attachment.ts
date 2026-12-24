@@ -135,8 +135,9 @@ const formatBytes = (bytes: number): string =>
 	`${(bytes / (1024 * 1024)).toFixed(1)} MB`;
 
 /**
- * The last copy each person asked for. It goes with the repository, because a
- * host can have more than one service on it.
+ * The last copy each person asked for. It goes with the repository: a host can
+ * have more than one service on it, and a copy that never ended on a repository
+ * that is gone must not hold up the next one.
  */
 const lastCopies = new WeakMap<
 	IOutboxAttachmentRepository,
