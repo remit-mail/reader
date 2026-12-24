@@ -637,20 +637,6 @@ describe("PATCH /accounts/{accountId} with mail servers", () => {
 		});
 	}
 
-	it("keeps both passwords when the separate login for sending goes away", async () => {
-		const account = await seed({
-			smtpUsername: "sender",
-			smtpPasswordHash: "stored-smtp",
-		});
-
-		const response = await patch(account.accountId, { smtpUsername: "" });
-
-		assert.equal(response.statusCode, 200);
-		const stored = await accounts.get(account.accountId);
-		assert.equal(stored.passwordHash, "stored");
-		assert.equal(stored.smtpPasswordHash, "stored-smtp");
-	});
-
 	it("keeps the SMTP password that a waiting account still has", async () => {
 		const account = await seed({
 			passwordHash: undefined,

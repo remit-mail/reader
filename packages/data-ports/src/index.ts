@@ -1,8 +1,6 @@
 export {
 	changedServers,
 	type MailServers,
-	type SmtpLogin,
-	sendsWithOwnLogin,
 	smtpLoginOf,
 } from "./account-servers.js";
 export {

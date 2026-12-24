@@ -7,7 +7,6 @@ import type {
 import {
 	type AccountItem,
 	changedServers,
-	sendsWithOwnLogin,
 	smtpLoginOf,
 } from "@remit/data-ports";
 import {
@@ -118,8 +117,8 @@ export interface ServerUpdate {
 
 /**
  * The server settings an update saves. Another server needs its password in the
- * same update. So does an account that waits for its password: when it sends
- * with a login of its own, it needs both.
+ * same update. So does an account that waits for its password: when it has
+ * a login of its own for sending, it needs both.
  */
 export const resolveServerUpdate = (
 	account: AccountItem,
@@ -136,7 +135,6 @@ export const resolveServerUpdate = (
 		imapHost: input.imapHost ?? account.imapHost,
 		imapPort: input.imapPort ?? account.imapPort,
 		imapTls: input.imapTls ?? account.imapTls,
-		smtpEnabled: smtpEnabled ?? account.smtpEnabled,
 		smtpHost: input.smtpHost ?? account.smtpHost,
 		smtpPort: input.smtpPort ?? account.smtpPort,
 		smtpTls: input.smtpTls ?? account.smtpTls,
@@ -152,7 +150,8 @@ export const resolveServerUpdate = (
 	if (changed.imap && !input.password) {
 		throw new AccountPasswordRequiredError(account.email, next.imapHost);
 	}
-	const hasOwnLogin = sendsWithOwnLogin(next);
+	const hasOwnLogin =
+		next.smtpHost.trim() !== "" && smtpLoginOf(next) !== next.username;
 	const needsSmtpPassword =
 		changed.smtp ||
 		(hasOwnLogin &&
