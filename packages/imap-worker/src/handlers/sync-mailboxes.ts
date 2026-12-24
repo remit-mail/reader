@@ -362,8 +362,9 @@ const syncMailboxesForAccount = async (
 
 /**
  * Re-arm the flag pushes the server doesn't have yet: the wake-up never reached
- * the queue, or a worker picked it up and could not settle it. A worker can
- * still be at it, and then the second push does the same or finds no marker.
+ * the queue, or a worker picked it up and could not settle it. The wake-ups go
+ * to the queue of the rounds, so the next round starts after them and each
+ * marker waits there once.
  * This runs once the server answered, so changes don't pile up in the queue
  * while it is away. The round does it rather than message sync, because an
  * unchanged folder skips message sync.

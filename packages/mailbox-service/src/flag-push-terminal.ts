@@ -1,5 +1,6 @@
 import type { IMessageRepository, MessageItem } from "@remit/data-ports";
 import type { FlagPushLogger } from "./flag-push.js";
+import { MailboxCursorPausedError } from "./mailbox-cursor.js";
 import { isMessageGoneFromOpenMailbox } from "./message-presence.js";
 import type { IImapConnection } from "./types.js";
 
@@ -46,8 +47,10 @@ export interface ResolveExhaustedFlagPushResult {
  *    change, so the person sees that the server didn't take it. Logged with an
  *    `alert`-shaped entry for an operator alarm; never re-thrown.
  *
- * It throws when the server cannot be asked. The marker stays, and the next sync
- * round that reaches the server pushes it again.
+ * It throws when the server cannot be asked, or when `getConnection` guards the
+ * folder's cursor and the server renumbered the folder: then the UID names
+ * another mail or none. The marker stays, and the next sync round that reaches
+ * the server pushes it again.
  *
  * A message another client expunged mid-session can answer an empty FETCH while
  * the server still lists its UID in SEARCH, until it is allowed to send the
@@ -73,7 +76,12 @@ export const resolveExhaustedFlagPushFailure = async (
 		.openBox(mailboxPath, true)
 		.then(() => isMessageGoneFromOpenMailbox(connection, uid))
 		.catch((error: unknown) => {
-			if (!connection.isConnected) throw error;
+			if (
+				!connection.isConnected ||
+				error instanceof MailboxCursorPausedError
+			) {
+				throw error;
+			}
 			return false;
 		});
 

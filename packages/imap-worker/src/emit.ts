@@ -60,14 +60,11 @@ const senderFor = (type: ImapEvent["type"], queues: WorkerQueues): Send => {
 		// MESSAGE_MOVE event); per-event-type payload shape, same queue.
 		case "PLACEMENT_MOVE_PUSH":
 			return standard(queues.messageManagement);
-		// Rides the existing flags queue (issue #1273) — this is imap-worker's OWN
-		// re-arm hint (the periodic mailbox sync catching up a marker
-		// stuck `pending`), distinct from `FlagPushService`'s user-facing hint
-		// sent from the API onto the sync queue. Both land on a queue this worker
-		// already consumes; dispatch is by `type`, not by which queue delivered
-		// the message.
+		// The same queue as the person's own wake-up (`FlagPushService`), so the
+		// pushes of one account run in order. On two queues, an older change that
+		// is sent again could reach the server after a newer one.
 		case "FLAG_PUSH":
-			return fifo(queues.flags);
+			return fifo(queues.mailboxes);
 	}
 };
 

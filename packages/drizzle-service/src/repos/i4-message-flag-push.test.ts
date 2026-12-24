@@ -188,14 +188,14 @@ describe("MessageFlagPushRepo (relational counterpart to MessageFlagPushService)
 	test("delete clears the marker (confirmed push / external delete)", async () => {
 		const input = seedInput();
 		await repo.put(input);
-		await repo.delete(input.messageId, input.flagName);
+		await repo.delete(input.messageId, input.flagName, input.operation);
 
 		const found = await repo.find(input.messageId, input.flagName);
 		assert.equal(found, null);
 	});
 
 	test("delete on an absent marker is a no-op, never throws", async () => {
-		await assert.doesNotReject(() => repo.delete(randomId(), "\\Seen"));
+		await assert.doesNotReject(() => repo.delete(randomId(), "\\Seen", "add"));
 	});
 
 	test("listByAccountId returns every pending marker for the account, none for another", async () => {

@@ -61,8 +61,8 @@ export interface FlagQueueConfig {
  *
  * Every flip below follows the SAME sequence: persist the pending marker
  * FIRST via {@link FlagPushService.flip} (the durable record IMAP still owes
- * this push, and best-effort enqueues a wake-up hint), THEN apply locally
- * (MessageFlag + ThreadMessage). The marker write is what makes the user's
+ * this push), THEN apply locally (MessageFlag + ThreadMessage), THEN wake the
+ * worker ({@link FlagPushService.wake}). The marker write is what makes the user's
  * intent durable — not the enqueue, which may fail freely (see
  * `FlagPushService`'s own doc) — and writing it first means a crash before
  * the local write leaves an unapplied local flip behind an already-durable
@@ -333,6 +333,12 @@ export class FlagQueueService {
 
 		if (changed) {
 			await this.updateThreadMessageIsRead(accountConfigId, messageId, true);
+			await this.flagPushService.wake({
+				accountId,
+				accountConfigId,
+				messageId,
+				flagName: MessageSystemFlag.Seen,
+			});
 		}
 
 		this.log.info(
@@ -368,52 +374,18 @@ export class FlagQueueService {
 
 		if (changed) {
 			await this.updateThreadMessageIsRead(accountConfigId, messageId, false);
+			await this.flagPushService.wake({
+				accountId,
+				accountConfigId,
+				messageId,
+				flagName: MessageSystemFlag.Seen,
+			});
 		}
 
 		this.log.info(
 			{ messageId, changed },
 			"Marked message as unread (local, push pending)",
 		);
-	};
-
-	/**
-	 * Toggle the starred/flagged status of a message.
-	 * Updates local state and persists a pending flag-push marker for IMAP
-	 * sync.
-	 *
-	 * @param accountConfigId - The owning account config (tenant scope)
-	 * @param messageId - The message to toggle
-	 * @param accountId - The account ID for the IMAP sync event
-	 * @returns true if flag was added, false if removed
-	 */
-	toggleFlagged = async (
-		accountConfigId: string,
-		messageId: string,
-		accountId: string,
-	): Promise<boolean> => {
-		const message = await this.messageService.get(messageId);
-
-		const hasFlag = await this.messageFlagService.hasFlag(
-			messageId,
-			MessageSystemFlag.Flagged,
-		);
-		const operation: FlagPushOperationValue = hasFlag ? "remove" : "add";
-
-		await this.flipFlag(
-			accountId,
-			accountConfigId,
-			messageId,
-			message.mailboxId,
-			MessageSystemFlag.Flagged,
-			operation,
-		);
-
-		this.log.info(
-			{ messageId, operation },
-			"Toggled flagged status (local, push pending)",
-		);
-
-		return operation === "add";
 	};
 
 	/**
@@ -450,6 +422,12 @@ export class FlagQueueService {
 					messageId,
 					input.isRead,
 				);
+				await this.flagPushService.wake({
+					accountId,
+					accountConfigId,
+					messageId,
+					flagName: MessageSystemFlag.Seen,
+				});
 			}
 		}
 
@@ -474,7 +452,7 @@ export class FlagQueueService {
 			const color =
 				input.starColor ?? (starred ? StarColor.Yellow : StarColor.None);
 
-			await this.flipFlag(
+			const changed = await this.flipFlag(
 				accountId,
 				accountConfigId,
 				messageId,
@@ -488,6 +466,14 @@ export class FlagQueueService {
 				hasStars: starred,
 				star: color,
 			});
+			if (changed) {
+				await this.flagPushService.wake({
+					accountId,
+					accountConfigId,
+					messageId,
+					flagName: MessageSystemFlag.Flagged,
+				});
+			}
 		}
 
 		// Return current state

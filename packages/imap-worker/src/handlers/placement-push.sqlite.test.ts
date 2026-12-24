@@ -424,6 +424,37 @@ describe("a flag push", () => {
 		assert.equal((await shown(a)).isRead, true);
 	});
 
+	it("keeps the mail and the change when the server renumbered the folder before the last attempt asks again", async () => {
+		const a = await arrange();
+		const event = await markAsRead(a);
+		const { messageId, uid } = a.message;
+		const pool = a.w.connectVia(() => {
+			const connection = a.w.imap.connection();
+			const changeFlag = connection.changeFlag;
+			connection.changeFlag = async (...change) => {
+				a.w.imap.renumber("INBOX", 99);
+				a.w.imap.expunge("INBOX", uid);
+				a.w.imap.failNext.STORE = new Error("Connection reset");
+				return changeFlag(...change);
+			};
+			return {
+				getConnection: async () => connection,
+				disconnect: async () => {},
+			};
+		});
+
+		await handleFlagPush(event, a.w.ctx({ pool }), 3);
+
+		assert.equal((await a.w.row(messageId))?.uid, uid);
+		assert.equal((await shown(a)).isRead, true);
+		assert.ok(await isOwed(a));
+		assert.equal(
+			(await a.w.client.mailbox.get(a.w.account.accountId, a.inbox.mailboxId))
+				.cursorState,
+			MailboxCursorState.cursor_invalid,
+		);
+	});
+
 	it("keeps the change that was made while the one before it was stored", async () => {
 		const a = await arrange();
 		const event = await markAsRead(a);

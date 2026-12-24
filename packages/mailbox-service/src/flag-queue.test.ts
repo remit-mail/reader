@@ -99,6 +99,28 @@ describe("updateFlags keeps the star and its colour in step", () => {
 		});
 	}
 
+	it("wakes the worker only once the app shows the change, so an undo comes after it", async () => {
+		const shown: unknown[] = [];
+		capture.answer(async () => {
+			const { isRead, hasStars } = await listing();
+			shown.push({ isRead, hasStars });
+			return {};
+		});
+		const { accountConfigId, accountId } = account;
+
+		await update({ isRead: true });
+		await update({ isStarred: true });
+		await flags().markAsUnread(accountConfigId, messageId, accountId);
+		await flags().markAsRead(accountConfigId, messageId, accountId);
+
+		assert.deepEqual(shown, [
+			{ isRead: true, hasStars: false },
+			{ isRead: true, hasStars: true },
+			{ isRead: false, hasStars: true },
+			{ isRead: true, hasStars: true },
+		]);
+	});
+
 	it("marks read once and treats a repeat as no change", async () => {
 		await update({ isRead: true });
 		const first = await store.flagPush.find(messageId, MessageSystemFlag.Seen);

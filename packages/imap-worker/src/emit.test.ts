@@ -110,7 +110,8 @@ describe("emitEvent on a FIFO queue", () => {
 	// A FIFO queue without content-based deduplication rejects a send carrying
 	// no MessageDeduplicationId, so every event routed onto one needs its own —
 	// not only the sync events.
-	it("gives a flag-push re-arm a deduplication id", async () => {
+	it("sends a flag-push re-arm to the queue of the person's own changes, with a deduplication id", async () => {
+		const elsewhere = recordingQueue();
 		const event: Emitted<FlagPushEvent> = {
 			type: "FLAG_PUSH",
 			accountId: "acc-1",
@@ -119,7 +120,11 @@ describe("emitEvent on a FIFO queue", () => {
 			flagName: "\\Seen",
 		};
 
-		await emitEvent(event);
+		await createEmitEvent({
+			queues: { ...workerQueuesOn(elsewhere), mailboxes: queue.fifo },
+			mailboxLock,
+			metrics: recordingMetrics(),
+		})(event);
 
 		const [sent] = sentCommands();
 		if (!sent) throw new Error("expected a send");

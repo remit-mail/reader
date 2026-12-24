@@ -146,7 +146,7 @@ export class MessageFlagPushRepo {
 	delete = async (
 		messageId: string,
 		flagName: string,
-		operation?: FlagPushOperation,
+		operation: FlagPushOperation,
 	): Promise<void> => {
 		await this.db
 			.delete(messageFlagPushTable)
@@ -154,7 +154,7 @@ export class MessageFlagPushRepo {
 				and(
 					eq(messageFlagPushTable.messageId, messageId),
 					eq(messageFlagPushTable.flagName, flagName),
-					operation && eq(messageFlagPushTable.operation, operation),
+					eq(messageFlagPushTable.operation, operation),
 				),
 			);
 	};

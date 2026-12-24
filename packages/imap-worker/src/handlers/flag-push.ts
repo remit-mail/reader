@@ -2,6 +2,7 @@ import { isNotFoundError } from "@remit/data-ports/errors";
 import {
 	FlagRefusedError,
 	guardConnectionCursor,
+	type IImapConnection,
 	isCursorRebuildNeeded,
 	isPlacementUnsettled,
 	MailboxCursorPausedError,
@@ -84,7 +85,7 @@ export const handleFlagPush = async (
 	// sync, placement move, a prior flag-push exhaustion) already deleted it.
 	// The marker is orphaned; drop it without touching IMAP.
 	if (!message) {
-		await markerService.delete(messageId, flagName);
+		await markerService.delete(messageId, flagName, marker.operation);
 		log.info(
 			{ messageId, flagName, accountId },
 			"Message row no longer exists; flag-push marker dropped without pushing",
@@ -125,7 +126,7 @@ export const handleFlagPush = async (
 			throw error;
 		});
 	if (!mailbox) {
-		await markerService.delete(messageId, flagName);
+		await markerService.delete(messageId, flagName, marker.operation);
 		log.warn(
 			{ messageId, flagName, accountId, mailboxId: message.mailboxId },
 			"Skipping FLAG_PUSH: mailbox no longer exists (deleted); marker dropped",
@@ -174,16 +175,16 @@ export const handleFlagPush = async (
 		async (credentials) => {
 			const scope = pool.borrow(account, credentials);
 
-			await scope
-				.getConnection()
-				.then(async (rawConnection) => {
-					const connection = guardConnectionCursor(
-						rawConnection,
-						{ mailboxService },
-						accountId,
-						mailbox,
-					);
+			const getGuardedConnection = async (): Promise<IImapConnection> =>
+				guardConnectionCursor(
+					await scope.getConnection(),
+					{ mailboxService },
+					accountId,
+					mailbox,
+				);
 
+			await getGuardedConnection()
+				.then(async (connection) => {
 					await connection.openBox(mailbox.fullPath, false);
 
 					await connection.changeFlag(message.uid, flagName, marker.operation);
@@ -205,17 +206,7 @@ export const handleFlagPush = async (
 					);
 				})
 				.catch(async (error: unknown) => {
-					// Expected pause (epic #1281 invariant 3), not a fault: ack and
-					// skip rather than propagating into queue retry/DLQ. The marker
-					// stays durable; the push resumes once the mailbox returns to
-					// normal.
-					if (error instanceof MailboxCursorPausedError) {
-						log.info(
-							{ messageId, flagName, accountId, cursorState: error.state },
-							"UIDVALIDITY changed; mailbox cursor tripped, pausing outbound flag push",
-						);
-						return;
-					}
+					if (error instanceof MailboxCursorPausedError) throw error;
 
 					// The server answered, so trying again would only hold back the
 					// account's other work in this queue.
@@ -254,7 +245,7 @@ export const handleFlagPush = async (
 							// The one of this attempt may be what broke.
 							getConnection: async () => {
 								await scope.release();
-								return scope.getConnection();
+								return getGuardedConnection();
 							},
 						},
 					);
@@ -273,6 +264,17 @@ export const handleFlagPush = async (
 						"Flag push retry exhausted; the change is undone",
 					);
 					// Terminal — never re-thrown, so the caller acks either way.
+				})
+				.catch((error: unknown) => {
+					// Expected pause (epic #1281 invariant 3), not a fault: ack and
+					// skip rather than propagating into queue retry/DLQ. The marker
+					// stays durable; the push resumes once the mailbox returns to
+					// normal.
+					if (!(error instanceof MailboxCursorPausedError)) throw error;
+					log.info(
+						{ messageId, flagName, accountId, cursorState: error.state },
+						"UIDVALIDITY changed; mailbox cursor tripped, pausing outbound flag push",
+					);
 				})
 				.finally(() => scope.release());
 		},

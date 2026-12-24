@@ -41,11 +41,9 @@ export interface FlagPushConfig {
 export type FlagPushOperationValue = "add" | "remove";
 
 /**
- * Writes a pending flag-push marker and best-effort enqueues a wake-up hint
- * (issue #1273, epic #1281). Called AFTER the caller (`FlagQueueService`) has
- * already durably written the local `MessageFlag`/`ThreadMessage` state in
- * the SAME request — the user's intent is durable the moment `flip` writes
- * the marker, before the enqueue even runs.
+ * `flip` writes a pending flag-push marker, and `wake` sends a best-effort
+ * wake-up hint for it (issue #1273, epic #1281). The caller writes the local
+ * state in between. The user's intent is durable the moment `flip` returns.
  *
  * Mirrors `PlacementMoveService` (#1289)'s marker lifecycle, scoped per
  * (`messageId`, `flagName`) instead of per `messageId` — a message can carry
@@ -102,11 +100,14 @@ export class FlagPushService {
 			mailboxId,
 			operation,
 		});
-
-		await this.enqueueHint({ accountId, accountConfigId, messageId, flagName });
 	};
 
-	private enqueueHint = async (params: {
+	/**
+	 * Tell the worker about a marker. Call it after the local write: a worker that
+	 * is quick can already undo a refused change, and a local write after that
+	 * would show the change for good.
+	 */
+	wake = async (params: {
 		accountId: string;
 		accountConfigId: string;
 		messageId: string;
