@@ -455,7 +455,8 @@ $err"
 # because of healthcheck.start_interval, and on Podman some health checks never
 # pass. On Podman 5.8.0 and 5.8.1 the containers stay down after a reboot.
 # An engine answers with its own version, and Docker's went from 1.13 to 17, so
-# the two never overlap.
+# the two never overlap. engine_too_old in deploy/vps/remit asks for the same
+# versions before an update, so change both.
 check_engine_version() {
 	local ver major minor patch needs="Docker 25 or newer, or Podman 5.8.2 or newer"
 	ver="$(docker version --format '{{.Server.Version}}' 2>/dev/null || true)"
