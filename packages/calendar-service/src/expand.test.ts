@@ -521,6 +521,22 @@ describe("expandCalendar", () => {
 		assert.equal(expansion.expandedThrough, "2025-03-01T09:00:00Z");
 	});
 
+	it("gives a moment once when the clock skips an hour", async () => {
+		assert.deepEqual(
+			await startsOf(
+				"DTSTART;TZID=Europe/Amsterdam:20260329T000000",
+				"DURATION:PT10M",
+				"RRULE:FREQ=HOURLY;COUNT=5",
+			),
+			[
+				"2026-03-28T23:00:00Z",
+				"2026-03-29T00:00:00Z",
+				"2026-03-29T01:00:00Z",
+				"2026-03-29T02:00:00Z",
+			],
+		);
+	});
+
 	it("says nothing about a horizon for a series that ends inside it", async () => {
 		const expansion = await expand(
 			singleEvent(

@@ -3,10 +3,13 @@ import ICAL from "ical.js";
 import { applyEventFields, type CalendarEventFields } from "./build.js";
 import { type CalendarResult, calendarFailure } from "./errors.js";
 import {
+	CALENDAR_EXPANSION_HORIZON_DAYS,
+	CALENDAR_EXPANSION_MAX_OCCURRENCES,
 	CALENDAR_WINDOW_MAX_STEPS,
 	datesOf,
 	occurrenceTimes,
 	overridesBySlot,
+	type RuleProgress,
 } from "./expand.js";
 import {
 	type ParsedCalendar,
@@ -15,6 +18,7 @@ import {
 } from "./parse.js";
 import { hasRecurrence } from "./project.js";
 import {
+	canonicalZone,
 	dtStartTzid,
 	durationOf,
 	onClockOf,
@@ -72,15 +76,8 @@ interface FoundOccurrence {
 	override: ICAL.Component | null;
 	/** Whether an RDATE put it in the series and the rule doesn't give it. */
 	added: boolean;
-	/**
-	 * How many dates the rule gives before this one. COUNT counts a date that was
-	 * taken out too, and doesn't count one that an RDATE adds.
-	 */
-	ruleDatesBefore: number;
-	/** The last of those. */
-	ruleDateBefore: ICAL.Time | null;
-	/** The first date the rule gives from here on, `null` when it has ended. */
-	ruleDateFrom: ICAL.Time | null;
+	/** How far every rule has come here. Empty when only an override names it. */
+	rules: RuleProgress[];
 }
 
 /** A deep copy of a resource, taken the one way that cannot share structure. */
@@ -144,8 +141,6 @@ export const findOccurrence = (
 
 	const overrideBySlot = overridesBySlot(calendar, collectionTimezone);
 	let index = 0;
-	let ruleDatesBefore = 0;
-	let ruleDateBefore: ICAL.Time | null = null;
 	for (const date of datesOf(calendar, collectionTimezone)) {
 		if (date.instantMs > targetMs || index >= CALENDAR_WINDOW_MAX_STEPS) break;
 		if (date.isoUtc === targetUtc && !date.removed) {
@@ -168,16 +163,11 @@ export const findOccurrence = (
 					index,
 					override: override ?? null,
 					added: date.rule < 0,
-					ruleDatesBefore,
-					ruleDateBefore,
-					ruleDateFrom: date.ruleDateFrom,
+					rules: date.rules,
 				},
 			};
 		}
 		if (!date.removed) index += 1;
-		if (date.rule !== 0) continue;
-		ruleDatesBefore += 1;
-		ruleDateBefore = date.time;
 	}
 
 	// An override the rule never reaches is still an occurrence somebody can
@@ -194,9 +184,7 @@ export const findOccurrence = (
 				index: -1,
 				override: stranded,
 				added: false,
-				ruleDatesBefore,
-				ruleDateBefore,
-				ruleDateFrom: null,
+				rules: [],
 			},
 		};
 	}
@@ -257,7 +245,7 @@ const keepDateValues = (
 };
 
 /**
- * The last value the truncated series still covers, in the frame its own
+ * The last value a rule still covers that ends before `slot`, in the frame its own
  * DTSTART is written in.
  *
  * UNTIL has to be comparable to the values the rule produces, and an expander
@@ -272,7 +260,11 @@ const keepDateValues = (
  * `zone` is the one the start names without defining it. The parser puts a UTC
  * end back on that clock, so it has to read as before the slot there too.
  */
-const untilBefore = (slot: ICAL.Time, zone: string): ICAL.Time => {
+const untilBefore = (
+	slot: ICAL.Time,
+	dateBefore: RuleProgress["dateBefore"],
+	zone: string,
+): ICAL.Time => {
 	const until = slot.clone();
 	if (until.isDate) {
 		until.adjust(-1, 0, 0, 0);
@@ -288,39 +280,45 @@ const untilBefore = (slot: ICAL.Time, zone: string): ICAL.Time => {
 	until.adjust(0, 0, 0, -1);
 	if (zone === "") return until;
 	const { instantMs } = resolveTime(until, zone, "");
-	const end = ICAL.Time.fromJSDate(new Date(instantMs), true);
 	// A clock that goes forward skips an hour, and a time in it reads as later.
-	if (onClockOf(zone, instantMs).compare(slot) >= 0) end.adjust(0, -1, 0, 0);
-	return end;
+	const isSkipped = onClockOf(zone, instantMs).compare(slot) >= 0;
+	const endMs = isSkipped
+		? (dateBefore?.instantMs ?? instantMs - 3_600_000)
+		: instantMs;
+	return ICAL.Time.fromJSDate(new Date(endMs), true);
 };
 
 /**
- * Ends the master's rule just before an occurrence.
+ * Ends every rule of the master just before an occurrence.
  *
  * A COUNT rule is truncated by count and an open or UNTIL rule by UNTIL,
  * because rewriting one as the other changes what the series means: a rule
  * counting ten meetings and a rule running to a date agree today and stop
  * agreeing the moment anything is added to or dropped from the series.
  */
-const truncateRule = (
+const truncateRules = (
 	master: ICAL.Component,
-	occurrence: FoundOccurrence,
+	{ rules }: FoundOccurrence,
 ): void => {
-	const { ruleDatesBefore, ruleDateFrom } = occurrence;
-	const property = master.getFirstProperty("rrule");
-	if (!property || !ruleDateFrom) return;
-	const rule = property.getFirstValue();
-	if (!(rule instanceof ICAL.Recur)) return;
+	for (const [index, property] of master.getAllProperties("rrule").entries()) {
+		const rule = property.getFirstValue();
+		const { datesBefore, dateBefore, dateFrom } = rules[index] ?? {};
+		if (!(rule instanceof ICAL.Recur) || !dateFrom) continue;
 
-	// A COUNT of 0 would read as a series without an end.
-	if (rule.count !== null && ruleDatesBefore > 0) {
-		rule.count = ruleDatesBefore;
-		rule.until = null;
-	} else {
-		rule.until = untilBefore(ruleDateFrom, undefinedZoneOf(master));
-		rule.count = null;
+		// A COUNT of 0 would read as a series without an end.
+		if (rule.count !== null && datesBefore) {
+			rule.count = datesBefore;
+			rule.until = null;
+		} else {
+			rule.until = untilBefore(
+				dateFrom.time,
+				dateBefore ?? null,
+				undefinedZoneOf(master),
+			);
+			rule.count = null;
+		}
+		property.setValue(rule);
 	}
-	property.setValue(rule);
 };
 
 /** The rule the remainder of a split series carries. */
@@ -704,6 +702,21 @@ const followUntil = (
 	property.setValue(rule);
 };
 
+/** Whether a series starts at another time, or on another clock. */
+const hasMoved = (before: SeriesShape, after: SeriesShape): boolean => {
+	const { days, seconds } = distanceBetween(before.start, after.start);
+	const isSameClock =
+		after.tzid === before.tzid ||
+		(canonicalZone(after.tzid) !== null &&
+			canonicalZone(after.tzid) === canonicalZone(before.tzid));
+	return (
+		days !== 0 ||
+		seconds !== 0 ||
+		!isSameClock ||
+		after.start.isDate !== before.start.isDate
+	);
+};
+
 const replaceTime = (
 	component: ICAL.Component,
 	name: string,
@@ -763,16 +776,12 @@ const followSlots = (
 		(_instantMs, count) => count >= previous.length,
 	);
 	const move = distanceBetween(before.start, after.start);
-	const hasMoved =
-		move.days !== 0 ||
-		move.seconds !== 0 ||
-		after.tzid !== before.tzid ||
-		after.start.isDate !== before.start.isDate;
+	const isMoved = hasMoved(before, after);
 	const first = after.start.clone();
 	first.adjust(movedDays - move.days, 0, 0, 0);
 	/** A date the rule doesn't give keeps its distance to the series. */
 	const shifted = (value: ICAL.Time, tzid: string): ICAL.Time => {
-		if (!hasMoved) {
+		if (!isMoved) {
 			return onSeriesClock(value, tzid, before, collectionTimezone);
 		}
 		const from = seriesWallTime(value, tzid, before, collectionTimezone);
@@ -903,9 +912,20 @@ const applyToSeries = async (
 	if (patch.end !== undefined) {
 		shiftProperty(calendar.master, "dtend", toStart);
 	}
-	const start = seriesShape(calendar.master)?.start ?? before.start;
+	const edited = seriesShape(calendar.master) ?? before;
+	const { start } = edited;
 	let movedDays = distanceBetween(before.start, start).days;
 	if (patch.recurrenceRule === undefined) {
+		// What follows moves the first rule only.
+		if (
+			calendar.master.getAllProperties("rrule").length > 1 &&
+			hasMoved(before, edited)
+		) {
+			return calendarFailure(
+				"UnmovableRecurrenceRule",
+				"This series repeats by more than one rule, so it can't move as a whole. Pick a new repeat together with the new time, or move only this event.",
+			);
+		}
 		const followed = followRule(calendar.master, before, added ? 0 : days);
 		if (!followed.ok) return followed;
 		if (added && followed.value !== movedDays) {
@@ -1053,7 +1073,7 @@ const keepHead = (
 ): void => {
 	const splitMs = Date.parse(occurrence.slotUtc);
 	const before = (slotMs: number) => slotMs < splitMs;
-	truncateRule(calendar.master, occurrence);
+	truncateRules(calendar.master, occurrence);
 	keepOverrides(calendar, collectionTimezone, before);
 	keepDateValues(calendar.master, "rdate", collectionTimezone, before);
 	keepDateValues(calendar.master, "exdate", collectionTimezone, before);
@@ -1074,11 +1094,12 @@ const keepTail = (
 	hasNewRule: boolean,
 ): { startsAtSplit: boolean } => {
 	const { master } = calendar;
-	const { slot, added, ruleDatesBefore, ruleDateBefore, ruleDateFrom } =
-		occurrence;
+	const { slot, added } = occurrence;
+	// A series with more rules is never split in two.
+	const { datesBefore = 0, dateBefore, dateFrom } = occurrence.rules[0] ?? {};
 	const splitMs = Date.parse(occurrence.slotUtc);
 	const fromHere = (slotMs: number) => slotMs >= splitMs;
-	const startsAtSplit = !added || !ruleDateFrom || hasNewRule;
+	const startsAtSplit = !added || !dateFrom || hasNewRule;
 
 	keepOverrides(calendar, collectionTimezone, fromHere);
 	keepDateValues(master, "exdate", collectionTimezone, fromHere);
@@ -1088,11 +1109,11 @@ const keepTail = (
 		collectionTimezone,
 		(slotMs) => slotMs > splitMs || (slotMs === splitMs && !startsAtSplit),
 	);
-	if (!ruleDateFrom) master.removeProperty("rrule");
+	if (!dateFrom) master.removeProperty("rrule");
 
-	const start = startsAtSplit ? slot : ruleDateBefore;
+	const start = startsAtSplit ? slot : dateBefore?.time;
 	if (!start) return { startsAtSplit };
-	applyRemainderRule(master, ruleDatesBefore - (startsAtSplit ? 0 : 1));
+	applyRemainderRule(master, datesBefore - (startsAtSplit ? 0 : 1));
 	const tzid = dtStartTzid(master);
 	const end = start.clone();
 	end.addDuration(durationOf(master));
@@ -1100,6 +1121,103 @@ const keepTail = (
 	if (master.hasProperty("dtend")) setTimeValue(master, "dtend", end, tzid);
 	if (!startsAtSplit) master.addProperty(timeProperty("exdate", start, tzid));
 	return { startsAtSplit };
+};
+
+const unsplittable = <T>(reason: string): CalendarResult<T> =>
+	calendarFailure(
+		"UnsplittableSeries",
+		`${reason}, so nothing was changed. Pick only this event, or the whole series.`,
+	);
+
+/**
+ * An event as its text says, with a budget of its own. Checking a cut may not
+ * use up what the cut needs.
+ */
+const readBack = (
+	calendar: ParsedCalendar,
+): Promise<CalendarResult<ParsedCalendar>> =>
+	parseCalendar(serializeCalendar(calendar.component));
+
+/** The dates a series shows, up to a moment and no more than asked for. */
+const shownDates = (
+	calendar: ParsedCalendar,
+	collectionTimezone: string,
+	throughMs: number,
+	most: number,
+): number[] => {
+	const shown: number[] = [];
+	for (const { removed, instantMs } of datesOf(calendar, collectionTimezone)) {
+		if (instantMs > throughMs || shown.length >= most) break;
+		if (!removed) shown.push(instantMs);
+	}
+	return shown;
+};
+
+/** The dates one half of a split has to show, up to a moment. */
+interface ExpectedDates {
+	dates: number[];
+	throughMs: number;
+	/** Whether more dates follow by then than these. */
+	goesOn: boolean;
+}
+
+/**
+ * The dates a series shows on both sides of a split. After it, no more than
+ * what is written out of a series: the rest starts on a date of its own rule,
+ * so a difference shows right away.
+ */
+const datesAround = async (
+	calendar: ParsedCalendar,
+	collectionTimezone: string,
+	{ index, slotUtc }: FoundOccurrence,
+): Promise<CalendarResult<{ before: ExpectedDates; from: ExpectedDates }>> => {
+	const whole = await readBack(calendar);
+	if (!whole.ok) return whole;
+	const splitMs = Date.parse(slotUtc);
+	const throughMs = splitMs + CALENDAR_EXPANSION_HORIZON_DAYS * 86_400_000;
+	const most = index + CALENDAR_EXPANSION_MAX_OCCURRENCES;
+	const shown = shownDates(whole.value, collectionTimezone, throughMs, most);
+	return {
+		ok: true,
+		value: {
+			before: {
+				dates: shown.filter((instantMs) => instantMs < splitMs),
+				throughMs: Number.POSITIVE_INFINITY,
+				goesOn: false,
+			},
+			from: {
+				dates: shown.filter((instantMs) => instantMs >= splitMs),
+				throughMs,
+				goesOn: shown.length === most,
+			},
+		},
+	};
+};
+
+/**
+ * Refuses one half of a split that doesn't show the dates it should. It is read
+ * back from its text, because that is what gets stored. A rule can't always say
+ * where it was cut: in the hour the clock skips, its dates run out of order.
+ */
+const requireDates = async (
+	half: ParsedCalendar,
+	collectionTimezone: string,
+	{ dates, throughMs, goesOn }: ExpectedDates,
+): Promise<CalendarResult<null>> => {
+	const stored = await readBack(half);
+	if (!stored.ok) return stored;
+	const shown = shownDates(
+		stored.value,
+		collectionTimezone,
+		throughMs,
+		dates.length + 1,
+	);
+	const isRight =
+		dates.every((instantMs, index) => shown[index] === instantMs) &&
+		(goesOn || shown.length === dates.length);
+	return isRight
+		? { ok: true, value: null }
+		: unsplittable("This series can't be split at this date");
 };
 
 const scopedUpdate = async (
@@ -1134,15 +1252,42 @@ const scopedUpdate = async (
 		return { ok: true, value: replaceWith(calendar) };
 	}
 
+	// Moving the rest of a series moves its first rule only.
+	if (calendar.master.getAllProperties("rrule").length > 1) {
+		return unsplittable("This series repeats by more than one rule");
+	}
+	const dates = await datesAround(calendar, collectionTimezone, occurrence);
+	if (!dates.ok) return dates;
 	const tail = await cloneCalendar(calendar);
 	if (!tail.ok) return tail;
 	keepHead(calendar, collectionTimezone, occurrence);
+	const head = await requireDates(
+		calendar,
+		collectionTimezone,
+		dates.value.before,
+	);
+	if (!head.ok) return head;
+	if (
+		calendar.overrides.some((event) => new ICAL.Event(event).modifiesFuture())
+	) {
+		return unsplittable(
+			"An earlier change of this series counts for its later dates too",
+		);
+	}
 	const { startsAtSplit } = keepTail(
 		tail.value,
 		collectionTimezone,
 		occurrence,
 		patch.recurrenceRule !== undefined,
 	);
+	if (patch.recurrenceRule === undefined) {
+		const rest = await requireDates(
+			tail.value,
+			collectionTimezone,
+			dates.value.from,
+		);
+		if (!rest.ok) return rest;
+	}
 	for (const component of [tail.value.master, ...tail.value.overrides]) {
 		component.removeAllProperties("uid");
 		component.addPropertyWithValue("uid", input.followingUid);
@@ -1198,7 +1343,15 @@ const scopedDelete = async (
 	}
 	const occurrence = anchored.value;
 	if (input.scope === RecurrenceScope.Following) {
+		const dates = await datesAround(calendar, collectionTimezone, occurrence);
+		if (!dates.ok) return dates;
 		keepHead(calendar, collectionTimezone, occurrence);
+		const head = await requireDates(
+			calendar,
+			collectionTimezone,
+			dates.value.before,
+		);
+		if (!head.ok) return head;
 		return { ok: true, value: replaceWith(calendar) };
 	}
 
