@@ -469,10 +469,12 @@ const keptWarnings = (
 };
 
 const signInWarnings = (
-	...account: Parameters<typeof notOfferedWarnings>
+	account: ConfigAccount,
+	held: AccountItem | undefined,
+	listed: readonly ListedProvider[],
 ): ConfigImportProblem[] => [
-	...keptWarnings(...account),
-	...notOfferedWarnings(...account),
+	...keptWarnings(account, held, listed),
+	...notOfferedWarnings(account, held, listed),
 ];
 
 /**
