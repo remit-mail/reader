@@ -7,7 +7,10 @@ import {
 	collectMessageChildEntities,
 } from "../cascade.js";
 import type { DeletionCapabilities } from "../deletion-port.js";
-import type { AccountDataPurgeFinalizeEvent } from "../events.js";
+import type {
+	AccountDataPurgeFinalizeEvent,
+	AccountDataPurgeSubtreeItem,
+} from "../events.js";
 import { SUBTREE_BATCH_SIZE } from "./account-purge.js";
 
 export interface PurgeFinalizeDeps {
@@ -67,7 +70,7 @@ const readRemovedAccount = async (
  */
 const deletePurgedMail = async (
 	{ accountId, accountConfigId }: AccountDataPurgeFinalizeEvent,
-	items: readonly { messageId: string; threadMessageId?: string }[],
+	items: readonly AccountDataPurgeSubtreeItem[],
 	log: Logger,
 	deps: PurgeFinalizeDeps,
 ): Promise<void> => {
@@ -95,7 +98,7 @@ const deletePurgedMail = async (
 				if ((error as { name?: string })?.name === "NotFoundError") {
 					log.info(
 						{ accountConfigId, accountId, messageId },
-						"Message subtree already gone — deleting manifest row only",
+						"Message subtree already gone — deleting its listing only",
 					);
 					return entities;
 				}
@@ -122,7 +125,7 @@ const mailLeftIn = async (
 	accountConfigId: string,
 	mailboxId: string,
 	{ threadMessageService, messageService }: CascadeServices,
-): Promise<{ messageId: string; threadMessageId?: string }[]> => {
+): Promise<AccountDataPurgeSubtreeItem[]> => {
 	const limit = SUBTREE_BATCH_SIZE;
 	const listed = await threadMessageService.listByMailbox(
 		accountConfigId,
@@ -174,7 +177,7 @@ const processPurgeContainer = async (
 	await capabilities.invalidateContent(`${accountConfigId}/${accountId}`, log);
 
 	// Step 2: the mail no `subtrees` batch deleted: one that failed or has yet to
-	// run, and what a running sync stored after the fanout read the manifest.
+	// run, and what a running sync stored after the fanout read the mail.
 	const mailboxes = await services.mailboxService.listAllByAccount(accountId);
 	const deleteMailLeft = async (): Promise<void> => {
 		for (const { mailboxId } of mailboxes) {

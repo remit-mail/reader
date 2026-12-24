@@ -3,21 +3,16 @@ import type {
 	IAccountConfigRepository,
 	IAccountExportRequestRepository,
 	IAccountRepository,
-	IAccountSettingRepository,
 	IAddressRepository,
 	IEnvelopeRepository,
-	IFilterRepository,
-	ILabelRepository,
 	IMailboxLockRepository,
 	IMailboxRepository,
 	IMessageFlagRepository,
-	IMessageLabelRepository,
 	IMessageRepository,
 	IOutboxMessageRepository,
 	IThreadMessageRepository,
 	MessageDescription,
 } from "@remit/data-ports";
-import type { Logger } from "@remit/logger";
 
 export interface CascadeEntity {
 	entityType: string;
@@ -36,10 +31,6 @@ export interface CascadeServices {
 	threadMessageService: IThreadMessageRepository;
 	mailboxLockService: IMailboxLockRepository;
 	accountExportRequestService: IAccountExportRequestRepository;
-	accountSettingService: IAccountSettingRepository;
-	filterService: IFilterRepository;
-	labelService: ILabelRepository;
-	messageLabelService: IMessageLabelRepository;
 }
 
 export type CascadeRepositories = Pick<
@@ -55,10 +46,6 @@ export type CascadeRepositories = Pick<
 	| "threadMessage"
 	| "mailboxLock"
 	| "accountExportRequest"
-	| "accountSetting"
-	| "filter"
-	| "label"
-	| "messageLabel"
 >;
 
 export const cascadeServicesOf = (
@@ -75,16 +62,7 @@ export const cascadeServicesOf = (
 	threadMessageService: client.threadMessage,
 	mailboxLockService: client.mailboxLock,
 	accountExportRequestService: client.accountExportRequest,
-	accountSettingService: client.accountSetting,
-	filterService: client.filter,
-	labelService: client.label,
-	messageLabelService: client.messageLabel,
 });
-
-export interface CascadeResult {
-	entities: CascadeEntity[];
-	messageIds: string[];
-}
 
 export const collectMessageChildEntities = (
 	entities: CascadeEntity[],
@@ -132,147 +110,4 @@ export const collectMessageChildEntities = (
 			key: { rawStorageId: rms.rawStorageId },
 		});
 	}
-};
-
-export const enumerateCascadeEntities = async (
-	accountConfigId: string,
-	services: CascadeServices,
-	log: Logger,
-): Promise<CascadeResult> => {
-	const entities: CascadeEntity[] = [];
-	const messageIds: string[] = [];
-
-	const {
-		accountConfigService,
-		accountService,
-		messageService,
-		outboxMessageService,
-		threadMessageService,
-		mailboxLockService,
-		accountSettingService,
-		filterService,
-		labelService,
-		messageLabelService,
-	} = services;
-
-	const description = await accountConfigService.describe(accountConfigId);
-
-	for (const account of description.account) {
-		entities.push({
-			entityType: "Account",
-			key: { accountId: account.accountId },
-		});
-
-		const accountDescription = await accountService.describe(account.accountId);
-
-		for (const mailbox of accountDescription.mailbox) {
-			entities.push({
-				entityType: "Mailbox",
-				key: { mailboxId: mailbox.mailboxId },
-			});
-
-			const messages = await messageService.listAllByMailbox(mailbox.mailboxId);
-
-			for (const message of messages) {
-				messageIds.push(message.messageId);
-				entities.push({
-					entityType: "Message",
-					key: { accountConfigId, messageId: message.messageId },
-				});
-
-				collectMessageChildEntities(
-					entities,
-					await messageService.describe(message.messageId),
-				);
-			}
-		}
-
-		const outboxMessages = await outboxMessageService.listByAccount(
-			account.accountId,
-		);
-		for (const outbox of outboxMessages.items) {
-			entities.push({
-				entityType: "OutboxMessage",
-				key: { outboxMessageId: outbox.outboxMessageId },
-			});
-		}
-
-		const locks = await mailboxLockService.listByAccount(account.accountId);
-		for (const lock of locks) {
-			entities.push({
-				entityType: "MailboxLock",
-				key: { mailboxId: lock.mailboxId, eventName: lock.eventName },
-			});
-		}
-	}
-
-	const threadMessages =
-		await threadMessageService.listAllByAccount(accountConfigId);
-	for (const tm of threadMessages) {
-		entities.push({
-			entityType: "ThreadMessage",
-			key: { accountConfigId, threadMessageId: tm.threadMessageId },
-		});
-	}
-
-	const accountSettings =
-		await accountSettingService.listByAccountConfig(accountConfigId);
-	for (const setting of accountSettings) {
-		entities.push({
-			entityType: "AccountSetting",
-			key: { accountSettingId: setting.accountSettingId },
-		});
-	}
-
-	// Filter/Label/MessageLabel are accountConfig-scoped (RFC 034),
-	// not per sub-account, so — like AccountSetting and ThreadMessage above —
-	// they are enumerated once here rather than inside the per-account loop.
-	const filters = await filterService.listByAccountConfig(accountConfigId);
-	for (const filter of filters) {
-		entities.push({
-			entityType: "Filter",
-			key: { accountConfigId, filterId: filter.filterId },
-		});
-	}
-
-	const labels = await labelService.listByAccountConfig(accountConfigId);
-	for (const label of labels) {
-		entities.push({
-			entityType: "Label",
-			key: { accountConfigId, labelId: label.labelId },
-		});
-		const messageLabels = await messageLabelService.listByLabelId(
-			accountConfigId,
-			label.labelId,
-		);
-		for (const messageLabel of messageLabels) {
-			entities.push({
-				entityType: "MessageLabel",
-				key: { messageLabelId: messageLabel.messageLabelId },
-			});
-		}
-	}
-
-	for (const address of description.address) {
-		entities.push({
-			entityType: "Address",
-			key: { addressId: address.addressId },
-		});
-	}
-
-	entities.push({
-		entityType: "AccountConfig",
-		key: { accountConfigId },
-	});
-
-	log.info(
-		{
-			accountConfigId,
-			entityCount: entities.length,
-			messageCount: messageIds.length,
-		},
-		"Cascade enumeration complete",
-	);
-
-	return { entities, messageIds };
 };

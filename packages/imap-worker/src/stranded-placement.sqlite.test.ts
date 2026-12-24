@@ -88,7 +88,6 @@ const arrange = async (
 const placementMover = (w: World): PlacementMoveService =>
 	new PlacementMoveService({
 		messageService: w.client.message,
-		threadMessageService: w.client.threadMessage,
 		markerService: w.client.placementMove,
 		addressService: w.client.address,
 		mailboxSpecialUseService: w.client.mailboxSpecialUse,
