@@ -362,14 +362,17 @@ export class OutboxMessageRepo implements IOutboxMessageRepository {
 		);
 	}
 
-	async listQueued(accountId: string): Promise<OutboxMessageItem[]> {
+	async listByStatus(
+		accountId: string,
+		status: OutboxMessageItem["status"],
+	): Promise<OutboxMessageItem[]> {
 		const rows = await this.db
 			.select()
 			.from(outboxMessageTable)
 			.where(
 				and(
 					eq(outboxMessageTable.accountId, accountId),
-					eq(outboxMessageTable.status, "queued"),
+					eq(outboxMessageTable.status, status),
 				),
 			);
 		return rows.map(rowToOutboxMessage);

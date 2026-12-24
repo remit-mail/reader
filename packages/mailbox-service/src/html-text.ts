@@ -6,6 +6,7 @@ interface Layout {
 	skipsHidden: boolean;
 	/** Whether the addresses of links and the lines across the page are left out. */
 	wordsOnly: boolean;
+	/** Whether the address of a picture is given, also behind a link to it. */
 	namesPictures: boolean;
 }
 
@@ -23,6 +24,7 @@ const NEVER_CLOSED =
 	/^(?:area|base|br|col|embed|hr|img|input|link|meta|param|source|track|wbr)$/;
 
 const HIDDEN = /display: ?none/;
+const PICTURE_ADDRESS = /^\s*data:image\//i;
 
 /** The line breaks in front of a block and behind it. */
 const BLOCKS = new Map<string, readonly [before: number, after: number]>([
@@ -240,7 +242,10 @@ const write = (
 		} else if (name === "a") {
 			const address = (attributes.href ?? "").replace(/^mailto:/, "");
 			const names =
-				!layout.wordsOnly && address !== "" && !address.startsWith("#");
+				!layout.wordsOnly &&
+				address !== "" &&
+				!address.startsWith("#") &&
+				(layout.namesPictures || !PICTURE_ADDRESS.test(address));
 			if (names) link = { address, hasWords: false, spelled: 0, outer: link };
 			push({ name, link: names ? link : undefined });
 		} else if (LINES.has(name)) {

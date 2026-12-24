@@ -159,6 +159,14 @@ export const isResolvableZone = (timeZone: string): boolean =>
 	isKnownZone(timeZone);
 
 /**
+ * The one name this platform has for a zone, or null for one it can't resolve.
+ * A zone can go by several: `Asia/Kolkata` is `Asia/Calcutta`, and `GMT` is
+ * `UTC`.
+ */
+export const canonicalZone = (timeZone: string): string | null =>
+	isKnownZone(timeZone) ? clockIn(timeZone).resolvedOptions().timeZone : null;
+
+/**
  * The wall-clock fields an instant reads as in a zone, with the offset that
  * zone was at. The zone falls back to UTC when it is one this platform cannot
  * name, which is the same fallback `resolveTime` takes.

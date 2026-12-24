@@ -57,6 +57,7 @@ const RESOLVES = [
 	"@remit/logger-lambda/metrics",
 	"@remit/api-openapi-spec/openapi.json",
 	"@remit/api-openapi-spec/request-validators",
+	"@remit/api-openapi-spec/mcp-tools",
 	"@remit/backend/api",
 	"@remit/backend/serve",
 	"@remit/backend/providers-from-env",

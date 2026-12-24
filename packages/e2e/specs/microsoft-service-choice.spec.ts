@@ -45,7 +45,9 @@ const signInForCalendarOnly = async (
 	await page.getByRole("button", { name: "Add account" }).first().click();
 	await page.getByText("Outlook / Microsoft 365").click();
 	await page.getByRole("button", { name: "Continue with Microsoft" }).click();
-	await expect(page.getByText("What should Remit sync?")).toBeVisible();
+	await expect(
+		page.getByRole("group", { name: "What do you want to use in Remit?" }),
+	).toBeVisible();
 	await page.getByRole("checkbox", { name: /^Mail/ }).uncheck();
 	await expect(page.getByRole("checkbox", { name: /^Calendar/ })).toBeChecked();
 	if (email) await page.getByLabel("Email address (optional)").fill(email);

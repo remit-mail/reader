@@ -52,7 +52,7 @@ export const AccountOperations = {
 export const AccountDetailOperations = {
 	AccountDetailOperations_updateAccount: async (
 		context: Context,
-		ctx: HandlerContext,
+		ctx: HandlerContext<"smtp" | "sync">,
 	): Promise<AccountResponse> => {
 		const { accountId } = context.request.params as { accountId: string };
 		return updateAccountFor(
