@@ -149,6 +149,13 @@ describe("the files of a mail", () => {
 	});
 });
 
+it("reads a mail that ends in the headers of a file", async () => {
+	const mail =
+		'Subject: half\r\nContent-Type: multipart/mixed; boundary="b"\r\n\r\n--b\r\nContent-Type: ';
+
+	assert.equal((await parseMessageBody(Buffer.from(mail))).subject, "half");
+});
+
 describe("a read that breaks off", () => {
 	const broken = new Error("the storage went away");
 
