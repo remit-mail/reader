@@ -81,8 +81,9 @@ export class FolderRoleUnresolvedError extends ConflictError {
 }
 
 /**
- * Another mail server was saved without the password for it. Its own code, so
- * that the app can ask for the password where the person is.
+ * Another mail server was saved, or the separate login for sending removed,
+ * without the password for it. Its own code, so that the app can ask for the
+ * password where the person is.
  */
 export class AccountPasswordRequiredError extends BadRequestError {
 	override name = "AccountPasswordRequiredError";

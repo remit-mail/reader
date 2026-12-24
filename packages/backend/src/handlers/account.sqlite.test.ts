@@ -549,6 +549,85 @@ describe("PATCH /accounts/{accountId} with mail servers", () => {
 		assert.equal(stored.passwordHash, "stored");
 	});
 
+	const separateLogin = {
+		smtpUsername: "sender",
+		smtpPasswordHash: "stored-smtp",
+	};
+	const plainTextOf = (hash: string | undefined) =>
+		secrets.decrypt(deserializeEncryptedPayload(JSON.parse(hash ?? "")));
+
+	for (const smtpEnabled of [true, false]) {
+		for (const smtpUsername of ["", "person@example.com"]) {
+			it(`asks for the password when "${smtpUsername}" replaces the separate login, sending turned ${smtpEnabled ? "on" : "off"}`, async () => {
+				const account = await seed({ ...separateLogin, smtpEnabled });
+
+				const refused = await patch(account.accountId, { smtpUsername });
+				assert.equal(refused.statusCode, 400);
+				const { code, message } = bodyOf<{ code: string; message: string }>(
+					refused,
+				);
+				assert.equal(code, "account_password_required");
+				assert.equal(
+					message,
+					"Enter the password of person@example.com for smtp.example.com. Nothing was saved.",
+				);
+				assert.deepEqual(await accounts.get(account.accountId), account);
+
+				const saved = await patch(account.accountId, {
+					smtpUsername,
+					password: "secret",
+				});
+				assert.equal(saved.statusCode, 200);
+				const stored = await accounts.get(account.accountId);
+				assert.equal(stored.smtpUsername, smtpUsername);
+				assert.equal(stored.smtpPasswordHash, undefined);
+				assert.equal(await plainTextOf(stored.passwordHash), "secret");
+			});
+		}
+	}
+
+	it("takes an SMTP password for the account's own login", async () => {
+		const account = await seed(separateLogin);
+
+		const saved = await patch(account.accountId, {
+			smtpUsername: "person@example.com",
+			smtpPassword: "smtp-secret",
+		});
+
+		assert.equal(saved.statusCode, 200);
+		const stored = await accounts.get(account.accountId);
+		assert.equal(await plainTextOf(stored.smtpPasswordHash), "smtp-secret");
+		assert.equal(stored.passwordHash, "stored");
+	});
+
+	it("removes the separate login with the SMTP server without asking", async () => {
+		const account = await seed(separateLogin);
+
+		const saved = await patch(account.accountId, {
+			smtpHost: "",
+			smtpUsername: "",
+		});
+
+		assert.equal(saved.statusCode, 200);
+		const stored = await accounts.get(account.accountId);
+		assert.equal(stored.smtpPasswordHash, undefined);
+		assert.equal(stored.passwordHash, "stored");
+	});
+
+	it("keeps the SMTP password while the separate login stays", async () => {
+		const account = await seed(separateLogin);
+
+		for (const body of [
+			{ displayName: "Person" },
+			{ ...appForm, smtpUsername: "sender" },
+		]) {
+			assert.equal((await patch(account.accountId, body)).statusCode, 200);
+			const stored = await accounts.get(account.accountId);
+			assert.equal(stored.smtpUsername, "sender");
+			assert.equal(stored.smtpPasswordHash, "stored-smtp");
+		}
+	});
+
 	it("asks for the password when an account starts to send", async () => {
 		const account = await seed({ smtpEnabled: false, smtpHost: "" });
 
@@ -585,6 +664,23 @@ describe("PATCH /accounts/{accountId} with mail servers", () => {
 			}
 			assert.deepEqual(await accounts.get(account.accountId), account);
 			assert.equal((await patch(account.accountId, appForm)).statusCode, 200);
+		});
+
+		it(`removes the separate login of an account with ${JSON.stringify(form)} without asking`, async () => {
+			const account = await seed({
+				...form,
+				...separateLogin,
+				passwordHash: undefined,
+				oauthRefreshTokenHash: "stored",
+			});
+
+			const saved = await patch(account.accountId, { smtpUsername: "" });
+
+			assert.equal(saved.statusCode, 200);
+			const stored = await accounts.get(account.accountId);
+			assert.equal(stored.smtpUsername, "");
+			assert.equal(stored.smtpPasswordHash, undefined);
+			assert.equal(stored.oauthRefreshTokenHash, "stored");
 		});
 	}
 
