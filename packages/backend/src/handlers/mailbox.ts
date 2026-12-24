@@ -334,7 +334,15 @@ export const MailboxDetailOperations = {
 			accountId: string;
 			mailboxId: string;
 		};
-		const { permanent } = context.request.query as { permanent?: boolean };
+		const { permanent, confirmation } = context.request.query as {
+			permanent?: boolean;
+			confirmation?: number;
+		};
+		if (!permanent && confirmation) {
+			throw new BadRequestError(
+				"Without `permanent` only an empty folder is deleted, so `confirmation` has to be 0. Nothing was deleted.",
+			);
+		}
 
 		unwrap(
 			await deleteFolder(ctx.client, accountConfigId, {
@@ -342,6 +350,7 @@ export const MailboxDetailOperations = {
 				mailboxId,
 				requireEmpty: !permanent,
 				moveMailTo: null,
+				confirmedCount: permanent ? confirmation : undefined,
 			}),
 		);
 		return { statusCode: 204 };

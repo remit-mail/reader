@@ -9,7 +9,7 @@ import type {
 	UpdateFlagsInput,
 	UpdateMessageLabelsInput,
 } from "@remit/api-openapi-types";
-import { ForbiddenError } from "@remit/data-ports/errors";
+import { BadRequestError, ForbiddenError } from "@remit/data-ports/errors";
 import {
 	ContentDisposition,
 	MediaType,
@@ -411,9 +411,18 @@ export const MessageBulkOperations = {
 			permanent?: boolean;
 			expectedMailboxId?: string;
 		};
+		const { confirmation } = context.request.query as {
+			confirmation?: number;
+		};
 
 		if (messageIds.length === 0) {
 			return { successCount: 0, failureCount: 0 };
+		}
+		const count = new Set(messageIds).size;
+		if (permanent && confirmation !== undefined && confirmation !== count) {
+			throw new BadRequestError(
+				`The confirmation is ${confirmation}, but the number of messages in the request is ${count}, so nothing was erased.`,
+			);
 		}
 
 		const client = ctx.client;
@@ -433,6 +442,7 @@ export const MessageBulkOperations = {
 				{
 					permanent,
 					expectedMailboxId,
+					onlyInTrash: confirmation !== undefined,
 				},
 			);
 

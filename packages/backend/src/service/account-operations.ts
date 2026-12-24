@@ -14,6 +14,7 @@ import type {
 	IAccountRepository,
 } from "@remit/data-ports";
 import { ensureAccountConfig } from "@remit/data-ports/account-config";
+import { BadRequestError } from "@remit/data-ports/errors";
 import {
 	AccountAuthType,
 	AccountService,
@@ -561,11 +562,17 @@ export const deleteAccountFor = async (
 	client: RemitClient<"accountFanout">,
 	accountConfigId: string,
 	accountId: string,
+	confirmation?: string,
 ): Promise<DeleteAccountResponse> => {
 	const { account } = client;
 
 	const existing = await account.get(accountId);
 	unwrap(ownedAccount(existing, accountConfigId, "act"));
+	if (confirmation !== undefined && confirmation !== existing.email) {
+		throw new BadRequestError(
+			"The confirmation is not the email address of this account, so nothing was removed.",
+		);
+	}
 
 	const deletedAt = Date.now();
 	await deleteAccount(
