@@ -47,8 +47,8 @@ export type ClientFanoutEvent =
 export interface AccountFanoutContext {
 	client: RemitClient<"messageManagement" | "accountFanout">;
 	/**
-	 * How many subscribed calendars of one person are downloaded side by side, all
-	 * of them unless the host says otherwise.
+	 * How many subscribed calendars of one person are downloaded before their turn
+	 * to be stored, 4 unless the host says otherwise.
 	 */
 	calendarReadsAtOnce?: number;
 	/** The same number as `ApiConfig.calendarFeedMaxBytes`. */

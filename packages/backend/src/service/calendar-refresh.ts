@@ -1,6 +1,9 @@
 import {
+	askCalendarFeed,
 	type CalendarFeedFetcher,
-	fetchCalendarFeed,
+	type CalendarSubscriptionRefresh,
+	downloadCalendarFeed,
+	refreshCalendarSubscription,
 	storeCalendarFeed,
 } from "@remit/calendar-service";
 import type {
@@ -15,11 +18,17 @@ import type { RemitClient } from "./data-client.js";
 
 export interface CalendarReadOptions {
 	fetcher?: CalendarFeedFetcher | undefined;
-	/** How many feeds are downloaded side by side, all of them unless the host says otherwise. */
+	/** How many feeds are downloaded before their turn to be stored, 4 unless the host says otherwise. */
 	readsAtOnce?: number | undefined;
 	/** The largest feed that is stored, 10 MB unless the host says otherwise. */
 	maxFeedBytes?: number | undefined;
 }
+
+/**
+ * How many feeds are asked side by side. A host may allow six connections that
+ * wait for an answer, and storing a calendar takes one of them.
+ */
+const ASKED_AT_ONCE = 5;
 
 const subscriptionsOf = async (
 	client: Pick<RemitClient, "calendarCollection">,
@@ -49,8 +58,9 @@ export const requestCalendarRefresh = async (
 /**
  * Reads every subscribed calendar of one person that wasn't read since the
  * event was queued. A redelivery so reads only what the delivery before it could
- * not store. The downloads run side by side, so a feed that hangs holds up no
- * other. Each feed is then stored in turn.
+ * not store. The feeds are asked side by side, so one that hangs holds up no
+ * other, and stored in turn. A feed that answers while `readsAtOnce` others are
+ * waiting for their turn is asked again in its own.
  *
  * A feed that can't be read is no fault: its reason is on the calendar. A
  * calendar that can't be stored is one, and is thrown once the others are done.
@@ -63,11 +73,7 @@ export const runCalendarRefresh = async (
 	client: Pick<RemitClient, "calendarCollection" | "calendarStore">,
 	{ accountConfigId, requestedAt }: CalendarRefreshEvent,
 	log: Logger,
-	{
-		fetcher = fetch,
-		readsAtOnce = Infinity,
-		maxFeedBytes,
-	}: CalendarReadOptions = {},
+	{ fetcher = fetch, readsAtOnce = 4, maxFeedBytes }: CalendarReadOptions = {},
 ): Promise<void> => {
 	const waiting = (await subscriptionsOf(client, accountConfigId)).filter(
 		(collection) => collection.subscriptionCheckedAt < requestedAt,
@@ -77,13 +83,26 @@ export const runCalendarRefresh = async (
 	const now = Math.max(Date.now(), requestedAt);
 	const faults: Error[] = [];
 	const turns = new Map<string, Promise<unknown>>();
-	const read = async (calendar: CalendarCollectionItem): Promise<void> => {
-		const fetched = await fetchCalendarFeed(
-			calendar.subscriptionUrl,
-			fetcher,
-			maxFeedBytes,
-		);
-		const refresh = await inTurn(turns, "store", () =>
+	let downloads = 0;
+	const refreshOf = async (
+		calendar: CalendarCollectionItem,
+	): Promise<CalendarSubscriptionRefresh> => {
+		const answer = await askCalendarFeed(calendar.subscriptionUrl, fetcher);
+		if (answer.ok && downloads >= readsAtOnce) {
+			await answer.value.body?.cancel();
+			return inTurn(turns, "store", () =>
+				refreshCalendarSubscription(
+					client.calendarStore,
+					calendar,
+					now,
+					fetcher,
+					maxFeedBytes,
+				),
+			);
+		}
+		downloads += 1;
+		const fetched = await downloadCalendarFeed(answer, maxFeedBytes);
+		return inTurn(turns, "store", () =>
 			storeCalendarFeed(
 				client.calendarStore,
 				calendar,
@@ -91,7 +110,12 @@ export const runCalendarRefresh = async (
 				now,
 				maxFeedBytes,
 			),
-		);
+		).finally(() => {
+			downloads -= 1;
+		});
+	};
+	const read = async (calendar: CalendarCollectionItem): Promise<void> => {
+		const refresh = await refreshOf(calendar);
 		if (!refresh.ok) {
 			log.warn(
 				{ calendarId: calendar.calendarId, reason: refresh.reason },
@@ -109,7 +133,7 @@ export const runCalendarRefresh = async (
 					}),
 				);
 			}),
-		{ concurrency: readsAtOnce },
+		{ concurrency: ASKED_AT_ONCE },
 	);
 	if (faults.length > 0) {
 		throw new AggregateError(

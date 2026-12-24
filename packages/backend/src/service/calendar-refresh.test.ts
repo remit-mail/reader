@@ -142,33 +142,104 @@ describe("runCalendarRefresh", () => {
 		assert.ok(!lines.some((line) => line.includes(SECRET)));
 	});
 
-	it("reads as many feeds side by side as the host says", async () => {
-		for (const segment of ["a", "b", "c", "d", "e"]) {
-			await subscribe("busy", segment);
-		}
-		const mostAtOnce = async (readsAtOnce?: number): Promise<number> => {
-			let open = 0;
+	it("downloads no more feeds before their turn than the host says, and stores them all", async () => {
+		const mostWaiting = async (readsAtOnce?: number): Promise<number> => {
+			const person = `busy-${readsAtOnce}`;
+			const calendars = await Promise.all(
+				["a", "b", "c", "d", "e", "f", "g", "h"].map((segment) =>
+					subscribe(person, segment),
+				),
+			);
+			const downloaded = new Set<string>();
 			let most = 0;
+			const { calendarStore } = client;
 			await runCalendarRefresh(
-				client,
-				{ ...lookBy("busy"), requestedAt: Date.now() + 60_000 },
+				{
+					...client,
+					calendarStore: {
+						repos: calendarStore.repos,
+						commit: async (writes) => {
+							const text = JSON.stringify(writes);
+							for (const { calendarId, subscriptionUrl } of calendars) {
+								if (text.includes(calendarId)) {
+									downloaded.delete(subscriptionUrl);
+								}
+							}
+							most = Math.max(most, downloaded.size);
+							await nextTurn();
+							return calendarStore.commit(writes);
+						},
+					},
+				},
+				lookBy(person),
 				log,
 				{
 					readsAtOnce,
-					fetcher: async () => {
-						open += 1;
-						most = Math.max(most, open);
-						await nextTurn();
-						open -= 1;
-						return new Response("unavailable", { status: 503 });
-					},
+					fetcher: async (url) =>
+						new Response(
+							new ReadableStream(
+								{
+									pull: (body) => {
+										downloaded.add(url);
+										body.enqueue(new TextEncoder().encode(FEED));
+										body.close();
+									},
+								},
+								{ highWaterMark: 0 },
+							),
+						),
 				},
 			);
+			for (const calendar of calendars) {
+				assert.deepEqual(await summariesOf(calendar), ["Ferry crossing"]);
+			}
 			return most;
 		};
 
-		assert.equal(await mostAtOnce(1), 1);
-		assert.equal(await mostAtOnce(), 5);
+		assert.equal(await mostWaiting(1), 1);
+		assert.equal(await mostWaiting(), 4);
+	});
+
+	it("stores the other feeds while those it downloads stop halfway", {
+		timeout: 10_000,
+	}, async ({ signal }) => {
+		for (const segment of ["a-halfway", "b-halfway"]) {
+			await subscribe("stuck", segment);
+		}
+		const whole = [
+			await subscribe("stuck", "c"),
+			await subscribe("stuck", "d"),
+		];
+		const cutOff = new AbortController();
+
+		const run = runCalendarRefresh(client, lookBy("stuck"), log, {
+			readsAtOnce: 2,
+			fetcher: async (url) =>
+				url.includes("-halfway")
+					? new Response(
+							new ReadableStream({
+								start: (body) => {
+									body.enqueue(new TextEncoder().encode(FEED.slice(0, 40)));
+									cutOff.signal.addEventListener("abort", () =>
+										body.error(new TypeError("terminated")),
+									);
+								},
+							}),
+						)
+					: new Response(FEED),
+		});
+		for (const calendar of whole) {
+			while ((await stored(calendar)).subscriptionFetchedAt === 0) {
+				signal.throwIfAborted();
+				await nextTurn();
+			}
+		}
+		cutOff.abort();
+		await run;
+
+		for (const calendar of whole) {
+			assert.deepEqual(await summariesOf(calendar), ["Ferry crossing"]);
+		}
 	});
 
 	it("stores one calendar after the other", async () => {

@@ -143,17 +143,19 @@ const unreachableReason = (error: unknown): string => {
 		: "the feed could not be reached";
 };
 
+type CalendarFeedAnswer = { ok: true; value: Response } | CalendarFeedFailure;
+
 /**
- * Reads a subscription's feed. Every failure is a returned reason that a
- * person can act on and that never repeats the URL: for a Google secret
- * address the URL is the whole credential, and the reason is stored on the
- * collection and drawn in the calendar view.
+ * Asks for a subscription's feed, of which `downloadCalendarFeed` reads what it
+ * answers. Every failure is a returned reason that a person can act on and that
+ * never repeats the URL: for a Google secret address the URL is the whole
+ * credential, and the reason is stored on the collection and drawn in the
+ * calendar view.
  */
-export const fetchCalendarFeed = async (
+export const askCalendarFeed = async (
 	url: string,
 	fetcher: CalendarFeedFetcher = fetch,
-	maxBytes: number = CALENDAR_SUBSCRIPTION_MAX_BYTES,
-): Promise<CalendarFeedFetch> => {
+): Promise<CalendarFeedAnswer> => {
 	const response = await fetcher(url, {
 		headers: { accept: "text/calendar, */*;q=0.5" },
 		redirect: "follow",
@@ -170,20 +172,34 @@ export const fetchCalendarFeed = async (
 		await response.value.body?.cancel();
 		return { ok: false, reason: `the feed answered HTTP ${status}` };
 	}
+	return response;
+};
 
-	const declared = Number(response.value.headers.get("content-length") ?? "0");
+export const downloadCalendarFeed = async (
+	answer: CalendarFeedAnswer,
+	maxBytes: number = CALENDAR_SUBSCRIPTION_MAX_BYTES,
+): Promise<CalendarFeedFetch> => {
+	if (!answer.ok) return answer;
+	const { body, headers } = answer.value;
+	const declared = Number(headers.get("content-length") ?? "0");
 	if (declared > maxBytes) {
-		await response.value.body?.cancel();
+		await body?.cancel();
 		return feedTooLarge(maxBytes);
 	}
 
-	const { body } = response.value;
 	if (!body) return { ok: true, value: "" };
 	return readCapped(body, maxBytes).then(
 		(read) => read,
 		(error: unknown) => ({ ok: false, reason: unreachableReason(error) }),
 	);
 };
+
+export const fetchCalendarFeed = async (
+	url: string,
+	fetcher?: CalendarFeedFetcher,
+	maxBytes?: number,
+): Promise<CalendarFeedFetch> =>
+	downloadCalendarFeed(await askCalendarFeed(url, fetcher), maxBytes);
 
 const feedTooLarge = (maxBytes: number): CalendarFeedFailure => {
 	const maxMegabytes = String(Number((maxBytes / (1024 * 1024)).toFixed(1)));
