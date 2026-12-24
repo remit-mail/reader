@@ -49,6 +49,11 @@ const gzipAsync = promisify(gzip);
 
 const DIRECTORY_IN_USE = new Set(["ENOENT", "ENOTEMPTY", "EEXIST"]);
 
+/** Where a file is written before it gets its name. No key starts with this, so no listing shows it. */
+const PARTIAL_DIRECTORY = ".partial";
+/** Longer than any write takes, also one of another process on this storage. */
+const ABANDONED_AFTER_MS = 60 * 60 * 1000;
+
 const keepDirectoryInUse = (error: unknown): void => {
 	if (
 		typeof error === "object" &&
@@ -92,6 +97,43 @@ export const createFilesystemStorageService = (
 		return signedUrls;
 	};
 
+	const partialRoot = join(basePath, PARTIAL_DIRECTORY);
+	let hasRemovedAbandoned = false;
+
+	/** Takes what a stop in the middle of a write left behind. */
+	const removeAbandoned = async (): Promise<void> => {
+		for (const name of await readdir(partialRoot)) {
+			const path = join(partialRoot, name);
+			const found = await stat(path).catch((error: unknown) => {
+				if (isStorageNotFoundError(error)) return null;
+				throw error;
+			});
+			if (found && found.mtimeMs < Date.now() - ABANDONED_AFTER_MS) {
+				await rm(path, { force: true });
+			}
+		}
+	};
+
+	/**
+	 * A file is there whole or not at all, as on S3: two requests can store the
+	 * same one at the same moment, while a third reads it.
+	 */
+	const writeWhole = async (fullPath: string, body: Buffer): Promise<void> => {
+		await mkdir(partialRoot, { recursive: true });
+		if (!hasRemovedAbandoned) {
+			await removeAbandoned();
+			hasRemovedAbandoned = true;
+		}
+		const partial = join(partialRoot, randomUUID());
+		try {
+			await writeFile(partial, body);
+			await mkdir(dirname(fullPath), { recursive: true });
+			await rename(partial, fullPath);
+		} finally {
+			await rm(partial, { force: true });
+		}
+	};
+
 	const storeInternal = async (
 		params: StoreParams,
 	): Promise<StorageReference> => {
@@ -103,8 +145,7 @@ export const createFilesystemStorageService = (
 		const body = compress ? await gzipAsync(content) : content;
 
 		const fullPath = join(basePath, key);
-		await mkdir(dirname(fullPath), { recursive: true });
-		await writeFile(fullPath, body);
+		await writeWhole(fullPath, body);
 
 		return {
 			uri: `file://${fullPath}`,
@@ -188,7 +229,7 @@ export const createFilesystemStorageService = (
 			: source;
 	};
 
-	const storeOutboxAttachment: StorageService["storeOutboxAttachment"] = async (
+	const storeOutboxAttachment: StorageService["storeOutboxAttachment"] = (
 		params,
 	) => {
 		const {
@@ -198,24 +239,16 @@ export const createFilesystemStorageService = (
 			outboxAttachmentId,
 			content,
 		} = params;
-		const storageKey = buildOutboxAttachmentKey(
-			accountConfigId,
-			accountId,
-			outboxMessageId,
-			outboxAttachmentId,
-		);
-		// Two copies of one file can be written at the same moment, while a third
-		// request reads it. So a file is there whole or not at all, as on S3. The
-		// sweep takes what a stop leaves behind.
-		const partKey = `${storageKey}.${randomUUID()}`;
-		const stored = await storeInternal({
-			key: partKey,
+		return storeInternal({
+			key: buildOutboxAttachmentKey(
+				accountConfigId,
+				accountId,
+				outboxMessageId,
+				outboxAttachmentId,
+			),
 			content,
 			compress: false,
 		});
-		const fullPath = join(basePath, storageKey);
-		await rename(join(basePath, partKey), fullPath);
-		return { ...stored, uri: `file://${fullPath}`, storageKey };
 	};
 
 	const listOutboxAttachments: StorageService["listOutboxAttachments"] = async (

@@ -1,6 +1,6 @@
 import assert from "node:assert";
 import { createHash, randomBytes } from "node:crypto";
-import { rm, writeFile } from "node:fs/promises";
+import { mkdir, readdir, rm, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { buffer } from "node:stream/consumers";
@@ -610,13 +610,40 @@ describe("createFilesystemStorageService", () => {
 		const again = store().finally(() => {
 			storing = false;
 		});
-		const sizes = new Set<number | undefined>();
+		const seen = new Set<string>();
 		while (storing) {
-			sizes.add((await storage.statOutboxAttachment(...ids))?.sizeBytes);
+			const listed = await storage.listOutboxAttachments(
+				ids[0],
+				ids[1],
+				ids[2],
+			);
+			for (const { outboxAttachmentId, sizeBytes } of listed) {
+				seen.add(`${outboxAttachmentId} ${sizeBytes}`);
+			}
 		}
 		await again;
 
-		assert.deepStrictEqual([...sizes], [8 * 1024 * 1024]);
+		assert.deepStrictEqual([...seen], [`att1 ${8 * 1024 * 1024}`]);
+	});
+
+	test("a write removes what an earlier process left half written, and no write that is going on", async () => {
+		const root = join(testBasePath, "after-a-stop");
+		const partials = join(root, ".partial");
+		await mkdir(partials, { recursive: true });
+		await writeFile(join(partials, "old"), "half");
+		await writeFile(join(partials, "going-on"), "half");
+		const longAgo = new Date(Date.now() - 2 * 60 * 60 * 1000);
+		await utimes(join(partials, "old"), longAgo, longAgo);
+
+		await createFilesystemStorageService(root).storeBodyPart({
+			accountConfigId: "cfg1",
+			accountId: "acc123",
+			messageId: "msg1",
+			partPath: "1",
+			content: Buffer.from("whole"),
+		});
+
+		assert.deepStrictEqual(await readdir(partials), ["going-on"]);
 	});
 
 	test("listOutboxAttachments returns only the named draft, and every object in it", async () => {

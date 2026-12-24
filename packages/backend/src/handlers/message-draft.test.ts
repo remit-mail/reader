@@ -824,25 +824,41 @@ describe("a forward that cannot take everything along", () => {
 		assert.deepEqual(await drafts(), []);
 	});
 
-	it("leaves a draft that nobody can send when it stops halfway", async () => {
-		const { storeOutboxAttachment } = client.storage;
-		let stored = 0;
-		client.storage.storeOutboxAttachment = async (params) => {
-			stored += 1;
-			if (stored === 2) throw new Error("storage is gone");
-			return storeOutboxAttachment(params);
-		};
+	for (const { what, fail } of [
+		{
+			what: "storage fails",
+			fail: async () => {
+				throw new Error("storage is gone");
+			},
+		},
+		{
+			what: "a copy disappears before it is confirmed",
+			fail: ({ outboxAttachmentId }: { outboxAttachmentId: string }) =>
+				store.outboxAttachment.deleteMany(accountConfigId, [
+					outboxAttachmentId,
+				]),
+		},
+	]) {
+		it(`leaves a draft that nobody can send when ${what} halfway`, async () => {
+			const { storeOutboxAttachment } = client.storage;
+			let stored = 0;
+			client.storage.storeOutboxAttachment = async (params) => {
+				stored += 1;
+				if (stored === 2) await fail(params);
+				return storeOutboxAttachment(params);
+			};
 
-		const { status } = await forwardOf(mixed(TEXT, FILE, FILE));
+			const { status } = await forwardOf(mixed(TEXT, FILE, FILE));
 
-		assert.equal(status, 500);
-		const [{ outboxMessageId, textBody }] = await drafts();
-		assert.doesNotMatch(textBody ?? "", /Forwarded message/);
-		await assert.rejects(
-			() => client.outboxQueue.send(accountConfigId, outboxMessageId),
-			{ name: "ForwardOriginalMissingError" },
-		);
-	});
+			assert.equal(status, 500);
+			const [{ outboxMessageId, textBody }] = await drafts();
+			assert.doesNotMatch(textBody ?? "", /Forwarded message/);
+			await assert.rejects(
+				() => client.outboxQueue.send(accountConfigId, outboxMessageId),
+				{ name: "ForwardOriginalMissingError" },
+			);
+		});
+	}
 });
 
 describe("copying one file of a mail to a draft", () => {

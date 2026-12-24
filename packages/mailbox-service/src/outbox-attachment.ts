@@ -307,6 +307,22 @@ export class OutboxAttachmentService {
 		);
 		if (attachment) return { outcome: "Completed", attachment };
 
+		// `reserve` decides. This only saves reading a file it would refuse.
+		const nowSeconds = this.now();
+		const others = held.filter(
+			(item) =>
+				item.outboxAttachmentId !== outboxAttachmentId &&
+				holdsRoom(item, nowSeconds),
+		);
+		if (others.length >= OUTBOX_ATTACHMENT_MAX_COUNT) {
+			const usedBytes = others.reduce((sum, item) => sum + item.sizeBytes, 0);
+			return this.reservationRefusal(
+				{ outcome: "OverCountCap", usedBytes },
+				filename,
+				0,
+			);
+		}
+
 		const content = await input.read(OUTBOX_ATTACHMENT_MAX_TOTAL_BYTES);
 		if (!content) {
 			return this.reject(
@@ -326,8 +342,6 @@ export class OutboxAttachmentService {
 
 	private reserve = async (
 		input: MintOutboxAttachmentInput,
-		// The id is the row's own, and the key is built from it after the fact, so
-		// there is exactly one place an attachment's identity comes from.
 		outboxAttachmentId = base36uuid(),
 	): Promise<OutboxAttachmentItem | Refused> => {
 		const outbox = await this.getWritableDraft(

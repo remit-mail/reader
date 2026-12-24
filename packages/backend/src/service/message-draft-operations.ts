@@ -22,8 +22,15 @@ import {
 	replySubject,
 	replyThread,
 } from "@remit/data-ports/reply-envelope";
-import { AddressRole, MessageDraftKind } from "@remit/domain-enums";
-import { ownedMessages } from "@remit/mailbox-service";
+import {
+	AddressRole,
+	MessageDraftKind,
+	OutboxAttachmentRejectionReason,
+} from "@remit/domain-enums";
+import {
+	type OutboxAttachmentRejectionReasonValue,
+	ownedMessages,
+} from "@remit/mailbox-service";
 import type { ApiConfig } from "../config/api-config.js";
 import { loadSignatureForAccount } from "../handlers/account-signature.js";
 import { copyPartToDraft } from "./copied-attachment-operations.js";
@@ -97,6 +104,18 @@ const bodiesOf = (above: QuotedBlock, quoted?: QuotedBlock) => ({
 const DRAFT_COST = { any: 7, line: 10, tab: 10, escaped: 12, control: 28 };
 /** A character of the original, which stays in memory beside the draft. */
 const ORIGINAL_COST = 2;
+
+/**
+ * What is wrong with the file itself, or with the room on the draft. Any other
+ * reason says that the copying went wrong, and then the forward is not complete.
+ */
+const CANNOT_COME_ALONG: ReadonlySet<OutboxAttachmentRejectionReasonValue> =
+	new Set([
+		OutboxAttachmentRejectionReason.EmptyFile,
+		OutboxAttachmentRejectionReason.FileTooLarge,
+		OutboxAttachmentRejectionReason.MessageTooLarge,
+		OutboxAttachmentRejectionReason.TooManyAttachments,
+	]);
 
 /** The start of a picture's address, where HTML or CSS has an address. */
 const WRITTEN_PICTURE = /[="'(]\s*data:image\//i;
@@ -209,9 +228,14 @@ export const createMessageDraftFor = async (
 			file,
 			readFile,
 		);
-		if (copied.outcome === "Rejected") {
-			attachmentsLeftBehind.push(copied.rejection.message);
+		if (copied.outcome === "Completed") continue;
+		const { reason, message } = copied.rejection;
+		if (!CANNOT_COME_ALONG.has(reason)) {
+			throw new Error(
+				`Part ${file.partPath} of message ${messageId} was not copied to draft ${outboxMessageId}: ${reason}`,
+			);
 		}
+		attachmentsLeftBehind.push(message);
 	}
 	const draft = await updateOutboxMessageFor(
 		client,

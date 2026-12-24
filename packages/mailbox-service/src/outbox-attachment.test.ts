@@ -437,6 +437,20 @@ describe("copying a file of a mail to a draft", () => {
 		);
 	});
 
+	it("does not read a file when the draft has as many as it can hold", async () => {
+		const { service } = await build();
+		for (let index = 0; index < OUTBOX_ATTACHMENT_MAX_COUNT; index += 1) {
+			await mint(service, { sizeBytes: 1 });
+		}
+
+		const result = await copy(service, () => assert.fail("it was read"));
+
+		assert.equal(
+			result.outcome === "Rejected" && result.rejection.reason,
+			OutboxAttachmentRejectionReason.TooManyAttachments,
+		);
+	});
+
 	it("refuses a file over the limit without holding room for it", async () => {
 		const { service } = await build();
 
