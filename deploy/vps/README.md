@@ -127,10 +127,6 @@ Sign in once with `remit login <address>`. A script uses `REMIT_TOKEN`, which
 `remit login <address> --print` gives, together with `REMIT_SERVER`. The commands
 that manage the server need no sign-in.
 
-A script can trust the exit code of these commands. `remit accounts
-test-connection` ends with an error when a connection it tested fails, and prints
-why.
-
 For a scheduled copy of the settings use `remit config save <file>`. It needs no
 sign-in and keeps the previous file when it fails. `remit config export > <file>`
 empties that file before it starts. `remit config import --document <file>

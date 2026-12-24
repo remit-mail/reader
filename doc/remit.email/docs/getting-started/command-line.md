@@ -131,7 +131,7 @@ remit search invoice --json
 remit accounts test-connection --account-id anna@example.com \
   --username anna@example.com --imap-host imap.example.com --imap-port 993 \
   --imap-tls=true --imap-start-tls=false ||
-  echo "Remit can't connect to the mail server"
+  echo "The connection test failed"
 ```
 
 Without a password it tests the settings that are saved for the account. When a connection fails, the command prints the reason and ends with an error. It does the same when sending was tested and doesn't work.
