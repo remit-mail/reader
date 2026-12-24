@@ -541,7 +541,7 @@ export class DrizzleCalendarStore implements ICalendarStore {
 					this.collection(write.accountConfigId, write.calendarId),
 				);
 			case "RemoveSignIn": {
-				const { accountConfigId, accountId } = write;
+				const { accountConfigId, accountId, openChanges } = write;
 				const account = and(
 					eq(accountTable.accountId, accountId),
 					eq(accountTable.accountConfigId, accountConfigId),
@@ -550,11 +550,28 @@ export class DrizzleCalendarStore implements ICalendarStore {
 				);
 				return [
 					this.guard(
-						exists(
-							this.db
-								.select({ accountId: accountTable.accountId })
-								.from(accountTable)
-								.where(account),
+						and(
+							exists(
+								this.db
+									.select({ accountId: accountTable.accountId })
+									.from(accountTable)
+									.where(account),
+							),
+							openChanges === undefined
+								? undefined
+								: eq(
+										this.db.$count(
+											calendarChangeTable,
+											and(
+												eq(
+													calendarChangeTable.accountConfigId,
+													accountConfigId,
+												),
+												eq(calendarChangeTable.accountId, accountId),
+											),
+										),
+										openChanges,
+									),
 						),
 					),
 					...this.deleteCalendars(

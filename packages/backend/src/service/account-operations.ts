@@ -664,23 +664,53 @@ export const deleteAccountFor = async (
 	};
 };
 
+/** What goes for good with the sign-in of an account that can do without it. */
+export const removableSignInOf = async (
+	client: RemitClient<never>,
+	accountConfigId: string,
+	accountId: string,
+): Promise<{ email: string; openChanges: number }> => {
+	const existing = await client.account.get(accountId);
+	unwrap(ownedAccount(existing, accountConfigId, "act"));
+	const { email } = existing;
+	if (signInProviderOf(existing)) {
+		const refusal = new BadRequestError(
+			`${email} works through this sign-in alone. Remove the account to take the sign-in away.`,
+		);
+		refusal.publicApiError = { code: "mail_needs_sign_in" };
+		throw refusal;
+	}
+	const changes = await client.calendarStore.repos.calendarChange.list(
+		accountConfigId,
+		accountId,
+	);
+	return { email, openChanges: changes.length };
+};
+
 export const disconnectSignInFor = async (
 	client: RemitClient<never>,
 	accountConfigId: string,
 	accountId: string,
 	providers: ProviderList,
+	confirmation?: number,
 ): Promise<AccountResponse> => {
-	const existing = await client.account.get(accountId);
-	unwrap(ownedAccount(existing, accountConfigId, "act"));
-	if (signInProviderOf(existing)) {
-		const refusal = new BadRequestError(
-			`${existing.email} works through this sign-in alone. Remove the account to take the sign-in away.`,
+	const { openChanges } = await removableSignInOf(
+		client,
+		accountConfigId,
+		accountId,
+	);
+	if (confirmation !== undefined && confirmation !== openChanges) {
+		throw new BadRequestError(
+			`The confirmation is not ${openChanges}, the number of changes that may not have reached the provider, so nothing was removed.`,
 		);
-		refusal.publicApiError = { code: "mail_needs_sign_in" };
-		throw refusal;
 	}
 	await client.calendarStore.commit([
-		{ kind: "RemoveSignIn", accountConfigId, accountId },
+		{
+			kind: "RemoveSignIn",
+			accountConfigId,
+			accountId,
+			openChanges: confirmation,
+		},
 	]);
 	return accountResponseFor(
 		client,

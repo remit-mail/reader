@@ -1,9 +1,16 @@
 import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
 import { after, before, beforeEach, describe, it } from "node:test";
 import { setTimeout as sleep } from "node:timers/promises";
 import type { MailboxItem } from "@remit/data-ports";
 import { deriveAccountConfigId } from "@remit/data-ports/id";
-import { MailboxSpecialUse } from "@remit/domain-enums";
+import {
+	AccountService,
+	CalendarChangeKind,
+	CalendarChangeState,
+	CalendarColor,
+	MailboxSpecialUse,
+} from "@remit/domain-enums";
 import { processMailboxManagement } from "@remit/imap-worker/mailbox-management";
 import { processEvent, type WorkerEvent } from "@remit/imap-worker/process";
 import {
@@ -53,7 +60,7 @@ beforeEach(async () => {
 	handled = 0;
 	const { client, queue } = mine;
 	deps = {
-		apiConfig: { publicOrigin: ORIGIN } as never,
+		apiConfig: { publicOrigin: ORIGIN, providers: async () => [] } as never,
 		apiClient: testApi(client),
 		client: {
 			...client,
@@ -295,6 +302,72 @@ describe("delete_account", () => {
 
 		assert.equal(result.isError, true);
 		assert.doesNotMatch(result.content[0].text, /@/);
+	});
+});
+
+describe("disconnect_sign_in", () => {
+	it("removes nothing until the user agreed to losing the changes there are", async () => {
+		const { calendarStore, account } = mine.client;
+		const { accountConfigId, accountId } = mine.account;
+		await account.update(accountId, {
+			syncedServices: [AccountService.Mail, AccountService.Calendar],
+		});
+		await calendarStore.commit([
+			{
+				kind: "ConnectCalendar",
+				calendar: {
+					accountConfigId,
+					accountId,
+					remoteCalendarId: "harbour",
+					displayName: "Harbour",
+					color: CalendarColor.Cal2,
+					timezone: "Europe/Amsterdam",
+					readOnly: false,
+					subscriptionEnabled: true,
+				},
+			},
+		]);
+		const calendars = () =>
+			calendarStore.repos.calendarCollection.listByAccountConfig(
+				accountConfigId,
+			);
+		const [{ calendarId }] = await calendars();
+		const change = () =>
+			calendarStore.commit([
+				{
+					kind: "PutChange",
+					change: {
+						calendarObjectId: randomUUID(),
+						calendarId,
+						accountConfigId,
+						recurrenceId: "",
+						changeId: randomUUID(),
+						kind: CalendarChangeKind.Put,
+						state: CalendarChangeState.Pending,
+						baseIcalData: "",
+						icalData: "",
+						reason: "",
+					},
+				},
+			]);
+
+		await change();
+		const asked = await answer("disconnect_sign_in", { accountId });
+		assert.match(String(asked.question), / 1 change in them /);
+		await change();
+		const { confirmation } = asked;
+		const again = await answer("disconnect_sign_in", {
+			accountId,
+			confirmation,
+		});
+		assert.match(String(again.question), / 2 changes in them /);
+		assert.equal((await calendars()).length, 1);
+
+		await answer("disconnect_sign_in", {
+			accountId,
+			confirmation: again.confirmation,
+		});
+		assert.deepEqual(await calendars(), []);
 	});
 });
 

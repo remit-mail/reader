@@ -481,8 +481,13 @@ describe("starting from an account", () => {
 });
 
 describe("disconnecting", () => {
-	const disconnect = (accountId: string) =>
-		request("DELETE", `/accounts/${accountId}/sign-in`);
+	const disconnect = (accountId: string, confirmation?: string) =>
+		request(
+			"DELETE",
+			`/accounts/${accountId}/sign-in`,
+			null,
+			confirmation === undefined ? null : { confirmation },
+		);
 
 	it("takes the sign-in with its calendars, and leaves the mail", async () => {
 		const { email } = await person();
@@ -527,7 +532,11 @@ describe("disconnecting", () => {
 		]);
 		assert.equal((await config()).accounts[0].signIn?.openChanges, 1);
 
-		const account = await answered<AccountResponse>(disconnect(accountId));
+		const wrong = await disconnect(accountId, "0");
+		assert.equal(wrong.statusCode, 400);
+		assert.equal((await config()).accounts[0].signIn?.openChanges, 1);
+
+		const account = await answered<AccountResponse>(disconnect(accountId, "1"));
 
 		assert.equal(account.signIn, undefined);
 		const { updatedAt, ...left } = await onlyAccount();

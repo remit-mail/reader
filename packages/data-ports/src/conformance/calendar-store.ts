@@ -452,10 +452,11 @@ export function calendarStoreConformance(
 		});
 
 		describe("taking the sign-in off an account", () => {
-			const removeSignIn = (): CalendarWrite => ({
+			const removeSignIn = (openChanges?: number): CalendarWrite => ({
 				kind: "RemoveSignIn",
 				accountConfigId: account.accountConfigId,
 				accountId: account.accountId,
+				openChanges,
 			});
 
 			test("takes its calendars and their open changes, and no other", async () => {
@@ -476,7 +477,8 @@ export function calendarStoreConformance(
 				await connect();
 				account = { ...account, accountId: other.accountId };
 
-				await store.commit([removeSignIn()]);
+				await writesNothing([removeSignIn(0)]);
+				await store.commit([removeSignIn(1)]);
 
 				const left = await calendars();
 				assert.equal(left.length, 2);

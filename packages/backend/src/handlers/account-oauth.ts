@@ -358,11 +358,15 @@ export const AccountSignInOperations = {
 		ctx: HandlerContext,
 	): Promise<AccountResponse> => {
 		const { accountId } = context.request.params as { accountId: string };
+		const { confirmation } = context.request.query as {
+			confirmation?: number;
+		};
 		return disconnectSignInFor(
 			ctx.client,
 			ctx.identity.accountConfigId,
 			accountId,
 			ctx.config.providers,
+			confirmation,
 		);
 	},
 } satisfies Record<

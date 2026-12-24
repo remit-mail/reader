@@ -15,7 +15,10 @@ import {
 import { registerContractTools } from "./contract-tools.js";
 import { registerDeleteTools } from "./delete-tools.js";
 import type { McpDeps } from "./deps.js";
-import { registerAccountEraseTool, registerEraseTools } from "./erase-tools.js";
+import {
+	registerAccountEraseTools,
+	registerEraseTools,
+} from "./erase-tools.js";
 import { registerFilterTools } from "./filter-tools.js";
 import { registerFolderTools } from "./folder-tools.js";
 import {
@@ -94,7 +97,7 @@ const buildServer = (
 		registerEraseTools(server, deps, deriveAccountConfigId(principal.userId));
 	}
 	if (principal.scopes.includes(MCP_ACCOUNT_SCOPE)) {
-		registerAccountEraseTool(
+		registerAccountEraseTools(
 			server,
 			deps,
 			deriveAccountConfigId(principal.userId),

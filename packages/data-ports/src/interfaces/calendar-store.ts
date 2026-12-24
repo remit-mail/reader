@@ -197,13 +197,14 @@ export interface DeleteCalendarCollectionWrite {
 /**
  * Takes the sign-in off an account whose mail uses a password, with its connected
  * calendars, their events and their open changes. Fails the whole commit with a
- * `CalendarOvertakenError` when the account was removed, or when its mail uses
- * the sign-in.
+ * `CalendarOvertakenError` when the account was removed, when its mail uses the
+ * sign-in, or when it has another number of open changes than `openChanges`.
  */
 export interface RemoveSignInWrite {
 	kind: "RemoveSignIn";
 	accountConfigId: string;
 	accountId: string;
+	openChanges?: number;
 }
 
 export type CalendarWrite =

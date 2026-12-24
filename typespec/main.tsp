@@ -1586,15 +1586,24 @@ namespace RemitApi {
 
   @route("/accounts/{accountId}/sign-in")
   namespace AccountSignInOperations {
-    @doc("Take the sign-in off an account whose mail uses an app password. Its connected calendars go from here, and nothing changes at the provider. Answers 400 `mail_needs_sign_in` when the mail itself uses the sign-in: then removing the account is the way.")
+    @doc("Take the sign-in off an account whose mail uses an app password. Its connected calendars go from here, with the changes that have not reached the provider, and nothing changes at the provider. Answers 400 `mail_needs_sign_in` when the mail itself uses the sign-in: then removing the account is the way.")
     @extension("x-amazon-apigateway-integration", APIGatewayIntegration)
     @extension("x-remit-scope", "account")
     @commandName("accounts remove-sign-in")
     @toolEffect(ToolEffect.Destroy)
     @delete
-    op disconnectSignIn(@path accountId: UUID):
+    op disconnectSignIn(
+      @path accountId: UUID,
+
+      @doc("The number of changes that may not have reached the provider, `openChanges` in the account's `signIn`, as the user saw it in the question. They are erased for good. With another number nothing is removed and the answer is 400. A program with a token has to send it, or the answer is 400. `remit` fills it in when it asks a person, and a script gives it itself.")
+      @extension("x-remit-token-required", true)
+      @minValue(0)
+      @query(#{ explode: true })
+      confirmation?: int32,
+    ):
       | AccountResponse
       | ValidationError
+      | ConflictError
       | NotFoundError
       | UnauthorizedError;
   }
