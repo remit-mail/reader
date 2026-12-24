@@ -23,10 +23,12 @@ export {
 	type FieldOutcome,
 } from "./compare.js";
 export {
+	type ConnectedUndo,
 	calendarAsAccount,
 	isConnected,
 	organizedElsewhere,
 	planConnectedEdit,
+	planConnectedUndo,
 	selfIn,
 } from "./connected.js";
 export { correctCalendarSuggestion } from "./correct.js";
