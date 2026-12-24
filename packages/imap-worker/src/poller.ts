@@ -42,6 +42,11 @@ await runQueuePoller({
 			handler,
 			functionName: "imap-worker-messages",
 		},
+		// Nothing sends to this queue any more. It is read for one release, together
+		// with its dead-letter queue: the sidecar keeps a queue that left
+		// `queues.json`, so jobs from an earlier version would stay there for good
+		// and `remit doctor` would report them. The queue and its settings go in the
+		// release after that.
 		{
 			queueUrl: env.SQS_QUEUE_URL_FLAGS,
 			handler,

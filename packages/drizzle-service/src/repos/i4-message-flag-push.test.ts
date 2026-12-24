@@ -123,6 +123,18 @@ describe("MessageFlagPushRepo (relational counterpart to MessageFlagPushService)
 		assert.equal(found?.state, "processing");
 	});
 
+	test("markQueued leaves a marker alone that a worker has or is done with", async () => {
+		const input = seedInput();
+		await repo.put(input);
+		await repo.updateState(input.messageId, input.flagName, "processing");
+
+		await repo.markQueued(input.messageId, input.flagName);
+		await repo.markQueued(randomId(), input.flagName);
+
+		const found = await repo.find(input.messageId, input.flagName);
+		assert.equal(found?.state, "processing");
+	});
+
 	test("updateState throws on a marker that does not exist", async () => {
 		await assert.rejects(() =>
 			repo.updateState(randomId(), "\\Seen", "queued"),
@@ -176,14 +188,14 @@ describe("MessageFlagPushRepo (relational counterpart to MessageFlagPushService)
 	test("delete clears the marker (confirmed push / external delete)", async () => {
 		const input = seedInput();
 		await repo.put(input);
-		await repo.delete(input.messageId, input.flagName);
+		await repo.delete(input.messageId, input.flagName, input.operation);
 
 		const found = await repo.find(input.messageId, input.flagName);
 		assert.equal(found, null);
 	});
 
 	test("delete on an absent marker is a no-op, never throws", async () => {
-		await assert.doesNotReject(() => repo.delete(randomId(), "\\Seen"));
+		await assert.doesNotReject(() => repo.delete(randomId(), "\\Seen", "add"));
 	});
 
 	test("listByAccountId returns every pending marker for the account, none for another", async () => {

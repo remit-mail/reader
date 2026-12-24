@@ -17,7 +17,11 @@ import type {
 	ImapNamespaces,
 	MailboxStatusRead,
 } from "../types.js";
-import { FETCHED_PIECE_BYTES, MailCutOffError } from "../types.js";
+import {
+	FETCHED_PIECE_BYTES,
+	FlagRefusedError,
+	MailCutOffError,
+} from "../types.js";
 
 interface StoredMessage {
 	raw: Buffer;
@@ -621,40 +625,26 @@ export class FakeImapConnection implements IImapConnection {
 		}
 	}
 
-	private touch = (
-		detail: string,
-		uids: number[],
-		change: (flags: Set<string>) => void,
-	) => {
+	changeFlag = async (
+		uid: number,
+		flagName: string,
+		operation: "add" | "remove",
+	): Promise<void> => {
+		const { selected } = this;
 		this.server.run(
 			"STORE",
-			`${this.selected} ${this.uidList(uids)} ${detail}`,
+			`${selected} ${uid} ${operation === "add" ? "+" : "-"}${flagName}`,
 		);
-		const folder = this.writable();
-		const modseq = this.server.bumpModseq(folder);
-		for (const uid of uids) {
-			const stored = folder.messages.get(uid);
-			if (!stored) continue;
-			change(stored.flags);
-			stored.modseq = modseq;
+		if (this.server.ignoreNext.delete("STORE")) {
+			throw new FlagRefusedError(`${selected}`, uid, flagName);
 		}
+		const folder = this.writable();
+		const stored = folder.messages.get(uid);
+		if (!stored) return;
+		if (operation === "add") stored.flags.add(flagName);
+		else stored.flags.delete(flagName);
+		stored.modseq = this.server.bumpModseq(folder);
 	};
-
-	addFlags = async (uids: number[], flags: string[]): Promise<void> =>
-		this.touch(`+${flags.join(" ")}`, uids, (set) => {
-			for (const flag of flags) set.add(flag);
-		});
-
-	removeFlags = async (uids: number[], flags: string[]): Promise<void> =>
-		this.touch(`-${flags.join(" ")}`, uids, (set) => {
-			for (const flag of flags) set.delete(flag);
-		});
-
-	setFlags = async (uids: number[], flags: string[]): Promise<void> =>
-		this.touch(flags.join(" "), uids, (set) => {
-			set.clear();
-			for (const flag of flags) set.add(flag);
-		});
 
 	createMailbox = async (
 		path: string,
