@@ -9,9 +9,8 @@ use crate::api::client::{
 use crate::api::http::Operation;
 use crate::api::runtime::visible;
 use crate::api::types::{
-    CreateMessageDraftInput, CreateOutboxMessageInput, MessageDraftKind, MessageTextSource,
-    MintOutboxAttachmentInput, MintOutboxAttachmentResponse, OutboxMessageResponse, String256,
-    Uuid,
+    CreateMessageDraftInput, CreateOutboxMessageInput, MessageDraftKind, MintOutboxAttachmentInput,
+    MintOutboxAttachmentResponse, OutboxMessageResponse, String256, Uuid,
 };
 use crate::mail::{MAIL, Reader, ask, flag, head, is_terminal, lines};
 use crate::names::Names;
@@ -94,7 +93,7 @@ pub fn commands() -> Vec<Command> {
             .args(shared())
             .after_help(ABOUT_SENDING),
         Command::new("forward")
-            .about("Send a mail on to somebody else, without its attachments")
+            .about("Send a mail on to somebody else, with its files")
             .arg(mail())
             .arg(to("The address of somebody who gets it. Repeat it for more people"))
             .args(copies("from-message"))
@@ -294,23 +293,18 @@ async fn answer(
     if is_forward && to_addresses.is_none() {
         to_addresses = Some(ask_recipients()?);
     }
-    let operation = DescribeMessage {
-        message_id: message_id.clone(),
-        body: None,
-    };
-    let (_, original) = reader.ask(&operation).await?;
     let written = match text {
         Text::Given(text) => text.clone(),
         Text::Editor(writing) => {
+            let operation = DescribeMessage {
+                message_id: message_id.clone(),
+                body: None,
+            };
+            let (_, original) = reader.ask(&operation).await?;
             let operation = GetMessageText {
                 message_id: message_id.clone(),
             };
             let (_, quoted) = reader.ask(&operation).await?;
-            if is_forward && quoted.source == MessageTextSource::None {
-                let text = "This mail has no text, and a forward leaves attachments behind. \
-                            So nothing of it would arrive.";
-                return Err(text.to_owned().into());
-            }
             let below = format!(
                 "Below your text comes your signature, and then the original:\n\n{}\n{}",
                 head(&original),
@@ -335,15 +329,16 @@ async fn answer(
         bcc_addresses,
         account_id,
     };
-    let draft = make(reader, &CreateMessageDraft { message_id, body }, text).await?;
-    let stays = files::attachments(&original.body_parts);
-    if is_forward && !stays.is_empty() {
+    let (answer, made) = make(reader, &CreateMessageDraft { message_id, body }, text).await?;
+    let left = made.attachments_left_behind.unwrap_or_default();
+    if !left.is_empty() {
         eprint!(
-            "These attachments of the original don't go along:\n{}",
-            files::list(&stays)
+            "Not everything goes along:\n{}",
+            lines(&left.join("\n"), "  ")
         );
     }
-    Ok(draft)
+    let mail = serde_json::from_str(&answer).expect("it has all of a draft");
+    Ok((answer, mail))
 }
 
 fn nothing_written(writing: &Writing) -> Failure {
@@ -353,9 +348,12 @@ fn nothing_written(writing: &Writing) -> Failure {
 }
 
 /// Makes a draft on the server. What the person wrote stays here when that fails.
-async fn make<O>(reader: &Reader<'_>, operation: &O, text: &Text) -> Result<Draft, Failure>
+async fn make<O: Operation>(
+    reader: &Reader<'_>,
+    operation: &O,
+    text: &Text,
+) -> Result<(String, O::Answer), Failure>
 where
-    O: Operation<Answer = OutboxMessageResponse>,
     O::Refusal: std::fmt::Debug,
 {
     let draft = reader.try_ask(operation).await.map_err(|error| {

@@ -304,7 +304,7 @@ fn row(number: usize, mail: &OutboxMessageResponse) -> String {
 /// Why it isn't sent, when there is a reason.
 fn reason(mail: &OutboxMessageResponse, indent: &str) -> String {
     let missing = mail.missing_original_id.as_ref();
-    let missing = missing.map(|_| "Nothing of the mail that it forwards is in it.");
+    let missing = missing.map(|_| "Not all of the mail that it forwards is in it.");
     let reasons = mail.last_error.as_deref().into_iter().chain(missing);
     reasons.map(|reason| lines(reason, indent)).collect()
 }

@@ -555,6 +555,13 @@ impl Tidy<'_> {
             others.extend(moved);
         }
         report.unfinished += std::mem::take(&mut report.undone);
+        // The server counts mail that is back already as done.
+        if report.unsure > 0 {
+            let unsure = count(std::mem::take(&mut report.unsure));
+            report.reasons.push(format!(
+                "Not sure: {unsure}. You can safely give `remit undo` again."
+            ));
+        }
         let later = "`remit undo` goes on with the rest.";
         finish(&names, report, Some(others), later)
     }
