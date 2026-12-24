@@ -532,7 +532,6 @@ describe("executeUnifiedThreadListing", () => {
 	const params = (
 		overrides: Partial<UnifiedThreadParams> = {},
 	): UnifiedThreadParams => ({
-		starredOnly: false,
 		count: false,
 		results: true,
 		...overrides,
@@ -541,7 +540,7 @@ describe("executeUnifiedThreadListing", () => {
 	test("sends the row filters into the starred query", async () => {
 		const calls: Call[] = [];
 		await executeUnifiedThreadListing(buildListingClient(calls), CONFIG_ID, {
-			...params({ starredOnly: true }),
+			...params({ starred: true }),
 			category: ["social", "personal"] as MessageCategory[],
 			unread: true,
 			attachments: true,
@@ -571,7 +570,7 @@ describe("executeUnifiedThreadListing", () => {
 	test("sends the row filters into the search query", async () => {
 		const calls: Call[] = [];
 		await executeUnifiedThreadListing(buildListingClient(calls), CONFIG_ID, {
-			...params({ starredOnly: true }),
+			...params({ starred: true }),
 			searchText: "invoice",
 			unread: true,
 		});
@@ -591,13 +590,13 @@ describe("executeUnifiedThreadListing", () => {
 		const first = await executeUnifiedThreadListing(
 			buildListingClient(calls, 42),
 			CONFIG_ID,
-			params({ starredOnly: true, count: true, unread: true }),
+			params({ starred: true, count: true, unread: true }),
 		);
 		const later = await executeUnifiedThreadListing(
 			buildListingClient(calls, 42),
 			CONFIG_ID,
 			params({
-				starredOnly: true,
+				starred: true,
 				count: true,
 				unread: true,
 				continuationToken: "page-3",
@@ -627,7 +626,7 @@ describe("executeUnifiedThreadListing", () => {
 		);
 	});
 
-	test("everywhere reads one folder that no search reaches", async () => {
+	test("a folder is read by itself, also when no search reaches it", async () => {
 		const read = async (scope: Partial<UnifiedThreadParams>) => {
 			const calls: Call[] = [];
 			await executeUnifiedThreadListing(
@@ -640,7 +639,7 @@ describe("executeUnifiedThreadListing", () => {
 					},
 				},
 				CONFIG_ID,
-				params({ everywhere: true, ...scope }),
+				params(scope),
 			);
 			return calls.flatMap(({ mailboxIds }) => [...(mailboxIds ?? [])]);
 		};
@@ -662,12 +661,12 @@ describe("executeUnifiedThreadListing", () => {
 				params({ count: true, results: false, ...scope }),
 			);
 
-		assert.deepEqual(await counted(1000, { searchText: "invoice" }), {
+		assert.deepEqual(await counted(1001, { searchText: "invoice" }), {
 			count: 1000,
 			hasMoreThanCount: true,
 		});
-		assert.deepEqual(await counted(999, { from: "alice" }), { count: 999 });
-		assert.deepEqual(await counted(1000, { unread: true }), { count: 1000 });
+		assert.deepEqual(await counted(1000, { from: "alice" }), { count: 1000 });
+		assert.deepEqual(await counted(1001, { unread: true }), { count: 1001 });
 	});
 
 	test("reads the count alone when results are not wanted", async () => {
@@ -675,7 +674,7 @@ describe("executeUnifiedThreadListing", () => {
 		const response = await executeUnifiedThreadListing(
 			buildListingClient(calls, 7),
 			CONFIG_ID,
-			params({ starredOnly: true, count: true, results: false }),
+			params({ starred: true, count: true, results: false }),
 		);
 
 		assert.deepEqual(
@@ -691,7 +690,7 @@ describe("executeUnifiedThreadListing", () => {
 		const response = await executeUnifiedThreadListing(
 			buildListingClient(calls, 7),
 			CONFIG_ID,
-			params({ starredOnly: true }),
+			params({ starred: true }),
 		);
 
 		assert.equal(response.count, undefined);
@@ -704,7 +703,7 @@ describe("executeUnifiedThreadListing", () => {
 	test("sends from and subject as their own terms", async () => {
 		const calls: Call[] = [];
 		await executeUnifiedThreadListing(buildListingClient(calls), CONFIG_ID, {
-			...params({ starredOnly: true }),
+			...params({ starred: true }),
 			from: "alice",
 			subject: "invoice",
 		});

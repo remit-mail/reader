@@ -14,17 +14,27 @@ import {
 	settleSpamReportBulk,
 } from "./message.js";
 
-it("gives the parts in the order of the mail", () => {
-	const part = (partPath: string) => ({
-		bodyPartId: partPath,
-		partPath,
-		mediaType: "TEXT",
-		mediaSubtype: "plain",
-		sizeOctets: 1,
-		isMultipart: false,
-	});
+it("says which parts the app lists as attachments", () => {
+	const part = (partPath: string, type: string, disposition?: string) => {
+		const [mediaType, mediaSubtype] = type.split("/");
+		return {
+			bodyPartId: partPath,
+			partPath,
+			mediaType,
+			mediaSubtype,
+			sizeOctets: 1,
+			disposition,
+			isMultipart: false,
+		};
+	};
 	const parts = buildBodyPartResponses(
-		["10", "2.1", "1", "2", "2.10", "2.9"].map(part),
+		[
+			part("1", "TEXT/plain"),
+			part("2", "IMAGE/png", "inline"),
+			part("3", "APPLICATION/pdf", "attachment"),
+			part("4", "MESSAGE/rfc822", "inline"),
+			part("4.2", "APPLICATION/pdf", "attachment"),
+		],
 		{
 			contentDeliveryDomain: "https://mail.example.org",
 			accountConfigId: "config",
@@ -33,8 +43,10 @@ it("gives the parts in the order of the mail", () => {
 		},
 	);
 	assert.deepEqual(
-		parts.map(({ partPath }) => partPath),
-		["1", "2", "2.1", "2.9", "2.10", "10"],
+		parts.flatMap(({ partPath, isAttachment }) =>
+			isAttachment ? [partPath] : [],
+		),
+		["3", "4"],
 	);
 });
 

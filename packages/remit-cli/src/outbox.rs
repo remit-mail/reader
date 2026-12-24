@@ -68,13 +68,15 @@ async fn send_again(
     let found = reader.client.send(&operation).await;
     let mail = found.map_err(|error| explain(reader, &operation.outbox_message_id, error))?;
     let mut may_have_arrived = None;
-    if mail.status == OutboxMessageStatus::Unfiled && is_terminal() {
+    if mail.status == OutboxMessageStatus::Unfiled {
+        may_have_arrived = Some(is_terminal());
+    }
+    if may_have_arrived == Some(true) {
         eprintln!("{}", whole(&mail));
         if !yes("This mail may already have arrived. Send it again?")? {
             eprintln!("Nothing was sent.");
             return Ok(());
         }
-        may_have_arrived = Some(true);
     }
     let operation = SendOutboxMessage {
         outbox_message_id: operation.outbox_message_id,

@@ -2,7 +2,7 @@
 
 use crate::Failure;
 use crate::api::runtime::{is_control, visible};
-use crate::api::types::{BodyPartResponse, ContentDisposition, MediaType};
+use crate::api::types::BodyPartResponse;
 use crate::oauth::causes;
 use reqwest::{Client, Response, StatusCode, Url};
 use std::fs::{File, OpenOptions};
@@ -12,28 +12,15 @@ use std::time::Duration;
 
 /// How long the server can be silent. A large file takes as long as it needs.
 const SILENCE: Duration = Duration::from_secs(60);
-/// How often to ask for a file that the server still has to get from the mail server.
-const TRIES: u32 = 10;
+/// How often to ask for a file that the server still has to get from the mail server. The
+/// pauses between them add up to a minute, which is how long the server gives one attempt.
+const TRIES: u32 = 7;
 /// The longest name of a file, in bytes, on Linux and macOS.
 const LONGEST_NAME: usize = 255;
 
-/// What the app lists below a mail as its attachments. A forwarded mail is one, and what is
-/// attached to that mail is inside it. `attachmentParts` in `@remit/data-ports` is the same.
+/// What the app lists below a mail as its attachments.
 pub fn attachments(parts: &[BodyPartResponse]) -> Vec<&BodyPartResponse> {
-    let is_mail = |part: &BodyPartResponse| {
-        let kind = part.media_subtype.to_lowercase();
-        part.media_type == MediaType::Message && matches!(kind.as_str(), "rfc822" | "global")
-    };
-    let is_inside_mail = |part: &BodyPartResponse| {
-        let mut mails = parts.iter().filter(|part| is_mail(part));
-        mails.any(|mail| part.part_path.starts_with(&format!("{}.", mail.part_path)))
-    };
-    let is_attached = |part: &BodyPartResponse| {
-        part.disposition == Some(ContentDisposition::Attachment) || is_mail(part)
-    };
-    let all = parts.iter().filter(|part| !part.is_multipart);
-    all.filter(|part| is_attached(part) && !is_inside_mail(part))
-        .collect()
+    parts.iter().filter(|part| part.is_attachment).collect()
 }
 
 /// The attachments with the numbers that `attachments save` takes.
@@ -185,8 +172,10 @@ impl<'a> Files<'a> {
                 eprintln!("The server is getting {name} from the mail server.");
             }
             let wait = response.headers().get("retry-after");
-            let wait = wait.and_then(|value| value.to_str().ok()?.parse().ok());
-            tokio::time::sleep(Duration::from_secs(wait.unwrap_or(1))).await;
+            let wait: Option<u64> = wait.and_then(|value| value.to_str().ok()?.parse().ok());
+            // Longer each time, and never shorter than the server asks.
+            let wait = wait.unwrap_or(0).max(1 << (tried - 1));
+            tokio::time::sleep(Duration::from_secs(wait)).await;
         }
         let reason = "The server doesn't have it yet. Try again in a minute.";
         Err(format!("{name} wasn't saved. {reason}").into())
@@ -239,56 +228,76 @@ fn at(path: &Path, error: &std::io::Error) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{attachments, choose, file_name};
+    use super::{Files, attachments, choose, file_name};
     use crate::api::types::BodyPartResponse;
     use serde_json::json;
+    use std::io::{BufRead, BufReader, Write};
+    use std::net::TcpListener;
 
-    fn part(path: &str, kind: &str, disposition: Option<&str>, name: &str) -> BodyPartResponse {
-        let (media_type, media_subtype) = kind.split_once('/').unwrap();
-        let mut part = json!({
+    fn part(path: &str, is_attachment: bool, name: &str, address: &str) -> BodyPartResponse {
+        serde_json::from_value(json!({
             "bodyPartId": "p".repeat(25),
             "partPath": path,
-            "mediaType": media_type,
-            "mediaSubtype": media_subtype,
+            "mediaType": "APPLICATION",
+            "mediaSubtype": "pdf",
             "sizeOctets": 1,
             "dispositionFilename": name,
-            "isMultipart": media_type == "MULTIPART",
-            "contentUrl": "https://mail.example.org/content/1",
-        });
-        if let Some(disposition) = disposition {
-            part["disposition"] = disposition.into();
-        }
-        serde_json::from_value(part).unwrap()
+            "isMultipart": false,
+            "isAttachment": is_attachment,
+            "contentUrl": address,
+        }))
+        .unwrap()
     }
 
     #[test]
-    fn lists_and_finds_what_the_app_lists() {
+    fn finds_an_attachment_by_its_number_or_its_name() {
+        let part = |path, is_attachment, name| part(path, is_attachment, name, "");
         let parts = [
-            part("0", "MULTIPART/MIXED", None, ""),
-            part("1", "TEXT/PLAIN", None, ""),
-            part("2", "IMAGE/PNG", Some("inline"), "logo.png"),
-            part("3", "APPLICATION/PDF", Some("attachment"), "a.pdf"),
-            part(
-                "4",
-                "MESSAGE/RFC822",
-                Some("inline"),
-                "Forwarded message.eml",
-            ),
-            part("4.2", "APPLICATION/PDF", Some("attachment"), "inside.pdf"),
-            part("5", "APPLICATION/PDF", Some("attachment"), "A.pdf"),
+            part("1", false, "logo.png"),
+            part("2", true, "a.pdf"),
+            part("3", true, "Forwarded message.eml"),
+            part("4", true, "A.pdf"),
         ];
         let paths = |found: &[&BodyPartResponse]| {
             let paths = found.iter().map(|part| part.part_path.clone());
             paths.collect::<Vec<_>>()
         };
         let all = attachments(&parts);
-        assert_eq!(paths(&all), ["3", "4", "5"]);
-        assert_eq!(paths(&choose(&all, &[]).unwrap()), ["3", "4", "5"]);
-        assert_eq!(paths(&choose(&all, &["2"]).unwrap()), ["4"]);
+        assert_eq!(paths(&choose(&all, &[]).unwrap()), ["2", "3", "4"]);
+        assert_eq!(paths(&choose(&all, &["2"]).unwrap()), ["3"]);
         // Two files can have one name, and each is saved once.
-        assert_eq!(paths(&choose(&all, &["a.pdf", "1"]).unwrap()), ["3", "5"]);
-        assert!(choose(&all, &["inside.pdf"]).is_err());
+        assert_eq!(paths(&choose(&all, &["a.pdf", "1"]).unwrap()), ["2", "4"]);
+        assert!(choose(&all, &["logo.png"]).is_err());
         assert!(choose(&all, &["0"]).is_err());
+    }
+
+    /// Storage keeps the parts of a mail compressed, and some servers send them like that.
+    #[tokio::test]
+    async fn saves_a_compressed_attachment_as_it_was() {
+        let body = b"\x1f\x8b\x08\x00\x00\x00\x00\x00\x00\xff\xcb\xcc+\xcb\xcfLNU01\xe2\x02\x008\xf6+J\x0b\x00\x00\x00";
+        let server = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = format!("http://{}", server.local_addr().unwrap());
+        let answers = std::thread::spawn(move || {
+            let (mut caller, _) = server.accept().unwrap();
+            let mut request = BufReader::new(caller.try_clone().unwrap()).lines();
+            while request.next().unwrap().unwrap() != "" {}
+            let length = body.len();
+            write!(
+                caller,
+                "HTTP/1.1 200 OK\r\ncontent-encoding: gzip\r\ncontent-length: {length}\r\n\r\n"
+            )
+            .unwrap();
+            caller.write_all(body).unwrap();
+        });
+        let folder = std::env::temp_dir().join(format!("remit-files-{}", std::process::id()));
+        std::fs::create_dir(&folder).unwrap();
+        let part = part("2", true, "invoice.txt", &format!("{address}/content/2"));
+        let saved = Files::new(&address, "token").save(&part, &folder).await;
+        let path = saved.unwrap_or_else(|failure| panic!("{}", failure.text));
+        let text = std::fs::read_to_string(path).unwrap();
+        std::fs::remove_dir_all(&folder).unwrap();
+        answers.join().unwrap();
+        assert_eq!(text, "invoice 42\n");
     }
 
     #[test]

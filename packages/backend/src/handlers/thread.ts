@@ -20,7 +20,6 @@ import type {
 import { countOf } from "./unified-threads.js";
 
 const DEFAULT_THREADS_PAGE_SIZE = 50;
-const THREAD_MESSAGES_PAGE_SIZE = 100;
 
 // Project to fields used by ListThreadsResponse — keep in sync with handler mapping.
 // Includes ThreadMessage table key fields (accountConfigId, threadMessageId) and
@@ -241,8 +240,6 @@ export const buildListThreadMessagesOptions = (query: {
 }) => ({
 	order: query.order ?? ("asc" as const),
 	continuationToken: query.continuationToken,
-	// Without one the read stops at a hundred and gives no token for the rest.
-	limit: THREAD_MESSAGES_PAGE_SIZE,
 	excludeDeleted: true,
 });
 
