@@ -116,13 +116,9 @@ export const accountSettingRegistry = {
 	[AccountSettingName.FolderRoleAppointmentLabel]: StringSettingSchema,
 	/**
 	 * Deprecated tombstone: superseded by `FolderRoleAppointment` (RFC 032
-	 * exclusive-folder-appointment, #976). Kept only so `baseSettingName`
-	 * recognises leftover `MailboxRole#<mailboxId>` rows written by the #963/#964
-	 * backfill instead of throwing `Unknown account setting name`; the read-side
-	 * groupers (`groupAccountOverrides`, `groupMailboxOverrides`,
-	 * `groupFolderAppointmentsByAccount`) already skip any base they don't
-	 * explicitly handle, so a `MailboxRole` row is ignored, not surfaced. Do not
-	 * write new rows under this name. Remove once the row-deletion migration ships.
+	 * exclusive-folder-appointment, #976). Rows of the #963/#964 backfill can still
+	 * carry it, and every reader passes over them. Do not write new rows under this
+	 * name. Remove once the row-deletion migration ships.
 	 */
 	[AccountSettingName.MailboxRole]: StringSettingSchema,
 	[AccountSettingName.DefaultInvitationSenderAccountId]: StringSettingSchema,
@@ -153,8 +149,9 @@ const isAccountSettingNameValue = (
 /**
  * Derive the base enum member from a stored name. Strips the `#<suffix>` from a
  * composite name; returns a plain name unchanged. Throws when the base segment
- * is not a registered setting (let-it-crash — an unknown key is a programmer
- * error, never an ad-hoc column).
+ * is not a registered setting, because a caller asks for one by a name it knows.
+ * Code that reads a whole list compares the names itself: the list can hold a
+ * setting that another release wrote.
  */
 export function baseSettingName(
 	name: StoredSettingName,

@@ -4,7 +4,6 @@ import type {
 	IAccountSettingRepository,
 } from "@remit/data-ports";
 import {
-	baseSettingName,
 	composeSettingName,
 	SETTING_NAME_SEPARATOR,
 } from "@remit/data-ports/account-settings";
@@ -78,7 +77,7 @@ export const groupAccountOverrides = (
 	for (const setting of settings) {
 		const accountId = targetIdOf(setting.name);
 		if (!accountId) continue;
-		const base = baseSettingName(setting.name);
+		const [base] = setting.name.split(SETTING_NAME_SEPARATOR);
 		if (base === ACCOUNT_OVERRIDE_NAMES.displayName) {
 			const displayName = stringValueOf(setting);
 			if (displayName === undefined) continue;
@@ -212,7 +211,7 @@ export const groupMailboxOverrides = (
 	for (const setting of settings) {
 		const mailboxId = targetIdOf(setting.name);
 		if (!mailboxId) continue;
-		const base = baseSettingName(setting.name);
+		const [base] = setting.name.split(SETTING_NAME_SEPARATOR);
 		if (base === MAILBOX_OVERRIDE_NAMES.displayName) {
 			const displayName = stringValueOf(setting);
 			if (displayName === undefined) continue;

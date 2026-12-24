@@ -3,7 +3,6 @@ import type {
 	IAccountSettingRepository,
 } from "@remit/data-ports";
 import {
-	baseSettingName,
 	composeSettingName,
 	SETTING_NAME_SEPARATOR,
 } from "@remit/data-ports/account-settings";
@@ -44,7 +43,7 @@ export const groupSignaturesByAccount = (
 	for (const setting of settings) {
 		const accountId = accountIdOf(setting.name);
 		if (!accountId) continue;
-		const base = baseSettingName(setting.name);
+		const [base] = setting.name.split(SETTING_NAME_SEPARATOR);
 		const text = stringValueOf(setting);
 		if (text === undefined) continue;
 		const current = byAccount.get(accountId) ?? {};
