@@ -150,9 +150,7 @@ export const createMessageDraftFor = async (
 			"This message holds attachments only, and a forward leaves attachments behind, so nothing of it would arrive.",
 		);
 	}
-	const [text] = part
-		? await read([part.partPath], config.textMemoryBytes)
-		: [];
+	const text = part ? await read(part, config.textMemoryBytes) : "";
 	const quoted =
 		part &&
 		buildQuotedBlock(

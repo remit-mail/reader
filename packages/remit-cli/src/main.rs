@@ -98,6 +98,7 @@ fn main() -> ExitCode {
 }
 
 fn command() -> Command {
+    let hide = |option: Arg| option.hide(true);
     let command = Command::new("remit")
         .version(env!("CARGO_PKG_VERSION"))
         .about("Read and manage your remit mail and calendar")
@@ -109,7 +110,14 @@ fn command() -> Command {
         .subcommands(compose::commands())
         .subcommand(edit::command())
         .subcommands(outbox::commands())
-        .subcommands(api::cli::subcommands());
+        .subcommands(api::cli::subcommands())
+        // Only the app makes and mails something in one request. The server refuses these.
+        .mut_subcommand("drafts", |drafts| {
+            drafts.mut_subcommand("create", |create| create.mut_arg("send-immediately", hide))
+        })
+        .mut_subcommand("events", |events| {
+            events.mut_subcommand("create", |create| create.mut_arg("attendees", hide))
+        });
     mail::add_to_attachments(command)
 }
 

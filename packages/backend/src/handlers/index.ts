@@ -37,7 +37,11 @@ import { ClassificationStatsOperations } from "./classification-stats.js";
 import { configOperations } from "./config.js";
 import { FilterDetailOperations, FilterOperations } from "./filter.js";
 import { FolderRoleOperations } from "./folder-role.js";
-import { LabelDetailOperations, LabelOperations } from "./label.js";
+import {
+	LabelDetailOperations,
+	LabelOperations,
+	UnifiedLabelOperations,
+} from "./label.js";
 import {
 	MailboxDetailOperations,
 	MailboxOperations,
@@ -80,6 +84,7 @@ export const handlers = {
 	...FolderRoleOperations,
 	...FilterOperations,
 	...FilterDetailOperations,
+	...UnifiedLabelOperations,
 	...LabelOperations,
 	...LabelDetailOperations,
 	...SidebarOperations,

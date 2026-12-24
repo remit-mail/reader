@@ -497,6 +497,30 @@ describe("a draft that cannot be made", () => {
 		}
 	});
 
+	it("is not refused for its pictures, which the quote leaves out", async () => {
+		const config = testApiConfig({ textMemoryBytes: 1024 * 1024 });
+		const picture = `data:image/png;base64,${"A".repeat(2_000_000)}`;
+		const messageId = await arrive(
+			mail(
+				"Content-Type: text/html; charset=utf-8",
+				"",
+				`<p>Thursday?</p><img src="${picture}">`,
+			),
+			{ type: "text/html" },
+		);
+
+		const { status, body } = await draft(
+			messageId,
+			{ kind: "Reply" },
+			SUB,
+			config,
+		);
+
+		assert.equal(status, 200, JSON.stringify(body));
+		assert.match(body.textBody, /wrote:\n> Thursday\?$/);
+		assert.doesNotMatch(body.htmlBody, /base64/);
+	});
+
 	it("is refused for good for a mail the parser rejects", async () => {
 		const parts = Array.from({ length: 1001 }, () => ["--b", "", "x"]).flat();
 		const messageId = await arrive(

@@ -181,7 +181,9 @@ model CalendarSuggestion {
 // API Input Models
 // ============================================
 
-@doc("Body of `POST /calendar-suggestions/{suggestionId}/accept`. Names the collection the event is written into; there is no default, because filing someone else's invitation into a calendar the user did not pick is a decision the server does not get to make.")
+// No default for `calendarId`: filing someone else's invitation into a calendar
+// the user did not pick is a decision the server does not get to make.
+@doc("Input for accepting a suggested event.")
 model AcceptCalendarSuggestionInput {
   @doc("Collection the accepted event is written into.")
   calendarId: UUID;
@@ -193,7 +195,7 @@ model AcceptCalendarSuggestionInput {
   event?: UpdateCalendarEventInput;
 }
 
-@doc("Body of `POST /calendar-suggestions/{suggestionId}/dismiss`.")
+@doc("Input for putting a suggested event aside.")
 model DismissCalendarSuggestionInput {
   @doc("Also stop offering invitations from this message's sender, by writing a standing `Filter` rule. `false` dismisses this one card and nothing else.")
   muteSender: boolean = false;

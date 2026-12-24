@@ -281,6 +281,17 @@ it("stays signed in until somebody disconnects it, and then says so", async () =
 		}
 	}
 
+	// A mail is made first, and then sent by its id. The help offers nothing else.
+	const mail = join(home, "mail.json");
+	const input = { accountId: id, toAddresses: [EMAIL], sendImmediately: true };
+	writeFileSync(mail, JSON.stringify(input));
+	const create = ["drafts", "create"];
+	const sent = await remit([...create, "--input", mail, "--yes"]);
+	assert.equal(sent.code, 1);
+	assert.match(sent.stderr, /made as a draft first/);
+	const help = await remit([...create, "--help"]);
+	assert.doesNotMatch(help.stdout, /send-immediately/);
+
 	// It has to say itself which account goes. An empty folder needs nothing.
 	const removal = ["accounts", "delete", id, "--yes"];
 	const unconfirmed = await remit(removal);

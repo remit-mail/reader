@@ -232,7 +232,6 @@ model CreateOutboxMessageInput {
 
   @doc("Whether to send immediately or save as draft")
   @harmlessWhen(false)
-  @needsPerson
   sendImmediately?: boolean = false;
 }
 

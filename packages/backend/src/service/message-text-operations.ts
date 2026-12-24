@@ -48,16 +48,13 @@ const SOURCES = [
 /** The whole text of a message out of its parts, and which part it came from. */
 export const wholeText = async (
 	parts: readonly DescribedPart[],
-	read: (
-		partPaths: readonly string[],
-		memoryBytes: number,
-	) => Promise<string[]>,
+	read: (part: DescribedPart, memoryBytes: number) => Promise<string>,
 	memoryBytes: number,
 ): Promise<Pick<MessageTextResponse, "source" | "text">> => {
 	for (const { source, partOf, toText } of SOURCES) {
 		const part = partOf(parts);
 		if (!part) continue;
-		const [stored] = await read([part.partPath], memoryBytes);
+		const stored = await read(part, memoryBytes);
 		const text = toText(stored, memoryOf(memoryBytes, tooLargeForHost));
 		if (text.trim() !== "") return { source, text };
 	}
