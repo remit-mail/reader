@@ -3033,7 +3033,7 @@ run_update() {
 	if _engine=$(engine_too_old); then
 		abandon_run \
 			"$_target needs $_engine. Nothing was changed and this instance is still running $RUN_FROM. Update ${_engine%% *} on the server first, then update again." \
-			"$PROG update"
+			"remit status"
 		return 1
 	fi
 
