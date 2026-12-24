@@ -5,7 +5,6 @@ import type {
 	CalendarChangeItem,
 	CalendarCollectionItem,
 	CalendarObjectItem,
-	CalendarWrite,
 	ConnectCalendarWrite,
 	PutCalendarChangeInput,
 } from "@remit/data-ports";
