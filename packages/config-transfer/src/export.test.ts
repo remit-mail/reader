@@ -198,7 +198,7 @@ test("a configuration exports as a document the current schema accepts", async (
 
 	assert.equal(ReaderConfigDocumentSchema.safeParse(document).success, true);
 	assert.equal(document.kind, "reader.config");
-	assert.equal(document.schemaVersion, 4);
+	assert.equal(document.schemaVersion, 5);
 	assert.deepEqual(document.provenance, {
 		accountConfigId: ACCOUNT_CONFIG_ID,
 		instance: "reader.ischen.nl",
@@ -235,10 +235,15 @@ test("each account declares the credential it will need back", async () => {
 	const document = await exportFixture(fullFixture());
 	const [password, oauth] = document.accounts;
 
-	assert.deepEqual(password?.credentials, { required: "password" });
+	assert.deepEqual(password?.credentials, {
+		required: "password",
+		provider: "",
+		providerAccountId: "",
+	});
 	assert.deepEqual(oauth?.credentials, {
 		required: "oauth",
 		provider: "microsoft",
+		providerAccountId: "",
 	});
 });
 
@@ -585,22 +590,15 @@ test("a Microsoft account exports the same from both forms of its row", async ()
 	assert.deepEqual(accounts, before.accounts);
 });
 
-test("an account whose sign-in the format can't name is refused by address", async () => {
+test("an account the format refuses is named by its address", async () => {
 	const fixture = fullFixture();
-	const [account] = fixture.accounts;
-	assert.ok(account);
 	fixture.accounts = [
-		{
-			...account,
-			email: "me@example.com",
-			authType: AccountAuthType.Oauth,
-			provider: "example",
-		},
+		{ ...passwordAccount(), email: "me@example.com", username: "" },
 	];
 
 	await assert.rejects(
 		exportFixture(fixture),
-		/accounts\[me@example\.com\]\.authType/,
+		/accounts\[me@example\.com\]\.username/,
 	);
 });
 

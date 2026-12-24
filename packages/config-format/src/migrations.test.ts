@@ -1,6 +1,10 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { ConfigMalformedError, ConfigVersionError } from "./errors.js";
+import {
+	ConfigCredentialError,
+	ConfigMalformedError,
+	ConfigVersionError,
+} from "./errors.js";
 import { readGoldenConfigDocument } from "./fixtures.js";
 import {
 	type ConfigMigration,
@@ -85,6 +89,61 @@ test("v3 lifts to v4 by marking each filter's status unknown", () => {
 		schemaVersion: 4,
 		filters: [{ name: "GitHub", status: null }],
 	});
+});
+
+const v4Document = () =>
+	liftToCurrentVersion(
+		readGoldenConfigDocument() as Record<string, unknown>,
+		1,
+		configMigrations,
+		4,
+	) as Record<string, unknown> & { accounts: Record<string, unknown>[] };
+
+test("v4 lifts to v5 by giving each account its provider and its services", () => {
+	const { accounts } = readConfigDocument(v4Document());
+
+	assert.deepEqual(
+		accounts.map(({ credentials, syncedServices }) => ({
+			credentials,
+			syncedServices,
+		})),
+		[
+			{
+				credentials: {
+					required: "password",
+					provider: "",
+					providerAccountId: "",
+				},
+				syncedServices: ["Mail"],
+			},
+			{
+				credentials: {
+					required: "oauth",
+					provider: "microsoft",
+					providerAccountId: "",
+				},
+				syncedServices: ["Mail"],
+			},
+		],
+	);
+});
+
+test("a v4 document with a secret beside its credentials is still refused", () => {
+	const source = v4Document();
+	source.accounts[1].credentials = {
+		required: "oauth",
+		provider: "microsoft",
+		refreshToken: "secret",
+	};
+
+	assert.throws(() => readConfigDocument(source), ConfigCredentialError);
+});
+
+test("a v4 document can't have an account of another provider", () => {
+	const source = v4Document();
+	source.accounts[1].authType = "oauth";
+
+	assert.throws(() => readConfigDocument(source), ConfigMalformedError);
 });
 
 test("a document whose filters no migration can read is malformed", () => {
