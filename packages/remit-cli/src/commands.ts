@@ -265,7 +265,7 @@ const reportLines = (report: RemitImapConfigImportReport): string[] => [
 	...report.warnings.map((w) => `  warning: ${w.message}`),
 	...(report.accountsNeedingCredentials.length > 0
 		? [
-				`${report.accountsNeedingCredentials.length} account(s) need their password again.`,
+				`${report.accountsNeedingCredentials.length} account(s) need their password or their sign-in again.`,
 			]
 		: []),
 ];
