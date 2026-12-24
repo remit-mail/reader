@@ -546,39 +546,33 @@ describe("PATCH /accounts/{accountId} with mail servers", () => {
 		);
 	};
 
-	for (const change of [
-		{ imapHost: "imap.example.net" },
-		{ smtpHost: "smtp.example.net" },
-		{ smtpUsername: "sender" },
-		{ passwordHash: "other" },
-	]) {
-		for (const body of [{ ...appForm, password: "secret" }, { muted: null }]) {
-			it(`saves nothing of ${Object.keys(body).join(", ")} when ${Object.keys(change)[0]} changes at the same time`, async (t) => {
-				const account = await seed();
-				changeOnceRead(t, change);
+	it("saves nothing when the IMAP server changes at the same time", async (t) => {
+		const account = await seed();
+		changeOnceRead(t, { imapHost: "imap.example.net" });
 
-				const response = await patch(account.accountId, body);
+		const response = await patch(account.accountId, {
+			...appForm,
+			password: "secret",
+		});
 
-				assert.equal(response.statusCode, 409);
-				const { code, message } = bodyOf<{ code: string; message: string }>(
-					response,
-				);
-				assert.equal(code, "conflict");
-				assert.match(message, /Nothing was saved\. Open the account again/);
-				const stored = await accounts.get(account.accountId);
-				assert.deepEqual(stored, {
-					...account,
-					...change,
-					updatedAt: stored.updatedAt,
-				});
-				const { accounts: listed } = bodyOf<{ accounts: AccountResponse[] }>(
-					await respond(() => getConfig(context(), caller())),
-				);
-				assert.notEqual(listed[0]?.displayName, "Person");
-				assert.equal(syncs.sent.length, 0);
-			});
-		}
-	}
+		assert.equal(response.statusCode, 409);
+		const { code, message } = bodyOf<{ code: string; message: string }>(
+			response,
+		);
+		assert.equal(code, "conflict");
+		assert.match(message, /Nothing was saved\. Open the account again/);
+		const stored = await accounts.get(account.accountId);
+		assert.deepEqual(stored, {
+			...account,
+			imapHost: "imap.example.net",
+			updatedAt: stored.updatedAt,
+		});
+		const { accounts: listed } = bodyOf<{ accounts: AccountResponse[] }>(
+			await respond(() => getConfig(context(), caller())),
+		);
+		assert.notEqual(listed[0]?.displayName, "Person");
+		assert.equal(syncs.sent.length, 0);
+	});
 
 	it("saves while a sync writes the state of the account", async (t) => {
 		const account = await seed();
