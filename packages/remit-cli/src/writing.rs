@@ -3,8 +3,9 @@
 //! with it.
 
 use crate::Failure;
+use crate::api::types::Uuid;
 use signal_hook::consts::SIGINT;
-use std::fs::{DirBuilder, File, TryLockError};
+use std::fs::{DirBuilder, DirEntry, File, TryLockError};
 use std::io::ErrorKind;
 use std::os::unix::fs::DirBuilderExt;
 use std::path::PathBuf;
@@ -12,35 +13,49 @@ use std::process::Command;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
+const TEXT: &str = "mail.txt";
+const DRAFT: &str = "draft";
 const RULER: &str = "-------- Write above this line. From here on nothing is sent. --------";
 
 /// A folder with one text. The lock goes when the program does, however that happens.
 pub struct Writing {
-    command: String,
     folder: PathBuf,
     _lock: File,
 }
 
 impl Writing {
-    /// The text of a command such as `reply` with an id, or a new one when another program is
-    /// busy with it.
-    pub fn open(command: &str) -> Result<Self, String> {
+    /// The text with a name such as `write` that somebody didn't finish, or a new one. A text
+    /// that another program is busy with stays alone.
+    pub fn open(name: &str) -> Result<Self, String> {
         let all = crate::store::base("XDG_STATE_HOME", ".local/state")?.join("remit/writing");
-        let name = command.replace(' ', "-");
-        for copy in 1.. {
-            let folder = match copy {
-                1 => all.join(&name),
-                _ => all.join(format!("{name}-{copy}")),
-            };
+        let mut folders = DirBuilder::new();
+        let folders = folders.recursive(true).mode(0o700);
+        let failed = |error: std::io::Error| format!("{}: {error}", all.display());
+        folders.create(&all).map_err(failed)?;
+        let entries: std::io::Result<Vec<_>> = std::fs::read_dir(&all).map_err(failed)?.collect();
+        let mut left: Vec<_> = entries
+            .map_err(failed)?
+            .iter()
+            .map(DirEntry::path)
+            .collect();
+        left.retain(|folder| {
+            let own = folder.file_name().unwrap_or_default().to_string_lossy();
+            let copy = own.strip_prefix(name);
+            copy.is_some_and(|copy| copy.is_empty() || copy.starts_with('-'))
+                && folder.join(TEXT).exists()
+        });
+        left.sort();
+        let new = (1..).map(|copy| match copy {
+            1 => all.join(name),
+            _ => all.join(format!("{name}-{copy}")),
+        });
+        for folder in left.into_iter().chain(new) {
             let failed = |error: std::io::Error| format!("{}: {error}", folder.display());
-            let mut folders = DirBuilder::new();
-            let made = folders.recursive(true).mode(0o700).create(&folder);
-            made.map_err(failed)?;
+            folders.create(&folder).map_err(failed)?;
             let lock = File::open(&folder).map_err(failed)?;
             match lock.try_lock() {
                 Ok(()) => {
                     return Ok(Self {
-                        command: command.to_owned(),
                         folder,
                         _lock: lock,
                     });
@@ -52,8 +67,22 @@ impl Writing {
         unreachable!("the numbers don't end")
     }
 
+    /// Keeps the id of the draft that the text is in, from before it can be sent.
+    pub fn note(&self, draft: &Uuid) -> Result<(), String> {
+        crate::store::write_text(&self.folder.join(DRAFT), &draft.0)
+    }
+
+    pub fn draft(&self) -> Result<Option<Uuid>, String> {
+        let path = self.folder.join(DRAFT);
+        match std::fs::read_to_string(&path) {
+            Err(error) if error.kind() == ErrorKind::NotFound => Ok(None),
+            Err(error) => Err(format!("{}: {error}", path.display())),
+            Ok(id) => Ok(Some(Uuid(id))),
+        }
+    }
+
     fn path(&self) -> PathBuf {
-        self.folder.join("mail.txt")
+        self.folder.join(TEXT)
     }
 
     /// Opens the editor with a text to start from, and with what the person needs to see below
@@ -109,9 +138,8 @@ impl Writing {
     /// Why it stopped, and where the text is.
     pub fn kept(&self, reason: &str) -> String {
         format!(
-            "{reason}\nYour text is still on this computer, in {}. Continue with: remit {}",
+            "{reason}\nYour text is still on this computer, in {}. Run the same command again to go on with it.",
             self.path().display(),
-            self.command
         )
     }
 

@@ -32,6 +32,12 @@ const mayHaveArrivedOf = (context: Context): "Send" | "Refuse" =>
 		? "Refuse"
 		: "Send";
 
+/** The `updatedAt` of the draft the caller read. No version, or `*`, asks nothing. */
+const readUpdatedAtOf = (context: Context): number | undefined => {
+	const version = readIfMatch(context)?.replace(/^W\/|"/g, "");
+	return version && version !== "*" ? Number(version) : undefined;
+};
+
 export const OutboxOperations = {
 	OutboxOperations_createOutboxMessage: async (
 		context: Context,
@@ -83,7 +89,7 @@ export const OutboxDetailOperations = {
 			(context.request.params as { outboxMessageId: string }).outboxMessageId,
 			context.request.requestBody as UpdateOutboxMessageInput,
 			mayHaveArrivedOf(context),
-			readIfMatch(context),
+			readUpdatedAtOf(context),
 		),
 
 	OutboxDetailOperations_deleteOutboxMessage: async (

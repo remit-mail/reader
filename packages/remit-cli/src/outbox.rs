@@ -5,9 +5,11 @@ use crate::api::client::{GetOutboxMessage, ListOutboxMessages, SendOutboxMessage
 use crate::api::http::Error;
 use crate::api::runtime::visible;
 use crate::api::types::{OutboxMessageResponse, OutboxMessageStatus, Uuid};
+use crate::compose::Draft;
 use crate::mail::{Reader, flag, is_terminal, lines, moment, print, print_json, subject};
 use crate::numbers::{ID_LENGTH, is_id};
-use crate::{Failure, store, unsure};
+use crate::writing::Writing;
+use crate::{Failure, store};
 use clap::{Arg, ArgMatches, Command};
 use std::path::PathBuf;
 
@@ -71,12 +73,9 @@ async fn send_again(
     if mail.status == OutboxMessageStatus::Unfiled {
         may_have_arrived = Some(is_terminal());
     }
-    if may_have_arrived == Some(true) {
-        eprintln!("{}", whole(&mail));
-        if !yes("This mail may already have arrived. Send it again?")? {
-            eprintln!("Nothing was sent.");
-            return Ok(());
-        }
+    if may_have_arrived == Some(true) && !agrees(&mail)? {
+        eprintln!("Nothing was sent.");
+        return Ok(());
     }
     let operation = SendOutboxMessage {
         outbox_message_id: operation.outbox_message_id,
@@ -86,52 +85,101 @@ async fn send_again(
     send(reader, &operation, is_json).await
 }
 
-/// Goes on with a mail whose send had no answer. When it went out, that is what was asked.
-pub async fn go_on(reader: &Reader<'_>, id: Uuid, is_json: bool) -> Result<(), Failure> {
+/// Goes on with the mail that this command made before, as the server has it now.
+pub async fn go_on(
+    reader: &Reader<'_>,
+    id: Uuid,
+    writing: &Writing,
+    is_json: bool,
+) -> Result<(), Failure> {
     eprintln!(
-        "You sent this mail before, as draft {id}, and its answer got lost. Going on with that one."
+        "You didn't finish the last mail of this command, draft {id}. Going on with that one."
     );
     let operation = GetOutboxMessage {
         outbox_message_id: id.clone(),
     };
-    let (text, mail) = match reader.try_ask(&operation).await {
+    let draft = match reader.try_ask(&operation).await {
         Err(Error::Refused { reply, .. }) if reply.status == 404 => {
-            unsure::forget(&id)?;
             eprintln!(
                 "It isn't in the outbox any more: it was sent, or somebody deleted it. Look in Sent. \
-                 To send it once more, run the command again."
+                 To write another mail, run the command again."
             );
-            return Ok(());
+            return Ok(writing.remove()?);
         }
         found => found.map_err(|error| explain(reader, &id, error))?,
     };
     let is_on_its_way = matches!(
-        mail.status,
+        draft.1.status,
         OutboxMessageStatus::Queued | OutboxMessageStatus::Sending | OutboxMessageStatus::Sent
     );
-    if !is_on_its_way {
-        return send_again(reader, id, None, is_json).await;
+    if is_on_its_way {
+        writing.remove()?;
+        return told(&draft, is_json);
     }
-    unsure::forget(&id)?;
-    told(&text, &mail, is_json)
+    offer(reader, &draft, Some(writing), is_json).await
+}
+
+/// Asks a person whether a draft goes out. The writing keeps its id until the server took it
+/// or the person said no, so that the same command asks the server about this one.
+pub async fn offer(
+    reader: &Reader<'_>,
+    draft: &Draft,
+    writing: Option<&Writing>,
+    is_json: bool,
+) -> Result<(), Failure> {
+    let mail = &draft.1;
+    let is_sent = agrees(mail)?;
+    if is_sent {
+        eprintln!("Sending draft {}.", mail.outbox_message_id);
+        let operation = SendOutboxMessage {
+            outbox_message_id: mail.outbox_message_id.clone(),
+            without_original: None,
+            may_have_arrived: (mail.status == OutboxMessageStatus::Unfiled).then_some(true),
+        };
+        send(reader, &operation, is_json).await?;
+    }
+    if let Some(writing) = writing {
+        writing.remove()?;
+    }
+    if !is_sent {
+        return kept(draft, is_json);
+    }
+    Ok(())
+}
+
+fn agrees(mail: &OutboxMessageResponse) -> Result<bool, String> {
+    if mail.status == OutboxMessageStatus::Unfiled {
+        eprintln!("\n{}", whole(mail));
+        return yes("This mail may already have arrived. Send it again?");
+    }
+    eprint!("\n{}", head(mail));
+    yes("Send it?")
+}
+
+/// Says where a mail is that wasn't sent.
+pub fn kept((text, mail): &Draft, is_json: bool) -> Result<(), Failure> {
+    match mail.status {
+        _ if is_json => print_json(text),
+        OutboxMessageStatus::Unfiled => print("Nothing was sent.\n"),
+        _ => print(&format!(
+            "It is kept as a draft, and not sent. Send it with: remit send {}\n",
+            mail.outbox_message_id
+        )),
+    }
 }
 
 /// Sends a draft once. When the answer gets lost it says so, and leaves the rest to a person.
-pub async fn send(
+async fn send(
     reader: &Reader<'_>,
     operation: &SendOutboxMessage,
     is_json: bool,
 ) -> Result<(), Failure> {
-    let id = &operation.outbox_message_id;
-    let answer = reader.try_ask(operation).await;
-    if !matches!(&answer, Err(error) if is_doubtful(error)) {
-        unsure::forget(id)?;
-    }
-    let (text, mail) = answer.map_err(|error| explain(reader, id, error))?;
-    told(&text, &mail, is_json)
+    let sent = reader.try_ask(operation).await;
+    let sent = sent.map_err(|error| explain(reader, &operation.outbox_message_id, error))?;
+    told(&sent, is_json)
 }
 
-fn told(text: &str, mail: &OutboxMessageResponse, is_json: bool) -> Result<(), Failure> {
+fn told((text, mail): &Draft, is_json: bool) -> Result<(), Failure> {
     if is_json {
         return print_json(text);
     }
@@ -145,6 +193,7 @@ fn told(text: &str, mail: &OutboxMessageResponse, is_json: bool) -> Result<(), F
 /// Whether the server can have done it all the same.
 pub fn is_doubtful<R>(error: &Error<R>) -> bool {
     match error {
+        Error::Invalid(_) => false,
         Error::Refused { reply, .. } => !(400..500).contains(&reply.status) || reply.status == 429,
         _ => true,
     }

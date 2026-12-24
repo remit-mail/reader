@@ -87,8 +87,8 @@ export interface UpdateDraftInput {
 	references?: string[];
 	/** `null` once the original is in the draft. */
 	missingOriginalId?: string | null;
-	/** Whether the draft is still the one the caller read, by its `updatedAt`. Absent asks nothing. */
-	isAsRead?: (updatedAt: number) => boolean;
+	/** The `updatedAt` of the draft the caller read. A draft that changed since stays as it is. */
+	readUpdatedAt?: number;
 }
 
 const MAX_REFERENCES = 21;
@@ -304,8 +304,8 @@ export class OutboxQueueService {
 			);
 		}
 		refuseIfItMayHaveArrived(existing, mayHaveArrived);
-		const { isAsRead } = input;
-		if (isAsRead && !isAsRead(existing.updatedAt)) {
+		const isConditional = input.readUpdatedAt !== undefined;
+		if (isConditional && input.readUpdatedAt !== existing.updatedAt) {
 			throw new PreconditionFailedError(CHANGED_SINCE_READ_MESSAGE);
 		}
 
@@ -343,7 +343,7 @@ export class OutboxQueueService {
 		// Conditional on the status this decision was read from. A concurrent send
 		// can move the row to `queued` between the two, and an unconditional write
 		// would pull it back to `draft` while the worker may be sending it.
-		const updated = isAsRead
+		const updated = isConditional
 			? await this.outboxMessageService.updateIfUnchanged(
 					accountConfigId,
 					existing,
@@ -355,7 +355,7 @@ export class OutboxQueueService {
 					existing.status,
 					edit,
 				);
-		if (!updated && isAsRead) {
+		if (!updated && isConditional) {
 			throw new PreconditionFailedError(CHANGED_SINCE_READ_MESSAGE);
 		}
 		if (!updated) throw new ConflictError(MOVED_WHILE_EDITING_MESSAGE);

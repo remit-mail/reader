@@ -24,7 +24,6 @@ import { buildStorageContentUrl } from "@remit/storage-service";
 import type { ApiConfig } from "../config/api-config.js";
 import { getContentSigner } from "../derive/contentSignature.js";
 import { loadSignatureForAccount } from "../handlers/account-signature.js";
-import { etagMatches } from "../handlers/calendar-event.js";
 import type { RemitClient } from "./data-client.js";
 import { unwrap } from "./refusal.js";
 
@@ -175,7 +174,7 @@ export const updateOutboxMessageFor = async (
 	outboxMessageId: string,
 	input: UpdateOutboxMessageInput,
 	mayHaveArrived?: "Send" | "Refuse",
-	ifMatch?: string,
+	readUpdatedAt?: number,
 ): Promise<OutboxMessageResponse> => {
 	const updated = await client.outboxQueue.updateDraft(
 		accountConfigId,
@@ -194,9 +193,7 @@ export const updateOutboxMessageFor = async (
 			inReplyTo: input.inReplyTo,
 			references: input.references,
 			missingOriginalId: input.missingOriginalId,
-			...(ifMatch !== undefined && {
-				isAsRead: (updatedAt) => etagMatches(ifMatch, String(updatedAt)),
-			}),
+			readUpdatedAt,
 		},
 		mayHaveArrived,
 	);

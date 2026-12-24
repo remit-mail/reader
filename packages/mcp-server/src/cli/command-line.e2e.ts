@@ -385,6 +385,7 @@ const start = (name: string, file: string, env: object = {}): void => {
 const isLinux = process.platform === "linux";
 it("sends a mail once, although the program is killed and the connection drops", {
 	skip: !isLinux,
+	timeout: 120_000,
 }, async (t) => {
 	start("queue-sidecar", "src/main.ts", {
 		QUEUE_SIDECAR_PORT: queuePort,
@@ -486,38 +487,50 @@ kill -9 "$(ps -o ppid= -p $PPID | tr -d ' ')"
 	};
 	const killed = await inTerminal(["reply", messageId], "y", env);
 	assert.doesNotMatch(killed.shown, /Send it/);
+	// The same command again goes on with the same mail, whichever way its send got lost.
+	cut = "request";
+	const unsent = await inTerminal(["reply", messageId], "y", env);
+	assert.match(unsent.shown, /Going on with the text/);
+	const id = /Sending draft (\w+)/.exec(unsent.shown)?.[1] ?? "";
 	cut = "answer";
-	const { shown } = await inTerminal(["reply", messageId], "y", env);
-	assert.match(shown, /Going on with the text/);
-	assert.match(shown, /got lost/);
+	const unheard = await inTerminal(["reply", messageId], "y", env);
+	assert.match(unheard.shown, new RegExp(`Sending draft ${id}`));
+	assert.equal(unheard.code, 1);
+	const sent = async (draft: string) => {
+		const { accountConfigId } = account;
+		const mail = await store.outboxMessage.get(accountConfigId, draft);
+		return mail.status === "sent" ? mail : undefined;
+	};
+	const reply = await until(() => sent(id));
+	const unfiled = { status: "unfiled" } as const;
+	await store.outboxMessage.updateIfUnchanged(
+		account.accountConfigId,
+		reply,
+		unfiled,
+	);
+	const again = await inTerminal(["reply", messageId], "n", env);
+	assert.match(again.shown, /may already have arrived\. Send it again\?/);
+	assert.match(again.shown, /Nothing was sent/);
 	cut = undefined;
-	const id = /`remit send (\w+)`/.exec(shown)?.[1] ?? "";
-	const again = await remit(["send", id], { env });
-	assert.equal(again.code, 1);
-	assert.match(again.stderr, /cannot be sent again/);
+	assert.equal((await remit(["send", id], { env })).code, 1);
 
-	// A script that runs the whole command again gets the same mail, whichever way was lost.
-	let draft = "";
+	// A script makes a draft, and sends it by its id as often as it likes.
+	const write = ["write", "--to", "lee@example.com", "--json", "--text-body"];
+	const drafted = async (text: string): Promise<string> =>
+		JSON.parse((await remit([...write, text], { env })).stdout).outboxMessageId;
+	await drafted("Only a draft.");
 	for (const lost of ["request", "answer"] as const) {
-		const text = `The ${lost} got lost.`;
-		const write = ["write", "--to", "lee@example.com", "--text-body", text];
+		const draft = await drafted(`The ${lost} got lost.`);
 		cut = lost;
-		const unheard = await remit([...write, "--yes"], { env });
-		assert.equal(unheard.code, 1);
-		[, draft = ""] = /Sending draft (\w+)/.exec(unheard.stderr) ?? [];
+		assert.equal((await remit(["send", draft], { env })).code, 1);
 		cut = undefined;
-		const repeated = await remit([...write, "--yes"], { env });
-		assert.equal(repeated.code, 0, repeated.stderr);
-		assert.match(repeated.stderr, new RegExp(`as draft ${draft}`));
+		const repeated = await remit(["send", draft], { env });
+		assert.equal(repeated.code, lost === "answer" ? 1 : 0, repeated.stderr);
+		await until(() => sent(draft));
+		assert.equal((await remit(["send", draft], { env })).code, 1);
 	}
 
 	// The worker takes one job after the other, so a second reply would be here by now.
-	await until(
-		async () =>
-			(await store.outboxMessage.get(account.accountConfigId, draft)).status ===
-			"sent",
-	);
-	assert.equal((await remit(["send", id], { env })).code, 1);
 	const mails = smtp.received.join("").split("\r\n.\r\n").slice(0, -1);
 	assert.equal(mails.length, 3);
 	assert.match(mails[0] ?? "", /Friday is fine\..*> On Friday\?/s);
@@ -525,11 +538,7 @@ kill -9 "$(ps -o ppid= -p $PPID | tr -d ' ')"
 	assert.match(mails[2] ?? "", /The answer got lost\./);
 
 	// Somebody changes a draft in the app while it is open in the editor.
-	const kept = await remit(
-		["write", "--to", "lee@example.com", "--text-body", "First.", "--json"],
-		{ env },
-	);
-	const { outboxMessageId } = JSON.parse(kept.stdout);
+	const outboxMessageId = await drafted("First.");
 	writeFileSync(
 		editor,
 		`#!/bin/sh

@@ -4,32 +4,32 @@
 use crate::api::cli;
 use crate::api::client::{
     CompleteOutboxAttachment, CreateMessageDraft, CreateOutboxMessage, DescribeMessage,
-    GetMessageText, GetOutboxMessage, MintOutboxAttachment, SendOutboxMessage,
+    GetMessageText, GetOutboxMessage, MintOutboxAttachment,
 };
 use crate::api::http::Operation;
 use crate::api::runtime::visible;
 use crate::api::types::{
     CreateMessageDraftInput, CreateOutboxMessageInput, MessageDraftKind, MessageTextSource,
-    MintOutboxAttachmentInput, OutboxMessageResponse, String256, Uuid,
+    MintOutboxAttachmentInput, MintOutboxAttachmentResponse, OutboxMessageResponse, String256,
+    Uuid,
 };
-use crate::mail::{MAIL, Reader, flag, head, is_terminal, lines, print, print_json};
+use crate::mail::{MAIL, Reader, flag, head, is_terminal, lines};
 use crate::names::Names;
-use crate::outbox::{self, ask, yes};
+use crate::outbox::{self, ask};
 use crate::writing::{Writing, text_of};
-use crate::{Failure, files, numbers, unsure};
+use crate::{Failure, files, numbers};
 use clap::builder::Resettable;
 use clap::{Arg, ArgAction, ArgMatches, Command};
 use serde_json::Value;
-use std::hash::Hash;
 use std::path::{Path, PathBuf};
 
 const ABOUT_SENDING: &str = "\
-In a terminal you write the text in the editor that EDITOR says. Then you see who gets the mail \
-before you say yes. Without a yes it is kept as a draft: `remit outbox` shows it, and \
-`remit send` sends it.
+You write the text in the editor that EDITOR says. Then you see who gets the mail before you say \
+yes. Without a yes it is kept as a draft: `remit outbox` shows it, and `remit send` sends it.
 
-A script gives the text with --text-body or --text-file, and sends with --yes. When the answer \
-of the server gets lost, the same command goes on with the same mail, for half a day.";
+With --text-body or --text-file, such as in a script, nothing is sent. The mail is kept as a \
+draft, and --json has its id as outboxMessageId. `remit send` with that id sends it, and is safe \
+to repeat.";
 
 /// The option with the text, and the one with the file that it is in.
 pub fn text(command: &str) -> [Arg; 2] {
@@ -44,8 +44,8 @@ pub fn text(command: &str) -> [Arg; 2] {
     ]
 }
 
-/// The options of every command that can send.
-pub fn shared() -> [Arg; 3] {
+/// The options of every command that makes or changes a draft.
+pub fn shared() -> [Arg; 2] {
     let attach = "A file to send along. Repeat it for more files";
     [
         Arg::new("attach")
@@ -54,7 +54,6 @@ pub fn shared() -> [Arg; 3] {
             .action(ArgAction::Append)
             .value_parser(clap::value_parser!(PathBuf))
             .help(attach),
-        flag("yes", "Send it without a question"),
         flag("json", "Print what the server sent last, unchanged"),
     ]
 }
@@ -153,26 +152,56 @@ pub fn attached(matches: &ArgMatches) -> Result<Vec<&Path>, Failure> {
     Ok(attached)
 }
 
+/// Where the text comes from.
+enum Text {
+    Given(String),
+    Editor(Writing),
+}
+
 pub async fn run(reader: &Reader<'_>, name: &str, matches: &ArgMatches) -> Result<(), Failure> {
     let attached = attached(matches)?;
-    let given = match given_text(matches)? {
+    let is_json = matches.get_flag("json");
+    let text = match given_text(matches)? {
+        Some(text) => Text::Given(text),
         // A forward can do without a word of its own.
-        None if name == "forward" && !is_terminal() => Some(String::new()),
+        None if name == "forward" && !is_terminal() => Text::Given(String::new()),
         None if !is_terminal() => {
             let text =
                 "Give the text with --text-body or --text-file. The editor needs a terminal.";
             return Err(Failure::wrong_use(text.to_owned()));
         }
-        given => given,
+        None => Text::Editor(match name {
+            "write" => Writing::open(name)?,
+            name => Writing::open(&format!("{name}-{}", mail(matches)?))?,
+        }),
     };
-    let made = match name {
-        "write" => write(reader, given, matches).await?,
-        name => answer(reader, name == "forward", given, matches).await?,
-    };
-    match made {
-        Made::New(mark, draft) => finish(reader, &mark, *draft, &attached, matches).await,
-        Made::Before(id) => outbox::go_on(reader, id, matches.get_flag("json")).await,
+    if let Text::Editor(writing) = &text
+        && let Some(id) = writing.draft()?
+    {
+        return outbox::go_on(reader, id, writing, is_json).await;
     }
+    let draft = match name {
+        "write" => write(reader, &text, matches).await?,
+        name => answer(reader, name == "forward", &text, matches).await?,
+    };
+    let draft = attach(reader, draft, &attached).await;
+    match text {
+        Text::Given(_) => outbox::kept(&draft?, is_json),
+        Text::Editor(writing) => {
+            if draft.is_err() {
+                writing.remove()?;
+            }
+            let draft = draft?;
+            writing.note(&draft.1.outbox_message_id)?;
+            outbox::offer(reader, &draft, Some(&writing), is_json).await
+        }
+    }
+}
+
+fn mail(matches: &ArgMatches) -> Result<Uuid, Failure> {
+    let mail = matches.get_one::<String>("mail").expect("it is required");
+    let mail = numbers::mail(mail).map_err(Failure::wrong_use)?;
+    Ok(Uuid(mail.message))
 }
 
 pub fn given_text(matches: &ArgMatches) -> Result<Option<String>, Failure> {
@@ -196,19 +225,10 @@ fn ask_recipients() -> Result<Vec<String>, Failure> {
 /// The server's answer about a draft, as text and as what it holds.
 pub type Draft = (String, OutboxMessageResponse);
 
-enum Made {
-    /// A draft, with the mark that finds the same mail again.
-    New(String, Box<Draft>),
-    /// The same mail is there already, and nobody knows whether it was sent.
-    Before(Uuid),
-}
-
 /// Makes the draft of a new mail.
-async fn write(
-    reader: &Reader<'_>,
-    given: Option<String>,
-    matches: &ArgMatches,
-) -> Result<Made, Failure> {
+async fn write(reader: &Reader<'_>, text: &Text, matches: &ArgMatches) -> Result<Draft, Failure> {
+    let cc_addresses = addresses(matches, "cc-addresses")?;
+    let bcc_addresses = addresses(matches, "bcc-addresses")?;
     let names = Names::read(reader.session, &reader.client).await?;
     let account = matches.get_one::<String>("account").map(String::as_str);
     let account = names.sender(account)?;
@@ -224,10 +244,9 @@ async fn write(
         None | Some("") => String::new(),
         Some(signature) => format!("\n\n-- \n{signature}"),
     };
-    let (writing, text) = match given {
-        Some(text) => (None, format!("{}{signature}", text.trim_end())),
-        None => {
-            let writing = Writing::open("write")?;
+    let written = match text {
+        Text::Given(text) => format!("{}{signature}", text.trim_end()),
+        Text::Editor(writing) => {
             let below = format!(
                 "To: {}\nSubject: {}\n",
                 visible(&to_addresses.join(", ")),
@@ -235,36 +254,37 @@ async fn write(
             );
             let text = writing.edit(&signature, &below)?;
             let Some(text) = text.filter(|text| !text.is_empty()) else {
-                return Err(nothing_written(&writing));
+                return Err(nothing_written(writing));
             };
-            (Some(writing), text)
+            text
         }
     };
     let body = CreateOutboxMessageInput {
         account_id: account.account_id.clone(),
         to_addresses,
-        cc_addresses: addresses(matches, "cc-addresses")?,
-        bcc_addresses: addresses(matches, "bcc-addresses")?,
+        cc_addresses,
+        bcc_addresses,
         subject,
-        text_body: Some(text),
+        text_body: Some(written),
         html_body: None,
         in_reply_to: None,
         references: None,
         missing_original_id: None,
         send_immediately: None,
     };
-    make(reader, &CreateOutboxMessage { body }, matches, writing).await
+    make(reader, &CreateOutboxMessage { body }, text).await
 }
 
 /// Makes the draft of an answer or a forward. The server adds the signature and the original.
 async fn answer(
     reader: &Reader<'_>,
     is_forward: bool,
-    given: Option<String>,
+    text: &Text,
     matches: &ArgMatches,
-) -> Result<Made, Failure> {
-    let mail = matches.get_one::<String>("mail").expect("it is required");
-    let message_id = Uuid(numbers::mail(mail).map_err(Failure::wrong_use)?.message);
+) -> Result<Draft, Failure> {
+    let message_id = mail(matches)?;
+    let cc_addresses = addresses(matches, "cc-addresses")?;
+    let bcc_addresses = addresses(matches, "bcc-addresses")?;
     let account_id = match matches.get_one::<String>("account") {
         Some(name) => {
             let names = Names::read(reader.session, &reader.client).await?;
@@ -280,9 +300,9 @@ async fn answer(
         message_id: message_id.clone(),
     };
     let (_, original) = reader.ask(&operation).await?;
-    let (writing, text) = match given {
-        Some(text) => (None, text),
-        None => {
+    let written = match text {
+        Text::Given(text) => text.clone(),
+        Text::Editor(writing) => {
             let operation = GetMessageText {
                 message_id: message_id.clone(),
             };
@@ -292,18 +312,15 @@ async fn answer(
                             So nothing of it would arrive.";
                 return Err(text.to_owned().into());
             }
-            let kind = if is_forward { "forward" } else { "reply" };
-            let writing = Writing::open(&format!("{kind} {message_id}"))?;
             let below = format!(
                 "Below your text comes your signature, and then the original:\n\n{}\n{}",
                 head(&original),
                 lines(&quoted.text, ""),
             );
-            let text = match writing.edit("", &below)? {
-                None if !is_forward => return Err(nothing_written(&writing)),
+            match writing.edit("", &below)? {
+                None if !is_forward => return Err(nothing_written(writing)),
                 text => text.unwrap_or_default(),
-            };
-            (Some(writing), text)
+            }
         }
     };
     let kind = match is_forward {
@@ -313,19 +330,13 @@ async fn answer(
     };
     let body = CreateMessageDraftInput {
         kind,
-        text_body: Some(text),
+        text_body: Some(written),
         to_addresses,
-        cc_addresses: addresses(matches, "cc-addresses")?,
-        bcc_addresses: addresses(matches, "bcc-addresses")?,
+        cc_addresses,
+        bcc_addresses,
         account_id,
     };
-    let made = make(
-        reader,
-        &CreateMessageDraft { message_id, body },
-        matches,
-        writing,
-    )
-    .await?;
+    let draft = make(reader, &CreateMessageDraft { message_id, body }, text).await?;
     let stays = files::attachments(&original.body_parts);
     if is_forward && !stays.is_empty() {
         eprint!(
@@ -333,7 +344,7 @@ async fn answer(
             files::list(&stays)
         );
     }
-    Ok(made)
+    Ok(draft)
 }
 
 fn nothing_written(writing: &Writing) -> Failure {
@@ -342,114 +353,61 @@ fn nothing_written(writing: &Writing) -> Failure {
     text.into()
 }
 
-/// Makes a draft on the server. What the person wrote stays here until the server has it.
-async fn make<O>(
-    reader: &Reader<'_>,
-    operation: &O,
-    matches: &ArgMatches,
-    writing: Option<Writing>,
-) -> Result<Made, Failure>
+/// Makes a draft on the server. What the person wrote stays here when that fails.
+async fn make<O>(reader: &Reader<'_>, operation: &O, text: &Text) -> Result<Draft, Failure>
 where
     O: Operation<Answer = OutboxMessageResponse>,
     O::Refusal: std::fmt::Debug,
 {
-    let fields = serde_json::to_string(operation).expect("an operation is plain JSON");
-    let mark = mark(reader, &(O::CALL.path, fields), matches)?;
-    let before = unsure::find(&mark)?;
-    let made = match before {
-        Some(id) => Made::Before(id),
-        None => {
-            let draft = reader.try_ask(operation).await;
-            let draft = draft.map_err(|error| {
-                let is_doubtful = outbox::is_doubtful(&error);
-                let mut failure = reader.session.explain(error);
-                if is_doubtful {
-                    failure.text +=
-                        "\n`remit outbox` shows whether the draft is there. Nothing was sent.";
-                }
-                if let Some(writing) = &writing {
-                    failure.text = writing.kept(&failure.text);
-                }
-                failure
-            })?;
-            outbox::forget_numbers()?;
-            Made::New(mark, Box::new(draft))
+    let draft = reader.try_ask(operation).await.map_err(|error| {
+        let is_doubtful = outbox::is_doubtful(&error);
+        let mut failure = reader.session.explain(error);
+        if is_doubtful {
+            failure.text += "\n`remit outbox` shows whether the draft is there. Nothing was sent.";
         }
-    };
-    if let Some(writing) = writing {
-        writing.remove()?;
-    }
-    Ok(made)
+        if let Text::Editor(writing) = text {
+            failure.text = writing.kept(&failure.text);
+        }
+        failure
+    })?;
+    outbox::forget_numbers()?;
+    Ok(draft)
 }
 
-/// What finds the same mail again when somebody repeats the command.
-pub fn mark(
+/// Puts the files with a draft, and gives the draft as it is then.
+pub async fn attach(
     reader: &Reader<'_>,
-    fields: &impl Hash,
-    matches: &ArgMatches,
-) -> Result<String, String> {
-    let attached = matches.get_many::<PathBuf>("attach").into_iter().flatten();
-    // With what is in them, so that a report of today isn't taken for the one of yesterday.
-    let attached = attached.map(|path| std::fs::read(path).map(|content| (path, content)));
-    let attached: std::io::Result<Vec<_>> = attached.collect();
-    let attached = attached.map_err(|error| error.to_string())?;
-    Ok(unsure::mark(&(&reader.session.api, fields, attached)))
-}
-
-/// Puts the files with a draft, and sends it when the person says so.
-pub async fn finish(
-    reader: &Reader<'_>,
-    mark: &str,
     draft: Draft,
     attached: &[&Path],
-    matches: &ArgMatches,
-) -> Result<(), Failure> {
-    let (mut text, mut mail) = draft;
-    let id = mail.outbox_message_id.clone();
+) -> Result<Draft, Failure> {
+    let id = &draft.1.outbox_message_id;
     for (done, path) in attached.iter().enumerate() {
-        let result = attach(reader, &id, path).await;
-        result.map_err(|mut failure| {
+        let stop = |mut failure: Failure, half: &str| {
             let missing = attached[done..].iter();
             let missing: String = missing
                 .map(|path| format!(" --attach {}", visible(&path.to_string_lossy())))
                 .collect();
             failure.text += &format!(
                 "\n{} isn't with the mail, so nothing was sent. The mail is kept as draft {id}. \
-                 To go on: remit edit {id}{missing}",
+                 To go on: remit edit {id}{half}{missing}",
                 visible(&path.to_string_lossy())
             );
             failure
-        })?;
-    }
-    if !attached.is_empty() {
-        let operation = GetOutboxMessage {
-            outbox_message_id: id.clone(),
         };
-        (text, mail) = reader.ask(&operation).await?;
+        let room = room(reader, id, path).await;
+        let room = room.map_err(|failure| stop(failure, ""))?;
+        // The server keeps the place of a file that didn't arrive whole.
+        let half = format!(" --remove {}", visible(&room.filename.0));
+        let filled = fill(reader, path, room).await;
+        filled.map_err(|failure| stop(failure, &half))?;
     }
-    let is_json = matches.get_flag("json");
-    let is_sent = matches.get_flag("yes") || {
-        is_terminal() && {
-            eprint!("\n{}", outbox::head(&mail));
-            yes("Send it?")?
-        }
-    };
-    if !is_sent {
-        return match is_json {
-            true => print_json(&text),
-            false => print(&format!(
-                "It is kept as a draft, and not sent. Send it with: remit send {id}\n"
-            )),
-        };
+    if attached.is_empty() {
+        return Ok(draft);
     }
-    eprintln!("Sending draft {id}.");
-    unsure::note(mark, &id)?;
-    let operation = SendOutboxMessage {
-        outbox_message_id: id,
-        without_original: None,
-        may_have_arrived: None,
+    let operation = GetOutboxMessage {
+        outbox_message_id: id.clone(),
     };
-    outbox::send(reader, &operation, is_json).await
+    reader.ask(&operation).await
 }
 
 fn size(path: &Path) -> Result<i64, String> {
@@ -464,28 +422,39 @@ fn size(path: &Path) -> Result<i64, String> {
     }
 }
 
-async fn attach(reader: &Reader<'_>, outbox_message_id: &Uuid, path: &Path) -> Result<(), Failure> {
-    let size_bytes = size(path)?;
+async fn room(
+    reader: &Reader<'_>,
+    outbox_message_id: &Uuid,
+    path: &Path,
+) -> Result<MintOutboxAttachmentResponse, Failure> {
     let name = path.file_name().unwrap_or_default().to_string_lossy();
     let kind = mime_guess::from_path(path).first_or_octet_stream();
     let body = MintOutboxAttachmentInput {
-        filename: String256(name.clone().into_owned()),
+        filename: String256(name.into_owned()),
         content_type: String256(kind.to_string()),
-        size_bytes,
+        size_bytes: size(path)?,
     };
     let operation = MintOutboxAttachment {
         outbox_message_id: outbox_message_id.clone(),
         body,
     };
-    let (_, room) = reader.ask(&operation).await?;
+    reader.ask(&operation).await.map(|(_, room)| room)
+}
+
+async fn fill(
+    reader: &Reader<'_>,
+    path: &Path,
+    room: MintOutboxAttachmentResponse,
+) -> Result<(), Failure> {
     let content = std::fs::read(path).map_err(|error| error.to_string())?;
-    if i64::try_from(content.len()) != Ok(size_bytes) {
+    if i64::try_from(content.len()) != Ok(room.size_bytes) {
         return Err("The file changed while it was read.".to_owned().into());
     }
     let door = files::Files::new(&reader.session.api, &reader.session.token);
-    door.put(&name, &room.upload_url.0, content).await?;
+    door.put(&room.filename.0, &room.upload_url.0, content)
+        .await?;
     let operation = CompleteOutboxAttachment {
-        outbox_message_id: outbox_message_id.clone(),
+        outbox_message_id: room.outbox_message_id,
         outbox_attachment_id: room.outbox_attachment_id,
     };
     reader.ask(&operation).await.map(drop)

@@ -9,7 +9,7 @@ use crate::api::types::{
 use crate::compose::{self, addresses, given_text, option, value};
 use crate::mail::{Reader, is_terminal};
 use crate::writing::Writing;
-use crate::{Failure, outbox, unsure};
+use crate::{Failure, outbox};
 use clap::{Arg, ArgAction, ArgMatches, Command};
 
 const NOTHING: UpdateOutboxMessageInput = UpdateOutboxMessageInput {
@@ -64,9 +64,9 @@ pub fn command() -> Command {
         ])
         .args(compose::shared())
         .after_help(
-            "Without an option you change the text in the editor that EDITOR says. With options \
-             only what they say changes. Then you see who gets the mail before you say yes. \
-             Without a yes it stays a draft.\n\n\
+            "Without an option you change the text in the editor that EDITOR says. Then you see \
+             who gets the mail before you say yes. Without a yes it stays a draft.\n\n\
+             With options only what they say changes, and nothing is sent. `remit send` sends it.\n\n\
              A draft with formatting keeps it, until you change the text here: then it goes out \
              as plain text.\n\n\
              When the draft changed somewhere else while you were writing, nothing is saved over \
@@ -94,12 +94,6 @@ pub async fn run(reader: &Reader<'_>, matches: &ArgMatches) -> Result<(), Failur
             "Say what to change, such as --text-file or --attach. The editor needs a terminal.";
         return Err(Failure::wrong_use(text.to_owned()));
     }
-    let fields = serde_json::to_string(&body).expect("a body is plain JSON");
-    let mark = compose::mark(reader, &("edit", &id.0, fields, &removed), matches)?;
-    // In the editor a person sees the draft as it is, and is asked again.
-    if !is_open && unsure::find(&mark)?.is_some() {
-        return outbox::go_on(reader, id, matches.get_flag("json")).await;
-    }
 
     let operation = GetOutboxMessage {
         outbox_message_id: id.clone(),
@@ -115,7 +109,7 @@ pub async fn run(reader: &Reader<'_>, matches: &ArgMatches) -> Result<(), Failur
         refuse_only_html(&mail)?;
     }
     if is_open {
-        let own = Writing::open(&format!("edit {id}"))?;
+        let own = Writing::open(&format!("edit-{id}"))?;
         let below = format!("The draft on the server:\n\n{}", outbox::whole(&mail));
         body.text_body = own.edit(mail.text_body.as_deref().unwrap_or_default(), &below)?;
         if body.text_body.as_deref() == Some("") {
@@ -147,7 +141,12 @@ pub async fn run(reader: &Reader<'_>, matches: &ArgMatches) -> Result<(), Failur
     if let Some(writing) = writing {
         writing.remove()?;
     }
-    compose::finish(reader, &mark, draft, &attached, matches).await
+    let draft = compose::attach(reader, draft, &attached).await?;
+    let is_json = matches.get_flag("json");
+    match is_open {
+        true => outbox::offer(reader, &draft, None, is_json).await,
+        false => outbox::kept(&draft, is_json),
+    }
 }
 
 fn refuse_unless_open(mail: &OutboxMessageResponse) -> Result<(), String> {
