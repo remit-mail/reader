@@ -342,7 +342,9 @@ describe("the wrapper a deployment is managed with", () => {
 		assert.match(first.stderr, /remit was the remit command line/);
 		assert.match(first.stderr, /sh -s -- .*\/remit-mail\n/);
 		assert.match(readFileSync(remit, "utf8"), /^#!\/bin\/sh\n/);
-		assert.doesNotMatch(box.run(args).stderr, /command line/);
+		const again = box.run(args);
+		assert.equal(again.status, 0, again.output);
+		assert.doesNotMatch(again.stderr, /command line/);
 	});
 
 	it("is remit-<name> for a named one, beside the default deployment's", () => {

@@ -156,6 +156,8 @@ jobs:
     if: github.ref == 'refs/heads/main'
     needs: try
     runs-on: ubuntu-latest
+    outputs:
+      released: ${{ steps.release.outputs.released }}
     permissions:
       actions: read
       contents: write
@@ -170,6 +172,7 @@ jobs:
           path: dist
       # Somebody can start an older run again, and its program would take everybody back.
       - name: Release, unless there is a newer run
+        id: release
         run: |
           newest=$(gh run list --workflow release-cli.yml --branch main --event push \
             --limit 1 --json headSha --jq '.[0].headSha')
@@ -178,10 +181,12 @@ jobs:
             exit
           fi
           bash npm-scripts/release-cli.sh dist
+          echo "released=true" >>"$GITHUB_OUTPUT"
       - name: Running servers still find their own release
         run: test "$(gh release view --json tagName --jq .tagName)" != cli
 
   installed:
+    if: needs.publish.outputs.released == 'true'
     needs: publish
     strategy:
       fail-fast: false

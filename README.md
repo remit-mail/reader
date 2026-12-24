@@ -57,14 +57,17 @@ you lose it you have to re-enter each account's credentials.
 
 ## Use it from the command line
 
-On Linux and macOS, `remit` reads and manages your mail in a terminal:
+On Linux and macOS, `remit` reads, writes and tidies your mail in a terminal:
 
 ```
 curl -fsSL https://github.com/remit-mail/reader/releases/download/cli/install.sh | sh
 remit login mail.example.com
 ```
 
-You approve the sign-in in the app, on any device. `remit upgrade` gets the newest version.
+You approve the sign-in in the app, on any device. `remit --help` lists the commands, and
+`remit upgrade` gets the newest version. Update your server first: a new command can need a
+new server. When `remit login` says that the connector is off, run `remit mcp enable` there.
+
 On the machine that runs your server, `remit` is the command that manages the server. The
 installer leaves that one alone and says how to give the command line another name.
 
