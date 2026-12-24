@@ -1,5 +1,7 @@
 import { type RefreshError, RefreshTokenError } from "./types.js";
 
+const TIMEOUT_MS = 30_000;
+
 /** Holds more than this, and what that is differs by provider. */
 export interface TokenErrorResponse {
 	error: string;
@@ -43,6 +45,7 @@ export const requestToken = async (
 		method: "POST",
 		headers: { "Content-Type": "application/x-www-form-urlencoded" },
 		body: new URLSearchParams(params).toString(),
+		signal: AbortSignal.timeout(TIMEOUT_MS),
 	}).catch(() => {
 		throw transient("network_error");
 	});

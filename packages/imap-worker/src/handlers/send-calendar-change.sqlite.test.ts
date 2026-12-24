@@ -713,6 +713,68 @@ describe("something that happens in the middle of a job", () => {
 		assert.deepEqual(await writes(), []);
 	});
 
+	it("lets a read of the calendar go on that is under way", async () => {
+		const id = await arrived();
+		await update(id, { summary: "Retro" });
+		const { subscriptionFetchedAt, syncCursor } = await row();
+		await send();
+
+		const after = await row();
+		assert.equal(after.subscriptionFetchedAt, subscriptionFetchedAt);
+		assert.equal(after.syncCursor, syncCursor);
+	});
+
+	// Google can't check a version for an event that is new.
+	for (const [name, hold] of [
+		["leaves with", { before: 1, after: 0 }],
+		["has made", { before: 0, after: 1 }],
+		["invites the guests of", { before: 2, after: 0 }],
+		["has invited the guests of", { before: 0, after: 2 }],
+	] as const) {
+		it(`makes one event when another job runs while one ${name} it`, async () => {
+			const id = await create(guests(GUEST));
+			let left = 0;
+			let answered = 0;
+			let isHeld = false;
+			const meanwhile = async (isNow: boolean) => {
+				if (!isNow || isHeld) return undefined;
+				isHeld = true;
+				await send();
+				return undefined;
+			};
+			beforeWrite = () => meanwhile(++left === hold.before);
+			afterWrite = () => meanwhile(++answered === hold.after);
+			await send();
+
+			assert.ok(isHeld);
+			const made = (await writes()).filter((write) => write === "POST 200");
+			assert.equal(made.length, 1);
+			assert.deepEqual(await mails(), [`Invitation ${GUEST}`]);
+			await assertDone(id);
+			assert.deepEqual(await shown(), ["09-01T09:00 Lunch"]);
+		});
+	}
+
+	it("doesn't bring a new event back that was deleted before a late job made it", async () => {
+		const id = await create(guests(GUEST));
+		beforeWrite = async () => {
+			beforeWrite = nothing;
+			await send();
+			await remove(id);
+			await send();
+			return undefined;
+		};
+		await send();
+
+		assert.equal((await atGoogle(id)).status, "cancelled");
+		assert.deepEqual(await mails(), [
+			`Invitation ${GUEST}`,
+			`Cancellation ${GUEST}`,
+		]);
+		await assertDone(id);
+		assert.deepEqual(await shown(), []);
+	});
+
 	it("sends nothing once the calendar is turned off", async () => {
 		const id = await arrived();
 		await update(id, { summary: "Retro" });
@@ -1073,8 +1135,11 @@ describe("a change that waits for the person", () => {
 			await update(id, { summary: "Retro" });
 			const { client, log } = jobContext();
 			await leaveChangeUnconfirmed(client, lastJob(), log);
+			const left = await openChange(id);
+			assert.equal(left.state, "Unconfirmed");
 
-			assert.equal((await openChange(id)).state, "Unconfirmed");
+			await leaveChangeUnconfirmed(client, lastJob(), log);
+			assert.deepEqual(await openChange(id), left);
 		});
 	});
 });
