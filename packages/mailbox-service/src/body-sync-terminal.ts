@@ -148,7 +148,7 @@ export const resolveExhaustedBodySyncFailures = async (
 			if (!removed) {
 				deps.log.info(
 					{ accountId, mailboxId, messageId, uid: message.uid },
-					"Message left this folder and something else is settling its row; row kept",
+					"Message left this folder, but its row changed or waits for its own move or delete; nothing removed",
 				);
 				continue;
 			}
