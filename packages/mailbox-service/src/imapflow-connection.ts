@@ -6,6 +6,7 @@
  */
 
 import { Readable, type Transform } from "node:stream";
+import { MessageSystemFlag } from "@remit/domain-enums";
 import type { ImapFlow, StatusQuery } from "imapflow";
 import { AddressListBound } from "./address-list-bound.js";
 import { statusOrThrow } from "./mailbox-status.js";
@@ -28,6 +29,7 @@ import type {
 import {
 	ExpungeRefusedError,
 	FETCHED_PIECE_BYTES,
+	FlagRefusedError,
 	MailConnectionError,
 	MailCutOffError,
 } from "./types.js";
@@ -90,6 +92,12 @@ const FLAG_CRITERIA: Record<string, Record<string, boolean>> = {
 	UNANSWERED: { answered: false },
 	DRAFT: { draft: true },
 	UNDRAFT: { draft: false },
+};
+
+/** What a message still matches when a change to its read or star state did not take. */
+const UNCHANGED_CRITERIA: Record<string, { add: string; remove: string }> = {
+	[MessageSystemFlag.Seen]: { add: "UNSEEN", remove: "SEEN" },
+	[MessageSystemFlag.Flagged]: { add: "UNFLAGGED", remove: "FLAGGED" },
 };
 
 const VALUE_CRITERIA: Record<string, string> = {
@@ -1049,85 +1057,40 @@ export class ImapFlowConnection {
 		};
 	};
 
-	/**
-	 * Add flags to messages by UID.
-	 * Requires mailbox to be open (not read-only).
-	 *
-	 * @param uids - Array of message UIDs
-	 * @param flags - Array of flags to add (e.g., ["\\Seen", "\\Flagged"])
-	 */
-	addFlags = async (uids: number[], flags: string[]): Promise<void> => {
+	/** Add or remove one flag of one message in the mailbox that is open. */
+	changeFlag = async (
+		uid: number,
+		flagName: string,
+		operation: "add" | "remove",
+	): Promise<void> => {
 		this.ensureConnected();
-		const { client } = this;
+		const { client, currentMailbox } = this;
 
 		if (!client) {
 			throw new Error("Not connected to IMAP server");
 		}
 
-		if (!this.currentMailbox) {
+		if (!currentMailbox) {
 			throw new Error("No mailbox selected");
 		}
 
-		if (uids.length === 0 || flags.length === 0) {
-			return;
+		const store =
+			operation === "add" ? client.messageFlagsAdd : client.messageFlagsRemove;
+		await store.call(client, String(uid), [flagName], { uid: true });
+
+		// What the server shows afterwards decides, not the answer: imapflow answers
+		// `false` for a refusal and for a lost connection alike, and Dovecot answers
+		// OK to a STORE in a folder that is read-only for the account. The search
+		// throws when the connection is lost. A keyword is not checked, because many
+		// servers keep none.
+		const unchanged = UNCHANGED_CRITERIA[flagName]?.[operation];
+		const matched = await this.search([
+			["UID", String(uid)],
+			...(unchanged ? [unchanged] : []),
+		]);
+		if (unchanged && matched.length > 0) {
+			throw new FlagRefusedError(currentMailbox, uid, flagName);
 		}
-
-		const uidRange = uids.join(",");
-		await client.messageFlagsAdd(uidRange, flags, { uid: true });
-	};
-
-	/**
-	 * Remove flags from messages by UID.
-	 * Requires mailbox to be open (not read-only).
-	 *
-	 * @param uids - Array of message UIDs
-	 * @param flags - Array of flags to remove (e.g., ["\\Seen", "\\Flagged"])
-	 */
-	removeFlags = async (uids: number[], flags: string[]): Promise<void> => {
-		this.ensureConnected();
-		const { client } = this;
-
-		if (!client) {
-			throw new Error("Not connected to IMAP server");
-		}
-
-		if (!this.currentMailbox) {
-			throw new Error("No mailbox selected");
-		}
-
-		if (uids.length === 0 || flags.length === 0) {
-			return;
-		}
-
-		const uidRange = uids.join(",");
-		await client.messageFlagsRemove(uidRange, flags, { uid: true });
-	};
-
-	/**
-	 * Replace all flags on messages by UID.
-	 * Requires mailbox to be open (not read-only).
-	 *
-	 * @param uids - Array of message UIDs
-	 * @param flags - Array of flags to set (replaces all existing flags)
-	 */
-	setFlags = async (uids: number[], flags: string[]): Promise<void> => {
-		this.ensureConnected();
-		const { client } = this;
-
-		if (!client) {
-			throw new Error("Not connected to IMAP server");
-		}
-
-		if (!this.currentMailbox) {
-			throw new Error("No mailbox selected");
-		}
-
-		if (uids.length === 0) {
-			return;
-		}
-
-		const uidRange = uids.join(",");
-		await client.messageFlagsSet(uidRange, flags, { uid: true });
 	};
 
 	/**

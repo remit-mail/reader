@@ -11,10 +11,18 @@ export interface IMessageFlagPushRepository {
 		flagName: string,
 		state: MessageFlagPushItem["state"],
 	): Promise<MessageFlagPushItem>;
-	delete(messageId: string, flagName: string): Promise<void>;
+	/** Says that a wake-up is on its way, unless a worker has the marker already. */
+	markQueued(messageId: string, flagName: string): Promise<void>;
+	/** With `operation`, only while the marker still asks for that change. */
+	delete(
+		messageId: string,
+		flagName: string,
+		operation?: MessageFlagPushItem["operation"],
+	): Promise<void>;
 	listByAccountId(accountId: string): Promise<MessageFlagPushItem[]>;
 	listByAccountIds(
 		accountIds: readonly string[],
 	): Promise<MessageFlagPushItem[]>;
-	listPendingByAccountId(accountId: string): Promise<MessageFlagPushItem[]>;
+	/** The markers without a wake-up on its way. */
+	listUnqueuedByAccountId(accountId: string): Promise<MessageFlagPushItem[]>;
 }

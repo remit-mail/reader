@@ -1,15 +1,10 @@
-import type {
-	IMessageFlagPushRepository,
-	IMessageRepository,
-	MessageItem,
-} from "@remit/data-ports";
+import type { IMessageRepository, MessageItem } from "@remit/data-ports";
 import type { FlagPushLogger } from "./flag-push.js";
 import { isMessageGoneFromOpenMailbox } from "./message-presence.js";
 import type { IImapConnection } from "./types.js";
 
 export interface ResolveExhaustedFlagPushDeps {
 	messageService: Pick<IMessageRepository, "deleteIfPlacement">;
-	markerService: Pick<IMessageFlagPushRepository, "find" | "updateState">;
 	log: FlagPushLogger;
 }
 
@@ -43,27 +38,21 @@ export interface ResolveExhaustedFlagPushResult {
  *    FETCH coming back empty. Per invariant 2, an external delete supersedes
  *    the marker entirely: `deleteIfPlacement` deletes the stale
  *    Message/ThreadMessage rows and the marker with them. When it deletes
- *    nothing, something else changed the row's place first. Then the marker
- *    goes back to `pending`, and the next sync round pushes it from there.
+ *    nothing, something else changed the row's place first. The marker stays,
+ *    and the next sync round pushes it from there.
  *    Metric only, no alarm — routine.
- * 2. BROKEN — the message still exists, but the flag push keeps failing.
- *    Broken code or a broken account, not a transient blip. The marker is
- *    left in place (not cleared) — while pending, resync never reverts the
- *    local flag (invariant 3 of this issue's own spec), so leaving it does
- *    not risk correctness, and dropping it here would discard the only
- *    record that IMAP still owes this push. Logged with an `alert`-shaped
- *    entry for an operator alarm; never re-thrown (terminal — the caller acks
- *    either way, since retrying a stale or permanently-broken push can never
- *    succeed).
+ * 2. BROKEN — the server answers and the message still exists, or its folder
+ *    does not open, but the flag push keeps failing. The caller undoes the
+ *    change, so the person sees that the server didn't take it. Logged with an
+ *    `alert`-shaped entry for an operator alarm; never re-thrown.
  *
- * An operator reading `flag_push_failed` should know one case where the
- * message is not actually there: a message another client expunged
- * mid-session can answer an empty FETCH while the server still lists its UID
- * in SEARCH, until it is allowed to send the untagged EXPUNGE. That message
- * lands in BROKEN, and BROKEN is terminal — the marker stays pending and the
- * alert stands until someone clears it. The reverse mistake deletes live
- * mail, so the cost is paid deliberately: a stale alert is recoverable, a
- * deleted message is not.
+ * It throws when the server cannot be asked. The marker stays, and the next sync
+ * round that reaches the server pushes it again.
+ *
+ * A message another client expunged mid-session can answer an empty FETCH while
+ * the server still lists its UID in SEARCH, until it is allowed to send the
+ * untagged EXPUNGE. It lands in BROKEN, and sync removes its row later. The
+ * reverse mistake deletes live mail.
  */
 export const resolveExhaustedFlagPushFailure = async (
 	deps: ResolveExhaustedFlagPushDeps,
@@ -80,16 +69,19 @@ export const resolveExhaustedFlagPushFailure = async (
 	} = input;
 
 	const connection = await getConnection();
-	await connection.openBox(mailboxPath, true);
+	const isGone = await connection
+		.openBox(mailboxPath, true)
+		.then(() => isMessageGoneFromOpenMailbox(connection, uid))
+		.catch((error: unknown) => {
+			if (!connection.isConnected) throw error;
+			return false;
+		});
 
-	if (await isMessageGoneFromOpenMailbox(connection, uid)) {
+	if (isGone) {
 		const reconciled = await deps.messageService.deleteIfPlacement(
 			messageId,
 			input.placement,
 		);
-		if (!reconciled && (await deps.markerService.find(messageId, flagName))) {
-			await deps.markerService.updateState(messageId, flagName, "pending");
-		}
 		deps.log.info(
 			{
 				metric: "flag_push_stale_row_reconciled",
@@ -116,7 +108,7 @@ export const resolveExhaustedFlagPushFailure = async (
 			uid,
 			mailboxPath,
 		},
-		"Flag push could not be pushed to IMAP after retry exhaustion; message still exists — marker left pending for operator investigation",
+		"Flag push could not be pushed to IMAP after retry exhaustion; the change is undone",
 	);
 	return { outcome: "broken" };
 };

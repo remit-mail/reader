@@ -201,8 +201,6 @@ const syncMailboxesForAccount = async (
 ): Promise<void> => {
 	const { accountId } = account;
 
-	await drainPendingFlagPushes(flagPush, account, log, emit);
-
 	const repairMailboxIds = new Set(
 		await envelope.listStructureRefetchMailboxIds(),
 	);
@@ -212,6 +210,7 @@ const syncMailboxesForAccount = async (
 		const connection = await borrowed.getConnection();
 
 		await accountService.markAuthenticated(accountId);
+		await drainOwedFlagPushes(flagPush, account, log, emit);
 
 		await accountService.update(accountId, {
 			syncPhase: SyncPhase.discovering_mailboxes,
@@ -362,22 +361,26 @@ const syncMailboxesForAccount = async (
 };
 
 /**
- * Re-arm the flag pushes whose wake-up never reached the queue. The round does
- * this rather than message sync, because an unchanged folder skips message sync.
+ * Re-arm the flag pushes the server doesn't have yet: the wake-up never reached
+ * the queue, or a worker picked it up and could not settle it. A worker can
+ * still be at it, and then the second push does the same or finds no marker.
+ * This runs once the server answered, so changes don't pile up in the queue
+ * while it is away. The round does it rather than message sync, because an
+ * unchanged folder skips message sync.
  */
-const drainPendingFlagPushes = async (
+const drainOwedFlagPushes = async (
 	flagPushMarkerService: IMessageFlagPushRepository,
 	account: AccountItem,
 	log: Logger,
 	emit: EmitEvent,
 ): Promise<void> => {
 	const { accountId, accountConfigId } = account;
-	const stuck = await flagPushMarkerService.listPendingByAccountId(accountId);
+	const stuck = await flagPushMarkerService.listUnqueuedByAccountId(accountId);
 	if (stuck.length === 0) return;
 
 	log.info(
 		{ accountId, count: stuck.length },
-		"Found flag-push marker(s) stuck before their wake-up hint; re-arming",
+		"Found flag-push marker(s) the server does not have yet; re-arming",
 	);
 
 	await pMap(
@@ -399,7 +402,7 @@ const drainPendingFlagPushes = async (
 						flagName: marker.flagName,
 						error: error instanceof Error ? error.message : String(error),
 					},
-					"Failed to re-arm a stuck pending flag-push marker during the periodic drain",
+					"Failed to re-arm a flag-push marker during the periodic drain",
 				);
 			});
 		},

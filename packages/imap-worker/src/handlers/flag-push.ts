@@ -1,5 +1,6 @@
 import { isNotFoundError } from "@remit/data-ports/errors";
 import {
+	FlagRefusedError,
 	guardConnectionCursor,
 	isCursorRebuildNeeded,
 	isPlacementUnsettled,
@@ -13,21 +14,16 @@ import { withOAuthLifecycle } from "../with-oauth-lifecycle.js";
 import { buildLifecycleDeps } from "../with-oauth-lifecycle-deps.js";
 
 /**
- * How long a marker may sit deferred behind a move before it is dropped
- * outright. A move that settles takes seconds to low minutes; one stuck past
- * this window has almost certainly already exhausted its own retries and been
- * resolved as broken by its own terminal resolver, so deferring further would
- * cycle one SQS round trip per sync tick forever instead of surfacing the
- * stall.
- */
-export const FLAG_PUSH_DEFER_MAX_MS = 10 * 60 * 1000;
-
-/**
  * Handle FLAG_PUSH events (issue #1273, epic #1281). Drains ONE pending
  * flag-push marker: resolves the message's UID and CURRENT mailbox fresh
  * from the Message row (never a value captured at enqueue — invariant 1),
  * pushes the IMAP STORE (add or remove, per the marker's `operation`), and
  * clears the marker ONLY on confirmed success.
+ *
+ * The change is owed until the server shows it, or shows that it kept its own
+ * state. Then the row goes back to that state, so the person sees it. In every
+ * other case the marker stays, and the next sync round that reaches the server
+ * sends it again (`drainOwedFlagPushes`).
  *
  * Precedence (epic invariant 2):
  * - While pending, resync never reverts the flag — nothing in this handler
@@ -36,9 +32,9 @@ export const FLAG_PUSH_DEFER_MAX_MS = 10 * 60 * 1000;
  *   here (confirmed push) or in `FlagQueueService` (the user's own local
  *   flip, which already applied before this marker existed).
  * - A later flip of the SAME field already replaced this marker (`put`) by
- *   the time this event is processed, OR advanced it past `pending` — either
- *   way `markerService.find` returns the CURRENT marker, so this handler
- *   always drives the freshest intent, never a stale one.
+ *   the time this event is processed, and `markerService.find` returns the
+ *   CURRENT marker. One that replaces it during the push is kept, because the
+ *   marker is deleted only while it asks for the change that was pushed.
  * - An external delete supersedes the marker entirely — handled by
  *   `resolveExhaustedFlagPushFailure`'s `reconciled` outcome.
  *
@@ -60,6 +56,7 @@ export const handleFlagPush = async (
 		message: messageService,
 		threadMessage: threadMessageService,
 		flagPush: markerService,
+		flagQueue,
 		secrets,
 	} = ctx.client;
 
@@ -96,55 +93,26 @@ export const handleFlagPush = async (
 		return;
 	}
 
+	await markerService.updateState(messageId, flagName, "processing");
+
 	// The message carries a move still in flight — `MessageMoveService`'s or
 	// `PlacementMoveService`'s local optimistic write, not yet confirmed by the
 	// server. A STORE resolved against this row addresses the destination
 	// folder at the SOURCE folder's uid: a different message (issue #496). This
 	// is the wait half of the wait-or-reconcile decision
 	// (docs/architecture/imap-mutations.md R2) — the push blocks until the move
-	// it depends on settles.
+	// it depends on settles, however long that takes: dropping the marker would
+	// leave the app showing a change the server never got.
 	//
 	// A row without a UID waits too: a cursor rebuild could not tell which mail is
 	// its own, and sync settles that.
 	if (isPlacementUnsettled(message) || message.uid === 0) {
-		const deferredForMs = Date.now() - marker.createdAt;
-
-		if (deferredForMs > FLAG_PUSH_DEFER_MAX_MS) {
-			// The move this push was waiting on never settled within any
-			// reasonable window — deferring further would cycle one SQS round
-			// trip per sync tick forever. Drop the stale marker loudly rather
-			// than push against state nobody has confirmed.
-			await markerService.delete(messageId, flagName);
-			metrics.imapFailure("FLAG_PUSH_MOVE_NEVER_SETTLED", "other", 1);
-			log.error(
-				{
-					alert: "flag_push_move_never_settled",
-					messageId,
-					flagName,
-					accountId,
-					deferredForMs,
-				},
-				"Message move never settled; dropping the flag-push marker that was waiting on it",
-			);
-			return;
-		}
-
-		// Reset to `pending` rather than advancing: `drainPendingFlagPushes`
-		// only re-arms markers in that state, so the account's next mailbox
-		// sync picks this back up once the move has settled.
-		await markerService.updateState(messageId, flagName, "pending");
 		log.info(
-			{ messageId, flagName, accountId, deferredForMs },
+			{ messageId, flagName, accountId },
 			"Message has a move in flight; pausing outbound flag push until it settles",
 		);
 		return;
 	}
-
-	// The worker has picked up the event and is about to actually attempt the
-	// IMAP STORE — advance the state engine (pending/queued -> processing).
-	// Idempotent to call again on a redelivered event (a prior attempt that
-	// died mid-flight already left it here).
-	await markerService.updateState(messageId, flagName, "processing");
 
 	// The folder can be deleted between enqueue and this push, leaving a marker
 	// pointing at a gone row. The lookup then throws NotFoundError forever, and
@@ -188,13 +156,17 @@ export const handleFlagPush = async (
 		return;
 	}
 	if (current.uid !== message.uid || current.mailboxId !== message.mailboxId) {
-		await markerService.updateState(messageId, flagName, "pending");
 		log.info(
 			{ messageId, flagName, accountId },
 			"Message changed place while its flag push was read; pausing the push until the next sync",
 		);
 		return;
 	}
+
+	const undo = async (): Promise<void> => {
+		await flagQueue.undo(marker);
+		await markerService.delete(messageId, flagName, marker.operation);
+	};
 
 	await withOAuthLifecycle(
 		buildLifecycleDeps(secrets, accountService, ctx.oauth),
@@ -215,15 +187,11 @@ export const handleFlagPush = async (
 
 					await connection.openBox(mailbox.fullPath, false);
 
-					if (marker.operation === "add") {
-						await connection.addFlags([message.uid], [flagName]);
-					} else {
-						await connection.removeFlags([message.uid], [flagName]);
-					}
+					await connection.changeFlag(message.uid, flagName, marker.operation);
 
-					// Confirmed IMAP acknowledgement — clears ONLY here, never on
-					// attempt (the defect issue #1273 fixes).
-					await markerService.delete(messageId, flagName);
+					// Confirmed by the server — never cleared on attempt (the defect
+					// issue #1273 fixes).
+					await markerService.delete(messageId, flagName, marker.operation);
 
 					log.info(
 						{
@@ -250,6 +218,17 @@ export const handleFlagPush = async (
 						return;
 					}
 
+					// The server answered, so trying again would only hold back the
+					// account's other work in this queue.
+					if (error instanceof FlagRefusedError) {
+						await undo();
+						log.warn(
+							{ messageId, flagName, accountId, operation: marker.operation },
+							"Mail server did not take the flag change; it is undone",
+						);
+						return;
+					}
+
 					if (receiveCount < config.attempts.flagPush) {
 						// Transient push failure — expected (connections drop). No
 						// alarm; queue redelivery retries from the still-durable marker.
@@ -260,7 +239,7 @@ export const handleFlagPush = async (
 					// two terminal outcomes (epic invariant 3) instead of
 					// dead-lettering with no diagnosis.
 					const { outcome } = await resolveExhaustedFlagPushFailure(
-						{ markerService, messageService, log },
+						{ messageService, log },
 						{
 							placement: {
 								status: message.status,
@@ -281,12 +260,14 @@ export const handleFlagPush = async (
 						return;
 					}
 
+					await undo();
+
 					// Terminal and never re-thrown, so the handler-outcome series
 					// records this record as a success. Counted here or it is invisible.
 					metrics.imapFailure("FLAG_PUSH_EXHAUSTED", "other", 1);
 					log.error(
 						{ error: error instanceof Error ? error.message : String(error) },
-						"Flag push retry exhausted; message still exists at its mailbox",
+						"Flag push retry exhausted; the change is undone",
 					);
 					// Terminal — never re-thrown, so the caller acks either way.
 				})

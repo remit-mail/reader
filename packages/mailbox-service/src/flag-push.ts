@@ -132,37 +132,11 @@ export class FlagPushService {
 				deduplicationId: event.eventId,
 			})
 			.then(async () => {
-				// Only advance past `pending` once the hint is CONFIRMED sent — a
-				// marker still `pending` is exactly the periodic drain's query
-				// target (`sync-mailboxes.ts`'s `drainPendingFlagPushes`), so a
-				// failed send below must leave it there, never here.
-				await this.markerService
-					.updateState(params.messageId, params.flagName, "queued")
-					.catch(async (error: unknown) => {
-						// Fast-path race (review finding on #1292): the worker can
-						// drain AND delete the marker before this transition runs —
-						// SQS delivery + processing can outrun this .then(). The
-						// enqueue itself already succeeded, so re-check whether the
-						// marker still exists before treating this as an infra
-						// failure: if it's already gone, the push already completed
-						// and this is expected, routine — never the
-						// flag_push_hint_enqueue_failed alarm shape. Any OTHER
-						// failure (e.g. the re-check itself fails because the
-						// backend is genuinely down) still propagates to the outer
-						// catch below.
-						const stillPending = await this.markerService.find(
-							params.messageId,
-							params.flagName,
-						);
-						if (!stillPending) {
-							this.log.info(
-								{ eventId: event.eventId, ...params },
-								"Marker already drained before the queued-state transition (fast-path race, harmless)",
-							);
-							return;
-						}
-						throw error;
-					});
+				// Only advance past `pending` once the hint is CONFIRMED sent: the
+				// periodic drain (`sync-mailboxes.ts`) sends every marker again that
+				// is not `queued`. The worker can have the marker, or be done with it,
+				// before this runs, and then it stays as the worker left it.
+				await this.markerService.markQueued(params.messageId, params.flagName);
 				this.log.info(
 					{ eventId: event.eventId, ...params },
 					"Enqueued FLAG_PUSH wake-up hint",

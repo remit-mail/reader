@@ -2,6 +2,7 @@ import type {
 	IMessageFlagRepository,
 	IMessageRepository,
 	IThreadMessageRepository,
+	MessageFlagPushItem,
 } from "@remit/data-ports";
 import { NotFoundError } from "@remit/data-ports/errors";
 import { MessageSystemFlag, StarColor } from "@remit/domain-enums";
@@ -505,5 +506,41 @@ export class FlagQueueService {
 		);
 
 		return { messageId, isRead, isStarred };
+	};
+
+	/**
+	 * Show a mail again as it was before a change the mail server did not take.
+	 * The caller drops the marker after this, so a worker that stops in between
+	 * leaves a change that is still owed. A keyword has no local state to undo.
+	 */
+	undo = async (
+		change: Pick<
+			MessageFlagPushItem,
+			"accountConfigId" | "messageId" | "flagName" | "operation"
+		>,
+	): Promise<void> => {
+		const { accountConfigId, messageId, flagName } = change;
+		if (
+			flagName !== MessageSystemFlag.Seen &&
+			flagName !== MessageSystemFlag.Flagged
+		) {
+			return;
+		}
+
+		const present = change.operation === "remove";
+		if (present) {
+			await this.messageFlagService.addFlag(messageId, flagName);
+		} else {
+			await this.messageFlagService.removeFlag(messageId, flagName);
+		}
+
+		if (flagName === MessageSystemFlag.Seen) {
+			await this.updateThreadMessageIsRead(accountConfigId, messageId, present);
+			return;
+		}
+		await this.updateThreadMessageStars(accountConfigId, messageId, {
+			hasStars: present,
+			star: present ? StarColor.Yellow : StarColor.None,
+		});
 	};
 }

@@ -123,6 +123,18 @@ describe("MessageFlagPushRepo (relational counterpart to MessageFlagPushService)
 		assert.equal(found?.state, "processing");
 	});
 
+	test("markQueued leaves a marker alone that a worker has or is done with", async () => {
+		const input = seedInput();
+		await repo.put(input);
+		await repo.updateState(input.messageId, input.flagName, "processing");
+
+		await repo.markQueued(input.messageId, input.flagName);
+		await repo.markQueued(randomId(), input.flagName);
+
+		const found = await repo.find(input.messageId, input.flagName);
+		assert.equal(found?.state, "processing");
+	});
+
 	test("updateState throws on a marker that does not exist", async () => {
 		await assert.rejects(() =>
 			repo.updateState(randomId(), "\\Seen", "queued"),
