@@ -689,6 +689,11 @@ describe("handleSendMessage OAuth reauth/ACK contract", () => {
 		passwordHash: undefined,
 		oauthRefreshTokenHash: storedSecret("refresh-token"),
 	};
+	const anyProviderAccount = {
+		...oauthAccount,
+		authType: AccountAuthType.Oauth,
+		provider: "example",
+	};
 
 	it("blocks the message when the account already needs reauth (issue #1152)", async () => {
 		const a = await arrange(w, {
@@ -793,7 +798,7 @@ describe("handleSendMessage OAuth reauth/ACK contract", () => {
 	});
 
 	it("flips an OAuth account to reauth_required on an SMTP auth refusal while resolving", async () => {
-		const a = await arrange(w, { account: oauthAccount });
+		const a = await arrange(w, { account: anyProviderAccount });
 
 		await handleSendMessage(
 			a.event,
@@ -845,7 +850,7 @@ describe("handleSendMessage OAuth reauth/ACK contract", () => {
 	it("flips an OAuth account to reauth_required when the server refuses its token, settling the row from `sending`", async () => {
 		w.close();
 		w = await openWorld({ authResponse: "535 5.7.8 Token rejected\r\n" });
-		const a = await arrange(w, { account: oauthAccount });
+		const a = await arrange(w, { account: anyProviderAccount });
 
 		await handleSendMessage(a.event, w.ctx, 1);
 
