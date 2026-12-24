@@ -122,9 +122,12 @@ test.describe("A send settled by its outbox row disappearing (#921)", () => {
 		const rowIsGone = new Promise<void>((resolve) => {
 			openTheGate = resolve;
 		});
-		// Registered here and not earlier: composing a fresh message reads no outbox
-		// entry, and holding one that predates the send would gate the wrong request.
-		await holdRoute(page, OUTBOX_DETAIL, { until: rowIsGone });
+		// Only the watch is held: the composer reads a saved draft before it writes
+		// to it, and holding that read would keep the send from going out.
+		await holdRoute(page, OUTBOX_DETAIL, {
+			until: rowIsGone,
+			when: () => sentOutboxMessageId !== undefined,
+		});
 
 		await page.getByRole("button", { name: "Send", exact: true }).click();
 
