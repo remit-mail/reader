@@ -2,7 +2,6 @@ import {
 	CALENDAR_COMMIT_SIZE,
 	calendarWriteSize,
 	deleteCalendarObjectWrite,
-	type EventPart,
 	keepEventDates,
 	mergeEventParts,
 	prepareCalendarObject,
@@ -25,6 +24,7 @@ import type {
 	UnreadablePart,
 } from "@remit/mail-oauth-service";
 import pMap from "p-map";
+import { besideWaiting } from "./calendar-change.js";
 
 /** How many parts are looked at together. */
 const PARTS_AT_ONCE = 100;
@@ -59,19 +59,6 @@ const isStoredAs = (
 		(name) => name === "expandedThrough" || stored[name] === object[name],
 	);
 
-const putChange = (
-	{
-		accountId: _,
-		createdAt: __,
-		updatedAt: ___,
-		...change
-	}: CalendarChangeItem,
-	baseIcalData: string,
-): CalendarWrite => ({
-	kind: "PutChange",
-	change: { ...change, baseIcalData },
-});
-
 /** A whole event that the provider doesn't have. */
 const cancelledPart = (eventId: string): RemotePart => ({
 	at: { calendarId: "", eventId, recurrenceId: "" },
@@ -81,41 +68,6 @@ const cancelledPart = (eventId: string): RemotePart => ({
 	writtenBy: "",
 	original: null,
 });
-
-/**
- * The parts of an event with a change that waits for the person. The calendar
- * shows the provider's version of such an event, and the person's own when the
- * provider has none any more. Without a `baseIcalData` the provider has none.
- */
-const besideWaiting = (
-	change: CalendarChangeItem,
-	parts: readonly RemotePart[],
-): { parts: readonly EventPart[]; writes: CalendarWrite[] } => {
-	const { recurrenceId, icalData, baseIcalData } = change;
-	const isIts = ({ at }: RemotePart) => at.recurrenceId === recurrenceId;
-	const last = parts
-		.filter((part) => isIts(part) || part.at.recurrenceId === "")
-		.at(-1);
-	if (last?.state === "Cancelled") {
-		if (change.kind === CalendarChangeKind.Delete) {
-			const { accountConfigId, calendarObjectId } = change;
-			return {
-				parts,
-				writes: [{ kind: "DeleteChange", accountConfigId, calendarObjectId }],
-			};
-		}
-		const theirs = { at: { ...last.at, recurrenceId }, icalData };
-		return {
-			parts: [
-				...parts.filter((part) => part !== last),
-				{ ...theirs, state: "Present" },
-			],
-			writes: baseIcalData === "" ? [] : [putChange(change, "")],
-		};
-	}
-	const isBack = last && isIts(last) && baseIcalData === "";
-	return { parts, writes: isBack ? [putChange(change, last.icalData)] : [] };
-};
 
 /**
  * Brings what changed at the provider into a connected calendar, or everything
@@ -296,7 +248,7 @@ export const readConnectedCalendar = async (
 			changedSince || change?.state === CalendarChangeState.Pending;
 		if (event.isLeftAlone) return;
 
-		const beside = change && besideWaiting(change, readable);
+		const beside = change && (await besideWaiting(change, readable));
 		const merged = await mergeEventParts(
 			stored?.icalData ?? null,
 			beside?.parts ?? readable,

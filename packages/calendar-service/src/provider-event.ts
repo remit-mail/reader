@@ -207,6 +207,21 @@ export const mergeEventParts = (
 		};
 	});
 
+/**
+ * One part of an event without its guests: what the first write of a new event
+ * says, because the provider can't tell a repeat of that one from a second event.
+ */
+export const withoutGuests = async (
+	icalData: string,
+): Promise<CalendarResult<string>> => {
+	const read = await readCalendarComponent(icalData);
+	if (!read.ok) return read;
+	const event = read.value.getFirstSubcomponent("vevent");
+	if (!event?.hasProperty("attendee")) return { ok: true, value: icalData };
+	event.removeAllProperties("attendee");
+	return { ok: true, value: serializeCalendar(read.value) };
+};
+
 /** The stored event without the changed and cancelled dates that aren't listed. */
 export const keepEventDates = (
 	stored: string,

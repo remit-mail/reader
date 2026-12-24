@@ -154,6 +154,7 @@ export function calendarStoreConformance(
 		): PutCalendarChangeInput => ({
 			calendarObjectId: idOf(name),
 			calendarId: calendar.calendarId,
+			resourceName: name,
 			accountConfigId: calendar.accountConfigId,
 			recurrenceId: "",
 			changeId: harness.makeId(),

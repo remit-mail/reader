@@ -10,6 +10,7 @@ import { handleMessageCopy } from "./handlers/message-copy.js";
 import { handleMessageDelete } from "./handlers/message-delete.js";
 import { handleMessageMove } from "./handlers/message-move.js";
 import { handlePlacementMovePush } from "./handlers/placement-move-push.js";
+import { sendCalendarChange } from "./handlers/send-calendar-change.js";
 import { syncCalendar } from "./handlers/sync-calendar.js";
 import { syncMailboxes } from "./handlers/sync-mailboxes.js";
 import { syncMessageBody } from "./handlers/sync-message-body.js";
@@ -58,6 +59,8 @@ const handleEvent = async (
 			return syncMailboxes(event, ctx);
 		case "SYNC_CALENDAR":
 			return syncCalendar(event, ctx);
+		case "PUSH_CALENDAR_CHANGE":
+			return sendCalendarChange(event, ctx, receiveCount, deliveryLimit);
 		case "SYNC_MESSAGES":
 			return syncMessages(event, ctx);
 		case "SYNC_MESSAGE_BODY":

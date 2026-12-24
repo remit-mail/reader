@@ -14,8 +14,11 @@ model CalendarChangeAttempt {
   @doc("The provider's version that this write replaces. Empty for a new event.")
   version: String1024;
 
-  @doc("What this write says. It becomes the new `baseIcalData` once it landed.")
+  @doc("What this write says. It becomes the new `baseIcalData` once it landed. Empty for a delete.")
   icalData: string;
+
+  @doc("Whether more than one copy may have left. Then a refusal of one copy doesn't say that none landed.")
+  sentAgain?: boolean;
 }
 
 @doc("One change a person made to an event of a connected calendar, until the provider has it.")
@@ -44,6 +47,10 @@ model CalendarChange {
   @doc("Collection the event belongs to")
   @visibility(Lifecycle.Read)
   calendarId: UUID;
+
+  @doc("The event's `resourceName`, which is its id at the provider. A deleted event has no other row that says it.")
+  @visibility(Lifecycle.Read)
+  resourceName: String2048 = "";
 
   @doc("Owning account configuration")
   @visibility(Lifecycle.Read)

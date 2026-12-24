@@ -118,6 +118,8 @@ export const requestAccountCalendars = async (
 
 export interface CalendarSignIn {
 	provider: string;
+	/** What people call the provider. */
+	name: string;
 	refreshTokenHash: string;
 	calendar: NonNullable<AccountProvider["calendar"]>;
 }
@@ -136,8 +138,9 @@ export const calendarSignInOf = async (
 	const listed = (await providers()).find(
 		(entry) => entry.provider.key === provider,
 	);
-	const calendar = listed?.provider.calendar;
-	return calendar && { provider, refreshTokenHash, calendar };
+	if (!listed?.provider.calendar) return undefined;
+	const { name, calendar } = listed.provider;
+	return { provider, name, refreshTokenHash, calendar };
 };
 
 /** Queues a read of this person's subscribed and connected calendars that are on. */

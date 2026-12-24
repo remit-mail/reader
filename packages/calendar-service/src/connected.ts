@@ -111,10 +111,10 @@ export const planConnectedEdit = async ({
 	changeId,
 }: ConnectedEdit): Promise<CalendarResult<PlannedConnectedEdit>> => {
 	const { accountConfigId, calendarId } = collection;
-	const calendarObjectId =
-		write.kind === "DeleteObject"
-			? write.calendarObjectId
-			: deriveCalendarObjectId(calendarId, write.object.resourceName);
+	const written = write.kind === "PutObject" ? write.object : object;
+	if (!written) throw new Error("only an event that is there can be deleted");
+	const { resourceName } = written;
+	const calendarObjectId = deriveCalendarObjectId(calendarId, resourceName);
 	const samePart = open?.recurrenceId === recurrenceId;
 	const isPending = open?.state === CalendarChangeState.Pending;
 	if (open && write.kind === "PutObject" && !(samePart && isPending)) {
@@ -146,6 +146,7 @@ export const planConnectedEdit = async ({
 	const change: PutCalendarChangeInput = {
 		calendarObjectId,
 		calendarId,
+		resourceName,
 		accountConfigId,
 		recurrenceId,
 		changeId,
@@ -208,7 +209,8 @@ export const planConnectedUndo = async ({
 	const isUntouched =
 		stored?.changeId === change.changeId &&
 		stored.state === change.state &&
-		stored.attempt?.writeId === change.attempt?.writeId;
+		stored.attempt?.writeId === change.attempt?.writeId &&
+		stored.attempt?.sentAgain === change.attempt?.sentAgain;
 	if (!isUntouched) return null;
 	const { accountConfigId, calendarId, calendarObjectId } = change;
 	const restored = object

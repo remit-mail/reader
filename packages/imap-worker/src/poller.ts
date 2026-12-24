@@ -22,8 +22,9 @@ const log = createLogger();
 // answering when this server does not.
 startMetricsServer();
 
-// A create settles on its queue's last delivery, so the two queues that carry
-// creates are not received from before their limit is known.
+// The create of a folder and a change to a connected calendar settle on their
+// queue's last delivery, so the queues that carry them are not received from
+// before their limit is known.
 const readLimitOf = (queueUrl: string) => async (): Promise<void> => {
 	await deliveryLimitOf(queueNameFromEventSource(queueUrl));
 };
@@ -67,6 +68,7 @@ await runQueuePoller({
 			queueUrl: env.SQS_QUEUE_URL_MESSAGE_MGMT,
 			handler,
 			functionName: "imap-worker-message-mgmt",
+			beforeFirstReceive: readLimitOf(env.SQS_QUEUE_URL_MESSAGE_MGMT),
 		},
 	],
 });

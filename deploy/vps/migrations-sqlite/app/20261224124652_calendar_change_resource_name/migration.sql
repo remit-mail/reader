@@ -1,0 +1,1 @@
+ALTER TABLE `calendar_change` ADD `resource_name` text DEFAULT '' NOT NULL;
