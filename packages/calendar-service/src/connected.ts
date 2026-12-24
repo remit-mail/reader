@@ -18,6 +18,7 @@ import {
 import { type CalendarResult, calendarFailure } from "./errors.js";
 import type { ParsedCalendar } from "./parse.js";
 import { calendarAddressOf, organizerOf } from "./participation.js";
+import { deleteCalendarObjectWrite, prepareCalendarObject } from "./put.js";
 import { eventPartOf } from "./scope.js";
 
 export const isConnected = ({
@@ -177,4 +178,66 @@ export const planConnectedEdit = async ({
 			],
 		},
 	};
+};
+
+export interface ConnectedUndo {
+	collection: CalendarCollectionItem;
+	/** The event and its open change as they were before the edit. */
+	object: CalendarObjectItem | null;
+	open: CalendarChangeItem | null;
+	/** What the edit stored: the event and its change. */
+	write: PutCalendarObjectWrite | DeleteCalendarObjectWrite;
+	change: PutCalendarChangeInput;
+	/** The open change as it is now. */
+	stored: CalendarChangeItem | null;
+}
+
+/**
+ * The one commit that takes an edit back whose job couldn't be queued. The event
+ * gets its old bytes, and so its old etag, which makes the same request valid
+ * again. Null when the change is no longer the one that the edit stored.
+ */
+export const planConnectedUndo = async ({
+	collection,
+	object,
+	open,
+	write,
+	change,
+	stored,
+}: ConnectedUndo): Promise<CalendarWrite[] | null> => {
+	const isUntouched =
+		stored?.changeId === change.changeId &&
+		stored.state === change.state &&
+		stored.attempt?.writeId === change.attempt?.writeId;
+	if (!isUntouched) return null;
+	const { accountConfigId, calendarId, calendarObjectId } = change;
+	const restored = object
+		? await prepareCalendarObject(collection, { ...object, accountConfigId })
+		: {
+				ok: true as const,
+				value: deleteCalendarObjectWrite({
+					accountConfigId,
+					calendarId,
+					calendarObjectId,
+				}),
+			};
+	if (!restored.ok) {
+		throw new Error(
+			`an event that was stored is refused: ${restored.error.code}`,
+		);
+	}
+	return [
+		{ kind: "RequireConnectedCalendar", calendar: collection },
+		{
+			kind: "RequireEvent",
+			accountConfigId,
+			calendarObjectId,
+			object: write.kind === "PutObject" ? write.object : null,
+			change: stored,
+		},
+		restored.value,
+		open
+			? { kind: "PutChange", change: open }
+			: { kind: "DeleteChange", accountConfigId, calendarObjectId },
+	];
 };

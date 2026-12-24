@@ -69,9 +69,7 @@ const contextOf = (request: {
 
 type LambdaEvent = APIGatewayProxyEvent;
 
-const callerOf = (
-	sub: string,
-): HandlerContext<"smtp" | "messageManagement"> => ({
+const callerOf = (sub: string): HandlerContext<"smtp" | "calendar"> => ({
 	client,
 	config: testApiConfig(),
 	identity: {
@@ -85,7 +83,7 @@ const callerOf = (
 /** A caller nobody else in this file shares a calendar with. */
 const anAccount = (): {
 	sub: string;
-	caller: HandlerContext<"smtp" | "messageManagement">;
+	caller: HandlerContext<"smtp" | "calendar">;
 } => {
 	minted += 1;
 	const sub = `calendar-event-sub-${minted}`;
@@ -93,7 +91,7 @@ const anAccount = (): {
 };
 
 const defaultCalendarId = async (
-	caller: HandlerContext<"smtp" | "messageManagement">,
+	caller: HandlerContext<"smtp" | "calendar">,
 ): Promise<string> => {
 	const listed = (await listEvents(
 		contextOf({ query: WINDOW }),
@@ -108,7 +106,7 @@ const defaultCalendarId = async (
 };
 
 const seedEvent = async (
-	caller: HandlerContext<"smtp" | "messageManagement">,
+	caller: HandlerContext<"smtp" | "calendar">,
 	input: Record<string, unknown>,
 ): Promise<{ calendarObjectId: string; etag: string; icalData: string }> => {
 	const created = await createEvent(contextOf({ requestBody: input }), caller);

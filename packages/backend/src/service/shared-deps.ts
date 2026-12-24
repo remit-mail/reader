@@ -23,7 +23,7 @@ import {
 } from "./create-remit-client.js";
 import type { QueueName, RemitClientQueues } from "./queues.js";
 
-export type SqsQueueUrls = Record<QueueName, string>;
+export type SqsQueueUrls = Record<Exclude<QueueName, "calendar">, string>;
 
 export const sqsQueueUrlsFromEnv = (): SqsQueueUrls => ({
 	sync: env.SQS_QUEUE_URL,
@@ -41,6 +41,9 @@ export const sqsQueues = (urls: SqsQueueUrls): RemitClientQueues => ({
 		queueUrl: urls.messageManagement,
 	}),
 	body: createStandardQueueProducer({ queueUrl: urls.body }),
+	// A self-hosted server has no queue for calendars, so a change goes where the
+	// moves go. A provider that is slow doesn't hold up the mail of an account there.
+	calendar: createStandardQueueProducer({ queueUrl: urls.messageManagement }),
 });
 
 export const buildSharedDeps = (
