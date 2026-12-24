@@ -1,11 +1,21 @@
 import assert from "node:assert/strict";
-import { afterEach, beforeEach, describe, it } from "node:test";
+import {
+	afterEach,
+	beforeEach,
+	describe,
+	it,
+	type TestContext,
+} from "node:test";
 import type {
 	ConfigDescriptionResponse,
 	ConfigImportReport,
 } from "@remit/api-openapi-types";
 import { CONFIG_KIND, CURRENT_SCHEMA_VERSION } from "@remit/config-format";
-import type { CreateFilterInput, FilterItem } from "@remit/data-ports";
+import type {
+	CreateFilterInput,
+	FilterItem,
+	UpdateAccountInput,
+} from "@remit/data-ports";
 import { ensureAccountConfig } from "@remit/data-ports/account-config";
 import { deriveAccountConfigId } from "@remit/data-ports/id";
 import { recordingQueue } from "@remit/data-ports/recording-queue";
@@ -594,42 +604,80 @@ describe("an import onto an account that is already there", () => {
 		});
 	}
 
-	it("keeps what somebody saves while it runs, unless the file changes it", async (t) => {
-		const source = await givenPasswordAccount();
-		const saved = {
-			imapHost: "imap.example.net",
-			smtpHost: "smtp.example.net",
-			smtpPort: 465,
-			smtpTls: true,
-			smtpUsername: "",
-			passwordHash: "new",
-		};
+	/** Saves `change` right after the next import read the accounts. */
+	const changeOnceRead = (t: TestContext, change: UpdateAccountInput) => {
 		const read = repos.account.listAllByAccountConfig.bind(repos.account);
 		t.mock.method(
 			repos.account,
 			"listAllByAccountConfig",
 			async (accountConfigId: string) => {
 				const accounts = await read(accountConfigId);
-				await repos.account.update(ACCOUNT_ID, saved, ["smtpPasswordHash"]);
+				await repos.account.update(ACCOUNT_ID, change);
 				return accounts;
 			},
+			{ times: 1 },
 		);
+	};
+	const withEmail = (source: ExportedDocument, email: string) => ({
+		...source,
+		accounts: (source.accounts as object[]).map((account) => ({
+			...account,
+			email,
+		})),
+	});
+
+	it("keeps what somebody saves while it runs, unless the file changes it", async (t) => {
+		const source = await givenPasswordAccount();
+		const saved = { smtpEnabled: false, imapStartTls: true };
+		changeOnceRead(t, saved);
 
 		const file = withServers(source, { imap: { host: "IMAP.example.com" } });
-		const report = await importDocument({
-			...file,
-			accounts: file.accounts.map((account) => ({
-				...account,
-				email: "other@example.com",
-			})),
-		});
+		const report = await importDocument(withEmail(file, "other@example.com"));
 
 		assert.equal(report.applied, true);
 		const stored = await repos.account.get(ACCOUNT_ID);
 		assert.equal(stored.email, "other@example.com");
-		assert.equal(stored.smtpPasswordHash, undefined);
+		assert.equal(stored.imapHost, "imap.example.com");
 		assert.deepEqual({ ...stored, ...saved }, stored);
 	});
+
+	for (const change of [
+		{ imapPort: 143 },
+		{ smtpHost: "smtp.example.net" },
+		{ smtpUsername: "" },
+		{ passwordHash: "new" },
+	]) {
+		it(`stops when ${Object.keys(change)[0]} changes while it runs, and finishes the next time`, async (t) => {
+			const source = await givenPasswordAccount();
+			const before = await repos.account.get(ACCOUNT_ID);
+			const file = withEmail(source, "other@example.com");
+			changeOnceRead(t, change);
+
+			const report = await importDocument(file);
+
+			assert.equal(report.applied, false);
+			assert.deepEqual(
+				report.errors.map(({ code }) => code),
+				["import_write_failed"],
+			);
+			assert.match(
+				report.errors[0]?.message ?? "",
+				/changed during the import\..* import the same file again/,
+			);
+			const stored = await repos.account.get(ACCOUNT_ID);
+			assert.deepEqual(stored, {
+				...before,
+				...change,
+				updatedAt: stored.updatedAt,
+			});
+
+			assert.equal((await importDocument(file)).applied, true);
+			assert.equal(
+				(await repos.account.get(ACCOUNT_ID)).email,
+				"other@example.com",
+			);
+		});
+	}
 
 	const signedInWith = (provider: string) =>
 		repos.account.update(

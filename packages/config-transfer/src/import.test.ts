@@ -202,16 +202,15 @@ const repositoriesOf = (store: Store, accountConfigId: string): any => {
 				store.accounts.push(row);
 				return row;
 			},
-			update: async (
-				accountId: string,
+			updateUnchanged: async (
+				read: AccountItem,
 				patch: Partial<AccountItem>,
 				remove: (keyof AccountItem)[] = [],
 			) => {
 				const at = store.accounts.findIndex(
-					(account) => account.accountId === accountId,
+					(account) => account.accountId === read.accountId,
 				);
-				if (at === -1)
-					throw new NotFoundError(`Account not found: ${accountId}`);
+				if (at === -1) return null;
 				const next = { ...store.accounts[at], ...patch };
 				for (const field of remove) delete next[field];
 				store.accounts[at] = next;

@@ -1591,7 +1591,7 @@ namespace RemitApi {
 
   @route("/accounts/{accountId}")
   namespace AccountDetailOperations {
-    @doc("Update an existing account.")
+    @doc("Update an existing account. Answers 409 and saves nothing when its mail servers, login or password changed at the same moment.")
     @extension("x-amazon-apigateway-integration", APIGatewayIntegration)
     @extension("x-remit-scope", "account")
     @toolOpenWorld(true)
@@ -1602,6 +1602,7 @@ namespace RemitApi {
     op updateAccount(@path accountId: UUID, @body input: UpdateAccountInput):
       | AccountResponse
       | ValidationError
+      | ConflictError
       | NotFoundError
       | ForbiddenError
       | UnauthorizedError;
