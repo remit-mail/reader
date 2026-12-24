@@ -6,8 +6,8 @@ import { AccountSettingName } from "@remit/domain-enums";
 import { z } from "zod";
 import {
 	type AccountSettingNameValue,
-	SETTING_NAME_SEPARATOR,
 	type StoredSettingName,
+	splitSettingName,
 } from "./setting-name.js";
 
 export {
@@ -15,6 +15,7 @@ export {
 	composeSettingName,
 	SETTING_NAME_SEPARATOR,
 	type StoredSettingName,
+	splitSettingName,
 } from "./setting-name.js";
 
 /**
@@ -116,13 +117,9 @@ export const accountSettingRegistry = {
 	[AccountSettingName.FolderRoleAppointmentLabel]: StringSettingSchema,
 	/**
 	 * Deprecated tombstone: superseded by `FolderRoleAppointment` (RFC 032
-	 * exclusive-folder-appointment, #976). Kept only so `baseSettingName`
-	 * recognises leftover `MailboxRole#<mailboxId>` rows written by the #963/#964
-	 * backfill instead of throwing `Unknown account setting name`; the read-side
-	 * groupers (`groupAccountOverrides`, `groupMailboxOverrides`,
-	 * `groupFolderAppointmentsByAccount`) already skip any base they don't
-	 * explicitly handle, so a `MailboxRole` row is ignored, not surfaced. Do not
-	 * write new rows under this name. Remove once the row-deletion migration ships.
+	 * exclusive-folder-appointment, #976). Rows of the #963/#964 backfill can still
+	 * carry it, and every reader passes over them. Do not write new rows under this
+	 * name. Remove once the row-deletion migration ships.
 	 */
 	[AccountSettingName.MailboxRole]: StringSettingSchema,
 	[AccountSettingName.DefaultInvitationSenderAccountId]: StringSettingSchema,
@@ -153,13 +150,10 @@ const isAccountSettingNameValue = (
 /**
  * Derive the base enum member from a stored name. Strips the `#<suffix>` from a
  * composite name; returns a plain name unchanged. Throws when the base segment
- * is not a registered setting (let-it-crash — an unknown key is a programmer
- * error, never an ad-hoc column).
+ * is not a registered setting, because a caller asks for one by a name it knows.
  */
-export function baseSettingName(
-	name: StoredSettingName,
-): AccountSettingNameValue {
-	const base = name.split(SETTING_NAME_SEPARATOR)[0] ?? "";
+function baseSettingName(name: StoredSettingName): AccountSettingNameValue {
+	const { base } = splitSettingName(name);
 	if (!isAccountSettingNameValue(base)) {
 		throw new Error(`Unknown account setting name: ${name}`);
 	}

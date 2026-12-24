@@ -731,6 +731,20 @@ describe("a refused edit in a connected calendar", () => {
 		);
 	});
 
+	it("saves nothing when a series with two repeat rules can't move", async () => {
+		const object = await arrived([DAILY, "RRULE:FREQ=WEEKLY;COUNT=5"]);
+
+		await assertRefused(
+			() =>
+				update(object, {
+					start: "2026-09-02T09:00:00Z",
+					end: "2026-09-02T10:00:00Z",
+				}),
+			400,
+			"unmovable_recurrence_rule",
+		);
+	});
+
 	it("refuses an edit when the calendar was turned off in the meantime", async () => {
 		const object = await arrived();
 		overtakeWith(() =>
