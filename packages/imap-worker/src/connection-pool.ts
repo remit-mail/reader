@@ -53,6 +53,16 @@ interface AccountSlots {
 
 const isLive = (slot: Slot): boolean => slot.connection?.isConnected ?? false;
 
+/** A connection is used again only for the server it was opened to. */
+const slotKeyOf = (account: PoolAccount): string =>
+	JSON.stringify([
+		account.accountId,
+		account.username,
+		account.imapHost,
+		account.imapPort,
+		account.imapTls,
+	]);
+
 const disconnectQuietly = async (slot: Slot): Promise<void> => {
 	await slot.scope.disconnect().catch(() => undefined);
 };
@@ -63,11 +73,12 @@ export const createConnectionPool = (
 ): ConnectionPool => {
 	const accounts = new Map<string, AccountSlots>();
 
-	const slotsFor = (accountId: string): AccountSlots => {
-		const existing = accounts.get(accountId);
+	const slotsFor = (account: PoolAccount): AccountSlots => {
+		const key = slotKeyOf(account);
+		const existing = accounts.get(key);
 		if (existing) return existing;
 		const created: AccountSlots = { slots: [], waiters: [] };
-		accounts.set(accountId, created);
+		accounts.set(key, created);
 		return created;
 	};
 
@@ -121,7 +132,7 @@ export const createConnectionPool = (
 		account: PoolAccount,
 		credentials: MailCredentials,
 	): BorrowedConnection => {
-		const pool = slotsFor(account.accountId);
+		const pool = slotsFor(account);
 		const createScope = () => connect(account, credentials);
 		let leased: Promise<Lease> | undefined;
 

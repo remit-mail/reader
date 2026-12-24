@@ -102,7 +102,7 @@ const excessOf = async (
 /**
  * Refuses a request without a parameter the contract marks for tokens, always or
  * only with a field of the body. The API lets an older app leave out the
- * `confirmation` that says what to erase, and the version of the event to change.
+ * `confirmation` that says what to erase.
  */
 const incompleteOf = async (
 	operation: ReturnType<typeof api.matchOperation>,
@@ -111,8 +111,7 @@ const incompleteOf = async (
 	const query = new URL(request.url).searchParams;
 	for (const parameter of operation?.parameters ?? []) {
 		const marks: Record<string, unknown> = { ...parameter };
-		const given = marks.in === "header" ? request.headers : query;
-		if (given.has(String(marks.name))) continue;
+		if (query.has(String(marks.name))) continue;
 		const field = marks["x-remit-token-required-with"];
 		const isRequired =
 			marks["x-remit-token-required"] === true ||

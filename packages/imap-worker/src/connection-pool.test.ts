@@ -106,6 +106,22 @@ describe("a connection pool of two that opens on overflow", () => {
 		assert.strictEqual(scopes[0].disconnectCount, 0, "never disconnected");
 	});
 
+	test("an account that moved to another server gets a new connection", async () => {
+		const opened: string[] = [];
+		const pool = createConnectionPool(LAMBDA, ({ imapHost }) => {
+			opened.push(imapHost);
+			return makeFakeScope();
+		});
+
+		for (const imapHost of ["imap.example.com", "imap.example.net"]) {
+			const borrowed = pool.borrow({ ...account, imapHost }, credentials);
+			await borrowed.getConnection();
+			await borrowed.release();
+		}
+
+		assert.deepStrictEqual(opened, ["imap.example.com", "imap.example.net"]);
+	});
+
 	test("dead connection triggers reconnect and replaces the cache entry", async () => {
 		const scopes: FakeScope[] = [];
 		const createScope = (): ConnectionScope => {

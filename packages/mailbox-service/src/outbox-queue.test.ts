@@ -384,6 +384,73 @@ describe("OutboxQueueService and a forward without its original", () => {
 	});
 });
 
+describe("OutboxQueueService and mail that waits for a password", () => {
+	it("orders each waiting message once and leaves the rest", async (t) => {
+		const store = await openStore();
+		t.after(() => store.close());
+		const { accountId, accountConfigId } = await seedAccount(store);
+		const queue = recordingQueue();
+		const service = new OutboxQueueService({
+			outboxMessageService: store.outboxMessage,
+			outboxAttachmentService: new OutboxAttachmentService({
+				outboxMessageService: store.outboxMessage,
+				outboxAttachmentService: store.outboxAttachment,
+				storage: store.storage(),
+			}),
+			outboxSchedulingPartService: store.outboxSchedulingPart,
+			accountService: store.account,
+			queue,
+		});
+		const stored = async (
+			patch: Pick<OutboxMessageItem, "status" | "lastError">,
+		) => {
+			const { outboxMessageId } = await service.createDraft({
+				accountId,
+				accountConfigId,
+				fromAddress: "me@example.com",
+				toAddresses: ["them@example.com"],
+			});
+			await store.outboxMessage.update(accountConfigId, outboxMessageId, patch);
+			return outboxMessageId;
+		};
+		const waiting = await stored({
+			status: OutboxMessageStatus.blocked,
+			// Written out, because stored messages carry this text.
+			lastError:
+				"This account needs its password before it can send. Open Settings → Accounts and enter it. This message then goes out by itself.",
+		});
+		const left = [
+			await stored({
+				status: OutboxMessageStatus.blocked,
+				lastError: "Sending is off for this account",
+			}),
+			await stored({ status: OutboxMessageStatus.draft }),
+			await stored({ status: OutboxMessageStatus.sent }),
+		];
+
+		await service.sendWaitingForPassword(accountId);
+		await service.sendWaitingForPassword(accountId);
+
+		assert.deepEqual(
+			queue.sent.map(({ body }) => body.outboxMessageId),
+			[waiting],
+		);
+		const { items } = await store.outboxMessage.listByAccount(accountId);
+		const statusOf = new Map(
+			items.map((item) => [item.outboxMessageId, item.status]),
+		);
+		assert.equal(statusOf.get(waiting), OutboxMessageStatus.queued);
+		assert.deepEqual(
+			left.map((id) => statusOf.get(id)),
+			[
+				OutboxMessageStatus.blocked,
+				OutboxMessageStatus.draft,
+				OutboxMessageStatus.sent,
+			],
+		);
+	});
+});
+
 describe("OutboxQueueService and a reply's threading headers", () => {
 	it("stores the parent's ids bare however they were bracketed", async () => {
 		const { service } = createHarness(draft({}));

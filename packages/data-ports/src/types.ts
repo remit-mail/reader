@@ -326,7 +326,11 @@ export type RemovableAccountField =
 	| "lastError"
 	| "lastConnectedAt"
 	| "lastSyncAt"
-	| "syncPhase";
+	| "syncPhase"
+	| "passwordHash"
+	| "smtpPasswordHash"
+	| "oauthRefreshTokenHash"
+	| "oauthTokenUpdatedAt";
 
 export type CreateAccountConfigInput = Omit<
 	AccountConfigItem,
