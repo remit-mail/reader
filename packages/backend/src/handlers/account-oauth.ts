@@ -30,6 +30,7 @@ import { type RawApiResponse, rawApiResponse } from "../response.js";
 import {
 	disconnectSignInFor,
 	triggerAccountSyncSafe,
+	triggerCalendarSyncSafe,
 } from "../service/account-operations.js";
 import type { QueueName } from "../service/queues.js";
 import {
@@ -74,9 +75,11 @@ export function getWebOrigin(origins: readonly string[]): string {
 
 // ─── Handlers ────────────────────────────────────────────────────────────────
 
-export const oauthCallback: PublicOperationHandler<"sync"> = async (
+export const oauthCallback: PublicOperationHandler<
+	"sync" | "calendar"
+> = async (
 	context: Context,
-	ctx: PublicHandlerContext<"sync">,
+	ctx: PublicHandlerContext<"sync" | "calendar">,
 ): Promise<APIGatewayProxyResult> => {
 	const providerKey = providerKeyOf(context);
 	const qs = context.request.query as Record<string, string | undefined>;
@@ -220,6 +223,7 @@ export const oauthCallback: PublicOperationHandler<"sync"> = async (
 	if (servicesOfSignIn(account).includes(AccountService.Mail)) {
 		await triggerAccountSyncSafe(ctx.client, account.accountId);
 	}
+	await triggerCalendarSyncSafe(ctx.client, account);
 	return finish({ kind: "Connected", accountId: account.accountId });
 };
 

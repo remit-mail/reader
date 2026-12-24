@@ -8,6 +8,7 @@ import type {
 	ConnectCalendarWrite,
 	PutCalendarChangeInput,
 } from "@remit/data-ports";
+import { linkedProviderOf } from "@remit/data-ports/account-sign-in";
 import type { PushCalendarChangeEvent } from "@remit/data-ports/calendar-events";
 import { base36uuid, deriveAccountConfigId } from "@remit/data-ports/id";
 import { recordingQueue } from "@remit/data-ports/recording-queue";
@@ -20,6 +21,7 @@ import {
 import type { Context } from "openapi-backend";
 import { testApiConfig } from "../config/test-config.js";
 import { handleError } from "../error.js";
+import { disconnectSignInFor } from "../service/account-operations.js";
 import type { RemitClient } from "../service/data-client.js";
 import type { HandlerContext } from "../types.js";
 import { CalendarDetailOperations } from "./calendar.js";
@@ -967,5 +969,55 @@ describe("an edit whose job can't be queued", () => {
 		assert.match(change.icalData, /SUMMARY:Retro/);
 		assert.match(change.icalData, /LOCATION:Room 4/);
 		await assertQueued(object);
+	});
+});
+
+describe("an edit in the middle of a disconnect", () => {
+	const disconnect = () =>
+		disconnectSignInFor(
+			caller.client,
+			caller.identity.accountConfigId,
+			accountId,
+			1,
+		);
+
+	beforeEach(async () => {
+		await client.account.update(accountId, {
+			authType: AccountAuthType.Password,
+			provider: "example",
+		});
+	});
+
+	for (const [which, edit] of [
+		["a second edit of the event that waits", { location: "Room 4" }],
+		["an edit of another event", undefined],
+	] as const) {
+		it(`stops it with a 409 when it is ${which}`, async () => {
+			const object = await arrived();
+			await update(object, { summary: "Retro" });
+			overtakeWith(() => (edit ? update(object, edit) : create({})));
+
+			const error = await disconnect().then(
+				() => assert.fail("the disconnect has to stop"),
+				(thrown: unknown) => thrown,
+			);
+
+			assert.equal((await handleError(error)).statusCode, 409);
+			const { icalData } = await openChange(object);
+			assert.match(icalData, /SUMMARY:Retro/);
+			if (edit) assert.match(icalData, /LOCATION:Room 4/);
+			assert.ok(linkedProviderOf(await client.account.get(accountId)));
+		});
+	}
+
+	it("lets it through when a job only noted its attempt", async () => {
+		const object = await arrived();
+		await update(object, { summary: "Retro" });
+		overtakeWith(() => settleAs(object, { attempt: ATTEMPT }));
+
+		await disconnect();
+
+		assert.equal(await changeOf(object), null);
+		assert.deepEqual(await storedIn(calendar), []);
 	});
 });

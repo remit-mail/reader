@@ -78,6 +78,7 @@ import {
 	writeFolderRoleAppointment,
 } from "../handlers/folder-role-appointments.js";
 import { deleteAccount } from "./account-deletion.js";
+import { calendarSignInOf, requestCalendarSync } from "./calendar-refresh.js";
 import type { MailTransports } from "./create-remit-client.js";
 import type { RemitClient } from "./data-client.js";
 import { fireAndForget } from "./fire-and-forget.js";
@@ -188,6 +189,31 @@ export const triggerAccountSyncSafe = async (
 		{
 			source: "account_create",
 			message: "Failed to enqueue SYNC_MAILBOXES for new account (best-effort)",
+			ids: { accountId },
+		},
+	);
+};
+
+/**
+ * The first read of the calendars that a sign-in brings. Best-effort, as for the
+ * mail: when it gets lost, the first look at the calendar asks for it again.
+ */
+export const triggerCalendarSyncSafe = async (
+	client: RemitClient<"calendar">,
+	account: AccountItem,
+): Promise<void> => {
+	if (!(await calendarSignInOf(account, client.providers))) return;
+	const { accountId, accountConfigId } = account;
+	await fireAndForget(
+		() =>
+			requestCalendarSync(client.queues.calendar, {
+				accountId,
+				accountConfigId,
+				requestedAt: Date.now(),
+			}),
+		{
+			source: "sign_in",
+			message: "Failed to enqueue SYNC_CALENDAR after a sign-in (best-effort)",
 			ids: { accountId },
 		},
 	);
@@ -747,7 +773,7 @@ export const removableSignInOf = async (
 	client: RemitClient<never>,
 	accountConfigId: string,
 	accountId: string,
-): Promise<{ email: string; openChanges: number }> => {
+): Promise<{ email: string; changeIds: string[] }> => {
 	const existing = await client.account.get(accountId);
 	unwrap(ownedAccount(existing, accountConfigId, "act"));
 	const { email } = existing;
@@ -758,11 +784,27 @@ export const removableSignInOf = async (
 		refusal.publicApiError = { code: "mail_needs_sign_in" };
 		throw refusal;
 	}
-	const changes =
-		await client.calendarStore.repos.calendarChange.countByAccount(
-			accountConfigId,
-		);
-	return { email, openChanges: changes.get(accountId) ?? 0 };
+	const changes = await client.calendarStore.repos.calendarChange.list(
+		accountConfigId,
+		accountId,
+	);
+	return { email, changeIds: changes.map(({ changeId }) => changeId) };
+};
+
+/**
+ * Takes the sign-in off. Throws `CalendarOvertakenError` when somebody edited an
+ * event since the open changes were read, also one that already had a change.
+ */
+export const removeSignIn = async (
+	client: RemitClient<never>,
+	accountConfigId: string,
+	accountId: string,
+	changeIds: readonly string[],
+): Promise<AccountResponse> => {
+	await client.calendarStore.commit([
+		{ kind: "RemoveSignIn", accountConfigId, accountId, changeIds },
+	]);
+	return accountResponseFor(client, await client.account.get(accountId));
 };
 
 export const disconnectSignInFor = async (
@@ -771,23 +813,15 @@ export const disconnectSignInFor = async (
 	accountId: string,
 	confirmation?: number,
 ): Promise<AccountResponse> => {
-	const { openChanges } = await removableSignInOf(
+	const { changeIds } = await removableSignInOf(
 		client,
 		accountConfigId,
 		accountId,
 	);
-	if (confirmation !== undefined && confirmation !== openChanges) {
+	if (confirmation !== undefined && confirmation !== changeIds.length) {
 		throw new BadRequestError(
-			`The confirmation is not ${openChanges}, the number of changes that may not have reached the provider, so nothing was removed.`,
+			`The confirmation is not ${changeIds.length}, the number of changes that may not have reached the provider, so nothing was removed.`,
 		);
 	}
-	await client.calendarStore.commit([
-		{
-			kind: "RemoveSignIn",
-			accountConfigId,
-			accountId,
-			openChanges: confirmation,
-		},
-	]);
-	return accountResponseFor(client, await client.account.get(accountId));
+	return removeSignIn(client, accountConfigId, accountId, changeIds);
 };

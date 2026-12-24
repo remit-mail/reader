@@ -5,8 +5,8 @@ import {
 } from "@remit/api-zod-schemas";
 import {
 	deleteAccountFor,
-	disconnectSignInFor,
 	removableSignInOf,
+	removeSignIn,
 } from "@remit/backend/account-operations";
 import { MessageStatus } from "@remit/domain-enums";
 import {
@@ -292,17 +292,18 @@ export const registerAccountEraseTools = (
 			},
 		},
 		async ({ accountId, confirmation }) => {
-			const { email, openChanges } = await removableSignInOf(
+			const { email, changeIds } = await removableSignInOf(
 				client,
 				accountConfigId,
 				accountId,
 			);
-			// Not the number itself, which an assistant can read without asking.
-			const expected = confirmationOf([accountId, String(openChanges)]);
+			// Not their number, which an assistant can read without asking, and which
+			// stays the same when an event that waits is edited again.
+			const expected = confirmationOf([accountId, ...changeIds]);
 			if (confirmation !== expected) {
 				const lost =
-					openChanges > 0
-						? ` ${plural(openChanges, "change", "changes")} in them may not have reached the provider, and cannot be restored.`
+					changeIds.length > 0
+						? ` ${plural(changeIds.length, "change", "changes")} in them may not have reached the provider, and cannot be restored.`
 						: "";
 				return asJson({
 					question: `Take the sign-in off ${email}? Its connected calendars go from remit.${lost} The calendars at the provider and the mail stay.`,
@@ -311,12 +312,7 @@ export const registerAccountEraseTools = (
 				});
 			}
 			return asJson(
-				await disconnectSignInFor(
-					client,
-					accountConfigId,
-					accountId,
-					openChanges,
-				),
+				await removeSignIn(client, accountConfigId, accountId, changeIds),
 			);
 		},
 	);

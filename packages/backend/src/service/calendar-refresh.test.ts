@@ -5,6 +5,7 @@ import { refreshCalendarSubscription } from "@remit/calendar-service";
 import type {
 	CalendarCollectionItem,
 	CalendarRefreshEvent,
+	CreateAccountInput,
 } from "@remit/data-ports";
 import {
 	failingQueue,
@@ -17,8 +18,10 @@ import {
 	ConnectionState,
 } from "@remit/domain-enums";
 import { createJsonLogger } from "@remit/logger";
+import { microsoftProvider } from "@remit/provider-microsoft";
 import { createCalendarSqliteClient } from "../handlers/calendar-sqlite-fixture.js";
 import {
+	type CalendarSignIn,
 	requestCalendarRefresh,
 	runCalendarRefresh,
 } from "./calendar-refresh.js";
@@ -47,7 +50,12 @@ let client: RemitClient;
 let cleanup: () => void;
 
 before(async () => {
-	({ client, cleanup } = await createCalendarSqliteClient());
+	const { provider } = microsoftProvider({});
+	const calendar = {} as CalendarSignIn["calendar"];
+	({ client, cleanup } = await createCalendarSqliteClient(async () => [
+		{ provider },
+		{ provider: { ...provider, key: "example", calendar } },
+	]));
 });
 after(() => cleanup());
 
@@ -106,15 +114,20 @@ describe("requestCalendarRefresh", () => {
 		assert.deepEqual(await requested("paused"), []);
 	});
 
-	it("queues one read for each account with a connected calendar that is on", async () => {
+	it("queues one read for each account that brings a calendar to look at", async () => {
 		const accountConfigId = "connected";
 		await client.accountConfig.create({ accountConfigId, userId: "connected" });
-		const connect = async (calendars: Record<string, boolean>) => {
+		const connect = async (
+			calendars: Record<string, boolean>,
+			settings: Partial<CreateAccountInput> = {},
+		) => {
 			const { accountId } = await client.account.create({
 				accountConfigId,
 				username: "reader@example.com",
 				email: "reader@example.com",
 				authType: AccountAuthType.Oauth,
+				provider: "example",
+				oauthRefreshTokenHash: "refresh",
 				syncedServices: [AccountService.Calendar],
 				imapHost: "imap.example.com",
 				imapPort: 993,
@@ -122,6 +135,7 @@ describe("requestCalendarRefresh", () => {
 				imapStartTls: false,
 				isActive: true,
 				connectionState: ConnectionState.Authenticated,
+				...settings,
 			});
 			for (const [name, subscriptionEnabled] of Object.entries(calendars)) {
 				await client.calendarStore.commit([
@@ -144,17 +158,22 @@ describe("requestCalendarRefresh", () => {
 		};
 		const accountId = await connect({ team: true, family: true, old: false });
 		await connect({ paused: false });
+		// The read right after its sign-in got lost.
+		const unread = await connect({});
+		await connect({}, { syncedServices: [AccountService.Mail] });
+		await connect({}, { oauthRefreshTokenHash: undefined });
+		await connect({}, { provider: "microsoft" });
 
-		const [event, ...more] = await requested(accountConfigId);
+		const events = await requested(accountConfigId);
 
-		assert.deepEqual(more, []);
-		const { eventId: _, ...read } = event ?? {};
-		assert.deepEqual(read, {
-			type: "SYNC_CALENDAR",
-			accountId,
-			accountConfigId,
-			timestamp: 1_000,
-		});
+		const read = { type: "SYNC_CALENDAR", accountConfigId, timestamp: 1_000 };
+		assert.deepEqual(
+			new Set(events.map(({ eventId: _, ...event }) => event)),
+			new Set([
+				{ ...read, accountId },
+				{ ...read, accountId: unread },
+			]),
+		);
 
 		const isDown = new Error("the queue is down");
 		await assert.rejects(

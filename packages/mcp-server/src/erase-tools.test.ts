@@ -332,12 +332,12 @@ describe("disconnect_sign_in", () => {
 				accountConfigId,
 			);
 		const [{ calendarId }] = await calendars();
-		const change = () =>
+		const change = (calendarObjectId: string = randomUUID()) =>
 			calendarStore.commit([
 				{
 					kind: "PutChange",
 					change: {
-						calendarObjectId: randomUUID(),
+						calendarObjectId,
 						calendarId,
 						accountConfigId,
 						recurrenceId: "",
@@ -354,18 +354,25 @@ describe("disconnect_sign_in", () => {
 		await change();
 		const asked = await answer("disconnect_sign_in", { accountId });
 		assert.match(String(asked.question), / 1 change in them /);
-		await change();
+		const event = randomUUID();
+		await change(event);
 		const { confirmation } = asked;
 		const again = await answer("disconnect_sign_in", {
 			accountId,
 			confirmation,
 		});
 		assert.match(String(again.question), / 2 changes in them /);
+		await change(event);
+		const edited = await answer("disconnect_sign_in", {
+			accountId,
+			confirmation: again.confirmation,
+		});
+		assert.match(String(edited.question), / 2 changes in them /);
 		assert.equal((await calendars()).length, 1);
 
 		await answer("disconnect_sign_in", {
 			accountId,
-			confirmation: again.confirmation,
+			confirmation: edited.confirmation,
 		});
 		assert.deepEqual(await calendars(), []);
 	});

@@ -4,12 +4,15 @@ import {
 	refreshCalendarSubscription,
 } from "@remit/calendar-service";
 import type {
+	AccountItem,
 	CalendarCollectionItem,
 	CalendarRefreshEvent,
 } from "@remit/data-ports";
+import { linkedProviderOf } from "@remit/data-ports/account-sign-in";
 import type { SyncCalendarEvent } from "@remit/data-ports/calendar-events";
-import { CalendarSource } from "@remit/domain-enums";
+import { AccountService, CalendarSource } from "@remit/domain-enums";
 import type { Logger } from "@remit/logger";
+import type { AccountProvider, ProviderList } from "@remit/mail-oauth-service";
 import pMap from "p-map";
 import type { RemitClient } from "./data-client.js";
 import type { CalendarQueue } from "./queues.js";
@@ -22,20 +25,41 @@ export interface CalendarReadOptions {
 	maxFeedBytes?: number | undefined;
 }
 
-/** This person's calendars that something reads: a feed or a provider. */
-const readableOf = async (
-	client: Pick<RemitClient, "calendarCollection">,
+/** This person's subscribed calendars that are on. */
+const subscribedIn = (
+	calendars: readonly CalendarCollectionItem[],
+): CalendarCollectionItem[] =>
+	calendars.filter(
+		({ source, subscriptionEnabled }) =>
+			source === CalendarSource.Subscribed && subscriptionEnabled,
+	);
+
+/**
+ * The accounts whose calendars somebody can look at. One without any calendar is
+ * among them, because the read that should have brought them may have failed.
+ */
+const calendarAccountsOf = async (
+	client: RemitClient<never>,
 	accountConfigId: string,
-): Promise<Record<"subscribed" | "connected", CalendarCollectionItem[]>> => {
-	const enabled = (
-		await client.calendarCollection.listByAccountConfig(accountConfigId)
-	).filter(({ subscriptionEnabled }) => subscriptionEnabled);
-	const from = (origin: CalendarCollectionItem["source"]) =>
-		enabled.filter(({ source }) => source === origin);
-	return {
-		subscribed: from(CalendarSource.Subscribed),
-		connected: from(CalendarSource.Connected),
-	};
+	calendars: readonly CalendarCollectionItem[],
+): Promise<string[]> => {
+	const accounts = await client.account.listAllByAccountConfig(accountConfigId);
+	const found: string[] = [];
+	for (const account of accounts) {
+		const { accountId } = account;
+		const held = calendars.filter(
+			(calendar) =>
+				calendar.source === CalendarSource.Connected &&
+				calendar.accountId === accountId,
+		);
+		if (held.length > 0 && !held.some((one) => one.subscriptionEnabled)) {
+			continue;
+		}
+		if (await calendarSignInOf(account, client.providers)) {
+			found.push(accountId);
+		}
+	}
+	return found;
 };
 
 /**
@@ -61,19 +85,49 @@ export const requestCalendarSync = (
 		},
 	});
 
+export interface CalendarSignIn {
+	provider: string;
+	refreshTokenHash: string;
+	calendar: NonNullable<AccountProvider["calendar"]>;
+}
+
+/** The sign-in that brings the calendars of an account, when it has one that is on. */
+export const calendarSignInOf = async (
+	account: AccountItem,
+	providers: ProviderList,
+): Promise<CalendarSignIn | undefined> => {
+	const provider = linkedProviderOf(account);
+	const { oauthRefreshTokenHash: refreshTokenHash } = account;
+	if (account.deletedAt || !provider || !refreshTokenHash) return undefined;
+	if (!account.syncedServices.includes(AccountService.Calendar)) {
+		return undefined;
+	}
+	const listed = (await providers()).find(
+		(entry) => entry.provider.key === provider,
+	);
+	const calendar = listed?.provider.calendar;
+	return calendar && { provider, refreshTokenHash, calendar };
+};
+
 /** Queues a read of this person's subscribed and connected calendars that are on. */
 export const requestCalendarRefresh = async (
 	client: RemitClient<"accountFanout" | "calendar">,
 	accountConfigId: string,
 	requestedAt: number,
 ): Promise<void> => {
-	const { subscribed, connected } = await readableOf(client, accountConfigId);
-	if (subscribed.length > 0) {
+	const calendars =
+		await client.calendarCollection.listByAccountConfig(accountConfigId);
+	if (subscribedIn(calendars).length > 0) {
 		await client.queues.accountFanout.send({
 			body: { type: "CalendarRefresh", accountConfigId, requestedAt },
 		});
 	}
-	for (const accountId of new Set(connected.map((one) => one.accountId))) {
+	const accountIds = await calendarAccountsOf(
+		client,
+		accountConfigId,
+		calendars,
+	);
+	for (const accountId of accountIds) {
 		await requestCalendarSync(client.queues.calendar, {
 			accountId,
 			accountConfigId,
@@ -100,10 +154,9 @@ export const runCalendarRefresh = async (
 	log: Logger,
 	{ fetcher = fetch, readsAtOnce = 4, maxFeedBytes }: CalendarReadOptions = {},
 ): Promise<void> => {
-	const { subscribed } = await readableOf(client, accountConfigId);
-	const waiting = subscribed.filter(
-		(collection) => collection.subscriptionCheckedAt < requestedAt,
-	);
+	const waiting = subscribedIn(
+		await client.calendarCollection.listByAccountConfig(accountConfigId),
+	).filter((collection) => collection.subscriptionCheckedAt < requestedAt);
 	// The caller waits for a read at or past `requestedAt`, which came from
 	// another clock that may run ahead of this one.
 	const now = Math.max(Date.now(), requestedAt);

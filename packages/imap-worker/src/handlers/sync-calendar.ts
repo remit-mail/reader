@@ -1,7 +1,10 @@
 import { pushCalendarChange } from "@remit/backend/calendar-change-push";
-import { requestCalendarSync } from "@remit/backend/calendar-refresh";
-import type { AccountItem, CalendarCollectionItem } from "@remit/data-ports";
-import { linkedProviderOf } from "@remit/data-ports/account-sign-in";
+import {
+	type CalendarSignIn,
+	calendarSignInOf,
+	requestCalendarSync,
+} from "@remit/backend/calendar-refresh";
+import type { CalendarCollectionItem } from "@remit/data-ports";
 import type { SyncCalendarEvent } from "@remit/data-ports/calendar-events";
 import {
 	AccountService,
@@ -10,8 +13,6 @@ import {
 	CalendarSource,
 } from "@remit/domain-enums";
 import {
-	type AccountProvider,
-	providerByKey,
 	RefreshTokenError,
 	type RemoteCalendar,
 } from "@remit/mail-oauth-service";
@@ -24,33 +25,7 @@ import { buildLifecycleDeps } from "../with-oauth-lifecycle-deps.js";
 const NAME_MAX_LENGTH = 140;
 const COLORS = Object.values(CalendarColor);
 
-interface CalendarSignIn {
-	calendar: NonNullable<AccountProvider["calendar"]>;
-	token: () => Promise<string>;
-}
-
-/** The sign-in that reads the calendars of an account, unless it has none or it is off. */
-const calendarSignInOf = async (
-	account: AccountItem,
-	{ client, oauth }: ProcessContext,
-): Promise<CalendarSignIn | null> => {
-	const { accountId, oauthRefreshTokenHash: refreshTokenHash } = account;
-	const key = linkedProviderOf(account);
-	if (!account.syncedServices.includes(AccountService.Calendar)) return null;
-	if (!key || !refreshTokenHash) return null;
-	const { provider } = await providerByKey(client.providers, key);
-	if (!provider.calendar) return null;
-	return {
-		calendar: provider.calendar,
-		token: () =>
-			resolveAccessToken(
-				accountId,
-				AccountService.Calendar,
-				{ provider: key, refreshTokenHash },
-				buildLifecycleDeps(client.secrets, client.account, oauth),
-			),
-	};
-};
+type CalendarProvider = CalendarSignIn["calendar"];
 
 const connectedCalendarsOf = async (
 	{ calendarCollection }: ProcessContext["client"],
@@ -142,7 +117,8 @@ const storeCalendarList = async (
 const syncCalendarList = async (
 	event: SyncCalendarEvent,
 	{ client }: ProcessContext,
-	{ calendar: provider, token }: CalendarSignIn,
+	provider: CalendarProvider,
+	token: () => Promise<string>,
 ): Promise<void> => {
 	try {
 		const listed = await provider.listCalendars(await token());
@@ -176,7 +152,8 @@ const queuePendingChanges = async (
 const syncOneCalendar = async (
 	event: SyncCalendarEvent,
 	ctx: ProcessContext,
-	{ calendar: provider, token }: CalendarSignIn,
+	provider: CalendarProvider,
+	token: () => Promise<string>,
 ): Promise<void> => {
 	const findEnabled = async (): Promise<CalendarCollectionItem | undefined> =>
 		(await connectedCalendarsOf(ctx.client, event)).find(
@@ -220,10 +197,18 @@ export const syncCalendar = async (
 	const { accountId, calendarId } = event;
 	const account = await ctx.client.account.get(accountId);
 	if (isAccountDeleted(account, ctx.log)) return;
-	const signIn = await calendarSignInOf(account, ctx);
+	const { client, oauth } = ctx;
+	const signIn = await calendarSignInOf(account, client.providers);
 	if (!signIn) return;
+	const token = () =>
+		resolveAccessToken(
+			accountId,
+			AccountService.Calendar,
+			signIn,
+			buildLifecycleDeps(client.secrets, client.account, oauth),
+		);
 	const sync = calendarId ? syncOneCalendar : syncCalendarList;
-	await sync(event, ctx, signIn).catch((error: unknown) => {
+	await sync(event, ctx, signIn.calendar, token).catch((error: unknown) => {
 		const hasEnded =
 			error instanceof RefreshTokenError &&
 			error.error.kind === "reauth-required";
