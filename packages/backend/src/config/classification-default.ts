@@ -1,3 +1,4 @@
+import type { ClassificationPresetId } from "@remit/api-openapi-types";
 import {
 	CLASSIFICATION_PRESETS,
 	type ClassificationDeploymentDefault,
@@ -58,6 +59,13 @@ const invalid = (message: string): ClassificationDefaultParse => ({
 const isPositiveInteger = (value: number): boolean =>
 	Number.isSafeInteger(value) && value > 0;
 
+/** The base URL to call: the one that was entered, or else the preset's own. */
+export const classificationBaseUrlOf = (
+	presetId: ClassificationPresetId,
+	baseUrl: string | undefined,
+): string | undefined =>
+	baseUrl || CLASSIFICATION_PRESETS[presetId].defaultBaseUrl;
+
 export const parseClassificationDefault = (
 	input: ClassificationDefaultInput,
 	labels: ClassificationDefaultLabels = INPUT_LABELS,
@@ -74,7 +82,7 @@ export const parseClassificationDefault = (
 		return invalid(
 			`${labels.apiKey} is not set. ${labels.presetId}=${presetId} needs a key.`,
 		);
-	const baseUrl = input.baseUrl || preset.defaultBaseUrl;
+	const baseUrl = classificationBaseUrlOf(presetId, input.baseUrl);
 	if (!baseUrl)
 		return invalid(
 			`${labels.baseUrl} is not set. ${labels.presetId}=${presetId} has no default base URL.`,

@@ -157,6 +157,22 @@ describe("the operator classification default", () => {
 			const savedOperator = (await store.get()).value;
 			assert.equal(savedOperator.state, "Configured");
 			assert.equal(savedOperator.apiKey, OPERATOR_KEY);
+			const moved = await respond(() =>
+				ClassificationDefaultOperations.ClassificationDefaultOperations_putClassificationDefault(
+					context({
+						presetId: ClassificationPresetId.Jev,
+						model: "operator-model-2",
+						baseUrl: "https://moved.example/v1",
+						apiKey: "",
+						enabled: true,
+						dailyLimit: 40,
+					}),
+					caller(true),
+				),
+			);
+			assert.equal(moved.statusCode, 400);
+			assert.match(moved.body, /apiKey is not set/);
+			assert.deepEqual((await store.get()).value, savedOperator);
 
 			await UserSettingsOperations.UserSettingsOperations_updateUserSettings(
 				context({ classificationPresetId: ClassificationPresetId.Local }),

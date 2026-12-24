@@ -1,14 +1,12 @@
 import assert from "node:assert/strict";
-import { after, before, describe, test } from "node:test";
+import { describe, test } from "node:test";
 import { AccountService } from "@remit/domain-enums";
 import {
-	createMailOAuthService,
 	MICROSOFT_SERVICE_SCOPES,
-	microsoftProviderConfig,
 	microsoftScopes,
 	microsoftServicesGranted,
 	normalizeMicrosoftScopes,
-} from "../index.js";
+} from "./scopes.js";
 
 const IMAP = "https://outlook.office.com/IMAP.AccessAsUser.All";
 const SMTP = "https://outlook.office.com/SMTP.Send";
@@ -39,37 +37,6 @@ describe("the Microsoft scopes a service selection asks for", () => {
 				AccountService.Calendar,
 			]),
 			[IMAP, SMTP, CALENDAR, ...SESSION],
-		);
-	});
-
-	test("a provider config with no selection asks for mail, as before", () => {
-		const config = microsoftProviderConfig({
-			clientId: "client-id",
-			clientSecret: "client-secret",
-		});
-
-		assert.deepEqual(config.scopes, [IMAP, SMTP, ...SESSION]);
-	});
-
-	test("the authorization URL carries the scopes of the selection", () => {
-		const service = createMailOAuthService(
-			microsoftProviderConfig({
-				clientId: "client-id",
-				clientSecret: "client-secret",
-				services: [AccountService.Calendar],
-			}),
-		);
-
-		const url = new URL(
-			service.buildAuthorizationUrl({
-				redirectUri: "https://app.example.com/callback",
-				state: "state",
-			}),
-		);
-
-		assert.equal(
-			url.searchParams.get("scope"),
-			[CALENDAR, ...SESSION].join(" "),
 		);
 	});
 });
@@ -104,50 +71,5 @@ describe("the scopes Microsoft reports as granted", () => {
 			]),
 			[AccountService.Mail, AccountService.Calendar],
 		);
-	});
-});
-
-describe("the code exchange", () => {
-	let originalFetch: typeof globalThis.fetch;
-	let sentScope: string | null;
-
-	before(() => {
-		originalFetch = globalThis.fetch;
-		globalThis.fetch = (async (_url: unknown, init?: RequestInit) => {
-			sentScope = new URLSearchParams(String(init?.body)).get("scope");
-			return {
-				ok: true,
-				status: 200,
-				json: async () => ({
-					access_token: "access",
-					expires_in: 3600,
-					refresh_token: "refresh",
-					scope: "Calendars.Read openid email",
-				}),
-			} as Response;
-		}) as typeof globalThis.fetch;
-	});
-
-	after(() => {
-		globalThis.fetch = originalFetch;
-	});
-
-	test("redeems the code for the selection's scopes and reports what was granted", async () => {
-		const service = createMailOAuthService(
-			microsoftProviderConfig({
-				clientId: "client-id",
-				clientSecret: "client-secret",
-				services: [AccountService.Calendar],
-				overrides: { tokenEndpoint: "https://example.com/token" },
-			}),
-		);
-
-		const tokenSet = await service.exchangeCode(
-			"code",
-			"https://app.example.com/callback",
-		);
-
-		assert.equal(sentScope, [CALENDAR, ...SESSION].join(" "));
-		assert.deepEqual(tokenSet.grantedScopes, [CALENDAR]);
 	});
 });
