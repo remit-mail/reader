@@ -3488,10 +3488,10 @@ purge_leftovers() {
 			printf ' Volume %s Removed after all\n' "$_name" >&2
 			continue
 		fi
-		printf '  volume %s\n' "$_name"
+		printf 'volume %s\n' "$_name"
 	done
-	docker ps -a --filter "label=$_label=$_project" --format '  container {{.Names}}' || return 1
-	docker network ls --filter "label=$_label=$_project" --format '  network {{.Name}}' || return 1
+	docker ps -a --filter "label=$_label=$_project" --format 'container {{.Names}}' || return 1
+	docker network ls --filter "label=$_label=$_project" --format 'network {{.Name}}' || return 1
 }
 
 # An update run from a shell keeps its database copy in the install directory,
@@ -3561,7 +3561,7 @@ EOF
 		die "purge: docker did not say what is left, so your data may still be there. Run '$PROG purge --yes' again."
 	[ -z "$_left" ] ||
 		die "purge: not everything is gone. Still there:
-$_left
+$(printf '%s\n' "$_left" | sed 's/^/  /')
 The messages above say why. Remove any other container that uses these, then
 run '$PROG purge --yes' again."
 	[ "$_down" = "0" ] ||

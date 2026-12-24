@@ -1149,7 +1149,7 @@ volume)
 	;;
 network)
 	log "$*"
-	if [ -n "$(val network_left "")" ]; then printf '  network %s\n' "$(val network_left "")"; fi
+	if [ -n "$(val network_left "")" ]; then printf 'network %s\n' "$(val network_left "")"; fi
 	exit 0
 	;;
 *)
