@@ -20,7 +20,7 @@ the SQLite storage backend, and the web client. It is MIT licensed.
 ## Self-host it
 
 You need a Linux box (amd64) with a container engine (Docker 25 or newer, or
-Podman 5.8 or newer) and the Compose v2 plugin. Point the installer at the
+Podman 5.8.2 or newer) and the Compose v2 plugin. Point the installer at the
 address you will reach the app on:
 
 ```

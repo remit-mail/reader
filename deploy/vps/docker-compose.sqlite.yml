@@ -49,6 +49,12 @@ x-app-env: &app-env
     # cannot merge this map.
     NODE_OPTIONS: "--max-old-space-size=${REMIT_NODE_HEAP_MB:-512}"
 
+# On a host with SELinux, a container can't read files from the deployment
+# directory or use the engine's socket. This lifts that for a service that mounts
+# one of them, and only there. Without SELinux it does nothing.
+x-reads-host-files: &reads-host-files
+  - label=disable
+
 services:
   # ---------------------------------------------------------------------
   # Data plane — the queue seam only; the relational store is a file.
@@ -66,6 +72,7 @@ services:
       QUEUE_SIDECAR_DB: /data/queue/queue.db
       QUEUE_SIDECAR_RELEASE: ${REMIT_TAG:-latest}
       NODE_OPTIONS: "--max-old-space-size=${REMIT_NODE_HEAP_MB:-512}"
+    security_opt: *reads-host-files
     volumes:
       - ./queues.json:/etc/queue/queues.json:ro
       - queue_data:/data/queue
@@ -232,6 +239,7 @@ services:
       # while the `mcp` profile is on.
       MCP_PUBLIC_ORIGIN: ${MCP_PUBLIC_ORIGIN:-http://mcp.invalid}
       COMPOSE_PROFILES: ${COMPOSE_PROFILES:-}
+    security_opt: *reads-host-files
     volumes:
       - ./caddy/routes.caddy:/etc/caddy/routes.caddy:ro
       - ./caddy/${TLS_MODE:-off}.caddy:/etc/caddy/Caddyfile:ro
@@ -605,6 +613,7 @@ services:
     # every app writer's next open fail with EACCES.
     entrypoint:
       ["sh", "-c", "apk add --no-cache sqlite age rclone su-exec >/dev/null && exec su-exec 1000:1000 sh /backup.sh"]
+    security_opt: *reads-host-files
     volumes:
       - ./backup/backup-sqlite.sh:/backup.sh:ro
       # The VACUUM INTO primitive, shared with `remit update` (RFC 037 R8).
@@ -668,6 +677,7 @@ services:
     # The source is configurable for a host whose socket is elsewhere, such as
     # Podman without the link README.md sets up. The target stays
     # /var/run/docker.sock, which is where dozzle looks by default.
+    security_opt: *reads-host-files
     volumes:
       - ${REMIT_DOZZLE_SOCKET:-/var/run/docker.sock}:/var/run/docker.sock:ro
     restart: unless-stopped
@@ -694,6 +704,7 @@ services:
       - -selfScrapeInterval=0
     ports:
       - "127.0.0.1:${REMIT_VMUI_PORT:-8428}:8428"
+    security_opt: *reads-host-files
     volumes:
       - ./observability/scrape.yml:/etc/victoriametrics/scrape.yml:ro
       - victoriametrics_data:/victoria-metrics-data
@@ -748,6 +759,7 @@ services:
       # the default project's volume.
       REMIT_UPDATE_STATE_MOUNT: ${REMIT_PROJECT:-remit}_updater_state
     working_dir: ${REMIT_DEPLOY_DIR:?set REMIT_DEPLOY_DIR to the deployment directory's absolute path in .env — install.sh writes it}
+    security_opt: *reads-host-files
     volumes:
       - /var/run/docker.sock:/var/run/docker.sock
       - ${REMIT_DEPLOY_DIR:?set REMIT_DEPLOY_DIR to the deployment directory's absolute path in .env — install.sh writes it}:${REMIT_DEPLOY_DIR:?set REMIT_DEPLOY_DIR to the deployment directory's absolute path in .env — install.sh writes it}

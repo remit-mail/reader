@@ -451,21 +451,24 @@ $err"
 	check_engine_version
 }
 
-# Compose sends healthcheck.start_interval only to an engine on Docker API 1.44,
-# which came with Docker 25 and Podman 5.8, and refuses the whole stack below it.
-# Podman's own CLI, installed as `docker`, answers with Podman's version instead.
+# Below Docker 25 and Podman 5.8 the Compose inside the updater refuses the stack,
+# because of healthcheck.start_interval, and on Podman some health checks never
+# pass. On Podman 5.8.0 and 5.8.1 the containers stay down after a reboot.
+# An engine answers with its own version, and Docker's went from 1.13 to 17, so
+# the two never overlap.
 check_engine_version() {
-	local api major minor
-	api="$(docker version --format '{{.Server.APIVersion}}' 2>/dev/null || true)"
-	major="${api%%.*}"
-	minor="${api#*.}"
-	minor="${minor%%.*}"
-	case "$major:$minor" in
-	*[!0-9:]* | :* | *:) return 0 ;;
-	1:*) [ "$minor" -lt 44 ] || return 0 ;;
-	*) [ "$major" -lt 5 ] || { [ "$major" -eq 5 ] && [ "$minor" -lt 8 ]; } || return 0 ;;
-	esac
-	die "this host's container engine is too old; reader needs Docker 25 or newer, or Podman 5.8 or newer. Update it and re-run."
+	local ver major minor patch needs="Docker 25 or newer, or Podman 5.8.2 or newer"
+	ver="$(docker version --format '{{.Server.Version}}' 2>/dev/null || true)"
+	IFS=. read -r major minor patch _ <<<"${ver%%[!0-9.]*}"
+	if [ -z "$major" ]; then
+		warn "cannot read the version of this host's container engine. reader needs $needs."
+		return 0
+	fi
+	[ "$major" -lt 25 ] || return 0
+	if [ "$major" -lt 17 ] && [ "$((10#$major * 10000 + 10#${minor:-0} * 100 + 10#${patch:-0}))" -ge 50802 ]; then
+		return 0
+	fi
+	die "this host's container engine is $ver, which is too old; reader needs $needs. Update it and re-run."
 }
 
 check_arch() {

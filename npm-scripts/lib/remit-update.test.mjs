@@ -2623,7 +2623,7 @@ describe("the updater self-replace survives the wrapper (reader#291)", () => {
 // At a shell the helper image is a plain alpine with no docker command in it, so
 // a recreate handed to a container there never happened and nothing said so.
 describe("an update at a shell replaces the updater", () => {
-	const shellUpdate = (scenario = {}) => {
+	const shellUpdate = (scenario = {}, env = {}) => {
 		const box = sandbox({
 			operatorShell: true,
 			scenario: {
@@ -2632,7 +2632,7 @@ describe("an update at a shell replaces the updater", () => {
 				...scenario,
 			},
 		});
-		const result = box.run(["update"]);
+		const result = box.run(["update"], env);
 		const run = JSON.parse(
 			readFileSync(join(box.deployment, ".update", "run.json"), "utf8"),
 		);
@@ -2657,6 +2657,15 @@ describe("an update at a shell replaces the updater", () => {
 		assert.match(result.stdout, /updater.*could not be replaced.*restart'/);
 		assert.equal(run.outcome, "succeeded");
 		assert.match(run.message, /now running v1\.5\.0\..*could not be replaced/);
+	});
+
+	it("says so in a quiet run too, which is how install.sh does it", () => {
+		const { result } = shellUpdate(
+			{ up_fail: "updater" },
+			{ REMIT_QUIET: "1" },
+		);
+		assert.equal(result.status, 0, result.stderr);
+		assert.match(result.stderr, /updater.*could not be replaced.*restart'/);
 	});
 });
 

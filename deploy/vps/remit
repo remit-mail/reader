@@ -1857,6 +1857,7 @@ settle_refused_request() {
 # so leaving it alone is right in both directions.
 
 # Every helper `docker run` goes through here, so none can outlive its phase.
+# One that mounts a host path adds label=disable, as the compose file does.
 # timeout is the parent, not a flag inside the container, because the failure it
 # guards against is the container never returning at all — an entrypoint that
 # ignores its command, or a daemon that stops answering. Its exit status is the
@@ -1993,7 +1994,7 @@ volume_run() {
 	if [ -n "$SNAPSHOT_LIB_MOUNT" ]; then
 		set -- "$@" -v "$SNAPSHOT_LIB_MOUNT:/snapshot-db.sh:ro"
 	fi
-	capped_run "$HELPER_RUN_TIMEOUT" docker run --rm "$@" --entrypoint sh "$HELPER_IMAGE" -c "$_vr_script"
+	capped_run "$HELPER_RUN_TIMEOUT" docker run --rm --security-opt label=disable "$@" --entrypoint sh "$HELPER_IMAGE" -c "$_vr_script"
 }
 
 # VACUUM INTO against the live databases, before anything is stopped. sqlite3 is
@@ -2254,7 +2255,7 @@ validate_queue_settings() {
 	_vqs_image=$(docker compose --project-directory "$REMIT_DIR" \
 		-f "$2/$(host_asset_local docker-compose.sqlite.yml)" \
 		--env-file "$REMIT_DIR/.env" config --images queue | grep '/queue-sidecar:') || return 1
-	capped_run "$HELPER_RUN_TIMEOUT" docker run --rm --user root \
+	capped_run "$HELPER_RUN_TIMEOUT" docker run --rm --security-opt label=disable --user root \
 		-v "$STATE_MOUNT:/state:ro" \
 		--entrypoint node "$_vqs_image" \
 		check-queues.mjs "/state/host-files/$1/incoming/queues.json"
@@ -2276,7 +2277,7 @@ validate_caddy_files() {
 	done
 	_vcf_mcp=$(get_var MCP_PUBLIC_ORIGIN)
 	[ -n "$_vcf_mcp" ] || _vcf_mcp=$MCP_UNSET_ORIGIN
-	capped_run "$HELPER_RUN_TIMEOUT" docker run --rm \
+	capped_run "$HELPER_RUN_TIMEOUT" docker run --rm --security-opt label=disable \
 		-v "$STATE_MOUNT:/state:ro" \
 		-e "PUBLIC_ORIGIN=$(get_var PUBLIC_ORIGIN)" \
 		-e "MCP_PUBLIC_ORIGIN=$_vcf_mcp" \
@@ -2712,7 +2713,7 @@ assert_bind_identity() {
 	# file in the operator's directory (reader#273). The directory's uid:gid, not
 	# its mode — the marker is transient and its own mode does not matter.
 	restore_owner_mode "$_id_marker" "$(stat -c '%u %g' "$REMIT_DIR" 2>/dev/null || stat -f '%u %g' "$REMIT_DIR" 2>/dev/null)"
-	_id_seen=$(capped_run "$HELPER_RUN_TIMEOUT" docker run --rm -v "$REMIT_DIR:$REMIT_DIR" --entrypoint sh "$HELPER_IMAGE" \
+	_id_seen=$(capped_run "$HELPER_RUN_TIMEOUT" docker run --rm --security-opt label=disable -v "$REMIT_DIR:$REMIT_DIR" --entrypoint sh "$HELPER_IMAGE" \
 		-c "cat '$REMIT_DIR/.remit-mount-identity' 2>/dev/null" 2>/dev/null || true)
 	rm -f "$_id_marker"
 	[ "$_id_seen" = "$_id_token" ]
@@ -2841,7 +2842,7 @@ updater_handoff_field() {
 launch_updater_recreate() {
 	_ur_script="docker compose --project-directory '$REMIT_DIR' -f '$REMIT_DIR/$COMPOSE_FILE' --env-file '$REMIT_DIR/.env' up -d updater && : >/state/updater-handoff.done"
 	UPDATER_RECREATE_ISSUED=1
-	capped_run "$HELPER_RUN_TIMEOUT" docker run -d --rm \
+	capped_run "$HELPER_RUN_TIMEOUT" docker run -d --rm --security-opt label=disable \
 		-v "$DOCKER_SOCKET:/var/run/docker.sock" \
 		-v "$REMIT_DIR:$REMIT_DIR" \
 		-v "$STATE_MOUNT:/state" \
@@ -2865,7 +2866,12 @@ recreate_updater() {
 # stands when only the updater stayed behind, so that is added to it.
 replace_updater() {
 	recreate_updater && return 0
-	settle "$1" "$2 The updater, which installs updates from the app, could not be replaced, so it may be on a different version from the rest. Run '$PROG restart' to replace it." "remit restart"
+	_behind="The updater, which installs updates from the app, could not be replaced, so it may be on a different version from the rest. Run '$PROG restart' to replace it."
+	settle "$1" "$2 $_behind" "remit restart"
+	# install.sh runs this quiet and then removes the recorded outcome.
+	if [ "${REMIT_QUIET:-0}" = "1" ]; then
+		printf '%s\n' "$_behind" >&2
+	fi
 }
 
 # Run at boot, after recover_run. A handoff left from a previous boot means the
