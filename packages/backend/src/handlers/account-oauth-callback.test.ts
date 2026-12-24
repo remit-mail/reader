@@ -15,6 +15,7 @@ import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { after, before, describe, it } from "node:test";
 import { AccountService } from "@remit/domain-enums";
+import { microsoftProvider } from "@remit/provider-microsoft";
 import type { APIGatewayProxyEvent, APIGatewayProxyResult } from "aws-lambda";
 import { telemetryHandler } from "../api-fixture.js";
 import { testApiConfig } from "../config/test-config.js";
@@ -107,15 +108,17 @@ before(async () => {
 				contentSigningSecret: "a-signing-secret-of-at-least-32-characters",
 			},
 			corsAllowedOrigins: [WEB_ORIGIN],
-			msOAuth: {
-				mode: "Enabled",
-				redirectUri: `${WEB_ORIGIN}${CALLBACK_PATH}`,
-				overrides: { tokenEndpoint: tokenEndpointUrl },
-				credentials: async () => ({
-					clientId: "callback-test-client-id",
-					clientSecret: CLIENT_SECRET,
+			providers: async () => [
+				microsoftProvider({
+					client: {
+						clientId: "callback-test-client-id",
+						clientSecret: CLIENT_SECRET,
+						redirectUri: `${WEB_ORIGIN}${CALLBACK_PATH}`,
+						services: Object.values(AccountService),
+					},
+					overrides: { tokenEndpoint: tokenEndpointUrl },
 				}),
-			},
+			],
 		}),
 	);
 });

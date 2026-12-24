@@ -13,6 +13,7 @@ import type {
 	CalendarWrite,
 	ICalendarStore,
 } from "@remit/data-ports";
+import { CalendarOvertakenError } from "@remit/data-ports/errors";
 import type { RepositoryDb } from "../db.js";
 import {
 	calendarEventIndexTable,
@@ -272,19 +273,35 @@ export const calendarPutSuite = (open: OpenTestStores): void => {
 
 			await assert.rejects(
 				commitAsReadAt({ createdAt: subscription.createdAt - 1 }),
+				CalendarOvertakenError,
 			);
-			await assert.rejects(commitAsReadAt({ syncSequence: 1 }));
-			await assert.rejects(commitAsReadAt({ subscriptionFetchedAt: 1 }));
+			await assert.rejects(
+				commitAsReadAt({ syncSequence: 1 }),
+				CalendarOvertakenError,
+			);
+			await assert.rejects(
+				commitAsReadAt({ subscriptionFetchedAt: 1 }),
+				CalendarOvertakenError,
+			);
 			assert.equal(await stored(), 0);
 
 			await commitAsReadAt({});
 			assert.equal(await stored(), 1);
-			await assert.rejects(commitAsReadAt({}), "it was stored since");
+			await assert.rejects(commitAsReadAt({}), CalendarOvertakenError);
 
 			await store.repos.calendarCollection.update(accountConfigId, calendarId, {
 				subscriptionEnabled: false,
 			});
-			await assert.rejects(commitAsReadAt({ syncSequence: 1 }));
+			await assert.rejects(
+				commitAsReadAt({ syncSequence: 1 }),
+				CalendarOvertakenError,
+			);
+
+			await store.repos.calendarCollection.delete(accountConfigId, calendarId);
+			await assert.rejects(
+				commitAsReadAt({ syncSequence: 1 }),
+				CalendarOvertakenError,
+			);
 		});
 
 		describe("a subscribed feed in parts", () => {
@@ -391,7 +408,7 @@ export const calendarPutSuite = (open: OpenTestStores): void => {
 
 				await assert.rejects(
 					refresh(calendar, feedOf("Early"), 1_000, overtaken),
-					failedWith(/NOT NULL constraint failed/),
+					CalendarOvertakenError,
 				);
 
 				assert.deepEqual(await summariesOf(calendar), { Late: 40 });

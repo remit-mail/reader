@@ -32,9 +32,16 @@ export type CalendarFeedFetcher = (
 	init: RequestInit,
 ) => Promise<Response>;
 
+export interface CalendarFeedFailure {
+	ok: false;
+	reason: string;
+	/** The host's limit, when the feed is larger than that. */
+	maxMegabytes?: string;
+}
+
 export type CalendarFeedFetch =
 	| { ok: true; value: string }
-	| { ok: false; reason: string };
+	| CalendarFeedFailure;
 
 export interface CalendarFeedResource {
 	uid: string;
@@ -79,7 +86,7 @@ export type CalendarSubscriptionTarget = Pick<
 
 export type CalendarSubscriptionRefresh =
 	| { ok: true; value: CalendarFeedWrite }
-	| { ok: false; reason: string };
+	| CalendarFeedFailure;
 
 /**
  * The URL a subscription is fetched from. `webcal:` is what calendar products
@@ -164,7 +171,7 @@ export const fetchCalendarFeed = async (
 	const declared = Number(response.value.headers.get("content-length") ?? "0");
 	if (declared > maxBytes) {
 		await response.value.body?.cancel();
-		return { ok: false, reason: tooLarge(maxBytes) };
+		return feedTooLarge(maxBytes);
 	}
 
 	const { body } = response.value;
@@ -175,8 +182,14 @@ export const fetchCalendarFeed = async (
 	);
 };
 
-const tooLarge = (maxBytes: number): string =>
-	`the feed is larger than ${Number((maxBytes / (1024 * 1024)).toFixed(1))} MB`;
+const feedTooLarge = (maxBytes: number): CalendarFeedFailure => {
+	const maxMegabytes = String(Number((maxBytes / (1024 * 1024)).toFixed(1)));
+	return {
+		ok: false,
+		reason: `the feed is larger than ${maxMegabytes} MB`,
+		maxMegabytes,
+	};
+};
 const TOO_MUCH_WORK = "the events in the feed take too long to work out";
 
 /**
@@ -198,7 +211,7 @@ const readCapped = async (
 		received += value.byteLength;
 		if (received > maxBytes) {
 			await reader.cancel();
-			return { ok: false, reason: tooLarge(maxBytes) };
+			return feedTooLarge(maxBytes);
 		}
 		text += decoder.decode(value, { stream: true });
 	}
@@ -340,7 +353,10 @@ export const splitCalendarFeed = async (
 		].join("\r\n");
 		size += icalData.length;
 		if (size > SPLIT_GROWTH * maxBytes) {
-			return calendarFailure("MalformedIcalendar", tooLarge(maxBytes));
+			return calendarFailure(
+				"MalformedIcalendar",
+				"the feed grows too large when it is cut into events",
+			);
 		}
 		resources.push({ uid, resourceName: resourceNameOf(uid), icalData });
 	}
@@ -668,9 +684,7 @@ export const readCalendarFeed = async (
 	url: string,
 	fetcher: CalendarFeedFetcher = fetch,
 	maxBytes?: number,
-): Promise<
-	{ ok: true; value: CalendarFeedSplit } | { ok: false; reason: string }
-> => {
+): Promise<{ ok: true; value: CalendarFeedSplit } | CalendarFeedFailure> => {
 	return cutCalendarFeed(
 		await fetchCalendarFeed(url, fetcher, maxBytes),
 		maxBytes,

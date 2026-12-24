@@ -1,11 +1,9 @@
 import { getClient } from "@remit/backend/client";
+import { providersFromEnv } from "@remit/backend/providers-from-env";
 import type { IMailboxLockRepository } from "@remit/data-ports";
 import type { Logger } from "@remit/logger";
 import { recordImapFailure } from "@remit/logger-lambda/metrics";
-import {
-	createMailOAuthService,
-	microsoftProviderConfig,
-} from "@remit/mail-oauth-service";
+import { createAccessTokenService } from "@remit/mail-oauth-service";
 import { env } from "expect-env";
 import { imapWorkerConfigFromEnv, poolOptionsFromEnv } from "./config-env.js";
 import { createConnectionPool } from "./connection-pool.js";
@@ -34,15 +32,7 @@ const buildContext = async (log: Logger): Promise<ProcessContext> => ({
 	metrics: lambdaMetrics,
 	config: imapWorkerConfigFromEnv(process.env),
 	log,
-	oauth: createMailOAuthService(
-		microsoftProviderConfig({
-			clientId: process.env.MSOAUTH_CLIENT_ID ?? "",
-			clientSecret: process.env.MSOAUTH_CLIENT_SECRET ?? "",
-			overrides: process.env.MSOAUTH_TOKEN_ENDPOINT
-				? { tokenEndpoint: process.env.MSOAUTH_TOKEN_ENDPOINT }
-				: undefined,
-		}),
-	),
+	oauth: createAccessTokenService(providersFromEnv(process.env)),
 	accountObjects: s3AccountObjects(() => env.S3_BUCKET_NAME),
 });
 

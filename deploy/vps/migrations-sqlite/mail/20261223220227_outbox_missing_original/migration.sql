@@ -1,0 +1,1 @@
+ALTER TABLE `outbox_message` ADD `missing_original_id` text;

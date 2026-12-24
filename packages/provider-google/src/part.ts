@@ -1,0 +1,19 @@
+import type { PartAddress, RemotePart } from "@remit/mail-oauth-service";
+import type { GoogleEvent } from "./event.js";
+import { toICalendar } from "./translate.js";
+
+/** The private property of an event that holds the id of remit's last write. */
+export const WRITE_ID = "remitWriteId";
+
+/** Google's event as the part at this address. */
+export const partOf = (event: GoogleEvent, at: PartAddress): RemotePart => ({
+	at,
+	...toICalendar(event, at.calendarId, {
+		// Somebody else's date without its series is an event of its own.
+		withoutSeries:
+			at.recurrenceId === "" && event.recurringEventId !== undefined,
+	}),
+	version: event.etag ?? "",
+	writtenBy: event.extendedProperties?.private?.[WRITE_ID] ?? "",
+	original: event,
+});

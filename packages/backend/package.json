@@ -95,9 +95,9 @@
       "types": "./src/oauth-state.ts",
       "default": "./src/oauth-state.ts"
     },
-    "./msoauth": {
-      "types": "./src/config/msoauth.ts",
-      "default": "./src/config/msoauth.ts"
+    "./providers-from-env": {
+      "types": "./src/config/providers-from-env.ts",
+      "default": "./src/config/providers-from-env.ts"
     },
     "./classification-default": {
       "types": "./src/config/classification-default.ts",
@@ -252,9 +252,9 @@
         "types": "./dist/src/oauth-state.d.ts",
         "default": "./dist/src/oauth-state.js"
       },
-      "./msoauth": {
-        "types": "./dist/src/config/msoauth.d.ts",
-        "default": "./dist/src/config/msoauth.js"
+      "./providers-from-env": {
+        "types": "./dist/src/config/providers-from-env.d.ts",
+        "default": "./dist/src/config/providers-from-env.js"
       },
       "./classification-default": {
         "types": "./dist/src/config/classification-default.d.ts",
@@ -354,6 +354,7 @@
     "@remit/api-openapi-types": "*",
     "@remit/logger-lambda": "*",
     "@remit/mail-oauth-service": "*",
+    "@remit/provider-microsoft": "*",
     "@remit/secrets-service": "*",
     "@remit/mailbox-service": "*",
     "@remit/smtp-service": "*",

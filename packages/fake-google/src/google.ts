@@ -118,11 +118,16 @@ export class Google {
 			.split("/")
 			.map(decodeURIComponent);
 
-		if (method === "GET" && path === `${API}/users/me/calendarList`) {
+		const calendarList = `${API}/users/me/calendarList`;
+		if (method === "GET" && path === calendarList) {
 			return this.#calendarList(
 				this.signIn.authorized(authorization, LIST_SCOPES),
 				query,
 			);
+		}
+		if (method === "GET" && path === `${calendarList}/primary`) {
+			const account = this.signIn.authorized(authorization, LIST_SCOPES);
+			return this.#listed(account, this.#at({ account }));
 		}
 		const [calendarId, events, eventId, action, ...more] = rest;
 		if (collection !== "calendars" || events !== "events" || more.length > 0) {
@@ -177,12 +182,18 @@ export class Google {
 		const to = from + pageSize(query, 100, 250);
 		return {
 			kind: "calendar#calendarList",
-			items: listed.slice(from, to).map(({ entry }) => ({
-				kind: "calendar#calendarListEntry",
-				...entry,
-				...(entry.id === account && { primary: true }),
-			})),
+			items: listed
+				.slice(from, to)
+				.map((calendar) => this.#listed(account, calendar)),
 			...(listed.length > to && { nextPageToken: String(to) }),
+		};
+	}
+
+	#listed(account: string, { entry }: Calendar) {
+		return {
+			kind: "calendar#calendarListEntry",
+			...entry,
+			...(entry.id === account && { primary: true }),
 		};
 	}
 
