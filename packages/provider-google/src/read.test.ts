@@ -1,11 +1,7 @@
 import assert from "node:assert/strict";
 import { after, describe, it } from "node:test";
 import { expandCalendar, parseCalendar } from "@remit/calendar-service";
-import {
-	type EventFields,
-	type RunningFakeGoogle,
-	startFakeGoogle,
-} from "@remit/fake-google";
+import { type EventFields, startFakeGoogle } from "@remit/fake-google";
 import type {
 	RemoteChange,
 	RemotePart,
@@ -51,44 +47,12 @@ const THEIRS: EventFields = {
 	attendees: [{ email: PERSON }],
 };
 
-/** Signs the person in at the stand-in, which agrees to everything. */
-const tokenOf = async (google: RunningFakeGoogle): Promise<string> => {
-	const client = {
-		client_id: google.client.id,
-		redirect_uri: "https://remit.example/callback",
-	};
-	const page = await fetch(
-		`${google.origin}/o/oauth2/v2/auth?${new URLSearchParams({
-			...client,
-			response_type: "code",
-			access_type: "offline",
-			scope: ["calendarlist.readonly", "events"]
-				.map((name) => `https://www.googleapis.com/auth/calendar.${name}`)
-				.join(" "),
-			state: "signed",
-		})}`,
-		{ redirect: "manual" },
-	);
-	const back = new URL(page.headers.get("location") ?? "");
-	const answer = await fetch(`${google.origin}/token`, {
-		method: "POST",
-		body: new URLSearchParams({
-			...client,
-			client_secret: google.client.secret,
-			grant_type: "authorization_code",
-			code: back.searchParams.get("code") ?? "",
-		}),
-	});
-	const { access_token } = (await answer.json()) as { access_token: string };
-	return access_token;
-};
-
 /** A person at the stand-in, and what remit reads there. */
 const signedIn = async (timeZone?: string) => {
 	const google = await startFakeGoogle();
 	after(() => google.close());
 	await google.addAccount({ email: PERSON, timeZone });
-	const token = await tokenOf(google);
+	const token = await google.accessToken(PERSON);
 	const reader = googleCalendarReader(
 		googleCaller(`${google.origin}/calendar/v3`),
 	);
@@ -446,6 +410,37 @@ describe("an event that can't be translated", () => {
 			["strange", "", "Cancelled"],
 		]);
 		assert.equal((await partAt("strange"))?.state, "Cancelled");
+	});
+
+	it("hears of a deletion that comes with no more than its ids", async () => {
+		// The stand-in always gives a version, and Google doesn't promise one.
+		const items = [
+			{ id: "series", etag: '"1"', ...WEEKLY },
+			{
+				id: "series_20260406T070000Z",
+				status: "cancelled",
+				recurringEventId: "series",
+				originalStartTime: {
+					dateTime: "2026-04-06T09:00:00+02:00",
+					timeZone: AMSTERDAM,
+				},
+			},
+			{ id: "gone", status: "cancelled" },
+		];
+		const { readChanges } = googleCalendarReader(
+			async <T>() =>
+				({ items, timeZone: AMSTERDAM, nextSyncToken: "next" }) as T,
+		);
+
+		const parts: (RemotePart | UnreadablePart)[] = [];
+		for await (const change of readChanges("", PERSON, "cursor")) {
+			if (change.kind === "Part") parts.push(change.part);
+		}
+		assert.deepEqual(listed(parts), [
+			["series", "", "Present"],
+			["series", "2026-04-06T07:00:00Z", "Cancelled"],
+			["gone", "", "Cancelled"],
+		]);
 	});
 });
 

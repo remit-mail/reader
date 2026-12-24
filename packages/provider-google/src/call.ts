@@ -51,7 +51,7 @@ export const googleCaller =
 			headers: {
 				authorization: `Bearer ${token}`,
 				...(body && { "content-type": "application/json" }),
-				...(ifMatch && { "if-match": ifMatch }),
+				...(ifMatch !== undefined && { "if-match": ifMatch }),
 			},
 			body: body && JSON.stringify(body),
 			signal: AbortSignal.timeout(TIMEOUT_MS),
