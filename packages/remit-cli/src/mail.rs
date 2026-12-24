@@ -355,6 +355,7 @@ impl Reader<'_> {
     async fn show(&self, message_id: Uuid, indent: &str) -> Result<bool, Failure> {
         let message = DescribeMessage {
             message_id: message_id.clone(),
+            body: None,
         };
         print(&head(&self.send(&message).await?))?;
         let answer = self.client.send(&GetMessageText { message_id }).await;
@@ -383,6 +384,7 @@ impl Reader<'_> {
     async fn save(&self, mail: Mail, matches: &ArgMatches) -> Result<(), Failure> {
         let message = DescribeMessage {
             message_id: Uuid(mail.message),
+            body: None,
         };
         let message = self.send(&message).await?;
         let all = files::attachments(&message.body_parts);
@@ -520,7 +522,7 @@ pub fn head(mail: &DescribeMessageResponse) -> String {
     text
 }
 
-fn person(person: &EnvelopeAddressResponse) -> String {
+pub fn person(person: &EnvelopeAddressResponse) -> String {
     let address = visible(&person.normalized_email);
     match person.display_name.as_deref().map(str::trim) {
         None | Some("") => address,
@@ -548,10 +550,30 @@ pub fn lines(text: &str, indent: &str) -> String {
 }
 
 /// Whether somebody can see a question, and answer it.
+pub fn can_ask() -> bool {
+    std::io::stdin().is_terminal() && std::io::stderr().is_terminal()
+}
+
+/// Whether the output goes to that person too.
 pub fn is_terminal() -> bool {
-    std::io::stdin().is_terminal()
-        && std::io::stdout().is_terminal()
-        && std::io::stderr().is_terminal()
+    can_ask() && std::io::stdout().is_terminal()
+}
+
+/// Asks a person something, and gives what they type. Nothing at the end of the input.
+pub fn ask(question: &str) -> Result<String, String> {
+    eprint!("{question} ");
+    let mut answer = String::new();
+    let read = std::io::stdin().read_line(&mut answer);
+    let length = read.map_err(|error| error.to_string())?;
+    if length == 0 {
+        eprintln!();
+    }
+    Ok(answer.trim().to_owned())
+}
+
+pub fn yes(question: &str) -> Result<bool, String> {
+    let answer = ask(&format!("{question} [y/N]"))?.to_lowercase();
+    Ok(matches!(answer.as_str(), "y" | "yes"))
 }
 
 fn wants_more() -> Result<bool, Failure> {
@@ -567,20 +589,28 @@ pub fn print(text: &str) -> Result<(), Failure> {
     write(text.as_bytes())
 }
 
-/// Prints what the server sent. A terminal gets a character that it would obey as its JSON
-/// escape, which is the same value.
 pub fn print_json(text: &str) -> Result<(), Failure> {
+    print(&json_text(text))
+}
+
+/// The result of a change has to arrive, so a reader that has gone is an error too.
+pub fn tell(text: &str) -> Result<(), Failure> {
+    let mut out = std::io::stdout();
+    let written = out.write_all(text.as_bytes()).and_then(|()| out.flush());
+    written.map_err(|error| Error::<()>::Output(error).into())
+}
+
+/// What the server sent, for the output. A terminal gets a character that it would obey as its
+/// JSON escape, which is the same value.
+pub fn json_text(text: &str) -> String {
     let escape = |character: char| match character {
         '\n' | '\t' => character.to_string(),
         _ if is_control(character) => format!("\\u{:04x}", u32::from(character)),
         _ => character.to_string(),
     };
     match std::io::stdout().is_terminal() {
-        true => print(&format!(
-            "{}\n",
-            text.chars().map(escape).collect::<String>()
-        )),
-        false => print(&format!("{text}\n")),
+        true => format!("{}\n", text.chars().map(escape).collect::<String>()),
+        false => format!("{text}\n"),
     }
 }
 

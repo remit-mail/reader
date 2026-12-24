@@ -13,11 +13,10 @@ use crate::api::types::{
     MintOutboxAttachmentInput, MintOutboxAttachmentResponse, OutboxMessageResponse, String256,
     Uuid,
 };
-use crate::mail::{MAIL, Reader, flag, head, is_terminal, lines};
+use crate::mail::{MAIL, Reader, ask, flag, head, is_terminal, lines};
 use crate::names::Names;
-use crate::outbox::{self, ask};
 use crate::writing::{Writing, text_of};
-use crate::{Failure, files, numbers};
+use crate::{Failure, files, is_doubtful, numbers, outbox};
 use clap::builder::Resettable;
 use clap::{Arg, ArgAction, ArgMatches, Command};
 use serde_json::Value;
@@ -230,8 +229,7 @@ async fn write(reader: &Reader<'_>, text: &Text, matches: &ArgMatches) -> Result
     let cc_addresses = addresses(matches, "cc-addresses")?;
     let bcc_addresses = addresses(matches, "bcc-addresses")?;
     let names = Names::read(reader.session, &reader.client).await?;
-    let account = matches.get_one::<String>("account").map(String::as_str);
-    let account = names.sender(account)?;
+    let account = names.one_account(matches.get_one("account"))?;
     let to_addresses = match addresses(matches, "to-addresses")? {
         Some(all) => all,
         None => ask_recipients()?,
@@ -298,6 +296,7 @@ async fn answer(
     }
     let operation = DescribeMessage {
         message_id: message_id.clone(),
+        body: None,
     };
     let (_, original) = reader.ask(&operation).await?;
     let written = match text {
@@ -360,7 +359,7 @@ where
     O::Refusal: std::fmt::Debug,
 {
     let draft = reader.try_ask(operation).await.map_err(|error| {
-        let is_doubtful = outbox::is_doubtful(&error);
+        let is_doubtful = is_doubtful(&error);
         let mut failure = reader.session.explain(error);
         if is_doubtful {
             failure.text += "\n`remit outbox` shows whether the draft is there. Nothing was sent.";

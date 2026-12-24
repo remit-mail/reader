@@ -2,7 +2,7 @@
 //! They hold until the next list.
 
 use crate::api::runtime::visible;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fs::{DirBuilder, File, OpenOptions};
 use std::io::{ErrorKind, Write};
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
@@ -74,8 +74,44 @@ impl Numbers {
 
 /// The mail that a person points at: its number in the last list, its id, or its link.
 pub fn mail(text: &str) -> Result<Mail, String> {
+    find(text, &last()?)
+}
+
+/// Every mail that a person points at, each once. `2-5` is all numbers from 2 to 5.
+pub fn mails(texts: &[&str]) -> Result<Vec<Mail>, String> {
+    all(texts, &last()?)
+}
+
+fn all(texts: &[&str], list: &[Mail]) -> Result<Vec<Mail>, String> {
+    let mut found = Vec::new();
+    for text in texts {
+        match range(text) {
+            Some((first, end)) if first <= end => {
+                // The end first, so that a number that is far too high stops it at once.
+                numbered(&end.to_string(), list)?;
+                for number in first..=end {
+                    found.push(numbered(&number.to_string(), list)?);
+                }
+            }
+            Some(_) => return Err(format!("{text} has to go from a low number to a high one.")),
+            None => found.push(find(text, list)?),
+        }
+    }
+    let mut seen = HashSet::new();
+    found.retain(|mail| seen.insert(mail.message.clone()));
+    Ok(found)
+}
+
+fn range(text: &str) -> Option<(usize, usize)> {
+    let (first, end) = text.split_once('-')?;
+    let is_number = |text: &str| !text.is_empty() && text.bytes().all(|b| b.is_ascii_digit());
+    let both = is_number(first) && is_number(end);
+    both.then(|| Some((first.parse().ok()?, end.parse().ok()?)))?
+}
+
+fn find(text: &str, list: &[Mail]) -> Result<Mail, String> {
     if text.len() < ID_LENGTH && text.bytes().all(|byte| byte.is_ascii_digit()) {
-        return numbered(text, last()?);
+        return numbered(text, list);
     }
     let address = text.split(['?', '#']).next().unwrap_or_default();
     let mut ids = address.trim_end_matches('/').rsplit('/');
@@ -91,11 +127,11 @@ pub fn mail(text: &str) -> Result<Mail, String> {
     Ok(Mail { thread, message })
 }
 
-fn numbered(number: &str, mut mails: Vec<Mail>) -> Result<Mail, String> {
+fn numbered(number: &str, mails: &[Mail]) -> Result<Mail, String> {
     let index = number.parse::<usize>().ok();
     let index = index.and_then(|number| number.checked_sub(1));
     match index.filter(|index| *index < mails.len()) {
-        Some(index) => Ok(mails.swap_remove(index)),
+        Some(index) => Ok(mails[index].clone()),
         None if mails.is_empty() => Err(format!(
             "Mail {number} is a number in the last list, and there is no list yet. \
              Make one with `remit inbox` or `remit search`."
@@ -130,7 +166,7 @@ fn path() -> Result<PathBuf, String> {
 
 #[cfg(test)]
 mod tests {
-    use super::{Mail, mail, numbered};
+    use super::{Mail, all, mail, numbered};
 
     #[test]
     fn a_link_and_an_id_point_at_a_mail() {
@@ -152,9 +188,40 @@ mod tests {
                 message: id.to_owned(),
             })
             .into();
-        assert_eq!(numbered("2", list.clone()).unwrap().message, "b");
+        assert_eq!(numbered("2", &list).unwrap().message, "b");
         for number in ["0", "3", "99999999999999999999"] {
-            assert!(numbered(number, list.clone()).is_err(), "{number}");
+            assert!(numbered(number, &list).is_err(), "{number}");
+        }
+    }
+
+    #[test]
+    fn a_range_is_every_mail_in_it_once() {
+        let list: Vec<_> = ["a", "b", "c", "d"]
+            .map(|id| Mail {
+                thread: "t".to_owned(),
+                message: id.to_owned(),
+            })
+            .into();
+        let ids = |texts: &[&str]| {
+            let found = all(texts, &list).ok()?;
+            Some(
+                found
+                    .into_iter()
+                    .map(|mail| mail.message)
+                    .collect::<String>(),
+            )
+        };
+        assert_eq!(ids(&["2-3", "1", "3-4"]).as_deref(), Some("bcad"));
+        for wrong in [
+            "3-2",
+            "0-2",
+            "2-5",
+            "1-99999999999999999",
+            "-2",
+            "2-",
+            "1-2-3",
+        ] {
+            assert_eq!(ids(&["1", wrong]), None, "{wrong}");
         }
     }
 }

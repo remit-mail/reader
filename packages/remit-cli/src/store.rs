@@ -127,7 +127,7 @@ pub fn base(variable: &str, usual: &str) -> Result<PathBuf, String> {
         .ok_or("This computer doesn't say where your home folder is.".to_owned())
 }
 
-fn read<T: DeserializeOwned>(path: &Path) -> Result<Option<T>, String> {
+pub fn read<T: DeserializeOwned>(path: &Path) -> Result<Option<T>, String> {
     let text = match std::fs::read_to_string(path) {
         Err(error) if error.kind() == ErrorKind::NotFound => return Ok(None),
         text => text.map_err(|error| at(path, error))?,
@@ -136,7 +136,8 @@ fn read<T: DeserializeOwned>(path: &Path) -> Result<Option<T>, String> {
     Ok(Some(value))
 }
 
-fn write<T: Serialize>(path: &Path, value: &T) -> Result<(), String> {
+/// Writes a value as JSON, for only its owner to read.
+pub fn write<T: Serialize>(path: &Path, value: &T) -> Result<(), String> {
     write_text(
         path,
         &serde_json::to_string_pretty(value).expect("it is plain JSON"),
@@ -161,7 +162,7 @@ pub fn write_text(path: &Path, text: &str) -> Result<(), String> {
 }
 
 /// Whether there was a file.
-fn remove(path: &Path) -> Result<bool, String> {
+pub fn remove(path: &Path) -> Result<bool, String> {
     match std::fs::remove_file(path) {
         Ok(()) => Ok(true),
         Err(error) if error.kind() == ErrorKind::NotFound => Ok(false),

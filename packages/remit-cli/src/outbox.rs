@@ -6,10 +6,12 @@ use crate::api::http::Error;
 use crate::api::runtime::visible;
 use crate::api::types::{OutboxMessageResponse, OutboxMessageStatus, Uuid};
 use crate::compose::Draft;
-use crate::mail::{Reader, flag, is_terminal, lines, moment, print, print_json, subject};
+use crate::mail::{
+    Reader, can_ask, flag, json_text, lines, moment, print, print_json, subject, tell, yes,
+};
 use crate::numbers::{ID_LENGTH, is_id};
 use crate::writing::Writing;
-use crate::{Failure, store};
+use crate::{Failure, code, is_doubtful, store};
 use clap::{Arg, ArgMatches, Command};
 use std::path::PathBuf;
 
@@ -71,7 +73,7 @@ async fn send_again(
     let mail = found.map_err(|error| explain(reader, &operation.outbox_message_id, error))?;
     let mut may_have_arrived = None;
     if mail.status == OutboxMessageStatus::Unfiled {
-        may_have_arrived = Some(is_terminal());
+        may_have_arrived = Some(can_ask());
     }
     if may_have_arrived == Some(true) && !agrees(&mail)? {
         eprintln!("Nothing was sent.");
@@ -159,9 +161,9 @@ fn agrees(mail: &OutboxMessageResponse) -> Result<bool, String> {
 /// Says where a mail is that wasn't sent.
 pub fn kept((text, mail): &Draft, is_json: bool) -> Result<(), Failure> {
     match mail.status {
-        _ if is_json => print_json(text),
-        OutboxMessageStatus::Unfiled => print("Nothing was sent.\n"),
-        _ => print(&format!(
+        _ if is_json => tell(&json_text(text)),
+        OutboxMessageStatus::Unfiled => tell("Nothing was sent.\n"),
+        _ => tell(&format!(
             "It is kept as a draft, and not sent. Send it with: remit send {}\n",
             mail.outbox_message_id
         )),
@@ -181,22 +183,13 @@ async fn send(
 
 fn told((text, mail): &Draft, is_json: bool) -> Result<(), Failure> {
     if is_json {
-        return print_json(text);
+        return tell(&json_text(text));
     }
-    print(&format!(
+    tell(&format!(
         "On its way to {}: {}\n`remit outbox` shows it until it is in Sent, and says why when it fails.\n",
         recipients(mail),
         subject(mail.subject.as_deref()),
     ))
-}
-
-/// Whether the server can have done it all the same.
-pub fn is_doubtful<R>(error: &Error<R>) -> bool {
-    match error {
-        Error::Invalid(_) => false,
-        Error::Refused { reply, .. } => !(400..500).contains(&reply.status) || reply.status == 429,
-        _ => true,
-    }
 }
 
 /// The server's own sentence, and what a person can do about it.
@@ -207,7 +200,7 @@ pub fn explain<R: std::fmt::Debug>(reader: &Reader, id: &Uuid, error: Error<R>) 
              Look in Sent before you write it again."
                 .to_owned()
         }
-        Error::Refused { reply, .. } if code(&reply.text) == "forward_original_missing" => {
+        Error::Refused { reply, .. } if code(reply) == "forward_original_missing" => {
             format!("To send it all the same, run `remit send {id} --without-original`.")
         }
         error if is_doubtful(error) => {
@@ -220,11 +213,6 @@ pub fn explain<R: std::fmt::Debug>(reader: &Reader, id: &Uuid, error: Error<R>) 
         failure.text += &format!("\n{advice}");
     }
     failure
-}
-
-fn code(text: &str) -> String {
-    let body: serde_json::Value = serde_json::from_str(text).unwrap_or_default();
-    body["code"].as_str().unwrap_or_default().to_owned()
 }
 
 async fn list(reader: &Reader<'_>, is_json: bool) -> Result<(), Failure> {
@@ -384,23 +372,6 @@ pub fn whole(mail: &OutboxMessageResponse) -> String {
         reason(mail, ""),
         head(mail),
     )
-}
-
-/// Asks a person something, and gives what they type. Nothing at the end of the input.
-pub fn ask(question: &str) -> Result<String, String> {
-    eprint!("{question} ");
-    let mut answer = String::new();
-    let read = std::io::stdin().read_line(&mut answer);
-    let length = read.map_err(|error| error.to_string())?;
-    if length == 0 {
-        eprintln!();
-    }
-    Ok(answer.trim().to_owned())
-}
-
-pub fn yes(question: &str) -> Result<bool, String> {
-    let answer = ask(&format!("{question} [y/N]"))?.to_lowercase();
-    Ok(matches!(answer.as_str(), "y" | "yes"))
 }
 
 #[cfg(test)]
