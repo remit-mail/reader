@@ -32,6 +32,8 @@ import {
 	type AccountProvider,
 	bringsNoMail,
 	createAccessTokenService,
+	isMailServerOf,
+	type ListedProvider,
 	orderServices,
 	type ProviderList,
 	providerByKey,
@@ -296,13 +298,12 @@ const testOAuthConnection = async (
 };
 
 /** The account of this person that has only a calendar, so its mail can join it. */
-const calendarOnlyAccount = async (
+const calendarOnlyAccount = (
 	accounts: readonly AccountItem[],
 	address: string,
-	providers: ProviderList,
-): Promise<AccountItem | undefined> => {
-	const listed = await providers();
-	return accounts.find((account) => {
+	listed: readonly ListedProvider[],
+): AccountItem | undefined =>
+	accounts.find((account) => {
 		const key = signInProviderOf(account);
 		const provider = listed.find(
 			(entry) => entry.provider.key === key,
@@ -314,7 +315,22 @@ const calendarOnlyAccount = async (
 			hasAddress(account, provider, address)
 		);
 	});
-};
+
+/** The account that reads the same mailbox through a sign-in, also with its address spelled in another way. */
+const signedInMailbox = (
+	accounts: readonly AccountItem[],
+	{ imapHost, username }: Pick<AccountItem, "imapHost" | "username">,
+	listed: readonly ListedProvider[],
+): AccountItem | undefined =>
+	accounts.find((account) =>
+		listed.some(
+			({ provider }) =>
+				provider.key === signInProviderOf(account) &&
+				!account.deletedAt &&
+				isMailServerOf(provider, imapHost) &&
+				provider.signIn.sameMailbox(account.username, username),
+		),
+	);
 
 export const createAccountFor = async (
 	client: RemitClient<"sync">,
@@ -343,14 +359,19 @@ export const createAccountFor = async (
 	const existingAccounts =
 		await account.listAllByAccountConfig(accountConfigId);
 	const username = input.username ?? input.email;
-	const calendarOnly = await calendarOnlyAccount(
+	const listed = await client.providers();
+	const calendarOnly = calendarOnlyAccount(
 		existingAccounts,
 		username.includes("@") ? username : input.email,
-		client.providers,
+		listed,
 	);
+	const others = existingAccounts.filter(
+		(existing) => existing !== calendarOnly,
+	);
+	const mailbox = { imapHost: input.imapHost, username };
 	assertNoDuplicateMailbox(
-		existingAccounts.filter((existing) => existing !== calendarOnly),
-		{ imapHost: input.imapHost, username },
+		others,
+		signedInMailbox(others, mailbox, listed) ?? mailbox,
 	);
 
 	// biome-ignore lint/style/noNonNullAssertion: guard above ensures password is set for password-auth accounts

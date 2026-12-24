@@ -744,6 +744,21 @@ describe("a Gmail account with an app password", () => {
 		);
 	});
 
+	it("isn't added beside the sign-in that reads the same mailbox", async () => {
+		const name = `ada.${randomUUID()}`;
+		await person(`${name}@gmail.com`);
+		await signIn({ services: [Mail] }, { account: `${name}@gmail.com` });
+		const before = await onlyAccount();
+
+		const response = await request("POST", "/accounts", {
+			...appPasswordInput(`${name.replace(".", "")}@googlemail.com`),
+			imapHost: gmail.imap.host,
+		});
+
+		assert.equal(response.statusCode, 409, response.body);
+		assert.deepEqual(await onlyAccount(), before);
+	});
+
 	it("isn't read a second time by an account that has the calendar", async () => {
 		const { email } = await person();
 		await signIn({ email });
