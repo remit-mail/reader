@@ -210,8 +210,7 @@ model CreateOutboxMessageInput {
   @doc("Account to send from")
   accountId: UUID;
 
-  @doc("Recipient addresses (To)")
-  @minItems(1)
+  @doc("Recipient addresses (To). Empty for a draft that nobody is in yet. A mail without anybody in To, Cc or Bcc is not sent.")
   toAddresses: string[];
 
   @doc("CC recipient addresses")

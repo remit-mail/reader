@@ -115,12 +115,10 @@ const bareThreadingHeaders = (input: {
 });
 
 /**
- * Nobody to send to. `@minItems(1)` on the create input is the only thing that
- * has ever stood between a zero-recipient message and nodemailer, which refuses
- * an empty envelope — and refuses it inside the SMTP worker, where the failure
- * lands in the DLQ rather than in front of the person who pressed Send. Neither
- * route into the queue passes that schema: a draft is created with a recipient
- * and can be edited down to none, and `send` never sees the create input at all.
+ * Nobody to send to. A draft may be without recipients, and nodemailer refuses
+ * an empty envelope inside the SMTP worker, where the failure lands in the DLQ
+ * rather than in front of the person who pressed Send. So both routes into the
+ * queue ask this first.
  *
  * Cc and Bcc count. A message addressed only in Bcc is a real message with a
  * real envelope; only a message with no address anywhere has nowhere to go.

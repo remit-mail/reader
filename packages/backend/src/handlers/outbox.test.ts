@@ -843,3 +843,69 @@ describe("a create that is repeated with its draftKey", () => {
 		assert.equal((await drafts()).length, 2);
 	});
 });
+
+describe("a create without anybody in To", () => {
+	const create = (input: Record<string, unknown>) =>
+		respond(() =>
+			createDraft(
+				requestContext(
+					{},
+					{
+						accountId: ACCOUNT_ID,
+						toAddresses: [],
+						textBody: "the text comes first",
+						...input,
+					},
+				),
+				caller(),
+			),
+		);
+
+	const drafts = async () =>
+		(await attachmentStore.outboxMessage.listByAccount(ACCOUNT_ID)).items;
+
+	it("keeps the text as a draft that can't be sent before somebody is in it", async () => {
+		const queue = recordingQueue();
+		await installClient(queue);
+		const { outboxMessageId } = JSON.parse((await create({})).body);
+		const send = () =>
+			respond(() =>
+				sendMessage(requestContext({ params: { outboxMessageId } }), caller()),
+			);
+
+		assert.equal((await send()).statusCode, 400);
+		assert.deepEqual(queue.sent, []);
+		const [draft] = await drafts();
+		assert.equal(draft?.status, OutboxMessageStatus.draft);
+		assert.equal(draft?.textBody, "the text comes first");
+
+		await updateDraft(
+			requestContext({
+				params: { outboxMessageId },
+				requestBody: { toAddresses: ["recipient@example.com"] },
+			}),
+			caller(),
+		);
+		assert.equal((await send()).statusCode, 200);
+		assert.equal(queue.sent.length, 1);
+	});
+
+	it("is refused with sendImmediately and stores nothing, unless Cc or Bcc has somebody", async () => {
+		const queue = recordingQueue();
+		await installClient(queue);
+
+		const refused = await create({ sendImmediately: true });
+		assert.equal(refused.statusCode, 400);
+		assert.deepEqual(await drafts(), []);
+		assert.deepEqual(queue.sent, []);
+
+		for (const field of ["ccAddresses", "bccAddresses"]) {
+			const sent = await create({
+				sendImmediately: true,
+				[field]: ["recipient@example.com"],
+			});
+			assert.equal(sent.statusCode, 200);
+		}
+		assert.equal(queue.sent.length, 2);
+	});
+});
