@@ -371,6 +371,10 @@ const touchesSchedule = (patch: Partial<CalendarEventFields>): boolean =>
  * The bytes an update stores: the guest list on the resource the patch applied
  * to, SEQUENCE moved past the last revision when the organizer reschedules, and
  * the reader's own answer on the occurrence or the series they answered.
+ *
+ * With `guestsFollowScope` an edit of one date changes the guests of that date
+ * alone. A provider holds a guest list for each date, and remit's own calendars
+ * hold one for the whole event.
  */
 export const shapeScheduledUpdate = async <A extends Account>(
 	write: Exclude<ScopedWrite, { kind: "Delete" }>,
@@ -380,7 +384,9 @@ export const shapeScheduledUpdate = async <A extends Account>(
 	collectionTimezone: string,
 	scope: RecurrenceScopeValue,
 	recurrenceId: string,
+	guestsFollowScope: boolean,
 ): Promise<CalendarResult<ScopedWrite>> => {
+	const slot = scope === RecurrenceScope.This ? recurrenceId : "";
 	const reschedules = planned.organized && touchesSchedule(patch);
 	const finish = async (
 		icalData: string,
@@ -392,6 +398,7 @@ export const shapeScheduledUpdate = async <A extends Account>(
 				next,
 				{ email: planned.organizer.email, displayName: "" },
 				planned.guests,
+				{ collectionTimezone, recurrenceId: guestsFollowScope ? slot : "" },
 			);
 		}
 		if (reschedules) next = await bumpSequence(next);
@@ -416,7 +423,7 @@ export const shapeScheduledUpdate = async <A extends Account>(
 		collectionTimezone,
 		planned.answeringAs,
 		update.answer,
-		scope === RecurrenceScope.This ? recurrenceId : "",
+		slot,
 	);
 	if (!answered.ok) return answered;
 	return { ok: true, value: { kind: "Replace", icalData: answered.value } };
