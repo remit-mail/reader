@@ -353,12 +353,18 @@ describe("what a tunnel install writes to .env", () => {
 		const template = readFileSync(join(DEPLOY, "remit.env.template"), "utf8")
 			.split("\n")
 			.filter((line) => line.startsWith("COMPOSE_PROFILES="))
-			.map((line) => line.slice("COMPOSE_PROFILES=".length));
+			.map((line) => `${line.slice("COMPOSE_PROFILES=".length)},mcp`);
 		assert.deepEqual(
 			run.value("COMPOSE_PROFILES"),
 			template,
 			"a second COMPOSE_PROFILES is a value that can disagree with TLS_MODE",
 		);
+	});
+
+	it("generates the connector's secret, which it does not start without", () => {
+		const secrets = run.value("MCP_AUTH_SECRET");
+		assert.equal(secrets.length, 1);
+		assert.match(secrets[0], /^[0-9a-f]{64}$/);
 	});
 
 	it("publishes caddy's http port on loopback and nowhere else", () => {
