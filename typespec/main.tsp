@@ -1485,7 +1485,7 @@ namespace RemitApi {
 
   @route("/accounts/oauth/microsoft")
   namespace MicrosoftOAuthOperations {
-    @doc("Start Microsoft OAuth2 authorization flow.")
+    @doc("Start Microsoft OAuth2 authorization flow. Its answer sets a cookie that the callback needs, so the app and the API have to be on one address.")
     @extension("x-amazon-apigateway-integration", APIGatewayIntegration)
     @extension("x-remit-scope", "account")
     @notTool("Signing in at Microsoft proves who you are, so it stays on the screen.")
@@ -1543,7 +1543,7 @@ namespace RemitApi {
 
   @route("/accounts/oauth/{provider}")
   namespace OAuthOperations {
-    @doc("Start a sign-in with a provider: for a new account, for adding a service, or for signing in again. Answers 404 for a provider this instance has no client for, and 400 `service_not_offered` for a service the operator's client doesn't offer.")
+    @doc("Start a sign-in with a provider: for a new account, for adding a service, or for signing in again. Answers 404 for a provider this instance has no client for, and 400 `service_not_offered` for a service the operator's client doesn't offer. Its answer sets a cookie that the callback needs, so the app and the API have to be on one address.")
     @extension("x-amazon-apigateway-integration", APIGatewayIntegration)
     @extension("x-remit-scope", "account")
     @notTool("Signing in at a provider proves who you are, so it stays on the screen.")
