@@ -407,10 +407,12 @@ in order:
    and put through `sh -n`, and the run continues in it under the same run id
    and lock. The release's own rules stage and install its files, so a change
    to the wrapper, compose file, `queues.json` or Caddy files lands in this
-   update rather than the next. Every image is then pulled at the target
-   version, and the release's wrapper, compose file, `queues.json` and `caddy/`
-   files are fetched with them. The wrapper is stamped for this deployment and
-   put through `sh -n`, the compose file through `docker compose config`,
+   update rather than the next. If Docker or Podman is older than the release
+   needs, the update ends here, says which version it needs, and has touched
+   nothing. Every image is then pulled at the target version, and the release's
+   wrapper, compose file, `queues.json` and `caddy/` files are fetched with them.
+   The wrapper is stamped for this deployment and put through `sh -n`, the
+   compose file through `docker compose config`,
    `queues.json` through the release's own `queue` image, and every Caddy mode
    file through `caddy adapt` against the release's `routes.caddy`. A failure
    here — a refused pull, a compose file this deployment's `.env` cannot
