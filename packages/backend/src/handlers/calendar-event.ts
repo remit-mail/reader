@@ -821,12 +821,13 @@ export const createCalendarEventFor = async (
 	};
 };
 
+/** Guests that the input says nothing about stay: a program adds them afterwards. */
 const makeAgain = async (
 	deps: CalendarEventDeps,
 	{ collection, object }: ResolvedResource,
 	input: CreateCalendarEventInput,
 ): Promise<CalendarOutcome<ScheduledWrite<CalendarObjectItem>>> => {
-	const { attendees = [], organizerAccountId } = input;
+	const { attendees, organizerAccountId } = input;
 	const { master } = await parsedOrThrow(object);
 	const again = await updateCalendarEventFor(
 		deps,
@@ -840,9 +841,10 @@ const makeAgain = async (
 		},
 		eventFieldsOf(input),
 		{
-			...((attendees.length > 0 || attendeesOf(master).length > 0) && {
-				attendees,
-			}),
+			...(attendees &&
+				(attendees.length > 0 || attendeesOf(master).length > 0) && {
+					attendees,
+				}),
 			organizerAccountId,
 		},
 	);

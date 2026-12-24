@@ -312,7 +312,7 @@ describe("a calendar mail that an earlier try stored", () => {
 		return row;
 	};
 
-	it("goes out once when two tries queue it", async () => {
+	it("goes out once, also when the person tries again twice", async () => {
 		const row = await stored();
 
 		await Promise.all([

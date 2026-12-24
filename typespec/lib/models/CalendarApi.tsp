@@ -291,7 +291,7 @@ model CreateCalendarEventInput {
   @doc("The calendar to put the event in")
   calendarId: UUID;
 
-  @doc("An id that you make for the new event: a lower-case UUID without its hyphens. Give the same id when you try again after an error. When the first try did make the event, the second one changes that event to what you give now, and no guest gets the same mail twice. The event stays in its calendar, also when you give another `calendarId`. Left out, a second try can make a second event. In a connected calendar it has no effect yet.")
+  @doc("An id of your own for the new event: a lower-case UUID without its hyphens. When you save again with the same id, for example after an error, that changes the same event to what you give now. Its guests stay when you leave out `attendees`, and an empty list takes them off. The event stays in its calendar, also when you give another `calendarId`. Left out, the event gets an id from the server. In a connected calendar it has no effect.")
   @minLength(32)
   @maxLength(32)
   @pattern("^[0-9a-f]+$")

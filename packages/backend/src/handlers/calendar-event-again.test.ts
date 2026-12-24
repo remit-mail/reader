@@ -250,8 +250,8 @@ for (const [host, open] of Object.entries(HOSTS)) {
 		};
 
 		/**
-		 * Sends what is queued the way the worker does, which can get a job again.
-		 * The worker itself is tested in `send-order.test.ts` of the smtp-worker.
+		 * Sends what is queued by the rule of the worker, which is tested itself in
+		 * `send-order.test.ts` of the smtp-worker.
 		 */
 		const deliver = async (): Promise<void> => {
 			for (const job of jobs.splice(0).flatMap((one) => [one, one])) {
@@ -287,7 +287,7 @@ for (const [host, open] of Object.entries(HOSTS)) {
 			}),
 			(attempt) => attempt(),
 		];
-		/** A try that got as far as this step, and never gave an answer. */
+		/** The person got no answer to this try. */
 		const stopAt = (at: Step, nth: number, attempt: Try): Promise<unknown> => {
 			let left = nth;
 			return new Promise((stopped, failed) => {
@@ -480,6 +480,23 @@ for (const [host, open] of Object.entries(HOSTS)) {
 			assert.equal(mails.length, 3);
 		});
 
+		it("keeps the guests who were added since when the second try says nothing about guests", async () => {
+			const eventId = anEventId();
+			const attempt = create({ eventId, attendees: undefined });
+			const event = await attempt();
+			await update(event, { attendees: people(ANNA, BEN) })();
+			await deliver();
+			mails = [];
+
+			await attempt();
+			await deliver();
+			assert.deepEqual(mails, []);
+
+			await create({ eventId, attendees: [] })();
+			await deliver();
+			assert.deepEqual(mails.sort(), [`Cancel ${ANNA}`, `Cancel ${BEN}`]);
+		});
+
 		it("doesn't mix up two people who use the same id", async () => {
 			const eventId = anEventId();
 			const other = await somebody();
@@ -494,14 +511,14 @@ for (const [host, open] of Object.entries(HOSTS)) {
 			assert.equal((await read(mine)).summary, "Lunch");
 		});
 
-		it("makes two events for two saves without an id", async () => {
+		it("makes a new event for each save that gives no id", async () => {
 			await create()();
 			await create()();
 
 			assert.equal((await events()).length, 2);
 		});
 
-		/** Holds the first request at a step, and lets it go once the second is done. */
+		/** Runs the second request while the first one is still under way. */
 		const overlapping = async (
 			at: Step,
 			first: Try,
@@ -525,7 +542,7 @@ for (const [host, open] of Object.entries(HOSTS)) {
 			await deliver();
 		};
 
-		it("mails every guest once when the first try is still busy", async () => {
+		it("mails every guest once when the person doesn't wait for the first try", async () => {
 			for (const at of ["store", "save", "queue"] as const) {
 				for (const event of await events()) await remove(event)();
 				await deliver();
@@ -590,7 +607,7 @@ for (const [host, open] of Object.entries(HOSTS)) {
 			]);
 		});
 
-		/** The first try saved the event, and the mail of one guest wasn't queued. */
+		/** The event was saved, and one guest wasn't reached. */
 		const savedWithoutReaching = async (
 			guest: number,
 			attempt: Try,
