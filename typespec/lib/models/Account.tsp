@@ -602,7 +602,7 @@ model UpdateAccountInput {
   @doc("Display name")
   displayName?: string;
 
-  @doc("Account password. Needed when it changes, and with another mail server: another host, port or TLS setting. Refused with 400 `account_password_required` without it, and then nothing is saved. A new SMTP server uses it too, unless `smtpPassword` is given or `smtpUsername` is another login. Saving it for an account that waits for its password starts a sync and sends the mail that waited. That account needs `smtpPassword` with it when `smtpUsername` is another login and no SMTP password is saved.")
+  @doc("Account password. Needed when it changes, and with another mail server: another host, port or TLS setting. Needed too when an update removes a separate login for sending that has its own saved password, see `smtpUsername`. Refused with 400 `account_password_required` without it, and then nothing is saved. A new SMTP server uses it too, unless `smtpPassword` is given or `smtpUsername` is another login. Saving it for an account that waits for its password starts a sync and sends the mail that waited. That account needs `smtpPassword` with it when `smtpUsername` is another login and no SMTP password is saved.")
   @secret
   password?: string;
 
@@ -637,10 +637,10 @@ model UpdateAccountInput {
   @doc("Use STARTTLS upgrade for SMTP")
   smtpStartTls?: boolean;
 
-  @doc("SMTP username")
+  @doc("SMTP username, if it is another login than the account has. An empty one, or the username of the account, removes the separate login, and sending uses the login and password of the account. When an SMTP password is saved, another login needs `smtpPassword` with it, and removing the separate login needs `password`, or `smtpPassword`. That replaces the saved SMTP password. An account that signs in with a provider, or that has no SMTP server, needs no password for it.")
   smtpUsername?: string;
 
-  @doc("SMTP password, if it is another one than the account password. Needed when it changes, and with another SMTP server when `password` is not given.")
+  @doc("SMTP password, if it is another one than the account password. Needed when it changes. When `password` is not given, it is needed too with another SMTP server, and when the separate login in `smtpUsername` is removed while an SMTP password is saved. Another login there needs it as well, see `smtpUsername`.")
   @secret
   smtpPassword?: string;
 
