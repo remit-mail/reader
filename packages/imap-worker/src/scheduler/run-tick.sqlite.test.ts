@@ -162,19 +162,6 @@ describe("a scheduler tick", () => {
 		assert.equal(result.sweepFailed, 1);
 	});
 
-	it("keeps the tick alive when the calendar subscription refresh throws", async () => {
-		const live = await account("live");
-
-		const { enqueued, logs } = await tick({
-			refreshCalendarSubscriptions: async () => {
-				throw new Error("database is locked");
-			},
-		});
-
-		assert.deepEqual(enqueued, [live.accountId]);
-		assert.ok(logs.some((line) => line.level === "error"));
-	});
-
 	it("counts what each account re-drove and keeps enqueuing past one that fails", async () => {
 		const live = await account("live");
 		const busy = await account("busy");

@@ -737,13 +737,3 @@ export const refreshCalendarSubscription = async (
 	if (write.overtaken) throw new Error(OVERTAKEN);
 	return { ok: true, value: write };
 };
-
-/**
- * Whether a subscription is due a refresh: its last fetch, successful or not,
- * is at least `intervalMs` old.
- */
-export const isSubscriptionDue = (
-	collection: CalendarCollectionItem,
-	now: number,
-	intervalMs: number,
-): boolean => now - collection.subscriptionCheckedAt >= intervalMs;
