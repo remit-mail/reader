@@ -67,7 +67,7 @@ export interface IMessageRepository {
 	 */
 	listByAccounts(
 		accountIds: readonly string[],
-		options?: { limit?: number; continuationToken?: string },
+		options?: { limit?: number; continuationToken?: string | undefined },
 	): Promise<ResultList<AccountMail>>;
 	/**
 	 * Every row in this folder, and every row a move or delete of our own is

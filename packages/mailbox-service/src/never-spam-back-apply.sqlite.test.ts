@@ -78,7 +78,6 @@ const mover = (
 ): PlacementMoveService =>
 	new PlacementMoveService({
 		messageService: store.message,
-		threadMessageService: store.threadMessage,
 		markerService: store.placementMove,
 		addressService: store.address,
 		mailboxSpecialUseService: store.mailboxSpecialUse,
@@ -157,7 +156,7 @@ describe("the never-spam back-apply (#1553)", () => {
 			await inJunk(FRIEND),
 		];
 		await grantNeverSpam();
-		beforeNext(store.threadMessage, "getByMessageId", async () => {
+		beforeNext(store.address, "reconcileJunkOnlyForMessage", async () => {
 			throw new Error("broke after the move");
 		});
 

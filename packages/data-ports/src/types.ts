@@ -708,8 +708,8 @@ export type PlacementTransitionInput = {
 	originalMailboxId?: string | null;
 	originalUid?: number | null;
 	/**
-	 * Lists the message there again, in the same batch: a hand-back that stopped
-	 * between the row and its listing would leave mail that no list shows.
+	 * Lists the message there, in the same batch: a call that stopped between the
+	 * row and its listing would leave mail that no list shows, or the wrong one.
 	 */
 	listedAt?: { mailboxId: string; uid: number };
 } & Pick<

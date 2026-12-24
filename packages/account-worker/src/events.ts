@@ -16,7 +16,7 @@ export type AccountDeleteFinalizeEvent = {
 
 /** One message subtree to delete: the Message, and its listing once it has one. */
 export type AccountDataPurgeSubtreeItem = {
-	threadMessageId?: string;
+	threadMessageId?: string | undefined;
 	messageId: string;
 };
 

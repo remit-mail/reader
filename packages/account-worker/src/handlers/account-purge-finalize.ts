@@ -7,7 +7,10 @@ import {
 	collectMessageChildEntities,
 } from "../cascade.js";
 import type { DeletionCapabilities } from "../deletion-port.js";
-import type { AccountDataPurgeFinalizeEvent } from "../events.js";
+import type {
+	AccountDataPurgeFinalizeEvent,
+	AccountDataPurgeSubtreeItem,
+} from "../events.js";
 import { SUBTREE_BATCH_SIZE } from "./account-purge.js";
 
 export interface PurgeFinalizeDeps {
@@ -67,7 +70,7 @@ const readRemovedAccount = async (
  */
 const deletePurgedMail = async (
 	{ accountId, accountConfigId }: AccountDataPurgeFinalizeEvent,
-	items: readonly { messageId: string; threadMessageId?: string }[],
+	items: readonly AccountDataPurgeSubtreeItem[],
 	log: Logger,
 	deps: PurgeFinalizeDeps,
 ): Promise<void> => {
@@ -122,7 +125,7 @@ const mailLeftIn = async (
 	accountConfigId: string,
 	mailboxId: string,
 	{ threadMessageService, messageService }: CascadeServices,
-): Promise<{ messageId: string; threadMessageId?: string }[]> => {
+): Promise<AccountDataPurgeSubtreeItem[]> => {
 	const limit = SUBTREE_BATCH_SIZE;
 	const listed = await threadMessageService.listByMailbox(
 		accountConfigId,
