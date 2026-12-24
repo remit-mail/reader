@@ -753,3 +753,93 @@ describe("sending a forward that has nothing of its original in it", () => {
 		assert.equal(sent.status, "queued");
 	});
 });
+
+describe("a create that is repeated with its draftKey", () => {
+	const DRAFT_KEY = "key-of-this-draft";
+
+	const create = (input: Record<string, unknown> = {}) =>
+		respond(() =>
+			createDraft(
+				requestContext(
+					{},
+					{
+						accountId: ACCOUNT_ID,
+						toAddresses: ["recipient@example.com"],
+						textBody: "first words",
+						...input,
+					},
+				),
+				caller(),
+			),
+		);
+
+	const drafts = async () =>
+		(await attachmentStore.outboxMessage.listByAccount(ACCOUNT_ID)).items;
+
+	it("answers with the draft as it is now, its files too, and writes nothing", async () => {
+		await installClient();
+		const first = JSON.parse((await create({ draftKey: DRAFT_KEY })).body);
+		const { outboxMessageId } = first;
+		await updateDraft(
+			requestContext({
+				params: { outboxMessageId },
+				requestBody: { textBody: "newer words" },
+			}),
+			caller(),
+		);
+		await client.outboxAttachment.mint({
+			accountConfigId: ACCOUNT_CONFIG_ID,
+			outboxMessageId,
+			filename: "numbers.csv",
+			contentType: "text/csv",
+			sizeBytes: 3,
+		});
+		const [before] = await drafts();
+
+		const repeat = await create({ draftKey: DRAFT_KEY, textBody: "older" });
+
+		assert.equal(repeat.statusCode, 200);
+		const body = JSON.parse(repeat.body);
+		assert.equal(body.outboxMessageId, outboxMessageId);
+		assert.equal(body.textBody, "newer words");
+		assert.equal(body.attachments.length, 1);
+		assert.deepEqual(await drafts(), [before]);
+	});
+
+	it("answers 409 draft_gone once the draft was deleted, and makes none", async () => {
+		await installClient();
+		const first = await create({ draftKey: DRAFT_KEY });
+		const { outboxMessageId } = JSON.parse(first.body);
+		await deleteDraft(
+			requestContext({ params: { outboxMessageId } }),
+			caller(),
+		);
+
+		const repeat = await create({ draftKey: DRAFT_KEY });
+
+		assert.equal(repeat.statusCode, 409);
+		assert.equal(JSON.parse(repeat.body).code, "draft_gone");
+		assert.deepEqual(await drafts(), []);
+	});
+
+	it("is refused together with sendImmediately, and queues nothing", async () => {
+		const queue = recordingQueue();
+		await installClient(queue);
+
+		const refused = await create({
+			draftKey: DRAFT_KEY,
+			sendImmediately: true,
+		});
+
+		assert.equal(refused.statusCode, 400);
+		assert.deepEqual(await drafts(), []);
+		assert.deepEqual(queue.sent, []);
+	});
+
+	it("makes a draft each time without a key", async () => {
+		await installClient();
+		await create();
+		await create();
+		assert.equal((await drafts()).length, 2);
+	});
+});

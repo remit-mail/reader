@@ -230,6 +230,13 @@ model MessageTextConflict is MessagePlacementConflict;
 model CopyOutboxAttachmentConflict is MessagePlacementConflict;
 
 @doc("""
+  The same flat 409 body, for a repeat with a `draftKey`. Nothing was made or changed.
+  
+  `code: "draft_gone"` — the draft that was made with this `draftKey` is no longer there. It was sent and filed in Sent, or deleted, or it has another `outboxMessageId` because its From changed. Look in Drafts and Sent before you write it again; that takes a new `draftKey`. No `details`.
+  """)
+model CreateOutboxMessageConflict is ConflictError;
+
+@doc("""
   The same flat 409 body. `code` is `conflict` when the draft can't be changed now, and one more code tells a change of From apart.
   
   `code: "attachment_not_copied"` — the storage stopped answering while a file of the draft was copied for the new From. The draft is as it was, and the same request can succeed. `details` carries `filename`.

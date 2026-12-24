@@ -37,6 +37,7 @@ const outboxAttachmentId =
 const createOutboxMessageInput = CreateOutboxMessageInputSchema.omit({
 	sendImmediately: true,
 	missingOriginalId: true,
+	draftKey: true,
 }).extend({
 	addSignature: z
 		.boolean()

@@ -11,6 +11,7 @@ import type {
 import {
 	BadRequestError,
 	ConflictError,
+	DraftGoneError,
 	ForwardOriginalMissingError,
 	isNotFoundError,
 	MailSyncOffError,
@@ -259,11 +260,15 @@ export class OutboxQueueService {
 		this.log = config.logger ?? noopLogger;
 	}
 
-	createDraft = async (input: CreateDraftInput): Promise<OutboxMessageItem> => {
+	/** With a `draftKey` a repeat answers with the message that is there, and changes nothing. */
+	createDraft = async (
+		input: CreateDraftInput,
+		draftKey?: string,
+	): Promise<OutboxMessageItem> => {
 		const domain = extractDomain(input.fromAddress);
 		const messageIdValue = generateMessageId(domain);
 
-		const outbox = await this.outboxMessageService.create({
+		const draft = {
 			accountId: input.accountId,
 			accountConfigId: input.accountConfigId,
 			fromAddress: input.fromAddress,
@@ -278,11 +283,16 @@ export class OutboxQueueService {
 			missingOriginalId: input.missingOriginalId,
 			messageIdValue,
 			status: OutboxMessageStatus.draft,
-		});
+		};
+		const outbox =
+			draftKey === undefined
+				? await this.outboxMessageService.create(draft)
+				: await this.outboxMessageService.createOnce(draft, draftKey);
+		if (!outbox) throw new DraftGoneError();
 
 		this.log.info(
 			{ outboxMessageId: outbox.outboxMessageId, accountId: input.accountId },
-			"Created draft outbox message",
+			"Saved draft outbox message",
 		);
 
 		return outbox;

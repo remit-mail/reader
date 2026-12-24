@@ -598,6 +598,7 @@ const NEW_TABLES: ReadonlyMap<string, string> = new Map([
 	["label_mailbox", "mail 0011"],
 	["domain_registration", "mail 0014"],
 	["junk_rescue", "mail 0022"],
+	["outbox_draft_key", "mail 0029"],
 	["mcp_jwks", "mcp 0000"],
 	["mcp_oauth_access_token", "mcp 0000"],
 	["mcp_oauth_client", "mcp 0000"],

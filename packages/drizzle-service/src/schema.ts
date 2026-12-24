@@ -13,6 +13,7 @@ export const calendarEventIndexTable = entities.calendarEventIndexes;
 export const calendarChangeTable = entities.calendarChanges;
 export const calendarFeedTokenTable = entities.calendarFeedTokens;
 export const calendarTaskTable = entities.calendarTasks;
+export const outboxDraftKeyTable = entities.outboxDraftKeys;
 export const outboxSchedulingPartTable = entities.outboxSchedulingParts;
 export const calendarSuggestionTable = entities.calendarSuggestions;
 export const filterTable = entities.filters;

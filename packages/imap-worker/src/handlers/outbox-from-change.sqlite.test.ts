@@ -147,9 +147,8 @@ const attach = async (
 	return outboxAttachmentId;
 };
 
-/** A draft with one file, saved on the first account. */
-const savedDraft = async (): Promise<OutboxMessageItem> => {
-	const { outboxMessageId } = await createOutboxMessageFor(
+const create = (draftKey?: string) =>
+	createOutboxMessageFor(
 		first.client,
 		API_CONFIG,
 		first.account.accountConfigId,
@@ -158,8 +157,13 @@ const savedDraft = async (): Promise<OutboxMessageItem> => {
 			toAddresses: ["friend@example.com"],
 			subject: "Quarterly numbers",
 			textBody: "See you Thursday.",
+			draftKey,
 		},
 	);
+
+/** A draft with one file, saved on the first account. */
+const savedDraft = async (draftKey?: string): Promise<OutboxMessageItem> => {
+	const { outboxMessageId } = await create(draftKey);
 	await attach(outboxMessageId, "numbers.csv");
 	return row(outboxMessageId);
 };
@@ -380,6 +384,54 @@ describe("a saved message whose From is changed", () => {
 			saved.attachments.map((item) => item.filename),
 			["numbers.csv"],
 		);
+	});
+});
+
+describe("a late repeat of the create that made a draft", () => {
+	const DRAFT_KEY = "key-of-this-draft";
+
+	const assertGone = async (listed: string[]) => {
+		await assert.rejects(create(DRAFT_KEY), {
+			statusCode: 409,
+			publicApiError: { code: "draft_gone" },
+		});
+		const { items } = await first.client.outboxMessage.listByAccounts([
+			first.account.accountId,
+			second.account.accountId,
+		]);
+		assert.deepEqual(
+			items.map((item) => item.outboxMessageId),
+			listed,
+		);
+	};
+
+	it("does not bring it back under its old id after a new From, or once it was sent", async () => {
+		const draft = await savedDraft(DRAFT_KEY);
+		const saved = await saveFrom(
+			draft.outboxMessageId,
+			second.account.accountId,
+		);
+		await assertGone([saved.outboxMessageId]);
+
+		await send(saved.outboxMessageId);
+		await deliver();
+		await file();
+		await assertGone([]);
+		await assertSentFromSecond(saved.outboxMessageId);
+	});
+
+	it("sends nothing at any moment of its send", async () => {
+		const { outboxMessageId } = await savedDraft(DRAFT_KEY);
+
+		await send(outboxMessageId);
+		assert.equal((await create(DRAFT_KEY)).status, OutboxMessageStatus.queued);
+		await deliver();
+		assert.equal((await create(DRAFT_KEY)).status, OutboxMessageStatus.sent);
+		assert.equal(ordered().length, 1);
+		await file();
+
+		await assertGone([]);
+		assert.equal(mails().length, 1);
 	});
 });
 

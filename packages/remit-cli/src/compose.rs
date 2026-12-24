@@ -268,6 +268,7 @@ async fn write(reader: &Reader<'_>, text: &Text, matches: &ArgMatches) -> Result
         references: None,
         missing_original_id: None,
         send_immediately: None,
+        draft_key: None,
     };
     make(reader, &CreateOutboxMessage { body }, text).await
 }

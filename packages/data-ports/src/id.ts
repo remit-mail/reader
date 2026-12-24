@@ -264,6 +264,16 @@ export const quarantineMessageIdHash = (
 };
 
 /**
+ * Identity of a draft that a program gave a key of its own. The same person and
+ * key, asked for twice or twice at once, is one draft.
+ */
+export const deriveKeyedDraftId = (
+	accountConfigId: string,
+	draftKey: string,
+): string =>
+	base36uuidv5(`draft:${accountConfigId}:${draftKey}`, REMIT_NAMESPACE);
+
+/**
  * Identity of a file copied from a mail to a draft. The same file asked for
  * twice, or twice at once, is one row and one stored object.
  */

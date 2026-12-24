@@ -8,7 +8,7 @@ import type {
 	UpdateOutboxMessageInput,
 } from "@remit/data-ports";
 import { decodeToken } from "@remit/data-ports/continuation-token";
-import { base36uuid } from "@remit/data-ports/id";
+import { base36uuid, deriveKeyedDraftId } from "@remit/data-ports/id";
 import { OutboxMessageStatus } from "@remit/domain-enums";
 import {
 	and,
@@ -29,7 +29,7 @@ import { ForbiddenError, NotFoundError } from "../error.js";
 import { resultList } from "../pagination.js";
 import { outboxAttachmentTable } from "../schema/i4-outbox-attachment.js";
 import { outboxMessageTable } from "../schema/i4-outbox-message.js";
-import { outboxSchedulingPartTable } from "../schema.js";
+import { outboxDraftKeyTable, outboxSchedulingPartTable } from "../schema.js";
 import { inList } from "./in-list.js";
 
 type DB = RepositoryDb;
@@ -71,13 +71,12 @@ export class OutboxMessageRepo implements IOutboxMessageRepository {
 		private batch: WriteBatch,
 	) {}
 
-	async create(
+	private insert(
+		outboxMessageId: string,
 		input: CreateOutboxMessageInput,
-		schedulingPart?: CreateOutboxSchedulingPartInput,
-	): Promise<OutboxMessageItem> {
-		const now = Date.now();
-		const outboxMessageId = base36uuid();
-		const insert = this.db
+		now: number,
+	) {
+		return this.db
 			.insert(outboxMessageTable)
 			.values({
 				outboxMessageId,
@@ -105,6 +104,15 @@ export class OutboxMessageRepo implements IOutboxMessageRepository {
 				updatedAt: now,
 			})
 			.returning();
+	}
+
+	async create(
+		input: CreateOutboxMessageInput,
+		schedulingPart?: CreateOutboxSchedulingPartInput,
+	): Promise<OutboxMessageItem> {
+		const now = Date.now();
+		const outboxMessageId = base36uuid();
+		const insert = this.insert(outboxMessageId, input, now);
 		if (!schedulingPart) {
 			const [row] = await insert;
 			return rowToOutboxMessage(row);
@@ -121,6 +129,40 @@ export class OutboxMessageRepo implements IOutboxMessageRepository {
 		]);
 		const [row] = rows as (typeof outboxMessageTable.$inferSelect)[];
 		return rowToOutboxMessage(row);
+	}
+
+	/**
+	 * The key goes first, so a repeat fails on it and the batch writes nothing.
+	 * What a failure looks like differs per database, so the key itself says
+	 * whether it was a repeat.
+	 */
+	async createOnce(
+		input: CreateOutboxMessageInput,
+		draftKey: string,
+	): Promise<OutboxMessageItem | null> {
+		const { accountConfigId } = input;
+		const now = Date.now();
+		const outboxMessageId = deriveKeyedDraftId(accountConfigId, draftKey);
+		const [row] = await this.batch([
+			this.db
+				.insert(outboxDraftKeyTable)
+				.values({ outboxMessageId, accountConfigId, createdAt: now }),
+			this.insert(outboxMessageId, input, now),
+		] as const).then(
+			([, made]) => made,
+			async (error: unknown) => {
+				const used = await this.db
+					.select()
+					.from(outboxDraftKeyTable)
+					.where(eq(outboxDraftKeyTable.outboxMessageId, outboxMessageId));
+				if (used.length === 0) throw error;
+				return this.db
+					.select()
+					.from(outboxMessageTable)
+					.where(eq(outboxMessageTable.outboxMessageId, outboxMessageId));
+			},
+		);
+		return row ? rowToOutboxMessage(row) : null;
 	}
 
 	async get(

@@ -26,6 +26,7 @@ export {
 	messageSearchTexts,
 	organizeJobRequests,
 	outboxAttachments,
+	outboxDraftKeys,
 	outboxMessages,
 	outboxSchedulingParts,
 	quarantines,
