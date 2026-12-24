@@ -12,6 +12,7 @@ import { expect, test } from "../src/fixtures.js";
 import { expectSameFolders } from "../src/folders.js";
 import {
 	appendMessages,
+	appendRawMessage,
 	expungeServerMessage,
 	listServerSubjects,
 	moveServerMessage,
@@ -183,6 +184,35 @@ test.describe("Moving and deleting while another mail program works", () => {
 		);
 		await expectSameFolders(api, run);
 		await serverHolds(FOLDER, [moved, filedElsewhere]);
+	});
+
+	test("mail without a Message-ID that is gone can be deleted in Remit", async () => {
+		const erased = `No Message-ID ${STAMP}`;
+		await appendRawMessage(
+			run.imapUser,
+			[
+				"From: Sender <sender@example.com>",
+				`To: <${run.imapUser}>`,
+				`Subject: ${erased}`,
+				`Date: ${new Date().toUTCString()}`,
+				"",
+				"This mail has no Message-ID.",
+				"",
+			].join("\r\n"),
+		);
+		await api.completeSyncRound(run.accountId);
+		await page.goto(`/mail/${run.inboxId}`);
+		await row(erased).click();
+		await expect(page.getByText("This mail has no Message-ID.")).toBeVisible();
+		await expungeServerMessage(run.imapUser, "INBOX", erased);
+
+		await page
+			.getByRole("article")
+			.getByRole("button", { name: "More actions" })
+			.click();
+		await page.getByRole("menuitem", { name: "Delete" }).click();
+		await expect(row(erased)).toHaveCount(0);
+		await expectSameFolders(api, run);
 	});
 
 	test("emptying Trash erases the mail that was counted, and nothing else", async () => {
