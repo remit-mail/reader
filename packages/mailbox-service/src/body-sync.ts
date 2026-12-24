@@ -43,10 +43,10 @@ import {
 } from "@remit/domain-enums";
 import {
 	isStorageNotFoundError,
-	openStoredMail,
 	type ParsedBody,
 	type StorageReference,
 	type StorageService,
+	type StoredContent,
 } from "@remit/storage-service";
 import { Semaphore } from "async-mutex";
 import type { ParsedMail } from "mailparser";
@@ -70,7 +70,7 @@ import {
 	classifyParsedMessage,
 	extractPrimaryFromEmail,
 } from "./classify-message.js";
-import { contentHashOf } from "./content-hash.js";
+import { contentHashOfStream } from "./content-hash.js";
 import { extractListId } from "./filters/list-id.js";
 import {
 	type FilterConfig,
@@ -107,7 +107,12 @@ import {
 	spamPlacementOf,
 } from "./spam/index.js";
 import type { SyncWarningService } from "./sync-warning.js";
-import { type IImapConnection, MailConnectionError } from "./types.js";
+import {
+	FETCHED_PIECE_BYTES,
+	type IImapConnection,
+	MailConnectionError,
+	MailCutOffError,
+} from "./types.js";
 
 /**
  * What the byte budget of a batch is counted in. Each release of a semaphore walks
@@ -383,6 +388,8 @@ const once = <T>(load: () => Promise<T>): (() => Promise<T>) => {
 
 type StoreOutcome =
 	| { kind: "Stored" }
+	/** The mail did not come whole, so nothing of it is stored. */
+	| { kind: "CutOff"; error: unknown }
 	| { kind: "Quarantined" }
 	| { kind: "Failed"; error: unknown };
 
@@ -437,6 +444,7 @@ export class BodySyncService {
 		// messageId so we can match FETCH rows back and re-enqueue any UID the
 		// server never returns.
 		const pending = new Map<number, string>();
+		const large = new Set<number>();
 		// Message IDs in this batch whose row already carried `bodyStorageKey`
 		// when `force` re-added them to `pending`: a forced re-fetch of an
 		// already-stored body is a re-store (issue #1011) — bytes only, no
@@ -499,6 +507,7 @@ export class BodySyncService {
 			}
 			if (message.bodyStorageKey) reStoredMessageIds.add(messageId);
 			pending.set(message.uid, messageId);
+			if (message.rfc822Size > FETCHED_PIECE_BYTES) large.add(message.uid);
 			internalDates.set(messageId, message.internalDate);
 		}
 
@@ -555,7 +564,9 @@ export class BodySyncService {
 			messageId: string;
 			body: Buffer;
 		}> {
-			const rows = connection.fetchMessageBodies([...pending.keys()]);
+			const rows = connection.fetchMessageBodies(
+				[...pending.keys()].filter((uid) => !large.has(uid)),
+			);
 			for (;;) {
 				const step = await rows.next().catch(endStream);
 				if (!step || step.done) return;
@@ -570,37 +581,59 @@ export class BodySyncService {
 			}
 		}
 
+		const store = async (
+			uid: number,
+			messageId: string,
+			body: StoredContent,
+		): Promise<{ uid: number; messageId: string; outcome: StoreOutcome }> => {
+			const outcome = await this.storeFetchedBody(
+				messageId,
+				accountId,
+				accountConfigId,
+				body,
+				{
+					placement: folder.placement,
+					folderSynced: folderSynced(folder),
+					folderCreatedAt: folder.createdAt,
+					internalDate: internalDateOf(internalDates, messageId),
+				},
+				reStoredMessageIds.has(messageId),
+				lookups,
+				location,
+			);
+			if (outcome.kind === "Failed") stream.failed = true;
+			return { uid, messageId, outcome };
+		};
+
 		const stored = await pMap(
 			fetchedBodies(),
-			async ({ uid, messageId, body }) => {
-				// A body larger than the whole budget takes all of it and goes alone.
-				const outcome = await budget.runExclusive(
-					() =>
-						this.storeFetchedBody(
-							messageId,
-							accountId,
-							accountConfigId,
-							body,
-							{
-								placement: folder.placement,
-								folderSynced: folderSynced(folder),
-								folderCreatedAt: folder.createdAt,
-								internalDate: internalDateOf(internalDates, messageId),
-							},
-							reStoredMessageIds.has(messageId),
-							lookups,
-							location,
-						),
+			// A body larger than the whole budget takes all of it and goes alone.
+			({ uid, messageId, body }) =>
+				budget.runExclusive(
+					() => store(uid, messageId, body),
 					Math.min(
 						Math.max(1, Math.ceil(body.length / BUDGET_UNIT_BYTES)),
 						budgetUnits,
 					),
-				);
-				if (outcome.kind === "Failed") stream.failed = true;
-				return { uid, messageId, outcome };
-			},
+				),
 			{ concurrency },
 		);
+
+		for (const [uid, messageId] of [...pending]) {
+			if (!large.has(uid)) continue;
+			if (stream.failed || stream.lost || stream.fault) break;
+			const body = await connection.openMessageBody(uid).catch(endStream);
+			if (!body) continue;
+			const result = await store(uid, messageId, body);
+			stored.push(result);
+			// Without its connection, the batch ends as it does for the smaller mails.
+			if (
+				result.outcome.kind === "CutOff" &&
+				isConnectionDrop(result.outcome.error)
+			) {
+				endStream(result.outcome.error);
+			}
+		}
 
 		const syncedMessageIds: string[] = [];
 		const syncedUids: number[] = [];
@@ -623,7 +656,7 @@ export class BodySyncService {
 		if (faults.length > 0) throw faults[0];
 		if (stream.fault) throw stream.fault.error;
 
-		// Anything still pending was never yielded (mid-stream drop or a UID the
+		// Anything still pending did not come whole (mid-stream drop or a UID the
 		// server silently omitted) — re-enqueue it.
 		const failedMessageIds = [...pending.values()];
 		const connectionLost = stream.lost;
@@ -720,7 +753,7 @@ export class BodySyncService {
 		messageId: string,
 		accountId: string,
 		accountConfigId: string,
-		body: Buffer,
+		body: StoredContent,
 		arrival: Arrival,
 		isReStore: boolean,
 		lookups: BatchLookups,
@@ -730,19 +763,18 @@ export class BodySyncService {
 			mailboxPath: string;
 		},
 	): Promise<StoreOutcome> {
-		const stored = await this.storageService
-			.storeMessageBody({
-				accountConfigId,
-				accountId,
-				messageId,
-				content: body,
-			})
-			.then((ref) =>
+		const stored = await this.storeMail(
+			accountConfigId,
+			accountId,
+			messageId,
+			body,
+		)
+			.then(({ ref, open }) =>
 				this.applyPostStoreSteps(
 					messageId,
 					accountId,
 					accountConfigId,
-					body,
+					open,
 					ref,
 					arrival,
 					isReStore,
@@ -758,6 +790,13 @@ export class BodySyncService {
 		const { error } = stored;
 		// A person removed the account, which is no fault to report.
 		if (error instanceof AccountRemovedError) return stored;
+		if (error instanceof MailCutOffError || isConnectionDrop(error)) {
+			this.log.info(
+				{ messageId, accountId, error: (error as Error).message },
+				"Mail did not come whole; nothing of it stored",
+			);
+			return { kind: "CutOff", error };
+		}
 
 		// The one error in this frame that is the message's own fault. It
 		// reaches here from the parse call and nowhere else, so the S3, DB and
@@ -783,6 +822,26 @@ export class BodySyncService {
 				error: recordError,
 			}),
 		);
+	}
+
+	/** Stores a mail, and opens it from what is still held, or from the storage. */
+	private async storeMail(
+		accountConfigId: string,
+		accountId: string,
+		messageId: string,
+		content: StoredContent,
+	): Promise<{ ref: StorageReference; open: OpenMail }> {
+		const ref = await this.storageService
+			.storeMessageBody({ accountConfigId, accountId, messageId, content })
+			.finally(() => {
+				if (!Buffer.isBuffer(content)) content.destroy();
+			});
+		return {
+			ref,
+			open: Buffer.isBuffer(content)
+				? openBuffer(content)
+				: () => this.storageService.retrieveStream(ref.uri),
+		};
 	}
 
 	/**
@@ -811,7 +870,7 @@ export class BodySyncService {
 		messageId: string,
 		accountId: string,
 		accountConfigId: string,
-		body: Buffer,
+		open: OpenMail,
 		bodyRef: Pick<StorageReference, "uri" | "checksumSha256">,
 		arrival: Arrival,
 		/**
@@ -833,8 +892,8 @@ export class BodySyncService {
 		// and quarantine only this one (issue #72). The ThreadMessage write these
 		// feed happens later, alongside the Message write (see below), once the
 		// write-once category is decided.
-		const parsed = await parseMessageBody(body);
-		const contentHash = contentHashOf(body);
+		const parsed = await parseMessageBody(open);
+		const contentHash = await contentHashOfStream(await open());
 		const bodyOrigin = {
 			imapHost: lookups.imapHost,
 			checksumSha256: bodyRef.checksumSha256,
@@ -870,7 +929,7 @@ export class BodySyncService {
 					accountId,
 					messageId,
 					await this.envelopeService.listBodyParts(messageId),
-					openBuffer(body),
+					open,
 				);
 			}
 			const { authResult } = await this.messageService.get(messageId);
@@ -928,7 +987,7 @@ export class BodySyncService {
 						spamArrivalOf({
 							account: { accountId, accountConfigId },
 							parsed,
-							raw: body,
+							raw: async () => buffer(await open()),
 							internalDate: arrival.internalDate,
 							sender: await senderPlacement(),
 							filterDecision,
@@ -969,7 +1028,7 @@ export class BodySyncService {
 				accountId,
 				messageId,
 				await this.envelopeService.listBodyParts(messageId),
-				openBuffer(body),
+				open,
 			);
 		}
 
@@ -1157,13 +1216,17 @@ export class BodySyncService {
 	): Promise<FetchBodyResult> {
 		const message = await this.messageService.get(messageId);
 
-		let stored: Buffer | undefined;
+		let parsed: ParsedMail | undefined;
 		if (message.bodyStorageKey) {
 			// Body already stored, try to retrieve from storage
 			this.log.debug?.({ messageId }, "Retrieving body from storage");
 			try {
-				stored = await this.storageService.retrieve(message.bodyStorageKey);
+				const { bodyStorageKey } = message;
+				parsed = await parseMessageBody(() =>
+					this.storageService.retrieveStream(bodyStorageKey),
+				);
 			} catch (err) {
+				if (err instanceof BodyParseError) throw err;
 				// Only a genuinely-missing object (NoSuchKey) is a safe IMAP
 				// fallback — that's the cross-environment / never-stored case.
 				// A permission/infra error (AccessDenied, throttle) must NOT be
@@ -1188,23 +1251,19 @@ export class BodySyncService {
 			}
 		}
 
-		let parsed: ParsedMail;
-
-		if (stored) {
-			parsed = await parseMessageBody(stored);
-		} else {
+		if (!parsed) {
 			const { body, imapHost } = await this.fetchFromImap(
 				message,
 				accountId,
 				folder,
 				getConnection,
 			);
-			const ref = await this.storageService.storeMessageBody({
+			const { ref, open } = await this.storeMail(
 				accountConfigId,
 				accountId,
 				messageId,
-				content: body,
-			});
+				body,
+			);
 
 			// A store from here is a re-store exactly when the row already claimed
 			// a stored body — the NoSuchKey fallback above; a row with no
@@ -1214,7 +1273,7 @@ export class BodySyncService {
 				messageId,
 				accountId,
 				accountConfigId,
-				body,
+				open,
 				ref,
 				{
 					placement: folder.placement,
@@ -1244,8 +1303,8 @@ export class BodySyncService {
 		accountId: string,
 		{ mailboxId, fullPath: mailboxPath }: BodySyncFolder,
 		getConnection: ConnectionGetter,
-	): Promise<{ body: Buffer; imapHost: string }> {
-		const { messageId, uid } = message;
+	): Promise<{ body: StoredContent; imapHost: string }> {
+		const { messageId, uid, rfc822Size } = message;
 		if (!hasUidIn(message, mailboxId)) {
 			throw new MessagePlacementUnsettledError(
 				`Message ${messageId} has no UID in ${mailboxPath} to fetch its body by`,
@@ -1257,7 +1316,10 @@ export class BodySyncService {
 		this.log.debug?.({ uid }, "Fetching body from IMAP");
 		const connection = await getConnection();
 		await connection.openBox(mailboxPath);
-		const body = await connection.fetchMessageBody(uid);
+		const body =
+			rfc822Size > FETCHED_PIECE_BYTES
+				? await connection.openMessageBody(uid)
+				: await connection.fetchMessageBody(uid);
 		if (body) return { body, imapHost: connection.host };
 
 		if (!(await isMessageGoneFromOpenMailbox(connection, uid))) {
@@ -1789,7 +1851,7 @@ export class BodySyncService {
 						accountId,
 						messageId,
 						partPath,
-						content: await buffer(content),
+						content,
 						contentType,
 					});
 					stored++;
@@ -1868,7 +1930,7 @@ export class BodySyncService {
 			accountId,
 			messageId,
 			bodyParts,
-			() => openStoredMail(this.storageService, bodyStorageKey),
+			() => this.storageService.retrieveStream(bodyStorageKey),
 			{ skipExisting: !sentinel.overwrites },
 		);
 

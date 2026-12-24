@@ -1,6 +1,6 @@
-import { pipeline, type Readable } from "node:stream";
+import { PassThrough, pipeline, type Readable } from "node:stream";
 import { promisify } from "node:util";
-import { createGunzip, gunzipSync, gzip } from "node:zlib";
+import { createGunzip, createGzip, gunzipSync, gzip } from "node:zlib";
 import {
 	DeleteObjectCommand,
 	DeleteObjectsCommand,
@@ -8,6 +8,7 @@ import {
 	HeadObjectCommand,
 	ListObjectsV2Command,
 	PutObjectCommand,
+	type PutObjectCommandInput,
 	type S3Client,
 } from "@aws-sdk/client-s3";
 import { Upload } from "@aws-sdk/lib-storage";
@@ -19,6 +20,7 @@ import type {
 	ParsedBody,
 	StorageReference,
 	StorageService,
+	StoredContent,
 } from "../storage.js";
 import {
 	buildBodyPartKey,
@@ -28,6 +30,7 @@ import {
 	buildOutboxAttachmentKey,
 	buildOutboxAttachmentPrefix,
 	buildParsedBodyKey,
+	ContentMeter,
 	computeChecksum,
 	isStorageNotFoundError,
 	wholeBodyPart,
@@ -40,7 +43,7 @@ const STORAGE_DELETE_BATCH_SIZE = 1000;
 
 interface StoreParams {
 	key: string;
-	content: Buffer;
+	content: StoredContent;
 	contentType?: string;
 	compress?: boolean;
 }
@@ -49,10 +52,57 @@ export const createS3StorageService = (
 	client: S3Client,
 	bucketName: string,
 ): StorageService => {
+	/** In parts, so it is never held whole. A body that breaks off leaves nothing. */
+	const uploadStream = async (
+		params: Pick<
+			PutObjectCommandInput,
+			"Key" | "Body" | "ContentType" | "ContentEncoding"
+		>,
+	): Promise<void> => {
+		const upload = new Upload({
+			client,
+			params: { Bucket: bucketName, ...params },
+		});
+		await upload.done().catch(async (error) => {
+			await upload.abort().catch(() => {});
+			throw error;
+		});
+	};
+
+	const storeStream = async (
+		content: Readable,
+		{ key, contentType, compress = true }: Omit<StoreParams, "content">,
+	): Promise<StorageReference> => {
+		const meter = new ContentMeter();
+		const stored = new ContentMeter();
+		await uploadStream({
+			Key: key,
+			Body: pipeline(
+				content,
+				meter,
+				compress ? createGzip() : new PassThrough(),
+				stored,
+				() => {},
+			),
+			ContentType: contentType,
+			ContentEncoding: compress ? "gzip" : undefined,
+		});
+		return {
+			uri: `s3://${bucketName}/${key}`,
+			storageType: StorageType.S3,
+			storageLocation: bucketName,
+			storageKey: key,
+			sizeBytes: stored.bytes,
+			checksumSha256: meter.checksumSha256(),
+			contentEncoding: compress ? ContentEncoding.Gzip : ContentEncoding.None,
+		};
+	};
+
 	const storeInternal = async (
 		params: StoreParams,
 	): Promise<StorageReference> => {
 		const { key, content, contentType, compress = true } = params;
+		if (!Buffer.isBuffer(content)) return storeStream(content, params);
 		const contentChecksumSha256 = computeChecksum(content);
 		const contentEncoding = compress
 			? ContentEncoding.Gzip
@@ -501,15 +551,11 @@ export const createS3StorageService = (
 		return response.ContentEncoding === "gzip" ? gunzipSync(buffer) : buffer;
 	};
 
-	const streamObject = async (key: string): Promise<Readable | null> => {
-		const response = await client
-			.send(new GetObjectCommand({ Bucket: bucketName, Key: key }))
-			.catch((error: unknown) => {
-				if (isStorageNotFoundError(error)) return null;
-				throw error;
-			});
+	const streamExisting = async (key: string): Promise<Readable> => {
+		const response = await client.send(
+			new GetObjectCommand({ Bucket: bucketName, Key: key }),
+		);
 
-		if (!response) return null;
 		if (!response.Body) throw new Error(`Empty response body for ${key}`);
 
 		const source = response.Body as Readable;
@@ -520,6 +566,12 @@ export const createS3StorageService = (
 		}
 		return source;
 	};
+
+	const streamObject = (key: string): Promise<Readable | null> =>
+		streamExisting(key).catch((error: unknown) => {
+			if (isStorageNotFoundError(error)) return null;
+			throw error;
+		});
 
 	const retrieveMessageBodyStream: StorageService["retrieveMessageBodyStream"] =
 		(accountConfigId, accountId, messageId) =>
@@ -566,18 +618,10 @@ export const createS3StorageService = (
 		body: Readable,
 	): Promise<string> => {
 		const key = buildExportArchiveKey(accountConfigId, archiveId);
-		const upload = new Upload({
-			client,
-			params: {
-				Bucket: bucketName,
-				Key: key,
-				Body: body,
-				ContentType: "application/zip",
-			},
-		});
-		await upload.done().catch(async (error) => {
-			await upload.abort().catch(() => {});
-			throw error;
+		await uploadStream({
+			Key: key,
+			Body: body,
+			ContentType: "application/zip",
 		});
 		return key;
 	};
@@ -627,6 +671,7 @@ export const createS3StorageService = (
 		retrieveMessageBody,
 		retrieveMessageBodyStream,
 		retrieve,
+		retrieveStream: (uri) => streamExisting(parseStorageUri(uri).storageKey),
 		exists,
 		delete: del,
 		storeExportArchiveStream,

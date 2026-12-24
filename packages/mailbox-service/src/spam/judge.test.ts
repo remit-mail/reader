@@ -20,7 +20,6 @@ const request = (
 	} = {},
 ): SpamRequest => ({
 	message: {
-		raw: "",
 		headers: [
 			{ name: "From", value: overrides.from ?? "Ann <ann@shop.example>" },
 			...(overrides.headers ?? []),
@@ -83,7 +82,6 @@ describe("the inline judge", () => {
 		const parsed = await simpleParser(raw);
 		return buildSpamRequest(
 			parsed,
-			raw,
 			extractAuthResult(parsed, trustedAuthservIds(imapHost)),
 			{
 				rcpt: [],

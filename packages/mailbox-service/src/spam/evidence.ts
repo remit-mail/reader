@@ -85,7 +85,6 @@ const providerVerdictOf = (parsed: ParsedMail) => {
  */
 export const buildSpamRequest = (
 	parsed: ParsedMail,
-	raw: Buffer,
 	authentication: AuthenticationEvidence,
 	facts: SpamFacts,
 	tldts: Tldts,
@@ -97,10 +96,6 @@ export const buildSpamRequest = (
 	const { signerDomain } = authentication;
 	return {
 		message: {
-			// Only rspamd reads the mail as it was sent.
-			get raw() {
-				return raw.toString("base64");
-			},
 			headers,
 			text,
 			html,

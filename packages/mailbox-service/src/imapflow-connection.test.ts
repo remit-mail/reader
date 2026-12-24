@@ -1,4 +1,7 @@
 import assert from "node:assert";
+import { once } from "node:events";
+import { Readable } from "node:stream";
+import { buffer } from "node:stream/consumers";
 import { describe, it } from "node:test";
 import {
 	convertSearchCriteria,
@@ -9,8 +12,10 @@ import {
 import { nodeTransport } from "./node-transport.js";
 import {
 	ExpungeRefusedError,
+	FETCHED_PIECE_BYTES,
 	type ImapMessage,
 	MailConnectionError,
+	MailCutOffError,
 } from "./types.js";
 
 describe("toIsoDateString", () => {
@@ -502,6 +507,108 @@ describe("ImapFlowConnection.fetchMessageBodies — a body the server no longer 
 			]),
 			[2],
 		);
+	});
+});
+
+describe("ImapFlowConnection.openMessageBody", () => {
+	const PIECE = Buffer.alloc(FETCHED_PIECE_BYTES, "a");
+
+	const opened = async (options: {
+		pieces: () => AsyncGenerator<Buffer>;
+		size: number;
+	}) => {
+		const client = {
+			usable: true,
+			mailbox: fakeMailbox("INBOX", 1) as unknown,
+			download: async () => ({
+				meta: { expectedSize: options.size },
+				content,
+			}),
+		};
+		const content = Readable.from(options.pieces(), { objectMode: false });
+		const connection = buildConnectionWithClient(client);
+		Object.assign(connection as unknown as Record<string, unknown>, {
+			currentMailbox: "INBOX",
+		});
+		const mail = await connection.openMessageBody(1);
+		assert.ok(mail);
+		return { client, content, mail };
+	};
+
+	it("gives a mail that ends at the end of a piece whole", async () => {
+		const { mail } = await opened({
+			size: 2 * PIECE.length,
+			pieces: async function* () {
+				yield PIECE;
+				yield PIECE;
+			},
+		});
+		assert.equal((await buffer(mail)).length, 2 * PIECE.length);
+	});
+
+	it("fails when the server sends no more of a mail it no longer has", async () => {
+		const { mail } = await opened({
+			size: 2 * PIECE.length + 1,
+			pieces: async function* () {
+				yield PIECE;
+			},
+		});
+		await assert.rejects(buffer(mail), MailCutOffError);
+	});
+
+	it("fails when imapflow finds the mail gone", async () => {
+		const { mail } = await opened({
+			size: 2 * PIECE.length,
+			pieces: async function* () {
+				yield PIECE;
+				throw Object.assign(new Error("Message disappeared"), {
+					code: "DownloadIncomplete",
+				});
+			},
+		});
+		await assert.rejects(buffer(mail), MailCutOffError);
+	});
+
+	it("takes nothing more once the folder is opened again", async () => {
+		const { client, mail } = await opened({
+			size: 2 * PIECE.length,
+			pieces: async function* () {
+				yield PIECE;
+				client.mailbox = fakeMailbox("INBOX", 1);
+				yield PIECE;
+			},
+		});
+		await assert.rejects(buffer(mail), MailCutOffError);
+	});
+
+	it("names a lost connection as one", async () => {
+		const { client, mail } = await opened({
+			size: 2 * PIECE.length,
+			pieces: async function* () {
+				yield PIECE;
+				Object.assign(client, { usable: false, mailbox: false });
+				yield PIECE;
+			},
+		});
+		await assert.rejects(
+			buffer(mail),
+			(error: unknown) =>
+				error instanceof MailConnectionError && error.kind === "network",
+		);
+	});
+
+	it("stops the download of a mail that is closed unread", async () => {
+		const { content, mail } = await opened({
+			size: PIECE.length,
+			pieces: async function* () {
+				yield PIECE;
+			},
+		});
+		const closed = once(content, "close", {
+			signal: AbortSignal.timeout(2_000),
+		});
+		mail.destroy();
+		await closed;
 	});
 });
 

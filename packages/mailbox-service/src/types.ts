@@ -2,6 +2,7 @@
  * Types for the remit-mailbox-service
  */
 
+import type { Readable } from "node:stream";
 import type { ImapTransport } from "imapflow";
 
 export type { ImapTransport };
@@ -36,6 +37,17 @@ export class MailConnectionError extends Error {
 		super(message, { cause });
 		this.name = "MailConnectionError";
 		this.kind = kind;
+	}
+}
+
+/** How much of a mail is fetched at once. A larger mail is stored as its pieces come. */
+export const FETCHED_PIECE_BYTES = 2 * 1024 * 1024;
+
+/** The rest of a mail that is read in pieces did not come: it, or its folder, is not what it was. */
+export class MailCutOffError extends Error {
+	constructor(uid: number) {
+		super(`Message UID ${uid} changed on the server while it was fetched`);
+		this.name = "MailCutOffError";
 	}
 }
 
@@ -304,6 +316,12 @@ export interface IImapConnection {
 	 */
 	fetchEnvelopeSnapshots(uids: number[]): Promise<ImapEnvelopeSnapshot[]>;
 	fetchMessageBody(uid: number): Promise<Buffer | null>;
+	/**
+	 * `fetchMessageBody`, one piece of {@link FETCHED_PIECE_BYTES} at a time. The
+	 * stream fails with a {@link MailCutOffError} unless all of it is the one mail.
+	 * The connection fetches nothing else until the stream ends or is destroyed.
+	 */
+	openMessageBody(uid: number): Promise<Readable | null>;
 	/**
 	 * Fetch full message bodies for many UIDs in ONE pipelined ranged UID FETCH.
 	 * Yields `{ uid, source }` per message. Requires a mailbox to be open (one

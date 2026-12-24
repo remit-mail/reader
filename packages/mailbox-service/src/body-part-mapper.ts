@@ -42,7 +42,7 @@
 /// <reference path="./types/mailparser-augment.d.ts" />
 
 import { Buffer } from "node:buffer";
-import { Readable } from "node:stream";
+import type { Readable } from "node:stream";
 import { inspect } from "node:util";
 import type { BodyPartItem } from "@remit/data-ports";
 import { ROOT_PART_PATH } from "@remit/data-ports/id";
@@ -55,6 +55,7 @@ import {
 import {
 	MATERIALIZED_SENTINEL_PART_PATH,
 	MATERIALIZED_SENTINEL_V4_PART_PATH,
+	type StoredContent,
 } from "@remit/storage-service";
 import type { Attachment, ParsedMail } from "mailparser";
 import { BodyParseError, parseMail } from "./body-parse.js";
@@ -67,11 +68,11 @@ export interface PairedLeaf {
 	source: Attachment | Buffer;
 }
 
-/** Where the parts of a message are stored, each piece by piece. */
+/** Where the parts of a message are stored, a file of it piece by piece. */
 export interface PartStore {
 	store(
 		part: Pick<PairedLeaf, "partPath" | "contentType">,
-		content: Readable,
+		content: StoredContent,
 	): Promise<void>;
 	/** Opens a part that was stored before. */
 	open(partPath: string): Promise<Readable>;
@@ -371,7 +372,7 @@ const storeOwnParts = async (
 	);
 	const storeLeaf = async (
 		partPath: string,
-		content: Readable,
+		content: StoredContent,
 	): Promise<undefined> => {
 		const contentType = leaves.get(partPath);
 		if (contentType === undefined) return;
@@ -403,7 +404,7 @@ const storeOwnParts = async (
 	const leafOfFile = new Map<number, string>();
 	for (const { partPath, source } of pairs) {
 		if (Buffer.isBuffer(source)) {
-			await storeLeaf(partPath, Readable.from([source]));
+			await storeLeaf(partPath, source);
 		} else if (pathOf(source) !== partPath) {
 			leafOfFile.set(files.indexOf(source), partPath);
 		}

@@ -72,6 +72,15 @@ const convertHtml = (part: TextPart, isAlternative = false): void => {
 const parseError = (error: unknown): BodyParseError =>
 	error instanceof BodyParseError ? error : new BodyParseError(error);
 
+/** What is made of a mail once it is read. If that fails, the mail is what failed. */
+const madeOf = <T>(make: () => T): T => {
+	try {
+		return make();
+	} catch (error) {
+		throw parseError(error);
+	}
+};
+
 /**
  * The HTML with every picture it shows written into it, and the content ids of the
  * pictures that came by before a link to them.
@@ -126,36 +135,40 @@ export const parseMail = async (
 	if (!parser) return parsed;
 
 	Object.assign(settings, { maxInlinedImagesSize: stream.bytes });
-	let { html, missed } = await withPictures(parser, pictures);
+	let { html, missed } = await withPictures(parser, pictures).catch(
+		(error: unknown) => {
+			throw parseError(error);
+		},
+	);
 	if (missed.size > 0) {
 		pictures.clear();
 		({ html = false } = await parseMail(open, options, undefined, missed));
 	}
 	const mail: ParsedMail = { ...parsed, html };
 	if (!parser.hasText || !parser.hasHtml) return mail;
-	convertHtml(parser.tree);
-	parser.hasHtml = false;
-	return { ...mail, text: parser.getTextContent().text };
+	return madeOf(() => {
+		convertHtml(parser.tree);
+		parser.hasHtml = false;
+		return { ...mail, text: parser.getTextContent().text };
+	});
 };
 
 /** Nothing reads the content of a file from the parsed mail, except of an invitation. */
 const keepCalendars: TakeFile = async (file, content) =>
 	isCalendar(file) ? buffer(content) : undefined;
 
-/** A mail without plain text gets the text of its HTML. */
-const parseWithText = async (body: Buffer): Promise<ParsedMail> => {
-	const parsed = await parseMail(openBuffer(body), {}, keepCalendars);
+/**
+ * Parse a raw RFC822 body, distinguishing a message defect from everything else: a
+ * mail that cannot be read, because the storage or the connection fails, rejects with
+ * the error of that. A mail without plain text gets the text of its HTML.
+ */
+export const parseMessageBody = async (
+	mail: Buffer | OpenMail,
+): Promise<ParsedMail> => {
+	const open = Buffer.isBuffer(mail) ? openBuffer(mail) : mail;
+	const parsed = await parseMail(open, {}, keepCalendars);
 	const { html, text = "" } = parsed;
 	if (!html || text.trim() !== "") return parsed;
-	return { ...parsed, text: htmlToIndexedText(html), isTextFromHtml: true };
+	const textOfHtml = madeOf(() => htmlToIndexedText(html));
+	return { ...parsed, text: textOfHtml, isTextFromHtml: true };
 };
-
-/**
- * Parse a raw RFC822 body, distinguishing a message defect from everything
- * else. The catch covers the parse and the text made of the HTML; nothing that
- * touches storage, the queue or the database may be moved inside it.
- */
-export const parseMessageBody = (body: Buffer): Promise<ParsedMail> =>
-	parseWithText(body).catch((error: unknown) => {
-		throw parseError(error);
-	});
