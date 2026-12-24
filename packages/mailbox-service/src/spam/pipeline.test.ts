@@ -16,7 +16,7 @@ import {
 } from "./pipeline.js";
 
 const REQUEST: SpamRequest = {
-	message: { raw: "", headers: [], text: "", html: "", links: [] },
+	message: { headers: [], text: "", html: "", links: [] },
 	envelope: { mailFrom: "", rcpt: [], ip: "", helo: "", hostname: "" },
 	authentication: {
 		dmarc: "Pass",

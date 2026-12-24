@@ -242,7 +242,7 @@ export class RescanService {
 			spamArrivalOf({
 				account,
 				parsed,
-				raw,
+				raw: async () => Buffer.from(raw),
 				internalDate: message.internalDate,
 				sender,
 				filterDecision: await this.filterDecisionOf(message),

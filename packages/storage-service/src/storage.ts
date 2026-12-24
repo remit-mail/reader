@@ -1,6 +1,7 @@
 import { constants } from "node:buffer";
 import { createHash } from "node:crypto";
-import { Readable } from "node:stream";
+import { Readable, Transform } from "node:stream";
+import { buffer } from "node:stream/consumers";
 import { ContentEncoding, StorageType } from "@remit/domain-enums";
 import { parseStorageUri } from "./uri.js";
 
@@ -25,12 +26,18 @@ export interface StorageReference {
 	contentEncoding: ContentEncodingValue;
 }
 
+/**
+ * What to store, whole or piece by piece. A stream that fails stores nothing: the key
+ * keeps what it had, and the store rejects with the error of the stream.
+ */
+export type StoredContent = Buffer | Readable;
+
 /** Parameters for storing a message body (raw RFC822 content) */
 export interface StoreMessageBodyParams {
 	accountConfigId: string;
 	accountId: string;
 	messageId: string;
-	content: Buffer;
+	content: StoredContent;
 }
 
 /** Parameters for storing a body part (attachment, inline content) */
@@ -39,7 +46,7 @@ export interface StoreBodyPartParams {
 	accountId: string;
 	messageId: string;
 	partPath: string;
-	content: Buffer;
+	content: StoredContent;
 	contentType?: string;
 }
 
@@ -301,6 +308,9 @@ export interface StorageService {
 	/** Retrieve content by URI */
 	retrieve(uri: string): Promise<Buffer>;
 
+	/** `retrieve`, piece by piece. Rejects like it when nothing is stored there. */
+	retrieveStream(uri: string): Promise<Readable>;
+
 	/** Check if content exists */
 	exists(uri: string): Promise<boolean>;
 
@@ -541,6 +551,26 @@ export const messageObjectKeysOf = (
 export const computeChecksum = (content: Buffer): string =>
 	createHash("sha256").update(content).digest("hex");
 
+/** Passes content on, and has its size and checksum once all of it went by. */
+export class ContentMeter extends Transform {
+	bytes = 0;
+	private readonly hash = createHash("sha256");
+
+	override _transform(
+		piece: Buffer,
+		_encoding: BufferEncoding,
+		done: (error: null, piece: Buffer) => void,
+	): void {
+		this.bytes += piece.length;
+		this.hash.update(piece);
+		done(null, piece);
+	}
+
+	checksumSha256(): string {
+		return this.hash.digest("hex");
+	}
+}
+
 export const buildExportArchiveKey = (
 	accountConfigId: string,
 	archiveId: string,
@@ -572,27 +602,6 @@ export const isStorageNotFoundError = (error: unknown): boolean => {
 	return false;
 };
 
-const STORED_MAIL_KEY =
-	/(?:^|\/)accounts\/([^/]+)\/([^/]+)\/messages\/([^/]+)\/body\.eml$/;
-
-/**
- * The stored mail a `bodyStorageKey` stands for, to read piece by piece. A copy has
- * the key of the mail it was copied from, so the message's own id would not find it.
- * A key of the older layout has no stream: that mail is read whole, and so is one
- * that is missing, for the error the storage itself gives.
- */
-export const openStoredMail = async (
-	storage: Pick<StorageService, "retrieve" | "retrieveMessageBodyStream">,
-	bodyStorageKey: string,
-): Promise<Readable> => {
-	const owner =
-		parseStorageUri(bodyStorageKey).storageKey.match(STORED_MAIL_KEY);
-	const mail =
-		owner &&
-		(await storage.retrieveMessageBodyStream(owner[1], owner[2], owner[3]));
-	return mail ?? Readable.from([await storage.retrieve(bodyStorageKey)]);
-};
-
 /**
  * `retrieveBodyPart` on top of a backend's limited read. The limit is the most a
  * Buffer can hold, so no stored part is refused.
@@ -620,7 +629,11 @@ const MOCK_ROOT = "s3://mock/";
 export const createMockStorageService = (): StorageService => {
 	const storage = new Map<string, Buffer>();
 
-	const storeInternal = (key: string, content: Buffer): StorageReference => {
+	const storeInternal = async (
+		key: string,
+		stored: StoredContent,
+	): Promise<StorageReference> => {
+		const content = Buffer.isBuffer(stored) ? stored : await buffer(stored);
 		const checksumSha256 = computeChecksum(content);
 		const uri = `${MOCK_ROOT}${key}`;
 		storage.set(uri, content);
@@ -828,6 +841,16 @@ export const createMockStorageService = (): StorageService => {
 		return storage.has(uri);
 	};
 
+	const retrieve: StorageService["retrieve"] = async (uri) => {
+		const content = storage.get(uri);
+		if (!content) {
+			throw Object.assign(new Error(`Not found: ${uri}`), {
+				name: "NoSuchKey",
+			});
+		}
+		return content;
+	};
+
 	return {
 		storeMessageBody,
 		storeBodyPart,
@@ -850,15 +873,8 @@ export const createMockStorageService = (): StorageService => {
 		retrieveParsedBody,
 		retrieveMessageBody,
 		retrieveMessageBodyStream,
-		retrieve: async (uri) => {
-			const content = storage.get(uri);
-			if (!content) {
-				throw Object.assign(new Error(`Not found: ${uri}`), {
-					name: "NoSuchKey",
-				});
-			}
-			return content;
-		},
+		retrieve,
+		retrieveStream: async (uri) => Readable.from([await retrieve(uri)]),
 		exists: async (uri) => storage.has(uri),
 		delete: async (uri) => {
 			storage.delete(uri);

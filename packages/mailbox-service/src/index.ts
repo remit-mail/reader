@@ -475,4 +475,8 @@ export type {
 	MailConnectionErrorKind,
 	MailCredentials,
 } from "./types.js";
-export { ExpungeRefusedError, MailConnectionError } from "./types.js";
+export {
+	ExpungeRefusedError,
+	MailConnectionError,
+	MailCutOffError,
+} from "./types.js";
