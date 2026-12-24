@@ -30,7 +30,8 @@ export const startFakeSmtp = (opts: FakeSmtpOptions = {}): Promise<FakeSmtp> =>
 				const line = buffer.toString();
 				if (inData) {
 					received.push(line);
-					if (line.includes("\r\n.\r\n")) {
+					// The end can come in two pieces.
+					if (received.join("").endsWith("\r\n.\r\n")) {
 						inData = false;
 						if (opts.dropAfterData) {
 							socket.destroy();
