@@ -4,24 +4,10 @@ import {
 	resolveSignInEnabled,
 } from "@remit/auth-service/verifier";
 import type { ApiConfig, AuthConfig, Switch } from "./api-config.js";
-import type { MsOAuthConfig, MsOAuthCredentials } from "./msoauth.js";
-import { msOAuthCredentialsFromSecret } from "./msoauth-secrets-manager.js";
+import { optional, required } from "./env-keys.js";
+import { providersFromEnv } from "./providers-from-env.js";
 
 const DEFAULT_UPDATE_CONTROL_DIR = "/data/control";
-
-const optional = (env: NodeJS.ProcessEnv, key: string): string | undefined =>
-	env[key] || undefined;
-
-const required = (
-	env: NodeJS.ProcessEnv,
-	key: string,
-	reason: string,
-): string => {
-	const value = optional(env, key);
-	if (!value)
-		throw new Error(`Refusing to start: ${key} is not set. ${reason}`);
-	return value;
-};
 
 const commaList = (raw: string | undefined): readonly string[] =>
 	(raw ?? "")
@@ -62,35 +48,6 @@ const contentDeliveryDomainFromEnv = (
 	);
 };
 
-const msOAuthCredentialsFromEnv = (
-	env: NodeJS.ProcessEnv,
-): (() => Promise<MsOAuthCredentials>) | undefined => {
-	const clientId = optional(env, "MSOAUTH_CLIENT_ID");
-	const clientSecret = optional(env, "MSOAUTH_CLIENT_SECRET");
-	if (clientId && clientSecret) {
-		return async () => ({ clientId, clientSecret });
-	}
-	const secretArn = optional(env, "MSOAUTH_SECRET_ARN");
-	if (secretArn) return msOAuthCredentialsFromSecret(secretArn);
-	return undefined;
-};
-
-const msOAuthFromEnv = (env: NodeJS.ProcessEnv): MsOAuthConfig => {
-	const credentials = msOAuthCredentialsFromEnv(env);
-	if (!credentials) return { mode: "Disabled" };
-	const tokenEndpoint = optional(env, "MSOAUTH_TOKEN_ENDPOINT");
-	return {
-		mode: "Enabled",
-		redirectUri: required(
-			env,
-			"MSOAUTH_REDIRECT_URI",
-			"It is derived from PUBLIC_ORIGIN — set PUBLIC_ORIGIN in the deploy env file (deploy/vps/.env) and restart, or set MSOAUTH_REDIRECT_URI directly.",
-		),
-		overrides: tokenEndpoint ? { tokenEndpoint } : {},
-		credentials,
-	};
-};
-
 export const configFromEnv = (env: NodeJS.ProcessEnv): ApiConfig => {
 	const publicOrigin = required(
 		env,
@@ -107,7 +64,7 @@ export const configFromEnv = (env: NodeJS.ProcessEnv): ApiConfig => {
 			auth,
 			publicOrigin,
 		),
-		msOAuth: msOAuthFromEnv(env),
+		providers: providersFromEnv(env),
 		selfUpdate: optional(env, "REMIT_UPDATE_MANIFEST_URL")
 			? "Enabled"
 			: "Disabled",

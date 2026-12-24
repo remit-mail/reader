@@ -3,6 +3,7 @@ import {
 	BulkMessageInputSchema,
 	TestConnectionInputSchema,
 } from "@remit/api-zod-schemas";
+import { deleteAccountFor } from "@remit/backend/account-operations";
 import { MessageStatus } from "@remit/domain-enums";
 import {
 	accept,
@@ -41,6 +42,9 @@ const confirmationInput = z
 		"The confirmation from the first call. Send it only after the user agreed to the question that came with it.",
 	);
 
+const NEXT =
+	"Put the question to the user. Only when they agree, call this tool again with the same arguments and this confirmation.";
+
 const ask = (
 	title: string,
 	place: string,
@@ -51,7 +55,7 @@ const ask = (
 	erased: 0,
 	question: `${title} ${plural(messageCount, "message", "messages")} in ${place} ${messageCount === 1 ? "is" : "are"} erased from the mail server and cannot be restored.`,
 	confirmation,
-	message: `${staleConfirmation ? "The confirmation was for other messages than the ones there now, so nothing was erased." : "Nothing is erased yet."} Put the question to the user. Only when they agree, call this tool again with the same arguments and this confirmation.`,
+	message: `${staleConfirmation ? "The confirmation was for other messages than the ones there now, so nothing was erased." : "Nothing is erased yet."} ${NEXT}`,
 });
 
 const ERASING =
@@ -230,6 +234,45 @@ export const registerEraseTools = (
 				...without(erased),
 				...(delayedMessageIds.length > 0 ? { delayed: delayedMessageIds } : {}),
 			});
+		},
+	);
+};
+
+export const registerAccountEraseTool = (
+	server: McpServer,
+	{ client }: McpDeps,
+	accountConfigId: string,
+): void => {
+	server.registerTool(
+		"delete_account",
+		{
+			description:
+				"Remove an email account from remit, in two calls. Its drafts and the mail that waits to be sent are erased for good; the mail at the provider stays. The first call removes nothing: it answers with a question that names the account, and a confirmation. Put that question to the user, and call again with the confirmation only when they agree.",
+			annotations: ERASE,
+			inputSchema: {
+				accountId: TestConnectionInputSchema.shape.accountId.unwrap(),
+				confirmation: confirmationInput,
+			},
+		},
+		async ({ accountId, confirmation }) => {
+			const owned = await client.account
+				.get(accountId)
+				.then((account) => ownedAccount(account, accountConfigId, "act"))
+				.catch(notFound);
+			if (!owned.ok) return refused(owned.refusal);
+			const { email } = owned.value;
+			// Not the address itself, which an assistant can know without asking.
+			const expected = confirmationOf([accountId, email]);
+			if (confirmation !== expected) {
+				return asJson({
+					question: `Remove ${email} from remit? Its drafts and the mail that waits to be sent are erased and cannot be restored. The mail at the provider stays.`,
+					confirmation: expected,
+					message: `Nothing is removed yet. ${NEXT}`,
+				});
+			}
+			return asJson(
+				await deleteAccountFor(client, accountConfigId, accountId, email),
+			);
 		},
 	);
 };

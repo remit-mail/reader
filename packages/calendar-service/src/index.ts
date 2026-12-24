@@ -16,6 +16,13 @@ export {
 	readRecurrenceRule,
 } from "./build.js";
 export {
+	changedAtProvider,
+	compareEventVersions,
+	type EventVersions,
+	type FieldComparison,
+	type FieldOutcome,
+} from "./compare.js";
+export {
 	calendarAsAccount,
 	isConnected,
 	organizedElsewhere,
@@ -112,6 +119,7 @@ export {
 	type RecordCalendarReplyOutcome,
 	type ReplyRevision,
 	recordCalendarReply,
+	recurrenceSlotOf,
 	replyOvertakes,
 } from "./reply.js";
 export {

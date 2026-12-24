@@ -625,11 +625,12 @@ model DeleteMessagesInput {
   messageIds: UUID[];
 
   @doc("""
-    Erase the messages for good, whichever folder they are in, instead of moving them to Trash. Default: false.
+    Erase the messages for good instead of moving them to Trash. Default: false. With a `confirmation` only messages that are in Trash are erased, and without one a message is erased whichever folder it is in.
     
     Without it a message already in Trash stays there and counts in `failureCount`.
     """)
   @harmlessWhen(false)
+  @needsPerson
   permanent?: boolean = false;
 
   @doc("""

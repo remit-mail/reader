@@ -96,6 +96,7 @@ const createThreadWithFlags = async (
 		stub<IThreadMessageRepository>(),
 		new SyncWarningService(stub<ISyncWarningRepository>()),
 		stub<StorageService>(),
+		async () => {},
 	);
 	const { repo, inputs } = captureCreate();
 	const now = Date.now();

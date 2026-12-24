@@ -43,6 +43,21 @@ npm test --workspaces --if-present
 `npm run dev:sqlite` brings the app up from the worktree on the backend it
 ships. See the README for the rest of the dev commands.
 
+## The command line
+
+The Rust in `packages/remit-cli` signs in and out. All its other commands come
+from the contract: `make` writes them to `build/rust-client`, and the crate
+compiles that as it is. You need [just](https://just.systems) and Rust.
+
+```
+make
+cd packages/remit-cli
+just build
+```
+
+CI runs `just lint` and `just test`, and signs the program in at the real server
+with `npm run test:command-line -w @remit/mcp-server`.
+
 ## Changing the UI
 
 The components, the web client and the Storybook live in

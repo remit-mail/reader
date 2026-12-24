@@ -59,6 +59,7 @@ const syncOnce = (threadMessage: IThreadMessageRepository) => {
 		threadMessage,
 		new SyncWarningService(store.syncWarning),
 		store.storage(),
+		async () => {},
 		silentLog,
 	).syncMessages(
 		inbox.mailboxId,

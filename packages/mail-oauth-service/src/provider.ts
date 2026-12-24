@@ -15,7 +15,7 @@ export interface AccountProvider {
 	outsideClassificationNeedsConsent: boolean;
 	signIn: {
 		authorizationUrl(request: SignInRequest): string;
-		/** Takes the services, because Microsoft gives one token per service. */
+		/** Takes the services, because a provider can give one token per service. */
 		redeem(
 			code: string,
 			services: readonly AccountServiceName[],
@@ -43,19 +43,33 @@ export interface AccountProvider {
 	/** Speaks iCalendar, so the core never sees the provider's own format. */
 	calendar?: {
 		listCalendars(token: string): Promise<RemoteCalendar[]>;
-		/** An empty cursor reads the whole calendar. */
+		/**
+		 * An empty cursor reads the whole calendar. A date never comes before its
+		 * series, so a series that didn't change can come along with it.
+		 *
+		 * A read with a cursor has only what changed. When a series came, went or
+		 * moved, its dates can belong elsewhere without a change of their own, and
+		 * only a read of the whole calendar is sure to have those.
+		 */
 		readChanges(
 			token: string,
 			calendarId: string,
 			cursor: string,
 		): AsyncIterable<RemoteChange>;
-		readPart(token: string, at: PartAddress): Promise<RemotePart | null>;
-		/** Also finds an invitation the provider hides until it is answered. */
+		/** Null when the provider has no such part. */
+		readPart(
+			token: string,
+			at: PartAddress,
+		): Promise<RemotePart | UnreadablePart | null>;
+		/**
+		 * Looks in the person's own calendar. Also finds an invitation the provider
+		 * hides until it is answered.
+		 */
 		findInvitation(
 			token: string,
 			icalUid: string,
 			recurrenceId: string,
-		): Promise<RemotePart | null>;
+		): Promise<RemotePart | UnreadablePart | null>;
 		/** No answer is not a result: the call throws, and the job reads before it does anything else. */
 		write(token: string, write: RemoteWrite): Promise<RemoteWriteResult>;
 	};
@@ -71,7 +85,7 @@ export interface SignInRequest {
 
 /** What the person gave, which can be less than what was asked. */
 export interface SignInGrant {
-	/** The provider's own id of the account, for `Account.providerAccountId`. Empty for Microsoft. */
+	/** The provider's own id of the account, for `Account.providerAccountId`. Empty when it gives none. */
 	providerAccountId: string;
 	email: string;
 	/** Absent when the provider sent none. */
@@ -86,6 +100,8 @@ export interface AccessToken {
 	expiresAt: number;
 	/** Present when the provider replaced the refresh token. The caller stores it. */
 	refreshToken?: string;
+	/** What this token covers, written as in `Account.grantedScopes`. */
+	grantedScopes: string[];
 }
 
 export interface ServerAddress {
@@ -111,17 +127,24 @@ export interface RemoteCalendar {
 /**
  * An event at a provider has parts: one for a single event or a whole series,
  * and one for each date that differs from its series. The first has an empty
- * `recurrenceId`.
+ * `recurrenceId`. One date of somebody else's series, without that series, is a
+ * single event.
  */
 export interface PartAddress {
 	calendarId: string;
+	/** The provider's id of the event. For a date that is the id of its series. */
 	eventId: string;
+	/**
+	 * The date's original start as UTC, the way the calendar store keeps it. For an
+	 * all-day series that is midnight in the calendar's zone.
+	 */
 	recurrenceId: string;
 }
 
 export interface RemotePart {
 	at: PartAddress;
 	state: "Present" | "Cancelled";
+	/** Of a cancelled part, count on nothing but its ids and which date it was. */
 	icalData: string;
 	/** Guards a write: the provider refuses one that names an older version. */
 	version: string;
@@ -131,10 +154,20 @@ export interface RemotePart {
 	original: unknown;
 }
 
+/** The provider has this part, and it can't be turned into iCalendar. */
+export interface UnreadablePart {
+	/** Has an empty `recurrenceId` for a date as well. */
+	at: PartAddress;
+	state: "Unreadable";
+	/** For the log: what is wrong with its times or its rule. */
+	reason: string;
+}
+
 export type RemoteChange =
-	| { kind: "Part"; part: RemotePart }
+	| { kind: "Part"; part: RemotePart | UnreadablePart }
 	/** Comes last, and only here is there a new cursor. */
 	| { kind: "Done"; cursor: string }
+	/** Comes last too, maybe after some parts. The whole calendar has to be read. */
 	| { kind: "CursorExpired" };
 
 /** A field a person changed. Each guest counts as one of its own. */
