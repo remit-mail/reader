@@ -190,7 +190,7 @@ describe("a new event", () => {
 		assert.equal(event.visibility, "private");
 		assert.equal(event.guestsCanSeeOtherGuests, false);
 		assert.deepEqual(event.extendedProperties, {
-			private: { remitWriteId: "write-9" },
+			private: { remitWriteIdme: "write-9" },
 		});
 	});
 });
