@@ -23,7 +23,8 @@ export interface CalendarPart {
 export const isCalendar = (
 	attachment: Pick<Attachment, "contentType">,
 ): boolean =>
-	(attachment.contentType ?? "").toLowerCase().startsWith("text/calendar");
+	// A mail that breaks off in the headers of a part has `false` here.
+	(attachment.contentType || "").toLowerCase().startsWith("text/calendar");
 
 /**
  * Every `text/calendar` part of a parsed message, in declaration order.
