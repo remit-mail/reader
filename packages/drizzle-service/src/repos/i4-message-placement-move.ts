@@ -124,8 +124,8 @@ export class MessagePlacementMoveRepo {
 		this.listByAccountIds([accountId]);
 
 	/**
-	 * Only the markers whose mail still exists. An earlier release left the marker
-	 * of an erased mail behind, and such a move changes no folder's count.
+	 * Only the markers whose mail still exists. A marker can outlive its mail, and
+	 * then it changes no folder's count.
 	 */
 	listByAccountIds = async (
 		accountIds: readonly string[],
