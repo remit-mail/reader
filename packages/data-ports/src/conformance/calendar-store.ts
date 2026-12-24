@@ -432,6 +432,25 @@ export function calendarStoreConformance(
 				);
 			});
 
+			test("is counted for its own person and account only", async () => {
+				await store.commit([
+					put("ferry", "Ferry"),
+					put("lock", "Lock"),
+					putChange(changeOf("ferry")),
+					putChange(changeOf("lock")),
+				]);
+				const { calendarChange } = store.repos;
+
+				assert.deepEqual(
+					await calendarChange.countByAccount(calendar.accountConfigId),
+					new Map([[account.accountId, 2]]),
+				);
+				assert.deepEqual(
+					await calendarChange.countByAccount(harness.makeId()),
+					new Map(),
+				);
+			});
+
 			test("goes with its calendar, unless the calendar has to be without one", async () => {
 				const takeAway: CalendarWrite = {
 					kind: "DeleteCollection",

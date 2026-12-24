@@ -473,6 +473,42 @@ describe("an account with an app password", () => {
 		assert.equal(again.statusCode, 409);
 	});
 
+	it("doesn't go on it when another account already has the mailbox", async () => {
+		const { email } = await person();
+		await addAppPassword(email);
+		const other = await person();
+		const { connected } = await signIn({ email: other.email });
+		await client.account.update(connected, { email, username: email });
+
+		const again = await request("POST", "/accounts", appPasswordInput(email));
+
+		assert.equal(again.statusCode, 409);
+		assert.equal((await client.account.get(connected)).imapHost, "");
+	});
+
+	it("has only the outgoing server that the person entered", async () => {
+		const { email } = await person();
+		const { connected } = await signIn({ email });
+		await client.account.update(connected, {
+			smtpHost: "smtp.provider.example",
+			smtpStartTls: true,
+			smtpPasswordHash: "of-before",
+		});
+
+		await answered(
+			request("POST", "/accounts", {
+				...appPasswordInput(email),
+				smtpHost: undefined,
+			}),
+		);
+
+		const account = await onlyAccount();
+		assert.equal(account.smtpEnabled, false);
+		assert.equal(account.smtpHost, "");
+		assert.equal(account.smtpStartTls, false);
+		assert.equal(account.smtpPasswordHash, undefined);
+	});
+
 	it("keeps its mail when its person signs in again at the same moment", async () => {
 		const { email } = await person();
 		const { connected } = await signIn({ email });

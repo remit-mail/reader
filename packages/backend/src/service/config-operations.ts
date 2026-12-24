@@ -93,7 +93,7 @@ export const getConfigFor = async (
 		client.configImport.listByAccountConfig(accountConfigId),
 	);
 	const openChangesRead = startRead(
-		client.calendarStore.repos.calendarChange.list(accountConfigId),
+		client.calendarStore.repos.calendarChange.countByAccount(accountConfigId),
 	);
 	const providersRead = startRead(client.providers());
 	const deploymentRead = startRead(client.getClassificationDefault());
@@ -167,13 +167,10 @@ export const getConfigFor = async (
 					appointmentsByAccount.get(acc.accountId) ?? new Map(),
 					mailboxesByAccount.get(acc.accountId) ?? [],
 				),
-				toAccountSignIn(
-					acc,
-					listed,
-					openChanges.filter(({ accountId }) => accountId === acc.accountId)
-						.length,
-					{ settings: allSettings, baseUrl },
-				),
+				toAccountSignIn(acc, listed, openChanges.get(acc.accountId) ?? 0, {
+					settings: allSettings,
+					baseUrl,
+				}),
 			),
 		),
 	};

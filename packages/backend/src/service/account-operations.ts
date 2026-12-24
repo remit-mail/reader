@@ -119,7 +119,7 @@ const accountResponseFor = async (
 			accountConfigId,
 			accountId,
 		),
-		calendarStore.repos.calendarChange.list(accountConfigId, accountId),
+		calendarStore.repos.calendarChange.countByAccount(accountConfigId),
 		accountSetting.getMany(
 			[accountConfigId],
 			[outsideClassificationName(accountId)],
@@ -132,7 +132,7 @@ const accountResponseFor = async (
 		signature,
 		overrides,
 		folderAppointments,
-		toAccountSignIn(account, listed, openChanges.length, {
+		toAccountSignIn(account, listed, openChanges.get(accountId) ?? 0, {
 			settings,
 			baseUrl: serviceAddressOf(service),
 		}),
@@ -341,12 +341,10 @@ export const createAccountFor = async (
 		username.includes("@") ? username : input.email,
 		client.providers,
 	);
-	if (!calendarOnly) {
-		assertNoDuplicateMailbox(existingAccounts, {
-			imapHost: input.imapHost,
-			username,
-		});
-	}
+	assertNoDuplicateMailbox(
+		existingAccounts.filter((existing) => existing !== calendarOnly),
+		{ imapHost: input.imapHost, username },
+	);
 
 	// biome-ignore lint/style/noNonNullAssertion: guard above ensures password is set for password-auth accounts
 	const passwordPayload = await secrets.encrypt(input.password!);
@@ -373,11 +371,13 @@ export const createAccountFor = async (
 		// Honour an explicit flag from the client; otherwise enable sending when
 		// an SMTP host was supplied (the prior implicit behaviour).
 		smtpEnabled: input.smtpEnabled ?? Boolean(input.smtpHost),
-		smtpHost: input.smtpHost,
-		smtpPort: input.smtpPort,
-		smtpTls: input.smtpTls,
-		smtpStartTls: input.smtpStartTls,
-		smtpUsername: input.smtpUsername,
+		// Also when left out, so nothing of the provider's server stays on a row
+		// that had only a calendar.
+		smtpHost: input.smtpHost ?? "",
+		smtpPort: input.smtpPort ?? 587,
+		smtpTls: input.smtpTls ?? false,
+		smtpStartTls: input.smtpStartTls ?? false,
+		smtpUsername: input.smtpUsername ?? "",
 		smtpPasswordHash,
 		isActive: true,
 		connectionState: ConnectionState.NotAuthenticated,
@@ -393,7 +393,7 @@ export const createAccountFor = async (
 						...syncedServices,
 					]),
 				},
-				["lastError"],
+				smtpPasswordHash ? ["lastError"] : ["lastError", "smtpPasswordHash"],
 			)
 		: await account.create({ accountConfigId, ...mailLogin, syncedServices });
 	if (newAccount === null) {
@@ -758,11 +758,11 @@ export const removableSignInOf = async (
 		refusal.publicApiError = { code: "mail_needs_sign_in" };
 		throw refusal;
 	}
-	const changes = await client.calendarStore.repos.calendarChange.list(
-		accountConfigId,
-		accountId,
-	);
-	return { email, openChanges: changes.length };
+	const changes =
+		await client.calendarStore.repos.calendarChange.countByAccount(
+			accountConfigId,
+		);
+	return { email, openChanges: changes.get(accountId) ?? 0 };
 };
 
 export const disconnectSignInFor = async (
