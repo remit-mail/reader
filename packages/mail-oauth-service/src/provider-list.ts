@@ -1,4 +1,5 @@
 import type { AccountProvider, AccountServiceName } from "./provider.js";
+import { RefreshTokenError } from "./types.js";
 
 /** The client an operator registered at a provider. */
 export interface SignInClient {
@@ -19,6 +20,17 @@ export interface ListedProvider {
 	 */
 	client?: SignInClient;
 }
+
+/** For a call to the provider that can't do without the client. */
+export const requireClient = (
+	client: SignInClient | undefined,
+): SignInClient => {
+	if (client) return client;
+	throw new RefreshTokenError({
+		kind: "config",
+		code: "client_not_configured",
+	});
+};
 
 /**
  * Every provider a host knows. The host fills it in one file, and the core asks
