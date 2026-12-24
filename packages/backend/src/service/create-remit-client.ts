@@ -202,6 +202,7 @@ export interface ClassificationDefaultStore {
 
 export interface SyncQueueServices {
 	flagQueue: FlagQueueService;
+	flagPushQueue: FlagPushService;
 	mailboxQueue: MailboxQueueService;
 	messageMove: MessageMoveService;
 	// Report-spam / not-spam (block-and-move, unified from the old separate
@@ -456,6 +457,7 @@ export const composeSyncServices = (
 			flagPushService,
 			logger,
 		}),
+		flagPushQueue: flagPushService,
 		mailboxQueue: new MailboxQueueService({
 			mailboxService: core.mailbox,
 			enqueue: fifoMailboxManagement(queues.sync),

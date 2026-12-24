@@ -99,6 +99,28 @@ describe("updateFlags keeps the star and its colour in step", () => {
 		});
 	}
 
+	it("wakes the worker only once the app shows the change, so an undo comes after it", async () => {
+		const shown: unknown[] = [];
+		capture.answer(async () => {
+			const { isRead, hasStars } = await listing();
+			shown.push({ isRead, hasStars });
+			return {};
+		});
+		const { accountConfigId, accountId } = account;
+
+		await update({ isRead: true });
+		await update({ isStarred: true });
+		await flags().markAsUnread(accountConfigId, messageId, accountId);
+		await flags().markAsRead(accountConfigId, messageId, accountId);
+
+		assert.deepEqual(shown, [
+			{ isRead: true, hasStars: false },
+			{ isRead: true, hasStars: true },
+			{ isRead: false, hasStars: true },
+			{ isRead: true, hasStars: true },
+		]);
+	});
+
 	it("marks read once and treats a repeat as no change", async () => {
 		await update({ isRead: true });
 		const first = await store.flagPush.find(messageId, MessageSystemFlag.Seen);
@@ -160,7 +182,6 @@ describe("a flag push that exhausted its retries", () => {
 		return resolveExhaustedFlagPushFailure(
 			{
 				messageService: store.message,
-				markerService: store.flagPush,
 				log: silentLog,
 			},
 			{
@@ -215,7 +236,7 @@ describe("a flag push that exhausted its retries", () => {
 		assert.equal(moved.uid, 7);
 	});
 
-	it("keeps the push and the rows of a message still there, dropped FETCH row or not", async () => {
+	it("keeps the rows of a message still there, dropped FETCH row or not", async () => {
 		const imap = new FakeImapServer();
 		imap.addFolder("INBOX");
 		imap.deliver("INBOX", eml({}));
@@ -225,7 +246,6 @@ describe("a flag push that exhausted its retries", () => {
 		const { outcome } = await resolve(() => connection);
 
 		assert.equal(outcome, "broken");
-		assert.ok(await store.flagPush.find(messageId, MessageSystemFlag.Seen));
 		assert.ok(await store.message.get(messageId));
 	});
 });
