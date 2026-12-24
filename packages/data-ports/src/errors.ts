@@ -361,6 +361,18 @@ export class ForwardOriginalMissingError extends BadRequestError {
 }
 
 /**
+ * A write of a sign-in met another account than its caller had read, and wrote
+ * nothing. The caller reads again and decides again.
+ */
+export class AccountOvertakenError extends ConflictError {
+	override name = "AccountOvertakenError";
+
+	constructor() {
+		super("The account changed since it was read.");
+	}
+}
+
+/**
  * A calendar commit met something else than its caller had read, and wrote
  * nothing. The caller reads again and decides again.
  */

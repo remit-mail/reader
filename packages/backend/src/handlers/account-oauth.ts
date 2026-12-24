@@ -1,36 +1,44 @@
 import { randomBytes } from "node:crypto";
 import type {
-	AccountService as AccountServiceName,
+	AccountResponse,
 	OAuthStartRequest,
 } from "@remit/api-openapi-types";
 import type { AccountItem } from "@remit/data-ports";
-import { ensureAccountConfig } from "@remit/data-ports/account-config";
-import {
-	signInFieldsFor,
-	signInProviderOf,
-} from "@remit/data-ports/account-sign-in";
+import { linkedProviderOf } from "@remit/data-ports/account-sign-in";
 import { BadRequestError, NotFoundError } from "@remit/data-ports/errors";
-import { AccountService, ConnectionState } from "@remit/domain-enums";
+import { AccountService } from "@remit/domain-enums";
 import { logger } from "@remit/logger";
 import {
 	type AccountProvider,
+	type ListedProvider,
+	offeredServices,
 	orderServices,
 	providerByKey,
-	redeemServices,
 	type SignInClient,
+	type SignInOutcome,
+	signInReturnUrl,
 } from "@remit/mail-oauth-service";
-import { serializeEncryptedPayload } from "@remit/secrets-service";
 import type { APIGatewayProxyResult } from "aws-lambda";
 import type { Context } from "openapi-backend";
 import {
 	ACCOUNT_SETTINGS_ROUTE,
 	type OAuthState,
-	oauthRefusalUrl,
 	signState,
 	verifyState,
 } from "../oauth-state.js";
 import { type RawApiResponse, rawApiResponse } from "../response.js";
+import {
+	disconnectSignInFor,
+	triggerAccountSyncSafe,
+} from "../service/account-operations.js";
 import type { QueueName } from "../service/queues.js";
+import {
+	addressOf,
+	connectAccount,
+	hasAddress,
+	servicesOfSignIn,
+	takesSignInOf,
+} from "../service/sign-in.js";
 import {
 	canFinish,
 	finishedCookie,
@@ -39,6 +47,7 @@ import {
 	startedCookie,
 } from "../sign-in-browser.js";
 import type {
+	AccountSignInOperationIds,
 	HandlerContext,
 	MicrosoftOAuthOperationIds,
 	OAuthOperationIds,
@@ -47,7 +56,6 @@ import type {
 	PublicOperationHandler,
 	PublicOperationIds,
 } from "../types.js";
-import { triggerAccountSyncSafe } from "./account.js";
 
 /**
  * The provider a request is about, from `/accounts/oauth/{provider}/…`.
@@ -55,19 +63,6 @@ import { triggerAccountSyncSafe } from "./account.js";
  */
 const providerKeyOf = (context: Context): string =>
 	context.request.path.split("/accounts/oauth/")[1].split("/")[0];
-
-/** The account that already signs in with this provider for this mailbox. */
-const findSignedInAccount = (
-	accounts: readonly AccountItem[],
-	provider: AccountProvider,
-	email: string,
-): AccountItem | undefined =>
-	accounts.find(
-		(account) =>
-			!account.deletedAt &&
-			signInProviderOf(account) === provider.key &&
-			provider.signIn.sameMailbox(account.username, email),
-	);
 
 // ─── Web origin helper ───────────────────────────────────────────────────────
 
@@ -77,50 +72,48 @@ export function getWebOrigin(origins: readonly string[]): string {
 	return httpsOrigin ?? origins[0] ?? "https://localhost:3000";
 }
 
-const scopeRefusalUrl = (
-	webOrigin: string,
-	email: string,
-	missingServices: readonly AccountServiceName[],
-): string => {
-	const url = new URL(`${webOrigin}${ACCOUNT_SETTINGS_ROUTE}`);
-	url.searchParams.set("oauthError", "scope_not_granted");
-	url.searchParams.set("oauthEmail", email);
-	url.searchParams.set("missingServices", missingServices.join(","));
-	return url.toString();
-};
-
 // ─── Handlers ────────────────────────────────────────────────────────────────
 
 export const oauthCallback: PublicOperationHandler<"sync"> = async (
 	context: Context,
 	ctx: PublicHandlerContext<"sync">,
 ): Promise<APIGatewayProxyResult> => {
-	const webOrigin = getWebOrigin(ctx.config.corsAllowedOrigins);
+	const providerKey = providerKeyOf(context);
 	const qs = context.request.query as Record<string, string | undefined>;
 
 	// Marked raw so the response formatter forwards the Location header
 	// instead of serializing this object as a JSON body. The browser comes back
 	// from the provider here, so a dropped Location is a blank page.
-	const redirect = (url: string): APIGatewayProxyResult =>
+	const comeBack = (
+		outcome: SignInOutcome,
+		cookie?: string,
+	): APIGatewayProxyResult =>
 		rawApiResponse({
 			statusCode: 302,
-			headers: { Location: url },
+			headers: {
+				Location: signInReturnUrl(
+					`${getWebOrigin(ctx.config.corsAllowedOrigins)}${ACCOUNT_SETTINGS_ROUTE}`,
+					providerKey,
+					outcome,
+				),
+				...(cookie && { "Set-Cookie": cookie }),
+			},
 			body: "",
 		});
+	const refuse = (code: string) => comeBack({ kind: "Refused", code });
 
 	// If the provider returned an error, pass it through to the frontend
 	if (qs.error) {
-		return redirect(oauthRefusalUrl(webOrigin, qs.error));
+		return refuse(qs.error);
 	}
 
 	const code = qs.code;
 	const state = qs.state;
 
 	if (!code || !state) {
-		return redirect(oauthRefusalUrl(webOrigin, "missing_params"));
+		return refuse("missing_params");
 	}
 
-	const providerKey = providerKeyOf(context);
 	const loaded = await providerByKey(ctx.config.providers, providerKey)
 		.then(({ provider, client }) => {
 			if (client) return { provider, client };
@@ -142,8 +135,7 @@ export const oauthCallback: PublicOperationHandler<"sync"> = async (
 			);
 			return null;
 		});
-	if (loaded === null)
-		return redirect(oauthRefusalUrl(webOrigin, "config_error"));
+	if (loaded === null) return refuse("config_error");
 	const { provider, client } = loaded;
 
 	// Verify the HMAC-signed state
@@ -165,27 +157,23 @@ export const oauthCallback: PublicOperationHandler<"sync"> = async (
 			return null;
 		},
 	);
-	if (statePayload === null)
-		return redirect(oauthRefusalUrl(webOrigin, "invalid_state"));
+	if (statePayload === null) return refuse("invalid_state");
 
-	if (!canFinish(client, statePayload, context.request.cookies)) {
+	if (
+		statePayload.provider !== providerKey ||
+		!canFinish(client, statePayload, context.request.cookies)
+	) {
 		logger.warn(
 			{ provider: providerKey, expiresAt: statePayload.expiresAt },
 			"OAuth callback: the sign-in has to start again in this browser",
 		);
-		return startAgainPage(webOrigin);
+		return startAgainPage(getWebOrigin(ctx.config.corsAllowedOrigins));
 	}
-	const finish = (url: string): APIGatewayProxyResult =>
-		rawApiResponse({
-			statusCode: 302,
-			headers: {
-				Location: url,
-				"Set-Cookie": finishedCookie(client, statePayload.nonce),
-			},
-			body: "",
-		});
+	const finish = (outcome: SignInOutcome) =>
+		comeBack(outcome, finishedCookie(client, statePayload.nonce));
+	const finishRefused = (code: string) => finish({ kind: "Refused", code });
 
-	const { accountConfigId, services: asked, picked } = statePayload;
+	const { accountConfigId, services: asked } = statePayload;
 
 	const signedIn = await provider.signIn
 		.redeem(code, asked)
@@ -196,19 +184,18 @@ export const oauthCallback: PublicOperationHandler<"sync"> = async (
 			);
 			return null;
 		});
-	if (signedIn === null)
-		return finish(oauthRefusalUrl(webOrigin, "exchange_failed"));
+	if (signedIn === null) return finishRefused("exchange_failed");
 
 	if (!signedIn.refreshToken) {
 		logger.error(
 			{ provider: providerKey, accountConfigId },
 			"OAuth token exchange returned no refresh_token",
 		);
-		return finish(oauthRefusalUrl(webOrigin, "exchange_failed"));
+		return finishRefused("exchange_failed");
 	}
 
-	const { email } = signedIn;
-	if (!email) {
+	// Also empty when the provider hasn't verified it.
+	if (!signedIn.email) {
 		logger.error(
 			{
 				alert: "oauth_callback_failed",
@@ -218,137 +205,22 @@ export const oauthCallback: PublicOperationHandler<"sync"> = async (
 			},
 			"OAuth: could not extract email from token claims",
 		);
-		return finish(oauthRefusalUrl(webOrigin, "missing_email"));
+		return finishRefused("missing_email");
 	}
 
-	const { account, accountConfig, secrets } = ctx.client;
-
-	// Signing in again keeps the account and replaces its token, where adding the
-	// same mailbox with a password is refused (#635).
-	const existing = findSignedInAccount(
-		await account.listAllByAccountConfig(accountConfigId),
+	const outcome = await connectAccount(
+		ctx.client,
 		provider,
-		email,
-	);
-	const services = orderServices([
-		...picked,
-		...(existing?.syncedServices ?? []),
-	]);
-
-	// The start puts what the account has on in the state when it knows the
-	// address. Without one, or with another one picked at the provider, the
-	// account turns up only here.
-	const grant = await redeemServices(
-		provider.signIn.refresh,
+		statePayload,
 		signedIn,
-		services.filter((service) => !asked.includes(service)),
-	).catch((err: unknown) => {
-		logger.error(
-			{ provider: providerKey, accountConfigId, error: err },
-			"OAuth: redeeming what the account already syncs failed",
-		);
-		return null;
-	});
-	if (!grant?.refreshToken)
-		return finish(oauthRefusalUrl(webOrigin, "exchange_failed"));
-
-	const { grantedScopes } = grant;
-	const grantedServices = provider.signIn.servicesGranted(grantedScopes);
-	const missingServices = services.filter(
-		(service) => !grantedServices.includes(service),
 	);
-	if (missingServices.length > 0) {
-		logger.warn(
-			{
-				alert: "oauth_callback_failed",
-				reason: "scope_not_granted",
-				provider: providerKey,
-				accountConfigId,
-				missingServices,
-				grantedScopes,
-			},
-			"OAuth callback: granted scopes lack a requested service",
-		);
-		return finish(scopeRefusalUrl(webOrigin, email, missingServices));
+	if (outcome.kind !== "Connected") return finish(outcome);
+
+	const { account } = outcome;
+	if (servicesOfSignIn(account).includes(AccountService.Mail)) {
+		await triggerAccountSyncSafe(ctx.client, account.accountId);
 	}
-
-	// Ensure the account config row exists for this user
-	await ensureAccountConfig(accountConfig, accountConfigId);
-
-	// Encrypt the refresh token
-	const tokenPayload = await secrets.encrypt(grant.refreshToken);
-	const oauthRefreshTokenHash = JSON.stringify(
-		serializeEncryptedPayload(tokenPayload),
-	);
-	const oauthTokenUpdatedAt = Date.now();
-
-	if (!provider.mail) throw new Error(`${provider.name} has no mail servers`);
-	const { imap, smtp } = provider.mail;
-	const mailServers = {
-		imapHost: imap.host,
-		imapPort: imap.port,
-		imapTls: imap.tls,
-		imapStartTls: imap.startTls,
-		smtpHost: smtp.host,
-		smtpPort: smtp.port,
-		smtpTls: smtp.tls,
-		smtpStartTls: smtp.startTls,
-	};
-
-	let accountId: string;
-
-	if (existing) {
-		// Reconnect: store the token and the provider's mail servers, and clear any
-		// reauth_required state
-		const updated = await account.update(
-			existing.accountId,
-			{
-				oauthRefreshTokenHash,
-				oauthTokenUpdatedAt,
-				syncedServices: services,
-				grantedScopes,
-				...mailServers,
-				connectionState: ConnectionState.NotAuthenticated,
-			},
-			["lastError"] as never,
-		);
-		accountId = updated.accountId;
-		// biome-ignore lint/plugin/no-logger-info: OAuth reconnect is an audit-grade signal
-		logger.info(
-			{ provider: providerKey, accountConfigId, accountId },
-			"OAuth reconnect: refresh token updated",
-		);
-	} else {
-		const newAccount = await account.create({
-			accountConfigId,
-			email,
-			username: email,
-			...signInFieldsFor(provider.key),
-			providerAccountId: grant.providerAccountId,
-			syncedServices: services,
-			grantedScopes,
-			oauthRefreshTokenHash,
-			oauthTokenUpdatedAt,
-			...mailServers,
-			smtpEnabled: true,
-			isActive: true,
-			connectionState: ConnectionState.NotAuthenticated,
-		});
-		accountId = newAccount.accountId;
-		// biome-ignore lint/plugin/no-logger-info: OAuth account creation is an audit-grade signal
-		logger.info(
-			{ provider: providerKey, accountConfigId, accountId },
-			"OAuth: new account created",
-		);
-	}
-
-	if (services.includes(AccountService.Mail)) {
-		await triggerAccountSyncSafe(ctx.client, accountId);
-	}
-
-	return finish(
-		`${webOrigin}${ACCOUNT_SETTINGS_ROUTE}?connected=${encodeURIComponent(accountId)}`,
-	);
+	return finish({ kind: "Connected", accountId: account.accountId });
 };
 
 export interface SignInNotConfigured {
@@ -371,19 +243,51 @@ const signInNotConfigured = ({
 	},
 });
 
+/** The account a start is about, by its id or by its address. */
+const startedAccount = (
+	accounts: readonly AccountItem[],
+	provider: AccountProvider,
+	{ accountId, email }: OAuthStartRequest,
+): AccountItem | undefined => {
+	if (!accountId) {
+		const usable = accounts.filter(
+			(account) =>
+				email !== undefined &&
+				takesSignInOf(account, provider) &&
+				hasAddress(account, provider, email),
+		);
+		return usable.find(linkedProviderOf) ?? usable[0];
+	}
+	const account = accounts.find(
+		(candidate) => candidate.accountId === accountId && !candidate.deletedAt,
+	);
+	if (!account) throw new NotFoundError(`Account not found: ${accountId}`);
+	if (!takesSignInOf(account, provider)) {
+		const refusal = new BadRequestError(
+			`${account.email} already signs in with another provider.`,
+		);
+		refusal.publicApiError = { code: "other_provider" };
+		throw refusal;
+	}
+	return account;
+};
+
 const startSignIn = async (
 	context: Context,
 	ctx: HandlerContext,
-	provider: AccountProvider,
-	client: SignInClient,
+	listed: ListedProvider & { client: SignInClient },
 ): Promise<RawApiResponse> => {
+	const { provider, client } = listed;
 	const accountConfigId = ctx.identity.accountConfigId;
 
-	const { email, services: picked = [AccountService.Mail] } = context.request
-		.requestBody as OAuthStartRequest;
-	const notOffered = picked.filter(
-		(service) => !client.services.includes(service),
-	);
+	const request = context.request.requestBody as OAuthStartRequest;
+	const {
+		email,
+		accountId,
+		services: picked = [AccountService.Mail],
+	} = request;
+	const offered = offeredServices(listed);
+	const notOffered = picked.filter((service) => !offered.includes(service));
 	if (notOffered.length > 0) {
 		const refusal = new BadRequestError(
 			`This instance does not offer ${notOffered.join(", ")} through ${provider.name}.`,
@@ -394,16 +298,14 @@ const startSignIn = async (
 
 	// A new sign-in turns nothing off, so it also asks for what the account
 	// already syncs.
-	const existing =
-		email &&
-		findSignedInAccount(
-			await ctx.client.account.listAllByAccountConfig(accountConfigId),
-			provider,
-			email,
-		);
+	const existing = startedAccount(
+		await ctx.client.account.listAllByAccountConfig(accountConfigId),
+		provider,
+		request,
+	);
 	const services = orderServices([
 		...picked,
-		...(existing ? existing.syncedServices : []),
+		...(existing ? servicesOfSignIn(existing) : []),
 	]);
 
 	const nonce = randomBytes(16).toString("hex");
@@ -411,8 +313,10 @@ const startSignIn = async (
 		accountConfigId,
 		nonce,
 		expiresAt: Date.now() + SIGN_IN_SECONDS * 1000,
+		provider: provider.key,
 		services,
 		picked,
+		...(accountId && { accountId }),
 	};
 
 	const state = await signState(statePayload, client.clientSecret);
@@ -420,7 +324,7 @@ const startSignIn = async (
 	const authorizationUrl = provider.signIn.authorizationUrl({
 		state,
 		services,
-		email,
+		email: email ?? (existing && addressOf(existing)),
 	});
 
 	// biome-ignore lint/plugin/no-logger-info: OAuth initiation is an audit-grade signal
@@ -449,7 +353,7 @@ export const MicrosoftOAuthOperations = {
 			providerKeyOf(context),
 		);
 		if (!client) return signInNotConfigured(provider);
-		return startSignIn(context, ctx, provider, client);
+		return startSignIn(context, ctx, { provider, client });
 	},
 } satisfies Record<
 	Exclude<MicrosoftOAuthOperationIds, PublicOperationIds>,
@@ -468,9 +372,33 @@ export const OAuthOperations = {
 		if (!listed?.client) {
 			throw new NotFoundError(`Nobody can sign in with "${key}" here`);
 		}
-		return startSignIn(context, ctx, listed.provider, listed.client);
+		return startSignIn(context, ctx, {
+			provider: listed.provider,
+			client: listed.client,
+		});
 	},
 } satisfies Record<
 	Exclude<OAuthOperationIds, PublicOperationIds>,
 	OperationHandler<OAuthOperationIds, QueueName>
+>;
+
+export const AccountSignInOperations = {
+	AccountSignInOperations_disconnectSignIn: async (
+		context: Context,
+		ctx: HandlerContext,
+	): Promise<AccountResponse> => {
+		const { accountId } = context.request.params as { accountId: string };
+		const { confirmation } = context.request.query as {
+			confirmation?: number;
+		};
+		return disconnectSignInFor(
+			ctx.client,
+			ctx.identity.accountConfigId,
+			accountId,
+			confirmation,
+		);
+	},
+} satisfies Record<
+	AccountSignInOperationIds,
+	OperationHandler<AccountSignInOperationIds, QueueName>
 >;

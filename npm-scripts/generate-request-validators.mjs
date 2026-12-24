@@ -33,6 +33,23 @@ const definition = JSON.parse(
 	allowNull,
 );
 
+/**
+ * `x-remit-other-query` marks an operation that a caller outside remit sends
+ * query parameters of its own to. A free-form parameter is how openapi-backend
+ * lets those through. The contract itself can't hold one, because the generated
+ * Rust client has no type for it.
+ */
+for (const operation of Object.values(definition.paths).flatMap(
+	Object.values,
+)) {
+	if (!operation["x-remit-other-query"]) continue;
+	operation.parameters.push({
+		name: "other",
+		in: "query",
+		schema: { type: "object", additionalProperties: true },
+	});
+}
+
 const FORMAT_FUNCTIONS = {
 	int32: "(value) => value >= -(2 ** 31) && value < 2 ** 31",
 	int64: "(value) => value >= -(2 ** 63) && value < 2 ** 63",

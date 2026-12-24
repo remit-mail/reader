@@ -12,6 +12,7 @@ import {
 import type {
 	AccountResponse,
 	AccountService as AccountServiceName,
+	ConfigDescriptionResponse,
 	TestConnectionResponse,
 } from "@remit/api-openapi-types";
 import type { AccountItem } from "@remit/data-ports";
@@ -195,6 +196,7 @@ beforeEach(async () => {
 		accountSetting: repos.accountSetting,
 		mailbox: repos.mailbox,
 		configImport: repos.configImport,
+		calendarStore: repos.calendarStore,
 		secrets,
 		getClassificationDefault: async () => ({ state: "None" }),
 		providers: async () => [microsoftProvider({}), ASKS],
@@ -1033,6 +1035,18 @@ describe("PATCH /accounts/{accountId} with the answer about the classification s
 			});
 			assert.equal(response.statusCode, 200, response.body);
 			assert.deepEqual(await stored(accountId), { answer, baseUrl: SERVICE });
+			assert.equal(
+				bodyOf<AccountResponse>(response).signIn?.outsideClassification,
+				answer,
+			);
+			const config = bodyOf<ConfigDescriptionResponse>(
+				await respond(() => getConfig(context(), caller())),
+			);
+			assert.equal(
+				config.accounts.find((account) => account.accountId === accountId)
+					?.signIn?.outsideClassification,
+				answer,
+			);
 		}
 	});
 

@@ -2,7 +2,7 @@ import type {
 	CalendarChangeItem,
 	ICalendarChangeRepository,
 } from "@remit/data-ports";
-import { and, asc, eq } from "drizzle-orm";
+import { and, asc, count, eq } from "drizzle-orm";
 import type { RepositoryDb } from "../db.js";
 import { calendarChangeTable } from "../schema.js";
 
@@ -55,5 +55,14 @@ export class CalendarChangeRepo implements ICalendarChangeRepository {
 				asc(calendarChangeTable.calendarObjectId),
 			);
 		return rows.map(rowToChange);
+	}
+
+	async countByAccount(accountConfigId: string): Promise<Map<string, number>> {
+		const rows = await this.db
+			.select({ accountId: calendarChangeTable.accountId, changes: count() })
+			.from(calendarChangeTable)
+			.where(eq(calendarChangeTable.accountConfigId, accountConfigId))
+			.groupBy(calendarChangeTable.accountId);
+		return new Map(rows.map(({ accountId, changes }) => [accountId, changes]));
 	}
 }

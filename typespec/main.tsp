@@ -80,10 +80,11 @@ namespace RemitApi {
     @commandName("export status")
     @get
     @route("/export/{exportId}")
-    op getExport(@doc("The exportId that asking for the export returned.") @path exportId: string):
-      | AccountExportRequestResponse
-      | NotFoundError
-      | UnauthorizedError;
+    op getExport(
+      @doc("The exportId that asking for the export returned.")
+      @path
+      exportId: string,
+    ): AccountExportRequestResponse | NotFoundError | UnauthorizedError;
 
     @doc("List every message sync could not read, and every warning about sync, over all mail accounts. Backs the quarantine section in settings (issue #72). Unpaginated: the list is small by design, and an entry is a defect waiting to be reported rather than a page of mail.")
     @extension("x-amazon-apigateway-integration", APIGatewayIntegration)
@@ -323,23 +324,30 @@ namespace RemitApi {
     @toolEffect(ToolEffect.Destroy)
     @post
     @route("/{userId}/sign-out")
-    op signOutPerson(
-      @path userId: string,
-    ): Person | UnauthorizedError | PeopleForbiddenError | NotFoundError;
+    op signOutPerson(@path userId: string):
+      | Person
+      | UnauthorizedError
+      | PeopleForbiddenError
+      | NotFoundError;
 
     @doc("Disable or enable the person. Disabling also revokes their sessions, MCP grants and calendar feeds, and enabling doesn't bring those back. Refused with 409 `cannot_disable_self` when the caller disables themselves.")
     @extension("x-amazon-apigateway-integration", APIGatewayIntegration)
     @extension("x-remit-scope", "operator")
-    @toolPreset("disable_person", #{ status: "Disabled" }, "Disable a person. This also signs them out everywhere, disconnects their apps and deletes their calendar feeds, and enable_person doesn't bring those back.", ToolEffect.Destroy)
-    @toolPreset("enable_person", #{ status: "Active" }, "Let a disabled person sign in again.")
+    @toolPreset(
+      "disable_person",
+      #{ status: "Disabled" },
+      "Disable a person. This also signs them out everywhere, disconnects their apps and deletes their calendar feeds, and enable_person doesn't bring those back.",
+      ToolEffect.Destroy
+    )
+    @toolPreset(
+      "enable_person",
+      #{ status: "Active" },
+      "Let a disabled person sign in again."
+    )
     @toolEffect(ToolEffect.Change)
     @patch(#{ implicitOptionality: false })
     @route("/{userId}")
-    op updatePerson(
-      @path userId: string,
-
-      @body body: UpdatePersonInput,
-    ):
+    op updatePerson(@path userId: string, @body body: UpdatePersonInput):
       | Person
       | UnauthorizedError
       | PeopleForbiddenError
@@ -352,9 +360,7 @@ namespace RemitApi {
     @notTool("A reset link proves who somebody is, so it stays on the screen.")
     @post
     @route("/{userId}/password-reset")
-    op createPasswordReset(
-      @path userId: string,
-    ):
+    op createPasswordReset(@path userId: string):
       | PasswordResetResponse
       | UnauthorizedError
       | PeopleForbiddenError
@@ -1439,7 +1445,7 @@ namespace RemitApi {
 
   @route("/accounts")
   namespace AccountOperations {
-    @doc("Add a mail account.")
+    @doc("Add a mail account. When the person signed in with a provider for this address and it has only their calendar, the mail goes on that account.")
     @extension("x-amazon-apigateway-integration", APIGatewayIntegration)
     @extension("x-remit-scope", "account")
     @toolOpenWorld(true)
@@ -1507,6 +1513,8 @@ namespace RemitApi {
     @doc("Microsoft OAuth2 callback endpoint — receives the authorization code from Microsoft and exchanges it for tokens. This endpoint is intentionally unauthenticated: the browser is redirected here by Microsoft after the user grants consent, before any Cognito session is available. The browser that started the sign-in finishes it, within ten minutes. Any other one gets a page that asks to start again.")
     @extension("x-amazon-apigateway-integration", APIGatewayIntegration)
     @extension("x-remit-scope", "account")
+    // A provider adds query parameters of its own, such as `iss`.
+    @extension("x-remit-other-query", true)
     @notTool("Microsoft sends the browser here after signing in. Nobody calls it.")
     @useAuth(NoAuth)
     @get
@@ -1569,6 +1577,8 @@ namespace RemitApi {
     @doc("Where the provider sends the browser back. It goes on to the account settings with `connected` or `oauthError` in the query. Unauthenticated on purpose: the browser arrives without a session token. The browser that started the sign-in finishes it, within ten minutes. Any other one gets a page that asks to start again.")
     @extension("x-amazon-apigateway-integration", APIGatewayIntegration)
     @extension("x-remit-scope", "account")
+    // A provider adds query parameters of its own, such as `iss`.
+    @extension("x-remit-other-query", true)
     @notTool("The provider sends the browser here after signing in. Nobody calls it.")
     @useAuth(NoAuth)
     @get
@@ -1594,15 +1604,24 @@ namespace RemitApi {
 
   @route("/accounts/{accountId}/sign-in")
   namespace AccountSignInOperations {
-    @doc("Take the sign-in off an account whose mail uses an app password. Its connected calendars go from here, and nothing changes at the provider. Answers 400 `mail_needs_sign_in` when the mail itself uses the sign-in: then removing the account is the way.")
+    @doc("Take the sign-in off an account whose mail uses an app password. Its connected calendars go from here, with the changes that have not reached the provider, and nothing changes at the provider. Answers 400 `mail_needs_sign_in` when the mail itself uses the sign-in: then removing the account is the way.")
     @extension("x-amazon-apigateway-integration", APIGatewayIntegration)
     @extension("x-remit-scope", "account")
     @commandName("accounts remove-sign-in")
     @toolEffect(ToolEffect.Destroy)
     @delete
-    op disconnectSignIn(@path accountId: UUID):
+    op disconnectSignIn(
+      @path accountId: UUID,
+
+      @doc("The number of changes that may not have reached the provider, `openChanges` in the account's `signIn`, as the user saw it in the question. They are erased for good. With another number nothing is removed and the answer is 400. A program with a token has to send it, or the answer is 400. `remit` fills it in when it asks a person, and a script gives it itself.")
+      @extension("x-remit-token-required", true)
+      @minValue(0)
+      @query(#{ explode: true })
+      confirmation?: int32,
+    ):
       | AccountResponse
       | ValidationError
+      | ConflictError
       | NotFoundError
       | UnauthorizedError;
   }
