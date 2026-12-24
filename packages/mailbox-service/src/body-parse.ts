@@ -1,8 +1,16 @@
+import { buffer } from "node:stream/consumers";
 import type { QuarantineItem } from "@remit/data-ports";
 import { QuarantineFailureCode } from "@remit/domain-enums";
 import type { MailParserOptions, ParsedMail } from "mailparser";
+import { isCalendar } from "./calendar-parts.js";
 import { htmlToIndexedText } from "./html-text.js";
-import { MailSource, type TextPart } from "./mail-source.js";
+import {
+	MailSource,
+	type OpenMail,
+	openBuffer,
+	type TakeFile,
+	type TextPart,
+} from "./mail-source.js";
 
 type FailureCode = QuarantineItem["failureCode"];
 
@@ -16,9 +24,10 @@ type FailureCode = QuarantineItem["failureCode"];
  * Recording the second as the first advances the cursor past mail that is
  * perfectly fine and never fetches it again.
  *
- * Only {@link parseMessageBody} constructs one, and its catch covers reading the
- * mail and nothing else — so an instance of this type is proof that the message,
- * not the infrastructure, is what failed. Everything else propagates.
+ * Only this module constructs one, and only for what the parser refused — so an
+ * instance of this type is proof that the message, not the infrastructure, is what
+ * failed. Everything else propagates, also what goes wrong while the mail is fetched
+ * piece by piece or while a file of it is stored.
  */
 export class BodyParseError extends Error {
 	readonly failureCode: FailureCode;
@@ -60,34 +69,82 @@ const convertHtml = (part: TextPart, isAlternative = false): void => {
 	for (const child of part.children) convertHtml(child, areAlternative);
 };
 
+const parseError = (error: unknown): BodyParseError =>
+	error instanceof BodyParseError ? error : new BodyParseError(error);
+
 /**
- * Parse a mail into something in proportion to it. The plain text is as the sender
- * wrote it, with the text of every HTML part that is no alternative to it in its
- * place; mailparser converts no HTML itself. It writes no more pictures into the
+ * The HTML with every picture it shows written into it, and the content ids of the
+ * pictures that came by before a link to them.
+ */
+const withPictures = (
+	parser: NonNullable<MailSource["parser"]>,
+	pictures: ReadonlyMap<unknown, Buffer>,
+): Promise<{ html: string | false; missed: Set<string> }> =>
+	new Promise((resolve, reject) => {
+		const missed = new Set<string>();
+		parser.updateImageLinks(
+			(file, done) => {
+				const picture = pictures.get(file);
+				if (!picture && file.cid) missed.add(file.cid);
+				done(
+					null,
+					picture &&
+						`data:${file.contentType};base64,${picture.toString("base64")}`,
+				);
+			},
+			(error, html) => (error ? reject(error) : resolve({ html, missed })),
+		);
+	});
+
+/**
+ * Parse a mail into something in proportion to its text. The plain text is as the
+ * sender wrote it, with the text of every HTML part that is no alternative to it in
+ * its place; mailparser converts no HTML itself. It writes no more pictures into the
  * HTML than the mail holds: any other stays a `cid:` link, which a client resolves
  * by the content id of the part.
+ *
+ * The mail is read piece by piece. A file goes to `take` as it comes by, and its
+ * content is empty in the result unless `take` returns it. A mail whose pictures come
+ * before the HTML that shows them is read again for that HTML.
  */
 export const parseMail = async (
-	source: Buffer,
+	open: OpenMail,
 	options: MailParserOptions = {},
+	take?: TakeFile,
+	linked?: Set<string>,
 ): Promise<ParsedMail> => {
 	const { simpleParser } = await import("mailparser");
-	const stream = new MailSource(source);
-	const parsed = await simpleParser(stream, {
-		...options,
-		skipHtmlToText: true,
-		maxInlinedImagesSize: source.length,
-	});
-	const { parser } = stream;
-	if (!parser?.hasText || !parser.hasHtml) return parsed;
+	const settings = { ...options, skipHtmlToText: true, keepCidLinks: true };
+	const stream = new MailSource(await open(), take, linked);
+	const parsed = await simpleParser(stream, settings)
+		.catch((error: unknown) => {
+			throw stream.failure ? stream.failure.error : parseError(error);
+		})
+		.finally(() => stream.destroy());
+	const { failure, parser, pictures } = stream;
+	if (failure) throw failure.error;
+	if (!parser) return parsed;
+
+	Object.assign(settings, { maxInlinedImagesSize: stream.bytes });
+	let { html, missed } = await withPictures(parser, pictures);
+	if (missed.size > 0) {
+		pictures.clear();
+		({ html = false } = await parseMail(open, options, undefined, missed));
+	}
+	const mail: ParsedMail = { ...parsed, html };
+	if (!parser.hasText || !parser.hasHtml) return mail;
 	convertHtml(parser.tree);
 	parser.hasHtml = false;
-	return { ...parsed, text: parser.getTextContent().text };
+	return { ...mail, text: parser.getTextContent().text };
 };
+
+/** Nothing reads the content of a file from the parsed mail, except of an invitation. */
+const keepCalendars: TakeFile = async (file, content) =>
+	isCalendar(file) ? buffer(content) : undefined;
 
 /** A mail without plain text gets the text of its HTML. */
 const parseWithText = async (body: Buffer): Promise<ParsedMail> => {
-	const parsed = await parseMail(body);
+	const parsed = await parseMail(openBuffer(body), {}, keepCalendars);
 	const { html, text = "" } = parsed;
 	if (!html || text.trim() !== "") return parsed;
 	return { ...parsed, text: htmlToIndexedText(html), isTextFromHtml: true };
@@ -100,5 +157,5 @@ const parseWithText = async (body: Buffer): Promise<ParsedMail> => {
  */
 export const parseMessageBody = (body: Buffer): Promise<ParsedMail> =>
 	parseWithText(body).catch((error: unknown) => {
-		throw new BodyParseError(error);
+		throw parseError(error);
 	});

@@ -572,6 +572,27 @@ export const isStorageNotFoundError = (error: unknown): boolean => {
 	return false;
 };
 
+const STORED_MAIL_KEY =
+	/(?:^|\/)accounts\/([^/]+)\/([^/]+)\/messages\/([^/]+)\/body\.eml$/;
+
+/**
+ * The stored mail a `bodyStorageKey` stands for, to read piece by piece. A copy has
+ * the key of the mail it was copied from, so the message's own id would not find it.
+ * A key of the older layout has no stream: that mail is read whole, and so is one
+ * that is missing, for the error the storage itself gives.
+ */
+export const openStoredMail = async (
+	storage: Pick<StorageService, "retrieve" | "retrieveMessageBodyStream">,
+	bodyStorageKey: string,
+): Promise<Readable> => {
+	const owner =
+		parseStorageUri(bodyStorageKey).storageKey.match(STORED_MAIL_KEY);
+	const mail =
+		owner &&
+		(await storage.retrieveMessageBodyStream(owner[1], owner[2], owner[3]));
+	return mail ?? Readable.from([await storage.retrieve(bodyStorageKey)]);
+};
+
 /**
  * `retrieveBodyPart` on top of a backend's limited read. The limit is the most a
  * Buffer can hold, so no stored part is refused.

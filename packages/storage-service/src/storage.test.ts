@@ -17,6 +17,7 @@ import {
 	computeChecksum,
 	createMockStorageService,
 	isStorageNotFoundError,
+	openStoredMail,
 	parseContentStorageKey,
 } from "./storage.js";
 import { buildStorageUri, parseStorageUri } from "./uri.js";
@@ -736,4 +737,30 @@ describe("createFilesystemStorageService", () => {
 	test("cleanup test directory", async () => {
 		await rm(testBasePath, { recursive: true, force: true });
 	});
+});
+
+describe("openStoredMail", () => {
+	const layouts = {
+		"today's": "accounts/config/account/messages/source/body.eml",
+		"the older": "accounts/account/messages/source/body.eml",
+	};
+	for (const [name, key] of Object.entries(layouts)) {
+		test(`reads the mail a key of ${name} layout points at`, async (t) => {
+			const root = join(tmpdir(), `mail-${randomBytes(8).toString("hex")}`);
+			t.after(() => rm(root, { recursive: true }));
+			const path = join(root, key);
+			await mkdir(join(path, ".."), { recursive: true });
+			await writeFile(path, "the mail");
+			const storage = createFilesystemStorageService(root);
+
+			const mail = await openStoredMail(storage, `file://${path}`);
+
+			assert.equal((await buffer(mail)).toString(), "the mail");
+			await rm(path);
+			await assert.rejects(
+				openStoredMail(storage, `file://${path}`),
+				isStorageNotFoundError,
+			);
+		});
+	}
 });

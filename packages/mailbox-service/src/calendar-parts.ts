@@ -20,7 +20,9 @@ export interface CalendarPart {
 	icalData: string;
 }
 
-const isCalendar = (attachment: Attachment): boolean =>
+export const isCalendar = (
+	attachment: Pick<Attachment, "contentType">,
+): boolean =>
 	(attachment.contentType ?? "").toLowerCase().startsWith("text/calendar");
 
 /**
