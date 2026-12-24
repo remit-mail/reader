@@ -8,10 +8,10 @@
  * against the real backend (message ids paged over the API, or subjects read
  * straight off IMAP), never against UI text alone.
  *
- * The review screen's count is a different claim (#109): the predicate is
- * resolved once for the count and again for the run, so mail arriving in
- * between makes the two disagree — which the review says on the screen, and
- * the escalated-delete test below drives on purpose.
+ * The review screen's count is the same claim: "Select all matching" reads every
+ * match once, and the review, the run and a retry all cover that one list. Mail
+ * that arrives after it is in none of them, which the escalated-delete test
+ * below drives on purpose.
  *
  * The one thing this harness cannot reproduce cheaply is worked around
  * deliberately, noted where it is used: the "search has more matches than are
@@ -21,9 +21,9 @@
  * honestly and the npmbulk block below does exactly that. For a fixture that
  * fits in one page the trigger is still forced via `page.route`, injecting a
  * `continuationToken` into that one response. Everything downstream —
- * `escalate()`'s own count (a *different* request, asking the server how many
- * match and for no rows) and the run it drives — is completely real against the
- * messages seeded below and is never touched by the mock.
+ * `escalate()`'s own read of the search (a *different* request, at a larger page
+ * size) and the run it drives — is completely real against the messages seeded
+ * below and is never touched by the mock.
  */
 import type { Locator, Page } from "@playwright/test";
 import { ApiClient, waitFor } from "../src/api.js";
@@ -50,14 +50,14 @@ const rows = (page: Page): Locator => page.locator("[data-message-row]");
  *  legitimately reports more to come. */
 const LIST_PAGE_SIZE = 50;
 
-/** The page size `useEscalatedActions` pages its run requests at, which is what
- *  tells them apart from the list's browsing query. */
-const ESCALATION_PAGE_SIZE = "100";
+/** The page size `useEscalatedActions` reads the whole search at, which is what
+ *  tells its requests apart from the list's browsing query. */
+const ESCALATION_PAGE_SIZE = "500";
 
 /**
- * The list's own browsing request for one query. Never `useEscalatedActions`'s
- * count or run requests: the count asks for `count=true` and no rows, and the
- * run pages at its own size, which since #306 the browsing query never uses.
+ * The list's own browsing request for one query. Never the header's count, which
+ * asks for `count=true` and no rows, nor `useEscalatedActions`'s read of the whole
+ * search, which pages at its own size.
  */
 const isBrowsingSearchRequest = (url: string, query: string): boolean => {
 	const parsed = new URL(url);
@@ -179,9 +179,9 @@ const gotoSearch = async (
 /**
  * Forces `hasMore` true for one mailbox search term without seeding more matches
  * than a page holds (see file header). Only the list's own browsing request for
- * the given query is touched; `useEscalatedActions`'s count and delete requests
+ * the given query is touched; the header's count and `useEscalatedActions`'s read
  * are handed straight through, identified by what they ask for — a count with no
- * rows, or the run's own page size. Real items from the real backend are left
+ * rows, or that read's own page size. Real items from the real backend are left
  * untouched; only a `continuationToken` is added when the response didn't
  * already carry one.
  *
@@ -639,8 +639,8 @@ test.describe("Search-scoped escalation and bulk delete", () => {
 		await expect(escalate).toBeVisible();
 		await escalate.click();
 
-		// The total is real: escalate() asks the server how many match, a request
-		// this test never mocks.
+		// The total is real: escalate() reads every match from the server, a
+		// request this test never mocks.
 		await expect(selectionStatus(page)).toHaveText(
 			`All ${NPM_MAIN_COUNT} matching "npmbulk" selected`,
 			{ timeout: 15_000 },
@@ -658,7 +658,7 @@ test.describe("Search-scoped escalation and bulk delete", () => {
 		).toBeVisible();
 
 		await advanceTo(page, "Review");
-		// The count the server gave the predicate, stated before anything runs.
+		// How many matches were read, stated before anything runs.
 		await expect(
 			page.getByText(
 				`Delete all ${NPM_MAIN_COUNT} messages matching "npmbulk"`,
@@ -756,7 +756,7 @@ test.describe("Search-scoped escalation and bulk delete", () => {
 		);
 	});
 
-	test("an escalated delete resolves the predicate fresh, chunks past the 100-id cap, and removes the late arrivals too", async ({
+	test("an escalated delete covers what was selected, chunks past the 100-id cap, and leaves the late arrivals alone", async ({
 		page,
 		run,
 		api,
@@ -780,38 +780,30 @@ test.describe("Search-scoped escalation and bulk delete", () => {
 			{ timeout: 15_000 },
 		);
 
-		// New mail matching the same predicate, after escalating but before
-		// confirming — the regression #92's D2 exists to prevent: a materialized
-		// id set would never see this, and the escalated count above was already
-		// computed before this lands. The confirm dialog is therefore expected to
-		// still show the pre-arrival count (baked in at escalate() time); what
-		// must NOT be stale is what the run actually deletes and reports.
+		// New mail matching the same search, after it was selected but before the
+		// delete is confirmed. The user is asked about the messages that were read,
+		// so the run must not reach these.
+		const selected = await api.searchMatchingMessageIds(run.inboxId, "npmbulk");
+		expect(selected).toHaveLength(NPM_MAIN_COUNT);
 		const late = Array.from({ length: NPM_LATE_COUNT }, (_, i) => ({
 			subject: mainSubject(NPM_MAIN_COUNT + i + 1),
 		}));
 		await appendMessages(run.imapUser, late);
 		await api.triggerSync(run.accountId);
-		const realTotalAtExecution = NPM_MAIN_COUNT + NPM_LATE_COUNT;
-		await waitFor(
+		const matching = await waitFor(
 			() => api.searchMatchingMessageIds(run.inboxId, "npmbulk"),
-			(ids) => ids.length === realTotalAtExecution,
+			(ids) => ids.length === NPM_MAIN_COUNT + NPM_LATE_COUNT,
 			{ timeoutMs: 30_000, what: "the late-arriving npmbulk messages to sync" },
 		);
+		const arrivedLate = matching.filter((id) => !selected.includes(id));
 
 		await deleteButton(page).click();
 		await advanceTo(page, "Review");
-		// The pre-arrival count, stated on the review screen with the warning
-		// that the run covers whatever matches by the time it goes (#109): the
-		// count and the run resolve the predicate independently, so the number
-		// here is a reading, not a promise. What must NOT be stale is what the run
-		// reaches, which the backend answers for below.
+		// The number of messages that were selected, not of those matching by now.
 		await expect(
 			page.getByText(
 				`Delete all ${NPM_MAIN_COUNT} messages matching "npmbulk"`,
 			),
-		).toBeVisible();
-		await expect(
-			page.getByText(/anything else matching by the time it runs/),
 		).toBeVisible();
 		await commitButton(page, "Delete").click();
 
@@ -819,25 +811,25 @@ test.describe("Search-scoped escalation and bulk delete", () => {
 		await expect(selectionStatus(page)).toBeHidden({ timeout: 30_000 });
 
 		// The load-bearing assertion: what the real backend now shows as matching
-		// "npmbulk" — not the UI's own claim — is zero. Every fixture, including
-		// the ones that arrived after escalating, is gone.
-		await waitFor(
+		// "npmbulk" — not the UI's own claim — is the late arrivals and nothing else.
+		const left = await waitFor(
 			() => api.searchMatchingMessageIds(run.inboxId, "npmbulk"),
-			(ids) => ids.length === 0,
+			(ids) => ids.length <= NPM_LATE_COUNT,
 			{
 				timeoutMs: 60_000,
-				what: "every npmbulk-matching message (including the late arrivals) to be deleted",
+				what: "every selected npmbulk message to be deleted",
 			},
 		);
+		expect([...left].sort()).toEqual([...arrivedLate].sort());
 	});
 });
 
 /**
- * Verb parity over an escalated selection (#114, #212): an escalated selection
- * is a predicate, not an id list, and every verb — not just delete — has to run
- * by paging it. These drive mark-read and move over the whole matching set and
- * verify the real backend, the same way the delete tests above do: the mark
- * lands as read on the server, the move lands the messages in the destination.
+ * Verb parity over an escalated selection (#114, #212): every verb — not just
+ * delete — has to run over the whole search. These drive mark-read and move over
+ * the whole matching set and verify the real backend, the same way the delete
+ * tests above do: the mark lands as read on the server, the move lands the
+ * messages in the destination.
  */
 test.describe("Search-scoped escalated move and mark-read", () => {
 	test.afterEach(async ({ page }) => {
