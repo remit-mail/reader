@@ -170,9 +170,7 @@ export const processAccountExport = async (
 				archiveId,
 				archive,
 			),
-	)
-		.then((key) => removeContents().then(() => key))
-		.catch((error) => fail(error, removeArchive));
+	).catch((error) => fail(error, removeArchive));
 
 	// Delete-me sets deletedAt before it queues the erase, so a config that
 	// is gone or deleting now means this archive would outlive the account.
@@ -194,7 +192,8 @@ export const processAccountExport = async (
 		const request = await accountExportRequestService.get(
 			accountExportRequestId,
 		);
-		if (request.objectKey !== objectKey) await removeArchive();
+		if (request.objectKey === objectKey) await removeContents();
+		else await removeArchive();
 	};
 	const finished = await accountExportRequestService
 		.update(accountExportRequestId, {
@@ -213,4 +212,5 @@ export const processAccountExport = async (
 	}
 
 	log.info({ accountConfigId, accountExportRequestId }, "Export ready");
+	await removeContents();
 };

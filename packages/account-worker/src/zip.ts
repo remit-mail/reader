@@ -25,7 +25,7 @@ const FLAGS = 0x0808;
 const DEFLATED = 8;
 
 /** Little-endian numbers, each as its bytes and its value. */
-const fields = (...numbers: readonly [bytes: 2 | 4 | 8, value: number][]) =>
+const fields = (...numbers: [bytes: 2 | 4 | 8, value: number][]) =>
 	Buffer.concat(
 		numbers.map(([bytes, value]) => {
 			const field = Buffer.alloc(bytes);
@@ -65,23 +65,39 @@ const describeFile = (
 				addedAt.getUTCDate(),
 		],
 		[4, crc],
-		[4, compressed],
-		[4, size],
+		[4, Math.min(compressed, MAX_32)],
+		[4, Math.min(size, MAX_32)],
 		[2, name.length],
 		[2, extraBytes],
 	);
 
-const contentsLine = (
+/** What follows the data of a file. */
+export const sizesAfter = ({ crc, compressed, size }: Sizes): Buffer => {
+	const bytes = compressed < MAX_32 && size < MAX_32 ? 4 : 8;
+	return fields([4, 0x08074b50], [4, crc], [bytes, compressed], [bytes, size]);
+};
+
+/** A number too large for four bytes is written as `MAX_32`, and in full after the name. */
+export const contentsLine = (
 	name: Buffer,
 	addedAt: Date,
 	sizes: Sizes,
 	offset: number,
 ): Buffer => {
-	const far =
-		offset < MAX_32 ? Buffer.alloc(0) : fields([2, 1], [2, 8], [8, offset]);
+	const large = [sizes.size, sizes.compressed, offset].filter(
+		(value) => value >= MAX_32,
+	);
+	const inFull =
+		large.length === 0
+			? Buffer.alloc(0)
+			: fields(
+					[2, 1],
+					[2, 8 * large.length],
+					...large.map((value): [8, number] => [8, value]),
+				);
 	return Buffer.concat([
 		fields([4, 0x02014b50], [2, MADE_ON_UNIX]),
-		describeFile(name, addedAt, sizes, far.length),
+		describeFile(name, addedAt, sizes, inFull.length),
 		fields(
 			[2, 0],
 			[2, 0],
@@ -90,13 +106,13 @@ const contentsLine = (
 			[4, Math.min(offset, MAX_32)],
 		),
 		name,
-		far,
+		inFull,
 	]);
 };
 
-const ending = (count: number, start: number, size: number): Buffer => {
+export const ending = (count: number, start: number, size: number): Buffer => {
 	const large =
-		count < MAX_16 && start + size < MAX_32
+		count < MAX_16 && start < MAX_32 && size < MAX_32
 			? Buffer.alloc(0)
 			: fields(
 					[4, 0x06064b50],
@@ -177,12 +193,7 @@ export async function* zipOf(
 				sizes.compressed += chunk.length;
 				yield chunk;
 			}
-			const trailer = fields(
-				[4, 0x08074b50],
-				[4, sizes.crc],
-				[4, sizes.compressed],
-				[4, sizes.size],
-			);
+			const trailer = sizesAfter(sizes);
 			offset += sizes.compressed + trailer.length;
 			yield trailer;
 

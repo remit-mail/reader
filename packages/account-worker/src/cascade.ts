@@ -3,15 +3,11 @@ import type {
 	IAccountConfigRepository,
 	IAccountExportRequestRepository,
 	IAccountRepository,
-	IAccountSettingRepository,
 	IAddressRepository,
 	IEnvelopeRepository,
-	IFilterRepository,
-	ILabelRepository,
 	IMailboxLockRepository,
 	IMailboxRepository,
 	IMessageFlagRepository,
-	IMessageLabelRepository,
 	IMessageRepository,
 	IOutboxMessageRepository,
 	IThreadMessageRepository,
@@ -35,10 +31,6 @@ export interface CascadeServices {
 	threadMessageService: IThreadMessageRepository;
 	mailboxLockService: IMailboxLockRepository;
 	accountExportRequestService: IAccountExportRequestRepository;
-	accountSettingService: IAccountSettingRepository;
-	filterService: IFilterRepository;
-	labelService: ILabelRepository;
-	messageLabelService: IMessageLabelRepository;
 }
 
 export type CascadeRepositories = Pick<
@@ -54,10 +46,6 @@ export type CascadeRepositories = Pick<
 	| "threadMessage"
 	| "mailboxLock"
 	| "accountExportRequest"
-	| "accountSetting"
-	| "filter"
-	| "label"
-	| "messageLabel"
 >;
 
 export const cascadeServicesOf = (
@@ -74,10 +62,6 @@ export const cascadeServicesOf = (
 	threadMessageService: client.threadMessage,
 	mailboxLockService: client.mailboxLock,
 	accountExportRequestService: client.accountExportRequest,
-	accountSettingService: client.accountSetting,
-	filterService: client.filter,
-	labelService: client.label,
-	messageLabelService: client.messageLabel,
 });
 
 export const collectMessageChildEntities = (

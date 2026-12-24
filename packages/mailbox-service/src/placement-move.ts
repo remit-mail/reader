@@ -351,6 +351,8 @@ export class PlacementMoveService {
 	 * A job over many mails that was cut off no longer finds a mail that already
 	 * left its folder. This has each such move pushed, whichever run started it.
 	 * A mail that is still in its folder is left to the run that finds it there.
+	 * Only the push, not the state: an earlier push can have dropped the marker by
+	 * now, and a push of a pending marker also sets the addresses right.
 	 */
 	finishStartedMoves = async (accountIds: readonly string[]): Promise<void> => {
 		const markers = await this.markerService.listByAccountIds(accountIds);
@@ -367,13 +369,11 @@ export class PlacementMoveService {
 					folderOf.get(marker.messageId) === marker.destinationMailboxId,
 			),
 			(marker) =>
-				this.moveMessage(
-					marker.accountConfigId,
-					marker.messageId,
-					marker.destinationMailboxId,
-					marker.accountId,
-					marker.sourceMailboxId,
-				),
+				this.enqueuePush({
+					accountId: marker.accountId,
+					accountConfigId: marker.accountConfigId,
+					messageId: marker.messageId,
+				}),
 		);
 	};
 

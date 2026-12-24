@@ -507,6 +507,24 @@ describe("processAccountExport over SQLite repositories and filesystem storage",
 		assert.deepEqual(await archivesOf(event), [objectKey]);
 	});
 
+	it("keeps the copy when its table of contents can't be removed", async () => {
+		const event = { type: "AccountExport" as const, ...(await seedTenant()) };
+
+		await assert.rejects(
+			run(event, {
+				...storage,
+				deletePrefix: async () => {
+					throw new Error("storage went away");
+				},
+			}),
+			/storage went away/,
+		);
+
+		const { state, objectKey } = await requestOf(event);
+		assert.equal(state, "Ready");
+		assert.deepEqual(await archivesOf(event), [objectKey]);
+	});
+
 	it("removes its half archive when the database goes away while it copies", async () => {
 		const event = { type: "AccountExport" as const, ...(await seedTenant()) };
 		await cutBodyShort(event, 1);
