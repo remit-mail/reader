@@ -241,6 +241,15 @@ it("stays signed in until somebody disconnects it, and then says so", async () =
 		}
 	}
 
+	for (const command of [
+		["erase", id],
+		["trash", "empty"],
+	]) {
+		const erased = await remit(command);
+		assert.equal(erased.code, 2);
+		assert.match(erased.stderr, /^Nothing was erased. Only a person/);
+	}
+
 	// A mail is made first, and then sent by its id. The help offers nothing else.
 	const mail = join(home, "mail.json");
 	const input = { accountId: id, toAddresses: [EMAIL], sendImmediately: true };
