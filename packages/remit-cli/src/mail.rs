@@ -14,7 +14,7 @@ use crate::api::types::{
 };
 use crate::names::Names;
 use crate::numbers::{self, Mail, Numbers};
-use crate::{Failure, Session, compose, files, outbox};
+use crate::{Failure, Session, compose, edit, files, outbox};
 use clap::{Arg, ArgAction, ArgMatches, Command};
 use serde_json::{Map, Value, json};
 use std::io::{ErrorKind, IsTerminal, Write};
@@ -172,6 +172,7 @@ pub async fn run(session: &Session, name: &str, matches: &ArgMatches) -> Result<
             reader.save(mail(matches)?, matches).await
         }
         "write" | "reply" | "forward" => compose::run(&reader, name, matches).await,
+        "edit" => edit::run(&reader, matches).await,
         "send" | "outbox" => outbox::run(&reader, name, matches).await,
         name => unreachable!("there is no command {name}"),
     }

@@ -57,7 +57,7 @@ impl Writing {
     }
 
     /// Opens the editor with a text to start from, and with what the person needs to see below
-    /// it. Gives what they wrote, or nothing when they left it as it was.
+    /// it. Gives the text when it isn't the one to start from, also when nothing is left of it.
     pub fn edit(&self, start: &str, below: &str) -> Result<Option<String>, String> {
         let path = self.path();
         let failed = |error: std::io::Error| format!("{}: {error}", path.display());
@@ -65,8 +65,12 @@ impl Writing {
             Err(error) if error.kind() == ErrorKind::NotFound => None,
             text => Some(text.map_err(failed)?),
         };
-        if before.is_some() {
+        if let Some(before) = &before {
             eprintln!("Going on with the text that you didn't finish.");
+            let below_before = before.split_once(RULER).map(|(_, below)| below.trim());
+            if below_before != Some(below.trim()) {
+                eprintln!("What is below the line has changed since. Look at it before you go on.");
+            }
         }
         for left in self.left_by_editor()? {
             eprintln!("Your editor kept something of it in {}.", left.display());
@@ -79,8 +83,9 @@ impl Writing {
         let is_new = !text.is_empty() && text != written(start);
         let is_nothing = !is_new && self.left_by_editor()?.is_empty();
         let reason = match stopped {
-            None if is_new => return Ok(Some(text.to_owned())),
-            None if is_nothing => return Ok(None),
+            None if is_new || is_nothing => {
+                return Ok((text != written(start)).then(|| text.to_owned()));
+            }
             None => "You wrote nothing.".to_owned(),
             Some(reason) => reason,
         };

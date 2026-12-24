@@ -11,7 +11,7 @@ use crate::{Failure, store, unsure};
 use clap::{Arg, ArgMatches, Command};
 use std::path::PathBuf;
 
-const DRAFT: &str = "The number of the mail in the last `remit outbox`, or its id";
+pub const DRAFT: &str = "The number of the mail in the last `remit outbox`, or its id";
 
 pub fn commands() -> [Command; 2] {
     let draft = || Arg::new("draft").help(DRAFT);
@@ -151,7 +151,7 @@ pub fn is_doubtful<R>(error: &Error<R>) -> bool {
 }
 
 /// The server's own sentence, and what a person can do about it.
-fn explain<R: std::fmt::Debug>(reader: &Reader, id: &Uuid, error: Error<R>) -> Failure {
+pub fn explain<R: std::fmt::Debug>(reader: &Reader, id: &Uuid, error: Error<R>) -> Failure {
     let advice = match &error {
         Error::Refused { reply, .. } if reply.status == 404 => {
             "It isn't in the outbox any more: it was sent, or somebody deleted it. \
@@ -159,7 +159,7 @@ fn explain<R: std::fmt::Debug>(reader: &Reader, id: &Uuid, error: Error<R>) -> F
                 .to_owned()
         }
         Error::Refused { reply, .. } if code(&reply.text) == "forward_original_missing" => {
-            "Add --without-original to send it all the same.".to_owned()
+            format!("To send it all the same, run `remit send {id} --without-original`.")
         }
         error if is_doubtful(error) => {
             format!("To be sure, run `remit send {id}`. That never sends it twice.")
@@ -222,7 +222,7 @@ pub fn forget_numbers() -> Result<(), String> {
 }
 
 /// The draft that a person points at: its number in the last list, or its id.
-fn id(text: &str) -> Result<Uuid, String> {
+pub fn id(text: &str) -> Result<Uuid, String> {
     if is_id(text) {
         return Ok(Uuid(text.to_owned()));
     }
@@ -318,7 +318,7 @@ pub fn head(mail: &OutboxMessageResponse) -> String {
         .collect()
 }
 
-fn whole(mail: &OutboxMessageResponse) -> String {
+pub fn whole(mail: &OutboxMessageResponse) -> String {
     let text = match (&mail.text_body, &mail.html_body) {
         (Some(text), _) if !text.is_empty() => lines(text, ""),
         (_, Some(html)) if !html.is_empty() => {

@@ -5,6 +5,7 @@
 #[path = "../../../build/rust-client/mod.rs"]
 mod api;
 mod compose;
+mod edit;
 mod files;
 mod mail;
 mod names;
@@ -106,6 +107,7 @@ fn command() -> Command {
         .subcommands(own_commands())
         .subcommands(mail::commands())
         .subcommands(compose::commands())
+        .subcommand(edit::command())
         .subcommands(outbox::commands())
         .subcommands(api::cli::subcommands());
     mail::add_to_attachments(command)
@@ -492,6 +494,7 @@ mod tests {
             .into_iter()
             .chain(super::mail::commands())
             .chain(super::compose::commands())
+            .chain([super::edit::command()])
             .chain(super::outbox::commands())
         {
             let generated = super::api::cli::subcommands();

@@ -19,6 +19,7 @@ use crate::writing::{Writing, text_of};
 use crate::{Failure, files, numbers, unsure};
 use clap::{Arg, ArgAction, ArgMatches, Command};
 use serde_json::Value;
+use std::hash::Hash;
 use std::path::{Path, PathBuf};
 
 const ABOUT_SENDING: &str = "\
@@ -29,6 +30,34 @@ before you say yes. Without a yes it is kept as a draft: `remit outbox` shows it
 A script gives the text with --text-body or --text-file, and sends with --yes. When the answer \
 of the server gets lost, the same command goes on with the same mail, for half a day.";
 
+/// The option with the text, and the one with the file that it is in.
+pub fn text(command: &str) -> [Arg; 2] {
+    let file = "Take the text from a file, or from standard input for -";
+    let file = Arg::new("text-file")
+        .long("text-file")
+        .value_name("file")
+        .help(file);
+    [
+        option(command, "text-body").conflicts_with("text-file"),
+        file,
+    ]
+}
+
+/// The options of every command that can send.
+pub fn shared() -> [Arg; 3] {
+    let attach = "A file to send along. Repeat it for more files";
+    [
+        Arg::new("attach")
+            .long("attach")
+            .value_name("file")
+            .action(ArgAction::Append)
+            .value_parser(clap::value_parser!(PathBuf))
+            .help(attach),
+        flag("yes", "Send it without a question"),
+        flag("json", "Print what the server sent last, unchanged"),
+    ]
+}
+
 pub fn commands() -> Vec<Command> {
     let to = |help: &str| {
         option("from-message", "to-addresses")
@@ -36,38 +65,19 @@ pub fn commands() -> Vec<Command> {
             .help(help.to_owned())
     };
     let account = |help| Arg::new("account").long("account").help(help);
-    let text = |command| {
-        let file = "Take the text from a file, or from standard input for -";
-        let file = Arg::new("text-file")
-            .long("text-file")
-            .value_name("file")
-            .help(file);
+    let copies = |command| {
         [
-            option(command, "text-body").conflicts_with("text-file"),
-            file,
-        ]
-    };
-    let shared = || {
-        let attach = "A file to send along. Repeat it for more files";
-        [
-            Arg::new("attach")
-                .long("attach")
-                .value_name("file")
-                .action(ArgAction::Append)
-                .value_parser(clap::value_parser!(PathBuf))
-                .help(attach),
-            flag("yes", "Send it without a question"),
-            flag("json", "Print what the server sent last, unchanged"),
+            option(command, "cc-addresses").visible_alias("cc"),
+            option(command, "bcc-addresses").visible_alias("bcc"),
         ]
     };
     let mail = || Arg::new("mail").required(true).help(MAIL);
     vec![
         Command::new("write")
             .about("Write a mail")
+            .arg(to("The address of somebody who gets it. Repeat it for more people"))
+            .args(copies("create"))
             .args([
-                to("The address of somebody who gets it. Repeat it for more people"),
-                option("create", "cc-addresses").visible_alias("cc"),
-                option("create", "bcc-addresses").visible_alias("bcc"),
                 option("create", "subject"),
                 account("The account to send from: its address or its name. Needed when you have more than one"),
             ])
@@ -78,20 +88,18 @@ pub fn commands() -> Vec<Command> {
             .about("Answer a mail, with the original below your text")
             .arg(mail())
             .arg(flag("all", "Answer everybody who got it, and not only the sender"))
-            .args([
-                to("Somebody else who gets your answer too"),
-                account("The account to send from. Without it, the one that got the mail"),
-            ])
+            .arg(to("Somebody else who gets your answer too"))
+            .args(copies("from-message"))
+            .arg(account("The account to send from. Without it, the one that got the mail"))
             .args(text("from-message"))
             .args(shared())
             .after_help(ABOUT_SENDING),
         Command::new("forward")
             .about("Send a mail on to somebody else, without its attachments")
             .arg(mail())
-            .args([
-                to("The address of somebody who gets it. Repeat it for more people"),
-                account("The account to send from. Without it, the one that got the mail"),
-            ])
+            .arg(to("The address of somebody who gets it. Repeat it for more people"))
+            .args(copies("from-message"))
+            .arg(account("The account to send from. Without it, the one that got the mail"))
             .args(text("from-message"))
             .args(shared())
             .after_help(ABOUT_SENDING),
@@ -108,12 +116,12 @@ pub fn option(command: &str, name: &str) -> Arg {
     option.expect("the contract has it").clone()
 }
 
-fn value(matches: &ArgMatches, name: &str) -> Option<String> {
+pub fn value(matches: &ArgMatches, name: &str) -> Option<String> {
     let value = matches.get_one::<Value>(name)?;
     value.as_str().map(str::to_owned)
 }
 
-fn addresses(matches: &ArgMatches, name: &str) -> Result<Option<Vec<String>>, Failure> {
+pub fn addresses(matches: &ArgMatches, name: &str) -> Result<Option<Vec<String>>, Failure> {
     let Some(values) = matches.get_many::<Value>(name) else {
         return Ok(None);
     };
@@ -132,13 +140,18 @@ fn address(text: String) -> Result<String, Failure> {
     }
 }
 
-pub async fn run(reader: &Reader<'_>, name: &str, matches: &ArgMatches) -> Result<(), Failure> {
+/// The files to send along, checked before the person writes anything.
+pub fn attached(matches: &ArgMatches) -> Result<Vec<&Path>, Failure> {
     let attached = matches.get_many::<PathBuf>("attach").into_iter().flatten();
     let attached: Vec<_> = attached.map(PathBuf::as_path).collect();
-    // Before the person writes anything.
     for path in &attached {
         size(path).map_err(Failure::wrong_use)?;
     }
+    Ok(attached)
+}
+
+pub async fn run(reader: &Reader<'_>, name: &str, matches: &ArgMatches) -> Result<(), Failure> {
+    let attached = attached(matches)?;
     let given = match given_text(matches)? {
         // A forward can do without a word of its own.
         None if name == "forward" && !is_terminal() => Some(String::new()),
@@ -159,7 +172,7 @@ pub async fn run(reader: &Reader<'_>, name: &str, matches: &ArgMatches) -> Resul
     }
 }
 
-fn given_text(matches: &ArgMatches) -> Result<Option<String>, Failure> {
+pub fn given_text(matches: &ArgMatches) -> Result<Option<String>, Failure> {
     match matches.get_one::<String>("text-file") {
         Some(path) => text_of(path).map(Some),
         None => Ok(value(matches, "text-body")),
@@ -178,7 +191,7 @@ fn ask_recipients() -> Result<Vec<String>, Failure> {
 }
 
 /// The server's answer about a draft, as text and as what it holds.
-type Draft = (String, OutboxMessageResponse);
+pub type Draft = (String, OutboxMessageResponse);
 
 enum Made {
     /// A draft, with the mark that finds the same mail again.
@@ -217,7 +230,8 @@ async fn write(
                 visible(&to_addresses.join(", ")),
                 visible(subject.as_deref().unwrap_or_default()),
             );
-            let Some(text) = writing.edit(&signature, &below)? else {
+            let text = writing.edit(&signature, &below)?;
+            let Some(text) = text.filter(|text| !text.is_empty()) else {
                 return Err(nothing_written(&writing));
             };
             (Some(writing), text)
@@ -298,6 +312,8 @@ async fn answer(
         kind,
         text_body: Some(text),
         to_addresses,
+        cc_addresses: addresses(matches, "cc-addresses")?,
+        bcc_addresses: addresses(matches, "bcc-addresses")?,
         account_id,
     };
     let made = make(
@@ -335,12 +351,7 @@ where
     O::Refusal: std::fmt::Debug,
 {
     let fields = serde_json::to_string(operation).expect("an operation is plain JSON");
-    let attached = matches.get_many::<PathBuf>("attach").into_iter().flatten();
-    // With what is in them, so that a report of today isn't taken for the one of yesterday.
-    let attached = attached.map(|path| std::fs::read(path).map(|content| (path, content)));
-    let attached: std::io::Result<Vec<_>> = attached.collect();
-    let attached = attached.map_err(|error| error.to_string())?;
-    let mark = unsure::mark(&(&reader.session.api, O::CALL.path, fields, attached));
+    let mark = mark(reader, &(O::CALL.path, fields), matches)?;
     let before = unsure::find(&mark)?;
     let made = match before {
         Some(id) => Made::Before(id),
@@ -368,8 +379,22 @@ where
     Ok(made)
 }
 
+/// What finds the same mail again when somebody repeats the command.
+pub fn mark(
+    reader: &Reader<'_>,
+    fields: &impl Hash,
+    matches: &ArgMatches,
+) -> Result<String, String> {
+    let attached = matches.get_many::<PathBuf>("attach").into_iter().flatten();
+    // With what is in them, so that a report of today isn't taken for the one of yesterday.
+    let attached = attached.map(|path| std::fs::read(path).map(|content| (path, content)));
+    let attached: std::io::Result<Vec<_>> = attached.collect();
+    let attached = attached.map_err(|error| error.to_string())?;
+    Ok(unsure::mark(&(&reader.session.api, fields, attached)))
+}
+
 /// Puts the files with a draft, and sends it when the person says so.
-async fn finish(
+pub async fn finish(
     reader: &Reader<'_>,
     mark: &str,
     draft: Draft,
@@ -383,7 +408,7 @@ async fn finish(
         result.map_err(|mut failure| {
             failure.text += &format!(
                 "\n{} isn't with the mail, so nothing was sent. The mail is kept as draft {id}. \
-                 You can add the file in the app.",
+                 Add the file with: remit edit {id} --attach",
                 visible(&path.to_string_lossy())
             );
             failure
