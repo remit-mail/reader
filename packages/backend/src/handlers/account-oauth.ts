@@ -5,7 +5,10 @@ import type {
 } from "@remit/api-openapi-types";
 import type { AccountItem } from "@remit/data-ports";
 import { ensureAccountConfig } from "@remit/data-ports/account-config";
-import { signInFieldsFor } from "@remit/data-ports/account-sign-in";
+import {
+	signInFieldsFor,
+	signInProviderOf,
+} from "@remit/data-ports/account-sign-in";
 import { BadRequestError, NotFoundError } from "@remit/data-ports/errors";
 import { AccountService, ConnectionState } from "@remit/domain-enums";
 import { logger } from "@remit/logger";
@@ -16,7 +19,6 @@ import {
 	redeemServices,
 	type SignInClient,
 } from "@remit/mail-oauth-service";
-import { signInProviderOf } from "@remit/mailbox-service";
 import { serializeEncryptedPayload } from "@remit/secrets-service";
 import type { APIGatewayProxyResult } from "aws-lambda";
 import type { Context } from "openapi-backend";

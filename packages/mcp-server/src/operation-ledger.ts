@@ -88,6 +88,8 @@ export const operationLedger = {
 	MessageOperations_updateMessageFlags: "update_message_flags",
 	MicrosoftOAuthOperations_microsoftOAuthCallback: "public OAuth callback",
 	MicrosoftOAuthOperations_microsoftOAuthStart: "microsoftOAuthStart",
+	OAuthOperations_oauthCallback: "public OAuth callback",
+	OAuthOperations_oauthStart: "oauthStart",
 	OrganizeJobDetailOperations_getOrganizeJob: "get_organize_job",
 	OrganizeOperations_createOrganizeJob: "apply_filter",
 	OrganizeOperations_previewOrganize: "preview_organize",

@@ -14,6 +14,7 @@ import type {
 	IAccountRepository,
 } from "@remit/data-ports";
 import { ensureAccountConfig } from "@remit/data-ports/account-config";
+import { signInProviderOf } from "@remit/data-ports/account-sign-in";
 import {
 	AccountAuthType,
 	AccountService,
@@ -32,7 +33,6 @@ import {
 	ownedAccount,
 	resolveConnectionCredentials,
 	settledFolder,
-	signInProviderOf,
 	testImapConnection,
 } from "@remit/mailbox-service";
 import {

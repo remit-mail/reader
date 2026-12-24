@@ -4,7 +4,6 @@
  * IMAP mailbox synchronization service for Remit
  */
 
-export { signInProviderOf } from "@remit/data-ports/account-sign-in";
 export {
 	type AccountCredentialsDeps,
 	type ConnectionStateValue,
