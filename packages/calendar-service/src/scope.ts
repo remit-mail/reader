@@ -3,6 +3,7 @@ import ICAL from "ical.js";
 import { applyEventFields, type CalendarEventFields } from "./build.js";
 import { type CalendarResult, calendarFailure } from "./errors.js";
 import {
+	CALENDAR_EXPANSION_HORIZON_DAYS,
 	CALENDAR_EXPANSION_MAX_OCCURRENCES,
 	CALENDAR_WINDOW_MAX_STEPS,
 	datesOf,
@@ -1105,41 +1106,54 @@ const unsplittable = <T>(reason: string): CalendarResult<T> =>
 		`${reason}, so nothing was changed. Pick only this event, or the whole series.`,
 	);
 
-/** The first dates a series shows, as many as asked for. */
+/** The dates a series shows, up to a moment and no more than asked for. */
 const shownDates = (
 	calendar: ParsedCalendar,
 	collectionTimezone: string,
+	throughMs: number,
 	most: number,
 ): number[] => {
 	const shown: number[] = [];
 	for (const { removed, instantMs } of datesOf(calendar, collectionTimezone)) {
-		if (removed) continue;
-		shown.push(instantMs);
-		if (shown.length >= most) break;
+		if (instantMs > throughMs || shown.length >= most) break;
+		if (!removed) shown.push(instantMs);
 	}
 	return shown;
 };
 
-/** The dates a series shows on both sides of a split. */
-interface DatesAround {
-	before: number[];
-	from: number[];
-	/** Whether there are more dates than those in `from`. */
+/** The dates one half of a split has to show, up to a moment. */
+interface ExpectedDates {
+	dates: number[];
+	throughMs: number;
+	/** Whether more dates follow by then than these. */
 	goesOn: boolean;
 }
 
+/**
+ * The dates a series shows on both sides of a split. After it, no more than
+ * what is written out of a series: the rest starts on a date of its own rule,
+ * so a difference shows right away.
+ */
 const datesAround = (
 	calendar: ParsedCalendar,
 	collectionTimezone: string,
 	{ index, slotUtc }: FoundOccurrence,
-): DatesAround => {
-	const most = index + CALENDAR_EXPANSION_MAX_OCCURRENCES;
-	const shown = shownDates(calendar, collectionTimezone, most);
+): { before: ExpectedDates; from: ExpectedDates } => {
 	const splitMs = Date.parse(slotUtc);
+	const throughMs = splitMs + CALENDAR_EXPANSION_HORIZON_DAYS * 86_400_000;
+	const most = index + CALENDAR_EXPANSION_MAX_OCCURRENCES;
+	const shown = shownDates(calendar, collectionTimezone, throughMs, most);
 	return {
-		before: shown.filter((instantMs) => instantMs < splitMs),
-		from: shown.filter((instantMs) => instantMs >= splitMs),
-		goesOn: shown.length === most,
+		before: {
+			dates: shown.filter((instantMs) => instantMs < splitMs),
+			throughMs: Number.POSITIVE_INFINITY,
+			goesOn: false,
+		},
+		from: {
+			dates: shown.filter((instantMs) => instantMs >= splitMs),
+			throughMs,
+			goesOn: shown.length === most,
+		},
 	};
 };
 
@@ -1151,12 +1165,16 @@ const datesAround = (
 const requireDates = async (
 	half: ParsedCalendar,
 	collectionTimezone: string,
-	dates: number[],
-	goesOn: boolean,
+	{ dates, throughMs, goesOn }: ExpectedDates,
 ): Promise<CalendarResult<null>> => {
 	const stored = await parseCalendar(serializeCalendar(half.component));
 	if (!stored.ok) return stored;
-	const shown = shownDates(stored.value, collectionTimezone, dates.length + 1);
+	const shown = shownDates(
+		stored.value,
+		collectionTimezone,
+		throughMs,
+		dates.length + 1,
+	);
 	const isRight =
 		dates.every((instantMs, index) => shown[index] === instantMs) &&
 		(goesOn || shown.length === dates.length);
@@ -1208,13 +1226,15 @@ const scopedUpdate = async (
 	const tail = await cloneCalendar(calendar);
 	if (!tail.ok) return tail;
 	keepHead(calendar, collectionTimezone, occurrence);
-	const head = await requireDates(
-		calendar,
-		collectionTimezone,
-		dates.before,
-		false,
-	);
+	const head = await requireDates(calendar, collectionTimezone, dates.before);
 	if (!head.ok) return head;
+	if (
+		calendar.overrides.some((event) => new ICAL.Event(event).modifiesFuture())
+	) {
+		return unsplittable(
+			"An earlier change of this series counts for its later dates too",
+		);
+	}
 	const { startsAtSplit } = keepTail(
 		tail.value,
 		collectionTimezone,
@@ -1222,12 +1242,7 @@ const scopedUpdate = async (
 		patch.recurrenceRule !== undefined,
 	);
 	if (patch.recurrenceRule === undefined) {
-		const rest = await requireDates(
-			tail.value,
-			collectionTimezone,
-			dates.from,
-			dates.goesOn,
-		);
+		const rest = await requireDates(tail.value, collectionTimezone, dates.from);
 		if (!rest.ok) return rest;
 	}
 	for (const component of [tail.value.master, ...tail.value.overrides]) {
@@ -1287,12 +1302,7 @@ const scopedDelete = async (
 	if (input.scope === RecurrenceScope.Following) {
 		const dates = datesAround(calendar, collectionTimezone, occurrence);
 		keepHead(calendar, collectionTimezone, occurrence);
-		const head = await requireDates(
-			calendar,
-			collectionTimezone,
-			dates.before,
-			false,
-		);
+		const head = await requireDates(calendar, collectionTimezone, dates.before);
 		if (!head.ok) return head;
 		return { ok: true, value: replaceWith(calendar) };
 	}
