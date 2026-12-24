@@ -470,7 +470,7 @@ model DescribeMessageResponse {
   @doc("Message flags")
   flags: string[];
 
-  @doc("Body structure. Each part exposes `contentUrl` for fetching its bytes.")
+  @doc("The parts the mail is made of, in the order of the mail. Each part exposes `contentUrl` for fetching its bytes.")
   bodyParts: BodyPartResponse[];
 
   @doc("The text to show, so opening a message needs no second request. Absent when the stored text, with the pictures inside it, is larger than 768 KiB, and in an answer a device stored before this field existed: read the part's `contentUrl` instead.")
@@ -482,7 +482,7 @@ model DescribeMessageResponse {
 
 @doc("Raw RFC822/MIME source of a message (headers and body), decoded as a string for inspection.")
 model RawMessageResponse {
-  @doc("The complete RFC822/MIME source of the message, headers included.")
+  @doc("The complete RFC822/MIME source of the message, headers included. Each character stands for one byte, from 0 to 255.")
   raw: string;
 }
 

@@ -10,6 +10,7 @@ import type {
 	UpdateMessageLabelsInput,
 } from "@remit/api-openapi-types";
 import { BadRequestError, ForbiddenError } from "@remit/data-ports/errors";
+import { attachmentParts } from "@remit/data-ports/message-parts";
 import {
 	ContentDisposition,
 	MediaType,
@@ -135,6 +136,7 @@ export const buildBodyPartResponses = (
 		sign?: ContentSigner;
 	},
 ): BodyPartResponse[] => {
+	const attachments = new Set(attachmentParts(parts));
 	return parts.map((part) => ({
 		bodyPartId: part.bodyPartId,
 		partPath: part.partPath,
@@ -144,6 +146,7 @@ export const buildBodyPartResponses = (
 		disposition: assertDisposition(part.disposition, part.bodyPartId),
 		dispositionFilename: responseFilename(part),
 		isMultipart: part.isMultipart,
+		isAttachment: attachments.has(part),
 		contentId: part.contentId,
 		contentUrl: buildContentUrl({
 			domain: context.contentDeliveryDomain,
