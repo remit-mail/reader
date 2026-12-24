@@ -1,8 +1,6 @@
+import { providersFromEnv } from "@remit/backend/providers-from-env";
 import { recordSmtpFailure } from "@remit/logger-lambda/metrics";
-import {
-	createMailOAuthService,
-	microsoftProviderConfig,
-} from "@remit/mail-oauth-service";
+import { createAccessTokenService } from "@remit/mail-oauth-service";
 import { createSecretsService } from "@remit/secrets-service";
 import { createKmsDataKeyProvider } from "@remit/secrets-service/kms";
 import { directSmtpSocket } from "@remit/smtp-service";
@@ -26,15 +24,7 @@ export const buildLambdaSendContext =
 		messageManagement: createStandardQueueProducer({
 			queueUrl: env.SQS_QUEUE_URL_MESSAGE_MGMT,
 		}),
-		tokenService: createMailOAuthService(
-			microsoftProviderConfig({
-				clientId: process.env.MSOAUTH_CLIENT_ID ?? "",
-				clientSecret: process.env.MSOAUTH_CLIENT_SECRET ?? "",
-				overrides: process.env.MSOAUTH_TOKEN_ENDPOINT
-					? { tokenEndpoint: process.env.MSOAUTH_TOKEN_ENDPOINT }
-					: undefined,
-			}),
-		),
+		tokenService: createAccessTokenService(providersFromEnv(process.env)),
 		getSocket: directSmtpSocket,
 		maxAttempts: getSendMessageMaxAttempts(),
 		turns: new Map(),
