@@ -116,11 +116,26 @@ describe("a body sync that exhausted its retries", () => {
 		);
 
 		assert.deepEqual(result.reconciledMessageIds, []);
-		assert.deepEqual(result.brokenMessageIds, [
-			first.messageId,
-			second.messageId,
-		]);
+		assert.deepEqual(
+			new Set(result.brokenMessageIds),
+			new Set([first.messageId, second.messageId]),
+		);
 		assert.ok(await store.message.get(second.messageId));
+	});
+
+	it("does not mark a mail that moved away, when its new UID is another mail's here", async () => {
+		const { messageId } = await arrive("moved");
+		const neighbour = await arrive("neighbour");
+		const travel = await seedMailbox(store, account, "Travel");
+		await store.message.updateUid(messageId, neighbour.uid, travel.mailboxId);
+
+		const result = await resolve([messageId]);
+
+		assert.deepEqual(result, {
+			reconciledMessageIds: [],
+			brokenMessageIds: [],
+		});
+		assert.equal(await isBroken(messageId), false);
 	});
 
 	it("never opens a connection when nothing failed", async () => {

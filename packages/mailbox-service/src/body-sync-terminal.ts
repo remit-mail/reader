@@ -2,6 +2,7 @@ import type { IMessageRepository } from "@remit/data-ports";
 import type { StorageService } from "@remit/storage-service";
 import type { BodySyncLogger } from "./body-sync.js";
 import { isMessageGoneFromOpenMailbox } from "./message-presence.js";
+import { isPlacementUnsettled, uidMailboxIdOf } from "./placement-settled.js";
 import type { IImapConnection } from "./types.js";
 
 /**
@@ -76,8 +77,13 @@ const markMessageBodySyncFailed = async (
  * Resolve every SYNC_MESSAGE_BODY failure that has exhausted the body
  * queue's redelivery budget (see `BODY_SYNC_MAX_ATTEMPTS` in
  * `sync-message-body.ts`) into exactly one of the two terminal outcomes
- * issue #1270 / epic #1281 invariant 3 require. There is no third, softer
- * outcome — every failed id lands in one of the two result lists.
+ * issue #1270 / epic #1281 invariant 3 require.
+ *
+ * Only a row that still has its UID in this folder is resolved. A move, an
+ * erase or a cursor rebuild can finish while the last fetch runs, and this
+ * folder then says nothing about where the row is now. Such a row is left as it
+ * is and lands in neither list. So does a row whose own move or delete still
+ * waits after its mail left this folder: that mutation settles it.
  *
  * 1. EXPECTED — the message no longer exists on IMAP (expunged, or a
  *    UIDVALIDITY change moved it, #1272), confirmed by
@@ -114,17 +120,26 @@ export const resolveExhaustedBodySyncFailures = async (
 	const reconciledMessageIds: string[] = [];
 	const brokenMessageIds: string[] = [];
 
-	if (failedMessageIds.length === 0) {
+	const rows = await deps.messageService.get(failedMessageIds);
+	const stillHere = rows.filter(
+		(row) => row.uid > 0 && uidMailboxIdOf(row) === mailboxId,
+	);
+	if (stillHere.length === 0) {
 		return { reconciledMessageIds, brokenMessageIds };
 	}
 
+	// Selected again, and after the rows were read: an open session can keep the
+	// numbers of before a UIDVALIDITY change, and a row that a rebuild already
+	// renumbered would look gone in it.
 	const connection = await getConnection();
-	await connection.openBox(mailboxPath);
+	await connection.openBox(mailboxPath, true, true);
 
-	for (const messageId of failedMessageIds) {
-		const message = await deps.messageService.get(messageId);
+	for (const message of stillHere) {
+		const { messageId } = message;
 
 		if (await isMessageGoneFromOpenMailbox(connection, message.uid)) {
+			if (isPlacementUnsettled(message)) continue;
+
 			const reconciled = await deps.messageService.deleteIfPlacement(
 				messageId,
 				{
@@ -145,7 +160,7 @@ export const resolveExhaustedBodySyncFailures = async (
 				},
 				"Message no longer exists on IMAP after retry exhaustion; stale row reconciled",
 			);
-			reconciledMessageIds.push(messageId);
+			if (reconciled) reconciledMessageIds.push(messageId);
 			continue;
 		}
 
