@@ -2,6 +2,7 @@ import { pushCalendarChange } from "@remit/backend/calendar-change-push";
 import {
 	type CalendarSignIn,
 	calendarSignInOf,
+	connectedTo,
 	requestCalendarSync,
 } from "@remit/backend/calendar-refresh";
 import type { CalendarCollectionItem } from "@remit/data-ports";
@@ -10,7 +11,6 @@ import {
 	AccountService,
 	CalendarChangeState,
 	CalendarColor,
-	CalendarSource,
 } from "@remit/domain-enums";
 import {
 	RefreshTokenError,
@@ -31,10 +31,9 @@ const connectedCalendarsOf = async (
 	{ calendarCollection }: ProcessContext["client"],
 	{ accountConfigId, accountId }: SyncCalendarEvent,
 ): Promise<CalendarCollectionItem[]> =>
-	(await calendarCollection.listByAccountConfig(accountConfigId)).filter(
-		(calendar) =>
-			calendar.source === CalendarSource.Connected &&
-			calendar.accountId === accountId,
+	connectedTo(
+		accountId,
+		await calendarCollection.listByAccountConfig(accountConfigId),
 	);
 
 const openChangesOf = (
@@ -43,18 +42,18 @@ const openChangesOf = (
 ) => calendarStore.repos.calendarChange.list(accountConfigId, accountId);
 
 /**
- * Makes the account hold the calendars that the provider lists. The name and
- * the colour of a calendar that is there stay, because the person can change
- * them in remit.
+ * Makes the account hold the calendars that the provider lists, where `held` is
+ * what it held before the provider was asked. The name and the colour of a
+ * calendar that is there stay, because the person can change them in remit.
  */
 const storeCalendarList = async (
 	event: SyncCalendarEvent,
+	held: readonly CalendarCollectionItem[],
 	listed: readonly RemoteCalendar[],
 	client: ProcessContext["client"],
 ): Promise<void> => {
 	const { accountConfigId, accountId } = event;
 	const { calendarStore } = client;
-	const held = await connectedCalendarsOf(client, event);
 	for (const [index, remote] of listed.entries()) {
 		const { calendarId: remoteCalendarId, timezone, readOnly } = remote;
 		const calendar = held.find(
@@ -113,27 +112,29 @@ const storeCalendarList = async (
 	}
 };
 
-/** Reads the list of calendars, and queues a read of each one that is on. */
+/**
+ * Reads the list of calendars, and queues a read of each one that has to be read
+ * in full, such as a new one. Whoever asked for the list asked for the others.
+ */
 const syncCalendarList = async (
 	event: SyncCalendarEvent,
 	{ client }: ProcessContext,
 	provider: CalendarProvider,
 	token: () => Promise<string>,
 ): Promise<void> => {
-	try {
-		const listed = await provider.listCalendars(await token());
-		await storeCalendarList(event, listed, client);
-	} finally {
-		// Also when the list can't be read: each calendar then says what is wrong.
-		for (const calendar of await connectedCalendarsOf(client, event)) {
-			if (!calendar.subscriptionEnabled) continue;
-			await requestCalendarSync(client.queues.calendar, {
-				accountId: event.accountId,
-				accountConfigId: event.accountConfigId,
-				calendarId: calendar.calendarId,
-				requestedAt: event.timestamp,
-			});
-		}
+	const { accountConfigId, accountId, timestamp: requestedAt } = event;
+	const held = await connectedCalendarsOf(client, event);
+	const listed = await provider.listCalendars(await token());
+	await storeCalendarList(event, held, listed, client);
+	for (const calendar of await connectedCalendarsOf(client, event)) {
+		const { calendarId, subscriptionEnabled, syncCursor } = calendar;
+		if (!subscriptionEnabled || syncCursor !== "") continue;
+		await requestCalendarSync(client.queues.calendar, {
+			accountId,
+			accountConfigId,
+			calendarId,
+			requestedAt,
+		});
 	}
 };
 

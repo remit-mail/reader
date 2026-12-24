@@ -114,7 +114,7 @@ describe("requestCalendarRefresh", () => {
 		assert.deepEqual(await requested("paused"), []);
 	});
 
-	it("queues one read for each account that brings a calendar to look at", async () => {
+	it("queues a read of the list of each account to look at, and beside it of each calendar that is on", async () => {
 		const accountConfigId = "connected";
 		await client.accountConfig.create({ accountConfigId, userId: "connected" });
 		const connect = async (
@@ -164,6 +164,11 @@ describe("requestCalendarRefresh", () => {
 		await connect({}, { oauthRefreshTokenHash: undefined });
 		await connect({}, { provider: "microsoft" });
 
+		const on = (
+			await client.calendarCollection.listByAccountConfig(accountConfigId)
+		).filter(({ displayName }) => ["team", "family"].includes(displayName));
+		assert.equal(on.length, 2);
+
 		const events = await requested(accountConfigId);
 
 		const read = { type: "SYNC_CALENDAR", accountConfigId, timestamp: 1_000 };
@@ -171,6 +176,7 @@ describe("requestCalendarRefresh", () => {
 			new Set(events.map(({ eventId: _, ...event }) => event)),
 			new Set([
 				{ ...read, accountId },
+				...on.map(({ calendarId }) => ({ ...read, accountId, calendarId })),
 				{ ...read, accountId: unread },
 			]),
 		);

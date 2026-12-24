@@ -131,6 +131,18 @@ describe("mergeEventParts", () => {
 		assert.ok(!icalData?.includes("EXDATE"));
 	});
 
+	it("needs no full read for a date that the person left out", async () => {
+		const leftOut = series().icalData.replace(
+			"SUMMARY:",
+			"EXDATE;TZID=Europe/Amsterdam:20260908T090000\r\nSUMMARY:",
+		);
+
+		assert.deepEqual(await merge(leftOut, series(), noTuesday), {
+			icalData: await storedOf(series(), noTuesday),
+			needsFullRead: false,
+		});
+	});
+
 	it("drops the dates of a series that became a single event", async () => {
 		const stored = await storedOf(series(), changedTuesday);
 

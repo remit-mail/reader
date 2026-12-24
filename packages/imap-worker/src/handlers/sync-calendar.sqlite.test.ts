@@ -1,6 +1,9 @@
 import assert from "node:assert/strict";
 import { after, before, beforeEach, describe, it } from "node:test";
-import { prepareCalendarObject } from "@remit/calendar-service";
+import {
+	deleteCalendarObjectWrite,
+	prepareCalendarObject,
+} from "@remit/calendar-service";
 import type {
 	CalendarCollectionItem,
 	CalendarObjectItem,
@@ -632,33 +635,131 @@ describe("a person's change that waits", () => {
 		});
 	}
 
-	it("keeps the person's version of an event that the provider deleted, until it is back", async () => {
-		await changeInRemit("event", MINE, { state: CalendarChangeState.Conflict });
-		provider.cancel("event");
+	const DELETED = {
+		kind: CalendarChangeKind.Delete,
+		state: CalendarChangeState.Refused,
+	};
+	const deleteInRemit = async (eventId: string): Promise<void> => {
+		const { accountConfigId } = w.account;
+		const { calendarId } = calendar;
+		await w.client.calendarStore.commit([
+			deleteCalendarObjectWrite({
+				accountConfigId,
+				calendarId,
+				calendarObjectId: deriveCalendarObjectId(calendarId, eventId),
+			}),
+		]);
+	};
+	const deletions = [
+		["the changes", () => provider.cancel("event")],
+		[
+			"the whole calendar",
+			() => {
+				provider.forget("event");
+				provider.expireCursors();
+			},
+		],
+	] as const;
+
+	for (const [read, deleteThere] of deletions) {
+		it(`keeps the person's version of an event that the provider deleted, until it is back, with a read of ${read}`, async () => {
+			await changeInRemit("event", MINE, {
+				state: CalendarChangeState.Conflict,
+			});
+			deleteThere();
+			await run(job());
+
+			assert.deepEqual(await summaries(), ["Mine"]);
+			assert.equal((await changeOf("event"))?.baseIcalData, "");
+
+			const back = planning("event", "SUMMARY:Back");
+			provider.put("event", back);
+			await run(job());
+
+			assert.deepEqual(await summaries(), ["Back"]);
+			assert.equal((await changeOf("event"))?.baseIcalData, back);
+		});
+
+		it(`is done when both deleted the event, with a read of ${read}`, async () => {
+			await changeInRemit("event", MINE, DELETED);
+			await deleteInRemit("event");
+			deleteThere();
+
+			await run(job());
+
+			assert.deepEqual(await summaries(), []);
+			assert.equal(await changeOf("event"), null);
+		});
+
+		it(`is done when the provider deleted an event that it kept from a delete, with a read of ${read}`, async () => {
+			await changeInRemit("event", MINE, DELETED);
+			deleteThere();
+
+			await run(job());
+
+			assert.deepEqual(await summaries(), []);
+			assert.equal(await changeOf("event"), null);
+		});
+	}
+
+	it("keeps a delete that waits while the provider has its event, also when it can't be read", async () => {
+		await changeInRemit("event", MINE, DELETED);
+		await deleteInRemit("event");
+		provider.garble("event");
+		provider.expireCursors();
 		await run(job());
 
-		assert.deepEqual(await summaries(), ["Mine"]);
-		assert.equal((await changeOf("event"))?.baseIcalData, "");
+		assert.ok(await changeOf("event"));
 
-		const back = planning("event", "SUMMARY:Back");
-		provider.put("event", back);
+		provider.put("event", planning("event", "SUMMARY:Planning"));
 		await run(job());
 
-		assert.deepEqual(await summaries(), ["Back"]);
-		assert.equal((await changeOf("event"))?.baseIcalData, back);
+		assert.deepEqual(await summaries(), ["Planning"]);
+		assert.ok(await changeOf("event"));
 	});
 
-	it("is done when both deleted the event", async () => {
-		await changeInRemit("event", MINE, {
-			kind: CalendarChangeKind.Delete,
+	it("doesn't keep a changed date that the provider no longer has", async () => {
+		const series = planning("event", DAILY, "SUMMARY:Daily");
+		provider.put("event", series);
+		provider.put(
+			"event",
+			dateOf("event", DAY_2, "DTSTART:20260902T140000Z", "SUMMARY:Later"),
+			DAY_2,
+		);
+		await run(job());
+		await changeInRemit("event", (await storedAs("event")).icalData, {
 			state: CalendarChangeState.Refused,
 		});
-		provider.cancel("event");
+		provider.forget("event", DAY_2);
+		provider.expireCursors();
+
+		await run(job());
+
+		assert.ok((await shown()).includes("2026-09-02T09:00 Daily"));
+		assert.ok(await changeOf("event"));
+	});
+
+	it("doesn't bring an event back whose delete landed while the provider answered", async () => {
+		await changeInRemit("event", MINE, { kind: CalendarChangeKind.Delete });
+		await deleteInRemit("event");
+		provider.put("event", planning("event", "SUMMARY:Theirs"));
+		provider.beforeDone = () =>
+			w.client.calendarStore
+				.commit([
+					{
+						kind: "DeleteChange",
+						accountConfigId: w.account.accountConfigId,
+						calendarObjectId: deriveCalendarObjectId(
+							calendar.calendarId,
+							"event",
+						),
+					},
+				])
+				.then(() => {});
 
 		await run(job());
 
 		assert.deepEqual(await summaries(), []);
-		assert.equal(await changeOf("event"), null);
 	});
 });
 
@@ -676,7 +777,16 @@ describe("the list of calendars", () => {
 		...settings,
 	});
 
-	it("connects new calendars, and queues a read of each that is on", async () => {
+	/** The provider with another answer to who asks for its list. */
+	const listing = (listCalendars: () => Promise<RemoteCalendar[]>) => {
+		const other = provider.listed();
+		assert.ok(other.provider.calendar);
+		other.provider.calendar.listCalendars = listCalendars;
+		return other;
+	};
+
+	it("connects new calendars, and queues a first read of each that is on", async () => {
+		await run(job());
 		provider.list = [
 			listed(TEAM, { name: "Renamed at the provider" }),
 			listed("family", { name: "Family", readOnly: true }),
@@ -703,15 +813,15 @@ describe("the list of calendars", () => {
 				["holidays", "Cal3", false, false],
 			],
 		);
-		const on = held
-			.filter((one) => one.subscriptionEnabled)
-			.map((one) => one.calendarId);
-		const jobs = queuedOf("SYNC_CALENDAR");
+		const family = held.find((one) => one.remoteCalendarId === "family");
 		assert.deepEqual(
-			new Set(jobs.map(({ body }) => body.calendarId)),
-			new Set(on),
+			new Set(
+				queuedOf("SYNC_CALENDAR").map(({ body }) =>
+					[body.calendarId, body.timestamp].join(" "),
+				),
+			),
+			new Set([`${family?.calendarId} ${requestedAt}`]),
 		);
-		assert.ok(jobs.every(({ body }) => body.timestamp === requestedAt));
 	});
 
 	it("reads a calendar in full once its time zone changed", async () => {
@@ -722,6 +832,10 @@ describe("the list of calendars", () => {
 
 		await run(job({}));
 		const { timezone, readOnly } = await row();
+		assert.deepEqual(
+			queuedOf("SYNC_CALENDAR").map(({ body }) => body.calendarId),
+			[calendar.calendarId],
+		);
 		await run(job());
 
 		assert.deepEqual([timezone, readOnly], ["Asia/Tokyo", true]);
@@ -742,21 +856,31 @@ describe("the list of calendars", () => {
 		);
 	});
 
-	it("reads the calendars that are there when the list can't be read", async () => {
-		const failing = provider.listed();
-		assert.ok(failing.provider.calendar);
-		failing.provider.calendar.listCalendars = async () => {
+	it("queues nothing when the list can't be read", async () => {
+		const failing = listing(async () => {
 			throw new Error("the list is down");
-		};
+		});
 
 		await assert.rejects(
 			run(job({}), contextFor({}, failing)),
 			/the list is down/,
 		);
 
+		assert.deepEqual(w.queued(), []);
+	});
+
+	it("keeps a calendar that a newer list connected meanwhile", async () => {
+		const older = listing(async () => {
+			provider.list = [listed(TEAM), listed("family")];
+			await run(job({}));
+			return [listed(TEAM)];
+		});
+
+		await run(job({}), contextFor({}, older));
+
 		assert.deepEqual(
-			queuedOf("SYNC_CALENDAR").map(({ body }) => body.calendarId),
-			[calendar.calendarId],
+			(await calendars()).map((one) => one.remoteCalendarId).sort(),
+			["family", TEAM].sort(),
 		);
 	});
 });

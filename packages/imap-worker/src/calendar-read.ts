@@ -72,6 +72,16 @@ const putChange = (
 	change: { ...change, baseIcalData },
 });
 
+/** A whole event that the provider doesn't have. */
+const cancelledPart = (eventId: string): RemotePart => ({
+	at: { calendarId: "", eventId, recurrenceId: "" },
+	state: "Cancelled",
+	icalData: "",
+	version: "",
+	writtenBy: "",
+	original: null,
+});
+
 /**
  * The parts of an event with a change that waits for the person. The calendar
  * shows the provider's version of such an event, and the person's own when the
@@ -341,19 +351,45 @@ export const readConnectedCalendar = async (
 		if (writes.length > 0) await commit();
 		const changes = await listOpenChanges();
 		for (const object of await calendarObject.listByCalendar(calendarId)) {
-			if (changes.has(object.calendarObjectId)) continue;
-			const { resourceName } = object;
+			const { resourceName, calendarObjectId } = object;
+			const change = changes.get(calendarObjectId) ?? null;
+			changes.delete(calendarObjectId);
+			if (change?.state === CalendarChangeState.Pending) continue;
 			const event = seen.get(resourceName);
 			if (!event) {
 				if (object.syncSequence > started.syncSequence) continue;
-				await put(resourceName, object, null, null);
+				await applyToEvent(
+					resourceName,
+					[cancelledPart(resourceName)],
+					object,
+					change,
+				);
 				continue;
 			}
 			const { dates, etag, isLeftAlone } = event;
 			if (!dates || isLeftAlone || etag !== object.etag) continue;
 			const kept = await keepEventDates(object.icalData, dates, timezone);
-			if (kept.ok) await put(resourceName, object, null, kept.value);
+			if (kept.ok) await put(resourceName, object, change, kept.value);
 			else report(resourceName, kept.error.code);
+		}
+		// A delete that waits has no event in remit any more.
+		const listed = new Set(
+			[...seen.keys()].map((id) => deriveCalendarObjectId(calendarId, id)),
+		);
+		for (const [calendarObjectId, change] of changes) {
+			if (change.state === CalendarChangeState.Pending) continue;
+			if (change.kind !== CalendarChangeKind.Delete) continue;
+			if (listed.has(calendarObjectId)) continue;
+			await add([
+				{
+					kind: "RequireEvent",
+					accountConfigId,
+					calendarObjectId,
+					object: null,
+					change,
+				},
+				{ kind: "DeleteChange", accountConfigId, calendarObjectId },
+			]);
 		}
 	};
 
@@ -370,6 +406,8 @@ export const readConnectedCalendar = async (
 		}
 	}
 
+	// Before the provider answers, so a change that lands meanwhile is known.
+	await listOpenChanges();
 	let parts: (RemotePart | UnreadablePart)[] = [];
 	for await (const change of changesOrFailure()) {
 		if (change.kind === "Part") {

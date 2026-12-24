@@ -34,6 +34,17 @@ const subscribedIn = (
 			source === CalendarSource.Subscribed && subscriptionEnabled,
 	);
 
+/** The calendars among these that came with an account's sign-in. */
+export const connectedTo = (
+	accountId: string,
+	calendars: readonly CalendarCollectionItem[],
+): CalendarCollectionItem[] =>
+	calendars.filter(
+		(calendar) =>
+			calendar.source === CalendarSource.Connected &&
+			calendar.accountId === accountId,
+	);
+
 /**
  * The accounts whose calendars somebody can look at. One without any calendar is
  * among them, because the read that should have brought them may have failed.
@@ -47,11 +58,7 @@ const calendarAccountsOf = async (
 	const found: string[] = [];
 	for (const account of accounts) {
 		const { accountId } = account;
-		const held = calendars.filter(
-			(calendar) =>
-				calendar.source === CalendarSource.Connected &&
-				calendar.accountId === accountId,
-		);
+		const held = connectedTo(accountId, calendars);
 		if (held.length > 0 && !held.some((one) => one.subscriptionEnabled)) {
 			continue;
 		}
@@ -64,7 +71,7 @@ const calendarAccountsOf = async (
 
 /**
  * Queues a read of one connected calendar, or of an account's list of calendars
- * and then of each that is on. The calendar was read for this request once its
+ * and then of each that is new. The calendar was read for this request once its
  * `subscriptionCheckedAt` is at or past `requestedAt`.
  */
 export const requestCalendarSync = (
@@ -84,6 +91,29 @@ export const requestCalendarSync = (
 			...calendar,
 		},
 	});
+
+/**
+ * Queues a read of an account's list of calendars and, beside it, of each that is
+ * on. So a list that can't be read holds up no calendar, and each says for itself
+ * what is wrong.
+ */
+export const requestAccountCalendars = async (
+	queue: CalendarQueue,
+	{
+		accountId,
+		accountConfigId,
+	}: Pick<AccountItem, "accountId" | "accountConfigId">,
+	calendars: readonly CalendarCollectionItem[],
+	requestedAt: number,
+): Promise<void> => {
+	const ofAccount = { accountId, accountConfigId, requestedAt };
+	await requestCalendarSync(queue, ofAccount);
+	for (const calendar of connectedTo(accountId, calendars)) {
+		const { calendarId, subscriptionEnabled } = calendar;
+		if (!subscriptionEnabled) continue;
+		await requestCalendarSync(queue, { ...ofAccount, calendarId });
+	}
+};
 
 export interface CalendarSignIn {
 	provider: string;
@@ -128,11 +158,12 @@ export const requestCalendarRefresh = async (
 		calendars,
 	);
 	for (const accountId of accountIds) {
-		await requestCalendarSync(client.queues.calendar, {
-			accountId,
-			accountConfigId,
+		await requestAccountCalendars(
+			client.queues.calendar,
+			{ accountId, accountConfigId },
+			calendars,
 			requestedAt,
-		});
+		);
 	}
 };
 

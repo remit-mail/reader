@@ -43,7 +43,8 @@ interface HeldEvent {
 	cancelled: Map<string, ICAL.Property>;
 }
 
-const TIMES = ["dtstart", "rrule", "rdate", "exrule", "exdate"];
+/** Not EXDATE: a date that is left out moves no other. */
+const TIMES = ["dtstart", "rrule", "rdate", "exrule"];
 
 /** What decides on which dates a series falls, as text. */
 const timesOf = (master: ICAL.Component): string =>
