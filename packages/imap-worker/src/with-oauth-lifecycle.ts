@@ -27,7 +27,8 @@
  */
 
 import type { AccountItem } from "@remit/data-ports";
-import { AccountAuthType, ConnectionState } from "@remit/domain-enums";
+import { signInProviderOf } from "@remit/data-ports/account-sign-in";
+import { ConnectionState } from "@remit/domain-enums";
 import type { Logger } from "@remit/logger";
 import { RefreshTokenError } from "@remit/mail-oauth-service";
 import {
@@ -135,7 +136,7 @@ export const withOAuthLifecycle = async (
 		// have no such path so we rethrow to preserve pre-PR batch-item-failure
 		// behaviour instead of permanently fencing the account.
 		if (err instanceof MailConnectionError && err.kind === "auth") {
-			if (account.authType !== AccountAuthType.OauthMicrosoft) {
+			if (!signInProviderOf(account)) {
 				throw err;
 			}
 			log.warn(

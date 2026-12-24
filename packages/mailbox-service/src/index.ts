@@ -14,7 +14,6 @@ export {
 	resolveConnectionCredentials,
 	type StoredCredentialFields,
 	shownConnection,
-	signInProviderOf,
 } from "./account-credentials.js";
 export {
 	hasChildren,

@@ -514,4 +514,62 @@ describe("an import onto an account that is already there", () => {
 		assert.equal(stored.passwordHash, "stored");
 		assert.equal(stored.smtpPasswordHash, undefined);
 	});
+
+	const signedInWith = (provider: string) =>
+		repos.account.update(
+			ACCOUNT_ID,
+			{
+				authType: "oauth",
+				provider,
+				providerAccountId: "person-1",
+				oauthRefreshTokenHash: "stored-token",
+			},
+			["passwordHash", "smtpPasswordHash"],
+		);
+
+	it("keeps the sign-in of a Microsoft account, and the form its row has", async () => {
+		await givenPasswordAccount();
+		await signedInWith("microsoft");
+
+		const report = await importDocument(await exportDocument());
+
+		assert.deepEqual(report.accountsNeedingCredentials, []);
+		const stored = await repos.account.get(ACCOUNT_ID);
+		assert.equal(stored.authType, "oauth");
+		assert.equal(stored.provider, "microsoft");
+		assert.equal(stored.oauthRefreshTokenHash, "stored-token");
+		assert.equal((await shownAccount()).connectionState, "authenticated");
+	});
+
+	it("takes the sign-in of any provider away when the file has a password account", async () => {
+		const source = await givenPasswordAccount();
+		await signedInWith("example");
+
+		const report = await importDocument(source);
+
+		assert.deepEqual(report.accountsNeedingCredentials, [ACCOUNT_ID]);
+		const stored = await repos.account.get(ACCOUNT_ID);
+		assert.equal(stored.authType, "password");
+		assert.equal(stored.provider, "");
+		assert.equal(stored.providerAccountId, "");
+		assert.equal(stored.oauthRefreshTokenHash, undefined);
+		assert.equal((await shownAccount()).connectionState, "credentials_missing");
+	});
+
+	it("refuses other servers for an account of any provider", async () => {
+		const source = await givenPasswordAccount();
+		await signedInWith("example");
+		const before = await repos.account.get(ACCOUNT_ID);
+
+		const report = await importDocument(
+			withServers(source, { imap: { host: "imap.example.net" } }),
+		);
+
+		assert.equal(report.valid, false);
+		assert.deepEqual(
+			report.errors.map(({ code }) => code),
+			["account_servers_fixed"],
+		);
+		assert.deepEqual(await repos.account.get(ACCOUNT_ID), before);
+	});
 });
