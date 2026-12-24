@@ -6,6 +6,11 @@ import type {
 	SyncWarningItem,
 } from "@remit/data-ports";
 import { base36uuid } from "@remit/data-ports/id";
+import {
+	AccountService,
+	ConnectionState,
+	SyncPhase,
+} from "@remit/domain-enums";
 import type { Logger } from "@remit/logger";
 import type { SyncMessageBodyEvent } from "@remit/mailbox-service";
 import {
@@ -94,23 +99,34 @@ const askForTexts = async (
 		bodyBatchSize,
 	}: Pick<ProcessAccountExportDeps, "bodyQueue" | "bodyBatchSize">,
 ): Promise<void> => {
-	const jobs = Map.groupBy(mails, ({ mailboxId, bodyStorageKey }) =>
-		JSON.stringify([mailboxId, bodyStorageKey !== undefined]),
-	);
-	for (const inFolder of jobs.values()) {
-		const [{ accountId, mailboxId, bodyStorageKey }] = inFolder;
-		for (let from = 0; from < inFolder.length; from += bodyBatchSize) {
+	const jobs = new Map<
+		string,
+		Pick<AccountMail, "accountId" | "mailboxId"> & {
+			messageIds: string[];
+			force: boolean;
+		}
+	>();
+	for (const { accountId, mailboxId, messageId, bodyStorageKey } of mails) {
+		const force = bodyStorageKey !== undefined;
+		const key = JSON.stringify([mailboxId, force]);
+		const job = jobs.get(key) ?? {
+			accountId,
+			mailboxId,
+			messageIds: [],
+			force,
+		};
+		job.messageIds.push(messageId);
+		jobs.set(key, job);
+	}
+	for (const { messageIds, ...job } of jobs.values()) {
+		for (let from = 0; from < messageIds.length; from += bodyBatchSize) {
 			await bodyQueue.send({
 				body: {
 					type: "SYNC_MESSAGE_BODY",
 					eventId: base36uuid(),
 					timestamp: Date.now(),
-					accountId,
-					mailboxId,
-					messageIds: inFolder
-						.slice(from, from + bodyBatchSize)
-						.map(({ messageId }) => messageId),
-					force: bodyStorageKey !== undefined,
+					...job,
+					messageIds: messageIds.slice(from, from + bodyBatchSize),
 				},
 			});
 		}
@@ -135,10 +151,17 @@ async function* filesOfCopy(
 		accounts.map(({ accountId, email }) => [accountId, email]),
 	);
 	// An account can stop syncing mail and keep what it has. Remit leaves its
-	// mailbox alone then, also for a text that is missing.
+	// mailbox alone then, also for a text that is missing. It does so too while it
+	// can't read the account. A password that the mail server refuses only shows
+	// in `syncPhase`, and a copy after the next good sync asks again.
 	const syncsMail = new Set(
 		accounts
-			.filter(({ syncedServices }) => syncedServices.includes("Mail"))
+			.filter(
+				({ syncedServices, connectionState, syncPhase }) =>
+					syncedServices.includes(AccountService.Mail) &&
+					connectionState !== ConnectionState.ReauthRequired &&
+					syncPhase !== SyncPhase.error,
+			)
 			.map(({ accountId }) => accountId),
 	);
 	const mailsIn = new Map<string, number>();
