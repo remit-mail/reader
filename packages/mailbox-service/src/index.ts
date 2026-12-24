@@ -478,5 +478,6 @@ export type {
 } from "./types.js";
 export {
 	ExpungeRefusedError,
+	FlagRefusedError,
 	MailConnectionError,
 } from "./types.js";

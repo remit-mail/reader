@@ -13,6 +13,7 @@ import { nodeTransport } from "./node-transport.js";
 import {
 	ExpungeRefusedError,
 	FETCHED_PIECE_BYTES,
+	FlagRefusedError,
 	type ImapMessage,
 	MailConnectionError,
 	MailCutOffError,
@@ -769,5 +770,58 @@ describe("ImapFlowConnection.deleteMessages", () => {
 
 		const unknown = deleting([5], false).connection;
 		await assert.rejects(unknown.deleteMessages([5]), /SEARCH failed/);
+	});
+});
+
+describe("ImapFlowConnection.changeFlag", () => {
+	/** imapflow answers a STORE with `answer`, and the search after it with `matched`. */
+	const changing = (answer: boolean, matched: number[] | false) => {
+		const searches: unknown[] = [];
+		const connection = buildConnectionWithClient({
+			messageFlagsAdd: async () => answer,
+			messageFlagsRemove: async () => answer,
+			search: async (query: unknown) => {
+				searches.push(query);
+				return matched;
+			},
+		});
+		Object.assign(connection as unknown as Record<string, unknown>, {
+			currentMailbox: "INBOX",
+		});
+		return { connection, searches };
+	};
+
+	it("takes a change as done only when the server shows it", async () => {
+		for (const answer of [true, false]) {
+			await changing(answer, []).connection.changeFlag(5, "\\Seen", "add");
+			await assert.rejects(
+				changing(answer, [5]).connection.changeFlag(5, "\\Seen", "add"),
+				FlagRefusedError,
+			);
+		}
+	});
+
+	it("looks for the state from before the change", async () => {
+		for (const [flagName, operation, before] of [
+			["\\Seen", "add", { seen: false }],
+			["\\Seen", "remove", { seen: true }],
+			["\\Flagged", "add", { flagged: false }],
+			["\\Flagged", "remove", { flagged: true }],
+		] as const) {
+			const { connection, searches } = changing(true, []);
+			await connection.changeFlag(5, flagName, operation);
+			assert.deepEqual(searches, [{ uid: "5", ...before }]);
+		}
+	});
+
+	it("fails without a verdict when the connection broke", async () => {
+		await assert.rejects(
+			changing(false, false).connection.changeFlag(5, "\\Seen", "add"),
+			/SEARCH failed/,
+		);
+	});
+
+	it("accepts a server that keeps no keywords", async () => {
+		await changing(false, [5]).connection.changeFlag(5, "$Junk", "add");
 	});
 });

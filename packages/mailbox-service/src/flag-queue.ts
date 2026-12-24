@@ -2,6 +2,8 @@ import type {
 	IMessageFlagRepository,
 	IMessageRepository,
 	IThreadMessageRepository,
+	MessageFlagPushItem,
+	MessageItem,
 } from "@remit/data-ports";
 import { NotFoundError } from "@remit/data-ports/errors";
 import { MessageSystemFlag, StarColor } from "@remit/domain-enums";
@@ -64,8 +66,8 @@ export interface FlagQueueConfig {
  *
  * Every flip below follows the SAME sequence: persist the pending marker
  * FIRST via {@link FlagPushService.flip} (the durable record IMAP still owes
- * this push, and best-effort enqueues a wake-up hint), THEN apply locally
- * (MessageFlag + ThreadMessage). The marker write is what makes the user's
+ * this push), THEN apply locally (MessageFlag + ThreadMessage), THEN wake the
+ * worker ({@link FlagPushService.wake}). The marker write is what makes the user's
  * intent durable — not the enqueue, which may fail freely (see
  * `FlagPushService`'s own doc) — and writing it first means a crash before
  * the local write leaves an unapplied local flip behind an already-durable
@@ -281,6 +283,33 @@ export class FlagQueueService {
 		return changes;
 	};
 
+	/** The marker, then what the app shows, then the wake-up. */
+	private setRead = async (
+		accountId: string,
+		accountConfigId: string,
+		{ messageId, mailboxId }: MessageItem,
+		isRead: boolean,
+	): Promise<boolean> => {
+		const changed = await this.flipFlag(
+			accountId,
+			accountConfigId,
+			messageId,
+			mailboxId,
+			MessageSystemFlag.Seen,
+			isRead ? "add" : "remove",
+		);
+		if (changed) {
+			await this.updateThreadMessageIsRead(accountConfigId, messageId, isRead);
+			await this.flagPushService.wake({
+				accountId,
+				accountConfigId,
+				messageId,
+				flagName: MessageSystemFlag.Seen,
+			});
+		}
+		return changed;
+	};
+
 	/**
 	 * Mark a message as read (add \Seen flag).
 	 * Updates MessageFlag, ThreadMessage.isRead, and persists a pending
@@ -297,18 +326,12 @@ export class FlagQueueService {
 	): Promise<void> => {
 		const message = await this.messageService.get(messageId);
 
-		const changed = await this.flipFlag(
+		const changed = await this.setRead(
 			accountId,
 			accountConfigId,
-			messageId,
-			message.mailboxId,
-			MessageSystemFlag.Seen,
-			"add",
+			message,
+			true,
 		);
-
-		if (changed) {
-			await this.updateThreadMessageIsRead(accountConfigId, messageId, true);
-		}
 
 		this.log.info(
 			{ messageId, changed },
@@ -332,18 +355,12 @@ export class FlagQueueService {
 	): Promise<void> => {
 		const message = await this.messageService.get(messageId);
 
-		const changed = await this.flipFlag(
+		const changed = await this.setRead(
 			accountId,
 			accountConfigId,
-			messageId,
-			message.mailboxId,
-			MessageSystemFlag.Seen,
-			"remove",
+			message,
+			false,
 		);
-
-		if (changed) {
-			await this.updateThreadMessageIsRead(accountConfigId, messageId, false);
-		}
 
 		this.log.info(
 			{ messageId, changed },
@@ -371,21 +388,7 @@ export class FlagQueueService {
 
 		// Handle isRead -> \Seen flag
 		if (input.isRead !== undefined) {
-			const changed = await this.flipFlag(
-				accountId,
-				accountConfigId,
-				messageId,
-				message.mailboxId,
-				MessageSystemFlag.Seen,
-				input.isRead ? "add" : "remove",
-			);
-			if (changed) {
-				await this.updateThreadMessageIsRead(
-					accountConfigId,
-					messageId,
-					input.isRead,
-				);
-			}
+			await this.setRead(accountId, accountConfigId, message, input.isRead);
 		}
 
 		// `hasStars` is the boolean of record (the byStarred index sort key) and
@@ -409,7 +412,7 @@ export class FlagQueueService {
 			const color =
 				input.starColor ?? (starred ? StarColor.Yellow : StarColor.None);
 
-			await this.flipFlag(
+			const changed = await this.flipFlag(
 				accountId,
 				accountConfigId,
 				messageId,
@@ -423,6 +426,14 @@ export class FlagQueueService {
 				hasStars: starred,
 				star: color,
 			});
+			if (changed) {
+				await this.flagPushService.wake({
+					accountId,
+					accountConfigId,
+					messageId,
+					flagName: MessageSystemFlag.Flagged,
+				});
+			}
 		}
 
 		// Return current state
@@ -439,5 +450,41 @@ export class FlagQueueService {
 		);
 
 		return { messageId, isRead, isStarred };
+	};
+
+	/**
+	 * Show a mail again as it was before a change the mail server did not take.
+	 * The caller drops the marker after this, so a worker that stops in between
+	 * leaves a change that is still owed. A keyword has no local state to undo.
+	 */
+	undo = async (
+		change: Pick<
+			MessageFlagPushItem,
+			"accountConfigId" | "messageId" | "flagName" | "operation"
+		>,
+	): Promise<void> => {
+		const { accountConfigId, messageId, flagName } = change;
+		if (
+			flagName !== MessageSystemFlag.Seen &&
+			flagName !== MessageSystemFlag.Flagged
+		) {
+			return;
+		}
+
+		const present = change.operation === "remove";
+		if (present) {
+			await this.messageFlagService.addFlag(messageId, flagName);
+		} else {
+			await this.messageFlagService.removeFlag(messageId, flagName);
+		}
+
+		if (flagName === MessageSystemFlag.Seen) {
+			await this.updateThreadMessageIsRead(accountConfigId, messageId, present);
+			return;
+		}
+		await this.updateThreadMessageStars(accountConfigId, messageId, {
+			hasStars: present,
+			star: present ? StarColor.Yellow : StarColor.None,
+		});
 	};
 }
