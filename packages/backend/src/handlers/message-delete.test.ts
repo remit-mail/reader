@@ -74,8 +74,8 @@ const staleInboxRow = async (t: TestContext) => {
 		);
 		return response;
 	};
-	const postDelete = async (body: Record<string, unknown>) => {
-		const response = await post("delete", body);
+	const postDelete = async (body: Record<string, unknown>, query = "") => {
+		const response = await post(`delete${query}`, body);
 		assert.equal(response.status, 200);
 		return response.json();
 	};
@@ -139,6 +139,69 @@ describe("POST /messages/delete on a message another client moved to Trash", () 
 			{ successCount: 1, failureCount: 0 },
 		);
 		assert.equal(queue.sent.length, 1);
+	});
+});
+
+describe("POST /messages/delete with a confirmation", () => {
+	it("erases only the messages that are in Trash", async (t) => {
+		const { store, account, queue, messageId, inbox, postDelete } =
+			await staleInboxRow(t);
+		const { message: listed } = await seedMessage(store, account, inbox, 1);
+		const erase = {
+			messageIds: [messageId, listed.messageId],
+			permanent: true,
+		};
+
+		assert.deepEqual(await postDelete(erase, "?confirmation=2"), {
+			successCount: 1,
+			failureCount: 1,
+		});
+
+		assert.deepEqual(
+			queue.sent.map(({ body }) => [body.operation, body.messageId]),
+			[["permanent_delete", messageId]],
+		);
+		assert.deepEqual(await store.message.get(listed.messageId), listed);
+	});
+
+	it("keeps to the folder the request expects as well", async (t) => {
+		const { queue, messageId, inbox, postDelete } = await staleInboxRow(t);
+		const erase = { messageIds: [messageId], permanent: true };
+		const expected = { ...erase, expectedMailboxId: inbox.mailboxId };
+
+		assert.deepEqual(await postDelete(expected, "?confirmation=1"), {
+			successCount: 0,
+			failureCount: 1,
+		});
+		assert.deepEqual(queue.sent, []);
+	});
+
+	for (const confirmation of ["2", "0", "", "one", "1&confirmation=1"]) {
+		it(`erases nothing when one message is confirmed as "${confirmation}"`, async (t) => {
+			const { store, queue, messageId, trashed, post } = await staleInboxRow(t);
+
+			const response = await post(`delete?confirmation=${confirmation}`, {
+				messageIds: [messageId],
+				permanent: true,
+			});
+
+			assert.equal(response.status, 400);
+			assert.equal((await response.json()).code, "invalid_request");
+			assert.deepEqual(queue.sent, []);
+			assert.deepEqual(await store.message.get(messageId), trashed);
+		});
+	}
+
+	it("counts a message that is in the request twice once", async (t) => {
+		const { queue, messageId, post } = await staleInboxRow(t);
+
+		const response = await post("delete?confirmation=2", {
+			messageIds: [messageId, messageId],
+			permanent: true,
+		});
+
+		assert.equal(response.status, 400);
+		assert.deepEqual(queue.sent, []);
 	});
 });
 

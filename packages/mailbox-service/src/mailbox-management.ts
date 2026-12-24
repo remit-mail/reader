@@ -18,7 +18,7 @@ import type { FlatMailboxInfo, IImapConnection } from "./types.js";
 /** The folder a recorded delete names, and what the delete may do to its mail. */
 export type FolderDelete = Pick<
 	MailboxDeleteEvent,
-	"path" | "uidValidity" | "requireEmpty" | "moveMailTo"
+	"path" | "uidValidity" | "requireEmpty" | "moveMailTo" | "confirmedCount"
 >;
 
 /**
@@ -792,7 +792,7 @@ export class MailboxManagementService {
 		standing: MailboxItem,
 		folder: FolderDelete,
 	): Promise<string | undefined> => {
-		const { path, requireEmpty, moveMailTo } = folder;
+		const { path, requireEmpty, moveMailTo, confirmedCount } = folder;
 		let found = await this.findFolder(connection, standing, folder);
 		if (found.outcome === "Present" && found.messages > 0 && moveMailTo) {
 			const moveFailure = await this.moveAllMail(
@@ -813,8 +813,12 @@ export class MailboxManagementService {
 			return "The mail server did not say which folder this is, so it was not deleted";
 		}
 		const { messages } = found;
-		if (requireEmpty && messages > 0) {
-			return `The folder still holds ${messages} ${messages === 1 ? "message" : "messages"} on the mail server, so it was not deleted`;
+		const held = `${messages} ${messages === 1 ? "message" : "messages"}`;
+		if (confirmedCount !== undefined && messages !== confirmedCount) {
+			return `The folder holds ${held} on the mail server and not the ${confirmedCount} that were confirmed, so it was not deleted`;
+		}
+		if (confirmedCount === undefined && requireEmpty && messages > 0) {
+			return `The folder still holds ${held} on the mail server, so it was not deleted`;
 		}
 
 		await connection.deleteMailbox(path);

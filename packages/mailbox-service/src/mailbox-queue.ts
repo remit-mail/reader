@@ -61,6 +61,12 @@ export interface MailboxDeleteEvent {
 	requireEmpty: boolean;
 	/** Move everything the server holds in the folder here before the delete. */
 	moveMailTo: string | null;
+	/**
+	 * How many messages the person agreed to erase with the folder. It takes the
+	 * place of `requireEmpty`, which is set next to it so that a worker that does
+	 * not know this field yet keeps the mail.
+	 */
+	confirmedCount?: number;
 }
 
 export type MailboxManagementEvent =
@@ -351,7 +357,11 @@ export class MailboxQueueService {
 		{
 			requireEmpty,
 			moveMailTo,
-		}: { requireEmpty: boolean; moveMailTo: string | null } = {
+			confirmedCount,
+		}: Pick<
+			MailboxDeleteEvent,
+			"requireEmpty" | "moveMailTo" | "confirmedCount"
+		> = {
 			requireEmpty: false,
 			moveMailTo: null,
 		},
@@ -395,8 +405,9 @@ export class MailboxQueueService {
 			mailboxId,
 			path: recorded.fullPath,
 			uidValidity: recorded.uidValidity,
-			requireEmpty,
+			requireEmpty: requireEmpty || confirmedCount !== undefined,
 			moveMailTo,
+			confirmedCount,
 		});
 	};
 
