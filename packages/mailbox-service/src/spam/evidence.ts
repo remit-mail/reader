@@ -97,7 +97,10 @@ export const buildSpamRequest = (
 	const { signerDomain } = authentication;
 	return {
 		message: {
-			raw: raw.toString("base64"),
+			// Only rspamd reads the mail as it was sent.
+			get raw() {
+				return raw.toString("base64");
+			},
 			headers,
 			text,
 			html,

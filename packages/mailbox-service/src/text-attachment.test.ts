@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { renderablePart } from "@remit/data-ports/message-parts";
 import {
-	mapMessagePartsToContent,
+	type MapperInput,
 	materializedSentinelOf,
 } from "./body-part-mapper.js";
 import { type MimeNode, walkMimeStructure } from "./mime-walker.js";
@@ -14,6 +14,7 @@ import {
 	renderEml,
 	treeToBodyParts,
 } from "./test-helpers/mime-tree-generator.js";
+import { partsOf } from "./test-helpers/part-store.js";
 
 const leaf = (
 	contentType: LeafContentType,
@@ -37,21 +38,12 @@ const multipart = (
 	...children: MimeTreeNode[]
 ): MultipartNode => ({ kind: "multipart", subtype, children });
 
-const contentsOf = async (
-	parts: Parameters<typeof mapMessagePartsToContent>[0],
-	source: string,
-) => {
-	const contents = new Map<string, string>();
-	for await (const pairs of mapMessagePartsToContent(
-		parts,
-		Buffer.from(source),
-	)) {
-		for (const { partPath, content } of pairs) {
-			contents.set(partPath, content.toString("utf8"));
-		}
-	}
-	return contents;
-};
+const contentsOf = async (parts: readonly MapperInput[], source: string) =>
+	new Map(
+		[...(await partsOf(parts, Buffer.from(source)))].map(
+			([partPath, content]) => [partPath, content.toString("utf8")],
+		),
+	);
 
 /**
  * What a client shows and what each file holds, for parts listed in mail order

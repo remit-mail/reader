@@ -10,6 +10,9 @@ declare module "mailparser" {
 	interface Attachment {
 		partId?: string;
 	}
+	interface AttachmentStream {
+		partId?: string;
+	}
 	interface ParsedMail {
 		/** Whether `text` was made from the HTML, because the sender wrote none. */
 		isTextFromHtml?: boolean;

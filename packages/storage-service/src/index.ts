@@ -49,6 +49,7 @@ export {
 	messageObjectKeysOf,
 	type OutboxAttachmentListItem,
 	type OutboxAttachmentUploadTarget,
+	openStoredMail,
 	type ParsedAttachmentMeta,
 	type ParsedBody,
 	type ParsedContentStorageKey,
