@@ -189,38 +189,6 @@ const personKey = (
 	providerAccountId: string,
 ): string => (providerAccountId ? `${provider}:${providerAccountId}` : "");
 
-/**
- * The account this instance already has for one in the file. The provider's own
- * id of the person decides first, because their address can change there and one
- * person has one account. Then the account id decides, and then the email.
- */
-const heldAccounts = (
-	existing: ExistingConfig,
-): ((account: ConfigAccount) => AccountItem | undefined) => {
-	const byPerson = new Map(
-		existing.accounts.map(
-			(account) =>
-				[
-					personKey(linkedProviderOf(account), account.providerAccountId),
-					account,
-				] as const,
-		),
-	);
-	byPerson.delete("");
-	const byId = new Map(
-		existing.accounts.map((account) => [account.accountId, account] as const),
-	);
-	const byEmail = new Map(
-		existing.accounts.map(
-			(account) => [normalize(account.email), account] as const,
-		),
-	);
-	return (account) =>
-		byPerson.get(personOf(account)) ??
-		byId.get(account.accountId) ??
-		byEmail.get(normalize(account.email));
-};
-
 const personOf = ({ credentials }: ConfigAccount): string =>
 	personKey(credentials.provider, credentials.providerAccountId);
 
@@ -230,6 +198,60 @@ const hasMail = (account: ConfigAccount): boolean => account.imap.host !== "";
 /** The provider that the mail in the file signs in with, if any. */
 const mailProviderOf = ({ credentials }: ConfigAccount): string | undefined =>
 	credentials.required === "oauth" ? credentials.provider : undefined;
+
+const sameAddress = (account: ConfigAccount, held: AccountItem): boolean =>
+	normalize(held.email) === normalize(account.email);
+
+const sameMailSignIn = (account: ConfigAccount, held: AccountItem): boolean =>
+	signInProviderOf(held) === mailProviderOf(account);
+
+/** An address can go to somebody else, who has another id at the provider. */
+const isSomebodyElse = (account: ConfigAccount, held: AccountItem): boolean =>
+	personOf(account) !== "" &&
+	held.providerAccountId !== "" &&
+	linkedProviderOf(held) === account.credentials.provider &&
+	held.providerAccountId !== account.credentials.providerAccountId;
+
+/**
+ * What makes an account here the one in the file, strongest first. The
+ * provider's own id of the person decides before anything else, as it does when
+ * they sign in: their address can change there, and one person has one account.
+ */
+const MATCHES: ((account: ConfigAccount, held: AccountItem) => boolean)[] = [
+	(account, held) =>
+		personOf(account) !== "" &&
+		personOf(account) ===
+			personKey(linkedProviderOf(held), held.providerAccountId),
+	(account, held) => held.accountId === account.accountId,
+	(account, held) =>
+		sameAddress(account, held) &&
+		sameMailSignIn(account, held) &&
+		!isSomebodyElse(account, held),
+	(account, held) =>
+		sameAddress(account, held) && !isSomebodyElse(account, held),
+];
+
+/**
+ * The account this instance already has for each one in the file. One address can
+ * have two accounts, so each account here is taken once.
+ */
+const heldAccounts = (
+	document: ReaderConfigDocument,
+	existing: ExistingConfig,
+): ((account: ConfigAccount) => AccountItem | undefined) => {
+	const free = new Set(existing.accounts);
+	const taken = new Map<ConfigAccount, AccountItem>();
+	for (const matches of MATCHES) {
+		for (const account of document.accounts) {
+			if (taken.has(account)) continue;
+			const held = [...free].find((candidate) => matches(account, candidate));
+			if (!held) continue;
+			free.delete(held);
+			taken.set(account, held);
+		}
+	}
+	return (account) => taken.get(account);
+};
 
 const endpointsOf = (account: ConfigAccount) => ({
 	username: account.username,
@@ -340,9 +362,7 @@ const endpointsAfter = (
 ): UpdateAccountInput => {
 	if (!hasMail(account)) return {};
 	const { username, email, ...servers } = endpointsOf(account);
-	return signInProviderOf(held) &&
-		mailProviderOf(account) &&
-		!signsInAnotherWay(held, account)
+	return mailProviderOf(account) && !signsInAnotherWay(held, account)
 		? servers
 		: { username, email, ...servers };
 };
@@ -421,9 +441,21 @@ const validateDocument = (
 ): ConfigImportProblem[] => {
 	const errors: ConfigImportProblem[] = [];
 
-	const held = heldAccounts(existing);
+	const held = heldAccounts(document, existing);
 	for (const account of document.accounts) {
 		const current = held(account);
+		if (
+			!current &&
+			existing.accounts.some(({ accountId }) => accountId === account.accountId)
+		) {
+			errors.push(
+				problem(
+					"account_id_taken",
+					`${account.email} has the id of an account here that another account in this file goes on.`,
+					{ accountId: account.accountId },
+				),
+			);
+		}
 		if (!current || !signInProviderOf(current) || !hasMail(account)) continue;
 		const getsItsMail = current.imapHost === "" && !mailProviderOf(account);
 		if (getsItsMail) continue;
@@ -452,7 +484,15 @@ const validateDocument = (
 
 	duplicate(
 		"accounts",
-		document.accounts.map((account) => normalize(account.email)),
+		document.accounts.map((account) =>
+			mailProviderOf(account) === undefined
+				? normalize(account.email)
+				: `${normalize(account.email)} ${personOf(account) || account.credentials.provider}`,
+		),
+	);
+	duplicate(
+		"accounts",
+		document.accounts.map((account) => account.accountId),
 	);
 	duplicate("accounts", document.accounts.map(personOf).filter(Boolean));
 	duplicate(
@@ -551,7 +591,7 @@ const resolveLiveAccountIds = (
 	document: ReaderConfigDocument,
 	existing: ExistingConfig,
 ): Map<string, string> => {
-	const held = heldAccounts(existing);
+	const held = heldAccounts(document, existing);
 	return new Map(
 		document.accounts.map(
 			(account) =>
@@ -733,7 +773,7 @@ const applyDocument = async (
 	);
 
 	// ---- accounts -------------------------------------------------------
-	const heldFor = heldAccounts(existing);
+	const heldFor = heldAccounts(document, existing);
 	/** The id in the file → the id this instance actually holds it under. */
 	const liveAccountId = resolveLiveAccountIds(document, existing);
 
@@ -1297,7 +1337,7 @@ const plan = (
 	const warnings: ConfigImportProblem[] = [];
 	const accountsNeedingCredentials: string[] = [];
 	const liveAccountId = resolveLiveAccountIds(document, existing);
-	const heldFor = heldAccounts(existing);
+	const heldFor = heldAccounts(document, existing);
 	const heldLabels = new Set(existing.labels.map((label) => label.name));
 	const heldFilters = new Map(
 		existing.filters.map((filter) => [filter.name, filter] as const),

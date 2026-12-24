@@ -661,6 +661,7 @@ describe("an import onto an account that is already there", () => {
 });
 
 describe("the provider of an account, through an export and an import", () => {
+	const OTHER_ID = "b3a1d0c75e644f1b8c2a77e9d";
 	const PERSON = { provider: "example", providerAccountId: "person-1" };
 	const SERVERS = {
 		imapHost: "imap.example.com",
@@ -905,7 +906,7 @@ describe("the provider of an account, through an export and an import", () => {
 		const file = await fileWith(SIGNED_IN);
 		const before = await given({
 			...SIGNED_IN,
-			accountId: "b3a1d0c75e644f1b8c2a77e9d",
+			accountId: OTHER_ID,
 			email: "new@example.com",
 			username: "new@example.com",
 		});
@@ -931,7 +932,7 @@ describe("the provider of an account, through an export and an import", () => {
 				account,
 				{
 					...account,
-					accountId: "b3a1d0c75e644f1b8c2a77e9d",
+					accountId: OTHER_ID,
 					email: "new@example.com",
 				},
 			],
@@ -945,6 +946,81 @@ describe("the provider of an account, through an export and an import", () => {
 			await repos.account.listAllByAccountConfig(ACCOUNT_CONFIG_ID),
 			[],
 		);
+	});
+
+	it("makes another account for somebody else with the same address", async () => {
+		const file = await fileWith(SIGNED_IN);
+		await given({
+			...SIGNED_IN,
+			accountId: OTHER_ID,
+			providerAccountId: "person-2",
+		});
+
+		const report = await imported(file);
+
+		assert.deepEqual(report.accountsNeedingCredentials, [ACCOUNT_ID]);
+		const stored =
+			await repos.account.listAllByAccountConfig(ACCOUNT_CONFIG_ID);
+		assert.deepEqual(
+			new Map(
+				stored.map(({ accountId, providerAccountId }) => [
+					accountId,
+					providerAccountId,
+				]),
+			),
+			new Map([
+				[OTHER_ID, "person-2"],
+				[ACCOUNT_ID, "person-1"],
+			]),
+		);
+		assert.equal(
+			(await repos.account.get(OTHER_ID)).oauthRefreshTokenHash,
+			"stored-token",
+		);
+	});
+
+	for (const signIn of [SIGN_IN, { provider: "example" }]) {
+		it(`moves an app password and a sign-in for one address as two accounts, ${"providerAccountId" in signIn ? "with" : "without"} the provider's id`, async () => {
+			const signedIn = {
+				...SIGNED_IN,
+				providerAccountId: "",
+				...signIn,
+				accountId: OTHER_ID,
+			};
+			await given(PASSWORD);
+			const file = await fileWith(signedIn);
+			assert.equal(file.accounts.length, 2);
+
+			const report = await imported(file);
+			assert.equal(report.accountsNeedingCredentials.length, 2);
+
+			// Only the sign-in is here, under another id, and the file comes again.
+			close();
+			openRemit();
+			const here = "c4b2e1d86f755a2c9d3b88f0e";
+			await given({ ...signedIn, accountId: here });
+			const again = await imported(file);
+
+			assert.deepEqual(again.accountsNeedingCredentials, [ACCOUNT_ID]);
+			const kept = await repos.account.get(here);
+			assert.equal(kept.authType, "oauth");
+			assert.equal(kept.oauthRefreshTokenHash, "stored-token");
+			assert.equal((await repos.account.get(ACCOUNT_ID)).authType, "password");
+		});
+	}
+
+	it("refuses a file when the id of one account is here for the person of another", async () => {
+		await given(PASSWORD);
+		const file = await fileWith({ ...SIGNED_IN, accountId: OTHER_ID });
+		const before = await given(WITH_PASSWORD);
+
+		const report = await importDocument(file);
+
+		assert.deepEqual(
+			report.errors.map(({ code }) => code),
+			["account_id_taken"],
+		);
+		assert.deepEqual(await onlyAccount(), before);
 	});
 
 	for (const [here, providers, name] of [
