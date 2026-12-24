@@ -2817,7 +2817,7 @@ start_held_back() {
 
 # Takes the command that finishes the job.
 held_down_advice() {
-	printf '%s' "These services did not start: ${HELD_DOWN% }. This instance is on $(get_var REMIT_TAG) with its database in place, so nothing is lost. Something is holding them down, usually a port that another program has taken. Check '$PROG logs', clear what is in the way, then run '$PROG $1'."
+	printf '%s' "These services did not start: ${HELD_DOWN% }. Something is holding them down, usually a port that another program has taken. Check '$PROG logs', clear what is in the way, then run '$PROG $1'."
 }
 
 # The self-replace recreates the updater service, and compose kills the container
@@ -2931,7 +2931,7 @@ commit_run() {
 		# the updater's volume, so there a restart is what starts the rest.
 		_finish=restart
 		if state_dir_is_record; then _finish="update --recover"; fi
-		die "$(held_down_advice "$_finish")"
+		die "This instance is on $RUN_TARGET with its database in place, so nothing is lost. $(held_down_advice "$_finish")"
 	fi
 	recheck_availability
 	_verdict="This instance is now running $RUN_TARGET.$QUEUE_SETTINGS_NOTE"
