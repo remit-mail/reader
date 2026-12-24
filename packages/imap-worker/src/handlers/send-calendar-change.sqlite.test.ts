@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { after, afterEach, before, beforeEach, describe, it } from "node:test";
 import { handlers } from "@remit/backend/handlers";
+import { prepareCalendarObject } from "@remit/calendar-service";
 import type {
 	CalendarChangeItem,
 	CalendarCollectionItem,
@@ -1078,12 +1079,41 @@ describe("a change that waits for the person", () => {
 	});
 });
 
-/** The person's order to send a change again, as task 20 of the issue gives it. */
+/** The event with this text, as the API stores it beside a change. */
+const eventWrite = async (
+	{ accountConfigId, calendarId, resourceName }: CalendarChangeItem,
+	icalData: string,
+): Promise<CalendarWrite> => {
+	const event = { accountConfigId, calendarId, resourceName, icalData };
+	const prepared = await prepareCalendarObject(calendar, event);
+	assert.ok(prepared.ok);
+	return prepared.value;
+};
+
+/**
+ * The person's order to send a change again, as task 20 of the issue gives it:
+ * the calendar shows the person's version again, and the attempt stays.
+ */
 const sendAgain = async (eventId: string): Promise<void> => {
 	const change = await openChange(eventId);
+	const { accountConfigId, calendarId, calendarObjectId, icalData } = change;
 	const changeId = `${change.changeId}-again`;
+	const pending = {
+		...change,
+		changeId,
+		state: "Pending",
+		reason: "",
+	} as const;
 	await commit(
-		putChange({ ...change, changeId, state: "Pending", reason: "" }),
+		change.kind === "Delete"
+			? {
+					kind: "DeleteObject",
+					accountConfigId,
+					calendarId,
+					calendarObjectId,
+				}
+			: await eventWrite(change, icalData),
+		putChange(pending),
 	);
 	await deliver({ ...lastJob(), changeId });
 };
@@ -1133,13 +1163,10 @@ describe("a database that was put back to an earlier moment", () => {
 		const change = await openChange(eventId);
 		assert.ok(object);
 		return async () => {
-			const { icalData, resourceName } = object;
-			const { prepareCalendarObject } = await import("@remit/calendar-service");
-			const { accountConfigId, calendarId } = change;
-			const event = { accountConfigId, calendarId, resourceName, icalData };
-			const prepared = await prepareCalendarObject(calendar, event);
-			assert.ok(prepared.ok);
-			await commit(prepared.value, putChange(change));
+			await commit(
+				await eventWrite(change, object.icalData),
+				putChange(change),
+			);
 		};
 	};
 
