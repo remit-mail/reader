@@ -4,6 +4,7 @@ import type {
 	EventField,
 	RemoteWrite,
 	RemoteWriteResult,
+	WriteSignature,
 } from "@remit/mail-oauth-service";
 import { type CallGoogle, GoogleError, googleCaller } from "./call.js";
 import type { GoogleEvent, GoogleGuest, GoogleTime } from "./event.js";
@@ -49,8 +50,8 @@ const CALLED_OFF = refused(
 	"Google deletes an event that is called off. Delete it instead.",
 );
 
-const writtenBy = (writeId: string): Fields => ({
-	extendedProperties: { private: { [WRITE_ID]: writeId } },
+const writtenBy = ({ writer, writeId }: WriteSignature): Fields => ({
+	extendedProperties: { private: { [`${WRITE_ID}${writer}`]: writeId } },
 });
 
 /** A patch merges a time into the one that is there, so what that has more is taken out. */
@@ -158,7 +159,7 @@ const idOf = (original: unknown): string => {
 const create = async (
 	call: CallGoogle,
 	token: string,
-	{ writeId, at, icalData }: Write<"Create">,
+	{ at, icalData, ...signature }: Write<"Create">,
 ): Promise<RemoteWriteResult> => {
 	const fields = newEvent(fromICalendar(icalData));
 	if (fields.status === "cancelled") return CALLED_OFF;
@@ -170,7 +171,7 @@ const create = async (
 			supportsAttachments: "true",
 			conferenceDataVersion: "1",
 		},
-		body: { ...fields, id: at.eventId, ...writtenBy(writeId) },
+		body: { ...fields, id: at.eventId, ...writtenBy(signature) },
 	});
 	return { kind: "Written", part: partOf(made, at) };
 };
@@ -178,7 +179,7 @@ const create = async (
 const save = async (
 	call: CallGoogle,
 	token: string,
-	{ writeId, read, icalData, changed }: Write<"Save">,
+	{ read, icalData, changed, ...signature }: Write<"Save">,
 ): Promise<RemoteWriteResult> => {
 	const { calendarId } = read.at;
 	const current = read.original as GoogleEvent;
@@ -205,7 +206,7 @@ const save = async (
 		method: "PATCH",
 		path: ["calendars", calendarId, "events", idOf(current)],
 		query: { sendUpdates: "all" },
-		body: { ...fields, ...writtenBy(writeId) },
+		body: { ...fields, ...writtenBy(signature) },
 		ifMatch: read.version,
 	});
 	return { kind: "Written", part: partOf(saved, read.at) };
@@ -215,13 +216,13 @@ const save = async (
 const remove = async (
 	call: CallGoogle,
 	token: string,
-	{ writeId, read }: Write<"Delete">,
+	{ read, ...signature }: Write<"Delete">,
 ): Promise<RemoteWriteResult> => {
 	await call(token, {
 		method: "PATCH",
 		path: ["calendars", read.at.calendarId, "events", idOf(read.original)],
 		query: { sendUpdates: "all" },
-		body: { status: "cancelled", ...writtenBy(writeId) },
+		body: { status: "cancelled", ...writtenBy(signature) },
 		ifMatch: read.version,
 	});
 	return { kind: "Gone" };

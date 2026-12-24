@@ -191,14 +191,16 @@ describe("reading changes", () => {
 		const { google, read } = await signedIn();
 		const event = await google.addEvent(HOME, {
 			id: "written",
-			extendedProperties: { private: { remitWriteId: "a-write" } },
+			extendedProperties: {
+				private: { remitWriteIdme: "a-write", other: "x" },
+			},
 			...NOON,
 		});
 
 		const [part] = (await read()).parts;
 
 		const { version, writtenBy, original } = readable(part);
-		assert.deepEqual([version, writtenBy], [event.etag, "a-write"]);
+		assert.deepEqual([version, writtenBy], [event.etag, { me: "a-write" }]);
 		assert.deepEqual(original, event);
 	});
 

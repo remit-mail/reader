@@ -62,6 +62,7 @@ const signedIn = async () => {
 		const mine = { ...fromICalendar(part.icalData), ...changes };
 		return write(token, {
 			kind: "Save",
+			writer: "me",
 			writeId,
 			read: part,
 			icalData: toICalendar(mine, part.at.calendarId).icalData,
@@ -75,12 +76,18 @@ const signedIn = async () => {
 	const create = (event: GoogleEvent, id: string, writeId = "write-1") =>
 		write(token, {
 			kind: "Create",
+			writer: "me",
 			writeId,
 			at: { calendarId: PERSON, eventId: id, recurrenceId: "" },
 			icalData: toICalendar(event, PERSON).icalData,
 		});
 	const remove = (part: RemotePart) =>
-		write(token, { kind: "Delete", writeId: "delete", read: part });
+		write(token, {
+			kind: "Delete",
+			writer: "me",
+			writeId: "delete",
+			read: part,
+		});
 	const mails = async () =>
 		(await google.messages()).map(({ kind, to }) => `${kind} ${to}`);
 	const writes = async () =>
@@ -124,7 +131,7 @@ describe("a new event", () => {
 		assert.deepEqual([event.summary, event.start], ["Lunch", LUNCH.start]);
 		assert.deepEqual(await mails(), []);
 		assert.ok(made.kind === "Written");
-		assert.equal(made.part.writtenBy, "write-1");
+		assert.deepEqual(made.part.writtenBy, { me: "write-1" });
 
 		const invite = () =>
 			save(
@@ -148,7 +155,7 @@ describe("a new event", () => {
 			return true;
 		});
 		assert.deepEqual(await create(LUNCH, id), { kind: "AlreadyThere" });
-		assert.equal((await read(id)).writtenBy, "write-1");
+		assert.deepEqual((await read(id)).writtenBy, { me: "write-1" });
 	});
 
 	it("takes over what a deleted one had, and nothing that Google decides", async () => {
@@ -235,7 +242,7 @@ describe("a save", () => {
 		assert.equal(event.colorId, "7");
 		assert.deepEqual(event.extendedProperties?.private, {
 			theirs: "1",
-			remitWriteId: "write-1",
+			remitWriteIdme: "write-1",
 		});
 	});
 
@@ -321,7 +328,7 @@ describe("a save", () => {
 		await assert.rejects(again());
 		// Somebody at Google puts the old title back.
 		await google.changeEvent(HOME, id, { summary: "Lunch" });
-		assert.equal((await read(id)).writtenBy, "write-1");
+		assert.deepEqual((await read(id)).writtenBy, { me: "write-1" });
 		assert.deepEqual(await again(), { kind: "Stale" });
 		assert.deepEqual(await mails(), [`Update ${GUEST}`]);
 	});
@@ -476,6 +483,7 @@ describe("the guests", () => {
 			const { icalData } = toICalendar({ ...event, attendees }, PERSON);
 			const result = await googleCalendarWriter().write("token", {
 				kind: "Save",
+				writer: "me",
 				writeId: "write-1",
 				read: partOf(event, at),
 				icalData,
@@ -492,7 +500,7 @@ describe("the guests", () => {
 			assert.deepEqual(body, {
 				attendees: [{ ...own, responseStatus: "accepted", comment: "Hi" }],
 				attendeesOmitted: true,
-				extendedProperties: { private: { remitWriteId: "write-1" } },
+				extendedProperties: { private: { remitWriteIdme: "write-1" } },
 			});
 		});
 
@@ -535,8 +543,8 @@ describe("a delete", () => {
 
 		const { state, writtenBy, icalData } = await read(id);
 		assert.equal(state, "Present");
-		assert.equal(writtenBy, "delete");
-		assert.equal(googleCalendarWriter().writtenByOf(icalData), "delete");
+		assert.deepEqual(writtenBy, { me: "delete" });
+		assert.deepEqual(googleCalendarWriter().writtenByOf(icalData), writtenBy);
 	});
 
 	it("takes somebody else's event out of the person's own calendar", async () => {

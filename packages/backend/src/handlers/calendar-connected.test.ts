@@ -267,7 +267,12 @@ const arrived = async (
 };
 
 /** A write that the sending job started. */
-const ATTEMPT = { writeId: "write-1", version: "7", icalData: "sent" };
+const ATTEMPT = {
+	writeId: "write-1",
+	version: "7",
+	icalData: "sent",
+	sentAgain: false,
+};
 
 const DAILY = "RRULE:FREQ=DAILY;COUNT=5";
 const organizedBy = (email: string, ...guests: string[]) => [

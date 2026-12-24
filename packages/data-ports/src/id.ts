@@ -111,6 +111,14 @@ export const deriveCalendarWriteId = (
 ): string =>
 	base36uuidv5(`calendarwrite:${changeId}:${icalData}`, REMIT_NAMESPACE);
 
+/**
+ * How an account signs its writes on an event at the provider. Others who use
+ * remit can write to a shared calendar too, and everybody there can read this,
+ * so it isn't the id of the account.
+ */
+export const deriveCalendarWriter = (accountId: string): string =>
+	base36uuidv5(`calendarwriter:${accountId}`, REMIT_NAMESPACE);
+
 /** Identity of a task, derived from its collection and resource name. */
 export const deriveCalendarTaskId = (
 	calendarId: string,

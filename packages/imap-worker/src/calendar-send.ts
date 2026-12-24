@@ -19,7 +19,10 @@ import type {
 } from "@remit/data-ports";
 import type { PushCalendarChangeEvent } from "@remit/data-ports/calendar-events";
 import { CalendarOvertakenError } from "@remit/data-ports/errors";
-import { deriveCalendarWriteId } from "@remit/data-ports/id";
+import {
+	deriveCalendarWriteId,
+	deriveCalendarWriter,
+} from "@remit/data-ports/id";
 import { CalendarChangeKind, CalendarChangeState } from "@remit/domain-enums";
 import type { Logger } from "@remit/logger";
 import type {
@@ -31,11 +34,15 @@ import type {
 import {
 	besideWaiting,
 	landedOn,
+	ownWriteIn,
 	putChange,
 	withoutGuestsOf,
 } from "./calendar-change.js";
 
 const REASON_MAX_LENGTH = 512;
+
+/** An event that keeps changing goes back to the queue, so other jobs get their turn. */
+const MAX_PASSES = 10;
 
 type Attempt = NonNullable<CalendarChangeItem["attempt"]>;
 
@@ -229,18 +236,7 @@ interface Decision {
 
 /**
  * What to do with a change, now that the provider has this part. It writes
- * nothing.
- *
- * An attempt comes first. It landed when its id is on the part, or when it is a
- * delete and the part is gone. An id that remit doesn't know is a later write of
- * its own, from before the database was put back. The person is asked then,
- * because this change can have landed before that one. While the part still has the version that the
- * attempt replaces, the same attempt goes out again: the provider takes one copy
- * at most. With another version nobody can tell, and the person is asked. Only
- * when the one copy that left was refused is it sure that nothing landed.
- *
- * What is left of the change then goes out field by field, and nothing at all
- * when one field changed on both sides.
+ * nothing. docs/architecture/imap-mutations.md has the rules.
  */
 const decide = async (
 	{ change: open, calendar, signIn }: OpenChange,
@@ -272,7 +268,10 @@ const decide = async (
 		const writeId = deriveCalendarWriteId(change.changeId, text);
 		return {
 			change,
-			step: { kind: "Send", attempt: { writeId, version, icalData: text } },
+			step: {
+				kind: "Send",
+				attempt: { writeId, version, icalData: text, sentAgain: false },
+			},
 		};
 	};
 
@@ -305,8 +304,12 @@ const decide = async (
 			}
 		}
 	}
-	const known = baseIcalData && signIn.calendar.writtenByOf(baseIcalData);
-	if (part && !landed && part.writtenBy !== "" && part.writtenBy !== known) {
+	const known =
+		baseIcalData &&
+		ownWriteIn(change, signIn.calendar.writtenByOf(baseIcalData));
+	const last = part ? ownWriteIn(change, part.writtenBy) : "";
+	if (!landed && last !== "" && last !== known) {
+		// A later write of this account, which a database that was put back lost.
 		unknown ||= `Remit can't tell if your change already arrived at ${name}.`;
 	}
 
@@ -346,19 +349,20 @@ const decide = async (
 /** The request for an attempt. A repeat of it is the same request. */
 const writeOf = async (
 	{ calendar }: OpenChange,
-	{ kind, baseIcalData }: CalendarChangeItem,
+	{ accountId, kind, baseIcalData }: CalendarChangeItem,
 	{ writeId, version, icalData }: Attempt,
 	at: PartAddress,
 	read: RemotePart | null,
 ): Promise<RemoteWrite> => {
-	if (version === "") return { kind: "Create", writeId, at, icalData };
+	const signature = { writer: deriveCalendarWriter(accountId), writeId };
+	if (version === "") return { kind: "Create", ...signature, at, icalData };
 	if (!read)
 		throw new Error("a save and a delete name the version they replace");
 	if (icalData === "") {
 		if (kind !== CalendarChangeKind.Delete) {
 			throw new Error("only the person's own delete takes an event away");
 		}
-		return { kind: "Delete", writeId, read };
+		return { kind: "Delete", ...signature, read };
 	}
 	const compared = await compareEventVersions(
 		{ before: baseIcalData, mine: icalData, theirs: read.icalData },
@@ -368,7 +372,7 @@ const writeOf = async (
 	const changed = compared.value
 		.filter(({ outcome }) => outcome === "Send")
 		.map(({ field }) => field);
-	return { kind: "Save", writeId, read, icalData, changed };
+	return { kind: "Save", ...signature, read, icalData, changed };
 };
 
 export interface CalendarChangeSender {
@@ -389,7 +393,8 @@ export interface CalendarChangeSender {
  *
  * Every write goes out at most once per run. When the provider then still shows
  * the event as it was, this rejects and the queue offers the job again. It also
- * rejects when there is no answer, and the attempt stays for the next run.
+ * rejects when there is no answer, or when the event keeps changing, and the
+ * attempt stays for the next run.
  */
 export const sendOpenChange = async (
 	{ client, tokenOf, log }: CalendarChangeSender,
@@ -399,7 +404,7 @@ export const sendOpenChange = async (
 	let answer: Answer | null = null;
 	let known: RemotePart | null = null;
 	let hasLanded = false;
-	for (;;) {
+	for (let pass = 1; pass <= MAX_PASSES; pass += 1) {
 		const open = await findOpenChange(client, address);
 		if (!open) return hasLanded;
 		const { change: before, calendar, signIn } = open;
@@ -454,7 +459,7 @@ export const sendOpenChange = async (
 				state: "Cancelled",
 				icalData: "",
 				version: "",
-				writtenBy: "",
+				writtenBy: {},
 				original: null,
 			};
 			const beside = await besideWaiting(asked, [part ?? gone]);
@@ -471,6 +476,13 @@ export const sendOpenChange = async (
 		}
 
 		const { attempt } = step;
+		if (pass === MAX_PASSES) {
+			// Without the attempt that was refused, or the next run can't tell if it landed.
+			if (!attempt.sentAgain) {
+				await commitAsRead(client, open, [putChange(change), ...dates]);
+			}
+			break;
+		}
 		const copy = copyOf(attempt);
 		if (sent.has(copy)) {
 			throw new Error("The provider doesn't show what it answered to a write");
@@ -484,6 +496,7 @@ export const sendOpenChange = async (
 		hasLanded ||= result.kind === "Written" || result.kind === "Gone";
 		if (result.kind === "Written") known = result.part;
 	}
+	throw new Error("The event kept changing while its change was sent");
 };
 
 /**
@@ -501,7 +514,7 @@ export const leaveChangeUnconfirmed = async (
 	{ changeId, ...address }: ChangeAddress & { changeId: string },
 	log: Logger,
 ): Promise<void> => {
-	for (;;) {
+	for (let pass = 0; pass < MAX_PASSES; pass += 1) {
 		const open = await findOpenChange(client, address);
 		if (open?.change.changeId !== changeId) return;
 		const writes = await leaveUnread(
@@ -512,4 +525,5 @@ export const leaveChangeUnconfirmed = async (
 		);
 		if (await commitAsRead(client, open, writes)) return;
 	}
+	throw new Error("The event kept changing while its change was left open");
 };

@@ -488,6 +488,7 @@ describe("a change that reaches Google", () => {
 					writeId: "delete",
 					version: (await atGoogle(id)).etag,
 					icalData: "",
+					sentAgain: false,
 				},
 			}),
 		);
@@ -814,6 +815,26 @@ describe("something that happens in the middle of a job", () => {
 
 		await assert.rejects(send(), /doesn't show what it answered/);
 		assert.equal(count, 1);
+	});
+
+	it("gives other jobs their turn when the event keeps changing at Google", async () => {
+		const id = await arrived();
+		await update(id, { summary: "Retro" });
+		let count = 0;
+		beforeWrite = async () => {
+			count += 1;
+			await google.changeEvent(HOME, id, { location: `Room ${count}` });
+			return undefined;
+		};
+
+		await assert.rejects(send(), /kept changing/);
+		assert.ok(count > 1);
+		assert.equal((await openChange(id)).state, "Pending");
+
+		beforeWrite = nothing;
+		await send(2);
+		assert.equal((await atGoogle(id)).summary, "Retro");
+		await assertDone(id);
 	});
 
 	it("sends an edit that comes while the one before it is under way", async () => {
@@ -1197,6 +1218,49 @@ const sendAgain = async (eventId: string): Promise<void> => {
 	);
 	await deliver({ ...lastJob(), changeId });
 };
+
+describe("a calendar where somebody else uses remit too", () => {
+	/** Their remit has an account of its own, and signs its writes with it. */
+	const theyRename = async (eventId: string, summary: string) => {
+		const { calendar: theirs } = provider().provider;
+		const at = { calendarId: OWN, eventId, recurrenceId: "" };
+		const read = await theirs?.readPart(accessToken, at);
+		assert.ok(theirs && read?.state === "Present");
+		const written = await theirs.write(accessToken, {
+			kind: "Save",
+			writer: "them",
+			writeId: `rename to ${summary}`,
+			read,
+			icalData: read.icalData.replace(/SUMMARY:.*/, `SUMMARY:${summary}`),
+			changed: [{ kind: "Summary" }],
+		});
+		assert.equal(written.kind, "Written");
+	};
+
+	it("keeps a change of theirs beside one of the person", async () => {
+		const id = await arrived();
+		await update(id, { location: "Room 4" });
+		await theyRename(id, "Theirs");
+		await send();
+
+		const { summary, location } = await atGoogle(id);
+		assert.deepEqual([summary, location], ["Theirs", "Room 4"]);
+		await assertDone(id);
+	});
+
+	it("still finds the person's own write after one of theirs", async () => {
+		const id = await arrived({ attendees: [{ email: GUEST }] });
+		await update(id, { summary: "Retro" });
+		await google.failNext({ method: "PATCH", with: "LoseAnswer" });
+		await assert.rejects(send());
+		await theyRename(id, "Planning");
+		await send(2);
+
+		assert.equal((await writes()).length, 2);
+		assert.equal((await atGoogle(id)).summary, "Planning");
+		await assertDone(id);
+	});
+});
 
 describe("a change that waits for a sign-in or a calendar", () => {
 	for (const [name, turnOff] of [

@@ -92,7 +92,7 @@ export class MadeUpProvider {
 				at: { calendarId: "", eventId, recurrenceId },
 				...is,
 				version: String(this.#clock),
-				writtenBy: "",
+				writtenBy: {},
 				original: null,
 			},
 			changedAt: this.#clock,
@@ -152,7 +152,7 @@ export class MadeUpProvider {
 			findInvitation: () => {
 				throw new Error("a read looks for no invitation");
 			},
-			writtenByOf: () => "",
+			writtenByOf: () => ({}),
 			write: () => {
 				throw new Error("a read writes nothing at the provider");
 			},

@@ -65,7 +65,7 @@ const cancelledPart = (eventId: string): RemotePart => ({
 	state: "Cancelled",
 	icalData: "",
 	version: "",
-	writtenBy: "",
+	writtenBy: {},
 	original: null,
 });
 

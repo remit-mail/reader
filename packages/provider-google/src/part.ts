@@ -2,11 +2,20 @@ import type { PartAddress, RemotePart } from "@remit/mail-oauth-service";
 import type { GoogleEvent } from "./event.js";
 import { toICalendar } from "./translate.js";
 
-/** The private property of an event that holds the id of remit's last write. */
+/**
+ * With the writer behind it, the private property of an event that holds the id
+ * of their last write. Google takes names of 44 characters at most.
+ */
 export const WRITE_ID = "remitWriteId";
 
-export const writtenByOf = ({ extendedProperties }: GoogleEvent): string =>
-	extendedProperties?.private?.[WRITE_ID] ?? "";
+export const writtenByOf = ({
+	extendedProperties,
+}: GoogleEvent): RemotePart["writtenBy"] =>
+	Object.fromEntries(
+		Object.entries(extendedProperties?.private ?? {})
+			.filter(([name]) => name.startsWith(WRITE_ID))
+			.map(([name, writeId]) => [name.slice(WRITE_ID.length), writeId]),
+	);
 
 /** Google's event as the part at this address. */
 export const partOf = (event: GoogleEvent, at: PartAddress): RemotePart => {

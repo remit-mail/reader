@@ -5,7 +5,10 @@ import {
 	withProviderFieldsOf,
 } from "@remit/calendar-service";
 import type { CalendarChangeItem, CalendarWrite } from "@remit/data-ports";
-import { deriveCalendarWriteId } from "@remit/data-ports/id";
+import {
+	deriveCalendarWriteId,
+	deriveCalendarWriter,
+} from "@remit/data-ports/id";
 import { CalendarChangeKind } from "@remit/domain-enums";
 import type { RemotePart } from "@remit/mail-oauth-service";
 
@@ -26,23 +29,29 @@ const readable = (text: CalendarResult<string>): string => {
 export const withoutGuestsOf = async (icalData: string): Promise<string> =>
 	readable(await withoutGuests(icalData));
 
+/** The last write that this account left on a part. Empty when there is none. */
+export const ownWriteIn = (
+	{ accountId }: Pick<CalendarChangeItem, "accountId">,
+	writtenBy: RemotePart["writtenBy"],
+): string => writtenBy[deriveCalendarWriter(accountId)] ?? "";
+
 const landedTextOf = async (
 	{ attempt, changeId, icalData }: CalendarChangeItem,
-	writtenBy: string,
+	writeId: string,
 ): Promise<string | null> => {
-	if (writtenBy === "") return null;
-	if (writtenBy === attempt?.writeId) return attempt.icalData;
+	if (writeId === "") return null;
+	if (writeId === attempt?.writeId) return attempt.icalData;
 	const texts = [icalData, icalData && (await withoutGuestsOf(icalData))];
 	return (
-		texts.find((text) => writtenBy === deriveCalendarWriteId(changeId, text)) ??
+		texts.find((text) => writeId === deriveCalendarWriteId(changeId, text)) ??
 		null
 	);
 };
 
 /**
  * The write of this change that landed on the part, also when somebody changed
- * the event since or brought a deleted one back. Null when remit's last write
- * there is another one. A change can have no attempt and still have landed: the
+ * the event since or brought a deleted one back. Null when the last
+ * write of this account there is another one. A change can have no attempt and still have landed: the
  * database was put back to an earlier moment then.
  */
 export const landedOn = async (
@@ -54,7 +63,7 @@ export const landedOn = async (
 	/** What the rest of the change starts from. It holds the id of the write. */
 	baseIcalData: string;
 } | null> => {
-	const text = await landedTextOf(change, writtenBy);
+	const text = await landedTextOf(change, ownWriteIn(change, writtenBy));
 	if (text === null) return null;
 	return {
 		isWhole: text === change.icalData,

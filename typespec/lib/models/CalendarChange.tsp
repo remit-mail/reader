@@ -18,7 +18,7 @@ model CalendarChangeAttempt {
   icalData: string;
 
   @doc("Whether more than one copy may have left. Then a refusal of one copy doesn't say that none landed.")
-  sentAgain?: boolean;
+  sentAgain: boolean;
 }
 
 @doc("One change a person made to an event of a connected calendar, until the provider has it.")
