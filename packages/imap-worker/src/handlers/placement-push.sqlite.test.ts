@@ -713,6 +713,19 @@ describe("a flag change that waited", () => {
 		}
 	});
 
+	it("is dropped after a day, also when its first try is only then and fails", async (t) => {
+		const tick = clock(t);
+		const a = await arrange();
+		const event = await make(a, { isRead: true });
+
+		tick(NEXT_DAY);
+		await assert.rejects(handleFlagPush(event, away(a), 1), /ECONNREFUSED/);
+		await pushFlag(a, event, 2);
+
+		assert.deepEqual(a.w.imap.commands("STORE"), []);
+		assert.deepEqual(await flagsInApp(a), []);
+	});
+
 	it("is dropped by a round after a day when its job was lost", async (t) => {
 		const tick = clock(t);
 		const a = await arrange();
