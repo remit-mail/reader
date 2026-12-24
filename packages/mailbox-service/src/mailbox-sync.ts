@@ -133,11 +133,14 @@ export class MailboxSyncService {
 	 * @param account - Account info including accountId
 	 * @param connection - Active IMAP connection
 	 * @param repairMailboxIds - Folders that need message sync whatever STATUS says
+	 * @param stopWhenRemoved - Throws once the person has removed the account. Asked
+	 *   before each new folder is stored, because its clean-up may be over by then.
 	 */
 	syncMailboxes = async (
 		account: SyncAccountInfo,
 		connection: IImapConnection,
 		repairMailboxIds: ReadonlySet<string>,
+		stopWhenRemoved: () => Promise<void>,
 	): Promise<MailboxSyncResult> => {
 		const result: MailboxSyncResult = {
 			created: 0,
@@ -264,6 +267,7 @@ export class MailboxSyncService {
 						mailboxInfo,
 						namespaces,
 						connection,
+						stopWhenRemoved,
 					);
 					if (created) {
 						result.created++;
@@ -400,6 +404,7 @@ export class MailboxSyncService {
 		},
 		_namespaces: ImapNamespaces,
 		connection: IImapConnection,
+		stopWhenRemoved: () => Promise<void>,
 	): Promise<MailboxItem | null> => {
 		// Fetch mailbox status using STATUS command (doesn't require SELECT/EXAMINE)
 		// This gets us message counts including unseen without opening the mailbox
@@ -451,6 +456,7 @@ export class MailboxSyncService {
 			// parentMailboxId would need to be resolved from parentPath
 		};
 
+		await stopWhenRemoved();
 		const created = await this.mailboxService.create(input);
 		if (created.outcome === "PathTaken") {
 			this.log.error(

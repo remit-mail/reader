@@ -6,7 +6,10 @@ import type {
 } from "@remit/data-ports";
 import { base36uuid } from "@remit/data-ports/id";
 import { NODE_SQLITE_LIMITS } from "../bound-parameters.js";
-import { messageSearchTextTable } from "../schema/message-data.js";
+import {
+	messageSearchTextTable,
+	messageTable,
+} from "../schema/message-data.js";
 import { threadMessageTable } from "../schema/thread-message.js";
 import { createSqliteRepositories } from "../sqlite-repositories.js";
 import { createSqliteTestDb } from "../test-db-sqlite.js";
@@ -52,6 +55,7 @@ const setupDb = () =>
 	createSqliteTestDb(
 		{
 			threadMessage: threadMessageTable,
+			message: messageTable,
 			messageSearchText: messageSearchTextTable,
 		},
 		{ searchIndex: true },
@@ -426,6 +430,14 @@ describe("DrizzleThreadMessageRepository.searchByDate", () => {
 		for (const overrides of rows) {
 			const input = makeInput(accountConfigId, mailboxId, overrides);
 			if (overrides.snippet) {
+				await messages.create({
+					messageId: input.messageId,
+					mailboxId,
+					uid: input.uid,
+					sequenceNumber: input.uid,
+					rfc822Size: 1,
+					internalDate: input.internalDate,
+				});
 				await messages.setSearchText(input.messageId, overrides.snippet);
 			}
 			const created = await repo.create(input);

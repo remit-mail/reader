@@ -325,6 +325,12 @@ export class MessageSyncService {
 		 * apart from a mail in doubt by hashing its body, once.
 		 */
 		private storageService: Pick<StorageService, "retrieve">,
+		/**
+		 * Throws once the person has removed the account. Asked before each batch is
+		 * stored: reading one takes long, and what is stored after the clean-up of a
+		 * removed account is never found again.
+		 */
+		private stopWhenRemoved: () => Promise<void>,
 		logger?: SyncLogger,
 		/**
 		 * Pending outbound flag-push markers (#1273). Supplied, an inbound
@@ -1063,6 +1069,7 @@ export class MessageSyncService {
 			},
 			messages.map(sightedMailOf),
 		);
+		if (messages.length > 0) await this.stopWhenRemoved();
 		const round = { mailbox, accountId, accountConfigId, roles };
 		const outcomes = await pMap(
 			messages,

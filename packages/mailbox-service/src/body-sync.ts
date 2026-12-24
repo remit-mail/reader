@@ -28,6 +28,7 @@ import {
 	type UpdateMessageInput,
 } from "@remit/data-ports";
 import {
+	AccountRemovedError,
 	MessageGoneFromServerError,
 	MessagePlacementUnsettledError,
 	NotFoundError,
@@ -754,6 +755,8 @@ export class BodySyncService {
 		if (stored.kind !== "Failed") return stored;
 
 		const { error } = stored;
+		// A person removed the account, which is no fault to report.
+		if (error instanceof AccountRemovedError) return stored;
 
 		// The one error in this frame that is the message's own fault. It
 		// reaches here from the parse call and nowhere else, so the S3, DB and
