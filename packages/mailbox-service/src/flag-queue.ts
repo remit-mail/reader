@@ -3,6 +3,7 @@ import type {
 	IMessageRepository,
 	IThreadMessageRepository,
 	MessageFlagPushItem,
+	MessageItem,
 } from "@remit/data-ports";
 import { NotFoundError } from "@remit/data-ports/errors";
 import { MessageSystemFlag, StarColor } from "@remit/domain-enums";
@@ -306,6 +307,33 @@ export class FlagQueueService {
 		return true;
 	};
 
+	/** The marker, then what the app shows, then the wake-up. */
+	private setRead = async (
+		accountId: string,
+		accountConfigId: string,
+		{ messageId, mailboxId }: MessageItem,
+		isRead: boolean,
+	): Promise<boolean> => {
+		const changed = await this.flipFlag(
+			accountId,
+			accountConfigId,
+			messageId,
+			mailboxId,
+			MessageSystemFlag.Seen,
+			isRead ? "add" : "remove",
+		);
+		if (changed) {
+			await this.updateThreadMessageIsRead(accountConfigId, messageId, isRead);
+			await this.flagPushService.wake({
+				accountId,
+				accountConfigId,
+				messageId,
+				flagName: MessageSystemFlag.Seen,
+			});
+		}
+		return changed;
+	};
+
 	/**
 	 * Mark a message as read (add \Seen flag).
 	 * Updates MessageFlag, ThreadMessage.isRead, and persists a pending
@@ -322,24 +350,12 @@ export class FlagQueueService {
 	): Promise<void> => {
 		const message = await this.messageService.get(messageId);
 
-		const changed = await this.flipFlag(
+		const changed = await this.setRead(
 			accountId,
 			accountConfigId,
-			messageId,
-			message.mailboxId,
-			MessageSystemFlag.Seen,
-			"add",
+			message,
+			true,
 		);
-
-		if (changed) {
-			await this.updateThreadMessageIsRead(accountConfigId, messageId, true);
-			await this.flagPushService.wake({
-				accountId,
-				accountConfigId,
-				messageId,
-				flagName: MessageSystemFlag.Seen,
-			});
-		}
 
 		this.log.info(
 			{ messageId, changed },
@@ -363,24 +379,12 @@ export class FlagQueueService {
 	): Promise<void> => {
 		const message = await this.messageService.get(messageId);
 
-		const changed = await this.flipFlag(
+		const changed = await this.setRead(
 			accountId,
 			accountConfigId,
-			messageId,
-			message.mailboxId,
-			MessageSystemFlag.Seen,
-			"remove",
+			message,
+			false,
 		);
-
-		if (changed) {
-			await this.updateThreadMessageIsRead(accountConfigId, messageId, false);
-			await this.flagPushService.wake({
-				accountId,
-				accountConfigId,
-				messageId,
-				flagName: MessageSystemFlag.Seen,
-			});
-		}
 
 		this.log.info(
 			{ messageId, changed },
@@ -408,27 +412,7 @@ export class FlagQueueService {
 
 		// Handle isRead -> \Seen flag
 		if (input.isRead !== undefined) {
-			const changed = await this.flipFlag(
-				accountId,
-				accountConfigId,
-				messageId,
-				message.mailboxId,
-				MessageSystemFlag.Seen,
-				input.isRead ? "add" : "remove",
-			);
-			if (changed) {
-				await this.updateThreadMessageIsRead(
-					accountConfigId,
-					messageId,
-					input.isRead,
-				);
-				await this.flagPushService.wake({
-					accountId,
-					accountConfigId,
-					messageId,
-					flagName: MessageSystemFlag.Seen,
-				});
-			}
+			await this.setRead(accountId, accountConfigId, message, input.isRead);
 		}
 
 		// `hasStars` is the boolean of record (the byStarred index sort key) and

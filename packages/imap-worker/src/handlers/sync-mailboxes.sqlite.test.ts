@@ -475,7 +475,7 @@ describe("flag pushes the server does not have yet", () => {
 		assert.deepEqual(rearmed(world).sort(), ["msg-a", "msg-b"]);
 		assert.equal(
 			world.logs.filter(
-				(line) => line.fields.alert === "flag_push_drain_rearm_failed",
+				(line) => line.fields.alert === "flag_push_hint_enqueue_failed",
 			).length,
 			1,
 		);

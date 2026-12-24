@@ -9,7 +9,6 @@ import type {
 	IAccountRepository,
 	IMailboxRepository,
 	IMailboxSpecialUseRepository,
-	IMessageFlagPushRepository,
 	MailboxItem,
 } from "@remit/data-ports";
 import { AccountRemovedError } from "@remit/data-ports/errors";
@@ -36,11 +35,7 @@ import {
 import type { ConnectionPool } from "../connection-pool.js";
 import type { ProcessContext } from "../context.js";
 import { type EmitEvent, emitFrom, SYNC_MESSAGES_PENDING } from "../emit.js";
-import type {
-	FlagPushEvent,
-	SyncMailboxesEvent,
-	SyncMessagesEvent,
-} from "../events.js";
+import type { SyncMailboxesEvent, SyncMessagesEvent } from "../events.js";
 import { isStale } from "../freshness.js";
 import { withOAuthLifecycle } from "../with-oauth-lifecycle.js";
 import { buildLifecycleDeps } from "../with-oauth-lifecycle-deps.js";
@@ -190,9 +185,13 @@ const syncMailboxesForAccount = async (
 	remitFolders: RemitFolderDeps,
 	{
 		flagPush,
+		flagPushQueue,
 		envelope,
 		mailboxLock,
-	}: Pick<ProcessContext["client"], "flagPush" | "envelope" | "mailboxLock">,
+	}: Pick<
+		ProcessContext["client"],
+		"flagPush" | "flagPushQueue" | "envelope" | "mailboxLock"
+	>,
 	log: Logger,
 	emit: EmitEvent,
 	pool: ConnectionPool,
@@ -210,7 +209,7 @@ const syncMailboxesForAccount = async (
 		const connection = await borrowed.getConnection();
 
 		await accountService.markAuthenticated(accountId);
-		await drainOwedFlagPushes(flagPush, account, log, emit);
+		await wakeOwedFlagPushes({ flagPush, flagPushQueue }, account, log);
 
 		await accountService.update(accountId, {
 			syncPhase: SyncPhase.discovering_mailboxes,
@@ -361,52 +360,33 @@ const syncMailboxesForAccount = async (
 };
 
 /**
- * Re-arm the flag pushes the server doesn't have yet: the wake-up never reached
- * the queue, or a worker picked it up and could not settle it. The wake-ups go
- * to the queue of the rounds, so the next round starts after them and each
- * marker waits there once.
- * This runs once the server answered, so changes don't pile up in the queue
- * while it is away. The round does it rather than message sync, because an
- * unchanged folder skips message sync.
+ * Wake the worker again for the flag pushes the server doesn't have yet: the
+ * wake-up never reached the queue, or a worker picked it up and could not settle
+ * it. This runs once the server answered, so changes don't pile up in the queue
+ * while it is away. Rounds that wait behind each other can send one change more
+ * than once, and the later ones find no marker. The round does it rather than
+ * message sync, because an unchanged folder skips message sync.
  */
-const drainOwedFlagPushes = async (
-	flagPushMarkerService: IMessageFlagPushRepository,
-	account: AccountItem,
+const wakeOwedFlagPushes = async (
+	{
+		flagPush,
+		flagPushQueue,
+	}: Pick<ProcessContext["client"], "flagPush" | "flagPushQueue">,
+	{ accountId }: AccountItem,
 	log: Logger,
-	emit: EmitEvent,
 ): Promise<void> => {
-	const { accountId, accountConfigId } = account;
-	const stuck = await flagPushMarkerService.listUnqueuedByAccountId(accountId);
-	if (stuck.length === 0) return;
+	const owed = await flagPush.listUnqueuedByAccountId(accountId);
+	if (owed.length === 0) return;
 
 	log.info(
-		{ accountId, count: stuck.length },
-		"Found flag-push marker(s) the server does not have yet; re-arming",
+		{ accountId, count: owed.length },
+		"Found flag-push marker(s) the server does not have yet; sending them again",
 	);
 
 	await pMap(
-		stuck,
-		(marker) => {
-			const rearmEvent: Omit<FlagPushEvent, "eventId" | "timestamp"> = {
-				type: "FLAG_PUSH",
-				accountId,
-				accountConfigId,
-				messageId: marker.messageId,
-				flagName: marker.flagName,
-			};
-			return emit(rearmEvent).catch((error: unknown) => {
-				log.error(
-					{
-						alert: "flag_push_drain_rearm_failed",
-						mailboxId: marker.mailboxId,
-						messageId: marker.messageId,
-						flagName: marker.flagName,
-						error: error instanceof Error ? error.message : String(error),
-					},
-					"Failed to re-arm a flag-push marker during the periodic drain",
-				);
-			});
-		},
+		owed,
+		({ accountConfigId, messageId, flagName }) =>
+			flagPushQueue.wake({ accountId, accountConfigId, messageId, flagName }),
 		{ concurrency: FLAG_PUSH_DRAIN_CONCURRENCY },
 	);
 };

@@ -24,7 +24,7 @@ import { buildLifecycleDeps } from "../with-oauth-lifecycle-deps.js";
  * The change is owed until the server shows it, or shows that it kept its own
  * state. Then the row goes back to that state, so the person sees it. In every
  * other case the marker stays, and the next sync round that reaches the server
- * sends it again (`drainOwedFlagPushes`).
+ * sends it again (`wakeOwedFlagPushes`).
  *
  * Precedence (epic invariant 2):
  * - While pending, resync never reverts the flag — nothing in this handler

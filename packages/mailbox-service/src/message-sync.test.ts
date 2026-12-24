@@ -840,11 +840,6 @@ describe("CHANGEDSINCE picks up what another client changed", () => {
 			account.accountId,
 			{ isStarred: false, starColor: "purple" },
 		);
-		await store.flagPush.delete(
-			message.messageId,
-			MessageSystemFlag.Flagged,
-			"add",
-		);
 		imap.store("INBOX", [uid], [MessageSystemFlag.Flagged]);
 
 		await sync(inbox);
