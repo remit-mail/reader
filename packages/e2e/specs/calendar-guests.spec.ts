@@ -6,13 +6,20 @@
  * delivered into the guest's own Dovecot inbox, the way the guest's provider
  * would, and the guest answers from the stored event. The REPLY goes back the
  * same way and lands as the guest's answer on the organizer's copy. A delete
- * answers with one cancellation per guest.
+ * answers with one cancellation per guest. The sender's own copies in Sent are
+ * never offered to them as something to add.
  *
  * Nothing is mocked: every message crosses SMTP and IMAP.
  */
 import { ApiClient, type CalendarEventResource, waitFor } from "../src/api.js";
 import { expect, test } from "../src/fixtures.js";
-import { appendRawMessage } from "../src/imap.js";
+import { expectSameFolders } from "../src/folders.js";
+import {
+	appendRawMessage,
+	listServerSubjects,
+	serverRawSourceForSubject,
+	waitForServerMailbox,
+} from "../src/imap.js";
 import { type IsolatedRun, provisionIsolatedRun } from "../src/provision.js";
 import { waitForAcceptedMessage } from "../src/smtp-sink.js";
 
@@ -41,6 +48,41 @@ const calendarPart = (raw: string): string => {
 const deliver = async (raw: string, to: IsolatedRun): Promise<void> => {
 	await appendRawMessage(to.imapUser, raw);
 	await apiOf(to).triggerSync(to.accountId);
+};
+
+/**
+ * The mail server holds exactly this in the sender's Sent folder, and none of it
+ * is offered to the sender as a card. A card is made before the text of its mail
+ * is stored, so each text is read first.
+ */
+const expectSentWithoutCard = async (
+	run: IsolatedRun,
+	subjects: string[],
+): Promise<void> => {
+	const api = apiOf(run);
+	await waitForServerMailbox(
+		run.imapUser,
+		"Sent",
+		(sent) => sent.length >= subjects.length,
+		{ what: `${subjects.length} mails in Sent` },
+	);
+	expect((await listServerSubjects(run.imapUser, "Sent")).sort()).toEqual(
+		subjects.toSorted(),
+	);
+	await expectSameFolders(api, run);
+
+	const sent = (await api.listMailboxes(run.accountId)).find(
+		({ fullPath }) => fullPath === "Sent",
+	);
+	const copies = await api.searchThreads(sent?.mailboxId ?? "");
+	expect(copies).toHaveLength(subjects.length);
+	for (const { messageId, subject } of copies) {
+		await api.getRawMessage(messageId);
+		expect(
+			await api.listMessageCalendarSuggestions(messageId),
+			`cards for "${subject}" in Sent`,
+		).toEqual([]);
+	}
 };
 
 test.describe
@@ -119,6 +161,17 @@ test.describe
 			const invitation = await waitForAcceptedMessage(`Invitation: ${SUMMARY}`);
 			expect(calendarPart(invitation.raw)).toMatch(/method=REQUEST/i);
 			await deliver(invitation.raw, guest);
+
+			await expectSentWithoutCard(organizer, [`Invitation: ${SUMMARY}`]);
+			expect(
+				calendarPart(
+					(await serverRawSourceForSubject(
+						organizer.imapUser,
+						"Sent",
+						`Invitation: ${SUMMARY}`,
+					)) ?? "",
+				),
+			).toMatch(/method=REQUEST/i);
 		});
 
 		test("the guest answers from the stored event and the organizer sees it (FF3.2, FF3.7, FF1.9)", async () => {
@@ -181,6 +234,7 @@ test.describe
 			expect(
 				await organizerApi.listPendingCalendarSuggestions(),
 			).not.toContainEqual(expect.objectContaining({ summary: SUMMARY }));
+			await expectSentWithoutCard(guest, [`Declined: ${SUMMARY}`]);
 		});
 
 		test("moving the event sends the guest an update with a higher SEQUENCE (FF1.3)", async () => {
@@ -196,6 +250,10 @@ test.describe
 			expect(moved.sequence).toBeGreaterThan(event.sequence);
 			expect(moved.sends).toEqual([
 				expect.objectContaining({ email: guest.imapUser, method: "Request" }),
+			]);
+			await expectSentWithoutCard(organizer, [
+				`Invitation: ${SUMMARY}`,
+				`Invitation: ${SUMMARY}`,
 			]);
 		});
 
@@ -215,5 +273,10 @@ test.describe
 				`Cancelled: ${SUMMARY}`,
 			);
 			expect(calendarPart(cancellation.raw)).toMatch(/method=CANCEL/i);
+			await expectSentWithoutCard(organizer, [
+				`Invitation: ${SUMMARY}`,
+				`Invitation: ${SUMMARY}`,
+				`Cancelled: ${SUMMARY}`,
+			]);
 		});
 	});

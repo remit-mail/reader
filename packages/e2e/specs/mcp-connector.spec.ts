@@ -35,6 +35,11 @@ import {
 	mcpRequest,
 } from "../src/mcp.js";
 import { provisionIsolatedRun } from "../src/provision.js";
+import {
+	countAcceptedMessages,
+	readAcceptedEnvelope,
+	waitForAcceptedMessage,
+} from "../src/smtp-sink.js";
 import { imageStackOnly, isDevStack } from "../src/stack.js";
 
 test.describe.configure({ mode: "serial" });
@@ -400,6 +405,47 @@ test.describe("the MCP connector with the profile on", () => {
 		expect(await listServerSubjects(own.imapUser, "Archive")).toEqual([
 			"Filed again elsewhere",
 		]);
+	});
+
+	test("a refused invitation says why, and only the corrected one leaves", async () => {
+		const own = await provisionIsolatedRun("E2E Assistant Invites");
+		const token = await connectAsClient(mcpOrigin(), own, "mail:read calendar");
+		const { items } = (await callTool(
+			mcpOrigin(),
+			token,
+			"list_calendars",
+			{},
+		)) as { items: { calendarId: string; componentSet: string }[] };
+		const summary = `Planned by the assistant ${randomUUID()}`;
+		const inviteFrom = (organizerAccountId: string) =>
+			callTool(mcpOrigin(), token, "create_calendar_event", {
+				calendarId: items.find(
+					({ componentSet }) => componentSet === "VeventOnly",
+				)?.calendarId,
+				summary,
+				start: "2027-05-12T09:00:00+00:00",
+				end: "2027-05-12T10:00:00+00:00",
+				attendees: [{ email: "guest@remit.test", displayName: "The Guest" }],
+				organizerAccountId,
+			});
+
+		await expect(inviteFrom(own.inboxId)).rejects.toThrow(
+			`unknown_organizer: no account ${own.inboxId}`,
+		);
+		await inviteFrom(own.accountId);
+
+		const subject = `Invitation: ${summary}`;
+		const { id } = await waitForAcceptedMessage(subject);
+		expect((await readAcceptedEnvelope(id)).to).toEqual(["guest@remit.test"]);
+		expect(await countAcceptedMessages(subject)).toBe(1);
+		await waitForServerMailbox(
+			own.imapUser,
+			"Sent",
+			(subjects) => subjects.length > 0,
+			{ what: "the invitation to reach Sent" },
+		);
+		expect(await listServerSubjects(own.imapUser, "Sent")).toEqual([subject]);
+		await expectSameFolders(new ApiClient(own), own);
 	});
 
 	test("a device code approved on the device page reads mail through a tool", async ({
