@@ -62,7 +62,8 @@ export interface StoreOutboxAttachmentParams {
 	accountId: string;
 	outboxMessageId: string;
 	outboxAttachmentId: string;
-	content: Buffer;
+	/** A stream comes with its exact size: S3 and R2 need it before the first byte. */
+	content: Buffer | { stream: Readable; sizeBytes: number };
 }
 
 /**
@@ -262,6 +263,14 @@ export interface StorageService {
 		outboxMessageId: string,
 		outboxAttachmentId: string,
 	): Promise<Buffer | null>;
+
+	/** `retrieveOutboxAttachment`, piece by piece. */
+	retrieveOutboxAttachmentStream(
+		accountConfigId: string,
+		accountId: string,
+		outboxMessageId: string,
+		outboxAttachmentId: string,
+	): Promise<Readable | null>;
 
 	/**
 	 * Mint somewhere to PUT one file. The backend decides what that is — block
@@ -683,7 +692,7 @@ export const createMockStorageService = (): StorageService => {
 				outboxMessageId,
 				outboxAttachmentId,
 			),
-			content,
+			Buffer.isBuffer(content) ? content : content.stream,
 		);
 	};
 
@@ -742,6 +751,12 @@ export const createMockStorageService = (): StorageService => {
 			storage.get(
 				`${MOCK_ROOT}${buildOutboxAttachmentKey(accountConfigId, accountId, outboxMessageId, outboxAttachmentId)}`,
 			) ?? null;
+
+	const retrieveOutboxAttachmentStream: StorageService["retrieveOutboxAttachmentStream"] =
+		async (...ids) => {
+			const content = await retrieveOutboxAttachment(...ids);
+			return content && Readable.from(content);
+		};
 
 	const createOutboxAttachmentUploadUrl: StorageService["createOutboxAttachmentUploadUrl"] =
 		async (params) => ({
@@ -867,6 +882,7 @@ export const createMockStorageService = (): StorageService => {
 		deleteOutboxAttachment,
 		statOutboxAttachment,
 		retrieveOutboxAttachment,
+		retrieveOutboxAttachmentStream,
 		createOutboxAttachmentUploadUrl,
 		storeDeduplicated,
 		storeParsedBody,

@@ -1948,7 +1948,7 @@ namespace RemitApi {
       ifMatch?: string,
     ):
       | OutboxMessageResponse
-      | ConflictError
+      | UpdateOutboxMessageConflict
       | PreconditionFailedError
       | NotFoundError
       | ForbiddenError
@@ -2021,7 +2021,7 @@ namespace RemitApi {
     ):
       | OutboxAttachmentResponse
       | OutboxAttachmentRejected
-      | MessageTextConflict
+      | CopyOutboxAttachmentConflict
       | NotFoundError
       | UnprocessableEntityError
       | ForbiddenError
