@@ -2965,6 +2965,24 @@ roll_back() {
 	return 1
 }
 
+# What this release needs and this server lacks, or a failure when the engine is
+# new enough. An engine that can't be read isn't held to be too old. install.sh
+# asks for the same versions and says why. An engine answers with its own version,
+# and Docker's went from 1.13 to 17, so the number says which of the two it is.
+engine_too_old() {
+	_eto_has=$(capped_run "$HELPER_RUN_TIMEOUT" docker version --format '{{.Server.Version}}' 2>/dev/null) || return 1
+	_eto_has=${_eto_has%%[!0-9.]*}
+	version_valid "v$_eto_has" || return 1
+	_eto_name=Podman
+	_eto_needs=5.8.2
+	if [ "${_eto_has%%.*}" -ge 17 ]; then
+		_eto_name=Docker
+		_eto_needs=25.0.0
+	fi
+	version_gt "$_eto_needs" "$_eto_has" || return 1
+	printf '%s %s or newer, and this server has %s' "$_eto_name" "$_eto_needs" "$_eto_has"
+}
+
 # Every abandonment before the stop is the same three acts: the tag goes back
 # to what is running, the run is recorded, and what was staged for it is
 # dropped. Only the sentence differs, and a caller that names the wrong step is
@@ -3008,6 +3026,14 @@ run_update() {
 		abandon_run \
 			"$_target's deployment files could not be fetched and checked, so nothing was changed and this instance is still running $RUN_FROM." \
 			"remit update"
+		return 1
+	fi
+
+	# After the handoff, so the versions are the ones the new release needs.
+	if _engine=$(engine_too_old); then
+		abandon_run \
+			"$_target needs $_engine. Nothing was changed and this instance is still running $RUN_FROM. Update ${_engine%% *} on the server first, then update again." \
+			"$PROG update"
 		return 1
 	fi
 
