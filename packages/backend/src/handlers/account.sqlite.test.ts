@@ -187,6 +187,32 @@ describe("the services an account syncs", () => {
 		]);
 	});
 
+	it("keeps Microsoft's old name in the API, whatever form the row has", async () => {
+		const old = await seedAccount(AccountAuthType.OauthMicrosoft);
+		const renewed = await seedAccount(AccountAuthType.Oauth, [
+			AccountService.Mail,
+		]);
+		await accounts.update(renewed.accountId, { provider: "microsoft" });
+
+		const config = bodyOf<{ accounts: AccountResponse[] }>(
+			await respond(() => getConfig(context(), caller())),
+		);
+		const patched = bodyOf<AccountResponse>(
+			await patchServices(renewed.accountId, [AccountService.Mail]),
+		);
+
+		assert.deepEqual(
+			new Map(
+				config.accounts.map(({ accountId, authType }) => [accountId, authType]),
+			),
+			new Map([
+				[old.accountId, AccountAuthType.OauthMicrosoft],
+				[renewed.accountId, AccountAuthType.OauthMicrosoft],
+			]),
+		);
+		assert.equal(patched.authType, AccountAuthType.OauthMicrosoft);
+	});
+
 	it("refuses an empty selection and points at deleting the account", async () => {
 		const account = await seedAccount(AccountAuthType.OauthMicrosoft);
 
