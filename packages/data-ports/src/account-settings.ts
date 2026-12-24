@@ -6,8 +6,8 @@ import { AccountSettingName } from "@remit/domain-enums";
 import { z } from "zod";
 import {
 	type AccountSettingNameValue,
-	SETTING_NAME_SEPARATOR,
 	type StoredSettingName,
+	splitSettingName,
 } from "./setting-name.js";
 
 export {
@@ -15,6 +15,7 @@ export {
 	composeSettingName,
 	SETTING_NAME_SEPARATOR,
 	type StoredSettingName,
+	splitSettingName,
 } from "./setting-name.js";
 
 /**
@@ -150,13 +151,9 @@ const isAccountSettingNameValue = (
  * Derive the base enum member from a stored name. Strips the `#<suffix>` from a
  * composite name; returns a plain name unchanged. Throws when the base segment
  * is not a registered setting, because a caller asks for one by a name it knows.
- * Code that reads a whole list compares the names itself: the list can hold a
- * setting that another release wrote.
  */
-export function baseSettingName(
-	name: StoredSettingName,
-): AccountSettingNameValue {
-	const base = name.split(SETTING_NAME_SEPARATOR)[0] ?? "";
+function baseSettingName(name: StoredSettingName): AccountSettingNameValue {
+	const { base } = splitSettingName(name);
 	if (!isAccountSettingNameValue(base)) {
 		throw new Error(`Unknown account setting name: ${name}`);
 	}

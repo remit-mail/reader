@@ -4,7 +4,7 @@ import type {
 } from "@remit/data-ports";
 import {
 	composeSettingName,
-	SETTING_NAME_SEPARATOR,
+	splitSettingName,
 } from "@remit/data-ports/account-settings";
 
 export interface AccountSignature {
@@ -23,12 +23,6 @@ const stringValueOf = (item: AccountSettingItem): string | undefined => {
 	return undefined;
 };
 
-const accountIdOf = (name: string): string | undefined => {
-	const idx = name.indexOf(SETTING_NAME_SEPARATOR);
-	if (idx === -1) return undefined;
-	return name.slice(idx + SETTING_NAME_SEPARATOR.length) || undefined;
-};
-
 /**
  * Build a per-account signature lookup from the whole settings set of one
  * account configuration. Signatures are stored as composite-named rows
@@ -41,9 +35,8 @@ export const groupSignaturesByAccount = (
 ): Map<string, AccountSignature> => {
 	const byAccount = new Map<string, AccountSignature>();
 	for (const setting of settings) {
-		const accountId = accountIdOf(setting.name);
+		const { base, target: accountId } = splitSettingName(setting.name);
 		if (!accountId) continue;
-		const [base] = setting.name.split(SETTING_NAME_SEPARATOR);
 		const text = stringValueOf(setting);
 		if (text === undefined) continue;
 		const current = byAccount.get(accountId) ?? {};
