@@ -2,10 +2,6 @@ import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { WebStandardStreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/webStandardStreamableHttp.js";
 import type { jsonSchemaValidator } from "@modelcontextprotocol/sdk/validation";
 import { deriveAccountConfigId } from "@remit/data-ports/id";
-import {
-	registerAccountReadTools,
-	registerAccountTools,
-} from "./account-tools.js";
 import { withReadableRefusals } from "./api-refusal.js";
 import { registerAttachmentTool } from "./attachment-tools.js";
 import {
@@ -33,7 +29,6 @@ import {
 	registerOutboxReadTools,
 } from "./mail-tools.js";
 import { registerMoveTools } from "./move-tools.js";
-import { registerOperatorTools } from "./operator-tools.js";
 import { registerReadTools } from "./read-tools.js";
 import { registerRescanTools } from "./rescan-tools.js";
 
@@ -67,16 +62,11 @@ const buildServer = (
 	registerContractTools(
 		server,
 		withReadableRefusals(deps.apiClient(principal.userId)),
-		principal.scopes,
+		principal.scopes.filter((scope) => scope !== MCP_OPERATOR_SCOPE),
 	);
 	if (principal.scopes.includes(MCP_READ_SCOPE)) {
 		registerReadTools(server, deps, deriveAccountConfigId(principal.userId));
 		registerAttachmentTool(
-			server,
-			deps,
-			deriveAccountConfigId(principal.userId),
-		);
-		registerAccountReadTools(
 			server,
 			deps,
 			deriveAccountConfigId(principal.userId),
@@ -104,7 +94,6 @@ const buildServer = (
 		registerEraseTools(server, deps, deriveAccountConfigId(principal.userId));
 	}
 	if (principal.scopes.includes(MCP_ACCOUNT_SCOPE)) {
-		registerAccountTools(server, deps, principal.userId);
 		registerAccountEraseTool(
 			server,
 			deps,
@@ -135,9 +124,10 @@ const buildServer = (
 		registerMailTools(server, deps, deriveAccountConfigId(principal.userId));
 	}
 	if (principal.scopes.includes(MCP_OPERATOR_SCOPE) && isOperator) {
-		registerOperatorTools(
+		registerContractTools(
 			server,
 			withReadableRefusals(deps.operatorClient(principal.userId)),
+			[MCP_OPERATOR_SCOPE],
 		);
 	}
 	return server;

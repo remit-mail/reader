@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
+import { requestValidators } from "@remit/api-openapi-spec/request-validators";
 import { OpenAPISpec } from "./index.js";
 
 type Parameter = {
@@ -114,5 +115,23 @@ describe("the built OpenAPI spec", () => {
 			.map(({ operationId, param }) => `${operationId}.${param.name}`);
 
 		assert.deepEqual(offenders, []);
+	});
+});
+
+describe("a field the contract types as a model or null", () => {
+	it("accepts the null that clears it, and still checks the model", () => {
+		const validate =
+			requestValidators.AccountDetailOperations_updateAccount?.[0];
+		assert.ok(validate);
+		const accepts = (muted: unknown) =>
+			validate({
+				path: { accountId: "0".repeat(25) },
+				header: {},
+				requestBody: { muted },
+			});
+
+		assert.equal(accepts(null), true, JSON.stringify(validate.errors));
+		assert.equal(accepts({ value: true }), true);
+		assert.equal(accepts({ value: "yes" }), false);
 	});
 });
