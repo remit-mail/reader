@@ -4,6 +4,7 @@ import type {
 	FolderAppointment,
 } from "@remit/api-openapi-types";
 import type { AccountItem } from "@remit/data-ports";
+import { shownAuthType } from "@remit/data-ports/account-sign-in";
 import { BadRequestError, ConflictError } from "@remit/data-ports/errors";
 import { AccountAuthType, AccountService } from "@remit/domain-enums";
 import { type AccountProvider, orderServices } from "@remit/mail-oauth-service";
@@ -68,7 +69,7 @@ export const assertNoDuplicateMailbox = (
 export const assertNotOAuthCreate = (authType: string | undefined): void => {
 	if (authType !== undefined && authType !== AccountAuthType.Password) {
 		throw new BadRequestError(
-			"OAuth accounts must be created via the OAuth connect flow (POST /accounts/oauth/microsoft/start)",
+			"OAuth accounts must be created via the OAuth connect flow (POST /accounts/oauth/{provider}/start)",
 		);
 	}
 };
@@ -134,7 +135,7 @@ export const toAccountResponse = (
 	displayName: overrides.displayName,
 	username: account.username,
 	email: account.email,
-	authType: account.authType ?? AccountAuthType.Password,
+	authType: shownAuthType(account),
 	syncedServices: account.syncedServices,
 	grantedScopes: account.grantedScopes,
 	imapHost: account.imapHost,

@@ -3,13 +3,10 @@ import type {
 	QueueProducer,
 	UpdateOutboxMessageInput,
 } from "@remit/data-ports";
+import { signInProviderOf } from "@remit/data-ports/account-sign-in";
 import { isNotFoundError } from "@remit/data-ports/errors";
 import { deriveAddressId, deriveMessageId } from "@remit/data-ports/id";
-import {
-	AccountAuthType,
-	type ConnectionState,
-	OutboxMessageStatus,
-} from "@remit/domain-enums";
+import { type ConnectionState, OutboxMessageStatus } from "@remit/domain-enums";
 import { createLogger, type MailFailureKind } from "@remit/logger";
 import {
 	type AccessTokenService,
@@ -376,7 +373,7 @@ const sendQueued = async (
 		if (err instanceof SmtpConnectionError && err.kind === "auth") {
 			// Only OAuth accounts have a re-auth recovery path. For password
 			// accounts, rethrow to preserve pre-PR batch-item-failure behaviour.
-			if (account.authType !== AccountAuthType.OauthMicrosoft) {
+			if (!signInProviderOf(account)) {
 				throw err;
 			}
 			log.warn(
@@ -469,7 +466,7 @@ const sendQueued = async (
 		if (
 			err instanceof SmtpConnectionError &&
 			err.kind === "auth" &&
-			account.authType === AccountAuthType.OauthMicrosoft
+			signInProviderOf(account)
 		) {
 			log.warn(
 				{ accountId, errorKind: err.kind, error: err.message },

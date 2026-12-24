@@ -1,19 +1,14 @@
 /**
  * account-credentials.ts
  *
- * Single place in the codebase that branches on account.authType.
+ * Single place in the codebase that picks the credential of an account.
  * All sync handlers (IMAP, SMTP) must call resolveConnectionCredentials
  * rather than duplicating credential logic.
- *
- * Grep-verifiable constraint: `account.authType` must only appear here.
  */
 
 import type { AccountItem } from "@remit/data-ports";
-import {
-	AccountAuthType,
-	AccountService,
-	ConnectionState,
-} from "@remit/domain-enums";
+import { signInProviderOf } from "@remit/data-ports/account-sign-in";
+import { AccountService, ConnectionState } from "@remit/domain-enums";
 import type { AccessTokenService } from "@remit/mail-oauth-service";
 import { RefreshTokenError } from "@remit/mail-oauth-service";
 import {
@@ -32,7 +27,10 @@ export type ConnectionStateValue =
  * than AccountItem so a caller holding only an account summary can ask.
  */
 export type StoredCredentialFields = Partial<
-	Pick<AccountItem, "authType" | "passwordHash" | "oauthRefreshTokenHash">
+	Pick<
+		AccountItem,
+		"authType" | "provider" | "passwordHash" | "oauthRefreshTokenHash"
+	>
 >;
 
 /**
@@ -62,12 +60,6 @@ type StoredCredential =
 			readonly refreshTokenHash: string;
 	  }
 	| MissingCredential;
-
-/** The key of the provider this account signs in with, if it does. */
-export const signInProviderOf = (
-	account: Pick<StoredCredentialFields, "authType">,
-): string | undefined =>
-	account.authType === AccountAuthType.OauthMicrosoft ? "microsoft" : undefined;
 
 const readStoredCredential = (
 	account: StoredCredentialFields,

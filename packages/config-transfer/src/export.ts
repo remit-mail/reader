@@ -21,9 +21,12 @@ import type {
 	MailboxItem,
 	PendingConfigImportRefs,
 } from "@remit/data-ports";
+import {
+	shownAuthType,
+	signInProviderOf,
+} from "@remit/data-ports/account-sign-in";
 import { NotFoundError } from "@remit/data-ports/errors";
 import {
-	AccountAuthType,
 	ConfigImportRefKind,
 	FilterDisabledReason,
 	FilterState,
@@ -65,17 +68,21 @@ export class ConfigExportRefusedError extends Error {
 }
 
 /** Which credential the account needs before it can sync again. */
-const credentialsFor = (account: AccountItem): ConfigAccount["credentials"] =>
-	account.authType === AccountAuthType.OauthMicrosoft
-		? { required: "oauth", provider: "microsoft" }
-		: { required: "password" };
+const credentialsFor = (
+	account: AccountItem,
+): AccountCandidate["credentials"] => {
+	const provider = signInProviderOf(account);
+	return provider ? { required: "oauth", provider } : { required: "password" };
+};
 
 /**
  * An account as the row holds it. The format has no name for every sign-in a
  * row can have, and its schema refuses the ones it can't name.
  */
-type AccountCandidate = Omit<ConfigAccount, "authType"> &
-	Pick<AccountItem, "authType">;
+type AccountCandidate = Omit<ConfigAccount, "authType" | "credentials"> &
+	Pick<AccountItem, "authType"> & {
+		credentials: { required: "password" | "oauth"; provider?: string };
+	};
 
 type DocumentCandidate = Omit<ReaderConfigDocument, "accounts"> & {
 	accounts: AccountCandidate[];
@@ -224,7 +231,7 @@ const toConfigAccount = (
 	accountId: account.accountId,
 	email: account.email,
 	username: account.username,
-	authType: account.authType,
+	authType: shownAuthType(account),
 	credentials: credentialsFor(account),
 	isActive: account.isActive,
 	imap: {

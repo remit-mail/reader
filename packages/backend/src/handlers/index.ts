@@ -10,7 +10,8 @@ import type {
 import { AccountDetailOperations, AccountOperations } from "./account.js";
 import {
 	MicrosoftOAuthOperations,
-	microsoftOAuthCallback,
+	OAuthOperations,
+	oauthCallback,
 } from "./account-oauth.js";
 import { AddressDetailOperations, AddressOperations } from "./address.js";
 import { CalendarDetailOperations, CalendarOperations } from "./calendar.js";
@@ -75,6 +76,7 @@ export const handlers = {
 	...AccountOperations,
 	...AccountDetailOperations,
 	...MicrosoftOAuthOperations,
+	...OAuthOperations,
 	...MailboxOperations,
 	...MailboxDetailOperations,
 	...FolderRoleOperations,
@@ -117,7 +119,8 @@ export const handlers = {
 >;
 
 export const publicHandlers = {
-	MicrosoftOAuthOperations_microsoftOAuthCallback: microsoftOAuthCallback,
+	MicrosoftOAuthOperations_microsoftOAuthCallback: oauthCallback,
+	OAuthOperations_oauthCallback: oauthCallback,
 	CalendarFeedOperations_getCalendarFeedIcal: getCalendarFeedIcal,
 } satisfies Record<
 	Exclude<PublicOperationIds, PendingOperationIds>,
