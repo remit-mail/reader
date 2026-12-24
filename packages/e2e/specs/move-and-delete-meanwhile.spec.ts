@@ -203,7 +203,9 @@ test.describe("Moving and deleting while another mail program works", () => {
 		await api.completeSyncRound(run.accountId);
 		await page.goto(`/mail/${run.inboxId}`);
 		await row(erased).click();
-		await expect(page.getByText("This mail has no Message-ID.")).toBeVisible();
+		await expect(
+			page.getByRole("article").getByText("This mail has no Message-ID."),
+		).toBeVisible();
 		await expungeServerMessage(run.imapUser, "INBOX", erased);
 
 		await page
