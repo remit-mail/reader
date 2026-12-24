@@ -10,6 +10,7 @@ import type {
 	UpdateMessageLabelsInput,
 } from "@remit/api-openapi-types";
 import { ForbiddenError } from "@remit/data-ports/errors";
+import { attachmentParts } from "@remit/data-ports/message-parts";
 import {
 	ContentDisposition,
 	MediaType,
@@ -135,11 +136,8 @@ export const buildBodyPartResponses = (
 		sign?: ContentSigner;
 	},
 ): BodyPartResponse[] => {
-	// The database gives them in no order, and a person counts the attachments.
-	const inOrder = [...parts].sort((a, b) =>
-		a.partPath.localeCompare(b.partPath, "en", { numeric: true }),
-	);
-	return inOrder.map((part) => ({
+	const attachments = new Set(attachmentParts(parts));
+	return parts.map((part) => ({
 		bodyPartId: part.bodyPartId,
 		partPath: part.partPath,
 		mediaType: assertMediaType(part.mediaType, part.bodyPartId),
@@ -148,6 +146,7 @@ export const buildBodyPartResponses = (
 		disposition: assertDisposition(part.disposition, part.bodyPartId),
 		dispositionFilename: responseFilename(part),
 		isMultipart: part.isMultipart,
+		isAttachment: attachments.has(part),
 		contentId: part.contentId,
 		contentUrl: buildContentUrl({
 			domain: context.contentDeliveryDomain,

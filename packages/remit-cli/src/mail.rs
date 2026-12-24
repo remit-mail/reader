@@ -228,11 +228,8 @@ impl Reader<'_> {
                 fields.insert("labelId".to_owned(), json!(names.label(name)?.label_id));
             }
         }
-        // An older server refuses this, so it is only there when nothing else does the same.
-        if folder.is_some() || words.as_ref().is_some_and(String::is_empty) {
+        if let Some(words) = words {
             fields.insert("everywhere".to_owned(), true.into());
-        }
-        if let Some(words) = words.filter(|words| !words.is_empty()) {
             fields.insert("query".to_owned(), words.into());
         }
         if is_count {

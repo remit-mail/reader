@@ -80,9 +80,7 @@ export const shapeFromMessageData = (
 	data: MessageData,
 	messageIdHeader: string | undefined,
 ): QuarantineMessageShape => {
-	const parts = [...data.bodyPart].sort((a, b) =>
-		a.partPath.localeCompare(b.partPath, "en", { numeric: true }),
-	);
+	const parts = data.bodyPart;
 	const root = parts.find((part) => part.partPath === ROOT_PART_PATH);
 	const rootCharset = root
 		? data.bodyPartParameter.find(

@@ -288,7 +288,10 @@ const labelNamed = (
 	labels.find(({ name }) => name === wanted) ??
 	labels.find(({ normalizedName }) => normalizedName === wanted.toLowerCase());
 
-/** The app's own list: every inbox, or wherever a star or a label reaches. */
+/**
+ * The app's own list: every inbox, or wherever a star or a label reaches. Or one
+ * folder, whichever it is.
+ */
 const readAppList = (
 	deps: McpDeps,
 	accountConfigId: string,
@@ -301,8 +304,12 @@ const readAppList = (
 		deps.client,
 		accountConfigId,
 		{
-			starredOnly: args.starred === true,
+			starred: args.starred,
+			searchText: args.query,
+			from: args.from,
+			subject: args.subject,
 			accountId: args.accountId,
+			mailboxId: args.mailboxId,
 			labelId: label?.labelId,
 			category: args.category,
 			unread: args.unread,
@@ -318,8 +325,8 @@ const readAppList = (
 		sources,
 	);
 
-/** One folder, or every folder there is, Trash and muted ones too. */
-const readFolders = async (
+/** Every folder there is, Trash and muted ones too. */
+const readEveryFolder = async (
 	deps: McpDeps,
 	accountConfigId: string,
 	args: MailQuery,
@@ -327,17 +334,14 @@ const readFolders = async (
 	label: LabelItem | undefined,
 	{ mailboxes }: MailContext,
 ): Promise<FoundMail> => {
-	const { accountId, mailboxId } = args;
-	const inAccount =
-		accountId &&
-		new Set(
-			mailboxes
-				.filter((mailbox) => mailbox.accountId === accountId)
-				.map((mailbox) => mailbox.mailboxId)
-				.filter((id) => mailboxId === undefined || id === mailboxId),
-		);
 	const mailboxIds =
-		inAccount || (mailboxId ? new Set([mailboxId]) : undefined);
+		args.accountId === undefined
+			? undefined
+			: new Set(
+					mailboxes
+						.filter(({ accountId }) => accountId === args.accountId)
+						.map(({ mailboxId }) => mailboxId),
+				);
 	// To the repository an empty set is no narrowing at all.
 	if (mailboxIds?.size === 0) return { rows: [], count: 0 };
 	const search = {
@@ -375,12 +379,12 @@ const countOf = (
 	count = 0,
 ) => {
 	if (!asked) return {};
-	const { hasMoreThanCount } = countOfSearch(
+	const { count: conversationCount, hasMoreThanCount } = countOfSearch(
 		{ searchText: query, from, subject },
 		count,
 	);
 	return {
-		conversationCount: count,
+		conversationCount,
 		...(hasMoreThanCount && { conversationCountIs: "AtLeast" }),
 	};
 };
@@ -413,9 +417,16 @@ const findMail = async (
 		rows = [],
 		continuationToken,
 		count,
-	} = await (reach === "AppList" && !args.mailboxId
+	} = await (reach === "AppList" || args.mailboxId
 		? readAppList(deps, accountConfigId, args, sent.value, label, context)
-		: readFolders(deps, accountConfigId, args, sent.value, label, context));
+		: readEveryFolder(
+				deps,
+				accountConfigId,
+				args,
+				sent.value,
+				label,
+				context,
+			));
 	const [found, labelsFor] = await Promise.all([
 		withMessages(deps, rows),
 		labelsOf(

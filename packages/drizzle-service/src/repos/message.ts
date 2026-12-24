@@ -70,7 +70,7 @@ import { threadMessageTable } from "../schema/thread-message.js";
 import type { SearchIndex } from "../search/thread-message-search.js";
 import { inList, pairInList } from "./in-list.js";
 import {
-	toBodyPartItem,
+	toBodyPartItems,
 	toBodyPartParameterItem,
 	toEnvelopeAddressItem,
 	toEnvelopeItem,
@@ -643,7 +643,7 @@ export class DrizzleMessageRepository implements IMessageRepository {
 			envelope: envelopes.map(toEnvelopeItem),
 			messageReference: messageReferences.map(toMessageReferenceItem),
 			envelopeAddress: envelopeAddresses.map(toEnvelopeAddressItem),
-			bodyPart: bodyParts.map(toBodyPartItem),
+			bodyPart: toBodyPartItems(bodyParts),
 			bodyPartParameter: bodyPartParameters.map(toBodyPartParameterItem),
 			rawMessageStorage: rawMessageStorages.map(toRawMessageStorageItem),
 		};
