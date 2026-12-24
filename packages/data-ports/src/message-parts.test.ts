@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import {
 	encapsulatedParts,
+	forwardedParts,
 	isEncapsulatedMessage,
 	outermostMessages,
 	ownParts,
@@ -119,5 +120,26 @@ describe("the part shown as the text of a message", () => {
 
 	it("is absent when no part carries text", () => {
 		assert.equal(shown(part("0", "APPLICATION", "pdf")), undefined);
+	});
+});
+
+describe("what a forward takes along as files", () => {
+	it("is every part but the text of the message, whose words the quote has", () => {
+		const parts = [
+			{ ...part("0", "MULTIPART", "mixed"), isMultipart: true },
+			part("1", "TEXT", "plain"),
+			part("2", "TEXT", "html"),
+			{ ...part("3", "TEXT", "plain"), dispositionFilename: "inline.txt" },
+			{ ...part("4", "TEXT", "plain"), disposition: "attachment" },
+			part("5", "TEXT", "calendar"),
+			{ ...part("6", "TEXT", "calendar"), dispositionFilename: "invite.ics" },
+			part("7", "IMAGE", "png"),
+			part("8", "MESSAGE", "delivery-status"),
+			part("9", "MESSAGE", "rfc822"),
+			part("9.0", "IMAGE", "png"),
+			{ ...part("10", "APPLICATION", "pdf"), disposition: "inline" },
+		].map((p) => ({ isMultipart: false, ...p }));
+
+		assert.deepEqual(paths(forwardedParts(parts)), ["4", "6", "7", "9", "10"]);
 	});
 });
