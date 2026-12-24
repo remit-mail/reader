@@ -174,15 +174,7 @@ const applyReply = async (
 	const method = inviteMethodOf(reply.value.component);
 	const isReply = method === CalendarInviteMethod.Reply;
 	if (!isReply) {
-		// A guest's counter-proposal names the reader as the organizer too.
-		if (
-			method === CalendarInviteMethod.Counter ||
-			!self.has(organizerOf(reply.value.master))
-		) {
-			return "NotAReply";
-		}
-		// The event may be gone already, or go on without the guest it was sent to.
-		if (method === CalendarInviteMethod.Cancel) return "OwnInvitation";
+		return "NotAReply";
 	}
 
 	const collections = await store.repos.calendarCollection.listByAccountConfig(

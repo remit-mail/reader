@@ -2,7 +2,6 @@ import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { WebStandardStreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/webStandardStreamableHttp.js";
 import type { jsonSchemaValidator } from "@modelcontextprotocol/sdk/validation";
 import { deriveAccountConfigId } from "@remit/data-ports/id";
-import { withReadableRefusals } from "./api-refusal.js";
 import { registerAttachmentTool } from "./attachment-tools.js";
 import {
 	MCP_ACCOUNT_SCOPE,
@@ -64,7 +63,7 @@ const buildServer = (
 	);
 	registerContractTools(
 		server,
-		withReadableRefusals(deps.apiClient(principal.userId)),
+		deps.apiClient(principal.userId),
 		principal.scopes.filter((scope) => scope !== MCP_OPERATOR_SCOPE),
 	);
 	if (principal.scopes.includes(MCP_READ_SCOPE)) {
@@ -129,7 +128,7 @@ const buildServer = (
 	if (principal.scopes.includes(MCP_OPERATOR_SCOPE) && isOperator) {
 		registerContractTools(
 			server,
-			withReadableRefusals(deps.operatorClient(principal.userId)),
+			deps.operatorClient(principal.userId),
 			[MCP_OPERATOR_SCOPE],
 		);
 	}
