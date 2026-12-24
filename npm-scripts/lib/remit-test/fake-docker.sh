@@ -31,6 +31,7 @@
 #   held_volumes=...          volumes a container still uses: `down -v` skips
 #                             them with exit 0 and `volume rm` refuses them
 #   foreign_volumes=...       volumes labelled with another compose project
+#   engine=X.Y.Z              the engine's own version; `none` is no answer
 #   network_left=...          a network `down` left, which it does with exit 0
 #   down_exit=N               exit code of the compose down
 #   config_volumes=ok|fail    whether `config --volumes` renders the file
@@ -1151,6 +1152,11 @@ volume)
 	esac
 	if [ "$(val updater_volume present)" = "absent" ]; then exit 1; fi
 	exit 0
+	;;
+version)
+	log "$*"
+	if [ "$(val engine 27.5.1)" = "none" ]; then exit 1; fi
+	printf '%s\n' "$(val engine 27.5.1)"
 	;;
 network)
 	log "$*"

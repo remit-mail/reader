@@ -5,7 +5,7 @@ description: One command on a Linux box with a container engine.
 
 # Install
 
-You need a Linux box (amd64) with Docker or Podman and the Compose v2 plugin, version 2.30 or newer. Point the installer at the URL you will load the app from:
+You need a Linux box (amd64) with Docker 25 or newer, or Podman 5.8.2 or newer, and the Compose v2 plugin, version 2.30 or newer. Point the installer at the URL you will load the app from:
 
 ```
 curl -fsSL https://raw.githubusercontent.com/remit-mail/reader/main/install.sh \
