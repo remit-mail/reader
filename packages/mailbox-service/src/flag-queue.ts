@@ -12,6 +12,10 @@ import type { FlagPushOperationValue, FlagPushService } from "./flag-push.js";
  */
 type StarColorValue = (typeof StarColor)[keyof typeof StarColor];
 
+type FlippedFlag =
+	| typeof MessageSystemFlag.Seen
+	| typeof MessageSystemFlag.Flagged;
+
 /**
  * Logger interface
  */
@@ -251,50 +255,42 @@ export class FlagQueueService {
 	 * (the caller's natural retry re-applies both steps; `put` and
 	 * `addFlag`/`removeFlag` are both idempotent) — never the reverse.
 	 *
-	 * The current-state check (review finding on #1292) matters for a
-	 * different reason: `markAsRead`/`markAsUnread`/`updateFlags` take the
-	 * DESIRED boolean from the caller rather than deriving it from current
-	 * state (unlike `toggleFlagged`, which already reads `hasFlag` first and
-	 * so can never generate a redundant marker). A redundant "mark as read"
-	 * on an already-read message would otherwise still write a fresh `add
-	 * \Seen` marker; the read-time unseenCount prediction
-	 * (`applyPendingMoveCountPrediction`) would then subtract one for a
-	 * message IMAP already counts as seen, transiently under-counting the
-	 * badge until the marker clears. Skipping the marker (and the local
-	 * write) entirely when the flag already matches removes the false
-	 * prediction at the source, not just its symptom.
+	 * The list row decides whether anything changes, because it is what the
+	 * person sees and acts on. A mail that was read before it first synced has a
+	 * read row and, when an older version stored it, no `\Seen` flag; asking the
+	 * flag made marking it unread do nothing. The flag is written either way, so
+	 * such a mail gets it back.
+	 *
+	 * A redundant flip writes no marker: the read-time unseenCount prediction
+	 * (`applyPendingMoveCountPrediction`) would subtract one for a message IMAP
+	 * already counts as seen, until the marker clears.
 	 */
 	private flipFlag = async (
 		accountId: string,
 		accountConfigId: string,
 		messageId: string,
 		mailboxId: string,
-		flagName: string,
+		flagName: FlippedFlag,
 		operation: FlagPushOperationValue,
 	): Promise<boolean> => {
-		const alreadyInState = await this.messageFlagService.hasFlag(
-			messageId,
-			flagName,
-		);
-		if (
-			(operation === "add" && alreadyInState) ||
-			(operation === "remove" && !alreadyInState)
-		) {
-			this.log.info(
-				{ messageId, flagName, operation },
-				"Flag already in the desired state — skipping redundant marker + local write",
-			);
-			return false;
-		}
-
-		await this.flagPushService.flip({
-			accountId,
+		const listing = await this.threadMessageService.findByMessageId(
 			accountConfigId,
 			messageId,
-			mailboxId,
-			flagName,
-			operation,
-		});
+		);
+		const present =
+			flagName === MessageSystemFlag.Seen ? listing?.isRead : listing?.hasStars;
+		const changes = (operation === "add") !== (present ?? false);
+
+		if (changes) {
+			await this.flagPushService.flip({
+				accountId,
+				accountConfigId,
+				messageId,
+				mailboxId,
+				flagName,
+				operation,
+			});
+		}
 
 		if (operation === "add") {
 			await this.messageFlagService.addFlag(messageId, flagName);
@@ -302,7 +298,7 @@ export class FlagQueueService {
 			await this.messageFlagService.removeFlag(messageId, flagName);
 		}
 
-		return true;
+		return changes;
 	};
 
 	/**
@@ -373,46 +369,6 @@ export class FlagQueueService {
 			{ messageId, changed },
 			"Marked message as unread (local, push pending)",
 		);
-	};
-
-	/**
-	 * Toggle the starred/flagged status of a message.
-	 * Updates local state and persists a pending flag-push marker for IMAP
-	 * sync.
-	 *
-	 * @param accountConfigId - The owning account config (tenant scope)
-	 * @param messageId - The message to toggle
-	 * @param accountId - The account ID for the IMAP sync event
-	 * @returns true if flag was added, false if removed
-	 */
-	toggleFlagged = async (
-		accountConfigId: string,
-		messageId: string,
-		accountId: string,
-	): Promise<boolean> => {
-		const message = await this.messageService.get(messageId);
-
-		const hasFlag = await this.messageFlagService.hasFlag(
-			messageId,
-			MessageSystemFlag.Flagged,
-		);
-		const operation: FlagPushOperationValue = hasFlag ? "remove" : "add";
-
-		await this.flipFlag(
-			accountId,
-			accountConfigId,
-			messageId,
-			message.mailboxId,
-			MessageSystemFlag.Flagged,
-			operation,
-		);
-
-		this.log.info(
-			{ messageId, operation },
-			"Toggled flagged status (local, push pending)",
-		);
-
-		return operation === "add";
 	};
 
 	/**
@@ -490,14 +446,12 @@ export class FlagQueueService {
 		}
 
 		// Return current state
-		const isRead = await this.messageFlagService.hasFlag(
+		const listing = await this.threadMessageService.findByMessageId(
+			accountConfigId,
 			messageId,
-			MessageSystemFlag.Seen,
 		);
-		const isStarred = await this.messageFlagService.hasFlag(
-			messageId,
-			MessageSystemFlag.Flagged,
-		);
+		const isRead = listing?.isRead ?? false;
+		const isStarred = listing?.hasStars ?? false;
 
 		this.log.info(
 			{ messageId, isRead, isStarred, input },
