@@ -289,6 +289,33 @@ describe("a person who signs in with Google", () => {
 			["SYNC_CALENDAR", accountId, accountConfigId, undefined],
 		);
 
+		await client.calendarStore.commit([
+			{
+				kind: "ConnectCalendar",
+				calendar: {
+					accountConfigId,
+					accountId,
+					remoteCalendarId: "team@example.com",
+					displayName: "Team",
+					color: CalendarColor.Cal1,
+					timezone: "Europe/Amsterdam",
+					readOnly: false,
+					subscriptionEnabled: true,
+				},
+			},
+		]);
+		const [team] =
+			await client.calendarCollection.listByAccountConfig(accountConfigId);
+		assert.ok(team);
+		await client.calendarCollection.update(accountConfigId, team.calendarId, {
+			syncCursor: "cursor",
+		});
+		await signIn({ accountId });
+		assert.deepEqual(
+			calendarJobs.sent.slice(1).map((job) => job.body.calendarId),
+			[undefined, team.calendarId],
+		);
+
 		calendarJobs.answer(async () => {
 			throw new Error("the queue is down");
 		});

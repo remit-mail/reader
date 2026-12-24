@@ -81,7 +81,10 @@ import {
 	writeFolderRoleAppointment,
 } from "../handlers/folder-role-appointments.js";
 import { deleteAccount } from "./account-deletion.js";
-import { calendarSignInOf, requestCalendarSync } from "./calendar-refresh.js";
+import {
+	calendarSignInOf,
+	requestAccountCalendars,
+} from "./calendar-refresh.js";
 import type { MailTransports } from "./create-remit-client.js";
 import type { RemitClient } from "./data-client.js";
 import { fireAndForget } from "./fire-and-forget.js";
@@ -225,12 +228,13 @@ export const triggerCalendarSyncSafe = async (
 	if (!(await calendarSignInOf(account, client.providers))) return;
 	const { accountId, accountConfigId } = account;
 	await fireAndForget(
-		() =>
-			requestCalendarSync(client.queues.calendar, {
-				accountId,
-				accountConfigId,
-				requestedAt: Date.now(),
-			}),
+		async () =>
+			requestAccountCalendars(
+				client.queues.calendar,
+				account,
+				await client.calendarCollection.listByAccountConfig(accountConfigId),
+				Date.now(),
+			),
 		{
 			source: "sign_in",
 			message: "Failed to enqueue SYNC_CALENDAR after a sign-in (best-effort)",

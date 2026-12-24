@@ -42,8 +42,8 @@ export const sqsQueueUrlsFromEnv = (): SqsQueueUrls => ({
 
 /**
  * A self-hosted server has no queue for calendars, so a read goes where the sync
- * of a mailbox goes and a change where the moves go. A read has a group of its
- * own there, so a provider that is slow doesn't hold up the mail of its account.
+ * of a mailbox goes and a change where the moves go. That server takes one job of
+ * a queue at a time, so while a provider is slow the mail of everybody waits.
  */
 export const calendarJobsOn = ({
 	sync,
