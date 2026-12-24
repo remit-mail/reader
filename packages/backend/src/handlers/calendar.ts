@@ -39,7 +39,10 @@ import {
 	CalendarSource,
 } from "@remit/domain-enums";
 import { defaultErrorCode } from "../error.js";
-import { requestCalendarRefresh } from "../service/calendar-refresh.js";
+import {
+	requestCalendarRefresh,
+	requestCalendarSync,
+} from "../service/calendar-refresh.js";
 import type { RemitClient } from "../service/data-client.js";
 import type { QueueName } from "../service/queues.js";
 import type {
@@ -574,7 +577,7 @@ export const CalendarOperations = {
 
 	CalendarOperations_refreshCalendars: async (
 		_context,
-		ctx: HandlerContext<"accountFanout">,
+		ctx: HandlerContext<"accountFanout" | "calendar">,
 	) => {
 		const requestedAt = Date.now();
 		await requestCalendarRefresh(
@@ -591,7 +594,7 @@ export const CalendarOperations = {
 
 export const CalendarDetailOperations: Record<
 	CalendarCollectionDetailOperationIds,
-	OperationHandler<CalendarDetailOperationIds>
+	OperationHandler<CalendarDetailOperationIds, "calendar">
 > = {
 	CalendarDetailOperations_getCalendar: async (
 		context,
@@ -608,7 +611,7 @@ export const CalendarDetailOperations: Record<
 
 	CalendarDetailOperations_updateCalendar: async (
 		context,
-		ctx: HandlerContext,
+		ctx: HandlerContext<"calendar">,
 	) => {
 		const accountConfigId = ctx.identity.accountConfigId;
 		const { calendarId } = context.request.params as { calendarId: string };
@@ -625,6 +628,14 @@ export const CalendarDetailOperations: Record<
 			return updated.error.code === "NotFound"
 				? notFound(updated.error.message)
 				: badRequest(updated.error);
+		}
+		if (body.subscriptionEnabled && isConnected(updated.value)) {
+			await requestCalendarSync(ctx.client.queues.calendar, {
+				accountId: updated.value.accountId,
+				accountConfigId,
+				calendarId,
+				requestedAt: Date.now(),
+			});
 		}
 		return toCalendarResponse(updated.value);
 	},

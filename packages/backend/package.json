@@ -55,6 +55,10 @@
       "types": "./src/service/calendar-refresh.ts",
       "default": "./src/service/calendar-refresh.ts"
     },
+    "./calendar-change-push": {
+      "types": "./src/service/calendar-change-push.ts",
+      "default": "./src/service/calendar-change-push.ts"
+    },
     "./never-spam": {
       "types": "./src/service/never-spam.ts",
       "default": "./src/service/never-spam.ts"
@@ -211,6 +215,10 @@
       "./calendar-refresh": {
         "types": "./dist/src/service/calendar-refresh.d.ts",
         "default": "./dist/src/service/calendar-refresh.js"
+      },
+      "./calendar-change-push": {
+        "types": "./dist/src/service/calendar-change-push.d.ts",
+        "default": "./dist/src/service/calendar-change-push.js"
       },
       "./never-spam": {
         "types": "./dist/src/service/never-spam.d.ts",

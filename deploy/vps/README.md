@@ -109,23 +109,34 @@ Compose's `restart` reuses the existing containers with the environment they
 were created with and reports success; `remit restart` runs `up -d`, which
 recreates the containers whose configuration changed.
 
-## API commands and the remote target
+## The command line
 
-`remit status` (after its host report), `remit accounts`, `remit sync`,
-`remit config export|import`, `remit folder-role` and `remit filters` go
-through the API. On the VM they run in the `migrate` container against this
-stack and sign in with `REMIT_EMAIL` and `REMIT_PASSWORD`, or `REMIT_TOKEN`.
+Every command that doesn't manage the server goes to the remit command line, the
+program people also install on their own computer: `remit inbox`, `remit
+accounts`, `remit config export` and more. The [docs
+page](https://remit-mail.github.io/reader/getting-started/command-line/) explains
+how to use it.
 
-`REMIT_API_URL` (or `--api-url`, with `--target standalone|cloudflare`)
-runs them from a reader checkout, after `npm ci && npm run codegen`, against
-another install. Cloudflare Access takes a service token from
-`CF_ACCESS_CLIENT_ID` and `CF_ACCESS_CLIENT_SECRET`, and otherwise the token
-from `cloudflared access login`.
+`remit` downloads the program the first time somebody uses it, into
+`~/.local/share/remit`. Each person has their own copy and their own sign-in.
+`remit update` leaves it alone, and `remit upgrade` replaces it with the newest
+one.
 
-```bash
-cloudflared access login https://app.remit.email
-REMIT_API_URL=https://app.remit.email/api deploy/vps/remit status
-```
+It signs in through the connector, so that has to be on (`remit mcp enable`).
+Sign in once with `remit login <address>`. A script uses `REMIT_TOKEN`, which
+`remit login <address> --print` gives, together with `REMIT_SERVER`. The commands
+that manage the server need no sign-in.
+
+For a scheduled copy of the settings use `remit config save <file>`. It needs no
+sign-in and keeps the previous file when it fails. `remit config export > <file>`
+empties that file before it starts. `remit config import --document <file>
+--mode apply` loads a file from either.
+
+With `TLS_MODE=internal` it trusts the certificate of this deployment by itself.
+Another computer has to trust the root from `remit cert`.
+
+`remit-<project>` of a second deployment keeps a sign-in of its own, although the
+hints of the program say `remit`.
 
 ## A second deployment on one host
 
