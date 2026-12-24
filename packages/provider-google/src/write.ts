@@ -292,21 +292,20 @@ const send = (
  * delete that lands gives `Gone`, because then there is no part left. Every
  * other answer that leaves the change open throws: no answer, too busy, or a
  * token that doesn't count.
+ *
+ * A new event gets the id in its address. Sent again with that id it gives
+ * `AlreadyThere`, so there is never a second one.
  */
 export const googleCalendarWriter = (
 	call = googleCaller(),
-): Pick<NonNullable<AccountProvider["calendar"]>, "write" | "newEventId"> => {
-	return {
-		write: async (token, write) => {
-			if (write.kind !== "Create" && write.read.state === "Cancelled") {
-				return { kind: "Gone" };
-			}
-			const { calendarId } = write.kind === "Create" ? write.at : write.read.at;
-			return send(call, token, write).catch((error: unknown) =>
-				resultOf(call, token, calendarId, error),
-			);
-		},
-		// Google takes the letters a to v and digits.
-		newEventId: () => crypto.randomUUID().replaceAll("-", ""),
-	};
-};
+): Pick<NonNullable<AccountProvider["calendar"]>, "write"> => ({
+	write: async (token, write) => {
+		if (write.kind !== "Create" && write.read.state === "Cancelled") {
+			return { kind: "Gone" };
+		}
+		const { calendarId } = write.kind === "Create" ? write.at : write.read.at;
+		return send(call, token, write).catch((error: unknown) =>
+			resultOf(call, token, calendarId, error),
+		);
+	},
+});

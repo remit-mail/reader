@@ -30,6 +30,9 @@ const WEEKLY: GoogleEvent = {
 };
 const SECOND_WEEK = "2026-03-17T11:00:00.000Z";
 
+/** An id the way remit makes one for a new event. */
+const newEventId = () => crypto.randomUUID().replaceAll("-", "");
+
 /** A person who is signed in, with what remit does at Google. */
 const signedIn = async () => {
 	const google = await startFakeGoogle();
@@ -37,7 +40,7 @@ const signedIn = async () => {
 	await google.addAccount({ email: PERSON, timeZone: AMSTERDAM });
 	const token = await google.accessToken(PERSON);
 	const call = googleCaller(`${google.origin}/calendar/v3`);
-	const { write, newEventId } = googleCalendarWriter(call);
+	const { write } = googleCalendarWriter(call);
 
 	const add = async (event: object): Promise<string> =>
 		(await google.addEvent(HOME, event)).id;
@@ -86,7 +89,6 @@ const signedIn = async () => {
 		);
 	return {
 		google,
-		newEventId,
 		add,
 		read,
 		save,
@@ -109,7 +111,7 @@ const refusal = (result: RemoteWriteResult): string => {
 
 describe("a new event", () => {
 	it("goes in without its guests, who hear of it once, from the save after it", async () => {
-		const { newEventId, create, save, mails } = await signedIn();
+		const { create, save, mails } = await signedIn();
 		const id = newEventId();
 		const made = await create(
 			{ ...LUNCH, attendees: [{ email: GUEST }], sequence: 3 },
@@ -137,7 +139,7 @@ describe("a new event", () => {
 	});
 
 	it("is there once when its answer got lost", async () => {
-		const { google, newEventId, create, read } = await signedIn();
+		const { google, create, read } = await signedIn();
 		const id = newEventId();
 		await google.failNext({ method: "POST", with: "LoseAnswer" });
 
@@ -150,7 +152,7 @@ describe("a new event", () => {
 	});
 
 	it("takes over what a deleted one had, and nothing that Google decides", async () => {
-		const { add, read, create, newEventId, remove } = await signedIn();
+		const { add, read, create, remove } = await signedIn();
 		const attachments = [{ fileUrl: "https://files.example/plan" }];
 		const conferenceData = {
 			conferenceId: "aaa-bbbb-ccc",
@@ -284,7 +286,7 @@ describe("a save", () => {
 	});
 
 	it("never calls an event off, because Google then deletes it", async () => {
-		const { add, read, save, create, writes, newEventId } = await signedIn();
+		const { add, read, save, create, writes } = await signedIn();
 		const seen = await read(await add(LUNCH));
 		const off = { status: "cancelled" };
 
