@@ -283,7 +283,7 @@ describe("an outbox entry that has left draft (#604)", () => {
 		assert.equal(sent.statusCode, 200);
 	});
 
-	it("keeps a change that somebody else made since the caller read the draft", async (t) => {
+	it("keeps a change that somebody else made since the caller read the draft", async () => {
 		await installClient();
 		const draft = await createDraft(
 			requestContext({
