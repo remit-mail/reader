@@ -143,6 +143,9 @@ export interface OutboxRow {
 	lastError?: string;
 	htmlBody?: string;
 	textBody?: string;
+	toAddresses?: string[];
+	/** The mail a forward still misses. Absent once the original is in it. */
+	missingOriginalId?: string;
 }
 
 export interface SyncWarning {
