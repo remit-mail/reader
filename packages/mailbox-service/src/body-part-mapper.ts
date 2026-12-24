@@ -54,7 +54,7 @@ import {
 } from "@remit/data-ports/message-parts";
 import {
 	MATERIALIZED_SENTINEL_PART_PATH,
-	MATERIALIZED_SENTINEL_V3_PART_PATH,
+	MATERIALIZED_SENTINEL_V4_PART_PATH,
 } from "@remit/storage-service";
 import type { Attachment, ParsedMail } from "mailparser";
 import { parseMail } from "./body-parse.js";
@@ -397,13 +397,19 @@ export async function* mapMessagePartsToContent(
 /**
  * Which sentinel vouches for the stored parts of a message, and whether parts
  * stored before it are to be overwritten. Only a message with a text file, a
- * delivery status, a forwarded message or a leaf without a size could once store
- * a leaf empty or with another leaf's bytes. Every other message keeps the
- * sentinel and the parts it has.
+ * delivery status, a forwarded message, a leaf without a size or two texts of one
+ * kind could once store a leaf empty or with another leaf's bytes. Every other
+ * message keeps the sentinel and the parts it has.
  */
 export const materializedSentinelOf = (
 	bodyParts: readonly MapperInput[],
 ): { partPath: string; overwrites: boolean } => {
+	// The first of a kind holds the text of all, and was once another one.
+	const texts = bodyParts
+		.filter((part) => !part.isMultipart && part.disposition !== "attachment")
+		.map(buildContentType)
+		.filter((type) => type === "text/plain" || type === "text/html");
+	const hasTextTwice = new Set(texts).size < texts.length;
 	const onceStoredWrong = bodyParts.some((part) => {
 		if (part.isMultipart) return false;
 		const contentType = buildContentType(part);
@@ -417,7 +423,7 @@ export const materializedSentinelOf = (
 			part.sizeOctets === 0
 		);
 	});
-	return onceStoredWrong
-		? { partPath: MATERIALIZED_SENTINEL_V3_PART_PATH, overwrites: true }
+	return onceStoredWrong || hasTextTwice
+		? { partPath: MATERIALIZED_SENTINEL_V4_PART_PATH, overwrites: true }
 		: { partPath: MATERIALIZED_SENTINEL_PART_PATH, overwrites: false };
 };
