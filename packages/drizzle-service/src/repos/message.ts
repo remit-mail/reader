@@ -1381,6 +1381,15 @@ export class DrizzleMessageRepository implements IMessageRepository {
 			...(next.originalUid !== undefined
 				? { originalUid: next.originalUid }
 				: {}),
+			...(next.movedByRemit !== undefined
+				? { movedByRemit: next.movedByRemit }
+				: {}),
+			...(next.placementVerdict !== undefined
+				? { placementVerdict: next.placementVerdict }
+				: {}),
+			...(next.placementDecidedAt !== undefined
+				? { placementDecidedAt: next.placementDecidedAt }
+				: {}),
 			updatedAt: Date.now(),
 		};
 

@@ -13,6 +13,7 @@ import {
 	placementVerdictRecord,
 } from "./heuristics/classifyPlacement.js";
 import type { PlacementMoveService } from "./placement-move.js";
+import { sideBySide } from "./side-by-side.js";
 
 const NEVER_SPAM_BACKAPPLY_LIMIT = 500;
 
@@ -23,7 +24,7 @@ export interface NeverSpamBackApplyDeps {
 		IMailboxSpecialUseRepository,
 		"findJunkMailbox" | "findInboxMailbox"
 	>;
-	messageService: Pick<IMessageRepository, "listSenderJunk" | "update">;
+	messageService: Pick<IMessageRepository, "listSenderJunk">;
 	placementMoveService: Pick<PlacementMoveService, "moveMessage">;
 	fanoutQueue: Pick<QueueProducer<AccountFanoutEvent>, "send">;
 }
@@ -59,7 +60,8 @@ const NEVER_SPAM_DECISION: PlacementDecision = {
  * move or a spam report has placed, and `moveMessage` binds to the settled row
  * still in Junk, so a user move that lands after the selection wins and the
  * message is counted as skipped. A redelivery re-selects what is still in
- * Junk.
+ * Junk, so the verdict is stored with the move. A message that fails doesn't
+ * stop the others; the delivery fails for it once they are done.
  */
 export const backApplyNeverSpam = async (
 	deps: NeverSpamBackApplyDeps,
@@ -88,6 +90,7 @@ export const backApplyNeverSpam = async (
 		event.accountConfigId,
 	);
 	let batchFilled = false;
+	const failures: unknown[] = [];
 	for (const account of accounts) {
 		const junk = await deps.mailboxSpecialUseService.findJunkMailbox(
 			account.accountId,
@@ -102,21 +105,18 @@ export const backApplyNeverSpam = async (
 			NEVER_SPAM_BACKAPPLY_LIMIT,
 		);
 		const movedBefore = result.moved;
-		for (const message of messages) {
+		await sideBySide(messages, async ({ messageId }) => {
 			const outcome = await deps.placementMoveService.moveMessage(
 				event.accountConfigId,
-				message.messageId,
+				messageId,
 				inbox.mailboxId,
 				account.accountId,
 				junk.mailboxId,
+				verdict,
 			);
-			if (outcome !== "filed") {
-				result.skipped += 1;
-				continue;
-			}
-			await deps.messageService.update(message.messageId, verdict);
-			result.moved += 1;
-		}
+			if (outcome === "filed") result.moved += 1;
+			else result.skipped += 1;
+		}).catch((error: unknown) => failures.push(error));
 		if (
 			messages.length === NEVER_SPAM_BACKAPPLY_LIMIT &&
 			result.moved > movedBefore
@@ -124,6 +124,7 @@ export const backApplyNeverSpam = async (
 			batchFilled = true;
 		}
 	}
+	if (failures.length > 0) throw failures[0];
 	if (!batchFilled) return result;
 	await deps.fanoutQueue.send({ body: event });
 	return { ...result, outcome: "Continued" };
