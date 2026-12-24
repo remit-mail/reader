@@ -16,6 +16,7 @@ import type { AccountConfigItem, MailboxItem } from "@remit/data-ports";
 import { resolveClassification } from "@remit/data-ports/classification-resolver";
 import { ConfigNotEmptyError } from "@remit/data-ports/errors";
 import type { CanonicalMailboxRoleValue } from "@remit/data-ports/folder-role";
+import type { ProviderList } from "@remit/mail-oauth-service";
 import { toAccountResponse } from "../handlers/account-guards.js";
 import {
 	type AccountOverrides,
@@ -191,10 +192,12 @@ export const importConfigFor = async (
 	client: RemitClient<never>,
 	accountConfigId: string,
 	body: ImportConfigInput,
+	providers: ProviderList,
 ): Promise<ConfigImportReport> => {
 	const outcome = await importConfig(
 		{
 			repositories: client,
+			providers,
 			appointFolderRole: (
 				configId,
 				accountId,

@@ -28,8 +28,8 @@ export const linkedProviderOf = (
 	signInProviderOf(account) ?? (account.provider || undefined);
 
 /**
- * What the API and a config file call the sign-in of an account. Both know a
- * Microsoft account by its old form alone.
+ * What the API calls the sign-in of an account. It knows a Microsoft account by
+ * its old form alone.
  */
 export const shownAuthType = (
 	account: Partial<SignInFields>,

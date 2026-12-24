@@ -1,5 +1,5 @@
 import {
-	AccountAuthType,
+	AccountService,
 	CanonicalMailboxRole,
 	ClassificationLabel,
 	FilterClauseField,
@@ -123,17 +123,38 @@ export const AddressFlagsEntrySchema = z.strictObject({
 	flags: AddressFlagsSchema,
 });
 
+const ProviderKey = z.string().max(64);
+const ProviderAccountId = z
+	.string()
+	.max(256)
+	.describe(
+		"The provider's own id of the person, which stays the same when the address changes. Empty when the provider gives none.",
+	);
+
 /**
- * Which credential the account needs to come back to life, never the credential
- * itself. The importing instance prompts for what this names.
+ * How the account signs in, never the credential itself. `required` is what its
+ * mail needs: a password, or a sign-in with the provider. An account with a
+ * password can have a provider too, for its calendar.
  */
-export const CredentialRequirementSchema = z.strictObject({
-	required: z.enum(["password", "oauth"]),
-	provider: z.literal("microsoft").optional(),
-});
+export const CredentialRequirementSchema = z.discriminatedUnion("required", [
+	z.strictObject({
+		required: z.literal("password"),
+		provider: ProviderKey.describe("Empty without a sign-in."),
+		providerAccountId: ProviderAccountId,
+	}),
+	z.strictObject({
+		required: z.literal("oauth"),
+		provider: ProviderKey.min(1),
+		providerAccountId: ProviderAccountId,
+	}),
+]);
 
 export const ImapEndpointSchema = z.strictObject({
-	host: NonEmpty,
+	host: z
+		.string()
+		.describe(
+			"Empty on an account that has only a calendar, at a provider without mail servers.",
+		),
 	port: Port,
 	tls: z.boolean(),
 	startTls: z.boolean(),
@@ -168,16 +189,12 @@ export const FolderOverrideSchema = z.strictObject({
 	muted: MutedFlagSchema.nullable(),
 });
 
-export const AccountSchema = z.strictObject({
+const AccountFieldsSchema = z.strictObject({
 	accountId: StoredId,
 	email: NonEmpty,
 	username: NonEmpty,
-	/**
-	 * Version 4 names a Microsoft sign-in by a value of its own, so `oauth` is
-	 * not part of it.
-	 */
-	authType: z.enum([AccountAuthType.Password, AccountAuthType.OauthMicrosoft]),
 	credentials: CredentialRequirementSchema,
+	syncedServices: z.array(z.enum(AccountService)).min(1),
 	isActive: z.boolean(),
 	imap: ImapEndpointSchema,
 	smtp: SmtpEndpointSchema,
@@ -190,6 +207,12 @@ export const AccountSchema = z.strictObject({
 	folderOverrides: z.array(FolderOverrideSchema),
 	pinnedFolders: z.array(ImapPath),
 });
+
+export const AccountSchema = AccountFieldsSchema.refine(
+	({ credentials, imap }) =>
+		credentials.required === "oauth" || imap.host !== "",
+	{ path: ["imap", "host"], error: "A password needs a mail server" },
+);
 
 export const AccountConfigSchema = z.strictObject({
 	name: z.string(),

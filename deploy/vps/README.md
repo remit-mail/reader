@@ -531,8 +531,8 @@ remit restart
 
 Then sign up again on `PUBLIC_ORIGIN` — set `SELF_SIGN_UP_ENABLED=true` in
 `.env` first if you closed it — import the file from Settings → Advanced, and
-give each account its password again, because the export carries no credential
-and no OAuth token. Mail re-syncs from IMAP.
+give each account its password again, or sign in again at its provider, because
+the export carries no credential and no OAuth token. Mail re-syncs from IMAP.
 
 Every thread URL bookmarked before the drop names an id nothing holds any more.
 

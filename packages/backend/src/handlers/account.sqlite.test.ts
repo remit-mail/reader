@@ -12,6 +12,7 @@ import {
 import type {
 	AccountResponse,
 	AccountService as AccountServiceName,
+	ConfigDescriptionResponse,
 	TestConnectionResponse,
 } from "@remit/api-openapi-types";
 import type { AccountItem } from "@remit/data-ports";
@@ -1036,6 +1037,14 @@ describe("PATCH /accounts/{accountId} with the answer about the classification s
 			assert.deepEqual(await stored(accountId), { answer, baseUrl: SERVICE });
 			assert.equal(
 				bodyOf<AccountResponse>(response).signIn?.outsideClassification,
+				answer,
+			);
+			const config = bodyOf<ConfigDescriptionResponse>(
+				await respond(() => getConfig(context(), caller())),
+			);
+			assert.equal(
+				config.accounts.find((account) => account.accountId === accountId)
+					?.signIn?.outsideClassification,
 				answer,
 			);
 		}
