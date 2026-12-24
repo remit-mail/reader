@@ -1492,8 +1492,6 @@ export class MessageSyncService {
 		});
 		if (!stored) return false;
 
-		await this.mirrorFlags(messageId, msg.flags);
-
 		// Withholding reads the pointer, so it is re-derived whenever the
 		// pointer could have changed the answer: a save into Junk, and a
 		// re-point in either direction. The reconcile both applies and lifts,

@@ -255,13 +255,8 @@ export class FlagQueueService {
 		flagName: FlippedFlag,
 		operation: FlagPushOperationValue,
 	): Promise<MessageFlagPushItem | undefined> => {
-		const listing = await this.threadMessageService.findByMessageId(
-			accountConfigId,
-			messageId,
-		);
-		const present =
-			flagName === MessageSystemFlag.Seen ? listing?.isRead : listing?.hasStars;
-		const changes = (operation === "add") !== (present ?? false);
+		const present = await this.messageFlagService.hasFlag(messageId, flagName);
+		const changes = (operation === "add") !== present;
 
 		const marker = changes
 			? await this.flagPushService.flip({

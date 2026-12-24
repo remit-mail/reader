@@ -502,15 +502,6 @@ export class MessageMoveService {
 				continue;
 			}
 
-			if (message.mailboxId === trashMailbox?.mailboxId) {
-				refused.push(message.messageId);
-				this.log.info(
-					{ accountId, messageId: message.messageId },
-					"Refused delete: this message is already in Trash and the request did not ask to erase it",
-				);
-				continue;
-			}
-
 			const entry = {
 				messageId: message.messageId,
 				message: { mailboxId: message.mailboxId, uid: message.uid },
@@ -521,7 +512,7 @@ export class MessageMoveService {
 				},
 			};
 
-			if (trashMailbox) {
+			if (trashMailbox && message.mailboxId !== trashMailbox.mailboxId) {
 				moveToTrashMessages.push(entry);
 			} else {
 				permanentDeleteMessages.push(entry);
