@@ -347,7 +347,7 @@ describe("sending over MCP", () => {
 			assert.equal(edited.missingOriginalId, messageId);
 			assert.match(
 				await refusalOf(call("send_outbox_message", { outboxMessageId })),
-				/Nothing of the forwarded mail is in this draft/,
+				/The forwarded mail is not completely in this draft/,
 			);
 			assert.deepEqual(sends.sent, []);
 
