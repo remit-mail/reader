@@ -81,8 +81,9 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: packages/remit-cli
+      # The release looks its commit up by this id, and GitHub refuses one that fits two objects.
       - run: |
-          export REMIT_VERSION="$(git show --no-patch --format='%cs (%h)')"
+          export REMIT_VERSION="$(git show --no-patch --abbrev=12 --format='%cs (%h)')"
           ${{ matrix.programs }}
       - uses: actions/upload-artifact@v7
         with:
