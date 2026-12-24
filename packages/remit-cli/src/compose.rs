@@ -335,11 +335,11 @@ where
     O::Refusal: std::fmt::Debug,
 {
     let fields = serde_json::to_string(operation).expect("an operation is plain JSON");
-    let attached: Vec<_> = matches
-        .get_many::<PathBuf>("attach")
-        .into_iter()
-        .flatten()
-        .collect();
+    let attached = matches.get_many::<PathBuf>("attach").into_iter().flatten();
+    // With what is in them, so that a report of today isn't taken for the one of yesterday.
+    let attached = attached.map(|path| std::fs::read(path).map(|content| (path, content)));
+    let attached: std::io::Result<Vec<_>> = attached.collect();
+    let attached = attached.map_err(|error| error.to_string())?;
     let mark = unsure::mark(&(&reader.session.api, O::CALL.path, fields, attached));
     let before = unsure::find(&mark)?;
     let made = match before {

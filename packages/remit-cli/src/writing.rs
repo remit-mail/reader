@@ -77,16 +77,19 @@ impl Writing {
         let text = std::fs::read_to_string(&path).map_err(failed)?;
         let text = written(&text);
         let is_new = !text.is_empty() && text != written(start);
-        match stopped {
-            None => Ok(is_new.then(|| text.to_owned())),
-            Some(reason) if is_new || !self.left_by_editor()?.is_empty() => {
-                Err(self.kept(&format!("{reason}\nNothing was sent.")))
-            }
-            Some(reason) => {
-                self.remove()?;
-                Err(format!("{reason}\nNothing was sent."))
-            }
+        let is_nothing = !is_new && self.left_by_editor()?.is_empty();
+        let reason = match stopped {
+            None if is_new => return Ok(Some(text.to_owned())),
+            None if is_nothing => return Ok(None),
+            None => "You wrote nothing.".to_owned(),
+            Some(reason) => reason,
+        };
+        let reason = format!("{reason}\nNothing was sent.");
+        if is_nothing {
+            self.remove()?;
+            return Err(reason);
         }
+        Err(self.kept(&reason))
     }
 
     /// What an editor keeps when it is stopped before it saves.
