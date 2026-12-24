@@ -91,6 +91,7 @@ const syncService = (on = connection) =>
 		store.threadMessage,
 		new SyncWarningService(store.syncWarning),
 		storage,
+		async () => {},
 		silentLog,
 		store.flagPush,
 		store.messageFlag,

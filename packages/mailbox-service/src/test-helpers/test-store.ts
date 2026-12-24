@@ -312,6 +312,7 @@ export const syncFolder = async (
 		store.threadMessage,
 		new SyncWarningService(store.syncWarning),
 		storage,
+		async () => {},
 		silentLog,
 		store.flagPush,
 		store.messageFlag,
