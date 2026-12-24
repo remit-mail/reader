@@ -13,6 +13,7 @@ import {
 	MessageStatus,
 	MessageSyncStatus,
 } from "@remit/domain-enums";
+import type { PlacementUpdate } from "./place-message.js";
 import {
 	awaitsMoveBetween,
 	isPlacementUnsettled,
@@ -121,12 +122,14 @@ export class PlacementMoveService {
 			config.moveSettlePollMs ?? DEFAULT_MOVE_SETTLE_POLL_MS;
 	}
 
+	/** `decided` says why Remit moves the message, and is stored with the move. */
 	moveMessage = async (
 		accountConfigId: string,
 		messageId: string,
 		destinationMailboxId: string,
 		accountId: string,
 		expectedSourceMailboxId: string,
+		decided?: PlacementUpdate,
 	): Promise<PlacementMoveOutcome> => {
 		let message = await this.messageService.get(messageId);
 
@@ -145,10 +148,11 @@ export class PlacementMoveService {
 			)
 		) {
 			if (existingMarker.state === "pending") {
-				// Local move + marker already committed; only the enqueue is
-				// missing (or a further retry after the enqueue itself failed
-				// again). Drive the SAME marker forward — never re-derive the
-				// local move, which already happened.
+				// Local move + marker already committed; the addresses and the
+				// enqueue may be missing (or a further retry after the enqueue
+				// itself failed again). Drive the SAME marker forward — never
+				// re-derive the local move, which already happened.
+				await this.reconcileAddresses(accountConfigId, messageId);
 				await this.enqueuePush({ accountId, accountConfigId, messageId });
 				await this.markerService.updateState(messageId, "queued");
 				this.log.info(
@@ -289,6 +293,7 @@ export class PlacementMoveService {
 				abandonedMutation: MessageMutation.none,
 				originalMailboxId: sourceMailboxId,
 				originalUid: message.uid,
+				...decided,
 			},
 		);
 		if (!filed) {
@@ -322,12 +327,7 @@ export class PlacementMoveService {
 			destinationMailboxId,
 		);
 
-		await this.addressService.reconcileJunkOnlyForMessage(
-			messageId,
-			await this.mailboxSpecialUseService.resolveJunkRolesForConfig(
-				accountConfigId,
-			),
-		);
+		await this.reconcileAddresses(accountConfigId, messageId);
 
 		// The queue kick is a serious operational step, not a routine one — a
 		// failure here MUST propagate (never swallowed): the marker stays
@@ -370,6 +370,18 @@ export class PlacementMoveService {
 					hasAttachment: threadMessage.hasAttachment,
 				},
 			},
+		);
+	};
+
+	private reconcileAddresses = async (
+		accountConfigId: string,
+		messageId: string,
+	): Promise<void> => {
+		await this.addressService.reconcileJunkOnlyForMessage(
+			messageId,
+			await this.mailboxSpecialUseService.resolveJunkRolesForConfig(
+				accountConfigId,
+			),
 		);
 	};
 

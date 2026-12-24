@@ -146,6 +146,30 @@ describe("the never-spam back-apply (#1553)", () => {
 		assert.equal(row.placementVerdict, undefined);
 	});
 
+	it("goes on past a message that fails, whose verdict is stored with its move, and fails the delivery", async () => {
+		const friendMail = [
+			await inJunk(FRIEND),
+			await inJunk(FRIEND),
+			await inJunk(FRIEND),
+		];
+		await grantNeverSpam();
+		beforeNext(store.threadMessage, "getByMessageId", async () => {
+			throw new Error("broke after the move");
+		});
+
+		await assert.rejects(
+			backApplyNeverSpam(deps(), event(), NOW),
+			/broke after the move/,
+		);
+
+		for (const messageId of friendMail) {
+			const row = await store.message.get(messageId);
+			assert.equal(row.mailboxId, inbox.mailboxId);
+			assert.equal(row.movedByRemit, true);
+			assert.equal(row.placementDecidedAt, NOW);
+		}
+	});
+
 	it("re-enqueues itself while a delivery fills its batch and stops once one does not", async () => {
 		for (let i = 0; i < 501; i += 1) {
 			await inJunk(FRIEND);
