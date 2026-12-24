@@ -187,6 +187,14 @@ export class MemoryCalendarStore implements ICalendarStore {
 			[...this.objects.values()].filter(
 				(object) => object.calendarId === calendarId,
 			),
+		listVersions: async (calendarId: string) =>
+			[...this.objects.values()]
+				.filter((object) => object.calendarId === calendarId)
+				.map(({ resourceName, etag, icalData }) => ({
+					resourceName,
+					etag,
+					exportStamp: /(?<=\r\n)DTSTAMP.*?\r\n/s.exec(icalData)?.[0] ?? "",
+				})),
 		listChangedSince: async (calendarId: string, syncSequence: number) =>
 			[...this.objects.values()]
 				.filter(

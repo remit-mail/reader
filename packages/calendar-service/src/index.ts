@@ -164,6 +164,7 @@ export {
 	recordCalendarFeedFailure,
 	refreshCalendarSubscription,
 	splitCalendarFeed,
+	storeCalendarFeed,
 	writeCalendarFeed,
 } from "./subscribe.js";
 export {

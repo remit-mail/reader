@@ -1,10 +1,11 @@
 import type {
 	CalendarObjectItem,
+	CalendarObjectVersion,
 	ICalendarObjectRepository,
 	PutCalendarObjectInput,
 } from "@remit/data-ports";
 import { deriveCalendarObjectId } from "@remit/data-ports/id";
-import { and, asc, eq, gt, gte, lt, ne } from "drizzle-orm";
+import { and, asc, eq, gt, gte, lt, ne, sql } from "drizzle-orm";
 import type { RepositoryDb } from "../db.js";
 import { NotFoundError } from "../error.js";
 import { calendarObjectTable } from "../schema.js";
@@ -170,6 +171,22 @@ export class CalendarObjectRepo implements ICalendarObjectRepository {
 			.where(eq(calendarObjectTable.calendarId, calendarId))
 			.orderBy(asc(calendarObjectTable.resourceName));
 		return rows.map(rowToCalendarObject);
+	}
+
+	async listVersions(calendarId: string): Promise<CalendarObjectVersion[]> {
+		const { resourceName, etag, icalData } = calendarObjectTable;
+		const lineEnd = sql`char(13, 10)`;
+		const stampAt = sql`instr(${icalData}, ${lineEnd} || 'DTSTAMP')`;
+		const fromStamp = sql`substr(${icalData}, ${stampAt} + 2)`;
+		return this.db
+			.select({
+				resourceName,
+				etag,
+				exportStamp: sql<string>`case ${stampAt} when 0 then '' else substr(${fromStamp}, 1, instr(${fromStamp}, ${lineEnd}) + 1) end`,
+			})
+			.from(calendarObjectTable)
+			.where(eq(calendarObjectTable.calendarId, calendarId))
+			.orderBy(asc(resourceName));
 	}
 
 	async listIncompleteExpansions(

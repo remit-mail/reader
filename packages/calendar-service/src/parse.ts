@@ -71,6 +71,55 @@ export const readCalendarComponent = (
 			),
 	);
 
+/** A component as ical.js parses it: its name, its properties and its components. */
+type JCal = [name: string, properties: unknown[], components: JCal[]];
+
+/** Thrown at a line ical.js can't read, so a fault of ours isn't taken for one. */
+class UnreadableLine extends Error {}
+
+/**
+ * Reads a VCALENDAR as `readCalendarComponent` does, but gives each component in
+ * it to `take` as soon as that one ends, and answers the calendar without them.
+ */
+export const readCalendarInParts = (
+	icalData: string,
+	take: (part: ICAL.Component) => void,
+): CalendarResult<ICAL.Component> => {
+	const root: JCal[] = [];
+	const state = { component: root as unknown as JCal, stack: [root] };
+	const read = (line: string): void => {
+		try {
+			if (OVERLONG_PARAMETERS.test(line)) {
+				throw new Error("a line carries too many parameters");
+			}
+			ICAL.parse._handleContentLine(line, state as never);
+		} catch (error) {
+			throw new UnreadableLine("unreadable iCalendar data", { cause: error });
+		}
+	};
+	try {
+		ICAL.parse._eachLine(icalData, (_error, line) => {
+			read(line);
+			// Two on the stack: the calendar is open, and nothing in it is.
+			const ended = state.stack.length === 2 && state.component[2].pop();
+			if (ended) take(new ICAL.Component(ended));
+		});
+	} catch (error) {
+		if (!(error instanceof UnreadableLine)) throw error;
+		return calendarFailure("MalformedIcalendar", error.message);
+	}
+	if (state.stack.length > 1) {
+		return calendarFailure("MalformedIcalendar", "a component does not end");
+	}
+	const [calendar, ...others] = root;
+	return {
+		ok: true,
+		value: new ICAL.Component(
+			calendar && others.length === 0 ? calendar : root,
+		),
+	};
+};
+
 /** The last year iCalendar can write a date in. */
 const LAST_YEAR = 9999;
 

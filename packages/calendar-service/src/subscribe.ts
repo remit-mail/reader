@@ -1,13 +1,16 @@
 import { createHash } from "node:crypto";
 import type {
 	CalendarCollectionItem,
+	CalendarObjectVersion,
 	CalendarWrite,
 	ICalendarStore,
 	UpdateCalendarCollectionInput,
 } from "@remit/data-ports";
+import { deriveCalendarObjectId } from "@remit/data-ports/id";
 import ICAL from "ical.js";
 import { type CalendarResult, calendarFailure } from "./errors.js";
-import { nestsTooDeep, readCalendarComponent } from "./parse.js";
+import { computeEtag } from "./etag.js";
+import { nestsTooDeep, readCalendarInParts } from "./parse.js";
 import { deleteCalendarObjectWrite, prepareCalendarObject } from "./put.js";
 import { CALENDAR_WORK, CalendarWork, FEED_READING } from "./work.js";
 
@@ -44,9 +47,9 @@ export type CalendarFeedFetch =
 	| CalendarFeedFailure;
 
 export interface CalendarFeedResource {
-	uid: string;
-	resourceName: string;
-	icalData: string;
+	readonly uid: string;
+	readonly resourceName: string;
+	readonly icalData: string;
 }
 
 export interface CalendarFeedSplit {
@@ -219,16 +222,27 @@ const readCapped = async (
 };
 
 /**
- * A resource as it would compare across two fetches. DTSTAMP is when the
- * provider exported the feed, not when the event changed — Google restamps it
- * on every fetch — so it is left out, or every refresh would rewrite every
- * event.
+ * DTSTAMP is when the provider exported the feed, not when the event changed —
+ * Google restamps it on every fetch — so it doesn't count when two fetches are
+ * compared, or every refresh would rewrite every event.
  */
-const comparable = (icalData: string): string =>
-	icalData.replace(/^DTSTAMP[;:][^\r\n]*\r?\n/gim, "");
+const EXPORT_STAMPS = /^DTSTAMP[;:][^\r\n]*\r?\n/gim;
 
 const digestOf = (feed: string): string =>
-	createHash("sha256").update(comparable(feed), "utf8").digest("hex");
+	computeEtag(feed.replace(EXPORT_STAMPS, ""));
+
+/**
+ * Whether a resource is stored as it is in the feed, export stamps aside. With
+ * the stored stamp in place of its own it then has the tag of the stored one. A
+ * resource whose stored VEVENTs don't share one stamp is only recognized while
+ * the provider leaves its stamps alone.
+ */
+const isAsStored = (
+	{ etag, exportStamp }: CalendarObjectVersion,
+	icalData: string,
+): boolean =>
+	computeEtag(icalData) === etag ||
+	computeEtag(icalData.replace(EXPORT_STAMPS, () => exportStamp)) === etag;
 
 /** How far the events of a feed were gone through. */
 interface FeedProgress {
@@ -264,22 +278,67 @@ const progressIn = (
 const resourceNameOf = (uid: string): string =>
 	`${createHash("sha256").update(uid, "utf8").digest("hex").slice(0, 40)}.ics`;
 
-const zonesReferencedBy = (events: ICAL.Component[]): Set<string> => {
+const zonesReferencedBy = (event: ICAL.Component): string[] => {
 	const zones = new Set<string>();
-	for (const event of events) {
-		for (const property of event.getAllProperties()) {
-			const tzid = property.getParameter("tzid");
-			if (typeof tzid === "string") zones.add(tzid);
-		}
+	for (const property of event.getAllProperties()) {
+		const tzid = property.getParameter("tzid");
+		if (typeof tzid === "string") zones.add(tzid);
 	}
-	return zones;
+	return [...zones];
 };
+
+const encoder = new TextEncoder();
+const decoder = new TextDecoder("utf-8", { ignoreBOM: true });
+
+/** A text that ical.js built up, without the pieces it is made of. */
+const inOnePiece = (text: string): string =>
+	decoder.decode(encoder.encode(text));
+
+/** What the events of one feed share. */
+interface FeedFrame {
+	/** `BEGIN:VCALENDAR` and the properties of the calendar. */
+	heading: string;
+	/** The VTIMEZONEs by TZID, and where in the feed each one is. */
+	timezones: Map<string, { position: number; text: string }[]>;
+}
+
+/** The VEVENTs under one UID. Its resource is only written out while it is used. */
+class FeedEvent implements CalendarFeedResource {
+	private zones: readonly string[] = [];
+	private vevents = "";
+
+	constructor(
+		readonly uid: string,
+		private readonly frame: FeedFrame,
+	) {}
+
+	add(vevent: ICAL.Component): void {
+		this.vevents += `${inOnePiece(vevent.toString())}\r\n`;
+		const zones = zonesReferencedBy(vevent);
+		if (zones.length === 0) return;
+		this.zones = [...new Set([...this.zones, ...zones])];
+	}
+
+	get resourceName(): string {
+		return resourceNameOf(this.uid);
+	}
+
+	get icalData(): string {
+		const { heading, timezones } = this.frame;
+		const zones = this.zones
+			.flatMap((tzid) => timezones.get(tzid) ?? [])
+			.sort((left, right) => left.position - right.position)
+			.map(({ text }) => `${text}\r\n`);
+		return [heading, ...zones, this.vevents, "END:VCALENDAR"].join("");
+	}
+}
 
 /**
  * Cuts a whole feed into one resource per UID, the shape the calendar write
  * path stores: a series and its RECURRENCE-ID overrides travel together, with
  * the VTIMEZONEs they name, so a DST-crossing series resolves against the zone
- * the provider published.
+ * the provider published. It goes through the feed event by event and keeps the
+ * text of each.
  *
  * The feed's calendar-level properties are kept on every resource except
  * METHOD, which a stored resource never carries. A VEVENT with no UID has
@@ -289,7 +348,39 @@ export const splitCalendarFeed = async (
 	icalData: string,
 	maxBytes: number = CALENDAR_SUBSCRIPTION_MAX_BYTES,
 ): Promise<CalendarResult<CalendarFeedSplit>> => {
-	const read = await readCalendarComponent(icalData);
+	const frame: FeedFrame = { heading: "", timezones: new Map() };
+	const byUid = new Map<string, FeedEvent>();
+	const unreadableNames: string[] = [];
+	let unreadable = 0;
+	let position = 0;
+	const addTimezone = (timezone: ICAL.Component): void => {
+		const tzid = timezone.getFirstPropertyValue("tzid");
+		if (typeof tzid !== "string" || nestsTooDeep(timezone)) return;
+		const zone = { position, text: inOnePiece(timezone.toString()) };
+		position += 1;
+		const sameTzid = frame.timezones.get(tzid);
+		if (sameTzid) sameTzid.push(zone);
+		else frame.timezones.set(tzid, [zone]);
+	};
+	const addEvent = (vevent: ICAL.Component): void => {
+		const uid = vevent.getFirstPropertyValue("uid");
+		if (typeof uid !== "string" || uid === "") {
+			unreadable += 1;
+			return;
+		}
+		if (nestsTooDeep(vevent)) {
+			unreadable += 1;
+			unreadableNames.push(resourceNameOf(uid));
+			return;
+		}
+		const event = byUid.get(uid) ?? new FeedEvent(uid, frame);
+		byUid.set(uid, event);
+		event.add(vevent);
+	};
+	const read = readCalendarInParts(icalData, (part) => {
+		if (part.name === "vtimezone") addTimezone(part);
+		if (part.name === "vevent") addEvent(part);
+	});
 	if (!read.ok) return read;
 	const feed = read.value;
 	if (feed.name !== "vcalendar") {
@@ -301,64 +392,30 @@ export const splitCalendarFeed = async (
 		);
 	}
 
-	// Each part is written out once, however many resources it goes into.
-	const timezones = new Map<string, { position: number; text: string }[]>();
-	let position = 0;
-	for (const timezone of feed.getAllSubcomponents("vtimezone")) {
-		const tzid = timezone.getFirstPropertyValue("tzid");
-		if (typeof tzid !== "string" || nestsTooDeep(timezone)) continue;
-		const zone = { position, text: timezone.toString() };
-		position += 1;
-		const sameTzid = timezones.get(tzid);
-		if (sameTzid) sameTzid.push(zone);
-		else timezones.set(tzid, [zone]);
-	}
-	const byUid = new Map<string, ICAL.Component[]>();
-	let unreadable = 0;
-	const unreadableNames: string[] = [];
-	for (const event of feed.getAllSubcomponents("vevent")) {
-		const uid = event.getFirstPropertyValue("uid");
-		if (typeof uid !== "string" || uid === "") {
-			unreadable += 1;
-			continue;
-		}
-		if (nestsTooDeep(event)) {
-			unreadable += 1;
-			unreadableNames.push(resourceNameOf(uid));
-			continue;
-		}
-		const sameUid = byUid.get(uid);
-		if (sameUid) sameUid.push(event);
-		else byUid.set(uid, [event]);
-	}
-
-	const heading = feed
-		.getAllProperties()
-		.filter((property) => property.name !== "method")
-		.map((property) =>
-			ICAL.stringify.property(property.toJSON(), ICAL.design.icalendar, false),
-		);
-	const resources: CalendarFeedResource[] = [];
+	frame.heading = [
+		"BEGIN:VCALENDAR",
+		...feed
+			.getAllProperties()
+			.filter((property) => property.name !== "method")
+			.map((property) =>
+				ICAL.stringify.property(
+					property.toJSON(),
+					ICAL.design.icalendar,
+					false,
+				),
+			),
+		"",
+	].join("\r\n");
+	const resources = [...byUid.values()];
 	let size = 0;
-	for (const [uid, events] of byUid) {
-		const icalData = [
-			"BEGIN:VCALENDAR",
-			...heading,
-			...[...zonesReferencedBy(events)]
-				.flatMap((tzid) => timezones.get(tzid) ?? [])
-				.sort((left, right) => left.position - right.position)
-				.map((zone) => zone.text),
-			...events.map((event) => event.toString()),
-			"END:VCALENDAR",
-		].join("\r\n");
-		size += icalData.length;
+	for (const resource of resources) {
+		size += resource.icalData.length;
 		if (size > SPLIT_GROWTH * maxBytes) {
 			return calendarFailure(
 				"MalformedIcalendar",
 				"the feed grows too large when it is cut into events",
 			);
 		}
-		resources.push({ uid, resourceName: resourceNameOf(uid), icalData });
 	}
 
 	return {
@@ -456,10 +513,10 @@ const NOTHING_WRITTEN: CalendarFeedWrite = {
 const TURN_WORK = 500_000;
 const PAUSE_MS = 50;
 
-/** What one commit holds, in about the characters its writes take. */
-const PART_SIZE = 1_000_000;
-const WRITE_SIZE = 1_000;
-const OCCURRENCE_SIZE = 100;
+/** What one commit holds, in about the bytes its statements take. */
+const PART_SIZE = 3_000_000;
+const WRITE_SIZE = 30_000;
+const OCCURRENCE_SIZE = 1_500;
 
 const sizeOf = (write: CalendarWrite): number =>
 	write.kind === "PutObject"
@@ -480,24 +537,21 @@ const compareWithStored = async (
 	calendarId: string,
 	split: CalendarFeedSplit,
 ): Promise<CalendarFeedChanges> => {
-	const stored = await store.repos.calendarObject.listByCalendar(calendarId);
-	const storedByName = new Map(
-		stored.map((object) => [object.resourceName, object.icalData]),
+	const versions = await store.repos.calendarObject.listVersions(calendarId);
+	const left = new Map(
+		versions.map((version) => [version.resourceName, version]),
 	);
-	const inFeed = new Set([
-		...split.resources.map(({ resourceName }) => resourceName),
-		...split.unreadableNames,
-	]);
+	const changed = split.resources.filter(({ resourceName, icalData }) => {
+		const before = left.get(resourceName);
+		left.delete(resourceName);
+		return before === undefined || !isAsStored(before, icalData);
+	});
+	for (const name of split.unreadableNames) left.delete(name);
 	return {
-		changed: split.resources.filter(({ resourceName, icalData }) => {
-			const before = storedByName.get(resourceName);
-			return (
-				before === undefined || comparable(before) !== comparable(icalData)
-			);
-		}),
-		gone: stored
-			.filter(({ resourceName }) => !inFeed.has(resourceName))
-			.map(({ calendarObjectId }) => calendarObjectId),
+		changed,
+		gone: [...left.keys()].map((name) =>
+			deriveCalendarObjectId(calendarId, name),
+		),
 	};
 };
 
@@ -703,25 +757,36 @@ const cutCalendarFeed = async (
 	return split;
 };
 
-/**
- * One refresh of one subscription. A feed in which nothing changed since all of
- * its events were gone through is not read again. A feed that cannot be read
- * records its reason on the collection and removes nothing. It rejects when
- * another read stored something in the meantime: whoever asked for this one may
- * have asked later than for the other, so it has to run again.
- */
+/** One refresh of one subscription: its download, and then `storeCalendarFeed`. */
 export const refreshCalendarSubscription = async (
 	store: ICalendarStore,
 	collection: CalendarCollectionItem,
 	now: number,
 	fetcher: CalendarFeedFetcher = fetch,
 	maxBytes?: number,
-): Promise<CalendarSubscriptionRefresh> => {
-	const fetched = await fetchCalendarFeed(
-		collection.subscriptionUrl,
-		fetcher,
+): Promise<CalendarSubscriptionRefresh> =>
+	storeCalendarFeed(
+		store,
+		collection,
+		await fetchCalendarFeed(collection.subscriptionUrl, fetcher, maxBytes),
+		now,
 		maxBytes,
 	);
+
+/**
+ * Stores what a subscription's download answered. A feed in which nothing changed
+ * since all of its events were gone through is not read again. A feed that cannot
+ * be read records its reason on the collection and removes nothing. It rejects
+ * when another read stored something since the collection was read: whoever asked
+ * for this one may have asked later than for the other, so it has to run again.
+ */
+export const storeCalendarFeed = async (
+	store: ICalendarStore,
+	collection: CalendarCollectionItem,
+	fetched: CalendarFeedFetch,
+	now: number,
+	maxBytes?: number,
+): Promise<CalendarSubscriptionRefresh> => {
 	if (
 		fetched.ok &&
 		(await skipUnchangedFeed(store, collection, fetched.value, now))

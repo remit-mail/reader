@@ -165,7 +165,7 @@ describe("runCalendarRefresh", () => {
 		};
 
 		assert.equal(await mostAtOnce(1), 1);
-		assert.equal(await mostAtOnce(), 4);
+		assert.equal(await mostAtOnce(), 5);
 	});
 
 	it("fails when an earlier read stores in the meantime, and reads again on the next delivery", async () => {

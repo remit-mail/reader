@@ -1,5 +1,12 @@
 import type { CalendarObjectItem, PutCalendarObjectInput } from "../types.js";
 
+/** What tells whether a resource changed, without its text. */
+export interface CalendarObjectVersion
+	extends Pick<CalendarObjectItem, "resourceName" | "etag"> {
+	/** The first DTSTAMP line with its line end, or `""` when it has none. */
+	exportStamp: string;
+}
+
 export interface ICalendarObjectRepository {
 	put(input: PutCalendarObjectInput): Promise<CalendarObjectItem>;
 	get(
@@ -35,6 +42,8 @@ export interface ICalendarObjectRepository {
 		prefix: string,
 	): Promise<CalendarObjectItem[]>;
 	listByCalendar(calendarId: string): Promise<CalendarObjectItem[]>;
+	/** The version of every resource in the collection, in one read. */
+	listVersions(calendarId: string): Promise<CalendarObjectVersion[]>;
 	/**
 	 * The resources whose occurrence rows stop before `instant` — the series a
 	 * range read has to expand for itself because the index does not reach that
