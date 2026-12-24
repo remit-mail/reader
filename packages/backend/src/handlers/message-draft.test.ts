@@ -29,7 +29,9 @@ import {
 	spamConfigFor,
 	syncFolder,
 } from "@remit/mailbox-service/test-helpers/test-store";
+import { buildMailMessage, renderRawMessage } from "@remit/smtp-service";
 import { buildBodyPartKey, buildMessageBodyKey } from "@remit/storage-service";
+import { simpleParser } from "mailparser";
 import type { Context } from "openapi-backend";
 import { testApiConfig } from "../config/test-config.js";
 import { handleError } from "../error.js";
@@ -550,4 +552,205 @@ describe("a draft that cannot be made", () => {
 		assert.deepEqual(statuses, [400, 404, 403]);
 		assert.deepEqual(await drafts(), []);
 	});
+});
+
+/** The mail a forward goes out as, read back the way its receiver reads it. */
+const arrivesAs = async (outboxMessageId: string) => {
+	const outbox = await store.outboxMessage.get(
+		accountConfigId,
+		outboxMessageId,
+	);
+	const files = await client.outboxAttachment.contentsFor(
+		accountConfigId,
+		outbox.accountId,
+		outboxMessageId,
+	);
+	return simpleParser(await renderRawMessage(buildMailMessage(outbox, files)));
+};
+
+const PLAN = Buffer.from("%PDF-1.4 the plan");
+const PICTURE = Buffer.from(
+	"iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==",
+	"base64",
+);
+const FORWARDED = Buffer.from(
+	"From: kim@example.com\r\nSubject: Earlier\r\n\r\nThe earlier mail\r\n",
+);
+
+interface Part {
+	type: string;
+	headers?: string[];
+	content?: Buffer;
+	parts?: Part[];
+	structure?: { disposition?: string; id?: string; name?: string };
+}
+
+const linesOf = ({ type, headers = [], content, parts }: Part): string[] => {
+	if (parts) {
+		const boundary = `b-${type.replace("/", "-")}`;
+		return [
+			`Content-Type: ${type}; boundary="${boundary}"`,
+			"",
+			...parts.flatMap((part) => [`--${boundary}`, ...linesOf(part)]),
+			`--${boundary}--`,
+			"",
+		];
+	}
+	const isText = /^(?:text|message)\//.test(type);
+	return [
+		`Content-Type: ${type}`,
+		...headers,
+		...(isText ? [] : ["Content-Transfer-Encoding: base64"]),
+		"",
+		content?.toString(isText ? "utf8" : "base64") ?? "",
+	];
+};
+
+const structureOf = (
+	{ type, content, parts, structure = {} }: Part,
+	path = "",
+): { type: string } => {
+	if (parts) {
+		const childNodes = parts.map((part, index) =>
+			structureOf(part, `${path}${path && "."}${index + 1}`),
+		);
+		return { ...(path && { part: path }), type, childNodes } as {
+			type: string;
+		};
+	}
+	const { name, ...known } = structure;
+	return {
+		part: path || "1",
+		type,
+		size: content?.byteLength,
+		...known,
+		...(name && { dispositionParameters: { filename: name } }),
+	} as { type: string };
+};
+
+const file = (
+	type: string,
+	disposition: string,
+	name: string,
+	content: Buffer,
+): Part => ({
+	type,
+	headers: [`Content-Disposition: ${disposition}; filename="${name}"`],
+	content,
+	structure: { disposition, name },
+});
+
+const TEXT: Part = { type: "text/plain", content: Buffer.from("The text") };
+const FILE = file("application/pdf", "attachment", "plan.pdf", PLAN);
+const PASTED: Part = {
+	type: "image/png",
+	headers: [
+		"Content-ID: <picture@example.com>",
+		'Content-Disposition: inline; filename="picture.png"',
+	],
+	content: PICTURE,
+	structure: {
+		disposition: "inline",
+		id: "<picture@example.com>",
+		name: "picture.png",
+	},
+};
+const html = (words: string): Part => ({
+	type: "text/html",
+	content: Buffer.from(`${words}<img src="cid:picture@example.com">`),
+});
+const mixed = (...parts: Part[]): Part => ({ type: "multipart/mixed", parts });
+const related = (...parts: Part[]): Part => ({
+	type: "multipart/related",
+	parts,
+});
+
+const ORIGINALS: {
+	what: string;
+	original: Part;
+	files: [string, Buffer][];
+	text?: RegExp;
+}[] = [
+	{
+		what: "a file",
+		original: mixed(TEXT, FILE),
+		files: [["plan.pdf", PLAN]],
+		text: /The text/,
+	},
+	{
+		what: "a picture pasted into its text",
+		original: related(html("<p>The text</p>"), PASTED),
+		files: [["picture.png", PICTURE]],
+		text: /The text/,
+	},
+	{
+		what: "a pasted picture and a file",
+		original: mixed(related(html("<p>The text</p>"), PASTED), FILE),
+		files: [
+			["picture.png", PICTURE],
+			["plan.pdf", PLAN],
+		],
+		text: /The text/,
+	},
+	{
+		what: "only a pasted picture",
+		original: related(html(""), PASTED),
+		files: [["picture.png", PICTURE]],
+	},
+	{
+		what: "a photo as a phone sends it, shown in the mail and in no text",
+		original: mixed(TEXT, file("image/png", "inline", "photo.png", PICTURE)),
+		files: [["photo.png", PICTURE]],
+		text: /The text/,
+	},
+	{
+		what: "a picture and nothing else",
+		original: file("image/png", "inline", "photo.png", PICTURE),
+		files: [["photo.png", PICTURE]],
+	},
+	{
+		what: "a file and nothing else",
+		original: mixed(FILE),
+		files: [["plan.pdf", PLAN]],
+	},
+	{
+		what: "a mail inside it",
+		original: mixed(
+			TEXT,
+			file("message/rfc822", "attachment", "earlier.eml", FORWARDED),
+		),
+		files: [["earlier.eml", FORWARDED]],
+		text: /The text/,
+	},
+];
+
+describe("a forward of a mail with", () => {
+	for (const { what, original, files, text } of ORIGINALS) {
+		it(`${what} brings all of it to the receiver`, async () => {
+			const messageId = await arrive(
+				mail(...linesOf(original)),
+				structureOf(original),
+			);
+
+			const made = await draft(messageId, {
+				kind: "Forward",
+				toAddresses: ["new@example.com"],
+			});
+
+			assert.equal(made.status, 200, made.body.message);
+			const arrived = await arrivesAs(made.body.outboxMessageId);
+			assert.match(arrived.text ?? "", /Forwarded message/);
+			if (text) assert.match(arrived.text ?? "", text);
+			assert.deepEqual(
+				arrived.attachments.map(({ filename, content }) => [
+					filename,
+					content.toString("latin1").trim(),
+				]),
+				files.map(([name, content]) => [
+					name,
+					content.toString("latin1").trim(),
+				]),
+			);
+		});
+	}
 });
