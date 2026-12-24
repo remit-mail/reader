@@ -1,9 +1,11 @@
 //! The remit command line. What it asks the server comes from the contract. Written here are
-//! signing in and out, finding, reading and moving mail, saving a copy of all of it, and the
-//! question before something is erased.
+//! signing in and out, finding, reading, writing, sending and moving mail, saving a copy of all
+//! of it, and the question before something is erased.
 
 #[path = "../../../build/rust-client/mod.rs"]
 mod api;
+mod compose;
+mod edit;
 mod export;
 mod files;
 mod last;
@@ -11,13 +13,15 @@ mod mail;
 mod names;
 mod numbers;
 mod oauth;
+mod outbox;
 mod store;
 mod tidy;
 mod upgrade;
+mod writing;
 
 use api::cli::Effect;
 use api::client::{GetConfig, GetMailbox};
-use api::http::{Client, Error, Operation};
+use api::http::{Client, Error, Operation, Reply};
 use api::runtime::visible;
 use api::types::Uuid;
 use clap::{Arg, ArgAction, ArgMatches, Command};
@@ -112,6 +116,9 @@ fn command() -> Command {
         .arg_required_else_help(true)
         .subcommands(own_commands())
         .subcommands(mail::commands())
+        .subcommands(compose::commands())
+        .subcommand(edit::command())
+        .subcommands(outbox::commands())
         .subcommands(tidy::commands())
         .subcommands(api::cli::subcommands())
         // Only the app makes and mails something in one request. The server refuses these.
@@ -345,6 +352,25 @@ fn session() -> Result<Option<Session>, Failure> {
     }))
 }
 
+/// Whether the server may have done it, although it didn't say so.
+fn is_doubtful<R>(error: &Error<R>) -> bool {
+    match error {
+        Error::Invalid(_) => false,
+        Error::Lost { source, .. } => !source.is_connect(),
+        // Something before the server can give up on it, or say that it is too busy.
+        Error::Refused { reply, .. } => {
+            !(400..500).contains(&reply.status) || matches!(reply.status, 408 | 429)
+        }
+        Error::Unreadable { .. } | Error::Incomplete(_) | Error::Output(_) => true,
+    }
+}
+
+/// The reason that the server gives for a refusal, for a program.
+fn code(reply: &Reply) -> String {
+    let body: Value = reply.json().unwrap_or_default();
+    body["code"].as_str().unwrap_or_default().to_owned()
+}
+
 fn is_signed_out<R>(error: &Error<R>) -> bool {
     matches!(error, Error::Refused { reply, .. } if reply.status == 401)
 }
@@ -513,6 +539,9 @@ mod tests {
         for own in super::own_commands()
             .into_iter()
             .chain(super::mail::commands())
+            .chain(super::compose::commands())
+            .chain([super::edit::command()])
+            .chain(super::outbox::commands())
             .chain(super::tidy::commands())
         {
             let generated = super::api::cli::subcommands();

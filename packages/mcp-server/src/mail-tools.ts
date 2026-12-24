@@ -306,6 +306,12 @@ export const registerMessageDraftTool = (
 				toAddresses: draftInput.toAddresses.describe(
 					"Needed for a forward. Added to the recipients of a reply.",
 				),
+				ccAddresses: draftInput.ccAddresses.describe(
+					"Who gets a copy, besides those of a ReplyAll.",
+				),
+				bccAddresses: draftInput.bccAddresses.describe(
+					"Who gets a copy that nobody else sees.",
+				),
 				accountId: draftInput.accountId.describe(
 					"The account to send from. Absent: the account that received the message.",
 				),
