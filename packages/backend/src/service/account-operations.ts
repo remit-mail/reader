@@ -17,7 +17,7 @@ import type {
 import { ensureAccountConfig } from "@remit/data-ports/account-config";
 import { signInProviderOf } from "@remit/data-ports/account-sign-in";
 import { readResolvedClassification } from "@remit/data-ports/classification-resolver";
-import { BadRequestError } from "@remit/data-ports/errors";
+import { BadRequestError, ConflictError } from "@remit/data-ports/errors";
 import {
 	AccountAuthType,
 	AccountService,
@@ -560,7 +560,19 @@ export const updateAccountFor = async (
 	};
 
 	const answer = await outsideClassificationAnswer(client, existing, input);
+	const updated = await account.updateUnchanged(existing, updates, [
+		...(servers.dropsSmtpPassword ? (["smtpPasswordHash"] as const) : []),
+		...(getsMissingPassword ? (["lastError"] as const) : []),
+	]);
+	if (updated === null) {
+		throw new ConflictError(
+			`The mail servers, login or password of ${existing.email} changed while you were saving. Nothing was saved. Open the account again, check its settings and save once more.`,
+		);
+	}
 	if (answer) await accountSetting.upsert(answer);
+	if (input.password || input.smtpPassword)
+		await client.outboxQueue.sendWaitingForPassword(accountId);
+	if (getsMissingPassword) await triggerAccountSyncSafe(client, accountId);
 
 	// Display name and the mute flag live in per-account AccountSetting rows
 	// (RFC 032), not on the account entity. Display name upserts when supplied;
@@ -606,14 +618,6 @@ export const updateAccountFor = async (
 			html: input.signatureHtml,
 		});
 	}
-
-	const updated = await account.update(accountId, updates, [
-		...(servers.dropsSmtpPassword ? (["smtpPasswordHash"] as const) : []),
-		...(getsMissingPassword ? (["lastError"] as const) : []),
-	]);
-	if (input.password || input.smtpPassword)
-		await client.outboxQueue.sendWaitingForPassword(accountId);
-	if (getsMissingPassword) await triggerAccountSyncSafe(client, accountId);
 
 	const [signature, overrides, folderAppointments] = await Promise.all([
 		loadSignatureForAccount(accountSetting, accountConfigId, accountId),

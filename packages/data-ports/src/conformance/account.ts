@@ -153,6 +153,71 @@ export function accountRepositoryConformance(
 			});
 		});
 
+		for (const field of [
+			"username",
+			"authType",
+			"provider",
+			"imapHost",
+			"imapPort",
+			"imapTls",
+			"smtpHost",
+			"smtpPort",
+			"smtpTls",
+			"smtpUsername",
+			"passwordHash",
+			"smtpPasswordHash",
+			"deletedAt",
+		] as const) {
+			test(`an update of an account as it was read writes nothing after its ${field} changed`, async () => {
+				const read = await repo.create(accountInput(harness.makeId()));
+				const changed = await repo.update(read.accountId, {
+					[field]: everyUpdatableField[field],
+				});
+
+				const late = await repo.updateUnchanged(read, { isActive: false }, [
+					"passwordHash",
+				]);
+
+				assert.equal(late, null);
+				assert.deepEqual(await repo.get(read.accountId), changed);
+			});
+		}
+
+		test("an update of an account as it was read lands while a sync writes its state", async () => {
+			const read = await repo.create({
+				...accountInput(harness.makeId()),
+				passwordHash: "password",
+				smtpPasswordHash: "smtp-password",
+			});
+			await repo.update(read.accountId, {
+				connectionState: ConnectionState.Authenticated,
+				lastSyncAt: 1_700_000_000_004,
+				lastError: "refused",
+				syncPhase: SyncPhase.complete,
+				oauthRefreshTokenHash: "renewed",
+			});
+
+			const updated = await repo.updateUnchanged(
+				read,
+				{ imapHost: "imap.example.org", passwordHash: "new" },
+				["smtpPasswordHash", "lastError"],
+			);
+
+			assert.equal(updated?.imapHost, "imap.example.org");
+			assert.equal(updated?.passwordHash, "new");
+			assert.equal(updated?.smtpPasswordHash, undefined);
+			assert.equal(updated?.lastError, undefined);
+			assert.equal(updated?.lastSyncAt, 1_700_000_000_004);
+			assert.deepEqual(await repo.get(read.accountId), updated);
+		});
+
+		test("an update of an account as it was read writes nothing once the account is gone", async () => {
+			const read = await repo.create(accountInput(harness.makeId()));
+			await repo.delete(read.accountId);
+
+			assert.equal(await repo.updateUnchanged(read, { isActive: false }), null);
+		});
+
 		test("a removed account keeps no password and no sign-in", async () => {
 			const { accountId } = await repo.create({
 				...accountInput(harness.makeId()),

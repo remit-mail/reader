@@ -218,6 +218,21 @@ afterEach(() => {
 	close();
 });
 
+/** Saves `change` right after the next request read the account. */
+const changeOnceRead = (t: TestContext, change: Partial<AccountItem>) => {
+	t.mock.method(
+		accounts,
+		"get",
+		async (accountId: string) => {
+			const [account] =
+				await accounts.listAllByAccountConfig(ACCOUNT_CONFIG_ID);
+			await accounts.update(accountId, change);
+			return account;
+		},
+		{ times: 1 },
+	);
+};
+
 describe("the services an account syncs", () => {
 	it("reads mail for an account that never chose", async () => {
 		const account = await seedAccount(AccountAuthType.Password);
@@ -547,6 +562,49 @@ describe("PATCH /accounts/{accountId} with mail servers", () => {
 			assert.notEqual(listed[0]?.displayName, "Person");
 		});
 	}
+
+	it("saves nothing when the IMAP server changes at the same time", async (t) => {
+		const account = await seed();
+		changeOnceRead(t, { imapHost: "imap.example.net" });
+
+		const response = await patch(account.accountId, {
+			...appForm,
+			password: "secret",
+		});
+
+		assert.equal(response.statusCode, 409);
+		const { code, message } = bodyOf<{ code: string; message: string }>(
+			response,
+		);
+		assert.equal(code, "conflict");
+		assert.match(message, /Nothing was saved\. Open the account again/);
+		const stored = await accounts.get(account.accountId);
+		assert.deepEqual(stored, {
+			...account,
+			imapHost: "imap.example.net",
+			updatedAt: stored.updatedAt,
+		});
+		const { accounts: listed } = bodyOf<{ accounts: AccountResponse[] }>(
+			await respond(() => getConfig(context(), caller())),
+		);
+		assert.notEqual(listed[0]?.displayName, "Person");
+		assert.equal(syncs.sent.length, 0);
+	});
+
+	it("saves while a sync writes the state of the account", async (t) => {
+		const account = await seed();
+		changeOnceRead(t, { lastSyncAt: 5, lastError: "timeout" });
+
+		const response = await patch(account.accountId, {
+			...appForm,
+			password: "secret",
+		});
+
+		assert.equal(response.statusCode, 200);
+		const stored = await accounts.get(account.accountId);
+		assert.notEqual(stored.passwordHash, "stored");
+		assert.equal(stored.lastSyncAt, 5);
+	});
 
 	it("saves the same servers, however they are written, without asking", async () => {
 		const account = await seed();
@@ -1004,6 +1062,20 @@ describe("PATCH /accounts/{accountId} with the answer about the classification s
 				.then((rows) => rows.filter(({ name }) => name.includes(accountId))),
 			[],
 		);
+	});
+
+	it("stores no answer when the account changes at the same time", async (t) => {
+		const accountId = await seed(AccountAuthType.Oauth);
+		await setService(SERVICE);
+		changeOnceRead(t, { provider: "microsoft" });
+
+		const response = await patch(accountId, {
+			outsideClassification: "Allowed",
+			outsideClassificationBaseUrl: SERVICE,
+		});
+
+		assert.equal(response.statusCode, 409);
+		assert.equal(await stored(accountId), undefined);
 	});
 
 	it("refuses an answer without the address it is for", async () => {

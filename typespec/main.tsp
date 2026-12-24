@@ -1591,7 +1591,7 @@ namespace RemitApi {
 
   @route("/accounts/{accountId}")
   namespace AccountDetailOperations {
-    @doc("Update an existing account.")
+    @doc("Update an existing account. Answers 409 and saves nothing when its mail servers, login or password changed at the same moment.")
     @extension("x-amazon-apigateway-integration", APIGatewayIntegration)
     @extension("x-remit-scope", "account")
     @toolOpenWorld(true)
@@ -1606,6 +1606,7 @@ namespace RemitApi {
     op updateAccount(@path accountId: UUID, @body input: UpdateAccountInput):
       | AccountResponse
       | ValidationError
+      | ConflictError
       | NotFoundError
       | ForbiddenError
       | UnauthorizedError;
@@ -1898,7 +1899,7 @@ namespace RemitApi {
     @doc("List the drafts of all accounts, and the mail that is waiting, sent or failed.")
     @extension("x-amazon-apigateway-integration", APIGatewayIntegration)
     @extension("x-remit-scope", "mail:read")
-    @commandName("outbox list")
+    @commandName("drafts list")
     @commandColumns("outboxMessageId", "status", "toAddresses", "subject")
     @get
     op listOutboxMessages(
@@ -1913,14 +1914,14 @@ namespace RemitApi {
     @doc("Get one draft, or one mail that is waiting, sent or failed.")
     @extension("x-amazon-apigateway-integration", APIGatewayIntegration)
     @extension("x-remit-scope", "mail:read")
-    @commandName("outbox get")
+    @commandName("drafts get")
     @get
     op getOutboxMessage(@path outboxMessageId: UUID):
       | OutboxMessageResponse
       | NotFoundError
       | UnauthorizedError;
 
-    @doc("Change a draft. A field that is left out stays as it is, and a recipient field or a subject that is given empty is made empty. With `attachmentIds` the files that are not in it are removed; without it every file stays.")
+    @doc("Change a draft. A field that is left out stays as it is, and a recipient field or a subject that is given empty is made empty. With `attachmentIds` the files that are not in it are removed; without it every file stays. `If-Match` with the `updatedAt` that the caller read makes the change conditional: when somebody changed the draft since, it is refused with 412 and nothing is saved.")
     @extension("x-amazon-apigateway-integration", APIGatewayIntegration)
     @extension("x-remit-scope", "mail:send")
     @commandName("drafts update")
@@ -1929,8 +1930,18 @@ namespace RemitApi {
     op updateOutboxMessage(
       @path outboxMessageId: UUID,
       @body input: UpdateOutboxMessageInput,
+
+      @doc("Change a mail that may already have arrived, which is one with the status `unfiled`. It becomes a draft again, so a send can deliver it twice. Without this a program with a token gets 409 for such a mail. The app can leave it out, because it shows the reason beside the button.")
+      @extension("x-remit-token-default", false)
+      @query(#{ explode: true })
+      mayHaveArrived?: boolean,
+
+      @header("If-Match")
+      ifMatch?: string,
     ):
       | OutboxMessageResponse
+      | ConflictError
+      | PreconditionFailedError
       | NotFoundError
       | ForbiddenError
       | UnauthorizedError;
@@ -1950,7 +1961,7 @@ namespace RemitApi {
     @doc("Send a draft, or try a failed one again. A draft on an account whose syncedServices leave out Mail is refused with 400 `mail_sync_off`, and one with a `missingOriginalId` with 400 `forward_original_missing` unless `withoutOriginal` is true. A refused draft stays a draft.")
     @extension("x-amazon-apigateway-integration", APIGatewayIntegration)
     @extension("x-remit-scope", "mail:send")
-    @commandName("outbox send")
+    @commandName("drafts send")
     @toolEffect(ToolEffect.Destroy)
     @post
     @route("/send")
@@ -1960,9 +1971,15 @@ namespace RemitApi {
       @doc("Send a forward although its original is not in it, or not all of it. Default: false")
       @query(#{ explode: true })
       withoutOriginal?: boolean,
+
+      @doc("Send a mail again that may already have arrived, which is one with the status `unfiled`. Without this a program with a token gets 409 for such a mail. The app can leave it out, because it shows the reason beside the button.")
+      @extension("x-remit-token-default", false)
+      @query(#{ explode: true })
+      mayHaveArrived?: boolean,
     ):
       | OutboxMessageResponse
       | ValidationError
+      | ConflictError
       | NotFoundError
       | ForbiddenError
       | UnauthorizedError;

@@ -139,7 +139,7 @@ export interface IOutboxMessageRepository {
 	 */
 	moveToAccount(
 		accountConfigId: string,
-		outboxMessageId: string,
+		read: Pick<OutboxMessageItem, "outboxMessageId" | "updatedAt">,
 		move: OutboxMessageMove,
 		input: UpdateOutboxMessageInput,
 	): Promise<OutboxMessageItem | null>;
