@@ -44,6 +44,7 @@ export const configOperations = (
 				ctx.client,
 				ctx.identity.accountConfigId,
 				context.request.requestBody as ImportConfigInput,
+				ctx.config.providers,
 			),
 	}) satisfies Record<
 		ConfigOperationIds,
