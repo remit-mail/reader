@@ -1953,7 +1953,7 @@ namespace RemitApi {
     op sendOutboxMessage(
       @path outboxMessageId: UUID,
 
-      @doc("Send a forward although nothing of its original is in it. Default: false")
+      @doc("Send a forward although its original is not in it, or not all of it. Default: false")
       @query(#{ explode: true })
       withoutOriginal?: boolean,
     ):
@@ -1976,6 +1976,26 @@ namespace RemitApi {
     ):
       | MintOutboxAttachmentResponse
       | OutboxAttachmentRejected
+      | UnauthorizedError;
+
+    @doc("Copy a file of a received mail to a draft. The same request again gives the same file. A part that is the text of the mail is no file, and gives 404.")
+    @extension("x-amazon-apigateway-integration", APIGatewayIntegration)
+    @extension("x-remit-scope", "mail:read mail:send")
+    @extension("x-remit-tool", "create_message_draft")
+    @commandName("attachments from-message")
+    @toolEffect(ToolEffect.Change)
+    @post
+    @route("/attachments/from-message")
+    op copyOutboxAttachment(
+      @path outboxMessageId: UUID,
+      @body input: CopyOutboxAttachmentInput,
+    ):
+      | OutboxAttachmentResponse
+      | OutboxAttachmentRejected
+      | MessageTextConflict
+      | NotFoundError
+      | UnprocessableEntityError
+      | ForbiddenError
       | UnauthorizedError;
   }
 
@@ -2120,7 +2140,7 @@ namespace RemitApi {
       | ForbiddenError
       | UnauthorizedError;
 
-    @doc("Make a draft that answers a message or forwards it, with the recipients, subject, thread, signature of the sending account and quoted original filled in. Never sends: send the draft by its id. A forward leaves the attachments of the original behind.")
+    @doc("Make a draft that answers a message or forwards it, with the recipients, subject, thread, signature of the sending account and quoted original filled in. Never sends: send the draft by its id. A forward takes the files and pictures of the original along, and `attachmentsLeftBehind` says what could not come. When a forward fails halfway, its draft stays with a `missingOriginalId`, so it cannot be sent by accident.")
     @extension("x-amazon-apigateway-integration", APIGatewayIntegration)
     @extension("x-remit-scope", "mail:read mail:send")
     @commandName("drafts from-message")
@@ -2131,7 +2151,7 @@ namespace RemitApi {
       @path messageId: UUID,
       @body input: CreateMessageDraftInput,
     ):
-      | OutboxMessageResponse
+      | MessageDraftResponse
       | ValidationError
       | MessageNotFoundError
       | CreateMessageDraftConflict

@@ -8,7 +8,7 @@ import type {
 } from "@remit/data-ports";
 import { holdsRoom } from "@remit/data-ports";
 import { ConflictError, isNotFoundError } from "@remit/data-ports/errors";
-import { base36uuid } from "@remit/data-ports/id";
+import { base36uuid, deriveCopiedAttachmentId } from "@remit/data-ports/id";
 import { OutboxAttachmentRejectionReason } from "@remit/domain-enums";
 import type { StorageService } from "@remit/storage-service";
 import {
@@ -102,6 +102,18 @@ export interface StoreInlineOutboxAttachmentInput {
 	filename: string;
 	contentType: string;
 	content: Buffer;
+}
+
+export interface CopyOutboxAttachmentInput {
+	accountConfigId: string;
+	outboxMessageId: string;
+	/** The mail and the part of it that hold the file. The caller owns that mail. */
+	messageId: string;
+	partPath: string;
+	filename: string;
+	contentType: string;
+	/** The file, or undefined when it is over `maxBytes`. */
+	read: (maxBytes: number) => Promise<Buffer | undefined>;
 }
 
 export interface RenewOutboxAttachmentInput {
@@ -253,11 +265,12 @@ export class OutboxAttachmentService {
 
 	storeInline = async (
 		input: StoreInlineOutboxAttachmentInput,
+		outboxAttachmentId?: string,
 	): Promise<StoreInlineOutboxAttachmentOutcome> => {
-		const row = await this.reserve({
-			...input,
-			sizeBytes: input.content.byteLength,
-		});
+		const row = await this.reserve(
+			{ ...input, sizeBytes: input.content.byteLength },
+			outboxAttachmentId,
+		);
 		if ("outcome" in row) return row;
 		await this.storage.storeOutboxAttachment({
 			accountConfigId: row.accountConfigId,
@@ -269,8 +282,67 @@ export class OutboxAttachmentService {
 		return { outcome: "Minted", reservation: this.reservationOf(row) };
 	};
 
+	/**
+	 * Puts a file of a received mail on a draft. A copy that is there is the
+	 * answer, and one that stopped halfway is finished.
+	 */
+	copy = async (
+		input: CopyOutboxAttachmentInput,
+	): Promise<CompleteOutboxAttachmentOutcome> => {
+		const { accountConfigId, outboxMessageId, filename, contentType } = input;
+		await this.getWritableDraft(accountConfigId, outboxMessageId);
+		const outboxAttachmentId = deriveCopiedAttachmentId(
+			outboxMessageId,
+			input.messageId,
+			input.partPath,
+		);
+		const held = await this.attachments.listByOutboxMessage(
+			accountConfigId,
+			outboxMessageId,
+		);
+		const attachment = held.find(
+			(item) =>
+				item.outboxAttachmentId === outboxAttachmentId &&
+				item.state === "Stored",
+		);
+		if (attachment) return { outcome: "Completed", attachment };
+
+		// `reserve` decides. This only saves reading a file it would refuse.
+		const nowSeconds = this.now();
+		const others = held.filter(
+			(item) =>
+				item.outboxAttachmentId !== outboxAttachmentId &&
+				holdsRoom(item, nowSeconds),
+		);
+		if (others.length >= OUTBOX_ATTACHMENT_MAX_COUNT) {
+			const usedBytes = others.reduce((sum, item) => sum + item.sizeBytes, 0);
+			return this.reservationRefusal(
+				{ outcome: "OverCountCap", usedBytes },
+				filename,
+				0,
+			);
+		}
+
+		const content = await input.read(OUTBOX_ATTACHMENT_MAX_TOTAL_BYTES);
+		if (!content) {
+			return this.reject(
+				OutboxAttachmentRejectionReason.FileTooLarge,
+				`"${filename}" is over the ${formatBytes(OUTBOX_ATTACHMENT_MAX_TOTAL_BYTES)} a message can carry.`,
+				await this.usedBytesOn(accountConfigId, outboxMessageId),
+			);
+		}
+		const stored = await this.storeInline(
+			{ accountConfigId, outboxMessageId, filename, contentType, content },
+			outboxAttachmentId,
+		);
+		return stored.outcome === "Rejected"
+			? stored
+			: this.complete({ accountConfigId, outboxMessageId, outboxAttachmentId });
+	};
+
 	private reserve = async (
 		input: MintOutboxAttachmentInput,
+		outboxAttachmentId = base36uuid(),
 	): Promise<OutboxAttachmentItem | Refused> => {
 		const outbox = await this.getWritableDraft(
 			input.accountConfigId,
@@ -302,9 +374,6 @@ export class OutboxAttachmentService {
 
 		const nowSeconds = this.now();
 		const reservationExpiresAt = nowSeconds + UPLOAD_URL_TTL_SECONDS;
-		// The id is the row's own, and the key is built from it after the fact, so
-		// there is exactly one place an attachment's identity comes from.
-		const outboxAttachmentId = base36uuid();
 		const storageKey = buildOutboxAttachmentKey(
 			input.accountConfigId,
 			outbox.accountId,

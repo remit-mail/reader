@@ -202,7 +202,7 @@ describe("writing over MCP", () => {
 		);
 	});
 
-	it("names the attachments a forward leaves behind", async () => {
+	it("brings the attachments of a forward", async () => {
 		const draft = await answerOf(
 			call("create_message_draft", {
 				messageId,
@@ -212,7 +212,11 @@ describe("writing over MCP", () => {
 		);
 
 		assert.match(draft.textBody, /Forwarded message/);
-		assert.deepEqual(draft.attachmentsLeftBehind, ["menu.pdf"]);
+		assert.deepEqual(
+			draft.attachments.map(({ filename }: { filename: string }) => filename),
+			["menu.pdf"],
+		);
+		assert.deepEqual(draft.attachmentsLeftBehind, []);
 	});
 
 	it("signs a new message when it is asked to", async () => {
@@ -343,7 +347,7 @@ describe("sending over MCP", () => {
 			assert.equal(edited.missingOriginalId, messageId);
 			assert.match(
 				await refusalOf(call("send_outbox_message", { outboxMessageId })),
-				/Nothing of the forwarded mail is in this draft/,
+				/The forwarded mail is not completely in this draft/,
 			);
 			assert.deepEqual(sends.sent, []);
 
