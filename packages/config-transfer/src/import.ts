@@ -942,7 +942,7 @@ const applyDocument = async (
 			account.email,
 			() =>
 				repositories.account.create({
-					// Verbatim: a resynced message id hashes from it.
+					// The file's own where it is free: a resynced message id hashes from it.
 					accountId: account.accountId,
 					accountConfigId,
 					...endpointsOf(account),

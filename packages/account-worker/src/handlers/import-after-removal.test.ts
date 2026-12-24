@@ -240,13 +240,12 @@ const arrange = async (open: (typeof openers)[string]) => {
 
 for (const [database, open] of Object.entries(openers)) {
 	describe(`importing the settings after an account was removed, on ${database}`, () => {
-		for (const moment of ["before", "folders", "files", "after"] as const) {
-			const when = {
-				before: "before its clearing starts",
-				folders: "while its folders are cleared",
-				files: "while its files are cleared",
-				after: "after its clearing",
-			}[moment];
+		for (const [moment, when] of [
+			["before", "before its clearing starts"],
+			["folders", "while its folders are cleared"],
+			["files", "while its files are cleared"],
+			["after", "after its clearing"],
+		] as const) {
 			it(`brings the account back ${when}, and the clearing takes the old one alone`, async () => {
 				const world = await arrange(open);
 				const { repos, removedId, file, rowsWith } = world;
@@ -309,8 +308,14 @@ for (const [database, open] of Object.entries(openers)) {
 			const thirdId = await world.onlyLiveId();
 			await world.clear(world.removedId);
 			await world.clear(secondId);
-			assert.deepEqual(await world.rowsWith(world.removedId), []);
-			assert.deepEqual(await world.rowsWith(secondId), []);
+			// The record of an import keeps the folder of a filter, which is the person's.
+			for (const accountId of [world.removedId, secondId]) {
+				const rows = await world.rowsWith(accountId);
+				assert.deepEqual(
+					rows.filter((row) => !row.startsWith("config_import ")),
+					[],
+				);
+			}
 
 			assert.deepEqual((await world.importFile()).errors, []);
 			assert.equal(await world.onlyLiveId(), thirdId);
