@@ -536,6 +536,11 @@ export const applyOrganize = async (
 	// skipped, label and all, as if it had not matched.
 	type MessageOutcome = { kind: "applied" } | { kind: "skipped" };
 
+	const folderAccountId =
+		applyLabel && applyMove
+			? await client.mailbox.resolveAccountId(predicate.actionMailboxId)
+			: undefined;
+
 	const sourceOf = async (messageId: string) => {
 		const { mailboxId } = await client.message.get(messageId);
 		const accountId = await client.mailbox.resolveAccountId(mailboxId);
@@ -550,11 +555,7 @@ export const applyOrganize = async (
 		if (applyLabel) {
 			// The label goes first. A job that is cut off runs again, and by then it
 			// no longer finds a mail that has left the folder it looks in.
-			if (
-				source &&
-				(await client.mailbox.resolveAccountId(predicate.actionMailboxId)) !==
-					source.accountId
-			) {
+			if (source && source.accountId !== folderAccountId) {
 				return { kind: "skipped" };
 			}
 			await client.messageLabel.apply({

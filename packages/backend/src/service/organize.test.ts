@@ -15,7 +15,6 @@ import {
 import type { RuleNarrowing } from "@remit/mailbox-service";
 import type { RemitClient } from "./data-client.js";
 import {
-	type ApplyOrganizeDeps,
 	applyOrganize,
 	BODY_CONTENT_REJECTION_MESSAGE,
 	matchOrganize,
@@ -431,26 +430,6 @@ describe("back-apply pipeline (matchOrganize -> applyOrganize)", () => {
 			mover.moves.map((m) => m.messageId),
 			["msg-1"],
 		);
-	});
-
-	it("labels a mail before it moves it, because a job that was cut off doesn't find a moved mail again", async () => {
-		const tracked = trackingClient();
-		const cutOff = {
-			moveMessage: async () => {
-				throw new Error("cut off");
-			},
-		} as unknown as ApplyOrganizeDeps["moveService"];
-
-		await applyOrganize(
-			{ client: tracked.client, moveService: cutOff },
-			ACCOUNT_CONFIG_ID,
-			["msg-1"],
-			reservations({ actionLabelId: "lbl-1", actionMailboxId: "mbox-target" }),
-		);
-
-		assert.deepEqual(tracked.labeled, [
-			{ messageId: "msg-1", labelId: "lbl-1" },
-		]);
 	});
 
 	it("is idempotent on redelivery: a re-run re-issues the same move without double-enqueuing", async () => {

@@ -97,4 +97,8 @@ it("leaves 100 mails as one by one does, and goes on past one that fails", async
 	assert.deepEqual(left.placed, expected.placed);
 	assert.deepEqual(left.pushed.toSorted(), expected.pushed.toSorted());
 	assert.equal(left.pushed.length, 99);
+	// The label goes before the move: a second run doesn't find a moved mail.
+	const refused = left.placed.find(({ messageId }) => messageId === REFUSED);
+	assert.equal(refused?.moved, true);
+	assert.equal(refused?.labels, 1);
 });

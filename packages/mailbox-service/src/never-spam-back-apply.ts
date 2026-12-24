@@ -89,43 +89,47 @@ export const backApplyNeverSpam = async (
 	const accounts = await deps.accountService.listMailSourcesByAccountConfig(
 		event.accountConfigId,
 	);
-	let batchFilled = false;
-	const failures: unknown[] = [];
-	for (const account of accounts) {
-		const junk = await deps.mailboxSpecialUseService.findJunkMailbox(
-			account.accountId,
-		);
-		const inbox = await deps.mailboxSpecialUseService.findInboxMailbox(
-			account.accountId,
-		);
+	const mails: Array<{
+		messageId: string;
+		accountId: string;
+		junkMailboxId: string;
+		inboxMailboxId: string;
+	}> = [];
+	let limitReached = false;
+	for (const { accountId } of accounts) {
+		const junk = await deps.mailboxSpecialUseService.findJunkMailbox(accountId);
+		const inbox =
+			await deps.mailboxSpecialUseService.findInboxMailbox(accountId);
 		if (!junk || !inbox) continue;
 		const messages = await deps.messageService.listSenderJunk(
 			junk.mailboxId,
 			event.normalizedEmail,
 			NEVER_SPAM_BACKAPPLY_LIMIT,
 		);
-		const movedBefore = result.moved;
-		await sideBySide(messages, async ({ messageId }) => {
-			const outcome = await deps.placementMoveService.moveMessage(
-				event.accountConfigId,
+		if (messages.length === NEVER_SPAM_BACKAPPLY_LIMIT) limitReached = true;
+		for (const { messageId } of messages) {
+			mails.push({
 				messageId,
-				inbox.mailboxId,
-				account.accountId,
-				junk.mailboxId,
-				verdict,
-			);
-			if (outcome === "filed") result.moved += 1;
-			else result.skipped += 1;
-		}).catch((error: unknown) => failures.push(error));
-		if (
-			messages.length === NEVER_SPAM_BACKAPPLY_LIMIT &&
-			result.moved > movedBefore
-		) {
-			batchFilled = true;
+				accountId,
+				junkMailboxId: junk.mailboxId,
+				inboxMailboxId: inbox.mailboxId,
+			});
 		}
 	}
-	if (failures.length > 0) throw failures[0];
-	if (!batchFilled) return result;
+	await sideBySide(mails, async (mail) => {
+		const outcome = await deps.placementMoveService.moveMessage(
+			event.accountConfigId,
+			mail.messageId,
+			mail.inboxMailboxId,
+			mail.accountId,
+			mail.junkMailboxId,
+			verdict,
+		);
+		if (outcome === "filed") result.moved += 1;
+		else result.skipped += 1;
+	});
+	// A next round only after one that moved something, so the rounds end.
+	if (!limitReached || result.moved === 0) return result;
 	await deps.fanoutQueue.send({ body: event });
 	return { ...result, outcome: "Continued" };
 };
