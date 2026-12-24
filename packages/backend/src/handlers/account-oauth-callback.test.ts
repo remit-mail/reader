@@ -14,6 +14,7 @@ import { randomUUID } from "node:crypto";
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { after, before, describe, it } from "node:test";
+import { deriveAccountConfigId } from "@remit/data-ports/id";
 import { AccountService } from "@remit/domain-enums";
 import { microsoftProvider } from "@remit/provider-microsoft";
 import type { APIGatewayProxyEvent, APIGatewayProxyResult } from "aws-lambda";
@@ -34,6 +35,7 @@ let handler: (
 let client: RemitClient;
 let cleanup: () => void;
 let tokenEndpoint: Server;
+let codesRedeemed = 0;
 
 const jwt = (claims: Record<string, unknown>): string =>
 	[
@@ -45,6 +47,7 @@ const jwt = (claims: Record<string, unknown>): string =>
 /** Microsoft's token endpoint, close enough for the one call the callback makes. */
 const startTokenEndpoint = async (): Promise<string> => {
 	tokenEndpoint = createServer((_request, response) => {
+		codesRedeemed += 1;
 		response.writeHead(200, { "Content-Type": "application/json" });
 		response.end(
 			JSON.stringify({
@@ -64,12 +67,13 @@ const startTokenEndpoint = async (): Promise<string> => {
 
 const callback = (
 	query: Record<string, string>,
+	cookie?: string,
 ): Promise<APIGatewayProxyResult> =>
 	handler(
 		{
 			httpMethod: "GET",
 			path: CALLBACK_PATH,
-			headers: {},
+			headers: { cookie },
 			queryStringParameters: query,
 			body: null,
 			requestContext: {},
@@ -85,6 +89,61 @@ const headerOf = (
 		if (key.toLowerCase() === name) return String(value);
 	}
 	return undefined;
+};
+
+/** One browser: it keeps the cookies it gets and sends them back. */
+const openBrowser = () => {
+	const jar = new Map<string, string>();
+	const keepCookie = (response: APIGatewayProxyResult) => {
+		const [pair, ...attributes] = (
+			headerOf(response, "set-cookie") ?? ""
+		).split("; ");
+		const [name, value] = pair.split("=");
+		if (attributes.includes("Max-Age=0")) jar.delete(name);
+		else if (name) jar.set(name, value);
+		return response;
+	};
+	return {
+		start: async (sub: string, email?: string) => {
+			const response = keepCookie(
+				await handler(
+					{
+						httpMethod: "POST",
+						path: "/accounts/oauth/microsoft/start",
+						headers: { "content-type": "application/json" },
+						queryStringParameters: null,
+						body: JSON.stringify({ email }),
+						requestContext: {
+							authorizer: { claims: { sub, email: `${sub}@example.com` } },
+						},
+					} as unknown as APIGatewayProxyEvent,
+					{ awsRequestId: `req-${randomUUID()}`, functionName: "test" },
+				),
+			);
+			assert.equal(response.statusCode, 200, response.body);
+			const page = new URL(JSON.parse(response.body).authorizationUrl);
+			const state = page.searchParams.get("state");
+			assert.ok(state);
+			return { response, state };
+		},
+		finish: async (state: string) =>
+			keepCookie(
+				await callback(
+					{ code: "auth-code", state },
+					[...jar].map((pair) => pair.join("=")).join("; "),
+				),
+			),
+	};
+};
+
+const accountsOf = (sub: string) =>
+	client.account.listAllByAccountConfig(deriveAccountConfigId(sub));
+
+const assertAsksToStartAgain = (response: APIGatewayProxyResult): void => {
+	assert.equal(response.statusCode, 400);
+	assert.equal(headerOf(response, "content-type"), "text/html; charset=utf-8");
+	assert.match(response.body, /connect the mailbox again/);
+	assert.ok(response.body.includes(`<a href="${WEB_ORIGIN}">Open Remit</a>`));
 };
 
 before(async () => {
@@ -131,23 +190,16 @@ after(async () => {
 
 describe("the Microsoft OAuth callback", () => {
 	it("sends the consenting browser on to the connected account", async () => {
-		const accountConfigId = randomUUID();
-		const state = await signState(
-			{
-				accountConfigId,
-				nonce: "nonce",
-				services: [AccountService.Mail],
-			},
-			CLIENT_SECRET,
-		);
+		const sub = randomUUID();
+		const browser = openBrowser();
+		const { state } = await browser.start(sub);
 
-		const response = await callback({ code: "auth-code", state });
+		const response = await browser.finish(state);
 
 		assert.equal(response.statusCode, 302, response.body);
 		const location = headerOf(response, "location");
 		assert.ok(location, "a redirect without a Location header is a blank page");
-		const [connected] =
-			await client.account.listAllByAccountConfig(accountConfigId);
+		const [connected] = await accountsOf(sub);
 		assert.ok(connected, "the callback stored the account it redirects to");
 		assert.equal(
 			location,
@@ -156,18 +208,12 @@ describe("the Microsoft OAuth callback", () => {
 	});
 
 	it("sets Microsoft's mail servers when an account is connected again", async () => {
-		const accountConfigId = "cfg-reconnect";
+		const sub = randomUUID();
+		const browser = openBrowser();
 		const consent = async () =>
-			callback({
-				code: "auth-code",
-				state: await signState(
-					{ accountConfigId, nonce: "nonce", services: [AccountService.Mail] },
-					CLIENT_SECRET,
-				),
-			});
+			browser.finish((await browser.start(sub, "matthijs@example.com")).state);
 		await consent();
-		const [first] =
-			await client.account.listAllByAccountConfig(accountConfigId);
+		const [first] = await accountsOf(sub);
 		assert.ok(first);
 		await client.account.update(first.accountId, {
 			imapHost: "imap.example.com",
@@ -178,8 +224,7 @@ describe("the Microsoft OAuth callback", () => {
 
 		await consent();
 
-		const [again, ...others] =
-			await client.account.listAllByAccountConfig(accountConfigId);
+		const [again, ...others] = await accountsOf(sub);
 		assert.equal(others.length, 0);
 		assert.equal(again?.imapHost, first.imapHost);
 		assert.equal(again?.imapPort, first.imapPort);
@@ -196,4 +241,77 @@ describe("the Microsoft OAuth callback", () => {
 			`${WEB_ORIGIN}/settings/accounts?oauthError=access_denied`,
 		);
 	});
+});
+
+describe("the browser that finishes a sign-in", () => {
+	it("gets a cookie for this sign-in when it starts", async () => {
+		const { response } = await openBrowser().start(randomUUID());
+
+		assert.match(
+			headerOf(response, "set-cookie") ?? "",
+			/^__Host-remit-sign-in-[0-9a-f]{32}=1; Path=\/; Max-Age=600; HttpOnly; SameSite=Lax; Secure$/,
+		);
+	});
+
+	it("is the one that started it", async () => {
+		const sub = randomUUID();
+		const browser = openBrowser();
+		const { state } = await browser.start(sub);
+		const other = openBrowser();
+		await other.start(randomUUID());
+		const redeemedBefore = codesRedeemed;
+
+		assertAsksToStartAgain(await openBrowser().finish(state));
+		assertAsksToStartAgain(await other.finish(state));
+
+		assert.equal(codesRedeemed, redeemedBefore);
+		assert.deepEqual(await accountsOf(sub), []);
+		assert.equal((await browser.finish(state)).statusCode, 302);
+		assert.equal((await accountsOf(sub)).length, 1);
+	});
+
+	it("can have two sign-ins open next to each other", async () => {
+		const sub = randomUUID();
+		const browser = openBrowser();
+		const first = await browser.start(sub);
+		const second = await browser.start(sub);
+
+		assert.equal((await browser.finish(first.state)).statusCode, 302);
+		assert.equal((await browser.finish(second.state)).statusCode, 302);
+		assert.equal((await accountsOf(sub)).length, 1);
+	});
+
+	it("finishes a sign-in once", async () => {
+		const browser = openBrowser();
+		const { state } = await browser.start(randomUUID());
+		assert.equal((await browser.finish(state)).statusCode, 302);
+
+		assertAsksToStartAgain(await browser.finish(state));
+	});
+
+	for (const [when, expiresAt] of [
+		["its time is over", Date.now() - 1],
+		["it has no end time", undefined],
+	] as const) {
+		it(`starts again when ${when}`, async () => {
+			const sub = randomUUID();
+			const state = await signState(
+				{
+					accountConfigId: deriveAccountConfigId(sub),
+					nonce: "nonce",
+					expiresAt,
+					services: [AccountService.Mail],
+				},
+				CLIENT_SECRET,
+			);
+
+			assertAsksToStartAgain(
+				await callback(
+					{ code: "auth-code", state },
+					"__Host-remit-sign-in-nonce=1",
+				),
+			);
+			assert.deepEqual(await accountsOf(sub), []);
+		});
+	}
 });

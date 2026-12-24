@@ -5,6 +5,8 @@ import { AccountService } from "@remit/domain-enums";
 export interface OAuthState {
 	accountConfigId: string;
 	nonce: string;
+	/** In milliseconds. A state from before this field can't be finished. */
+	expiresAt?: number;
 	/** What the sign-in asked the provider for. */
 	services: AccountServiceName[];
 	/**

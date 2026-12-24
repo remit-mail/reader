@@ -29,8 +29,15 @@ import {
 	signState,
 	verifyState,
 } from "../oauth-state.js";
-import { rawApiResponse } from "../response.js";
+import { type RawApiResponse, rawApiResponse } from "../response.js";
 import type { QueueName } from "../service/queues.js";
+import {
+	canFinish,
+	finishedCookie,
+	SIGN_IN_SECONDS,
+	startAgainPage,
+	startedCookie,
+} from "../sign-in-browser.js";
 import type {
 	HandlerContext,
 	MicrosoftOAuthOperationIds,
@@ -94,10 +101,11 @@ export const oauthCallback: PublicOperationHandler<"sync"> = async (
 	// Marked raw so the response formatter forwards the Location header
 	// instead of serializing this object as a JSON body. The browser comes back
 	// from the provider here, so a dropped Location is a blank page.
+	const forgetCookie: Record<string, string> = {};
 	const redirect = (url: string): APIGatewayProxyResult =>
 		rawApiResponse({
 			statusCode: 302,
-			headers: { Location: url },
+			headers: { Location: url, ...forgetCookie },
 			body: "",
 		});
 
@@ -160,6 +168,15 @@ export const oauthCallback: PublicOperationHandler<"sync"> = async (
 	);
 	if (statePayload === null)
 		return redirect(oauthRefusalUrl(webOrigin, "invalid_state"));
+
+	if (!canFinish(client, statePayload, context.request.cookies)) {
+		logger.warn(
+			{ provider: providerKey, expiresAt: statePayload.expiresAt },
+			"OAuth callback: the sign-in has to start again in this browser",
+		);
+		return startAgainPage(webOrigin);
+	}
+	forgetCookie["Set-Cookie"] = finishedCookie(client, statePayload.nonce);
 
 	const { accountConfigId, services: asked, picked = asked } = statePayload;
 
@@ -352,7 +369,7 @@ const startSignIn = async (
 	ctx: HandlerContext,
 	provider: AccountProvider,
 	client: SignInClient,
-): Promise<{ authorizationUrl: string }> => {
+): Promise<RawApiResponse> => {
 	const accountConfigId = ctx.identity.accountConfigId;
 
 	const { email, services: picked = [AccountService.Mail] } = context.request
@@ -386,6 +403,7 @@ const startSignIn = async (
 	const statePayload: OAuthState = {
 		accountConfigId,
 		nonce,
+		expiresAt: Date.now() + SIGN_IN_SECONDS * 1000,
 		services,
 		picked,
 	};
@@ -404,14 +422,21 @@ const startSignIn = async (
 		"OAuth start initiated",
 	);
 
-	return { authorizationUrl };
+	return rawApiResponse({
+		statusCode: 200,
+		headers: {
+			"Content-Type": "application/json",
+			"Set-Cookie": startedCookie(client, nonce),
+		},
+		body: JSON.stringify({ authorizationUrl }),
+	});
 };
 
 export const MicrosoftOAuthOperations = {
 	MicrosoftOAuthOperations_microsoftOAuthStart: async (
 		context: Context,
 		ctx: HandlerContext,
-	): Promise<{ authorizationUrl: string } | SignInNotConfigured> => {
+	): Promise<RawApiResponse | SignInNotConfigured> => {
 		const { provider, client } = await providerByKey(
 			ctx.config.providers,
 			providerKeyOf(context),
@@ -428,7 +453,7 @@ export const OAuthOperations = {
 	OAuthOperations_oauthStart: async (
 		context: Context,
 		ctx: HandlerContext,
-	): Promise<{ authorizationUrl: string }> => {
+	): Promise<RawApiResponse> => {
 		const key = providerKeyOf(context);
 		const listed = (await ctx.config.providers()).find(
 			({ provider }) => provider.key === key,
