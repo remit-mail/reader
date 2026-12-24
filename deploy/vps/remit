@@ -4261,9 +4261,10 @@ command_line() {
 	[ -z "${REMIT_API_URL:-}" ] ||
 		die "REMIT_API_URL doesn't work any more, so nothing was done. Unset it, and sign in to that server with '$PROG login <address>'."
 	if [ ! -x "$COMMAND_LINE" ]; then
-		_script=$(curl -fsSL "$COMMAND_LINE_RELEASE/install.sh") &&
-			sh -c "$_script" install.sh "$COMMAND_LINE" >&2 ||
+		if ! _script=$(curl -fsSL "$COMMAND_LINE_RELEASE/install.sh") ||
+			! sh -c "$_script" install.sh "$COMMAND_LINE" >&2; then
 			die "$1: nothing was done, because the program for mail isn't on this computer yet and can't be downloaded from $COMMAND_LINE_RELEASE. The commands that manage the server work without it."
+		fi
 	fi
 	# In this mode the certificate comes from Caddy's own CA, which this machine
 	# doesn't trust by itself. An upgrade only talks to the release.

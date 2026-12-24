@@ -133,6 +133,8 @@ On the machine of your server, use `config save`. It needs no sign-in, and it ke
 remit config save remit.json
 ```
 
+Do several people use your server? Then add `--user` and the address that person signs in with, and save a file for each.
+
 On another computer, write to a new file first. `remit config export > remit.json` alone empties the previous file before it starts, so a failed night would leave you with nothing:
 
 ```bash
