@@ -18,6 +18,7 @@ import {
 	type LabelItem,
 	narrowFromDomainRule,
 	smtpLoginOf,
+	type UpdateAccountInput,
 } from "@remit/data-ports";
 import { ensureAccountConfig } from "@remit/data-ports/account-config";
 import {
@@ -220,6 +221,25 @@ const signInAfter = (held: AccountItem, account: ConfigAccount) =>
 		? { authType: account.authType, provider: "", providerAccountId: "" }
 		: { authType: held.authType };
 
+/**
+ * What the file changes about a held account. Only that is written, so a change
+ * that somebody saves while the import runs stays.
+ */
+const changedFields = (
+	held: AccountItem,
+	next: UpdateAccountInput,
+): UpdateAccountInput => {
+	const changed = { ...next };
+	for (const field of Object.keys(next) as (keyof UpdateAccountInput)[]) {
+		const isSame =
+			field === "imapHost" || field === "smtpHost"
+				? normalize(held[field]) === normalize(next[field] ?? "")
+				: held[field] === next[field];
+		if (isSame) delete changed[field];
+	}
+	return changed;
+};
+
 /** What goes with the credential of an account, `lastError` about it included. */
 const ACCOUNT_CREDENTIAL_FIELDS = [
 	"passwordHash",
@@ -232,7 +252,8 @@ const ACCOUNT_CREDENTIAL_FIELDS = [
  * Which passwords or sign-ins an account loses to the file. Another server or
  * another way to sign in needs a new one. Another login for sending, or none
  * any more, waits for the password of the account too, because only that makes
- * an account wait.
+ * an account wait. Without an SMTP server the SMTP password stays unused, and a
+ * server that comes back needs a new one.
  */
 const outdatedCredentials = (
 	held: AccountItem,
@@ -242,13 +263,15 @@ const outdatedCredentials = (
 	const changed = changedServers(held, next);
 	const signIn = signsInAnotherWay(held, account);
 	const smtp =
-		signIn || changed.smtp || smtpLoginOf(held) !== smtpLoginOf(next);
+		signIn ||
+		changed.smtp ||
+		(next.smtpHost.trim() !== "" && smtpLoginOf(held) !== smtpLoginOf(next));
 	return {
 		account:
 			signIn ||
 			changed.imap ||
 			changed.smtp ||
-			(smtp && !signInProviderOf(next) && next.smtpHost.trim() !== ""),
+			(smtp && !signInProviderOf(next)),
 		smtp,
 	};
 };
@@ -294,6 +317,12 @@ const validateDocument = (
 	duplicate(
 		"accounts",
 		document.accounts.map((account) => normalize(account.email)),
+	);
+	duplicate(
+		"accounts",
+		document.accounts.map(
+			(account) => held(account)?.accountId ?? account.accountId,
+		),
 	);
 	duplicate(
 		"labels",
@@ -588,8 +617,10 @@ const applyDocument = async (
 				repositories.account.update(
 					held.accountId,
 					{
-						...endpoints,
-						...signInAfter(held, account),
+						...changedFields(held, {
+							...endpoints,
+							...signInAfter(held, account),
+						}),
 						...(outdated.account && { connectionState: landingState(account) }),
 					},
 					[

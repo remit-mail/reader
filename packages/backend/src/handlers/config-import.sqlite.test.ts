@@ -517,7 +517,7 @@ describe("an import onto an account that is already there", () => {
 		});
 	}
 
-	it("keeps the account password when the SMTP server goes away with its login", async () => {
+	it("keeps the passwords when the SMTP server goes away with its login, and asks when it comes back", async () => {
 		const source = await givenPasswordAccount();
 
 		const report = await importDocument(
@@ -529,7 +529,14 @@ describe("an import onto an account that is already there", () => {
 		assert.deepEqual(report.accountsNeedingCredentials, []);
 		const stored = await repos.account.get(ACCOUNT_ID);
 		assert.equal(stored.passwordHash, "stored");
-		assert.equal(stored.smtpPasswordHash, undefined);
+		assert.equal(stored.smtpPasswordHash, "stored-smtp");
+
+		const back = await importDocument(source);
+
+		assert.deepEqual(back.accountsNeedingCredentials, [ACCOUNT_ID]);
+		const waiting = await repos.account.get(ACCOUNT_ID);
+		assert.equal(waiting.passwordHash, undefined);
+		assert.equal(waiting.smtpPasswordHash, undefined);
 	});
 
 	const signedInWith = (provider: string) =>
