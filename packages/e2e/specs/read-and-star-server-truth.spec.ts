@@ -103,6 +103,28 @@ test.describe("Read and star on the mail server", () => {
 		await expectSameFolders(api, run);
 	});
 
+	test("an open mail that is marked unread stays unread", async () => {
+		const subject = `Marked unread while open ${STAMP}`;
+		await appendMessages(run.imapUser, [{ subject, flags: ["\\Seen"] }]);
+		await expectSameFolders(api, run);
+
+		await page.clock.install();
+		const article = await open(run.inboxId, subject);
+		const answered = flagsAnswer();
+		await article.getByRole("button", { name: "More actions" }).click();
+		await page.getByRole("menuitem", { name: "Mark as unread" }).click();
+		await answered;
+		const changes: unknown[] = [];
+		page.on("request", (request) => {
+			if (/\/messages\/.*flags$/.test(request.url())) {
+				changes.push(request.postDataJSON());
+			}
+		});
+		await page.clock.runFor(10_000);
+		expect(changes).toEqual([]);
+		await waitForServerFlags(subject, []);
+	});
+
 	test("a star that the mail server refuses is not kept", async () => {
 		const { mailboxId } = await api.createSettledMailbox(
 			run.accountId,
