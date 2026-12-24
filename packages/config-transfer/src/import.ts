@@ -582,10 +582,10 @@ const emptyProgress = (): ApplyProgress => ({
 });
 
 /**
- * The id this instance will hold each account in the file under: the one it
- * already has for that person, id or email, or the file's own, which `create` preserves
- * verbatim. Derived before any write so the dry run resolves folders against
- * exactly the accounts an apply would.
+ * The id this instance will hold each account in the file under: the one of the
+ * account it already has, or the file's own, which `create` preserves verbatim.
+ * Derived before any write so the dry run resolves folders against exactly the
+ * accounts an apply would.
  */
 const resolveLiveAccountIds = (
 	document: ReaderConfigDocument,
