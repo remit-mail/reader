@@ -132,9 +132,12 @@ const exportDocument = async (): Promise<ExportedDocument> => {
 	return exported.document as unknown as ExportedDocument;
 };
 
-const importDocument = (source: unknown): Promise<ConfigImportReport> =>
+const importDocument = (
+	source: unknown,
+	mode: "validate" | "apply" = "apply",
+): Promise<ConfigImportReport> =>
 	ConfigOperations.ConfigOperations_importConfig(
-		context({ mode: "apply", onExisting: "merge", document: source }),
+		context({ mode, onExisting: "merge", document: source }),
 		caller(),
 	);
 
@@ -489,24 +492,38 @@ describe("an import onto an account that is already there", () => {
 		);
 	});
 
-	for (const smtp of [{ host: "smtp.example.net" }, { username: "other" }]) {
-		it(`asks for both passwords with ${JSON.stringify(smtp)} for sending`, async () => {
-			const source = await givenPasswordAccount();
+	for (const smtp of [
+		{ host: "smtp.example.net" },
+		{ username: "other" },
+		{ username: "other", enabled: false },
+		{ username: "" },
+		{ username: "", enabled: false },
+	]) {
+		it(`asks for the password with ${JSON.stringify(smtp)} for sending, in the preview too`, async () => {
+			const document = withServers(await givenPasswordAccount(), { smtp });
 
-			const report = await importDocument(withServers(source, { smtp }));
+			const preview = await importDocument(document, "validate");
+			const report = await importDocument(document);
 
+			assert.deepEqual(preview.accountsNeedingCredentials, [ACCOUNT_ID]);
 			assert.deepEqual(report.accountsNeedingCredentials, [ACCOUNT_ID]);
 			const stored = await repos.account.get(ACCOUNT_ID);
 			assert.equal(stored.passwordHash, undefined);
 			assert.equal(stored.smtpPasswordHash, undefined);
+			assert.equal(
+				(await shownAccount()).connectionState,
+				"credentials_missing",
+			);
 		});
 	}
 
-	it("goes on with the account password when sending loses its own login", async () => {
+	it("keeps the account password when the SMTP server goes away with its login", async () => {
 		const source = await givenPasswordAccount();
 
 		const report = await importDocument(
-			withServers(source, { smtp: { username: "" } }),
+			withServers(source, {
+				smtp: { enabled: false, host: "", username: "" },
+			}),
 		);
 
 		assert.deepEqual(report.accountsNeedingCredentials, []);
@@ -572,4 +589,29 @@ describe("an import onto an account that is already there", () => {
 		);
 		assert.deepEqual(await repos.account.get(ACCOUNT_ID), before);
 	});
+
+	for (const signIn of [
+		{ authType: "oauthMicrosoft", provider: "" },
+		{ authType: "oauth", provider: "microsoft" },
+	] as const) {
+		it(`keeps the sign-in of a Microsoft account stored as ${signIn.authType} when its login for sending goes away`, async () => {
+			await givenPasswordAccount();
+			await signedInWith("microsoft");
+			await repos.account.update(ACCOUNT_ID, signIn);
+			const document = withServers(await exportDocument(), {
+				smtp: { username: "" },
+			});
+
+			const preview = await importDocument(document, "validate");
+			const report = await importDocument(document);
+
+			assert.deepEqual(preview.accountsNeedingCredentials, []);
+			assert.deepEqual(report.accountsNeedingCredentials, []);
+			assert.equal(
+				(await repos.account.get(ACCOUNT_ID)).oauthRefreshTokenHash,
+				"stored-token",
+			);
+			assert.equal((await shownAccount()).connectionState, "authenticated");
+		});
+	}
 });
