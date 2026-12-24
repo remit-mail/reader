@@ -1088,7 +1088,19 @@ export class ImapFlowConnection {
 			["UID", String(uid)],
 			...(unchanged ? [unchanged] : []),
 		]);
-		if (unchanged && matched.length > 0) {
+		if (!unchanged || matched.length === 0) return;
+
+		// A server can answer a search from an index that runs behind its mails. So
+		// only the flags of the mail itself say that the change was refused.
+		const served = await client.fetchOne(
+			String(uid),
+			{ uid: true, flags: true },
+			{ uid: true },
+		);
+		if (!served || !served.flags) {
+			throw new Error(`No flags for uid ${uid} in this FETCH`);
+		}
+		if (served.flags.has(flagName) !== (operation === "add")) {
 			throw new FlagRefusedError(currentMailbox, uid, flagName);
 		}
 	};

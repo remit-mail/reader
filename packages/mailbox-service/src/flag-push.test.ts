@@ -45,9 +45,7 @@ const flips = () =>
 	});
 
 const push = async () => {
-	const { accountId, accountConfigId, messageId, flagName } = target;
-	await flips().flip(target);
-	await flips().wake({ accountId, accountConfigId, messageId, flagName });
+	await flips().wake(await flips().flip(target));
 };
 
 const marker = () => store.flagPush.find(target.messageId, target.flagName);
@@ -105,7 +103,9 @@ describe("FlagPushService", () => {
 
 	it("raises no alarm when the worker drained the push before it was marked queued", async () => {
 		queueAnswers(async () => {
-			await store.flagPush.delete(target.messageId, target.flagName, "add");
+			const drained = await marker();
+			assert.ok(drained);
+			await store.flagPush.delete(drained);
 			return {};
 		});
 

@@ -97,7 +97,10 @@ export type {
 export type { IMailboxSpecialUseRepository } from "./interfaces/mailbox-special-use.js";
 export type { IMessageRepository } from "./interfaces/message.js";
 export type { IMessageFlagRepository } from "./interfaces/message-flag.js";
-export type { IMessageFlagPushRepository } from "./interfaces/message-flag-push.js";
+export type {
+	FlagChange,
+	IMessageFlagPushRepository,
+} from "./interfaces/message-flag-push.js";
 export type { IMessageLabelRepository } from "./interfaces/message-label.js";
 export type { IMessagePlacementMoveRepository } from "./interfaces/message-placement-move.js";
 export type { IOrganizeJobRequestRepository } from "./interfaces/organize-job-request.js";

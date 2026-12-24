@@ -271,14 +271,7 @@ export class SpamReportService {
 	private pushKeyword = async (
 		change: Parameters<FlagPushService["flip"]>[0],
 	): Promise<void> => {
-		const { accountId, accountConfigId, messageId, flagName } = change;
-		await this.flagPushService.flip(change);
-		await this.flagPushService.wake({
-			accountId,
-			accountConfigId,
-			messageId,
-			flagName,
-		});
+		await this.flagPushService.wake(await this.flagPushService.flip(change));
 	};
 
 	notSpam = async (
