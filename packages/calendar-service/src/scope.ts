@@ -1017,6 +1017,34 @@ const overrideFor = async (
 	return { ok: true, value: override };
 };
 
+/**
+ * One part of an event alone, the way a provider holds it: a VCALENDAR with one
+ * VEVENT. An empty `recurrenceId` is a single event, or a series without its
+ * changed dates. A date that nobody changed yet reads as its series makes it.
+ */
+export const eventPartOf = (
+	icalData: string,
+	collectionTimezone: string,
+	recurrenceId: string,
+): Promise<CalendarResult<string>> =>
+	refusing(async () => {
+		const parsed = await parseCalendar(icalData);
+		if (!parsed.ok) return parsed;
+		const calendar = parsed.value;
+		let part = calendar.master;
+		if (recurrenceId !== "") {
+			const found = findOccurrence(calendar, collectionTimezone, recurrenceId);
+			if (!found.ok) return found;
+			const override = await overrideFor(calendar, found.value);
+			if (!override.ok) return override;
+			part = override.value;
+		}
+		for (const event of [calendar.master, ...calendar.overrides]) {
+			if (event !== part) calendar.component.removeSubcomponent(event);
+		}
+		return { ok: true, value: serializeCalendar(calendar.component) };
+	});
+
 /** Leaves a series with its dates before a split. */
 const keepHead = (
 	calendar: ParsedCalendar,

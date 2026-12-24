@@ -13,6 +13,7 @@ import {
 	CalendarSource,
 	CalendarTransparency,
 } from "@remit/domain-enums";
+import { organizedElsewhere, selfIn } from "./connected.js";
 import { expandCalendarWindow } from "./expand.js";
 import { type ParsedCalendar, parseCalendar } from "./parse.js";
 import { participationBySlot } from "./participation.js";
@@ -55,6 +56,8 @@ export interface CalendarInstance {
 	hasRecurrence: boolean;
 	/** Where the reader stands on this occurrence, read from the bytes it came from. */
 	participation: CalendarParticipationValue;
+	/** Whether another calendar organizes the event, so it can't be edited here. */
+	organizedElsewhere: boolean;
 }
 
 export interface CalendarWindowRepositories {
@@ -89,6 +92,7 @@ interface ReadableObject {
 	object: CalendarObjectItem;
 	parsed: ParsedCalendar;
 	participationAt: ReturnType<typeof participationBySlot>;
+	organizedElsewhere: boolean;
 }
 
 /**
@@ -115,8 +119,9 @@ const readObject = async (
 				participationAt: participationBySlot(
 					parsed.value,
 					collection.timezone,
-					self,
+					selfIn(collection, self),
 				),
+				organizedElsewhere: organizedElsewhere(collection, parsed.value),
 			},
 		};
 	});
@@ -138,7 +143,7 @@ const expandLive = async (
 
 const instanceOf = (
 	collection: CalendarCollectionItem,
-	{ object, participationAt }: ReadableObject,
+	{ object, participationAt, organizedElsewhere }: ReadableObject,
 	occurrence: CalendarOccurrenceInput,
 ): CalendarInstance => ({
 	calendarId: collection.calendarId,
@@ -157,6 +162,7 @@ const instanceOf = (
 	etag: object.etag,
 	hasRecurrence: object.hasRecurrence,
 	participation: participationAt(occurrence.recurrenceId),
+	organizedElsewhere,
 });
 
 /** What a window holds, and the stored rows of the events it leaves out. */

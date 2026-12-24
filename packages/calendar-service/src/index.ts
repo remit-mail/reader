@@ -22,6 +22,13 @@ export {
 	type FieldComparison,
 	type FieldOutcome,
 } from "./compare.js";
+export {
+	calendarAsAccount,
+	isConnected,
+	organizedElsewhere,
+	planConnectedEdit,
+	selfIn,
+} from "./connected.js";
 export { correctCalendarSuggestion } from "./correct.js";
 export type {
 	CalendarResult,
@@ -94,13 +101,11 @@ export {
 } from "./project.js";
 export {
 	DEFAULT_CALENDAR_URL_SEGMENT,
-	deleteCalendarObject,
 	deleteCalendarObjectWrite,
 	type PutCalendarObjectInput,
 	prepareCalendarObject,
 	provisionDefaultCalendar,
 	provisionTaskCalendar,
-	putCalendarObject,
 	readWrittenObject,
 	TASK_CALENDAR_URL_SEGMENT,
 } from "./put.js";
