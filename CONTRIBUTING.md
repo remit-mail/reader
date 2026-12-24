@@ -21,13 +21,20 @@ taking shape, so this is a stub — expect it to grow.
     does that, put `@harmlessWhen` on the field.
   - `@unixTime` on a time that is a number, or a person sees the number.
 
-  Four more shape the assistant's tool. `@toolDescription` is its text, when the
+  Five more shape the assistant's tool. `@toolDescription` is its text, when the
   `@doc` says things only a developer needs. `@toolOpenWorld(true)` says that it
   reaches a server outside this install, such as a guest's mailbox.
   `@toolInputName` gives a header an argument name an assistant can write.
   `@toolIdempotent` says whether a second call changes anything, when the HTTP
-  method says otherwise. A tool that is its operation and nothing more is listed
-  in `packages/mcp-server/src/contract-tools.ts`; the rest is written by hand.
+  method says otherwise. `@toolPreset` makes several tools of one operation, each
+  with a field filled in, such as `disable_person` and `enable_person`. A tool
+  that is its operation and nothing more is listed in
+  `packages/mcp-server/src/contract-tools.ts`; the rest is written by hand.
+
+  Every operation the server runs needs a tool. When one with another name covers
+  it, such as `list_labels` for getting one label, put that name in
+  `x-remit-tool`, with a space between two. A test fails for an operation whose
+  tool doesn't exist.
 
   `@notTool` with the reason keeps an operation off both the assistant and the
   command line: the server refuses it to every token, whatever a person approved.
