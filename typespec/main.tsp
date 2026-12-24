@@ -56,6 +56,7 @@ namespace RemitApi {
     @doc("List wellknown senders the user has not yet promoted to VIP. Ranked by `replyCount + inboundCount` desc with `lastInboundAt` desc as the tie-breaker. Capped at 10.")
     @extension("x-amazon-apigateway-integration", APIGatewayIntegration)
     @extension("x-remit-scope", "mail:read")
+    @toolDescription("List frequent correspondents that are not yet VIPs.")
     @commandName("senders suggestions")
     @commandColumns("addressId", "normalizedEmail", "displayName")
     @get
@@ -65,6 +66,7 @@ namespace RemitApi {
     @doc("Request an export of all account data as a ZIP archive of .eml files. Returns immediately with an exportId; check GET /me/export/{exportId} for status and downloadUrl.")
     @extension("x-amazon-apigateway-integration", APIGatewayIntegration)
     @extension("x-remit-scope", "account")
+    @toolDescription("Ask for a copy of all mail as a ZIP of .eml files. Returns an exportId; pass it to get_export for the download link.")
     @commandName("export start")
     @toolEffect(ToolEffect.Change)
     @post
@@ -74,10 +76,11 @@ namespace RemitApi {
     @doc("Get the status of a previously requested data export. When state is Ready, downloadUrl holds a link to the ZIP archive. Depending on the deployment it expires or needs a signed-in browser; ask again for a current one.")
     @extension("x-amazon-apigateway-integration", APIGatewayIntegration)
     @extension("x-remit-scope", "mail:read")
+    @toolDescription("Get the state of a copy of all mail that create_export asked for. When state is Ready, downloadUrl is where this server offers the ZIP. Give it to the user: it holds all of their mail. Depending on the server, the link may stop working after a while or open only where the user is signed in; call again for a current one. While state is Pending or Processing, call again later.")
     @commandName("export status")
     @get
     @route("/export/{exportId}")
-    op getExport(@path exportId: string):
+    op getExport(@doc("The exportId that asking for the export returned.") @path exportId: string):
       | AccountExportRequestResponse
       | NotFoundError
       | UnauthorizedError;
@@ -85,6 +88,7 @@ namespace RemitApi {
     @doc("List every message sync could not read, and every warning about sync, over all mail accounts. Backs the quarantine section in settings (issue #72). Unpaginated: the list is small by design, and an entry is a defect waiting to be reported rather than a page of mail.")
     @extension("x-amazon-apigateway-integration", APIGatewayIntegration)
     @extension("x-remit-scope", "mail:read")
+    @toolDescription("List messages and warnings the sync path could not process.")
     @commandName("warnings")
     @get
     @route("/quarantine")
@@ -108,6 +112,7 @@ namespace RemitApi {
     @doc("Export every configured setting for the caller as one versioned JSON document. Contains no credentials: no IMAP/SMTP password and no OAuth token, encrypted or otherwise, and the credential fields are structurally absent rather than blank. The document's own shape is not defined here - it is defined by the published JSON Schema for its `schemaVersion` (build/config-schema/reader-config.v<N>.schema.json), so a file keeps validating independent of this API's models.")
     @extension("x-amazon-apigateway-integration", APIGatewayIntegration)
     @extension("x-remit-scope", "account")
+    @toolDescription("Export your configuration without credentials.")
     @commandName("config export")
     @get
     @route("/export")
@@ -116,6 +121,7 @@ namespace RemitApi {
     @doc("Validate, or validate and apply, a config document. `mode: validate` (the default) writes nothing and returns the same report an apply would. `onExisting: abort` (the default) refuses with 409 when this configuration already holds accounts, labels, filters or address flags. Nothing is written until the whole document has validated; a write failure after that aborts the remainder and the report names exactly what landed. Imported accounts arrive inactive with `connectionState: credentials_missing` (or `reauth_required` for OAuth) - the credentials the file deliberately omits are re-entered per account afterwards. The same goes for an account that is already here when the file gives it another mail server: its mail stays, and it goes on once it has its password. A separate SMTP password stays while the SMTP server and the login there are the same. A file that gives another mail server to an account that signs in with a provider is refused.")
     @extension("x-amazon-apigateway-integration", APIGatewayIntegration)
     @extension("x-remit-scope", "account")
+    @toolDescription("Validate or apply an exported configuration document. An imported account stays inactive until its credentials are entered again, because the document has none. An account that is already here waits for its password too when the document gives it another mail server.")
     @commandName("config import")
     @toolEffect(ToolEffect.Change)
     @post
@@ -252,6 +258,7 @@ namespace RemitApi {
     @doc("List everyone who signs in to this instance, ordered by email. Operator-only on a hosted instance, and absent (404) while self sign-up is open.")
     @extension("x-amazon-apigateway-integration", APIGatewayIntegration)
     @extension("x-remit-scope", "operator")
+    @toolDescription("List everyone who signs in to this remit server.")
     @get
     op listPeople():
       | PeopleListResponse
@@ -273,6 +280,7 @@ namespace RemitApi {
     @doc("Invite an email address to create an account. Operator-only; absent (404) when the host does not support invites.")
     @extension("x-amazon-apigateway-integration", APIGatewayIntegration)
     @extension("x-remit-scope", "operator")
+    @toolDescription("Invite an email address to create an account.")
     @toolEffect(ToolEffect.Change)
     @post
     @route("/invites")
@@ -286,6 +294,7 @@ namespace RemitApi {
     @doc("Revoke the open invite for an email address. Operator-only; absent (404) when the host does not support invites.")
     @extension("x-amazon-apigateway-integration", APIGatewayIntegration)
     @extension("x-remit-scope", "operator")
+    @toolDescription("Revoke the open invite for an email address.")
     @toolEffect(ToolEffect.Destroy)
     @delete
     @route("/invites/{email}")
@@ -308,7 +317,7 @@ namespace RemitApi {
       | NotFoundError
       | StepUpLockedError;
 
-    @doc("Sign the person out of every browser session and MCP connection. The legacy `X-Remit-Step-Up` header is kept for compatibility and ignored. A JWT already minted works until it expires, at most 15 minutes.")
+    @doc("Sign the person out of every browser session and MCP connection. A JWT already minted works until it expires, at most 15 minutes.")
     @extension("x-amazon-apigateway-integration", APIGatewayIntegration)
     @extension("x-remit-scope", "operator")
     @toolEffect(ToolEffect.Destroy)
@@ -316,24 +325,18 @@ namespace RemitApi {
     @route("/{userId}/sign-out")
     op signOutPerson(
       @path userId: string,
-
-      @doc("Legacy compatibility header; ignored by this action.")
-      @header("X-Remit-Step-Up")
-      stepUpToken?: string,
     ): Person | UnauthorizedError | PeopleForbiddenError | NotFoundError;
 
-    @doc("Disable or enable the person. The legacy `X-Remit-Step-Up` header is kept for compatibility and ignored. Refused with 409 `cannot_disable_self` when the caller disables themselves.")
+    @doc("Disable or enable the person. Disabling also revokes their sessions, MCP grants and calendar feeds, and enabling doesn't bring those back. Refused with 409 `cannot_disable_self` when the caller disables themselves.")
     @extension("x-amazon-apigateway-integration", APIGatewayIntegration)
     @extension("x-remit-scope", "operator")
+    @toolPreset("disable_person", #{ status: "Disabled" }, "Disable a person. This also signs them out everywhere, disconnects their apps and deletes their calendar feeds, and enable_person doesn't bring those back.", ToolEffect.Destroy)
+    @toolPreset("enable_person", #{ status: "Active" }, "Let a disabled person sign in again.")
     @toolEffect(ToolEffect.Change)
     @patch(#{ implicitOptionality: false })
     @route("/{userId}")
     op updatePerson(
       @path userId: string,
-
-      @doc("Legacy compatibility header; ignored by this action.")
-      @header("X-Remit-Step-Up")
-      stepUpToken?: string,
 
       @body body: UpdatePersonInput,
     ):
@@ -343,7 +346,7 @@ namespace RemitApi {
       | NotFoundError
       | CannotDisableSelfError;
 
-    @doc("Issue a single-use password reset link for the person, valid 24 hours. The legacy `X-Remit-Step-Up` header is kept for compatibility and ignored. The person's old password stops working and their sessions are revoked.")
+    @doc("Issue a single-use password reset link for the person, valid 24 hours. The person's old password stops working and their sessions are revoked.")
     @extension("x-amazon-apigateway-integration", APIGatewayIntegration)
     @extension("x-remit-scope", "operator")
     @notTool("A reset link proves who somebody is, so it stays on the screen.")
@@ -351,10 +354,6 @@ namespace RemitApi {
     @route("/{userId}/password-reset")
     op createPasswordReset(
       @path userId: string,
-
-      @doc("Legacy compatibility header; ignored by this action.")
-      @header("X-Remit-Step-Up")
-      stepUpToken?: string,
     ):
       | PasswordResetResponse
       | UnauthorizedError
@@ -364,6 +363,7 @@ namespace RemitApi {
     @doc("Remove every sign-in factor from the person and revoke their sessions. Operator-only; absent (404) when the host does not support factors.")
     @extension("x-amazon-apigateway-integration", APIGatewayIntegration)
     @extension("x-remit-scope", "operator")
+    @toolDescription("Remove every sign-in factor from a person and revoke their sessions.")
     @toolEffect(ToolEffect.Destroy)
     @post
     @route("/{userId}/factors/reset")
@@ -418,6 +418,7 @@ namespace RemitApi {
     @doc("Get one folder, with its number of messages and of unread ones.")
     @extension("x-amazon-apigateway-integration", APIGatewayIntegration)
     @extension("x-remit-scope", "mail:read")
+    @extension("x-remit-tool", "list_mailboxes")
     @commandName("folders get")
     @get
     op getMailbox(@path accountId: UUID, @path mailboxId: UUID):
@@ -447,6 +448,7 @@ namespace RemitApi {
     @doc("Delete a folder, and with `permanent` erase the mail in it for good. The folder stays listed, marked as being deleted, until the mail server confirms it. Without `permanent` the folder is deleted only while the mail server holds no mail in it; otherwise it stays, marked as failed, and says how much mail it holds. Refused with 400 for INBOX, for a folder with folders inside it, and for a folder a filter or a canonical role is bound to — the message names each binding; with 409 when a mutation is already in flight on it.")
     @extension("x-amazon-apigateway-integration", APIGatewayIntegration)
     @extension("x-remit-scope", "mail:actions")
+    @toolName("delete_folder")
     @commandName("folders delete")
     @toolEffect(ToolEffect.Destroy)
     @delete
@@ -543,6 +545,7 @@ namespace RemitApi {
     @doc("Get one filter. Reading it turns off a temporary filter whose time has passed.")
     @extension("x-amazon-apigateway-integration", APIGatewayIntegration)
     @extension("x-remit-scope", "mail:rules")
+    @extension("x-remit-tool", "list_filters")
     @commandName("filters get")
     @get
     op getFilter(@path accountId: UUID, @path filterId: UUID):
@@ -620,6 +623,7 @@ namespace RemitApi {
     @doc("List the caller's labels, each with its folder in every account and the number of filters that use it. Labels belong to all accounts together.")
     @extension("x-amazon-apigateway-integration", APIGatewayIntegration)
     @extension("x-remit-scope", "mail:read")
+    @extension("x-remit-tool", "list_labels")
     @toolName("list_account_labels")
     @commandName("labels list")
     @commandColumns("labelId", "name", "color")
@@ -639,6 +643,7 @@ namespace RemitApi {
     @doc("Create a label. It works in every account of the caller, not only in the one in the address.")
     @extension("x-amazon-apigateway-integration", APIGatewayIntegration)
     @extension("x-remit-scope", "mail:rules")
+    @extension("x-remit-tool", "create_label")
     @toolName("create_account_label")
     @commandName("labels create")
     @toolEffect(ToolEffect.Change)
@@ -655,6 +660,7 @@ namespace RemitApi {
     @doc("Get one label, with its folder in every account and the number of filters that use it.")
     @extension("x-amazon-apigateway-integration", APIGatewayIntegration)
     @extension("x-remit-scope", "mail:read")
+    @extension("x-remit-tool", "list_labels")
     @commandName("labels get")
     @get
     op getLabel(@path accountId: UUID, @path labelId: UUID):
@@ -697,6 +703,7 @@ namespace RemitApi {
     @doc("List every label and every folder of all accounts, each with its unread count. These are the rows of the sidebar: the labels first, then the folders of each account. Up to 500 rows a page. Pass the returned `continuationToken` to fetch the next page; keep paging until it is absent.")
     @extension("x-amazon-apigateway-integration", APIGatewayIntegration)
     @extension("x-remit-scope", "mail:read")
+    @extension("x-remit-tool", "list_labels list_mailboxes")
     @commandName("overview")
     @get
     op listSidebar(
@@ -715,6 +722,7 @@ namespace RemitApi {
     @doc("Move or label every message that matches, once, at most 500 in one call. This is the one-time \"all like these\" back-apply. Returns immediately with an organizeJobId; poll GET /accounts/{accountId}/organize/{organizeJobId} for state, counts, remainingCount and the nextPosition that continues the selection. Never creates a Filter row (RFC 034 recap).")
     @extension("x-amazon-apigateway-integration", APIGatewayIntegration)
     @extension("x-remit-scope", "mail:rules")
+    @extension("x-remit-tool", "apply_filter")
     @commandName("organize start")
     @toolEffect(ToolEffect.Destroy)
     @post
@@ -1167,6 +1175,7 @@ namespace RemitApi {
     @doc("Read the caller's settings.")
     @extension("x-amazon-apigateway-integration", APIGatewayIntegration)
     @extension("x-remit-scope", "account")
+    @toolDescription("Read your settings, including classification and spam settings.")
     @commandName("settings get")
     @get
     op getUserSettings(): UserSettingsResponse | UnauthorizedError;
@@ -1174,6 +1183,7 @@ namespace RemitApi {
     @doc("Change the caller's settings. Answers with every setting as it now stands.")
     @extension("x-amazon-apigateway-integration", APIGatewayIntegration)
     @extension("x-remit-scope", "account")
+    @toolDescription("Change your settings and return their current values.")
     @commandName("settings update")
     @toolEffect(ToolEffect.Change)
     @patch(#{ implicitOptionality: true })
@@ -1185,6 +1195,7 @@ namespace RemitApi {
     @doc("Clear the chosen default invitation sender. Invitations then go out from the account an event is on. Answers with every setting as it now stands.")
     @extension("x-amazon-apigateway-integration", APIGatewayIntegration)
     @extension("x-remit-scope", "account")
+    @extension("x-remit-tool", "update_user_settings")
     @commandName("settings clear-invitation-sender")
     @toolEffect(ToolEffect.Change)
     @delete
@@ -1203,6 +1214,7 @@ namespace RemitApi {
     @doc("Classify one built-in sample message with the form values, saved or not, and answer with the label or the failure. An empty key uses the key saved for the same base URL. Saved settings stay as they were, and the call counts toward no daily limit.")
     @extension("x-amazon-apigateway-integration", APIGatewayIntegration)
     @extension("x-remit-scope", "account")
+    @toolOpenWorld(true)
     @commandName("settings test-classification")
     @toolEffect(ToolEffect.Read)
     @post
@@ -1344,6 +1356,7 @@ namespace RemitApi {
     @doc("Say how many messages emptying Trash would erase now, with the confirmation that stands for exactly those messages. Ask the user with this number, then hand the confirmation to `emptyTrash`. Changes nothing.")
     @extension("x-amazon-apigateway-integration", APIGatewayIntegration)
     @extension("x-remit-scope", "mail:read")
+    @extension("x-remit-tool", "empty_trash")
     @commandName("trash get")
     @get
     op getTrash(@path accountId: UUID):
@@ -1383,6 +1396,8 @@ namespace RemitApi {
     @doc("Fetch new mail for an account now. Answers before the mail is in; the sync status shows the progress.")
     @extension("x-amazon-apigateway-integration", APIGatewayIntegration)
     @extension("x-remit-scope", "account")
+    @toolOpenWorld(true)
+    @toolDescription("Request an immediate sync for an account.")
     @commandName("sync start")
     @toolEffect(ToolEffect.Change)
     @post
@@ -1395,6 +1410,7 @@ namespace RemitApi {
     @doc("Get the sync status of an account, with the progress of each folder. The progress is computed from watermarks. Read-only — does not write or contend with the mailbox sync lock (RFC 023).")
     @extension("x-amazon-apigateway-integration", APIGatewayIntegration)
     @extension("x-remit-scope", "account")
+    @toolDescription("Get account and mailbox sync progress.")
     @commandName("sync status")
     @get
     @route("/status")
@@ -1413,6 +1429,7 @@ namespace RemitApi {
     @doc("Add a mail account.")
     @extension("x-amazon-apigateway-integration", APIGatewayIntegration)
     @extension("x-remit-scope", "account")
+    @toolOpenWorld(true)
     @commandName("accounts create")
     @toolEffect(ToolEffect.Change)
     @post
@@ -1425,6 +1442,8 @@ namespace RemitApi {
     @doc("Test IMAP/SMTP connection without saving.")
     @extension("x-amazon-apigateway-integration", APIGatewayIntegration)
     @extension("x-remit-scope", "account")
+    @toolOpenWorld(true)
+    @toolDescription("Test an IMAP and optional SMTP connection without saving it. With accountId and no password, it tests what is saved for that account, and of the other arguments it uses only smtpPassword.")
     @commandName("accounts test-connection")
     @toolEffect(ToolEffect.Read)
     @post
@@ -1570,6 +1589,8 @@ namespace RemitApi {
     @doc("Update an existing account.")
     @extension("x-amazon-apigateway-integration", APIGatewayIntegration)
     @extension("x-remit-scope", "account")
+    @toolOpenWorld(true)
+    @toolDescription("Change an email account and return its current configuration.")
     @commandName("accounts update")
     @toolEffect(ToolEffect.Change)
     @patch(#{ implicitOptionality: true })
@@ -1617,11 +1638,15 @@ namespace RemitApi {
     @extension("x-amazon-apigateway-integration", APIGatewayIntegration)
     @extension("x-remit-scope", "mail:read")
     @toolName("get_thread")
-    @commandName("thread")
+    @commandName("messages thread")
     @commandColumns("messageId", "sentDate", "fromEmail", "subject")
     @get
     op listThreadMessages(
       @path threadId: UUID,
+
+      @query(#{ explode: true })
+      @continuationToken
+      continuationToken?: string,
 
       @query(#{ explode: true })
       order?: SortOrder,
@@ -1631,7 +1656,7 @@ namespace RemitApi {
   @route("/threads")
   namespace UnifiedThreadOperations {
     @doc("""
-      List the inbox of all accounts together, newest first. With `query` it searches every folder except Trash. The rows are the threads of all non-muted accounts of the caller, ordered by sentDate desc (search mode ranks sender matches first, see below). Each row carries an attached `accountId` (derived from a mailboxId→accountId map at read time) plus the usual `senderTrust` enrichment; `category` is served from the ThreadMessage row. Served by the `byDate` LSI1 (pk = the caller's account config), so the caller can never see another account config's threads.
+      List the inbox of all accounts together, newest first. With `query` or `everywhere` it reaches every folder except Trash. The rows are the threads of all non-muted accounts of the caller, ordered by sentDate desc (search mode ranks sender matches first, see below). Each row carries an attached `accountId` (derived from a mailboxId→accountId map at read time) plus the usual `senderTrust` enrichment; `category` is served from the ThreadMessage row. Served by the `byDate` LSI1 (pk = the caller's account config), so the caller can never see another account config's threads.
       
       INBOX scope: results are filtered to each account's top-level INBOX, matched by exact path `fullPath === "INBOX"` (RFC 6154 defines no Inbox special-use). By design this excludes namespaced sub-paths like `INBOX/Receipts` and non-English server primaries — the unified inbox is each account's primary INBOX, not its sub-folders. Soft-deleted rows are also excluded.
       
@@ -1649,7 +1674,7 @@ namespace RemitApi {
       
       Duplicates: a virtual folder holds a second copy of mail that also lives in a real folder, so a backend keying a row by its mailbox returns the same message several times — a starred, Important Gmail inbox message four times. The extras are dropped from the response by message identity, keeping the copy in a real folder, so one message is one row. This is done after the read rather than by barring those folders from the scope, because a message whose only stored row sits in one of them would otherwise become unfindable. De-duplication is per page: a duplicate split across a page boundary survives, the same caveat that applies to collapsing by `threadId`. A page may therefore return fewer rows than `limit` while still carrying a `continuationToken`.
       
-      Search mode and pagination: `limit` is a page size over MATCHES, capped server-side at 500. A page may be shorter than `limit` for two reasons — the matches ran out, or duplicates were dropped from it — so treat the presence of a `continuationToken` as the "more results" signal rather than a full page. There is no total match count; page until the token is absent.
+      Search mode and pagination: `limit` is a page size over MATCHES, capped server-side at 500. A page may be shorter than `limit` for two reasons — the matches ran out, or duplicates were dropped from it — so treat the presence of a `continuationToken` as the "more results" signal rather than a full page. Page until the token is absent.
       
       What a row is in search mode: one per message, not one per mailbox. This differs from the starred mode above, where the same mail filed in two folders is two rows sharing a `threadId`. Collapsing by `threadId` is still a client's job if it renders one row per CONVERSATION, since distinct messages in one thread remain distinct rows here.
       
@@ -1661,7 +1686,7 @@ namespace RemitApi {
       
       Account scope: `accountId` narrows every mode to the mailboxes of one account. The scope is built from the account's own mailboxes, so the listing, the count and the search all answer over the same set. Without it the listing is the cross-account aggregate.
       
-      Folder scope: `mailboxId` narrows the same scope to one folder, and composes with `accountId` as a further AND — a folder of another account leaves the scope empty and matches nothing. It is how a caller asks what one folder holds of a cross-account search, counted in the same conversations the unscoped listing renders. A folder the scope already excludes — Trash, a muted one, one of a muted account — stays excluded.
+      Folder scope: `mailboxId` narrows the same scope to one folder, and composes with `accountId` as a further AND — a folder of another account leaves the scope empty and matches nothing. It is how a caller asks what one folder holds of a cross-account search, counted in the same conversations the unscoped listing renders. A folder the scope already excludes — Trash, a muted one, one of a muted account — stays excluded. `wholeFolderId` replaces the scope instead: it reads that one folder, whichever it is.
       
       Muted senders: `muted=false` excludes rows whose From address is muted, `muted=true` returns only those, and omitting it filters nothing. Muting is a property of the address rather than a column on the row, so this is the one predicate that reaches outside the ThreadMessage table; it applies to the listing and the `count` alike, which is what lets a caller that hides muted mail state a number that is the size of what it renders.
       
@@ -1670,7 +1695,7 @@ namespace RemitApi {
     @extension("x-amazon-apigateway-integration", APIGatewayIntegration)
     @extension("x-remit-scope", "mail:read")
     @toolName("list_threads")
-    @commandName("inbox")
+    @commandName("messages list")
     @commandColumns("threadId", "messageId", "sentDate", "fromEmail", "subject")
     @get
     op listAllThreads(
@@ -1684,63 +1709,71 @@ namespace RemitApi {
       @query(#{ explode: true })
       limit?: int32,
 
-      @doc("When true, return only starred threads — every starred thread in the config, across all non-muted mailboxes, not just the INBOX scope. Starredness is read from `hasStars`, the boolean of record.")
+      @doc("Only starred mail. It can be in any folder, except Trash, Junk and Gmail's All Mail.")
       @query(#{ explode: true })
       starred?: boolean,
 
-      @doc("Free text to match against subject, From address and body text. Supplying it switches the listing into search mode, which widens the scope past INBOX to every non-muted mailbox — see the operation description. Omitting it leaves the listing unchanged.")
+      @doc("Words to look for in the subject, the sender and the first text of a mail. Every word has to match. It looks in every folder except Trash.")
       @query(#{ explode: true })
       query?: string,
 
-      @doc("Match the From address or display name against this text. One field, where `query` matches subject and From at once, so `from:` can be asked for on its own. Applied as a SQL predicate over the whole scope; it does not widen the scope the way `query` does.")
+      @doc("Only mail whose sender has this text in the name or the address.")
       @query(#{ explode: true })
       from?: string,
 
-      @doc("Match the subject against this text. One field, where `query` matches subject and From at once, so `subject:` can be asked for on its own. Applied as a SQL predicate over the whole scope; it does not widen the scope the way `query` does.")
+      @doc("Only mail with this text in the subject.")
       @query(#{ explode: true })
       subject?: string,
 
-      @doc("Narrow every mode to one account's mailboxes. The listing, the search and the `count` all read the same narrowed scope, so a count is the size of what the caller renders rather than of the cross-account aggregate. An account the caller does not own, or one that is muted, holds no mailboxes here and matches nothing.")
+      @doc("Only mail of this account. An unknown or muted account has none.")
       @query(#{ explode: true })
       accountId?: UUID,
 
-      @doc("Narrow every mode to one folder. Applied to the same scope `accountId` narrows, and after it, so the two compose and a folder of another account matches nothing. A folder outside the scope — Trash, a muted folder, one of a muted account — matches nothing either. The listing, the search and the `count` all read the narrowed scope, which is what lets a caller ask how much of a cross-account search one folder holds and get the conversations that folder would render, not a page's share of them.")
+      @doc("Only what the listing finds in this folder. A folder that the listing doesn't reach has none, such as Trash or a muted one. `wholeFolderId` lists those too.")
       @query(#{ explode: true })
       mailboxId?: UUID,
 
-      @doc("List one label across every account: replaces the INBOX scope with the mail in that label's folder in each non-muted account, plus the mail the label was applied to, by a filter or by Remit (`Spam`, `Phishing`), in any folder a search reaches. Composes with `query`, the field and row filters, `accountId`, `mailboxId` and `count` as a further narrowing of the same scope. A label the caller does not own matches nothing.")
+      @doc("Look in every folder except Trash and muted ones, as with `query`, and not only in the inbox.")
+      @query(#{ explode: true })
+      everywhere?: boolean,
+
+      @doc("List this one folder by itself, whichever it is, also Trash, Junk or a muted one. The filters still apply.")
+      @query(#{ explode: true })
+      wholeFolderId?: UUID,
+
+      @doc("Only mail with this label, in any folder except Trash: the mail in the label's own folders, and the mail that the label was put on. An unknown label has none.")
       @query(#{ explode: true })
       labelId?: UUID,
 
-      @doc("Filter by whether the From address is muted. `false` excludes muted senders, `true` returns only them, and omitting it filters nothing. Muting lives on the Address rather than on the row, so this is evaluated against the sender's flags; it narrows the `count` exactly as it narrows the listing.")
+      @doc("Only mail of senders you muted, or with `false` none of it. Without it, muting changes nothing.")
       @query(#{ explode: true })
       muted?: boolean,
 
-      @doc("Filter to messages with one of these header-derived categories, as a union over the values given. Applied as a SQL predicate over the whole scope, so a page comes back full of matches however rare the category is. `uncategorized` is one of them — the pending state's name, never the absence of one.")
+      @doc("Only mail in one of these categories. `uncategorized` is the mail that has none yet.")
       @query(#{ explode: true })
       category?: MessageCategory[],
 
-      @doc("When true, return only unread messages. A column on the row, so it narrows the query rather than the page.")
+      @doc("Only unread mail, or with `false` only mail that was read.")
       @query(#{ explode: true })
       unread?: boolean,
 
-      @doc("When true, return only messages carrying an attachment. A column on the row, so it narrows the query rather than the page.")
+      @doc("Only mail with an attachment, or with `false` only mail without one.")
       @query(#{ explode: true })
       attachments?: boolean,
 
-      @doc("Only messages dated before this instant, exclusive. An ISO 8601 date-time with a zone offset, matched against the message date. Composes with `after` into a range and with every mode, and narrows the `count` as it narrows the listing.")
+      @doc("Only mail dated before this moment, an ISO 8601 date-time with a zone offset.")
       @query(#{ explode: true })
       before?: offsetDateTime,
 
-      @doc("Only messages dated at or after this instant. An ISO 8601 date-time with a zone offset, matched against the message date. Composes with `before` into a range and with every mode, and narrows the `count` as it narrows the listing.")
+      @doc("Only mail dated at or after this moment, an ISO 8601 date-time with a zone offset.")
       @query(#{ explode: true })
       after?: offsetDateTime,
 
-      @doc("Include how many conversations the listing matches, exactly, over the whole scope. Opt-in because it is a second read over the entire match set rather than a by-product of the page: ask for it on a deliberate act, never on a keystroke.")
+      @doc("Also say how many conversations match, over all pages. It reads every match, so ask for it only when somebody wants the number.")
       @query(#{ explode: true })
       count?: boolean,
 
-      @doc("Return matching rows. Default true; set false for a count-only response.")
+      @doc("With `false` the answer has no mail, only the count.")
       @query(#{ explode: true })
       results?: boolean,
     ): ThreadSearchResponse | ValidationError | UnauthorizedError;
@@ -1751,6 +1784,7 @@ namespace RemitApi {
     @doc("List the messages in one folder, newest first. Pass `order=asc` for the oldest first.")
     @extension("x-amazon-apigateway-integration", APIGatewayIntegration)
     @extension("x-remit-scope", "mail:read")
+    @extension("x-remit-tool", "list_threads")
     @toolName("list_folder_threads")
     @commandName("folders messages")
     @commandColumns("threadId", "messageId", "sentDate", "fromEmail", "subject")
@@ -2041,6 +2075,7 @@ namespace RemitApi {
     @doc("Get the whole text of a message, for reading it outside a browser. A message with only HTML answers with the text made from it. Marks nothing as read. 422 when the text can never be read.")
     @extension("x-amazon-apigateway-integration", APIGatewayIntegration)
     @extension("x-remit-scope", "mail:read")
+    @extension("x-remit-tool", "get_message")
     @commandName("messages text")
     @get
     @route("/text")
@@ -2126,6 +2161,7 @@ namespace RemitApi {
     @doc("Move messages to Trash, or erase them when `permanent` is true.")
     @extension("x-amazon-apigateway-integration", APIGatewayIntegration)
     @extension("x-remit-scope", "mail:actions")
+    @extension("x-remit-tool", "trash_messages erase_messages")
     @commandName("messages delete")
     @toolEffect(ToolEffect.Destroy)
     @post
@@ -2149,6 +2185,7 @@ namespace RemitApi {
     @doc("Move messages to another folder. Answers once the moves are recorded; the mail server confirms them later.")
     @extension("x-amazon-apigateway-integration", APIGatewayIntegration)
     @extension("x-remit-scope", "mail:rules")
+    @extension("x-remit-tool", "move_messages undo_move")
     @commandName("messages move")
     @toolEffect(ToolEffect.Change)
     @post
