@@ -6,45 +6,14 @@ export interface ZipFile {
 	readonly body: Readable;
 }
 
-/** Keeps pieces of a list until the ZIP needs it, by number. */
-export interface PieceStore {
+/** Keeps pieces of the table of contents until the end of the ZIP, by number. */
+export interface ContentsStore {
 	/** `bytes` holds the next piece once this has ended. */
 	write(piece: number, bytes: Buffer): Promise<void>;
 	read(piece: number): Promise<Readable>;
 }
 
-const PIECE_BYTES = 1024 * 1024;
-
-/** A list with a line for each of many mails, which goes to `store` and not in memory. */
-export class LongList {
-	// One buffer for the lines, because a small Buffer that is kept keeps the
-	// whole pool alive that Node cut it from.
-	private readonly held = Buffer.alloc(PIECE_BYTES);
-	private heldBytes = 0;
-	private pieces = 0;
-
-	constructor(private readonly store: PieceStore) {}
-
-	/** Adds a line, which has to fit in one piece. */
-	async add(line: Buffer): Promise<void> {
-		if (this.heldBytes + line.length > PIECE_BYTES) {
-			await this.store.write(
-				this.pieces,
-				this.held.subarray(0, this.heldBytes),
-			);
-			this.pieces += 1;
-			this.heldBytes = 0;
-		}
-		this.heldBytes += line.copy(this.held, this.heldBytes);
-	}
-
-	async *read(): AsyncGenerator<Buffer> {
-		for (let piece = 0; piece < this.pieces; piece += 1) {
-			yield* await this.store.read(piece);
-		}
-		yield this.held.subarray(0, this.heldBytes);
-	}
-}
+const CONTENTS_PIECE_BYTES = 1024 * 1024;
 
 const MAX_16 = 0xffff;
 const MAX_32 = 0xffffffff;
@@ -178,16 +147,21 @@ export const ending = (count: number, start: number, size: number): Buffer => {
 
 /**
  * A ZIP of `files`, made while it is read. One file is open at a time. The table
- * of contents comes last and has a line for every file.
+ * of contents comes last and has a line for every file, so it goes to `contents`
+ * piece by piece and not in memory.
  */
 export async function* zipOf(
 	files: AsyncIterable<ZipFile>,
-	contents: PieceStore,
+	contents: ContentsStore,
 ): AsyncGenerator<Buffer> {
 	let offset = 0;
 	let count = 0;
+	let pieces = 0;
 	let contentsBytes = 0;
-	const lines = new LongList(contents);
+	// One buffer for the lines, because a small Buffer that is kept keeps the
+	// whole pool alive that Node cut it from.
+	const lines = Buffer.alloc(CONTENTS_PIECE_BYTES);
+	let linesBytes = 0;
 
 	for await (const { name: path, body } of files) {
 		try {
@@ -224,7 +198,12 @@ export async function* zipOf(
 			yield trailer;
 
 			const line = contentsLine(name, addedAt, sizes, start);
-			await lines.add(line);
+			if (linesBytes + line.length > lines.length) {
+				await contents.write(pieces, lines.subarray(0, linesBytes));
+				pieces += 1;
+				linesBytes = 0;
+			}
+			linesBytes += line.copy(lines, linesBytes);
 			contentsBytes += line.length;
 			count += 1;
 		} finally {
@@ -232,6 +211,11 @@ export async function* zipOf(
 		}
 	}
 
-	yield* lines.read();
-	yield ending(count, offset, contentsBytes);
+	for (let piece = 0; piece < pieces; piece += 1) {
+		yield* await contents.read(piece);
+	}
+	yield Buffer.concat([
+		lines.subarray(0, linesBytes),
+		ending(count, offset, contentsBytes),
+	]);
 }

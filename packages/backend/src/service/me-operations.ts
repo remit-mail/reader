@@ -42,19 +42,6 @@ export const createExportFor = async (
 	accountConfigId: string,
 	userId: string,
 ): Promise<CreateExportResponse> => {
-	const accounts =
-		await client.account.listMailSourcesByAccountConfig(accountConfigId);
-	if (accounts.length === 0) {
-		const { accountExportRequestId } = await client.accountExportRequest.create(
-			{
-				accountConfigId,
-				userId,
-				state: "Failed",
-				errorMessage: "There is no mail account, so there is nothing to copy.",
-			},
-		);
-		return { statusCode: 202, exportId: accountExportRequestId };
-	}
 	const exportRequest = await client.accountExportRequest.create({
 		accountConfigId,
 		userId,
@@ -106,10 +93,7 @@ export const getExportFor = async (
 		updatedAt: exportRequest.updatedAt,
 		objectKey: exportRequest.objectKey,
 		downloadUrl,
-		missingMailCount: exportRequest.missingMailCount,
 		expiresAt: exportRequest.expiresAt,
-		// A try that failed leaves its message, also when a later one works.
-		errorMessage:
-			exportRequest.state === "Failed" ? exportRequest.errorMessage : undefined,
+		errorMessage: exportRequest.errorMessage,
 	};
 };
