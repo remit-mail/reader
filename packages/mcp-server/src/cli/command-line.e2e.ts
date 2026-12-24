@@ -622,39 +622,41 @@ kill -9 "$(ps -o ppid= -p $PPID | tr -d ' ')"
 	assert.equal(readFileSync(left, "utf8"), "Not sent yet.");
 });
 
-// Scripts on the machine of a server have these from before this program.
-it("takes the short forms, with names and files instead of ids", async () => {
-	const env = {
-		REMIT_TOKEN: scriptToken,
-		REMIT_SERVER: origin,
-		REMIT_ACCOUNT_PASSWORD: PASSWORD,
-	};
+it("takes the address of an account, and loads the settings that it saved", async () => {
+	const env = { REMIT_TOKEN: scriptToken, REMIT_SERVER: origin };
 	const run = (command: string, input = "") =>
 		remit(command.split(" "), { env, input });
 	const second = "second@remit.test";
-	const servers = `--email ${second} --imap-host 127.0.0.1 --imap-port 1`;
-	const tested = await run(`accounts test ${servers}`);
-	assert.equal(tested.code, 1);
-	assert.match(tested.stdout, /^IMAP: failed/);
-	const added = await run(`accounts add ${servers}`);
+	const servers = "--imap-host 127.0.0.1 --imap-port 1 --imap-tls=false";
+	const added = await run(
+		`accounts create --email ${second} ${servers} --imap-start-tls=false --password-file -`,
+		PASSWORD,
+	);
 	assert.equal(added.code, 0, added.stderr);
-	const id = /^Added second@remit\.test \((\w+)\)/.exec(added.stdout)?.[1];
-	assert.ok(id, added.stdout);
 	const listed = await run("accounts");
-	assert.match(listed.stdout, new RegExp(`${id} +${second}`));
+	assert.match(listed.stdout, new RegExp(` ${second} `));
 	assert.match((await run("status")).stdout, new RegExp(`  ${second}  \\w+`));
 
-	assert.equal((await run(`filters ${second}`)).code, 0);
-	assert.equal((await run(`folder-role ${second} Trash none`)).code, 0);
-	const unknown = await run("sync nobody@remit.test");
+	assert.equal((await run(`filters list ${second}`)).code, 0);
+	const unknown = await run("sync start nobody@remit.test");
 	assert.equal(unknown.code, 2);
 	assert.match(unknown.stderr, /No account is called "nobody@remit\.test"/);
+	const before = await run(`sync ${second}`);
+	assert.equal(before.code, 2);
+	assert.match(before.stderr, /remit sync start <account>/);
 
+	const saved = join(home, "remit.json");
 	const exported = await run("config export");
 	assert.ok(JSON.parse(exported.stdout).schemaVersion, exported.stderr);
-	const checked = await run("config import --merge", exported.stdout);
-	assert.equal(checked.code, 0, checked.stderr);
-	assert.match(checked.stdout, /Nothing changed yet/);
-	assert.equal((await run("config import", "not settings")).code, 2);
-	assert.equal((await run("config import", "{}")).code, 1);
+	writeFileSync(saved, exported.stdout);
+	const removal = `accounts delete ${second} --yes --confirmation ${second}`;
+	assert.equal((await run(removal)).code, 0);
+	const loading = "--mode apply --on-existing merge";
+	const loaded = await run(`config import --document ${saved} ${loading}`);
+	assert.equal(loaded.code, 0, loaded.stderr);
+	assert.match((await run("accounts")).stdout, new RegExp(` ${second} `));
+	const checked = `config import --document - --on-existing merge`;
+	assert.equal((await run(checked, exported.stdout)).code, 0);
+	assert.equal((await run(checked, "")).code, 2);
+	assert.notEqual((await run(checked, "{}")).code, 0);
 });

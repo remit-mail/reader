@@ -124,14 +124,13 @@ one.
 
 It signs in through the connector, so that has to be on (`remit mcp enable`).
 Sign in once with `remit login <address>`. A script uses `REMIT_TOKEN`, which
-`remit login <address> --print` gives, together with `REMIT_SERVER`.
-`REMIT_EMAIL` and `REMIT_PASSWORD` no longer sign in, and `--target`, `--api-url`
-and `REMIT_API_URL` are gone: `remit login` takes the address of any server.
-The commands that manage the server need no sign-in.
+`remit login <address> --print` gives, together with `REMIT_SERVER`. The commands
+that manage the server need no sign-in.
 
 For a scheduled copy of the settings use `remit config save <file>`. It needs no
 sign-in and keeps the previous file when it fails. `remit config export > <file>`
-empties that file before it starts.
+empties that file before it starts. `remit config import --document <file>
+--mode apply` loads a file from either.
 
 With `TLS_MODE=internal` it trusts the certificate of this deployment by itself.
 Another computer has to trust the root from `remit cert`.

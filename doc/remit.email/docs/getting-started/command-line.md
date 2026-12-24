@@ -42,19 +42,6 @@ Two things can stop you on a server of your own:
 - **It says that the connector is off.** Run `remit mcp enable` on the server, once. A new server has it on.
 - **It doesn't trust the certificate.** Your server then signs its own certificate, and your computer has to trust that once. `remit login --help` shows the steps. The machine of the server itself needs no such step.
 
-## If you used `remit` on your server before
-
-This is for people who already use commands for mail and settings on the machine of their server, such as `remit accounts` and `remit config export`. These commands now sign in with a link and a code, like everywhere else. `REMIT_EMAIL` and `REMIT_PASSWORD` don't work any more.
-
-After the update, do this once on the server:
-
-1. Run `remit mcp enable` if the connector is off. An update never turns it on for you.
-2. Run `remit login` with the address of your app.
-
-A script needs a token instead, see [In a script](#in-a-script). Until then its commands end with an error that gives these steps.
-
-Everything that manages the server works as before, without signing in: `remit status`, `remit update`, `remit doctor`, `remit config save` and the others.
-
 ## Read and search
 
 ```bash
@@ -91,12 +78,36 @@ remit undo                         # put back what you moved last
 
 ```bash
 remit accounts                     # your mail accounts
-remit sync anna@example.com        # fetch the new mail of an account now
-remit config export > remit.json   # save your settings, without passwords
+remit sync start anna@example.com  # fetch the new mail of an account now
 remit export                       # save a copy of all your mail
 ```
 
 `remit help` lists every command, and `remit help inbox` explains one.
+
+## Save and load your settings
+
+On the machine of your own server, this saves your accounts, filters, labels and other settings in a file, without passwords:
+
+```bash
+remit config save remit.json
+```
+
+It needs no sign-in, and when something goes wrong it keeps the previous file. So it is also the one to run every night. Do several people use your server? Then add `--user` and the address that person signs in with, and save a file for each.
+
+On another computer, write to a new file first. A failed night then leaves the previous file alone:
+
+```bash
+remit config export > new.json && mv new.json remit.json
+```
+
+A file from either command can be loaded again. The first line only checks it, and the second one loads it into a server that has no accounts yet:
+
+```bash
+remit config import --document remit.json
+remit config import --document remit.json --mode apply
+```
+
+If there are settings already, add `--on-existing merge`. Then the file wins where both have something, and nothing is removed. Your accounts ask for their password again afterwards.
 
 ## In a script
 
@@ -124,22 +135,6 @@ remit send <outboxMessageId>
 ```
 
 It is safe to run `remit send` again: a mail that was sent doesn't go twice.
-
-### Save your settings every night
-
-On the machine of your server, use `config save`. It needs no sign-in, and it keeps the previous file when something goes wrong:
-
-```bash
-remit config save remit.json
-```
-
-Do several people use your server? Then add `--user` and the address that person signs in with, and save a file for each.
-
-On another computer, write to a new file first. `remit config export > remit.json` alone empties the previous file before it starts, so a failed night would leave you with nothing:
-
-```bash
-remit config export > new.json && mv new.json remit.json
-```
 
 ## Sign out
 

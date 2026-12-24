@@ -204,8 +204,8 @@ Usage: $PROG <command> [args]
   help                 This message.
 
 Everything else is the remit command line, the same as on any other computer:
-login, logout, inbox, search, read, write, accounts, sync, config export|import
-and more. Sign in first with '$PROG login <address>'. The program is downloaded
+login, logout, inbox, search, read, write, accounts, config export|import and
+more. Sign in first with '$PROG login <address>'. The program is downloaded
 the first time you use it, and '$PROG upgrade' replaces it with the newest one.
 '$PROG help inbox' explains one command. How to use it:
 https://remit-mail.github.io/reader/getting-started/command-line/
