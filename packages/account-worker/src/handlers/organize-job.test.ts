@@ -62,6 +62,7 @@ const jobClient = (
 			get: async () => ({
 				organizeJobId: "job-1",
 				accountConfigId: "cfg-1",
+				state: "Pending",
 				filterId: "None",
 				matchOperator: "And",
 				literalClauses,
@@ -227,6 +228,7 @@ const world = async (filters: FilterItem[]): Promise<World> => {
 			get: async () => ({
 				organizeJobId: "job-1",
 				accountConfigId: CONFIG,
+				state: "Pending",
 				filterId: "flt-1",
 				matchOperator: "And",
 				literalClauses: [],

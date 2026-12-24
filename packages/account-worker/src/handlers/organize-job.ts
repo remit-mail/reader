@@ -96,7 +96,8 @@ const runSnapshot = async (
  * Filter row is ever created. Both back-apply actions run here: the
  * additive label upsert and the exclusive folder move, the latter through the
  * same local-first placement mover body sync uses (`buildOrganizeMoveService`),
- * so a redelivered job re-applies both idempotently.
+ * so a redelivered job re-applies both idempotently. It first finishes the moves
+ * that the run before it had started, because it no longer finds that mail.
  *
  * Two failures, two treatments (reader #463). A predicate this deployment's
  * matcher refuses is a rejected client input: the job row records the reason and
@@ -124,6 +125,13 @@ export const processOrganizeJob = async (
 	try {
 		const matchDeps = deps.matchDeps ?? buildOrganizeMatchDeps(client);
 		const moveService = deps.moveService ?? buildOrganizeMoveService(client);
+		if (job.state !== "Pending") {
+			const accounts =
+				await client.account.listMailSourcesByAccountConfig(accountConfigId);
+			await moveService.finishStartedMoves(
+				accounts.map(({ accountId }) => accountId),
+			);
+		}
 		const outcome = isFilterJob(job)
 			? await backApplyFilter(
 					{ client, matchDeps, moveService },

@@ -25,7 +25,10 @@ export interface NeverSpamBackApplyDeps {
 		"findJunkMailbox" | "findInboxMailbox"
 	>;
 	messageService: Pick<IMessageRepository, "listSenderJunk">;
-	placementMoveService: Pick<PlacementMoveService, "moveMessage">;
+	placementMoveService: Pick<
+		PlacementMoveService,
+		"finishStartedMoves" | "moveMessage"
+	>;
 	fanoutQueue: Pick<QueueProducer<AccountFanoutEvent>, "send">;
 }
 
@@ -60,8 +63,9 @@ const NEVER_SPAM_DECISION: PlacementDecision = {
  * move or a spam report has placed, and `moveMessage` binds to the settled row
  * still in Junk, so a user move that lands after the selection wins and the
  * message is counted as skipped. A redelivery re-selects what is still in
- * Junk, so the verdict is stored with the move. A message that fails doesn't
- * stop the others; the delivery fails for it once they are done.
+ * Junk, so the verdict is stored with the move, and a move that had already
+ * started is finished first. A message that fails doesn't stop the others; the
+ * delivery fails for it once they are done.
  */
 export const backApplyNeverSpam = async (
 	deps: NeverSpamBackApplyDeps,
@@ -73,6 +77,12 @@ export const backApplyNeverSpam = async (
 		moved: 0,
 		skipped: 0,
 	};
+	const accounts = await deps.accountService.listMailSourcesByAccountConfig(
+		event.accountConfigId,
+	);
+	await deps.placementMoveService.finishStartedMoves(
+		accounts.map(({ accountId }) => accountId),
+	);
 	if (!(await neverSpamStands(deps, event))) {
 		return { ...result, outcome: "FlagCleared" };
 	}
@@ -86,9 +96,6 @@ export const backApplyNeverSpam = async (
 		),
 		movedByRemit: true,
 	};
-	const accounts = await deps.accountService.listMailSourcesByAccountConfig(
-		event.accountConfigId,
-	);
 	const mails: Array<{
 		messageId: string;
 		accountId: string;

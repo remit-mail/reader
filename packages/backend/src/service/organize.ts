@@ -482,7 +482,6 @@ export const buildOrganizeMoveService = (
 ): PlacementMoveService =>
 	new PlacementMoveService({
 		messageService: client.message,
-		threadMessageService: client.threadMessage,
 		markerService: client.placementMove,
 		addressService: client.address,
 		mailboxSpecialUseService: client.mailboxSpecialUse,

@@ -71,15 +71,18 @@ const grantNeverSpam = () =>
 		neverSpam: { value: true, setAt: NOW - 1, setBy: "user-1" },
 	});
 
-const mover = (): PlacementMoveService =>
+const mover = (
+	queue: ConstructorParameters<
+		typeof PlacementMoveService
+	>[0]["queue"] = recordingQueue(),
+): PlacementMoveService =>
 	new PlacementMoveService({
 		messageService: store.message,
-		threadMessageService: store.threadMessage,
 		markerService: store.placementMove,
 		addressService: store.address,
 		mailboxSpecialUseService: store.mailboxSpecialUse,
 		mailboxService: store.mailbox,
-		queue: recordingQueue(),
+		queue,
 	});
 
 const deps = (
@@ -153,7 +156,7 @@ describe("the never-spam back-apply (#1553)", () => {
 			await inJunk(FRIEND),
 		];
 		await grantNeverSpam();
-		beforeNext(store.threadMessage, "getByMessageId", async () => {
+		beforeNext(store.address, "reconcileJunkOnlyForMessage", async () => {
 			throw new Error("broke after the move");
 		});
 
@@ -168,6 +171,28 @@ describe("the never-spam back-apply (#1553)", () => {
 			assert.equal(row.movedByRemit, true);
 			assert.equal(row.placementDecidedAt, NOW);
 		}
+	});
+
+	it("finishes a move that had already started when it runs again", async () => {
+		const messageId = await inJunk(FRIEND);
+		await grantNeverSpam();
+		await new Promise<void>((stopped) => {
+			const stopping = recordingQueue();
+			stopping.answer(() => {
+				stopped();
+				return new Promise(() => {});
+			});
+			void backApplyNeverSpam(deps(mover(stopping)), event(), NOW);
+		});
+		assert.equal(await mailboxOf(messageId), inbox.mailboxId);
+
+		const queue = recordingQueue();
+		await backApplyNeverSpam(deps(mover(queue)), event(), NOW);
+
+		assert.deepEqual(
+			queue.sent.map(({ body }) => [body.type, body.messageId]),
+			[["PLACEMENT_MOVE_PUSH", messageId]],
+		);
 	});
 
 	it("re-enqueues itself while a delivery fills its batch and stops once one does not", async () => {

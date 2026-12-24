@@ -530,11 +530,11 @@ const TURN_WORK = 500_000;
 const PAUSE_MS = 50;
 
 /** What one commit holds, in about the size of its statements. */
-const PART_SIZE = 3_000_000;
+export const PART_SIZE = 3_000_000;
 const WRITE_SIZE = 30_000;
 const OCCURRENCE_SIZE = 1_500;
 
-const sizeOf = (write: CalendarWrite): number =>
+export const sizeOf = (write: CalendarWrite): number =>
 	write.kind === "PutObject"
 		? WRITE_SIZE +
 			write.object.icalData.length +

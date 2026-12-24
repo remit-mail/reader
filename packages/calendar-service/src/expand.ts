@@ -161,10 +161,22 @@ export interface SeriesDate {
 	removed: boolean;
 }
 
-/** One date with what the first rule goes on with. */
+/** How far one RRULE of a series has come. */
+export interface RuleProgress {
+	/**
+	 * How many dates it gave so far. COUNT counts a date that was taken out too,
+	 * and doesn't count one that an RDATE adds.
+	 */
+	datesBefore: number;
+	/** The last of those. */
+	dateBefore: SeriesDate | null;
+	/** The first date it gives from here on, `null` when it has ended. */
+	dateFrom: SeriesDate | null;
+}
+
+/** One date with how far every rule has come there. */
 interface ListedDate extends SeriesDate {
-	/** The first date the first rule gives from here on, `null` when it has ended. */
-	ruleDateFrom: ICAL.Time | null;
+	rules: RuleProgress[];
 }
 
 /**
@@ -215,20 +227,36 @@ export function* datesOf(
 		.sort((left, right) => left.instantMs - right.instantMs)
 		.values();
 
-	const heads =
+	const firsts =
 		sources.length === 0
 			? [dateAt(start.clone(), 0)]
 			: sources.map((_source, rule) => nextOf(rule));
+	let rules = firsts.map(
+		(dateFrom): RuleProgress => ({
+			datesBefore: 0,
+			dateBefore: null,
+			dateFrom,
+		}),
+	);
 	let extra = added.next().value;
+	// A rule gives the same moment twice when the clock skips an hour.
+	const given = new Set<number>();
 	while (true) {
-		const [first] = [...heads, extra]
-			.filter((head) => head != null)
+		const [first] = [...rules.map(({ dateFrom }) => dateFrom), extra]
+			.filter((date) => date != null)
 			.sort((left, right) => left.instantMs - right.instantMs);
 		if (!first) return;
-		yield { ...first, ruleDateFrom: heads[0]?.time ?? null };
-		for (const [rule, head] of heads.entries()) {
-			if (head?.instantMs === first.instantMs) heads[rule] = nextOf(rule);
-		}
+		if (!given.has(first.instantMs)) yield { ...first, rules };
+		given.add(first.instantMs);
+		rules = rules.map((progress, rule) =>
+			progress.dateFrom?.instantMs === first.instantMs
+				? {
+						datesBefore: progress.datesBefore + 1,
+						dateBefore: progress.dateFrom,
+						dateFrom: nextOf(rule),
+					}
+				: progress,
+		);
 		while (extra?.instantMs === first.instantMs) extra = added.next().value;
 	}
 }

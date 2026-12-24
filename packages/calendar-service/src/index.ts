@@ -102,6 +102,13 @@ export {
 	projectCalendar,
 } from "./project.js";
 export {
+	CANCELLED_DATE_PARAMETER,
+	type EventPart,
+	keepEventDates,
+	type MergedEvent,
+	mergeEventParts,
+} from "./provider-event.js";
+export {
 	DEFAULT_CALENDAR_URL_SEGMENT,
 	deleteCalendarObjectWrite,
 	type PutCalendarObjectInput,
@@ -161,10 +168,12 @@ export {
 	type CalendarSubscriptionTarget,
 	downloadCalendarFeed,
 	fetchCalendarFeed,
+	PART_SIZE as CALENDAR_COMMIT_SIZE,
 	readCalendarFeed,
 	readSubscriptionUrl,
 	recordCalendarFeedFailure,
 	refreshCalendarSubscription,
+	sizeOf as calendarWriteSize,
 	splitCalendarFeed,
 	storeCalendarFeed,
 	writeCalendarFeed,

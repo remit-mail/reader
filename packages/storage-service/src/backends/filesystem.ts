@@ -583,6 +583,10 @@ export const createFilesystemStorageService = (
 			await pipeline(body, createWriteStream(fullPath));
 			return key;
 		},
+		retrieveExportArchiveStream: (accountConfigId, archiveId) =>
+			streamFile(
+				join(basePath, buildExportArchiveKey(accountConfigId, archiveId)),
+			),
 		deleteExportArchive: (accountConfigId, archiveId) =>
 			rm(join(basePath, buildExportArchiveKey(accountConfigId, archiveId)), {
 				force: true,

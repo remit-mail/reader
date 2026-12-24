@@ -56,8 +56,8 @@ model RequestValidationDetail {
   `no_master_event`, `multiple_master_events`, `missing_uid`, `mismatched_uid`,
   `missing_dt_start`, `backwards_end`, `invalid_date_time`,
   `invalid_recurrence_rule`, `missing_recurrence_id`, `not_recurring`,
-  `unknown_occurrence` and `unmovable_recurrence_rule`. Subscribing to a
-  calendar answers `invalid_subscription_url`, `subscription_unreachable`, or
+  `unknown_occurrence`, `unmovable_recurrence_rule` and `unsplittable_series`.
+  Subscribing to a calendar answers `invalid_subscription_url`, `subscription_unreachable`, or
   `subscription_too_large` with the largest feed the host takes, in megabytes,
   in `details.maxMegabytes`. The outbox answers `mail_sync_off` to a
   send from an account whose `syncedServices` leave out `Mail`, with the

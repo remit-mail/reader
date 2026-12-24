@@ -1,4 +1,4 @@
-import { eq } from "drizzle-orm";
+import { eq, inArray } from "drizzle-orm";
 import {
 	getTableConfig,
 	type SQLiteColumn,
@@ -139,31 +139,31 @@ export const runDrizzleAccountConfigErase = async (
 			.where(inList(mailboxTable.accountId, accountIds)),
 		(row) => row.mailboxId,
 	);
-	const messageIds = await idsOf(
-		mail.db
-			.select({ messageId: messageTable.messageId })
-			.from(messageTable)
-			.where(inList(messageTable.mailboxId, mailboxIds)),
-		(row) => row.messageId,
-	);
-
 	await new SearchIndex(mail.db, search).removeAccount(accountConfigId);
-	await mail.batch(
-		keyedDeletes(mail, MAIL_TABLES, {
+	// What hangs off a message goes first, while the message still leads to it.
+	const messageIds = mail.db
+		.select({ messageId: messageTable.messageId })
+		.from(messageTable)
+		.where(inList(messageTable.mailboxId, mailboxIds));
+	await mail.batch([
+		...MAIL_TABLES.filter(({ ownerKey }) => ownerKey === "message_id").map(
+			({ table, ownerColumn }) =>
+				mail.db.delete(table).where(inArray(ownerColumn, messageIds)),
+		),
+		...keyedDeletes(mail, MAIL_TABLES, {
 			account_config_id: [accountConfigId],
 			account_id: accountIds,
 			mailbox_id: mailboxIds,
-			message_id: messageIds,
+			message_id: [],
 			calendar_id: [],
 		}),
-	);
+	]);
 	await eraseAccountConfigAppRows(app, accountConfigId, accountIds);
 
 	log.info(
 		{
 			accountConfigId,
 			accountCount: accountIds.length,
-			messageCount: messageIds.length,
 		},
 		"Drizzle account config erase complete",
 	);

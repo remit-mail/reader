@@ -15,7 +15,7 @@ import {
 	type SightedMailWrite,
 	SPAM_SCORE_BAND_WIDTH,
 } from "@remit/data-ports";
-import { decodeToken } from "@remit/data-ports/continuation-token";
+import { decodeToken, encodeToken } from "@remit/data-ports/continuation-token";
 import {
 	and,
 	asc,
@@ -1118,6 +1118,47 @@ export class DrizzleMessageRepository implements IMessageRepository {
 			.where(eq(messageTable.mailboxId, mailboxId))
 			.orderBy(asc(messageTable.uid), asc(messageTable.messageId));
 		return rows.map(toMessageItem);
+	}
+
+	async listByAccounts(
+		accountIds: readonly string[],
+		options?: Parameters<IMessageRepository["listByAccounts"]>[1],
+	): ReturnType<IMessageRepository["listByAccounts"]> {
+		const after = options?.continuationToken
+			? (decodeToken(options.continuationToken).row as number)
+			: 0;
+		const row = sql<number>`${messageTable}.rowid`;
+		// The CROSS JOIN keeps SQLite walking the messages in this order. It would
+		// start at the folders otherwise, and read and sort all mail for each page.
+		const rows = await this.db
+			.select({
+				row,
+				messageId: messageTable.messageId,
+				threadMessageId: sql<
+					string | null
+				>`(select ${threadMessageTable.threadMessageId} from ${threadMessageTable} where ${threadMessageTable.messageId} = ${messageTable.messageId} limit 1)`,
+				accountId: mailboxTable.accountId,
+				mailboxPath: mailboxTable.fullPath,
+			})
+			.from(messageTable)
+			.crossJoin(mailboxTable)
+			.where(
+				and(
+					gt(row, after),
+					eq(mailboxTable.mailboxId, messageTable.mailboxId),
+					inList(mailboxTable.accountId, accountIds),
+				),
+			)
+			.orderBy(row)
+			.limit(options?.limit ?? 100);
+		const last = rows.at(-1);
+		return {
+			items: rows.map(({ row: _, threadMessageId, ...mail }) => ({
+				...mail,
+				threadMessageId: threadMessageId ?? undefined,
+			})),
+			continuationToken: last && encodeToken({ row: last.row }),
+		};
 	}
 
 	async listAllInOrLeaving(mailboxId: string): Promise<MessageItem[]> {

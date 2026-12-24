@@ -89,7 +89,6 @@ const pipeline = () =>
 			labelMailboxService: store.labelMailbox,
 			placementMoveService: new PlacementMoveService({
 				messageService: store.message,
-				threadMessageService: store.threadMessage,
 				markerService: store.placementMove,
 				addressService: store.address,
 				mailboxSpecialUseService: store.mailboxSpecialUse,

@@ -36,6 +36,8 @@ export type CalendarValidationCode =
 	/** A RECURRENCE-ID naming no occurrence this series produces. */
 	| "UnknownOccurrence"
 	| "UnmovableRecurrenceRule"
+	/** A series that can't be cut at a date without losing or adding another. */
+	| "UnsplittableSeries"
 	| "UneditableCancellation"
 	/** A subscription address that is not an http, https or webcal URL. */
 	| "InvalidSubscriptionUrl"

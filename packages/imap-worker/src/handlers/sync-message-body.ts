@@ -148,7 +148,6 @@ export const syncMessageBody = async (
 	// dedicated one.
 	const placementMoveService = new PlacementMoveService({
 		messageService,
-		threadMessageService,
 		markerService,
 		addressService,
 		mailboxSpecialUseService,

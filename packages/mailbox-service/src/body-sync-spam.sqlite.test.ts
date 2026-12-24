@@ -93,7 +93,6 @@ const bodySync = (
 	const { store } = world;
 	const placementMoveService = new PlacementMoveService({
 		messageService: store.message,
-		threadMessageService: store.threadMessage,
 		markerService: store.placementMove,
 		addressService: store.address,
 		mailboxSpecialUseService: store.mailboxSpecialUse,

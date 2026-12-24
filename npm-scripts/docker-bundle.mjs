@@ -176,11 +176,6 @@ export const TARGETS = [
 		entry: "packages/backend/scripts/people-admin.ts",
 		outfile: "dist-docker/backend/people-admin.mjs",
 	},
-	{
-		name: "backend-remit-cli",
-		entry: "packages/remit-cli/src/main.ts",
-		outfile: "dist-docker/backend/remit-cli.mjs",
-	},
 ];
 
 async function main() {
