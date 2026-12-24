@@ -54,7 +54,6 @@ export const handleFlagPush = async (
 		account: accountService,
 		mailbox: mailboxService,
 		message: messageService,
-		threadMessage: threadMessageService,
 		flagPush: markerService,
 		flagQueue,
 		secrets,
@@ -252,7 +251,11 @@ export const handleFlagPush = async (
 							flagName,
 							uid: message.uid,
 							mailboxPath: mailbox.fullPath,
-							getConnection: scope.getConnection,
+							// The one of this attempt may be what broke.
+							getConnection: async () => {
+								await scope.release();
+								return scope.getConnection();
+							},
 						},
 					);
 

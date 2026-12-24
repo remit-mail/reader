@@ -379,6 +379,32 @@ describe("a flag push", () => {
 		}
 	});
 
+	it("shows the mail as it was when the connection broke in every attempt", async () => {
+		const a = await arrange();
+		const event = await markAsRead(a);
+		const pool = a.w.connectVia(() => {
+			const connection = a.w.imap.connection();
+			connection.changeFlag = async () => {
+				Object.assign(connection, { isConnected: false });
+				throw new Error("Connection reset");
+			};
+			const { openBox } = connection;
+			connection.openBox = async (...box) => {
+				if (!connection.isConnected) throw new Error("Not connected");
+				return openBox(...box);
+			};
+			return {
+				getConnection: async () => connection,
+				disconnect: async () => {},
+			};
+		});
+
+		await handleFlagPush(event, a.w.ctx({ pool }), 3);
+
+		const { isRead, owed } = await shown(a);
+		assert.deepEqual({ isRead, owed }, { isRead: false, owed: 0 });
+	});
+
 	it("still owes the change when the server cannot be reached at the last attempt", async () => {
 		const a = await arrange();
 		const event = await markAsRead(a);
