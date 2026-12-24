@@ -7,6 +7,7 @@ use crate::oauth::causes;
 use reqwest::{Client, Response, StatusCode, Url};
 use std::fs::{File, OpenOptions};
 use std::io::{ErrorKind, Write};
+use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -108,22 +109,39 @@ impl<'a> Files<'a> {
 
     /// Saves an attachment in a folder, and says where it is.
     pub async fn save(&self, part: &BodyPartResponse, folder: &Path) -> Result<PathBuf, Failure> {
-        let name = name(part);
-        let mut response = self.get(&name, &part.content_url).await?;
-        let (path, mut file) = create(folder, &name)?;
-        let written: Result<(), String> = async {
+        let mode = 0o666;
+        self.fetch(&name(part), &part.content_url, folder, mode, |_| Ok(()))
+            .await
+    }
+
+    /// Gets a file. It has the name of a part until all of it is there and `check` accepts it,
+    /// because half a file looks like a whole one.
+    pub async fn fetch(
+        &self,
+        name: &str,
+        address: &str,
+        folder: &Path,
+        mode: u32,
+        check: impl Fn(&mut File) -> Result<(), String>,
+    ) -> Result<PathBuf, Failure> {
+        let mut response = self.get(name, address).await?;
+        let (part, mut file) = create(folder, &format!("{name}.part"), mode)?;
+        let saved: Result<PathBuf, String> = async {
             while let Some(piece) = response.chunk().await.map_err(|error| causes(&error))? {
-                file.write_all(&piece).map_err(|error| at(&path, &error))?;
+                file.write_all(&piece).map_err(|error| at(&part, &error))?;
             }
-            Ok(())
+            file.sync_all().map_err(|error| at(&part, &error))?;
+            check(&mut file)?;
+            let (path, _) = create(folder, name, mode)?;
+            std::fs::rename(&part, &path).map_err(|error| at(&path, &error))?;
+            Ok(path)
         }
         .await;
-        if let Err(reason) = written {
-            // Half a file looks like a whole one.
-            std::fs::remove_file(&path).map_err(|error| at(&path, &error))?;
-            return Err(format!("{reason}\n{} wasn't saved.", visible(&name)).into());
+        if let Err(reason) = saved {
+            std::fs::remove_file(&part).map_err(|error| at(&part, &error))?;
+            return Err(format!("{reason}\n{} wasn't saved.", visible(name)).into());
         }
-        Ok(path)
+        Ok(saved?)
     }
 
     async fn get(&self, name: &str, address: &str) -> Result<Response, Failure> {
@@ -167,12 +185,13 @@ impl<'a> Files<'a> {
 }
 
 /// Makes a file with this name. One that is there already stays, whatever made it.
-fn create(folder: &Path, name: &str) -> Result<(PathBuf, File), String> {
+fn create(folder: &Path, name: &str, mode: u32) -> Result<(PathBuf, File), String> {
     let mut copy = 0;
     loop {
         let path = folder.join(file_name(name, copy));
         let mut options = OpenOptions::new();
-        match options.write(true).create_new(true).open(&path) {
+        let options = options.read(true).write(true).create_new(true).mode(mode);
+        match options.open(&path) {
             Ok(file) => return Ok((path, file)),
             Err(error) if error.kind() == ErrorKind::AlreadyExists => copy += 1,
             Err(error) => return Err(at(&path, &error)),

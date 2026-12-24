@@ -2061,7 +2061,13 @@ namespace RemitApi {
     @toolName("get_message")
     @commandName("messages get")
     @get
-    op describeMessage(@path messageId: UUID):
+    op describeMessage(
+      @path messageId: UUID,
+
+      @doc("With `false` the answer has no `body`, and a mail that isn't here in full yet isn't fetched from the mail server. `bodyParts` can be empty then. For who only needs to know what a mail is and where.")
+      @query(#{ explode: true })
+      body?: boolean,
+    ):
       | DescribeMessageResponse
       | MessageNotFoundError
       | MessagePlacementConflict
