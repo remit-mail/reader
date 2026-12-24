@@ -8,7 +8,11 @@ use std::io::{ErrorKind, Write};
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::path::PathBuf;
 
-const ID_LENGTH: usize = 25;
+pub const ID_LENGTH: usize = 25;
+
+pub fn is_id(text: &str) -> bool {
+    text.len() == ID_LENGTH && text.bytes().all(|byte| byte.is_ascii_alphanumeric())
+}
 
 #[derive(Clone, PartialEq, Eq, Hash)]
 pub struct Mail {
@@ -114,7 +118,6 @@ fn find(text: &str, list: &[Mail]) -> Result<Mail, String> {
     let message = ids.next().unwrap_or_default().to_owned();
     // An id by itself is the one that the command asks for.
     let thread = ids.next().unwrap_or(&message).to_owned();
-    let is_id = |id: &str| id.len() == ID_LENGTH && id.bytes().all(|b| b.is_ascii_alphanumeric());
     if !is_id(&thread) || !is_id(&message) {
         return Err(format!(
             "\"{}\" doesn't point at a mail. Give its number in the last list, its link or its id.",

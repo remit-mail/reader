@@ -946,10 +946,12 @@ namespace RemitApi {
       
       Refused with 400 when `from` and `to` are not ISO 8601 date-times, when
       `to` is not after `from`, or when the window is wider than a year.
+
+      Events of a subscribed calendar can be old. `calendars refresh` reads them again.
       """)
     @extension("x-amazon-apigateway-integration", APIGatewayIntegration)
     @extension("x-remit-scope", "calendar")
-    @toolDescription("List the events in a time window of at most a year, with every occurrence of a repeating event. Each occurrence has the calendarObjectId, calendarId, recurrenceId and etag that the other event tools take.")
+    @toolDescription("List the events in a time window of at most a year, with every occurrence of a repeating event. Each occurrence has the calendarObjectId, calendarId, recurrenceId and etag that the other event tools take. Events of a subscribed calendar can be old. `refresh_calendars` reads them again.")
     @commandName("events list")
     @commandColumns("calendarObjectId", "start", "end", "summary")
     @get
@@ -1157,10 +1159,10 @@ namespace RemitApi {
 
   @route("/calendar-free-busy")
   namespace CalendarFreeBusyOperations {
-    @doc("List when the caller is busy in a window, merged across every calendar they hold. Backs the clash check beside a mail invitation and the free-stretch maths in the day strip, neither of which should have to fetch every event and merge them itself. Refused with 400 on the same window rules as the event listing.")
+    @doc("List when the caller is busy in a window, merged across every calendar they hold. Backs the clash check beside a mail invitation and the free-stretch maths in the day strip, neither of which should have to fetch every event and merge them itself. Refused with 400 on the same window rules as the event listing. Events of a subscribed calendar can be old. `calendars refresh` reads them again.")
     @extension("x-amazon-apigateway-integration", APIGatewayIntegration)
     @extension("x-remit-scope", "calendar")
-    @toolDescription("List when you are busy in a time window of at most a year, over all your calendars together.")
+    @toolDescription("List when you are busy in a time window of at most a year, over all your calendars together. Events of a subscribed calendar can be old. `refresh_calendars` reads them again.")
     @commandName("events busy")
     @commandColumns("start", "end")
     @get
@@ -1463,6 +1465,12 @@ namespace RemitApi {
   // Microsoft OAuth Operations
   // ============================================
 
+  model SignInStartAgainPage {
+    @statusCode statusCode: 400;
+    @header contentType: "text/html; charset=utf-8";
+    @body page: string;
+  }
+
   model MicrosoftOAuthStartRequest {
     @doc("Optional email hint for the Microsoft login page")
     email?: string;
@@ -1479,7 +1487,7 @@ namespace RemitApi {
 
   @route("/accounts/oauth/microsoft")
   namespace MicrosoftOAuthOperations {
-    @doc("Start Microsoft OAuth2 authorization flow.")
+    @doc("Start Microsoft OAuth2 authorization flow. Its answer sets a cookie that the callback needs, so the app and the API have to be on one address.")
     @extension("x-amazon-apigateway-integration", APIGatewayIntegration)
     @extension("x-remit-scope", "account")
     @notTool("Signing in at Microsoft proves who you are, so it stays on the screen.")
@@ -1490,7 +1498,7 @@ namespace RemitApi {
       | ValidationError
       | UnauthorizedError;
 
-    @doc("Microsoft OAuth2 callback endpoint — receives the authorization code from Microsoft and exchanges it for tokens. This endpoint is intentionally unauthenticated: the browser is redirected here by Microsoft after the user grants consent, before any Cognito session is available. CSRF is prevented by an HMAC-signed state parameter.")
+    @doc("Microsoft OAuth2 callback endpoint — receives the authorization code from Microsoft and exchanges it for tokens. This endpoint is intentionally unauthenticated: the browser is redirected here by Microsoft after the user grants consent, before any Cognito session is available. The browser that started the sign-in finishes it, within ten minutes. Any other one gets a page that asks to start again.")
     @extension("x-amazon-apigateway-integration", APIGatewayIntegration)
     @extension("x-remit-scope", "account")
     @notTool("Microsoft sends the browser here after signing in. Nobody calls it.")
@@ -1506,10 +1514,12 @@ namespace RemitApi {
 
       @query(#{ explode: true })
       error?: string,
-    ): {
-      @statusCode statusCode: 302;
-      @header Location: string;
-    };
+    ):
+      | {
+          @statusCode statusCode: 302;
+          @header Location: string;
+        }
+      | SignInStartAgainPage;
   }
 
   // ============================================
@@ -1535,7 +1545,7 @@ namespace RemitApi {
 
   @route("/accounts/oauth/{provider}")
   namespace OAuthOperations {
-    @doc("Start a sign-in with a provider: for a new account, for adding a service, or for signing in again. Answers 404 for a provider this instance has no client for, and 400 `service_not_offered` for a service the operator's client doesn't offer.")
+    @doc("Start a sign-in with a provider: for a new account, for adding a service, or for signing in again. Answers 404 for a provider this instance has no client for, and 400 `service_not_offered` for a service the operator's client doesn't offer. Its answer sets a cookie that the callback needs, so the app and the API have to be on one address.")
     @extension("x-amazon-apigateway-integration", APIGatewayIntegration)
     @extension("x-remit-scope", "account")
     @notTool("Signing in at a provider proves who you are, so it stays on the screen.")
@@ -1550,7 +1560,7 @@ namespace RemitApi {
     // The local gateway asks a token on every route that `PUBLIC_ROUTES` in
     // packages/apisix/src/route-table.ts leaves out. The exact callback path of
     // a provider goes into that list together with its handler.
-    @doc("Where the provider sends the browser back. It goes on to the account settings with `connected` or `oauthError` in the query. Unauthenticated on purpose: the browser arrives without a session token, and the signed `state` is what protects it.")
+    @doc("Where the provider sends the browser back. It goes on to the account settings with `connected` or `oauthError` in the query. Unauthenticated on purpose: the browser arrives without a session token. The browser that started the sign-in finishes it, within ten minutes. Any other one gets a page that asks to start again.")
     @extension("x-amazon-apigateway-integration", APIGatewayIntegration)
     @extension("x-remit-scope", "account")
     @notTool("The provider sends the browser here after signing in. Nobody calls it.")
@@ -1568,10 +1578,12 @@ namespace RemitApi {
 
       @query(#{ explode: true })
       error?: string,
-    ): {
-      @statusCode statusCode: 302;
-      @header Location: string;
-    };
+    ):
+      | {
+          @statusCode statusCode: 302;
+          @header Location: string;
+        }
+      | SignInStartAgainPage;
   }
 
   @route("/accounts/{accountId}/sign-in")
@@ -1591,7 +1603,7 @@ namespace RemitApi {
 
   @route("/accounts/{accountId}")
   namespace AccountDetailOperations {
-    @doc("Update an existing account.")
+    @doc("Update an existing account. Answers 409 and saves nothing when its mail servers, login or password changed at the same moment.")
     @extension("x-amazon-apigateway-integration", APIGatewayIntegration)
     @extension("x-remit-scope", "account")
     @toolOpenWorld(true)
@@ -1602,6 +1614,7 @@ namespace RemitApi {
     op updateAccount(@path accountId: UUID, @body input: UpdateAccountInput):
       | AccountResponse
       | ValidationError
+      | ConflictError
       | NotFoundError
       | ForbiddenError
       | UnauthorizedError;
@@ -1894,7 +1907,7 @@ namespace RemitApi {
     @doc("List the drafts of all accounts, and the mail that is waiting, sent or failed.")
     @extension("x-amazon-apigateway-integration", APIGatewayIntegration)
     @extension("x-remit-scope", "mail:read")
-    @commandName("outbox list")
+    @commandName("drafts list")
     @commandColumns("outboxMessageId", "status", "toAddresses", "subject")
     @get
     op listOutboxMessages(
@@ -1909,14 +1922,14 @@ namespace RemitApi {
     @doc("Get one draft, or one mail that is waiting, sent or failed.")
     @extension("x-amazon-apigateway-integration", APIGatewayIntegration)
     @extension("x-remit-scope", "mail:read")
-    @commandName("outbox get")
+    @commandName("drafts get")
     @get
     op getOutboxMessage(@path outboxMessageId: UUID):
       | OutboxMessageResponse
       | NotFoundError
       | UnauthorizedError;
 
-    @doc("Change a draft. A field that is left out stays as it is, and a recipient field or a subject that is given empty is made empty. With `attachmentIds` the files that are not in it are removed; without it every file stays.")
+    @doc("Change a draft. A field that is left out stays as it is, and a recipient field or a subject that is given empty is made empty. With `attachmentIds` the files that are not in it are removed; without it every file stays. `If-Match` with the `updatedAt` that the caller read makes the change conditional: when somebody changed the draft since, it is refused with 412 and nothing is saved.")
     @extension("x-amazon-apigateway-integration", APIGatewayIntegration)
     @extension("x-remit-scope", "mail:send")
     @commandName("drafts update")
@@ -1925,8 +1938,18 @@ namespace RemitApi {
     op updateOutboxMessage(
       @path outboxMessageId: UUID,
       @body input: UpdateOutboxMessageInput,
+
+      @doc("Change a mail that may already have arrived, which is one with the status `unfiled`. It becomes a draft again, so a send can deliver it twice. Without this a program with a token gets 409 for such a mail. The app can leave it out, because it shows the reason beside the button.")
+      @extension("x-remit-token-default", false)
+      @query(#{ explode: true })
+      mayHaveArrived?: boolean,
+
+      @header("If-Match")
+      ifMatch?: string,
     ):
       | OutboxMessageResponse
+      | UpdateOutboxMessageConflict
+      | PreconditionFailedError
       | NotFoundError
       | ForbiddenError
       | UnauthorizedError;
@@ -1946,19 +1969,25 @@ namespace RemitApi {
     @doc("Send a draft, or try a failed one again. A draft on an account whose syncedServices leave out Mail is refused with 400 `mail_sync_off`, and one with a `missingOriginalId` with 400 `forward_original_missing` unless `withoutOriginal` is true. A refused draft stays a draft.")
     @extension("x-amazon-apigateway-integration", APIGatewayIntegration)
     @extension("x-remit-scope", "mail:send")
-    @commandName("outbox send")
+    @commandName("drafts send")
     @toolEffect(ToolEffect.Destroy)
     @post
     @route("/send")
     op sendOutboxMessage(
       @path outboxMessageId: UUID,
 
-      @doc("Send a forward although nothing of its original is in it. Default: false")
+      @doc("Send a forward although its original is not in it, or not all of it. Default: false")
       @query(#{ explode: true })
       withoutOriginal?: boolean,
+
+      @doc("Send a mail again that may already have arrived, which is one with the status `unfiled`. Without this a program with a token gets 409 for such a mail. The app can leave it out, because it shows the reason beside the button.")
+      @extension("x-remit-token-default", false)
+      @query(#{ explode: true })
+      mayHaveArrived?: boolean,
     ):
       | OutboxMessageResponse
       | ValidationError
+      | ConflictError
       | NotFoundError
       | ForbiddenError
       | UnauthorizedError;
@@ -1976,6 +2005,26 @@ namespace RemitApi {
     ):
       | MintOutboxAttachmentResponse
       | OutboxAttachmentRejected
+      | UnauthorizedError;
+
+    @doc("Copy a file of a received mail to a draft. The same request again gives the same file. A part that is the text of the mail is no file, and gives 404.")
+    @extension("x-amazon-apigateway-integration", APIGatewayIntegration)
+    @extension("x-remit-scope", "mail:read mail:send")
+    @extension("x-remit-tool", "create_message_draft")
+    @commandName("attachments from-message")
+    @toolEffect(ToolEffect.Change)
+    @post
+    @route("/attachments/from-message")
+    op copyOutboxAttachment(
+      @path outboxMessageId: UUID,
+      @body input: CopyOutboxAttachmentInput,
+    ):
+      | OutboxAttachmentResponse
+      | OutboxAttachmentRejected
+      | CopyOutboxAttachmentConflict
+      | NotFoundError
+      | UnprocessableEntityError
+      | ForbiddenError
       | UnauthorizedError;
   }
 
@@ -2120,7 +2169,7 @@ namespace RemitApi {
       | ForbiddenError
       | UnauthorizedError;
 
-    @doc("Make a draft that answers a message or forwards it, with the recipients, subject, thread, signature of the sending account and quoted original filled in. Never sends: send the draft by its id. A forward leaves the attachments of the original behind.")
+    @doc("Make a draft that answers a message or forwards it, with the recipients, subject, thread, signature of the sending account and quoted original filled in. Never sends: send the draft by its id. A forward takes the files and pictures of the original along, and `attachmentsLeftBehind` says what could not come. When a forward fails halfway, its draft stays with a `missingOriginalId`, so it cannot be sent by accident.")
     @extension("x-amazon-apigateway-integration", APIGatewayIntegration)
     @extension("x-remit-scope", "mail:read mail:send")
     @commandName("drafts from-message")
@@ -2131,7 +2180,7 @@ namespace RemitApi {
       @path messageId: UUID,
       @body input: CreateMessageDraftInput,
     ):
-      | OutboxMessageResponse
+      | MessageDraftResponse
       | ValidationError
       | MessageNotFoundError
       | CreateMessageDraftConflict

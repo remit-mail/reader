@@ -18,8 +18,8 @@ const CALENDAR_FEED_URI_PATTERN = "^/feeds/calendar/[A-Za-z0-9_-]{43}\\.ics$";
  *
  * Microsoft redirects the browser here after consent, so the request arrives
  * with no Authorization header and nothing to mint one from; gating it 401s the
- * OAuth flow before the proxy hop. The HMAC-signed `state` parameter the handler
- * validates is what protects the callback, not a token.
+ * OAuth flow before the proxy hop. The handler checks the HMAC-signed `state`
+ * parameter and the cookie of the browser that started the sign-in, not a token.
  *
  * A calendar feed is the same shape of problem: Apple Calendar, Google Calendar
  * and Thunderbird poll a URL and send no credential, so the token in the path is

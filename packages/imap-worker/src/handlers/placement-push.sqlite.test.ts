@@ -15,6 +15,7 @@ import {
 	MessageSyncStatus,
 } from "@remit/domain-enums";
 import { PlacementMoveService } from "@remit/mailbox-service";
+import { beforeNext } from "@remit/mailbox-service/test-helpers/test-store";
 import type { FlagPushEvent, PlacementMovePushEvent } from "../events.js";
 import {
 	mail,
@@ -92,6 +93,40 @@ const moveToJunk = async (a: Arranged): Promise<PlacementMovePushEvent> => {
 		a.inbox.mailboxId,
 	);
 	return queuedOf<PlacementMovePushEvent>(a.w, "PLACEMENT_MOVE_PUSH");
+};
+
+/** Two calls make the same move, and the second one gets the row first. */
+const moveToJunkOvertaken = async (
+	a: Arranged,
+	beforeOvertakenSends: (
+		winner: PlacementMovePushEvent,
+	) => Promise<void> = async () => {},
+): Promise<PlacementMovePushEvent[]> => {
+	const { message, queues } = a.w.client;
+	beforeNext(message, "transitionPlacement", async () => {
+		const winner = await moveToJunk(a);
+		beforeNext(queues.messageManagement, "send", () =>
+			beforeOvertakenSends(winner),
+		);
+	});
+	await moveToJunk(a);
+	return a.w
+		.queued()
+		.filter(
+			(body) => body.type === "PLACEMENT_MOVE_PUSH",
+		) as unknown as PlacementMovePushEvent[];
+};
+
+const assertMovedOnce = async (a: Arranged): Promise<void> => {
+	const { messageId, messageIdHeader } = a.message;
+	const junkUids = a.w.imap.uids("Junk", messageIdHeader);
+	assert.equal(junkUids.length, 1);
+	assert.deepEqual(a.w.imap.uids("INBOX", messageIdHeader), []);
+	const row = await a.w.row(messageId);
+	assert.equal(row?.mailboxId, a.junk.mailboxId);
+	assert.equal(row?.uid, junkUids[0]);
+	assert.equal(row?.status, MessageStatus.active);
+	assert.equal(await a.w.client.placementMove.find(messageId), null);
 };
 
 const pushFlag = (a: Arranged, event: FlagPushEvent, receiveCount = 1) =>
@@ -255,6 +290,50 @@ describe("a flag push", () => {
 			(await a.w.client.flagPush.find(a.message.messageId, SEEN))?.state,
 			"pending",
 		);
+	});
+
+	it("ends without a retry when the mail is erased while its push is read", async () => {
+		const a = await arrange();
+		const event = await markAsRead(a);
+		beforeNext(a.w.client.mailbox, "get", () =>
+			a.w.client.message.delete(a.message.messageId),
+		);
+
+		await pushFlag(a, event);
+
+		assert.equal(a.w.imap.connections, 0);
+		assert.equal(
+			await a.w.client.flagPush.find(a.message.messageId, SEEN),
+			null,
+		);
+	});
+
+	it("keeps the marker when its last attempt finds the mail moved, and stores the flag there", async () => {
+		const a = await arrange();
+		const event = await markAsRead(a);
+		const { messageId, messageIdHeader } = a.message;
+		a.w.imap.failNext.STORE = new Error("Connection reset");
+		a.w.imap.expunge("INBOX", a.message.uid);
+		a.w.imap.deliver("Junk", mail(messageIdHeader));
+		const [junkUid] = a.w.imap.uids("Junk", messageIdHeader);
+		beforeNext(a.w.client.message, "deleteIfPlacement", () =>
+			a.w.client.message.transitionPlacement(
+				messageId,
+				{ uid: a.message.uid },
+				{ mailboxId: a.junk.mailboxId, uid: junkUid },
+			),
+		);
+
+		await pushFlag(a, event, 3);
+
+		// The next round sends only a pending marker again.
+		assert.equal(
+			(await a.w.client.flagPush.find(messageId, SEEN))?.state,
+			"pending",
+		);
+		await pushFlag(a, event);
+		assert.deepEqual(seenOnServer(a, "Junk"), [true]);
+		assert.equal(await a.w.client.flagPush.find(messageId, SEEN), null);
 	});
 
 	it("keeps the marker and redelivers when the connection drops", async () => {
@@ -457,6 +536,28 @@ describe("a placement move push", () => {
 		);
 	});
 
+	it("moves once when the push of the same move finished before the overtaken call sent its own", async () => {
+		const a = await arrange();
+		const [, overtaken] = await moveToJunkOvertaken(a, (winner) =>
+			pushMove(a, winner),
+		);
+
+		await pushMove(a, overtaken);
+
+		assert.equal(a.w.imap.commands("MOVE").length, 1);
+		await assertMovedOnce(a);
+	});
+
+	it("moves once when two pushes of the same move overlap", async () => {
+		const a = await arrange();
+		const pushes = await moveToJunkOvertaken(a);
+		assert.equal(pushes.length, 2);
+
+		await Promise.all(pushes.map((event) => pushMove(a, event)));
+
+		await assertMovedOnce(a);
+	});
+
 	it("drops the marker without connecting when a newer move took the message elsewhere", async () => {
 		const a = await arrange();
 		const event = await moveToJunk(a);
@@ -502,5 +603,19 @@ describe("a placement move push", () => {
 		assert.equal(a.w.imap.connections, 0);
 		assert.ok(await a.w.client.placementMove.find(a.message.messageId));
 		assert.deepEqual(a.w.imap.uids("INBOX"), [a.message.uid]);
+	});
+
+	it("ends without connecting when the mail was removed before its push", async () => {
+		const a = await arrange();
+		const event = await moveToJunk(a);
+		await a.w.client.message.delete(a.message.messageId);
+
+		await pushMove(a, event);
+
+		assert.equal(a.w.imap.connections, 0);
+		assert.equal(
+			await a.w.client.placementMove.find(a.message.messageId),
+			null,
+		);
 	});
 });

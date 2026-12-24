@@ -55,7 +55,9 @@ const PAGE_PLAN = [
 	"SEARCH thread_message USING INDEX thread_message_by_message_id (message_id=?)",
 	"SEARCH thread_message USING COVERING INDEX thread_message_unread_by_mailbox (account_config_id=? AND mailbox_id=?)",
 	"SEARCH message_placement_move USING INDEX message_placement_move_by_account_id (account_id=?)",
+	"SEARCH message USING COVERING INDEX sqlite_autoindex_message_1 (message_id=?)",
 	"SEARCH message_flag_push USING INDEX message_flag_push_by_account_id (account_id=?)",
+	"SEARCH message USING COVERING INDEX sqlite_autoindex_message_1 (message_id=?)",
 ];
 
 const byBinary = (left: string, right: string): number =>
@@ -308,19 +310,32 @@ export const sidebarSuite = (engine: string, open: OpenSidebar): void => {
 				displayNameOverride: "Projects",
 				muted: MUTED,
 			});
-			await repos.placementMove.put({
+			const { messageId: moving } = await repos.message.create({
 				messageId: base36uuid(),
-				accountId,
-				accountConfigId: config,
-				sourceMailboxId: inbox,
-				destinationMailboxId: work,
+				mailboxId: work,
+				uid: 1,
+				sequenceNumber: 1,
+				rfc822Size: 1,
+				internalDate: NOW,
 			});
-			for (const flagName of [
-				MessageSystemFlag.Seen,
-				MessageSystemFlag.Flagged,
+			// The second marker is of a mail that was erased, and counts for nothing.
+			for (const messageId of [moving, base36uuid()]) {
+				await repos.placementMove.put({
+					messageId,
+					accountId,
+					accountConfigId: config,
+					sourceMailboxId: inbox,
+					destinationMailboxId: work,
+				});
+			}
+			for (const { messageId, flagName } of [
+				{ messageId: moving, flagName: MessageSystemFlag.Seen },
+				{ messageId: moving, flagName: MessageSystemFlag.Flagged },
+				// Of a mail that was erased too.
+				{ messageId: base36uuid(), flagName: MessageSystemFlag.Seen },
 			]) {
 				await repos.flagPush.put({
-					messageId: base36uuid(),
+					messageId,
 					flagName,
 					accountId,
 					accountConfigId: config,

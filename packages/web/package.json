@@ -10,8 +10,8 @@
     "test:typecheck": "tsgo --noEmit"
   },
   "dependencies": {
-    "@remit/ui": "0.0.279",
-    "@remit/web-client": "0.0.411",
+    "@remit/ui": "0.0.281",
+    "@remit/web-client": "0.0.413",
     "react": "19.2.7",
     "react-dom": "19.2.7"
   },

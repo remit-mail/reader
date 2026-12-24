@@ -9,7 +9,7 @@ import {
 	HeadObjectCommand,
 	ListObjectsV2Command,
 	PutObjectCommand,
-	type S3Client,
+	S3Client,
 } from "@aws-sdk/client-s3";
 import { ContentEncoding, StorageType } from "@remit/domain-enums";
 import { computeChecksum } from "../storage.js";
@@ -161,7 +161,7 @@ const createFakeS3Client = (): {
 	};
 
 	return {
-		client: { send } as unknown as S3Client,
+		client: Object.assign(new S3Client({ region: "eu-west-1" }), { send }),
 		commands,
 		stored,
 	};

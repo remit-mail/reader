@@ -29,8 +29,15 @@ import {
 	signState,
 	verifyState,
 } from "../oauth-state.js";
-import { rawApiResponse } from "../response.js";
+import { type RawApiResponse, rawApiResponse } from "../response.js";
 import type { QueueName } from "../service/queues.js";
+import {
+	canFinish,
+	finishedCookie,
+	SIGN_IN_SECONDS,
+	startAgainPage,
+	startedCookie,
+} from "../sign-in-browser.js";
 import type {
 	HandlerContext,
 	MicrosoftOAuthOperationIds,
@@ -161,7 +168,24 @@ export const oauthCallback: PublicOperationHandler<"sync"> = async (
 	if (statePayload === null)
 		return redirect(oauthRefusalUrl(webOrigin, "invalid_state"));
 
-	const { accountConfigId, services: asked, picked = asked } = statePayload;
+	if (!canFinish(client, statePayload, context.request.cookies)) {
+		logger.warn(
+			{ provider: providerKey, expiresAt: statePayload.expiresAt },
+			"OAuth callback: the sign-in has to start again in this browser",
+		);
+		return startAgainPage(webOrigin);
+	}
+	const finish = (url: string): APIGatewayProxyResult =>
+		rawApiResponse({
+			statusCode: 302,
+			headers: {
+				Location: url,
+				"Set-Cookie": finishedCookie(client, statePayload.nonce),
+			},
+			body: "",
+		});
+
+	const { accountConfigId, services: asked, picked } = statePayload;
 
 	const signedIn = await provider.signIn
 		.redeem(code, asked)
@@ -173,14 +197,14 @@ export const oauthCallback: PublicOperationHandler<"sync"> = async (
 			return null;
 		});
 	if (signedIn === null)
-		return redirect(oauthRefusalUrl(webOrigin, "exchange_failed"));
+		return finish(oauthRefusalUrl(webOrigin, "exchange_failed"));
 
 	if (!signedIn.refreshToken) {
 		logger.error(
 			{ provider: providerKey, accountConfigId },
 			"OAuth token exchange returned no refresh_token",
 		);
-		return redirect(oauthRefusalUrl(webOrigin, "exchange_failed"));
+		return finish(oauthRefusalUrl(webOrigin, "exchange_failed"));
 	}
 
 	const { email } = signedIn;
@@ -194,7 +218,7 @@ export const oauthCallback: PublicOperationHandler<"sync"> = async (
 			},
 			"OAuth: could not extract email from token claims",
 		);
-		return redirect(oauthRefusalUrl(webOrigin, "missing_email"));
+		return finish(oauthRefusalUrl(webOrigin, "missing_email"));
 	}
 
 	const { account, accountConfig, secrets } = ctx.client;
@@ -226,7 +250,7 @@ export const oauthCallback: PublicOperationHandler<"sync"> = async (
 		return null;
 	});
 	if (!grant?.refreshToken)
-		return redirect(oauthRefusalUrl(webOrigin, "exchange_failed"));
+		return finish(oauthRefusalUrl(webOrigin, "exchange_failed"));
 
 	const { grantedScopes } = grant;
 	const grantedServices = provider.signIn.servicesGranted(grantedScopes);
@@ -245,7 +269,7 @@ export const oauthCallback: PublicOperationHandler<"sync"> = async (
 			},
 			"OAuth callback: granted scopes lack a requested service",
 		);
-		return redirect(scopeRefusalUrl(webOrigin, email, missingServices));
+		return finish(scopeRefusalUrl(webOrigin, email, missingServices));
 	}
 
 	// Ensure the account config row exists for this user
@@ -322,7 +346,7 @@ export const oauthCallback: PublicOperationHandler<"sync"> = async (
 		await triggerAccountSyncSafe(ctx.client, accountId);
 	}
 
-	return redirect(
+	return finish(
 		`${webOrigin}${ACCOUNT_SETTINGS_ROUTE}?connected=${encodeURIComponent(accountId)}`,
 	);
 };
@@ -352,7 +376,7 @@ const startSignIn = async (
 	ctx: HandlerContext,
 	provider: AccountProvider,
 	client: SignInClient,
-): Promise<{ authorizationUrl: string }> => {
+): Promise<RawApiResponse> => {
 	const accountConfigId = ctx.identity.accountConfigId;
 
 	const { email, services: picked = [AccountService.Mail] } = context.request
@@ -386,6 +410,7 @@ const startSignIn = async (
 	const statePayload: OAuthState = {
 		accountConfigId,
 		nonce,
+		expiresAt: Date.now() + SIGN_IN_SECONDS * 1000,
 		services,
 		picked,
 	};
@@ -404,14 +429,21 @@ const startSignIn = async (
 		"OAuth start initiated",
 	);
 
-	return { authorizationUrl };
+	return rawApiResponse({
+		statusCode: 200,
+		headers: {
+			"Content-Type": "application/json",
+			"Set-Cookie": startedCookie(client, nonce),
+		},
+		body: JSON.stringify({ authorizationUrl }),
+	});
 };
 
 export const MicrosoftOAuthOperations = {
 	MicrosoftOAuthOperations_microsoftOAuthStart: async (
 		context: Context,
 		ctx: HandlerContext,
-	): Promise<{ authorizationUrl: string } | SignInNotConfigured> => {
+	): Promise<RawApiResponse | SignInNotConfigured> => {
 		const { provider, client } = await providerByKey(
 			ctx.config.providers,
 			providerKeyOf(context),
@@ -428,7 +460,7 @@ export const OAuthOperations = {
 	OAuthOperations_oauthStart: async (
 		context: Context,
 		ctx: HandlerContext,
-	): Promise<{ authorizationUrl: string }> => {
+	): Promise<RawApiResponse> => {
 		const key = providerKeyOf(context);
 		const listed = (await ctx.config.providers()).find(
 			({ provider }) => provider.key === key,

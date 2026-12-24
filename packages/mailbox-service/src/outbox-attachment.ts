@@ -1,3 +1,4 @@
+import type { Readable } from "node:stream";
 import type {
 	IOutboxAttachmentRepository,
 	IOutboxMessageRepository,
@@ -8,13 +9,14 @@ import type {
 } from "@remit/data-ports";
 import { holdsRoom } from "@remit/data-ports";
 import { ConflictError, isNotFoundError } from "@remit/data-ports/errors";
-import { base36uuid } from "@remit/data-ports/id";
+import { base36uuid, deriveCopiedAttachmentId } from "@remit/data-ports/id";
 import { OutboxAttachmentRejectionReason } from "@remit/domain-enums";
 import type { StorageService } from "@remit/storage-service";
 import {
 	buildOutboxAttachmentKey,
 	UPLOAD_URL_TTL_SECONDS,
 } from "@remit/storage-service";
+import { inTurn } from "./in-turn.js";
 import {
 	loadOutboxAttachmentContents,
 	type OutboxAttachmentContent,
@@ -25,6 +27,7 @@ import {
 	sanitizeAttachmentFilename,
 } from "./outbox-attachment-filename.js";
 import { isOpenForWork } from "./outbox-status.js";
+import { whileBytesMove } from "./while-bytes-move.js";
 
 /**
  * 25 MB is what most receiving servers accept, and base64 inflates it to roughly
@@ -104,6 +107,18 @@ export interface StoreInlineOutboxAttachmentInput {
 	content: Buffer;
 }
 
+export interface CopyOutboxAttachmentInput {
+	accountConfigId: string;
+	outboxMessageId: string;
+	/** The mail and the part of it that hold the file. The caller owns that mail. */
+	messageId: string;
+	partPath: string;
+	filename: string;
+	contentType: string;
+	/** Opens the file. A copy reads it twice: for its size, and for its bytes. */
+	open: () => Promise<Readable>;
+}
+
 export interface RenewOutboxAttachmentInput {
 	accountConfigId: string;
 	outboxMessageId: string;
@@ -122,17 +137,30 @@ export interface OutboxAttachmentConfig {
 const formatBytes = (bytes: number): string =>
 	`${(bytes / (1024 * 1024)).toFixed(1)} MB`;
 
+/**
+ * The copies that run or wait, by person. They go with the repository: a host
+ * can have more than one service on it, and a copy that never ended on a
+ * repository that is gone must not hold up the next one.
+ */
+const copyTurnsOf = new WeakMap<
+	IOutboxAttachmentRepository,
+	Map<string, Promise<unknown>>
+>();
+
 export class OutboxAttachmentService {
 	private readonly outboxMessageService: IOutboxMessageRepository;
 	private readonly attachments: IOutboxAttachmentRepository;
 	private readonly storage: StorageService;
 	private readonly now: () => number;
+	private readonly copyTurns: Map<string, Promise<unknown>>;
 
 	constructor(config: OutboxAttachmentConfig) {
 		this.outboxMessageService = config.outboxMessageService;
 		this.attachments = config.outboxAttachmentService;
 		this.storage = config.storage;
 		this.now = config.now ?? (() => Math.floor(Date.now() / 1000));
+		this.copyTurns = copyTurnsOf.get(this.attachments) ?? new Map();
+		copyTurnsOf.set(this.attachments, this.copyTurns);
 	}
 
 	/**
@@ -269,8 +297,97 @@ export class OutboxAttachmentService {
 		return { outcome: "Minted", reservation: this.reservationOf(row) };
 	};
 
+	/**
+	 * Puts a file of a received mail on a draft, piece by piece. A copy that is
+	 * there is the answer. One that fails leaves the draft without the file.
+	 */
+	copy = (
+		input: CopyOutboxAttachmentInput,
+	): Promise<CompleteOutboxAttachmentOutcome> =>
+		inTurn(this.copyTurns, input.accountConfigId, () => this.copyNow(input));
+
+	private copyNow = async (
+		input: CopyOutboxAttachmentInput,
+	): Promise<CompleteOutboxAttachmentOutcome> => {
+		const { accountConfigId, outboxMessageId, filename, contentType } = input;
+		await this.getWritableDraft(accountConfigId, outboxMessageId);
+		const outboxAttachmentId = deriveCopiedAttachmentId(
+			outboxMessageId,
+			input.messageId,
+			input.partPath,
+		);
+		const held = await this.attachments.listByOutboxMessage(
+			accountConfigId,
+			outboxMessageId,
+		);
+		const attachment = held.find(
+			(item) =>
+				item.outboxAttachmentId === outboxAttachmentId &&
+				item.state === "Stored",
+		);
+		if (attachment) return { outcome: "Completed", attachment };
+
+		// `reserve` decides. This only saves reading a file it would refuse.
+		const nowSeconds = this.now();
+		const others = held.filter(
+			(item) =>
+				item.outboxAttachmentId !== outboxAttachmentId &&
+				holdsRoom(item, nowSeconds),
+		);
+		if (others.length >= OUTBOX_ATTACHMENT_MAX_COUNT) {
+			const usedBytes = others.reduce((sum, item) => sum + item.sizeBytes, 0);
+			return this.reservationRefusal(
+				{ outcome: "OverCountCap", usedBytes },
+				filename,
+				0,
+			);
+		}
+
+		// Room is claimed for an exact size, and only the whole file tells it.
+		const sizeBytes = await whileBytesMove(filename, async (watched) => {
+			let read = 0;
+			for await (const piece of watched(await input.open())) {
+				read += piece.byteLength;
+				if (read > OUTBOX_ATTACHMENT_MAX_TOTAL_BYTES) break;
+			}
+			return read;
+		});
+		if (sizeBytes > OUTBOX_ATTACHMENT_MAX_TOTAL_BYTES) {
+			return this.reject(
+				OutboxAttachmentRejectionReason.FileTooLarge,
+				`"${filename}" is over the ${formatBytes(OUTBOX_ATTACHMENT_MAX_TOTAL_BYTES)} a message can carry.`,
+				await this.usedBytesOn(accountConfigId, outboxMessageId),
+			);
+		}
+		const row = await this.reserve(
+			{ accountConfigId, outboxMessageId, filename, contentType, sizeBytes },
+			outboxAttachmentId,
+		);
+		if ("outcome" in row) return row;
+		try {
+			return await whileBytesMove(filename, async (watched) => {
+				await this.storage.storeOutboxAttachment({
+					accountConfigId,
+					accountId: row.accountId,
+					outboxMessageId,
+					outboxAttachmentId,
+					content: { stream: watched(await input.open()), sizeBytes },
+				});
+				return this.complete({
+					accountConfigId,
+					outboxMessageId,
+					outboxAttachmentId,
+				});
+			});
+		} catch (error) {
+			await this.attachments.release(accountConfigId, outboxAttachmentId);
+			throw error;
+		}
+	};
+
 	private reserve = async (
 		input: MintOutboxAttachmentInput,
+		outboxAttachmentId = base36uuid(),
 	): Promise<OutboxAttachmentItem | Refused> => {
 		const outbox = await this.getWritableDraft(
 			input.accountConfigId,
@@ -302,9 +419,6 @@ export class OutboxAttachmentService {
 
 		const nowSeconds = this.now();
 		const reservationExpiresAt = nowSeconds + UPLOAD_URL_TTL_SECONDS;
-		// The id is the row's own, and the key is built from it after the fact, so
-		// there is exactly one place an attachment's identity comes from.
-		const outboxAttachmentId = base36uuid();
 		const storageKey = buildOutboxAttachmentKey(
 			input.accountConfigId,
 			outbox.accountId,
@@ -607,7 +721,16 @@ export class OutboxAttachmentService {
 	 * go through leaves the draft whole; the sweep collects what is left over
 	 * once the draft is gone.
 	 */
-	copyFor = async (
+	copyFor = (
+		draft: OutboxMessageItem,
+		to: { accountId: string; outboxMessageId: string },
+		keepIds?: readonly string[],
+	): Promise<OutboxMessageMove["files"]> =>
+		inTurn(this.copyTurns, draft.accountConfigId, () =>
+			this.copyAllNow(draft, to, keepIds),
+		);
+
+	private copyAllNow = async (
 		draft: OutboxMessageItem,
 		to: { accountId: string; outboxMessageId: string },
 		keepIds?: readonly string[],
@@ -634,30 +757,37 @@ export class OutboxAttachmentService {
 		}
 
 		const files: { outboxAttachmentId: string; storageKey?: string }[] = [];
-		// One at a time, so only one file is in memory.
 		for (const item of held) {
 			const { outboxAttachmentId } = item;
 			if (!isKept(item)) {
 				files.push({ outboxAttachmentId });
 				continue;
 			}
-			const content = await this.storage.retrieveOutboxAttachment(
-				accountConfigId,
-				accountId,
-				outboxMessageId,
-				outboxAttachmentId,
+			const { storageKey } = await whileBytesMove(
+				item.filename,
+				async (watched) => {
+					const content = await this.storage.retrieveOutboxAttachmentStream(
+						accountConfigId,
+						accountId,
+						outboxMessageId,
+						outboxAttachmentId,
+					);
+					if (content === null) {
+						throw new ConflictError(
+							`"${item.filename}" is no longer stored. Remove it and attach it again.`,
+						);
+					}
+					return this.storage.storeOutboxAttachment({
+						accountConfigId,
+						...to,
+						outboxAttachmentId,
+						content: {
+							stream: watched(content),
+							sizeBytes: item.sizeBytes,
+						},
+					});
+				},
 			);
-			if (content === null) {
-				throw new ConflictError(
-					`"${item.filename}" is no longer stored. Remove it and attach it again.`,
-				);
-			}
-			const { storageKey } = await this.storage.storeOutboxAttachment({
-				accountConfigId,
-				...to,
-				outboxAttachmentId,
-				content,
-			});
 			files.push({ outboxAttachmentId, storageKey });
 		}
 		return files;

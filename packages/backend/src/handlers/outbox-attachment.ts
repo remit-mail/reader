@@ -1,5 +1,9 @@
-import type { MintOutboxAttachmentInput } from "@remit/api-openapi-types";
+import type {
+	CopyOutboxAttachmentInput,
+	MintOutboxAttachmentInput,
+} from "@remit/api-openapi-types";
 import type { Context } from "openapi-backend";
+import { copyOutboxAttachmentFor } from "../service/copied-attachment-operations.js";
 import {
 	completeOutboxAttachmentFor,
 	mintOutboxAttachmentFor,
@@ -20,6 +24,18 @@ export const mintOutboxAttachment = async (
 		ctx.identity.accountConfigId,
 		(context.request.params as { outboxMessageId: string }).outboxMessageId,
 		context.request.requestBody as MintOutboxAttachmentInput,
+	);
+
+export const copyOutboxAttachment = async (
+	context: Context,
+	ctx: HandlerContext<"sync" | "messageManagement" | "body">,
+) =>
+	copyOutboxAttachmentFor(
+		ctx.client,
+		ctx.config,
+		ctx.identity.accountConfigId,
+		(context.request.params as { outboxMessageId: string }).outboxMessageId,
+		context.request.requestBody as CopyOutboxAttachmentInput,
 	);
 
 export const renewOutboxAttachment = async (

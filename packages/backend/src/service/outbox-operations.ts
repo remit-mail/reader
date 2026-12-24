@@ -174,6 +174,7 @@ export const updateOutboxMessageFor = async (
 	outboxMessageId: string,
 	input: UpdateOutboxMessageInput,
 	mayHaveArrived?: "Send" | "Refuse",
+	readUpdatedAt?: number,
 ): Promise<OutboxMessageResponse> => {
 	const updated = await client.outboxQueue.updateDraft(
 		accountConfigId,
@@ -192,6 +193,7 @@ export const updateOutboxMessageFor = async (
 			inReplyTo: input.inReplyTo,
 			references: input.references,
 			missingOriginalId: input.missingOriginalId,
+			readUpdatedAt,
 		},
 		mayHaveArrived,
 	);

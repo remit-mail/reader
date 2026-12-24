@@ -50,7 +50,7 @@ type Classification = ParsedMessageClassification["fields"];
 export const spamArrivalOf = (input: {
 	account: Account;
 	parsed: ParsedMail;
-	raw: Buffer;
+	raw: SpamArrival["raw"];
 	internalDate: number;
 	sender: SenderPlacement;
 	filterDecision: FilterDecision;

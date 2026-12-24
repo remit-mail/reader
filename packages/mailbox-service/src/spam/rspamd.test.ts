@@ -232,7 +232,6 @@ describe("RspamdJudge", () => {
 		const raw = "From: ann@shop.example\r\nSubject: hi\r\n\r\nhello\r\n";
 		const request: SpamRequest = {
 			message: {
-				raw: Buffer.from(raw).toString("base64"),
 				headers: [],
 				text: "hello",
 				html: "",
@@ -266,6 +265,7 @@ describe("RspamdJudge", () => {
 
 		const response = await new RspamdJudge(
 			`http://127.0.0.1:${address.port}`,
+			async () => Buffer.from(raw),
 		).check(request);
 		server.close();
 

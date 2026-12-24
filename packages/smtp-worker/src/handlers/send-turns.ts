@@ -5,16 +5,3 @@
  * other's live claim for dead.
  */
 export type SendTurns = Map<string, Promise<void>>;
-
-/** Run `work` once every earlier delivery of the same message has ended. */
-export const inTurn = async (
-	turns: SendTurns,
-	outboxMessageId: string,
-	work: () => Promise<void>,
-): Promise<void> => {
-	const turn = Promise.allSettled([turns.get(outboxMessageId)]).then(work);
-	turns.set(outboxMessageId, turn);
-	await turn.finally(() => {
-		if (turns.get(outboxMessageId) === turn) turns.delete(outboxMessageId);
-	});
-};

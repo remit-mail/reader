@@ -1,3 +1,4 @@
+import { Readable } from "node:stream";
 import { simpleParser } from "mailparser";
 import { statusOrThrow } from "../mailbox-status.js";
 import type {
@@ -16,6 +17,7 @@ import type {
 	ImapNamespaces,
 	MailboxStatusRead,
 } from "../types.js";
+import { FETCHED_PIECE_BYTES, MailCutOffError } from "../types.js";
 
 interface StoredMessage {
 	raw: Buffer;
@@ -589,6 +591,23 @@ export class FakeImapConnection implements IImapConnection {
 		this.server.run("BODY", `${this.selected} ${uid}`);
 		await this.server.onFetchBody(uid);
 		return this.open().messages.get(uid)?.raw ?? null;
+	};
+
+	openMessageBody = async (uid: number): Promise<Readable | null> => {
+		this.server.run("BODY", `${this.selected} ${uid} in pieces`);
+		const folder = this.open();
+		const raw = folder.messages.get(uid)?.raw;
+		if (!raw) return null;
+		const { server } = this;
+		const pieces = async function* (): AsyncGenerator<Buffer> {
+			for (let at = 0; at < raw.length; at += FETCHED_PIECE_BYTES) {
+				await server.onFetchBody(uid);
+				if (folder.messages.get(uid)?.raw !== raw)
+					throw new MailCutOffError(uid);
+				yield raw.subarray(at, at + FETCHED_PIECE_BYTES);
+			}
+		};
+		return Readable.from(pieces(), { objectMode: false });
 	};
 
 	async *fetchMessageBodies(
