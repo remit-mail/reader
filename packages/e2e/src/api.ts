@@ -138,12 +138,14 @@ export interface Address {
  */
 export interface OutboxRow {
 	outboxMessageId: string;
+	accountId: string;
 	subject?: string;
 	status: string;
 	lastError?: string;
 	htmlBody?: string;
 	textBody?: string;
 	toAddresses?: string[];
+	ccAddresses?: string[];
 	/** The mail a forward still misses. Absent once the original is in it. */
 	missingOriginalId?: string;
 }
