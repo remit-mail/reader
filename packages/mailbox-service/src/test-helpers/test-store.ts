@@ -22,6 +22,7 @@ import {
 } from "@remit/drizzle-service";
 import { openSqlite } from "@remit/drizzle-service/sqlite";
 import { applyShippedMigrations } from "@remit/drizzle-service/test-sqlite";
+import type { ProviderList } from "@remit/mail-oauth-service";
 import type { StorageService } from "@remit/storage-service";
 import { createFilesystemStorageService } from "@remit/storage-service/filesystem";
 import { MessageSyncService } from "../message-sync.js";
@@ -70,15 +71,16 @@ const migratedTemplate = (): string => {
 	return filename;
 };
 
-export const openStore = async () => {
+/** Opens these databases, or without them new ones that are empty. */
+export const openStore = async (
+	opened?: Parameters<typeof openSqliteDatabases>[0],
+) => {
 	const dir = mkdtempSync(join(tmpdir(), "mbx-store-"));
 	const filename = join(dir, "store.sqlite");
-	copyFileSync(migratedTemplate(), filename);
-	const { close, ...databases } = await openSqliteDatabases({
-		app: filename,
-		mail: filename,
-		search: filename,
-	});
+	if (!opened) copyFileSync(migratedTemplate(), filename);
+	const { close, ...databases } = await openSqliteDatabases(
+		opened ?? { app: filename, mail: filename, search: filename },
+	);
 	let storages = 0;
 	return {
 		...createSqliteRepositories(
@@ -88,7 +90,10 @@ export const openStore = async () => {
 		),
 		/** What the forwarded-message repair leaves for a message it has to read again. */
 		queueStructureRefetch: (messageId: string): void => {
-			const mail = openSqlite({ filename, mode: "open" });
+			const mail = openSqlite({
+				filename: opened?.mail ?? filename,
+				mode: "open",
+			});
 			mail.sqlite
 				.prepare(
 					"INSERT INTO body_structure_refetch (message_id, created_at, updated_at) VALUES (?, 1, 1)",
@@ -259,6 +264,7 @@ export const rescanServiceFor = (
 	storage: StorageService,
 	queue: RecordingQueue,
 	spam: SpamConfig = spamConfigFor(store),
+	providers: ProviderList = async () => [],
 ): RescanService =>
 	new RescanService({
 		message: store.message,
@@ -270,6 +276,8 @@ export const rescanServiceFor = (
 		storage,
 		spam,
 		classifier: {
+			account: store.account,
+			providers,
 			accountSetting: store.accountSetting,
 			accountConfig: store.accountConfig,
 			getClassificationDefault: async () => ({ state: "None" }),

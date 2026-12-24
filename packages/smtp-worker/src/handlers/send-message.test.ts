@@ -3,6 +3,7 @@ import { randomUUID } from "node:crypto";
 import net from "node:net";
 import { afterEach, beforeEach, describe, it } from "node:test";
 import { setTimeout } from "node:timers/promises";
+import { inspect } from "node:util";
 import type {
 	CreateAccountInput,
 	CreateOutboxMessageInput,
@@ -194,14 +195,27 @@ const outboxRow = (w: World, a: Arranged) =>
 const mailsTaken = (w: World): number =>
 	w.smtp.received.filter((chunk) => chunk.includes("\r\n.\r\n")).length;
 
+/** Several slices long, and no slice looks like another. */
+const LARGE_FILE = Buffer.from(
+	Array.from({ length: 300_000 }, (_, i) => (i * 31 + (i >> 8)) % 256),
+);
+
+/** The bytes of the one file in what the server received. */
+const fileInMail = (w: World): Buffer => {
+	const [, part = ""] = w.smtp.received
+		.join("")
+		.split(/Content-Disposition: attachment[\s\S]*?\r\n\r\n/);
+	return Buffer.from(part.split("\r\n--")[0] ?? "", "base64");
+};
+
 const accountRow = (w: World, a: Arranged) => w.repos.account.get(a.accountId);
 
 const attach = async (
 	w: World,
 	a: Arranged,
-	file: { filename: string; content: Buffer | null },
+	file: { id?: string; filename: string; content: Buffer | null },
 ): Promise<void> => {
-	const outboxAttachmentId = `att-${file.filename}`;
+	const outboxAttachmentId = file.id ?? `att-${file.filename}`;
 	const reserved = await w.repos.outboxAttachment.reserve(
 		{
 			outboxAttachmentId,
@@ -211,7 +225,7 @@ const attach = async (
 			filename: file.filename,
 			contentType: "application/pdf",
 			sizeBytes: file.content?.length ?? 4,
-			storageKey: `key/${file.filename}`,
+			storageKey: `key/${outboxAttachmentId}`,
 			reservationExpiresAt: Math.floor(Date.now() / 1000) + 3600,
 		},
 		{
@@ -324,9 +338,20 @@ describe("handleSendMessage", () => {
 
 	it("retries a message whose files could not be read, below the budget", async () => {
 		const a = await arrange(w);
-		await attach(w, a, { filename: "payroll.xlsx", content: null });
+		await attach(w, a, {
+			id: "att-1",
+			filename: "payroll.xlsx",
+			content: null,
+		});
 
-		await assert.rejects(() => handleSendMessage(a.event, w.ctx, 1));
+		await assert.rejects(
+			() => handleSendMessage(a.event, w.ctx, 1),
+			(error: unknown) => {
+				assert.match(inspect(error), /Attachment att-1 could not be read/);
+				assert.doesNotMatch(inspect(error), /payroll\.xlsx/);
+				return true;
+			},
+		);
 
 		assert.deepEqual(w.requests, [], "never dialled the server");
 		assert.equal((await outboxRow(w, a)).status, OutboxMessageStatus.queued);
@@ -345,6 +370,94 @@ describe("handleSendMessage", () => {
 			String(row.lastError),
 			/^"payroll\.xlsx" could not be read: .*, so this message was not sent\. Remove "payroll\.xlsx", attach it again, and send\.$/,
 		);
+	});
+
+	it("sends nothing when one of the files is gone", async () => {
+		const a = await arrange(w);
+		await attach(w, a, { filename: "first.pdf", content: LARGE_FILE });
+		await attach(w, a, { filename: "second.pdf", content: null });
+
+		await assert.rejects(() => handleSendMessage(a.event, w.ctx, 1));
+
+		assert.deepEqual(w.requests, []);
+	});
+
+	for (const [change, content] of [
+		["changes", Buffer.from("another file")],
+		["goes away", null],
+	] as const) {
+		it(`sends a file as it was read when it ${change} while the mail goes out`, async () => {
+			const a = await arrange(w);
+			await attach(w, a, { filename: "report.pdf", content: LARGE_FILE });
+			const key = [
+				a.accountConfigId,
+				a.accountId,
+				a.outboxMessageId,
+				"att-report.pdf",
+			] as const;
+			const getSocket: SendMessageContext["getSocket"] = (request, callback) =>
+				w.ctx.getSocket(request, (error, socket) => {
+					if (!socket) return callback(error, socket);
+					socket.connection?.once("data", () =>
+						content
+							? w.storage.storeOutboxAttachment({
+									accountConfigId: a.accountConfigId,
+									accountId: a.accountId,
+									outboxMessageId: a.outboxMessageId,
+									outboxAttachmentId: "att-report.pdf",
+									content,
+								})
+							: w.storage.deleteOutboxAttachment(...key),
+					);
+					callback(error, socket);
+				});
+
+			await handleSendMessage(a.event, { ...w.ctx, getSocket }, 1);
+
+			assert.deepEqual(
+				await w.storage.retrieveOutboxAttachment(...key),
+				content,
+			);
+			assert.ok(fileInMail(w).equals(LARGE_FILE));
+			assert.equal((await outboxRow(w, a)).status, OutboxMessageStatus.sent);
+		});
+	}
+
+	it("delivers no half mail when the connection drops inside a file, and the whole mail on the next try", async () => {
+		const a = await arrange(w);
+		await attach(w, a, { filename: "report.pdf", content: LARGE_FILE });
+		const cutHalfway: SendMessageContext["getSocket"] = (
+			_request,
+			callback,
+		) => {
+			const connection = net.connect(w.smtp.port, "127.0.0.1", () =>
+				callback(null, { connection }),
+			);
+			const write = connection._write.bind(connection);
+			connection._write = (chunk, encoding, done) => {
+				if (connection.bytesWritten > LARGE_FILE.length / 2) {
+					connection.destroy();
+					return;
+				}
+				write(chunk, encoding, done);
+			};
+		};
+
+		await assert.rejects(
+			() => handleSendMessage(a.event, { ...w.ctx, getSocket: cutHalfway }, 1),
+			SmtpConnectionError,
+		);
+
+		assert.match(w.smtp.received.join(""), /filename=report\.pdf/);
+		assert.equal(mailsTaken(w), 0);
+		assert.equal((await outboxRow(w, a)).status, OutboxMessageStatus.queued);
+
+		w.smtp.received.length = 0;
+		await handleSendMessage(a.event, w.ctx, 2);
+
+		assert.equal(mailsTaken(w), 1);
+		assert.ok(fileInMail(w).equals(LARGE_FILE));
+		assert.equal((await outboxRow(w, a)).status, OutboxMessageStatus.sent);
 	});
 
 	it("marks status `blocked` when SMTP is disabled — never `sent`", async () => {

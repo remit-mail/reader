@@ -6,16 +6,28 @@ import {
 	FilterMatchOperator,
 	FilterScope,
 	MailboxCursorState,
+	MailboxSpecialUse,
 	MessageStatus,
 } from "@remit/domain-enums";
-import { isMessageBodySyncBroken } from "@remit/mailbox-service";
+import {
+	type IImapConnection,
+	isMessageBodySyncBroken,
+} from "@remit/mailbox-service";
 import { defaultImapWorkerConfig } from "../context.js";
-import type { SyncMessageBodyEvent } from "../events.js";
+import type {
+	MessageDeleteEvent,
+	MessageMoveEvent,
+	PlacementMovePushEvent,
+	SyncMessageBodyEvent,
+} from "../events.js";
 import {
 	openStore,
 	type SeededMessage,
 	type World,
 } from "../test-helpers/test-world.js";
+import { handleMessageDelete } from "./message-delete.js";
+import { handleMessageMove } from "./message-move.js";
+import { handlePlacementMovePush } from "./placement-move-push.js";
 import { syncMessageBody } from "./sync-message-body.js";
 
 let store: Awaited<ReturnType<typeof openStore>>;
@@ -309,5 +321,204 @@ describe("a body batch that has gone stale", () => {
 		await runBatch(w, batchOf(w, inbox, [gone]));
 
 		assert.equal(w.imap.connections, 0);
+	});
+});
+
+/** The last attempt, with `meanwhile` between the read of its rows and its FETCH. */
+const runLastAttempt = (
+	w: World,
+	event: SyncMessageBodyEvent,
+	meanwhile: () => Promise<void>,
+	connection: IImapConnection = w.imap.connection(),
+) => {
+	const fetchBodies = connection.fetchMessageBodies.bind(connection);
+	connection.fetchMessageBodies = async function* (uids) {
+		await meanwhile();
+		yield* fetchBodies(uids);
+	};
+	const scope = () => ({
+		getConnection: async () => connection,
+		disconnect: async () => {},
+	});
+	return syncMessageBody(
+		event,
+		w.ctx({ pool: w.connectVia(scope) }),
+		defaultImapWorkerConfig.attempts.body,
+	);
+};
+
+const queuedOf = <T>(w: World, type: string): T => {
+	const event = w.queued().find((body) => body.type === type);
+	assert.ok(event, `a ${type} was enqueued`);
+	return event as T;
+};
+
+const personMoves = async (
+	w: World,
+	message: SeededMessage,
+	from: MailboxItem,
+	to: MailboxItem,
+): Promise<MessageMoveEvent> => {
+	await w.client.messageMove.moveMessage(
+		w.account.accountConfigId,
+		message.messageId,
+		to.mailboxId,
+		w.account.accountId,
+		from.mailboxId,
+	);
+	return queuedOf<MessageMoveEvent>(w, "MESSAGE_MOVE");
+};
+
+const listedIn = async (w: World, folder: MailboxItem) =>
+	(await w.client.message.listAllByMailbox(folder.mailboxId)).map(
+		({ messageId, uid, status }) => ({ messageId, uid, status }),
+	);
+
+const isBroken = (w: World, message: SeededMessage) =>
+	isMessageBodySyncBroken(
+		w.client.storage,
+		w.account.accountConfigId,
+		w.account.accountId,
+		message.messageId,
+	);
+
+describe("a body batch on its last attempt while something else changes the mail's place", () => {
+	const arrangeMove = async () => {
+		const w = await store.world();
+		const inbox = await w.folder("INBOX");
+		const travel = await w.folder("Travel");
+		const message = await w.message(inbox);
+		return { w, inbox, travel, message, event: batchOf(w, inbox, [message]) };
+	};
+
+	it("keeps a mail that the person moved, in a folder whose sync has passed it", async () => {
+		const { w, inbox, travel, message, event } = await arrangeMove();
+
+		await runLastAttempt(w, event, async () => {
+			const move = await personMoves(w, message, inbox, travel);
+			await handleMessageMove(move, w.ctx(), 1);
+			await w.sync(travel.mailboxId);
+		});
+
+		const [uid] = w.imap.uids("Travel", message.messageIdHeader);
+		assert.deepEqual(await listedIn(w, travel), [
+			{ messageId: message.messageId, uid, status: MessageStatus.active },
+		]);
+		assert.equal(await isBroken(w, message), false);
+	});
+
+	it("keeps a mail that a filter moved, in a folder whose sync has passed it", async () => {
+		const { w, travel, first: message, event } = await arrangeFiling();
+
+		await runLastAttempt(w, event, async () => {
+			await runBatch(w, event);
+			const push = w
+				.queued()
+				.filter((body) => body.type === "PLACEMENT_MOVE_PUSH");
+			for (const body of push) {
+				await handlePlacementMovePush(
+					body as unknown as PlacementMovePushEvent,
+					w.ctx(),
+					1,
+				);
+			}
+			await w.sync(travel.mailboxId);
+		});
+
+		const listed = await listedIn(w, travel);
+		assert.equal(listed.length, 2);
+		assert.deepEqual(
+			listed.map(({ uid }) => uid).sort(),
+			w.imap.uids("Travel").sort(),
+		);
+		assert.equal(await isBroken(w, message), false);
+	});
+
+	it("leaves a mail that has moved on the server to the move that still waits", async () => {
+		const { w, inbox, travel, message, event } = await arrangeMove();
+
+		await runLastAttempt(w, event, async () => {
+			await personMoves(w, message, inbox, travel);
+			const connection = w.imap.connection();
+			await connection.openBox("INBOX", false);
+			await connection.moveMessages([message.uid], "Travel");
+		});
+		await handleMessageMove(
+			queuedOf<MessageMoveEvent>(w, "MESSAGE_MOVE"),
+			w.ctx(),
+			2,
+		);
+
+		const [uid] = w.imap.uids("Travel", message.messageIdHeader);
+		assert.deepEqual(await listedIn(w, travel), [
+			{ messageId: message.messageId, uid, status: MessageStatus.active },
+		]);
+	});
+
+	it("still settles the other mails when one was erased", async () => {
+		const w = await store.world();
+		const inbox = await w.folder("INBOX");
+		await w.folder("Trash", { specialUse: MailboxSpecialUse.Trash });
+		const erased = await w.message(inbox);
+		const gone = await w.message(inbox);
+
+		await runLastAttempt(w, batchOf(w, inbox, [erased, gone]), async () => {
+			await w.client.messageMove.deleteMessage(
+				w.account.accountConfigId,
+				erased.messageId,
+				w.account.accountId,
+				{ permanent: true },
+			);
+			await handleMessageDelete(
+				queuedOf<MessageDeleteEvent>(w, "MESSAGE_DELETE"),
+				w.ctx(),
+				1,
+			);
+			w.imap.expunge("INBOX", gone.uid);
+		});
+
+		assert.deepEqual(await listedIn(w, inbox), []);
+	});
+
+	it("keeps a mail that got a new UID, when the open session has only the old ones", async () => {
+		const w = await store.world();
+		const inbox = await w.folder("INBOX");
+		const earlier = await w.message(inbox);
+		const message = await w.message(inbox);
+		w.imap.expunge("INBOX", earlier.uid);
+		await w.client.message.delete(earlier.messageId);
+
+		// As the imapflow adapter: an open folder is not selected again unasked.
+		const connection: IImapConnection = w.imap.connection();
+		const { openBox, search, fetchMessages } = connection;
+		let selected: Awaited<ReturnType<typeof openBox>> | undefined;
+		const isCurrent = () =>
+			selected?.uidvalidity === w.imap.uidValidityOf("INBOX");
+		connection.openBox = async (path, readOnly, reselect) => {
+			if (!selected || reselect) selected = await openBox(path, readOnly);
+			return selected;
+		};
+		connection.search = async (criteria) =>
+			isCurrent() ? search(criteria) : [];
+		connection.fetchMessages = async (uids) =>
+			isCurrent() ? fetchMessages(uids) : [];
+		connection.fetchMessageBodies = async function* () {};
+
+		await runLastAttempt(
+			w,
+			batchOf(w, inbox, [message]),
+			async () => {
+				w.imap.renumber("INBOX", 2);
+				await w.sync(inbox.mailboxId);
+				await w.sync(inbox.mailboxId);
+			},
+			connection,
+		);
+
+		const [uid] = w.imap.uids("INBOX", message.messageIdHeader);
+		assert.notEqual(uid, message.uid);
+		assert.deepEqual(await listedIn(w, inbox), [
+			{ messageId: message.messageId, uid, status: MessageStatus.active },
+		]);
 	});
 });

@@ -83,15 +83,19 @@ const fieldOf = (request: Request, field: string): Promise<unknown> =>
 
 /**
  * Refuses a request with a field the contract keeps from tokens. The app makes
- * and mails something in one request; a program does that in two.
+ * and mails something in one request; a program does that in two. Some fields
+ * are an answer that only the person can give.
  */
 const excessOf = async (
 	operation: object,
 	request: Request,
 ): Promise<Response | undefined> => {
 	const marks: Record<string, unknown> = { ...operation };
-	const refused = marks["x-remit-token-refused-with"] ?? {};
-	for (const [field, reason] of Object.entries(refused)) {
+	const refused = {
+		...Object(marks["x-remit-token-refused-with"]),
+		...Object(marks["x-remit-person-only"]),
+	};
+	for (const [field, reason] of Object.entries<string>(refused)) {
 		const value = await fieldOf(request, field);
 		const isEmpty = Array.isArray(value) && value.length === 0;
 		if (value !== false && !isEmpty) {
@@ -129,6 +133,23 @@ const incompleteOf = async (
 	return undefined;
 };
 
+/**
+ * Fills in what the contract has a token say when the request leaves it out. The
+ * API lets an older app leave out whether a mail that may have arrived goes again.
+ */
+const addTokenDefaults = (
+	operation: ReturnType<typeof api.matchOperation>,
+	query: URLSearchParams,
+): void => {
+	for (const parameter of operation?.parameters ?? []) {
+		const marks: Record<string, unknown> = { ...parameter };
+		const name = String(marks.name);
+		if ("x-remit-token-default" in marks && !query.has(name)) {
+			query.set(name, String(marks["x-remit-token-default"]));
+		}
+	}
+};
+
 export const createApiDoor = ({
 	origin,
 	verifier,
@@ -160,6 +181,7 @@ export const createApiDoor = ({
 			headers: {},
 		});
 		if (!operation) return refusal(404, "not_found", "Not found");
+		addTokenDefaults(operation, url.searchParams);
 		// Copied first: the request of the Node server is a stand-in, which
 		// can't be the second argument.
 		const forwarded = new Request(url, new Request(request));

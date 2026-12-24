@@ -145,6 +145,41 @@ describe("the permissions of the token door", () => {
 			assert.equal((await call("POST", "/messages/delete", body)).status, 200);
 	});
 
+	it("lets no mail that may have arrived go again, unless the token says so", async () => {
+		const asked: string[] = [];
+		const door = createApiDoor({
+			origin: ORIGIN,
+			verifier: {
+				verify: async () => ({
+					ok: true,
+					principal: { userId: "u", scopes: MCP_SCOPES },
+				}),
+			},
+			serveApi: async (request) => {
+				asked.push(new URL(request.url).search);
+				return Response.json({});
+			},
+		});
+		for (const [method, path] of [
+			["POST", "/outbox/x/send"],
+			["PATCH", "/outbox/x"],
+			["POST", "/outbox/x/send?mayHaveArrived=true"],
+			["GET", "/outbox/x"],
+		])
+			await door(
+				new Request(`${ORIGIN}/mcp/api${path}`, {
+					method,
+					headers: { authorization: "Bearer t" },
+				}),
+			);
+		assert.deepEqual(asked, [
+			"?mayHaveArrived=false",
+			"?mayHaveArrived=false",
+			"?mayHaveArrived=true",
+			"",
+		]);
+	});
+
 	it("makes a mail or an event without mailing anybody", async () => {
 		const { call, served } = doorFor(MCP_SCOPES);
 		for (const [path, field] of [
@@ -160,6 +195,21 @@ describe("the permissions of the token door", () => {
 		assert.equal((await call("POST", "/outbox", draft)).status, 200);
 		const alone = JSON.stringify({ attendees: [] });
 		assert.equal((await call("POST", "/calendar-events", alone)).status, 200);
+	});
+
+	it("lets no program say that mail may go to the classification service", async () => {
+		const { call, served } = doorFor(MCP_SCOPES);
+		const answer = {
+			displayName: "Work",
+			outsideClassification: "Allowed",
+			outsideClassificationBaseUrl: "https://classify.example",
+		};
+		const refused = await call("PATCH", "/accounts/x", JSON.stringify(answer));
+		assert.equal(refused.status, 400);
+		assert.match((await bodyOf(refused)).message, /Only a person/);
+		assert.deepEqual(served, []);
+		const name = JSON.stringify({ displayName: "Work" });
+		assert.equal((await call("PATCH", "/accounts/x", name)).status, 200);
 	});
 
 	it("changes an event only from the version that was read", async () => {

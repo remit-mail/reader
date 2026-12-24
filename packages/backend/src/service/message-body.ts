@@ -1,3 +1,4 @@
+import type { Readable } from "node:stream";
 import type { DescribeMessageResponse } from "@remit/api-openapi-types";
 import type { MailboxItem, MessageItem } from "@remit/data-ports";
 import {
@@ -15,6 +16,7 @@ import {
 	isCursorRebuildNeeded,
 	isMessageBodySyncBroken,
 	MailboxCursorPausedError,
+	openStoredPart,
 	type PartFilter,
 	readStoredParts,
 	resolveFolderPlacement,
@@ -198,10 +200,7 @@ export const describedText = async (
 	}
 };
 
-export type ReadFile = (
-	part: DescribedPart,
-	maxBytes: number,
-) => Promise<Buffer | undefined>;
+export type OpenFile = (part: DescribedPart) => Promise<Readable>;
 
 /**
  * A message whose text can be read, with its description and the way to read a
@@ -211,7 +210,8 @@ export type ReadFile = (
  * than the host has for a text. Reading no part only makes sure that the message
  * is stored.
  *
- * `readFile` gives a part as it is, or undefined when it is over `maxBytes`.
+ * `readFile` gives a part as it is, or undefined when it is over `maxBytes`, and
+ * `openFile` gives it piece by piece.
  */
 export const openMessageText = async (
 	client: BodyClient,
@@ -224,7 +224,11 @@ export const openMessageText = async (
 		part: DescribedPart | undefined,
 		memoryBytes: number,
 	) => Promise<string>;
-	readFile: ReadFile;
+	readFile: (
+		part: DescribedPart,
+		maxBytes: number,
+	) => Promise<Buffer | undefined>;
+	openFile: OpenFile;
 }> => {
 	const description = await withFetchedBody(
 		client,
@@ -265,5 +269,16 @@ export const openMessageText = async (
 			return textOf(contents[0]);
 		},
 		readFile: async (part, maxBytes) => (await readPart(part, maxBytes))?.[0],
+		openFile: async ({ partPath }) => {
+			const file = await openStoredPart(
+				client,
+				{ accountConfigId, accountId, message, logger },
+				partPath,
+			);
+			if (file.state === "Broken") throw unreadableBody();
+			if (file.state === "Pending")
+				throw new MessageTextPendingError(messageId);
+			return file.content;
+		},
 	};
 };

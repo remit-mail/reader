@@ -14,6 +14,8 @@ import {
 	ForwardOriginalMissingError,
 	isNotFoundError,
 	MailSyncOffError,
+	PreconditionFailedError,
+	withFileAnswer,
 } from "@remit/data-ports/errors";
 import { bareMessageId, base36uuid } from "@remit/data-ports/id";
 import { AccountService, OutboxMessageStatus } from "@remit/domain-enums";
@@ -86,6 +88,8 @@ export interface UpdateDraftInput {
 	references?: string[];
 	/** `null` once the original is in the draft. */
 	missingOriginalId?: string | null;
+	/** The `updatedAt` of the draft the caller read. A draft that changed since stays as it is. */
+	readUpdatedAt?: number;
 }
 
 const MAX_REFERENCES = 21;
@@ -147,6 +151,9 @@ const ENQUEUE_FAILED_MESSAGE =
 
 const MOVED_WHILE_EDITING_MESSAGE =
 	"This message started sending while it was being edited, so the change was not saved. Open the Outbox to see where it stands.";
+
+const CHANGED_SINCE_READ_MESSAGE =
+	"This message was changed somewhere else since you opened it, so nothing was saved. Open it again to see the change.";
 
 const MOVED_WHILE_CHANGING_FROM_MESSAGE =
 	"This message was changed or sent somewhere else at the same moment, so nothing was saved. Try again.";
@@ -298,6 +305,10 @@ export class OutboxQueueService {
 			);
 		}
 		refuseIfItMayHaveArrived(existing, mayHaveArrived);
+		const isConditional = input.readUpdatedAt !== undefined;
+		if (isConditional && input.readUpdatedAt !== existing.updatedAt) {
+			throw new PreconditionFailedError(CHANGED_SINCE_READ_MESSAGE);
+		}
 
 		const edit: UpdateOutboxMessageInput = {
 			...(existing.status !== OutboxMessageStatus.draft && {
@@ -333,12 +344,21 @@ export class OutboxQueueService {
 		// Conditional on the status this decision was read from. A concurrent send
 		// can move the row to `queued` between the two, and an unconditional write
 		// would pull it back to `draft` while the worker may be sending it.
-		const updated = await this.outboxMessageService.updateIfStatus(
-			accountConfigId,
-			outboxMessageId,
-			existing.status,
-			edit,
-		);
+		const updated = isConditional
+			? await this.outboxMessageService.updateIfUnchanged(
+					accountConfigId,
+					existing,
+					edit,
+				)
+			: await this.outboxMessageService.updateIfStatus(
+					accountConfigId,
+					outboxMessageId,
+					existing.status,
+					edit,
+				);
+		if (!updated && isConditional) {
+			throw new PreconditionFailedError(CHANGED_SINCE_READ_MESSAGE);
+		}
 		if (!updated) throw new ConflictError(MOVED_WHILE_EDITING_MESSAGE);
 
 		this.log.info({ outboxMessageId }, "Updated draft outbox message");
@@ -374,7 +394,7 @@ export class OutboxQueueService {
 		);
 		const moved = await this.outboxMessageService.moveToAccount(
 			draft.accountConfigId,
-			draft.outboxMessageId,
+			draft,
 			{
 				...sender,
 				outboxMessageId,
@@ -431,8 +451,14 @@ export class OutboxQueueService {
 			outboxMessageId,
 		);
 		if (unfinished) {
-			throw new BadRequestError(
-				`"${unfinished.filename}" has not finished uploading. Wait for it, or remove it, and send again.`,
+			throw withFileAnswer(
+				new BadRequestError(
+					`Attachment ${unfinished.outboxAttachmentId} has not finished uploading.`,
+				),
+				{
+					code: "invalid_request",
+					message: `"${unfinished.filename}" has not finished uploading. Wait for it, or remove it, and send again.`,
+				},
 			);
 		}
 

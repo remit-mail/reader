@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
+import { Readable } from "node:stream";
 import { describe, it } from "node:test";
-import { contentHashOf } from "./content-hash.js";
+import { contentHashOf, contentHashOfStream } from "./content-hash.js";
 import { eml } from "./test-helpers/fake-imap.js";
 
 const HEADERS = {
@@ -43,6 +44,30 @@ describe("contentHashOf", () => {
 				),
 				"sha256:b8790caedfe42f7e6d8e631b6239f4e551c1828aa9ca6201b6a72b64fd9e364a",
 			);
+		});
+	}
+});
+
+describe("contentHashOfStream", () => {
+	const crlf = eml(HEADERS, "the body\r\n\r\nand more of it");
+	for (const [name, mail] of Object.entries({
+		"a mail": crlf,
+		"a mail with bare line feeds": Buffer.from(
+			crlf.toString().replaceAll("\r\n", "\n"),
+		),
+		"a mail without a body": Buffer.from("Subject: hi\r\nDate: today"),
+		"an empty mail": Buffer.alloc(0),
+	})) {
+		it(`is the hash of ${name}, wherever its pieces are cut`, async () => {
+			for (let at = 0; at <= mail.length; at++) {
+				const pieces = [mail.subarray(0, at), mail.subarray(at, at + 1)];
+				assert.equal(
+					await contentHashOfStream(
+						Readable.from([...pieces, mail.subarray(at + 1)]),
+					),
+					contentHashOf(mail),
+				);
+			}
 		});
 	}
 });

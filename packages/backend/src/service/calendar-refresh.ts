@@ -5,7 +5,6 @@ import {
 import type {
 	CalendarCollectionItem,
 	CalendarRefreshEvent,
-	ICalendarStore,
 } from "@remit/data-ports";
 import { CalendarSource } from "@remit/domain-enums";
 import type { Logger } from "@remit/logger";
@@ -45,33 +44,34 @@ export const requestCalendarRefresh = async (
 	});
 };
 
-export interface SubscribedCalendarReads {
-	refreshed: number;
-	failed: number;
-}
-
 /**
- * Reads these subscribed calendars again, side by side.
+ * Reads every subscribed calendar of one person that wasn't read since the
+ * event was queued, side by side. A redelivery so reads only what the delivery
+ * before it could not store.
  *
- * A feed that can't be read counts as failed and is no fault: its reason is on
- * the calendar. A calendar that can't be stored is one, and is thrown once the
- * others are done.
+ * A feed that can't be read is no fault: its reason is on the calendar. A
+ * calendar that can't be stored is one, and is thrown once the others are done.
  *
  * The log and the errors name the calendar and never the address, which for a
  * Google secret address is the whole credential, nor anything a feed says,
  * because a feed can repeat its address.
  */
-export const readSubscribedCalendars = async (
-	calendarStore: ICalendarStore,
-	calendars: readonly CalendarCollectionItem[],
-	now: number,
+export const runCalendarRefresh = async (
+	client: Pick<RemitClient, "calendarCollection" | "calendarStore">,
+	{ accountConfigId, requestedAt }: CalendarRefreshEvent,
 	log: Logger,
 	{ fetcher = fetch, readsAtOnce = 4, maxFeedBytes }: CalendarReadOptions = {},
-): Promise<SubscribedCalendarReads> => {
+): Promise<void> => {
+	const waiting = (await subscriptionsOf(client, accountConfigId)).filter(
+		(collection) => collection.subscriptionCheckedAt < requestedAt,
+	);
+	// The caller waits for a read at or past `requestedAt`, which came from
+	// another clock that may run ahead of this one.
+	const now = Math.max(Date.now(), requestedAt);
 	const faults: Error[] = [];
-	const read = async (calendar: CalendarCollectionItem): Promise<boolean> => {
+	const read = async (calendar: CalendarCollectionItem): Promise<void> => {
 		const refresh = await refreshCalendarSubscription(
-			calendarStore,
+			client.calendarStore,
 			calendar,
 			now,
 			fetcher,
@@ -83,10 +83,9 @@ export const readSubscribedCalendars = async (
 				"Subscribed calendar could not be read",
 			);
 		}
-		return refresh.ok;
 	};
-	const outcomes = await pMap(
-		calendars,
+	await pMap(
+		waiting,
 		(calendar) =>
 			read(calendar).catch((error: unknown) => {
 				faults.push(
@@ -94,42 +93,13 @@ export const readSubscribedCalendars = async (
 						cause: error,
 					}),
 				);
-				return false;
 			}),
 		{ concurrency: readsAtOnce },
 	);
 	if (faults.length > 0) {
 		throw new AggregateError(
 			faults,
-			`${faults.length} of ${calendars.length} subscribed calendars could not be stored`,
+			`${faults.length} of ${waiting.length} subscribed calendars could not be stored`,
 		);
 	}
-	const refreshed = outcomes.filter(Boolean).length;
-	return { refreshed, failed: outcomes.length - refreshed };
-};
-
-/**
- * Reads every subscribed calendar of one person that wasn't read since the
- * event was queued. A redelivery so reads only what the delivery before it
- * could not store.
- */
-export const runCalendarRefresh = async (
-	client: Pick<RemitClient, "calendarCollection" | "calendarStore">,
-	{ accountConfigId, requestedAt }: CalendarRefreshEvent,
-	log: Logger,
-	options?: CalendarReadOptions,
-): Promise<void> => {
-	const waiting = (await subscriptionsOf(client, accountConfigId)).filter(
-		(collection) => collection.subscriptionCheckedAt < requestedAt,
-	);
-	// The caller waits for a read at or past `requestedAt`, which came from
-	// another clock that may run ahead of this one.
-	const now = Math.max(Date.now(), requestedAt);
-	await readSubscribedCalendars(
-		client.calendarStore,
-		waiting,
-		now,
-		log,
-		options,
-	);
 };

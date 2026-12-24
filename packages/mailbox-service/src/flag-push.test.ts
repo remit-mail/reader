@@ -44,13 +44,17 @@ const flips = () =>
 		},
 	});
 
+const push = async () => {
+	await flips().wake(await flips().flip(target));
+};
+
 const marker = () => store.flagPush.find(target.messageId, target.flagName);
 
-describe("FlagPushService.flip", () => {
+describe("FlagPushService", () => {
 	it("records the owed push and marks it queued once the hint is sent", async () => {
 		queueAnswers(async () => ({}));
 
-		await flips().flip(target);
+		await push();
 
 		const recorded = await marker();
 		assert.equal(recorded?.operation, "add");
@@ -61,7 +65,7 @@ describe("FlagPushService.flip", () => {
 	it("names the message and flag in the hint, never the operation or a uid", async () => {
 		queueAnswers(async () => ({}));
 
-		await flips().flip(target);
+		await push();
 
 		const event = capture.sent[0].body;
 		assert.equal(event.type, "FLAG_PUSH");
@@ -74,7 +78,7 @@ describe("FlagPushService.flip", () => {
 	it("groups the hint by account and deduplicates it by its own event id", async () => {
 		queueAnswers(async () => ({}));
 
-		await flips().flip(target);
+		await push();
 
 		const [sent] = capture.sent;
 		assert.equal(sent.groupId, target.accountId);
@@ -88,7 +92,7 @@ describe("FlagPushService.flip", () => {
 			});
 		});
 
-		await flips().flip(target);
+		await push();
 
 		assert.equal((await marker())?.state, "pending");
 		const alarm = errors.find(
@@ -99,11 +103,13 @@ describe("FlagPushService.flip", () => {
 
 	it("raises no alarm when the worker drained the push before it was marked queued", async () => {
 		queueAnswers(async () => {
-			await store.flagPush.delete(target.messageId, target.flagName);
+			const drained = await marker();
+			assert.ok(drained);
+			await store.flagPush.delete(drained);
 			return {};
 		});
 
-		await flips().flip(target);
+		await push();
 
 		assert.equal(await marker(), null);
 		assert.deepEqual(errors, []);

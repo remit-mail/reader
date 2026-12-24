@@ -380,7 +380,10 @@ export class OutboxMessageRepo implements IOutboxMessageRepository {
 
 	async moveToAccount(
 		accountConfigId: string,
-		outboxMessageId: string,
+		{
+			outboxMessageId,
+			updatedAt,
+		}: Pick<OutboxMessageItem, "outboxMessageId" | "updatedAt">,
 		{ files, ...identity }: OutboxMessageMove,
 		input: UpdateOutboxMessageInput,
 	): Promise<OutboxMessageItem | null> {
@@ -414,6 +417,7 @@ export class OutboxMessageRepo implements IOutboxMessageRepository {
 					and(
 						eq(outboxMessageTable.accountConfigId, accountConfigId),
 						eq(outboxMessageTable.outboxMessageId, outboxMessageId),
+						eq(outboxMessageTable.updatedAt, updatedAt),
 						eq(outboxMessageTable.status, OutboxMessageStatus.draft),
 						isNull(outboxMessageTable.lastError),
 						notExists(

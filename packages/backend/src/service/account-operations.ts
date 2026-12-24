@@ -12,14 +12,17 @@ import type {
 	AccountItem,
 	UpdateAccountInput as AccountUpdate,
 	IAccountRepository,
+	UpsertAccountSettingInput,
 } from "@remit/data-ports";
 import { ensureAccountConfig } from "@remit/data-ports/account-config";
 import { signInProviderOf } from "@remit/data-ports/account-sign-in";
-import { BadRequestError } from "@remit/data-ports/errors";
+import { readResolvedClassification } from "@remit/data-ports/classification-resolver";
+import { BadRequestError, ConflictError } from "@remit/data-ports/errors";
 import {
 	AccountAuthType,
 	AccountService,
 	ConnectionState,
+	OutsideClassification,
 } from "@remit/domain-enums";
 import { logger } from "@remit/logger";
 import {
@@ -37,6 +40,10 @@ import {
 	settledFolder,
 	testImapConnection,
 } from "@remit/mailbox-service";
+import {
+	outsideClassificationName,
+	outsideClassificationOf,
+} from "@remit/mailbox-service/classifier";
 import {
 	deserializeEncryptedPayload,
 	type SecretsService,
@@ -417,7 +424,7 @@ export const testConnectionFor = async (
 			host: connection.smtpHost,
 			port: connection.smtpPort ?? 587,
 			secure: connection.smtpTls ?? false,
-			user: connection.smtpUsername ?? connection.username,
+			user: connection.smtpUsername || connection.username,
 			credentials: {
 				kind: "password",
 				password: smtpPassword ?? imapPassword,
@@ -453,12 +460,60 @@ const signInProvider = async (
 	return (await providerByKey(providers, key)).provider;
 };
 
+/**
+ * The answer to the question about the classification service, ready to store.
+ * It counts only for the service the person saw, so it is refused when another
+ * one is set by now.
+ */
+const outsideClassificationAnswer = async (
+	client: RemitClient<never>,
+	existing: AccountItem,
+	input: UpdateAccountInput,
+): Promise<UpsertAccountSettingInput | undefined> => {
+	const {
+		outsideClassification: answer,
+		outsideClassificationBaseUrl: baseUrl,
+	} = input;
+	if (answer === undefined && baseUrl === undefined) return undefined;
+	if (answer === undefined || baseUrl === undefined) {
+		throw new BadRequestError(
+			"outsideClassification and outsideClassificationBaseUrl go together. Nothing was saved.",
+		);
+	}
+	const provider = await signInProvider(client.providers, existing);
+	const isAsked =
+		provider &&
+		outsideClassificationOf(existing, provider, [], baseUrl) !==
+			OutsideClassification.NotNeeded;
+	if (!isAsked) {
+		throw new BadRequestError(
+			`The mail of ${existing.email} needs no answer about the classification service. Nothing was saved.`,
+		);
+	}
+	const { accountConfigId, accountId } = existing;
+	const service = await readResolvedClassification(client, accountConfigId);
+	if (service.state !== "Configured" || service.baseUrl.value !== baseUrl) {
+		const refusal = new BadRequestError(
+			`${baseUrl} is not the classification service that is set now. Nothing was saved.`,
+		);
+		refusal.publicApiError = { code: "classification_service_changed" };
+		throw refusal;
+	}
+	return {
+		accountConfigId,
+		name: outsideClassificationName(accountId),
+		value: { kind: "Map", value: { answer, baseUrl } },
+	};
+};
+
 type AccountSettingField =
 	| "displayName"
 	| "composeLanguages"
 	| "muted"
 	| "signaturePlainText"
-	| "signatureHtml";
+	| "signatureHtml"
+	| "outsideClassification"
+	| "outsideClassificationBaseUrl";
 
 type AccountEntityField = Exclude<
 	keyof UpdateAccountInput,
@@ -473,9 +528,8 @@ export const updateAccountFor = async (
 	accountConfigId: string,
 	accountId: string,
 	input: UpdateAccountInput,
-	providers: ProviderList,
 ): Promise<AccountResponse> => {
-	const { account, accountSetting, mailbox, secrets } = client;
+	const { account, accountSetting, mailbox, providers, secrets } = client;
 
 	const existing = await account.get(accountId);
 	unwrap(ownedAccount(existing, accountConfigId, "act"));
@@ -504,6 +558,21 @@ export const updateAccountFor = async (
 			connectionState: ConnectionState.NotAuthenticated,
 		}),
 	};
+
+	const answer = await outsideClassificationAnswer(client, existing, input);
+	const updated = await account.updateUnchanged(existing, updates, [
+		...(servers.dropsSmtpPassword ? (["smtpPasswordHash"] as const) : []),
+		...(getsMissingPassword ? (["lastError"] as const) : []),
+	]);
+	if (updated === null) {
+		throw new ConflictError(
+			`The mail servers, login or password of ${existing.email} changed while you were saving. Nothing was saved. Open the account again, check its settings and save once more.`,
+		);
+	}
+	if (answer) await accountSetting.upsert(answer);
+	if (input.password || input.smtpPassword)
+		await client.outboxQueue.sendWaitingForPassword(accountId);
+	if (getsMissingPassword) await triggerAccountSyncSafe(client, accountId);
 
 	// Display name and the mute flag live in per-account AccountSetting rows
 	// (RFC 032), not on the account entity. Display name upserts when supplied;
@@ -549,14 +618,6 @@ export const updateAccountFor = async (
 			html: input.signatureHtml,
 		});
 	}
-
-	const updated = await account.update(accountId, updates, [
-		...(servers.dropsSmtpPassword ? (["smtpPasswordHash"] as const) : []),
-		...(getsMissingPassword ? (["lastError"] as const) : []),
-	]);
-	if (input.password || input.smtpPassword)
-		await client.outboxQueue.sendWaitingForPassword(accountId);
-	if (getsMissingPassword) await triggerAccountSyncSafe(client, accountId);
 
 	const [signature, overrides, folderAppointments] = await Promise.all([
 		loadSignatureForAccount(accountSetting, accountConfigId, accountId),

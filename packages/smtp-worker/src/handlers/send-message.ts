@@ -21,6 +21,7 @@ import {
 	PASSWORD_NEEDED_TO_SEND,
 	resolveConnectionCredentials,
 } from "@remit/mailbox-service/account-credentials";
+import { inTurn } from "@remit/mailbox-service/in-turn";
 import {
 	loadOutboxAttachmentContents,
 	OutboxAttachmentUnavailableError,
@@ -44,7 +45,7 @@ import {
 	resolveSmtpConfig,
 	type SmtpCredentials,
 } from "./resolve-smtp-config.js";
-import { inTurn, type SendTurns } from "./send-turns.js";
+import type { SendTurns } from "./send-turns.js";
 
 export interface SendMessageContext {
 	ports: SmtpDataPorts;
@@ -159,7 +160,7 @@ const UNFILED_CONNECTION_LOST =
  */
 const attachmentFailureReason = (error: unknown): string =>
 	error instanceof OutboxAttachmentUnavailableError
-		? `${error.message}, so this message was not sent. Remove "${error.filename}", attach it again, and send.`
+		? `${error.answer}, so this message was not sent. Remove "${error.filename}", attach it again, and send.`
 		: `The files on this message could not be read (${error instanceof Error ? error.message : String(error)}), so it was not sent. Send it again.`;
 
 const UNFILED_SEND_STOPPED =

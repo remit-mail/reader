@@ -71,6 +71,9 @@ export interface IOutboxAttachmentRepository {
 		cap: OutboxAttachmentCap,
 	): Promise<OutboxAttachmentItem | null>;
 
+	/** Give back the room of one Pending row. A Stored one stays: another request finished it. */
+	release(accountConfigId: string, outboxAttachmentId: string): Promise<void>;
+
 	/** Drop specific attachments from a draft. */
 	deleteMany(
 		accountConfigId: string,

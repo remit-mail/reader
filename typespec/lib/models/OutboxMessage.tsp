@@ -254,6 +254,12 @@ model CreateMessageDraftInput {
   @doc("Needed for a forward. Added to the recipients of a reply.")
   toAddresses?: string[];
 
+  @doc("Who gets a copy, besides those of a reply to everybody.")
+  ccAddresses?: string[];
+
+  @doc("Who gets a copy that nobody else sees.")
+  bccAddresses?: string[];
+
   @doc("The account to send from. Absent: the account that received the mail.")
   accountId?: UUID;
 }
@@ -278,7 +284,7 @@ model UpdateOutboxMessageInput {
   @doc("Subject line. Left out it stays as it is; an empty one makes it empty.")
   subject?: string;
 
-  @doc("Plain text body")
+  @doc("Plain text body. When the message has an `htmlBody` too, that is what most recipients see: change both, or make `htmlBody` empty to send plain text.")
   textBody?: string;
 
   @doc("HTML body")

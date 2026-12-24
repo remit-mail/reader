@@ -131,7 +131,10 @@ const parseJson = (text: string): unknown => {
 export class RspamdJudge implements SpamJudge {
 	private readonly checkUrl: string;
 
-	constructor(url: string) {
+	constructor(
+		url: string,
+		private readonly raw: () => Promise<NonSharedBuffer>,
+	) {
 		this.checkUrl = new URL(
 			"checkv2",
 			url.endsWith("/") ? url : `${url}/`,
@@ -139,10 +142,11 @@ export class RspamdJudge implements SpamJudge {
 	}
 
 	async check(request: SpamRequest): Promise<Failed | Judged> {
+		const body = await this.raw();
 		const answer = await fetch(this.checkUrl, {
 			method: "POST",
 			headers: envelopeHeaders(request),
-			body: Buffer.from(request.message.raw, "base64"),
+			body,
 			signal: AbortSignal.timeout(TIMEOUT_MS),
 		})
 			.then(async (response) => ({

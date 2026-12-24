@@ -366,6 +366,21 @@ export class OutboxAttachmentRepo implements IOutboxAttachmentRepository {
 		return rows.map((row) => row.outboxAttachmentId);
 	}
 
+	async release(
+		accountConfigId: string,
+		outboxAttachmentId: string,
+	): Promise<void> {
+		await this.db
+			.delete(outboxAttachmentTable)
+			.where(
+				and(
+					eq(outboxAttachmentTable.accountConfigId, accountConfigId),
+					eq(outboxAttachmentTable.outboxAttachmentId, outboxAttachmentId),
+					eq(outboxAttachmentTable.state, "Pending"),
+				),
+			);
+	}
+
 	async deleteMany(
 		accountConfigId: string,
 		outboxAttachmentIds: string[],

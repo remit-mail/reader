@@ -13,7 +13,6 @@ import {
 	SYNC_MESSAGES_PENDING,
 } from "./emit.js";
 import type {
-	FlagPushEvent,
 	SyncMailboxesEvent,
 	SyncMessageBodyEvent,
 	SyncMessagesEvent,
@@ -105,25 +104,6 @@ describe("emitEvent on a FIFO queue", () => {
 		const sent = sentCommands();
 		assert.equal(sent.length, 2);
 		assert.notEqual(sent[0]?.deduplicationId, sent[1]?.deduplicationId);
-	});
-
-	// A FIFO queue without content-based deduplication rejects a send carrying
-	// no MessageDeduplicationId, so every event routed onto one needs its own —
-	// not only the sync events.
-	it("gives a flag-push re-arm a deduplication id", async () => {
-		const event: Emitted<FlagPushEvent> = {
-			type: "FLAG_PUSH",
-			accountId: "acc-1",
-			accountConfigId: "cfg-1",
-			messageId: "msg-1",
-			flagName: "\\Seen",
-		};
-
-		await emitEvent(event);
-
-		const [sent] = sentCommands();
-		if (!sent) throw new Error("expected a send");
-		assert.equal(sent.deduplicationId, sent.body.eventId);
 	});
 });
 

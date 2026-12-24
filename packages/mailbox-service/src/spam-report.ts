@@ -246,7 +246,7 @@ export class SpamReportService {
 			);
 		}
 
-		await this.flagPushService.flip({
+		await this.pushKeyword({
 			accountId,
 			accountConfigId,
 			messageId,
@@ -265,6 +265,13 @@ export class SpamReportService {
 			},
 			"Reported message as spam",
 		);
+	};
+
+	/** A keyword has no local state, so its wake-up can go right after the marker. */
+	private pushKeyword = async (
+		change: Parameters<FlagPushService["flip"]>[0],
+	): Promise<void> => {
+		await this.flagPushService.wake(await this.flagPushService.flip(change));
 	};
 
 	notSpam = async (
@@ -307,7 +314,7 @@ export class SpamReportService {
 
 		const current = await this.messageService.get(messageId);
 
-		await this.flagPushService.flip({
+		await this.pushKeyword({
 			accountId,
 			accountConfigId,
 			messageId,
@@ -315,7 +322,7 @@ export class SpamReportService {
 			flagName: MessageKeywordFlag.Junk,
 			operation: "remove",
 		});
-		await this.flagPushService.flip({
+		await this.pushKeyword({
 			accountId,
 			accountConfigId,
 			messageId,

@@ -1,8 +1,10 @@
 import type {
 	IAccountConfigRepository,
+	IAccountRepository,
 	IAccountSettingRepository,
 	IMessageLabelRepository,
 } from "@remit/data-ports";
+import { signInProviderOf } from "@remit/data-ports/account-sign-in";
 import {
 	CLASSIFICATION_PRESETS,
 	type ClassificationDeploymentDefault,
@@ -11,6 +13,8 @@ import {
 	type ResolvedClassificationApiKey,
 	readResolvedClassification,
 } from "@remit/data-ports/classification-resolver";
+import { OutsideClassification } from "@remit/domain-enums";
+import { type ProviderList, providerByKey } from "@remit/mail-oauth-service";
 import {
 	deserializeEncryptedPayload,
 	type SecretsService,
@@ -29,8 +33,14 @@ import type {
 	ClassifierAuthentication,
 	ClassifierMessage,
 } from "./classifier-request.js";
+import {
+	outsideClassificationName,
+	outsideClassificationOf,
+} from "./outside-classification.js";
 
 export interface ClassifierConfig {
+	account: Pick<IAccountRepository, "get">;
+	providers: ProviderList;
 	accountSetting: Pick<
 		IAccountSettingRepository,
 		"getMany" | "claimDailyCount"
@@ -74,9 +84,40 @@ const readKey = (
 	);
 };
 
+const mayUseService = async (
+	config: ClassifierConfig,
+	accountId: string,
+	baseUrl: string,
+): Promise<boolean> => {
+	const account = await config.account.get(accountId);
+	const key = signInProviderOf(account);
+	if (!key) return true;
+	const { provider } = await providerByKey(config.providers, key);
+	const answer = outsideClassificationOf(
+		account,
+		provider,
+		await config.accountSetting.getMany(
+			[account.accountConfigId],
+			[outsideClassificationName(accountId)],
+		),
+		baseUrl,
+	);
+	return (
+		answer === OutsideClassification.NotNeeded ||
+		answer === OutsideClassification.Allowed
+	);
+};
+
+/**
+ * Every call to the classification service about somebody's mail needs an open
+ * gate: for the category, for the spam model and for a rescan.
+ */
 export const readClassifierGate = async (
 	config: ClassifierConfig,
-	accountConfigId: string,
+	{
+		accountId,
+		accountConfigId,
+	}: { accountId: string; accountConfigId: string },
 ): Promise<ClassifierGate> => {
 	const resolved = await readResolvedClassification(config, accountConfigId);
 	if (resolved.state === "UnknownPreset") {
@@ -94,6 +135,9 @@ export const readClassifierGate = async (
 		return CLASSIFIER_OFF;
 	}
 	if (resolved.state === "NotConfigured" || !resolved.enabled.value) {
+		return CLASSIFIER_OFF;
+	}
+	if (!(await mayUseService(config, accountId, resolved.baseUrl.value))) {
 		return CLASSIFIER_OFF;
 	}
 	const presetId = resolved.presetId.value;

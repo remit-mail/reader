@@ -311,6 +311,23 @@ describe("sending over MCP", () => {
 		assert.deepEqual(sends.sent, []);
 	});
 
+	it("says which file holds up a send", async () => {
+		const { outboxMessageId } = await outgoing(OutboxMessageStatus.draft);
+		await answerOf(
+			call("mint_outbox_attachment", {
+				outboxMessageId,
+				filename: "scan.pdf",
+				contentType: "application/pdf",
+				sizeBytes: 3,
+			}),
+		);
+
+		assert.match(
+			await refusalOf(call("send_outbox_message", { outboxMessageId })),
+			/"scan\.pdf" has not finished uploading/,
+		);
+	});
+
 	it("sends a draft once and refuses the repeat", async () => {
 		const { outboxMessageId } = await outgoing(OutboxMessageStatus.draft);
 		sends.sent.length = 0;

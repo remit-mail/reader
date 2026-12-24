@@ -148,10 +148,7 @@ export class RescanService {
 		account: RescanAccount,
 		input: RescanInput,
 	): Promise<RescanResultItem> {
-		const gate = await readClassifierGate(
-			this.deps.classifier,
-			account.accountConfigId,
-		);
+		const gate = await readClassifierGate(this.deps.classifier, account);
 		const ownAddresses = (
 			await this.deps.spam.accountService.listAllByAccountConfig(
 				account.accountConfigId,
@@ -242,7 +239,7 @@ export class RescanService {
 			spamArrivalOf({
 				account,
 				parsed,
-				raw,
+				raw: async () => Buffer.from(raw),
 				internalDate: message.internalDate,
 				sender,
 				filterDecision: await this.filterDecisionOf(message),

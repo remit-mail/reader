@@ -6,6 +6,7 @@
  */
 
 import assert from "node:assert/strict";
+import { Readable } from "node:stream";
 import { describe, it } from "node:test";
 import { BodyParseError, parseMessageBody } from "./body-parse.js";
 
@@ -125,17 +126,48 @@ describe("parseMessageBody", () => {
 		);
 	});
 
+	it("reads a mail that ends early, wherever it ends", async () => {
+		const forwarded = [
+			"Content-Type: message/rfc822",
+			"Content-Disposition: inline",
+			"",
+			leaf("plain", "Lunch?"),
+		].join("\r\n");
+		const mail = multipart("mixed", forwarded, leaf("plain", "See below"));
+
+		const texts = await Promise.all(
+			Array.from(mail, (_, end) => textOf(mail.slice(0, end))),
+		);
+
+		assert.equal(texts.length, mail.length);
+		assert.match(texts.at(-1) ?? "", /Lunch\?\s+See below/);
+	});
+
 	it("wraps a parser refusal so the catch site can attribute it", async () => {
-		const error = await parseMessageBody(
-			// A source the parser has to reject rather than tolerate.
-			null as unknown as Buffer,
-		).then(
+		const headersPastTheBound = `X-Long: ${"a".repeat(1024 * 1024)}`;
+		const error = await parseMessageBody(Buffer.from(headersPastTheBound)).then(
 			() => null,
 			(err: unknown) => err,
 		);
 
 		assert.ok(error instanceof BodyParseError);
 		assert.equal(error.name, "BodyParseError");
+	});
+
+	it("does not blame a mail that cannot be read", async () => {
+		const failure = new Error("storage is away");
+		const cannotOpen = async () => Promise.reject(failure);
+		const breaksOff = () =>
+			Readable.from(
+				(function* () {
+					yield Buffer.from("Subject: hi\r\n\r\nhel");
+					throw failure;
+				})(),
+			);
+
+		for (const open of [cannotOpen, breaksOff]) {
+			await assert.rejects(parseMessageBody(open), failure);
+		}
 	});
 
 	it("names an unknown charset, because that defect is identifiable", () => {

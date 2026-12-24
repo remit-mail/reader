@@ -64,7 +64,8 @@ model RequestValidationDetail {
   account in `details.accountId`, and `forward_original_missing` to a send of a
   forward that does not have its whole original in it, with the id of the original in
   `details.messageId`. An account update answers `account_password_required` to
-  another mail server without its password.
+  another mail server without its password, and to another login for sending, or
+  none any more, when that needs one.
   
   A connected calendar answers `read_only_calendar`, `scope_not_supported`,
   `connected_calendar` and `answer_in_connected_calendar`, and a sign-in
@@ -184,9 +185,11 @@ model MessagePlacementConflict {
 }
 
 @doc("""
-  The same flat 409 body, with the two codes this endpoint can answer with. No draft was made.
+  The same flat 409 body, with the three codes this endpoint can answer with. No draft was made, except for `attachment_not_copied`.
   
   `code: "message_text_pending"` — the text of the message is not stored yet, so it cannot be quoted. `details` carries `messageId`, and the same request succeeds once the text has been fetched.
+  
+  `code: "attachment_not_copied"` — the storage stopped answering while a file of a forward was copied. The draft that was started has no original in it, so it is not the forward; the same request makes a new one. `details` carries `filename`.
   
   `code: "message_placement_unsettled"` — as `MessagePlacementConflict`, with `details` carrying `accountId`, `messageId` and `reason`.
   """)
@@ -218,3 +221,17 @@ model EmptyTrashConflict is FolderRoleConflict;
   `code: "message_placement_unsettled"` — as `MessagePlacementConflict`, with `details` carrying `accountId`, `messageId` and `reason`.
   """)
 model MessageTextConflict is MessagePlacementConflict;
+
+@doc("""
+  The same flat 409 body, with the codes of `MessageTextConflict` and one more.
+  
+  `code: "attachment_not_copied"` — the storage stopped answering while the file was copied. The draft is as it was, and the same request can succeed. `details` carries `filename`.
+  """)
+model CopyOutboxAttachmentConflict is MessagePlacementConflict;
+
+@doc("""
+  The same flat 409 body. `code` is `conflict` when the draft can't be changed now, and one more code tells a change of From apart.
+  
+  `code: "attachment_not_copied"` — the storage stopped answering while a file of the draft was copied for the new From. The draft is as it was, and the same request can succeed. `details` carries `filename`.
+  """)
+model UpdateOutboxMessageConflict is ConflictError;

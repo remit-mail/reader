@@ -23,7 +23,7 @@ import {
 import { isNotFoundError } from "@remit/data-ports/errors";
 import { z } from "zod";
 import type { McpDeps } from "./deps.js";
-import { asJson, toolError } from "./tool-result.js";
+import { answered, asJson, toolError } from "./tool-result.js";
 
 export const MCP_ATTACHMENT_MAX_BYTES = 5 * 1024 * 1024;
 
@@ -63,7 +63,7 @@ const MAY_HAVE_ARRIVED =
 
 /** A sent message leaves the outbox once it is filed, so its id stops working. */
 const orGone = (error: unknown) => {
-	if (!isNotFoundError(error)) throw error;
+	if (!isNotFoundError(error)) return answered(error);
 	return toolError(
 		"No outgoing message has this id. It may have moved to another account under a new id: look for it in list_outbox_messages. Or it may have been sent and filed in the Sent folder, or deleted. Look in Sent before writing it again.",
 	);
@@ -148,16 +148,14 @@ export const registerMailTools = (
 			annotations: WRITE,
 		},
 		async ({ outboxMessageId, ...input }) =>
-			asJson(
-				await updateOutboxMessageFor(
-					deps.client,
-					deps.apiConfig,
-					accountConfigId,
-					outboxMessageId,
-					input,
-					"Refuse",
-				),
-			),
+			updateOutboxMessageFor(
+				deps.client,
+				deps.apiConfig,
+				accountConfigId,
+				outboxMessageId,
+				input,
+				"Refuse",
+			).then(asJson, answered),
 	);
 	server.registerTool(
 		"delete_outbox_message",
@@ -306,6 +304,12 @@ export const registerMessageDraftTool = (
 				toAddresses: draftInput.toAddresses.describe(
 					"Needed for a forward. Added to the recipients of a reply.",
 				),
+				ccAddresses: draftInput.ccAddresses.describe(
+					"Who gets a copy, besides those of a ReplyAll.",
+				),
+				bccAddresses: draftInput.bccAddresses.describe(
+					"Who gets a copy that nobody else sees.",
+				),
 				accountId: draftInput.accountId.describe(
 					"The account to send from. Absent: the account that received the message.",
 				),
@@ -313,14 +317,12 @@ export const registerMessageDraftTool = (
 			annotations: WRITE,
 		},
 		async ({ messageId, ...input }) =>
-			asJson(
-				await createMessageDraftFor(
-					deps.client,
-					deps.apiConfig,
-					accountConfigId,
-					messageId,
-					input,
-				),
-			),
+			createMessageDraftFor(
+				deps.client,
+				deps.apiConfig,
+				accountConfigId,
+				messageId,
+				input,
+			).then(asJson, answered),
 	);
 };
