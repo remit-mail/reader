@@ -56,7 +56,7 @@ model AccountExportRequest {
   @unixTime("milliseconds")
   updatedAt: int64;
 
-  @doc("Epoch millis after which the stored archive is reclaimed by its lifecycle policy")
+  @doc("Epoch millis after which the server may remove the archive, 30 days after it was ready. A self-hosted server removes it when a later copy of the same person is ready. Without a later copy the archive stays there until the person deletes their Remit account")
   @visibility(Lifecycle.Read)
   @unixTime("milliseconds")
   expiresAt?: int64;

@@ -11,8 +11,12 @@ import {
 } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
+import { Readable } from "node:stream";
 import { after, before, describe, it, type TestContext } from "node:test";
-import type { UpdateAccountInput } from "@remit/data-ports";
+import type {
+	UpdateAccountExportRequestInput,
+	UpdateAccountInput,
+} from "@remit/data-ports";
 import { MailboxCursorState } from "@remit/domain-enums";
 import {
 	accountTable,
@@ -786,6 +790,109 @@ describe("processAccountExport over SQLite repositories and filesystem storage",
 			assert.deepEqual(await archivesOf(event), [request.objectKey]);
 		});
 	}
+
+	describe("old copies of the same person", () => {
+		/** Another request of the person, with the files that a run of it left. */
+		const otherCopy = async (
+			{ accountConfigId }: { accountConfigId: string },
+			change: UpdateAccountExportRequestInput,
+		): Promise<{ archive: string; leftovers: string[] }> => {
+			const { accountExportRequestId } =
+				await repositories.accountExportRequest.create({
+					accountConfigId,
+					userId: "user000000000000000000001",
+					state: "Pending",
+				});
+			const [archive, ...leftovers] = await Promise.all(
+				["run1", "run2", "run2-lists/contents-0"].map((run) =>
+					storage.storeExportArchiveStream(
+						accountConfigId,
+						`${accountExportRequestId}-${run}`,
+						Readable.from([Buffer.from(run)]),
+					),
+				),
+			);
+			await repositories.accountExportRequest.update(accountExportRequestId, {
+				...change,
+				...(change.state === "Ready" && { objectKey: archive }),
+			});
+			return { archive, leftovers };
+		};
+		const kept = async (event: AccountExportEvent): Promise<string[]> => {
+			const { objectKey } = await requestOf(event);
+			return (await archivesOf(event)).filter((key) => key !== objectKey);
+		};
+
+		it("removes a copy past its expiresAt with everything of it", async () => {
+			const event = { type: "AccountExport" as const, ...(await seedTenant()) };
+			await otherCopy(event, { state: "Ready", expiresAt: Date.now() - 1 });
+
+			await run(event);
+
+			assert.deepEqual(await kept(event), []);
+		});
+
+		for (const state of ["Pending", "Processing", "Failed", "Ready"] as const) {
+			it(`keeps all files of a copy that is ${state} and not past its expiresAt`, async () => {
+				const event = {
+					type: "AccountExport" as const,
+					...(await seedTenant()),
+				};
+				const { archive, leftovers } = await otherCopy(event, {
+					state,
+					...(state === "Ready" && { expiresAt: Date.now() + 60_000 }),
+				});
+
+				await run(event);
+
+				assert.deepEqual(
+					(await kept(event)).sort(),
+					[archive, ...leftovers].sort(),
+				);
+			});
+		}
+
+		it("leaves the copies of somebody else alone", async () => {
+			const event = { type: "AccountExport" as const, ...(await seedTenant()) };
+			const other = { type: "AccountExport" as const, ...(await seedTenant()) };
+			const { archive } = await otherCopy(other, {
+				state: "Ready",
+				expiresAt: Date.now() - 1,
+			});
+
+			await run(event);
+
+			assert.ok((await archivesOf(other)).includes(archive));
+		});
+
+		it("keeps the files of a copy that is still being made while another gets ready", async () => {
+			const slow = { type: "AccountExport" as const, ...(await seedTenant()) };
+			const { accountConfigId } = slow;
+			const { accountExportRequestId } =
+				await repositories.accountExportRequest.create({
+					accountConfigId,
+					userId: "user000000000000000000001",
+					state: "Pending",
+				});
+			const fast = { ...slow, accountExportRequestId };
+			let whileBusy: string[] = [];
+			const tracked = trackingOpenBodies(storage, async () => {
+				await run(fast);
+				whileBusy = await archivesOf(slow);
+			});
+
+			await run(slow, tracked.storage);
+
+			assert.equal(whileBusy.length, 2);
+			assert.deepEqual(
+				(await archivesOf(slow)).sort(),
+				[
+					(await requestOf(slow)).objectKey,
+					(await requestOf(fast)).objectKey,
+				].sort(),
+			);
+		});
+	});
 
 	describe("two runs at the same time", () => {
 		for (const outcome of ["finishes", "fails"] as const) {
