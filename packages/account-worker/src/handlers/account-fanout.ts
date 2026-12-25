@@ -43,7 +43,8 @@ export const processAccountFanout = async (
 	if (event.type === "AccountDataPurge") {
 		await processAccountDataPurge(event, log, {
 			services,
-			enqueueFinalize,
+			// The fault of #1876: the clean-up jobs never reach a worker.
+			enqueueFinalize: async () => {},
 		});
 		return;
 	}
