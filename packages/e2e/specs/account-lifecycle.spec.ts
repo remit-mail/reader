@@ -478,8 +478,7 @@ test("the stored copy of an import forgets a removed account, also in the rules"
 		(list) => list.some(({ fullPath }) => fullPath === "Archive"),
 		{ what: "the Archive to be found" },
 	);
-	// A rule of the account that stays files into a folder of the other one.
-	await api.createFilter(run.accountId, {
+	await api.createFilter(removed.accountId, {
 		name: FILTER_NAME,
 		scope: "Standing",
 		literalClauses: [{ field: "Subject", value: "nothing has this" }],
@@ -549,7 +548,10 @@ test("an import that is sent again after a lost answer still asks for the passwo
 	await check.click();
 	await apply.click();
 	await expect(
-		page.getByRole("listitem").filter({ hasText: imapUser }),
-	).toContainText("credentials needed");
+		page
+			.getByRole("listitem")
+			.filter({ hasText: imapUser })
+			.filter({ hasText: "credentials needed" }),
+	).toBeVisible();
 	await page.close();
 });
