@@ -194,6 +194,22 @@ export class MessageTextPendingError extends ConflictError {
 	}
 }
 
+/**
+ * A repeated create of a draft that is no longer there under the id it was made
+ * with. Its own code, because nothing failed: the draft was sent, deleted or
+ * moved to another account, and making it again would bring it back.
+ */
+export class DraftGoneError extends ConflictError {
+	override name = "DraftGoneError";
+
+	constructor() {
+		super(
+			"This draft was already saved, and it is no longer there: it was sent, deleted or moved to another account. Look in Drafts and Sent before you write it again.",
+		);
+		this.publicApiError = { code: "draft_gone" };
+	}
+}
+
 export interface AttachmentName {
 	outboxAttachmentId: string;
 	filename: string;

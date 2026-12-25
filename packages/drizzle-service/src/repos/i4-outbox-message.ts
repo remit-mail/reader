@@ -8,7 +8,7 @@ import type {
 	UpdateOutboxMessageInput,
 } from "@remit/data-ports";
 import { decodeToken } from "@remit/data-ports/continuation-token";
-import { base36uuid } from "@remit/data-ports/id";
+import { base36uuid, deriveKeyedDraftId } from "@remit/data-ports/id";
 import { OutboxMessageStatus } from "@remit/domain-enums";
 import {
 	and,
@@ -30,7 +30,7 @@ import { ForbiddenError, NotFoundError } from "../error.js";
 import { resultList } from "../pagination.js";
 import { outboxAttachmentTable } from "../schema/i4-outbox-attachment.js";
 import { outboxMessageTable } from "../schema/i4-outbox-message.js";
-import { outboxSchedulingPartTable } from "../schema.js";
+import { outboxDraftKeyTable, outboxSchedulingPartTable } from "../schema.js";
 import { inList } from "./in-list.js";
 
 type DB = RepositoryDb;
@@ -66,8 +66,12 @@ function rowToOutboxMessage(
 	};
 }
 
-const newRow = (input: CreateOutboxMessageInput, now: number) => ({
-	outboxMessageId: base36uuid(),
+const newRow = (
+	input: CreateOutboxMessageInput,
+	now: number,
+	outboxMessageId = base36uuid(),
+) => ({
+	outboxMessageId,
 	accountId: input.accountId,
 	accountConfigId: input.accountConfigId,
 	fromAddress: input.fromAddress,
@@ -147,6 +151,43 @@ export class OutboxMessageRepo implements IOutboxMessageRepository {
 		return rows.map(
 			({ outboxMessageId }) => stored.get(outboxMessageId) as OutboxMessageItem,
 		);
+	}
+
+	/**
+	 * The key goes first, so a repeat fails on it and the batch writes nothing.
+	 * What a failure looks like differs per database, so the key itself says
+	 * whether it was a repeat.
+	 */
+	async createOnce(
+		input: CreateOutboxMessageInput,
+		draftKey: string,
+	): Promise<OutboxMessageItem | null> {
+		const { accountConfigId } = input;
+		const now = Date.now();
+		const outboxMessageId = deriveKeyedDraftId(accountConfigId, draftKey);
+		const [row] = await this.batch([
+			this.db
+				.insert(outboxDraftKeyTable)
+				.values({ outboxMessageId, accountConfigId, createdAt: now }),
+			this.db
+				.insert(outboxMessageTable)
+				.values(newRow(input, now, outboxMessageId))
+				.returning(),
+		] as const).then(
+			([, made]) => made,
+			async (error: unknown) => {
+				const used = await this.db
+					.select()
+					.from(outboxDraftKeyTable)
+					.where(eq(outboxDraftKeyTable.outboxMessageId, outboxMessageId));
+				if (used.length === 0) throw error;
+				return this.db
+					.select()
+					.from(outboxMessageTable)
+					.where(eq(outboxMessageTable.outboxMessageId, outboxMessageId));
+			},
+		);
+		return row ? rowToOutboxMessage(row) : null;
 	}
 
 	async get(
