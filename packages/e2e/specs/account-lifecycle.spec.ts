@@ -29,6 +29,7 @@ import {
 	waitForServerMailbox,
 } from "../src/imap.js";
 import {
+	connectIsolatedAccount,
 	type IsolatedAccount,
 	type IsolatedRun,
 	mintStoredId,
@@ -463,5 +464,38 @@ test("an erased mail takes its invitation and its labels along", async () => {
 
 	await expect
 		.poll(() => rowsHolding([messageId]), { timeout: 15_000 })
+		.toEqual({});
+});
+
+test("the stored copy of an import forgets a removed account, also in the rules", async () => {
+	databaseOnly("the stored copy of an import is on no public surface");
+
+	const run = await provisionIsolatedRun("E2E Copy Of An Import");
+	const api = new ApiClient(run);
+	const removed = await connectIsolatedAccount(api, "E2E Removed");
+	const folders = await waitFor(
+		() => api.listMailboxes(removed.accountId),
+		(list) => list.some(({ fullPath }) => fullPath === "Archive"),
+		{ what: "the Archive to be found" },
+	);
+	// A rule of the account that stays files into a folder of the other one.
+	await api.createFilter(run.accountId, {
+		name: FILTER_NAME,
+		scope: "Standing",
+		literalClauses: [{ field: "Subject", value: "nothing has this" }],
+		actionMailboxId: folders.find(({ fullPath }) => fullPath === "Archive")
+			?.mailboxId,
+	});
+	const { document } = await api.exportConfig();
+	const report = await api.importConfig({
+		document,
+		mode: "apply",
+		onExisting: "merge",
+	});
+	expect(report.errors).toEqual([]);
+
+	expect((await api.deleteAccount(removed.accountId)).ok).toBe(true);
+	await expect
+		.poll(() => rowsHolding([removed.accountId]), { timeout: 15_000 })
 		.toEqual({});
 });
