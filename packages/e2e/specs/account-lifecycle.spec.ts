@@ -499,3 +499,57 @@ test("the stored copy of an import forgets a removed account, also in the rules"
 		.poll(() => rowsHolding([removed.accountId]), { timeout: 15_000 })
 		.toEqual({});
 });
+
+test("an import that is sent again after a lost answer still asks for the password", async ({
+	browser,
+}) => {
+	const run = await provisionIsolatedRun("E2E Lost Answer");
+	const { document } = await new ApiClient(run).exportConfig();
+	const imapUser = mintImapUser();
+	const [account] = document.accounts as Array<Record<string, unknown>>;
+	const file = {
+		...document,
+		accounts: [
+			account,
+			{
+				...account,
+				accountId: mintStoredId(),
+				email: imapUser,
+				username: imapUser,
+			},
+		],
+	};
+	const page = await browser.newPage({ storageState: run.storageState });
+	const check = page.getByRole("button", { name: "Check the file" });
+	const apply = page.getByRole("button", { name: /^Import \d+ changes$/ });
+
+	await page.goto("/import");
+	await page.locator('input[type="file"]').setInputFiles({
+		name: "reader-config.json",
+		mimeType: "application/json",
+		buffer: Buffer.from(JSON.stringify(file)),
+	});
+	await check.click();
+	await expect(apply).toBeVisible();
+	// The server writes the file, and its answer never arrives.
+	await page.route(
+		"**/api/config/import",
+		async (route) => {
+			await route.fetch();
+			await route.abort();
+		},
+		{ times: 1 },
+	);
+	await apply.click();
+	await expect(
+		page.getByText("The import ended without a report"),
+	).toBeVisible();
+
+	// The page says to import the same file again.
+	await check.click();
+	await apply.click();
+	await expect(
+		page.getByRole("listitem").filter({ hasText: imapUser }),
+	).toContainText("credentials needed");
+	await page.close();
+});
