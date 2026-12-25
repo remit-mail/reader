@@ -2,30 +2,30 @@ namespace RemitImap;
 
 @doc("Names a key of `AddressFlags` that a client may address in `PATCH /addresses/{addressId}`. `wellknown` is deliberately absent: it is server-owned, derived from engagement counters, and is never written or removed by a client.")
 enum AddressFlagKey {
-  @doc("AddressFlags.trusted")
+  @doc("Pictures in their mail load by themselves")
   Trusted: "trusted",
 
-  @doc("AddressFlags.blocked")
+  @doc("Their mail goes to Junk, and pictures in it never load")
   Blocked: "blocked",
 
-  @doc("AddressFlags.muted")
+  @doc("Their new mail gives no notification")
   Muted: "muted",
 
-  @doc("AddressFlags.vip")
+  @doc("Their mail gets priority")
   Vip: "vip",
 
-  @doc("AddressFlags.junkOnly")
+  @doc("Their address was only seen in Junk, so it is not suggested when you write a mail")
   JunkOnly: "junkOnly",
 
-  @doc("AddressFlags.category")
+  @doc("Their mail gets the category that you chose")
   Category: "category",
 
-  @doc("AddressFlags.autoArchive")
+  @doc("Their mail skips the inbox and goes to Archive")
   AutoArchive: "autoArchive",
 
-  @doc("AddressFlags.unsubscribed")
+  @doc("You unsubscribed, so their new mail is marked as read")
   Unsubscribed: "unsubscribed",
 
-  @doc("AddressFlags.neverSpam")
+  @doc("Their mail is never treated as spam")
   NeverSpam: "neverSpam",
 }

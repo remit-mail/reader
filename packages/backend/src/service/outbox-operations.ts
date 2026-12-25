@@ -11,6 +11,7 @@ import type {
 	OutboxAttachmentItem,
 	OutboxMessageItem,
 } from "@remit/data-ports";
+import { BadRequestError } from "@remit/data-ports/errors";
 import { writtenAboveSignature } from "@remit/data-ports/quoted-message";
 import { OutboxAttachmentRejectionReason } from "@remit/domain-enums";
 import type {
@@ -100,10 +101,29 @@ export const createOutboxMessageFor = async (
 		references: input.references,
 		missingOriginalId: input.missingOriginalId,
 	};
-	const outbox = input.sendImmediately
-		? await client.outboxQueue.createAndSend(message)
-		: await client.outboxQueue.createDraft(message);
-	return toOutboxMessageResponse(config, outbox);
+	const { draftKey } = input;
+	if (input.sendImmediately) {
+		if (draftKey !== undefined) {
+			throw new BadRequestError(
+				"A mail with a draftKey is made as a draft first, and then sent by its id. Leave out sendImmediately.",
+			);
+		}
+		return toOutboxMessageResponse(
+			config,
+			await client.outboxQueue.createAndSend(message),
+		);
+	}
+	const draft = await client.outboxQueue.createDraft(message, draftKey);
+	return toOutboxMessageResponse(
+		config,
+		draft,
+		draftKey === undefined
+			? []
+			: await client.outboxAttachment.listFor(
+					accountConfigId,
+					draft.outboxMessageId,
+				),
+	);
 };
 
 /**
