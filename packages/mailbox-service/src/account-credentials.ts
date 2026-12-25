@@ -9,7 +9,10 @@
 import type { AccountItem } from "@remit/data-ports";
 import { signInProviderOf } from "@remit/data-ports/account-sign-in";
 import { AccountService, ConnectionState } from "@remit/domain-enums";
-import type { AccessTokenService } from "@remit/mail-oauth-service";
+import type {
+	AccessTokenService,
+	AccountServiceName,
+} from "@remit/mail-oauth-service";
 import { RefreshTokenError } from "@remit/mail-oauth-service";
 import {
 	deserializeEncryptedPayload,
@@ -174,12 +177,15 @@ export const resolveConnectionCredentials = async (
 	if (stored.status === "signIn") {
 		return {
 			status: "resolved",
-			credentials: await resolveOauthCredentials(
-				account.accountId,
-				stored.provider,
-				stored.refreshTokenHash,
-				deps,
-			),
+			credentials: {
+				kind: "accessToken",
+				accessToken: await resolveAccessToken(
+					account.accountId,
+					AccountService.Mail,
+					stored,
+					deps,
+				),
+			},
 		};
 	}
 
@@ -202,12 +208,16 @@ const resolvePasswordCredentials = async (
 	return { kind: "password", password };
 };
 
-const resolveOauthCredentials = async (
+/** An access token for one service of a sign-in. Throws `RefreshTokenError`. */
+export const resolveAccessToken = async (
 	accountId: string,
-	provider: string,
-	refreshTokenHash: string,
+	service: AccountServiceName,
+	{
+		provider,
+		refreshTokenHash,
+	}: { provider: string; refreshTokenHash: string },
 	deps: AccountCredentialsDeps,
-): Promise<MailCredentials> => {
+): Promise<string> => {
 	const refreshToken = await deps.secrets.decrypt(
 		deserializeEncryptedPayload(JSON.parse(refreshTokenHash)),
 	);
@@ -216,7 +226,7 @@ const resolveOauthCredentials = async (
 	const token = await deps.tokenService.getAccessToken({
 		accountId,
 		provider,
-		service: AccountService.Mail,
+		service,
 		refreshToken,
 	});
 
@@ -230,7 +240,7 @@ const resolveOauthCredentials = async (
 		await deps.persistRotatedToken(accountId, encryptedHash, Date.now());
 	}
 
-	return { kind: "accessToken", accessToken: token.accessToken };
+	return token.accessToken;
 };
 
 /**

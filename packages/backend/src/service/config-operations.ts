@@ -3,6 +3,7 @@ import type {
 	ConfigDescriptionResponse,
 	ConfigImportReport,
 	ImportConfigInput,
+	SignInProvider,
 } from "@remit/api-openapi-types";
 import type { ReaderConfigDocument } from "@remit/config-format/document";
 import {
@@ -12,6 +13,7 @@ import {
 	readConfigForExport,
 } from "@remit/config-transfer";
 import type { AccountConfigItem, MailboxItem } from "@remit/data-ports";
+import { resolveClassification } from "@remit/data-ports/classification-resolver";
 import { ConfigNotEmptyError } from "@remit/data-ports/errors";
 import type { CanonicalMailboxRoleValue } from "@remit/data-ports/folder-role";
 import type { ProviderList } from "@remit/mail-oauth-service";
@@ -30,6 +32,11 @@ import {
 	writeFolderRoleAppointment,
 } from "../handlers/folder-role-appointments.js";
 import type { RemitClient } from "./data-client.js";
+import {
+	serviceAddressOf,
+	signInProvidersOf,
+	toAccountSignIn,
+} from "./sign-in.js";
 import { startRead } from "./start-read.js";
 
 const toAccountConfigResponse = (
@@ -54,6 +61,7 @@ const toAccountConfigResponse = (
 const emptyConfigResponse = (
 	accountConfigId: string,
 	commit: string,
+	signInProviders: SignInProvider[],
 ): ConfigDescriptionResponse => {
 	const now = Date.now();
 	return {
@@ -65,7 +73,7 @@ const emptyConfigResponse = (
 			updatedAt: now,
 		},
 		accounts: [],
-		signInProviders: [],
+		signInProviders,
 		buildCommit: commit,
 	};
 };
@@ -84,9 +92,18 @@ export const getConfigFor = async (
 	const importsRead = startRead(
 		client.configImport.listByAccountConfig(accountConfigId),
 	);
+	const openChangesRead = startRead(
+		client.calendarStore.repos.calendarChange.countByAccount(accountConfigId),
+	);
+	const providersRead = startRead(client.providers());
+	const deploymentRead = startRead(client.getClassificationDefault());
 	const [accountConfig] = await client.accountConfig.get([accountConfigId]);
 	if (!accountConfig) {
-		return emptyConfigResponse(accountConfigId, commit);
+		return emptyConfigResponse(
+			accountConfigId,
+			commit,
+			signInProvidersOf(await providersRead),
+		);
 	}
 
 	// Filter out deleted accounts (tombstone pattern)
@@ -108,6 +125,8 @@ export const getConfigFor = async (
 	const overridesOf = (accountId: string): AccountOverrides =>
 		overridesByAccount.get(accountId) ?? {};
 
+	const listed = await providersRead;
+
 	// One mailbox list per account, fetched in parallel: `findFolderForRole`
 	// needs each account's folders to fill any role the user hasn't appointed
 	// yet (RFC 032: "the map is never empty for a normal provider").
@@ -126,11 +145,19 @@ export const getConfigFor = async (
 	// read rather than a route of its own, so nothing has to poll for it.
 	const pendingImport = pendingImportOf(await importsRead);
 
+	const openChanges = await openChangesRead;
+	const baseUrl = serviceAddressOf(
+		resolveClassification({
+			rows: allSettings,
+			deployment: await deploymentRead,
+			accountConfigCreatedAt: accountConfig.createdAt,
+		}),
+	);
 	return {
 		accountConfig: toAccountConfigResponse(accountConfig),
 		...(pendingImport ? { pendingImport } : {}),
 		buildCommit: commit,
-		signInProviders: [],
+		signInProviders: signInProvidersOf(listed),
 		accounts: activeAccounts.map((acc) =>
 			toAccountResponse(
 				acc,
@@ -140,6 +167,10 @@ export const getConfigFor = async (
 					appointmentsByAccount.get(acc.accountId) ?? new Map(),
 					mailboxesByAccount.get(acc.accountId) ?? [],
 				),
+				toAccountSignIn(acc, listed, openChanges.get(acc.accountId) ?? 0, {
+					settings: allSettings,
+					baseUrl,
+				}),
 			),
 		),
 	};

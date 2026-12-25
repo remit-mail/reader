@@ -4,6 +4,11 @@ import type {
 	QueueProducer,
 } from "@remit/data-ports";
 import type {
+	CalendarJobEvent,
+	PushCalendarChangeEvent,
+	SyncCalendarEvent,
+} from "@remit/data-ports/calendar-events";
+import type {
 	FlagPushEvent,
 	MailboxManagementEvent,
 	MessageMoveQueueEvent,
@@ -15,15 +20,22 @@ import type { SyncMailboxesEvent } from "./trigger-sync.js";
 
 export type SyncQueueEvent =
 	| SyncMailboxesEvent
+	| SyncCalendarEvent
 	| FlagPushEvent
 	| MailboxManagementEvent
 	| MessageMoveQueueEvent;
+
+export type CalendarQueue = Pick<QueueProducer<CalendarJobEvent>, "send">;
 
 export interface RemitClientQueues {
 	sync: FifoQueueProducer<SyncQueueEvent>;
 	accountFanout: QueueProducer<AccountFanoutEvent>;
 	smtp: QueueProducer<SendMessageEvent>;
-	messageManagement: QueueProducer<PlacementMovePushEvent>;
+	messageManagement: QueueProducer<
+		PlacementMovePushEvent | PushCalendarChangeEvent
+	>;
+	/** Every calendar job. The host picks where each one goes. */
+	calendar: CalendarQueue;
 	body: QueueProducer<SyncMessageBodyEvent>;
 }
 

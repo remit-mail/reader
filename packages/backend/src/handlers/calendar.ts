@@ -8,6 +8,7 @@ import {
 	type CalendarFeedFetcher,
 	CalendarWork,
 	DEFAULT_CALENDAR_URL_SEGMENT,
+	isConnected,
 	isResolvableZone,
 	prepareCalendarObject,
 	provisionDefaultCalendar,
@@ -32,9 +33,16 @@ import type {
 	UpdateCalendarCollectionInput,
 } from "@remit/data-ports";
 import { normalizeCalendarUrlSegment } from "@remit/data-ports/id";
-import { CalendarComponentSet, CalendarSource } from "@remit/domain-enums";
+import {
+	AccountService,
+	CalendarComponentSet,
+	CalendarSource,
+} from "@remit/domain-enums";
 import { defaultErrorCode } from "../error.js";
-import { requestCalendarRefresh } from "../service/calendar-refresh.js";
+import {
+	requestCalendarRefresh,
+	requestCalendarSync,
+} from "../service/calendar-refresh.js";
 import type { RemitClient } from "../service/data-client.js";
 import type { QueueName } from "../service/queues.js";
 import type {
@@ -116,6 +124,11 @@ export const badRequest = (error: CalendarRefusal) => ({
 export const notFound = (message: string) => ({
 	statusCode: 404,
 	body: { code: defaultErrorCode(404), message },
+});
+
+export const conflict = (error: CalendarRefusal) => ({
+	statusCode: 409,
+	body: { code: wireCode(error.code), message: error.message },
 });
 
 export const preconditionFailed = (message: string) => ({
@@ -211,11 +224,26 @@ export const findCalendarFor = async (
 	return { ok: true, value: found };
 };
 
+/** Whether a connected calendar is on, and its account still syncs calendars. */
+const isTurnedOn = async (
+	deps: CalendarDeps,
+	{ accountConfigId, accountId, subscriptionEnabled }: CalendarCollectionItem,
+): Promise<boolean> => {
+	if (!subscriptionEnabled) return false;
+	const accounts = await deps.accounts.listAllByAccountConfig(accountConfigId);
+	return accounts.some(
+		(account) =>
+			account.accountId === accountId &&
+			account.syncedServices.includes(AccountService.Calendar),
+	);
+};
+
 /**
  * One of the caller's collections that a person may write events into. A
  * subscribed collection holds what its feed holds: an edit made here would be
  * overwritten by the next refresh, so it is refused rather than accepted and
- * silently lost.
+ * silently lost. A connected one takes an edit while the provider lets the
+ * person make it and the calendar is on.
  */
 export const findWritableCalendarFor = async (
 	deps: CalendarDeps,
@@ -234,6 +262,19 @@ export const findWritableCalendarFor = async (
 		return refuseCalendar(
 			"ReadOnlyCalendar",
 			`"${found.value.displayName}" is subscribed to a feed and is read-only — change the event where the feed comes from`,
+		);
+	}
+	if (!isConnected(found.value)) return found;
+	if (found.value.readOnly) {
+		return refuseCalendar(
+			"ReadOnlyCalendar",
+			`you can look at "${found.value.displayName}", but not change it`,
+		);
+	}
+	if (!(await isTurnedOn(deps, found.value))) {
+		return refuseCalendar(
+			"ReadOnlyCalendar",
+			`"${found.value.displayName}" is turned off — turn it on to change its events`,
 		);
 	}
 	return found;
@@ -536,7 +577,7 @@ export const CalendarOperations = {
 
 	CalendarOperations_refreshCalendars: async (
 		_context,
-		ctx: HandlerContext<"accountFanout">,
+		ctx: HandlerContext<"accountFanout" | "calendar">,
 	) => {
 		const requestedAt = Date.now();
 		await requestCalendarRefresh(
@@ -553,7 +594,7 @@ export const CalendarOperations = {
 
 export const CalendarDetailOperations: Record<
 	CalendarCollectionDetailOperationIds,
-	OperationHandler<CalendarDetailOperationIds>
+	OperationHandler<CalendarDetailOperationIds, "calendar">
 > = {
 	CalendarDetailOperations_getCalendar: async (
 		context,
@@ -570,7 +611,7 @@ export const CalendarDetailOperations: Record<
 
 	CalendarDetailOperations_updateCalendar: async (
 		context,
-		ctx: HandlerContext,
+		ctx: HandlerContext<"calendar">,
 	) => {
 		const accountConfigId = ctx.identity.accountConfigId;
 		const { calendarId } = context.request.params as { calendarId: string };
@@ -587,6 +628,14 @@ export const CalendarDetailOperations: Record<
 			return updated.error.code === "NotFound"
 				? notFound(updated.error.message)
 				: badRequest(updated.error);
+		}
+		if (body.subscriptionEnabled && isConnected(updated.value)) {
+			await requestCalendarSync(ctx.client.queues.calendar, {
+				accountId: updated.value.accountId,
+				accountConfigId,
+				calendarId,
+				requestedAt: Date.now(),
+			});
 		}
 		return toCalendarResponse(updated.value);
 	},

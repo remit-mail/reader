@@ -26,3 +26,15 @@ export function composeSettingName(
 ): StoredSettingName {
 	return `${base}${SETTING_NAME_SEPARATOR}${target}`;
 }
+
+/** The two parts of a stored name. A setting without a target has an empty one. */
+export const splitSettingName = (
+	name: StoredSettingName,
+): { base: string; target: string } => {
+	const index = name.indexOf(SETTING_NAME_SEPARATOR);
+	if (index === -1) return { base: name, target: "" };
+	return {
+		base: name.slice(0, index),
+		target: name.slice(index + SETTING_NAME_SEPARATOR.length),
+	};
+};

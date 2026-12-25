@@ -156,6 +156,7 @@ function sandbox({ stubWrapper = true } = {}) {
 
 	return {
 		cwd,
+		bin,
 		bindir,
 		onPath: () => readdirSync(bindir).sort(),
 		run(args, env = {}) {
@@ -363,19 +364,22 @@ describe("the wrapper a deployment is managed with", () => {
 		assert.deepEqual(box.onPath(), ["remit"]);
 	});
 
-	it("says so once when it takes the place of the command line", () => {
+	it("takes the place of the command line, and warns about another one", () => {
 		const box = sandbox();
 		const remit = join(box.bindir, "remit");
 		cpSync(BASH, remit, { dereference: true });
 		const args = ["--origin", ORIGIN, "--dir", join(box.cwd, "reader")];
 		const first = box.run(args);
 		assert.equal(first.status, 0, first.output);
-		assert.match(first.stderr, /remit was the remit command line/);
-		assert.match(first.stderr, /sh -s -- .*\/remit-mail\n/);
 		assert.match(readFileSync(remit, "utf8"), /^#!\/bin\/sh\n/);
-		const again = box.run(args);
+		assert.doesNotMatch(first.stderr, /another remit/);
+		const other = join(box.cwd, "own");
+		mkdirSync(other);
+		cpSync(BASH, join(other, "remit"), { dereference: true });
+		const PATH = `${other}:${box.bin}`;
+		const again = box.run(args, { PATH });
 		assert.equal(again.status, 0, again.output);
-		assert.doesNotMatch(again.stderr, /command line/);
+		assert.match(again.stderr, /own\/remit is another remit/);
 	});
 
 	it("is remit-<name> for a named one, beside the default deployment's", () => {

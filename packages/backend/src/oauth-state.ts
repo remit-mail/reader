@@ -7,6 +7,9 @@ export interface OAuthState {
 	nonce: string;
 	/** In milliseconds. */
 	expiresAt: number;
+	provider: string;
+	/** The account the sign-in is for, when the person started from one. */
+	accountId?: string;
 	/** What the sign-in asked the provider for. */
 	services: AccountServiceName[];
 	/**
@@ -90,13 +93,3 @@ export async function verifyState(
 
 /** The web client's account settings, where every sign-in with a provider lands. */
 export const ACCOUNT_SETTINGS_ROUTE = "/settings/accounts";
-
-/** Where a refused sign-in sends the browser back to, carrying why. */
-export const oauthRefusalUrl = (
-	webOrigin: string,
-	oauthError: string,
-): string => {
-	const url = new URL(`${webOrigin}${ACCOUNT_SETTINGS_ROUTE}`);
-	url.searchParams.set("oauthError", oauthError);
-	return url.toString();
-};

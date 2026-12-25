@@ -9,6 +9,7 @@
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
 import {
+	appendFileSync,
 	chmodSync,
 	copyFileSync,
 	existsSync,
@@ -1400,6 +1401,33 @@ describe("remit update — a release that leaves queues.json unchanged", () => {
 	});
 });
 
+describe("remit update — from a release that signed in with a password", () => {
+	for (const connector of ["off", "on"]) {
+		it(`names the steps with the connector ${connector}, and doesn't turn it on`, () => {
+			const box = sandbox({
+				scenario: { probe: "ok", migrate_exit: 0 },
+				installedWrapper: `${WRAPPER_SOURCE}\napi_in_stack() {\n\t:\n}\n`,
+			});
+			const env = join(box.deployment, ".env");
+			const profiles = connector === "on" ? "internal,mcp" : "internal";
+			writeFileSync(
+				env,
+				readFileSync(env, "utf8").replace(
+					COMPOSE_PROFILES_LINE,
+					`COMPOSE_PROFILES=${profiles}`,
+				),
+			);
+			const result = box.run(["update"]);
+			assert.equal(result.status, 0, result.stderr);
+			const { message } = box.stateJson().run;
+			assert.match(message, /'remit login https:\/\/mail\.example\.test'/);
+			assert.equal(message.includes("remit mcp enable"), connector === "off");
+			assert.ok(result.stdout.includes(message), result.stdout);
+			assert.equal(box.dotenv("COMPOSE_PROFILES"), profiles);
+		});
+	}
+});
+
 // What the asset base names is a shell script this box then runs as root, so
 // it is not read on the same terms as any other setting: https, and the origin
 // the manifest is already trusted from unless the deployment says otherwise.
@@ -1670,8 +1698,8 @@ describe("the snapshot of an install that names a file per database", () => {
 describe("gate condition 1 — this run's migrate", () => {
 	const box = sandbox({
 		scenario: {
-			migrate_recreate: "no",
-			migrate_recreate2: "yes",
+			migrate_starts: "no",
+			migrate_starts2: "yes",
 			migrate_exit: 0,
 			probe: "ok",
 			probe2: "ok",
@@ -1679,10 +1707,67 @@ describe("gate condition 1 — this run's migrate", () => {
 	});
 	box.run(["update"]);
 
-	it("fails when the recreate silently no-ops, rather than reading the previous run's success", () => {
+	it("fails when the `up` silently no-ops, rather than reading the previous run's success", () => {
 		const run = box.stateJson().run;
 		assert.equal(run.outcome, "rolledBack");
-		assert.match(run.message, /never replaced/);
+		assert.match(run.message, /migration did not run/);
+	});
+});
+
+// Compose starts the same migrate container again when neither .env nor the
+// compose file moved.
+describe("remit update — to the version that already runs", () => {
+	const upToDate = (scenario) => {
+		const box = sandbox({ scenario: { probe: "ok", ...scenario } });
+		assert.equal(box.run(["update", "--tag", "v1.5.0"]).status, 0);
+		return box;
+	};
+
+	it("succeeds and leaves every service running", () => {
+		const box = upToDate();
+		const before = migrateCid(box);
+		const running = box.running();
+		const result = box.run(["update", "--tag", "v1.5.0"]);
+		assert.equal(result.status, 0, result.stderr);
+		assert.equal(migrateCid(box), before);
+		assert.equal(box.stateJson().run.outcome, "succeeded");
+		assert.deepEqual(box.running(), running);
+	});
+
+	it("brings the server back when the migration really fails", () => {
+		const box = upToDate({ migrate_exit2: 0 });
+		const running = box.running();
+		appendFileSync(join(box.fake, "scenario"), "\nmigrate_exit=1");
+		box.run(["update", "--tag", "v1.5.0"]);
+		const run = box.stateJson().run;
+		assert.equal(run.outcome, "rolledBack");
+		assert.match(run.message, /migration failed \(exit 1\)/);
+		assert.deepEqual(box.running(), running);
+	});
+
+	it("starts the whole stack where a failed rollback left only the gate set up", () => {
+		const box = sandbox({
+			scenario: { probe: "ok", services: "queue backend caddy" },
+		});
+		const result = box.run(["update", "--tag", "v1.0.0"]);
+		assert.equal(result.status, 0, result.stderr);
+		assert.deepEqual(box.running(), WHOLE_STACK);
+	});
+});
+
+describe("remit update — fails before the new release's migrate starts", () => {
+	it("brings the server back on the version it ran", () => {
+		const box = sandbox({ scenario: { probe: "ok" } });
+		const running = box.running();
+		// A directory in the way of a staged file is a rename that fails.
+		const blocker = join(box.deployment, "queues.json.incoming");
+		mkdirSync(blocker);
+		box.run(["update"]);
+		// The run gave it the file's mode, which the cleanup cannot enter.
+		chmodSync(blocker, 0o755);
+		assert.equal(box.stateJson().run.outcome, "rolledBack");
+		assert.equal(box.dotenv("REMIT_TAG"), "v1.0.0");
+		assert.deepEqual(box.running(), running);
 	});
 });
 
@@ -2189,7 +2274,7 @@ describe("the control seam", () => {
 			startedAt: "2026-07-20T08:00:00Z",
 			snapshot: join(box.state, "snapshots", "run-1"),
 			services: ALL_SERVICES,
-			migrateBefore: "cmigrate-old",
+			migrateBefore: "an-earlier-start",
 			phase: "stopping",
 		});
 		writeFileSync(
@@ -2415,7 +2500,7 @@ describe("recovery branches on the recorded phase", () => {
 			startedAt: "2026-07-20T08:00:00Z",
 			snapshot: join(box.state, "snapshots", "run-1"),
 			services: ALL_SERVICES,
-			migrateBefore: "cmigrate-old",
+			migrateBefore: "an-earlier-start",
 			phase,
 		});
 		mkdirSync(join(box.state, "snapshots", "run-1"), { recursive: true });
@@ -2502,7 +2587,7 @@ function interruptedAfterTheMigration(phase, scenario = {}) {
 		startedAt: "2026-07-20T08:00:00Z",
 		snapshot: dirname(snapshot),
 		services: ALL_SERVICES,
-		migrateBefore: "cmigrate-old",
+		migrateBefore: "an-earlier-start",
 		phase,
 	});
 	return box;
@@ -2510,11 +2595,14 @@ function interruptedAfterTheMigration(phase, scenario = {}) {
 
 const migrateCid = (box) => readFileSync(join(box.fake, "cid-migrate"), "utf8");
 
-// The gate reads the migrate container id from before the update, and after an
-// interruption the breadcrumb is the only place that survives. Nothing in the
-// deployment has moved since, so compose reuses the exited one-shot.
-describe("the gate honours the recorded migrate container (reader#494)", () => {
-	const box = interruptedAfterTheMigration("verifying");
+// The gate reads when migrate last started before the update, and after an
+// interruption the breadcrumb is the only place that survives. An `up` that
+// starts migrate no second time leaves only that reading to tell the update's
+// own run by.
+describe("the gate honours the recorded start of migrate (reader#494)", () => {
+	const box = interruptedAfterTheMigration("verifying", {
+		migrate_starts: "no",
+	});
 	const before = migrateCid(box);
 	const result = box.run(["update", "--recover"]);
 
@@ -2566,6 +2654,37 @@ describe("a run interrupted after its verdict is never rolled back (reader#494)"
 
 	it("brings the app plane back up", () => {
 		assert.ok(box.log().includes("compose up -d queue migrate backend"));
+	});
+});
+
+describe("the command a recovery that could not install its files tells people to run", () => {
+	it("finishes the update with the whole stack up", () => {
+		const box = sandbox({
+			tag: "v1.5.0",
+			scenario: { probe: "ok", services: "queue backend caddy" },
+		});
+		mkdirSync(join(box.state, "host-files", "run-1", "incoming"), {
+			recursive: true,
+		});
+		box.writeBreadcrumb({
+			runId: "run-1",
+			fromVersion: "v1.0.0",
+			targetVersion: "v1.5.0",
+			startedAt: "2026-07-20T08:00:00Z",
+			snapshot: join(box.state, "snapshots", "run-1"),
+			services: ALL_SERVICES,
+			migrateBefore: "before",
+			phase: "committing",
+		});
+		box.run(["update", "--recover"]);
+		const { outcome, message } = box.stateJson().run;
+		assert.equal(outcome, "rollbackFailed");
+		const [, command] = message.match(/run 'remit (update --tag \S+)'/);
+
+		const result = box.run(command.split(" "));
+		assert.equal(result.status, 0, result.stderr);
+		assert.equal(box.stateJson().run.outcome, "succeeded");
+		assert.deepEqual(box.running(), WHOLE_STACK);
 	});
 });
 
@@ -3404,7 +3523,7 @@ describe("remit update --recover from a host shell", () => {
 				"startedAt=2026-07-20T08:00:00Z",
 				`snapshot=${join(b.updaterState, "snapshots", "run-1")}`,
 				`services=${ALL_SERVICES}`,
-				"migrateBefore=cmigrate-old",
+				"migrateBefore=an-earlier-start",
 				"phase=snapshotting",
 				"",
 			].join("\n"),

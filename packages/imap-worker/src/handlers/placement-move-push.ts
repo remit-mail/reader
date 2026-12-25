@@ -143,7 +143,9 @@ export const handlePlacementMovePush = async (
 	const emit = emitFrom(ctx);
 	const {
 		account: accountService,
+		address: addressService,
 		mailbox: mailboxService,
+		mailboxSpecialUse: mailboxSpecialUseService,
 		message: messageService,
 		threadMessage: threadMessageService,
 		placementMove: markerService,
@@ -217,6 +219,15 @@ export const handlePlacementMovePush = async (
 			"Placement move already settled; marker dropped without pushing",
 		);
 		return;
+	}
+
+	// The filing was cut off before it marked its push as queued, so it may not
+	// have got to the addresses either.
+	if (marker.state === "pending") {
+		await addressService.reconcileJunkOnlyForMessage(
+			messageId,
+			await mailboxSpecialUseService.resolveJunkRolesForConfig(accountConfigId),
+		);
 	}
 
 	// The worker has picked up the event and is about to actually attempt the

@@ -14,9 +14,7 @@
 #   restore=ok|fail           the restore helper container
 #   migrate_exit=N            this run's migrate exit code
 #   migrate_exit2=N           the same after a restore, for the rollback's gate
-#   migrate_recreate=yes|no   forces whether `up -d` gives migrate a new
-#                             container id; unset, the compose file and .env
-#                             decide, the way Compose decides
+#   migrate_starts=yes|no     whether `up -d` starts the migrate one-shot
 #   run_exit=N                exit code of the `compose run` one-shot
 #   parse=ok|refused          whether docker accepts the `node -e` parse at all
 #   health=healthy|unhealthy  what the gate's healthchecks report
@@ -136,7 +134,7 @@ next_id() {
 # Compose recreates a container when the configuration it was started from has
 # moved, and leaves it alone when it has not. The exited migrate one-shot is
 # where that shows: an `up` against an unchanged .env and compose file reuses
-# it, so the container id is the same on both sides of a gate that reads it.
+# it and starts it again, so the start time moves and the container id does not.
 # env-seen-<svc>/compose-seen-<svc> are the copies each container was started
 # from; a test seeds them to say the stack is already in sync with the
 # deployment on disk.
@@ -148,12 +146,7 @@ config_moved() {
 }
 
 recreate() {
-	_forced=""
-	if [ "$1" = "migrate" ]; then _forced=$(pick migrate_recreate ""); fi
-	if [ "$_forced" = "no" ] && [ -f "$S/cid-$1" ]; then
-		return 0
-	fi
-	if [ "$_forced" != "yes" ] && [ -f "$S/cid-$1" ] && ! config_moved "$1"; then
+	if [ -f "$S/cid-$1" ] && ! config_moved "$1"; then
 		return 0
 	fi
 	_id=$(next_id "$1")
@@ -530,6 +523,9 @@ compose_cmd() {
 				ln -f "$(dirname "$_compose_file")/queues.json" "$S/queue-bind"
 				cat "$S/queue-bind" >>"$S/queue-starts"
 			fi
+			if [ "$_s" = "migrate" ] && [ "$(pick migrate_starts yes)" = "yes" ]; then
+				next_id started >"$S/started-migrate"
+			fi
 			: >"$S/up-$_s"
 		done
 		if [ "$_failed" = "1" ]; then exit 1; fi
@@ -859,6 +855,7 @@ inspect_cmd() {
 			printf 0
 		fi
 		;;
+	*StartedAt*) cat "$S/started-$_svc" 2>/dev/null || printf before ;;
 	*ExitCode*) pick migrate_exit 0 ;;
 	*Health*)
 		if [ -f "$S/up-$_svc" ]; then pick health healthy; else printf 'unhealthy'; fi

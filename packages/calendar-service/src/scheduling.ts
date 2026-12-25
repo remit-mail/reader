@@ -102,7 +102,25 @@ export const invalidGuestOf = (
 	guests.find((guest) => !EMAIL_SHAPE.test(guest.email.trim()));
 
 /**
- * Writes the organizer and the guest list onto every VEVENT of a resource.
+ * The VEVENTs an edit is written on: the override for one occurrence, or every
+ * VEVENT for the series. The override is the one `applyScopedUpdate` made or
+ * found for that slot, so it is already in the resource.
+ */
+const eventsAt = (
+	calendar: ParsedCalendar,
+	collectionTimezone: string,
+	recurrenceId: string,
+): ICAL.Component[] => {
+	if (recurrenceId === "") return eventsOf(calendar);
+	const override = overridesBySlot(calendar, collectionTimezone).get(
+		recurrenceId,
+	);
+	return override ? [override] : [];
+};
+
+/**
+ * Writes the organizer and the guest list onto every VEVENT of a resource, or
+ * onto the one date that `at` names.
  *
  * A guest already on the list keeps their ATTENDEE line as it stands, answer
  * included; a new one is owed an answer. The organizer is never an ATTENDEE of their own event here: they are
@@ -112,10 +130,15 @@ export const applyGuestList = async (
 	icalData: string,
 	organizer: CalendarPerson,
 	guests: readonly CalendarPerson[],
+	at = { collectionTimezone: "", recurrenceId: "" },
 ): Promise<string> => {
 	const calendar = await parsedOrThrow(icalData);
 	const listed = distinctGuests(organizer.email, guests);
-	for (const event of eventsOf(calendar)) {
+	for (const event of eventsAt(
+		calendar,
+		at.collectionTimezone,
+		at.recurrenceId,
+	)) {
 		const previous = new Map(
 			event
 				.getAllProperties("attendee")
@@ -168,23 +191,6 @@ export const bumpSequence = async (icalData: string): Promise<string> => {
 };
 
 /**
- * The VEVENTs an answer is written on: the override for one occurrence, or
- * every VEVENT for the series. The override is the one `applyScopedUpdate`
- * made or found for that slot, so it is already in the resource.
- */
-const answeredEvents = (
-	calendar: ParsedCalendar,
-	collectionTimezone: string,
-	recurrenceId: string,
-): ICAL.Component[] => {
-	if (recurrenceId === "") return eventsOf(calendar);
-	const override = overridesBySlot(calendar, collectionTimezone).get(
-		recurrenceId,
-	);
-	return override ? [override] : [];
-};
-
-/**
  * Writes the reader's PARTSTAT. `recurrenceId` names the one occurrence
  * answered, or `""` for the series. Answered DTSTAMP is the organizer's
  * ordering key when two replies cross, so the reply is stamped, not the event.
@@ -197,7 +203,7 @@ export const applyAnswer = async (
 	recurrenceId: string,
 ): Promise<CalendarResult<string>> => {
 	const calendar = await parsedOrThrow(icalData);
-	const events = answeredEvents(calendar, collectionTimezone, recurrenceId);
+	const events = eventsAt(calendar, collectionTimezone, recurrenceId);
 	const lines = events.flatMap((event) => {
 		const line = attendeeLineOf(event, attendee);
 		return line ? [line] : [];
@@ -257,11 +263,7 @@ export const buildSchedulingMessage = async (
 		input.method === CalendarInviteMethod.Reply &&
 		input.recurrenceId !== ""
 	) {
-		events = answeredEvents(
-			calendar,
-			input.collectionTimezone,
-			input.recurrenceId,
-		);
+		events = eventsAt(calendar, input.collectionTimezone, input.recurrenceId);
 		for (const event of eventsOf(calendar)) {
 			if (!events.includes(event)) component.removeSubcomponent(event);
 		}

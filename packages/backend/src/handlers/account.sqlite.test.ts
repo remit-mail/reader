@@ -12,6 +12,7 @@ import {
 import type {
 	AccountResponse,
 	AccountService as AccountServiceName,
+	ConfigDescriptionResponse,
 	TestConnectionResponse,
 } from "@remit/api-openapi-types";
 import type { AccountItem } from "@remit/data-ports";
@@ -195,6 +196,7 @@ beforeEach(async () => {
 		accountSetting: repos.accountSetting,
 		mailbox: repos.mailbox,
 		configImport: repos.configImport,
+		calendarStore: repos.calendarStore,
 		secrets,
 		getClassificationDefault: async () => ({ state: "None" }),
 		providers: async () => [microsoftProvider({}), ASKS],
@@ -420,6 +422,36 @@ describe("DELETE /accounts/{accountId}", () => {
 
 		assert.equal((await confirm(account.email)).statusCode, 200);
 		assert.deepEqual(await listedAccountIds(), []);
+	});
+
+	it("lets the same account be added again before the old one is cleared", async () => {
+		const { accountId, email, username, imapHost } = await seedAccount(
+			AccountAuthType.Password,
+		);
+		await respond(() => deleteAccount(context({ accountId }), caller()));
+
+		const response = await respond(() =>
+			createAccount(
+				context(
+					{},
+					{
+						email,
+						username,
+						password: "hunter2",
+						imapHost,
+						imapPort: 993,
+						imapTls: true,
+						imapStartTls: false,
+					},
+				),
+				caller(),
+			),
+		);
+
+		assert.equal(response.statusCode, 200);
+		const added = bodyOf<AccountResponse>(response).accountId;
+		assert.notEqual(added, accountId);
+		assert.deepEqual(await listedAccountIds(), [added]);
 	});
 
 	it("answers 404 for an account already deleted", async () => {
@@ -1033,6 +1065,18 @@ describe("PATCH /accounts/{accountId} with the answer about the classification s
 			});
 			assert.equal(response.statusCode, 200, response.body);
 			assert.deepEqual(await stored(accountId), { answer, baseUrl: SERVICE });
+			assert.equal(
+				bodyOf<AccountResponse>(response).signIn?.outsideClassification,
+				answer,
+			);
+			const config = bodyOf<ConfigDescriptionResponse>(
+				await respond(() => getConfig(context(), caller())),
+			);
+			assert.equal(
+				config.accounts.find((account) => account.accountId === accountId)
+					?.signIn?.outsideClassification,
+				answer,
+			);
 		}
 	});
 

@@ -8,6 +8,7 @@ import type {
 	UpdateAccountConfigInput,
 } from "@remit/data-ports";
 import { decodeToken } from "@remit/data-ports/continuation-token";
+import { ConflictError } from "@remit/data-ports/errors";
 import { and, asc, eq, gt, or } from "drizzle-orm";
 import type { RepositoryDb } from "../db.js";
 import { NotFoundError } from "../error.js";
@@ -60,7 +61,9 @@ export class AccountConfigRepo implements IAccountConfigRepository {
 				createdAt: now,
 				updatedAt: now,
 			})
+			.onConflictDoNothing()
 			.returning();
+		if (!row) throw new ConflictError("This account config already exists");
 		return rowToAccountConfig(row);
 	}
 

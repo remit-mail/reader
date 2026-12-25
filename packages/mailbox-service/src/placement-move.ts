@@ -5,7 +5,6 @@ import type {
 	IMailboxSpecialUseRepository,
 	IMessagePlacementMoveRepository,
 	IMessageRepository,
-	IThreadMessageRepository,
 	QueueProducer,
 } from "@remit/data-ports";
 import {
@@ -13,11 +12,13 @@ import {
 	MessageStatus,
 	MessageSyncStatus,
 } from "@remit/domain-enums";
+import type { PlacementUpdate } from "./place-message.js";
 import {
 	awaitsMoveBetween,
 	isPlacementUnsettled,
 	waitForPlacementToSettle,
 } from "./placement-settled.js";
+import { sideBySide } from "./side-by-side.js";
 
 /**
  * Event the reconciler (imap-worker `handlePlacementMovePush`) drains. Carries
@@ -50,7 +51,6 @@ const noopLogger: PlacementMoveLogger = {
 
 export interface PlacementMoveConfig {
 	messageService: IMessageRepository;
-	threadMessageService: IThreadMessageRepository;
 	markerService: IMessagePlacementMoveRepository;
 	addressService: IAddressRepository;
 	/**
@@ -76,7 +76,7 @@ const DEFAULT_MOVE_SETTLE_POLL_MS = 250;
  * staleness invariant (1) only applies to the NEW reconciler this class
  * feeds; generalizing it to every move type is out of scope here.
  *
- * Ordering is the fix: every step below (marker, ThreadMessage, Message row,
+ * Ordering is the fix: every step below (marker, Message row with its listing,
  * SQS enqueue) completes — or the whole call rejects — BEFORE the caller
  * (`BodySyncService.storeStreamedBody`) writes `bodyStorageKey`. A rejection
  * here therefore always happens before the body-sync skip-guard can trip, so
@@ -96,7 +96,6 @@ const DEFAULT_MOVE_SETTLE_POLL_MS = 250;
  */
 export class PlacementMoveService {
 	private messageService: IMessageRepository;
-	private threadMessageService: IThreadMessageRepository;
 	private markerService: IMessagePlacementMoveRepository;
 	private addressService: IAddressRepository;
 	private mailboxSpecialUseService: IMailboxSpecialUseRepository;
@@ -108,7 +107,6 @@ export class PlacementMoveService {
 
 	constructor(config: PlacementMoveConfig) {
 		this.messageService = config.messageService;
-		this.threadMessageService = config.threadMessageService;
 		this.markerService = config.markerService;
 		this.addressService = config.addressService;
 		this.mailboxSpecialUseService = config.mailboxSpecialUseService;
@@ -121,12 +119,14 @@ export class PlacementMoveService {
 			config.moveSettlePollMs ?? DEFAULT_MOVE_SETTLE_POLL_MS;
 	}
 
+	/** `decided` says why Remit moves the message, and is stored with the move. */
 	moveMessage = async (
 		accountConfigId: string,
 		messageId: string,
 		destinationMailboxId: string,
 		accountId: string,
 		expectedSourceMailboxId: string,
+		decided?: PlacementUpdate,
 	): Promise<PlacementMoveOutcome> => {
 		let message = await this.messageService.get(messageId);
 
@@ -145,10 +145,11 @@ export class PlacementMoveService {
 			)
 		) {
 			if (existingMarker.state === "pending") {
-				// Local move + marker already committed; only the enqueue is
-				// missing (or a further retry after the enqueue itself failed
-				// again). Drive the SAME marker forward — never re-derive the
-				// local move, which already happened.
+				// Local move + marker already committed; the addresses and the
+				// enqueue may be missing (or a further retry after the enqueue
+				// itself failed again). Drive the SAME marker forward — never
+				// re-derive the local move, which already happened.
+				await this.reconcileAddresses(accountConfigId, messageId);
 				await this.enqueuePush({ accountId, accountConfigId, messageId });
 				await this.markerService.updateState(messageId, "queued");
 				this.log.info(
@@ -258,17 +259,13 @@ export class PlacementMoveService {
 			destinationMailboxId,
 		});
 
-		// The Message row first, the listing row after it — the order the user
-		// move and the delete already use. A transition off the row the wait above
-		// settled on (imap-mutations R3): this lane rides a standard queue that
-		// the account's FIFO group does not order, so a user's own move or delete
-		// can claim the row between that read and this write, and writing anyway
-		// would stamp Remit's classification over a folder the user just chose,
-		// with the old uid attached.
-		//
-		// Writing the listing row first meant a loser left the two disagreeing —
-		// the listing showing the classification folder while the Message row sat
-		// where the winner put it — and nothing routine reconciles that.
+		// The Message row and its listing in one write, so a call that breaks off
+		// never leaves the mail in one folder and its listing in another. A
+		// transition off the row the wait above settled on (imap-mutations R3):
+		// this lane rides a standard queue that the account's FIFO group does not
+		// order, so a user's own move or delete can claim the row between that read
+		// and this write, and writing anyway would stamp Remit's classification
+		// over a folder the user just chose, with the old uid attached.
 		//
 		// The marker goes with the loss. It is the record that a move owes IMAP a
 		// push, and this move is not happening, so leaving it would send the
@@ -289,6 +286,8 @@ export class PlacementMoveService {
 				abandonedMutation: MessageMutation.none,
 				originalMailboxId: sourceMailboxId,
 				originalUid: message.uid,
+				listedAt: { mailboxId: destinationMailboxId, uid: message.uid },
+				...decided,
 			},
 		);
 		if (!filed) {
@@ -316,18 +315,7 @@ export class PlacementMoveService {
 			return "skipped";
 		}
 
-		await this.updateThreadMessageMailbox(
-			accountConfigId,
-			messageId,
-			destinationMailboxId,
-		);
-
-		await this.addressService.reconcileJunkOnlyForMessage(
-			messageId,
-			await this.mailboxSpecialUseService.resolveJunkRolesForConfig(
-				accountConfigId,
-			),
-		);
+		await this.reconcileAddresses(accountConfigId, messageId);
 
 		// The queue kick is a serious operational step, not a routine one — a
 		// failure here MUST propagate (never swallowed): the marker stays
@@ -346,30 +334,47 @@ export class PlacementMoveService {
 		return "filed";
 	};
 
-	private updateThreadMessageMailbox = async (
+	/**
+	 * A job over many mails that was cut off no longer finds a mail that already
+	 * left its folder. This has each such move pushed, whichever run started it.
+	 * A mail that is still in its folder is left to the run that finds it there.
+	 *
+	 * The mail is listed again where it is, because the cut-off can have come
+	 * before the search index knew. Only the push, not the state: an earlier push
+	 * can have dropped the marker by now, and a push of a pending marker also sets
+	 * the addresses right.
+	 */
+	finishStartedMoves = async (accountIds: readonly string[]): Promise<void> => {
+		const markers = await this.markerService.listByAccountIds(accountIds);
+		const pending = markers.filter(({ state }) => state === "pending");
+		const messages = await this.messageService.get(
+			pending.map(({ messageId }) => messageId),
+		);
+		const rowOf = new Map(messages.map((row) => [row.messageId, row]));
+		await sideBySide(pending, async (marker) => {
+			const { accountId, accountConfigId, messageId } = marker;
+			const mailboxId = marker.destinationMailboxId;
+			const row = rowOf.get(messageId);
+			if (row?.mailboxId !== mailboxId) return;
+			const { uid } = row;
+			await this.messageService.transitionPlacement(
+				messageId,
+				{ status: MessageStatus.moving, mailboxId, uid },
+				{ listedAt: { mailboxId, uid } },
+			);
+			await this.enqueuePush({ accountId, accountConfigId, messageId });
+		});
+	};
+
+	private reconcileAddresses = async (
 		accountConfigId: string,
 		messageId: string,
-		destinationMailboxId: string,
 	): Promise<void> => {
-		const threadMessage = await this.threadMessageService.getByMessageId(
-			accountConfigId,
+		await this.addressService.reconcileJunkOnlyForMessage(
 			messageId,
-		);
-
-		await this.threadMessageService.update(
-			threadMessage.accountConfigId,
-			threadMessage.threadMessageId,
-			{ mailboxId: destinationMailboxId },
-			{
-				composites: {
-					sentDate: threadMessage.sentDate,
-					mailboxId: threadMessage.mailboxId,
-					isRead: threadMessage.isRead,
-					isDeleted: threadMessage.isDeleted,
-					hasStars: threadMessage.hasStars,
-					hasAttachment: threadMessage.hasAttachment,
-				},
-			},
+			await this.mailboxSpecialUseService.resolveJunkRolesForConfig(
+				accountConfigId,
+			),
 		);
 	};
 

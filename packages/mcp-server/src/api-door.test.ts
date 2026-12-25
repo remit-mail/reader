@@ -122,6 +122,7 @@ describe("the permissions of the token door", () => {
 		["a folder", "DELETE", "/accounts/x/mailboxes/x?permanent=true"],
 		["an empty folder", "DELETE", "/accounts/x/mailboxes/x"],
 		["a mail account", "DELETE", "/accounts/x"],
+		["a sign-in", "DELETE", "/accounts/x/sign-in"],
 		["chosen mail", "POST", "/messages/delete", '{"permanent":true}'],
 		// The API reads these as true, or refuses them.
 		["mail with a text", "POST", "/messages/delete", '{"permanent":"true"}'],

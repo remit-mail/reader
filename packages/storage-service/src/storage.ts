@@ -351,6 +351,12 @@ export interface StorageService {
 		body: Readable,
 	): Promise<string>;
 
+	/** What `storeExportArchiveStream` stored. Rejects when nothing is there. */
+	retrieveExportArchiveStream(
+		accountConfigId: string,
+		archiveId: string,
+	): Promise<Readable>;
+
 	/**
 	 * Delete one export archive of the given config. Deleting a missing archive
 	 * is a no-op.
@@ -904,6 +910,12 @@ export const createMockStorageService = (): StorageService => {
 			storage.set(`${MOCK_ROOT}${key}`, Buffer.concat(chunks));
 			return key;
 		},
+		retrieveExportArchiveStream: async (accountConfigId, archiveId) =>
+			Readable.from([
+				await retrieve(
+					`${MOCK_ROOT}${buildExportArchiveKey(accountConfigId, archiveId)}`,
+				),
+			]),
 		deleteExportArchive: async (accountConfigId, archiveId) => {
 			storage.delete(
 				`${MOCK_ROOT}${buildExportArchiveKey(accountConfigId, archiveId)}`,

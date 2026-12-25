@@ -1,12 +1,11 @@
-import { once } from "node:events";
-import { PassThrough, type Readable } from "node:stream";
-import { pipeline } from "node:stream/promises";
+import { Readable } from "node:stream";
 import { base36uuid } from "@remit/data-ports/id";
 import type { Logger } from "@remit/logger";
 import type { StorageService } from "@remit/storage-service";
-import type { ZipArchive } from "archiver";
 import type { CascadeServices } from "../cascade.js";
 import type { AccountExportEvent } from "../events.js";
+import { mailPagesOf } from "../mail-pages.js";
+import { type ContentsStore, type ZipFile, zipOf } from "../zip.js";
 
 const THIRTY_DAYS_MILLIS = 30 * 24 * 60 * 60 * 1000;
 
@@ -15,103 +14,53 @@ export interface ProcessAccountExportDeps {
 	storageService: StorageService;
 }
 
-const appendMessageBodies = async (
-	archive: ZipArchive,
+async function* storedMail(
 	accountConfigId: string,
-	services: CascadeServices,
-	storageService: StorageService,
-	signal: AbortSignal,
+	{ services, storageService }: ProcessAccountExportDeps,
 	log: Logger,
-): Promise<number> => {
-	const { accountConfigService, accountService, messageService } = services;
-	let appended = 0;
+): AsyncGenerator<ZipFile> {
+	const accounts =
+		await services.accountService.listAllByAccountConfig(accountConfigId);
+	const accountIds = accounts.map(({ accountId }) => accountId);
+	let entryCount = 0;
 
-	const accountConfigDescription =
-		await accountConfigService.describe(accountConfigId);
-
-	for (const account of accountConfigDescription.account) {
-		const accountDescription = await accountService.describe(account.accountId);
-
-		for (const mailbox of accountDescription.mailbox) {
-			const messages = await messageService.listAllByMailbox(mailbox.mailboxId);
-
-			for (const message of messages) {
-				signal.throwIfAborted();
-				const body = await storageService.retrieveMessageBodyStream(
-					accountConfigId,
-					account.accountId,
-					message.messageId,
+	for await (const page of mailPagesOf(services, accountIds)) {
+		for (const { accountId, mailboxPath, messageId } of page) {
+			const body = await storageService.retrieveMessageBodyStream(
+				accountConfigId,
+				accountId,
+				messageId,
+			);
+			if (!body) {
+				log.info(
+					{ accountConfigId, messageId },
+					"No raw body for message, skipping",
 				);
-
-				if (!body) {
-					log.info(
-						{ accountConfigId, messageId: message.messageId },
-						"No raw body for message, skipping",
-					);
-					continue;
-				}
-
-				// One body in flight at a time, so an export holds one message in
-				// memory and one open storage read, not the whole account.
-				// The entry ends even when the read breaks off: the archive waits for
-				// that, and never learns that a stream it was given has failed.
-				const entry = new PassThrough();
-				archive.append(entry, {
-					name: `accounts/${account.accountId}/${mailbox.fullPath ?? mailbox.mailboxId}/${message.messageId}.eml`,
-				});
-				await Promise.all([
-					once(archive, "entry"),
-					pipeline(body, entry, { signal, end: false }).finally(() =>
-						entry.end(),
-					),
-				]);
-				appended += 1;
+				continue;
 			}
+			yield {
+				name: `accounts/${accountId}/${mailboxPath}/${messageId}.eml`.replace(
+					/[\\/]+/g,
+					"/",
+				),
+				body,
+			};
+			entryCount += 1;
 		}
 	}
-
-	return appended;
-};
-
-interface WrittenArchive {
-	objectKey: string;
-	entryCount: number;
+	log.info({ accountConfigId, entryCount }, "Read every mail for the export");
 }
 
-/**
- * Zip what `append` adds and store it as it is made. Whatever fails first stops
- * both sides, and is what this throws once the reads, the archive and the store
- * have all ended.
- */
-const writeArchive = async (
-	append: (archive: ZipArchive, signal: AbortSignal) => Promise<number>,
+/** Store what `archive` makes, and end its reads whichever way that goes. */
+const storeArchive = async (
+	archive: Readable,
 	store: (archive: Readable) => Promise<string>,
-): Promise<WrittenArchive> => {
-	const { ZipArchive } = await import("archiver");
-	const archive = new ZipArchive({ zlib: { level: 6 } });
-	const output = new PassThrough();
-	const cancel = new AbortController();
-	const fail = (error: Error): void => cancel.abort(error);
-
-	cancel.signal.addEventListener("abort", () => {
-		// The archive only ends once it is read to its end, so with the store
-		// gone the rest of it runs off here.
-		archive.unpipe(output);
-		archive.resume();
-		output.destroy();
+): Promise<string> => {
+	const closed = new Promise((resolve) => archive.once("close", resolve));
+	return store(archive).finally(() => {
+		archive.destroy();
+		return closed;
 	});
-	archive.on("error", fail);
-	archive.pipe(output);
-
-	const stored = store(output);
-	stored.catch(fail);
-	const appended = append(archive, cancel.signal);
-	appended.catch(fail);
-	const ended = appended.finally(() => archive.finalize());
-
-	await Promise.allSettled([stored, ended]);
-	cancel.signal.throwIfAborted();
-	return { objectKey: await stored, entryCount: await ended };
 };
 
 const accountConfigLive = async (
@@ -133,8 +82,9 @@ const accountConfigLive = async (
 export const processAccountExport = async (
 	event: AccountExportEvent,
 	log: Logger,
-	{ services, storageService }: ProcessAccountExportDeps,
+	deps: ProcessAccountExportDeps,
 ): Promise<void> => {
+	const { services, storageService } = deps;
 	const { accountConfigId, accountExportRequestId } = event;
 	const { accountExportRequestService } = services;
 
@@ -162,8 +112,28 @@ export const processAccountExport = async (
 		"Export processing started",
 	);
 
-	const removeArchive = (): Promise<void> =>
-		storageService.deleteExportArchive(accountConfigId, archiveId);
+	// The archive's table of contents is stored next to it until its end is made.
+	const contentsId = `${archiveId}-contents`;
+	const contents: ContentsStore = {
+		write: async (piece, bytes) => {
+			await storageService.storeExportArchiveStream(
+				accountConfigId,
+				`${contentsId}/${piece}`,
+				Readable.from([bytes]),
+			);
+		},
+		read: (piece) =>
+			storageService.retrieveExportArchiveStream(
+				accountConfigId,
+				`${contentsId}/${piece}`,
+			),
+	};
+	const removeContents = (): Promise<void> =>
+		storageService.deletePrefix(`exports/${accountConfigId}/${contentsId}/`);
+	const removeArchive = async (): Promise<void> => {
+		await storageService.deleteExportArchive(accountConfigId, archiveId);
+		await removeContents();
+	};
 
 	const fail = async (
 		error: unknown,
@@ -191,16 +161,9 @@ export const processAccountExport = async (
 		throw error;
 	};
 
-	const { objectKey, entryCount } = await writeArchive(
-		(archive, signal) =>
-			appendMessageBodies(
-				archive,
-				accountConfigId,
-				services,
-				storageService,
-				signal,
-				log,
-			),
+	const files = storedMail(accountConfigId, deps, log);
+	const objectKey = await storeArchive(
+		Readable.from(zipOf(files, contents), { objectMode: false }),
 		(archive) =>
 			storageService.storeExportArchiveStream(
 				accountConfigId,
@@ -229,7 +192,8 @@ export const processAccountExport = async (
 		const request = await accountExportRequestService.get(
 			accountExportRequestId,
 		);
-		if (request.objectKey !== objectKey) await removeArchive();
+		if (request.objectKey === objectKey) await removeContents();
+		else await removeArchive();
 	};
 	const finished = await accountExportRequestService
 		.update(accountExportRequestId, {
@@ -247,8 +211,6 @@ export const processAccountExport = async (
 		return;
 	}
 
-	log.info(
-		{ accountConfigId, accountExportRequestId, entryCount },
-		"Export ready",
-	);
+	log.info({ accountConfigId, accountExportRequestId }, "Export ready");
+	await removeContents();
 };

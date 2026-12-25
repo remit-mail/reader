@@ -22,6 +22,15 @@ export {
 	type FieldComparison,
 	type FieldOutcome,
 } from "./compare.js";
+export {
+	type ConnectedUndo,
+	calendarAsAccount,
+	isConnected,
+	organizedElsewhere,
+	planConnectedEdit,
+	planConnectedUndo,
+	selfIn,
+} from "./connected.js";
 export { correctCalendarSuggestion } from "./correct.js";
 export type {
 	CalendarResult,
@@ -93,14 +102,19 @@ export {
 	projectCalendar,
 } from "./project.js";
 export {
+	CANCELLED_DATE_PARAMETER,
+	type EventPart,
+	keepEventDates,
+	type MergedEvent,
+	mergeEventParts,
+} from "./provider-event.js";
+export {
 	DEFAULT_CALENDAR_URL_SEGMENT,
-	deleteCalendarObject,
 	deleteCalendarObjectWrite,
 	type PutCalendarObjectInput,
 	prepareCalendarObject,
 	provisionDefaultCalendar,
 	provisionTaskCalendar,
-	putCalendarObject,
 	readWrittenObject,
 	TASK_CALENDAR_URL_SEGMENT,
 } from "./put.js";
@@ -152,10 +166,12 @@ export {
 	type CalendarSubscriptionRefresh,
 	type CalendarSubscriptionTarget,
 	fetchCalendarFeed,
+	PART_SIZE as CALENDAR_COMMIT_SIZE,
 	readCalendarFeed,
 	readSubscriptionUrl,
 	recordCalendarFeedFailure,
 	refreshCalendarSubscription,
+	sizeOf as calendarWriteSize,
 	splitCalendarFeed,
 	writeCalendarFeed,
 } from "./subscribe.js";

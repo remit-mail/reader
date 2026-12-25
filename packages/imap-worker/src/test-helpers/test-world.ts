@@ -147,6 +147,7 @@ export const openStore = async (): Promise<{
 		smtp: queue,
 		messageManagement: queue,
 		body: queue,
+		calendar: queue,
 	});
 	const shared = {
 		...buildSharedDeps(

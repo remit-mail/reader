@@ -354,7 +354,6 @@ export const buildReadPathFilterConfig = (
 		labelMailboxService: repositories.labelMailbox,
 		placementMoveService: new PlacementMoveService({
 			messageService: repositories.message,
-			threadMessageService: repositories.threadMessage,
 			markerService: repositories.placementMove,
 			addressService: repositories.address,
 			mailboxSpecialUseService: repositories.mailboxSpecialUse,
@@ -565,7 +564,6 @@ export const composeReadPathServices = (
 				mailboxSpecialUseService: core.mailboxSpecialUse,
 				placementMoveService: new PlacementMoveService({
 					messageService: core.message,
-					threadMessageService: core.threadMessage,
 					markerService: core.placementMove,
 					addressService: core.address,
 					mailboxSpecialUseService: core.mailboxSpecialUse,

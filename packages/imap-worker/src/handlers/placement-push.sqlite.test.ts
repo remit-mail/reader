@@ -62,7 +62,6 @@ const arrange = async (
 		: await w.message(inbox, { messageIdHeader: options.messageIdHeader });
 	const placement = new PlacementMoveService({
 		messageService: w.client.message,
-		threadMessageService: w.client.threadMessage,
 		markerService: w.client.placementMove,
 		addressService: w.client.address,
 		mailboxSpecialUseService: w.client.mailboxSpecialUse,
@@ -1001,6 +1000,34 @@ describe("a placement move push", () => {
 			await a.w.client.placementMove.find(a.message.messageId),
 			null,
 		);
+	});
+
+	it("withholds the sender of a filing that was cut off before it did", async () => {
+		const a = await arrange();
+		const { accountConfigId, accountId } = a.w.account;
+		beforeNext(a.w.client.address, "reconcileJunkOnlyForMessage", async () => {
+			throw new Error("cut off");
+		});
+		await assert.rejects(moveToJunk(a), /cut off/);
+
+		await pushMove(a, {
+			type: "PLACEMENT_MOVE_PUSH",
+			eventId: "redriven",
+			timestamp: 1,
+			accountId,
+			accountConfigId,
+			messageId: a.message.messageId,
+		});
+
+		const { envelopeAddress } = await a.w.client.message.describe(
+			a.message.messageId,
+		);
+		const sender = await a.w.client.address.getAddress(
+			accountConfigId,
+			envelopeAddress.find(({ addressRole }) => addressRole === "from")
+				?.addressId ?? "",
+		);
+		assert.equal(sender.flags.junkOnly?.value, true);
 	});
 
 	it("finds a mail without a Message-ID when the server sends no COPYUID", async () => {

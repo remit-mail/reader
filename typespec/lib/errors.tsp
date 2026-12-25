@@ -56,8 +56,8 @@ model RequestValidationDetail {
   `no_master_event`, `multiple_master_events`, `missing_uid`, `mismatched_uid`,
   `missing_dt_start`, `backwards_end`, `invalid_date_time`,
   `invalid_recurrence_rule`, `missing_recurrence_id`, `not_recurring`,
-  `unknown_occurrence` and `unmovable_recurrence_rule`. Subscribing to a
-  calendar answers `invalid_subscription_url`, `subscription_unreachable`, or
+  `unknown_occurrence`, `unmovable_recurrence_rule` and `unsplittable_series`.
+  Subscribing to a calendar answers `invalid_subscription_url`, `subscription_unreachable`, or
   `subscription_too_large` with the largest feed the host takes, in megabytes,
   in `details.maxMegabytes`. The outbox answers `mail_sync_off` to a
   send from an account whose `syncedServices` leave out `Mail`, with the
@@ -228,6 +228,13 @@ model MessageTextConflict is MessagePlacementConflict;
   `code: "attachment_not_copied"` — the storage stopped answering while the file was copied. The draft is as it was, and the same request can succeed. `details` carries `filename`.
   """)
 model CopyOutboxAttachmentConflict is MessagePlacementConflict;
+
+@doc("""
+  The same flat 409 body, for a repeat with a `draftKey`. Nothing was made or changed.
+  
+  `code: "draft_gone"` — the draft that was made with this `draftKey` is no longer there. It was sent and filed in Sent, or deleted, or it has another `outboxMessageId` because its From changed. Look in Drafts and Sent before you write it again; that takes a new `draftKey`. No `details`.
+  """)
+model CreateOutboxMessageConflict is ConflictError;
 
 @doc("""
   The same flat 409 body. `code` is `conflict` when the draft can't be changed now, and one more code tells a change of From apart.

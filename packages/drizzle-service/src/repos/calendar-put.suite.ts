@@ -3,9 +3,9 @@ import { after, before, describe, test } from "node:test";
 import {
 	prepareCalendarObject,
 	provisionDefaultCalendar,
-	putCalendarObject,
 	refreshCalendarSubscription,
 } from "@remit/calendar-service";
+import { storeEvent } from "@remit/calendar-service/memory-store";
 import type {
 	CalendarCollectionItem,
 	CalendarCommitReport,
@@ -116,25 +116,24 @@ export const calendarPutSuite = (open: OpenTestStores): void => {
 		const occurrences = () => db.select().from(calendarEventIndexTable);
 
 		test("writes the object, its occurrences and the sequence bump together", async () => {
-			const result = await putCalendarObject(store, {
+			const result = await storeEvent(store, {
 				accountConfigId: ACCOUNT_CONFIG_ID,
 				calendarId,
 				resourceName: "review.ics",
 				icalData: RESOURCE,
 			});
 
-			assert.ok(result.ok);
-			assert.equal(result.value.icalData, RESOURCE);
+			assert.equal(result.icalData, RESOURCE);
 			assert.equal(
 				(await objects())[0]?.icalData,
 				RESOURCE,
 				"the stored row holds the input bytes, CRLF and all",
 			);
-			assert.equal(result.value.syncSequence, 1);
+			assert.equal(result.syncSequence, 1);
 			assert.equal((await objects()).length, 1);
 			assert.equal(
 				(await occurrences()).filter(
-					(row) => row.calendarObjectId === result.value.calendarObjectId,
+					(row) => row.calendarObjectId === result.calendarObjectId,
 				).length,
 				3,
 			);
@@ -144,7 +143,7 @@ export const calendarPutSuite = (open: OpenTestStores): void => {
 			const before = await objects();
 
 			await assert.rejects(
-				putCalendarObject(new FailingLastWriteStore(store), {
+				storeEvent(new FailingLastWriteStore(store), {
 					accountConfigId: ACCOUNT_CONFIG_ID,
 					calendarId,
 					resourceName: "doomed.ics",
@@ -165,7 +164,7 @@ export const calendarPutSuite = (open: OpenTestStores): void => {
 			const [before] = await db.select().from(calendarTable);
 
 			await assert.rejects(
-				putCalendarObject(new FailingLastWriteStore(store), {
+				storeEvent(new FailingLastWriteStore(store), {
 					accountConfigId: ACCOUNT_CONFIG_ID,
 					calendarId,
 					resourceName: "doomed-again.ics",
@@ -178,58 +177,25 @@ export const calendarPutSuite = (open: OpenTestStores): void => {
 			assert.equal(after?.syncSequence, before?.syncSequence);
 		});
 
-		test("a refused resource writes nothing at all", async () => {
-			const before = await objects();
-			const [collectionBefore] = await db.select().from(calendarTable);
-
-			const result = await putCalendarObject(store, {
-				accountConfigId: ACCOUNT_CONFIG_ID,
-				calendarId,
-				resourceName: "backwards.ics",
-				icalData: [
-					"BEGIN:VCALENDAR",
-					"VERSION:2.0",
-					"BEGIN:VEVENT",
-					"UID:backwards@example.com",
-					"DTSTART:20260826T100000Z",
-					"DTEND:20260826T090000Z",
-					"END:VEVENT",
-					"END:VCALENDAR",
-					"",
-				].join("\r\n"),
-			});
-
-			assert.ok(!result.ok);
-			assert.equal(result.error.code, "BackwardsEnd");
-			assert.equal((await objects()).length, before.length);
-			const [collectionAfter] = await db.select().from(calendarTable);
-			assert.equal(
-				collectionAfter?.syncSequence,
-				collectionBefore?.syncSequence,
-			);
-		});
-
 		test("rewriting a resource replaces its occurrences rather than adding to them", async () => {
-			const first = await putCalendarObject(store, {
+			const first = await storeEvent(store, {
 				accountConfigId: ACCOUNT_CONFIG_ID,
 				calendarId,
 				resourceName: "shrinking.ics",
 				icalData: RESOURCE,
 			});
-			assert.ok(first.ok);
 
-			const second = await putCalendarObject(store, {
+			const second = await storeEvent(store, {
 				accountConfigId: ACCOUNT_CONFIG_ID,
 				calendarId,
 				resourceName: "shrinking.ics",
 				icalData: RESOURCE.replace("COUNT=3", "COUNT=1"),
 			});
-			assert.ok(second.ok);
 
-			assert.equal(second.value.calendarObjectId, first.value.calendarObjectId);
+			assert.equal(second.calendarObjectId, first.calendarObjectId);
 			assert.equal(
 				(await occurrences()).filter(
-					(row) => row.calendarObjectId === second.value.calendarObjectId,
+					(row) => row.calendarObjectId === second.calendarObjectId,
 				).length,
 				1,
 			);

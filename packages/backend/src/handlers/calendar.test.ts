@@ -11,6 +11,7 @@ import type {
 	CalendarObjectItem,
 } from "@remit/data-ports";
 import { deriveAccountConfigId } from "@remit/data-ports/id";
+import { recordingQueue } from "@remit/data-ports/recording-queue";
 import { CalendarSource, RecurrenceScope } from "@remit/domain-enums";
 import type { Context } from "openapi-backend";
 import { testApiConfig } from "../config/test-config.js";
@@ -45,7 +46,7 @@ import { createCalendarSqliteClient } from "./calendar-sqlite-fixture.js";
  *
  * This file used to run on a set of in-memory port implementations that claimed
  * to behave exactly as sqlite. Nothing checked the claim, so it was worth
- * nothing: `putCalendarObject` projects, expands and bumps the sequence, and a
+ * nothing: a write projects, expands and bumps the sequence, and a
  * memory twin of that is a second implementation of the write path that can
  * drift from the real one silently. Every test here now writes through the
  * drizzle repositories, so the projection, the expansion and the transaction
@@ -69,9 +70,9 @@ class CalendarAccount {
 	}
 
 	/** The context an authenticated caller of this account arrives with. */
-	caller(): HandlerContext {
+	caller(): HandlerContext<"calendar"> {
 		return {
-			client,
+			client: { ...client, queues: { calendar: recordingQueue() } },
 			config: testApiConfig(),
 			identity: {
 				kind: "user",
@@ -98,6 +99,7 @@ class CalendarAccount {
 			now: () => new Date("2026-08-29T00:00:00Z"),
 			queueScheduled: (input, part) =>
 				client.outboxQueue.createAndSendScheduled(input, part),
+			pushChange: async () => {},
 		};
 	}
 

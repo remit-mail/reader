@@ -133,7 +133,7 @@ export interface AcceptedCalendarSuggestion {
 /**
  * Adds a suggested event to a calendar, then settles the suggestion.
  *
- * The resource is written through `putCalendarObject`, the same function every
+ * The resource is prepared by `prepareCalendarObject`, the same function every
  * other calendar write goes through, so an event added from a mail and one
  * added from the week grid are the same kind of row — and a native client
  * editing it afterwards edits the same bytes. The event and the suggestion

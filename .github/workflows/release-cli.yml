@@ -1,4 +1,4 @@
-# Builds the remit command line for each kind of computer and installs it on clean machines.
+# Builds the remit command line for each kind of computer, installs it and starts it.
 # On main it then replaces the files of the GitHub release `cli`, which people install it from.
 #
 # The files have to work before they are released, so a pull request runs everything but
@@ -41,6 +41,9 @@ jobs:
 
   # The Intel Mac also builds for Apple silicon. GitHub can be short of ARM Macs,
   # and a release doesn't wait for one: try-cli-arm-mac.yml tries that program afterwards.
+  #
+  # Intel Macs can run short too. So this is the only job that needs one, and it also
+  # installs its program there. Without a Mac the run fails, and nothing is released.
   build:
     needs: generate
     strategy:
@@ -81,9 +84,20 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: packages/remit-cli
+      # The release looks its commit up by this id, and GitHub refuses one that fits two objects.
       - run: |
-          export REMIT_VERSION="$(git show --no-patch --format='%cs (%h)')"
+          export REMIT_VERSION="$(git show --no-patch --abbrev=12 --format='%cs (%h)')"
           ${{ matrix.programs }}
+      - name: Install and upgrade on the Mac
+        if: runner.os == 'macOS'
+        env:
+          SHELL: /bin/zsh
+        run: |
+          release="$RUNNER_TEMP/release"
+          cp -R dist "$release"
+          programs=$(cd dist && echo remit-*)
+          sed "s/@PROGRAMS@/$programs/" install.sh >"$release/install.sh"
+          sh ../../npm-scripts/try-cli-install.sh "file://$release"
       - uses: actions/upload-artifact@v7
         with:
           name: program-${{ matrix.runner }}
@@ -117,17 +131,10 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - runner: ubuntu-latest
-            shell: /bin/bash
-          - runner: ubuntu-24.04-arm
-            shell: /bin/bash
-          - runner: macos-15-intel
-            shell: /bin/zsh
-    name: try (${{ matrix.runner }})
+        runner: [ubuntu-latest, ubuntu-24.04-arm]
     runs-on: ${{ matrix.runner }}
     env:
-      SHELL: ${{ matrix.shell }}
+      SHELL: /bin/bash
     steps:
       - uses: actions/checkout@v7
       - uses: actions/download-artifact@v8
@@ -142,7 +149,6 @@ jobs:
         run: sh npm-scripts/try-cli-install.sh http://localhost:8000
       # As root, on a Linux with nothing on it but curl.
       - name: Install and upgrade in empty containers
-        if: runner.os == 'Linux'
         run: |
           try() {
             docker run --rm --network host --volume "$PWD/npm-scripts:/try:ro" "$1" \
@@ -159,7 +165,6 @@ jobs:
     outputs:
       released: ${{ steps.release.outputs.released }}
     permissions:
-      actions: read
       contents: write
     env:
       GH_TOKEN: ${{ github.token }}
@@ -171,35 +176,37 @@ jobs:
           name: release
           path: dist
       # Somebody can start an older run again, and its program would take everybody back.
-      - name: Release, unless there is a newer run
+      # The released program knows its commit. Newer runs that still wait don't count.
+      - name: Release, unless something newer is released
         id: release
         run: |
-          newest=$(gh run list --workflow release-cli.yml --branch main --event push \
-            --limit 1 --json headSha --jq '.[0].headSha')
-          if [ "$newest" != "$GITHUB_SHA" ]; then
-            echo "::warning::Nothing is released: the run of $newest is newer. Start that one again if it failed."
-            exit
+          files=$(gh api --paginate "repos/$GH_REPO/releases" \
+            --jq '.[] | select(.tag_name == "cli") | .assets[].name')
+          # Without its install script the release is broken, and this run repairs it.
+          if grep -qxF install.sh <<<"$files"; then
+            curl -fsSL "https://github.com/$GH_REPO/releases/download/cli/install.sh" |
+              sh -s -- "$RUNNER_TEMP/remit"
+            version=$("$RUNNER_TEMP/remit" --version)
+            released=$(sed 's/.*(\(.*\))$/\1/' <<<"$version")
+            order=$(gh api "repos/$GH_REPO/compare/$released...$GITHUB_SHA" --jq .status)
+            if [ "$order" != ahead ] && [ "$order" != identical ]; then
+              echo "::warning::Nothing is released: $version is out already, and this commit isn't newer."
+              exit
+            fi
           fi
           bash npm-scripts/release-cli.sh dist
           echo "released=true" >>"$GITHUB_OUTPUT"
       - name: Running servers still find their own release
         run: test "$(gh release view --json tagName --jq .tagName)" != cli
 
+  # Without a Mac, because a release that is out doesn't wait for one. The Mac that built
+  # its program has installed it already.
   installed:
     if: needs.publish.outputs.released == 'true'
     needs: publish
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - runner: ubuntu-latest
-            shell: /bin/bash
-          - runner: macos-15-intel
-            shell: /bin/zsh
-    name: installed (${{ matrix.runner }})
-    runs-on: ${{ matrix.runner }}
+    runs-on: ubuntu-latest
     env:
-      SHELL: ${{ matrix.shell }}
+      SHELL: /bin/bash
     steps:
       - uses: actions/checkout@v7
       - run: sh npm-scripts/try-cli-install.sh

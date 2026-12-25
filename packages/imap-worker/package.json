@@ -74,6 +74,8 @@
   "devDependencies": {
     "@remit/account-worker": "*",
     "@remit/drizzle-service": "*",
+    "@remit/fake-google": "*",
+    "@remit/provider-google": "*",
     "@remit/queue-sidecar": "*",
     "@remit/smtp-worker": "*",
     "@remit/storage-service": "*",
@@ -90,6 +92,7 @@
     "@remit/mailbox-service": "*",
     "@remit/sqs-client": "*",
     "@remit/backend": "*",
+    "@remit/calendar-service": "*",
     "@remit/domain-enums": "*",
     "@remit/mail-oauth-service": "*",
     "@remit/secrets-service": "*",

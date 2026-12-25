@@ -194,6 +194,21 @@ export interface DeleteCalendarCollectionWrite {
 	calendarId: string;
 }
 
+/**
+ * Takes the sign-in off an account whose mail uses a password, with its connected
+ * calendars, their events and their open changes. Fails the whole commit with a
+ * `CalendarOvertakenError` when the account was removed, when its mail uses the
+ * sign-in, or when it has an open change that isn't in `changeIds`. Every edit
+ * gives a change a new id, so none is lost that the caller hasn't seen.
+ */
+export interface RemoveSignInWrite {
+	kind: "RemoveSignIn";
+	accountConfigId: string;
+	accountId: string;
+	/** The open changes that go with it, as they were read. */
+	changeIds: readonly string[];
+}
+
 export type CalendarWrite =
 	| PutCalendarObjectWrite
 	| ReprojectCalendarObjectWrite
@@ -207,7 +222,8 @@ export type CalendarWrite =
 	| PutCalendarChangeWrite
 	| DeleteCalendarChangeWrite
 	| EmptySyncCursorWrite
-	| DeleteCalendarCollectionWrite;
+	| DeleteCalendarCollectionWrite
+	| RemoveSignInWrite;
 
 /**
  * The calendar store (issue #15). Reads go through `repos`; a write set is a

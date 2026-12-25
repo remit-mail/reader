@@ -87,6 +87,15 @@ export type OutboxSchedulingPartItem = z.infer<
 	typeof OutboxSchedulingPartSchema
 >;
 
+/** One mail of an account: what leads to its rows, and the folder it is in. */
+export interface AccountMail {
+	messageId: string;
+	/** Absent while a sync has stored the mail and not yet listed it. */
+	threadMessageId?: string;
+	accountId: string;
+	mailboxPath: string;
+}
+
 /**
  * The scheduling part an outbox message is created with. Its `outboxMessageId`
  * and `accountConfigId` are the message's own.
@@ -686,7 +695,9 @@ export type PlacementPredicate = {
 
 /**
  * What a winning transition writes. `originalMailboxId` and `originalUid` take
- * `null` to clear, which is how a settle spells a dropped pre-move pair.
+ * `null` to clear, which is how a settle spells a dropped pre-move pair. Why
+ * Remit moved the mail can go in the same write: a job that is cut off after the
+ * move and runs again doesn't find the mail to add it.
  */
 export type PlacementTransitionInput = {
 	status?: MessageItem["status"];
@@ -697,11 +708,14 @@ export type PlacementTransitionInput = {
 	originalMailboxId?: string | null;
 	originalUid?: number | null;
 	/**
-	 * Lists the message there again, in the same batch: a hand-back that stopped
-	 * between the row and its listing would leave mail that no list shows.
+	 * Lists the message there, in the same batch: a call that stopped between the
+	 * row and its listing would leave mail that no list shows, or the wrong one.
 	 */
 	listedAt?: { mailboxId: string; uid: number };
-};
+} & Pick<
+	UpdateMessageInput,
+	"movedByRemit" | "placementVerdict" | "placementDecidedAt"
+>;
 
 export type CreateMessageFlagInput = Omit<
 	MessageFlagItem,

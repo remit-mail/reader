@@ -426,6 +426,7 @@ export {
 	restoreSourcePlacement,
 } from "./restore-source-placement.js";
 export { backfillSearchText } from "./search-text-backfill.js";
+export { sideBySide } from "./side-by-side.js";
 export {
 	extractSearchText,
 	extractSnippetFromEmail,

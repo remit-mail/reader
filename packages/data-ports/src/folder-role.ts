@@ -70,7 +70,7 @@ const parseFolderRoleTarget = (
  * Split a stored appointment name back into its two-part target. Unlike the
  * single-target composites (`MailboxRole#<id>`), this setting composes two ids
  * after the base, so it parses the suffix itself rather than reusing
- * `targetIdOf`.
+ * `splitSettingName`.
  */
 export const parseFolderRoleAppointmentName = (
 	name: string,

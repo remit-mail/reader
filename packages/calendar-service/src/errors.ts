@@ -36,6 +36,8 @@ export type CalendarValidationCode =
 	/** A RECURRENCE-ID naming no occurrence this series produces. */
 	| "UnknownOccurrence"
 	| "UnmovableRecurrenceRule"
+	/** A series that can't be cut at a date without losing or adding another. */
+	| "UnsplittableSeries"
 	| "UneditableCancellation"
 	/** A subscription address that is not an http, https or webcal URL. */
 	| "InvalidSubscriptionUrl"
@@ -43,8 +45,10 @@ export type CalendarValidationCode =
 	| "AnswerOvertaken"
 	/** An answer to the rest of a series, which is not a thing an answer can be to. */
 	| "InvalidScope"
-	/** A guest list change on an event somebody else organizes. */
+	/** A change on an event somebody else organizes. */
 	| "NotOrganizer"
+	/** An edit that waits for the open change of an event in a connected calendar. */
+	| "ChangeOpen"
 	/** An answer from somebody who is not on the guest list. */
 	| "NotAGuest"
 	/** A guest that is not a mail address. */

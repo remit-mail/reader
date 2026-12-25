@@ -1,4 +1,5 @@
 import "typespec-electrodb-emitter";
+import "@kattebak/typespec-rust-emitter";
 import "@typespec/http";
 
 import "../enums/ConfigImportMode.tsp";
@@ -9,6 +10,7 @@ import "../errors.tsp";
 import "../scalars/string.tsp";
 
 using TypeSpec.Http;
+using Kattebak.Rust;
 
 namespace RemitImap;
 
@@ -107,10 +109,10 @@ model ConfigImport {
 
 @doc("Request body for POST /config/import")
 model ImportConfigInput {
-  @doc("`validate` writes nothing; `apply` writes.")
+  @doc("Whether to load the settings or only check them. Defaults to `validate`.")
   mode?: ConfigImportMode = ConfigImportMode.Validate;
 
-  @doc("What to do when this configuration is not empty.")
+  @doc("What to do when there are settings here already. Defaults to `abort`.")
   onExisting?: ConfigImportOnExisting = ConfigImportOnExisting.Abort;
 
   @doc("The config document, as exported.")
@@ -150,6 +152,7 @@ model ConfigImportReport {
   items: ConfigImportItemReport[];
 
   @doc("Blocking problems; non-empty means nothing was written")
+  @failureCount
   errors: ApiError[];
 
   @doc("Non-blocking notes - e.g. a folder path this account does not hold yet, or a provider that nobody can sign in with here")

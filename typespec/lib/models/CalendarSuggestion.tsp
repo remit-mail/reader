@@ -185,19 +185,19 @@ model CalendarSuggestion {
 // the user did not pick is a decision the server does not get to make.
 @doc("Input for accepting a suggested event.")
 model AcceptCalendarSuggestionInput {
-  @doc("Collection the accepted event is written into.")
+  @doc("The calendar to put the event in")
   calendarId: UUID;
 
-  @doc("How the user answers. `Tentative` adds the event as a maybe. Refused with 400 on a `Cancel` suggestion, which has nothing to answer tentatively.")
+  @doc("Your answer. `Tentative` adds the event as a maybe, and is refused (400) for a cancellation (`Cancel`). `Declined` is refused too: saying no is an operation of its own.")
   answer?: CalendarInviteAnswer = CalendarInviteAnswer.Accepted;
 
-  @doc("Corrections the reader made before adding it, applied to the invitation's master VEVENT. A field left out keeps what the invitation said; omitted, the invitation is added as it arrived. Refused with 400 on a `Cancel` suggestion, which names no event to correct.")
+  @doc("What to change in the event before it is added. What you leave out stays as the invitation says. Refused (400) for a cancellation (`Cancel`).")
   event?: UpdateCalendarEventInput;
 }
 
 @doc("Input for putting a suggested event aside.")
 model DismissCalendarSuggestionInput {
-  @doc("Also stop offering invitations from this message's sender, by writing a standing `Filter` rule. `false` dismisses this one card and nothing else.")
+  @doc("Also stop suggesting events from mail of this sender, by making a filter for it. `false` puts only this one aside.")
   muteSender: boolean = false;
 }
 

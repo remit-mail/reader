@@ -4,9 +4,8 @@ import type {
 	IAccountSettingRepository,
 } from "@remit/data-ports";
 import {
-	baseSettingName,
 	composeSettingName,
-	SETTING_NAME_SEPARATOR,
+	splitSettingName,
 } from "@remit/data-ports/account-settings";
 
 /**
@@ -61,12 +60,6 @@ const stringListValueOf = (item: AccountSettingItem): string[] | undefined => {
 	return undefined;
 };
 
-const targetIdOf = (name: string): string | undefined => {
-	const idx = name.indexOf(SETTING_NAME_SEPARATOR);
-	if (idx === -1) return undefined;
-	return name.slice(idx + SETTING_NAME_SEPARATOR.length) || undefined;
-};
-
 // ============================================
 // Account overrides (displayName + muted)
 // ============================================
@@ -76,9 +69,8 @@ export const groupAccountOverrides = (
 ): Map<string, AccountOverrides> => {
 	const byAccount = new Map<string, AccountOverrides>();
 	for (const setting of settings) {
-		const accountId = targetIdOf(setting.name);
+		const { base, target: accountId } = splitSettingName(setting.name);
 		if (!accountId) continue;
-		const base = baseSettingName(setting.name);
 		if (base === ACCOUNT_OVERRIDE_NAMES.displayName) {
 			const displayName = stringValueOf(setting);
 			if (displayName === undefined) continue;
@@ -210,9 +202,8 @@ export const groupMailboxOverrides = (
 ): Map<string, MailboxOverrides> => {
 	const byMailbox = new Map<string, MailboxOverrides>();
 	for (const setting of settings) {
-		const mailboxId = targetIdOf(setting.name);
+		const { base, target: mailboxId } = splitSettingName(setting.name);
 		if (!mailboxId) continue;
-		const base = baseSettingName(setting.name);
 		if (base === MAILBOX_OVERRIDE_NAMES.displayName) {
 			const displayName = stringValueOf(setting);
 			if (displayName === undefined) continue;

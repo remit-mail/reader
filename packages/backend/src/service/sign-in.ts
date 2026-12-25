@@ -1,0 +1,358 @@
+import type {
+	AccountService as AccountServiceName,
+	AccountSignIn,
+	SignInProvider,
+} from "@remit/api-openapi-types";
+import type { AccountItem } from "@remit/data-ports";
+import { ensureAccountConfig } from "@remit/data-ports/account-config";
+import {
+	linkedProviderOf,
+	signInFieldsFor,
+	signInProviderOf,
+} from "@remit/data-ports/account-sign-in";
+import type {
+	ClassificationSettingRow,
+	ResolvedClassification,
+} from "@remit/data-ports/classification-resolver";
+import { AccountOvertakenError } from "@remit/data-ports/errors";
+import {
+	AccountService,
+	AccountSignInState,
+	ConnectionState,
+	OutsideClassification,
+} from "@remit/domain-enums";
+import { logger } from "@remit/logger";
+import {
+	type AccountProvider,
+	type ListedProvider,
+	offeredServices,
+	orderServices,
+	redeemServices,
+	type SignInGrant,
+	type SignInOutcome,
+} from "@remit/mail-oauth-service";
+import { encryptRefreshToken, shownConnection } from "@remit/mailbox-service";
+import { outsideClassificationOf } from "@remit/mailbox-service/classifier";
+import type { OAuthState } from "../oauth-state.js";
+import type { RemitClient } from "./data-client.js";
+
+/** The providers a person can sign in with here, one button for each. */
+export const signInProvidersOf = (
+	listed: readonly ListedProvider[],
+): SignInProvider[] =>
+	listed
+		.map((entry) => ({
+			key: entry.provider.key,
+			name: entry.provider.name,
+			services: offeredServices(entry),
+		}))
+		.filter(({ services }) => services.length > 0);
+
+/** The address that mail would go to now, if a service is set. */
+export const serviceAddressOf = (
+	service: ResolvedClassification,
+): string | undefined =>
+	service.state === "Configured" ? service.baseUrl.value : undefined;
+
+const isMailSignInEnded = (account: AccountItem): boolean =>
+	signInProviderOf(account) !== undefined &&
+	shownConnection(account).connectionState === ConnectionState.ReauthRequired;
+
+/**
+ * The sign-in of an account as the API shows it. Absent when it never had one,
+ * and for a provider that this version doesn't know: after a rollback the
+ * account still has to show.
+ */
+export const toAccountSignIn = (
+	account: AccountItem,
+	listed: readonly ListedProvider[],
+	openChanges: number,
+	classification: {
+		settings: readonly ClassificationSettingRow[];
+		baseUrl: string | undefined;
+	},
+): AccountSignIn | undefined => {
+	const key = linkedProviderOf(account);
+	const provider = listed.find((entry) => entry.provider.key === key)?.provider;
+	if (!provider) return undefined;
+	const grantedServices = provider.signIn.servicesGranted(
+		account.grantedScopes,
+	);
+	const bringsMail =
+		signInProviderOf(account) !== undefined &&
+		grantedServices.includes(AccountService.Mail);
+	return {
+		provider: provider.key,
+		name: provider.name,
+		state:
+			!account.oauthRefreshTokenHash || isMailSignInEnded(account)
+				? AccountSignInState.Ended
+				: AccountSignInState.Active,
+		grantedServices,
+		outsideClassification: bringsMail
+			? outsideClassificationOf(
+					account,
+					provider,
+					classification.settings,
+					classification.baseUrl,
+				)
+			: OutsideClassification.NotNeeded,
+		openChanges,
+	};
+};
+
+/** What is on through the sign-in. An app password brings its mail by itself. */
+export const servicesOfSignIn = (account: AccountItem): AccountServiceName[] =>
+	signInProviderOf(account)
+		? account.syncedServices
+		: account.syncedServices.filter(
+				(service) => service !== AccountService.Mail,
+			);
+
+/** Whether a sign-in with this provider can go on the account. */
+export const takesSignInOf = (
+	account: AccountItem,
+	provider: AccountProvider,
+): boolean =>
+	!account.deletedAt &&
+	[undefined, provider.key].includes(linkedProviderOf(account));
+
+/** Some mail servers take only the part before the @ as the login. */
+export const addressOf = ({ username, email }: AccountItem): string =>
+	username.includes("@") ? username : email;
+
+export const hasAddress = (
+	account: AccountItem,
+	provider: AccountProvider,
+	email: string,
+): boolean => provider.signIn.sameMailbox(addressOf(account), email);
+
+/**
+ * Whether the account belongs to the person who signed in. The provider's own id
+ * decides once it is stored, because an address can change or go to somebody else.
+ */
+const belongsTo = (
+	account: AccountItem,
+	provider: AccountProvider,
+	{ providerAccountId, email }: SignInGrant,
+): boolean =>
+	account.providerAccountId
+		? account.providerAccountId === providerAccountId
+		: hasAddress(account, provider, email);
+
+type Target =
+	| { kind: "Account"; account?: AccountItem }
+	| Exclude<SignInOutcome, { kind: "Connected" }>;
+
+/** The account a sign-in goes on. None makes a new one. */
+const targetOf = (
+	accounts: readonly AccountItem[],
+	provider: AccountProvider,
+	{ accountId, picked }: { accountId?: string; picked: AccountServiceName[] },
+	person: SignInGrant,
+): Target => {
+	const usable = accounts.filter((account) => takesSignInOf(account, provider));
+	const meant = usable.find((account) => account.accountId === accountId);
+	if (accountId && !meant) return { kind: "Refused", code: "account_changed" };
+	if (accountId && meant && !belongsTo(meant, provider, person)) {
+		return { kind: "OtherMailbox", accountId, email: person.email };
+	}
+
+	const theirs = usable.filter((account) =>
+		belongsTo(account, provider, person),
+	);
+	if (meant) theirs.unshift(meant);
+	const linked =
+		theirs.find((account) => account.providerAccountId) ??
+		theirs.find(linkedProviderOf);
+	const picksMail = picked.includes(AccountService.Mail);
+	// Mail can't take the place of an app password yet, so it still makes an
+	// account of its own beside one that the provider doesn't know.
+	const account = linked ?? meant ?? (picksMail ? undefined : theirs[0]);
+	if (account && picksMail && !signInProviderOf(account)) {
+		return { kind: "Refused", code: "mail_uses_app_password" };
+	}
+	return { kind: "Account", account };
+};
+
+/** For an account at a provider without mail servers. */
+const NO_MAIL_SERVERS = {
+	imapHost: "",
+	imapPort: 993,
+	imapTls: true,
+	imapStartTls: false,
+};
+
+const mailServersOf = ({ mail }: AccountProvider) =>
+	mail && {
+		imapHost: mail.imap.host,
+		imapPort: mail.imap.port,
+		imapTls: mail.imap.tls,
+		imapStartTls: mail.imap.startTls,
+		smtpHost: mail.smtp.host,
+		smtpPort: mail.smtp.port,
+		smtpTls: mail.smtp.tls,
+		smtpStartTls: mail.smtp.startTls,
+	};
+
+/** Throws `AccountOvertakenError` when the accounts changed since they were read. */
+const storeSignIn = async (
+	client: RemitClient<never>,
+	accountConfigId: string,
+	provider: AccountProvider,
+	existing: AccountItem | undefined,
+	services: AccountServiceName[],
+	{
+		email,
+		providerAccountId,
+		refreshToken,
+		grantedScopes,
+	}: SignInGrant & {
+		refreshToken: string;
+	},
+): Promise<AccountItem> => {
+	const signIn = {
+		providerAccountId,
+		grantedScopes,
+		oauthRefreshTokenHash: await encryptRefreshToken(
+			refreshToken,
+			client.secrets,
+		),
+		oauthTokenUpdatedAt: Date.now(),
+	};
+	const mailServers = mailServersOf(provider);
+
+	if (!existing) {
+		return client.account.create({
+			accountConfigId,
+			email,
+			username: email,
+			...signInFieldsFor(provider.key),
+			...signIn,
+			syncedServices: services,
+			...(mailServers ?? NO_MAIL_SERVERS),
+			smtpEnabled: mailServers !== undefined,
+			isActive: true,
+			connectionState: ConnectionState.NotAuthenticated,
+		});
+	}
+	const syncedServices = orderServices([
+		...existing.syncedServices,
+		...services,
+	]);
+	if (!signInProviderOf(existing)) {
+		return client.account.updateAsRead(existing, {
+			...signIn,
+			provider: provider.key,
+			syncedServices,
+		});
+	}
+	return client.account.updateAsRead(
+		existing,
+		{
+			...signIn,
+			...(!hasAddress(existing, provider, email) && {
+				email,
+				username: email,
+			}),
+			...mailServers,
+			syncedServices,
+			connectionState: ConnectionState.NotAuthenticated,
+		},
+		["lastError"],
+	);
+};
+
+export type FinishedSignIn =
+	| { kind: "Connected"; account: AccountItem }
+	| Exclude<SignInOutcome, { kind: "Connected" }>;
+
+const connectOnce = async (
+	client: RemitClient<never>,
+	provider: AccountProvider,
+	{ accountConfigId, accountId, services: asked, picked }: OAuthState,
+	signedIn: SignInGrant,
+): Promise<FinishedSignIn> => {
+	const target = targetOf(
+		await client.account.listAllByAccountConfig(accountConfigId),
+		provider,
+		{ accountId, picked },
+		signedIn,
+	);
+	if (target.kind !== "Account") return target;
+	const { account: existing } = target;
+	const services = orderServices([
+		...picked,
+		...(existing ? servicesOfSignIn(existing) : []),
+	]);
+
+	// The start puts what the account has on in the state when it knows the
+	// address. Without one, or with another one picked at the provider, the
+	// account turns up only here.
+	const grant = await redeemServices(
+		provider.signIn.refresh,
+		signedIn,
+		services.filter((service) => !asked.includes(service)),
+	).catch((error: unknown) => {
+		logger.error(
+			{ provider: provider.key, accountConfigId, error },
+			"OAuth: redeeming what the account already syncs failed",
+		);
+		return null;
+	});
+	if (!grant?.refreshToken) return { kind: "Refused", code: "exchange_failed" };
+
+	const { refreshToken, grantedScopes, email } = grant;
+	const grantedServices = provider.signIn.servicesGranted(grantedScopes);
+	const missing = services.filter(
+		(service) => !grantedServices.includes(service),
+	);
+	if (missing.length > 0) {
+		logger.warn(
+			{
+				alert: "oauth_callback_failed",
+				reason: "scope_not_granted",
+				provider: provider.key,
+				accountConfigId,
+				missingServices: missing,
+				grantedScopes,
+			},
+			"OAuth callback: granted scopes lack a requested service",
+		);
+		return { kind: "ServicesMissing", email, services: missing };
+	}
+
+	await ensureAccountConfig(client.accountConfig, accountConfigId);
+	const account = await storeSignIn(
+		client,
+		accountConfigId,
+		provider,
+		existing,
+		services,
+		{ ...grant, refreshToken },
+	);
+	// biome-ignore lint/plugin/no-logger-info: a connected account is an audit-grade signal
+	logger.info(
+		{
+			provider: provider.key,
+			accountConfigId,
+			accountId: account.accountId,
+		},
+		existing
+			? "OAuth reconnect: refresh token updated"
+			: "OAuth: new account created",
+	);
+	return { kind: "Connected", account };
+};
+
+/**
+ * Puts a sign-in on the account of its person, or on a new one. When another
+ * write came in between, as with two callbacks at once, it looks once more.
+ */
+export const connectAccount = (
+	...args: Parameters<typeof connectOnce>
+): Promise<FinishedSignIn> =>
+	connectOnce(...args).catch((error: unknown) => {
+		if (error instanceof AccountOvertakenError) return connectOnce(...args);
+		throw error;
+	});

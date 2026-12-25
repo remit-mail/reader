@@ -276,7 +276,7 @@ describe("the Microsoft consent for the services an account syncs", () => {
 		const account = await onlyAccount(sub);
 		assert.equal(
 			location,
-			`${WEB_ORIGIN}/settings/accounts?connected=${encodeURIComponent(account.accountId)}`,
+			`${WEB_ORIGIN}/settings/accounts?provider=microsoft&connected=${encodeURIComponent(account.accountId)}`,
 		);
 		assert.deepEqual(account.syncedServices, [AccountService.Calendar]);
 		assert.deepEqual(account.grantedScopes, CALENDAR_SCOPES);
@@ -299,7 +299,7 @@ describe("the Microsoft consent for the services an account syncs", () => {
 
 		assert.equal(
 			location,
-			`${WEB_ORIGIN}/settings/accounts?oauthError=scope_not_granted&oauthEmail=person%40example.com&missingServices=Calendar`,
+			`${WEB_ORIGIN}/settings/accounts?provider=microsoft&oauthError=scope_not_granted&oauthEmail=person%40example.com&missingServices=Calendar`,
 		);
 		assert.deepEqual(
 			await client.account.listAllByAccountConfig(deriveAccountConfigId(sub)),
@@ -400,7 +400,7 @@ describe("an account that already signed in with Microsoft", () => {
 		const account = await onlyAccount(sub);
 		assert.equal(
 			location,
-			`${WEB_ORIGIN}/settings/accounts?connected=${encodeURIComponent(accountId)}`,
+			`${WEB_ORIGIN}/settings/accounts?provider=microsoft&connected=${encodeURIComponent(accountId)}`,
 		);
 		assert.equal(account.accountId, accountId);
 		assert.deepEqual(account.syncedServices, [
@@ -482,6 +482,7 @@ describe("an account that already signed in with Microsoft", () => {
 						accountConfigId: deriveAccountConfigId(sub),
 						nonce: "nonce",
 						expiresAt: Date.now() + 60_000,
+						provider: "microsoft",
 						services: [AccountService.Mail],
 						picked: [AccountService.Mail],
 					},
@@ -517,7 +518,7 @@ describe("an account that already signed in with Microsoft", () => {
 
 		assert.equal(
 			location,
-			`${WEB_ORIGIN}/settings/accounts?oauthError=scope_not_granted&oauthEmail=person%40example.com&missingServices=Calendar`,
+			`${WEB_ORIGIN}/settings/accounts?provider=microsoft&oauthError=scope_not_granted&oauthEmail=person%40example.com&missingServices=Calendar`,
 		);
 		assert.deepEqual(await onlyAccount(sub), before);
 	});

@@ -165,11 +165,11 @@ model Account {
   @visibility(Lifecycle.Read)
   providerAccountId: String256 = "";
 
-  @doc("Services this account syncs. Never empty. A password account holds `Mail` alone. Every account written before this field existed holds `#[AccountService.Mail]`.")
+  @doc("Services this account syncs. Never empty. A password account holds `Mail` alone, unless it also signed in with a provider for its calendar. Every account written before this field existed holds `#[AccountService.Mail]`.")
   @visibility(Lifecycle.Read)
   syncedServices: AccountService[];
 
-  @doc("OAuth scopes the provider confirmed on the last consent, as full scope URIs. Empty on a password account. An account that signs in with a provider can only select a service these scopes cover; one that lacks it goes back through POST /accounts/oauth/{provider}/start carrying that service.")
+  @doc("OAuth scopes the provider confirmed on the last consent, as full scope URIs. Empty on an account that never signed in with a provider. An account that signs in with a provider can only select a service these scopes cover; one that lacks it goes back through POST /accounts/oauth/{provider}/start carrying that service.")
   @visibility(Lifecycle.Read)
   grantedScopes: string[] = #[];
 
@@ -191,9 +191,8 @@ model Account {
   // IMAP Server Connection Settings
   // ============================================
 
-  @doc("IMAP server hostname or IP address")
+  @doc("IMAP server hostname or IP address. Empty on an account that has only a calendar, at a provider without mail servers.")
   @visibility(Lifecycle.Read)
-  @minLength(1)
   imapHost: string;
 
   @doc("IMAP server port (typically 993 for TLS, 143 for STARTTLS)")
@@ -516,7 +515,7 @@ model ConfigDescriptionResponse {
   @pageItems
   accounts: AccountResponse[];
 
-  @doc("The providers a person can sign in with over `/accounts/oauth/{provider}/start`. Microsoft is not in it while it has operations of its own, so an empty list says nothing about Microsoft.")
+  @doc("The providers a person can sign in with over `/accounts/oauth/{provider}/start`. A provider without a client that works is not in it.")
   signInProviders: SignInProvider[];
 
   @doc("The commit the serving build was made from, or `dev` for a build made outside CI and git")
@@ -551,13 +550,13 @@ model CreateAccountInput {
   @doc("IMAP login username (defaults to email if not provided)")
   username?: string;
 
-  @doc("Authentication mechanism for this account. Defaults to `password`. Every other value is refused with 400: such an account is made by its provider's OAuth connect flow.")
+  @doc("How the mail of the account signs in. Defaults to `password`, and anything else is refused (400): an account that signs in with a provider is made by signing in, in the app.")
   authType?: AccountAuthType;
 
-  @doc("Services this account syncs. Defaults to `#[Mail]`. Refused when empty, and refused for a password account unless it is exactly `#[Mail]`.")
+  @doc("What the account is for. Defaults to `Mail`, and an account with a password takes nothing else. Refused when empty.")
   syncedServices?: AccountService[];
 
-  @doc("Account password (will be encrypted). Required for password accounts; omit for OAuth accounts.")
+  @doc("The password of the account, or an app password from the provider. Needed for an account with a password. It is saved encrypted.")
   @secret
   password?: string;
 
@@ -576,7 +575,7 @@ model CreateAccountInput {
   @doc("Use STARTTLS upgrade")
   imapStartTls: boolean;
 
-  @doc("Whether to enable SMTP sending for this account. When omitted, the server enables sending if an SMTP host is supplied.")
+  @doc("Whether you can send mail from this account. Left out, you can when an SMTP host is given.")
   smtpEnabled?: boolean;
 
   @doc("SMTP server hostname (optional)")
@@ -624,7 +623,7 @@ model UpdateAccountInput {
   @doc("Use STARTTLS upgrade")
   imapStartTls?: boolean;
 
-  @doc("Whether SMTP sending is enabled for this account. When omitted, the server enables sending if an SMTP host is supplied here or already stored.")
+  @doc("Whether you can send mail from this account. Left out, you can when an SMTP host is given or saved.")
   smtpEnabled?: boolean;
 
   @doc("SMTP server hostname. Another server needs its password with it: `smtpPassword`, or `password` when `smtpUsername` is no other login. Refused with 400 on an account that signs in with a provider.")
@@ -651,7 +650,7 @@ model UpdateAccountInput {
   @doc("Enable/disable account")
   isActive?: boolean;
 
-  @doc("Replaces the stored service set outright. Refused when empty, on a password account unless it is exactly `#[Mail]`, or when it names a service the account's OAuth grant does not cover. That last case is a consent round trip through the OAuth start route.")
+  @doc("What the account is for: mail, a calendar or both. This replaces what it was. Refused when empty, for anything but `Mail` on an account that never signed in with a provider, and for a service that you gave no permission for at the provider. Signing in again in the app can add that one.")
   syncedServices?: AccountService[];
 
   @doc("Plain text email signature")
@@ -660,10 +659,10 @@ model UpdateAccountInput {
   @doc("HTML email signature")
   signatureHtml?: string;
 
-  @doc("BCP 47 language tags this account writes mail in, most-used first (issue #686). Replaces the stored list outright; an empty array clears it.")
+  @doc("The languages you write mail in from this account, the most used first, as BCP 47 tags such as `en` or `pt-BR`. This replaces the whole list, and an empty list clears it.")
   composeLanguages?: string[];
 
-  @doc("Account-level mute flag. Pass a MutedFlag object to mute; pass `null` to clear the mute.")
+  @doc("Mute the account, so its mail stays out of the lists of all accounts together. Its mail is still fetched. Takes a `value` of true or false, and in `setAt` the time you set it, in milliseconds since 1970. `null` ends it.")
   muted?: MutedFlag | null;
 
   @doc("Whether mail of this account may go to the classification service at `outsideClassificationBaseUrl`. Only for an account whose `signIn.outsideClassification` isn't `NotNeeded`, and refused with 400 on any other. Only a person can give this answer, in the app: a program with a token and an assistant can't.")
@@ -728,12 +727,14 @@ model TestConnectionInput {
 @doc("Connection test result")
 model TestConnectionResponse {
   @doc("Whether IMAP connection succeeded")
+  @failsWhen(false)
   imapSuccess: boolean;
 
   @doc("IMAP error message if failed")
   imapError?: string;
 
-  @doc("Whether SMTP connection succeeded (null if not tested)")
+  @doc("Whether SMTP connection succeeded (absent if not tested)")
+  @failsWhen(false)
   smtpSuccess?: boolean;
 
   @doc("SMTP error message if failed")
