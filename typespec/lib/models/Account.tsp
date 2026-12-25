@@ -723,12 +723,14 @@ model TestConnectionInput {
 @doc("Connection test result")
 model TestConnectionResponse {
   @doc("Whether IMAP connection succeeded")
+  @failsWhen(false)
   imapSuccess: boolean;
 
   @doc("IMAP error message if failed")
   imapError?: string;
 
-  @doc("Whether SMTP connection succeeded (null if not tested)")
+  @doc("Whether SMTP connection succeeded (absent if not tested)")
+  @failsWhen(false)
   smtpSuccess?: boolean;
 
   @doc("SMTP error message if failed")
