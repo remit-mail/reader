@@ -11,6 +11,7 @@ import type {
 	CalendarObjectItem,
 } from "@remit/data-ports";
 import { deriveAccountConfigId } from "@remit/data-ports/id";
+import { recordingQueue } from "@remit/data-ports/recording-queue";
 import { CalendarSource, RecurrenceScope } from "@remit/domain-enums";
 import type { Context } from "openapi-backend";
 import { testApiConfig } from "../config/test-config.js";
@@ -69,9 +70,9 @@ class CalendarAccount {
 	}
 
 	/** The context an authenticated caller of this account arrives with. */
-	caller(): HandlerContext {
+	caller(): HandlerContext<"calendar"> {
 		return {
-			client,
+			client: { ...client, queues: { calendar: recordingQueue() } },
 			config: testApiConfig(),
 			identity: {
 				kind: "user",

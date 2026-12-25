@@ -193,7 +193,7 @@ describe("the install script of the command line", {
 			const { code, stderr } = await install("good", args, { ...place, path });
 			assert.equal(code, 1);
 			assert.match(stderr, /manages your remit server/);
-			assert.match(stderr, /bin\/remit-mail\n$/);
+			assert.match(stderr, /Sign in with: remit login/);
 		}
 		isWhole(place, Buffer.from(wrapper));
 		assert.equal(existsSync(join(place.home, ".local")), false);

@@ -28,6 +28,13 @@ export const deriveAddressId = (
 	);
 
 /**
+ * The id an account gets when it is imported while a removed one still holds the
+ * id in the file. Derived, so a preview and two imports at once agree on it.
+ */
+export const deriveNextAccountId = (removedAccountId: string): string =>
+	base36uuidv5(`accountafter:${removedAccountId}`, REMIT_NAMESPACE);
+
+/**
  * The stored form of a calendar's URL segment (issue #15). A DAV path segment
  * is matched case-insensitively by the clients that bookmark one, so the folded
  * form is what both the derived id and the stored column are built from — the

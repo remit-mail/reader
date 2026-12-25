@@ -32,4 +32,4 @@ export interface PushCalendarChangeEvent extends CalendarJobEventBase {
 }
 
 /** What goes on the calendar queue. */
-export type CalendarJobEvent = PushCalendarChangeEvent;
+export type CalendarJobEvent = SyncCalendarEvent | PushCalendarChangeEvent;

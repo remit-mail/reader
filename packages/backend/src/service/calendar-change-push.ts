@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
-import type { CalendarChangeItem, QueueProducer } from "@remit/data-ports";
-import type { CalendarJobEvent } from "@remit/data-ports/calendar-events";
+import type { CalendarChangeItem } from "@remit/data-ports";
+import type { CalendarQueue } from "./queues.js";
 
 export type PushCalendarChange = (
 	change: Pick<
@@ -11,7 +11,7 @@ export type PushCalendarChange = (
 
 /** Queues the job that sends a stored change to the provider. */
 export const pushCalendarChange =
-	(queue: QueueProducer<CalendarJobEvent>): PushCalendarChange =>
+	(queue: CalendarQueue): PushCalendarChange =>
 	({ accountId, accountConfigId, calendarObjectId, changeId }) =>
 		queue.send({
 			body: {

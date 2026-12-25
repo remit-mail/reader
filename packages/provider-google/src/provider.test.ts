@@ -10,9 +10,7 @@ import {
 	type AccountServiceName,
 	RefreshTokenError,
 } from "@remit/mail-oauth-service";
-import { googleCaller } from "./call.js";
 import { googleProvider } from "./provider.js";
-import { googleCalendarReader } from "./read.js";
 
 const PERSON = "ada@example.com";
 const OTHER = "bob@example.com";
@@ -35,6 +33,7 @@ const providerAt = (
 		overrides: {
 			authorizationEndpoint: `${google.origin}/o/oauth2/v2/auth`,
 			tokenEndpoint: `${google.origin}/token`,
+			calendarApi: `${google.origin}/calendar/v3`,
 		},
 	}).provider;
 
@@ -223,6 +222,7 @@ describe("refreshing a token at Google", () => {
 	it("gives one that reads the calendar", async () => {
 		const { google, signIn, signInWith } = await started();
 		const { refreshToken = "" } = await signInWith(["Calendar"]);
+		const { calendar } = providerAt(google);
 
 		const { accessToken, expiresAt, ...token } = await signIn.refresh(
 			refreshToken,
@@ -231,11 +231,8 @@ describe("refreshing a token at Google", () => {
 
 		assert.deepEqual(token, { grantedScopes: [LIST, EVENTS] });
 		assert.ok(expiresAt > Date.now() / 1000);
-		const { listCalendars } = googleCalendarReader(
-			googleCaller(`${google.origin}/calendar/v3`),
-		);
-		const [calendar] = await listCalendars(accessToken);
-		assert.equal(calendar.calendarId, PERSON);
+		const [own] = (await calendar?.listCalendars(accessToken)) ?? [];
+		assert.equal(own?.calendarId, PERSON);
 	});
 
 	it("ends the sign-in when Google ended it", async () => {

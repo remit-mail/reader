@@ -1,4 +1,5 @@
 import "typespec-electrodb-emitter";
+import "@kattebak/typespec-rust-emitter";
 import "@typespec/http";
 
 import "../enums/ConfigImportMode.tsp";
@@ -9,6 +10,7 @@ import "../errors.tsp";
 import "../scalars/string.tsp";
 
 using TypeSpec.Http;
+using Kattebak.Rust;
 
 namespace RemitImap;
 
@@ -150,6 +152,7 @@ model ConfigImportReport {
   items: ConfigImportItemReport[];
 
   @doc("Blocking problems; non-empty means nothing was written")
+  @failureCount
   errors: ApiError[];
 
   @doc("Non-blocking notes - e.g. a folder path this account does not hold yet, or a provider that nobody can sign in with here")
