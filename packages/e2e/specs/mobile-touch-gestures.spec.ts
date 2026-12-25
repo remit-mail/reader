@@ -1,56 +1,15 @@
-import type { CDPSession, Locator, Page } from "@playwright/test";
+import type { Locator, Page } from "@playwright/test";
 import { ApiClient } from "../src/api.js";
 import { expect, test } from "../src/fixtures.js";
 import { appendMessages, waitForServerMailbox } from "../src/imap.js";
 import { type RunState, readRunState } from "../src/state.js";
+import { centerOf, hold, swipe } from "../src/touch.js";
 import { MAILBOX_THREAD_URL } from "../src/urls.js";
 
 const MOBILE = { width: 390, height: 844 };
 test.use({ viewport: MOBILE, hasTouch: true, isMobile: true });
 
 const rows = (page: Page): Locator => page.locator("[data-message-row]");
-
-interface Point {
-	x: number;
-	y: number;
-}
-
-const centerOf = async (locator: Locator): Promise<Point> => {
-	const box = await locator.boundingBox();
-	if (!box) throw new Error("element has no bounding box to touch");
-	return { x: box.x + box.width / 2, y: box.y + box.height / 2 };
-};
-
-const touchEvent = (
-	cdp: CDPSession,
-	type: "touchStart" | "touchMove" | "touchEnd",
-	point?: Point,
-): Promise<unknown> =>
-	cdp.send("Input.dispatchTouchEvent", {
-		type,
-		touchPoints: point ? [{ x: point.x, y: point.y, id: 0 }] : [],
-	});
-
-const hold = async (page: Page, at: Point, holdMs: number): Promise<void> => {
-	const cdp = await page.context().newCDPSession(page);
-	await touchEvent(cdp, "touchStart", at);
-	await page.waitForTimeout(holdMs);
-	await touchEvent(cdp, "touchEnd");
-};
-
-const swipe = async (page: Page, from: Point, to: Point): Promise<void> => {
-	const cdp = await page.context().newCDPSession(page);
-	const steps = 8;
-	await touchEvent(cdp, "touchStart", from);
-	for (let step = 1; step <= steps; step++) {
-		await touchEvent(cdp, "touchMove", {
-			x: from.x + ((to.x - from.x) * step) / steps,
-			y: from.y + ((to.y - from.y) * step) / steps,
-		});
-		await page.waitForTimeout(8);
-	}
-	await touchEvent(cdp, "touchEnd");
-};
 
 const gotoInbox = async (page: Page, mailboxId: string): Promise<void> => {
 	await page.goto(`/mail/${mailboxId}`);

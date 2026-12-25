@@ -202,3 +202,15 @@ export const provisionIsolatedRun = async (
 		storageState: cookiesToStorageState(cookie),
 	};
 };
+
+/**
+ * An identifier in the form the document declares: a UUID re-encoded base36 to
+ * a fixed 25 characters, which is what every reader id is on the wire. A
+ * shorter stand-in is refused by the format before the import sees it.
+ */
+export const mintStoredId = (): string =>
+	Array.from(
+		{ length: 25 },
+		() =>
+			"0123456789abcdefghijklmnopqrstuvwxyz"[Math.floor(Math.random() * 36)],
+	).join("");
