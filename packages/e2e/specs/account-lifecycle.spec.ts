@@ -425,3 +425,43 @@ test.describe("An account from its first day to its last", () => {
 		await expectSameFolders(api, imported);
 	});
 });
+
+test("an erased mail takes its invitation and its labels along", async () => {
+	databaseOnly("what a mail left behind is on no public surface");
+
+	const run = await provisionIsolatedRun("E2E Erased Invitation");
+	const api = new ApiClient(run);
+	await appendRawMessage(run.imapUser, INVITATION);
+	await api.completeSyncRound(run.accountId);
+	const messageId = await api.messageIdForSubject(
+		run.inboxId,
+		INVITATION_SUBJECT,
+	);
+	const { labelId } = await api.createLabel(run.accountId, LABEL_NAME, "Blue");
+	await api.applyLabel([messageId], labelId);
+	await waitFor(
+		() => api.listMessageCalendarSuggestions(messageId),
+		(suggestions) => suggestions.length > 0,
+		{ what: "the invitation to be read" },
+	);
+
+	await api.deleteMessages([messageId]);
+	await waitForServerMailbox(
+		run.imapUser,
+		"Trash",
+		(subjects) => subjects.includes(INVITATION_SUBJECT),
+		{ what: "the invitation in Trash" },
+	);
+	await expectSameFolders(api, run);
+	await api.emptyTrash(run.accountId);
+	await waitForServerMailbox(
+		run.imapUser,
+		"Trash",
+		(subjects) => subjects.length === 0,
+		{ what: "an empty Trash" },
+	);
+
+	await expect
+		.poll(() => rowsHolding([messageId]), { timeout: 15_000 })
+		.toEqual({});
+});
