@@ -12,6 +12,7 @@ import {
 	deriveCopyMessageId,
 	deriveEnvelopeId,
 	deriveJunkRescueId,
+	deriveKeyedDraftId,
 	deriveMessageId,
 	deriveQuarantineId,
 	deriveSightedMessageId,
@@ -309,6 +310,13 @@ describe("derived ids are stored primary keys: a changed value orphans every row
 		assert.equal(
 			deriveJunkRescueId(ACCOUNT, "<golden@example.com>"),
 			"apyffrsl122oyn03sl1xv5tok",
+		);
+	});
+
+	it("deriveKeyedDraftId pins the id of a draft made with a key", () => {
+		assert.equal(
+			deriveKeyedDraftId(ACCOUNT, "golden-draft-key"),
+			"1990mm2s0zjkf0i4h2vis40ux",
 		);
 	});
 
