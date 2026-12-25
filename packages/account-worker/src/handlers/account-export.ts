@@ -27,6 +27,7 @@ import {
 import type { CascadeServices } from "../cascade.js";
 import type { AccountExportEvent } from "../events.js";
 import { mailPagesOf } from "../mail-pages.js";
+import { removeOldCopies } from "../old-copies.js";
 import { LongList, type PieceStore, type ZipFile, zipOf } from "../zip.js";
 
 const THIRTY_DAYS_MILLIS = 30 * 24 * 60 * 60 * 1000;
@@ -417,4 +418,5 @@ export const processAccountExport = async (
 		"Export ready",
 	);
 	await removeLists();
+	await removeOldCopies(accountConfigId, services, storageService);
 };

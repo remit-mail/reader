@@ -25,6 +25,7 @@ import {
 	buildBodyPartKey,
 	buildDeduplicatedKey,
 	buildExportArchiveKey,
+	buildExportArchivesPrefix,
 	buildMessageBodyKey,
 	buildOutboxAttachmentKey,
 	buildOutboxAttachmentPrefix,
@@ -266,35 +267,37 @@ export const createS3StorageService = (
 		return items;
 	};
 
+	const namesUnder = async (root: string): Promise<string[]> => {
+		const names = new Set<string>();
+		let continuationToken: string | undefined;
+
+		// Delimited listing: S3 answers with the directory-like prefixes rather
+		// than every object under them, so this stays one call per page of
+		// names instead of one per object.
+		do {
+			const response = await client.send(
+				new ListObjectsV2Command({
+					Bucket: bucketName,
+					Prefix: root,
+					Delimiter: "/",
+					ContinuationToken: continuationToken,
+				}),
+			);
+			for (const entry of response.CommonPrefixes ?? []) {
+				if (!entry.Prefix) continue;
+				names.add(entry.Prefix.slice(root.length).replace(/\/$/, ""));
+			}
+			continuationToken = response.IsTruncated
+				? response.NextContinuationToken
+				: undefined;
+		} while (continuationToken);
+
+		return [...names];
+	};
+
 	const listOutboxDraftsWithAttachments: StorageService["listOutboxDraftsWithAttachments"] =
-		async (accountConfigId, accountId) => {
-			const root = `accounts/${accountConfigId}/${accountId}/outbox/`;
-			const drafts = new Set<string>();
-			let continuationToken: string | undefined;
-
-			// Delimited listing: S3 answers with the directory-like prefixes rather
-			// than every object under them, so this stays one call per page of
-			// drafts instead of one per object.
-			do {
-				const response = await client.send(
-					new ListObjectsV2Command({
-						Bucket: bucketName,
-						Prefix: root,
-						Delimiter: "/",
-						ContinuationToken: continuationToken,
-					}),
-				);
-				for (const entry of response.CommonPrefixes ?? []) {
-					if (!entry.Prefix) continue;
-					drafts.add(entry.Prefix.slice(root.length).replace(/\/$/, ""));
-				}
-				continuationToken = response.IsTruncated
-					? response.NextContinuationToken
-					: undefined;
-			} while (continuationToken);
-
-			return [...drafts];
-		};
+		(accountConfigId, accountId) =>
+			namesUnder(`accounts/${accountConfigId}/${accountId}/outbox/`);
 
 	const deleteOutboxAttachment: StorageService["deleteOutboxAttachment"] =
 		async (accountConfigId, accountId, outboxMessageId, outboxAttachmentId) => {
@@ -676,6 +679,8 @@ export const createS3StorageService = (
 		storeExportArchiveStream,
 		retrieveExportArchiveStream: (accountConfigId, archiveId) =>
 			streamExisting(buildExportArchiveKey(accountConfigId, archiveId)),
+		listExportArchives: (accountConfigId) =>
+			namesUnder(buildExportArchivesPrefix(accountConfigId)),
 		deleteExportArchive,
 		getPresignedDownloadUrl,
 	};
