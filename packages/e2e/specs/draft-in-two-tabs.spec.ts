@@ -142,10 +142,10 @@ test.describe("One draft in two tabs", () => {
 
 		await first.unroute(DRAFT);
 		await openAgain(first, subject);
+		await expect(first.getByTestId("compose-body")).toContainText("On Friday.");
 		await expect(otherText(first)).toContainText(
 			"What you typed here isn't in it.",
 		);
-		await expect(first.getByTestId("compose-body")).toContainText("On Friday.");
 		expect(await textInRemit(draftId)).toContain("On Friday.");
 
 		await otherText(first)
@@ -193,7 +193,8 @@ test.describe("One draft in two tabs", () => {
 
 			await plainText(first).fill("The older text.");
 			await leave(first);
-			await expect(first.getByText("Couldn't save draft")).toBeVisible();
+			// Soft, so a run that is red here still says what became of the text.
+			await expect.soft(first.getByText("Couldn't save draft")).toBeVisible();
 			expect(await textInRemit(draftId)).toBe("The newer text.");
 
 			await row(first, subject).click();
