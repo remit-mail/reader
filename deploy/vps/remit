@@ -3257,8 +3257,7 @@ recover_run() {
 		;;
 	rollingBack | restored)
 		RUN_RESTORED=$(breadcrumb_get restored)
-		# A record that does not say whether the copy is in place is of a release
-		# whose own updater finishes it. A later version is installed by now.
+		# Without an answer the database stays as it is.
 		if [ -z "$RUN_RESTORED" ]; then
 			RUN_PHASE=recovering
 			terminate rolledBack \

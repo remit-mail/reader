@@ -2697,6 +2697,15 @@ describe("everything that ran before an update runs again", () => {
 		assert.deepEqual(box.running(), RAN.split(" ").sort());
 	});
 
+	it("leaves the connector off after remit mcp disable", () => {
+		const box = halfStarted();
+		writeFileSync(join(box.deployment, HELD), `${RAN} mcp\n`);
+		assert.equal(box.run(["mcp", "disable"]).status, 0);
+		assert.ok(
+			!readFileSync(join(box.deployment, HELD), "utf8").includes("mcp"),
+		);
+	});
+
 	it("starts a service again that kept restarting", () => {
 		const box = sandbox({
 			scenario: { probe: "ok", restarting: "imap-worker" },
@@ -2797,12 +2806,12 @@ describe("a server that went back keeps what is stored after that", () => {
 		assert.deepEqual(messageSubjects(box.liveDb), ["hello"]);
 	});
 
-	it("restores nothing for a record that does not say whether it did", () => {
+	it("leaves the database alone when the record has no answer", () => {
 		const box = interrupted({ phase: "rollingBack" });
 		assert.deepEqual(messageSubjects(box.liveDb), ["hello", STORED]);
 	});
 
-	it("drops the updater's record of an earlier update when one runs at a shell", () => {
+	it("starts an update at a shell with a clean record", () => {
 		const box = sandbox({
 			operatorShell: true,
 			scenario: { probe: "ok", updater_volume: "present" },
