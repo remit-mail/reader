@@ -196,6 +196,12 @@ test.describe("Moving and deleting while another mail program works", () => {
 		);
 		await expectSameFolders(api, run);
 
+		// The app asks for a sync as it opens. If that sync reads the late mail before
+		// the answer, Trash is no longer what was counted and the app asks again.
+		await holdRoute(page, /\/accounts\/[^/]+\/sync$/, {
+			until: page.waitForEvent("close", { timeout: 0 }),
+			methods: ["POST"],
+		});
 		await page.goto(`/mail/${trashId}`);
 		await expect(row(counted)).toBeVisible();
 		await page.getByRole("button", { name: "Empty Trash" }).click();
