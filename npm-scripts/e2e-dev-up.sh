@@ -9,6 +9,18 @@ set -euo pipefail
 # shellcheck source=./e2e-dev-compose.sh
 source "$(dirname "${BASH_SOURCE[0]}")/e2e-dev-compose.sh"
 
+# SCRATCH, never merge: every status answer refreshes at once, as before
+# remit-mail/reader-ui#217.
+node - "$REPO_ROOT/node_modules/@remit/web-client/dist/src/lib/mail-freshness.js" <<'JS'
+const { readFileSync, writeFileSync } = require("node:fs");
+const file = process.argv[2];
+const repaired = "if (!answering || wait.over || isHotSyncWindowActive())";
+const source = readFileSync(file, "utf8");
+if (!source.includes(repaired)) throw new Error("the repair is not where it was");
+writeFileSync(file, source.replace(repaired, "if (true)"));
+console.log("scratch: the old fault is back");
+JS
+
 # A leftover stack from an interrupted or failed run would hold the ports and,
 # worse, serve the previous run's database. Its containers go too, or a failed
 # `up` leaves them holding the slot's ports and the next `up` refuses to start.
