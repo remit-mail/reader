@@ -27,7 +27,7 @@ import { loadFolderAppointmentsForAccount } from "./folder-role-appointments.js"
  * each label already holds.
  */
 export const refreshFolderAppointmentLabels = async (
-	accountSetting: Pick<IAccountSettingRepository, "get" | "upsert">,
+	accountSetting: Pick<IAccountSettingRepository, "get" | "upsertOfAccount">,
 	accountConfigId: string,
 	accountId: string,
 	renamed: { mailboxId: string; oldPath: string; newPath: string },
@@ -51,7 +51,7 @@ export const refreshFolderAppointmentLabels = async (
 							delimiter,
 						);
 		if (moved === undefined || moved === appointment.lastKnownPath) continue;
-		await accountSetting.upsert({
+		await accountSetting.upsertOfAccount(accountId, {
 			accountConfigId,
 			name: composeFolderRoleAppointmentLabelName(
 				accountId,

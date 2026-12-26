@@ -378,6 +378,47 @@ describe("a folder change that does not succeed at once", () => {
 		});
 	}
 
+	for (const [name, { verb, request }] of Object.entries(changes)) {
+		for (const { removed, remove } of [
+			{
+				removed: "its account",
+				remove: ({ client, account }: World) =>
+					client.account.markRemoved(account.accountId, Date.now()),
+			},
+			{
+				removed: "the whole Remit account",
+				remove: ({ client, account }: World) =>
+					client.accountConfig.update(account.accountConfigId, {
+						deletedAt: Date.now(),
+					}),
+			},
+		]) {
+			it(`ends a ${name} when ${removed} is removed meanwhile`, async () => {
+				const w = await store.world();
+				const { event } = await request(w);
+				const { getConnection, ...scope } = w.scope();
+
+				await processMailboxManagement(
+					event,
+					w.ctx({
+						pool: w.connectVia(() => ({
+							...scope,
+							getConnection: async () => {
+								const connection = await getConnection();
+								await remove(w);
+								return connection;
+							},
+						})),
+					}),
+					1,
+					async () => 3,
+				);
+
+				assert.deepEqual(w.imap.commands(verb), []);
+			});
+		}
+	}
+
 	it("lets a create wait after its last delivery when the server has the folder already", async () => {
 		const w = await store.world();
 		const { mailboxId, event } = await requestCreate(w, "Projects");

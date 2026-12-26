@@ -27,6 +27,7 @@ import {
 import {
 	openStore,
 	type Store,
+	seedAccount,
 } from "@remit/mailbox-service/test-helpers/test-store";
 import {
 	type StorageService,
@@ -82,6 +83,10 @@ const install = async (
 
 	const attachmentStore = await openStore();
 	attachmentStores.push(attachmentStore);
+	await seedAccount(attachmentStore, {
+		accountId: ACCOUNT_ID,
+		accountConfigId,
+	});
 	const { outboxMessage } = attachmentStore;
 	const draft = await outboxMessage.create({
 		accountId: ACCOUNT_ID,

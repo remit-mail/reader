@@ -12,13 +12,17 @@ import { after, before, describe, test } from "node:test";
 import type { CreateThreadMessageInput } from "@remit/data-ports";
 import { NODE_SQLITE_LIMITS } from "../bound-parameters.js";
 import { addressTable } from "../schema/i4-address.js";
-import { messageSearchTextTable } from "../schema/message-data.js";
+import {
+	messageSearchTextTable,
+	messageTable,
+} from "../schema/message-data.js";
 import { threadMessageTable } from "../schema/thread-message.js";
 import { createSqliteRepositories } from "../sqlite-repositories.js";
 import { createSqliteTestDb } from "../test-db-sqlite.js";
 import { queryPlan, selectsIssuedDuring } from "../test-query-plan.js";
-import { sharedDatabases } from "../test-sqlite.js";
+import { savingMail, sharedDatabases } from "../test-sqlite.js";
 import { messageObjectsInMemory } from "./message-objects.js";
+
 import type { DrizzleThreadMessageRepository } from "./thread-message.js";
 
 const ACCOUNT = "acct-seam";
@@ -60,6 +64,7 @@ describe("thread-message body and muted-sender predicates (sqlite)", () => {
 		({ db, immediate, sqlite, close } = await createSqliteTestDb(
 			{
 				threadMessage: threadMessageTable,
+				message: messageTable,
 				address: addressTable,
 				messageSearchText: messageSearchTextTable,
 			},
@@ -70,6 +75,7 @@ describe("thread-message body and muted-sender predicates (sqlite)", () => {
 			NODE_SQLITE_LIMITS,
 			messageObjectsInMemory(),
 		).threadMessage;
+		savingMail(db, repo);
 	});
 
 	after(async () => {

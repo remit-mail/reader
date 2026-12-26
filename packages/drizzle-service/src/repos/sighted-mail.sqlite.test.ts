@@ -9,7 +9,11 @@ import {
 	messageSearchTextTable,
 } from "../schema/message-data.js";
 import { createSqliteRepositories } from "../sqlite-repositories.js";
-import { createShippedSqliteDb, sharedDatabases } from "../test-sqlite.js";
+import {
+	createShippedSqliteDb,
+	savedAccount,
+	sharedDatabases,
+} from "../test-sqlite.js";
 import { messageObjectsInMemory } from "./message-objects.js";
 import { folderAt } from "./test-helpers.js";
 
@@ -76,6 +80,7 @@ describe("saving a sighted mail", () => {
 	const inbox = { mailboxId: "", uid: 1 };
 	const archive = { mailboxId: "", uid: 9 };
 	before(async () => {
+		await savedAccount(db, "account");
 		inbox.mailboxId = await folderAt(repos.mailbox, "INBOX");
 		archive.mailboxId = await folderAt(repos.mailbox, "Archive");
 	});

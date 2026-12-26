@@ -6,6 +6,11 @@ import type {
 	UpdateAccountConfigInput,
 } from "../types.js";
 
+/** One removal of an account config. A later one has another `deletedAt`. */
+export type AccountConfigRemoval = Required<
+	Pick<AccountConfigItem, "accountConfigId" | "deletedAt">
+>;
+
 export interface IAccountConfigRepository {
 	create(input: CreateAccountConfigInput): Promise<AccountConfigItem>;
 	get(accountConfigId: string): Promise<AccountConfigItem>;
@@ -14,7 +19,8 @@ export interface IAccountConfigRepository {
 		accountConfigId: string,
 		input: UpdateAccountConfigInput,
 	): Promise<AccountConfigItem>;
-	delete(accountConfigId: string): Promise<void>;
+	/** Deletes the row only while it still carries the mark of this removal. */
+	delete({ accountConfigId, deletedAt }: AccountConfigRemoval): Promise<void>;
 	deleteMany(accountConfigIds: string[]): Promise<void>;
 	listByUser(
 		userId: string,

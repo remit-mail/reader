@@ -429,21 +429,23 @@ in order:
    here — a refused pull, a compose file this deployment's `.env` cannot
    resolve, a `queues.json` the queue would not start on, a Caddy file that will
    not load — has touched nothing and a retry is safe.
-3. The database is snapshotted with `VACUUM INTO` **while the old version is
-   still live**, and the wrapper, compose file, `queues.json` and Caddy files the
-   deployment carries are snapshotted beside them. The work queue is
-   deliberately not part of the snapshot.
-4. `REMIT_TAG` is written to `.env`, before the stop, so a host that reboots
-   mid-update comes back on binaries that match the migrated database.
-5. Every service stops. The instance is offline from here.
+3. The wrapper, compose file, `queues.json` and Caddy files the deployment
+   carries are copied aside.
+4. Every service stops, and the update goes on only when none is left running.
+   The instance is offline from here.
+5. The databases are copied. The work queue is deliberately not part of the
+   copy. An update that ends before the copy is complete starts the version that
+   ran, with the databases untouched.
 6. The release's wrapper, compose file, `queues.json` and Caddy files are
    installed as one set, so everything below is the release's own definition of
    this deployment rather than the one it replaces. Caddy restarts when its
    files changed. Local edits to these files are replaced, the same as a
    reinstall replaces them. When `queues.json` was replaced, the outcome of the
-   update says so and where the previous copy is.
+   update says so and where the previous copy is. `REMIT_TAG` is then written to
+   `.env`, before the start, so a host that reboots mid-update comes back on
+   binaries that match the migrated database.
 7. Only `queue`, `migrate` and `backend` start, so nothing is served and nothing
-   is sent, purged or indexed between the snapshot and the verdict.
+   is sent, purged or indexed between the stop and the verdict.
 8. The gate: this run's `migrate` exited `0`, every recreated service is up and
    not restarting, every healthcheck reports healthy, and `/health` answers
    three times in a row. 300 seconds, then the update has failed.
@@ -455,7 +457,7 @@ in order:
    until everything is back, and `remit restart` reads that list too.
    The updater is replaced last, which also starts one you had stopped. If only
    that fails, the update stands and its outcome says to run `remit restart`.
-10. On a failure the snapshot, the wrapper, the compose file, `queues.json`, the
+10. On a failure the databases, the wrapper, the compose file, `queues.json`, the
     Caddy files and the previous tag are restored, the gate runs again, and the
     outcome is `rolledBack`, or `rollbackFailed`.
 
@@ -486,18 +488,17 @@ fork.
 
 `--tag` installs any tag directly, published release or not, and takes the same
 gate and the same rollback. On a box whose volume holds no database yet there is
-no old version to snapshot, so it pulls and starts; that is the first install and
+no old version to go back to, so it pulls and starts; that is the first install and
 nothing else. A box stopped with `remit down` still holds its accounts and mail,
-so an update there is snapshotted, gated and rolled back like any other, and the
+so an update there is copied, gated and rolled back like any other, and the
 stack comes back up serving. A volume that cannot be read at all — a daemon that
 is not answering, an image that will not pull — refuses the update rather than
 guess which of those two a box is, and nothing is changed.
 
 ## Rollback
 
-A failed update rolls itself back. The snapshot it restores was taken before
-anything stopped, so it carries the writes still in the write-ahead log, and the
-restored files are left owned by `1000:1000`: a root-owned file on `sqlite_data`
+A failed update rolls itself back. The copy it restores was made once the server
+had stopped, so it holds everything stored until then. The restored files are left owned by `1000:1000`: a root-owned file on `sqlite_data`
 makes every app writer fail with `EACCES`.
 
 To go back deliberately, restore the copies the update made. After an update from
@@ -522,8 +523,11 @@ it replaces the copies with ones of the updated version.
 If the updater is killed mid-run, it recovers on its next start: `remit update
 --recover` reads the breadcrumb on its volume and branches on the phase it
 recorded. Interrupted before anything stopped, the update is abandoned.
+Interrupted before the databases were copied, the version that ran starts again.
 Interrupted after, the gate decides. An update that goes back restores the
-database once, so what you store after that stays. The lock is an `flock`, so a killed updater
+database once, so what you store after that stays. An update at a shell that was
+cut off is finished the same way by the updater, by the next `remit update` or
+by `remit restart`. The lock is an `flock`, so a killed updater
 never locks its own recovery out.
 
 `rollbackFailed` is the one outcome that needs you. The pre-update snapshot is

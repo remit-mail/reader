@@ -10,7 +10,9 @@
 # $FAKE_DOCKER_DIR/scenario is key=value lines:
 #
 #   pull=ok|fail              the compose pull
-#   snapshot=ok|fail          the VACUUM INTO helper container
+#   snapshot=ok|fail          the helper container that copies the databases
+#   stop_leaves=...           services that `stop` does not get to stop
+#   stop_stores=...           a message that a service stores while it stops
 #   restore=ok|fail           the restore helper container
 #   migrate_exit=N            this run's migrate exit code
 #   migrate_exit2=N           the same after a restore, for the rollback's gate
@@ -447,7 +449,16 @@ compose_cmd() {
 		done
 		if [ -n "$_named" ]; then
 			if [ -f "$S/hang-stop" ]; then sleep 30; fi
-			for _s in $_named; do rm -f "$S/up-$_s"; done
+			_stores=$(val stop_stores "")
+			if [ -n "$_stores" ]; then
+				sqlite3 "$FAKE_SQLITE_DIR/remit.db" "INSERT OR IGNORE INTO message (id, subject) VALUES (2, '$_stores')"
+			fi
+			for _s in $_named; do
+				case " $(val stop_leaves "") " in
+				*" $_s "*) ;;
+				*) rm -f "$S/up-$_s" ;;
+				esac
+			done
 			exit 0
 		fi
 		# An unscoped stop skips services behind an inactive profile, which is
@@ -1075,10 +1086,11 @@ run_cmd() {
 		printf '%s' "$(pick current_schema "")"
 		exit 0
 		;;
-	*snapshot_db*)
+	*copy_db*)
 		# The mount source is part of what a snapshot is: a helper that binds the
 		# wrong volume writes a snapshot of an empty database and reports success.
 		log "run snapshot sqlite=$FR_SQLITE"
+		if [ -f "$S/hang-snapshot" ]; then sleep 30; fi
 		if [ "$(val snapshot ok)" != "ok" ]; then exit 1; fi
 		# The one place the helper's rootness is modelled. The snapshot chowns the
 		# snapshots parent so a directory an older release left root-owned is
@@ -1094,7 +1106,7 @@ run_cmd() {
 			;;
 		esac
 		# This run's own snapshot directory, which the prune has to keep.
-		_snapdir=$(printf '%s\n' "$_script" | sed -n 's#^mkdir -p /state/snapshots/##p' | sed -n 1p)
+		_snapdir=$(printf '%s\n' "$_script" | sed -n 's#^snap=/state/snapshots/##p' | sed -n 1p)
 		if [ -n "$_snapdir" ]; then
 			mkdir -p "$_statesrc/snapshots/$_snapdir"
 		fi
