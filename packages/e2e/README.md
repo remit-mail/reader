@@ -62,7 +62,12 @@ public surface, so `src/database.ts` opens the files read-only. The last test of
 `account-lifecycle.spec.ts` looks for an ID in every column of every table, and
 `config-transfer.spec.ts` reads the copy that an import keeps of its file. On the
 image stack the files are inside a volume, and a test that needs them is skipped
-by name. Nothing else in the suite reaches past the public surface.
+by name.
+
+No surface can lose a file either, so `src/storage.ts` removes the stored text of a
+mail itself, for `sync-warnings.spec.ts`. It works on both stacks: the source stack
+says where its files are (`E2E_STORAGE_PATH`), and on the image stack it goes through
+the backend container. Nothing else in the suite reaches past the public surface.
 
 What the source stack does not have is the packaged edge: no Caddy, no APISIX.
 The browser talks to vite, whose proxy table mirrors the Caddy routing 1:1.

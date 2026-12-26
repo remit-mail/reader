@@ -155,6 +155,7 @@ e2e_dev_install_env() {
 		# Where the suite reads those files (packages/e2e/src/database.ts).
 		printf 'E2E_DATABASE_DIR=%s\n' "$DEV_STATE_DIR"
 		printf 'STORAGE_LOCAL_PATH=%s/storage\n' "$DEV_STATE_DIR"
+		printf 'E2E_STORAGE_PATH=%s/storage\n' "$DEV_STATE_DIR"
 		printf 'QUEUE_SIDECAR_DB=%s/queue.db\n' "$DEV_STATE_DIR"
 		printf 'QUEUE_SIDECAR_QUEUES_CONFIG=%s/queues.json\n' "$DEPLOY_DIR"
 
