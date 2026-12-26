@@ -5,6 +5,12 @@ import type { handlers } from "@remit/backend/handlers";
 import type { UserIdentity } from "@remit/backend/serve";
 import { logger } from "@remit/logger";
 
+/**
+ * The operations that save an event through `saveEdit` in the backend's
+ * `calendar-event.ts`. The backend runs them, also for a request that comes in
+ * here, so `saveEdit` runs in one place. A new operation that goes through it
+ * belongs on this list too.
+ */
 const EVENT_SAVES: readonly (keyof typeof handlers)[] = [
 	"CalendarEventOperations_createCalendarEvent",
 	"CalendarEventDetailOperations_updateCalendarEvent",
