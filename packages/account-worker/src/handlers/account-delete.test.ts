@@ -3,7 +3,10 @@ import { mkdir, mkdtemp, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { after, before, describe, it } from "node:test";
-import type { AccountConfigItem } from "@remit/data-ports";
+import type {
+	AccountConfigItem,
+	AccountConfigRemoval,
+} from "@remit/data-ports";
 import { ensureAccountConfig } from "@remit/data-ports/account-config";
 import { base36uuid } from "@remit/data-ports/id";
 import { recordingQueue } from "@remit/data-ports/recording-queue";
@@ -303,6 +306,69 @@ describe("account delete on a host that runs the finalize step from its own queu
 				all(config, "after"),
 				slow,
 			);
+		}
+	});
+
+	it("deletes no row that came while a step was on its way", async () => {
+		const real = buildRelationalDeletionCapabilities();
+		const services = cascadeServicesOf(repositories);
+		const slowSteps = {
+			rows: (meanwhile: () => Promise<void>) => ({
+				capabilities: {
+					...real,
+					eraseAccountConfig: async (
+						...args: Parameters<typeof real.eraseAccountConfig>
+					) => {
+						await meanwhile();
+						await real.eraseAccountConfig(...args);
+					},
+				},
+				services,
+			}),
+			"account config": (meanwhile: () => Promise<void>) => ({
+				capabilities: real,
+				services: {
+					...services,
+					accountConfigService: Object.assign(
+						Object.create(services.accountConfigService),
+						{
+							delete: async (removal: AccountConfigRemoval) => {
+								await meanwhile();
+								await services.accountConfigService.delete(removal);
+							},
+						},
+					),
+				},
+			}),
+		};
+		for (const [step, slow] of Object.entries(slowSteps)) {
+			for (const isDeletedAgain of [false, true]) {
+				const accountConfigId = base36uuid();
+				await accountWith(accountConfigId, "before");
+				await repositories.accountConfig.update(accountConfigId, {
+					state: "deleting",
+					deletedAt: 1,
+				});
+
+				await finalizeAccountDelete(
+					{ type: "FinalizeAccountDelete", accountConfigId },
+					noopLogger,
+					slow(async () => {
+						await finalizeWith(accountConfigId);
+						await accountWith(accountConfigId, "after");
+						if (isDeletedAgain) await markDeleted(accountConfigId);
+					}),
+				).catch((error: unknown) => {
+					assert.ok(isDeletedAgain, String(error));
+				});
+
+				const { config, labels, calendars } = await heldBy(
+					accountConfigId,
+					"after",
+				);
+				assert.ok(config, step);
+				assert.deepEqual([labels, calendars], [["after"], ["after"]], step);
+			}
 		}
 	});
 

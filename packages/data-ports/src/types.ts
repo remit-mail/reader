@@ -141,6 +141,8 @@ export type IdentityCandidate = Pick<
 	> & {
 		/** The mail's own Date. Without one, `sentDate` is when the server got the mail. */
 		dateRaw?: string;
+		/** The folder of this row was removed or renamed elsewhere, so the row stands nowhere. */
+		folderIsGone?: boolean;
 	};
 export type ClassifierScoreItem = MessageItem["classifierScores"][number];
 export type MessageSpamVerdict = MessageItem["spamVerdict"];
@@ -510,6 +512,12 @@ export type RowPlacement = Pick<
 	| "syncStatus"
 	| "abandonedMutation"
 >;
+
+/**
+ * `Settled` leaves out the rows that a move, a delete or a search gave up on
+ * (`abandoned`). `Asked` leaves out only those that nobody asked for since.
+ */
+export type WhichPlacements = "All" | "Settled" | "Asked";
 
 /** A row whose UID was given out by the folder a rebuild runs on, and what identifies its mail. */
 export type RowToRebuild = Pick<

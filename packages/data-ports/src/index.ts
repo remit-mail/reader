@@ -34,7 +34,10 @@ export {
 	isSettledFolderStatus,
 } from "./folder-settlement.js";
 export type { IAccountRepository } from "./interfaces/account.js";
-export type { IAccountConfigRepository } from "./interfaces/account-config.js";
+export type {
+	AccountConfigRemoval,
+	IAccountConfigRepository,
+} from "./interfaces/account-config.js";
 export type { IAccountExportRequestRepository } from "./interfaces/account-export-request.js";
 export type {
 	AccountDataPurgeEvent,
@@ -324,5 +327,6 @@ export type {
 	UpdateOutboxMessageInput,
 	UpdateThreadMessageInput,
 	UpsertAccountSettingInput,
+	WhichPlacements,
 	WithMailboxLockResult,
 } from "./types.js";

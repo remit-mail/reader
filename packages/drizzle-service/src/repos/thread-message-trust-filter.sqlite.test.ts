@@ -10,8 +10,9 @@ import {
 import { threadMessageTable } from "../schema/thread-message.js";
 import { createSqliteRepositories } from "../sqlite-repositories.js";
 import { createSqliteTestDb } from "../test-db-sqlite.js";
-import { sharedDatabases } from "../test-sqlite.js";
+import { savingMail, sharedDatabases } from "../test-sqlite.js";
 import { messageObjectsInMemory } from "./message-objects.js";
+
 import type { DrizzleThreadMessageRepository } from "./thread-message.js";
 
 const ACCOUNT = "acct-junk";
@@ -106,6 +107,7 @@ describe("thread-message search by sender trust and DKIM (sqlite)", () => {
 			NODE_SQLITE_LIMITS,
 			messageObjectsInMemory(),
 		).threadMessage;
+		savingMail(db, repo);
 
 		await db.insert(addressTable).values([
 			address("vip@example.com", { vip: { value: true, setAt: 0 } }),

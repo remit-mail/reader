@@ -269,6 +269,7 @@ export {
 	FolderKeptError,
 	FolderRenameSettleError,
 	isFolderClosedUpstream,
+	isFolderUnlistedUpstream,
 	isMailboxPresentUpstream,
 	isMailboxRefusedUpstream,
 	upstreamFailureReason,
@@ -477,6 +478,7 @@ export {
 	type SpamReportParams,
 	SpamReportService,
 } from "./spam-report.js";
+export { storageUntilRemoved } from "./storage-until-removed.js";
 export {
 	type ServerUids,
 	type SyncWarningContext,
@@ -504,6 +506,7 @@ export {
 	ExpungeRefusedError,
 	FlagRefusedError,
 	MailConnectionError,
+	MailLeftFolderError,
 	MoveBrokenOffError,
 	OtherMailMarkedError,
 } from "./types.js";

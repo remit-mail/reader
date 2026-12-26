@@ -5,6 +5,7 @@ import {
 	createPeopleDirectory,
 	openIdentityStore,
 	resolveAuthConfig,
+	signPersonToken,
 } from "@remit/auth-service";
 import { resolveSignInEnabled } from "@remit/auth-service/verifier";
 import { getClient } from "@remit/backend/client";
@@ -21,6 +22,7 @@ import {
 	FOLDER_SETTLE_TIMEOUT_MS,
 	mcpDepsOf,
 } from "./deps.js";
+import { createEventSaver } from "./event-saves.js";
 import { createApiClient, createLocalApi } from "./local-api-client.js";
 import { createOperatorClient } from "./operator-client.js";
 import { ASSETS_PATH_PREFIX, serveAsset } from "./pages/assets.js";
@@ -34,8 +36,9 @@ const client = await getClient();
 const apiConfig = configFromEnv(process.env);
 const identityStore = await openIdentityStore(config.databases.app);
 const authConfig = resolveAuthConfig();
+const remitAuth = await createAuth(authConfig, identityStore);
 const peopleDirectory = await createPeopleDirectory({
-	auth: await createAuth(authConfig, identityStore),
+	auth: remitAuth,
 	store: identityStore,
 	baseURL: authConfig.baseURL,
 });
@@ -44,10 +47,16 @@ const operatorHost = {
 	client: async () => client,
 	peopleDirectory: async () => peopleDirectory,
 };
+const serveLocalApi = createLocalApi(
+	apiConfig,
+	client,
+	createEventSaver(config.backendOrigin, (person) =>
+		signPersonToken(remitAuth, person),
+	),
+);
 const deps = mcpDepsOf(client, {
 	apiConfig,
-	apiClient: (userId) =>
-		createApiClient(config.origin, apiConfig, client, userId),
+	apiClient: (userId) => createApiClient(config.origin, serveLocalApi, userId),
 	logger,
 	operatorClient: (userId) =>
 		createOperatorClient(config.origin, operatorHost, userId),
@@ -72,7 +81,7 @@ const app = createMcpApp({
 	authRoutes: routes,
 	verifier: createBetterAuthTokenVerifier(auth),
 	deps,
-	serveApi: createLocalApi(apiConfig, client),
+	serveApi: serveLocalApi,
 });
 const pageAssets = loadPageAssets(config.pageAssetsDir);
 

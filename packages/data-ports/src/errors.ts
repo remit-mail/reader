@@ -347,11 +347,16 @@ export class InternalServerError extends UnhandledError {
  * FIFO. Handlers use this predicate to resolve such an event terminally (ack
  * with a WARN) instead of retrying forever (issues #287, #289, #290).
  *
+ * An account that the person removed is not found either, and has a class of its
+ * own.
+ *
  * The guard is narrow on purpose: only a genuine not-found terminates. Real
  * IMAP/infra failures carry other errors and must still propagate to be retried.
  */
 export const isNotFoundError = (error: unknown): boolean =>
-	(error as { name?: string })?.name === "NotFoundError";
+	["NotFoundError", "AccountRemovedError"].includes(
+		(error as { name?: string })?.name ?? "",
+	);
 
 export class MailSyncOffError extends BadRequestError {
 	override name = "MailSyncOffError";
@@ -404,14 +409,14 @@ export class CalendarOvertakenError extends ConflictError {
 }
 
 /**
- * The person removed the account while a sync of it was running, so the sync must
- * store nothing more: its clean-up may be over, and would not find it.
+ * The person removed the account while a job or a request was writing for it, so
+ * that must store nothing more: the clean-up may be over, and would not find it.
  */
-export class AccountRemovedError extends Error {
+export class AccountRemovedError extends NotFoundError {
 	override name = "AccountRemovedError";
 
 	constructor(accountId: string) {
-		super(`Account ${accountId} was removed while it was syncing`);
+		super(`Account not found: ${accountId}`);
 	}
 }
 

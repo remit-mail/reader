@@ -13,6 +13,7 @@ import type {
 	RowToRebuild,
 	SightedMailWrite,
 	UpdateMessageInput,
+	WhichPlacements,
 } from "../types.js";
 
 /**
@@ -103,8 +104,11 @@ export interface IMessageRepository {
 	 * With a `uid`, only the rows that carry it.
 	 */
 	listAllInOrLeaving(mailboxId: string, uid?: number): Promise<MessageItem[]>;
-	/** The UID of every row that names this folder, also one that is still on its way in or out. */
-	listUids(mailboxId: string): Promise<number[]>;
+	/**
+	 * The first `limit` UIDs above `after`, in order, of the rows that name this
+	 * folder, also of one that is still on its way in or out.
+	 */
+	listUids(mailboxId: string, after: number, limit: number): Promise<number[]>;
 	/**
 	 * Whether a move, copy or delete of our own that has not settled takes a mail
 	 * into or out of this folder. Does not see a copy that is still to be made of
@@ -130,19 +134,17 @@ export interface IMessageRepository {
 	 * and a `deleted` row.
 	 */
 	listByUids(mailboxId: string, uids: number[]): Promise<MessageItem[]>;
-	/**
-	 * Where the `active` rows of {@link listByUids} stand. With `Settled`, a row
-	 * that a move, a delete or a search gave up on (`abandoned`) is left out.
-	 */
+	/** Where the `active` rows of {@link listByUids} stand. */
 	listActivePlacements(
 		mailboxId: string,
 		uids: readonly number[],
-		which: "All" | "Settled",
+		which: WhichPlacements,
 	): Promise<RowPlacement[]>;
 	/**
 	 * Rows of this account with one of these Date values, and the rows that hold
 	 * one of these ids whatever their Date, so one read also says which ids are
-	 * taken.
+	 * taken. A row whose folder is gone comes only by its id, because nothing else
+	 * says which account it is of.
 	 */
 	listIdentityCandidates(
 		accountConfigId: string,

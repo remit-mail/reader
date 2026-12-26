@@ -1,5 +1,9 @@
-import type { IMessageRepository, RowPlacement } from "@remit/data-ports";
-import { readMails } from "./find-mail.js";
+import type {
+	IMessageRepository,
+	RowPlacement,
+	WhichPlacements,
+} from "@remit/data-ports";
+import { ENVELOPES_PER_FETCH, readMails } from "./find-mail.js";
 import type { IImapConnection } from "./types.js";
 
 /**
@@ -9,60 +13,49 @@ import type { IImapConnection } from "./types.js";
  */
 export const MIN_CUT_OFF = 500;
 
-const ROWS_PER_READ = 5000;
-
-export interface UnlistedRowsOptions {
-	/** The mail that a person moved or deleted. */
-	asked?: Pick<RowPlacement, "uid">;
-	/** Only the rows with one of these UIDs. */
-	among?: readonly number[];
-	/** `Settled` leaves out the rows that were given back (`isGivenBack`). */
-	which: "All" | "Settled";
-}
+const UIDS_PER_READ = 5000;
 
 /**
- * The rows of the open folder with a UID that the server doesn't list there.
- * {@link departedOf} says which of their mails have left.
+ * The rows of a folder with a UID that the server doesn't list there, a part at a
+ * time. {@link departedOf} says which of their mails have left.
  *
  * A row that a move or delete of our own is taking out of the folder is left to
- * that.
- *
- * In a large folder a mail below all that is shown may only be out of view, so it
- * is left out, unless it is `asked`.
+ * that. In a large folder a mail below all that is shown may only be out of view,
+ * so it is left out.
  */
-export const unlistedRowsOf = async (
-	connection: Pick<IImapConnection, "search">,
+export async function* unlistedRowsOf(
+	listed: ReadonlySet<number>,
 	messageService: Pick<IMessageRepository, "listUids" | "listActivePlacements">,
 	mailboxId: string,
-	{ asked, among, which }: UnlistedRowsOptions,
-): Promise<RowPlacement[]> => {
-	const listed = new Set(await connection.search(["ALL"]));
-	let shownFrom = 0;
+	which: WhichPlacements,
+	/** Only the rows with one of these UIDs. */
+	among?: ReadonlySet<number>,
+): AsyncGenerator<RowPlacement[]> {
+	let after = 0;
 	if (listed.size >= MIN_CUT_OFF) {
-		shownFrom = Number.POSITIVE_INFINITY;
-		for (const uid of listed) shownFrom = Math.min(shownFrom, uid);
+		after = Number.POSITIVE_INFINITY;
+		for (const uid of listed) after = Math.min(after, uid);
 	}
-	const wanted = among && new Set(among);
-	const unlisted = (await messageService.listUids(mailboxId)).filter(
-		(uid) =>
-			!listed.has(uid) &&
-			(uid > shownFrom || uid === asked?.uid) &&
-			(!wanted || wanted.has(uid)),
-	);
-	const uids = [...new Set(unlisted)];
-	const rows: RowPlacement[] = [];
-	for (let start = 0; start < uids.length; start += ROWS_PER_READ) {
-		const some = uids.slice(start, start + ROWS_PER_READ);
-		for (const row of await messageService.listActivePlacements(
+	for (let more = true; more; ) {
+		// A row that gets another UID between two parts is of a mail that has just
+		// come, so it doesn't matter when neither part has it.
+		const uids = await messageService.listUids(mailboxId, after, UIDS_PER_READ);
+		after = uids.at(-1) ?? after;
+		more = uids.length === UIDS_PER_READ;
+		const unlisted = uids.filter(
+			(uid) => !listed.has(uid) && (among?.has(uid) ?? true),
+		);
+		if (unlisted.length === 0) continue;
+		const rows = await messageService.listActivePlacements(
 			mailboxId,
-			some,
+			unlisted,
 			which,
-		)) {
-			rows.push(row);
+		);
+		for (let start = 0; start < rows.length; start += ENVELOPES_PER_FETCH) {
+			yield rows.slice(start, start + ENVELOPES_PER_FETCH);
 		}
 	}
-	return rows;
-};
+}
 
 /**
  * Those of these rows whose mail has left the open folder. It says nothing about
@@ -70,7 +63,8 @@ export const unlistedRowsOf = async (
  *
  * A list of UIDs can miss a mail that the server still serves, so the UIDs it
  * doesn't have are asked for once more, after their rows were read: a row that is
- * written later can be of a mail that arrived after the server answered.
+ * written later can be of a mail that arrived after the server answered. A row
+ * without a UID names no mail to ask for.
  */
 export const departedOf = async (
 	connection: Pick<IImapConnection, "search" | "fetchEnvelopeSnapshots">,
@@ -80,7 +74,7 @@ export const departedOf = async (
 		(
 			await readMails(
 				connection,
-				rows.map(({ uid }) => uid),
+				rows.map(({ uid }) => uid).filter((uid) => uid !== 0),
 			)
 		).map(({ uid }) => uid),
 	);
