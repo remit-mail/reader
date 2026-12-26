@@ -241,6 +241,9 @@ file counts as stale after seven minutes, and the container is marked unhealthy
 after three consecutive failing checks. Nothing restarts on it: run `remit logs
 <service>`, then `docker compose restart <service>` if you want it recycled.
 
+`smtp-worker` has two loops on its send queue, each with a file of its own, so
+one mail that hangs at the login doesn't hold up the others.
+
 A healthy worker means its loops are turning, not that the work is succeeding.
 For that, run [`remit doctor`](#is-anything-wrong-remit-doctor).
 

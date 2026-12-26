@@ -74,6 +74,8 @@ const isTooLate = (marker: MessageFlagPushItem): boolean =>
  *   of the folder, which has all mail that left searched for. An external delete
  *   supersedes the marker entirely: when no folder has the mail, the search removes
  *   the marker with the row.
+ * - A mail that is marked `\Deleted` keeps its marker until a whole sync round
+ *   followed, because another program can have copied it to its new folder.
  *
  * Cursor-guarded (#1272, epic #1281 invariant 5): the connection is wrapped
  * via `guardConnectionCursor` around the mailbox's current `openBox` choke
@@ -297,6 +299,15 @@ export const handleFlagPush = async (
 		});
 	};
 
+	/**
+	 * Another program that moves a mail by copying it leaves the original behind,
+	 * marked `\Deleted`. Sync follows the copy, so the change waits for that. When a
+	 * whole sync round came after the first try, a mail that is still here has no
+	 * copy, and the change stands where it is.
+	 */
+	const isFollowed =
+		wasTried(marker) && (event.followedUntil ?? 0) >= marker.updatedAt;
+
 	await onServer(async (scope) => {
 		const getGuardedConnection = async (): Promise<IImapConnection> =>
 			guardConnectionCursor(
@@ -321,7 +332,18 @@ export const handleFlagPush = async (
 					return;
 				}
 
-				await connection.changeFlag(message.uid, flagName, marker.operation);
+				const { isMarkedDeleted } = await connection.changeFlag(
+					message.uid,
+					flagName,
+					marker.operation,
+				);
+				if (isMarkedDeleted && !isFollowed) {
+					log.info(
+						{ messageId, flagName, accountId, operation: marker.operation },
+						"Message is marked as deleted and can have a copy elsewhere; its flag change stays owed",
+					);
+					return;
+				}
 
 				// Confirmed by the server — never cleared on attempt (the defect
 				// issue #1273 fixes).
