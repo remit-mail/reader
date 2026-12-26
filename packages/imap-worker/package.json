@@ -24,6 +24,10 @@
       "types": "./src/handlers/mailbox-management.ts",
       "default": "./src/handlers/mailbox-management.ts"
     },
+    "./send-calendar-change": {
+      "types": "./src/handlers/send-calendar-change.ts",
+      "default": "./src/handlers/send-calendar-change.ts"
+    },
     "./test-helpers/test-world": {
       "types": "./src/test-helpers/test-world.ts",
       "default": "./src/test-helpers/test-world.ts"
@@ -52,6 +56,10 @@
       "./mailbox-management": {
         "types": "./dist/handlers/mailbox-management.d.ts",
         "default": "./dist/handlers/mailbox-management.js"
+      },
+      "./send-calendar-change": {
+        "types": "./dist/handlers/send-calendar-change.d.ts",
+        "default": "./dist/handlers/send-calendar-change.js"
       }
     },
     "files": [
