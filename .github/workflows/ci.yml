@@ -43,6 +43,7 @@ jobs:
     if: github.event_name == 'pull_request' && needs['docs-only'].outputs.result != 'true'
     strategy:
       fail-fast: false
+      max-parallel: 6
       matrix:
         round: [2, 3]
         shard: [1, 2, 3, 4, 5, 6]
