@@ -1,13 +1,22 @@
 import { eq, exists, type SQL } from "drizzle-orm";
 import type { RepositoryDb } from "../db.js";
+import { accountTable } from "../schema/i4-account-config.js";
 import { mailboxTable } from "../schema/i4-mailbox.js";
 import { messageTable } from "../schema/message-data.js";
 
 /**
- * A folder and a mail go with all their rows when a person removes them or their
- * account, and nothing would find a row that is written for them after that. So
- * the insert of such a row looks at the folder or the mail in the same statement.
+ * An account, a folder and a mail go with all their rows when a person removes
+ * them, and nothing would find a row that is written for them after that. So the
+ * insert of such a row looks at what it belongs to in the same statement.
  */
+export const accountExists = (db: RepositoryDb, accountId: string): SQL =>
+	exists(
+		db
+			.select({ accountId: accountTable.accountId })
+			.from(accountTable)
+			.where(eq(accountTable.accountId, accountId)),
+	);
+
 export const folderExists = (db: RepositoryDb, mailboxId: string): SQL =>
 	exists(
 		db
