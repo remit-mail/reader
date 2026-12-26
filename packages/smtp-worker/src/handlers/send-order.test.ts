@@ -109,6 +109,9 @@ const openWorld = async () => {
 		const { outboxMessage } = repos;
 		const outboxMessageService = Object.assign(Object.create(outboxMessage), {
 			create: stepped(outboxMessage.create.bind(outboxMessage)),
+			createScheduled: stepped(
+				outboxMessage.createScheduled.bind(outboxMessage),
+			),
 			updateIfStatus: stepped(outboxMessage.updateIfStatus.bind(outboxMessage)),
 			updateIfUnchanged: stepped(
 				outboxMessage.updateIfUnchanged.bind(outboxMessage),
@@ -194,14 +197,22 @@ const WAYS: Record<string, () => Promise<Send>> = {
 			service.send(ACCOUNT_CONFIG_ID, outboxMessageId, "Send", true);
 	},
 	createAndSend: async () => (service) => service.createAndSend(message()),
-	createAndSendScheduled: async () => (service) =>
-		service.createAndSendScheduled(message(), {
-			calendarObjectId: "event-1",
-			recipient: "bob@example.com",
-			method: "Request",
-			sequence: 0,
-			icalData: "BEGIN:VCALENDAR\r\nEND:VCALENDAR\r\n",
-		}),
+	sendScheduled: async () => (service) =>
+		service
+			.storeScheduled([
+				{
+					message: message(),
+					part: {
+						calendarObjectId: "event-1",
+						recipient: "bob@example.com",
+						method: "Request",
+						sequence: 0,
+						icalData: "BEGIN:VCALENDAR\r\nEND:VCALENDAR\r\n",
+					},
+				},
+			])
+			.then((stored) => service.sendScheduled(stored))
+			.then(([sent]) => sent),
 };
 
 const FILE = {
@@ -290,6 +301,44 @@ for (const [way, prepare] of Object.entries(WAYS)) {
 		});
 	});
 }
+
+describe("a calendar mail that an earlier try stored", () => {
+	const store = async () => (await WAYS.sendScheduled())(w.service());
+	const stored = async (): Promise<OutboxMessageItem> => {
+		await stopAfter(1, await WAYS.sendScheduled());
+		const row = await w.row();
+		assert.ok(row);
+		assert.equal(row.status, OutboxMessageStatus.failed);
+		return row;
+	};
+
+	it("goes out once, also when the person tries again twice", async () => {
+		const row = await stored();
+
+		await Promise.all([
+			w.service().sendScheduled([row]),
+			w.service().sendScheduled([row]),
+		]);
+		await w.deliver();
+
+		assert.equal(w.mails(), 1);
+		assert.equal((await w.row())?.status, OutboxMessageStatus.sent);
+	});
+
+	it("doesn't go out when a newer one took its place", async () => {
+		const row = await stored();
+		await w.service().dropScheduled(ACCOUNT_CONFIG_ID, [row.outboxMessageId]);
+
+		await store();
+		await w
+			.service()
+			.sendScheduled([row])
+			.catch(() => {});
+		await w.deliver();
+
+		assert.equal(w.mails(), 1);
+	});
+});
 
 describe("a forward that has nothing of its original in it", () => {
 	const saved = async (): Promise<string> =>

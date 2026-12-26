@@ -1067,7 +1067,7 @@ describe("POST /calendar-suggestions/{suggestionId}/reopen, against what else ho
 		const split = await updateCalendarEventFor(
 			calendarEventDepsOf(
 				calendarDepsOf(client),
-				(input, part) => client.outboxQueue.createAndSendScheduled(input, part),
+				client.outboxQueue,
 				async () => {},
 			),
 			accountConfigId,
