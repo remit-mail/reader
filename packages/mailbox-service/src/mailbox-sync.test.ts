@@ -449,6 +449,63 @@ describe("a folder leaving mid-sweep", () => {
 	});
 });
 
+describe("a folder that is not in the server's list", () => {
+	const listedOnce = async () => {
+		imap.addFolder("INBOX");
+		imap.addFolder("Archive");
+		await sweep();
+		return byPath("Archive");
+	};
+
+	it("keeps its row while the server still answers for it", async () => {
+		const archive = await listedOnce();
+		imap.hiddenFromList.add("Archive");
+
+		await sweep();
+
+		assert.equal((await byPath("Archive")).mailboxId, archive.mailboxId);
+	});
+
+	it("loses its row when the server says that it doesn't exist", async () => {
+		await listedOnce();
+		imap.renameFolder("Archive", "Old mail");
+
+		await sweep();
+
+		assert.deepEqual(await paths(), ["INBOX", "Old mail"]);
+		assert.equal(imap.commands("STATUS").at(-1), "STATUS Archive");
+	});
+
+	it("keeps its row and fails the sweep when the connection is lost at that question", async () => {
+		const archive = await listedOnce();
+		imap.removeFolder("Archive");
+
+		const connection = imap.connection();
+		const status = connection.readMailboxStatus;
+		connection.readMailboxStatus = async (path) => {
+			if (path === "Archive") throw new Error("connection reset by peer");
+			return status(path);
+		};
+
+		await assert.rejects(sweep(connection), /connection reset by peer/);
+
+		assert.equal((await byPath("Archive")).mailboxId, archive.mailboxId);
+	});
+
+	it("is there once when only the capitals of its name changed and the server answers to both", async () => {
+		await listedOnce();
+		imap.renameFolder("Archive", "ARCHIVE");
+		const connection = imap.connection();
+		const status = connection.readMailboxStatus;
+		connection.readMailboxStatus = (path) =>
+			status(path === "Archive" ? "ARCHIVE" : path);
+
+		await sweep(connection);
+
+		assert.deepEqual(await paths(), ["ARCHIVE", "INBOX"]);
+	});
+});
+
 describe("a folder whose STATUS the server refuses", () => {
 	it("gets no row on first sight while the other folders sync", async () => {
 		imap.addFolder("INBOX");
