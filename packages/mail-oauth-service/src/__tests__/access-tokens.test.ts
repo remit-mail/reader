@@ -125,6 +125,19 @@ describe("the access tokens of an account", () => {
 		assert.equal((await tokens.getAccessToken(newer)).accessToken, "new");
 	});
 
+	test("a new sign-in doesn't get the token that is kept from the old one", async () => {
+		const tokens = createAccessTokenService(
+			listing(async (refreshToken) => tokenFor(`access for ${refreshToken}`)),
+		);
+
+		await tokens.getAccessToken(request);
+		const { accessToken } = await tokens.getAccessToken({
+			...request,
+			refreshToken: "newer",
+		});
+		assert.equal(accessToken, "access for newer");
+	});
+
 	test("a renewed sign-in keeps its access token", async () => {
 		let refreshes = 0;
 		const tokens = createAccessTokenService(

@@ -1104,6 +1104,34 @@ describe("handleSendMessage OAuth reauth/ACK contract", () => {
 		await assertBlockedOnReauth(w, a);
 	});
 
+	it("blocks the message when the server refuses a sign-in that this job renewed", async () => {
+		w.close();
+		w = await openWorld({ authResponse: "535 5.7.8 Token rejected\r\n" });
+		const a = await arrange(w, { account: oauthAccount });
+
+		await handleSendMessage(
+			a.event,
+			{
+				...w.ctx,
+				tokenService: {
+					getAccessToken: async () => ({
+						accessToken: "access-token",
+						expiresAt: 0,
+						grantedScopes: [],
+						refreshToken: "renewed",
+					}),
+				},
+			},
+			1,
+		);
+
+		assert.equal(w.requests.length, 1);
+		const account = await accountRow(w, a);
+		assert.equal(account.connectionState, "reauth_required");
+		assert.equal(account.oauthRefreshTokenHash, storedSecret("renewed"));
+		await assertBlockedOnReauth(w, a);
+	});
+
 	it("flips the connection state before it settles the row", async () => {
 		const a = await arrange(w, { account: oauthAccount });
 		const writes: string[] = [];
