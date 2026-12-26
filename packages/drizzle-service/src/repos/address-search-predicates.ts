@@ -90,9 +90,7 @@ export const addressSearchMatch = (term: string): SQL => {
  * back — this only decides the order.
  */
 export const addressMatchRank = (term: string | undefined): SQL<number> => {
-	// Not the bare literal `0`: SQLite reads an integer literal in ORDER BY as a
-	// column index and rejects it as out of range.
-	if (!term) return sql<number>`cast(0 as integer)`;
+	if (!term) return sql<number>`0`;
 	// The best rank across every spelling of the term: whichever form the row
 	// was stored under decides where it sorts. With one argument `max()` is an
 	// aggregate, so it is only used when there is more than one spelling.
