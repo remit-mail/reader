@@ -341,7 +341,7 @@ export const readConnectedCalendar = async (
 			if (change?.state === CalendarChangeState.Pending) continue;
 			// The provider never lists one under this name.
 			if (change && isWaitingInvitation(resourceName)) continue;
-			// Somebody else wrote it since the first page.
+			// Somebody else wrote it since the first page, so the next read brings it again.
 			if (object.syncSequence > syncSequence) {
 				const { etag } = object;
 				seen.set(resourceName, { etag, dates: null, isLeftAlone: true });
