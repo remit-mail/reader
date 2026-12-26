@@ -21,6 +21,7 @@ import {
 import { bareMessageId, base36uuid } from "@remit/data-ports/id";
 import { AccountService, OutboxMessageStatus } from "@remit/domain-enums";
 import { PASSWORD_NEEDED_TO_SEND } from "./account-credentials.js";
+import { inTurn } from "./in-turn.js";
 import type { OutboxAttachmentService } from "./outbox-attachment.js";
 import { isOpenForWork } from "./outbox-status.js";
 
@@ -248,6 +249,7 @@ export class OutboxQueueService {
 	private accountService: IAccountRepository;
 	private queue: QueueProducer<SendMessageEvent>;
 	private log: OutboxQueueLogger;
+	private readonly calendarTurns = new Map<string, Promise<unknown>>();
 
 	constructor(config: OutboxQueueConfig) {
 		this.outboxMessageService = config.outboxMessageService;
@@ -561,6 +563,12 @@ export class OutboxQueueService {
 				part,
 			})),
 		);
+
+	/** Runs the work on the calendar messages of one person one after the other. */
+	inCalendarTurn = <T>(
+		accountConfigId: string,
+		work: () => Promise<T>,
+	): Promise<T> => inTurn(this.calendarTurns, accountConfigId, work);
 
 	/**
 	 * Queues stored calendar messages, each once.
