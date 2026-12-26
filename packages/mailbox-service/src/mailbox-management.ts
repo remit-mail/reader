@@ -11,9 +11,11 @@ import { recordedByRename } from "./mailbox-intent.js";
 import { isNotFoundError } from "./mailbox-presence.js";
 import type { MailboxDeleteEvent } from "./mailbox-queue.js";
 import {
+	FolderCreateSettleError,
 	FolderDeleteSettleError,
 	FolderGoneUpstreamError,
 	FolderRenameSettleError,
+	isMailboxRefusedUpstream,
 	mayBeAbsentUpstream,
 	upstreamFailureReason,
 } from "./mailbox-upstream.js";
@@ -251,6 +253,10 @@ export class MailboxManagementService {
 	 * `delimiter` is the renamed folder's own, read from the row the caller
 	 * already holds — deriving one from whatever the listing happens to contain
 	 * strands every descendant when that row has gone.
+	 *
+	 * The renamed folder comes last, whatever the caller writes: the redelivery's
+	 * guard reads that row and nothing else, so while it still carries the intent a
+	 * run that stopped half-way is finished by the next one.
 	 */
 	private intentCarryingRows = async (
 		accountId: string,
@@ -275,7 +281,10 @@ export class MailboxManagementService {
 			if (confirmedPath === undefined) continue;
 			carrying.push({ row, confirmedPath });
 		}
-		return carrying;
+		return [
+			...carrying.filter(({ row }) => row.fullPath !== oldPath),
+			...carrying.filter(({ row }) => row.fullPath === oldPath),
+		];
 	};
 
 	/**
@@ -296,6 +305,12 @@ export class MailboxManagementService {
 		subscribe?: boolean,
 	): Promise<MailboxManagementSyncResult> => {
 		const connection = await getConnection();
+
+		// Read after the wait for the connection, because that is the long part:
+		// the create can be given up, or its folder removed, while it waits.
+		if (!(await this.createIntentStanding(accountId, mailboxId))) {
+			return { success: true };
+		}
 
 		const result = await connection.createMailbox(path);
 
@@ -348,6 +363,11 @@ export class MailboxManagementService {
 			};
 		}
 
+		const unsettled = (error: unknown): never => {
+			if (isNotFoundError(error)) throw error;
+			throw new FolderCreateSettleError(mailboxId, error);
+		};
+
 		// Refresh mailbox list to get UIDVALIDITY and other attributes
 		const mailboxes = await connection.listMailboxes();
 		const mailboxInfo = mailboxes.find((m) => m.fullPath === serverPath);
@@ -363,19 +383,56 @@ export class MailboxManagementService {
 			// yet settled is what keeps the queue message unacked — the redelivery
 			// re-issues CREATE, the server answers ALREADYEXISTS, and #339's
 			// classification settles it. Settling first would be the unsafe order.
-			await this.mailboxService.update(accountId, mailboxId, {
-				uidValidity: status.uidvalidity,
-				messageCount: status.messages.total,
-			});
-			await this.settleCreate(accountId, mailboxId, confirmedPath);
+			await this.mailboxService
+				.update(accountId, mailboxId, {
+					uidValidity: status.uidvalidity,
+					messageCount: status.messages.total,
+				})
+				.then(() => this.settleCreate(accountId, mailboxId, confirmedPath))
+				.catch(unsettled);
 
 			await connection.closeBox();
 		} else {
 			// Mark as synced even if we couldn't get full info
-			await this.settleCreate(accountId, mailboxId, confirmedPath);
+			await this.settleCreate(accountId, mailboxId, confirmedPath).catch(
+				unsettled,
+			);
 		}
 
 		return { success: true };
+	};
+
+	/**
+	 * Whether the folder still waits for its create (D10): `pending` with no
+	 * recorded rename target, the predicate of the settling write.
+	 */
+	private createIntentStanding = async (
+		accountId: string,
+		mailboxId: string,
+	): Promise<boolean> => {
+		const row = await this.mailboxService
+			.get(accountId, mailboxId)
+			.catch((error: unknown) => {
+				if (isNotFoundError(error)) return undefined;
+				throw error;
+			});
+		if (
+			row?.syncStatus === MailboxSyncStatus.pending &&
+			row.pendingPath === undefined
+		) {
+			return true;
+		}
+		this.log.info(
+			{
+				accountId,
+				mailboxId,
+				intent: "create",
+				from: row?.syncStatus,
+				outcome: row ? "superseded" : "already-settled",
+			},
+			"Skipping MAILBOX_CREATE: the recorded intent has moved on",
+		);
+		return false;
 	};
 
 	/**
@@ -433,7 +490,6 @@ export class MailboxManagementService {
 		// guard passes and the settle runs again.
 		await this.settleRenameIntent(
 			accountId,
-			mailboxId,
 			oldPath,
 			newPath,
 			confirmed,
@@ -562,7 +618,6 @@ export class MailboxManagementService {
 	 */
 	private settleRenameIntent = async (
 		accountId: string,
-		mailboxId: string,
 		oldPath: string,
 		target: string,
 		confirmed: string,
@@ -575,11 +630,7 @@ export class MailboxManagementService {
 			confirmed,
 			delimiter,
 		);
-		const ordered = [
-			...carrying.filter((entry) => entry.row.mailboxId !== mailboxId),
-			...carrying.filter((entry) => entry.row.mailboxId === mailboxId),
-		];
-		for (const { row, confirmedPath } of ordered) {
+		for (const { row, confirmedPath } of carrying) {
 			const settled = await this.mailboxService.transition(
 				accountId,
 				row.mailboxId,
@@ -633,12 +684,9 @@ export class MailboxManagementService {
 			newPath,
 			root.hierarchyDelimiter,
 		);
-		// The row is there and no row carries the intent, so this refusal has
-		// nothing to record. It must not be reported as a missing mailbox: the
-		// caller's #289-class guard reads a NotFoundError as the user having
-		// deleted the folder and acks the message, which would swallow the IMAP
-		// error that brought us here and leave the subtree `pending`. Say so and
-		// let the caller rethrow what actually failed.
+		// The row is there and no row carries the intent, so this failure has
+		// nothing to record. The caller reads a NotFoundError as the user having
+		// deleted the folder, so say what happened here instead.
 		if (carrying.length === 0) {
 			this.log.error(
 				{
@@ -768,7 +816,13 @@ export class MailboxManagementService {
 			folder,
 		).catch(async (error: unknown) => {
 			if (!mayBeAbsentUpstream(error)) throw error;
-			if (!(await this.isGoneUpstream(connection, standing, path))) throw error;
+			// A listing that cannot be read confirms nothing.
+			const isGone = await this.isGoneUpstream(
+				connection,
+				standing,
+				path,
+			).catch(() => false);
+			if (!isGone) throw error;
 			return undefined;
 		});
 		if (reasonKept !== undefined) {
@@ -821,8 +875,11 @@ export class MailboxManagementService {
 				moveMailTo,
 			).then(
 				() => undefined,
-				(error: unknown) =>
-					`Moving the mail in “${path}” to “${moveMailTo}” failed: ${upstreamFailureReason(error)}`,
+				(error: unknown) => {
+					const reason = `Moving the mail in “${path}” to “${moveMailTo}” failed: ${upstreamFailureReason(error)}`;
+					if (isMailboxRefusedUpstream(error)) return reason;
+					throw new Error(reason, { cause: error });
+				},
 			);
 			if (moveFailure !== undefined) return moveFailure;
 			found = await this.findFolder(connection, standing, folder);
@@ -887,18 +944,15 @@ export class MailboxManagementService {
 	/**
 	 * Whether the server's own listing holds no folder at the path. This is the
 	 * only evidence that removes a folder's local mail without a confirmed DELETE,
-	 * so a listing that cannot be read confirms nothing. A `\Noselect` entry is
-	 * the name a deleted folder with children leaves behind (D9), not the folder.
+	 * so a listing that cannot be read throws. A `\Noselect` entry is the name a
+	 * deleted folder with children leaves behind (D9), not the folder.
 	 */
 	private isGoneUpstream = async (
 		connection: IImapConnection,
 		standing: MailboxItem,
 		path: string,
 	): Promise<boolean> => {
-		const listed = await connection
-			.listMailboxes()
-			.catch((): FlatMailboxInfo[] | undefined => undefined);
-		if (!listed) return false;
+		const listed = await connection.listMailboxes();
 		const folders = listed.filter(({ attributes }) => !isNoSelect(attributes));
 		return !holdsPath(
 			new Set(folders.map(({ fullPath }) => fullPath)),

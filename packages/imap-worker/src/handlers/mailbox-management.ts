@@ -1,11 +1,13 @@
 import { refreshFolderAppointmentLabels } from "@remit/backend/folder-role-labels";
-import type { IMailboxRepository } from "@remit/data-ports";
+import type { AccountItem, IMailboxRepository } from "@remit/data-ports";
 import { isNotFoundError } from "@remit/data-ports/errors";
 import { MailboxSyncStatus } from "@remit/domain-enums";
 import {
+	FolderCreateSettleError,
 	FolderDeleteSettleError,
 	FolderGoneUpstreamError,
 	FolderRenameSettleError,
+	type IImapConnection,
 	isMailboxPresentUpstream,
 	isMailboxRefusedUpstream,
 	MailboxManagementService,
@@ -50,10 +52,10 @@ export const recordCreateOutcome = async (
 const SIGN_IN_NEEDED = "The account has to sign in to its mail server again";
 
 /**
- * Pinned invariant for the whole-chain terminal guards below.
+ * Pinned invariant for the NotFoundError guard in `runChange`.
  *
- * Each handler wraps its `MailboxManagementService.sync*` chain in a try/catch
- * that treats a NotFoundError as terminal (ack with a WARN, issue #289). That is
+ * A NotFoundError is terminal there (ack with a WARN, issue #289): no retry can
+ * find the row, and an unacked event holds back the account's FIFO group. That is
  * only sound while the sole row a NotFoundError can refer to is the target
  * mailbox, so its absence can only mean the user deleted the folder mid-sync —
  * never an unrelated missing entity that should have been retried.
@@ -63,322 +65,210 @@ const SIGN_IN_NEEDED = "The account has to sign in to its mail server again";
  * and keeps the invariant by treating a lost predicate as an outcome rather than
  * an error: a descendant deleted mid-settle is skipped, never raised. The
  * appointment-label refresh writes `account_setting` rows, whose reads answer
- * absent rather than throwing. Any sync method that reads or writes a second
- * entity owes the same, or these catches must be narrowed (match the mailboxId /
- * re-check existence) before a NotFoundError from elsewhere is silently acked.
+ * absent rather than throwing. The account was read before the event got here
+ * (`processEvent`), and a removed one takes its folders along. Any sync method
+ * that reads or writes a second entity owes the same, or this guard must be
+ * narrowed before a NotFoundError from elsewhere is silently acked.
  */
 
-/**
- * One attempt at the create. It settles every outcome that is not a failure,
- * plus the account that has to sign in, which acks the event. Everything else is
- * thrown to `handleCreate`.
- */
-const attemptCreate = async (
-	event: MailboxCreateEvent,
+interface FolderChange {
+	/** One attempt. It settles every outcome that is not a failure. */
+	attempt: (
+		service: MailboxManagementService,
+		getConnection: () => Promise<IImapConnection>,
+		account: AccountItem,
+	) => Promise<void>;
+	/** Turns the rows that still wait for this change `failed`. */
+	recordFailure: (reason: string) => Promise<void>;
+}
+
+const serviceOf = ({ client, log }: ProcessContext): MailboxManagementService =>
+	new MailboxManagementService(client.mailbox, client.message, log);
+
+/** False when the account has to sign in first, which acks the event. */
+const runAttempt = async (
+	event: MailboxManagementEvent,
 	ctx: ProcessContext,
-): Promise<void> => {
+	attempt: FolderChange["attempt"],
+): Promise<boolean> => {
 	const { log, pool } = ctx;
-	const {
-		account: accountService,
-		mailbox: mailboxService,
-		message: messageService,
-		secrets,
-	} = ctx.client;
-	const { accountId, mailboxId, path, subscribe } = event;
+	const { account: accountService, secrets } = ctx.client;
+	const account = await accountService.get(event.accountId);
+	if (isAccountDeleted(account, log)) return true;
 
-	const account = await accountService.get(accountId);
-	if (isAccountDeleted(account, log)) return;
-
-	const ran = await withOAuthLifecycle(
+	return withOAuthLifecycle(
 		buildLifecycleDeps(secrets, accountService, ctx.oauth),
 		account,
 		log,
 		async (credentials) => {
 			const scope = pool.borrow(account, credentials);
-			const managementService = new MailboxManagementService(
-				mailboxService,
-				messageService,
-				log,
+			await attempt(serviceOf(ctx), scope.getConnection, account).finally(() =>
+				scope.release(),
 			);
-
-			try {
-				const { existing } = await managementService.syncCreate(
-					accountId,
-					mailboxId,
-					path,
-					scope.getConnection,
-					subscribe,
-				);
-				log.info(
-					{
-						accountId,
-						mailboxId,
-						path,
-						existingMailboxId: existing?.mailboxId,
-					},
-					"Mailbox created on IMAP",
-				);
-			} catch (error) {
-				if (isMailboxPresentUpstream(error)) {
-					log.info(
-						{ accountId, mailboxId, path },
-						"Mailbox already exists, marking as synced",
-					);
-					await recordCreateOutcome(
-						mailboxService,
-						accountId,
-						mailboxId,
-						MailboxSyncStatus.synced,
-					);
-					return;
-				}
-				// The user deleted the folder before this ran. No retry can find the
-				// row, and an unacked event holds back the account's FIFO group (#289).
-				if (!isNotFoundError(error)) throw error;
-				log.warn(
-					{ accountId, mailboxId, path, eventId: event.eventId },
-					"Skipping MAILBOX_CREATE: mailbox no longer exists (deleted)",
-				);
-			} finally {
-				await scope.release();
-			}
 		},
-	);
-	if (ran) return;
-	await recordCreateOutcome(
-		mailboxService,
-		accountId,
-		mailboxId,
-		MailboxSyncStatus.failed,
-		SIGN_IN_NEEDED,
 	);
 };
 
+const isRefused = (error: unknown): boolean =>
+	isMailboxRefusedUpstream(error) ||
+	// T9. The API refuses a delete of INBOX; this is the worker's own backstop.
+	(error instanceof Error && error.message.includes("Cannot delete INBOX"));
+
 /**
- * Handle MAILBOX_CREATE event
+ * Whether the mail server already did its part and only the local write is
+ * missing. That is not a failed change: `failed` would offer a retry of work
+ * already done, or strand the mail still indexed.
+ */
+const hasLanded = (error: unknown): boolean =>
+	error instanceof FolderCreateSettleError ||
+	error instanceof FolderRenameSettleError ||
+	error instanceof FolderDeleteSettleError;
+
+/**
+ * Runs one delivery of a folder change (D7).
  *
- * The row stays `pending` for as long as the queue will redeliver the event, so
+ * The row keeps waiting for as long as the queue will redeliver the event, so
  * everything that waits for the folder keeps waiting. Whatever makes an attempt
  * fail ends up here, and the row turns `failed` once nothing will try again: the
- * server refused the folder, or this was the last delivery.
+ * server refused the change, the account has to sign in, or this was the last
+ * delivery.
+ *
+ * Once the row says `failed` the event is done. So the dead-letter queue only
+ * holds changes whose row still waits, and sending one again can't meet a newer
+ * change of that folder. A change that landed waits on, also after the last
+ * delivery: sending its event again finishes it.
  */
-const handleCreate = async (
-	event: MailboxCreateEvent,
+const runChange = async (
+	event: MailboxManagementEvent,
 	ctx: ProcessContext,
 	receiveCount: number,
 	deliveryLimit: DeliveryLimit,
+	{ attempt, recordFailure }: FolderChange,
 ): Promise<void> => {
 	const { log } = ctx;
-	const { accountId, mailboxId, path } = event;
-
-	log.info({ event: event.type, accountId, mailboxId, path }, "Handling event");
+	const { type, eventId, accountId, mailboxId } = event;
+	log.info({ event: type, accountId, mailboxId }, "Handling event");
 
 	const lastDelivery = receiveCount >= (await deliveryLimit());
-	await attemptCreate(event, ctx).catch(async (error: unknown) => {
-		const refused = isMailboxRefusedUpstream(error);
-		if (!refused && !lastDelivery) throw error;
-		await recordCreateOutcome(
-			ctx.client.mailbox,
+	await runAttempt(event, ctx, attempt)
+		.then((ran) => (ran ? undefined : recordFailure(SIGN_IN_NEEDED)))
+		.catch(async (error: unknown) => {
+			if (isNotFoundError(error)) throw error;
+			if (hasLanded(error)) {
+				log.error(
+					{ event: type, accountId, mailboxId, error },
+					"The folder change landed on the server; a redelivery finishes the settle",
+				);
+				throw error;
+			}
+			const refused = isRefused(error);
+			if (!refused && !lastDelivery) throw error;
+			await recordFailure(upstreamFailureReason(error));
+			log.error(
+				{ event: type, accountId, mailboxId, refused, error },
+				"Folder change failed",
+			);
+		})
+		.catch((error: unknown) => {
+			if (!isNotFoundError(error)) throw error;
+			log.warn(
+				{ event: type, accountId, mailboxId, eventId },
+				"Skipping the folder change: mailbox no longer exists (deleted)",
+			);
+		});
+};
+
+const createChange = (
+	{ accountId, mailboxId, path, subscribe }: MailboxCreateEvent,
+	{ client, log }: ProcessContext,
+): FolderChange => ({
+	attempt: async (service, getConnection) => {
+		await service
+			.syncCreate(accountId, mailboxId, path, getConnection, subscribe)
+			.catch(async (error: unknown) => {
+				if (!isMailboxPresentUpstream(error)) throw error;
+				log.info(
+					{ accountId, mailboxId, path },
+					"Mailbox already exists, marking as synced",
+				);
+				await recordCreateOutcome(
+					client.mailbox,
+					accountId,
+					mailboxId,
+					MailboxSyncStatus.synced,
+				);
+			});
+	},
+	recordFailure: (reason) =>
+		recordCreateOutcome(
+			client.mailbox,
 			accountId,
 			mailboxId,
 			MailboxSyncStatus.failed,
-			upstreamFailureReason(error),
-		);
-		if (!refused) throw error;
-		log.error(
-			{ accountId, mailboxId, path, intent: "create", error },
-			"Mail server refused the create",
-		);
-	});
-};
+			reason,
+		),
+});
 
-/**
- * Handle MAILBOX_RENAME event
- */
-const handleRename = async (
-	event: MailboxRenameEvent,
+const renameChange = (
+	{ accountId, mailboxId, oldPath, newPath }: MailboxRenameEvent,
 	ctx: ProcessContext,
-): Promise<void> => {
-	const { log, pool } = ctx;
-	const {
-		account: accountService,
-		accountSetting: accountSettingService,
-		mailbox: mailboxService,
-		message: messageService,
-		secrets,
-	} = ctx.client;
-
-	const { accountId, mailboxId, oldPath, newPath } = event;
-
-	log.info(
-		{ event: event.type, accountId, mailboxId, oldPath, newPath },
-		"Handling event",
-	);
-
-	const account = await accountService.get(accountId);
-	if (!account) {
-		throw new Error(`Account ${accountId} not found`);
-	}
-
-	if (isAccountDeleted(account, log)) {
-		return;
-	}
-
-	await withOAuthLifecycle(
-		buildLifecycleDeps(secrets, accountService, ctx.oauth),
-		account,
-		log,
-		async (credentials) => {
-			const scope = pool.borrow(account, credentials);
-			const managementService = new MailboxManagementService(
-				mailboxService,
-				messageService,
-				log,
+): FolderChange => ({
+	attempt: async (service, getConnection, account) => {
+		const { log } = ctx;
+		const { renamed } = await service
+			.syncRename(accountId, mailboxId, oldPath, newPath, getConnection)
+			.catch(async (error: unknown) => {
+				// The folder the rename was to move is confirmed gone: the server
+				// refused the RENAME as non-existent and its own listing held neither
+				// path. The rename decides that, once, where the evidence is. Removing
+				// the root row alone is the orphaning bug: every descendant recorded
+				// the same intent (D6) and would be left `pending` at a path that does
+				// not exist, with its mail stranded out of every reader (D8).
+				if (!(error instanceof FolderGoneUpstreamError)) throw error;
+				log.info(
+					{ accountId, mailboxId, oldPath, intent: "rename" },
+					"Source mailbox not found, deleting local folder and its mail",
+				);
+				await service
+					.abandonRenameSubtree(accountId, mailboxId, oldPath, newPath)
+					.catch((cause: unknown) => {
+						throw new FolderDeleteSettleError(mailboxId, cause);
+					});
+				return { renamed: undefined };
+			});
+		if (!renamed) return;
+		// The path recorded beside each role appointment (#887) moves with the
+		// settle, because under D2 that is the first moment the new path is one the
+		// server holds.
+		//
+		// A label is display-only and this runs after the server rename landed, so
+		// letting it fail would take the job down the failure path and mark a
+		// completed rename refused. Logged and dropped; the next appointment write
+		// records the folder's current path anyway.
+		await refreshFolderAppointmentLabels(
+			ctx.client.accountSetting,
+			account.accountConfigId,
+			accountId,
+			{ mailboxId, oldPath: renamed.oldPath, newPath: renamed.newPath },
+			renamed.delimiter,
+		).catch((error: unknown) => {
+			log.error(
+				{ accountId, mailboxId, oldPath, newPath, error },
+				"Renamed folder settled, but its role-appointment labels did not move",
 			);
+		});
+	},
+	// T6. Nothing is restored — `fullPath` was never written, and each
+	// intent-carrying row keeps its target so the client can name what the rename
+	// was aiming at and offer a retry.
+	recordFailure: (reason) =>
+		serviceOf(ctx).failRename(accountId, mailboxId, oldPath, newPath, reason),
+});
 
-			try {
-				await managementService
-					.syncRename(
-						accountId,
-						mailboxId,
-						oldPath,
-						newPath,
-						scope.getConnection,
-					)
-					.then(async (result) => {
-						if (!result.success) {
-							log.error(
-								{ accountId, mailboxId, oldPath, newPath, error: result.error },
-								"Failed to rename mailbox on IMAP",
-							);
-							return;
-						}
-						log.info(
-							{ accountId, mailboxId, oldPath, newPath },
-							"Mailbox renamed on IMAP",
-						);
-						if (!result.renamed) return;
-						// The path recorded beside each role appointment (#887) moves with
-						// the settle, because under D2 that is the first moment the new
-						// path is one the server holds.
-						//
-						// A label is display-only and this runs after the server rename
-						// landed, so letting it fail would take the job down the failure
-						// path and mark a completed rename refused. Logged and dropped;
-						// the next appointment write records the folder's current path
-						// anyway.
-						await refreshFolderAppointmentLabels(
-							accountSettingService,
-							account.accountConfigId,
-							accountId,
-							{
-								mailboxId,
-								oldPath: result.renamed.oldPath,
-								newPath: result.renamed.newPath,
-							},
-							result.renamed.delimiter,
-						).catch((error: unknown) => {
-							log.error(
-								{ accountId, mailboxId, oldPath, newPath, error },
-								"Renamed folder settled, but its role-appointment labels did not move",
-							);
-						});
-					})
-					.catch(async (error) => {
-						// The server executed the rename and only the local settle did not
-						// finish. That is not a refused rename: marking the rows `failed`
-						// would offer a retry of work already done and leave `fullPath`
-						// naming a path the server no longer holds. Rethrow, so the
-						// redelivery finishes the settle against an intent still standing.
-						if (error instanceof FolderRenameSettleError) {
-							log.error(
-								{ accountId, mailboxId, oldPath, newPath, error },
-								"Rename landed on the server; the settle will finish on redelivery",
-							);
-							throw error;
-						}
-						// The folder the rename was to move is confirmed gone: the
-						// server refused the RENAME as non-existent and its own listing
-						// held neither path. The rename decides that, once, where the
-						// evidence is — re-reading the response code here would make
-						// every `NONEXISTENT` this code cannot classify destroy the
-						// folder's mail. Removing the root row alone is the orphaning
-						// bug: every descendant recorded the same intent (D6) and would
-						// be left `pending` at a path that does not exist, with its mail
-						// stranded out of every reader (D8).
-						if (error instanceof FolderGoneUpstreamError) {
-							log.info(
-								{ accountId, mailboxId, oldPath, intent: "rename" },
-								"Source mailbox not found, deleting local folder and its mail",
-							);
-							await managementService.abandonRenameSubtree(
-								accountId,
-								mailboxId,
-								oldPath,
-								newPath,
-							);
-							return;
-						}
-						// T6. Nothing is restored — `fullPath` was never written, and
-						// each intent-carrying row keeps its target so the client can
-						// name what the rename was aiming at and offer a retry.
-						await managementService.failRename(
-							accountId,
-							mailboxId,
-							oldPath,
-							newPath,
-							upstreamFailureReason(error),
-						);
-						if (isMailboxRefusedUpstream(error)) {
-							log.error(
-								{
-									accountId,
-									mailboxId,
-									oldPath,
-									newPath,
-									intent: "rename",
-									error,
-								},
-								"Mail server refused the rename",
-							);
-							return;
-						}
-						throw error;
-					})
-					.finally(() => scope.release());
-			} catch (error) {
-				// The mailbox row was deleted between enqueue and this sync — the
-				// status write-back throws NotFoundError, unretryable and would poison
-				// the account's per-group FIFO forever (issue #289 class). Ack with a
-				// WARN; real IMAP/infra failures carry other errors and still propagate.
-				if (isNotFoundError(error)) {
-					log.warn(
-						{ accountId, mailboxId, oldPath, newPath, eventId: event.eventId },
-						"Skipping MAILBOX_RENAME: mailbox no longer exists (deleted)",
-					);
-					return;
-				}
-				throw error;
-			}
-		},
-	);
-};
-
-/**
- * Handle MAILBOX_DELETE event
- */
-const handleDelete = async (
+const deleteChange = (
 	event: MailboxDeleteEvent,
 	ctx: ProcessContext,
-): Promise<void> => {
-	const { log, pool } = ctx;
-	const {
-		account: accountService,
-		mailbox: mailboxService,
-		message: messageService,
-		secrets,
-	} = ctx.client;
-
+): FolderChange => {
 	const { accountId, mailboxId, path } = event;
 	const folder = {
 		path,
@@ -389,121 +279,36 @@ const handleDelete = async (
 		moveMailTo: event.moveMailTo,
 		confirmedCount: event.confirmedCount,
 	};
-
-	log.info({ event: event.type, accountId, mailboxId, path }, "Handling event");
-
-	const account = await accountService.get(accountId);
-	if (!account) {
-		throw new Error(`Account ${accountId} not found`);
-	}
-
-	if (isAccountDeleted(account, log)) {
-		return;
-	}
-
-	await withOAuthLifecycle(
-		buildLifecycleDeps(secrets, accountService, ctx.oauth),
-		account,
-		log,
-		async (credentials) => {
-			const scope = pool.borrow(account, credentials);
-			const managementService = new MailboxManagementService(
-				mailboxService,
-				messageService,
-				log,
-			);
-
-			try {
-				await managementService
-					.syncDelete(accountId, mailboxId, folder, scope.getConnection)
-					.then((result) => {
-						if (result.success) {
-							log.info(
-								{ accountId, mailboxId, path },
-								"Mailbox deleted on IMAP",
-							);
-						} else {
-							log.error(
-								{ accountId, mailboxId, path, error: result.error },
-								"Failed to delete mailbox on IMAP",
-							);
-						}
-					})
-					.catch(async (error) => {
-						// The folder is gone from the server and only the local removal
-						// did not finish. Marking the row `failed` would make the
-						// redelivery skip it and strand the mail still indexed.
-						if (error instanceof FolderDeleteSettleError) {
-							log.error(
-								{ accountId, mailboxId, path, error },
-								"Delete landed on the server; the settle will finish on redelivery",
-							);
-							throw error;
-						}
-						// T9, INBOX included. The API refuses a delete of INBOX, so the
-						// worker's backstop is unreachable from it; if something else
-						// reaches it, the honest outcome is `failed`, not `synced` —
-						// the folder was never deleted and nothing was undone.
-						await managementService.failDelete(
-							accountId,
-							mailboxId,
-							upstreamFailureReason(error),
-						);
-						if (
-							error instanceof Error &&
-							error.message.includes("Cannot delete INBOX")
-						) {
-							log.error(
-								{ accountId, mailboxId, path, intent: "delete" },
-								"Cannot delete INBOX",
-							);
-							// Don't rethrow — no retry can make this succeed.
-							return;
-						}
-						if (isMailboxRefusedUpstream(error)) {
-							log.error(
-								{ accountId, mailboxId, path, intent: "delete", error },
-								"Mail server refused the delete",
-							);
-							return;
-						}
-						throw error;
-					})
-					.finally(() => scope.release());
-			} catch (error) {
-				// The mailbox row was already deleted (a duplicate/racing delete) — the
-				// error-recovery status write throws NotFoundError, unretryable and
-				// would poison the account's per-group FIFO forever (issue #289 class).
-				// The delete has effectively happened: ack with a WARN. Real IMAP/infra
-				// failures carry other errors and still propagate.
-				if (isNotFoundError(error)) {
-					log.warn(
-						{ accountId, mailboxId, path, eventId: event.eventId },
-						"Skipping MAILBOX_DELETE: mailbox no longer exists (deleted)",
-					);
-					return;
-				}
-				throw error;
-			}
+	return {
+		attempt: async (service, getConnection) => {
+			await service.syncDelete(accountId, mailboxId, folder, getConnection);
 		},
-	);
+		recordFailure: (reason) =>
+			serviceOf(ctx).failDelete(accountId, mailboxId, reason),
+	};
+};
+
+const changeOf = (
+	event: MailboxManagementEvent,
+	ctx: ProcessContext,
+): FolderChange => {
+	switch (event.type) {
+		case "MAILBOX_CREATE":
+			return createChange(event, ctx);
+		case "MAILBOX_RENAME":
+			return renameChange(event, ctx);
+		case "MAILBOX_DELETE":
+			return deleteChange(event, ctx);
+	}
 };
 
 /**
  * Process mailbox management events
  */
-export const processMailboxManagement = async (
+export const processMailboxManagement = (
 	event: MailboxManagementEvent,
 	ctx: ProcessContext,
 	receiveCount: number,
 	deliveryLimit: DeliveryLimit,
-): Promise<void> => {
-	switch (event.type) {
-		case "MAILBOX_CREATE":
-			return handleCreate(event, ctx, receiveCount, deliveryLimit);
-		case "MAILBOX_RENAME":
-			return handleRename(event, ctx);
-		case "MAILBOX_DELETE":
-			return handleDelete(event, ctx);
-	}
-};
+): Promise<void> =>
+	runChange(event, ctx, receiveCount, deliveryLimit, changeOf(event, ctx));

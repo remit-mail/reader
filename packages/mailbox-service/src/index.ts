@@ -252,6 +252,7 @@ export {
 	type SyncAccountInfo,
 } from "./mailbox-sync.js";
 export {
+	FolderCreateSettleError,
 	FolderDeleteSettleError,
 	FolderGoneUpstreamError,
 	FolderRenameSettleError,

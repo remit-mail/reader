@@ -90,6 +90,23 @@ export class FolderGoneUpstreamError extends Error {
 	}
 }
 
+/**
+ * The folder is on the server and only the local write failed. It is rethrown
+ * rather than marked `failed`: the row is still `pending`, so the redelivery
+ * finds the folder there and settles it.
+ */
+export class FolderCreateSettleError extends Error {
+	name = "FolderCreateSettleError";
+	readonly cause: unknown;
+
+	constructor(mailboxId: string, cause: unknown) {
+		super(
+			`Folder ${mailboxId} was created but the local settle did not finish`,
+		);
+		this.cause = cause;
+	}
+}
+
 export class FolderRenameSettleError extends Error {
 	name = "FolderRenameSettleError";
 	readonly cause: unknown;

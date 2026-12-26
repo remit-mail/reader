@@ -22,8 +22,8 @@ const log = createLogger();
 // answering when this server does not.
 startMetricsServer();
 
-// The create of a folder and a change to a connected calendar settle on their
-// queue's last delivery, so the queues that carry them are not received from
+// A folder change and a change to a connected calendar settle on their queue's
+// last delivery, so the queues that carry them are not received from
 // before their limit is known.
 const readLimitOf = (queueUrl: string) => async (): Promise<void> => {
 	await deliveryLimitOf(queueNameFromEventSource(queueUrl));

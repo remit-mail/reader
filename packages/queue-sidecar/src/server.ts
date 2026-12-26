@@ -19,6 +19,7 @@ import {
 	sendMessageResult,
 	taskHandleResult,
 } from "./protocol.js";
+import { replayedTypes } from "./redrive.js";
 import {
 	QueueDoesNotExistError,
 	type QueueStore,
@@ -222,7 +223,11 @@ export const createSidecarServer = (options: CreateSidecarOptions): Server => {
 					"StartMessageMoveTask requires SourceArn",
 				);
 			}
-			const moved = store.redriveDeadLetters(queueNameFromArn(sourceArn));
+			const name = queueNameFromArn(sourceArn);
+			const moved = store.redriveDeadLetters({
+				name,
+				types: replayedTypes(name),
+			});
 			log.info({ sourceArn, moved }, "sidecar: dead letters redriven");
 			return {
 				status: 200,
