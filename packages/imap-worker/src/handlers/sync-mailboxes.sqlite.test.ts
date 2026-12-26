@@ -417,6 +417,14 @@ describe("flag pushes the server does not have yet", () => {
 	const markers = async (world: World, messageIds: string[]) => {
 		const { mailboxId } = await folderAt(world, "INBOX");
 		for (const messageId of messageIds) {
+			await world.client.message.create({
+				messageId,
+				mailboxId,
+				uid: 1,
+				sequenceNumber: 1,
+				rfc822Size: 1,
+				internalDate: 0,
+			});
 			await world.client.flagPush.put({
 				messageId,
 				flagName: "\\Seen",

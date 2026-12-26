@@ -29,7 +29,7 @@ export const storageUntilRemoved = (
 			const stored = await store(params);
 			await stopWhenRemoved(params.accountId).catch(async (error: unknown) => {
 				if (error instanceof AccountRemovedError) {
-					await storage.delete(stored.uri);
+					await storage.deleteKeys([stored.storageKey]);
 				}
 				throw error;
 			});
@@ -37,9 +37,11 @@ export const storageUntilRemoved = (
 		};
 	return {
 		...storage,
-		storeMessageBody: keeping(storage.storeMessageBody),
-		storeParsedBody: keeping(storage.storeParsedBody),
-		storeBodyPart: keeping(storage.storeBodyPart),
-		storeOutboxAttachment: keeping(storage.storeOutboxAttachment),
+		storeMessageBody: keeping((params) => storage.storeMessageBody(params)),
+		storeParsedBody: keeping((params) => storage.storeParsedBody(params)),
+		storeBodyPart: keeping((params) => storage.storeBodyPart(params)),
+		storeOutboxAttachment: keeping((params) =>
+			storage.storeOutboxAttachment(params),
+		),
 	};
 };
