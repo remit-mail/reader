@@ -138,6 +138,8 @@ export const syncMessages = async (
 		account,
 		log,
 		async (credentials) => {
+			const borrowed = pool.borrow(account, credentials);
+			let wasConnected = false;
 			// Acquire lock before starting sync operation
 			const { executed } = await mailboxLockService.withMailboxLock(
 				event.mailboxId,
@@ -148,14 +150,16 @@ export const syncMessages = async (
 						await syncMailboxMessages(
 							event,
 							account,
-							pool.borrow(account, credentials),
+							borrowed,
 							lease,
 							{
 								accountService,
 								mailboxService,
 								messageService: ctx.client.message,
-								syncServiceFor: (connection) =>
-									messageSyncServiceFor(ctx, account, connection),
+								syncServiceFor: (connection) => {
+									wasConnected = true;
+									return messageSyncServiceFor(ctx, account, connection);
+								},
 								emit: emitFrom(ctx),
 								metrics,
 								config,
@@ -210,7 +214,9 @@ export const syncMessages = async (
 								mailboxService,
 								event.accountId,
 								event.mailboxId,
-							).catch(() => false));
+							).catch(() => false)) ||
+							(wasConnected &&
+								(await isUnlistedNow(event, mailboxService, borrowed)));
 						if (folderIsGone) {
 							log.warn(
 								{
@@ -244,6 +250,30 @@ export const syncMessages = async (
 			}
 		},
 	);
+};
+
+/**
+ * Asks the mail server after a failure whether it still lists the folder. The
+ * failure doesn't always say so: Dovecot closes the connection when the folder
+ * it has open is deleted, and one that is deleted at this moment is still listed.
+ * Only for a sync that had a connection: a server that doesn't answer can take
+ * minutes to fail, and a second wait would outlast the job's time on the queue.
+ */
+const isUnlistedNow = async (
+	{ accountId, mailboxId }: SyncMessagesEvent,
+	mailboxService: IMailboxRepository,
+	borrowed: BorrowedConnection,
+): Promise<boolean> => {
+	try {
+		const { fullPath } = await mailboxService.get(accountId, mailboxId);
+		const connection = await borrowed.getConnection();
+		await connection.readMailboxStatus(fullPath);
+		return false;
+	} catch (error) {
+		return isFolderUnlistedUpstream(error);
+	} finally {
+		await borrowed.release();
+	}
 };
 
 interface SyncDeps {
