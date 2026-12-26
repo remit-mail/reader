@@ -14,6 +14,7 @@ import {
 import {
 	couldBeSameMail,
 	isSameEnvelopeAndSize,
+	likenessOf,
 	type SightedMail,
 	sightedMailOf,
 } from "./mail-identity.js";
@@ -221,6 +222,80 @@ export const isStoredMailAt = async (
 	if (isTooLargeToCompare(mail)) return "Unrecognisable";
 	const body = await connection.fetchMessageBody(uid);
 	return body !== null && contentHashOf(body) === contentHash ? "Yes" : "No";
+};
+
+/** A second row of a mail, that doesn't have the UID of the mail. */
+export interface StrayRow {
+	messageId: string;
+	uid: number;
+	/** The UID at which the server shows the mail of this row. */
+	ownUid: number;
+	/** The server shows another mail at the UID the row has now. */
+	hidesMail: boolean;
+}
+
+/**
+ * Of these rows, which all have a UID of the open folder, those that stand for a
+ * mail that another one of them lists, without having its UID. Only the server
+ * tells them from two mails that look the same. It is asked only about rows that
+ * look alike and differ in UID.
+ */
+export const strayRowsOf = async (
+	deps: FindMailDeps,
+	account: AccountScope,
+	connection: Pick<
+		IImapConnection,
+		"fetchEnvelopeSnapshots" | "fetchMessages" | "fetchMessageBody" | "search"
+	>,
+	rows: readonly IdentityCandidate[],
+): Promise<StrayRow[]> => {
+	const groups = new Map<string, IdentityCandidate[]>();
+	for (const row of rows) {
+		const likeness = likenessOf(row);
+		groups.set(likeness, [...(groups.get(likeness) ?? []), row]);
+	}
+	const uidsOf = (group: readonly IdentityCandidate[]) => [
+		...new Set(group.map(({ uid }) => uid)),
+	];
+	const alike = [...groups.values()].filter(
+		(group) => uidsOf(group).length > 1,
+	);
+	const served = new Map(
+		(
+			await readMails(
+				connection,
+				uidsOf(alike.flat()).filter((uid) => uid > 0),
+			)
+		).map((mail) => [mail.uid, mail]),
+	);
+	const isAt = async (row: IdentityCandidate, uid: number) => {
+		const mail = served.get(uid);
+		if (!mail) return false;
+		if (
+			isValidMessageId(row.messageIdHeader) &&
+			isSameEnvelopeAndSize(mail, row)
+		) {
+			return true;
+		}
+		const { messageId } = row;
+		return (
+			(await isStoredMailAt(deps, account, messageId, connection, uid)) ===
+			"Yes"
+		);
+	};
+	const stray: StrayRow[] = [];
+	for (const group of alike) {
+		for (const row of group) {
+			if (await isAt(row, row.uid)) continue;
+			for (const ownUid of uidsOf(group)) {
+				if (ownUid === row.uid || !(await isAt(row, ownUid))) continue;
+				const { messageId, uid } = row;
+				stray.push({ messageId, uid, ownUid, hidesMail: served.has(uid) });
+				break;
+			}
+		}
+	}
+	return stray;
 };
 
 /**

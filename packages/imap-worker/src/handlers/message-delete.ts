@@ -29,6 +29,7 @@ import {
 	MailboxCursorPausedError,
 	mailFinderFor,
 	OtherMailMarkedError,
+	uidMailboxIdOf,
 } from "@remit/mailbox-service";
 import { isAccountDeleted } from "../account-check.js";
 import { tellChangeUndone } from "../change-undone.js";
@@ -47,6 +48,7 @@ import {
 	type PausedPlacement,
 	probePausedPlacement,
 } from "./message-move.js";
+import { gatherRows } from "./second-row.js";
 
 interface Folders {
 	source: MailboxItem;
@@ -317,7 +319,9 @@ export const handleMessageDelete = async (
 	const claimMail = async (
 		connection: IImapConnection,
 	): Promise<MessageItem[] | "NotOurs" | "NotOneMail" | "Needed"> => {
-		const rows = await messageService.listAllInOrLeaving(mailboxId, uid);
+		const rows = (
+			await messageService.listAllInOrLeaving(mailboxId, uid)
+		).filter((row) => uidMailboxIdOf(row) === mailboxId);
 		const own = rows.find((row) => row.messageId === messageId);
 		if (!own || !awaitsOwnErase(own)) return "NotOurs";
 		// The person chose only their own row. Every other row needs the same proof
@@ -764,7 +768,13 @@ export const handleMessageDelete = async (
 						// copy is still to be made from, is given back as not deleted.
 						const others: MessageItem[] = [];
 						if (isConfirmedMail) {
-							const claim = await claimMail(connection);
+							const { neededUids } = await gatherRows(
+								{ ctx, account, mailbox, connection },
+								messageId,
+							);
+							const claim = neededUids.has(uid)
+								? "Needed"
+								: await claimMail(connection);
 							if (claim === "NotOurs") {
 								log.info(
 									{ accountId, messageId, mailboxId, uid },

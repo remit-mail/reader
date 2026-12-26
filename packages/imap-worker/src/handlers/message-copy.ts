@@ -21,6 +21,7 @@ import { findMailboxRow } from "../mailbox-row.js";
 import { withOAuthLifecycle } from "../with-oauth-lifecycle.js";
 import { buildLifecycleDeps } from "../with-oauth-lifecycle-deps.js";
 import { emitMoveResync } from "./message-move.js";
+import { ownUidOf } from "./second-row.js";
 
 /**
  * Handle MESSAGE_COPY events.
@@ -217,13 +218,12 @@ export const handleMessageCopy = async (
 				return;
 			}
 			const mailbox = source.mailbox;
-			const sourceMailboxPath = mailbox.fullPath;
 
 			// The original's own UID, read after its folder, never the event's: that
 			// names another mail after a cursor rebuild. An original that has left the
 			// folder has none here, nor has one that a cursor rebuild left without.
 			const [original] = await messageService.get([sourceMessageId]);
-			const uid =
+			let uid =
 				original && uidMailboxIdOf(original) === sourceMailboxId
 					? original.uid
 					: 0;
@@ -427,13 +427,16 @@ export const handleMessageCopy = async (
 						}
 					}
 
+					uid = await ownUidOf(
+						{ ctx, account, mailbox, connection },
+						{ messageId: sourceMessageId, uid },
+						"Copy",
+					);
+
 					if (uid === 0) {
 						await settleNeverLanded("the original has no UID in its folder");
 						return;
 					}
-
-					// Open source mailbox (read-only is fine for COPY)
-					await connection.openBox(sourceMailboxPath, true);
 
 					// Execute IMAP COPY
 					commandIssued = true;
