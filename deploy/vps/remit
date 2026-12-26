@@ -2017,17 +2017,17 @@ database_files() {
 }
 
 volume_run() {
-	_vr_script=$1
-	shift
-	capped_run "$HELPER_RUN_TIMEOUT" docker run --rm --security-opt label=disable "$@" \
+	capped_run "$HELPER_RUN_TIMEOUT" docker run --rm --security-opt label=disable \
 		-v "$(sqlite_volume):/data/sqlite" -v "$STATE_MOUNT:/state" \
-		--entrypoint sh "$HELPER_IMAGE" -c "$_vr_script"
+		--entrypoint sh "$HELPER_IMAGE" -c "$1"
 }
 
 # A copy of the databases, either way. Its container has a name, because it
 # outlives a run that is killed: stop_everything removes it by that name.
 copy_run() {
-	(HELPER_RUN_TIMEOUT=none && volume_run "$1" --name "$(copy_container)")
+	capped_run none docker run --rm --security-opt label=disable --name "$(copy_container)" \
+		-v "$(sqlite_volume):/data/sqlite" -v "$STATE_MOUNT:/state" \
+		--entrypoint sh "$HELPER_IMAGE" -c "$1"
 }
 
 copy_container() { printf '%s-update-copy' "$(compose_project)"; }
