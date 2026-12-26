@@ -295,4 +295,43 @@ test.describe("Long conversations, searches and the count of requests", () => {
 		);
 		await expectSameFolders(api, run);
 	});
+
+	test("a list that is slow to arrive is asked for once", async () => {
+		const requests = countRequests(page);
+		await holdRoute(page, LIST, {
+			until: page.waitForRequest("**/api/outbox"),
+		});
+		await requests.during(
+			"opening the app while its list is slow to arrive",
+			HIGHEST.openTheApp,
+			async () => {
+				await page.goto("/mail");
+				await expect(row(UNREAD)).toBeVisible();
+			},
+		);
+	});
+
+	test("a mail that is slow to arrive is asked for once", async () => {
+		const subject = `Slow to arrive ${STAMP}`;
+		await appendMessages(run.imapUser, [{ subject, flags: ["\\Seen"] }]);
+		await expectSameFolders(api, run);
+		const requests = countRequests(page);
+		await page.goto("/mail");
+		await expect(row(subject)).toBeVisible();
+
+		const article = page.getByRole("article");
+		const onScreen = Promise.withResolvers<void>();
+		await holdRoute(page, ONE_MAIL, { until: onScreen.promise });
+		await requests.during(
+			"opening a mail that is slow to arrive",
+			{ "GET /messages/{id}": 1, "GET /threads/{id}/messages": 1 },
+			async () => {
+				await row(subject).click();
+				await restPointer();
+				await expect(article.getByText("1 message")).toBeVisible();
+				onScreen.resolve();
+				await expect(article.getByText(`Body of ${subject}.`)).toBeVisible();
+			},
+		);
+	});
 });
