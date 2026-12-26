@@ -399,7 +399,7 @@ export class PlacementMoveService {
 				status: MessageStatus.active,
 				mailboxId: sourceMailboxId,
 				uid: message.uid,
-				isFolderStaying: true,
+				stayingMailboxIds: [sourceMailboxId, destinationMailboxId],
 			},
 			{
 				mailboxId: destinationMailboxId,

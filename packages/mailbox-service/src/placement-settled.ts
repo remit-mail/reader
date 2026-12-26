@@ -192,8 +192,8 @@ export const placementBindingOf = (
  * server. Without its folder that mail is lost, or is on the server and in no
  * list.
  *
- * A folder delete marks its folder first and asks this after. A move out of the
- * folder is written only while that mark is absent, and `copyMessage` looks at
+ * A folder delete marks its folder first and asks this after. A move is written
+ * only while neither of its folders has that mark, and `copyMessage` looks for
  * the mark after it stored the copy. So one of the two sees the other.
  */
 export const hasMailOnTheWay = async (

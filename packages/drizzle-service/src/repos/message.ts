@@ -325,9 +325,9 @@ const placementTerms = (expected: PlacementPredicate): SQL[] => {
 				: eq(messageTable.originalMailboxId, expected.originalMailboxId),
 		);
 	}
-	if (expected.isFolderStaying) {
+	if (expected.stayingMailboxIds) {
 		terms.push(
-			sql`NOT EXISTS (SELECT 1 FROM ${mailboxTable} WHERE ${mailboxTable.mailboxId} = ${expected.mailboxId} AND ${mailboxTable.syncStatus} = ${MailboxSyncStatus.deleting})`,
+			sql`NOT EXISTS (SELECT 1 FROM ${mailboxTable} WHERE ${inArray(mailboxTable.mailboxId, [...expected.stayingMailboxIds])} AND ${mailboxTable.syncStatus} = ${MailboxSyncStatus.deleting})`,
 		);
 	}
 	return terms;

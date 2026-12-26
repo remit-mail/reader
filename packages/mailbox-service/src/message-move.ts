@@ -618,7 +618,7 @@ export class MessageMoveService {
 							status: MessageStatus.active,
 							mailboxId: message.mailboxId,
 							uid: message.uid,
-							isFolderStaying: true,
+							stayingMailboxIds: [message.mailboxId, trashMailbox.mailboxId],
 						},
 						{
 							mailboxId: trashMailbox.mailboxId,
@@ -899,7 +899,7 @@ export class MessageMoveService {
 				status: MessageStatus.active,
 				mailboxId: message.mailboxId,
 				uid: message.uid,
-				isFolderStaying: true,
+				stayingMailboxIds: [message.mailboxId, destinationMailboxId],
 			},
 			{
 				mailboxId: destinationMailboxId,
@@ -1108,18 +1108,19 @@ export class MessageMoveService {
 			hasListUnsubscribe: sourceMessage.hasListUnsubscribe,
 		});
 
-		// An erase of the source or of its folder that was marked by now may not have
-		// seen this copy (`sourcesOfWaitingCopies`), so the copy goes and the caller
-		// hears it.
+		// An erase of the source, or a delete of either folder, that was marked by
+		// now may not have seen this copy (`sourcesOfWaitingCopies`,
+		// `hasMailOnTheWay`), so the copy goes and the caller hears it.
 		const [source] = await this.messageService.get([messageId]);
-		const [folder] = await this.mailboxService.get(accountId, [
-			sourceMailbox.mailboxId,
-		]);
-		if (
-			source?.status !== MessageStatus.active ||
-			!folder ||
-			folder.syncStatus === MailboxSyncStatus.deleting
-		) {
+		const folderIds = [sourceMailbox.mailboxId, destinationMailboxId];
+		const folders = await this.mailboxService.get(accountId, folderIds);
+		const areStaying = folderIds.every((id) =>
+			folders.some(
+				({ mailboxId, syncStatus }) =>
+					mailboxId === id && syncStatus !== MailboxSyncStatus.deleting,
+			),
+		);
+		if (source?.status !== MessageStatus.active || !areStaying) {
 			if (copyRow.created) {
 				await this.messageService.deleteIfPlacement(newMessageId, {
 					status: MessageStatus.moving,

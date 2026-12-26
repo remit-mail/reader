@@ -698,10 +698,10 @@ export type PlacementPredicate = {
 	 */
 	originalMailboxId?: string | null;
 	/**
-	 * Only while no delete of the folder `mailboxId` is recorded. That delete
-	 * looks once for mail on its way out, and later mail would go with the folder.
+	 * Only while no delete of any of these folders is recorded. That delete looks
+	 * once for mail on its way, and mail that starts later would go with the folder.
 	 */
-	isFolderStaying?: true;
+	stayingMailboxIds?: readonly string[];
 };
 
 /**
