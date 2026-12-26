@@ -1,6 +1,5 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { CalendarSource } from "@remit/domain-enums";
 import { MemoryCalendarStore, storeEvent } from "./memory-store.js";
 import { parseCalendar } from "./parse.js";
 import { attendeesOf } from "./participation.js";
@@ -151,7 +150,7 @@ describe("recordCalendarReply", () => {
 		assert.ok(calendar);
 		store.collections.set(object.calendarId, {
 			...calendar,
-			source: CalendarSource.Connected,
+			source: "Connected",
 		});
 
 		await record(store, reply("ACCEPTED", "20260902T100000Z"));
