@@ -14,6 +14,7 @@ export type RouteCondition = readonly [string, string, string];
 const CALENDAR_FEED_URI_PATTERN = "^/feeds/calendar/[A-Za-z0-9_-]{43}\\.ics$";
 
 const GOOGLE_CALLBACK_URI_PATTERN = "^/accounts/oauth/google/callback$";
+const GOOGLE_REPORTS_URI_PATTERN = "^/calendar-notifications/google$";
 
 /**
  * The paths the edge lets through unauthenticated.
@@ -24,6 +25,9 @@ const GOOGLE_CALLBACK_URI_PATTERN = "^/accounts/oauth/google/callback$";
  * parameter and the cookie of the browser that started the sign-in, not a token.
  * The spec has one path for every provider but Microsoft, so a condition lets
  * through only the exact path of a provider that is listed here.
+ *
+ * Google calls the path for its reports of changed calendars without a login too.
+ * The handler starts nothing without the text that remit signed.
  *
  * A calendar feed is the same shape of problem: Apple Calendar, Google Calendar
  * and Thunderbird poll a URL and send no credential, so the token in the path is
@@ -43,6 +47,11 @@ export const PUBLIC_ROUTES: readonly {
 		method: "GET",
 		path: "/accounts/oauth/{provider}/callback",
 		vars: [["uri", "~~", GOOGLE_CALLBACK_URI_PATTERN]],
+	},
+	{
+		method: "POST",
+		path: "/calendar-notifications/{provider}",
+		vars: [["uri", "~~", GOOGLE_REPORTS_URI_PATTERN]],
 	},
 	{
 		method: "GET",

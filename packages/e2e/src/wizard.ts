@@ -23,10 +23,11 @@ export const advanceTo = async (page: Page, step: string): Promise<void> => {
  * The announcement a blocked control makes when it is pressed. The reason is on
  * the control the whole time it applies, for anything reading the page through
  * the accessibility tree; the live region it is written into is empty until the
- * press, which is what these two assert either side of.
+ * press, which is what these two assert either side of. An open list of
+ * suggestions hides the region, so it is looked for there as well.
  */
 const announcedReason = (page: Page, reason: string): Locator =>
-	page.getByRole("status").filter({ hasText: reason });
+	page.getByRole("status", { includeHidden: true }).filter({ hasText: reason });
 
 export const expectBlockedReason = async (
 	page: Page,

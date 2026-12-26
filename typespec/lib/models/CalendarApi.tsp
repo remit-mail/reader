@@ -58,7 +58,7 @@ model UpdateCalendarInput {
 
 @doc("A calendar collection as the API returns it.")
 model CalendarResponse {
-  ...OmitProperties<CalendarCollection, "syncCursor">;
+  ...OmitProperties<CalendarCollection, "syncCursor" | "watchedUntil">;
 }
 
 @doc("Every calendar collection of the caller's account config, url segment first. Unpaginated: an account holds a handful of calendars, and a page boundary in a sidebar is a bug waiting to happen.")
