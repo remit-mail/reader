@@ -100,5 +100,6 @@
 	"thread-sent-messages.spec.ts": 10.1,
 	"toolbar-controls.spec.ts": 5.9,
 	"unified-inbox-filter.spec.ts": 2.6,
-	"unified-inbox-selection.spec.ts": 9.2
+	"unified-inbox-selection.spec.ts": 9.2,
+	"vanished-mail.spec.ts": 15
 }
