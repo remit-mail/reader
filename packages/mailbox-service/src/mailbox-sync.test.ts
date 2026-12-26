@@ -7,7 +7,9 @@ import {
 	MailboxSyncStatus,
 } from "@remit/domain-enums";
 import { parseImapAttributes } from "./attribute-mapper.js";
+import { ImapFlowConnection } from "./imapflow-connection.js";
 import { MailboxSyncService } from "./mailbox-sync.js";
+import { nodeTransport } from "./node-transport.js";
 import {
 	eml,
 	type FakeImapConnection,
@@ -170,6 +172,67 @@ describe("a folder with nothing new", () => {
 		const after = await row(empty);
 		assert.ok(after.lastMessageSyncAt > empty.lastMessageSyncAt);
 		assert.equal(after.initialSyncCompletedAt, after.lastMessageSyncAt);
+	});
+
+	it("stays quiet with mail marked as deleted in it, and keeps its own count", async () => {
+		const marked: Record<string, number[]> = {
+			Drafts: [1],
+			INBOX: [],
+			Sent: [],
+		};
+		for (const [fullPath, uids] of Object.entries(marked)) {
+			imap.addFolder(fullPath);
+			await seedMailbox(store, account, fullPath, {
+				overrides: {
+					uidValidity: 1,
+					uidNext: 2,
+					messageCount: 1,
+					deletedCount: uids.length,
+					lastMessageSyncAt: 1,
+					initialSyncCompletedAt: 1,
+				},
+			});
+		}
+		// One session has one open folder, and a search runs in that one.
+		let open = "";
+		const session = new ImapFlowConnection({
+			host: "localhost",
+			port: 143,
+			user: "alice@example.com",
+			credentials: { kind: "password", password: "x" },
+			tls: false,
+			transport: nodeTransport(),
+		});
+		Object.assign(session, {
+			_state: "authenticated",
+			client: {
+				status: async () => ({ messages: 1, uidNext: 2, uidValidity: 1n }),
+				mailboxOpen: async (path: string) => {
+					open = path;
+					return { path, delimiter: "/", uidValidity: 1n, exists: 1 };
+				},
+				search: async () => marked[open],
+			},
+		});
+
+		const { unsyncedMailboxIds } = await sweep(
+			Object.assign(imap.connection(), {
+				readMailboxStatus: session.readMailboxStatus,
+			}),
+		);
+
+		assert.deepEqual(unsyncedMailboxIds, []);
+		assert.deepEqual(
+			(await rows()).map(({ fullPath, deletedCount }) => [
+				fullPath,
+				deletedCount,
+			]),
+			[
+				["Drafts", 1],
+				["INBOX", 0],
+				["Sent", 0],
+			],
+		);
 	});
 
 	it("keeps what message sync saved after the server answered STATUS", async () => {

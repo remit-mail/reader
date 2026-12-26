@@ -39,6 +39,16 @@ export interface IMailboxRepository {
 	 */
 	stampUnchanged(seen: MailboxItem, at: number): Promise<void>;
 	/**
+	 * Move `initialSyncCompletedAt` of these folders up to `at`, as one conditional
+	 * write, for a sync round that counts them as done from its start. A folder
+	 * whose message sync has not finished keeps its own stamp.
+	 */
+	stampCounted(
+		accountId: string,
+		mailboxIds: readonly string[],
+		at: number,
+	): Promise<void>;
+	/**
 	 * Move one folder's mutation state from the state the caller read to the
 	 * state it decided on, as one conditional write
 	 * (docs/architecture/folder-rename-and-delete.md D3). The only writer of

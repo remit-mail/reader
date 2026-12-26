@@ -162,12 +162,15 @@ export interface ImapMailboxStatus {
 	deletedCount: number;
 }
 
+/** What one STATUS reply answers. Counting marked mail takes the folder open. */
+export type ImapStatusReply = Omit<ImapMailboxStatus, "deletedCount">;
+
 /**
  * What a STATUS read came back with. `Refused` is a server NO on a connection
  * that is still usable; a lost connection throws instead.
  */
 export type MailboxStatusRead =
-	| { outcome: "Read"; status: ImapMailboxStatus }
+	| { outcome: "Read"; status: ImapStatusReply }
 	| { outcome: "Refused" };
 
 /**
@@ -447,7 +450,8 @@ export interface IImapConnection {
 	getMailboxStatus(mailboxPath: string): Promise<ImapMailboxStatus>;
 	/**
 	 * Read mailbox status, reporting a refused STATUS as an outcome rather
-	 * than an error, for the mailbox sync that skips such a folder.
+	 * than an error, for the mailbox sync that skips such a folder. It asks for
+	 * several folders at once, so this opens none and leaves `deletedCount` out.
 	 */
 	readMailboxStatus(mailboxPath: string): Promise<MailboxStatusRead>;
 	/** Read which folder the path names, for a caller about to delete it. */
