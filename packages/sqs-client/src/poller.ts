@@ -44,6 +44,11 @@ export interface QueuePollerTarget {
 	readonly maxMessages?: number;
 	readonly visibilityTimeoutSeconds?: number;
 	/**
+	 * How many messages of this queue are worked on at a time, each in a loop of
+	 * its own. One when it is left out.
+	 */
+	readonly loops?: number;
+	/**
 	 * What this queue's handler has to know before it gets a message. The other
 	 * targets do not wait for it. A failure ends the process, as a failed receive
 	 * does.
@@ -77,13 +82,15 @@ export const DEFAULT_VISIBILITY_TIMEOUT_SECONDS = 300;
 
 const pollTarget = async (
 	target: QueuePollerTarget,
+	loop: number,
 	log: QueuePollerLog,
 	isShuttingDown: () => boolean,
 	shutdownSignal: AbortSignal,
 	buildHeartbeat: (name: string) => Heartbeat,
 ): Promise<void> => {
 	const queueName = new URL(target.queueUrl).pathname.split("/").pop();
-	const heartbeat = buildHeartbeat(queueName ?? target.functionName);
+	const name = queueName ?? target.functionName;
+	const heartbeat = buildHeartbeat(loop === 1 ? name : `${name}-${loop}`);
 	const sqs = createSqsClient({ queueUrl: target.queueUrl });
 	const maxMessages = target.maxMessages ?? DEFAULT_MAX_MESSAGES;
 	const visibilityTimeout =
@@ -285,8 +292,17 @@ export const runQueuePoller = async (
 	log.info({ queues: targets.map((t) => t.queueUrl) }, "poller: starting");
 
 	await Promise.all(
-		targets.map((target) =>
-			pollTarget(target, log, isShuttingDown, shutdown.signal, buildHeartbeat),
+		targets.flatMap((target) =>
+			Array.from({ length: target.loops ?? 1 }, (_, index) =>
+				pollTarget(
+					target,
+					index + 1,
+					log,
+					isShuttingDown,
+					shutdown.signal,
+					buildHeartbeat,
+				),
+			),
 		),
 	);
 };
