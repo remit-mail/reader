@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import type { RowPlacement } from "@remit/data-ports";
+import type { IMessageRepository, RowPlacement } from "@remit/data-ports";
 import { departedOf, unlistedRowsOf } from "./departed-rows.js";
 
 const row = (uid: number) => ({ uid, status: "active" }) as RowPlacement;
@@ -8,6 +8,7 @@ const row = (uid: number) => ({ uid, status: "active" }) as RowPlacement;
 test("a mail that a move brings while the folder is read has not left it", async () => {
 	const rows = [row(1)];
 	const messageService = {
+		get: (async () => []) as unknown as IMessageRepository["get"],
 		// The row of the move has the new folder, and still its old number 2.
 		listUids: async () => [1, 2],
 		listActivePlacements: async (_mailboxId: string, uids: readonly number[]) =>

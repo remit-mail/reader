@@ -1,5 +1,7 @@
 import type { IMessageRepository, RowPlacement } from "@remit/data-ports";
+import { MessageStatus } from "@remit/domain-enums";
 import { readMails } from "./find-mail.js";
+import { uidMailboxIdOf } from "./placement-settled.js";
 import type { IImapConnection } from "./types.js";
 
 /**
@@ -33,7 +35,10 @@ export interface UnlistedRowsOptions {
  */
 export const unlistedRowsOf = async (
 	connection: Pick<IImapConnection, "search">,
-	messageService: Pick<IMessageRepository, "listUids" | "listActivePlacements">,
+	messageService: Pick<
+		IMessageRepository,
+		"get" | "listUids" | "listActivePlacements"
+	>,
 	mailboxId: string,
 	{ asked, among, which }: UnlistedRowsOptions,
 ): Promise<RowPlacement[]> => {
@@ -43,16 +48,21 @@ export const unlistedRowsOf = async (
 		shownFrom = Number.POSITIVE_INFINITY;
 		for (const uid of listed) shownFrom = Math.min(shownFrom, uid);
 	}
-	const wanted = among && new Set(among.map(({ uid }) => uid));
-	const wantedAt =
-		among && new Map(among.map(({ messageId, uid }) => [messageId, uid]));
-	const unlisted = (await messageService.listUids(mailboxId)).filter(
-		(uid) =>
-			!listed.has(uid) &&
-			(uid >= shownFrom || (uid > 0 && uid === asked?.uid)) &&
-			(!wanted || wanted.has(uid)),
-	);
-	const uids = [...new Set(unlisted)];
+	const isUnlisted = (uid: number): boolean =>
+		!listed.has(uid) && (uid >= shownFrom || (uid > 0 && uid === asked?.uid));
+	if (among) {
+		const uidOf = new Map(among.map(({ messageId, uid }) => [messageId, uid]));
+		return (await messageService.get([...uidOf.keys()])).filter(
+			(row) =>
+				row.status === MessageStatus.active &&
+				uidMailboxIdOf(row) === mailboxId &&
+				row.uid === uidOf.get(row.messageId) &&
+				isUnlisted(row.uid),
+		);
+	}
+	const uids = [
+		...new Set((await messageService.listUids(mailboxId)).filter(isUnlisted)),
+	];
 	const rows: RowPlacement[] = [];
 	for (let start = 0; start < uids.length; start += ROWS_PER_READ) {
 		const some = uids.slice(start, start + ROWS_PER_READ);
@@ -61,7 +71,7 @@ export const unlistedRowsOf = async (
 			some,
 			which,
 		)) {
-			if (!wantedAt || wantedAt.get(row.messageId) === row.uid) rows.push(row);
+			rows.push(row);
 		}
 	}
 	return rows;

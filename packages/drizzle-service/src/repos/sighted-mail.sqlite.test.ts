@@ -351,4 +351,35 @@ describe("saving a sighted mail", () => {
 			},
 		);
 	});
+
+	test("every row without a UID is read, however many there are", async () => {
+		const bare = Array.from({ length: 5002 }, (_, i) => ({
+			messageId: `bare-${i}`,
+			mailboxId: "crowded",
+			uid: i === 0 ? 7 : 0,
+			sequenceNumber: 1,
+			rfc822Size: 100,
+			internalDate: DATE,
+			status: "active" as const,
+			syncStatus: "synced" as const,
+		}));
+		for (const input of bare) await repos.message.create(input);
+		await repos.message.create({
+			...bare[1],
+			messageId: "elsewhere",
+			mailboxId: "other",
+		});
+
+		const rows = await repos.message.listActivePlacements(
+			"crowded",
+			[0, 7],
+			"Settled",
+		);
+
+		assert.deepEqual(
+			new Set(rows.map(({ messageId }) => messageId)),
+			new Set(bare.map(({ messageId }) => messageId)),
+		);
+		assert.equal(rows.length, bare.length);
+	});
 });

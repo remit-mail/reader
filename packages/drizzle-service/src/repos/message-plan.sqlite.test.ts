@@ -133,7 +133,7 @@ describe("message lookups without sqlite_stat1", () => {
 		["listByUids", () => repos.message.listByUids("folder", [1, 2, 3])],
 		[
 			"listActivePlacements",
-			() => repos.message.listActivePlacements("folder", [1, 2, 3], "Settled"),
+			() => repos.message.listActivePlacements("folder", [0, 1, 2], "Settled"),
 		],
 	] as const) {
 		test(`${name} searches the folder by UID`, async () => {

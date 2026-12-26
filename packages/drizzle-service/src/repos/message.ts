@@ -8,7 +8,6 @@ import {
 	type PlacementPredicate,
 	type RemovedMail,
 	type RowPlacement,
-	type RowToRebuild,
 	readClassifierLabelCounts,
 	readSpamDayCounts,
 	readSpamScoreBands,
@@ -414,6 +413,8 @@ const toMailFacts = (
 
 const RENUMBER_BATCH_SIZE = 500;
 const REBUILD_PAGE_SIZE = 1000;
+
+const PLACEMENTS_PER_PAGE = 5000;
 const MAIL_ERASE_BATCH_SIZE = 500;
 
 const unplacedJunkTerms = (junkMailboxId: string): SQL[] => [
@@ -1426,27 +1427,53 @@ export class DrizzleMessageRepository implements IMessageRepository {
 		uids: readonly number[],
 		which: "All" | "Settled",
 	): Promise<RowPlacement[]> {
-		return this.db
-			.select({
-				messageId: messageTable.messageId,
-				mailboxId: messageTable.mailboxId,
-				uid: messageTable.uid,
-				status: messageTable.status,
-				syncStatus: messageTable.syncStatus,
-				abandonedMutation: messageTable.abandonedMutation,
-			})
-			.from(messageTable)
-			.where(
+		const read = (among: SQL | undefined) =>
+			this.db
+				.select({
+					messageId: messageTable.messageId,
+					mailboxId: messageTable.mailboxId,
+					uid: messageTable.uid,
+					status: messageTable.status,
+					syncStatus: messageTable.syncStatus,
+					abandonedMutation: messageTable.abandonedMutation,
+				})
+				.from(messageTable)
+				.where(
+					and(
+						eq(messageTable.mailboxId, mailboxId),
+						among,
+						eq(messageTable.status, "active"),
+						which === "Settled"
+							? ne(messageTable.syncStatus, "abandoned")
+							: undefined,
+						ownsItsUid,
+					),
+				);
+		const numbered = uids.filter((uid) => uid > 0);
+		const rows =
+			numbered.length > 0 ? await read(inList(messageTable.uid, numbered)) : [];
+		if (numbered.length === uids.length) return rows;
+		// Any number of rows can have no UID, so those are read in pages.
+		const row = sql`${messageTable}.rowid`;
+		let page: RowPlacement[] = [];
+		do {
+			const last = page.at(-1)?.messageId;
+			page = await read(
 				and(
-					eq(messageTable.mailboxId, mailboxId),
-					inList(messageTable.uid, uids),
-					eq(messageTable.status, "active"),
-					which === "Settled"
-						? ne(messageTable.syncStatus, "abandoned")
+					eq(messageTable.uid, 0),
+					last
+						? gt(
+								row,
+								sql`(SELECT rowid FROM ${messageTable} WHERE message_id = ${last})`,
+							)
 						: undefined,
-					ownsItsUid,
 				),
-			);
+			)
+				.orderBy(row)
+				.limit(PLACEMENTS_PER_PAGE);
+			for (const placement of page) rows.push(placement);
+		} while (page.length === PLACEMENTS_PER_PAGE);
+		return rows;
 	}
 
 	async listIdentityCandidates(
