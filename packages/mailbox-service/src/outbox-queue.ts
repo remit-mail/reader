@@ -382,9 +382,8 @@ export class OutboxQueueService {
 	 * new one. A link or an app that still holds the old id finds nothing, rather
 	 * than a message that now goes out from somewhere else.
 	 *
-	 * Not for one that may have arrived: under a new id, and from somebody else, the
-	 * person who gets it can't tell that it is the same message. A reason that is
-	 * stored was about the old account, so it goes.
+	 * Not for one that may have arrived: that one stays with the account it went out
+	 * from. A stored reason was about the old account, so it goes.
 	 */
 	private moveDraft = async (
 		draft: OutboxMessageItem,

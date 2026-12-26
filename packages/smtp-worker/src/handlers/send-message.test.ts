@@ -937,6 +937,7 @@ describe("handleSendMessage OAuth reauth/ACK contract", () => {
 			assert.equal(next.mayHaveArrivedAt, first.mayHaveArrivedAt);
 		}
 	});
+
 	it("says what went out only when the server files a copy by itself", async () => {
 		for (const [account, filesCopy] of [
 			[anyProviderAccount, true],
@@ -1106,7 +1107,6 @@ describe("handleSendMessage OAuth reauth/ACK contract", () => {
 		assert.equal((await accountRow(w, a)).connectionState, "reauth_required");
 		await assertBlockedOnReauth(w, a);
 	});
-
 
 	it("rethrows a password account's SMTP auth refusal while resolving, leaving the account alone", async () => {
 		const a = await arrange(w);
