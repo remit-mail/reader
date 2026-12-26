@@ -362,6 +362,7 @@ describe("OutboxQueueService and a forward without its original", () => {
 	});
 
 	it("still refuses it after a change of account", async () => {
+		await seedAccount(store, { accountId: "acc-other" });
 		const { outboxMessageId: id } = await service.updateDraft(
 			account.accountConfigId,
 			await savedForward(),

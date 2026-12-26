@@ -3,8 +3,9 @@ import { after, test } from "node:test";
 import { AddressRole, ReferenceType } from "@remit/domain-enums";
 import { composeSqliteRepositories } from "../sqlite-repositories.js";
 import { openD1TestStore } from "../test-d1.js";
+import { savedAccount } from "../test-sqlite.js";
 import { messageObjectsInMemory } from "./message-objects.js";
-import { folderAt, savedAccount } from "./test-helpers.js";
+import { folderAt } from "./test-helpers.js";
 
 const { store, close } = await openD1TestStore("app", "mail");
 after(close);

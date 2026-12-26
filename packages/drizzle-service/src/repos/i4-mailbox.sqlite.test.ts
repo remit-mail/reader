@@ -13,10 +13,10 @@ import {
 	applyMigrationSet,
 	shippedTableDdl,
 } from "../test-shipped-sqlite-schema.js";
-import { sharedDatabases } from "../test-sqlite.js";
+import { savedAccount, sharedDatabases } from "../test-sqlite.js";
 import type { MailboxRepo } from "./i4-mailbox.js";
 import { messageObjectsInMemory } from "./message-objects.js";
-import { mailboxCreated, savedAccount } from "./test-helpers.js";
+import { mailboxCreated } from "./test-helpers.js";
 
 function makeMailboxInput(accountId: string, fullPath = "INBOX") {
 	return {

@@ -6,9 +6,9 @@ import type { Db } from "../db.js";
 import { ForbiddenError, NotFoundError } from "../error.js";
 import type { SqliteHandle } from "../sqlite.js";
 import { createTestDb, randomId } from "../test-db.js";
+import { savedAccount } from "../test-sqlite.js";
 import { OutboxMessageRepo } from "./i4-outbox-message.js";
 import { OutboxSchedulingPartRepo } from "./outbox-scheduling-part.js";
-import { savedAccount } from "./test-helpers.js";
 
 function makeOutboxInput(accountId: string, accountConfigId: string) {
 	return {

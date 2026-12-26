@@ -21,7 +21,11 @@ import {
 	OUTBOX_ATTACHMENT_MAX_TOTAL_BYTES,
 	OutboxAttachmentService,
 } from "./outbox-attachment.js";
-import { openStore, type Store } from "./test-helpers/test-store.js";
+import {
+	openStore,
+	type Store,
+	seedAccount,
+} from "./test-helpers/test-store.js";
 import { STORAGE_SILENCE_LIMIT_MS } from "./while-bytes-move.js";
 
 const ACCOUNT_CONFIG_ID = "cfg-679";
@@ -37,6 +41,10 @@ const build = async (
 	now?: () => number,
 ) => {
 	store = await openStore();
+	await seedAccount(store, {
+		accountId: ACCOUNT_ID,
+		accountConfigId: ACCOUNT_CONFIG_ID,
+	});
 	const storage = store.storage();
 	const draft = await store.outboxMessage.create({
 		accountId: ACCOUNT_ID,

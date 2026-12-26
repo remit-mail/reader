@@ -8,10 +8,9 @@ import type { SqliteConnection, SqliteHandle } from "../sqlite.js";
 import { createSqliteRepositories } from "../sqlite-repositories.js";
 import { createTestDb, randomId } from "../test-db.js";
 import { queryPlan, selectsIssuedDuring } from "../test-query-plan.js";
-import { sharedDatabases } from "../test-sqlite.js";
+import { savedAccount, sharedDatabases } from "../test-sqlite.js";
 import { AddressRepo } from "./i4-address.js";
 import { messageObjectsInMemory } from "./message-objects.js";
-import { savedAccount } from "./test-helpers.js";
 
 function makeAddressInput(accountConfigId: string, email = "test@example.com") {
 	const [localPart, domain] = email.split("@");

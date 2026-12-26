@@ -3,8 +3,8 @@ import { after, before, describe, test } from "node:test";
 import { OutboxMessageStatus } from "@remit/domain-enums";
 import type { RepositoryDb, SqliteStore } from "../db.js";
 import { randomId } from "../id.js";
+import { savedAccount } from "../test-sqlite.js";
 import { OutboxMessageRepo } from "./i4-outbox-message.js";
-import { savedAccount } from "./test-helpers.js";
 
 const KEY = "key-of-this-draft";
 

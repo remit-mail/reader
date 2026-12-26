@@ -9,9 +9,13 @@ import {
 	messageSearchTextTable,
 } from "../schema/message-data.js";
 import { createSqliteRepositories } from "../sqlite-repositories.js";
-import { createShippedSqliteDb, sharedDatabases } from "../test-sqlite.js";
+import {
+	createShippedSqliteDb,
+	savedAccount,
+	sharedDatabases,
+} from "../test-sqlite.js";
 import { messageObjectsInMemory } from "./message-objects.js";
-import { folderAt, savedAccount } from "./test-helpers.js";
+import { folderAt } from "./test-helpers.js";
 
 const DATE = 1_700_000_000_000;
 

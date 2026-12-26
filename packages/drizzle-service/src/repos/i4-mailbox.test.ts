@@ -18,12 +18,12 @@ import {
 import type { SqliteHandle } from "../sqlite.js";
 import { createSqliteRepositories } from "../sqlite-repositories.js";
 import { createTestDb, randomId } from "../test-db.js";
-import { sharedDatabases } from "../test-sqlite.js";
+import { savedAccount, sharedDatabases } from "../test-sqlite.js";
 import type { MailboxRepo } from "./i4-mailbox.js";
 import { MessageFlagPushRepo } from "./i4-message-flag-push.js";
 import { deleteMessageSubtree } from "./message.js";
 import { messageObjectsInMemory } from "./message-objects.js";
-import { mailboxCreated, savedAccount } from "./test-helpers.js";
+import { mailboxCreated } from "./test-helpers.js";
 
 /** Every state a row can carry, for a transition that decides against none. */
 const EVERY_STATE = [

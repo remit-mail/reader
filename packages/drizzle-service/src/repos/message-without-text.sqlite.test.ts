@@ -8,9 +8,9 @@ import {
 	type SqliteRepositories,
 } from "../sqlite-repositories.js";
 import { createTestDb, randomId } from "../test-db.js";
-import { sharedDatabases } from "../test-sqlite.js";
+import { savedAccount, sharedDatabases } from "../test-sqlite.js";
 import { messageObjectsInMemory } from "./message-objects.js";
-import { mailboxCreated, savedAccount } from "./test-helpers.js";
+import { mailboxCreated } from "./test-helpers.js";
 
 const ACCOUNT = { accountConfigId: "cfg-without-text", accountId: "ours" };
 

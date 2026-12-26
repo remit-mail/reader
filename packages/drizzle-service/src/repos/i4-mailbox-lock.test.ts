@@ -1,32 +1,16 @@
 import assert from "node:assert";
 import { after, before, describe, test } from "node:test";
 import { LostLeaseError } from "@remit/data-ports/errors";
-import { NODE_SQLITE_LIMITS } from "../bound-parameters.js";
 import type { Db } from "../db.js";
 import { mailboxLockTable } from "../schema/i4-mailbox-lock.js";
-import type { SqliteHandle } from "../sqlite.js";
-import { createSqliteRepositories } from "../sqlite-repositories.js";
 import { createTestDb, randomId } from "../test-db.js";
-import { sharedDatabases } from "../test-sqlite.js";
+import { savedFolder } from "../test-sqlite.js";
 import { MailboxLockRepo } from "./i4-mailbox-lock.js";
-import { messageObjectsInMemory } from "./message-objects.js";
-import { folderAt, savedAccount } from "./test-helpers.js";
 
 describe("MailboxLockRepo", () => {
 	let db: Db;
-	let immediate: SqliteHandle["immediate"];
 	let close: () => Promise<void>;
 	let repo: MailboxLockRepo;
-
-	/** A lock is only taken on a folder that is there. */
-	const savedFolder = async (): Promise<string> => {
-		const { mailbox } = createSqliteRepositories(
-			sharedDatabases({ db, immediate }),
-			NODE_SQLITE_LIMITS,
-			messageObjectsInMemory(),
-		);
-		return folderAt(mailbox, "INBOX", await savedAccount(db));
-	};
 
 	async function seedExpiredLock(input: {
 		mailboxId: string;
@@ -43,7 +27,7 @@ describe("MailboxLockRepo", () => {
 	}
 
 	before(async () => {
-		({ db, immediate, close } = await createTestDb());
+		({ db, close } = await createTestDb());
 		repo = new MailboxLockRepo(db as never);
 	});
 
@@ -52,7 +36,7 @@ describe("MailboxLockRepo", () => {
 	});
 
 	test("tryAcquireLock acquires lock when none exists", async () => {
-		const mailboxId = await savedFolder();
+		const mailboxId = await savedFolder(db);
 		const accountId = randomId();
 		const lockId = randomId();
 		const eventName = "SYNC_MESSAGES";
@@ -80,7 +64,7 @@ describe("MailboxLockRepo", () => {
 	});
 
 	test("tryAcquireLock fails (returns false) when lock already held", async () => {
-		const mailboxId = await savedFolder();
+		const mailboxId = await savedFolder(db);
 		const accountId = randomId();
 		const lockId1 = randomId();
 		const lockId2 = randomId();
@@ -108,7 +92,7 @@ describe("MailboxLockRepo", () => {
 	});
 
 	test("tryAcquireLock steals an expired lock", async () => {
-		const mailboxId = await savedFolder();
+		const mailboxId = await savedFolder(db);
 		const accountId = randomId();
 		const staleLockId = randomId();
 		const freshLockId = randomId();
@@ -146,7 +130,7 @@ describe("MailboxLockRepo", () => {
 	});
 
 	test("tryAcquireLock refuses to steal a live lock", async () => {
-		const mailboxId = await savedFolder();
+		const mailboxId = await savedFolder(db);
 		const accountId = randomId();
 		const liveLockId = randomId();
 		const contenderLockId = randomId();
@@ -181,7 +165,7 @@ describe("MailboxLockRepo", () => {
 	});
 
 	test("only one contender wins when stealing the same expired lock", async () => {
-		const mailboxId = await savedFolder();
+		const mailboxId = await savedFolder(db);
 		const accountId = randomId();
 		const staleLockId = randomId();
 		const contenderA = randomId();
@@ -212,7 +196,7 @@ describe("MailboxLockRepo", () => {
 	});
 
 	test("releaseLock removes the lock when lockId matches", async () => {
-		const mailboxId = await savedFolder();
+		const mailboxId = await savedFolder(db);
 		const accountId = randomId();
 		const lockId = randomId();
 		const eventName = "SYNC_MESSAGES";
@@ -225,7 +209,7 @@ describe("MailboxLockRepo", () => {
 	});
 
 	test("releaseLock is a no-op when lockId does not match", async () => {
-		const mailboxId = await savedFolder();
+		const mailboxId = await savedFolder(db);
 		const accountId = randomId();
 		const lockId1 = randomId();
 		const lockId2 = randomId();
@@ -242,7 +226,7 @@ describe("MailboxLockRepo", () => {
 	});
 
 	test("withMailboxLock executes and releases", async () => {
-		const mailboxId = await savedFolder();
+		const mailboxId = await savedFolder(db);
 		const accountId = randomId();
 		const eventName = "SYNC_MESSAGES";
 
@@ -266,7 +250,7 @@ describe("MailboxLockRepo", () => {
 	});
 
 	test("withMailboxLock skips when lock already held", async () => {
-		const mailboxId = await savedFolder();
+		const mailboxId = await savedFolder(db);
 		const accountId = randomId();
 		const lockId = randomId();
 		const eventName = "SYNC_MESSAGES";
@@ -286,7 +270,7 @@ describe("MailboxLockRepo", () => {
 	});
 
 	test("withMailboxLock releases even if operation throws", async () => {
-		const mailboxId = await savedFolder();
+		const mailboxId = await savedFolder(db);
 		const accountId = randomId();
 		const eventName = "SYNC_MESSAGES";
 
@@ -303,7 +287,7 @@ describe("MailboxLockRepo", () => {
 
 	test("renew throws once a lapsed lease is taken by another holder", async () => {
 		const leased = new MailboxLockRepo(db as never, 1);
-		const mailboxId = await savedFolder();
+		const mailboxId = await savedFolder(db);
 		const accountId = randomId();
 		const eventName = "SYNC_MESSAGES";
 		const successor = randomId();
@@ -336,7 +320,7 @@ describe("MailboxLockRepo", () => {
 	});
 
 	test("different eventNames create separate locks", async () => {
-		const mailboxId = await savedFolder();
+		const mailboxId = await savedFolder(db);
 		const accountId = randomId();
 		const lockId1 = randomId();
 		const lockId2 = randomId();
@@ -364,8 +348,8 @@ describe("MailboxLockRepo", () => {
 	});
 
 	test("listByAccount returns locks for that account only", async () => {
-		const mailboxId1 = await savedFolder();
-		const mailboxId2 = await savedFolder();
+		const mailboxId1 = await savedFolder(db);
+		const mailboxId2 = await savedFolder(db);
 		const accountId1 = randomId();
 		const accountId2 = randomId();
 		const lockId1 = randomId();
@@ -402,7 +386,7 @@ describe("MailboxLockRepo", () => {
 	test("get is scoped to accountId (foreign account sees nothing)", async () => {
 		const accountId = randomId();
 		const other = randomId();
-		const mailboxId = await savedFolder();
+		const mailboxId = await savedFolder(db);
 		const lockId = randomId();
 		await repo.tryAcquireLock(
 			mailboxId,
@@ -421,7 +405,7 @@ describe("MailboxLockRepo", () => {
 	test("releaseLock does not release another account's lock", async () => {
 		const accountId = randomId();
 		const other = randomId();
-		const mailboxId = await savedFolder();
+		const mailboxId = await savedFolder(db);
 		const lockId = randomId();
 		await repo.tryAcquireLock(
 			mailboxId,

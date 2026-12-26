@@ -20,8 +20,8 @@ import {
 	type SqliteRepositories,
 } from "../sqlite-repositories.js";
 import { createTestDb, randomId } from "../test-db.js";
-import { sharedDatabases } from "../test-sqlite.js";
-import { mailboxCreated, savedAccount } from "./test-helpers.js";
+import { savedAccount, sharedDatabases } from "../test-sqlite.js";
+import { mailboxCreated } from "./test-helpers.js";
 
 const ACCOUNT_CONFIG_ID = "cfg-objects";
 
