@@ -185,6 +185,8 @@ export interface FlagPushEvent extends BaseEvent {
 	accountConfigId: string;
 	messageId: string;
 	flagName: string;
+	/** Sync has followed all that was on the server before this time. Only a sync round knows it. */
+	followedUntil?: number;
 }
 
 export interface DeleteAccountObjectsEvent {
