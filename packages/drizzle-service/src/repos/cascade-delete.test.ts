@@ -286,10 +286,6 @@ describe("runDrizzleCascadeDelete", () => {
 		},
 		{ entityType: "Mailbox", key: { mailboxId: MAILBOX_ID } },
 		{
-			entityType: "OutboxMessage",
-			key: { outboxMessageId: OUTBOX_MESSAGE_ID },
-		},
-		{
 			entityType: "MailboxLock",
 			key: { mailboxId: MAILBOX_ID, eventName: "SYNC_MESSAGES" },
 		},

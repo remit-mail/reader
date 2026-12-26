@@ -69,12 +69,12 @@ export interface SyncMessageBodyEvent extends BaseEvent {
 	/**
 	 * Set when `bodyStorageKey` is set but the storage object is missing: by the
 	 * read-miss re-arm cue (`BodySyncQueueService.requestBodySync`), and by a copy
-	 * of all mail that finds no text. Tells the consumer to bypass the "already stored" skip
-	 * guard and re-fetch + rewrite the body even though the DB row already
-	 * carries a `bodyStorageKey` — otherwise stale metadata (key set, object
-	 * gone) makes the read-miss retry loop forever, since the bulk skip guard
-	 * would keep treating the message as already synced. Optional so older
-	 * in-flight events (no force) keep the original skip behavior.
+	 * of all mail that finds no text. Tells the consumer to ask the storage, and not
+	 * the row, whether the body is stored, and to re-fetch + rewrite it when it is
+	 * gone — otherwise stale metadata (key set, object gone) makes the read-miss
+	 * retry loop forever, since the bulk skip guard would keep treating the message
+	 * as already synced. Optional so older in-flight events (no force) keep the
+	 * original skip behavior.
 	 */
 	force?: boolean;
 }
@@ -131,9 +131,11 @@ export interface AppendSentMessageEvent extends BaseEvent {
  * IMAP. Deliberately carries no UID and no destination — both are resolved
  * fresh from the Message row and the `MessagePlacementMove` marker at push
  * time (epic invariant 1), so this event stays valid across any amount of
- * queue delay or an unrelated UIDVALIDITY rebuild (#1272). If the marker is
- * gone by the time this is processed (confirmed, superseded, or an external
- * delete already reconciled it), the handler is a no-op.
+ * queue delay or an unrelated UIDVALIDITY rebuild (#1272).
+ *
+ * Without a marker it asks for a search: a row whose move or delete was given
+ * back, because another program took the mail, is looked for in every folder
+ * (#1972). For any other row it does nothing.
  */
 export interface PlacementMovePushEvent extends BaseEvent {
 	type: "PLACEMENT_MOVE_PUSH";

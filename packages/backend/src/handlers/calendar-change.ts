@@ -34,8 +34,8 @@ import {
 	type CalendarOutcome,
 	calendarDepsOf,
 	findWritableCalendarFor,
-	isTurnedOn,
 	refuseCalendar,
+	turnedOnOf,
 } from "./calendar.js";
 import {
 	answerRefusal,
@@ -109,13 +109,14 @@ const listWaiting = async (
 		await deps.calendarStore.repos.calendarChange.list(accountConfigId)
 	).filter(({ state }) => state !== CalendarChangeState.Pending);
 	if (waiting.length === 0) return [];
-	const calendars = new Map<string, CalendarCollectionItem>();
-	for (const calendar of await deps.calendarCollection.listByAccountConfig(
-		accountConfigId,
-	)) {
-		if (!isConnected(calendar) || !(await isTurnedOn(deps, calendar))) continue;
-		calendars.set(calendar.calendarId, calendar);
-	}
+	const calendars = new Map(
+		turnedOnOf(
+			await deps.accounts.listAllByAccountConfig(accountConfigId),
+			await deps.calendarCollection.listByAccountConfig(accountConfigId),
+		)
+			.filter(isConnected)
+			.map((calendar) => [calendar.calendarId, calendar]),
+	);
 	const items: OpenCalendarChange[] = [];
 	for (const change of waiting) {
 		const { calendarId, calendarObjectId } = change;

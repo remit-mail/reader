@@ -4,6 +4,7 @@ import type {
 	CalendarObjectItem,
 	CalendarRepositories,
 	CalendarSuggestionItem,
+	CalendarWrite,
 	ICalendarStore,
 	ICalendarSuggestionRepository,
 } from "@remit/data-ports";
@@ -12,6 +13,7 @@ import {
 	CalendarInviteMethod,
 	CalendarSuggestionState,
 } from "@remit/domain-enums";
+import { isConnected } from "./connected.js";
 import { type CalendarResult, calendarFailure } from "./errors.js";
 import { deleteCalendarObjectWrite } from "./put.js";
 import { followingUidPrefix } from "./scope.js";
@@ -122,13 +124,17 @@ const partsOf = async (
 	)),
 ];
 
-export const reopenCalendarSuggestion = async (
-	store: ICalendarStore,
-	input: ReopenCalendarSuggestionInput,
-): Promise<CalendarResult<CalendarSuggestionItem>> => {
-	const { accountConfigId, suggestion } = input;
+/**
+ * The writes that take an answer back. They remove the event from remit's own
+ * calendars only: in a connected one the event stays, and the answer on it is
+ * taken back as a change of its own. Nothing to write for a card that asks.
+ */
+export const planReopen = async (
+	{ repos }: Pick<ICalendarStore, "repos">,
+	{ accountConfigId, suggestion }: ReopenCalendarSuggestionInput,
+): Promise<CalendarResult<CalendarWrite[]>> => {
 	if (suggestion.state === CalendarSuggestionState.Pending) {
-		return { ok: true, value: suggestion };
+		return { ok: true, value: [] };
 	}
 	if (suggestion.state === CalendarSuggestionState.Superseded) {
 		return calendarFailure(
@@ -143,7 +149,6 @@ export const reopenCalendarSuggestion = async (
 		);
 	}
 
-	const { repos } = store;
 	const holders = othersIn(
 		await holdersByObject(repos.calendarSuggestion, accountConfigId, [
 			suggestion,
@@ -151,7 +156,7 @@ export const reopenCalendarSuggestion = async (
 		suggestion,
 	);
 	if (overtakenOf(holders) === CalendarAnswerOvertaken.Cancellation) {
-		return calendarFailure<CalendarSuggestionItem>(
+		return calendarFailure(
 			"AnswerOvertaken",
 			"The cancellation of this event was answered into the same event, so this answer can no longer be taken back.",
 		);
@@ -162,7 +167,9 @@ export const reopenCalendarSuggestion = async (
 			? undefined
 			: await locateAnswered(
 					repos,
-					await repos.calendarCollection.listByAccountConfig(accountConfigId),
+					(
+						await repos.calendarCollection.listByAccountConfig(accountConfigId)
+					).filter((collection) => !isConnected(collection)),
 					suggestion.acceptedCalendarObjectId,
 				);
 	const removals = located
@@ -177,23 +184,19 @@ export const reopenCalendarSuggestion = async (
 			)
 		: [];
 
-	await store.commit([
-		...removals,
-		{
-			kind: "SettleSuggestion",
-			accountConfigId,
-			suggestionId: suggestion.suggestionId,
-			settle: {
-				state: CalendarSuggestionState.Pending,
-				acceptedCalendarObjectId: "",
-			},
-		},
-	]);
 	return {
 		ok: true,
-		value: await repos.calendarSuggestion.get(
-			accountConfigId,
-			suggestion.suggestionId,
-		),
+		value: [
+			...removals,
+			{
+				kind: "SettleSuggestion",
+				accountConfigId,
+				suggestionId: suggestion.suggestionId,
+				settle: {
+					state: CalendarSuggestionState.Pending,
+					acceptedCalendarObjectId: "",
+				},
+			},
+		],
 	};
 };

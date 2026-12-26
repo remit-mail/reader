@@ -3,6 +3,7 @@
  * mail that is here stays, and what they send then is in Sent once. The sign-in
  * and the sending run against the stand-in for Google.
  */
+
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { after, before, describe, it } from "node:test";
@@ -17,6 +18,7 @@ import {
 	OutboxMessageStatus,
 } from "@remit/domain-enums";
 import { type RunningFakeGoogle, startFakeGoogle } from "@remit/fake-google";
+import { noopLogger } from "@remit/logger";
 import {
 	createAccessTokenService,
 	type ListedProvider,
@@ -103,7 +105,7 @@ const signIn = async ({ client, account }: World) => {
 	);
 };
 
-const oauth = createAccessTokenService(providers);
+const oauth = createAccessTokenService(providers, noopLogger);
 
 describe("a Gmail account that goes over to the sign-in", () => {
 	it("has the same mails after the next sync, and Google keeps all of them", async () => {

@@ -3,6 +3,7 @@ import { after, before, describe, it, type TestContext } from "node:test";
 import { handlers } from "@remit/backend/handlers";
 import { type ApiConfig, serveApi } from "@remit/backend/serve";
 import type { MailboxItem } from "@remit/data-ports";
+import { MessagePlacementUnsettledError } from "@remit/data-ports/errors";
 import { isAcceptedSchemaVersion } from "@remit/data-ports/mutation-events";
 import {
 	MailboxCursorState,
@@ -14,6 +15,7 @@ import {
 import { ExpungeRefusedError } from "@remit/mailbox-service";
 import type {
 	EmptyTrashEvent,
+	MessageCopyEvent,
 	MessageDeleteEvent,
 	MessageMoveEvent,
 } from "../events.js";
@@ -24,6 +26,7 @@ import {
 	type World,
 } from "../test-helpers/test-world.js";
 import { handleEmptyTrash } from "./empty-trash.js";
+import { handleMessageCopy } from "./message-copy.js";
 import { handleMessageDelete } from "./message-delete.js";
 import { handleMessageMove } from "./message-move.js";
 
@@ -227,14 +230,132 @@ describe("Empty Trash", () => {
 		assert.equal(a.w.imap.uids("Trash").length, 2);
 	});
 
-	it("hands the rows back when the server refuses to erase", async () => {
+	it("hands the rows back as not deleted when a server without UIDPLUS would erase other mail too", async () => {
 		const a = await arrange();
 		const event = await emptyTrash(a);
-		a.w.imap.failNext.EXPUNGE = new ExpungeRefusedError("Trash");
+		a.w.imap.uidplus = false;
+		a.w.imap.deliver("Trash", mail("<marked@example.com>"), {
+			flags: ["\\Deleted"],
+		});
 
 		await run(a, event);
 
+		assert.equal(a.w.imap.uids("Trash").length, 3);
 		assert.deepEqual(await visible(a), [true, true]);
+		for (const { messageId } of a.trashed) {
+			const row = await a.w.row(messageId);
+			assert.equal(row?.syncStatus, MessageSyncStatus.abandoned);
+			assert.equal(row?.abandonedMutation, MessageMutation.delete);
+		}
+		assert.ok(await a.w.undoneAt());
+	});
+
+	describe("beside a copy out of Trash", () => {
+		const copyOut = async (
+			a: Arranged,
+			message: SeededMessage,
+		): Promise<MessageCopyEvent> => {
+			await a.w.client.messageMove.copyMessage(
+				a.w.account.accountConfigId,
+				message.messageId,
+				a.inbox.mailboxId,
+				a.w.account.accountId,
+			);
+			return a.w.queued().at(-1) as unknown as MessageCopyEvent;
+		};
+
+		it("keeps the mail until its copy has arrived, and erases the others", async () => {
+			const a = await arrange();
+			const [copied, other] = a.trashed as [SeededMessage, SeededMessage];
+			const copy = await copyOut(a, copied);
+			const event = await emptyTrash(a);
+
+			await run(a, event);
+
+			assert.deepEqual(a.w.imap.uids("Trash"), [copied.uid]);
+			assert.equal(await a.w.row(other.messageId), undefined);
+			assert.deepEqual(await visible(a), [true, false]);
+
+			await handleMessageCopy(copy, a.w.ctx(), 1);
+			assert.equal(a.w.imap.uids("INBOX", copied.messageIdHeader).length, 1);
+
+			await run(a, await emptyTrash(a));
+			assert.deepEqual(a.w.imap.uids("Trash"), []);
+			assert.equal(await a.w.row(copied.messageId), undefined);
+		});
+
+		it("keeps a mail that is copied after the sweep read which mail waits for one", async (t) => {
+			const a = await arrange(0);
+			const event = await emptyTrash(a);
+			const late = await a.w.message(a.trash);
+			const { message } = a.w.client;
+			const read = message.listWaitingCopies.bind(message);
+			let copy: MessageCopyEvent | undefined;
+			t.mock.method(
+				message,
+				"listWaitingCopies",
+				async (accountId: string) => {
+					const copies = await read(accountId);
+					copy = await copyOut(a, late);
+					return copies;
+				},
+				{ times: 1 },
+			);
+
+			await run(a, event);
+
+			assert.deepEqual(a.w.imap.uids("Trash"), [late.uid]);
+			assert.ok(copy);
+			await handleMessageCopy(copy, a.w.ctx(), 1);
+			assert.equal(a.w.imap.uids("INBOX", late.messageIdHeader).length, 1);
+		});
+
+		it("keeps the copy of a request that came before the mark, when the same copy asked again is refused", async (t) => {
+			const a = await arrange(0);
+			const event = await emptyTrash(a);
+			const late = await a.w.message(a.trash);
+			const { message } = a.w.client;
+			const store = message.copyMessage.bind(message);
+			let copy: MessageCopyEvent | undefined;
+			t.mock.method(
+				message,
+				"copyMessage",
+				async (...args: Parameters<typeof store>) => {
+					const stored = await store(...args);
+					copy = await copyOut(a, late);
+					await message.transitionPlacement(
+						late.messageId,
+						{ status: MessageStatus.active },
+						{ status: MessageStatus.deleting },
+					);
+					return stored;
+				},
+				{ times: 1 },
+			);
+
+			await assert.rejects(copyOut(a, late), MessagePlacementUnsettledError);
+			await run(a, event);
+
+			assert.deepEqual(a.w.imap.uids("Trash"), [late.uid]);
+			assert.ok(copy);
+			await handleMessageCopy(copy, a.w.ctx(), 1);
+			assert.equal(a.w.imap.uids("INBOX", late.messageIdHeader).length, 1);
+		});
+
+		it("takes no copy of a mail that is being erased", async () => {
+			const a = await arrange(1);
+			const [first] = a.trashed as [SeededMessage];
+			const event = await emptyTrash(a);
+
+			await assert.rejects(copyOut(a, first), MessagePlacementUnsettledError);
+
+			assert.deepEqual(
+				await a.w.client.message.listAllByMailbox(a.inbox.mailboxId),
+				[],
+			);
+			await run(a, event);
+			assert.deepEqual(a.w.imap.uids("Trash"), []);
+		});
 	});
 
 	describe("beside a move out of Trash", () => {

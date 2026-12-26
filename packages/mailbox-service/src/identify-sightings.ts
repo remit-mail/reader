@@ -144,6 +144,12 @@ export const matchContent = async <T extends StoredMail>(
 	return { kind: "Different" };
 };
 
+/** The row of a mail that moved, and where it stood when that was found out. */
+export type MovedRow = Pick<
+	IdentityCandidate,
+	"messageId" | "status" | "mailboxId" | "uid"
+>;
+
 /**
  * What each sighted UID of a batch is.
  *
@@ -158,7 +164,7 @@ export const matchContent = async <T extends StoredMail>(
 export type SightingIdentity =
 	| { kind: "Known"; rows: MessageItem[] }
 	| { kind: "ListedElsewhere"; messageId: string }
-	| { kind: "Moved"; row: IdentityCandidate }
+	| { kind: "Moved"; row: MovedRow }
 	| { kind: "NewMail"; messageId: string }
 	| { kind: "Left" }
 	| { kind: "NotYet" };

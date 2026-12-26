@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { after, before, beforeEach, describe, it, mock } from "node:test";
 import type {
+	AccountOpenChangesResponse,
 	AccountResponse,
 	ConfigDescriptionResponse,
 	OAuthStartRequest,
@@ -325,12 +326,21 @@ describe("a person who signs in with Google", () => {
 			[undefined, team.calendarId],
 		);
 
+		await client.calendarCollection.update(accountConfigId, team.calendarId, {
+			watchedUntil: Date.now(),
+		});
 		calendarJobs.answer(async () => {
 			throw new Error("the queue is down");
 		});
 		const again = await signIn({ accountId });
 		calendarJobs.answer(async () => ({}));
 		assert.equal(again.connected, accountId);
+		// So the next look asks for reports of changes with the new sign-in.
+		const { watchedUntil } = await client.calendarCollection.get(
+			accountConfigId,
+			team.calendarId,
+		);
+		assert.equal(watchedUntil, 0);
 	});
 
 	it("has one account after two callbacks at once", async () => {
@@ -890,11 +900,18 @@ describe("disconnecting", () => {
 		]);
 		assert.equal((await config()).accounts[0].signIn?.openChanges, 1);
 
-		const wrong = await disconnect(accountId, "0");
-		assert.equal(wrong.statusCode, 400);
-		assert.equal((await config()).accounts[0].signIn?.openChanges, 1);
+		for (const other of [undefined, "1"]) {
+			const refused = await disconnect(accountId, other);
+			assert.equal(refused.statusCode, 409);
+			assert.equal(JSON.parse(refused.body).code, "open_changes");
+		}
+		const { confirmation } = await answered<AccountOpenChangesResponse>(
+			request("GET", `/accounts/${accountId}/open-changes`),
+		);
 
-		const account = await answered<AccountResponse>(disconnect(accountId, "1"));
+		const account = await answered<AccountResponse>(
+			disconnect(accountId, confirmation),
+		);
 
 		assert.equal(account.signIn, undefined);
 		const { updatedAt, ...left } = await onlyAccount();

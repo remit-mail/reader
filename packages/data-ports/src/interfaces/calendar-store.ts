@@ -142,6 +142,11 @@ export interface RequireConnectedCalendarWrite {
 	fetchedAt?: number;
 	/** Whether the calendar may have no open change, as for taking it away. */
 	withoutChanges?: boolean;
+	/**
+	 * Given when what is written holds for one sign-in only. The account must then
+	 * still have this `oauthRefreshTokenHash`.
+	 */
+	refreshTokenHash?: string;
 }
 
 /**

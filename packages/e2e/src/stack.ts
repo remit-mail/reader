@@ -9,7 +9,7 @@
  *            request and APISIX gates every business route on the JWT. It runs
  *            the whole suite.
  *   "dev"    the source-built stack (`npm run e2e:dev`). The browser talks to
- *            the vite dev server, whose proxy table mirrors the Caddy routing
+ *            vite's preview server, whose proxy table mirrors the Caddy routing
  *            1:1, and which forwards to the backend directly. There is no edge
  *            in the path, so assertions ABOUT the edge have nothing to assert
  *            against and are skipped by name.
@@ -18,7 +18,7 @@
  * does not.
  */
 import { test } from "@playwright/test";
-import { peopleApiUrl } from "./env.js";
+import { databaseDir, peopleApiUrl } from "./env.js";
 
 export const stack: "image" | "dev" =
 	process.env.E2E_STACK === "dev" ? "dev" : "image";
@@ -49,5 +49,16 @@ export const peopleApiOnly = (reason: string): void => {
 	test.skip(
 		peopleApiUrl === undefined,
 		`needs the closed sign-up backend: ${reason}`,
+	);
+};
+
+/**
+ * Declare a group as needing the files of the database, which only the
+ * source-built lane has on this host. Like `imageStackOnly`, the skip is named.
+ */
+export const databaseOnly = (reason: string): void => {
+	test.skip(
+		databaseDir === undefined,
+		`needs the files of the database: ${reason}`,
 	);
 };

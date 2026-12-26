@@ -1,8 +1,9 @@
 # Black-box end-to-end suite
 
 This directory imports nothing from `packages/`. It talks to the deployment over
-its public surface only — the HTTP API, the browser, and IMAP — so it cannot pass
-because of a shape the tests and the app happen to share. It does not need the
+its public surface — the HTTP API, the browser, and IMAP — so it cannot pass
+because of a shape the tests and the app happen to share. The two exceptions,
+the queue and a read-only look at the database, are below. It does not need the
 monorepo installed: its own `npm ci` pulls Playwright, an IMAP client and the
 generated API client from `build/remit-client`, so `make` has to have run. The
 generated client only writes the calendar seed; the specs assert the contract
@@ -21,8 +22,9 @@ port (`deploy/vps/docker-compose.e2e.yml`). It runs every spec, the packaged
 edge included.
 
 **The source stack** (`npm run e2e:dev`) is the same deployment shape assembled
-from the worktree — the queue sidecar, the migrator, the backend, the imap and
-smtp workers, and the vite dev server, all from source, with the same mail
+from the worktree — the queue sidecar, the migrator, the backend, the imap, smtp
+and account workers, the assistant connector, and a production build of the web
+client behind vite's preview server, all from source, with the same mail
 containers (`deploy/vps/docker-compose.dovecot.yml`). It is cheap enough to run
 on a pull request, which makes it the regression guard.
 
@@ -51,16 +53,30 @@ Both also publish the queue sidecar on loopback (`E2E_QUEUE_PORT`), which is the
 one internal listener either lane puts on the host. At-least-once delivery is
 the queue's property and not the app's, so a redelivered event cannot be asked
 for over any public surface; a spec that wants one speaks the same SQS protocol
-the workers do and puts the event back itself (`src/queue.ts`). Nothing else in
-the suite reaches past the public surface, and a real deployment keeps this port
-on the compose network.
+the workers do and puts the event back itself (`src/queue.ts`). A real
+deployment keeps this port on the compose network.
+
+The source stack also tells the suite where its SQLite files are
+(`E2E_DATABASE_DIR`). What is still stored after its owner is gone is on no
+public surface, so `src/database.ts` opens the files read-only. The last test of
+`account-lifecycle.spec.ts` looks for an ID in every column of every table, and
+`config-transfer.spec.ts` reads the copy that an import keeps of its file. On the
+image stack the files are inside a volume, and a test that needs them is skipped
+by name.
+
+No surface can lose a file either, so `src/storage.ts` removes the stored text of a
+mail itself, for `sync-warnings.spec.ts`. It works on both stacks: the source stack
+says where its files are (`E2E_STORAGE_PATH`), and on the image stack it goes through
+the backend container. Nothing else in the suite reaches past the public surface.
 
 What the source stack does not have is the packaged edge: no Caddy, no APISIX.
 The browser talks to vite, whose proxy table mirrors the Caddy routing 1:1.
 Specs that assert something ABOUT the edge therefore have nothing to assert
 against there, and are skipped by name — see `src/stack.ts`, and the annotation
-each skipped test carries in the report. Today that is `gateway.spec.ts` and
-nothing else.
+each skipped test carries in the report. Today that is `gateway.spec.ts`,
+`metrics-not-public.spec.ts`, and the four tests of `mcp-connector.spec.ts` that
+switch the packaged connector on or off or look for it at the app's own address.
+On this stack the connector always runs, on a port of its own.
 
 Both also get a stand-in for Microsoft's token endpoint
 (`docker/test/fake-microsoft/token-server.mjs`), which the backend reaches through
@@ -92,12 +108,12 @@ npm run e2e:test         # run the suite against whichever stack is up
 between runs, and it reads its configuration from the generated env whichever
 lane wrote it, so it needs no argument to know which one it is talking to.
 
-The source stack needs the monorepo installed and generated (`npm ci && make`). Ten ports move it if something else is in the
+The source stack needs the monorepo installed and generated (`npm ci && make`). Twelve ports move it if something else is in the
 way: `E2E_HTTP_PORT`, `E2E_IMAP_PORT`, `E2E_IMAP_NAMED_TRASH_PORT`,
 `E2E_SMTP_PORT`, `E2E_SMTP_HTTP_PORT`, `E2E_SMTP_REJECT_PORT`,
 `E2E_SMTP_REJECT_HTTP_PORT`, `SERVER_PORT`, `QUEUE_SIDECAR_PORT`,
-`E2E_MSOAUTH_TOKEN_PORT`. Setting `E2E_DEV_SLOT` instead derives all ten from
-the slot name, which is how several
+`E2E_MSOAUTH_TOKEN_PORT`, `E2E_PEOPLE_SERVER_PORT`, `E2E_MCP_PORT`. Setting
+`E2E_DEV_SLOT` instead derives all twelve from the slot name, which is how several
 lanes share one host.
 
 ## Isolation
