@@ -6,12 +6,26 @@ import type {
 } from "@remit/data-ports";
 import { deriveSyncWarningId } from "@remit/data-ports/id";
 import { SYNC_WARNING_SURFACE_ATTEMPTS } from "@remit/data-ports/sync-warning-state";
-import { and, count, desc, eq, gte, lt, notExists, or, sql } from "drizzle-orm";
+import { SyncWarningStage } from "@remit/domain-enums";
+import {
+	and,
+	count,
+	desc,
+	eq,
+	exists,
+	gte,
+	lt,
+	ne,
+	notExists,
+	or,
+	sql,
+} from "drizzle-orm";
 import type { WriteBatch } from "../batch.js";
 import { chunkRows } from "../bound-parameters.js";
 import type { RepositoryDb, SqliteStore } from "../db.js";
 import { mailboxTable } from "../schema/i4-mailbox.js";
 import { syncWarningTable } from "../schema/sync-warning.js";
+import { messageTable } from "../schema.js";
 import { inList } from "./in-list.js";
 
 type DB = RepositoryDb;
@@ -38,9 +52,19 @@ export class SyncWarningRepo implements ISyncWarningRepository {
 		minAttempts: number,
 		limit: number,
 	): Promise<SurfacedSyncWarnings> => {
+		const rowAtUid = this.db
+			.select({ messageId: messageTable.messageId })
+			.from(messageTable)
+			.where(
+				and(
+					eq(messageTable.mailboxId, syncWarningTable.mailboxId),
+					eq(messageTable.uid, syncWarningTable.uid),
+				),
+			);
 		const surfaced = and(
 			eq(syncWarningTable.accountConfigId, accountConfigId),
 			gte(syncWarningTable.attempts, minAttempts),
+			or(ne(syncWarningTable.stage, SyncWarningStage.Body), exists(rowAtUid)),
 		);
 		const items = await this.db
 			.select()

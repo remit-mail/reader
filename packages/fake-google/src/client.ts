@@ -19,6 +19,7 @@ const NAMES = Object.keys({
 	refuseNextLogin: true,
 	sentMails: true,
 	failNext: true,
+	slowDown: true,
 	passTime: true,
 	routeReports: true,
 	loseNextReport: true,
