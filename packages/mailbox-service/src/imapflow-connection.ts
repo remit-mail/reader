@@ -30,7 +30,6 @@ import {
 	ExpungeRefusedError,
 	FETCHED_PIECE_BYTES,
 	FlagRefusedError,
-	LoginUnavailableError,
 	MailConnectionError,
 	MailCutOffError,
 } from "./types.js";
@@ -1560,6 +1559,13 @@ const serverResponseText = (error: Error): string => {
 	const text = (error as { responseText?: unknown }).responseText;
 	return typeof text === "string" ? text.trim() : "";
 };
+
+/** The server takes no login right now, which says nothing about the credentials. */
+class LoginUnavailableError extends MailConnectionError {
+	constructor(message: string) {
+		super("network", message);
+	}
+}
 
 /** The codes of RFC 5530 for a no that is about the server, not the credentials. */
 const LOGIN_UNAVAILABLE_CODES = new Set([

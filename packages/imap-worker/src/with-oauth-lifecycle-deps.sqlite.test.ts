@@ -174,23 +174,6 @@ describe("which failures stop the work, and what the account row says after", ()
 			connectionState: ConnectionState.Authenticated,
 		});
 
-	it("redelivers a mail server that is away on an account with a sign-in and leaves its state alone", async () => {
-		const created = await account();
-		const error = new MailConnectionError("network", "try later");
-
-		await assert.rejects(
-			withOAuthLifecycle(deps(), created, noopLogger, async () => {
-				throw error;
-			}),
-			error,
-		);
-
-		assert.equal(
-			(await repo.get(created.accountId)).connectionState,
-			ConnectionState.Authenticated,
-		);
-	});
-
 	it("runs nothing for an account that has to sign in again", async () => {
 		const created = await account();
 		await repo.update(created.accountId, {

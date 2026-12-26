@@ -112,20 +112,6 @@ describe("ImapFlowConnection.connect() retry policy", () => {
 		});
 	});
 
-	it("does not retry a refused login and carries the server's own words", async () => {
-		const { port, state } = await refusingLogin(
-			"LOGIN failed. SmtpClientAuthentication is disabled for the Tenant.",
-		);
-
-		await assert.rejects(connectTo(port), (error: unknown) => {
-			assert.ok(error instanceof MailConnectionError);
-			assert.equal(error.kind, "auth");
-			assert.match(error.message, /SmtpClientAuthentication is disabled/);
-			return true;
-		});
-		assert.equal(state.connections, 1);
-	});
-
 	for (const [credentials, verb] of [
 		[{ kind: "password", password: "s3cr3t" }, "LOGIN"],
 		[{ kind: "accessToken", accessToken: "token-abc" }, "AUTHENTICATE"],

@@ -41,13 +41,6 @@ export class MailConnectionError extends Error {
 	}
 }
 
-/** The server takes no login right now, which says nothing about the credentials. */
-export class LoginUnavailableError extends MailConnectionError {
-	constructor(message: string) {
-		super("network", message);
-	}
-}
-
 /** How much of a mail is fetched at once. A larger mail is stored as its pieces come. */
 export const FETCHED_PIECE_BYTES = 2 * 1024 * 1024;
 
