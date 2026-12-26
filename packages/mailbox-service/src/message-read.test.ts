@@ -85,7 +85,12 @@ const deferredBody = async (
 			createdAt: inbox.createdAt,
 		},
 		async () => imap.connection(),
-		{ force: false, concurrency: 1, bytesInFlight: 1024 * 1024 },
+		{
+			force: false,
+			concurrency: 1,
+			bytesInFlight: 1024 * 1024,
+			isLastAttempt: true,
+		},
 	);
 	return messageId;
 };

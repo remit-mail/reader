@@ -142,6 +142,21 @@ const classifySmtpError = (
 ): SmtpConnectionError | null => {
 	const smtpCode = error.responseCode;
 
+	// 4xx is "try again later" (RFC 4954), whatever the credentials are.
+	if (
+		error.code === "EAUTH" &&
+		smtpCode !== undefined &&
+		smtpCode >= 400 &&
+		smtpCode < 500
+	) {
+		return new SmtpConnectionError(
+			"network",
+			`The outgoing server takes no login right now: ${error.response?.trim()}`,
+			error,
+			afterData,
+		);
+	}
+
 	if (
 		error.code === "EAUTH" ||
 		(smtpCode !== undefined && smtpCode >= 500 && error.command === "AUTH")

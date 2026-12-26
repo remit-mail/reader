@@ -28,7 +28,8 @@
 		"@remit/config-format": "*",
 		"@remit/data-ports": "*",
 		"@remit/domain-enums": "*",
-		"@remit/mail-oauth-service": "*"
+		"@remit/mail-oauth-service": "*",
+		"@remit/mailbox-service": "*"
 	},
 	"devDependencies": {
 		"@remit/drizzle-service": "*"

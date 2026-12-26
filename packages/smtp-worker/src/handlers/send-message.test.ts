@@ -1047,6 +1047,127 @@ describe("handleSendMessage OAuth reauth/ACK contract", () => {
 		await assertBlockedOnReauth(w, a);
 	});
 
+	it("blocks the message until the person signs in, when the account has no sign-in any more", async () => {
+		const a = await arrange(w, {
+			account: { ...oauthAccount, oauthRefreshTokenHash: undefined },
+		});
+
+		await handleSendMessage(a.event, w.ctx, 1);
+
+		assert.deepEqual(w.requests, []);
+		assert.equal((await accountRow(w, a)).connectionState, "reauth_required");
+		await assertBlockedOnReauth(w, a);
+	});
+
+	it("sends with the app password of an account whose calendar sign-in ended", async () => {
+		const a = await arrange(w, { account: { provider: "google" } });
+
+		await handleSendMessage(a.event, w.ctx, 1);
+
+		assert.deepEqual(w.tokenRequests, []);
+		assert.equal((await outboxRow(w, a)).status, OutboxMessageStatus.sent);
+	});
+
+	for (const [what, refusesLogin] of [
+		["the old sign-in had ended", false],
+		["the server refused the old sign-in", true],
+	] as const) {
+		it(`sends once with the new sign-in when ${what}`, async (t) => {
+			const a = await arrange(w, { account: oauthAccount });
+			const tokensOf: string[] = [];
+			const signInAgain = () =>
+				w.repos.account.update(a.accountId, {
+					oauthRefreshTokenHash: storedSecret("newer"),
+					connectionState: ConnectionState.NotAuthenticated,
+				});
+			const { getSocket } = w.ctx;
+			const refusing = await startFakeSmtp({
+				authResponse: "535 5.7.8 Token rejected\r\n",
+			});
+			t.after(() => refusing.close());
+
+			await handleSendMessage(
+				a.event,
+				{
+					...w.ctx,
+					tokenService: {
+						getAccessToken: async ({ refreshToken }) => {
+							tokensOf.push(refreshToken);
+							if (refreshToken !== "newer" && !refusesLogin) {
+								await signInAgain();
+								throw new RefreshTokenError({
+									kind: "reauth-required",
+									code: "invalid_grant",
+								});
+							}
+							return { accessToken: "a", expiresAt: 0, grantedScopes: [] };
+						},
+					},
+					getSocket: (request, callback) => {
+						if (tokensOf.includes("newer")) return getSocket(request, callback);
+						signInAgain().then(() => {
+							const connection = net.connect(refusing.port, "127.0.0.1", () =>
+								callback(null, { connection }),
+							);
+						});
+					},
+				},
+				MAX_ATTEMPTS,
+			);
+
+			assert.deepEqual(tokensOf, ["refresh-token", "newer"]);
+			assert.equal(mailsTaken(w), 1);
+			assert.equal((await outboxRow(w, a)).status, OutboxMessageStatus.sent);
+			const account = await accountRow(w, a);
+			assert.equal(account.connectionState, ConnectionState.NotAuthenticated);
+			assert.equal(account.oauthRefreshTokenHash, storedSecret("newer"));
+		});
+	}
+
+	for (const [what, sendsAgain, status] of [
+		["another process ended the job", false, OutboxMessageStatus.failed],
+		["the person sent it again", true, OutboxMessageStatus.sent],
+	] as const) {
+		it(`leaves the row at \`${status}\` when the old sign-in is refused after ${what}`, async (t) => {
+			const a = await arrange(w, { account: oauthAccount });
+			const refusing = await startFakeSmtp({
+				authResponse: "535 5.7.8 Token rejected\r\n",
+			});
+			t.after(() => refusing.close());
+			const deliverElsewhere = () =>
+				handleSendMessage(a.event, { ...w.ctx, turns: new Map() }, 2);
+
+			await handleSendMessage(
+				a.event,
+				{
+					...w.ctx,
+					getSocket: async (request, callback) => {
+						await deliverElsewhere();
+						await w.repos.account.update(a.accountId, {
+							oauthRefreshTokenHash: storedSecret("newer"),
+						});
+						if (sendsAgain) {
+							await w.repos.outboxMessage.update(
+								a.accountConfigId,
+								a.outboxMessageId,
+								{ status: OutboxMessageStatus.queued },
+							);
+							await deliverElsewhere();
+						}
+						socketTo(refusing.port)(request, callback);
+					},
+				},
+				1,
+			);
+
+			assert.equal(refusing.authCommands.length, 1);
+			assert.equal(mailsTaken(w), sendsAgain ? 1 : 0);
+			const row = await outboxRow(w, a);
+			assert.equal(row.status, status);
+			if (!sendsAgain) assert.match(String(row.lastError), /was not sent/);
+		});
+	}
+
 	it("settles `blocked` and never retries for an account storing no credential (issue #1120)", async () => {
 		const a = await arrange(w, { account: { passwordHash: undefined } });
 
@@ -1138,6 +1259,37 @@ describe("handleSendMessage OAuth reauth/ACK contract", () => {
 		await assertBlockedOnReauth(w, a);
 	});
 
+	it("sends on a later delivery when the server takes no login right now, and leaves the account signed in", async (t) => {
+		const busy = await startFakeSmtp({
+			authResponse: "454 4.7.0 Temporary authentication failure\r\n",
+		});
+		t.after(busy.close);
+		const a = await arrange(w, { account: anyProviderAccount });
+
+		await assert.rejects(
+			() =>
+				handleSendMessage(
+					a.event,
+					{ ...w.ctx, getSocket: socketTo(busy.port) },
+					1,
+				),
+			SmtpConnectionError,
+		);
+
+		assert.deepEqual(busy.received, []);
+		assert.equal(
+			(await accountRow(w, a)).connectionState,
+			ConnectionState.Authenticated,
+		);
+		assert.equal((await outboxRow(w, a)).status, OutboxMessageStatus.queued);
+
+		await handleSendMessage(a.event, w.ctx, 2);
+		await handleSendMessage(a.event, w.ctx, 3);
+
+		assert.equal(mailsTaken(w), 1);
+		assert.equal((await outboxRow(w, a)).status, OutboxMessageStatus.sent);
+	});
+
 	it("rethrows a password account's SMTP auth refusal while resolving, leaving the account alone", async () => {
 		const a = await arrange(w);
 
@@ -1180,13 +1332,43 @@ describe("handleSendMessage OAuth reauth/ACK contract", () => {
 		await assertBlockedOnReauth(w, a);
 	});
 
+	it("blocks the message when the server refuses a sign-in that this job renewed", async () => {
+		w.close();
+		w = await openWorld({ authResponse: "535 5.7.8 Token rejected\r\n" });
+		const a = await arrange(w, { account: oauthAccount });
+
+		await handleSendMessage(
+			a.event,
+			{
+				...w.ctx,
+				tokenService: {
+					getAccessToken: async () => ({
+						accessToken: "access-token",
+						expiresAt: 0,
+						grantedScopes: [],
+						refreshToken: "renewed",
+					}),
+				},
+			},
+			1,
+		);
+
+		assert.equal(w.requests.length, 1);
+		const account = await accountRow(w, a);
+		assert.equal(account.connectionState, "reauth_required");
+		assert.equal(account.oauthRefreshTokenHash, storedSecret("renewed"));
+		await assertBlockedOnReauth(w, a);
+	});
+
 	it("flips the connection state before it settles the row", async () => {
 		const a = await arrange(w, { account: oauthAccount });
 		const writes: string[] = [];
 		const account = Object.create(w.repos.account);
-		account.update = (...args: Parameters<typeof w.repos.account.update>) => {
-			writes.push("connectionState");
-			return w.repos.account.update(...args);
+		account.updateSignIn = (
+			...args: Parameters<typeof w.repos.account.updateSignIn>
+		) => {
+			if (args[2].connectionState) writes.push("connectionState");
+			return w.repos.account.updateSignIn(...args);
 		};
 		const outboxMessage = Object.create(w.repos.outboxMessage);
 		outboxMessage.updateIfUnchanged = (

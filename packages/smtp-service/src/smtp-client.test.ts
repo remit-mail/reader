@@ -166,6 +166,33 @@ describe("sendMail", () => {
 		);
 	});
 
+	for (const answer of [
+		"454 4.7.0 Temporary authentication failure",
+		"421 4.7.0 Too many connections, closing",
+	]) {
+		for (const credentials of [
+			{ kind: "password", password: "secret" },
+			{ kind: "accessToken", accessToken: "token-abc" },
+		] as const) {
+			it(`reads \`${answer}\` at a login with a ${credentials.kind} as a server that is away, before any of the message left`, async () => {
+				const server = await spawn({ authResponse: `${answer}\r\n` });
+
+				await assert.rejects(
+					sendMail(configFor(server.port, credentials), testMessage),
+					(error: unknown) => {
+						assert.ok(error instanceof SmtpConnectionError);
+						assert.equal(error.kind, "network");
+						assert.equal(error.afterData, false);
+						assert.ok(error.message.includes(answer));
+						return true;
+					},
+				);
+				assert.equal(server.authCommands.length, 1);
+				assert.deepEqual(server.received, []);
+			});
+		}
+	}
+
 	it("treats a 5xx delivery rejection as a permanent failure", async () => {
 		const server = await spawn({
 			dataFinalResponse: "550 5.0.0 Rejected\r\n",

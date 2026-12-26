@@ -322,6 +322,7 @@ export class RescanService {
 							),
 							sender,
 							move: true,
+							textIsLate: false,
 							junkExit: {
 								state: "Rescue",
 								cleared: clearedAs,
