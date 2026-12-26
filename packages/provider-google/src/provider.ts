@@ -6,6 +6,7 @@ import {
 	RefreshTokenError,
 	requestToken,
 	requireClient,
+	type ServerAddress,
 	type SignInClient,
 	type SignInGrant,
 } from "@remit/mail-oauth-service";
@@ -19,12 +20,28 @@ import { googleCalendarWriter } from "./write.js";
 const AUTHORIZATION_ENDPOINT = "https://accounts.google.com/o/oauth2/v2/auth";
 const TOKEN_ENDPOINT = "https://oauth2.googleapis.com/token";
 
+const IMAP_SERVER: ServerAddress = {
+	host: "imap.gmail.com",
+	port: 993,
+	tls: true,
+	startTls: false,
+};
+
+const SMTP_SERVER: ServerAddress = {
+	host: "smtp.gmail.com",
+	port: 465,
+	tls: true,
+	startTls: false,
+};
+
 /** What a host puts in Google's place, to run against a stand-in. */
 export interface GoogleOverrides {
 	authorizationEndpoint?: string;
 	tokenEndpoint?: string;
 	/** The root of the Calendar API. */
 	calendarApi?: string;
+	imapServer?: ServerAddress;
+	smtpServer?: ServerAddress;
 }
 
 export interface GoogleOptions {
@@ -68,6 +85,7 @@ export const googleProvider = ({
 	};
 
 	const callCalendar = googleCaller(overrides.calendarApi);
+	const imap = overrides.imapServer ?? IMAP_SERVER;
 
 	return {
 		client,
@@ -127,12 +145,18 @@ export const googleProvider = ({
 				...googleCalendarWriter(callCalendar),
 			},
 			mailServer: {
-				imapHosts: ["imap.gmail.com", "imap.googlemail.com"],
+				imapHosts: [imap.host, "imap.googlemail.com"],
 				// After 30 days: https://support.google.com/mail/answer/7015314
 				spamCheckKeepsOutOf: [
 					CanonicalMailboxRole.Junk,
 					CanonicalMailboxRole.Trash,
 				],
+			},
+			mail: {
+				imap,
+				smtp: overrides.smtpServer ?? SMTP_SERVER,
+				// https://support.google.com/mail/answer/78892
+				savesSentCopy: true,
 			},
 		},
 	};

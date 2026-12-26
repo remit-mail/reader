@@ -6,6 +6,7 @@ import {
 import { isNotFoundError } from "@remit/data-ports/errors";
 import { OutboxMessageStatus } from "@remit/domain-enums";
 import { OutboxAttachmentUnavailableError } from "@remit/mailbox-service/outbox-attachment-content";
+import type { IImapConnection } from "@remit/mailbox-service/types";
 import {
 	buildMailMessage,
 	renderRawMessage,
@@ -13,6 +14,7 @@ import {
 import { isAccountDeleted } from "../account-check.js";
 import type { ProcessContext } from "../context.js";
 import type { AppendSentMessageEvent } from "../events.js";
+import { findSentCopy } from "../sent-copy.js";
 import { withOAuthLifecycle } from "../with-oauth-lifecycle.js";
 import { buildLifecycleDeps } from "../with-oauth-lifecycle-deps.js";
 
@@ -30,6 +32,18 @@ const unfiledAppendRefused = (fullPath: string, error: unknown): string =>
 		? `Sent, but not filed: the copy for ${fullPath} could not be built because ${error.answer}.`
 		: `Sent, but not filed: the mail server refused to store a copy in ${fullPath} (${error instanceof Error ? error.message : String(error)}).`;
 
+type WithConnection = <T>(
+	work: (connection: IImapConnection) => Promise<T>,
+) => Promise<T>;
+
+/** One of the two ways that a copy gets to be in Sent. */
+interface Filing {
+	/** Ends when the copy is there, with its UID. */
+	run: (withConnection: WithConnection) => Promise<number>;
+	/** After the last attempt. Without an error the account has to sign in again. */
+	giveUp: (error?: unknown) => Promise<void>;
+}
+
 export const handleAppendSentMessage = async (
 	event: AppendSentMessageEvent,
 	ctx: ProcessContext,
@@ -45,7 +59,7 @@ export const handleAppendSentMessage = async (
 		secrets,
 	} = ctx.client;
 
-	const { accountId, outboxMessageId } = event;
+	const { accountId, outboxMessageId, filedContentHash } = event;
 
 	log.info({ event: event.type, accountId, outboxMessageId }, "Handling event");
 
@@ -146,8 +160,78 @@ export const handleAppendSentMessage = async (
 		return;
 	}
 
-	const sentMailbox = await mailboxSpecialUseService.findSentMailbox(accountId);
-	if (!sentMailbox) {
+	const storeCopy = async (): Promise<Filing | null> => {
+		const mailbox = await mailboxSpecialUseService.findSentMailbox(accountId);
+		if (!mailbox) return null;
+		const { fullPath } = mailbox;
+		return {
+			giveUp: (error) =>
+				error === undefined
+					? settleUnfiled(UNFILED_SIGNED_OUT)
+					: settleUnfiled(
+							unfiledAppendRefused(fullPath, error),
+							`${fullPath}: ${String(error)}`,
+						),
+			run: async (withConnection) => {
+				// Inside the retried unit: a file that cannot be read is retried below
+				// the budget and settles `unfiled` at it, rather than dead-lettering a
+				// delivered message out of every view.
+				const attachments = await outboxAttachmentService.contentsFor(
+					account.accountConfigId,
+					accountId,
+					outboxMessageId,
+				);
+				return withConnection(async (connection) => {
+					const rawMessage = await renderRawMessage(
+						buildMailMessage(
+							outbox,
+							attachments,
+							await schedulingPartService.find(outboxMessageId),
+						),
+					);
+					const { uid, uidValidity } = await connection.append(
+						fullPath,
+						rawMessage,
+						["\\Seen"],
+					);
+					log.info(
+						{ outboxMessageId, sentMailbox: fullPath, uid, uidValidity },
+						"Appended sent message to Sent mailbox",
+					);
+					// A server without UIDPLUS files the copy and names no uid for
+					// it, which is still a filed copy and has to read as one.
+					return uid > 0 ? uid : APPENDED_UID_UNREPORTED;
+				});
+			},
+		};
+	};
+
+	const findCopy = (contentHash: string): Filing => ({
+		// The server took the mail, so it is sent, whether its copy shows or not. The
+		// row stays at `sent`, which the Outbox hides, and keeps the text.
+		giveUp: async (error) => {
+			log.warn(
+				{
+					accountId,
+					outboxMessageId,
+					reason:
+						error === undefined
+							? "the account has to sign in again"
+							: String(error),
+				},
+				"Didn't find the copy that the server files in Sent, so the sent outbox row stays",
+			);
+		},
+		run: (withConnection) =>
+			withConnection((connection) =>
+				findSentCopy(connection, outbox.messageIdValue, contentHash),
+			),
+	});
+
+	const filing = filedContentHash
+		? findCopy(filedContentHash)
+		: await storeCopy();
+	if (!filing) {
 		await settleUnfiled(UNFILED_NO_SENT_MAILBOX);
 		return;
 	}
@@ -159,48 +243,13 @@ export const handleAppendSentMessage = async (
 		account,
 		log,
 		async (credentials) => {
-			// Inside the retried unit: a file that cannot be read is retried below
-			// the budget and settles `unfiled` at it, rather than dead-lettering a
-			// delivered message out of every view.
-			const attachments = await outboxAttachmentService.contentsFor(
-				account.accountConfigId,
-				accountId,
-				outboxMessageId,
-			);
-			const scope = pool.borrow(account, credentials);
-
-			await scope
-				.getConnection()
-				.then(async (connection) => {
-					const rawMessage = await renderRawMessage(
-						buildMailMessage(
-							outbox,
-							attachments,
-							await schedulingPartService.find(outboxMessageId),
-						),
-					);
-
-					const result = await connection.append(
-						sentMailbox.fullPath,
-						rawMessage,
-						["\\Seen"],
-					);
-
-					log.info(
-						{
-							outboxMessageId,
-							sentMailbox: sentMailbox.fullPath,
-							uid: result.uid,
-							uidValidity: result.uidValidity,
-						},
-						"Appended sent message to Sent mailbox",
-					);
-
-					// A server without UIDPLUS files the copy and names no uid for
-					// it, which is still a filed copy and has to read as one.
-					appendedUid = result.uid > 0 ? result.uid : APPENDED_UID_UNREPORTED;
-				})
-				.finally(() => scope.release());
+			appendedUid = await filing.run(async (work) => {
+				const scope = pool.borrow(account, credentials);
+				return scope
+					.getConnection()
+					.then(work)
+					.finally(() => scope.release());
+			});
 
 			// The idempotency key, and the only reason a redelivery is safe. It is
 			// written before the delete and never after it: from here on every step
@@ -249,12 +298,5 @@ export const handleAppendSentMessage = async (
 	// A terminal auth failure returns here without throwing — withOAuthLifecycle
 	// flips the account to reauth_required and ACKs the record, which without
 	// this would leave the row at `sent` and the message nowhere.
-	if (!failure) {
-		await settleUnfiled(UNFILED_SIGNED_OUT);
-		return;
-	}
-	await settleUnfiled(
-		unfiledAppendRefused(sentMailbox.fullPath, failure),
-		`${sentMailbox.fullPath}: ${String(failure)}`,
-	);
+	await filing.giveUp(failure ?? undefined);
 };
