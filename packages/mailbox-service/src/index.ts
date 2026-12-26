@@ -226,7 +226,6 @@ export {
 	type DeleteMailboxInput,
 	type MailboxManagementLogger,
 	MailboxManagementService,
-	type MailboxManagementSyncResult,
 	parseMailboxPath,
 	type RenameMailboxInput,
 	validateMailboxOperation,
@@ -255,6 +254,7 @@ export {
 	FolderCreateSettleError,
 	FolderDeleteSettleError,
 	FolderGoneUpstreamError,
+	FolderKeptError,
 	FolderRenameSettleError,
 	isFolderClosedUpstream,
 	isMailboxPresentUpstream,
@@ -489,5 +489,6 @@ export {
 	ExpungeRefusedError,
 	FlagRefusedError,
 	MailConnectionError,
+	MoveBrokenOffError,
 	OtherMailMarkedError,
 } from "./types.js";

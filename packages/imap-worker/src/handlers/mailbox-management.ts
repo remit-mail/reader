@@ -6,11 +6,12 @@ import {
 	FolderCreateSettleError,
 	FolderDeleteSettleError,
 	FolderGoneUpstreamError,
+	FolderKeptError,
 	FolderRenameSettleError,
 	type IImapConnection,
-	isMailboxPresentUpstream,
 	isMailboxRefusedUpstream,
 	MailboxManagementService,
+	MoveBrokenOffError,
 	upstreamFailureReason,
 } from "@remit/mailbox-service";
 import { isAccountDeleted } from "../account-check.js";
@@ -111,6 +112,8 @@ const runAttempt = async (
 
 const isRefused = (error: unknown): boolean =>
 	isMailboxRefusedUpstream(error) ||
+	error instanceof FolderKeptError ||
+	error instanceof MoveBrokenOffError ||
 	// T9. The API refuses a delete of INBOX; this is the worker's own backstop.
 	(error instanceof Error && error.message.includes("Cannot delete INBOX"));
 
@@ -154,15 +157,8 @@ const runChange = async (
 		.then((ran) => (ran ? undefined : recordFailure(SIGN_IN_NEEDED)))
 		.catch(async (error: unknown) => {
 			if (isNotFoundError(error)) throw error;
-			if (hasLanded(error)) {
-				log.error(
-					{ event: type, accountId, mailboxId, error },
-					"The folder change landed on the server; a redelivery finishes the settle",
-				);
-				throw error;
-			}
 			const refused = isRefused(error);
-			if (!refused && !lastDelivery) throw error;
+			if (hasLanded(error) || (!refused && !lastDelivery)) throw error;
 			await recordFailure(upstreamFailureReason(error));
 			log.error(
 				{ event: type, accountId, mailboxId, refused, error },
@@ -180,25 +176,10 @@ const runChange = async (
 
 const createChange = (
 	{ accountId, mailboxId, path, subscribe }: MailboxCreateEvent,
-	{ client, log }: ProcessContext,
+	{ client }: ProcessContext,
 ): FolderChange => ({
-	attempt: async (service, getConnection) => {
-		await service
-			.syncCreate(accountId, mailboxId, path, getConnection, subscribe)
-			.catch(async (error: unknown) => {
-				if (!isMailboxPresentUpstream(error)) throw error;
-				log.info(
-					{ accountId, mailboxId, path },
-					"Mailbox already exists, marking as synced",
-				);
-				await recordCreateOutcome(
-					client.mailbox,
-					accountId,
-					mailboxId,
-					MailboxSyncStatus.synced,
-				);
-			});
-	},
+	attempt: (service, getConnection) =>
+		service.syncCreate(accountId, mailboxId, path, getConnection, subscribe),
 	recordFailure: (reason) =>
 		recordCreateOutcome(
 			client.mailbox,
@@ -215,7 +196,7 @@ const renameChange = (
 ): FolderChange => ({
 	attempt: async (service, getConnection, account) => {
 		const { log } = ctx;
-		const { renamed } = await service
+		const renamed = await service
 			.syncRename(accountId, mailboxId, oldPath, newPath, getConnection)
 			.catch(async (error: unknown) => {
 				// The folder the rename was to move is confirmed gone: the server
@@ -234,7 +215,7 @@ const renameChange = (
 					.catch((cause: unknown) => {
 						throw new FolderDeleteSettleError(mailboxId, cause);
 					});
-				return { renamed: undefined };
+				return undefined;
 			});
 		if (!renamed) return;
 		// The path recorded beside each role appointment (#887) moves with the
@@ -281,9 +262,8 @@ const deleteChange = (
 		confirmedCount: event.confirmedCount,
 	};
 	return {
-		attempt: async (service, getConnection) => {
-			await service.syncDelete(accountId, mailboxId, folder, getConnection);
-		},
+		attempt: (service, getConnection) =>
+			service.syncDelete(accountId, mailboxId, folder, getConnection),
 		recordFailure: (reason) =>
 			serviceOf(ctx).failDelete(accountId, mailboxId, reason),
 	};

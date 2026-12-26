@@ -36,15 +36,11 @@ export const isMailboxPresentUpstream = (error: unknown): boolean => {
 	);
 };
 
-const PERMANENT_REFUSALS = new Set(["NOPERM", "CANNOT"]);
+const PERMANENT_REFUSALS = new Set(["NOPERM", "CANNOT", "ALREADYEXISTS"]);
 
 export const isMailboxRefusedUpstream = (error: unknown): boolean =>
 	error instanceof Error &&
 	PERMANENT_REFUSALS.has(stringField(error, "serverResponseCode"));
-
-/** The server has no folder to move or copy the mail into. */
-export const isDestinationMissingUpstream = (error: unknown): boolean =>
-	stringField(error, "serverResponseCode") === "TRYCREATE";
 
 /**
  * The server said for good that this folder cannot be opened: it is gone, or the
@@ -92,6 +88,11 @@ export class FolderGoneUpstreamError extends Error {
 		);
 		this.cause = cause;
 	}
+}
+
+/** The worker found a reason to keep a folder that was to be deleted (D13). */
+export class FolderKeptError extends Error {
+	name = "FolderKeptError";
 }
 
 /**

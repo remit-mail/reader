@@ -3,7 +3,11 @@ import { createServer, type Server, type Socket } from "node:net";
 import { after, describe, it } from "node:test";
 import { ImapFlowConnection } from "./imapflow-connection.js";
 import { nodeTransport } from "./node-transport.js";
-import { OtherMailMarkedError } from "./types.js";
+import {
+	MailConnectionError,
+	MoveBrokenOffError,
+	OtherMailMarkedError,
+} from "./types.js";
 
 const servers: Server[] = [];
 const sockets: Socket[] = [];
@@ -30,7 +34,13 @@ const mailServer = async (extensions: string, marked: number[] = []) => {
 	};
 	const deleted = new Set(marked);
 	const seen: string[] = [];
-	const state = { folders, deleted, seen, afterCopy: () => {} };
+	const state = {
+		folders,
+		deleted,
+		seen,
+		afterCopy: () => {},
+		hangsUpOn: "",
+	};
 	const inbox = folders.INBOX as Set<number>;
 	let writable = false;
 	// A session knows the marks of others from its last SELECT or NOOP.
@@ -103,6 +113,10 @@ const mailServer = async (extensions: string, marked: number[] = []) => {
 				const [, tag, command = "", args = ""] =
 					/^(\S+) ((?:UID )?\S+) ?(.*)$/i.exec(line) ?? [];
 				seen.push(command.toUpperCase());
+				if (command.toUpperCase() === state.hangsUpOn) {
+					socket.destroy();
+					return;
+				}
 				const lines = answer(command.toUpperCase(), args);
 				const isRefused = lines[0] === "NO";
 				for (const text of isRefused ? [] : lines) socket.write(`${text}\r\n`);
@@ -187,6 +201,42 @@ describe("leaving a folder", () => {
 		assert.deepEqual([...(folders.Other ?? [])], [1, 2, 3]);
 		assert.deepEqual([...inbox], [4]);
 	});
+
+	it("says that the server refused to move all mail", async () => {
+		const { connection } = await mailServer("UIDPLUS MOVE");
+
+		assert.equal(await connection.moveAllMessages("Other"), false);
+	});
+
+	it("says so too on a server without MOVE", async () => {
+		const { connection, inbox } = await mailServer("UIDPLUS");
+
+		assert.equal(await connection.moveAllMessages("Missing"), false);
+
+		assert.deepEqual([...inbox], [1, 2, 3]);
+	});
+
+	it("throws when the connection is lost while all mail is moved", async () => {
+		const { connection, state } = await mailServer("UIDPLUS MOVE");
+		state.hangsUpOn = "UID MOVE";
+
+		await assert.rejects(
+			connection.moveAllMessages("Other"),
+			MailConnectionError,
+		);
+	});
+
+	for (const step of ["UID COPY", "UID STORE", "UID EXPUNGE"]) {
+		it(`says that a move without MOVE broke off when the connection is lost at ${step}`, async () => {
+			const { connection, state } = await mailServer("UIDPLUS");
+			state.hangsUpOn = step;
+
+			await assert.rejects(
+				connection.moveAllMessages("Other"),
+				MoveBrokenOffError,
+			);
+		});
+	}
 
 	for (const [what, leave] of [
 		["closed", (c: ImapFlowConnection) => c.closeBox()],

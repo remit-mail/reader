@@ -8,7 +8,10 @@ import {
 } from "@remit/domain-enums";
 import { sqliteDatabasePathsFromEnv } from "@remit/drizzle-service";
 import { openSqlite } from "@remit/drizzle-service/sqlite";
-import { PlacementMoveService } from "@remit/mailbox-service";
+import {
+	MoveBrokenOffError,
+	PlacementMoveService,
+} from "@remit/mailbox-service";
 import { imapError } from "@remit/mailbox-service/test-helpers/fake-imap";
 import type { MailboxDeleteEvent, MailboxManagementEvent } from "../events.js";
 import { processEvent } from "../processor.js";
@@ -375,6 +378,22 @@ describe("a folder change that does not succeed at once", () => {
 		});
 	}
 
+	it("lets a create wait after its last delivery when the server has the folder already", async () => {
+		const w = await store.world();
+		const { mailboxId, event } = await requestCreate(w, "Projects");
+		w.imap.addFolder("Projects");
+		w.imap.failNext.CREATE = imapError("ALREADYEXISTS", "Mailbox exists");
+
+		await whileWritesFail("UPDATE", () =>
+			assert.rejects(run(w, event, 3), /did not finish/),
+		);
+
+		assert.equal(
+			(await mailbox(w, mailboxId))?.syncStatus,
+			MailboxSyncStatus.pending,
+		);
+	});
+
 	it("marks the children of a rename failed too, each with its own target", async () => {
 		const w = await store.world();
 		const work = await w.folder("Work");
@@ -439,10 +458,7 @@ describe("a folder change that does not succeed at once", () => {
 		const event = lastEvent(w, "MAILBOX_DELETE");
 		w.imap.failNext.MOVE = new Error("Connection reset");
 
-		await assert.rejects(
-			run(w, event, 1),
-			/Moving the mail in “Old” to “Archive” failed: Connection reset/,
-		);
+		await assert.rejects(run(w, event, 1), /Connection reset/);
 		assert.equal(
 			(await mailbox(w, old.mailboxId))?.syncStatus,
 			MailboxSyncStatus.deleting,
@@ -451,6 +467,28 @@ describe("a folder change that does not succeed at once", () => {
 		await run(w, event, 2);
 		assert.equal(await mailbox(w, old.mailboxId), undefined);
 		assert.equal(w.imap.messages("Archive").length, 1);
+	});
+
+	it("does not run a move again that broke off halfway on a server without MOVE", async () => {
+		const w = await store.world();
+		await w.folder("Archive");
+		const old = await w.folder("Old");
+		await w.message(old);
+		await w.client.mailboxQueue.deleteMailbox(
+			old.mailboxId,
+			w.account.accountId,
+			{ requireEmpty: true, moveMailTo: "Archive" },
+		);
+		const event = lastEvent(w, "MAILBOX_DELETE");
+		w.imap.failNext.MOVE = new MoveBrokenOffError("Old", "Archive");
+
+		await run(w, event, 1);
+		const row = await mailbox(w, old.mailboxId);
+		assert.equal(row?.syncStatus, MailboxSyncStatus.failed);
+		assert.match(row?.syncFailureReason ?? "", /can be in both folders/);
+
+		await run(w, event, 2);
+		assert.equal(w.imap.commands("MOVE").length, 1);
 	});
 
 	it("reads the folder list again when it could not be read", async () => {
@@ -524,6 +562,19 @@ describe("renaming a folder", () => {
 		assert.equal(row?.fullPath, "Work");
 		assert.equal(row?.syncStatus, MailboxSyncStatus.failed);
 		assert.ok(w.imap.hasFolder("Work"));
+	});
+
+	it("fails at once when another client took the name", async () => {
+		const { w, work, event } = await arrange();
+		w.imap.addFolder("Projects");
+		w.imap.failNext.RENAME = imapError("ALREADYEXISTS", "Mailbox exists");
+
+		await run(w, event, 1);
+
+		const row = await mailbox(w, work.mailboxId);
+		assert.equal(row?.fullPath, "Work");
+		assert.equal(row?.syncStatus, MailboxSyncStatus.failed);
+		assert.equal(row?.syncFailureReason, "Mailbox exists");
 	});
 
 	it("keeps the folder at its path when a rename onto an existing folder fails without a code", async () => {
@@ -1161,9 +1212,10 @@ describe("deleting a folder", () => {
 		const connection = w.imap.connection();
 		const { moveAllMessages } = connection;
 		connection.moveAllMessages = async (destination) => {
-			await moveAllMessages(destination);
+			const moved = await moveAllMessages(destination);
 			w.imap.removeFolder("Old");
 			w.imap.addFolder("Old", { uidValidity: old.uidValidity + 1 });
+			return moved;
 		};
 		const { disconnect } = w.scope();
 

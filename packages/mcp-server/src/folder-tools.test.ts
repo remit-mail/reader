@@ -397,7 +397,7 @@ describe("delete_folder", () => {
 				mailboxId: receipts.mailboxId,
 				force: true,
 			}),
-			/refused to delete “Receipts”: Moving the mail in “Receipts” to “Trash” failed: Permission denied/,
+			/refused to delete “Receipts”: Moving the mail in “Receipts” to “Trash” failed: the mail server refused it/,
 		);
 		assert.equal(mine.imap.hasFolder("Receipts"), true);
 		assert.equal(mine.imap.messages("Receipts").length, 1);

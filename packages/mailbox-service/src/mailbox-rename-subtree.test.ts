@@ -7,6 +7,7 @@ import { FolderGoneUpstreamError } from "./mailbox-upstream.js";
 import {
 	type FakeImapConnection,
 	FakeImapServer,
+	imapError,
 } from "./test-helpers/fake-imap.js";
 import {
 	beforeNext,
@@ -133,9 +134,8 @@ describe("MailboxManagementService.syncRename settles one intent", () => {
 			store.mailbox.delete(account.accountId, gone.mailboxId),
 		);
 
-		const result = await renameWork();
+		await renameWork();
 
-		assert.equal(result.success, true);
 		await assertAt(parent, "Projects", MailboxSyncStatus.synced);
 		await assertAt(child, "Projects/2026", MailboxSyncStatus.synced);
 	});
@@ -147,9 +147,7 @@ describe("MailboxManagementService.syncRename settles one intent", () => {
 		it(`issues no RENAME when the row is ${label}`, async () => {
 			await work(pendingPath);
 
-			const result = await renameWork();
-
-			assert.equal(result.success, true);
+			assert.equal(await renameWork(), undefined);
 			assert.ok(imap.hasFolder("Work"));
 			assert.equal(imap.hasFolder("Projects"), false);
 		});
@@ -161,11 +159,31 @@ describe("MailboxManagementService.syncRename reads a NONEXISTENT answer", () =>
 		const parent = await work();
 		await imap.connection().renameMailbox("Work", "Projects");
 
-		const result = await renameWork();
+		await renameWork();
 
-		assert.equal(result.success, true);
 		await assertAt(parent, "Projects", MailboxSyncStatus.synced);
 	});
+
+	it("settles a rename that already landed when the server says the target exists", async () => {
+		const parent = await work();
+		await imap.connection().renameMailbox("Work", "Projects");
+		imap.failNext.RENAME = imapError("ALREADYEXISTS", "Mailbox exists");
+
+		await renameWork();
+
+		await assertAt(parent, "Projects", MailboxSyncStatus.synced);
+	});
+
+	for (const code of ["ALREADYEXISTS", ""]) {
+		it(`never reads an existing target as a folder that is gone (code "${code}")`, async () => {
+			await work();
+			imap.removeFolder("Work");
+			const taken = imapError(code, "Mailbox already exists");
+			imap.failNext.RENAME = taken;
+
+			await assert.rejects(renameWork(), taken);
+		});
+	}
 
 	it("reads the target through the account's namespace prefix", async () => {
 		const parent = await work("Projects", {
@@ -175,9 +193,8 @@ describe("MailboxManagementService.syncRename reads a NONEXISTENT answer", () =>
 		imap.removeFolder("Work");
 		imap.addFolder("INBOX.Projects");
 
-		const result = await renameWork();
+		await renameWork();
 
-		assert.equal(result.success, true);
 		assert.equal((await current(parent)).syncStatus, MailboxSyncStatus.synced);
 	});
 

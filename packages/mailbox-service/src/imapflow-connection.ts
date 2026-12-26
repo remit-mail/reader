@@ -32,6 +32,7 @@ import {
 	FlagRefusedError,
 	MailConnectionError,
 	MailCutOffError,
+	MoveBrokenOffError,
 	OtherMailMarkedError,
 } from "./types.js";
 
@@ -1302,27 +1303,39 @@ export class ImapFlowConnection {
 		};
 	};
 
-	moveAllMessages = async (destination: string): Promise<void> => {
+	moveAllMessages = async (destination: string): Promise<boolean> => {
 		this.ensureConnected();
-		const { client } = this;
+		const { client, currentMailbox } = this;
 
 		if (!client) {
 			throw new Error("Not connected to IMAP server");
 		}
 
-		if (!this.currentMailbox) {
+		if (!currentMailbox) {
 			throw new Error("No mailbox selected");
 		}
 
-		if (client.capabilities.has("MOVE")) {
-			await client.messageMove("1:*", destination, { uid: true });
-			return;
-		}
-		// imapflow copies the range and then erases it. With an open end that takes
-		// mail along that arrived after the copy.
-		const last = (await this.search(["ALL"])).at(-1);
-		if (last === undefined) return;
-		await client.messageMove(`1:${last}`, destination, { uid: true });
+		// Without MOVE, imapflow copies the range and then erases it. With an open
+		// end that takes mail along that arrived after the copy.
+		const hasMove = client.capabilities.has("MOVE");
+		const last = hasMove ? "*" : (await this.search(["ALL"])).at(-1);
+		if (last === undefined) return true;
+		const lost = (cause?: unknown) =>
+			hasMove
+				? new MailConnectionError(
+						"network",
+						`IMAP connection lost while the mail in ${currentMailbox} was moved to ${destination}`,
+						cause,
+					)
+				: new MoveBrokenOffError(currentMailbox, destination, cause);
+		const moved = await client
+			.messageMove(`1:${last}`, destination, { uid: true })
+			.catch((error: unknown) => {
+				throw lost(error);
+			});
+		// As in `queryStatus`: a refusal and a lost socket give the same answer.
+		if (!moved && !client.usable) throw lost();
+		return Boolean(moved);
 	};
 
 	/**

@@ -127,9 +127,8 @@ describe("MailboxManagementService.syncCreate", () => {
 		imap.namespacePrefix = "INBOX/";
 		const requested = await pending("Notifications");
 
-		const result = await syncCreate(requested);
+		await syncCreate(requested);
 
-		assert.strictEqual(result.success, true);
 		assert.ok(imap.hasFolder("INBOX/Notifications"));
 		const row = await current(requested);
 		assert.strictEqual(row.fullPath, "INBOX/Notifications");
@@ -142,15 +141,12 @@ describe("MailboxManagementService.syncCreate", () => {
 		const existing = await seedMailbox(store, account, "INBOX/Notifications");
 		const requested = await pending("Notifications");
 
-		const result = await syncCreate(requested);
+		await syncCreate(requested);
 
-		assert.deepStrictEqual(result, {
-			success: true,
-			existing: {
-				mailboxId: existing.mailboxId,
-				fullPath: "INBOX/Notifications",
-			},
-		});
+		assert.strictEqual(
+			(await current(existing)).fullPath,
+			"INBOX/Notifications",
+		);
 		await assert.rejects(current(requested));
 	});
 
