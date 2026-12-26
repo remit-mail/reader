@@ -1,6 +1,10 @@
 import assert from "node:assert/strict";
 import { after, before, beforeEach, describe, test } from "node:test";
-import type { AccountItem, OutboxMessageItem } from "@remit/data-ports";
+import {
+	type AccountItem,
+	filterRuleFromClauses,
+	type OutboxMessageItem,
+} from "@remit/data-ports";
 import {
 	AccountRemovedError,
 	CalendarOvertakenError,
@@ -16,6 +20,8 @@ import {
 	ConfigImportRefKind,
 	ConfigImportState,
 	ConnectionState,
+	FilterMatchOperator,
+	FilterScope,
 	MessageSystemFlag,
 	OutboxMessageStatus,
 	QuarantineFailureStage,
@@ -30,14 +36,17 @@ import {
 	composeSqliteRepositories,
 	type SqliteRepositories,
 } from "../sqlite-repositories.js";
-import type { OpenTestStores } from "../test-stores.js";
+import { accountConfigIn, type OpenTestStores } from "../test-stores.js";
 import {
 	type CascadeEntity,
 	runDrizzleCascadeDelete,
 } from "./cascade-delete.js";
 import { OutboxMessageRepo } from "./i4-outbox-message.js";
 import { messageObjectsInMemory } from "./message-objects.js";
-import { dropSettingsOfGoneFolders } from "./removed-account.js";
+import {
+	deleteAccountRow,
+	dropSettingsOfGoneFolders,
+} from "./removed-account.js";
 
 const log = { info: () => {} };
 
@@ -657,6 +666,36 @@ export const removedAccountSuite = (open: OpenTestStores): void => {
 			assert.equal(await drop(), 0);
 		});
 
+		test("everything of a mailbox that is imported again before its row goes stays", async () => {
+			const accountConfigId = randomId();
+			const { accountId } = await repos.account.create({
+				accountConfigId,
+				...settingsOf("removed"),
+			});
+			await repos.account.markRemoved(accountId, 1);
+			let imported = "";
+			const { app } = stores;
+
+			await deleteAccountRow(
+				{
+					...stores,
+					app: {
+						...app,
+						batch: (async (statements) => {
+							await repos.account.delete(accountId);
+							await seedMailbox(accountConfigId, "again", accountId);
+							await importOf(accountConfigId, [{ accountId, tag: "again" }]);
+							imported = await everything();
+							return app.batch(statements);
+						}) as typeof app.batch,
+					},
+				},
+				accountId,
+			);
+
+			assert.equal(await everything(), imported);
+		});
+
 		test("everything of the mailbox beside it stays", async () => {
 			const accountConfigId = randomId();
 			const kept = await seedMailbox(accountConfigId, "kept");
@@ -820,6 +859,55 @@ export const removedAccountSuite = (open: OpenTestStores): void => {
 			});
 		}
 
+		for (const [name, remove] of Object.entries({
+			"that is being removed": (accountConfigId: string) =>
+				repos.accountConfig.update(accountConfigId, { deletedAt: 1 }),
+			"that was removed": async (accountConfigId: string) => {
+				await repos.accountConfig.update(accountConfigId, { deletedAt: 1 });
+				await repos.accountConfig.delete({ accountConfigId, deletedAt: 1 });
+			},
+		}))
+			test(`a Remit account ${name} gets no label, filter or organize job any more`, async () => {
+				const accountConfigId = await accountConfigIn(stores.app.db);
+				await accountConfigIn(stores.app.db);
+				const rule = filterRuleFromClauses({
+					matchOperator: FilterMatchOperator.And,
+					literalClauses: [],
+				});
+				const filter = {
+					accountConfigId,
+					name: SECRET,
+					scope: FilterScope.Standing,
+					rule,
+				};
+				await remove(accountConfigId);
+				const before = await everything();
+
+				for (const write of [
+					() => repos.label.create({ accountConfigId, name: SECRET }),
+					() => repos.label.upsertByName({ accountConfigId, name: SECRET }),
+					() => repos.filter.create(filter),
+					() =>
+						repos.organizeJobRequest.create({
+							accountConfigId,
+							userId: accountConfigId,
+							filterId: "None",
+							rule,
+							actionLabelId: "None",
+							actionMailboxId: "None",
+							sourceMailboxId: "None",
+							startPosition: "",
+							sentAfter: "None",
+							sentBefore: "None",
+							ttl: 0,
+						}),
+				])
+					await assert.rejects(write(), AccountRemovedError);
+				assert.equal(await repos.filter.createUnlessNamed(filter), null);
+
+				assert.equal(await everything(), before);
+			});
+
 		for (const status of [
 			OutboxMessageStatus.draft,
 			OutboxMessageStatus.failed,
@@ -923,6 +1011,7 @@ export const removedAccountSuite = (open: OpenTestStores): void => {
 			const accountConfigId = randomId();
 			const kept = await seedMailbox(accountConfigId, "kept");
 			const removed = await seedMailbox(accountConfigId, SECRET);
+			await repos.account.markRemoved(removed.accountId, Date.now());
 			await purge(removed.accountId, removed.mailboxId);
 
 			for (const { accountId } of [kept, removed]) {

@@ -1,5 +1,8 @@
 import { NODE_SQLITE_LIMITS } from "./bound-parameters.js";
 import { type SqliteStores, syncStores } from "./databases.js";
+import type { RepositoryDb } from "./db.js";
+import { randomId } from "./id.js";
+import { accountConfigTable } from "./schema/i4-account-config.js";
 import {
 	calendarChangeTable,
 	calendarEventIndexTable,
@@ -37,4 +40,17 @@ export const openCalendarSqliteTestStores: OpenTestStores = async () => {
 		stores: syncStores(sharedDatabases({ db, immediate }), NODE_SQLITE_LIMITS),
 		close,
 	};
+};
+
+/** The id of a Remit account that is there, which its labels and filters need. */
+export const accountConfigIn = async (db: RepositoryDb): Promise<string> => {
+	const accountConfigId = randomId();
+	await db.insert(accountConfigTable).values({
+		accountConfigId,
+		userId: accountConfigId,
+		state: "active",
+		createdAt: 0,
+		updatedAt: 0,
+	});
+	return accountConfigId;
 };

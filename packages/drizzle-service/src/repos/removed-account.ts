@@ -1,7 +1,16 @@
 import { SETTING_NAME_SEPARATOR } from "@remit/data-ports/account-settings";
 import { AccountRemovedError } from "@remit/data-ports/errors";
 import { AccountSettingName } from "@remit/domain-enums";
-import { and, eq, isNotNull, isNull, notExists, or, sql } from "drizzle-orm";
+import {
+	and,
+	eq,
+	exists,
+	isNotNull,
+	isNull,
+	notExists,
+	or,
+	sql,
+} from "drizzle-orm";
 import type { SqliteStores } from "../databases.js";
 import type { RepositoryDb } from "../db.js";
 import {
@@ -13,6 +22,7 @@ import { configImportTable } from "../schema/i4-config-import.js";
 import { mailboxTable } from "../schema/i4-mailbox.js";
 import { holdsRef, isRef, swapRefs } from "./config-import-refs.js";
 import { inList } from "./in-list.js";
+import { isKeptConfig } from "./still-there.js";
 
 /**
  * Ends a write to the mail database for an account. The mark of a removal is in
@@ -52,6 +62,21 @@ export const takeBackWhenRemoved = async (
 	if (account) return;
 	await takeBack();
 	throw new AccountRemovedError(accountId);
+};
+
+/** The same for a write that belongs to no account but to the whole Remit account. */
+export const takeBackWhenConfigRemoved = async (
+	app: RepositoryDb,
+	accountConfigId: string,
+	takeBack: () => Promise<unknown>,
+): Promise<void> => {
+	const [kept] = await app
+		.select({ accountConfigId: accountConfigTable.accountConfigId })
+		.from(accountConfigTable)
+		.where(isKeptConfig(accountConfigId));
+	if (kept) return;
+	await takeBack();
+	throw new AccountRemovedError(accountConfigId);
 };
 
 const FOLDER_SETTINGS: ReadonlySet<string> = new Set([
@@ -111,6 +136,9 @@ const normalize = (address: string): string => address.trim().toLowerCase();
  * entry also counts as this account's by its address. It doesn't when its own id
  * is still in use, or when it can be the entry of another account with that
  * address.
+ *
+ * Another delivery can end the removal at any moment, and the same account can be
+ * imported again after that, so every statement asks for the mark of it.
  */
 export const deleteAccountRow = async (
 	stores: SqliteStores,
@@ -121,8 +149,15 @@ export const deleteAccountRow = async (
 		.select()
 		.from(accountTable)
 		.where(eq(accountTable.accountId, accountId));
-	if (!account) return;
-	const { accountConfigId } = account;
+	if (!account?.deletedAt) return;
+	const { accountConfigId, deletedAt } = account;
+	const ofRemoval = and(
+		eq(accountTable.accountId, accountId),
+		eq(accountTable.deletedAt, deletedAt),
+	);
+	const isStillRemoved = exists(
+		app.db.select().from(accountTable).where(ofRemoval),
+	);
 	const kept = await app.db
 		.select({ accountId: accountTable.accountId, email: accountTable.email })
 		.from(accountTable)
@@ -148,7 +183,7 @@ export const deleteAccountRow = async (
 		${entryId} = ${accountId}
 		or (
 			lower(trim(entry.value->>'email')) = lower(trim(${account.email}))
-			and ${createdAt} < ${account.deletedAt ?? Date.now()}
+			and ${createdAt} < ${deletedAt}
 			and ${entryId} not in (select value from json_each(${JSON.stringify(keptIds)}))
 			and not exists (
 				select 1 from json_each(${JSON.stringify(sameAddressIds)}) as other
@@ -158,12 +193,16 @@ export const deleteAccountRow = async (
 	)`;
 	const removedIds = sql`(select ${accountId} union all select ${entryId} from ${entries} where ${isEntry})`;
 	const isRefOfAccount = isRef({ accountId });
-	const ofConfig = eq(configImportTable.accountConfigId, accountConfigId);
+	const ofConfig = and(
+		eq(configImportTable.accountConfigId, accountConfigId),
+		isStillRemoved,
+	);
 	await app.batch([
 		app.db
 			.delete(accountSettingTable)
 			.where(
 				and(
+					isStillRemoved,
 					eq(accountSettingTable.accountConfigId, accountConfigId),
 					or(
 						sql`instr(${accountSettingTable.name}, ${SETTING_NAME_SEPARATOR + accountId}) > 0`,
@@ -201,6 +240,6 @@ export const deleteAccountRow = async (
 			.update(configImportTable)
 			.set(swapRefs(isRefOfAccount, []))
 			.where(and(ofConfig, holdsRef(isRefOfAccount))),
-		app.db.delete(accountTable).where(eq(accountTable.accountId, accountId)),
+		app.db.delete(accountTable).where(ofRemoval),
 	]);
 };

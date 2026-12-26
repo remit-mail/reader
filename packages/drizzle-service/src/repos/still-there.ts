@@ -1,6 +1,9 @@
-import { eq, exists, type SQL } from "drizzle-orm";
+import { and, eq, exists, isNull, type SQL } from "drizzle-orm";
 import type { RepositoryDb } from "../db.js";
-import { accountTable } from "../schema/i4-account-config.js";
+import {
+	accountConfigTable,
+	accountTable,
+} from "../schema/i4-account-config.js";
 import { mailboxTable } from "../schema/i4-mailbox.js";
 import { messageTable } from "../schema/message-data.js";
 
@@ -15,6 +18,25 @@ export const accountExists = (db: RepositoryDb, accountId: string): SQL =>
 			.select({ accountId: accountTable.accountId })
 			.from(accountTable)
 			.where(eq(accountTable.accountId, accountId)),
+	);
+
+/** The row of a Remit account that nobody has asked to remove. */
+export const isKeptConfig = (accountConfigId: string): SQL | undefined =>
+	and(
+		eq(accountConfigTable.accountConfigId, accountConfigId),
+		isNull(accountConfigTable.deletedAt),
+	);
+
+/** What belongs to the Remit account itself is refused from the mark on. */
+export const keptConfigExists = (
+	db: RepositoryDb,
+	accountConfigId: string,
+): SQL =>
+	exists(
+		db
+			.select({ accountConfigId: accountConfigTable.accountConfigId })
+			.from(accountConfigTable)
+			.where(isKeptConfig(accountConfigId)),
 	);
 
 export const folderExists = (db: RepositoryDb, mailboxId: string): SQL =>

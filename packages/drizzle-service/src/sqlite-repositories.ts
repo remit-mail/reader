@@ -89,7 +89,7 @@ export const composeSqliteRepositories = (
 		configImport: new ConfigImportRepo(app.db),
 		quarantine: new QuarantineRepo(mail.db),
 		syncWarning: new SyncWarningRepo(mail),
-		organizeJobRequest: new OrganizeJobRequestRepo(mail.db),
+		organizeJobRequest: new OrganizeJobRequestRepo(mail.db, app.db),
 		placementMove: new MessagePlacementMoveRepo(mail.db),
 		junkRescue: new JunkRescueRepo(mail.db),
 		flagPush: new MessageFlagPushRepo(mail.db),

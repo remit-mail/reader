@@ -22,7 +22,7 @@ import { randomId } from "../id.js";
 import { accountTable } from "../schema/i4-account-config.js";
 import { configImportTable } from "../schema/i4-config-import.js";
 import { filterTable } from "../schema.js";
-import type { OpenTestStores } from "../test-stores.js";
+import { accountConfigIn, type OpenTestStores } from "../test-stores.js";
 import { FilterRepo } from "./filter.js";
 import { ConfigImportRepo } from "./i4-config-import.js";
 
@@ -61,7 +61,7 @@ export const filterRepoSuite = (open: OpenTestStores): void => {
 		});
 
 		test("create fills in every defaulted field, never leaving it absent", async () => {
-			const accountConfigId = randomId();
+			const accountConfigId = await accountConfigIn(db);
 			const filter = await repo.create({
 				accountConfigId,
 				name: "Booking confirmations",
@@ -89,7 +89,7 @@ export const filterRepoSuite = (open: OpenTestStores): void => {
 		});
 
 		test("a disabled filter keeps its reason and drops out of the Active listing (#1103)", async () => {
-			const accountConfigId = randomId();
+			const accountConfigId = await accountConfigIn(db);
 			const filter = await repo.create({
 				accountConfigId,
 				name: "Invoices",
@@ -120,7 +120,7 @@ export const filterRepoSuite = (open: OpenTestStores): void => {
 		});
 
 		test("a Temporary filter round-trips expiresAt and ttl", async () => {
-			const accountConfigId = randomId();
+			const accountConfigId = await accountConfigIn(db);
 			const expiresAt = "2026-08-01T00:00:00+02:00";
 			const ttl = Math.floor(new Date(expiresAt).getTime() / 1000);
 
@@ -139,7 +139,7 @@ export const filterRepoSuite = (open: OpenTestStores): void => {
 		});
 
 		test("create round-trips literal clauses", async () => {
-			const accountConfigId = randomId();
+			const accountConfigId = await accountConfigIn(db);
 			const literalClauses = [
 				{ field: "From", value: "billing@example.com" },
 				{ field: "Subject", value: "invoice" },
@@ -162,7 +162,7 @@ export const filterRepoSuite = (open: OpenTestStores): void => {
 		});
 
 		test("a version 0 row reads as version 1 and stays version 0 (#1621)", async () => {
-			const accountConfigId = randomId();
+			const accountConfigId = await accountConfigIn(db);
 			const filterId = randomId();
 			const literalClauses = [
 				{ field: FilterClauseField.From, value: "billing@example.com" },
@@ -197,7 +197,7 @@ export const filterRepoSuite = (open: OpenTestStores): void => {
 		});
 
 		test("a nested rule round-trips", async () => {
-			const accountConfigId = randomId();
+			const accountConfigId = await accountConfigIn(db);
 			const rule: FilterRuleV1Item = {
 				version: 1,
 				test: {
@@ -243,7 +243,7 @@ export const filterRepoSuite = (open: OpenTestStores): void => {
 		});
 
 		test("create and a rule update store version 1 with empty clauses (#1621)", async () => {
-			const accountConfigId = randomId();
+			const accountConfigId = await accountConfigIn(db);
 			const filter = await repo.create({
 				accountConfigId,
 				name: "Booking confirmations",
@@ -284,7 +284,7 @@ export const filterRepoSuite = (open: OpenTestStores): void => {
 		});
 
 		test("update does not bump ruleChangedAt on a cosmetic rename", async () => {
-			const accountConfigId = randomId();
+			const accountConfigId = await accountConfigIn(db);
 			const filter = await repo.create({
 				accountConfigId,
 				name: "Newsletter admin",
@@ -310,7 +310,7 @@ export const filterRepoSuite = (open: OpenTestStores): void => {
 		});
 
 		test("update bumps both ruleChangedAt and actionChangedAt when the action changes", async () => {
-			const accountConfigId = randomId();
+			const accountConfigId = await accountConfigIn(db);
 			const filter = await repo.create({
 				accountConfigId,
 				name: "Move to archive",
@@ -335,7 +335,7 @@ export const filterRepoSuite = (open: OpenTestStores): void => {
 		});
 
 		test("update bumps ruleChangedAt but NOT actionChangedAt when scope changes (reader #266, #384)", async () => {
-			const accountConfigId = randomId();
+			const accountConfigId = await accountConfigIn(db);
 			const filter = await repo.create({
 				accountConfigId,
 				name: "Trip out-of-office",
@@ -367,7 +367,7 @@ export const filterRepoSuite = (open: OpenTestStores): void => {
 		});
 
 		test("update bumps ruleChangedAt but NOT actionChangedAt when only expiresAt changes (reader #266, #384)", async () => {
-			const accountConfigId = randomId();
+			const accountConfigId = await accountConfigIn(db);
 			const initialExpiresAt = "2026-08-01T00:00:00+00:00";
 			const filter = await repo.create({
 				accountConfigId,
@@ -399,7 +399,7 @@ export const filterRepoSuite = (open: OpenTestStores): void => {
 		});
 
 		test("update to Standing clears expiresAt and ttl at the storage layer, even if the caller didn't null them (reader #266)", async () => {
-			const accountConfigId = randomId();
+			const accountConfigId = await accountConfigIn(db);
 			const expiresAt = "2026-08-01T00:00:00+00:00";
 			const filter = await repo.create({
 				accountConfigId,
@@ -431,8 +431,8 @@ export const filterRepoSuite = (open: OpenTestStores): void => {
 		});
 
 		test("listByAccountConfig and listByAccountAndState scope to the account", async () => {
-			const accountConfigId = randomId();
-			const other = randomId();
+			const accountConfigId = await accountConfigIn(db);
+			const other = await accountConfigIn(db);
 
 			const standing = await repo.create({
 				accountConfigId,
@@ -466,7 +466,7 @@ export const filterRepoSuite = (open: OpenTestStores): void => {
 		});
 
 		test("refreshExpiry leaves a Standing filter untouched", async () => {
-			const accountConfigId = randomId();
+			const accountConfigId = await accountConfigIn(db);
 			const filter = await repo.create({
 				accountConfigId,
 				name: "Standing",
@@ -479,7 +479,7 @@ export const filterRepoSuite = (open: OpenTestStores): void => {
 		});
 
 		test("refreshExpiry leaves a not-yet-expired Temporary filter Active", async () => {
-			const accountConfigId = randomId();
+			const accountConfigId = await accountConfigIn(db);
 			const future = new Date(Date.now() + 86_400_000).toISOString();
 			const filter = await repo.create({
 				accountConfigId,
@@ -495,7 +495,7 @@ export const filterRepoSuite = (open: OpenTestStores): void => {
 		});
 
 		test("refreshExpiry leaves a disabled filter and its reason alone (#1103)", async () => {
-			const accountConfigId = randomId();
+			const accountConfigId = await accountConfigIn(db);
 			const past = new Date(Date.now() - 86_400_000).toISOString();
 			const filter = await repo.create({
 				accountConfigId,
@@ -514,7 +514,7 @@ export const filterRepoSuite = (open: OpenTestStores): void => {
 		});
 
 		test("refreshExpiry lazily patches a past-expiresAt Temporary filter to Expired", async () => {
-			const accountConfigId = randomId();
+			const accountConfigId = await accountConfigIn(db);
 			const past = new Date(Date.now() - 86_400_000).toISOString();
 			const filter = await repo.create({
 				accountConfigId,
@@ -539,7 +539,7 @@ export const filterRepoSuite = (open: OpenTestStores): void => {
 		});
 
 		test("delete removes the row", async () => {
-			const accountConfigId = randomId();
+			const accountConfigId = await accountConfigIn(db);
 			const filter = await repo.create({
 				accountConfigId,
 				name: "To delete",
@@ -556,7 +556,7 @@ export const filterRepoSuite = (open: OpenTestStores): void => {
 		});
 
 		test("listPageByAccountConfig round-trips a continuationToken across pages", async () => {
-			const accountConfigId = randomId();
+			const accountConfigId = await accountConfigIn(db);
 			const created = await Promise.all([
 				repo.create({
 					accountConfigId,
@@ -628,7 +628,7 @@ export const filterRepoSuite = (open: OpenTestStores): void => {
 
 			const given = async () => {
 				const imports = new ConfigImportRepo(db);
-				const accountConfigId = randomId();
+				const accountConfigId = await accountConfigIn(db);
 				await db
 					.insert(accountTable)
 					.values({
