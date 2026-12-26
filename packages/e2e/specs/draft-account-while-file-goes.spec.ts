@@ -120,6 +120,7 @@ test.describe("A file that goes while From is being saved", () => {
 			await file().getByRole("button", { name: "Remove plan.pdf" }).click();
 			await leave(other);
 			await expect(file()).toHaveCount(0);
+			lastSave = Date.now();
 			release();
 
 			// An autosave waits two seconds, and the one that undoes From comes last.
