@@ -126,7 +126,9 @@ export {
 	readMails,
 	type SearchedFolder,
 	type SoughtMail,
+	type StrayRow,
 	soughtMailsOf,
+	strayRowsOf,
 } from "./find-mail.js";
 export {
 	type FlagPushConfig,

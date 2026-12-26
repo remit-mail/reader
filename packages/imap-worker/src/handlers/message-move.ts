@@ -27,6 +27,7 @@ import { findMailboxRow } from "../mailbox-row.js";
 import { withOAuthLifecycle } from "../with-oauth-lifecycle.js";
 import { buildLifecycleDeps } from "../with-oauth-lifecycle-deps.js";
 import { requestSearch } from "./departed-message.js";
+import { ownUidOf } from "./second-row.js";
 
 type EmitSyncMessages = (
 	event: Omit<SyncMessagesEvent, "eventId" | "timestamp">,
@@ -292,7 +293,7 @@ export const handleMessageMove = async (
 
 	// The row's own UID, never the event's: a cursor rebuild since the enqueue
 	// gave the mail another one, and the event's names another mail now.
-	const { uid } = message;
+	let { uid } = message;
 
 	/**
 	 * Put the row back on the pair it was moved off, and say so once.
@@ -613,6 +614,12 @@ export const handleMessageMove = async (
 					);
 					return moveThenResync(
 						async () => {
+							uid = await ownUidOf(
+								{ ctx, account, mailbox, connection },
+								message,
+								"Move",
+							);
+
 							// A cursor rebuild could not tell which mail is the row's own, so
 							// no command can name it.
 							if (uid === 0) {
@@ -624,9 +631,6 @@ export const handleMessageMove = async (
 								);
 								return;
 							}
-
-							// Open source mailbox (not read-only)
-							await connection.openBox(sourceMailboxPath, false);
 
 							commandIssued = true;
 							const result = await connection.moveMessages(
