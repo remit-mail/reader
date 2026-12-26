@@ -1673,8 +1673,7 @@ export class BodySyncService {
 		// A guest answering the reader's own invitation moves their answer on the
 		// organizer's copy, whoever the reader muted. Local only: nothing goes
 		// back to the guest. A reply proposes nothing to add, so it is never
-		// offered as a card, and neither is the reader's own invitation to an
-		// event that is already in the calendar.
+		// offered as a card, and neither is the reader's own invitation.
 		const selfAddresses = (
 			await accountService.listAllByAccountConfig(accountConfigId)
 		).map((account) => account.email);
