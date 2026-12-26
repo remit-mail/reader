@@ -463,7 +463,7 @@ export const readScope = (
 };
 
 /** One write of an edit, prepared and not yet committed. */
-type EventWrite = PutCalendarObjectWrite | DeleteCalendarObjectWrite;
+export type EventWrite = PutCalendarObjectWrite | DeleteCalendarObjectWrite;
 
 /**
  * Turns what a scoped edit resolved to into the store writes it is, in order.
@@ -510,8 +510,13 @@ const prepareScopedWrite = async (
 	return { ok: true, value: [head.value, following.value] };
 };
 
-/** Which part of an event an edit is for, and whether it takes that part away. */
-type EditedPart = Pick<CalendarChangeItem, "kind" | "recurrenceId">;
+/**
+ * Which part of an event an edit is for, whether it takes that part away, and
+ * what it starts from when that isn't the event as it is stored.
+ */
+type EditedPart = Pick<CalendarChangeItem, "kind" | "recurrenceId"> & {
+	startsFrom?: string | undefined;
+};
 
 const partOf = (
 	kind: CalendarChangeItem["kind"],
@@ -522,13 +527,18 @@ const partOf = (
 		scope === RecurrenceScope.This ? toUtcIso(Date.parse(recurrenceId)) : "",
 });
 
+type ConnectedEditDeps = Pick<
+	CalendarEventDeps,
+	"calendarStore" | "newId" | "pushChange"
+>;
+
 /**
  * Puts an event and its open change back as they were before an edit whose job
  * couldn't be queued. False when somebody had the edit before that: a job that
  * is there after all, or a newer edit with a job of its own. It then stays.
  */
 const takeBack = async (
-	deps: CalendarEventDeps,
+	deps: ConnectedEditDeps,
 	edit: Omit<ConnectedUndo, "stored">,
 ): Promise<boolean> => {
 	const writes = await planConnectedUndo({
@@ -559,8 +569,8 @@ const takeBack = async (
  * When the job can't be queued, the edit is taken back and the request fails, so
  * the same request can be sent again.
  */
-const commitConnected = async (
-	deps: CalendarEventDeps,
+export const commitConnected = async (
+	deps: ConnectedEditDeps,
 	collection: CalendarCollectionItem,
 	object: CalendarObjectItem | null,
 	write: EventWrite,
@@ -660,7 +670,7 @@ const commitEdit = async (
  * Runs an edit once more when what it had read was overtaken before it landed.
  * Nothing was written then, so it reads again and decides again.
  */
-const decidingAgain = <T>(edit: () => Promise<T>): Promise<T> =>
+export const decidingAgain = <T>(edit: () => Promise<T>): Promise<T> =>
 	edit().catch((error: unknown) => {
 		if (error instanceof CalendarOvertakenError) return edit();
 		throw error;

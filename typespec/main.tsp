@@ -2374,13 +2374,15 @@ namespace RemitApi {
     @doc("""
       Add the suggested event to a calendar. With `answer` `Tentative` it is added as a maybe, and the suggestion becomes `Tentative` instead of `Accepted`. When the suggestion is a cancellation (`Cancel`), the event in the calendar is marked as cancelled. The organizer gets no mail.
 
+      When the suggestion has `answersIn`, the answer goes to the provider of that connected calendar instead, and the provider tells the organizer. Until the provider has it, `change` says how that stands. The provider can hide an invitation until it is answered. The event is then in the calendar with your answer, and Remit looks it up at the provider. When the provider doesn't have it, or Remit can't pass the answer on, `change` is `Refused` with the reason and `answersIn` is absent. Accept it again to put it in another calendar.
+
       Accepting a suggestion again gives the same event, not a second one.
 
-      Refused (400) when the suggestion already has another answer, was put aside or was replaced by a newer one, when a cancellation is answered with `Tentative`, when the calendar is a subscribed one, and when the invitation can't be read. Refused (409 `change_open`) when the answer has to wait for another open change of the event in a connected calendar.
+      Refused (400) when the suggestion already has another answer, was put aside or was replaced by a newer one, when a cancellation is answered with `Tentative`, when the calendar is a subscribed one, and when the invitation can't be read. Also refused (400) with `answer_in_connected_calendar` for another calendar than `answersIn`, with `not_organizer` when `event` corrects an event that `answersIn` takes the answer for, and with `connected_calendar` for a connected calendar that doesn't take the answer. Refused (409 `change_open`) when the answer has to wait for another open change of the event in a connected calendar.
       """)
     @extension("x-amazon-apigateway-integration", APIGatewayIntegration)
     @extension("x-remit-scope", "calendar")
-    @toolDescription("Accept or tentatively accept a calendar suggestion: it adds the event to a calendar, or marks it cancelled when the suggestion is a cancellation. Sends no mail to the organizer.")
+    @toolDescription("Accept or tentatively accept a calendar suggestion: it adds the event to a calendar, or marks it cancelled when the suggestion is a cancellation. Accept into the calendar in `answersIn` when it is there: its provider then tells the organizer. Otherwise the organizer gets no mail.")
     @commandName("suggestions accept")
     @toolEffect(ToolEffect.Change)
     @post
@@ -2395,10 +2397,10 @@ namespace RemitApi {
       | ConflictError
       | UnauthorizedError;
 
-    @doc("Say no to a suggested event. Nothing changes in a calendar, and the organizer gets no mail. Saying no again does no harm. Refused (400) when the suggestion already has another answer, was put aside or was replaced by a newer one. Reopening it takes an answer back. Refused (409 `change_open`) when the answer has to wait for another open change of the event in a connected calendar.")
+    @doc("Say no to a suggested event. Nothing changes in a calendar, and the organizer gets no mail. When the suggestion has `answersIn`, the answer goes to the provider of that calendar as `accept` describes, and the provider tells the organizer. Saying no again does no harm. Refused (400) when the suggestion already has another answer, was put aside or was replaced by a newer one. Reopening it takes an answer back. Refused (409 `change_open`) when the answer has to wait for another open change of the event in a connected calendar.")
     @extension("x-amazon-apigateway-integration", APIGatewayIntegration)
     @extension("x-remit-scope", "calendar")
-    @toolDescription("Decline a calendar suggestion. Sends no mail to the organizer. Refused once it was accepted; reopen_calendar_suggestion takes that back.")
+    @toolDescription("Decline a calendar suggestion. With `answersIn` the provider of that calendar tells the organizer. Otherwise the organizer gets no mail. Refused once it was accepted; reopen_calendar_suggestion takes that back.")
     @commandName("suggestions decline")
     @toolEffect(ToolEffect.Change)
     @post
@@ -2430,11 +2432,13 @@ namespace RemitApi {
     @doc("""
       Take the answer to a suggested event back, and remove the event it added. The suggestion is `Pending` again, also when you had declined it or put it aside. When you had changed the event from one occurrence on, the later part is removed too. The event stays when the answer to another suggestion still uses it. A filter that `muteSender` made stays, and you can delete it with your other filters. No mail is sent. A suggestion that is `Pending` already stays as it is.
 
+      An event in a connected calendar is never removed. Only your answer on it is taken back, as a `change` that goes to the provider, and the provider can tell the organizer. An answer that hadn't reached the provider yet is simply gone.
+
       Refused (400) for a suggestion that a newer one replaced (`Superseded`), for a cancellation (`Cancel`), and when the event was cancelled since (`answerOvertakenBy` is `Cancellation`). Refused (409 `change_open`) when taking the answer back has to wait for another open change of the event in a connected calendar.
       """)
     @extension("x-amazon-apigateway-integration", APIGatewayIntegration)
     @extension("x-remit-scope", "calendar")
-    @toolDescription("Return an answered or dismissed suggestion to pending, deleting the calendar event written by an accept when no other answer still uses it.")
+    @toolDescription("Return an answered or dismissed suggestion to pending, deleting the calendar event written by an accept when no other answer still uses it. An event in a connected calendar stays, and only the answer on it is taken back.")
     @commandName("suggestions reopen")
     @toolEffect(ToolEffect.Destroy)
     @post
