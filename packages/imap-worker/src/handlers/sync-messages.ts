@@ -4,22 +4,22 @@ import type {
 	IMailboxRepository,
 	IMessageRepository,
 	MailboxLease,
-	MessageItem,
 } from "@remit/data-ports";
 import { AccountRemovedError, LostLeaseError } from "@remit/data-ports/errors";
 import { SyncPhase } from "@remit/domain-enums";
 import type { Logger } from "@remit/logger";
 import { RefreshTokenError } from "@remit/mail-oauth-service";
 import {
-	departedRowsOf,
+	departedOf,
+	ENVELOPES_PER_FETCH,
 	guardConnectionCursor,
 	type IImapConnection,
 	isCursorRebuildNeeded,
-	isGivenBack,
 	isMailboxMutationInFlight,
 	MailConnectionError,
 	type MessageSyncService,
 	type SyncedMessage,
+	unlistedRowsOf,
 } from "@remit/mailbox-service";
 import pMap from "p-map";
 import {
@@ -308,12 +308,13 @@ const syncMailboxMessages = async (
 
 	// Mail that left the folder is in no list of changes, so what the folder holds
 	// is held against its rows. That waits for the round that has read all else: a
-	// mail that only got another place here has been followed by then.
+	// mail that only got another place here has been followed by then. One mail that
+	// left is enough: the search it asks for looks for all of them.
 	const departedSince = async (
 		connection: IImapConnection,
-	): Promise<MessageItem[]> => {
+	): Promise<string | undefined> => {
 		const synced = await mailboxService.get(account.accountId, mailboxId);
-		if (isCursorRebuildNeeded(synced.cursorState)) return [];
+		if (isCursorRebuildNeeded(synced.cursorState)) return undefined;
 		const guarded = guardConnectionCursor(
 			connection,
 			{ mailboxService },
@@ -321,11 +322,18 @@ const syncMailboxMessages = async (
 			synced,
 		);
 		await guarded.openBox(synced.fullPath, true, true);
-		const rows = await departedRowsOf(guarded, messageService, mailboxId);
-		return rows.filter((row) => !isGivenBack(row));
+		const rows = await unlistedRowsOf(guarded, messageService, mailboxId, {
+			which: "Settled",
+		});
+		for (let start = 0; start < rows.length; start += ENVELOPES_PER_FETCH) {
+			const some = rows.slice(start, start + ENVELOPES_PER_FETCH);
+			const [gone] = await departedOf(guarded, some);
+			if (gone) return gone.messageId;
+		}
+		return undefined;
 	};
 
-	const { departed, ...result } = await (async () => {
+	const { gone, ...result } = await (async () => {
 		const connection = await borrowed.getConnection();
 		const syncService = syncServiceFor(connection);
 		const round = await syncService.syncMessages(
@@ -337,7 +345,7 @@ const syncMailboxMessages = async (
 		);
 		return {
 			...round,
-			departed: round.hasMore ? [] : await departedSince(connection),
+			gone: round.hasMore ? undefined : await departedSince(connection),
 		};
 	})().finally(() => borrowed.release());
 	await lease.renew();
@@ -381,9 +389,8 @@ const syncMailboxMessages = async (
 
 	// A mail that another program moved is followed by the sync of its new folder,
 	// so that goes first: this folder takes one more round behind it.
-	const [gone] = departed;
 	if (gone && event.isSecondLook) {
-		await requestSearch(emit, account, gone.messageId, {
+		await requestSearch(emit, account, gone, {
 			departedFrom: mailboxId,
 		});
 	} else if (gone) {

@@ -294,6 +294,7 @@ export type {
 	RescanResultItem,
 	RescanSuccessItem,
 	ResultList,
+	RowPlacement,
 	RowToRebuild,
 	SearchOptions,
 	SenderSignerStandingItem,

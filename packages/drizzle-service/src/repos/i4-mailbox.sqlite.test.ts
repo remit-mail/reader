@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { after, before, describe, test } from "node:test";
-import { MailboxSyncStatus } from "@remit/domain-enums";
+import { MailboxCursorState, MailboxSyncStatus } from "@remit/domain-enums";
 import { NODE_SQLITE_LIMITS } from "../bound-parameters.js";
 import { mailboxTable } from "../schema.js";
 import { openMemorySqlite } from "../sqlite.js";
@@ -111,6 +111,26 @@ describe("MailboxRepo (sqlite)", () => {
 		const waiting = await repo.get(accountId, mailboxId);
 		assert.equal(waiting.syncStatus, MailboxSyncStatus.deleting);
 		assert.equal(waiting.initialSyncCompletedAt, 3000);
+		assert.equal(waiting.updatedAt, 2000);
+	});
+
+	test("markCursorInvalid leaves a folder that waits for its delete the time of that delete", async (t) => {
+		t.mock.timers.enable({ apis: ["Date"], now: 1000 });
+		const accountId = randomUUID();
+		const { mailboxId } = mailboxCreated(
+			await repo.create(makeMailboxInput(accountId)),
+		);
+		t.mock.timers.tick(1000);
+		await repo.transition(accountId, mailboxId, {
+			from: [MailboxSyncStatus.synced],
+			to: MailboxSyncStatus.deleting,
+		});
+		t.mock.timers.tick(1000);
+
+		await repo.markCursorInvalid(accountId, mailboxId, 1);
+
+		const waiting = await repo.get(accountId, mailboxId);
+		assert.equal(waiting.cursorState, MailboxCursorState.cursor_invalid);
 		assert.equal(waiting.updatedAt, 2000);
 	});
 

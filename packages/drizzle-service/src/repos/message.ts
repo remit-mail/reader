@@ -7,6 +7,7 @@ import {
 	NOT_CHECKED,
 	type PlacementPredicate,
 	type RemovedMail,
+	type RowPlacement,
 	type RowToRebuild,
 	readClassifierLabelCounts,
 	readSpamDayCounts,
@@ -1417,6 +1418,34 @@ export class DrizzleMessageRepository implements IMessageRepository {
 				),
 			);
 		return rows.map(toMessageItem);
+	}
+
+	async listActivePlacements(
+		mailboxId: string,
+		uids: readonly number[],
+		which: "All" | "Settled",
+	): Promise<RowPlacement[]> {
+		return this.db
+			.select({
+				messageId: messageTable.messageId,
+				mailboxId: messageTable.mailboxId,
+				uid: messageTable.uid,
+				status: messageTable.status,
+				syncStatus: messageTable.syncStatus,
+				abandonedMutation: messageTable.abandonedMutation,
+			})
+			.from(messageTable)
+			.where(
+				and(
+					eq(messageTable.mailboxId, mailboxId),
+					inList(messageTable.uid, uids),
+					eq(messageTable.status, "active"),
+					which === "Settled"
+						? ne(messageTable.syncStatus, "abandoned")
+						: undefined,
+					ownsItsUid,
+				),
+			);
 	}
 
 	async listIdentityCandidates(

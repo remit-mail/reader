@@ -6,6 +6,7 @@ import {
 	guardConnectionCursor,
 	type IImapConnection,
 	isCursorRebuildNeeded,
+	isGivenBack,
 	isMessageGoneFromOpenMailbox,
 	isPlacementUnsettled,
 	MailboxCursorPausedError,
@@ -15,9 +16,11 @@ import { isAccountDeleted } from "../account-check.js";
 import { tellChangeUndone } from "../change-undone.js";
 import type { BorrowedConnection } from "../connection-pool.js";
 import type { ProcessContext } from "../context.js";
+import { emitFrom } from "../emit.js";
 import type { FlagPushEvent } from "../events.js";
 import { withOAuthLifecycle } from "../with-oauth-lifecycle.js";
 import { buildLifecycleDeps } from "../with-oauth-lifecycle-deps.js";
+import { requestSearch } from "./departed-message.js";
 
 /**
  * How long a change may still go out. Meanwhile the person can have changed the
@@ -66,8 +69,8 @@ const isTooLate = (marker: MessageFlagPushItem): boolean =>
  *   the time this event is processed, and `markerService.find` returns the
  *   CURRENT marker. One that replaces it during the push is kept, because the
  *   marker is deleted only while it asks for the change that was pushed.
- * - An external delete supersedes the marker entirely — handled by
- *   `resolveExhaustedFlagPushFailure`'s `reconciled` outcome.
+ * - An external delete supersedes the marker entirely: the search that the
+ *   `departed` outcome asks for removes the marker with the row.
  *
  * Cursor-guarded (#1272, epic #1281 invariant 5): the connection is wrapped
  * via `guardConnectionCursor` around the mailbox's current `openBox` choke
@@ -129,9 +132,7 @@ export const handleFlagPush = async (
 
 	const [message] = await messageService.get([messageId]);
 
-	// The message row is already gone — some other reconciliation path (body
-	// sync, placement move, a prior flag-push exhaustion) already deleted it.
-	// The marker is orphaned; drop it without touching IMAP.
+	// The row is gone, so its marker is orphaned; drop it without touching IMAP.
 	if (!message) {
 		await markerService.delete(marker);
 		log.info(
@@ -345,14 +346,8 @@ export const handleFlagPush = async (
 				// two terminal outcomes (epic invariant 3) instead of
 				// dead-lettering with no diagnosis.
 				const { outcome } = await resolveExhaustedFlagPushFailure(
-					{ messageService, log },
+					{ log },
 					{
-						placement: {
-							status: message.status,
-							syncStatus: message.syncStatus,
-							mailboxId: message.mailboxId,
-							uid: message.uid,
-						},
 						accountId,
 						accountConfigId,
 						messageId,
@@ -367,7 +362,11 @@ export const handleFlagPush = async (
 					},
 				);
 
-				if (outcome === "reconciled") {
+				if (outcome === "departed") {
+					if (isGivenBack(message)) return;
+					await requestSearch(emitFrom(ctx), account, messageId, {
+						departedFrom: mailbox.mailboxId,
+					});
 					return;
 				}
 

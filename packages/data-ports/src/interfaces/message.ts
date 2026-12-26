@@ -9,6 +9,7 @@ import type {
 	PlacementPredicate,
 	PlacementTransitionInput,
 	ResultList,
+	RowPlacement,
 	RowToRebuild,
 	SightedMailWrite,
 	UpdateMessageInput,
@@ -121,6 +122,15 @@ export interface IMessageRepository {
 	 * and a `deleted` row.
 	 */
 	listByUids(mailboxId: string, uids: number[]): Promise<MessageItem[]>;
+	/**
+	 * Where the `active` rows of {@link listByUids} stand. With `Settled`, a row
+	 * that a move, a delete or a search gave up on (`abandoned`) is left out.
+	 */
+	listActivePlacements(
+		mailboxId: string,
+		uids: readonly number[],
+		which: "All" | "Settled",
+	): Promise<RowPlacement[]>;
 	/**
 	 * Rows of this account with one of these Date values, and the rows that hold
 	 * one of these ids whatever their Date, so one read also says which ids are
