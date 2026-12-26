@@ -36,6 +36,10 @@ export const isMailboxPresentUpstream = (error: unknown): boolean => {
 	);
 };
 
+/** The reason of a folder change whose last attempt ended without an answer. */
+export const CUT_OFF =
+	"The change was cut off before it was finished. Try again";
+
 const PERMANENT_REFUSALS = new Set(["NOPERM", "CANNOT", "ALREADYEXISTS"]);
 
 export const isMailboxRefusedUpstream = (error: unknown): boolean =>

@@ -1359,9 +1359,14 @@ describe("deleting a folder", () => {
 			const assertMailStays = async () => {
 				assert.deepEqual(w.imap.commands("DELETE"), []);
 				assert.deepEqual(w.imap.commands("MOVE"), []);
+				const waiting = await mailbox(w, mailboxId);
+				assert.equal(waiting?.syncStatus, MailboxSyncStatus.deleting);
+
+				await run(w, lastEvent(w, "MAILBOX_DELETE"));
+				assert.deepEqual(w.imap.commands("DELETE"), []);
 				const row = await mailbox(w, mailboxId);
 				assert.equal(row?.syncStatus, MailboxSyncStatus.failed);
-				assert.match(row?.syncFailureReason ?? "", /Delete it again/);
+				assert.match(row?.syncFailureReason ?? "", /still holds 1 message/);
 			};
 			return { w, mailboxId, press, assertMailStays };
 		};

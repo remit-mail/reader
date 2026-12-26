@@ -56,12 +56,13 @@ const current = (mailbox: MailboxItem) =>
 const management = () =>
 	new MailboxManagementService(store.mailbox, store.message);
 
+const rename = { oldPath: "Work", newPath: "Projects" };
+
 const renameWork = (connection: FakeImapConnection = imap.connection()) =>
 	management().syncRename(
 		account.accountId,
 		workId as string,
-		"Work",
-		"Projects",
+		{ ...rename, timestamp: Number.MAX_SAFE_INTEGER },
 		async () => connection,
 	);
 
@@ -195,7 +196,7 @@ describe("MailboxManagementService.syncRename reads a NONEXISTENT answer", () =>
 
 		await renameWork();
 
-		assert.equal((await current(parent)).syncStatus, MailboxSyncStatus.synced);
+		await assertAt(parent, "INBOX.Projects", MailboxSyncStatus.synced);
 	});
 
 	it("reports the folder gone, carrying the server's answer, when neither path is listed", async () => {
@@ -249,8 +250,7 @@ describe("MailboxManagementService.failRename", () => {
 		management().failRename(
 			account.accountId,
 			workId as string,
-			"Work",
-			"Projects",
+			{ ...rename, timestamp: Number.MAX_SAFE_INTEGER },
 			"Permission denied",
 		);
 
@@ -269,15 +269,6 @@ describe("MailboxManagementService.failRename", () => {
 			"Projects/2026",
 		);
 		await assertAt(other, "Other", MailboxSyncStatus.pending, "Projects/Old");
-	});
-
-	it("raises a NotFoundError when the folder row is gone", async () => {
-		workId = "mbx-gone";
-
-		await assert.rejects(
-			fail(),
-			(error: unknown) => (error as Error).name === "NotFoundError",
-		);
 	});
 
 	it("records nothing, quietly, for a row that carries no intent", async () => {

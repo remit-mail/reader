@@ -254,11 +254,13 @@ export {
 	MailboxQueueService,
 	standardMailboxManagement,
 } from "./mailbox-queue.js";
+export type { RenamedFolder } from "./mailbox-rename-settle.js";
 export {
 	MailboxSyncService,
 	type SyncAccountInfo,
 } from "./mailbox-sync.js";
 export {
+	CUT_OFF,
 	FolderCreateSettleError,
 	FolderDeleteSettleError,
 	FolderGoneUpstreamError,

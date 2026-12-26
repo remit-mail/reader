@@ -131,6 +131,7 @@ describe("GET /accounts/{accountId}/sync/status", () => {
 				imap.connection(),
 				new Set(),
 				async () => {},
+				0,
 			);
 		const inboxUnseen = async () => {
 			const { mailboxes } = (await (await getStatus()).json()) as {
