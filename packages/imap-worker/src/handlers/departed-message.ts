@@ -43,7 +43,8 @@ export type Whereabouts =
 	| { kind: "Found"; fullPath: string; mailbox?: MailboxItem }
 	/** A folder may hold the mail, or could not be asked. */
 	| { kind: "InDoubt" }
-	| { kind: "Nowhere" };
+	/** `hasCopy` when another row lists a copy of the mail. */
+	| { kind: "Nowhere"; hasCopy: boolean };
 
 interface SearchDeps {
 	mailboxService: Pick<IMailboxRepository, "listAllByAccount">;
@@ -77,11 +78,13 @@ export const whereaboutsOf = async (
 	const known = await mailboxService.listAllByAccount(accountId);
 	const before = new Map<string, string>();
 	let isInDoubt = false;
+	let hasCopy = false;
 	for (const fullPath of await ask(foldersToAsk)) {
 		const mailbox = known.find((row) => row.fullPath === fullPath);
 		const { kind, arrivals } = await ask(async (connection) => {
 			const arrivals = await arrivalsOf(connection, fullPath);
 			const search = await findMail(connection, mailbox ?? { fullPath });
+			if (search.kind === "Absent" && search.hasCopy) hasCopy = true;
 			return { kind: search.kind, arrivals };
 		}).catch((error: unknown) => {
 			if (!isFolderClosedUpstream(error)) throw error;
@@ -107,7 +110,7 @@ export const whereaboutsOf = async (
 			return { kind: "InDoubt" };
 		}
 	}
-	return { kind: "Nowhere" };
+	return { kind: "Nowhere", hasCopy };
 };
 
 /** Whether the mail may still be in some folder. It answers "moved or gone", never "moved here". */

@@ -1030,6 +1030,39 @@ describe("copying a message", () => {
 	});
 });
 
+describe("copying a batch with a message that is being erased", () => {
+	it("copies none of it", async () => {
+		await world();
+		const stays = await rowIn(inbox, 11);
+		const erased = await rowIn(inbox, 12);
+		await service().deleteMessages(
+			account.accountConfigId,
+			[erased],
+			account.accountId,
+			{ permanent: true },
+		);
+
+		await assert.rejects(
+			service().copyMessages(
+				account.accountConfigId,
+				[stays, erased],
+				archive.mailboxId,
+				account.accountId,
+			),
+			MessagePlacementUnsettledError,
+		);
+
+		assert.deepEqual(
+			await store.message.listAllByMailbox(archive.mailboxId),
+			[],
+		);
+		assert.deepEqual(
+			queue.map((event) => event.body.type),
+			["MESSAGE_DELETE"],
+		);
+	});
+});
+
 describe("a copied message's body", () => {
 	it("stays findable by a word in it in the destination", async () => {
 		await world();

@@ -8,7 +8,6 @@
 import { Readable, type Transform } from "node:stream";
 import { MessageSystemFlag } from "@remit/domain-enums";
 import type { ImapFlow, StatusQuery } from "imapflow";
-import { hasCapability } from "imapflow/lib/tools.js";
 import { AddressListBound } from "./address-list-bound.js";
 import { statusOrThrow } from "./mailbox-status.js";
 import type {
@@ -1236,7 +1235,7 @@ export class ImapFlowConnection {
 		client: ImapFlow,
 		uids: readonly number[],
 	): Promise<boolean> => {
-		if (hasCapability(client, "UIDPLUS")) return false;
+		if (client.capabilities.has("UIDPLUS")) return false;
 		const own = new Set(uids);
 		return (await this.search(["DELETED"])).some((uid) => !own.has(uid));
 	};
@@ -1276,7 +1275,7 @@ export class ImapFlowConnection {
 		// Without MOVE, imapflow copies the mail and erases the original. A move
 		// that did nothing answers like one the server left out: unconfirmed.
 		if (
-			!hasCapability(client, "MOVE") &&
+			!client.capabilities.has("MOVE") &&
 			(await this.erasesOthers(client, uids))
 		) {
 			return { destination, uidValidity: 0, uidMap: new Map() };
@@ -1311,7 +1310,7 @@ export class ImapFlowConnection {
 			throw new Error("No mailbox selected");
 		}
 
-		if (hasCapability(client, "MOVE")) {
+		if (client.capabilities.has("MOVE")) {
 			await client.messageMove("1:*", destination, { uid: true });
 			return;
 		}

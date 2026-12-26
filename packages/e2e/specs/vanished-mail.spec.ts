@@ -7,6 +7,7 @@ import {
 	waitForServerMailbox,
 } from "../src/imap.js";
 import { type IsolatedRun, provisionIsolatedRun } from "../src/provision.js";
+import { holdRoute } from "../src/routes.js";
 import {
 	advanceTo,
 	barMove,
@@ -53,6 +54,12 @@ test.describe("Moving a mail that has just left its folder", () => {
 			storageState: run.storageState,
 		});
 		const page = await context.newPage();
+		// The app asks for a sync as it opens, and that sync can follow the mail to
+		// Archive before the move below. Then the list is not behind any more.
+		await holdRoute(page, /\/accounts\/[^/]+\/sync$/, {
+			until: page.waitForEvent("close", { timeout: 0 }),
+			methods: ["POST"],
+		});
 		await page.goto(`/mail/${run.inboxId}`);
 		const row = (subject: string) =>
 			page.locator("[data-message-row]").filter({ hasText: subject });
