@@ -3,8 +3,8 @@
 // Driven end to end against a docker stand-in (remit-test/fake-docker.sh), so
 // what is asserted is the wrapper's real control flow: the order the steps run
 // in, what it writes to .env and to its own volume, and which verdict it
-// reaches. The ordering assertions are the point — a sequence that takes the
-// snapshot after the stop, or writes the tag at commit, passes every
+// reaches. The ordering assertions are the point — a sequence that copies the
+// databases before the stop, or writes the tag at commit, passes every
 // per-function test and is still wrong.
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
@@ -643,21 +643,11 @@ describe("remit update — the happy path", () => {
 		assert.equal(box.dotenv("REMIT_TAG"), "v1.5.0");
 	});
 
-	it("takes the snapshot before anything is stopped", () => {
+	it("copies the databases between the stop and the start", () => {
 		const log = box.log();
-		assert.ok(orderOf(log, "run snapshot") >= 0, "no snapshot was taken");
-		assert.ok(orderOf(log, "run snapshot") < orderOf(log, "compose stop"));
-	});
-
-	it("writes the tag before the stop, not at commit", () => {
-		// The .env write leaves no trace in the docker log, so the breadcrumb's
-		// own ordering is what proves it: the phase reached `stopping` only
-		// after set_var, and the stop follows the phase.
-		const log = box.log();
-		assert.ok(
-			orderOf(log, "compose stop") <
-				orderOf(log, "compose up -d queue migrate backend"),
-		);
+		const copied = orderOf(log, "run snapshot");
+		assert.ok(orderOf(log, "compose stop") < copied);
+		assert.ok(copied < orderOf(log, "compose up -d queue migrate backend"));
 	});
 
 	it("starts a gate set that serves nobody", () => {
@@ -1626,7 +1616,7 @@ describe("the restore", () => {
 	const restore = box
 		.volumeScripts()
 		.split("--- volume script ---")
-		.find((s) => s.includes("cp "));
+		.find((s) => s.includes("rm -f /data/sqlite"));
 
 	it("unlinks the WAL and shared-memory sidecars before copying", () => {
 		assert.ok(
@@ -1654,19 +1644,15 @@ describe("the snapshot", () => {
 	const snap = box
 		.volumeScripts()
 		.split("--- volume script ---")
-		.find((s) => s.includes("snapshot_db"));
+		.find((s) => s.includes("copy_db"));
 
 	it("runs as uid 1000, so no root-owned sidecar lands on the volume", () => {
 		assert.ok(snap.includes("su-exec 1000:1000"));
 	});
 
-	it("goes through the shared VACUUM INTO primitive", () => {
-		assert.ok(snap.includes(". /snapshot-db.sh"));
-	});
-
 	it("takes the one remit.db every function shares, once", () => {
-		assert.deepEqual(snap.match(/snapshot_db \S+/g), [
-			"snapshot_db /data/sqlite/remit.db",
+		assert.deepEqual(snap.match(/copy_db \/\S+/g), [
+			"copy_db /data/sqlite/remit.db",
 		]);
 	});
 });
@@ -1684,13 +1670,13 @@ describe("the snapshot of an install that names a file per database", () => {
 	const snap = box
 		.volumeScripts()
 		.split("--- volume script ---")
-		.find((s) => s.includes("snapshot_db"));
+		.find((s) => s.includes("copy_db"));
 
 	it("takes each configured file", () => {
-		assert.deepEqual(snap.match(/snapshot_db \S+/g), [
-			"snapshot_db /data/sqlite/app.db",
-			"snapshot_db /data/sqlite/mail.db",
-			"snapshot_db /data/sqlite/search.db",
+		assert.deepEqual(snap.match(/copy_db \/\S+/g), [
+			"copy_db /data/sqlite/app.db",
+			"copy_db /data/sqlite/mail.db",
+			"copy_db /data/sqlite/search.db",
 		]);
 	});
 });
@@ -2936,11 +2922,7 @@ describe("the lock", () => {
 		});
 		try {
 			await waitFor(() => {
-				try {
-					return box.breadcrumb().includes("phase=stopping");
-				} catch {
-					return false;
-				}
+				return box.log().includes("compose stop");
 			});
 		} finally {
 			process.kill(-child.pid, "SIGKILL");
@@ -2957,6 +2939,197 @@ describe("the lock", () => {
 		const result = box.run(["update", "--recover"]);
 		assert.equal(result.status, 0, result.stderr);
 		assert.ok(box.stateJson().run.outcome !== null);
+	});
+});
+
+// The stand-in hangs in the step that `hang` names, and the update is killed
+// there.
+async function cutOff(box, hang) {
+	writeFileSync(join(box.fake, `hang-${hang}`), "");
+	const child = spawn("sh", [REMIT, "update"], {
+		env: box.env,
+		detached: true,
+		stdio: "ignore",
+	});
+	const step = hang === "stop" ? "compose stop" : "run snapshot";
+	try {
+		await waitFor(() => box.log().includes(step));
+	} finally {
+		process.kill(-child.pid, "SIGKILL");
+	}
+	rmSync(join(box.fake, `hang-${hang}`));
+	await waitForLockFree(box.deployment);
+}
+
+// Holds the lock of a running update until `release` is called.
+async function runningUpdate(box) {
+	const holder = spawn(
+		"sh",
+		["-c", 'exec 7<"$0"; flock 7; echo; sleep 20', box.deployment],
+		{ detached: true, stdio: ["ignore", "pipe", "ignore"] },
+	);
+	await new Promise((held) => holder.stdout.once("data", held));
+	return () => process.kill(-holder.pid, "SIGKILL");
+}
+
+describe("the copy of the databases holds everything stored until the server stopped", () => {
+	const STORED = "stored while it stopped";
+
+	it("puts that back when the update fails", () => {
+		const box = sandbox({
+			realDb: true,
+			scenario: {
+				probe: "fail",
+				probe2: "ok",
+				migrate_exit: 0,
+				target_schema: 9,
+				target_schema2: 8,
+				stop_stores: STORED,
+			},
+		});
+		assert.equal(box.run(["update"]).status, 0);
+		assert.equal(box.stateJson().run.outcome, "rolledBack");
+		assert.deepEqual(messageSubjects(box.liveDb), ["hello", STORED]);
+		assert.equal(box.liveSchema(), 8);
+	});
+
+	it("takes in what is still in the write-ahead log", () => {
+		const box = sandbox({ realDb: true, scenario: { probe: "ok" } });
+		// Killed with the database open, so the log is left beside it.
+		spawnSync("node", [
+			"-e",
+			`const { DatabaseSync } = require("node:sqlite");
+			const db = new DatabaseSync(${JSON.stringify(box.liveDb)});
+			db.exec("INSERT INTO message VALUES (2, 'in the log')");
+			process.kill(process.pid, "SIGKILL");`,
+		]);
+		assert.ok(statSync(`${box.liveDb}-wal`).size > 0);
+		assert.equal(box.run(["update"]).status, 0);
+		assert.deepEqual(messageSubjects(box.snapshotDb()), [
+			"hello",
+			"in the log",
+		]);
+	});
+});
+
+describe("an update that ends before the databases are copied", () => {
+	const goesBack = (box) => {
+		assert.equal(box.stateJson().run.outcome, "rolledBack");
+		assert.equal(box.dotenv("REMIT_TAG"), "v1.0.0");
+		assert.deepEqual(box.running(), ALL_SERVICES.split(" ").sort());
+		assert.ok(!box.log().includes("run restore"));
+		assert.deepEqual(messageSubjects(box.liveDb), ["hello"]);
+	};
+
+	it("starts nothing of the new version while a service still runs", () => {
+		const box = sandbox({
+			realDb: true,
+			scenario: { probe: "ok", stop_leaves: "smtp-worker" },
+		});
+		assert.notEqual(box.run(["update"]).status, 0);
+		goesBack(box);
+		assert.ok(!box.log().includes("run snapshot"));
+		assert.match(box.stateJson().run.message, /could not all be stopped/);
+	});
+
+	it("starts the version that ran when the copy fails", () => {
+		const box = sandbox({
+			realDb: true,
+			scenario: { probe: "ok", snapshot: "fail" },
+		});
+		assert.notEqual(box.run(["update"]).status, 0);
+		goesBack(box);
+		assert.match(box.stateJson().run.message, /could not be copied/);
+	});
+
+	for (const hang of ["stop", "snapshot"]) {
+		it(`starts the version that ran after it was cut off in the ${hang}`, async () => {
+			const box = sandbox({ realDb: true, scenario: { probe: "ok" } });
+			await cutOff(box, hang);
+			const result = box.run(["update", "--recover"]);
+			assert.equal(result.status, 0, result.stderr);
+			goesBack(box);
+		});
+	}
+});
+
+describe("an update at a shell that was cut off", () => {
+	const record = (box) => join(box.deployment, ".update", "breadcrumb");
+	const cutOffAtAShell = async () => {
+		const box = sandbox({
+			operatorShell: true,
+			realDb: true,
+			scenario: { probe: "ok" },
+		});
+		await cutOff(box, "snapshot");
+		return box;
+	};
+
+	it("is finished by the next update, which then installs the release", async () => {
+		const box = await cutOffAtAShell();
+		const result = box.run(["update"]);
+		assert.equal(result.status, 0, result.stderr);
+		assert.match(result.stdout, /restored to v1\.0\.0 and is serving again/);
+		assert.equal(box.dotenv("REMIT_TAG"), "v1.5.0");
+		assert.ok(box.running().includes("smtp-worker"));
+		assert.ok(!existsSync(record(box)));
+	});
+
+	for (const command of [["restart"], ["update", "--recover"]]) {
+		it(`is finished by remit ${command.join(" ")}`, async () => {
+			const box = await cutOffAtAShell();
+			const result = box.run(command);
+			assert.equal(result.status, 0, result.stderr);
+			assert.equal(box.dotenv("REMIT_TAG"), "v1.0.0");
+			assert.ok(box.running().includes("smtp-worker"));
+			assert.ok(!existsSync(record(box)));
+		});
+	}
+
+	it("is left alone when its record is of an earlier release", () => {
+		const box = sandbox({ operatorShell: true, scenario: { probe: "ok" } });
+		mkdirSync(dirname(record(box)), { recursive: true });
+		writeFileSync(
+			record(box),
+			"runId=run-1\nfromVersion=v0.9.0\nrestored=no\nphase=rollingBack\n",
+		);
+		assert.equal(box.run(["restart"]).status, 0);
+		assert.ok(!box.log().includes("run restore"));
+		assert.ok(!box.log().includes("compose stop"));
+	});
+});
+
+describe("one update at a time, wherever it was started", () => {
+	for (const [what, args, operatorShell] of [
+		["an update at a shell", ["update"], true],
+		["an update from the app", ["update"], false],
+		["a restart", ["restart"], true],
+	]) {
+		it(`refuses ${what} while an update runs`, async () => {
+			const box = sandbox({ operatorShell, scenario: { probe: "ok" } });
+			const release = await runningUpdate(box);
+			const result = box.run(args);
+			release();
+			assert.notEqual(result.status, 0);
+			assert.match(result.stderr, /already running/);
+			assert.ok(!box.log().includes("compose stop"));
+			assert.ok(!box.log().includes("compose up"));
+		});
+	}
+});
+
+describe("the updater finishes an update with the wrapper that drives it", () => {
+	it("has the release's wrapper", () => {
+		const box = sandbox({
+			scenario: { probe: "ok" },
+			releaseWrapper: `${WRAPPER_SOURCE}\n# the next release\n`,
+		});
+		const result = box.run(["update"]);
+		assert.equal(result.status, 0, result.stderr);
+		assert.match(
+			readFileSync(join(box.dir, "bin", "remit"), "utf8"),
+			/# the next release/,
+		);
 	});
 });
 
@@ -4289,7 +4462,7 @@ async function waitFor(predicate, timeoutMs = 15_000) {
 // guess at how long reaping takes.
 async function waitForLockFree(lockPath) {
 	await waitFor(() => {
-		const probe = spawnSync("sh", ["-c", `exec 9>"${lockPath}"; flock -n 9`]);
+		const probe = spawnSync("flock", ["-n", lockPath, "true"]);
 		return probe.status === 0;
 	});
 }
