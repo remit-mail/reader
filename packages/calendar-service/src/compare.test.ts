@@ -676,6 +676,17 @@ describe("guests", () => {
 		});
 	});
 
+	it("sends another answer to a provider that asks again", async () => {
+		assert.deepEqual(
+			await compare(
+				{ ...SINGLE, ...bob("ACCEPTED") },
+				bob("DECLINED"),
+				bob("NEEDS-ACTION"),
+			),
+			{ "bob@example.com": "Send" },
+		);
+	});
+
 	it("leaves the answers and names of other guests alone", async () => {
 		assert.deepEqual(
 			await compare(

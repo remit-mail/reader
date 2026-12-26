@@ -47,6 +47,11 @@ const LUNCH = calendar(...series(ANN, BOB));
 describe("saysTheSame", () => {
 	for (const [what, other, expected] of [
 		["the order of the guests", calendar(...series(BOB, ANN)), true],
+		[
+			"the program that wrote it",
+			LUNCH.replace("-//test//EN", "-//other//EN"),
+			true,
+		],
 		["the revision", calendar(...series("SEQUENCE:3", ANN, BOB)), true],
 		["the answer of a guest", calendar(...series(ANN_COMES, BOB)), true],
 		[

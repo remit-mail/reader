@@ -6,11 +6,13 @@ import {
 	type IConfigImportRepository,
 	type PendingConfigImportRefs,
 } from "@remit/data-ports";
+import { AccountOvertakenError } from "@remit/data-ports/errors";
 import { ConfigImportState } from "@remit/domain-enums";
-import { and, desc, eq } from "drizzle-orm";
+import { and, desc, eq, getColumns, sql } from "drizzle-orm";
 import type { RepositoryDb } from "../db.js";
 import { NotFoundError } from "../error.js";
 import { randomId } from "../id.js";
+import { accountTable } from "../schema/i4-account-config.js";
 import { configImportTable } from "../schema/i4-config-import.js";
 import { holdsRef, isRef, swapRefs } from "./config-import-refs.js";
 
@@ -59,22 +61,40 @@ function rowToConfigImport(
 export class ConfigImportRepo implements IConfigImportRepository {
 	constructor(private db: DB) {}
 
-	async create(input: CreateConfigImportInput): Promise<ConfigImportItem> {
+	/** The write itself looks the accounts up, so a removal can't end in between. */
+	async create(
+		input: CreateConfigImportInput,
+		heldAccountIds: readonly string[],
+	): Promise<ConfigImportItem> {
 		const now = Date.now();
+		const values: typeof configImportTable.$inferSelect = {
+			importId: randomId(),
+			accountConfigId: input.accountConfigId,
+			schemaVersion: input.schemaVersion,
+			state: input.state ?? ConfigImportState.Pending,
+			document: input.document,
+			unresolvedRefs: input.unresolvedRefs,
+			createdAt: now,
+			completedAt: input.completedAt ?? 0,
+			updatedAt: now,
+		};
+		const columns = Object.entries(getColumns(configImportTable)).map(
+			([name, column]) =>
+				sql.param(values[name as keyof typeof values], column),
+		);
 		const [row] = await this.db
 			.insert(configImportTable)
-			.values({
-				importId: randomId(),
-				accountConfigId: input.accountConfigId,
-				schemaVersion: input.schemaVersion,
-				state: input.state ?? "Pending",
-				document: input.document as never,
-				unresolvedRefs: input.unresolvedRefs as never,
-				createdAt: now,
-				completedAt: input.completedAt ?? 0,
-				updatedAt: now,
-			})
+			.select(
+				sql`select ${sql.join(columns, sql`, `)} where not exists (
+					select 1 from json_each(${JSON.stringify(heldAccountIds)}) as held
+					where held.value not in (
+						select ${accountTable.accountId} from ${accountTable}
+						where ${accountTable.deletedAt} is null
+					)
+				)`,
+			)
 			.returning();
+		if (!row) throw new AccountOvertakenError();
 		return rowToConfigImport(row);
 	}
 
