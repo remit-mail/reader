@@ -30,6 +30,7 @@ import {
 } from "./account.js";
 import { AccountSignInOperations } from "./account-oauth.js";
 import { CalendarDetailOperations } from "./calendar.js";
+import { CalendarChangeOperations } from "./calendar-change.js";
 import {
 	CalendarEventDetailOperations,
 	CalendarEventOperations,
@@ -192,6 +193,23 @@ const read = onEvent("CalendarEventDetailOperations_getCalendarEvent");
 const update = onEvent("CalendarEventDetailOperations_updateCalendarEvent");
 const remove = onEvent("CalendarEventDetailOperations_deleteCalendarEvent");
 
+/** The person's answer to the change of this event that waits for them. */
+const resolve = async (
+	object: { calendarObjectId: string },
+	keep: "Mine" | "Theirs",
+	changeId?: string,
+): Promise<Answer> =>
+	CalendarChangeOperations.CalendarEventChangeOperations_resolveCalendarChange(
+		contextOf({
+			params: { calendarObjectId: object.calendarObjectId },
+			requestBody: {
+				changeId: changeId ?? (await openChange(object)).changeId,
+				keep,
+			},
+		}),
+		caller,
+	) as Promise<Answer>;
+
 const on = (recurrenceId: string, scope = "This") => ({ scope, recurrenceId });
 
 const list = async (): Promise<Record<string, unknown>[]> => {
@@ -238,8 +256,8 @@ const stored = async (object: {
 const arrived = async (
 	lines: string[] = [],
 	collection = calendar,
+	resourceName: string = base36uuid(),
 ): Promise<CalendarObjectItem> => {
-	const resourceName = base36uuid();
 	const write = await prepareCalendarObject(collection, {
 		accountConfigId: collection.accountConfigId,
 		calendarId: collection.calendarId,
@@ -393,6 +411,7 @@ describe("a new event in a connected calendar", () => {
 			state: "Pending",
 			atProvider: false,
 			reason: "",
+			icalData: object.icalData,
 		});
 	});
 
@@ -924,7 +943,9 @@ describe("an edit whose job can't be queued", () => {
 				recurrenceId,
 				summary,
 			]),
-			changes: changes.map(({ updatedAt: _moment, ...change }) => change),
+			changes: changes.map(
+				({ createdAt: _, updatedAt: __, ...change }) => change,
+			),
 		};
 	};
 
@@ -998,6 +1019,33 @@ describe("an edit whose job can't be queued", () => {
 				kind: "Delete",
 				send: () => remove(now, {}, {}, ifMatch(now)),
 			};
+		},
+		"an answer that keeps the person's version": async () => {
+			const object = await arrived();
+			await update(object, { summary: "Retro" });
+			await settleAs(object, { state: "Conflict", reason: "Changed" });
+			return { kind: "Put", send: () => resolve(object, "Mine") };
+		},
+		"an answer that deletes one date after all": async () => {
+			const object = await arrived([DAILY]);
+			await remove(object, {}, on(DAY_2));
+			await settleAs(object, { state: "Conflict", reason: "Changed" });
+			return { kind: "Delete", send: () => resolve(object, "Mine") };
+		},
+		"an answer that takes back a delete": async () => {
+			const object = await arrived([DAILY]);
+			await remove(object, {}, on(DAY_2));
+			await settleAs(object, {
+				state: "Unconfirmed",
+				attempt: { ...ATTEMPT, icalData: "" },
+			});
+			return { kind: "Put", send: () => resolve(object, "Theirs") };
+		},
+		"an answer that makes a deleted event again": async () => {
+			const object = await arrived();
+			await update(object, { summary: "Retro" });
+			await settleAs(object, { state: "Conflict", baseIcalData: "" });
+			return { kind: "Put", send: () => resolve(object, "Mine") };
 		},
 	};
 
@@ -1083,6 +1131,138 @@ describe("an edit whose job can't be queued", () => {
 		assert.match(change.icalData, /SUMMARY:Retro/);
 		assert.match(change.icalData, /LOCATION:Room 4/);
 		await assertQueued(object);
+	});
+});
+
+describe("an answer to a change", () => {
+	const asked = async (patch: Partial<PutCalendarChangeInput> = {}) => {
+		const object = await arrived();
+		await update(object, { summary: "Retro" });
+		await settleAs(object, { state: "Conflict", reason: "Changed", ...patch });
+		return object;
+	};
+
+	const settled = ({ calendarObjectId }: CalendarObjectItem) => {
+		const { accountConfigId } = caller.identity;
+		return client.calendarStore.commit([
+			{ kind: "DeleteChange", accountConfigId, calendarObjectId },
+		]);
+	};
+
+	it("is refused when the change went out or another took its place", async () => {
+		const object = await asked();
+		const { changeId } = await openChange(object);
+		const late = async () => {
+			const { statusCode, body } = await resolve(object, "Mine", changeId);
+			return [statusCode, body?.code];
+		};
+
+		overtakeWith(() => settleAs(object, { changeId: base36uuid() }));
+		assert.deepEqual(await late(), [409, "change_replaced"]);
+		await settleAs(object, { changeId, state: "Pending" });
+		assert.deepEqual(await late(), [409, "change_replaced"]);
+		await settled(object);
+		assert.deepEqual(await late(), [409, "change_replaced"]);
+		await remove(object);
+		await settled(object);
+		assert.deepEqual(await late(), [404, "not_found"]);
+		assert.equal(jobs.length, 2);
+	});
+
+	it("stays when a job had it after all", async () => {
+		const object = await asked();
+		beforeSend = async () => {
+			await settleAs(object, { attempt: ATTEMPT });
+			throw new Error("the answer of the queue got lost");
+		};
+
+		assert.equal((await resolve(object, "Mine")).summary, "Retro");
+		assert.deepEqual((await openChange(object)).attempt, ATTEMPT);
+	});
+
+	it("waits while the calendar is off, whatever it is", async () => {
+		const object = await asked();
+		await client.account.update(accountId, {
+			syncedServices: [AccountService.Mail],
+		});
+
+		for (const keep of ["Mine", "Theirs"] as const) {
+			const { statusCode, body } = await resolve(object, keep);
+			assert.deepEqual([statusCode, body?.code], [400, "read_only_calendar"]);
+		}
+		assert.ok(await changeOf(object));
+	});
+
+	it("never takes a version that couldn't be stored for the provider's", async () => {
+		// The event still shows the person's own version then.
+		const object = await arrived();
+		await update(object, { summary: "Retro" });
+		const before = await openChange(object);
+		await settleAs(object, { state: "Conflict" });
+		await resolve(object, "Mine");
+
+		const { baseIcalData, icalData } = await openChange(object);
+		assert.deepEqual(
+			[baseIcalData, icalData],
+			[before.baseIcalData, before.icalData],
+		);
+	});
+
+	it("takes out an event that nothing of ever left, also when dates of it differ", async () => {
+		// An answer to an invitation that the provider doesn't have waits like this.
+		const name = "invitation:series";
+		const lines = [
+			...organizedBy(GUEST, OWN),
+			DAILY,
+			"END:VEVENT",
+			"BEGIN:VEVENT",
+			`UID:${name}@example.com`,
+			"DTSTAMP:20260801T090000Z",
+			"RECURRENCE-ID:20260902T090000Z",
+			"DTSTART:20260902T110000Z",
+			"DTEND:20260902T120000Z",
+			"SUMMARY:Later",
+		];
+		const object = await arrived(lines, calendar, name);
+		const { accountConfigId } = caller.identity;
+		const { calendarId, calendarObjectId, resourceName } = object;
+		await client.calendarStore.commit([
+			{ kind: "RequireConnectedCalendar", calendar },
+			{
+				kind: "PutChange",
+				change: {
+					accountConfigId,
+					calendarId,
+					calendarObjectId,
+					resourceName,
+					changeId: base36uuid(),
+					recurrenceId: "",
+					kind: "Put",
+					state: "Refused",
+					baseIcalData: "",
+					// Without the dates that differ, as every change of a whole event.
+					icalData: object.icalData.replace(
+						/(END:VEVENT\r\n)BEGIN:VEVENT[\s\S]*?END:VEVENT\r\n/,
+						"$1",
+					),
+					reason: "Google doesn't have this invitation.",
+				},
+			},
+		]);
+
+		const again = await resolve(object, "Mine");
+		assert.equal(again.calendarObjectId, calendarObjectId);
+		await assertQueued(object);
+		assert.equal(
+			(await stored(object)).icalData.trim(),
+			object.icalData.trim(),
+		);
+
+		await settleAs(object, { state: "Refused", reason: "Still not there." });
+		assert.equal((await resolve(object, "Theirs")).statusCode, 204);
+		assert.deepEqual(await storedIn(calendar), []);
+		assert.equal(await changeOf(object), null);
+		assert.equal(jobs.length, 1);
 	});
 });
 

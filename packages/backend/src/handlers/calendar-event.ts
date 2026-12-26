@@ -54,6 +54,7 @@ import {
 	shapeScheduledUpdate,
 	toOffsetIso,
 	toUtcIso,
+	versionOfPerson,
 } from "@remit/calendar-service";
 import type {
 	AccountItem,
@@ -319,7 +320,7 @@ const parsedOrThrow = async (
  * from its bytes, the reader's own place on it, and what the provider of a
  * connected calendar still has to get.
  */
-const toEventResponse = async (
+export const toEventResponse = async (
 	deps: CalendarDeps,
 	{ collection, object }: ResolvedResource,
 	sends: CalendarSchedulingSend[],
@@ -361,7 +362,14 @@ const toEventResponse = async (
 		attendeeCounts: countAttendees(attendees),
 		sends,
 		...(organizedElsewhere(collection, parsed) && { organizedElsewhere: true }),
-		...(change && { change: toChangeResponse(change) }),
+		...(change && {
+			change: {
+				...toChangeResponse(change),
+				...(change.kind === CalendarChangeKind.Put && {
+					icalData: await versionOfPerson(change, object, collection.timezone),
+				}),
+			},
+		}),
 	};
 };
 
@@ -537,8 +545,8 @@ type ConnectedEditDeps = Pick<
  * couldn't be queued. False when somebody had the edit before that: a job that
  * is there after all, or a newer edit with a job of its own. It then stays.
  */
-const takeBack = async (
-	deps: ConnectedEditDeps,
+export const takeBack = async (
+	deps: Pick<CalendarEventDeps, "calendarStore">,
 	edit: Omit<ConnectedUndo, "stored">,
 ): Promise<boolean> => {
 	const writes = await planConnectedUndo({
@@ -933,7 +941,7 @@ export interface ScopedRequest {
 	ifMatch: string | undefined;
 }
 
-interface ResolvedResource {
+export interface ResolvedResource {
 	collection: CalendarCollectionItem;
 	object: CalendarObjectItem;
 }
@@ -1253,7 +1261,7 @@ export const deleteCalendarEventFor = async (
 };
 
 /** The collection holding a resource, found among the ones given. */
-const locateResource = async (
+export const locateResource = async (
 	deps: CalendarDeps,
 	collections: CalendarCollectionItem[],
 	calendarObjectId: string,
@@ -1281,6 +1289,7 @@ export const answerRefusal = (error: { code: string; message: string }) => {
 		case "EtagMismatch":
 			return preconditionFailed(error.message);
 		case "ChangeOpen":
+		case "ChangeReplaced":
 			return conflict(error);
 		default:
 			return badRequest(error);

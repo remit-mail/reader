@@ -158,6 +158,11 @@ export type CalendarEventDetailOperationIds = MatchPrefix<
 	OperationIds
 >;
 
+export type CalendarChangeOperationIds = MatchPrefix<
+	"CalendarChangeOperations_" | "CalendarEventChangeOperations_",
+	OperationIds
+>;
+
 export type CalendarFreeBusyOperationIds = MatchPrefix<
 	"CalendarFreeBusyOperations_",
 	OperationIds
@@ -274,9 +279,7 @@ export type PublicOperationIds =
  * Operations of the contract that have no handler yet, and answer 501. The
  * handler and the entry here change places in one step (issue #1817).
  */
-export type PendingOperationIds =
-	| "CalendarChangeOperations_listOpenCalendarChanges"
-	| "CalendarEventChangeOperations_resolveCalendarChange";
+export type PendingOperationIds = never;
 
 export type OperationHandler<
 	_T extends OperationIds = OperationIds,
