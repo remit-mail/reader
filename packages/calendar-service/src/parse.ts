@@ -193,6 +193,11 @@ const readTimes = (calendar: ParsedCalendar, recurs: boolean): void => {
 	let properties = 0;
 	let months = 0;
 	for (const vevent of events) {
+		const slot = vevent.getFirstPropertyValue("recurrence-id");
+		if (!vevent.hasProperty("dtstart")) {
+			if (slot instanceof ICAL.Time) slot.utcOffset();
+			continue;
+		}
 		if (recurs || !vevent.hasProperty("dtend")) {
 			work.spend(hoursOf(vevent.getFirstPropertyValue("duration")));
 		}
@@ -200,7 +205,6 @@ const readTimes = (calendar: ParsedCalendar, recurs: boolean): void => {
 		event.startDate.utcOffset();
 		event.endDate.utcOffset();
 		if (event.endDate.year > LAST_YEAR) throw new EventRefused();
-		const slot = vevent.getFirstPropertyValue("recurrence-id");
 		if (slot instanceof ICAL.Time) {
 			months = Math.max(months, monthsBetween(slot, event.startDate));
 		}
@@ -208,7 +212,7 @@ const readTimes = (calendar: ParsedCalendar, recurs: boolean): void => {
 		properties = Math.max(properties, vevent.jCal[1].length);
 	}
 	calendar.occurrenceWork = 30 + properties / 10 + months;
-	if (!recurs) return;
+	if (!recurs || !master.hasProperty("dtstart")) return;
 
 	const rules = master.getAllProperties("rrule");
 	const rdates = master.getAllProperties("rdate");
@@ -248,6 +252,18 @@ export const parseCalendar = (
 	refusing(() => readEvent(icalData, work));
 
 /**
+ * Reads a guest's reply as `parseCalendar` does, and also one that holds only
+ * the dates it answers (RFC 5546 3.2.3). The first of those is then the
+ * `master`. A VEVENT of a reply may lack its DTSTART too. Nothing read this way
+ * may be stored.
+ */
+export const parseReply = (
+	icalData: string,
+	work = new CalendarWork(),
+): Promise<CalendarResult<ParsedCalendar>> =>
+	refusing(() => readEvent(icalData, work, { isReply: true }));
+
+/**
  * Reads one part of an event: a VCALENDAR with one VEVENT, which is a single
  * event, a series without its changed dates, or one changed date alone. Its
  * VEVENT comes back as the `master`, also when it carries a RECURRENCE-ID.
@@ -272,13 +288,14 @@ export const parseEventPart = (
 const readEvent = async (
 	icalData: string,
 	work: CalendarWork,
+	{ isReply = false } = {},
 ): Promise<CalendarResult<ParsedCalendar>> => {
 	const read = await readEvents(icalData, work);
 	if (!read.ok) return read;
 	const { component, events } = read.value;
 
 	const masters = events.filter((event) => !event.hasProperty("recurrence-id"));
-	if (masters.length === 0) {
+	if (masters.length === 0 && !isReply) {
 		return calendarFailure(
 			"NoMasterEvent",
 			"every VEVENT carries a RECURRENCE-ID, so there is no event for them to override",
@@ -290,11 +307,13 @@ const readEvent = async (
 			`one resource holds one event, and this one holds ${masters.length}`,
 		);
 	}
+	const master = (masters[0] ?? events[0]) as ICAL.Component;
 	return readCalendar(
 		component,
-		masters[0] as ICAL.Component,
-		events.filter((event) => event.hasProperty("recurrence-id")),
+		master,
+		events.filter((event) => event !== master),
 		work,
+		{ isReply },
 	);
 };
 
@@ -347,6 +366,7 @@ const readCalendar = (
 	master: ICAL.Component,
 	overrides: ICAL.Component[],
 	work: CalendarWork,
+	{ isReply = false } = {},
 ): CalendarResult<ParsedCalendar> => {
 	const uid = master.getFirstPropertyValue("uid");
 	if (typeof uid !== "string" || uid === "") {
@@ -363,7 +383,10 @@ const readCalendar = (
 		);
 	}
 
-	if (!master.hasProperty("dtstart")) {
+	const undated = [master, ...overrides].some(
+		(event) => !event.hasProperty("dtstart"),
+	);
+	if (undated && !isReply) {
 		return calendarFailure("MissingDtStart", "the VEVENT declares no DTSTART");
 	}
 

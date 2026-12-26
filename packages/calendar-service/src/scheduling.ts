@@ -4,6 +4,7 @@ import {
 	CalendarInviteMethod,
 } from "@remit/domain-enums";
 import ICAL from "ical.js";
+import { CALENDAR_PRODID } from "./build.js";
 import { type CalendarResult, calendarFailure } from "./errors.js";
 import { overridesBySlot } from "./expand.js";
 import {
@@ -194,14 +195,15 @@ export const bumpSequence = async (icalData: string): Promise<string> => {
 
 /**
  * Writes the reader's PARTSTAT. `recurrenceId` names the one occurrence
- * answered, or `""` for the series. Answered DTSTAMP is the organizer's
- * ordering key when two replies cross, so the reply is stamped, not the event.
+ * answered, or `""` for the series. A null answer is one that was taken back.
+ * Answered DTSTAMP is the organizer's ordering key when two replies cross, so
+ * the reply is stamped, not the event.
  */
 export const applyAnswer = async (
 	icalData: string,
 	collectionTimezone: string,
 	attendee: string,
-	answer: CalendarInviteAnswerValue,
+	answer: CalendarInviteAnswerValue | null,
 	recurrenceId: string,
 ): Promise<CalendarResult<string>> => {
 	const calendar = await parsedOrThrow(icalData);
@@ -217,7 +219,10 @@ export const applyAnswer = async (
 		);
 	}
 	for (const line of lines) {
-		line.setParameter("partstat", PARTSTAT_OF_ANSWER[answer]);
+		line.setParameter(
+			"partstat",
+			answer === null ? "NEEDS-ACTION" : PARTSTAT_OF_ANSWER[answer],
+		);
 		line.removeParameter("rsvp");
 	}
 	return { ok: true, value: serializeCalendar(calendar.component) };
@@ -247,7 +252,8 @@ export interface SchedulingMessage {
 /**
  * The VCALENDAR one scheduling message carries (RFC 5546), built from the
  * stored resource it is about. The stored resource never carries METHOD
- * (RFC 4791 4.1); the message always does.
+ * (RFC 4791 4.1); the message always does. Its PRODID is this server's, also
+ * when another program made the event, so the copy in Sent is known as ours.
  */
 export const buildSchedulingMessage = async (
 	icalData: string,
@@ -257,6 +263,7 @@ export const buildSchedulingMessage = async (
 	const { component } = calendar;
 	component.removeAllProperties("method");
 	component.addPropertyWithValue("method", ICAL_METHOD[input.method]);
+	component.updatePropertyWithValue("prodid", CALENDAR_PRODID);
 	const stamp = ICAL.Time.fromJSDate(input.now, true);
 	const attendee = normalized(input.attendee.email);
 

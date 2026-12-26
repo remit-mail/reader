@@ -224,6 +224,11 @@ export type MessageCalendarSuggestionOperationIds = MatchPrefix<
 	OperationIds
 >;
 
+export type AccountOpenChangeOperationIds = MatchPrefix<
+	"AccountOpenChangeOperations_",
+	OperationIds
+>;
+
 export type AccountSignInOperationIds = MatchPrefix<
 	"AccountSignInOperations_",
 	OperationIds
@@ -262,6 +267,7 @@ export interface PublicHandlerContext<K extends QueueName = never> {
 export type PublicOperationIds =
 	| "MicrosoftOAuthOperations_microsoftOAuthCallback"
 	| "OAuthOperations_oauthCallback"
+	| "CalendarNotificationOperations_receiveCalendarNotification"
 	| "CalendarFeedOperations_getCalendarFeedIcal";
 
 /**

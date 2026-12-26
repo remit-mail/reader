@@ -58,7 +58,7 @@ model UpdateCalendarInput {
 
 @doc("A calendar collection as the API returns it.")
 model CalendarResponse {
-  ...OmitProperties<CalendarCollection, "syncCursor">;
+  ...OmitProperties<CalendarCollection, "syncCursor" | "watchedUntil">;
 }
 
 @doc("Every calendar collection of the caller's account config, url segment first. Unpaginated: an account holds a handful of calendars, and a page boundary in a sidebar is a bug waiting to happen.")
@@ -117,6 +117,22 @@ model OpenCalendarChange {
 @doc("Every change that waits for the person, over all their calendars.")
 model OpenCalendarChangeList {
   items: OpenCalendarChange[];
+}
+
+@doc("A calendar change that is lost when its account goes, or the sign-in of that account.")
+model AccountOpenChange {
+  ...OmitProperties<OpenCalendarChange, "start">;
+
+  @doc("When the changed part starts, as an ISO 8601 date-time with zone offset. For a whole series its first date. It is empty, and so is `summary`, for an event that the provider doesn't have and that is deleted again.")
+  start: String64;
+}
+
+@doc("Every calendar change of one account that may not have reached the provider, oldest first.")
+model AccountOpenChangesResponse {
+  items: AccountOpenChange[];
+
+  @doc("Stands for exactly these changes. Opaque: hand it back as it is.")
+  confirmation: string;
 }
 
 @doc("The person's answer to a change that waits for the person.")
@@ -291,7 +307,7 @@ model CreateCalendarEventInput {
   @doc("The calendar to put the event in")
   calendarId: UUID;
 
-  @doc("An id of your own for the new event: a lower-case UUID without its hyphens. When you save again with the same id, for example after an error, that changes the same event to what you give now. Its guests stay when you leave out `attendees`, and an empty list takes them off. The event stays in its calendar, also when you give another `calendarId`. Left out, the event gets an id from the server. In a connected calendar it has no effect.")
+  @doc("An id of your own for the new event: a lower-case UUID without its hyphens. When you save again with the same id, for example after an error, that changes the same event to what you give now. Its guests stay when you leave out `attendees`, and an empty list takes them off. The event stays in its calendar, also when you give another `calendarId`. Left out, the event gets an id from the server. An event that was deleted since is made again. In a connected calendar you get a 409 while that delete, or a change that waits for the person, is still open.")
   @minLength(32)
   @maxLength(32)
   @pattern("^[0-9a-f]+$")

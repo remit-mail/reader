@@ -90,7 +90,12 @@ const syncBody = (messageId: string, source: FakeImapConnection) =>
 			createdAt: inbox.createdAt,
 		},
 		async () => source,
-		{ force: false, concurrency: 1, bytesInFlight: 1024 * 1024 },
+		{
+			force: false,
+			concurrency: 1,
+			bytesInFlight: 1024 * 1024,
+			isLastAttempt: true,
+		},
 	);
 
 const warnings = async () =>
@@ -140,6 +145,32 @@ describe("a message whose headers fail to sync", () => {
 
 		await syncHeaders();
 
+		assert.deepEqual(await warnings(), []);
+	});
+
+	it("has a warning when the mail server's answer leaves it out, until it syncs", async () => {
+		const uid = imap.deliver("INBOX", eml({ "Message-ID": "<a@example.com>" }));
+		imap.dropsFromNextFetch.add(uid);
+
+		await syncHeaders();
+		assert.deepEqual(await warnings(), [{ uid, stage: "Header", attempts: 1 }]);
+
+		await syncHeaders();
+		assert.deepEqual(await warnings(), []);
+	});
+
+	it("has that warning too in a folder that Remit had read before", async () => {
+		imap.deliver("INBOX", eml({ "Message-ID": "<a@example.com>" }));
+		await syncFolder(store, account, inbox, imap);
+		const uid = imap.deliver("INBOX", eml({ "Message-ID": "<b@example.com>" }));
+		const { fetchMessages } = connection;
+		connection.fetchMessages = async () => [];
+
+		await syncHeaders();
+		assert.deepEqual(await warnings(), [{ uid, stage: "Header", attempts: 1 }]);
+
+		connection.fetchMessages = fetchMessages;
+		await syncHeaders();
 		assert.deepEqual(await warnings(), []);
 	});
 

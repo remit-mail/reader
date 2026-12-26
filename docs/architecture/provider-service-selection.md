@@ -8,7 +8,7 @@ An Outlook or Gmail account syncs mail only, calendar only, or both.
 
 Two booleans spread the "one service or more" rule across two fields, so no single write validates on its own, and storage can hold the empty choice that D6 refuses. A third service then costs a third field and a third clause at every call site, where a set costs one enum member. `POST /accounts/oauth/{provider}/start` maps the set straight onto a scope list.
 
-`isActive: false` is the deletion tombstone fence the workers read, so it cannot carry "mail off, calendar on".
+`isActive` is one flag for the whole account, so it cannot carry "mail off, calendar on".
 
 ## D2 - the set holds `Mail` and `Calendar`, and an app password brings only `Mail`
 
@@ -32,4 +32,6 @@ A connected calendar is read only while its account holds `Calendar`.
 
 `PATCH` also answers 400 when the new set names a service the account's OAuth grant never covered, and the error names `POST /accounts/oauth/{provider}/start` with the account's own provider as the route. Adding a service is a consent round trip: the scopes come from the authorization request, so a PATCH alone cannot grant them, and it leaves a row claiming a service the token cannot reach.
 
-`isActive: false` cannot mean "syncs nothing". That flag is the tombstone fence and pairs with `deletedAt`, so reusing it makes a live account read the same as one the cascade is deleting. `DELETE /accounts/{accountId}` is the route to syncing nothing.
+`isActive: false` does not mean "syncs nothing", and it does not mark a removed account. `PATCH /accounts/{accountId}` sets the flag, and an imported account starts with `false`. The account stays in the lists, and no worker acts on the flag.
+
+`deletedAt` marks a removed account. The workers, the removal and the account lists go by it. `DELETE /accounts/{accountId}` sets it together with `isActive: false`, and is the route to syncing nothing.

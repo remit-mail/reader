@@ -21,6 +21,7 @@ import {
 	FETCHED_PIECE_BYTES,
 	FlagRefusedError,
 	MailCutOffError,
+	OtherMailMarkedError,
 } from "../types.js";
 
 interface StoredMessage {
@@ -729,6 +730,14 @@ export class FakeImapConnection implements IImapConnection {
 	deleteMessages = async (uids: number[]): Promise<number> => {
 		this.server.run("EXPUNGE", `${this.selected} ${this.uidList(uids)}`);
 		const folder = this.writable();
+		if (
+			!this.server.uidplus &&
+			[...folder.messages].some(
+				([uid, { flags }]) => flags.has("\\Deleted") && !uids.includes(uid),
+			)
+		) {
+			throw new OtherMailMarkedError(`${this.selected}`);
+		}
 		let deleted = 0;
 		for (const uid of uids) {
 			if (!folder.messages.delete(uid)) continue;

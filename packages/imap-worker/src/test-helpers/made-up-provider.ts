@@ -4,7 +4,9 @@ import type {
 	RemoteCalendar,
 	RemoteChange,
 	RemotePart,
+	SignInClient,
 	UnreadablePart,
+	WatchRequest,
 } from "@remit/mail-oauth-service";
 import { unusedPort } from "./process-context.js";
 
@@ -33,6 +35,14 @@ export class MadeUpProvider {
 	list: RemoteCalendar[] = [];
 	/** Each read that was asked for, as its calendar and its cursor. */
 	readonly reads: { calendarId: string; cursor: string }[] = [];
+	/** Without one, as here, remit doesn't ask for reports of changes. */
+	client?: SignInClient;
+	/** Each request for reports, with how many reads went before it. */
+	readonly watches: (WatchRequest & { calendarId: string; after: number })[] =
+		[];
+	/** What the provider answers to such a request. */
+	watch: () => { until: number } | null | Promise<{ until: number }> = () =>
+		null;
 	/** Runs after a part was handed over, with how many went before it. */
 	afterPart: (handedOver: number) => Promise<void> | void = () => {};
 	/** Runs once every part is handed over, and before the new cursor is. */
@@ -156,8 +166,20 @@ export class MadeUpProvider {
 			write: () => {
 				throw new Error("a read writes nothing at the provider");
 			},
+			watch: async (_token, calendarId, request) => {
+				this.watches.push({
+					...request,
+					calendarId,
+					after: this.reads.length,
+				});
+				return this.watch();
+			},
+			readNotification: () => {
+				throw new Error("a read gets no call from the provider");
+			},
 		};
 		return {
+			client: this.client,
 			provider: {
 				key: PROVIDER,
 				name: "Example",

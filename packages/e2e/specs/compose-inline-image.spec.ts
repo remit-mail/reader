@@ -30,7 +30,7 @@ const expectInline = (shape: MimeShape): string => {
 	expect(image).toMatchObject({
 		filename: SCREENSHOT.name,
 		disposition: "inline",
-		content: Buffer.from(SCREENSHOT.base64, "base64").toString("utf8"),
+		content: Buffer.from(SCREENSHOT.base64, "base64").toString("latin1"),
 	});
 	const contentId = image?.contentId?.replace(/^<|>$/g, "") ?? "";
 	expect(contentId).toMatch(/@remit$/);

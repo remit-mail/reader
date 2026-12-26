@@ -4,13 +4,13 @@ import type {
 	AccountItem,
 	CreateMessageInput,
 	MailboxItem,
-	MessageItem,
 } from "@remit/data-ports";
 import { MessagePlacementUnsettledError } from "@remit/data-ports/errors";
 import { deriveAddressId } from "@remit/data-ports/id";
 import { MessageMoveService } from "./message-move.js";
 import { PlacementMoveService } from "./placement-move.js";
 import { resolveExhaustedPlacementMoveFailure } from "./placement-move-terminal.js";
+import { outcomesOf } from "./side-by-side.js";
 import { eml, FakeImapServer } from "./test-helpers/fake-imap.js";
 import {
 	arriveAt,
@@ -33,6 +33,7 @@ let imap: FakeImapServer;
 let account: AccountItem;
 let inbox: MailboxItem;
 let archive: MailboxItem;
+let receipts: MailboxItem;
 let junk: MailboxItem;
 let trash: MailboxItem;
 
@@ -44,6 +45,7 @@ beforeEach(async () => {
 	account = await seedAccount(store);
 	inbox = await seedMailbox(store, account, "INBOX");
 	archive = await seedMailbox(store, account, "Archive");
+	receipts = await seedMailbox(store, account, "Receipts");
 	junk = await seedMailbox(store, account, "Junk", { specialUse: "Junk" });
 	trash = await seedMailbox(store, account, "Trash", { specialUse: "Trash" });
 	for (const mailbox of await store.mailbox.listAllByAccount(
@@ -122,6 +124,76 @@ const settleElsewhere = (messageId: string) => () =>
 	store.message.updateUid(messageId, 907, archive.mailboxId);
 
 describe("a classification filing", () => {
+	it("counts a mail as moved whose push has already run, and leaves its marker alone", async () => {
+		const confirmed = await rowIn(inbox, 42);
+		const running = await rowIn(inbox, 43);
+		const waiting = await rowIn(inbox, 44);
+		// Another job queued these pushes before the batch of this one is answered.
+		capture.answer(async () => {
+			await confirmMove(confirmed, 900);
+			await store.placementMove.updateState(running, "processing");
+		});
+
+		const ended = await filing().moveSideBySide(
+			account.accountConfigId,
+			[confirmed, running, waiting],
+			async (messageId) => [
+				messageId,
+				archive.mailboxId,
+				account.accountId,
+				inbox.mailboxId,
+			],
+		);
+
+		assert.deepEqual(outcomesOf(ended), ["filed", "filed", "filed"]);
+		const markers = await Promise.all(
+			[confirmed, running, waiting].map((id) => store.placementMove.find(id)),
+		);
+		assert.deepEqual(
+			markers.map((marker) => marker?.state),
+			[undefined, "processing", "queued"],
+		);
+	});
+
+	for (const [name, again] of [
+		["another folder", () => receipts],
+		["the same folder", () => archive],
+	] as const) {
+		it(`finishes a move to ${name} whose job stopped while an earlier one was still queueing`, async () => {
+			const messageId = await rowIn(inbox, 42);
+			// The first move is confirmed and put back by hand, and a second job stops
+			// between its marker and its move, before the first job hears of the queue.
+			capture.answer(async () => {
+				capture.answer(async () => {});
+				await confirmMove(messageId, 900);
+				await store.message.transitionPlacement(
+					messageId,
+					{ mailboxId: archive.mailboxId, uid: 900 },
+					{ mailboxId: inbox.mailboxId, uid: 43 },
+				);
+				beforeNext(store.message, "transitionPlacement", async () => {
+					throw new Error("the second job stopped");
+				});
+				await assert.rejects(file(messageId, again()), /second job stopped/);
+			});
+			await file(messageId, archive);
+			assert.equal(
+				(await store.placementMove.find(messageId))?.state,
+				"pending",
+			);
+			const sent = queue.length;
+
+			await file(messageId, again());
+
+			assert.equal((await row(messageId)).mailboxId, again().mailboxId);
+			assert.equal(queue.length, sent + 1);
+			assert.equal(
+				(await store.placementMove.find(messageId))?.state,
+				"queued",
+			);
+		});
+	}
+
 	it("moves the row and its listing locally, leaves a queued marker and enqueues the push", async () => {
 		const messageId = await rowIn(inbox, 42);
 
@@ -369,12 +441,7 @@ describe("a user mutation writes only against the placement it read", () => {
 });
 
 describe("a filing that exhausted its retries", () => {
-	const resolve = (
-		messageId: string,
-		uid: number,
-		source: MailboxItem,
-		placement: Pick<MessageItem, "status" | "mailboxId" | "uid">,
-	) =>
+	const resolve = (messageId: string, uid: number, source: MailboxItem) =>
 		resolveExhaustedPlacementMoveFailure(
 			{
 				messageService: store.message,
@@ -382,7 +449,6 @@ describe("a filing that exhausted its retries", () => {
 				log: silentLog,
 			},
 			{
-				placement,
 				accountId: account.accountId,
 				accountConfigId: account.accountConfigId,
 				messageId,
@@ -397,33 +463,25 @@ describe("a filing that exhausted its retries", () => {
 		const uid = imap.deliver("INBOX", eml({}));
 		const messageId = await rowIn(inbox, uid);
 		await file(messageId, junk);
-		const read = await row(messageId);
-		return {
-			messageId,
-			uid,
-			placement: {
-				status: read.status,
-				mailboxId: read.mailboxId,
-				uid: read.uid,
-			},
-		};
+		return { messageId, uid };
 	};
 
-	it("removes the row of a message gone from the folder it left", async () => {
-		const { messageId, uid, placement } = await filedFromInbox();
+	it("writes nothing about a message that left its folder", async () => {
+		const { messageId, uid } = await filedFromInbox();
+		const before = await row(messageId);
 		imap.expunge("INBOX", uid);
 
-		const { outcome } = await resolve(messageId, uid, inbox, placement);
+		const { outcome } = await resolve(messageId, uid, inbox);
 
-		assert.equal(outcome, "reconciled");
-		await assert.rejects(row(messageId));
-		assert.equal(await store.placementMove.find(messageId), null);
+		assert.equal(outcome, "departed");
+		assert.deepEqual(await row(messageId), before);
+		assert.ok(await store.placementMove.find(messageId));
 	});
 
 	it("puts a message still in its source back there instead of leaving it moving", async () => {
-		const { messageId, uid, placement } = await filedFromInbox();
+		const { messageId, uid } = await filedFromInbox();
 
-		const { outcome } = await resolve(messageId, uid, inbox, placement);
+		const { outcome } = await resolve(messageId, uid, inbox);
 
 		assert.equal(outcome, "broken");
 		const restored = await row(messageId);
@@ -436,7 +494,7 @@ describe("a filing that exhausted its retries", () => {
 	});
 
 	it("does not read a dropped FETCH row as the message being gone", async () => {
-		const { messageId, uid, placement } = await filedFromInbox();
+		const { messageId, uid } = await filedFromInbox();
 		const connection = imap.connection();
 		connection.fetchMessages = async () => [];
 
@@ -447,7 +505,6 @@ describe("a filing that exhausted its retries", () => {
 				log: silentLog,
 			},
 			{
-				placement,
 				accountId: account.accountId,
 				accountConfigId: account.accountConfigId,
 				messageId,
@@ -463,10 +520,10 @@ describe("a filing that exhausted its retries", () => {
 	});
 
 	it("leaves a row another lane already settled to that lane", async () => {
-		const { messageId, uid, placement } = await filedFromInbox();
+		const { messageId, uid } = await filedFromInbox();
 		await confirmMove(messageId, 5);
 
-		const { outcome } = await resolve(messageId, uid, inbox, placement);
+		const { outcome } = await resolve(messageId, uid, inbox);
 
 		assert.equal(outcome, "broken");
 		const after = await row(messageId);

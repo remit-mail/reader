@@ -11,9 +11,16 @@ import { RefreshTokenError } from "@remit/mail-oauth-service";
 import { encryptRefreshToken } from "@remit/mailbox-service/account-credentials";
 import { MailConnectionError } from "@remit/mailbox-service/types";
 import { type EmitEvent, emitFrom } from "../emit.js";
-import type { SyncMailboxesEvent, SyncMessagesEvent } from "../events.js";
+import type {
+	MessageMoveEvent,
+	SyncMailboxesEvent,
+	SyncMessageBodyEvent,
+	SyncMessagesEvent,
+} from "../events.js";
 import { mail, openStore, type World } from "../test-helpers/test-world.js";
+import { handleMessageMove } from "./message-move.js";
 import { syncMailboxes } from "./sync-mailboxes.js";
+import { syncMessageBody } from "./sync-message-body.js";
 import { syncMessages } from "./sync-messages.js";
 
 const discoveryEvent = (accountId: string): SyncMailboxesEvent => ({
@@ -491,5 +498,199 @@ describe("flag pushes the server does not have yet", () => {
 			(await world.client.account.get(accountId)).syncPhase,
 			SyncPhase.complete,
 		);
+	});
+});
+
+describe("mail that stayed without its text", () => {
+	const DAY_MS = 24 * 60 * 60 * 1000;
+
+	const askedFor = (world: World) => {
+		const jobs = world
+			.queued()
+			.filter((body) => body.type === "SYNC_MESSAGE_BODY");
+		world.queue.sent.length = 0;
+		return jobs as unknown as SyncMessageBodyEvent[];
+	};
+
+	const round = async (world: World) => {
+		await syncMailboxes(discoveryEvent(world.account.accountId), world.ctx());
+		return askedFor(world);
+	};
+
+	const mailIn = async (world: World, path: string) => {
+		const { mailboxId } = await folderAt(world, path);
+		const [row] = await world.client.message.listAllByMailbox(mailboxId);
+		return row;
+	};
+
+	it("gets it later, where it is, in a round that finds nothing new", async (t) => {
+		const world = await settledWorld(t);
+		t.mock.timers.enable({ apis: ["Date"], now: Date.now() });
+
+		assert.deepEqual(await round(world), []);
+		t.mock.timers.tick(DAY_MS + 1000);
+		const jobs = await round(world);
+		assert.equal(jobs.length, 3);
+		assert.deepEqual(await round(world), []);
+		for (const job of jobs) await syncMessageBody(job, world.ctx(), 1);
+
+		for (const path of ["INBOX", "Sent", "Archive"]) {
+			const row = await mailIn(world, path);
+			assert.ok(row.bodyStorageKey);
+			assert.deepEqual(
+				await world.client.syncWarning.listByMailboxId(row.mailboxId),
+				[],
+			);
+		}
+		assert.deepEqual(await round(world), []);
+	});
+
+	it("is asked for again a day later when that request got lost", async (t) => {
+		const world = await settledWorld(t);
+		t.mock.timers.enable({ apis: ["Date"], now: Date.now() });
+		t.mock.timers.tick(DAY_MS + 1000);
+		world.queue.answer(async () => {
+			throw new Error("queue down");
+		});
+		await assert.rejects(round(world), /queue down/);
+		world.queue.answer(async () => {});
+		world.queue.sent.length = 0;
+
+		assert.deepEqual(await round(world), []);
+		t.mock.timers.tick(DAY_MS + 1000);
+		assert.equal((await round(world)).length, 3);
+	});
+
+	it("is not asked for again when each delivery of that request died on it", async (t) => {
+		const world = await settledWorld(t);
+		const { attempts } = world.ctx().config;
+		t.mock.timers.enable({ apis: ["Date"], now: Date.now() });
+		t.mock.timers.tick(DAY_MS + 1000);
+		const dieOn = (job: SyncMessageBodyEvent, count: number) =>
+			new Promise<void>((died, reject) => {
+				const storage = {
+					...world.client.storage,
+					storeMessageBody: () => {
+						died();
+						return new Promise<never>(() => {});
+					},
+				};
+				syncMessageBody(
+					job,
+					world.ctx({ client: { ...world.client, storage } }),
+					count,
+				).catch(reject);
+			});
+
+		const jobs = await round(world);
+		assert.equal(jobs.length, 3);
+		for (const job of jobs) {
+			for (let count = 1; count <= attempts.body; count++) {
+				await dieOn(job, count);
+			}
+			const [warning] = await world.client.syncWarning.listByMailboxId(
+				job.mailboxId,
+			);
+			assert.equal(warning.attempts, attempts.body);
+		}
+
+		t.mock.timers.tick(30 * DAY_MS);
+		assert.deepEqual(await round(world), []);
+	});
+
+	it("is asked for once more when every job for it failed, and not again when that fails too", async (t) => {
+		const world = await settledWorld(t);
+		const { attempts } = world.ctx().config;
+		t.mock.timers.enable({ apis: ["Date"], now: Date.now() });
+		const { messageId, uid } = await mailIn(world, "INBOX");
+		for (const path of ["Sent", "Archive"]) {
+			const other = await mailIn(world, path);
+			await world.client.message.update(other.messageId, {
+				bodyStorageKey: "file:///stored",
+			});
+		}
+		const storage = {
+			...world.client.storage,
+			storeMessageBody: async () => {
+				throw new Error("storage is away");
+			},
+		};
+		const failJobs = async (jobs: SyncMessageBodyEvent[]) => {
+			assert.deepEqual(
+				jobs.map((job) => job.messages),
+				[[{ messageId, uid }]],
+			);
+			for (let count = 1; count <= attempts.body; count++) {
+				await assert.rejects(
+					syncMessageBody(
+						jobs[0],
+						world.ctx({ client: { ...world.client, storage } }),
+						count,
+					),
+					/storage is away/,
+				);
+			}
+		};
+		const changedElsewhere = async (flags: string[]) => {
+			world.imap.store("INBOX", [uid], flags);
+			await syncMailboxes(discoveryEvent(world.account.accountId), world.ctx());
+			const folderJobs = world
+				.queued()
+				.filter((body) => body.type === "SYNC_MESSAGES");
+			world.queue.sent.length = 0;
+			for (const job of folderJobs) {
+				await syncMessages(job as unknown as SyncMessagesEvent, world.ctx());
+			}
+			return askedFor(world);
+		};
+		t.mock.timers.tick(DAY_MS - 60_000);
+		await failJobs(await changedElsewhere(["\\Seen"]));
+		await failJobs(await changedElsewhere(["\\Seen", "\\Flagged"]));
+
+		t.mock.timers.tick(120_000);
+		assert.deepEqual(await round(world), []);
+		t.mock.timers.tick(DAY_MS);
+		await failJobs(await round(world));
+
+		assert.deepEqual(await round(world), []);
+		t.mock.timers.tick(30 * DAY_MS);
+		assert.deepEqual(await round(world), []);
+	});
+
+	it("is asked for once when its move was given back and the mail is gone", async (t) => {
+		const world = await settledWorld(t);
+		const { accountConfigId, accountId } = world.account;
+		const { messageId, mailboxId, uid } = await mailIn(world, "INBOX");
+		const archive = await folderAt(world, "Archive");
+		await world.client.messageMove.moveMessage(
+			accountConfigId,
+			messageId,
+			archive.mailboxId,
+			accountId,
+			mailboxId,
+		);
+		const move = world.queued().find(({ type }) => type === "MESSAGE_MOVE");
+		world.imap.expunge("INBOX", uid);
+		await handleMessageMove(
+			move as unknown as MessageMoveEvent,
+			world.ctx(),
+			1,
+		);
+		const { attempts } = world.ctx().config;
+		t.mock.timers.enable({ apis: ["Date"], now: Date.now() });
+		t.mock.timers.tick(DAY_MS + 1000);
+		const jobsForIt = async () =>
+			(await round(world)).filter((job) => job.messageIds.includes(messageId));
+
+		const [job] = await jobsForIt();
+		for (let count = 1; count < attempts.body; count++) {
+			await assert.rejects(syncMessageBody(job, world.ctx(), count));
+		}
+		await syncMessageBody(job, world.ctx(), attempts.body);
+		world.imap.deliver("INBOX", mail("<new@example.com>"));
+		await world.sync(mailboxId);
+
+		assert.ok(await world.row(messageId));
+		assert.deepEqual(await jobsForIt(), []);
 	});
 });

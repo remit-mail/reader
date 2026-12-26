@@ -74,6 +74,7 @@ before(async () => {
 	);
 	deps = {
 		apiConfig: {
+			publicOrigin: "https://reader.test",
 			contentDeliveryDomain: "content.remit.test",
 			auth: { mode: "GatewayAuthorizer" },
 			textMemoryBytes: 1024 * 1024,

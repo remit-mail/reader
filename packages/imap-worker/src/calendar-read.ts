@@ -2,6 +2,7 @@ import {
 	CALENDAR_COMMIT_SIZE,
 	calendarWriteSize,
 	deleteCalendarObjectWrite,
+	isWaitingInvitation,
 	keepEventDates,
 	mergeEventParts,
 	prepareCalendarObject,
@@ -307,6 +308,8 @@ export const readConnectedCalendar = async (
 			const change = changes.get(calendarObjectId) ?? null;
 			changes.delete(calendarObjectId);
 			if (change?.state === CalendarChangeState.Pending) continue;
+			// The provider never lists one under this name.
+			if (change && isWaitingInvitation(resourceName)) continue;
 			const event = seen.get(resourceName);
 			if (!event) {
 				if (object.syncSequence > started.syncSequence) continue;

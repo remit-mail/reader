@@ -53,6 +53,7 @@ import { handleAppendSentMessage } from "./append-sent-message.js";
 
 const FILE = Buffer.from("q1,q2\n1,2\n");
 const API_CONFIG = {
+	publicOrigin: "https://reader.test",
 	contentDeliveryDomain: "https://content.test",
 	auth: { mode: "GatewayAuthorizer" },
 } as never;
@@ -104,6 +105,7 @@ beforeEach(async () => {
 		tokenService: {
 			getAccessToken: () => Promise.reject(new Error("no OAuth account here")),
 		},
+		providers: async () => [],
 		getSocket: (_request, callback) => {
 			void whileSending().then(() => {
 				const connection = net.connect(smtp.port, "127.0.0.1", () =>
@@ -220,15 +222,12 @@ const jobLeftBehind = async (
 	return job;
 };
 
-const purge = async (world: World, outboxMessageIds: string[]) => {
+const purge = async (world: World) => {
 	const cascadeDelete = await createSqliteCascadeDeleter(
 		sqliteDatabasePathsFromEnv(),
 	);
 	await cascadeDelete(
-		outboxMessageIds.map((outboxMessageId) => ({
-			entityType: "OutboxMessage",
-			key: { outboxMessageId },
-		})),
+		[{ entityType: "Account", key: { accountId: world.account.accountId } }],
 		world.log,
 	);
 	await world.client.storage.deletePrefix(
@@ -333,6 +332,10 @@ describe("a saved message whose From is changed", () => {
 		const { outboxMessageId } = await savedDraft();
 		const saved = await saveFrom(outboxMessageId, second.account.accountId);
 
+		assert.equal(
+			saved.link,
+			`https://reader.test/mail/outbox/draft/${saved.outboxMessageId}`,
+		);
 		await assert.rejects(saveFrom(outboxMessageId, undefined), {
 			statusCode: 404,
 		});
@@ -584,16 +587,8 @@ describe("a message that was handed to a send before", () => {
 
 describe("a send that waits while the first account is removed", () => {
 	const removeFirst = async () => {
-		const { items } = await first.client.outboxMessage.listByAccount(
-			first.account.accountId,
-		);
-		await first.client.account.update(first.account.accountId, {
-			deletedAt: 1,
-		});
-		await purge(
-			first,
-			items.map((item) => item.outboxMessageId),
-		);
+		await first.client.account.markRemoved(first.account.accountId, 1);
+		await purge(first);
 	};
 
 	const waitingOnSecond = async (): Promise<string> => {
@@ -672,7 +667,7 @@ describe("what happens to the files while From changes", () => {
 			/storage is down/,
 		);
 		t.mock.restoreAll();
-		await purge(second, []);
+		await purge(second);
 
 		await assertUntouched(draft, 2);
 		await send(draft.outboxMessageId);
@@ -761,36 +756,11 @@ describe("what happens to the files while From changes", () => {
 		}
 	});
 
-	it("removing the first account, begun before the change, takes nothing along", async () => {
-		const { outboxMessageId } = await savedDraft();
-		const listed = await first.client.outboxMessage.listByAccount(
-			first.account.accountId,
-		);
-		const saved = await saveFrom(outboxMessageId, second.account.accountId);
-		await purge(
-			first,
-			listed.items.map((item) => item.outboxMessageId),
-		);
-
-		await send(saved.outboxMessageId);
-		await deliver();
-		await file();
-
-		await assertSentFromSecond(saved.outboxMessageId);
-	});
-
 	it("keeps its file when the first account and all its rows are removed", async () => {
 		const { outboxMessageId } = await savedDraft();
 		const saved = await saveFrom(outboxMessageId, second.account.accountId);
 		await send(saved.outboxMessageId);
-		await purge(first, []);
-		const cascadeDelete = await createSqliteCascadeDeleter(
-			sqliteDatabasePathsFromEnv(),
-		);
-		await cascadeDelete(
-			[{ entityType: "Account", key: { accountId: first.account.accountId } }],
-			first.log,
-		);
+		await purge(first);
 		await deliver();
 		await file();
 		await assertSentFromSecond(saved.outboxMessageId);

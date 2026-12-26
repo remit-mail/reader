@@ -37,6 +37,7 @@ function rowToCalendar(
 		remoteCalendarId: row.remoteCalendarId,
 		syncCursor: row.syncCursor,
 		readOnly: row.readOnly,
+		watchedUntil: row.watchedUntil,
 		createdAt: row.createdAt,
 		updatedAt: row.updatedAt,
 	};

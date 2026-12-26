@@ -10,9 +10,9 @@ import { RefreshTokenError } from "./types.js";
 /** The client an operator registered at a provider. */
 export interface SignInClient {
 	clientId: string;
-	/** Also signs the state of a sign-in that is under way. */
+	/** Also signs the state of a sign-in, and the reports of a calendar. */
 	clientSecret: string;
-	/** Where the provider sends the browser back. */
+	/** Where the provider sends the browser back. Its reports go beside it. */
 	redirectUri: string;
 	/** What the operator offers through this client. */
 	services: readonly AccountServiceName[];
@@ -68,14 +68,17 @@ export const providerByKey = async (
 	return listed;
 };
 
+/** Whether this IMAP server is the provider's own. */
+export const isMailServerOf = (
+	{ mailServer }: AccountProvider,
+	imapHost: string,
+): boolean =>
+	mailServer?.imapHosts.includes(imapHost.trim().toLowerCase()) ?? false;
+
 /** Where the spam check may not put mail of an account on this IMAP server. */
 export const foldersSpamCheckKeepsOutOf = async (
 	providers: ProviderList,
 	imapHost: string,
-): Promise<readonly FolderRole[]> => {
-	const host = imapHost.trim().toLowerCase();
-	const server = (await providers())
-		.map(({ provider }) => provider.mailServer)
-		.find((known) => known?.imapHosts.includes(host));
-	return server?.spamCheckKeepsOutOf ?? [];
-};
+): Promise<readonly FolderRole[]> =>
+	(await providers()).find(({ provider }) => isMailServerOf(provider, imapHost))
+		?.provider.mailServer?.spamCheckKeepsOutOf ?? [];

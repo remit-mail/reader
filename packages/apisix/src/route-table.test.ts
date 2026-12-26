@@ -8,6 +8,7 @@ import {
 
 const CALLBACK = "/accounts/oauth/microsoft/callback";
 const ANY_CALLBACK = "/accounts/oauth/{provider}/callback";
+const REPORTS = "/calendar-notifications/{provider}";
 const NEIGHBOUR = "/accounts/oauth/microsoft/start";
 const FEED = "/feeds/calendar/{feedToken}.ics";
 
@@ -78,6 +79,31 @@ test("the callback of one listed provider is public, and no other's", () => {
 		assert.equal(uri.test(other), false, other);
 });
 
+test("the reports of one listed provider come in without a login, and no other's", () => {
+	const config = renderConfig({
+		routes: buildRoutes([REPORTS]),
+		oidcPlugin: OIDC_PLUGIN,
+		backendHost: "backend",
+		backendPort: 5436,
+	});
+
+	const block = routeBlock(config, "/calendar-notifications/:provider");
+	assert.match(block, /methods:\n {6}- POST/);
+	assert.equal(block.includes("openid-connect"), false);
+	const [, , pattern] = JSON.parse(
+		block.match(/^ {6}- (\[.+\])$/m)?.[1] ?? "[]",
+	) as string[];
+	const uri = new RegExp(pattern as string);
+	assert.ok(uri.test("/calendar-notifications/google"));
+	for (const other of [
+		"/calendar-notifications/example",
+		"/calendar-notifications/google/",
+		"/calendar-notifications/google/more",
+		"/x/calendar-notifications/google",
+	])
+		assert.equal(uri.test(other), false, other);
+});
+
 test("a route with no exemption carries no vars condition", () => {
 	const config = renderConfig({
 		routes: buildRoutes([NEIGHBOUR, "/accounts/{accountId}"]),
@@ -141,6 +167,9 @@ test("an exemption the spec no longer declares fails the generator", () => {
 		() => assertPublicRoutesExist([ANY_CALLBACK, FEED]),
 		/microsoft\/callback/,
 	);
-	assert.throws(() => assertPublicRoutesExist(callbacks), /feeds/);
-	assertPublicRoutesExist([...callbacks, FEED]);
+	assert.throws(
+		() => assertPublicRoutesExist([...callbacks, REPORTS]),
+		/feeds/,
+	);
+	assertPublicRoutesExist([...callbacks, REPORTS, FEED]);
 });

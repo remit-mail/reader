@@ -317,9 +317,8 @@ const bindSetting = async (
 		return;
 	}
 
-	// The account the file named, when this instance still holds it under that
-	// id — it does for every account the import created, because the id crosses
-	// verbatim. A merge onto an account already here can have renumbered it, and
+	// The stored document has each account under its id here. An older one keeps
+	// the id of the file, also for an account that a merge put on another one, and
 	// then the path is the only thing left to match on.
 	const named = document.accounts.find(
 		(account) => account.accountId === ref.accountId,

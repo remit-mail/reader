@@ -286,7 +286,12 @@ const sync = async (
 			).initialSyncCompletedAt,
 		},
 		async () => world.imap.connection(),
-		{ force: false, concurrency: 1, bytesInFlight: 64 * 1024 * 1024 },
+		{
+			force: false,
+			concurrency: 1,
+			bytesInFlight: 64 * 1024 * 1024,
+			isLastAttempt: true,
+		},
 	);
 
 const subscribe = async (email: string): Promise<void> => {
@@ -481,7 +486,7 @@ describe("body sync with a saved classification provider", () => {
 			const result = await sync(bodySync(), messageIds);
 
 			assert.equal(result.syncedCount, 2);
-			assert.equal(result.failedCount, 0);
+			assert.deepEqual([...result.faults, ...result.failedMessageIds], []);
 			assert.equal(world.provider.requests.length, 0);
 			assert.deepEqual(world.warnings, [broken.warning]);
 			for (const messageId of messageIds) {
@@ -504,7 +509,7 @@ describe("body sync with a saved classification provider", () => {
 		const result = await sync(bodySync(), [messageId]);
 
 		assert.equal(result.syncedCount, 1);
-		assert.equal(result.failedCount, 0);
+		assert.deepEqual([...result.faults, ...result.failedMessageIds], []);
 		const row = await world.store.message.get(messageId);
 		assert.equal(row.category, expected);
 		assert.equal(row.classificationState, MessageClassificationState.Examined);

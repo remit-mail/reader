@@ -11,13 +11,10 @@ import type { SqliteHandle } from "./sqlite.js";
 // tracks them when they change.
 
 /** The three databases a deployment migrates, one committed set each (#1420). */
-export type MigrationSet = "app" | "mail" | "search";
+export const MIGRATION_SETS = ["app", "mail", "search"] as const;
 
-export const MIGRATION_SETS: readonly MigrationSet[] = [
-	"app",
-	"mail",
-	"search",
-];
+/** `mcp` goes into the app database, and only a test of the connector needs it. */
+export type MigrationSet = (typeof MIGRATION_SETS)[number] | "mcp";
 
 const setDir = (set: MigrationSet): string =>
 	fileURLToPath(

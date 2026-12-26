@@ -41,9 +41,8 @@ import { emitMoveResync } from "./message-move.js";
  * docs/architecture/imap-mutations.md R2) and these terminal settles are its
  * reconciliation path: every verdict the server gives an answer for settles the
  * row out of `uid: 0`/`moving` (#1097). A server that cannot be reached at all
- * gives no verdict — the record dead-letters with the row untouched, the same
- * caveat `resolveExhaustedMessageMoveFailure` carries, because absence is only
- * ever concluded from an answer.
+ * gives no verdict — the record dead-letters with the row untouched, because
+ * absence is only ever concluded from an answer.
  */
 export const handleMessageCopy = async (
 	event: MessageCopyEvent,
@@ -298,8 +297,7 @@ export const handleMessageCopy = async (
 			// The destination answered that it does not hold this message, so the
 			// copy never landed and the optimistic row records something the server
 			// does not have. Deleting it (with its ThreadMessage rows) is the exact
-			// reality, the same terminal outcome `resolveExhaustedMessageMoveFailure`
-			// calls `reconciled`. Routine: metric, no alarm.
+			// reality. Routine: metric, no alarm.
 			const settleNeverLanded = async (reason: string): Promise<void> => {
 				const reconciled = await messageService.deleteIfPlacement(
 					newMessageId,

@@ -9,6 +9,7 @@ import {
 	setClient,
 } from "@remit/backend/client";
 import { createRemitClient } from "@remit/backend/create-remit-client";
+import { handlers } from "@remit/backend/handlers";
 import { providersFromEnv } from "@remit/backend/providers-from-env";
 import { buildSharedDeps } from "@remit/backend/shared-deps";
 import type {
@@ -36,6 +37,7 @@ import {
 } from "@remit/drizzle-service";
 import { createShippedSqliteFiles } from "@remit/drizzle-service/test-sqlite";
 import type { Logger } from "@remit/logger";
+import type { ProviderList } from "@remit/mail-oauth-service";
 import {
 	eml,
 	FakeImapServer,
@@ -120,7 +122,9 @@ export interface SeededMessage {
  * server at the IMAP port, and a message reaches the store the way mail does:
  * delivered to the server, then synced.
  */
-export const openStore = async (): Promise<{
+export const openStore = async (
+	providers: ProviderList = providersFromEnv({}),
+): Promise<{
 	client: RemitClient;
 	world: (
 		accountConfigId?: string,
@@ -158,7 +162,7 @@ export const openStore = async (): Promise<{
 				delete: async () => {},
 			},
 			[{ name: "Inline", thresholds: { state: "Unset" } }],
-			providersFromEnv({}),
+			providers,
 		),
 		storage,
 	};
@@ -206,6 +210,8 @@ export interface World {
 		messageId: string,
 	) => Promise<Array<{ mailboxId: string; uid?: number; isDeleted: boolean }>>;
 	queued: () => Array<Record<string, unknown>>;
+	/** `lastChangeUndoneAt` in the sync status. */
+	undoneAt: () => Promise<number | undefined>;
 	refuseSends: (error: Error | undefined) => void;
 	queue: RecordingQueue;
 	queues: WorkerQueues;
@@ -416,6 +422,16 @@ const createWorld = async (
 	const queued = (): Array<Record<string, unknown>> =>
 		queue.sent.map((event) => event.body);
 
+	const undoneAt = async (): Promise<number | undefined> => {
+		const status = (await handlers.SyncOperations_getSyncStatus(
+			{
+				request: { params: { accountId: account.accountId } },
+			} as never,
+			{ client, identity: { accountConfigId } } as never,
+		)) as { lastChangeUndoneAt?: number };
+		return status.lastChangeUndoneAt;
+	};
+
 	const refuseSends = (error: Error | undefined): void => {
 		queue.answer(async () => {
 			if (error) throw error;
@@ -501,6 +517,7 @@ const createWorld = async (
 		row,
 		threadRows,
 		queued,
+		undoneAt,
 		refuseSends,
 		queue,
 		queues: workerQueuesOn(queue),

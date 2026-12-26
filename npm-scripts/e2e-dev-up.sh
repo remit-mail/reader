@@ -19,7 +19,7 @@ e2e_dev_require_free_ports "$E2E_HTTP_PORT" "$E2E_IMAP_PORT" \
 	"$E2E_IMAP_NAMED_TRASH_PORT" "$E2E_SMTP_PORT" "$E2E_SMTP_HTTP_PORT" \
 	"$E2E_SMTP_REJECT_PORT" "$E2E_SMTP_REJECT_HTTP_PORT" \
 	"$SERVER_PORT" "$QUEUE_SIDECAR_PORT" "$E2E_MSOAUTH_TOKEN_PORT" \
-	"$E2E_PEOPLE_SERVER_PORT"
+	"$E2E_PEOPLE_SERVER_PORT" "$E2E_MCP_PORT"
 mkdir -p "$STORAGE_LOCAL_PATH"
 
 echo "e2e-dev: starting both dovecots, both mailpits and the Microsoft token stand-in"
@@ -51,9 +51,17 @@ e2e_dev_start backend-people env SERVER_PORT="$E2E_PEOPLE_SERVER_PORT" \
 e2e_dev_wait_for backend-people "http://127.0.0.1:${E2E_PEOPLE_SERVER_PORT}/health" 90
 e2e_dev_require_running imap-worker smtp-worker account-worker
 
-echo "e2e-dev: starting the web client"
-e2e_dev_start web npm --prefix "$REPO_ROOT" run start -w @remit/web -- \
+# The connector starts while the web client builds, so the two share the wait.
+echo "e2e-dev: starting the assistant connector and the web client"
+npm --prefix "$REPO_ROOT" run build -w @remit/mcp-server
+e2e_dev_start mcp npm --prefix "$REPO_ROOT" run start -w @remit/mcp-server
+# Built the way it ships. Under the stack's own NODE_ENV=development vite bundles
+# React's development build, which mounts every new part of the page twice, so the
+# app asks twice for what it asks for once in real use.
+e2e_dev_start web env NODE_ENV=production \
+	npm --prefix "$REPO_ROOT" run start -w @remit/web -- \
 	--port "$E2E_HTTP_PORT" --host 127.0.0.1 --strictPort
+e2e_dev_wait_for mcp "http://localhost:${E2E_MCP_PORT}/.well-known/oauth-protected-resource" 90
 e2e_dev_wait_for web "http://localhost:${E2E_HTTP_PORT}/config.js" 120
 
 echo "e2e-dev: stack is up at http://localhost:${E2E_HTTP_PORT}"
