@@ -73,10 +73,10 @@ namespace RemitApi {
     @route("/export")
     op createExport(): CreateExportResponse | UnauthorizedError;
 
-    @doc("Show whether a copy of all your mail is ready, and where to download it. When `state` is `Ready`, `downloadUrl` is the address of the ZIP file. On some servers that address stops working after a while or opens only where you are signed in; ask again for a current one.")
+    @doc("Show whether a copy of all your mail is ready, and where to download it. When `state` is `Ready`, `downloadUrl` is the address of the ZIP file, and `missingMailCount` says how many mails aren't in it. On some servers that address stops working after a while or opens only where you are signed in; ask again for a current one.")
     @extension("x-amazon-apigateway-integration", APIGatewayIntegration)
     @extension("x-remit-scope", "mail:read")
-    @toolDescription("Get the state of a copy of all mail that create_export asked for. When state is Ready, downloadUrl is where this server offers the ZIP. Give it to the user: it holds all of their mail. Depending on the server, the link may stop working after a while or open only where the user is signed in; call again for a current one. While state is Pending or Processing, call again later.")
+    @toolDescription("Get the state of a copy of all mail that create_export asked for. When state is Ready, downloadUrl is where this server offers the ZIP. Give it to the user, and tell them when missingMailCount is above 0: that many mails are not in the ZIP, and about-this-copy.txt in it lists them. Depending on the server, the link may stop working after a while or open only where the user is signed in; call again for a current one. While state is Pending or Processing, call again later.")
     @commandName("export status")
     @get
     @route("/export/{exportId}")
