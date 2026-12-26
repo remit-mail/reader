@@ -5,7 +5,9 @@ import { deriveAddressId, deriveCopyMessageId } from "@remit/data-ports/id";
 import {
 	MailboxCursorState,
 	MessageKeywordFlag,
+	MessageMutation,
 	MessageStatus,
+	MessageSyncStatus,
 	MessageSystemFlag,
 } from "@remit/domain-enums";
 import type { StorageService } from "@remit/storage-service";
@@ -1208,6 +1210,30 @@ describe("a UIDVALIDITY change", () => {
 		assert.ok(
 			await store.threadMessage.findByMessageId(accountConfigId, messageId),
 		);
+	});
+
+	it("settles a row that a move gave back without a UID, also when the folder is rebuilt", async () => {
+		imap.deliver("INBOX", eml({ "Message-ID": "<a@example.com>" }));
+		await settle(inbox);
+		const { messageId } = await messageAtUid(store, inbox, 1);
+		await store.message.transitionPlacement(
+			messageId,
+			{ uid: 1 },
+			{
+				uid: 0,
+				syncStatus: MessageSyncStatus.abandoned,
+				abandonedMutation: MessageMutation.move,
+			},
+		);
+		imap.renumber("INBOX", 777);
+
+		await sync(inbox);
+		await settle(inbox);
+
+		const row = await messageAtUid(store, inbox, 1);
+		assert.equal(row.messageId, messageId);
+		assert.equal(row.syncStatus, MessageSyncStatus.synced);
+		assert.equal(row.abandonedMutation, MessageMutation.none);
 	});
 
 	it("keeps the row of a mail that the rebuild's list left out, and gives it its UID", async () => {

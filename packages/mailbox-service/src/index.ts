@@ -223,11 +223,6 @@ export {
 	type MailboxCursorGuardDeps,
 	MailboxCursorPausedError,
 } from "./mailbox-cursor.js";
-export {
-	type CursorRebuildSnapshot,
-	matchCursorRebuild,
-	RebuildSide,
-} from "./mailbox-cursor-rebuild.js";
 export { folderInFlight } from "./mailbox-intent.js";
 export {
 	type CreateMailboxInput,
