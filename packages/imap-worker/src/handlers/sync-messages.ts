@@ -15,6 +15,7 @@ import {
 	guardConnectionCursor,
 	type IImapConnection,
 	isCursorRebuildNeeded,
+	isFolderUnlistedUpstream,
 	isGivenBack,
 	isMailboxMutationInFlight,
 	MailConnectionError,
@@ -137,6 +138,8 @@ export const syncMessages = async (
 		account,
 		log,
 		async (credentials) => {
+			const borrowed = pool.borrow(account, credentials);
+			let wasConnected = false;
 			// Acquire lock before starting sync operation
 			const { executed } = await mailboxLockService.withMailboxLock(
 				event.mailboxId,
@@ -147,14 +150,16 @@ export const syncMessages = async (
 						await syncMailboxMessages(
 							event,
 							account,
-							pool.borrow(account, credentials),
+							borrowed,
 							lease,
 							{
 								accountService,
 								mailboxService,
 								messageService: ctx.client.message,
-								syncServiceFor: (connection) =>
-									messageSyncServiceFor(ctx, account, connection),
+								syncServiceFor: (connection) => {
+									wasConnected = true;
+									return messageSyncServiceFor(ctx, account, connection);
+								},
 								emit: emitFrom(ctx),
 								metrics,
 								config,
@@ -200,11 +205,18 @@ export const syncMessages = async (
 						// never become the failure that is reported. A read that cannot answer
 						// leaves the round on the loud path below, with the real error and the
 						// state write that goes with it intact.
-						const folderIsGone = await isMailboxMutationInFlight(
-							mailboxService,
-							event.accountId,
-							event.mailboxId,
-						).catch(() => false);
+						//
+						// Another mail program can delete the folder too. Its row is still
+						// there then, and the next round removes it.
+						const folderIsGone =
+							isFolderUnlistedUpstream(err) ||
+							(await isMailboxMutationInFlight(
+								mailboxService,
+								event.accountId,
+								event.mailboxId,
+							).catch(() => false)) ||
+							(wasConnected &&
+								(await isUnlistedNow(event, mailboxService, borrowed)));
 						if (folderIsGone) {
 							log.warn(
 								{
@@ -238,6 +250,30 @@ export const syncMessages = async (
 			}
 		},
 	);
+};
+
+/**
+ * Asks the mail server after a failure whether it still lists the folder. The
+ * failure doesn't always say so: Dovecot closes the connection when the folder
+ * it has open is deleted, and one that is deleted at this moment is still listed.
+ * Only for a sync that had a connection: a server that doesn't answer can take
+ * minutes to fail, and a second wait would outlast the job's time on the queue.
+ */
+const isUnlistedNow = async (
+	{ accountId, mailboxId }: SyncMessagesEvent,
+	mailboxService: IMailboxRepository,
+	borrowed: BorrowedConnection,
+): Promise<boolean> => {
+	try {
+		const { fullPath } = await mailboxService.get(accountId, mailboxId);
+		const connection = await borrowed.getConnection();
+		await connection.readMailboxStatus(fullPath);
+		return false;
+	} catch (error) {
+		return isFolderUnlistedUpstream(error);
+	} finally {
+		await borrowed.release();
+	}
 };
 
 interface SyncDeps {
@@ -400,17 +436,25 @@ const syncMailboxMessages = async (
 	// sync-status endpoint to derive the per-mailbox phase), and count it
 	// towards mailboxCountSynced — but only once per sync round, so that
 	// duplicate / no-op SYNC_MESSAGES completions don't inflate the counter.
-	// The check-then-write is safe: the mailbox lock serializes completions
-	// per mailbox, and `mailbox` was read under the lock.
+	// The mailbox lock serializes completions per mailbox. A round stamps the
+	// folders it counts itself without that lock, so the row is read again here.
 	const finishedAt = Date.now();
 	const currentAccount = await accountService.get(event.accountId);
 	const roundStartedAt = currentAccount.lastSyncAt ?? 0;
+	const { initialSyncCompletedAt: previousCompletedAt = 0 } =
+		await mailboxService.get(account.accountId, mailboxId);
 
-	// A round that began while this job ran either asked for this folder, and then
-	// its own job is still to come and counts it, or counted it as done already.
-	// So the folder is marked as done just before the round, which leaves it for
-	// that job.
-	if (roundStartedAt !== (account.lastSyncAt ?? 0)) {
+	const firstCompletionThisRound =
+		previousCompletedAt === 0 || previousCompletedAt < roundStartedAt;
+
+	// A round that began while this job ran asked for this folder, unless it
+	// counted it as done already, and then its own job is still to come and counts
+	// it. So the folder is marked as done just before the round, which leaves it
+	// for that job.
+	if (
+		firstCompletionThisRound &&
+		roundStartedAt !== (account.lastSyncAt ?? 0)
+	) {
 		const doneAt = roundStartedAt - 1;
 		await mailboxService.update(account.accountId, mailboxId, {
 			lastMessageSyncAt: doneAt,
@@ -419,10 +463,6 @@ const syncMailboxMessages = async (
 		log.info({ mailboxId }, "A new round began, leaving the count to its job");
 		return;
 	}
-
-	const previousCompletedAt = mailbox.initialSyncCompletedAt ?? 0;
-	const firstCompletionThisRound =
-		previousCompletedAt === 0 || previousCompletedAt < roundStartedAt;
 
 	// A round can still begin after the read above. A job that doesn't count its
 	// folder marks it with the time before the read, so that such a round's own job

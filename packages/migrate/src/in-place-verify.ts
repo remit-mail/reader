@@ -34,9 +34,10 @@ export const ADDED_COLUMNS: ReadonlyMap<string, string> = new Map([
 	["account_export_request.missing_mail_count", "app 0008"],
 	["message.content_hash", "mail 0025"],
 	["outbox_message.missing_original_id", "mail 0028"],
+	["outbox_message.claimed_at", "mail 0031"],
 ]);
 
-/** Columns the migration adds with a value on every row: never NULL. */
+/** Columns the migration adds with a value, on every row or on the ones it names. */
 export const FILLED_COLUMNS: ReadonlyMap<string, string> = new Map([
 	["auth_user.disabled", "app 0002"],
 	["auth_user.last_sign_in_at", "app 0002"],
@@ -61,6 +62,7 @@ export const FILLED_COLUMNS: ReadonlyMap<string, string> = new Map([
 	["organize_job_request.next_position", "mail 0020"],
 	["organize_job_request.remaining_count", "mail 0020"],
 	["mailbox.status_refused", "mail 0021"],
+	["outbox_message.may_have_arrived_at", "mail 0032"],
 ]);
 
 /**

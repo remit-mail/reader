@@ -245,7 +245,7 @@ describe("a flag push", () => {
 	it("drops the marker without connecting when the message row is gone", async () => {
 		const a = await arrange();
 		const event = await markAsRead(a);
-		await a.w.client.message.delete(a.message.messageId);
+		await a.w.client.message.delete(a.message.messageId, "MayReturn");
 
 		await pushFlag(a, event);
 
@@ -309,7 +309,7 @@ describe("a flag push", () => {
 		const a = await arrange();
 		const event = await markAsRead(a);
 		beforeNext(a.w.client.mailbox, "get", () =>
-			a.w.client.message.delete(a.message.messageId),
+			a.w.client.message.delete(a.message.messageId, "MayReturn"),
 		);
 
 		await pushFlag(a, event);
@@ -319,30 +319,6 @@ describe("a flag push", () => {
 			await a.w.client.flagPush.find(a.message.messageId, SEEN),
 			null,
 		);
-	});
-
-	it("keeps the marker when its last attempt finds the mail moved, and stores the flag there", async () => {
-		const a = await arrange();
-		const event = await markAsRead(a);
-		const { messageId, messageIdHeader } = a.message;
-		a.w.imap.failNext.STORE = new Error("Connection reset");
-		a.w.imap.expunge("INBOX", a.message.uid);
-		a.w.imap.deliver("Junk", mail(messageIdHeader));
-		const [junkUid] = a.w.imap.uids("Junk", messageIdHeader);
-		beforeNext(a.w.client.message, "deleteIfPlacement", () =>
-			a.w.client.message.transitionPlacement(
-				messageId,
-				{ uid: a.message.uid },
-				{ mailboxId: a.junk.mailboxId, uid: junkUid },
-			),
-		);
-
-		await pushFlag(a, event, 3);
-
-		assert.ok(await isOwed(a));
-		await pushFlag(a, event);
-		assert.deepEqual(seenOnServer(a, "Junk"), [true]);
-		assert.equal(await a.w.client.flagPush.find(messageId, SEEN), null);
 	});
 
 	it("keeps the marker and redelivers when the connection drops", async () => {
@@ -642,6 +618,20 @@ describe("a flag change that waited", () => {
 			}
 		});
 	}
+
+	it("is undone after the time limit when its mail is no longer in the folder, and the app hears of it", async (t) => {
+		const tick = clock(t);
+		for (const change of changes) {
+			const { a, event } = await missed(change);
+			a.w.imap.expunge("INBOX", a.message.uid);
+
+			tick(LATE);
+			await pushFlag(a, event);
+
+			assert.deepEqual(await flagsInApp(a), change.before);
+			assert.equal(await undoneAt(a), Date.now());
+		}
+	});
 
 	it("gets no more time from the rounds that send it again", async (t) => {
 		const tick = clock(t);
@@ -1335,7 +1325,7 @@ describe("a placement move push", () => {
 	it("ends without connecting when the mail was removed before its push", async () => {
 		const a = await arrange();
 		const event = await moveToJunk(a);
-		await a.w.client.message.delete(a.message.messageId);
+		await a.w.client.message.delete(a.message.messageId, "MayReturn");
 
 		await pushMove(a, event);
 

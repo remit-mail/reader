@@ -55,6 +55,17 @@ export const awaitsOwnErase = (
 	message.abandonedMutation === MessageMutation.delete;
 
 /**
+ * Whether a job has claimed the row to erase its mail (`claimForErase`). The
+ * erase may have left for the server, so only the server's answer ends it: the
+ * mail is gone, or the server refuses to erase it. A give-back that has no such
+ * answer has to leave the row alone (imap-mutations R3).
+ */
+export const isBeingErased = (
+	message: Pick<MessageItem, "status" | "syncStatus" | "abandonedMutation">,
+): boolean =>
+	awaitsOwnErase(message) && message.syncStatus === MessageSyncStatus.synced;
+
+/**
  * Whether the row's `uid` belongs to a folder other than the one `mailboxId`
  * names — the state that makes the pair a lie rather than merely incomplete.
  *

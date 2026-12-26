@@ -10,6 +10,7 @@ import {
 	and,
 	count,
 	eq,
+	exists,
 	gte,
 	inArray,
 	lt,
@@ -93,13 +94,15 @@ export class OutboxAttachmentRepo implements IOutboxAttachmentRepository {
 
 	/**
 	 * A file is part of what the person sends, so a new one moves the message on
-	 * from the row an earlier order to send names. From `queued` on the row is the
-	 * worker's, and its claim names the same `updatedAt`.
+	 * from the row an earlier order to send names, and from the send that claimed
+	 * it. From `queued` on the row is the worker's, and its claim names the same
+	 * `updatedAt`.
 	 */
 	private messageChanged(accountConfigId: string, outboxAttachmentId: string) {
 		return this.db
 			.update(outboxMessageTable)
 			.set({
+				claimedAt: null,
 				updatedAt: sql`max(${outboxMessageTable.updatedAt} + 1, ${Date.now()})`,
 			})
 			.where(
@@ -142,8 +145,20 @@ export class OutboxAttachmentRepo implements IOutboxAttachmentRepository {
 			input.sizeBytes,
 			cap,
 		);
+		// A message goes with all its files when a person removes it or its account.
+		const isMessageThere = exists(
+			this.db
+				.select()
+				.from(outboxMessageTable)
+				.where(eq(outboxMessageTable.outboxMessageId, input.outboxMessageId)),
+		);
 		const [summaries, , , [row]] = await this.batch([
-			this.db.select(quota.summary).from(sql`(select 1)`),
+			this.db
+				.select({
+					...quota.summary,
+					isMessageThere: sql<number>`${isMessageThere}`,
+				})
+				.from(sql`(select 1)`),
 			this.db
 				.insert(outboxAttachmentTable)
 				.select(
@@ -172,7 +187,7 @@ export class OutboxAttachmentRepo implements IOutboxAttachmentRepository {
 							updatedAt: sql<number>`${now}`.as("updatedAt"),
 						})
 						.from(sql`(select 1)`)
-						.where(quota.fits),
+						.where(and(quota.fits, isMessageThere)),
 				)
 				.onConflictDoNothing(),
 			this.messageChanged(input.accountConfigId, input.outboxAttachmentId),
@@ -192,6 +207,11 @@ export class OutboxAttachmentRepo implements IOutboxAttachmentRepository {
 		] as const);
 		if (row) return { outcome: "Reserved", item: rowToOutboxAttachment(row) };
 		const [summary] = summaries;
+		if (!summary.isMessageThere) {
+			throw new NotFoundError(
+				`OutboxMessage not found: ${input.outboxMessageId}`,
+			);
+		}
 		return {
 			outcome:
 				summary.usedCount >= cap.maxCount ? "OverCountCap" : "OverByteCap",

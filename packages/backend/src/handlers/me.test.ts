@@ -11,6 +11,11 @@ import {
 	QuarantineFailureStage,
 	SyncWarningStage,
 } from "@remit/domain-enums";
+import {
+	openSqliteDatabases,
+	sqliteDatabasePathsFromEnv,
+} from "@remit/drizzle-service";
+import { savedFolder } from "@remit/drizzle-service/test-sqlite";
 import { createFilesystemStorageService } from "@remit/storage-service/filesystem";
 import type { Context } from "openapi-backend";
 import { testApiConfig } from "../config/test-config.js";
@@ -74,7 +79,7 @@ const failRounds = async (
 				mailboxId: `mbx-${sub}`,
 				uidValidity: 1_712_000_000,
 				uid,
-				stage: SyncWarningStage.Body,
+				stage: SyncWarningStage.Header,
 			})),
 		);
 	}
@@ -83,6 +88,19 @@ const failRounds = async (
 
 before(async () => {
 	({ client, cleanup } = await createCalendarSqliteClient());
+	const { mail, close } = await openSqliteDatabases(
+		sqliteDatabasePathsFromEnv(),
+	);
+	for (const sub of [
+		"me-caller",
+		"me-stranger",
+		"warn-caller",
+		"warn-stranger",
+		"warn-flood",
+	]) {
+		await savedFolder(mail, `mbx-${sub}`);
+	}
+	await close();
 });
 
 after(() => {

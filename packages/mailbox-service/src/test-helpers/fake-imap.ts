@@ -2,6 +2,7 @@ import { Readable } from "node:stream";
 import { simpleParser } from "mailparser";
 import { statusOrThrow } from "../mailbox-status.js";
 import type {
+	ErasedMail,
 	FlatMailboxInfo,
 	FolderIdentityRead,
 	IImapConnection,
@@ -21,6 +22,7 @@ import {
 	FETCHED_PIECE_BYTES,
 	FlagRefusedError,
 	MailCutOffError,
+	MailLeftFolderError,
 	OtherMailMarkedError,
 } from "../types.js";
 
@@ -412,6 +414,9 @@ export class FakeImapConnection implements IImapConnection {
 
 	openBox = async (path: string, readOnly = true): Promise<ImapBoxStatus> => {
 		this.server.run(readOnly ? "EXAMINE" : "SELECT", path);
+		if (!this.server.hasFolder(path)) {
+			throw Object.assign(nonexistent(path), { mailboxMissing: true });
+		}
 		const folder = this.server.folder(path);
 		this.selected = path;
 		this.selectedReadOnly = readOnly;
@@ -466,6 +471,23 @@ export class FakeImapConnection implements IImapConnection {
 			);
 		}
 		const [since, before] = rest;
+		if (
+			rest.length === 2 &&
+			Array.isArray(since) &&
+			Array.isArray(before) &&
+			since[0] === "UID" &&
+			before[0] === "BEFORE"
+		) {
+			const highest = Math.max(0, ...folder.messages.keys());
+			return all.filter((uid) => {
+				const day = folder.messages.get(uid)?.internalDate;
+				return (
+					day !== undefined &&
+					day < before[1] &&
+					inUidSet(String(since[1]), uid, highest)
+				);
+			});
+		}
 		if (
 			rest.length === 2 &&
 			Array.isArray(since) &&
@@ -641,7 +663,10 @@ export class FakeImapConnection implements IImapConnection {
 		}
 		const folder = this.writable();
 		const stored = folder.messages.get(uid);
-		if (!stored) return;
+		if (!stored) {
+			if (flagName !== "\\Seen" && flagName !== "\\Flagged") return;
+			throw new MailLeftFolderError(`${selected}`, uid);
+		}
 		if (operation === "add") stored.flags.add(flagName);
 		else stored.flags.delete(flagName);
 		stored.modseq = this.server.bumpModseq(folder);
@@ -720,14 +745,21 @@ export class FakeImapConnection implements IImapConnection {
 	moveMessages = async (uids: number[], destination: string) =>
 		this.transfer("MOVE", uids, destination);
 
-	moveAllMessages = async (destination: string): Promise<void> => {
-		this.transfer("MOVE", "1:*", destination);
+	moveAllMessages = async (destination: string): Promise<boolean> => {
+		try {
+			this.transfer("MOVE", "1:*", destination);
+			return true;
+		} catch (error) {
+			if (error instanceof Error && "serverResponseCode" in error) return false;
+			throw error;
+		}
 	};
 
 	copyMessages = async (uids: number[], destination: string) =>
 		this.transfer("COPY", uids, destination);
 
-	deleteMessages = async (uids: number[]): Promise<number> => {
+	deleteMessages = async (uids: number[]): Promise<ErasedMail> => {
+		if (uids.length === 0) return { erased: [], unmarked: [] };
 		this.server.run("EXPUNGE", `${this.selected} ${this.uidList(uids)}`);
 		const folder = this.writable();
 		if (
@@ -738,17 +770,23 @@ export class FakeImapConnection implements IImapConnection {
 		) {
 			throw new OtherMailMarkedError(`${this.selected}`);
 		}
-		let deleted = 0;
-		for (const uid of uids) {
-			if (!folder.messages.delete(uid)) continue;
+		const erased = uids.filter((uid) => folder.messages.has(uid));
+		const unmarked = erased.filter(
+			(uid) => !folder.messages.get(uid)?.flags.has("\\Deleted"),
+		);
+		for (const uid of erased) {
+			folder.messages.delete(uid);
 			this.server.bumpModseq(folder);
-			deleted++;
 		}
-		return deleted;
+		return { erased, unmarked };
 	};
 
-	getMailboxStatus = async (path: string): Promise<ImapMailboxStatus> =>
-		statusOrThrow(await this.readMailboxStatus(path), path);
+	getMailboxStatus = async (path: string): Promise<ImapMailboxStatus> => ({
+		...statusOrThrow(await this.readMailboxStatus(path), path),
+		deletedCount: [...this.server.folder(path).messages.values()].filter(
+			({ flags }) => flags.has("\\Deleted"),
+		).length,
+	});
 
 	readFolderIdentity = async (path: string): Promise<FolderIdentityRead> => {
 		this.server.run("STATUS", path);
@@ -760,6 +798,11 @@ export class FakeImapConnection implements IImapConnection {
 
 	readMailboxStatus = async (path: string): Promise<MailboxStatusRead> => {
 		this.server.run("STATUS", path);
+		if (!this.server.hasFolder(path)) {
+			throw Object.assign(new Error(`Mailbox doesn't exist: ${path}`), {
+				code: "NotFound",
+			});
+		}
 		const folder = this.server.folder(path);
 		if (this.server.refusesStatus.has(path)) return { outcome: "Refused" };
 		const messages = [...folder.messages.values()];
@@ -775,9 +818,6 @@ export class FakeImapConnection implements IImapConnection {
 				highestModseq: this.server.condstore
 					? folder.highestModseq.toString()
 					: "0",
-				deletedCount: messages.filter((message) =>
-					message.flags.has("\\Deleted"),
-				).length,
 			},
 		};
 	};

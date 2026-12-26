@@ -328,12 +328,11 @@ const syncMailboxesForAccount = async (
 			UpdateAccountInput,
 			"syncPhase" | "mailboxCountTotal" | "mailboxCountSynced"
 		>,
-	): Promise<void> => {
+	): Promise<number> => {
 		await stop();
-		await accountService.update(accountId, {
-			...progress,
-			lastSyncAt: Date.now(),
-		});
+		const lastSyncAt = Date.now();
+		await accountService.update(accountId, { ...progress, lastSyncAt });
+		return lastSyncAt;
 	};
 
 	if (allMailboxes.length === 0) {
@@ -374,13 +373,26 @@ const syncMailboxesForAccount = async (
 	const inboxEnqueued = mailboxes.some(
 		(m) => m.fullPath.toUpperCase() === "INBOX",
 	);
-	await beginRound({
+	const roundStartedAt = await beginRound({
 		syncPhase: inboxEnqueued
 			? SyncPhase.syncing_inbox
 			: SyncPhase.syncing_others,
 		mailboxCountTotal: allMailboxes.length,
 		mailboxCountSynced: skipped,
 	});
+
+	// The folders counted above carry the stamp a job leaves when it counts one, so
+	// a job that still comes for them in this round doesn't count them again. The
+	// stamp comes after the round's own write: a folder job that ends in between
+	// then at most counts twice, and never leaves the round waiting.
+	const enqueued = new Set(mailboxes.map(({ mailboxId }) => mailboxId));
+	await mailboxService.stampCounted(
+		accountId,
+		allMailboxes
+			.map(({ mailboxId }) => mailboxId)
+			.filter((mailboxId) => !enqueued.has(mailboxId)),
+		roundStartedAt,
+	);
 
 	await emitSyncMessagesEvents(accountId, mailboxes, emit);
 };

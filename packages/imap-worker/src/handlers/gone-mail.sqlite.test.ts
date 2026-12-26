@@ -292,6 +292,83 @@ describe("a mail that left its folder without Remit", () => {
 		assert.ok(await w.row(archived.messageId));
 	});
 
+	it("is judged by its own date, when All Mail doesn't reach back to an older one", async () => {
+		const { w, inbox } = await arrange();
+		const allMail = await w.folder("[Gmail]/All Mail", {
+			specialUse: MailboxSpecialUse.All,
+		});
+		await crowd(w, allMail);
+		const erasedFrom = (day: string) =>
+			w.message(inbox, { internalDate: new Date(day) });
+		const old = await erasedFrom("2010-01-01");
+		const older = await erasedFrom("2005-01-01");
+		const recent = await erasedFrom("2024-01-01");
+		const newest = await erasedFrom("2025-01-01");
+		w.imap.empty("INBOX");
+		await secondRound(w, inbox);
+
+		await push(w, 1);
+		await push(w, 2);
+
+		assert.ok(await w.row(older.messageId));
+		assert.ok(await w.row(old.messageId));
+		assert.equal(await w.row(recent.messageId), undefined);
+		assert.equal(await w.row(newest.messageId), undefined);
+	});
+
+	it("is held against the mails that All Mail has had longest, alone and next to an older one", async () => {
+		const { w, inbox } = await arrange();
+		const allMail = await w.folder("[Gmail]/All Mail", {
+			specialUse: MailboxSpecialUse.All,
+		});
+		await crowd(w, allMail);
+		w.imap.deliver(allMail.fullPath, mail("<late@example.com>"), {
+			internalDate: new Date("2008-01-01"),
+		});
+		await w.sync(allMail.mailboxId);
+		const eraseAll = async (...days: string[]) => {
+			const erased: SeededMessage[] = [];
+			for (const day of days) {
+				erased.push(await w.message(inbox, { internalDate: new Date(day) }));
+			}
+			w.imap.empty("INBOX");
+			await secondRound(w, inbox);
+			await push(w, 1);
+			await push(w, 2);
+			return erased;
+		};
+
+		const alone = await eraseAll("2010-01-01");
+		const together = await eraseAll("2005-01-01", "2012-01-01");
+
+		for (const { messageId } of [...alone, ...together]) {
+			const row = await w.row(messageId);
+			assert.equal(row?.syncStatus, MessageSyncStatus.abandoned);
+		}
+	});
+
+	it("is held against the first 50 mails of All Mail by whole days, with a day to spare", async () => {
+		const { w, inbox } = await arrange();
+		const allMail = await w.folder("[Gmail]/All Mail", {
+			specialUse: MailboxSpecialUse.All,
+		});
+		await crowd(w, allMail);
+		const erased = await w.message(inbox, {
+			internalDate: new Date("2024-03-10T15:30:00Z"),
+		});
+		w.imap.expunge("INBOX", erased.uid);
+		await secondRound(w, inbox);
+		await push(w, 1);
+
+		const first = Array.from({ length: 50 }, (_, at) => at + 1).join(",");
+		assert.deepEqual(
+			w.imap.commands("SEARCH").filter((line) => line.includes("BEFORE")),
+			[
+				`SEARCH ${allMail.fullPath} [["UID","${first}"],["BEFORE","2024-03-09T00:00:00.000Z"]]`,
+			],
+		);
+	});
+
 	it("is found in a folder that the server leaves out of its list", async () => {
 		const { w, inbox, archive, drain } = await arrange();
 		const moved = await w.message(inbox);

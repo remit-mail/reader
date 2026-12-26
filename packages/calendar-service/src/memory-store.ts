@@ -194,6 +194,16 @@ export class MemoryCalendarStore implements ICalendarStore {
 			[...this.objects.values()].filter(
 				(object) => object.calendarId === calendarId,
 			),
+		listInIdOrder: async (calendarId, { after = "", limit }) =>
+			[...this.objects.values()]
+				.filter(
+					(object) =>
+						object.calendarId === calendarId && object.calendarObjectId > after,
+				)
+				.sort((left, right) =>
+					left.calendarObjectId < right.calendarObjectId ? -1 : 1,
+				)
+				.slice(0, limit),
 		listVersions: async (calendarId: string) =>
 			[...this.objects.values()]
 				.filter((object) => object.calendarId === calendarId)

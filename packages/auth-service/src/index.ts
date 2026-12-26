@@ -6,6 +6,7 @@ export {
 	CLIENT_IP_HEADER,
 	createAuth,
 	SIGN_IN_DISABLED,
+	signPersonToken,
 } from "./auth.js";
 export {
 	AUTH_BASE_PATH,

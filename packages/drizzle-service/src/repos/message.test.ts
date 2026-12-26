@@ -301,7 +301,7 @@ describe("DrizzleMessageRepository", () => {
 		});
 
 		test("removes the message and every child row", async () => {
-			await messageRepo.deleteMany([DEL_MESSAGE_ID]);
+			await messageRepo.deleteMany([DEL_MESSAGE_ID], "MayReturn");
 
 			await assert.rejects(() => messageRepo.get(DEL_MESSAGE_ID));
 
@@ -339,7 +339,7 @@ describe("DrizzleMessageRepository", () => {
 		});
 
 		test("deleteMany([]) is a no-op", async () => {
-			await messageRepo.deleteMany([]);
+			await messageRepo.deleteMany([], "MayReturn");
 		});
 	});
 

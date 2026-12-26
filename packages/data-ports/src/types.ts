@@ -762,6 +762,8 @@ export type CreateOutboxMessageInput = Omit<
 	| "bccAddresses"
 	| "references"
 	| "appendedUid"
+	| "claimedAt"
+	| "mayHaveArrivedAt"
 > & {
 	ccAddresses?: string[];
 	bccAddresses?: string[];

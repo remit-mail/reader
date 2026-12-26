@@ -578,6 +578,9 @@ services:
       - message_storage:/data/storage
       - sqlite_data:/data/sqlite
     depends_on:
+      # Saves the events that the assistant and the command line ask for.
+      backend:
+        condition: service_healthy
       queue:
         condition: service_healthy
       migrate:

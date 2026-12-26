@@ -3,22 +3,26 @@ import { describe, it, type TestContext } from "node:test";
 import {
 	AccountAuthType,
 	ConnectionState,
+	MailboxCursorState,
 	SyncPhase,
 } from "@remit/domain-enums";
 import { sqliteDatabasePathsFromEnv } from "@remit/drizzle-service";
 import { openSqlite } from "@remit/drizzle-service/sqlite";
 import { RefreshTokenError } from "@remit/mail-oauth-service";
+import { MIN_CUT_OFF } from "@remit/mailbox-service";
 import { encryptRefreshToken } from "@remit/mailbox-service/account-credentials";
 import { MailConnectionError } from "@remit/mailbox-service/types";
 import { type EmitEvent, emitFrom } from "../emit.js";
 import type {
 	MessageMoveEvent,
+	PlacementMovePushEvent,
 	SyncMailboxesEvent,
 	SyncMessageBodyEvent,
 	SyncMessagesEvent,
 } from "../events.js";
 import { mail, openStore, type World } from "../test-helpers/test-world.js";
 import { handleMessageMove } from "./message-move.js";
+import { handlePlacementMovePush } from "./placement-move-push.js";
 import { syncMailboxes } from "./sync-mailboxes.js";
 import { syncMessageBody } from "./sync-message-body.js";
 import { syncMessages } from "./sync-messages.js";
@@ -413,24 +417,87 @@ describe("which folders a round enqueues", () => {
 	});
 });
 
-describe("a folder that is already being synced when a round begins", () => {
-	const jobFor = (world: World, mailboxId: string): SyncMessagesEvent => ({
-		type: "SYNC_MESSAGES",
-		eventId: "running-job",
-		timestamp: Date.now(),
-		accountId: world.account.accountId,
-		mailboxId,
-	});
+const jobFor = (world: World, mailboxId: string): SyncMessagesEvent => ({
+	type: "SYNC_MESSAGES",
+	eventId: "other-job",
+	timestamp: Date.now(),
+	accountId: world.account.accountId,
+	mailboxId,
+});
 
-	const progress = async (world: World) => {
-		const { syncPhase, mailboxCountSynced, mailboxCountTotal } =
-			await world.client.account.get(world.account.accountId);
-		return {
-			syncPhase,
-			outstanding: (mailboxCountTotal ?? 0) - (mailboxCountSynced ?? 0),
+const progress = async (world: World) => {
+	const { syncPhase, mailboxCountSynced, mailboxCountTotal } =
+		await world.client.account.get(world.account.accountId);
+	return {
+		syncPhase,
+		outstanding: (mailboxCountTotal ?? 0) - (mailboxCountSynced ?? 0),
+	};
+};
+
+describe("a folder that a round counts as done from its start", () => {
+	const roundForArchive = async (
+		t: TestContext,
+		explicitRequest: boolean,
+		beforeRound: (world: World) => Promise<void> = async () => {},
+	): Promise<World> => {
+		const world = await settledWorld(t);
+		t.mock.timers.enable({ apis: ["Date"], now: Date.now() + 1000 });
+		await beforeRound(world);
+		const { mailboxLock } = world.client;
+		const slowed: typeof mailboxLock = Object.create(mailboxLock);
+		slowed.listByAccount = async (accountId) => {
+			t.mock.timers.tick(1000);
+			return mailboxLock.listByAccount(accountId);
 		};
+		await syncMailboxes(
+			{ ...discoveryEvent(world.account.accountId), explicitRequest },
+			world.ctx({ client: { ...world.client, mailboxLock: slowed } }),
+		);
+		assert.deepEqual(await enqueuedPaths(world), ["Archive"]);
+		t.mock.timers.tick(1000);
+		return world;
 	};
 
+	const assertSentCountsOnce = async (world: World): Promise<void> => {
+		const sent = await folderAt(world, "Sent");
+		await syncMessages(jobFor(world, sent.mailboxId), world.ctx());
+		assert.deepEqual(await progress(world), {
+			syncPhase: SyncPhase.syncing_others,
+			outstanding: 1,
+		});
+		await runQueuedFolderJobs(world);
+		assert.deepEqual(await progress(world), {
+			syncPhase: SyncPhase.complete,
+			outstanding: 0,
+		});
+	};
+
+	it("is not counted again by a later job when it had nothing new", async (t) => {
+		const world = await roundForArchive(t, true, async ({ imap }) => {
+			imap.deliver("Archive", mail("<new@example.com>"));
+		});
+
+		await assertSentCountsOnce(world);
+	});
+
+	it("is not counted again by a later job when it was synced only just before", async (t) => {
+		const world = await roundForArchive(t, false, async (world) => {
+			const { accountId } = world.account;
+			const archive = await folderAt(world, "Archive");
+			await world.client.account.update(accountId, { lastSyncAt: 1 });
+			await world.client.mailbox.update(accountId, archive.mailboxId, {
+				lastMessageSyncAt: 1,
+				initialSyncCompletedAt: 1,
+			});
+			world.imap.deliver("Archive", mail("<new@example.com>"));
+			world.imap.deliver("Sent", mail("<fresh@example.com>"));
+		});
+
+		await assertSentCountsOnce(world);
+	});
+});
+
+describe("a folder that is already being synced when a round begins", () => {
 	/** Runs a folder's job, and lets a new round begin once it opens the folder. */
 	const beginRoundDuringJobOf = async (
 		t: TestContext,
@@ -502,7 +569,12 @@ describe("a folder that is already being synced when a round begins", () => {
 			world,
 			"Sent",
 		);
-		assert.equal(initialSyncCompletedAt, lastMessageSyncAt);
+		assert.ok((initialSyncCompletedAt ?? 0) >= lastMessageSyncAt);
+		await syncMessages(jobFor(world, sent.mailboxId), world.ctx());
+		assert.deepEqual(await progress(world), {
+			syncPhase: SyncPhase.syncing_others,
+			outstanding: 1,
+		});
 		await runQueuedFolderJobs(world);
 		assert.deepEqual(await progress(world), {
 			syncPhase: SyncPhase.complete,
@@ -571,10 +643,58 @@ describe("a folder that is already being synced when a round begins", () => {
 	});
 });
 
+describe("a folder that is rebuilt while a round runs", () => {
+	it("is not rebuilt a second time", async (t) => {
+		const world = await settledWorld(t);
+		const inbox = await folderAt(world, "INBOX");
+		const envelopeReads = () =>
+			world.imap.commands("FETCH").filter((line) => line.endsWith(" ENVELOPE"))
+				.length;
+		const cursor = async () => {
+			const { cursorState, uidValidity } = await folderAt(world, "INBOX");
+			return { cursorState, uidValidity };
+		};
+		const rebuilt = { cursorState: MailboxCursorState.normal, uidValidity: 2 };
+		world.imap.log.length = 0;
+		const pool = world.connectVia(() => {
+			const connection = world.imap.connection();
+			const { listMailboxes } = connection;
+			connection.listMailboxes = async (...prefix) => {
+				world.imap.renumber("INBOX", 2);
+				await world.sync(inbox.mailboxId);
+				await world.sync(inbox.mailboxId);
+				assert.deepEqual(await cursor(), rebuilt);
+				return listMailboxes(...prefix);
+			};
+			return {
+				getConnection: async () => connection,
+				disconnect: async () => {},
+			};
+		});
+
+		await syncMailboxes(
+			discoveryEvent(world.account.accountId),
+			world.ctx({ pool }),
+		);
+
+		assert.deepEqual(await cursor(), rebuilt);
+		await runQueuedFolderJobs(world);
+		assert.equal(envelopeReads(), 1);
+	});
+});
+
 describe("flag pushes the server does not have yet", () => {
 	const markers = async (world: World, messageIds: string[]) => {
 		const { mailboxId } = await folderAt(world, "INBOX");
 		for (const messageId of messageIds) {
+			await world.client.message.create({
+				messageId,
+				mailboxId,
+				uid: 1,
+				sequenceNumber: 1,
+				rfc822Size: 1,
+				internalDate: 0,
+			});
 			await world.client.flagPush.put({
 				messageId,
 				flagName: "\\Seen",
@@ -845,6 +965,48 @@ describe("mail that stayed without its text", () => {
 			await assert.rejects(syncMessageBody(job, world.ctx(), count));
 		}
 		await syncMessageBody(job, world.ctx(), attempts.body);
+		world.imap.deliver("INBOX", mail("<new@example.com>"));
+		await world.sync(mailboxId);
+
+		assert.ok(await world.row(messageId));
+		assert.deepEqual(await jobsForIt(), []);
+	});
+
+	it("is asked for once when it fell below what a large folder shows", async (t) => {
+		const world = await settledWorld(t);
+		const { messageId, mailboxId, uid } = await mailIn(world, "INBOX");
+		for (let mails = 0; mails < MIN_CUT_OFF; mails += 1) {
+			world.imap.deliver("INBOX", mail(`<${mails}@example.com>`));
+		}
+		world.imap.expunge("INBOX", uid);
+		await world.sync(mailboxId);
+		world.queue.sent.length = 0;
+		const { attempts } = world.ctx().config;
+		t.mock.timers.enable({ apis: ["Date"], now: Date.now() });
+		t.mock.timers.tick(DAY_MS + 1000);
+		// The newer mail has its text, so the one round asks for this mail.
+		for (const row of await world.client.message.listAllByMailbox(mailboxId)) {
+			if (row.messageId === messageId) continue;
+			await world.client.message.update(row.messageId, {
+				bodyStorageKey: "file:///stored",
+			});
+		}
+		const jobsForIt = async () =>
+			(await round(world)).filter((job) => job.messageIds.includes(messageId));
+
+		const [job] = await jobsForIt();
+		for (let count = 1; count < attempts.body; count++) {
+			await assert.rejects(syncMessageBody(job, world.ctx(), count));
+		}
+		await syncMessageBody(job, world.ctx(), attempts.body);
+		const search = world
+			.queued()
+			.find(({ type }) => type === "PLACEMENT_MOVE_PUSH");
+		await handlePlacementMovePush(
+			search as unknown as PlacementMovePushEvent,
+			world.ctx(),
+			1,
+		);
 		world.imap.deliver("INBOX", mail("<new@example.com>"));
 		await world.sync(mailboxId);
 

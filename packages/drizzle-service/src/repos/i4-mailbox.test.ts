@@ -18,7 +18,7 @@ import {
 import type { SqliteHandle } from "../sqlite.js";
 import { createSqliteRepositories } from "../sqlite-repositories.js";
 import { createTestDb, randomId } from "../test-db.js";
-import { sharedDatabases } from "../test-sqlite.js";
+import { savingAccount, sharedDatabases } from "../test-sqlite.js";
 import type { MailboxRepo } from "./i4-mailbox.js";
 import { MessageFlagPushRepo } from "./i4-message-flag-push.js";
 import { deleteMessageSubtree } from "./message.js";
@@ -67,6 +67,7 @@ describe("MailboxRepo", () => {
 			NODE_SQLITE_LIMITS,
 			messageObjectsInMemory(),
 		).mailbox;
+		savingAccount(db, repo);
 	});
 
 	after(async () => {
@@ -599,7 +600,7 @@ describe("MailboxRepo", () => {
 				specialUse: "Archive",
 			});
 
-			await repo.deleteMailboxWithMail(accountId, doomed.mailboxId);
+			await repo.deleteMailboxWithMail(accountId, doomed.mailboxId, []);
 
 			await assert.rejects(
 				() => repo.get(accountId, doomed.mailboxId),
@@ -660,7 +661,7 @@ describe("MailboxRepo", () => {
 				});
 			}
 
-			await repo.deleteMailboxWithMail(accountId, doomed.mailboxId);
+			await repo.deleteMailboxWithMail(accountId, doomed.mailboxId, []);
 
 			assert.equal(await flagPushes.find(erased, "\\Seen"), null);
 			assert.ok(await flagPushes.find(moved, "\\Seen"));
@@ -689,7 +690,7 @@ describe("MailboxRepo", () => {
 				updatedAt: 0,
 			});
 
-			await repo.deleteMailboxWithMail(accountId, mailbox.mailboxId);
+			await repo.deleteMailboxWithMail(accountId, mailbox.mailboxId, []);
 
 			const rows = await db
 				.select()
@@ -715,7 +716,7 @@ describe("MailboxRepo", () => {
 				to: MailboxSyncStatus.deleting,
 			});
 
-			await repo.deleteMailboxWithMail(accountId, mailbox.mailboxId);
+			await repo.deleteMailboxWithMail(accountId, mailbox.mailboxId, []);
 
 			await assert.rejects(
 				() => repo.get(accountId, mailbox.mailboxId),
@@ -737,7 +738,7 @@ describe("MailboxRepo", () => {
 			);
 			await seedMessage(mailbox.mailboxId, 1);
 
-			await repo.deleteMailboxWithMail(randomId(), mailbox.mailboxId);
+			await repo.deleteMailboxWithMail(randomId(), mailbox.mailboxId, []);
 
 			assert.equal(
 				(await repo.get(accountId, mailbox.mailboxId)).mailboxId,

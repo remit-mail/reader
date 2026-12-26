@@ -125,9 +125,8 @@ describe("refreshFolderAppointmentLabels — the label follows a settled rename"
 							name,
 							value: { kind: "String", value: store[name] },
 						} as AccountSettingItem),
-			upsert: async (item: AccountSettingItem) => {
+			upsertOfAccount: async (_accountId: string, item: AccountSettingItem) => {
 				if (item.value.kind === "String") store[item.name] = item.value.value;
-				return item;
 			},
 		} as unknown as Parameters<typeof refreshFolderAppointmentLabels>[0];
 		return { store, accountSetting };

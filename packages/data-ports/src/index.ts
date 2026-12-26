@@ -34,7 +34,10 @@ export {
 	isSettledFolderStatus,
 } from "./folder-settlement.js";
 export type { IAccountRepository } from "./interfaces/account.js";
-export type { IAccountConfigRepository } from "./interfaces/account-config.js";
+export type {
+	AccountConfigRemoval,
+	IAccountConfigRepository,
+} from "./interfaces/account-config.js";
 export type { IAccountExportRequestRepository } from "./interfaces/account-export-request.js";
 export type {
 	AccountDataPurgeEvent,
@@ -99,7 +102,7 @@ export type {
 	MailboxLease,
 } from "./interfaces/mailbox-lock.js";
 export type { IMailboxSpecialUseRepository } from "./interfaces/mailbox-special-use.js";
-export type { IMessageRepository } from "./interfaces/message.js";
+export type { IMessageRepository, RemovedMail } from "./interfaces/message.js";
 export type { IMessageFlagRepository } from "./interfaces/message-flag.js";
 export type {
 	FlagChange,
@@ -116,6 +119,7 @@ export type {
 } from "./interfaces/outbox-attachment.js";
 export { holdsRoom } from "./interfaces/outbox-attachment.js";
 export type {
+	AcceptedSend,
 	IOutboxMessageRepository,
 	OutboxMessageMove,
 	ScheduledOutboxMessageInput,
@@ -124,7 +128,10 @@ export {
 	APPENDED_UID_BY_SERVER,
 	APPENDED_UID_NONE,
 	APPENDED_UID_UNREPORTED,
+	holdsClaim,
 	isSentCopyFiled,
+	mayHaveArrived,
+	sentResult,
 } from "./interfaces/outbox-message.js";
 export type { IOutboxSchedulingPartRepository } from "./interfaces/outbox-scheduling-part.js";
 export type { IQuarantineRepository } from "./interfaces/quarantine.js";

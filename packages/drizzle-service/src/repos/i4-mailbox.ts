@@ -20,8 +20,10 @@ import {
 	eq,
 	exists,
 	gt,
+	gte,
 	inArray,
 	isNull,
+	lt,
 	not,
 	notInArray,
 	or,
@@ -44,7 +46,8 @@ import { messagePlacementMoveTable } from "../schema/i4-message-placement-move.j
 import { messageTable } from "../schema/message-data.js";
 import { syncWarningTable } from "../schema/sync-warning.js";
 import { inList } from "./in-list.js";
-import type { DrizzleMessageRepository } from "./message.js";
+import { type DrizzleMessageRepository, ownsItsUid } from "./message.js";
+import { takeBackWhenRemoved } from "./removed-account.js";
 
 const generateMailboxId = () => base36uuid();
 
@@ -111,6 +114,14 @@ const transitionSet = (
 	updatedAt: Date.now(),
 });
 
+/**
+ * While a delete is recorded, `updatedAt` stays the moment it was recorded: the
+ * worker knows by it which delete the folder waits for (D10). A sync that began
+ * before the delete can still write its counters here.
+ */
+const touchedAt = (now: number): SQL =>
+	sql`CASE WHEN ${mailboxTable.syncStatus} = 'deleting' THEN ${mailboxTable.updatedAt} ELSE ${now} END`;
+
 export function rowToMailbox(
 	row: typeof mailboxTable.$inferSelect,
 ): MailboxItem {
@@ -150,6 +161,7 @@ export class MailboxRepo implements IMailboxRepository {
 
 	constructor(
 		store: SqliteStore<Record<string, unknown>>,
+		private app: DB,
 		private messages: Pick<DrizzleMessageRepository, "deleteMany">,
 	) {
 		this.db = store.db;
@@ -194,6 +206,10 @@ export class MailboxRepo implements IMailboxRepository {
 			})
 			.returning();
 		if (!row) return { outcome: "PathTaken" };
+		const { accountId, mailboxId } = row;
+		await takeBackWhenRemoved(this.app, accountId, () =>
+			this.deleteMailboxWithMail(accountId, mailboxId, []),
+		);
 		return { outcome: "Created", mailbox: rowToMailbox(row) };
 	}
 
@@ -237,10 +253,7 @@ export class MailboxRepo implements IMailboxRepository {
 		input: UpdateMailboxInput,
 		remove?: (keyof UpdateMailboxInput)[],
 	): Promise<MailboxItem> {
-		const now = Date.now();
-		const updates: Partial<typeof mailboxTable.$inferInsert> = {
-			updatedAt: now,
-		};
+		const updates: Partial<typeof mailboxTable.$inferInsert> = {};
 
 		if (input.namespaceType !== undefined)
 			updates.namespaceType = input.namespaceType;
@@ -285,7 +298,7 @@ export class MailboxRepo implements IMailboxRepository {
 
 		const [row] = await this.db
 			.update(mailboxTable)
-			.set(updates)
+			.set({ ...updates, updatedAt: touchedAt(Date.now()) })
 			.where(
 				and(
 					eq(mailboxTable.accountId, accountId),
@@ -303,7 +316,7 @@ export class MailboxRepo implements IMailboxRepository {
 			.set({
 				lastMessageSyncAt: at,
 				initialSyncCompletedAt: at,
-				updatedAt: Date.now(),
+				updatedAt: touchedAt(Date.now()),
 			})
 			.where(
 				and(
@@ -312,6 +325,49 @@ export class MailboxRepo implements IMailboxRepository {
 					eq(mailboxTable.fullPath, seen.fullPath),
 					eq(mailboxTable.cursorState, seen.cursorState),
 					eq(mailboxTable.lastMessageSyncAt, seen.lastMessageSyncAt),
+				),
+			);
+	}
+
+	async stampCounted(
+		accountId: string,
+		mailboxIds: readonly string[],
+		at: number,
+	): Promise<void> {
+		await this.db
+			.update(mailboxTable)
+			.set({ initialSyncCompletedAt: at })
+			.where(
+				and(
+					eq(mailboxTable.accountId, accountId),
+					inList(mailboxTable.mailboxId, mailboxIds),
+					gt(mailboxTable.initialSyncCompletedAt, 0),
+					gte(
+						mailboxTable.initialSyncCompletedAt,
+						mailboxTable.lastMessageSyncAt,
+					),
+					lt(mailboxTable.initialSyncCompletedAt, at),
+				),
+			);
+	}
+
+	async markCursorInvalid(
+		accountId: string,
+		mailboxId: string,
+		comparedUidValidity: number,
+	): Promise<void> {
+		await this.db
+			.update(mailboxTable)
+			.set({
+				cursorState: MailboxCursorState.cursor_invalid,
+				updatedAt: touchedAt(Date.now()),
+			})
+			.where(
+				and(
+					eq(mailboxTable.accountId, accountId),
+					eq(mailboxTable.mailboxId, mailboxId),
+					eq(mailboxTable.uidValidity, comparedUidValidity),
+					eq(mailboxTable.cursorState, MailboxCursorState.normal),
 				),
 			);
 	}
@@ -405,7 +461,23 @@ export class MailboxRepo implements IMailboxRepository {
 
 	async deleteMany(accountId: string, mailboxIds: string[]): Promise<void> {
 		if (mailboxIds.length === 0) return;
+		const ofFolders = and(
+			eq(mailboxTable.accountId, accountId),
+			inList(mailboxTable.mailboxId, mailboxIds),
+		);
+		const owned = this.db
+			.select({ mailboxId: mailboxTable.mailboxId })
+			.from(mailboxTable)
+			.where(ofFolders);
 		await this.batch([
+			...[
+				mailboxSpecialUseTable,
+				mailboxAttributeTable,
+				mailboxFlagTable,
+				mailboxLockTable,
+			].map((table) =>
+				this.db.delete(table).where(inArray(table.mailboxId, owned)),
+			),
 			this.db
 				.delete(syncWarningTable)
 				.where(
@@ -414,14 +486,7 @@ export class MailboxRepo implements IMailboxRepository {
 						inList(syncWarningTable.mailboxId, mailboxIds),
 					),
 				),
-			this.db
-				.delete(mailboxTable)
-				.where(
-					and(
-						eq(mailboxTable.accountId, accountId),
-						inList(mailboxTable.mailboxId, mailboxIds),
-					),
-				),
+			this.db.delete(mailboxTable).where(ofFolders),
 		]);
 	}
 
@@ -606,6 +671,7 @@ export class MailboxRepo implements IMailboxRepository {
 	async deleteMailboxWithMail(
 		accountId: string,
 		mailboxId: string,
+		erasedUids: readonly number[],
 	): Promise<void> {
 		// Tenant scope, and the re-entry guard in the same read: a redelivery that
 		// arrives after the final commit finds no row and has nothing left to do,
@@ -626,23 +692,22 @@ export class MailboxRepo implements IMailboxRepository {
 		// caller keeps the row `deleting` until the last commit, so an interrupted
 		// run re-enters here and continues against whatever is left.
 		const rows = await this.db
-			.select({ messageId: messageTable.messageId })
+			.select({
+				messageId: messageTable.messageId,
+				uid: messageTable.uid,
+				ownsItsUid: sql<number>`${ownsItsUid}`,
+			})
 			.from(messageTable)
 			.where(eq(messageTable.mailboxId, mailboxId));
-		await this.messages.deleteMany(rows.map((row) => row.messageId));
+		const erased = new Set(erasedUids);
+		const gone: string[] = [];
+		const mayReturn: string[] = [];
+		for (const { messageId, uid, ownsItsUid } of rows) {
+			(ownsItsUid && erased.has(uid) ? gone : mayReturn).push(messageId);
+		}
+		await this.messages.deleteMany(gone, "Gone");
+		await this.messages.deleteMany(mayReturn, "MayReturn");
 
-		await this.db
-			.delete(mailboxSpecialUseTable)
-			.where(eq(mailboxSpecialUseTable.mailboxId, mailboxId));
-		await this.db
-			.delete(mailboxAttributeTable)
-			.where(eq(mailboxAttributeTable.mailboxId, mailboxId));
-		await this.db
-			.delete(mailboxFlagTable)
-			.where(eq(mailboxFlagTable.mailboxId, mailboxId));
-		await this.db
-			.delete(mailboxLockTable)
-			.where(eq(mailboxLockTable.mailboxId, mailboxId));
 		await this.db
 			.delete(messagePlacementMoveTable)
 			.where(

@@ -48,6 +48,8 @@ import {
 	threadMessageSearchTable,
 } from "../search/thread-message-search.js";
 import { inList } from "./in-list.js";
+import { insertWhere } from "./sighted-mail.js";
+import { messageExists } from "./still-there.js";
 import {
 	fromContains,
 	isNarrowableTerm,
@@ -780,9 +782,12 @@ export class DrizzleThreadMessageRepository
 			createdAt: now,
 			updatedAt: now,
 		};
-		const [inserted] = await this.db
-			.insert(threadMessageTable)
-			.values(row)
+		const [inserted] = await insertWhere(
+			this.db,
+			threadMessageTable,
+			[row],
+			messageExists(this.db, input.messageId),
+		)
 			.onConflictDoNothing()
 			.returning();
 		if (inserted) {

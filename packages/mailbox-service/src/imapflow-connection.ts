@@ -11,6 +11,7 @@ import type { ImapFlow, StatusQuery } from "imapflow";
 import { AddressListBound } from "./address-list-bound.js";
 import { statusOrThrow } from "./mailbox-status.js";
 import type {
+	ErasedMail,
 	FlatMailboxInfo,
 	FolderIdentityRead,
 	ImapAddress,
@@ -32,6 +33,8 @@ import {
 	FlagRefusedError,
 	MailConnectionError,
 	MailCutOffError,
+	MailLeftFolderError,
+	MoveBrokenOffError,
 	OtherMailMarkedError,
 } from "./types.js";
 
@@ -93,12 +96,6 @@ const FLAG_CRITERIA: Record<string, Record<string, boolean>> = {
 	UNANSWERED: { answered: false },
 	DRAFT: { draft: true },
 	UNDRAFT: { draft: false },
-};
-
-/** What a message still matches when a change to its read or star state did not take. */
-const UNCHANGED_CRITERIA: Record<string, { add: string; remove: string }> = {
-	[MessageSystemFlag.Seen]: { add: "UNSEEN", remove: "SEEN" },
-	[MessageSystemFlag.Flagged]: { add: "UNFLAGGED", remove: "FLAGGED" },
 };
 
 const VALUE_CRITERIA: Record<string, string> = {
@@ -1086,31 +1083,37 @@ export class ImapFlowConnection {
 			operation === "add" ? client.messageFlagsAdd : client.messageFlagsRemove;
 		await store.call(client, String(uid), [flagName], { uid: true });
 
-		// What the server shows afterwards decides, not the answer: imapflow answers
-		// `false` for a refusal and for a lost connection alike, and Dovecot answers
-		// OK to a STORE in a folder that is read-only for the account. The search
-		// throws when the connection is lost. A keyword is not checked, because many
-		// servers keep none.
-		const unchanged = UNCHANGED_CRITERIA[flagName]?.[operation];
-		const matched = await this.search([
-			["UID", String(uid)],
-			...(unchanged ? [unchanged] : []),
-		]);
-		if (!unchanged || matched.length === 0) return;
+		// The search throws when the connection is lost, which a STORE doesn't. A
+		// keyword is not checked further, because many servers keep none.
+		const search = () => this.search([["UID", String(uid)]]);
+		if (
+			flagName !== MessageSystemFlag.Seen &&
+			flagName !== MessageSystemFlag.Flagged
+		) {
+			await search();
+			return;
+		}
 
-		// A server can answer a search from an index that runs behind its mails. So
-		// only the flags of the mail itself say that the change was refused.
+		// The flags of the mail itself decide, not the answer: imapflow answers `false`
+		// for a refusal and for a lost connection alike, and a server answers OK for a
+		// mail that has left the folder, or in a folder that is read-only for the
+		// account.
 		const served = await client.fetchOne(
 			String(uid),
 			{ uid: true, flags: true },
 			{ uid: true },
 		);
-		if (!served || !served.flags) {
-			throw new Error(`No flags for uid ${uid} in this FETCH`);
-		}
-		if (served.flags.has(flagName) !== (operation === "add")) {
+		const flags = served ? served.flags : undefined;
+		if (flags) {
+			if (flags.has(flagName) === (operation === "add")) return;
 			throw new FlagRefusedError(currentMailbox, uid, flagName);
 		}
+
+		// A FETCH can leave out a mail that is there, and a search doesn't.
+		if ((await search()).length === 0) {
+			throw new MailLeftFolderError(currentMailbox, uid);
+		}
+		throw new Error(`No flags for uid ${uid} in this FETCH`);
 	};
 
 	/**
@@ -1302,27 +1305,48 @@ export class ImapFlowConnection {
 		};
 	};
 
-	moveAllMessages = async (destination: string): Promise<void> => {
+	moveAllMessages = async (destination: string): Promise<boolean> => {
 		this.ensureConnected();
-		const { client } = this;
+		const { client, currentMailbox } = this;
 
 		if (!client) {
 			throw new Error("Not connected to IMAP server");
 		}
 
-		if (!this.currentMailbox) {
+		if (!currentMailbox) {
 			throw new Error("No mailbox selected");
 		}
 
 		if (client.capabilities.has("MOVE")) {
-			await client.messageMove("1:*", destination, { uid: true });
-			return;
+			const moved = await client.messageMove("1:*", destination, { uid: true });
+			// As in `queryStatus`: a refusal and a lost socket give the same answer.
+			if (!moved && !client.usable) {
+				throw new MailConnectionError(
+					"network",
+					`IMAP connection lost while the mail in ${currentMailbox} was moved to ${destination}`,
+				);
+			}
+			return Boolean(moved);
 		}
-		// imapflow copies the range and then erases it. With an open end that takes
-		// mail along that arrived after the copy.
+
+		// Not `messageMove`, which copies and erases too: its `false` does not tell
+		// a refused copy from a refused erase. And not an open end, which would
+		// erase mail that arrived after the copy.
 		const last = (await this.search(["ALL"])).at(-1);
-		if (last === undefined) return;
-		await client.messageMove(`1:${last}`, destination, { uid: true });
+		if (last === undefined) return true;
+		const range = `1:${last}`;
+		const copied = await client.messageCopy(range, destination, { uid: true });
+		if (!copied && client.usable) return false;
+		const brokenOff = (cause?: unknown) =>
+			new MoveBrokenOffError(currentMailbox, destination, cause);
+		if (!copied) throw brokenOff();
+		const erased = await client
+			.messageDelete(range, { uid: true })
+			.catch((error: unknown) => {
+				throw brokenOff(error);
+			});
+		if (!erased) throw brokenOff();
+		return true;
 	};
 
 	/**
@@ -1380,9 +1404,9 @@ export class ImapFlowConnection {
 	 * followed by UID EXPUNGE, or by EXPUNGE without UIDPLUS.
 	 *
 	 * @param uids - Array of message UIDs to delete
-	 * @returns Number of messages deleted
+	 * @returns The UIDs that were deleted, and which of them were not marked before
 	 */
-	deleteMessages = async (uids: number[]): Promise<number> => {
+	deleteMessages = async (uids: number[]): Promise<ErasedMail> => {
 		this.ensureConnected();
 		const { client, currentMailbox } = this;
 
@@ -1395,14 +1419,16 @@ export class ImapFlowConnection {
 		}
 
 		if (uids.length === 0) {
-			return 0;
+			return { erased: [], unmarked: [] };
 		}
 
+		await this.refreshBox(client);
 		const held = await this.search([["UID", uids.join(",")]]);
-		if (held.length === 0) return 0;
+		if (held.length === 0) return { erased: [], unmarked: [] };
 		if (await this.erasesOthers(client, held)) {
 			throw new OtherMailMarkedError(currentMailbox);
 		}
+		const unmarked = await this.search(["UNDELETED", ["UID", held.join(",")]]);
 
 		// What the server still holds decides, not the answer: imapflow answers
 		// `false` for a refusal and for a lost connection alike, and Dovecot
@@ -1410,7 +1436,7 @@ export class ImapFlowConnection {
 		await client.messageDelete(held.join(","), { uid: true });
 		const left = await this.search([["UID", held.join(",")]]);
 		if (left.length > 0) throw new ExpungeRefusedError(currentMailbox);
-		return held.length;
+		return { erased: held, unmarked };
 	};
 
 	/**
@@ -1420,13 +1446,18 @@ export class ImapFlowConnection {
 	 * \Deleted count is not part of imapflow's typed STATUS query (there is no
 	 * IMAP4rev2 STATUS=DELETED in the API), so it is derived by selecting the
 	 * mailbox read-only and running SEARCH \Deleted — a projection re-read from
-	 * the server, never a locally computed value.
+	 * the server, never a locally computed value. A connection has one open
+	 * mailbox, so two of these must not run at once on it.
 	 *
 	 * @param mailboxPath - Full path to the mailbox
 	 * @returns Mailbox status including unseen and deleted counts
 	 */
-	getMailboxStatus = async (mailboxPath: string): Promise<ImapMailboxStatus> =>
-		statusOrThrow(await this.readMailboxStatus(mailboxPath), mailboxPath);
+	getMailboxStatus = async (
+		mailboxPath: string,
+	): Promise<ImapMailboxStatus> => ({
+		...statusOrThrow(await this.readMailboxStatus(mailboxPath), mailboxPath),
+		deletedCount: await this.countDeleted(mailboxPath),
+	});
 
 	/**
 	 * Take in what other sessions did to the open mailbox. Until then Dovecot
@@ -1499,8 +1530,6 @@ export class ImapFlowConnection {
 		});
 		if (status === false) return { outcome: "Refused" };
 
-		const deletedCount = await this.countDeleted(mailboxPath);
-
 		return {
 			outcome: "Read",
 			status: {
@@ -1510,7 +1539,6 @@ export class ImapFlowConnection {
 				uidNext: status.uidNext ?? 0,
 				uidValidity: Number(status.uidValidity ?? 0),
 				highestModseq: (status.highestModseq ?? 0n).toString(),
-				deletedCount,
 			},
 		};
 	};

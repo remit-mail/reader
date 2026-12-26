@@ -1,3 +1,4 @@
+import type { AcceptedSend } from "@remit/data-ports";
 import type {
 	CalendarJobEvent,
 	PushCalendarChangeEvent,
@@ -126,6 +127,11 @@ export interface AppendSentMessageEvent extends BaseEvent {
 	type: "APPEND_SENT_MESSAGE";
 	outboxMessageId: string;
 	/**
+	 * What the mail server said to the send. The job is queued before the row says
+	 * `sent`, so its handler writes that too. A job from before the field has none.
+	 */
+	accepted?: AcceptedSend;
+	/**
 	 * `contentHashOf` the mail as it went out, over `SENT_COPY_HEADERS`, when the
 	 * server that took it files a copy in Sent by itself. Then that copy is looked for, and none is stored.
 	 */
@@ -144,8 +150,7 @@ export interface AppendSentMessageEvent extends BaseEvent {
  * (#1972). For any other row it does nothing.
  *
  * With `departedFrom` it is about every mail that left that folder without Remit
- * (#1819), and `messageId` is one of them. A version that doesn't know the field
- * finds no marker for that mail and ends the job.
+ * (#1819), and `messageId` is one of them.
  *
  * `isErase` says that the person asked to erase this mail for good. Its labels
  * then don't keep the row when another row lists a copy.

@@ -15,8 +15,10 @@ import {
 	desc,
 	eq,
 	exists,
+	inArray,
 	isNull,
 	lt,
+	ne,
 	not,
 	notExists,
 	or,
@@ -32,6 +34,8 @@ import { outboxAttachmentTable } from "../schema/i4-outbox-attachment.js";
 import { outboxMessageTable } from "../schema/i4-outbox-message.js";
 import { outboxDraftKeyTable, outboxSchedulingPartTable } from "../schema.js";
 import { inList } from "./in-list.js";
+import { takeBackWhenRemoved } from "./removed-account.js";
+import { insertWhere } from "./sighted-mail.js";
 
 type DB = RepositoryDb;
 
@@ -61,10 +65,49 @@ function rowToOutboxMessage(
 		sentAt: row.sentAt ?? undefined,
 		smtpMessageId: row.smtpMessageId ?? undefined,
 		appendedUid: row.appendedUid,
+		claimedAt: row.claimedAt ?? undefined,
+		mayHaveArrivedAt: row.mayHaveArrivedAt ?? undefined,
 		createdAt: row.createdAt,
 		updatedAt: row.updatedAt,
 	};
 }
+
+/** What a new status does to the claim, as `IOutboxMessageRepository` says. */
+const claimAfter = (
+	status: UpdateOutboxMessageInput["status"],
+	updatedAt: SQL,
+): Partial<typeof outboxMessageTable.$inferInsert> | { claimedAt: SQL } => {
+	switch (status) {
+		case OutboxMessageStatus.sending:
+			return { claimedAt: updatedAt, sentAt: null };
+		case OutboxMessageStatus.draft:
+		case OutboxMessageStatus.queued:
+		case OutboxMessageStatus.failed:
+		case OutboxMessageStatus.blocked:
+			return { claimedAt: null };
+		default:
+			return {};
+	}
+};
+
+/** What a new status does to `mayHaveArrivedAt`, as `IOutboxMessageRepository` says. */
+const arrivalAfter = (
+	status: UpdateOutboxMessageInput["status"],
+	updatedAt: SQL,
+	refusedClaim: number | undefined,
+): { mayHaveArrivedAt?: SQL } => {
+	const { mayHaveArrivedAt, createdAt } = outboxMessageTable;
+	if (refusedClaim !== undefined)
+		return {
+			mayHaveArrivedAt: sql`nullif(${mayHaveArrivedAt}, ${refusedClaim})`,
+		};
+	if (status === undefined) return {};
+	const since =
+		status === OutboxMessageStatus.sending
+			? updatedAt
+			: sql`case when ${outboxMessageTable.status} = ${OutboxMessageStatus.unfiled} then ${createdAt} end`;
+	return { mayHaveArrivedAt: sql`coalesce(${mayHaveArrivedAt}, ${since})` };
+};
 
 const newRow = (
 	input: CreateOutboxMessageInput,
@@ -101,6 +144,7 @@ export class OutboxMessageRepo implements IOutboxMessageRepository {
 		private db: DB,
 		private batch: WriteBatch,
 		private maxBoundParameters: number,
+		private app: DB,
 	) {}
 
 	async create(input: CreateOutboxMessageInput): Promise<OutboxMessageItem> {
@@ -108,7 +152,37 @@ export class OutboxMessageRepo implements IOutboxMessageRepository {
 			.insert(outboxMessageTable)
 			.values(newRow(input, Date.now()))
 			.returning();
+		await this.takeBackWhenRemoved(row, [row.outboxMessageId]);
 		return rowToOutboxMessage(row);
+	}
+
+	/** Messages of a removed account go with everything that was written for them. */
+	private takeBackWhenRemoved(
+		{
+			accountId,
+			accountConfigId,
+		}: Pick<OutboxMessageItem, "accountId" | "accountConfigId">,
+		outboxMessageIds: string[],
+	): Promise<void> {
+		return takeBackWhenRemoved(this.app, accountId, () =>
+			this.batch(
+				[
+					outboxDraftKeyTable,
+					outboxSchedulingPartTable,
+					outboxAttachmentTable,
+					outboxMessageTable,
+				].map((table) =>
+					this.db
+						.delete(table)
+						.where(
+							and(
+								eq(table.accountConfigId, accountConfigId),
+								inList(table.outboxMessageId, outboxMessageIds),
+							),
+						),
+				),
+			),
+		);
 	}
 
 	async createScheduled(
@@ -148,6 +222,8 @@ export class OutboxMessageRepo implements IOutboxMessageRepository {
 				.flat()
 				.map((row) => [row.outboxMessageId, rowToOutboxMessage(row)]),
 		);
+		for (const row of new Map(rows.map((row) => [row.accountId, row])).values())
+			await this.takeBackWhenRemoved(row, [...stored.keys()]);
 		return rows.map(
 			({ outboxMessageId }) => stored.get(outboxMessageId) as OutboxMessageItem,
 		);
@@ -187,7 +263,9 @@ export class OutboxMessageRepo implements IOutboxMessageRepository {
 					.where(eq(outboxMessageTable.outboxMessageId, outboxMessageId));
 			},
 		);
-		return row ? rowToOutboxMessage(row) : null;
+		if (!row) return null;
+		await this.takeBackWhenRemoved(row, [outboxMessageId]);
+		return rowToOutboxMessage(row);
 	}
 
 	async get(
@@ -287,11 +365,46 @@ export class OutboxMessageRepo implements IOutboxMessageRepository {
 		return row ? rowToOutboxMessage(row) : null;
 	}
 
+	async updateIfClaimed(
+		accountConfigId: string,
+		outboxMessageId: string,
+		claimedAt: number,
+		input: UpdateOutboxMessageInput,
+	): Promise<OutboxMessageItem | null> {
+		const { status, updatedAt } = outboxMessageTable;
+		const isGivenBack = input.status === OutboxMessageStatus.queued;
+		const isRefused =
+			isGivenBack ||
+			input.status === OutboxMessageStatus.failed ||
+			input.status === OutboxMessageStatus.blocked;
+		const [row] = await this.applyUpdate(
+			accountConfigId,
+			outboxMessageId,
+			input,
+			and(
+				eq(outboxMessageTable.claimedAt, claimedAt),
+				isNull(outboxMessageTable.sentAt),
+				or(
+					isGivenBack ? undefined : eq(status, OutboxMessageStatus.unfiled),
+					// A version from before `claimedAt` claims without writing it, and then
+					// the row still has the one of an earlier send.
+					and(
+						eq(status, OutboxMessageStatus.sending),
+						eq(updatedAt, claimedAt),
+					),
+				),
+			),
+			isRefused ? claimedAt : undefined,
+		);
+		return row ? rowToOutboxMessage(row) : null;
+	}
+
 	private async applyUpdate(
 		accountConfigId: string,
 		outboxMessageId: string,
 		input: UpdateOutboxMessageInput,
 		expected?: SQL,
+		refusedClaim?: number,
 	): Promise<(typeof outboxMessageTable.$inferSelect)[]> {
 		const updates: Partial<typeof outboxMessageTable.$inferInsert> = {};
 		if (input.status !== undefined) updates.status = input.status;
@@ -317,11 +430,14 @@ export class OutboxMessageRepo implements IOutboxMessageRepository {
 		if (input.inReplyTo !== undefined) updates.inReplyTo = input.inReplyTo;
 		if (input.references !== undefined) updates.references = input.references;
 
+		const updatedAt = sql`max(${outboxMessageTable.updatedAt} + 1, ${Date.now()})`;
 		const rows = await this.db
 			.update(outboxMessageTable)
 			.set({
 				...updates,
-				updatedAt: sql`max(${outboxMessageTable.updatedAt} + 1, ${Date.now()})`,
+				...claimAfter(input.status, updatedAt),
+				...arrivalAfter(input.status, updatedAt, refusedClaim),
+				updatedAt,
 			})
 			.where(
 				and(
@@ -355,7 +471,11 @@ export class OutboxMessageRepo implements IOutboxMessageRepository {
 					and(
 						eq(outboxMessageTable.accountConfigId, accountConfigId),
 						inList(outboxMessageTable.outboxMessageId, outboxMessageIds),
-						status && eq(outboxMessageTable.status, status),
+						status &&
+							and(
+								eq(outboxMessageTable.status, status),
+								isNull(outboxMessageTable.mayHaveArrivedAt),
+							),
 					),
 				),
 			this.db
@@ -458,7 +578,70 @@ export class OutboxMessageRepo implements IOutboxMessageRepository {
 		return rows.map(rowToOutboxMessage);
 	}
 
+	/**
+	 * A message that moved to an account that was removed meanwhile goes back, because
+	 * the account that it came from can stay. The clean-up of that account can have
+	 * taken it along by then, so it is written again and not moved.
+	 */
 	async moveToAccount(
+		accountConfigId: string,
+		draft: OutboxMessageItem,
+		move: OutboxMessageMove,
+		input: UpdateOutboxMessageInput,
+	): Promise<OutboxMessageItem | null> {
+		const { outboxMessageId, accountId, fromAddress, messageIdValue } = draft;
+		const held = await this.db
+			.select()
+			.from(outboxAttachmentTable)
+			.where(eq(outboxAttachmentTable.outboxMessageId, outboxMessageId));
+		const moved = await this.move(accountConfigId, draft, move, input);
+		if (!moved) return null;
+		await takeBackWhenRemoved(this.app, moved.accountId, async () => {
+			const isMoved = eq(
+				outboxMessageTable.outboxMessageId,
+				moved.outboxMessageId,
+			);
+			const isNotSent = notExists(
+				this.db
+					.select()
+					.from(outboxMessageTable)
+					.where(and(isMoved, ne(outboxMessageTable.status, moved.status))),
+			);
+			const kept = held.filter((file) =>
+				move.files.some(
+					({ outboxAttachmentId, storageKey }) =>
+						outboxAttachmentId === file.outboxAttachmentId && storageKey,
+				),
+			);
+			await this.batch([
+				this.db
+					.delete(outboxAttachmentTable)
+					.where(
+						eq(outboxAttachmentTable.outboxMessageId, moved.outboxMessageId),
+					),
+				insertWhere(this.db, outboxAttachmentTable, kept, isNotSent),
+				insertWhere(
+					this.db,
+					outboxMessageTable,
+					[
+						{
+							...moved,
+							outboxMessageId,
+							accountId,
+							fromAddress,
+							messageIdValue,
+						},
+					],
+					isNotSent,
+				),
+				this.db.delete(outboxMessageTable).where(isMoved),
+			]);
+			await this.takeBackWhenRemoved(draft, [outboxMessageId]);
+		});
+		return moved;
+	}
+
+	private async move(
 		accountConfigId: string,
 		{
 			outboxMessageId,
@@ -498,8 +681,12 @@ export class OutboxMessageRepo implements IOutboxMessageRepository {
 						eq(outboxMessageTable.accountConfigId, accountConfigId),
 						eq(outboxMessageTable.outboxMessageId, outboxMessageId),
 						eq(outboxMessageTable.updatedAt, updatedAt),
-						eq(outboxMessageTable.status, OutboxMessageStatus.draft),
-						isNull(outboxMessageTable.lastError),
+						inArray(outboxMessageTable.status, [
+							OutboxMessageStatus.draft,
+							OutboxMessageStatus.failed,
+							OutboxMessageStatus.blocked,
+						]),
+						isNull(outboxMessageTable.mayHaveArrivedAt),
 						notExists(
 							this.db
 								.select()
