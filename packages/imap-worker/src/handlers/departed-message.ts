@@ -28,14 +28,14 @@ export const requestSearch = async (
 	emit: EmitEvent,
 	{ accountId, accountConfigId }: AccountItem,
 	messageId: string,
-	departedFrom?: string,
+	about: Pick<PlacementMovePushEvent, "departedFrom" | "isErase"> = {},
 ): Promise<void> => {
 	const event: Omit<PlacementMovePushEvent, "eventId" | "timestamp"> = {
 		type: "PLACEMENT_MOVE_PUSH",
 		accountId,
 		accountConfigId,
 		messageId,
-		departedFrom,
+		...about,
 	};
 	await emit(event);
 };

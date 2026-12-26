@@ -163,7 +163,9 @@ export const handleMessageDelete = async (
 		message.abandonedMutation === MessageMutation.delete &&
 		message.mailboxId === mailboxId
 	) {
-		await requestSearch(emit, account, messageId);
+		await requestSearch(emit, account, messageId, {
+			isErase: operation === "permanent_delete",
+		});
 		return;
 	}
 
@@ -259,7 +261,9 @@ export const handleMessageDelete = async (
 			await tellChangeUndone(ctx.client, account);
 			return;
 		}
-		await requestSearch(emit, account, messageId);
+		await requestSearch(emit, account, messageId, {
+			isErase: operation === "permanent_delete",
+		});
 	};
 
 	// Only an operation that explicitly says so destroys mail. The event is

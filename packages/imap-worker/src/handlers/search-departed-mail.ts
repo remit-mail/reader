@@ -45,9 +45,10 @@ import { emitMailboxResync } from "./message-move.js";
  *
  * A row goes only when every folder said "no", and what arrived meanwhile did too.
  * When a server's search can be behind the mail, that takes a second attempt. A
- * row with labels stays while another row lists a copy. In every other case the
- * row stays, marked `abandoned`: a move or delete shows as not done, and no later
- * sync round asks for the mail again.
+ * row with labels stays while another row lists a copy, unless the person asked to
+ * erase this very mail for good. In every other case the row stays, marked
+ * `abandoned`: a move or delete shows as not done, and no later sync round asks
+ * for the mail again.
  */
 export const searchDepartedMail = async (
 	event: PlacementMovePushEvent,
@@ -56,7 +57,7 @@ export const searchDepartedMail = async (
 	receiveCount: number,
 ): Promise<void> => {
 	const { log, config } = ctx;
-	const { messageId, departedFrom } = event;
+	const { messageId, departedFrom, isErase = false } = event;
 	const [message] = await ctx.client.message.get([messageId]);
 	const givenBack =
 		departedFrom === undefined && message && isGivenBack(message)
@@ -65,7 +66,8 @@ export const searchDepartedMail = async (
 	const wasLookedAt =
 		givenBack !== undefined &&
 		receiveCount === 1 &&
-		givenBack.updatedAt > event.timestamp;
+		givenBack.updatedAt > event.timestamp &&
+		!(isErase && (await hasLabels(ctx, givenBack)));
 	const mailboxId =
 		departedFrom ?? (wasLookedAt ? undefined : givenBack?.mailboxId);
 
@@ -100,7 +102,15 @@ export const searchDepartedMail = async (
 					.then(question)
 					.finally(() => scope.release());
 			};
-			return search(source.mailbox, givenBack, ctx, account, receiveCount, ask);
+			return search(
+				source.mailbox,
+				givenBack,
+				isErase,
+				ctx,
+				account,
+				receiveCount,
+				ask,
+			);
 		},
 	).catch(async (error: unknown) => {
 		if (error instanceof MailboxCursorPausedError) {
@@ -129,6 +139,7 @@ const asRead = ({ status, syncStatus, mailboxId, uid }: MessageItem) => ({
 const search = async (
 	source: MailboxItem,
 	givenBack: MessageItem | undefined,
+	isErase: boolean,
 	ctx: ProcessContext,
 	account: AccountItem,
 	receiveCount: number,
@@ -192,7 +203,11 @@ const search = async (
 			await keep(row);
 		} else if (!where.isCertain && receiveCount === 1) {
 			isSecondLookDue = true;
-		} else if (await hasLabelsACopyLacks(ctx, account, row)) {
+		} else if (
+			!(isErase && row.messageId === givenBack?.messageId) &&
+			(await hasLabels(ctx, row)) &&
+			(await isCopyListed(ctx, account, row))
+		) {
 			count.hasCopy += 1;
 			await keep(row);
 		} else if (
@@ -221,18 +236,22 @@ const search = async (
 	}
 };
 
+const hasLabels = async (
+	{ client }: ProcessContext,
+	{ messageId }: MessageItem,
+): Promise<boolean> =>
+	(await client.messageLabel.listByMessageId(messageId)).length > 0;
+
 /**
- * Whether another row lists a copy while this one has labels. The copy may be this
- * mail, listed before it left its folder, and it doesn't have the labels. The
- * store is asked, because the server's search may not show the copy yet.
+ * Whether another row lists a copy. The copy may be this mail, listed before it
+ * left its folder, and it doesn't have the labels of this row. The store is
+ * asked, because the server's search may not show the copy yet.
  */
-const hasLabelsACopyLacks = async (
+const isCopyListed = async (
 	{ client }: ProcessContext,
 	{ accountId, accountConfigId }: AccountItem,
 	{ messageId }: MessageItem,
 ): Promise<boolean> => {
-	const labels = await client.messageLabel.listByMessageId(messageId);
-	if (labels.length === 0) return false;
 	const candidates = (dates: number[], ids: string[]) =>
 		client.message.listIdentityCandidates(
 			accountConfigId,

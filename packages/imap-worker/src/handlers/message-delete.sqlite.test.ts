@@ -603,6 +603,49 @@ describe("a permanent delete", () => {
 		assert.equal((await w.row(copy.messageId))?.uid, copy.uid);
 	});
 
+	// A label keeps the row while another row lists a copy, so without this nobody
+	// could ever clear it.
+	it("clears labelled mail that is gone although a copy is listed, also when another search looked first", async () => {
+		const w = await store.world();
+		const { accountConfigId, accountId } = w.account;
+		const inbox = await w.folder("INBOX");
+		await w.folder("Trash", { specialUse: MailboxSpecialUse.Trash });
+		const projects = await w.folder("Projects");
+		const gone = [await w.message(inbox), await w.message(inbox)];
+		const { labelId } = await w.client.label.create({
+			accountConfigId,
+			name: "Bills",
+		});
+		for (const { messageId, messageIdHeader } of gone) {
+			await w.message(projects, { messageIdHeader });
+			await w.client.messageLabel.apply({
+				accountConfigId,
+				messageId,
+				labelId,
+			});
+			await w.client.messageMove.deleteMessage(
+				accountConfigId,
+				messageId,
+				accountId,
+				{ permanent: true },
+			);
+		}
+		w.imap.empty("INBOX");
+
+		for (const type of ["MESSAGE_DELETE", "PLACEMENT_MOVE_PUSH"]) {
+			for (const event of w.queued().filter((sent) => sent.type === type)) {
+				await (type === "MESSAGE_DELETE"
+					? handleMessageDelete(event as never, w.ctx(), 1)
+					: handlePlacementMovePush(event as never, w.ctx(), 1));
+			}
+		}
+
+		for (const { messageId } of gone) {
+			assert.equal(await w.row(messageId), undefined);
+		}
+		assert.equal(w.imap.uids("Projects").length, 2);
+	});
+
 	// The server renumbered the folder and a sync took the new numbers over, so
 	// the uid this erase was queued with is some other mail's by now.
 	const renumbered = async (a: Arranged): Promise<string> => {

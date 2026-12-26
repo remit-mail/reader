@@ -383,7 +383,9 @@ const syncMailboxMessages = async (
 	// so that goes first: this folder takes one more round behind it.
 	const [gone] = departed;
 	if (gone && event.isSecondLook) {
-		await requestSearch(emit, account, gone.messageId, mailboxId);
+		await requestSearch(emit, account, gone.messageId, {
+			departedFrom: mailboxId,
+		});
 	} else if (gone) {
 		const secondLook: Omit<SyncMessagesEvent, "eventId" | "timestamp"> = {
 			type: "SYNC_MESSAGES",
