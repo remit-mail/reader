@@ -553,7 +553,7 @@ export class ImapFlowConnection {
 	};
 
 	/**
-	 * Close the open mailbox. CLOSE erases every mail marked \\Deleted, except in
+	 * Close the open mailbox. CLOSE erases every mail marked \Deleted, except in
 	 * a mailbox that is open read-only (RFC 3501 6.4.2).
 	 */
 	closeBox = async (): Promise<void> => {
