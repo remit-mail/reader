@@ -1,11 +1,24 @@
 import assert from "node:assert/strict";
 import { describe, test } from "node:test";
 import type { FilterItem, LabelItem } from "@remit/data-ports";
+import { deriveAccountConfigId } from "@remit/data-ports/id";
+import {
+	createSqliteRepositories,
+	messageObjectsInMemory,
+	NODE_SQLITE_LIMITS,
+} from "@remit/drizzle-service";
+import {
+	createShippedSqliteDb,
+	sharedDatabases,
+} from "@remit/drizzle-service/test-sqlite";
+import type { Context } from "openapi-backend";
 import {
 	deleteLabelWithCascade,
 	findFiltersForLabel,
 } from "../service/label-delete.js";
-import type { LabelCrudDeps } from "./label.js";
+import type { QueueName } from "../service/queues.js";
+import type { HandlerContext } from "../types.js";
+import { type LabelCrudDeps, UnifiedLabelOperations } from "./label.js";
 
 const filter = (filterId: string, actionLabelId: string): FilterItem =>
 	({ filterId, actionLabelId }) as unknown as FilterItem;
@@ -108,5 +121,32 @@ describe("deleteLabelWithCascade", () => {
 		assert.deepEqual(deletedFilterIds, []);
 		assert.deepEqual(removedLabelIds, ["label-1"]);
 		assert.deepEqual(deletedLabelIds, ["label-1"]);
+	});
+});
+
+describe("creating a label", () => {
+	test("works for somebody who has no mailbox yet", async (t) => {
+		const store = createShippedSqliteDb();
+		t.after(() => store.close());
+		const client = createSqliteRepositories(
+			sharedDatabases(store),
+			NODE_SQLITE_LIMITS,
+			messageObjectsInMemory(),
+		);
+		const accountConfigId = deriveAccountConfigId("label-sub-1");
+
+		await UnifiedLabelOperations.UnifiedLabelOperations_createLabelWithFolders(
+			{ request: { requestBody: { name: "Bills" } } } as unknown as Context,
+			{
+				client,
+				identity: { accountConfigId },
+			} as unknown as HandlerContext<QueueName>,
+		);
+
+		const labels = await client.label.listByAccountConfig(accountConfigId);
+		assert.deepEqual(
+			labels.map(({ name }) => name),
+			["Bills"],
+		);
 	});
 });
