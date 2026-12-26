@@ -298,14 +298,17 @@ test.describe("Long conversations, searches and the count of requests", () => {
 
 	test("a list that is slow to arrive is asked for once", async () => {
 		const requests = countRequests(page);
-		await holdRoute(page, LIST, {
-			until: page.waitForRequest("**/api/outbox"),
-		});
+		const onScreen = Promise.withResolvers<void>();
+		await holdRoute(page, LIST, { until: onScreen.promise });
 		await requests.during(
 			"opening the app while its list is slow to arrive",
 			HIGHEST.openTheApp,
 			async () => {
 				await page.goto("/mail");
+				await expect(
+					page.getByRole("status", { name: "Loading messages" }),
+				).toBeVisible();
+				onScreen.resolve();
 				await expect(row(UNREAD)).toBeVisible();
 			},
 		);

@@ -18,9 +18,9 @@ jobs:
       matrix:
         include:
           - build: development
-            ref: 95271f2955641c24807d7e4c259b0193aefae121
+            ref: 9e9e70e747b9f77190a77001cda5e8bbe1efbe5c
           - build: production
-            ref: bb819788ee1b7b7fc20862a157995d7f11c72bc9
+            ref: 8e188b3f7e43b7b944c2cbb2e8ba0706221b2501
     steps:
       - name: Claim a stack slot
         run: echo "E2E_DEV_SLOT=${{ runner.name }}" >>"$GITHUB_ENV"
