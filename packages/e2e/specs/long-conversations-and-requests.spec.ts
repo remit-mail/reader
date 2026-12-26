@@ -34,6 +34,9 @@ const ONE_PAGE = 100;
 
 const MINUTE = 60_000;
 
+/** The address of one mail, with its sender, its text and its files. */
+const ONE_MAIL = /\/api\/messages\/[a-z0-9]{25}$/;
+
 /** A conversation of `length` mails, the newest a minute old. The first is unread. */
 const conversation = (subject: string, length: number): Message[] => {
 	const id = (turn: number) =>
@@ -169,6 +172,11 @@ test.describe("Long conversations, searches and the count of requests", () => {
 			"opening an unread mail",
 			HIGHEST.openAnUnreadMail,
 			async () => {
+				// The row under the pointer has its mail read ahead. A click before that
+				// answer is in reads the mail a second time (reader-ui#347).
+				const readAhead = page.waitForResponse(ONE_MAIL);
+				await row(UNREAD).hover();
+				await (await readAhead).finished();
 				await row(UNREAD).click();
 				await restPointer();
 				await expect(
