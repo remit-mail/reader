@@ -343,6 +343,8 @@ describe("the search for a departed mail", () => {
 		await a.w.sync(allMail.mailboxId);
 		await giveBack(a);
 
+		await search(a);
+		await assertGivenBack(a);
 		await assert.rejects(search(a), /asking once more/);
 		await assertGivenBack(a);
 		assert.equal(await a.w.undoneAt(), undefined);

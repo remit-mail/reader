@@ -175,7 +175,10 @@ export const handlePlacementMovePush = async (
 		return;
 	}
 
-	const marker = await markerService.find(messageId);
+	// An event about a folder has nothing to do with the marker of one of its mails.
+	const marker = event.departedFrom
+		? undefined
+		: await markerService.find(messageId);
 	if (!marker) {
 		await searchDepartedMail(event, ctx, account, receiveCount);
 		return;

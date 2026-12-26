@@ -143,6 +143,12 @@ export interface AppendSentMessageEvent extends BaseEvent {
  *
  * `isErase` says that the person asked to erase this mail for good. Its labels
  * then don't keep the row when another row lists a copy.
+ *
+ * `soughtBefore`, together with `departedFrom`, makes it the second look for the
+ * mails that had these UIDs there, and for no other: a search found them nowhere,
+ * and that was no proof yet. A folder never gives a UID out twice, so a mail that
+ * came back and left again isn't one of them. The first delivery only waits, so
+ * that the server's search can catch up.
  */
 export interface PlacementMovePushEvent extends BaseEvent {
 	type: "PLACEMENT_MOVE_PUSH";
@@ -150,6 +156,7 @@ export interface PlacementMovePushEvent extends BaseEvent {
 	messageId: string;
 	departedFrom?: string;
 	isErase?: boolean;
+	soughtBefore?: number[];
 }
 
 /**

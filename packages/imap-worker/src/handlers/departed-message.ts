@@ -33,7 +33,10 @@ export const requestSearch = async (
 	emit: EmitEvent,
 	{ accountId, accountConfigId }: AccountItem,
 	messageId: string,
-	about: Pick<PlacementMovePushEvent, "departedFrom" | "isErase"> = {},
+	about: Pick<
+		PlacementMovePushEvent,
+		"departedFrom" | "isErase" | "soughtBefore"
+	> = {},
 ): Promise<void> => {
 	const event: Omit<PlacementMovePushEvent, "eventId" | "timestamp"> = {
 		type: "PLACEMENT_MOVE_PUSH",

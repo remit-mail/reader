@@ -28,10 +28,14 @@ import { withOAuthLifecycle } from "../with-oauth-lifecycle.js";
 import { buildLifecycleDeps } from "../with-oauth-lifecycle-deps.js";
 import {
 	type AskServer,
+	requestSearch,
 	type Whereabouts,
 	whereaboutsOf,
 } from "./departed-message.js";
 import { emitMailboxResync } from "./message-move.js";
+
+/** Keeps an event far below what a queue takes. */
+const MAILS_PER_SECOND_LOOK = 5000;
 
 /**
  * Looks for mail that left its folder without Remit: another program took it, and
@@ -49,14 +53,15 @@ import { emitMailboxResync } from "./message-move.js";
  * same mail, wins.
  *
  * A row goes only when every folder said "no", and what arrived meanwhile did too.
- * When a server's search can be behind the mail, that takes a second attempt. When
- * the server can hold mail that it doesn't show, only a mail that the person moved
- * or deleted goes. A row with labels stays while another row lists a copy, unless
- * the person asked to erase this very mail for good. So does a row with an answer to
- * its invitation, unless the person moved or deleted the mail. In every other case
- * the row stays, marked `abandoned`: a move or delete shows as not done, and no later
- * sync round asks for the mail again. A cause that passes, such as a folder that
- * somebody made meanwhile, is tried again first.
+ * When a server's search can be behind the mail, that takes a second look at that
+ * very mail, in an event that says which mails had the first one. The app is told
+ * after the second. When the server can hold mail that it doesn't show, only a mail
+ * that the person moved or deleted goes. A row with labels stays while another row
+ * lists a copy, unless the person asked to erase this very mail for good. So does a
+ * row with an answer to its invitation, unless the person moved or deleted the mail.
+ * In every other case the row stays, marked `abandoned`: a move or delete shows as
+ * not done, and no later sync round asks for the mail again. A cause that passes,
+ * such as a folder that somebody made meanwhile, is tried again first.
  */
 export const searchDepartedMail = async (
 	event: PlacementMovePushEvent,
@@ -65,10 +70,18 @@ export const searchDepartedMail = async (
 	receiveCount: number,
 ): Promise<void> => {
 	const { log, config } = ctx;
-	const { messageId, departedFrom, isErase = false } = event;
+	const { messageId, departedFrom, soughtBefore } = event;
+	const isErase = event.isErase ?? false;
+	if (soughtBefore && receiveCount === 1) {
+		throw new Error(
+			`No folder shows some mail that left ${departedFrom}; asking once more before its rows go`,
+		);
+	}
 	const [message] = await ctx.client.message.get([messageId]);
 	const givenBack =
-		departedFrom === undefined && message && isGivenBack(message)
+		(departedFrom === undefined || soughtBefore) &&
+		message &&
+		isGivenBack(message)
 			? message
 			: undefined;
 	const wasLookedAt =
@@ -98,11 +111,12 @@ export const searchDepartedMail = async (
 	);
 	if (source.kind === "gone") return;
 
+	let isAnswered = true;
 	await withOAuthLifecycle(
 		buildLifecycleDeps(ctx.client.secrets, ctx.client.account, ctx.oauth),
 		account,
 		log,
-		(credentials) => {
+		async (credentials) => {
 			const ask: AskServer = (question) => {
 				const scope = ctx.pool.borrow(account, credentials);
 				return scope
@@ -110,10 +124,10 @@ export const searchDepartedMail = async (
 					.then(question)
 					.finally(() => scope.release());
 			};
-			return search(
+			isAnswered = await search(
 				source.mailbox,
 				givenBack,
-				isErase,
+				event,
 				ctx,
 				account,
 				receiveCount,
@@ -133,7 +147,7 @@ export const searchDepartedMail = async (
 		}
 		throw error;
 	});
-	await tellChangeUndone(ctx.client, account);
+	if (isAnswered) await tellChangeUndone(ctx.client, account);
 };
 
 /** What a row must still say when its search ends (R3). */
@@ -144,15 +158,16 @@ const asRead = ({ status, syncStatus, mailboxId, uid }: MessageItem) => ({
 	uid,
 });
 
+/** Resolves `false` when every row still waits for its second look. */
 const search = async (
 	source: MailboxItem,
 	givenBack: MessageItem | undefined,
-	isErase: boolean,
+	{ messageId, isErase, soughtBefore }: PlacementMovePushEvent,
 	ctx: ProcessContext,
 	account: AccountItem,
 	receiveCount: number,
 	ask: AskServer,
-): Promise<void> => {
+): Promise<boolean> => {
 	const { log, config } = ctx;
 	const {
 		mailbox: mailboxService,
@@ -173,12 +188,15 @@ const search = async (
 		return departedRowsOf(guarded, messageService, mailboxId, givenBack);
 	});
 	const rows = new Map(
-		[
-			...departed.filter((row) => givenBack || !isGivenBack(row)),
-			...(givenBack?.uid === 0 ? [givenBack] : []),
-		].map((row) => [row.messageId, row]),
+		[...departed, ...(givenBack?.uid === 0 ? [givenBack] : [])]
+			.filter((row) =>
+				soughtBefore
+					? soughtBefore.includes(row.uid)
+					: givenBack || !isGivenBack(row),
+			)
+			.map((row) => [row.messageId, row]),
 	);
-	if (rows.size === 0) return;
+	if (rows.size === 0) return true;
 
 	const mails = await soughtMailsOf(
 		{ messageService, storageService, log },
@@ -200,7 +218,15 @@ const search = async (
 	const isAsked = (row: MessageItem) =>
 		isOwn(row) ||
 		(isGivenBack(row) && row.abandonedMutation !== MessageMutation.none);
+	// A row that says nothing about its mail can't be searched for.
+	const sought = new Set(mails.map((mail) => mail.messageId));
+	for (const row of rows.values()) {
+		if (sought.has(row.messageId)) continue;
+		count.inDoubt += 1;
+		await keep(row);
+	}
 	const found: Found[] = [];
+	const unproven: number[] = [];
 	let isAnotherLookDue = false;
 	for (const mail of mails) {
 		const row = rows.get(mail.messageId);
@@ -222,8 +248,8 @@ const search = async (
 		} else if (!where.isAllShown && !isAsked(row)) {
 			count.inDoubt += 1;
 			await keep(row);
-		} else if (!where.isCertain && receiveCount === 1) {
-			isAnotherLookDue = true;
+		} else if (!where.isCertain && !soughtBefore) {
+			unproven.push(row.uid);
 		} else if (
 			!(isErase && isOwn(row)) &&
 			((await hasLabels(ctx, row)) ||
@@ -237,6 +263,13 @@ const search = async (
 		) {
 			count.gone += 1;
 		}
+	}
+	for (let at = 0; at < unproven.length; at += MAILS_PER_SECOND_LOOK) {
+		await requestSearch(emitFrom(ctx), account, messageId, {
+			departedFrom: mailboxId,
+			isErase,
+			soughtBefore: unproven.slice(at, at + MAILS_PER_SECOND_LOOK),
+		});
 	}
 	for (const mail of found) {
 		if (await follow(mail, ctx, account, ask)) count.found += 1;
@@ -256,6 +289,7 @@ const search = async (
 			`No folder shows some mail that left ${mailboxId}; asking once more before its rows go`,
 		);
 	}
+	return unproven.length < rows.size;
 };
 
 const hasLabels = async (
