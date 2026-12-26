@@ -724,7 +724,7 @@ export const handleMessageDelete = async (
 							uid,
 						);
 						// A row that is claimed already passed the checks of the job that
-						// began this erase. Empty Trash asks for no proof of a mail.
+						// began this erase. Empty Trash compares only the envelope.
 						const isUnproven = isOwnMail === "Unrecognisable";
 						const isConfirmedMail =
 							isOwnMail === "Yes" || (isUnproven && isBeingErased(message));

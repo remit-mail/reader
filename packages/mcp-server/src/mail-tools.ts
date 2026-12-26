@@ -233,6 +233,7 @@ export const registerMailTools = (
 					accountConfigId,
 					outboxMessageId,
 					{ filename, contentType, sizeBytes },
+					"Refuse",
 				);
 				return "body" in minted
 					? toolError(minted.body.message)
@@ -252,6 +253,7 @@ export const registerMailTools = (
 				accountConfigId,
 				outboxMessageId,
 				{ filename, contentType, content },
+				"Refuse",
 			);
 			if ("body" in stored) return toolError(stored.body.message);
 			return asJson(stored);
@@ -272,6 +274,7 @@ export const registerMailTools = (
 				accountConfigId,
 				outboxMessageId,
 				outboxAttachmentId,
+				"Refuse",
 			);
 			return "body" in completed
 				? toolError(completed.body.message)
