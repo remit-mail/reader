@@ -1497,6 +1497,133 @@ describe("a change that waits for the person", () => {
 		await assertDone(id);
 	});
 
+	describe("because Google takes a new event and refuses its guests", () => {
+		const refuseGuests = () =>
+			google.failNext({
+				method: "PATCH",
+				with: { status: 400, reason: "invalid" },
+			});
+		const isRefused = async (eventId: string): Promise<CalendarChangeItem> => {
+			const change = await assertAsked(
+				eventId,
+				CalendarChangeState.Refused,
+				/^Google said: /,
+			);
+			assert.equal(change.attempt, undefined);
+			assert.match(await versionInQuestion(eventId), /ATTENDEE.*mailto:guest/);
+			assert.equal((await atGoogle(eventId)).attendees, undefined);
+			assert.deepEqual(await mails(), []);
+			return change;
+		};
+		const refused = async (): Promise<string> => {
+			const id = await create(guests(GUEST));
+			await refuseGuests();
+			await send();
+			return id;
+		};
+
+		it("says why, and shows the event as Google has it", async () => {
+			const id = await refused();
+
+			const { changeId } = await isRefused(id);
+			assert.deepEqual(await writes(), ["POST 200", "PATCH 400"]);
+			assert.deepEqual(await shown(), ["09-01T09:00 Lunch"]);
+			assert.doesNotMatch((await inRemit(id))?.icalData ?? "", /ATTENDEE/);
+			await read();
+			assert.equal((await isRefused(id)).changeId, changeId);
+		});
+
+		it("invites them once to the same event when the person keeps them", async () => {
+			const id = await refused();
+			await refuseGuests();
+			await keepMine(id);
+			await isRefused(id);
+			await keepMine(id);
+
+			assert.deepEqual(await writes(), [
+				"POST 200",
+				"PATCH 400",
+				"PATCH 400",
+				"PATCH 200",
+			]);
+			assert.deepEqual(await mails(), [`Invitation ${GUEST}`]);
+			await assertDone(id);
+			await read();
+			assert.deepEqual(await shown(), ["09-01T09:00 Lunch"]);
+		});
+
+		it("keeps the event without them when the person drops them", async () => {
+			const id = await refused();
+			await answer(id, "Theirs");
+			await read();
+
+			assert.equal(await changeOf(id), null);
+			assert.deepEqual(await writes(), ["POST 200", "PATCH 400"]);
+			assert.deepEqual(await shown(), ["09-01T09:00 Lunch"]);
+			assert.deepEqual(await mails(), []);
+		});
+
+		it("says why too when the answer about the event got lost", async () => {
+			const id = await create(guests(GUEST));
+			await google.failNext({ method: "POST", with: "LoseAnswer" });
+			await assert.rejects(send());
+			await refuseGuests();
+			await send(2);
+
+			await isRefused(id);
+			assert.deepEqual(await writes(), ["POST LoseAnswer", "PATCH 400"]);
+		});
+
+		it("still invites them when only a repeat of the event was refused", async () => {
+			const id = await create(guests(GUEST));
+			beforeWrite = async (request) => {
+				beforeWrite = nothing;
+				await provider().provider.calendar?.write(accessToken, request);
+				return { kind: "Refused", reason: "Google said: no" };
+			};
+			await send();
+
+			assert.deepEqual(await writes(), ["POST 200", "PATCH 200"]);
+			assert.deepEqual(await mails(), [`Invitation ${GUEST}`]);
+			await assertDone(id);
+		});
+
+		it("sends them again when their answer got lost and an older job's was no", async () => {
+			const id = await create(guests(GUEST));
+			beforeWrite = async () => {
+				beforeWrite = nothing;
+				await google.failNext({ method: "PATCH", with: "LoseRequest" });
+				await assert.rejects(send(2));
+				return { kind: "Refused", reason: "Google said: no" };
+			};
+			await send();
+
+			assert.deepEqual(await writes(), [
+				"POST 200",
+				"PATCH LoseRequest",
+				"PATCH 200",
+			]);
+			assert.deepEqual(await mails(), [`Invitation ${GUEST}`]);
+			await assertDone(id);
+		});
+
+		it("can't tell while Google is only too busy for them", async () => {
+			const id = await create(guests(GUEST));
+			await google.failNext({
+				method: "PATCH",
+				with: { status: 403, reason: "rateLimitExceeded" },
+				times: DELIVERIES,
+			});
+			await sendUntilGivenUp();
+			await assertAsked(id, CalendarChangeState.Unconfirmed, /didn't answer/);
+
+			await keepMine(id);
+			assert.deepEqual(await mails(), [`Invitation ${GUEST}`]);
+			assert.equal((await writes()).filter((w) => w === "POST 200").length, 1);
+			await assertDone(id);
+		});
+	});
+
 	it("asks about an event that can't be read, also when it's a delete", async () => {
 		const id = await arrived(DAILY);
 		await remove(id);

@@ -372,12 +372,13 @@ const decide = async (
 		return { change: { ...change, baseIcalData: "" }, step };
 	}
 	let unknown = "";
-	if (attempt && !landed) {
-		const isAnswered =
-			answer !== null && copyOf(answer.attempt) === copyOf(attempt);
-		const said = isAnswered ? answer.result : null;
+	const isAnswered =
+		attempt && answer !== null && copyOf(answer.attempt) === copyOf(attempt);
+	const said = isAnswered ? answer.result : null;
+	// Of a new event the provider can take the event and refuse its guests.
+	if (attempt && (!landed || said?.kind === "Refused")) {
 		if (said?.kind === "Refused") {
-			// A newer edit can be one that the provider takes.
+			// What goes out next can be one that the provider takes.
 			const isWhole = attempt.icalData === (await textToSend(change));
 			if (isWhole) return ask(said.reason, CalendarChangeState.Refused);
 		} else if (said?.kind !== "Stale" || attempt.sentAgain) {
