@@ -979,12 +979,9 @@ namespace RemitApi {
     @extension("x-remit-scope", "calendar")
     @toolDescription("Create an event and mail an invitation to each of its guests. Refused for a calendar you can only read, such as a subscribed one.")
     @toolOpenWorld(true)
-    @extension(
-      "x-remit-token-refused-with",
-      #{
-        attendees: "An event is made without guests first. Add them with an update of the event, which mails the invitations.",
-      }
-    )
+    @extension("x-remit-token-refused-with", #{
+      attendees: "An event is made without guests first. Add them with an update of the event, which mails the invitations.",
+    })
     @commandName("events create")
     @toolEffect(ToolEffect.Destroy)
     @post
@@ -1622,13 +1619,10 @@ namespace RemitApi {
     @extension("x-remit-scope", "account")
     @toolOpenWorld(true)
     @toolDescription("Change an email account and return its current configuration.")
-    @extension(
-      "x-remit-person-only",
-      #{
-        outsideClassification: "Only a person can say whether mail may go to the classification service. They do that in the app, in the settings of the account.",
-        outsideClassificationBaseUrl: "Only a person can say whether mail may go to the classification service. They do that in the app, in the settings of the account.",
-      }
-    )
+    @extension("x-remit-person-only", #{
+      outsideClassification: "Only a person can say whether mail may go to the classification service. They do that in the app, in the settings of the account.",
+      outsideClassificationBaseUrl: "Only a person can say whether mail may go to the classification service. They do that in the app, in the settings of the account.",
+    })
     @commandName("accounts update")
     @toolEffect(ToolEffect.Change)
     @patch(#{ implicitOptionality: true })
@@ -1893,12 +1887,9 @@ namespace RemitApi {
     @doc("Write a mail and keep it as a draft, to send by its id. The app can also send it at once with `sendImmediately`, and a program with a token can't. Sending at once is refused from an account with Mail turned off (400 `mail_sync_off`), and for a forward that doesn't have its whole original yet (400 `forward_original_missing`).")
     @extension("x-amazon-apigateway-integration", APIGatewayIntegration)
     @extension("x-remit-scope", "mail:send")
-    @extension(
-      "x-remit-token-refused-with",
-      #{
-        sendImmediately: "A mail is made as a draft first, and then sent by its id. Leave out sendImmediately.",
-      }
-    )
+    @extension("x-remit-token-refused-with", #{
+      sendImmediately: "A mail is made as a draft first, and then sent by its id. Leave out sendImmediately.",
+    })
     @commandName("drafts create")
     @toolEffect(ToolEffect.Destroy)
     @post
