@@ -29,7 +29,6 @@ export {
 export {
 	type BodySyncFolder,
 	type BodySyncLogger,
-	type BodySyncRoundFolder,
 	BodySyncService,
 	type ConnectionGetter,
 	extractSnippet,
