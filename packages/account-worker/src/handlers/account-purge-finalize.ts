@@ -199,14 +199,6 @@ const processPurgeContainer = async (
 			key: { mailboxId: mailbox.mailboxId },
 		});
 	}
-	const outboxMessages =
-		await services.outboxMessageService.listByAccount(accountId);
-	for (const outbox of outboxMessages.items) {
-		entities.push({
-			entityType: "OutboxMessage",
-			key: { outboxMessageId: outbox.outboxMessageId },
-		});
-	}
 	const locks = await services.mailboxLockService.listByAccount(accountId);
 	for (const lock of locks) {
 		entities.push({

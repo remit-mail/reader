@@ -393,7 +393,7 @@ export const AccountSignInOperations = {
 	): Promise<AccountResponse> => {
 		const { accountId } = context.request.params as { accountId: string };
 		const { confirmation } = context.request.query as {
-			confirmation?: number;
+			confirmation?: string;
 		};
 		return disconnectSignInFor(
 			ctx.client,

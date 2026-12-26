@@ -354,7 +354,7 @@ describe("disconnect_sign_in", () => {
 
 		await change();
 		const asked = await answer("disconnect_sign_in", { accountId });
-		assert.match(String(asked.question), / 1 change in them /);
+		assert.match(String(asked.question), / 1 calendar change of it /);
 		const event = randomUUID();
 		await change(event);
 		const { confirmation } = asked;
@@ -362,13 +362,13 @@ describe("disconnect_sign_in", () => {
 			accountId,
 			confirmation,
 		});
-		assert.match(String(again.question), / 2 changes in them /);
+		assert.match(String(again.question), / 2 calendar changes of it /);
 		await change(event);
 		const edited = await answer("disconnect_sign_in", {
 			accountId,
 			confirmation: again.confirmation,
 		});
-		assert.match(String(edited.question), / 2 changes in them /);
+		assert.match(String(edited.question), / 2 calendar changes of it /);
 		assert.equal((await calendars()).length, 1);
 
 		await answer("disconnect_sign_in", {

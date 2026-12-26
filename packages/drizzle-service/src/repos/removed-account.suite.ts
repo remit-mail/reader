@@ -214,18 +214,10 @@ export const removedAccountSuite = (open: OpenTestStores): void => {
 			});
 		};
 
-		const purge = (
-			accountId: string,
-			mailboxId: string,
-			outboxMessageIds: string[] = [],
-		) =>
+		const purge = (accountId: string, mailboxId: string) =>
 			runDrizzleCascadeDelete(
 				stores,
 				[
-					...outboxMessageIds.map((outboxMessageId) => ({
-						entityType: "OutboxMessage",
-						key: { outboxMessageId },
-					})),
 					{ entityType: "Mailbox", key: { mailboxId } },
 					{ entityType: "Account", key: { accountId } },
 				],
@@ -254,18 +246,18 @@ export const removedAccountSuite = (open: OpenTestStores): void => {
 				updatedAt: 0,
 			});
 
-			const [listed, unlisted] = [
-				await invitationOf(accountConfigId, removed.accountId, SECRET),
-				await invitationOf(accountConfigId, removed.accountId, SECRET),
-			];
+			const waiting = await invitationOf(
+				accountConfigId,
+				removed.accountId,
+				SECRET,
+			);
 			await folderEntriesOf(removed.mailboxId);
 
 			await repos.account.markRemoved(removed.accountId, Date.now() + 1);
-			await purge(removed.accountId, removed.mailboxId, [listed]);
+			await purge(removed.accountId, removed.mailboxId);
 
 			const left = await everything();
-			assert.ok(!left.includes(listed), left);
-			assert.ok(!left.includes(unlisted), left);
+			assert.ok(!left.includes(waiting), left);
 			assert.ok(!left.includes(SECRET), left);
 			assert.ok(!left.includes(removed.accountId), left);
 			assert.ok(!left.includes(removed.mailboxId), left);

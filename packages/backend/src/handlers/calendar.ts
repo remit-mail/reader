@@ -224,17 +224,28 @@ export const findCalendarFor = async (
 	return { ok: true, value: found };
 };
 
-/** Whether a connected calendar is on, and its account still syncs calendars. */
-const isTurnedOn = async (
+/**
+ * These calendars without the connected ones that are off, or whose account
+ * doesn't sync calendars. They get no news, so nobody should plan by them.
+ */
+export const turnedOnOf = async (
 	deps: CalendarDeps,
-	{ accountConfigId, accountId, subscriptionEnabled }: CalendarCollectionItem,
-): Promise<boolean> => {
-	if (!subscriptionEnabled) return false;
+	accountConfigId: string,
+	collections: CalendarCollectionItem[],
+): Promise<CalendarCollectionItem[]> => {
+	if (!collections.some(isConnected)) return collections;
 	const accounts = await deps.accounts.listAllByAccountConfig(accountConfigId);
-	return accounts.some(
-		(account) =>
-			account.accountId === accountId &&
-			account.syncedServices.includes(AccountService.Calendar),
+	const syncing = new Set(
+		accounts
+			.filter(({ syncedServices }) =>
+				syncedServices.includes(AccountService.Calendar),
+			)
+			.map(({ accountId }) => accountId),
+	);
+	return collections.filter(
+		(collection) =>
+			!isConnected(collection) ||
+			(collection.subscriptionEnabled && syncing.has(collection.accountId)),
 	);
 };
 
@@ -271,7 +282,8 @@ export const findWritableCalendarFor = async (
 			`you can look at "${found.value.displayName}", but not change it`,
 		);
 	}
-	if (!(await isTurnedOn(deps, found.value))) {
+	const [turnedOn] = await turnedOnOf(deps, accountConfigId, [found.value]);
+	if (!turnedOn) {
 		return refuseCalendar(
 			"ReadOnlyCalendar",
 			`"${found.value.displayName}" is turned off — turn it on to change its events`,

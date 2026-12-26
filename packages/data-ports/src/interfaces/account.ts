@@ -43,10 +43,19 @@ export interface IAccountRepository {
 	): Promise<AccountItem>;
 	markAuthenticated(accountId: string): Promise<AccountItem>;
 	/**
-	 * Mark an account as removed and forget its password and sign-in token in the
-	 * same write. A row that is already gone was removed, so it is no error.
+	 * Mark an account as removed. The same commit forgets its password and sign-in
+	 * token, and takes its connected calendars with their open changes. A row that
+	 * is already gone was removed, so it is no error.
+	 *
+	 * Throws `CalendarOvertakenError` and writes nothing when the account has an
+	 * open change that isn't in `changeIds`. Every edit gives a change a new id, so
+	 * none is lost that the caller hasn't seen.
 	 */
-	markRemoved(accountId: string, deletedAt: number): Promise<void>;
+	markRemoved(
+		accountId: string,
+		deletedAt: number,
+		changeIds?: readonly string[],
+	): Promise<void>;
 	delete(accountId: string): Promise<void>;
 	deleteMany(accountIds: string[]): Promise<void>;
 	list(

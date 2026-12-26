@@ -102,6 +102,7 @@ import {
 	notFound,
 	preconditionFailed,
 	refuseCalendar,
+	turnedOnOf,
 } from "./calendar.js";
 import { chosenInvitationSender } from "./user-settings.js";
 
@@ -244,7 +245,7 @@ const selfOf = (accounts: readonly AccountItem[]): ReadonlySet<string> =>
 	selfAddressSet(accounts.map((account) => account.email));
 
 /** An open change as the API returns it, without what the person's version holds. */
-const toChangeResponse = (
+export const toChangeResponse = (
 	change: CalendarChangeItem,
 ): Omit<CalendarEventChange, "icalData"> => ({
 	changeId: change.changeId,
@@ -1286,21 +1287,14 @@ export const CalendarEventOperations: Record<
 			readCalendarIds(query.calendarId),
 		);
 		if (!collections.ok) return answerRefusal(collections.error);
+		const shown = await turnedOnOf(deps, accountConfigId, collections.value);
 		const self = selfOf(await accountsOf(deps, accountConfigId));
-		const changes = await openChangesOf(
-			deps,
-			accountConfigId,
-			collections.value,
-		);
+		const changes = await openChangesOf(deps, accountConfigId, shown);
 		const toResponse = (instance: CalendarInstance) =>
 			toInstanceResponse(instance, changeOf(instance, changes));
 
 		if (query.calendarObjectId) {
-			const located = await locateResource(
-				deps,
-				collections.value,
-				query.calendarObjectId,
-			);
+			const located = await locateResource(deps, shown, query.calendarObjectId);
 			if (!located) return { items: [] };
 			const own = await listObjectInstances(
 				deps,
@@ -1314,7 +1308,7 @@ export const CalendarEventOperations: Record<
 
 		const instances = await listCalendarInstances(
 			deps,
-			collections.value,
+			shown,
 			window.value,
 			self,
 		);
@@ -1443,7 +1437,7 @@ export const CalendarFreeBusyOperations: Record<
 		);
 		const spans = await listBusySpans(
 			deps,
-			collections,
+			await turnedOnOf(deps, accountConfigId, collections),
 			window.value,
 			selfOf(await accountsOf(deps, accountConfigId)),
 		);

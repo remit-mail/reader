@@ -13,11 +13,16 @@ import { decodeToken, encodeToken } from "@remit/data-ports/continuation-token";
 import { AccountOvertakenError } from "@remit/data-ports/errors";
 import { AccountService, SyncPhase } from "@remit/domain-enums";
 import { and, asc, eq, gt, isNull, like, or, type SQL, sql } from "drizzle-orm";
-import type { RepositoryDb } from "../db.js";
+import type { WriteBatch } from "../batch.js";
+import type { RepositoryDb, SqliteStore } from "../db.js";
 import { NotFoundError } from "../error.js";
 import { randomId } from "../id.js";
 import { resultList } from "../pagination.js";
 import { accountTable } from "../schema/i4-account-config.js";
+import {
+	deleteCalendarsOfAccount,
+	throwOvertaken,
+} from "./connected-calendars.js";
 import { inList } from "./in-list.js";
 
 type DB = RepositoryDb;
@@ -99,10 +104,16 @@ export function rowToAccount(
 }
 
 export class AccountRepo implements IAccountRepository {
+	private readonly db: DB;
+	private readonly batch: WriteBatch;
+
 	constructor(
-		private db: DB,
+		store: Pick<SqliteStore<Record<string, unknown>>, "db" | "batch">,
 		private mailboxes: Pick<IMailboxRepository, "listAllByAccount">,
-	) {}
+	) {
+		this.db = store.db;
+		this.batch = store.batch;
+	}
 
 	async create(input: CreateAccountInput): Promise<AccountItem> {
 		const now = Date.now();
@@ -251,20 +262,37 @@ export class AccountRepo implements IAccountRepository {
 		return rowToAccount(row);
 	}
 
-	async markRemoved(accountId: string, deletedAt: number): Promise<void> {
-		await this.db
-			.update(accountTable)
-			.set({
-				deletedAt,
-				isActive: false,
-				passwordHash: null,
-				smtpPasswordHash: null,
-				oauthRefreshTokenHash: null,
-				oauthTokenUpdatedAt: null,
-				grantedScopes: [],
-				updatedAt: Date.now(),
-			})
-			.where(eq(accountTable.accountId, accountId));
+	async markRemoved(
+		accountId: string,
+		deletedAt: number,
+		changeIds: readonly string[] = [],
+	): Promise<void> {
+		const row = eq(accountTable.accountId, accountId);
+		const accountConfigId = sql`(${this.db
+			.select({ accountConfigId: accountTable.accountConfigId })
+			.from(accountTable)
+			.where(row)})`;
+		await this.batch([
+			...deleteCalendarsOfAccount(
+				this.db,
+				accountConfigId,
+				accountId,
+				changeIds,
+			),
+			this.db
+				.update(accountTable)
+				.set({
+					deletedAt,
+					isActive: false,
+					passwordHash: null,
+					smtpPasswordHash: null,
+					oauthRefreshTokenHash: null,
+					oauthTokenUpdatedAt: null,
+					grantedScopes: [],
+					updatedAt: Date.now(),
+				})
+				.where(row),
+		]).catch(throwOvertaken);
 	}
 
 	async delete(accountId: string): Promise<void> {

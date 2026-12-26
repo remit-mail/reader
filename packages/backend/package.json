@@ -111,6 +111,10 @@
       "types": "./src/service/account-operations.ts",
       "default": "./src/service/account-operations.ts"
     },
+    "./open-changes": {
+      "types": "./src/service/open-changes.ts",
+      "default": "./src/service/open-changes.ts"
+    },
     "./config-operations": {
       "types": "./src/service/config-operations.ts",
       "default": "./src/service/config-operations.ts"
@@ -271,6 +275,10 @@
       "./account-operations": {
         "types": "./dist/src/service/account-operations.d.ts",
         "default": "./dist/src/service/account-operations.js"
+      },
+      "./open-changes": {
+        "types": "./dist/src/service/open-changes.d.ts",
+        "default": "./dist/src/service/open-changes.js"
       },
       "./config-operations": {
         "types": "./dist/src/service/config-operations.d.ts",

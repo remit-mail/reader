@@ -8,7 +8,6 @@ import type {
 	RequireConnectedCalendarWrite,
 	SettleCalendarSuggestionWrite,
 } from "@remit/data-ports";
-import { CalendarOvertakenError } from "@remit/data-ports/errors";
 import {
 	connectedCalendarUrlSegment,
 	deriveCalendarId,
@@ -23,8 +22,6 @@ import {
 	and,
 	eq,
 	exists,
-	getColumns,
-	inArray,
 	isNull,
 	like,
 	lt,
@@ -36,21 +33,24 @@ import {
 import type { SqliteBatchItem, WriteBatch } from "../batch.js";
 import { chunkRows } from "../bound-parameters.js";
 import type { RepositoryDb, SqliteStore } from "../db.js";
-import { hasInChain } from "../error.js";
 import { accountTable } from "../schema/i4-account-config.js";
 import {
 	calendarChangeTable,
 	calendarEventIndexTable,
-	calendarFeedTokenTable,
 	calendarObjectTable,
 	calendarTable,
-	calendarTaskTable,
 } from "../schema.js";
 import { CalendarChangeRepo } from "./calendar-change.js";
 import { CalendarCollectionRepo } from "./calendar-collection.js";
 import { CalendarEventIndexRepo } from "./calendar-event-index.js";
 import { CalendarFeedTokenRepo } from "./calendar-feed-token.js";
 import { CalendarObjectRepo } from "./calendar-object.js";
+import {
+	deleteCalendars,
+	deleteCalendarsOfAccount,
+	guard,
+	throwOvertaken,
+} from "./connected-calendars.js";
 
 type DB = RepositoryDb;
 
@@ -62,12 +62,6 @@ const isSettlement = (
 
 const isBatchWrite = (write: CalendarWrite): write is CalendarBatchWrite =>
 	!isSettlement(write);
-
-/** What a guard writes when it doesn't hold: a change without a `changeId`. */
-const GUARD_FAILED = /NOT NULL constraint failed: calendar_change\.change_id/;
-
-const isGuardFailure = (error: unknown): boolean =>
-	hasInChain(error, ({ message }) => GUARD_FAILED.test(message));
 
 export class DrizzleCalendarStore implements ICalendarStore {
 	readonly repos: CalendarRepositories;
@@ -110,11 +104,8 @@ export class DrizzleCalendarStore implements ICalendarStore {
 				});
 			}
 		}
-		const results: readonly unknown[] = await this.batch(items).catch(
-			(error: unknown) => {
-				throw isGuardFailure(error) ? new CalendarOvertakenError(error) : error;
-			},
-		);
+		const results: readonly unknown[] =
+			await this.batch(items).catch(throwOvertaken);
 		const staleReprojections = reprojections
 			.filter(({ at }) => {
 				const written = results[at];
@@ -160,16 +151,8 @@ export class DrizzleCalendarStore implements ICalendarStore {
 			.where(this.collection(accountConfigId, calendarId));
 	}
 
-	/** Writes nothing when the condition holds, and fails the batch otherwise. */
 	private guard(condition: SQL | undefined): SqliteBatchItem {
-		const values = Object.keys(getColumns(calendarChangeTable)).map((name) =>
-			name === "changeId" ? sql`null` : sql`''`,
-		);
-		return this.db
-			.insert(calendarChangeTable)
-			.select(
-				sql`select ${sql.join(values, sql`, `)} where not (${condition})`,
-			);
+		return guard(this.db, condition);
 	}
 
 	private syncingAccount(
@@ -537,7 +520,8 @@ export class DrizzleCalendarStore implements ICalendarStore {
 						.where(this.collection(write.accountConfigId, write.calendarId)),
 				];
 			case "DeleteCollection":
-				return this.deleteCalendars(
+				return deleteCalendars(
+					this.db,
 					this.collection(write.accountConfigId, write.calendarId),
 				);
 			case "RemoveSignIn": {
@@ -550,32 +534,18 @@ export class DrizzleCalendarStore implements ICalendarStore {
 				);
 				return [
 					this.guard(
-						and(
-							exists(
-								this.db
-									.select({ accountId: accountTable.accountId })
-									.from(accountTable)
-									.where(account),
-							),
-							notExists(
-								this.db
-									.select({ changeId: calendarChangeTable.changeId })
-									.from(calendarChangeTable)
-									.where(
-										and(
-											eq(calendarChangeTable.accountConfigId, accountConfigId),
-											eq(calendarChangeTable.accountId, accountId),
-											sql`${calendarChangeTable.changeId} not in (select value from json_each(${JSON.stringify(changeIds)}))`,
-										),
-									),
-							),
+						exists(
+							this.db
+								.select({ accountId: accountTable.accountId })
+								.from(accountTable)
+								.where(account),
 						),
 					),
-					...this.deleteCalendars(
-						and(
-							eq(calendarTable.accountConfigId, accountConfigId),
-							eq(calendarTable.accountId, accountId),
-						),
+					...deleteCalendarsOfAccount(
+						this.db,
+						accountConfigId,
+						accountId,
+						changeIds,
 					),
 					this.db
 						.update(accountTable)
@@ -592,25 +562,5 @@ export class DrizzleCalendarStore implements ICalendarStore {
 				];
 			}
 		}
-	}
-
-	/** Every row of the calendars that match, the calendars themselves last. */
-	private deleteCalendars(calendars: SQL | undefined): SqliteBatchItem[] {
-		const ids = this.db
-			.select({ calendarId: calendarTable.calendarId })
-			.from(calendarTable)
-			.where(calendars);
-		return [
-			...[
-				calendarChangeTable,
-				calendarTaskTable,
-				calendarEventIndexTable,
-				calendarObjectTable,
-				calendarFeedTokenTable,
-			].map((table) =>
-				this.db.delete(table).where(inArray(table.calendarId, ids)),
-			),
-			this.db.delete(calendarTable).where(calendars),
-		];
 	}
 }
