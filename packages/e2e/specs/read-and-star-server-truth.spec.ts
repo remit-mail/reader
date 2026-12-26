@@ -22,6 +22,9 @@ const NEW_SUBJECT = `Not read yet ${STAMP}`;
 const LOCKED_FOLDER = `Look only ${STAMP}`;
 const LOCKED_SUBJECT = `Nobody may change this ${STAMP}`;
 
+/** Mail whose own changes the server has to take before the refused one. */
+const AHEAD = Array.from({ length: 40 }, (_, i) => `Ahead ${i} ${STAMP}`);
+
 /** Every right but the two that change a flag: `s` for read, `w` for the rest. */
 const RIGHTS_WITHOUT_FLAGS = "lrtipekxa";
 
@@ -135,6 +138,10 @@ test.describe("Read and star on the mail server", () => {
 			[{ subject: LOCKED_SUBJECT, flags: ["\\Seen"] }],
 			LOCKED_FOLDER,
 		);
+		await appendMessages(
+			run.imapUser,
+			AHEAD.map((subject) => ({ subject })),
+		);
 		await expectSameFolders(api, run);
 		await setServerMailboxOwnerRights(
 			run.imapUser,
@@ -142,16 +149,37 @@ test.describe("Read and star on the mail server", () => {
 			RIGHTS_WITHOUT_FLAGS,
 		);
 
+		await page.clock.install();
 		const article = await open(mailboxId, LOCKED_SUBJECT);
+
+		// The app reads the conversation again right after the change. A refusal that
+		// comes before that puts the star back by luck, so the server is kept busy
+		// until the app has read the star.
+		const ahead = (await api.searchThreads(run.inboxId)).filter(({ subject }) =>
+			AHEAD.includes(subject ?? ""),
+		);
+		await Promise.all(
+			ahead.map(({ messageId }) =>
+				api.updateMessageFlags(messageId, { isStarred: true }),
+			),
+		);
 		const answered = flagsAnswer();
+		const readAgain = answered.then(() =>
+			page.waitForResponse(/\/threads\/[^/]+\/messages/),
+		);
 		await article.getByRole("button", { name: "Add star" }).click();
 		expect(await (await answered).json()).toMatchObject({ isStarred: true });
+		expect(await (await readAgain).json()).toMatchObject({
+			items: [{ hasStars: true }],
+		});
 
 		await waitFor(
 			() => api.listThreads(mailboxId),
 			(mail) => mail.every(({ hasStars }) => !hasStars),
 			{ what: "the refused star to go back" },
 		);
+		// The app asks by the clock whether something changed.
+		await page.clock.fastForward(60_000);
 		await expect(
 			article.getByRole("button", { name: "Add star" }),
 			"the star goes back on the screen without a reload",
