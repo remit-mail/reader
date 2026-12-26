@@ -1,5 +1,12 @@
-import type { SpamPipeline } from "@remit/data-ports";
-import type { PushCalendarChangeEvent } from "@remit/data-ports/calendar-events";
+import type {
+	FifoQueueProducer,
+	QueueProducer,
+	SpamPipeline,
+} from "@remit/data-ports";
+import type {
+	PushCalendarChangeEvent,
+	SyncCalendarEvent,
+} from "@remit/data-ports/calendar-events";
 import type { ProviderList } from "@remit/mail-oauth-service";
 import type { PlacementMovePushEvent } from "@remit/mailbox-service";
 import { nodeTransport } from "@remit/mailbox-service/node-transport";
@@ -23,17 +30,13 @@ import {
 	passwordConnectionScope,
 	type RemitClientSharedDeps,
 } from "./create-remit-client.js";
-import type {
-	CalendarQueue,
-	QueueName,
-	RemitClientQueues,
-	SyncQueueEvent,
-} from "./queues.js";
+import type { CalendarQueue, QueueName, RemitClientQueues } from "./queues.js";
 
-export type SqsQueueUrls = Record<Exclude<QueueName, "calendar">, string>;
+export type SqsQueueUrls = Record<QueueName, string>;
 
 export const sqsQueueUrlsFromEnv = (): SqsQueueUrls => ({
 	sync: env.SQS_QUEUE_URL,
+	calendar: env.SQS_QUEUE_URL_CALENDAR,
 	accountFanout: env.SQS_QUEUE_URL_ACCOUNT_FANOUT,
 	smtp: env.SQS_QUEUE_URL_SMTP,
 	messageManagement: env.SQS_QUEUE_URL_MESSAGE_MGMT,
@@ -41,17 +44,20 @@ export const sqsQueueUrlsFromEnv = (): SqsQueueUrls => ({
 });
 
 /**
- * A self-hosted server has no queue for calendars, so a read goes where the sync
- * of a mailbox goes and a change where the moves go. That server takes one job of
- * a queue at a time, so while a provider is slow the mail of everybody waits.
+ * A self-hosted server takes one job of a queue at a time. A read of a calendar
+ * can take minutes, so it has a queue of its own and holds up nobody's mail. A
+ * change is short, and goes where the moves go.
  */
 export const calendarJobsOn = ({
-	sync,
+	reads,
 	messageManagement,
-}: Pick<RemitClientQueues, "sync" | "messageManagement">): CalendarQueue => ({
+}: {
+	reads: FifoQueueProducer<SyncCalendarEvent>;
+	messageManagement: QueueProducer<PushCalendarChangeEvent>;
+}): CalendarQueue => ({
 	send: ({ body }) =>
 		body.type === "SYNC_CALENDAR"
-			? sync.send({
+			? reads.send({
 					body,
 					groupId: body.calendarId ?? `calendars:${body.accountId}`,
 					deduplicationId: body.eventId,
@@ -60,20 +66,21 @@ export const calendarJobsOn = ({
 });
 
 export const sqsQueues = (urls: SqsQueueUrls): RemitClientQueues => {
-	const mail = {
-		sync: createFifoQueueProducer<SyncQueueEvent>({ queueUrl: urls.sync }),
-		messageManagement: createStandardQueueProducer<
-			PlacementMovePushEvent | PushCalendarChangeEvent
-		>({ queueUrl: urls.messageManagement }),
-	};
+	const messageManagement = createStandardQueueProducer<
+		PlacementMovePushEvent | PushCalendarChangeEvent
+	>({ queueUrl: urls.messageManagement });
 	return {
-		...mail,
+		sync: createFifoQueueProducer({ queueUrl: urls.sync }),
+		messageManagement,
 		accountFanout: createStandardQueueProducer({
 			queueUrl: urls.accountFanout,
 		}),
 		smtp: createStandardQueueProducer({ queueUrl: urls.smtp }),
 		body: createStandardQueueProducer({ queueUrl: urls.body }),
-		calendar: calendarJobsOn(mail),
+		calendar: calendarJobsOn({
+			reads: createFifoQueueProducer({ queueUrl: urls.calendar }),
+			messageManagement,
+		}),
 	};
 };
 

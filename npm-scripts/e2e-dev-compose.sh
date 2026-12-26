@@ -145,6 +145,7 @@ e2e_dev_install_env() {
 		local queue="http://127.0.0.1:$QUEUE_SIDECAR_PORT/000000000000"
 		printf 'SQS_QUEUE_URL_MAILBOXES=%s/remit-mailboxes.fifo\n' "$queue"
 		printf 'SQS_QUEUE_URL_MESSAGES=%s/remit-messages.fifo\n' "$queue"
+		printf 'SQS_QUEUE_URL_CALENDAR=%s/remit-calendar.fifo\n' "$queue"
 		printf 'SQS_QUEUE_URL_FLAGS=%s/remit-flags.fifo\n' "$queue"
 		printf 'SQS_QUEUE_URL_BODY=%s/remit-body\n' "$queue"
 		printf 'SQS_QUEUE_URL_MAILBOX_MGMT=%s/remit-mailbox-mgmt\n' "$queue"

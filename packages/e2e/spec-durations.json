@@ -11,6 +11,8 @@
 	"calendar-edit.spec.ts": 7,
 	"calendar-event-drag.spec.ts": 4.8,
 	"calendar-feed.spec.ts": 1.5,
+	"calendar-google-first-read.spec.ts": 20,
+	"calendar-google.spec.ts": 4,
 	"calendar-guests.spec.ts": 13.2,
 	"calendar-invitation.spec.ts": 22.3,
 	"calendar-newer-revision.spec.ts": 5.9,
