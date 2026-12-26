@@ -6,7 +6,10 @@ import {
 	recordingQueue,
 } from "@remit/data-ports/recording-queue";
 import { MailboxLockRepo } from "@remit/drizzle-service";
-import { createShippedSqliteDb } from "@remit/drizzle-service/test-sqlite";
+import {
+	createShippedSqliteDb,
+	savedFolder,
+} from "@remit/drizzle-service/test-sqlite";
 import {
 	createEmitEvent,
 	type EmitEvent,
@@ -54,12 +57,13 @@ const emitEvent: EmitEvent = (event) =>
 const fanOut = (): Promise<void> =>
 	emitSyncMessagesEvents(ACCOUNT, FOLDERS, emitEvent);
 
-beforeEach(() => {
+beforeEach(async () => {
 	queue = recordingQueue();
 	const store = createShippedSqliteDb();
 	closeStore = store.close;
 	locks = new MailboxLockRepo(store.db);
 	mailboxLock = locks;
+	for (const { mailboxId } of FOLDERS) await savedFolder(store.db, mailboxId);
 });
 
 afterEach(() => {

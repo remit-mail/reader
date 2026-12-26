@@ -13,8 +13,9 @@ import {
 import { threadMessageTable } from "../schema/thread-message.js";
 import { createSqliteRepositories } from "../sqlite-repositories.js";
 import { createSqliteTestDb } from "../test-db-sqlite.js";
-import { sharedDatabases } from "../test-sqlite.js";
+import { savingMail, sharedDatabases } from "../test-sqlite.js";
 import { messageObjectsInMemory } from "./message-objects.js";
+
 import {
 	clampThreadSearchLimit,
 	type DrizzleThreadMessageRepository,
@@ -105,6 +106,7 @@ describe("DrizzleThreadMessageRepository.searchByMailboxWindow / countByMailbox"
 			NODE_SQLITE_LIMITS,
 			messageObjectsInMemory(),
 		).threadMessage;
+		savingMail(harness.db, repo);
 	});
 
 	after(async () => {
@@ -429,15 +431,15 @@ describe("DrizzleThreadMessageRepository.searchByDate", () => {
 	): Promise<void> {
 		for (const overrides of rows) {
 			const input = makeInput(accountConfigId, mailboxId, overrides);
+			await messages.create({
+				messageId: input.messageId,
+				mailboxId,
+				uid: input.uid,
+				sequenceNumber: input.uid,
+				rfc822Size: 1,
+				internalDate: input.internalDate,
+			});
 			if (overrides.snippet) {
-				await messages.create({
-					messageId: input.messageId,
-					mailboxId,
-					uid: input.uid,
-					sequenceNumber: input.uid,
-					rfc822Size: 1,
-					internalDate: input.internalDate,
-				});
 				await messages.setSearchText(input.messageId, overrides.snippet);
 			}
 			const created = await repo.create(input);
@@ -894,6 +896,7 @@ describe("DrizzleThreadMessageRepository — native text search", () => {
 			NODE_SQLITE_LIMITS,
 			messageObjectsInMemory(),
 		).threadMessage;
+		savingMail(harness.db, repo);
 	});
 
 	after(async () => {
@@ -1070,6 +1073,7 @@ describe("DrizzleThreadMessageRepository — core CRUD", () => {
 			NODE_SQLITE_LIMITS,
 			messageObjectsInMemory(),
 		).threadMessage;
+		savingMail(harness.db, repo);
 	});
 
 	after(async () => {

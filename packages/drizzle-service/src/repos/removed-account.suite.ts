@@ -1,7 +1,12 @@
 import assert from "node:assert/strict";
 import { after, before, beforeEach, describe, test } from "node:test";
-import type { AccountItem } from "@remit/data-ports";
-import { CalendarOvertakenError } from "@remit/data-ports/errors";
+import type { AccountItem, OutboxMessageItem } from "@remit/data-ports";
+import {
+	AccountRemovedError,
+	CalendarOvertakenError,
+	isNotFoundError,
+	NotFoundError,
+} from "@remit/data-ports/errors";
 import {
 	connectedCalendarUrlSegment,
 	deriveCalendarId,
@@ -10,7 +15,10 @@ import {
 	ConfigImportRefKind,
 	ConfigImportState,
 	ConnectionState,
+	MessageSystemFlag,
 	OutboxMessageStatus,
+	QuarantineFailureStage,
+	SyncWarningStage,
 } from "@remit/domain-enums";
 import type { SqliteStores } from "../databases.js";
 import { randomId } from "../id.js";
@@ -26,6 +34,7 @@ import {
 	type CascadeEntity,
 	runDrizzleCascadeDelete,
 } from "./cascade-delete.js";
+import { OutboxMessageRepo } from "./i4-outbox-message.js";
 import { messageObjectsInMemory } from "./message-objects.js";
 import { dropSettingsOfGoneFolders } from "./removed-account.js";
 
@@ -565,6 +574,352 @@ export const removedAccountSuite = (open: OpenTestStores): void => {
 				accounts: [accountId],
 				rules: [undefined, accountId],
 			});
+		});
+
+		/** The ways an account goes, as what is there when a write comes late. */
+		const REMOVALS: Record<
+			string,
+			(account: { accountId: string; accountConfigId: string }) => unknown
+		> = {
+			"an account that is being removed": ({ accountId }) =>
+				repos.account.markRemoved(accountId, Date.now()),
+			"an account that was removed": ({ accountId }) =>
+				repos.account.delete(accountId),
+			"a Remit account that is being removed": ({ accountConfigId }) =>
+				repos.accountConfig.update(accountConfigId, { deletedAt: Date.now() }),
+		};
+
+		const messageOf = (accountConfigId: string, accountId: string) => ({
+			accountConfigId,
+			accountId,
+			fromAddress: `${SECRET}@example.com`,
+			toAddresses: ["someone@example.com"],
+			messageIdValue: `<${randomId()}@example.com>`,
+			status: OutboxMessageStatus.draft,
+		});
+
+		/** A message with a file, and what makes both a draft of another account. */
+		const draftOf = async (
+			accountConfigId: string,
+			accountId: string,
+			status: OutboxMessageItem["status"] = OutboxMessageStatus.draft,
+		) => {
+			const { outboxMessageId } = await repos.outboxMessage.create(
+				messageOf(accountConfigId, accountId),
+			);
+			const outboxAttachmentId = randomId();
+			await repos.outboxAttachment.reserve(
+				{
+					outboxAttachmentId,
+					outboxMessageId,
+					accountId,
+					accountConfigId,
+					filename: "notes.txt",
+					contentType: "text/plain",
+					sizeBytes: 1,
+					storageKey: `${accountId}/${outboxAttachmentId}`,
+					reservationExpiresAt: 60,
+				},
+				{ maxTotalBytes: 10, maxCount: 1, nowSeconds: 0 },
+			);
+			const draft = await repos.outboxMessage.update(
+				accountConfigId,
+				outboxMessageId,
+				{ status },
+			);
+			const moveTo = (target: string, outbox = repos.outboxMessage) =>
+				outbox.moveToAccount(
+					accountConfigId,
+					draft,
+					{
+						outboxMessageId: randomId(),
+						accountId: target,
+						fromAddress: "moved@example.com",
+						messageIdValue: `<${randomId()}@example.com>`,
+						files: [
+							{
+								outboxAttachmentId,
+								storageKey: `${target}/${outboxAttachmentId}`,
+							},
+						],
+					},
+					{ subject: "Moved", status: OutboxMessageStatus.draft },
+				);
+			return { draft, moveTo };
+		};
+
+		for (const [name, remove] of Object.entries(REMOVALS)) {
+			test(`${name} gets no folder and no message any more`, async () => {
+				const { accountConfigId } = await repos.accountConfig.create({
+					userId: randomId(),
+					name: "Me",
+				});
+				const kept = await seedMailbox(randomId(), "kept");
+				await draftOf(randomId(), kept.accountId);
+				const { accountId } = await repos.account.create({
+					accountConfigId,
+					...settingsOf(SECRET),
+				});
+				await remove({ accountId, accountConfigId });
+				const before = await everything();
+				const message = messageOf(accountConfigId, accountId);
+
+				for (const write of [
+					() => folderOf(accountId),
+					() => repos.outboxMessage.create(message),
+					() => repos.outboxMessage.createOnce(message, randomId()),
+					() => invitationOf(accountConfigId, accountId, SECRET),
+				])
+					await assert.rejects(
+						write(),
+						(error) =>
+							error instanceof AccountRemovedError && isNotFoundError(error),
+					);
+
+				assert.equal(await everything(), before);
+			});
+		}
+
+		for (const status of [
+			OutboxMessageStatus.draft,
+			OutboxMessageStatus.failed,
+			OutboxMessageStatus.blocked,
+		])
+			test(`a ${status} message that moves to an account that is being removed stays where it was`, async () => {
+				const accountConfigId = randomId();
+				const kept = await seedMailbox(accountConfigId, "kept");
+				const removed = await seedMailbox(accountConfigId, SECRET);
+				const { draft, moveTo } = await draftOf(
+					accountConfigId,
+					kept.accountId,
+					status,
+				);
+				const files = () =>
+					repos.outboxAttachment.listByOutboxMessage(
+						accountConfigId,
+						draft.outboxMessageId,
+					);
+				const held = await files();
+				await repos.account.markRemoved(removed.accountId, Date.now());
+
+				await assert.rejects(moveTo(removed.accountId), AccountRemovedError);
+
+				const stored = await repos.outboxMessage.get(
+					accountConfigId,
+					draft.outboxMessageId,
+				);
+				assert.deepEqual(stored, {
+					...draft,
+					subject: "Moved",
+					status: OutboxMessageStatus.draft,
+					updatedAt: stored.updatedAt,
+				});
+				assert.deepEqual(
+					(await files()).map(({ storageKey }) => storageKey),
+					held.map(({ storageKey }) => storageKey),
+				);
+			});
+
+		test("a message comes back when the clean-up of its new account took it along", async () => {
+			const accountConfigId = randomId();
+			const kept = await seedMailbox(accountConfigId, "kept");
+			const removed = await seedMailbox(accountConfigId, SECRET);
+			const { draft, moveTo } = await draftOf(accountConfigId, kept.accountId);
+			const files = () =>
+				repos.outboxAttachment.listByOutboxMessage(
+					accountConfigId,
+					draft.outboxMessageId,
+				);
+			const held = await files();
+			let isCleanedUp = false;
+			const outbox = new OutboxMessageRepo(
+				stores.mail.db,
+				async (items) => {
+					const written = await stores.mail.batch(items);
+					if (!isCleanedUp) {
+						isCleanedUp = true;
+						await repos.account.markRemoved(removed.accountId, Date.now());
+						await purge(removed.accountId, removed.mailboxId);
+					}
+					return written;
+				},
+				stores.mail.maxBoundParameters,
+				stores.app.db,
+			);
+
+			await assert.rejects(
+				moveTo(removed.accountId, outbox),
+				AccountRemovedError,
+			);
+
+			const { items } = await repos.outboxMessage.listByAccounts([
+				kept.accountId,
+				removed.accountId,
+			]);
+			assert.deepEqual(items, [
+				{ ...draft, subject: "Moved", updatedAt: items[0]?.updatedAt },
+			]);
+			assert.deepEqual(await files(), held);
+		});
+
+		test("a draft that moves while both its accounts are removed goes", async () => {
+			const accountConfigId = randomId();
+			const from = await seedMailbox(accountConfigId, "from");
+			const to = await seedMailbox(accountConfigId, "to");
+			const { moveTo } = await draftOf(accountConfigId, from.accountId);
+			await repos.account.markRemoved(from.accountId, Date.now());
+			await repos.account.markRemoved(to.accountId, Date.now());
+
+			await assert.rejects(moveTo(to.accountId), AccountRemovedError);
+
+			for (const table of [
+				mailTables.outboxMessages,
+				mailTables.outboxAttachments,
+			])
+				assert.deepEqual(await stores.mail.db.select().from(table), []);
+		});
+
+		test("no setting is written for an account that went, and one that is there keeps the newest", async () => {
+			const accountConfigId = randomId();
+			const kept = await seedMailbox(accountConfigId, "kept");
+			const removed = await seedMailbox(accountConfigId, SECRET);
+			await purge(removed.accountId, removed.mailboxId);
+
+			for (const { accountId } of [kept, removed]) {
+				for (const role of ["Sent", "Trash"]) {
+					await repos.accountSetting.upsertOfAccount(accountId, {
+						accountConfigId,
+						name: `FolderRoleAppointmentLabel#${accountId}#${role}`,
+						value: { kind: "String", value: "late" },
+					});
+				}
+			}
+
+			const settings =
+				await repos.accountSetting.listByAccountConfig(accountConfigId);
+			assert.deepEqual(
+				settings
+					.filter(({ value }) => value.value === "late")
+					.map(({ name }) => name),
+				["Sent", "Trash"].map(
+					(role) => `FolderRoleAppointmentLabel#${kept.accountId}#${role}`,
+				),
+			);
+		});
+
+		test("nothing is written for a folder or a message that went", async () => {
+			const accountConfigId = randomId();
+			const accountId = randomId();
+			const mailboxId = randomId();
+			const before = await everything();
+
+			assert.equal(
+				await repos.mailboxLock.tryAcquireLock(
+					mailboxId,
+					"sync",
+					accountId,
+					randomId(),
+					60,
+				),
+				false,
+			);
+			await assert.rejects(
+				repos.mailboxSpecialUse.create(mailboxId, "Sent"),
+				NotFoundError,
+			);
+			await assert.rejects(
+				repos.outboxAttachment.reserve(
+					{
+						outboxAttachmentId: randomId(),
+						outboxMessageId: randomId(),
+						accountId,
+						accountConfigId,
+						filename: "notes.txt",
+						contentType: "text/plain",
+						sizeBytes: 1,
+						storageKey: "key",
+						reservationExpiresAt: 60,
+					},
+					{ maxTotalBytes: 10, maxCount: 1, nowSeconds: 0 },
+				),
+				NotFoundError,
+			);
+			await assert.rejects(
+				repos.labelMailbox.put({ labelId: randomId(), accountId, mailboxId }),
+				NotFoundError,
+			);
+			const warning = {
+				accountConfigId,
+				accountId,
+				mailboxId,
+				uidValidity: 1,
+				uid: 1,
+				stage: SyncWarningStage.Body,
+			};
+			await repos.syncWarning.recordFailures([warning]);
+			await repos.syncWarning.claimRetry([warning], 0);
+			await repos.junkRescue.record(accountId, "hash");
+			await repos.quarantine.upsert({
+				accountConfigId,
+				accountId,
+				mailboxId,
+				uidValidity: 1,
+				uid: 1,
+				mailboxPath: "INBOX",
+				quarantinedAt: 0,
+				attempts: 1,
+				failureStage: QuarantineFailureStage.BodyParse,
+				failureCode: "UnreadableBody",
+				failureMessage: "",
+				workerVersion: "1",
+			});
+
+			assert.equal(await everything(), before);
+		});
+
+		test("nothing is written for a mail that went", async () => {
+			const messageId = randomId();
+			const accountConfigId = randomId();
+			const mailboxId = randomId();
+			const before = await everything();
+
+			for (const write of [
+				() => repos.messageFlag.addFlag(messageId, MessageSystemFlag.Seen),
+				() =>
+					repos.flagPush.put({
+						messageId,
+						flagName: MessageSystemFlag.Seen,
+						accountId: randomId(),
+						accountConfigId,
+						mailboxId,
+						operation: "add",
+					}),
+				() =>
+					repos.messageLabel.apply({
+						messageId,
+						labelId: randomId(),
+						accountConfigId,
+					}),
+				() =>
+					repos.threadMessage.create({
+						accountConfigId,
+						threadId: randomId(),
+						messageId,
+						mailboxId,
+						uid: 1,
+						referenceOrder: 0,
+						internalDate: 0,
+						sentDate: 0,
+						isRead: false,
+						isDeleted: false,
+						hasAttachment: false,
+						hasStars: false,
+					}),
+			])
+				await assert.rejects(write(), NotFoundError);
+
+			assert.equal(await everything(), before);
+			assert.deepEqual(await indexed(), []);
 		});
 	});
 };

@@ -91,6 +91,14 @@ describe("what a request asks the app database, on D1", () => {
 		({ mailboxId } = created.mailbox);
 		threadId = base36uuid();
 		const messageId = base36uuid();
+		await repos.message.create({
+			messageId,
+			mailboxId,
+			uid: 1,
+			sequenceNumber: 1,
+			rfc822Size: 1,
+			internalDate: 1,
+		});
 		await repos.threadMessage.create({
 			accountConfigId,
 			threadId,

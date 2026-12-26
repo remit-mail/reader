@@ -8,6 +8,8 @@ import { deriveQuarantineId } from "@remit/data-ports/id";
 import { desc, eq } from "drizzle-orm";
 import type { RepositoryDb } from "../db.js";
 import { quarantineTable } from "../schema/quarantine.js";
+import { insertWhere } from "./sighted-mail.js";
+import { folderExists } from "./still-there.js";
 
 type DB = RepositoryDb;
 
@@ -92,12 +94,14 @@ export class QuarantineRepo implements IQuarantineRepository {
 		// is the message being set aside again, and the list is ordered by it.
 		// `createdAt` is not, so the row keeps saying when the message first
 		// failed.
-		await this.db
-			.insert(quarantineTable)
-			.values({ quarantineId, ...columns, createdAt: now, updatedAt: now })
-			.onConflictDoUpdate({
-				target: quarantineTable.quarantineId,
-				set: { ...columns, updatedAt: now },
-			});
+		await insertWhere(
+			this.db,
+			quarantineTable,
+			[{ quarantineId, ...columns, createdAt: now, updatedAt: now }],
+			folderExists(this.db, input.mailboxId),
+		).onConflictDoUpdate({
+			target: quarantineTable.quarantineId,
+			set: { ...columns, updatedAt: now },
+		});
 	};
 }

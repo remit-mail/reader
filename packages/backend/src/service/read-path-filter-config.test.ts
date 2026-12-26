@@ -84,6 +84,7 @@ const repositoriesWithFilter = (
 	applied: CreateMessageLabelInput[] = [],
 ): RemitClientRepositories =>
 	({
+		account: { get: async () => [{ accountId: "acc-1" }] },
 		filter: {
 			listByAccountAndState: async () => [senderFilter],
 			refreshExpiry: async (filter: FilterItem) => filter,

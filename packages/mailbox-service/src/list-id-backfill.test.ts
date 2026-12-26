@@ -164,7 +164,7 @@ describe("backfillListIds", () => {
 				mine.push(await stored(LIST, owner, mailbox));
 			ids.set(owner.accountConfigId, mine);
 		}
-		await store.accountConfig.delete(account.accountConfigId);
+		await store.accountConfig.deleteMany([account.accountConfigId]);
 		const checkpointStore = memoryCheckpoint();
 		let pages = 0;
 
@@ -179,7 +179,7 @@ describe("backfillListIds", () => {
 				},
 			}),
 		);
-		await store.accountConfig.delete("cfg-1");
+		await store.accountConfig.deleteMany(["cfg-1"]);
 		const resumed = await backfillListIds(deps(), {
 			batchSize: 1,
 			checkpointStore,

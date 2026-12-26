@@ -11,6 +11,8 @@ import { and, eq, sql } from "drizzle-orm";
 import type { RepositoryDb } from "../db.js";
 import { accountSettingTable } from "../schema/i4-account-setting.js";
 import { inList } from "./in-list.js";
+import { insertWhere } from "./sighted-mail.js";
+import { accountExists } from "./still-there.js";
 
 type DB = RepositoryDb;
 
@@ -106,6 +108,31 @@ export class AccountSettingRepo implements IAccountSettingRepository {
 			})
 			.returning();
 		return rowToAccountSetting(row);
+	}
+
+	async upsertOfAccount(
+		accountId: string,
+		{ accountConfigId, name, value }: UpsertAccountSettingInput,
+	): Promise<void> {
+		const now = Date.now();
+		await insertWhere(
+			this.db,
+			accountSettingTable,
+			[
+				{
+					accountSettingId: deriveId(accountConfigId, name),
+					accountConfigId,
+					name,
+					value: value as never,
+					createdAt: now,
+					updatedAt: now,
+				},
+			],
+			accountExists(this.db, accountId),
+		).onConflictDoUpdate({
+			target: accountSettingTable.accountSettingId,
+			set: { value: value as never, updatedAt: now },
+		});
 	}
 
 	async delete(accountConfigId: string, name: string): Promise<void> {
