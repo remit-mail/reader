@@ -352,6 +352,7 @@ const syncMailboxMessages = async (
 	// duplicate / no-op SYNC_MESSAGES completions don't inflate the counter.
 	// The check-then-write is safe: the mailbox lock serializes completions
 	// per mailbox, and `mailbox` was read under the lock.
+	const finishedAt = Date.now();
 	const currentAccount = await accountService.get(event.accountId);
 	const roundStartedAt = currentAccount.lastSyncAt ?? 0;
 
@@ -373,8 +374,11 @@ const syncMailboxMessages = async (
 	const firstCompletionThisRound =
 		previousCompletedAt === 0 || previousCompletedAt < roundStartedAt;
 
+	// A round can still begin after the read above. A job that doesn't count its
+	// folder marks it with the time before the read, so that such a round's own job
+	// counts it.
 	await mailboxService.update(account.accountId, mailboxId, {
-		initialSyncCompletedAt: Date.now(),
+		initialSyncCompletedAt: firstCompletionThisRound ? Date.now() : finishedAt,
 	});
 
 	if (!firstCompletionThisRound) {
