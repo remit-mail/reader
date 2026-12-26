@@ -1229,13 +1229,14 @@ export class ImapFlowConnection {
 	/**
 	 * Whether an erase of `uids` takes other mail along. A server without UIDPLUS
 	 * has only the plain EXPUNGE, which erases every mail marked \Deleted in the
-	 * open mailbox, also what another mail program marked.
+	 * open mailbox, also what another mail program marked since it was opened.
 	 */
 	private erasesOthers = async (
 		client: ImapFlow,
 		uids: readonly number[],
 	): Promise<boolean> => {
 		if (client.capabilities.has("UIDPLUS")) return false;
+		await this.refreshBox(client);
 		const own = new Set(uids);
 		return (await this.search(["DELETED"])).some((uid) => !own.has(uid));
 	};
@@ -1424,6 +1425,22 @@ export class ImapFlowConnection {
 	getMailboxStatus = async (mailboxPath: string): Promise<ImapMailboxStatus> =>
 		statusOrThrow(await this.readMailboxStatus(mailboxPath), mailboxPath);
 
+	/**
+	 * Take in what other sessions did to the open mailbox. Until then Dovecot
+	 * answers STATUS and SEARCH with what this session last saw. Not CLOSE, which
+	 * can erase mail marked \Deleted, and not imapflow's noop(), which hides a
+	 * refusal.
+	 */
+	private refreshBox = async (client: ImapFlow): Promise<void> => {
+		const refreshed = await (client as ImapFlow & ImapExec).exec("NOOP", []);
+		refreshed.next();
+		if (refreshed.response.command.toUpperCase() !== "OK") {
+			throw new Error(
+				`The mail server refused to refresh ${this.currentMailbox}`,
+			);
+		}
+	};
+
 	private queryStatus = async (mailboxPath: string, query: StatusQuery) => {
 		this.ensureConnected();
 		const { client } = this;
@@ -1432,18 +1449,9 @@ export class ImapFlowConnection {
 			throw new Error("Not connected to IMAP server");
 		}
 
-		// RFC 3501 6.3.10: STATUS is no check for new mail in the open folder.
-		// Dovecot answers it with the counts of its last refresh, and NOOP is a
-		// refresh. Not CLOSE, which can erase mail marked \Deleted, and not
-		// imapflow's noop(), which hides a refusal: an old count of 0 is enough
-		// to delete a folder that holds mail.
-		if (this.currentMailbox === mailboxPath) {
-			const refreshed = await (client as ImapFlow & ImapExec).exec("NOOP", []);
-			refreshed.next();
-			if (refreshed.response.command.toUpperCase() !== "OK") {
-				throw new Error(`The mail server refused to refresh ${mailboxPath}`);
-			}
-		}
+		// RFC 3501 6.3.10: STATUS is no check for new mail in the open folder, and
+		// an old count of 0 is enough to delete a folder that holds mail.
+		if (this.currentMailbox === mailboxPath) await this.refreshBox(client);
 
 		const status = await client.status(mailboxPath, query);
 		// imapflow answers a server NO and a lost socket alike. Only a
