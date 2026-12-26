@@ -3,12 +3,14 @@ import { after, before, describe, test } from "node:test";
 import type { UpdateOutboxMessageInput } from "@remit/data-ports";
 import { eq } from "drizzle-orm";
 import { syncBatch } from "../batch.js";
+import { NODE_SQLITE_LIMITS } from "../bound-parameters.js";
 import type { Db } from "../db.js";
 import { ForbiddenError, NotFoundError } from "../error.js";
 import { outboxMessageTable } from "../schema/i4-outbox-message.js";
 import type { SqliteHandle } from "../sqlite.js";
 import { createTestDb, randomId } from "../test-db.js";
 import { OutboxMessageRepo } from "./i4-outbox-message.js";
+import { OutboxSchedulingPartRepo } from "./outbox-scheduling-part.js";
 
 function makeOutboxInput(accountId: string, accountConfigId: string) {
 	return {
@@ -29,7 +31,11 @@ describe("OutboxMessageRepo", () => {
 
 	before(async () => {
 		({ db, immediate, close } = await createTestDb());
-		repo = new OutboxMessageRepo(db as never, syncBatch(immediate));
+		repo = new OutboxMessageRepo(
+			db as never,
+			syncBatch(immediate),
+			NODE_SQLITE_LIMITS.maxBoundParameters,
+		);
 	});
 
 	after(async () => {
@@ -444,6 +450,98 @@ describe("OutboxMessageRepo", () => {
 		assert.equal(still.outboxMessageId, msg.outboxMessageId);
 
 		await repo.delete(accountConfigId, msg.outboxMessageId);
+	});
+
+	describe("the calendar messages of one save", () => {
+		const accountId = randomId();
+		const accountConfigId = randomId();
+		const parts = () => new OutboxSchedulingPartRepo(db as never);
+		const guests = Array.from(
+			{ length: 150 },
+			(_, index) => `guest-${index}@example.com`,
+		);
+		const messagesTo = (recipients: string[], calendarObjectId: string) =>
+			recipients.map((recipient) => ({
+				message: {
+					...makeOutboxInput(accountId, accountConfigId),
+					toAddresses: [recipient],
+					status: "failed" as const,
+				},
+				part: {
+					calendarObjectId,
+					recipient,
+					method: "Request" as const,
+					sequence: 0,
+					icalData: "BEGIN:VCALENDAR",
+				},
+			}));
+
+		for (const [host, limit] of [
+			["SQLite", NODE_SQLITE_LIMITS.maxBoundParameters],
+			["Cloudflare", 100],
+		] as const) {
+			test(`are stored for every guest, in order, within the limits of ${host}`, async () => {
+				const calendarObjectId = randomId();
+				const stored = await new OutboxMessageRepo(
+					db as never,
+					syncBatch(immediate),
+					limit,
+				).createScheduled(messagesTo(guests, calendarObjectId));
+
+				assert.deepEqual(
+					stored.map((row) => row.toAddresses[0]),
+					guests,
+				);
+				const about = await parts().listByCalendarObject(
+					accountConfigId,
+					calendarObjectId,
+				);
+				assert.deepEqual(
+					new Map(about.map((part) => [part.outboxMessageId, part.recipient])),
+					new Map(
+						stored.map((row) => [row.outboxMessageId, row.toAddresses[0]]),
+					),
+				);
+			});
+		}
+
+		test("are stored for nobody when one of them can't be", async () => {
+			const calendarObjectId = randomId();
+			const messages = messagesTo(guests, calendarObjectId);
+			const last = messages.at(-1);
+			assert.ok(last);
+			last.part.recipient = null as never;
+			const before = await repo.listByStatus(accountId, "failed");
+
+			await assert.rejects(repo.createScheduled(messages));
+
+			const after = await repo.listByStatus(accountId, "failed");
+			assert.equal(after.length, before.length);
+			assert.deepEqual(
+				await parts().listByCalendarObject(accountConfigId, calendarObjectId),
+				[],
+			);
+		});
+
+		test("stay when they have another status than the one to delete", async () => {
+			const [unsent, queued] = await repo.createScheduled(
+				messagesTo(guests.slice(0, 2), randomId()),
+			);
+			await repo.update(accountConfigId, queued.outboxMessageId, {
+				status: "queued",
+			});
+			const ids = [unsent.outboxMessageId, queued.outboxMessageId];
+
+			await repo.deleteMany(accountConfigId, ids, "failed");
+
+			const left = await repo.get(accountConfigId, ids);
+			assert.deepEqual(
+				left.map((row) => row.outboxMessageId),
+				[queued.outboxMessageId],
+			);
+			assert.equal(await parts().find(unsent.outboxMessageId), null);
+			assert.ok(await parts().find(queued.outboxMessageId));
+		});
 	});
 
 	describe("continuation token rejection (#172)", () => {

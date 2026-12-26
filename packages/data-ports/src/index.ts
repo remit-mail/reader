@@ -118,6 +118,7 @@ export type {
 	AcceptedSend,
 	IOutboxMessageRepository,
 	OutboxMessageMove,
+	ScheduledOutboxMessageInput,
 } from "./interfaces/outbox-message.js";
 export {
 	APPENDED_UID_BY_SERVER,
