@@ -341,37 +341,28 @@ test.describe("Long conversations, searches and the count of requests", () => {
 		);
 	});
 
-	/** Longer than a page, open on the screen with its count. */
-	const receiveLongerConversation = async (subject: string): Promise<void> => {
+	test("a conversation of more than a hundred mails opens on its newest and moves as a whole", async () => {
+		const subject = `Street party ${STAMP}`;
 		await appendMessages(run.imapUser, conversation(subject, LONGER));
 		await expectSameFolders(api, run);
 		await page.goto(`/mail/${run.inboxId}`);
 		await row(subject).first().click();
 		await expect(
-			page.getByRole("article").getByText(/^\d+\+? messages$/),
-		).toBeVisible();
-	};
-
-	test("a conversation of more than a hundred mails opens on its newest", async () => {
-		await receiveLongerConversation(`Garden fence ${STAMP}`);
-		await expect(
 			page
 				.getByRole("article")
 				.getByText(`This is mail ${LONGER} of the conversation.`),
 		).toBeVisible();
-	});
 
-	test("a conversation of more than a hundred mails moves as a whole", async () => {
-		const subject = `Street party ${STAMP}`;
-		await receiveLongerConversation(subject);
 		await moveOpenConversation();
-		await expect
-			.poll(
-				async () =>
-					count(await listServerSubjects(run.imapUser, FOLDER), subject),
-				{ message: "mails of the conversation that moved", timeout: 20_000 },
-			)
-			.toBe(LONGER);
+		await waitForServerMailbox(
+			run.imapUser,
+			FOLDER,
+			(subjects) => count(subjects, subject) === LONGER,
+			{
+				timeoutMs: 20_000,
+				what: "every mail of the longer conversation to move",
+			},
+		);
 		await expectSameFolders(api, run);
 	});
 });

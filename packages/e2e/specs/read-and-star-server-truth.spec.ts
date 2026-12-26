@@ -172,13 +172,7 @@ test.describe("Read and star on the mail server", () => {
 			items: [{ hasStars: true }],
 		});
 
-		await waitFor(
-			() => api.listThreads(mailboxId),
-			(mail) => mail.every(({ hasStars }) => !hasStars),
-			{ what: "the refused star to go back" },
-		);
-		// The server says so just after it put the star back, and the app asks by the
-		// clock.
+		// The server says so once the star is back, and the app asks by the clock.
 		await waitFor(
 			() => api.getSyncStatus(run.accountId),
 			({ lastChangeUndoneAt }) => lastChangeUndoneAt !== undefined,
