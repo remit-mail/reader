@@ -267,6 +267,15 @@ describe("a person who signs in with Google", () => {
 		assert.equal(account.providerAccountId, id);
 		assert.deepEqual(account.syncedServices, [Calendar]);
 		assert.deepEqual(ordered, []);
+		const tested = await request("POST", "/accounts/test-connection", {
+			accountId: account.accountId,
+			username: email,
+			imapHost: "imap.example.com",
+			imapPort: 993,
+			imapTls: true,
+			imapStartTls: false,
+		});
+		assert.equal(tested.statusCode, 400, tested.body);
 		assert.deepEqual((await config()).accounts[0].signIn, {
 			provider: "google",
 			name: "Google",
