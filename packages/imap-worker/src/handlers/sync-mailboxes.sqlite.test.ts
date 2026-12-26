@@ -559,6 +559,43 @@ describe("mail that stayed without its text", () => {
 		assert.equal((await round(world)).length, 3);
 	});
 
+	it("is not asked for again when each delivery of that request died on it", async (t) => {
+		const world = await settledWorld(t);
+		const { attempts } = world.ctx().config;
+		t.mock.timers.enable({ apis: ["Date"], now: Date.now() });
+		t.mock.timers.tick(DAY_MS + 1000);
+		const dieOn = (job: SyncMessageBodyEvent, count: number) =>
+			new Promise<void>((died, reject) => {
+				const storage = {
+					...world.client.storage,
+					storeMessageBody: () => {
+						died();
+						return new Promise<never>(() => {});
+					},
+				};
+				syncMessageBody(
+					job,
+					world.ctx({ client: { ...world.client, storage } }),
+					count,
+				).catch(reject);
+			});
+
+		const jobs = await round(world);
+		assert.equal(jobs.length, 3);
+		for (const job of jobs) {
+			for (let count = 1; count <= attempts.body; count++) {
+				await dieOn(job, count);
+			}
+			const [warning] = await world.client.syncWarning.listByMailboxId(
+				job.mailboxId,
+			);
+			assert.equal(warning.attempts, attempts.body);
+		}
+
+		t.mock.timers.tick(30 * DAY_MS);
+		assert.deepEqual(await round(world), []);
+	});
+
 	it("is asked for once more when every job for it failed, and not again when that fails too", async (t) => {
 		const world = await settledWorld(t);
 		const { attempts } = world.ctx().config;
