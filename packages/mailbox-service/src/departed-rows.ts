@@ -4,21 +4,37 @@ import { readMails } from "./find-mail.js";
 import type { IImapConnection } from "./types.js";
 
 /**
+ * Some servers show only the newest mails of a folder, a large number of them. No
+ * command can ask for the mail below those, and it still exists. A folder that
+ * shows fewer than this is shown whole.
+ */
+export const MIN_CUT_OFF = 500;
+
+/**
  * The rows of the open folder whose mail has left it. It says nothing about
  * where the mail is now, so it is never a reason to remove a row.
  *
  * A row that a move or delete of our own is taking out of the folder is left to
  * that. A list of UIDs can miss a mail that the server still serves, so the UIDs
  * it doesn't have are asked for once more.
+ *
+ * In a large folder a mail below all that is shown may only be out of view, so it
+ * is left out, unless it is `asked`, the mail that a person moved or deleted.
  */
 export const departedRowsOf = async (
 	connection: Pick<IImapConnection, "search" | "fetchEnvelopeSnapshots">,
 	messageService: Pick<IMessageRepository, "listUids" | "listByUids">,
 	mailboxId: string,
+	asked?: MessageItem,
 ): Promise<MessageItem[]> => {
 	const listed = new Set(await connection.search(["ALL"]));
+	let shownFrom = 0;
+	if (listed.size >= MIN_CUT_OFF) {
+		shownFrom = Number.POSITIVE_INFINITY;
+		for (const uid of listed) shownFrom = Math.min(shownFrom, uid);
+	}
 	const unlisted = (await messageService.listUids(mailboxId)).filter(
-		(uid) => !listed.has(uid),
+		(uid) => !listed.has(uid) && (uid > shownFrom || uid === asked?.uid),
 	);
 	if (unlisted.length === 0) return [];
 	const served = new Set(

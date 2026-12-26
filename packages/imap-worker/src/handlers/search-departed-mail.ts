@@ -1,5 +1,10 @@
 import type { AccountItem, MailboxItem, MessageItem } from "@remit/data-ports";
-import { MessageStatus, MessageSyncStatus } from "@remit/domain-enums";
+import {
+	CalendarSuggestionState,
+	MessageMutation,
+	MessageStatus,
+	MessageSyncStatus,
+} from "@remit/domain-enums";
 import {
 	couldBeSameMail,
 	departedRowsOf,
@@ -44,11 +49,14 @@ import { emitMailboxResync } from "./message-move.js";
  * same mail, wins.
  *
  * A row goes only when every folder said "no", and what arrived meanwhile did too.
- * When a server's search can be behind the mail, that takes a second attempt. A
- * row with labels stays while another row lists a copy, unless the person asked to
- * erase this very mail for good. In every other case the row stays, marked
- * `abandoned`: a move or delete shows as not done, and no later sync round asks
- * for the mail again.
+ * When a server's search can be behind the mail, that takes a second attempt. When
+ * the server can hold mail that it doesn't show, only a mail that the person moved
+ * or deleted goes. A row with labels stays while another row lists a copy, unless
+ * the person asked to erase this very mail for good. So does a row with an answer to
+ * its invitation, unless the person moved or deleted the mail. In every other case
+ * the row stays, marked `abandoned`: a move or delete shows as not done, and no later
+ * sync round asks for the mail again. A cause that passes, such as a folder that
+ * somebody made meanwhile, is tried again first.
  */
 export const searchDepartedMail = async (
 	event: PlacementMovePushEvent,
@@ -145,7 +153,7 @@ const search = async (
 	receiveCount: number,
 	ask: AskServer,
 ): Promise<void> => {
-	const { log } = ctx;
+	const { log, config } = ctx;
 	const {
 		mailbox: mailboxService,
 		message: messageService,
@@ -162,7 +170,7 @@ const search = async (
 			source,
 		);
 		await guarded.openBox(source.fullPath, true, true);
-		return departedRowsOf(guarded, messageService, mailboxId);
+		return departedRowsOf(guarded, messageService, mailboxId, givenBack);
 	});
 	const rows = new Map(
 		[
@@ -188,24 +196,38 @@ const search = async (
 		messageService.transitionPlacement(row.messageId, asRead(row), {
 			syncStatus: MessageSyncStatus.abandoned,
 		});
+	const isOwn = (row: MessageItem) => row.messageId === givenBack?.messageId;
+	const isAsked = (row: MessageItem) =>
+		isOwn(row) ||
+		(isGivenBack(row) && row.abandonedMutation !== MessageMutation.none);
 	const found: Found[] = [];
-	let isSecondLookDue = false;
+	let isAnotherLookDue = false;
 	for (const mail of mails) {
 		const row = rows.get(mail.messageId);
 		const where = whereabouts.get(mail.messageId);
 		if (!row || !where) continue;
 		if (where.kind === "Found" && row.uid !== 0) {
 			found.push({ ...where, row, mail });
+		} else if (
+			where.kind === "InDoubt" &&
+			where.isPassing &&
+			receiveCount < config.attempts.placementMove
+		) {
+			isAnotherLookDue = true;
 		} else if (where.kind !== "Nowhere") {
 			// A row without a UID can be any of the mails that look like it. The sync
 			// of their folder binds it by content.
 			count.inDoubt += 1;
 			await keep(row);
+		} else if (!where.isAllShown && !isAsked(row)) {
+			count.inDoubt += 1;
+			await keep(row);
 		} else if (!where.isCertain && receiveCount === 1) {
-			isSecondLookDue = true;
+			isAnotherLookDue = true;
 		} else if (
-			!(isErase && row.messageId === givenBack?.messageId) &&
-			(await hasLabels(ctx, row)) &&
+			!(isErase && isOwn(row)) &&
+			((await hasLabels(ctx, row)) ||
+				(!isAsked(row) && (await hasAnswer(ctx, account, row)))) &&
 			(await isCopyListed(ctx, account, row))
 		) {
 			count.hasCopy += 1;
@@ -229,7 +251,7 @@ const search = async (
 		},
 		"Search for departed mail ended; the rows of mail that no folder holds were removed",
 	);
-	if (isSecondLookDue) {
+	if (isAnotherLookDue) {
 		throw new Error(
 			`No folder shows some mail that left ${mailboxId}; asking once more before its rows go`,
 		);
@@ -242,9 +264,19 @@ const hasLabels = async (
 ): Promise<boolean> =>
 	(await client.messageLabel.listByMessageId(messageId)).length > 0;
 
+/** Whether an invitation in the mail was answered, which the server doesn't know. */
+const hasAnswer = async (
+	{ client }: ProcessContext,
+	{ accountConfigId }: AccountItem,
+	{ messageId }: MessageItem,
+): Promise<boolean> =>
+	(
+		await client.calendarSuggestion.listByMessage(accountConfigId, messageId)
+	).some(({ state }) => state !== CalendarSuggestionState.Pending);
+
 /**
  * Whether another row lists a copy. The copy may be this mail, listed before it
- * left its folder, and it doesn't have the labels of this row. The store is
+ * left its folder, and it doesn't have the labels or answers of this row. The store is
  * asked, because the server's search may not show the copy yet.
  */
 const isCopyListed = async (

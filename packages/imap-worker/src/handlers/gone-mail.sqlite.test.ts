@@ -7,11 +7,15 @@ import assert from "node:assert/strict";
 import { after, before, describe, it } from "node:test";
 import type { MailboxItem } from "@remit/data-ports";
 import {
+	CalendarInviteMethod,
+	CalendarSuggestionSource,
+	CalendarSuggestionState,
 	MailboxSpecialUse,
 	MessageStatus,
 	MessageSyncStatus,
+	ZoneCertainty,
 } from "@remit/domain-enums";
-import type { IImapConnection } from "@remit/mailbox-service";
+import { type IImapConnection, MIN_CUT_OFF } from "@remit/mailbox-service";
 import { imapError } from "@remit/mailbox-service/test-helpers/fake-imap";
 import type { ProcessContext } from "../context.js";
 import type {
@@ -220,6 +224,106 @@ describe("a mail that left its folder without Remit", () => {
 
 		await w.message(inbox);
 		assert.deepEqual(await drain(), []);
+	});
+
+	it("keeps its row when it only fell below what a large folder shows", async () => {
+		const { w, inbox, drain } = await arrange();
+		const oldest = await w.message(inbox);
+		await label(w, oldest);
+		for (let mails = 0; mails < MIN_CUT_OFF; mails += 1) {
+			w.imap.deliver("INBOX", mail(`<${mails}@example.com>`));
+		}
+		w.imap.expunge("INBOX", oldest.uid);
+		await w.sync(inbox.mailboxId);
+		await drain();
+
+		assert.deepEqual(await placeOf(w, oldest), [inbox.mailboxId, oldest.uid]);
+	});
+
+	it("keeps its row when the account files by label and doesn't list All Mail", async () => {
+		const { w, inbox, drain } = await arrange();
+		await w.folder("[Gmail]/Sent Mail");
+		const archived = await w.message(inbox);
+		w.imap.expunge("INBOX", archived.uid);
+
+		await w.sync(inbox.mailboxId);
+		await drain();
+
+		assert.ok(await w.row(archived.messageId));
+	});
+
+	it("is found in a folder that the server leaves out of its list", async () => {
+		const { w, inbox, archive, drain } = await arrange();
+		const moved = await w.message(inbox);
+		w.imap.expunge("INBOX", moved.uid);
+		const uid = w.imap.deliver("Archive", mail(moved.messageIdHeader));
+		w.imap.hiddenFromList.add("Archive");
+
+		await w.sync(inbox.mailboxId);
+		await drain();
+
+		assert.deepEqual(await placeOf(w, moved), [archive.mailboxId, uid]);
+	});
+
+	it("is searched for again when the folders changed during the search", async () => {
+		const { w, inbox, drain } = await arrange();
+		const erased = await w.message(inbox);
+		w.imap.expunge("INBOX", erased.uid);
+		await w.sync(inbox.mailboxId);
+		w.imap.justBefore.set("EXAMINE Archive", () => w.imap.addFolder("New"));
+
+		await assert.rejects(drain(), /asking once more/);
+		assert.notEqual(
+			(await w.row(erased.messageId))?.syncStatus,
+			MessageSyncStatus.abandoned,
+		);
+
+		await drain();
+		assert.equal(await w.row(erased.messageId), undefined);
+	});
+
+	it("keeps its row with an answered invitation when a copy has a row, until the user deletes it", async () => {
+		const { w, inbox, archive, drain } = await arrange();
+		const { accountConfigId } = w.account;
+		const original = await w.message(inbox);
+		const { suggestionId } = await w.client.calendarSuggestion.put({
+			accountConfigId,
+			messageId: original.messageId,
+			bodyPartId: "1",
+			source: CalendarSuggestionSource.IcalendarPart,
+			icalUid: "meeting@example.com",
+			sequence: 0,
+			method: CalendarInviteMethod.Request,
+			summary: "Meeting",
+			dtStart: "20260110T090000Z",
+			dtEnd: "20260110T100000Z",
+			endsAtUtc: "20260110T100000Z",
+			allDay: false,
+			location: "",
+			organizer: "",
+			zoneCertainty: ZoneCertainty.Explicit,
+			icalData: "BEGIN:VCALENDAR",
+		});
+		await w.client.calendarSuggestion.settle(accountConfigId, suggestionId, {
+			state: CalendarSuggestionState.Dismissed,
+			acceptedCalendarObjectId: "",
+		});
+		w.imap.deliver("Archive", mail(original.messageIdHeader));
+		await w.sync(archive.mailboxId);
+		w.imap.expunge("INBOX", original.uid);
+
+		await w.sync(inbox.mailboxId);
+		await drain();
+		assert.ok(await w.row(original.messageId));
+
+		await w.folder("Trash", { specialUse: MailboxSpecialUse.Trash });
+		await w.client.messageMove.deleteMessage(
+			accountConfigId,
+			original.messageId,
+			w.account.accountId,
+		);
+		await drain();
+		assert.equal(await w.row(original.messageId), undefined);
 	});
 
 	it("asks the account once for a folder that was emptied", async () => {

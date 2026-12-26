@@ -3,14 +3,19 @@ import type {
 	IMailboxRepository,
 	MailboxItem,
 } from "@remit/data-ports";
-import { isVirtualCopyMailbox } from "@remit/data-ports/virtual-copy";
+import {
+	isAllMail,
+	isLabelAccountFolder,
+	isVirtualCopyMailbox,
+} from "@remit/data-ports/virtual-copy";
+import { MailboxSyncStatus } from "@remit/domain-enums";
 import {
 	ENVELOPES_PER_FETCH,
-	type FlatMailboxInfo,
 	type IImapConnection,
 	isCursorRebuildNeeded,
 	isFolderClosedUpstream,
 	isNoSelect,
+	MIN_CUT_OFF,
 	parseImapAttributes,
 	type ReadMails,
 	readMails,
@@ -51,16 +56,22 @@ export type Whereabouts =
 	 * the mail was recognised in, for a caller that asks the folder again.
 	 */
 	| { kind: "Found"; fullPath: string; mailbox?: MailboxItem; read: ReadMails }
-	/** A folder may hold the mail, or could not be asked. */
-	| { kind: "InDoubt" }
+	/**
+	 * A folder may hold the mail, or could not be asked. `isPassing` when the
+	 * folders changed meanwhile, so that a later search can still tell.
+	 */
+	| { kind: "InDoubt"; isPassing: boolean }
 	/**
 	 * `isCertain` when every folder was read as far as a search could be behind.
-	 * Otherwise a second look is due.
+	 * Otherwise a second look is due. `isAllShown` is false when the server can hold
+	 * mail that it doesn't show, and then "nowhere" doesn't say that the mail is gone.
 	 */
-	| { kind: "Nowhere"; isCertain: boolean };
+	| { kind: "Nowhere"; isCertain: boolean; isAllShown: boolean };
 
 /** Each look takes in the mail that arrived during the one before. */
 const MAX_LOOKS = 5;
+
+const DAY_MS = 24 * 60 * 60 * 1000;
 
 /** A folder as it was when it was asked. */
 interface Asked {
@@ -75,13 +86,15 @@ interface Asked {
  *
  * Only a "no" from every folder makes a mail gone. A folder that cannot be opened
  * leaves doubt, and the search goes on, because a later folder can still show the
- * mail. The folders are the ones the server lists now, not the ones Remit has
- * rows for: another client can have made the folder it moved the mail to. A view
+ * mail. The folders are the ones the server lists now, because another client can
+ * have made the folder it moved the mail to. A folder that Remit has a row for and
+ * that isn't listed is asked too: a list can leave a folder out for a moment. A view
  * such as All Mail holds a second copy, so it is asked last and a real folder wins.
  *
  * **What a folder's "no" rests on.** A search by Message-ID is enough for the
  * mail that sync has read, because sync held each of them against the rows. A
  * search can run behind the newest mail, so what sync has not read is read here.
+ * UIDNEXT says how many that can be, and a list with fewer isn't certain.
  * A mail that no search can prove absent needs every mail of the folder read. All
  * mails share that, and so do so many mails that reading takes fewer commands
  * than searching. Sync passes a mail without a row where folders are labels, so
@@ -114,11 +127,19 @@ export const whereaboutsOf = async (
 	);
 	const notFound = () =>
 		mails.filter(({ messageId }) => answers.get(messageId)?.kind !== "Found");
-	const doubt = (doubted: readonly SoughtMail[]) => {
+	const doubt = (doubted: readonly SoughtMail[], isPassing = false) => {
 		for (const { messageId } of doubted) {
-			answers.set(messageId, { kind: "InDoubt" });
+			answers.set(messageId, { kind: "InDoubt", isPassing });
 		}
 	};
+	const first = await ask((connection) => foldersToAsk(connection, known));
+	let isAllShown = first.isAllShown;
+	const dayBefore = new Date(
+		mails.reduce(
+			(oldest, { internalDate }) => Math.min(oldest, internalDate),
+			Date.now(),
+		) - DAY_MS,
+	);
 
 	const byReading = mails.filter(({ sentDate }) => sentDate !== undefined);
 	const askFolder = async (fullPath: string, before?: Asked): Promise<void> => {
@@ -136,13 +157,22 @@ export const whereaboutsOf = async (
 					: (await connection.search([["UID", `${uid}:*`]])).filter(
 							(arrived) => arrived >= uid,
 						);
+			// An All Mail that shows nothing older than these mails may be cut off above them.
+			if (fullPath === first.allMail && messages.total >= MIN_CUT_OFF) {
+				const older = await connection.search([
+					["SINCE", new Date(0)],
+					["BEFORE", dayBefore],
+				]);
+				if (older.length === 0) isAllShown = false;
+			}
 			const opened = { uidvalidity, uidnext };
 			if (before) {
+				const uids = await arrivedFrom(before.uidnext);
 				return {
 					...opened,
 					isWholeFolder: before.isWholeFolder,
-					isProven: true,
-					uids: await arrivedFrom(before.uidnext),
+					isProven: uids.length >= uidnext - before.uidnext,
+					uids,
 				};
 			}
 			const readable = byReading.filter((mail) => wanted.includes(mail));
@@ -160,11 +190,12 @@ export const whereaboutsOf = async (
 				mailbox.uidValidity === uidvalidity
 					? mailbox.uidNext
 					: 1;
+			const uids = await arrivedFrom(readBySync);
 			return {
 				...opened,
 				isWholeFolder: false,
-				isProven: !foldersAreLabels,
-				uids: await arrivedFrom(readBySync),
+				isProven: !foldersAreLabels && uids.length >= uidnext - readBySync,
+				uids,
 			};
 		});
 		if (!folder.uidvalidity || !folder.uidnext) {
@@ -208,21 +239,21 @@ export const whereaboutsOf = async (
 		asked.set(fullPath, folder);
 	};
 
-	for (const fullPath of await ask(foldersToAsk)) {
+	for (const fullPath of first.paths) {
 		if (notFound().length === 0) return answers;
 		await askFolder(fullPath).catch((error: unknown) => {
 			if (!isFolderClosedUpstream(error)) throw error;
-			doubt(notFound());
+			doubt(notFound(), first.unlisted.has(fullPath));
 		});
 	}
 
 	for (let look = 1; ; look += 1) {
 		const open = mails.filter(({ messageId }) => !answers.has(messageId));
 		if (open.length === 0) return answers;
-		const now = await ask(foldersToAsk);
+		const now = await ask((connection) => foldersToAsk(connection, known));
 		const changed: string[] = [];
-		let isSameFolders = now.length === asked.size;
-		for (const fullPath of now) {
+		let isSameFolders = now.paths.length === asked.size;
+		for (const fullPath of now.paths) {
 			const before = asked.get(fullPath);
 			const { uidvalidity, uidnext } = await ask((connection) =>
 				connection.openBox(fullPath, true, true),
@@ -231,7 +262,7 @@ export const whereaboutsOf = async (
 			else if (before.uidnext !== uidnext) changed.push(fullPath);
 		}
 		if (!isSameFolders || look === MAX_LOOKS) {
-			doubt(open);
+			doubt(open, true);
 			return answers;
 		}
 		if (changed.length === 0) {
@@ -239,6 +270,7 @@ export const whereaboutsOf = async (
 				answers.set(mail.messageId, {
 					kind: "Nowhere",
 					isCertain: !uncertain.has(mail),
+					isAllShown,
 				});
 			}
 			return answers;
@@ -249,18 +281,41 @@ export const whereaboutsOf = async (
 	}
 };
 
-/** The folders that can hold mail, views last. */
-const foldersToAsk = async (connection: IImapConnection): Promise<string[]> => {
-	const folders = (await connection.listMailboxes()).filter(
-		({ attributes }) => !isNoSelect(attributes),
+interface FoldersToAsk {
+	/** Every folder that can hold mail, views last. */
+	paths: string[];
+	/** Those that Remit has a row for and the server doesn't list. */
+	unlisted: ReadonlySet<string>;
+	allMail: string | undefined;
+	/** False for an account that files by label and doesn't list All Mail. */
+	isAllShown: boolean;
+}
+
+const foldersToAsk = async (
+	connection: IImapConnection,
+	known: readonly MailboxItem[],
+): Promise<FoldersToAsk> => {
+	const listed = (await connection.listMailboxes()).map((folder) => ({
+		...folder,
+		specialUse: parseImapAttributes(folder.attributes).specialUse,
+	}));
+	const unlisted = known.filter(
+		({ fullPath, syncStatus }) =>
+			syncStatus === MailboxSyncStatus.synced &&
+			!listed.some((folder) => folder.fullPath === fullPath),
 	);
-	const isView = ({ fullPath, attributes }: FlatMailboxInfo): boolean =>
-		isVirtualCopyMailbox({
-			fullPath,
-			specialUse: parseImapAttributes(attributes).specialUse,
-		});
-	return [
-		...folders.filter((folder) => !isView(folder)),
-		...folders.filter(isView),
-	].map(({ fullPath }) => fullPath);
+	const folders = [
+		...listed.filter(({ attributes }) => !isNoSelect(attributes)),
+		...unlisted,
+	];
+	const allMail = listed.find(isAllMail)?.fullPath;
+	return {
+		paths: [
+			...folders.filter((folder) => !isVirtualCopyMailbox(folder)),
+			...folders.filter(isVirtualCopyMailbox),
+		].map(({ fullPath }) => fullPath),
+		unlisted: new Set(unlisted.map(({ fullPath }) => fullPath)),
+		allMail,
+		isAllShown: allMail !== undefined || !listed.some(isLabelAccountFolder),
+	};
 };

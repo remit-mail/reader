@@ -70,6 +70,7 @@ export interface SoughtMail {
 	messageId: string;
 	/** What its Date says; none for a mail without one, which reading can't prove absent. */
 	sentDate: number | undefined;
+	internalDate: number;
 	/** A search by its Message-ID proves that a folder doesn't hold it. */
 	isSearchable: boolean;
 	find: MailFinder;
@@ -348,6 +349,7 @@ export const soughtMailsOf = async (
 	(await storedRowsOf(deps, account, messageIds)).map((row) => ({
 		messageId: row.messageId,
 		sentDate: row.dateRaw ? row.sentDate : undefined,
+		internalDate: row.internalDate,
 		isSearchable: isSearchable(row),
 		find: (connection, folder, read = NOTHING_READ) =>
 			findStoredMail(deps, account, row, connection, folder, read),
