@@ -8,7 +8,6 @@ import {
 	type PlacementPredicate,
 	type RemovedMail,
 	type RowPlacement,
-	type RowToRebuild,
 	readClassifierLabelCounts,
 	readSpamDayCounts,
 	readSpamScoreBands,
@@ -1467,7 +1466,9 @@ export class DrizzleMessageRepository implements IMessageRepository {
 						: undefined,
 				),
 			);
-		return page ? placements.orderBy(row).limit(page.limit) : placements;
+		return page
+			? placements.orderBy(messageTable.uid, row).limit(page.limit)
+			: placements;
 	}
 
 	async listIdentityCandidates(
