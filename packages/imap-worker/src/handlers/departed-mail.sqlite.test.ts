@@ -501,6 +501,7 @@ describe("the search for a departed mail", () => {
 				3,
 			).catch(() => undefined);
 			await assertGivenBack(a);
+			assert.equal(pushes(a.w), 1);
 
 			await a.w.client.flagQueue.updateFlags(
 				a.w.account.accountConfigId,
@@ -515,6 +516,7 @@ describe("the search for a departed mail", () => {
 				3,
 			).catch(() => undefined);
 			await assertGivenBack(a);
+			assert.equal(pushes(a.w), 1);
 		});
 	});
 
@@ -608,5 +610,122 @@ describe("the search for a departed mail", () => {
 		await other;
 
 		assert.deepEqual(order, ["Archive", "the other job", "Projects"]);
+	});
+});
+
+describe("a job that no longer finds its mail in the folder", () => {
+	const bodyJob = ({ w, inbox, message }: Arranged): SyncMessageBodyEvent => ({
+		type: "SYNC_MESSAGE_BODY",
+		eventId: "body",
+		timestamp: Date.now(),
+		accountId: w.account.accountId,
+		mailboxId: inbox.mailboxId,
+		messageIds: [message.messageId],
+		messages: [{ messageId: message.messageId, uid: message.uid }],
+	});
+
+	/** Every delivery of the job, as the queue makes them. */
+	const fetchText = async (a: Arranged, event = bodyJob(a)): Promise<void> => {
+		const { attempts } = a.w.ctx().config;
+		for (let count = 1; count < attempts.body; count += 1) {
+			await syncMessageBody(event, a.w.ctx(), count).catch(() => undefined);
+		}
+		await syncMessageBody(event, a.w.ctx(), attempts.body);
+	};
+
+	const categorise = ({ w, message }: Arranged) =>
+		w.client.message.update(message.messageId, {
+			category: MessageCategory.newsletter,
+		});
+
+	/** Another app files the mail in `Projects`, where it already had a label. */
+	const takenAfterSyncPassedIt = async (a: Arranged): Promise<number> => {
+		await a.w.folder("[Gmail]/All Mail", {
+			specialUse: MailboxSpecialUse.All,
+		});
+		const uid = a.w.imap.deliver("Projects", mail(a.message.messageIdHeader));
+		await a.w.sync(a.projects.mailboxId);
+		a.w.imap.expunge("INBOX", a.message.uid);
+		return uid;
+	};
+
+	it("follows a mail that another app took out of the folder, and gets its text there", async () => {
+		const a = await arrange();
+		await categorise(a);
+		const uid = await takenAfterSyncPassedIt(a);
+
+		await fetchText(a);
+		assert.equal((await a.w.row(a.message.messageId))?.uid, a.message.uid);
+		await search(a);
+
+		await assertFollowed(a, a.projects, uid);
+		assert.equal(
+			(await a.w.row(a.message.messageId))?.category,
+			MessageCategory.newsletter,
+		);
+		await fetchText(a, last<SyncMessageBodyEvent>(a.w, "SYNC_MESSAGE_BODY"));
+		assert.ok((await a.w.row(a.message.messageId))?.bodyStorageKey);
+
+		// A replay of the dead letter comes long after.
+		await fetchText(a);
+		await assertFollowed(a, a.projects, uid);
+		assert.equal(pushes(a.w), 1);
+	});
+
+	it("asks for one search for all mail that left, and none for a mail that is not to be found", async () => {
+		const a = await arrange();
+		const other = await a.w.message(a.inbox);
+		const event = {
+			...bodyJob(a),
+			messageIds: [a.message.messageId, other.messageId],
+			messages: [a.message, other],
+		};
+		a.w.imap.empty("INBOX");
+		a.w.imap.justBefore.set("EXAMINE Archive", () => {
+			a.w.imap.failNext.EXAMINE = imapError("NOPERM", "Not allowed");
+		});
+
+		await fetchText(a, event);
+		assert.equal(pushes(a.w), 1);
+		await search(a);
+		await fetchText(a, event);
+
+		assert.equal(pushes(a.w), 1);
+		for (const { messageId } of [a.message, other]) {
+			assert.equal(
+				(await a.w.row(messageId))?.syncStatus,
+				MessageSyncStatus.abandoned,
+			);
+		}
+	});
+
+	it("sends a star to the folder where the mail is now", async () => {
+		const a = await arrange();
+		await categorise(a);
+		const { accountConfigId, accountId } = a.w.account;
+		await a.w.client.flagQueue.updateFlags(
+			accountConfigId,
+			a.message.messageId,
+			accountId,
+			{ isStarred: true },
+		);
+		const push = last<FlagPushEvent>(a.w, "FLAG_PUSH");
+		const uid = await takenAfterSyncPassedIt(a);
+		a.w.imap.failNext.STORE = new Error("Connection reset");
+
+		await handleFlagPush(push, a.w.ctx(), a.w.ctx().config.attempts.flagPush);
+		assert.equal((await a.w.row(a.message.messageId))?.uid, a.message.uid);
+		await search(a);
+		await assertFollowed(a, a.projects, uid);
+		assert.equal(
+			(await a.w.row(a.message.messageId))?.category,
+			MessageCategory.newsletter,
+		);
+
+		await handleFlagPush(push, a.w.ctx(), 1);
+		const server = a.w.imap.connection();
+		await server.openBox("Projects");
+		const [starred] = await server.fetchMessages([uid]);
+		assert.ok(starred?.flags.includes("\\Flagged"));
 	});
 });

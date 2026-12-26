@@ -172,25 +172,11 @@ describe("a mail listed as read and starred without its flags", () => {
 });
 
 describe("a flag push that exhausted its retries", () => {
-	const resolve = async (
-		connect: () => FakeImapConnection,
-		afterRead: () => Promise<unknown> = async () => {},
-	) => {
+	const resolve = async (connect: () => FakeImapConnection) => {
 		await update({ isRead: true });
-		const read = await store.message.get(messageId);
-		await afterRead();
 		return resolveExhaustedFlagPushFailure(
+			{ log: silentLog },
 			{
-				messageService: store.message,
-				log: silentLog,
-			},
-			{
-				placement: {
-					status: read.status,
-					syncStatus: read.syncStatus,
-					mailboxId: read.mailboxId,
-					uid: read.uid,
-				},
 				accountId: account.accountId,
 				accountConfigId: account.accountConfigId,
 				messageId,
@@ -202,39 +188,15 @@ describe("a flag push that exhausted its retries", () => {
 		);
 	};
 
-	it("drops the push and the stale rows of a message the server no longer holds", async () => {
+	it("keeps the row and the push of a message that left the folder", async () => {
 		const imap = new FakeImapServer();
 		imap.addFolder("INBOX");
 
 		const { outcome } = await resolve(() => imap.connection());
 
-		assert.equal(outcome, "reconciled");
-		assert.equal(
-			await store.flagPush.find(messageId, MessageSystemFlag.Seen),
-			null,
-		);
-		await assert.rejects(store.message.get(messageId));
-	});
-
-	it("leaves a row the user moved after the push read it", async () => {
-		const imap = new FakeImapServer();
-		imap.addFolder("INBOX");
-		const archive = await seedMailbox(store, account, "Archive");
-
-		const { outcome } = await resolve(
-			() => imap.connection(),
-			() =>
-				store.message.transitionPlacement(
-					messageId,
-					{ mailboxId: inbox.mailboxId },
-					{ mailboxId: archive.mailboxId, uid: 7 },
-				),
-		);
-
-		assert.equal(outcome, "reconciled");
-		const moved = await store.message.get(messageId);
-		assert.equal(moved.mailboxId, archive.mailboxId);
-		assert.equal(moved.uid, 7);
+		assert.equal(outcome, "departed");
+		assert.ok(await store.flagPush.find(messageId, MessageSystemFlag.Seen));
+		assert.ok(await store.message.get(messageId));
 	});
 
 	it("keeps the rows of a message still there, dropped FETCH row or not", async () => {

@@ -19,7 +19,7 @@ import type { IImapConnection } from "./types.js";
 const BODY_SYNC_FAILED_MARKER_PATH = ".sync-failed";
 
 export interface ResolveExhaustedBodySyncDeps {
-	messageService: Pick<IMessageRepository, "get" | "deleteIfPlacement">;
+	messageService: Pick<IMessageRepository, "get">;
 	storageService: Pick<StorageService, "storeBodyPart" | "bodyPartExists">;
 	log: BodySyncLogger;
 }
@@ -34,8 +34,11 @@ export interface ResolveExhaustedBodySyncInput {
 }
 
 export interface ResolveExhaustedBodySyncResult {
-	/** Outcome 1 (EXPECTED): message gone upstream, row deleted. */
-	reconciledMessageIds: string[];
+	/**
+	 * Outcome 1 (EXPECTED): the mail left this folder. Its row stays, and the caller
+	 * asks for the search of every folder.
+	 */
+	departedMessageIds: string[];
 	/** Outcome 2 (BROKEN): message exists but is unfetchable/unparseable. */
 	brokenMessageIds: string[];
 }
@@ -110,15 +113,13 @@ const markMessageBodySyncFailed = async (
  * move or delete still waits after its mail left this folder: that mutation
  * settles it.
  *
- * 1. EXPECTED — the message no longer exists on IMAP (expunged, or a
- *    UIDVALIDITY change moved it, #1272), confirmed by
+ * 1. EXPECTED — the message is no longer in this folder, confirmed by
  *    {@link isMessageGoneFromOpenMailbox}. This loop is the most exposed of
- *    the four sites that used to read an empty FETCH as absence: it issues
+ *    the sites that used to read an empty FETCH as absence: it issues
  *    back-to-back single-UID FETCHes on one connection, which is the
- *    condition imapflow #408 drops rows under. The stale row is deleted via
- *    `deleteIfPlacement` so the existing missing-row 404 path
- *    takes over. Callers should emit a metric only — this is routine, not an
- *    incident.
+ *    condition imapflow #408 drops rows under. One folder can't say whether the
+ *    mail is gone or in another folder, so the row stays and only the search of
+ *    every folder may remove it. This is routine, not an incident.
  * 2. BROKEN — the message still exists on IMAP but its body could not be
  *    fetched or parsed. The failure is persisted as a body-part sentinel
  *    (survives across invocations and warm/cold starts) and logged with an
@@ -143,7 +144,7 @@ export const resolveExhaustedBodySyncFailures = async (
 		getConnection,
 	} = input;
 
-	const reconciledMessageIds: string[] = [];
+	const departedMessageIds: string[] = [];
 	const brokenMessageIds: string[] = [];
 
 	const rows = await deps.messageService.get(failedMessageIds);
@@ -151,7 +152,7 @@ export const resolveExhaustedBodySyncFailures = async (
 		(row) => row.uid > 0 && uidMailboxIdOf(row) === mailboxId,
 	);
 	if (stillHere.length === 0) {
-		return { reconciledMessageIds, brokenMessageIds };
+		return { departedMessageIds, brokenMessageIds };
 	}
 
 	// Selected again, and after the rows were read: an open session can keep the
@@ -164,38 +165,13 @@ export const resolveExhaustedBodySyncFailures = async (
 		const { messageId } = message;
 
 		if (await isMessageGoneFromOpenMailbox(connection, message.uid)) {
-			const removed =
-				!isPlacementUnsettled(message) &&
-				!isGivenBack(message) &&
-				(await deps.messageService.deleteIfPlacement(
-					messageId,
-					{
-						status: message.status,
-						syncStatus: message.syncStatus,
-						mailboxId: message.mailboxId,
-						uid: message.uid,
-					},
-					"MayReturn",
-				));
-			if (!removed) {
-				deps.log.info(
-					{ accountId, mailboxId, messageId, uid: message.uid },
-					"Message left this folder, but its row changed or waits for its own move, delete or search; nothing removed",
-				);
-				continue;
-			}
+			const isToBeSearched =
+				!isPlacementUnsettled(message) && !isGivenBack(message);
 			deps.log.info(
-				{
-					metric: "body_sync_stale_row_reconciled",
-					accountId,
-					accountConfigId,
-					mailboxId,
-					messageId,
-					uid: message.uid,
-				},
-				"Message no longer exists on IMAP after retry exhaustion; stale row reconciled",
+				{ accountId, mailboxId, messageId, uid: message.uid, isToBeSearched },
+				"Message left this folder before its body was stored; its row stays",
 			);
-			reconciledMessageIds.push(messageId);
+			if (isToBeSearched) departedMessageIds.push(messageId);
 			continue;
 		}
 
@@ -220,5 +196,5 @@ export const resolveExhaustedBodySyncFailures = async (
 		brokenMessageIds.push(messageId);
 	}
 
-	return { reconciledMessageIds, brokenMessageIds };
+	return { departedMessageIds, brokenMessageIds };
 };

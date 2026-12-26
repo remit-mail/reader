@@ -218,7 +218,7 @@ describe("a message whose headers fail to sync", () => {
 });
 
 describe("a message whose body fails to sync", () => {
-	it("drops the warning once a header round finds the message gone from the server", async () => {
+	it("keeps the warning while the message has a row, so nobody asks for its text again", async () => {
 		const uid = imap.deliver("INBOX", eml({ "Message-ID": "<c@example.com>" }));
 		await syncFolder(store, account, inbox, imap);
 		const { messageId } = await messageAtUid(store, inbox, uid);
@@ -231,7 +231,10 @@ describe("a message whose body fails to sync", () => {
 
 		imap.expunge("INBOX", uid);
 		await syncHeaders();
+		assert.equal((await warnings()).length, 1);
 
+		await store.message.delete(messageId, "MayReturn");
+		await syncHeaders();
 		assert.deepEqual(await warnings(), []);
 	});
 
