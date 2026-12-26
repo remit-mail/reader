@@ -646,9 +646,10 @@ recorded. Interrupted before anything stopped, the update is abandoned.
 Interrupted before the databases were copied, the version that ran starts again.
 Interrupted after, the gate decides. An update that goes back restores the
 database once, so what you store after that stays. An update at a shell that was
-cut off is finished the same way by the updater, by the next `remit update` or
-by `remit restart`. The lock is an `flock`, so a killed updater
-never locks its own recovery out.
+cut off is finished the same way by the updater, or by the next `remit update`,
+`remit restart`, `remit sign-in`, `remit sign-up`, `remit mcp enable` or
+`remit mcp disable`. The lock is an `flock`, so a killed updater never locks its own recovery
+out.
 
 `rollbackFailed` is the one outcome that needs you. The copies are still there, and
 the previous release's images are still pulled. Follow the steps under "Then go

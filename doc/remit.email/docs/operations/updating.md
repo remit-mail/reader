@@ -27,7 +27,7 @@ An update takes the instance offline while it runs; Caddy stays up and serves 50
 
 ## When it goes wrong
 
-A killed updater recovers on its next start: `remit update --recover` reads the breadcrumb and branches on the recorded phase. An update at a shell that was cut off is finished by the updater, by the next `remit update` or by `remit restart`. The lock is an `flock`, so a killed updater never locks out its own recovery.
+A killed updater recovers on its next start: `remit update --recover` reads the breadcrumb and branches on the recorded phase. An update at a shell that was cut off is finished by the updater, or by the next `remit update`, `remit restart`, `remit sign-in`, `remit sign-up`, `remit mcp enable` or `remit mcp disable`. The lock is an `flock`, so a killed updater never locks out its own recovery.
 
 `rolledBack` means the failed update undid itself. `rollbackFailed` is the one outcome that needs you: the copies from before the update are still there, and [Rollback in the deployment README](https://github.com/remit-mail/reader/blob/main/deploy/vps/README.md#rollback) has the steps to put them back.
 
