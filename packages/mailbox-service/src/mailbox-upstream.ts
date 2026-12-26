@@ -42,6 +42,10 @@ export const isMailboxRefusedUpstream = (error: unknown): boolean =>
 	error instanceof Error &&
 	PERMANENT_REFUSALS.has(stringField(error, "serverResponseCode"));
 
+/** The server has no folder to move or copy the mail into. */
+export const isDestinationMissingUpstream = (error: unknown): boolean =>
+	stringField(error, "serverResponseCode") === "TRYCREATE";
+
 /**
  * The server said for good that this folder cannot be opened: it is gone, or the
  * account may not read it. A NO without such a code can be temporary.

@@ -14,7 +14,8 @@ const REPLAYABLE = new Set([
 
 /**
  * The jobs a replay takes from a queue that carries more than one kind. The
- * others there stay: the scheduler or the worker already starts those anew.
+ * others there stay: Remit starts those anew on its own, except an Empty Trash,
+ * which the person asks for again.
  */
 const REPLAYED_TYPES = new Map([
 	[
@@ -154,7 +155,7 @@ export const runRedriveCli = async (
 		);
 		if (outcome.left > 0 && replayedTypes(deadLetterQueue)) {
 			io.out(
-				`Left ${outcome.left} message(s) there that need no replay: Remit starts those jobs anew on its own. Purge them.\n`,
+				`Left ${outcome.left} message(s) there that are no folder changes. Remit starts those jobs anew on its own, except an Empty Trash, which the person asks for again. Purge them.\n`,
 			);
 		}
 		return 0;

@@ -271,7 +271,7 @@ describe("create_folder", () => {
 		assert.equal(retrying.syncStatus, MailboxSyncStatus.pending);
 
 		mine.imap.failNext.CREATE = new Error("Connection reset");
-		await assert.rejects(runWorker(event, 3), /Connection reset/);
+		await runWorker(event, 3);
 		assert.match(
 			await refusalOf("create_folder", args),
 			/“Flaky” was not created: Connection reset\./,

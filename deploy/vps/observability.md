@@ -325,8 +325,9 @@ retry budget; whatever fails again lands back on it. It redrives five:
 | `remit-mailboxes-dlq.fifo` | The same, and only the folder changes move: a create, rename or delete. |
 
 The other jobs on `remit-mailboxes-dlq.fifo` stay there. Remit starts folder
-syncs, moves and flag pushes anew on its own, so purge what is left with
-`PurgeQueue`, after the redrive.
+syncs, flag pushes and the jobs for single mails anew on its own. An Empty Trash
+it doesn't: the mail shows in Trash again, and the person asks for it again. So
+purge what is left with `PurgeQueue`, after the redrive.
 
 A folder that stays on `pending` or `deleting` has its change on one of the last
 two. A folder change that failed for good is on neither: the folder shows the

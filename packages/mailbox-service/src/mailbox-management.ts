@@ -15,6 +15,7 @@ import {
 	FolderDeleteSettleError,
 	FolderGoneUpstreamError,
 	FolderRenameSettleError,
+	isDestinationMissingUpstream,
 	isMailboxRefusedUpstream,
 	mayBeAbsentUpstream,
 	upstreamFailureReason,
@@ -877,7 +878,12 @@ export class MailboxManagementService {
 				() => undefined,
 				(error: unknown) => {
 					const reason = `Moving the mail in “${path}” to “${moveMailTo}” failed: ${upstreamFailureReason(error)}`;
-					if (isMailboxRefusedUpstream(error)) return reason;
+					if (
+						isMailboxRefusedUpstream(error) ||
+						isDestinationMissingUpstream(error)
+					) {
+						return reason;
+					}
 					throw new Error(reason, { cause: error });
 				},
 			);
