@@ -222,6 +222,7 @@ const arrange = async (open: (typeof openers)[string]) => {
 	};
 
 	return {
+		repos,
 		removedId,
 		file,
 		exported,
