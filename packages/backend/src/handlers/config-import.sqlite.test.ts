@@ -666,6 +666,7 @@ describe("an import onto an account that is already there", () => {
 		assert.equal(report.applied, true);
 		const stored = await repos.account.get(ACCOUNT_ID);
 		assert.equal(stored.email, "other@example.com");
+		assert.equal(stored.imapHost, "imap.example.com");
 		assert.deepEqual({ ...stored, ...saved }, stored);
 	});
 
