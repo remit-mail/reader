@@ -1,15 +1,27 @@
 import {
+	attendeesOf,
 	type CalendarResult,
+	calendarAddressOf,
+	changedAtProvider,
 	type EventPart,
+	organizedElsewhere,
+	parseEventPart,
+	shownPartOf,
 	withoutGuests,
 	withProviderFieldsOf,
 } from "@remit/calendar-service";
-import type { CalendarChangeItem, CalendarWrite } from "@remit/data-ports";
+import type {
+	CalendarChangeItem,
+	CalendarCollectionItem,
+	CalendarWrite,
+	PutCalendarChangeWrite,
+} from "@remit/data-ports";
 import {
+	base36uuid,
 	deriveCalendarWriteId,
 	deriveCalendarWriter,
 } from "@remit/data-ports/id";
-import { CalendarChangeKind } from "@remit/domain-enums";
+import { CalendarChangeKind, CalendarChangeState } from "@remit/domain-enums";
 import type { RemotePart } from "@remit/mail-oauth-service";
 
 /** Stores an open change with another state of it. */
@@ -18,7 +30,47 @@ export const putChange = ({
 	createdAt: __,
 	updatedAt: ___,
 	...change
-}: CalendarChangeItem): CalendarWrite => ({ kind: "PutChange", change });
+}: CalendarChangeItem): PutCalendarChangeWrite => ({
+	kind: "PutChange",
+	change,
+});
+
+const REASON_MAX_LENGTH = 512;
+
+/** What the person is told when the provider deleted an event they had changed. */
+export const DELETED_REASON = "You had changed it here.";
+
+/** Why a change waits, with what of a repeating event it is about. */
+export const reasonFor = async (
+	{ recurrenceId, baseIcalData, icalData, attempt }: CalendarChangeItem,
+	reason: string,
+): Promise<string> => {
+	const part = await parseEventPart(
+		baseIcalData || icalData || attempt?.icalData || "",
+	);
+	const repeats =
+		part.ok &&
+		["rrule", "rdate"].some((line) => part.value.master.hasProperty(line));
+	const ofSeries = repeats ? " This is about every date." : "";
+	const about =
+		recurrenceId === "" ? ofSeries : " This is about this date only.";
+	return reason.slice(0, REASON_MAX_LENGTH - about.length) + about;
+};
+
+/** Whether others than the calendar are on the event, and hear of it from here. */
+export const hasGuests = async (
+	calendar: CalendarCollectionItem,
+	icalData: string,
+): Promise<boolean> => {
+	const part = await parseEventPart(icalData);
+	return (
+		part.ok &&
+		!organizedElsewhere(calendar, part.value) &&
+		attendeesOf(part.value.master).some(
+			({ email }) => email !== calendarAddressOf(calendar.remoteCalendarId),
+		)
+	);
+};
 
 const readable = (text: CalendarResult<string>): string => {
 	if (text.ok) return text.value;
@@ -99,13 +151,20 @@ export const besideWaiting = async (
 	if (last?.state === "Cancelled") {
 		if (kind === CalendarChangeKind.Delete) return { parts, writes: [done] };
 		const theirs = { at: { ...last.at, recurrenceId }, icalData };
+		// No write that is still on its way can land on a deleted event.
+		const { attempt: _, ...rest } = change;
+		const asked = {
+			...rest,
+			baseIcalData: "",
+			state: CalendarChangeState.Conflict,
+			reason: await reasonFor(change, DELETED_REASON),
+		};
 		return {
 			parts: [
 				...parts.filter((part) => part !== last),
 				{ ...theirs, state: "Present" },
 			],
-			writes:
-				baseIcalData === "" ? [] : [putChange({ ...change, baseIcalData: "" })],
+			writes: baseIcalData === "" ? [] : [putChange(asked)],
 		};
 	}
 	if (landed && landed.baseIcalData !== baseIcalData) {
@@ -120,4 +179,33 @@ export const besideWaiting = async (
 			? [putChange({ ...change, baseIcalData: last.icalData })]
 			: [],
 	};
+};
+
+/**
+ * What a read writes of a change that waits, once the event shows something else
+ * than the person was asked about. The change then gets a new id, so an answer to
+ * what they saw before is refused. A guest's answer changes nothing of that.
+ */
+export const askAnew = async (
+	change: CalendarChangeItem,
+	shown: { before: string | null; after: string | null },
+	writes: readonly CalendarWrite[],
+	timezone: string,
+): Promise<readonly CalendarWrite[]> => {
+	const isDone = writes.some(({ kind }) => kind === "DeleteChange");
+	if (isDone || shown.before === null || shown.after === null) return writes;
+	const partIn = (icalData: string) =>
+		shownPartOf(change, { icalData }, timezone);
+	const versions = {
+		before: await partIn(shown.before),
+		theirs: await partIn(shown.after),
+	};
+	const changed = await changedAtProvider(versions, timezone);
+	if (changed.ok && changed.value.length === 0) return writes;
+	const stored = writes.find((write) => write.kind === "PutChange");
+	const asked = stored ?? putChange(change);
+	return [
+		...writes.filter((write) => write !== stored),
+		{ ...asked, change: { ...asked.change, changeId: base36uuid() } },
+	];
 };

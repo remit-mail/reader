@@ -16,6 +16,7 @@ import {
 } from "./account-oauth.js";
 import { AddressDetailOperations, AddressOperations } from "./address.js";
 import { CalendarDetailOperations, CalendarOperations } from "./calendar.js";
+import { CalendarChangeOperations } from "./calendar-change.js";
 import {
 	CalendarEventDetailOperations,
 	CalendarEventOperations,
@@ -99,6 +100,7 @@ export const handlers = {
 	...CalendarFeedDetailOperations,
 	...CalendarEventOperations,
 	...CalendarEventDetailOperations,
+	...CalendarChangeOperations,
 	...CalendarFreeBusyOperations,
 	...UserSettingsOperations,
 	...ClassificationStatsOperations,

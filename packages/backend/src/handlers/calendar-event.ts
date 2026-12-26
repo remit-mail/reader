@@ -54,12 +54,14 @@ import {
 	shapeScheduledUpdate,
 	toOffsetIso,
 	toUtcIso,
+	versionOfPerson,
 } from "@remit/calendar-service";
 import type {
 	AccountItem,
 	CalendarChangeItem,
 	CalendarCollectionItem,
 	CalendarObjectItem,
+	CalendarWrite,
 	DeleteCalendarObjectWrite,
 	PutCalendarObjectWrite,
 } from "@remit/data-ports";
@@ -215,7 +217,7 @@ export const collectionsForListing = async (
 type Organizer = Pick<AccountItem, "accountId" | "email" | "syncedServices">;
 
 /** The account config's accounts: who the reader is, and who can send. */
-const accountsOf = (
+export const accountsOf = (
 	deps: CalendarDeps,
 	accountConfigId: string,
 ): Promise<AccountItem[]> =>
@@ -244,7 +246,7 @@ const selfOf = (accounts: readonly AccountItem[]): ReadonlySet<string> =>
 	selfAddressSet(accounts.map((account) => account.email));
 
 /** An open change as the API returns it, without what the person's version holds. */
-const toChangeResponse = (
+export const toChangeResponse = (
 	change: CalendarChangeItem,
 ): Omit<CalendarEventChange, "icalData"> => ({
 	changeId: change.changeId,
@@ -317,7 +319,7 @@ const parsedOrThrow = async (
  * from its bytes, the reader's own place on it, and what the provider of a
  * connected calendar still has to get.
  */
-const toEventResponse = async (
+export const toEventResponse = async (
 	deps: CalendarDeps,
 	{ collection, object }: ResolvedResource,
 	sends: CalendarSchedulingSend[],
@@ -359,7 +361,14 @@ const toEventResponse = async (
 		attendeeCounts: countAttendees(attendees),
 		sends,
 		...(organizedElsewhere(collection, parsed) && { organizedElsewhere: true }),
-		...(change && { change: toChangeResponse(change) }),
+		...(change && {
+			change: {
+				...toChangeResponse(change),
+				...(change.kind === CalendarChangeKind.Put && {
+					icalData: await versionOfPerson(change, object, collection.timezone),
+				}),
+			},
+		}),
 	};
 };
 
@@ -525,9 +534,11 @@ const partOf = (
  * couldn't be queued. False when somebody had the edit before that: a job that
  * is there after all, or a newer edit with a job of its own. It then stays.
  */
-const takeBack = async (
-	deps: CalendarEventDeps,
+export const takeBack = async (
+	deps: Pick<CalendarEventDeps, "calendarStore">,
 	edit: Omit<ConnectedUndo, "stored">,
+	/** What else goes back in the same commit. */
+	andAlso: readonly CalendarWrite[] = [],
 ): Promise<boolean> => {
 	const writes = await planConnectedUndo({
 		...edit,
@@ -537,7 +548,7 @@ const takeBack = async (
 		),
 	});
 	if (!writes) return false;
-	return deps.calendarStore.commit(writes).then(
+	return deps.calendarStore.commit([...writes, ...andAlso]).then(
 		() => true,
 		(error: unknown) => {
 			if (error instanceof CalendarOvertakenError) return false;
@@ -655,7 +666,7 @@ const commitEdit = async (
  * Runs an edit once more when what it had read was overtaken before it landed.
  * Nothing was written then, so it reads again and decides again.
  */
-const decidingAgain = <T>(edit: () => Promise<T>): Promise<T> =>
+export const decidingAgain = <T>(edit: () => Promise<T>): Promise<T> =>
 	edit().catch((error: unknown) => {
 		if (error instanceof CalendarOvertakenError) return edit();
 		throw error;
@@ -862,7 +873,7 @@ export interface ScopedRequest {
 	ifMatch: string | undefined;
 }
 
-interface ResolvedResource {
+export interface ResolvedResource {
 	collection: CalendarCollectionItem;
 	object: CalendarObjectItem;
 }
@@ -1182,7 +1193,7 @@ export const deleteCalendarEventFor = async (
 };
 
 /** The collection holding a resource, found among the ones given. */
-const locateResource = async (
+export const locateResource = async (
 	deps: CalendarDeps,
 	collections: CalendarCollectionItem[],
 	calendarObjectId: string,

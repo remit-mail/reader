@@ -225,7 +225,7 @@ export const findCalendarFor = async (
 };
 
 /** Whether a connected calendar is on, and its account still syncs calendars. */
-const isTurnedOn = async (
+export const isTurnedOn = async (
 	deps: CalendarDeps,
 	{ accountConfigId, accountId, subscriptionEnabled }: CalendarCollectionItem,
 ): Promise<boolean> => {
@@ -249,6 +249,8 @@ export const findWritableCalendarFor = async (
 	deps: CalendarDeps,
 	accountConfigId: string,
 	calendarId: string,
+	/** Dropping a change writes nothing at the provider, so it needs no right to. */
+	{ alsoReadOnly = false } = {},
 ): Promise<CalendarOutcome<CalendarCollectionItem>> => {
 	const found = await findCalendarFor(deps, accountConfigId, calendarId);
 	if (!found.ok) return found;
@@ -265,7 +267,7 @@ export const findWritableCalendarFor = async (
 		);
 	}
 	if (!isConnected(found.value)) return found;
-	if (found.value.readOnly) {
+	if (found.value.readOnly && !alsoReadOnly) {
 		return refuseCalendar(
 			"ReadOnlyCalendar",
 			`you can look at "${found.value.displayName}", but not change it`,
