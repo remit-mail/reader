@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { describe, test } from "node:test";
 import { AccountService } from "@remit/domain-enums";
+import { createJsonLogger, noopLogger, setLogger } from "@remit/logger";
 import {
 	type AccessToken,
 	type AccountServiceName,
@@ -178,6 +179,32 @@ describe("the access tokens of an account", () => {
 		assert.equal(await answer("access-1"), "access-2");
 		assert.equal(await answer("access-1"), "access-2");
 		assert.equal(await answer(), "access-2");
+	});
+
+	test("a refused client gives the operator one alert, however many callers wait", async () => {
+		const alerts: unknown[] = [];
+		setLogger({
+			...noopLogger,
+			error: (fields: unknown) => alerts.push(fields),
+		});
+		const answers = Promise.withResolvers<AccessToken>();
+		const tokens = createAccessTokenService(listing(() => answers.promise));
+
+		const callers = [1, 2].map(() => tokens.getAccessToken(request));
+		answers.reject(
+			new RefreshTokenError({ kind: "config", code: "invalid_client" }),
+		);
+		await Promise.allSettled(callers);
+		setLogger(createJsonLogger());
+
+		assert.deepEqual(alerts, [
+			{
+				alert: "sign_in_client_refused",
+				accountId: "account-1",
+				provider: "made-up",
+				errorCode: "invalid_client",
+			},
+		]);
 	});
 
 	test("a failed refresh reaches the caller and isn't kept", async () => {

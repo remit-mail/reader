@@ -5,7 +5,10 @@
  */
 import assert from "node:assert/strict";
 import { after, afterEach, before, beforeEach, describe, it } from "node:test";
-import { requestCalendarRefresh } from "@remit/backend/calendar-refresh";
+import {
+	requestCalendarRefresh,
+	requestCalendarSync,
+} from "@remit/backend/calendar-refresh";
 import { handlers } from "@remit/backend/handlers";
 import { connectAccount, toAccountSignIn } from "@remit/backend/sign-in";
 import type { AccountItem, CalendarCollectionItem } from "@remit/data-ports";
@@ -298,10 +301,30 @@ describe("a sign-in for the calendar beside an app password", () => {
 
 		assert.deepEqual(await account(), before);
 		assert.deepEqual(await changes(), ["Pending"]);
-		assert.equal(
-			w.logs.filter(({ fields }) => fields.alert === "sign_in_client_refused")
-				.length,
-			1,
+	});
+
+	it("says in the log that it ended, also when a job asks for reports first", async () => {
+		await signIn();
+		await arrived();
+		const { calendarId, accountConfigId, accountId } = await calendar();
+		await w.client.calendarCollection.update(accountConfigId, calendarId, {
+			watchedUntil: 0,
+		});
+		await google.endSignIn(PERSON);
+		oauth = createAccessTokenService(async () => [listed]);
+		w.logs.length = 0;
+
+		await requestCalendarSync(w.client.queues.calendar, {
+			accountId,
+			accountConfigId,
+			calendarId,
+			requestedAt: Date.now(),
+		});
+		await runQueued();
+
+		assert.deepEqual(
+			w.logs.filter(({ level }) => level === "warn"),
+			[{ level: "warn", fields: { accountId, errorCode: "invalid_grant" } }],
 		);
 	});
 });
