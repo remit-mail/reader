@@ -6,6 +6,7 @@ export type RedriveVerdict =
 
 const REPLAYABLE = new Set([
 	"remit-body-dlq",
+	"remit-calendar-dlq.fifo",
 	"remit-flags-dlq.fifo",
 	"remit-message-mgmt-dlq",
 ]);
@@ -16,9 +17,9 @@ const RESYNCED = new Set([
 ]);
 
 /**
- * Which dead-letter queues are safe to replay. Body syncs, flag pushes and
- * filings re-read the row before they act, so a replay months later does the
- * right thing or nothing. A send does not: its outbox row may still read
+ * Which dead-letter queues are safe to replay. Body syncs, reads of a calendar,
+ * flag pushes and filings re-read the row before they act, so a replay months
+ * later does the right thing or nothing. A send does not: its outbox row may still read
  * `queued`, and the replay would deliver mail the user gave up on. The
  * smtp-worker reads that queue itself and settles each row instead.
  */
@@ -39,7 +40,7 @@ export const redriveVerdict = (deadLetterQueue: string): RedriveVerdict => {
 	}
 	return {
 		kind: "refuse",
-		reason: `${deadLetterQueue} is not a dead-letter queue remit redrives; it redrives remit-body-dlq, remit-flags-dlq.fifo and remit-message-mgmt-dlq.`,
+		reason: `${deadLetterQueue} is not a dead-letter queue remit redrives; it redrives remit-body-dlq, remit-calendar-dlq.fifo, remit-flags-dlq.fifo and remit-message-mgmt-dlq.`,
 	};
 };
 

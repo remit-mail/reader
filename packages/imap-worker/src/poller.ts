@@ -43,6 +43,13 @@ await runQueuePoller({
 			handler,
 			functionName: "imap-worker-messages",
 		},
+		// Apart from the mail, because the first read of a large calendar at a slow
+		// provider can take minutes.
+		{
+			queueUrl: env.SQS_QUEUE_URL_CALENDAR,
+			handler,
+			functionName: "imap-worker-calendar",
+		},
 		// Nothing sends to this queue any more. It is read for one release, together
 		// with its dead-letter queue: the sidecar keeps a queue that left
 		// `queues.json`, so jobs from an earlier version would stay there for good

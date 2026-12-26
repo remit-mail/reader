@@ -303,7 +303,7 @@ Every worker queue in `queues.json` has a dead-letter queue (`<queue>-dlq`,
 `maxReceiveCount = 3`). A message a worker's handler keeps failing to process is
 redelivered up to 3 times, then quarantined in the DLQ. `remit update` installs
 the release's `queues.json` and starts the queue on it, so a changed limit is
-live after the update. The first start of each release moves the three
+live after the update. The first start of each release moves the four
 replayable DLQs below back to their queues once, so mail a fixed bug stranded
 gets another try with no command run. Whatever fails again stays in the DLQ
 until an operator looks at it or the next release.
@@ -314,11 +314,12 @@ them, and exits non-zero. Per-queue depth, rather than the total, is
 
 Once the cause is fixed, `remit redrive <dlq>` moves everything on that
 dead-letter queue back to the queue it came from, each message with a fresh
-retry budget; whatever fails again lands back on it. It redrives three:
+retry budget; whatever fails again lands back on it. It redrives four:
 
 | Dead-letter queue | Why a replay is safe |
 | --- | --- |
 | `remit-body-dlq` | A stored body is skipped, and a message that has left the folder is not fetched there. |
+| `remit-calendar-dlq.fifo` | The read starts from what is stored of the calendar, and does nothing for one that is gone or off. |
 | `remit-flags-dlq.fifo` | The push acts on the current flag marker, and does nothing once a later flip replaced it. |
 | `remit-message-mgmt-dlq` | The push re-reads the move marker and drops one already settled. |
 

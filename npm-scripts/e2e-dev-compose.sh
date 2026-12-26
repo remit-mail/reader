@@ -44,7 +44,7 @@ e2e_dev_compose() {
 		"$@"
 }
 
-# The twelve ports a slot claims, contiguous so one block per slot covers the
+# The thirteen ports a slot claims, contiguous so one block per slot covers the
 # whole stack. 400 blocks is far more than a host runs concurrently; a hash
 # collision between two live slots is caught by e2e_dev_require_free_ports, which
 # fails the run rather than letting it attach to the other stack.
@@ -57,7 +57,7 @@ e2e_dev_slot_ports() {
 	[ -n "$E2E_DEV_SLOT" ] || return 0
 	local index base
 	index=$(($(printf '%s' "$E2E_DEV_SLOT" | cksum | cut -d' ' -f1) % 400))
-	base=$((20000 + index * 12))
+	base=$((20000 + index * 13))
 	: "${E2E_HTTP_PORT:=$base}"
 	: "${SERVER_PORT:=$((base + 1))}"
 	: "${QUEUE_SIDECAR_PORT:=$((base + 2))}"
@@ -70,7 +70,8 @@ e2e_dev_slot_ports() {
 	: "${E2E_MSOAUTH_TOKEN_PORT:=$((base + 9))}"
 	: "${E2E_PEOPLE_SERVER_PORT:=$((base + 10))}"
 	: "${E2E_MCP_PORT:=$((base + 11))}"
-	echo "e2e-dev: slot $E2E_DEV_SLOT — project $E2E_DEV_PROJECT, ports $base-$((base + 11))"
+	: "${E2E_GOOGLE_PORT:=$((base + 12))}"
+	echo "e2e-dev: slot $E2E_DEV_SLOT — project $E2E_DEV_PROJECT, ports $base-$((base + 12))"
 }
 
 # Resolve the committed template into the generated env this run uses, then load
@@ -87,7 +88,8 @@ e2e_dev_install_env() {
 
 	for name in E2E_HTTP_PORT E2E_IMAP_PORT E2E_IMAP_NAMED_TRASH_PORT E2E_SMTP_PORT \
 		E2E_SMTP_HTTP_PORT E2E_SMTP_REJECT_PORT E2E_SMTP_REJECT_HTTP_PORT SERVER_PORT \
-		QUEUE_SIDECAR_PORT E2E_MSOAUTH_TOKEN_PORT E2E_PEOPLE_SERVER_PORT E2E_MCP_PORT; do
+		QUEUE_SIDECAR_PORT E2E_MSOAUTH_TOKEN_PORT E2E_PEOPLE_SERVER_PORT E2E_MCP_PORT \
+		E2E_GOOGLE_PORT; do
 		[ -n "${!name-}" ] || continue
 		printf '%s=%s\n' "$name" "${!name}" >>"$DEV_ENV"
 		echo "e2e-dev: $name overridden to ${!name}"
@@ -126,6 +128,12 @@ e2e_dev_install_env() {
 		printf 'MSOAUTH_REDIRECT_URI=%s/api/accounts/oauth/microsoft/callback\n' "$origin"
 		printf 'MSOAUTH_TOKEN_ENDPOINT=http://127.0.0.1:%s/token\n' "$E2E_MSOAUTH_TOKEN_PORT"
 
+		# Google calls only an https address when a calendar changed, and this stack
+		# has none. The stand-in sends the calls for this one to the app instead
+		# (packages/e2e/src/google.ts).
+		printf 'GOOGLE_STAND_IN_ORIGIN=http://127.0.0.1:%s\n' "$E2E_GOOGLE_PORT"
+		printf 'GOOGLE_OAUTH_REDIRECT_URI=https://remit.test/api/accounts/oauth/google/callback\n'
+
 		# The connector's own origin, as on the image lane: another port than the app.
 		printf 'MCP_PORT=%s\n' "$E2E_MCP_PORT"
 		printf 'MCP_PUBLIC_ORIGIN=http://localhost:%s\n' "$E2E_MCP_PORT"
@@ -137,6 +145,7 @@ e2e_dev_install_env() {
 		local queue="http://127.0.0.1:$QUEUE_SIDECAR_PORT/000000000000"
 		printf 'SQS_QUEUE_URL_MAILBOXES=%s/remit-mailboxes.fifo\n' "$queue"
 		printf 'SQS_QUEUE_URL_MESSAGES=%s/remit-messages.fifo\n' "$queue"
+		printf 'SQS_QUEUE_URL_CALENDAR=%s/remit-calendar.fifo\n' "$queue"
 		printf 'SQS_QUEUE_URL_FLAGS=%s/remit-flags.fifo\n' "$queue"
 		printf 'SQS_QUEUE_URL_BODY=%s/remit-body\n' "$queue"
 		printf 'SQS_QUEUE_URL_MAILBOX_MGMT=%s/remit-mailbox-mgmt\n' "$queue"
@@ -295,6 +304,6 @@ e2e_dev_require_free_ports() {
 	done
 	[ ${#occupied[@]} -eq 0 ] && return 0
 	echo "e2e-dev: ports already in use: ${occupied[*]}" >&2
-	echo "e2e-dev: move this run with E2E_HTTP_PORT / E2E_IMAP_PORT / E2E_IMAP_NAMED_TRASH_PORT / E2E_SMTP_PORT / E2E_SMTP_HTTP_PORT / E2E_SMTP_REJECT_PORT / E2E_SMTP_REJECT_HTTP_PORT / SERVER_PORT / QUEUE_SIDECAR_PORT / E2E_MSOAUTH_TOKEN_PORT / E2E_PEOPLE_SERVER_PORT / E2E_MCP_PORT" >&2
+	echo "e2e-dev: move this run with E2E_HTTP_PORT / E2E_IMAP_PORT / E2E_IMAP_NAMED_TRASH_PORT / E2E_SMTP_PORT / E2E_SMTP_HTTP_PORT / E2E_SMTP_REJECT_PORT / E2E_SMTP_REJECT_HTTP_PORT / SERVER_PORT / QUEUE_SIDECAR_PORT / E2E_MSOAUTH_TOKEN_PORT / E2E_PEOPLE_SERVER_PORT / E2E_MCP_PORT / E2E_GOOGLE_PORT" >&2
 	return 1
 }

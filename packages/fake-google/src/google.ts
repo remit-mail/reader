@@ -1,4 +1,5 @@
 import { randomInt } from "node:crypto";
+import { setTimeout as wait } from "node:timers/promises";
 import { Calendar, pageSize } from "./calendar.js";
 import { ApiError, notCovered } from "./errors.js";
 import { Mail } from "./mail.js";
@@ -36,6 +37,8 @@ export class Google {
 	readonly mail: Mail;
 	readonly reports: Reports;
 	readonly failures: Failure[] = [];
+	#waitMs = 0;
+	#goOn = Promise.withResolvers<void>();
 	readonly #calendars = new Map<string, Calendar[]>();
 	readonly #messages: GuestMessage[] = [];
 	#ahead = 0;
@@ -96,6 +99,11 @@ export class Google {
 				this.failures.push(failure);
 			}
 		},
+		slowDown: (milliseconds) => {
+			this.#waitMs = milliseconds;
+			this.#goOn.resolve();
+			this.#goOn = Promise.withResolvers();
+		},
 		passTime: (seconds) => {
 			this.#ahead += seconds * 1000;
 		},
@@ -111,6 +119,15 @@ export class Google {
 		messages: () => this.#messages,
 		reports: () => this.reports.sent,
 	};
+
+	/** Waits as long as a test asked for. */
+	async takeTime(): Promise<void> {
+		if (this.#waitMs === 0) return;
+		await Promise.race([
+			wait(this.#waitMs, undefined, { ref: false }),
+			this.#goOn.promise,
+		]);
+	}
 
 	/** The failure a test asked for this request, which is then used up. */
 	failureOf(method: string, path: string): Failure["with"] | undefined {

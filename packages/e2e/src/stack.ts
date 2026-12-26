@@ -18,7 +18,7 @@
  * does not.
  */
 import { test } from "@playwright/test";
-import { databaseDir, peopleApiUrl } from "./env.js";
+import { databaseDir, googleOrigin, peopleApiUrl } from "./env.js";
 
 export const stack: "image" | "dev" =
 	process.env.E2E_STACK === "dev" ? "dev" : "image";
@@ -49,6 +49,17 @@ export const peopleApiOnly = (reason: string): void => {
 	test.skip(
 		peopleApiUrl === undefined,
 		`needs the closed sign-up backend: ${reason}`,
+	);
+};
+
+/**
+ * Declare a group as needing the stand-in for Google, which only the
+ * source-built lane runs. Like `imageStackOnly`, the skip is named.
+ */
+export const googleOnly = (reason: string): void => {
+	test.skip(
+		googleOrigin === undefined,
+		`needs the stand-in for Google: ${reason}`,
 	);
 };
 

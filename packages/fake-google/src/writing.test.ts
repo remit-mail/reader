@@ -292,3 +292,13 @@ describe("the messages to guests", () => {
 		]);
 	});
 });
+
+it("looks at a request only when it is let go", async () => {
+	const { google, api } = await signedIn();
+	const { id } = await google.addEvent(HOME, { summary: "Before", ...NOON });
+	await google.slowDown(60_000);
+	const read = api("GET", `${EVENTS}/${id}`);
+	await google.changeEvent(HOME, id, { summary: "After" });
+	await google.slowDown(0);
+	assert.equal((await read).body.summary, "After");
+});

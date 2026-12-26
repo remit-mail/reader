@@ -87,6 +87,7 @@ export const startFakeGoogle = async ({
 		const body = await bodyOf(request);
 		const asked = new URL(`http://google${url}`);
 		const isControl = url.startsWith(CONTROL_PATH);
+		if (!isControl) await google.takeTime();
 		const failure = isControl
 			? undefined
 			: google.failureOf(method, asked.pathname);

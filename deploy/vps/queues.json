@@ -8,6 +8,12 @@
 			"deadLetter": { "name": "remit-mailboxes-dlq.fifo", "maxReceiveCount": 3 }
 		},
 		{
+			"name": "remit-calendar.fifo",
+			"fifo": true,
+			"visibilityTimeoutSeconds": 60,
+			"deadLetter": { "name": "remit-calendar-dlq.fifo", "maxReceiveCount": 3 }
+		},
+		{
 			"name": "remit-messages.fifo",
 			"fifo": true,
 			"visibilityTimeoutSeconds": 60,
@@ -50,6 +56,7 @@
 			"deadLetter": { "name": "remit-account-finalize-dlq", "maxReceiveCount": 3 }
 		},
 		{ "name": "remit-mailboxes-dlq.fifo", "fifo": true, "visibilityTimeoutSeconds": 60 },
+		{ "name": "remit-calendar-dlq.fifo", "fifo": true, "visibilityTimeoutSeconds": 60 },
 		{ "name": "remit-messages-dlq.fifo", "fifo": true, "visibilityTimeoutSeconds": 60 },
 		{ "name": "remit-flags-dlq.fifo", "fifo": true, "visibilityTimeoutSeconds": 60 },
 		{ "name": "remit-body-dlq", "visibilityTimeoutSeconds": 60 },

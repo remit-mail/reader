@@ -6,7 +6,6 @@ import type {
 import type {
 	CalendarJobEvent,
 	PushCalendarChangeEvent,
-	SyncCalendarEvent,
 } from "@remit/data-ports/calendar-events";
 import type {
 	FlagPushEvent,
@@ -20,7 +19,6 @@ import type { SyncMailboxesEvent } from "./trigger-sync.js";
 
 export type SyncQueueEvent =
 	| SyncMailboxesEvent
-	| SyncCalendarEvent
 	| FlagPushEvent
 	| MailboxManagementEvent
 	| MessageMoveQueueEvent;
