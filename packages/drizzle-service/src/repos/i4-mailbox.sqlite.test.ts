@@ -89,6 +89,31 @@ describe("MailboxRepo (sqlite)", () => {
 		assert.deepEqual(await stamps(notAsked), [10, 20]);
 	});
 
+	test("stampCounted leaves a folder that waits for its delete the time of that delete", async (t) => {
+		t.mock.timers.enable({ apis: ["Date"], now: 1000 });
+		const accountId = randomUUID();
+		const { mailboxId } = mailboxCreated(
+			await repo.create({
+				...makeMailboxInput(accountId),
+				lastMessageSyncAt: 10,
+				initialSyncCompletedAt: 20,
+			}),
+		);
+		t.mock.timers.tick(1000);
+		await repo.transition(accountId, mailboxId, {
+			from: [MailboxSyncStatus.synced],
+			to: MailboxSyncStatus.deleting,
+		});
+		t.mock.timers.tick(1000);
+
+		await repo.stampCounted(accountId, [mailboxId], 3000);
+
+		const waiting = await repo.get(accountId, mailboxId);
+		assert.equal(waiting.syncStatus, MailboxSyncStatus.deleting);
+		assert.equal(waiting.initialSyncCompletedAt, 3000);
+		assert.equal(waiting.updatedAt, 2000);
+	});
+
 	test("highestModseq round-trips a value above 2^53 without loss (reader#9)", async () => {
 		const accountId = randomUUID();
 		const modseq = "18446744073709551615";

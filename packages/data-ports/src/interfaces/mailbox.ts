@@ -41,7 +41,8 @@ export interface IMailboxRepository {
 	/**
 	 * Move `initialSyncCompletedAt` of these folders up to `at`, as one conditional
 	 * write, for a sync round that counts them as done from its start. A folder
-	 * whose message sync has not finished keeps its own stamp.
+	 * whose message sync has not finished keeps its own stamp. `updatedAt` stays as
+	 * it is, because a folder that waits for its delete is known by it.
 	 */
 	stampCounted(
 		accountId: string,

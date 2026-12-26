@@ -325,7 +325,7 @@ export class MailboxRepo implements IMailboxRepository {
 	): Promise<void> {
 		await this.db
 			.update(mailboxTable)
-			.set({ initialSyncCompletedAt: at, updatedAt: Date.now() })
+			.set({ initialSyncCompletedAt: at })
 			.where(
 				and(
 					eq(mailboxTable.accountId, accountId),
