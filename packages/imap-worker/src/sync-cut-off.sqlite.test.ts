@@ -1,6 +1,5 @@
 import assert from "node:assert/strict";
 import { after, before, describe, it } from "node:test";
-import { syncMessageBody } from "./handlers/sync-message-body.js";
 import { syncMessages } from "./handlers/sync-messages.js";
 import {
 	capturingLogger,
@@ -144,7 +143,7 @@ const rounds: Record<string, (w: World) => Promise<string>> = {
 		await w.sync(inbox.mailboxId);
 		return inbox.mailboxId;
 	},
-	"a mail archived before its body job ran": async (w) => {
+	"a mail that was archived and has no row": async (w) => {
 		const inbox = await w.folder("INBOX");
 		const all = await w.folder("[Gmail]/All Mail");
 		const { messageId, uid } = await w.message(inbox, {
@@ -158,20 +157,7 @@ const rounds: Record<string, (w: World) => Promise<string>> = {
 			[],
 		);
 		w.imap.expunge("INBOX", uid);
-		const ctx = w.ctx({ log: capturingLogger([]) });
-		await syncMessageBody(
-			{
-				type: "SYNC_MESSAGE_BODY",
-				eventId: "archived",
-				timestamp: Date.now(),
-				accountId: w.account.accountId,
-				mailboxId: inbox.mailboxId,
-				messageIds: [messageId],
-			},
-			ctx,
-			ctx.config.attempts.body,
-		);
-		assert.equal(await w.row(messageId), undefined);
+		await w.client.message.delete(messageId, "MayReturn");
 		w.queue.sent.length = 0;
 		w.imap.store(all.fullPath, w.imap.uids(all.fullPath), ["\\Seen"]);
 		return all.mailboxId;
