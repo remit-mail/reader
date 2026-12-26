@@ -3236,6 +3236,45 @@ exec /bin/mv "$@"
 		assert.equal(box.dotenv("REMIT_TAG"), "v1.5.0");
 	});
 
+	// The suite runs as one uid, so the folder's owner is made up and the chown
+	// is recorded.
+	it("leaves its record readable without sudo when the updater finishes it", () => {
+		const box = sandbox({ operatorShell: true, scenario: { probe: "ok" } });
+		const update = dirname(record(box));
+		mkdirSync(update, { recursive: true });
+		writeFileSync(
+			record(box),
+			"runId=run-1\nfromVersion=v0.9.0\nrestored=yes\nphase=rollingBack\nresumable=yes\n",
+		);
+		writeExecutable(
+			join(box.dir, "bin", "stat"),
+			`#!/bin/sh
+case "$*" in
+*"${update}") echo "4242 4343 755" ;;
+*) exec /usr/bin/stat "$@" ;;
+esac
+`,
+		);
+		const owners = join(box.dir, "owners");
+		writeExecutable(
+			join(box.dir, "bin", "chown"),
+			`#!/bin/sh\necho "$*" >>"${owners}"\n`,
+		);
+		const result = box.run(["update", "--recover"], {
+			REMIT_UPDATE_STATE_DIR: update,
+			REMIT_UPDATE_CONTROL_DIR: box.updaterControl,
+		});
+		assert.equal(result.status, 0, result.stderr);
+		const given = readFileSync(owners, "utf8");
+		for (const file of ["breadcrumb", "run.json"]) {
+			assert.match(
+				given,
+				new RegExp(`^4242:4343 ${update}/${file}\\.\\d+\\.tmp$`, "m"),
+			);
+		}
+		assert.equal(statSync(join(update, "run.json")).mode & 0o777, 0o600);
+	});
+
 	it("is left alone when its record is of an earlier release", () => {
 		const box = sandbox({ operatorShell: true, scenario: { probe: "ok" } });
 		mkdirSync(dirname(record(box)), { recursive: true });
