@@ -138,12 +138,14 @@ export interface Address {
  */
 export interface OutboxRow {
 	outboxMessageId: string;
+	accountId: string;
 	subject?: string;
 	status: string;
 	lastError?: string;
 	htmlBody?: string;
 	textBody?: string;
 	toAddresses?: string[];
+	ccAddresses?: string[];
 	/** The mail a forward still misses. Absent once the original is in it. */
 	missingOriginalId?: string;
 }
@@ -236,6 +238,7 @@ export interface OrganizeJob {
 
 export interface UpdateFilterInput {
 	name?: string;
+	state?: "Active" | "Disabled";
 	scope?: "Standing" | "Temporary";
 	expiresAt?: string;
 	matchOperator?: "And" | "Or";
@@ -280,6 +283,8 @@ export interface ConfigAccount {
 	connectionState: string;
 	imapHost: string;
 	imapPort: number;
+	smtpHost: string;
+	smtpPort: number;
 	grantedScopes: string[];
 }
 
@@ -1051,6 +1056,18 @@ export class ApiClient {
 
 	createLabel(accountId: string, name: string, color: string): Promise<Label> {
 		return this.json("POST", `/accounts/${accountId}/labels`, { name, color });
+	}
+
+	/** Put a label on mail by hand, as the label picker does. */
+	applyLabel(
+		messageIds: string[],
+		labelId: string,
+	): Promise<{ successCount: number; failureCount: number }> {
+		return this.json("POST", "/messages/labels", {
+			messageIds,
+			labelId,
+			action: "Apply",
+		});
 	}
 
 	async listLabels(accountId: string): Promise<Label[]> {
