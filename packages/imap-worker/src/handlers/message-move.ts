@@ -85,9 +85,10 @@ export type PausedPlacement =
  * settled placement naming a folder the server has already moved the mail out
  * of. `message-copy.ts` asks the same question for the same reason.
  *
- * The SOURCE is asked first and a hit ends it (#1122): where the mutation never ran, every hit at the destination
- * is an older copy of the same mail — a sieve `fileinto` + `keep`, a multi-label
- * store — and binding to it hands a later delete that copy's uid.
+ * The SOURCE is asked first and a hit ends it (#1122): where the mutation never
+ * ran, every hit at the destination is an older copy of the same mail — a sieve
+ * `fileinto` + `keep`, a multi-label store — and binding to it hands a later
+ * delete that copy's uid.
  *
  * The source's silence, however, is not the mirror image of its hit. Every
  * caller here reaches this on a paused cursor, which means the source's

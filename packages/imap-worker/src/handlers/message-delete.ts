@@ -487,10 +487,10 @@ export const handleMessageDelete = async (
 
 			// What the source answers WRITES a placement, so it has to be asked
 			// through the same UIDVALIDITY choke point every other outbound operation
-			// goes through. An unguarded probe on a folder that was deleted and recreated finds
-			// whatever the server has renumbered onto this uid, reads it as "still
-			// at source", and binds the row to a stranger the next permanent delete
-			// would expunge.
+			// goes through. An unguarded probe on a folder that was deleted and
+			// recreated finds whatever the server has renumbered onto this uid, reads
+			// it as "still at source", and binds the row to a stranger the next
+			// permanent delete would expunge.
 			const getGuardedConnection = async (): Promise<IImapConnection> =>
 				guardConnectionCursor(
 					await scope.getConnection(),
