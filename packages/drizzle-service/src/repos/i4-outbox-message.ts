@@ -15,6 +15,7 @@ import {
 	desc,
 	eq,
 	exists,
+	inArray,
 	isNull,
 	lt,
 	not,
@@ -61,10 +62,49 @@ function rowToOutboxMessage(
 		sentAt: row.sentAt ?? undefined,
 		smtpMessageId: row.smtpMessageId ?? undefined,
 		appendedUid: row.appendedUid,
+		claimedAt: row.claimedAt ?? undefined,
+		mayHaveArrivedAt: row.mayHaveArrivedAt ?? undefined,
 		createdAt: row.createdAt,
 		updatedAt: row.updatedAt,
 	};
 }
+
+/** What a new status does to the claim, as `IOutboxMessageRepository` says. */
+const claimAfter = (
+	status: UpdateOutboxMessageInput["status"],
+	updatedAt: SQL,
+): Partial<typeof outboxMessageTable.$inferInsert> | { claimedAt: SQL } => {
+	switch (status) {
+		case OutboxMessageStatus.sending:
+			return { claimedAt: updatedAt, sentAt: null };
+		case OutboxMessageStatus.draft:
+		case OutboxMessageStatus.queued:
+		case OutboxMessageStatus.failed:
+		case OutboxMessageStatus.blocked:
+			return { claimedAt: null };
+		default:
+			return {};
+	}
+};
+
+/** What a new status does to `mayHaveArrivedAt`, as `IOutboxMessageRepository` says. */
+const arrivalAfter = (
+	status: UpdateOutboxMessageInput["status"],
+	updatedAt: SQL,
+	refusedClaim: number | undefined,
+): { mayHaveArrivedAt?: SQL } => {
+	const { mayHaveArrivedAt, createdAt } = outboxMessageTable;
+	if (refusedClaim !== undefined)
+		return {
+			mayHaveArrivedAt: sql`nullif(${mayHaveArrivedAt}, ${refusedClaim})`,
+		};
+	if (status === undefined) return {};
+	const since =
+		status === OutboxMessageStatus.sending
+			? updatedAt
+			: sql`case when ${outboxMessageTable.status} = ${OutboxMessageStatus.unfiled} then ${createdAt} end`;
+	return { mayHaveArrivedAt: sql`coalesce(${mayHaveArrivedAt}, ${since})` };
+};
 
 const newRow = (
 	input: CreateOutboxMessageInput,
@@ -287,11 +327,46 @@ export class OutboxMessageRepo implements IOutboxMessageRepository {
 		return row ? rowToOutboxMessage(row) : null;
 	}
 
+	async updateIfClaimed(
+		accountConfigId: string,
+		outboxMessageId: string,
+		claimedAt: number,
+		input: UpdateOutboxMessageInput,
+	): Promise<OutboxMessageItem | null> {
+		const { status, updatedAt } = outboxMessageTable;
+		const isGivenBack = input.status === OutboxMessageStatus.queued;
+		const isRefused =
+			isGivenBack ||
+			input.status === OutboxMessageStatus.failed ||
+			input.status === OutboxMessageStatus.blocked;
+		const [row] = await this.applyUpdate(
+			accountConfigId,
+			outboxMessageId,
+			input,
+			and(
+				eq(outboxMessageTable.claimedAt, claimedAt),
+				isNull(outboxMessageTable.sentAt),
+				or(
+					isGivenBack ? undefined : eq(status, OutboxMessageStatus.unfiled),
+					// A version from before `claimedAt` claims without writing it, and then
+					// the row still has the one of an earlier send.
+					and(
+						eq(status, OutboxMessageStatus.sending),
+						eq(updatedAt, claimedAt),
+					),
+				),
+			),
+			isRefused ? claimedAt : undefined,
+		);
+		return row ? rowToOutboxMessage(row) : null;
+	}
+
 	private async applyUpdate(
 		accountConfigId: string,
 		outboxMessageId: string,
 		input: UpdateOutboxMessageInput,
 		expected?: SQL,
+		refusedClaim?: number,
 	): Promise<(typeof outboxMessageTable.$inferSelect)[]> {
 		const updates: Partial<typeof outboxMessageTable.$inferInsert> = {};
 		if (input.status !== undefined) updates.status = input.status;
@@ -317,11 +392,14 @@ export class OutboxMessageRepo implements IOutboxMessageRepository {
 		if (input.inReplyTo !== undefined) updates.inReplyTo = input.inReplyTo;
 		if (input.references !== undefined) updates.references = input.references;
 
+		const updatedAt = sql`max(${outboxMessageTable.updatedAt} + 1, ${Date.now()})`;
 		const rows = await this.db
 			.update(outboxMessageTable)
 			.set({
 				...updates,
-				updatedAt: sql`max(${outboxMessageTable.updatedAt} + 1, ${Date.now()})`,
+				...claimAfter(input.status, updatedAt),
+				...arrivalAfter(input.status, updatedAt, refusedClaim),
+				updatedAt,
 			})
 			.where(
 				and(
@@ -355,7 +433,11 @@ export class OutboxMessageRepo implements IOutboxMessageRepository {
 					and(
 						eq(outboxMessageTable.accountConfigId, accountConfigId),
 						inList(outboxMessageTable.outboxMessageId, outboxMessageIds),
-						status && eq(outboxMessageTable.status, status),
+						status &&
+							and(
+								eq(outboxMessageTable.status, status),
+								isNull(outboxMessageTable.mayHaveArrivedAt),
+							),
 					),
 				),
 			this.db
@@ -498,8 +580,12 @@ export class OutboxMessageRepo implements IOutboxMessageRepository {
 						eq(outboxMessageTable.accountConfigId, accountConfigId),
 						eq(outboxMessageTable.outboxMessageId, outboxMessageId),
 						eq(outboxMessageTable.updatedAt, updatedAt),
-						eq(outboxMessageTable.status, OutboxMessageStatus.draft),
-						isNull(outboxMessageTable.lastError),
+						inArray(outboxMessageTable.status, [
+							OutboxMessageStatus.draft,
+							OutboxMessageStatus.failed,
+							OutboxMessageStatus.blocked,
+						]),
+						isNull(outboxMessageTable.mayHaveArrivedAt),
 						notExists(
 							this.db
 								.select()

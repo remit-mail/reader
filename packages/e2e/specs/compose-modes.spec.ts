@@ -294,6 +294,29 @@ test.describe("Composing in plain text and in rich text", () => {
 		}
 	});
 
+	test("a plain draft that is opened and sent arrives with its text", async () => {
+		const page = await context.newPage();
+		const subject = `Modes opened and sent ${Date.now()}`;
+		const { outboxMessageId } = await api.createDraft({
+			accountId: run.accountId,
+			toAddresses: [RECIPIENT],
+			subject,
+			textBody: "Shall we meet?",
+		});
+
+		await page.goto(`/mail/${run.accountId}/compose/${outboxMessageId}`);
+		await expect(page.getByTestId("compose-body-plain")).toHaveValue(
+			"Shall we meet?",
+		);
+		await page.getByRole("button", { name: "Send", exact: true }).click();
+
+		const { raw } = await waitForAcceptedMessage(subject);
+		const { parts } = await readMimeShapeOfRaw(raw);
+		expect(parts.map(({ content }) => content.trim())).toEqual([
+			"Shall we meet?",
+		]);
+	});
+
 	test("the toggle stays inside a 390 viewport", async ({ browser }) => {
 		test.setTimeout(120_000);
 		// A context of its own: the layout is a device posture, so the phone

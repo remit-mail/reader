@@ -39,6 +39,17 @@ export interface IMailboxRepository {
 	 */
 	stampUnchanged(seen: MailboxItem, at: number): Promise<void>;
 	/**
+	 * Move `initialSyncCompletedAt` of these folders up to `at`, as one conditional
+	 * write, for a sync round that counts them as done from its start. A folder
+	 * whose message sync has not finished keeps its own stamp. `updatedAt` stays as
+	 * it is, because a folder that waits for its delete is known by it.
+	 */
+	stampCounted(
+		accountId: string,
+		mailboxIds: readonly string[],
+		at: number,
+	): Promise<void>;
+	/**
 	 * Move one folder's mutation state from the state the caller read to the
 	 * state it decided on, as one conditional write
 	 * (docs/architecture/folder-rename-and-delete.md D3). The only writer of
@@ -97,8 +108,14 @@ export interface IMailboxRepository {
 	 * continues. `filter` rows bound to this mailbox are never touched: D16
 	 * refuses the delete while any binding stands, so there is nothing to unbind
 	 * and deleting a user's filters is not a folder delete's decision.
+	 *
+	 * `erasedUids` are the mails that are gone for good with the folder: `Gone`. Every other mail of the folder `MayReturn` from another one.
 	 */
-	deleteMailboxWithMail(accountId: string, mailboxId: string): Promise<void>;
+	deleteMailboxWithMail(
+		accountId: string,
+		mailboxId: string,
+		erasedUids: readonly number[],
+	): Promise<void>;
 	listByAccount(
 		accountId: string,
 		options?: { limit?: number; continuationToken?: string },

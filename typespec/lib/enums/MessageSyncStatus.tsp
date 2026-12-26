@@ -2,11 +2,11 @@ namespace RemitImap;
 
 @doc("""
   Sync status for message move/delete operations. Read it as a pair with
-  `MessageStatus`, never alone — the six placement states and the transitions
+  `MessageStatus`, never alone — the placement states and the transitions
   between them are `docs/architecture/imap-mutations.md` R3.
   """)
 enum MessageSyncStatus {
-  @doc("Synced with IMAP server")
+  @doc("Synced with IMAP server. On a `deleting` row whose `abandonedMutation` is `delete`: a worker claimed the mail to erase it, and only the server's answer ends that.")
   synced: "synced",
 
   @doc("Pending sync to IMAP server. On an `active` row this means nothing: an ordinary inbound sync writes it and nothing later promotes it.")

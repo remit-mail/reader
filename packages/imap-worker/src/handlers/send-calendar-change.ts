@@ -1,16 +1,13 @@
 import { requestCalendarSync } from "@remit/backend/calendar-refresh";
 import type { PushCalendarChangeEvent } from "@remit/data-ports/calendar-events";
-import { AccountService } from "@remit/domain-enums";
-import { resolveAccessToken } from "@remit/mailbox-service/account-credentials";
 import { movedCards } from "../calendar-invitation.js";
 import {
 	findChangeOf,
 	leaveChangeUnconfirmed,
 	sendOpenChange,
 } from "../calendar-send.js";
+import { withCalendarToken } from "../calendar-token.js";
 import type { DeliveryLimit, ProcessContext } from "../context.js";
-import { buildLifecycleDeps } from "../with-oauth-lifecycle-deps.js";
-import { hasSignInEnded } from "./sync-calendar.js";
 
 export { leaveChangeUnconfirmed } from "../calendar-send.js";
 
@@ -23,10 +20,11 @@ export { leaveChangeUnconfirmed } from "../calendar-send.js";
  */
 export const sendCalendarChange = async (
 	event: PushCalendarChangeEvent,
-	{ client, oauth, log }: ProcessContext,
+	ctx: ProcessContext,
 	receiveCount: number,
 	deliveryLimit: DeliveryLimit,
 ): Promise<void> => {
+	const { client, log } = ctx;
 	const { accountId, accountConfigId, calendarObjectId } = event;
 	const lastDelivery = receiveCount >= (await deliveryLimit());
 	const change = await findChangeOf(client.calendarStore, event);
@@ -42,27 +40,9 @@ export const sendCalendarChange = async (
 			),
 		);
 	}
-	const needsRead = await sendOpenChange(
-		{
-			client,
-			tokenOf: (signIn) =>
-				resolveAccessToken(
-					accountId,
-					AccountService.Calendar,
-					signIn,
-					buildLifecycleDeps(client.secrets, client.account, oauth),
-				),
-			log,
-		},
-		event,
+	const needsRead = await withCalendarToken(accountId, ctx, (tokenOf) =>
+		sendOpenChange({ client, tokenOf, log }, event),
 	).catch(async (error: unknown) => {
-		if (hasSignInEnded(error)) {
-			log.warn(
-				{ accountId, calendarObjectId },
-				"The sign-in that sends this change has ended",
-			);
-			return false;
-		}
 		if (lastDelivery) await leaveChangeUnconfirmed(client, event, log);
 		throw error;
 	});

@@ -136,6 +136,8 @@ export interface CalendarSignIn {
 	/** What people call the provider. */
 	name: string;
 	refreshTokenHash: string;
+	/** See `Account.oauthTokenUpdatedAt`. */
+	signedInAt: number | undefined;
 	calendar: NonNullable<AccountProvider["calendar"]>;
 	/** Absent when the host has none, or can't read it. */
 	client: SignInClient | undefined;
@@ -147,7 +149,10 @@ export const calendarSignInOf = async (
 	providers: ProviderList,
 ): Promise<CalendarSignIn | undefined> => {
 	const provider = linkedProviderOf(account);
-	const { oauthRefreshTokenHash: refreshTokenHash } = account;
+	const {
+		oauthRefreshTokenHash: refreshTokenHash,
+		oauthTokenUpdatedAt: signedInAt,
+	} = account;
 	if (account.deletedAt || !provider || !refreshTokenHash) return undefined;
 	if (!account.syncedServices.includes(AccountService.Calendar)) {
 		return undefined;
@@ -158,7 +163,7 @@ export const calendarSignInOf = async (
 	if (!listed?.provider.calendar) return undefined;
 	const { name, calendar } = listed.provider;
 	const { client } = listed;
-	return { provider, name, refreshTokenHash, calendar, client };
+	return { provider, name, refreshTokenHash, signedInAt, calendar, client };
 };
 
 /** Queues a read of this person's subscribed and connected calendars that are on. */

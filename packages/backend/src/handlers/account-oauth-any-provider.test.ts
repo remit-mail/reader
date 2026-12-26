@@ -2,6 +2,7 @@
  * A provider that remit has never heard of, from its first sign-in to signing in
  * again. All that is known about it is the entry in the provider list below.
  */
+
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { after, before, beforeEach, describe, it } from "node:test";
@@ -17,6 +18,7 @@ import {
 	AccountService,
 	ConnectionState,
 } from "@remit/domain-enums";
+import { noopLogger } from "@remit/logger";
 import {
 	createAccessTokenService,
 	type ListedProvider,
@@ -204,22 +206,23 @@ describe("a provider that only the host knows", () => {
 		assert.equal(account.smtpHost, "smtp.example.test");
 
 		ended.add("first-token");
-		const tested = await request(sub, "POST", "/accounts/test-connection", {
-			accountId: account.accountId,
-			username: EMAIL,
-			imapHost: "imap.example.test",
-			imapPort: 993,
-			imapTls: true,
-			imapStartTls: false,
-		});
-		assert.equal(tested.statusCode, 200, tested.body);
-		assert.equal(
-			(JSON.parse(tested.body) as TestConnectionResponse).imapError,
-			"reauth_required",
-		);
-		await client.account.update(account.accountId, {
-			connectionState: ConnectionState.ReauthRequired,
-		});
+		// The first test hears that it ended, and the second finds no token any more.
+		for (const _ of [1, 2]) {
+			const tested = await request(sub, "POST", "/accounts/test-connection", {
+				accountId: account.accountId,
+				username: EMAIL,
+				imapHost: "imap.example.test",
+				imapPort: 993,
+				imapTls: true,
+				imapStartTls: false,
+			});
+			assert.equal(tested.statusCode, 200, tested.body);
+			assert.equal(
+				(JSON.parse(tested.body) as TestConnectionResponse).imapError,
+				"reauth_required",
+			);
+			assert.equal((await onlyAccount(sub)).oauthRefreshTokenHash, undefined);
+		}
 
 		refreshToken = "second-token";
 		const again = await signIn(sub, { email: EMAIL });
@@ -232,8 +235,8 @@ describe("a provider that only the host knows", () => {
 		assert.deepEqual(
 			await resolveConnectionCredentials(renewed, {
 				secrets: client.secrets,
-				tokenService: createAccessTokenService(providers),
-				persistRotatedToken: async () => {},
+				tokenService: createAccessTokenService(providers, noopLogger),
+				accounts: client.account,
 			}),
 			{
 				status: "resolved",
@@ -241,6 +244,7 @@ describe("a provider that only the host knows", () => {
 					kind: "accessToken",
 					accessToken: "access for second-token",
 				},
+				refreshTokenHash: renewed.oauthRefreshTokenHash,
 			},
 		);
 	});

@@ -6,6 +6,7 @@ import {
 	assertPlanSearches,
 	queryPlan,
 	selectsIssuedDuring,
+	statementsIssuedDuring,
 } from "../test-query-plan.js";
 import { createShippedSqliteDb, sharedDatabases } from "../test-sqlite.js";
 import { messageObjectsInMemory } from "./message-objects.js";
@@ -36,6 +37,37 @@ describe("message lookups without sqlite_stat1", () => {
 		assert.deepEqual(accesses("envelope_address"), [
 			"SEARCH envelope_address EXISTS USING INDEX envelope_address_by_message_id (message_id=?)",
 		]);
+	});
+
+	test("a delete searches the invitations and labels of its own mail", async () => {
+		const deletes = (
+			await statementsIssuedDuring(async () => {
+				await repos.message.deleteMany(["message"], "Gone");
+				await repos.message.deleteIfPlacement(
+					"message",
+					{ uid: 1 },
+					"MayReturn",
+				);
+			})
+		).filter((source) =>
+			/^delete from "(calendar_suggestion|message_label)"/.test(source),
+		);
+		assert.equal(deletes.length, 3);
+
+		for (const source of deletes) {
+			const accesses = queryPlan(sqlite, [source]).filter((detail) =>
+				/^(SCAN|SEARCH) (calendar_suggestion|message_label|thread_message)\b/.test(
+					detail,
+				),
+			);
+			assert.ok(accesses.length > 0);
+			for (const access of accesses) {
+				assert.match(
+					access,
+					/^SEARCH .*_by_message(_id)? \((account_config_id=\? AND )?message_id=\?/,
+				);
+			}
+		}
 	});
 
 	test("listStructureRefetchMailboxIds walks the repair queue, not the messages", async () => {
@@ -122,6 +154,33 @@ describe("message lookups without sqlite_stat1", () => {
 		assert.deepEqual(
 			plan.filter((detail) => /^SCAN /.test(detail)),
 			["SCAN message USING INDEX message_by_pending_placement"],
+		);
+	});
+
+	test("listWithoutText looks only at mail without a text", async () => {
+		const plan = queryPlan(
+			sqlite,
+			await selectsIssuedDuring(() =>
+				repos.message.listWithoutText(
+					{ accountConfigId: "config", accountId: "account" },
+					{ lateAfterMs: 1, limit: 200 },
+				),
+			),
+		);
+
+		assert.deepEqual(
+			plan.filter((detail) => /^(SCAN|SEARCH) /.test(detail)),
+			[
+				"SEARCH message USING INDEX message_by_body_storage_key (body_storage_key=?)",
+				"SEARCH mailbox USING INDEX sqlite_autoindex_mailbox_1 (mailbox_id=?)",
+				"SEARCH quarantine USING INDEX quarantine_by_account_config_id (account_config_id=?)",
+				"SEARCH sync_warning USING INDEX sync_warning_by_account_config_id (account_config_id=?)",
+				"SEARCH warned USING INDEX message_by_mailbox_id (mailbox_id=? AND uid=?)",
+			],
+		);
+		assert.deepEqual(
+			plan.filter((detail) => /CORRELATED/.test(detail)),
+			[],
 		);
 	});
 

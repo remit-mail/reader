@@ -169,6 +169,7 @@ export const handleMessageCopy = async (
 		const reconciled = await messageService.deleteIfPlacement(
 			newMessageId,
 			copyPlacement,
+			"MayReturn",
 		);
 		log.warn(
 			{
@@ -302,6 +303,7 @@ export const handleMessageCopy = async (
 				const reconciled = await messageService.deleteIfPlacement(
 					newMessageId,
 					copyPlacement,
+					"MayReturn",
 				);
 				log.info(
 					{

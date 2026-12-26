@@ -8,11 +8,11 @@
  * noticed, because nothing stopped them.
  *
  * So the general-purpose input type has no placement fields. The writers that
- * may set one are `transitionPlacement`, `saveSighted` and `renumberUids`, which
- * hold only while the row is where the caller read it, and the settle in
- * `updateUid`, which writes what the mail server confirmed. Every `@ts-expect-error` below is a door that is
- * shut: delete the omission from `UpdateMessageInput` and these stop erroring,
- * which fails the build.
+ * may set one are `transitionPlacement`, `saveSighted`, `renumberUids` and
+ * `claimForErase`, which hold only while the row is where the caller read it, and
+ * the settle in `updateUid`, which writes what the mail server confirmed. Every
+ * `@ts-expect-error` below is a door that is shut: delete the omission from
+ * `UpdateMessageInput` and these stop erroring, which fails the build.
  *
  * `@ts-expect-error` is the assertion here, so this file is checked rather than
  * run. The one runtime case exists to keep the suite honest about having loaded

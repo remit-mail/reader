@@ -95,10 +95,19 @@ export interface AccountMail {
 	accountId: string;
 	mailboxId: string;
 	mailboxPath: string;
+	uidValidity: number;
 	uid: number;
 	status: MessageItem["status"];
 	/** Where its text is. Mails that are copies of each other share one text. */
 	bodyStorageKey?: string;
+}
+
+/** A mail whose text is not stored, and where the mail server has it. */
+export interface MailWithoutText {
+	messageId: string;
+	mailboxId: string;
+	uidValidity: number;
+	uid: number;
 }
 
 /**
@@ -753,6 +762,8 @@ export type CreateOutboxMessageInput = Omit<
 	| "bccAddresses"
 	| "references"
 	| "appendedUid"
+	| "claimedAt"
+	| "mayHaveArrivedAt"
 > & {
 	ccAddresses?: string[];
 	bccAddresses?: string[];

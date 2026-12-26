@@ -14,6 +14,7 @@ import {
 	AccountService,
 	ConnectionState,
 } from "@remit/domain-enums";
+import { noopLogger } from "@remit/logger";
 import {
 	createAccessTokenService,
 	type ProviderList,
@@ -426,13 +427,15 @@ describe("an account that already signed in with Microsoft", () => {
 
 			const resolution = await resolveConnectionCredentials(account, {
 				secrets: client.secrets,
-				tokenService: createAccessTokenService(providers),
-				persistRotatedToken: async () => {},
+				tokenService: createAccessTokenService(providers, noopLogger),
+				accounts: client.account,
 			});
 
 			assert.deepEqual(resolution, {
 				status: "resolved",
 				credentials: { kind: "accessToken", accessToken: "access-token" },
+				refreshTokenHash: (await client.account.get(account.accountId))
+					.oauthRefreshTokenHash,
 			});
 			assert.deepEqual(presented, ["token-from-before"]);
 			assert.deepEqual(redemptions, [

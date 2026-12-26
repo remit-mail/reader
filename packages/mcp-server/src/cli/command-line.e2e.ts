@@ -567,6 +567,23 @@ kill -9 "$(ps -o ppid= -p $PPID | tr -d ' ')"
 	assert.match(again.shown, /Nothing was sent/);
 	cut = undefined;
 	assert.equal((await remit(["send", id], { env })).code, 1);
+	for (const status of ["draft", "failed"] as const) {
+		await store.outboxMessage.update(account.accountConfigId, id, { status });
+		assert.match(
+			(await remit(["outbox", id], { env })).stdout,
+			status === "failed" ? /May have been sent/ : /earlier attempt may have/,
+		);
+		for (const refused of [
+			["send", id],
+			["edit", id, "--subject", "Again"],
+		]) {
+			const { code, stderr } = await remit(refused, { env });
+			assert.equal(code, 1);
+			assert.match(stderr, /may already have arrived/);
+		}
+		const asked = await inTerminal(["send", id], "n", env);
+		assert.match(asked.shown, /may already have arrived\. Send it again\?/);
+	}
 
 	// A script makes a draft, and sends it by its id as often as it likes.
 	const write = ["write", "--to", "lee@example.com", "--json", "--text-body"];

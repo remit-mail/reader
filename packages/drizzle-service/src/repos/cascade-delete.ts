@@ -58,7 +58,6 @@ const KEYED_TYPES = new Set([
 	"Message",
 	"ThreadMessage",
 	"Mailbox",
-	"OutboxMessage",
 	"MailboxLock",
 	"AccountSetting",
 	"Address",
@@ -161,24 +160,6 @@ export const runDrizzleCascadeDelete = async (
 			mail
 				.delete(mailboxTable)
 				.where(inList(mailboxTable.mailboxId, mailboxIds)),
-		);
-	}
-
-	const outboxMessageIds = (grouped.get("OutboxMessage") ?? []).map(
-		(k) => k.outboxMessageId,
-	);
-	if (outboxMessageIds.length > 0) {
-		items.push(
-			mail
-				.delete(outboxSchedulingPartTable)
-				.where(
-					inList(outboxSchedulingPartTable.outboxMessageId, outboxMessageIds),
-				),
-		);
-		items.push(
-			mail
-				.delete(outboxMessageTable)
-				.where(inList(outboxMessageTable.outboxMessageId, outboxMessageIds)),
 		);
 	}
 

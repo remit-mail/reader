@@ -27,8 +27,8 @@ import { parseChangeCursor, parseModseq } from "./sync-watermarks.js";
 import type {
 	FlatMailboxInfo,
 	IImapConnection,
-	ImapMailboxStatus,
 	ImapNamespaces,
+	ImapStatusReply,
 	MailboxSyncResult,
 } from "./types.js";
 
@@ -65,7 +65,7 @@ const areSpecialUseSetsEqual = (
  */
 const isBehindServer = (
 	mailbox: MailboxItem,
-	status: ImapMailboxStatus,
+	status: ImapStatusReply,
 ): boolean => {
 	const completedAt = mailbox.initialSyncCompletedAt ?? 0;
 	return (
@@ -442,7 +442,8 @@ export class MailboxSyncService {
 			highestModseq: "0",
 			messageCount: status.messages,
 			unseenCount: status.unseen,
-			deletedCount: status.deletedCount,
+			// Message sync counts these, with the folder open.
+			deletedCount: 0,
 			totalSize: 0,
 			lastSyncUid: 0,
 			highWaterMarkUid: 0,
@@ -550,7 +551,6 @@ export class MailboxSyncService {
 			existing.uidValidity !== status.uidValidity ||
 			existing.messageCount !== status.messages ||
 			existing.unseenCount !== status.unseen ||
-			existing.deletedCount !== status.deletedCount ||
 			existing.statusRefused ||
 			specialUseChanged;
 		const unsynced =
@@ -577,10 +577,6 @@ export class MailboxSyncService {
 			);
 		if (existing.unseenCount !== status.unseen)
 			changes.push(`unseenCount: ${existing.unseenCount} -> ${status.unseen}`);
-		if (existing.deletedCount !== status.deletedCount)
-			changes.push(
-				`deletedCount: ${existing.deletedCount} -> ${status.deletedCount}`,
-			);
 		if (existing.statusRefused) changes.push("statusRefused: true -> false");
 		if (specialUseChanged)
 			changes.push(
@@ -605,9 +601,9 @@ export class MailboxSyncService {
 			// message sync's cursors over this mailbox's own applied changes, and
 			// overwriting them with the server's current values here would step
 			// them over every change message sync had not yet applied.
+			// `deletedCount` is absent too: only message sync counts it.
 			messageCount: status.messages,
 			unseenCount: status.unseen,
-			deletedCount: status.deletedCount,
 			specialUse: parsed.specialUse.length > 0 ? parsed.specialUse : undefined,
 			statusRefused: false,
 			...cursorTrip,

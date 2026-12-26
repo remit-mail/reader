@@ -333,12 +333,11 @@ describe("a mailbox that is cleaned up while a sync is storing", () => {
 			() => removeAndCleanUp(w),
 			{ type: "SYNC_MAILBOXES", explicitRequest: true },
 			(halfway) => {
-				const { account, mailbox } = w.client;
+				const { mailbox } = w.client;
 				const slowed: typeof mailbox = Object.create(mailbox);
 				slowed.listAllByAccount = async (accountId) => {
 					const folders = await mailbox.listAllByAccount(accountId);
-					const [{ lastSyncAt } = {}] = await account.get([accountId]);
-					if (lastSyncAt !== undefined) await halfway();
+					await halfway();
 					return folders;
 				};
 				return { client: { ...w.client, mailbox: slowed } };

@@ -56,7 +56,10 @@ export interface AccountProvider {
 		 */
 		savesSentCopy: boolean;
 	};
-	/** Speaks iCalendar, so the core never sees the provider's own format. */
+	/**
+	 * Speaks iCalendar, so the core never sees the provider's own format. Each call
+	 * throws `AccessTokenRefusedError` when the provider doesn't take the token.
+	 */
 	calendar?: {
 		listCalendars(token: string): Promise<RemoteCalendar[]>;
 		/**

@@ -36,7 +36,7 @@ export const isMailboxPresentUpstream = (error: unknown): boolean => {
 	);
 };
 
-const PERMANENT_REFUSALS = new Set(["NOPERM", "CANNOT"]);
+const PERMANENT_REFUSALS = new Set(["NOPERM", "CANNOT", "ALREADYEXISTS"]);
 
 export const isMailboxRefusedUpstream = (error: unknown): boolean =>
 	error instanceof Error &&
@@ -85,6 +85,28 @@ export class FolderGoneUpstreamError extends Error {
 	constructor(mailboxId: string, oldPath: string, cause: unknown) {
 		super(
 			`Folder ${mailboxId} is gone from the mail server: neither "${oldPath}" nor its rename target is listed`,
+		);
+		this.cause = cause;
+	}
+}
+
+/** The worker found a reason to keep a folder that was to be deleted (D13). */
+export class FolderKeptError extends Error {
+	name = "FolderKeptError";
+}
+
+/**
+ * The folder is on the server and only the local write failed. It is rethrown
+ * rather than marked `failed`: the row is still `pending`, so the redelivery
+ * finds the folder there and settles it.
+ */
+export class FolderCreateSettleError extends Error {
+	name = "FolderCreateSettleError";
+	readonly cause: unknown;
+
+	constructor(mailboxId: string, cause: unknown) {
+		super(
+			`Folder ${mailboxId} was created but the local settle did not finish`,
 		);
 		this.cause = cause;
 	}

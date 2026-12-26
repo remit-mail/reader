@@ -54,6 +54,7 @@ import {
 	shapeScheduledUpdate,
 	toOffsetIso,
 	toUtcIso,
+	versionOfPerson,
 } from "@remit/calendar-service";
 import type {
 	AccountItem,
@@ -103,6 +104,7 @@ import {
 	notFound,
 	preconditionFailed,
 	refuseCalendar,
+	turnedOnOf,
 } from "./calendar.js";
 import { chosenInvitationSender } from "./user-settings.js";
 
@@ -318,7 +320,7 @@ const parsedOrThrow = async (
  * from its bytes, the reader's own place on it, and what the provider of a
  * connected calendar still has to get.
  */
-const toEventResponse = async (
+export const toEventResponse = async (
 	deps: CalendarDeps,
 	{ collection, object }: ResolvedResource,
 	sends: CalendarSchedulingSend[],
@@ -360,7 +362,14 @@ const toEventResponse = async (
 		attendeeCounts: countAttendees(attendees),
 		sends,
 		...(organizedElsewhere(collection, parsed) && { organizedElsewhere: true }),
-		...(change && { change: toChangeResponse(change) }),
+		...(change && {
+			change: {
+				...toChangeResponse(change),
+				...(change.kind === CalendarChangeKind.Put && {
+					icalData: await versionOfPerson(change, object, collection.timezone),
+				}),
+			},
+		}),
 	};
 };
 
@@ -536,8 +545,8 @@ type ConnectedEditDeps = Pick<
  * couldn't be queued. False when somebody had the edit before that: a job that
  * is there after all, or a newer edit with a job of its own. It then stays.
  */
-const takeBack = async (
-	deps: ConnectedEditDeps,
+export const takeBack = async (
+	deps: Pick<CalendarEventDeps, "calendarStore">,
 	edit: Omit<ConnectedUndo, "stored">,
 ): Promise<boolean> => {
 	const writes = await planConnectedUndo({
@@ -727,14 +736,10 @@ const saveEdit = async (
 		collection.accountConfigId,
 		sends,
 		commit,
-		async (error) =>
-			error instanceof CalendarOvertakenError ||
+		() =>
 			deps.calendarObject
 				.find(collection.calendarId, resourceIdOf(writes[0]))
-				.then(
-					(found) => found?.etag === object?.etag,
-					() => false,
-				),
+				.then((found) => found?.etag === object?.etag),
 	);
 	return { ok: true, value: { written: saved, sends: queued } };
 };
@@ -932,7 +937,7 @@ export interface ScopedRequest {
 	ifMatch: string | undefined;
 }
 
-interface ResolvedResource {
+export interface ResolvedResource {
 	collection: CalendarCollectionItem;
 	object: CalendarObjectItem;
 }
@@ -1252,7 +1257,7 @@ export const deleteCalendarEventFor = async (
 };
 
 /** The collection holding a resource, found among the ones given. */
-const locateResource = async (
+export const locateResource = async (
 	deps: CalendarDeps,
 	collections: CalendarCollectionItem[],
 	calendarObjectId: string,
@@ -1280,6 +1285,7 @@ export const answerRefusal = (error: { code: string; message: string }) => {
 		case "EtagMismatch":
 			return preconditionFailed(error.message);
 		case "ChangeOpen":
+		case "ChangeReplaced":
 			return conflict(error);
 		default:
 			return badRequest(error);
@@ -1356,21 +1362,15 @@ export const CalendarEventOperations: Record<
 			readCalendarIds(query.calendarId),
 		);
 		if (!collections.ok) return answerRefusal(collections.error);
-		const self = selfOf(await accountsOf(deps, accountConfigId));
-		const changes = await openChangesOf(
-			deps,
-			accountConfigId,
-			collections.value,
-		);
+		const accounts = await accountsOf(deps, accountConfigId);
+		const shown = turnedOnOf(accounts, collections.value);
+		const self = selfOf(accounts);
+		const changes = await openChangesOf(deps, accountConfigId, shown);
 		const toResponse = (instance: CalendarInstance) =>
 			toInstanceResponse(instance, changeOf(instance, changes));
 
 		if (query.calendarObjectId) {
-			const located = await locateResource(
-				deps,
-				collections.value,
-				query.calendarObjectId,
-			);
+			const located = await locateResource(deps, shown, query.calendarObjectId);
 			if (!located) return { items: [] };
 			const own = await listObjectInstances(
 				deps,
@@ -1384,7 +1384,7 @@ export const CalendarEventOperations: Record<
 
 		const instances = await listCalendarInstances(
 			deps,
-			collections.value,
+			shown,
 			window.value,
 			self,
 		);
@@ -1511,11 +1511,12 @@ export const CalendarFreeBusyOperations: Record<
 			(collection) =>
 				collection.componentSet === CalendarComponentSet.VeventOnly,
 		);
+		const accounts = await accountsOf(deps, accountConfigId);
 		const spans = await listBusySpans(
 			deps,
-			collections,
+			turnedOnOf(accounts, collections),
 			window.value,
-			selfOf(await accountsOf(deps, accountConfigId)),
+			selfOf(accounts),
 		);
 		const items: CalendarFreeBusySpan[] = spans.map((span) => ({
 			start: toOffsetIso(span.startMs, "UTC"),

@@ -157,12 +157,12 @@ describe("message objects follow the last row that references them", () => {
 		});
 		assert.equal(copy.bodyStorageKey, source.bodyStorageKey);
 
-		await repos.message.delete(source.messageId);
+		await repos.message.delete(source.messageId, "MayReturn");
 
 		assert.ok(await storage.retrieve(copy.bodyStorageKey));
 		assert.ok(await part(copy));
 
-		await repos.message.delete(copy.messageId);
+		await repos.message.delete(copy.messageId, "MayReturn");
 
 		assert.equal(await storage.exists(copy.bodyStorageKey), false);
 		assert.equal(await part(copy), null);
@@ -175,13 +175,21 @@ describe("message objects follow the last row that references them", () => {
 		const kept = await message(accountId, inbox.mailboxId, 1);
 
 		assert.equal(
-			await repos.message.deleteIfPlacement(kept.messageId, { uid: 2 }),
+			await repos.message.deleteIfPlacement(
+				kept.messageId,
+				{ uid: 2 },
+				"MayReturn",
+			),
 			false,
 		);
 		assert.ok(await storage.retrieve(kept.bodyStorageKey));
 
 		assert.equal(
-			await repos.message.deleteIfPlacement(kept.messageId, { uid: 1 }),
+			await repos.message.deleteIfPlacement(
+				kept.messageId,
+				{ uid: 1 },
+				"MayReturn",
+			),
 			true,
 		);
 		assert.equal(await storage.exists(kept.bodyStorageKey), false);
@@ -213,7 +221,7 @@ describe("message objects follow the last row that references them", () => {
 			}),
 		);
 
-		await repos.message.delete(messageId);
+		await repos.message.delete(messageId, "MayReturn");
 
 		assert.equal(existsSync(legacy), false);
 	});
@@ -228,7 +236,7 @@ describe("message objects follow the last row that references them", () => {
 		failDeletesAfter = 1;
 
 		await assert.rejects(
-			repos.mailbox.deleteMailboxWithMail(accountId, doomed.mailboxId),
+			repos.mailbox.deleteMailboxWithMail(accountId, doomed.mailboxId, []),
 			/storage went away/,
 		);
 		failDeletesAfter = Number.POSITIVE_INFINITY;
@@ -265,7 +273,10 @@ describe("message objects follow the last row that references them", () => {
 		});
 		deleteCalls = [];
 
-		await repos.message.deleteMany(rows.map((row) => row.messageId));
+		await repos.message.deleteMany(
+			rows.map((row) => row.messageId),
+			"MayReturn",
+		);
 
 		assert.equal(deleteCalls.length, 3);
 		assert.ok(await storage.retrieve(copy.bodyStorageKey));
@@ -282,7 +293,7 @@ describe("message objects follow the last row that references them", () => {
 		}
 		deleteCalls = [];
 
-		await repos.mailbox.deleteMailboxWithMail(accountId, doomed.mailboxId);
+		await repos.mailbox.deleteMailboxWithMail(accountId, doomed.mailboxId, []);
 
 		assert.equal(deleteCalls.length, 3);
 		await gone(rows);

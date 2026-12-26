@@ -1,0 +1,616 @@
+/**
+ * Mail that another program took off the server, which no list of changes says.
+ * A sync round of its folder notices, and a job of its own asks every folder
+ * before a row goes (#1819, #1761).
+ */
+import assert from "node:assert/strict";
+import { after, before, describe, it } from "node:test";
+import type { MailboxItem } from "@remit/data-ports";
+import {
+	CalendarInviteMethod,
+	CalendarSuggestionSource,
+	CalendarSuggestionState,
+	MailboxSpecialUse,
+	MessageStatus,
+	MessageSyncStatus,
+	ZoneCertainty,
+} from "@remit/domain-enums";
+import { type IImapConnection, MIN_CUT_OFF } from "@remit/mailbox-service";
+import { imapError } from "@remit/mailbox-service/test-helpers/fake-imap";
+import type { ProcessContext } from "../context.js";
+import { emitFrom } from "../emit.js";
+import type {
+	MessageDeleteEvent,
+	PlacementMovePushEvent,
+	SyncMessagesEvent,
+} from "../events.js";
+import {
+	mail,
+	openStore,
+	type SeededMessage,
+	unnamedMail,
+	type World,
+} from "../test-helpers/test-world.js";
+import { requestSearch } from "./departed-message.js";
+import { handleMessageDelete } from "./message-delete.js";
+import { handlePlacementMovePush } from "./placement-move-push.js";
+import { syncMessages } from "./sync-messages.js";
+
+let store: Awaited<ReturnType<typeof openStore>>;
+
+before(async () => {
+	store = await openStore();
+});
+
+after(() => store.close());
+
+interface Arranged {
+	w: World;
+	inbox: MailboxItem;
+	archive: MailboxItem;
+	/** Runs what is on the queue, and what that sends, until nothing is left. */
+	drain: (ctx?: ProcessContext) => Promise<string[]>;
+}
+
+const arrange = async (): Promise<Arranged> => {
+	const w = await store.world();
+	const inbox = await w.folder("INBOX");
+	const archive = await w.folder("Archive");
+	await w.sync(archive.mailboxId);
+	let at = 0;
+	const drain = async (ctx = w.ctx()): Promise<string[]> => {
+		const ran: string[] = [];
+		for (; at < w.queued().length; at += 1) {
+			const event = w.queued()[at];
+			if (event.type === "SYNC_MESSAGES") {
+				await syncMessages(event as never as SyncMessagesEvent, ctx);
+			} else if (event.type === "MESSAGE_DELETE") {
+				await handleMessageDelete(event as never as MessageDeleteEvent, ctx, 1);
+			} else if (event.type === "PLACEMENT_MOVE_PUSH") {
+				await handlePlacementMovePush(
+					event as never as PlacementMovePushEvent,
+					ctx,
+					1,
+				);
+			} else continue;
+			ran.push(event.type as string);
+		}
+		return ran;
+	};
+	return { w, inbox, archive, drain };
+};
+
+const label = async (w: World, { messageId }: SeededMessage): Promise<void> => {
+	const { accountConfigId } = w.account;
+	const { labelId } = await w.client.label.create({
+		accountConfigId,
+		name: "Bills",
+	});
+	await w.client.messageLabel.apply({ accountConfigId, messageId, labelId });
+};
+
+const labels = async (w: World, { messageId }: SeededMessage) =>
+	(await w.client.messageLabel.listByMessageId(messageId)).length;
+
+const placeOf = async (w: World, { messageId }: SeededMessage) => {
+	const row = await w.row(messageId);
+	return row && [row.mailboxId, row.uid];
+};
+
+/** A server whose search by header runs behind all its mail. */
+const behind = (w: World): ProcessContext["pool"] =>
+	w.connectVia(() => {
+		const server = w.imap.connection();
+		const connection: IImapConnection = {
+			...server,
+			search: async (criteria) =>
+				JSON.stringify(criteria).includes("HEADER")
+					? []
+					: server.search(criteria),
+			fetchMessageBodies: (uids) => server.fetchMessageBodies(uids),
+		};
+		return {
+			getConnection: async () => connection,
+			disconnect: async () => {},
+		};
+	});
+
+/** Fills a folder that was read, so that its mail is searched for. One that fits in a single fetch is read. */
+const crowd = async (w: World, { fullPath, mailboxId }: MailboxItem) => {
+	for (let mails = 0; mails < 600; mails += 1) {
+		w.imap.deliver(fullPath, mail(`<${mails}@example.com>`));
+	}
+	const { uidNext } = w.imap.folder(fullPath);
+	const isRead = async () =>
+		(await w.client.mailbox.get(w.account.accountId, mailboxId)).uidNext ===
+		uidNext;
+	while (!(await isRead())) await w.sync(mailboxId);
+};
+
+/** The round that asks for the search. */
+const secondRound = (w: World, { mailboxId }: MailboxItem, ctx = w.ctx()) =>
+	syncMessages(
+		{
+			type: "SYNC_MESSAGES",
+			eventId: "second round",
+			timestamp: Date.now(),
+			accountId: w.account.accountId,
+			mailboxId,
+			isSecondLook: true,
+		},
+		ctx,
+	);
+
+/** Runs the search that was asked for last. */
+const push = (w: World, receiveCount: number, ctx = w.ctx()) =>
+	handlePlacementMovePush(
+		w
+			.queued()
+			.findLast(
+				({ type }) => type === "PLACEMENT_MOVE_PUSH",
+			) as never as PlacementMovePushEvent,
+		ctx,
+		receiveCount,
+	);
+
+describe("a mail that left its folder without Remit", () => {
+	it("goes from Remit when no folder has it, and the other mail stays", async () => {
+		const { w, inbox, drain } = await arrange();
+		const erased = await w.message(inbox);
+		const kept = await w.message(inbox);
+		w.imap.expunge("INBOX", erased.uid);
+
+		await w.sync(inbox.mailboxId);
+		assert.ok(await w.row(erased.messageId), "one folder never removes a row");
+		assert.deepEqual(await drain(), ["SYNC_MESSAGES", "PLACEMENT_MOVE_PUSH"]);
+
+		assert.equal(await w.row(erased.messageId), undefined);
+		assert.deepEqual(await w.threadRows(erased.messageId), []);
+		assert.ok(await w.row(kept.messageId));
+		assert.ok(await w.undoneAt());
+		for (const verb of ["MOVE", "STORE", "EXPUNGE"] as const) {
+			assert.deepEqual(w.imap.commands(verb), []);
+		}
+	});
+
+	it("is noticed without CONDSTORE as well", async () => {
+		const { w, inbox, drain } = await arrange();
+		w.imap.condstore = false;
+		const erased = await w.message(inbox);
+		w.imap.empty("INBOX");
+
+		await w.sync(inbox.mailboxId);
+		await drain();
+
+		assert.equal(await w.row(erased.messageId), undefined);
+	});
+
+	it("is followed by the sync of its new folder, without a search", async () => {
+		const { w, inbox, archive, drain } = await arrange();
+		const moved = await w.message(inbox);
+		await label(w, moved);
+		w.imap.expunge("INBOX", moved.uid);
+		const uid = w.imap.deliver("Archive", mail(moved.messageIdHeader));
+
+		await w.sync(inbox.mailboxId);
+		await w.sync(archive.mailboxId);
+
+		assert.deepEqual(await drain(), ["SYNC_MESSAGES"]);
+		assert.deepEqual(await placeOf(w, moved), [archive.mailboxId, uid]);
+		assert.equal(await labels(w, moved), 1);
+	});
+
+	it("is found by reading what sync has not read, when the server's search runs behind", async () => {
+		const { w, inbox, archive, drain } = await arrange();
+		await w.message(archive);
+		await w.sync(archive.mailboxId);
+		const moved = await w.message(inbox);
+		await label(w, moved);
+		w.imap.expunge("INBOX", moved.uid);
+		const uid = w.imap.deliver("Archive", mail(moved.messageIdHeader));
+
+		await w.sync(inbox.mailboxId);
+		await drain(w.ctx({ pool: behind(w) }));
+
+		assert.deepEqual(await placeOf(w, moved), [archive.mailboxId, uid]);
+		assert.equal(await labels(w, moved), 1);
+	});
+
+	it("is found the same way in a folder that sync never read", async () => {
+		const { w, inbox, drain } = await arrange();
+		const projects = await w.folder("Projects");
+		w.imap.deliver("Projects", mail("<other@example.com>"));
+		const moved = await w.message(inbox);
+		w.imap.expunge("INBOX", moved.uid);
+		const uid = w.imap.deliver("Projects", mail(moved.messageIdHeader));
+
+		await w.sync(inbox.mailboxId);
+		await drain(w.ctx({ pool: behind(w) }));
+
+		assert.deepEqual(await placeOf(w, moved), [projects.mailboxId, uid]);
+	});
+
+	it("keeps its row and labels when a copy has a row, also one that the search doesn't show", async () => {
+		const { w, inbox, archive, drain } = await arrange();
+		const original = await w.message(inbox);
+		await label(w, original);
+		w.imap.deliver("Archive", mail(original.messageIdHeader));
+		await w.sync(archive.mailboxId);
+		w.imap.expunge("INBOX", original.uid);
+
+		await w.sync(inbox.mailboxId);
+		await drain(w.ctx({ pool: behind(w) }));
+
+		assert.equal(await labels(w, original), 1);
+		assert.ok(await w.row(original.messageId));
+	});
+
+	it("keeps its row when a folder can't be asked, and isn't searched for in each later round", async () => {
+		const { w, inbox, drain } = await arrange();
+		const erased = await w.message(inbox);
+		await label(w, erased);
+		w.imap.expunge("INBOX", erased.uid);
+		await w.sync(inbox.mailboxId);
+		w.imap.justBefore.set("EXAMINE Archive", () => {
+			w.imap.failNext.EXAMINE = imapError("NOPERM", "Not allowed");
+		});
+		await drain();
+
+		const row = await w.row(erased.messageId);
+		assert.equal(row?.status, MessageStatus.active);
+		assert.equal(row?.syncStatus, MessageSyncStatus.abandoned);
+		assert.equal(row?.abandonedMutation, "none");
+		assert.equal(await labels(w, erased), 1);
+
+		await w.message(inbox);
+		assert.deepEqual(await drain(), []);
+	});
+
+	it("keeps its row when it only fell below what a large folder shows", async () => {
+		const { w, inbox, drain } = await arrange();
+		const oldest = await w.message(inbox);
+		await label(w, oldest);
+		for (let mails = 0; mails < MIN_CUT_OFF; mails += 1) {
+			w.imap.deliver("INBOX", mail(`<${mails}@example.com>`));
+		}
+		w.imap.expunge("INBOX", oldest.uid);
+		await w.sync(inbox.mailboxId);
+		await drain();
+
+		assert.deepEqual(await placeOf(w, oldest), [inbox.mailboxId, oldest.uid]);
+	});
+
+	it("keeps its row when the account files by label and doesn't list All Mail", async () => {
+		const { w, inbox, drain } = await arrange();
+		await w.folder("[Gmail]/Sent Mail");
+		const archived = await w.message(inbox);
+		w.imap.expunge("INBOX", archived.uid);
+
+		await w.sync(inbox.mailboxId);
+		await drain();
+
+		assert.ok(await w.row(archived.messageId));
+	});
+
+	it("is found in a folder that the server leaves out of its list", async () => {
+		const { w, inbox, archive, drain } = await arrange();
+		const moved = await w.message(inbox);
+		w.imap.expunge("INBOX", moved.uid);
+		const uid = w.imap.deliver("Archive", mail(moved.messageIdHeader));
+		w.imap.hiddenFromList.add("Archive");
+
+		await w.sync(inbox.mailboxId);
+		await drain();
+
+		assert.deepEqual(await placeOf(w, moved), [archive.mailboxId, uid]);
+	});
+
+	it("is searched for again when the folders changed during the search", async () => {
+		const { w, inbox, drain } = await arrange();
+		const erased = await w.message(inbox);
+		w.imap.expunge("INBOX", erased.uid);
+		await w.sync(inbox.mailboxId);
+		w.imap.justBefore.set("EXAMINE Archive", () => w.imap.addFolder("New"));
+
+		await assert.rejects(drain(), /asking once more/);
+		assert.notEqual(
+			(await w.row(erased.messageId))?.syncStatus,
+			MessageSyncStatus.abandoned,
+		);
+
+		await drain();
+		assert.equal(await w.row(erased.messageId), undefined);
+	});
+
+	it("keeps its row with an answered invitation when a copy has a row, until the user deletes it", async () => {
+		const { w, inbox, archive, drain } = await arrange();
+		const { accountConfigId } = w.account;
+		const original = await w.message(inbox);
+		const { suggestionId } = await w.client.calendarSuggestion.put({
+			accountConfigId,
+			messageId: original.messageId,
+			bodyPartId: "1",
+			source: CalendarSuggestionSource.IcalendarPart,
+			icalUid: "meeting@example.com",
+			sequence: 0,
+			method: CalendarInviteMethod.Request,
+			summary: "Meeting",
+			dtStart: "20260110T090000Z",
+			dtEnd: "20260110T100000Z",
+			endsAtUtc: "20260110T100000Z",
+			allDay: false,
+			location: "",
+			organizer: "",
+			zoneCertainty: ZoneCertainty.Explicit,
+			icalData: "BEGIN:VCALENDAR",
+		});
+		await w.client.calendarSuggestion.settle(accountConfigId, suggestionId, {
+			state: CalendarSuggestionState.Dismissed,
+			acceptedCalendarObjectId: "",
+		});
+		w.imap.deliver("Archive", mail(original.messageIdHeader));
+		await w.sync(archive.mailboxId);
+		w.imap.expunge("INBOX", original.uid);
+
+		await w.sync(inbox.mailboxId);
+		await drain();
+		assert.ok(await w.row(original.messageId));
+
+		await w.folder("Trash", { specialUse: MailboxSpecialUse.Trash });
+		await w.client.messageMove.deleteMessage(
+			accountConfigId,
+			original.messageId,
+			w.account.accountId,
+		);
+		await drain();
+		assert.equal(await w.row(original.messageId), undefined);
+	});
+
+	it("is searched for also when the mail that the event is about waits for a filing", async () => {
+		const { w, inbox, archive } = await arrange();
+		const { accountId, accountConfigId } = w.account;
+		const filed = await w.message(inbox);
+		const erased = await w.message(inbox);
+		w.imap.empty("INBOX");
+		await w.client.placementMove.put({
+			messageId: filed.messageId,
+			accountId,
+			accountConfigId,
+			sourceMailboxId: inbox.mailboxId,
+			destinationMailboxId: archive.mailboxId,
+		});
+
+		await w.client.message.transitionPlacement(
+			filed.messageId,
+			{ status: MessageStatus.active },
+			{
+				status: MessageStatus.moving,
+				mailboxId: archive.mailboxId,
+				originalMailboxId: inbox.mailboxId,
+				originalUid: filed.uid,
+			},
+		);
+		await handlePlacementMovePush(
+			{
+				type: "PLACEMENT_MOVE_PUSH",
+				eventId: "departed",
+				timestamp: Date.now(),
+				accountId,
+				accountConfigId,
+				messageId: filed.messageId,
+				departedFrom: inbox.mailboxId,
+			},
+			w.ctx(),
+			1,
+		);
+
+		assert.equal(await w.row(erased.messageId), undefined);
+		assert.equal((await w.row(filed.messageId))?.status, MessageStatus.moving);
+	});
+
+	it("is marked when its row says nothing about the mail, so no later round asks", async () => {
+		const { w, inbox, drain } = await arrange();
+		const { messageId, threadMessageId, uid } = await w.message(inbox);
+		await w.client.threadMessage.delete(
+			w.account.accountConfigId,
+			threadMessageId,
+		);
+		const [row] = await w.client.message.get([messageId]);
+		await w.client.envelope.deleteEnvelope(row.envelopeId);
+		w.imap.expunge("INBOX", uid);
+
+		await w.sync(inbox.mailboxId);
+		await drain();
+
+		assert.equal(
+			(await w.row(messageId))?.syncStatus,
+			MessageSyncStatus.abandoned,
+		);
+	});
+
+	// Where folders are labels, sync passes a second label without a row, and then
+	// only the server's search knows that mail.
+	it("keeps its row when it left between the two looks at another mail", async () => {
+		const { w, inbox } = await arrange();
+		await w.folder("[Gmail]/All Mail", { specialUse: MailboxSpecialUse.All });
+		const projects = await w.folder("Projects");
+		const erased = await w.message(inbox);
+		const labelled = await w.message(inbox);
+		w.imap.deliver("Projects", mail(labelled.messageIdHeader));
+		await crowd(w, projects);
+		w.imap.expunge("INBOX", erased.uid);
+		const ctx = w.ctx({ pool: behind(w) });
+		await secondRound(w, inbox, ctx);
+
+		await push(w, 1, ctx);
+		assert.ok(await w.row(erased.messageId));
+		w.imap.expunge("INBOX", labelled.uid);
+		await push(w, 2, ctx);
+
+		assert.equal(await w.row(erased.messageId), undefined);
+		assert.ok(await w.row(labelled.messageId));
+	});
+
+	it("keeps its row when it came back and left again between the two looks", async () => {
+		const { w, inbox } = await arrange();
+		await w.folder("[Gmail]/All Mail", { specialUse: MailboxSpecialUse.All });
+		const projects = await w.folder("Projects");
+		const labelled = await w.message(inbox);
+		w.imap.deliver("Projects", mail(labelled.messageIdHeader));
+		await w.sync(projects.mailboxId);
+		const ctx = w.ctx({ pool: behind(w) });
+		w.imap.expunge("INBOX", labelled.uid);
+		await secondRound(w, inbox, ctx);
+		await push(w, 1, ctx);
+
+		const uid = w.imap.deliver("INBOX", mail(labelled.messageIdHeader));
+		await w.sync(inbox.mailboxId);
+		assert.deepEqual(await placeOf(w, labelled), [inbox.mailboxId, uid]);
+		w.imap.expunge("INBOX", uid);
+		await push(w, 2, ctx);
+
+		assert.ok(await w.row(labelled.messageId));
+	});
+
+	it("keeps its row without a UID when the first look found it", async () => {
+		const { w, inbox } = await arrange();
+		await w.folder("[Gmail]/All Mail", { specialUse: MailboxSpecialUse.All });
+		const projects = await w.folder("Projects");
+		const erased = await w.message(inbox);
+		const { messageId, messageIdHeader } = await w.message(inbox);
+		w.imap.deliver("Projects", mail(messageIdHeader));
+		await crowd(w, projects);
+		w.imap.empty("INBOX");
+		await w.client.message.transitionPlacement(
+			messageId,
+			{ status: MessageStatus.active },
+			{ syncStatus: MessageSyncStatus.abandoned, uid: 0 },
+		);
+		await requestSearch(emitFrom(w.ctx()), w.account, messageId);
+
+		await push(w, 1);
+		await push(w, 2, w.ctx({ pool: behind(w) }));
+
+		assert.equal(await w.row(erased.messageId), undefined);
+		assert.ok(await w.row(messageId));
+	});
+
+	it("asks the account once for a folder that was emptied", async () => {
+		const { w, inbox, drain } = await arrange();
+		for (let mails = 0; mails < 30; mails += 1) await w.message(inbox);
+		w.imap.empty("INBOX");
+		await w.sync(inbox.mailboxId);
+		w.imap.log.length = 0;
+
+		assert.deepEqual(await drain(), ["SYNC_MESSAGES", "PLACEMENT_MOVE_PUSH"]);
+
+		assert.deepEqual(
+			await w.client.message.listAllByMailbox(inbox.mailboxId),
+			[],
+		);
+		assert.ok(
+			w.imap.log.length < 30,
+			`${w.imap.log.length} commands for 30 mails`,
+		);
+	});
+});
+
+describe("a mail without a Message-ID that left its folder without Remit", () => {
+	it("goes when every mail in every folder was read and none can be it", async () => {
+		const { w, inbox, archive, drain } = await arrange();
+		const erased = await w.unnamedMessage(inbox);
+		await w.message(archive);
+		w.imap.expunge("INBOX", erased.uid);
+
+		await w.sync(inbox.mailboxId);
+		await drain();
+
+		assert.equal(await w.row(erased.messageId), undefined);
+	});
+
+	it("is followed when it was filed again on another day", async () => {
+		const { w, inbox, archive, drain } = await arrange();
+		const moved = await w.unnamedMessage(inbox);
+		await label(w, moved);
+		w.imap.expunge("INBOX", moved.uid);
+		const uid = w.imap.deliver("Archive", unnamedMail(), {
+			internalDate: new Date("2026-01-01"),
+		});
+
+		await w.sync(inbox.mailboxId);
+		await drain();
+
+		assert.deepEqual(await placeOf(w, moved), [archive.mailboxId, uid]);
+		assert.equal(await labels(w, moved), 1);
+	});
+
+	it("goes after a delete to Trash and a permanent delete, with few readings for many", async () => {
+		const { w, inbox, archive, drain } = await arrange();
+		const trash = await w.folder("Trash", {
+			specialUse: MailboxSpecialUse.Trash,
+		});
+		await w.message(archive);
+		const erased: SeededMessage[] = [];
+		for (const folder of [inbox, trash]) {
+			for (let mails = 0; mails < 10; mails += 1) {
+				erased.push(
+					await w.unnamedMessage(folder, `${folder.fullPath} ${mails}`),
+				);
+			}
+		}
+		w.imap.empty("INBOX");
+		w.imap.empty("Trash");
+		for (const { messageId } of erased) {
+			await w.client.messageMove.deleteMessage(
+				w.account.accountConfigId,
+				messageId,
+				w.account.accountId,
+				{ permanent: erased.findIndex((e) => e.messageId === messageId) >= 10 },
+			);
+		}
+		w.imap.log.length = 0;
+
+		await drain();
+
+		for (const { messageId } of erased) {
+			assert.equal(await w.row(messageId), undefined);
+		}
+		const readings = w.imap
+			.commands("FETCH")
+			.filter((line) => line.includes("Archive") && line.endsWith("ENVELOPE"));
+		assert.ok(readings.length <= 2, `the Archive was read ${readings.length}×`);
+	});
+
+	it("is searched for once when many deletes end in doubt", async () => {
+		const { w, inbox, archive, drain } = await arrange();
+		await w.folder("Trash", { specialUse: MailboxSpecialUse.Trash });
+		w.imap.deliver("Archive", unnamedMail("another"));
+		await w.sync(archive.mailboxId);
+		const erased: SeededMessage[] = [];
+		for (let mails = 0; mails < 10; mails += 1) {
+			erased.push(await w.unnamedMessage(inbox, `${mails}`));
+		}
+		w.imap.empty("INBOX");
+		for (const { messageId } of erased) {
+			await w.client.messageMove.deleteMessage(
+				w.account.accountConfigId,
+				messageId,
+				w.account.accountId,
+			);
+		}
+		w.imap.justBefore.set("EXAMINE Archive", () => {
+			w.imap.failNext.EXAMINE = imapError("NOPERM", "Not allowed");
+		});
+		w.imap.log.length = 0;
+
+		await drain();
+
+		assert.equal(w.imap.commands("LIST").length, 1);
+		for (const { messageId } of erased) {
+			assert.equal(
+				(await w.row(messageId))?.syncStatus,
+				MessageSyncStatus.abandoned,
+			);
+		}
+	});
+});

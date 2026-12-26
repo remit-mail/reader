@@ -7,7 +7,11 @@ import type {
 	PublicOperationHandler,
 	PublicOperationIds,
 } from "../types.js";
-import { AccountDetailOperations, AccountOperations } from "./account.js";
+import {
+	AccountDetailOperations,
+	AccountOpenChangeOperations,
+	AccountOperations,
+} from "./account.js";
 import {
 	AccountSignInOperations,
 	MicrosoftOAuthOperations,
@@ -16,6 +20,7 @@ import {
 } from "./account-oauth.js";
 import { AddressDetailOperations, AddressOperations } from "./address.js";
 import { CalendarDetailOperations, CalendarOperations } from "./calendar.js";
+import { CalendarChangeOperations } from "./calendar-change.js";
 import {
 	CalendarEventDetailOperations,
 	CalendarEventOperations,
@@ -83,6 +88,7 @@ export const handlers = {
 	...AccountDetailOperations,
 	...MicrosoftOAuthOperations,
 	...OAuthOperations,
+	...AccountOpenChangeOperations,
 	...AccountSignInOperations,
 	...MailboxOperations,
 	...MailboxDetailOperations,
@@ -100,6 +106,7 @@ export const handlers = {
 	...CalendarFeedDetailOperations,
 	...CalendarEventOperations,
 	...CalendarEventDetailOperations,
+	...CalendarChangeOperations,
 	...CalendarFreeBusyOperations,
 	...UserSettingsOperations,
 	...ClassificationStatsOperations,

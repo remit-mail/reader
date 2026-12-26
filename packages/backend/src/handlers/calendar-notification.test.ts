@@ -8,6 +8,7 @@ import {
 	recordingQueue,
 } from "@remit/data-ports/recording-queue";
 import {
+	AccountAuthType,
 	AccountService,
 	CalendarColor,
 	ConnectionState,
@@ -195,6 +196,15 @@ describe("a report of a change", () => {
 			),
 		"removed account": () =>
 			client.account.markRemoved(calendar.accountId, Date.now()),
+		"account whose sign-in was taken off": async () => {
+			const { accountConfigId, accountId } = calendar;
+			await client.account.update(accountId, {
+				authType: AccountAuthType.Password,
+			});
+			await client.calendarStore.commit([
+				{ kind: "RemoveSignIn", accountConfigId, accountId, changeIds: [] },
+			]);
+		},
 		"account whose calendar is off": () =>
 			client.account.update(calendar.accountId, {
 				syncedServices: [AccountService.Mail],

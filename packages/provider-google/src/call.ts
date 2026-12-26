@@ -1,3 +1,5 @@
+import { AccessTokenRefusedError } from "@remit/mail-oauth-service";
+
 export const GOOGLE_CALENDAR_API = "https://www.googleapis.com/calendar/v3";
 
 const TIMEOUT_MS = 30_000;
@@ -26,8 +28,10 @@ export interface GoogleRequest {
 }
 
 /**
- * One call to Google's Calendar API. Throws a `GoogleError` for a refusal, and
- * something else when there is no answer: then nobody knows if it did its work.
+ * One call to Google's Calendar API. Throws an `AccessTokenRefusedError` when
+ * Google doesn't take the token, and a `GoogleError` for another refusal. It
+ * throws something else when there is no answer: then nobody knows if it did its
+ * work.
  */
 export type CallGoogle = <T>(
 	token: string,
@@ -61,9 +65,10 @@ export const googleCaller =
 		// A server on the way can refuse with a page instead of JSON.
 		const isJson = response.headers.get("content-type")?.includes("json");
 		const { error }: GoogleRefusal = isJson ? JSON.parse(text) : {};
-		throw new GoogleError(
-			response.status,
-			error?.errors?.[0]?.reason ?? "",
-			error?.message ?? "",
-		);
+		const reason = error?.errors?.[0]?.reason ?? "";
+		const explanation = error?.message ?? "";
+		if (response.status === 401) {
+			throw new AccessTokenRefusedError(`Google said: ${explanation}`);
+		}
+		throw new GoogleError(response.status, reason, explanation);
 	};

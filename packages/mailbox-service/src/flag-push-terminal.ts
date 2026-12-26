@@ -90,7 +90,11 @@ export const resolveExhaustedFlagPushFailure = async (
 	if (isGone) {
 		const reconciled =
 			!isGivenBack(input.placement) &&
-			(await deps.messageService.deleteIfPlacement(messageId, input.placement));
+			(await deps.messageService.deleteIfPlacement(
+				messageId,
+				input.placement,
+				"MayReturn",
+			));
 		deps.log.info(
 			{
 				metric: "flag_push_stale_row_reconciled",

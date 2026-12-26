@@ -288,6 +288,40 @@ export function accountRepositoryConformance(
 			assert.equal(stored.oauthRefreshTokenHash, undefined);
 		});
 
+		test("what a job learns about a sign-in lands only on that sign-in", async () => {
+			const { accountId } = await repo.create({
+				...accountInput(harness.makeId()),
+				oauthRefreshTokenHash: "first",
+			});
+
+			// Another write in between doesn't matter, because it is no new sign-in.
+			await repo.update(accountId, { imapHost: "imap.example.org" });
+			const renewed = await repo.updateSignIn(accountId, "first", {
+				oauthRefreshTokenHash: "renewed",
+			});
+			assert.equal(renewed?.oauthRefreshTokenHash, "renewed");
+			for (const late of ["first", undefined]) {
+				assert.equal(
+					await repo.updateSignIn(accountId, late, { lastError: "late" }, [
+						"oauthRefreshTokenHash",
+					]),
+					null,
+				);
+			}
+			assert.deepEqual(await repo.get(accountId), renewed);
+
+			const ended = await repo.updateSignIn(accountId, "renewed", {}, [
+				"oauthRefreshTokenHash",
+			]);
+			assert.equal(ended?.oauthRefreshTokenHash, undefined);
+			assert.notEqual(
+				await repo.updateSignIn(accountId, undefined, { lastError: "none" }),
+				null,
+			);
+			await repo.markRemoved(accountId, 1_700_000_000_006);
+			assert.equal(await repo.updateSignIn(accountId, undefined, {}), null);
+		});
+
 		test("marking an account that is already gone is no error", async () => {
 			await repo.markRemoved(harness.makeId(), 1_700_000_000_006);
 		});

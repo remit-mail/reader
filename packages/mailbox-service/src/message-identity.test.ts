@@ -86,7 +86,7 @@ const watermark = async (mailbox: MailboxItem) =>
 
 /** Run `then` right before the store's next `method`, as another process would. */
 const beforeNext = (
-	method: "saveSighted" | "renumberUids",
+	method: "saveSighted" | "renumberUids" | "listIdentityCandidates",
 	then: () => Promise<unknown>,
 ) => {
 	const call = store.message[method].bind(store.message);
@@ -203,6 +203,48 @@ it("syncs a folder past a mail that is too large to compare, and claims no row f
 		[{ messageId, mailboxId: inbox.mailboxId, uid }],
 	);
 	assert.equal(await watermark(archive), newer);
+});
+
+describe("a move of our own that ends between the two reads of a sync", () => {
+	/** The mail server has moved the mail, and Remit still has to write its new UID. */
+	const almostMoved = async () => {
+		const { uid, messageId } = await arrive(inbox, NAMED);
+		await startMove(messageId, inbox, uid, archive);
+		const moved = await move(inbox, uid, archive);
+		beforeNext("listIdentityCandidates", () =>
+			store.message.updateUid(messageId, moved, archive.mailboxId),
+		);
+		return { mailboxId: archive.mailboxId, messageId, uid: moved };
+	};
+
+	it("leaves the mail its one row, and the folder moves on", async () => {
+		const row = await almostMoved();
+
+		await sync(archive);
+
+		assert.deepEqual(await rows(), [row]);
+		assert.equal(await watermark(archive), row.uid);
+	});
+
+	it("still gives a second copy in the folder a row of its own", async () => {
+		const older = imap.deliver("Archive", NAMED);
+		const row = await almostMoved();
+		const newer = imap.deliver("Archive", NAMED);
+
+		await sync(archive);
+
+		const listed = await rows();
+		assert.deepEqual(listed.map(({ uid }) => uid).sort(), [
+			older,
+			row.uid,
+			newer,
+		]);
+		assert.deepEqual(
+			listed.filter(({ messageId }) => messageId === row.messageId),
+			[row],
+		);
+		assert.equal(await watermark(archive), newer);
+	});
 });
 
 describe("two mails that look alike", () => {

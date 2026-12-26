@@ -32,9 +32,9 @@ export type AccountDataPurgeSubtreeItem = {
  * - `subtrees`: delete each `{ threadMessageId, messageId }` subtree (the
  *   Message, its child entities, and the listing). Idempotent.
  * - `container`: the last message — delete the mail that is still in the
- *   account's folders, the account-keyed container rows (mailboxes, outbox,
- *   locks), the S3 prefix, the CloudFront cache, and then the account row with
- *   its settings. The tenant-shared Address is never deleted.
+ *   account's folders, the container rows (mailboxes, locks), the S3 prefix,
+ *   the CloudFront cache, and then the account row with its outbox and
+ *   settings. The tenant-shared Address is never deleted.
  */
 export type AccountDataPurgeFinalizeEvent =
 	| {
