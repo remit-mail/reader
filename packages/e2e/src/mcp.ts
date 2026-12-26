@@ -32,7 +32,7 @@ export const mcpOrigin = (): string => {
 	return `http://localhost:${port}`;
 };
 
-const compose = (...args: string[]): void => {
+export const compose = (...args: string[]): void => {
 	execFileSync(
 		"docker",
 		[

@@ -17,7 +17,7 @@ import {
 } from "@remit/domain-enums";
 import type { ProviderList } from "@remit/mail-oauth-service";
 import { googleProvider } from "@remit/provider-google";
-import { BodySyncService } from "./body-sync.js";
+import { BodySyncService, TEXT_IS_LATE_AFTER_MS } from "./body-sync.js";
 import { PlacementMoveService } from "./placement-move.js";
 import { SyncWarningService } from "./sync-warning.js";
 import { eml, FakeImapServer } from "./test-helpers/fake-imap.js";
@@ -131,6 +131,7 @@ const arriveAndSync = async (
 	raw: Buffer,
 	thresholds: SpamThresholds,
 	providers: ProviderList = async () => [],
+	beforeItsText: () => void = () => {},
 ): Promise<string> => {
 	const { store, account, inbox } = world;
 	const uid = world.imap.deliver(inbox.fullPath, raw, {
@@ -138,6 +139,7 @@ const arriveAndSync = async (
 	});
 	await syncFolder(store, account, inbox, world.imap);
 	const { messageId } = await messageAtUid(store, inbox, uid);
+	beforeItsText();
 	await bodySync(thresholds, providers).syncBodies(
 		[messageId],
 		account.accountId,
@@ -280,6 +282,30 @@ describe("body sync with a spam service", () => {
 			screen: { rule: "Vip" },
 		});
 	});
+});
+
+it("labels junk whose text comes long after it in place, and the sender earns no trust with it", async (t) => {
+	const messageId = await arriveAndSync(
+		STRANGER,
+		JUNK_FROM_A_SCORE_OF_005,
+		undefined,
+		() =>
+			t.mock.timers.enable({
+				apis: ["Date"],
+				now: Date.now() + TEXT_IS_LATE_AFTER_MS + 1000,
+			}),
+	);
+
+	const { store, account, inbox, queue } = world;
+	const row = await store.message.get(messageId);
+	assert.equal(row.mailboxId, inbox.mailboxId);
+	assert.equal(row.movedByRemit, false);
+	assert.deepEqual(queue.sent, []);
+	assert.deepEqual(await labelNames(messageId), ["Spam"]);
+	const [sender] = await store.address.getAddress(account.accountConfigId, [
+		strangerAddressId(),
+	]);
+	assert.equal(sender?.inboundCount ?? 0, 0);
 });
 
 describe("body sync where the mail server empties Junk", () => {

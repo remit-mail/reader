@@ -101,6 +101,14 @@ export interface AccountMail {
 	bodyStorageKey?: string;
 }
 
+/** A mail whose text is not stored, and where the mail server has it. */
+export interface MailWithoutText {
+	messageId: string;
+	mailboxId: string;
+	uidValidity: number;
+	uid: number;
+}
+
 /**
  * The scheduling part an outbox message is created with. Its `outboxMessageId`
  * and `accountConfigId` are the message's own.

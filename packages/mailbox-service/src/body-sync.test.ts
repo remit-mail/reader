@@ -1,5 +1,11 @@
 import assert from "node:assert/strict";
-import { afterEach, beforeEach, describe, it } from "node:test";
+import {
+	afterEach,
+	beforeEach,
+	describe,
+	it,
+	type TestContext,
+} from "node:test";
 import {
 	DEFAULT_CALENDAR_URL_SEGMENT,
 	provisionDefaultCalendar,
@@ -29,7 +35,11 @@ import {
 	MessageClassificationState,
 } from "@remit/domain-enums";
 import { computeChecksum, type StorageService } from "@remit/storage-service";
-import { type BodySyncFolder, BodySyncService } from "./body-sync.js";
+import {
+	type BodySyncFolder,
+	BodySyncService,
+	TEXT_IS_LATE_AFTER_MS,
+} from "./body-sync.js";
 import { contentHashOf } from "./content-hash.js";
 import { FlagPushService } from "./flag-push.js";
 import { FlagQueueService } from "./flag-queue.js";
@@ -780,6 +790,7 @@ describe("a standing filter runs on the first store", () => {
 		});
 
 		const row = await messageRow(messageId);
+		assert.ok(row.bodyStorageKey);
 		assert.equal(row.mailboxId, world.archive.mailboxId);
 		assert.equal(row.filterMove, undefined);
 	});
@@ -824,6 +835,99 @@ describe("an unsubscribed sender's mail is marked read once", () => {
 		await read(bodySync({ unsubscribe: true }), messageId);
 
 		assert.equal((await threadRows(messageId))[0].isRead, false);
+	});
+});
+
+describe("mail whose text comes long after it", () => {
+	const later = (t: TestContext) =>
+		t.mock.timers.enable({
+			apis: ["Date"],
+			now: Date.now() + TEXT_IS_LATE_AFTER_MS + 1000,
+		});
+
+	for (const path of ["a sync", "opening it"] as const) {
+		const store = (service: BodySyncService, messageId: string) =>
+			path === "a sync" ? sync(service, [messageId]) : read(service, messageId);
+
+		it(`gets a filter's label and stays where it is, through ${path}`, async (t) => {
+			const label = await world.store.label.create({
+				accountConfigId: world.account.accountConfigId,
+				name: "Trips",
+			});
+			await addFilter(
+				[{ field: FilterClauseField.Subject, value: "invitation" }],
+				world.travel.mailboxId,
+				label.labelId,
+			);
+			const messageId = await arrive(TRAVEL_INVITATION);
+			later(t);
+
+			await store(bodySync({ filters: true, placement: true }), messageId);
+
+			const row = await messageRow(messageId);
+			assert.ok(row.bodyStorageKey);
+			assert.equal(row.mailboxId, world.inbox.mailboxId);
+			assert.equal(row.filterMove, undefined);
+			assert.equal(row.movedByRemit, false);
+			assert.deepEqual(
+				(await world.store.messageLabel.listByMessageId(messageId)).map(
+					({ labelId }) => labelId,
+				),
+				[label.labelId],
+			);
+			assert.deepEqual(world.queue.sent, []);
+		});
+
+		it(`stays unread in the Inbox when its sender is blocked or unsubscribed, through ${path}`, async (t) => {
+			await flagSender("someone@example.com", {
+				blocked: { value: true, setAt: 1 },
+				unsubscribed: { value: true, setAt: 1 },
+			});
+			const messageId = await arrive(FROM_SOMEONE);
+			later(t);
+
+			await store(bodySync({ placement: true, unsubscribe: true }), messageId);
+
+			const row = await messageRow(messageId);
+			assert.ok(row.bodyStorageKey);
+			assert.equal(row.mailboxId, world.inbox.mailboxId);
+			assert.equal((await threadRows(messageId))[0].isRead, false);
+			assert.deepEqual(world.queue.sent, []);
+		});
+	}
+
+	it("is not taken out of Junk or into Archive", async (t) => {
+		await flagSender("someone@example.com", {
+			autoArchive: { value: true, setAt: 1 },
+			vip: { value: true, setAt: 1 },
+		});
+		const inInbox = await arrive(FROM_SOMEONE);
+		const inJunk = await arrive(FROM_SOMEONE, world.junk);
+		later(t);
+		const service = bodySync({ placement: true });
+
+		await sync(service, [inInbox]);
+		await sync(service, [inJunk], { mailbox: world.junk });
+
+		assert.equal((await messageRow(inInbox)).mailboxId, world.inbox.mailboxId);
+		const row = await messageRow(inJunk);
+		assert.ok(row.bodyStorageKey);
+		assert.equal(row.mailboxId, world.junk.mailboxId);
+	});
+});
+
+describe("a text that was asked for because it got lost", () => {
+	it("is left as it is when it is back in the storage", async () => {
+		const storage = world.store.storage();
+		const messageId = await arrive(PERSONAL);
+		await sync(bodySync({ storage }), [messageId]);
+		const { bodyStorageKey } = await messageRow(messageId);
+		const fetches = world.imap.commands("BODY").length;
+
+		await sync(bodySync({ storage }), [messageId], { force: true });
+
+		assert.equal(world.imap.commands("BODY").length, fetches);
+		assert.equal((await messageRow(messageId)).bodyStorageKey, bodyStorageKey);
 	});
 });
 
@@ -961,6 +1065,39 @@ describe("body sync and the quarantine", () => {
 
 		assert.equal(result.skippedCount, 1);
 		assert.equal((await messageRow(messageId)).bodyStorageKey, undefined);
+	});
+
+	it("drops the warning of a mail that it sets aside", async () => {
+		const messageId = await arrive(PERSONAL);
+		const { uid } = await messageRow(messageId);
+		const held = world.imap.folder("INBOX").messages.get(uid);
+		assert.ok(held);
+		held.raw = Buffer.from(`X-Long: ${"a".repeat(1024 * 1024)}`);
+		const { account, inbox, store } = world;
+		await store.syncWarning.recordFailures([
+			{
+				accountConfigId: account.accountConfigId,
+				accountId: account.accountId,
+				mailboxId: inbox.mailboxId,
+				uidValidity: inbox.uidValidity,
+				uid,
+				stage: "Body",
+			},
+		]);
+
+		await sync(bodySync({ quarantine: true }), [messageId]);
+
+		const setAside = await store.quarantine.listByAccountConfigId(
+			account.accountConfigId,
+		);
+		assert.deepEqual(
+			setAside.map((item) => item.uid),
+			[uid],
+		);
+		assert.deepEqual(
+			await store.syncWarning.listByMailboxId(inbox.mailboxId),
+			[],
+		);
 	});
 
 	it("requeues a storage failure rather than calling the message unreadable", async () => {

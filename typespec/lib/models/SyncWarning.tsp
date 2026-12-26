@@ -10,10 +10,13 @@ namespace RemitImap;
 @doc("""
   A message that failed to sync and was not set aside (issue #1400).
   
-  A warning only observes: it never filters a uid out of a round or moves a
-  cursor. Each failure raises `attempts` on one row, and the row is deleted
-  when the message later syncs. Whether a row is retrying or has given up is
-  derived from `stage` and `attempts`, never stored.
+  A warning never filters a uid out of a round or moves a cursor. Each failure
+  raises `attempts` on one row, and the row is deleted when the message later
+  syncs. Whether a row is retrying or has given up is derived from `stage` and
+  `attempts`, never stored.
+  
+  An account sync asks once more for a text that stayed missing. It counts that in
+  `attempts` before it asks, and so knows later that it did.
   """)
 @entity("syncWarning", "remit")
 @doc("Get one warning by identity. `syncWarningId` is derived from (accountId, mailboxId, uidValidity, uid, stage), so a repeated failure raises `attempts` on the same row.")
@@ -71,7 +74,7 @@ model SyncWarning {
   @visibility(Lifecycle.Read)
   stage: SyncWarningStage;
 
-  @doc("Rounds that failed on this message so far.")
+  @doc("Rounds that failed on this message so far. Asking once more for its text counts as one.")
   @visibility(Lifecycle.Read)
   attempts: int32;
 

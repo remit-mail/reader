@@ -20,8 +20,8 @@ export interface SyncMessageBodyEvent {
 	messages?: SyncMessageBodyTarget[];
 	/**
 	 * True when `bodyStorageKey` is set but the storage object is missing, so the
-	 * worker must bypass its "already stored" skip guard and re-fetch even though
-	 * the DB row is stale. A `/content` read only asks for such a mail.
+	 * worker must ask the storage and not the stale DB row, and re-fetch a mail that
+	 * is still gone. A `/content` read only asks for such a mail.
 	 */
 	force: boolean;
 }

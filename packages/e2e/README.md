@@ -51,9 +51,10 @@ Both also publish the queue sidecar on loopback (`E2E_QUEUE_PORT`), which is the
 one internal listener either lane puts on the host. At-least-once delivery is
 the queue's property and not the app's, so a redelivered event cannot be asked
 for over any public surface; a spec that wants one speaks the same SQS protocol
-the workers do and puts the event back itself (`src/queue.ts`). Nothing else in
-the suite reaches past the public surface, and a real deployment keeps this port
-on the compose network.
+the workers do and puts the event back itself (`src/queue.ts`). A real deployment
+keeps this port on the compose network. The one other place where the suite
+reaches past the public surface is `src/storage.ts`, which removes the stored text
+of a mail: no surface can lose a file.
 
 What the source stack does not have is the packaged edge: no Caddy, no APISIX.
 The browser talks to vite, whose proxy table mirrors the Caddy routing 1:1.

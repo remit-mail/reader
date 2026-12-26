@@ -13,7 +13,11 @@ import type {
 } from "@remit/data-ports";
 import { AccountRemovedError } from "@remit/data-ports/errors";
 import type { CanonicalMailboxRoleValue } from "@remit/data-ports/folder-role";
-import { ConnectionState, SyncPhase } from "@remit/domain-enums";
+import {
+	ConnectionState,
+	SyncPhase,
+	SyncWarningStage,
+} from "@remit/domain-enums";
 import type { Logger } from "@remit/logger";
 import {
 	type AdoptLabelFolderDeps,
@@ -24,6 +28,7 @@ import {
 	reconcileRemitFolders,
 	shownConnection,
 	standardMailboxManagement,
+	TEXT_IS_LATE_AFTER_MS,
 } from "@remit/mailbox-service";
 import pMap from "p-map";
 import {
@@ -35,7 +40,11 @@ import {
 import type { ConnectionPool } from "../connection-pool.js";
 import type { ProcessContext } from "../context.js";
 import { type EmitEvent, emitFrom, SYNC_MESSAGES_PENDING } from "../emit.js";
-import type { SyncMailboxesEvent, SyncMessagesEvent } from "../events.js";
+import type {
+	SyncMailboxesEvent,
+	SyncMessageBodyEvent,
+	SyncMessagesEvent,
+} from "../events.js";
 import { isStale } from "../freshness.js";
 import { withOAuthLifecycle } from "../with-oauth-lifecycle.js";
 import { buildLifecycleDeps } from "../with-oauth-lifecycle-deps.js";
@@ -149,6 +158,7 @@ export const syncMailboxes = async (
 					ctx.config.mailboxFreshnessMs,
 					stop,
 				);
+				await askForMissingTexts(ctx, account, stop);
 			} catch (err) {
 				if (err instanceof AccountRemovedError) throw err;
 				const message = err instanceof Error ? err.message : String(err);
@@ -392,6 +402,58 @@ const wakeOwedFlagPushes = async (
 	await pMap(owed, (marker) => flagPushQueue.wake(marker), {
 		concurrency: FLAG_PUSH_DRAIN_CONCURRENCY,
 	});
+};
+
+/**
+ * Ask once more for the texts that are still missing long after their mail came in.
+ * The job that came with such a mail is over, and nothing else asks for it. The
+ * warning is written before the job is sent, so that each mail is asked for once.
+ * The round does it rather than message sync, because an unchanged folder skips
+ * message sync.
+ */
+const askForMissingTexts = async (
+	ctx: ProcessContext,
+	{ accountConfigId, accountId }: AccountItem,
+	stop: () => Promise<void>,
+): Promise<void> => {
+	const { client, config, log } = ctx;
+	const mails = await client.message.listWithoutText(
+		{ accountConfigId, accountId },
+		{
+			before: Date.now() - TEXT_IS_LATE_AFTER_MS,
+			maxAttempts: config.attempts.body,
+			limit: config.bodyBatchSize,
+		},
+	);
+	if (mails.length === 0) return;
+
+	log.info(
+		{ accountId, count: mails.length },
+		"Found mail that is still without its text; asking for it once more",
+	);
+	await stop();
+	await client.syncWarning.recordFailures(
+		mails.map(({ mailboxId, uidValidity, uid }) => ({
+			accountConfigId,
+			accountId,
+			mailboxId,
+			uidValidity,
+			uid,
+			stage: SyncWarningStage.Body,
+		})),
+	);
+	const emit = emitFrom(ctx);
+	for (const mailboxId of new Set(mails.map((mail) => mail.mailboxId))) {
+		const inFolder = mails.filter((mail) => mail.mailboxId === mailboxId);
+		const event: Omit<SyncMessageBodyEvent, "eventId" | "timestamp"> = {
+			type: "SYNC_MESSAGE_BODY",
+			accountId,
+			mailboxId,
+			messageIds: inFolder.map(({ messageId }) => messageId),
+			messages: inFolder.map(({ messageId, uid }) => ({ messageId, uid })),
+		};
+		await emit(event);
+	}
 };
 
 type SyncMessagesInput = Omit<SyncMessagesEvent, "eventId" | "timestamp">;

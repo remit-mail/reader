@@ -39,6 +39,8 @@ export interface PlaceMessageInput {
 	sender: SenderPlacement;
 	junk: boolean;
 	move: boolean;
+	/** The person can have seen the mail where it is, so nothing moves it. */
+	textIsLate: boolean;
 	junkExit: JunkExit;
 	/** Where the spam check may not put mail of this account. */
 	spamCheckKeepsOutOf: () => Promise<readonly FolderRole[]>;
@@ -52,7 +54,7 @@ export type PlacementUpdate = Pick<
 
 export type PlaceMessageResult =
 	| { state: "Skipped" }
-	/** Judged junk, and left where it is because the server empties Junk. */
+	/** Judged junk, and left where it is: the server empties Junk, or the text came late. */
 	| { state: "KeptFromJunk"; update: PlacementUpdate }
 	| { state: "Decided"; update: PlacementUpdate };
 
@@ -91,7 +93,8 @@ const mayNotMoveTo = async (
  * leaves Junk on every arrival.
  *
  * Junk mail stays where it is when the mail server empties the Junk folder, or a
- * wrong answer would cost the person that mail.
+ * wrong answer would cost the person that mail. A mail whose text came late stays
+ * where it is whatever is decided.
  */
 export const placeMessage = async (
 	deps: PlaceMessageDeps,
@@ -131,7 +134,7 @@ export const placeMessage = async (
 
 	if (
 		destination === "junk" &&
-		(await mayNotMoveTo(deps, input, target.mailboxId))
+		(input.textIsLate || (await mayNotMoveTo(deps, input, target.mailboxId)))
 	) {
 		return {
 			state: "KeptFromJunk",
@@ -141,6 +144,8 @@ export const placeMessage = async (
 			},
 		};
 	}
+
+	if (input.textIsLate) return { state: "Decided", update: decided };
 
 	const isRescue =
 		verdict.action === "move-to-inbox" &&

@@ -603,7 +603,7 @@ export class MessageSyncService {
 		const enumerationComplete = !hasMore && failedUids.size === 0;
 
 		await this.settleHeaderWarnings(accountConfigId, mailbox, box.uidvalidity, {
-			failedUids: [...saveFailedUids, ...envelopeLessUidsOf(messages)],
+			failedUids: [...saveFailedUids, ...unusableUids],
 			syncedUids: syncedUidsOf(outcomes),
 			serverUids: { kind: "Listed", uids: allUids },
 		});
@@ -942,7 +942,7 @@ export class MessageSyncService {
 		const caughtUp = changed.complete && !hasMore && failedUids.size === 0;
 
 		await this.settleHeaderWarnings(accountConfigId, mailbox, box.uidvalidity, {
-			failedUids: [...saveFailedUids, ...envelopeLessUidsOf(messages)],
+			failedUids: [...saveFailedUids, ...unusableUids],
 			syncedUids: syncedUidsOf(outcomes),
 			serverUids: {
 				kind: "OnRequest",

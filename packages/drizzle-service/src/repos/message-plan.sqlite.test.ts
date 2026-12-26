@@ -109,6 +109,32 @@ describe("message lookups without sqlite_stat1", () => {
 		);
 	});
 
+	test("listWithoutText looks only at mail without a text", async () => {
+		const plan = queryPlan(
+			sqlite,
+			await selectsIssuedDuring(() =>
+				repos.message.listWithoutText(
+					{ accountConfigId: "config", accountId: "account" },
+					{ before: 1, maxAttempts: 3, limit: 200 },
+				),
+			),
+		);
+
+		assert.deepEqual(
+			plan.filter((detail) => /^(SCAN|SEARCH) /.test(detail)),
+			[
+				"SEARCH message USING INDEX message_by_body_storage_key (body_storage_key=?)",
+				"SEARCH mailbox USING INDEX sqlite_autoindex_mailbox_1 (mailbox_id=?)",
+				"SEARCH quarantine USING INDEX quarantine_by_account_config_id (account_config_id=?)",
+				"SEARCH sync_warning USING INDEX sync_warning_by_account_config_id (account_config_id=?)",
+			],
+		);
+		assert.deepEqual(
+			plan.filter((detail) => /CORRELATED/.test(detail)),
+			[],
+		);
+	});
+
 	test("listAllInOrLeaving reads the folder's rows and the pending ones, never all mail", async () => {
 		const plan = queryPlan(
 			sqlite,

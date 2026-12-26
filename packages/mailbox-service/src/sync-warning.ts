@@ -31,7 +31,11 @@ const listedUids = async (
 export class SyncWarningService {
 	constructor(private readonly repository: ISyncWarningRepository) {}
 
-	/** `beforeClearing` hears whose warning goes. When it fails, every warning stays for the next round. */
+	/**
+	 * `beforeClearing` hears whose warning goes. When it fails, every warning stays:
+	 * for the next round of a job, or for a replay of it when a person opened the
+	 * mail, because its text is stored by then.
+	 */
 	async settle(
 		context: SyncWarningContext,
 		stage: SyncWarningItem["stage"],

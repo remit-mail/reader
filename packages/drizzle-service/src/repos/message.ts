@@ -16,6 +16,7 @@ import {
 	SPAM_SCORE_BAND_WIDTH,
 } from "@remit/data-ports";
 import { decodeToken, encodeToken } from "@remit/data-ports/continuation-token";
+import { SyncWarningStage } from "@remit/domain-enums";
 import {
 	and,
 	asc,
@@ -68,6 +69,8 @@ import {
 	messageTable,
 	rawMessageStorageTable,
 } from "../schema/message-data.js";
+import { quarantineTable } from "../schema/quarantine.js";
+import { syncWarningTable } from "../schema/sync-warning.js";
 import { threadMessageTable } from "../schema/thread-message.js";
 import type { SearchIndex } from "../search/thread-message-search.js";
 import { inList, pairInList } from "./in-list.js";
@@ -1166,6 +1169,72 @@ export class DrizzleMessageRepository implements IMessageRepository {
 			),
 			continuationToken: last && encodeToken({ row: last.row }),
 		};
+	}
+
+	async listWithoutText(
+		{
+			accountConfigId,
+			accountId,
+		}: Parameters<IMessageRepository["listWithoutText"]>[0],
+		{
+			before,
+			maxAttempts,
+			limit,
+		}: Parameters<IMessageRepository["listWithoutText"]>[1],
+	): ReturnType<IMessageRepository["listWithoutText"]> {
+		const uidOnServer = sql`(${messageTable.mailboxId}, ${mailboxTable.uidValidity}, ${messageTable.uid})`;
+		const setAside = this.db
+			.select({
+				mailboxId: quarantineTable.mailboxId,
+				uidValidity: quarantineTable.uidValidity,
+				uid: quarantineTable.uid,
+			})
+			.from(quarantineTable)
+			.where(eq(quarantineTable.accountConfigId, accountConfigId));
+		const notAskedNow = this.db
+			.select({
+				mailboxId: syncWarningTable.mailboxId,
+				uidValidity: syncWarningTable.uidValidity,
+				uid: syncWarningTable.uid,
+			})
+			.from(syncWarningTable)
+			.where(
+				and(
+					eq(syncWarningTable.accountConfigId, accountConfigId),
+					eq(syncWarningTable.stage, SyncWarningStage.Body),
+					or(
+						gte(syncWarningTable.createdAt, before),
+						gt(syncWarningTable.attempts, maxAttempts),
+					),
+				),
+			);
+		// The CROSS JOIN keeps SQLite starting at the mail without a text. It would
+		// start at the folders otherwise.
+		return this.db
+			.select({
+				messageId: messageTable.messageId,
+				mailboxId: messageTable.mailboxId,
+				uidValidity: mailboxTable.uidValidity,
+				uid: messageTable.uid,
+			})
+			.from(messageTable)
+			.crossJoin(mailboxTable)
+			.where(
+				and(
+					isNull(messageTable.bodyStorageKey),
+					eq(messageTable.status, "active"),
+					gt(messageTable.uid, 0),
+					lt(messageTable.createdAt, before),
+					eq(mailboxTable.mailboxId, messageTable.mailboxId),
+					eq(mailboxTable.accountId, accountId),
+					inArray(mailboxTable.syncStatus, ["synced", "failed"]),
+					eq(mailboxTable.cursorState, "normal"),
+					eq(mailboxTable.statusRefused, false),
+					sql`${uidOnServer} not in ${setAside}`,
+					sql`${uidOnServer} not in ${notAskedNow}`,
+				),
+			)
+			.limit(limit);
 	}
 
 	async listAllInOrLeaving(mailboxId: string): Promise<MessageItem[]> {
