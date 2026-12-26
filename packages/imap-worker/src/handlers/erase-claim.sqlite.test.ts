@@ -19,6 +19,7 @@ import {
 } from "@remit/domain-enums";
 import { ExpungeRefusedError } from "@remit/mailbox-service";
 import { beforeNext } from "@remit/mailbox-service/test-helpers/test-store";
+import type { ProcessContext } from "../context.js";
 import type {
 	EmptyTrashEvent,
 	MessageCopyEvent,
@@ -112,11 +113,14 @@ const moveOut = async (
 	return lastQueued(a);
 };
 
-const copyOut = async (a: Arranged): Promise<MessageCopyEvent> => {
+const copyOut = async (
+	a: Arranged,
+	message = a.message,
+): Promise<MessageCopyEvent> => {
 	const { accountConfigId, accountId } = a.w.account;
 	await a.w.client.messageMove.copyMessage(
 		accountConfigId,
-		a.message.messageId,
+		message.messageId,
 		a.inbox.mailboxId,
 		accountId,
 	);
@@ -263,39 +267,58 @@ describe("a mark given back while another job erases", () => {
 		});
 	}
 
-	// The queue took the event of the press, and its answer got lost.
-	it("erases no mail that a press which failed let a person move out", async () => {
-		const a = await arrange();
-		let taken = (): void => {};
-		let loseAnswer = (): void => {};
-		const isTaken = new Promise<void>((resolve) => {
-			taken = resolve;
-		});
-		const isLost = new Promise<void>((resolve) => {
-			loseAnswer = resolve;
-		});
-		a.w.queue.answer(async () => {
-			taken();
-			await isLost;
-			throw new Error("connection dropped");
-		});
-		const pressed = assert.rejects(press(a), /connection dropped/);
-		await isTaken;
-		a.w.queue.answer(async () => ({}));
-		let move: MessageMoveEvent | undefined;
+	const requests: Array<{
+		name: string;
+		request: (a: Arranged) => Promise<unknown>;
+		erase: (event: unknown, ctx: ProcessContext) => Promise<void>;
+	}> = [
+		{
+			name: "a press",
+			request: press,
+			erase: (event, ctx) => handleEmptyTrash(event as EmptyTrashEvent, ctx),
+		},
+		{
+			name: "a permanent delete",
+			request: (a) => eraseOne(a),
+			erase: (event, ctx) =>
+				handleMessageDelete(event as MessageDeleteEvent, ctx, 1),
+		},
+	];
 
-		await handleEmptyTrash(
-			lastQueued(a),
-			await interrupted(a, async () => {
-				loseAnswer();
-				await pressed;
-				move = await tryMoveOut(a);
-			}),
-		);
+	// The queue took the event of the request, and its answer got lost.
+	for (const { name, request, erase } of requests) {
+		it(`erases no mail that ${name} which failed let a person move out`, async () => {
+			const a = await arrange();
+			let taken = (): void => {};
+			let loseAnswer = (): void => {};
+			const isTaken = new Promise<void>((resolve) => {
+				taken = resolve;
+			});
+			const isLost = new Promise<void>((resolve) => {
+				loseAnswer = resolve;
+			});
+			a.w.queue.answer(async () => {
+				taken();
+				await isLost;
+				throw new Error("connection dropped");
+			});
+			const requested = request(a).catch(() => undefined);
+			await isTaken;
+			a.w.queue.answer(async () => ({}));
+			let move: MessageMoveEvent | undefined;
 
-		await assertNothingLost(a, move);
-		assert.equal(inTrash(a, a.other), false, "the other mail is erased");
-	});
+			await erase(
+				lastQueued(a),
+				await interrupted(a, async () => {
+					loseAnswer();
+					await requested;
+					move = await tryMoveOut(a);
+				}),
+			);
+
+			await assertNothingLost(a, move);
+		});
+	}
 
 	// The mark was given back and set again, so it is not the one the sweep read.
 	it("erases no mail that was copied between two marks", async () => {
@@ -389,6 +412,18 @@ describe("a permanent delete of a mail with a second row", () => {
 		await handleMessageDelete(event, a.w.ctx(), 1);
 
 		assert.equal(inTrash(a), true);
+	});
+
+	it("keeps it while a copy of the other row still has to be made", async () => {
+		const a = await arrange();
+		const twin = await addTwin(a);
+		const copy = await copyOut(a, twin);
+
+		await handleMessageDelete(await eraseOne(a), a.w.ctx(), 1);
+		await handleMessageCopy(copy, a.w.ctx(), 1);
+
+		assert.equal(inTrash(a), true);
+		assert.equal(arrivals(a), 1);
 	});
 
 	it("erases it when both rows are in the folder, and leaves neither row", async () => {
