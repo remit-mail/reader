@@ -1,12 +1,13 @@
 import assert from "node:assert/strict";
 import { after, before, describe, test } from "node:test";
 import type { CreateThreadMessageInput } from "@remit/data-ports";
-import { sql } from "drizzle-orm";
+import { eq, sql } from "drizzle-orm";
 import { NODE_SQLITE_LIMITS } from "../bound-parameters.js";
 import { syncStore } from "../databases.js";
 import { messageObjectsInMemory } from "../repos/message-objects.js";
 
 import { messageSearchTextTable } from "../schema/message-data.js";
+import { threadMessageTable } from "../schema/thread-message.js";
 import { openMemorySqlite } from "../sqlite.js";
 import { createSqliteRepositories } from "../sqlite-repositories.js";
 import { applyMigrationSet } from "../test-shipped-sqlite-schema.js";
@@ -288,5 +289,26 @@ describe("the thread-message search index in its own database", () => {
 			late.threadMessageId,
 			early.threadMessageId,
 		]);
+	});
+
+	test("keeps no words of a mail that went while they were written", async () => {
+		const { threadMessageId } = await repo.create(
+			input({ subject: "Fleeting mail" }),
+		);
+		const store = syncStore(search.db, NODE_SQLITE_LIMITS, search.immediate);
+		const late = new SearchIndex(mail.db, {
+			...store,
+			batch: async (statements) => {
+				await mail.db
+					.delete(threadMessageTable)
+					.where(eq(threadMessageTable.threadMessageId, threadMessageId));
+				return store.batch(statements);
+			},
+		});
+		const before = documents();
+
+		await late.sync([threadMessageId]);
+
+		assert.equal(documents(), before - 1);
 	});
 });

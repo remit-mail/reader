@@ -14,7 +14,9 @@ import {
 	ConfigImportRefKind,
 	ConfigImportState,
 	ConnectionState,
+	MessageSystemFlag,
 	OutboxMessageStatus,
+	SyncWarningStage,
 } from "@remit/domain-enums";
 import type { SqliteStores } from "../databases.js";
 import { randomId } from "../id.js";
@@ -750,8 +752,67 @@ export const removedAccountSuite = (open: OpenTestStores): void => {
 				),
 				NotFoundError,
 			);
+			await assert.rejects(
+				repos.labelMailbox.put({ labelId: randomId(), accountId, mailboxId }),
+				NotFoundError,
+			);
+			const warning = {
+				accountConfigId,
+				accountId,
+				mailboxId,
+				uidValidity: 1,
+				uid: 1,
+				stage: SyncWarningStage.Body,
+			};
+			await repos.syncWarning.recordFailures([warning]);
+			await repos.syncWarning.claimRetry([warning], 0);
 
 			assert.equal(await everything(), before);
+		});
+
+		test("nothing is written for a mail that went", async () => {
+			const messageId = randomId();
+			const accountConfigId = randomId();
+			const mailboxId = randomId();
+			const before = await everything();
+
+			for (const write of [
+				() => repos.messageFlag.addFlag(messageId, MessageSystemFlag.Seen),
+				() =>
+					repos.flagPush.put({
+						messageId,
+						flagName: MessageSystemFlag.Seen,
+						accountId: randomId(),
+						accountConfigId,
+						mailboxId,
+						operation: "add",
+					}),
+				() =>
+					repos.messageLabel.apply({
+						messageId,
+						labelId: randomId(),
+						accountConfigId,
+					}),
+				() =>
+					repos.threadMessage.create({
+						accountConfigId,
+						threadId: randomId(),
+						messageId,
+						mailboxId,
+						uid: 1,
+						referenceOrder: 0,
+						internalDate: 0,
+						sentDate: 0,
+						isRead: false,
+						isDeleted: false,
+						hasAttachment: false,
+						hasStars: false,
+					}),
+			])
+				await assert.rejects(write(), NotFoundError);
+
+			assert.equal(await everything(), before);
+			assert.deepEqual(await indexed(), []);
 		});
 	});
 };
