@@ -1,7 +1,7 @@
 {
   "version": "7",
   "dialect": "sqlite",
-  "id": "d511b5ac-09c4-4c75-bb27-f11e8b0e5389",
+  "id": "ce8d80c6-02e3-4be9-a913-0292040fbca3",
   "prevIds": [
     "cf400075-e173-49c3-8a55-3fd7fa60aaf9"
   ],
@@ -246,6 +246,16 @@
       "table": "account_export_request",
       "name": "download_url",
       "type": "text",
+      "notNull": false,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "entityType": "columns"
+    },
+    {
+      "table": "account_export_request",
+      "name": "missing_mail_count",
+      "type": "integer",
       "notNull": false,
       "autoincrement": false,
       "default": null,
@@ -989,16 +999,6 @@
       "notNull": true,
       "autoincrement": false,
       "default": "false",
-      "generated": null,
-      "entityType": "columns"
-    },
-    {
-      "table": "calendar",
-      "name": "watched_until",
-      "type": "integer",
-      "notNull": true,
-      "autoincrement": false,
-      "default": "0",
       "generated": null,
       "entityType": "columns"
     },

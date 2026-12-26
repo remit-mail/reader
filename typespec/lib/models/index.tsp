@@ -40,6 +40,7 @@ import "./ThreadMessage.tsp";
 
 // Outbox Layer (SMTP)
 import "./OutboxMessage.tsp";
+import "./OutboxDraftKey.tsp";
 import "./OutboxAttachment.tsp";
 import "./OutboxSchedulingPart.tsp";
 

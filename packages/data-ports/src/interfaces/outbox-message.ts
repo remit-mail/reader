@@ -51,6 +51,15 @@ export interface IOutboxMessageRepository {
 		schedulingPart?: CreateOutboxSchedulingPartInput,
 	): Promise<OutboxMessageItem>;
 	/**
+	 * Make a draft that its program gave a key, at most once for a person and a
+	 * key. A repeat writes nothing: it answers with the message as it is now, or
+	 * with `null` when no message has the id that the draft was made with.
+	 */
+	createOnce(
+		input: CreateOutboxMessageInput,
+		draftKey: string,
+	): Promise<OutboxMessageItem | null>;
+	/**
 	 * `mode: "read"` (default) throws NotFoundError on a foreign message so a
 	 * GET doesn't leak existence. `mode: "act"` throws ForbiddenError instead,
 	 * for action verbs (PATCH/POST/DELETE) where the caller has already named

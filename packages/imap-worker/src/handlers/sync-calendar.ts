@@ -231,6 +231,10 @@ const syncOneCalendar = async (
 	}
 };
 
+/** Whether a call for a token found that the person has to sign in again. */
+export const hasSignInEnded = (error: unknown): error is RefreshTokenError =>
+	error instanceof RefreshTokenError && error.error.kind === "reauth-required";
+
 /**
  * Brings the changes at an account's provider in. It never writes there.
  *
@@ -256,10 +260,7 @@ export const syncCalendar = async (
 		);
 	const sync = calendarId ? syncOneCalendar : syncCalendarList;
 	await sync(event, ctx, signIn, token).catch((error: unknown) => {
-		const hasEnded =
-			error instanceof RefreshTokenError &&
-			error.error.kind === "reauth-required";
-		if (!hasEnded) throw error;
+		if (!hasSignInEnded(error)) throw error;
 		// Only the person can sign in again, so another try gives the same.
 		ctx.log.warn(
 			{ accountId, calendarId, errorCode: error.error.code },

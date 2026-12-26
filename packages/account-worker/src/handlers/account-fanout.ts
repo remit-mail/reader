@@ -8,6 +8,7 @@ import { installNodeLogger, withTelemetry } from "@remit/logger-lambda/node";
 import type { SQSBatchResponse, SQSEvent, SQSHandler } from "aws-lambda";
 import type { CascadeServices } from "../cascade.js";
 import {
+	BODY_BATCH_SIZE,
 	type FanoutQueues,
 	getCascadeServices,
 	getStorageService,
@@ -52,6 +53,8 @@ export const processAccountFanout = async (
 		await processAccountExport(event, log, {
 			services,
 			storageService: getStorageService(),
+			bodyQueue: (await getClient()).queues.body,
+			bodyBatchSize: BODY_BATCH_SIZE,
 		});
 		return;
 	}

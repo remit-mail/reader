@@ -61,7 +61,7 @@ describe("an organize job that runs again", () => {
 			});
 		const run = (
 			organizeJobId: string,
-			messageManagement: Pick<ReturnType<typeof recordingQueue>, "send">,
+			messageManagement: Pick<ReturnType<typeof recordingQueue>, "sendBatch">,
 		) =>
 			processOrganizeJob(
 				{ type: "OrganizeJob", accountConfigId, organizeJobId },
@@ -77,7 +77,7 @@ describe("an organize job that runs again", () => {
 		const cutOff = (organizeJobId: string) =>
 			new Promise<void>((stopped) => {
 				void run(organizeJobId, {
-					send: () => {
+					sendBatch: () => {
 						stopped();
 						return new Promise(() => {});
 					},

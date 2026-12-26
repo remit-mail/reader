@@ -1,4 +1,8 @@
-import type { SyncCalendarEvent } from "@remit/data-ports/calendar-events";
+import type {
+	CalendarJobEvent,
+	PushCalendarChangeEvent,
+	SyncCalendarEvent,
+} from "@remit/data-ports/calendar-events";
 import type {
 	EmptyTrashEvent,
 	MessageCopyEventV3 as MessageCopyEvent,
@@ -11,6 +15,7 @@ export type {
 	MessageCopyEvent,
 	MessageDeleteEvent,
 	MessageMoveEvent,
+	PushCalendarChangeEvent,
 	SyncCalendarEvent,
 };
 
@@ -62,9 +67,9 @@ export interface SyncMessageBodyEvent extends BaseEvent {
 	 */
 	messages?: SyncMessageBodyTarget[];
 	/**
-	 * Set only by the read-miss re-arm cue (`BodySyncQueueService.requestBodySync`,
-	 * called when a `/content` read finds `bodyStorageKey` set but the storage
-	 * object missing). Tells the consumer to bypass the "already stored" skip
+	 * Set when `bodyStorageKey` is set but the storage object is missing: by the
+	 * read-miss re-arm cue (`BodySyncQueueService.requestBodySync`), and by a copy
+	 * of all mail that finds no text. Tells the consumer to bypass the "already stored" skip
 	 * guard and re-fetch + rewrite the body even though the DB row already
 	 * carries a `bodyStorageKey` — otherwise stale metadata (key set, object
 	 * gone) makes the read-miss retry loop forever, since the bulk skip guard
@@ -156,7 +161,7 @@ export interface DeleteAccountObjectsEvent {
 /** Union of all event types the worker can process (including non-IMAP ones). */
 export type WorkerEvent =
 	| ImapEvent
-	| SyncCalendarEvent
+	| CalendarJobEvent
 	| DeleteAccountObjectsEvent;
 
 export type MessageManagementEvent =

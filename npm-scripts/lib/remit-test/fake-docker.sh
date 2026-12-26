@@ -1000,6 +1000,12 @@ run_cmd() {
 		exit $?
 		;;
 	esac
+	case "$_script" in
+	"rm -f /state/breadcrumb")
+		rm -f "$_statesrc/breadcrumb"
+		exit 0
+		;;
+	esac
 	# The Caddy check, run for real on the staged set; `caddy_adapt=fail` is a set Caddy refuses.
 	case "$_script" in
 	*"caddy adapt"*)

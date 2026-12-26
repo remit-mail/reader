@@ -211,6 +211,7 @@ const changeInRemit = async (
 			change: {
 				calendarObjectId: deriveCalendarObjectId(calendarId, eventId),
 				calendarId,
+				resourceName: eventId,
 				accountConfigId,
 				recurrenceId: "",
 				changeId: "change-1",

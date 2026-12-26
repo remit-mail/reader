@@ -118,6 +118,25 @@ export const deriveCalendarObjectId = (
 ): string =>
 	base36uuidv5(`calendarobject:${calendarId}:${resourceName}`, REMIT_NAMESPACE);
 
+/**
+ * Identity of one write of a change to the provider, which leaves it on the
+ * event. Derived from the change and from what the write says, so remit knows
+ * its own write also when the database was put back to a moment before it.
+ */
+export const deriveCalendarWriteId = (
+	changeId: string,
+	icalData: string,
+): string =>
+	base36uuidv5(`calendarwrite:${changeId}:${icalData}`, REMIT_NAMESPACE);
+
+/**
+ * How an account signs its writes on an event at the provider. Others who use
+ * remit can write to a shared calendar too, and everybody there can read this,
+ * so it isn't the id of the account.
+ */
+export const deriveCalendarWriter = (accountId: string): string =>
+	base36uuidv5(`calendarwriter:${accountId}`, REMIT_NAMESPACE);
+
 /** Identity of a task, derived from its collection and resource name. */
 export const deriveCalendarTaskId = (
 	calendarId: string,
@@ -280,6 +299,16 @@ export const quarantineMessageIdHash = (
 		.digest("hex");
 	return `sha256:${digest}`;
 };
+
+/**
+ * Identity of a draft that a program gave a key of its own. The same person and
+ * key, asked for twice or twice at once, is one draft.
+ */
+export const deriveKeyedDraftId = (
+	accountConfigId: string,
+	draftKey: string,
+): string =>
+	base36uuidv5(`draft:${accountConfigId}:${draftKey}`, REMIT_NAMESPACE);
 
 /**
  * Identity of a file copied from a mail to a draft. The same file asked for

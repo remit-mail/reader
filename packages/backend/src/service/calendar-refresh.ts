@@ -1,7 +1,11 @@
 import { randomUUID } from "node:crypto";
 import {
+	askCalendarFeed,
 	type CalendarFeedFetcher,
+	type CalendarSubscriptionRefresh,
+	downloadCalendarFeed,
 	refreshCalendarSubscription,
+	storeCalendarFeed,
 } from "@remit/calendar-service";
 import type {
 	AccountItem,
@@ -17,17 +21,24 @@ import type {
 	ProviderList,
 	SignInClient,
 } from "@remit/mail-oauth-service";
+import { inTurn } from "@remit/mailbox-service/in-turn";
 import pMap from "p-map";
 import type { RemitClient } from "./data-client.js";
 import type { CalendarQueue } from "./queues.js";
 
 export interface CalendarReadOptions {
 	fetcher?: CalendarFeedFetcher | undefined;
-	/** How many feeds are read side by side, 4 unless the host says otherwise. */
+	/** How many feeds are downloaded before their turn to be stored, 4 unless the host says otherwise. */
 	readsAtOnce?: number | undefined;
 	/** The largest feed that is stored, 10 MB unless the host says otherwise. */
 	maxFeedBytes?: number | undefined;
 }
+
+/**
+ * How many feeds are asked side by side. A host may allow six connections that
+ * wait for an answer, and storing a calendar takes one of them.
+ */
+const ASKED_AT_ONCE = 5;
 
 /** This person's subscribed calendars that are on. */
 const subscribedIn = (
@@ -122,6 +133,8 @@ export const requestAccountCalendars = async (
 
 export interface CalendarSignIn {
 	provider: string;
+	/** What people call the provider. */
+	name: string;
 	refreshTokenHash: string;
 	calendar: NonNullable<AccountProvider["calendar"]>;
 	/** Absent when the host has none, or can't read it. */
@@ -143,8 +156,9 @@ export const calendarSignInOf = async (
 		(entry) => entry.provider.key === provider,
 	);
 	if (!listed?.provider.calendar) return undefined;
-	const { calendar } = listed.provider;
-	return { provider, refreshTokenHash, calendar, client: listed.client };
+	const { name, calendar } = listed.provider;
+	const { client } = listed;
+	return { provider, name, refreshTokenHash, calendar, client };
 };
 
 /** Queues a read of this person's subscribed and connected calendars that are on. */
@@ -177,8 +191,11 @@ export const requestCalendarRefresh = async (
 
 /**
  * Reads every subscribed calendar of one person that wasn't read since the
- * event was queued, side by side. A redelivery so reads only what the delivery
- * before it could not store.
+ * event was queued. A redelivery so reads only what the delivery before it could
+ * not store. The feeds are asked side by side, `ASKED_AT_ONCE` of them, and
+ * stored in turn, so one that hangs holds up no other. A feed that answers while
+ * `readsAtOnce` others are waiting for their turn is asked again in its own. If it
+ * hangs then, the feeds behind it wait until its download times out.
  *
  * A feed that can't be read is no fault: its reason is on the calendar. A
  * calendar that can't be stored is one, and is thrown once the others are done.
@@ -200,14 +217,40 @@ export const runCalendarRefresh = async (
 	// another clock that may run ahead of this one.
 	const now = Math.max(Date.now(), requestedAt);
 	const faults: Error[] = [];
+	const turns = new Map<string, Promise<unknown>>();
+	let downloads = 0;
+	const refreshOf = async (
+		calendar: CalendarCollectionItem,
+	): Promise<CalendarSubscriptionRefresh> => {
+		const answer = await askCalendarFeed(calendar.subscriptionUrl, fetcher);
+		if (answer.ok && downloads >= readsAtOnce) {
+			await answer.value.body?.cancel();
+			return inTurn(turns, "store", () =>
+				refreshCalendarSubscription(
+					client.calendarStore,
+					calendar,
+					now,
+					fetcher,
+					maxFeedBytes,
+				),
+			);
+		}
+		downloads += 1;
+		const fetched = await downloadCalendarFeed(answer, maxFeedBytes);
+		return inTurn(turns, "store", () =>
+			storeCalendarFeed(
+				client.calendarStore,
+				calendar,
+				fetched,
+				now,
+				maxFeedBytes,
+			),
+		).finally(() => {
+			downloads -= 1;
+		});
+	};
 	const read = async (calendar: CalendarCollectionItem): Promise<void> => {
-		const refresh = await refreshCalendarSubscription(
-			client.calendarStore,
-			calendar,
-			now,
-			fetcher,
-			maxFeedBytes,
-		);
+		const refresh = await refreshOf(calendar);
 		if (!refresh.ok) {
 			log.warn(
 				{ calendarId: calendar.calendarId, reason: refresh.reason },
@@ -225,7 +268,7 @@ export const runCalendarRefresh = async (
 					}),
 				);
 			}),
-		{ concurrency: readsAtOnce },
+		{ concurrency: ASKED_AT_ONCE },
 	);
 	if (faults.length > 0) {
 		throw new AggregateError(

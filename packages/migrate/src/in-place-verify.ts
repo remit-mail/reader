@@ -31,6 +31,7 @@ export const ADDED_COLUMNS: ReadonlyMap<string, string> = new Map([
 	["auth_jwks.alg", "auth 0001"],
 	["auth_jwks.crv", "auth 0001"],
 	["account.sync_requested_at", "app 0006"],
+	["account_export_request.missing_mail_count", "app 0008"],
 	["message.content_hash", "mail 0025"],
 	["outbox_message.missing_original_id", "mail 0028"],
 ]);
@@ -48,7 +49,7 @@ export const FILLED_COLUMNS: ReadonlyMap<string, string> = new Map([
 	["calendar.remote_calendar_id", "app 0007"],
 	["calendar.sync_cursor", "app 0007"],
 	["calendar.read_only", "app 0007"],
-	["calendar.watched_until", "app 0008"],
+	["calendar.watched_until", "app 0010"],
 	["organize_job_request.rule", "mail 0009"],
 	["message.classifier_scores", "mail 0010"],
 	["organize_job_request.source_mailbox_id", "mail 0012"],

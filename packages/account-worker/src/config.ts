@@ -15,6 +15,9 @@ import type { AccountFinalizeEvent } from "./events.js";
 export const getAccountFinalizeQueueUrl = (): string =>
 	env.SQS_QUEUE_URL_ACCOUNT_FINALIZE;
 
+/** The same number as in imap-worker's `config-env.ts`. */
+export const BODY_BATCH_SIZE = 200;
+
 export interface FanoutQueues {
 	accountFinalize: QueueProducer<AccountFinalizeEvent>;
 }

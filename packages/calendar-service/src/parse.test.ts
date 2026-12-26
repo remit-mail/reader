@@ -168,6 +168,14 @@ describe("parseCalendar", () => {
 		);
 	});
 
+	it("refuses two documents one after the other", async () => {
+		const event = singleEvent("DTSTART:20260826T090000Z");
+		const card = ical("BEGIN:VCARD", "VERSION:4.0", "END:VCARD");
+
+		assert.equal((await refusalCode(event + event)).code, "SeveralCalendars");
+		assert.equal((await refusalCode(event + card)).code, "NotACalendar");
+	});
+
 	it("refuses a component this collection does not store, naming it", async () => {
 		const error = await refusalCode(
 			ical(

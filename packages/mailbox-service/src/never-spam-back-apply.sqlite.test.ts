@@ -129,7 +129,7 @@ describe("the never-spam back-apply (#1553)", () => {
 		const messageId = await inJunk(FRIEND);
 		await grantNeverSpam();
 		const placementMover = mover();
-		beforeNext(placementMover, "moveMessage", () =>
+		beforeNext(placementMover, "moveSideBySide", () =>
 			store.message.transitionPlacement(
 				messageId,
 				{ status: MessageStatus.active, mailboxId: junk.mailboxId },

@@ -676,6 +676,7 @@ describe("disconnecting", () => {
 				change: {
 					calendarObjectId: randomUUID(),
 					calendarId: calendar.calendarId,
+					resourceName: "event",
 					accountConfigId,
 					recurrenceId: "",
 					changeId: randomUUID(),

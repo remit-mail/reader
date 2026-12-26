@@ -169,7 +169,7 @@ const trackingClient = (
 };
 
 /**
- * A stand-in for the local-first placement mover. `moveMessage` is idempotent
+ * A stand-in for the local-first placement mover. A move is idempotent
  * on the (messageId, destination) pair — mirroring the real
  * `PlacementMoveService` marker engine (#1297) — so a redelivered back-apply
  * re-issues the same move without double-enqueuing. Records every call and the
@@ -183,19 +183,23 @@ const trackingMoveService = () => {
 	}> = [];
 	const destinationOf = new Map<string, string>();
 	let enqueues = 0;
+	const move = async (
+		messageId: string,
+		destinationMailboxId: string,
+		accountId: string,
+	): Promise<void> => {
+		moves.push({ messageId, destinationMailboxId, accountId });
+		if (destinationOf.get(messageId) === destinationMailboxId) return;
+		destinationOf.set(messageId, destinationMailboxId);
+		enqueues += 1;
+	};
 	return {
 		moveService: {
-			moveMessage: async (
+			moveSideBySide: (
 				_accountConfigId: string,
-				messageId: string,
-				destinationMailboxId: string,
-				accountId: string,
-			): Promise<void> => {
-				moves.push({ messageId, destinationMailboxId, accountId });
-				if (destinationOf.get(messageId) === destinationMailboxId) return;
-				destinationOf.set(messageId, destinationMailboxId);
-				enqueues += 1;
-			},
+				mails: readonly string[],
+				handle: (mail: string, moving: typeof move) => Promise<unknown>,
+			) => Promise.allSettled(mails.map((mail) => handle(mail, move))),
 		} as unknown as import("@remit/mailbox-service").PlacementMoveService,
 		moves,
 		enqueues: () => enqueues,
