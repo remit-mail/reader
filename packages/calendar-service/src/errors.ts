@@ -7,6 +7,8 @@ export type CalendarValidationCode =
 	| "MalformedIcalendar"
 	/** The document's root is not a VCALENDAR. */
 	| "NotACalendar"
+	/** More than one VCALENDAR, one after the other. */
+	| "SeveralCalendars"
 	/** A component this collection does not store, e.g. VTODO or VJOURNAL. */
 	| "UnsupportedComponent"
 	/** A VCALENDAR with no VEVENT in it. */

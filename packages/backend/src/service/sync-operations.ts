@@ -1,3 +1,8 @@
+import {
+	composeSettingName,
+	parseAccountSettingValue,
+} from "@remit/data-ports/account-settings";
+import { AccountSettingName } from "@remit/domain-enums";
 import { ownedAccount } from "@remit/mailbox-service";
 import { toMailboxSyncProgress } from "../handlers/sync-progress.js";
 import type { RemitClient } from "./data-client.js";
@@ -30,7 +35,13 @@ export const getSyncStatusFor = async (
 ) => {
 	const account = await client.account.get(accountId);
 	unwrap(ownedAccount(account, accountConfigId, "read"));
-	const mailboxes = await client.mailbox.listAllByAccount(accountId);
+	const [mailboxes, undone] = await Promise.all([
+		client.mailbox.listAllByAccount(accountId),
+		client.accountSetting.get(
+			accountConfigId,
+			composeSettingName(AccountSettingName.LastChangeUndoneAt, accountId),
+		),
+	]);
 	return {
 		accountId: account.accountId,
 		syncPhase: account.syncPhase,
@@ -38,6 +49,13 @@ export const getSyncStatusFor = async (
 		mailboxCountSynced: account.mailboxCountSynced,
 		lastSyncAt: account.lastSyncAt,
 		syncRequestedAt: account.syncRequestedAt,
+		lastChangeUndoneAt:
+			undone === null
+				? undefined
+				: parseAccountSettingValue(
+						AccountSettingName.LastChangeUndoneAt,
+						undone.value,
+					).value,
 		mailboxes: mailboxes.map(toMailboxSyncProgress),
 	};
 };
