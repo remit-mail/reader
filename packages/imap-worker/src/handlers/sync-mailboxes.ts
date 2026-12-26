@@ -10,10 +10,15 @@ import type {
 	IMailboxRepository,
 	IMailboxSpecialUseRepository,
 	MailboxItem,
+	UpdateAccountInput,
 } from "@remit/data-ports";
 import { AccountRemovedError } from "@remit/data-ports/errors";
 import type { CanonicalMailboxRoleValue } from "@remit/data-ports/folder-role";
-import { ConnectionState, SyncPhase } from "@remit/domain-enums";
+import {
+	ConnectionState,
+	SyncPhase,
+	SyncWarningStage,
+} from "@remit/domain-enums";
 import type { Logger } from "@remit/logger";
 import {
 	type AdoptLabelFolderDeps,
@@ -24,6 +29,7 @@ import {
 	reconcileRemitFolders,
 	shownConnection,
 	standardMailboxManagement,
+	TEXT_IS_LATE_AFTER_MS,
 } from "@remit/mailbox-service";
 import pMap from "p-map";
 import {
@@ -35,7 +41,11 @@ import {
 import type { ConnectionPool } from "../connection-pool.js";
 import type { ProcessContext } from "../context.js";
 import { type EmitEvent, emitFrom, SYNC_MESSAGES_PENDING } from "../emit.js";
-import type { SyncMailboxesEvent, SyncMessagesEvent } from "../events.js";
+import type {
+	SyncMailboxesEvent,
+	SyncMessageBodyEvent,
+	SyncMessagesEvent,
+} from "../events.js";
 import { isStale } from "../freshness.js";
 import { withOAuthLifecycle } from "../with-oauth-lifecycle.js";
 import { buildLifecycleDeps } from "../with-oauth-lifecycle-deps.js";
@@ -149,6 +159,7 @@ export const syncMailboxes = async (
 					ctx.config.mailboxFreshnessMs,
 					stop,
 				);
+				await askForMissingTexts(ctx, account, stop);
 			} catch (err) {
 				if (err instanceof AccountRemovedError) throw err;
 				const message = err instanceof Error ? err.message : String(err);
@@ -234,7 +245,6 @@ const syncMailboxesForAccount = async (
 	// The sweep can take long. A mailbox that was imported again meanwhile has the
 	// same id, and must not get the state of this round.
 	await stop();
-	await accountService.update(accountId, { lastSyncAt: Date.now() });
 
 	log.info({ result }, "Mailbox sync complete");
 
@@ -311,9 +321,24 @@ const syncMailboxesForAccount = async (
 		log.info({ accountId, skipped }, "Skipped mailboxes with nothing to sync");
 	}
 
+	// One write begins the round and sets its count. A folder that is done between
+	// two writes would count towards the new round, and the reset would lose it.
+	const beginRound = async (
+		progress: Pick<
+			UpdateAccountInput,
+			"syncPhase" | "mailboxCountTotal" | "mailboxCountSynced"
+		>,
+	): Promise<void> => {
+		await stop();
+		await accountService.update(accountId, {
+			...progress,
+			lastSyncAt: Date.now(),
+		});
+	};
+
 	if (allMailboxes.length === 0) {
 		log.info({ accountId }, "No mailboxes to sync messages for");
-		await accountService.update(accountId, {
+		await beginRound({
 			syncPhase: SyncPhase.complete,
 			mailboxCountTotal: 0,
 			mailboxCountSynced: 0,
@@ -323,7 +348,7 @@ const syncMailboxesForAccount = async (
 
 	if (mailboxes.length === 0) {
 		log.info({ accountId }, "No mailbox changed; nothing to sync");
-		await accountService.update(accountId, {
+		await beginRound({
 			syncPhase: SyncPhase.complete,
 			mailboxCountTotal: allMailboxes.length,
 			mailboxCountSynced: allMailboxes.length,
@@ -341,15 +366,15 @@ const syncMailboxesForAccount = async (
 	//
 	// The counter is progress through THIS round, not a lifetime total: a new
 	// round restarts it, which is why it can read lower than a moment ago while
-	// a previous round is still draining. That is the same instant
-	// `account.lastSyncAt` is stamped, and the per-mailbox completion guard in
-	// sync-messages.ts keys off exactly that stamp — so a completion still in
-	// flight from the previous round counts once towards the new one, and each
+	// a previous round is still draining. The same write stamps
+	// `account.lastSyncAt`, and the per-mailbox completion guard in
+	// sync-messages.ts keys off exactly that stamp — so a job still in flight from
+	// the previous round leaves its mailbox to the new round's own job, and each
 	// mailbox counts at most once per round.
 	const inboxEnqueued = mailboxes.some(
 		(m) => m.fullPath.toUpperCase() === "INBOX",
 	);
-	await accountService.update(accountId, {
+	await beginRound({
 		syncPhase: inboxEnqueued
 			? SyncPhase.syncing_inbox
 			: SyncPhase.syncing_others,
@@ -392,6 +417,55 @@ const wakeOwedFlagPushes = async (
 	await pMap(owed, (marker) => flagPushQueue.wake(marker), {
 		concurrency: FLAG_PUSH_DRAIN_CONCURRENCY,
 	});
+};
+
+/**
+ * Ask once more for the texts that are still missing long after their mail came in.
+ * The job that came with such a mail is over. The warning is started over before the
+ * job is sent. A warning that began that late and has a failed round says that this
+ * mail was asked for, whatever other jobs failed on it. The round does it rather than
+ * message sync, because an unchanged folder skips message sync.
+ */
+const askForMissingTexts = async (
+	ctx: ProcessContext,
+	{ accountConfigId, accountId }: AccountItem,
+	stop: () => Promise<void>,
+): Promise<void> => {
+	const { client, config, log } = ctx;
+	const mails = await client.message.listWithoutText(
+		{ accountConfigId, accountId },
+		{ lateAfterMs: TEXT_IS_LATE_AFTER_MS, limit: config.bodyBatchSize },
+	);
+	if (mails.length === 0) return;
+
+	log.info(
+		{ accountId, count: mails.length },
+		"Found mail that is still without its text; asking for it once more",
+	);
+	await stop();
+	await client.syncWarning.claimRetry(
+		mails.map(({ mailboxId, uidValidity, uid }) => ({
+			accountConfigId,
+			accountId,
+			mailboxId,
+			uidValidity,
+			uid,
+			stage: SyncWarningStage.Body,
+		})),
+		Date.now() - TEXT_IS_LATE_AFTER_MS,
+	);
+	const emit = emitFrom(ctx);
+	for (const mailboxId of new Set(mails.map((mail) => mail.mailboxId))) {
+		const inFolder = mails.filter((mail) => mail.mailboxId === mailboxId);
+		const event: Omit<SyncMessageBodyEvent, "eventId" | "timestamp"> = {
+			type: "SYNC_MESSAGE_BODY",
+			accountId,
+			mailboxId,
+			messageIds: inFolder.map(({ messageId }) => messageId),
+			messages: inFolder.map(({ messageId, uid }) => ({ messageId, uid })),
+		};
+		await emit(event);
+	}
 };
 
 type SyncMessagesInput = Omit<SyncMessagesEvent, "eventId" | "timestamp">;

@@ -257,7 +257,7 @@ export class ImapFlowConnection {
 	 * Connect to the IMAP server with retry logic.
 	 *
 	 * Retries up to 3 times with exponential backoff (1s, 2s, 4s) on connection errors.
-	 * Authentication errors are not retried.
+	 * A login that the server answered with a no is not retried.
 	 */
 	connect = async (): Promise<void> => {
 		const maxRetries = 3;
@@ -271,7 +271,10 @@ export class ImapFlowConnection {
 			if (failure === null) {
 				return;
 			}
-			if (failure instanceof MailConnectionError && failure.kind === "auth") {
+			if (
+				failure instanceof LoginUnavailableError ||
+				(failure instanceof MailConnectionError && failure.kind === "auth")
+			) {
 				throw failure;
 			}
 			if (attempt === maxRetries) {
@@ -1608,6 +1611,21 @@ const serverResponseText = (error: Error): string => {
 	return typeof text === "string" ? text.trim() : "";
 };
 
+/** The server takes no login right now, which says nothing about the credentials. */
+class LoginUnavailableError extends MailConnectionError {
+	constructor(message: string) {
+		super("network", message);
+	}
+}
+
+/** The codes of RFC 5530 for a no that is about the server, not the credentials. */
+const LOGIN_UNAVAILABLE_CODES = new Set([
+	"UNAVAILABLE",
+	"LIMIT",
+	"INUSE",
+	"SERVERBUG",
+]);
+
 /**
  * Classify a raw IMAP error into a MailConnectionError, or return null if
  * the error is not recognisable (let it bubble as-is).
@@ -1634,6 +1652,14 @@ const classifyImapError = (
 		(error as { authenticationFailed?: boolean }).authenticationFailed === true
 	) {
 		const serverText = serverResponseText(error);
+		const { serverResponseCode = "" } = error as {
+			serverResponseCode?: string;
+		};
+		if (LOGIN_UNAVAILABLE_CODES.has(serverResponseCode)) {
+			return new LoginUnavailableError(
+				`The IMAP server takes no login right now: [${serverResponseCode}] ${serverText}`.trim(),
+			);
+		}
 		return new MailConnectionError(
 			"auth",
 			serverText

@@ -66,6 +66,8 @@ export interface AccountSyncStatus {
 	mailboxCountTotal?: number;
 	mailboxCountSynced?: number;
 	syncRequestedAt?: number;
+	/** When the mail server last refused a change that Remit had taken. */
+	lastChangeUndoneAt?: number;
 	mailboxes: MailboxSyncProgress[];
 }
 

@@ -40,6 +40,7 @@ import { handleEmptyTrash } from "./empty-trash.js";
 import { handleMessageCopy } from "./message-copy.js";
 import { handleMessageDelete } from "./message-delete.js";
 import { handleMessageMove } from "./message-move.js";
+import { handlePlacementMovePush } from "./placement-move-push.js";
 
 let store: Awaited<ReturnType<typeof openStore>>;
 
@@ -432,14 +433,10 @@ describe("a permanent delete of a mail with a second row", () => {
 		const twin = await addTwin(a);
 
 		await handleMessageDelete(await eraseOne(a), a.w.ctx(), 1);
-		const followUp = a.w
-			.queued()
-			.findLast((body) => body.type === "MESSAGE_DELETE");
-		await handleMessageDelete(
-			followUp as unknown as MessageDeleteEvent,
-			a.w.ctx(),
-			1,
-		);
+		const lastOf = (type: string) =>
+			a.w.queued().findLast((body) => body.type === type) as never;
+		await handleMessageDelete(lastOf("MESSAGE_DELETE"), a.w.ctx(), 1);
+		await handlePlacementMovePush(lastOf("PLACEMENT_MOVE_PUSH"), a.w.ctx(), 1);
 
 		assert.equal(inTrash(a), false);
 		assert.equal(await a.w.row(a.message.messageId), undefined);

@@ -11,6 +11,7 @@ import {
 } from "../src/imap.js";
 import { type IsolatedRun, provisionIsolatedRun } from "../src/provision.js";
 import { enqueueBodySync } from "../src/queue.js";
+import { loseStoredText } from "../src/storage.js";
 
 const STAMP = Date.now();
 const FOLDER = `Flaky ${STAMP}`;
@@ -66,10 +67,14 @@ test.describe("A message whose body fails to sync", () => {
 		expect(noWarning.warnings).toEqual([]);
 
 		await api.completeSyncRound(run.accountId);
+		// Its text is stored once it was read.
+		await api.getRawMessage(messageId);
 		await expungeServerMessage(run.imapUser, FOLDER, SUBJECT);
 		expect(await serverUidsForSubject(run.imapUser, FOLDER, SUBJECT)).toEqual(
 			[],
 		);
+
+		loseStoredText(run.accountId, messageId);
 
 		const isOurs = (warning: SyncWarning): boolean =>
 			warning.mailboxId === mailboxId && warning.uid === uid;

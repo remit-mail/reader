@@ -33,3 +33,19 @@ export const isVirtualCopyMailbox = (
 ): boolean =>
 	mailbox.specialUse?.some((use) => VIRTUAL_COPY_SPECIAL_USE.includes(use)) ===
 		true || VIRTUAL_COPY_FULL_PATHS.includes(mailbox.fullPath.toLowerCase());
+
+const LABEL_ACCOUNT_PATH = /^\[(gmail|google mail)\]/i;
+
+/** Whether this folder belongs to an account that files by label, also when no view is listed. */
+export const isLabelAccountFolder = (
+	folder: Pick<MailboxSummary, "fullPath" | "specialUse">,
+): boolean =>
+	isVirtualCopyMailbox(folder) || LABEL_ACCOUNT_PATH.test(folder.fullPath);
+
+/** All Mail, the only folder that has a mail without a label. */
+export const isAllMail = ({
+	fullPath,
+	specialUse,
+}: Pick<MailboxSummary, "fullPath" | "specialUse">): boolean =>
+	specialUse?.includes(MailboxSpecialUse.All) === true ||
+	fullPath.toLowerCase() === "[gmail]/all mail";

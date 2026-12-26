@@ -2,14 +2,20 @@ import type {
 	AccountItem,
 	IAccountRepository,
 	IMailboxRepository,
+	IMessageRepository,
 	MailboxLease,
+	MessageItem,
 } from "@remit/data-ports";
 import { AccountRemovedError, LostLeaseError } from "@remit/data-ports/errors";
 import { SyncPhase } from "@remit/domain-enums";
 import type { Logger } from "@remit/logger";
 import { RefreshTokenError } from "@remit/mail-oauth-service";
 import {
+	departedRowsOf,
+	guardConnectionCursor,
 	type IImapConnection,
+	isCursorRebuildNeeded,
+	isGivenBack,
 	isMailboxMutationInFlight,
 	MailConnectionError,
 	type MessageSyncService,
@@ -32,6 +38,7 @@ import type { SyncMessageBodyEvent, SyncMessagesEvent } from "../events.js";
 import { messageSyncServiceFor } from "../message-sync-service.js";
 import { withOAuthLifecycle } from "../with-oauth-lifecycle.js";
 import { buildLifecycleDeps } from "../with-oauth-lifecycle-deps.js";
+import { requestSearch } from "./departed-message.js";
 
 const EVENT_EMIT_CONCURRENCY = 10;
 
@@ -145,6 +152,7 @@ export const syncMessages = async (
 							{
 								accountService,
 								mailboxService,
+								messageService: ctx.client.message,
 								syncServiceFor: (connection) =>
 									messageSyncServiceFor(ctx, account, connection),
 								emit: emitFrom(ctx),
@@ -235,6 +243,7 @@ export const syncMessages = async (
 interface SyncDeps {
 	accountService: IAccountRepository;
 	mailboxService: IMailboxRepository;
+	messageService: IMessageRepository;
 	syncServiceFor: (connection: IImapConnection) => MessageSyncService;
 	emit: EmitEvent;
 	metrics: WorkerMetrics;
@@ -255,6 +264,7 @@ const syncMailboxMessages = async (
 	const {
 		accountService,
 		mailboxService,
+		messageService,
 		emit,
 		metrics,
 		config,
@@ -296,16 +306,39 @@ const syncMailboxMessages = async (
 		await lease.renew();
 	};
 
-	const result = await (async () => {
+	// Mail that left the folder is in no list of changes, so what the folder holds
+	// is held against its rows. That waits for the round that has read all else: a
+	// mail that only got another place here has been followed by then.
+	const departedSince = async (
+		connection: IImapConnection,
+	): Promise<MessageItem[]> => {
+		const synced = await mailboxService.get(account.accountId, mailboxId);
+		if (isCursorRebuildNeeded(synced.cursorState)) return [];
+		const guarded = guardConnectionCursor(
+			connection,
+			{ mailboxService },
+			account.accountId,
+			synced,
+		);
+		await guarded.openBox(synced.fullPath, true, true);
+		const rows = await departedRowsOf(guarded, messageService, mailboxId);
+		return rows.filter((row) => !isGivenBack(row));
+	};
+
+	const { departed, ...result } = await (async () => {
 		const connection = await borrowed.getConnection();
 		const syncService = syncServiceFor(connection);
-		return syncService.syncMessages(
+		const round = await syncService.syncMessages(
 			mailboxId,
 			account.accountId,
 			account.accountConfigId,
 			queueBodies,
 			config.headerBatchSize,
 		);
+		return {
+			...round,
+			departed: round.hasMore ? [] : await departedSince(connection),
+		};
 	})().finally(() => borrowed.release());
 	await lease.renew();
 	log.info(
@@ -346,19 +379,56 @@ const syncMailboxMessages = async (
 		return;
 	}
 
+	// A mail that another program moved is followed by the sync of its new folder,
+	// so that goes first: this folder takes one more round behind it.
+	const [gone] = departed;
+	if (gone && event.isSecondLook) {
+		await requestSearch(emit, account, gone.messageId, {
+			departedFrom: mailboxId,
+		});
+	} else if (gone) {
+		const secondLook: Omit<SyncMessagesEvent, "eventId" | "timestamp"> = {
+			type: "SYNC_MESSAGES",
+			accountId: event.accountId,
+			mailboxId,
+			isSecondLook: true,
+		};
+		await emit(secondLook);
+	}
+
 	// Mailbox drained. Record the per-mailbox completion marker (used by the
 	// sync-status endpoint to derive the per-mailbox phase), and count it
 	// towards mailboxCountSynced — but only once per sync round, so that
 	// duplicate / no-op SYNC_MESSAGES completions don't inflate the counter.
 	// The check-then-write is safe: the mailbox lock serializes completions
 	// per mailbox, and `mailbox` was read under the lock.
-	const roundStartedAt = account.lastSyncAt ?? 0;
+	const finishedAt = Date.now();
+	const currentAccount = await accountService.get(event.accountId);
+	const roundStartedAt = currentAccount.lastSyncAt ?? 0;
+
+	// A round that began while this job ran either asked for this folder, and then
+	// its own job is still to come and counts it, or counted it as done already.
+	// So the folder is marked as done just before the round, which leaves it for
+	// that job.
+	if (roundStartedAt !== (account.lastSyncAt ?? 0)) {
+		const doneAt = roundStartedAt - 1;
+		await mailboxService.update(account.accountId, mailboxId, {
+			lastMessageSyncAt: doneAt,
+			initialSyncCompletedAt: doneAt,
+		});
+		log.info({ mailboxId }, "A new round began, leaving the count to its job");
+		return;
+	}
+
 	const previousCompletedAt = mailbox.initialSyncCompletedAt ?? 0;
 	const firstCompletionThisRound =
 		previousCompletedAt === 0 || previousCompletedAt < roundStartedAt;
 
+	// A round can still begin after the read above. A job that doesn't count its
+	// folder marks it with the time before the read, so that such a round's own job
+	// counts it.
 	await mailboxService.update(account.accountId, mailboxId, {
-		initialSyncCompletedAt: Date.now(),
+		initialSyncCompletedAt: firstCompletionThisRound ? Date.now() : finishedAt,
 	});
 
 	if (!firstCompletionThisRound) {
@@ -368,8 +438,6 @@ const syncMailboxMessages = async (
 		);
 		return;
 	}
-
-	const currentAccount = await accountService.get(event.accountId);
 
 	if (isInbox && currentAccount.syncPhase === SyncPhase.syncing_inbox) {
 		// INBOX is drained; advance to syncing_others

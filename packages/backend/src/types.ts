@@ -224,6 +224,11 @@ export type MessageCalendarSuggestionOperationIds = MatchPrefix<
 	OperationIds
 >;
 
+export type AccountOpenChangeOperationIds = MatchPrefix<
+	"AccountOpenChangeOperations_",
+	OperationIds
+>;
+
 export type AccountSignInOperationIds = MatchPrefix<
 	"AccountSignInOperations_",
 	OperationIds
