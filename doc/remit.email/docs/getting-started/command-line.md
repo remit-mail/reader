@@ -70,7 +70,7 @@ Your text editor opens for the text. Then you see who gets the mail, and it goes
 remit edit 1 --account work@example.com
 ```
 
-The draft then gets a new id and a new link, and the command shows both. The old ones stop working. The text stays as it is, so check the signature. This is only for a draft that you never tried to send. A mail that was sent before, also when that failed, keeps its account.
+The draft then gets a new id and a new link, and the command shows both. The old ones stop working. The text stays as it is, so check the signature. You can do this with a mail that failed too. Only a mail that may already have arrived keeps its account.
 
 ## Tidy up
 

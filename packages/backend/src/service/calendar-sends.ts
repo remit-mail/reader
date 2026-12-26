@@ -6,12 +6,13 @@ import {
 	schedulingBody,
 	schedulingSubject,
 } from "@remit/calendar-service";
-import type {
-	AccountItem,
-	IOutboxMessageRepository,
-	IOutboxSchedulingPartRepository,
-	OutboxMessageItem,
-	OutboxSchedulingPartItem,
+import {
+	type AccountItem,
+	type IOutboxMessageRepository,
+	type IOutboxSchedulingPartRepository,
+	mayHaveArrived,
+	type OutboxMessageItem,
+	type OutboxSchedulingPartItem,
 } from "@remit/data-ports";
 import { CalendarInviteMethod, OutboxMessageStatus } from "@remit/domain-enums";
 import type { OutboxQueueService } from "@remit/mailbox-service";
@@ -113,13 +114,17 @@ export const sendOf = ({ part, row }: EventMail): CalendarSchedulingSend => ({
 	status: row.status,
 });
 
+/** The mails about an event that certainly didn't arrive. Any other is the person's to send again. */
 const unsentAbout = async (
 	deps: CalendarSendsDeps,
 	accountConfigId: string,
 	calendarObjectId: string,
 ): Promise<EventMail[]> => {
 	const mails = await mailsAbout(deps, accountConfigId, calendarObjectId);
-	return mails.filter(({ row }) => row.status === OutboxMessageStatus.failed);
+	return mails.filter(
+		({ row }) =>
+			row.status === OutboxMessageStatus.failed && !mayHaveArrived(row),
+	);
 };
 
 const isReply = ({ method }: Part): boolean =>

@@ -357,6 +357,7 @@ export {
 	type SendMessageEvent,
 	type UpdateDraftInput,
 } from "./outbox-queue.js";
+export { canArriveTwice, outboxReasonOf } from "./outbox-status.js";
 export {
 	folderInAccount,
 	type MessageOwnershipClient,

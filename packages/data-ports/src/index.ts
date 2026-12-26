@@ -126,6 +126,7 @@ export {
 	APPENDED_UID_UNREPORTED,
 	holdsClaim,
 	isSentCopyFiled,
+	mayHaveArrived,
 	sentResult,
 } from "./interfaces/outbox-message.js";
 export type { IOutboxSchedulingPartRepository } from "./interfaces/outbox-scheduling-part.js";

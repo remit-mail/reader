@@ -60,7 +60,7 @@ const WRITE = {
 const DELETE = { ...WRITE, destructiveHint: true } as const;
 
 const MAY_HAVE_ARRIVED =
-	"An unfiled message may already have arrived, so changing or sending it here is refused. Tell the user why (lastError) and ask them: they can edit and send it from the Outbox in the app. Do not write it again as a new message unless they ask for that.";
+	"A message with mayHaveArrived true may already have arrived, also when it is a draft or failed since, so changing or sending it here is refused. Tell the user why (lastError) and ask them: they can edit and send it from the Outbox in the app. Do not write it again as a new message unless they ask for that.";
 
 /** A sent message leaves the outbox once it is filed, so its id stops working. */
 const orGone = (error: unknown) => {
@@ -137,7 +137,7 @@ export const registerMailTools = (
 	server.registerTool(
 		"update_outbox_message",
 		{
-			description: `Change a draft message and the attachments it keeps. When it has an htmlBody, that is what most recipients see: change textBody and htmlBody together, or set htmlBody to "" to send plain text. Another accountId moves the message to that account under a new outboxMessageId: use the one in the answer from then on, because the old one stops working. That is refused for a message that was ever queued for sending. ${MAY_HAVE_ARRIVED}`,
+			description: `Change a draft message and the attachments it keeps. When it has an htmlBody, that is what most recipients see: change textBody and htmlBody together, or set htmlBody to "" to send plain text. Another accountId moves the message to that account under a new outboxMessageId: use the one in the answer from then on, because the old one stops working. ${MAY_HAVE_ARRIVED}`,
 			inputSchema: {
 				outboxMessageId,
 				...UpdateOutboxMessageInputSchema.shape,

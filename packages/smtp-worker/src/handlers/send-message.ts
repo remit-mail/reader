@@ -496,10 +496,9 @@ const sendQueued = async (
 	// for the row this message was built from, so one delivery wins it, in this
 	// process or in another. From here on every settle names the claim, and only a
 	// message that certainly did not leave gives it back.
-	const claim = await settle(ports, outbox, {
+	const { updatedAt: claimedAt } = await settle(ports, outbox, {
 		status: OutboxMessageStatus.sending,
 	});
-	const claimedAt = claim.updatedAt;
 	const settleClaim = (
 		input: UpdateOutboxMessageInput,
 	): Promise<OutboxMessageItem | null> =>
@@ -514,9 +513,7 @@ const sendQueued = async (
 	// during the send. That one wrote to the row and ended the job.
 	const giveBack = async (): Promise<boolean> =>
 		receiveCount < ctx.maxAttempts &&
-		(await ports.outboxMessage.updateIfUnchanged(accountConfigId, claim, {
-			status: OutboxMessageStatus.queued,
-		})) !== null;
+		(await settleClaim({ status: OutboxMessageStatus.queued })) !== null;
 
 	// Once the end of the mail is out it can't be taken back. So a send whose claim
 	// is over by then stops, and what the person did meanwhile counts.

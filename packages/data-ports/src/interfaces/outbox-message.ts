@@ -53,6 +53,13 @@ export const holdsClaim = (
 	(status === OutboxMessageStatus.unfiled ||
 		(status === OutboxMessageStatus.sending && updatedAt === claim));
 
+/** Whether a send of this mail may have delivered it, so that another one can deliver it twice. */
+export const mayHaveArrived = ({
+	mayHaveArrivedAt,
+	status,
+}: Pick<OutboxMessageItem, "mayHaveArrivedAt" | "status">): boolean =>
+	mayHaveArrivedAt !== undefined || status === OutboxMessageStatus.unfiled;
+
 /** What the mail server's yes to one send says, for the row of that send. */
 export interface AcceptedSend {
 	/** The claim of that send, as `claimedAt` on the row. */
@@ -100,6 +107,13 @@ export interface ScheduledOutboxMessageInput {
  *   `claimedAt` too, and removes `sentAt`, which can be there from an earlier send.
  * - `draft`, `queued`, `failed` and `blocked` end the claim: `claimedAt` goes.
  * - `unfiled` and `sent` leave it.
+ *
+ * And whether the mail may have arrived, in `mayHaveArrivedAt`:
+ *
+ * - `sending` stores the claim there too, unless something is there already.
+ * - Only `updateIfClaimed` removes it, when that very claim was certainly refused.
+ * - Any other status keeps it. A mail that leaves `unfiled` without one, which an
+ *   older version can have written, gets its `createdAt`.
  */
 export interface IOutboxMessageRepository {
 	create(input: CreateOutboxMessageInput): Promise<OutboxMessageItem>;
@@ -181,6 +195,10 @@ export interface IOutboxMessageRepository {
 	 * "may have been sent" that another delivery wrote meanwhile. It writes only on
 	 * a row with this `claimedAt` and without `sentAt`, at `unfiled`, or at
 	 * `sending` with `updatedAt` still equal to `claimedAt`.
+	 *
+	 * `failed`, `blocked` and `queued` say that this send certainly delivered
+	 * nothing. `queued` also gives the mail back to the job of the send, so it
+	 * writes only at `sending`: the delivery that wrote `unfiled` ended that job.
 	 */
 	updateIfClaimed(
 		accountConfigId: string,
@@ -189,7 +207,7 @@ export interface IOutboxMessageRepository {
 		input: UpdateOutboxMessageInput,
 	): Promise<OutboxMessageItem | null>;
 	delete(accountConfigId: string, outboxMessageId: string): Promise<void>;
-	/** With a status, a message that has another one by now stays. */
+	/** With a status, a message that has another one by now stays, and so does one that may have arrived. */
 	deleteMany(
 		accountConfigId: string,
 		outboxMessageIds: string[],
@@ -214,14 +232,12 @@ export interface IOutboxMessageRepository {
 		status: OutboxMessageItem["status"],
 	): Promise<OutboxMessageItem[]>;
 	/**
-	 * Give a draft to another account, under a new id, with `input` and the rows
+	 * Give a message to another account, under a new id, with `input` and the rows
 	 * of its files in the same write. An id belongs to one account for good:
 	 * storage keys and open apps hold it.
 	 *
-	 * Answers `null` and changes nothing when the draft was handed to a send, now
-	 * or ever, or has a file that is not in `move.files`. Whatever ends a send
-	 * without delivering leaves `lastError`, and an edit does not clear it, so a
-	 * draft without one never had a send job.
+	 * Answers `null` and changes nothing when the message changed since `read`, is
+	 * on its way, may have arrived, or has a file that is not in `move.files`.
 	 */
 	moveToAccount(
 		accountConfigId: string,
