@@ -1,9 +1,6 @@
 import assert from "node:assert/strict";
 import { afterEach, describe, it } from "node:test";
-import {
-	deleteAccount,
-	finishHalfDeletedAccounts,
-} from "@remit/backend/account-deletion";
+import { deleteAccount } from "@remit/backend/account-deletion";
 import type { RemitClient } from "@remit/backend/client";
 import {
 	exportConfigFor,
@@ -248,7 +245,7 @@ for (const [database, open] of Object.entries(openers)) {
 		] as const) {
 			it(`brings the account back ${when}, and the clearing takes the old one alone`, async () => {
 				const world = await arrange(open);
-				const { repos, removedId, file, rowsWith } = world;
+				const { removedId, file, rowsWith } = world;
 				await world.remove(removedId);
 
 				let imported: string[] = [];
@@ -282,16 +279,6 @@ for (const [database, open] of Object.entries(openers)) {
 				assert.equal(newId === removedId, moment === "after");
 				assert.deepEqual(await rowsWith(newId), imported);
 				if (moment !== "after") assert.deepEqual(await rowsWith(removedId), []);
-
-				// An account without a password must not pass for one half removed.
-				const purges = recordingQueue();
-				await finishHalfDeletedAccounts({
-					account: repos.account,
-					configImport: repos.configImport,
-					queue: purges,
-					log: noopLogger,
-				});
-				assert.deepEqual(purges.sent, []);
 			});
 		}
 

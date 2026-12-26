@@ -1,6 +1,5 @@
 #!/usr/bin/env node
 import { setTimeout as delay } from "node:timers/promises";
-import { finishHalfDeletedAccounts } from "@remit/backend/account-deletion";
 import { getClient } from "@remit/backend/client";
 import { createLogger } from "@remit/logger";
 import { installNodeLogger } from "@remit/logger-lambda/node";
@@ -77,12 +76,6 @@ const runLoop = async (): Promise<void> => {
 	await clearHeartbeats().catch(onClearError);
 	const client = await getClient();
 	const { account } = client;
-	await finishHalfDeletedAccounts({
-		account,
-		configImport: client.configImport,
-		queue: client.queues.accountFanout,
-		log,
-	});
 	const searchTextBackfill = backfillSearchText(
 		{ messageService: client.message, storageService: client.storage },
 		log,
