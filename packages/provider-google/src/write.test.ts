@@ -164,6 +164,58 @@ describe("a new event", () => {
 		assert.deepEqual((await read(id)).writtenBy, { me: "write-1" });
 	});
 
+	it("takes the place of a deleted one with its id, and mails nobody", async () => {
+		const { google, add, read, create, remove, mails } = await signedIn();
+		const id = await add({
+			...LUNCH,
+			id: newEventId(),
+			location: "Room 1",
+			attendees: [{ email: GUEST }],
+			attachments: [{ fileUrl: "https://files.example/plan" }],
+			extendedProperties: { private: { remitWriteIdthem: "theirs" } },
+		});
+		await remove(await read(id));
+		const deleted = await read(id);
+		const before = await mails();
+
+		const dinner = { ...LUNCH, summary: "Dinner" };
+		const event = written(await create(dinner, id, "write-9", deleted));
+
+		assert.deepEqual([event.id, event.status], [id, "confirmed"]);
+		assert.equal(event.summary, "Dinner");
+		assert.deepEqual(
+			[event.location, event.attendees, event.attachments],
+			[undefined, undefined, undefined],
+		);
+		assert.deepEqual(event.extendedProperties?.private, {
+			remitWriteIdthem: "theirs",
+			remitWriteIdme: "write-9",
+		});
+		assert.deepEqual(await mails(), before);
+		assert.deepEqual(await create(dinner, id, "write-9", deleted), {
+			kind: "Stale",
+		});
+		assert.equal((await google.requests()).at(-1)?.method, "PUT");
+	});
+
+	it("leaves a deleted series alone, whose dates could come back", async () => {
+		const { google, add, read, create, remove } = await signedIn();
+		for (const [old, event] of [
+			[WEEKLY, LUNCH],
+			[LUNCH, WEEKLY],
+		] as const) {
+			const id = await add({ ...old, id: newEventId() });
+			await remove(await read(id));
+			const deleted = await read(id);
+			const { length } = await google.requests();
+
+			assert.deepEqual(await create(event, id, "write-9", deleted), {
+				kind: "Gone",
+			});
+			assert.equal((await google.requests()).length, length);
+		}
+	});
+
 	it("takes over what a deleted one had, and nothing that Google decides", async () => {
 		const { add, read, create, remove } = await signedIn();
 		const attachments = [{ fileUrl: "https://files.example/plan" }];
