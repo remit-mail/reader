@@ -36,6 +36,7 @@ export {
 	type PlacementConfig,
 	type QuarantineConfig,
 	type SyncBodiesResult,
+	TEXT_IS_LATE_AFTER_MS,
 	toParsedBody,
 } from "./body-sync.js";
 export {

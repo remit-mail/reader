@@ -16,7 +16,7 @@ import {
 	SPAM_SCORE_BAND_WIDTH,
 } from "@remit/data-ports";
 import { decodeToken, encodeToken } from "@remit/data-ports/continuation-token";
-import { MailboxSyncStatus } from "@remit/domain-enums";
+import { MailboxSyncStatus, SyncWarningStage } from "@remit/domain-enums";
 import {
 	and,
 	asc,
@@ -36,7 +36,7 @@ import {
 	type SQL,
 	sql,
 } from "drizzle-orm";
-import { union, unionAll } from "drizzle-orm/sqlite-core";
+import { alias, union, unionAll } from "drizzle-orm/sqlite-core";
 import type { SqliteBatchItem, WriteBatch } from "../batch.js";
 import { chunk, chunkRows } from "../bound-parameters.js";
 import type { RepositoryDb, SqliteStore } from "../db.js";
@@ -69,6 +69,8 @@ import {
 	messageTable,
 	rawMessageStorageTable,
 } from "../schema/message-data.js";
+import { quarantineTable } from "../schema/quarantine.js";
+import { syncWarningTable } from "../schema/sync-warning.js";
 import { threadMessageTable } from "../schema/thread-message.js";
 import type { SearchIndex } from "../search/thread-message-search.js";
 import { inList, pairInList } from "./in-list.js";
@@ -1146,6 +1148,7 @@ export class DrizzleMessageRepository implements IMessageRepository {
 				accountId: mailboxTable.accountId,
 				mailboxId: messageTable.mailboxId,
 				mailboxPath: mailboxTable.fullPath,
+				uidValidity: mailboxTable.uidValidity,
 				uid: messageTable.uid,
 				status: messageTable.status,
 				bodyStorageKey: messageTable.bodyStorageKey,
@@ -1172,6 +1175,83 @@ export class DrizzleMessageRepository implements IMessageRepository {
 			),
 			continuationToken: last && encodeToken({ row: last.row }),
 		};
+	}
+
+	async listWithoutText(
+		{
+			accountConfigId,
+			accountId,
+		}: Parameters<IMessageRepository["listWithoutText"]>[0],
+		{
+			lateAfterMs,
+			limit,
+		}: Parameters<IMessageRepository["listWithoutText"]>[1],
+	): ReturnType<IMessageRepository["listWithoutText"]> {
+		const before = Date.now() - lateAfterMs;
+		const uidOnServer = sql`(${messageTable.mailboxId}, ${mailboxTable.uidValidity}, ${messageTable.uid})`;
+		const setAside = this.db
+			.select({
+				mailboxId: quarantineTable.mailboxId,
+				uidValidity: quarantineTable.uidValidity,
+				uid: quarantineTable.uid,
+			})
+			.from(quarantineTable)
+			.where(eq(quarantineTable.accountConfigId, accountConfigId));
+		const warned = alias(messageTable, "warned");
+		const notAskedNow = this.db
+			.select({
+				mailboxId: syncWarningTable.mailboxId,
+				uidValidity: syncWarningTable.uidValidity,
+				uid: syncWarningTable.uid,
+			})
+			.from(syncWarningTable)
+			.innerJoin(
+				warned,
+				and(
+					eq(warned.mailboxId, syncWarningTable.mailboxId),
+					eq(warned.uid, syncWarningTable.uid),
+				),
+			)
+			.where(
+				and(
+					eq(syncWarningTable.accountConfigId, accountConfigId),
+					eq(syncWarningTable.stage, SyncWarningStage.Body),
+					or(
+						gte(syncWarningTable.createdAt, before),
+						gte(
+							syncWarningTable.createdAt,
+							sql`${warned.createdAt} + ${lateAfterMs}`,
+						),
+					),
+				),
+			);
+		// The CROSS JOIN keeps SQLite starting at the mail without a text. It would
+		// start at the folders otherwise.
+		return this.db
+			.select({
+				messageId: messageTable.messageId,
+				mailboxId: messageTable.mailboxId,
+				uidValidity: mailboxTable.uidValidity,
+				uid: messageTable.uid,
+			})
+			.from(messageTable)
+			.crossJoin(mailboxTable)
+			.where(
+				and(
+					isNull(messageTable.bodyStorageKey),
+					eq(messageTable.status, "active"),
+					gt(messageTable.uid, 0),
+					lt(messageTable.createdAt, before),
+					eq(mailboxTable.mailboxId, messageTable.mailboxId),
+					eq(mailboxTable.accountId, accountId),
+					inArray(mailboxTable.syncStatus, ["synced", "failed"]),
+					eq(mailboxTable.cursorState, "normal"),
+					eq(mailboxTable.statusRefused, false),
+					sql`${uidOnServer} not in ${setAside}`,
+					sql`${uidOnServer} not in ${notAskedNow}`,
+				),
+			)
+			.limit(limit);
 	}
 
 	async listAllInOrLeaving(mailboxId: string): Promise<MessageItem[]> {

@@ -168,9 +168,8 @@ test.describe("Long conversations, searches and the count of requests", () => {
 		const requests = countRequests(page);
 		await page.clock.install();
 
-		// The app reads ahead what it is about to show. When it draws the page or the
-		// mail before that answer is in, it reads it a second time (reader-ui#347). So
-		// the answer comes first here, for the list and for the mail.
+		// The app reads ahead what it is about to show. The answer comes first here, for
+		// the list and for the mail; the two tests on slow answers have the other order.
 		const listAnswered = page
 			.waitForResponse(LIST)
 			.then((response) => response.finished());
@@ -294,5 +293,50 @@ test.describe("Long conversations, searches and the count of requests", () => {
 			0,
 		);
 		await expectSameFolders(api, run);
+	});
+
+	test("a list that is slow to arrive is asked for once", async () => {
+		const requests = countRequests(page);
+		// A list that is drawn before its request is on its way drops that request in
+		// the browser, where nobody can count it.
+		await holdRoute(page, LIST_VIEW, { until: page.waitForRequest(LIST) });
+		const onScreen = Promise.withResolvers<void>();
+		await holdRoute(page, LIST, { until: onScreen.promise });
+		await requests.during(
+			"opening the app while its list is slow to arrive",
+			HIGHEST.openTheApp,
+			async () => {
+				await page.goto("/mail");
+				await expect(
+					page.getByRole("status", { name: "Loading messages" }),
+				).toBeVisible();
+				onScreen.resolve();
+				await expect(row(UNREAD)).toBeVisible();
+			},
+		);
+	});
+
+	test("a mail that is slow to arrive is asked for once", async () => {
+		const subject = `Slow to arrive ${STAMP}`;
+		await appendMessages(run.imapUser, [{ subject, flags: ["\\Seen"] }]);
+		await expectSameFolders(api, run);
+		const requests = countRequests(page);
+		await page.goto("/mail");
+		await expect(row(subject)).toBeVisible();
+
+		const article = page.getByRole("article");
+		const onScreen = Promise.withResolvers<void>();
+		await holdRoute(page, ONE_MAIL, { until: onScreen.promise });
+		await requests.during(
+			"opening a mail that is slow to arrive",
+			{ "GET /messages/{id}": 1, "GET /threads/{id}/messages": 1 },
+			async () => {
+				await row(subject).click();
+				await restPointer();
+				await expect(article.getByText("1 message")).toBeVisible();
+				onScreen.resolve();
+				await expect(article.getByText(`Body of ${subject}.`)).toBeVisible();
+			},
+		);
 	});
 });

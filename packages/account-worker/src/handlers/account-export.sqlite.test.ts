@@ -23,10 +23,14 @@ import {
 	NODE_SQLITE_LIMITS,
 	openSqliteDatabases,
 	syncStores,
+	syncWarningTable,
 } from "@remit/drizzle-service";
 import { createShippedSqliteFiles } from "@remit/drizzle-service/test-sqlite";
 import { noopLogger } from "@remit/logger";
-import type { SyncMessageBodyEvent } from "@remit/mailbox-service";
+import {
+	type SyncMessageBodyEvent,
+	TEXT_IS_LATE_AFTER_MS,
+} from "@remit/mailbox-service";
 import {
 	buildExportArchiveKey,
 	type StorageService,
@@ -678,6 +682,63 @@ describe("processAccountExport over SQLite repositories and filesystem storage",
 				force,
 			})),
 		);
+	});
+
+	it("does not read the same mails twice when a copy is asked for again", async () => {
+		const first = { type: "AccountExport" as const, ...(await seedTenant()) };
+		const { accountConfigId } = first;
+		const accountId = `${accountConfigId}-acc`;
+		await storage.deletePrefix(`accounts/${accountConfigId}/${accountId}/`);
+		const askedByCopy = async (): Promise<string[]> => {
+			const { accountExportRequestId } =
+				await repositories.accountExportRequest.create({
+					accountConfigId,
+					userId: "user000000000000000000001",
+					state: "Pending",
+				});
+			asked.length = 0;
+			await processAccountExport(
+				{ ...first, accountExportRequestId },
+				noopLogger,
+				{
+					services: cascadeServicesOf(repositories),
+					storageService: storage,
+					bodyQueue,
+					bodyBatchSize: MESSAGE_COUNT,
+				},
+			);
+			return asked.flatMap(({ messageIds }) => messageIds ?? []);
+		};
+		const failRound = (uid: number) =>
+			repositories.syncWarning.recordFailures([
+				{
+					accountConfigId,
+					accountId,
+					mailboxId: `${accountConfigId}-mbx`,
+					uidValidity: 1,
+					uid,
+					stage: "Body",
+				},
+			]);
+		const all = [1, 2, 3].map((uid) => `${accountConfigId}-msg-${uid}`);
+
+		assert.deepEqual(await askedByCopy(), all);
+		assert.deepEqual(await askedByCopy(), []);
+
+		await failRound(1);
+		await failRound(1);
+		assert.deepEqual(await askedByCopy(), [], "its job still has a try left");
+
+		await failRound(1);
+		assert.deepEqual(await askedByCopy(), [all[0]]);
+		assert.deepEqual(await askedByCopy(), []);
+
+		await databases.mail
+			.update(syncWarningTable)
+			.set({ createdAt: Date.now() - TEXT_IS_LATE_AFTER_MS - 1 })
+			.where(eq(syncWarningTable.uid, 2));
+		assert.deepEqual(await askedByCopy(), [all[1]], "its job got lost");
+		assert.deepEqual(await askedByCopy(), []);
 	});
 
 	const storeBody = (
