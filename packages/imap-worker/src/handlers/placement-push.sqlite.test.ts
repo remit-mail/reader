@@ -619,6 +619,20 @@ describe("a flag change that waited", () => {
 		});
 	}
 
+	it("is undone after the time limit when its mail is no longer in the folder, and the app hears of it", async (t) => {
+		const tick = clock(t);
+		for (const change of changes) {
+			const { a, event } = await missed(change);
+			a.w.imap.expunge("INBOX", a.message.uid);
+
+			tick(LATE);
+			await pushFlag(a, event);
+
+			assert.deepEqual(await flagsInApp(a), change.before);
+			assert.equal(await undoneAt(a), Date.now());
+		}
+	});
+
 	it("gets no more time from the rounds that send it again", async (t) => {
 		const tick = clock(t);
 		const { a, event } = await missed(changes[0]);

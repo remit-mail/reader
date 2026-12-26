@@ -501,6 +501,7 @@ export {
 	ExpungeRefusedError,
 	FlagRefusedError,
 	MailConnectionError,
+	MailLeftFolderError,
 	MoveBrokenOffError,
 	OtherMailMarkedError,
 } from "./types.js";

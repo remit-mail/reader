@@ -22,6 +22,7 @@ import {
 	FETCHED_PIECE_BYTES,
 	FlagRefusedError,
 	MailCutOffError,
+	MailLeftFolderError,
 	OtherMailMarkedError,
 } from "../types.js";
 
@@ -662,7 +663,10 @@ export class FakeImapConnection implements IImapConnection {
 		}
 		const folder = this.writable();
 		const stored = folder.messages.get(uid);
-		if (!stored) return;
+		if (!stored) {
+			if (flagName !== "\\Seen" && flagName !== "\\Flagged") return;
+			throw new MailLeftFolderError(`${selected}`, uid);
+		}
 		if (operation === "add") stored.flags.add(flagName);
 		else stored.flags.delete(flagName);
 		stored.modseq = this.server.bumpModseq(folder);
