@@ -31,9 +31,9 @@ export type MailSearch =
 	| { kind: "Unclear" }
 	/**
 	 * The folder answered, and holds no such mail: every mail with the Message-ID of
-	 * the one searched for was looked at.
+	 * the one searched for was looked at. `hasCopy` when another row lists one of them.
 	 */
-	| { kind: "Absent" }
+	| { kind: "Absent"; hasCopy?: true }
 	/**
 	 * The folder was never asked: the mail has no Message-ID and no body was
 	 * ever stored, so nothing would recognise it. Its silence says nothing.
@@ -235,8 +235,12 @@ export const mailFinderFor = (
 			);
 
 		let unclear = !isProvable || !row.dateRaw;
+		let hasCopy = false;
 		for (const mail of likely) {
-			if (isOthersMail(mail)) continue;
+			if (isOthersMail(mail)) {
+				hasCopy = true;
+				continue;
+			}
 			if (named && isSameEnvelopeAndSize(mail, row)) {
 				return { kind: "Found", uid: mail.uid };
 			}
@@ -249,6 +253,7 @@ export const mailFinderFor = (
 			}
 			unclear = true;
 		}
-		return unclear ? { kind: "Unclear" } : { kind: "Absent" };
+		if (unclear) return { kind: "Unclear" };
+		return hasCopy ? { kind: "Absent", hasCopy } : { kind: "Absent" };
 	};
 };
