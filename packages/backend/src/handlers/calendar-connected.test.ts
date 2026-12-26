@@ -250,8 +250,8 @@ const stored = async (object: {
 const arrived = async (
 	lines: string[] = [],
 	collection = calendar,
+	resourceName: string = base36uuid(),
 ): Promise<CalendarObjectItem> => {
-	const resourceName = base36uuid();
 	const write = await prepareCalendarObject(collection, {
 		accountConfigId: collection.accountConfigId,
 		calendarId: collection.calendarId,
@@ -1100,6 +1100,63 @@ describe("an answer to a change", () => {
 			[baseIcalData, icalData],
 			[before.baseIcalData, before.icalData],
 		);
+	});
+
+	it("takes out an event that nothing of ever left, also when dates of it differ", async () => {
+		// An answer to an invitation that the provider doesn't have waits like this.
+		const name = "invitation:series";
+		const lines = [
+			...organizedBy(GUEST, OWN),
+			DAILY,
+			"END:VEVENT",
+			"BEGIN:VEVENT",
+			`UID:${name}@example.com`,
+			"DTSTAMP:20260801T090000Z",
+			"RECURRENCE-ID:20260902T090000Z",
+			"DTSTART:20260902T110000Z",
+			"DTEND:20260902T120000Z",
+			"SUMMARY:Later",
+		];
+		const object = await arrived(lines, calendar, name);
+		const { accountConfigId } = caller.identity;
+		const { calendarId, calendarObjectId, resourceName } = object;
+		await client.calendarStore.commit([
+			{ kind: "RequireConnectedCalendar", calendar },
+			{
+				kind: "PutChange",
+				change: {
+					accountConfigId,
+					calendarId,
+					calendarObjectId,
+					resourceName,
+					changeId: base36uuid(),
+					recurrenceId: "",
+					kind: "Put",
+					state: "Refused",
+					baseIcalData: "",
+					// Without the dates that differ, as every change of a whole event.
+					icalData: object.icalData.replace(
+						/(END:VEVENT\r\n)BEGIN:VEVENT[\s\S]*?END:VEVENT\r\n/,
+						"$1",
+					),
+					reason: "Google doesn't have this invitation.",
+				},
+			},
+		]);
+
+		const again = await resolve(object, "Mine");
+		assert.equal(again.calendarObjectId, calendarObjectId);
+		await assertQueued(object);
+		assert.equal(
+			(await stored(object)).icalData.trim(),
+			object.icalData.trim(),
+		);
+
+		await settleAs(object, { state: "Refused", reason: "Still not there." });
+		assert.equal((await resolve(object, "Theirs")).statusCode, 204);
+		assert.deepEqual(await storedIn(calendar), []);
+		assert.equal(await changeOf(object), null);
+		assert.equal(jobs.length, 1);
 	});
 });
 
