@@ -306,13 +306,21 @@ const world = async (filters: FilterItem[]): Promise<World> => {
 
 const recordingMoves = (moves: Move[]) =>
 	({
-		moveMessage: async (
+		moveSideBySide: (
 			_cfg: string,
-			messageId: string,
-			destinationMailboxId: string,
-		) => {
-			moves.push({ messageId, destinationMailboxId });
-		},
+			mails: readonly string[],
+			handle: (
+				mail: string,
+				move: (messageId: string, destination: string) => Promise<void>,
+			) => Promise<unknown>,
+		) =>
+			Promise.allSettled(
+				mails.map((mail) =>
+					handle(mail, async (messageId, destinationMailboxId) => {
+						moves.push({ messageId, destinationMailboxId });
+					}),
+				),
+			),
 	}) as unknown as NonNullable<ProcessOrganizeJobDeps["moveService"]>;
 
 const runFilterJob = (w: World) =>
