@@ -1146,6 +1146,7 @@ export class DrizzleMessageRepository implements IMessageRepository {
 				accountId: mailboxTable.accountId,
 				mailboxId: messageTable.mailboxId,
 				mailboxPath: mailboxTable.fullPath,
+				uid: messageTable.uid,
 				status: messageTable.status,
 				bodyStorageKey: messageTable.bodyStorageKey,
 			})

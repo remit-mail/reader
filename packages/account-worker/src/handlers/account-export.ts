@@ -88,6 +88,25 @@ const unsavedMailsIn = async (
 	return warnings.filter(({ uid }) => !savedUids.has(uid));
 };
 
+/** Later rounds of a sync move `lastMessageSyncAt` on until they have read it all. */
+const isReadToTheEnd = ({
+	initialSyncCompletedAt,
+	lastMessageSyncAt,
+}: MailboxItem): boolean =>
+	initialSyncCompletedAt !== undefined &&
+	initialSyncCompletedAt >= lastMessageSyncAt;
+
+/**
+ * When Remit last read the folder that it read longest ago. A folder that it never
+ * read is on the list of what is missing.
+ */
+const lastReadAt = (folders: readonly MailboxItem[]): number | undefined => {
+	const reads = folders
+		.map(({ lastMessageSyncAt }) => lastMessageSyncAt)
+		.filter((at) => at > 0);
+	return reads.length === 0 ? undefined : Math.min(...reads);
+};
+
 /**
  * Ask for the texts that are missing, so that a next copy has them. A sync asks
  * for each text once, and nothing asks again when that job has used up its tries.
@@ -164,6 +183,20 @@ async function* filesOfCopy(
 			)
 			.map(({ accountId }) => accountId),
 	);
+	// Read before the mail, so mail that a sync saves behind the walk still counts
+	// as missing.
+	const foldersOf = new Map<string, MailboxItem[]>();
+	for (const { accountId } of accounts) {
+		foldersOf.set(
+			accountId,
+			await services.mailboxService.listAllByAccount(accountId),
+		);
+	}
+	const highestUidIn = new Map(
+		[...foldersOf.values()]
+			.flat()
+			.map(({ mailboxId, highWaterMarkUid }) => [mailboxId, highWaterMarkUid]),
+	);
 	const mailsIn = new Map<string, number>();
 
 	for await (const page of mailPagesOf(services, [...emailOf.keys()])) {
@@ -171,9 +204,13 @@ async function* filesOfCopy(
 		for (const mail of page) {
 			// What is left of a copy that never reached the mail server.
 			if (mail.status === "deleted") continue;
-			const { accountId, mailboxId, mailboxPath, messageId } = mail;
-			// The server's own count of a folder has no mail that we just put there.
-			if (mail.status === "active") {
+			const { accountId, mailboxId, mailboxPath, messageId, uid } = mail;
+			// The server's own count of a folder has no mail that we just put there,
+			// or that is still on its way.
+			if (
+				mail.status === "active" &&
+				uid <= (highestUidIn.get(mailboxId) ?? 0)
+			) {
 				mailsIn.set(mailboxId, (mailsIn.get(mailboxId) ?? 0) + 1);
 			}
 			const body = await openText(storageService, accountConfigId, mail);
@@ -215,17 +252,17 @@ async function* filesOfCopy(
 	}
 
 	for (const { accountId, email } of accounts) {
-		const folders = await services.mailboxService.listAllByAccount(accountId);
-		for (const folder of folders) {
-			if (folder.initialSyncCompletedAt !== undefined) {
-				const unsaved = await unsavedMailsIn(folder, services);
-				for (const warning of unsaved) {
-					await missing.add(unsavedMailLine(email, folder.fullPath, warning));
-				}
-				tally.missing += unsaved.length;
-				continue;
+		for (const folder of foldersOf.get(accountId) ?? []) {
+			const unsaved = await unsavedMailsIn(folder, services);
+			for (const warning of unsaved) {
+				await missing.add(unsavedMailLine(email, folder.fullPath, warning));
 			}
-			const unread = folder.messageCount - (mailsIn.get(folder.mailboxId) ?? 0);
+			tally.missing += unsaved.length;
+			if (isReadToTheEnd(folder)) continue;
+			const unread =
+				folder.messageCount -
+				(mailsIn.get(folder.mailboxId) ?? 0) -
+				unsaved.length;
 			if (unread <= 0) continue;
 			await missing.add(unreadFolderLine(email, folder.fullPath, unread));
 			tally.missing += unread;
@@ -236,7 +273,17 @@ async function* filesOfCopy(
 		name: ABOUT_COPY,
 		body: Readable.from(
 			(async function* () {
-				yield Buffer.from(aboutCopy(askedAt, tally.mails, tally.missing));
+				yield Buffer.from(
+					aboutCopy(
+						askedAt,
+						tally.mails,
+						tally.missing,
+						accounts.map(({ accountId, email }) => ({
+							email,
+							readAt: lastReadAt(foldersOf.get(accountId) ?? []),
+						})),
+					),
+				);
 				yield* missing.read();
 			})(),
 		),

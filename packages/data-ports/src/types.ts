@@ -95,6 +95,7 @@ export interface AccountMail {
 	accountId: string;
 	mailboxId: string;
 	mailboxPath: string;
+	uid: number;
 	status: MessageItem["status"];
 	/** Where its text is. Mails that are copies of each other share one text. */
 	bodyStorageKey?: string;
@@ -957,6 +958,7 @@ export type CreateCalendarCollectionInput = Omit<
 	| "remoteCalendarId"
 	| "syncCursor"
 	| "readOnly"
+	| "watchedUntil"
 > & {
 	color?: CalendarCollectionItem["color"];
 	componentSet?: CalendarCollectionItem["componentSet"];
@@ -978,6 +980,7 @@ export type UpdateCalendarCollectionInput = Partial<
 		| "subscriptionError"
 		| "syncCursor"
 		| "readOnly"
+		| "watchedUntil"
 	>
 >;
 
