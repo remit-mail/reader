@@ -306,6 +306,7 @@ const sync = (
 			force: options.force ?? false,
 			concurrency: options.concurrency ?? 1,
 			bytesInFlight: options.bytesInFlight ?? 64 * 1024 * 1024,
+			isLastAttempt: true,
 		},
 	);
 
@@ -956,7 +957,12 @@ describe("body sync and the quarantine", () => {
 			world.account.accountConfigId,
 			{ ...placementOf(world.inbox), uidValidity: world.inbox.uidValidity },
 			async () => assert.fail("a quarantined message is not fetched"),
-			{ force: false, concurrency: 1, bytesInFlight: 64 * 1024 * 1024 },
+			{
+				force: false,
+				concurrency: 1,
+				bytesInFlight: 64 * 1024 * 1024,
+				isLastAttempt: true,
+			},
 		);
 
 		assert.equal(result.skippedCount, 1);

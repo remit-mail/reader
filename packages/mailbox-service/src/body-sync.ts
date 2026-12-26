@@ -235,6 +235,8 @@ export interface SyncBodiesOptions {
 	force: boolean;
 	concurrency: number;
 	bytesInFlight: number;
+	/** No try comes after this one, so a mail whose rules can't be read is stored without them. */
+	isLastAttempt: boolean;
 }
 
 export interface SyncBodiesResult {
@@ -370,6 +372,8 @@ interface BatchLookups {
 	roleMailboxes: () => Promise<FolderRoleMailboxes>;
 	activeFilters: () => Promise<FilterItem[]>;
 	usableFilters: () => Promise<PreparedFilters>;
+	/** A mail whose rules can't be read fails, and a later try applies them. */
+	rulesAreRetried: boolean;
 	classifierGate: () => Promise<ClassifierGate>;
 	ownAddresses: () => Promise<string[]>;
 	/** Of the connection that fetched the mail: the mail's own provider. */
@@ -442,7 +446,7 @@ export class BodySyncService {
 		accountConfigId: string,
 		folder: BodySyncFolder,
 		getConnection: ConnectionGetter,
-		{ force, concurrency, bytesInFlight }: SyncBodiesOptions,
+		{ force, concurrency, bytesInFlight, isLastAttempt }: SyncBodiesOptions,
 	): Promise<SyncBodiesResult> {
 		let skippedCount = 0;
 		const location = {
@@ -556,6 +560,7 @@ export class BodySyncService {
 			accountConfigId,
 			accountId,
 			connection.host,
+			!isLastAttempt,
 		);
 		const log = this.log;
 		const stream: {
@@ -1346,7 +1351,7 @@ export class BodySyncService {
 					folderCreatedAt: folder.createdAt,
 				},
 				message.bodyStorageKey != null,
-				this.batchLookups(accountConfigId, accountId, imapHost),
+				this.batchLookups(accountConfigId, accountId, imapHost, false),
 			);
 			await this.settleWarnings(
 				{
@@ -1470,7 +1475,10 @@ export class BodySyncService {
 
 	private async classifierRunsFirst(lookups: BatchLookups): Promise<boolean> {
 		if (!this.filterPipeline || !this.classifierConfig) return false;
-		const usable = await lookups.usableFilters().catch(() => undefined);
+		const usable = await lookups.usableFilters().catch((error: unknown) => {
+			if (lookups.rulesAreRetried) throw error;
+			return undefined;
+		});
 		return (
 			usable?.filters.some((filter) =>
 				filterRuleTestsClassification(filter.rule),
@@ -1778,9 +1786,11 @@ export class BodySyncService {
 	 * move); the caller applies them. A no-op returning no actions when no
 	 * {@link FilterConfig} is wired.
 	 *
-	 * A failed filter read never fails the body store (the #1246 placement
-	 * precedent). The applies of the returned decision are the caller's and are
-	 * deliberately unswallowed.
+	 * A failed filter read fails the mail while a later try can still apply the
+	 * rules: a stored body is skipped, so without them it would never be filtered.
+	 * It never costs a mail its body, so the last try and a person who opens the mail
+	 * store it without the rules. The applies of the returned decision are the
+	 * caller's and are deliberately unswallowed.
 	 */
 	private async evaluateFilters(
 		lookups: BatchLookups,
@@ -1800,6 +1810,7 @@ export class BodySyncService {
 				),
 			)
 			.catch((error: unknown): FilterDecision => {
+				if (lookups.rulesAreRetried) throw error;
 				this.log.error?.(
 					{
 						alert: "body_sync_filter_match_failed",
@@ -1817,6 +1828,7 @@ export class BodySyncService {
 		accountConfigId: string,
 		accountId: string,
 		imapHost: string,
+		rulesAreRetried: boolean,
 	): BatchLookups {
 		const { filterPipeline, classifierConfig } = this;
 		const filterService =
@@ -1844,6 +1856,7 @@ export class BodySyncService {
 					await activeFilters(),
 				);
 			}),
+			rulesAreRetried,
 			classifierGate: once(async () =>
 				classifierConfig
 					? readClassifierGate(classifierConfig, { accountId, accountConfigId })
