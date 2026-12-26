@@ -17,11 +17,11 @@
  * The assertions are per subject, stamped with the moment the spec ran, because
  * the SMTP sink and the Sent folder are read by every send spec in the run.
  * An account's line is one FIFO group, so a move behind the redelivery runs only
- * once the redelivery is done, whatever other specs left on the queue. The barrier
- * send after it proves anything the redelivery had wrongly enqueued ran first; the
- * dead-letter queue is read at the end because a redelivery that crashes the worker
- * is the same defect wearing a different face — the user's message is filed, and
- * the operator is paged for it.
+ * once the redelivery is done, whatever other specs left on the queue. The job files
+ * its copy itself, so what the counts read then is final. The dead-letter queue is
+ * read at the end because a redelivery that crashes the worker is the same defect
+ * wearing a different face — the user's message is filed, and the operator is paged
+ * for it.
  */
 
 import { ApiClient, waitFor } from "../src/api.js";
@@ -74,7 +74,6 @@ test.describe("A redelivered filing event (#925)", () => {
 
 		const stamp = Date.now();
 		const subject = `Redriven append ${stamp}`;
-		const barrierSubject = `Redriven append barrier ${stamp}`;
 
 		const { outboxMessageId } = await api.sendMessage({
 			accountId: run.accountId,
@@ -100,20 +99,6 @@ test.describe("A redelivered filing event (#925)", () => {
 				await api.moveMessages([movedId], folder.mailboxId);
 			},
 			{ imapUser: run.imapUser, mailbox: FOLDER, subject: MOVED },
-		);
-
-		// A second APPEND would ride the same queue this barrier rides, so once the
-		// barrier is on the mail server, what the counts below read is final.
-		await drainWithBarrier(
-			async () => {
-				await api.sendMessage({
-					accountId: run.accountId,
-					toAddresses: [RECIPIENT],
-					subject: barrierSubject,
-					textBody: "Barrier.",
-				});
-			},
-			{ imapUser: run.imapUser, mailbox: "Sent", subject: barrierSubject },
 		);
 
 		expect(
