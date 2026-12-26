@@ -175,11 +175,10 @@ pub fn kept((text, mail): &Draft, is_json: bool) -> Result<(), Failure> {
             // A server from before the link was in its answer doesn't send one.
             let link = mail.link.iter();
             let link: String = link
-                .map(|link| format!("Link:  {}\n", visible(link)))
+                .map(|link| format!("Link: {}\n", visible(link)))
                 .collect();
             tell(&format!(
-                "It is kept as a draft, and not sent. Send it with: remit send {id}\n\
-                 Id:    {id}\n{link}"
+                "It is kept as a draft, and not sent. Send it with: remit send {id}\n{link}"
             ))
         }
     }
@@ -268,8 +267,8 @@ fn path() -> Result<PathBuf, String> {
     Ok(store::base("XDG_STATE_HOME", ".local/state")?.join("remit/outbox"))
 }
 
-/// Forgets the numbers. A new draft is above the others, so the old ones would point at the
-/// wrong mail.
+/// Forgets the numbers. A new draft is above the others, and one that got another account has
+/// another id, so the old ones would point at the wrong mail.
 pub fn forget_numbers() -> Result<(), String> {
     store::write_text(&path()?, "")
 }

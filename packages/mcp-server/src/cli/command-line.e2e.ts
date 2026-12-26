@@ -691,12 +691,14 @@ it("takes the address of an account, and loads the settings that it saved", asyn
 		`write --to lee@example.com --subject Lunch --text-body Hello --account ${EMAIL} --json`,
 	);
 	const old = JSON.parse(written.stdout);
+	await run("outbox");
 	const moved = await run(
 		`edit ${old.outboxMessageId} --account ${second.toUpperCase()}`,
 	);
 	assert.equal(moved.code, 0, moved.stderr);
+	assert.match((await run("send 1")).stderr, /has no mail 1\. Run it again/);
 	const [, id = "", link] =
-		/^Id: +(\w+)\nLink: +(\S+)\n/m.exec(moved.stdout) ?? [];
+		/remit send (\w+)\nLink: (\S+)\n/.exec(moved.stdout) ?? [];
 	assert.notEqual(id, old.outboxMessageId);
 	const app = process.env.PUBLIC_ORIGIN;
 	assert.equal(link, `${app}/mail/outbox/draft/${id}`);

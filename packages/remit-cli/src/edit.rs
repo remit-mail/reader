@@ -150,6 +150,9 @@ pub async fn run(reader: &Reader<'_>, matches: &ArgMatches) -> Result<(), Failur
             }
             failure
         })?;
+        if draft.1.outbox_message_id != operation.outbox_message_id {
+            outbox::forget_numbers()?;
+        }
     }
     if let Some(writing) = writing {
         writing.remove()?;
