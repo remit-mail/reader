@@ -6,10 +6,6 @@ import { syncBatch } from "../batch.js";
 import { NODE_SQLITE_LIMITS } from "../bound-parameters.js";
 import type { Db } from "../db.js";
 import {
-	envelopeId as deriveEnvelopeId,
-	rootBodyPartId as deriveRootBodyPartId,
-} from "../id.js";
-import {
 	filterTable,
 	mailboxSpecialUseTable,
 	messageTable,

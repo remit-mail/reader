@@ -1,7 +1,11 @@
 import assert from "node:assert/strict";
 import { after, before, beforeEach, describe, test } from "node:test";
 import type { AccountItem } from "@remit/data-ports";
-import { CalendarOvertakenError } from "@remit/data-ports/errors";
+import {
+	AccountRemovedError,
+	CalendarOvertakenError,
+	NotFoundError,
+} from "@remit/data-ports/errors";
 import {
 	connectedCalendarUrlSegment,
 	deriveCalendarId,
@@ -565,6 +569,189 @@ export const removedAccountSuite = (open: OpenTestStores): void => {
 				accounts: [accountId],
 				rules: [undefined, accountId],
 			});
+		});
+
+		/** The ways an account goes, as what is there when a write comes late. */
+		const REMOVALS: Record<
+			string,
+			(account: { accountId: string; accountConfigId: string }) => unknown
+		> = {
+			"an account that is being removed": ({ accountId }) =>
+				repos.account.markRemoved(accountId, Date.now()),
+			"an account that was removed": ({ accountId }) =>
+				repos.account.delete(accountId),
+			"a Remit account that is being removed": ({ accountConfigId }) =>
+				repos.accountConfig.update(accountConfigId, { deletedAt: Date.now() }),
+		};
+
+		const messageOf = (accountConfigId: string, accountId: string) => ({
+			accountConfigId,
+			accountId,
+			fromAddress: `${SECRET}@example.com`,
+			toAddresses: ["someone@example.com"],
+			messageIdValue: `<${randomId()}@example.com>`,
+			status: OutboxMessageStatus.draft,
+		});
+
+		/** A draft with a file, and what moves both to another account. */
+		const draftOf = async (accountConfigId: string, accountId: string) => {
+			const { outboxMessageId } = await repos.outboxMessage.create(
+				messageOf(accountConfigId, accountId),
+			);
+			const outboxAttachmentId = randomId();
+			await repos.outboxAttachment.reserve(
+				{
+					outboxAttachmentId,
+					outboxMessageId,
+					accountId,
+					accountConfigId,
+					filename: "notes.txt",
+					contentType: "text/plain",
+					sizeBytes: 1,
+					storageKey: `${accountId}/${outboxAttachmentId}`,
+					reservationExpiresAt: 60,
+				},
+				{ maxTotalBytes: 10, maxCount: 1, nowSeconds: 0 },
+			);
+			const draft = await repos.outboxMessage.get(
+				accountConfigId,
+				outboxMessageId,
+			);
+			const moveTo = (target: string) =>
+				repos.outboxMessage.moveToAccount(
+					accountConfigId,
+					draft,
+					{
+						outboxMessageId: randomId(),
+						accountId: target,
+						fromAddress: "moved@example.com",
+						messageIdValue: `<${randomId()}@example.com>`,
+						files: [
+							{
+								outboxAttachmentId,
+								storageKey: `${target}/${outboxAttachmentId}`,
+							},
+						],
+					},
+					{ subject: "Moved" },
+				);
+			return { draft, moveTo };
+		};
+
+		for (const [name, remove] of Object.entries(REMOVALS)) {
+			test(`${name} gets no folder and no message any more`, async () => {
+				const { accountConfigId } = await repos.accountConfig.create({
+					userId: randomId(),
+					name: "Me",
+				});
+				const kept = await seedMailbox(randomId(), "kept");
+				await draftOf(randomId(), kept.accountId);
+				const { accountId } = await repos.account.create({
+					accountConfigId,
+					...settingsOf(SECRET),
+				});
+				await remove({ accountId, accountConfigId });
+				const before = await everything();
+				const message = messageOf(accountConfigId, accountId);
+
+				for (const write of [
+					() => folderOf(accountId),
+					() => repos.outboxMessage.create(message),
+					() => repos.outboxMessage.createOnce(message, randomId()),
+					() => invitationOf(accountConfigId, accountId, SECRET),
+				])
+					await assert.rejects(write(), AccountRemovedError);
+
+				assert.equal(await everything(), before);
+			});
+		}
+
+		test("a draft that moves to an account that is being removed stays where it was", async () => {
+			const accountConfigId = randomId();
+			const kept = await seedMailbox(accountConfigId, "kept");
+			const removed = await seedMailbox(accountConfigId, SECRET);
+			const { draft, moveTo } = await draftOf(accountConfigId, kept.accountId);
+			const files = () =>
+				repos.outboxAttachment.listByOutboxMessage(
+					accountConfigId,
+					draft.outboxMessageId,
+				);
+			const held = await files();
+			await repos.account.markRemoved(removed.accountId, Date.now());
+
+			await assert.rejects(moveTo(removed.accountId), AccountRemovedError);
+
+			const stored = await repos.outboxMessage.get(
+				accountConfigId,
+				draft.outboxMessageId,
+			);
+			assert.deepEqual(stored, {
+				...draft,
+				subject: "Moved",
+				updatedAt: stored.updatedAt,
+			});
+			assert.deepEqual(
+				(await files()).map(({ storageKey }) => storageKey),
+				held.map(({ storageKey }) => storageKey),
+			);
+		});
+
+		test("a draft that moves while both its accounts are removed goes", async () => {
+			const accountConfigId = randomId();
+			const from = await seedMailbox(accountConfigId, "from");
+			const to = await seedMailbox(accountConfigId, "to");
+			const { moveTo } = await draftOf(accountConfigId, from.accountId);
+			await repos.account.markRemoved(from.accountId, Date.now());
+			await repos.account.markRemoved(to.accountId, Date.now());
+
+			await assert.rejects(moveTo(to.accountId), AccountRemovedError);
+
+			for (const table of [
+				mailTables.outboxMessages,
+				mailTables.outboxAttachments,
+			])
+				assert.deepEqual(await stores.mail.db.select().from(table), []);
+		});
+
+		test("nothing is written for a folder or a message that went", async () => {
+			const accountConfigId = randomId();
+			const accountId = randomId();
+			const mailboxId = randomId();
+			const before = await everything();
+
+			assert.equal(
+				await repos.mailboxLock.tryAcquireLock(
+					mailboxId,
+					"sync",
+					accountId,
+					randomId(),
+					60,
+				),
+				false,
+			);
+			await assert.rejects(
+				repos.mailboxSpecialUse.create(mailboxId, "Sent"),
+				NotFoundError,
+			);
+			await assert.rejects(
+				repos.outboxAttachment.reserve(
+					{
+						outboxAttachmentId: randomId(),
+						outboxMessageId: randomId(),
+						accountId,
+						accountConfigId,
+						filename: "notes.txt",
+						contentType: "text/plain",
+						sizeBytes: 1,
+						storageKey: "key",
+						reservationExpiresAt: 60,
+					},
+					{ maxTotalBytes: 10, maxCount: 1, nowSeconds: 0 },
+				),
+				NotFoundError,
+			);
+
+			assert.equal(await everything(), before);
 		});
 	});
 };
