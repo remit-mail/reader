@@ -1,9 +1,7 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { createHash } from "node:crypto";
 import { once } from "node:events";
 import { existsSync, mkdtempSync, rmSync } from "node:fs";
-import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -12,42 +10,50 @@ import { after, before, describe, it } from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { updateAccountFor } from "@remit/backend/account-operations";
+import {
+	bootstrapQueues,
+	createSidecarServer,
+	parseQueuesConfig,
+	QueueStore,
+} from "@remit/queue-sidecar";
 import { openStore } from "../test-helpers/test-world.js";
 
 const RUNNER = fileURLToPath(new URL("./runner.ts", import.meta.url));
 
 let store: Awaited<ReturnType<typeof openStore>>;
-const heartbeats = mkdtempSync(join(tmpdir(), "scheduler-heartbeat-"));
+const directory = mkdtempSync(join(tmpdir(), "scheduler-runner-"));
 
-const queueServer = createServer(async (request, response) => {
-	const form = new URLSearchParams(await text(request));
-	const body = form.get("MessageBody") ?? "";
-	const md5 = createHash("md5").update(body).digest("hex");
-	response.setHeader("content-type", "text/xml");
-	response.end(
-		`<SendMessageResponse><SendMessageResult><MessageId>1</MessageId><MD5OfMessageBody>${md5}</MD5OfMessageBody></SendMessageResult></SendMessageResponse>`,
-	);
-});
+const queueNames = Object.keys(process.env).filter((name) =>
+	name.startsWith("SQS_QUEUE_URL"),
+);
+const queueStore = new QueueStore(join(directory, "queue.db"));
+const queueServer = createSidecarServer({ store: queueStore });
 
 before(async () => {
 	store = await openStore();
+	bootstrapQueues(
+		queueStore,
+		parseQueuesConfig({ queues: queueNames.map((name) => ({ name })) }),
+	);
 	queueServer.listen(0, "127.0.0.1");
 	await once(queueServer, "listening");
 });
 
 after(() => {
 	queueServer.close();
+	queueStore.close();
 	store.close();
-	rmSync(heartbeats, { recursive: true, force: true });
+	rmSync(directory, { recursive: true, force: true });
 });
 
 /** Starts the scheduler as a server does, and stops it after its first round. */
 const startScheduler = async (): Promise<void> => {
 	const { port } = queueServer.address() as AddressInfo;
-	const queueUrls = Object.keys(process.env)
-		.filter((name) => name.startsWith("SQS_QUEUE_URL"))
-		.map((name) => [name, `http://127.0.0.1:${port}/0/${name}`]);
-	const prefix = join(heartbeats, "scheduler");
+	const queueUrls = queueNames.map((name) => [
+		name,
+		`http://127.0.0.1:${port}/000000000000/${name}`,
+	]);
+	const prefix = join(directory, "scheduler");
 	const child = spawn(process.execPath, ["--import", "tsx", RUNNER], {
 		env: {
 			...process.env,
