@@ -72,6 +72,9 @@ const askToRemove = (
 ) => {
 	const isLosing = changes.length > 0;
 	const lost = `${plural(changes.length, "calendar change", "calendar changes")} of it may not have reached the provider, and cannot be restored.`;
+	const stale = isLosing
+		? "The confirmation was for other calendar changes than the ones open now, so nothing was removed."
+		: "The confirmation doesn't belong to this question, so nothing was removed.";
 	return {
 		question: [title, ...(isLosing ? [lost] : []), stays].join(" "),
 		...(isLosing && {
@@ -82,9 +85,7 @@ const askToRemove = (
 		}),
 		confirmation,
 		message: [
-			staleConfirmation
-				? "The confirmation was for other calendar changes than the ones open now, so nothing was removed."
-				: "Nothing is removed yet.",
+			staleConfirmation ? stale : "Nothing is removed yet.",
 			...(isLosing
 				? [
 						"Show the user the title and start of each of the calendarChanges with the question.",
