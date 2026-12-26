@@ -161,6 +161,13 @@ const syncFolders = ({ w }: Arranged): Promise<void> =>
 const dropRow = ({ w, projects }: Arranged): Promise<void> =>
 	w.client.mailbox.delete(w.account.accountId, projects.mailboxId);
 
+const setConnection = async (
+	{ w }: Arranged,
+	connectionState: ConnectionStateValue,
+): Promise<void> => {
+	await w.client.account.update(w.account.accountId, { connectionState });
+};
+
 /** Another mail program moves the mail to Archive and removes its folder. */
 const takeAway = ({ w, message }: Arranged): void => {
 	w.imap.deliver("Archive", mail(message.messageIdHeader));
@@ -241,16 +248,12 @@ for (const kind of KINDS) {
 					const a = await arrange(kind);
 					takeAway(a);
 					await dropRow(a);
-					const connectionState = (state: ConnectionStateValue) =>
-						a.w.client.account.update(a.w.account.accountId, {
-							connectionState: state,
-						});
-					if (signIn) await connectionState(ConnectionState.ReauthRequired);
+					if (signIn) await setConnection(a, ConnectionState.ReauthRequired);
 
 					await run(a, isRefused ? refused(a.job) : a.job);
 
 					await assertGivenBack(a, kind);
-					if (signIn) await connectionState(ConnectionState.Authenticated);
+					if (signIn) await setConnection(a, ConnectionState.Authenticated);
 					await a.w.sync(a.archive.mailboxId);
 					await assertShownIn(a, a.archive);
 					assertNothingSent(a);
@@ -284,6 +287,22 @@ for (const kind of KINDS) {
 			for (const attempt of [1, 2, 3]) {
 				await run(a, a.job, attempt).catch(() => {});
 			}
+
+			await syncFolders(a);
+
+			await assertGivenBack(a, kind);
+			await a.w.sync(a.archive.mailboxId);
+			await assertShownIn(a, a.archive);
+			assertNothingSent(a);
+		});
+
+		it("shows the mail when the folder only stays for its subfolders", async () => {
+			const a = await arrange(kind);
+			await setConnection(a, ConnectionState.ReauthRequired);
+			await run(a, a.job);
+			await setConnection(a, ConnectionState.Authenticated);
+			takeAway(a);
+			a.w.imap.addFolder("Projects", { attributes: ["\\Noselect"] });
 
 			await syncFolders(a);
 
@@ -391,6 +410,19 @@ describe("a permanent delete whose folder is gone", () => {
 		await a.w.sync(work.mailboxId);
 
 		await assertShownIn(a, work);
+	});
+
+	it("shows the mail of a folder that was renamed before the update", async () => {
+		const a = await arrange("permanent delete");
+		a.w.imap.renameFolder("Projects", "Work");
+		await dropRow(a);
+
+		await syncFolders(a);
+		const work = await pathNow(a, "Work");
+		await a.w.sync(work.mailboxId);
+
+		await assertShownIn(a, work);
+		assertNothingSent(a);
 	});
 
 	it("shows a refused mail again that was hidden", async () => {
