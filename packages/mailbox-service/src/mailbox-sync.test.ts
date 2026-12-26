@@ -116,8 +116,9 @@ describe("the STATUS sweep and the mailbox cursor", () => {
 		const inbox = await swept();
 		imap.renumber("INBOX", 2);
 
-		await sweep();
+		const { unsyncedMailboxIds } = await sweep();
 
+		assert.deepEqual(unsyncedMailboxIds, [inbox.mailboxId]);
 		const after = await row(inbox);
 		assert.equal(after.cursorState, MailboxCursorState.cursor_invalid);
 		assert.equal(after.highestModseq, inbox.highestModseq);
