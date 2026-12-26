@@ -306,7 +306,7 @@ test.describe("Long conversations, searches and the count of requests", () => {
 			HIGHEST.openTheApp,
 			async () => {
 				await page.goto("/mail");
-				await expect(row(LONG).first()).toBeVisible();
+				await expect(row(UNREAD)).toBeVisible();
 			},
 		);
 	});
