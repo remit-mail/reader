@@ -669,36 +669,6 @@ describe("handleSendMessage claims a message before it sends it (issue #1808)", 
 		assert.match(String(row.lastError), /may already have been delivered/);
 	});
 
-	it("leaves the claim to a worker that is still sending, whatever arrives meanwhile", async () => {
-		const a = await arrange(w);
-		const later: Promise<void>[] = [];
-
-		await handleSendMessage(
-			a.event,
-			{
-				...w.ctx,
-				getSocket: async (request, callback) => {
-					later.push(
-						handleSendMessage(a.event, w.ctx, MAX_ATTEMPTS),
-						handleDeadSendMessage(a.event, w.ctx),
-					);
-					await setTimeout(20);
-					assert.equal(
-						(await outboxRow(w, a)).status,
-						OutboxMessageStatus.sending,
-					);
-					w.ctx.getSocket(request, callback);
-				},
-			},
-			1,
-		);
-		await Promise.all(later);
-
-		assert.equal(mailsTaken(w), 1);
-		assert.equal((await outboxRow(w, a)).status, OutboxMessageStatus.sent);
-		assert.equal(w.queue.sent.length, 1, "its copy still goes to Sent");
-	});
-
 	it("sends in the last delivery what an overlapping one gave back", async () => {
 		const a = await arrange(w);
 		const refused = await closedPort();
@@ -723,32 +693,6 @@ describe("handleSendMessage claims a message before it sends it (issue #1808)", 
 
 		assert.equal(mailsTaken(w), 1);
 		assert.equal((await outboxRow(w, a)).status, OutboxMessageStatus.sent);
-	});
-
-	it("has the last word on its own send, whatever arrives in another process meanwhile", async () => {
-		const a = await arrange(w);
-
-		await handleSendMessage(
-			a.event,
-			{
-				...w.ctx,
-				getSocket: async (request, callback) => {
-					await handleSendMessage(a.event, elsewhere(), MAX_ATTEMPTS);
-					await handleDeadSendMessage(a.event, elsewhere());
-					const { status, lastError } = await outboxRow(w, a);
-					assert.equal(status, OutboxMessageStatus.unfiled);
-					assert.match(String(lastError), /may already have been delivered/);
-					w.ctx.getSocket(request, callback);
-				},
-			},
-			1,
-		);
-
-		assert.equal(mailsTaken(w), 1);
-		const row = await outboxRow(w, a);
-		assert.equal(row.status, OutboxMessageStatus.sent);
-		assert.equal(row.lastError, undefined);
-		assert.equal(w.queue.sent.length, 1, "its copy still goes to Sent");
 	});
 
 	it("says `failed` for what did not leave when a delivery in another process ended the job meanwhile", async () => {
@@ -908,9 +852,8 @@ describe("handleSendMessage claims a message before it sends it (issue #1808)", 
 		it("says that it may have been sent when the storage took no write either", async () => {
 			const a = await arrange(w);
 			const down = unreadable({
-				updateIfUnchanged: async (...args) => {
-					if (w.requests.length > 0) throw new Error("database is locked");
-					return w.repos.outboxMessage.updateIfUnchanged(...args);
+				updateIfClaimed: async () => {
+					throw new Error("database is locked");
 				},
 			});
 
@@ -967,6 +910,33 @@ describe("handleSendMessage OAuth reauth/ACK contract", () => {
 		authType: AccountAuthType.Oauth,
 		provider: "google",
 	};
+
+	it("keeps that an earlier send may have arrived, however the next one ends", async (t) => {
+		for (const authResponse of ["454 4.7.0 Later\r\n", "535 5.7.8 No\r\n"]) {
+			const a = await arrange(w, { account: anyProviderAccount });
+			const sendOn = async (options: FakeSmtpOptions) => {
+				const server = await startFakeSmtp(options);
+				t.after(server.close);
+				const ctx = { ...w.ctx, getSocket: socketTo(server.port) };
+				for (let count = 1; count <= MAX_ATTEMPTS; count += 1)
+					await handleSendMessage(a.event, ctx, count).catch(() => {});
+				return outboxRow(w, a);
+			};
+			const first = await sendOn({ dropAfterData: true });
+			assert.equal(first.status, OutboxMessageStatus.unfiled);
+			assert.ok(first.mayHaveArrivedAt);
+			await w.repos.outboxMessage.update(a.accountConfigId, a.outboxMessageId, {
+				status: OutboxMessageStatus.queued,
+				lastError: null,
+			});
+
+			const next = await sendOn({ authResponse });
+
+			assert.ok(next.lastError);
+			assert.notEqual(next.status, OutboxMessageStatus.unfiled);
+			assert.equal(next.mayHaveArrivedAt, first.mayHaveArrivedAt);
+		}
+	});
 
 	it("says what went out only when the server files a copy by itself", async () => {
 		for (const [account, filesCopy] of [

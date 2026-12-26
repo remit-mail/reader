@@ -234,7 +234,6 @@ export {
 	type DeleteMailboxInput,
 	type MailboxManagementLogger,
 	MailboxManagementService,
-	type MailboxManagementSyncResult,
 	parseMailboxPath,
 	type RenameMailboxInput,
 	validateMailboxOperation,
@@ -260,8 +259,10 @@ export {
 	type SyncAccountInfo,
 } from "./mailbox-sync.js";
 export {
+	FolderCreateSettleError,
 	FolderDeleteSettleError,
 	FolderGoneUpstreamError,
+	FolderKeptError,
 	FolderRenameSettleError,
 	isFolderClosedUpstream,
 	isMailboxPresentUpstream,
@@ -367,6 +368,7 @@ export {
 	type SendMessageEvent,
 	type UpdateDraftInput,
 } from "./outbox-queue.js";
+export { canArriveTwice, outboxReasonOf } from "./outbox-status.js";
 export {
 	folderInAccount,
 	type MessageOwnershipClient,
@@ -498,5 +500,6 @@ export {
 	ExpungeRefusedError,
 	FlagRefusedError,
 	MailConnectionError,
+	MoveBrokenOffError,
 	OtherMailMarkedError,
 } from "./types.js";
