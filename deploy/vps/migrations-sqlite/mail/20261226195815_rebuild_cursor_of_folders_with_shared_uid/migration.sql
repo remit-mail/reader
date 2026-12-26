@@ -1,6 +1,5 @@
--- Until #1739 a rebuild gave only the first 100 mails of a folder the UID they
--- had now. The others kept their old one, which can name another mail. Two mails
--- with one UID show such a folder, and the next sync rebuilds it.
+-- Every mail in a folder has a UID of its own. The next sync rebuilds a folder in
+-- which two different mails share one, and gives each the UID it has on the server.
 UPDATE `mailbox` SET `cursor_state` = 'cursor_invalid'
 WHERE `cursor_state` = 'normal'
 	AND `sync_status` = 'synced'
