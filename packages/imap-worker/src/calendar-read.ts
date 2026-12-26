@@ -335,6 +335,14 @@ export const readConnectedCalendar = async (
 		}
 	}
 
+	/** Its event isn't in remit any more, so no page shows that it was deleted. */
+	const isDeleteWaiting = async (): Promise<boolean> =>
+		[...(await listOpenChanges()).values()].some(
+			({ kind, state }) =>
+				kind === CalendarChangeKind.Delete &&
+				state === CalendarChangeState.Pending,
+		);
+
 	/** Only after a full read: takes out of remit what the provider didn't list. */
 	const takeOutUnlisted = async (): Promise<void> => {
 		if (writes.length > 0) await commit();
@@ -367,13 +375,9 @@ export const readConnectedCalendar = async (
 		}
 		// An event with an open delete isn't in remit any more.
 		for (const change of changes.values()) {
-			const { resourceName, kind, state } = change;
-			if (kind !== CalendarChangeKind.Delete) continue;
-			const event = seen.get(resourceName);
-			if (event) {
-				event.isLeftAlone ||= state === CalendarChangeState.Pending;
+			const { resourceName, kind } = change;
+			if (kind !== CalendarChangeKind.Delete || seen.has(resourceName))
 				continue;
-			}
 			await applyToEvent(
 				resourceName,
 				[cancelledPart(resourceName)],
@@ -418,7 +422,9 @@ export const readConnectedCalendar = async (
 		await applyParts(parts);
 		if (needsFullRead) break;
 		if (isFull) await takeOutUnlisted();
-		const isAllStored = ![...seen.values()].some((one) => one.isLeftAlone);
+		const isAllStored =
+			![...seen.values()].some((one) => one.isLeftAlone) &&
+			!(isFull && (await isDeleteWaiting()));
 		const { size: failed } = unreadable;
 		await commit({
 			...(isAllStored && { syncCursor: change.cursor }),

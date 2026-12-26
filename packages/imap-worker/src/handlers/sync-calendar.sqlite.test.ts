@@ -533,6 +533,12 @@ describe("a read of a whole calendar in pages", () => {
 		return pages;
 	};
 
+	const deleteWithChange = async (name: string): Promise<void> => {
+		const { icalData } = await storedAs(name);
+		await changeInRemit(name, icalData, { kind: CalendarChangeKind.Delete });
+		await deleteInRemit(name);
+	};
+
 	it("takes out exactly what the provider no longer has", async (t) => {
 		const gone = names.filter((_, index) => index % 3 === 0);
 		for (const name of gone) provider.forget(name);
@@ -564,34 +570,43 @@ describe("a read of a whole calendar in pages", () => {
 		assert.deepEqual(await summaries(), [...names, sent, made].sort());
 	});
 
-	it("reads an event again that was written between two pages", async (t) => {
-		const [gone = "", daily = ""] = names.slice(-2);
-		const series = planning(daily, DAILY, `SUMMARY:${daily}`);
-		provider.put(daily, series);
-		provider.put(
-			daily,
-			dateOf(daily, DAY_2, "DTSTART:20260902T140000Z", "SUMMARY:Later"),
-			DAY_2,
-		);
-		await run(job());
-		provider.forget(daily, DAY_2);
-		provider.forget(gone);
-		provider.expireCursors();
-		watchPages(t, async () => {
-			for (const name of [gone, daily]) {
+	for (const [how, write, afterwards] of [
+		[
+			"written",
+			async (name: string) => {
 				await changeInRemit(name, (await storedAs(name)).icalData);
 				await settle(name);
-			}
+			},
+			async () => {},
+		],
+		["deleted for a while", deleteWithChange, settle],
+	] as const) {
+		it(`reads an event again that was ${how} between two pages`, async (t) => {
+			const [gone = "", daily = ""] = names.slice(-2);
+			provider.put(daily, planning(daily, DAILY, `SUMMARY:${daily}`));
+			provider.put(
+				daily,
+				dateOf(daily, DAY_2, "DTSTART:20260902T140000Z", "SUMMARY:Later"),
+				DAY_2,
+			);
+			await run(job());
+			provider.forget(daily, DAY_2);
+			provider.forget(gone);
+			provider.expireCursors();
+			watchPages(t, async () => {
+				for (const name of [gone, daily]) await write(name);
+			});
+
+			await run(job());
+			assert.equal((await row()).syncCursor, "");
+			for (const name of [gone, daily]) await afterwards(name);
+			await run(job());
+
+			assert.notEqual((await row()).syncCursor, "");
+			assert.ok(!(await summaries()).includes(gone));
+			assert.ok((await shown()).includes(`2026-09-02T09:00 ${daily}`));
 		});
-
-		await run(job());
-		assert.equal((await row()).syncCursor, "");
-		await run(job());
-
-		assert.notEqual((await row()).syncCursor, "");
-		assert.ok(!(await summaries()).includes(gone));
-		assert.ok((await shown()).includes(`2026-09-02T09:00 ${daily}`));
-	});
+	}
 
 	it("stops once a newer read has overtaken it", async () => {
 		let handedOver = 0;
@@ -663,16 +678,7 @@ describe("a read of a whole calendar in pages", () => {
 	for (const [how, title, send] of [
 		["waits to be sent", "event-0", async () => {}],
 		["was sent", "Mine", settle],
-		[
-			"deletes it for a while",
-			"event-0",
-			async (name: string) => {
-				const { icalData } = await storedAs(name);
-				const kind = CalendarChangeKind.Delete;
-				await changeInRemit(name, icalData, { kind });
-				await deleteInRemit(name);
-			},
-		],
+		["deletes it for a while", "event-0", deleteWithChange],
 	] as const) {
 		it(`reads a series again whose change ${how} after its part was read`, async () => {
 			const name = "event-0";
