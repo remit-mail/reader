@@ -638,6 +638,15 @@ describe("a job that no longer finds its mail in the folder", () => {
 			category: MessageCategory.newsletter,
 		});
 
+	const warningsShown = async ({ w }: Arranged): Promise<number> =>
+		(
+			await w.client.syncWarning.listSurfacedByAccountConfigId(
+				w.account.accountConfigId,
+				w.ctx().config.attempts.body,
+				1,
+			)
+		).total;
+
 	/** Another app files the mail in `Projects`. */
 	const takenToProjects = async (a: Arranged): Promise<number> => {
 		await a.w.folder("[Gmail]/All Mail", {
@@ -656,9 +665,11 @@ describe("a job that no longer finds its mail in the folder", () => {
 
 		await fetchText(a);
 		assert.equal((await a.w.row(a.message.messageId))?.uid, a.message.uid);
+		assert.equal(await warningsShown(a), 1);
 		await search(a);
 
 		await assertFollowed(a, a.projects, uid);
+		assert.equal(await warningsShown(a), 0);
 		assert.equal(
 			(await a.w.row(a.message.messageId))?.category,
 			MessageCategory.newsletter,
