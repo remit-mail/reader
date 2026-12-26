@@ -158,8 +158,9 @@ const askForReports = async (
 	if (calendar.watchedUntil - now >= ASK_AGAIN_MS) return;
 	const request = watchRequestFor(calendar, signIn, now);
 	if (!request) return;
-	const watched = await token()
-		.then((given) => signIn.calendar.watch(given, remoteCalendarId, request))
+	const given = await token();
+	const watched = await signIn.calendar
+		.watch(given, remoteCalendarId, request)
 		.catch((error: unknown) => {
 			log.warn(
 				{ calendarId, error },

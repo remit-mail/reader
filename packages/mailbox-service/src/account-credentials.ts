@@ -299,10 +299,6 @@ export const resolveAccessToken = async (
 export const hasSignInEnded = (error: unknown): error is RefreshTokenError =>
 	error instanceof RefreshTokenError && error.error.kind === "reauth-required";
 
-/** Whether only the operator can help, because the provider refuses their client. */
-export const isClientRefused = (error: unknown): error is RefreshTokenError =>
-	error instanceof RefreshTokenError && error.error.kind === "config";
-
 /**
  * Build the encrypted hash string for an OAuth refresh token.
  * Helper used when first storing an OAuth token (e.g. after OAuth callback).

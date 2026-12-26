@@ -25,7 +25,6 @@ import {
 import {
 	hasSignInEnded,
 	hasStoredCredential,
-	isClientRefused,
 	PASSWORD_NEEDED_TO_SEND,
 	resolveConnectionCredentials,
 	updateConnectionState,
@@ -385,16 +384,6 @@ const sendQueued = async (
 			);
 			await settleBlockedOnReauth();
 			return; // ACK — do not retry
-		}
-		if (isClientRefused(err)) {
-			log.error(
-				{
-					alert: "sign_in_client_refused",
-					accountId,
-					errorCode: err.error.code,
-				},
-				"The provider refuses this instance's sign-in client; the sign-in stays",
-			);
 		}
 		if (err instanceof SmtpConnectionError && err.kind === "auth") {
 			// Only OAuth accounts have a re-auth recovery path. For password

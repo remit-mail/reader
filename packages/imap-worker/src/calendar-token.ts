@@ -4,11 +4,13 @@ import { AccountService } from "@remit/domain-enums";
 import { AccessTokenRefusedError } from "@remit/mail-oauth-service";
 import {
 	hasSignInEnded,
-	isClientRefused,
 	resolveAccessToken,
 } from "@remit/mailbox-service/account-credentials";
 import type { ProcessContext } from "./context.js";
 import { buildLifecycleDeps } from "./with-oauth-lifecycle-deps.js";
+
+/** An account that keeps getting another sign-in goes back to the queue. */
+const MAX_RUNS = 10;
 
 /** An access token for the calendar of this sign-in. */
 export type CalendarTokenOf = (signIn: CalendarSignIn) => Promise<string>;
@@ -40,30 +42,21 @@ export const withCalendarToken = async <T>(
 		given = accessToken;
 		return accessToken;
 	};
-	const run = (): Promise<T> =>
+	const run = (left: number): Promise<T> =>
 		work(tokenOf).catch((error: unknown) => {
-			if (error instanceof AccountOvertakenError) return run();
+			if (left === 1) throw error;
+			if (error instanceof AccountOvertakenError) return run(left - 1);
 			if (!(error instanceof AccessTokenRefusedError) || refused) throw error;
 			refused = given;
-			return run();
+			return run(left - 1);
 		});
-	return run().catch((error: unknown) => {
+	return run(MAX_RUNS).catch((error: unknown) => {
 		if (hasSignInEnded(error)) {
 			log.warn(
 				{ accountId, errorCode: error.error.code },
 				"The sign-in for this calendar has ended",
 			);
 			return null;
-		}
-		if (isClientRefused(error)) {
-			log.error(
-				{
-					alert: "sign_in_client_refused",
-					accountId,
-					errorCode: error.error.code,
-				},
-				"The provider refuses this instance's sign-in client; the sign-in stays",
-			);
 		}
 		throw error;
 	});

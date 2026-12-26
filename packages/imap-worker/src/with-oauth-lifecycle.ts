@@ -36,7 +36,6 @@ import {
 	type AccountCredentialsDeps,
 	type ConnectionStateValue,
 	hasSignInEnded,
-	isClientRefused,
 	resolveConnectionCredentials,
 	updateConnectionState,
 } from "@remit/mailbox-service/account-credentials";
@@ -111,16 +110,6 @@ export const withOAuthLifecycle = async (
 				ConnectionState.ReauthRequired,
 			);
 			return false; // ACK — do not retry
-		}
-		if (isClientRefused(err)) {
-			log.error(
-				{
-					alert: "sign_in_client_refused",
-					accountId,
-					errorCode: err.error.code,
-				},
-				"The provider refuses this instance's sign-in client; the sign-in stays",
-			);
 		}
 
 		// Terminal auth failure at the IMAP layer (bad credentials / expired token).

@@ -1,5 +1,7 @@
+import { logger } from "@remit/logger";
 import type { AccessToken, AccountServiceName } from "./provider.js";
 import { type ProviderList, providerByKey } from "./provider-list.js";
+import { RefreshTokenError } from "./types.js";
 
 export interface AccessTokenRequest {
 	accountId: string;
@@ -32,6 +34,25 @@ const EXPIRY_BUFFER_SECS = 5 * 60;
 
 const isExpiringSoon = (token: AccessToken): boolean =>
 	token.expiresAt - Math.floor(Date.now() / 1000) < EXPIRY_BUFFER_SECS;
+
+/** Only the operator can solve this, so every sign-in stays and the log tells them. */
+const alertOperator = (
+	error: unknown,
+	{ accountId, provider }: AccessTokenRequest,
+): void => {
+	if (!(error instanceof RefreshTokenError) || error.error.kind !== "config") {
+		return;
+	}
+	logger.error(
+		{
+			alert: "sign_in_client_refused",
+			accountId,
+			provider,
+			errorCode: error.error.code,
+		},
+		"The sign-in client of this instance is missing or refused; the sign-in stays",
+	);
+};
 
 /** The tokens every mail job shares. It keeps them for as long as it lives. */
 export const createAccessTokenService = (
@@ -68,9 +89,12 @@ export const createAccessTokenService = (
 			const refreshKey = `${key} ${refreshToken}`;
 			const running = refreshes.get(refreshKey);
 			if (running) return running;
-			const started = refresh(key, request).finally(() =>
-				refreshes.delete(refreshKey),
-			);
+			const started = refresh(key, request)
+				.catch((error: unknown) => {
+					alertOperator(error, request);
+					throw error;
+				})
+				.finally(() => refreshes.delete(refreshKey));
 			refreshes.set(refreshKey, started);
 			return started;
 		},
