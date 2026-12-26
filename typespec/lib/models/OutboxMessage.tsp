@@ -135,13 +135,15 @@ model OutboxMessage {
     follows it, so a redelivered APPEND event skips straight to the delete
     instead of filing a second copy of the same message.
     
-    Three readings, no absent one: the named sentinel `0` means no APPEND has
+    Four readings, no absent one: the named sentinel `0` means no APPEND has
     been confirmed for this row. The named sentinel `-1` means an APPEND was
     confirmed but the server named no uid for it — UIDPLUS is an extension, and
     a server without it files the copy and reports nothing. Any positive value
     is the uid the server assigned. Only the latter two mean the copy exists, so
     a value neither of them reads as unfiled, which re-files at worst rather
-    than dropping the row of a message that reached no folder.
+    than dropping the row of a message that reached no folder. The named sentinel
+    `-2` means that the server which took the message files the copy by itself.
+    Until that copy is found the row stays at `sent` with its text.
     
     Deliberately not paired with a uidValidity: this never addresses the
     message, it only records that the copy exists. Everything that names a
@@ -188,6 +190,9 @@ model OutboxMessageResponse {
     | "createdAt"
     | "updatedAt"
   >;
+
+  @doc("Opens this mail in the app, for as long as it is in the outbox. A draft that moves to another account gets another link. Absent when the server is older than this field.")
+  link?: string;
 
   @doc("Files on this message. Empty when it carries none.")
   attachments: OutboxAttachmentResponse[];

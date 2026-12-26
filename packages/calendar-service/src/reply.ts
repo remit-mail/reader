@@ -1,10 +1,12 @@
 import type { ICalendarStore } from "@remit/data-ports";
 import { CalendarInviteMethod, RecurrenceScope } from "@remit/domain-enums";
 import ICAL from "ical.js";
+import { CALENDAR_PRODID } from "./build.js";
 import { overridesBySlot } from "./expand.js";
 import {
 	type ParsedCalendar,
 	parseCalendar,
+	parseReply,
 	serializeCalendar,
 } from "./parse.js";
 import {
@@ -23,6 +25,7 @@ export const APPLIED_REPLY_STAMP = "x-remit-reply-stamp";
 /** What looking an event up in one calendar costs. */
 const LOOKUP_WORK = 1_000;
 
+import { readString } from "./project.js";
 import { prepareCalendarObject } from "./put.js";
 import { applyScopedUpdate } from "./scope.js";
 import { inviteMethodOf } from "./suggest.js";
@@ -149,8 +152,9 @@ const targetsOf = async (
  * through the single write path so the guest's answer reaches the occurrence
  * index too. Nothing is sent back. A reply the reader does not organize, or
  * one older than the answer already held, changes nothing. Neither does an
- * invitation. It is the reader's own when they organize it and a calendar holds
- * the event at that revision or a later one. A cancellation of theirs always is.
+ * invitation. It is the reader's own when they organize it and this program
+ * wrote it, or a calendar holds the event at that revision or a later one. A
+ * cancellation of theirs always is.
  */
 export const recordCalendarReply = (
 	store: ICalendarStore,
@@ -168,7 +172,7 @@ const applyReply = async (
 	input: RecordCalendarReplyInput,
 	work: CalendarWork,
 ): Promise<RecordCalendarReplyOutcome> => {
-	const reply = await parseCalendar(input.icalData, work);
+	const reply = await parseReply(input.icalData, work);
 	if (!reply.ok) return "Unreadable";
 	const self = selfAddressSet(input.selfAddresses);
 	const method = inviteMethodOf(reply.value.component);
@@ -182,7 +186,13 @@ const applyReply = async (
 			return "NotAReply";
 		}
 		// The event may be gone already, or go on without the guest it was sent to.
-		if (method === CalendarInviteMethod.Cancel) return "OwnInvitation";
+		if (
+			method === CalendarInviteMethod.Cancel ||
+			(method === CalendarInviteMethod.Request &&
+				readString(reply.value.component, "prodid") === CALENDAR_PRODID)
+		) {
+			return "OwnInvitation";
+		}
 	}
 
 	const collections = await store.repos.calendarCollection.listByAccountConfig(

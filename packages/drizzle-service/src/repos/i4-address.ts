@@ -113,13 +113,33 @@ const compoundOfSql = (displayName: string): SQL<string> =>
  * account's own standing for the sender, then how much it corresponds with it,
  * then how recently — and the stored compound and the id last, so the order is
  * total and a page boundary is a position rather than a guess.
+ *
+ * The first four carry an alias. The select writes each of them out once, and
+ * the order and the page boundary refer to it by that alias, so the search term
+ * is not bound again for each use.
  */
 const searchOrder = (search: string | undefined) =>
 	[
-		{ key: "rank", expr: addressMatchRank(search), direction: "desc" },
-		{ key: "preference", expr: addressPreference(), direction: "desc" },
-		{ key: "correspondence", expr: addressCorrespondence(), direction: "desc" },
-		{ key: "recency", expr: addressRecency(), direction: "desc" },
+		{
+			key: "rank",
+			expr: addressMatchRank(search).as("rank"),
+			direction: "desc",
+		},
+		{
+			key: "preference",
+			expr: addressPreference().as("preference"),
+			direction: "desc",
+		},
+		{
+			key: "correspondence",
+			expr: addressCorrespondence().as("correspondence"),
+			direction: "desc",
+		},
+		{
+			key: "recency",
+			expr: addressRecency().as("recency"),
+			direction: "desc",
+		},
 		{
 			key: "normalizedCompound",
 			expr: sql`${addressTable.normalizedCompound}`,
@@ -383,10 +403,11 @@ export class AddressRepo implements IAddressRepository {
 		roles: JunkRoleMailboxes,
 	): Promise<void> {
 		const now = Date.now();
-		const withhold = withholdSql(roles, now, JUNK_MOVE, messageId);
-		await this.db.run(boundToDrizzle(withhold.sql, withhold.params));
+		// No address fits both. In this order, one that is marked here is not read again.
 		const restore = restoreSql(roles, now, messageId);
 		await this.db.run(boundToDrizzle(restore.sql, restore.params));
+		const withhold = withholdSql(roles, now, JUNK_MOVE, messageId);
+		await this.db.run(boundToDrizzle(withhold.sql, withhold.params));
 	}
 
 	async getAddress(

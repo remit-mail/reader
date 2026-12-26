@@ -175,6 +175,7 @@ export class DrizzleCalendarStore implements ICalendarStore {
 	private syncingAccount(
 		accountConfigId: string,
 		accountId: string | SQLWrapper,
+		refreshTokenHash?: string,
 	) {
 		return exists(
 			this.db
@@ -186,6 +187,9 @@ export class DrizzleCalendarStore implements ICalendarStore {
 						eq(accountTable.accountConfigId, accountConfigId),
 						isNull(accountTable.deletedAt),
 						like(accountTable.syncedServices, `%"${AccountService.Calendar}"%`),
+						refreshTokenHash === undefined
+							? undefined
+							: eq(accountTable.oauthRefreshTokenHash, refreshTokenHash),
 					),
 				),
 		);
@@ -212,6 +216,7 @@ export class DrizzleCalendarStore implements ICalendarStore {
 		calendar,
 		fetchedAt,
 		withoutChanges,
+		refreshTokenHash,
 	}: RequireConnectedCalendarWrite) {
 		return exists(
 			this.db
@@ -226,6 +231,7 @@ export class DrizzleCalendarStore implements ICalendarStore {
 						this.syncingAccount(
 							calendar.accountConfigId,
 							calendarTable.accountId,
+							refreshTokenHash,
 						),
 						fetchedAt === undefined
 							? undefined

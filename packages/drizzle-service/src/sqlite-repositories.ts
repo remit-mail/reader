@@ -59,7 +59,7 @@ export const composeSqliteRepositories = (
 		messageObjects,
 	);
 	const mailbox = new MailboxRepo(mail, message);
-	const account = new AccountRepo(app.db, mailbox);
+	const account = new AccountRepo(app, mailbox);
 	const calendarSuggestion = new CalendarSuggestionRepo(mail.db);
 	return {
 		accountConfig: new AccountConfigRepo(app.db, address),
