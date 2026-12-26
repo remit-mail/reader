@@ -768,10 +768,16 @@ const cutCalendarFeed = async (
 ): ReturnType<typeof readCalendarFeed> => {
 	if (!fetched.ok) return fetched;
 	const split = await splitCalendarFeed(fetched.value, maxBytes);
+	if (split.ok) return split;
 	// The parser's message quotes what the feed answered, and a page can name its
 	// own address, so none of it goes into the reason.
-	if (!split.ok) return { ok: false, reason: "the feed is not a calendar" };
-	return split;
+	return {
+		ok: false,
+		reason:
+			split.error.code === "SeveralCalendars"
+				? "the feed holds more than one calendar"
+				: "the feed is not a calendar",
+	};
 };
 
 /** One refresh of one subscription: its download, and then `storeCalendarFeed`. */

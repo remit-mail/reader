@@ -779,6 +779,25 @@ describe("refreshCalendarSubscription", () => {
 		assert.equal(stored.subscriptionFetchedAt, 5_000);
 	});
 
+	it("says on the calendar that its feed holds two calendars, and keeps its events", async () => {
+		const { store, collection } = await subscribed();
+		await writeFeed(store, collection, GOOGLE_FEED, 5_000);
+
+		await refreshCalendarSubscription(
+			store,
+			await asStored(store, collection),
+			9_000,
+			answering(GOOGLE_FEED + GOOGLE_FEED),
+		);
+
+		const stored = await asStored(store, collection);
+		assert.equal(
+			stored.subscriptionError,
+			"the feed holds more than one calendar",
+		);
+		assert.equal((await drawn(store, collection)).length, 7);
+	});
+
 	it("states that a page is not a calendar and repeats none of it", async () => {
 		const { store, collection } = await subscribed();
 
