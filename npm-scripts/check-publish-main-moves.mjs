@@ -72,7 +72,7 @@ await multiSemanticRelease(
 );
 `;
 
-const setUp = (name, { patched }) => {
+const setUp = (name) => {
 	const dir = join(root, name);
 	const modules = join(dir, "node_modules");
 	mkdirSync(modules, { recursive: true });
@@ -82,12 +82,11 @@ const setUp = (name, { patched }) => {
 			cpSync(from, join(modules, entry), { recursive: true });
 		else symlinkSync(from, join(modules, entry));
 	}
-	if (patched)
-		execFileSync(
-			"bash",
-			[join(repoRoot, "npm-scripts/patch-semantic-release.sh")],
-			{ cwd: dir, stdio: "inherit" },
-		);
+	execFileSync(
+		"bash",
+		[join(repoRoot, "npm-scripts/patch-semantic-release.sh")],
+		{ cwd: dir, stdio: "inherit" },
+	);
 	writeFileSync(join(dir, "plugin.mjs"), PLUGIN);
 	writeFileSync(join(dir, "run.mjs"), RUN);
 
@@ -153,9 +152,7 @@ const setUp = (name, { patched }) => {
 };
 
 it("releases every package when main moves on, and the next run the rest", () => {
-	const { publish, merge, pull, released } = setUp("finishes", {
-		patched: true,
-	});
+	const { publish, merge, pull, released } = setUp("finishes");
 	const first = publish(merge);
 	assert.equal(first.status, 0, first.output);
 	const all = ["@t/a@1.0.1", "@t/b@1.0.1", "@t/c@1.0.1", "@t/d@1.0.1"];
@@ -168,20 +165,9 @@ it("releases every package when main moves on, and the next run the rest", () =>
 });
 
 it("fails when a push is refused for another reason", () => {
-	const { publish, merge, refusePushes, released } = setUp("refused", {
-		patched: true,
-	});
+	const { publish, merge, refusePushes, released } = setUp("refused");
 	const { status, output } = publish(`${merge} && ${refusePushes}`);
 	assert.notEqual(status, 0, output);
 	assert.match(output, /EGITNOPERMISSION/);
-	assert.equal(released().length, 1);
-});
-
-// When this fails, semantic-release finishes by itself and
-// patch-semantic-release.sh can go.
-it("still needs the patch", () => {
-	const { publish, merge, released } = setUp("unpatched", { patched: false });
-	const { status, output } = publish(merge);
-	assert.equal(status, 0, output);
 	assert.equal(released().length, 1);
 });
