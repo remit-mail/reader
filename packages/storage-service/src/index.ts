@@ -32,7 +32,6 @@ export {
 	buildBodyPartKey,
 	buildDeduplicatedKey,
 	buildExportArchiveKey,
-	buildExportArchivesPrefix,
 	buildMessageBodyKey,
 	buildOutboxAttachmentKey,
 	buildOutboxAttachmentPrefix,

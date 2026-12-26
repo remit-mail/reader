@@ -27,8 +27,9 @@ import {
 import type { CascadeServices } from "../cascade.js";
 import type { AccountExportEvent } from "../events.js";
 import { mailPagesOf } from "../mail-pages.js";
-import { expiresAtFrom, removeOldCopies } from "../old-copies.js";
 import { LongList, type PieceStore, type ZipFile, zipOf } from "../zip.js";
+
+const THIRTY_DAYS_MILLIS = 30 * 24 * 60 * 60 * 1000;
 
 export interface ProcessAccountExportDeps {
 	services: CascadeServices;
@@ -446,7 +447,7 @@ export const processAccountExport = async (
 			state: "Ready",
 			objectKey,
 			missingMailCount: tally.missing,
-			expiresAt: expiresAtFrom(Date.now()),
+			expiresAt: Date.now() + THIRTY_DAYS_MILLIS,
 		})
 		.catch((error) => fail(error, removeUnlessStored));
 	if (finished.objectKey !== objectKey) {
@@ -463,5 +464,4 @@ export const processAccountExport = async (
 		"Export ready",
 	);
 	await removeLists();
-	await removeOldCopies(accountConfigId, services, storageService);
 };

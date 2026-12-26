@@ -357,9 +357,6 @@ export interface StorageService {
 		archiveId: string,
 	): Promise<Readable>;
 
-	/** Every archive id that `storeExportArchiveStream` has files of, for one config. */
-	listExportArchives(accountConfigId: string): Promise<string[]>;
-
 	/**
 	 * Delete one export archive of the given config. Deleting a missing archive
 	 * is a no-op.
@@ -589,14 +586,10 @@ export class ContentMeter extends Transform {
 	}
 }
 
-export const buildExportArchivesPrefix = (accountConfigId: string): string =>
-	`exports/${accountConfigId}/`;
-
 export const buildExportArchiveKey = (
 	accountConfigId: string,
 	archiveId: string,
-): string =>
-	`${buildExportArchivesPrefix(accountConfigId)}${archiveId}/export.zip`;
+): string => `exports/${accountConfigId}/${archiveId}/export.zip`;
 
 const EXPORT_ARCHIVE_KEY =
 	/^exports\/([A-Za-z0-9_-]+)\/([A-Za-z0-9_-]+)\/export\.zip$/;
@@ -727,21 +720,18 @@ export const createMockStorageService = (): StorageService => {
 		return items;
 	};
 
-	const namesUnder = async (keyPrefix: string): Promise<string[]> => {
-		const root = `${MOCK_ROOT}${keyPrefix}`;
-		const names = new Set<string>();
-		for (const uri of storage.keys()) {
-			if (!uri.startsWith(root)) continue;
-			const rest = uri.slice(root.length);
-			const slash = rest.indexOf("/");
-			if (slash > 0) names.add(rest.slice(0, slash));
-		}
-		return [...names];
-	};
-
 	const listOutboxDraftsWithAttachments: StorageService["listOutboxDraftsWithAttachments"] =
-		(accountConfigId, accountId) =>
-			namesUnder(`accounts/${accountConfigId}/${accountId}/outbox/`);
+		async (accountConfigId, accountId) => {
+			const root = `${MOCK_ROOT}accounts/${accountConfigId}/${accountId}/outbox/`;
+			const drafts = new Set<string>();
+			for (const uri of storage.keys()) {
+				if (!uri.startsWith(root)) continue;
+				const rest = uri.slice(root.length);
+				const slash = rest.indexOf("/");
+				if (slash > 0) drafts.add(rest.slice(0, slash));
+			}
+			return [...drafts];
+		};
 
 	const deleteOutboxAttachment: StorageService["deleteOutboxAttachment"] =
 		async (accountConfigId, accountId, outboxMessageId, outboxAttachmentId) => {
@@ -926,8 +916,6 @@ export const createMockStorageService = (): StorageService => {
 					`${MOCK_ROOT}${buildExportArchiveKey(accountConfigId, archiveId)}`,
 				),
 			]),
-		listExportArchives: (accountConfigId) =>
-			namesUnder(buildExportArchivesPrefix(accountConfigId)),
 		deleteExportArchive: async (accountConfigId, archiveId) => {
 			storage.delete(
 				`${MOCK_ROOT}${buildExportArchiveKey(accountConfigId, archiveId)}`,
