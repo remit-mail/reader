@@ -26,7 +26,8 @@ export type MailConnectionErrorKind = "auth" | "network";
  * Typed error for IMAP/SMTP connection failures.
  *
  * `kind: "auth"` — authentication rejected (bad credentials / token expired).
- * `kind: "network"` — transport-level failure (ECONNREFUSED, ETIMEDOUT, etc.).
+ * `kind: "network"` — transport-level failure (ECONNREFUSED, ETIMEDOUT, etc.),
+ * or a server that takes no login right now.
  *
  * IMPORTANT: access tokens must NEVER appear in error messages or causes.
  */

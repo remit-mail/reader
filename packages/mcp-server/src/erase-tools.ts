@@ -4,10 +4,11 @@ import {
 	TestConnectionInputSchema,
 } from "@remit/api-zod-schemas";
 import {
+	assertMailKeepsWorking,
 	deleteAccountFor,
-	removableSignInOf,
-	removeSignIn,
+	disconnectSignInFor,
 } from "@remit/backend/account-operations";
+import { listOpenChangesFor } from "@remit/backend/open-changes";
 import { MessageStatus } from "@remit/domain-enums";
 import {
 	accept,
@@ -61,6 +62,39 @@ const ask = (
 	confirmation,
 	message: `${staleConfirmation ? "The confirmation was for other messages than the ones there now, so nothing was erased." : "Nothing is erased yet."} ${NEXT}`,
 });
+
+/** The question before a removal, with each open calendar change that goes with it. */
+const askToRemove = (
+	{ title, stays }: { title: string; stays: string },
+	changes: readonly { summary: string; start: string }[],
+	confirmation: string,
+	staleConfirmation: string | undefined,
+) => {
+	const isLosing = changes.length > 0;
+	const lost = `${plural(changes.length, "calendar change", "calendar changes")} of it may not have reached the provider, and cannot be restored.`;
+	const stale = isLosing
+		? "The confirmation was for other calendar changes than the ones open now, so nothing was removed."
+		: "The confirmation doesn't belong to this question, so nothing was removed.";
+	return {
+		question: [title, ...(isLosing ? [lost] : []), stays].join(" "),
+		...(isLosing && {
+			calendarChanges: changes.map(({ summary, start }) => ({
+				title: summary,
+				start,
+			})),
+		}),
+		confirmation,
+		message: [
+			staleConfirmation ? stale : "Nothing is removed yet.",
+			...(isLosing
+				? [
+						"Show the user the title and start of each of the calendarChanges with the question.",
+					]
+				: []),
+			NEXT,
+		].join(" "),
+	};
+};
 
 const ERASING =
 	"They are gone from the lists. The mail server erases them shortly; a message it can't erase comes back in Trash.";
@@ -246,12 +280,23 @@ export const registerAccountEraseTools = (
 	server: McpServer,
 	{ client }: McpDeps,
 	accountConfigId: string,
+	mayReadCalendars: boolean,
 ): void => {
+	/** The open changes that go with an account, unless this sign-in may not show them. */
+	const readOpenChanges = async (accountId: string) => {
+		const open = await listOpenChangesFor(client, accountConfigId, accountId);
+		return open.items.length > 0 && !mayReadCalendars
+			? invalid(
+					"Nothing was removed. This account has calendar changes that may not have reached the provider, and the user has to see them first. This sign-in lacks the permission calendar, which it takes to show them.",
+				)
+			: accept(open);
+	};
+
 	server.registerTool(
 		"delete_account",
 		{
 			description:
-				"Remove an email account from remit, in two calls. Its drafts and the mail that waits to be sent are erased for good; the mail at the provider stays. The first call removes nothing: it answers with a question that names the account, and a confirmation. Put that question to the user, and call again with the confirmation only when they agree.",
+				"Remove an email account from remit, in two calls. Its drafts, the mail that waits to be sent and the calendar changes that have not reached the provider are erased for good; the mail and the calendars at the provider stay. The first call removes nothing: it answers with a question that names the account, the title and start of each of those changes in `calendarChanges`, and a confirmation. Put that question to the user with those changes, and call again with the confirmation only when they agree.",
 			annotations: ERASE,
 			inputSchema: {
 				accountId: TestConnectionInputSchema.shape.accountId.unwrap(),
@@ -265,17 +310,20 @@ export const registerAccountEraseTools = (
 				.catch(notFound);
 			if (!owned.ok) return refused(owned.refusal);
 			const { email } = owned.value;
+			const open = await readOpenChanges(accountId);
+			if (!open.ok) return refused(open.refusal);
+			const { items, confirmation: seen } = open.value;
 			// Not the address itself, which an assistant can know without asking.
-			const expected = confirmationOf([accountId, email]);
+			const expected = confirmationOf([accountId, email, seen]);
 			if (confirmation !== expected) {
-				return asJson({
-					question: `Remove ${email} from remit? Its drafts and the mail that waits to be sent are erased and cannot be restored. The mail at the provider stays.`,
-					confirmation: expected,
-					message: `Nothing is removed yet. ${NEXT}`,
-				});
+				const question = {
+					title: `Remove ${email} from remit? Its drafts and the mail that waits to be sent are erased and cannot be restored.`,
+					stays: "The mail and the calendars at the provider stay.",
+				};
+				return asJson(askToRemove(question, items, expected, confirmation));
 			}
 			return asJson(
-				await deleteAccountFor(client, accountConfigId, accountId, email),
+				await deleteAccountFor(client, accountConfigId, accountId, email, seen),
 			);
 		},
 	);
@@ -284,7 +332,7 @@ export const registerAccountEraseTools = (
 		"disconnect_sign_in",
 		{
 			description:
-				"Take the sign-in with a provider off an email account whose mail uses an app password, in two calls. Its connected calendars go from remit, and changes that have not reached the provider are erased for good; the calendars at the provider and the mail stay. The first call removes nothing: it answers with a question that names the account and the number of those changes, and a confirmation. Put that question to the user, and call again with the confirmation only when they agree.",
+				"Take the sign-in with a provider off an email account whose mail uses an app password, in two calls. Its connected calendars go from remit, and changes that have not reached the provider are erased for good; the calendars at the provider and the mail stay. The first call removes nothing: it answers with a question that names the account, the title and start of each of those changes in `calendarChanges`, and a confirmation. Put that question to the user with those changes, and call again with the confirmation only when they agree.",
 			annotations: ERASE,
 			inputSchema: {
 				accountId: TestConnectionInputSchema.shape.accountId.unwrap(),
@@ -292,27 +340,27 @@ export const registerAccountEraseTools = (
 			},
 		},
 		async ({ accountId, confirmation }) => {
-			const { email, changeIds } = await removableSignInOf(
-				client,
-				accountConfigId,
-				accountId,
-			);
-			// Not their number, which an assistant can read without asking, and which
-			// stays the same when an event that waits is edited again.
-			const expected = confirmationOf([accountId, ...changeIds]);
+			const owned = await client.account
+				.get(accountId)
+				.then((account) => ownedAccount(account, accountConfigId, "act"))
+				.catch(notFound);
+			if (!owned.ok) return refused(owned.refusal);
+			assertMailKeepsWorking(owned.value);
+			const { email } = owned.value;
+			const open = await readOpenChanges(accountId);
+			if (!open.ok) return refused(open.refusal);
+			const { items, confirmation: seen } = open.value;
+			// Not what the API takes, which an assistant can read without asking.
+			const expected = confirmationOf([accountId, seen]);
 			if (confirmation !== expected) {
-				const lost =
-					changeIds.length > 0
-						? ` ${plural(changeIds.length, "change", "changes")} in them may not have reached the provider, and cannot be restored.`
-						: "";
-				return asJson({
-					question: `Take the sign-in off ${email}? Its connected calendars go from remit.${lost} The calendars at the provider and the mail stay.`,
-					confirmation: expected,
-					message: `Nothing is removed yet. ${NEXT}`,
-				});
+				const question = {
+					title: `Take the sign-in off ${email}? Its connected calendars go from remit.`,
+					stays: "The calendars at the provider and the mail stay.",
+				};
+				return asJson(askToRemove(question, items, expected, confirmation));
 			}
 			return asJson(
-				await removeSignIn(client, accountConfigId, accountId, changeIds),
+				await disconnectSignInFor(client, accountConfigId, accountId, seen),
 			);
 		},
 	);

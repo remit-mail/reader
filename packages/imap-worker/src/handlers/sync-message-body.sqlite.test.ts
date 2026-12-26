@@ -10,7 +10,6 @@ import {
 	FilterClauseField,
 	FilterMatchOperator,
 	FilterScope,
-	FilterState,
 	MailboxCursorState,
 	MailboxSpecialUse,
 	MessageStatus,
@@ -164,6 +163,10 @@ const arrangeFiling = async () => {
 	const w = await store.world();
 	const inbox = await w.folder("INBOX");
 	const travel = await w.folder("Travel");
+	const label = await w.client.label.create({
+		accountConfigId: w.account.accountConfigId,
+		name: "Friends",
+	});
 	await w.client.filter.create({
 		accountConfigId: w.account.accountConfigId,
 		name: "From a friend",
@@ -175,13 +178,15 @@ const arrangeFiling = async () => {
 			],
 		}),
 		actionMailboxId: travel.mailboxId,
+		actionLabelId: label.labelId,
 	});
-	// Delivered after the filter was set, the only mail a filter files.
+	// Delivered after the filter was last changed, the only mail a filter files.
 	const first = await w.message(inbox, { internalDate: new Date() });
 	const second = await w.message(inbox, { internalDate: new Date() });
 	return {
 		w,
 		travel,
+		label,
 		first,
 		second,
 		event: batchOf(w, inbox, [first, second]),
@@ -230,18 +235,7 @@ describe("a body batch whose filter rules cannot be read", () => {
 	const lastAttempt = defaultImapWorkerConfig.attempts.body;
 
 	const arrange = async () => {
-		const { w, travel, first, second, event } = await arrangeFiling();
-		const label = await w.client.label.create({
-			accountConfigId: w.account.accountConfigId,
-			name: "Friends",
-		});
-		const [filter] = await w.client.filter.listByAccountAndState(
-			w.account.accountConfigId,
-			FilterState.Active,
-		);
-		await w.client.filter.update(w.account.accountConfigId, filter.filterId, {
-			actionLabelId: label.labelId,
-		});
+		const { w, travel, label, first, second, event } = await arrangeFiling();
 		const broken = async () => {
 			throw new Error("the database is away");
 		};

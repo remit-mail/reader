@@ -31,6 +31,10 @@ import { randomId } from "../id.js";
 import { resultList } from "../pagination.js";
 import { accountTable } from "../schema/i4-account-config.js";
 import { calendarTable } from "../schema.js";
+import {
+	deleteCalendarsOfAccount,
+	throwOvertaken,
+} from "./connected-calendars.js";
 import { inList } from "./in-list.js";
 
 type DB = RepositoryDb;
@@ -291,20 +295,37 @@ export class AccountRepo implements IAccountRepository {
 		return rowToAccount(row);
 	}
 
-	async markRemoved(accountId: string, deletedAt: number): Promise<void> {
-		await this.db
-			.update(accountTable)
-			.set({
-				deletedAt,
-				isActive: false,
-				passwordHash: null,
-				smtpPasswordHash: null,
-				oauthRefreshTokenHash: null,
-				oauthTokenUpdatedAt: null,
-				grantedScopes: [],
-				updatedAt: Date.now(),
-			})
-			.where(eq(accountTable.accountId, accountId));
+	async markRemoved(
+		accountId: string,
+		deletedAt: number,
+		changeIds: readonly string[] = [],
+	): Promise<void> {
+		const row = eq(accountTable.accountId, accountId);
+		const accountConfigId = sql`(${this.db
+			.select({ accountConfigId: accountTable.accountConfigId })
+			.from(accountTable)
+			.where(row)})`;
+		await this.batch([
+			...deleteCalendarsOfAccount(
+				this.db,
+				accountConfigId,
+				accountId,
+				changeIds,
+			),
+			this.db
+				.update(accountTable)
+				.set({
+					deletedAt,
+					isActive: false,
+					passwordHash: null,
+					smtpPasswordHash: null,
+					oauthRefreshTokenHash: null,
+					oauthTokenUpdatedAt: null,
+					grantedScopes: [],
+					updatedAt: Date.now(),
+				})
+				.where(row),
+		]).catch(throwOvertaken);
 	}
 
 	async delete(accountId: string): Promise<void> {

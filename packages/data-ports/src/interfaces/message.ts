@@ -3,6 +3,7 @@ import type {
 	AccountMail,
 	CreateMessageInput,
 	IdentityCandidate,
+	MailWithoutText,
 	MessageDescription,
 	MessageItem,
 	PlacementPredicate,
@@ -71,6 +72,17 @@ export interface IMessageRepository {
 		accountIds: readonly string[],
 		options?: { limit?: number; continuationToken?: string | undefined },
 	): Promise<ResultList<AccountMail>>;
+	/**
+	 * Mail of this account that has been without its text for longer than
+	 * `lateAfterMs`, in folders that can be read now. Leaves out mail that is
+	 * quarantined, and mail with a Body warning that is newer than that, or that began
+	 * when the mail was late already and has a failed round: asking for a late text
+	 * starts its warning over, and without a failed round that request got lost.
+	 */
+	listWithoutText(
+		account: { accountConfigId: string; accountId: string },
+		options: { lateAfterMs: number; limit: number },
+	): Promise<MailWithoutText[]>;
 	/**
 	 * Every row in this folder, and every row a move or delete of our own is
 	 * taking out of it, as one read: a row that settles meanwhile is never missed.

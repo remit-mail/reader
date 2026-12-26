@@ -75,12 +75,12 @@ export interface SyncMessageBodyEvent extends BaseEvent {
 	/**
 	 * Set when `bodyStorageKey` is set but the storage object is missing: by the
 	 * read-miss re-arm cue (`BodySyncQueueService.requestBodySync`), and by a copy
-	 * of all mail that finds no text. Tells the consumer to bypass the "already stored" skip
-	 * guard and re-fetch + rewrite the body even though the DB row already
-	 * carries a `bodyStorageKey` — otherwise stale metadata (key set, object
-	 * gone) makes the read-miss retry loop forever, since the bulk skip guard
-	 * would keep treating the message as already synced. Optional so older
-	 * in-flight events (no force) keep the original skip behavior.
+	 * of all mail that finds no text. Tells the consumer to ask the storage, and not
+	 * the row, whether the body is stored, and to re-fetch + rewrite it when it is
+	 * gone — otherwise stale metadata (key set, object gone) makes the read-miss
+	 * retry loop forever, since the bulk skip guard would keep treating the message
+	 * as already synced. Optional so older in-flight events (no force) keep the
+	 * original skip behavior.
 	 */
 	force?: boolean;
 }

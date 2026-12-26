@@ -51,6 +51,7 @@ import {
 	matchCursorRebuild,
 } from "./mailbox-cursor-rebuild.js";
 import { walkMimeStructure } from "./mime-walker.js";
+import { isGivenBack } from "./placement-settled.js";
 import type { QuarantineService } from "./quarantine.js";
 import type { SyncWarningRound, SyncWarningService } from "./sync-warning.js";
 import {
@@ -604,7 +605,7 @@ export class MessageSyncService {
 		const enumerationComplete = !hasMore && failedUids.size === 0;
 
 		await this.settleHeaderWarnings(accountConfigId, mailbox, box.uidvalidity, {
-			failedUids: [...saveFailedUids, ...envelopeLessUidsOf(messages)],
+			failedUids: [...saveFailedUids, ...unusableUids],
 			syncedUids: syncedUidsOf(outcomes),
 			serverUids: { kind: "Listed", uids: allUids },
 		});
@@ -944,7 +945,7 @@ export class MessageSyncService {
 		const caughtUp = changed.complete && !hasMore && failedUids.size === 0;
 
 		await this.settleHeaderWarnings(accountConfigId, mailbox, box.uidvalidity, {
-			failedUids: [...saveFailedUids, ...envelopeLessUidsOf(messages)],
+			failedUids: [...saveFailedUids, ...unusableUids],
 			syncedUids: syncedUidsOf(outcomes),
 			serverUids: {
 				kind: "OnRequest",
@@ -1036,7 +1037,13 @@ export class MessageSyncService {
 				uidValidity,
 			},
 			SyncWarningStage.Header,
-			round,
+			{
+				...round,
+				givenBackUids: async (uids) =>
+					(await this.messageService.listByUids(mailbox.mailboxId, uids))
+						.filter(isGivenBack)
+						.map(({ uid }) => uid),
+			},
 		);
 	}
 
