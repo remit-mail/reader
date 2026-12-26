@@ -249,15 +249,10 @@ export const strayRowsOf = async (
 	>,
 	rows: readonly IdentityCandidate[],
 ): Promise<StrayRow[]> => {
-	const groups = new Map<string, IdentityCandidate[]>();
-	for (const row of rows) {
-		const likeness = likenessOf(row);
-		groups.set(likeness, [...(groups.get(likeness) ?? []), row]);
-	}
 	const uidsOf = (group: readonly IdentityCandidate[]) => [
 		...new Set(group.map(({ uid }) => uid)),
 	];
-	const alike = [...groups.values()].filter(
+	const alike = [...Map.groupBy(rows, likenessOf).values()].filter(
 		(group) => uidsOf(group).length > 1,
 	);
 	const served = new Map(

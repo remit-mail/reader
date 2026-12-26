@@ -80,6 +80,21 @@ const rowsLike = async (
 	);
 };
 
+/** Cloudflare's store takes 2 MB in one value; this many ids stay far below it. */
+const IDS_PER_READ = 5000;
+
+const rowsById = async (
+	folder: OpenFolder,
+	messageIds: readonly string[],
+): Promise<IdentityCandidate[]> => {
+	const rows: IdentityCandidate[] = [];
+	for (let start = 0; start < messageIds.length; start += IDS_PER_READ) {
+		const ids = messageIds.slice(start, start + IDS_PER_READ);
+		rows.push(...(await candidates(folder, [], ids)));
+	}
+	return rows;
+};
+
 /**
  * Gives these rows the UID of their mail. A row that had the UID of another mail
  * stood in its place in the list, so the folder is rebuilt to list that one.
@@ -154,7 +169,7 @@ export const gatherRows = async (
 		folder,
 		typeof about === "string"
 			? await rowsLike(folder, about)
-			: await candidates(folder, [], about),
+			: await rowsById(folder, about),
 	);
 	if (found.length === 0) return { gathered: [], neededUids: new Set() };
 	const ids = found.map(({ messageId }) => messageId);
