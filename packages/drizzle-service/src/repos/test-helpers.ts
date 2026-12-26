@@ -3,9 +3,8 @@ import type {
 	IMailboxRepository,
 	MailboxItem,
 } from "@remit/data-ports";
-import type { Db, RepositoryDb } from "../db.js";
-import { randomId } from "../id.js";
-import { messageDataSchema, messageTable } from "../schema/message-data.js";
+import type { Db } from "../db.js";
+import { messageDataSchema } from "../schema/message-data.js";
 import type { SqliteConnection, SqliteHandle } from "../sqlite.js";
 import { createSqliteTestDb } from "../test-db-sqlite.js";
 
