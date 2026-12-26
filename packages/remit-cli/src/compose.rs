@@ -448,6 +448,7 @@ async fn room(
     };
     let operation = MintOutboxAttachment {
         outbox_message_id: outbox_message_id.clone(),
+        may_have_arrived: None,
         body,
     };
     reader.ask(&operation).await.map(|(_, room)| room)
@@ -468,6 +469,7 @@ async fn fill(
     let operation = CompleteOutboxAttachment {
         outbox_message_id: room.outbox_message_id,
         outbox_attachment_id: room.outbox_attachment_id,
+        may_have_arrived: None,
     };
     reader.ask(&operation).await.map(drop)
 }

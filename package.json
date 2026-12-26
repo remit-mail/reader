@@ -112,6 +112,7 @@
     "postcss": "8.5.26",
     "proxy-addr": "2.0.8",
     "seroval": "1.7.0",
+    "seroval-plugins": "1.7.0",
     "sharp": "0.35.5",
     "source-map-js": "1.2.2",
     "tar": "7.5.22",

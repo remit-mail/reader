@@ -265,6 +265,7 @@ export {
 	FolderKeptError,
 	FolderRenameSettleError,
 	isFolderClosedUpstream,
+	isFolderUnlistedUpstream,
 	isMailboxPresentUpstream,
 	isMailboxRefusedUpstream,
 	upstreamFailureReason,

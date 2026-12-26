@@ -905,12 +905,14 @@ describe("copying one file of a mail to a draft", () => {
 		messageId: string,
 		partPath = "2",
 		sub = SUB,
+		query = {},
 	) =>
 		answer(
 			copyOutboxAttachment(
 				{
 					request: {
 						params: { outboxMessageId },
+						query,
 						requestBody: { messageId, partPath },
 					},
 				} as unknown as Context,
@@ -972,6 +974,23 @@ describe("copying one file of a mail to a draft", () => {
 			assert.match(body.message, /menu\.pdf/);
 			assert.equal((await filesOn(outboxMessageId)).length, count);
 		}
+	});
+
+	it("puts a file on a mail that may have arrived, unless the caller says not to", async () => {
+		const messageId = await arrive();
+		const { outboxMessageId } = await newDraft();
+		await store.outboxMessage.update(accountConfigId, outboxMessageId, {
+			status: "unfiled",
+		});
+
+		const refused = await copy(outboxMessageId, messageId, "2", SUB, {
+			mayHaveArrived: false,
+		});
+
+		assert.equal(refused.status, 409);
+		assert.match(refused.body.message, /may already have arrived/);
+		assert.deepEqual(await filesOn(outboxMessageId), []);
+		assert.equal((await copy(outboxMessageId, messageId)).status, 200);
 	});
 
 	it("refuses somebody else's mail or draft, and a part that is no file", async () => {

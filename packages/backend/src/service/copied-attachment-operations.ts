@@ -31,7 +31,11 @@ const nameless = ({ mediaType, mediaSubtype }: BodyPartItem): string => {
 
 export const copyPartToDraft = (
 	client: RemitClient<never>,
-	draft: { accountConfigId: string; outboxMessageId: string },
+	draft: {
+		accountConfigId: string;
+		outboxMessageId: string;
+		mayHaveArrived?: "Send" | "Refuse";
+	},
 	part: BodyPartItem,
 	openFile: OpenFile,
 ): Promise<CompleteOutboxAttachmentOutcome> =>
@@ -52,6 +56,7 @@ export const copyOutboxAttachmentFor = async (
 	accountConfigId: string,
 	outboxMessageId: string,
 	{ messageId, partPath }: CopyOutboxAttachmentInput,
+	mayHaveArrived?: "Send" | "Refuse",
 ): Promise<OutboxAttachmentResponse | OutboxAttachmentRejectionResponse> => {
 	const accountId = unwrap(
 		await ownedMessages(client, [messageId], accountConfigId, "read"),
@@ -73,7 +78,7 @@ export const copyOutboxAttachmentFor = async (
 	await read(undefined, 0);
 	const copied = await copyPartToDraft(
 		client,
-		{ accountConfigId, outboxMessageId },
+		{ accountConfigId, outboxMessageId, mayHaveArrived },
 		part,
 		openFile,
 	);
