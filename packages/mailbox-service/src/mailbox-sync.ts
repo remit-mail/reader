@@ -188,6 +188,17 @@ export class MailboxSyncService {
 		// Track which paths we've seen from remote
 		const seenPaths = new Set<string>();
 
+		// A listed folder that is gone by the time of its STATUS makes the list out
+		// of date, so the next round's list decides which rows go. INBOX can't be
+		// deleted: a server without it is failing.
+		let isListOutdated = false;
+		const leftSinceList = (error: unknown, path: string): boolean => {
+			if (path.toUpperCase() === "INBOX") return false;
+			if (!isFolderUnlistedUpstream(error)) return false;
+			isListOutdated = true;
+			return true;
+		};
+
 		// Process each remote mailbox (concurrency 3 for IMAP pipelining)
 		await pMap(
 			remoteMailboxes,
@@ -248,8 +259,7 @@ export class MailboxSyncService {
 						connection,
 						repairMailboxIds.has(existing.mailboxId),
 					).catch(async (error: unknown) => {
-						// The next round doesn't list the folder, and removes its row.
-						if (isFolderUnlistedUpstream(error)) {
+						if (leftSinceList(error, existing.fullPath)) {
 							return { updated: false, unsynced: false };
 						}
 						// The read only classifies the failure in hand; one that cannot
@@ -274,7 +284,7 @@ export class MailboxSyncService {
 						connection,
 						stopWhenRemoved,
 					).catch((error: unknown) => {
-						if (isFolderUnlistedUpstream(error)) return null;
+						if (leftSinceList(error, mailboxInfo.fullPath)) return null;
 						throw error;
 					});
 					if (created) {
@@ -285,6 +295,8 @@ export class MailboxSyncService {
 			},
 			{ concurrency: 3 },
 		);
+
+		if (isListOutdated) return result;
 
 		// Handle deleted mailboxes (exist in DB but not on server)
 		for (const existing of existingMailboxes) {
