@@ -22,9 +22,10 @@ edge included.
 
 **The source stack** (`npm run e2e:dev`) is the same deployment shape assembled
 from the worktree — the queue sidecar, the migrator, the backend, the imap and
-smtp workers, and the vite dev server, all from source, with the same mail
-containers (`deploy/vps/docker-compose.dovecot.yml`). It is cheap enough to run
-on a pull request, which makes it the regression guard.
+smtp workers, and a production build of the web client behind vite's preview
+server, all from source, with the same mail containers
+(`deploy/vps/docker-compose.dovecot.yml`). It is cheap enough to run on a pull
+request, which makes it the regression guard.
 
 Both stacks get Dovecot, where mail arrives, and Mailpit, where mail goes.
 Mailpit accepts the submission a send makes and hands the accepted bytes back

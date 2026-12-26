@@ -51,8 +51,12 @@ e2e_dev_start backend-people env SERVER_PORT="$E2E_PEOPLE_SERVER_PORT" \
 e2e_dev_wait_for backend-people "http://127.0.0.1:${E2E_PEOPLE_SERVER_PORT}/health" 90
 e2e_dev_require_running imap-worker smtp-worker account-worker
 
+# Built the way it ships. Under the stack's own NODE_ENV=development vite bundles
+# React's development build, which mounts every new part of the page twice, so the
+# app asks twice for what it asks for once in real use.
 echo "e2e-dev: starting the web client"
-e2e_dev_start web npm --prefix "$REPO_ROOT" run start -w @remit/web -- \
+e2e_dev_start web env NODE_ENV=production \
+	npm --prefix "$REPO_ROOT" run start -w @remit/web -- \
 	--port "$E2E_HTTP_PORT" --host 127.0.0.1 --strictPort
 e2e_dev_wait_for web "http://localhost:${E2E_HTTP_PORT}/config.js" 120
 
