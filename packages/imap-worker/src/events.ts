@@ -161,6 +161,9 @@ export interface AppendSentMessageEvent extends BaseEvent {
  * that came back and left again isn't one of them. Rows without a UID share the 0, so
  * each is listed by its id too. The first delivery only waits, so that the server's
  * search can catch up.
+ *
+ * `isMoreLeft` says that the search before this second look left mail for another
+ * round of the folder, and that nothing else asks for it. One search sends it once.
  */
 export interface PlacementMovePushEvent extends BaseEvent {
 	type: "PLACEMENT_MOVE_PUSH";
@@ -169,6 +172,7 @@ export interface PlacementMovePushEvent extends BaseEvent {
 	departedFrom?: string;
 	isErase?: boolean;
 	soughtBefore?: { messageId: string; uid: number }[];
+	isMoreLeft?: boolean;
 }
 
 /**

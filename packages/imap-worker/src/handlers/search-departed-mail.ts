@@ -182,12 +182,13 @@ const asRead = ({ status, syncStatus, mailboxId, uid }: RowPlacement) => ({
 const search = async (
 	source: MailboxItem,
 	givenBack: MessageItem | undefined,
-	{ messageId, isErase, soughtBefore }: PlacementMovePushEvent,
+	event: PlacementMovePushEvent,
 	ctx: ProcessContext,
 	account: AccountItem,
 	receiveCount: number,
 	ask: AskServer,
 ): Promise<boolean> => {
+	const { messageId, isErase, soughtBefore } = event;
 	const { log, config } = ctx;
 	const {
 		mailbox: mailboxService,
@@ -232,8 +233,7 @@ const search = async (
 		await addDeparted([givenBack]);
 	}
 	const others = among ? "All" : givenBack ? "Asked" : "Settled";
-	// The search before a full second look can have left some.
-	let isMoreLeft = soughtBefore?.length === MAILS_PER_SECOND_LOOK;
+	let isMoreLeft = event.isMoreLeft ?? false;
 	for await (const some of unlistedRowsOf(
 		listed,
 		messageService,
@@ -332,11 +332,17 @@ const search = async (
 		},
 		{ concurrency: SETTLE_CONCURRENCY },
 	);
+	// While all of these wait for their second look, the last one asks for the round.
+	const isAnswered = unproven.length < rows.size;
 	for (let at = 0; at < unproven.length; at += MAILS_PER_SECOND_LOOK) {
 		await requestSearch(emitFrom(ctx), account, messageId, {
 			departedFrom: mailboxId,
 			isErase,
 			soughtBefore: unproven.slice(at, at + MAILS_PER_SECOND_LOOK),
+			isMoreLeft:
+				isMoreLeft &&
+				!isAnswered &&
+				at + MAILS_PER_SECOND_LOOK >= unproven.length,
 		});
 	}
 	if (found.length > FOLLOWS_PER_SEARCH) isMoreLeft = true;
@@ -374,8 +380,6 @@ const search = async (
 			`No folder shows some mail that left ${mailboxId}; asking once more before its rows go`,
 		);
 	}
-	// While all of these wait for their second look, that one asks for the round.
-	const isAnswered = unproven.length < rows.size;
 	if (isMoreLeft && isAnswered) {
 		await emitMailboxResync(emitFrom(ctx), { accountId, mailboxId });
 	}

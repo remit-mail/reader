@@ -638,6 +638,32 @@ describe("a mail that left its folder without Remit", () => {
 		assert.deepEqual(await placeOf(w, labelled), [inbox.mailboxId, 0]);
 	});
 
+	it("goes at the second look, which asks for the mail that its search left for later", async () => {
+		const { w, inbox } = await arrange();
+		await w.folder("[Gmail]/All Mail", { specialUse: MailboxSpecialUse.All });
+		const projects = await w.folder("Projects");
+		const erased = await w.message(inbox);
+		await crowd(w, projects);
+		w.imap.expunge("INBOX", erased.uid);
+		const ctx = w.ctx({ pool: behind(w) });
+		await secondRound(w, inbox, ctx);
+		await push(w, 1, ctx);
+		const secondLook = w.queued().at(-1) as never as PlacementMovePushEvent;
+		assert.equal(secondLook.isMoreLeft, false);
+		const sent = w.queued().length;
+
+		await handlePlacementMovePush({ ...secondLook, isMoreLeft: true }, ctx, 2);
+
+		assert.equal(await w.row(erased.messageId), undefined);
+		assert.deepEqual(
+			w
+				.queued()
+				.slice(sent)
+				.map(({ type, mailboxId }) => [type, mailboxId]),
+			[["SYNC_MESSAGES", inbox.mailboxId]],
+		);
+	});
+
 	it("keeps its row when it came back and left again between the two looks", async () => {
 		const { w, inbox } = await arrange();
 		await w.folder("[Gmail]/All Mail", { specialUse: MailboxSpecialUse.All });
