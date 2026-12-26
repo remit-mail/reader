@@ -274,13 +274,13 @@ describe("writing over MCP", () => {
 describe("sending over MCP", () => {
 	it("refuses to change or send a mail that may have arrived, and says why", async () => {
 		const { outboxMessageId } = await outgoing(OutboxMessageStatus.draft);
-		await answerOf(
-			call("mint_outbox_attachment", {
-				outboxMessageId,
-				filename: "scan.pdf",
-				contentType: "application/pdf",
-				contentBase64: "YWJj",
-			}),
+		const file = {
+			outboxMessageId,
+			filename: "scan.pdf",
+			contentType: "application/pdf",
+		};
+		const { outboxAttachmentId } = await answerOf(
+			call("mint_outbox_attachment", { ...file, contentBase64: "YWJj" }),
 		);
 		await store.outboxMessage.update(accountConfigId, outboxMessageId, {
 			status: OutboxMessageStatus.unfiled,
@@ -304,6 +304,12 @@ describe("sending over MCP", () => {
 			),
 			refusal,
 		);
+		for (const [name, input] of [
+			["mint_outbox_attachment", { ...file, contentBase64: "YWJj" }],
+			["mint_outbox_attachment", { ...file, sizeBytes: 3 }],
+			["complete_outbox_attachment", { outboxMessageId, outboxAttachmentId }],
+		] as const)
+			assert.match(await refusalOf(call(name, input)), refusal);
 		assert.deepEqual(await read(), before);
 		assert.match(
 			await refusalOf(call("send_outbox_message", { outboxMessageId })),
