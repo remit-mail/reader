@@ -1146,6 +1146,39 @@ describe("a UIDVALIDITY change", () => {
 		assert.equal(rebuilt.highestModseq, imap.highestModseq("INBOX").toString());
 	});
 
+	it("stores the new UIDVALIDITY when a rebuild ends, also one that was cut off before", async () => {
+		for (const id of ["a", "b", "c"]) {
+			imap.deliver("INBOX", eml({ "Message-ID": `<${id}@example.com>` }));
+		}
+		await settle(inbox);
+		const { uidValidity } = await stored(inbox);
+		imap.expunge("INBOX", 1);
+		imap.renumber("INBOX", 777);
+		await sync(inbox);
+		const { renumberUids } = store.message;
+		store.message.renumberUids = async (mailboxId, rows) => {
+			store.message.renumberUids = renumberUids;
+			await store.message.renumberUids(mailboxId, rows.slice(0, 1));
+			throw new Error("cut off");
+		};
+
+		await assert.rejects(sync(inbox), /cut off/);
+		const cutOff = await stored(inbox);
+		assert.equal(cutOff.cursorState, MailboxCursorState.rebuilding);
+		assert.equal(cutOff.uidValidity, uidValidity);
+
+		await sync(inbox);
+		const rebuilt = await stored(inbox);
+		assert.equal(rebuilt.cursorState, MailboxCursorState.normal);
+		assert.equal(rebuilt.uidValidity, 777);
+		assert.deepEqual(
+			(await store.message.listAllByMailbox(inbox.mailboxId)).map(
+				({ uid }) => uid,
+			),
+			[0, ...imap.uids("INBOX")],
+		);
+	});
+
 	it("gives every row its new UID in a folder longer than a page", async () => {
 		for (let n = 0; n <= 101; n += 1) {
 			imap.deliver("INBOX", eml({ "Message-ID": `<${n}@example.com>` }));
