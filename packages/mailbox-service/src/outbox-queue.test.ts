@@ -2,12 +2,9 @@
  * A message with nobody to send to must be refused where the person who pressed
  * Send can see the refusal.
  *
- * `@minItems(1)` on `CreateOutboxMessageInput.toAddresses` was the only check
- * anywhere on the path, and neither route into the queue passes it: `send`
- * takes a stored draft, which the update endpoint will happily strip every
- * address off, and `createAndSend` reaches nodemailer with whatever it was
- * handed. Nodemailer refuses an empty envelope inside the SMTP worker, so the
- * message dies in the DLQ and the composer reports a send that went nowhere.
+ * A draft may be without recipients, and nodemailer refuses an empty envelope
+ * inside the SMTP worker. Without a check before the queue, the message dies in
+ * the DLQ and the composer reports a send that went nowhere.
  */
 
 import assert from "node:assert/strict";

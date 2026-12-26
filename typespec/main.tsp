@@ -1874,6 +1874,7 @@ namespace RemitApi {
     op createOutboxMessage(@body input: CreateOutboxMessageInput):
       | OutboxMessageResponse
       | ValidationError
+      | CreateOutboxMessageConflict
       | NotFoundError
       | ForbiddenError
       | UnauthorizedError;
