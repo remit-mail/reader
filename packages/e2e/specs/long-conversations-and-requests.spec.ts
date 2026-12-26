@@ -329,6 +329,21 @@ test.describe("Long conversations, searches and the count of requests", () => {
 		await expectSameFolders(api, run);
 	});
 
+	test("a list that is slow to arrive is asked for once", async () => {
+		const requests = countRequests(page);
+		await holdRoute(page, LIST, {
+			until: page.waitForRequest("**/api/outbox"),
+		});
+		await requests.during(
+			"opening the app while its list is slow to arrive",
+			HIGHEST.openTheApp,
+			async () => {
+				await page.goto("/mail");
+				await expect(row(LONG).first()).toBeVisible();
+			},
+		);
+	});
+
 	test("a mail that is slow to arrive is asked for once", async () => {
 		const subject = `Slow to arrive ${STAMP}`;
 		await appendMessages(run.imapUser, [{ subject, flags: ["\\Seen"] }]);
