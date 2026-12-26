@@ -17,7 +17,7 @@ export type SaveEvent = (
 	correlationId: string,
 ) => Promise<Response>;
 
-/** Whether a request makes, changes or deletes an event, which only the backend does. */
+/** Whether a request is one of the operations on an event that the backend runs. */
 export const isEventSave = (request: Request): boolean => {
 	const { pathname } = new URL(request.url);
 	const operation = api.matchOperation({

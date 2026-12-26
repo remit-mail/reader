@@ -45,7 +45,7 @@ const ask = async (origin: string, method: string, path: string, body = "") => {
 			},
 			body: body || undefined,
 		}),
-		{ userId: "kim", scopes: [] },
+		{ userId: "kim" },
 		"request-1",
 	);
 	return { status: response.status, body: await response.json() };

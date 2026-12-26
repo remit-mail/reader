@@ -10,10 +10,17 @@ import {
 	type UserIdentity,
 } from "@remit/backend/serve";
 import { deriveAccountConfigId } from "@remit/data-ports/id";
-import type { ServeApiRequest } from "./api-door.js";
 import { isEventSave, type SaveEvent } from "./event-saves.js";
+import type { McpPrincipal } from "./server.js";
 
 const api = serveApi({ handlers, publicHandlers });
+
+/** Whoever calls it has checked the permissions already. */
+type ServeLocalApi = (
+	request: Request,
+	person: Pick<McpPrincipal, "userId">,
+	correlationId: string,
+) => Promise<Response>;
 
 const personOf = (userId: string): UserIdentity => ({
 	kind: "user",
@@ -28,7 +35,7 @@ export const createLocalApi =
 		config: ApiConfig,
 		client: RemitClient,
 		saveEvent: SaveEvent,
-	): ServeApiRequest =>
+	): ServeLocalApi =>
 	async (request, { userId }, correlationId) => {
 		const person = personOf(userId);
 		if (isEventSave(request)) return saveEvent(request, person, correlationId);
@@ -47,7 +54,7 @@ export const createLocalApi =
 
 export const createApiClient = (
 	origin: string,
-	serveLocalApi: ServeApiRequest,
+	serveLocalApi: ServeLocalApi,
 	userId: string,
 ): Client =>
 	createClient({
@@ -55,7 +62,7 @@ export const createApiClient = (
 		fetch: (request, init) =>
 			serveLocalApi(
 				request instanceof Request ? request : new Request(request, init),
-				{ userId, scopes: [] },
+				{ userId },
 				"mcp",
 			),
 	});
