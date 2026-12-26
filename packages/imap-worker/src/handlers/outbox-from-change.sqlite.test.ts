@@ -104,6 +104,7 @@ beforeEach(async () => {
 		tokenService: {
 			getAccessToken: () => Promise.reject(new Error("no OAuth account here")),
 		},
+		providers: async () => [],
 		getSocket: (_request, callback) => {
 			void whileSending().then(() => {
 				const connection = net.connect(smtp.port, "127.0.0.1", () =>
@@ -840,26 +841,23 @@ describe("a From change that is refused", () => {
 	}
 
 	it("is on a calendar message, whose text names the first account", async () => {
-		const invitation = await first.client.outboxQueue.createAndSendScheduled(
+		const [invitation] = await first.client.outboxQueue.storeScheduled([
 			{
-				accountId: first.account.accountId,
-				accountConfigId: first.account.accountConfigId,
-				fromAddress: first.account.email,
-				toAddresses: ["friend@example.com"],
+				message: {
+					accountId: first.account.accountId,
+					accountConfigId: first.account.accountConfigId,
+					fromAddress: first.account.email,
+					toAddresses: ["friend@example.com"],
+				},
+				part: {
+					calendarObjectId: `cal-${runs}`,
+					recipient: "friend@example.com",
+					method: "REQUEST",
+					sequence: 0,
+					icalData: "BEGIN:VCALENDAR\r\nEND:VCALENDAR\r\n",
+				} as never,
 			},
-			{
-				calendarObjectId: `cal-${runs}`,
-				recipient: "friend@example.com",
-				method: "REQUEST",
-				sequence: 0,
-				icalData: "BEGIN:VCALENDAR\r\nEND:VCALENDAR\r\n",
-			} as never,
-		);
-		await first.client.outboxMessage.update(
-			invitation.accountConfigId,
-			invitation.outboxMessageId,
-			{ status: OutboxMessageStatus.failed },
-		);
+		]);
 		await refused(
 			invitation,
 			second.account.accountId,

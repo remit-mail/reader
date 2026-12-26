@@ -30,7 +30,10 @@ import {
 import { logger } from "@remit/logger";
 import {
 	type AccountProvider,
+	bringsNoMail,
 	createAccessTokenService,
+	isMailServerOf,
+	type ListedProvider,
 	orderServices,
 	type ProviderList,
 	providerByKey,
@@ -85,6 +88,7 @@ import {
 import type { MailTransports } from "./create-remit-client.js";
 import type { RemitClient } from "./data-client.js";
 import { fireAndForget } from "./fire-and-forget.js";
+import { testMailLogins } from "./mail-logins.js";
 import { unwrap } from "./refusal.js";
 import { hasAddress, serviceAddressOf, toAccountSignIn } from "./sign-in.js";
 import { triggerAccountSync } from "./trigger-sync.js";
@@ -198,6 +202,22 @@ export const triggerAccountSyncSafe = async (
 };
 
 /**
+ * A mail that waited for the app password goes out through the sign-in that took
+ * its place. Best-effort: the person can also send it again from the outbox.
+ */
+export const sendWaitingForPasswordSafe = (
+	client: RemitClient<"smtp">,
+	accountId: string,
+): Promise<void> =>
+	fireAndForget(() => client.outboxQueue.sendWaitingForPassword(accountId), {
+		alert: "send_trigger_failed",
+		source: "sign_in",
+		message:
+			"Failed to order the mails that waited for a password (best-effort)",
+		ids: { accountId },
+	});
+
+/**
  * The first read of the calendars that a sign-in brings. Best-effort, as for the
  * mail: when it gets lost, the first look at the calendar asks for it again.
  */
@@ -274,55 +294,20 @@ const testOAuthConnection = async (
 			smtpSuccess: undefined,
 		};
 	}
-	const credentials = resolution.credentials;
-
-	const result: TestConnectionResponse = {
-		imapSuccess: false,
-		smtpSuccess: undefined,
-	};
-
-	const imapResult = await testImapConnection(
-		{
-			host: existingAccount.imapHost,
-			port: existingAccount.imapPort,
-			secure: existingAccount.imapTls,
-			user: existingAccount.username,
-			credentials,
-		},
-		mailTransports.imap(existingAccount.imapHost, existingAccount.imapTls),
+	return testMailLogins(
+		mailTransports,
+		existingAccount,
+		resolution.credentials,
 	);
-	result.imapSuccess = imapResult.success;
-	if (!imapResult.success) {
-		result.imapError = imapResult.error;
-	}
-
-	// OAuth accounts share the same access token for IMAP and SMTP.
-	if (existingAccount.smtpEnabled) {
-		const smtpResult = await verifySmtpConnection({
-			host: existingAccount.smtpHost ?? "",
-			port: existingAccount.smtpPort ?? 587,
-			secure: existingAccount.smtpTls ?? false,
-			user: existingAccount.smtpUsername || existingAccount.username,
-			credentials,
-			getSocket: mailTransports.smtp,
-		});
-		result.smtpSuccess = smtpResult.success;
-		if (!smtpResult.success) {
-			result.smtpError = smtpResult.error;
-		}
-	}
-
-	return result;
 };
 
 /** The account of this person that has only a calendar, so its mail can join it. */
-const calendarOnlyAccount = async (
+const calendarOnlyAccount = (
 	accounts: readonly AccountItem[],
 	address: string,
-	providers: ProviderList,
-): Promise<AccountItem | undefined> => {
-	const listed = await providers();
-	return accounts.find((account) => {
+	listed: readonly ListedProvider[],
+): AccountItem | undefined =>
+	accounts.find((account) => {
 		const key = signInProviderOf(account);
 		const provider = listed.find(
 			(entry) => entry.provider.key === key,
@@ -330,14 +315,26 @@ const calendarOnlyAccount = async (
 		return (
 			provider &&
 			!account.deletedAt &&
-			!account.syncedServices.includes(AccountService.Mail) &&
-			hasAddress(account, provider, address) &&
-			!provider.signIn
-				.servicesGranted(account.grantedScopes)
-				.includes(AccountService.Mail)
+			bringsNoMail(provider, account) &&
+			hasAddress(account, provider, address)
 		);
 	});
-};
+
+/** The account that reads the same mailbox through a sign-in, also with its address spelled in another way. */
+const signedInMailbox = (
+	accounts: readonly AccountItem[],
+	{ imapHost, username }: Pick<AccountItem, "imapHost" | "username">,
+	listed: readonly ListedProvider[],
+): AccountItem | undefined =>
+	accounts.find((account) =>
+		listed.some(
+			({ provider }) =>
+				provider.key === signInProviderOf(account) &&
+				!account.deletedAt &&
+				isMailServerOf(provider, imapHost) &&
+				provider.signIn.sameMailbox(account.username, username),
+		),
+	);
 
 export const createAccountFor = async (
 	client: RemitClient<"sync">,
@@ -366,14 +363,19 @@ export const createAccountFor = async (
 	const existingAccounts =
 		await account.listAllByAccountConfig(accountConfigId);
 	const username = input.username ?? input.email;
-	const calendarOnly = await calendarOnlyAccount(
+	const listed = await client.providers();
+	const calendarOnly = calendarOnlyAccount(
 		existingAccounts,
 		username.includes("@") ? username : input.email,
-		client.providers,
+		listed,
 	);
+	const others = existingAccounts.filter(
+		(existing) => existing !== calendarOnly,
+	);
+	const mailbox = { imapHost: input.imapHost, username };
 	assertNoDuplicateMailbox(
-		existingAccounts.filter((existing) => existing !== calendarOnly),
-		{ imapHost: input.imapHost, username },
+		others,
+		signedInMailbox(others, mailbox, listed) ?? mailbox,
 	);
 
 	// biome-ignore lint/style/noNonNullAssertion: guard above ensures password is set for password-auth accounts
@@ -466,13 +468,19 @@ export const testConnectionFor = async (
 		const existingAccount = await account.get(input.accountId);
 		unwrap(ownedAccount(existingAccount, accountConfigId, "read"));
 
-		if (!existingAccount.imapHost) {
+		const signInKey = signInProviderOf(existingAccount);
+		const signInProvider =
+			signInKey && (await providerByKey(providers, signInKey)).provider;
+		if (
+			!existingAccount.imapHost ||
+			(signInProvider && bringsNoMail(signInProvider, existingAccount))
+		) {
 			throw new BadRequestError(
 				`${existingAccount.email} has only a calendar here, so there is no mail server to test.`,
 			);
 		}
 
-		if (signInProviderOf(existingAccount)) {
+		if (signInProvider) {
 			return testOAuthConnection(
 				providers,
 				existingAccount,

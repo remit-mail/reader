@@ -42,6 +42,7 @@ jobs:
           config=node_modules/npm/node_modules/sigstore/dist/config.js
           grep -q 'fetchOnConflict: false' "$config"
           sed -i 's/fetchOnConflict: false/fetchOnConflict: true/' "$config"
+      - run: bash npm-scripts/patch-semantic-release.sh
       - run: npm run release
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
