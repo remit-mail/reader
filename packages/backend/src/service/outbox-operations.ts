@@ -19,7 +19,11 @@ import type {
 	OutboxAttachmentRejectionDetail,
 	OutboxAttachmentRejectionReasonValue,
 } from "@remit/mailbox-service";
-import { ownedAccount } from "@remit/mailbox-service";
+import {
+	canArriveTwice,
+	outboxReasonOf,
+	ownedAccount,
+} from "@remit/mailbox-service";
 import { outboxAttachmentContentId } from "@remit/mailbox-service/outbox-attachment-content";
 import { buildStorageContentUrl } from "@remit/storage-service";
 import type { ApiConfig } from "../config/api-config.js";
@@ -67,7 +71,8 @@ export const toOutboxMessageResponse = (
 	inReplyTo: item.inReplyTo,
 	references: item.references ?? [],
 	status: item.status,
-	lastError: item.lastError,
+	lastError: outboxReasonOf(item),
+	mayHaveArrived: canArriveTwice(item),
 	sentAt: item.sentAt,
 	createdAt: item.createdAt,
 	updatedAt: item.updatedAt,
