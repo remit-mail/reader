@@ -1,4 +1,5 @@
-import { eq, inArray } from "drizzle-orm";
+import type { AccountConfigRemoval } from "@remit/data-ports";
+import { and, eq, exists, inArray, type SQL } from "drizzle-orm";
 import {
 	getTableConfig,
 	type SQLiteColumn,
@@ -18,6 +19,7 @@ import * as appTables from "../schema-sets/app.js";
 import * as mailTables from "../schema-sets/mail.js";
 import { SearchIndex } from "../search/thread-message-search.js";
 import type { CascadeDeleteLogger } from "./cascade-delete.js";
+import { isOfRemoval } from "./i4-account-config.js";
 import { inList } from "./in-list.js";
 
 /**
@@ -61,16 +63,19 @@ const keyedDeletes = (
 	store: SqliteStore<Record<string, unknown>>,
 	tables: readonly OwnedTable[],
 	ids: OwnerIds,
+	condition?: SQL,
 ): SqliteBatchItem[] =>
 	tables
 		.filter(({ table }) => table !== accountConfigTable)
 		.flatMap(({ table, ownerKey, ownerColumn }) =>
 			ownerKey === "account_config_id"
 				? ids.account_config_id.map((id) =>
-						store.db.delete(table).where(eq(ownerColumn, id)),
+						store.db.delete(table).where(and(eq(ownerColumn, id), condition)),
 					)
 				: chunk(ids[ownerKey], IDS_PER_STATEMENT).map((slice) =>
-						store.db.delete(table).where(inList(ownerColumn, slice)),
+						store.db
+							.delete(table)
+							.where(and(inList(ownerColumn, slice), condition)),
 					),
 		);
 
@@ -84,13 +89,15 @@ const idsOf = async <Row>(
 
 /**
  * Delete the app database rows an account config owns, except the
- * AccountConfig row itself, which the caller deletes last.
+ * AccountConfig row itself, which the caller deletes last. Another delivery can
+ * end the removal at any moment, so every delete asks for the mark of it.
  */
 export const eraseAccountConfigAppRows = async (
 	app: SqliteStore<Record<string, unknown>>,
-	accountConfigId: string,
+	removal: AccountConfigRemoval,
 	accountIds: readonly string[],
 ): Promise<void> => {
+	const { accountConfigId } = removal;
 	const calendarIds = await idsOf(
 		app.db
 			.select({ calendarId: calendarTable.calendarId })
@@ -99,13 +106,20 @@ export const eraseAccountConfigAppRows = async (
 		(row) => row.calendarId,
 	);
 	await app.batch(
-		keyedDeletes(app, APP_TABLES, {
-			account_config_id: [accountConfigId],
-			account_id: accountIds,
-			mailbox_id: [],
-			message_id: [],
-			calendar_id: calendarIds,
-		}),
+		keyedDeletes(
+			app,
+			APP_TABLES,
+			{
+				account_config_id: [accountConfigId],
+				account_id: accountIds,
+				mailbox_id: [],
+				message_id: [],
+				calendar_id: calendarIds,
+			},
+			exists(
+				app.db.select().from(accountConfigTable).where(isOfRemoval(removal)),
+			),
+		),
 	);
 };
 
@@ -127,9 +141,10 @@ export const accountIdsOf = (
  */
 export const runDrizzleAccountConfigErase = async (
 	stores: SqliteStores,
-	accountConfigId: string,
+	removal: AccountConfigRemoval,
 	log: CascadeDeleteLogger,
 ): Promise<void> => {
+	const { accountConfigId } = removal;
 	const { app, mail, search } = stores;
 	const accountIds = await accountIdsOf(app, accountConfigId);
 	const mailboxIds = await idsOf(
@@ -159,7 +174,7 @@ export const runDrizzleAccountConfigErase = async (
 	]);
 	// After the mail, which a running job reads again once it has indexed it.
 	await new SearchIndex(mail.db, search).removeAccount(accountConfigId);
-	await eraseAccountConfigAppRows(app, accountConfigId, accountIds);
+	await eraseAccountConfigAppRows(app, removal, accountIds);
 
 	log.info(
 		{
