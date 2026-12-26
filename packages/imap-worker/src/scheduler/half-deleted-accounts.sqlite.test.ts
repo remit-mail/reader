@@ -171,6 +171,15 @@ describe("finishing an account deleted before #1384 on scheduler start", () => {
 		);
 	});
 
+	it("leaves an account that signed in with a provider", async () => {
+		await client.account.update(halfDeleted.accountId, { provider: "google" });
+
+		await heal(recordingQueue());
+
+		const { deletedAt } = await client.account.get(halfDeleted.accountId);
+		assert.equal(deletedAt, undefined);
+	});
+
 	it("does nothing for it on the next start", async () => {
 		await heal(recordingQueue());
 		const queue = recordingQueue();

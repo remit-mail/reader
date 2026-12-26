@@ -17,12 +17,13 @@ const FOLDER_SETTINGS: ReadonlySet<string> = new Set([
 
 /**
  * Delete the settings of folders that no longer exist. They carry only the
- * folder's id, so the mail database is what tells whose folder is left.
+ * folder's id, so the mail database is what tells whose folder is left. Gives
+ * the number of settings that went, for the log of whoever asked.
  */
 export const dropSettingsOfGoneFolders = async (
 	{ app, mail }: SqliteStores,
 	accountConfigId: string,
-): Promise<void> => {
+): Promise<number> => {
 	const settings = await app.db
 		.select({
 			id: accountSettingTable.accountSettingId,
@@ -51,6 +52,7 @@ export const dropSettingsOfGoneFolders = async (
 			gone.map(({ id }) => id),
 		),
 	);
+	return gone.length;
 };
 
 /**

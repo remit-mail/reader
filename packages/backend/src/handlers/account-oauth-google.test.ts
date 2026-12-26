@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { after, before, beforeEach, describe, it } from "node:test";
 import type {
+	AccountOpenChangesResponse,
 	AccountResponse,
 	ConfigDescriptionResponse,
 	OAuthStartRequest,
@@ -681,11 +682,18 @@ describe("disconnecting", () => {
 		]);
 		assert.equal((await config()).accounts[0].signIn?.openChanges, 1);
 
-		const wrong = await disconnect(accountId, "0");
-		assert.equal(wrong.statusCode, 400);
-		assert.equal((await config()).accounts[0].signIn?.openChanges, 1);
+		for (const other of [undefined, "1"]) {
+			const refused = await disconnect(accountId, other);
+			assert.equal(refused.statusCode, 409);
+			assert.equal(JSON.parse(refused.body).code, "open_changes");
+		}
+		const { confirmation } = await answered<AccountOpenChangesResponse>(
+			request("GET", `/accounts/${accountId}/open-changes`),
+		);
 
-		const account = await answered<AccountResponse>(disconnect(accountId, "1"));
+		const account = await answered<AccountResponse>(
+			disconnect(accountId, confirmation),
+		);
 
 		assert.equal(account.signIn, undefined);
 		const { updatedAt, ...left } = await onlyAccount();

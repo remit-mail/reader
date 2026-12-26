@@ -268,8 +268,10 @@ describe("the read tools behind mail:read", () => {
 
 describe("the tool of an operation", () => {
 	// These tools do something else than the operation under them: two never erase,
-	// and the first call of empty_trash only counts.
+	// and the first call of the others only counts.
 	const OTHER_PERMISSION = [
+		"AccountOpenChangeOperations_listAccountOpenChanges delete_account",
+		"AccountOpenChangeOperations_listAccountOpenChanges disconnect_sign_in",
 		"MailboxDetailOperations_deleteMailbox delete_folder",
 		"MessageBulkOperations_deleteMessages trash_messages",
 		"TrashOperations_getTrash empty_trash",
