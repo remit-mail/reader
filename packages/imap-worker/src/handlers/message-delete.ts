@@ -32,7 +32,7 @@ import type { MessageDeleteEvent } from "../events.js";
 import { findMailboxRow } from "../mailbox-row.js";
 import { withOAuthLifecycle } from "../with-oauth-lifecycle.js";
 import { buildLifecycleDeps } from "../with-oauth-lifecycle-deps.js";
-import { mayStillExist, requestSearch } from "./departed-message.js";
+import { requestSearch } from "./departed-message.js";
 import { giveBackDelete } from "./give-back-delete.js";
 import {
 	emitMailboxResync,
@@ -161,12 +161,13 @@ export const handleMessageDelete = async (
 	// As in MESSAGE_MOVE: an earlier attempt gave the row back, and may have
 	// stopped before it asked for the search.
 	if (
-		operation === "move_to_trash" &&
 		isGivenBack(message) &&
 		message.abandonedMutation === MessageMutation.delete &&
 		message.mailboxId === mailboxId
 	) {
-		await requestSearch(emit, account, messageId);
+		await requestSearch(emit, account, messageId, {
+			isErase: operation === "permanent_delete",
+		});
 		return;
 	}
 
@@ -262,7 +263,9 @@ export const handleMessageDelete = async (
 			await tellChangeUndone(ctx.client, account);
 			return;
 		}
-		await requestSearch(emit, account, messageId);
+		await requestSearch(emit, account, messageId, {
+			isErase: operation === "permanent_delete",
+		});
 	};
 
 	// Only an operation that explicitly says so destroys mail. The event is
@@ -280,14 +283,15 @@ export const handleMessageDelete = async (
 
 	/**
 	 * Give up a delete without touching the mail: it goes back to its folder and
-	 * shows there as not deleted. Where it is by now is for sync to say (R2,
-	 * reconcile).
+	 * shows there as not deleted. Where it is by now is for sync to say, or for the
+	 * search when it left its folder (R2, reconcile).
 	 */
 	const refuseDelete = async (
 		metric: string,
 		reason: string,
+		next?: "Search",
 	): Promise<void> => {
-		await handBackDelete(MessageSyncStatus.abandoned, { metric }, reason);
+		await handBackDelete(MessageSyncStatus.abandoned, { metric }, reason, next);
 		await emitSettleResync();
 	};
 
@@ -557,19 +561,11 @@ export const handleMessageDelete = async (
 					} else if (uid === 0) {
 						// A cursor rebuild could not tell which mail is the row's own, so no
 						// command can name it.
-						const search = {
-							connection: rawConnection,
-							mailboxService,
-							findMail,
-						};
-						if (await mayStillExist(search, accountId)) {
-							await refuseDelete(
-								"message_delete_without_uid",
-								"a cursor rebuild left the row without a UID",
-							);
-							return;
-						}
-						await messageService.deleteIfPlacement(messageId, outstanding);
+						await refuseDelete(
+							"message_delete_without_uid",
+							"a cursor rebuild left the row without a UID",
+							"Search",
+						);
 					} else if (
 						operation === "move_to_trash" &&
 						destination &&
@@ -635,18 +631,18 @@ export const handleMessageDelete = async (
 							connection,
 							uid,
 						);
-						if (isOwnMail === "Unrecognisable") {
+						const isConfirmedMail = isOwnMail === "Yes";
+						const hasLeft =
+							!isConfirmedMail &&
+							(await isMessageGoneFromOpenMailbox(connection, uid));
+						if (isOwnMail === "Unrecognisable" && !hasLeft) {
 							await refuseDelete(
 								"message_delete_unidentifiable",
 								"nothing Remit stored or could read tells the mail to erase from another",
 							);
 							return;
 						}
-						const isConfirmedMail = isOwnMail === "Yes";
-						if (
-							!isConfirmedMail &&
-							!(await isMessageGoneFromOpenMailbox(connection, uid))
-						) {
+						if (!isConfirmedMail && !hasLeft) {
 							await mailboxService.update(accountId, mailboxId, {
 								cursorState: MailboxCursorState.cursor_invalid,
 							});
@@ -674,16 +670,11 @@ export const handleMessageDelete = async (
 
 						const isErased =
 							isConfirmedMail && (await connection.deleteMessages([uid])) > 0;
-						if (
-							!isErased &&
-							(await mayStillExist(
-								{ connection: rawConnection, mailboxService, findMail },
-								accountId,
-							))
-						) {
+						if (!isErased) {
 							await refuseDelete(
 								"message_delete_left_folder",
 								"the message left the folder its delete was confirmed for",
+								"Search",
 							);
 							return;
 						}
@@ -693,7 +684,7 @@ export const handleMessageDelete = async (
 							ownErase,
 						);
 						log.info(
-							{ messageId, isErased, localRowsRemoved },
+							{ messageId, localRowsRemoved },
 							"Message permanently deleted",
 						);
 					}
