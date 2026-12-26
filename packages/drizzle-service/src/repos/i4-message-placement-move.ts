@@ -2,7 +2,7 @@ import type {
 	MessagePlacementMoveItem,
 	PutMessagePlacementMoveInput,
 } from "@remit/data-ports";
-import { eq, getColumns } from "drizzle-orm";
+import { and, eq, getColumns } from "drizzle-orm";
 import type { RepositoryDb } from "../db.js";
 import { messagePlacementMoveTable } from "../schema/i4-message-placement-move.js";
 import { messageTable } from "../schema/message-data.js";
@@ -112,6 +112,23 @@ export class MessagePlacementMoveRepo {
 			);
 		}
 		return rowToItem(row);
+	};
+
+	markQueued = async (marker: MessagePlacementMoveItem): Promise<void> => {
+		await this.db
+			.update(messagePlacementMoveTable)
+			.set({ state: "queued", updatedAt: Date.now() })
+			.where(
+				and(
+					eq(messagePlacementMoveTable.messageId, marker.messageId),
+					eq(
+						messagePlacementMoveTable.destinationMailboxId,
+						marker.destinationMailboxId,
+					),
+					eq(messagePlacementMoveTable.state, "pending"),
+					eq(messagePlacementMoveTable.updatedAt, marker.updatedAt),
+				),
+			);
 	};
 
 	delete = async (messageId: string): Promise<void> => {

@@ -307,20 +307,26 @@ export const syncMessageBody = async (
 					},
 				);
 
+				const [fault] = result.faults;
 				if (result.failedMessageIds.length === 0) {
+					if (fault) throw fault;
 					return;
 				}
 
-				if (receiveCount < config.attempts.body) {
-					// Redelivery budget remains: let SQS retry the whole record
+				if (receiveCount < config.attempts.body || result.connectionLost) {
+					// Redelivery budget remains, or the connection went and nothing is
+					// known about the mails: let SQS retry the whole record
 					// naturally. Messages that already synced skip via the
 					// already-stored guard on the next attempt, so only the failed
 					// ones actually redo work. This — not a manual re-enqueue — is
 					// what lets a genuine processing failure ever reach the body-dlq.
-					throw buildRetryableFailureError(
-						result.failedMessageIds,
-						receiveCount,
-						config.attempts.body,
+					throw (
+						fault ??
+						buildRetryableFailureError(
+							result.failedMessageIds,
+							receiveCount,
+							config.attempts.body,
+						)
 					);
 				}
 
@@ -344,8 +350,8 @@ export const syncMessageBody = async (
 					},
 				);
 
-				// A broken body is terminal on a record the handler acks, so the
-				// handler-outcome series never sees it.
+				// The handler acks a record without a fault, so the handler-outcome
+				// series does not see a broken body there.
 				if (brokenMessageIds.length > 0) {
 					metrics.imapFailure(
 						"SYNC_MESSAGE_BODY_BROKEN",
@@ -353,6 +359,10 @@ export const syncMessageBody = async (
 						brokenMessageIds.length,
 					);
 				}
+
+				// Acked only when no mail in the batch had a fault, refused mails
+				// included: a replay of the dead letter tries those again.
+				if (fault) throw fault;
 			})()
 				.catch((error: unknown) => {
 					// Expected pause (epic #1281 invariant 3), not a fault: ack and
