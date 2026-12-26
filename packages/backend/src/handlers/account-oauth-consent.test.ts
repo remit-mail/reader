@@ -14,6 +14,7 @@ import {
 	AccountService,
 	ConnectionState,
 } from "@remit/domain-enums";
+import { noopLogger } from "@remit/logger";
 import {
 	createAccessTokenService,
 	type ProviderList,
@@ -426,7 +427,7 @@ describe("an account that already signed in with Microsoft", () => {
 
 			const resolution = await resolveConnectionCredentials(account, {
 				secrets: client.secrets,
-				tokenService: createAccessTokenService(providers),
+				tokenService: createAccessTokenService(providers, noopLogger),
 				accounts: client.account,
 			});
 

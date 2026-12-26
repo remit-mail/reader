@@ -267,7 +267,7 @@ const testOAuthConnection = async (
 	try {
 		resolution = await resolveConnectionCredentials(existingAccount, {
 			secrets,
-			tokenService: createAccessTokenService(providers),
+			tokenService: createAccessTokenService(providers, logger),
 			accounts: account,
 		});
 	} catch (err) {

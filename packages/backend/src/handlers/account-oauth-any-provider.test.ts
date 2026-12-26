@@ -2,6 +2,7 @@
  * A provider that remit has never heard of, from its first sign-in to signing in
  * again. All that is known about it is the entry in the provider list below.
  */
+
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { after, before, beforeEach, describe, it } from "node:test";
@@ -17,6 +18,7 @@ import {
 	AccountService,
 	ConnectionState,
 } from "@remit/domain-enums";
+import { noopLogger } from "@remit/logger";
 import {
 	createAccessTokenService,
 	type ListedProvider,
@@ -233,7 +235,7 @@ describe("a provider that only the host knows", () => {
 		assert.deepEqual(
 			await resolveConnectionCredentials(renewed, {
 				secrets: client.secrets,
-				tokenService: createAccessTokenService(providers),
+				tokenService: createAccessTokenService(providers, noopLogger),
 				accounts: client.account,
 			}),
 			{

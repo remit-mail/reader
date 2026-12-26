@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { describe, test } from "node:test";
 import { AccountService } from "@remit/domain-enums";
-import { createJsonLogger, noopLogger, setLogger } from "@remit/logger";
+import { noopLogger } from "@remit/logger";
 import {
 	type AccessToken,
 	type AccountServiceName,
@@ -46,6 +46,7 @@ describe("the access tokens of an account", () => {
 				asked.push(`${refreshToken} ${service}`);
 				return tokenFor("access");
 			}),
+			noopLogger,
 		);
 
 		assert.equal((await tokens.getAccessToken(request)).accessToken, "access");
@@ -56,6 +57,7 @@ describe("the access tokens of an account", () => {
 	test("a replaced refresh token is handed out once, so it can't undo a later sign-in", async () => {
 		const tokens = createAccessTokenService(
 			listing(async () => ({ ...tokenFor("access"), refreshToken: "newer" })),
+			noopLogger,
 		);
 
 		assert.equal((await tokens.getAccessToken(request)).refreshToken, "newer");
@@ -69,6 +71,7 @@ describe("the access tokens of an account", () => {
 		const issued = [tokenFor("first", 4 * 60), tokenFor("second")];
 		const tokens = createAccessTokenService(
 			listing(async () => issued.shift() ?? assert.fail("a third refresh")),
+			noopLogger,
 		);
 
 		assert.equal((await tokens.getAccessToken(request)).accessToken, "first");
@@ -79,6 +82,7 @@ describe("the access tokens of an account", () => {
 		let refreshes = 0;
 		const tokens = createAccessTokenService(
 			listing(async () => tokenFor(`access-${++refreshes}`)),
+			noopLogger,
 		);
 
 		const answers = await Promise.all(
@@ -95,6 +99,7 @@ describe("the access tokens of an account", () => {
 		let refreshes = 0;
 		const tokens = createAccessTokenService(
 			listing(async () => tokenFor(`access-${++refreshes}`)),
+			noopLogger,
 		);
 
 		await tokens.getAccessToken(request);
@@ -117,6 +122,7 @@ describe("the access tokens of an account", () => {
 			listing(async (refreshToken) =>
 				refreshToken === "newer" ? tokenFor("new") : answers.promise,
 			),
+			noopLogger,
 		);
 		const newer = { ...request, refreshToken: "newer", signedInAt: 2 };
 
@@ -130,6 +136,7 @@ describe("the access tokens of an account", () => {
 	test("a new sign-in doesn't get the token that is kept from the old one", async () => {
 		const tokens = createAccessTokenService(
 			listing(async (refreshToken) => tokenFor(`access for ${refreshToken}`)),
+			noopLogger,
 		);
 
 		await tokens.getAccessToken(request);
@@ -145,6 +152,7 @@ describe("the access tokens of an account", () => {
 		let refreshes = 0;
 		const tokens = createAccessTokenService(
 			listing(async () => tokenFor(`access-${++refreshes}`)),
+			noopLogger,
 		);
 
 		await tokens.getAccessToken(request);
@@ -158,6 +166,7 @@ describe("the access tokens of an account", () => {
 			listing(async (refreshToken) =>
 				refreshToken === "renewed" ? tokenFor("access") : answers.promise,
 			),
+			noopLogger,
 		);
 
 		const old = tokens.getAccessToken(request);
@@ -171,6 +180,7 @@ describe("the access tokens of an account", () => {
 		let refreshes = 0;
 		const tokens = createAccessTokenService(
 			listing(async () => tokenFor(`access-${++refreshes}`)),
+			noopLogger,
 		);
 		const answer = async (refused?: string) =>
 			(await tokens.getAccessToken({ ...request, refused })).accessToken;
@@ -183,19 +193,17 @@ describe("the access tokens of an account", () => {
 
 	test("a refused client gives the operator one alert, however many callers wait", async () => {
 		const alerts: unknown[] = [];
-		setLogger({
-			...noopLogger,
-			error: (fields: unknown) => alerts.push(fields),
-		});
 		const answers = Promise.withResolvers<AccessToken>();
-		const tokens = createAccessTokenService(listing(() => answers.promise));
+		const tokens = createAccessTokenService(
+			listing(() => answers.promise),
+			{ ...noopLogger, error: (fields: unknown) => alerts.push(fields) },
+		);
 
 		const callers = [1, 2].map(() => tokens.getAccessToken(request));
 		answers.reject(
 			new RefreshTokenError({ kind: "config", code: "invalid_client" }),
 		);
 		await Promise.allSettled(callers);
-		setLogger(createJsonLogger());
 
 		assert.deepEqual(alerts, [
 			{
@@ -220,6 +228,7 @@ describe("the access tokens of an account", () => {
 		];
 		const tokens = createAccessTokenService(
 			listing(async () => (outcomes.shift() ?? assert.fail())()),
+			noopLogger,
 		);
 
 		await assert.rejects(tokens.getAccessToken(request), refused);
@@ -227,7 +236,7 @@ describe("the access tokens of an account", () => {
 	});
 
 	test("a provider this host doesn't list is an error", async () => {
-		const tokens = createAccessTokenService(async () => []);
+		const tokens = createAccessTokenService(async () => [], noopLogger);
 
 		await assert.rejects(
 			tokens.getAccessToken(request),

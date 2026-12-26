@@ -3,6 +3,7 @@
  * goes out once, and a job from before leaves the new sign-in alone. It runs
  * against the stand-in for Google, over the real store.
  */
+
 import assert from "node:assert/strict";
 import { after, afterEach, before, beforeEach, describe, it } from "node:test";
 import {
@@ -14,6 +15,7 @@ import { connectAccount, toAccountSignIn } from "@remit/backend/sign-in";
 import type { AccountItem, CalendarCollectionItem } from "@remit/data-ports";
 import { AccountService, AccountSignInState } from "@remit/domain-enums";
 import { type RunningFakeGoogle, startFakeGoogle } from "@remit/fake-google";
+import { noopLogger } from "@remit/logger";
 import {
 	type AccountServiceName,
 	createAccessTokenService,
@@ -75,7 +77,7 @@ beforeEach(async () => {
 		await beforeRefresh();
 		return refresh(...args);
 	};
-	oauth = createAccessTokenService(async () => [listed]);
+	oauth = createAccessTokenService(async () => [listed], noopLogger);
 	w = await store.world(undefined, {
 		email: PERSON,
 		username: PERSON,
@@ -290,7 +292,7 @@ describe("a sign-in for the calendar beside an app password", () => {
 		await signIn();
 		const eventId = await arrived();
 		await rename(eventId, "Dinner");
-		oauth = createAccessTokenService(async () => [listed]);
+		oauth = createAccessTokenService(async () => [listed], noopLogger);
 		const before = await account();
 		await google.failNext({
 			path: "/token",
@@ -311,7 +313,7 @@ describe("a sign-in for the calendar beside an app password", () => {
 			watchedUntil: 0,
 		});
 		await google.endSignIn(PERSON);
-		oauth = createAccessTokenService(async () => [listed]);
+		oauth = createAccessTokenService(async () => [listed], noopLogger);
 		w.logs.length = 0;
 
 		await requestCalendarSync(w.client.queues.calendar, {

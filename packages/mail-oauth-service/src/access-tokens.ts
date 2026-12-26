@@ -1,4 +1,4 @@
-import { logger } from "@remit/logger";
+import type { Logger } from "@remit/logger";
 import type { AccessToken, AccountServiceName } from "./provider.js";
 import { type ProviderList, providerByKey } from "./provider-list.js";
 import { RefreshTokenError } from "./types.js";
@@ -39,11 +39,12 @@ const isExpiringSoon = (token: AccessToken): boolean =>
 const alertOperator = (
 	error: unknown,
 	{ accountId, provider }: AccessTokenRequest,
+	log: Logger,
 ): void => {
 	if (!(error instanceof RefreshTokenError) || error.error.kind !== "config") {
 		return;
 	}
-	logger.error(
+	log.error(
 		{
 			alert: "sign_in_client_refused",
 			accountId,
@@ -57,6 +58,7 @@ const alertOperator = (
 /** The tokens every mail job shares. It keeps them for as long as it lives. */
 export const createAccessTokenService = (
 	providers: ProviderList,
+	log: Logger,
 ): AccessTokenService => {
 	const tokens = new Map<string, AccessToken>();
 	const refreshes = new Map<string, Promise<AccessToken>>();
@@ -91,7 +93,7 @@ export const createAccessTokenService = (
 			if (running) return running;
 			const started = refresh(key, request)
 				.catch((error: unknown) => {
-					alertOperator(error, request);
+					alertOperator(error, request, log);
 					throw error;
 				})
 				.finally(() => refreshes.delete(refreshKey));
