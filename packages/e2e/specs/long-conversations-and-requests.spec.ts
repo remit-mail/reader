@@ -31,6 +31,7 @@ const FOLDER = `Projects ${STAMP}`;
 
 /** How many mails of a conversation the server gives at a time. */
 const ONE_PAGE = 100;
+const LONGER = 130;
 
 const MINUTE = 60_000;
 
@@ -338,5 +339,30 @@ test.describe("Long conversations, searches and the count of requests", () => {
 				await expect(article.getByText(`Body of ${subject}.`)).toBeVisible();
 			},
 		);
+	});
+
+	test("a conversation of more than a hundred mails opens on its newest and moves as a whole", async () => {
+		const subject = `Street party ${STAMP}`;
+		await appendMessages(run.imapUser, conversation(subject, LONGER));
+		await expectSameFolders(api, run);
+		await page.goto(`/mail/${run.inboxId}`);
+		await row(subject).first().click();
+		await expect(
+			page
+				.getByRole("article")
+				.getByText(`This is mail ${LONGER} of the conversation.`),
+		).toBeVisible();
+
+		await moveOpenConversation();
+		await waitForServerMailbox(
+			run.imapUser,
+			FOLDER,
+			(subjects) => count(subjects, subject) === LONGER,
+			{
+				timeoutMs: 20_000,
+				what: "every mail of the longer conversation to move",
+			},
+		);
+		await expectSameFolders(api, run);
 	});
 });
