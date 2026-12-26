@@ -817,15 +817,19 @@ export const backApplyFilter = async (
 		return { messageId, folder: move ? destination : FILTER_NO_ACTION };
 	};
 	const folders = await settleSideBySide(match.messageIds, folderFor);
-	const acted = folders.flatMap((end) =>
-		end.status === "fulfilled" && end.value ? [end.value] : [],
-	);
-	const mailsByFolder = Map.groupBy(acted, ({ folder }) => folder);
+	const mailsByFolder = new Map<string, string[]>();
+	for (const end of folders) {
+		if (end.status === "rejected" || !end.value) continue;
+		const { folder, messageId } = end.value;
+		const mails = mailsByFolder.get(folder);
+		if (mails) mails.push(messageId);
+		else mailsByFolder.set(folder, [messageId]);
+	}
 	for (const [actionMailboxId, mails] of mailsByFolder) {
 		const outcome = await applyOrganize(
 			{ client, moveService },
 			accountConfigId,
-			mails.map(({ messageId }) => messageId),
+			mails,
 			{ ...predicate, actionMailboxId },
 		);
 		result.applied += outcome.applied;

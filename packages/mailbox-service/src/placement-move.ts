@@ -5,6 +5,7 @@ import type {
 	IMailboxSpecialUseRepository,
 	IMessagePlacementMoveRepository,
 	IMessageRepository,
+	MessagePlacementMoveItem,
 	QueueProducer,
 } from "@remit/data-ports";
 import type { JunkRoleMailboxes } from "@remit/data-ports/folder-role";
@@ -55,8 +56,8 @@ interface OwedPush {
 		PlacementMovePushEvent,
 		"accountId" | "accountConfigId" | "messageId"
 	>;
-	/** Whether the marker goes to `queued` once the push is on the queue. */
-	advancesMarker: boolean;
+	/** The marker that goes to `queued` once the push is on the queue. */
+	marker?: MessagePlacementMoveItem;
 }
 
 interface Started {
@@ -208,9 +209,7 @@ export class PlacementMoveService {
 					if (refused.has(owed.indexOf(push))) {
 						throw new Error("The queue refused the push of a placement move");
 					}
-					if (push.advancesMarker) {
-						await this.markerService.markQueued(push.event.messageId);
-					}
+					if (push.marker) await this.markerService.markQueued(push.marker);
 					return outcome;
 				}),
 			);
@@ -258,7 +257,7 @@ export class PlacementMoveService {
 					{ messageId, accountId, destinationMailboxId },
 					"Pending marker survived an earlier enqueue failure; its push goes to the queue again",
 				);
-				return { outcome: "filed", push: { event, advancesMarker: true } };
+				return { outcome: "filed", push: { event, marker: existingMarker } };
 			}
 			// queued / processing / processed already has its own driver in
 			// flight (the SQS message, or the reconciler currently running) —
@@ -354,7 +353,7 @@ export class PlacementMoveService {
 		// queue kick runs. `put` is idempotent and always resets `state` back to
 		// `pending`, since a fresh decision starts a new lifecycle regardless of
 		// what a stale row (different destination) held.
-		await this.markerService.put({
+		const marker = await this.markerService.put({
 			messageId,
 			accountId,
 			accountConfigId,
@@ -400,14 +399,14 @@ export class PlacementMoveService {
 				awaitsMoveBetween(current, sourceMailboxId, destinationMailboxId)
 			) {
 				// Another filing or the user's own move; the row does not say which.
-				// Only the push, not the state: the winner's push can be working on
-				// the marker or have dropped it already. A user's move does not know
-				// about the marker, so this push is what drops it then.
+				// Only the push, not the state: a user's move does not know about the
+				// marker, so this push is what drops it then. And this call did not set
+				// the addresses right, which a push of a pending marker does.
 				this.log.info(
 					{ messageId, accountId, sourceMailboxId, destinationMailboxId },
 					"Another move between the same two folders claimed this message first; marker kept for the IMAP push",
 				);
-				return { outcome: "filed", push: { event, advancesMarker: false } };
+				return { outcome: "filed", push: { event } };
 			}
 			await this.markerService.delete(messageId);
 			this.log.info(
@@ -426,7 +425,7 @@ export class PlacementMoveService {
 			{ messageId, accountId, sourceMailboxId, destinationMailboxId },
 			"Placement move applied locally; its push goes to the queue next",
 		);
-		return { outcome: "filed", push: { event, advancesMarker: true } };
+		return { outcome: "filed", push: { event, marker } };
 	};
 
 	/**
@@ -435,9 +434,9 @@ export class PlacementMoveService {
 	 * A mail that is still in its folder is left to the run that finds it there.
 	 *
 	 * The mail is listed again where it is, because the cut-off can have come
-	 * before the search index knew. Only the push, not the state: an earlier push
-	 * can have dropped the marker by now, and a push of a pending marker also sets
-	 * the addresses right.
+	 * before the search index knew. Only the push, not the state: the cut-off can
+	 * have come before the addresses too, and a push of a pending marker sets them
+	 * right.
 	 */
 	finishStartedMoves = async (accountIds: readonly string[]): Promise<void> => {
 		const markers = await this.markerService.listByAccountIds(accountIds);
@@ -459,10 +458,7 @@ export class PlacementMoveService {
 			);
 			return {
 				outcome: "filed",
-				push: {
-					event: { accountId, accountConfigId, messageId },
-					advancesMarker: false,
-				},
+				push: { event: { accountId, accountConfigId, messageId } },
 			};
 		});
 		outcomesOf(ended);

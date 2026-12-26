@@ -114,14 +114,19 @@ export class MessagePlacementMoveRepo {
 		return rowToItem(row);
 	};
 
-	markQueued = async (messageId: string): Promise<void> => {
+	markQueued = async (marker: MessagePlacementMoveItem): Promise<void> => {
 		await this.db
 			.update(messagePlacementMoveTable)
 			.set({ state: "queued", updatedAt: Date.now() })
 			.where(
 				and(
-					eq(messagePlacementMoveTable.messageId, messageId),
+					eq(messagePlacementMoveTable.messageId, marker.messageId),
+					eq(
+						messagePlacementMoveTable.destinationMailboxId,
+						marker.destinationMailboxId,
+					),
 					eq(messagePlacementMoveTable.state, "pending"),
+					eq(messagePlacementMoveTable.updatedAt, marker.updatedAt),
 				),
 			);
 	};
