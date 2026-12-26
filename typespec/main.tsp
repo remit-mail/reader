@@ -989,6 +989,7 @@ namespace RemitApi {
       | CalendarEventResponse
       | ValidationError
       | NotFoundError
+      | ConflictError
       | UnauthorizedError;
   }
 

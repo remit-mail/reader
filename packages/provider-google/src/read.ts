@@ -75,6 +75,7 @@ const CANCELLED_FIELDS = [
 	"recurringEventId",
 	"originalStartTime",
 	"extendedProperties",
+	"updated",
 ];
 
 const readableFieldsOf = (event: ListedEvent): GoogleEvent =>
