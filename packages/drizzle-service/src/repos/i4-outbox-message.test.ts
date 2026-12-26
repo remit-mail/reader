@@ -234,7 +234,7 @@ describe("OutboxMessageRepo", () => {
 		const mail = async (status: OutboxMessageItem["status"] = queued) => {
 			const accountConfigId = randomId();
 			const created = await repo.create({
-				...makeOutboxInput(randomId(), accountConfigId),
+				...makeOutboxInput(await savedAccount(db), accountConfigId),
 				status,
 			});
 			const { outboxMessageId } = created;
