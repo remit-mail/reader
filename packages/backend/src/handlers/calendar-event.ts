@@ -1287,8 +1287,9 @@ export const CalendarEventOperations: Record<
 			readCalendarIds(query.calendarId),
 		);
 		if (!collections.ok) return answerRefusal(collections.error);
-		const shown = await turnedOnOf(deps, accountConfigId, collections.value);
-		const self = selfOf(await accountsOf(deps, accountConfigId));
+		const accounts = await accountsOf(deps, accountConfigId);
+		const shown = turnedOnOf(accounts, collections.value);
+		const self = selfOf(accounts);
 		const changes = await openChangesOf(deps, accountConfigId, shown);
 		const toResponse = (instance: CalendarInstance) =>
 			toInstanceResponse(instance, changeOf(instance, changes));
@@ -1435,11 +1436,12 @@ export const CalendarFreeBusyOperations: Record<
 			(collection) =>
 				collection.componentSet === CalendarComponentSet.VeventOnly,
 		);
+		const accounts = await accountsOf(deps, accountConfigId);
 		const spans = await listBusySpans(
 			deps,
-			await turnedOnOf(deps, accountConfigId, collections),
+			turnedOnOf(accounts, collections),
 			window.value,
-			selfOf(await accountsOf(deps, accountConfigId)),
+			selfOf(accounts),
 		);
 		const items: CalendarFreeBusySpan[] = spans.map((span) => ({
 			start: toOffsetIso(span.startMs, "UTC"),

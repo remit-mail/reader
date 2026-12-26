@@ -18,6 +18,7 @@ import {
 	writeCalendarFeed,
 } from "@remit/calendar-service";
 import type {
+	AccountItem,
 	CalendarCollectionItem,
 	CalendarWrite,
 	IAccountRepository,
@@ -228,13 +229,10 @@ export const findCalendarFor = async (
  * These calendars without the connected ones that are off, or whose account
  * doesn't sync calendars. They get no news, so nobody should plan by them.
  */
-export const turnedOnOf = async (
-	deps: CalendarDeps,
-	accountConfigId: string,
+export const turnedOnOf = (
+	accounts: readonly AccountItem[],
 	collections: CalendarCollectionItem[],
-): Promise<CalendarCollectionItem[]> => {
-	if (!collections.some(isConnected)) return collections;
-	const accounts = await deps.accounts.listAllByAccountConfig(accountConfigId);
+): CalendarCollectionItem[] => {
 	const syncing = new Set(
 		accounts
 			.filter(({ syncedServices }) =>
@@ -282,7 +280,8 @@ export const findWritableCalendarFor = async (
 			`you can look at "${found.value.displayName}", but not change it`,
 		);
 	}
-	const [turnedOn] = await turnedOnOf(deps, accountConfigId, [found.value]);
+	const accounts = await deps.accounts.listAllByAccountConfig(accountConfigId);
+	const [turnedOn] = turnedOnOf(accounts, [found.value]);
 	if (!turnedOn) {
 		return refuseCalendar(
 			"ReadOnlyCalendar",

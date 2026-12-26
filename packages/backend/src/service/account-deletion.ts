@@ -47,8 +47,6 @@ export const finishHalfDeletedAccounts = async (
 	const imported = new Map<string, Set<string>>();
 	for (const account of await deps.account.listAll()) {
 		if (account.isActive || account.deletedAt !== undefined) continue;
-		// That release stored no `provider`, so this account is from after it.
-		if (account.provider !== "") continue;
 		let names = imported.get(account.accountConfigId);
 		if (!names) {
 			const imports = await deps.configImport.listByAccountConfig(

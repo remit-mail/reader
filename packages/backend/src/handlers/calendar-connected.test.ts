@@ -1214,6 +1214,7 @@ describe("a calendar that is turned off", () => {
 	for (const [what, turn] of Object.entries(turns)) {
 		it(`gives no events and no booked times with ${what} off, and gives them back`, async () => {
 			const object = await arrived();
+			const { calendarId, calendarObjectId } = object;
 			await update(object, { summary: "Retro" });
 			const before = { events: await list(), busy: await busy() };
 			assert.equal(before.events.length, 1);
@@ -1223,10 +1224,8 @@ describe("a calendar that is turned off", () => {
 
 			assert.deepEqual(await list(), []);
 			assert.deepEqual(await busy(), []);
-			for (const { calendarId, calendarObjectId } of [object]) {
-				assert.deepEqual(await listedAs({ calendarId }), []);
-				assert.deepEqual(await listedAs({ calendarObjectId }), []);
-			}
+			assert.deepEqual(await listedAs({ calendarId }), []);
+			assert.deepEqual(await listedAs({ calendarObjectId }), []);
 			assert.match((await openChange(object)).icalData, /SUMMARY:Retro/);
 
 			await turn(true);
