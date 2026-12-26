@@ -508,13 +508,12 @@ files in `host-files/<runId>/installed/`. Both stay until the next update
 succeeds or rolls back.
 
 Before you start, run `remit doctor` and repair what it reports, above all an
-account that can't sign in or whose mail server doesn't answer. Its jobs can keep
-the queue busy for a long time.
-
-Then let the waiting mail jobs finish, on the version that runs now. Nobody can
-use Remit from the first step until the older version runs, so pick a quiet
-moment. If you change your mind while you wait, `remit restart` brings back the
+account that can't sign in or whose mail server doesn't answer. Pick a quiet
+moment too: from the first step on, nobody can use Remit until the older version
+runs. As long as you haven't put the copies back, `remit restart` brings back the
 version you have.
+
+Let the waiting mail jobs finish first, on the version that runs now:
 
 1. Stop what sends new jobs, and leave the queue and the workers running. Run
    this from the install directory, and leave `mcp` out if you turned it off.
@@ -525,20 +524,12 @@ version you have.
 
 2. Read [the metrics of the queue](observability.md#metrics). Wait until
    `remit_queue_messages` and `remit_queue_messages_in_flight` are both 0 for
-   every queue with `role="work"`. A failed job waits before its next attempt, so
-   a number can stand still for a while. If it stays, `remit logs imap-worker
-   smtp-worker account-worker` shows why. Don't empty a work queue yourself:
-   moves, deletes and folder changes that people made wait there too.
+   every queue with `role="work"`.
 3. Both have to be 0 for `remit-message-mgmt-dlq` too. If they aren't, run
-   `remit redrive remit-message-mgmt-dlq` and go back to step 2. If jobs come
-   back there, `remit logs imap-worker` shows why. When you can't repair the
-   cause, empty that queue. The moves, deletes, copies to Sent and calendar
-   changes in it are then not made.
+   `remit redrive remit-message-mgmt-dlq` and go back to step 2.
 
-   ```bash
-   docker compose -f docker-compose.sqlite.yml --env-file .env exec queue \
-     node -e 'fetch("http://127.0.0.1:9324/",{method:"POST",body:new URLSearchParams({Action:"PurgeQueue",QueueUrl:"http://localhost:9324/000000000000/remit-message-mgmt-dlq"})}).then(r=>console.log(r.status))'
-   ```
+If a number doesn't get to 0, see
+[When the queue doesn't get empty](#when-the-queue-doesnt-get-empty).
 
 Then go back:
 
@@ -572,6 +563,27 @@ never locks its own recovery out.
 still on the updater's volume under `snapshots/<runId>/` and the previous
 release's images are still pulled: restore the snapshot over `sqlite_data` as
 uid 1000, put the previous tag back in `.env`, and `remit restart`.
+
+### When the queue doesn't get empty
+
+- **A number stands still.** That is normal for a quarter of an hour. A failed job
+  is tried again after five minutes, and gets three attempts.
+- **An account can't sign in, or its mail server doesn't answer.** Its jobs fail
+  one after another, so this can take many hours. Run `remit restart`, repair the
+  account, and start again. If you can't repair it, stay on this version.
+- **Another queue stands still for longer.** `remit logs imap-worker smtp-worker
+  account-worker` shows why. A worker that doesn't run leaves its queue as it is.
+- **Jobs come back to `remit-message-mgmt-dlq`.** `remit logs imap-worker` shows
+  why. If you can't repair the cause, empty that queue. The moves, deletes, copies
+  to Sent and calendar changes in it are then not made.
+
+  ```bash
+  docker compose -f docker-compose.sqlite.yml --env-file .env exec queue \
+    node -e 'fetch("http://127.0.0.1:9324/",{method:"POST",body:new URLSearchParams({Action:"PurgeQueue",QueueUrl:"http://localhost:9324/000000000000/remit-message-mgmt-dlq"})}).then(r=>console.log(r.status))'
+  ```
+
+Don't empty a queue with `role="work"`. `remit-mailboxes.fifo` holds more than
+syncs: the moves, deletes and folder changes that people made wait there too.
 
 ## When a release rekeys stored data
 
