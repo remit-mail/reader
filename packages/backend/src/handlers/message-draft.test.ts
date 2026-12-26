@@ -484,12 +484,28 @@ describe("a draft that cannot be made", () => {
 		assert.deepEqual(bodies.sent, []);
 	});
 
-	it("is refused for good for a mail never stored that the worker has given up on", async () => {
+	it("is tried again for a mail never stored that the worker has given up on", async () => {
 		const messageId = await arrive();
+		const { uid } = await store.message.get(messageId);
 		await giveUpOn(messageId);
+		await store.syncWarning.recordFailures([
+			{
+				accountConfigId,
+				accountId: account.accountId,
+				mailboxId: inbox.mailboxId,
+				uidValidity: inbox.uidValidity,
+				uid,
+				stage: "Body",
+			},
+		]);
+		const failures = () => store.syncWarning.listByMailboxId(inbox.mailboxId);
 
+		imap.failNext.BODY = new Error("made up");
 		assert.equal((await draft(messageId, { kind: "Reply" })).status, 422);
-		assert.equal((await describeMail(messageId)).status, 422);
+		assert.equal((await failures()).length, 1);
+
+		assert.equal((await describeMail(messageId)).status, 200);
+		assert.deepEqual(await failures(), []);
 	});
 
 	it("is refused only for a text whose quote needs more memory than the server has", async () => {

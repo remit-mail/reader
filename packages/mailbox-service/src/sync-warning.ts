@@ -31,6 +31,14 @@ const listedUids = async (
 export class SyncWarningService {
 	constructor(private readonly repository: ISyncWarningRepository) {}
 
+	async record(
+		context: SyncWarningContext,
+		stage: SyncWarningItem["stage"],
+		uid: number,
+	): Promise<void> {
+		await this.repository.recordFailures([{ ...context, uid, stage }]);
+	}
+
 	async settle(
 		context: SyncWarningContext,
 		stage: SyncWarningItem["stage"],

@@ -9,6 +9,7 @@ import {
 	QuarantineService,
 	resolveExhaustedBodySyncFailures,
 	resolveFolderPlacement,
+	ServiceFaultError,
 	SyncWarningService,
 } from "@remit/mailbox-service";
 import { buildFilterConfig } from "@remit/mailbox-service/filter-config";
@@ -46,6 +47,10 @@ export const resolveBatch = (event: SyncMessageBodyEvent): ResolvedBatch => {
 
 type Storage = ProcessContext["client"]["storage"];
 
+const failService = (cause: unknown): never => {
+	throw new ServiceFaultError(cause);
+};
+
 /** The files of a mail, each stored only while the account is still there. */
 const storageUntilRemoved = (
 	storage: Storage,
@@ -53,10 +58,12 @@ const storageUntilRemoved = (
 ): Storage => ({
 	...storage,
 	storeMessageBody: (params) =>
-		stop().then(() => storage.storeMessageBody(params)),
+		stop().then(() => storage.storeMessageBody(params).catch(failService)),
 	storeParsedBody: (params) =>
-		stop().then(() => storage.storeParsedBody(params)),
-	storeBodyPart: (params) => stop().then(() => storage.storeBodyPart(params)),
+		stop().then(() => storage.storeParsedBody(params).catch(failService)),
+	storeBodyPart: (params) =>
+		stop().then(() => storage.storeBodyPart(params).catch(failService)),
+	retrieveStream: (uri) => storage.retrieveStream(uri).catch(failService),
 });
 
 /**
@@ -152,7 +159,11 @@ export const syncMessageBody = async (
 		addressService,
 		mailboxSpecialUseService,
 		mailboxService,
-		queue: queues.messageManagement,
+		queue: {
+			...queues.messageManagement,
+			send: (message) =>
+				queues.messageManagement.send(message).catch(failService),
+		},
 	});
 
 	await withOAuthLifecycle(
@@ -311,8 +322,9 @@ export const syncMessageBody = async (
 					return;
 				}
 
-				if (receiveCount < config.attempts.body) {
-					// Redelivery budget remains: let SQS retry the whole record
+				if (receiveCount < config.attempts.body || result.connectionLost) {
+					// Redelivery budget remains, or the connection went and nothing is
+					// known about the mails: let SQS retry the whole record
 					// naturally. Messages that already synced skip via the
 					// already-stored guard on the next attempt, so only the failed
 					// ones actually redo work. This — not a manual re-enqueue — is

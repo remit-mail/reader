@@ -247,6 +247,7 @@ const bodySync = (wiring: Wiring = {}): BodySyncService => {
 const placementOf = (mailbox: MailboxItem): BodySyncFolder => ({
 	mailboxId: mailbox.mailboxId,
 	fullPath: mailbox.fullPath,
+	uidValidity: mailbox.uidValidity,
 	placement:
 		mailbox === world.inbox
 			? "inbox"
@@ -1142,6 +1143,35 @@ describe("mail-derived calendar suggestions", () => {
 		await read(bodySync({ calendar: true }), messageId);
 
 		assert.equal((await suggestions(messageId)).length, 1);
+	});
+
+	it("leaves a mail it could not handle in its folder, so that a later try finds it there", async (t) => {
+		await addFilter(
+			[{ field: FilterClauseField.From, value: "organizer@example.test" }],
+			world.travel.mailboxId,
+		);
+		const messageId = await arrive(invitation());
+		const service = bodySync({ calendar: true, filters: true });
+		const put = t.mock.method(
+			world.store.calendarSuggestion,
+			"put",
+			async () => {
+				throw new Error("made up");
+			},
+		);
+
+		await assert.rejects(sync(service, [messageId]), /made up/);
+		assert.equal(
+			(await messageRow(messageId)).mailboxId,
+			world.inbox.mailboxId,
+		);
+
+		put.mock.restore();
+		await sync(service, [messageId]);
+		assert.equal(
+			(await messageRow(messageId)).mailboxId,
+			world.travel.mailboxId,
+		);
 	});
 
 	it("offers nothing on a re-store", async () => {

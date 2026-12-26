@@ -38,10 +38,11 @@ export interface ResolveExhaustedBodySyncResult {
 
 /**
  * Whether a message's body-sync has already been marked permanently failed
- * (outcome 2 of {@link resolveExhaustedBodySyncFailures}). The read path
- * calls this before attempting or re-arming any fetch so a client that opens
- * a broken message gets the explicit unrecoverable error immediately instead
- * of looping through another 202 or another IMAP round-trip.
+ * (outcome 2 of {@link resolveExhaustedBodySyncFailures}). A person who opens
+ * such a message has it fetched once more, and the read path calls this when
+ * that fails, to give the explicit unrecoverable error. For a stored mail that
+ * went missing it asks before it re-arms the job, so a client does not loop
+ * through another 202.
  */
 export const isMessageBodySyncBroken = (
 	storageService: Pick<StorageService, "bodyPartExists">,

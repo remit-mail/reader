@@ -18,6 +18,7 @@ import {
 	encryptRefreshToken,
 	type IImapConnection,
 	isMessageBodySyncBroken,
+	MailConnectionError,
 } from "@remit/mailbox-service";
 import { defaultImapWorkerConfig } from "../context.js";
 import type {
@@ -88,11 +89,14 @@ describe("a body sync", () => {
 
 	// Issue #1270: swallowing the failure into a fresh enqueue meant the queue's
 	// own redelivery and dead-letter queue never engaged.
-	it("throws within the budget when the server cannot return the body, so the queue redelivers", async () => {
+	it("throws within the budget when the connection goes before the body came, so the queue redelivers", async () => {
 		const a = await arrange();
-		a.w.imap.failNext.BODY = new Error("Connection reset");
+		a.w.imap.failNext.BODY = new MailConnectionError(
+			"network",
+			"Connection reset",
+		);
 
-		await assert.rejects(run(a), /Connection reset/);
+		await assert.rejects(run(a), /Body sync failed/);
 
 		assert.equal(
 			(await a.w.row(a.message.messageId))?.bodyStorageKey,
@@ -261,6 +265,202 @@ describe("a body batch on its last attempt while the queue is refusing", () => {
 			),
 			false,
 		);
+	});
+});
+
+const databaseError = (reason: string): Error =>
+	Object.assign(new Error("Failed query", { cause: new Error(reason) }), {
+		name: "DrizzleQueryError",
+	});
+
+describe("a body batch with a mail whose text cannot be handled", () => {
+	const lastAttempt = defaultImapWorkerConfig.attempts.body;
+
+	const arrange = async (size: number) => {
+		const w = await store.world();
+		const inbox = await w.folder("INBOX");
+		const mails: SeededMessage[] = [];
+		for (let i = 0; i < size; i++) mails.push(await w.message(inbox));
+		const event = batchOf(w, inbox, mails);
+		/** One mail at a time, so that nothing after a failure was already on its way. */
+		const attempt = (
+			receiveCount: number,
+			overrides: Partial<ReturnType<World["ctx"]>> = {},
+		) => {
+			const ctx = w.ctx(overrides);
+			return syncMessageBody(
+				event,
+				{ ...ctx, config: { ...ctx.config, bodyProcessConcurrency: 1 } },
+				receiveCount,
+			);
+		};
+		const withText = async () => {
+			const stored: number[] = [];
+			for (const [at, { messageId }] of mails.entries()) {
+				if ((await w.row(messageId))?.bodyStorageKey) stored.push(at);
+			}
+			return stored;
+		};
+		const failures = async () =>
+			(await w.client.syncWarning.listByMailboxId(inbox.mailboxId))
+				.map(({ uid, attempts }) => ({
+					at: mails.findIndex((mail) => mail.uid === uid),
+					attempts,
+				}))
+				.sort((a, b) => a.at - b.at);
+		/** The step after the parse fails for these mails. */
+		const failing = (faults: ReadonlyMap<string, Error>) => {
+			const message = Object.create(w.client.message, {
+				setSearchText: {
+					value: async (messageId: string, text: string) => {
+						const fault = faults.get(messageId);
+						if (fault) throw fault;
+						await w.client.message.setSearchText(messageId, text);
+					},
+				},
+			});
+			return { client: { ...w.client, message } };
+		};
+		const over = (connection: IImapConnection) => ({
+			pool: w.connectVia(() => ({
+				getConnection: async () => connection,
+				disconnect: async () => {},
+			})),
+		});
+		return { w, mails, attempt, withText, failures, failing, over };
+	};
+
+	it("gives every other mail its text, shows the failed ones, and gets those on a later try", async () => {
+		const { mails, attempt, withText, failures, failing } = await arrange(5);
+		const broken = failing(
+			new Map([
+				[mails[0].messageId, new TypeError("made up")],
+				[mails[2].messageId, databaseError("CHECK constraint failed: made_up")],
+			]),
+		);
+
+		await assert.rejects(attempt(1, broken), /made up/);
+		assert.deepEqual(await withText(), [1, 3, 4]);
+
+		for (let count = 2; count <= lastAttempt; count++) {
+			await assert.rejects(attempt(count, broken), /made up/);
+		}
+		assert.deepEqual(await failures(), [
+			{ at: 0, attempts: lastAttempt },
+			{ at: 2, attempts: lastAttempt },
+		]);
+
+		await attempt(1);
+		assert.deepEqual(await withText(), [0, 1, 2, 3, 4]);
+		assert.deepEqual(await failures(), []);
+	});
+
+	it("stops, and holds nothing against a mail, while the database is away", async () => {
+		const { mails, attempt, withText, failures, failing } = await arrange(3);
+		const away = failing(
+			new Map([[mails[1].messageId, databaseError("database is locked")]]),
+		);
+
+		for (let count = 1; count <= lastAttempt; count++) {
+			await assert.rejects(attempt(count, away), /Failed query/);
+		}
+
+		assert.deepEqual(await withText(), [0]);
+		assert.deepEqual(await failures(), []);
+	});
+
+	it("stops, and holds nothing against a mail, while the storage is away", async () => {
+		const { w, attempt, withText, failures } = await arrange(3);
+		let stores = 0;
+		const storage = {
+			...w.client.storage,
+			storeMessageBody: async () => {
+				stores++;
+				throw new Error("storage is away");
+			},
+		};
+
+		for (let count = 1; count <= lastAttempt; count++) {
+			await assert.rejects(
+				attempt(count, { client: { ...w.client, storage } }),
+				/storage is away/,
+			);
+		}
+
+		assert.equal(stores, lastAttempt);
+		assert.deepEqual(await withText(), []);
+		assert.deepEqual(await failures(), []);
+	});
+
+	it("tries again, and holds nothing against a mail, when the connection keeps going", async () => {
+		const { w, mails, attempt, withText, failures, over } = await arrange(3);
+
+		for (let count = 1; count <= lastAttempt; count++) {
+			const connection: IImapConnection = w.imap.connection();
+			const { fetchMessageBodies } = connection;
+			connection.fetchMessageBodies = async function* (uids) {
+				if (count === 1) {
+					yield* fetchMessageBodies.call(connection, [mails[0].uid]);
+				}
+				assert.ok(uids.length > 0);
+				throw new MailConnectionError("network", "socket hang up");
+			};
+			await assert.rejects(
+				attempt(count, over(connection)),
+				/Body sync failed/,
+			);
+		}
+
+		assert.deepEqual(await withText(), [0]);
+		assert.deepEqual(await failures(), []);
+		for (const mail of mails) assert.equal(await isBroken(w, mail), false);
+
+		await attempt(1);
+		assert.deepEqual(await withText(), [0, 1, 2]);
+	});
+
+	/** Ends a FETCH at the mail it will not give, as a server does. */
+	const refusing = (w: World, refused: number): IImapConnection => {
+		const connection: IImapConnection = w.imap.connection();
+		const { fetchMessageBodies, openMessageBody } = connection;
+		connection.fetchMessageBodies = async function* (uids) {
+			const at = uids.indexOf(refused);
+			yield* fetchMessageBodies.call(
+				connection,
+				at < 0 ? uids : uids.slice(0, at),
+			);
+			if (at >= 0) throw new Error("Command failed");
+		};
+		connection.openMessageBody = async (uid) => {
+			if (uid === refused) throw new Error("Command failed");
+			return openMessageBody(uid);
+		};
+		return connection;
+	};
+
+	it("gets the mails after one that the mail server refuses to give", async () => {
+		const { w, mails, attempt, withText, failures, over } = await arrange(4);
+
+		await assert.rejects(
+			attempt(1, over(refusing(w, mails[1].uid))),
+			/Command failed/,
+		);
+
+		assert.deepEqual(await withText(), [0, 2, 3]);
+		assert.deepEqual(await failures(), [{ at: 1, attempts: 1 }]);
+	});
+
+	it("holds nothing against a mail when the server refuses everything", async () => {
+		const { w, mails, attempt, withText, failures, over } = await arrange(3);
+		const connection = refusing(w, mails[0].uid);
+		connection.fetchMessages = async () => {
+			throw new Error("Too many requests");
+		};
+
+		await assert.rejects(attempt(1, over(connection)), /Too many requests/);
+
+		assert.deepEqual(await withText(), []);
+		assert.deepEqual(await failures(), []);
 	});
 });
 
