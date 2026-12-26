@@ -1,41 +1,184 @@
 import { Readable } from "node:stream";
+import type {
+	AccountMail,
+	MailboxItem,
+	QueueProducer,
+	SyncWarningItem,
+} from "@remit/data-ports";
 import { base36uuid } from "@remit/data-ports/id";
+import {
+	AccountService,
+	ConnectionState,
+	SyncPhase,
+} from "@remit/domain-enums";
 import type { Logger } from "@remit/logger";
-import type { StorageService } from "@remit/storage-service";
+import type { SyncMessageBodyEvent } from "@remit/mailbox-service";
+import {
+	isStorageNotFoundError,
+	type StorageService,
+} from "@remit/storage-service";
+import {
+	ABOUT_COPY,
+	aboutCopy,
+	missingMailLine,
+	unreadFolderLine,
+	unsavedMailLine,
+} from "../about-copy.js";
 import type { CascadeServices } from "../cascade.js";
 import type { AccountExportEvent } from "../events.js";
 import { mailPagesOf } from "../mail-pages.js";
-import { type ContentsStore, type ZipFile, zipOf } from "../zip.js";
+import { LongList, type PieceStore, type ZipFile, zipOf } from "../zip.js";
 
 const THIRTY_DAYS_MILLIS = 30 * 24 * 60 * 60 * 1000;
 
 export interface ProcessAccountExportDeps {
 	services: CascadeServices;
 	storageService: StorageService;
+	bodyQueue: Pick<QueueProducer<SyncMessageBodyEvent>, "send">;
+	/** As many texts as a sync asks for in one job. */
+	bodyBatchSize: number;
 }
 
-async function* storedMail(
+interface CopyTally {
+	mails: number;
+	missing: number;
+}
+
+/**
+ * The text of a mail, or null when none is stored. A mail made by our own copy
+ * has no text under its own id: its row points at the text of the original.
+ */
+const openText = async (
+	storageService: StorageService,
 	accountConfigId: string,
-	{ services, storageService }: ProcessAccountExportDeps,
-	log: Logger,
+	{ accountId, messageId, bodyStorageKey }: AccountMail,
+): Promise<Readable | null> => {
+	const own = await storageService.retrieveMessageBodyStream(
+		accountConfigId,
+		accountId,
+		messageId,
+	);
+	if (own || !bodyStorageKey) return own;
+	return storageService
+		.retrieveStream(bodyStorageKey)
+		.catch((error: unknown) => {
+			if (isStorageNotFoundError(error)) return null;
+			throw error;
+		});
+};
+
+/**
+ * What a sync could not save of this folder. The same kind of warning is kept for
+ * a mail that is here and whose flags could not be stored.
+ */
+const unsavedMailsIn = async (
+	{ mailboxId, uidValidity }: MailboxItem,
+	{ messageService, syncWarningService }: CascadeServices,
+): Promise<SyncWarningItem[]> => {
+	const warnings = (await syncWarningService.listByMailboxId(mailboxId)).filter(
+		(warning) =>
+			warning.stage === "Header" && warning.uidValidity === uidValidity,
+	);
+	if (warnings.length === 0) return [];
+	const saved = await messageService.listByUids(
+		mailboxId,
+		warnings.map(({ uid }) => uid),
+	);
+	const savedUids = new Set(saved.map(({ uid }) => uid));
+	return warnings.filter(({ uid }) => !savedUids.has(uid));
+};
+
+/**
+ * Ask for the texts that are missing, so that a next copy has them. A sync asks
+ * for each text once, and nothing asks again when that job has used up its tries.
+ */
+const askForTexts = async (
+	mails: readonly AccountMail[],
+	{
+		bodyQueue,
+		bodyBatchSize,
+	}: Pick<ProcessAccountExportDeps, "bodyQueue" | "bodyBatchSize">,
+): Promise<void> => {
+	const jobs = new Map<
+		string,
+		Pick<AccountMail, "accountId" | "mailboxId"> & {
+			messageIds: string[];
+			force: boolean;
+		}
+	>();
+	for (const { accountId, mailboxId, messageId, bodyStorageKey } of mails) {
+		const force = bodyStorageKey !== undefined;
+		const key = JSON.stringify([mailboxId, force]);
+		const job = jobs.get(key) ?? {
+			accountId,
+			mailboxId,
+			messageIds: [],
+			force,
+		};
+		job.messageIds.push(messageId);
+		jobs.set(key, job);
+	}
+	for (const { messageIds, ...job } of jobs.values()) {
+		for (let from = 0; from < messageIds.length; from += bodyBatchSize) {
+			await bodyQueue.send({
+				body: {
+					type: "SYNC_MESSAGE_BODY",
+					eventId: base36uuid(),
+					timestamp: Date.now(),
+					...job,
+					messageIds: messageIds.slice(from, from + bodyBatchSize),
+				},
+			});
+		}
+	}
+};
+
+/**
+ * Every mail, and at the end the file that says what the copy holds. `tally`
+ * is complete once that file is given.
+ */
+async function* filesOfCopy(
+	accountConfigId: string,
+	askedAt: number,
+	tally: CopyTally,
+	missing: LongList,
+	deps: ProcessAccountExportDeps,
 ): AsyncGenerator<ZipFile> {
+	const { services, storageService } = deps;
 	const accounts =
 		await services.accountService.listAllByAccountConfig(accountConfigId);
-	const accountIds = accounts.map(({ accountId }) => accountId);
-	let entryCount = 0;
+	const emailOf = new Map(
+		accounts.map(({ accountId, email }) => [accountId, email]),
+	);
+	// An account can stop syncing mail and keep what it has. Remit leaves its
+	// mailbox alone then, also for a text that is missing. It does so too while it
+	// can't read the account. A password that the mail server refuses only shows
+	// in `syncPhase`, and a copy after the next good sync asks again.
+	const syncsMail = new Set(
+		accounts
+			.filter(
+				({ syncedServices, connectionState, syncPhase }) =>
+					syncedServices.includes(AccountService.Mail) &&
+					connectionState !== ConnectionState.ReauthRequired &&
+					syncPhase !== SyncPhase.error,
+			)
+			.map(({ accountId }) => accountId),
+	);
+	const mailsIn = new Map<string, number>();
 
-	for await (const page of mailPagesOf(services, accountIds)) {
-		for (const { accountId, mailboxPath, messageId } of page) {
-			const body = await storageService.retrieveMessageBodyStream(
-				accountConfigId,
-				accountId,
-				messageId,
-			);
+	for await (const page of mailPagesOf(services, [...emailOf.keys()])) {
+		const withoutText: AccountMail[] = [];
+		for (const mail of page) {
+			// What is left of a copy that never reached the mail server.
+			if (mail.status === "deleted") continue;
+			const { accountId, mailboxId, mailboxPath, messageId } = mail;
+			// The server's own count of a folder has no mail that we just put there.
+			if (mail.status === "active") {
+				mailsIn.set(mailboxId, (mailsIn.get(mailboxId) ?? 0) + 1);
+			}
+			const body = await openText(storageService, accountConfigId, mail);
 			if (!body) {
-				log.info(
-					{ accountConfigId, messageId },
-					"No raw body for message, skipping",
-				);
+				withoutText.push(mail);
 				continue;
 			}
 			yield {
@@ -45,10 +188,59 @@ async function* storedMail(
 				),
 				body,
 			};
-			entryCount += 1;
+			tally.mails += 1;
+		}
+		const listed = new Map(
+			(
+				await services.threadMessageService.get(
+					accountConfigId,
+					withoutText.flatMap(({ threadMessageId }) => threadMessageId ?? []),
+				)
+			).map((row) => [row.messageId, row]),
+		);
+		for (const mail of withoutText) {
+			await missing.add(
+				missingMailLine(
+					emailOf.get(mail.accountId) ?? "",
+					mail,
+					listed.get(mail.messageId),
+				),
+			);
+			tally.missing += 1;
+		}
+		await askForTexts(
+			withoutText.filter(({ accountId }) => syncsMail.has(accountId)),
+			deps,
+		);
+	}
+
+	for (const { accountId, email } of accounts) {
+		const folders = await services.mailboxService.listAllByAccount(accountId);
+		for (const folder of folders) {
+			if (folder.initialSyncCompletedAt !== undefined) {
+				const unsaved = await unsavedMailsIn(folder, services);
+				for (const warning of unsaved) {
+					await missing.add(unsavedMailLine(email, folder.fullPath, warning));
+				}
+				tally.missing += unsaved.length;
+				continue;
+			}
+			const unread = folder.messageCount - (mailsIn.get(folder.mailboxId) ?? 0);
+			if (unread <= 0) continue;
+			await missing.add(unreadFolderLine(email, folder.fullPath, unread));
+			tally.missing += unread;
 		}
 	}
-	log.info({ accountConfigId, entryCount }, "Read every mail for the export");
+
+	yield {
+		name: ABOUT_COPY,
+		body: Readable.from(
+			(async function* () {
+				yield Buffer.from(aboutCopy(askedAt, tally.mails, tally.missing));
+				yield* missing.read();
+			})(),
+		),
+	};
 }
 
 /** Store what `archive` makes, and end its reads whichever way that goes. */
@@ -112,27 +304,28 @@ export const processAccountExport = async (
 		"Export processing started",
 	);
 
-	// The archive's table of contents is stored next to it until its end is made.
-	const contentsId = `${archiveId}-contents`;
-	const contents: ContentsStore = {
+	// Long lists are stored next to the archive until its end is made: its table
+	// of contents, and the mails that are missing.
+	const listsId = `${archiveId}-lists`;
+	const piecesOf = (list: string): PieceStore => ({
 		write: async (piece, bytes) => {
 			await storageService.storeExportArchiveStream(
 				accountConfigId,
-				`${contentsId}/${piece}`,
+				`${listsId}/${list}-${piece}`,
 				Readable.from([bytes]),
 			);
 		},
 		read: (piece) =>
 			storageService.retrieveExportArchiveStream(
 				accountConfigId,
-				`${contentsId}/${piece}`,
+				`${listsId}/${list}-${piece}`,
 			),
-	};
-	const removeContents = (): Promise<void> =>
-		storageService.deletePrefix(`exports/${accountConfigId}/${contentsId}/`);
+	});
+	const removeLists = (): Promise<void> =>
+		storageService.deletePrefix(`exports/${accountConfigId}/${listsId}/`);
 	const removeArchive = async (): Promise<void> => {
 		await storageService.deleteExportArchive(accountConfigId, archiveId);
-		await removeContents();
+		await removeLists();
 	};
 
 	const fail = async (
@@ -161,9 +354,16 @@ export const processAccountExport = async (
 		throw error;
 	};
 
-	const files = storedMail(accountConfigId, deps, log);
+	const tally: CopyTally = { mails: 0, missing: 0 };
+	const files = filesOfCopy(
+		accountConfigId,
+		started.createdAt,
+		tally,
+		new LongList(piecesOf("missing")),
+		deps,
+	);
 	const objectKey = await storeArchive(
-		Readable.from(zipOf(files, contents), { objectMode: false }),
+		Readable.from(zipOf(files, piecesOf("contents")), { objectMode: false }),
 		(archive) =>
 			storageService.storeExportArchiveStream(
 				accountConfigId,
@@ -192,13 +392,14 @@ export const processAccountExport = async (
 		const request = await accountExportRequestService.get(
 			accountExportRequestId,
 		);
-		if (request.objectKey === objectKey) await removeContents();
+		if (request.objectKey === objectKey) await removeLists();
 		else await removeArchive();
 	};
 	const finished = await accountExportRequestService
 		.update(accountExportRequestId, {
 			state: "Ready",
 			objectKey,
+			missingMailCount: tally.missing,
 			expiresAt: Date.now() + THIRTY_DAYS_MILLIS,
 		})
 		.catch((error) => fail(error, removeUnlessStored));
@@ -211,6 +412,9 @@ export const processAccountExport = async (
 		return;
 	}
 
-	log.info({ accountConfigId, accountExportRequestId }, "Export ready");
-	await removeContents();
+	log.info(
+		{ accountConfigId, accountExportRequestId, ...tally },
+		"Export ready",
+	);
+	await removeLists();
 };

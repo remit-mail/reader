@@ -10,6 +10,7 @@ import type {
 	IMessageFlagRepository,
 	IMessageRepository,
 	IOutboxMessageRepository,
+	ISyncWarningRepository,
 	IThreadMessageRepository,
 	MessageDescription,
 } from "@remit/data-ports";
@@ -31,6 +32,7 @@ export interface CascadeServices {
 	threadMessageService: IThreadMessageRepository;
 	mailboxLockService: IMailboxLockRepository;
 	accountExportRequestService: IAccountExportRequestRepository;
+	syncWarningService: ISyncWarningRepository;
 }
 
 export type CascadeRepositories = Pick<
@@ -46,6 +48,7 @@ export type CascadeRepositories = Pick<
 	| "threadMessage"
 	| "mailboxLock"
 	| "accountExportRequest"
+	| "syncWarning"
 >;
 
 export const cascadeServicesOf = (
@@ -62,6 +65,7 @@ export const cascadeServicesOf = (
 	threadMessageService: client.threadMessage,
 	mailboxLockService: client.mailboxLock,
 	accountExportRequestService: client.accountExportRequest,
+	syncWarningService: client.syncWarning,
 });
 
 export const collectMessageChildEntities = (
