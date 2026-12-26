@@ -111,6 +111,14 @@ const transitionSet = (
 	updatedAt: Date.now(),
 });
 
+/**
+ * While a delete is recorded, `updatedAt` stays the moment it was recorded: the
+ * worker knows by it which delete the folder waits for (D10). A sync that began
+ * before the delete can still write its counters here.
+ */
+const touchedAt = (now: number): SQL =>
+	sql`CASE WHEN ${mailboxTable.syncStatus} = 'deleting' THEN ${mailboxTable.updatedAt} ELSE ${now} END`;
+
 export function rowToMailbox(
 	row: typeof mailboxTable.$inferSelect,
 ): MailboxItem {
@@ -237,10 +245,7 @@ export class MailboxRepo implements IMailboxRepository {
 		input: UpdateMailboxInput,
 		remove?: (keyof UpdateMailboxInput)[],
 	): Promise<MailboxItem> {
-		const now = Date.now();
-		const updates: Partial<typeof mailboxTable.$inferInsert> = {
-			updatedAt: now,
-		};
+		const updates: Partial<typeof mailboxTable.$inferInsert> = {};
 
 		if (input.namespaceType !== undefined)
 			updates.namespaceType = input.namespaceType;
@@ -285,7 +290,7 @@ export class MailboxRepo implements IMailboxRepository {
 
 		const [row] = await this.db
 			.update(mailboxTable)
-			.set(updates)
+			.set({ ...updates, updatedAt: touchedAt(Date.now()) })
 			.where(
 				and(
 					eq(mailboxTable.accountId, accountId),
@@ -303,7 +308,7 @@ export class MailboxRepo implements IMailboxRepository {
 			.set({
 				lastMessageSyncAt: at,
 				initialSyncCompletedAt: at,
-				updatedAt: Date.now(),
+				updatedAt: touchedAt(Date.now()),
 			})
 			.where(
 				and(

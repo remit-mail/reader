@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { after, before, describe, it } from "node:test";
+import { after, before, describe, it, type TestContext } from "node:test";
 import type { MailboxItem } from "@remit/data-ports";
 import {
 	ConnectionState,
@@ -536,6 +536,24 @@ describe("renaming a folder", () => {
 		const row = await mailbox(w, work.mailboxId);
 		assert.equal(row?.fullPath, "Work");
 		assert.equal(row?.syncStatus, MailboxSyncStatus.failed);
+	});
+
+	it("leaves another folder alone that took the path of an earlier rename", async () => {
+		const { w, work, event } = await arrange();
+		const { accountId } = w.account;
+		const { mailboxQueue } = w.client;
+		w.imap.failNext.RENAME = imapError("NOPERM", "Permission denied");
+		await run(w, event, 1);
+		await mailboxQueue.renameMailbox(work.mailboxId, "Jobs", accountId);
+		await run(w, lastEvent(w, "MAILBOX_RENAME"));
+		w.imap.addFolder("Work");
+		await mailboxQueue.renameMailbox(work.mailboxId, "Projects", accountId);
+
+		await run(w, event, 2);
+		assert.ok(w.imap.hasFolder("Work"));
+
+		await run(w, lastEvent(w, "MAILBOX_RENAME"));
+		assert.equal((await mailbox(w, work.mailboxId))?.fullPath, "Projects");
 	});
 
 	it("issues no RENAME when a redelivery finds the rename already settled", async () => {
@@ -1215,6 +1233,103 @@ describe("deleting a folder", () => {
 			assert.equal(w.imap.messages("Old").length, 1);
 		});
 	}
+
+	const onlyIfEmpty = { requireEmpty: true, moveMailTo: null };
+	const earlierDeletes = [
+		{ requireEmpty: false, moveMailTo: null },
+		{ requireEmpty: true, moveMailTo: null, confirmedCount: 1 },
+		{ requireEmpty: true, moveMailTo: "Archive" },
+	];
+	for (const earlier of earlierDeletes) {
+		const request = JSON.stringify(earlier);
+
+		const twoDeletes = async (t: TestContext) => {
+			t.mock.timers.enable({ apis: ["Date"], now: Date.now() });
+			const w = await store.world();
+			await w.folder("Archive");
+			const { mailboxId } = await w.folder("Old");
+			await w.message(
+				await w.client.mailbox.get(w.account.accountId, mailboxId),
+			);
+			const press = async (options: typeof earlier) => {
+				t.mock.timers.tick(1);
+				await w.client.mailboxQueue.deleteMailbox(
+					mailboxId,
+					w.account.accountId,
+					options,
+				);
+				return lastEvent(w, "MAILBOX_DELETE");
+			};
+			const assertMailStays = async () => {
+				assert.deepEqual(w.imap.commands("DELETE"), []);
+				assert.deepEqual(w.imap.commands("MOVE"), []);
+				const row = await mailbox(w, mailboxId);
+				assert.equal(row?.syncStatus, MailboxSyncStatus.failed);
+				assert.match(row?.syncFailureReason ?? "", /Delete it again/);
+			};
+			return { w, mailboxId, press, assertMailStays };
+		};
+
+		it(`leaves the mail to the delete the folder waits for when ${request} comes again`, async (t) => {
+			const { w, mailboxId, press, assertMailStays } = await twoDeletes(t);
+			const first = await press(earlier);
+			w.imap.refusesStatus.add("Old");
+			await run(w, first, 1);
+			w.imap.refusesStatus.delete("Old");
+			await press(onlyIfEmpty);
+
+			await run(w, first, 2);
+			await assertMailStays();
+
+			await run(w, await press(earlier));
+			assert.equal(await mailbox(w, mailboxId), undefined);
+		});
+
+		it(`leaves the mail alone when the folder waits for another delete while ${request} runs`, async (t) => {
+			const { w, mailboxId, press, assertMailStays } = await twoDeletes(t);
+			const first = await press(earlier);
+			t.mock.method(
+				w.client.message,
+				"hasPlacementOnTheWay",
+				async () => {
+					await w.client.mailbox.transition(w.account.accountId, mailboxId, {
+						from: [MailboxSyncStatus.deleting],
+						to: MailboxSyncStatus.failed,
+					});
+					await press(onlyIfEmpty);
+					return false;
+				},
+				{ times: 1 },
+			);
+
+			await run(w, first);
+
+			await assertMailStays();
+		});
+	}
+
+	it("does nothing for a delete of a path the folder has left", async () => {
+		const w = await store.world();
+		const old = await w.folder("Old");
+		const message = await w.message(old);
+		const { accountId } = w.account;
+		const { mailboxQueue } = w.client;
+		await mailboxQueue.deleteMailbox(old.mailboxId, accountId);
+		const first = lastEvent(w, "MAILBOX_DELETE");
+		w.imap.failNext.DELETE = imapError("NOPERM", "Permission denied");
+		await run(w, first, 1);
+		await mailboxQueue.renameMailbox(old.mailboxId, "New", accountId);
+		await run(w, lastEvent(w, "MAILBOX_RENAME"));
+		await mailboxQueue.deleteMailbox(old.mailboxId, accountId, onlyIfEmpty);
+
+		await run(w, first, 2);
+
+		assert.equal(
+			(await mailbox(w, old.mailboxId))?.syncStatus,
+			MailboxSyncStatus.deleting,
+		);
+		assert.ok(await w.row(message.messageId));
+	});
 
 	it("issues no DELETE for a folder that is not being deleted", async () => {
 		const w = await store.world();

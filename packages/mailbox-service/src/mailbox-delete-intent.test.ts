@@ -64,6 +64,19 @@ describe("MailboxQueueService.deleteMailbox records the intent", () => {
 		);
 	});
 
+	it("gives the event the time of the row, which a sync that is still running does not move", async (t) => {
+		t.mock.timers.enable({ apis: ["Date"], now: Date.now() });
+		const { accountId, mailboxId } = receipts;
+		await requestDelete();
+
+		t.mock.timers.tick(1000);
+		await store.mailbox.update(accountId, mailboxId, { messageCount: 3 });
+		await store.mailbox.stampUnchanged(await current(), Date.now());
+
+		assert.equal((await current()).messageCount, 3);
+		assert.equal((await current()).updatedAt, queue[0].body.timestamp);
+	});
+
 	it("accepts a retry from a failed delete", async () => {
 		await markAs(MailboxSyncStatus.failed);
 

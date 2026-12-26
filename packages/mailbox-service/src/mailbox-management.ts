@@ -26,8 +26,16 @@ import type { FlatMailboxInfo, IImapConnection } from "./types.js";
 /** The folder a recorded delete names, and what the delete may do to its mail. */
 export type FolderDelete = Pick<
 	MailboxDeleteEvent,
-	"path" | "uidValidity" | "requireEmpty" | "moveMailTo" | "confirmedCount"
+	| "timestamp"
+	| "path"
+	| "uidValidity"
+	| "requireEmpty"
+	| "moveMailTo"
+	| "confirmedCount"
 >;
+
+const OUTDATED =
+	"This delete was held up and the folder still holds mail, so it was not deleted. Delete it again";
 
 /**
  * Input for creating a mailbox
@@ -461,6 +469,7 @@ export class MailboxManagementService {
 		const standing = await this.renameIntentStanding(
 			accountId,
 			mailboxId,
+			oldPath,
 			newPath,
 		);
 		if (!standing) return { success: true };
@@ -573,6 +582,7 @@ export class MailboxManagementService {
 	private renameIntentStanding = async (
 		accountId: string,
 		mailboxId: string,
+		oldPath: string,
 		newPath: string,
 	): Promise<MailboxItem | undefined> => {
 		const row = await this.mailboxService
@@ -584,6 +594,7 @@ export class MailboxManagementService {
 		if (
 			row &&
 			row.syncStatus === MailboxSyncStatus.pending &&
+			row.fullPath === oldPath &&
 			row.pendingPath === newPath
 		) {
 			return row;
@@ -800,7 +811,11 @@ export class MailboxManagementService {
 		getConnection: () => Promise<IImapConnection>,
 	): Promise<MailboxManagementSyncResult> => {
 		const { path } = folder;
-		const standing = await this.deleteIntentStanding(accountId, mailboxId);
+		const standing = await this.deleteIntentStanding(
+			accountId,
+			mailboxId,
+			path,
+		);
 		if (!standing) return { success: true };
 
 		// Before anything is moved, and before a listing is read: a server may
@@ -870,6 +885,7 @@ export class MailboxManagementService {
 			return "Mail is still on its way into or out of this folder, so it was not deleted. Try again in a moment";
 		}
 		if (found.outcome === "Present" && found.messages > 0 && moveMailTo) {
+			if (!(await this.isAwaitedDelete(standing, folder))) return OUTDATED;
 			const moveFailure = await this.moveAllMail(
 				connection,
 				path,
@@ -904,8 +920,25 @@ export class MailboxManagementService {
 			return `The folder still holds ${held} on the mail server, so it was not deleted`;
 		}
 
+		if (messages > 0 && !(await this.isAwaitedDelete(standing, folder))) {
+			return OUTDATED;
+		}
+
 		await connection.deleteMailbox(path);
 		return undefined;
+	};
+
+	/**
+	 * Whether this is the delete the folder waits for, and not one from before it
+	 * (D10). Read directly before mail leaves the folder, because the row can
+	 * change while the delete runs.
+	 */
+	private isAwaitedDelete = async (
+		{ accountId, mailboxId }: MailboxItem,
+		{ path, timestamp }: FolderDelete,
+	): Promise<boolean> => {
+		const row = await this.deleteIntentStanding(accountId, mailboxId, path);
+		return row?.updatedAt === timestamp;
 	};
 
 	/**
@@ -995,6 +1028,7 @@ export class MailboxManagementService {
 	private deleteIntentStanding = async (
 		accountId: string,
 		mailboxId: string,
+		path: string,
 	): Promise<MailboxItem | undefined> => {
 		const row = await this.mailboxService
 			.get(accountId, mailboxId)
@@ -1002,7 +1036,12 @@ export class MailboxManagementService {
 				if (isNotFoundError(error)) return undefined;
 				throw error;
 			});
-		if (row?.syncStatus === MailboxSyncStatus.deleting) return row;
+		if (
+			row?.syncStatus === MailboxSyncStatus.deleting &&
+			row.fullPath === path
+		) {
+			return row;
+		}
 		this.log.info(
 			{
 				accountId,

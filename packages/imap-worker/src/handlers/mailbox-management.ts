@@ -133,10 +133,10 @@ const hasLanded = (error: unknown): boolean =>
  * server refused the change, the account has to sign in, or this was the last
  * delivery.
  *
- * Once the row says `failed` the event is done. So the dead-letter queue only
- * holds changes whose row still waits, and sending one again can't meet a newer
- * change of that folder. A change that landed waits on, also after the last
- * delivery: sending its event again finishes it.
+ * Once the row says `failed` the event is done and leaves the queue. The row and
+ * the queue are two stores, so an event can still come again after that: the
+ * guards in the service compare it with the row (D10). A change that landed waits
+ * on, also after the last delivery: sending its event again finishes it.
  */
 const runChange = async (
 	event: MailboxManagementEvent,
@@ -271,6 +271,7 @@ const deleteChange = (
 ): FolderChange => {
 	const { accountId, mailboxId, path } = event;
 	const folder = {
+		timestamp: event.timestamp,
 		path,
 		// An event queued before these fields existed carries neither. Without a
 		// UIDVALIDITY nothing says which folder it meant, so the folder stays.
