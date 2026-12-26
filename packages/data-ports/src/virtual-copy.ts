@@ -36,9 +36,10 @@ export const isVirtualCopyMailbox = (
 
 /**
  * Whether a mail that the server erases from this folder is gone for good. An
- * account that files by label keeps it in All Mail, unless it was in Trash or
- * Junk. The server's own flag decides: a label that a person appointed as Trash
- * is still a label.
+ * account with a view files by label, and a mail that loses one label can still
+ * be under another one or in All Mail, unless it was in Trash or Junk. The
+ * server's own flag decides: a label that a person appointed as Trash is still a
+ * label.
  */
 export const isGoneOnceErasedFrom = (
 	folder: Pick<MailboxSummary, "specialUse">,

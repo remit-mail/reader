@@ -172,6 +172,14 @@ const assertReturns = async (
 	assert.deepEqual(await leftOf(w, messageId), EVERYTHING);
 };
 
+const contextOver = (w: World, connection: IImapConnection) =>
+	w.ctx({
+		pool: w.connectVia(() => ({
+			getConnection: async () => connection,
+			disconnect: async () => {},
+		})),
+	});
+
 const emptyTrash = async (
 	{ w }: Arranged,
 	beforeErase?: () => void,
@@ -184,12 +192,7 @@ const emptyTrash = async (
 	}
 	await handleEmptyTrash(
 		last<EmptyTrashEvent>(w, "EMPTY_TRASH"),
-		w.ctx({
-			pool: w.connectVia(() => ({
-				getConnection: async () => connection,
-				disconnect: async () => {},
-			})),
-		}),
+		contextOver(w, connection),
 	);
 };
 
@@ -211,6 +214,7 @@ const deletePermanently = async (a: Arranged): Promise<void> => {
 const deleteFolder = async (
 	{ w, folder }: Arranged,
 	moveMailTo: string | null = null,
+	connection: IImapConnection = w.imap.connection(),
 ): Promise<void> => {
 	await w.client.mailboxQueue.deleteMailbox(
 		folder.mailboxId,
@@ -219,7 +223,7 @@ const deleteFolder = async (
 	);
 	await processMailboxManagement(
 		last<MailboxDeleteEvent>(w, "MAILBOX_DELETE"),
-		w.ctx(),
+		contextOver(w, connection),
 		1,
 		async () => 3,
 	);
@@ -303,9 +307,19 @@ describe("a mail that comes back keeps its label and its answer", () => {
 		await assertReturns(a, a.folders.Archive);
 	});
 
+	it("when mail comes and goes in the folder while it is deleted", async () => {
+		const a = await arrange("Old");
+		const connection: IImapConnection = a.w.imap.connection();
+		beforeNext(connection, "closeBox", async () => {
+			moveElsewhere(a, "Old", "Archive");
+		});
+		await deleteFolder(a, null, connection);
+		await assertReturns(a, a.folders.Archive);
+	});
+
 	for (const [what, path, remove] of [
 		["it is deleted permanently from a label", "INBOX", deletePermanently],
-		["its label is deleted", "Old", deleteFolder],
+		["its label is deleted", "Old", (a: Arranged) => deleteFolder(a)],
 	] as const) {
 		it(`when ${what} and All Mail still has it`, async () => {
 			const a = await arrange(path);

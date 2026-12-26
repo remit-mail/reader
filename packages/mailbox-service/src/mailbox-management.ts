@@ -805,17 +805,21 @@ export class MailboxManagementService {
 		});
 		const { path, requireEmpty, moveMailTo, confirmedCount } = folder;
 		let found = await this.findFolder(connection, standing, folder);
-		if (found.outcome === "Present" && found.messages > 0 && moveMailTo) {
-			const moveFailure = await this.moveAllMail(
-				connection,
-				path,
-				moveMailTo,
-			).then(
-				() => undefined,
-				(error: unknown) =>
-					`Moving the mail in “${path}” to “${moveMailTo}” failed: ${upstreamFailureReason(error)}`,
-			);
-			if (moveFailure !== undefined) return kept(moveFailure);
+		let listed: readonly number[] = [];
+		if (found.outcome === "Present" && found.messages > 0) {
+			if (moveMailTo) {
+				const moveFailure = await this.moveAllMail(
+					connection,
+					path,
+					moveMailTo,
+				).then(
+					() => undefined,
+					(error: unknown) =>
+						`Moving the mail in “${path}” to “${moveMailTo}” failed: ${upstreamFailureReason(error)}`,
+				);
+				if (moveFailure !== undefined) return kept(moveFailure);
+			}
+			listed = await this.listMail(connection, path);
 			found = await this.findFolder(connection, standing, folder);
 		}
 
@@ -838,18 +842,24 @@ export class MailboxManagementService {
 			);
 		}
 
-		const erasedUids =
-			messages > 0 ? await this.listMail(connection, path) : [];
 		await connection.deleteMailbox(path);
-		return { outcome: "Gone", erasedUids };
+		// Another count means that mail came or went since the list was made.
+		return {
+			outcome: "Gone",
+			erasedUids: listed.length === messages ? listed : [],
+		};
 	};
 
-	/** Closed again, because a server can refuse to delete the open folder. */
+	/**
+	 * Closed again, because a server can refuse to delete the open folder. It is
+	 * selected read-only for that, also when it is open: closing a folder that was
+	 * opened for writing erases the mail marked `\Deleted` in it.
+	 */
 	private listMail = async (
 		connection: IImapConnection,
 		path: string,
 	): Promise<number[]> => {
-		await connection.openBox(path, true);
+		await connection.openBox(path, true, true);
 		const uids = await connection.search(["ALL"]);
 		await connection.closeBox(false);
 		return uids;

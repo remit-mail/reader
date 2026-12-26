@@ -646,6 +646,13 @@ export const handleMessageDelete = async (
 							return;
 						}
 
+						// Read before the erase: a read that fails after it would give back
+						// a mail that was erased.
+						const leavesForGood = isGoneOnceErasedFrom(
+							source.mailbox,
+							await mailboxService.listAllByAccount(accountId),
+						);
+
 						// Claimed right before the expunge (R3): the guard above read a
 						// snapshot, and the row may have been settled or taken over since.
 						if (
@@ -678,13 +685,8 @@ export const handleMessageDelete = async (
 							return;
 						}
 
-						// Either it was erased here, or every folder said that it is gone.
-						const isGone =
-							!isErased ||
-							isGoneOnceErasedFrom(
-								source.mailbox,
-								await mailboxService.listAllByAccount(accountId),
-							);
+						// Not erased here means that every folder said it is gone.
+						const isGone = !isErased || leavesForGood;
 						const localRowsRemoved = await messageService.deleteIfPlacement(
 							messageId,
 							ownErase,
