@@ -138,7 +138,7 @@ const mailLeftIn = async (
 
 /**
  * The container leftover. Deletes the mail that is still in the account's
- * folders, the account-keyed container rows (mailboxes, outbox, locks), the
+ * folders, the container rows (mailboxes, locks), the
  * storage prefix `accounts/{cfg}/{acct}/`, and then the account row with the
  * account's settings. Cached content is invalidated first, the mail goes before
  * the folders that lead to it, storage after the rows, and the account row last.
@@ -190,7 +190,8 @@ const processPurgeContainer = async (
 	};
 	await deleteMailLeft();
 
-	// Step 3: container rows — mailboxes, outbox, locks. Address is
+	// Step 3: container rows — mailboxes, locks. The outbox goes with the account
+	// row, by the account alone. Address is
 	// tenant-shared and never deleted on a per-account purge.
 	const entities: CascadeEntity[] = [];
 	for (const mailbox of mailboxes) {
@@ -220,7 +221,7 @@ const processPurgeContainer = async (
 		log,
 	);
 
-	// Step 5: the account row and the settings that name the account.
+	// Step 5: the account row, its outbox and the settings that name the account.
 	await readRemovedAccount(accountId, deps);
 	await capabilities.cascadeDelete(
 		[{ entityType: "Account", key: { accountId } }],

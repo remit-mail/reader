@@ -58,7 +58,7 @@ export const listOpenChangesFor = async (
 
 const openChangesRefusal = (): ConflictError => {
 	const refusal = new ConflictError(
-		"This account has calendar changes that may not have reached the provider, and this request doesn't stand for exactly those. Nothing was removed. Look at the open changes again, and ask again.",
+		"Nothing was removed, because this account has calendar changes that may not have reached the provider. Look at them first, and then remove it again.",
 	);
 	refusal.publicApiError = { code: "open_changes" };
 	return refusal;
