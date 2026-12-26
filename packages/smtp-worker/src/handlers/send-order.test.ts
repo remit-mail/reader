@@ -504,6 +504,99 @@ describe("a job that was ordered on a row that has changed since", () => {
 	});
 });
 
+describe("a mail that may have arrived, when the queue gives an error on sending it again", () => {
+	const REASON = "It may already have been delivered.";
+	const mayHaveArrived = async (): Promise<string> => {
+		const { outboxMessageId } = await w.service().createDraft(message());
+		await w.repos.outboxMessage.update(ACCOUNT_CONFIG_ID, outboxMessageId, {
+			status: OutboxMessageStatus.unfiled,
+			lastError: REASON,
+		});
+		return outboxMessageId;
+	};
+	const failingSend = async (id: string, isTaken: boolean): Promise<void> => {
+		let isTold = false;
+		const service = w.service(async () => {
+			if (isTold) return;
+			isTold = true;
+			if (!isTaken) w.jobs.pop();
+			throw new Error("no answer from the queue");
+		});
+		await assert.rejects(
+			service.send(ACCOUNT_CONFIG_ID, id),
+			/no answer from the queue/,
+		);
+	};
+	const deliverToTwoWorkers = async (): Promise<void> => {
+		const jobs = [...w.jobs];
+		await Promise.allSettled(
+			[...jobs, ...jobs].map((job) => handleSendMessage(job, w.ctx, 1)),
+		);
+		await w.deliver();
+	};
+	const others: Record<
+		string,
+		[(id: string) => Promise<unknown>, OutboxMessageItem["status"]]
+	> = {
+		send: [
+			(id) => w.service().send(ACCOUNT_CONFIG_ID, id),
+			OutboxMessageStatus.unfiled,
+		],
+		edit: [
+			(id) => w.service().updateDraft(ACCOUNT_CONFIG_ID, id, { subject: "Hi" }),
+			OutboxMessageStatus.draft,
+		],
+	};
+
+	for (const isTaken of [false, true]) {
+		const queue = isTaken ? "took the job" : "refused the job";
+
+		it(`still says so, and only the person can send it, when the queue ${queue}`, async () => {
+			const id = await mayHaveArrived();
+
+			await failingSend(id, isTaken);
+			await deliverToTwoWorkers();
+
+			assert.equal(w.mails(), 0);
+			const row = await w.row();
+			assert.equal(row?.status, OutboxMessageStatus.unfiled);
+			assert.equal(row?.lastError, REASON);
+			await assert.rejects(
+				w.service().send(ACCOUNT_CONFIG_ID, id, "Refuse"),
+				/may already have arrived/,
+			);
+			await w.service().send(ACCOUNT_CONFIG_ID, id);
+			await deliverToTwoWorkers();
+			assert.equal(w.mails(), 1);
+			assert.equal((await w.row())?.status, OutboxMessageStatus.sent);
+		});
+
+		for (const [name, [other, status]] of Object.entries(others)) {
+			it(`sends nothing by itself when another ${name} read it before the queue ${queue}`, async (t) => {
+				const id = await mayHaveArrived();
+				const { outboxMessage } = w.repos;
+				const get = outboxMessage.get.bind(outboxMessage);
+				t.mock.method(
+					outboxMessage,
+					"get",
+					async (accountConfigId: string, outboxMessageId: string) => {
+						const read = await get(accountConfigId, outboxMessageId);
+						await failingSend(id, isTaken);
+						return read;
+					},
+					{ times: 1 },
+				);
+
+				await other(id);
+				await deliverToTwoWorkers();
+
+				assert.equal(w.mails(), 0);
+				assert.equal((await w.row())?.status, status);
+			});
+		}
+	}
+});
+
 describe("a mail that an older version left on queued", () => {
 	const press = async (outboxMessageId: string): Promise<void> => {
 		const service = w.service();

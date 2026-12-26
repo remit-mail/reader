@@ -210,14 +210,16 @@ const GONE_WHILE_SENDING_MESSAGE =
  * drops that event. `failed` says why the message did not go out, and the user
  * can edit and send it by hand (#933); a `draft` would say nothing.
  *
- * `blocked` names a cause the enqueue did not change, so a row that came from
- * there goes back to it.
+ * `blocked` names a cause the enqueue did not change, and `unfiled` says that the
+ * message may have arrived, which is still so. A row that came from there goes
+ * back to it and keeps its reason.
  */
 const settledStatusFor = (
 	priorStatus: OutboxMessageItem["status"],
 ): OutboxMessageItem["status"] =>
-	priorStatus === OutboxMessageStatus.blocked
-		? OutboxMessageStatus.blocked
+	priorStatus === OutboxMessageStatus.blocked ||
+	priorStatus === OutboxMessageStatus.unfiled
+		? priorStatus
 		: OutboxMessageStatus.failed;
 
 /**
