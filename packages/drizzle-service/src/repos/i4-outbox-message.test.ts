@@ -163,7 +163,7 @@ describe("OutboxMessageRepo", () => {
 				write,
 				result: (claimedAt = claim.claimedAt ?? 0) =>
 					repo.updateIfClaimed(accountConfigId, outboxMessageId, claimedAt, {
-						status: "sent",
+						status: "unfiled",
 						sentAt: 2,
 					}),
 			};
@@ -192,6 +192,7 @@ describe("OutboxMessageRepo", () => {
 			test(`ends with \`${status}\``, async () => {
 				const { write, result } = await claimed();
 				await write({ status });
+				await write({ status: "unfiled" });
 
 				assert.equal(await result(), null);
 			});

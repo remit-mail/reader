@@ -140,7 +140,11 @@ const startSend = async (filedBy: FiledBy) => {
 			? []
 			: smtp.received.join("").split("\r\n.\r\n").slice(0, -1);
 	let atTheServer = 0;
-	const file = async (around: Around, receiveCount: number): Promise<void> => {
+	const file = async (
+		around: Around,
+		receiveCount: number,
+		job = 0,
+	): Promise<void> => {
 		if (filedBy === "TheServer") {
 			for (const mail of mails().slice(atTheServer)) {
 				w.imap.deliver("Sent", Buffer.from(`${mail}\r\n`));
@@ -149,7 +153,7 @@ const startSend = async (filedBy: FiledBy) => {
 		}
 		const { outboxMessage, outboxAttachment, outboxSchedulingPart } = w.client;
 		await handleAppendSentMessage(
-			filing.sent[0]?.body as unknown as AppendSentMessageEvent,
+			filing.sent[job]?.body as unknown as AppendSentMessageEvent,
 			w.ctx({
 				oauth: tokens,
 				client: Object.assign(Object.create(w.client), {
@@ -421,4 +425,23 @@ describe("a mail that the person changes after its send was given up on", () => 
 			assert.equal(send.copies(), 0);
 		});
 	}
+
+	it("is filed by the job of its own send, and not by the one before", async () => {
+		const send = await startSend("Remit");
+		await send.send(straight, 1);
+		const { accountConfigId } = send.w.account;
+		const { outboxMessageId } = (await send.row()) ?? assert.fail();
+		await send.w.client.outboxMessage.update(accountConfigId, outboxMessageId, {
+			status: queued,
+		});
+		await send.send(straight, 1);
+
+		await send.file(straight, 1, 0);
+		assert.equal((await send.row())?.status, sent);
+		assert.equal(send.copies(), 0);
+		await send.file(straight, 1, 1);
+
+		assert.equal(await send.row(), null);
+		assert.equal(send.copies(), 1);
+	});
 });
