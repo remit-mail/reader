@@ -14,7 +14,7 @@ import type { RemitClient } from "./data-client.js";
 import { unwrap } from "./refusal.js";
 
 /** The open changes of an account, and what stands for exactly those. */
-export const openChangesOf = async (
+const openChangesOf = async (
 	{ calendarStore }: RemitClient<never>,
 	{ accountConfigId, accountId }: AccountItem,
 ): Promise<{ changes: CalendarChangeItem[]; confirmation: string }> => {
