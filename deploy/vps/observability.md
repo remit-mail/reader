@@ -19,6 +19,7 @@ Nothing is ever pushed. If you run none and want one on the box, the optional
 | Series | From |
 |---|---|
 | `remit_queue_messages{queue,role}` | `queue` — depth per queue; `role="dead_letter"` is a DLQ |
+| `remit_queue_messages_in_flight{queue,role}` | `queue` — messages a worker has taken and not finished, and failed ones that wait for their next attempt. `remit_queue_messages` leaves these out |
 | `remit_queue_last_receive_age_seconds{queue,role}` | `queue` — seconds since the queue last handed a message to a consumer, or since the sidecar started if it has not |
 | `remit_account_sync_age_seconds{account_id}` | `backend` — seconds since that account last completed a message-sync round |
 | `remit_imap_failures_total{operation,kind}` | `imap-worker` — `kind="auth"` is counted apart from other failures |

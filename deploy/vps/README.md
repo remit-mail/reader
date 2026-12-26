@@ -507,25 +507,49 @@ update` at a shell they are in `.update` beside `.env`. The databases are in
 files in `host-files/<runId>/installed/`. Both stay until the next update
 succeeds or rolls back.
 
-Let the waiting mail jobs finish first, on the version that runs now:
+Before you start, run `remit doctor` and repair what it reports, above all an
+account that can't sign in or whose mail server doesn't answer. Its jobs can keep
+the queue busy for a long time.
 
-1. Stop what sends new jobs, and leave the queue and the workers running. Stop
-   `mcp` too if you use it.
+Then let the waiting mail jobs finish, on the version that runs now. Nobody can
+use Remit from the first step until the older version runs, so pick a quiet
+moment. If you change your mind while you wait, `remit restart` brings back the
+version you have.
+
+1. Stop what sends new jobs, and leave the queue and the workers running. Run
+   this from the install directory, and leave `mcp` out if you turned it off.
 
    ```bash
-   docker compose -f docker-compose.sqlite.yml --env-file .env stop scheduler backend
+   docker compose -f docker-compose.sqlite.yml --env-file .env stop scheduler backend mcp
    ```
 
 2. Read [the metrics of the queue](observability.md#metrics). Wait until
    `remit_queue_messages` and `remit_queue_messages_in_flight` are both 0 for
-   every queue with `role="work"`.
+   every queue with `role="work"`. A failed job waits before its next attempt, so
+   a number can stand still for a while. If it stays, `remit logs imap-worker
+   smtp-worker account-worker` shows why. Don't empty a work queue yourself:
+   moves, deletes and folder changes that people made wait there too.
 3. Both have to be 0 for `remit-message-mgmt-dlq` too. If they aren't, run
-   `remit redrive remit-message-mgmt-dlq` and wait again. If jobs come back
-   there, find out why before you go on.
+   `remit redrive remit-message-mgmt-dlq` and go back to step 2. If jobs come
+   back there, `remit logs imap-worker` shows why. When you can't repair the
+   cause, empty that queue. The moves, deletes, copies to Sent and calendar
+   changes in it are then not made.
+
+   ```bash
+   docker compose -f docker-compose.sqlite.yml --env-file .env exec queue \
+     node -e 'fetch("http://127.0.0.1:9324/",{method:"POST",body:new URLSearchParams({Action:"PurgeQueue",QueueUrl:"http://localhost:9324/000000000000/remit-message-mgmt-dlq"})}).then(r=>console.log(r.status))'
+   ```
 
 Then go back:
 
-1. Stop the stack with `remit down`.
+1. After an update from the app, take the copies off the updater's volume while
+   the updater still runs. Then stop the stack with `remit down`.
+
+   ```bash
+   docker compose -f docker-compose.sqlite.yml --env-file .env cp updater:/data/updater/snapshots/<runId> ./snapshot
+   docker compose -f docker-compose.sqlite.yml --env-file .env cp updater:/data/updater/host-files/<runId>/installed ./installed
+   ```
+
 2. Restore the databases over `sqlite_data` as uid 1000, and remove any `-wal`
    and `-shm` file beside the ones they replace.
 3. Copy the files from `installed/` back beside `.env`.
