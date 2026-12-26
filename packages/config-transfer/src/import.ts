@@ -189,9 +189,7 @@ const readExisting = async (
 
 /**
  * The file with a new id for each account whose id a removed one still holds.
- * The clearing goes by that id, so it never reaches what this import writes. The
- * import record keeps the new id too: an inactive account without its id in a
- * record is taken for one that was half removed.
+ * The clearing goes by that id, so it never reaches what this import writes.
  */
 const withFreeAccountIds = (
 	document: ReaderConfigDocument,
