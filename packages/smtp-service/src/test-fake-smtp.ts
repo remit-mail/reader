@@ -21,23 +21,32 @@ const LOGIN_ANSWERS = [
 	"",
 ];
 
+export interface BrokenLogin {
+	/** The server's first answer is a no. */
+	refused: boolean;
+	options: FakeSmtpOptions;
+}
+
 /**
  * Servers that hang up during a login, after every combination of two answers of
  * which the first doesn't accept it.
  */
-export const loginsThatBreakOff = (): FakeSmtpOptions[] =>
+export const loginsThatBreakOff = (): BrokenLogin[] =>
 	LOGIN_ANSWERS.slice(1).flatMap((first) =>
 		LOGIN_ANSWERS.map((second) => {
 			let started = false;
 			return {
-				onCommand: (line, socket) => {
-					if (started) {
-						if (!socket.writableEnded) socket.end(second);
-						return true;
-					}
-					started = line.startsWith("AUTH");
-					if (started) first ? socket.write(first) : socket.end();
-					return started;
+				refused: /^[45]/.test(first),
+				options: {
+					onCommand: (line, socket) => {
+						if (started) {
+							if (!socket.writableEnded) socket.end(second);
+							return true;
+						}
+						started = line.startsWith("AUTH");
+						if (started) first ? socket.write(first) : socket.end();
+						return started;
+					},
 				},
 			};
 		}),

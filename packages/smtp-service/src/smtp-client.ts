@@ -131,7 +131,8 @@ const step = <T>(
  * Logs in and runs `work` over that connection, which is closed when this settles.
  *
  * It always settles: with what `work` gives, with the first failure, when the
- * connection ends, or when its time is over. `allow` adds to that time.
+ * connection ends, or when its time is over. `allow` adds to that time. The
+ * socket's own timeout alone doesn't end every connection.
  */
 const withLogin = async <T>(
 	config: SmtpConfig,
@@ -157,7 +158,10 @@ const withLogin = async <T>(
 	);
 	const connection = new SMTPConnection({ ...options, ...opened });
 
-	const { promise: ended, reject: end } = Promise.withResolvers<never>();
+	let end: (error: Error) => void = () => {};
+	const ended = new Promise<never>((_resolve, reject) => {
+		end = reject;
+	});
 	const endAs = (code: string, message: string) =>
 		end(Object.assign(new Error(message), { code }));
 	connection.on("error", end);

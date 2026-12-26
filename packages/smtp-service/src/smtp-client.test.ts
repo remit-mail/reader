@@ -312,7 +312,7 @@ describe("sendMail", () => {
 				{ kind: "password", password: "secret" } as const,
 				{ kind: "accessToken", accessToken: "token-abc" } as const,
 			].flatMap((credentials) =>
-				loginsThatBreakOff().map(async (options) => {
+				loginsThatBreakOff().map(async ({ options }) => {
 					const server = await spawn(options);
 					await assert.rejects(
 						() => sendMail(configFor(server.port, credentials), testMessage),
@@ -355,19 +355,24 @@ describe("sendMail", () => {
 			});
 		}
 
-		it("lets a slow server take minutes for every answer, and for a large message", async () => {
+		it("lets a slow server take minutes for every answer, and half an hour for a large message", async () => {
 			const server = await spawn({
 				onCommand: (line) => {
 					if (/^(MAIL|RCPT|DATA)/.test(line)) minutes(4);
 					return false;
 				},
-				beforeFinalResponse: async () => minutes(30),
+				beforeFinalResponse: async () => minutes(4),
 			});
 
-			const result = await sendMail(configFor(server.port), {
-				...testMessage,
-				text: "A line of a long letter.\n".repeat(80_000),
-			});
+			const result = await sendMail(
+				configFor(server.port),
+				{
+					...testMessage,
+					text: "A line of a long letter.\n".repeat(80_000),
+				},
+				// Half an hour in all: a second for each KB.
+				(piece) => timers.tick(piece.length),
+			);
 
 			assert.equal(result.success, true);
 			assert.equal(server.mails.length, 1);
