@@ -48,7 +48,17 @@ let listed: ListedProvider[];
 
 /** A provider that remit has never heard of. */
 const example = (services?: ("Mail" | "Calendar")[]): ListedProvider => ({
-	provider: { key: "example", name: "Example" } as AccountProvider,
+	provider: {
+		key: "example",
+		name: "Example",
+		signIn: {
+			servicesGranted: (scopes: readonly string[]) =>
+				(["Mail", "Calendar"] as const).filter((service) =>
+					scopes.includes(service.toLowerCase()),
+				),
+		},
+		mail: {},
+	} as AccountProvider,
 	...(services && {
 		client: {
 			clientId: "example-client",
@@ -1007,6 +1017,62 @@ describe("the provider of an account, through an export and an import", () => {
 		assert.deepEqual(landed.grantedScopes, ["calendar"]);
 	});
 
+	it("keeps the calendar sign-in when the file has an app password at the provider's own servers", async () => {
+		const file = await fileWith(PASSWORD);
+		await given({ ...CALENDAR_ONLY, ...SERVERS });
+
+		const report = await imported(file);
+
+		assert.deepEqual(report.accountsNeedingCredentials, [ACCOUNT_ID]);
+		const landed = await onlyAccount();
+		assert.equal(landed.authType, "password");
+		assert.equal(landed.connectionState, "credentials_missing");
+		assert.deepEqual(landed.syncedServices, ["Mail", "Calendar"]);
+		assert.equal(landed.provider, "example");
+		assert.equal(landed.oauthRefreshTokenHash, "stored-token");
+	});
+
+	it("turns the mail on that the file has, when the sign-in here already brings it", async () => {
+		const file = await fileWith(SIGNED_IN);
+		await given({ ...SIGNED_IN, syncedServices: ["Calendar"] });
+
+		const report = await imported(file);
+
+		assert.deepEqual(report.accountsNeedingCredentials, []);
+		const landed = await onlyAccount();
+		assert.deepEqual(landed.syncedServices, ["Mail", "Calendar"]);
+		assert.equal(landed.oauthRefreshTokenHash, "stored-token");
+	});
+
+	it("keeps an app password that works when nobody can sign in with the provider here", async () => {
+		const file = await fileWith({
+			...SIGNED_IN,
+			imapHost: "imap.example.net",
+		});
+		const { updatedAt: _before, ...before } = await given(PASSWORD);
+
+		for (const [here, name] of [
+			[[], "example"],
+			[[example()], "Example"],
+			[[example(["Calendar"])], "Example"],
+		] as const) {
+			listed = [...here];
+
+			const report = await imported(file);
+
+			assert.deepEqual(report.accountsNeedingCredentials, []);
+			assert.deepEqual(report.warnings, [
+				{
+					code: "sign_in_not_offered",
+					message: `person@example.com signs in with ${name} in this file, and nobody can do that on this Remit yet. The app password that is here stays. Its operator has to set up the sign-in with ${name} first.`,
+					details: { accountId: ACCOUNT_ID, provider: "example" },
+				},
+			]);
+			const { updatedAt: _after, ...after } = await onlyAccount();
+			assert.deepEqual(after, before);
+		}
+	});
+
 	it("keeps the mail sign-in when the file has only the calendar", async () => {
 		const file = await fileWith(CALENDAR_ONLY);
 		const { updatedAt: _before, ...before } = await given(SIGNED_IN);
@@ -1167,15 +1233,19 @@ describe("the provider of an account, through an export and an import", () => {
 
 	it("asks to sign in for the mail first when only the calendar is here", async () => {
 		const file = await fileWith(SIGNED_IN);
-		const before = await given(CALENDAR_ONLY);
+		for (const here of [CALENDAR_ONLY, { ...CALENDAR_ONLY, ...SERVERS }]) {
+			const before = await given(here);
 
-		const report = await importDocument(file);
+			const report = await importDocument(file);
 
-		assert.deepEqual(
-			report.errors.map(({ code }) => code),
-			["mail_sign_in_missing"],
-		);
-		assert.deepEqual(await onlyAccount(), before);
+			assert.deepEqual(
+				report.errors.map(({ code }) => code),
+				["mail_sign_in_missing"],
+			);
+			assert.deepEqual(await onlyAccount(), before);
+			close();
+			openRemit();
+		}
 	});
 
 	for (const signIn of [SIGN_IN, { provider: "example" }]) {

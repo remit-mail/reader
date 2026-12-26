@@ -532,10 +532,6 @@ export const applyOrganize = async (
 		predicate.actionMailboxId !== FILTER_NO_ACTION &&
 		predicate.actionMailboxId !== "";
 
-	// A folder of another account is not this action's to fill: that mail is
-	// skipped, label and all, as if it had not matched.
-	type MessageOutcome = { kind: "applied" } | { kind: "skipped" };
-
 	const folderAccountId =
 		applyLabel && applyMove
 			? await client.mailbox.resolveAccountId(predicate.actionMailboxId)
@@ -550,38 +546,33 @@ export const applyOrganize = async (
 		return { mailboxId, accountId };
 	};
 
-	const applyLabelTo = async (messageId: string): Promise<MessageOutcome> => {
-		if (applyLabel) {
-			await client.messageLabel.apply({
-				messageId,
-				labelId: predicate.actionLabelId,
-				accountConfigId,
-			});
-		}
-		return { kind: "applied" };
+	const applyLabelTo = async (messageId: string): Promise<void> => {
+		if (!applyLabel) return;
+		await client.messageLabel.apply({
+			messageId,
+			labelId: predicate.actionLabelId,
+			accountConfigId,
+		});
 	};
 
 	const applyWithMoves = () =>
 		moveService.moveSideBySide(
 			accountConfigId,
 			messageIds,
-			async (messageId, move): Promise<MessageOutcome> => {
+			async (messageId) => {
 				const source = await sourceOf(messageId);
-				if (applyLabel && source.accountId !== folderAccountId) {
-					return { kind: "skipped" };
-				}
+				// A folder of another account is not this action's to fill: that mail is
+				// skipped, label and all, as if it had not matched.
+				if (applyLabel && source.accountId !== folderAccountId) return;
 				// The label goes first. A job that is cut off runs again, and by then it
 				// no longer finds a mail that has left the folder it looks in.
 				await applyLabelTo(messageId);
-				const outcome = await move(
+				return [
 					messageId,
 					predicate.actionMailboxId,
 					source.accountId,
 					source.mailboxId,
-				);
-				return outcome === "refused"
-					? { kind: "skipped" }
-					: { kind: "applied" };
+				];
 			},
 		);
 
@@ -597,7 +588,7 @@ export const applyOrganize = async (
 		: await settleSideBySide(messageIds, applyLabelTo);
 	for (const [index, end] of ended.entries()) {
 		if (end.status === "fulfilled") {
-			if (end.value.kind === "applied") result.applied += 1;
+			if (end.value !== "refused") result.applied += 1;
 			continue;
 		}
 		const reason =
@@ -802,7 +793,7 @@ export const backApplyFilter = async (
 		return prepared;
 	};
 	/** The folder the filter moves this mail to, or undefined when it does nothing. */
-	const folderFor = async (messageId: string): Promise<string | undefined> => {
+	const folderFor = async (messageId: string) => {
 		const stored = await client.message
 			.get(messageId)
 			.catch((error: unknown) => {
@@ -823,21 +814,22 @@ export const backApplyFilter = async (
 		const decision = pipeline.decide(prepared, message);
 		const move = (decision.move?.filterId ?? filterId) === filterId;
 		if (!move && filter.actionLabelId === FILTER_NO_ACTION) return;
-		return move ? destination : FILTER_NO_ACTION;
+		return { messageId, folder: move ? destination : FILTER_NO_ACTION };
 	};
 	const folders = await settleSideBySide(match.messageIds, folderFor);
 	const mailsByFolder = new Map<string, string[]>();
-	for (const [index, messageId] of match.messageIds.entries()) {
-		const folder = folders[index];
-		if (folder?.status !== "fulfilled" || folder.value === undefined) continue;
-		const mails = mailsByFolder.get(folder.value) ?? [];
-		mailsByFolder.set(folder.value, [...mails, messageId]);
+	for (const end of folders) {
+		if (end.status === "rejected" || !end.value) continue;
+		const { folder, messageId } = end.value;
+		const mails = mailsByFolder.get(folder);
+		if (mails) mails.push(messageId);
+		else mailsByFolder.set(folder, [messageId]);
 	}
-	for (const [actionMailboxId, messageIds] of mailsByFolder) {
+	for (const [actionMailboxId, mails] of mailsByFolder) {
 		const outcome = await applyOrganize(
 			{ client, moveService },
 			accountConfigId,
-			messageIds,
+			mails,
 			{ ...predicate, actionMailboxId },
 		);
 		result.applied += outcome.applied;

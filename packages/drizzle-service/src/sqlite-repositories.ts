@@ -75,7 +75,11 @@ export const composeSqliteRepositories = (
 		mailboxLock: new MailboxLockRepo(mail.db),
 		message,
 		messageFlag: new DrizzleMessageFlagRepository(mail.db),
-		outboxMessage: new OutboxMessageRepo(mail.db, mail.batch),
+		outboxMessage: new OutboxMessageRepo(
+			mail.db,
+			mail.batch,
+			mail.maxBoundParameters,
+		),
 		outboxSchedulingPart: new OutboxSchedulingPartRepo(mail.db),
 		outboxAttachment: new OutboxAttachmentRepo(mail),
 		threadMessage: new DrizzleThreadMessageRepository(mail, searchIndex),

@@ -30,7 +30,11 @@ export const outboxDraftKeySuite = (
 		before(async () => {
 			const opened = await open();
 			close = opened.close;
-			repo = new OutboxMessageRepo(opened.store.db, opened.store.batch);
+			repo = new OutboxMessageRepo(
+				opened.store.db,
+				opened.store.batch,
+				opened.store.maxBoundParameters,
+			);
 		});
 
 		after(() => close());

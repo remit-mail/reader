@@ -325,6 +325,8 @@ describe("whether two addresses are one mailbox at Google", () => {
 		["ada@gmail.com", "ada@example.com", false],
 		["ada@gmail.com", "bob@gmail.com", false],
 		["ada+list@gmail.com", "ada@gmail.com", false],
+		["a.da", "ada@gmail.com", true],
+		["ada", "ada@example.com", false],
 	] as const) {
 		it(`${a} and ${b}: ${same}`, () => {
 			assert.equal(sameMailbox(a, b), same);

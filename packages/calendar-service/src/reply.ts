@@ -18,7 +18,7 @@ import {
  * Where the organizer's copy keeps the DTSTAMP of the reply it last applied for
  * a guest, so a reply that arrives late cannot undo a newer one.
  */
-const APPLIED_REPLY_STAMP = "x-remit-reply-stamp";
+export const APPLIED_REPLY_STAMP = "x-remit-reply-stamp";
 
 /** What looking an event up in one calendar costs. */
 const LOOKUP_WORK = 1_000;
