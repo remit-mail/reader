@@ -1031,9 +1031,11 @@ describe("handleSendMessage OAuth reauth/ACK contract", () => {
 		const a = await arrange(w, { account: oauthAccount });
 		const writes: string[] = [];
 		const account = Object.create(w.repos.account);
-		account.update = (...args: Parameters<typeof w.repos.account.update>) => {
-			writes.push("connectionState");
-			return w.repos.account.update(...args);
+		account.updateSignIn = (
+			...args: Parameters<typeof w.repos.account.updateSignIn>
+		) => {
+			if (args[2].connectionState) writes.push("connectionState");
+			return w.repos.account.updateSignIn(...args);
 		};
 		const outboxMessage = Object.create(w.repos.outboxMessage);
 		outboxMessage.updateIfUnchanged = (

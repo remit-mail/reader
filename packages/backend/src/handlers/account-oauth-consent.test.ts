@@ -427,12 +427,13 @@ describe("an account that already signed in with Microsoft", () => {
 			const resolution = await resolveConnectionCredentials(account, {
 				secrets: client.secrets,
 				tokenService: createAccessTokenService(providers),
-				persistRotatedToken: async () => {},
+				accounts: client.account,
 			});
 
 			assert.deepEqual(resolution, {
 				status: "resolved",
 				credentials: { kind: "accessToken", accessToken: "access-token" },
+				refreshTokenHash: account.oauthRefreshTokenHash,
 			});
 			assert.deepEqual(presented, ["token-from-before"]);
 			assert.deepEqual(redemptions, [

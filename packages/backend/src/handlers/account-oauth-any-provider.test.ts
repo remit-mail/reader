@@ -233,7 +233,7 @@ describe("a provider that only the host knows", () => {
 			await resolveConnectionCredentials(renewed, {
 				secrets: client.secrets,
 				tokenService: createAccessTokenService(providers),
-				persistRotatedToken: async () => {},
+				accounts: client.account,
 			}),
 			{
 				status: "resolved",
@@ -241,6 +241,7 @@ describe("a provider that only the host knows", () => {
 					kind: "accessToken",
 					accessToken: "access for second-token",
 				},
+				refreshTokenHash: renewed.oauthRefreshTokenHash,
 			},
 		);
 	});

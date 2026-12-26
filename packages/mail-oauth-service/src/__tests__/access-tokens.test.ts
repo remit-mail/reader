@@ -105,6 +105,55 @@ describe("the access tokens of an account", () => {
 		assert.equal(refreshes, 3);
 	});
 
+	test("a new sign-in gets a token of its own, also while the old one is refreshed", async () => {
+		const refused = new RefreshTokenError({
+			kind: "reauth-required",
+			code: "invalid_grant",
+		});
+		const answers = Promise.withResolvers<AccessToken>();
+		const tokens = createAccessTokenService(
+			listing(async (refreshToken) =>
+				refreshToken === "newer" ? tokenFor("new") : answers.promise,
+			),
+		);
+		const newer = { ...request, refreshToken: "newer" };
+
+		const old = tokens.getAccessToken(request);
+		assert.equal((await tokens.getAccessToken(newer)).accessToken, "new");
+		answers.reject(refused);
+		await assert.rejects(old, refused);
+		assert.equal((await tokens.getAccessToken(newer)).accessToken, "new");
+	});
+
+	test("a renewed sign-in keeps its access token", async () => {
+		let refreshes = 0;
+		const tokens = createAccessTokenService(
+			listing(async () => ({
+				...tokenFor(`access-${++refreshes}`),
+				refreshToken: "newer",
+			})),
+		);
+
+		await tokens.getAccessToken(request);
+		await tokens.getAccessToken(request);
+		await tokens.getAccessToken({ ...request, refreshToken: "newer" });
+		assert.equal(refreshes, 1);
+	});
+
+	test("one that the provider refused isn't handed out again", async () => {
+		let refreshes = 0;
+		const tokens = createAccessTokenService(
+			listing(async () => tokenFor(`access-${++refreshes}`)),
+		);
+		const answer = async (refused?: string) =>
+			(await tokens.getAccessToken({ ...request, refused })).accessToken;
+
+		assert.equal(await answer(), "access-1");
+		assert.equal(await answer("access-1"), "access-2");
+		assert.equal(await answer("access-1"), "access-2");
+		assert.equal(await answer(), "access-2");
+	});
+
 	test("a failed refresh reaches the caller and isn't kept", async () => {
 		const refused = new RefreshTokenError({
 			kind: "transient",
