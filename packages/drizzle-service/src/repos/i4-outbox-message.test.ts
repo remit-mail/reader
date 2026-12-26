@@ -1,6 +1,11 @@
 import assert from "node:assert";
 import { after, before, describe, test } from "node:test";
-import type { UpdateOutboxMessageInput } from "@remit/data-ports";
+import {
+	mayHaveArrived,
+	type OutboxMessageItem,
+	type UpdateOutboxMessageInput,
+} from "@remit/data-ports";
+import { OutboxMessageStatus } from "@remit/domain-enums";
 import { eq } from "drizzle-orm";
 import { syncBatch } from "../batch.js";
 import { NODE_SQLITE_LIMITS } from "../bound-parameters.js";
@@ -212,6 +217,80 @@ describe("OutboxMessageRepo", () => {
 				.where(eq(outboxMessageTable.outboxMessageId, claim.outboxMessageId));
 
 			assert.equal(await result(), null);
+		});
+	});
+
+	describe("whether a mail may have arrived", () => {
+		const { failed, blocked, queued, sending, unfiled, draft } =
+			OutboxMessageStatus;
+		const mail = async (status: OutboxMessageItem["status"] = queued) => {
+			const accountConfigId = randomId();
+			const created = await repo.create({
+				...makeOutboxInput(randomId(), accountConfigId),
+				status,
+			});
+			const { outboxMessageId } = created;
+			const write = (input: UpdateOutboxMessageInput) =>
+				repo.update(accountConfigId, outboxMessageId, input);
+			return {
+				created,
+				write,
+				since: async () =>
+					(await repo.get(accountConfigId, outboxMessageId)).mayHaveArrivedAt,
+				claim: async () => (await write({ status: sending })).updatedAt,
+				ends: (claim: number, status: OutboxMessageItem["status"]) =>
+					repo.updateIfClaimed(accountConfigId, outboxMessageId, claim, {
+						status,
+					}),
+			};
+		};
+
+		for (const refusal of [failed, blocked, queued] as const) {
+			test(`is said from the claim on, and taken back when it ends as \`${refusal}\``, async () => {
+				const { claim, ends, since } = await mail();
+				assert.equal(await since(), undefined);
+				const only = await claim();
+				assert.equal(await since(), only);
+
+				assert.ok(await ends(only, refusal));
+
+				assert.equal(await since(), undefined);
+			});
+
+			test(`stays said when a later send ends as \`${refusal}\``, async () => {
+				const { claim, ends, since, write } = await mail();
+				const first = await claim();
+				await write({ status: unfiled });
+				await write({ status: draft, textBody: "Hello again" });
+				await write({ status: queued });
+
+				assert.ok(await ends(await claim(), refusal));
+				await ends(first, refusal);
+
+				assert.equal(await since(), first);
+			});
+		}
+
+		test("is taken back by a send that another delivery had given up on", async () => {
+			const { claim, ends, since, write } = await mail();
+			const only = await claim();
+			await write({ status: unfiled });
+
+			assert.equal(await ends(only, queued), null, "its job is over");
+			assert.equal(await since(), only);
+			assert.ok(await ends(only, failed));
+			assert.equal(await since(), undefined);
+		});
+
+		test("stays said for one that an older version left at `unfiled`", async () => {
+			for (const status of [draft, queued]) {
+				const { created, since, write } = await mail(unfiled);
+				assert.equal(mayHaveArrived(created), true);
+
+				await write({ status });
+
+				assert.equal(await since(), created.createdAt);
+			}
 		});
 	});
 
@@ -523,21 +602,24 @@ describe("OutboxMessageRepo", () => {
 			);
 		});
 
-		test("stay when they have another status than the one to delete", async () => {
-			const [unsent, queued] = await repo.createScheduled(
-				messagesTo(guests.slice(0, 2), randomId()),
+		test("stay when they have another status than the one to delete, or may have arrived", async () => {
+			const [unsent, queued, arrived] = await repo.createScheduled(
+				messagesTo(guests.slice(0, 3), randomId()),
 			);
+			for (const status of ["unfiled", "queued", "failed"] as const)
+				await repo.update(accountConfigId, arrived.outboxMessageId, { status });
 			await repo.update(accountConfigId, queued.outboxMessageId, {
 				status: "queued",
 			});
-			const ids = [unsent.outboxMessageId, queued.outboxMessageId];
+			const kept = [queued.outboxMessageId, arrived.outboxMessageId];
+			const ids = [unsent.outboxMessageId, ...kept];
 
 			await repo.deleteMany(accountConfigId, ids, "failed");
 
 			const left = await repo.get(accountConfigId, ids);
 			assert.deepEqual(
-				left.map((row) => row.outboxMessageId),
-				[queued.outboxMessageId],
+				left.map((row) => row.outboxMessageId).sort(),
+				kept.sort(),
 			);
 			assert.equal(await parts().find(unsent.outboxMessageId), null);
 			assert.ok(await parts().find(queued.outboxMessageId));

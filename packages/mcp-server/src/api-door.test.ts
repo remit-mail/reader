@@ -146,7 +146,7 @@ describe("the permissions of the token door", () => {
 			assert.equal((await call("POST", "/messages/delete", body)).status, 200);
 	});
 
-	it("lets no mail that may have arrived go again, unless the token says so", async () => {
+	it("lets no mail that may have arrived change or go again, unless the token says so", async () => {
 		const asked: string[] = [];
 		const door = createApiDoor({
 			origin: ORIGIN,
@@ -164,6 +164,9 @@ describe("the permissions of the token door", () => {
 		for (const [method, path] of [
 			["POST", "/outbox/x/send"],
 			["PATCH", "/outbox/x"],
+			["POST", "/outbox/x/attachments"],
+			["POST", "/outbox/x/attachments/from-message"],
+			["POST", "/outbox/x/attachments/x/complete"],
 			["POST", "/outbox/x/send?mayHaveArrived=true"],
 			["GET", "/outbox/x"],
 		])
@@ -174,6 +177,9 @@ describe("the permissions of the token door", () => {
 				}),
 			);
 		assert.deepEqual(asked, [
+			"?mayHaveArrived=false",
+			"?mayHaveArrived=false",
+			"?mayHaveArrived=false",
 			"?mayHaveArrived=false",
 			"?mayHaveArrived=false",
 			"?mayHaveArrived=true",

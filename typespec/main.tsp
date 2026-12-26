@@ -1953,7 +1953,7 @@ namespace RemitApi {
       @path outboxMessageId: UUID,
       @body input: UpdateOutboxMessageInput,
 
-      @doc("Change a mail that may already have arrived, which is one with the status `unfiled`. It becomes a draft again, so a send can deliver it twice. Without this a program with a token gets 409 for such a mail. The app can leave it out, because it shows the reason beside the button.")
+      @doc("Change a mail that may already have arrived, which is one whose own `mayHaveArrived` is true. It becomes a draft again, so a send can deliver it twice. Without this a program with a token gets 409 for such a mail. The app can leave it out, because it shows the reason beside the button.")
       @extension("x-remit-token-default", false)
       @query(#{ explode: true })
       mayHaveArrived?: boolean,
@@ -1994,7 +1994,7 @@ namespace RemitApi {
       @query(#{ explode: true })
       withoutOriginal?: boolean,
 
-      @doc("Send a mail again that may already have arrived, which is one with the status `unfiled`. Without this a program with a token gets 409 for such a mail. The app can leave it out, because it shows the reason beside the button.")
+      @doc("Send a mail again that may already have arrived, which is one whose own `mayHaveArrived` is true. Without this a program with a token gets 409 for such a mail. The app can leave it out, because it shows the reason beside the button.")
       @extension("x-remit-token-default", false)
       @query(#{ explode: true })
       mayHaveArrived?: boolean,
@@ -2016,9 +2016,15 @@ namespace RemitApi {
     op mintOutboxAttachment(
       @path outboxMessageId: UUID,
       @body input: MintOutboxAttachmentInput,
+
+      @doc("Attach a file to a mail that may already have arrived, which is one whose own `mayHaveArrived` is true. Without this a program with a token gets 409 for such a mail. The app can leave it out, because it shows the reason beside the button.")
+      @extension("x-remit-token-default", false)
+      @query(#{ explode: true })
+      mayHaveArrived?: boolean,
     ):
       | MintOutboxAttachmentResponse
       | OutboxAttachmentRejected
+      | ConflictError
       | UnauthorizedError;
 
     @doc("Copy a file of a received mail to a draft. The same request again gives the same file. A part that is the text of the mail is no file, and gives 404.")
@@ -2032,6 +2038,11 @@ namespace RemitApi {
     op copyOutboxAttachment(
       @path outboxMessageId: UUID,
       @body input: CopyOutboxAttachmentInput,
+
+      @doc("Attach a file to a mail that may already have arrived, which is one whose own `mayHaveArrived` is true. Without this a program with a token gets 409 for such a mail. The app can leave it out, because it shows the reason beside the button.")
+      @extension("x-remit-token-default", false)
+      @query(#{ explode: true })
+      mayHaveArrived?: boolean,
     ):
       | OutboxAttachmentResponse
       | OutboxAttachmentRejected
@@ -2071,7 +2082,16 @@ namespace RemitApi {
     op completeOutboxAttachment(
       @path outboxMessageId: UUID,
       @path outboxAttachmentId: UUID,
-    ): OutboxAttachmentResponse | OutboxAttachmentRejected | UnauthorizedError;
+
+      @doc("Attach a file to a mail that may already have arrived, which is one whose own `mayHaveArrived` is true. Without this a program with a token gets 409 for such a mail. The app can leave it out, because it shows the reason beside the button.")
+      @extension("x-remit-token-default", false)
+      @query(#{ explode: true })
+      mayHaveArrived?: boolean,
+    ):
+      | OutboxAttachmentResponse
+      | OutboxAttachmentRejected
+      | ConflictError
+      | UnauthorizedError;
   }
 
   // ============================================

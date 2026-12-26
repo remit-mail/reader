@@ -959,13 +959,12 @@ describe("reading a message the mail server no longer holds", () => {
 		return { messageId, outcome };
 	};
 
-	it("answers 404 and removes the settled row with its thread entries", async () => {
+	it("answers 404 and keeps the row, because only one folder was asked", async () => {
 		const { messageId, outcome } = await gone();
 
 		assert.ok(outcome instanceof MessageGoneFromServerError);
 		assert.equal(outcome.statusCode, 404);
-		await assert.rejects(messageRow(messageId));
-		assert.deepEqual(await threadRows(messageId), []);
+		assert.equal((await threadRows(messageId)).length, 1);
 	});
 
 	it("answers 409 and deletes nothing while our own move is in flight", async () => {
@@ -979,14 +978,14 @@ describe("reading a message the mail server no longer holds", () => {
 		assert.equal((await threadRows(messageId)).length, 1);
 	});
 
-	// The search for its mail asks every folder; this read asked only one.
-	it("answers 409 and deletes nothing when a move or delete was given back", async () => {
+	// Nothing is under way for such a row, so a wait would have no end.
+	it("answers 404 and keeps the row when a move, delete or search ended without the mail", async () => {
 		const { messageId, outcome } = await gone({
 			status: "active",
 			syncStatus: "abandoned",
 		});
 
-		assert.ok(outcome instanceof MessagePlacementUnsettledError);
+		assert.ok(outcome instanceof MessageGoneFromServerError);
 		assert.equal((await threadRows(messageId)).length, 1);
 	});
 

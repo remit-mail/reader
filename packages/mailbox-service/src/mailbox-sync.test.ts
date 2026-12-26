@@ -172,6 +172,27 @@ describe("a folder with nothing new", () => {
 		assert.equal(after.initialSyncCompletedAt, after.lastMessageSyncAt);
 	});
 
+	it("leaves the count of mail marked as deleted to message sync", async () => {
+		imap.addFolder("INBOX");
+		imap.addFolder("Drafts");
+		imap.deliver("Drafts", eml({}), { flags: ["\\Seen", "\\Deleted"] });
+		const drafts = await seedMailbox(store, account, "Drafts", {
+			overrides: {
+				uidNext: 2,
+				messageCount: 1,
+				deletedCount: 3,
+				highestModseq: imap.highestModseq("Drafts").toString(),
+				lastMessageSyncAt: 1,
+				initialSyncCompletedAt: 1,
+			},
+		});
+
+		const { unsyncedMailboxIds } = await sweep();
+
+		assert.ok(!unsyncedMailboxIds.includes(drafts.mailboxId));
+		assert.equal((await row(drafts)).deletedCount, 3);
+	});
+
 	it("keeps what message sync saved after the server answered STATUS", async () => {
 		imap.addFolder("INBOX");
 		imap.addFolder("Empty");
