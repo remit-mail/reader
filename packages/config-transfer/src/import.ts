@@ -45,6 +45,7 @@ import {
 	FilterState,
 } from "@remit/domain-enums";
 import { type ListedProvider, orderServices } from "@remit/mail-oauth-service";
+import { shownConnection } from "@remit/mailbox-service/account-credentials";
 import { carriesUserFlag } from "./export.js";
 import type { ConfigImportDeps } from "./import-repositories.js";
 import {
@@ -456,6 +457,15 @@ const endpointsAfter = (
 		: { username, email, ...servers };
 };
 
+/** Whether an account can't sync until somebody enters its password or signs in. */
+const waitsForCredential = (account: AccountItem): boolean => {
+	const { connectionState } = shownConnection(account);
+	return (
+		connectionState === ConnectionState.CredentialsMissing ||
+		connectionState === ConnectionState.ReauthRequired
+	);
+};
+
 interface AccountLanding {
 	input: UpdateAccountInput;
 	remove: RemovableAccountField[];
@@ -468,14 +478,15 @@ const landAccount = (
 	account: ConfigAccount,
 ): AccountLanding => {
 	const outdated = outdatedCredentials(held, account);
+	const input = {
+		...changedFields(held, {
+			...endpointsAfter(held, account),
+			...signInAfter(held, account),
+		}),
+		...(outdated.account && { connectionState: landingState(account) }),
+	};
 	return {
-		input: {
-			...changedFields(held, {
-				...endpointsAfter(held, account),
-				...signInAfter(held, account),
-			}),
-			...(outdated.account && { connectionState: landingState(account) }),
-		},
+		input,
 		remove: [
 			...(outdated.account ? (["passwordHash", "lastError"] as const) : []),
 			...(outdated.smtp ? (["smtpPasswordHash"] as const) : []),
@@ -483,7 +494,8 @@ const landAccount = (
 				? (["oauthRefreshTokenHash", "oauthTokenUpdatedAt"] as const)
 				: []),
 		],
-		needsCredential: outdated.account,
+		needsCredential:
+			outdated.account || waitsForCredential({ ...held, ...input }),
 	};
 };
 

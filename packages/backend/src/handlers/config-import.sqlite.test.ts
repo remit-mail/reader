@@ -909,6 +909,26 @@ describe("the provider of an account, through an export and an import", () => {
 			);
 		});
 
+		it(`asks again for an account that ${kind}, until somebody signs in`, async () => {
+			const file = await fileWith(account);
+			await imported(file);
+
+			const again = await imported(file);
+			assert.deepEqual(again.accountsNeedingCredentials, [ACCOUNT_ID]);
+
+			await repos.account.update(
+				ACCOUNT_ID,
+				account.authType === "oauth"
+					? {
+							oauthRefreshTokenHash: "stored-token",
+							connectionState: "not_authenticated",
+						}
+					: { passwordHash: "stored-password" },
+			);
+			const after = await imported(file);
+			assert.deepEqual(after.accountsNeedingCredentials, []);
+		});
+
 		it(`changes nothing when the file comes back to an account that ${kind}`, async () => {
 			const { updatedAt: _before, ...before } = await given(account);
 
@@ -919,6 +939,15 @@ describe("the provider of an account, through an export and an import", () => {
 			assert.deepEqual(after, before);
 		});
 	}
+
+	it("asks to sign in again when the provider ended the sign-in", async () => {
+		const file = await fileWith(SIGNED_IN);
+		await given({ ...SIGNED_IN, connectionState: "reauth_required" });
+
+		const report = await imported(file);
+
+		assert.deepEqual(report.accountsNeedingCredentials, [ACCOUNT_ID]);
+	});
 
 	it("takes a version 4 file with a Microsoft account, in the form such a row has", async () => {
 		const source = await fileWith({
