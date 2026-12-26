@@ -1,4 +1,5 @@
 import { domainToASCII } from "node:url";
+import type { AddressFlags } from "@remit/data-ports";
 import { MACHINE_MAILBOX_NAMES } from "@remit/data-ports/machine-mailbox";
 import { AddressRole, MailboxSpecialUse } from "@remit/domain-enums";
 import { eq, or, type SQL, sql } from "drizzle-orm";
@@ -12,6 +13,11 @@ import { containsFolded, foldedPosition } from "./contains-folded.js";
 // in is decided by which of those matched and where (#704). Substring scan,
 // ASCII fold (C10). Every term reaches the scan already folded by JavaScript
 // (`punyVariants`), so the SQL `lower()` on it changes nothing.
+//
+// D1 takes 100 parameters in one statement, so only what the caller sends is
+// bound. Every constant is written into the statement.
+
+const text = (value: string): SQL => sql.raw(`'${value}'`);
 
 const SEARCH_COLUMNS = [
 	sql`${addressTable.normalizedEmail}`,
@@ -105,7 +111,8 @@ const rankOneTerm = (term: string): SQL<number> => {
 		...SEARCH_COLUMNS.map((column) => containsFolded(column, term)),
 	];
 	const arms = tiers.map(
-		(condition, index) => sql`when ${condition} then ${tiers.length - index}`,
+		(condition, index) =>
+			sql`when ${condition} then ${sql.raw(String(tiers.length - index))}`,
 	);
 	return sql<number>`case ${sql.join(arms, sql` `)} else 0 end`;
 };
@@ -113,11 +120,14 @@ const rankOneTerm = (term: string): SQL<number> => {
 // `json_extract` raises on text that is not JSON, and this runs on every row in
 // the account's scan — one unparseable `flags` value would take the whole
 // account's autocomplete down rather than its own row.
-const flagValue = (name: string): SQL<number> =>
-	sql<number>`coalesce(json_extract(coalesce(nullif(${addressTable.flags}, ''), '{}'), ${`$.${name}.value`}), 0)`;
+const flagAt = (path: SQL | string): SQL<number> =>
+	sql<number>`coalesce(json_extract(coalesce(nullif(${addressTable.flags}, ''), '{}'), ${path}), 0)`;
+
+const flagValue = (name: keyof AddressFlags): SQL<number> =>
+	flagAt(text(`$.${name}.value`));
 
 export const addressFlagSet = (name: string): SQL =>
-	sql`${flagValue(name)} = 1`;
+	sql`${flagAt(`$.${name}.value`)} = 1`;
 
 /** The account's own standing for the sender: a VIP first, then one it trusts. */
 export const addressPreference = (): SQL<number> =>
@@ -129,10 +139,6 @@ const accountHasCorresponded = (): SQL<number> =>
 
 const accountHasFlagged = (): SQL<number> =>
 	sql<number>`(${flagValue("blocked")} + ${flagValue("muted")})`;
-
-// Every value below is written into the statement rather than bound: D1 takes
-// 100 parameters in one statement and the ranking already takes most of those.
-const text = (value: string): SQL => sql.raw(`'${value}'`);
 
 const localPart = sql`lower(${addressTable.localPart})`;
 
