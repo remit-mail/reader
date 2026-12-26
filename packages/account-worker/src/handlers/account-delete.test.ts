@@ -3,7 +3,11 @@ import { mkdir, mkdtemp, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { after, before, describe, it } from "node:test";
+import type { AccountConfigItem } from "@remit/data-ports";
+import { ensureAccountConfig } from "@remit/data-ports/account-config";
+import { base36uuid } from "@remit/data-ports/id";
 import { recordingQueue } from "@remit/data-ports/recording-queue";
+import { CalendarSource } from "@remit/domain-enums";
 import {
 	composeSqliteRepositories,
 	messageObjectsInMemory,
@@ -15,6 +19,7 @@ import { createShippedSqliteFiles } from "@remit/drizzle-service/test-sqlite";
 import { noopLogger } from "@remit/logger";
 import { cascadeServicesOf } from "../cascade.js";
 import { buildRelationalDeletionCapabilities } from "../compose-relational.js";
+import type { DeletionCapabilities } from "../deletion-port.js";
 import type { AccountDeleteFinalizeEvent } from "../events.js";
 import {
 	finalizeAccountDelete,
@@ -63,6 +68,7 @@ describe("account delete on a host that runs the finalize step from its own queu
 	it("signs out, queues the finalize step, and the finalize step erases the tenant", async () => {
 		const accountConfig = await repositories.accountConfig.create({
 			userId: "user000000000000000000001",
+			deletedAt: Date.now(),
 		});
 		const { accountConfigId } = accountConfig;
 		await repositories.accountExportRequest.create({
@@ -133,5 +139,170 @@ describe("account delete on a host that runs the finalize step from its own queu
 			services,
 			capabilities,
 		});
+	});
+
+	const storedBy = (accountConfigId: string, name: string) => [
+		`accounts/${accountConfigId}/${name}/body.eml`,
+		`exports/${accountConfigId}/${name}/export.zip`,
+	];
+
+	/** An account config with a label, a calendar and two stored files. */
+	const accountWith = async (accountConfigId: string, name: string) => {
+		const config = await ensureAccountConfig(
+			repositories.accountConfig,
+			accountConfigId,
+		);
+		await repositories.label.create({ accountConfigId, name });
+		await repositories.calendarCollection.create({
+			accountConfigId,
+			urlSegment: name,
+			displayName: name,
+			source: CalendarSource.Default,
+		});
+		for (const key of storedBy(accountConfigId, name)) {
+			await writeUnder(process.env.STORAGE_LOCAL_PATH ?? "", key);
+		}
+		return config;
+	};
+
+	const heldBy = async (accountConfigId: string, name: string) => {
+		const [config] = await repositories.accountConfig.get([accountConfigId]);
+		return {
+			config,
+			labels: (
+				await repositories.label.listByAccountConfig(accountConfigId)
+			).map((label) => label.name),
+			calendars: (
+				await repositories.calendarCollection.listByAccountConfig(
+					accountConfigId,
+				)
+			).map((calendar) => calendar.displayName),
+			files: await Promise.all(
+				storedBy(accountConfigId, name).map((key) =>
+					exists(join(process.env.STORAGE_LOCAL_PATH ?? "", key)),
+				),
+			),
+		};
+	};
+
+	const NOTHING = {
+		config: undefined,
+		labels: [],
+		calendars: [],
+		files: [false, false],
+	};
+	const all = (config: AccountConfigItem, name: string) => ({
+		config,
+		labels: [name],
+		calendars: [name],
+		files: [true, true],
+	});
+
+	const finalizeWith = (
+		accountConfigId: string,
+		capabilities: Partial<DeletionCapabilities> = {},
+	): Promise<void> =>
+		finalizeAccountDelete(
+			{ type: "FinalizeAccountDelete", accountConfigId },
+			noopLogger,
+			{
+				services: cascadeServicesOf(repositories),
+				capabilities: {
+					...buildRelationalDeletionCapabilities(),
+					...capabilities,
+				},
+			},
+		);
+
+	const markDeleted = (accountConfigId: string) =>
+		repositories.accountConfig.update(accountConfigId, {
+			state: "deleting",
+			deletedAt: Date.now(),
+		});
+
+	it("keeps what came after the removal when its jobs run again", async () => {
+		const accountConfigId = base36uuid();
+		await accountWith(accountConfigId, "before");
+		await markDeleted(accountConfigId);
+		await finalizeWith(accountConfigId);
+		assert.deepEqual(await heldBy(accountConfigId, "before"), NOTHING);
+
+		const config = await accountWith(accountConfigId, "after");
+		await finalizeWith(accountConfigId);
+		await processAccountDelete(
+			{ type: "AccountDelete", accountConfigId, userId: "auth-user-2" },
+			noopLogger,
+			{
+				services: cascadeServicesOf(repositories),
+				signOut: () => assert.fail("signed out"),
+				enqueueFinalize: () => assert.fail("queued"),
+			},
+		);
+
+		assert.deepEqual(
+			await heldBy(accountConfigId, "after"),
+			all(config, "after"),
+		);
+	});
+
+	it("ends a removal that was cut off, wherever it stopped", async () => {
+		const real = buildRelationalDeletionCapabilities();
+		const cutOff = () => Promise.reject(new Error("cut off"));
+		const stops: Partial<DeletionCapabilities>[] = [
+			{ eraseAccountConfig: cutOff },
+			{
+				eraseAccountConfig: (...args) =>
+					real.eraseAccountConfig(...args).then(cutOff),
+			},
+			{ deleteStoragePrefix: cutOff },
+			{
+				deleteStoragePrefix: (prefix, log) =>
+					prefix.startsWith("exports/")
+						? cutOff()
+						: real.deleteStoragePrefix(prefix, log),
+			},
+		];
+		for (const stop of stops) {
+			const accountConfigId = base36uuid();
+			await accountWith(accountConfigId, "before");
+			await markDeleted(accountConfigId);
+
+			await assert.rejects(finalizeWith(accountConfigId, stop), /cut off/);
+			await finalizeWith(accountConfigId);
+
+			assert.deepEqual(await heldBy(accountConfigId, "before"), NOTHING);
+		}
+	});
+
+	it("stops when another delivery ended the removal meanwhile", async () => {
+		const real = buildRelationalDeletionCapabilities();
+		const steps = [
+			"assertReady",
+			"invalidateContent",
+			"eraseAccountConfig",
+			"deleteStoragePrefix",
+		] as const;
+		for (const slow of steps) {
+			const accountConfigId = base36uuid();
+			await accountWith(accountConfigId, "before");
+			await markDeleted(accountConfigId);
+			let config: AccountConfigItem | undefined;
+
+			await finalizeWith(accountConfigId, {
+				[slow]: async (...args: [never, never]) => {
+					await real[slow](...args);
+					if (config) return;
+					await finalizeWith(accountConfigId);
+					config = await accountWith(accountConfigId, "after");
+				},
+			});
+
+			assert.ok(config);
+			assert.deepEqual(
+				await heldBy(accountConfigId, "after"),
+				all(config, "after"),
+				slow,
+			);
+		}
 	});
 });
