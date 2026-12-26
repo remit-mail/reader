@@ -14,7 +14,7 @@ remit update            # install the current release
 remit update --check    # report what is available, change nothing
 ```
 
-An update takes the instance offline while it runs. Before anything stops, the updater snapshots both databases; after the new version starts, a gate checks migrations, health and the API before the full stack comes back. A failed update restores the snapshot and the earlier version on its own.
+An update takes the instance offline while it runs. Once everything has stopped, the updater copies the databases; after the new version starts, a gate checks migrations, health and the API before the full stack comes back. A failed update puts the databases and the earlier version back on its own.
 
 `remit status` reports the running version, the last check and the last update's outcome.
 

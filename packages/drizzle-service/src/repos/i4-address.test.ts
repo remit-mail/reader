@@ -8,7 +8,7 @@ import type { SqliteConnection, SqliteHandle } from "../sqlite.js";
 import { createSqliteRepositories } from "../sqlite-repositories.js";
 import { createTestDb, randomId } from "../test-db.js";
 import { queryPlan, selectsIssuedDuring } from "../test-query-plan.js";
-import { sharedDatabases } from "../test-sqlite.js";
+import { savedAccount, sharedDatabases } from "../test-sqlite.js";
 import { AddressRepo } from "./i4-address.js";
 import { messageObjectsInMemory } from "./message-objects.js";
 
@@ -1464,7 +1464,7 @@ describe("AddressRepo", () => {
 
 		test("an address stays offered when mail in Sent names it, not when received mail does", async () => {
 			const accountConfigId = randomId();
-			const accountId = randomId();
+			const accountId = await savedAccount(db);
 			const repos = createSqliteRepositories(
 				sharedDatabases({ db, immediate }),
 				NODE_SQLITE_LIMITS,

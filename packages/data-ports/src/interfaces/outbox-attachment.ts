@@ -33,7 +33,7 @@ export type ReserveOutboxAttachmentResult =
 	| { outcome: "OverCountCap"; usedBytes: number };
 
 export interface IOutboxAttachmentRepository {
-	/** Atomically claim room on a draft under the supplied caps, counting rows that satisfy holdsRoom. An id the draft already has keeps its row, which is the answer. */
+	/** Atomically claim room on a draft under the supplied caps, counting rows that satisfy holdsRoom. An id the draft already has keeps its row, which is the answer. Throws NotFound when the draft is gone. */
 	reserve(
 		input: CreateOutboxAttachmentInput,
 		cap: OutboxAttachmentCap,

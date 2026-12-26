@@ -1,3 +1,4 @@
+import type { AccountConfigRemoval } from "@remit/data-ports";
 import type { Logger } from "@remit/logger";
 import type { CascadeEntity } from "./cascade.js";
 
@@ -31,7 +32,8 @@ export interface DeletionCapabilities {
 	cascadeDelete(entities: CascadeEntity[], log: Logger): Promise<void>;
 	/**
 	 * Remove every row an account config owns except the AccountConfig row,
-	 * which the caller deletes last. Relational: one keyed delete per table.
+	 * which the caller deletes last. Relational: one keyed delete per table. A
+	 * later removal has another mark, and its rows in the app database stay.
 	 */
-	eraseAccountConfig(accountConfigId: string, log: Logger): Promise<void>;
+	eraseAccountConfig(removal: AccountConfigRemoval, log: Logger): Promise<void>;
 }

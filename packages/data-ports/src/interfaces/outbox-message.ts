@@ -114,6 +114,9 @@ export interface ScheduledOutboxMessageInput {
  * - Only `updateIfClaimed` removes it, when that very claim was certainly refused.
  * - Any other status keeps it. A mail that leaves `unfiled` without one, which an
  *   older version can have written, gets its `createdAt`.
+ *
+ * A method that makes messages for an account throws `AccountRemovedError`, and
+ * leaves none of them, when the person removed that account meanwhile.
  */
 export interface IOutboxMessageRepository {
 	create(input: CreateOutboxMessageInput): Promise<OutboxMessageItem>;
@@ -238,10 +241,13 @@ export interface IOutboxMessageRepository {
 	 *
 	 * Answers `null` and changes nothing when the message changed since `read`, is
 	 * on its way, may have arrived, or has a file that is not in `move.files`.
+	 *
+	 * Throws `AccountRemovedError` when the person removed that account meanwhile,
+	 * and the message is still with the account that it was read from.
 	 */
 	moveToAccount(
 		accountConfigId: string,
-		read: Pick<OutboxMessageItem, "outboxMessageId" | "updatedAt">,
+		read: OutboxMessageItem,
 		move: OutboxMessageMove,
 		input: UpdateOutboxMessageInput,
 	): Promise<OutboxMessageItem | null>;

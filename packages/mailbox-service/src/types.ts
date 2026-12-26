@@ -41,6 +41,20 @@ export class MailConnectionError extends Error {
 	}
 }
 
+/**
+ * A move that is a copy and then an erase stopped halfway. Running it again can
+ * copy a mail twice, so only the person decides about that.
+ */
+export class MoveBrokenOffError extends Error {
+	constructor(source: string, destination: string, cause?: unknown) {
+		super(
+			`The move of the mail in “${source}” to “${destination}” stopped halfway, so some of it can be in both folders. Deleting the folder again copies that mail once more`,
+			{ cause },
+		);
+		this.name = "MoveBrokenOffError";
+	}
+}
+
 /** How much of a mail is fetched at once. A larger mail is stored as its pieces come. */
 export const FETCHED_PIECE_BYTES = 2 * 1024 * 1024;
 
@@ -77,6 +91,14 @@ export class FlagRefusedError extends Error {
 	constructor(mailboxPath: string, uid: number, flagName: string) {
 		super(`IMAP STORE of ${flagName} on UID ${uid} refused in ${mailboxPath}`);
 		this.name = "FlagRefusedError";
+	}
+}
+
+/** The server answered, and the folder no longer has the message. Another folder can have it. */
+export class MailLeftFolderError extends Error {
+	constructor(mailboxPath: string, uid: number) {
+		super(`Message UID ${uid} is no longer in ${mailboxPath}`);
+		this.name = "MailLeftFolderError";
 	}
 }
 
@@ -369,7 +391,8 @@ export interface IImapConnection {
 	/**
 	 * Add or remove one flag of one message. Requires the mailbox to be open for
 	 * writing. Throws {@link FlagRefusedError} when the server still shows the
-	 * read or star state from before.
+	 * read or star state from before, and {@link MailLeftFolderError} when a read
+	 * or star change finds no message.
 	 */
 	changeFlag(
 		uid: number,
@@ -421,8 +444,11 @@ export interface IImapConnection {
 	 * Move every message in the open mailbox with one `UID MOVE 1:*`, so the
 	 * command stays short however large the folder is.
 	 * Requires mailbox to be open.
+	 * Answers false when the server refused, and throws when the connection is lost.
+	 * On a server without MOVE that is a `MoveBrokenOffError`, and so is an erase
+	 * that the server refused after the copy.
 	 */
-	moveAllMessages(destination: string): Promise<void>;
+	moveAllMessages(destination: string): Promise<boolean>;
 	/**
 	 * Copy messages to another mailbox.
 	 * Returns mapping of source UIDs to destination UIDs.

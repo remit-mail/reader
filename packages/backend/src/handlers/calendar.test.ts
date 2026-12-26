@@ -1247,6 +1247,46 @@ describe("a subscribed calendar", () => {
 		}
 	});
 
+	it("refuses another time zone for a connected calendar, and takes the one it has", async (t) => {
+		const account = anAccount();
+		const timezone = "Europe/Amsterdam";
+		const connected = await client.calendarCollection.createExclusive({
+			accountConfigId: account.accountConfigId,
+			urlSegment: "family",
+			displayName: "Family",
+			timezone,
+			source: CalendarSource.Connected,
+			subscriptionEnabled: true,
+		});
+		assert.ok(connected);
+		const update = (patch: Parameters<typeof updateCalendarFor>[3]) =>
+			updateCalendarFor(
+				account.deps(),
+				account.accountConfigId,
+				connected.calendarId,
+				patch,
+			);
+		const load = t.mock.method(
+			account.deps().calendarStore.repos.calendarObject,
+			"listByCalendar",
+		);
+
+		for (const other of ["America/New_York", ""]) {
+			const refused = await update({ displayName: "Ours", timezone: other });
+			assert.ok(!refused.ok);
+			assert.equal(badRequest(refused.error).body.code, "connected_calendar");
+		}
+		const held = await account.collection(connected.calendarId);
+		assert.equal(held?.timezone, timezone);
+		assert.equal(held?.displayName, "Family");
+
+		const renamed = await update({ displayName: "Ours", timezone });
+		assert.ok(renamed.ok);
+		assert.equal(renamed.value.displayName, "Ours");
+		assert.equal(renamed.value.timezone, timezone);
+		assert.equal(load.mock.callCount(), 0);
+	});
+
 	it("reads its feed in full after it was resumed or got another time zone", async () => {
 		const account = anAccount();
 		const created = await subscribe(account);

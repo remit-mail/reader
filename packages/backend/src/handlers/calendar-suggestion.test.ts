@@ -351,6 +351,14 @@ const fileInThread = async (
 	messageId: string,
 	threadId: string,
 ): Promise<void> => {
+	await client.message.create({
+		messageId,
+		mailboxId: "mbx-inbox",
+		uid: 1,
+		sequenceNumber: 1,
+		rfc822Size: 1,
+		internalDate: 1,
+	});
 	await client.threadMessage.create({
 		accountConfigId,
 		threadId,

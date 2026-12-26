@@ -31,7 +31,7 @@ export const mailboxCreated = (result: CreateMailboxResult): MailboxItem => {
 	return result.mailbox;
 };
 
-/** A folder for a test to save mail in. Resolves its id. */
+/** A folder for a test to save mail in, of an account that is there. Resolves its id. */
 export const folderAt = async (
 	mailboxes: IMailboxRepository,
 	fullPath: string,

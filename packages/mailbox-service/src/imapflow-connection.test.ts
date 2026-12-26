@@ -17,6 +17,7 @@ import {
 	type ImapMessage,
 	MailConnectionError,
 	MailCutOffError,
+	MailLeftFolderError,
 } from "./types.js";
 
 describe("toIsoDateString", () => {
@@ -807,85 +808,74 @@ describe("ImapFlowConnection.deleteMessages", () => {
 
 describe("ImapFlowConnection.changeFlag", () => {
 	/**
-	 * imapflow answers a STORE with `answer`, the search after it with `matched`, and
-	 * a fetch of the mail with `flags`, or without the mail.
+	 * imapflow answers a STORE with `answer`, a fetch of the mail after it with
+	 * `flags`, or without the mail, and then a search for the mail with `matched`.
 	 */
 	const changing = (
 		answer: boolean,
 		matched: number[] | false,
 		flags?: string[],
 	) => {
-		const searches: unknown[] = [];
 		const connection = buildConnectionWithClient({
 			messageFlagsAdd: async () => answer,
 			messageFlagsRemove: async () => answer,
-			search: async (query: unknown) => {
-				searches.push(query);
-				return matched;
-			},
+			search: async () => matched,
 			fetchOne: async () => flags && { uid: 5, seq: 1, flags: new Set(flags) },
 		});
 		Object.assign(connection as unknown as Record<string, unknown>, {
 			currentMailbox: "INBOX",
 		});
-		return { connection, searches };
+		return connection;
 	};
 
-	it("takes a change as done only when the server shows it", async () => {
-		for (const answer of [true, false]) {
-			await changing(answer, []).connection.changeFlag(5, "\\Seen", "add");
-			await assert.rejects(
-				changing(answer, [5], []).connection.changeFlag(5, "\\Seen", "add"),
-				FlagRefusedError,
-			);
-			await assert.rejects(
-				changing(answer, [5], ["\\Seen"]).connection.changeFlag(
-					5,
-					"\\Seen",
-					"remove",
-				),
-				FlagRefusedError,
-			);
-		}
-	});
+	const changes = [
+		{ flagName: "\\Seen", operation: "add", wanted: ["\\Seen"], before: [] },
+		{ flagName: "\\Seen", operation: "remove", wanted: [], before: ["\\Seen"] },
+		{
+			flagName: "\\Flagged",
+			operation: "add",
+			wanted: ["\\Flagged"],
+			before: [],
+		},
+		{
+			flagName: "\\Flagged",
+			operation: "remove",
+			wanted: [],
+			before: ["\\Flagged"],
+		},
+	] as const;
 
-	it("believes the mail itself when the search still finds the old state", async () => {
-		await changing(true, [5], ["\\Seen"]).connection.changeFlag(
-			5,
-			"\\Seen",
-			"add",
-		);
-		await changing(true, [5], []).connection.changeFlag(5, "\\Seen", "remove");
-	});
+	for (const { flagName, operation, wanted, before } of changes) {
+		it(`takes a change as done only when the mail shows it: ${operation} ${flagName}`, async () => {
+			for (const answer of [true, false]) {
+				const change = (matched: number[], flags?: readonly string[]) =>
+					changing(answer, matched, flags && [...flags]).changeFlag(
+						5,
+						flagName,
+						operation,
+					);
+				await change([5], wanted);
+				await assert.rejects(change([5], before), FlagRefusedError);
+				await assert.rejects(change([]), MailLeftFolderError);
+			}
+		});
+	}
 
-	it("fails without a verdict when the server gives no flags", async () => {
+	it("fails without a verdict when the server gives no flags of a mail it has", async () => {
 		await assert.rejects(
-			changing(true, [5]).connection.changeFlag(5, "\\Seen", "add"),
+			changing(true, [5]).changeFlag(5, "\\Seen", "add"),
 			/No flags for uid 5/,
 		);
 	});
 
-	it("looks for the state from before the change", async () => {
-		for (const [flagName, operation, before] of [
-			["\\Seen", "add", { seen: false }],
-			["\\Seen", "remove", { seen: true }],
-			["\\Flagged", "add", { flagged: false }],
-			["\\Flagged", "remove", { flagged: true }],
-		] as const) {
-			const { connection, searches } = changing(true, []);
-			await connection.changeFlag(5, flagName, operation);
-			assert.deepEqual(searches, [{ uid: "5", ...before }]);
-		}
-	});
-
 	it("fails without a verdict when the connection broke", async () => {
 		await assert.rejects(
-			changing(false, false).connection.changeFlag(5, "\\Seen", "add"),
+			changing(false, false).changeFlag(5, "\\Seen", "add"),
 			/SEARCH failed/,
 		);
 	});
 
 	it("accepts a server that keeps no keywords", async () => {
-		await changing(false, [5]).connection.changeFlag(5, "$Junk", "add");
+		await changing(false, [5]).changeFlag(5, "$Junk", "add");
 	});
 });
