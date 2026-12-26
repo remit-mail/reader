@@ -138,6 +138,11 @@ const repositoriesWithFilter = (
 			}),
 		},
 		labelMailbox: { listByLabel: async () => [] },
+		syncWarning: {
+			recordFailures: async () => {},
+			listByMailboxId: async () => [],
+			deleteMany: async () => {},
+		},
 	}) as unknown as RemitClientRepositories;
 
 const storage = {
@@ -194,6 +199,7 @@ const readBodyThroughClient = async (
 		{
 			mailboxId: "mb-inbox",
 			fullPath: "INBOX",
+			uidValidity: 1,
 			placement: "inbox",
 			createdAt: 0,
 		},

@@ -3,7 +3,7 @@
 # mid-write can leave one behind. It never belongs in git.
 .remit-mount-identity
 
-# `remit restart` records the profile services it stopped here, and clears the
-# file once they are back. A run killed in between leaves one for the next
-# restart to act on. Deployment state, never source.
+# `remit restart` and `remit update` record the services they stopped here, and
+# clear the file once those are back. A run killed in between leaves one for the
+# next of either to act on. Deployment state, never source.
 .remit-profiles-held
