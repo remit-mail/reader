@@ -40,6 +40,7 @@ import { SmtpConnectionError } from "@remit/smtp-service";
 import {
 	type FakeSmtp,
 	type FakeSmtpOptions,
+	loginsThatBreakOff,
 	startFakeSmtp,
 } from "@remit/smtp-service/test-fake-smtp";
 import { createMockStorageService } from "@remit/storage-service";
@@ -967,6 +968,37 @@ describe("handleSendMessage OAuth reauth/ACK contract", () => {
 		authType: AccountAuthType.Oauth,
 		provider: "google",
 	};
+
+	it("never leaves a mail at sending when a login breaks off, and sends one that waits once", async (t) => {
+		const statuses = new Set<string>();
+		for (const options of loginsThatBreakOff()) {
+			const breaksOff = await startFakeSmtp(options);
+			t.after(breaksOff.close);
+			const a = await arrange(w, { account: oauthAccount });
+
+			await handleSendMessage(
+				a.event,
+				{ ...w.ctx, getSocket: socketTo(breaksOff.port) },
+				1,
+			).catch((error) => assert.ok(error instanceof SmtpConnectionError));
+
+			assert.deepEqual(breaksOff.received, []);
+			const { status } = await outboxRow(w, a);
+			statuses.add(status);
+			if (status !== OutboxMessageStatus.queued) continue;
+
+			w.smtp.mails.length = 0;
+			await handleSendMessage(a.event, w.ctx, 2);
+			await handleSendMessage(a.event, w.ctx, 3);
+			assert.equal(mailsTaken(w), 1);
+			assert.equal((await outboxRow(w, a)).status, OutboxMessageStatus.sent);
+		}
+		// The second is for a login that the server refused.
+		assert.deepEqual(
+			[...statuses].sort(),
+			[OutboxMessageStatus.blocked, OutboxMessageStatus.queued].sort(),
+		);
+	});
 
 	it("says what went out only when the server files a copy by itself", async () => {
 		for (const [account, filesCopy] of [

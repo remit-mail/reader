@@ -241,6 +241,51 @@ describe("runQueuePoller", () => {
 		assert.ok(received.includes(`${QUEUE_URL}-held`));
 	});
 
+	it("works on the next message while another loop of the queue is busy", async () => {
+		const waiting = [buildMessage("slow"), buildMessage("next")];
+		const heartbeats: string[] = [];
+		const { promise: nextIsDone, resolve: finishNext } =
+			Promise.withResolvers<void>();
+
+		const sendMock = mock.method(
+			SQSClient.prototype,
+			"send",
+			// biome-ignore lint/suspicious/noExplicitAny: minimal SDK command shape, not worth typing per-command here
+			async function (this: SQSClient, command: any) {
+				if (command.constructor.name !== "ReceiveMessageCommand") return {};
+				const message = waiting.shift();
+				if (!message) process.emit("SIGWINCH", "SIGWINCH");
+				return { Messages: message ? [message] : [] };
+			},
+		);
+
+		try {
+			await runQueuePoller({
+				targets: [
+					{
+						queueUrl: QUEUE_URL,
+						handler: async (event: SQSEvent) => {
+							if (event.Records[0]?.messageId === "slow") await nextIsDone;
+							else finishNext();
+						},
+						functionName: "test",
+						loops: 2,
+					},
+				],
+				log: buildLog(),
+				signals: ["SIGWINCH"],
+				createHeartbeat: (name) => {
+					heartbeats.push(name);
+					return async () => {};
+				},
+			});
+		} finally {
+			sendMock.mock.restore();
+		}
+
+		assert.deepEqual(heartbeats, ["remit-test", "remit-test-2"]);
+	});
+
 	it("keeps polling and logs when a heartbeat write fails", async () => {
 		let receiveCalls = 0;
 		const log = buildLog();

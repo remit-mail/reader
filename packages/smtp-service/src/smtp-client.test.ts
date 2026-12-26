@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import net from "node:net";
-import { after, describe, it } from "node:test";
+import { after, before, describe, it, mock } from "node:test";
 import type { MailMessage } from "./message-builder.js";
 import {
 	directSmtpSocket,
@@ -13,6 +13,7 @@ import {
 import {
 	type FakeSmtp,
 	type FakeSmtpOptions,
+	loginsThatBreakOff,
 	startFakeSmtp,
 } from "./test-fake-smtp.js";
 
@@ -303,6 +304,74 @@ describe("sendMail", () => {
 				error.kind === "network" &&
 				error.afterData,
 		);
+	});
+
+	it("ends however a login breaks off, before any of the message left", async () => {
+		await Promise.all(
+			[
+				{ kind: "password", password: "secret" } as const,
+				{ kind: "accessToken", accessToken: "token-abc" } as const,
+			].flatMap((credentials) =>
+				loginsThatBreakOff().map(async (options) => {
+					const server = await spawn(options);
+					await assert.rejects(
+						() => sendMail(configFor(server.port, credentials), testMessage),
+						(error: unknown) =>
+							error instanceof SmtpConnectionError && !error.afterData,
+					);
+					assert.deepEqual(server.received, []);
+				}),
+			),
+		);
+	});
+
+	describe("with a clock of its own", () => {
+		// One for all of these: a socket of an earlier test still clears its timer.
+		const { timers } = mock;
+		before(() => timers.enable({ apis: ["setTimeout"] }));
+		after(() => timers.reset());
+		const minutes = (count: number) => timers.tick(count * 60_000);
+
+		for (const [what, command, limit] of [
+			["a login", "AUTH", 2],
+			["a send", "DATA", 25],
+		] as const) {
+			it(`ends ${what} when its time is over`, async () => {
+				const server = await spawn({
+					onCommand: (line) => {
+						if (!line.startsWith(command)) return false;
+						minutes(limit);
+						return true;
+					},
+				});
+
+				await assert.rejects(
+					() => sendMail(configFor(server.port), testMessage),
+					(error: unknown) =>
+						error instanceof SmtpConnectionError &&
+						error.kind === "network" &&
+						!error.afterData,
+				);
+			});
+		}
+
+		it("lets a slow server take minutes for every answer, and for a large message", async () => {
+			const server = await spawn({
+				onCommand: (line) => {
+					if (/^(MAIL|RCPT|DATA)/.test(line)) minutes(4);
+					return false;
+				},
+				beforeFinalResponse: async () => minutes(30),
+			});
+
+			const result = await sendMail(configFor(server.port), {
+				...testMessage,
+				text: "A line of a long letter.\n".repeat(80_000),
+			});
+
+			assert.equal(result.success, true);
+			assert.equal(server.mails.length, 1);
+		});
 	});
 });
 

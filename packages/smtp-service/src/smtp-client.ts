@@ -1,7 +1,9 @@
 import { Readable } from "node:stream";
 import type { TestResult } from "@remit/data-ports";
 import nodemailer from "nodemailer";
+import SMTPConnection from "nodemailer/lib/smtp-connection";
 import type { SMTPTransportGetSocket } from "nodemailer/lib/smtp-transport";
+import XOAuth2 from "nodemailer/lib/xoauth2";
 import { type MailMessage, toNodemailerOptions } from "./message-builder.js";
 
 /**
@@ -74,30 +76,15 @@ export interface SendResult {
 }
 
 /**
- * Build nodemailer auth from SmtpCredentials.
+ * What nodemailer logs in with.
  * IMPORTANT: never include accessToken values in error messages.
  */
-const buildSmtpAuth = (
-	user: string,
-	credentials: SmtpCredentials,
-):
-	| { user: string; pass: string }
-	| { type: "OAuth2"; user: string; accessToken: string } => {
-	if (credentials.kind === "password") {
-		return { user, pass: credentials.password };
-	}
-	if (credentials.kind === "accessToken") {
-		return {
-			type: "OAuth2" as const,
-			user,
-			accessToken: credentials.accessToken,
-		};
-	}
-	// Exhaustiveness check — fails to compile if a new credential kind is added
-	// without handling it here.
-	const _exhaustive: never = credentials;
-	throw new Error(`Unknown credential kind: ${JSON.stringify(_exhaustive)}`);
-};
+const loginOf = ({ user, credentials }: SmtpConfig) =>
+	credentials.kind === "password"
+		? { credentials: { user, pass: credentials.password } }
+		: {
+				oauth2: new XOAuth2({ user, accessToken: credentials.accessToken }),
+			};
 
 type SmtpFailure = Error & {
 	responseCode?: number;
@@ -121,18 +108,86 @@ const NETWORK_ERROR_CODES = new Set([
 
 const VERIFY_TIMEOUT_MS = 12_000;
 
-const transporterFor = (config: SmtpConfig, socketTimeout: number) => {
+/** For a login as a whole. Nothing of a message has left by then. */
+const LOGIN_TIMEOUT_MS = 120_000;
+
+/** For one answer of the server during a send. */
+const ANSWER_TIMEOUT_MS = 300_000;
+
+/** Runs one step of nodemailer. A step that fails lets nothing more go out. */
+const step = <T>(
+	connection: SMTPConnection,
+	run: (done: (error?: Error | null, result?: T) => void) => void,
+): Promise<T | undefined> =>
+	new Promise((resolve, reject) => {
+		run((error, result) => {
+			if (!error) return resolve(result);
+			connection.close();
+			reject(error);
+		});
+	});
+
+/**
+ * Logs in and runs `work` over that connection, which is closed when this settles.
+ *
+ * It always settles: with what `work` gives, with the first failure, when the
+ * connection ends, or when its time is over. `allow` adds to that time.
+ */
+const withLogin = async <T>(
+	config: SmtpConfig,
+	socketTimeout: number,
+	work: (connection: SMTPConnection, allow: (ms: number) => void) => Promise<T>,
+): Promise<T> => {
 	const timeout = config.connectionTimeout ?? 30_000;
-	return nodemailer.createTransport({
+	const options = {
 		host: config.host,
 		port: config.port,
 		secure: config.secure,
-		auth: buildSmtpAuth(config.user, config.credentials),
 		tls: config.tls,
 		connectionTimeout: timeout,
 		greetingTimeout: timeout,
 		socketTimeout,
-		getSocket: config.getSocket,
+	};
+	const opened = await new Promise<object | false | undefined>(
+		(resolve, reject) => {
+			config.getSocket(options, (error, socketOptions) =>
+				error ? reject(error) : resolve(socketOptions),
+			);
+		},
+	);
+	const connection = new SMTPConnection({ ...options, ...opened });
+
+	const { promise: ended, reject: end } = Promise.withResolvers<never>();
+	const endAs = (code: string, message: string) =>
+		end(Object.assign(new Error(message), { code }));
+	connection.on("error", end);
+	// Later than the step that was busy, which knows the reason.
+	connection.on("end", () =>
+		setImmediate(endAs, "ECONNECTION", "Connection closed"),
+	);
+
+	let deadline = performance.now();
+	let timer: NodeJS.Timeout | undefined;
+	const allow = (ms: number) => {
+		deadline += ms;
+		clearTimeout(timer);
+		timer = setTimeout(() => {
+			endAs("ETIMEDOUT", "The server took too long");
+			connection.close();
+		}, deadline - performance.now());
+	};
+	allow(LOGIN_TIMEOUT_MS);
+
+	const run = async (): Promise<T> => {
+		await step(connection, (done) => connection.connect(done));
+		if (connection.allowsAuth) {
+			await step(connection, (done) => connection.login(loginOf(config), done));
+		}
+		return work(connection, allow);
+	};
+	return Promise.race([run(), ended]).finally(() => {
+		clearTimeout(timer);
+		connection.close();
 	});
 };
 
@@ -205,12 +260,16 @@ export const sendMail = async (
 	onContent: (piece: Buffer) => void = () => {},
 	beforeEnd: () => Promise<void> = async () => {},
 ): Promise<SendResult> => {
-	const transporter = transporterFor(config, 300_000);
 	// Set before the end of the message goes out: from here the server may hold a copy.
 	let afterData = false;
 	let stopped: { error: unknown } | undefined;
-	const markEnd = async function* (content: AsyncIterable<Buffer>) {
+	const markEnd = async function* (
+		content: AsyncIterable<Buffer>,
+		allow: (ms: number) => void,
+	) {
 		for await (const piece of withWireLineEnds(content)) {
+			// A second for each KB, however slow the server takes it.
+			allow(piece.length);
 			onContent(piece);
 			yield piece;
 		}
@@ -220,11 +279,23 @@ export const sendMail = async (
 		});
 		afterData = true;
 	};
-	transporter.use("stream", (mail, done) => {
-		mail.message.processFunc((content: Readable) =>
-			Readable.from(markEnd(content)),
-		);
-		done();
+	const transporter = nodemailer.createTransport({
+		name: "SMTP",
+		version: "1",
+		send: ({ message: content }, done) => {
+			withLogin(config, ANSWER_TIMEOUT_MS, async (connection, allow) => {
+				const envelope = content.getEnvelope();
+				// To the sender, to each recipient, before the message and after it.
+				allow(ANSWER_TIMEOUT_MS * (envelope.to.length + 3));
+				content.processFunc((input: Readable) =>
+					Readable.from(markEnd(input, allow)),
+				);
+				const sent = await step<{ response: string }>(connection, (done) =>
+					connection.send(envelope, content.createReadStream(), done),
+				);
+				return { ...sent, envelope, messageId: content.messageId() };
+			}).then((info) => done(null, info), done);
+		},
 	});
 
 	return transporter
@@ -262,29 +333,23 @@ export const sendMail = async (
 				smtpCode,
 				isTransient,
 			};
-		})
-		.finally(() => transporter.close());
+		});
 };
 
 export const verifySmtpConnection = async (
 	config: SmtpConfig,
-): Promise<TestResult> => {
-	const transporter = transporterFor(
+): Promise<TestResult> =>
+	withLogin(
 		{
 			...config,
 			connectionTimeout: config.connectionTimeout ?? VERIFY_TIMEOUT_MS,
 		},
 		VERIFY_TIMEOUT_MS,
+		async () => {},
+	).then(
+		(): TestResult => ({ success: true }),
+		(error: SmtpFailure): TestResult => ({
+			success: false,
+			error: (classifySmtpError(error) ?? error).message,
+		}),
 	);
-
-	return transporter
-		.verify()
-		.then((): TestResult => ({ success: true }))
-		.catch(
-			(error: SmtpFailure): TestResult => ({
-				success: false,
-				error: (classifySmtpError(error) ?? error).message,
-			}),
-		)
-		.finally(() => transporter.close());
-};

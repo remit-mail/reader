@@ -6,9 +6,42 @@ export interface FakeSmtpOptions {
 	dataFinalResponse?: string;
 	dropBeforeGreeting?: boolean;
 	dropAfterData?: boolean;
+	/** Sees each command first. The server says nothing itself when it returns true. */
+	onCommand?: (line: string, socket: net.Socket) => boolean;
 	/** Runs once a whole mail is in, before the server answers. */
 	beforeFinalResponse?: () => Promise<void>;
 }
+
+const LOGIN_ANSWERS = [
+	"235 2.7.0 Accepted\r\n",
+	"334 e30=\r\n",
+	"421 4.7.0 Not now\r\n",
+	"454 4.7.0 Not now\r\n",
+	"535 5.7.8 Refused\r\n",
+	"",
+];
+
+/**
+ * Servers that hang up during a login, after every combination of two answers of
+ * which the first doesn't accept it.
+ */
+export const loginsThatBreakOff = (): FakeSmtpOptions[] =>
+	LOGIN_ANSWERS.slice(1).flatMap((first) =>
+		LOGIN_ANSWERS.map((second) => {
+			let started = false;
+			return {
+				onCommand: (line, socket) => {
+					if (started) {
+						if (!socket.writableEnded) socket.end(second);
+						return true;
+					}
+					started = line.startsWith("AUTH");
+					if (started) first ? socket.write(first) : socket.end();
+					return started;
+				},
+			};
+		}),
+	);
 
 export interface FakeSmtp {
 	port: number;
@@ -54,6 +87,7 @@ export const startFakeSmtp = (opts: FakeSmtpOptions = {}): Promise<FakeSmtp> =>
 					}
 					return;
 				}
+				if (opts.onCommand?.(line, socket)) return;
 				const command = line.slice(0, 4).toUpperCase();
 				if (command.startsWith("EHLO") || command.startsWith("HELO")) {
 					socket.write("250-fake\r\n250 AUTH PLAIN LOGIN XOAUTH2\r\n");
