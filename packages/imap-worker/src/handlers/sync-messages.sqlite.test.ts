@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { after, before, describe, it } from "node:test";
+import type { IImapConnection } from "@remit/mailbox-service";
 import { eml } from "@remit/mailbox-service/test-helpers/fake-imap";
 import type { SyncMessagesEvent } from "../events.js";
 import { openStore, type World } from "../test-helpers/test-world.js";
@@ -128,6 +129,35 @@ describe("a folder that another mail program deleted", () => {
 		w.imap.removeFolder("Old");
 
 		await sync(w, old.mailboxId);
+
+		const account = await w.client.account.get(w.account.accountId);
+		assert.notEqual(account.syncPhase, "error");
+	});
+
+	// The connection asks nothing for a folder it has open, unless told to, and
+	// Dovecot closes it at the next command in a folder that was deleted.
+	it("doesn't fail its sync when the connection still has it open", async () => {
+		const w = await store.world();
+		const old = await w.folder("Old");
+		const connection: IImapConnection = w.imap.connection();
+		const { openBox, getMailboxStatus } = connection;
+		let open: Awaited<ReturnType<typeof openBox>> | undefined;
+		connection.openBox = async (path, readOnly, reselect) => {
+			if (!open || reselect) open = await openBox(path, readOnly);
+			return open;
+		};
+		connection.getMailboxStatus = async (path) => {
+			if (!w.imap.hasFolder(path)) throw new Error("Connection not available");
+			return getMailboxStatus(path);
+		};
+		const pool = w.connectVia(() => ({
+			getConnection: async () => connection,
+			disconnect: async () => {},
+		}));
+		await syncMessages(syncEvent(w, old.mailboxId), w.ctx({ pool }));
+		w.imap.removeFolder("Old");
+
+		await syncMessages(syncEvent(w, old.mailboxId), w.ctx({ pool }));
 
 		const account = await w.client.account.get(w.account.accountId);
 		assert.notEqual(account.syncPhase, "error");
