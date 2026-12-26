@@ -413,24 +413,87 @@ describe("which folders a round enqueues", () => {
 	});
 });
 
-describe("a folder that is already being synced when a round begins", () => {
-	const jobFor = (world: World, mailboxId: string): SyncMessagesEvent => ({
-		type: "SYNC_MESSAGES",
-		eventId: "running-job",
-		timestamp: Date.now(),
-		accountId: world.account.accountId,
-		mailboxId,
-	});
+const jobFor = (world: World, mailboxId: string): SyncMessagesEvent => ({
+	type: "SYNC_MESSAGES",
+	eventId: "other-job",
+	timestamp: Date.now(),
+	accountId: world.account.accountId,
+	mailboxId,
+});
 
-	const progress = async (world: World) => {
-		const { syncPhase, mailboxCountSynced, mailboxCountTotal } =
-			await world.client.account.get(world.account.accountId);
-		return {
-			syncPhase,
-			outstanding: (mailboxCountTotal ?? 0) - (mailboxCountSynced ?? 0),
+const progress = async (world: World) => {
+	const { syncPhase, mailboxCountSynced, mailboxCountTotal } =
+		await world.client.account.get(world.account.accountId);
+	return {
+		syncPhase,
+		outstanding: (mailboxCountTotal ?? 0) - (mailboxCountSynced ?? 0),
+	};
+};
+
+describe("a folder that a round counts as done from its start", () => {
+	const roundForArchive = async (
+		t: TestContext,
+		explicitRequest: boolean,
+		beforeRound: (world: World) => Promise<void> = async () => {},
+	): Promise<World> => {
+		const world = await settledWorld(t);
+		t.mock.timers.enable({ apis: ["Date"], now: Date.now() + 1000 });
+		await beforeRound(world);
+		const { mailboxLock } = world.client;
+		const slowed: typeof mailboxLock = Object.create(mailboxLock);
+		slowed.listByAccount = async (accountId) => {
+			t.mock.timers.tick(1000);
+			return mailboxLock.listByAccount(accountId);
 		};
+		await syncMailboxes(
+			{ ...discoveryEvent(world.account.accountId), explicitRequest },
+			world.ctx({ client: { ...world.client, mailboxLock: slowed } }),
+		);
+		assert.deepEqual(await enqueuedPaths(world), ["Archive"]);
+		t.mock.timers.tick(1000);
+		return world;
 	};
 
+	const assertSentCountsOnce = async (world: World): Promise<void> => {
+		const sent = await folderAt(world, "Sent");
+		await syncMessages(jobFor(world, sent.mailboxId), world.ctx());
+		assert.deepEqual(await progress(world), {
+			syncPhase: SyncPhase.syncing_others,
+			outstanding: 1,
+		});
+		await runQueuedFolderJobs(world);
+		assert.deepEqual(await progress(world), {
+			syncPhase: SyncPhase.complete,
+			outstanding: 0,
+		});
+	};
+
+	it("is not counted again by a later job when it had nothing new", async (t) => {
+		const world = await roundForArchive(t, true, async ({ imap }) => {
+			imap.deliver("Archive", mail("<new@example.com>"));
+		});
+
+		await assertSentCountsOnce(world);
+	});
+
+	it("is not counted again by a later job when it was synced only just before", async (t) => {
+		const world = await roundForArchive(t, false, async (world) => {
+			const { accountId } = world.account;
+			const archive = await folderAt(world, "Archive");
+			await world.client.account.update(accountId, { lastSyncAt: 1 });
+			await world.client.mailbox.update(accountId, archive.mailboxId, {
+				lastMessageSyncAt: 1,
+				initialSyncCompletedAt: 1,
+			});
+			world.imap.deliver("Archive", mail("<new@example.com>"));
+			world.imap.deliver("Sent", mail("<fresh@example.com>"));
+		});
+
+		await assertSentCountsOnce(world);
+	});
+});
+
+describe("a folder that is already being synced when a round begins", () => {
 	/** Runs a folder's job, and lets a new round begin once it opens the folder. */
 	const beginRoundDuringJobOf = async (
 		t: TestContext,
@@ -502,7 +565,12 @@ describe("a folder that is already being synced when a round begins", () => {
 			world,
 			"Sent",
 		);
-		assert.equal(initialSyncCompletedAt, lastMessageSyncAt);
+		assert.ok((initialSyncCompletedAt ?? 0) >= lastMessageSyncAt);
+		await syncMessages(jobFor(world, sent.mailboxId), world.ctx());
+		assert.deepEqual(await progress(world), {
+			syncPhase: SyncPhase.syncing_others,
+			outstanding: 1,
+		});
 		await runQueuedFolderJobs(world);
 		assert.deepEqual(await progress(world), {
 			syncPhase: SyncPhase.complete,

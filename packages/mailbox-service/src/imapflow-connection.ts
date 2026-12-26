@@ -1423,13 +1423,18 @@ export class ImapFlowConnection {
 	 * \Deleted count is not part of imapflow's typed STATUS query (there is no
 	 * IMAP4rev2 STATUS=DELETED in the API), so it is derived by selecting the
 	 * mailbox read-only and running SEARCH \Deleted — a projection re-read from
-	 * the server, never a locally computed value.
+	 * the server, never a locally computed value. A connection has one open
+	 * mailbox, so two of these must not run at once on it.
 	 *
 	 * @param mailboxPath - Full path to the mailbox
 	 * @returns Mailbox status including unseen and deleted counts
 	 */
-	getMailboxStatus = async (mailboxPath: string): Promise<ImapMailboxStatus> =>
-		statusOrThrow(await this.readMailboxStatus(mailboxPath), mailboxPath);
+	getMailboxStatus = async (
+		mailboxPath: string,
+	): Promise<ImapMailboxStatus> => ({
+		...statusOrThrow(await this.readMailboxStatus(mailboxPath), mailboxPath),
+		deletedCount: await this.countDeleted(mailboxPath),
+	});
 
 	/**
 	 * Take in what other sessions did to the open mailbox. Until then Dovecot
@@ -1502,8 +1507,6 @@ export class ImapFlowConnection {
 		});
 		if (status === false) return { outcome: "Refused" };
 
-		const deletedCount = await this.countDeleted(mailboxPath);
-
 		return {
 			outcome: "Read",
 			status: {
@@ -1513,7 +1516,6 @@ export class ImapFlowConnection {
 				uidNext: status.uidNext ?? 0,
 				uidValidity: Number(status.uidValidity ?? 0),
 				highestModseq: (status.highestModseq ?? 0n).toString(),
-				deletedCount,
 			},
 		};
 	};
