@@ -1136,14 +1136,21 @@ export class MessageMoveService {
 			uid: 0,
 		};
 		// Another request stored this copy, and takes it back when it is refused
-		// below. `failed` claims the copy from it, and has the worker ask the
-		// destination first, because that request may have sent a COPY of its own.
+		// below, but only while it is `pending`. `synced` claims the copy from it. Not
+		// `failed`: that says a COPY may have been sent, and the worker then gives up
+		// on a mail that it can't recognise at the destination.
 		const isKept =
 			copyRow.created ||
 			copyRow.item.status !== MessageStatus.moving ||
-			(await this.messageService.transitionPlacement(newMessageId, waiting, {
-				syncStatus: MessageSyncStatus.failed,
-			})) !== undefined;
+			copyRow.item.syncStatus === MessageSyncStatus.failed ||
+			(await this.messageService.transitionPlacement(
+				newMessageId,
+				{
+					...waiting,
+					syncStatus: [MessageSyncStatus.pending, MessageSyncStatus.synced],
+				},
+				{ syncStatus: MessageSyncStatus.synced },
+			)) !== undefined;
 		// With its row in the list, and only while no other request claimed it.
 		const takeBack = () =>
 			this.messageService.deleteIfPlacement(newMessageId, {

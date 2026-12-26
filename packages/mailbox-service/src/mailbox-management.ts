@@ -802,17 +802,16 @@ export class MailboxManagementService {
 		folder: FolderDelete,
 	): Promise<string | undefined> => {
 		const { path, requireEmpty, moveMailTo, confirmedCount } = folder;
-		let found = await this.findFolder(connection, standing, folder);
 		// Waits, never reconciles (imap-mutations R2): a delete has no later step that
-		// could repair it.
-		if (
-			found.outcome === "Present" &&
-			(await hasMailOnTheWay(
-				this.messageService,
-				standing.accountId,
-				standing.mailboxId,
-			))
-		) {
+		// could repair it. Asked before the server counts, so mail that arrives in
+		// between is in the count.
+		const isWaiting = await hasMailOnTheWay(
+			this.messageService,
+			standing.accountId,
+			standing.mailboxId,
+		);
+		let found = await this.findFolder(connection, standing, folder);
+		if (found.outcome === "Present" && isWaiting) {
 			return "Mail is still on its way into or out of this folder, so it was not deleted. Try again in a moment";
 		}
 		if (found.outcome === "Present" && found.messages > 0 && moveMailTo) {

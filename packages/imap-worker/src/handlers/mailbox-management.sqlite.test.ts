@@ -652,6 +652,31 @@ describe("deleting a folder", () => {
 			});
 		}
 
+		it("counts a mail that arrives while the delete looks for mail on its way", async (t) => {
+			const { w, old, inInbox, press, pressDelete, holding } = await folders();
+			await press["a move in"]();
+			const move = w.queued().at(-1);
+			await pressDelete({ ...erases, confirmedCount: 1 });
+			const { message } = w.client;
+			const look = message.hasPlacementOnTheWay.bind(message);
+			t.mock.method(
+				message,
+				"hasPlacementOnTheWay",
+				async (mailboxId: string) => {
+					await processEvent(move as never, w.ctx(), 1, async () => 3);
+					return look(mailboxId);
+				},
+			);
+
+			await run(w, lastEvent(w, "MAILBOX_DELETE"));
+
+			assert.match(
+				(await mailbox(w, old.mailboxId))?.syncFailureReason ?? "",
+				/holds 2 messages .* not the 1 that/,
+			);
+			assert.deepEqual(holding(inInbox), ["Old"]);
+		});
+
 		it("keeps the copy of a request that came before the delete, when the same copy asked again is refused", async (t) => {
 			const { w, inOld, press, pressDelete, holding } = await folders();
 			const { message } = w.client;
