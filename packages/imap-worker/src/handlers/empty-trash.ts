@@ -29,6 +29,7 @@ import { findMailboxRow } from "../mailbox-row.js";
 import { withOAuthLifecycle } from "../with-oauth-lifecycle.js";
 import { buildLifecycleDeps } from "../with-oauth-lifecycle-deps.js";
 import { claimForErase, holdAgainstMoves } from "./erase-claim.js";
+import { gatherRows } from "./second-row.js";
 
 type HandedBackAs = Pick<
 	PlacementTransitionInput,
@@ -254,7 +255,7 @@ export const handleEmptyTrash = async (
 					);
 					// Before the SELECT, with the SEARCH after it: a row read here whose
 					// uid the SEARCH does not return has a mail that left Trash for good.
-					const rows = await messageService.listAllInOrLeaving(trashMailboxId);
+					const read = await messageService.listAllInOrLeaving(trashMailboxId);
 					const boxStatus = await connection.openBox(
 						mailbox.fullPath,
 						false,
@@ -285,6 +286,16 @@ export const handleEmptyTrash = async (
 					);
 					const onServer = new Set(await connection.search(["ALL"]));
 
+					const { gathered, neededUids } = await gatherRows(
+						{ ctx, account, mailbox, connection },
+						read.map(({ messageId }) => messageId),
+					);
+					const isGathered = new Set(gathered);
+					const rows = [
+						...read.filter(({ messageId }) => !isGathered.has(messageId)),
+						...(await messageService.get(gathered)),
+					];
+
 					// Reconciles, never waits (imap-mutations R2). A uid is erased only
 					// when this sweep holds every row that names it, which the claim
 					// decides: an older split left some mails two rows, and the user can
@@ -308,9 +319,9 @@ export const handleEmptyTrash = async (
 							}
 							continue;
 						}
-						const holding = awaited.has(message.messageId)
-							? undefined
-							: await hold(message);
+						const isNeeded =
+							awaited.has(message.messageId) || neededUids.has(message.uid);
+						const holding = isNeeded ? undefined : await hold(message);
 						if (holding) held.push(holding);
 					}
 					// Read before the claim, so a read that fails leaves no claimed row.
