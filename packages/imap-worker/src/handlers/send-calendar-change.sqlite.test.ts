@@ -1603,6 +1603,7 @@ describe("the person's answer", () => {
 				await update(id, { summary: "Mine" }, on(DAY_2));
 				await google.deleteEvent(HOME, id);
 				await send();
+				await read();
 				await answer(id, keep);
 				await send();
 				await read();
@@ -1690,6 +1691,7 @@ describe("the person's answer", () => {
 					(await openChange(id)).reason,
 					/^Google didn't answer when you deleted it\./,
 				);
+				await read();
 				await answer(id, "Theirs");
 				await send();
 
