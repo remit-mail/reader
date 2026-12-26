@@ -233,6 +233,7 @@ pub fn explain<R: std::fmt::Debug>(reader: &Reader, id: &Uuid, error: Error<R>) 
 async fn list(reader: &Reader<'_>, is_json: bool) -> Result<(), Failure> {
     let mut operation = ListOutboxMessages {
         continuation_token: None,
+        status: None,
     };
     let mut ids = Vec::new();
     loop {

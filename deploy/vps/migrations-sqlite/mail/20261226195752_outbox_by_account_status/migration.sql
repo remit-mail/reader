@@ -1,0 +1,1 @@
+CREATE INDEX `outbox_message_by_account_status` ON `outbox_message` (`account_id`,`status`,`created_at`,`outbox_message_id`);

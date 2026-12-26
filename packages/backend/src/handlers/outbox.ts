@@ -2,6 +2,7 @@ import type {
 	CreateOutboxMessageInput,
 	UpdateOutboxMessageInput,
 } from "@remit/api-openapi-types";
+import type { OutboxMessageItem } from "@remit/data-ports";
 import type { Context } from "openapi-backend";
 import {
 	createOutboxMessageFor,
@@ -26,6 +27,7 @@ import {
 	mintOutboxAttachment,
 	renewOutboxAttachment,
 } from "./outbox-attachment.js";
+import { toArray } from "./thread.js";
 
 const mayHaveArrivedOf = (context: Context): "Send" | "Refuse" =>
 	(context.request.query as { mayHaveArrived?: boolean }).mayHaveArrived ===
@@ -54,14 +56,19 @@ export const OutboxOperations = {
 	OutboxOperations_listOutboxMessages: async (
 		context: Context,
 		ctx: HandlerContext,
-	) =>
-		listOutboxMessagesFor(
+	) => {
+		const { continuationToken, status } = context.request.query as {
+			continuationToken?: string;
+			status?: OutboxMessageItem["status"] | OutboxMessageItem["status"][];
+		};
+		return listOutboxMessagesFor(
 			ctx.client,
 			ctx.config,
 			ctx.identity.accountConfigId,
-			(context.request.query as { continuationToken?: string })
-				.continuationToken,
-		),
+			continuationToken,
+			toArray(status),
+		);
+	},
 } satisfies Record<
 	OutboxOperationIds,
 	OperationHandler<OutboxOperationIds, QueueName>

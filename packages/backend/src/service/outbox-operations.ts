@@ -158,13 +158,14 @@ export const listOutboxMessagesFor = async (
 	config: ApiConfig,
 	accountConfigId: string,
 	continuationToken?: string,
+	status?: OutboxMessageItem["status"][],
 ) => {
 	const accounts = await client.account.listAllByAccountConfig(accountConfigId);
 	if (accounts.length === 0) return { items: [], continuationToken: null };
 
 	const result = await client.outboxMessage.listByAccounts(
 		accounts.map((account) => account.accountId),
-		{ continuationToken },
+		{ continuationToken, status },
 	);
 	return {
 		items: result.items.map((item) => toOutboxMessageResponse(config, item)),
