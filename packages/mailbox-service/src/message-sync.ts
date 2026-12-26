@@ -818,7 +818,8 @@ export class MessageSyncService {
 	 * takes the normal save pipeline (#1386).
 	 *
 	 * Expunges are invisible here (CONDSTORE without QRESYNC never reports
-	 * them, RFC 7162 Section 3.1.2.1) — they remain the reconcile path's job.
+	 * them, RFC 7162 Section 3.1.2.1): `departedRowsOf` compares the folder with
+	 * its rows once all changes are read.
 	 */
 	private async syncChangedSince(params: {
 		mailbox: MailboxItem;

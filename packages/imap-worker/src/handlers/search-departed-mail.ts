@@ -58,17 +58,23 @@ export const searchDepartedMail = async (
 	const { log, config } = ctx;
 	const { messageId, departedFrom } = event;
 	const [message] = await ctx.client.message.get([messageId]);
-	const isAsked =
-		message !== undefined && isGivenBack(message) && message.uid !== 0;
+	const givenBack =
+		departedFrom === undefined && message && isGivenBack(message)
+			? message
+			: undefined;
 	const wasLookedAt =
-		isAsked && receiveCount === 1 && message.updatedAt > event.timestamp;
+		givenBack !== undefined &&
+		receiveCount === 1 &&
+		givenBack.updatedAt > event.timestamp;
 	const mailboxId =
-		departedFrom ?? (isAsked && !wasLookedAt ? message.mailboxId : undefined);
+		departedFrom ?? (wasLookedAt ? undefined : givenBack?.mailboxId);
 
 	if (mailboxId === undefined) {
-		// The attempt before this one can have stopped between its write and the
-		// notice. An app that reads once too often shows nothing wrong.
-		if (receiveCount > 1) await tellChangeUndone(ctx.client, account);
+		// The attempt or job before this one can have stopped between its write and
+		// the notice. An app that reads once too often shows nothing wrong.
+		if (receiveCount > 1 || wasLookedAt) {
+			await tellChangeUndone(ctx.client, account);
+		}
 		log.info(
 			{ messageId, accountId: account.accountId, wasLookedAt },
 			"No pending placement move and no row to search for; nothing to do",
@@ -94,14 +100,7 @@ export const searchDepartedMail = async (
 					.then(question)
 					.finally(() => scope.release());
 			};
-			return search(
-				source.mailbox,
-				departedFrom === undefined,
-				ctx,
-				account,
-				receiveCount,
-				ask,
-			);
+			return search(source.mailbox, givenBack, ctx, account, receiveCount, ask);
 		},
 	).catch(async (error: unknown) => {
 		if (error instanceof MailboxCursorPausedError) {
@@ -129,7 +128,7 @@ const asRead = ({ status, syncStatus, mailboxId, uid }: MessageItem) => ({
 
 const search = async (
 	source: MailboxItem,
-	withGivenBack: boolean,
+	givenBack: MessageItem | undefined,
 	ctx: ProcessContext,
 	account: AccountItem,
 	receiveCount: number,
@@ -155,9 +154,10 @@ const search = async (
 		return departedRowsOf(guarded, messageService, mailboxId);
 	});
 	const rows = new Map(
-		departed
-			.filter((row) => withGivenBack || !isGivenBack(row))
-			.map((row) => [row.messageId, row]),
+		[
+			...departed.filter((row) => givenBack || !isGivenBack(row)),
+			...(givenBack?.uid === 0 ? [givenBack] : []),
+		].map((row) => [row.messageId, row]),
 	);
 	if (rows.size === 0) return;
 
@@ -183,9 +183,11 @@ const search = async (
 		const row = rows.get(mail.messageId);
 		const where = whereabouts.get(mail.messageId);
 		if (!row || !where) continue;
-		if (where.kind === "Found") {
+		if (where.kind === "Found" && row.uid !== 0) {
 			found.push({ ...where, row, mail });
-		} else if (where.kind === "InDoubt") {
+		} else if (where.kind !== "Nowhere") {
+			// A row without a UID can be any of the mails that look like it. The sync
+			// of their folder binds it by content.
 			count.inDoubt += 1;
 			await keep(row);
 		} else if (!where.isCertain && receiveCount === 1) {

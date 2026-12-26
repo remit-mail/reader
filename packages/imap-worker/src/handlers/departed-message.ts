@@ -11,7 +11,6 @@ import {
 	isCursorRebuildNeeded,
 	isFolderClosedUpstream,
 	isNoSelect,
-	type MailFinder,
 	parseImapAttributes,
 	type ReadMails,
 	readMails,
@@ -158,15 +157,14 @@ export const whereaboutsOf = async (
 			const readBySync =
 				mailbox !== undefined &&
 				!isCursorRebuildNeeded(mailbox.cursorState) &&
-				mailbox.uidValidity === uidvalidity &&
-				(mailbox.uidNext > 1 || uidnext === 1)
+				mailbox.uidValidity === uidvalidity
 					? mailbox.uidNext
-					: undefined;
+					: 1;
 			return {
 				...opened,
 				isWholeFolder: false,
-				isProven: readBySync !== undefined && !foldersAreLabels,
-				uids: readBySync === undefined ? [] : await arrivedFrom(readBySync),
+				isProven: !foldersAreLabels,
+				uids: await arrivedFrom(readBySync),
 			};
 		});
 		if (!folder.uidvalidity || !folder.uidnext) {
@@ -251,51 +249,6 @@ export const whereaboutsOf = async (
 	}
 };
 
-/**
- * Whether the mail may still be in some folder. It answers "moved or gone", never
- * "moved here". It runs in the account's line, so it reads no folder and stops at
- * the first doubt.
- */
-export const mayStillExist = async (
-	{
-		connection,
-		mailboxService,
-		findMail,
-	}: {
-		connection: IImapConnection;
-		mailboxService: Pick<IMailboxRepository, "listAllByAccount">;
-		findMail: MailFinder;
-	},
-	accountId: string,
-): Promise<boolean> => {
-	const known = await mailboxService.listAllByAccount(accountId);
-	const before = new Map<string, string>();
-	for (const fullPath of await foldersToAsk(connection)) {
-		const mailbox = known.find((row) => row.fullPath === fullPath);
-		const arrivals = await arrivalsOf(connection, fullPath)
-			.then(async (arrivals) => {
-				const search = await findMail(connection, mailbox ?? { fullPath });
-				return search.kind === "Absent" ? arrivals : undefined;
-			})
-			.catch((error: unknown) => {
-				if (!isFolderClosedUpstream(error)) throw error;
-				return undefined;
-			});
-		if (arrivals === undefined) return true;
-		before.set(fullPath, arrivals);
-	}
-
-	const after = await foldersToAsk(connection);
-	if (after.length !== before.size) return true;
-	for (const fullPath of after) {
-		const arrivals = await arrivalsOf(connection, fullPath);
-		if (arrivals === undefined || arrivals !== before.get(fullPath)) {
-			return true;
-		}
-	}
-	return false;
-};
-
 /** The folders that can hold mail, views last. */
 const foldersToAsk = async (connection: IImapConnection): Promise<string[]> => {
 	const folders = (await connection.listMailboxes()).filter(
@@ -310,21 +263,4 @@ const foldersToAsk = async (connection: IImapConnection): Promise<string[]> => {
 		...folders.filter((folder) => !isView(folder)),
 		...folders.filter(isView),
 	].map(({ fullPath }) => fullPath);
-};
-
-/**
- * What changes when a mail arrives in the folder; none when the server does not
- * say. Selected again even when it is open, because an open session need not
- * have heard of a mail that arrived.
- */
-const arrivalsOf = async (
-	connection: IImapConnection,
-	fullPath: string,
-): Promise<string | undefined> => {
-	const { uidvalidity, uidnext } = await connection.openBox(
-		fullPath,
-		true,
-		true,
-	);
-	return uidvalidity && uidnext ? `${uidvalidity}:${uidnext}` : undefined;
 };

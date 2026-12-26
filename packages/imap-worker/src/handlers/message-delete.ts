@@ -30,7 +30,7 @@ import type { MessageDeleteEvent } from "../events.js";
 import { findMailboxRow } from "../mailbox-row.js";
 import { withOAuthLifecycle } from "../with-oauth-lifecycle.js";
 import { buildLifecycleDeps } from "../with-oauth-lifecycle-deps.js";
-import { mayStillExist, requestSearch } from "./departed-message.js";
+import { requestSearch } from "./departed-message.js";
 import { giveBackDelete } from "./give-back-delete.js";
 import {
 	emitMailboxResync,
@@ -159,7 +159,6 @@ export const handleMessageDelete = async (
 	// As in MESSAGE_MOVE: an earlier attempt gave the row back, and may have
 	// stopped before it asked for the search.
 	if (
-		operation === "move_to_trash" &&
 		isGivenBack(message) &&
 		message.abandonedMutation === MessageMutation.delete &&
 		message.mailboxId === mailboxId
@@ -556,19 +555,11 @@ export const handleMessageDelete = async (
 					} else if (uid === 0) {
 						// A cursor rebuild could not tell which mail is the row's own, so no
 						// command can name it.
-						const search = {
-							connection: rawConnection,
-							mailboxService,
-							findMail,
-						};
-						if (await mayStillExist(search, accountId)) {
-							await refuseDelete(
-								"message_delete_without_uid",
-								"a cursor rebuild left the row without a UID",
-							);
-							return;
-						}
-						await messageService.deleteIfPlacement(messageId, outstanding);
+						await refuseDelete(
+							"message_delete_without_uid",
+							"a cursor rebuild left the row without a UID",
+							"Search",
+						);
 					} else if (
 						operation === "move_to_trash" &&
 						destination &&
@@ -659,13 +650,7 @@ export const handleMessageDelete = async (
 
 						const isErased =
 							isConfirmedMail && (await connection.deleteMessages([uid])) > 0;
-						if (
-							!isErased &&
-							(await mayStillExist(
-								{ connection: rawConnection, mailboxService, findMail },
-								accountId,
-							))
-						) {
+						if (!isErased) {
 							await refuseDelete(
 								"message_delete_left_folder",
 								"the message left the folder its delete was confirmed for",
@@ -679,7 +664,7 @@ export const handleMessageDelete = async (
 							ownErase,
 						);
 						log.info(
-							{ messageId, isErased, localRowsRemoved },
+							{ messageId, localRowsRemoved },
 							"Message permanently deleted",
 						);
 					}

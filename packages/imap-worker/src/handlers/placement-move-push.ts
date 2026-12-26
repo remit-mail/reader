@@ -19,7 +19,7 @@ import type { PlacementMovePushEvent } from "../events.js";
 import { findMailboxRow } from "../mailbox-row.js";
 import { withOAuthLifecycle } from "../with-oauth-lifecycle.js";
 import { buildLifecycleDeps } from "../with-oauth-lifecycle-deps.js";
-import { mayStillExist, requestSearch } from "./departed-message.js";
+import { requestSearch } from "./departed-message.js";
 import {
 	buildThreadMessageMoveUpdate,
 	emitMailboxResync,
@@ -444,22 +444,7 @@ export const handlePlacementMovePush = async (
 					// A row that a cursor rebuild left without a UID has no command to send,
 					// and nothing may look for a UID to fill in.
 					if (uid === 0) {
-						const search = {
-							connection: rawConnection,
-							mailboxService,
-							findMail,
-						};
-						if (await mayStillExist(search, accountId)) {
-							log.error(
-								{ alert: "placement_move_unproven", messageId, accountId },
-								"Placement move given up: the row has no UID; it was handed back to its source",
-							);
-							await giveBack();
-							return;
-						}
-						await markerService.delete(messageId);
-						await messageService.deleteIfPlacement(messageId, placementRead);
-						await resync();
+						await settleDeparted({ kind: "unproven" });
 						return;
 					}
 
