@@ -248,6 +248,17 @@ export const parseCalendar = (
 	refusing(() => readEvent(icalData, work));
 
 /**
+ * Reads a guest's reply as `parseCalendar` does, and also one that holds only
+ * the dates it answers (RFC 5546 3.2.3). The first of those is then the
+ * `master`. Nothing read this way may be stored.
+ */
+export const parseReply = (
+	icalData: string,
+	work = new CalendarWork(),
+): Promise<CalendarResult<ParsedCalendar>> =>
+	refusing(() => readEvent(icalData, work, { mayLackMaster: true }));
+
+/**
  * Reads one part of an event: a VCALENDAR with one VEVENT, which is a single
  * event, a series without its changed dates, or one changed date alone. Its
  * VEVENT comes back as the `master`, also when it carries a RECURRENCE-ID.
@@ -272,13 +283,14 @@ export const parseEventPart = (
 const readEvent = async (
 	icalData: string,
 	work: CalendarWork,
+	{ mayLackMaster = false } = {},
 ): Promise<CalendarResult<ParsedCalendar>> => {
 	const read = await readEvents(icalData, work);
 	if (!read.ok) return read;
 	const { component, events } = read.value;
 
 	const masters = events.filter((event) => !event.hasProperty("recurrence-id"));
-	if (masters.length === 0) {
+	if (masters.length === 0 && !mayLackMaster) {
 		return calendarFailure(
 			"NoMasterEvent",
 			"every VEVENT carries a RECURRENCE-ID, so there is no event for them to override",
@@ -290,10 +302,11 @@ const readEvent = async (
 			`one resource holds one event, and this one holds ${masters.length}`,
 		);
 	}
+	const master = (masters[0] ?? events[0]) as ICAL.Component;
 	return readCalendar(
 		component,
-		masters[0] as ICAL.Component,
-		events.filter((event) => event.hasProperty("recurrence-id")),
+		master,
+		events.filter((event) => event !== master),
 		work,
 	);
 };

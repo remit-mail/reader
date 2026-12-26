@@ -6,7 +6,7 @@ import { APPLIED_REPLY_STAMP } from "./reply.js";
 import { parsedOrThrow } from "./scheduling.js";
 import { applyScopedUpdate } from "./scope.js";
 
-const REVISION = new Set(["method", "dtstamp", "sequence"]);
+const REVISION = new Set(["method", "prodid", "dtstamp", "sequence"]);
 const ANSWER = new Set(["partstat", "rsvp", APPLIED_REPLY_STAMP]);
 
 const sayingOf = (component: ICAL.Component): string =>
@@ -49,9 +49,9 @@ const withDatesOf = async (
 
 /**
  * Whether two resources tell a guest the same about an event. The order of the
- * lines doesn't count, nor when and as which revision they were written, nor
- * what the guests answered. An answer to one date holds that date on its own,
- * which says nothing new either.
+ * lines doesn't count, nor when, by which program and as which revision they
+ * were written, nor what the guests answered. An answer to one date holds that
+ * date on its own, which says nothing new either.
  */
 export const saysTheSame = async (
 	one: string,
