@@ -1394,7 +1394,9 @@ export class BodySyncService {
 		}
 		this.log.debug?.({ uid }, "Fetching body from IMAP");
 		const connection = await getConnection();
-		await connection.openBox(mailboxPath);
+		// A connection that stays open answers for the folder it once opened, also
+		// after the folder was made anew. So the server is asked each time.
+		await connection.openBox(mailboxPath, true, true);
 		const body =
 			rfc822Size > FETCHED_PIECE_BYTES
 				? await connection.openMessageBody(uid)
