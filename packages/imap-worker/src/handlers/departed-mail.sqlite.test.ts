@@ -1006,6 +1006,31 @@ describe("a job that no longer finds its mail in the folder", () => {
 		});
 	}
 
+	it("ends the wait for a copy after one whole round, also when each round finds new mail", async () => {
+		const a = await arrange();
+		const round = await changeMarked(a, changes[0]);
+		for (let rounds = 0; rounds < 2; rounds += 1) {
+			assert.equal(await owed(a), 1);
+			a.w.imap.deliver("Projects", mail(`<new-${rounds}@example.com>`));
+			await round();
+		}
+		assert.equal(await owed(a), 0);
+	});
+
+	it("ends the wait for a copy also when the job runs before its own round has ended", async () => {
+		const a = await arrange();
+		const round = await changeMarked(a, changes[0]);
+		await round();
+		let left = await owed(a);
+		assert.equal(left, 1);
+		beforeNext(a.w.client.mailboxLock, "listByAccount", async () => {
+			await push(a);
+			left = await owed(a);
+		});
+		await round();
+		assert.equal(left, 0);
+	});
+
 	it("keeps a change for the copy when it was made during a round, and its job comes twice", async () => {
 		const a = await arrange();
 		const { w, inbox, message } = a;

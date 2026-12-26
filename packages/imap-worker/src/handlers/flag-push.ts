@@ -1,6 +1,6 @@
 import type { MessageFlagPushItem } from "@remit/data-ports";
 import { isNotFoundError } from "@remit/data-ports/errors";
-import { MessageSystemFlag, SyncPhase } from "@remit/domain-enums";
+import { MessageSystemFlag } from "@remit/domain-enums";
 import {
 	FlagRefusedError,
 	guardConnectionCursor,
@@ -74,8 +74,8 @@ const isTooLate = (marker: MessageFlagPushItem): boolean =>
  *   of the folder, which has all mail that left searched for. An external delete
  *   supersedes the marker entirely: when no folder has the mail, the search removes
  *   the marker with the row.
- * - A mail that is marked `\Deleted` keeps its marker until a sync round found
- *   nothing new, because another program can have copied it to its new folder.
+ * - A mail that is marked `\Deleted` keeps its marker until a whole sync round
+ *   followed, because another program can have copied it to its new folder.
  *
  * Cursor-guarded (#1272, epic #1281 invariant 5): the connection is wrapped
  * via `guardConnectionCursor` around the mailbox's current `openBox` choke
@@ -301,16 +301,12 @@ export const handleFlagPush = async (
 
 	/**
 	 * Another program that moves a mail by copying it leaves the original behind,
-	 * marked `\Deleted`. Sync follows the copy, so the change waits for that. A job
-	 * sent after the first try comes from a round, before it asks every folder for
-	 * news. When that round has ended, all copies were followed, and a mail that is
-	 * still here has none. The change then stands where it is.
+	 * marked `\Deleted`. Sync follows the copy, so the change waits for that. When a
+	 * whole sync round came after the first try, a mail that is still here has no
+	 * copy, and the change stands where it is.
 	 */
-	const isNothingLeftToSync =
-		wasTried(marker) &&
-		event.timestamp > marker.updatedAt &&
-		event.timestamp <= (account.lastSyncAt ?? 0) &&
-		account.syncPhase === SyncPhase.complete;
+	const isFollowed =
+		wasTried(marker) && (event.followedUntil ?? 0) >= marker.updatedAt;
 
 	await onServer(async (scope) => {
 		const getGuardedConnection = async (): Promise<IImapConnection> =>
@@ -341,7 +337,7 @@ export const handleFlagPush = async (
 					flagName,
 					marker.operation,
 				);
-				if (isMarkedDeleted && !isNothingLeftToSync) {
+				if (isMarkedDeleted && !isFollowed) {
 					log.info(
 						{ messageId, flagName, accountId, operation: marker.operation },
 						"Message is marked as deleted and can have a copy elsewhere; its flag change stays owed",
