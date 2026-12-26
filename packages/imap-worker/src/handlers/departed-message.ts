@@ -74,6 +74,9 @@ export type Whereabouts =
 /** Each look takes in the mail that arrived during the one before. */
 const MAX_LOOKS = 5;
 
+/** So that a long search lets other work have the connection. */
+const MAILS_PER_QUESTION = 20;
+
 const DAY_MS = 24 * 60 * 60 * 1000;
 
 /** A folder as it was when it was asked. */
@@ -144,7 +147,6 @@ export const whereaboutsOf = async (
 		) - DAY_MS,
 	);
 
-	const byReading = mails.filter(({ sentDate }) => sentDate !== undefined);
 	const askFolder = async (fullPath: string, before?: Asked): Promise<void> => {
 		const mailbox = known.find((row) => row.fullPath === fullPath);
 		const wanted = notFound();
@@ -178,7 +180,7 @@ export const whereaboutsOf = async (
 					uids,
 				};
 			}
-			const readable = byReading.filter((mail) => wanted.includes(mail));
+			const readable = wanted.filter(({ sentDate }) => sentDate !== undefined);
 			if (
 				readable.some(({ isSearchable }) => !isSearchable) ||
 				readable.length > Math.ceil(messages.total / ENVELOPES_PER_FETCH)
@@ -206,7 +208,7 @@ export const whereaboutsOf = async (
 			return;
 		}
 
-		const alike: ReadMails["mails"][number][] = [];
+		const alike = new Map<number, ReadMails["mails"][number][]>();
 		for (let start = 0; start < uids.length; start += ENVELOPES_PER_FETCH) {
 			const some = uids.slice(start, start + ENVELOPES_PER_FETCH);
 			const mailsRead = await ask(async (connection) => {
@@ -216,29 +218,45 @@ export const whereaboutsOf = async (
 				}
 				return readMails(connection, some);
 			});
-			alike.push(...mailsRead.filter(({ sentDate }) => dates.has(sentDate)));
+			for (const mail of mailsRead) {
+				const same = alike.get(mail.sentDate);
+				if (same) same.push(mail);
+				else if (dates.has(mail.sentDate)) alike.set(mail.sentDate, [mail]);
+			}
 		}
 
-		await ask(async (connection) => {
-			for (const mail of wanted) {
-				const read = {
-					mails: alike.filter(({ sentDate }) => sentDate === mail.sentDate),
-					isWholeFolder: folder.isWholeFolder,
-				};
-				const { kind } = await mail.find(
-					connection,
-					mailbox ?? { fullPath },
-					read,
-				);
-				if (kind === "Found") {
-					answers.set(mail.messageId, { kind, fullPath, mailbox, read });
-				} else if (kind !== "Absent") {
-					doubt([mail]);
-				} else if (!isProven) {
-					uncertain.add(mail);
+		const alikeOf = ({ sentDate }: SoughtMail) =>
+			sentDate === undefined ? undefined : alike.get(sentDate);
+		const toFind: SoughtMail[] = [];
+		for (const mail of wanted) {
+			const isAbsent =
+				folder.isWholeFolder && mail.sentDate !== undefined && !alikeOf(mail);
+			if (!isAbsent) toFind.push(mail);
+			else if (!isProven) uncertain.add(mail);
+		}
+		for (let start = 0; start < toFind.length; start += MAILS_PER_QUESTION) {
+			const some = toFind.slice(start, start + MAILS_PER_QUESTION);
+			await ask(async (connection) => {
+				for (const mail of some) {
+					const read = {
+						mails: alikeOf(mail) ?? [],
+						isWholeFolder: folder.isWholeFolder,
+					};
+					const { kind } = await mail.find(
+						connection,
+						mailbox ?? { fullPath },
+						read,
+					);
+					if (kind === "Found") {
+						answers.set(mail.messageId, { kind, fullPath, mailbox, read });
+					} else if (kind !== "Absent") {
+						doubt([mail]);
+					} else if (!isProven) {
+						uncertain.add(mail);
+					}
 				}
-			}
-		});
+			});
+		}
 		asked.set(fullPath, folder);
 	};
 

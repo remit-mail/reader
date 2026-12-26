@@ -1,5 +1,4 @@
-import type { IMessageRepository, MessageItem } from "@remit/data-ports";
-import { MessageStatus } from "@remit/domain-enums";
+import type { IMessageRepository, RowPlacement } from "@remit/data-ports";
 import { readMails } from "./find-mail.js";
 import type { IImapConnection } from "./types.js";
 
@@ -10,40 +9,80 @@ import type { IImapConnection } from "./types.js";
  */
 export const MIN_CUT_OFF = 500;
 
+const ROWS_PER_READ = 5000;
+
+export interface UnlistedRowsOptions {
+	/** The mail that a person moved or deleted. */
+	asked?: Pick<RowPlacement, "uid">;
+	/** Only the rows with one of these UIDs. */
+	among?: readonly number[];
+	/** `Settled` leaves out the rows that were given back (`isGivenBack`). */
+	which: "All" | "Settled";
+}
+
 /**
- * The rows of the open folder whose mail has left it. It says nothing about
- * where the mail is now, so it is never a reason to remove a row.
+ * The rows of the open folder with a UID that the server doesn't list there.
+ * {@link departedOf} says which of their mails have left.
  *
  * A row that a move or delete of our own is taking out of the folder is left to
- * that. A list of UIDs can miss a mail that the server still serves, so the UIDs
- * it doesn't have are asked for once more, after their rows were read: a row that
- * is written later can be of a mail that arrived after the server answered.
+ * that.
  *
  * In a large folder a mail below all that is shown may only be out of view, so it
- * is left out, unless it is `asked`, the mail that a person moved or deleted.
+ * is left out, unless it is `asked`.
  */
-export const departedRowsOf = async (
-	connection: Pick<IImapConnection, "search" | "fetchEnvelopeSnapshots">,
-	messageService: Pick<IMessageRepository, "listUids" | "listByUids">,
+export const unlistedRowsOf = async (
+	connection: Pick<IImapConnection, "search">,
+	messageService: Pick<IMessageRepository, "listUids" | "listActivePlacements">,
 	mailboxId: string,
-	asked?: MessageItem,
-): Promise<MessageItem[]> => {
+	{ asked, among, which }: UnlistedRowsOptions,
+): Promise<RowPlacement[]> => {
 	const listed = new Set(await connection.search(["ALL"]));
 	let shownFrom = 0;
 	if (listed.size >= MIN_CUT_OFF) {
 		shownFrom = Number.POSITIVE_INFINITY;
 		for (const uid of listed) shownFrom = Math.min(shownFrom, uid);
 	}
+	const wanted = among && new Set(among);
 	const unlisted = (await messageService.listUids(mailboxId)).filter(
-		(uid) => !listed.has(uid) && (uid > shownFrom || uid === asked?.uid),
+		(uid) =>
+			!listed.has(uid) &&
+			(uid > shownFrom || uid === asked?.uid) &&
+			(!wanted || wanted.has(uid)),
 	);
-	if (unlisted.length === 0) return [];
-	const rows = (await messageService.listByUids(mailboxId, unlisted)).filter(
-		({ status }) => status === MessageStatus.active,
-	);
-	const uids = rows.map(({ uid }) => uid);
+	const uids = [...new Set(unlisted)];
+	const rows: RowPlacement[] = [];
+	for (let start = 0; start < uids.length; start += ROWS_PER_READ) {
+		const some = uids.slice(start, start + ROWS_PER_READ);
+		for (const row of await messageService.listActivePlacements(
+			mailboxId,
+			some,
+			which,
+		)) {
+			rows.push(row);
+		}
+	}
+	return rows;
+};
+
+/**
+ * Those of these rows whose mail has left the open folder. It says nothing about
+ * where the mail is now, so it is never a reason to remove a row.
+ *
+ * A list of UIDs can miss a mail that the server still serves, so the UIDs it
+ * doesn't have are asked for once more, after their rows were read: a row that is
+ * written later can be of a mail that arrived after the server answered.
+ */
+export const departedOf = async (
+	connection: Pick<IImapConnection, "search" | "fetchEnvelopeSnapshots">,
+	rows: readonly RowPlacement[],
+): Promise<RowPlacement[]> => {
 	const served = new Set(
-		(await readMails(connection, uids)).map(({ uid }) => uid),
+		(
+			await readMails(
+				connection,
+				rows.map(({ uid }) => uid),
+			)
+		).map(({ uid }) => uid),
 	);
 	return rows.filter(({ uid }) => !served.has(uid));
 };

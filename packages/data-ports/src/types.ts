@@ -500,6 +500,17 @@ export interface SightedMailWrite {
 	bodyParts: BodyPartUpsertInput[];
 }
 
+/** Where a row stands, and nothing about its mail. */
+export type RowPlacement = Pick<
+	MessageItem,
+	| "messageId"
+	| "mailboxId"
+	| "uid"
+	| "status"
+	| "syncStatus"
+	| "abandonedMutation"
+>;
+
 /** A row whose UID was given out by the folder a rebuild runs on, and what identifies its mail. */
 export type RowToRebuild = Pick<
 	IdentityCandidate,

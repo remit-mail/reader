@@ -1,4 +1,9 @@
-import type { AccountItem, MailboxItem, MessageItem } from "@remit/data-ports";
+import type {
+	AccountItem,
+	MailboxItem,
+	MessageItem,
+	RowPlacement,
+} from "@remit/data-ports";
 import {
 	CalendarSuggestionState,
 	MessageMutation,
@@ -7,14 +12,18 @@ import {
 } from "@remit/domain-enums";
 import {
 	couldBeSameMail,
-	departedRowsOf,
+	departedOf,
+	ENVELOPES_PER_FETCH,
 	guardConnectionCursor,
+	type IImapConnection,
 	isFolderMutationInFlight,
 	isGivenBack,
 	MailboxCursorPausedError,
 	type SoughtMail,
 	soughtMailsOf,
+	unlistedRowsOf,
 } from "@remit/mailbox-service";
+import pMap from "p-map";
 import { tellChangeUndone } from "../change-undone.js";
 import type { ProcessContext } from "../context.js";
 import { emitFrom } from "../emit.js";
@@ -36,6 +45,11 @@ import { emitMailboxResync } from "./message-move.js";
 
 /** Keeps an event far below what a queue takes. */
 const MAILS_PER_SECOND_LOOK = 5000;
+
+/** What the job holds in memory at once. Each such part can read every folder. */
+const MAILS_PER_SEARCH = 20_000;
+
+const SETTLE_CONCURRENCY = 20;
 
 /**
  * Looks for mail that left its folder without Remit: another program took it, and
@@ -154,7 +168,7 @@ export const searchDepartedMail = async (
 };
 
 /** What a row must still say when its search ends (R3). */
-const asRead = ({ status, syncStatus, mailboxId, uid }: MessageItem) => ({
+const asRead = ({ status, syncStatus, mailboxId, uid }: RowPlacement) => ({
 	status,
 	syncStatus,
 	mailboxId,
@@ -180,61 +194,58 @@ const search = async (
 	const { accountId } = account;
 	const { mailboxId } = source;
 
-	const departed = await ask(async (connection) => {
-		const guarded = guardConnectionCursor(
-			connection,
-			{ mailboxService },
-			accountId,
-			source,
-		);
-		await guarded.openBox(source.fullPath, true, true);
-		return departedRowsOf(guarded, messageService, mailboxId, givenBack);
-	});
-	const rows = new Map(
-		[...departed, ...(givenBack?.uid === 0 ? [givenBack] : [])]
-			.filter((row) =>
-				soughtBefore
-					? soughtBefore.includes(row.uid)
-					: givenBack || !isGivenBack(row),
-			)
-			.map((row) => [row.messageId, row]),
+	const askSource = <T>(
+		question: (connection: IImapConnection) => Promise<T>,
+	): Promise<T> =>
+		ask(async (connection) => {
+			const guarded = guardConnectionCursor(
+				connection,
+				{ mailboxService },
+				accountId,
+				source,
+			);
+			await guarded.openBox(source.fullPath, true, true);
+			return question(guarded);
+		});
+	const unlisted = await askSource((connection) =>
+		unlistedRowsOf(connection, messageService, mailboxId, {
+			asked: givenBack,
+			among: soughtBefore,
+			which: givenBack || soughtBefore ? "All" : "Settled",
+		}),
 	);
+	const rows = new Map<string, RowPlacement>();
+	for (let start = 0; start < unlisted.length; start += ENVELOPES_PER_FETCH) {
+		const some = unlisted.slice(start, start + ENVELOPES_PER_FETCH);
+		for (const row of await askSource((connection) =>
+			departedOf(connection, some),
+		)) {
+			rows.set(row.messageId, row);
+		}
+	}
+	if (givenBack?.uid === 0 && (soughtBefore?.includes(0) ?? true)) {
+		rows.set(givenBack.messageId, givenBack);
+	}
 	if (rows.size === 0) return true;
 
-	const mails = await soughtMailsOf(
-		{ messageService, storageService, log },
-		account,
-		[...rows.keys()],
-	);
-	const whereabouts = await whereaboutsOf(
-		{ ask, mailboxService },
-		accountId,
-		mails,
-	);
-
 	const count = { found: 0, gone: 0, inDoubt: 0, hasCopy: 0 };
-	const keep = (row: MessageItem) =>
+	const keep = (row: RowPlacement) =>
 		messageService.transitionPlacement(row.messageId, asRead(row), {
 			syncStatus: MessageSyncStatus.abandoned,
 		});
-	const isOwn = (row: MessageItem) => row.messageId === givenBack?.messageId;
-	const isAsked = (row: MessageItem) =>
+	const isOwn = (row: RowPlacement) => row.messageId === givenBack?.messageId;
+	const isAsked = (row: RowPlacement) =>
 		isOwn(row) ||
 		(isGivenBack(row) && row.abandonedMutation !== MessageMutation.none);
-	// A row that says nothing about its mail can't be searched for.
-	const sought = new Set(mails.map((mail) => mail.messageId));
-	for (const row of rows.values()) {
-		if (sought.has(row.messageId)) continue;
-		count.inDoubt += 1;
-		await keep(row);
-	}
 	const found: Found[] = [];
 	const unproven: number[] = [];
 	let isAnotherLookDue = false;
-	for (const mail of mails) {
+	const settle = async (
+		mail: SoughtMail,
+		where: Whereabouts | undefined,
+	): Promise<void> => {
 		const row = rows.get(mail.messageId);
-		const where = whereabouts.get(mail.messageId);
-		if (!row || !where) continue;
+		if (!row || !where) return;
 		if (where.kind === "Found" && row.uid !== 0) {
 			found.push({ ...where, row, mail });
 		} else if (
@@ -270,6 +281,39 @@ const search = async (
 		) {
 			count.gone += 1;
 		}
+	};
+	const messageIds = [...rows.keys()];
+	for (let start = 0; start < messageIds.length; start += MAILS_PER_SEARCH) {
+		const some = messageIds.slice(start, start + MAILS_PER_SEARCH);
+		const mails = await soughtMailsOf(
+			{ messageService, storageService, log },
+			account,
+			some,
+		);
+		const whereabouts = await whereaboutsOf(
+			{ ask, mailboxService },
+			accountId,
+			mails,
+		);
+		// A row that says nothing about its mail can't be searched for.
+		const sought = new Set(mails.map((mail) => mail.messageId));
+		for (const messageId of some) {
+			const row = rows.get(messageId);
+			if (!row || sought.has(messageId)) continue;
+			count.inDoubt += 1;
+			await keep(row);
+		}
+		// Copies of one mail go one after the other: whether a row goes can depend on
+		// the row of its copy.
+		await pMap(
+			Map.groupBy(mails, ({ sentDate }) => sentDate).values(),
+			async (copies) => {
+				for (const mail of copies) {
+					await settle(mail, whereabouts.get(mail.messageId));
+				}
+			},
+			{ concurrency: SETTLE_CONCURRENCY },
+		);
 	}
 	for (let at = 0; at < unproven.length; at += MAILS_PER_SECOND_LOOK) {
 		await requestSearch(emitFrom(ctx), account, messageId, {
@@ -301,7 +345,7 @@ const search = async (
 
 const hasLabels = async (
 	{ client }: ProcessContext,
-	{ messageId }: MessageItem,
+	{ messageId }: RowPlacement,
 ): Promise<boolean> =>
 	(await client.messageLabel.listByMessageId(messageId)).length > 0;
 
@@ -309,7 +353,7 @@ const hasLabels = async (
 const hasAnswer = async (
 	{ client }: ProcessContext,
 	{ accountConfigId }: AccountItem,
-	{ messageId }: MessageItem,
+	{ messageId }: RowPlacement,
 ): Promise<boolean> =>
 	(
 		await client.calendarSuggestion.listByMessage(accountConfigId, messageId)
@@ -323,7 +367,7 @@ const hasAnswer = async (
 const isCopyListed = async (
 	{ client }: ProcessContext,
 	{ accountId, accountConfigId }: AccountItem,
-	{ messageId }: MessageItem,
+	{ messageId }: RowPlacement,
 ): Promise<boolean> => {
 	const candidates = (dates: number[], ids: string[]) =>
 		client.message.listIdentityCandidates(
@@ -343,7 +387,7 @@ const isCopyListed = async (
 };
 
 type Found = Extract<Whereabouts, { kind: "Found" }> & {
-	row: MessageItem;
+	row: RowPlacement;
 	mail: SoughtMail;
 };
 
@@ -410,7 +454,8 @@ const follow = async (
 
 	// A sync of this folder that met the lock was skipped.
 	await emitMailboxResync(emit, { accountId, mailboxId: foundIn });
-	if (!row.bodyStorageKey) {
+	const [followed] = await ctx.client.message.get([messageId]);
+	if (followed && !followed.bodyStorageKey) {
 		const event: Omit<SyncMessageBodyEvent, "eventId" | "timestamp"> = {
 			type: "SYNC_MESSAGE_BODY",
 			accountId,
