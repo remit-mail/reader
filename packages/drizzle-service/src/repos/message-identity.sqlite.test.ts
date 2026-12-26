@@ -110,6 +110,34 @@ describe("finding the row of a sighted mail", () => {
 		);
 	});
 
+	test("listActivePlacements leaves out what a search gave up on, until a person asks for it", async () => {
+		await store("untouched", "inbox", 20, SENT + 20);
+		await store("searched", "inbox", 21, SENT + 21);
+		await store("asked", "inbox", 22, SENT + 22);
+		const giveUp = (messageId: string, abandonedMutation: "none" | "move") =>
+			repos.message.transitionPlacement(
+				messageId,
+				{ status: "active" },
+				{ syncStatus: "abandoned", abandonedMutation },
+			);
+		await giveUp("searched", "none");
+		await giveUp("asked", "move");
+		const placed = async (which: "All" | "Settled" | "Asked") =>
+			(
+				await repos.message.listActivePlacements(
+					folders.inbox,
+					[20, 21, 22],
+					which,
+				)
+			)
+				.map(({ messageId }) => messageId)
+				.sort();
+
+		assert.deepEqual(await placed("All"), ["asked", "searched", "untouched"]);
+		assert.deepEqual(await placed("Settled"), ["untouched"]);
+		assert.deepEqual(await placed("Asked"), ["asked", "untouched"]);
+	});
+
 	test("listIdentityCandidates finds rows of this account by Date, and by id whatever the Date", async () => {
 		await store("same-date", "inbox", 10, SENT + 10);
 		await store("same-id", "inbox", 11, SENT + 11);
