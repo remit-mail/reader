@@ -457,16 +457,19 @@ const folderChanges: [string, FolderChange][] = [
 
 /**
  * A folder that another mail program changed, with a mail of each kind: with and
- * without a Message-ID, with and without its text. Gives the ids of the mail that
- * has neither.
+ * without a Message-ID, with and without its text, and one that is on its way into
+ * the folder and one out of it. Gives the ids of the mail that has neither.
  */
 const changedFolder = async (
 	w: World,
 	change: FolderChange,
 	path = "Projects",
 ): Promise<{ messageId: string; threadMessageId: string }> => {
-	await w.folder("INBOX");
+	const { accountId, accountConfigId } = w.account;
+	const inbox = await w.folder("INBOX");
 	const folder = await w.folder(path);
+	const coming = await w.message(inbox);
+	const leaving = await w.message(folder);
 	await w.message(folder);
 	await w.unnamedMessage(folder);
 	await processEvent(
@@ -479,15 +482,27 @@ const changedFolder = async (
 	const uid = w.imap.deliver(path, unnamedMail("a mail of another length"));
 	await w.sync(folder.mailboxId);
 	const mails = await w.client.message.listAllByMailbox(folder.mailboxId);
-	assert.equal(mails.length, 4);
+	assert.equal(mails.length, 5);
 	const plain = mails.find((one) => one.uid === uid);
 	assert.ok(plain && plain.bodyStorageKey === undefined);
 	const { messageId } = plain;
 	const [listing] = await w.client.threadMessage.findAllByMessageId(
-		w.account.accountConfigId,
+		accountConfigId,
 		messageId,
 	);
 	assert.ok(listing);
+	for (const [mail, from, to] of [
+		[coming, inbox, folder],
+		[leaving, folder, inbox],
+	] as const) {
+		await w.client.messageMove.moveMessage(
+			accountConfigId,
+			mail.messageId,
+			to.mailboxId,
+			accountId,
+			from.mailboxId,
+		);
+	}
 	change(w.imap, path);
 	await processEvent(
 		jobOf(w, { type: "SYNC_MAILBOXES", explicitRequest: true }),
@@ -579,6 +594,30 @@ for (const [happened, change] of folderChanges) {
 }
 
 describe("a last account that is removed", () => {
+	it("takes along what belongs to it while the other one is removed too", async () => {
+		const before = await held();
+		const w = await store.world();
+		const other = await store.world(w.account.accountConfigId);
+		const [, change] = folderChanges[0] ?? assert.fail();
+		await changedFolder(w, change);
+		await changedFolder(other, change);
+		await mark(other);
+		const message: typeof w.client.message = Object.create(w.client.message);
+		message.deleteWithoutFolder = async (messageIds) => {
+			await w.client.message.deleteWithoutFolder(messageIds);
+			await removeAndCleanUp(other);
+		};
+
+		await removeAndCleanUp(w, { ...w.client, message });
+
+		assert.deepEqual(
+			own(await held()).filter(
+				(row) => !before.has(row) && !row.startsWith("account_config "),
+			),
+			[],
+		);
+	});
+
 	it("leaves alone what belongs to an account that is added meanwhile", async () => {
 		const w = await store.world();
 		const [, change] = folderChanges[0] ?? assert.fail();

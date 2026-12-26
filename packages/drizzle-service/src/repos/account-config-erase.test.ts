@@ -123,6 +123,36 @@ describe("runDrizzleAccountConfigErase", () => {
 		}
 	});
 
+	test("keeps a mail that a folder leads to again when it is deleted", async () => {
+		const messageId = `${ERASED}-late`;
+		const mailboxId = `${KEPT}-late`;
+		const rowIn = (table: SQLiteTable, ids: Record<string, string>) =>
+			db.insert(table).values({ ...rowOf(table, ERASED), ...ids } as never);
+		await rowIn(mailTables.messageRecords, { messageId, mailboxId });
+		await rowIn(mailTables.threadMessages, { messageId, mailboxId });
+
+		await runDrizzleAccountConfigErase(
+			{
+				...stores,
+				mail: {
+					...stores.mail,
+					batch: async (items) => {
+						await rowIn(mailTables.mailboxes, { mailboxId });
+						return stores.mail.batch(items);
+					},
+				},
+			},
+			{ accountConfigId: ERASED, deletedAt: DELETED_AT },
+			log,
+		);
+
+		const mails = await db
+			.select()
+			.from(mailTables.messageRecords)
+			.where(eq(mailTables.messageRecords.messageId, messageId));
+		assert.equal(mails.length, 1);
+	});
+
 	test("keeps the app rows when the mark is of another removal, or gone", async () => {
 		for (const deletedAt of [DELETED_AT + 1, null]) {
 			await db
