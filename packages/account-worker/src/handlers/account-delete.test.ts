@@ -305,4 +305,37 @@ describe("account delete on a host that runs the finalize step from its own queu
 			);
 		}
 	});
+
+	it("leaves nothing when the account is deleted once more meanwhile", async () => {
+		const real = buildRelationalDeletionCapabilities();
+		const steps = [
+			"assertReady",
+			"invalidateContent",
+			"eraseAccountConfig",
+			"deleteStoragePrefix",
+		] as const;
+		for (const slow of steps) {
+			const accountConfigId = base36uuid();
+			await accountWith(accountConfigId, "before");
+			await repositories.accountConfig.update(accountConfigId, {
+				state: "deleting",
+				deletedAt: 1,
+			});
+			let again = false;
+
+			await finalizeWith(accountConfigId, {
+				[slow]: async (...args: [never, never]) => {
+					await real[slow](...args);
+					if (again) return;
+					again = true;
+					await finalizeWith(accountConfigId);
+					await accountWith(accountConfigId, "after");
+					await markDeleted(accountConfigId);
+				},
+			}).catch(() => finalizeWith(accountConfigId));
+
+			assert.ok(again);
+			assert.deepEqual(await heldBy(accountConfigId, "after"), NOTHING, slow);
+		}
+	});
 });
