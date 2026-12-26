@@ -67,6 +67,7 @@ export const aboutCopy = (
 	askedAt: number,
 	mails: number,
 	missing: number,
+	accounts: readonly { email: string; readAt: number | undefined }[],
 ): string =>
 	[
 		`A copy of your mail in Remit, asked for on ${moment(askedAt)}.`,
@@ -85,5 +86,11 @@ export const aboutCopy = (
 				]),
 		"Mail that Remit hadn't read from your mail server by then can be missing",
 		"without being counted. So can mail that came in later.",
+		"",
+		"When Remit last read each account from your mail server:",
+		...accounts.map(
+			({ email, readAt }) =>
+				`${field(email)} | ${readAt === undefined ? "not yet" : moment(readAt)}`,
+		),
 		"",
 	].join("\n") + (missing === 0 ? "" : "\n");
