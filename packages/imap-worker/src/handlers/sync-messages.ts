@@ -402,13 +402,33 @@ const syncMailboxMessages = async (
 	// duplicate / no-op SYNC_MESSAGES completions don't inflate the counter.
 	// The check-then-write is safe: the mailbox lock serializes completions
 	// per mailbox, and `mailbox` was read under the lock.
-	const roundStartedAt = account.lastSyncAt ?? 0;
+	const finishedAt = Date.now();
+	const currentAccount = await accountService.get(event.accountId);
+	const roundStartedAt = currentAccount.lastSyncAt ?? 0;
+
+	// A round that began while this job ran either asked for this folder, and then
+	// its own job is still to come and counts it, or counted it as done already.
+	// So the folder is marked as done just before the round, which leaves it for
+	// that job.
+	if (roundStartedAt !== (account.lastSyncAt ?? 0)) {
+		const doneAt = roundStartedAt - 1;
+		await mailboxService.update(account.accountId, mailboxId, {
+			lastMessageSyncAt: doneAt,
+			initialSyncCompletedAt: doneAt,
+		});
+		log.info({ mailboxId }, "A new round began, leaving the count to its job");
+		return;
+	}
+
 	const previousCompletedAt = mailbox.initialSyncCompletedAt ?? 0;
 	const firstCompletionThisRound =
 		previousCompletedAt === 0 || previousCompletedAt < roundStartedAt;
 
+	// A round can still begin after the read above. A job that doesn't count its
+	// folder marks it with the time before the read, so that such a round's own job
+	// counts it.
 	await mailboxService.update(account.accountId, mailboxId, {
-		initialSyncCompletedAt: Date.now(),
+		initialSyncCompletedAt: firstCompletionThisRound ? Date.now() : finishedAt,
 	});
 
 	if (!firstCompletionThisRound) {
@@ -418,8 +438,6 @@ const syncMailboxMessages = async (
 		);
 		return;
 	}
-
-	const currentAccount = await accountService.get(event.accountId);
 
 	if (isInbox && currentAccount.syncPhase === SyncPhase.syncing_inbox) {
 		// INBOX is drained; advance to syncing_others
