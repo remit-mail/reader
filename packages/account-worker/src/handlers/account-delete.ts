@@ -1,4 +1,5 @@
 import type { Logger } from "@remit/logger";
+import { buildExportArchivesPrefix } from "@remit/storage-service";
 import type { CascadeServices } from "../cascade.js";
 import type { DeletionCapabilities } from "../deletion-port.js";
 import type {
@@ -58,7 +59,10 @@ export const finalizeAccountDelete = async (
 	await capabilities.invalidateContent(accountConfigId, log);
 	await capabilities.eraseAccountConfig(accountConfigId, log);
 	await capabilities.deleteStoragePrefix(`accounts/${accountConfigId}/`, log);
-	await capabilities.deleteStoragePrefix(`exports/${accountConfigId}/`, log);
+	await capabilities.deleteStoragePrefix(
+		buildExportArchivesPrefix(accountConfigId),
+		log,
+	);
 	await services.accountConfigService.delete(accountConfigId);
 	log.info({ accountConfigId }, "AccountConfig deleted; erase complete");
 };

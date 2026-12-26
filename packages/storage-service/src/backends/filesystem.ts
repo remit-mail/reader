@@ -35,6 +35,7 @@ import {
 	buildBodyPartKey,
 	buildDeduplicatedKey,
 	buildExportArchiveKey,
+	buildExportArchivesPrefix,
 	buildMessageBodyKey,
 	buildOutboxAttachmentKey,
 	buildOutboxAttachmentPrefix,
@@ -288,40 +289,38 @@ export const createFilesystemStorageService = (
 		return items;
 	};
 
-	const listOutboxDraftsWithAttachments: StorageService["listOutboxDraftsWithAttachments"] =
-		async (accountConfigId, accountId) => {
-			// An account that has never held an attachment has no directory, and
-			// that is genuinely nothing to do. A storage root that is not there at
-			// all is a different thing entirely — a process that cannot see the
-			// volume it is meant to be collecting from — and it must not read as an
-			// empty answer. Unmounted, the sweep would report every account swept
-			// and collect nothing, forever.
-			const rootExists = await stat(basePath)
-				.then(() => true)
-				.catch((error: unknown) => {
-					if (isStorageNotFoundError(error)) return false;
-					throw error;
-				});
-			if (!rootExists) {
-				throw new Error(
-					`storage root ${basePath} does not exist; this process cannot see the storage it was asked to read`,
-				);
-			}
+	const namesUnder = async (keyPrefix: string): Promise<string[]> => {
+		// A prefix that never held anything has no directory, and that is genuinely
+		// nothing to do. A storage root that is not there at all is a different
+		// thing entirely — a process that cannot see the volume it is meant to be
+		// collecting from — and it must not read as an empty answer. Unmounted, the
+		// caller would report everything collected and collect nothing, forever.
+		const rootExists = await stat(basePath)
+			.then(() => true)
+			.catch((error: unknown) => {
+				if (isStorageNotFoundError(error)) return false;
+				throw error;
+			});
+		if (!rootExists) {
+			throw new Error(
+				`storage root ${basePath} does not exist; this process cannot see the storage it was asked to read`,
+			);
+		}
 
-			const root = join(
-				basePath,
-				`accounts/${accountConfigId}/${accountId}/outbox`,
-			);
-			const entries = await readdir(root, { withFileTypes: true }).catch(
-				(error: unknown) => {
-					if (isStorageNotFoundError(error)) return [];
-					throw error;
-				},
-			);
-			return entries
-				.filter((entry) => entry.isDirectory())
-				.map((entry) => entry.name);
-		};
+		const entries = await readdir(join(basePath, keyPrefix), {
+			withFileTypes: true,
+		}).catch((error: unknown) => {
+			if (isStorageNotFoundError(error)) return [];
+			throw error;
+		});
+		return entries
+			.filter((entry) => entry.isDirectory())
+			.map((entry) => entry.name);
+	};
+
+	const listOutboxDraftsWithAttachments: StorageService["listOutboxDraftsWithAttachments"] =
+		(accountConfigId, accountId) =>
+			namesUnder(`accounts/${accountConfigId}/${accountId}/outbox/`);
 
 	const deleteOutboxAttachment: StorageService["deleteOutboxAttachment"] =
 		async (accountConfigId, accountId, outboxMessageId, outboxAttachmentId) => {
@@ -587,6 +586,8 @@ export const createFilesystemStorageService = (
 			streamFile(
 				join(basePath, buildExportArchiveKey(accountConfigId, archiveId)),
 			),
+		listExportArchives: (accountConfigId) =>
+			namesUnder(buildExportArchivesPrefix(accountConfigId)),
 		deleteExportArchive: (accountConfigId, archiveId) =>
 			rm(join(basePath, buildExportArchiveKey(accountConfigId, archiveId)), {
 				force: true,
