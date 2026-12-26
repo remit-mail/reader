@@ -18,14 +18,14 @@ import { PATHLESS_MUTATION_EVENT_SCHEMA_VERSION } from "@remit/data-ports/mutati
 import { waitFor } from "./api.js";
 import { queueApi } from "./env.js";
 
-/** Where APPEND_SENT_MESSAGE is delivered (`deploy/vps/queues.json`). */
-export const MESSAGE_MGMT_QUEUE = "remit-message-mgmt";
+/**
+ * Where a sync round, a mail move and a folder create, rename or delete are
+ * delivered (`deploy/vps/queues.json`), one FIFO group per account.
+ */
+export const MAILBOXES_QUEUE = "remit-mailboxes.fifo";
 
 /** Where a record that exhausts its redrive budget on that queue ends up. */
-export const MESSAGE_MGMT_DLQ = "remit-message-mgmt-dlq";
-
-/** Where a sync round and a folder create, rename or delete are delivered. */
-export const MAILBOXES_QUEUE = "remit-mailboxes.fifo";
+export const MAILBOXES_DLQ = "remit-mailboxes-dlq.fifo";
 
 export const BODY_QUEUE = "remit-body";
 
@@ -76,21 +76,29 @@ const sqs = async (
  * `packages/` — it installs from the public registry alone, and a workspace
  * import would resolve for a monorepo checkout and for nothing else. What keeps
  * the restatement honest is the dispatch on the other side: an envelope the
- * worker cannot recognise throws, exhausts the queue's redrive budget and
- * arrives in `MESSAGE_MGMT_DLQ`, which is why every spec sending one reads that
- * queue afterwards. A silently ignored event is not a shape this can drift into.
+ * worker cannot recognise throws and holds up the account's line, and at the end
+ * of its redrive budget it arrives in {@link MAILBOXES_DLQ}. A silently ignored
+ * event is not a shape this can drift into.
+ *
+ * It goes in the account's own line and not on `remit-message-mgmt`, where the app
+ * puts it. That queue has no order and every spec writes to it, so nothing there
+ * says when this one event is done. The worker handles an event the same way from
+ * either queue.
  */
 export const enqueueAppendSentMessage = async (
 	accountId: string,
 	outboxMessageId: string,
 ): Promise<void> => {
+	const eventId = randomUUID();
 	await sqs("SendMessage", {
-		QueueName: MESSAGE_MGMT_QUEUE,
+		QueueName: MAILBOXES_QUEUE,
+		MessageGroupId: accountId,
+		MessageDeduplicationId: eventId,
 		MessageBody: JSON.stringify({
 			type: "APPEND_SENT_MESSAGE",
 			accountId,
 			outboxMessageId,
-			eventId: randomUUID(),
+			eventId,
 			timestamp: Date.now(),
 		}),
 	});
