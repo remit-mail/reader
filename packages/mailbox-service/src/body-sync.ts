@@ -581,6 +581,16 @@ export class BodySyncService {
 				throw error;
 			});
 
+		// A late text is asked for by itself until a round of it is counted. So its
+		// round counts before the mail is read: a job that dies on it counts too. It
+		// counts for all late mail in the job, also for mail that the job did not get to.
+		const lateUids = [...pending]
+			.filter(([, messageId]) => arrivalIn(arrivals, messageId).textIsLate)
+			.map(([uid]) => uid);
+		if (lateUids.length > 0) {
+			await this.settleWarnings(location, lateUids, synced);
+		}
+
 		const lookups = this.batchLookups(
 			accountConfigId,
 			accountId,
@@ -732,7 +742,11 @@ export class BodySyncService {
 		const failedMessageIds = [...pending.values()];
 		failedUids.push(...pending.keys());
 
-		await this.settleWarnings(location, failedUids, synced);
+		await this.settleWarnings(
+			location,
+			failedUids.filter((uid) => !lateUids.includes(uid)),
+			synced,
+		);
 
 		this.log.info(
 			{
