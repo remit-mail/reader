@@ -3,7 +3,10 @@ import type {
 	IMailboxRepository,
 	MailboxItem,
 } from "@remit/data-ports";
-import type { Db } from "../db.js";
+import type { Db, RepositoryDb } from "../db.js";
+import { randomId } from "../id.js";
+import { accountTable } from "../schema/i4-account-config.js";
+import { mailboxTable } from "../schema/i4-mailbox.js";
 import { messageDataSchema } from "../schema/message-data.js";
 import type { SqliteConnection, SqliteHandle } from "../sqlite.js";
 import { createSqliteTestDb } from "../test-db-sqlite.js";
@@ -31,13 +34,14 @@ export const mailboxCreated = (result: CreateMailboxResult): MailboxItem => {
 	return result.mailbox;
 };
 
-/** A folder for a test to save mail in. Resolves its id. */
+/** A folder for a test to save mail in, of an account that is there. Resolves its id. */
 export const folderAt = async (
 	mailboxes: IMailboxRepository,
 	fullPath: string,
+	accountId = "account",
 ): Promise<string> => {
 	const created = await mailboxes.create({
-		accountId: "account",
+		accountId,
 		namespacePrefix: "",
 		hierarchyDelimiter: "/",
 		fullPath,
@@ -54,4 +58,32 @@ export const folderAt = async (
 		statusRefused: false,
 	});
 	return mailboxCreated(created).mailboxId;
+};
+
+/** The row of an account that nobody is removing, which its folders and messages need. */
+export const savedAccount = async (
+	db: RepositoryDb,
+	accountId: string = randomId(),
+	accountConfigId: string = randomId(),
+): Promise<string> => {
+	const now = Date.now();
+	await db
+		.insert(accountTable)
+		.values({
+			accountId,
+			accountConfigId,
+			username: "person@example.com",
+			email: "person@example.com",
+			syncedServices: ["Mail"],
+			imapHost: "imap.example.com",
+			imapPort: 993,
+			imapTls: true,
+			imapStartTls: false,
+			isActive: true,
+			connectionState: "authenticated",
+			createdAt: now,
+			updatedAt: now,
+		})
+		.onConflictDoNothing();
+	return accountId;
 };

@@ -7,6 +7,7 @@ import { sharedDatabases } from "../test-sqlite.js";
 import type { OutboxAttachmentRepo } from "./i4-outbox-attachment.js";
 import type { OutboxMessageRepo } from "./i4-outbox-message.js";
 import { messageObjectsInMemory } from "./message-objects.js";
+import { savedAccount } from "./test-helpers.js";
 
 const CAP = { maxTotalBytes: 1000, maxCount: 3, nowSeconds: 1_000_000 };
 
@@ -45,10 +46,22 @@ after(async () => {
 	await harness.close();
 });
 
+const savedDraft = async (): Promise<string> => {
+	const { outboxMessageId } = await messages.create({
+		accountId: await savedAccount(harness.db, "acc-1"),
+		accountConfigId: randomId(),
+		fromAddress: "from@example.com",
+		toAddresses: [],
+		messageIdValue: "message@example.com",
+		status: "draft",
+	});
+	return outboxMessageId;
+};
+
 describe("OutboxAttachmentRepo.reserve", () => {
 	test("counts what a draft already holds and refuses what will not fit", async () => {
 		const cfg = randomId();
-		const draft = randomId();
+		const draft = await savedDraft();
 
 		assert.strictEqual(
 			(await repo.reserve(input(cfg, draft, 800), CAP)).outcome,
@@ -63,7 +76,7 @@ describe("OutboxAttachmentRepo.reserve", () => {
 
 	test("refuses past the file-count ceiling", async () => {
 		const cfg = randomId();
-		const draft = randomId();
+		const draft = await savedDraft();
 		for (let index = 0; index < CAP.maxCount; index += 1) {
 			assert.strictEqual(
 				(await repo.reserve(input(cfg, draft, 1), CAP)).outcome,
@@ -78,7 +91,7 @@ describe("OutboxAttachmentRepo.reserve", () => {
 
 	test("answers with the row of an id the draft already has, also when the draft is full", async () => {
 		const cfg = randomId();
-		const draft = randomId();
+		const draft = await savedDraft();
 		const file = input(cfg, draft, 1000);
 
 		const both = await Promise.all([
@@ -96,7 +109,7 @@ describe("OutboxAttachmentRepo.reserve", () => {
 		// ordered by the database rather than each measuring a draft none of them
 		// has written to. This is the whole of the cap.
 		const cfg = randomId();
-		const draft = randomId();
+		const draft = await savedDraft();
 
 		const results = await Promise.all(
 			Array.from({ length: 6 }, () =>
@@ -116,7 +129,7 @@ describe("OutboxAttachmentRepo.reserve", () => {
 
 	test("a lapsed reservation stops holding room", async () => {
 		const cfg = randomId();
-		const draft = randomId();
+		const draft = await savedDraft();
 		await repo.reserve(input(cfg, draft, 900, CAP.nowSeconds - 1), CAP);
 
 		assert.strictEqual(
@@ -126,7 +139,7 @@ describe("OutboxAttachmentRepo.reserve", () => {
 	});
 
 	test("another tenant's rows are not counted, and cannot be read", async () => {
-		const draft = randomId();
+		const draft = await savedDraft();
 		const mine = randomId();
 		const theirs = randomId();
 		await repo.reserve(input(theirs, draft, 900), CAP);
@@ -144,7 +157,7 @@ describe("OutboxAttachmentRepo.reserve", () => {
 describe("OutboxAttachmentRepo.markStored", () => {
 	test("moves a Pending row to Stored at the size storage holds", async () => {
 		const cfg = randomId();
-		const draft = randomId();
+		const draft = await savedDraft();
 		const reserved = await repo.reserve(input(cfg, draft, 100), CAP);
 		assert.strictEqual(reserved.outcome, "Reserved");
 		if (reserved.outcome !== "Reserved") return;
@@ -163,7 +176,7 @@ describe("OutboxAttachmentRepo.markStored", () => {
 
 	test("answers null the second time, so a retry cannot double-confirm", async () => {
 		const cfg = randomId();
-		const draft = randomId();
+		const draft = await savedDraft();
 		const reserved = await repo.reserve(input(cfg, draft, 100), CAP);
 		assert.strictEqual(reserved.outcome, "Reserved");
 		if (reserved.outcome !== "Reserved") return;
@@ -177,7 +190,7 @@ describe("OutboxAttachmentRepo.markStored", () => {
 
 	test("refuses to touch another tenant's row", async () => {
 		const cfg = randomId();
-		const draft = randomId();
+		const draft = await savedDraft();
 		const reserved = await repo.reserve(input(cfg, draft, 100), CAP);
 		assert.strictEqual(reserved.outcome, "Reserved");
 		if (reserved.outcome !== "Reserved") return;
@@ -230,8 +243,8 @@ describe("the message a file is added to", () => {
 describe("OutboxAttachmentRepo deletion", () => {
 	test("deleteByOutboxMessage empties one draft and leaves the rest", async () => {
 		const cfg = randomId();
-		const kept = randomId();
-		const gone = randomId();
+		const kept = await savedDraft();
+		const gone = await savedDraft();
 		await repo.reserve(input(cfg, kept, 10), CAP);
 		await repo.reserve(input(cfg, gone, 10), CAP);
 
@@ -245,7 +258,7 @@ describe("OutboxAttachmentRepo deletion", () => {
 describe("OutboxAttachmentRepo.renew", () => {
 	test("never recreates a reservation cleanup deleted, even from a stale read", async () => {
 		const cfg = randomId();
-		const draft = randomId();
+		const draft = await savedDraft();
 		const reservation = input(cfg, draft, 100, CAP.nowSeconds - 1);
 		await repo.reserve(reservation, {
 			...CAP,
@@ -269,7 +282,7 @@ describe("OutboxAttachmentRepo.renew", () => {
 
 	test("releases a reservation, but not a file that is stored", async () => {
 		const cfg = randomId();
-		const draft = randomId();
+		const draft = await savedDraft();
 		const [pending, stored] = [input(cfg, draft, 100), input(cfg, draft, 100)];
 		await repo.reserve(pending, CAP);
 		await repo.reserve(stored, CAP);
@@ -288,7 +301,7 @@ describe("OutboxAttachmentRepo.renew", () => {
 
 	test("rechecks bytes and count without deleting a lapsed reservation", async () => {
 		const cfg = randomId();
-		const draft = randomId();
+		const draft = await savedDraft();
 		const reservation = input(cfg, draft, 800, CAP.nowSeconds - 1);
 		await repo.reserve(reservation, {
 			...CAP,
@@ -316,7 +329,7 @@ describe("OutboxAttachmentRepo.renew", () => {
 
 	test("concurrent renewals cannot reclaim the same quota twice", async () => {
 		const cfg = randomId();
-		const draft = randomId();
+		const draft = await savedDraft();
 		const first = input(cfg, draft, 600, CAP.nowSeconds - 2);
 		const second = input(cfg, draft, 600, CAP.nowSeconds - 1);
 		await repo.reserve(first, { ...CAP, nowSeconds: CAP.nowSeconds - 10 });
@@ -341,7 +354,7 @@ describe("OutboxAttachmentRepo.renew", () => {
 
 	test("renews only the existing tenant/draft Pending row", async () => {
 		const cfg = randomId();
-		const draft = randomId();
+		const draft = await savedDraft();
 		const reservation = input(cfg, draft, 100);
 		await repo.reserve(reservation, CAP);
 		const renew = {

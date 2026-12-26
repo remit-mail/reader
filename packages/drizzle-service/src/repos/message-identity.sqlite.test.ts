@@ -4,6 +4,7 @@ import { NODE_SQLITE_LIMITS } from "../bound-parameters.js";
 import { createSqliteRepositories } from "../sqlite-repositories.js";
 import { createShippedSqliteDb, sharedDatabases } from "../test-sqlite.js";
 import { messageObjectsInMemory } from "./message-objects.js";
+import { savedAccount } from "./test-helpers.js";
 
 const CONFIG = "config";
 const SENT = 1_700_000_000_000;
@@ -60,7 +61,7 @@ describe("finding the row of a sighted mail", () => {
 			["other", "account-2"],
 		]) {
 			const created = await repos.mailbox.create({
-				accountId,
+				accountId: await savedAccount(db, accountId),
 				namespacePrefix: "",
 				hierarchyDelimiter: "/",
 				fullPath: name,

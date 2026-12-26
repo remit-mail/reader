@@ -23,7 +23,7 @@ import type { MailboxRepo } from "./i4-mailbox.js";
 import { MessageFlagPushRepo } from "./i4-message-flag-push.js";
 import { deleteMessageSubtree } from "./message.js";
 import { messageObjectsInMemory } from "./message-objects.js";
-import { mailboxCreated } from "./test-helpers.js";
+import { mailboxCreated, savedAccount } from "./test-helpers.js";
 
 /** Every state a row can carry, for a transition that decides against none. */
 const EVERY_STATE = [
@@ -74,7 +74,7 @@ describe("MailboxRepo", () => {
 	});
 
 	test("create and get", async () => {
-		const accountId = randomId();
+		const accountId = await savedAccount(db);
 		const mailbox = mailboxCreated(
 			await repo.create(makeMailboxInput(accountId)),
 		);
@@ -88,7 +88,7 @@ describe("MailboxRepo", () => {
 	});
 
 	test("highestModseq round-trips a value above 2^53 without loss (reader#9)", async () => {
-		const accountId = randomId();
+		const accountId = await savedAccount(db);
 		const modseq = "18446744073709551615";
 		const created = mailboxCreated(
 			await repo.create({
@@ -113,7 +113,7 @@ describe("MailboxRepo", () => {
 	});
 
 	test("batchGet: WHERE id = ANY($1)", async () => {
-		const accountId = randomId();
+		const accountId = await savedAccount(db);
 		const m1 = mailboxCreated(
 			await repo.create(makeMailboxInput(accountId, "INBOX")),
 		);
@@ -133,7 +133,7 @@ describe("MailboxRepo", () => {
 	});
 
 	test("findByPath finds existing mailbox", async () => {
-		const accountId = randomId();
+		const accountId = await savedAccount(db);
 		mailboxCreated(
 			await repo.create(makeMailboxInput(accountId, "Work/Projects")),
 		);
@@ -149,7 +149,7 @@ describe("MailboxRepo", () => {
 	});
 
 	test("getOrCreateByPath creates when missing", async () => {
-		const accountId = randomId();
+		const accountId = await savedAccount(db);
 		const mailbox = await repo.getOrCreateByPath(
 			accountId,
 			"Drafts",
@@ -166,7 +166,7 @@ describe("MailboxRepo", () => {
 	});
 
 	test("findByPathPrefix finds children", async () => {
-		const accountId = randomId();
+		const accountId = await savedAccount(db);
 		mailboxCreated(await repo.create(makeMailboxInput(accountId, "Work")));
 		mailboxCreated(
 			await repo.create(makeMailboxInput(accountId, "Work/Projects")),
@@ -186,7 +186,7 @@ describe("MailboxRepo", () => {
 	});
 
 	test("findByPathPrefix finds nothing in a flat namespace", async () => {
-		const accountId = randomId();
+		const accountId = await savedAccount(db);
 		mailboxCreated(await repo.create(makeMailboxInput(accountId, "Work")));
 		mailboxCreated(await repo.create(makeMailboxInput(accountId, "Workshop")));
 
@@ -194,8 +194,8 @@ describe("MailboxRepo", () => {
 	});
 
 	test("cross-tenant: get refuses a foreign account", async () => {
-		const accountId = randomId();
-		const other = randomId();
+		const accountId = await savedAccount(db);
+		const other = await savedAccount(db);
 		const mailbox = mailboxCreated(
 			await repo.create(makeMailboxInput(accountId)),
 		);
@@ -212,8 +212,8 @@ describe("MailboxRepo", () => {
 	});
 
 	test("cross-tenant: update refuses a foreign account and leaves the row unchanged", async () => {
-		const accountId = randomId();
-		const other = randomId();
+		const accountId = await savedAccount(db);
+		const other = await savedAccount(db);
 		const mailbox = mailboxCreated(
 			await repo.create(makeMailboxInput(accountId)),
 		);
@@ -229,8 +229,8 @@ describe("MailboxRepo", () => {
 	});
 
 	test("cross-tenant: delete is a no-op for a foreign account", async () => {
-		const accountId = randomId();
-		const other = randomId();
+		const accountId = await savedAccount(db);
+		const other = await savedAccount(db);
 		const mailbox = mailboxCreated(
 			await repo.create(makeMailboxInput(accountId)),
 		);
@@ -243,8 +243,8 @@ describe("MailboxRepo", () => {
 	});
 
 	test("cross-tenant: deleteMany only removes ids owned by the tenant", async () => {
-		const accountA = randomId();
-		const accountB = randomId();
+		const accountA = await savedAccount(db);
+		const accountB = await savedAccount(db);
 		const a = mailboxCreated(await repo.create(makeMailboxInput(accountA)));
 		const b = mailboxCreated(await repo.create(makeMailboxInput(accountB)));
 
@@ -262,7 +262,7 @@ describe("MailboxRepo", () => {
 
 	describe("transition — the conditional write (D3)", () => {
 		test("an accepted from-state applies the new state and the set fields", async () => {
-			const accountId = randomId();
+			const accountId = await savedAccount(db);
 			const mailbox = mailboxCreated(
 				await repo.create(makeMailboxInput(accountId, "Archive")),
 			);
@@ -279,7 +279,7 @@ describe("MailboxRepo", () => {
 		});
 
 		test("a state outside `from` writes nothing and leaves the row byte-identical", async () => {
-			const accountId = randomId();
+			const accountId = await savedAccount(db);
 			const mailbox = mailboxCreated(
 				await repo.create(makeMailboxInput(accountId, "Work")),
 			);
@@ -306,7 +306,7 @@ describe("MailboxRepo", () => {
 		});
 
 		test("wherePendingPath as a string matches only that target", async () => {
-			const accountId = randomId();
+			const accountId = await savedAccount(db);
 			const mailbox = mailboxCreated(
 				await repo.create(makeMailboxInput(accountId, "Bills")),
 			);
@@ -339,7 +339,7 @@ describe("MailboxRepo", () => {
 			// `pending` alone matches a row a rename has since claimed, writes
 			// `synced` with the rename target still on it, and the rename then
 			// never runs and is never marked failed.
-			const accountId = randomId();
+			const accountId = await savedAccount(db);
 			const claimed = mailboxCreated(
 				await repo.create(makeMailboxInput(accountId, "Notes")),
 			);
@@ -375,7 +375,7 @@ describe("MailboxRepo", () => {
 		});
 
 		test("omitting wherePendingPath predicates on syncStatus alone", async () => {
-			const accountId = randomId();
+			const accountId = await savedAccount(db);
 			const mailbox = mailboxCreated(
 				await repo.create(makeMailboxInput(accountId, "Old")),
 			);
@@ -398,7 +398,7 @@ describe("MailboxRepo", () => {
 			// asks for the seventh combination does not get it. `synced` with a
 			// rename target on it is what strands a folder whose rename then never
 			// runs and is never marked failed.
-			const accountId = randomId();
+			const accountId = await savedAccount(db);
 			const mailbox = mailboxCreated(
 				await repo.create(makeMailboxInput(accountId, "Trips")),
 			);
@@ -425,7 +425,7 @@ describe("MailboxRepo", () => {
 		});
 
 		test("two overlapping transitions with the same from: exactly one wins", async () => {
-			const accountId = randomId();
+			const accountId = await savedAccount(db);
 			const mailbox = mailboxCreated(
 				await repo.create(makeMailboxInput(accountId, "Races")),
 			);
@@ -445,7 +445,7 @@ describe("MailboxRepo", () => {
 		});
 
 		test("cross-tenant: a foreign account transitions nothing", async () => {
-			const accountId = randomId();
+			const accountId = await savedAccount(db);
 			const mailbox = mailboxCreated(
 				await repo.create(makeMailboxInput(accountId, "Private")),
 			);
@@ -478,7 +478,7 @@ describe("MailboxRepo", () => {
 		});
 
 		test("transitions the folder and every descendant, each from its own path", async () => {
-			const accountId = randomId();
+			const accountId = await savedAccount(db);
 			const { parent, child, grandchild } = await seedSubtree(accountId);
 
 			const written = await repo.transitionSubtree(
@@ -507,7 +507,7 @@ describe("MailboxRepo", () => {
 		});
 
 		test("one descendant outside `from` refuses the intent and writes nothing", async () => {
-			const accountId = randomId();
+			const accountId = await savedAccount(db);
 			const { parent, child, grandchild } = await seedSubtree(accountId);
 			await repo.transition(accountId, grandchild.mailboxId, {
 				from: [MailboxSyncStatus.synced],
@@ -584,7 +584,7 @@ describe("MailboxRepo", () => {
 		};
 
 		test("removes the folder, its mail and its own child rows, and nothing else's", async () => {
-			const accountId = randomId();
+			const accountId = await savedAccount(db);
 			const doomed = mailboxCreated(
 				await repo.create(makeMailboxInput(accountId, "Receipts")),
 			);
@@ -639,7 +639,7 @@ describe("MailboxRepo", () => {
 		});
 
 		test("keeps the waiting flag change of a mail that moved to another folder", async () => {
-			const accountId = randomId();
+			const accountId = await savedAccount(db);
 			const doomed = mailboxCreated(
 				await repo.create(makeMailboxInput(accountId, "Left")),
 			);
@@ -671,7 +671,7 @@ describe("MailboxRepo", () => {
 			// unbind — and deleting a user's filters as a side effect of a folder
 			// delete is the outcome the design rules out. This is the test that
 			// stops a future refactor doing it.
-			const accountId = randomId();
+			const accountId = await savedAccount(db);
 			const mailbox = mailboxCreated(
 				await repo.create(makeMailboxInput(accountId, "Bound")),
 			);
@@ -700,7 +700,7 @@ describe("MailboxRepo", () => {
 		});
 
 		test("re-running after a partial removal completes", async () => {
-			const accountId = randomId();
+			const accountId = await savedAccount(db);
 			const mailbox = mailboxCreated(
 				await repo.create(makeMailboxInput(accountId, "Resume")),
 			);
@@ -731,7 +731,7 @@ describe("MailboxRepo", () => {
 		});
 
 		test("cross-tenant: a foreign account removes neither the row nor its mail", async () => {
-			const accountId = randomId();
+			const accountId = await savedAccount(db);
 			const mailbox = mailboxCreated(
 				await repo.create(makeMailboxInput(accountId, "Mine")),
 			);

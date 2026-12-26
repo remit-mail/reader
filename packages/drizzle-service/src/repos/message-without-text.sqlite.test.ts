@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { after, before, test } from "node:test";
 import type { CreateMessageInput } from "@remit/data-ports";
 import { NODE_SQLITE_LIMITS } from "../bound-parameters.js";
+import type { Db } from "../db.js";
 import {
 	createSqliteRepositories,
 	type SqliteRepositories,
@@ -9,16 +10,18 @@ import {
 import { createTestDb, randomId } from "../test-db.js";
 import { sharedDatabases } from "../test-sqlite.js";
 import { messageObjectsInMemory } from "./message-objects.js";
-import { mailboxCreated } from "./test-helpers.js";
+import { mailboxCreated, savedAccount } from "./test-helpers.js";
 
 const ACCOUNT = { accountConfigId: "cfg-without-text", accountId: "ours" };
 
 let repos: SqliteRepositories;
+let db: Db;
 let close: () => Promise<void>;
 
 before(async () => {
 	const opened = await createTestDb();
 	close = opened.close;
+	db = opened.db;
 	repos = createSqliteRepositories(
 		sharedDatabases(opened),
 		NODE_SQLITE_LIMITS,
@@ -34,7 +37,7 @@ const folder = async (
 ): Promise<string> => {
 	const { mailboxId } = mailboxCreated(
 		await repos.mailbox.create({
-			accountId,
+			accountId: await savedAccount(db, accountId),
 			namespacePrefix: "",
 			hierarchyDelimiter: "/",
 			fullPath,

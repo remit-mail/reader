@@ -21,7 +21,7 @@ import {
 } from "../sqlite-repositories.js";
 import { createTestDb, randomId } from "../test-db.js";
 import { sharedDatabases } from "../test-sqlite.js";
-import { mailboxCreated } from "./test-helpers.js";
+import { mailboxCreated, savedAccount } from "./test-helpers.js";
 
 const ACCOUNT_CONFIG_ID = "cfg-objects";
 
@@ -86,7 +86,7 @@ describe("message objects follow the last row that references them", () => {
 	const folder = async (accountId: string, fullPath: string) =>
 		mailboxCreated(
 			await repos.mailbox.create({
-				accountId,
+				accountId: await savedAccount(db, accountId),
 				namespaceType: "personal",
 				namespacePrefix: "",
 				hierarchyDelimiter: "/",

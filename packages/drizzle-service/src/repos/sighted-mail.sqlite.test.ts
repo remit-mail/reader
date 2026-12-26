@@ -11,7 +11,7 @@ import {
 import { createSqliteRepositories } from "../sqlite-repositories.js";
 import { createShippedSqliteDb, sharedDatabases } from "../test-sqlite.js";
 import { messageObjectsInMemory } from "./message-objects.js";
-import { folderAt } from "./test-helpers.js";
+import { folderAt, savedAccount } from "./test-helpers.js";
 
 const DATE = 1_700_000_000_000;
 
@@ -76,6 +76,7 @@ describe("saving a sighted mail", () => {
 	const inbox = { mailboxId: "", uid: 1 };
 	const archive = { mailboxId: "", uid: 9 };
 	before(async () => {
+		await savedAccount(db, "account");
 		inbox.mailboxId = await folderAt(repos.mailbox, "INBOX");
 		archive.mailboxId = await folderAt(repos.mailbox, "Archive");
 	});

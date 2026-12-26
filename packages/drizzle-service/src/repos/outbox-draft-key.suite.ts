@@ -1,9 +1,10 @@
 import assert from "node:assert/strict";
 import { after, before, describe, test } from "node:test";
 import { OutboxMessageStatus } from "@remit/domain-enums";
-import type { SqliteStore } from "../db.js";
+import type { RepositoryDb, SqliteStore } from "../db.js";
 import { randomId } from "../id.js";
 import { OutboxMessageRepo } from "./i4-outbox-message.js";
+import { savedAccount } from "./test-helpers.js";
 
 const KEY = "key-of-this-draft";
 
@@ -25,25 +26,34 @@ export const outboxDraftKeySuite = (
 ): void => {
 	describe("a draft that is made with a key", () => {
 		let repo: OutboxMessageRepo;
+		let app: RepositoryDb;
 		let close: () => Promise<void>;
 
 		before(async () => {
 			const opened = await open();
 			close = opened.close;
+			app = opened.store.db;
 			repo = new OutboxMessageRepo(
 				opened.store.db,
 				opened.store.batch,
 				opened.store.maxBoundParameters,
+				app,
 			);
 		});
 
 		after(() => close());
 
+		const savedPerson = async (): Promise<string> => {
+			const person = randomId();
+			await savedAccount(app, `account-of-${person}`, person);
+			return person;
+		};
+
 		const all = async (accountConfigId: string) =>
 			(await repo.listByAccount(`account-of-${accountConfigId}`)).items;
 
 		test("is one draft when two creates come at the same moment", async () => {
-			const person = randomId();
+			const person = await savedPerson();
 			const answers = await Promise.all(
 				["one", "two"].map((text) =>
 					repo.createOnce(draftOf(person, text), KEY),
@@ -56,7 +66,7 @@ export const outboxDraftKeySuite = (
 		});
 
 		test("belongs to one person", async () => {
-			const [person, other] = [randomId(), randomId()];
+			const [person, other] = [await savedPerson(), await savedPerson()];
 			await repo.createOnce(draftOf(person, "mine"), KEY);
 			const theirs = await repo.createOnce(draftOf(other, "theirs"), KEY);
 			assert.equal(theirs?.textBody, "theirs");
@@ -64,7 +74,7 @@ export const outboxDraftKeySuite = (
 		});
 
 		test("does not come back once it is gone", async () => {
-			const person = randomId();
+			const person = await savedPerson();
 			const draft = await repo.createOnce(draftOf(person, "gone"), KEY);
 			assert.ok(draft);
 			await repo.delete(person, draft.outboxMessageId);
@@ -73,7 +83,7 @@ export const outboxDraftKeySuite = (
 		});
 
 		test("leaves its key free when it could not be written", async () => {
-			const person = randomId();
+			const person = await savedPerson();
 			const broken = { ...draftOf(person, "lost"), fromAddress: null as never };
 			await assert.rejects(repo.createOnce(broken, KEY));
 			const draft = await repo.createOnce(draftOf(person, "kept"), KEY);
