@@ -33,6 +33,7 @@ import {
 	FlagRefusedError,
 	MailConnectionError,
 	MailCutOffError,
+	MoveBrokenOffError,
 	OtherMailMarkedError,
 } from "./types.js";
 
@@ -1303,27 +1304,48 @@ export class ImapFlowConnection {
 		};
 	};
 
-	moveAllMessages = async (destination: string): Promise<void> => {
+	moveAllMessages = async (destination: string): Promise<boolean> => {
 		this.ensureConnected();
-		const { client } = this;
+		const { client, currentMailbox } = this;
 
 		if (!client) {
 			throw new Error("Not connected to IMAP server");
 		}
 
-		if (!this.currentMailbox) {
+		if (!currentMailbox) {
 			throw new Error("No mailbox selected");
 		}
 
 		if (client.capabilities.has("MOVE")) {
-			await client.messageMove("1:*", destination, { uid: true });
-			return;
+			const moved = await client.messageMove("1:*", destination, { uid: true });
+			// As in `queryStatus`: a refusal and a lost socket give the same answer.
+			if (!moved && !client.usable) {
+				throw new MailConnectionError(
+					"network",
+					`IMAP connection lost while the mail in ${currentMailbox} was moved to ${destination}`,
+				);
+			}
+			return Boolean(moved);
 		}
-		// imapflow copies the range and then erases it. With an open end that takes
-		// mail along that arrived after the copy.
+
+		// Not `messageMove`, which copies and erases too: its `false` does not tell
+		// a refused copy from a refused erase. And not an open end, which would
+		// erase mail that arrived after the copy.
 		const last = (await this.search(["ALL"])).at(-1);
-		if (last === undefined) return;
-		await client.messageMove(`1:${last}`, destination, { uid: true });
+		if (last === undefined) return true;
+		const range = `1:${last}`;
+		const copied = await client.messageCopy(range, destination, { uid: true });
+		if (!copied && client.usable) return false;
+		const brokenOff = (cause?: unknown) =>
+			new MoveBrokenOffError(currentMailbox, destination, cause);
+		if (!copied) throw brokenOff();
+		const erased = await client
+			.messageDelete(range, { uid: true })
+			.catch((error: unknown) => {
+				throw brokenOff(error);
+			});
+		if (!erased) throw brokenOff();
+		return true;
 	};
 
 	/**

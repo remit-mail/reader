@@ -271,7 +271,7 @@ describe("create_folder", () => {
 		assert.equal(retrying.syncStatus, MailboxSyncStatus.pending);
 
 		mine.imap.failNext.CREATE = new Error("Connection reset");
-		await assert.rejects(runWorker(event, 3), /Connection reset/);
+		await runWorker(event, 3);
 		assert.match(
 			await refusalOf("create_folder", args),
 			/“Flaky” was not created: Connection reset\./,
@@ -397,7 +397,7 @@ describe("delete_folder", () => {
 				mailboxId: receipts.mailboxId,
 				force: true,
 			}),
-			/refused to delete “Receipts”: Moving the mail in “Receipts” to “Trash” failed: Permission denied/,
+			/refused to delete “Receipts”: Moving the mail in “Receipts” to “Trash” failed: the mail server refused it/,
 		);
 		assert.equal(mine.imap.hasFolder("Receipts"), true);
 		assert.equal(mine.imap.messages("Receipts").length, 1);

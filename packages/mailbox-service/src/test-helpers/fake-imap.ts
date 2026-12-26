@@ -721,8 +721,14 @@ export class FakeImapConnection implements IImapConnection {
 	moveMessages = async (uids: number[], destination: string) =>
 		this.transfer("MOVE", uids, destination);
 
-	moveAllMessages = async (destination: string): Promise<void> => {
-		this.transfer("MOVE", "1:*", destination);
+	moveAllMessages = async (destination: string): Promise<boolean> => {
+		try {
+			this.transfer("MOVE", "1:*", destination);
+			return true;
+		} catch (error) {
+			if (error instanceof Error && "serverResponseCode" in error) return false;
+			throw error;
+		}
 	};
 
 	copyMessages = async (uids: number[], destination: string) =>

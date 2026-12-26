@@ -250,7 +250,7 @@ export class MailboxQueueService {
 			timestamp: Date.now(),
 			accountId,
 			mailboxId,
-			oldPath,
+			oldPath: updated.fullPath,
 			newPath,
 		});
 
@@ -400,7 +400,9 @@ export class MailboxQueueService {
 		await this.enqueueEvent({
 			type: "MAILBOX_DELETE",
 			eventId: randomUUID(),
-			timestamp: Date.now(),
+			// The time on the row, not the time of sending: it says which delete
+			// this event is (D10).
+			timestamp: recorded.updatedAt,
 			accountId,
 			mailboxId,
 			path: recorded.fullPath,

@@ -183,9 +183,9 @@ describe("a filter imported before its folder exists", () => {
 	it("waits one more sync when a delete of its folder fails before that folder was identified", async (t) => {
 		const w = await importedFilter(ACTIVE);
 		await discover(w);
-		w.imap.addFolder("Invoices", { uidValidity: 7 });
-		w.imap.failNext.CREATE = imapError("ALREADYEXISTS", "Mailbox exists");
+		w.imap.hiddenFromList.add("Invoices");
 		await runCreate(w);
+		w.imap.hiddenFromList.delete("Invoices");
 		const folderId = await folderIdOf(w, "Invoices");
 		await w.client.mailboxQueue.deleteMailbox(folderId, w.account.accountId);
 		const failDelete = async (): Promise<void> => {

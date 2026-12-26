@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { after, before, describe, it } from "node:test";
+import { after, before, describe, it, type TestContext } from "node:test";
 import type { MailboxItem } from "@remit/data-ports";
 import {
 	ConnectionState,
@@ -8,12 +8,18 @@ import {
 } from "@remit/domain-enums";
 import { sqliteDatabasePathsFromEnv } from "@remit/drizzle-service";
 import { openSqlite } from "@remit/drizzle-service/sqlite";
-import { PlacementMoveService } from "@remit/mailbox-service";
+import {
+	MoveBrokenOffError,
+	PlacementMoveService,
+} from "@remit/mailbox-service";
 import { imapError } from "@remit/mailbox-service/test-helpers/fake-imap";
 import type { MailboxDeleteEvent, MailboxManagementEvent } from "../events.js";
 import { processEvent } from "../processor.js";
 import { mail, openStore, type World } from "../test-helpers/test-world.js";
-import { processMailboxManagement } from "./mailbox-management.js";
+import {
+	processMailboxManagement,
+	recordCreateOutcome,
+} from "./mailbox-management.js";
 
 let store: Awaited<ReturnType<typeof openStore>>;
 
@@ -137,21 +143,6 @@ describe("creating a folder", () => {
 		assert.equal(row?.syncFailureReason, "Permission denied");
 	});
 
-	it("keeps the folder pending until a retry creates it", async () => {
-		const w = await store.world();
-		const { mailboxId, event } = await requestCreate(w, "Receipts");
-		w.imap.failNext.CREATE = new Error("Connection reset");
-
-		await assert.rejects(run(w, event, 1), /Connection reset/);
-		const waiting = await mailbox(w, mailboxId);
-		assert.equal(waiting?.syncStatus, MailboxSyncStatus.pending);
-
-		await run(w, event, 2);
-		const created = await mailbox(w, mailboxId);
-		assert.equal(created?.syncStatus, MailboxSyncStatus.synced);
-		assert.equal(created?.uidValidity, w.imap.uidValidityOf("Receipts"));
-	});
-
 	// The two queues that carry creates can have different limits.
 	for (const limit of [2, 4]) {
 		it(`marks the folder failed on delivery ${limit} of ${limit}, and not before`, async () => {
@@ -164,7 +155,7 @@ describe("creating a folder", () => {
 			assert.equal(waiting?.syncStatus, MailboxSyncStatus.pending);
 
 			w.imap.failNext.CREATE = new Error("Connection reset");
-			await assert.rejects(run(w, event, limit, limit), /Connection reset/);
+			await run(w, event, limit, limit);
 			const row = await mailbox(w, mailboxId);
 			assert.equal(row?.syncStatus, MailboxSyncStatus.failed);
 			assert.equal(row?.syncFailureReason, "Connection reset");
@@ -182,7 +173,7 @@ describe("creating a folder", () => {
 		const waiting = await mailbox(w, mailboxId);
 		assert.equal(waiting?.syncStatus, MailboxSyncStatus.pending);
 
-		await assert.rejects(run(w, event, 3), /database is locked/);
+		await run(w, event, 3);
 		const row = await mailbox(w, mailboxId);
 		assert.equal(row?.syncStatus, MailboxSyncStatus.failed);
 	});
@@ -201,26 +192,325 @@ describe("creating a folder", () => {
 		assert.deepEqual(w.imap.commands("CREATE"), []);
 	});
 
-	it("marks the folder failed when the account has to sign in again, because that create is not retried", async () => {
-		const w = await store.world();
-		const { mailboxId, event } = await requestCreate(w, "Receipts");
-		await w.client.account.update(w.account.accountId, {
-			connectionState: ConnectionState.ReauthRequired,
-		});
-
-		await run(w, event);
-
-		const row = await mailbox(w, mailboxId);
-		assert.equal(row?.syncStatus, MailboxSyncStatus.failed);
-		assert.match(row?.syncFailureReason ?? "", /has to sign in/);
-	});
-
 	it("acks when the folder row was deleted before the create ran", async () => {
 		const w = await store.world();
 		const { mailboxId, event } = await requestCreate(w, "Receipts");
 		await w.client.mailbox.delete(w.account.accountId, mailboxId);
 
 		await run(w, event);
+
+		assert.deepEqual(w.imap.commands("CREATE"), []);
+	});
+
+	it("sends no CREATE for a folder that failed while the create waited for the connection", async () => {
+		const w = await store.world();
+		const { mailboxId, event } = await requestCreate(w, "Receipts");
+		const connection = w.imap.connection();
+		const { disconnect } = w.scope();
+
+		await processMailboxManagement(
+			event,
+			w.ctx({
+				pool: w.connectVia(() => ({
+					getConnection: async () => {
+						await recordCreateOutcome(
+							w.client.mailbox,
+							w.account.accountId,
+							mailboxId,
+							MailboxSyncStatus.failed,
+							"Out of attempts",
+						);
+						return connection;
+					},
+					disconnect,
+				})),
+			}),
+			1,
+			async () => 3,
+		);
+
+		assert.deepEqual(w.imap.commands("CREATE"), []);
+		const row = await mailbox(w, mailboxId);
+		assert.equal(row?.syncStatus, MailboxSyncStatus.failed);
+	});
+});
+
+// A trigger on the folder's row, so that only the local write fails.
+const whileWritesFail = async (
+	write: "DELETE" | "UPDATE",
+	work: () => Promise<void>,
+): Promise<void> => {
+	const database = openSqlite({
+		filename: sqliteDatabasePathsFromEnv().mail,
+		mode: "open",
+	});
+	database.exec(
+		`CREATE TRIGGER fail_row_write BEFORE ${write} ON mailbox BEGIN SELECT RAISE(ABORT, 'disk I/O error'); END`,
+	);
+	await work().finally(() => {
+		database.exec("DROP TRIGGER fail_row_write");
+		database.close();
+	});
+};
+
+describe("a folder change that does not succeed at once", () => {
+	const changes = {
+		create: {
+			waits: MailboxSyncStatus.pending,
+			verb: "CREATE",
+			lostWrite: "UPDATE",
+			request: async (w: World) => requestCreate(w, "Projects"),
+			land: (w: World) => {
+				w.imap.createFolder("Projects");
+			},
+			endsAt: "Projects",
+		},
+		rename: {
+			waits: MailboxSyncStatus.pending,
+			verb: "RENAME",
+			lostWrite: "UPDATE",
+			request: async (w: World) => {
+				const { mailboxId } = await w.folder("Work");
+				await w.client.mailboxQueue.renameMailbox(
+					mailboxId,
+					"Projects",
+					w.account.accountId,
+				);
+				return { mailboxId, event: lastEvent(w, "MAILBOX_RENAME") };
+			},
+			land: (w: World) => w.imap.renameFolder("Work", "Projects"),
+			endsAt: "Projects",
+		},
+		delete: {
+			waits: MailboxSyncStatus.deleting,
+			verb: "DELETE",
+			lostWrite: "DELETE",
+			request: async (w: World) => {
+				const { mailboxId } = await w.folder("Work");
+				await w.client.mailboxQueue.deleteMailbox(
+					mailboxId,
+					w.account.accountId,
+				);
+				return { mailboxId, event: lastEvent(w, "MAILBOX_DELETE") };
+			},
+			land: (w: World) => w.imap.deleteFolder("Work"),
+			endsAt: undefined,
+		},
+	} as const;
+
+	for (const [name, change] of Object.entries(changes)) {
+		const { waits, verb, lostWrite, request, land, endsAt } = change;
+
+		const assertLanded = async (w: World, mailboxId: string) => {
+			const row = await mailbox(w, mailboxId);
+			assert.equal(row?.fullPath, endsAt);
+			assert.equal(row?.syncStatus, endsAt && MailboxSyncStatus.synced);
+			assert.deepEqual(w.imap.paths(), endsAt ? [endsAt] : []);
+		};
+
+		for (const { failure, hasLanded } of [
+			{ failure: "was never carried out", hasLanded: false },
+			{ failure: "landed and only lost its answer", hasLanded: true },
+		]) {
+			it(`runs a ${name} again when the first one ${failure}`, async () => {
+				const w = await store.world();
+				const { mailboxId, event } = await request(w);
+				if (hasLanded) {
+					const command = {
+						create: "CREATE Projects",
+						rename: "RENAME Work Projects",
+						delete: "DELETE Work",
+					}[name as keyof typeof changes];
+					w.imap.justBefore.set(command, () => land(w));
+					// The connection is gone, so nothing can ask where the folder is.
+					if (name !== "create") {
+						w.imap.failNext.LIST = new Error("Connection reset");
+					}
+				}
+				w.imap.failNext[verb] = new Error("Connection reset");
+
+				await assert.rejects(run(w, event, 1), /Connection reset/);
+				assert.equal((await mailbox(w, mailboxId))?.syncStatus, waits);
+				assert.equal(w.imap.justBefore.size, 0);
+
+				await run(w, event, 2);
+				await assertLanded(w, mailboxId);
+			});
+		}
+
+		it(`ends a ${name} as failed with the reason on the last delivery, and is done with it`, async () => {
+			const w = await store.world();
+			const { mailboxId, event } = await request(w);
+			w.imap.failNext[verb] = new Error("Connection reset");
+
+			await run(w, event, 3);
+
+			const row = await mailbox(w, mailboxId);
+			assert.equal(row?.syncStatus, MailboxSyncStatus.failed);
+			assert.equal(row?.syncFailureReason, "Connection reset");
+		});
+
+		it(`ends a ${name} as failed when the account has to sign in`, async () => {
+			const w = await store.world();
+			const { mailboxId, event } = await request(w);
+			await w.client.account.update(w.account.accountId, {
+				connectionState: ConnectionState.ReauthRequired,
+			});
+
+			await run(w, event);
+
+			const row = await mailbox(w, mailboxId);
+			assert.equal(row?.syncStatus, MailboxSyncStatus.failed);
+			assert.match(row?.syncFailureReason ?? "", /has to sign in/);
+		});
+
+		it(`lets a ${name} that landed wait after its last delivery, and finishes it when it is sent again`, async () => {
+			const w = await store.world();
+			const { mailboxId, event } = await request(w);
+
+			await whileWritesFail(lostWrite, () =>
+				assert.rejects(run(w, event, 3), /did not finish/),
+			);
+			assert.equal((await mailbox(w, mailboxId))?.syncStatus, waits);
+
+			await run(w, event, 1);
+			await assertLanded(w, mailboxId);
+		});
+	}
+
+	it("lets a create wait after its last delivery when the server has the folder already", async () => {
+		const w = await store.world();
+		const { mailboxId, event } = await requestCreate(w, "Projects");
+		w.imap.addFolder("Projects");
+		w.imap.failNext.CREATE = imapError("ALREADYEXISTS", "Mailbox exists");
+
+		await whileWritesFail("UPDATE", () =>
+			assert.rejects(run(w, event, 3), /did not finish/),
+		);
+
+		assert.equal(
+			(await mailbox(w, mailboxId))?.syncStatus,
+			MailboxSyncStatus.pending,
+		);
+	});
+
+	it("marks the children of a rename failed too, each with its own target", async () => {
+		const w = await store.world();
+		const work = await w.folder("Work");
+		const child = await w.folder("Work/Clients");
+		await w.client.mailboxQueue.renameMailbox(
+			work.mailboxId,
+			"Projects",
+			w.account.accountId,
+		);
+		w.imap.failNext.RENAME = new Error("Connection reset");
+
+		await run(w, lastEvent(w, "MAILBOX_RENAME"), 3);
+
+		const row = await mailbox(w, child.mailboxId);
+		assert.equal(row?.syncStatus, MailboxSyncStatus.failed);
+		assert.equal(row?.fullPath, "Work/Clients");
+		assert.equal(row?.pendingPath, "Projects/Clients");
+	});
+
+	it("removes the children too when the source is gone and the first removal stopped half-way", async (t) => {
+		const w = await store.world();
+		const work = await w.folder("Work");
+		const child = await w.folder("Work/Clients");
+		await w.client.mailboxQueue.renameMailbox(
+			work.mailboxId,
+			"Projects",
+			w.account.accountId,
+		);
+		const event = lastEvent(w, "MAILBOX_RENAME");
+		w.imap.removeFolder("Work");
+		w.imap.removeFolder("Work/Clients");
+		const remove = w.client.mailbox.deleteMailboxWithMail.bind(
+			w.client.mailbox,
+		);
+		const removal = t.mock.method(
+			w.client.mailbox,
+			"deleteMailboxWithMail",
+			async (...args: Parameters<typeof remove>) => {
+				if (args[1] === child.mailboxId) throw new Error("disk I/O error");
+				return remove(...args);
+			},
+		);
+		await assert.rejects(run(w, event, 3), /did not finish/);
+		removal.mock.restore();
+
+		await run(w, event, 1);
+
+		assert.equal(await mailbox(w, work.mailboxId), undefined);
+		assert.equal(await mailbox(w, child.mailboxId), undefined);
+	});
+
+	it("moves the rest of the mail out on the next delivery when the connection drops", async () => {
+		const w = await store.world();
+		await w.folder("Archive");
+		const old = await w.folder("Old");
+		await w.message(old);
+		await w.client.mailboxQueue.deleteMailbox(
+			old.mailboxId,
+			w.account.accountId,
+			{ requireEmpty: true, moveMailTo: "Archive" },
+		);
+		const event = lastEvent(w, "MAILBOX_DELETE");
+		w.imap.failNext.MOVE = new Error("Connection reset");
+
+		await assert.rejects(run(w, event, 1), /Connection reset/);
+		assert.equal(
+			(await mailbox(w, old.mailboxId))?.syncStatus,
+			MailboxSyncStatus.deleting,
+		);
+
+		await run(w, event, 2);
+		assert.equal(await mailbox(w, old.mailboxId), undefined);
+		assert.equal(w.imap.messages("Archive").length, 1);
+	});
+
+	it("does not run a move again that broke off halfway on a server without MOVE", async () => {
+		const w = await store.world();
+		await w.folder("Archive");
+		const old = await w.folder("Old");
+		await w.message(old);
+		await w.client.mailboxQueue.deleteMailbox(
+			old.mailboxId,
+			w.account.accountId,
+			{ requireEmpty: true, moveMailTo: "Archive" },
+		);
+		const event = lastEvent(w, "MAILBOX_DELETE");
+		w.imap.failNext.MOVE = new MoveBrokenOffError("Old", "Archive");
+
+		await run(w, event, 1);
+		const row = await mailbox(w, old.mailboxId);
+		assert.equal(row?.syncStatus, MailboxSyncStatus.failed);
+		assert.match(row?.syncFailureReason ?? "", /can be in both folders/);
+
+		await run(w, event, 2);
+		assert.equal(w.imap.commands("MOVE").length, 1);
+	});
+
+	it("reads the folder list again when it could not be read", async () => {
+		const w = await store.world();
+		const old = await w.folder("Old");
+		await w.client.mailboxQueue.deleteMailbox(
+			old.mailboxId,
+			w.account.accountId,
+		);
+		const event = lastEvent(w, "MAILBOX_DELETE");
+		w.imap.refusesStatus.add("Old");
+		w.imap.failNext.LIST = new Error("Connection reset");
+
+		await assert.rejects(run(w, event, 1), /Connection reset/);
+		assert.equal(
+			(await mailbox(w, old.mailboxId))?.syncStatus,
+			MailboxSyncStatus.deleting,
+		);
+
+		w.imap.refusesStatus.delete("Old");
+		await run(w, event, 2);
+		assert.equal(await mailbox(w, old.mailboxId), undefined);
 	});
 });
 
@@ -274,16 +564,47 @@ describe("renaming a folder", () => {
 		assert.ok(w.imap.hasFolder("Work"));
 	});
 
+	it("fails at once when another client took the name", async () => {
+		const { w, work, event } = await arrange();
+		w.imap.addFolder("Projects");
+		w.imap.failNext.RENAME = imapError("ALREADYEXISTS", "Mailbox exists");
+
+		await run(w, event, 1);
+
+		const row = await mailbox(w, work.mailboxId);
+		assert.equal(row?.fullPath, "Work");
+		assert.equal(row?.syncStatus, MailboxSyncStatus.failed);
+		assert.equal(row?.syncFailureReason, "Mailbox exists");
+	});
+
 	it("keeps the folder at its path when a rename onto an existing folder fails without a code", async () => {
 		const { w, work, event } = await arrange();
 		w.imap.addFolder("Projects");
 		w.imap.failNext.RENAME = new Error("Command failed");
 
-		await assert.rejects(run(w, event), /Command failed/);
+		await run(w, event, 3);
 
 		const row = await mailbox(w, work.mailboxId);
 		assert.equal(row?.fullPath, "Work");
 		assert.equal(row?.syncStatus, MailboxSyncStatus.failed);
+	});
+
+	it("leaves another folder alone that took the path of an earlier rename", async () => {
+		const { w, work, event } = await arrange();
+		const { accountId } = w.account;
+		const { mailboxQueue } = w.client;
+		w.imap.failNext.RENAME = imapError("NOPERM", "Permission denied");
+		await run(w, event, 1);
+		await mailboxQueue.renameMailbox(work.mailboxId, "Jobs", accountId);
+		await run(w, lastEvent(w, "MAILBOX_RENAME"));
+		w.imap.addFolder("Work");
+		await mailboxQueue.renameMailbox(work.mailboxId, "Projects", accountId);
+
+		await run(w, event, 2);
+		assert.ok(w.imap.hasFolder("Work"));
+
+		await run(w, lastEvent(w, "MAILBOX_RENAME"));
+		assert.equal((await mailbox(w, work.mailboxId))?.fullPath, "Projects");
 	});
 
 	it("issues no RENAME when a redelivery finds the rename already settled", async () => {
@@ -738,7 +1059,6 @@ describe("deleting a folder", () => {
 	const emptinessChecks: Array<{
 		outcome: string;
 		inject: (w: World) => void;
-		rejects?: RegExp;
 	}> = [
 		{
 			outcome: "the server refuses the emptiness check",
@@ -751,10 +1071,9 @@ describe("deleting a folder", () => {
 					"IMAP connection lost during STATUS of Not Found",
 				);
 			},
-			rejects: /connection lost/,
 		},
 	];
-	for (const { outcome, inject, rejects } of emptinessChecks) {
+	for (const { outcome, inject } of emptinessChecks) {
 		it(`keeps a folder named "Not Found" and its mail when ${outcome}`, async () => {
 			const w = await store.world();
 			const folder = await w.folder("Not Found");
@@ -766,8 +1085,7 @@ describe("deleting a folder", () => {
 			);
 			inject(w);
 
-			const handled = run(w, lastEvent(w, "MAILBOX_DELETE"));
-			await (rejects ? assert.rejects(handled, rejects) : handled);
+			await run(w, lastEvent(w, "MAILBOX_DELETE"), 3);
 
 			const kept = await mailbox(w, folder.mailboxId);
 			assert.equal(kept?.syncStatus, MailboxSyncStatus.failed);
@@ -788,10 +1106,7 @@ describe("deleting a folder", () => {
 			responseText: "Cannot delete Not Found",
 		});
 
-		await assert.rejects(
-			run(w, lastEvent(w, "MAILBOX_DELETE")),
-			/Command failed/,
-		);
+		await run(w, lastEvent(w, "MAILBOX_DELETE"), 3);
 
 		const kept = await mailbox(w, folder.mailboxId);
 		assert.equal(kept?.syncStatus, MailboxSyncStatus.failed);
@@ -900,9 +1215,10 @@ describe("deleting a folder", () => {
 		const connection = w.imap.connection();
 		const { moveAllMessages } = connection;
 		connection.moveAllMessages = async (destination) => {
-			await moveAllMessages(destination);
+			const moved = await moveAllMessages(destination);
 			w.imap.removeFolder("Old");
 			w.imap.addFolder("Old", { uidValidity: old.uidValidity + 1 });
+			return moved;
 		};
 		const { disconnect } = w.scope();
 
@@ -922,24 +1238,6 @@ describe("deleting a folder", () => {
 		assert.deepEqual(w.imap.commands("DELETE"), []);
 		assert.ok(w.imap.hasFolder("Old"));
 	});
-
-	// The mailbox row is the last thing the local removal deletes, so its mail is
-	// already gone when this write fails.
-	const withFailingRowDelete = async (
-		work: () => Promise<void>,
-	): Promise<void> => {
-		const database = openSqlite({
-			filename: sqliteDatabasePathsFromEnv().mail,
-			mode: "open",
-		});
-		database.exec(
-			"CREATE TRIGGER fail_row_delete BEFORE DELETE ON mailbox BEGIN SELECT RAISE(ABORT, 'disk I/O error'); END",
-		);
-		await work().finally(() => {
-			database.exec("DROP TRIGGER fail_row_delete");
-			database.close();
-		});
-	};
 
 	const redeliveries = [
 		{
@@ -965,7 +1263,9 @@ describe("deleting a folder", () => {
 				{ requireEmpty, moveMailTo },
 			);
 			const event = lastEvent(w, "MAILBOX_DELETE");
-			await withFailingRowDelete(() =>
+			// The mailbox row is the last thing the local removal deletes, so its
+			// mail is already gone when this write fails.
+			await whileWritesFail("DELETE", () =>
 				assert.rejects(run(w, event), /local removal did not finish/),
 			);
 			assert.equal(await w.row(message.messageId), undefined);
@@ -988,6 +1288,103 @@ describe("deleting a folder", () => {
 			assert.equal(w.imap.messages("Old").length, 1);
 		});
 	}
+
+	const onlyIfEmpty = { requireEmpty: true, moveMailTo: null };
+	const earlierDeletes = [
+		{ requireEmpty: false, moveMailTo: null },
+		{ requireEmpty: true, moveMailTo: null, confirmedCount: 1 },
+		{ requireEmpty: true, moveMailTo: "Archive" },
+	];
+	for (const earlier of earlierDeletes) {
+		const request = JSON.stringify(earlier);
+
+		const twoDeletes = async (t: TestContext) => {
+			t.mock.timers.enable({ apis: ["Date"], now: Date.now() });
+			const w = await store.world();
+			await w.folder("Archive");
+			const { mailboxId } = await w.folder("Old");
+			await w.message(
+				await w.client.mailbox.get(w.account.accountId, mailboxId),
+			);
+			const press = async (options: typeof earlier) => {
+				t.mock.timers.tick(1);
+				await w.client.mailboxQueue.deleteMailbox(
+					mailboxId,
+					w.account.accountId,
+					options,
+				);
+				return lastEvent(w, "MAILBOX_DELETE");
+			};
+			const assertMailStays = async () => {
+				assert.deepEqual(w.imap.commands("DELETE"), []);
+				assert.deepEqual(w.imap.commands("MOVE"), []);
+				const row = await mailbox(w, mailboxId);
+				assert.equal(row?.syncStatus, MailboxSyncStatus.failed);
+				assert.match(row?.syncFailureReason ?? "", /Delete it again/);
+			};
+			return { w, mailboxId, press, assertMailStays };
+		};
+
+		it(`leaves the mail to the delete the folder waits for when ${request} comes again`, async (t) => {
+			const { w, mailboxId, press, assertMailStays } = await twoDeletes(t);
+			const first = await press(earlier);
+			w.imap.refusesStatus.add("Old");
+			await run(w, first, 1);
+			w.imap.refusesStatus.delete("Old");
+			await press(onlyIfEmpty);
+
+			await run(w, first, 2);
+			await assertMailStays();
+
+			await run(w, await press(earlier));
+			assert.equal(await mailbox(w, mailboxId), undefined);
+		});
+
+		it(`leaves the mail alone when the folder waits for another delete while ${request} runs`, async (t) => {
+			const { w, mailboxId, press, assertMailStays } = await twoDeletes(t);
+			const first = await press(earlier);
+			t.mock.method(
+				w.client.message,
+				"hasPlacementOnTheWay",
+				async () => {
+					await w.client.mailbox.transition(w.account.accountId, mailboxId, {
+						from: [MailboxSyncStatus.deleting],
+						to: MailboxSyncStatus.failed,
+					});
+					await press(onlyIfEmpty);
+					return false;
+				},
+				{ times: 1 },
+			);
+
+			await run(w, first);
+
+			await assertMailStays();
+		});
+	}
+
+	it("does nothing for a delete of a path the folder has left", async () => {
+		const w = await store.world();
+		const old = await w.folder("Old");
+		const message = await w.message(old);
+		const { accountId } = w.account;
+		const { mailboxQueue } = w.client;
+		await mailboxQueue.deleteMailbox(old.mailboxId, accountId);
+		const first = lastEvent(w, "MAILBOX_DELETE");
+		w.imap.failNext.DELETE = imapError("NOPERM", "Permission denied");
+		await run(w, first, 1);
+		await mailboxQueue.renameMailbox(old.mailboxId, "New", accountId);
+		await run(w, lastEvent(w, "MAILBOX_RENAME"));
+		await mailboxQueue.deleteMailbox(old.mailboxId, accountId, onlyIfEmpty);
+
+		await run(w, first, 2);
+
+		assert.equal(
+			(await mailbox(w, old.mailboxId))?.syncStatus,
+			MailboxSyncStatus.deleting,
+		);
+		assert.ok(await w.row(message.messageId));
+	});
 
 	it("issues no DELETE for a folder that is not being deleted", async () => {
 		const w = await store.world();
