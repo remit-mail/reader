@@ -60,10 +60,10 @@ const normalize = (address: string): string => address.trim().toLowerCase();
  * settings, and in the copy an import keeps of its file its entry and the
  * folders that rules move mail into. The rules themselves stay.
  *
- * An import may have put its settings on an account that was already here under
- * another id, so an entry also counts as this account's by its address. It
- * doesn't when its own id is still in use, or when it can be the entry of
- * another account with that address.
+ * An older copy can have an account under the id that the file gave it, so an
+ * entry also counts as this account's by its address. It doesn't when its own id
+ * is still in use, or when it can be the entry of another account with that
+ * address.
  */
 export const deleteAccountRow = async (
 	stores: SqliteStores,

@@ -83,7 +83,7 @@ interface Store {
 	mailboxes: MailboxItem[];
 	labels: LabelItem[];
 	addresses: AddressItem[];
-	sql: Pick<SqliteRepositories, "filter" | "configImport">;
+	sql: Pick<SqliteRepositories, "account" | "filter" | "configImport">;
 	/** Set to make the write of this kind or this filter fail, for the abort path. */
 	failOn?: string;
 }
@@ -152,6 +152,16 @@ const awaitedFoldersOf = async (
 				.map((ref) => ref.folderPath),
 	);
 
+/** The real store takes nothing for an account that it doesn't have. */
+const storeAccounts = async (store: Store): Promise<void> => {
+	const stored = new Set(
+		(await store.sql.account.listAll()).map(({ accountId }) => accountId),
+	);
+	for (const account of store.accounts) {
+		if (!stored.has(account.accountId)) await store.sql.account.create(account);
+	}
+};
+
 // biome-ignore lint/suspicious/noExplicitAny: one fake standing in for every port
 const repositoriesOf = (store: Store, accountConfigId: string): any => {
 	const fail = (kind: string): void => {
@@ -189,10 +199,12 @@ const repositoriesOf = (store: Store, accountConfigId: string): any => {
 			},
 		},
 		account: {
-			listAllByAccountConfig: async () =>
-				store.accounts.filter(
+			listAllByAccountConfig: async () => {
+				await storeAccounts(store);
+				return store.accounts.filter(
 					(account) => account.accountConfigId === accountConfigId,
-				),
+				);
+			},
 			create: async (input: Partial<AccountItem>) => {
 				fail("account");
 				const row = makeAccount({
@@ -201,6 +213,7 @@ const repositoriesOf = (store: Store, accountConfigId: string): any => {
 					accountId: input.accountId ?? nextId("acc"),
 				} as Partial<AccountItem> & Pick<AccountItem, "accountId">);
 				store.accounts.push(row);
+				await storeAccounts(store);
 				return row;
 			},
 			updateUnchanged: async (

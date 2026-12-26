@@ -16,7 +16,7 @@
  * `packages/config-transfer/src/import.test.ts`.
  */
 import { ApiClient, fetchBearerToken, signUp, waitFor } from "../src/api.js";
-import { rowsHolding } from "../src/database.js";
+import { storedImport } from "../src/database.js";
 import { imap, mintImapUser } from "../src/env.js";
 import { expect, test } from "../src/fixtures.js";
 import { deleteServerMailbox, listServerMailboxes } from "../src/imap.js";
@@ -257,11 +257,16 @@ test("the stored copy of an import forgets a removed account, also in the rules"
 		onExisting: "merge",
 	});
 	expect(report.errors).toEqual([]);
+	const copy = () => storedImport(report.importId as string);
+	expect(JSON.stringify(copy())).toContain(removed.accountId);
 
 	expect((await api.deleteAccount(removed.accountId)).ok).toBe(true);
 	await expect
-		.poll(() => rowsHolding([removed.accountId]), { timeout: 15_000 })
-		.toEqual({});
+		.poll(() => JSON.stringify(copy()), { timeout: 15_000 })
+		.not.toContain(removed.accountId);
+	expect(copy().document.filters).toEqual([
+		expect.objectContaining({ name: FILTER_NAME, actionFolder: null }),
+	]);
 });
 
 test("an import that is sent again after a lost answer still asks for the password", async ({

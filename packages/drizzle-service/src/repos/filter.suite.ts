@@ -6,6 +6,7 @@ import {
 	filterRuleFromClauses,
 } from "@remit/data-ports";
 import {
+	AccountService,
 	ConfigImportRefKind,
 	ConfigImportState,
 	FilterClauseField,
@@ -18,6 +19,7 @@ import { eq, sql } from "drizzle-orm";
 import type { RepositoryDb } from "../db.js";
 import { NotFoundError } from "../error.js";
 import { randomId } from "../id.js";
+import { accountTable } from "../schema/i4-account-config.js";
 import { configImportTable } from "../schema/i4-config-import.js";
 import { filterTable } from "../schema.js";
 import type { OpenTestStores } from "../test-stores.js";
@@ -627,6 +629,24 @@ export const filterRepoSuite = (open: OpenTestStores): void => {
 			const given = async () => {
 				const imports = new ConfigImportRepo(db);
 				const accountConfigId = randomId();
+				await db
+					.insert(accountTable)
+					.values({
+						accountId: "acc",
+						accountConfigId,
+						username: "person@example.com",
+						email: "person@example.com",
+						syncedServices: [AccountService.Mail],
+						imapHost: "imap.example.com",
+						imapPort: 993,
+						imapTls: true,
+						imapStartTls: false,
+						isActive: true,
+						connectionState: "authenticated",
+						createdAt: 0,
+						updatedAt: 0,
+					})
+					.onConflictDoNothing();
 				const startImport = async () =>
 					(
 						await imports.create({
