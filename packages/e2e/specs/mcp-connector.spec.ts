@@ -9,17 +9,21 @@
  *
  * One serial file, because the profile is stack state: the off half runs first,
  * the on half turns the profile on, and the stack is put back when it is done.
+ * The source-built stack has no profile and always runs the connector, so there
+ * the on half runs without the switch, and the tests about the packaging don't.
  */
 import { randomUUID } from "node:crypto";
-import { waitFor } from "../src/api.js";
+import { ApiClient, waitFor } from "../src/api.js";
 import { baseUrl } from "../src/env.js";
 import { expect, test } from "../src/fixtures.js";
+import { expectSameFolders } from "../src/folders.js";
 import {
 	appendMessages,
 	createServerMailbox,
 	deleteServerMailbox,
 	listServerMailboxes,
 	listServerSubjects,
+	moveServerMessage,
 	waitForServerMailbox,
 } from "../src/imap.js";
 import {
@@ -30,7 +34,13 @@ import {
 	mcpOrigin,
 	mcpRequest,
 } from "../src/mcp.js";
-import { imageStackOnly } from "../src/stack.js";
+import { type IsolatedRun, provisionIsolatedRun } from "../src/provision.js";
+import {
+	countAcceptedMessages,
+	readAcceptedEnvelope,
+	waitForAcceptedMessage,
+} from "../src/smtp-sink.js";
+import { imageStackOnly, isDevStack } from "../src/stack.js";
 
 test.describe.configure({ mode: "serial" });
 
@@ -103,11 +113,10 @@ test.describe("the MCP connector on the instance's own address", () => {
 });
 
 test.describe("the MCP connector with the profile on", () => {
-	imageStackOnly("the mcp profile is a compose service of the packaged stack");
-
 	let restore: (() => void) | undefined;
 
 	test.beforeAll(() => {
+		if (isDevStack) return;
 		test.setTimeout(300_000);
 		restore = enableMcpProfile(mcpOrigin());
 	});
@@ -125,14 +134,18 @@ test.describe("the MCP connector with the profile on", () => {
 		);
 	});
 
-	test("the instance's own origin says where it is, and serves nothing else of it", async () => {
-		const [server, resource, tools] = await Promise.all(probes(baseUrl));
-		expect(await resource.json()).toMatchObject({
-			resource: `${mcpOrigin()}/mcp`,
-			authorization_servers: [mcpOrigin()],
+	test.describe("next to the app", () => {
+		imageStackOnly("the packaged edge answers for the connector's address");
+
+		test("the instance's own origin says where it is, and serves nothing else of it", async () => {
+			const [server, resource, tools] = await Promise.all(probes(baseUrl));
+			expect(await resource.json()).toMatchObject({
+				resource: `${mcpOrigin()}/mcp`,
+				authorization_servers: [mcpOrigin()],
+			});
+			expect(await isMcpAnswer(server)).toBe(false);
+			expect(await isMcpAnswer(tools)).toBe(false);
 		});
-		expect(await isMcpAnswer(server)).toBe(false);
-		expect(await isMcpAnswer(tools)).toBe(false);
 	});
 
 	// In a folder of its own, removed afterwards: later specs count INBOX exactly.
@@ -341,6 +354,107 @@ test.describe("the MCP connector with the profile on", () => {
 			await deleteServerMailbox(run.imapUser, target);
 			await api.triggerSync(run.accountId);
 		}
+	});
+
+	// Connected once for both tests: the connector takes five new apps a minute,
+	// and the other tests of this file are the other four.
+	test.describe("one assistant with a user of its own", () => {
+		let own: IsolatedRun;
+		let api: ApiClient;
+		let token: string;
+
+		test.beforeAll(async () => {
+			own = await provisionIsolatedRun("E2E Assistant", [
+				{ subject: "Put back by the assistant" },
+				{ subject: "Filed again elsewhere" },
+			]);
+			api = new ApiClient(own);
+			token = await connectAsClient(
+				mcpOrigin(),
+				own,
+				"mail:read mail:rules calendar",
+			);
+		});
+
+		test("undo_move puts a mail back on Dovecot, and leaves one that went on", async () => {
+			const folder = await api.createSettledMailbox(own.accountId, "Assistant");
+			const [putBack, filedAgain] = await Promise.all(
+				["Put back by the assistant", "Filed again elsewhere"].map((subject) =>
+					api.messageIdForSubject(own.inboxId, subject),
+				),
+			);
+
+			const { undo } = (await callTool(mcpOrigin(), token, "move_messages", {
+				messageIds: [putBack, filedAgain],
+				mailboxId: folder.mailboxId,
+			})) as { undo: unknown[] };
+			await waitForServerMailbox(
+				own.imapUser,
+				"Assistant",
+				(subjects) => subjects.length === 2,
+				{ what: "both mails to reach the folder" },
+			);
+			await moveServerMessage(
+				own.imapUser,
+				"Assistant",
+				"Archive",
+				"Filed again elsewhere",
+			);
+			await expectSameFolders(api, own);
+
+			expect(
+				await callTool(mcpOrigin(), token, "undo_move", { undo }),
+			).toMatchObject({ movedBack: 1, notMoved: [filedAgain] });
+			await waitForServerMailbox(
+				own.imapUser,
+				"INBOX",
+				(subjects) => subjects.includes("Put back by the assistant"),
+				{ what: "the mail to come back" },
+			);
+			await expectSameFolders(api, own);
+			expect(await listServerSubjects(own.imapUser, "Archive")).toEqual([
+				"Filed again elsewhere",
+			]);
+		});
+
+		test("a refused invitation says why, and only the corrected one leaves", async () => {
+			const { items } = (await callTool(
+				mcpOrigin(),
+				token,
+				"list_calendars",
+				{},
+			)) as { items: { calendarId: string; componentSet: string }[] };
+			const summary = `Planned by the assistant ${randomUUID()}`;
+			const inviteFrom = (organizerAccountId: string) =>
+				callTool(mcpOrigin(), token, "create_calendar_event", {
+					calendarId: items.find(
+						({ componentSet }) => componentSet === "VeventOnly",
+					)?.calendarId,
+					summary,
+					start: "2027-05-12T09:00:00+00:00",
+					end: "2027-05-12T10:00:00+00:00",
+					attendees: [{ email: "guest@remit.test", displayName: "The Guest" }],
+					organizerAccountId,
+				});
+
+			await expect(inviteFrom(own.inboxId)).rejects.toThrow(
+				`unknown_organizer: no account ${own.inboxId}`,
+			);
+			await inviteFrom(own.accountId);
+
+			const subject = `Invitation: ${summary}`;
+			const { id } = await waitForAcceptedMessage(subject);
+			expect((await readAcceptedEnvelope(id)).to).toEqual(["guest@remit.test"]);
+			expect(await countAcceptedMessages(subject)).toBe(1);
+			await waitForServerMailbox(
+				own.imapUser,
+				"Sent",
+				(subjects) => subjects.length > 0,
+				{ what: "the invitation to reach Sent" },
+			);
+			expect(await listServerSubjects(own.imapUser, "Sent")).toEqual([subject]);
+			await expectSameFolders(api, own);
+		});
 	});
 
 	test("a device code approved on the device page reads mail through a tool", async ({
