@@ -21,6 +21,7 @@ import type {
 	ThreadMessageItem,
 } from "@remit/data-ports";
 import {
+	MessageGoneFromServerError,
 	MessagePlacementUnsettledError,
 	MessageTextPendingError,
 	NotFoundError,
@@ -465,6 +466,7 @@ const readTextOrReason = async (
 		if (
 			error instanceof MessageTextPendingError ||
 			error instanceof MessagePlacementUnsettledError ||
+			error instanceof MessageGoneFromServerError ||
 			error instanceof UnrecoverableBodyError
 		) {
 			return { reason: error.message };

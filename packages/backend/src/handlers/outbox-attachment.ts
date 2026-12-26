@@ -15,6 +15,12 @@ import type { HandlerContext } from "../types.js";
 export type { OutboxAttachmentRejectionResponse as RejectionResponse } from "../service/outbox-operations.js";
 export { toOutboxAttachmentResponse };
 
+export const mayHaveArrivedOf = (context: Context): "Send" | "Refuse" =>
+	(context.request.query as { mayHaveArrived?: boolean }).mayHaveArrived ===
+	false
+		? "Refuse"
+		: "Send";
+
 export const mintOutboxAttachment = async (
 	context: Context,
 	ctx: HandlerContext,
@@ -24,6 +30,7 @@ export const mintOutboxAttachment = async (
 		ctx.identity.accountConfigId,
 		(context.request.params as { outboxMessageId: string }).outboxMessageId,
 		context.request.requestBody as MintOutboxAttachmentInput,
+		mayHaveArrivedOf(context),
 	);
 
 export const copyOutboxAttachment = async (
@@ -36,6 +43,7 @@ export const copyOutboxAttachment = async (
 		ctx.identity.accountConfigId,
 		(context.request.params as { outboxMessageId: string }).outboxMessageId,
 		context.request.requestBody as CopyOutboxAttachmentInput,
+		mayHaveArrivedOf(context),
 	);
 
 export const renewOutboxAttachment = async (
@@ -70,5 +78,6 @@ export const completeOutboxAttachment = async (
 		ctx.identity.accountConfigId,
 		outboxMessageId,
 		outboxAttachmentId,
+		mayHaveArrivedOf(context),
 	);
 };

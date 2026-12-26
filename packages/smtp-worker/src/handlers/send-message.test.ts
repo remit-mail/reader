@@ -1094,6 +1094,32 @@ describe("handleSendMessage OAuth reauth/ACK contract", () => {
 		});
 	}
 
+	it("blocks the message, as one that did not arrive, when the server refuses the new sign-in too", async () => {
+		w.close();
+		w = await openWorld({ authResponse: "535 5.7.8 Token rejected\r\n" });
+		const a = await arrange(w, { account: oauthAccount });
+		const { getSocket } = w.ctx;
+
+		await handleSendMessage(
+			a.event,
+			{
+				...w.ctx,
+				getSocket: async (request, callback) => {
+					if (w.requests.length === 0)
+						await w.repos.account.update(a.accountId, {
+							oauthRefreshTokenHash: storedSecret("newer"),
+						});
+					getSocket(request, callback);
+				},
+			},
+			MAX_ATTEMPTS,
+		);
+
+		assert.equal(w.smtp.authCommands.length, 2);
+		await assertBlockedOnReauth(w, a);
+		assert.equal((await outboxRow(w, a)).mayHaveArrivedAt, undefined);
+	});
+
 	for (const [what, sendsAgain, status] of [
 		["another process ended the job", false, OutboxMessageStatus.failed],
 		["the person sent it again", true, OutboxMessageStatus.sent],

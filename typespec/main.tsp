@@ -834,10 +834,10 @@ namespace RemitApi {
       | NotFoundError
       | UnauthorizedError;
 
-    @doc("Change a calendar. `subscriptionEnabled` is only for a calendar that you subscribed to or that is connected to a provider, and is refused for any other (400 `not_subscribed`). Turning it off removes nothing: the calendar is just not read again.")
+    @doc("Change a calendar. `subscriptionEnabled` is only for a calendar that you subscribed to or that is connected to a provider, and is refused for any other (400 `not_subscribed`). Turning it off removes nothing: the calendar is just not read again. A connected calendar keeps the time zone of its provider, so another `timezone` is refused for it (400 `connected_calendar`).")
     @extension("x-amazon-apigateway-integration", APIGatewayIntegration)
     @extension("x-remit-scope", "calendar")
-    @toolDescription("Change a calendar. A field you leave out stays as it is. subscriptionEnabled is only for a calendar that comes from somewhere else: false stops reading it again and removes nothing.")
+    @toolDescription("Change a calendar. A field you leave out stays as it is. subscriptionEnabled is only for a calendar that comes from somewhere else: false stops reading it again and removes nothing. A connected calendar keeps the timezone it has, and another one is refused.")
     @commandName("calendars update")
     @toolEffect(ToolEffect.Change)
     @patch(#{ implicitOptionality: true })
@@ -875,10 +875,12 @@ namespace RemitApi {
       Make a secret address for a calendar, or replace the one it has. Other calendar programs can subscribe to it. The answer has the token of the address, `/feeds/calendar/{feedToken}.ics`, and no other answer gives it again, so keep it.
 
       A calendar has one secret address. Making another one stops the old one, so a program that subscribed to that one no longer gets the calendar.
+
+      Refused for a connected calendar (400 `connected_calendar`).
       """)
     @extension("x-amazon-apigateway-integration", APIGatewayIntegration)
     @extension("x-remit-scope", "calendar")
-    @toolDescription("Make a feed address for a calendar and return its secret token, or replace the one it has: the old address stops working. The token is returned this once.")
+    @toolDescription("Make a feed address for a calendar and return its secret token, or replace the one it has: the old address stops working. The token is returned this once. Refused for a connected calendar.")
     @toolIdempotent(false)
     @commandName("calendars feed create")
     @toolEffect(ToolEffect.Destroy)
@@ -886,6 +888,7 @@ namespace RemitApi {
     @route("/feed")
     op putCalendarFeed(@path calendarId: UUID):
       | CalendarFeedResponse
+      | ValidationError
       | NotFoundError
       | UnauthorizedError;
 
@@ -2016,9 +2019,15 @@ namespace RemitApi {
     op mintOutboxAttachment(
       @path outboxMessageId: UUID,
       @body input: MintOutboxAttachmentInput,
+
+      @doc("Attach a file to a mail that may already have arrived, which is one whose own `mayHaveArrived` is true. Without this a program with a token gets 409 for such a mail. The app can leave it out, because it shows the reason beside the button.")
+      @extension("x-remit-token-default", false)
+      @query(#{ explode: true })
+      mayHaveArrived?: boolean,
     ):
       | MintOutboxAttachmentResponse
       | OutboxAttachmentRejected
+      | ConflictError
       | UnauthorizedError;
 
     @doc("Copy a file of a received mail to a draft. The same request again gives the same file. A part that is the text of the mail is no file, and gives 404.")
@@ -2032,6 +2041,11 @@ namespace RemitApi {
     op copyOutboxAttachment(
       @path outboxMessageId: UUID,
       @body input: CopyOutboxAttachmentInput,
+
+      @doc("Attach a file to a mail that may already have arrived, which is one whose own `mayHaveArrived` is true. Without this a program with a token gets 409 for such a mail. The app can leave it out, because it shows the reason beside the button.")
+      @extension("x-remit-token-default", false)
+      @query(#{ explode: true })
+      mayHaveArrived?: boolean,
     ):
       | OutboxAttachmentResponse
       | OutboxAttachmentRejected
@@ -2071,7 +2085,16 @@ namespace RemitApi {
     op completeOutboxAttachment(
       @path outboxMessageId: UUID,
       @path outboxAttachmentId: UUID,
-    ): OutboxAttachmentResponse | OutboxAttachmentRejected | UnauthorizedError;
+
+      @doc("Attach a file to a mail that may already have arrived, which is one whose own `mayHaveArrived` is true. Without this a program with a token gets 409 for such a mail. The app can leave it out, because it shows the reason beside the button.")
+      @extension("x-remit-token-default", false)
+      @query(#{ explode: true })
+      mayHaveArrived?: boolean,
+    ):
+      | OutboxAttachmentResponse
+      | OutboxAttachmentRejected
+      | ConflictError
+      | UnauthorizedError;
   }
 
   // ============================================

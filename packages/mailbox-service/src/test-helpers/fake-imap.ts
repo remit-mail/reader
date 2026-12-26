@@ -474,6 +474,23 @@ export class FakeImapConnection implements IImapConnection {
 			rest.length === 2 &&
 			Array.isArray(since) &&
 			Array.isArray(before) &&
+			since[0] === "UID" &&
+			before[0] === "BEFORE"
+		) {
+			const highest = Math.max(0, ...folder.messages.keys());
+			return all.filter((uid) => {
+				const day = folder.messages.get(uid)?.internalDate;
+				return (
+					day !== undefined &&
+					day < before[1] &&
+					inUidSet(String(since[1]), uid, highest)
+				);
+			});
+		}
+		if (
+			rest.length === 2 &&
+			Array.isArray(since) &&
+			Array.isArray(before) &&
 			since[0] === "SINCE" &&
 			before[0] === "BEFORE"
 		) {
