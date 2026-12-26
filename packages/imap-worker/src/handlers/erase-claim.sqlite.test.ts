@@ -729,6 +729,24 @@ describe("a mail whose second row has another number", () => {
 		}
 	}
 
+	for (const [numbered, number] of Object.entries(numbers)) {
+		for (const answer of ["connection lost", "[TRYCREATE] No such mailbox"]) {
+			it(`arrives where that row is copied to when the copy is tried again after "${answer}" (${numbered})`, async () => {
+				const a = await arrange();
+				const twin = await addStray(a, number);
+				const copy = await copyOut(a, twin);
+				a.w.imap.failNext.COPY = new Error(answer);
+
+				await assert.rejects(handleMessageCopy(copy, a.w.ctx(), 1));
+				await handleMessageCopy(copy, a.w.ctx(), 2);
+
+				assert.equal(arrivals(a), 1);
+				assert.equal(arrivals(a, a.other), 0);
+				assert.equal((await a.w.row(twin.messageId))?.uid, a.message.uid);
+			});
+		}
+	}
+
 	it("lists the other mail again", async () => {
 		const a = await arrange();
 		const { messageId } = a.other;

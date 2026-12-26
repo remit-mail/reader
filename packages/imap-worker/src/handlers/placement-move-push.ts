@@ -454,11 +454,10 @@ export const handlePlacementMovePush = async (
 							connection: sourceConnection,
 						},
 						message,
-						"Move",
 					);
 
-					// A row that a cursor rebuild left without a UID has no command to send,
-					// and nothing may look for a UID to fill in.
+					// No other row of the mail has a UID that the server confirms, so there
+					// is no command to send.
 					if (uid === 0) {
 						await settleDeparted({ kind: "unproven" });
 						return;

@@ -651,7 +651,6 @@ export const handleMessageDelete = async (
 						uid = await ownUidOf(
 							{ ctx, account, mailbox, connection },
 							message,
-							"Move",
 						);
 						outstanding = { ...outstanding, uid };
 					}

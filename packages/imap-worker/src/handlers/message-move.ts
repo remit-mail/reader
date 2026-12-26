@@ -617,7 +617,6 @@ export const handleMessageMove = async (
 							uid = await ownUidOf(
 								{ ctx, account, mailbox, connection },
 								message,
-								"Move",
 							);
 
 							// A cursor rebuild could not tell which mail is the row's own, so

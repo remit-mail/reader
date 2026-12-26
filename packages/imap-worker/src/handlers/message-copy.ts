@@ -21,7 +21,7 @@ import { findMailboxRow } from "../mailbox-row.js";
 import { withOAuthLifecycle } from "../with-oauth-lifecycle.js";
 import { buildLifecycleDeps } from "../with-oauth-lifecycle-deps.js";
 import { emitMoveResync } from "./message-move.js";
-import { ownUidOf } from "./second-row.js";
+import { uidToCopy } from "./second-row.js";
 
 /**
  * Handle MESSAGE_COPY events.
@@ -392,6 +392,7 @@ export const handleMessageCopy = async (
 			// knows the server was asked. IMAP COPY is not idempotent, so this is
 			// the flag that must never be inferred.
 			let commandIssued = false;
+			let settleRow: (() => Promise<void>) | undefined;
 
 			await scope
 				.getConnection()
@@ -427,11 +428,10 @@ export const handleMessageCopy = async (
 						}
 					}
 
-					uid = await ownUidOf(
+					({ uid, settleRow } = await uidToCopy(
 						{ ctx, account, mailbox, connection },
 						{ messageId: sourceMessageId, uid },
-						"Copy",
-					);
+					));
 
 					if (uid === 0) {
 						await settleNeverLanded("the original has no UID in its folder");
@@ -554,6 +554,7 @@ export const handleMessageCopy = async (
 					}
 					await settleBroken(`retry exhausted: ${errorMessage}`);
 				})
+				.then(() => settleRow?.())
 				.finally(() => scope.release());
 		},
 	);

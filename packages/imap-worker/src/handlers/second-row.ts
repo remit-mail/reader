@@ -125,31 +125,51 @@ const giveOwnUids = async (
 	await emitFrom(ctx)(resync);
 };
 
-/**
- * Opens the folder, and answers with the UID to send a move or a copy of this row
- * with. The second row of a mail can have none, one that its folder never gave
- * out, or that of another mail. When its mail may have left, a move leaves the other
- * copy alone, and the search for the mail decides (imap-mutations R2). A copy is made
- * from the other one: they are the same.
- */
-export const ownUidOf = async (
+/** Opens the folder. The second row of a mail can have the UID of another mail, or none. */
+const strayRowOf = async (
 	folder: OpenFolder,
-	{ messageId, uid }: { messageId: string; uid: number },
-	forA: "Move" | "Copy",
-): Promise<number> => {
-	const readOnly = forA === "Copy";
-	const { connection, mailbox } = folder;
-	await connection.openBox(mailbox.fullPath, readOnly);
+	messageId: string,
+	readOnly: boolean,
+): Promise<Stray | undefined> => {
+	await folder.connection.openBox(folder.mailbox.fullPath, readOnly);
 	const stray = await strayRowsAmong(
 		folder,
 		await rowsLike(folder, messageId),
 		readOnly,
 	);
-	const own = stray.find((row) => row.messageId === messageId);
-	if (!own) return uid;
-	if (own.mayHaveLeft) return forA === "Copy" ? own.ownUid : uid;
+	return stray.find((row) => row.messageId === messageId);
+};
+
+/**
+ * The UID to send a move of this row with. The row gets it first: a move that is
+ * sent again after a lost answer must not find the UID of another mail in it. When
+ * its mail may have left, the move leaves the other copy alone, and the search for
+ * the mail decides (imap-mutations R2).
+ */
+export const ownUidOf = async (
+	folder: OpenFolder,
+	{ messageId, uid }: { messageId: string; uid: number },
+): Promise<number> => {
+	const own = await strayRowOf(folder, messageId, false);
+	if (!own || own.mayHaveLeft) return uid;
 	await giveOwnUids(folder, [own]);
 	return own.ownUid;
+};
+
+/**
+ * The UID to make a copy of this row from. When its mail may have left, that is the
+ * other mail: they are the same. The mail stays where it is, so the row gets its UID
+ * in `settleRow`, once the copy has ended. Before that, a copy that is sent again
+ * would find its folder waiting for a rebuild.
+ */
+export const uidToCopy = async (
+	folder: OpenFolder,
+	{ messageId, uid }: { messageId: string; uid: number },
+): Promise<{ uid: number; settleRow?: () => Promise<void> }> => {
+	const own = await strayRowOf(folder, messageId, true);
+	if (!own) return { uid };
+	if (own.mayHaveLeft) return { uid: own.ownUid };
+	return { uid: own.ownUid, settleRow: () => giveOwnUids(folder, [own]) };
 };
 
 /**
