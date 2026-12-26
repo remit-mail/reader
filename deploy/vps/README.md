@@ -522,6 +522,8 @@ cat .update/run.json
 ls .update/snapshots
 ```
 
+If that says "Permission denied", put `sudo` in front of `cat`.
+
 Go on only when `outcome` is `succeeded`, `targetVersion` is the version that runs
 now, and `runId` is in the list. You go back to `fromVersion`. You need free disk
 space for three more copies of the databases.
@@ -648,16 +650,25 @@ Interrupted after, the gate decides. An update that goes back restores the
 database once, so what you store after that stays. An update at a shell that was
 cut off is finished the same way by the updater, or by the next `remit update`,
 `remit restart`, `remit sign-in`, `remit sign-up`, `remit mcp enable` or
-`remit mcp disable`. The lock is an `flock`, so a killed updater never locks its own recovery
-out.
+`remit mcp disable`. The lock is an `flock`, so a killed updater never locks its
+own recovery out.
 
-`rollbackFailed` is the one outcome that needs you. The copies are still there, and
-the previous release's images are still pulled. Follow the steps under "Then go
-back" above, with the `runId` and `fromVersion` from `run.json`. If that is
-`latest`, use `latest` in step 5: the previous images still have that tag, unless
-somebody pulled it again. The server is down then, so skip the part about the
-queue. There is no newer version to return to: if the older one doesn't start
-either, look at `remit logs migrate backend`.
+`rollbackFailed` is the one outcome that needs you. First read `message` in
+`run.json`, and look for a folder with that `runId` in `snapshots`:
+
+- **The message says that the database must not be rolled back.** The new version
+  had passed its check. Do what the message says, and don't go back.
+- **There is no such folder.** The update ended before the copy was complete, so
+  the databases, the files and the version are as they were. Repair the cause and
+  run `remit restart`. The message can still name a copy that isn't there.
+
+In any other case the copies are there, and the previous release's images are
+still pulled. Follow the steps under "Then go back" above, with the `runId` and
+`fromVersion` from `run.json`. If that is `latest`, use `latest` in step 5: the
+previous images still have that tag, unless somebody pulled it again. The server
+is down then, so skip the part about the queue. There is no newer version to
+return to: if the older one doesn't start either, look at
+`remit logs migrate backend`.
 
 ### When the queue doesn't get empty
 
