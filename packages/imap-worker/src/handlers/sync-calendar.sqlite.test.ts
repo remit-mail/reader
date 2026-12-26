@@ -233,6 +233,18 @@ const changeInRemit = async (
 	]);
 };
 
+const deleteInRemit = async (eventId: string): Promise<void> => {
+	const { accountConfigId } = w.account;
+	const { calendarId } = calendar;
+	await w.client.calendarStore.commit([
+		deleteCalendarObjectWrite({
+			accountConfigId,
+			calendarId,
+			calendarObjectId: deriveCalendarObjectId(calendarId, eventId),
+		}),
+	]);
+};
+
 /** What the sending job leaves once the provider took the change. */
 const settle = async (eventId: string): Promise<void> => {
 	const change = await changeOf(eventId);
@@ -644,10 +656,23 @@ describe("a read of a whole calendar in pages", () => {
 		};
 	};
 
-	/** The first change leaves the text of the event as the read stored it. */
+	/**
+	 * The first change leaves the text of the event as the read stored it. The
+	 * delete is taken back once the read is over, because its job can't be queued.
+	 */
 	for (const [how, title, send] of [
 		["waits to be sent", "event-0", async () => {}],
 		["was sent", "Mine", settle],
+		[
+			"deletes it for a while",
+			"event-0",
+			async (name: string) => {
+				const { icalData } = await storedAs(name);
+				const kind = CalendarChangeKind.Delete;
+				await changeInRemit(name, icalData, { kind });
+				await deleteInRemit(name);
+			},
+		],
 	] as const) {
 		it(`reads a series again whose change ${how} after its part was read`, async () => {
 			const name = "event-0";
@@ -677,18 +702,10 @@ describe("a read of a whole calendar in pages", () => {
 	for (const kind of Object.values(CalendarChangeKind)) {
 		it(`reads again after a ${kind} of an event that the provider no longer has`, async () => {
 			const name = "event-0";
-			const { accountConfigId } = w.account;
-			const { calendarId } = calendar;
-			const calendarObjectId = idOf(name);
-			const event = { accountConfigId, calendarId, calendarObjectId };
 			provider.forget(name);
 			whileAnswering(async () => {
 				await changeInRemit(name, planning(name, "SUMMARY:Mine"), { kind });
-				if (kind === CalendarChangeKind.Delete) {
-					await w.client.calendarStore.commit([
-						deleteCalendarObjectWrite(event),
-					]);
-				}
+				if (kind === CalendarChangeKind.Delete) await deleteInRemit(name);
 			});
 
 			await run(job());
@@ -867,17 +884,6 @@ describe("a person's change that waits", () => {
 	const DELETED = {
 		kind: CalendarChangeKind.Delete,
 		state: CalendarChangeState.Refused,
-	};
-	const deleteInRemit = async (eventId: string): Promise<void> => {
-		const { accountConfigId } = w.account;
-		const { calendarId } = calendar;
-		await w.client.calendarStore.commit([
-			deleteCalendarObjectWrite({
-				accountConfigId,
-				calendarId,
-				calendarObjectId: deriveCalendarObjectId(calendarId, eventId),
-			}),
-		]);
 	};
 	const deletions = [
 		["the changes", () => provider.cancel("event")],

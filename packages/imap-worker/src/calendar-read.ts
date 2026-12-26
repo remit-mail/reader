@@ -367,9 +367,13 @@ export const readConnectedCalendar = async (
 		}
 		// An event with an open delete isn't in remit any more.
 		for (const change of changes.values()) {
-			const { resourceName, kind } = change;
-			if (kind !== CalendarChangeKind.Delete || seen.has(resourceName))
+			const { resourceName, kind, state } = change;
+			if (kind !== CalendarChangeKind.Delete) continue;
+			const event = seen.get(resourceName);
+			if (event) {
+				event.isLeftAlone ||= state === CalendarChangeState.Pending;
 				continue;
+			}
 			await applyToEvent(
 				resourceName,
 				[cancelledPart(resourceName)],
