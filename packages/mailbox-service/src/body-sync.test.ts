@@ -34,6 +34,7 @@ import { type BodySyncFolder, BodySyncService } from "./body-sync.js";
 import { contentHashOf } from "./content-hash.js";
 import { FlagPushService } from "./flag-push.js";
 import { FlagQueueService } from "./flag-queue.js";
+import { guardConnectionCursor } from "./mailbox-cursor.js";
 import { PlacementMoveService } from "./placement-move.js";
 import { QuarantineService } from "./quarantine.js";
 import { SyncWarningService } from "./sync-warning.js";
@@ -50,7 +51,11 @@ import {
 	spamConfigFor,
 	syncFolder,
 } from "./test-helpers/test-store.js";
-import { MailConnectionError, MailCutOffError } from "./types.js";
+import {
+	type IImapConnection,
+	MailConnectionError,
+	MailCutOffError,
+} from "./types.js";
 
 const LINKEDIN = eml(
 	{
@@ -307,6 +312,7 @@ const sync = (
 			force: options.force ?? false,
 			concurrency: options.concurrency ?? 1,
 			bytesInFlight: options.bytesInFlight ?? 64 * 1024 * 1024,
+			isLastAttempt: true,
 		},
 	);
 
@@ -926,6 +932,49 @@ describe("reading a message the mail server no longer holds", () => {
 		assert.equal((await threadRows(messageId)).length, 1);
 	});
 
+	it("reads a mail of a folder that was made anew while its connection had it open", async () => {
+		const connection: IImapConnection = world.imap.connection();
+		const { openBox } = connection;
+		// As the imapflow adapter: an open folder is not selected again unasked.
+		let opened: Awaited<ReturnType<typeof openBox>> | undefined;
+		connection.openBox = async (path, readOnly, reselect) => {
+			if (!opened || reselect) opened = await openBox(path, readOnly);
+			return opened;
+		};
+		const readOver = async (messageId: string) => {
+			const { accountId, accountConfigId } = world.account;
+			const inbox = await world.store.mailbox.get(
+				accountId,
+				world.inbox.mailboxId,
+			);
+			return bodySync().fetchAndGetBody(
+				messageId,
+				accountId,
+				accountConfigId,
+				{ ...placementOf(world.inbox), uidValidity: inbox.uidValidity },
+				async () =>
+					guardConnectionCursor(
+						connection,
+						{ mailboxService: world.store.mailbox },
+						accountId,
+						inbox,
+					),
+			);
+		};
+		await readOver(await arrive(FROM_SOMEONE));
+
+		const uidValidity = world.inbox.uidValidity + 1;
+		world.imap.setUidValidity("INBOX", uidValidity);
+		await world.store.mailbox.update(
+			world.account.accountId,
+			world.inbox.mailboxId,
+			{ uidValidity },
+		);
+		const { text } = await readOver(await arrive(FROM_SOMEONE));
+
+		assert.ok(text);
+	});
+
 	it("fails loudly and deletes nothing when the server still lists the UID", async () => {
 		const messageId = await arrive(FROM_SOMEONE);
 		const connection = world.imap.connection();
@@ -973,7 +1022,12 @@ describe("body sync and the quarantine", () => {
 			world.account.accountConfigId,
 			{ ...placementOf(world.inbox), uidValidity: world.inbox.uidValidity },
 			async () => assert.fail("a quarantined message is not fetched"),
-			{ force: false, concurrency: 1, bytesInFlight: 64 * 1024 * 1024 },
+			{
+				force: false,
+				concurrency: 1,
+				bytesInFlight: 64 * 1024 * 1024,
+				isLastAttempt: true,
+			},
 		);
 
 		assert.equal(result.skippedCount, 1);

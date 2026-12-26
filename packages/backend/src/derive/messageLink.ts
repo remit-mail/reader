@@ -26,6 +26,13 @@ export const messageLink = (
 		publicOrigin,
 	).href;
 
+/** The address that opens a mail of the outbox in the app, whatever its status. */
+export const outboxLink = (
+	publicOrigin: string,
+	outboxMessageId: string,
+): string =>
+	new URL(`/mail/outbox/draft/${outboxMessageId}`, publicOrigin).href;
+
 /** The link of a message that just moved, or none while it is in no conversation. */
 export const linkOfMoved = (
 	publicOrigin: string,

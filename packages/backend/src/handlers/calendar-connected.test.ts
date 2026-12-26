@@ -417,6 +417,95 @@ describe("a new event in a connected calendar", () => {
 	});
 });
 
+describe("a new event that is saved again with its own id", () => {
+	const eventId = "0123456789abcdef0123456789abcdef";
+	const guests = { attendees: [{ email: GUEST, displayName: "" }] };
+	const made = (input: Record<string, unknown> = {}): Promise<Answer> =>
+		create({ eventId, ...input });
+
+	it("goes into the open change, with the last text and a job of its own", async () => {
+		const first = await made(guests);
+		const second = await made({ summary: "Retro" });
+
+		assert.equal(first.resourceName, eventId);
+		assert.equal(second.calendarObjectId, first.calendarObjectId);
+		assert.equal((await storedIn(calendar)).length, 1);
+		const object = await stored(second as unknown as CalendarObjectItem);
+		const change = await openChange(object);
+		assert.equal(change.baseIcalData, "");
+		assert.match(change.icalData, /SUMMARY:Retro/);
+		assert.match(change.icalData, /ATTENDEE/);
+		assert.equal(jobs.length, 2);
+		await assertQueued(object);
+
+		await made({ attendees: [] });
+		assert.doesNotMatch((await openChange(object)).icalData, /ATTENDEE/);
+	});
+
+	it("stays in its calendar when the second try is for another one", async () => {
+		const other = await connect({ remoteCalendarId: "other@example.com" });
+		const own = await client.calendarCollection.createExclusive({
+			accountConfigId: caller.identity.accountConfigId,
+			urlSegment: "work",
+			displayName: "Work",
+			source: "UserCreated",
+		});
+		assert.ok(own);
+		await made();
+
+		for (const { calendarId } of [other, own]) {
+			const again = await made({ calendarId });
+			assert.equal(again.calendarId, calendar.calendarId);
+		}
+		assert.deepEqual(
+			[...(await storedIn(other)), ...(await storedIn(own))],
+			[],
+		);
+	});
+
+	it("is there once when two tries for two calendars run at once", async () => {
+		const other = await connect({ remoteCalendarId: "other@example.com" });
+		overtakeWith(async () => {
+			const { calendarStore } = caller.client;
+			caller.client.calendarStore = client.calendarStore;
+			await made({ calendarId: other.calendarId, summary: "Retro" });
+			caller.client.calendarStore = calendarStore;
+		});
+
+		const again = await made();
+
+		assert.equal(again.calendarId, other.calendarId);
+		assert.deepEqual(await storedIn(calendar), []);
+		const [object, ...others] = await storedIn(other);
+		assert.deepEqual([object?.summary, others], ["Planning", []]);
+	});
+
+	it("waits while its delete still has to reach the provider", async () => {
+		const other = await connect({ remoteCalendarId: "other@example.com" });
+		const object = await stored(
+			(await made()) as unknown as CalendarObjectItem,
+		);
+		await settleAs(object, { attempt: ATTEMPT });
+		await remove(object);
+
+		await assertRefused(made, 409, "change_open");
+		await assertRefused(
+			() => made({ calendarId: other.calendarId }),
+			409,
+			"change_open",
+		);
+	});
+
+	it("waits while the change waits for the person", async () => {
+		const object = await stored(
+			(await made()) as unknown as CalendarObjectItem,
+		);
+		await settleAs(object, { state: CalendarChangeState.Conflict });
+
+		await assertRefused(() => made({ summary: "Retro" }), 409, "change_open");
+	});
+});
+
 describe("a changed event in a connected calendar", () => {
 	it("is saved with what the provider had and what it has to get", async () => {
 		const object = await arrived();
