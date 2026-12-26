@@ -16,6 +16,7 @@ import {
 	guardConnectionCursor,
 	isBeingErased,
 	isCursorRebuildNeeded,
+	isGivenBack,
 	MailboxCursorPausedError,
 	recognisedUids,
 	sourcesOfWaitingCopies,
@@ -29,6 +30,7 @@ import { findMailboxRow } from "../mailbox-row.js";
 import { withOAuthLifecycle } from "../with-oauth-lifecycle.js";
 import { buildLifecycleDeps } from "../with-oauth-lifecycle-deps.js";
 import { claimForErase, holdAgainstMoves } from "./erase-claim.js";
+import { requestSearchForErased } from "./erased-before.js";
 
 type HandedBackAs = Pick<
 	PlacementTransitionInput,
@@ -44,6 +46,17 @@ const NOT_DELETED: HandedBackAs = {
 	syncStatus: MessageSyncStatus.abandoned,
 	abandonedMutation: MessageMutation.delete,
 };
+
+/**
+ * Whether an earlier job may have erased the mail of this row, when the server no
+ * longer has it in Trash. That job was cut off before it removed the row, or
+ * another one gave the row back and was cut off before it asked for the search. A
+ * row without a UID is for the rebuild that took it.
+ */
+const mayBeErased = (row: MessageItem): boolean =>
+	row.uid > 0 &&
+	(isBeingErased(row) ||
+		(isGivenBack(row) && row.abandonedMutation === MessageMutation.delete));
 
 /**
  * Handle EMPTY_TRASH events.
@@ -354,14 +367,23 @@ export const handleEmptyTrash = async (
 						rows.map(({ messageId }) => messageId);
 					const deletedCount = swept.length;
 					await messageService.deleteMany(idsOf(swept.filter(isGone)), "Gone");
-					await messageService.deleteMany(
-						idsOf(swept.filter((message) => !isGone(message))),
-						"MayReturn",
+					// A row that followed its mail to another folder meanwhile stays.
+					await messageService.deleteManyIfPlacement(
+						trashMailboxId,
+						swept.filter((message) => !isGone(message)),
 					);
+
+					// The claim doesn't say whether the erase left, and another program can
+					// have taken the mail. So the search of every folder decides (R3).
+					const erasedBefore = notOnServer.filter(mayBeErased);
+					await handBackMarkedRows(erasedBefore, NOT_DELETED);
+					await requestSearchForErased(ctx, account, erasedBefore);
 
 					// Nothing is written to a held row of a spared uid. The row that
 					// spared it stands for the mail.
-					const revertedCount = await handBackMarkedRows(notOnServer);
+					const revertedCount = await handBackMarkedRows(
+						notOnServer.filter((row) => !mayBeErased(row)),
+					);
 
 					log.info(
 						{ accountId, deletedCount, revertedCount },

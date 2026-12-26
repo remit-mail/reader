@@ -677,7 +677,7 @@ model UpdateMessageLabelsInput {
 
 @doc("What emptying Trash would erase now")
 model TrashResponse {
-  @doc("Number of messages that emptying Trash would erase now. It includes messages that an earlier request is still erasing, until the mail server has confirmed it.")
+  @doc("Number of messages that emptying Trash would erase now. It leaves out messages that an earlier request is still erasing.")
   messageCount: int32;
 
   @doc("Number of messages still on their way into Trash. They are not in `messageCount`, and a request with this `confirmation` leaves them.")
