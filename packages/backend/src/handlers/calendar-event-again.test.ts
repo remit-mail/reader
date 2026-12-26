@@ -55,7 +55,7 @@ type Answer = CalendarObjectItem & {
 	body?: { sends: { email: string; status: string }[] };
 };
 type Try = () => Promise<Answer>;
-type Step = "store" | "save" | "queue";
+type Step = "store" | "save" | "saved" | "queue";
 
 const { createEvent, updateEvent, deleteEvent, getEvent, listEvents } = {
 	createEvent:
@@ -156,7 +156,9 @@ for (const [host, open] of Object.entries(HOSTS)) {
 						repos: calendarStore.repos,
 						commit: async (writes) => {
 							await onStep("save");
-							return calendarStore.commit(writes);
+							const saved = await calendarStore.commit(writes);
+							await onStep("saved");
+							return saved;
 						},
 					},
 					outboxQueue: new OutboxQueueService({
@@ -274,7 +276,7 @@ for (const [host, open] of Object.entries(HOSTS)) {
 
 		/** The first try. Every one of these leaves the person with an error. */
 		const ERRORS: ((attempt: Try) => Promise<unknown>)[] = [
-			...(["store", "save", "queue"] as const).map(
+			...(["store", "save", "saved", "queue"] as const).map(
 				(at) => (attempt: Try) => stopAt(at, 1, attempt),
 			),
 			(attempt) => stopAt("queue", 2, attempt),
@@ -386,6 +388,11 @@ for (const [host, open] of Object.entries(HOSTS)) {
 				{ attendees: people(ANNA, BEN) },
 				[`Cancel ${CLEO}`, `Request ${ANNA}`, `Request ${BEN}`],
 			],
+			[
+				"no guests left",
+				{ attendees: [] },
+				[`Cancel ${ANNA}`, `Cancel ${BEN}`, `Cancel ${CLEO}`],
+			],
 		] as const) {
 			const skip = isSlow && what !== "a guest less";
 			it(`mails every guest once about ${what}`, { skip }, async () => {
@@ -400,6 +407,46 @@ for (const [host, open] of Object.entries(HOSTS)) {
 				});
 			});
 		}
+
+		it("mails every guest once when two tries got no answer", async () => {
+			for (const at of ["save", "saved", "queue"] as const) {
+				const event = await invited();
+				const dinner = { summary: "Dinner" };
+
+				await stopAt("save", 1, update(event, dinner));
+				await stopAt(at, 1, update(event, dinner));
+				onStep = async () => {};
+				await saveAgain(event, dinner);
+				await deliver();
+
+				assert.deepEqual(
+					mails.sort(),
+					[`Request ${ANNA}`, `Request ${BEN}`, `Request ${CLEO}`],
+					at,
+				);
+				assert.deepEqual(await outbox(), [], at);
+			}
+		});
+
+		it("reaches the guest who was missed when a new event is saved again without guests", async () => {
+			const eventId = anEventId();
+			await create({ eventId })();
+			await deliver();
+			mails = [];
+			const withoutGuests = create({ eventId, attendees: [] });
+
+			await savedWithoutReaching(2, withoutGuests);
+			assert.deepEqual(await outbox(), [`${BEN} failed`]);
+			await withoutGuests();
+			await deliver();
+
+			assert.deepEqual(mails.sort(), [
+				`Cancel ${ANNA}`,
+				`Cancel ${BEN}`,
+				`Cancel ${CLEO}`,
+			]);
+			assert.deepEqual(await outbox(), []);
+		});
 
 		it("leaves no guest out of a cancellation, and tells each one once", async () => {
 			await afterEveryError(async (failing, check) => {

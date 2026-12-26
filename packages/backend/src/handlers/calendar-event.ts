@@ -1022,7 +1022,6 @@ export const updateCalendarEventFor = async (
 
 	if (
 		!connected &&
-		planned.value.organized &&
 		scheduling.answer === undefined &&
 		shaped.value.kind === "Replace" &&
 		(await saysTheSame(

@@ -206,7 +206,10 @@ export const saveAndSend = async <T>(
 	};
 };
 
-/** Queues the stored messages about an event that never went out and are still owed. */
+/**
+ * Queues the stored messages about an event that never went out and are still
+ * owed. Of messages that tell a guest the same, only the last one stays.
+ */
 export const sendUnsent = async (
 	deps: CalendarSendsDeps,
 	accountConfigId: string,
@@ -214,6 +217,7 @@ export const sendUnsent = async (
 	isOwed: (part: Part) => boolean | Promise<boolean>,
 ): Promise<CalendarSchedulingSend[]> => {
 	const owed = new Map<string, EventMail>();
+	const overtaken: string[] = [];
 	for (const mail of await unsentAbout(
 		deps,
 		accountConfigId,
@@ -222,7 +226,11 @@ export const sendUnsent = async (
 		const { part } = mail;
 		if (!(await isOwed(part))) continue;
 		const subject = await messageSubjectOf(part.icalData);
-		owed.set(`${part.recipient} ${subject}`, mail);
+		const key = `${part.recipient} ${subject}`;
+		const earlier = owed.get(key);
+		if (earlier) overtaken.push(earlier.row.outboxMessageId);
+		owed.set(key, mail);
 	}
+	await deps.outbox.dropScheduled(accountConfigId, overtaken);
 	return send(deps, [...owed.values()]);
 };
