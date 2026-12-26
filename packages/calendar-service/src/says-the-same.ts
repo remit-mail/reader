@@ -1,7 +1,7 @@
 import { RecurrenceScope } from "@remit/domain-enums";
 import type ICAL from "ical.js";
 import { overridesBySlot } from "./expand.js";
-import { type ParsedCalendar, parseCalendar, parseEventPart } from "./parse.js";
+import { type ParsedCalendar, parseReply } from "./parse.js";
 import { APPLIED_REPLY_STAMP } from "./reply.js";
 import { parsedOrThrow } from "./scheduling.js";
 import { applyScopedUpdate } from "./scope.js";
@@ -72,8 +72,7 @@ export const saysTheSame = async (
  * answer to one date carries that date alone.
  */
 export const messageSubjectOf = async (icalData: string): Promise<string> => {
-	const whole = await parseCalendar(icalData);
-	const read = whole.ok ? whole : await parseEventPart(icalData);
+	const read = await parseReply(icalData);
 	if (!read.ok) {
 		throw new Error(
 			`a message this server wrote no longer parses: ${read.error.message}`,

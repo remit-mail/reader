@@ -250,7 +250,8 @@ export const parseCalendar = (
 /**
  * Reads a guest's reply as `parseCalendar` does, and also one that holds only
  * the dates it answers (RFC 5546 3.2.3). The first of those is then the
- * `master`. Nothing read this way may be stored.
+ * `master`. A reply still needs its DTSTART. Nothing read this way may be
+ * stored.
  */
 export const parseReply = (
 	icalData: string,
