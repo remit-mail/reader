@@ -173,6 +173,11 @@ test.describe("Long conversations, searches and the count of requests", () => {
 			"opening an unread mail",
 			HIGHEST.openAnUnreadMail,
 			async () => {
+				// The row under the pointer has its mail read ahead. A click before that
+				// answer is in reads the mail a second time (reader-ui#347).
+				const readAhead = page.waitForResponse(ONE_MAIL);
+				await row(UNREAD).hover();
+				await (await readAhead).finished();
 				await row(UNREAD).click();
 				await restPointer();
 				await expect(
