@@ -27,7 +27,7 @@ export type MailboxCursorCheck =
 	  };
 
 export interface MailboxCursorGuardDeps {
-	mailboxService: Pick<IMailboxRepository, "update">;
+	mailboxService: Pick<IMailboxRepository, "markCursorInvalid">;
 }
 
 /**
@@ -53,7 +53,10 @@ const isNormal = (state: MailboxCursorStateOrLegacyAbsent): boolean =>
  * - `normal` but the served value disagrees with the stored one — trip the
  *   mailbox to `cursor_invalid` (the only write this function performs) and
  *   report the pause. This is the detection edge: whichever worker path
- *   notices the mismatch first is the one that flips the switch.
+ *   notices the mismatch first is the one that flips the switch. `mailbox`
+ *   can be older than a rebuild that finished meanwhile, so the write only
+ *   holds while the row still has the compared UIDVALIDITY. The caller pauses
+ *   either way, because the UIDs it read are of the old axis.
  * - `normal` and the values agree — proceed, nothing to do.
  *
  * Callers must treat a `{ ok: false }` result as an expected, routine pause
@@ -79,9 +82,11 @@ export const guardMailboxCursor = async (
 	}
 
 	if (mailbox.uidValidity !== servedUidValidity) {
-		await deps.mailboxService.update(accountId, mailbox.mailboxId, {
-			cursorState: MailboxCursorState.cursor_invalid,
-		});
+		await deps.mailboxService.markCursorInvalid(
+			accountId,
+			mailbox.mailboxId,
+			mailbox.uidValidity,
+		);
 		return { ok: false, state: "cursor_invalid" };
 	}
 
