@@ -36,7 +36,7 @@ import {
 	type SQL,
 	sql,
 } from "drizzle-orm";
-import { union, unionAll } from "drizzle-orm/sqlite-core";
+import { alias, union, unionAll } from "drizzle-orm/sqlite-core";
 import type { SqliteBatchItem, WriteBatch } from "../batch.js";
 import { chunk, chunkRows } from "../bound-parameters.js";
 import type { RepositoryDb, SqliteStore } from "../db.js";
@@ -1178,11 +1178,11 @@ export class DrizzleMessageRepository implements IMessageRepository {
 			accountId,
 		}: Parameters<IMessageRepository["listWithoutText"]>[0],
 		{
-			before,
-			maxAttempts,
+			lateAfterMs,
 			limit,
 		}: Parameters<IMessageRepository["listWithoutText"]>[1],
 	): ReturnType<IMessageRepository["listWithoutText"]> {
+		const before = Date.now() - lateAfterMs;
 		const uidOnServer = sql`(${messageTable.mailboxId}, ${mailboxTable.uidValidity}, ${messageTable.uid})`;
 		const setAside = this.db
 			.select({
@@ -1192,6 +1192,7 @@ export class DrizzleMessageRepository implements IMessageRepository {
 			})
 			.from(quarantineTable)
 			.where(eq(quarantineTable.accountConfigId, accountConfigId));
+		const warned = alias(messageTable, "warned");
 		const notAskedNow = this.db
 			.select({
 				mailboxId: syncWarningTable.mailboxId,
@@ -1199,13 +1200,23 @@ export class DrizzleMessageRepository implements IMessageRepository {
 				uid: syncWarningTable.uid,
 			})
 			.from(syncWarningTable)
+			.innerJoin(
+				warned,
+				and(
+					eq(warned.mailboxId, syncWarningTable.mailboxId),
+					eq(warned.uid, syncWarningTable.uid),
+				),
+			)
 			.where(
 				and(
 					eq(syncWarningTable.accountConfigId, accountConfigId),
 					eq(syncWarningTable.stage, SyncWarningStage.Body),
 					or(
 						gte(syncWarningTable.createdAt, before),
-						gt(syncWarningTable.attempts, maxAttempts),
+						gte(
+							syncWarningTable.createdAt,
+							sql`${warned.createdAt} + ${lateAfterMs}`,
+						),
 					),
 				),
 			);

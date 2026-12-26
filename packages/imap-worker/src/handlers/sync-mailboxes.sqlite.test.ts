@@ -543,42 +543,61 @@ describe("mail that stayed without its text", () => {
 		assert.deepEqual(await round(world), []);
 	});
 
-	it("is asked for once more after its job gave up, and not again when that fails too", async (t) => {
+	it("is asked for once more when every job for it failed, and not again when that fails too", async (t) => {
 		const world = await settledWorld(t);
 		const { attempts } = world.ctx().config;
-		const { accountId, accountConfigId } = world.account;
 		t.mock.timers.enable({ apis: ["Date"], now: Date.now() });
-		const { messageId, mailboxId, uid } = await mailIn(world, "INBOX");
+		const { messageId, uid } = await mailIn(world, "INBOX");
 		for (const path of ["Sent", "Archive"]) {
 			const other = await mailIn(world, path);
 			await world.client.message.update(other.messageId, {
 				bodyStorageKey: "file:///stored",
 			});
 		}
-		const fail = async () => {
-			for (let round = 0; round < attempts.body; round++) {
-				await world.client.syncWarning.recordFailures([
-					{
-						accountConfigId,
-						accountId,
-						mailboxId,
-						uidValidity: 1,
-						uid,
-						stage: "Body",
-					},
-				]);
+		const storage = {
+			...world.client.storage,
+			storeMessageBody: async () => {
+				throw new Error("storage is away");
+			},
+		};
+		const failJobs = async (jobs: SyncMessageBodyEvent[]) => {
+			assert.deepEqual(
+				jobs.map((job) => job.messages),
+				[[{ messageId, uid }]],
+			);
+			for (let count = 1; count <= attempts.body; count++) {
+				await assert.rejects(
+					syncMessageBody(
+						jobs[0],
+						world.ctx({ client: { ...world.client, storage } }),
+						count,
+					),
+					/storage is away/,
+				);
 			}
 		};
-		await fail();
+		const changedElsewhere = async (flags: string[]) => {
+			world.imap.store("INBOX", [uid], flags);
+			await syncMailboxes(discoveryEvent(world.account.accountId), world.ctx());
+			const folderJobs = world
+				.queued()
+				.filter((body) => body.type === "SYNC_MESSAGES");
+			world.queue.sent.length = 0;
+			for (const job of folderJobs) {
+				await syncMessages(job as unknown as SyncMessagesEvent, world.ctx());
+			}
+			return askedFor(world);
+		};
+		t.mock.timers.tick(DAY_MS - 60_000);
+		await failJobs(await changedElsewhere(["\\Seen"]));
+		await failJobs(await changedElsewhere(["\\Seen", "\\Flagged"]));
+
+		t.mock.timers.tick(120_000);
+		assert.deepEqual(await round(world), []);
+		t.mock.timers.tick(DAY_MS);
+		await failJobs(await round(world));
 
 		assert.deepEqual(await round(world), []);
-		t.mock.timers.tick(DAY_MS + 1000);
-		assert.deepEqual(
-			(await round(world)).map((job) => job.messages),
-			[[{ messageId, uid }]],
-		);
-		assert.deepEqual(await round(world), []);
-		await fail();
 		t.mock.timers.tick(30 * DAY_MS);
 		assert.deepEqual(await round(world), []);
 	});

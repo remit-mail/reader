@@ -73,13 +73,14 @@ export interface IMessageRepository {
 		options?: { limit?: number; continuationToken?: string | undefined },
 	): Promise<ResultList<AccountMail>>;
 	/**
-	 * Mail of this account that has been without its text since before `before`,
-	 * in folders that can be read now. Leaves out mail that is quarantined, and mail
-	 * with a Body warning that is newer than `before` or has more than `maxAttempts`.
+	 * Mail of this account that has been without its text for longer than
+	 * `lateAfterMs`, in folders that can be read now. Leaves out mail that is
+	 * quarantined, and mail with a Body warning that is newer than that or began when
+	 * the mail was late already: asking for a late text starts its warning over.
 	 */
 	listWithoutText(
 		account: { accountConfigId: string; accountId: string },
-		options: { before: number; maxAttempts: number; limit: number },
+		options: { lateAfterMs: number; limit: number },
 	): Promise<MailWithoutText[]>;
 	/**
 	 * Every row in this folder, and every row a move or delete of our own is

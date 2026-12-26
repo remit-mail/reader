@@ -115,7 +115,7 @@ describe("message lookups without sqlite_stat1", () => {
 			await selectsIssuedDuring(() =>
 				repos.message.listWithoutText(
 					{ accountConfigId: "config", accountId: "account" },
-					{ before: 1, maxAttempts: 3, limit: 200 },
+					{ lateAfterMs: 1, limit: 200 },
 				),
 			),
 		);
@@ -127,6 +127,7 @@ describe("message lookups without sqlite_stat1", () => {
 				"SEARCH mailbox USING INDEX sqlite_autoindex_mailbox_1 (mailbox_id=?)",
 				"SEARCH quarantine USING INDEX quarantine_by_account_config_id (account_config_id=?)",
 				"SEARCH sync_warning USING INDEX sync_warning_by_account_config_id (account_config_id=?)",
+				"SEARCH warned USING INDEX message_by_mailbox_id (mailbox_id=? AND uid=?)",
 			],
 		);
 		assert.deepEqual(

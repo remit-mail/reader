@@ -145,7 +145,9 @@ export const placeMessage = async (
 		};
 	}
 
-	if (input.textIsLate) return { state: "Decided", update: decided };
+	if (input.textIsLate) {
+		return { state: "Decided", update: { placementDecidedAt: now } };
+	}
 
 	const isRescue =
 		verdict.action === "move-to-inbox" &&

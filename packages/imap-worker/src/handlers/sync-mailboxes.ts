@@ -406,10 +406,10 @@ const wakeOwedFlagPushes = async (
 
 /**
  * Ask once more for the texts that are still missing long after their mail came in.
- * The job that came with such a mail is over, and nothing else asks for it. The
- * warning is written before the job is sent, so that each mail is asked for once.
- * The round does it rather than message sync, because an unchanged folder skips
- * message sync.
+ * The job that came with such a mail is over. The warning is started over before the
+ * job is sent, and a warning that began that late says that this mail was asked for,
+ * whatever other jobs failed on it. The round does it rather than message sync,
+ * because an unchanged folder skips message sync.
  */
 const askForMissingTexts = async (
 	ctx: ProcessContext,
@@ -419,11 +419,7 @@ const askForMissingTexts = async (
 	const { client, config, log } = ctx;
 	const mails = await client.message.listWithoutText(
 		{ accountConfigId, accountId },
-		{
-			before: Date.now() - TEXT_IS_LATE_AFTER_MS,
-			maxAttempts: config.attempts.body,
-			limit: config.bodyBatchSize,
-		},
+		{ lateAfterMs: TEXT_IS_LATE_AFTER_MS, limit: config.bodyBatchSize },
 	);
 	if (mails.length === 0) return;
 
@@ -432,7 +428,7 @@ const askForMissingTexts = async (
 		"Found mail that is still without its text; asking for it once more",
 	);
 	await stop();
-	await client.syncWarning.recordFailures(
+	await client.syncWarning.claimRetry(
 		mails.map(({ mailboxId, uidValidity, uid }) => ({
 			accountConfigId,
 			accountId,
@@ -441,6 +437,7 @@ const askForMissingTexts = async (
 			uid,
 			stage: SyncWarningStage.Body,
 		})),
+		Date.now() - TEXT_IS_LATE_AFTER_MS,
 	);
 	const emit = emitFrom(ctx);
 	for (const mailboxId of new Set(mails.map((mail) => mail.mailboxId))) {

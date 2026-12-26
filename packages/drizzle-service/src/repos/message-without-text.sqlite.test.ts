@@ -112,15 +112,11 @@ test("listWithoutText gives the mail of the account that can be asked for now", 
 		workerVersion: "test",
 		structure: [],
 	});
-	const listed = (before: number) =>
-		repos.message.listWithoutText(ACCOUNT, {
-			before,
-			maxAttempts: 3,
-			limit: 10,
-		});
+	const listed = (lateAfterMs: number) =>
+		repos.message.listWithoutText(ACCOUNT, { lateAfterMs, limit: 10 });
 
-	assert.deepEqual(await listed(Date.now() + 1000), [
+	assert.deepEqual(await listed(-1000), [
 		{ messageId: wanted, mailboxId: inbox, uidValidity: 7, uid: 1 },
 	]);
-	assert.deepEqual(await listed(Date.now() - 60_000), []);
+	assert.deepEqual(await listed(60_000), []);
 });
