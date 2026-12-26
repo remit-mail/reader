@@ -371,10 +371,14 @@ export const handleEmptyTrash = async (
 					const deletedCount = swept.length;
 					await messageService.deleteMany(idsOf(swept.filter(isGone)), "Gone");
 					// A row that followed its mail to another folder meanwhile stays.
-					await messageService.deleteManyIfPlacement(
-						trashMailboxId,
-						swept.filter((message) => !isGone(message)),
-					);
+					for (const message of swept) {
+						if (isGone(message)) continue;
+						await messageService.deleteIfPlacement(
+							message.messageId,
+							{ mailboxId: trashMailboxId, uid: message.uid },
+							"MayReturn",
+						);
+					}
 
 					// The claim doesn't say whether the erase left, and another program can
 					// have taken the mail. So the search of every folder decides (R3).
