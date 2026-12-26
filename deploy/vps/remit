@@ -360,16 +360,18 @@ profile_recovery_hint() {
 	done
 }
 
-# The profile services a `restart` stopped, written before anything stops.
+# The services a `restart` or an `update` has to bring back, written before
+# anything stops: the profile services of a restart, everything that ran of an
+# update.
 #
 # A shell variable dies with the process, and the window between the stop and
 # the restore is exactly where this command fails: `apply` calls die on the bad
 # .env edit that this command exists to apply, and an interrupted ssh session
 # takes the rest. Either way the record is what says the operator had these
 # running, so it goes on disk beside the .env it is about, and the next
-# `restart` consumes it. `update` keeps the same kind of record in its
-# breadcrumb, but it has `update --recover` to act on one; `restart` has no
-# recover subcommand, so the next run of the command itself is the consumer.
+# `restart` or `update` consumes it. The breadcrumb of an update lists its
+# services too, but only for the recovery of that one run: a failed rollback
+# clears it, and the next update writes its own over it.
 PROFILE_HOLD="$REMIT_DIR/.remit-profiles-held"
 
 # Written the same way as .env: into a temp file that replaces the record in one
@@ -621,6 +623,12 @@ registry mirror or proxy fronting the registry above."
 	die "docker compose pull failed (see above)"
 }
 
+migrate_logs() {
+	printf '\n--- migrate logs ---\n' >&2
+	compose logs --no-log-prefix migrate >&2 2>/dev/null || true
+	printf -- '--- end migrate logs ---\n\n' >&2
+}
+
 # migrate is a one-shot that every app service gates on
 # (service_completed_successfully). If it fails, `up -d` reports a dependency
 # error and the real cause is only in migrate's own logs.
@@ -631,9 +639,7 @@ check_migrate() {
 	fi
 	_code=$(docker inspect -f '{{.State.ExitCode}}' "$_cid" 2>/dev/null || echo 1)
 	if [ "$_code" != "0" ]; then
-		printf '\n--- migrate logs ---\n' >&2
-		compose logs --no-log-prefix migrate >&2 2>/dev/null || true
-		printf -- '--- end migrate logs ---\n\n' >&2
+		migrate_logs
 		die "the database migration failed (exit $_code). No app service starts until it succeeds."
 	fi
 }
@@ -2696,8 +2702,9 @@ exit 3" >/dev/null 2>&1 || _dds=$?
 	return 2
 }
 
+# A crash-looping service counts, for the reason running_profile_services gives.
 running_services() {
-	compose ps --services --status running 2>/dev/null | grep -vx updater | tr '\n' ' '
+	compose ps --services --status running --status restarting 2>/dev/null | grep -vx updater | tr '\n' ' '
 }
 
 # The always-on stack as the compose file defines it — what an unscoped
@@ -2769,13 +2776,16 @@ stop_everything() {
 		# shellcheck disable=SC2086 # a service list, split on purpose
 		compose stop $_stopset
 	fi
-	_left=$(compose ps --services --status running 2>/dev/null | grep -vxE 'updater|caddy|tunnel' | tr '\n' ' ')
+	_left=$(compose ps --services --status running --status restarting 2>/dev/null | grep -vxE 'updater|caddy|tunnel' | tr '\n' ' ')
 	if [ -n "$_left" ]; then
 		# shellcheck disable=SC2086 # a service list, split on purpose
 		compose stop $_left
 	fi
 }
 
+# Starts the gate set of the version in $1. A migration that fails ends the `up`
+# as well, and then the migration is what to report. Its logs are printed here,
+# because the rollback replaces its container.
 start_gate_set() {
 	# Read once per run, at the first start, and carried from there — through the
 	# breadcrumb into a recovery, and into a rollback. A one-shot that is still
@@ -2784,13 +2794,19 @@ start_gate_set() {
 	# over its own database. `none` is the reading taken when there was no
 	# migrate container at all: a value, so a later run can tell it from never
 	# having looked.
-	if [ -z "$RUN_MIGRATE_BEFORE" ]; then
-		RUN_MIGRATE_BEFORE=$(migrate_started_at)
-		if [ -z "$RUN_MIGRATE_BEFORE" ]; then RUN_MIGRATE_BEFORE=none; fi
-	fi
+	_started=$(migrate_started_at)
+	if [ -z "$RUN_MIGRATE_BEFORE" ]; then RUN_MIGRATE_BEFORE=${_started:-none}; fi
 	breadcrumb_write
 	# shellcheck disable=SC2086 # GATE_SET is a service list, split on purpose
-	compose up -d $GATE_SET || return 1
+	if ! compose up -d $GATE_SET; then
+		GATE_REASON=""
+		gate_migrate "$_started" || true
+		case "$GATE_REASON" in
+		"the database migration failed"*) migrate_logs ;;
+		*) GATE_REASON="$1's services could not be started" ;;
+		esac
+		return 1
+	fi
 	gate_baseline
 }
 
@@ -2809,10 +2825,12 @@ start_held_back() {
 	if [ -z "$RUN_SERVICES" ]; then
 		return 0
 	fi
+	RUN_SERVICES=$(known_services "$RUN_SERVICES")
 	# shellcheck disable=SC2086 # the recorded service list, split on purpose
 	compose up -d $RUN_SERVICES || true
 	HELD_DOWN=$(stopped_among "$(services_not_in "$RUN_SERVICES" "$ONE_SHOT_SERVICES")")
-	[ -z "$HELD_DOWN" ]
+	[ -z "$HELD_DOWN" ] || return 1
+	profile_hold_write ""
 }
 
 # Takes the command that finishes the job.
@@ -2978,13 +2996,7 @@ roll_back() {
 	REMIT_TAG=$RUN_FROM
 	export REMIT_TAG
 	recheck_availability
-	if ! start_gate_set; then
-		terminate rollbackFailed \
-			"$_why, and $RUN_FROM's own services could not be started again. The snapshot taken before the update is at $STATE_DIR/snapshots/$RUN_ID." \
-			"remit logs backend"
-		return 1
-	fi
-	if run_gate "$RUN_MIGRATE_BEFORE"; then
+	if start_gate_set "$RUN_FROM" && run_gate "$RUN_MIGRATE_BEFORE"; then
 		# Its own phase: what is left to recover from here is the start of the rest.
 		RUN_PHASE=restored
 		breadcrumb_write
@@ -3065,11 +3077,15 @@ run_update() {
 	# nothing would leave it on the gate set alone — queue and backend up, the
 	# origin refusing connections, and the run reporting success. The always-on
 	# stack is where the same command used to leave that box, so that is what is
-	# recorded instead. The gate set and the front door alone are the same case:
-	# that is what a failed rollback leaves up.
-	RUN_SERVICES=$(running_services)
-	if [ -z "$(services_not_in "$RUN_SERVICES" "$GATE_SET caddy tunnel")" ]; then
-		RUN_SERVICES=$(all_services)
+	# recorded instead. It is the same case when nothing of that stack is up beyond
+	# what also starts while the rest can't: the gate set, the front door and the
+	# doctor. What an earlier run stopped and never brought back was running too,
+	# but a `restart` lists only the optional services, so the stack is added to
+	# the list and does not replace it.
+	RUN_SERVICES=$(uniq_services "$(running_services) $(profile_hold_read)")
+	_rest=$(services_not_in "$(all_services)" "$GATE_SET $ONE_SHOT_SERVICES caddy tunnel doctor")
+	if [ "$(services_not_in "$_rest" "$RUN_SERVICES")" = "$_rest" ]; then
+		RUN_SERVICES=$(uniq_services "$(all_services) $RUN_SERVICES")
 	fi
 	RUN_MIGRATE_BEFORE=""
 	mkdir -p "$STATE_DIR"
@@ -3145,6 +3161,7 @@ run_update() {
 	set_var REMIT_TAG "$_target"
 
 	phase stopping "Stopping services." "remit status"
+	profile_hold_write "$(services_not_in "$RUN_SERVICES" "$ONE_SHOT_SERVICES")"
 	stop_everything
 
 	# With the stack down and before the gate starts: the stop enumerated the
@@ -3158,8 +3175,8 @@ run_update() {
 	fi
 
 	phase starting "Starting $_target." "remit logs backend"
-	if ! start_gate_set; then
-		roll_back "$_target's services could not be started"
+	if ! start_gate_set "$_target"; then
+		roll_back "$GATE_REASON"
 		return 1
 	fi
 
@@ -3215,8 +3232,8 @@ recover_run() {
 		# A fresh `compose up` here is what re-reads .env: `unless-stopped` does
 		# not restart containers that were explicitly stopped, so a host reboot
 		# between the stop and the start leaves the app plane down until this.
-		if ! start_gate_set; then
-			roll_back "$RUN_TARGET's services could not be started"
+		if ! start_gate_set "$RUN_TARGET"; then
+			roll_back "$GATE_REASON"
 			return 1
 		fi
 		if run_gate "$RUN_MIGRATE_BEFORE"; then
@@ -3244,8 +3261,7 @@ recover_run() {
 		;;
 	rollingBack | restored)
 		RUN_RESTORED=$(breadcrumb_get restored)
-		# A record that does not say whether the copy is in place is of a release
-		# whose own updater finishes it. A later version is installed by now.
+		# Without an answer the database stays as it is.
 		if [ -z "$RUN_RESTORED" ]; then
 			RUN_PHASE=recovering
 			terminate rolledBack \
@@ -3990,6 +4006,7 @@ mcp_disable() {
 	set_var COMPOSE_PROFILES "$(profiles_without_mcp "$(current_profiles)")"
 	set_var MCP_PUBLIC_ORIGIN ""
 	compose_all rm --force --stop mcp
+	profile_hold_write "$(services_not_in "$(profile_hold_read)" mcp)"
 	apply
 	if [ -n "$_was" ]; then
 		printf '\nMCP connector off. Nothing answers at %s now.\n' "$_was"

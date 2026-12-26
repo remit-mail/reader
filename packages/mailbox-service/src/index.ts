@@ -28,7 +28,6 @@ export {
 export {
 	type BodySyncFolder,
 	type BodySyncLogger,
-	type BodySyncRoundFolder,
 	BodySyncService,
 	type ConnectionGetter,
 	extractSnippet,
@@ -426,7 +425,11 @@ export {
 	restoreSourcePlacement,
 } from "./restore-source-placement.js";
 export { backfillSearchText } from "./search-text-backfill.js";
-export { sideBySide } from "./side-by-side.js";
+export {
+	outcomesOf,
+	settleSideBySide,
+	sideBySide,
+} from "./side-by-side.js";
 export {
 	extractSearchText,
 	extractSnippetFromEmail,

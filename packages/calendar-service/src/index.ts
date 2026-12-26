@@ -107,6 +107,8 @@ export {
 	keepEventDates,
 	type MergedEvent,
 	mergeEventParts,
+	withoutGuests,
+	withProviderFieldsOf,
 } from "./provider-event.js";
 export {
 	DEFAULT_CALENDAR_URL_SEGMENT,
@@ -131,6 +133,7 @@ export {
 	recurrenceSlotOf,
 	replyOvertakes,
 } from "./reply.js";
+export { messageSubjectOf, saysTheSame } from "./says-the-same.js";
 export {
 	applyAnswer,
 	applyGuestList,

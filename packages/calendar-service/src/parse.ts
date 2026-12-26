@@ -50,6 +50,22 @@ export const serializeCalendar = (component: ICAL.Component): string =>
 /** A line with more than 16 KB of parameters, quoted text not counted. */
 const OVERLONG_PARAMETERS = /^(?:[^:"\r\n]|"[^"\r\n]*"){16384}/m;
 
+/** A component as ical.js parses it: its name, its properties and its components. */
+type JCal = [name: string, properties: unknown[], components: JCal[]];
+
+/** The one component a document holds, or one without a name when it is empty. */
+const onlyComponentOf = (
+	components: JCal[],
+): CalendarResult<ICAL.Component> => {
+	const [only, ...others] = components;
+	if (others.length === 0) {
+		return { ok: true, value: new ICAL.Component(only ?? []) };
+	}
+	return components.every(([name]) => name === "vcalendar")
+		? calendarFailure("SeveralCalendars", "expected one VCALENDAR, found more")
+		: calendarFailure("NotACalendar", "expected a VCALENDAR, found more");
+};
+
 /**
  * ical.js's parser in a promise, so unreadable bytes arrive as a rejection to
  * branch on rather than a synchronous throw.
@@ -57,22 +73,19 @@ const OVERLONG_PARAMETERS = /^(?:[^:"\r\n]|"[^"\r\n]*"){16384}/m;
 export const readCalendarComponent = (
 	icalData: string,
 ): Promise<CalendarResult<ICAL.Component>> =>
-	new Promise<ICAL.Component>((resolve) => {
+	new Promise<JCal[]>((resolve) => {
 		if (OVERLONG_PARAMETERS.test(icalData.replace(/\r?\n[ \t]/g, ""))) {
 			throw new Error("a line carries too many parameters");
 		}
-		resolve(new ICAL.Component(ICAL.parse(icalData)));
-	}).then(
-		(component) => ({ ok: true, value: component }) as const,
-		(error: unknown) =>
-			calendarFailure<ICAL.Component>(
-				"MalformedIcalendar",
-				error instanceof Error ? error.message : "unreadable iCalendar data",
-			),
+		// ical.js gives a single component as itself and any other number as a list.
+		const read = ICAL.parse(icalData) as unknown as JCal | JCal[];
+		resolve(typeof read[0] === "string" ? [read as JCal] : (read as JCal[]));
+	}).then(onlyComponentOf, (error: unknown) =>
+		calendarFailure<ICAL.Component>(
+			"MalformedIcalendar",
+			error instanceof Error ? error.message : "unreadable iCalendar data",
+		),
 	);
-
-/** A component as ical.js parses it: its name, its properties and its components. */
-type JCal = [name: string, properties: unknown[], components: JCal[]];
 
 /** Thrown at a line ical.js can't read, so a fault of ours isn't taken for one. */
 class UnreadableLine extends Error {}
@@ -111,13 +124,7 @@ export const readCalendarInParts = (
 	if (state.stack.length > 1) {
 		return calendarFailure("MalformedIcalendar", "a component does not end");
 	}
-	const [calendar, ...others] = root;
-	return {
-		ok: true,
-		value: new ICAL.Component(
-			calendar && others.length === 0 ? calendar : root,
-		),
-	};
+	return onlyComponentOf(root);
 };
 
 /** The last year iCalendar can write a date in. */
@@ -241,6 +248,18 @@ export const parseCalendar = (
 	refusing(() => readEvent(icalData, work));
 
 /**
+ * Reads a guest's reply as `parseCalendar` does, and also one that holds only
+ * the dates it answers (RFC 5546 3.2.3). The first of those is then the
+ * `master`. A reply still needs its DTSTART. Nothing read this way may be
+ * stored.
+ */
+export const parseReply = (
+	icalData: string,
+	work = new CalendarWork(),
+): Promise<CalendarResult<ParsedCalendar>> =>
+	refusing(() => readEvent(icalData, work, { mayLackMaster: true }));
+
+/**
  * Reads one part of an event: a VCALENDAR with one VEVENT, which is a single
  * event, a series without its changed dates, or one changed date alone. Its
  * VEVENT comes back as the `master`, also when it carries a RECURRENCE-ID.
@@ -265,13 +284,14 @@ export const parseEventPart = (
 const readEvent = async (
 	icalData: string,
 	work: CalendarWork,
+	{ mayLackMaster = false } = {},
 ): Promise<CalendarResult<ParsedCalendar>> => {
 	const read = await readEvents(icalData, work);
 	if (!read.ok) return read;
 	const { component, events } = read.value;
 
 	const masters = events.filter((event) => !event.hasProperty("recurrence-id"));
-	if (masters.length === 0) {
+	if (masters.length === 0 && !mayLackMaster) {
 		return calendarFailure(
 			"NoMasterEvent",
 			"every VEVENT carries a RECURRENCE-ID, so there is no event for them to override",
@@ -283,10 +303,11 @@ const readEvent = async (
 			`one resource holds one event, and this one holds ${masters.length}`,
 		);
 	}
+	const master = (masters[0] ?? events[0]) as ICAL.Component;
 	return readCalendar(
 		component,
-		masters[0] as ICAL.Component,
-		events.filter((event) => event.hasProperty("recurrence-id")),
+		master,
+		events.filter((event) => event !== master),
 		work,
 	);
 };

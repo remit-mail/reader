@@ -36,7 +36,7 @@ export type CalendarAccount = Pick<
 	AccountItem,
 	"accountId" | "accountConfigId" | "syncedServices" | "deletedAt"
 > &
-	Partial<Pick<AccountItem, "authType">>;
+	Partial<Pick<AccountItem, "authType" | "oauthRefreshTokenHash">>;
 
 export interface CalendarStoreConformanceHarness {
 	createStore(): Promise<ICalendarStore>;
@@ -154,6 +154,7 @@ export function calendarStoreConformance(
 		): PutCalendarChangeInput => ({
 			calendarObjectId: idOf(name),
 			calendarId: calendar.calendarId,
+			resourceName: name,
 			accountConfigId: calendar.accountConfigId,
 			recurrenceId: "",
 			changeId: harness.makeId(),
@@ -381,6 +382,7 @@ export function calendarStoreConformance(
 								writeId: harness.makeId(),
 								version: "7",
 								icalData: "sent",
+								sentAgain: false,
 							},
 							reason: "refused",
 						}),
@@ -588,6 +590,19 @@ export function calendarStoreConformance(
 				});
 			}
 
+			test("when the account got another sign-in and the work was for that one", async () => {
+				const signedInWith = (oauthRefreshTokenHash: string) =>
+					harness.saveAccount({ ...account, oauthRefreshTokenHash });
+				const refreshTokenHash = "first";
+				await signedInWith(refreshTokenHash);
+				await store.commit([asRead({ refreshTokenHash })]);
+
+				await signedInWith("second");
+
+				await writesNothing([asRead({ refreshTokenHash }), ...work()]);
+				await store.commit([asRead(), ...work()]);
+			});
+
 			test("when the calendar was made again", async () => {
 				await writesNothing([
 					asRead({
@@ -633,6 +648,7 @@ export function calendarStoreConformance(
 								writeId: harness.makeId(),
 								version: "7",
 								icalData: "sent",
+								sentAgain: false,
 							},
 						}),
 					]);
@@ -727,7 +743,12 @@ export function calendarStoreConformance(
 							read,
 							putChange({
 								...change,
-								attempt: { writeId, version: "7", icalData: "sent" },
+								attempt: {
+									writeId,
+									version: "7",
+									icalData: "sent",
+									sentAgain: false,
+								},
 							}),
 						]),
 					),

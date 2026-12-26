@@ -84,6 +84,24 @@ export const deriveCalendarFeedTokenId = (calendarId: string): string =>
 	base36uuidv5(`calendarfeedtoken:${calendarId}`, REMIT_NAMESPACE);
 
 /**
+ * Identity of a request to a provider to report changes in a calendar. The same
+ * for a whole day of one sign-in, and a provider refuses an id that it knows. So
+ * two jobs at once don't make the provider report each change twice, and neither
+ * does one that stopped before it stored the answer, on the same day. The first
+ * read on the next day asks again, and until the first reports end that costs a
+ * second read for each change.
+ */
+export const deriveCalendarWatchId = (
+	calendarId: string,
+	refreshTokenHash: string,
+	now: number,
+): string =>
+	base36uuidv5(
+		`calendarwatch:${calendarId}:${refreshTokenHash}:${new Date(now).toISOString().slice(0, 10)}`,
+		REMIT_NAMESPACE,
+	);
+
+/**
  * Identity of a calendar resource (issue #15). Derived from its collection and
  * its resource name — the last path segment of the resource's URL — so a
  * repeated PUT of the same resource rewrites its own row instead of forking a
@@ -99,6 +117,25 @@ export const deriveCalendarObjectId = (
 	resourceName: string,
 ): string =>
 	base36uuidv5(`calendarobject:${calendarId}:${resourceName}`, REMIT_NAMESPACE);
+
+/**
+ * Identity of one write of a change to the provider, which leaves it on the
+ * event. Derived from the change and from what the write says, so remit knows
+ * its own write also when the database was put back to a moment before it.
+ */
+export const deriveCalendarWriteId = (
+	changeId: string,
+	icalData: string,
+): string =>
+	base36uuidv5(`calendarwrite:${changeId}:${icalData}`, REMIT_NAMESPACE);
+
+/**
+ * How an account signs its writes on an event at the provider. Others who use
+ * remit can write to a shared calendar too, and everybody there can read this,
+ * so it isn't the id of the account.
+ */
+export const deriveCalendarWriter = (accountId: string): string =>
+	base36uuidv5(`calendarwriter:${accountId}`, REMIT_NAMESPACE);
 
 /** Identity of a task, derived from its collection and resource name. */
 export const deriveCalendarTaskId = (

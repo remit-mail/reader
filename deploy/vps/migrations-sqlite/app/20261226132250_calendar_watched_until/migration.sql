@@ -1,0 +1,1 @@
+ALTER TABLE `calendar` ADD `watched_until` integer DEFAULT 0 NOT NULL;

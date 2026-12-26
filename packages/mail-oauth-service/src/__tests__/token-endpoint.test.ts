@@ -55,6 +55,21 @@ describe("one call to a token endpoint", () => {
 		assert.equal(init.body, "grant_type=refresh_token");
 	});
 
+	test("gives up on a provider that never answers", async (t) => {
+		const limits = mock.method(AbortSignal, "timeout", () =>
+			AbortSignal.abort(),
+		);
+		t.mock.method(globalThis, "fetch", async (_: string, init: RequestInit) =>
+			init.signal?.throwIfAborted(),
+		);
+
+		assert.deepEqual(await refusal(), {
+			kind: "transient",
+			code: "network_error",
+		});
+		assert.deepEqual(limits.mock.calls[0]?.arguments, [30_000]);
+	});
+
 	test("lets the provider read its own refusal", async () => {
 		answering(() => Response.json({ error: "nope" }, { status: 400 }));
 
