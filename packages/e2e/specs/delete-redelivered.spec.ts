@@ -12,7 +12,7 @@
  * server; this pins that MESSAGE_DELETE does too.
  *
  * A redelivery is the queue's doing, not the app's, so nothing a user can press
- * produces one. The event is put back on `remit-messages.fifo` directly, with
+ * produces one. The event is put back on `remit-mailboxes.fifo` directly, with
  * the SOURCE uid the API recorded when it enqueued the original — the uid whose
  * staleness is the whole hazard.
  *
