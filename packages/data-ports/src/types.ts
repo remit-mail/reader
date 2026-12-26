@@ -699,7 +699,7 @@ export type PlacementPredicate = {
 	originalMailboxId?: string | null;
 	/**
 	 * Only while no delete of any of these folders is recorded. That delete looks
-	 * once for mail on its way, and mail that starts later would go with the folder.
+	 * once for mail on its way, so none may start after it.
 	 */
 	stayingMailboxIds?: readonly string[];
 };

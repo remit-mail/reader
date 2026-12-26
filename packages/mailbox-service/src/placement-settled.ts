@@ -189,8 +189,7 @@ export const placementBindingOf = (
 
 /**
  * Whether a move or copy into or out of this folder still has to reach the
- * server. Without its folder that mail is lost, or is on the server and in no
- * list.
+ * server.
  *
  * A folder delete marks its folder first and asks this after. A move is written
  * only while neither of its folders has that mark, and `copyMessage` looks for

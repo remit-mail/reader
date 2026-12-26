@@ -803,8 +803,8 @@ export class MailboxManagementService {
 	): Promise<string | undefined> => {
 		const { path, requireEmpty, moveMailTo, confirmedCount } = folder;
 		let found = await this.findFolder(connection, standing, folder);
-		// Waits, never reconciles (imap-mutations R2): no later step brings back mail
-		// that went with the folder.
+		// Waits, never reconciles (imap-mutations R2): a delete has no later step that
+		// could repair it.
 		if (
 			found.outcome === "Present" &&
 			(await hasMailOnTheWay(
