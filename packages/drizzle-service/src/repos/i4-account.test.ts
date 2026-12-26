@@ -5,7 +5,7 @@ import type { Db } from "../db.js";
 import type { SqliteHandle } from "../sqlite.js";
 import { createSqliteRepositories } from "../sqlite-repositories.js";
 import { createTestDb, randomId } from "../test-db.js";
-import { sharedDatabases } from "../test-sqlite.js";
+import { savingAccountConfig, sharedDatabases } from "../test-sqlite.js";
 import type { AccountRepo } from "./i4-account.js";
 import { messageObjectsInMemory } from "./message-objects.js";
 import { mailboxCreated } from "./test-helpers.js";
@@ -32,11 +32,15 @@ describe("AccountRepo", () => {
 
 	before(async () => {
 		({ db, immediate, close } = await createTestDb());
-		repo = createSqliteRepositories(
-			sharedDatabases({ db, immediate }),
-			NODE_SQLITE_LIMITS,
-			messageObjectsInMemory(),
-		).account;
+		repo = savingAccountConfig(
+			db,
+			createSqliteRepositories(
+				sharedDatabases({ db, immediate }),
+				NODE_SQLITE_LIMITS,
+				messageObjectsInMemory(),
+			).account,
+			"create",
+		);
 	});
 
 	after(async () => {

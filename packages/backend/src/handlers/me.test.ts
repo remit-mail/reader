@@ -5,7 +5,9 @@ import type {
 	CreateExportResponse,
 	QuarantineListResponse,
 } from "@remit/api-openapi-types";
+import { ensureAccountConfig } from "@remit/data-ports/account-config";
 import { deriveAccountConfigId } from "@remit/data-ports/id";
+import { recordingQueue } from "@remit/data-ports/recording-queue";
 import {
 	QuarantineFailureCode,
 	QuarantineFailureStage,
@@ -173,14 +175,18 @@ describe("MeOperations_getExport", () => {
 			},
 		) as Promise<AccountExportRequestResponse>;
 
-	const requestExport = async (sub: string): Promise<string> =>
-		(
-			await client.accountExportRequest.create({
-				accountConfigId: deriveAccountConfigId(sub),
-				userId: sub,
-				state: "Pending",
-			})
-		).accountExportRequestId;
+	const requestExport = async (sub: string): Promise<string> => {
+		const { accountConfigId } = await ensureAccountConfig(
+			client.accountConfig,
+			deriveAccountConfigId(sub),
+		);
+		const request = await client.accountExportRequest.create({
+			accountConfigId,
+			userId: sub,
+			state: "Pending",
+		});
+		return request.accountExportRequestId;
+	};
 
 	it("hands the owner a download link once the copy is ready, and nobody else", async () => {
 		const exportId = await requestExport("export-owner");
@@ -245,8 +251,12 @@ describe("MeOperations_getExport", () => {
 
 	it("copies the mail of an account that no longer syncs mail", async () => {
 		const sub = "export-calendar-only";
+		const { accountConfigId } = await ensureAccountConfig(
+			client.accountConfig,
+			deriveAccountConfigId(sub),
+		);
 		await client.account.create({
-			accountConfigId: deriveAccountConfigId(sub),
+			accountConfigId,
 			username: sub,
 			email: `${sub}@example.com`,
 			passwordHash: "",
@@ -278,5 +288,40 @@ describe("MeOperations_getExport", () => {
 
 		assert.equal((await getExport(sub, exportId)).state, "Pending");
 		assert.equal(send.mock.callCount(), 1);
+	});
+});
+
+describe("MeOperations_deleteMe", () => {
+	const deleteMe = async (sub: string) => {
+		const queue = recordingQueue();
+		const answer = await MeOperations.MeOperations_deleteMe(
+			{
+				request: { requestBody: { confirmEmail: `${sub}@example.com` } },
+			} as unknown as Context,
+			{
+				...callerOf(sub),
+				client: {
+					...client,
+					queues: { ...client.queues, accountFanout: queue },
+				},
+			},
+		);
+		return { answer, jobs: queue.sent.map(({ body }) => body) };
+	};
+
+	it("starts the removal of somebody who never added a mailbox, also when asked again", async () => {
+		const sub = "delete-without-mailbox";
+		const accountConfigId = deriveAccountConfigId(sub);
+
+		for (const _ of ["asked", "asked again"]) {
+			assert.deepEqual(await deleteMe(sub), {
+				answer: { statusCode: 202, message: "Account deletion initiated" },
+				jobs: [{ type: "AccountDelete", accountConfigId, userId: sub }],
+			});
+			const { state, deletedAt } =
+				await client.accountConfig.get(accountConfigId);
+			assert.equal(state, "deleting");
+			assert.ok(deletedAt);
+		}
 	});
 });

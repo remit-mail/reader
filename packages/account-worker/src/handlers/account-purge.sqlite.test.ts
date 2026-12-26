@@ -16,7 +16,10 @@ import {
 	type SqliteStores,
 	syncStores,
 } from "@remit/drizzle-service";
-import { createShippedSqliteFiles } from "@remit/drizzle-service/test-sqlite";
+import {
+	createShippedSqliteFiles,
+	savingAccountConfig,
+} from "@remit/drizzle-service/test-sqlite";
 import { noopLogger } from "@remit/logger";
 import { sql } from "drizzle-orm";
 import type { DeletionCapabilities } from "../deletion-port.js";
@@ -43,6 +46,7 @@ describe("the purge of a removed mailbox, over SQLite", () => {
 		databases = await openSqliteDatabases(createShippedSqliteFiles(directory));
 		stores = syncStores(databases, NODE_SQLITE_LIMITS);
 		repos = composeSqliteRepositories(stores, messageObjectsInMemory());
+		savingAccountConfig(stores.app.db, repos.account, "create");
 	});
 
 	after(async () => {

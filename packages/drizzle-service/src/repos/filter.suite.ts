@@ -22,6 +22,7 @@ import { randomId } from "../id.js";
 import { accountTable } from "../schema/i4-account-config.js";
 import { configImportTable } from "../schema/i4-config-import.js";
 import { filterTable } from "../schema.js";
+import { savedAccountConfig } from "../test-sqlite.js";
 import type { OpenTestStores } from "../test-stores.js";
 import { FilterRepo } from "./filter.js";
 import { ConfigImportRepo } from "./i4-config-import.js";
@@ -628,7 +629,7 @@ export const filterRepoSuite = (open: OpenTestStores): void => {
 
 			const given = async () => {
 				const imports = new ConfigImportRepo(db);
-				const accountConfigId = randomId();
+				const accountConfigId = await savedAccountConfig(db);
 				await db
 					.insert(accountTable)
 					.values({

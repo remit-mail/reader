@@ -20,9 +20,8 @@ const keptConfig = (config: AccountConfigItem): AccountConfigItem => {
  * whichever path materializes it first. A row that is being deleted takes
  * everything that hangs off it along, so nothing new is added to it.
  *
- * A write that hangs off the row looks for it once more. So a request calls this
- * first, before it waits for anything else: called later, it can make the row
- * again for somebody whose removal ended while the request ran.
+ * A request calls this first, before it waits for anything else, so that all it
+ * writes belongs to one row. Each write looks for the row once more.
  */
 export const ensureAccountConfig = async (
 	accountConfig: AccountConfigCreator,

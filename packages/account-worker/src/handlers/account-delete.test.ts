@@ -7,7 +7,10 @@ import type {
 	AccountConfigItem,
 	AccountConfigRemoval,
 } from "@remit/data-ports";
-import { ensureAccountConfig } from "@remit/data-ports/account-config";
+import {
+	ensureAccountConfig,
+	markAccountConfigDeleted,
+} from "@remit/data-ports/account-config";
 import { base36uuid } from "@remit/data-ports/id";
 import { recordingQueue } from "@remit/data-ports/recording-queue";
 import { CalendarSource } from "@remit/domain-enums";
@@ -71,7 +74,6 @@ describe("account delete on a host that runs the finalize step from its own queu
 	it("signs out, queues the finalize step, and the finalize step erases the tenant", async () => {
 		const accountConfig = await repositories.accountConfig.create({
 			userId: "user000000000000000000001",
-			deletedAt: Date.now(),
 		});
 		const { accountConfigId } = accountConfig;
 		await repositories.accountExportRequest.create({
@@ -80,6 +82,9 @@ describe("account delete on a host that runs the finalize step from its own queu
 			state: "Ready",
 		});
 		await repositories.label.create({ accountConfigId, name: "Receipts" });
+		await repositories.accountConfig.update(accountConfigId, {
+			deletedAt: Date.now(),
+		});
 		const storage = process.env.STORAGE_LOCAL_PATH ?? "";
 		const stored = [
 			await writeUnder(storage, `accounts/${accountConfigId}/a/body.eml`),
@@ -222,6 +227,29 @@ describe("account delete on a host that runs the finalize step from its own queu
 			state: "deleting",
 			deletedAt: Date.now(),
 		});
+
+	it("erases what somebody without a mailbox had, and they can start again", async () => {
+		const accountConfigId = base36uuid();
+		const kept = await accountWith(base36uuid(), "kept");
+		await accountWith(accountConfigId, "before");
+		// Calendars from before a calendar made the row.
+		await repositories.accountConfig.deleteMany([accountConfigId]);
+
+		await markAccountConfigDeleted(repositories.accountConfig, accountConfigId);
+		await finalizeWith(accountConfigId);
+
+		assert.deepEqual(await heldBy(accountConfigId, "before"), NOTHING);
+		assert.deepEqual(
+			await heldBy(kept.accountConfigId, "kept"),
+			all(kept, "kept"),
+		);
+		const config = await accountWith(accountConfigId, "after");
+		await finalizeWith(accountConfigId);
+		assert.deepEqual(
+			await heldBy(accountConfigId, "after"),
+			all(config, "after"),
+		);
+	});
 
 	it("keeps what came after the removal when its jobs run again", async () => {
 		const accountConfigId = base36uuid();

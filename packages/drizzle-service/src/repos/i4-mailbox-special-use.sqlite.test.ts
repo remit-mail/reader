@@ -16,7 +16,7 @@ import {
 } from "../schema.js";
 import { createSqliteRepositories } from "../sqlite-repositories.js";
 import { createSqliteTestDb } from "../test-db-sqlite.js";
-import { sharedDatabases } from "../test-sqlite.js";
+import { savedAccountConfig, sharedDatabases } from "../test-sqlite.js";
 import type { AccountSettingRepo } from "./i4-account-setting.js";
 import type { MailboxRepo } from "./i4-mailbox.js";
 import type { MailboxSpecialUseRepo } from "./i4-mailbox-special-use.js";
@@ -82,7 +82,7 @@ describe("MailboxSpecialUseRepo role lookups (sqlite)", () => {
 		accountConfigId: string;
 	}> => {
 		const accountId = randomUUID();
-		const accountConfigId = randomUUID();
+		const accountConfigId = await savedAccountConfig(db);
 		const now = Date.now();
 		await db.insert(accountTable).values({
 			accountId,

@@ -8,6 +8,7 @@ import type {
 	AccountService as AccountServiceName,
 } from "@remit/api-openapi-types";
 import type { AccountItem } from "@remit/data-ports";
+import { ensureAccountConfig } from "@remit/data-ports/account-config";
 import { deriveAccountConfigId } from "@remit/data-ports/id";
 import {
 	AccountAuthType,
@@ -363,9 +364,13 @@ describe("an account that already signed in with Microsoft", () => {
 	const signedInBefore = async (
 		sub: string,
 		form: Partial<Pick<AccountItem, "authType" | "provider">> = {},
-	) =>
-		client.account.create({
-			accountConfigId: deriveAccountConfigId(sub),
+	) => {
+		const { accountConfigId } = await ensureAccountConfig(
+			client.accountConfig,
+			deriveAccountConfigId(sub),
+		);
+		return client.account.create({
+			accountConfigId,
 			email: "Person@example.com",
 			username: "Person@example.com",
 			authType: AccountAuthType.OauthMicrosoft,
@@ -390,6 +395,7 @@ describe("an account that already signed in with Microsoft", () => {
 			lastError: "Microsoft ended the sign-in",
 			...form,
 		});
+	};
 
 	const assertSignedInAgain = async (
 		sub: string,

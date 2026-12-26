@@ -25,6 +25,7 @@ import {
 } from "@remit/drizzle-service";
 import {
 	createShippedSqliteDb,
+	savingAccountConfig,
 	sharedDatabases,
 } from "@remit/drizzle-service/test-sqlite";
 import type { AccountProvider } from "@remit/mail-oauth-service";
@@ -92,12 +93,17 @@ const NOW = 1756281600000;
 let ids = 0;
 const nextId = (prefix: string): string => `${prefix}-${++ids}`;
 
-const openSql = (): Store["sql"] =>
-	createSqliteRepositories(
-		sharedDatabases(createShippedSqliteDb()),
+const openSql = (): Store["sql"] => {
+	const handle = createShippedSqliteDb();
+	const sql = createSqliteRepositories(
+		sharedDatabases(handle),
 		NODE_SQLITE_LIMITS,
 		messageObjectsInMemory(),
 	);
+	savingAccountConfig(handle.db, sql.account, "create");
+	savingAccountConfig(handle.db, sql.configImport, "create");
+	return sql;
+};
 
 const emptyStore = (): Store => ({
 	accountConfigs: new Map(),

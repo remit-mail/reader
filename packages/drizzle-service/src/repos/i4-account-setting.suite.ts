@@ -1,6 +1,7 @@
 import assert from "node:assert";
 import { after, before, describe, test } from "node:test";
 import { randomId } from "../id.js";
+import { savingAccountConfig } from "../test-sqlite.js";
 import type { OpenTestStores } from "../test-stores.js";
 import { AccountSettingRepo } from "./i4-account-setting.js";
 
@@ -12,7 +13,13 @@ export const accountSettingRepoSuite = (open: OpenTestStores): void => {
 		before(async () => {
 			const opened = await open();
 			close = opened.close;
-			repo = new AccountSettingRepo(opened.stores.app.db);
+			const { db } = opened.stores.app;
+			repo = savingAccountConfig(
+				db,
+				new AccountSettingRepo(db),
+				"upsert",
+				"claimDailyCount",
+			);
 		});
 
 		after(async () => {
