@@ -507,6 +507,24 @@ update` at a shell they are in `.update` beside `.env`. The databases are in
 files in `host-files/<runId>/installed/`. Both stay until the next update
 succeeds or rolls back.
 
+Let the waiting mail jobs finish first, on the version that runs now:
+
+1. Stop what sends new jobs, and leave the queue and the workers running. Stop
+   `mcp` too if you use it.
+
+   ```bash
+   docker compose -f docker-compose.sqlite.yml --env-file .env stop scheduler backend
+   ```
+
+2. Read [the metrics of the queue](observability.md#metrics). Wait until
+   `remit_queue_messages` and `remit_queue_messages_in_flight` are both 0 for
+   every queue with `role="work"`.
+3. Both have to be 0 for `remit-message-mgmt-dlq` too. If they aren't, run
+   `remit redrive remit-message-mgmt-dlq` and wait again. If jobs come back
+   there, find out why before you go on.
+
+Then go back:
+
 1. Stop the stack with `remit down`.
 2. Restore the databases over `sqlite_data` as uid 1000, and remove any `-wal`
    and `-shm` file beside the ones they replace.

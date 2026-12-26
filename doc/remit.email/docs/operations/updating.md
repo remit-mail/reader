@@ -31,4 +31,4 @@ A killed updater recovers on its next start: `remit update --recover` reads the 
 
 `rolledBack` means the failed update undid itself. `rollbackFailed` is the one outcome that needs you: the pre-update snapshot is still on the updater's volume under `snapshots/<runId>/`, so restore it over `sqlite_data` as uid 1000, put the earlier tag in `.env`, and `remit restart`.
 
-To go back on purpose, `remit update --tag <the last working tag>`. It takes the same gate and the same rollback. Practise it once before you need it.
+To go back on purpose, let the waiting mail jobs finish first, and then restore the copies the update made. The steps are under [Rollback in the deployment README](https://github.com/remit-mail/reader/blob/main/deploy/vps/README.md#rollback). Don't go back with `remit update --tag`: it installs the older version on the updated database, which that version may not be able to read. Anything done in Remit after the update is not in the copies.
