@@ -298,6 +298,9 @@ test.describe("Long conversations, searches and the count of requests", () => {
 
 	test("a list that is slow to arrive is asked for once", async () => {
 		const requests = countRequests(page);
+		// A list that is drawn before its request is on its way drops that request in
+		// the browser, where nobody can count it.
+		await holdRoute(page, LIST_VIEW, { until: page.waitForRequest(LIST) });
 		const onScreen = Promise.withResolvers<void>();
 		await holdRoute(page, LIST, { until: onScreen.promise });
 		await requests.during(

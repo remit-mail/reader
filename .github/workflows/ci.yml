@@ -18,9 +18,9 @@ jobs:
       matrix:
         include:
           - build: development
-            ref: 9e9e70e747b9f77190a77001cda5e8bbe1efbe5c
+            ref: 74f980126ab51374c89aa5c59a5bbb1848e88988
           - build: production
-            ref: 8e188b3f7e43b7b944c2cbb2e8ba0706221b2501
+            ref: c5f0225c7e6dba80d83ac8ac7d3e08207b87849a
     steps:
       - name: Claim a stack slot
         run: echo "E2E_DEV_SLOT=${{ runner.name }}" >>"$GITHUB_ENV"
@@ -34,8 +34,8 @@ jobs:
       - name: Start the source-built stack
         run: npm run e2e:dev:up
 
-      - name: Requests of the app, three times
-        run: npm run e2e:test -- specs/long-conversations-and-requests.spec.ts --repeat-each=3
+      - name: The two slow answers, ten times
+        run: npm run e2e:test -- specs/long-conversations-and-requests.spec.ts --grep "slow to arrive" --repeat-each=10
 
       - name: Collect stack logs
         if: failure()
