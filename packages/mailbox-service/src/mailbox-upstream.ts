@@ -50,6 +50,15 @@ export const isFolderClosedUpstream = (error: unknown): boolean =>
 	stringField(error, "serverResponseCode") === "NONEXISTENT" ||
 	isMailboxRefusedUpstream(error);
 
+/**
+ * The mail server doesn't list this folder. ImapFlow asks for that with a LIST
+ * after a STATUS or an open was refused, and marks its error with the answer.
+ */
+export const isFolderUnlistedUpstream = (error: unknown): boolean =>
+	error instanceof Object &&
+	(Reflect.get(error, "code") === "NotFound" ||
+		Reflect.get(error, "mailboxMissing") === true);
+
 export const upstreamFailureReason = (error: unknown): string => {
 	const serverText = stringField(error, "responseText").trim();
 	if (serverText.length > 0) return serverText;

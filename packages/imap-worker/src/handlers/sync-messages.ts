@@ -15,6 +15,7 @@ import {
 	guardConnectionCursor,
 	type IImapConnection,
 	isCursorRebuildNeeded,
+	isFolderUnlistedUpstream,
 	isGivenBack,
 	isMailboxMutationInFlight,
 	MailConnectionError,
@@ -200,11 +201,16 @@ export const syncMessages = async (
 						// never become the failure that is reported. A read that cannot answer
 						// leaves the round on the loud path below, with the real error and the
 						// state write that goes with it intact.
-						const folderIsGone = await isMailboxMutationInFlight(
-							mailboxService,
-							event.accountId,
-							event.mailboxId,
-						).catch(() => false);
+						//
+						// Another mail program can delete the folder too. Its row is still
+						// there then, and the next round removes it.
+						const folderIsGone =
+							isFolderUnlistedUpstream(err) ||
+							(await isMailboxMutationInFlight(
+								mailboxService,
+								event.accountId,
+								event.mailboxId,
+							).catch(() => false));
 						if (folderIsGone) {
 							log.warn(
 								{

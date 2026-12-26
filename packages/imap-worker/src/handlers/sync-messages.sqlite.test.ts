@@ -121,6 +121,19 @@ describe("a folder deleted while its sync is in flight", () => {
 	});
 });
 
+describe("a folder that another mail program deleted", () => {
+	it("doesn't fail its sync", async () => {
+		const w = await store.world();
+		const old = await w.folder("Old");
+		w.imap.removeFolder("Old");
+
+		await sync(w, old.mailboxId);
+
+		const account = await w.client.account.get(w.account.accountId);
+		assert.notEqual(account.syncPhase, "error");
+	});
+});
+
 describe("a round that moved nothing while more mail waits", () => {
 	for (const condstore of [true, false]) {
 		it(`queues no next round ${condstore ? "of changes" : "of a listing"}, and the next sync goes on`, async () => {
