@@ -17,7 +17,6 @@ import {
 	exists,
 	gte,
 	isNull,
-	lt,
 	not,
 	notExists,
 	or,
@@ -455,21 +454,10 @@ export class OutboxMessageRepo implements IOutboxMessageRepository {
 		const cursor = options?.continuationToken
 			? decodeToken(options.continuationToken)
 			: undefined;
-		const after = cursor
-			? {
-					createdAt: cursor.createdAt as number,
-					outboxMessageId: cursor.outboxMessageId as string,
-				}
-			: undefined;
+		// One comparison of both, so that the index starts reading at the cursor.
 		const isAfter =
-			after &&
-			or(
-				lt(outboxMessageTable.createdAt, after.createdAt),
-				and(
-					eq(outboxMessageTable.createdAt, after.createdAt),
-					lt(outboxMessageTable.outboxMessageId, after.outboxMessageId),
-				),
-			);
+			cursor &&
+			sql`(${outboxMessageTable.createdAt}, ${outboxMessageTable.outboxMessageId}) < (${cursor.createdAt}, ${cursor.outboxMessageId})`;
 		const listed = (place: SQL | undefined) =>
 			this.db
 				.select()
