@@ -941,6 +941,23 @@ describe("a new event that is saved again with its own id", () => {
 		assert.deepEqual(await mails(), [`Invitation ${GUEST}`]);
 	});
 
+	it("doesn't go over an event of somebody else with that id", async () => {
+		await google.addEvent(HOME, { id: eventId, summary: "Theirs", ...NOON });
+		await save();
+		await send();
+
+		await assertAsked(
+			eventId,
+			CalendarChangeState.Conflict,
+			/already at Google/,
+		);
+		assert.equal((await atGoogle(eventId)).summary, "Theirs");
+		assert.deepEqual(await writes(), []);
+		await keepMine(eventId);
+		assert.equal((await atGoogle(eventId)).summary, "Lunch");
+		assert.deepEqual(await mails(), [`Invitation ${GUEST}`]);
+	});
+
 	describe("after it was deleted", () => {
 		/** Both clocks go on, as when the person comes back later. */
 		const pass = async (seconds: number) => {
@@ -1065,6 +1082,61 @@ describe("a new event that is saved again with its own id", () => {
 			await save({ recurrenceRule: "FREQ=DAILY;COUNT=3" });
 			await asks();
 		});
+
+		for (const lost of ["LoseAnswer", "LoseRequest"] as const) {
+			it(`is made again once when the person keeps it after a ${lost}`, async () => {
+				await deleted();
+				await pass(HOUR);
+				await save();
+				await google.failNext({ method: "PUT", with: lost });
+				await assert.rejects(send(DELIVERIES));
+				assert.equal((await openChange(eventId)).state, "Unconfirmed");
+				const answered = await keepMine(eventId);
+
+				assert.equal(answered.resourceName, eventId);
+				await assertBack("Lunch");
+			});
+
+			it(`is deleted again when the person drops it after a ${lost}`, async () => {
+				await deleted();
+				const before = await mails();
+				await pass(HOUR);
+				await save();
+				await google.failNext({ method: "PUT", with: lost });
+				await assert.rejects(send(DELIVERIES));
+				await answer(eventId, "Theirs");
+				await send();
+				await read();
+
+				assert.equal((await atGoogle(eventId)).status, "cancelled");
+				assert.deepEqual(await shown(), []);
+				assert.deepEqual(await mails(), before);
+				await assertDone(eventId);
+			});
+		}
+
+		for (const [name, seconds, input] of [
+			["minutes after the delete", 60, {}],
+			["as a series", HOUR, { recurrenceRule: "FREQ=DAILY;COUNT=3" }],
+		] as const) {
+			it(`gets a new id when the person keeps one that was made ${name}`, async () => {
+				await deleted();
+				await pass(seconds);
+				await save(input);
+				await asks();
+				const before = await mails();
+				const made = String((await keepMine(eventId)).resourceName);
+
+				assert.notEqual(made, eventId);
+				assert.equal((await atGoogle(eventId)).status, "cancelled");
+				assert.equal((await atGoogle(made)).status, "confirmed");
+				assert.deepEqual(await mails(), [...before, `Invitation ${GUEST}`]);
+				assert.equal(await changeOf(eventId), null);
+				await assertDone(made);
+				await read();
+				assert.equal((await shown()).length, name === "as a series" ? 3 : 1);
+			});
+		}
 
 		it("isn't made again from a database that was put back to before the delete", async () => {
 			await save();
