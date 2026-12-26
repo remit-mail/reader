@@ -1,16 +1,16 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import type { MessageItem } from "@remit/data-ports";
-import { departedRowsOf } from "./departed-rows.js";
+import type { RowPlacement } from "@remit/data-ports";
+import { departedOf, unlistedRowsOf } from "./departed-rows.js";
 
-const row = (uid: number) => ({ uid, status: "active" }) as MessageItem;
+const row = (uid: number) => ({ uid, status: "active" }) as RowPlacement;
 
 test("a mail that a move brings while the folder is read has not left it", async () => {
 	const rows = [row(1)];
 	const messageService = {
 		// The row of the move has the new folder, and still its old number 2.
 		listUids: async () => [1, 2],
-		listByUids: async (_mailboxId: string, uids: number[]) =>
+		listActivePlacements: async (_mailboxId: string, uids: readonly number[]) =>
 			rows.filter(({ uid }) => uids.includes(uid)),
 	};
 	const connection = {
@@ -23,7 +23,10 @@ test("a mail that a move brings while the folder is read has not left it", async
 		},
 	};
 
-	const departed = await departedRowsOf(connection, messageService, "archive");
+	const unlisted = await unlistedRowsOf(connection, messageService, "archive", {
+		which: "All",
+	});
+	const departed = await departedOf(connection, unlisted);
 
 	assert.deepEqual(
 		departed.map(({ uid }) => uid),
