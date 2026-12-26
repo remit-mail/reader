@@ -37,6 +37,7 @@ import {
 } from "@remit/data-ports/mutation-events";
 import {
 	CanonicalMailboxRole,
+	MailboxSyncStatus,
 	MessageMutation,
 	MessageStatus,
 	MessageSyncStatus,
@@ -617,6 +618,7 @@ export class MessageMoveService {
 							status: MessageStatus.active,
 							mailboxId: message.mailboxId,
 							uid: message.uid,
+							isFolderStaying: true,
 						},
 						{
 							mailboxId: trashMailbox.mailboxId,
@@ -897,6 +899,7 @@ export class MessageMoveService {
 				status: MessageStatus.active,
 				mailboxId: message.mailboxId,
 				uid: message.uid,
+				isFolderStaying: true,
 			},
 			{
 				mailboxId: destinationMailboxId,
@@ -1105,10 +1108,18 @@ export class MessageMoveService {
 			hasListUnsubscribe: sourceMessage.hasListUnsubscribe,
 		});
 
-		// An erase of the source that was marked by now may not have seen this copy
-		// (`sourcesOfWaitingCopies`), so the copy goes and the caller hears it.
+		// An erase of the source or of its folder that was marked by now may not have
+		// seen this copy (`sourcesOfWaitingCopies`), so the copy goes and the caller
+		// hears it.
 		const [source] = await this.messageService.get([messageId]);
-		if (source?.status !== MessageStatus.active) {
+		const [folder] = await this.mailboxService.get(accountId, [
+			sourceMailbox.mailboxId,
+		]);
+		if (
+			source?.status !== MessageStatus.active ||
+			!folder ||
+			folder.syncStatus === MailboxSyncStatus.deleting
+		) {
 			if (copyRow.created) {
 				await this.messageService.deleteIfPlacement(newMessageId, {
 					status: MessageStatus.moving,

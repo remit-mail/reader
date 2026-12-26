@@ -1,11 +1,16 @@
 import assert from "node:assert/strict";
 import { after, before, describe, it } from "node:test";
 import type { MailboxItem } from "@remit/data-ports";
-import { ConnectionState, MailboxSyncStatus } from "@remit/domain-enums";
+import {
+	ConnectionState,
+	MailboxSpecialUse,
+	MailboxSyncStatus,
+} from "@remit/domain-enums";
 import { sqliteDatabasePathsFromEnv } from "@remit/drizzle-service";
 import { openSqlite } from "@remit/drizzle-service/sqlite";
 import { imapError } from "@remit/mailbox-service/test-helpers/fake-imap";
 import type { MailboxDeleteEvent, MailboxManagementEvent } from "../events.js";
+import { processEvent } from "../processor.js";
 import { mail, openStore, type World } from "../test-helpers/test-world.js";
 import { processMailboxManagement } from "./mailbox-management.js";
 
@@ -391,6 +396,140 @@ describe("deleting a folder", () => {
 			);
 		});
 	}
+
+	describe("beside mail that is still on its way", () => {
+		const folders = async () => {
+			const w = await store.world();
+			const inbox = await w.folder("INBOX");
+			const old = await w.folder("Old");
+			const kept = await w.folder("Kept");
+			const other = await w.folder("Other");
+			await w.folder("Trash", { specialUse: MailboxSpecialUse.Trash });
+			const inOld = await w.message(old);
+			const inInbox = await w.message(inbox);
+			const { accountConfigId, accountId } = w.account;
+			const { messageMove } = w.client;
+			const press = {
+				"a move out": () =>
+					messageMove.moveMessage(
+						accountConfigId,
+						inOld.messageId,
+						kept.mailboxId,
+						accountId,
+						old.mailboxId,
+					),
+				"a copy out": () =>
+					messageMove.copyMessage(
+						accountConfigId,
+						inOld.messageId,
+						kept.mailboxId,
+						accountId,
+					),
+				"a move to Trash": () =>
+					messageMove.deleteMessage(
+						accountConfigId,
+						inOld.messageId,
+						accountId,
+					),
+				"a move in": () =>
+					messageMove.moveMessage(
+						accountConfigId,
+						inInbox.messageId,
+						old.mailboxId,
+						accountId,
+						inbox.mailboxId,
+					),
+			};
+			const pressDelete = (
+				options: Pick<
+					MailboxDeleteEvent,
+					"requireEmpty" | "moveMailTo" | "confirmedCount"
+				>,
+			) =>
+				w.client.mailboxQueue.deleteMailbox(old.mailboxId, accountId, options);
+			const holding = ({ messageIdHeader }: { messageIdHeader: string }) =>
+				w.imap
+					.paths()
+					.filter((path) => w.imap.uids(path, messageIdHeader).length > 0);
+			return { w, old, other, inOld, inInbox, press, pressDelete, holding };
+		};
+
+		const erases = { requireEmpty: false, moveMailTo: null };
+		for (const { waiting, options, endsIn } of [
+			{ waiting: "a move out", options: erases, endsIn: ["Kept"] },
+			{
+				waiting: "a move out",
+				options: { ...erases, confirmedCount: 1 },
+				endsIn: ["Kept"],
+			},
+			{
+				waiting: "a move out",
+				options: { requireEmpty: true, moveMailTo: "Other" },
+				endsIn: ["Kept"],
+			},
+			{ waiting: "a copy out", options: erases, endsIn: ["Old", "Kept"] },
+			{ waiting: "a move to Trash", options: erases, endsIn: ["Trash"] },
+			{ waiting: "a move in", options: erases, endsIn: ["Old"] },
+		] as const) {
+			it(`keeps the folder until ${waiting} has run, with ${JSON.stringify(options)}`, async () => {
+				const { w, old, inOld, inInbox, press, pressDelete, holding } =
+					await folders();
+				const mailOnTheWay = waiting === "a move in" ? inInbox : inOld;
+				await press[waiting]();
+				const event = w.queued().at(-1);
+				await pressDelete(options);
+
+				await run(w, lastEvent(w, "MAILBOX_DELETE"));
+
+				assert.deepEqual(w.imap.commands("DELETE"), []);
+				const kept = await mailbox(w, old.mailboxId);
+				assert.equal(kept?.syncStatus, MailboxSyncStatus.failed);
+				assert.match(
+					kept?.syncFailureReason ?? "",
+					/Mail is still on its way into or out of this folder/,
+				);
+
+				await processEvent(event as never, w.ctx(), 1, async () => 3);
+				assert.deepEqual(holding(mailOnTheWay).sort(), [...endsIn].sort());
+
+				await pressDelete(erases);
+				await run(w, lastEvent(w, "MAILBOX_DELETE"));
+				assert.equal(w.imap.hasFolder("Old"), false);
+				assert.deepEqual(
+					holding(mailOnTheWay),
+					endsIn.filter((path) => path !== "Old"),
+				);
+			});
+		}
+
+		for (const late of ["a move out", "a copy out"] as const) {
+			it(`refuses ${late} once the delete is recorded`, async () => {
+				const { w, inOld, press, pressDelete } = await folders();
+				await pressDelete(erases);
+				const before = await w.row(inOld.messageId);
+
+				await assert.rejects(press[late](), {
+					name: "MessagePlacementUnsettledError",
+				});
+
+				assert.deepEqual(await w.row(inOld.messageId), before);
+				assert.equal(w.queued().at(-1)?.type, "MAILBOX_DELETE");
+				await run(w, lastEvent(w, "MAILBOX_DELETE"));
+				assert.equal(w.imap.hasFolder("Old"), false);
+			});
+		}
+
+		it("refuses a move to Trash once the delete is recorded", async () => {
+			const { w, old, inOld, press, pressDelete } = await folders();
+			await pressDelete(erases);
+
+			await press["a move to Trash"]().catch(() => undefined);
+
+			const row = await w.row(inOld.messageId);
+			assert.equal(row?.mailboxId, old.mailboxId);
+			assert.equal(w.queued().at(-1)?.type, "MAILBOX_DELETE");
+		});
+	});
 
 	// Errors quote the folder's name, so a name that reads like "gone" must not
 	// count as the server saying so.

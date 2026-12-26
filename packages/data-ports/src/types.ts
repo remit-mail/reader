@@ -697,6 +697,11 @@ export type PlacementPredicate = {
 	 * up leaves its source here.
 	 */
 	originalMailboxId?: string | null;
+	/**
+	 * Only while no delete of the folder `mailboxId` is recorded. That delete
+	 * looks once for mail on its way out, and later mail would go with the folder.
+	 */
+	isFolderStaying?: true;
 };
 
 /**

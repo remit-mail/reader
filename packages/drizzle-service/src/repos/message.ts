@@ -16,6 +16,7 @@ import {
 	SPAM_SCORE_BAND_WIDTH,
 } from "@remit/data-ports";
 import { decodeToken, encodeToken } from "@remit/data-ports/continuation-token";
+import { MailboxSyncStatus } from "@remit/domain-enums";
 import {
 	and,
 	asc,
@@ -322,6 +323,11 @@ const placementTerms = (expected: PlacementPredicate): SQL[] => {
 			expected.originalMailboxId === null
 				? isNull(messageTable.originalMailboxId)
 				: eq(messageTable.originalMailboxId, expected.originalMailboxId),
+		);
+	}
+	if (expected.isFolderStaying) {
+		terms.push(
+			sql`NOT EXISTS (SELECT 1 FROM ${mailboxTable} WHERE ${mailboxTable.mailboxId} = ${expected.mailboxId} AND ${mailboxTable.syncStatus} = ${MailboxSyncStatus.deleting})`,
 		);
 	}
 	return terms;

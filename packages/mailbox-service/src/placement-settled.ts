@@ -187,6 +187,37 @@ export const placementBindingOf = (
 ): PlacementBinding =>
 	bindsForeignUid(message) || lacksSource(message) ? "in_flight" : "consistent";
 
+/**
+ * Whether a move or copy into or out of this folder still has to reach the
+ * server. Without its folder that mail is lost, or is on the server and in no
+ * list.
+ *
+ * A folder delete marks its folder first and asks this after. A move out of the
+ * folder is written only while that mark is absent, and `copyMessage` looks at
+ * the mark after it stored the copy. So one of the two sees the other.
+ */
+export const hasMailOnTheWay = async (
+	messageService: Pick<
+		IMessageRepository,
+		"listAllInOrLeaving" | "listWaitingCopies"
+	>,
+	accountId: string,
+	mailboxId: string,
+): Promise<boolean> => {
+	const rows = await messageService.listAllInOrLeaving(mailboxId);
+	const isOnTheWay = rows.some(
+		(row) =>
+			row.mailboxId !== mailboxId || placementBindingOf(row) === "in_flight",
+	);
+	if (isOnTheWay) return true;
+	const sources = await sourcesOfWaitingCopies(
+		messageService,
+		accountId,
+		rows.map(({ messageId }) => messageId),
+	);
+	return sources.size > 0;
+};
+
 export interface PlacementSettleOptions {
 	timeoutMs: number;
 	pollMs: number;
