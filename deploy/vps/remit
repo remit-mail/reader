@@ -61,7 +61,9 @@ DOCKER_SOCKET="${REMIT_UPDATE_DOCKER_SOCKET:-/var/run/docker.sock}"
 # busybox and ships in the updater image; where it is absent the command runs
 # uncapped, which is no worse than before. The probe ceiling is tighter than the
 # volume one because a probe is a single HTTP GET, not a VACUUM over a mailbox
-# index that a first snapshot can legitimately spend a minute on.
+# index that a first snapshot can legitimately spend a minute on. The copy of the
+# databases and its way back have no ceiling: how long they take is the size of
+# the databases, and cutting one short leaves the server without them.
 HELPER_RUN_TIMEOUT="${REMIT_UPDATE_HELPER_TIMEOUT:-120}"
 PROBE_RUN_TIMEOUT="${REMIT_UPDATE_PROBE_RUN_TIMEOUT:-15}"
 
@@ -71,13 +73,6 @@ PROBE_RUN_TIMEOUT="${REMIT_UPDATE_PROBE_RUN_TIMEOUT:-15}"
 # is recognised by its pid or its container long before this — so it is set well
 # beyond any real update, pull included.
 LOCK_STALE_CEILING="${REMIT_UPDATE_LOCK_STALE:-3600}"
-
-# The VACUUM INTO primitive the helper container sources. An operator at a shell
-# bind-mounts it from the install directory; the updater image bakes it at
-# /snapshot-db.sh and clears this so no bind mount is attempted — a container
-# path would not resolve against the host daemon the helper `docker run` talks
-# to. Unset falls back to the install-directory copy; empty skips the mount.
-SNAPSHOT_LIB_MOUNT="${REMIT_UPDATE_SNAPSHOT_LIB-$REMIT_DIR/backup/snapshot-db.sh}"
 
 # The host-side files a release owns, under the names it serves them by. The
 # compose file is installed under $COMPOSE_FILE instead, which install.sh stamps
@@ -102,7 +97,7 @@ GATE_BUDGET_SECONDS="${REMIT_UPDATE_GATE_BUDGET:-300}"
 # just flap once" guarantee.
 GATE_PROBE_INTERVAL="${REMIT_UPDATE_PROBE_INTERVAL:-2}"
 
-# Nothing is served and no worker runs between the snapshot and the verdict, so
+# Nothing is served and no worker runs between the stop and the verdict, so
 # nothing is written, sent, purged or indexed in the window. volume-init joins
 # by depends_on whether or not it is named.
 GATE_SET="queue migrate backend"
@@ -134,11 +129,11 @@ Usage: $PROG <command> [args]
                        and the last update's outcome, then your mail accounts
                        when you are signed in.
   update [--tag TAG]   Install a release. Wherever there is a database on the
-                       volume this is atomic: the databases are snapshotted
-                       before anything is stopped, the new version has to pass
-                       a health gate before anything is served, and a failure
-                       restores the snapshot and the previous tag. A stopped
-                       stack is started to be gated.
+                       volume this is atomic: the server stops, the databases
+                       are copied, the new version has to pass a health gate
+                       before anything is served, and a failure restores the
+                       copy and the previous tag. A stopped stack is started to
+                       be gated. An update that was cut off is finished first.
   update --check       Check for a newer release and report, changing nothing.
                        Runs in the updater container, because that is where the
                        answer 'status' and the app read is kept, so the stack
@@ -662,6 +657,12 @@ cmd_restart() {
 		esac
 		shift
 	done
+	if have flock; then
+		flock -n "$REMIT_DIR" true || die "$UPDATE_RUNNING"
+		if cut_off_run; then
+			(lock_acquire && recover_run) || true
+		fi
+	fi
 	# An unscoped `up` never names a service behind a profile, so without this
 	# the line printed at the end is false for the observability containers: a
 	# raised REMIT_METRICS_RETENTION never reaches VictoriaMetrics and the
@@ -1053,7 +1054,7 @@ cmd_status() {
 # --- self-update ------------------------------------------------------------
 #
 # RFC 037 D5, D6, D6a, D6b. `remit update` against a running stack is atomic:
-# it snapshots the live databases before it stops anything, brings up a gate set
+# it stops everything, copies the databases, brings up a gate set
 # that serves nobody, and either commits or restores the snapshot and the
 # previous tag. There is one implementation of that sequence and this is it —
 # the updater container (#133) runs this same wrapper, so an operator at a shell
@@ -1072,7 +1073,8 @@ RUN_STARTED=""
 RUN_PHASE=""
 RUN_SERVICES=""
 RUN_MIGRATE_BEFORE=""
-# Whether the rollback has put the pre-update database back: yes or no.
+# Whether the databases are the ones from before the update: yes until the copy
+# is complete and again once a rollback has put it back, no in between.
 RUN_RESTORED=no
 GATE_REASON=""
 CHECK_VERSION=""
@@ -1184,8 +1186,15 @@ atomic_write() {
 
 # --- breadcrumb -------------------------------------------------------------
 
+# An update that is cut off while it stops or copies has changed nothing, and it
+# ends the way a finished rollback does: by starting the version that ran. So
+# that is the phase on record, which the releases before this one know too.
 breadcrumb_write() {
 	mkdir -p "$STATE_DIR"
+	_bw_phase=$RUN_PHASE
+	case "$RUN_PHASE" in
+	stopping | snapshotting) _bw_phase=rollingBack ;;
+	esac
 	{
 		printf 'runId=%s\n' "$RUN_ID"
 		printf 'fromVersion=%s\n' "$RUN_FROM"
@@ -1195,7 +1204,8 @@ breadcrumb_write() {
 		printf 'services=%s\n' "$RUN_SERVICES"
 		printf 'migrateBefore=%s\n' "$RUN_MIGRATE_BEFORE"
 		printf 'restored=%s\n' "$RUN_RESTORED"
-		printf 'phase=%s\n' "$RUN_PHASE"
+		printf 'phase=%s\n' "$_bw_phase"
+		printf 'resumable=yes\n'
 	} | atomic_write "$STATE_DIR/breadcrumb"
 	fsync_path "$STATE_DIR/breadcrumb"
 	fsync_path "$STATE_DIR"
@@ -1221,7 +1231,7 @@ breadcrumb_clear() {
 # separate files composed into one document — so a failed check renders as a
 # failed check and never as a failed update.
 #
-# phase is one of checking, pulling, snapshotting, stopping, starting,
+# phase is one of checking, pulling, stopping, snapshotting, starting,
 # verifying, committing, rollingBack, recovering. outcome is null while a run is
 # in flight, then succeeded, rolledBack, rollbackFailed, or abandoned — the last
 # for a run that ended having changed nothing, which is what an interrupted or
@@ -1407,10 +1417,16 @@ lock_holder_dead() {
 	return 1
 }
 
+UPDATE_RUNNING="an update is already running on this box. Wait for it to finish, or see '$PROG status'."
+
 lock_acquire() {
 	mkdir -p "$STATE_DIR"
 	have flock || die "flock is not on this box, and an update must not run without a lock.
 Install util-linux (or busybox's flock) and try again."
+	# A shell and the updater each have a STATE_DIR. The deployment directory is
+	# the one place both can lock.
+	exec 7<"$REMIT_DIR"
+	flock -n 7 || die "$UPDATE_RUNNING"
 	# A brief guard serialises acquisition and any reclaim, so two starts that both
 	# find a dead holder cannot both break the lock. It is dropped the moment the
 	# run's own lock (fd 9) is held — fd 9 is what carries mutual exclusion for the
@@ -1436,7 +1452,7 @@ Install util-linux (or busybox's flock) and try again."
 		if ! lock_holder_dead; then
 			exec 9>&-
 			exec 8>&-
-			die "another update is already running on this box. Wait for it to finish, or see 'remit status'."
+			die "$UPDATE_RUNNING"
 		fi
 		_reclaimed=$(lock_owner_desc)
 		# Break the stuck lock by replacing the inode: the dead holder's flock is on
@@ -1880,7 +1896,7 @@ settle_refused_request() {
 capped_run() {
 	_crt=$1
 	shift
-	if have timeout; then
+	if [ "$_crt" != none ] && have timeout; then
 		timeout "$_crt" "$@"
 		return $?
 	fi
@@ -2001,20 +2017,30 @@ database_files() {
 }
 
 volume_run() {
-	_vr_script=$1
-	set -- \
-		-v "$(sqlite_volume):/data/sqlite" \
-		-v "$STATE_MOUNT:/state"
-	if [ -n "$SNAPSHOT_LIB_MOUNT" ]; then
-		set -- "$@" -v "$SNAPSHOT_LIB_MOUNT:/snapshot-db.sh:ro"
-	fi
-	capped_run "$HELPER_RUN_TIMEOUT" docker run --rm --security-opt label=disable "$@" --entrypoint sh "$HELPER_IMAGE" -c "$_vr_script"
+	capped_run "$HELPER_RUN_TIMEOUT" docker run --rm --security-opt label=disable \
+		-v "$(sqlite_volume):/data/sqlite" -v "$STATE_MOUNT:/state" \
+		--entrypoint sh "$HELPER_IMAGE" -c "$1"
 }
 
-# VACUUM INTO against the live databases, before anything is stopped. sqlite3 is
-# apk'd the way the backup sidecar already does; the snapshot runs as uid 1000
-# because opening a WAL database recreates its -shm/-wal sidecars when they are
-# absent, and a root-owned sidecar makes every app writer's next open fail.
+# A copy of the databases, either way. Its container has a name, because it
+# outlives a run that is killed: stop_everything removes it by that name.
+copy_run() {
+	capped_run none docker run --rm --security-opt label=disable --name "$(copy_container)" \
+		-v "$(sqlite_volume):/data/sqlite" -v "$STATE_MOUNT:/state" \
+		--entrypoint sh "$HELPER_IMAGE" -c "$1"
+}
+
+copy_container() { printf '%s-update-copy' "$(compose_project)"; }
+
+# Copies the databases once everything has stopped, each distinct file once: on
+# a self-host all three functions share remit.db. A file copy takes a fraction of
+# what VACUUM INTO does, and the server is away while it runs. The checkpoint
+# puts the write-ahead log into the file first, and the transaction around the
+# copy keeps out anything that would still write. sqlite3 runs as uid 1000
+# because it recreates the -shm/-wal sidecars, and a root-owned sidecar makes
+# every app writer's next open fail. A copy has its own name only when it is
+# whole, and what is left of one that failed goes, since a full disk is a likely
+# reason for it.
 #
 # Only the run's own directory belongs to uid 1000. `snapshots/` is handed to
 # whoever owns the state directory — root on the updater's volume, the operator
@@ -2023,24 +2049,30 @@ volume_run() {
 # root-owned and every later prune failing with EACCES (reader#1071). The chown
 # runs on every snapshot, so a directory an older release created wrong is
 # repaired by the next update rather than needing an operator.
-#
-# Each distinct database file the stack is configured with, once: on a
-# self-host all three functions share remit.db.
 snapshot_databases() {
 	database_files || return 1
 	_sd_lines=
 	for _sd in $DATABASE_FILES; do
 		_sd_lines="$_sd_lines
-snapshot_db $_sd /state/snapshots/$1/${_sd##*/}"
+copy_db $_sd \$snap/${_sd##*/}"
 	done
-	volume_run "set -eu
+	copy_run "set -eu
+snap=/state/snapshots/$1
 command -v sqlite3 >/dev/null 2>&1 || apk add --no-cache sqlite >/dev/null
 command -v su-exec >/dev/null 2>&1 || apk add --no-cache su-exec >/dev/null
 own=\$(stat -c %u:%g /state)
-mkdir -p /state/snapshots/$1
+rm -rf \"\$snap\"
+mkdir -p \"\$snap\"
 chown \"\$own\" /state/snapshots 2>/dev/null || true
-chown 1000:1000 /state/snapshots/$1
-exec su-exec 1000:1000 sh -c '. /snapshot-db.sh$_sd_lines'"
+chown 1000:1000 \"\$snap\"
+copy_db() {
+  [ -f \"\$1\" ] || return 0
+  _log=\$(su-exec 1000:1000 sqlite3 -bail -cmd '.timeout 5000' \"\$1\" 'PRAGMA wal_checkpoint(TRUNCATE)' 'BEGIN IMMEDIATE' \".system cp \$1 \$2.part && mv \$2.part \$2\" 'COMMIT') || true
+  case \"\$_log\" in 0*) [ ! -f \"\$2\" ] || return 0 ;; esac
+  rm -rf \"\$snap\"
+  exit 1
+}$_sd_lines
+sync"
 }
 
 # Installs nothing: a rollback must not depend on the network whose failure it
@@ -2060,7 +2092,7 @@ restore_snapshot() {
 rm -f $_rs $_rs-wal $_rs-shm
 if [ -f \"\$snap/${_rs##*/}\" ]; then cp \"\$snap/${_rs##*/}\" $_rs; fi"
 	done
-	volume_run "set -eu
+	copy_run "set -eu
 snap=/state/snapshots/$1
 if [ ! -f \"\$snap/${_rs_app##*/}\" ]; then
   echo 'the snapshot for this run is missing' >&2
@@ -2513,7 +2545,8 @@ service_cid() {
 }
 
 gate_baseline() {
-	: >"$STATE_DIR/gate-baseline"
+	# Made anew: the updater can have written the last one, as root.
+	rm -f "$STATE_DIR/gate-baseline"
 	for _svc in $GATE_SERVICES; do
 		_cid=$(service_cid "$_svc")
 		_rc=0
@@ -2770,17 +2803,29 @@ assert_bind_identity() {
 # only seen by `ps`, yet it must stop too — it is a stock alpine image under
 # `restart: unless-stopped` that opens the databases read-write every interval, a
 # collision during the restore.
+#
+# It succeeds only when nothing is left running: what comes next copies or
+# replaces the databases, or starts another version. A copy that a killed run
+# left behind goes too.
 stop_everything() {
+	docker rm -f "$(copy_container)" >/dev/null 2>&1 || true
 	_stopset=$(compose config --services 2>/dev/null | grep -vxE 'updater|caddy|tunnel' | tr '\n' ' ')
 	if [ -n "$_stopset" ]; then
 		# shellcheck disable=SC2086 # a service list, split on purpose
-		compose stop $_stopset
+		compose stop $_stopset || return 1
 	fi
-	_left=$(compose ps --services --status running --status restarting 2>/dev/null | grep -vxE 'updater|caddy|tunnel' | tr '\n' ' ')
+	_left=$(still_running) || return 1
 	if [ -n "$_left" ]; then
 		# shellcheck disable=SC2086 # a service list, split on purpose
-		compose stop $_left
+		compose stop $_left || return 1
 	fi
+	_left=$(still_running) || return 1
+	[ -z "$_left" ]
+}
+
+still_running() {
+	_sr=$(compose ps --services --status running --status restarting 2>/dev/null) || return 1
+	printf '%s\n' "$_sr" | grep -vxE '(updater|caddy|tunnel)?' | tr '\n' ' '
 }
 
 # Starts the gate set of the version in $1. A migration that fails ends the `up`
@@ -2971,10 +3016,11 @@ commit_run() {
 roll_back() {
 	_why=$1
 	phase rollingBack "$_why. Restoring $RUN_FROM and the database as it was before the update." "remit logs backend"
-	stop_everything
+	_stopped=yes
+	stop_everything || _stopped=no
 	# Once per run. After it, people can store something new.
 	if [ "$RUN_RESTORED" != "yes" ]; then
-		if ! restore_snapshot "$RUN_ID"; then
+		if [ "$_stopped" = "no" ] || ! restore_snapshot "$RUN_ID"; then
 			terminate rollbackFailed \
 				"$_why, and the database snapshot could not be restored. The snapshot is at $STATE_DIR/snapshots/$RUN_ID and the previous version is $RUN_FROM." \
 				"remit logs backend"
@@ -3046,17 +3092,28 @@ abandon_run() {
 	rm -rf "$STATE_DIR/snapshots/$RUN_ID" "$(host_files_dir "$RUN_ID")"
 }
 
-# A run replaces the record of the one before it, also from a shell when that
-# record is on the updater's volume.
-drop_updater_breadcrumb() {
+# A run replaces the record of the one before it, also where that is the other
+# one's: a shell keeps its record beside .env, the updater on its volume.
+drop_other_breadcrumb() {
 	_dub=0
 	state_dir_is_record || _dub=$?
 	case "$_dub" in
-	0) return 0 ;;
+	0)
+		[ "$STATE_DIR" = "$REMIT_DIR/.update" ] || rm -f "$REMIT_DIR/.update/breadcrumb"
+		;;
 	1) capped_run "$HELPER_RUN_TIMEOUT" docker run --rm -v "$(updater_state_volume):/state" \
 		--entrypoint sh "$HELPER_IMAGE" -c "rm -f /state/breadcrumb" ;;
 	*) return 1 ;;
 	esac
+}
+
+# The updater finishes a run that is cut off with the wrapper in its own image,
+# which is the one of the version being replaced. This one drives the run, so it
+# takes that place until the updater itself is replaced.
+recover_with_this_wrapper() {
+	[ -n "${REMIT_UPDATE_STATE_DIR:-}" ] && [ -n "${REMIT_UPDATE_HANDOFF:-}" ] || return 0
+	_rwt=$(command -v remit) || return 1
+	cp "$0" "$_rwt.new" && chmod 755 "$_rwt.new" && mv "$_rwt.new" "$_rwt" && fsync_path "$_rwt"
 }
 
 run_update() {
@@ -3131,16 +3188,6 @@ run_update() {
 		return 1
 	fi
 
-	# Against the live databases, before anything is stopped. A copy taken after
-	# the stop silently drops every transaction still in the write-ahead log,
-	# and the restore looks clean.
-	phase snapshotting "Taking a snapshot of the database." "remit status"
-	if ! snapshot_databases "$RUN_ID"; then
-		abandon_run \
-			"The database could not be snapshotted, so nothing was changed and this instance is still running $RUN_FROM." \
-			"remit status"
-		return 1
-	fi
 	if ! snapshot_host_files "$RUN_ID"; then
 		abandon_run \
 			"This deployment's own files could not be copied aside, so nothing was changed and this instance is still running $RUN_FROM. A rollback has to be able to put them back." \
@@ -3148,21 +3195,43 @@ run_update() {
 		return 1
 	fi
 
-	if ! drop_updater_breadcrumb; then
+	if ! drop_other_breadcrumb; then
 		abandon_run \
 			"The record of an earlier update could not be removed from the updater's volume, so nothing was changed and this instance is still running $RUN_FROM." \
 			"remit status"
 		return 1
 	fi
 
-	# Before the stop, never at commit. If the updater dies and the host
-	# reboots, the restart policy has to bring up binaries that match the
-	# migrated database.
-	set_var REMIT_TAG "$_target"
+	if ! recover_with_this_wrapper; then
+		abandon_run \
+			"The updater could not be prepared, so nothing was changed and this instance is still running $RUN_FROM." \
+			"remit status"
+		return 1
+	fi
 
-	phase stopping "Stopping services." "remit status"
+	# alpine has no sqlite3 of its own. The updater that was just pulled has, so
+	# the copy needs no network while the server is away.
+	case "$HELPER_IMAGE" in
+	alpine:*)
+		_updater_image=$(compose config --images updater 2>/dev/null | grep '/updater:' || true)
+		if [ -n "$_updater_image" ]; then HELPER_IMAGE=$_updater_image; fi
+		;;
+	esac
+
+	# Until the copy is complete, going back is starting what ran before.
+	RUN_RESTORED=yes
 	profile_hold_write "$(services_not_in "$RUN_SERVICES" "$ONE_SHOT_SERVICES")"
-	stop_everything
+	phase stopping "Stopping services." "remit status"
+	if ! stop_everything; then
+		roll_back "The services could not all be stopped"
+		return 1
+	fi
+
+	phase snapshotting "Copying the database." "remit status"
+	if ! snapshot_databases "$RUN_ID"; then
+		roll_back "The database could not be copied"
+		return 1
+	fi
 
 	# With the stack down and before the gate starts: the stop enumerated the
 	# services the previous release declared, and everything from here on — the
@@ -3174,6 +3243,11 @@ run_update() {
 		return 1
 	fi
 
+	# Before the start, never at commit. If the updater dies and the host
+	# reboots, the restart policy has to bring up binaries that match the
+	# migrated database.
+	set_var REMIT_TAG "$_target"
+	RUN_RESTORED=no
 	phase starting "Starting $_target." "remit logs backend"
 	if ! start_gate_set "$_target"; then
 		roll_back "$GATE_REASON"
@@ -3271,7 +3345,7 @@ recover_run() {
 		fi
 		# The only legal outcomes here are rolledBack and rollbackFailed,
 		# whatever the gate says.
-		roll_back "the update to $RUN_TARGET was interrupted while rolling back"
+		roll_back "The update to $RUN_TARGET was interrupted"
 		;;
 	*)
 		RUN_PHASE=recovering
@@ -3280,6 +3354,13 @@ recover_run() {
 			"remit status"
 		;;
 	esac
+}
+
+# An update at a shell has no updater that finishes it at its next start, so the
+# next command that starts services does. A record of a release before this one
+# can be of an update that has long been followed by others.
+cut_off_run() {
+	[ "$(breadcrumb_get resumable || true)" = "yes" ]
 }
 
 # --- the command ------------------------------------------------------------
@@ -3366,7 +3447,7 @@ cmd_update() {
 		if [ "$_record" = "2" ]; then
 			die "update: the docker daemon did not answer, so where an interrupted update would be recorded could not be told and nothing was recovered. Check that the daemon is responding, then run '$PROG update --recover' again."
 		fi
-		if [ "$_record" = "1" ]; then
+		if [ "$_record" = "1" ] && ! cut_off_run; then
 			updater_recover
 			return 0
 		fi
@@ -3417,6 +3498,11 @@ cmd_update() {
 		fi
 		_tag=$(printf '%s\n' "$_request" | sed -n 1p)
 		REQUESTED_RUN_ID=$(printf '%s\n' "$_request" | sed -n 2p)
+	fi
+
+	if [ -z "${REMIT_UPDATE_HANDOFF:-}" ] && cut_off_run; then
+		(recover_run) || true
+		do_check || true
 	fi
 
 	# A box with nothing running and no database on its volume has no old version

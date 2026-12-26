@@ -382,8 +382,8 @@ CMD ["node", "server.mjs"]
 ########################################################################
 FROM docker.io/library/alpine:3.23 AS updater
 RUN apk add --no-cache docker-cli docker-cli-compose sqlite su-exec flock
-# The same wrapper file the host installs, and the same VACUUM INTO primitive
-# the backup sidecar and the host wrapper already share.
+# The same wrapper file the host installs, and the VACUUM INTO primitive that an
+# earlier release's wrapper sources when it drives an update.
 COPY deploy/vps/remit /usr/local/bin/remit
 COPY deploy/vps/backup/snapshot-db.sh /snapshot-db.sh
 COPY docker/runtime/updater/entrypoint.sh /usr/local/bin/updater-entrypoint

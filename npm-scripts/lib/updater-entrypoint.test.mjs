@@ -134,6 +134,38 @@ describe("the updater entrypoint", () => {
 		);
 	});
 
+	it("finishes an update at a shell that was cut off, once", async () => {
+		const box = sandbox();
+		const shell = join(box.env.REMIT_DIR, ".update");
+		mkdirSync(shell);
+		writeFileSync(join(shell, "breadcrumb"), "runId=run-1\nresumable=yes\n");
+		const recovers = () =>
+			box.calls().filter((c) => c.startsWith("update --recover")).length;
+		// The lock an update at a shell holds for as long as it lives.
+		const update = spawn(
+			"sh",
+			["-c", 'exec 7<"$0"; flock 7; echo; sleep 20', box.env.REMIT_DIR],
+			{ detached: true, stdio: ["ignore", "pipe", "ignore"] },
+		);
+		await new Promise((held) => update.stdout.once("data", held));
+		const child = spawn("sh", [ENTRYPOINT], {
+			env: { ...box.env, REMIT_UPDATE_WATCH_INTERVAL: "0.2" },
+			detached: true,
+			stdio: "ignore",
+		});
+		try {
+			await waitFor(() => box.calls().some((c) => c.includes("--check")));
+			await new Promise((r) => setTimeout(r, 600));
+			assert.equal(recovers(), 1);
+			process.kill(-update.pid, "SIGKILL");
+			await waitFor(() => recovers() > 1);
+			await new Promise((r) => setTimeout(r, 600));
+			assert.equal(recovers(), 2);
+		} finally {
+			process.kill(-child.pid, "SIGKILL");
+		}
+	});
+
 	it("idles without touching the stack when the mount is wrong (reader#272)", async () => {
 		// A failed preflight means driving compose would corrupt host files. The
 		// entrypoint records nothing further and never recovers, checks or serves —
