@@ -1416,10 +1416,10 @@ namespace RemitApi {
       | ForbiddenError
       | UnauthorizedError;
 
-    @doc("Show how far fetching the mail of an account is, with the progress of each folder, and when a read or star change was last undone. The number of messages fetched so far is an estimate. Changes nothing.")
+    @doc("Show how far fetching the mail of an account is, with the progress of each folder, and when a read or star change, a move or a delete was last undone. The number of messages fetched so far is an estimate. Changes nothing.")
     @extension("x-amazon-apigateway-integration", APIGatewayIntegration)
     @extension("x-remit-scope", "account")
-    @toolDescription("Get account and mailbox sync progress. lastChangeUndoneAt is when a read, unread or star change was last undone, because the mail server refused it or it came too late; it doesn't say which message. When it is later than a change you made, read that message again and tell the user if the change is gone.")
+    @toolDescription("Get account and mailbox sync progress. lastChangeUndoneAt is when a read, unread or star change, a move or a delete was last undone, because the mail server refused it, it came too late, or another program had taken the message; it doesn't say which message. When it is later than a change you made, read that message again and tell the user if the change is gone or the message is in another folder.")
     @commandName("sync status")
     @get
     @route("/status")

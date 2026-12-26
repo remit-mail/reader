@@ -698,6 +698,11 @@ export type PlacementPredicate = {
 	 * up leaves its source here.
 	 */
 	originalMailboxId?: string | null;
+	/**
+	 * Only while no delete of any of these folders is recorded. That delete looks
+	 * once for mail on its way, so none may start after it.
+	 */
+	stayingMailboxIds?: readonly string[];
 };
 
 /**

@@ -11,6 +11,7 @@ import {
 	FILTER_NO_ACTION,
 	filterRuleFromClauses,
 	type MailboxItem,
+	type MessageItem,
 	type UpdateMessageInput,
 } from "@remit/data-ports";
 import {
@@ -834,14 +835,16 @@ describe("an unsubscribed sender's mail is marked read once", () => {
 });
 
 describe("reading a message the mail server no longer holds", () => {
-	const gone = async (inFlight = false) => {
+	const gone = async (
+		placement?: Pick<MessageItem, "status" | "syncStatus">,
+	) => {
 		const messageId = await arrive(FROM_SOMEONE);
 		const { uid } = await messageRow(messageId);
-		if (inFlight) {
+		if (placement) {
 			await world.store.message.transitionPlacement(
 				messageId,
 				{ status: "active" },
-				{ status: "moving", syncStatus: "pending" },
+				placement,
 			);
 		}
 		world.imap.expunge("INBOX", uid);
@@ -862,10 +865,24 @@ describe("reading a message the mail server no longer holds", () => {
 	});
 
 	it("answers 409 and deletes nothing while our own move is in flight", async () => {
-		const { messageId, outcome } = await gone(true);
+		const { messageId, outcome } = await gone({
+			status: "moving",
+			syncStatus: "pending",
+		});
 
 		assert.ok(outcome instanceof MessagePlacementUnsettledError);
 		assert.equal(outcome.statusCode, 409);
+		assert.equal((await threadRows(messageId)).length, 1);
+	});
+
+	// The search for its mail asks every folder; this read asked only one.
+	it("answers 409 and deletes nothing when a move or delete was given back", async () => {
+		const { messageId, outcome } = await gone({
+			status: "active",
+			syncStatus: "abandoned",
+		});
+
+		assert.ok(outcome instanceof MessagePlacementUnsettledError);
 		assert.equal((await threadRows(messageId)).length, 1);
 	});
 

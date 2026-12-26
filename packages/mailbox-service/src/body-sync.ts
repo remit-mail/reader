@@ -98,7 +98,11 @@ import { MailboxCursorPausedError } from "./mailbox-cursor.js";
 import { denormalizeMessageCategory } from "./message-category.js";
 import { isMessageGoneFromOpenMailbox } from "./message-presence.js";
 import type { PlacementMoveService } from "./placement-move.js";
-import { isPlacementUnsettled, uidMailboxIdOf } from "./placement-settled.js";
+import {
+	isGivenBack,
+	isPlacementUnsettled,
+	uidMailboxIdOf,
+} from "./placement-settled.js";
 import { type QuarantineService, shapeFromMessageData } from "./quarantine.js";
 import {
 	readMailSenderPlacement,
@@ -1414,7 +1418,8 @@ export class BodySyncService {
 
 	/**
 	 * The server no longer holds the message at the row's UID. A row with our
-	 * own move or delete in flight belongs to that mutation (409). A settled row
+	 * own move or delete in flight belongs to that mutation (409), and one that was
+	 * given back belongs to the search for its mail. A settled row
 	 * is removed with its thread entries, but only while its placement still
 	 * matches what was read (imap-mutations R3); losing that predicate is a 409
 	 * like any other lost placement transition.
@@ -1425,9 +1430,9 @@ export class BodySyncService {
 		mailboxPath: string,
 	): Promise<never> {
 		const { messageId, uid } = message;
-		if (isPlacementUnsettled(message)) {
+		if (isPlacementUnsettled(message) || isGivenBack(message)) {
 			throw new MessagePlacementUnsettledError(
-				`Message ${messageId} is not at its UID while a move or delete is in flight`,
+				`Message ${messageId} is not at its UID, and its own move, delete or search settles that`,
 				accountId,
 				messageId,
 				"in_flight",
@@ -1436,6 +1441,7 @@ export class BodySyncService {
 
 		const reconciled = await this.messageService.deleteIfPlacement(messageId, {
 			status: message.status,
+			syncStatus: message.syncStatus,
 			mailboxId: message.mailboxId,
 			uid,
 		});

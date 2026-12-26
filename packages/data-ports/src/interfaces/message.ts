@@ -77,6 +77,14 @@ export interface IMessageRepository {
 	 */
 	listAllInOrLeaving(mailboxId: string): Promise<MessageItem[]>;
 	/**
+	 * Whether a move, copy or delete of our own that has not settled takes a mail
+	 * into or out of this folder. Does not see a copy that is still to be made of
+	 * a mail in it: `listWaitingCopies` does.
+	 */
+	hasPlacementOnTheWay(mailboxId: string): Promise<boolean>;
+	/** Every row of this account that waits for its copy to be made on the server. */
+	listWaitingCopies(accountId: string): Promise<MessageItem[]>;
+	/**
 	 * Rows whose own UID is one of these in this folder. Skips a row whose UID
 	 * still belongs to the folder it is moving out of, a move that names no source,
 	 * and a `deleted` row.
