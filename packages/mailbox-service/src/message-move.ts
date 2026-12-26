@@ -328,6 +328,10 @@ const isErasedByEmptyTrash = (
 ): boolean =>
 	uidMailboxIdOf(message) === trashMailboxId && !awaitsOwnErase(message);
 
+const isErasedOrGoing = (message: MessageItem): boolean =>
+	message.status === MessageStatus.deleting ||
+	message.status === MessageStatus.deleted;
+
 /**
  * Stands for exactly these messages, so that a yes about three messages never
  * erases three others. Its length does not grow with their number.
@@ -1061,6 +1065,15 @@ export class MessageMoveService {
 		accountId: string,
 	): Promise<string> => {
 		const messageId = sourceMessage.messageId;
+		const copyOfErased = () =>
+			new MessagePlacementUnsettledError(
+				`Message ${messageId} was not copied: it is being deleted`,
+				accountId,
+				messageId,
+				"in_flight",
+			);
+		// Ahead of the copy row, which would keep the original from being erased.
+		if (isErasedOrGoing(sourceMessage)) throw copyOfErased();
 		const sourceMailbox = await this.mailboxService.get(
 			accountId,
 			sourceMessage.mailboxId,
@@ -1111,11 +1124,7 @@ export class MessageMoveService {
 		// at the original after it wrote the copy. So one of the two always sees
 		// the other (imap-mutations R3).
 		const [original] = await this.messageService.get([messageId]);
-		if (
-			!original ||
-			original.status === MessageStatus.deleting ||
-			original.status === MessageStatus.deleted
-		) {
+		if (!original || isErasedOrGoing(original)) {
 			if (copyRow.created) {
 				await this.messageService.deleteIfPlacement(newMessageId, {
 					status: MessageStatus.moving,
@@ -1123,12 +1132,7 @@ export class MessageMoveService {
 					uid: 0,
 				});
 			}
-			throw new MessagePlacementUnsettledError(
-				`Message ${messageId} was not copied: it is being deleted`,
-				accountId,
-				messageId,
-				"in_flight",
-			);
+			throw copyOfErased();
 		}
 
 		// Copy ThreadMessage entry
