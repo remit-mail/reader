@@ -206,6 +206,9 @@ model OutboxMessageResponse {
     | "updatedAt"
   >;
 
+  @doc("Opens this mail in the app, for as long as it is in the outbox. A draft that moves to another account gets another link. Absent when the server is older than this field.")
+  link?: string;
+
   @doc("Files on this message. Empty when it carries none.")
   attachments: OutboxAttachmentResponse[];
 }

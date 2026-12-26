@@ -143,22 +143,25 @@ test.describe("Make this a filter", () => {
 		await openUnifiedInbox(page);
 		await search(page, "is:unread");
 
-		// The open suggestions keep the rest of the page out of reach.
 		const suggestions = page.getByRole("listbox", {
 			name: "Search suggestions",
 		});
 		await expect(suggestions).toBeVisible({ timeout: 20_000 });
-		await searchField(page).press("Escape");
-		await expect(suggestions).toBeHidden();
 
 		// Nothing disables (#477 1.7): the affordance stays pressable, and the
 		// press is what announces the reason — which is why nothing is announced
-		// until then.
-		await expect(makeFilter(page)).toBeVisible({ timeout: 20_000 });
-		await expect(makeFilter(page)).toBeEnabled();
+		// until then. The open suggestions hide the button from assistive
+		// technology, so it is found by its words here.
+		const words = page.getByText("Make this a filter", { exact: true });
+		await expect(words).toBeVisible({ timeout: 20_000 });
 		await expectNoBlockedReason(page, NOTHING_TO_CONVERT);
 
-		await makeFilter(page).click();
+		// One press is enough while the suggestions are open. They close while the
+		// button is down, and nothing may move from under it (reader-ui#146).
+		await words.hover();
+		await page.mouse.down();
+		await expect(suggestions).toBeHidden();
+		await page.mouse.up();
 
 		await expectBlockedReason(page, NOTHING_TO_CONVERT);
 		await expect(wizardStep(page)).toHaveCount(0);

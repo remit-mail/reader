@@ -686,6 +686,35 @@ it("takes the address of an account, and loads the settings that it saved", asyn
 	assert.equal(before.code, 2);
 	assert.match(before.stderr, /remit sync start <account>/);
 
+	// A draft goes to another account, and gets another id and link with it.
+	const written = await run(
+		`write --to lee@example.com --subject Lunch --text-body Hello --account ${EMAIL} --json`,
+	);
+	const old = JSON.parse(written.stdout);
+	await run("outbox");
+	const moved = await run(
+		`edit ${old.outboxMessageId} --account ${second.toUpperCase()}`,
+	);
+	assert.equal(moved.code, 0, moved.stderr);
+	assert.match((await run("send 1")).stderr, /has no mail 1\. Run it again/);
+	const [, id = "", link] =
+		/remit send (\w+)\nLink: (\S+)\n/.exec(moved.stdout) ?? [];
+	assert.notEqual(id, old.outboxMessageId);
+	const app = process.env.PUBLIC_ORIGIN;
+	assert.equal(link, `${app}/mail/outbox/draft/${id}`);
+	assert.match((await run(`outbox ${id}`)).stdout, /From: +second@remit\.test/);
+	const late = await run(`send ${old.outboxMessageId}`);
+	assert.equal(late.code, 1);
+	assert.match(late.stderr, /got another account/);
+	const stranger = await run(`edit ${id} --account nobody`);
+	assert.equal(stranger.code, 2);
+	assert.match(stranger.stderr, /No account is called "nobody"/);
+	const back = await run(`edit ${id} --account ${EMAIL} --json`);
+	const draft = JSON.parse(back.stdout);
+	assert.equal(draft.accountId, old.accountId);
+	assert.notEqual(draft.outboxMessageId, id);
+	assert.equal(draft.link, `${app}/mail/outbox/draft/${draft.outboxMessageId}`);
+
 	const saved = join(home, "remit.json");
 	const exported = await run("config export");
 	assert.ok(JSON.parse(exported.stdout).schemaVersion, exported.stderr);

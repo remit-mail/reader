@@ -153,3 +153,9 @@ export const queueApi = `http://127.0.0.1:${required("E2E_QUEUE_PORT")}`;
 const peoplePort = process.env.E2E_PEOPLE_SERVER_PORT;
 export const peopleApiUrl =
 	peoplePort === undefined ? undefined : `http://127.0.0.1:${peoplePort}`;
+
+/**
+ * The folder with the SQLite files of the deployment. Only the source-built
+ * lane has it on this host; on the image lane it is inside a volume.
+ */
+export const databaseDir = process.env.E2E_DATABASE_DIR;

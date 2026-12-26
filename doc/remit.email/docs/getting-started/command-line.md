@@ -64,6 +64,14 @@ remit write --to anna@example.com --subject "Lunch"
 
 Your text editor opens for the text. Then you see who gets the mail, and it goes out when you say yes. If you say no, it stays as a draft. `remit outbox` lists your drafts, and `remit send 1` sends the first one.
 
+`remit edit 1` goes on with the first draft. To send it from another of your accounts, give that account by its address or its name:
+
+```bash
+remit edit 1 --account work@example.com
+```
+
+The draft then gets a new id and a new link, and the command shows both. The old ones stop working. The text stays as it is, so check the signature. This is only for a draft that you never tried to send. A mail that was sent before, also when that failed, keeps its account.
+
 ## Tidy up
 
 ```bash
@@ -146,6 +154,8 @@ remit send <outboxMessageId>
 ```
 
 It is safe to run `remit send` again: a mail that was sent doesn't go twice.
+
+`remit edit <outboxMessageId> --account work@example.com --json` makes the draft go out from another account. Use the `outboxMessageId` that it prints from then on, because the old one stops working. `link` next to it opens the draft in the app.
 
 ## Sign out
 

@@ -31,11 +31,19 @@ pub fn command() -> Command {
         let option = option("from-message", name).help(help.to_owned());
         option.visible_alias(alias)
     };
+    // The contract takes an id. Here it is a name or an address, as in the other commands.
+    let sender =
+        "The account to send from, instead of the one in the draft: its address or its name";
+    let account = option("update", "account-id")
+        .id("account")
+        .long("account")
+        .value_parser(clap::value_parser!(String))
+        .help(sender);
     let [text, file] = compose::text("create");
     let text = text.help("The new text of the whole mail, also of its signature and quote");
     let remove = "A file to take off: its name, or 2 for the second one. Repeat it for more files";
     Command::new("edit")
-        .about("Go on with a draft, also one from the app: its text, its files and who gets it")
+        .about("Go on with a draft, also one from the app: its text, files, account and recipients")
         .arg(Arg::new("draft").required(true).help(outbox::DRAFT))
         .args([
             instead(
@@ -54,6 +62,7 @@ pub fn command() -> Command {
                 "Who gets a copy that nobody else sees, instead of those in the draft",
             ),
             option("create", "subject"),
+            account,
             text,
             file,
             Arg::new("remove")
@@ -67,6 +76,9 @@ pub fn command() -> Command {
             "Without an option you change the text in the editor that EDITOR says. Then you see \
              who gets the mail before you say yes. Without a yes it stays a draft.\n\n\
              With options only what they say changes, and nothing is sent. `remit send` sends it.\n\n\
+             With another account the draft gets a new id and link, which you see then. The old id \
+             stops working. Its text stays as it is, also the signature. A mail that was sent \
+             before, also when that failed, keeps its account.\n\n\
              A draft with formatting keeps it, until you change the text here: then it goes out \
              as plain text.\n\n\
              When the draft changed somewhere else while you were writing, nothing is saved over \
@@ -81,6 +93,7 @@ pub async fn run(reader: &Reader<'_>, matches: &ArgMatches) -> Result<(), Failur
     let removed = matches.get_many::<String>("remove").into_iter().flatten();
     let removed: Vec<_> = removed.collect();
     let mut body = UpdateOutboxMessageInput {
+        account_id: compose::account(reader, matches).await?,
         to_addresses: addresses(matches, "to-addresses")?,
         cc_addresses: addresses(matches, "cc-addresses")?,
         bcc_addresses: addresses(matches, "bcc-addresses")?,
@@ -137,6 +150,9 @@ pub async fn run(reader: &Reader<'_>, matches: &ArgMatches) -> Result<(), Failur
             }
             failure
         })?;
+        if draft.1.outbox_message_id != operation.outbox_message_id {
+            outbox::forget_numbers()?;
+        }
     }
     if let Some(writing) = writing {
         writing.remove()?;
