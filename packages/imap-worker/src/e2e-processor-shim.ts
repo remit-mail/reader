@@ -39,7 +39,6 @@ const queueUrls = [
 		env.SQS_QUEUE_URL_MAILBOXES,
 		env.SQS_QUEUE_URL_MESSAGES,
 		env.SQS_QUEUE_URL_FLAGS,
-		env.SQS_QUEUE_URL_CALENDAR,
 		// Standard body queue (#612) + management queues
 		env.SQS_QUEUE_URL_BODY,
 		env.SQS_QUEUE_URL_MAILBOX_MGMT,

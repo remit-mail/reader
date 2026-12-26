@@ -36,7 +36,10 @@ export type SqsQueueUrls = Record<QueueName, string>;
 
 export const sqsQueueUrlsFromEnv = (): SqsQueueUrls => ({
 	sync: env.SQS_QUEUE_URL,
-	calendar: env.SQS_QUEUE_URL_CALENDAR,
+	// Flags are sent from the mail queue now, so this one is free. Every server
+	// already has it. A new queue would be missing where an update brought only
+	// the images, and the mail worker stops on a queue that isn't there.
+	calendar: env.SQS_QUEUE_URL_FLAGS,
 	accountFanout: env.SQS_QUEUE_URL_ACCOUNT_FANOUT,
 	smtp: env.SQS_QUEUE_URL_SMTP,
 	messageManagement: env.SQS_QUEUE_URL_MESSAGE_MGMT,
