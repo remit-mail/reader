@@ -209,9 +209,13 @@ export interface IMessageRepository {
 	saveSighted(write: SightedMailWrite): Promise<MessageItem | undefined>;
 	/**
 	 * Every row whose UID this folder gave out: the rows that stand in it, and
-	 * the rows a move or delete of our own is taking out of it.
+	 * the rows a move or delete of our own is taking out of it. A row without a UID
+	 * is one of them, unless it is a copy that still has to be made.
 	 */
-	listRowsToRebuild(mailboxId: string): Promise<RowToRebuild[]>;
+	listRowsToRebuild(
+		mailboxId: string,
+		options?: { limit?: number; continuationToken?: string | undefined },
+	): Promise<ResultList<RowToRebuild>>;
 	/**
 	 * Give rows the UIDs their mail has now in this folder, each only while it
 	 * still carries the UID the caller read, in the message row and its listings.

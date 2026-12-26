@@ -1163,6 +1163,53 @@ describe("a UIDVALIDITY change", () => {
 		);
 	});
 
+	it("tells two rows that look the same from the only one of its kind, also after a stop halfway", async () => {
+		const twin = eml({ "Message-ID": "<twin@example.com>" });
+		const internalDate = new Date(1_700_000_000_000);
+		imap.deliver("INBOX", twin, { internalDate });
+		imap.deliver("INBOX", twin, { internalDate });
+		await settle(inbox);
+		const [first, second] = await store.message.listAllByMailbox(
+			inbox.mailboxId,
+		);
+		assert.ok(first && second);
+		imap.expunge("INBOX", 1);
+		imap.renumber("INBOX", 777);
+		await store.message.renumberUids(inbox.mailboxId, [
+			{ messageId: first.messageId, uid: 1, newUid: 0 },
+		]);
+		await store.mailbox.update(account.accountId, inbox.mailboxId, {
+			cursorState: MailboxCursorState.rebuilding,
+		});
+
+		await sync(inbox);
+
+		assert.equal((await stored(inbox)).cursorState, MailboxCursorState.normal);
+		const [row] = await store.message.get([second.messageId]);
+		assert.equal(row?.uid, 0);
+	});
+
+	it("lists a mail again whose row had lost its place in the list", async () => {
+		imap.deliver("INBOX", eml({ "Message-ID": "<a@example.com>" }));
+		await settle(inbox);
+		const { messageId } = await messageAtUid(store, inbox, 1);
+		const { accountConfigId } = account;
+		const listing = await store.threadMessage.findByMessageId(
+			accountConfigId,
+			messageId,
+		);
+		assert.ok(listing);
+		await store.threadMessage.delete(accountConfigId, listing.threadMessageId);
+		imap.renumber("INBOX", 777);
+
+		await sync(inbox);
+		await settle(inbox);
+
+		assert.ok(
+			await store.threadMessage.findByMessageId(accountConfigId, messageId),
+		);
+	});
+
 	it("keeps the row of a mail that the rebuild's list left out, and gives it its UID", async () => {
 		for (const id of ["a", "b", "c"]) {
 			imap.deliver("INBOX", eml({ "Message-ID": `<${id}@example.com>` }));

@@ -47,10 +47,7 @@ import {
 	sightedMailOf,
 } from "./mail-identity.js";
 import { guardMailboxCursor, isCursorRebuildNeeded } from "./mailbox-cursor.js";
-import {
-	type CursorRebuildSnapshot,
-	matchCursorRebuild,
-} from "./mailbox-cursor-rebuild.js";
+import { matchCursorRebuild, RebuildSide } from "./mailbox-cursor-rebuild.js";
 import { walkMimeStructure } from "./mime-walker.js";
 import { isGivenBack } from "./placement-settled.js";
 import type { QuarantineService } from "./quarantine.js";
@@ -306,6 +303,8 @@ export const selectUidsToSync = (
 /** A folder can hold more UIDs than one call takes arguments, so no `Math.max(...uids)`. */
 const highestOf = (uids: number[]): number =>
 	uids.reduce((highest, uid) => Math.max(highest, uid), 0);
+
+const ROWS_PER_WRITE = 500;
 
 /** A FETCH row that names a message: everything downstream needs the envelope. */
 const hasEnvelope = <T extends { envelope?: ImapEnvelope }>(
@@ -703,9 +702,14 @@ export class MessageSyncService {
 	 * Every write is conditional on the UID the rebuild read, so a mutation that
 	 * starts in between is neither undone nor left with a UID of the old axis.
 	 *
+	 * It reads the server and the rows in parts and writes nothing before both are
+	 * read, because only then it is sure that a proof is the only one of its kind.
+	 *
 	 * Idempotent by construction: re-entering mid-rebuild (crash recovery —
 	 * the mailbox was left `rebuilding`) simply redoes the same match/rewrite
-	 * pass, which converges on the same result. `cursorState` is stamped
+	 * pass, which converges on the same result. A row that lost its UID before the
+	 * stop is read again too, or a row that looks the same would seem to be the only
+	 * one. `cursorState` is stamped
 	 * `rebuilding` before any write and only cleared to `normal` after the
 	 * watermarks are rebuilt, so a crash anywhere in between leaves the
 	 * mailbox paused rather than falling back to the stale axis.
@@ -728,38 +732,64 @@ export class MessageSyncService {
 		// seeding it would close the mailbox over a message it never stored.
 		const status = await connection.getMailboxStatus(mailboxPath);
 		const allUids = await connection.search(["ALL"]);
-		const serverSnapshots: CursorRebuildSnapshot[] = [];
+		const mails = new RebuildSide();
+		// The snapshot FETCH can drop a mail, and a UID nobody accounts for would be
+		// lost once the mod-sequence is seeded. So that one is left for sync as well.
+		const leftUids: number[] = [];
 		for (let start = 0; start < allUids.length; start += ENVELOPES_PER_FETCH) {
-			const snapshots = await connection.fetchEnvelopeSnapshots(
-				allUids.slice(start, start + ENVELOPES_PER_FETCH),
-			);
-			serverSnapshots.push(
-				...snapshots.map((snapshot) => ({
+			const asked = allUids.slice(start, start + ENVELOPES_PER_FETCH);
+			const snapshots = await connection.fetchEnvelopeSnapshots(asked);
+			mails.add(
+				snapshots.map((snapshot) => ({
 					...sightedMailOf(snapshot),
 					internalDate: snapshot.internalDate.getTime(),
 				})),
 			);
+			const served = new Set(snapshots.map(({ uid }) => uid));
+			leftUids.push(...asked.filter((uid) => !served.has(uid)));
 		}
 
-		const { matched, newUids, inDoubt, gone } = matchCursorRebuild(
-			serverSnapshots,
-			await this.messageService.listRowsToRebuild(mailboxId),
-		);
+		const rows = new RebuildSide();
+		const rowIds: string[] = [];
+		const isListed: boolean[] = [];
+		let continuationToken: string | undefined;
+		do {
+			const page = await this.messageService.listRowsToRebuild(mailboxId, {
+				continuationToken,
+			});
+			rows.add(page.items);
+			for (const row of page.items) {
+				rowIds.push(row.messageId);
+				isListed.push(row.isListed);
+			}
+			continuationToken = page.continuationToken;
+		} while (continuationToken);
+
 		// The listing can leave a mail out, and a folder can show only its newest
 		// mail. So a row without a mail stays, without a UID that could name another
 		// mail, and is searched for in every folder (`departedRowsOf`).
-		await this.messageService.renumberUids(mailboxId, [
-			...matched.filter((row) => row.uid !== row.newUid),
-			...[...inDoubt, ...gone].map((row) => ({ ...row, newUid: 0 })),
-		]);
+		const mailOf = matchCursorRebuild(mails, rows);
+		const isKnown = new Uint8Array(mails.uids.length);
+		for (let start = 0; start < rowIds.length; start += ROWS_PER_WRITE) {
+			const renumbered = rowIds
+				.slice(start, start + ROWS_PER_WRITE)
+				.map((messageId, offset) => {
+					const at = start + offset;
+					const mail = mailOf[at] ?? -1;
+					if (mail >= 0 && isListed[at]) isKnown[mail] = 1;
+					return {
+						messageId,
+						uid: rows.uids[at] ?? 0,
+						newUid: mails.uids[mail] ?? 0,
+					};
+				})
+				.filter(({ uid, newUid }) => uid !== newUid);
+			await this.messageService.renumberUids(mailboxId, renumbered);
+		}
+		for (const [at, uid] of mails.uids.entries()) {
+			if (!isKnown[at]) leftUids.push(uid);
+		}
 
-		// The snapshot FETCH can drop a row, and a UID nobody accounts for would be
-		// lost once the mod-sequence is seeded. So that one is left as well.
-		const snapshotUids = new Set(serverSnapshots.map(({ uid }) => uid));
-		const leftUids = [
-			...newUids,
-			...allUids.filter((uid) => !snapshotUids.has(uid)),
-		];
 		const isListedWhole =
 			allUids.length >= Math.max(box.messages.total, status.messages);
 		const complete = leftUids.length === 0 && isListedWhole;
@@ -788,10 +818,9 @@ export class MessageSyncService {
 			{
 				mailboxId,
 				mailboxPath,
-				matched: matched.length,
+				rows: rowIds.length,
+				matched: mailOf.filter((mail) => mail >= 0).length,
 				left: leftUids.length,
-				inDoubt: inDoubt.length,
-				gone: gone.length,
 			},
 			"Mailbox cursor rebuild complete; returned to normal",
 		);

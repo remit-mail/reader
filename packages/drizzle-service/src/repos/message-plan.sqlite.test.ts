@@ -152,8 +152,13 @@ describe("message lookups without sqlite_stat1", () => {
 		);
 
 		assert.deepEqual(
-			plan.filter((detail) => /^SCAN /.test(detail)),
-			["SCAN message USING INDEX message_by_pending_placement"],
+			plan.filter((detail) => /^(SCAN|SEARCH) message /.test(detail)),
+			[
+				"SEARCH message USING INDEX message_by_mailbox_id (mailbox_id=? AND uid=? AND rowid>?)",
+				"SEARCH message USING INDEX message_by_mailbox_id (mailbox_id=? AND uid>?)",
+				"SCAN message USING INDEX message_by_pending_placement",
+				"SEARCH message USING INTEGER PRIMARY KEY (rowid=?)",
+			],
 		);
 	});
 
