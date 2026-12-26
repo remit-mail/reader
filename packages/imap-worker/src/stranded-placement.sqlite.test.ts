@@ -937,7 +937,7 @@ describe("a uid-0 copy whose event is gone", () => {
 				threadMessageId: row.threadMessageId,
 			})),
 		);
-		await a.w.client.message.delete(a.message.messageId);
+		await a.w.client.message.delete(a.message.messageId, "MayReturn");
 
 		assert.deepEqual(await redriveLater(a), []);
 

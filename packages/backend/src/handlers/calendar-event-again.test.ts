@@ -819,6 +819,33 @@ for (const [host, open] of Object.entries(HOSTS)) {
 			]);
 		});
 
+		it("leaves a mail that may have arrived to the person, whatever its last send said", async () => {
+			const event = await invited();
+			await savedWithoutReaching(1, update(event, { summary: "Dinner" }));
+			const { items } = await client.outboxMessage.listByAccount(accountId);
+			const [left] = items;
+			assert.ok(left);
+			const { sending, unfiled, queued, failed } = OutboxMessageStatus;
+			for (const status of [sending, unfiled, queued, failed])
+				await client.outboxMessage.update(
+					left.accountConfigId,
+					left.outboxMessageId,
+					{ status },
+				);
+			mails = [];
+
+			const again = await update(await read(event), { summary: "Dinner" })();
+			await deliver();
+			assert.deepEqual(again.sends, []);
+			assert.deepEqual(mails, []);
+			assert.deepEqual(await outbox(), [`${left.toAddresses[0]} failed`]);
+
+			await update(await read(event), LUNCH)();
+			await deliver();
+			assert.equal(mails.length, 3);
+			assert.deepEqual(await outbox(), [`${left.toAddresses[0]} failed`]);
+		});
+
 		it("sends the last answer when an earlier one never went out", async () => {
 			const event = await invitation();
 			const answer =

@@ -141,7 +141,7 @@ describe("erasing on a server without UIDPLUS", () => {
 	it("erases the mail when nothing else is marked", async () => {
 		const { connection, inbox } = await mailServer("MOVE", [1]);
 
-		assert.equal(await connection.deleteMessages([1]), 1);
+		assert.deepEqual((await connection.deleteMessages([1])).erased, [1]);
 
 		assert.deepEqual([...inbox], [2, 3]);
 	});
@@ -171,7 +171,7 @@ describe("erasing on a server with UIDPLUS", () => {
 	it("erases its own mail and leaves the other marked mail", async () => {
 		const { connection, inbox } = await mailServer("UIDPLUS MOVE", [2]);
 
-		assert.equal(await connection.deleteMessages([1]), 1);
+		assert.deepEqual((await connection.deleteMessages([1])).erased, [1]);
 
 		assert.deepEqual([...inbox], [2, 3]);
 	});

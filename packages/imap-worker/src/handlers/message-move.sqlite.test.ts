@@ -642,7 +642,7 @@ describe("a message move", () => {
 
 	it("acks without connecting when the message row is already gone", async () => {
 		const a = await arrange();
-		await a.w.client.message.delete(a.messageId);
+		await a.w.client.message.delete(a.messageId, "MayReturn");
 
 		await run(a);
 

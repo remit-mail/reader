@@ -245,7 +245,7 @@ describe("a flag push", () => {
 	it("drops the marker without connecting when the message row is gone", async () => {
 		const a = await arrange();
 		const event = await markAsRead(a);
-		await a.w.client.message.delete(a.message.messageId);
+		await a.w.client.message.delete(a.message.messageId, "MayReturn");
 
 		await pushFlag(a, event);
 
@@ -309,7 +309,7 @@ describe("a flag push", () => {
 		const a = await arrange();
 		const event = await markAsRead(a);
 		beforeNext(a.w.client.mailbox, "get", () =>
-			a.w.client.message.delete(a.message.messageId),
+			a.w.client.message.delete(a.message.messageId, "MayReturn"),
 		);
 
 		await pushFlag(a, event);
@@ -1335,7 +1335,7 @@ describe("a placement move push", () => {
 	it("ends without connecting when the mail was removed before its push", async () => {
 		const a = await arrange();
 		const event = await moveToJunk(a);
-		await a.w.client.message.delete(a.message.messageId);
+		await a.w.client.message.delete(a.message.messageId, "MayReturn");
 
 		await pushMove(a, event);
 

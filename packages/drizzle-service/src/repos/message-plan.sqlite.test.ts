@@ -6,6 +6,7 @@ import {
 	assertPlanSearches,
 	queryPlan,
 	selectsIssuedDuring,
+	statementsIssuedDuring,
 } from "../test-query-plan.js";
 import { createShippedSqliteDb, sharedDatabases } from "../test-sqlite.js";
 import { messageObjectsInMemory } from "./message-objects.js";
@@ -36,6 +37,37 @@ describe("message lookups without sqlite_stat1", () => {
 		assert.deepEqual(accesses("envelope_address"), [
 			"SEARCH envelope_address EXISTS USING INDEX envelope_address_by_message_id (message_id=?)",
 		]);
+	});
+
+	test("a delete searches the invitations and labels of its own mail", async () => {
+		const deletes = (
+			await statementsIssuedDuring(async () => {
+				await repos.message.deleteMany(["message"], "Gone");
+				await repos.message.deleteIfPlacement(
+					"message",
+					{ uid: 1 },
+					"MayReturn",
+				);
+			})
+		).filter((source) =>
+			/^delete from "(calendar_suggestion|message_label)"/.test(source),
+		);
+		assert.equal(deletes.length, 3);
+
+		for (const source of deletes) {
+			const accesses = queryPlan(sqlite, [source]).filter((detail) =>
+				/^(SCAN|SEARCH) (calendar_suggestion|message_label|thread_message)\b/.test(
+					detail,
+				),
+			);
+			assert.ok(accesses.length > 0);
+			for (const access of accesses) {
+				assert.match(
+					access,
+					/^SEARCH .*_by_message(_id)? \((account_config_id=\? AND )?message_id=\?/,
+				);
+			}
+		}
 	});
 
 	test("listStructureRefetchMailboxIds walks the repair queue, not the messages", async () => {

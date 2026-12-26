@@ -367,6 +367,7 @@ export {
 	type SendMessageEvent,
 	type UpdateDraftInput,
 } from "./outbox-queue.js";
+export { canArriveTwice, outboxReasonOf } from "./outbox-status.js";
 export {
 	folderInAccount,
 	type MessageOwnershipClient,
@@ -412,6 +413,7 @@ export {
 	resolveMailboxRole,
 	shapeFromMessageData,
 } from "./quarantine.js";
+export { recognisedUids } from "./recognised-mail.js";
 export {
 	type AccessMode,
 	accept,

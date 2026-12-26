@@ -616,7 +616,7 @@ describe("a body batch that has gone stale", () => {
 		const w = await store.world();
 		const inbox = await w.folder("INBOX");
 		const gone = await w.message(inbox);
-		await w.client.message.delete(gone.messageId);
+		await w.client.message.delete(gone.messageId, "MayReturn");
 
 		await runBatch(w, batchOf(w, inbox, [gone]));
 
@@ -872,7 +872,7 @@ describe("a body batch on its last attempt while something else changes the mail
 		const earlier = await w.message(inbox);
 		const message = await w.message(inbox);
 		w.imap.expunge("INBOX", earlier.uid);
-		await w.client.message.delete(earlier.messageId);
+		await w.client.message.delete(earlier.messageId, "MayReturn");
 
 		// As the imapflow adapter: an open folder is not selected again unasked.
 		const connection: IImapConnection = w.imap.connection();

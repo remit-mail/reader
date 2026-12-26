@@ -62,6 +62,9 @@ const MAILS_PER_SECOND_LOOK = 5000;
  * In every other case the row stays, marked `abandoned`: a move or delete shows as
  * not done, and no later sync round asks for the mail again. A cause that passes,
  * such as a folder that somebody made meanwhile, is tried again first.
+ *
+ * A row goes as a mail that may return, also when the person asked to erase it for
+ * good: the server can have it and not show it.
  */
 export const searchDepartedMail = async (
 	event: PlacementMovePushEvent,
@@ -259,7 +262,11 @@ const search = async (
 			count.hasCopy += 1;
 			await keep(row);
 		} else if (
-			await messageService.deleteIfPlacement(row.messageId, asRead(row))
+			await messageService.deleteIfPlacement(
+				row.messageId,
+				asRead(row),
+				"MayReturn",
+			)
 		) {
 			count.gone += 1;
 		}

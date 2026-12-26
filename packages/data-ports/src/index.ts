@@ -99,7 +99,7 @@ export type {
 	MailboxLease,
 } from "./interfaces/mailbox-lock.js";
 export type { IMailboxSpecialUseRepository } from "./interfaces/mailbox-special-use.js";
-export type { IMessageRepository } from "./interfaces/message.js";
+export type { IMessageRepository, RemovedMail } from "./interfaces/message.js";
 export type { IMessageFlagRepository } from "./interfaces/message-flag.js";
 export type {
 	FlagChange,
@@ -127,6 +127,7 @@ export {
 	APPENDED_UID_UNREPORTED,
 	holdsClaim,
 	isSentCopyFiled,
+	mayHaveArrived,
 	sentResult,
 } from "./interfaces/outbox-message.js";
 export type { IOutboxSchedulingPartRepository } from "./interfaces/outbox-scheduling-part.js";
