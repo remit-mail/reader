@@ -116,6 +116,7 @@ export type {
 } from "./interfaces/outbox-attachment.js";
 export { holdsRoom } from "./interfaces/outbox-attachment.js";
 export type {
+	AcceptedSend,
 	IOutboxMessageRepository,
 	OutboxMessageMove,
 	ScheduledOutboxMessageInput,
@@ -124,7 +125,9 @@ export {
 	APPENDED_UID_BY_SERVER,
 	APPENDED_UID_NONE,
 	APPENDED_UID_UNREPORTED,
+	holdsClaim,
 	isSentCopyFiled,
+	sentResult,
 } from "./interfaces/outbox-message.js";
 export type { IOutboxSchedulingPartRepository } from "./interfaces/outbox-scheduling-part.js";
 export type { IQuarantineRepository } from "./interfaces/quarantine.js";

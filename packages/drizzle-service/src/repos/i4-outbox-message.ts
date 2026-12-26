@@ -61,10 +61,29 @@ function rowToOutboxMessage(
 		sentAt: row.sentAt ?? undefined,
 		smtpMessageId: row.smtpMessageId ?? undefined,
 		appendedUid: row.appendedUid,
+		claimedAt: row.claimedAt ?? undefined,
 		createdAt: row.createdAt,
 		updatedAt: row.updatedAt,
 	};
 }
+
+/** What a new status does to the claim, as `IOutboxMessageRepository` says. */
+const claimAfter = (
+	status: UpdateOutboxMessageInput["status"],
+	updatedAt: SQL,
+): Partial<typeof outboxMessageTable.$inferInsert> | { claimedAt: SQL } => {
+	switch (status) {
+		case OutboxMessageStatus.sending:
+			return { claimedAt: updatedAt, sentAt: null };
+		case OutboxMessageStatus.draft:
+		case OutboxMessageStatus.queued:
+		case OutboxMessageStatus.failed:
+		case OutboxMessageStatus.blocked:
+			return { claimedAt: null };
+		default:
+			return {};
+	}
+};
 
 const newRow = (
 	input: CreateOutboxMessageInput,
@@ -287,6 +306,34 @@ export class OutboxMessageRepo implements IOutboxMessageRepository {
 		return row ? rowToOutboxMessage(row) : null;
 	}
 
+	async updateIfClaimed(
+		accountConfigId: string,
+		outboxMessageId: string,
+		claimedAt: number,
+		input: UpdateOutboxMessageInput,
+	): Promise<OutboxMessageItem | null> {
+		const { status, updatedAt } = outboxMessageTable;
+		const [row] = await this.applyUpdate(
+			accountConfigId,
+			outboxMessageId,
+			input,
+			and(
+				eq(outboxMessageTable.claimedAt, claimedAt),
+				isNull(outboxMessageTable.sentAt),
+				or(
+					eq(status, OutboxMessageStatus.unfiled),
+					// A version from before `claimedAt` claims without writing it, and then
+					// the row still has the one of an earlier send.
+					and(
+						eq(status, OutboxMessageStatus.sending),
+						eq(updatedAt, claimedAt),
+					),
+				),
+			),
+		);
+		return row ? rowToOutboxMessage(row) : null;
+	}
+
 	private async applyUpdate(
 		accountConfigId: string,
 		outboxMessageId: string,
@@ -317,12 +364,10 @@ export class OutboxMessageRepo implements IOutboxMessageRepository {
 		if (input.inReplyTo !== undefined) updates.inReplyTo = input.inReplyTo;
 		if (input.references !== undefined) updates.references = input.references;
 
+		const updatedAt = sql`max(${outboxMessageTable.updatedAt} + 1, ${Date.now()})`;
 		const rows = await this.db
 			.update(outboxMessageTable)
-			.set({
-				...updates,
-				updatedAt: sql`max(${outboxMessageTable.updatedAt} + 1, ${Date.now()})`,
-			})
+			.set({ ...updates, ...claimAfter(input.status, updatedAt), updatedAt })
 			.where(
 				and(
 					eq(outboxMessageTable.accountConfigId, accountConfigId),

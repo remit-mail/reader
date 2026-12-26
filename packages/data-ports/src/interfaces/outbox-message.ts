@@ -1,3 +1,4 @@
+import { OutboxMessageStatus } from "@remit/domain-enums";
 import type {
 	CreateOutboxMessageInput,
 	CreateOutboxSchedulingPartInput,
@@ -39,6 +40,43 @@ export const isSentCopyFiled = (
 ): boolean =>
 	message.appendedUid > 0 || message.appendedUid === APPENDED_UID_UNREPORTED;
 
+/**
+ * Whether a row still waits for the result of one claim: nothing ended the claim,
+ * and no result is stored. `updateIfClaimed` has the same rule in its write.
+ */
+export const holdsClaim = (
+	{ claimedAt, sentAt, status, updatedAt }: OutboxMessageItem,
+	claim: number,
+): boolean =>
+	claimedAt === claim &&
+	sentAt === undefined &&
+	(status === OutboxMessageStatus.unfiled ||
+		(status === OutboxMessageStatus.sending && updatedAt === claim));
+
+/** What the mail server's yes to one send says, for the row of that send. */
+export interface AcceptedSend {
+	/** The claim of that send, as `claimedAt` on the row. */
+	claimedAt: number;
+	sentAt: number;
+	smtpMessageId?: string | undefined;
+}
+
+/**
+ * The write that says a mail was sent. The send worker and the job that files the
+ * copy both write it, with `updateIfClaimed`, so either one can be cut off.
+ */
+export const sentResult = (
+	{ sentAt, smtpMessageId }: AcceptedSend,
+	serverFilesCopy: boolean,
+): UpdateOutboxMessageInput => ({
+	status: OutboxMessageStatus.sent,
+	sentAt,
+	smtpMessageId,
+	lastError: null,
+	lastSmtpCode: null,
+	...(serverFilesCopy && { appendedUid: APPENDED_UID_BY_SERVER }),
+});
+
 export interface OutboxMessageMove
 	extends Pick<
 		OutboxMessageItem,
@@ -54,6 +92,15 @@ export interface ScheduledOutboxMessageInput {
 	part: CreateOutboxSchedulingPartInput;
 }
 
+/**
+ * Each write that gives a row a status also says what becomes of its claim, for
+ * every method here:
+ *
+ * - `sending` is a claim. The write stores the `updatedAt` that it gives the row as
+ *   `claimedAt` too, and removes `sentAt`, which can be there from an earlier send.
+ * - `draft`, `queued`, `failed` and `blocked` end the claim: `claimedAt` goes.
+ * - `unfiled` and `sent` leave it.
+ */
 export interface IOutboxMessageRepository {
 	create(input: CreateOutboxMessageInput): Promise<OutboxMessageItem>;
 	/**
@@ -124,6 +171,21 @@ export interface IOutboxMessageRepository {
 	updateIfUnchanged(
 		accountConfigId: string,
 		read: Pick<OutboxMessageItem, "outboxMessageId" | "status" | "updatedAt">,
+		input: UpdateOutboxMessageInput,
+	): Promise<OutboxMessageItem | null>;
+	/**
+	 * Write how the send of one claim ended, and answer `null` when the row is no
+	 * longer of that claim or has its result already.
+	 *
+	 * The worker that sent the mail knows best, so this also takes the place of the
+	 * "may have been sent" that another delivery wrote meanwhile. It writes only on
+	 * a row with this `claimedAt` and without `sentAt`, at `unfiled`, or at
+	 * `sending` with `updatedAt` still equal to `claimedAt`.
+	 */
+	updateIfClaimed(
+		accountConfigId: string,
+		outboxMessageId: string,
+		claimedAt: number,
 		input: UpdateOutboxMessageInput,
 	): Promise<OutboxMessageItem | null>;
 	delete(accountConfigId: string, outboxMessageId: string): Promise<void>;

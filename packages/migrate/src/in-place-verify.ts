@@ -34,6 +34,7 @@ export const ADDED_COLUMNS: ReadonlyMap<string, string> = new Map([
 	["account_export_request.missing_mail_count", "app 0008"],
 	["message.content_hash", "mail 0025"],
 	["outbox_message.missing_original_id", "mail 0028"],
+	["outbox_message.claimed_at", "mail 0031"],
 ]);
 
 /** Columns the migration adds with a value on every row: never NULL. */
