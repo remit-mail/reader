@@ -22,7 +22,9 @@ import type {
 	MessageDeleteEvent,
 	MessageMoveEvent,
 	PlacementMovePushEvent,
+	SyncMailboxesEvent,
 	SyncMessageBodyEvent,
+	SyncMessagesEvent,
 } from "../events.js";
 import {
 	mail,
@@ -35,7 +37,9 @@ import { handleFlagPush } from "./flag-push.js";
 import { handleMessageDelete } from "./message-delete.js";
 import { handleMessageMove } from "./message-move.js";
 import { handlePlacementMovePush } from "./placement-move-push.js";
+import { syncMailboxes } from "./sync-mailboxes.js";
 import { syncMessageBody } from "./sync-message-body.js";
+import { syncMessages } from "./sync-messages.js";
 
 let store: Awaited<ReturnType<typeof openStore>>;
 
@@ -710,6 +714,17 @@ describe("a job that no longer finds its mail in the folder", () => {
 		}
 	});
 
+	/** The folder's sync that a push asked for looks twice, and then has the mail searched for. */
+	const searchAfterSync = async (a: Arranged): Promise<void> => {
+		for (const isSecondLook of [undefined, true]) {
+			const event = last<SyncMessagesEvent>(a.w, "SYNC_MESSAGES");
+			assert.equal(event.mailboxId, a.inbox.mailboxId);
+			assert.equal(event.isSecondLook, isSecondLook);
+			await syncMessages(event, a.w.ctx());
+		}
+		await search(a);
+	};
+
 	it("sends a star to the folder where the mail is now", async () => {
 		const a = await arrange();
 		await categorise(a);
@@ -726,7 +741,7 @@ describe("a job that no longer finds its mail in the folder", () => {
 
 		await handleFlagPush(push, a.w.ctx(), a.w.ctx().config.attempts.flagPush);
 		assert.equal((await a.w.row(a.message.messageId))?.uid, a.message.uid);
-		await search(a);
+		await searchAfterSync(a);
 		await assertFollowed(a, a.projects, uid);
 		assert.equal(
 			(await a.w.row(a.message.messageId))?.category,
@@ -798,9 +813,8 @@ describe("a job that no longer finds its mail in the folder", () => {
 				a.w.imap.expunge("INBOX", a.message.uid);
 			});
 			assert.equal(await owed(a), 1);
-			assert.equal(pushes(a.w), 1);
 
-			await search(a);
+			await searchAfterSync(a);
 			await assertFollowed(a, a.projects, uid);
 			assert.deepEqual(await flagsInApp(a), change.wanted);
 			await push(a);
@@ -816,10 +830,108 @@ describe("a job that no longer finds its mail in the folder", () => {
 				a.w.imap.expunge("INBOX", a.message.uid),
 			);
 
-			await search(a);
+			await searchAfterSync(a);
 
 			assert.equal(await a.w.row(a.message.messageId), undefined);
 			assert.equal(await owed(a), 0);
 		});
 	}
+
+	/**
+	 * Three stars on three mails that another app took out of INBOX. `work` runs all
+	 * jobs until the queue is empty, and each search once, after `beforeSearch`.
+	 */
+	const threeStars = async (
+		taken: (a: Arranged, moved: SeededMessage) => void,
+		beforeSearch: (a: Arranged) => void = () => {},
+	) => {
+		const a = await arrange();
+		const { w } = a;
+		const mails = [
+			a.message,
+			await w.message(a.inbox),
+			await w.message(a.inbox),
+		];
+		for (const moved of mails) {
+			taken(a, moved);
+			w.imap.expunge("INBOX", moved.uid);
+		}
+		let done = w.queued().length;
+		const work = async (): Promise<void> => {
+			while (done < w.queued().length) {
+				const jobs = w.queued().slice(done);
+				done += jobs.length;
+				const run = async <T>(type: string, job: (event: T) => unknown) => {
+					for (const event of jobs) {
+						if (event.type === type) await job(event as T);
+					}
+				};
+				await run<FlagPushEvent>("FLAG_PUSH", (event) =>
+					handleFlagPush(event, w.ctx(), 1),
+				);
+				await run<SyncMessagesEvent>("SYNC_MESSAGES", (event) =>
+					syncMessages(event, w.ctx()),
+				);
+				await run<PlacementMovePushEvent>("PLACEMENT_MOVE_PUSH", (event) => {
+					beforeSearch(a);
+					return handlePlacementMovePush(event, w.ctx(), 1).catch(() => {});
+				});
+			}
+		};
+		for (const { messageId } of mails) {
+			await w.client.flagQueue.updateFlags(
+				w.account.accountConfigId,
+				messageId,
+				w.account.accountId,
+				{ isStarred: true },
+			);
+		}
+		await work();
+		const round = async (): Promise<void> => {
+			const event: SyncMailboxesEvent = {
+				type: "SYNC_MAILBOXES",
+				explicitRequest: true,
+				eventId: "round",
+				timestamp: Date.now(),
+				accountId: w.account.accountId,
+			};
+			await syncMailboxes(event, w.ctx());
+			await work();
+		};
+		return { a, round };
+	};
+
+	it("asks for one search for many changes, and sends each of them to the new folder", async () => {
+		const { a, round } = await threeStars(({ w }, { messageIdHeader }) => {
+			w.imap.deliver("Projects", mail(messageIdHeader));
+		});
+		assert.equal(pushes(a.w), 1);
+
+		await round();
+
+		assert.deepEqual(
+			a.w.imap.messages("Projects").map(({ flags }) => flags),
+			[["\\Flagged"], ["\\Flagged"], ["\\Flagged"]],
+		);
+		assert.equal(await owed(a), 0);
+	});
+
+	it("asks for at most one search in a sync round while each search fails", async () => {
+		let broken = 0;
+		const { a, round } = await threeStars(
+			() => {},
+			({ w }) => {
+				w.imap.justBefore.set("EXAMINE Archive", () => {
+					broken += 1;
+					w.imap.failNext.EXAMINE = new Error("Connection reset");
+				});
+			},
+		);
+
+		for (let rounds = 0; rounds < 3; rounds += 1) await round();
+
+		assert.equal(await owed(a), 3);
+		assert.equal(broken, pushes(a.w));
+		assert.ok(broken > 0 && broken <= 4, `${broken} searches`);
+	});
 });

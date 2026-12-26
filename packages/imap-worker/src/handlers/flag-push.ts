@@ -21,7 +21,7 @@ import { emitFrom } from "../emit.js";
 import type { FlagPushEvent } from "../events.js";
 import { withOAuthLifecycle } from "../with-oauth-lifecycle.js";
 import { buildLifecycleDeps } from "../with-oauth-lifecycle-deps.js";
-import { requestSearch } from "./departed-message.js";
+import { emitMailboxResync } from "./message-move.js";
 
 /**
  * How long a change may still go out. Meanwhile the person can have changed the
@@ -70,9 +70,10 @@ const isTooLate = (marker: MessageFlagPushItem): boolean =>
  *   the time this event is processed, and `markerService.find` returns the
  *   CURRENT marker. One that replaces it during the push is kept, because the
  *   marker is deleted only while it asks for the change that was pushed.
- * - A mail that has left its folder keeps its marker, and this job asks for the
- *   search. An external delete supersedes the marker entirely: when no folder has
- *   the mail, the search removes the marker with the row.
+ * - A mail that has left its folder keeps its marker, and this job asks for a sync
+ *   of the folder, which has all mail that left searched for. An external delete
+ *   supersedes the marker entirely: when no folder has the mail, the search removes
+ *   the marker with the row.
  *
  * Cursor-guarded (#1272, epic #1281 invariant 5): the connection is wrapped
  * via `guardConnectionCursor` around the mailbox's current `openBox` choke
@@ -283,11 +284,16 @@ export const handleFlagPush = async (
 		);
 	};
 
-	/** The change stays owed: a sync round sends it to the folder where the mail is found. */
-	const searchForMail = async (): Promise<void> => {
+	/**
+	 * The change stays owed: a sync round sends it to the folder where the mail is
+	 * found. The folder's sync asks for the search, and not this job, because one
+	 * sync at a time waits for a folder. So many changes ask for one search.
+	 */
+	const syncFolder = async (): Promise<void> => {
 		if (isGivenBack(message)) return;
-		await requestSearch(emitFrom(ctx), account, messageId, {
-			departedFrom: mailbox.mailboxId,
+		await emitMailboxResync(emitFrom(ctx), {
+			accountId,
+			mailboxId: mailbox.mailboxId,
 		});
 	};
 
@@ -348,7 +354,7 @@ export const handleFlagPush = async (
 				}
 
 				if (error instanceof MailLeftFolderError) {
-					await searchForMail();
+					await syncFolder();
 					log.info(
 						{ messageId, flagName, accountId, operation: marker.operation },
 						"Message is no longer in its folder; its flag change stays owed",
@@ -383,7 +389,7 @@ export const handleFlagPush = async (
 				);
 
 				if (outcome === "departed") {
-					await searchForMail();
+					await syncFolder();
 					return;
 				}
 
