@@ -513,7 +513,7 @@ describe("the reconcile re-drives a move or delete already stranded", () => {
 		assert.deepEqual(await placementOf(a), backIn(a, a.inbox));
 	});
 
-	it("reconciles a filing away when its source folder is gone", async () => {
+	it("hands a filing back when its source folder is gone", async () => {
 		const a = await arrange();
 		await strandForeignFiling(a, "with-marker");
 		await a.w.client.mailbox.delete(a.w.account.accountId, a.inbox.mailboxId);
@@ -529,7 +529,10 @@ describe("the reconcile re-drives a move or delete already stranded", () => {
 			1,
 		);
 
-		assert.deepEqual(await placementOf(a), gone);
+		assert.deepEqual(await placementOf(a), {
+			...backIn(a, a.inbox),
+			syncStatus: MessageSyncStatus.abandoned,
+		});
 		assert.equal(
 			await a.w.client.placementMove.find(a.message.messageId),
 			null,

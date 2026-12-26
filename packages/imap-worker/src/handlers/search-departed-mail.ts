@@ -112,7 +112,10 @@ export const searchDepartedMail = async (
 		account.accountId,
 		mailboxId,
 	);
-	if (source.kind === "gone") return;
+	if (source.kind === "gone") {
+		await tellChangeUndone(ctx.client, account);
+		return;
+	}
 
 	let isAnswered = true;
 	await withOAuthLifecycle(

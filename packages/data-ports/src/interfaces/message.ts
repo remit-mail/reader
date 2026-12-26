@@ -143,6 +143,7 @@ export interface IMessageRepository {
 	): Promise<IdentityCandidate[]>;
 	/**
 	 * Rows `moving` or `deleting` that nothing has written since `untouchedSince`.
+	 * A move belongs to its source folder, and to its destination once that is gone.
 	 * They include the moves that name no source: uid-0 copies, and the rows whose
 	 * source an earlier release cleared.
 	 */
