@@ -2,7 +2,12 @@ import type { AccountServiceName } from "./provider.js";
 
 /** How a sign-in ended, for the app that the browser goes back to. */
 export type SignInOutcome =
-	| { kind: "Connected"; accountId: string }
+	/** `missing` is what the person picked and didn't give. */
+	| {
+			kind: "Connected";
+			accountId: string;
+			missing: readonly AccountServiceName[];
+	  }
 	/** The provider's own code, or the one of remit when remit refused. */
 	| { kind: "Refused"; code: string }
 	| {
@@ -16,7 +21,12 @@ export type SignInOutcome =
 const queryOf = (outcome: SignInOutcome): Record<string, string> => {
 	switch (outcome.kind) {
 		case "Connected":
-			return { connected: outcome.accountId };
+			return {
+				connected: outcome.accountId,
+				...(outcome.missing.length > 0 && {
+					missingServices: outcome.missing.join(","),
+				}),
+			};
 		case "Refused":
 			return { oauthError: outcome.code };
 		case "ServicesMissing":

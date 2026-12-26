@@ -104,6 +104,7 @@ beforeEach(async () => {
 		tokenService: {
 			getAccessToken: () => Promise.reject(new Error("no OAuth account here")),
 		},
+		providers: async () => [],
 		getSocket: (_request, callback) => {
 			void whileSending().then(() => {
 				const connection = net.connect(smtp.port, "127.0.0.1", () =>
