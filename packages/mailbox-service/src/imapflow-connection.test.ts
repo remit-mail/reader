@@ -861,6 +861,16 @@ describe("ImapFlowConnection.changeFlag", () => {
 		});
 	}
 
+	it("says that a changed mail is marked as deleted, and a refusal stays one", async () => {
+		const change = (flags: string[]) =>
+			changing(true, [5], flags).changeFlag(5, "\\Seen", "add");
+		assert.deepEqual(await change(["\\Seen"]), { isMarkedDeleted: false });
+		assert.deepEqual(await change(["\\Seen", "\\Deleted"]), {
+			isMarkedDeleted: true,
+		});
+		await assert.rejects(change(["\\Deleted"]), FlagRefusedError);
+	});
+
 	it("fails without a verdict when the server gives no flags of a mail it has", async () => {
 		await assert.rejects(
 			changing(true, [5]).changeFlag(5, "\\Seen", "add"),
