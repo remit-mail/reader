@@ -309,10 +309,25 @@ export const handleMessageDelete = async (
 	};
 
 	/** The other rows of the mail, claimed together with this one. */
-	const claimMail = async (): Promise<MessageItem[] | "NotOurs" | "Needed"> => {
+	const claimMail = async (
+		connection: IImapConnection,
+	): Promise<MessageItem[] | "NotOurs" | "NotOneMail" | "Needed"> => {
 		const rows = await messageService.listAllInOrLeaving(mailboxId, uid);
 		const own = rows.find((row) => row.messageId === messageId);
 		if (!own || !awaitsOwnErase(own)) return "NotOurs";
+		// The person chose only their own row. Every other row needs the same proof
+		// before this job marks it.
+		for (const row of rows) {
+			if (awaitsOwnErase(row)) continue;
+			const isThisMail = await isStoredMailAt(
+				mailDeps,
+				account,
+				row.messageId,
+				connection,
+				uid,
+			);
+			if (isThisMail !== "Yes") return "NotOneMail";
+		}
 		const held = [own];
 		const markedHere: MessageItem[] = [];
 		for (const row of rows) {
@@ -722,15 +737,17 @@ export const handleMessageDelete = async (
 							return;
 						}
 						const isConfirmedMail = isOwnMail === "Yes" || isUnproven;
+						const refuseAndRebuild = async (reason: string): Promise<void> => {
+							await mailboxService.update(accountId, mailboxId, {
+								cursorState: MailboxCursorState.cursor_invalid,
+							});
+							await refuseDelete("message_delete_mail_not_confirmed", reason);
+						};
 						if (
 							!isConfirmedMail &&
 							!(await isMessageGoneFromOpenMailbox(connection, uid))
 						) {
-							await mailboxService.update(accountId, mailboxId, {
-								cursorState: MailboxCursorState.cursor_invalid,
-							});
-							await refuseDelete(
-								"message_delete_mail_not_confirmed",
+							await refuseAndRebuild(
 								"the server did not show the confirmed mail at this uid",
 							);
 							return;
@@ -742,11 +759,17 @@ export const handleMessageDelete = async (
 						// copy is still to be made from, is given back as not deleted.
 						const others: MessageItem[] = [];
 						if (isConfirmedMail) {
-							const claim = await claimMail();
+							const claim = await claimMail(connection);
 							if (claim === "NotOurs") {
 								log.info(
 									{ accountId, messageId, mailboxId, uid },
 									"Erased nothing: the row stopped waiting for this delete",
+								);
+								return;
+							}
+							if (claim === "NotOneMail") {
+								await refuseAndRebuild(
+									"the server did not show that every row at this uid is this mail",
 								);
 								return;
 							}

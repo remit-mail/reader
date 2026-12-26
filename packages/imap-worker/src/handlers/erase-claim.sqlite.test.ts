@@ -359,7 +359,8 @@ describe("a mark given back while another job erases", () => {
 
 describe("a permanent delete of a mail with a second row", () => {
 	const addTwin = async (a: Arranged): Promise<SeededMessage> => {
-		const twin = await a.w.message(a.inbox);
+		const { messageIdHeader } = a.message;
+		const twin = await a.w.message(a.inbox, { messageIdHeader });
 		a.w.imap.expunge("INBOX", twin.uid);
 		await a.w.client.message.updateUid(
 			twin.messageId,
@@ -443,6 +444,23 @@ describe("a permanent delete of a mail with a second row", () => {
 		assert.equal(inTrash(a), false);
 		assert.equal(await a.w.row(a.message.messageId), undefined);
 		assert.equal(await a.w.row(twin.messageId), undefined);
+	});
+
+	it("asks the same proof of the second row, and erases the mail after a rebuild", async () => {
+		const a = await arrange();
+		const { messageId, uid } = a.other;
+		await a.w.client.message.renumberUids(a.trash.mailboxId, [
+			{ messageId, uid, newUid: a.message.uid },
+		]);
+
+		await handleMessageDelete(await eraseOne(a), a.w.ctx(), 1);
+
+		assert.equal(inTrash(a), true);
+		assert.equal((await a.w.row(messageId))?.status, MessageStatus.active);
+		await a.w.sync(a.trash.mailboxId);
+		await handleMessageDelete(await eraseOne(a), a.w.ctx(), 1);
+		assert.deepEqual(a.w.imap.uids("Trash"), [uid]);
+		assert.equal((await a.w.row(messageId))?.uid, uid);
 	});
 });
 
