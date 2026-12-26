@@ -107,17 +107,17 @@ const respond = async (
 		accountConfigId,
 		items,
 	);
-	const placeOf = await answerPlaces(client, accountConfigId, items);
-	return Promise.all(
-		responses.map(async (response, index) => {
-			const { connected, change } = await placeOf(items[index]);
-			return {
-				...response,
-				...(connected && { answersIn: connected.collection.calendarId }),
-				...(change && { change: toChangeResponse(change) }),
-			};
-		}),
+	const places = await decidingAgain(async () =>
+		Promise.all(items.map(await answerPlaces(client, accountConfigId, items))),
 	);
+	return responses.map((response, index) => {
+		const { connected, change } = places[index];
+		return {
+			...response,
+			...(connected && { answersIn: connected.collection.calendarId }),
+			...(change && { change: toChangeResponse(change) }),
+		};
+	});
 };
 
 const respondOne = async (

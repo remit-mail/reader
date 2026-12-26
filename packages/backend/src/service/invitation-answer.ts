@@ -23,6 +23,7 @@ import type {
 	CalendarWrite,
 } from "@remit/data-ports";
 import { linkedProviderOf } from "@remit/data-ports/account-sign-in";
+import { CalendarOvertakenError } from "@remit/data-ports/errors";
 import { deriveCalendarObjectId } from "@remit/data-ports/id";
 import {
 	AccountService,
@@ -165,7 +166,8 @@ const uidOf = async ({
  * - Every other answer stays in remit's own calendars.
  *
  * What all of them need is read once, so each one reads only the events that are
- * there. Somebody without a connected calendar needs nothing more.
+ * there. Somebody without a connected calendar needs nothing more. An event that
+ * is gone by the time it is read is a `CalendarOvertakenError`: decide again.
  */
 export const answerPlaces = async (
 	client: PlaceClient,
@@ -219,7 +221,8 @@ export const answerPlaces = async (
 			collection.calendarId,
 			resourceName,
 		);
-		if (!object) return null;
+		// Its name was read just before. The job can move an answer in between.
+		if (!object) throw new CalendarOvertakenError();
 		const open = changes.find(
 			({ change }) => change.calendarObjectId === object.calendarObjectId,
 		);
@@ -239,8 +242,8 @@ export const answerPlaces = async (
 			// One date of a series that the person was asked for by itself has its UID.
 			if (hasRecurrence !== recurs) continue;
 			const event = await readEvent(collection, resourceName);
-			const parsed = event && (await parseCalendar(event.object.icalData));
-			if (!parsed?.ok) continue;
+			const parsed = await parseCalendar(event.object.icalData);
+			if (!parsed.ok) continue;
 			const stands = participationOf(
 				parsed.value.master,
 				selfIn(collection, new Set()),

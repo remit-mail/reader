@@ -652,6 +652,30 @@ describe("an answer that is there before its event", () => {
 		assert.deepEqual(await writes(), []);
 	});
 
+	it("is taken back at Google when the job sends it at that moment", async (t) => {
+		const event = await invited({}, true);
+		const card = await mailed();
+		await accept(card);
+		const { calendarChange } = w.client.calendarStore.repos;
+		const list = calendarChange.list.bind(calendarChange);
+		t.mock.method(
+			calendarChange,
+			"list",
+			async (...asked: Parameters<typeof list>) => {
+				const read = await list(...asked);
+				await send();
+				return read;
+			},
+			{ times: 1 },
+		);
+
+		assert.equal((await takeBack(card)).state, Pending);
+		await send();
+
+		assert.equal(await answerAtGoogle(event), "confirmed needsAction");
+		assert.deepEqual(await changes(), []);
+	});
+
 	it("isn't lost when the job can't be queued", async () => {
 		const card = await mailed();
 		w.refuseSends(new Error("the queue is down"));
