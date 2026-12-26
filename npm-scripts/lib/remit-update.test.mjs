@@ -2682,6 +2682,19 @@ describe("everything that ran before an update runs again", () => {
 		assert.ok(!existsSync(join(box.deployment, HELD)));
 	});
 
+	for (const up of ["", "queue caddy doctor"]) {
+		it(`starts the whole stack after a failed restart that left ${up || "nothing"} up`, () => {
+			const box = sandbox({
+				realDb: true,
+				scenario: { probe: "ok", services: up },
+			});
+			writeFileSync(join(box.deployment, HELD), "dozzle\n");
+			const result = box.run(["update", "--tag", "v1.5.0"]);
+			assert.equal(result.status, 0, result.stderr);
+			assert.deepEqual(box.running(), [...WHOLE_STACK, "dozzle"].sort());
+		});
+	}
+
 	it("leaves a list for the next update when it cannot go back", () => {
 		const box = sandbox({
 			scenario: { probe: "fail", probe2: "fail", services: RAN },
@@ -2701,9 +2714,9 @@ describe("everything that ran before an update runs again", () => {
 		const box = halfStarted();
 		writeFileSync(join(box.deployment, HELD), `${RAN} mcp\n`);
 		assert.equal(box.run(["mcp", "disable"]).status, 0);
-		assert.ok(
-			!readFileSync(join(box.deployment, HELD), "utf8").includes("mcp"),
-		);
+		const result = box.run(["update", "--tag", "v1.5.0"]);
+		assert.equal(result.status, 0, result.stderr);
+		assert.ok(!box.running().includes("mcp"));
 	});
 
 	it("starts a service again that kept restarting", () => {
@@ -2738,6 +2751,19 @@ describe("an update whose services do not start", () => {
 		});
 		assert.match(message, /^the database migration failed \(exit 1\)/);
 		assert.match(result.stderr, /migrate logs/);
+	});
+
+	it("gives each version its own reason when neither starts", () => {
+		const { message } = failsToStart({
+			migrate_blocks_up: "yes",
+			migrate_exit: 1,
+			migrate_exit2: 0,
+			up_fail: "backend",
+		});
+		assert.match(
+			message,
+			/migration failed \(exit 1\), and v1\.0\.0 did not come back either \(v1\.0\.0's services could not be started\)/,
+		);
 	});
 
 	it("does not blame the migration for another service", () => {

@@ -450,7 +450,7 @@ in order:
 9. On a pass the held-back services start and the update is done. Held back is
    what was running when the run began, so a service you had stopped stays
    stopped; on a box where nothing was running, or only what a failed rollback
-   leaves up, it is the whole always-on stack. What an earlier update stopped
+   or restart leaves up, it is the whole always-on stack. What an earlier update stopped
    and never started again counts as running. `.remit-profiles-held` lists it
    until everything is back, and `remit restart` reads that list too.
    The updater is replaced last, which also starts one you had stopped. If only

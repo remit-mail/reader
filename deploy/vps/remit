@@ -2799,6 +2799,7 @@ start_gate_set() {
 	breadcrumb_write
 	# shellcheck disable=SC2086 # GATE_SET is a service list, split on purpose
 	if ! compose up -d $GATE_SET; then
+		GATE_REASON=""
 		gate_migrate "$_started" || true
 		case "$GATE_REASON" in
 		"the database migration failed"*) migrate_logs ;;
@@ -3076,12 +3077,15 @@ run_update() {
 	# nothing would leave it on the gate set alone — queue and backend up, the
 	# origin refusing connections, and the run reporting success. The always-on
 	# stack is where the same command used to leave that box, so that is what is
-	# recorded instead. The gate set and the front door alone are the same case:
-	# that is what a failed rollback leaves up. What an earlier run stopped and
-	# never brought back was running too.
+	# recorded instead. It is the same case when nothing of that stack is up beyond
+	# what also starts while the rest can't: the gate set, the front door and the
+	# doctor. What an earlier run stopped and never brought back was running too,
+	# but a `restart` lists only the optional services, so the stack is added to
+	# the list and does not replace it.
 	RUN_SERVICES=$(uniq_services "$(running_services) $(profile_hold_read)")
-	if [ -z "$(services_not_in "$RUN_SERVICES" "$GATE_SET caddy tunnel")" ]; then
-		RUN_SERVICES=$(all_services)
+	_rest=$(services_not_in "$(all_services)" "$GATE_SET $ONE_SHOT_SERVICES caddy tunnel doctor")
+	if [ "$(services_not_in "$_rest" "$RUN_SERVICES")" = "$_rest" ]; then
+		RUN_SERVICES=$(uniq_services "$(all_services) $RUN_SERVICES")
 	fi
 	RUN_MIGRATE_BEFORE=""
 	mkdir -p "$STATE_DIR"
