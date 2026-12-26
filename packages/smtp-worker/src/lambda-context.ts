@@ -16,17 +16,20 @@ export const getSendMessageMaxAttempts = (
 	processEnv: NodeJS.ProcessEnv = process.env,
 ): number => attemptBudget("SEND_MESSAGE_MAX_ATTEMPTS", 3, processEnv);
 
-export const buildLambdaSendContext =
-	async (): Promise<SendMessageContext> => ({
+export const buildLambdaSendContext = async (): Promise<SendMessageContext> => {
+	const providers = providersFromEnv(process.env);
+	return {
 		ports: await buildDataPortsFromEnv(),
 		secrets: createSecretsService(createKmsDataKeyProvider(env.KMS_KEY_ID)),
 		storage: createAttachmentReader(process.env, createStorageService),
 		messageManagement: createStandardQueueProducer({
 			queueUrl: env.SQS_QUEUE_URL_MESSAGE_MGMT,
 		}),
-		tokenService: createAccessTokenService(providersFromEnv(process.env)),
+		tokenService: createAccessTokenService(providers),
+		providers,
 		getSocket: directSmtpSocket,
 		maxAttempts: getSendMessageMaxAttempts(),
 		turns: new Map(),
 		recordSmtpFailure,
-	});
+	};
+};

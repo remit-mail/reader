@@ -124,7 +124,7 @@ namespace RemitApi {
 
       When there are already accounts, labels, filters or choices about senders, the document is refused (409 `config_not_empty`), unless `onExisting` is `merge`.
 
-      The document has no passwords and no sign-ins. So a new account starts inactive, until you give its password (`connectionState` is `credentials_missing`) or sign in again (`reauth_required`). An account that is already here waits for its password too when the document gives it another mail server, or another login for sending or none any more. Its mail stays. A separate password for sending stays while the server and the login for sending are the same. A sign-in with a provider that is already here stays too, unless the mail of the account gets another way to sign in.
+      The document has no passwords and no sign-ins. So a new account starts inactive, until you give its password (`connectionState` is `credentials_missing`) or sign in again (`reauth_required`). An account that is already here waits for its password too when the document gives it another mail server, or another login for sending or none any more. Its mail stays. A separate password for sending stays while the server and the login for sending are the same. A sign-in with a provider that is already here stays too, unless the mail of the account gets another way to sign in. An app password that is here stays when the document has a sign-in that nobody can do here.
 
       An account of a provider that nobody can sign in with here is loaded all the same, with the warning `sign_in_not_offered`. A document that gives another mail server to an account that signs in with a provider is refused.
       """)
@@ -1559,7 +1559,7 @@ namespace RemitApi {
     // The local gateway asks a token on every route that `PUBLIC_ROUTES` in
     // packages/apisix/src/route-table.ts leaves out. The exact callback path of
     // a provider goes into that list together with its handler.
-    @doc("Where the provider sends the browser back. It goes on to the account settings with `connected` or `oauthError` in the query. Unauthenticated on purpose: the browser arrives without a session token. The browser that started the sign-in finishes it, within ten minutes. Any other one gets a page that asks to start again.")
+    @doc("Where the provider sends the browser back. It goes on to the account settings with `connected` or `oauthError` in the query. Next to `connected`, `missingServices` lists what the person picked and then did not give at the provider. Mail with an app password goes over to the sign-in only after a login at both mail servers; otherwise nothing changes and `oauthError` is `mail_login_failed`. Unauthenticated on purpose: the browser arrives without a session token. The browser that started the sign-in finishes it, within ten minutes. Any other one gets a page that asks to start again.")
     @extension("x-amazon-apigateway-integration", APIGatewayIntegration)
     @extension("x-remit-scope", "account")
     // A provider adds query parameters of its own, such as `iss`.

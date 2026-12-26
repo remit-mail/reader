@@ -63,6 +63,7 @@ const openWorld = async () => {
 		tokenService: {
 			getAccessToken: () => Promise.reject(new Error("no OAuth here")),
 		},
+		providers: async () => [],
 		getSocket: (_request, callback) => {
 			callback(null, { connection: net.connect(smtp.port, "127.0.0.1") });
 		},
