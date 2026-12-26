@@ -11,14 +11,22 @@ import type { MailboxItem } from "@remit/data-ports";
 import { recordingQueue } from "@remit/data-ports/recording-queue";
 import {
 	createSqliteCascadeDeleter,
+	NODE_SQLITE_LIMITS,
 	openSqliteDatabases,
+	runDrizzleAccountConfigErase,
 	sqliteDatabasePathsFromEnv,
+	syncStores,
 } from "@remit/drizzle-service";
 import type { FakeImapConnection } from "@remit/mailbox-service/test-helpers/fake-imap";
 import { sql } from "drizzle-orm";
 import type { WorkerEvent } from "./events.js";
 import { processEvent } from "./processor.js";
-import { mail, openStore, type World } from "./test-helpers/test-world.js";
+import {
+	mail,
+	openStore,
+	unnamedMail,
+	type World,
+} from "./test-helpers/test-world.js";
 
 let store: Awaited<ReturnType<typeof openStore>>;
 let databases: Awaited<ReturnType<typeof openSqliteDatabases>>;
@@ -50,13 +58,16 @@ const jobOf = (w: World, event: Record<string, unknown>): WorkerEvent =>
 const mark = (w: World): Promise<void> =>
 	w.client.account.markRemoved(w.account.accountId, Date.now());
 
-/** Remove the mailbox and run its whole clean-up, as the account worker does. */
-const removeAndCleanUp = async (w: World): Promise<void> => {
-	const { accountId, accountConfigId } = w.account;
+/** Run an event and the jobs it queues, as the account worker does. */
+const cleanUp = async (
+	w: World,
+	event: AccountPurgeEvent,
+	client: World["client"] = w.client,
+): Promise<void> => {
 	const queue = recordingQueue();
 	const deliver = (event: AccountPurgeEvent): Promise<void> =>
 		processAccountPurgeEvent(event, {
-			client: w.client,
+			client,
 			purgeQueue: queue.grouped,
 			capabilities: {
 				assertReady: async () => {},
@@ -64,12 +75,30 @@ const removeAndCleanUp = async (w: World): Promise<void> => {
 				invalidateContent: async () => {},
 				deleteStoragePrefix: (prefix) => w.client.storage.deletePrefix(prefix),
 				cascadeDelete,
-				eraseAccountConfig: async () => {},
+				eraseAccountConfig: (removal, log) =>
+					runDrizzleAccountConfigErase(
+						syncStores(databases, NODE_SQLITE_LIMITS),
+						removal,
+						log,
+					),
 			},
 		});
-	await mark(w);
-	await deliver({ type: "AccountDataPurge", accountId, accountConfigId });
+	await deliver(event);
 	for (const { body } of queue.sent) await deliver(body as AccountPurgeEvent);
+};
+
+/** Remove the mailbox and run its whole clean-up. */
+const removeAndCleanUp = async (
+	w: World,
+	client?: World["client"],
+): Promise<void> => {
+	const { accountId, accountConfigId } = w.account;
+	await mark(w);
+	await cleanUp(
+		w,
+		{ type: "AccountDataPurge", accountId, accountConfigId },
+		client,
+	);
 	assert.deepEqual(await w.client.account.get([accountId]), []);
 };
 
@@ -204,7 +233,7 @@ const textJob = async (w: World, mailboxId: string) => {
 
 const removals: [string, (w: World) => Promise<void>][] = [
 	["is removed", mark],
-	["is removed and cleaned up", removeAndCleanUp],
+	["is removed and cleaned up", (w) => removeAndCleanUp(w)],
 	[
 		"is removed, cleaned up and imported again",
 		async (w) => {
@@ -409,5 +438,165 @@ describe("a mailbox that is cleaned up while a sync is storing", () => {
 		});
 
 		assert.deepEqual(late.filter(isFile), []);
+	});
+});
+
+type FolderChange = (imap: World["imap"], path: string) => void;
+
+const folderChanges: [string, FolderChange][] = [
+	["was deleted", (imap, path) => imap.removeFolder(path)],
+	["was renamed", (imap, path) => imap.renameFolder(path, `${path} 2`)],
+	[
+		"only holds folders now",
+		(imap, path) => {
+			imap.removeFolder(path);
+			imap.addFolder(path, { attributes: ["\\Noselect"] });
+		},
+	],
+];
+
+/**
+ * A folder that another mail program changed, with a mail of each kind: with and
+ * without a Message-ID, with and without its text. Gives the ids of the mail that
+ * has neither.
+ */
+const changedFolder = async (
+	w: World,
+	change: FolderChange,
+	path = "Projects",
+): Promise<{ messageId: string; threadMessageId: string }> => {
+	await w.folder("INBOX");
+	const folder = await w.folder(path);
+	await w.message(folder);
+	await w.unnamedMessage(folder);
+	await processEvent(
+		jobOf(w, await textJob(w, folder.mailboxId)),
+		w.ctx(),
+		1,
+		async () => 3,
+	);
+	await w.message(folder);
+	const uid = w.imap.deliver(path, unnamedMail("a mail of another length"));
+	await w.sync(folder.mailboxId);
+	const mails = await w.client.message.listAllByMailbox(folder.mailboxId);
+	assert.equal(mails.length, 4);
+	const plain = mails.find((one) => one.uid === uid);
+	assert.ok(plain && plain.bodyStorageKey === undefined);
+	const { messageId } = plain;
+	const [listing] = await w.client.threadMessage.findAllByMessageId(
+		w.account.accountConfigId,
+		messageId,
+	);
+	assert.ok(listing);
+	change(w.imap, path);
+	await processEvent(
+		jobOf(w, { type: "SYNC_MAILBOXES", explicitRequest: true }),
+		w.ctx(),
+		1,
+		async () => 3,
+	);
+	return { messageId, threadMessageId: listing.threadMessageId };
+};
+
+const own = (rows: Iterable<string>): string[] =>
+	[...rows].filter((row) => !isShared(row)).sort();
+
+for (const [happened, change] of folderChanges) {
+	describe(`an account with a folder that ${happened}`, () => {
+		it("takes along what belongs to it", async () => {
+			const w = await store.world();
+			const before = await held();
+			await changedFolder(w, change);
+
+			await removeAndCleanUp(w);
+
+			assert.deepEqual(
+				own(await held()).filter((row) => !before.has(row)),
+				[],
+			);
+		});
+
+		it("takes along what belongs to it with the whole Remit account", async () => {
+			const other = await store.world();
+			await changedFolder(other, change);
+			const before = await held();
+			const w = await store.world();
+			const { accountConfigId } = w.account;
+			await changedFolder(w, change);
+			const second = await store.world(accountConfigId);
+			const { messageId } = await changedFolder(second, change);
+			await databases.mail.run(
+				sql`delete from thread_message where message_id = ${messageId}`,
+			);
+			await w.client.accountConfig.update(accountConfigId, {
+				deletedAt: Date.now(),
+			});
+
+			await cleanUp(w, { type: "FinalizeAccountDelete", accountConfigId });
+
+			assert.deepEqual(own(await held()), own(before));
+		});
+
+		it("leaves alone what belongs to another account", async () => {
+			const other = await store.world();
+			await changedFolder(other, change);
+			const ofOthers = await held();
+			const kept = await store.world();
+			const { accountConfigId } = kept.account;
+			await changedFolder(kept, change);
+			const before = await held();
+			const w = await store.world(accountConfigId);
+			const plain = await changedFolder(w, change);
+
+			await removeAndCleanUp(w);
+
+			const after = await held();
+			assert.deepEqual(
+				own(before).filter((row) => !after.has(row)),
+				[],
+			);
+			assert.ok(await w.row(plain.messageId));
+			// It doesn't say which of the two accounts it is of.
+			assert.deepEqual(
+				own(after).filter(
+					(row) =>
+						!before.has(row) &&
+						!row.includes(plain.messageId) &&
+						!row.includes(plain.threadMessageId),
+				),
+				[],
+			);
+
+			await removeAndCleanUp(kept);
+			assert.deepEqual(
+				own(await held()).filter(
+					(row) => !ofOthers.has(row) && !row.startsWith("account_config "),
+				),
+				[],
+			);
+		});
+	});
+}
+
+describe("a last account that is removed", () => {
+	it("leaves alone what belongs to an account that is added meanwhile", async () => {
+		const w = await store.world();
+		const [, change] = folderChanges[0] ?? assert.fail();
+		await changedFolder(w, change);
+		const message: typeof w.client.message = Object.create(w.client.message);
+		let added: string | undefined;
+		message.listWithoutFolder = async (...args) => {
+			const page = await w.client.message.listWithoutFolder(...args);
+			if (added === undefined) {
+				const next = await store.world(w.account.accountConfigId);
+				added = (await changedFolder(next, change)).messageId;
+			}
+			return page;
+		};
+
+		await removeAndCleanUp(w, { ...w.client, message });
+
+		assert.ok(added);
+		assert.ok(await w.row(added));
 	});
 });

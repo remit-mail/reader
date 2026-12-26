@@ -3,6 +3,7 @@ import type {
 	AccountMail,
 	CreateMessageInput,
 	IdentityCandidate,
+	MailWithoutFolder,
 	MailWithoutText,
 	MessageDescription,
 	MessageItem,
@@ -85,6 +86,16 @@ export interface IMessageRepository {
 		accountIds: readonly string[],
 		options?: { limit?: number; continuationToken?: string | undefined },
 	): Promise<ResultList<AccountMail>>;
+	/**
+	 * The mail of this account and of the person it belongs to that no folder leads
+	 * to. A page can be empty and still have a token.
+	 */
+	listWithoutFolder(
+		account: { accountConfigId: string; accountId: string },
+		options?: { limit?: number; continuationToken?: string | undefined },
+	): Promise<ResultList<MailWithoutFolder>>;
+	/** Delete these mails with all that hangs off them, each only while no folder leads to it. */
+	deleteWithoutFolder(messageIds: string[]): Promise<void>;
 	/**
 	 * Mail of this account that has been without its text for longer than
 	 * `lateAfterMs`, in folders that can be read now. Leaves out mail that is

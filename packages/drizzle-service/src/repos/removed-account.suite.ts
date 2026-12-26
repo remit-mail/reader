@@ -10,6 +10,7 @@ import {
 import {
 	connectedCalendarUrlSegment,
 	deriveCalendarId,
+	deriveMessageId,
 } from "@remit/data-ports/id";
 import {
 	ConfigImportRefKind,
@@ -463,6 +464,145 @@ export const removedAccountSuite = (open: OpenTestStores): void => {
 				{ entityType: "ThreadMessage", key: { threadMessageId } },
 			];
 		};
+
+		/** A mail that no folder leads to, with what it says about where it belongs. */
+		const mailWithoutFolder = async (
+			accountConfigId: string,
+			{
+				messageId = randomId(),
+				messageIdHeader,
+				bodyStorageKey,
+				subject = messageId,
+			}: {
+				messageId?: string;
+				messageIdHeader?: string;
+				bodyStorageKey?: string;
+				subject?: string;
+			} = {},
+		): Promise<string> => {
+			const mailboxId = randomId();
+			await repos.message.create({
+				messageId,
+				mailboxId,
+				uid: 1,
+				sequenceNumber: 1,
+				rfc822Size: 1,
+				internalDate: 1,
+				bodyStorageKey,
+			});
+			await repos.threadMessage.create({
+				accountConfigId,
+				threadId: randomId(),
+				messageId,
+				messageIdHeader,
+				mailboxId,
+				uid: 1,
+				referenceOrder: 0,
+				internalDate: 1,
+				sentDate: 1,
+				subject,
+				isRead: false,
+				isDeleted: false,
+				hasAttachment: false,
+				hasStars: false,
+			});
+			return messageId;
+		};
+
+		const keyOf = (accountConfigId: string, accountId: string) =>
+			`file:///storage/accounts/${accountConfigId}/${accountId}/messages/${randomId()}/body.eml`;
+
+		test("finds the mail of a person that no folder leads to, and says which is of the account", async () => {
+			const accountConfigId = randomId();
+			const account = await seedMailbox(accountConfigId, "account");
+			const { accountId } = account;
+			const beside = randomId();
+			const header = `<${randomId()}@example.com>`;
+			const ofBeside = {
+				messageId: deriveMessageId(beside, header),
+				messageIdHeader: header,
+			};
+			await mailIn(accountConfigId, account.mailboxId, "in a folder");
+			await mailWithoutFolder(randomId());
+			await mailWithoutFolder(randomId(), {
+				bodyStorageKey: keyOf(randomId(), accountId),
+			});
+
+			const expected = new Map([
+				[
+					await mailWithoutFolder(accountConfigId, {
+						messageId: deriveMessageId(accountId, header),
+						messageIdHeader: header,
+					}),
+					true,
+				],
+				[
+					await mailWithoutFolder(accountConfigId, {
+						bodyStorageKey: keyOf(accountConfigId, accountId),
+					}),
+					true,
+				],
+				[await mailWithoutFolder(accountConfigId, ofBeside), false],
+				[
+					await mailWithoutFolder(accountConfigId, {
+						bodyStorageKey: keyOf(accountConfigId, beside),
+					}),
+					false,
+				],
+				[await mailWithoutFolder(accountConfigId), false],
+			]);
+			const found: [string, boolean][] = [];
+			let continuationToken: string | undefined;
+			do {
+				const page = await repos.message.listWithoutFolder(
+					{ accountConfigId, accountId },
+					{ limit: 2, continuationToken },
+				);
+				for (const mail of page.items)
+					found.push([mail.messageId, mail.isOfAccount]);
+				continuationToken = page.continuationToken;
+			} while (continuationToken !== undefined);
+
+			assert.equal(found.length, expected.size);
+			assert.deepEqual(new Map(found), expected);
+		});
+
+		test("deletes a mail with its words in the search index only while no folder leads to it", async () => {
+			const accountConfigId = randomId();
+			const { mailboxId } = await seedMailbox(accountConfigId, "account");
+			const moved = await mailWithoutFolder(accountConfigId, {
+				subject: "moved",
+			});
+			await repos.message.updateUid(moved, 2, mailboxId);
+			const before = await everything();
+			const messageIds = [
+				moved,
+				await mailWithoutFolder(accountConfigId, { subject: SECRET }),
+			];
+			// A stop between the index and the mail.
+			const stopped = composeSqliteRepositories(
+				{
+					...stores,
+					mail: {
+						...stores.mail,
+						batch: async () => {
+							throw new Error("the box went away");
+						},
+					},
+				},
+				messageObjectsInMemory(),
+			);
+
+			await assert.rejects(
+				stopped.message.deleteWithoutFolder(messageIds),
+				/the box went away/,
+			);
+			assert.deepEqual(await indexed(), []);
+			await repos.message.deleteWithoutFolder(messageIds);
+
+			assert.equal(await everything(), before);
+			assert.deepEqual(await indexed(), ["moved"]);
+		});
 
 		const indexed = async (): Promise<string[]> =>
 			(

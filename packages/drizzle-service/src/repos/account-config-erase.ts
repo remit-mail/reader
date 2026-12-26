@@ -21,6 +21,8 @@ import { SearchIndex } from "../search/thread-message-search.js";
 import type { CascadeDeleteLogger } from "./cascade-delete.js";
 import { isOfRemoval } from "./i4-account-config.js";
 import { inList } from "./in-list.js";
+import { hasNoFolder, readMailWithoutFolder } from "./mail-without-folder.js";
+import { deleteMessageSubtree } from "./message.js";
 
 /**
  * The column an account config owns a table's rows by: its own id where the
@@ -159,7 +161,25 @@ export const runDrizzleAccountConfigErase = async (
 		.select({ messageId: messageTable.messageId })
 		.from(messageTable)
 		.where(inList(messageTable.mailboxId, mailboxIds));
+	const withoutFolder: SqliteBatchItem[] = [];
+	let after: string | undefined = "";
+	while (after !== undefined) {
+		const page = await readMailWithoutFolder(
+			mail.db,
+			{ accountConfigId, accountIds },
+			{ after, limit: IDS_PER_STATEMENT },
+		);
+		withoutFolder.push(
+			...deleteMessageSubtree(
+				mail.db,
+				page.mails.map(({ messageId }) => messageId),
+				(messageId) => hasNoFolder(mail.db, messageId),
+			).statements,
+		);
+		after = page.last;
+	}
 	await mail.batch([
+		...withoutFolder,
 		...MAIL_TABLES.filter(({ ownerKey }) => ownerKey === "message_id").map(
 			({ table, ownerColumn }) =>
 				mail.db.delete(table).where(inArray(ownerColumn, messageIds)),

@@ -318,6 +318,13 @@ export class SearchIndex {
 		}
 	}
 
+	/** Drop the documents of these thread messages, before their rows go. */
+	async remove(threadMessageIds: readonly string[]): Promise<void> {
+		for (const ids of chunk(threadMessageIds, this.documentsPerWrite)) {
+			await this.replace(ids, []);
+		}
+	}
+
 	private documentsOf(threadMessageIds: readonly string[]): SQL | undefined {
 		return and(
 			matching(anyId("thread_message_id", threadMessageIds)),

@@ -102,6 +102,12 @@ export interface AccountMail {
 	bodyStorageKey?: string;
 }
 
+/** A mail that no folder leads to, and whether it says itself that it is of the account that was asked for. */
+export interface MailWithoutFolder {
+	messageId: string;
+	isOfAccount: boolean;
+}
+
 /** A mail whose text is not stored, and where the mail server has it. */
 export interface MailWithoutText {
 	messageId: string;
