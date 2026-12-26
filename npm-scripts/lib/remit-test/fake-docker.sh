@@ -19,6 +19,9 @@
 #   migrate_blocks_up=yes|no  whether a failed migrate fails the `up` too
 #   migrate_starts=yes|no     whether `up -d` starts the migrate one-shot
 #   run_exit=N                exit code of the `compose run` one-shot
+#   gateway=ok|fail           whether the gateway answers. It never does while the
+#                             backend has started later than the gateway, which
+#                             then still calls the backend's old address
 #   parse=ok|refused          whether docker accepts the `node -e` parse at all
 #   health=healthy|unhealthy  what the gate's healthchecks report
 #   health2=...               the same after a restore
@@ -159,6 +162,13 @@ recreate() {
 		cp "$_env_file" "$S/env-seen-$1"
 		cp "$_compose_file" "$S/compose-seen-$1"
 	fi
+}
+
+# When a service last started. Fixed width, so the times sort as text.
+started() {
+	_t=$(($(cat "$S/clock" 2>/dev/null || printf 0) + 1))
+	printf '%s' "$_t" >"$S/clock"
+	printf 'started%06d' "$_t" >"$S/started-$1"
 }
 
 svc_of() { cat "$S/svc-$1" 2>/dev/null || printf unknown; }
@@ -535,8 +545,10 @@ compose_cmd() {
 				ln -f "$(dirname "$_compose_file")/queues.json" "$S/queue-bind"
 				cat "$S/queue-bind" >>"$S/queue-starts"
 			fi
-			if [ "$_s" = "migrate" ] && [ "$(pick migrate_starts yes)" = "yes" ]; then
-				next_id started >"$S/started-migrate"
+			if [ "$_s" = "migrate" ]; then
+				if [ "$(pick migrate_starts yes)" = "yes" ]; then started migrate; fi
+			elif [ ! -f "$S/up-$_s" ] || [ "$(cat "$S/cid-$_s")" != "$_cidbefore" ]; then
+				started "$_s"
 			fi
 			: >"$S/up-$_s"
 		done
@@ -769,6 +781,16 @@ compose_cmd() {
 		if [ "$(val exec_mode run)" = "updater" ]; then
 			become_updater "$@"
 		fi
+		if [ "$_svc" = "caddy" ]; then
+			_gw=$(cat "$S/started-apisix" 2>/dev/null || true)
+			_be=$(cat "$S/started-backend" 2>/dev/null || true)
+			if [ "$(val gateway ok)" = "fail" ] ||
+				[ "$(printf '%s\n%s\n' "$_gw" "$_be" | sort | tail -n 1)" != "$_gw" ]; then
+				printf 'wget: server returned error: HTTP/1.1 502 Bad Gateway\n' >&2
+				exit 1
+			fi
+			exit 0
+		fi
 		_outfile="$S/exec-out"
 		if [ "$_wantjson" = "1" ]; then _outfile="$S/exec-out-json"; fi
 		if [ -f "$_outfile" ]; then cat "$_outfile"; fi
@@ -821,6 +843,15 @@ compose_cmd() {
 		if [ -f "$S/run-out" ]; then cat "$S/run-out"; fi
 		if [ -f "$S/run-err" ]; then cat "$S/run-err" >&2; fi
 		exit "$(val run_exit 0)"
+		;;
+	restart)
+		for _s in "$@"; do
+			case "$_s" in
+			-*) ;;
+			*) started "$_s" ;;
+			esac
+		done
+		exit 0
 		;;
 	# `rm --force --stop <service>`: the container goes, not just its process.
 	# The wrapper uses it to take a profile service out of the deployment rather
