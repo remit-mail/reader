@@ -1,5 +1,5 @@
 import type { IMessageRepository } from "@remit/data-ports";
-import type { StorageService } from "@remit/storage-service";
+import { buildBodyPartKey, type StorageService } from "@remit/storage-service";
 import type { BodySyncLogger } from "./body-sync.js";
 import { isMessageGoneFromOpenMailbox } from "./message-presence.js";
 import { isPlacementUnsettled, uidMailboxIdOf } from "./placement-settled.js";
@@ -38,10 +38,11 @@ export interface ResolveExhaustedBodySyncResult {
 
 /**
  * Whether a message's body-sync has already been marked permanently failed
- * (outcome 2 of {@link resolveExhaustedBodySyncFailures}). The read path
- * calls this before attempting or re-arming any fetch so a client that opens
- * a broken message gets the explicit unrecoverable error immediately instead
- * of looping through another 202 or another IMAP round-trip.
+ * (outcome 2 of {@link resolveExhaustedBodySyncFailures}). A person who opens
+ * such a message has it fetched once more, and the read path calls this when
+ * that fails, to give the explicit unrecoverable error. For a stored mail that
+ * went missing it asks before it re-arms the job, so a client does not loop
+ * through another 202.
  */
 export const isMessageBodySyncBroken = (
 	storageService: Pick<StorageService, "bodyPartExists">,
@@ -55,6 +56,26 @@ export const isMessageBodySyncBroken = (
 		messageId,
 		BODY_SYNC_FAILED_MARKER_PATH,
 	);
+
+/** Forget that these mails were given up on, now that they have their text. */
+export const clearMessageBodySyncBroken = async (
+	storageService: Pick<StorageService, "deleteKeys">,
+	accountConfigId: string,
+	accountId: string,
+	messageIds: readonly string[],
+): Promise<void> => {
+	if (messageIds.length === 0) return;
+	await storageService.deleteKeys(
+		messageIds.map((messageId) =>
+			buildBodyPartKey(
+				accountConfigId,
+				accountId,
+				messageId,
+				BODY_SYNC_FAILED_MARKER_PATH,
+			),
+		),
+	);
+};
 
 const markMessageBodySyncFailed = async (
 	storageService: Pick<StorageService, "storeBodyPart">,
@@ -101,8 +122,9 @@ const markMessageBodySyncFailed = async (
  *    should treat this as loud: the message is unrecoverable until an
  *    operator investigates.
  *
- * Neither outcome re-enqueues: both are terminal, so the caller acks the SQS
- * message either way — retrying a stale or broken message can never succeed.
+ * Neither outcome re-enqueues. The caller acks the SQS message only when no mail
+ * in the batch had a fault; otherwise it dead-letters, and a replay tries again
+ * what failed.
  */
 export const resolveExhaustedBodySyncFailures = async (
 	deps: ResolveExhaustedBodySyncDeps,

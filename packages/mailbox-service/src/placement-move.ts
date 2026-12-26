@@ -5,8 +5,10 @@ import type {
 	IMailboxSpecialUseRepository,
 	IMessagePlacementMoveRepository,
 	IMessageRepository,
+	MessagePlacementMoveItem,
 	QueueProducer,
 } from "@remit/data-ports";
+import type { JunkRoleMailboxes } from "@remit/data-ports/folder-role";
 import {
 	MessageMutation,
 	MessageStatus,
@@ -18,7 +20,7 @@ import {
 	isPlacementUnsettled,
 	waitForPlacementToSettle,
 } from "./placement-settled.js";
-import { sideBySide } from "./side-by-side.js";
+import { inGroups, outcomesOf } from "./side-by-side.js";
 
 /**
  * Event the reconciler (imap-worker `handlePlacementMovePush`) drains. Carries
@@ -38,6 +40,30 @@ export interface PlacementMovePushEvent {
 
 /** Whether a filing happened. `refused` names a destination outside the message's account. */
 export type PlacementMoveOutcome = "filed" | "skipped" | "refused";
+
+/** `decided` says why Remit moves the message, and is stored with the move. */
+type Filing = [
+	messageId: string,
+	destinationMailboxId: string,
+	accountId: string,
+	expectedSourceMailboxId: string,
+	decided?: PlacementUpdate,
+];
+
+/** A move that is stored, and whose push has yet to reach the queue. */
+interface OwedPush {
+	event: Pick<
+		PlacementMovePushEvent,
+		"accountId" | "accountConfigId" | "messageId"
+	>;
+	/** The marker that goes to `queued` once the push is on the queue. */
+	marker?: MessagePlacementMoveItem;
+}
+
+interface Started {
+	outcome: PlacementMoveOutcome;
+	push?: OwedPush;
+}
 
 export interface PlacementMoveLogger {
 	info(obj: Record<string, unknown>, msg: string): void;
@@ -119,15 +145,89 @@ export class PlacementMoveService {
 			config.moveSettlePollMs ?? DEFAULT_MOVE_SETTLE_POLL_MS;
 	}
 
-	/** `decided` says why Remit moves the message, and is stored with the move. */
 	moveMessage = async (
 		accountConfigId: string,
-		messageId: string,
-		destinationMailboxId: string,
-		accountId: string,
-		expectedSourceMailboxId: string,
-		decided?: PlacementUpdate,
+		...filing: Filing
 	): Promise<PlacementMoveOutcome> => {
+		const junkRoles = () => this.junkRolesOf(accountConfigId);
+		const [outcome] = outcomesOf(
+			await this.startAndPush([filing], () =>
+				this.file(accountConfigId, junkRoles, ...filing),
+			),
+		);
+		return outcome;
+	};
+
+	/**
+	 * The moves of a bulk job. `filingOf` does what a mail needs before its move,
+	 * and says which move to make, or nothing when the folder is outside the
+	 * mail's account. The junk folders are read once for the whole job, before the
+	 * first move.
+	 */
+	moveSideBySide = async <Mail>(
+		accountConfigId: string,
+		mails: readonly Mail[],
+		filingOf: (mail: Mail) => Promise<Filing | undefined>,
+	): Promise<PromiseSettledResult<PlacementMoveOutcome>[]> => {
+		const roles = await this.junkRolesOf(accountConfigId);
+		return this.startAndPush(mails, async (mail) => {
+			const filing = await filingOf(mail);
+			if (!filing) return { outcome: "refused" };
+			return this.file(accountConfigId, async () => roles, ...filing);
+		});
+	};
+
+	/**
+	 * Starts the moves of a group side by side and puts their pushes on the queue
+	 * in one batch. Only then do their markers go to `queued`: a push that the
+	 * queue refused, or a job that was cut off, leaves the marker at `pending`,
+	 * and that is what a next run finishes.
+	 */
+	private startAndPush = <Mail>(
+		mails: readonly Mail[],
+		start: (mail: Mail) => Promise<Started>,
+	): Promise<PromiseSettledResult<PlacementMoveOutcome>[]> =>
+		inGroups(mails, async (group) => {
+			const started = await Promise.allSettled(
+				group.map((mail) => start(mail)),
+			);
+			const owed = started.flatMap((end) =>
+				end.status === "fulfilled" && end.value.push ? [end.value.push] : [],
+			);
+			const sending =
+				owed.length > 0
+					? this.queue.sendBatch(
+							owed.map(({ event }) => ({ body: this.pushOf(event) })),
+						)
+					: undefined;
+			return Promise.allSettled(
+				started.map(async (end) => {
+					if (end.status === "rejected") throw end.reason;
+					const { outcome, push } = end.value;
+					if (!push || !sending) return outcome;
+					const { refused } = await sending;
+					if (refused.has(owed.indexOf(push))) {
+						throw new Error("The queue refused the push of a placement move");
+					}
+					if (push.marker) await this.markerService.markQueued(push.marker);
+					return outcome;
+				}),
+			);
+		});
+
+	/** The move itself, up to the push it owes the mail server. */
+	private file = async (
+		accountConfigId: string,
+		junkRoles: () => Promise<JunkRoleMailboxes>,
+		...[
+			messageId,
+			destinationMailboxId,
+			accountId,
+			expectedSourceMailboxId,
+			decided,
+		]: Filing
+	): Promise<Started> => {
+		const event = { accountId, accountConfigId, messageId };
 		let message = await this.messageService.get(messageId);
 
 		// Recovery: a marker already exists for THIS message and destination —
@@ -149,18 +249,20 @@ export class PlacementMoveService {
 				// enqueue may be missing (or a further retry after the enqueue
 				// itself failed again). Drive the SAME marker forward — never
 				// re-derive the local move, which already happened.
-				await this.reconcileAddresses(accountConfigId, messageId);
-				await this.enqueuePush({ accountId, accountConfigId, messageId });
-				await this.markerService.updateState(messageId, "queued");
+				await this.addressService.reconcileJunkOnlyForMessage(
+					messageId,
+					await junkRoles(),
+				);
 				this.log.info(
 					{ messageId, accountId, destinationMailboxId },
-					"Pending marker survived an earlier enqueue failure; re-enqueued and advanced to queued",
+					"Pending marker survived an earlier enqueue failure; its push goes to the queue again",
 				);
+				return { outcome: "filed", push: { event, marker: existingMarker } };
 			}
 			// queued / processing / processed already has its own driver in
 			// flight (the SQS message, or the reconciler currently running) —
 			// nothing to do here either way.
-			return "filed";
+			return { outcome: "filed" };
 		}
 
 		// A different destination, decided while an earlier move is still
@@ -183,7 +285,7 @@ export class PlacementMoveService {
 				{ messageId, accountId, destinationMailboxId },
 				"Placement move not applied: this message is being deleted",
 			);
-			return "skipped";
+			return { outcome: "skipped" };
 		}
 
 		if (isPlacementUnsettled(message)) {
@@ -197,7 +299,7 @@ export class PlacementMoveService {
 					{ messageId, accountId, destinationMailboxId },
 					"Placement move not applied: a delete claimed this message while the earlier move settled",
 				);
-				return "skipped";
+				return { outcome: "skipped" };
 			}
 			if (isPlacementUnsettled(message)) {
 				throw new Error(
@@ -217,7 +319,7 @@ export class PlacementMoveService {
 				},
 				"Placement move not applied: the message left the folder it was decided in",
 			);
-			return "skipped";
+			return { outcome: "skipped" };
 		}
 
 		const sourceMailboxId = message.mailboxId;
@@ -225,7 +327,7 @@ export class PlacementMoveService {
 		// Genuine no-op: nothing pending for this destination, and the message
 		// is already there (a duplicate verdict recomputed after a confirmed
 		// move).
-		if (sourceMailboxId === destinationMailboxId) return "skipped";
+		if (sourceMailboxId === destinationMailboxId) return { outcome: "skipped" };
 
 		// IMAP has no MOVE between accounts, so a filing into a folder this
 		// account does not own would only ever be handed back.
@@ -243,7 +345,7 @@ export class PlacementMoveService {
 				},
 				"Placement move refused: the destination is not a folder of this message's account",
 			);
-			return "refused";
+			return { outcome: "refused" };
 		}
 
 		// Fresh move. Strictly sequential — nothing here is parallel: the local
@@ -251,7 +353,7 @@ export class PlacementMoveService {
 		// queue kick runs. `put` is idempotent and always resets `state` back to
 		// `pending`, since a fresh decision starts a new lifecycle regardless of
 		// what a stale row (different destination) held.
-		await this.markerService.put({
+		const marker = await this.markerService.put({
 			messageId,
 			accountId,
 			accountConfigId,
@@ -297,41 +399,33 @@ export class PlacementMoveService {
 				awaitsMoveBetween(current, sourceMailboxId, destinationMailboxId)
 			) {
 				// Another filing or the user's own move; the row does not say which.
-				// Only the push, not the state: the winner's push can be working on
-				// the marker or have dropped it already. A user's move does not know
-				// about the marker, so this push is what drops it then.
-				await this.enqueuePush({ accountId, accountConfigId, messageId });
+				// Only the push, not the state: a user's move does not know about the
+				// marker, so this push is what drops it then. And this call did not set
+				// the addresses right, which a push of a pending marker does.
 				this.log.info(
 					{ messageId, accountId, sourceMailboxId, destinationMailboxId },
 					"Another move between the same two folders claimed this message first; marker kept for the IMAP push",
 				);
-				return "filed";
+				return { outcome: "filed", push: { event } };
 			}
 			await this.markerService.delete(messageId);
 			this.log.info(
 				{ messageId, accountId, sourceMailboxId, destinationMailboxId },
 				"Placement move not applied: something else claimed this message's placement first",
 			);
-			return "skipped";
+			return { outcome: "skipped" };
 		}
 
-		await this.reconcileAddresses(accountConfigId, messageId);
-
-		// The queue kick is a serious operational step, not a routine one — a
-		// failure here MUST propagate (never swallowed): the marker stays
-		// `pending`, the surrounding body-sync call fails, SQS redelivers, and
-		// a repeated failure reaches the alarmed message-mgmt DLQ. The state
-		// engine makes this *recoverable* (the recovery branch above drives a
-		// surviving `pending` marker forward on the next call) — it must never
-		// make it *quiet*.
-		await this.enqueuePush({ accountId, accountConfigId, messageId });
-		await this.markerService.updateState(messageId, "queued");
+		await this.addressService.reconcileJunkOnlyForMessage(
+			messageId,
+			await junkRoles(),
+		);
 
 		this.log.info(
 			{ messageId, accountId, sourceMailboxId, destinationMailboxId },
-			"Placement move applied locally; pending marker queued for IMAP push",
+			"Placement move applied locally; its push goes to the queue next",
 		);
-		return "filed";
+		return { outcome: "filed", push: { event, marker } };
 	};
 
 	/**
@@ -340,9 +434,9 @@ export class PlacementMoveService {
 	 * A mail that is still in its folder is left to the run that finds it there.
 	 *
 	 * The mail is listed again where it is, because the cut-off can have come
-	 * before the search index knew. Only the push, not the state: an earlier push
-	 * can have dropped the marker by now, and a push of a pending marker also sets
-	 * the addresses right.
+	 * before the search index knew. Only the push, not the state: the cut-off can
+	 * have come before the addresses too, and a push of a pending marker sets them
+	 * right.
 	 */
 	finishStartedMoves = async (accountIds: readonly string[]): Promise<void> => {
 		const markers = await this.markerService.listByAccountIds(accountIds);
@@ -351,44 +445,32 @@ export class PlacementMoveService {
 			pending.map(({ messageId }) => messageId),
 		);
 		const rowOf = new Map(messages.map((row) => [row.messageId, row]));
-		await sideBySide(pending, async (marker) => {
+		const ended = await this.startAndPush(pending, async (marker) => {
 			const { accountId, accountConfigId, messageId } = marker;
 			const mailboxId = marker.destinationMailboxId;
 			const row = rowOf.get(messageId);
-			if (row?.mailboxId !== mailboxId) return;
+			if (row?.mailboxId !== mailboxId) return { outcome: "skipped" };
 			const { uid } = row;
 			await this.messageService.transitionPlacement(
 				messageId,
 				{ status: MessageStatus.moving, mailboxId, uid },
 				{ listedAt: { mailboxId, uid } },
 			);
-			await this.enqueuePush({ accountId, accountConfigId, messageId });
+			return {
+				outcome: "filed",
+				push: { event: { accountId, accountConfigId, messageId } },
+			};
 		});
+		outcomesOf(ended);
 	};
 
-	private reconcileAddresses = async (
-		accountConfigId: string,
-		messageId: string,
-	): Promise<void> => {
-		await this.addressService.reconcileJunkOnlyForMessage(
-			messageId,
-			await this.mailboxSpecialUseService.resolveJunkRolesForConfig(
-				accountConfigId,
-			),
-		);
-	};
+	private junkRolesOf = (accountConfigId: string): Promise<JunkRoleMailboxes> =>
+		this.mailboxSpecialUseService.resolveJunkRolesForConfig(accountConfigId);
 
-	private enqueuePush = async (params: {
-		accountId: string;
-		accountConfigId: string;
-		messageId: string;
-	}): Promise<void> => {
-		const event: PlacementMovePushEvent = {
-			type: "PLACEMENT_MOVE_PUSH",
-			eventId: randomUUID(),
-			timestamp: Date.now(),
-			...params,
-		};
-		await this.queue.send({ body: event });
-	};
+	private pushOf = (params: OwedPush["event"]): PlacementMovePushEvent => ({
+		type: "PLACEMENT_MOVE_PUSH",
+		eventId: randomUUID(),
+		timestamp: Date.now(),
+		...params,
+	});
 }

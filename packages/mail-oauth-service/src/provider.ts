@@ -30,7 +30,10 @@ export interface AccountProvider {
 			refreshToken: string,
 			service: AccountServiceName,
 		): Promise<AccessToken>;
-		/** Whether two addresses are one mailbox at this provider. */
+		/**
+		 * Whether two addresses are one mailbox at this provider. Also takes the
+		 * login of an account on its mail server, which can be without a domain.
+		 */
 		sameMailbox(a: string, b: string): boolean;
 	};
 	/** Holds for every account on its mail server, also one with an app password. */
@@ -47,7 +50,10 @@ export interface AccountProvider {
 	mail?: {
 		imap: ServerAddress;
 		smtp: ServerAddress;
-		/** The server files a copy of a sent mail in Sent by itself. */
+		/**
+		 * The server files a copy of a sent mail in Sent by itself. Then remit looks
+		 * for that copy, and stores none of its own.
+		 */
 		savesSentCopy: boolean;
 	};
 	/** Speaks iCalendar, so the core never sees the provider's own format. */
@@ -80,6 +86,8 @@ export interface AccountProvider {
 			icalUid: string,
 			recurrenceId: string,
 		): Promise<RemotePart | UnreadablePart | null>;
+		/** The `writtenBy` that a part had when the calendar store kept this text of it. */
+		writtenByOf(icalData: string): RemotePart["writtenBy"];
 		/** No answer is not a result: the call throws, and the job reads before it does anything else. */
 		write(token: string, write: RemoteWrite): Promise<RemoteWriteResult>;
 	};
@@ -158,8 +166,11 @@ export interface RemotePart {
 	icalData: string;
 	/** Guards a write: the provider refuses one that names an older version. */
 	version: string;
-	/** The id of remit's last write that landed on this part. Empty when none did. */
-	writtenBy: string;
+	/**
+	 * The id of the last write of each `writer` that landed on this part. On a
+	 * shared calendar several people can use remit.
+	 */
+	writtenBy: Readonly<Record<string, string>>;
 	/** The provider's own copy. The core never looks inside or stores it. */
 	original: unknown;
 }
@@ -195,20 +206,28 @@ export type EventField =
 	  }
 	| { kind: "Guest"; email: string };
 
-export type RemoteWrite =
+/** Goes on the event, beside those of other writers. */
+export interface WriteSignature {
+	writer: string;
+	writeId: string;
+}
+
+export type RemoteWrite = WriteSignature &
 	/**
 	 * Leaves the guests out: they follow in a `Save`, which has a version. The
 	 * `eventId` is new, and has the same form for every provider: 32 hex digits.
 	 */
-	| { kind: "Create"; writeId: string; at: PartAddress; icalData: string }
-	| {
-			kind: "Save";
-			writeId: string;
-			read: RemotePart;
-			icalData: string;
-			changed: EventField[];
-	  }
-	| { kind: "Delete"; read: RemotePart };
+	(
+		| { kind: "Create"; at: PartAddress; icalData: string }
+		| {
+				kind: "Save";
+				read: RemotePart;
+				icalData: string;
+				changed: EventField[];
+		  }
+		/** Leaves its id on the event too, so a delete that somebody undid still shows. */
+		| { kind: "Delete"; read: RemotePart }
+	);
 
 export type RemoteWriteResult =
 	| { kind: "Written"; part: RemotePart }

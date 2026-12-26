@@ -55,7 +55,9 @@ const personProperty = (
 	return property;
 };
 
-const parsedOrThrow = async (icalData: string): Promise<ParsedCalendar> => {
+export const parsedOrThrow = async (
+	icalData: string,
+): Promise<ParsedCalendar> => {
 	const parsed = await parseCalendar(icalData);
 	if (!parsed.ok) {
 		throw new Error(

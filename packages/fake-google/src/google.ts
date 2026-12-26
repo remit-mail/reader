@@ -1,6 +1,7 @@
 import { randomInt } from "node:crypto";
 import { Calendar, pageSize } from "./calendar.js";
 import { ApiError, notCovered } from "./errors.js";
+import { Mail } from "./mail.js";
 import { Reports } from "./reports.js";
 import { type Client, SignIn } from "./sign-in.js";
 import type { Controls, Failure, GuestMessage, Place } from "./types.js";
@@ -32,6 +33,7 @@ export interface ApiRequest {
 /** Everything the stand-in knows. It lives in memory and ends with the process. */
 export class Google {
 	readonly signIn: SignIn;
+	readonly mail: Mail;
 	readonly reports: Reports;
 	readonly failures: Failure[] = [];
 	readonly #calendars = new Map<string, Calendar[]>();
@@ -41,6 +43,7 @@ export class Google {
 	constructor(client: Client) {
 		const now = () => Date.now() + this.#ahead;
 		this.signIn = new SignIn(client, now);
+		this.mail = new Mail(this.signIn);
 		this.reports = new Reports(now);
 	}
 
@@ -83,6 +86,11 @@ export class Google {
 			this.#at(place).patch(eventId, patch),
 		deleteEvent: (place, eventId) => this.#at(place).delete(eventId),
 		expireCursors: (place) => this.#at(place).expireCursors(),
+		mailServers: () => this.mail.addresses(),
+		refuseNextLogin: (server) => {
+			this.mail.refusals.push(server);
+		},
+		sentMails: () => this.mail.sent,
 		failNext: (failure) => {
 			for (let left = failure.times ?? 1; left > 0; left -= 1) {
 				this.failures.push(failure);

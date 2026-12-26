@@ -1,4 +1,8 @@
-import type { SyncCalendarEvent } from "@remit/data-ports/calendar-events";
+import type {
+	CalendarJobEvent,
+	PushCalendarChangeEvent,
+	SyncCalendarEvent,
+} from "@remit/data-ports/calendar-events";
 import type {
 	EmptyTrashEvent,
 	MessageCopyEventV3 as MessageCopyEvent,
@@ -11,6 +15,7 @@ export type {
 	MessageCopyEvent,
 	MessageDeleteEvent,
 	MessageMoveEvent,
+	PushCalendarChangeEvent,
 	SyncCalendarEvent,
 };
 
@@ -108,11 +113,17 @@ export type MailboxManagementEvent =
 	| MailboxDeleteEvent;
 
 /**
- * Event for appending a sent message to the Sent mailbox via IMAP APPEND.
+ * Event for appending a sent message to the Sent mailbox via IMAP APPEND, or for
+ * finding the copy that the server filed there itself.
  */
 export interface AppendSentMessageEvent extends BaseEvent {
 	type: "APPEND_SENT_MESSAGE";
 	outboxMessageId: string;
+	/**
+	 * `contentHashOf` the mail as it went out, over `SENT_COPY_HEADERS`, when the
+	 * server that took it files a copy in Sent by itself. Then that copy is looked for, and none is stored.
+	 */
+	filedContentHash?: string;
 }
 
 /**
@@ -156,7 +167,7 @@ export interface DeleteAccountObjectsEvent {
 /** Union of all event types the worker can process (including non-IMAP ones). */
 export type WorkerEvent =
 	| ImapEvent
-	| SyncCalendarEvent
+	| CalendarJobEvent
 	| DeleteAccountObjectsEvent;
 
 export type MessageManagementEvent =

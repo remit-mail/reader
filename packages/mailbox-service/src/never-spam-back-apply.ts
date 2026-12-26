@@ -13,7 +13,7 @@ import {
 	placementVerdictRecord,
 } from "./heuristics/classifyPlacement.js";
 import type { PlacementMoveService } from "./placement-move.js";
-import { sideBySide } from "./side-by-side.js";
+import { outcomesOf } from "./side-by-side.js";
 
 const NEVER_SPAM_BACKAPPLY_LIMIT = 500;
 
@@ -27,7 +27,7 @@ export interface NeverSpamBackApplyDeps {
 	messageService: Pick<IMessageRepository, "listSenderJunk">;
 	placementMoveService: Pick<
 		PlacementMoveService,
-		"finishStartedMoves" | "moveMessage"
+		"finishStartedMoves" | "moveSideBySide"
 	>;
 	fanoutQueue: Pick<QueueProducer<AccountFanoutEvent>, "send">;
 }
@@ -60,7 +60,7 @@ const NEVER_SPAM_DECISION: PlacementDecision = {
 
 /**
  * Wait, not reconcile (imap-mutations R2/R3): the selection skips rows a user
- * move or a spam report has placed, and `moveMessage` binds to the settled row
+ * move or a spam report has placed, and the move binds to the settled row
  * still in Junk, so a user move that lands after the selection wins and the
  * message is counted as skipped. A redelivery re-selects what is still in
  * Junk, so the verdict is stored with the move, and a move that had already
@@ -123,18 +123,21 @@ export const backApplyNeverSpam = async (
 			});
 		}
 	}
-	await sideBySide(mails, async (mail) => {
-		const outcome = await deps.placementMoveService.moveMessage(
+	const outcomes = outcomesOf(
+		await deps.placementMoveService.moveSideBySide(
 			event.accountConfigId,
-			mail.messageId,
-			mail.inboxMailboxId,
-			mail.accountId,
-			mail.junkMailboxId,
-			verdict,
-		);
-		if (outcome === "filed") result.moved += 1;
-		else result.skipped += 1;
-	});
+			mails,
+			async (mail) => [
+				mail.messageId,
+				mail.inboxMailboxId,
+				mail.accountId,
+				mail.junkMailboxId,
+				verdict,
+			],
+		),
+	);
+	result.moved = outcomes.filter((outcome) => outcome === "filed").length;
+	result.skipped = outcomes.length - result.moved;
 	// A next round only after one that moved something, so the rounds end.
 	if (!limitReached || result.moved === 0) return result;
 	await deps.fanoutQueue.send({ body: event });
