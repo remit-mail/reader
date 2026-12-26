@@ -9,7 +9,8 @@ export interface AccountConfigCreator {
 /**
  * The one way an AccountConfig row comes into being. Its id is derived from the
  * caller's identity, so the row is its own owner: `userId` is the id itself,
- * whichever path materializes it first.
+ * whichever path materializes it first. A row that is being deleted takes
+ * everything that hangs off it along, so nothing new is added to it.
  */
 export const ensureAccountConfig = async (
 	accountConfig: AccountConfigCreator,
@@ -21,6 +22,11 @@ export const ensureAccountConfig = async (
 			if (err instanceof NotFoundError) return undefined;
 			throw err;
 		});
+	if (existing?.deletedAt !== undefined) {
+		throw new ConflictError(
+			"This Remit account is still being deleted. Try again when that is done.",
+		);
+	}
 	if (existing) return existing;
 
 	return accountConfig

@@ -407,9 +407,9 @@ const wakeOwedFlagPushes = async (
 /**
  * Ask once more for the texts that are still missing long after their mail came in.
  * The job that came with such a mail is over. The warning is started over before the
- * job is sent, and a warning that began that late says that this mail was asked for,
- * whatever other jobs failed on it. The round does it rather than message sync,
- * because an unchanged folder skips message sync.
+ * job is sent. A warning that began that late and has a failed round says that this
+ * mail was asked for, whatever other jobs failed on it. The round does it rather than
+ * message sync, because an unchanged folder skips message sync.
  */
 const askForMissingTexts = async (
 	ctx: ProcessContext,
