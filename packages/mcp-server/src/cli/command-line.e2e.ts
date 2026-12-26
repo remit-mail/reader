@@ -458,6 +458,22 @@ it("sends a mail once, although the program is killed and the connection drops",
 	const account = await made.json();
 	assert.equal(made.status, 200, JSON.stringify(account));
 
+	// Nothing listens on the port for reading mail, and sending works.
+	const tested = await remit(
+		[
+			...["accounts", "test-connection", "--json", "--account-id"],
+			...[account.accountId, "--username", EMAIL],
+			...["--imap-host", "127.0.0.1", "--imap-port", "1"],
+			...["--imap-tls=false", "--imap-start-tls=false"],
+		],
+		{ env: { REMIT_TOKEN: scriptToken, REMIT_SERVER: origin } },
+	);
+	assert.equal(tested.code, 1, tested.stderr);
+	assert.match(tested.stderr, /imapSuccess is false/);
+	const { imapError, ...connections } = JSON.parse(tested.stdout);
+	assert.deepEqual(connections, { imapSuccess: false, smtpSuccess: true });
+	assert.ok(imapError);
+
 	const raw = Buffer.from(
 		"From: Lee <lee@example.com>\r\nTo: owner@remit.test\r\nSubject: Lunch\r\n\r\nOn Friday?\r\n",
 	);
@@ -597,6 +613,26 @@ kill -9 "$(ps -o ppid= -p $PPID | tr -d ' ')"
 		{ textBody, status },
 		{ textBody: "Mine.\nFirst.", status: "draft" },
 	);
+
+	// A script that lost the answer makes the draft again, before anybody is in it.
+	const make = async (text: string) => {
+		const to = ["--account-id", account.accountId, "--empty-to-addresses"];
+		const key = ["--draft-key", "key-of-this-draft", "--json"];
+		const command = ["drafts", "create", ...to, ...key, "--text-body", text];
+		return remit(command, { env });
+	};
+	const noneInTo = await make("Who gets this?");
+	assert.equal(noneInTo.code, 0, noneInTo.stderr);
+	const repeat = await make("Older.");
+	assert.deepEqual(JSON.parse(repeat.stdout), JSON.parse(noneInTo.stdout));
+	const nobody = JSON.parse(noneInTo.stdout).outboxMessageId;
+	assert.match((await remit(["outbox"], { env })).stdout, /\(nobody\)/);
+	const unaddressed = await remit(["send", nobody], { env });
+	assert.match(unaddressed.stderr, /nobody to send to/);
+	await remit(["drafts", "delete", nobody, "--yes"], { env });
+	const tooLate = await make("Back again.");
+	assert.equal(tooLate.code, 1);
+	assert.match(tooLate.stderr, /no longer there/);
 
 	// A forward without its original only goes out when somebody says so.
 	const forward = await drafted("For you.");

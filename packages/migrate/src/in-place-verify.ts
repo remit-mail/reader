@@ -31,6 +31,7 @@ export const ADDED_COLUMNS: ReadonlyMap<string, string> = new Map([
 	["auth_jwks.alg", "auth 0001"],
 	["auth_jwks.crv", "auth 0001"],
 	["account.sync_requested_at", "app 0006"],
+	["account_export_request.missing_mail_count", "app 0008"],
 	["message.content_hash", "mail 0025"],
 	["outbox_message.missing_original_id", "mail 0028"],
 ]);

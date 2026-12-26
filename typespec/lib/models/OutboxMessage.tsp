@@ -212,8 +212,7 @@ model CreateOutboxMessageInput {
   @doc("Account to send from")
   accountId: UUID;
 
-  @doc("Recipient addresses (To)")
-  @minItems(1)
+  @doc("Recipient addresses (To). Empty for a draft that nobody is in yet. A mail without anybody in To, Cc or Bcc is not sent.")
   toAddresses: string[];
 
   @doc("CC recipient addresses")
@@ -243,6 +242,11 @@ model CreateOutboxMessageInput {
   @doc("Whether to send immediately or save as draft")
   @harmlessWhen(false)
   sendImmediately?: boolean = false;
+
+  @doc("A key you make up for this draft, such as a random UUID, so that you can repeat the request when its answer got lost. The first request with a key makes the draft. A repeat makes and changes nothing, whatever else is in it: the answer is the mail as it is now, with its own text and `status`. Refused with 409 `draft_gone` once that draft was sent, deleted or given another id. Not together with `sendImmediately`.")
+  @minLength(16)
+  @maxLength(64)
+  draftKey?: string;
 }
 
 @doc("Input for drafting a reply to a message, or a forward of it")
