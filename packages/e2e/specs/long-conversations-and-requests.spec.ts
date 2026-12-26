@@ -38,6 +38,12 @@ const MINUTE = 60_000;
 /** The address of one mail, with its sender, its text and its files. */
 const ONE_MAIL = /\/api\/messages\/[a-z0-9]{25}$/;
 
+/** The address of the rows in the unified inbox, without the one that counts. */
+const LIST = /\/api\/threads\?(?!.*results=false)/;
+
+/** The part of the app that draws a list. It is loaded as a file of its own. */
+const LIST_VIEW = "**/assets/CollectionPane-*.js";
+
 /** A conversation of `length` mails, the newest a minute old. The first is unread. */
 const conversation = (subject: string, length: number): Message[] => {
 	const id = (turn: number) =>
@@ -163,6 +169,13 @@ test.describe("Long conversations, searches and the count of requests", () => {
 		const requests = countRequests(page);
 		await page.clock.install();
 
+		// The app reads ahead what it is about to show. When it draws the page or the
+		// mail before that answer is in, it reads it a second time (reader-ui#347). So
+		// the answer comes first here, for the list and for the mail.
+		const listAnswered = page
+			.waitForResponse(LIST)
+			.then((response) => response.finished());
+		await holdRoute(page, LIST_VIEW, { until: listAnswered });
 		await requests.during("opening the app", HIGHEST.openTheApp, async () => {
 			await page.goto("/mail");
 			await expect(row(UNREAD)).toBeVisible();
@@ -173,8 +186,6 @@ test.describe("Long conversations, searches and the count of requests", () => {
 			"opening an unread mail",
 			HIGHEST.openAnUnreadMail,
 			async () => {
-				// The row under the pointer has its mail read ahead. A click before that
-				// answer is in reads the mail a second time (reader-ui#347).
 				const readAhead = page.waitForResponse(ONE_MAIL);
 				await row(UNREAD).hover();
 				await (await readAhead).finished();
