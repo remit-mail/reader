@@ -62,10 +62,23 @@ export const openD1TestStore = async (
 	close: () => Promise<void>;
 }> => {
 	const miniflare = new Miniflare({
-		modules: true,
-		script: "export default {};",
 		cf: false,
-		d1Databases: { DB: sets.join("-") },
+		enableDevRegistry: false,
+		workers: [
+			{
+				config: {
+					name: "d1",
+					compatibilityDate: "2000-01-01",
+					manifest: {
+						mainModule: "index.mjs",
+						modules: {
+							"index.mjs": { type: "esm", contents: "export default {};" },
+						},
+					},
+					env: { DB: { type: "d1", id: sets.join("-") } },
+				},
+			},
+		],
 	});
 	const d1 = await miniflare.getD1Database("DB");
 	const statements = sets

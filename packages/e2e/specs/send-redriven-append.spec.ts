@@ -11,16 +11,17 @@
  * has two copies of a message they sent once.
  *
  * A redelivery is the queue's doing, not the app's, so nothing a user can press
- * produces one. The event is put back on `remit-message-mgmt` directly, which
- * is the only reason this suite reaches the queue at all (`src/queue.ts`).
+ * produces one. The event is put on a queue directly (`src/queue.ts`), in the line
+ * of this account.
  *
  * The assertions are per subject, stamped with the moment the spec ran, because
  * the SMTP sink and the Sent folder are read by every send spec in the run.
- * Draining the queue proves the redelivery was handled rather than pending, and
- * the barrier send behind it proves anything it had wrongly enqueued ran first;
- * the dead-letter queue is read at the end because a redelivery that crashes
- * the worker is the same defect wearing a different face — the user's message
- * is filed, and the operator is paged for it.
+ * An account's line is one FIFO group, so a move behind the redelivery runs only
+ * once the redelivery is done, whatever other specs left on the queue. The job files
+ * its copy itself, so what the counts read then is final. The dead-letter queue is
+ * read at the end because a redelivery that crashes the worker is the same defect
+ * wearing a different face — the user's message is filed, and the operator is paged
+ * for it.
  */
 
 import { ApiClient, waitFor } from "../src/api.js";
@@ -31,10 +32,8 @@ import { waitForOutboxStatus } from "../src/outbox.js";
 import { type IsolatedRun, provisionIsolatedRun } from "../src/provision.js";
 import {
 	enqueueAppendSentMessage,
-	MESSAGE_MGMT_DLQ,
-	MESSAGE_MGMT_QUEUE,
+	MAILBOXES_DLQ,
 	readVisibleBodies,
-	waitForQueueDrained,
 } from "../src/queue.js";
 import { countAcceptedMessages } from "../src/smtp-sink.js";
 
@@ -42,13 +41,20 @@ const RECIPIENT = "ada@remit.test";
 
 const BODY = "Sent once, and the filing event delivered twice.";
 
+const FOLDER = "Behind the redelivery";
+const MOVED = `Moved behind the redelivery ${Date.now()}`;
+
 test.describe("A redelivered filing event (#925)", () => {
 	let run: IsolatedRun;
 	let api: ApiClient;
+	let movedId: string;
+	let folder: { mailboxId: string };
 
 	test.beforeAll(async () => {
 		test.setTimeout(180_000);
-		run = await provisionIsolatedRun("E2E Redriven Append");
+		run = await provisionIsolatedRun("E2E Redriven Append", [
+			{ subject: MOVED },
+		]);
 		api = new ApiClient(run);
 
 		// Without a Sent folder the row settles `unfiled` instead of being deleted,
@@ -59,6 +65,8 @@ test.describe("A redelivered filing event (#925)", () => {
 			(boxes) => boxes.some((box) => box.fullPath === "Sent"),
 			{ timeoutMs: 90_000, what: "the Sent folder to sync" },
 		);
+		movedId = await api.messageIdForSubject(run.inboxId, MOVED);
+		folder = await api.createSettledMailbox(run.accountId, FOLDER);
 	});
 
 	test("files no second copy when the append event comes back", async () => {
@@ -66,7 +74,6 @@ test.describe("A redelivered filing event (#925)", () => {
 
 		const stamp = Date.now();
 		const subject = `Redriven append ${stamp}`;
-		const barrierSubject = `Redriven append barrier ${stamp}`;
 
 		const { outboxMessageId } = await api.sendMessage({
 			accountId: run.accountId,
@@ -87,20 +94,11 @@ test.describe("A redelivered filing event (#925)", () => {
 		expect(await countAcceptedMessages(subject)).toBe(1);
 
 		await enqueueAppendSentMessage(run.accountId, outboxMessageId);
-		await waitForQueueDrained(MESSAGE_MGMT_QUEUE);
-
-		// A second APPEND would ride the same queue this barrier rides, so once the
-		// barrier is on the mail server, what the counts below read is final.
 		await drainWithBarrier(
 			async () => {
-				await api.sendMessage({
-					accountId: run.accountId,
-					toAddresses: [RECIPIENT],
-					subject: barrierSubject,
-					textBody: "Barrier.",
-				});
+				await api.moveMessages([movedId], folder.mailboxId);
 			},
-			{ imapUser: run.imapUser, mailbox: "Sent", subject: barrierSubject },
+			{ imapUser: run.imapUser, mailbox: FOLDER, subject: MOVED },
 		);
 
 		expect(
@@ -108,7 +106,7 @@ test.describe("A redelivered filing event (#925)", () => {
 		).toHaveLength(1);
 		expect(await countAcceptedMessages(subject)).toBe(1);
 
-		const deadLettered = await readVisibleBodies(MESSAGE_MGMT_DLQ);
+		const deadLettered = await readVisibleBodies(MAILBOXES_DLQ);
 		expect(
 			deadLettered.filter((body) => body.includes(outboxMessageId)),
 			"the redelivered filing event dead-lettered instead of being absorbed",
