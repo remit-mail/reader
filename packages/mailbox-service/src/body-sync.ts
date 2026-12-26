@@ -98,11 +98,7 @@ import { MailboxCursorPausedError } from "./mailbox-cursor.js";
 import { denormalizeMessageCategory } from "./message-category.js";
 import { isMessageGoneFromOpenMailbox } from "./message-presence.js";
 import type { PlacementMoveService } from "./placement-move.js";
-import {
-	isGivenBack,
-	isPlacementUnsettled,
-	uidMailboxIdOf,
-} from "./placement-settled.js";
+import { isPlacementUnsettled, uidMailboxIdOf } from "./placement-settled.js";
 import { type QuarantineService, shapeFromMessageData } from "./quarantine.js";
 import {
 	readMailSenderPlacement,
@@ -1445,60 +1441,39 @@ export class BodySyncService {
 			);
 		}
 
-		return this.reconcileGoneMessage(message, accountId, mailboxPath);
+		return this.refuseDepartedMessage(message, accountId, mailboxPath);
 	}
 
 	/**
-	 * The server no longer holds the message at the row's UID. A row with our
-	 * own move or delete in flight belongs to that mutation (409), and one that was
-	 * given back belongs to the search for its mail. A settled row
-	 * is removed with its thread entries, but only while its placement still
-	 * matches what was read (imap-mutations R3); losing that predicate is a 409
-	 * like any other lost placement transition.
+	 * The mail is not at the row's UID. Only this folder was asked, so the row stays:
+	 * a sync round or the last attempt of the body job has the mail searched for in
+	 * every folder. This read doesn't ask for that itself. The app reads an open mail
+	 * again after each search, and would then start the next one.
+	 *
+	 * A row that a move or delete of our own is taking along, or took along during
+	 * this read, answers 409: a later read can succeed.
 	 */
-	private async reconcileGoneMessage(
-		message: MessageItem,
+	private async refuseDepartedMessage(
+		{ messageId, mailboxId, uid }: MessageItem,
 		accountId: string,
 		mailboxPath: string,
 	): Promise<never> {
-		const { messageId, uid } = message;
-		if (isPlacementUnsettled(message) || isGivenBack(message)) {
+		const current = await this.messageService.get(messageId);
+		if (
+			isPlacementUnsettled(current) ||
+			current.mailboxId !== mailboxId ||
+			current.uid !== uid
+		) {
 			throw new MessagePlacementUnsettledError(
-				`Message ${messageId} is not at its UID, and its own move, delete or search settles that`,
+				`Message ${messageId} is on its way to another place, so ${mailboxPath} doesn't have it`,
 				accountId,
 				messageId,
 				"in_flight",
 			);
 		}
-
-		const reconciled = await this.messageService.deleteIfPlacement(
-			messageId,
-			{
-				status: message.status,
-				syncStatus: message.syncStatus,
-				mailboxId: message.mailboxId,
-				uid,
-			},
-			"MayReturn",
-		);
-
-		if (!reconciled) {
-			throw new MessagePlacementUnsettledError(
-				`Message ${messageId} changed placement while its absence from ${mailboxPath} was being reconciled`,
-				accountId,
-				messageId,
-				"in_flight",
-			);
-		}
-
 		this.log.info(
-			{
-				metric: "message_gone_stale_row_reconciled",
-				messageId,
-				uid,
-				mailboxPath,
-			},
-			"Message no longer on the mail server (expunged or moved by another client); stale row reconciled",
+			{ messageId, accountId, uid, mailboxPath },
+			"Message is no longer in its folder on the mail server; its row stays",
 		);
 		throw new MessageGoneFromServerError(messageId);
 	}

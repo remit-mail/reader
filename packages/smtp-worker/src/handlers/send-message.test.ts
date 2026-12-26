@@ -535,7 +535,8 @@ describe("handleSendMessage", () => {
 	});
 
 	it("drops the event when the account is deleted (tombstone fence)", async () => {
-		const a = await arrange(w, { account: { deletedAt: Date.now() } });
+		const a = await arrange(w);
+		await w.repos.account.update(a.accountId, { deletedAt: Date.now() });
 
 		await handleSendMessage(a.event, w.ctx, 1);
 
@@ -1093,6 +1094,32 @@ describe("handleSendMessage OAuth reauth/ACK contract", () => {
 			assert.equal(account.oauthRefreshTokenHash, storedSecret("newer"));
 		});
 	}
+
+	it("blocks the message, as one that did not arrive, when the server refuses the new sign-in too", async () => {
+		w.close();
+		w = await openWorld({ authResponse: "535 5.7.8 Token rejected\r\n" });
+		const a = await arrange(w, { account: oauthAccount });
+		const { getSocket } = w.ctx;
+
+		await handleSendMessage(
+			a.event,
+			{
+				...w.ctx,
+				getSocket: async (request, callback) => {
+					if (w.requests.length === 0)
+						await w.repos.account.update(a.accountId, {
+							oauthRefreshTokenHash: storedSecret("newer"),
+						});
+					getSocket(request, callback);
+				},
+			},
+			MAX_ATTEMPTS,
+		);
+
+		assert.equal(w.smtp.authCommands.length, 2);
+		await assertBlockedOnReauth(w, a);
+		assert.equal((await outboxRow(w, a)).mayHaveArrivedAt, undefined);
+	});
 
 	for (const [what, sendsAgain, status] of [
 		["another process ended the job", false, OutboxMessageStatus.failed],

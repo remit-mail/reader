@@ -23,8 +23,7 @@
 # failure — a failed VACUUM, a failed age, a failed upload — and its exit code
 # is what the outer loop's `if !` sees, instead of silently "succeeding".
 #
-# The VACUUM INTO itself lives in snapshot-db.sh, shared with `remit update`
-# (RFC 037 R8). The two scripts are mounted beside each other, so $0's directory
+# The VACUUM INTO itself lives in snapshot-db.sh. The two scripts are mounted beside each other, so $0's directory
 # resolves it in the container and in a checkout alike.
 if [ "${1:-}" = "--run-once" ]; then
 	set -eu

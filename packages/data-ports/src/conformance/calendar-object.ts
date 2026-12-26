@@ -250,6 +250,32 @@ export function calendarObjectRepositoryConformance(
 			assert.equal(objects[0]?.calendarObjectId, mine.calendarObjectId);
 		});
 
+		test("listInIdOrder goes through the collection in pages, also when what it gave is deleted", async () => {
+			const calendarId = harness.makeId();
+			await repo.put(objectInput(harness.makeId()));
+			const ids: string[] = [];
+			for (const name of ["a", "b", "c", "d", "e"]) {
+				const { calendarObjectId } = await repo.put(
+					objectInput(calendarId, { resourceName: name, icalUid: name }),
+				);
+				ids.push(calendarObjectId);
+			}
+
+			const pages: string[][] = [];
+			let after: string | undefined;
+			do {
+				const page = await repo.listInIdOrder(calendarId, { after, limit: 2 });
+				pages.push(page.map((object) => object.calendarObjectId));
+				for (const { calendarObjectId } of page) {
+					await repo.delete(calendarId, calendarObjectId);
+				}
+				after = page.at(-1)?.calendarObjectId;
+			} while (after);
+
+			const [first, second, third, fourth, fifth] = ids.sort();
+			assert.deepEqual(pages, [[first, second], [third, fourth], [fifth], []]);
+		});
+
 		test("listVersions gives the tag and the first export stamp of each resource", async () => {
 			const calendarId = harness.makeId();
 			const stamped = (...stamps: string[]) =>

@@ -20,9 +20,12 @@ import {
 import { CanonicalMailboxRole } from "@remit/domain-enums";
 import { eq } from "drizzle-orm";
 import type { RepositoryDb } from "../db.js";
+import { NotFoundError } from "../error.js";
 import { randomId } from "../id.js";
 import { mailboxSpecialUseTable, mailboxTable } from "../schema/i4-mailbox.js";
 import { inList } from "./in-list.js";
+import { insertWhere } from "./sighted-mail.js";
+import { folderExists } from "./still-there.js";
 
 type DB = RepositoryDb;
 
@@ -110,15 +113,9 @@ export class MailboxSpecialUseRepo implements IMailboxSpecialUseRepository {
 		mailboxId: string,
 		specialUse: MailboxSpecialUseValue,
 	): Promise<MailboxSpecialUseItem> {
-		const [row] = await this.db
-			.insert(mailboxSpecialUseTable)
-			.values({
-				mailboxSpecialUseId: randomId(),
-				mailboxId,
-				specialUse,
-			})
-			.returning();
-		return rowToSpecialUse(row);
+		const [row] = await this.createMany(mailboxId, [specialUse]);
+		if (!row) throw new NotFoundError(`Mailbox not found: ${mailboxId}`);
+		return row;
 	}
 
 	async createMany(
@@ -131,10 +128,12 @@ export class MailboxSpecialUseRepo implements IMailboxSpecialUseRepository {
 			mailboxId,
 			specialUse,
 		}));
-		const rows = await this.db
-			.insert(mailboxSpecialUseTable)
-			.values(values)
-			.returning();
+		const rows = await insertWhere(
+			this.db,
+			mailboxSpecialUseTable,
+			values,
+			folderExists(this.db, mailboxId),
+		).returning();
 		return rows.map(rowToSpecialUse);
 	}
 

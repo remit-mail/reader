@@ -6,18 +6,22 @@ import {
 	guardConnectionCursor,
 	type IImapConnection,
 	isCursorRebuildNeeded,
+	isGivenBack,
 	isMessageGoneFromOpenMailbox,
 	isPlacementUnsettled,
 	MailboxCursorPausedError,
+	MailLeftFolderError,
 	resolveExhaustedFlagPushFailure,
 } from "@remit/mailbox-service";
 import { isAccountDeleted } from "../account-check.js";
 import { tellChangeUndone } from "../change-undone.js";
 import type { BorrowedConnection } from "../connection-pool.js";
 import type { ProcessContext } from "../context.js";
+import { emitFrom } from "../emit.js";
 import type { FlagPushEvent } from "../events.js";
 import { withOAuthLifecycle } from "../with-oauth-lifecycle.js";
 import { buildLifecycleDeps } from "../with-oauth-lifecycle-deps.js";
+import { emitMailboxResync } from "./message-move.js";
 
 /**
  * How long a change may still go out. Meanwhile the person can have changed the
@@ -66,8 +70,10 @@ const isTooLate = (marker: MessageFlagPushItem): boolean =>
  *   the time this event is processed, and `markerService.find` returns the
  *   CURRENT marker. One that replaces it during the push is kept, because the
  *   marker is deleted only while it asks for the change that was pushed.
- * - An external delete supersedes the marker entirely — handled by
- *   `resolveExhaustedFlagPushFailure`'s `reconciled` outcome.
+ * - A mail that has left its folder keeps its marker, and this job asks for a sync
+ *   of the folder, which has all mail that left searched for. An external delete
+ *   supersedes the marker entirely: when no folder has the mail, the search removes
+ *   the marker with the row.
  *
  * Cursor-guarded (#1272, epic #1281 invariant 5): the connection is wrapped
  * via `guardConnectionCursor` around the mailbox's current `openBox` choke
@@ -129,9 +135,7 @@ export const handleFlagPush = async (
 
 	const [message] = await messageService.get([messageId]);
 
-	// The message row is already gone — some other reconciliation path (body
-	// sync, placement move, a prior flag-push exhaustion) already deleted it.
-	// The marker is orphaned; drop it without touching IMAP.
+	// The row is gone, so its marker is orphaned; drop it without touching IMAP.
 	if (!message) {
 		await markerService.delete(marker);
 		log.info(
@@ -269,7 +273,8 @@ export const handleFlagPush = async (
 		if (served) {
 			await drop(served.flags.includes(flagName));
 		} else if (await isMessageGoneFromOpenMailbox(connection, message.uid)) {
-			await markerService.delete(marker);
+			// Where the mail is now, sync takes over the server's flags without a marker.
+			await undo();
 		} else {
 			throw new Error(`No flags for uid ${message.uid} in this FETCH`);
 		}
@@ -277,6 +282,19 @@ export const handleFlagPush = async (
 			{ messageId, flagName, accountId, operation: marker.operation },
 			"Flag change came too late; it is dropped and the app shows the server's state",
 		);
+	};
+
+	/**
+	 * The change stays owed: a sync round sends it to the folder where the mail is
+	 * found. The folder's sync asks for the search, and not this job, because one
+	 * sync at a time waits for a folder. So many changes ask for one search.
+	 */
+	const syncFolder = async (): Promise<void> => {
+		if (isGivenBack(message)) return;
+		await emitMailboxResync(emitFrom(ctx), {
+			accountId,
+			mailboxId: mailbox.mailboxId,
+		});
 	};
 
 	await onServer(async (scope) => {
@@ -335,6 +353,15 @@ export const handleFlagPush = async (
 					return;
 				}
 
+				if (error instanceof MailLeftFolderError) {
+					await syncFolder();
+					log.info(
+						{ messageId, flagName, accountId, operation: marker.operation },
+						"Message is no longer in its folder; its flag change stays owed",
+					);
+					return;
+				}
+
 				// Transient push failure — expected (connections drop). No alarm;
 				// queue redelivery retries from the still-durable marker.
 				if (receiveCount < config.attempts.flagPush) {
@@ -345,14 +372,8 @@ export const handleFlagPush = async (
 				// two terminal outcomes (epic invariant 3) instead of
 				// dead-lettering with no diagnosis.
 				const { outcome } = await resolveExhaustedFlagPushFailure(
-					{ messageService, log },
+					{ log },
 					{
-						placement: {
-							status: message.status,
-							syncStatus: message.syncStatus,
-							mailboxId: message.mailboxId,
-							uid: message.uid,
-						},
 						accountId,
 						accountConfigId,
 						messageId,
@@ -367,7 +388,8 @@ export const handleFlagPush = async (
 					},
 				);
 
-				if (outcome === "reconciled") {
+				if (outcome === "departed") {
+					await syncFolder();
 					return;
 				}
 

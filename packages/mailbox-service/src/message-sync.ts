@@ -52,7 +52,6 @@ import {
 	matchCursorRebuild,
 } from "./mailbox-cursor-rebuild.js";
 import { walkMimeStructure } from "./mime-walker.js";
-import { isGivenBack } from "./placement-settled.js";
 import type { QuarantineService } from "./quarantine.js";
 import type { SyncWarningRound, SyncWarningService } from "./sync-warning.js";
 import {
@@ -747,7 +746,7 @@ export class MessageSyncService {
 		);
 		// The listing can leave a mail out, and a folder can show only its newest
 		// mail. So a row without a mail stays, without a UID that could name another
-		// mail, and is searched for in every folder (`departedRowsOf`).
+		// mail, and is searched for in every folder (`unlistedRowsOf`).
 		await this.messageService.renumberUids(mailboxId, [
 			...matched.filter((row) => row.uid !== row.newUid),
 			...[...inDoubt, ...gone].map((row) => ({ ...row, newUid: 0 })),
@@ -817,7 +816,7 @@ export class MessageSyncService {
 	 * takes the normal save pipeline (#1386).
 	 *
 	 * Expunges are invisible here (CONDSTORE without QRESYNC never reports
-	 * them, RFC 7162 Section 3.1.2.1): `departedRowsOf` compares the folder with
+	 * them, RFC 7162 Section 3.1.2.1): `unlistedRowsOf` compares the folder with
 	 * its rows once all changes are read.
 	 */
 	private async syncChangedSince(params: {
@@ -1037,10 +1036,10 @@ export class MessageSyncService {
 			SyncWarningStage.Header,
 			{
 				...round,
-				givenBackUids: async (uids) =>
-					(await this.messageService.listByUids(mailbox.mailboxId, uids))
-						.filter(isGivenBack)
-						.map(({ uid }) => uid),
+				uidsWithRow: async (uids) =>
+					(await this.messageService.listByUids(mailbox.mailboxId, uids)).map(
+						({ uid }) => uid,
+					),
 			},
 		);
 	}

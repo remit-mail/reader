@@ -1,6 +1,17 @@
 import { createHash, randomUUID } from "node:crypto";
 import { openSqlite, type SqliteHandle } from "@remit/drizzle-service/sqlite";
-import { and, asc, count, eq, gt, lt, lte, type SQL, sql } from "drizzle-orm";
+import {
+	and,
+	asc,
+	count,
+	eq,
+	gt,
+	inArray,
+	lt,
+	lte,
+	type SQL,
+	sql,
+} from "drizzle-orm";
 import {
 	integer,
 	primaryKey,
@@ -71,6 +82,12 @@ export interface QueueRecord {
 	readonly contentBasedDeduplication: boolean;
 }
 
+/** `types` keeps the redrive to jobs of these types. The others stay. */
+export interface DeadLetterRedrive {
+	readonly name: string;
+	readonly types?: readonly string[];
+}
+
 export interface SendResult {
 	readonly messageId: string;
 	readonly md5OfBody: string;
@@ -101,6 +118,11 @@ export interface QueueAttributes {
 type QueueRow = typeof queues.$inferSelect;
 
 type MessageRow = typeof messages.$inferSelect;
+
+// The queue takes any body, and one that is no JSON has no type.
+const TYPE_OF_BODY = sql<
+	string | null
+>`CASE WHEN json_valid(${messages.body}) THEN ${messages.body} ->> '$.type' END`;
 
 const DEDUP_WINDOW_MS = 5 * 60 * 1000;
 
@@ -499,21 +521,24 @@ export class QueueStore {
 	}
 
 	/**
-	 * Return everything a dead-letter queue holds to the queue it came from, as
-	 * SQS StartMessageMoveTask does. Each message goes to the back of that queue
+	 * Return what a dead-letter queue holds to the queue it came from, as SQS
+	 * StartMessageMoveTask does. Each message goes to the back of that queue
 	 * with a fresh receive count, so it gets the full redelivery budget again and
 	 * a FIFO group still sees it after anything sent since.
 	 */
-	redriveDeadLetters(deadLetterName: string, now = Date.now()): number {
+	redriveDeadLetters(redrive: DeadLetterRedrive, now = Date.now()): number {
 		return this.db.transaction(
-			(): number => this.moveDeadLetters(deadLetterName, now),
+			(): number => this.moveDeadLetters(redrive, now),
 			IMMEDIATE,
 		);
 	}
 
 	// The body of a redrive, for a caller already inside a transaction:
 	// node:sqlite cannot begin one inside another.
-	private moveDeadLetters(deadLetterName: string, now: number): number {
+	private moveDeadLetters(
+		{ name: deadLetterName, types }: DeadLetterRedrive,
+		now: number,
+	): number {
 		this.requireQueue(deadLetterName);
 		const source = this.listQueues().find(
 			(queue) => queue.deadLetterTargetName === deadLetterName,
@@ -526,14 +551,19 @@ export class QueueStore {
 		const rows = this.db
 			.select()
 			.from(messages)
-			.where(eq(messages.queueName, deadLetterName))
+			.where(
+				and(
+					eq(messages.queueName, deadLetterName),
+					types && inArray(TYPE_OF_BODY, [...types]),
+				),
+			)
 			.orderBy(asc(messages.id))
 			.all();
 		for (const row of rows) this.moveToQueue(row, source.name, now);
 		return rows.length;
 	}
 
-	redriveForRelease(release: string, deadLetterNames: string[]): void {
+	redriveForRelease(release: string, redrives: DeadLetterRedrive[]): void {
 		this.db.transaction((): void => {
 			const marker = this.db
 				.select({ release: releaseRedrive.release })
@@ -542,7 +572,7 @@ export class QueueStore {
 				.get();
 			if (marker?.release === release) return;
 			const now = Date.now();
-			for (const name of deadLetterNames) this.moveDeadLetters(name, now);
+			for (const redrive of redrives) this.moveDeadLetters(redrive, now);
 			this.db
 				.insert(releaseRedrive)
 				.values({ id: 1, release })

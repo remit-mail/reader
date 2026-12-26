@@ -8,17 +8,29 @@ const REPLAYABLE = new Set([
 	"remit-body-dlq",
 	"remit-flags-dlq.fifo",
 	"remit-message-mgmt-dlq",
-]);
-
-const RESYNCED = new Set([
+	"remit-mailbox-mgmt-dlq",
 	"remit-mailboxes-dlq.fifo",
-	"remit-messages-dlq.fifo",
 ]);
 
 /**
- * Which dead-letter queues are safe to replay. Body syncs, flag pushes and
- * filings re-read the row before they act, so a replay months later does the
- * right thing or nothing. A send does not: its outbox row may still read
+ * The jobs a replay takes from a queue that carries more than one kind. The
+ * others there stay: Remit starts those anew on its own, except an Empty Trash,
+ * which the person asks for again.
+ */
+const REPLAYED_TYPES = new Map([
+	[
+		"remit-mailboxes-dlq.fifo",
+		["MAILBOX_CREATE", "MAILBOX_RENAME", "MAILBOX_DELETE"],
+	],
+]);
+
+export const replayedTypes = (deadLetterQueue: string): string[] | undefined =>
+	REPLAYED_TYPES.get(deadLetterQueue);
+
+/**
+ * Which dead-letter queues are safe to replay. Body syncs, flag pushes, filings
+ * and folder changes re-read the row before they act, so a replay months later
+ * does the right thing or nothing. A send does not: its outbox row may still read
  * `queued`, and the replay would deliver mail the user gave up on. The
  * smtp-worker reads that queue itself and settles each row instead.
  */
@@ -31,15 +43,16 @@ export const redriveVerdict = (deadLetterQueue: string): RedriveVerdict => {
 				"remit-smtp-dlq holds sends, and the smtp-worker settles them in the Outbox on its own. Replaying one can deliver mail the user stopped expecting; look in the smtp-worker's log for why one stays.",
 		};
 	}
-	if (RESYNCED.has(deadLetterQueue)) {
+	if (deadLetterQueue === "remit-messages-dlq.fifo") {
 		return {
 			kind: "refuse",
-			reason: `${deadLetterQueue} holds folder syncs, and the scheduler queues a fresh one for every folder on its own. Purge it instead.`,
+			reason:
+				"remit-messages-dlq.fifo holds folder syncs, and the scheduler queues a fresh one for every folder on its own. Purge it instead.",
 		};
 	}
 	return {
 		kind: "refuse",
-		reason: `${deadLetterQueue} is not a dead-letter queue remit redrives; it redrives remit-body-dlq, remit-flags-dlq.fifo and remit-message-mgmt-dlq.`,
+		reason: `${deadLetterQueue} is not a dead-letter queue remit redrives; it redrives ${[...REPLAYABLE].join(", ")}.`,
 	};
 };
 
@@ -49,7 +62,8 @@ export const redriveOnRelease = (store: QueueStore, release: string): void =>
 		store
 			.listQueues()
 			.map((queue) => queue.name)
-			.filter((name) => redriveVerdict(name).kind === "redrive"),
+			.filter((name) => redriveVerdict(name).kind === "redrive")
+			.map((name) => ({ name, types: replayedTypes(name) })),
 	);
 
 export interface RedriveOptions {
@@ -59,7 +73,7 @@ export interface RedriveOptions {
 }
 
 export type RedriveOutcome =
-	| { kind: "moved"; count: number }
+	| { kind: "moved"; count: number; left: number }
 	| { kind: "refused"; reason: string }
 	| { kind: "failed"; reason: string };
 
@@ -80,6 +94,9 @@ const call = async (
 	};
 };
 
+const depthIn = (body: string): number =>
+	Number(body.match(/<Value>(\d+)<\/Value>/)?.[1] ?? "0");
+
 export const redrive = async (
 	options: RedriveOptions,
 ): Promise<RedriveOutcome> => {
@@ -90,12 +107,14 @@ export const redrive = async (
 		return { kind: "refused", reason: verdict.reason };
 	}
 
-	const depth = await call(baseUrl, {
-		Action: "GetQueueAttributes",
-		QueueUrl: `${baseUrl}/${accountId}/${deadLetterQueue}`,
-		"AttributeName.1": "ApproximateNumberOfMessages",
-	});
-	if (!depth.ok) return { kind: "failed", reason: depth.reason };
+	const readDepth = () =>
+		call(baseUrl, {
+			Action: "GetQueueAttributes",
+			QueueUrl: `${baseUrl}/${accountId}/${deadLetterQueue}`,
+			"AttributeName.1": "ApproximateNumberOfMessages",
+		});
+	const before = await readDepth();
+	if (!before.ok) return { kind: "failed", reason: before.reason };
 
 	const moved = await call(baseUrl, {
 		Action: "StartMessageMoveTask",
@@ -103,10 +122,11 @@ export const redrive = async (
 	});
 	if (!moved.ok) return { kind: "failed", reason: moved.reason };
 
-	return {
-		kind: "moved",
-		count: Number(depth.body.match(/<Value>(\d+)<\/Value>/)?.[1] ?? "0"),
-	};
+	const after = await readDepth();
+	if (!after.ok) return { kind: "failed", reason: after.reason };
+
+	const left = depthIn(after.body);
+	return { kind: "moved", count: depthIn(before.body) - left, left };
 };
 
 export interface RedriveCliIo {
@@ -133,6 +153,11 @@ export const runRedriveCli = async (
 		io.out(
 			`Moved ${outcome.count} message(s) from ${deadLetterQueue} back to the queue it came from.\n`,
 		);
+		if (outcome.left > 0 && replayedTypes(deadLetterQueue)) {
+			io.out(
+				`Left ${outcome.left} message(s) there that are no folder changes. Remit starts those jobs anew on its own, except an Empty Trash, which the person asks for again. Purge them.\n`,
+			);
+		}
 		return 0;
 	}
 	io.err(`redrive: ${outcome.reason}\n`);

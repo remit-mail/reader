@@ -160,7 +160,7 @@ export interface SightingFolder {
  * What a sighting of a mail is, judged against the rows it could be.
  *
  * - `ThisRow`: the row is this mail and stays where it stands.
- * - `Moved`: the row's old folder let go of the mail, and this is it.
+ * - `Moved`: the row's old folder let go of the mail, or is gone, and this is it.
  * - `InDoubt`: the old folder let go of these rows, and only a comparison of
  *   the content says whether one of them is this mail.
  * - `NotYet`: one of the rows has a move, copy or delete of our own in flight, or
@@ -181,11 +181,11 @@ export const resolveSighting = (
 	folder: SightingFolder,
 	departures: Departures,
 ): SightingVerdict => {
-	const candidates = rows.filter(
+	const alike = rows.filter(
 		(row) => row.status !== MessageStatus.deleted && couldBeSameMail(mail, row),
 	);
 
-	const leaving = candidates.find(
+	const leaving = alike.find(
 		(row) =>
 			carriesForeignUid(row) &&
 			row.originalMailboxId === folder.mailboxId &&
@@ -197,9 +197,13 @@ export const resolveSighting = (
 		row.rfc822Size === mail.rfc822Size;
 
 	if (folder.holdsEverything) {
-		const known = candidates.find(sameSize);
-		return known ? { kind: "ThisRow", row: known } : { kind: "NewMail" };
+		const known = alike.find((row) => !row.folderIsGone && sameSize(row));
+		if (known) return { kind: "ThisRow", row: known };
 	}
+	// A view waits for no other folder, so it only takes a row that has none.
+	const candidates = folder.holdsEverything
+		? alike.filter((row) => row.folderIsGone)
+		: alike;
 
 	if (candidates.some(isPlacementUnsettled)) return { kind: "NotYet" };
 

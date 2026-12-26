@@ -7,19 +7,23 @@ import {
 	SQLiteTable,
 } from "drizzle-orm/sqlite-core";
 import { NODE_SQLITE_LIMITS } from "../bound-parameters.js";
-import { syncStores } from "../databases.js";
+import { type SqliteStores, syncStores } from "../databases.js";
 import type { Db } from "../db.js";
 import * as appTables from "../schema-sets/app.js";
 import * as mailTables from "../schema-sets/mail.js";
 import type { SqliteHandle } from "../sqlite.js";
 import { createTestDb } from "../test-db.js";
 import { sharedDatabases } from "../test-sqlite.js";
-import { runDrizzleAccountConfigErase } from "./account-config-erase.js";
+import {
+	eraseAccountConfigAppRows,
+	runDrizzleAccountConfigErase,
+} from "./account-config-erase.js";
 
 const log = { info: () => {} };
 
 const ERASED = "cfg-erased";
 const KEPT = "cfg-kept";
+const DELETED_AT = 1_700_000_000_000;
 
 const ownerIdsOf = (tenant: string): Record<string, string> => ({
 	account_config_id: tenant,
@@ -83,6 +87,7 @@ describe("runDrizzleAccountConfigErase", () => {
 	let db: Db;
 	let immediate: SqliteHandle["immediate"];
 	let close: () => Promise<void>;
+	let stores: SqliteStores;
 
 	before(async () => {
 		({ db, immediate, close } = await createTestDb());
@@ -91,11 +96,16 @@ describe("runDrizzleAccountConfigErase", () => {
 				await db.insert(table).values(rowOf(table, tenant) as never);
 			}
 		}
-		const stores = syncStores(
-			sharedDatabases({ db, immediate }),
-			NODE_SQLITE_LIMITS,
+		stores = syncStores(sharedDatabases({ db, immediate }), NODE_SQLITE_LIMITS);
+		await db
+			.update(appTables.accountConfigs)
+			.set({ deletedAt: DELETED_AT })
+			.where(eq(appTables.accountConfigs.accountConfigId, ERASED));
+		await runDrizzleAccountConfigErase(
+			stores,
+			{ accountConfigId: ERASED, deletedAt: DELETED_AT },
+			log,
 		);
-		await runDrizzleAccountConfigErase(stores, ERASED, log);
 	});
 
 	after(async () => {
@@ -110,6 +120,23 @@ describe("runDrizzleAccountConfigErase", () => {
 				expected,
 				`${entry.name} keeps rows of the erased account config`,
 			);
+		}
+	});
+
+	test("keeps the app rows when the mark is of another removal, or gone", async () => {
+		for (const deletedAt of [DELETED_AT + 1, null]) {
+			await db
+				.update(appTables.accountConfigs)
+				.set({ deletedAt })
+				.where(eq(appTables.accountConfigs.accountConfigId, KEPT));
+			await eraseAccountConfigAppRows(
+				stores.app,
+				{ accountConfigId: KEPT, deletedAt: DELETED_AT },
+				[`${KEPT}-account`],
+			);
+			for (const entry of owned) {
+				assert.equal(await countOf(db, entry, KEPT), 1, entry.name);
+			}
 		}
 	});
 
