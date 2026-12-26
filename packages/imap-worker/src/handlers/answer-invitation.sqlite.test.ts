@@ -619,6 +619,36 @@ describe("an answer that is there before its event", () => {
 		await assertAnswered(event, card, Accepted);
 	});
 
+	for (const keep of ["Mine", "Theirs"] as const) {
+		it(`can be settled in the calendar after Google didn't have it, with ${keep}`, async () => {
+			const card = await mailed();
+			await accept(card);
+			await send();
+			const event = await invited();
+			await read();
+			const [{ changeId, calendarObjectId } = assert.fail("no change")] =
+				await changes();
+			const settled = await api(
+				"CalendarEventChangeOperations_resolveCalendarChange",
+				{ params: { calendarObjectId }, requestBody: { changeId, keep } },
+			);
+			assert.ok((settled.statusCode ?? 200) < 300, JSON.stringify(settled));
+
+			if (keep === "Theirs") {
+				assert.equal(await inRemit(STAND_IN), null);
+				assert.deepEqual(await changes(), []);
+				assert.deepEqual(await writes(), []);
+				assert.deepEqual(await drawn(), ["09-01 Planning"]);
+				assert.equal(await answerAtGoogle(event), "confirmed needsAction");
+				await accept(card);
+			}
+			await send();
+			assert.equal(await answerAtGoogle(event), "confirmed accepted");
+			assert.deepEqual(await writes(), ["PATCH 200"]);
+			await assertAnswered(event, card, Accepted);
+		});
+	}
+
 	it("is taken back before it left", async () => {
 		const event = await invited({}, true);
 		const card = await mailed();
