@@ -7,6 +7,7 @@ import {
 	type IMailboxSpecialUseRepository,
 	type IMessageRepository,
 	type IThreadMessageRepository,
+	type MailboxItem,
 	type MessageItem,
 	QUEUE_BATCH_LIMIT,
 	type ThreadMessageItem,
@@ -15,6 +16,7 @@ import {
 	ConflictError,
 	FolderRoleUnresolvedError,
 	isNotFoundError,
+	MailboxNotSettledError,
 	MessagePlacementUnsettledError,
 } from "@remit/data-ports/errors";
 import {
@@ -37,10 +39,12 @@ import {
 } from "@remit/data-ports/mutation-events";
 import {
 	CanonicalMailboxRole,
+	MailboxSyncStatus,
 	MessageMutation,
 	MessageStatus,
 	MessageSyncStatus,
 } from "@remit/domain-enums";
+import { settledFolder } from "./ownership.js";
 import {
 	awaitsOwnErase,
 	placementBindingOf,
@@ -49,6 +53,20 @@ import {
 	waitForPlacementToSettle,
 } from "./placement-settled.js";
 import { restoreSourcePlacement } from "./restore-source-placement.js";
+
+/** Nothing starts into or out of a folder whose delete is recorded (D13). */
+const refuseDeleting = (folders: readonly MailboxItem[]): void => {
+	for (const folder of folders) {
+		if (folder.syncStatus !== MailboxSyncStatus.deleting) continue;
+		const settled = settledFolder(folder);
+		if (settled.ok) continue;
+		throw new MailboxNotSettledError(
+			settled.refusal.message,
+			folder.mailboxId,
+			folder.syncStatus,
+		);
+	}
+};
 
 /**
  * What a delete batch left alone: a row whose placement changed between the
@@ -618,6 +636,7 @@ export class MessageMoveService {
 							status: MessageStatus.active,
 							mailboxId: message.mailboxId,
 							uid: message.uid,
+							stayingMailboxIds: [message.mailboxId, trashMailbox.mailboxId],
 						},
 						{
 							mailboxId: trashMailbox.mailboxId,
@@ -851,6 +870,7 @@ export class MessageMoveService {
 			accountId,
 			destinationMailboxId,
 		);
+		refuseDeleting([sourceMailbox, destinationMailbox]);
 		const thread = await this.threadMessageService.findByMessageId(
 			accountConfigId,
 			messageId,
@@ -900,6 +920,7 @@ export class MessageMoveService {
 				status: MessageStatus.active,
 				mailboxId: message.mailboxId,
 				uid: message.uid,
+				stayingMailboxIds: [message.mailboxId, destinationMailboxId],
 			},
 			{
 				mailboxId: destinationMailboxId,
@@ -1003,7 +1024,10 @@ export class MessageMoveService {
 				destinationMailboxId,
 				accountId,
 			).catch((error: unknown) => {
-				if (error instanceof MessagePlacementUnsettledError) {
+				if (
+					error instanceof MessagePlacementUnsettledError ||
+					error instanceof MailboxNotSettledError
+				) {
 					return "NotMoved" as const;
 				}
 				const left = error instanceof MoveNotUndoneError ? error : undefined;
@@ -1070,6 +1094,7 @@ export class MessageMoveService {
 			accountId,
 			destinationMailboxId,
 		);
+		refuseDeleting([sourceMailbox, destinationMailbox]);
 
 		// Deterministic identity for the copy: derived from the source message and
 		// the destination mailbox, so a replayed COPY event or a repeated copy
@@ -1114,25 +1139,43 @@ export class MessageMoveService {
 			uid: 0,
 		};
 		// Another request stored this copy, and takes it back when it is refused
-		// below. `failed` claims the copy from it, and has the worker ask the
-		// destination first, because that request may have sent a COPY of its own.
+		// below, but only while it is `pending`. `synced` claims the copy from it. Not
+		// `failed`: that says a COPY may have been sent, and the worker then gives up
+		// on a mail that it can't recognise at the destination.
 		const isKept =
 			copyRow.created ||
 			copyRow.item.status !== MessageStatus.moving ||
-			(await this.messageService.transitionPlacement(newMessageId, waiting, {
-				syncStatus: MessageSyncStatus.failed,
-			})) !== undefined;
-
-		// An erase of the source that was marked by now may not have seen this copy
-		// (`sourcesOfWaitingCopies`), so the copy goes and the caller hears it.
-		const [source] = await this.messageService.get([messageId]);
-		if (!isKept || source?.status !== MessageStatus.active) {
-			if (copyRow.created) {
-				await this.messageService.deleteIfPlacement(newMessageId, {
+			copyRow.item.syncStatus === MessageSyncStatus.failed ||
+			(await this.messageService.transitionPlacement(
+				newMessageId,
+				{
 					...waiting,
-					syncStatus: MessageSyncStatus.pending,
-				});
-			}
+					syncStatus: [MessageSyncStatus.pending, MessageSyncStatus.synced],
+				},
+				{ syncStatus: MessageSyncStatus.synced },
+			)) !== undefined;
+		// With its row in the list, and only while no other request claimed it.
+		const takeBack = () =>
+			this.messageService.deleteIfPlacement(newMessageId, {
+				...waiting,
+				syncStatus: MessageSyncStatus.pending,
+			});
+
+		// An erase of the source, or a delete of either folder, that was marked by
+		// now may not have seen this copy (`sourcesOfWaitingCopies`,
+		// `hasMailOnTheWay`), so the copy goes and the caller hears it.
+		const [source] = await this.messageService.get([messageId]);
+		const folderIds = [sourceMailbox.mailboxId, destinationMailboxId];
+		const folders = await this.mailboxService.get(accountId, folderIds);
+		const areStaying = folderIds.every((id) =>
+			folders.some(
+				({ mailboxId, syncStatus }) =>
+					mailboxId === id && syncStatus !== MailboxSyncStatus.deleting,
+			),
+		);
+		if (!isKept || source?.status !== MessageStatus.active || !areStaying) {
+			if (copyRow.created) await takeBack();
+			refuseDeleting(folders);
 			this.refusePlacement(sourceMessage, accountId);
 		}
 
@@ -1142,7 +1185,7 @@ export class MessageMoveService {
 			messageId,
 		);
 
-		const copyListing = await this.threadMessageService.create({
+		await this.threadMessageService.create({
 			accountConfigId: sourceThreadMessage.accountConfigId,
 			threadId: sourceThreadMessage.threadId,
 			messageId: newMessageId,
@@ -1195,18 +1238,7 @@ export class MessageMoveService {
 
 		await this.enqueueEvent(event).catch((fault: unknown) =>
 			handBackThenThrow(fault, async () => {
-				await this.threadMessageService.deleteMany([
-					{
-						accountConfigId: copyListing.accountConfigId,
-						threadMessageId: copyListing.threadMessageId,
-					},
-				]);
-				if (!copyRow.created) return;
-				await this.messageService.deleteIfPlacement(newMessageId, {
-					status: MessageStatus.moving,
-					mailboxId: destinationMailboxId,
-					uid: 0,
-				});
+				if (copyRow.created) await takeBack();
 			}),
 		);
 

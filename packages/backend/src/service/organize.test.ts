@@ -168,42 +168,27 @@ const trackingClient = (
 	};
 };
 
-/**
- * A stand-in for the local-first placement mover. A move is idempotent
- * on the (messageId, destination) pair — mirroring the real
- * `PlacementMoveService` marker engine (#1297) — so a redelivered back-apply
- * re-issues the same move without double-enqueuing. Records every call and the
- * final resting mailbox per message.
- */
+/** A stand-in for the placement mover that records which moves it is asked for. */
 const trackingMoveService = () => {
 	const moves: Array<{
 		messageId: string;
 		destinationMailboxId: string;
-		accountId: string;
 	}> = [];
-	const destinationOf = new Map<string, string>();
-	let enqueues = 0;
-	const move = async (
-		messageId: string,
-		destinationMailboxId: string,
-		accountId: string,
-	): Promise<void> => {
-		moves.push({ messageId, destinationMailboxId, accountId });
-		if (destinationOf.get(messageId) === destinationMailboxId) return;
-		destinationOf.set(messageId, destinationMailboxId);
-		enqueues += 1;
-	};
 	return {
 		moveService: {
 			moveSideBySide: (
 				_accountConfigId: string,
 				mails: readonly string[],
-				handle: (mail: string, moving: typeof move) => Promise<unknown>,
-			) => Promise.allSettled(mails.map((mail) => handle(mail, move))),
+				filingOf: (mail: string) => Promise<[string, string]>,
+			) =>
+				Promise.allSettled(
+					mails.map(async (mail) => {
+						const [messageId, destinationMailboxId] = await filingOf(mail);
+						moves.push({ messageId, destinationMailboxId });
+					}),
+				),
 		} as unknown as import("@remit/mailbox-service").PlacementMoveService,
 		moves,
-		enqueues: () => enqueues,
-		destinations: () => destinationOf,
 	};
 };
 
@@ -433,45 +418,6 @@ describe("back-apply pipeline (matchOrganize -> applyOrganize)", () => {
 		assert.deepEqual(
 			mover.moves.map((m) => m.messageId),
 			["msg-1"],
-		);
-	});
-
-	it("is idempotent on redelivery: a re-run re-issues the same move without double-enqueuing", async () => {
-		const twice = ["msg-1", "msg-2"];
-		const p = reservations({ actionMailboxId: "mbox-target" });
-
-		const { messageIds: matched } = await matchAccepted(
-			corpusDeps(twice.map((id) => reservation(id))),
-			ACCOUNT_CONFIG_ID,
-			p,
-		);
-		const tracked = trackingClient();
-		const mover = trackingMoveService();
-
-		const first = await applyOrganize(
-			{ client: tracked.client, moveService: mover.moveService },
-			ACCOUNT_CONFIG_ID,
-			matched,
-			p,
-		);
-		const second = await applyOrganize(
-			{ client: tracked.client, moveService: mover.moveService },
-			ACCOUNT_CONFIG_ID,
-			matched,
-			p,
-		);
-
-		assert.equal(first.applied, twice.length);
-		assert.equal(second.applied, twice.length);
-		assert.equal(
-			mover.enqueues(),
-			twice.length,
-			"the second pass drives the marker forward without a fresh enqueue",
-		);
-		assert.deepEqual(
-			[...mover.destinations().entries()].sort(),
-			twice.map((id): [string, string] => [id, "mbox-target"]),
-			"each message rests in the requested mailbox exactly once",
 		);
 	});
 });

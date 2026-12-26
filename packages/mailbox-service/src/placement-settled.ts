@@ -154,7 +154,16 @@ export const sourcesOfWaitingCopies = async (
 	accountId: string,
 	messageIds: readonly string[],
 ): Promise<Set<string>> => {
-	const copies = await messageService.listWaitingCopies(accountId);
+	return sourcesOf(
+		await messageService.listWaitingCopies(accountId),
+		messageIds,
+	);
+};
+
+const sourcesOf = (
+	copies: readonly Pick<MessageItem, "messageId" | "mailboxId">[],
+	messageIds: readonly string[],
+): Set<string> => {
 	const copyIds = new Set(copies.map(({ messageId }) => messageId));
 	const folders = [...new Set(copies.map(({ mailboxId }) => mailboxId))];
 	return new Set(
@@ -197,6 +206,30 @@ export const placementBindingOf = (
 	>,
 ): PlacementBinding =>
 	bindsForeignUid(message) || lacksSource(message) ? "in_flight" : "consistent";
+
+/**
+ * Whether a move or copy into or out of this folder still has to reach the
+ * server.
+ *
+ * A folder delete marks its folder first and asks this after. A move is written
+ * only while neither of its folders has that mark, and `copyMessage` looks for
+ * the mark after it stored the copy. So one of the two sees the other.
+ */
+export const hasMailOnTheWay = async (
+	messageService: Pick<
+		IMessageRepository,
+		"hasPlacementOnTheWay" | "listWaitingCopies" | "listAllByMailbox"
+	>,
+	accountId: string,
+	mailboxId: string,
+): Promise<boolean> => {
+	if (await messageService.hasPlacementOnTheWay(mailboxId)) return true;
+	const copies = await messageService.listWaitingCopies(accountId);
+	if (copies.length === 0) return false;
+	const rows = await messageService.listAllByMailbox(mailboxId);
+	const messageIds = rows.map(({ messageId }) => messageId);
+	return sourcesOf(copies, messageIds).size > 0;
+};
 
 export interface PlacementSettleOptions {
 	timeoutMs: number;

@@ -2,6 +2,7 @@ import type { Readable } from "node:stream";
 import type { DescribeMessageResponse } from "@remit/api-openapi-types";
 import type { MailboxItem, MessageItem } from "@remit/data-ports";
 import {
+	HTTPError,
 	MessageTextPendingError,
 	UnrecoverableBodyError,
 } from "@remit/data-ports/errors";
@@ -16,6 +17,7 @@ import {
 	isCursorRebuildNeeded,
 	isMessageBodySyncBroken,
 	MailboxCursorPausedError,
+	MailConnectionError,
 	openStoredPart,
 	type PartFilter,
 	readStoredParts,
@@ -56,6 +58,7 @@ export const backfillMessageBody = async (
 	const folder = {
 		mailboxId,
 		fullPath: mailbox.fullPath,
+		uidValidity: mailbox.uidValidity,
 		initialSyncCompletedAt: mailbox.initialSyncCompletedAt,
 		createdAt: mailbox.createdAt,
 		placement: await resolveFolderPlacement(
@@ -101,8 +104,8 @@ type Description = Awaited<ReturnType<BodyClient["message"]["describe"]>>;
 /**
  * The same description, or a new one when the body was never stored and has been
  * fetched now. It still has no `bodyStorageKey` when the mailbox cursor is
- * paused. 422 for a body that cannot be had: the worker gave up on it, or its
- * mail cannot be parsed.
+ * paused. 422 for a body that cannot be had: its mail cannot be parsed, or the
+ * worker gave up on it and this try failed too.
  */
 export const withFetchedBody = async (
 	client: RemitClient<"sync" | "messageManagement">,
@@ -113,24 +116,24 @@ export const withFetchedBody = async (
 	const [message] = description.message;
 	if (message.bodyStorageKey) return description;
 	const { messageId } = message;
-	if (
-		await isMessageBodySyncBroken(
-			client.storage,
-			accountConfigId,
-			accountId,
-			messageId,
-		)
-	) {
-		throw unreadableBody();
-	}
 	const mailbox = await client.mailbox.get(accountId, message.mailboxId);
 	const fetched = await backfillMessageBody(
 		client,
 		accountConfigId,
 		mailbox,
 		messageId,
-	).catch((error: unknown) => {
-		throw error instanceof BodyParseError ? unreadableBody() : error;
+	).catch(async (error: unknown) => {
+		if (error instanceof BodyParseError) throw unreadableBody();
+		if (error instanceof HTTPError || error instanceof MailConnectionError) {
+			throw error;
+		}
+		const isGivenUp = await isMessageBodySyncBroken(
+			client.storage,
+			accountConfigId,
+			accountId,
+			messageId,
+		);
+		throw isGivenUp ? unreadableBody() : error;
 	});
 	return fetched ? client.message.describe(messageId) : description;
 };

@@ -16,6 +16,7 @@ import {
 	SPAM_SCORE_BAND_WIDTH,
 } from "@remit/data-ports";
 import { decodeToken, encodeToken } from "@remit/data-ports/continuation-token";
+import { MailboxSyncStatus } from "@remit/domain-enums";
 import {
 	and,
 	asc,
@@ -323,6 +324,11 @@ const placementTerms = (expected: PlacementPredicate): SQL[] => {
 			expected.originalMailboxId === null
 				? isNull(messageTable.originalMailboxId)
 				: eq(messageTable.originalMailboxId, expected.originalMailboxId),
+		);
+	}
+	if (expected.stayingMailboxIds) {
+		terms.push(
+			sql`NOT EXISTS (SELECT 1 FROM ${mailboxTable} WHERE ${inArray(mailboxTable.mailboxId, [...expected.stayingMailboxIds])} AND ${mailboxTable.syncStatus} = ${MailboxSyncStatus.deleting})`,
 		);
 	}
 	return terms;
@@ -1142,6 +1148,7 @@ export class DrizzleMessageRepository implements IMessageRepository {
 				accountId: mailboxTable.accountId,
 				mailboxId: messageTable.mailboxId,
 				mailboxPath: mailboxTable.fullPath,
+				uid: messageTable.uid,
 				status: messageTable.status,
 				bodyStorageKey: messageTable.bodyStorageKey,
 			})
@@ -1186,6 +1193,23 @@ export class DrizzleMessageRepository implements IMessageRepository {
 				.where(and(isLeaving(mailboxId), named)),
 		);
 		return rows.map(toMessageItem);
+	}
+
+	async hasPlacementOnTheWay(mailboxId: string): Promise<boolean> {
+		const rows = await this.db
+			.select({ messageId: messageTable.messageId })
+			.from(messageTable)
+			.where(
+				and(
+					sql`${messageTable.status} IN ('moving', 'deleting')`,
+					or(
+						isLeaving(mailboxId),
+						and(eq(messageTable.mailboxId, mailboxId), not(ownsItsUid)),
+					),
+				),
+			)
+			.limit(1);
+		return rows.length > 0;
 	}
 
 	async listWaitingCopies(accountId: string): Promise<MessageItem[]> {

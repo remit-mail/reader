@@ -11,7 +11,10 @@ import {
 	MIGRATION_SETS,
 } from "./test-shipped-sqlite-schema.js";
 
-export { applyMigration } from "./test-shipped-sqlite-schema.js";
+export {
+	applyMigration,
+	applyMigrationSet,
+} from "./test-shipped-sqlite-schema.js";
 
 /**
  * The store a test runs against: the committed SQLite migrations, in the order

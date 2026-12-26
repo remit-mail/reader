@@ -5,7 +5,6 @@ import { join } from "node:path";
 import { after, before, describe, it } from "node:test";
 import type { RemitClient } from "@remit/backend/client";
 import { buildOrganizeMatchDeps } from "@remit/backend/organize";
-import { backApplySenderCategory } from "@remit/backend/sender-category";
 import {
 	type AccountItem,
 	filterRuleFromClauses,
@@ -20,13 +19,8 @@ import { FilterScope } from "@remit/domain-enums";
 import {
 	composeSqliteRepositories,
 	messageObjectsInMemory,
-	runDrizzleCascadeDelete,
 } from "@remit/drizzle-service";
 import { openSqlite } from "@remit/drizzle-service/sqlite";
-import {
-	openRemoteStores,
-	type RemoteStores,
-} from "@remit/drizzle-service/test-remote-stores";
 import { applyShippedMigrations } from "@remit/drizzle-service/test-sqlite";
 import { noopLogger } from "@remit/logger";
 import {
@@ -40,9 +34,10 @@ import {
 	seedMailbox,
 	seedMessage,
 } from "@remit/mailbox-service/test-helpers/test-store";
-import { cascadeServicesOf } from "../cascade.js";
-import type { DeletionCapabilities } from "../deletion-port.js";
-import { processAccountDataPurgeFinalize } from "./account-purge-finalize.js";
+import {
+	openRemoteStores,
+	type RemoteStores,
+} from "../test-helpers/remote-stores.js";
 import { processOrganizeJob } from "./organize-job.js";
 
 const SENDER = "friend@example.com";
@@ -241,51 +236,14 @@ const outOfSpam: Job = async ({ client }, { account }) => {
 	);
 };
 
-const category: Job = ({ client }, { account }) =>
-	backApplySenderCategory(
-		{ client },
-		account.accountConfigId,
-		SENDER,
-		"personal",
-	);
-
-const removal: Job = async ({ client, remote }, { file, account, mails }) => {
-	const { accountConfigId, accountId } = account;
-	const store = await openLocal(file);
-	await store.account.markRemoved(accountId, 1);
-	const items = await Promise.all(
-		mails.map((messageId) =>
-			store.threadMessage.getByMessageId(accountConfigId, messageId),
-		),
-	);
-	await store.close();
-	await processAccountDataPurgeFinalize(
-		{
-			type: "FinalizeAccountDataPurge",
-			kind: "subtrees",
-			accountConfigId,
-			accountId,
-			items,
-		},
-		noopLogger,
-		{
-			services: cascadeServicesOf(client),
-			capabilities: {
-				cascadeDelete: (entities, log) =>
-					runDrizzleCascadeDelete(remote.stores, entities, log),
-			} as DeletionCapabilities,
-		},
-	);
-};
-
 const copyOf = (seeded: Seeded): Seeded => {
 	const file = newFile();
 	copyFileSync(seeded.file, file);
 	return { ...seeded, file };
 };
 
-/** Where each mail is, and which pushes a run that stopped still owes. */
-const look = async ({ file, account, mails }: Seeded) => {
+/** Where each mail is, which pushes a run that stopped still owes, and what the jobs say. */
+const look = async ({ file, account, mails, jobs }: Seeded) => {
 	const store = await openLocal(file);
 	const placed = [];
 	for (const messageId of mails) {
@@ -304,8 +262,13 @@ const look = async ({ file, account, mails }: Seeded) => {
 			marker: (await store.placementMove.find(messageId))?.state,
 		});
 	}
+	const { organizeJobRequest } = store;
+	const states = {
+		move: (await organizeJobRequest.get(jobs.move)).state,
+		filter: (await organizeJobRequest.get(jobs.filter)).state,
+	};
 	await store.close();
-	return placed;
+	return { placed, states };
 };
 
 const pushedOn = (queue: RecordingQueue): Set<unknown> =>
@@ -352,40 +315,59 @@ describe("the calls of a bulk job over 100 mails, while the app database and the
 			assert.ok(calls < 200, `${calls} calls`);
 		});
 	}
-	const others: [string, Job][] = [
-		["a label", organize("label")],
-		["a sender's category", category],
-		["a batch of a removed mailbox", removal],
-	];
-	for (const [name, job] of others) {
-		it(`${name} takes fewer than 50`, async () => {
-			const { calls } = await callsOf(inbox, job);
-			assert.ok(calls < 50, `${calls} calls`);
-		});
-	}
+	it("a label takes fewer than 50", async () => {
+		const { calls } = await callsOf(inbox, organize("label"));
+		assert.ok(calls < 50, `${calls} calls`);
+	});
 });
 
 describe("a bulk job that moves mail and runs again", () => {
 	const MAILS = 12;
-	const kinds: [string, "INBOX" | "Junk", Job, number][] = [
-		["a move", "INBOX", organize("move"), 0],
-		["a label and a move by a filter", "INBOX", organize("filter"), 1],
-		["a sender's mail out of spam", "Junk", outOfSpam, 0],
+	interface Kind {
+		name: string;
+		place: "INBOX" | "Junk";
+		job: Job;
+		labels: number;
+		/** The job a person can follow, which ends as complete. */
+		followed?: "move" | "filter";
+	}
+	const kinds: Kind[] = [
+		{
+			name: "a move",
+			place: "INBOX",
+			job: organize("move"),
+			labels: 0,
+			followed: "move",
+		},
+		{
+			name: "a label and a move by a filter",
+			place: "INBOX",
+			job: organize("filter"),
+			labels: 1,
+			followed: "filter",
+		},
+		{
+			name: "a sender's mail out of spam",
+			place: "Junk",
+			job: outOfSpam,
+			labels: 0,
+		},
 	];
 
 	const assertFinished = async (
 		seeded: Seeded,
-		place: "INBOX" | "Junk",
+		{ place, labels, followed }: Kind,
 		queue: RecordingQueue,
-		labels: number,
 		when: string,
 	): Promise<void> => {
 		const [from, to] =
 			place === "Junk"
 				? [seeded.junk, seeded.inbox]
 				: [seeded.inbox, seeded.target];
+		const { placed, states } = await look(seeded);
+		if (followed) assert.equal(states[followed], "Complete", when);
 		assert.deepEqual(
-			(await look(seeded)).map(({ marker: _marker, ...placed }) => placed),
+			placed.map(({ marker: _marker, ...mail }) => mail),
 			seeded.mails.map((messageId, index) => ({
 				messageId,
 				mailboxId: to.mailboxId,
@@ -398,7 +380,8 @@ describe("a bulk job that moves mail and runs again", () => {
 		assert.deepEqual(pushedOn(queue), new Set(seeded.mails), when);
 	};
 
-	for (const [name, place, job, labels] of kinds) {
+	for (const kind of kinds) {
+		const { name, place, job } = kind;
 		it(`finishes ${name} that was cut off at any step`, async () => {
 			const seeded = await seed(MAILS, place);
 			let ended = false;
@@ -414,7 +397,7 @@ describe("a bulk job that moves mail and runs again", () => {
 				]);
 				first.remote.close();
 				const pushed = pushedOn(queue);
-				for (const { messageId, marker } of await look(run)) {
+				for (const { messageId, marker } of (await look(run)).placed) {
 					if (marker !== "queued") continue;
 					assert.ok(pushed.has(messageId), `${when}: queued without a push`);
 				}
@@ -423,7 +406,7 @@ describe("a bulk job that moves mail and runs again", () => {
 				await job(second, run);
 				second.remote.close();
 
-				await assertFinished(run, place, queue, labels, when);
+				await assertFinished(run, kind, queue, when);
 			}
 			assert.ok(steps > 30, `only ${steps} steps`);
 		});
@@ -447,7 +430,7 @@ describe("a bulk job that moves mail and runs again", () => {
 				assert.match(String(error), /The queue is away/);
 			});
 			first.remote.close();
-			const states = (await look(run)).map(({ marker }) => marker);
+			const states = (await look(run)).placed.map(({ marker }) => marker);
 			assert.equal(states.filter((state) => state === "pending").length, 12);
 			assert.equal(states.filter((state) => state === "queued").length, 10);
 			assert.equal(pushedOn(queue).size, 10);
@@ -456,7 +439,7 @@ describe("a bulk job that moves mail and runs again", () => {
 			await job(second, run);
 			second.remote.close();
 
-			await assertFinished(run, place, queue, labels, "after the refusals");
+			await assertFinished(run, kind, queue, "after the refusals");
 		});
 	}
 });

@@ -4,6 +4,7 @@ import {
 	CalendarInviteMethod,
 } from "@remit/domain-enums";
 import ICAL from "ical.js";
+import { CALENDAR_PRODID } from "./build.js";
 import { type CalendarResult, calendarFailure } from "./errors.js";
 import { overridesBySlot } from "./expand.js";
 import {
@@ -55,7 +56,9 @@ const personProperty = (
 	return property;
 };
 
-const parsedOrThrow = async (icalData: string): Promise<ParsedCalendar> => {
+export const parsedOrThrow = async (
+	icalData: string,
+): Promise<ParsedCalendar> => {
 	const parsed = await parseCalendar(icalData);
 	if (!parsed.ok) {
 		throw new Error(
@@ -245,7 +248,8 @@ export interface SchedulingMessage {
 /**
  * The VCALENDAR one scheduling message carries (RFC 5546), built from the
  * stored resource it is about. The stored resource never carries METHOD
- * (RFC 4791 4.1); the message always does.
+ * (RFC 4791 4.1); the message always does. Its PRODID is this server's, also
+ * when another program made the event, so the copy in Sent is known as ours.
  */
 export const buildSchedulingMessage = async (
 	icalData: string,
@@ -255,6 +259,7 @@ export const buildSchedulingMessage = async (
 	const { component } = calendar;
 	component.removeAllProperties("method");
 	component.addPropertyWithValue("method", ICAL_METHOD[input.method]);
+	component.updatePropertyWithValue("prodid", CALENDAR_PRODID);
 	const stamp = ICAL.Time.fromJSDate(input.now, true);
 	const attendee = normalized(input.attendee.email);
 

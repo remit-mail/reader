@@ -35,6 +35,9 @@ export interface IAccountRepository {
 	 * `updateUnchanged` for a new sign-in, only while the sign-in is as in `read`
 	 * too. Throws `AccountOvertakenError` otherwise. A sync can renew the token of
 	 * a sign-in, so no other write waits for that.
+	 *
+	 * The same commit sets `watchedUntil` of its calendars to 0: the provider's
+	 * reports can have ended with the sign-in before.
 	 */
 	updateAsRead(
 		read: AccountItem,
