@@ -17,6 +17,9 @@ namespace RemitImap;
   
   An account sync asks once more for a text that stayed missing. It counts that in
   `attempts` before it asks, and so knows later that it did.
+
+  A copy of all mail asks again for a text that is missing. It starts the row over
+  at zero `attempts` before it asks, unless the row is still being retried.
   """)
 @entity("syncWarning", "remit")
 @doc("Get one warning by identity. `syncWarningId` is derived from (accountId, mailboxId, uidValidity, uid, stage), so a repeated failure raises `attempts` on the same row.")
@@ -74,11 +77,11 @@ model SyncWarning {
   @visibility(Lifecycle.Read)
   stage: SyncWarningStage;
 
-  @doc("Rounds that failed on this message so far. Asking once more for its text counts as one.")
+  @doc("Rounds that failed on this message so far. Asking once more for its text counts as one. Zero when a copy of all mail has asked for its text and no round has failed yet.")
   @visibility(Lifecycle.Read)
   attempts: int32;
 
-  @doc("Epoch millis of the first failure.")
+  @doc("Epoch millis of the first failure, or of the moment a copy of all mail asked for the text again.")
   @visibility(Lifecycle.Read)
   @createdAt
   @unixTime("milliseconds")

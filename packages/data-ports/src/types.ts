@@ -95,6 +95,7 @@ export interface AccountMail {
 	accountId: string;
 	mailboxId: string;
 	mailboxPath: string;
+	uidValidity: number;
 	uid: number;
 	status: MessageItem["status"];
 	/** Where its text is. Mails that are copies of each other share one text. */

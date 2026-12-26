@@ -5,7 +5,8 @@ import type {
 	SyncWarningKey,
 } from "@remit/data-ports";
 import { deriveSyncWarningId } from "@remit/data-ports/id";
-import { and, count, desc, eq, gte, sql } from "drizzle-orm";
+import { SYNC_WARNING_SURFACE_ATTEMPTS } from "@remit/data-ports/sync-warning-state";
+import { and, count, desc, eq, gte, lt, or, sql } from "drizzle-orm";
 import type { WriteBatch } from "../batch.js";
 import { chunkRows } from "../bound-parameters.js";
 import type { RepositoryDb, SqliteStore } from "../db.js";
@@ -55,21 +56,8 @@ export class SyncWarningRepo implements ISyncWarningRepository {
 
 	recordFailures = async (keys: SyncWarningKey[]): Promise<void> => {
 		if (keys.length === 0) return;
-		const now = Date.now();
-		const rows = keys.map((key) => ({
-			syncWarningId: deriveSyncWarningId(
-				key.accountId,
-				key.mailboxId,
-				key.uidValidity,
-				key.uid,
-				key.stage,
-			),
-			...key,
-			attempts: 1,
-			createdAt: now,
-		}));
 		await this.batch(
-			chunkRows(syncWarningTable, rows, this.maxBoundParameters).map((slice) =>
+			this.rowsOf(keys, 1).map((slice) =>
 				this.db
 					.insert(syncWarningTable)
 					.values(slice)
@@ -80,6 +68,53 @@ export class SyncWarningRepo implements ISyncWarningRepository {
 			),
 		);
 	};
+
+	claimRetry = async (
+		keys: SyncWarningKey[],
+		lostBefore: number,
+	): Promise<SyncWarningItem[]> => {
+		const claimed = await this.batch(
+			this.rowsOf(keys, 0).map((slice) =>
+				this.db
+					.insert(syncWarningTable)
+					.values(slice)
+					.onConflictDoUpdate({
+						target: syncWarningTable.syncWarningId,
+						set: { attempts: 0, createdAt: sql`excluded.created_at` },
+						setWhere: or(
+							gte(syncWarningTable.attempts, SYNC_WARNING_SURFACE_ATTEMPTS),
+							lt(syncWarningTable.createdAt, lostBefore),
+						),
+					})
+					.returning(),
+			),
+		);
+		return claimed.flat();
+	};
+
+	/** New rows for these keys, in slices that each fit one statement. */
+	private rowsOf(
+		keys: SyncWarningKey[],
+		attempts: number,
+	): SyncWarningItem[][] {
+		const createdAt = Date.now();
+		return chunkRows(
+			syncWarningTable,
+			keys.map((key) => ({
+				syncWarningId: deriveSyncWarningId(
+					key.accountId,
+					key.mailboxId,
+					key.uidValidity,
+					key.uid,
+					key.stage,
+				),
+				...key,
+				attempts,
+				createdAt,
+			})),
+			this.maxBoundParameters,
+		);
+	}
 
 	deleteMany = async (syncWarningIds: string[]): Promise<void> => {
 		if (syncWarningIds.length === 0) return;

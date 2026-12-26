@@ -10,9 +10,13 @@ import {
 	AccountService,
 	ConnectionState,
 	SyncPhase,
+	SyncWarningStage,
 } from "@remit/domain-enums";
 import type { Logger } from "@remit/logger";
-import type { SyncMessageBodyEvent } from "@remit/mailbox-service";
+import {
+	type SyncMessageBodyEvent,
+	TEXT_IS_LATE_AFTER_MS,
+} from "@remit/mailbox-service";
 import {
 	isStorageNotFoundError,
 	type StorageService,
@@ -108,44 +112,58 @@ const lastReadAt = (folders: readonly MailboxItem[]): number | undefined => {
 };
 
 /**
- * Ask for the texts that are missing, so that a next copy has them. A sync asks
- * for each text once, and nothing asks again when that job has used up its tries.
+ * Ask for the texts that are missing, so that a next copy has them. A text that an
+ * earlier copy asked for is left out while its job is on its way. The warning says
+ * so: it counts the failed rounds, and goes when the text is stored.
  */
 const askForTexts = async (
+	accountConfigId: string,
 	mails: readonly AccountMail[],
 	{
+		services: { syncWarningService },
 		bodyQueue,
 		bodyBatchSize,
-	}: Pick<ProcessAccountExportDeps, "bodyQueue" | "bodyBatchSize">,
+	}: Pick<ProcessAccountExportDeps, "services" | "bodyQueue" | "bodyBatchSize">,
 ): Promise<void> => {
-	const jobs = new Map<
-		string,
-		Pick<AccountMail, "accountId" | "mailboxId"> & {
-			messageIds: string[];
-			force: boolean;
-		}
-	>();
-	for (const { accountId, mailboxId, messageId, bodyStorageKey } of mails) {
-		const force = bodyStorageKey !== undefined;
-		const key = JSON.stringify([mailboxId, force]);
-		const job = jobs.get(key) ?? {
-			accountId,
-			mailboxId,
-			messageIds: [],
-			force,
-		};
-		job.messageIds.push(messageId);
+	const jobs = new Map<string, { force: boolean; mails: AccountMail[] }>();
+	for (const mail of mails) {
+		const force = mail.bodyStorageKey !== undefined;
+		const key = JSON.stringify([mail.mailboxId, force]);
+		const job = jobs.get(key) ?? { force, mails: [] };
+		job.mails.push(mail);
 		jobs.set(key, job);
 	}
-	for (const { messageIds, ...job } of jobs.values()) {
-		for (let from = 0; from < messageIds.length; from += bodyBatchSize) {
+	for (const { force, mails } of jobs.values()) {
+		const [{ accountId, mailboxId, uidValidity }] = mails;
+		for (let from = 0; from < mails.length; from += bodyBatchSize) {
+			const batch = mails.slice(from, from + bodyBatchSize);
+			const claimed = new Set(
+				(
+					await syncWarningService.claimRetry(
+						batch.map(({ uid }) => ({
+							accountConfigId,
+							accountId,
+							mailboxId,
+							uidValidity,
+							uid,
+							stage: SyncWarningStage.Body,
+						})),
+						Date.now() - TEXT_IS_LATE_AFTER_MS,
+					)
+				).map(({ uid }) => uid),
+			);
+			if (claimed.size === 0) continue;
 			await bodyQueue.send({
 				body: {
 					type: "SYNC_MESSAGE_BODY",
 					eventId: base36uuid(),
 					timestamp: Date.now(),
-					...job,
-					messageIds: messageIds.slice(from, from + bodyBatchSize),
+					accountId,
+					mailboxId,
+					messageIds: batch
+						.filter(({ uid }) => claimed.has(uid))
+						.map(({ messageId }) => messageId),
+					force,
 				},
 			});
 		}
@@ -245,8 +263,13 @@ async function* filesOfCopy(
 			);
 			tally.missing += 1;
 		}
+		// A mail that is still on its way has no place on the server to read it from.
 		await askForTexts(
-			withoutText.filter(({ accountId }) => syncsMail.has(accountId)),
+			accountConfigId,
+			withoutText.filter(
+				({ accountId, status, uid }) =>
+					syncsMail.has(accountId) && status === "active" && uid > 0,
+			),
 			deps,
 		);
 	}
