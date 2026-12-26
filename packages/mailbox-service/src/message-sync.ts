@@ -51,6 +51,7 @@ import {
 	matchCursorRebuild,
 } from "./mailbox-cursor-rebuild.js";
 import { walkMimeStructure } from "./mime-walker.js";
+import { isGivenBack } from "./placement-settled.js";
 import type { QuarantineService } from "./quarantine.js";
 import type { SyncWarningRound, SyncWarningService } from "./sync-warning.js";
 import {
@@ -1035,7 +1036,13 @@ export class MessageSyncService {
 				uidValidity,
 			},
 			SyncWarningStage.Header,
-			round,
+			{
+				...round,
+				givenBackUids: async (uids) =>
+					(await this.messageService.listByUids(mailbox.mailboxId, uids))
+						.filter(isGivenBack)
+						.map(({ uid }) => uid),
+			},
 		);
 	}
 

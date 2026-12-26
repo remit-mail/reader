@@ -12,11 +12,13 @@ import { encryptRefreshToken } from "@remit/mailbox-service/account-credentials"
 import { MailConnectionError } from "@remit/mailbox-service/types";
 import { type EmitEvent, emitFrom } from "../emit.js";
 import type {
+	MessageMoveEvent,
 	SyncMailboxesEvent,
 	SyncMessageBodyEvent,
 	SyncMessagesEvent,
 } from "../events.js";
 import { mail, openStore, type World } from "../test-helpers/test-world.js";
+import { handleMessageMove } from "./message-move.js";
 import { syncMailboxes } from "./sync-mailboxes.js";
 import { syncMessageBody } from "./sync-message-body.js";
 import { syncMessages } from "./sync-messages.js";
@@ -600,5 +602,42 @@ describe("mail that stayed without its text", () => {
 		assert.deepEqual(await round(world), []);
 		t.mock.timers.tick(30 * DAY_MS);
 		assert.deepEqual(await round(world), []);
+	});
+
+	it("is asked for once when its move was given back and the mail is gone", async (t) => {
+		const world = await settledWorld(t);
+		const { accountConfigId, accountId } = world.account;
+		const { messageId, mailboxId, uid } = await mailIn(world, "INBOX");
+		const archive = await folderAt(world, "Archive");
+		await world.client.messageMove.moveMessage(
+			accountConfigId,
+			messageId,
+			archive.mailboxId,
+			accountId,
+			mailboxId,
+		);
+		const move = world.queued().find(({ type }) => type === "MESSAGE_MOVE");
+		world.imap.expunge("INBOX", uid);
+		await handleMessageMove(
+			move as unknown as MessageMoveEvent,
+			world.ctx(),
+			1,
+		);
+		const { attempts } = world.ctx().config;
+		t.mock.timers.enable({ apis: ["Date"], now: Date.now() });
+		t.mock.timers.tick(DAY_MS + 1000);
+		const jobsForIt = async () =>
+			(await round(world)).filter((job) => job.messageIds.includes(messageId));
+
+		const [job] = await jobsForIt();
+		for (let count = 1; count < attempts.body; count++) {
+			await assert.rejects(syncMessageBody(job, world.ctx(), count));
+		}
+		await syncMessageBody(job, world.ctx(), attempts.body);
+		world.imap.deliver("INBOX", mail("<new@example.com>"));
+		await world.sync(mailboxId);
+
+		assert.ok(await world.row(messageId));
+		assert.deepEqual(await jobsForIt(), []);
 	});
 });
