@@ -204,22 +204,23 @@ describe("a provider that only the host knows", () => {
 		assert.equal(account.smtpHost, "smtp.example.test");
 
 		ended.add("first-token");
-		const tested = await request(sub, "POST", "/accounts/test-connection", {
-			accountId: account.accountId,
-			username: EMAIL,
-			imapHost: "imap.example.test",
-			imapPort: 993,
-			imapTls: true,
-			imapStartTls: false,
-		});
-		assert.equal(tested.statusCode, 200, tested.body);
-		assert.equal(
-			(JSON.parse(tested.body) as TestConnectionResponse).imapError,
-			"reauth_required",
-		);
-		await client.account.update(account.accountId, {
-			connectionState: ConnectionState.ReauthRequired,
-		});
+		// The first test hears that it ended, and the second finds no token any more.
+		for (const _ of [1, 2]) {
+			const tested = await request(sub, "POST", "/accounts/test-connection", {
+				accountId: account.accountId,
+				username: EMAIL,
+				imapHost: "imap.example.test",
+				imapPort: 993,
+				imapTls: true,
+				imapStartTls: false,
+			});
+			assert.equal(tested.statusCode, 200, tested.body);
+			assert.equal(
+				(JSON.parse(tested.body) as TestConnectionResponse).imapError,
+				"reauth_required",
+			);
+			assert.equal((await onlyAccount(sub)).oauthRefreshTokenHash, undefined);
+		}
 
 		refreshToken = "second-token";
 		const again = await signIn(sub, { email: EMAIL });

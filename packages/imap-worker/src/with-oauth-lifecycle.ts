@@ -35,7 +35,6 @@ import type { Logger } from "@remit/logger";
 import {
 	type AccountCredentialsDeps,
 	type ConnectionStateValue,
-	type CredentialResolution,
 	hasSignInEnded,
 	isClientRefused,
 	resolveConnectionCredentials,
@@ -49,17 +48,7 @@ import { isAccountReauthRequired } from "./account-check.js";
 
 export type { ConnectionStateValue };
 
-export interface OAuthLifecycleDeps extends AccountCredentialsDeps {
-	/**
-	 * Resolve credentials for the account. Defaults to
-	 * resolveConnectionCredentials; overridable for testing. Kept as the ONLY
-	 * authType branch in the codebase (see account-credentials.ts).
-	 */
-	resolveCredentials?: (
-		account: AccountItem,
-		deps: AccountCredentialsDeps,
-	) => Promise<CredentialResolution>;
-}
+export type OAuthLifecycleDeps = AccountCredentialsDeps;
 
 /**
  * Run `work` for an account under the shared OAuth reauth/ACK contract.
@@ -80,11 +69,10 @@ export const withOAuthLifecycle = async (
 	}
 
 	const { accountId } = account;
-	const resolve = deps.resolveCredentials ?? resolveConnectionCredentials;
 	let refreshTokenHash = account.oauthRefreshTokenHash;
 
 	try {
-		const resolution = await resolve(account, deps);
+		const resolution = await resolveConnectionCredentials(account, deps);
 		if (resolution.status === "missing") {
 			log.warn(
 				{

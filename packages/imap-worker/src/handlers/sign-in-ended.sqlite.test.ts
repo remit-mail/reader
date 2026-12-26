@@ -139,11 +139,7 @@ const runQueued = async (delivery = 1): Promise<void> => {
 
 /** What a new sign-in starts, and somebody who looks at the calendar. */
 const readCalendars = async (): Promise<void> => {
-	await requestCalendarRefresh(
-		w.client,
-		w.account.accountConfigId,
-		Date.now(),
-	);
+	await requestCalendarRefresh(w.client, w.account.accountConfigId, Date.now());
 	await runQueued();
 };
 
