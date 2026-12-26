@@ -1,6 +1,5 @@
 import assert from "node:assert/strict";
 import { afterEach, beforeEach, describe, it } from "node:test";
-import { setTimeout as answerAfter } from "node:timers/promises";
 import type { AccountItem, MailboxItem } from "@remit/data-ports";
 import {
 	MailboxCursorState,
@@ -8,9 +7,7 @@ import {
 	MailboxSyncStatus,
 } from "@remit/domain-enums";
 import { parseImapAttributes } from "./attribute-mapper.js";
-import { ImapFlowConnection } from "./imapflow-connection.js";
 import { MailboxSyncService } from "./mailbox-sync.js";
-import { nodeTransport } from "./node-transport.js";
 import {
 	eml,
 	type FakeImapConnection,
@@ -175,71 +172,25 @@ describe("a folder with nothing new", () => {
 		assert.equal(after.initialSyncCompletedAt, after.lastMessageSyncAt);
 	});
 
-	it("stays quiet with mail marked as deleted in it, and keeps its own count", async () => {
-		const marked: Record<string, number[]> = {
-			Drafts: [1],
-			INBOX: [],
-			Sent: [],
-		};
-		for (const [fullPath, uids] of Object.entries(marked)) {
-			imap.addFolder(fullPath);
-			await seedMailbox(store, account, fullPath, {
-				overrides: {
-					uidValidity: 1,
-					uidNext: 2,
-					messageCount: 1,
-					deletedCount: uids.length,
-					lastMessageSyncAt: 1,
-					initialSyncCompletedAt: 1,
-				},
-			});
-		}
-		// One session has one open folder, and a search runs in that one.
-		let open = "";
-		const session = new ImapFlowConnection({
-			host: "localhost",
-			port: 143,
-			user: "alice@example.com",
-			credentials: { kind: "password", password: "x" },
-			tls: false,
-			transport: nodeTransport(),
-		});
-		Object.assign(session, {
-			_state: "authenticated",
-			client: {
-				status: () =>
-					answerAfter(20, { messages: 1, uidNext: 2, uidValidity: 1n }),
-				mailboxOpen: (path: string) => {
-					open = path;
-					return answerAfter(20, {
-						path,
-						delimiter: "/",
-						uidValidity: 1n,
-						exists: 1,
-					});
-				},
-				search: () => answerAfter(20, marked[open]),
+	it("leaves the count of mail marked as deleted to message sync", async () => {
+		imap.addFolder("INBOX");
+		imap.addFolder("Drafts");
+		imap.deliver("Drafts", eml({}), { flags: ["\\Seen", "\\Deleted"] });
+		const drafts = await seedMailbox(store, account, "Drafts", {
+			overrides: {
+				uidNext: 2,
+				messageCount: 1,
+				deletedCount: 3,
+				highestModseq: imap.highestModseq("Drafts").toString(),
+				lastMessageSyncAt: 1,
+				initialSyncCompletedAt: 1,
 			},
 		});
 
-		const { unsyncedMailboxIds } = await sweep(
-			Object.assign(imap.connection(), {
-				readMailboxStatus: session.readMailboxStatus,
-			}),
-		);
+		const { unsyncedMailboxIds } = await sweep();
 
-		assert.deepEqual(unsyncedMailboxIds, []);
-		assert.deepEqual(
-			(await rows()).map(({ fullPath, deletedCount }) => [
-				fullPath,
-				deletedCount,
-			]),
-			[
-				["Drafts", 1],
-				["INBOX", 0],
-				["Sent", 0],
-			],
-		);
+		assert.ok(!unsyncedMailboxIds.includes(drafts.mailboxId));
+		assert.equal((await row(drafts)).deletedCount, 3);
 	});
 
 	it("keeps what message sync saved after the server answered STATUS", async () => {
