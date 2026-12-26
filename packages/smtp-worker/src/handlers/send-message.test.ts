@@ -968,6 +968,42 @@ describe("handleSendMessage OAuth reauth/ACK contract", () => {
 		provider: "google",
 	};
 
+	it("sends once on a later delivery when the server breaks off the login, and leaves the account signed in", async (t) => {
+		const breaksOff = await startFakeSmtp({
+			authResponse: "334 e30=\r\n",
+			onCommand: (line, socket) => {
+				if (line !== "\r\n") return false;
+				socket.end("421 4.7.0 Try again later, closing\r\n");
+				return true;
+			},
+		});
+		t.after(breaksOff.close);
+		const a = await arrange(w, { account: oauthAccount });
+
+		await assert.rejects(
+			() =>
+				handleSendMessage(
+					a.event,
+					{ ...w.ctx, getSocket: socketTo(breaksOff.port) },
+					1,
+				),
+			SmtpConnectionError,
+		);
+
+		assert.deepEqual(breaksOff.received, []);
+		assert.equal(
+			(await accountRow(w, a)).connectionState,
+			ConnectionState.Authenticated,
+		);
+		assert.equal((await outboxRow(w, a)).status, OutboxMessageStatus.queued);
+
+		await handleSendMessage(a.event, w.ctx, 2);
+		await handleSendMessage(a.event, w.ctx, 3);
+
+		assert.equal(mailsTaken(w), 1);
+		assert.equal((await outboxRow(w, a)).status, OutboxMessageStatus.sent);
+	});
+
 	it("says what went out only when the server files a copy by itself", async () => {
 		for (const [account, filesCopy] of [
 			[anyProviderAccount, true],

@@ -6,6 +6,8 @@ export interface FakeSmtpOptions {
 	dataFinalResponse?: string;
 	dropBeforeGreeting?: boolean;
 	dropAfterData?: boolean;
+	/** Sees each command first. The server says nothing itself when it returns true. */
+	onCommand?: (line: string, socket: net.Socket) => boolean;
 	/** Runs once a whole mail is in, before the server answers. */
 	beforeFinalResponse?: () => Promise<void>;
 }
@@ -54,6 +56,7 @@ export const startFakeSmtp = (opts: FakeSmtpOptions = {}): Promise<FakeSmtp> =>
 					}
 					return;
 				}
+				if (opts.onCommand?.(line, socket)) return;
 				const command = line.slice(0, 4).toUpperCase();
 				if (command.startsWith("EHLO") || command.startsWith("HELO")) {
 					socket.write("250-fake\r\n250 AUTH PLAIN LOGIN XOAUTH2\r\n");
