@@ -9,6 +9,7 @@ import {
 	setAccountSyncAges,
 } from "@remit/logger-lambda/metrics";
 import { installNodeLogger, withTelemetry } from "@remit/logger-lambda/node";
+import { refuseRemoved, storageUntilRemoved } from "@remit/mailbox-service";
 import {
 	isStorageNotFoundError,
 	parseExportArchiveKey,
@@ -179,7 +180,12 @@ app.put(
 		const storageKey = req.path.slice(UPLOAD_ROUTE_PREFIX.length);
 		const client = await getClient();
 
-		const result = await receiveUpload(client.storage, {
+		const storage = storageUntilRemoved(
+			client.storage,
+			refuseRemoved(client.account),
+		);
+
+		const result = await receiveUpload(storage, {
 			storageKey,
 			exp: typeof req.query.exp === "string" ? req.query.exp : undefined,
 			max: typeof req.query.max === "string" ? req.query.max : undefined,

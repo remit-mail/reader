@@ -2,7 +2,11 @@ import assert from "node:assert/strict";
 import { after, before, describe, test } from "node:test";
 import { NODE_SQLITE_LIMITS } from "../bound-parameters.js";
 import { createSqliteRepositories } from "../sqlite-repositories.js";
-import { createShippedSqliteDb, sharedDatabases } from "../test-sqlite.js";
+import {
+	createShippedSqliteDb,
+	savedAccount,
+	sharedDatabases,
+} from "../test-sqlite.js";
 import { messageObjectsInMemory } from "./message-objects.js";
 
 const CONFIG = "config";
@@ -60,7 +64,7 @@ describe("finding the row of a sighted mail", () => {
 			["other", "account-2"],
 		]) {
 			const created = await repos.mailbox.create({
-				accountId,
+				accountId: await savedAccount(db, accountId),
 				namespacePrefix: "",
 				hierarchyDelimiter: "/",
 				fullPath: name,

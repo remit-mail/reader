@@ -173,6 +173,14 @@ export const sidebarSuite = (engine: string, open: OpenSidebar): void => {
 			} = {},
 		): Promise<string> => {
 			const messageId = base36uuid();
+			await repos.message.create({
+				messageId,
+				mailboxId,
+				uid: 1,
+				sequenceNumber: 1,
+				rfc822Size: 1,
+				internalDate: 1,
+			});
 			await repos.threadMessage.create({
 				accountConfigId,
 				threadId: base36uuid(),
@@ -318,6 +326,7 @@ export const sidebarSuite = (engine: string, open: OpenSidebar): void => {
 				rfc822Size: 1,
 				internalDate: NOW,
 			});
+			const erased = await seedMail(config, work);
 			// The second marker is of a mail that was erased, and counts for nothing.
 			for (const messageId of [moving, base36uuid()]) {
 				await repos.placementMove.put({
@@ -331,8 +340,8 @@ export const sidebarSuite = (engine: string, open: OpenSidebar): void => {
 			for (const { messageId, flagName } of [
 				{ messageId: moving, flagName: MessageSystemFlag.Seen },
 				{ messageId: moving, flagName: MessageSystemFlag.Flagged },
-				// Of a mail that was erased too.
-				{ messageId: base36uuid(), flagName: MessageSystemFlag.Seen },
+				// Of a mail that is erased below.
+				{ messageId: erased, flagName: MessageSystemFlag.Seen },
 			]) {
 				await repos.flagPush.put({
 					messageId,
@@ -343,6 +352,8 @@ export const sidebarSuite = (engine: string, open: OpenSidebar): void => {
 					operation: "add",
 				});
 			}
+
+			await repos.message.delete(erased);
 
 			const { items } = await sidebar(sub);
 

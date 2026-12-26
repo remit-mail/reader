@@ -5,9 +5,12 @@ import type {
 } from "@remit/data-ports";
 import { eq } from "drizzle-orm";
 import type { RepositoryDb } from "../db.js";
+import { NotFoundError } from "../error.js";
 import { deterministicBase36Id } from "../id.js";
 import { labelMailboxTable } from "../schema.js";
 import { inList } from "./in-list.js";
+import { insertWhere } from "./sighted-mail.js";
+import { folderExists } from "./still-there.js";
 
 const rowToLabelMailbox = (
 	row: typeof labelMailboxTable.$inferSelect,
@@ -29,24 +32,30 @@ export class LabelMailboxRepo implements ILabelMailboxRepository {
 
 	async put(input: PutLabelMailboxInput): Promise<LabelMailboxItem> {
 		const now = Date.now();
-		const [row] = await this.db
-			.insert(labelMailboxTable)
-			.values({
-				labelMailboxId: LabelMailboxRepo.deriveId(
-					input.labelId,
-					input.accountId,
-				),
-				labelId: input.labelId,
-				accountId: input.accountId,
-				mailboxId: input.mailboxId,
-				createdAt: now,
-				updatedAt: now,
-			})
+		const [row] = await insertWhere(
+			this.db,
+			labelMailboxTable,
+			[
+				{
+					labelMailboxId: LabelMailboxRepo.deriveId(
+						input.labelId,
+						input.accountId,
+					),
+					labelId: input.labelId,
+					accountId: input.accountId,
+					mailboxId: input.mailboxId,
+					createdAt: now,
+					updatedAt: now,
+				},
+			],
+			folderExists(this.db, input.mailboxId),
+		)
 			.onConflictDoUpdate({
 				target: labelMailboxTable.labelMailboxId,
 				set: { mailboxId: input.mailboxId, updatedAt: now },
 			})
 			.returning();
+		if (!row) throw new NotFoundError(`Mailbox not found: ${input.mailboxId}`);
 		return rowToLabelMailbox(row);
 	}
 

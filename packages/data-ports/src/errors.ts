@@ -401,14 +401,14 @@ export class CalendarOvertakenError extends ConflictError {
 }
 
 /**
- * The person removed the account while a sync of it was running, so the sync must
- * store nothing more: its clean-up may be over, and would not find it.
+ * The person removed the account while a job or a request was writing for it, so
+ * that must store nothing more: the clean-up may be over, and would not find it.
  */
-export class AccountRemovedError extends Error {
+export class AccountRemovedError extends NotFoundError {
 	override name = "AccountRemovedError";
 
 	constructor(accountId: string) {
-		super(`Account ${accountId} was removed while it was syncing`);
+		super(`Account not found: ${accountId}`);
 	}
 }
 

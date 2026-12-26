@@ -470,6 +470,7 @@ export {
 	type SpamReportParams,
 	SpamReportService,
 } from "./spam-report.js";
+export { refuseRemoved, storageUntilRemoved } from "./storage-until-removed.js";
 export {
 	type ServerUids,
 	type SyncWarningContext,

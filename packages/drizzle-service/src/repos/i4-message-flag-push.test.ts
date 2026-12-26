@@ -1,9 +1,11 @@
 import assert from "node:assert/strict";
 import { after, before, describe, test } from "node:test";
 import { setTimeout } from "node:timers/promises";
+import { eq } from "drizzle-orm";
 import type { Db } from "../db.js";
 import { messageTable } from "../schema/message-data.js";
 import { createTestDb, randomId } from "../test-db.js";
+import { savedMail } from "../test-sqlite.js";
 import { MessageFlagPushRepo } from "./i4-message-flag-push.js";
 
 describe("MessageFlagPushRepo (relational counterpart to MessageFlagPushService)", () => {
@@ -30,27 +32,14 @@ describe("MessageFlagPushRepo (relational counterpart to MessageFlagPushService)
 		...overrides,
 	});
 
-	const seedMail = async ({
-		messageId,
-		mailboxId,
-	}: ReturnType<typeof seedInput>) => {
-		await db.insert(messageTable).values({
-			messageId,
-			mailboxId,
-			uid: 1,
-			sequenceNumber: 1,
-			rfc822Size: 1,
-			internalDate: 0,
-			envelopeId: randomId(),
-			rootBodyPartId: randomId(),
-			createdAt: 0,
-			updatedAt: 0,
-		});
-	};
-
 	before(async () => {
 		({ db, close } = await createTestDb());
 		repo = new MessageFlagPushRepo(db as never);
+		const { put } = repo;
+		repo.put = async (input) => {
+			await savedMail(db, input);
+			return put(input);
+		};
 	});
 
 	after(async () => {
@@ -212,7 +201,7 @@ describe("MessageFlagPushRepo (relational counterpart to MessageFlagPushService)
 		await repo.put(first);
 		await repo.put(second);
 		await repo.put(foreign);
-		for (const input of [first, second, foreign]) await seedMail(input);
+		for (const input of [first, second, foreign]) await savedMail(db, input);
 
 		const markers = await repo.listByAccountId(accountId);
 		const messageIds = markers.map((m) => m.messageId).sort();
@@ -223,9 +212,12 @@ describe("MessageFlagPushRepo (relational counterpart to MessageFlagPushService)
 	test("listByAccountId leaves out a marker whose mail no longer exists", async () => {
 		const accountId = randomId();
 		const kept = seedInput({ accountId });
+		const gone = seedInput({ accountId });
 		await repo.put(kept);
-		await seedMail(kept);
-		await repo.put(seedInput({ accountId }));
+		await repo.put(gone);
+		await db
+			.delete(messageTable)
+			.where(eq(messageTable.messageId, gone.messageId));
 
 		const markers = await repo.listByAccountId(accountId);
 

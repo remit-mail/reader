@@ -2,6 +2,7 @@ import assert from "node:assert";
 import { after, before, describe, test } from "node:test";
 import type { Db } from "../db.js";
 import { createTestDb, randomId } from "../test-db.js";
+import { savedMail } from "../test-sqlite.js";
 import { MessageLabelRepo } from "./message-label.js";
 
 describe("MessageLabelRepo", () => {
@@ -18,9 +19,15 @@ describe("MessageLabelRepo", () => {
 		await close();
 	});
 
+	const newMail = async (): Promise<string> => {
+		const messageId = randomId();
+		await savedMail(db, { messageId, mailboxId: randomId() });
+		return messageId;
+	};
+
 	test("apply is idempotent — the same (messageId, labelId) always derives the same row", async () => {
 		const accountConfigId = randomId();
-		const messageId = randomId();
+		const messageId = await newMail();
 		const labelId = randomId();
 
 		const first = await repo.apply({ accountConfigId, messageId, labelId });
@@ -38,7 +45,7 @@ describe("MessageLabelRepo", () => {
 
 	test("appliedByFilterId is absent for a manually-applied label", async () => {
 		const accountConfigId = randomId();
-		const messageId = randomId();
+		const messageId = await newMail();
 		const labelId = randomId();
 
 		const row = await repo.apply({ accountConfigId, messageId, labelId });
@@ -48,7 +55,7 @@ describe("MessageLabelRepo", () => {
 
 	test("appliedByFilterId round-trips for a filter-applied label (RFC 034 Decision 3.3)", async () => {
 		const accountConfigId = randomId();
-		const messageId = randomId();
+		const messageId = await newMail();
 		const labelId = randomId();
 		const appliedByFilterId = randomId();
 
@@ -64,7 +71,7 @@ describe("MessageLabelRepo", () => {
 
 	test("remove deletes the derived row", async () => {
 		const accountConfigId = randomId();
-		const messageId = randomId();
+		const messageId = await newMail();
 		const labelId = randomId();
 
 		await repo.apply({ accountConfigId, messageId, labelId });
@@ -76,7 +83,7 @@ describe("MessageLabelRepo", () => {
 
 	test("listByMessageId returns every label on a message", async () => {
 		const accountConfigId = randomId();
-		const messageId = randomId();
+		const messageId = await newMail();
 		const labelIdA = randomId();
 		const labelIdB = randomId();
 
@@ -91,10 +98,10 @@ describe("MessageLabelRepo", () => {
 	test("listByLabelId scopes to the account and label", async () => {
 		const accountConfigId = randomId();
 		const labelId = randomId();
-		const messageIdA = randomId();
-		const messageIdB = randomId();
+		const messageIdA = await newMail();
+		const messageIdB = await newMail();
 		const foreignAccountConfigId = randomId();
-		const foreignMessageId = randomId();
+		const foreignMessageId = await newMail();
 
 		await repo.apply({ accountConfigId, messageId: messageIdA, labelId });
 		await repo.apply({ accountConfigId, messageId: messageIdB, labelId });
@@ -111,9 +118,9 @@ describe("MessageLabelRepo", () => {
 
 	test("listByMessageIds batch-fetches across several messages in one call", async () => {
 		const accountConfigId = randomId();
-		const messageIdA = randomId();
-		const messageIdB = randomId();
-		const messageIdC = randomId();
+		const messageIdA = await newMail();
+		const messageIdB = await newMail();
+		const messageIdC = await newMail();
 		const labelId = randomId();
 
 		await repo.apply({ accountConfigId, messageId: messageIdA, labelId });
@@ -136,10 +143,10 @@ describe("MessageLabelRepo", () => {
 	test("removeAllByLabelId clears every MessageLabel row for the label, scoped to the account", async () => {
 		const accountConfigId = randomId();
 		const labelId = randomId();
-		const messageIdA = randomId();
-		const messageIdB = randomId();
+		const messageIdA = await newMail();
+		const messageIdB = await newMail();
 		const foreignAccountConfigId = randomId();
-		const foreignMessageId = randomId();
+		const foreignMessageId = await newMail();
 
 		await repo.apply({ accountConfigId, messageId: messageIdA, labelId });
 		await repo.apply({ accountConfigId, messageId: messageIdB, labelId });

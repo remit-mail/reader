@@ -1,9 +1,9 @@
 import assert from "node:assert/strict";
-import { randomUUID } from "node:crypto";
 import { after, before, describe, test } from "node:test";
 import { MailboxSyncStatus } from "@remit/domain-enums";
 import { NODE_SQLITE_LIMITS } from "../bound-parameters.js";
-import { mailboxTable } from "../schema.js";
+import type { Db } from "../db.js";
+import { accountConfigTable, accountTable, mailboxTable } from "../schema.js";
 import { openMemorySqlite } from "../sqlite.js";
 import { createSqliteRepositories } from "../sqlite-repositories.js";
 import { createSqliteTestDb } from "../test-db-sqlite.js";
@@ -12,7 +12,7 @@ import {
 	applyMigrationSet,
 	shippedTableDdl,
 } from "../test-shipped-sqlite-schema.js";
-import { sharedDatabases } from "../test-sqlite.js";
+import { savedAccount, sharedDatabases } from "../test-sqlite.js";
 import type { MailboxRepo } from "./i4-mailbox.js";
 import { messageObjectsInMemory } from "./message-objects.js";
 import { mailboxCreated } from "./test-helpers.js";
@@ -41,9 +41,15 @@ function makeMailboxInput(accountId: string, fullPath = "INBOX") {
 describe("MailboxRepo (sqlite)", () => {
 	let close: () => Promise<void>;
 	let repo: MailboxRepo;
+	let db: Db;
 
 	before(async () => {
-		const testDb = await createSqliteTestDb({ mailbox: mailboxTable });
+		const testDb = await createSqliteTestDb({
+			mailbox: mailboxTable,
+			account: accountTable,
+			accountConfig: accountConfigTable,
+		});
+		db = testDb.db;
 		close = testDb.close;
 		repo = createSqliteRepositories(
 			sharedDatabases(testDb),
@@ -57,7 +63,7 @@ describe("MailboxRepo (sqlite)", () => {
 	});
 
 	test("highestModseq round-trips a value above 2^53 without loss (reader#9)", async () => {
-		const accountId = randomUUID();
+		const accountId = await savedAccount(db);
 		const modseq = "18446744073709551615";
 
 		const created = mailboxCreated(
@@ -81,7 +87,7 @@ describe("MailboxRepo (sqlite)", () => {
 	});
 
 	test("a row written without a state reads back synced (D1)", async () => {
-		const accountId = randomUUID();
+		const accountId = await savedAccount(db);
 		const created = mailboxCreated(
 			await repo.create(makeMailboxInput(accountId, "Discovered")),
 		);
@@ -91,7 +97,7 @@ describe("MailboxRepo (sqlite)", () => {
 	});
 
 	test("pendingPath round-trips and clears", async () => {
-		const accountId = randomUUID();
+		const accountId = await savedAccount(db);
 		const created = mailboxCreated(
 			await repo.create(makeMailboxInput(accountId, "Archive")),
 		);
@@ -118,7 +124,7 @@ describe("MailboxRepo (sqlite)", () => {
 	});
 
 	test("a second row at a path the account holds is refused as PathTaken", async () => {
-		const accountId = randomUUID();
+		const accountId = await savedAccount(db);
 		const first = mailboxCreated(
 			await repo.create(makeMailboxInput(accountId, "Notifications")),
 		);
@@ -136,13 +142,13 @@ describe("MailboxRepo (sqlite)", () => {
 
 	test("another account may hold the same path", async () => {
 		const created = await repo.create(
-			makeMailboxInput(randomUUID(), "Notifications"),
+			makeMailboxInput(await savedAccount(db), "Notifications"),
 		);
 		assert.equal(created.outcome, "Created");
 	});
 
 	test("a write that moves a row onto a path another row holds is rejected", async () => {
-		const accountId = randomUUID();
+		const accountId = await savedAccount(db);
 		mailboxCreated(
 			await repo.create(makeMailboxInput(accountId, "INBOX/Notifications")),
 		);
@@ -167,7 +173,7 @@ describe("MailboxRepo (sqlite)", () => {
 	});
 
 	test("syncFailureReason is written on failed and cleared by any other state", async () => {
-		const accountId = randomUUID();
+		const accountId = await savedAccount(db);
 		const created = mailboxCreated(
 			await repo.create(makeMailboxInput(accountId, "Locked")),
 		);
@@ -212,10 +218,13 @@ describe("MailboxRepo (sqlite)", () => {
 describe("MailboxRepo (sqlite, shipped migrations)", () => {
 	let close: () => Promise<void>;
 	let repo: MailboxRepo;
+	let db: Db;
 
 	before(() => {
 		const sqlite = openMemorySqlite();
+		applyMigrationSet(sqlite, "app");
 		applyMigrationSet(sqlite, "mail");
+		db = sqlite.db;
 		repo = createSqliteRepositories(
 			sharedDatabases(sqlite),
 			NODE_SQLITE_LIMITS,
@@ -235,7 +244,7 @@ describe("MailboxRepo (sqlite, shipped migrations)", () => {
 	});
 
 	test("reads a plain-digit cursor back as a string", async () => {
-		const accountId = randomUUID();
+		const accountId = await savedAccount(db);
 		const created = mailboxCreated(
 			await repo.create({
 				...makeMailboxInput(accountId),
@@ -250,7 +259,7 @@ describe("MailboxRepo (sqlite, shipped migrations)", () => {
 	});
 
 	test("keeps a resumable cursor intact", async () => {
-		const accountId = randomUUID();
+		const accountId = await savedAccount(db);
 		const created = mailboxCreated(
 			await repo.create({
 				...makeMailboxInput(accountId, "Archive"),
@@ -263,7 +272,7 @@ describe("MailboxRepo (sqlite, shipped migrations)", () => {
 	});
 
 	test("a row inserted without a state reads back synced", async () => {
-		const accountId = randomUUID();
+		const accountId = await savedAccount(db);
 		const created = mailboxCreated(
 			await repo.create(makeMailboxInput(accountId, "Notes")),
 		);
@@ -271,7 +280,7 @@ describe("MailboxRepo (sqlite, shipped migrations)", () => {
 	});
 
 	test("pendingPath round-trips and clears on the shipped shape", async () => {
-		const accountId = randomUUID();
+		const accountId = await savedAccount(db);
 		const created = mailboxCreated(
 			await repo.create(makeMailboxInput(accountId, "Receipts")),
 		);
@@ -292,7 +301,7 @@ describe("MailboxRepo (sqlite, shipped migrations)", () => {
 	});
 
 	test("syncFailureReason round-trips on the shipped shape", async () => {
-		const accountId = randomUUID();
+		const accountId = await savedAccount(db);
 		const created = mailboxCreated(
 			await repo.create(makeMailboxInput(accountId, "Held")),
 		);
@@ -311,7 +320,7 @@ describe("MailboxRepo (sqlite, shipped migrations)", () => {
 	});
 
 	test("round-trips a cursor above 2^53 with its exact digits", async () => {
-		const accountId = randomUUID();
+		const accountId = await savedAccount(db);
 		const modseq = "18446744073709551615";
 		const created = mailboxCreated(
 			await repo.create({

@@ -6,10 +6,11 @@ import type {
 } from "@remit/data-ports";
 import { deriveSyncWarningId } from "@remit/data-ports/id";
 import { SYNC_WARNING_SURFACE_ATTEMPTS } from "@remit/data-ports/sync-warning-state";
-import { and, count, desc, eq, gte, lt, or, sql } from "drizzle-orm";
+import { and, count, desc, eq, gte, lt, notExists, or, sql } from "drizzle-orm";
 import type { WriteBatch } from "../batch.js";
 import { chunkRows } from "../bound-parameters.js";
 import type { RepositoryDb, SqliteStore } from "../db.js";
+import { mailboxTable } from "../schema/i4-mailbox.js";
 import { syncWarningTable } from "../schema/sync-warning.js";
 import { inList } from "./in-list.js";
 
@@ -56,8 +57,8 @@ export class SyncWarningRepo implements ISyncWarningRepository {
 
 	recordFailures = async (keys: SyncWarningKey[]): Promise<void> => {
 		if (keys.length === 0) return;
-		await this.batch(
-			this.rowsOf(keys, 1).map((slice) =>
+		await this.batch([
+			...this.rowsOf(keys, 1).map((slice) =>
 				this.db
 					.insert(syncWarningTable)
 					.values(slice)
@@ -66,31 +67,53 @@ export class SyncWarningRepo implements ISyncWarningRepository {
 						set: { attempts: sql`${syncWarningTable.attempts} + 1` },
 					}),
 			),
-		);
+			this.deleteOfGoneFolders(keys),
+		]);
 	};
 
 	claimRetry = async (
 		keys: SyncWarningKey[],
 		lostBefore: number,
 	): Promise<SyncWarningItem[]> => {
-		const claimed = await this.batch(
-			this.rowsOf(keys, 0, 3).map((slice) =>
-				this.db
-					.insert(syncWarningTable)
-					.values(slice)
-					.onConflictDoUpdate({
-						target: syncWarningTable.syncWarningId,
-						set: { attempts: 0, createdAt: sql`excluded.created_at` },
-						setWhere: or(
-							gte(syncWarningTable.attempts, SYNC_WARNING_SURFACE_ATTEMPTS),
-							lt(syncWarningTable.createdAt, lostBefore),
-						),
-					})
-					.returning(),
-			),
+		const claims = this.rowsOf(keys, 0, 3).map((slice) =>
+			this.db
+				.insert(syncWarningTable)
+				.values(slice)
+				.onConflictDoUpdate({
+					target: syncWarningTable.syncWarningId,
+					set: { attempts: 0, createdAt: sql`excluded.created_at` },
+					setWhere: or(
+						gte(syncWarningTable.attempts, SYNC_WARNING_SURFACE_ATTEMPTS),
+						lt(syncWarningTable.createdAt, lostBefore),
+					),
+				})
+				.returning(),
 		);
-		return claimed.flat();
+		const claimed = await this.batch([
+			...claims,
+			this.deleteOfGoneFolders(keys),
+		]);
+		return (claimed.slice(0, claims.length) as SyncWarningItem[][]).flat();
 	};
+
+	/** A folder goes with its warnings, so none may come after that. */
+	private deleteOfGoneFolders(keys: SyncWarningKey[]) {
+		return this.db
+			.delete(syncWarningTable)
+			.where(
+				and(
+					inList(syncWarningTable.mailboxId, [
+						...new Set(keys.map((key) => key.mailboxId)),
+					]),
+					notExists(
+						this.db
+							.select({ mailboxId: mailboxTable.mailboxId })
+							.from(mailboxTable)
+							.where(eq(mailboxTable.mailboxId, syncWarningTable.mailboxId)),
+					),
+				),
+			);
+	}
 
 	/**
 	 * New rows for these keys, in slices that each fit one statement together with

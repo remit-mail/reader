@@ -3,8 +3,9 @@ import type {
 	IMailboxRepository,
 	MailboxItem,
 } from "@remit/data-ports";
-import type { Db } from "../db.js";
-import { messageDataSchema } from "../schema/message-data.js";
+import type { Db, RepositoryDb } from "../db.js";
+import { randomId } from "../id.js";
+import { messageDataSchema, messageTable } from "../schema/message-data.js";
 import type { SqliteConnection, SqliteHandle } from "../sqlite.js";
 import { createSqliteTestDb } from "../test-db-sqlite.js";
 
@@ -31,7 +32,7 @@ export const mailboxCreated = (result: CreateMailboxResult): MailboxItem => {
 	return result.mailbox;
 };
 
-/** A folder for a test to save mail in. Resolves its id. */
+/** A folder for a test to save mail in, of an account that is there. Resolves its id. */
 export const folderAt = async (
 	mailboxes: IMailboxRepository,
 	fullPath: string,
