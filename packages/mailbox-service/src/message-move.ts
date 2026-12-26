@@ -83,7 +83,8 @@ interface MarkedRow {
 	sourceMailboxId: string;
 	uid: number;
 	/** What this request wrote, so that nobody else's mark is undone. */
-	mark: Pick<MessageItem, "status" | "abandonedMutation" | "mailboxId">;
+	mark: Pick<MessageItem, "status" | "abandonedMutation" | "mailboxId"> &
+		Partial<Pick<MessageItem, "syncStatus">>;
 	movedByRemit?: boolean;
 }
 
@@ -720,6 +721,8 @@ export class MessageMoveService {
 					event.destinationMailboxId === undefined
 						? {
 								status: MessageStatus.deleting,
+								// A worker that began to erase says otherwise.
+								syncStatus: MessageSyncStatus.pending,
 								abandonedMutation: MessageMutation.delete,
 								mailboxId: event.mailboxId,
 							}
@@ -1103,6 +1106,30 @@ export class MessageMoveService {
 			classificationState: sourceMessage.classificationState,
 			hasListUnsubscribe: sourceMessage.hasListUnsubscribe,
 		});
+
+		// The erase marks the original before it looks for copies, and this looks
+		// at the original after it wrote the copy. So one of the two always sees
+		// the other (imap-mutations R3).
+		const [original] = await this.messageService.get([messageId]);
+		if (
+			!original ||
+			original.status === MessageStatus.deleting ||
+			original.status === MessageStatus.deleted
+		) {
+			if (copyRow.created) {
+				await this.messageService.deleteIfPlacement(newMessageId, {
+					status: MessageStatus.moving,
+					mailboxId: destinationMailboxId,
+					uid: 0,
+				});
+			}
+			throw new MessagePlacementUnsettledError(
+				`Message ${messageId} was not copied: it is being deleted`,
+				accountId,
+				messageId,
+				"in_flight",
+			);
+		}
 
 		// Copy ThreadMessage entry
 		const sourceThreadMessage = await this.threadMessageService.getByMessageId(

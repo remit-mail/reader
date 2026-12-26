@@ -10,8 +10,10 @@ import {
 	MessageSyncStatus,
 } from "@remit/domain-enums";
 import {
+	awaitsOwnErase,
 	ExpungeRefusedError,
 	guardConnectionCursor,
+	isBeingErased,
 	isCursorRebuildNeeded,
 	MailboxCursorPausedError,
 	uidMailboxIdOf,
@@ -22,6 +24,7 @@ import type { EmptyTrashEvent } from "../events.js";
 import { findMailboxRow } from "../mailbox-row.js";
 import { withOAuthLifecycle } from "../with-oauth-lifecycle.js";
 import { buildLifecycleDeps } from "../with-oauth-lifecycle-deps.js";
+import { claimForErase, holdAgainstMoves } from "./erase-claim.js";
 
 /**
  * Handle EMPTY_TRASH events.
@@ -62,17 +65,20 @@ export const handleEmptyTrash = async (
 	}
 
 	// `emptyTrash` hides the rows it marks, and until this event is done only a
-	// hand-back shows them again. A refusal gives them all back. A sweep gives a
-	// row back only when the server no longer has its mail in Trash: another sweep
-	// may be erasing on the mark of any other row. Such a row keeps its mark, and
-	// after an hour the scheduler has it given back. Not `failed`: the mail is
-	// intact, and saying otherwise about a whole folder is a lie.
+	// hand-back shows them again. It loses to a sweep that has claimed the row to
+	// erase its mail. A caller passes a claimed row only when the server has
+	// answered: the mail is gone from Trash, or it may not be erased. Not
+	// `failed`: the mail is intact, and saying otherwise about a whole folder is a
+	// lie.
 	const handBackMarkedRows = async (
 		rows: readonly MessageItem[],
 	): Promise<number> => {
 		let revertedCount = 0;
 		for (const message of rows) {
 			if (message.status !== MessageStatus.deleting) continue;
+			// The mark of a permanent delete is that delete's to settle.
+			const isClaimed = isBeingErased(message);
+			if (awaitsOwnErase(message) && !isClaimed) continue;
 
 			// A message with no listing row has nothing to show again, so handing
 			// it back would only leave a row that no list carries.
@@ -86,19 +92,20 @@ export const handleEmptyTrash = async (
 			// (imap-mutations R3), because the snapshot it walks holds nothing:
 			// between the listing and here another lane can settle the row onto a
 			// placement of its own, and writing `active` + `synced` over that would
-			// declare a mutation settled that nobody confirmed. A row that a
-			// permanent delete marked is that delete's to settle.
+			// declare a mutation settled that nobody confirmed.
 			const restored = await messageService.transitionPlacement(
 				message.messageId,
 				{
 					status: MessageStatus.deleting,
-					abandonedMutation: MessageMutation.none,
+					...(isClaimed ? { syncStatus: message.syncStatus } : {}),
+					abandonedMutation: message.abandonedMutation,
 					mailboxId: message.mailboxId,
 					uid: message.uid,
 				},
 				{
 					status: MessageStatus.active,
 					syncStatus: MessageSyncStatus.synced,
+					abandonedMutation: MessageMutation.none,
 					listedAt: { mailboxId: message.mailboxId, uid: message.uid },
 				},
 			);
@@ -115,37 +122,22 @@ export const handleEmptyTrash = async (
 	};
 
 	/**
-	 * The row, held against a move, or nothing when the user took its mail out.
-	 * The press marked what stood in Trash, and no move takes a marked row. Any
-	 * other row came after it and is claimed here, unless the user confirmed only
-	 * what was marked.
+	 * The row, held against a move, or nothing when this sweep may not erase its
+	 * mail. The press marked what stood in Trash. Any other row came after it and
+	 * is marked here, unless the user confirmed only what was marked. A mail with
+	 * a permanent delete of its own is that delete's to erase.
 	 */
 	const hold = async (
 		message: MessageItem,
 	): Promise<MessageItem | undefined> => {
-		if (message.mailboxId !== trashMailboxId) return undefined;
-		if (message.status !== MessageStatus.active) return message;
-		if (event.schemaVersion === CONFIRMED_EMPTY_TRASH_SCHEMA_VERSION) {
+		if (awaitsOwnErase(message) && !isBeingErased(message)) return undefined;
+		if (
+			message.status === MessageStatus.active &&
+			event.schemaVersion === CONFIRMED_EMPTY_TRASH_SCHEMA_VERSION
+		) {
 			return undefined;
 		}
-		// Its move out gave up, so it was not in Trash at the press.
-		if (message.originalMailboxId === trashMailboxId) return undefined;
-		// Lost when the user took the mail out since the read, also when that move
-		// has given up by now.
-		return messageService.transitionPlacement(
-			message.messageId,
-			{
-				status: MessageStatus.active,
-				mailboxId: message.mailboxId,
-				uid: message.uid,
-				originalMailboxId: message.originalMailboxId ?? null,
-			},
-			{
-				status: MessageStatus.deleting,
-				syncStatus: MessageSyncStatus.pending,
-				abandonedMutation: MessageMutation.none,
-			},
-		);
+		return holdAgainstMoves(messageService, message, trashMailboxId);
 	};
 
 	const abandonEmptyTrash = async (
@@ -154,9 +146,8 @@ export const handleEmptyTrash = async (
 		context: Record<string, unknown> = {},
 	): Promise<void> => {
 		log.error({ alert, accountId, trashMailboxId, ...context }, reason);
-		await handBackMarkedRows(
-			await messageService.listAllByMailbox(trashMailboxId),
-		);
+		const rows = await messageService.listAllByMailbox(trashMailboxId);
+		await handBackMarkedRows(rows.filter((row) => !isBeingErased(row)));
 	};
 
 	if (!isAcceptedEmptyTrashVersion(event.schemaVersion)) {
@@ -266,10 +257,10 @@ export const handleEmptyTrash = async (
 					const onServer = new Set(await connection.search(["ALL"]));
 
 					// Reconciles, never waits (imap-mutations R2). A uid is erased only
-					// when this sweep holds every row that names it: an older split left
-					// some mails two rows, and the user can take one of them out.
+					// when this sweep holds every row that names it, which the claim
+					// decides: an older split left some mails two rows, and the user can
+					// take one of them out.
 					const held: MessageItem[] = [];
-					const spared = new Set<number>();
 					const notOnServer: MessageItem[] = [];
 					for (const message of rows) {
 						// A row whose move INTO Trash has not settled carries a uid of the
@@ -285,13 +276,22 @@ export const handleEmptyTrash = async (
 						}
 						const holding = await hold(message);
 						if (holding) held.push(holding);
-						else spared.add(message.uid);
 					}
-					const swept = held.filter(({ uid }) => !spared.has(uid));
+					const { claimed: swept, neededByCopy } = await claimForErase(
+						ctx.client,
+						accountId,
+						trashMailboxId,
+						held,
+					);
 					const uids = [...new Set(swept.map(({ uid }) => uid))];
 
 					if (uids.length > 0) {
-						await connection.deleteMessages(uids);
+						await connection.deleteMessages(uids).catch(async (error) => {
+							if (error instanceof ExpungeRefusedError) {
+								await handBackMarkedRows(swept);
+							}
+							throw error;
+						});
 						log.info(
 							{ count: uids.length, spared: onServer.size - uids.length },
 							"Deleted messages from IMAP trash",
@@ -303,9 +303,13 @@ export const handleEmptyTrash = async (
 						swept.map((message) => message.messageId),
 					);
 
-					// Nothing is written to a held row of a spared uid. The row that
-					// spared it stands for the mail.
-					const revertedCount = await handBackMarkedRows(notOnServer);
+					// A mail that a copy still needs shows in Trash again. Nothing is
+					// written to a held row of any other spared uid: the row that spared
+					// it stands for the mail.
+					const revertedCount = await handBackMarkedRows([
+						...notOnServer,
+						...neededByCopy.filter((row) => !isBeingErased(row)),
+					]);
 
 					log.info(
 						{ accountId, deletedCount, revertedCount },

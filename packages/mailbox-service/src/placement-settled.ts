@@ -1,5 +1,9 @@
 import type { MessageItem } from "@remit/data-ports";
-import { MessageMutation, MessageStatus } from "@remit/domain-enums";
+import {
+	MessageMutation,
+	MessageStatus,
+	MessageSyncStatus,
+} from "@remit/domain-enums";
 
 /**
  * Whether the message row's placement is still an unconfirmed local write
@@ -37,6 +41,17 @@ export const awaitsOwnErase = (
 ): boolean =>
 	message.status === MessageStatus.deleting &&
 	message.abandonedMutation === MessageMutation.delete;
+
+/**
+ * Whether a job has claimed the row to erase its mail (`claimForErase`). The
+ * erase may have left for the server, so only the server's answer ends it: the
+ * mail is gone, or the server refuses to erase it. A give-back that has no such
+ * answer has to leave the row alone (imap-mutations R3).
+ */
+export const isBeingErased = (
+	message: Pick<MessageItem, "status" | "syncStatus" | "abandonedMutation">,
+): boolean =>
+	awaitsOwnErase(message) && message.syncStatus === MessageSyncStatus.synced;
 
 /**
  * Whether the row's `uid` belongs to a folder other than the one `mailboxId`

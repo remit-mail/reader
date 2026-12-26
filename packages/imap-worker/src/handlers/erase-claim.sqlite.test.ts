@@ -14,10 +14,12 @@ import { MessagePlacementUnsettledError } from "@remit/data-ports/errors";
 import {
 	MailboxCursorState,
 	MailboxSpecialUse,
+	MessageCategory,
 	MessageStatus,
 	MessageSyncStatus,
 } from "@remit/domain-enums";
 import { ExpungeRefusedError } from "@remit/mailbox-service";
+import { beforeNext } from "@remit/mailbox-service/test-helpers/test-store";
 import type {
 	EmptyTrashEvent,
 	MessageCopyEvent,
@@ -212,15 +214,6 @@ describe("a mark given back while another job erases", () => {
 			},
 		},
 		{
-			name: "a press whose event the queue did not take",
-			prepare: press,
-			giveBack: async (a) => {
-				a.w.refuseSends(new Error("queue unreachable"));
-				await assert.rejects(press(a), /queue unreachable/);
-				a.w.refuseSends(undefined);
-			},
-		},
-		{
 			name: "the scheduler, an hour later",
 			prepare: press,
 			giveBack: async (a) => {
@@ -270,6 +263,76 @@ describe("a mark given back while another job erases", () => {
 			assert.equal(inTrash(a, a.other), false, "the other mail is erased");
 		});
 	}
+
+	// The queue took the event of the press, and its answer got lost.
+	it("erases no mail that a press which failed let a person move out", async () => {
+		const a = await arrange();
+		let taken = (): void => {};
+		let loseAnswer = (): void => {};
+		const isTaken = new Promise<void>((resolve) => {
+			taken = resolve;
+		});
+		const isLost = new Promise<void>((resolve) => {
+			loseAnswer = resolve;
+		});
+		a.w.queue.answer(async () => {
+			taken();
+			await isLost;
+			throw new Error("connection dropped");
+		});
+		const pressed = assert.rejects(press(a), /connection dropped/);
+		await isTaken;
+		a.w.queue.answer(async () => ({}));
+		let move: MessageMoveEvent | undefined;
+
+		await handleEmptyTrash(
+			lastQueued(a),
+			await interrupted(a, async () => {
+				loseAnswer();
+				await pressed;
+				move = await tryMoveOut(a);
+			}),
+		);
+
+		await assertNothingLost(a, move);
+		assert.equal(inTrash(a, a.other), false, "the other mail is erased");
+	});
+
+	// The mark was given back and set again, so it is not the one the sweep read.
+	it("erases no mail that was copied between two marks", async () => {
+		const a = await arrange();
+		const event = await press(a);
+		const { message } = a.w.client;
+		let copy: MessageCopyEvent | undefined;
+		beforeNext(message, "claimForErase", async () => {
+			await handleEmptyTrash(
+				{ ...event, trashUidValidity: 99 },
+				a.w.ctx({ pool: a.w.connectVia(a.w.scope) }),
+			);
+			copy = await copyOut(a);
+			await press(a);
+		});
+
+		await handleEmptyTrash(event, a.w.ctx());
+
+		assert.ok(copy);
+		await handleMessageCopy(copy, a.w.ctx(), 1);
+		assert.equal(arrivals(a), 1);
+	});
+
+	it("still erases a mail that was categorized in the middle of the sweep", async () => {
+		const a = await arrange();
+		const event = await press(a);
+		beforeNext(a.w.client.message, "claimForErase", async () => {
+			await a.w.client.message.update(a.message.messageId, {
+				category: MessageCategory.newsletter,
+			});
+		});
+
+		await handleEmptyTrash(event, a.w.ctx());
+
+		assert.deepEqual(a.w.imap.uids("Trash"), []);
+	});
 });
 
 describe("a copy out of Trash that has not run yet", () => {
@@ -343,10 +406,7 @@ describe("a permanent delete of a mail with a second row", () => {
 		await handleMessageMove(move, a.w.ctx(), 1);
 
 		assert.equal(arrivals(a), 1);
-		assert.equal(
-			(await a.w.row(twin.messageId))?.mailboxId,
-			a.inbox.mailboxId,
-		);
+		assert.equal((await a.w.row(twin.messageId))?.mailboxId, a.inbox.mailboxId);
 	});
 
 	it("does so too when the other row is moved out right before the erase", async () => {
