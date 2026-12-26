@@ -439,9 +439,11 @@ fn confirmation(
                  sent for good. The mail and the calendars at the provider stay.{lost}",
                 visible(&account.email)
             );
+            // The server still checks the one that was typed.
+            let is_typed = value("changes-confirmation").is_some();
             return Ok(Some(Confirmation {
                 what: account.email,
-                changes,
+                changes: changes.filter(|_| !is_typed),
             }));
         }
     };
