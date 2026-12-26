@@ -379,7 +379,8 @@ stays the way you reach the box.
 
 **How do I move to a different domain?** Change `PUBLIC_ORIGIN`, point the new
 hostname at the tunnel, update the redirect URI in Entra if Microsoft sign-in is
-on, and `remit restart`. Nothing else names the hostname.
+on and at Google if Google sign-in is, and `remit restart`. Nothing else names
+the hostname.
 
 ## Updating
 

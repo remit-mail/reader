@@ -124,6 +124,7 @@ e2e_dev_install_env() {
 		printf 'BETTER_AUTH_JWKS_URL=http://127.0.0.1:%s/api/auth/jwks\n' "$SERVER_PORT"
 		printf 'VITE_PROXY_BACKEND_PORT=%s\n' "$SERVER_PORT"
 		printf 'MSOAUTH_REDIRECT_URI=%s/api/accounts/oauth/microsoft/callback\n' "$origin"
+		printf 'GOOGLE_OAUTH_REDIRECT_URI=%s/api/accounts/oauth/google/callback\n' "$origin"
 		printf 'MSOAUTH_TOKEN_ENDPOINT=http://127.0.0.1:%s/token\n' "$E2E_MSOAUTH_TOKEN_PORT"
 
 		# The connector's own origin, as on the image lane: another port than the app.
