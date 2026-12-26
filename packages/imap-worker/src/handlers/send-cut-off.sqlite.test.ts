@@ -6,6 +6,7 @@
 import assert from "node:assert/strict";
 import net from "node:net";
 import { after, before, beforeEach, describe, it } from "node:test";
+import { setTimeout } from "node:timers/promises";
 import type { OutboxMessageItem } from "@remit/data-ports";
 import { recordingQueue } from "@remit/data-ports/recording-queue";
 import {
@@ -62,6 +63,7 @@ before(async () => {
 
 beforeEach(() => {
 	delete answers.dataFinalResponse;
+	delete answers.beforeFinalResponse;
 });
 
 after(() => {
@@ -168,7 +170,12 @@ const startSend = async (filedBy: FiledBy) => {
 		filing,
 		mails,
 		file,
-		send: (around: Around, receiveCount: number): Promise<void> =>
+		/** Each delivery is in a process of its own, unless it gets the turns of another. */
+		send: (
+			around: Around,
+			receiveCount: number,
+			turns: SendMessageContext["turns"] = new Map(),
+		): Promise<void> =>
 			handleSendMessage(
 				order,
 				{
@@ -182,11 +189,15 @@ const startSend = async (filedBy: FiledBy) => {
 						callback(null, { connection: net.connect(smtp.port, "127.0.0.1") });
 					},
 					maxAttempts: DELIVERIES,
+					turns,
 					recordSmtpFailure: () => {},
 				},
 				receiveCount,
 			),
-		deadLetter: () => handleDeadSendMessage(order, { ports }),
+		deadLetter: (turns: SendMessageContext["turns"] = new Map()) =>
+			handleDeadSendMessage(order, { ports, turns }),
+		pressSend: () =>
+			w.client.outboxQueue.send(accountConfigId, outboxMessageId),
 		row: (): Promise<OutboxMessageItem | null> =>
 			w.client.outboxMessage
 				.get(accountConfigId, outboxMessageId)
@@ -364,6 +375,70 @@ for (const filedBy of FILED_BY) {
 		}
 	});
 }
+
+describe("a send that is busy when others arrive in the same process", () => {
+	/** Runs `whenBusy` while the first attempt is at `step`, and ends all of it. */
+	const overlap = async (
+		send: Send,
+		step: number | "the last answer",
+		whenBusy: () => Promise<void>,
+	): Promise<boolean> => {
+		const turns: SendMessageContext["turns"] = new Map();
+		const later: Promise<unknown>[] = [];
+		const arrive = async () => {
+			later.push(
+				ends(send.send(straight, 2, turns)),
+				ends(send.deadLetter(turns)),
+			);
+			// Time for them to get to the row, if they don't wait.
+			await setTimeout(5);
+			await whenBusy();
+		};
+		let calls = 0;
+		if (step === "the last answer") answers.beforeFinalResponse = arrive;
+		await send.send(
+			async (call) => {
+				calls += 1;
+				const isHere = calls === step;
+				const answer = await call();
+				if (isHere) await arrive();
+				return answer;
+			},
+			1,
+			turns,
+		);
+		await Promise.all(later);
+		return later.length > 0;
+	};
+
+	it("keeps its claim at any of its calls, and sends once", async () => {
+		for (let step = 1, reached = true; reached; step += 1) {
+			const send = await startSend("Remit");
+			reached = await overlap(send, step, async () => {
+				const { status } = (await send.row()) ?? assert.fail();
+				assert.notEqual(status, unfiled);
+			});
+			await send.file(straight, 1);
+
+			assert.equal(send.mails().length, 1);
+			assert.equal(await send.row(), null);
+		}
+	});
+
+	it("keeps its claim while the server's last answer is on its way", async () => {
+		const send = await startSend("Remit");
+
+		await overlap(send, "the last answer", async () => {
+			assert.equal((await send.row())?.status, sending);
+			await assert.rejects(() => send.pressSend());
+		});
+		await send.file(straight, 1);
+
+		assert.equal(send.filing.sent.length, 1);
+		assert.equal(send.mails().length, 1);
+		assert.equal(await send.row(), null);
+	});
+});
 
 describe("a mail that the person changes after its send was given up on", () => {
 	const changes: Record<

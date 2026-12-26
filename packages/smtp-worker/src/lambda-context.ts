@@ -29,6 +29,7 @@ export const buildLambdaSendContext = async (): Promise<SendMessageContext> => {
 		providers,
 		getSocket: directSmtpSocket,
 		maxAttempts: getSendMessageMaxAttempts(),
+		turns: new Map(),
 		recordSmtpFailure,
 	};
 };

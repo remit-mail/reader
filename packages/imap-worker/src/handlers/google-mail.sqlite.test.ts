@@ -155,6 +155,7 @@ describe("a Gmail account that goes over to the sign-in", () => {
 			providers,
 			getSocket: directSmtpSocket,
 			maxAttempts: 3,
+			turns: new Map(),
 			recordSmtpFailure: () => {},
 		};
 		const { accountId, accountConfigId } = account;

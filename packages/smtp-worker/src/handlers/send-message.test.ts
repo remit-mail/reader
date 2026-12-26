@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import net from "node:net";
 import { afterEach, beforeEach, describe, it } from "node:test";
+import { setTimeout } from "node:timers/promises";
 import { inspect } from "node:util";
 import { providersFromEnv } from "@remit/backend/providers-from-env";
 import type {
@@ -118,6 +119,7 @@ const openWorld = async (smtpOptions: FakeSmtpOptions = {}): Promise<World> => {
 			);
 		},
 		maxAttempts: MAX_ATTEMPTS,
+		turns: new Map(),
 		recordSmtpFailure: (kind) => failures.push(kind),
 	};
 	return {
@@ -609,6 +611,9 @@ describe("handleSendMessage claims a message before it sends it (issue #1808)", 
 		},
 	});
 
+	/** The context of another process on the same storage. */
+	const elsewhere = (): SendMessageContext => ({ ...w.ctx, turns: new Map() });
+
 	const failingResult = (): SendMessageContext =>
 		withOutbox({
 			updateIfClaimed: async () => {
@@ -664,7 +669,63 @@ describe("handleSendMessage claims a message before it sends it (issue #1808)", 
 		assert.match(String(row.lastError), /may already have been delivered/);
 	});
 
-	it("has the last word on its own send, whatever arrives meanwhile", async () => {
+	it("leaves the claim to a worker that is still sending, whatever arrives meanwhile", async () => {
+		const a = await arrange(w);
+		const later: Promise<void>[] = [];
+
+		await handleSendMessage(
+			a.event,
+			{
+				...w.ctx,
+				getSocket: async (request, callback) => {
+					later.push(
+						handleSendMessage(a.event, w.ctx, MAX_ATTEMPTS),
+						handleDeadSendMessage(a.event, w.ctx),
+					);
+					await setTimeout(20);
+					assert.equal(
+						(await outboxRow(w, a)).status,
+						OutboxMessageStatus.sending,
+					);
+					w.ctx.getSocket(request, callback);
+				},
+			},
+			1,
+		);
+		await Promise.all(later);
+
+		assert.equal(mailsTaken(w), 1);
+		assert.equal((await outboxRow(w, a)).status, OutboxMessageStatus.sent);
+		assert.equal(w.queue.sent.length, 1, "its copy still goes to Sent");
+	});
+
+	it("sends in the last delivery what an overlapping one gave back", async () => {
+		const a = await arrange(w);
+		const refused = await closedPort();
+		const later: Promise<void>[] = [];
+
+		await assert.rejects(
+			() =>
+				handleSendMessage(
+					a.event,
+					{
+						...w.ctx,
+						getSocket: (request, callback) => {
+							later.push(handleSendMessage(a.event, w.ctx, MAX_ATTEMPTS));
+							socketTo(refused)(request, callback);
+						},
+					},
+					MAX_ATTEMPTS - 1,
+				),
+			SmtpConnectionError,
+		);
+		await Promise.all(later);
+
+		assert.equal(mailsTaken(w), 1);
+		assert.equal((await outboxRow(w, a)).status, OutboxMessageStatus.sent);
+	});
+
+	it("has the last word on its own send, whatever arrives in another process meanwhile", async () => {
 		const a = await arrange(w);
 
 		await handleSendMessage(
@@ -672,8 +733,8 @@ describe("handleSendMessage claims a message before it sends it (issue #1808)", 
 			{
 				...w.ctx,
 				getSocket: async (request, callback) => {
-					await handleSendMessage(a.event, w.ctx, MAX_ATTEMPTS);
-					await handleDeadSendMessage(a.event, w.ctx);
+					await handleSendMessage(a.event, elsewhere(), MAX_ATTEMPTS);
+					await handleDeadSendMessage(a.event, elsewhere());
 					const { status, lastError } = await outboxRow(w, a);
 					assert.equal(status, OutboxMessageStatus.unfiled);
 					assert.match(String(lastError), /may already have been delivered/);
@@ -690,7 +751,7 @@ describe("handleSendMessage claims a message before it sends it (issue #1808)", 
 		assert.equal(w.queue.sent.length, 1, "its copy still goes to Sent");
 	});
 
-	it("says `failed` for what did not leave when another delivery ended the job meanwhile", async () => {
+	it("says `failed` for what did not leave when a delivery in another process ended the job meanwhile", async () => {
 		const a = await arrange(w);
 		const refused = await closedPort();
 
@@ -699,7 +760,7 @@ describe("handleSendMessage claims a message before it sends it (issue #1808)", 
 			{
 				...w.ctx,
 				getSocket: async (request, callback) => {
-					await handleSendMessage(a.event, w.ctx, 2);
+					await handleSendMessage(a.event, elsewhere(), 2);
 					socketTo(refused)(request, callback);
 				},
 			},

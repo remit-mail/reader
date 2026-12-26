@@ -31,6 +31,7 @@ import {
 	contentHasher,
 	SENT_COPY_HEADERS,
 } from "@remit/mailbox-service/content-hash";
+import { inTurn } from "@remit/mailbox-service/in-turn";
 import {
 	loadOutboxAttachmentContents,
 	OutboxAttachmentUnavailableError,
@@ -54,6 +55,7 @@ import {
 	resolveSmtpConfig,
 	type SmtpCredentials,
 } from "./resolve-smtp-config.js";
+import type { SendTurns } from "./send-turns.js";
 
 export interface SendMessageContext {
 	ports: SmtpDataPorts;
@@ -64,6 +66,7 @@ export interface SendMessageContext {
 	providers: ProviderList;
 	getSocket: SmtpGetSocket;
 	maxAttempts: number;
+	turns: SendTurns;
 	recordSmtpFailure: (kind: MailFailureKind) => void;
 }
 
@@ -237,6 +240,15 @@ const settleAsMaybeSent = async (
 	);
 };
 
+export const handleSendMessage = (
+	event: SendMessageEvent,
+	ctx: SendMessageContext,
+	receiveCount: number,
+): Promise<void> =>
+	inTurn(ctx.turns, event.outboxMessageId, () =>
+		sendQueued(event, ctx, receiveCount),
+	);
+
 /**
  * Settle the message of a job the queue gave up on. No other delivery comes, so
  * a message still waiting for one would wait for good.
@@ -245,34 +257,35 @@ const settleAsMaybeSent = async (
  * message back to `queued` after an earlier delivery had got through, so there
  * `queued` doesn't say that the message was not sent.
  */
-export const handleDeadSendMessage = async (
+export const handleDeadSendMessage = (
 	event: SendMessageEvent,
-	ctx: Pick<SendMessageContext, "ports">,
-): Promise<void> => {
-	const { ports } = ctx;
-	const account = await ports.account
-		.get(event.accountId)
-		.catch(nullIfNotFound);
-	if (!account) return;
-	const outbox = await readOrdered(event, account.accountConfigId, ports);
-	if (
-		outbox?.status === OutboxMessageStatus.sending ||
-		(outbox?.status === OutboxMessageStatus.queued &&
-			event.rowUpdatedAt === undefined)
-	) {
-		await settleAsMaybeSent(ctx, outbox);
-		return;
-	}
-	if (outbox?.status !== OutboxMessageStatus.queued) return;
-	await settle(ports, outbox, {
-		status: OutboxMessageStatus.failed,
-		lastError: FAILED_BEFORE_SENDING,
+	ctx: Pick<SendMessageContext, "ports" | "turns">,
+): Promise<void> =>
+	inTurn(ctx.turns, event.outboxMessageId, async () => {
+		const { ports } = ctx;
+		const account = await ports.account
+			.get(event.accountId)
+			.catch(nullIfNotFound);
+		if (!account) return;
+		const outbox = await readOrdered(event, account.accountConfigId, ports);
+		if (
+			outbox?.status === OutboxMessageStatus.sending ||
+			(outbox?.status === OutboxMessageStatus.queued &&
+				event.rowUpdatedAt === undefined)
+		) {
+			await settleAsMaybeSent(ctx, outbox);
+			return;
+		}
+		if (outbox?.status !== OutboxMessageStatus.queued) return;
+		await settle(ports, outbox, {
+			status: OutboxMessageStatus.failed,
+			lastError: FAILED_BEFORE_SENDING,
+		});
+		log.warn(
+			{ outboxMessageId: outbox.outboxMessageId },
+			"The queue gave up on a message that was never sent; settling as failed",
+		);
 	});
-	log.warn(
-		{ outboxMessageId: outbox.outboxMessageId },
-		"The queue gave up on a message that was never sent; settling as failed",
-	);
-};
 
 /**
  * The row as this job's order leaves it.
@@ -301,7 +314,7 @@ const readOrdered = async (
 	return queued ?? read();
 };
 
-export const handleSendMessage = async (
+const sendQueued = async (
 	event: SendMessageEvent,
 	ctx: SendMessageContext,
 	receiveCount: number,
@@ -446,7 +459,7 @@ export const handleSendMessage = async (
 			status: OutboxMessageStatus.queued,
 			lastError: null,
 		});
-		return handleSendMessage(event, ctx, receiveCount);
+		return sendQueued(event, ctx, receiveCount);
 	}
 	const smtpConfig = { ...resolved.config, getSocket: ctx.getSocket };
 

@@ -113,6 +113,7 @@ beforeEach(async () => {
 			});
 		},
 		maxAttempts: 3,
+		turns: new Map(),
 		recordSmtpFailure: () => {},
 	};
 });

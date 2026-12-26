@@ -96,5 +96,8 @@ export const handler = handlerOf((event, ctx, receiveCount) =>
 	processEvent(event, log, ctx, receiveCount),
 );
 
-/** The consumer of the send queue's dead-letter queue. */
+/**
+ * The consumer of the send queue's dead-letter queue. In the same process as
+ * `handler` on purpose: only there can it see which sends are still going on.
+ */
 export const deadLetterHandler = handlerOf(processDeadLetter);

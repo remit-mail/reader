@@ -6,6 +6,8 @@ export interface FakeSmtpOptions {
 	dataFinalResponse?: string;
 	dropBeforeGreeting?: boolean;
 	dropAfterData?: boolean;
+	/** Runs once a whole mail is in, before the server answers. */
+	beforeFinalResponse?: () => Promise<void>;
 }
 
 export interface FakeSmtp {
@@ -33,7 +35,7 @@ export const startFakeSmtp = (opts: FakeSmtpOptions = {}): Promise<FakeSmtp> =>
 			socket.write("220 fake ESMTP\r\n");
 			let inData = false;
 			let mail = "";
-			socket.on("data", (buffer) => {
+			socket.on("data", async (buffer) => {
 				const line = buffer.toString();
 				if (inData) {
 					received.push(line);
@@ -43,6 +45,7 @@ export const startFakeSmtp = (opts: FakeSmtpOptions = {}): Promise<FakeSmtp> =>
 						mails.push(mail.slice(0, -5));
 						mail = "";
 						inData = false;
+						await opts.beforeFinalResponse?.();
 						if (opts.dropAfterData) {
 							socket.destroy();
 							return;
