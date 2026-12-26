@@ -42,7 +42,7 @@ export const accountConfigRepoSuite = (open: OpenTestStores): void => {
 			const fetched = await repo.get(cfg.accountConfigId);
 			assert.equal(fetched.accountConfigId, cfg.accountConfigId);
 
-			await repo.delete(cfg.accountConfigId);
+			await repo.deleteMany([cfg.accountConfigId]);
 		});
 
 		test("one of two who make the same config is told it is there", async () => {
@@ -50,7 +50,7 @@ export const accountConfigRepoSuite = (open: OpenTestStores): void => {
 			await repo.create(input);
 
 			await assert.rejects(repo.create(input), ConflictError);
-			await repo.delete(input.accountConfigId);
+			await repo.deleteMany([input.accountConfigId]);
 		});
 
 		test("batchGet: WHERE id = ANY($1)", async () => {
@@ -106,7 +106,7 @@ export const accountConfigRepoSuite = (open: OpenTestStores): void => {
 			assert.equal(desc.account.length, 1);
 			assert.equal(desc.address.length, 1);
 
-			await repo.delete(cfg.accountConfigId);
+			await repo.deleteMany([cfg.accountConfigId]);
 		});
 
 		test("listAll returns all configs", async () => {

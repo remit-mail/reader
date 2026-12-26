@@ -1,6 +1,7 @@
 import type {
 	AccountConfigDescription,
 	AccountConfigItem,
+	AccountConfigRemoval,
 	CreateAccountConfigInput,
 	IAccountConfigRepository,
 	IAddressRepository,
@@ -9,7 +10,7 @@ import type {
 } from "@remit/data-ports";
 import { decodeToken } from "@remit/data-ports/continuation-token";
 import { ConflictError } from "@remit/data-ports/errors";
-import { and, asc, eq, gt, or } from "drizzle-orm";
+import { and, asc, eq, gt, or, type SQL } from "drizzle-orm";
 import type { RepositoryDb } from "../db.js";
 import { NotFoundError } from "../error.js";
 import { randomId } from "../id.js";
@@ -39,6 +40,16 @@ function rowToAccountConfig(
 		updatedAt: row.updatedAt,
 	};
 }
+
+/** The row of an account config while it carries the mark of this removal. */
+export const isOfRemoval = ({
+	accountConfigId,
+	deletedAt,
+}: AccountConfigRemoval): SQL | undefined =>
+	and(
+		eq(accountConfigTable.accountConfigId, accountConfigId),
+		eq(accountConfigTable.deletedAt, deletedAt),
+	);
 
 export class AccountConfigRepo implements IAccountConfigRepository {
 	constructor(
@@ -112,10 +123,8 @@ export class AccountConfigRepo implements IAccountConfigRepository {
 		return rowToAccountConfig(row);
 	}
 
-	async delete(accountConfigId: string): Promise<void> {
-		await this.db
-			.delete(accountConfigTable)
-			.where(eq(accountConfigTable.accountConfigId, accountConfigId));
+	async delete(removal: AccountConfigRemoval): Promise<void> {
+		await this.db.delete(accountConfigTable).where(isOfRemoval(removal));
 	}
 
 	async deleteMany(accountConfigIds: string[]): Promise<void> {

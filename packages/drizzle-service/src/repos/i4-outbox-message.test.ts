@@ -14,6 +14,7 @@ import { ForbiddenError, NotFoundError } from "../error.js";
 import { outboxMessageTable } from "../schema/i4-outbox-message.js";
 import type { SqliteHandle } from "../sqlite.js";
 import { createTestDb, randomId } from "../test-db.js";
+import { savedAccount } from "../test-sqlite.js";
 import { OutboxMessageRepo } from "./i4-outbox-message.js";
 import { OutboxSchedulingPartRepo } from "./outbox-scheduling-part.js";
 
@@ -40,6 +41,7 @@ describe("OutboxMessageRepo", () => {
 			db as never,
 			syncBatch(immediate),
 			NODE_SQLITE_LIMITS.maxBoundParameters,
+			db as never,
 		);
 	});
 
@@ -48,7 +50,7 @@ describe("OutboxMessageRepo", () => {
 	});
 
 	test("create and get", async () => {
-		const accountId = randomId();
+		const accountId = await savedAccount(db);
 		const accountConfigId = randomId();
 		const msg = await repo.create(makeOutboxInput(accountId, accountConfigId));
 
@@ -66,7 +68,7 @@ describe("OutboxMessageRepo", () => {
 	});
 
 	test("batchGet WHERE id = ANY($1)", async () => {
-		const accountId = randomId();
+		const accountId = await savedAccount(db);
 		const accountConfigId = randomId();
 		const m1 = await repo.create(makeOutboxInput(accountId, accountConfigId));
 		const m2 = await repo.create(makeOutboxInput(accountId, accountConfigId));
@@ -87,9 +89,11 @@ describe("OutboxMessageRepo", () => {
 		const accountConfigId = randomId();
 		const other = randomId();
 		const mine = await repo.create(
-			makeOutboxInput(randomId(), accountConfigId),
+			makeOutboxInput(await savedAccount(db), accountConfigId),
 		);
-		const theirs = await repo.create(makeOutboxInput(randomId(), other));
+		const theirs = await repo.create(
+			makeOutboxInput(await savedAccount(db), other),
+		);
 
 		// A foreign tenant cannot delete an id it does not own.
 		await repo.deleteMany(other, [mine.outboxMessageId]);
@@ -113,7 +117,9 @@ describe("OutboxMessageRepo", () => {
 
 	test("updateIfStatus writes on the expected status and refuses any other", async () => {
 		const accountConfigId = randomId();
-		const msg = await repo.create(makeOutboxInput(randomId(), accountConfigId));
+		const msg = await repo.create(
+			makeOutboxInput(await savedAccount(db), accountConfigId),
+		);
 
 		const written = await repo.updateIfStatus(
 			accountConfigId,
@@ -142,7 +148,9 @@ describe("OutboxMessageRepo", () => {
 	test("cross-tenant: updateIfStatus refuses a foreign accountConfig", async () => {
 		const accountConfigId = randomId();
 		const other = randomId();
-		const msg = await repo.create(makeOutboxInput(randomId(), accountConfigId));
+		const msg = await repo.create(
+			makeOutboxInput(await savedAccount(db), accountConfigId),
+		);
 
 		const refused = await repo.updateIfStatus(
 			other,
@@ -161,7 +169,7 @@ describe("OutboxMessageRepo", () => {
 		const claimed = async () => {
 			const accountConfigId = randomId();
 			const { outboxMessageId } = await repo.create({
-				...makeOutboxInput(randomId(), accountConfigId),
+				...makeOutboxInput(await savedAccount(db), accountConfigId),
 				sentAt: 1,
 			});
 			const write = (input: UpdateOutboxMessageInput) =>
@@ -226,7 +234,7 @@ describe("OutboxMessageRepo", () => {
 		const mail = async (status: OutboxMessageItem["status"] = queued) => {
 			const accountConfigId = randomId();
 			const created = await repo.create({
-				...makeOutboxInput(randomId(), accountConfigId),
+				...makeOutboxInput(await savedAccount(db), accountConfigId),
 				status,
 			});
 			const { outboxMessageId } = created;
@@ -298,7 +306,7 @@ describe("OutboxMessageRepo", () => {
 		t.mock.timers.enable({ apis: ["Date"], now: 1_000 });
 		const accountConfigId = randomId();
 		const queued = await repo.create({
-			...makeOutboxInput(randomId(), accountConfigId),
+			...makeOutboxInput(await savedAccount(db), accountConfigId),
 			lastError: "previous error",
 			lastSmtpCode: 550,
 		});
@@ -341,7 +349,7 @@ describe("OutboxMessageRepo", () => {
 	});
 
 	test("listByAccount returns messages in desc order", async () => {
-		const accountId = randomId();
+		const accountId = await savedAccount(db);
 		const accountConfigId = randomId();
 		const m1 = await repo.create(makeOutboxInput(accountId, accountConfigId));
 		const m2 = await repo.create(makeOutboxInput(accountId, accountConfigId));
@@ -360,7 +368,7 @@ describe("OutboxMessageRepo", () => {
 	});
 
 	test("listByAccount paginates without dupes, gaps, or non-termination", async () => {
-		const accountId = randomId();
+		const accountId = await savedAccount(db);
 		const accountConfigId = randomId();
 		const created: string[] = [];
 		for (let i = 0; i < 5; i++) {
@@ -393,8 +401,8 @@ describe("OutboxMessageRepo", () => {
 
 	test("listByAccounts pages one ordering over every account (#1013)", async () => {
 		const accountConfigId = randomId();
-		const first = randomId();
-		const second = randomId();
+		const first = await savedAccount(db);
+		const second = await savedAccount(db);
 		const created: string[] = [];
 		const byAccount = new Map<string, string[]>([
 			[first, []],
@@ -445,7 +453,7 @@ describe("OutboxMessageRepo", () => {
 	});
 
 	test("listByStatus returns only the messages at that status", async () => {
-		const accountId = randomId();
+		const accountId = await savedAccount(db);
 		const accountConfigId = randomId();
 		const queued = await repo.create(
 			makeOutboxInput(accountId, accountConfigId),
@@ -469,7 +477,9 @@ describe("OutboxMessageRepo", () => {
 	test("cross-tenant: get refuses a foreign accountConfig", async () => {
 		const accountConfigId = randomId();
 		const other = randomId();
-		const msg = await repo.create(makeOutboxInput(randomId(), accountConfigId));
+		const msg = await repo.create(
+			makeOutboxInput(await savedAccount(db), accountConfigId),
+		);
 
 		await assert.rejects(
 			() => repo.get(other, msg.outboxMessageId),
@@ -485,7 +495,9 @@ describe("OutboxMessageRepo", () => {
 	test("cross-tenant: get mode 'act' denies a foreign accountConfig with Forbidden, not NotFound", async () => {
 		const accountConfigId = randomId();
 		const other = randomId();
-		const msg = await repo.create(makeOutboxInput(randomId(), accountConfigId));
+		const msg = await repo.create(
+			makeOutboxInput(await savedAccount(db), accountConfigId),
+		);
 
 		await assert.rejects(
 			() => repo.get(other, msg.outboxMessageId, "read"),
@@ -507,7 +519,9 @@ describe("OutboxMessageRepo", () => {
 	test("cross-tenant: update refuses a foreign accountConfig and leaves the row unchanged", async () => {
 		const accountConfigId = randomId();
 		const other = randomId();
-		const msg = await repo.create(makeOutboxInput(randomId(), accountConfigId));
+		const msg = await repo.create(
+			makeOutboxInput(await savedAccount(db), accountConfigId),
+		);
 
 		await assert.rejects(
 			() => repo.update(other, msg.outboxMessageId, { subject: "hijacked" }),
@@ -522,7 +536,9 @@ describe("OutboxMessageRepo", () => {
 	test("cross-tenant: delete is a no-op for a foreign accountConfig", async () => {
 		const accountConfigId = randomId();
 		const other = randomId();
-		const msg = await repo.create(makeOutboxInput(randomId(), accountConfigId));
+		const msg = await repo.create(
+			makeOutboxInput(await savedAccount(db), accountConfigId),
+		);
 
 		await repo.delete(other, msg.outboxMessageId);
 		const still = await repo.get(accountConfigId, msg.outboxMessageId);
@@ -534,6 +550,7 @@ describe("OutboxMessageRepo", () => {
 	describe("the calendar messages of one save", () => {
 		const accountId = randomId();
 		const accountConfigId = randomId();
+		before(() => savedAccount(db, accountId, accountConfigId));
 		const parts = () => new OutboxSchedulingPartRepo(db as never);
 		const guests = Array.from(
 			{ length: 150 },
@@ -565,6 +582,7 @@ describe("OutboxMessageRepo", () => {
 					db as never,
 					syncBatch(immediate),
 					limit,
+					db as never,
 				).createScheduled(messagesTo(guests, calendarObjectId));
 
 				assert.deepEqual(
