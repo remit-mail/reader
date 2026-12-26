@@ -980,6 +980,11 @@ describe("a new event that is saved again with its own id", () => {
 				await send();
 
 				assert.equal((await atGoogle(eventId)).status, "cancelled");
+				// The lost one goes out again first, or a late copy could still land.
+				assert.deepEqual((await writes()).slice(-2), [
+					lost === "LoseAnswer" ? "PUT LoseAnswer" : "PUT 200",
+					"PATCH 200",
+				]);
 				assert.deepEqual(await mails(), before);
 				await assertDone(eventId);
 			}
