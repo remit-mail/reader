@@ -439,6 +439,8 @@ export class BodySyncService {
 		private readonly unsubscribeConfig?: UnsubscribeConfig,
 		private readonly calendarConfig?: CalendarSuggestionConfig,
 		private readonly classifierConfig?: ClassifierConfig,
+		/** Throws once the person has removed the account. Asked before the rows change. */
+		private readonly stopWhenRemoved?: () => Promise<void>,
 	) {
 		this.log = logger ?? noopLogger;
 		this.filterPipeline = filterConfig
@@ -992,6 +994,7 @@ export class BodySyncService {
 		// per-derivation re-entrancy guards.
 		if (isReStore) {
 			await this.messageService.syncSearch([messageId]);
+			await this.stopWhenRemoved?.();
 			if (!isBodyPartDeferralEnabled()) {
 				await this.storeBodyPartContents(
 					accountConfigId,
@@ -1072,6 +1075,8 @@ export class BodySyncService {
 		const spamPlacement = spamVerdict
 			? spamPlacementOf(spamVerdict, await lookups.spamSettings())
 			: NO_SPAM_PLACEMENT;
+
+		await this.stopWhenRemoved?.();
 
 		// Per-part S3 objects dominate S3 writes during bulk sync. When deferral
 		// is enabled we skip them here; they are materialized lazily on the first
