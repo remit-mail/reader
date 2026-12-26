@@ -3288,12 +3288,13 @@ esac
 		["update --recover", "breadcrumb"],
 		["update --check", "run.json"],
 		["status", "run.json"],
+		["status", "check.json"],
 	]) {
 		it(`asks for sudo when remit ${command} can't read its record (${file})`, {
 			skip: process.getuid() === 0,
 		}, () => {
 			// Only without the updater's volume is its folder where these two look.
-			const updater_volume = file === "run.json" ? "absent" : "present";
+			const updater_volume = file.endsWith(".json") ? "absent" : "present";
 			const box = sandbox({
 				operatorShell: true,
 				scenario: { probe: "ok", updater_volume },
@@ -3310,7 +3311,8 @@ esac
 			const result = box.run(command.split(" "));
 			chmodSync(join(update, file), 0o700);
 			assert.notEqual(result.status, 0);
-			assert.ok(result.stderr.includes(`Run 'sudo remit ${command}'`));
+			const again = `sudo REMIT_DIR=${box.deployment} ${REMIT} ${command}`;
+			assert.ok(result.stderr.includes(`Run '${again}'`), result.stderr);
 			assert.deepEqual(
 				[readFileSync(env, "utf8"), readdirSync(update)],
 				before,

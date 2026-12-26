@@ -3411,15 +3411,18 @@ cut_off_run() {
 }
 
 # A record that can't be read is not the same as no record, and neither is a
-# folder that can't be opened. Takes the files that the command looks at.
+# folder that can't be opened. Takes the files that the command looks at. sudo
+# drops REMIT_DIR, and doesn't always find remit by its name.
 require_readable_record() {
 	_rrr=yes
 	if [ -d "$STATE_DIR" ] && [ ! -x "$STATE_DIR" ]; then _rrr=no; fi
 	for _rrr_file in "$@"; do
 		if [ -e "$STATE_DIR/$_rrr_file" ] && [ ! -r "$STATE_DIR/$_rrr_file" ]; then _rrr=no; fi
 	done
-	[ "$_rrr" = "yes" ] ||
-		die "the record of the last update, in $STATE_DIR, can't be read by this user, so nothing was done. Run 'sudo $TYPED' instead."
+	[ "$_rrr" = "no" ] || return 0
+	_rrr_dir=""
+	if [ "$REMIT_DIR" != "$DEFAULT_DIR" ]; then _rrr_dir="REMIT_DIR=$REMIT_DIR "; fi
+	die "the record of the last update, in $STATE_DIR, can't be read by this user, so nothing was done. Run 'sudo $_rrr_dir$0 $TYPED' instead."
 }
 
 # With set -e on, as `update --recover` has it: a step that fails ends the update
@@ -3670,7 +3673,7 @@ read_update_record() {
 	_rec=0
 	state_dir_is_record || _rec=$?
 	if [ "$_rec" = "0" ]; then
-		require_readable_record run.json
+		require_readable_record check.json run.json
 		[ ! -f "$STATE_DIR/check.json" ] || UPDATE_CHECK_JSON=$(cat "$STATE_DIR/check.json")
 		[ ! -f "$STATE_DIR/run.json" ] || UPDATE_RUN_JSON=$(cat "$STATE_DIR/run.json")
 		return 0
@@ -4552,7 +4555,7 @@ main() {
 		usage >&2
 		exit 2
 	}
-	TYPED="$PROG $*"
+	TYPED=$*
 	_cmd=$1
 	shift
 	case "$_cmd" in
