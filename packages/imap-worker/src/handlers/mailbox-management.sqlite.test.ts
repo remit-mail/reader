@@ -586,6 +586,34 @@ describe("deleting a folder", () => {
 			});
 		}
 
+		it("keeps the copy of a request that came before the delete, when the same copy asked again is refused", async (t) => {
+			const { w, inOld, press, pressDelete, holding } = await folders();
+			const { message } = w.client;
+			const store = message.copyMessage.bind(message);
+			t.mock.method(
+				message,
+				"copyMessage",
+				async (...args: Parameters<typeof store>) => {
+					const stored = await store(...args);
+					await press["a copy out"]();
+					await pressDelete(erases);
+					return stored;
+				},
+				{ times: 1 },
+			);
+
+			await assert.rejects(press["a copy out"](), {
+				name: "MessagePlacementUnsettledError",
+			});
+			const accepted = w.queued().filter(({ type }) => type === "MESSAGE_COPY");
+			assert.equal(accepted.length, 1);
+			await run(w, lastEvent(w, "MAILBOX_DELETE"));
+			assert.equal(w.imap.hasFolder("Old"), true);
+
+			await processEvent(accepted[0] as never, w.ctx(), 1, async () => 3);
+			assert.deepEqual(holding(inOld).sort(), ["Kept", "Old"]);
+		});
+
 		it("answers that a move to Trash did not happen once the delete is recorded", async () => {
 			const { w, inOld, press, pressDelete } = await folders();
 			await pressDelete(erases);

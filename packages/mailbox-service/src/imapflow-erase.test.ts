@@ -33,6 +33,8 @@ const mailServer = async (extensions: string, marked: number[] = []) => {
 	const state = { folders, deleted, seen, afterCopy: () => {} };
 	const inbox = folders.INBOX as Set<number>;
 	let writable = false;
+	// A session knows the marks of others from its last SELECT or NOOP.
+	let known = new Set<number>();
 
 	const expunge = (among: (uid: number) => boolean) => {
 		for (const uid of [...inbox]) {
@@ -47,17 +49,21 @@ const mailServer = async (extensions: string, marked: number[] = []) => {
 			case "SELECT":
 			case "EXAMINE":
 				writable = command === "SELECT";
+				known = new Set(deleted);
 				return [
 					`* ${inbox.size} EXISTS`,
 					"* OK [UIDVALIDITY 7] ok",
 					"* OK [UIDNEXT 9] ok",
 				];
+			case "NOOP":
+				known = new Set(deleted);
+				return [];
 			case "UID SEARCH": {
 				const wanted = /UID (\S+)/.exec(args)?.[1];
 				const found = [...inbox].filter((uid) =>
 					wanted
 						? inSet(wanted, uid)
-						: !/\bDELETED/.test(args) || deleted.has(uid),
+						: !/\bDELETED/.test(args) || known.has(uid),
 				);
 				return [`* SEARCH ${found.join(" ")}`];
 			}
@@ -148,6 +154,16 @@ describe("erasing on a server without UIDPLUS", () => {
 		assert.equal(uidMap.size, 0);
 		assert.deepEqual([...inbox], [1, 2, 3]);
 		assert.deepEqual([...(folders.Other ?? [])], []);
+	});
+
+	it("moves nothing when other mail was marked after the folder was opened", async () => {
+		const { connection, inbox, deleted } = await mailServer("");
+		deleted.add(2);
+
+		const { uidMap } = await connection.moveMessages([1], "Other");
+
+		assert.equal(uidMap.size, 0);
+		assert.deepEqual([...inbox], [1, 2, 3]);
 	});
 });
 

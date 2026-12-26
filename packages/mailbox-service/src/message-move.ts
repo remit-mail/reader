@@ -1108,6 +1108,21 @@ export class MessageMoveService {
 			hasListUnsubscribe: sourceMessage.hasListUnsubscribe,
 		});
 
+		const waiting = {
+			status: MessageStatus.moving,
+			mailboxId: destinationMailboxId,
+			uid: 0,
+		};
+		// Another request stored this copy, and takes it back when it is refused
+		// below. `failed` claims the copy from it, and has the worker ask the
+		// destination first, because that request may have sent a COPY of its own.
+		const isKept =
+			copyRow.created ||
+			copyRow.item.status !== MessageStatus.moving ||
+			(await this.messageService.transitionPlacement(newMessageId, waiting, {
+				syncStatus: MessageSyncStatus.failed,
+			})) !== undefined;
+
 		// An erase of the source, or a delete of either folder, that was marked by
 		// now may not have seen this copy (`sourcesOfWaitingCopies`,
 		// `hasMailOnTheWay`), so the copy goes and the caller hears it.
@@ -1120,12 +1135,11 @@ export class MessageMoveService {
 					mailboxId === id && syncStatus !== MailboxSyncStatus.deleting,
 			),
 		);
-		if (source?.status !== MessageStatus.active || !areStaying) {
+		if (!isKept || source?.status !== MessageStatus.active || !areStaying) {
 			if (copyRow.created) {
 				await this.messageService.deleteIfPlacement(newMessageId, {
-					status: MessageStatus.moving,
-					mailboxId: destinationMailboxId,
-					uid: 0,
+					...waiting,
+					syncStatus: MessageSyncStatus.pending,
 				});
 			}
 			this.refusePlacement(sourceMessage, accountId);
