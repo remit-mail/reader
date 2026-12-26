@@ -133,6 +133,7 @@ export {
 	recurrenceSlotOf,
 	replyOvertakes,
 } from "./reply.js";
+export { messageSubjectOf, saysTheSame } from "./says-the-same.js";
 export {
 	applyAnswer,
 	applyGuestList,
