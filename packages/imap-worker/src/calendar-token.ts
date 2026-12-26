@@ -30,11 +30,11 @@ export const withCalendarToken = async <T>(
 	const deps = buildLifecycleDeps(client.secrets, client.account, oauth);
 	let given: string | undefined;
 	let refused: string | undefined;
-	const tokenOf: CalendarTokenOf = async ({ provider, refreshTokenHash }) => {
+	const tokenOf: CalendarTokenOf = async (signIn) => {
 		const { accessToken } = await resolveAccessToken(
 			accountId,
 			AccountService.Calendar,
-			{ provider, refreshTokenHash, refused },
+			{ ...signIn, refused },
 			deps,
 		);
 		given = accessToken;

@@ -33,7 +33,11 @@ export type ConnectionStateValue =
 export type StoredCredentialFields = Partial<
 	Pick<
 		AccountItem,
-		"authType" | "provider" | "passwordHash" | "oauthRefreshTokenHash"
+		| "authType"
+		| "provider"
+		| "passwordHash"
+		| "oauthRefreshTokenHash"
+		| "oauthTokenUpdatedAt"
 	>
 >;
 
@@ -61,13 +65,16 @@ export type CredentialResolution =
 	  }
 	| MissingCredential;
 
+/** The sign-in of an account, as it was read. */
+export interface StoredSignIn {
+	readonly provider: string;
+	readonly refreshTokenHash: string;
+	readonly signedInAt: number | undefined;
+}
+
 type StoredCredential =
 	| { readonly status: "password"; readonly passwordHash: string }
-	| {
-			readonly status: "signIn";
-			readonly provider: string;
-			readonly refreshTokenHash: string;
-	  }
+	| ({ readonly status: "signIn" } & StoredSignIn)
 	| MissingCredential;
 
 const readStoredCredential = (
@@ -87,6 +94,7 @@ const readStoredCredential = (
 			status: "signIn",
 			provider,
 			refreshTokenHash: account.oauthRefreshTokenHash,
+			signedInAt: account.oauthTokenUpdatedAt,
 		};
 	}
 
@@ -241,8 +249,9 @@ export const resolveAccessToken = async (
 	{
 		provider,
 		refreshTokenHash,
+		signedInAt,
 		refused,
-	}: { provider: string; refreshTokenHash: string; refused?: string },
+	}: StoredSignIn & { refused?: string },
 	deps: AccountCredentialsDeps,
 ): Promise<{ accessToken: string; refreshTokenHash: string }> => {
 	const refreshToken = await deps.secrets.decrypt(
@@ -250,7 +259,14 @@ export const resolveAccessToken = async (
 	);
 
 	const token = await deps.tokenService
-		.getAccessToken({ accountId, provider, service, refreshToken, refused })
+		.getAccessToken({
+			accountId,
+			provider,
+			service,
+			refreshToken,
+			signedInAt,
+			refused,
+		})
 		.catch(async (error: unknown) => {
 			if (!hasSignInEnded(error)) throw error;
 			const ended = await deps.accounts.updateSignIn(
@@ -271,7 +287,7 @@ export const resolveAccessToken = async (
 	const renewed = await deps.accounts.updateSignIn(
 		accountId,
 		refreshTokenHash,
-		{ oauthRefreshTokenHash: renewedHash, oauthTokenUpdatedAt: Date.now() },
+		{ oauthRefreshTokenHash: renewedHash },
 	);
 	return {
 		accessToken,

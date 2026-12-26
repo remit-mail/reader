@@ -34,6 +34,7 @@ const request = {
 	provider: "made-up",
 	service: AccountService.Mail,
 	refreshToken: "refresh-token",
+	signedInAt: 1,
 };
 
 describe("the access tokens of an account", () => {
@@ -116,7 +117,7 @@ describe("the access tokens of an account", () => {
 				refreshToken === "newer" ? tokenFor("new") : answers.promise,
 			),
 		);
-		const newer = { ...request, refreshToken: "newer" };
+		const newer = { ...request, refreshToken: "newer", signedInAt: 2 };
 
 		const old = tokens.getAccessToken(request);
 		assert.equal((await tokens.getAccessToken(newer)).accessToken, "new");
@@ -134,23 +135,35 @@ describe("the access tokens of an account", () => {
 		const { accessToken } = await tokens.getAccessToken({
 			...request,
 			refreshToken: "newer",
+			signedInAt: 2,
 		});
 		assert.equal(accessToken, "access for newer");
 	});
 
-	test("a renewed sign-in keeps its access token", async () => {
+	test("a refresh token that another process renewed keeps the access token", async () => {
 		let refreshes = 0;
 		const tokens = createAccessTokenService(
-			listing(async () => ({
-				...tokenFor(`access-${++refreshes}`),
-				refreshToken: "newer",
-			})),
+			listing(async () => tokenFor(`access-${++refreshes}`)),
 		);
 
 		await tokens.getAccessToken(request);
-		await tokens.getAccessToken(request);
-		await tokens.getAccessToken({ ...request, refreshToken: "newer" });
+		await tokens.getAccessToken({ ...request, refreshToken: "renewed" });
 		assert.equal(refreshes, 1);
+	});
+
+	test("the refusal of a refresh token doesn't reach the one after it", async () => {
+		const answers = Promise.withResolvers<AccessToken>();
+		const tokens = createAccessTokenService(
+			listing(async (refreshToken) =>
+				refreshToken === "renewed" ? tokenFor("access") : answers.promise,
+			),
+		);
+
+		const old = tokens.getAccessToken(request);
+		const renewed = { ...request, refreshToken: "renewed" };
+		assert.equal((await tokens.getAccessToken(renewed)).accessToken, "access");
+		answers.reject(new Error("invalid_grant"));
+		await assert.rejects(old);
 	});
 
 	test("one that the provider refused isn't handed out again", async () => {

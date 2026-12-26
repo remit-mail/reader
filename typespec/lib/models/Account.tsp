@@ -183,7 +183,7 @@ model Account {
   @secret
   oauthRefreshTokenHash?: string;
 
-  @doc("Epoch seconds of last successful OAuth token refresh")
+  @doc("When the person last signed in with the provider, in epoch milliseconds. A refresh token that the provider replaces keeps it, so it tells two sign-ins apart.")
   @visibility(Lifecycle.Read)
   oauthTokenUpdatedAt?: int64;
 

@@ -7,6 +7,8 @@ export interface AccessTokenRequest {
 	provider: string;
 	service: AccountServiceName;
 	refreshToken: string;
+	/** When the person signed in. It stays when the provider replaces the refresh token. */
+	signedInAt: number | undefined;
 	/** An access token that the provider refused. It isn't handed out again. */
 	refused?: string;
 }
@@ -31,17 +33,11 @@ const EXPIRY_BUFFER_SECS = 5 * 60;
 const isExpiringSoon = (token: AccessToken): boolean =>
 	token.expiresAt - Math.floor(Date.now() / 1000) < EXPIRY_BUFFER_SECS;
 
-interface KeptToken {
-	token: AccessToken;
-	/** The one it came from, and the one that took its place at that moment. */
-	refreshTokens: readonly string[];
-}
-
 /** The tokens every mail job shares. It keeps them for as long as it lives. */
 export const createAccessTokenService = (
 	providers: ProviderList,
 ): AccessTokenService => {
-	const tokens = new Map<string, KeptToken>();
+	const tokens = new Map<string, AccessToken>();
 	const refreshes = new Map<string, Promise<AccessToken>>();
 
 	const refresh = async (
@@ -53,36 +49,29 @@ export const createAccessTokenService = (
 			request.refreshToken,
 			request.service,
 		);
-		tokens.set(key, {
-			// Without the new refresh token, because one caller stores it.
-			token: { ...token, refreshToken: undefined },
-			refreshTokens: [
-				request.refreshToken,
-				...(token.refreshToken ? [token.refreshToken] : []),
-			],
-		});
+		// Without the new refresh token: handed out again, it would be stored over
+		// a newer one.
+		tokens.set(key, { ...token, refreshToken: undefined });
 		return token;
 	};
 
 	return {
 		getAccessToken: async (request) => {
-			const key = `${request.accountId} ${request.service}`;
-			const kept = tokens.get(key);
-			if (
-				kept?.refreshTokens.includes(request.refreshToken) &&
-				kept.token.accessToken !== request.refused &&
-				!isExpiringSoon(kept.token)
-			) {
-				return kept.token;
+			const { accountId, service, signedInAt, refreshToken, refused } = request;
+			const key = `${accountId} ${service} ${signedInAt}`;
+			const token = tokens.get(key);
+			if (token && token.accessToken !== refused && !isExpiringSoon(token)) {
+				return token;
 			}
 
-			const ofSignIn = `${key} ${request.refreshToken}`;
-			const running = refreshes.get(ofSignIn);
+			// A refusal is about one refresh token, and not about the one after it.
+			const refreshKey = `${key} ${refreshToken}`;
+			const running = refreshes.get(refreshKey);
 			if (running) return running;
 			const started = refresh(key, request).finally(() =>
-				refreshes.delete(ofSignIn),
+				refreshes.delete(refreshKey),
 			);
-			refreshes.set(ofSignIn, started);
+			refreshes.set(refreshKey, started);
 			return started;
 		},
 	};
