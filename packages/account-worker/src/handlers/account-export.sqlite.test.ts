@@ -12,6 +12,7 @@ import {
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { after, before, describe, it, type TestContext } from "node:test";
+import type { UpdateAccountInput } from "@remit/data-ports";
 import { MailboxCursorState } from "@remit/domain-enums";
 import {
 	accountTable,
@@ -25,6 +26,7 @@ import {
 } from "@remit/drizzle-service";
 import { createShippedSqliteFiles } from "@remit/drizzle-service/test-sqlite";
 import { noopLogger } from "@remit/logger";
+import type { SyncMessageBodyEvent } from "@remit/mailbox-service";
 import {
 	buildExportArchiveKey,
 	type StorageService,
@@ -92,6 +94,12 @@ describe("processAccountExport over SQLite repositories and filesystem storage",
 	let repositories: ReturnType<typeof composeSqliteRepositories>;
 	let databases: Awaited<ReturnType<typeof openSqliteDatabases>>;
 	let storage: StorageService;
+	const asked: SyncMessageBodyEvent[] = [];
+	const bodyQueue: ProcessAccountExportDeps["bodyQueue"] = {
+		send: async ({ body }) => {
+			asked.push(body);
+		},
+	};
 
 	const seedTenant = async (): Promise<{
 		accountConfigId: string;
@@ -245,6 +253,8 @@ describe("processAccountExport over SQLite repositories and filesystem storage",
 		await processAccountExport(event, noopLogger, {
 			services: cascadeServicesOf(repositories),
 			storageService: tracked.storage,
+			bodyQueue,
+			bodyBatchSize: 1,
 		});
 
 		const request = await repositories.accountExportRequest.get(
@@ -299,7 +309,7 @@ describe("processAccountExport over SQLite repositories and filesystem storage",
 			"Subject: message 2\r\n\r\nbody",
 			"Subject: message 3\r\n\r\nbody",
 		]);
-		assert.equal(files.size, 4);
+		assert.equal(files.size, 5);
 	});
 
 	it("leaves no archive when the account config is deleted while it runs", async () => {
@@ -314,6 +324,8 @@ describe("processAccountExport over SQLite repositories and filesystem storage",
 		await processAccountExport(event, noopLogger, {
 			services: cascadeServicesOf(repositories),
 			storageService: tracked.storage,
+			bodyQueue,
+			bodyBatchSize: 1,
 		});
 
 		const request = await repositories.accountExportRequest.get(
@@ -323,37 +335,244 @@ describe("processAccountExport over SQLite repositories and filesystem storage",
 		assert.deepEqual(await archivesOf(event), []);
 	});
 
-	it("skips a message with no stored body and still completes", async () => {
+	const filesOf = async (event: AccountExportEvent) => {
+		const { objectKey } = await requestOf(event);
+		return filesIn(await readFile(join(directory, "storage", objectKey ?? "")));
+	};
+
+	const mailRow = async (messageId: string) => {
+		const [row] = await databases.mail
+			.select()
+			.from(messageTable)
+			.where(eq(messageTable.messageId, messageId));
+		assert.ok(row);
+		return row;
+	};
+
+	it("says that nothing is missing when it holds every mail", async () => {
 		const event = { type: "AccountExport" as const, ...(await seedTenant()) };
-		const consulted: string[] = [];
-		const skipped = `${event.accountConfigId}-msg-2`;
 
-		await processAccountExport(event, noopLogger, {
-			services: cascadeServicesOf(repositories),
-			storageService: {
-				...storage,
-				retrieveMessageBodyStream: async (
-					accountConfigId,
-					accountId,
-					messageId,
-				) => {
-					consulted.push(messageId);
-					return messageId === skipped
-						? null
-						: storage.retrieveMessageBodyStream(
-								accountConfigId,
-								accountId,
-								messageId,
-							);
-				},
-			},
-		});
+		await run(event);
 
-		assert.equal(consulted.length, MESSAGE_COUNT);
-		const request = await repositories.accountExportRequest.get(
-			event.accountExportRequestId,
+		assert.equal((await requestOf(event)).missingMailCount, 0);
+		assert.match(
+			(await filesOf(event)).get("about-this-copy.txt") ?? "",
+			/Mails in this copy: 3\nMails that are missing: 0\n\nIt has all mail that Remit had at that moment\.\nMail that Remit hadn't read from your mail server by then can be missing\nwithout being counted\. So can mail that came in later\.\n$/,
 		);
-		assert.equal(request.state, "Ready");
+	});
+
+	it("says how many mails are missing and which", async () => {
+		const event = { type: "AccountExport" as const, ...(await seedTenant()) };
+		const { accountConfigId } = event;
+		const mailboxId = `${accountConfigId}-mbx`;
+		const { createdAt } = await requestOf(event);
+		await repositories.threadMessage.create({
+			accountConfigId,
+			threadId: `${accountConfigId}-thread`,
+			messageId: `${accountConfigId}-msg-2`,
+			mailboxId,
+			uid: 2,
+			referenceOrder: 0,
+			fromEmail: "anna@example.com",
+			subject: "Notes\r\nof Monday",
+			internalDate: NOW,
+			sentDate: NOW,
+			isRead: true,
+			hasAttachment: false,
+			hasStars: false,
+			isDeleted: false,
+		});
+		for (const uid of [2, 3]) {
+			await storage.deletePrefix(
+				`accounts/${accountConfigId}/${accountConfigId}-acc/messages/${accountConfigId}-msg-${uid}/`,
+			);
+		}
+		const [inbox] = await databases.mail
+			.select()
+			.from(mailboxTable)
+			.where(eq(mailboxTable.mailboxId, mailboxId));
+		assert.ok(inbox);
+		const first = await mailRow(`${accountConfigId}-msg-1`);
+		const { uri } = await storeBody(event, 1, Buffer.from("Subject: 1\r\n"));
+		// The server has 10 mails in Big, a sync has read none of them, and one of
+		// ours is on its way there. In Done, a sync could not save mail 7.
+		await databases.mail.insert(mailboxTable).values([
+			{
+				...inbox,
+				mailboxId: `${accountConfigId}-big`,
+				fullPath: "Big",
+				messageCount: 10,
+			},
+			{
+				...inbox,
+				mailboxId: `${accountConfigId}-done`,
+				fullPath: "Done",
+				messageCount: 2,
+				initialSyncCompletedAt: NOW,
+			},
+		]);
+		await databases.mail.insert(messageTable).values([
+			{
+				...first,
+				messageId: `${accountConfigId}-moving`,
+				mailboxId: `${accountConfigId}-big`,
+				uid: 0,
+				status: "moving",
+				bodyStorageKey: uri,
+			},
+			{
+				...first,
+				messageId: `${accountConfigId}-saved`,
+				mailboxId: `${accountConfigId}-done`,
+				uid: 8,
+				bodyStorageKey: uri,
+			},
+		]);
+		await repositories.syncWarning.recordFailures(
+			[7, 8].map((uid) => ({
+				accountConfigId,
+				accountId: `${accountConfigId}-acc`,
+				mailboxId: `${accountConfigId}-done`,
+				uidValidity: inbox.uidValidity,
+				uid,
+				stage: "Header" as const,
+			})),
+		);
+		const [warning] = await repositories.syncWarning.listByMailboxId(
+			`${accountConfigId}-done`,
+		);
+		assert.ok(warning);
+
+		await run(event);
+
+		assert.equal((await requestOf(event)).missingMailCount, 13);
+		const files = await filesOf(event);
+		assert.equal(files.size, 4);
+		const askedAt = new Date(createdAt).toISOString();
+		assert.deepEqual(files.get("about-this-copy.txt")?.split("\n"), [
+			`A copy of your mail in Remit, asked for on ${askedAt.slice(0, 10)} ${askedAt.slice(11, 16)} UTC.`,
+			"",
+			"Mails in this copy: 3",
+			"Mails that are missing: 13",
+			"",
+			"The missing mails are listed below, because Remit didn't have them, or their",
+			"text, yet. Don't remove them from your mail server. Remit tries to get them",
+			"from there again if it can sync the account, so ask for a new copy later.",
+			"If a mail is still missing then, save it from your mail server yourself.",
+			"It has all other mail that Remit had at that moment.",
+			"Mail that Remit hadn't read from your mail server by then can be missing",
+			"without being counted. So can mail that came in later.",
+			"",
+			"u@example.com | INBOX | 2023-11-14 22:13 UTC | anna@example.com | Notes of Monday",
+			"u@example.com | INBOX | a mail that Remit was just adding",
+			"u@example.com | Big | up to 10 mails that Remit hadn't read from the mail server yet",
+			`u@example.com | Done | a mail that Remit can't read since ${new Date(warning.createdAt).toISOString().slice(0, 16).replace("T", " ")} UTC, number 7 on the mail server`,
+			"",
+		]);
+	});
+
+	it("holds a mail that Remit copied, and nothing of a copy that failed", async () => {
+		const event = { type: "AccountExport" as const, ...(await seedTenant()) };
+		const { accountConfigId } = event;
+		const original = await mailRow(`${accountConfigId}-msg-1`);
+		const { uri } = await storeBody(
+			event,
+			1,
+			Buffer.from("Subject: twice\r\n"),
+		);
+		await databases.mail.insert(messageTable).values([
+			{
+				...original,
+				messageId: `${accountConfigId}-copied`,
+				uid: 11,
+				bodyStorageKey: uri,
+			},
+			{
+				...original,
+				messageId: `${accountConfigId}-failed`,
+				uid: 0,
+				bodyStorageKey: uri,
+				status: "deleted",
+			},
+			{
+				...original,
+				messageId: `${accountConfigId}-lost`,
+				uid: 12,
+				bodyStorageKey: `${uri}-gone`,
+			},
+		]);
+
+		await run(event);
+
+		const files = await filesOf(event);
+		assert.equal(
+			files.get(
+				`accounts/${accountConfigId}-acc/INBOX/${accountConfigId}-copied.eml`,
+			),
+			"Subject: twice\r\n",
+		);
+		assert.equal(files.size, MESSAGE_COUNT + 2);
+		assert.equal((await requestOf(event)).missingMailCount, 1);
+	});
+
+	const leftAlone: [string, UpdateAccountInput][] = [
+		["no longer syncs mail", { syncedServices: ["Calendar"] }],
+		["needs a new sign-in", { connectionState: "reauth_required" }],
+		[
+			"could not be read by its last sync",
+			{ syncPhase: "error", lastError: "The mail server refused the password" },
+		],
+	];
+	for (const [state, update] of leftAlone) {
+		it(`leaves the mailbox alone when the account ${state}`, async () => {
+			const event = { type: "AccountExport" as const, ...(await seedTenant()) };
+			const accountId = `${event.accountConfigId}-acc`;
+			await repositories.account.update(accountId, update);
+			await storage.deletePrefix(
+				`accounts/${event.accountConfigId}/${accountId}/messages/${event.accountConfigId}-msg-2/`,
+			);
+			asked.length = 0;
+
+			await run(event);
+
+			assert.equal((await requestOf(event)).missingMailCount, 1);
+			assert.match(
+				(await filesOf(event)).get("about-this-copy.txt") ?? "",
+				/^u@example\.com \| INBOX \| /m,
+			);
+			assert.deepEqual(asked, []);
+		});
+	}
+
+	it("asks for the texts that are missing, so that a next copy has them", async () => {
+		const event = { type: "AccountExport" as const, ...(await seedTenant()) };
+		const { accountConfigId } = event;
+		const { uri } = await storeBody(event, 1, Buffer.from("Subject: 1\r\n"));
+		await databases.mail
+			.update(messageTable)
+			.set({ bodyStorageKey: uri })
+			.where(eq(messageTable.messageId, `${accountConfigId}-msg-1`));
+		const accountId = `${accountConfigId}-acc`;
+		await storage.deletePrefix(`accounts/${accountConfigId}/${accountId}/`);
+		asked.length = 0;
+
+		await run(event);
+
+		// The row of mail 1 says that its text is here, so its job has to look past it.
+		assert.deepEqual(
+			asked.map(({ eventId: _, timestamp: __, ...job }) => job),
+			[
+				{ force: true, uids: [1] },
+				{ force: false, uids: [2] },
+				{ force: false, uids: [3] },
+			].map(({ force, uids }) => ({
+				type: "SYNC_MESSAGE_BODY",
+				accountId,
+				mailboxId: `${accountConfigId}-mbx`,
+				messageIds: uids.map((uid) => `${accountConfigId}-msg-${uid}`),
+				force,
+			})),
+		);
 	});
 
 	const storeBody = (
@@ -392,6 +611,8 @@ describe("processAccountExport over SQLite repositories and filesystem storage",
 		const error = await processAccountExport(event, noopLogger, {
 			services: deps.services ?? cascadeServicesOf(repositories),
 			storageService: tracked.storage,
+			bodyQueue,
+			bodyBatchSize: 1,
 		}).then(
 			() => assert.fail("the copy did not fail"),
 			(reason) => reason,
@@ -477,6 +698,8 @@ describe("processAccountExport over SQLite repositories and filesystem storage",
 		processAccountExport(event, noopLogger, {
 			services: cascadeServicesOf(repositories),
 			storageService,
+			bodyQueue,
+			bodyBatchSize: 1,
 		});
 
 	const requestOf = (event: AccountExportEvent) =>
