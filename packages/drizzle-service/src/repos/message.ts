@@ -1213,9 +1213,12 @@ export class DrizzleMessageRepository implements IMessageRepository {
 					eq(syncWarningTable.stage, SyncWarningStage.Body),
 					or(
 						gte(syncWarningTable.createdAt, before),
-						gte(
-							syncWarningTable.createdAt,
-							sql`${warned.createdAt} + ${lateAfterMs}`,
+						and(
+							gt(syncWarningTable.attempts, 0),
+							gte(
+								syncWarningTable.createdAt,
+								sql`${warned.createdAt} + ${lateAfterMs}`,
+							),
 						),
 					),
 				),

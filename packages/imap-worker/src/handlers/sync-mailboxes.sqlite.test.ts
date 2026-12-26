@@ -543,6 +543,22 @@ describe("mail that stayed without its text", () => {
 		assert.deepEqual(await round(world), []);
 	});
 
+	it("is asked for again a day later when that request got lost", async (t) => {
+		const world = await settledWorld(t);
+		t.mock.timers.enable({ apis: ["Date"], now: Date.now() });
+		t.mock.timers.tick(DAY_MS + 1000);
+		world.queue.answer(async () => {
+			throw new Error("queue down");
+		});
+		await assert.rejects(round(world), /queue down/);
+		world.queue.answer(async () => {});
+		world.queue.sent.length = 0;
+
+		assert.deepEqual(await round(world), []);
+		t.mock.timers.tick(DAY_MS + 1000);
+		assert.equal((await round(world)).length, 3);
+	});
+
 	it("is asked for once more when every job for it failed, and not again when that fails too", async (t) => {
 		const world = await settledWorld(t);
 		const { attempts } = world.ctx().config;

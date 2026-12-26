@@ -75,8 +75,9 @@ export interface IMessageRepository {
 	/**
 	 * Mail of this account that has been without its text for longer than
 	 * `lateAfterMs`, in folders that can be read now. Leaves out mail that is
-	 * quarantined, and mail with a Body warning that is newer than that or began when
-	 * the mail was late already: asking for a late text starts its warning over.
+	 * quarantined, and mail with a Body warning that is newer than that, or that began
+	 * when the mail was late already and has a failed round: asking for a late text
+	 * starts its warning over, and without a failed round that request got lost.
 	 */
 	listWithoutText(
 		account: { accountConfigId: string; accountId: string },
