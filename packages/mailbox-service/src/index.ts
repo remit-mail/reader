@@ -265,6 +265,7 @@ export {
 	FolderKeptError,
 	FolderRenameSettleError,
 	isFolderClosedUpstream,
+	isFolderUnlistedUpstream,
 	isMailboxPresentUpstream,
 	isMailboxRefusedUpstream,
 	upstreamFailureReason,
@@ -501,6 +502,7 @@ export {
 	ExpungeRefusedError,
 	FlagRefusedError,
 	MailConnectionError,
+	MailLeftFolderError,
 	MoveBrokenOffError,
 	OtherMailMarkedError,
 } from "./types.js";

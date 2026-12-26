@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { after, before, describe, it } from "node:test";
+import { MailConnectionError } from "@remit/mailbox-service";
 import { eml } from "@remit/mailbox-service/test-helpers/fake-imap";
 import type { SyncMessagesEvent } from "../events.js";
 import { openStore, type World } from "../test-helpers/test-world.js";
@@ -118,6 +119,81 @@ describe("a folder deleted while its sync is in flight", () => {
 
 		const account = await w.client.account.get(w.account.accountId);
 		assert.notEqual(account.syncPhase, "error");
+	});
+});
+
+describe("a folder that another mail program deleted", () => {
+	it("doesn't fail its sync", async () => {
+		const w = await store.world();
+		const old = await w.folder("Old");
+		w.imap.removeFolder("Old");
+
+		await sync(w, old.mailboxId);
+
+		const account = await w.client.account.get(w.account.accountId);
+		assert.notEqual(account.syncPhase, "error");
+	});
+});
+
+describe("a folder sync that fails without saying that the folder is gone", () => {
+	// Dovecot closes the connection when the folder it has open is deleted.
+	const failing = (w: World, during: () => void) =>
+		w.connectVia(() => {
+			const connection = w.imap.connection();
+			const lost = async () => {
+				throw new MailConnectionError("network", "Connection not available");
+			};
+			connection.getMailboxStatus = async () => {
+				during();
+				Object.assign(connection, {
+					isConnected: false,
+					readMailboxStatus: lost,
+				});
+				return lost();
+			};
+			return { ...w.scope(), getConnection: async () => connection };
+		});
+
+	it("is done when the server no longer lists the folder", async () => {
+		const w = await store.world();
+		const old = await w.folder("Old");
+		const pool = failing(w, () => w.imap.removeFolder("Old"));
+
+		await syncMessages(syncEvent(w, old.mailboxId), w.ctx({ pool }));
+
+		const account = await w.client.account.get(w.account.accountId);
+		assert.notEqual(account.syncPhase, "error");
+	});
+
+	it("fails when the folder is still there", async () => {
+		const w = await store.world();
+		const old = await w.folder("Old");
+		const pool = failing(w, () => {});
+
+		await assert.rejects(
+			syncMessages(syncEvent(w, old.mailboxId), w.ctx({ pool })),
+			/Connection not available/,
+		);
+	});
+
+	it("doesn't connect again when it never had a connection", async () => {
+		const w = await store.world();
+		const old = await w.folder("Old");
+		let connects = 0;
+		const pool = w.connectVia(() => ({
+			...w.scope(),
+			getConnection: async () => {
+				connects += 1;
+				throw new Error("Failed to establish connection in required time");
+			},
+		}));
+
+		await assert.rejects(
+			syncMessages(syncEvent(w, old.mailboxId), w.ctx({ pool })),
+			/required time/,
+		);
+
+		assert.equal(connects, 1);
 	});
 });
 

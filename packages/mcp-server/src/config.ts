@@ -4,6 +4,7 @@ import {
 } from "@remit/drizzle-service";
 export interface McpServerConfig {
 	origin: string;
+	backendOrigin: string;
 	secret: string;
 	databases: SqliteDatabasePaths;
 	port: number;
@@ -12,6 +13,9 @@ export interface McpServerConfig {
 
 const MIN_SECRET_LENGTH = 32;
 const DEFAULT_PORT = 8790;
+// The backend's address between the containers. Only a stack that runs from
+// source has another one.
+const DEFAULT_BACKEND_ORIGIN = "http://backend:8080";
 
 const required = (name: string): string => {
 	const value = process.env[name];
@@ -50,6 +54,7 @@ export const resolveMcpServerConfig = (): McpServerConfig => {
 	}
 	return {
 		origin: parseOrigin(required("MCP_PUBLIC_ORIGIN")),
+		backendOrigin: process.env.MCP_BACKEND_ORIGIN ?? DEFAULT_BACKEND_ORIGIN,
 		secret,
 		databases: sqliteDatabasePathsFromEnv(),
 		port: parsePort(process.env.MCP_PORT),

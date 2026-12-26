@@ -22,6 +22,7 @@ import {
 	FETCHED_PIECE_BYTES,
 	FlagRefusedError,
 	MailCutOffError,
+	MailLeftFolderError,
 	OtherMailMarkedError,
 } from "../types.js";
 
@@ -413,6 +414,9 @@ export class FakeImapConnection implements IImapConnection {
 
 	openBox = async (path: string, readOnly = true): Promise<ImapBoxStatus> => {
 		this.server.run(readOnly ? "EXAMINE" : "SELECT", path);
+		if (!this.server.hasFolder(path)) {
+			throw Object.assign(nonexistent(path), { mailboxMissing: true });
+		}
 		const folder = this.server.folder(path);
 		this.selected = path;
 		this.selectedReadOnly = readOnly;
@@ -467,6 +471,23 @@ export class FakeImapConnection implements IImapConnection {
 			);
 		}
 		const [since, before] = rest;
+		if (
+			rest.length === 2 &&
+			Array.isArray(since) &&
+			Array.isArray(before) &&
+			since[0] === "UID" &&
+			before[0] === "BEFORE"
+		) {
+			const highest = Math.max(0, ...folder.messages.keys());
+			return all.filter((uid) => {
+				const day = folder.messages.get(uid)?.internalDate;
+				return (
+					day !== undefined &&
+					day < before[1] &&
+					inUidSet(String(since[1]), uid, highest)
+				);
+			});
+		}
 		if (
 			rest.length === 2 &&
 			Array.isArray(since) &&
@@ -642,7 +663,10 @@ export class FakeImapConnection implements IImapConnection {
 		}
 		const folder = this.writable();
 		const stored = folder.messages.get(uid);
-		if (!stored) return;
+		if (!stored) {
+			if (flagName !== "\\Seen" && flagName !== "\\Flagged") return;
+			throw new MailLeftFolderError(`${selected}`, uid);
+		}
 		if (operation === "add") stored.flags.add(flagName);
 		else stored.flags.delete(flagName);
 		stored.modseq = this.server.bumpModseq(folder);
@@ -774,6 +798,11 @@ export class FakeImapConnection implements IImapConnection {
 
 	readMailboxStatus = async (path: string): Promise<MailboxStatusRead> => {
 		this.server.run("STATUS", path);
+		if (!this.server.hasFolder(path)) {
+			throw Object.assign(new Error(`Mailbox doesn't exist: ${path}`), {
+				code: "NotFound",
+			});
+		}
 		const folder = this.server.folder(path);
 		if (this.server.refusesStatus.has(path)) return { outcome: "Refused" };
 		const messages = [...folder.messages.values()];

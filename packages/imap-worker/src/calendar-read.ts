@@ -16,6 +16,7 @@ import type {
 	PutCalendarObjectWrite,
 	UpdateCalendarCollectionInput,
 } from "@remit/data-ports";
+import { CalendarOvertakenError } from "@remit/data-ports/errors";
 import { deriveCalendarObjectId } from "@remit/data-ports/id";
 import { CalendarChangeKind, CalendarChangeState } from "@remit/domain-enums";
 import type { Logger } from "@remit/logger";
@@ -77,9 +78,10 @@ const cancelledPart = (eventId: string): RemotePart => ({
  * it has when there is no cursor. It writes only to remit.
  *
  * Whatever stops it, the next read brings the same changes again: the new cursor
- * lands with the last commit. It rejects with `CalendarOvertakenError` when
- * another read stored something meanwhile, or the calendar was turned off or
- * removed. A read that fails at the provider says so on the calendar.
+ * lands with the last commit. It rejects when meanwhile another read stored
+ * something, the cursor was emptied, or the calendar was turned off or removed.
+ * No other read stops the one that stored last, so several at once never all
+ * stop each other. A read that fails at the provider says so on the calendar.
  *
  * An event with a pending change stays as the person left it, and so does one
  * that changed in remit since this read began: what was read can be older. The
@@ -93,7 +95,7 @@ export const readConnectedCalendar = async (
 	started: CalendarCollectionItem,
 ): Promise<"Done" | "NeedsFullRead"> => {
 	const { accountConfigId, accountId, calendarId, timezone } = started;
-	const { calendarObject, calendarChange } = store.repos;
+	const { calendarCollection, calendarObject, calendarChange } = store.repos;
 	const isFull = started.syncCursor === "";
 	const checkedAt = Math.max(now, started.subscriptionCheckedAt);
 
@@ -101,6 +103,7 @@ export const readConnectedCalendar = async (
 	const hadChange = new Set<string>();
 	const unreadable = new Set<string>();
 	let needsFullRead = false;
+	let sawDelete = false;
 	let calendar = started;
 	let writes: CalendarWrite[] = [];
 	let size = 0;
@@ -294,7 +297,18 @@ export const readConnectedCalendar = async (
 			else byEvent.set(eventId, [part]);
 		}
 		// Written first, so each event is looked up as this read left it.
-		if (writes.length > 0) await commit();
+		if (writes.length > 0) {
+			await commit();
+		} else {
+			// Once another read stored something, no commit of this one can land.
+			const { subscriptionFetchedAt } = await calendarCollection.get(
+				accountConfigId,
+				calendarId,
+			);
+			if (subscriptionFetchedAt !== calendar.subscriptionFetchedAt) {
+				throw new CalendarOvertakenError();
+			}
+		}
 		const changes = await listOpenChanges();
 		const events = await pMap(
 			byEvent,
@@ -310,6 +324,14 @@ export const readConnectedCalendar = async (
 		}
 	};
 
+	/** Its event isn't in remit any more, so no page shows that it was deleted. */
+	const isDeleteWaiting = async (): Promise<boolean> =>
+		[...(await listOpenChanges()).values()].some(
+			({ kind, state }) =>
+				kind === CalendarChangeKind.Delete &&
+				state === CalendarChangeState.Pending,
+		);
+
 	/** The stored calendar in pages. An event that is deleted meanwhile moves no other. */
 	async function* storedEvents(): AsyncGenerator<CalendarObjectItem> {
 		let after = "";
@@ -318,6 +340,8 @@ export const readConnectedCalendar = async (
 				after,
 				limit: STORED_AT_ONCE,
 			});
+			// Asked at once: a delete that is taken back brings its event back later.
+			sawDelete ||= await isDeleteWaiting();
 			yield* page;
 			const last = page.at(-1);
 			if (!last || page.length < STORED_AT_ONCE) return;
@@ -404,7 +428,8 @@ export const readConnectedCalendar = async (
 		await applyParts(parts);
 		if (needsFullRead) break;
 		if (isFull) await takeOutUnlisted();
-		const isAllStored = ![...seen.values()].some((one) => one.isLeftAlone);
+		const isAllStored =
+			!sawDelete && ![...seen.values()].some((one) => one.isLeftAlone);
 		const { size: failed } = unreadable;
 		await commit({
 			...(isAllStored && { syncCursor: change.cursor }),

@@ -33,6 +33,7 @@ import {
 	FlagRefusedError,
 	MailConnectionError,
 	MailCutOffError,
+	MailLeftFolderError,
 	MoveBrokenOffError,
 	OtherMailMarkedError,
 } from "./types.js";
@@ -95,12 +96,6 @@ const FLAG_CRITERIA: Record<string, Record<string, boolean>> = {
 	UNANSWERED: { answered: false },
 	DRAFT: { draft: true },
 	UNDRAFT: { draft: false },
-};
-
-/** What a message still matches when a change to its read or star state did not take. */
-const UNCHANGED_CRITERIA: Record<string, { add: string; remove: string }> = {
-	[MessageSystemFlag.Seen]: { add: "UNSEEN", remove: "SEEN" },
-	[MessageSystemFlag.Flagged]: { add: "UNFLAGGED", remove: "FLAGGED" },
 };
 
 const VALUE_CRITERIA: Record<string, string> = {
@@ -1088,31 +1083,37 @@ export class ImapFlowConnection {
 			operation === "add" ? client.messageFlagsAdd : client.messageFlagsRemove;
 		await store.call(client, String(uid), [flagName], { uid: true });
 
-		// What the server shows afterwards decides, not the answer: imapflow answers
-		// `false` for a refusal and for a lost connection alike, and Dovecot answers
-		// OK to a STORE in a folder that is read-only for the account. The search
-		// throws when the connection is lost. A keyword is not checked, because many
-		// servers keep none.
-		const unchanged = UNCHANGED_CRITERIA[flagName]?.[operation];
-		const matched = await this.search([
-			["UID", String(uid)],
-			...(unchanged ? [unchanged] : []),
-		]);
-		if (!unchanged || matched.length === 0) return;
+		// The search throws when the connection is lost, which a STORE doesn't. A
+		// keyword is not checked further, because many servers keep none.
+		const search = () => this.search([["UID", String(uid)]]);
+		if (
+			flagName !== MessageSystemFlag.Seen &&
+			flagName !== MessageSystemFlag.Flagged
+		) {
+			await search();
+			return;
+		}
 
-		// A server can answer a search from an index that runs behind its mails. So
-		// only the flags of the mail itself say that the change was refused.
+		// The flags of the mail itself decide, not the answer: imapflow answers `false`
+		// for a refusal and for a lost connection alike, and a server answers OK for a
+		// mail that has left the folder, or in a folder that is read-only for the
+		// account.
 		const served = await client.fetchOne(
 			String(uid),
 			{ uid: true, flags: true },
 			{ uid: true },
 		);
-		if (!served || !served.flags) {
-			throw new Error(`No flags for uid ${uid} in this FETCH`);
-		}
-		if (served.flags.has(flagName) !== (operation === "add")) {
+		const flags = served ? served.flags : undefined;
+		if (flags) {
+			if (flags.has(flagName) === (operation === "add")) return;
 			throw new FlagRefusedError(currentMailbox, uid, flagName);
 		}
+
+		// A FETCH can leave out a mail that is there, and a search doesn't.
+		if ((await search()).length === 0) {
+			throw new MailLeftFolderError(currentMailbox, uid);
+		}
+		throw new Error(`No flags for uid ${uid} in this FETCH`);
 	};
 
 	/**
