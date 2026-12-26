@@ -416,11 +416,11 @@ export interface IImapConnection {
 	 * Requires mailbox to be open.
 	 *
 	 * @param uids - Array of message UIDs to delete
-	 * @returns How many of them the mailbox still held. Throws
-	 *   {@link ExpungeRefusedError} when the server refuses, so 0 only ever means
-	 *   there was nothing left to delete.
+	 * @returns The ones the mailbox still held. Throws
+	 *   {@link ExpungeRefusedError} when the server refuses, so none only ever
+	 *   means there was nothing left to delete.
 	 */
-	deleteMessages(uids: number[]): Promise<number>;
+	deleteMessages(uids: number[]): Promise<number[]>;
 	/**
 	 * Get mailbox status without opening it.
 	 * Uses IMAP STATUS command to get message counts.

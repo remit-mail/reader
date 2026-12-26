@@ -4,6 +4,7 @@ import {
 	CONFIRMED_EMPTY_TRASH_SCHEMA_VERSION,
 	isAcceptedEmptyTrashVersion,
 } from "@remit/data-ports/mutation-events";
+import { isGoneOnceErasedFrom } from "@remit/data-ports/virtual-copy";
 import {
 	MessageMutation,
 	MessageStatus,
@@ -263,6 +264,12 @@ export const handleEmptyTrash = async (
 						return;
 					}
 
+					// Read before the erase: a read that fails after it would leave the
+					// rows of mail that is gone.
+					const leavesForGood = isGoneOnceErasedFrom(
+						mailbox,
+						await mailboxService.listAllByAccount(accountId),
+					);
 					const onServer = new Set(await connection.search(["ALL"]));
 
 					// Reconciles, never waits (imap-mutations R2). A uid is erased only
@@ -290,17 +297,27 @@ export const handleEmptyTrash = async (
 					const swept = held.filter(({ uid }) => !spared.has(uid));
 					const uids = [...new Set(swept.map(({ uid }) => uid))];
 
+					const erased = new Set(
+						uids.length > 0 ? await connection.deleteMessages(uids) : [],
+					);
 					if (uids.length > 0) {
-						await connection.deleteMessages(uids);
 						log.info(
 							{ count: uids.length, spared: onServer.size - uids.length },
 							"Deleted messages from IMAP trash",
 						);
 					}
 
+					// Another program can take a mail out of Trash after the SEARCH, and
+					// sync then lists it where it went.
+					const isGone = ({ uid }: MessageItem): boolean =>
+						leavesForGood && erased.has(uid);
+					const idsOf = (rows: MessageItem[]): string[] =>
+						rows.map(({ messageId }) => messageId);
 					const deletedCount = swept.length;
+					await messageService.deleteMany(idsOf(swept.filter(isGone)), "Gone");
 					await messageService.deleteMany(
-						swept.map((message) => message.messageId),
+						idsOf(swept.filter((message) => !isGone(message))),
+						"MayReturn",
 					);
 
 					// Nothing is written to a held row of a spared uid. The row that

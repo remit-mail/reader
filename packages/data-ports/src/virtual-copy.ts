@@ -33,3 +33,18 @@ export const isVirtualCopyMailbox = (
 ): boolean =>
 	mailbox.specialUse?.some((use) => VIRTUAL_COPY_SPECIAL_USE.includes(use)) ===
 		true || VIRTUAL_COPY_FULL_PATHS.includes(mailbox.fullPath.toLowerCase());
+
+/**
+ * Whether a mail that the server erases from this folder is gone for good. An
+ * account that files by label keeps it in All Mail, unless it was in Trash or
+ * Junk. The server's own flag decides: a label that a person appointed as Trash
+ * is still a label.
+ */
+export const isGoneOnceErasedFrom = (
+	folder: Pick<MailboxSummary, "specialUse">,
+	folders: readonly Pick<MailboxSummary, "fullPath" | "specialUse">[],
+): boolean =>
+	!folders.some(isVirtualCopyMailbox) ||
+	folder.specialUse?.some(
+		(use) => use === MailboxSpecialUse.Trash || use === MailboxSpecialUse.Junk,
+	) === true;

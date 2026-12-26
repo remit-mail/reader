@@ -4,6 +4,7 @@ import type {
 	PlacementPredicate,
 } from "@remit/data-ports";
 import { isAcceptedSchemaVersion } from "@remit/data-ports/mutation-events";
+import { isGoneOnceErasedFrom } from "@remit/data-ports/virtual-copy";
 import {
 	MailboxCursorState,
 	MessageMutation,
@@ -567,7 +568,11 @@ export const handleMessageDelete = async (
 							);
 							return;
 						}
-						await messageService.deleteIfPlacement(messageId, outstanding);
+						await messageService.deleteIfPlacement(
+							messageId,
+							outstanding,
+							"Gone",
+						);
 					} else if (
 						operation === "move_to_trash" &&
 						destination &&
@@ -657,7 +662,8 @@ export const handleMessageDelete = async (
 						}
 
 						const isErased =
-							isConfirmedMail && (await connection.deleteMessages([uid])) > 0;
+							isConfirmedMail &&
+							(await connection.deleteMessages([uid])).length > 0;
 						if (
 							!isErased &&
 							(await mayStillExist(
@@ -672,9 +678,17 @@ export const handleMessageDelete = async (
 							return;
 						}
 
+						// Either it was erased here, or every folder said that it is gone.
+						const isGone =
+							!isErased ||
+							isGoneOnceErasedFrom(
+								source.mailbox,
+								await mailboxService.listAllByAccount(accountId),
+							);
 						const localRowsRemoved = await messageService.deleteIfPlacement(
 							messageId,
 							ownErase,
+							isGone ? "Gone" : "MayReturn",
 						);
 						log.info(
 							{ messageId, isErased, localRowsRemoved },

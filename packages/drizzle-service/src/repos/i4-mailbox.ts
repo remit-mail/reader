@@ -44,7 +44,7 @@ import { messagePlacementMoveTable } from "../schema/i4-message-placement-move.j
 import { messageTable } from "../schema/message-data.js";
 import { syncWarningTable } from "../schema/sync-warning.js";
 import { inList } from "./in-list.js";
-import type { DrizzleMessageRepository } from "./message.js";
+import { type DrizzleMessageRepository, ownsItsUid } from "./message.js";
 
 const generateMailboxId = () => base36uuid();
 
@@ -606,6 +606,7 @@ export class MailboxRepo implements IMailboxRepository {
 	async deleteMailboxWithMail(
 		accountId: string,
 		mailboxId: string,
+		erasedUids: readonly number[] = [],
 	): Promise<void> {
 		// Tenant scope, and the re-entry guard in the same read: a redelivery that
 		// arrives after the final commit finds no row and has nothing left to do,
@@ -626,10 +627,21 @@ export class MailboxRepo implements IMailboxRepository {
 		// caller keeps the row `deleting` until the last commit, so an interrupted
 		// run re-enters here and continues against whatever is left.
 		const rows = await this.db
-			.select({ messageId: messageTable.messageId })
+			.select({
+				messageId: messageTable.messageId,
+				uid: messageTable.uid,
+				ownsItsUid: sql<number>`${ownsItsUid}`,
+			})
 			.from(messageTable)
 			.where(eq(messageTable.mailboxId, mailboxId));
-		await this.messages.deleteMany(rows.map((row) => row.messageId));
+		const erased = new Set(erasedUids);
+		const gone: string[] = [];
+		const mayReturn: string[] = [];
+		for (const { messageId, uid, ownsItsUid } of rows) {
+			(ownsItsUid && erased.has(uid) ? gone : mayReturn).push(messageId);
+		}
+		await this.messages.deleteMany(gone, "Gone");
+		await this.messages.deleteMany(mayReturn);
 
 		await this.db
 			.delete(mailboxSpecialUseTable)

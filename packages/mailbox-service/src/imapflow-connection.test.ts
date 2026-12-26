@@ -759,9 +759,9 @@ describe("ImapFlowConnection.deleteMessages", () => {
 	it("counts what the mailbox still held", async () => {
 		const { connection, erased } = deleting([7], []);
 
-		assert.equal(await connection.deleteMessages([5, 7]), 1);
+		assert.deepEqual(await connection.deleteMessages([5, 7]), [5]);
 		assert.deepEqual(erased, ["7"]);
-		assert.equal(await deleting([]).connection.deleteMessages([5]), 0);
+		assert.deepEqual(await deleting([]).connection.deleteMessages([5]), []);
 	});
 
 	it("takes an erase as done only when the server no longer holds the mail", async () => {

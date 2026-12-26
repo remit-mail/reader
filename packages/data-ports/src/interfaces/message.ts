@@ -13,6 +13,18 @@ import type {
 	UpdateMessageInput,
 } from "../types.js";
 
+/**
+ * What the caller knows about a mail whose row it removes.
+ *
+ * - `Gone`: no folder on the mail server holds it any more. Remit erased it, or
+ *   every folder was asked and said "no". Its labels and its invitations go too.
+ * - `MayReturn`: it left its place, and another folder can still hold it. Sync
+ *   then lists it again under the same id, so its labels and the answers to its
+ *   invitations stay. An invitation nobody answered goes: reading the mail again
+ *   brings it back.
+ */
+export type RemovedMail = "Gone" | "MayReturn";
+
 export interface IMessageRepository {
 	create(input: CreateMessageInput): Promise<MessageItem>;
 	upsert(input: CreateMessageInput): Promise<MessageItem>;
@@ -35,16 +47,18 @@ export interface IMessageRepository {
 		limit: number,
 	): Promise<Array<{ messageId: string; bodyStorageKey: string }>>;
 	delete(messageId: string): Promise<void>;
-	deleteMany(messageIds: string[]): Promise<void>;
+	/** `mail` is `MayReturn` unless the caller says otherwise. */
+	deleteMany(messageIds: string[], mail?: RemovedMail): Promise<void>;
 	/**
 	 * Delete the row, its per-message subtree and its thread listings, only
 	 * while its placement still matches what the caller read (imap-mutations
 	 * R3). Resolves `false` when the predicate did not match and nothing was
-	 * deleted.
+	 * deleted. `mail` is `MayReturn` unless the caller says otherwise.
 	 */
 	deleteIfPlacement(
 		messageId: string,
 		expected: PlacementPredicate,
+		mail?: RemovedMail,
 	): Promise<boolean>;
 	/**
 	 * {@link deleteIfPlacement} for many rows of one folder, each still at its

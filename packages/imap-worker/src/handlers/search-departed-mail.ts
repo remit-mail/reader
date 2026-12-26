@@ -139,12 +139,16 @@ const search = async (
 				`No folder holds message ${messageId}; asking once more before its row goes`,
 			);
 		}
-		const removed = await messageService.deleteIfPlacement(messageId, {
-			status: MessageStatus.active,
-			syncStatus: MessageSyncStatus.abandoned,
-			mailboxId,
-			uid,
-		});
+		const removed = await messageService.deleteIfPlacement(
+			messageId,
+			{
+				status: MessageStatus.active,
+				syncStatus: MessageSyncStatus.abandoned,
+				mailboxId,
+				uid,
+			},
+			"Gone",
+		);
 		log.info(
 			{ metric: "departed_mail_gone", accountId, messageId, removed },
 			"No folder on the server holds the mail; its row was removed",

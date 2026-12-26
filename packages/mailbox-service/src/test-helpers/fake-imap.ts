@@ -726,14 +726,14 @@ export class FakeImapConnection implements IImapConnection {
 	copyMessages = async (uids: number[], destination: string) =>
 		this.transfer("COPY", uids, destination);
 
-	deleteMessages = async (uids: number[]): Promise<number> => {
+	deleteMessages = async (uids: number[]): Promise<number[]> => {
 		this.server.run("EXPUNGE", `${this.selected} ${this.uidList(uids)}`);
 		const folder = this.writable();
-		let deleted = 0;
+		const deleted: number[] = [];
 		for (const uid of uids) {
 			if (!folder.messages.delete(uid)) continue;
 			this.server.bumpModseq(folder);
-			deleted++;
+			deleted.push(uid);
 		}
 		return deleted;
 	};

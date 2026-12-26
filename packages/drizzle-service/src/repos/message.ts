@@ -6,6 +6,7 @@ import {
 	type MessageItem,
 	NOT_CHECKED,
 	type PlacementPredicate,
+	type RemovedMail,
 	type RowToRebuild,
 	readClassifierLabelCounts,
 	readSpamDayCounts,
@@ -16,6 +17,7 @@ import {
 	SPAM_SCORE_BAND_WIDTH,
 } from "@remit/data-ports";
 import { decodeToken, encodeToken } from "@remit/data-ports/continuation-token";
+import { CalendarSuggestionState } from "@remit/domain-enums";
 import {
 	and,
 	asc,
@@ -69,6 +71,7 @@ import {
 	rawMessageStorageTable,
 } from "../schema/message-data.js";
 import { threadMessageTable } from "../schema/thread-message.js";
+import { calendarSuggestionTable, messageLabelTable } from "../schema.js";
 import type { SearchIndex } from "../search/thread-message-search.js";
 import { inList, pairInList } from "./in-list.js";
 import {
@@ -337,7 +340,7 @@ const lacksSource = and(
  * The row's UID is one of its own folder, not of the folder it is moving out of,
  * and not one of a folder nobody knows.
  */
-const ownsItsUid = and(
+export const ownsItsUid = and(
 	not(lacksSource),
 	or(
 		isNull(messageTable.originalUid),
@@ -1001,9 +1004,10 @@ export class DrizzleMessageRepository implements IMessageRepository {
 	async deleteIfPlacement(
 		messageId: string,
 		expected: PlacementPredicate,
+		mail: RemovedMail = "MayReturn",
 	): Promise<boolean> {
 		const placed = this.isPlaced(messageId, expected);
-		return (await this.removeMessages([messageId], () => placed)) > 0;
+		return (await this.removeMessages([messageId], mail, () => placed)) > 0;
 	}
 
 	async deleteManyIfPlacement(
@@ -1026,16 +1030,61 @@ export class DrizzleMessageRepository implements IMessageRepository {
 			);
 		await this.removeMessages(
 			placements.map((placement) => placement.messageId),
+			"MayReturn",
 			(column) => inArray(column, placed),
 		);
 	}
 
-	async deleteMany(messageIds: string[]): Promise<void> {
-		await this.removeMessages(messageIds);
+	async deleteMany(
+		messageIds: string[],
+		mail: RemovedMail = "MayReturn",
+	): Promise<void> {
+		await this.removeMessages(messageIds, mail);
+	}
+
+	/**
+	 * What people and filters put on a mail, or answered to it. The listing leads
+	 * to the account of an invitation, so this goes before the listing does. The
+	 * `+` keeps SQLite on the index by message: by state, it would read every
+	 * waiting invitation of the account.
+	 */
+	private deleteTraces(
+		messageIds: readonly string[],
+		mail: RemovedMail,
+		guard?: SubtreeGuard,
+	): SqliteBatchItem[] {
+		const invitations = this.db.delete(calendarSuggestionTable).where(
+			and(
+				sql`(${calendarSuggestionTable.accountConfigId}, ${calendarSuggestionTable.messageId}) in ${this.db
+					.select({
+						accountConfigId: threadMessageTable.accountConfigId,
+						messageId: threadMessageTable.messageId,
+					})
+					.from(threadMessageTable)
+					.where(inList(threadMessageTable.messageId, messageIds))}`,
+				mail === "Gone"
+					? undefined
+					: sql`+${calendarSuggestionTable.state} = ${CalendarSuggestionState.Pending}`,
+				guard?.(calendarSuggestionTable.messageId),
+			),
+		);
+		if (mail === "MayReturn") return [invitations];
+		return [
+			invitations,
+			this.db
+				.delete(messageLabelTable)
+				.where(
+					and(
+						inList(messageLabelTable.messageId, messageIds),
+						guard?.(messageLabelTable.messageId),
+					),
+				),
+		];
 	}
 
 	private async removeMessages(
 		messageIds: readonly string[],
+		mail: RemovedMail,
 		guard?: SubtreeGuard,
 	): Promise<number> {
 		let removedCount = 0;
@@ -1048,6 +1097,7 @@ export class DrizzleMessageRepository implements IMessageRepository {
 			const [removed, removedParts] = await this.batch([
 				subtree.removed,
 				subtree.removedParts,
+				...this.deleteTraces(batch, mail, guard),
 				this.db
 					.delete(threadMessageTable)
 					.where(

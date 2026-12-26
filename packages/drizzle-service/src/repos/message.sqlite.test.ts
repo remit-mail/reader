@@ -9,6 +9,7 @@ import {
 } from "../id.js";
 import { messageDataSchema } from "../schema/message-data.js";
 import { threadMessageTable } from "../schema/thread-message.js";
+import { calendarSuggestionTable, messageLabelTable } from "../schema.js";
 import type { SqliteHandle } from "../sqlite.js";
 import { createSqliteRepositories } from "../sqlite-repositories.js";
 import { createSqliteTestDb } from "../test-db-sqlite.js";
@@ -18,7 +19,12 @@ import type { MessagePlacementMoveRepo } from "./i4-message-placement-move.js";
 import type { DrizzleMessageRepository } from "./message.js";
 import { messageObjectsInMemory } from "./message-objects.js";
 
-const SCHEMA = { ...messageDataSchema, threadMessages: threadMessageTable };
+const SCHEMA = {
+	...messageDataSchema,
+	threadMessages: threadMessageTable,
+	calendarSuggestions: calendarSuggestionTable,
+	messageLabels: messageLabelTable,
+};
 
 // Runs the ported message repo against a real node:sqlite database
 // (RFC 036 D1). Exercises the SQLite-specific seams: the batched delete, the

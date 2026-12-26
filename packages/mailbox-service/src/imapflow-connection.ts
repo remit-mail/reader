@@ -1336,9 +1336,9 @@ export class ImapFlowConnection {
 	 * followed by UID EXPUNGE.
 	 *
 	 * @param uids - Array of message UIDs to delete
-	 * @returns Number of messages deleted
+	 * @returns The UIDs that were deleted
 	 */
-	deleteMessages = async (uids: number[]): Promise<number> => {
+	deleteMessages = async (uids: number[]): Promise<number[]> => {
 		this.ensureConnected();
 		const { client, currentMailbox } = this;
 
@@ -1351,11 +1351,11 @@ export class ImapFlowConnection {
 		}
 
 		if (uids.length === 0) {
-			return 0;
+			return [];
 		}
 
 		const held = await this.search([["UID", uids.join(",")]]);
-		if (held.length === 0) return 0;
+		if (held.length === 0) return [];
 
 		// What the server still holds decides, not the answer: imapflow answers
 		// `false` for a refusal and for a lost connection alike, and Dovecot
@@ -1363,7 +1363,7 @@ export class ImapFlowConnection {
 		await client.messageDelete(held.join(","), { uid: true });
 		const left = await this.search([["UID", held.join(",")]]);
 		if (left.length > 0) throw new ExpungeRefusedError(currentMailbox);
-		return held.length;
+		return held;
 	};
 
 	/**
