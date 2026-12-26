@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { after, before, describe, it } from "node:test";
+import { MailConnectionError } from "@remit/mailbox-service";
 import { eml } from "@remit/mailbox-service/test-helpers/fake-imap";
 import type { SyncMessagesEvent } from "../events.js";
 import { openStore, type World } from "../test-helpers/test-world.js";
@@ -139,9 +140,16 @@ describe("a folder sync that fails without saying that the folder is gone", () =
 	const failing = (w: World, during: () => void) =>
 		w.connectVia(() => {
 			const connection = w.imap.connection();
+			const lost = async () => {
+				throw new MailConnectionError("network", "Connection not available");
+			};
 			connection.getMailboxStatus = async () => {
 				during();
-				throw new Error("Connection not available");
+				Object.assign(connection, {
+					isConnected: false,
+					readMailboxStatus: lost,
+				});
+				return lost();
 			};
 			return { ...w.scope(), getConnection: async () => connection };
 		});
@@ -166,6 +174,26 @@ describe("a folder sync that fails without saying that the folder is gone", () =
 			syncMessages(syncEvent(w, old.mailboxId), w.ctx({ pool })),
 			/Connection not available/,
 		);
+	});
+
+	it("doesn't connect again when it never had a connection", async () => {
+		const w = await store.world();
+		const old = await w.folder("Old");
+		let connects = 0;
+		const pool = w.connectVia(() => ({
+			...w.scope(),
+			getConnection: async () => {
+				connects += 1;
+				throw new Error("Failed to establish connection in required time");
+			},
+		}));
+
+		await assert.rejects(
+			syncMessages(syncEvent(w, old.mailboxId), w.ctx({ pool })),
+			/required time/,
+		);
+
+		assert.equal(connects, 1);
 	});
 });
 
