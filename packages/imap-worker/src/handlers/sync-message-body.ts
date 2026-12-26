@@ -304,6 +304,7 @@ export const syncMessageBody = async (
 						force,
 						concurrency: config.bodyProcessConcurrency,
 						bytesInFlight: config.bodyProcessBytesInFlight,
+						isLastAttempt: receiveCount >= config.attempts.body,
 					},
 				);
 
