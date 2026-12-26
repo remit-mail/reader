@@ -1,0 +1,568 @@
+/**
+ * A mail that another program took out of its folder while Remit's own move or
+ * delete of it waited: the job ends at once, and a job of its own looks for the
+ * mail in every folder (#1972).
+ */
+import assert from "node:assert/strict";
+import { after, before, describe, it } from "node:test";
+import type { MailboxItem } from "@remit/data-ports";
+import {
+	MailboxSpecialUse,
+	MessageCategory,
+	MessageMutation,
+	MessageStatus,
+	MessageSyncStatus,
+} from "@remit/domain-enums";
+import type { IImapConnection } from "@remit/mailbox-service";
+import { imapError } from "@remit/mailbox-service/test-helpers/fake-imap";
+import { beforeNext } from "@remit/mailbox-service/test-helpers/test-store";
+import { createConnectionPool } from "../connection-pool.js";
+import type {
+	FlagPushEvent,
+	MessageDeleteEvent,
+	MessageMoveEvent,
+	PlacementMovePushEvent,
+	SyncMessageBodyEvent,
+} from "../events.js";
+import {
+	mail,
+	openStore,
+	type SeededMessage,
+	unnamedMail,
+	type World,
+} from "../test-helpers/test-world.js";
+import { handleFlagPush } from "./flag-push.js";
+import { handleMessageDelete } from "./message-delete.js";
+import { handleMessageMove } from "./message-move.js";
+import { handlePlacementMovePush } from "./placement-move-push.js";
+import { syncMessageBody } from "./sync-message-body.js";
+
+let store: Awaited<ReturnType<typeof openStore>>;
+
+before(async () => {
+	store = await openStore();
+});
+
+after(() => store.close());
+
+interface Arranged {
+	w: World;
+	inbox: MailboxItem;
+	archive: MailboxItem;
+	projects: MailboxItem;
+	message: SeededMessage;
+}
+
+/** A mail in INBOX, and `Archive` to move it to. `Projects` is where another program may put it. */
+const arrange = async (
+	seed: (w: World, inbox: MailboxItem) => Promise<SeededMessage> = (w, inbox) =>
+		w.message(inbox),
+): Promise<Arranged> => {
+	const w = await store.world();
+	const inbox = await w.folder("INBOX");
+	const archive = await w.folder("Archive");
+	const projects = await w.folder("Projects");
+	return { w, inbox, archive, projects, message: await seed(w, inbox) };
+};
+
+const last = <T>(w: World, type: string): T => {
+	const event = w.queued().findLast((body) => body.type === type);
+	assert.ok(event, `a ${type} was enqueued`);
+	return event as T;
+};
+
+const move = async (
+	{ w, inbox, archive }: Arranged,
+	{ messageId }: SeededMessage,
+): Promise<MessageMoveEvent> => {
+	await w.client.messageMove.moveMessage(
+		w.account.accountConfigId,
+		messageId,
+		archive.mailboxId,
+		w.account.accountId,
+		inbox.mailboxId,
+	);
+	return last<MessageMoveEvent>(w, "MESSAGE_MOVE");
+};
+
+/** The mail has left INBOX, and Remit's move of it has given its row back. */
+const giveBack = async (a: Arranged, message = a.message): Promise<void> => {
+	const event = await move(a, message);
+	a.w.imap.expunge("INBOX", message.uid);
+	await handleMessageMove(event, a.w.ctx(), 1);
+};
+
+const search = (
+	{ w }: Arranged,
+	receiveCount = 1,
+	messageId?: string,
+	ctx = w.ctx(),
+): Promise<void> => {
+	const event = last<PlacementMovePushEvent>(w, "PLACEMENT_MOVE_PUSH");
+	return handlePlacementMovePush(
+		messageId ? { ...event, messageId } : event,
+		ctx,
+		receiveCount,
+	);
+};
+
+const pushes = (w: World): number =>
+	w.queued().filter((body) => body.type === "PLACEMENT_MOVE_PUSH").length;
+
+const assertGivenBack = async (
+	{ w, inbox, message }: Arranged,
+	mutation: string = MessageMutation.move,
+): Promise<void> => {
+	const row = await w.row(message.messageId);
+	assert.equal(row?.mailboxId, inbox.mailboxId);
+	assert.equal(row?.uid, message.uid);
+	assert.equal(row?.status, MessageStatus.active);
+	assert.equal(row?.syncStatus, MessageSyncStatus.abandoned);
+	assert.equal(row?.abandonedMutation, mutation);
+	assert.deepEqual(await w.threadRows(message.messageId), [
+		{ mailboxId: inbox.mailboxId, uid: message.uid, isDeleted: false },
+	]);
+};
+
+const assertFollowed = async (
+	{ w, message }: Arranged,
+	mailbox: MailboxItem,
+	uid: number,
+): Promise<void> => {
+	const row = await w.row(message.messageId);
+	assert.equal(row?.mailboxId, mailbox.mailboxId);
+	assert.equal(row?.uid, uid);
+	assert.equal(row?.status, MessageStatus.active);
+	assert.equal(row?.abandonedMutation, MessageMutation.none);
+	assert.deepEqual(await w.threadRows(message.messageId), [
+		{ mailboxId: mailbox.mailboxId, uid, isDeleted: false },
+	]);
+};
+
+describe("a move or delete of a mail that another program took", () => {
+	it("ends a move at once, so the next one goes through", async () => {
+		const a = await arrange();
+		const next = await a.w.message(a.inbox);
+		const label = await a.w.client.label.create({
+			accountConfigId: a.w.account.accountConfigId,
+			name: "Bills",
+		});
+		await a.w.client.messageLabel.apply({
+			accountConfigId: a.w.account.accountConfigId,
+			messageId: a.message.messageId,
+			labelId: label.labelId,
+		});
+
+		await giveBack(a);
+
+		await assertGivenBack(a);
+		assert.equal(
+			(await a.w.client.messageLabel.listByMessageId(a.message.messageId))
+				.length,
+			1,
+		);
+		assert.equal(pushes(a.w), 1);
+		assert.equal(await a.w.undoneAt(), undefined);
+
+		await handleMessageMove(await move(a, next), a.w.ctx(), 1);
+		assert.deepEqual(a.w.imap.uids("Archive", next.messageIdHeader).length, 1);
+	});
+
+	it("ends a delete to Trash at once", async () => {
+		const a = await arrange();
+		await a.w.folder("Trash", { specialUse: MailboxSpecialUse.Trash });
+		await a.w.client.messageMove.deleteMessage(
+			a.w.account.accountConfigId,
+			a.message.messageId,
+			a.w.account.accountId,
+		);
+		const event = last<MessageDeleteEvent>(a.w, "MESSAGE_DELETE");
+		a.w.imap.empty("INBOX");
+
+		await handleMessageDelete(event, a.w.ctx(), 1);
+		await assertGivenBack(a, MessageMutation.delete);
+		assert.equal(pushes(a.w), 1);
+
+		await handleMessageDelete(event, a.w.ctx(), 2);
+		await assertGivenBack(a, MessageMutation.delete);
+		assert.equal(pushes(a.w), 2);
+	});
+
+	it("asks for the search again when the attempt before stopped halfway", async () => {
+		const a = await arrange();
+		const event = await move(a, a.message);
+		a.w.imap.empty("INBOX");
+		await handleMessageMove(event, a.w.ctx(), 1);
+
+		await handleMessageMove(event, a.w.ctx(), 2);
+
+		await assertGivenBack(a);
+		assert.equal(pushes(a.w), 2);
+	});
+
+	// imapflow answers a SELECT of the open folder from what it knows.
+	it("asks the server, not a session that had the folder open", async () => {
+		const a = await arrange();
+		const event = await move(a, a.message);
+		a.w.imap.uidplus = false;
+		a.w.imap.ignoreNext.add("MOVE");
+		const server = a.w.imap.connection();
+		await server.openBox("INBOX");
+		const [served] = await server.fetchMessages([a.message.uid]);
+		assert.ok(served);
+		let isStale = true;
+		const connection: IImapConnection = {
+			...server,
+			openBox: (path, readOnly, reselect) => {
+				if (reselect) isStale = false;
+				return server.openBox(path, readOnly);
+			},
+			fetchMessages: async (uids) =>
+				isStale ? [served] : server.fetchMessages(uids),
+			fetchMessageBodies: (uids) => server.fetchMessageBodies(uids),
+		};
+		a.w.imap.empty("INBOX");
+		const pool = a.w.connectVia(() => ({
+			getConnection: async () => connection,
+			disconnect: async () => {},
+		}));
+
+		await handleMessageMove(event, a.w.ctx({ pool }), 1);
+
+		assert.equal(pushes(a.w), 1);
+	});
+});
+
+describe("the search for a departed mail", () => {
+	it("lets the row follow the mail to a third folder, and changes nothing on the server", async () => {
+		const a = await arrange();
+		await a.w.client.message.update(a.message.messageId, {
+			category: MessageCategory.newsletter,
+		});
+		const before = await a.w.client.threadMessage.findByMessageId(
+			a.w.account.accountConfigId,
+			a.message.messageId,
+		);
+		await giveBack(a);
+		const movedTo = a.w.imap.deliver(
+			"Projects",
+			mail(a.message.messageIdHeader),
+		);
+		a.w.imap.store("Projects", [movedTo], ["\\Seen"]);
+		a.w.imap.log.length = 0;
+
+		await search(a);
+
+		await assertFollowed(a, a.projects, movedTo);
+		const row = await a.w.row(a.message.messageId);
+		assert.equal(row?.category, MessageCategory.newsletter);
+		assert.equal(row?.originalMailboxId, a.inbox.mailboxId);
+		const listed = await a.w.client.threadMessage.findByMessageId(
+			a.w.account.accountConfigId,
+			a.message.messageId,
+		);
+		assert.equal(listed?.threadId, before?.threadId);
+		assert.equal(listed?.isRead, true);
+		for (const verb of ["SELECT", "MOVE", "STORE", "EXPUNGE"] as const) {
+			assert.deepEqual(a.w.imap.commands(verb), []);
+		}
+		assert.ok(await a.w.undoneAt());
+		assert.equal(
+			last<SyncMessageBodyEvent>(a.w, "SYNC_MESSAGE_BODY").mailboxId,
+			a.projects.mailboxId,
+		);
+	});
+
+	// Where folders are labels, sync lists a mail once and passes its other UIDs.
+	it("finds a mail that sync has passed already under a second label", async () => {
+		const a = await arrange();
+		await a.w.folder("[Gmail]/All Mail", {
+			specialUse: MailboxSpecialUse.All,
+		});
+		const passed = a.w.imap.deliver(
+			"Projects",
+			mail(a.message.messageIdHeader),
+		);
+		await a.w.sync(a.projects.mailboxId);
+		assert.deepEqual(
+			await a.w.client.message.listAllByMailbox(a.projects.mailboxId),
+			[],
+		);
+		await giveBack(a);
+
+		await search(a);
+
+		await assertFollowed(a, a.projects, passed);
+	});
+
+	it("takes a real folder before a view, and the view when nothing else has the mail", async () => {
+		const seeds = async () => {
+			const a = await arrange();
+			a.w.imap.addFolder("[Gmail]/All Mail", {
+				attributes: ["\\All"],
+				uidValidity: 1,
+			});
+			return a;
+		};
+		const viewOnly = await arrange();
+		const allMail = await viewOnly.w.folder("[Gmail]/All Mail", {
+			specialUse: MailboxSpecialUse.All,
+		});
+		await giveBack(viewOnly);
+		const inView = viewOnly.w.imap.deliver(
+			"[Gmail]/All Mail",
+			mail(viewOnly.message.messageIdHeader),
+		);
+		await search(viewOnly);
+		await assertFollowed(viewOnly, allMail, inView);
+
+		const both = await seeds();
+		await giveBack(both);
+		both.w.imap.deliver("[Gmail]/All Mail", mail(both.message.messageIdHeader));
+		const inFolder = both.w.imap.deliver(
+			"Projects",
+			mail(both.message.messageIdHeader),
+		);
+		await search(both);
+		await assertFollowed(both, both.projects, inFolder);
+	});
+
+	it("drops the row of a mail that is nowhere, but not in the first attempt", async () => {
+		const a = await arrange();
+		await giveBack(a);
+
+		await assert.rejects(search(a), /asking once more/);
+		await assertGivenBack(a);
+		assert.equal(await a.w.undoneAt(), undefined);
+
+		await search(a, 2);
+		assert.equal(await a.w.row(a.message.messageId), undefined);
+		assert.deepEqual(await a.w.threadRows(a.message.messageId), []);
+		assert.ok(await a.w.undoneAt());
+	});
+
+	it("does nothing for a row that was not given back, or whose mail is still in its folder", async () => {
+		const a = await arrange();
+		await giveBack(a);
+		const settled = await a.w.message(a.inbox);
+		a.w.imap.log.length = 0;
+		await search(a, 1, settled.messageId);
+		assert.deepEqual(a.w.imap.log, []);
+
+		const refused = await arrange();
+		const event = await move(refused, refused.message);
+		refused.w.imap.uidplus = false;
+		refused.w.imap.ignoreNext.add("MOVE");
+		await handleMessageMove(event, refused.w.ctx(), 1);
+		await giveBack(refused, await refused.w.message(refused.inbox));
+		refused.w.imap.log.length = 0;
+		await search(refused, 2, refused.message.messageId);
+		await assertGivenBack(refused);
+		assert.deepEqual(refused.w.imap.commands("LIST"), []);
+	});
+
+	describe("keeps the row", () => {
+		const searchedTwice = async (a: Arranged): Promise<void> => {
+			await search(a);
+			await search(a, 2);
+			await assertGivenBack(a);
+			assert.ok(await a.w.undoneAt());
+		};
+
+		it("when a folder cannot be opened, and still finds the mail behind it", async () => {
+			const a = await arrange();
+			await giveBack(a);
+			const failArchive = () =>
+				a.w.imap.justBefore.set("EXAMINE Archive", () => {
+					a.w.imap.failNext.EXAMINE = imapError("NOPERM", "Not allowed");
+				});
+			failArchive();
+			await search(a);
+			failArchive();
+			await search(a, 2);
+			await assertGivenBack(a);
+
+			const movedTo = a.w.imap.deliver(
+				"Projects",
+				mail(a.message.messageIdHeader),
+			);
+			failArchive();
+			await search(a, 3);
+			await assertFollowed(a, a.projects, movedTo);
+		});
+
+		it("when the server cannot be reached, and tells the app at the last attempt", async () => {
+			const a = await arrange();
+			await giveBack(a);
+
+			a.w.imap.failNext.LIST = new Error("Connection reset");
+			await assert.rejects(search(a, 2), /Connection reset/);
+			assert.equal(await a.w.undoneAt(), undefined);
+			a.w.imap.failNext.LIST = new Error("Connection reset");
+			await assert.rejects(search(a, 3), /Connection reset/);
+
+			await assertGivenBack(a);
+			assert.ok(await a.w.undoneAt());
+		});
+
+		it("when a mail arrives during the search", async () => {
+			const a = await arrange();
+			await giveBack(a);
+			a.w.imap.justBefore.set("EXAMINE Projects", () => {
+				a.w.imap.deliver("INBOX", mail(a.message.messageIdHeader));
+			});
+
+			await search(a, 2);
+
+			await assertGivenBack(a);
+		});
+
+		it("when the mail has no Message-ID", async () => {
+			const a = await arrange((w, inbox) => w.unnamedMessage(inbox));
+			await giveBack(a);
+			await searchedTwice(a);
+
+			const movedTo = a.w.imap.deliver("Projects", unnamedMail());
+			await search(a, 3);
+			await assertFollowed(a, a.projects, movedTo);
+		});
+
+		it("when a folder has a look-alike with other content", async () => {
+			const a = await arrange();
+			await giveBack(a);
+			a.w.imap.deliver(
+				"Projects",
+				mail(a.message.messageIdHeader, "[LIST] test"),
+			);
+			await searchedTwice(a);
+		});
+
+		it("when the person moved the mail again during the search", async () => {
+			const a = await arrange();
+			await giveBack(a);
+			beforeNext(a.w.client.message, "deleteIfPlacement", () =>
+				move(a, a.message),
+			);
+
+			await search(a, 2);
+
+			assert.equal(
+				(await a.w.row(a.message.messageId))?.status,
+				MessageStatus.moving,
+			);
+		});
+
+		it("when the person opens the mail or stars it", async () => {
+			const a = await arrange();
+			await giveBack(a);
+			const { messageId, uid } = a.message;
+			await syncMessageBody(
+				{
+					type: "SYNC_MESSAGE_BODY",
+					eventId: "body",
+					timestamp: Date.now(),
+					accountId: a.w.account.accountId,
+					mailboxId: a.inbox.mailboxId,
+					messageIds: [messageId],
+					messages: [{ messageId, uid }],
+				},
+				a.w.ctx(),
+				3,
+			).catch(() => undefined);
+			await assertGivenBack(a);
+
+			await a.w.client.flagQueue.updateFlags(
+				a.w.account.accountConfigId,
+				messageId,
+				a.w.account.accountId,
+				{ isStarred: true },
+			);
+			a.w.imap.failNext.STORE = new Error("Connection reset");
+			await handleFlagPush(
+				last<FlagPushEvent>(a.w, "FLAG_PUSH"),
+				a.w.ctx(),
+				3,
+			).catch(() => undefined);
+			await assertGivenBack(a);
+		});
+	});
+
+	it("tries again when the mail is in a folder that Remit does not know yet", async () => {
+		const a = await arrange();
+		await giveBack(a);
+		a.w.imap.addFolder("New");
+		a.w.imap.deliver("New", mail(a.message.messageIdHeader));
+
+		await assert.rejects(search(a), /folder without a row/);
+
+		await assertGivenBack(a);
+		last(a.w, "SYNC_MAILBOXES");
+	});
+
+	it("tries again when the folder that has the mail is being synced", async () => {
+		const a = await arrange();
+		await giveBack(a);
+		const movedTo = a.w.imap.deliver(
+			"Projects",
+			mail(a.message.messageIdHeader),
+		);
+		await a.w.client.mailboxLock.withMailboxLock(
+			a.projects.mailboxId,
+			"SYNC_MESSAGES",
+			a.w.account.accountId,
+			() => assert.rejects(search(a), /being synced/),
+		);
+		await assertGivenBack(a);
+
+		await search(a, 2);
+		await assertFollowed(a, a.projects, movedTo);
+	});
+
+	it("gives two copies of one mail a place of their own", async () => {
+		const a = await arrange();
+		const header = a.message.messageIdHeader;
+		const twin = await a.w.message(a.inbox, { messageIdHeader: header });
+		assert.notEqual(twin.messageId, a.message.messageId);
+		await giveBack(a);
+		await giveBack(a, twin);
+		const uids = [1, 2].map(() => a.w.imap.deliver("Projects", mail(header)));
+
+		await search(a, 1, a.message.messageId);
+		await search(a, 1, twin.messageId);
+
+		const rows = [
+			await a.w.row(a.message.messageId),
+			await a.w.row(twin.messageId),
+		];
+		assert.deepEqual(rows.map((row) => row?.uid).sort(), uids);
+	});
+
+	it("lets another job have the only connection between two folders", async () => {
+		const a = await arrange();
+		await giveBack(a);
+		const pool = createConnectionPool({ size: 1, overflow: "Wait" }, a.w.scope);
+		const order: string[] = [];
+		const note = (path: string) =>
+			a.w.imap.justBefore.set(`EXAMINE ${path}`, () => {
+				order.push(path);
+			});
+		let other: Promise<unknown> = Promise.resolve();
+		a.w.imap.justBefore.set("EXAMINE Archive", () => {
+			order.push("Archive");
+			const borrowed = pool.borrow(a.w.account, {
+				kind: "password",
+				password: "app-password",
+			} as never);
+			other = borrowed
+				.getConnection()
+				.then(() => order.push("the other job"))
+				.finally(() => borrowed.release());
+		});
+		note("Projects");
+
+		await search(a, 2, undefined, a.w.ctx({ pool }));
+		await other;
+
+		assert.deepEqual(order, ["Archive", "the other job", "Projects"]);
+	});
+});

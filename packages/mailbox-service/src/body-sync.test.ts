@@ -830,14 +830,16 @@ describe("an unsubscribed sender's mail is marked read once", () => {
 });
 
 describe("reading a message the mail server no longer holds", () => {
-	const gone = async (inFlight = false) => {
+	const gone = async (
+		placement?: Pick<MessageItem, "status" | "syncStatus">,
+	) => {
 		const messageId = await arrive(FROM_SOMEONE);
 		const { uid } = await messageRow(messageId);
-		if (inFlight) {
+		if (placement) {
 			await world.store.message.transitionPlacement(
 				messageId,
 				{ status: "active" },
-				{ status: "moving", syncStatus: "pending" },
+				placement,
 			);
 		}
 		world.imap.expunge("INBOX", uid);

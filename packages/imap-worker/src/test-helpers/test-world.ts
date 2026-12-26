@@ -9,6 +9,7 @@ import {
 	setClient,
 } from "@remit/backend/client";
 import { createRemitClient } from "@remit/backend/create-remit-client";
+import { handlers } from "@remit/backend/handlers";
 import { providersFromEnv } from "@remit/backend/providers-from-env";
 import { buildSharedDeps } from "@remit/backend/shared-deps";
 import type {
@@ -206,6 +207,8 @@ export interface World {
 		messageId: string,
 	) => Promise<Array<{ mailboxId: string; uid?: number; isDeleted: boolean }>>;
 	queued: () => Array<Record<string, unknown>>;
+	/** `lastChangeUndoneAt` in the sync status. */
+	undoneAt: () => Promise<number | undefined>;
 	refuseSends: (error: Error | undefined) => void;
 	queue: RecordingQueue;
 	queues: WorkerQueues;
@@ -416,6 +419,16 @@ const createWorld = async (
 	const queued = (): Array<Record<string, unknown>> =>
 		queue.sent.map((event) => event.body);
 
+	const undoneAt = async (): Promise<number | undefined> => {
+		const status = (await handlers.SyncOperations_getSyncStatus(
+			{
+				request: { params: { accountId: account.accountId } },
+			} as never,
+			{ client, identity: { accountConfigId } } as never,
+		)) as { lastChangeUndoneAt?: number };
+		return status.lastChangeUndoneAt;
+	};
+
 	const refuseSends = (error: Error | undefined): void => {
 		queue.answer(async () => {
 			if (error) throw error;
@@ -501,6 +514,7 @@ const createWorld = async (
 		row,
 		threadRows,
 		queued,
+		undoneAt,
 		refuseSends,
 		queue,
 		queues: workerQueuesOn(queue),

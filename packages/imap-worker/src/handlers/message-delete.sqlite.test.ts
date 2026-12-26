@@ -189,12 +189,13 @@ describe("a move to Trash", () => {
 		a.w.imap.uidplus = false;
 		a.w.imap.ignoreNext.add("MOVE");
 
-		await assert.rejects(run(a), /unconfirmed/);
+		await run(a);
 
-		const row = await a.w.row(a.messageId);
-		assert.equal(row?.uid, a.uid);
-		assert.equal(row?.status, MessageStatus.moving);
-		assert.equal(row?.syncStatus, MessageSyncStatus.failed);
+		await assertNotDeleted(a);
+		assert.ok(await a.w.undoneAt());
+		assert.ok(
+			!a.w.queued().some((body) => body.type === "PLACEMENT_MOVE_PUSH"),
+		);
 	});
 
 	// A row bound to a mail nothing proves to be its own would let Empty Trash
