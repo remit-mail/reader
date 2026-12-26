@@ -15,6 +15,7 @@ import {
 	filterClausesFromRule,
 	filterRuleFromClauses,
 } from "@remit/data-ports";
+import { ensureAccountConfig } from "@remit/data-ports/account-config";
 import { deriveAccountConfigId } from "@remit/data-ports/id";
 import {
 	CalendarAnswerOvertaken,
@@ -697,6 +698,7 @@ describe("POST /calendar-suggestions/{suggestionId}/accept", () => {
 describe("POST /calendar-suggestions/{suggestionId}/dismiss", () => {
 	test("settles the card and writes the sender's mute rule in one request", async () => {
 		const { accountConfigId, caller } = anAccount();
+		await ensureAccountConfig(client.accountConfig, accountConfigId);
 		const card = await putSuggestion(accountConfigId, "msg-mute");
 		await seedMessageFrom("msg-mute", "organizer@example.test");
 
@@ -1113,6 +1115,7 @@ describe("POST /calendar-suggestions/{suggestionId}/reopen, against what else ho
 
 	test("keeps the sender rule a mute wrote", async () => {
 		const { accountConfigId, caller } = anAccount();
+		await ensureAccountConfig(client.accountConfig, accountConfigId);
 		const card = await putSuggestion(accountConfigId, "msg-mute-reopen");
 		await seedMessageFrom("msg-mute-reopen", "organizer@example.test");
 		await dismissSuggestion(

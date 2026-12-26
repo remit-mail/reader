@@ -5,6 +5,7 @@ import type {
 	SidebarLabelRow,
 } from "@remit/api-openapi-types";
 import type { AccountItem, CreateMailboxInput } from "@remit/data-ports";
+import { ensureAccountConfig } from "@remit/data-ports/account-config";
 import { encodeToken } from "@remit/data-ports/continuation-token";
 import { base36uuid, deriveAccountConfigId } from "@remit/data-ports/id";
 import {
@@ -206,8 +207,10 @@ export const sidebarSuite = (engine: string, open: OpenSidebar): void => {
 		const seedLabel = async (
 			accountConfigId: string,
 			name: string,
-		): Promise<string> =>
-			(await repos.label.create({ accountConfigId, name })).labelId;
+		): Promise<string> => {
+			await ensureAccountConfig(repos.accountConfig, accountConfigId);
+			return (await repos.label.create({ accountConfigId, name })).labelId;
+		};
 
 		const isLabel = (row: SidebarRow): row is SidebarLabelRow =>
 			row.kind === "Label";

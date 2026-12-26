@@ -15,10 +15,6 @@ import {
 	SPAM_PLACEMENT_SETTINGS,
 	type SpamPipeline,
 } from "@remit/data-ports";
-import {
-	type AccountConfigCreator,
-	ensureAccountConfig,
-} from "@remit/data-ports/account-config";
 import { parseAccountSettingValue } from "@remit/data-ports/account-settings";
 import type { ClassificationDeploymentDefault } from "@remit/data-ports/classification-presets";
 import { readClassificationInput } from "@remit/data-ports/classification-resolver";
@@ -43,7 +39,7 @@ export interface UserSettingsDeps {
 		IAccountSettingRepository,
 		"get" | "getMany" | "upsert" | "delete"
 	>;
-	accountConfig: Pick<IAccountConfigRepository, "get"> & AccountConfigCreator;
+	accountConfig: Pick<IAccountConfigRepository, "get">;
 	getClassificationDefault: () => Promise<ClassificationDeploymentDefault>;
 	spamPipeline: SpamPipeline;
 	accounts: Pick<IAccountRepository, "listAllByAccountConfig">;
@@ -128,9 +124,6 @@ export const updateUserSettingsFor = async (
 				error: { code: "UnknownSender", message: account.error.message },
 			};
 		}
-	}
-	if (classification.value.ensuresLabels) {
-		await ensureAccountConfig(deps.accountConfig, accountConfigId);
 	}
 	await writeClassificationChange(deps, accountConfigId, classification.value);
 	for (const [field, name] of SPAM_PLACEMENT_SETTINGS) {

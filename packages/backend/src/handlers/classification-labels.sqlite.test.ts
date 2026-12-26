@@ -72,14 +72,6 @@ beforeEach(async () => {
 afterEach(() => close());
 
 describe("switching classification on", () => {
-	it("creates its labels for somebody who has no mailbox yet", async () => {
-		await repos.accountConfig.deleteMany([ACCOUNT_CONFIG_ID]);
-
-		await enable();
-
-		assert.equal((await labelNames()).length, 4);
-	});
-
 	it("creates the Priority, Personal, Spam and Phishing labels", async () => {
 		await enable();
 
