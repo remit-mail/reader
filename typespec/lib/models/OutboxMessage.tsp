@@ -152,6 +152,21 @@ model OutboxMessage {
   @visibility(Lifecycle.Read)
   appendedUid: int64 = 0;
 
+  @doc("""
+    Which send the row is claimed by: the `updatedAt` of the write that took it
+    to `sending`. The job that files the copy in Sent carries the same value, so
+    the result of a send lands only on the mail that was sent. Absent when no
+    send has claimed the mail, and after an edit, another order to send, or a
+    send that certainly did not deliver.
+    
+    No other field can hold this. `updatedAt` moves on when a second delivery
+    says that the mail may have been sent, and `status` can't tell one send of a
+    mail from the next.
+    """)
+  @visibility(Lifecycle.Read)
+  @unixTime("milliseconds")
+  claimedAt?: int64;
+
   @visibility(Lifecycle.Read)
   @createdAt
   @unixTime("milliseconds")

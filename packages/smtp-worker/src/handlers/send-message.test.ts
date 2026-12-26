@@ -119,7 +119,6 @@ const openWorld = async (smtpOptions: FakeSmtpOptions = {}): Promise<World> => {
 			);
 		},
 		maxAttempts: MAX_ATTEMPTS,
-		turns: new Map(),
 		recordSmtpFailure: (kind) => failures.push(kind),
 	};
 	return {

@@ -9,5 +9,4 @@ export {
 	handleSendMessage,
 	type SendMessageContext,
 } from "./handlers/send-message.js";
-export type { SendTurns } from "./handlers/send-turns.js";
 export type { SmtpDataPorts } from "./ports.js";

@@ -68,7 +68,6 @@ const openWorld = async () => {
 			callback(null, { connection: net.connect(smtp.port, "127.0.0.1") });
 		},
 		maxAttempts: 3,
-		turns: new Map(),
 		recordSmtpFailure: () => {},
 	};
 	const account = await repos.account.create({

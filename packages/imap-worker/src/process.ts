@@ -21,7 +21,12 @@ export {
 	type TokenService,
 	type WorkerMetrics,
 } from "./context.js";
-export type { ImapEvent, WorkerEvent } from "./events.js";
+export type {
+	AppendSentMessageEvent,
+	ImapEvent,
+	WorkerEvent,
+} from "./events.js";
+export { readSentMessage } from "./handlers/append-sent-message.js";
 export {
 	AccountNeedsReconnectError,
 	lifecycleConnectionScope,
