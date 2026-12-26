@@ -662,6 +662,7 @@ apply() {
 no_update_runs() {
 	have flock || return 0
 	flock -n "$REMIT_DIR" true || die "$UPDATE_RUNNING"
+	require_readable_record breadcrumb
 	if cut_off_run; then
 		(lock_acquire && finish_cut_off_run)
 	fi
@@ -3409,6 +3410,18 @@ cut_off_run() {
 	[ "$(breadcrumb_get resumable || true)" = "yes" ]
 }
 
+# A record that can't be read is not the same as no record, and neither is a
+# folder that can't be opened. Takes the files that the command looks at.
+require_readable_record() {
+	_rrr=yes
+	if [ -d "$STATE_DIR" ] && [ ! -x "$STATE_DIR" ]; then _rrr=no; fi
+	for _rrr_file in "$@"; do
+		if [ -e "$STATE_DIR/$_rrr_file" ] && [ ! -r "$STATE_DIR/$_rrr_file" ]; then _rrr=no; fi
+	done
+	[ "$_rrr" = "yes" ] ||
+		die "the record of the last update, in $STATE_DIR, can't be read by this user, so nothing was done. Run 'sudo $TYPED' instead."
+}
+
 # With set -e on, as `update --recover` has it: a step that fails ends the update
 # there, and its record stays for the next command. This one goes on only after
 # an outcome that needs no person, or when a service is all that something holds
@@ -3508,6 +3521,7 @@ cmd_update() {
 	# command rather than guessing, because guessing wrong is exactly the false
 	# "nothing to recover" that sent the operator looking.
 	if [ "$_mode" = "recover" ]; then
+		require_readable_record breadcrumb
 		_record=0
 		state_dir_is_record || _record=$?
 		if [ "$_record" = "2" ]; then
@@ -3542,6 +3556,7 @@ cmd_update() {
 		fi
 	fi
 
+	require_readable_record breadcrumb run.json
 	do_check || true
 
 	if [ "$_mode" = "check" ]; then
@@ -3655,6 +3670,7 @@ read_update_record() {
 	_rec=0
 	state_dir_is_record || _rec=$?
 	if [ "$_rec" = "0" ]; then
+		require_readable_record run.json
 		[ ! -f "$STATE_DIR/check.json" ] || UPDATE_CHECK_JSON=$(cat "$STATE_DIR/check.json")
 		[ ! -f "$STATE_DIR/run.json" ] || UPDATE_RUN_JSON=$(cat "$STATE_DIR/run.json")
 		return 0
@@ -4536,6 +4552,7 @@ main() {
 		usage >&2
 		exit 2
 	}
+	TYPED="$PROG $*"
 	_cmd=$1
 	shift
 	case "$_cmd" in

@@ -3275,6 +3275,59 @@ esac
 		assert.equal(statSync(join(update, "run.json")).mode & 0o777, 0o600);
 	});
 
+	// Root reads every file, so as root there is nothing to refuse.
+	for (const [command, file] of [
+		["restart --hard", "breadcrumb"],
+		["restart", "."],
+		["sign-in off", "breadcrumb"],
+		["sign-up on", "breadcrumb"],
+		["mcp enable", "breadcrumb"],
+		["mcp disable", "breadcrumb"],
+		["update", "breadcrumb"],
+		["update", "run.json"],
+		["update --recover", "breadcrumb"],
+		["update --check", "run.json"],
+		["status", "run.json"],
+	]) {
+		it(`asks for sudo when remit ${command} can't read its record (${file})`, {
+			skip: process.getuid() === 0,
+		}, () => {
+			// Only without the updater's volume is its folder where these two look.
+			const updater_volume = file === "run.json" ? "absent" : "present";
+			const box = sandbox({
+				operatorShell: true,
+				scenario: { probe: "ok", updater_volume },
+			});
+			const update = dirname(record(box));
+			mkdirSync(update, { recursive: true });
+			writeFileSync(
+				join(update, file === "." ? "breadcrumb" : file),
+				"runId=run-1\nfromVersion=v0.9.0\nrestored=yes\nphase=rollingBack\nresumable=yes\n",
+			);
+			const env = join(box.deployment, ".env");
+			const before = [readFileSync(env, "utf8"), readdirSync(update)];
+			chmodSync(join(update, file), 0);
+			const result = box.run(command.split(" "));
+			chmodSync(join(update, file), 0o700);
+			assert.notEqual(result.status, 0);
+			assert.ok(result.stderr.includes(`Run 'sudo remit ${command}'`));
+			assert.deepEqual(
+				[readFileSync(env, "utf8"), readdirSync(update)],
+				before,
+			);
+			assert.doesNotMatch(box.log(), /compose (up|stop|restart|rm|run|pull)/);
+		});
+	}
+
+	it("lets remit restart go on when only the outcome of a finished one can't be read", () => {
+		const box = sandbox({ operatorShell: true, scenario: { probe: "ok" } });
+		const outcome = join(box.deployment, ".update", "run.json");
+		mkdirSync(dirname(outcome), { recursive: true });
+		writeFileSync(outcome, "{}", { mode: 0 });
+		const result = box.run(["restart"]);
+		assert.equal(result.status, 0, result.stderr);
+	});
+
 	it("is left alone when its record is of an earlier release", () => {
 		const box = sandbox({ operatorShell: true, scenario: { probe: "ok" } });
 		mkdirSync(dirname(record(box)), { recursive: true });
