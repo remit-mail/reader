@@ -205,13 +205,7 @@ const asRead = ({ status, syncStatus, mailboxId, uid }: RowPlacement) => ({
 const search = async (
 	source: MailboxItem,
 	givenBack: MessageItem | undefined,
-	{
-		eventId,
-		messageId,
-		departedFrom,
-		isErase,
-		soughtBefore,
-	}: PlacementMovePushEvent,
+	{ messageId, departedFrom, isErase, soughtBefore }: PlacementMovePushEvent,
 	ctx: ProcessContext,
 	account: AccountItem,
 	receiveCount: number,
@@ -227,12 +221,20 @@ const search = async (
 	const { mailboxId } = source;
 
 	if (departedFrom === undefined) {
-		// It is a note and holds nothing: it has ended already, so the next one replaces it.
-		await ctx.client.mailboxLock.tryAcquireLock(
+		// It is a note and holds nothing. A host can keep a lock until its release, so
+		// the next search releases it before it writes its own.
+		const { mailboxLock } = ctx.client;
+		await mailboxLock.releaseLock(
+			accountId,
+			mailboxId,
+			SEARCH_BEGAN,
+			mailboxId,
+		);
+		await mailboxLock.tryAcquireLock(
 			mailboxId,
 			SEARCH_BEGAN,
 			accountId,
-			eventId,
+			mailboxId,
 			-1,
 		);
 	}

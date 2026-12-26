@@ -924,4 +924,42 @@ describe("a mail without a Message-ID that left its folder without Remit", () =>
 			);
 		}
 	});
+
+	it("is searched for once by each group of deletes, also when a host keeps a lock until its release", async (t) => {
+		const { w, inbox, drain } = await arrange();
+		await w.folder("Trash", { specialUse: MailboxSpecialUse.Trash });
+		const { mailboxLock } = w.client;
+		const tryAcquireLock = mailboxLock.tryAcquireLock.bind(mailboxLock);
+		t.mock.method(
+			mailboxLock,
+			"tryAcquireLock",
+			async (...lock: Parameters<typeof tryAcquireLock>) => {
+				const [mailboxId, eventName, accountId] = lock;
+				const held = await mailboxLock.get(accountId, mailboxId, eventName);
+				return held ? false : tryAcquireLock(...lock);
+			},
+		);
+		w.imap.log.length = 0;
+
+		for (const group of ["first", "second"]) {
+			const erased: SeededMessage[] = [];
+			for (let mails = 0; mails < 3; mails += 1) {
+				erased.push(await w.unnamedMessage(inbox, `${group} ${mails}`));
+			}
+			w.imap.empty("INBOX");
+			for (const { messageId } of erased) {
+				await w.client.messageMove.deleteMessage(
+					w.account.accountConfigId,
+					messageId,
+					w.account.accountId,
+				);
+			}
+			w.imap.justBefore.set("EXAMINE Archive", () => {
+				w.imap.failNext.EXAMINE = imapError("NOPERM", "Not allowed");
+			});
+			await drain();
+		}
+
+		assert.equal(w.imap.commands("LIST").length, 2);
+	});
 });
