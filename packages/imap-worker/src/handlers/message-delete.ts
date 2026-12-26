@@ -30,7 +30,11 @@ import type { MessageDeleteEvent } from "../events.js";
 import { findMailboxRow } from "../mailbox-row.js";
 import { withOAuthLifecycle } from "../with-oauth-lifecycle.js";
 import { buildLifecycleDeps } from "../with-oauth-lifecycle-deps.js";
-import { mayStillExist, requestSearch } from "./departed-message.js";
+import {
+	askAfterMove,
+	mayStillExist,
+	requestSearch,
+} from "./departed-message.js";
 import { giveBackDelete } from "./give-back-delete.js";
 import {
 	emitMailboxResync,
@@ -383,12 +387,8 @@ export const handleMessageDelete = async (
 	/**
 	 * Settle a move to Trash that the server did not confirm, by asking it where
 	 * the mail is. The answer ends the job, for the reasons `settleUnconfirmed` of
-	 * MESSAGE_MOVE gives: the source first and selected again, then Trash, and with
-	 * the mail in neither a search outside the account's line.
-	 *
-	 * It takes the guarded handle for the source and the raw one for Trash: a
-	 * `guardConnectionCursor` wrap checks every `openBox` against the snapshot of
-	 * the source it was built with.
+	 * MESSAGE_MOVE gives, and a mail in neither folder is searched for outside the
+	 * account's line. `connection` is the handle that guards the source.
 	 */
 	const settleUnconfirmedTrashMove = async (
 		connection: IImapConnection,
@@ -396,9 +396,13 @@ export const handleMessageDelete = async (
 		sourceMailboxPath: string,
 		trash: MailboxItem,
 	): Promise<void> => {
-		await connection.openBox(sourceMailboxPath, true, true);
-		if (!(await isMessageGoneFromOpenMailbox(connection, uid))) {
-			metrics.imapFailure("MESSAGE_DELETE_EXHAUSTED", "other", 1);
+		const answer = await askAfterMove(
+			{ connection, fullPath: sourceMailboxPath, uid },
+			{ connection: rawConnection, mailbox: trash },
+			findMail,
+		);
+		if (answer.kind === "AtSource") {
+			metrics.imapFailure("MESSAGE_DELETE_REFUSED", "other", 1);
 			await abandonDelete(
 				"the server did not move the message to Trash; it is still at its source",
 				"message_delete_failed",
@@ -407,14 +411,13 @@ export const handleMessageDelete = async (
 			return;
 		}
 
-		const search = await findMail(rawConnection, trash);
-		if (search.kind === "Found") {
-			await settleTrashMoveConfirmed(search.uid, trash.mailboxId);
+		if (answer.kind === "Found") {
+			await settleTrashMoveConfirmed(answer.uid, trash.mailboxId);
 			return;
 		}
 		await handBackDelete(
 			MessageSyncStatus.abandoned,
-			search.kind === "Absent"
+			answer.kind === "Absent"
 				? { metric: "message_delete_departed" }
 				: { alert: "message_delete_unproven" },
 			"the message left its source, and Trash does not show it",

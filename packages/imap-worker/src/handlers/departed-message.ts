@@ -8,6 +8,7 @@ import {
 	type FlatMailboxInfo,
 	type IImapConnection,
 	isFolderClosedUpstream,
+	isMessageGoneFromOpenMailbox,
 	isNoSelect,
 	type MailFinder,
 	parseImapAttributes,
@@ -31,6 +32,49 @@ export const requestSearch = async (
 		messageId,
 	};
 	await emit(event);
+};
+
+export type AfterMove =
+	| { kind: "AtSource" }
+	| { kind: "Found"; uid: number }
+	/** In neither folder. */
+	| { kind: "Absent" }
+	/** Gone from the source, and nothing proves whether the destination has it. */
+	| { kind: "Unproven" };
+
+/**
+ * Where a mail is after a MOVE that the server did not confirm.
+ *
+ * The source first, and selected again, because an open session keeps answering
+ * for a mail that has left. While it holds the mail the MOVE did not happen, and
+ * every hit at the destination is an older copy of the same mail (#1122).
+ *
+ * Each folder comes with its own handle on the one connection: a
+ * `guardConnectionCursor` wrap checks every `openBox` against the one folder it
+ * was built with.
+ */
+export const askAfterMove = async (
+	source: { connection: IImapConnection; fullPath: string; uid: number },
+	destination: { connection: IImapConnection; mailbox: MailboxItem },
+	findMail: MailFinder,
+): Promise<AfterMove> => {
+	await source.connection.openBox(source.fullPath, true, true);
+	if (!(await isMessageGoneFromOpenMailbox(source.connection, source.uid))) {
+		return { kind: "AtSource" };
+	}
+	return askDestination(destination.connection, destination.mailbox, findMail);
+};
+
+/** The second half of {@link askAfterMove}, for a mail known to have left its source. */
+export const askDestination = async (
+	connection: IImapConnection,
+	mailbox: MailboxItem,
+	findMail: MailFinder,
+): Promise<Exclude<AfterMove, { kind: "AtSource" }>> => {
+	const search = await findMail(connection, mailbox);
+	return search.kind === "Found" || search.kind === "Absent"
+		? search
+		: { kind: "Unproven" };
 };
 
 /** Puts one question to the mail server, on a connection that is free for it. */

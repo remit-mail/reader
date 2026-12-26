@@ -11,7 +11,6 @@ import {
 	type IImapConnection,
 	isCursorRebuildNeeded,
 	isGivenBack,
-	isMessageGoneFromOpenMailbox,
 	MailboxCursorPausedError,
 	type MailFinder,
 	mailFinderFor,
@@ -26,7 +25,11 @@ import type { MessageMoveEvent, SyncMessagesEvent } from "../events.js";
 import { findMailboxRow } from "../mailbox-row.js";
 import { withOAuthLifecycle } from "../with-oauth-lifecycle.js";
 import { buildLifecycleDeps } from "../with-oauth-lifecycle-deps.js";
-import { mayStillExist, requestSearch } from "./departed-message.js";
+import {
+	askAfterMove,
+	mayStillExist,
+	requestSearch,
+} from "./departed-message.js";
 
 type EmitSyncMessages = (
 	event: Omit<SyncMessagesEvent, "eventId" | "timestamp">,
@@ -477,21 +480,26 @@ export const handleMessageMove = async (
 			 * The server did not say that it moved the mail, so it is asked where the
 			 * mail is, and its answer ends the job. The mail can have been taken by
 			 * another program, and then no retry finds it: the rest of the account
-			 * would only wait.
-			 *
-			 * The source first, and selected again, because an open session keeps
-			 * answering for a mail that has left. While it holds the mail the MOVE did
-			 * not happen, and every hit at the destination is an older copy (#1122).
-			 * With the mail in neither folder, or nothing to tell, the row goes back
+			 * would only wait. With the mail in neither folder, or nothing to tell, the row goes back
 			 * with its labels, and a job outside the account's line asks every folder.
 			 */
 			const settleUnconfirmed = async (): Promise<void> => {
-				const connection = await getGuardedConnection();
-				await connection.openBox(sourceMailboxPath, true, true);
-				if (!(await isMessageGoneFromOpenMailbox(connection, uid))) {
+				const answer = await askAfterMove(
+					{
+						connection: await getGuardedConnection(),
+						fullPath: sourceMailboxPath,
+						uid,
+					},
+					{
+						connection: await scope.getConnection(),
+						mailbox: destination.mailbox,
+					},
+					findMail,
+				);
+				if (answer.kind === "AtSource") {
 					// Never re-thrown, so the handler-outcome series records this record
 					// as a success. Counted here or it is invisible.
-					metrics.imapFailure("MESSAGE_MOVE_EXHAUSTED", "other", 1);
+					metrics.imapFailure("MESSAGE_MOVE_REFUSED", "other", 1);
 					await handBackToSource(
 						MessageSyncStatus.abandoned,
 						{ alert: "message_move_failed" },
@@ -500,17 +508,13 @@ export const handleMessageMove = async (
 					return;
 				}
 
-				const search = await findMail(
-					await scope.getConnection(),
-					destination.mailbox,
-				);
-				if (search.kind === "Found") {
-					await settleMoved(search.uid);
+				if (answer.kind === "Found") {
+					await settleMoved(answer.uid);
 					return;
 				}
 				await handBackToSource(
 					MessageSyncStatus.abandoned,
-					search.kind === "Absent"
+					answer.kind === "Absent"
 						? { metric: "message_move_departed" }
 						: { alert: "message_move_unproven" },
 					"the message left its source, and the destination does not show it",

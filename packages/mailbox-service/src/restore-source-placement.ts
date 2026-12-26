@@ -61,7 +61,7 @@ export interface RestoreSourcePlacementInput {
  *
  * The caller must have evidence, not an inference: this writes a placement, and
  * a placement written on a guess binds live mail to a uid that names somebody
- * else's message. Two kinds of caller qualify, and nothing else does.
+ * else's message. Three kinds of caller qualify, and nothing else does.
  *
  * A terminal resolver reaches here from {@link isMessageGoneFromOpenMailbox}
  * answering that the message is STILL at `sourceMailboxId`/`uid`, which makes
@@ -80,6 +80,14 @@ export interface RestoreSourcePlacementInput {
  * and adjudicates the uid: handing the row back is what puts it in the set the
  * rebuild walks, since a row still naming the destination is in neither
  * folder's.
+ *
+ * A caller whose mail left the source and is not at the destination, or may be
+ * there, has the server's own answer too (issue #1972). It writes `abandoned`,
+ * and the pair then says where the mail was, not where it is: the UID has left
+ * that folder. The search that follows needs exactly that pair, to see that the
+ * row still stands as it was given back. So an `abandoned` row does not say that
+ * the server has the mail at its UID. A command by that UID still harms no other
+ * mail, because a server gives no UID out twice under one UIDVALIDITY.
  *
  * A row another path deleted while the probe was in flight has nothing left to
  * restore, and it fails the predicate like any other row that is no longer

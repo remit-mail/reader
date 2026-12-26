@@ -5,7 +5,6 @@ import {
 	guardConnectionCursor,
 	type IImapConnection,
 	isCursorRebuildNeeded,
-	isMessageGoneFromOpenMailbox,
 	MailboxCursorPausedError,
 	type MailFinder,
 	mailFinderFor,
@@ -19,7 +18,13 @@ import type { PlacementMovePushEvent } from "../events.js";
 import { findMailboxRow } from "../mailbox-row.js";
 import { withOAuthLifecycle } from "../with-oauth-lifecycle.js";
 import { buildLifecycleDeps } from "../with-oauth-lifecycle-deps.js";
-import { mayStillExist, requestSearch } from "./departed-message.js";
+import {
+	type AfterMove,
+	askAfterMove,
+	askDestination,
+	mayStillExist,
+	requestSearch,
+} from "./departed-message.js";
 import {
 	buildThreadMessageMoveUpdate,
 	emitMailboxResync,
@@ -27,10 +32,10 @@ import {
 } from "./message-move.js";
 import { searchDepartedMail } from "./search-departed-mail.js";
 
-interface MoveOutcome {
-	kind: "moved" | "departed" | "trycreate" | "unproven";
-	newUid?: number;
-}
+/** Where the mail is once a move has left its source. */
+type Landing = Exclude<AfterMove, { kind: "AtSource" }>;
+
+type MoveOutcome = Landing | { kind: "TryCreate" };
 
 /**
  * Attempt the IMAP MOVE.
@@ -43,13 +48,13 @@ interface MoveOutcome {
  * guard (it would compare the destination's served UIDVALIDITY against the
  * source's stored one and misfire).
  *
- * - `moved` with a `newUid` — confirmed, either via COPYUID or (see below)
+ * - `Found` with its UID — confirmed, either via COPYUID or (see below)
  *   an explicit destination verification.
- * - `trycreate` — the destination mailbox doesn't exist yet; the caller
+ * - `TryCreate` — the destination mailbox doesn't exist yet; the caller
  *   creates it and retries.
- * - `departed` — confirmed absent from BOTH source and destination.
- * - `unproven` — gone from the source, and nothing proves whether the
- *   destination holds it. As with `departed`, the caller gives the row back and
+ * - `Absent` — confirmed absent from BOTH source and destination.
+ * - `Unproven` — gone from the source, and nothing proves whether the
+ *   destination holds it. As with `Absent`, the caller gives the row back and
  *   has every folder asked.
  * - Any other case throws (propagates for SQS retry, or as
  *   `MailboxCursorPausedError` for the caller's cursor-pause handling) —
@@ -57,8 +62,8 @@ interface MoveOutcome {
  *   found"/NONEXISTENT from the server) whose message is still sitting at
  *   the source. A MOVE that resolves without a uidMap entry on a
  *   non-UIDPLUS server is a plausible SUCCESS, not evidence the message is
- *   gone (PR #1289 review finding 2). `departed` is only returned once BOTH
- *   {@link isMessageGoneFromOpenMailbox} confirms the message absent from the
+ *   gone (PR #1289 review finding 2). `Absent` is only returned once BOTH
+ *   {@link askAfterMove} finds the message absent from the
  *   source AND a destination search for the mail misses — a FETCH returning no
  *   row does not, on its own, confirm anything.
  */
@@ -87,40 +92,25 @@ const attemptMove = async (
 		});
 
 	if (resolved.ok && resolved.newUid) {
-		return { kind: "moved", newUid: resolved.newUid };
+		return { kind: "Found", uid: resolved.newUid };
 	}
 	if (!resolved.ok && resolved.trycreate) {
-		return { kind: "trycreate" };
+		return { kind: "TryCreate" };
 	}
 
 	// Unconfirmed: either no COPYUID entry, or the server explicitly claimed
-	// "not found" — never trust either without independent verification. The
-	// source is asked first: while it holds the mail the MOVE did not happen, and
-	// every hit at the destination is an older copy of the same mail (#1122).
-	await sourceConnection.openBox(source.fullPath, true, true);
-	if (!(await isMessageGoneFromOpenMailbox(sourceConnection, uid))) {
+	// "not found" — never trust either without independent verification.
+	const answer = await askAfterMove(
+		{ connection: sourceConnection, fullPath: source.fullPath, uid },
+		{ connection: destinationConnection, mailbox: destination },
+		findMail,
+	);
+	if (answer.kind === "AtSource") {
 		throw new Error(
 			"Placement move unresolved (unconfirmed, still present at source) — retrying",
 		);
 	}
-
-	return findAtDestination(destinationConnection, destination, findMail);
-};
-
-const findAtDestination = async (
-	connection: IImapConnection,
-	destination: MailboxItem,
-	findMail: MailFinder,
-): Promise<MoveOutcome> => {
-	const search = await findMail(connection, destination);
-	switch (search.kind) {
-		case "Found":
-			return { kind: "moved", newUid: search.uid };
-		case "Absent":
-			return { kind: "departed" };
-		default:
-			return { kind: "unproven" };
-	}
+	return answer;
 };
 
 /**
@@ -396,12 +386,12 @@ export const handlePlacementMovePush = async (
 	};
 
 	/** Settles a mail that has left its source; a job of its own asks the other folders. */
-	const settleDeparted = async (outcome: MoveOutcome): Promise<void> => {
-		if (outcome.kind === "moved") {
-			await settleMoved(outcome.newUid as number);
+	const settleLanding = async (landing: Landing): Promise<void> => {
+		if (landing.kind === "Found") {
+			await settleMoved(landing.uid);
 			return;
 		}
-		if (outcome.kind === "unproven") {
+		if (landing.kind === "Unproven") {
 			log.error(
 				{ alert: "placement_move_unproven", messageId, accountId, uid },
 				"Nothing proves whether the destination of a placement move holds this mail",
@@ -472,7 +462,7 @@ export const handlePlacementMovePush = async (
 						findMail,
 					);
 
-					if (outcome.kind === "trycreate") {
+					if (outcome.kind === "TryCreate") {
 						await destinationConnection.createMailbox(
 							destinationMailbox.fullPath,
 						);
@@ -481,7 +471,7 @@ export const handlePlacementMovePush = async (
 						);
 					}
 
-					await settleDeparted(outcome);
+					await settleLanding(outcome);
 				})
 				.catch(async (error: unknown) => {
 					// Expected pause (epic #1281 invariant 3), not a fault: ack and
@@ -520,8 +510,8 @@ export const handlePlacementMovePush = async (
 					);
 
 					if (outcome === "departed") {
-						await settleDeparted(
-							await findAtDestination(
+						await settleLanding(
+							await askDestination(
 								await scope.getConnection(),
 								destinationMailbox,
 								findMail,

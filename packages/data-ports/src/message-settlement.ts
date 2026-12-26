@@ -17,8 +17,9 @@ export type MessageSettlementFields = Pick<
  *
  * `syncStatus: abandoned` is the gate and the only gate: it is the give-up
  * value of the placement state model (docs/architecture/imap-mutations.md R3),
- * written only after the row has been put back on a placement the mail server
- * confirmed. Every settle overwrites it, and the settle in `updateUid` clears
+ * written only together with the row's return to the folder and UID it was moved
+ * or deleted from. The mail is still there, or it has left that folder and is in
+ * doubt or being searched for (issue #1972). Every settle overwrites it, and the settle in `updateUid` clears
  * `abandonedMutation` alongside it. A transient attempt writes
  * `failed` and re-throws for redelivery, so `failed` never reaches here.
  *
