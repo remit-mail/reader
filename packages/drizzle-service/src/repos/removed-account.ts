@@ -1,6 +1,6 @@
 import { SETTING_NAME_SEPARATOR } from "@remit/data-ports/account-settings";
 import { AccountSettingName } from "@remit/domain-enums";
-import { and, eq, isNull, lt, or, sql } from "drizzle-orm";
+import { and, eq, isNull, or, sql } from "drizzle-orm";
 import type { SqliteStores } from "../databases.js";
 import { accountTable } from "../schema/i4-account-config.js";
 import { accountSettingTable } from "../schema/i4-account-setting.js";
@@ -53,12 +53,17 @@ export const dropSettingsOfGoneFolders = async (
 	);
 };
 
+const normalize = (address: string): string => address.trim().toLowerCase();
+
 /**
  * Delete an account's row and everything in the app database that names it: its
- * settings, and its entry in the copy an import keeps of its file. An import may
- * have put its settings on an account that was already here under another id, so
- * an entry also counts as this account's by its address, unless its own id is
- * still in use.
+ * settings, and in the copy an import keeps of its file its entry and the
+ * folders that rules move mail into. The rules themselves stay.
+ *
+ * An older copy can have an account under the id that the file gave it, so an
+ * entry also counts as this account's by its address. It doesn't when its own id
+ * is still in use, or when it can be the entry of another account with that
+ * address.
  */
 export const deleteAccountRow = async (
 	stores: SqliteStores,
@@ -72,7 +77,7 @@ export const deleteAccountRow = async (
 	if (!account) return;
 	const { accountConfigId } = account;
 	const kept = await app.db
-		.select({ accountId: accountTable.accountId })
+		.select({ accountId: accountTable.accountId, email: accountTable.email })
 		.from(accountTable)
 		.where(
 			and(
@@ -81,17 +86,30 @@ export const deleteAccountRow = async (
 			),
 		);
 	const keptIds = kept.map((row) => row.accountId);
+	const sameAddressIds = kept
+		.filter(({ email }) => normalize(email) === normalize(account.email))
+		.map((row) => row.accountId);
 
 	await dropSettingsOfGoneFolders(stores, accountConfigId);
 
-	const { document } = configImportTable;
+	const { document, createdAt } = configImportTable;
+	const entries = sql`json_each(${document}, '$.accounts') as entry`;
+	const entryId = sql`entry.value->>'accountId'`;
+	// A later import describes the mailbox as it was added again, so only the
+	// account's own id counts there.
 	const isEntry = sql`(
-		value->>'accountId' = ${accountId}
+		${entryId} = ${accountId}
 		or (
-			lower(trim(value->>'email')) = lower(trim(${account.email}))
-			and value->>'accountId' not in (select value from json_each(${JSON.stringify(keptIds)}))
+			lower(trim(entry.value->>'email')) = lower(trim(${account.email}))
+			and ${createdAt} < ${account.deletedAt ?? Date.now()}
+			and ${entryId} not in (select value from json_each(${JSON.stringify(keptIds)}))
+			and not exists (
+				select 1 from json_each(${JSON.stringify(sameAddressIds)}) as other
+				where other.value not in (select ${entryId} from ${entries})
+			)
 		)
 	)`;
+	const removedIds = sql`(select ${accountId} union all select ${entryId} from ${entries} where ${isEntry})`;
 	const isRefOfAccount = isRef({ accountId });
 	const ofConfig = eq(configImportTable.accountConfigId, accountConfigId);
 	await app.batch([
@@ -115,19 +133,23 @@ export const deleteAccountRow = async (
 		app.db
 			.update(configImportTable)
 			.set({
-				document: sql`json_set(${document}, '$.accounts', json((
-					select json_group_array(json(value))
-					from json_each(${document}, '$.accounts')
-					where not ${isEntry}
-				)))`,
+				document: sql`json_replace(${document},
+					'$.accounts', json((
+						select json_group_array(json(entry.value))
+						from ${entries}
+						where not ${isEntry}
+					)),
+					'$.filters', json((
+						select json_group_array(json(iif(
+							rule.value->'actionFolder'->>'accountId' in ${removedIds},
+							json_set(rule.value, '$.actionFolder', null),
+							rule.value
+						)))
+						from json_each(${document}, '$.filters') as rule
+					))
+				)`,
 			})
-			.where(
-				and(
-					ofConfig,
-					// A later import describes the mailbox as it was added again.
-					lt(configImportTable.createdAt, account.deletedAt ?? Date.now()),
-				),
-			),
+			.where(ofConfig),
 		app.db
 			.update(configImportTable)
 			.set(swapRefs(isRefOfAccount, []))

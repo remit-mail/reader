@@ -33,7 +33,7 @@
 	"compose-send-unfiled.spec.ts": 14,
 	"compose-send-unreachable.spec.ts": 18.1,
 	"compose-spellcheck.spec.ts": 12,
-	"config-transfer.spec.ts": 3.5,
+	"config-transfer.spec.ts": 9.1,
 	"cross-account-bulk.spec.ts": 6.6,
 	"delete-folder-server-truth.spec.ts": 15.8,
 	"delete-folder.spec.ts": 7.2,

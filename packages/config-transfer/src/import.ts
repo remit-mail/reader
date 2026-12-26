@@ -50,6 +50,7 @@ import {
 	offeredServices,
 	orderServices,
 } from "@remit/mail-oauth-service";
+import { shownConnection } from "@remit/mailbox-service/account-credentials";
 import { carriesUserFlag } from "./export.js";
 import type { ConfigImportDeps } from "./import-repositories.js";
 import {
@@ -187,6 +188,25 @@ const readExisting = async (
 	};
 };
 
+/** The file with other ids for its accounts, in the folders of its filters too. */
+const rebindAccountIds = (
+	document: ReaderConfigDocument,
+	idOf: (accountId: string) => string,
+): ReaderConfigDocument => {
+	const rebind = <T extends { accountId: string }>(entry: T): T => ({
+		...entry,
+		accountId: idOf(entry.accountId),
+	});
+	return {
+		...document,
+		accounts: document.accounts.map(rebind),
+		filters: document.filters.map((filter) => ({
+			...filter,
+			actionFolder: filter.actionFolder && rebind(filter.actionFolder),
+		})),
+	};
+};
+
 /**
  * The file with a new id for each account whose id a removed one still holds.
  * The clearing goes by that id, so it never reaches what this import writes.
@@ -199,18 +219,7 @@ const withFreeAccountIds = (
 		removedIds.has(accountId)
 			? freeId(deriveNextAccountId(accountId))
 			: accountId;
-	const rebind = <T extends { accountId: string }>(entry: T): T => ({
-		...entry,
-		accountId: freeId(entry.accountId),
-	});
-	return {
-		...document,
-		accounts: document.accounts.map(rebind),
-		filters: document.filters.map((filter) => ({
-			...filter,
-			actionFolder: filter.actionFolder && rebind(filter.actionFolder),
-		})),
-	};
+	return rebindAccountIds(document, freeId);
 };
 
 const firstDuplicate = (keys: readonly string[]): string | undefined => {
@@ -498,6 +507,15 @@ const endpointsAfter = (
 		: { username, email, ...servers };
 };
 
+/** Whether an account can't sync until somebody enters its password or signs in. */
+const waitsForCredential = (account: AccountItem): boolean => {
+	const { connectionState } = shownConnection(account);
+	return (
+		connectionState === ConnectionState.CredentialsMissing ||
+		connectionState === ConnectionState.ReauthRequired
+	);
+};
+
 interface AccountLanding {
 	input: UpdateAccountInput;
 	remove: RemovableAccountField[];
@@ -512,14 +530,15 @@ const landAccount = (
 ): AccountLanding => {
 	const change = mailChangeOf(held, account, listed);
 	const outdated = outdatedCredentials(held, account, change);
+	const input = {
+		...changedFields(held, {
+			...endpointsAfter(account, change),
+			...signInAfter(held, account, change),
+		}),
+		...(outdated.account && { connectionState: landingState(account) }),
+	};
 	return {
-		input: {
-			...changedFields(held, {
-				...endpointsAfter(account, change),
-				...signInAfter(held, account, change),
-			}),
-			...(outdated.account && { connectionState: landingState(account) }),
-		},
+		input,
 		remove: [
 			...(outdated.account ? (["passwordHash", "lastError"] as const) : []),
 			...(outdated.smtp ? (["smtpPasswordHash"] as const) : []),
@@ -527,7 +546,8 @@ const landAccount = (
 				? (["oauthRefreshTokenHash", "oauthTokenUpdatedAt"] as const)
 				: []),
 		],
-		needsCredential: outdated.account,
+		needsCredential:
+			outdated.account || waitsForCredential({ ...held, ...input }),
 	};
 };
 
@@ -947,27 +967,43 @@ const applyDocument = async (
 		nameAccountConfig(deps, input, document),
 	);
 
-	// The record comes before the filters, so each filter lands together with the
-	// folder it waits for. An import that stops part-way keeps both or neither.
-	const { importId } = await write(
-		ConfigImportSection.Settings,
-		"import record",
-		() =>
-			repositories.configImport.create({
-				accountConfigId,
-				schemaVersion: document.schemaVersion,
-				state: ConfigImportState.Complete,
-				document: document as unknown as Record<string, unknown>,
-				unresolvedRefs: [],
-				completedAt: now(),
-			}),
-	);
-
-	// ---- accounts -------------------------------------------------------
 	const heldFor = heldAccounts(document, existing, listed);
 	/** The id in the file → the id this instance actually holds it under. */
 	const liveAccountId = resolveLiveAccountIds(document, existing, listed);
 
+	// The record comes before the filters, so each filter lands together with the
+	// folder it waits for. An import that stops part-way keeps both or neither.
+	// It has the ids that the accounts have here: a removal goes by them.
+	const recorded = rebindAccountIds(
+		document,
+		(accountId) => liveAccountId.get(accountId) ?? accountId,
+	);
+	const recordedIds = new Set([
+		...recorded.accounts.map(({ accountId }) => accountId),
+		...recorded.filters.flatMap(({ actionFolder }) =>
+			actionFolder ? [actionFolder.accountId] : [],
+		),
+	]);
+	const { importId } = await write(
+		ConfigImportSection.Settings,
+		"import record",
+		() =>
+			repositories.configImport.create(
+				{
+					accountConfigId,
+					schemaVersion: document.schemaVersion,
+					state: ConfigImportState.Complete,
+					document: recorded as unknown as Record<string, unknown>,
+					unresolvedRefs: [],
+					completedAt: now(),
+				},
+				existing.accounts
+					.map(({ accountId }) => accountId)
+					.filter((accountId) => recordedIds.has(accountId)),
+			),
+	);
+
+	// ---- accounts -------------------------------------------------------
 	for (const account of document.accounts) {
 		const held = heldFor(account);
 
