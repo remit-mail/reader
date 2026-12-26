@@ -188,6 +188,20 @@ describe("MeOperations_getExport", () => {
 		});
 	});
 
+	it("gives no download link for a copy past its date", async () => {
+		const exportId = await requestExport("export-expired");
+		await client.accountExportRequest.update(exportId, {
+			state: "Ready",
+			objectKey: `exports/cfg/${exportId}/export.zip`,
+			expiresAt: Date.now() - 1,
+		});
+
+		const copy = await getExport("export-expired", exportId);
+
+		assert.equal(copy.state, "Ready");
+		assert.equal(copy.downloadUrl, undefined);
+	});
+
 	it("says how many mails are missing, and drops the error of an earlier try", async () => {
 		const exportId = await requestExport("export-retried");
 		await client.accountExportRequest.update(exportId, {

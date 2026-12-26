@@ -88,8 +88,11 @@ export const getExportFor = async (
 		throw new NotFoundError(`Export not found: ${exportId}`);
 	}
 
+	const { expiresAt = Number.POSITIVE_INFINITY } = exportRequest;
 	const downloadUrl =
-		exportRequest.state === "Ready" && exportRequest.objectKey
+		exportRequest.state === "Ready" &&
+		exportRequest.objectKey &&
+		expiresAt > Date.now()
 			? await client.storage.getPresignedDownloadUrl(
 					exportRequest.objectKey,
 					CONTENT_URL_TTL_SECONDS,

@@ -63,6 +63,11 @@ pub async fn run(session: &Session, matches: &ArgMatches) -> Result<(), Failure>
          halfway, get it later with: remit export --id {shown}"
     );
     let copy = ready(session, &export_id).await?;
+    if copy.download_url.is_none() {
+        let text =
+            "This copy is past its date, so you can't get it any more. Ask for a new one with";
+        return Err(format!("{text}: remit export").into());
+    }
     let missing = copy.missing_mail_count;
     let (path, mails) = save(session, folder, copy).await.map_err(|failure| {
         let Failure { text, code } = failure;

@@ -723,6 +723,27 @@ describe("createFilesystemStorageService", () => {
 		);
 	});
 
+	test("listExportArchives names every archive of one config", async () => {
+		const storage = createFilesystemStorageService(testBasePath);
+		for (const [config, archive] of [
+			["cfg-copies", "copy1"],
+			["cfg-copies", "copy1-lists/contents-0"],
+			["cfg-other", "copy2"],
+		]) {
+			await storage.storeExportArchiveStream(
+				config,
+				archive,
+				Readable.from([Buffer.alloc(4)]),
+			);
+		}
+
+		assert.deepStrictEqual(
+			(await storage.listExportArchives("cfg-copies")).sort(),
+			["copy1", "copy1-lists"],
+		);
+		assert.deepStrictEqual(await storage.listExportArchives("cfg-none"), []);
+	});
+
 	test("deleting attachments on a draft that never had any is quiet", async () => {
 		const storage = createFilesystemStorageService(testBasePath);
 		await storage.deleteOutboxAttachments("cfg1", "acc123", "draft-never");
