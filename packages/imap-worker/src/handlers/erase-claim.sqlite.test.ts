@@ -26,6 +26,7 @@ import type {
 	MessageCopyEvent,
 	MessageDeleteEvent,
 	MessageMoveEvent,
+	PlacementMovePushEvent,
 } from "../events.js";
 import {
 	redriveStrandedPlacements,
@@ -33,6 +34,7 @@ import {
 	type StrandedPlacementEvent,
 } from "../scheduler/stranded-placement-redrive.js";
 import {
+	mail,
 	openStore,
 	type SeededMessage,
 	type World,
@@ -515,6 +517,127 @@ describe("an erase that was cut off", () => {
 
 		assert.deepEqual(a.w.imap.uids("Trash"), []);
 		assert.equal(await a.w.row(a.message.messageId), undefined);
+	});
+
+	const label = async (a: Arranged, { messageId }: SeededMessage) =>
+		a.w.client.messageLabel.apply({
+			messageId,
+			labelId: "label",
+			accountConfigId: a.w.account.accountConfigId,
+		});
+
+	/** What another mail program does, unseen by Remit. */
+	const takeToInbox = (
+		a: Arranged,
+		{ uid, messageIdHeader }: SeededMessage,
+	) => {
+		a.w.imap.expunge("Trash", uid);
+		return a.w.imap.deliver("INBOX", mail(messageIdHeader));
+	};
+
+	/** Runs every search that was asked for since the last time. */
+	const searches = (a: Arranged) => {
+		let at = 0;
+		return async (): Promise<number> => {
+			let ran = 0;
+			for (; at < a.w.queued().length; at += 1) {
+				const event = a.w.queued()[at];
+				if (event.type !== "PLACEMENT_MOVE_PUSH") continue;
+				await handlePlacementMovePush(
+					event as never as PlacementMovePushEvent,
+					a.w.ctx(),
+					1,
+				);
+				ran += 1;
+			}
+			return ran;
+		};
+	};
+
+	it("leaves nothing in Trash when the job stopped between the erase and its rows, also of a labelled mail with a copy", async (t) => {
+		const a = await arrange();
+		const search = searches(a);
+		await label(a, a.message);
+		await label(a, a.other);
+		a.w.imap.deliver("INBOX", mail(a.other.messageIdHeader));
+		await a.w.sync(a.inbox.mailboxId);
+		const event = await press(a);
+		const { message } = a.w.client;
+		t.mock.method(
+			message,
+			"deleteMany",
+			async () => {
+				throw dropped;
+			},
+			{ times: 1 },
+		);
+		await assert.rejects(handleEmptyTrash(event, a.w.ctx()), dropped);
+		assert.deepEqual(a.w.imap.uids("Trash"), []);
+		assert.ok(await a.w.row(a.message.messageId));
+
+		await handleEmptyTrash(event, a.w.ctx());
+
+		assert.equal(await search(), 2);
+		assert.deepEqual(await message.listAllByMailbox(a.trash.mailboxId), []);
+		const copies = await message.listAllByMailbox(a.inbox.mailboxId);
+		assert.equal(copies.length, 1);
+		await handleEmptyTrash(event, a.w.ctx());
+		assert.equal(await search(), 0);
+	});
+
+	it("follows a mail that it did not erase, and that another program took meanwhile", async () => {
+		const a = await arrange();
+		const search = searches(a);
+		await label(a, a.message);
+		const event = await press(a);
+		a.w.imap.failNext.EXPUNGE = dropped;
+		await assert.rejects(handleEmptyTrash(event, a.w.ctx()), dropped);
+		const uid = takeToInbox(a, a.message);
+
+		await handleEmptyTrash(event, a.w.ctx());
+		assert.equal(await search(), 1);
+
+		const row = await a.w.row(a.message.messageId);
+		assert.deepEqual([row?.mailboxId, row?.uid], [a.inbox.mailboxId, uid]);
+		assert.equal(row?.status, MessageStatus.active);
+		assert.equal(await a.w.row(a.other.messageId), undefined);
+	});
+
+	it("asks for the search again when the job stopped before it did", async () => {
+		const a = await arrange();
+		const search = searches(a);
+		const event = await press(a);
+		a.w.imap.failNext.EXPUNGE = dropped;
+		await assert.rejects(handleEmptyTrash(event, a.w.ctx()), dropped);
+		a.w.imap.empty("Trash");
+		a.w.refuseSends(dropped);
+		await assert.rejects(handleEmptyTrash(event, a.w.ctx()), dropped);
+		a.w.refuseSends(undefined);
+		// The queue of the test also keeps what it refused.
+		a.w.queue.sent.length = 0;
+
+		await handleEmptyTrash(event, a.w.ctx());
+
+		assert.equal(await search(), 1);
+		assert.equal(await a.w.row(a.message.messageId), undefined);
+		assert.equal(await a.w.row(a.other.messageId), undefined);
+	});
+
+	it("keeps a mail that a second delivery followed to its new folder while the first one still ran", async () => {
+		const a = await arrange();
+		const search = searches(a);
+		const event = await press(a);
+		const slow = await interrupted(a, async () => {
+			takeToInbox(a, a.message);
+			await handleEmptyTrash(event, a.w.ctx());
+			await search();
+		});
+
+		await handleEmptyTrash(event, slow);
+
+		const row = await a.w.row(a.message.messageId);
+		assert.equal(row?.mailboxId, a.inbox.mailboxId);
+		assert.equal(await a.w.row(a.other.messageId), undefined);
 	});
 
 	it("stays out of reach until the server answers, and the scheduler has it finished", async () => {
