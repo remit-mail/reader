@@ -35,9 +35,9 @@ import {
 import { pushCalendarChange } from "../service/calendar-change-push.js";
 import type { RemitClient } from "../service/data-client.js";
 import {
-	type AnswerPlace,
 	answerConnected,
 	answerPlaces,
+	type ConnectedEvent,
 	removeWaiting,
 } from "../service/invitation-answer.js";
 import type {
@@ -110,8 +110,7 @@ const respond = async (
 	const placeOf = await answerPlaces(client, accountConfigId);
 	return Promise.all(
 		responses.map(async (response, index) => {
-			const { connected, refused } = await placeOf(items[index]);
-			const change = connected ? connected.change : refused?.change;
+			const { connected, change } = await placeOf(items[index]);
 			return {
 				...response,
 				...(connected && { answersIn: connected.collection.calendarId }),
@@ -306,12 +305,8 @@ type AnswerCaller = HandlerContext<"calendar">;
 const answerInConnected = async (
 	{ client, identity: { accountConfigId } }: AnswerCaller,
 	suggestion: CalendarSuggestionItem,
-	{
-		connected,
-		refused,
-	}: AnswerPlace & {
-		connected: NonNullable<AnswerPlace["connected"]>;
-	},
+	connected: ConnectedEvent,
+	replaced: ConnectedEvent | null,
 	answer: CalendarInviteAnswerValue,
 ): Promise<CalendarOutcome<null>> => {
 	const { calendarStore } = client;
@@ -335,7 +330,7 @@ const answerInConnected = async (
 		...others.map(({ suggestionId }) => suggestionId),
 	]);
 	await calendarStore.commit([
-		...removeWaiting(refused),
+		...removeWaiting(replaced),
 		...[...cards].map((suggestionId) => ({
 			kind: "SettleSuggestion" as const,
 			accountConfigId,
@@ -396,7 +391,7 @@ const acceptFor = async (
 		accountConfigId,
 		calendarId,
 	);
-	const { connected, refused } = await (
+	const { connected, replaced } = await (
 		await answerPlaces(client, accountConfigId)
 	)(suggestion);
 	if (connected) {
@@ -413,12 +408,7 @@ const acceptFor = async (
 				"somebody else organizes this event, so you can only answer it",
 			);
 		}
-		return answerInConnected(
-			caller,
-			suggestion,
-			{ connected, refused },
-			answer,
-		);
+		return answerInConnected(caller, suggestion, connected, replaced, answer);
 	}
 	if (collection.source === CalendarSource.Subscribed) {
 		throw new BadRequestError(
@@ -450,7 +440,7 @@ const acceptFor = async (
 		suggestion: corrected.value,
 		attendee: await accountEmailForMessage(client, suggestion.messageId),
 		answer,
-		before: removeWaiting(refused),
+		before: removeWaiting(replaced),
 	});
 	if (!accepted.ok) throw new BadRequestError(accepted.error.message);
 	return { ok: true, value: null };
@@ -467,18 +457,19 @@ const declineFor = async (
 		suggestionId,
 	);
 	assertSettleable(suggestion, CalendarSuggestionState.Declined);
-	const { connected, refused } = await (
+	const { connected, replaced } = await (
 		await answerPlaces(client, accountConfigId)
 	)(suggestion);
 	if (connected) {
 		return answerInConnected(
 			caller,
 			suggestion,
-			{ connected, refused },
+			connected,
+			replaced,
 			CalendarInviteAnswer.Declined,
 		);
 	}
-	if (refused) await client.calendarStore.commit(removeWaiting(refused));
+	if (replaced) await client.calendarStore.commit(removeWaiting(replaced));
 	await settleSuggestion(
 		client.calendarSuggestion,
 		accountConfigId,
@@ -518,7 +509,7 @@ const reopenFor = async (
 		if (!takenBack.ok) return takenBack;
 	}
 	await calendarStore.commit([
-		...removeWaiting(place?.refused ?? null),
+		...removeWaiting(place?.replaced ?? null),
 		...planned.value,
 	]);
 	return { ok: true, value: null };

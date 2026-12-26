@@ -55,10 +55,12 @@ export interface AnswerPlace {
 	/** Where the answer goes. Null when it stays in remit's own calendars. */
 	connected: ConnectedEvent | null;
 	/**
-	 * An earlier answer that the provider can't pass on. The next answer takes its
-	 * place.
+	 * An invitation that stands in for its event, with an earlier answer. It goes
+	 * once there is a new answer in its place.
 	 */
-	refused: ConnectedEvent | null;
+	replaced: ConnectedEvent | null;
+	/** The open change that the card shows. */
+	change: CalendarChangeItem | null;
 }
 
 type PlaceClient = Pick<
@@ -72,7 +74,11 @@ type PlaceClient = Pick<
 	| "providers"
 >;
 
-const NOWHERE: AnswerPlace = { connected: null, refused: null };
+const NOWHERE: AnswerPlace = {
+	connected: null,
+	replaced: null,
+	change: null,
+};
 
 const HAS_ANSWER_LINE: ReadonlySet<string> = new Set([
 	CalendarParticipation.NeedsAction,
@@ -105,12 +111,23 @@ const answeringCalendars = async (
 	});
 };
 
+const firstOf = async <T>(
+	calendars: readonly CalendarCollectionItem[],
+	find: (calendar: CalendarCollectionItem) => Promise<T | null>,
+): Promise<T | null> => {
+	for (const calendar of calendars) {
+		const found = await find(calendar);
+		if (found) return found;
+	}
+	return null;
+};
+
 const accountOfMail = async (
 	{ message, mailbox }: PlaceClient,
 	messageId: string,
-): Promise<string | undefined> => {
+): Promise<string | null> => {
 	const [mail] = await message.get([messageId]);
-	return mail && mailbox.resolveAccountId(mail.mailboxId);
+	return mail ? mailbox.resolveAccountId(mail.mailboxId) : null;
 };
 
 const uidOf = async ({
@@ -220,39 +237,40 @@ export const answerPlaces = async (
 			...answering.filter(isAsked),
 			...answering.filter((one) => !isAsked(one)),
 		];
-		let refused: ConnectedEvent | null = null;
-		for (const collection of calendars) {
+		const waiting = await firstOf(calendars, async (collection) => {
 			const object = await calendarObject.findByResourceName(
 				collection.calendarId,
 				waitingInvitationName(icalUid),
 			);
-			if (!object) continue;
-			const waiting = { collection, object, change: changeOf(object) };
-			if (waiting.change?.state !== CalendarChangeState.Refused) {
-				return { connected: waiting, refused: null };
-			}
-			refused = waiting;
+			return object && { collection, object, change: changeOf(object) };
+		});
+		const isRefused = waiting?.change?.state === CalendarChangeState.Refused;
+		const recurs = hasRecurrence(invitation.value);
+		const found = await firstOf(calendars, (collection) =>
+			findIn(collection, icalUid, recurs),
+		);
+		if (found) {
+			const earlier = isRefused ? null : (waiting?.change ?? null);
+			const change = found.change ?? earlier;
+			return { connected: found, replaced: waiting, change };
 		}
-		for (const collection of calendars) {
-			const found = await findIn(
-				collection,
-				icalUid,
-				hasRecurrence(invitation.value),
-			);
-			if (found) return { connected: found, refused };
+		if (waiting) {
+			const { change } = waiting;
+			return isRefused
+				? { connected: null, replaced: waiting, change }
+				: { connected: waiting, replaced: null, change };
 		}
-		const [asked] = calendars.filter(isAsked);
+		const [collection] = calendars.filter(isAsked);
 		if (
-			refused ||
-			!asked ||
+			!collection ||
 			method !== CalendarInviteMethod.Request ||
 			(await isInOwnCalendar(icalUid))
 		) {
-			return { connected: null, refused };
+			return NOWHERE;
 		}
 		return {
-			connected: { collection: asked, object: null, change: null },
-			refused: null,
+			...NOWHERE,
+			connected: { collection, object: null, change: null },
 		};
 	};
 };
