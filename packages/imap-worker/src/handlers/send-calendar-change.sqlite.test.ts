@@ -1658,9 +1658,7 @@ describe("a change that waits for a sign-in or a calendar", () => {
 			await turnOff();
 			await send(DELIVERIES);
 			const { client, log } = jobContext();
-			if (name !== "the sign-in ended") {
-				await leaveChangeUnconfirmed(client, lastJob(), log);
-			}
+			await leaveChangeUnconfirmed(client, lastJob(), log);
 
 			assert.equal((await openChange(id)).state, "Pending");
 			assert.deepEqual(await writes(), []);

@@ -16,6 +16,8 @@
  *  - On a terminal auth failure (RefreshTokenError reauth-required, or
  *    MailConnectionError auth), flip the account to reauth_required and return
  *    WITHOUT rethrowing — this ACKs the SQS message so it is not retried.
+ *    Only while the account has the sign-in that failed. After a new one the
+ *    event is retried with that, and the new sign-in stays as it is.
  *    An IMAP refusal is stored with it, because not every refusal a mail server
  *    hands back is one re-authenticating clears: "SmtpClientAuthentication is
  *    disabled" needs a tenant setting changed, and an account card that only
@@ -30,12 +32,12 @@ import type { AccountItem } from "@remit/data-ports";
 import { signInProviderOf } from "@remit/data-ports/account-sign-in";
 import { ConnectionState } from "@remit/domain-enums";
 import type { Logger } from "@remit/logger";
-import { RefreshTokenError } from "@remit/mail-oauth-service";
 import {
 	type AccountCredentialsDeps,
 	type ConnectionStateValue,
-	type CredentialResolution,
+	hasSignInEnded,
 	resolveConnectionCredentials,
+	updateConnectionState,
 } from "@remit/mailbox-service/account-credentials";
 import {
 	MailConnectionError,
@@ -45,30 +47,7 @@ import { isAccountReauthRequired } from "./account-check.js";
 
 export type { ConnectionStateValue };
 
-export interface OAuthLifecycleDeps extends AccountCredentialsDeps {
-	/**
-	 * Persist the account's connectionState, and with it the sentence the
-	 * account card shows for the failure. `lastError` carries the server's own
-	 * words when the failure came with any; it is absent when nothing was said,
-	 * as for a credential that was never stored or a token simply revoked, and
-	 * the stored reason is then cleared rather than left to describe an older
-	 * failure the account has moved on from.
-	 */
-	updateConnectionState: (
-		accountId: string,
-		state: ConnectionStateValue,
-		lastError?: string,
-	) => Promise<void>;
-	/**
-	 * Resolve credentials for the account. Defaults to
-	 * resolveConnectionCredentials; overridable for testing. Kept as the ONLY
-	 * authType branch in the codebase (see account-credentials.ts).
-	 */
-	resolveCredentials?: (
-		account: AccountItem,
-		deps: AccountCredentialsDeps,
-	) => Promise<CredentialResolution>;
-}
+export type OAuthLifecycleDeps = AccountCredentialsDeps;
 
 /**
  * Run `work` for an account under the shared OAuth reauth/ACK contract.
@@ -88,10 +67,11 @@ export const withOAuthLifecycle = async (
 		return false;
 	}
 
-	const resolve = deps.resolveCredentials ?? resolveConnectionCredentials;
+	const { accountId } = account;
+	let refreshTokenHash = account.oauthRefreshTokenHash;
 
 	try {
-		const resolution = await resolve(account, deps);
+		const resolution = await resolveConnectionCredentials(account, deps);
 		if (resolution.status === "missing") {
 			log.warn(
 				{
@@ -101,34 +81,35 @@ export const withOAuthLifecycle = async (
 				},
 				"Account stores no credential; acking the event without IMAP traffic",
 			);
-			await deps.updateConnectionState(
-				account.accountId,
+			await updateConnectionState(
+				deps.accounts,
+				accountId,
+				refreshTokenHash,
 				resolution.terminalState,
 			);
 			return false; // ACK — no retry can produce a credential
 		}
+		refreshTokenHash = resolution.refreshTokenHash ?? refreshTokenHash;
 		await work(resolution.credentials);
 		return true;
 	} catch (err) {
 		// Terminal OAuth failure: token revoked / consent withdrawn.
-		if (err instanceof RefreshTokenError) {
-			if (err.error.kind === "reauth-required") {
-				log.warn(
-					{
-						accountId: account.accountId,
-						errorKind: err.error.kind,
-						errorCode: err.error.code,
-					},
-					"OAuth token revoked; marking account reauth_required",
-				);
-				await deps.updateConnectionState(
-					account.accountId,
-					ConnectionState.ReauthRequired,
-				);
-				return false; // ACK — do not retry
-			}
-			// transient or config: let-it-crash (SQS retry / DLQ)
-			throw err;
+		if (hasSignInEnded(err)) {
+			log.warn(
+				{
+					accountId,
+					errorKind: err.error.kind,
+					errorCode: err.error.code,
+				},
+				"OAuth token revoked; marking account reauth_required",
+			);
+			await updateConnectionState(
+				deps.accounts,
+				accountId,
+				undefined,
+				ConnectionState.ReauthRequired,
+			);
+			return false; // ACK — do not retry
 		}
 
 		// Terminal auth failure at the IMAP layer (bad credentials / expired token).
@@ -147,15 +128,18 @@ export const withOAuthLifecycle = async (
 				},
 				"IMAP auth rejected; marking account reauth_required",
 			);
-			await deps.updateConnectionState(
-				account.accountId,
+			await updateConnectionState(
+				deps.accounts,
+				accountId,
+				refreshTokenHash,
 				ConnectionState.ReauthRequired,
 				err.message,
 			);
 			return false; // ACK — do not retry
 		}
 
-		// Transient / network / unexpected: rethrow so SQS retries with backoff.
+		// Transient / network / config / unexpected: rethrow so SQS retries with
+		// backoff.
 		throw err;
 	}
 };
