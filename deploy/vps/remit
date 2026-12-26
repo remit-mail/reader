@@ -663,9 +663,7 @@ apply() {
 # service. Compose restarts the gateway only when it makes the backend again, so
 # one that is older than the backend's last start is restarted here (reader#2069).
 refresh_gateway() {
-	_gateway=$(docker inspect -f '{{.State.StartedAt}}' "$(service_cid apisix)")
-	_backend=$(docker inspect -f '{{.State.StartedAt}}' "$(service_cid backend)")
-	if awk -v g="$_gateway" -v b="$_backend" 'BEGIN { exit !(g "" < b "") }'; then
+	if awk -v g="$(started_at apisix)" -v b="$(started_at backend)" 'BEGIN { exit !(g "" < b "") }'; then
 		compose restart apisix || die "the gateway could not be restarted (see above)"
 	fi
 }
@@ -2619,9 +2617,9 @@ baseline_of() {
 	printf '%s' "$_v"
 }
 
-# When the migrate container last started, and nothing when there is none.
-migrate_started_at() {
-	docker inspect -f '{{.State.StartedAt}}' "$(service_cid migrate)" 2>/dev/null || true
+# When the container of a service last started, and nothing when there is none.
+started_at() {
+	docker inspect -f '{{.State.StartedAt}}' "$(service_cid "$1")" 2>/dev/null || true
 }
 
 # Condition 1. The one-shot has to have started since the reading in $1 before
@@ -2635,7 +2633,7 @@ gate_migrate() {
 		GATE_REASON="the database migration never ran"
 		return 2
 	fi
-	if [ "$(migrate_started_at)" = "$1" ]; then
+	if [ "$(started_at migrate)" = "$1" ]; then
 		GATE_REASON="the database migration did not run"
 		return 2
 	fi
@@ -2895,7 +2893,7 @@ start_gate_set() {
 	# over its own database. `none` is the reading taken when there was no
 	# migrate container at all: a value, so a later run can tell it from never
 	# having looked.
-	_started=$(migrate_started_at)
+	_started=$(started_at migrate)
 	if [ -z "$RUN_MIGRATE_BEFORE" ]; then RUN_MIGRATE_BEFORE=${_started:-none}; fi
 	breadcrumb_write
 	# shellcheck disable=SC2086 # GATE_SET is a service list, split on purpose
