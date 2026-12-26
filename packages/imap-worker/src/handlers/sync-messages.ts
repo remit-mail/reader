@@ -138,6 +138,7 @@ export const syncMessages = async (
 		account,
 		log,
 		async (credentials) => {
+			const borrowed = pool.borrow(account, credentials);
 			// Acquire lock before starting sync operation
 			const { executed } = await mailboxLockService.withMailboxLock(
 				event.mailboxId,
@@ -148,7 +149,7 @@ export const syncMessages = async (
 						await syncMailboxMessages(
 							event,
 							account,
-							pool.borrow(account, credentials),
+							borrowed,
 							lease,
 							{
 								accountService,
@@ -210,7 +211,9 @@ export const syncMessages = async (
 								mailboxService,
 								event.accountId,
 								event.mailboxId,
-							).catch(() => false));
+							).catch(() => false)) ||
+							(!(err instanceof MailConnectionError) &&
+								(await isUnlistedNow(event, mailboxService, borrowed)));
 						if (folderIsGone) {
 							log.warn(
 								{
@@ -244,6 +247,28 @@ export const syncMessages = async (
 			}
 		},
 	);
+};
+
+/**
+ * Asks the mail server after a failure whether it still lists the folder. The
+ * failure doesn't always say so: Dovecot closes the connection when the folder
+ * it has open is deleted, and one that is deleted at this moment is still listed.
+ */
+const isUnlistedNow = async (
+	{ accountId, mailboxId }: SyncMessagesEvent,
+	mailboxService: IMailboxRepository,
+	borrowed: BorrowedConnection,
+): Promise<boolean> => {
+	try {
+		const { fullPath } = await mailboxService.get(accountId, mailboxId);
+		const connection = await borrowed.getConnection();
+		await connection.readMailboxStatus(fullPath);
+		return false;
+	} catch (error) {
+		return isFolderUnlistedUpstream(error);
+	} finally {
+		await borrowed.release();
+	}
 };
 
 interface SyncDeps {
@@ -331,7 +356,8 @@ const syncMailboxMessages = async (
 		return rows.filter((row) => !isGivenBack(row));
 	};
 
-	const readFolder = async (connection: IImapConnection) => {
+	const { departed, ...result } = await (async () => {
+		const connection = await borrowed.getConnection();
 		const syncService = syncServiceFor(connection);
 		const round = await syncService.syncMessages(
 			mailboxId,
@@ -344,19 +370,6 @@ const syncMailboxMessages = async (
 			...round,
 			departed: round.hasMore ? [] : await departedSince(connection),
 		};
-	};
-
-	const { departed, ...result } = await (async () => {
-		const connection = await borrowed.getConnection();
-		return readFolder(connection).catch(async (error: unknown) => {
-			if (connection.isConnected) throw error;
-			// Dovecot closes the connection when the folder it has open is deleted.
-			// Only a new one can tell: its STATUS throws when the folder is gone.
-			await borrowed.release();
-			const next = await borrowed.getConnection();
-			await next.readMailboxStatus(mailbox.fullPath);
-			throw error;
-		});
 	})().finally(() => borrowed.release());
 	await lease.renew();
 	log.info(

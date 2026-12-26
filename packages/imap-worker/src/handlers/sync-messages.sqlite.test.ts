@@ -1,6 +1,5 @@
 import assert from "node:assert/strict";
 import { after, before, describe, it } from "node:test";
-import type { IImapConnection } from "@remit/mailbox-service";
 import { eml } from "@remit/mailbox-service/test-helpers/fake-imap";
 import type { SyncMessagesEvent } from "../events.js";
 import { openStore, type World } from "../test-helpers/test-world.js";
@@ -135,48 +134,36 @@ describe("a folder that another mail program deleted", () => {
 	});
 });
 
-// Dovecot closes the connection when the folder it has open is deleted.
-describe("a connection that is lost while a folder syncs", () => {
-	const syncWhileLosing = async (w: World, onLoss: () => void) => {
-		const old = await w.folder("Old");
-		let connections = 0;
-		const pool = w.connectVia(() => {
+describe("a folder sync that fails without saying that the folder is gone", () => {
+	// Dovecot closes the connection when the folder it has open is deleted.
+	const failing = (w: World, during: () => void) =>
+		w.connectVia(() => {
 			const connection = w.imap.connection();
-			connections += 1;
-			if (connections > 1) {
-				return { ...w.scope(), getConnection: async () => connection };
-			}
-			let isConnected = true;
-			const losing: IImapConnection = {
-				...connection,
-				get isConnected() {
-					return isConnected;
-				},
-				getMailboxStatus: async () => {
-					onLoss();
-					isConnected = false;
-					throw new Error("Connection not available");
-				},
+			connection.getMailboxStatus = async () => {
+				during();
+				throw new Error("Connection not available");
 			};
-			return { ...w.scope(), getConnection: async () => losing };
+			return { ...w.scope(), getConnection: async () => connection };
 		});
-		await syncMessages(syncEvent(w, old.mailboxId), w.ctx({ pool }));
-	};
 
-	it("doesn't fail the sync when the folder is gone", async () => {
+	it("is done when the server no longer lists the folder", async () => {
 		const w = await store.world();
+		const old = await w.folder("Old");
+		const pool = failing(w, () => w.imap.removeFolder("Old"));
 
-		await syncWhileLosing(w, () => w.imap.removeFolder("Old"));
+		await syncMessages(syncEvent(w, old.mailboxId), w.ctx({ pool }));
 
 		const account = await w.client.account.get(w.account.accountId);
 		assert.notEqual(account.syncPhase, "error");
 	});
 
-	it("fails the sync when the folder is still there", async () => {
+	it("fails when the folder is still there", async () => {
 		const w = await store.world();
+		const old = await w.folder("Old");
+		const pool = failing(w, () => {});
 
 		await assert.rejects(
-			syncWhileLosing(w, () => {}),
+			syncMessages(syncEvent(w, old.mailboxId), w.ctx({ pool })),
 			/Connection not available/,
 		);
 	});
