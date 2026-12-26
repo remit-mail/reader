@@ -58,6 +58,10 @@ const seeded = async (icalData: string) => {
 	return { store, object: stored };
 };
 
+const annIn = (event: Parameters<typeof attendeesOf>[0]) =>
+	attendeesOf(event).find((attendee) => attendee.email === "ann@example.com")
+		?.status;
+
 const annOf = async (
 	store: MemoryCalendarStore,
 	calendarId: string,
@@ -66,9 +70,7 @@ const annOf = async (
 	const object = await store.repos.calendarObject.get(calendarId, id);
 	const parsed = await parseCalendar(object.icalData);
 	assert.ok(parsed.ok);
-	return attendeesOf(parsed.value.master).find(
-		(attendee) => attendee.email === "ann@example.com",
-	)?.status;
+	return annIn(parsed.value.master);
 };
 
 const record = (
@@ -257,11 +259,11 @@ describe("recordCalendarReply", () => {
 		);
 		const parsed = await parseCalendar(icalData);
 		assert.ok(parsed.ok);
-		assert.equal(attendeesOf(parsed.value.master)[0]?.status, "NeedsAction");
+		assert.equal(annIn(parsed.value.master), "NeedsAction");
 		assert.deepEqual(
 			[...overridesBySlot(parsed.value, "UTC")].map(([slot, date]) => [
 				slot,
-				attendeesOf(date)[0]?.status,
+				annIn(date),
 			]),
 			[
 				["2026-09-08T09:00:00Z", "Declined"],
