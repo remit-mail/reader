@@ -82,12 +82,12 @@ const importedFilter = async (status: unknown): Promise<World> => {
 	return w;
 };
 
-const discover = (w: World): Promise<void> =>
+const discover = (w: World, askedAt = Date.now()): Promise<void> =>
 	syncMailboxes(
 		{
 			type: "SYNC_MAILBOXES",
 			eventId: "mailbox-discovery",
-			timestamp: Date.now(),
+			timestamp: askedAt,
 			accountId: w.account.accountId,
 			explicitRequest: true,
 		},
@@ -187,6 +187,7 @@ describe("a filter imported before its folder exists", () => {
 		await runCreate(w);
 		w.imap.hiddenFromList.delete("Invoices");
 		const folderId = await folderIdOf(w, "Invoices");
+		const askedAt = Date.now();
 		await w.client.mailboxQueue.deleteMailbox(folderId, w.account.accountId);
 		const failDelete = async (): Promise<void> => {
 			const event = w.queued().find((body) => body.type === "MAILBOX_DELETE");
@@ -219,7 +220,7 @@ describe("a filter imported before its folder exists", () => {
 			},
 			{ times: 1 },
 		);
-		await discover(w);
+		await discover(w, askedAt);
 
 		const waiting = await filterOf(w);
 		assert.equal(waiting.state, "Disabled");

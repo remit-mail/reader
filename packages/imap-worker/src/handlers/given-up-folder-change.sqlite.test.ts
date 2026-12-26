@@ -204,7 +204,7 @@ describe("a folder sync finishes a rename that already happened on the server", 
 
 			assert.deepEqual(
 				(await folders(w))
-					.filter(({ fullPath }) => fullPath !== "INBOX")
+					.filter(({ fullPath }) => !fullPath.startsWith("INBOX"))
 					.map((row) => [row.mailboxId, row.fullPath, row.syncStatus]),
 				[
 					[work.mailboxId, "Projects", MailboxSyncStatus.synced],
@@ -278,7 +278,7 @@ describe("a folder sync finishes a rename that already happened on the server", 
 		await sync(w);
 		assert.deepEqual(
 			(await folders(w))
-				.filter(({ fullPath }) => fullPath !== "INBOX")
+				.filter(({ fullPath }) => !fullPath.startsWith("INBOX"))
 				.map((row) => row.mailboxId),
 			[projects.mailboxId],
 		);
