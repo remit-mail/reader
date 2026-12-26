@@ -108,6 +108,7 @@ Apply an `.env` edit with `remit restart`, not `docker compose restart`.
 Compose's `restart` reuses the existing containers with the environment they
 were created with and reports success; `remit restart` runs `up -d`, which
 recreates the containers whose configuration changed.
+It ends with an error when the app doesn't answer afterwards.
 
 ## The command line
 

@@ -781,7 +781,8 @@ compose_cmd() {
 		if [ "$(val exec_mode run)" = "updater" ]; then
 			become_updater "$@"
 		fi
-		if [ "$_svc" = "caddy" ]; then
+		case " $* " in
+		*" http://apisix:9080/health "*)
 			_gw=$(cat "$S/started-apisix" 2>/dev/null || true)
 			_be=$(cat "$S/started-backend" 2>/dev/null || true)
 			if [ "$(val gateway ok)" = "fail" ] ||
@@ -790,7 +791,8 @@ compose_cmd() {
 				exit 1
 			fi
 			exit 0
-		fi
+			;;
+		esac
 		_outfile="$S/exec-out"
 		if [ "$_wantjson" = "1" ]; then _outfile="$S/exec-out-json"; fi
 		if [ -f "$_outfile" ]; then cat "$_outfile"; fi
