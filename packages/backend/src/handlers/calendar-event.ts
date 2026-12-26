@@ -217,7 +217,7 @@ export const collectionsForListing = async (
 type Organizer = Pick<AccountItem, "accountId" | "email" | "syncedServices">;
 
 /** The account config's accounts: who the reader is, and who can send. */
-export const accountsOf = (
+const accountsOf = (
 	deps: CalendarDeps,
 	accountConfigId: string,
 ): Promise<AccountItem[]> =>
