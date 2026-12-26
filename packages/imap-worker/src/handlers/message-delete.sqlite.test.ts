@@ -9,7 +9,11 @@ import {
 	MessageStatus,
 	MessageSyncStatus,
 } from "@remit/domain-enums";
-import type { MessageCopyEvent, MessageDeleteEvent } from "../events.js";
+import type {
+	MessageCopyEvent,
+	MessageDeleteEvent,
+	PlacementMovePushEvent,
+} from "../events.js";
 import {
 	mail,
 	openStore,
@@ -18,6 +22,7 @@ import {
 } from "../test-helpers/test-world.js";
 import { handleMessageCopy } from "./message-copy.js";
 import { handleMessageDelete } from "./message-delete.js";
+import { handlePlacementMovePush } from "./placement-move-push.js";
 import { syncMessages } from "./sync-messages.js";
 
 let store: Awaited<ReturnType<typeof openStore>>;
@@ -88,6 +93,18 @@ const arrange = async (
 
 const run = (a: Arranged, receiveCount = 1, event = a.event) =>
 	handleMessageDelete(event, a.w.ctx(), receiveCount);
+
+/** Runs the search that the handler asked for last. */
+const search = (w: World, receiveCount = 1) =>
+	handlePlacementMovePush(
+		w
+			.queued()
+			.findLast(
+				({ type }) => type === "PLACEMENT_MOVE_PUSH",
+			) as unknown as PlacementMovePushEvent,
+		w.ctx(),
+		receiveCount,
+	);
 
 /** One round notices the new UIDVALIDITY, and the next renumbers the rows. */
 const rebuildSource = async (a: Arranged): Promise<void> => {
@@ -474,6 +491,7 @@ describe("a permanent delete", () => {
 			{ permanent: true },
 		);
 		await run(a, 1, a.w.queued().at(-1) as unknown as MessageDeleteEvent);
+		await search(a.w);
 
 		assert.deepEqual(a.w.imap.commands("EXPUNGE"), []);
 		const listed = await a.w.client.message.listAllByMailbox(a.inboxId);
@@ -489,18 +507,24 @@ describe("a permanent delete", () => {
 		a.w.imap.addFolder("[Gmail]", { attributes: ["\\Noselect"] });
 
 		await run(a);
+		await assertNotDeleted(a);
+		await search(a.w);
 
 		assert.equal(await a.w.row(a.messageId), undefined);
-		assert.deepEqual(a.w.imap.commands("EXAMINE"), [
-			// What arrived before the search, and the search, which finds it open.
-			"EXAMINE INBOX",
-			"EXAMINE INBOX",
-			"EXAMINE Trash",
-			"EXAMINE Trash",
-			// Whether a mail arrived since.
-			"EXAMINE INBOX",
-			"EXAMINE Trash",
-		]);
+		assert.ok(!a.w.imap.commands("EXAMINE").includes("EXAMINE [Gmail]"));
+	});
+
+	it("asks for the search again when an earlier attempt stopped before it did", async () => {
+		const a = await arrange({ permanent: true });
+		a.w.imap.empty("INBOX");
+		a.w.refuseSends(new Error("the queue is down"));
+		await assert.rejects(run(a), /the queue is down/);
+		a.w.refuseSends(undefined);
+
+		await run(a, 2);
+		await search(a.w);
+
+		assert.equal(await a.w.row(a.messageId), undefined);
 	});
 
 	// The mail is in no folder at the moment that folder is asked.
@@ -509,7 +533,7 @@ describe("a permanent delete", () => {
 		await client().message.update(a.messageId, {
 			category: MessageCategory.newsletter,
 		});
-		await a.w.folder("Archive");
+		const archive = await a.w.folder("Archive");
 		await a.w.folder("Projects");
 		a.w.imap.expunge("INBOX", a.uid);
 		const passing = a.w.imap.deliver("Projects", mail(a.messageIdHeader));
@@ -519,12 +543,11 @@ describe("a permanent delete", () => {
 		});
 
 		await run(a);
+		await search(a.w);
 
-		await assertNotDeleted(a);
-		assert.equal(
-			(await a.w.row(a.messageId))?.category,
-			MessageCategory.newsletter,
-		);
+		const row = await a.w.row(a.messageId);
+		assert.equal(row?.mailboxId, archive.mailboxId);
+		assert.equal(row?.category, MessageCategory.newsletter);
 	});
 
 	it("keeps the row when the server still holds the message after a failed expunge", async () => {
@@ -565,6 +588,7 @@ describe("a permanent delete", () => {
 		const movedTo = a.w.imap.deliver("Projects", mail(a.messageIdHeader));
 
 		await run(a);
+		await assert.rejects(search(a.w), /in a folder without a row/);
 
 		assert.deepEqual(a.w.imap.uids("Projects"), [movedTo]);
 		await assertNotDeleted(a);
@@ -583,8 +607,9 @@ describe("a permanent delete", () => {
 		);
 
 		await run(a);
+		await search(a.w);
 
-		await assertNotDeleted(a);
+		assert.ok(await a.w.row(a.messageId));
 	});
 
 	it("keeps the row when a folder cannot be asked for the message, on every attempt", async () => {
@@ -592,13 +617,13 @@ describe("a permanent delete", () => {
 		await a.w.folder("Projects");
 		a.w.imap.expunge("INBOX", a.uid);
 
-		a.w.imap.failNext.EXAMINE = new Error("NONEXISTENT");
-		await assert.rejects(run(a), /NONEXISTENT/);
-		assert.equal((await a.w.row(a.messageId))?.status, MessageStatus.deleting);
+		await run(a);
 
-		a.w.imap.failNext.EXAMINE = new Error("NONEXISTENT");
-		await run(a, 3);
-		await assertNotDeleted(a);
+		for (const receiveCount of [1, 2, 3]) {
+			a.w.imap.failNext.EXAMINE = new Error("NONEXISTENT");
+			await assert.rejects(search(a.w, receiveCount), /NONEXISTENT/);
+			await assertNotDeleted(a);
+		}
 	});
 
 	it("finishes the delete when only another row's copy of the mail is left", async () => {
@@ -622,9 +647,53 @@ describe("a permanent delete", () => {
 			w.ctx(),
 			1,
 		);
+		await search(w);
 
 		assert.equal(await w.row(messageId), undefined);
 		assert.equal((await w.row(copy.messageId))?.uid, copy.uid);
+	});
+
+	// A label keeps the row while another row lists a copy, so without this nobody
+	// could ever clear it.
+	it("clears labelled mail that is gone although a copy is listed, also when another search looked first", async () => {
+		const w = await store.world();
+		const { accountConfigId, accountId } = w.account;
+		const inbox = await w.folder("INBOX");
+		await w.folder("Trash", { specialUse: MailboxSpecialUse.Trash });
+		const projects = await w.folder("Projects");
+		const gone = [await w.message(inbox), await w.message(inbox)];
+		const { labelId } = await w.client.label.create({
+			accountConfigId,
+			name: "Bills",
+		});
+		for (const { messageId, messageIdHeader } of gone) {
+			await w.message(projects, { messageIdHeader });
+			await w.client.messageLabel.apply({
+				accountConfigId,
+				messageId,
+				labelId,
+			});
+			await w.client.messageMove.deleteMessage(
+				accountConfigId,
+				messageId,
+				accountId,
+				{ permanent: true },
+			);
+		}
+		w.imap.empty("INBOX");
+
+		for (const type of ["MESSAGE_DELETE", "PLACEMENT_MOVE_PUSH"]) {
+			for (const event of w.queued().filter((sent) => sent.type === type)) {
+				await (type === "MESSAGE_DELETE"
+					? handleMessageDelete(event as never, w.ctx(), 1)
+					: handlePlacementMovePush(event as never, w.ctx(), 1));
+			}
+		}
+
+		for (const { messageId } of gone) {
+			assert.equal(await w.row(messageId), undefined);
+		}
+		assert.equal(w.imap.uids("Projects").length, 2);
 	});
 
 	// The server renumbered the folder and a sync took the new numbers over, so
@@ -775,8 +844,9 @@ describe("a permanent delete", () => {
 			);
 		});
 
-		// Without a Message-ID no search proves that the mail is gone.
-		it("gives the mail back with its category when no folder holds it", async () => {
+		// Without a Message-ID only reading the folders proves that the mail is gone,
+		// and that is no work for the account's line.
+		it("gives the mail back with its category, and has every folder read", async () => {
 			const a = await arrange({ permanent: true, unnamed: true });
 			await client().message.update(a.messageId, {
 				category: MessageCategory.newsletter,
@@ -790,6 +860,9 @@ describe("a permanent delete", () => {
 			assert.equal(
 				(await a.w.row(a.messageId))?.category,
 				MessageCategory.newsletter,
+			);
+			assert.ok(
+				a.w.queued().some(({ type }) => type === "PLACEMENT_MOVE_PUSH"),
 			);
 		});
 	});

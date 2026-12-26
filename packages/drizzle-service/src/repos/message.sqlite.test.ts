@@ -296,6 +296,65 @@ describe("DrizzleMessageRepository (sqlite)", () => {
 		});
 	});
 
+	describe("claimForErase", () => {
+		const TRASH_ID = "00000000-0000-0000-2222-0000000000e0";
+		const ELSEWHERE_ID = "00000000-0000-0000-2222-0000000000e1";
+		const LISTED_ID = "00000000-0000-0000-2222-0000000000e2";
+		const SECOND_ID = "00000000-0000-0000-2222-0000000000e3";
+		const MARKED = {
+			mailboxId: TRASH_ID,
+			uid: 30,
+			status: "deleting",
+		} as const;
+
+		const claim = async (second: Partial<CreateMessageInput>) => {
+			await repo.deleteMany([LISTED_ID, SECOND_ID]);
+			const listed = await repo.create({
+				...BASE_INPUT,
+				...MARKED,
+				messageId: LISTED_ID,
+			});
+			await repo.create({
+				...BASE_INPUT,
+				...MARKED,
+				...second,
+				messageId: SECOND_ID,
+			});
+			const claimed = await repo.claimForErase(TRASH_ID, [listed]);
+			return claimed.map((row) => row.messageId);
+		};
+
+		test("takes the row of a mail beside another mail", async () => {
+			assert.deepEqual(await claim({ uid: 31 }), [LISTED_ID]);
+			const { status, syncStatus, abandonedMutation } =
+				await repo.get(LISTED_ID);
+			assert.deepEqual(
+				{ status, syncStatus, abandonedMutation },
+				{
+					status: "deleting",
+					syncStatus: "synced",
+					abandonedMutation: "delete",
+				},
+			);
+		});
+
+		for (const [name, second] of Object.entries({
+			"stands in the folder": { status: "active" },
+			"is marked but not listed": {},
+			"is on its way out": {
+				status: "moving",
+				syncStatus: "pending",
+				mailboxId: ELSEWHERE_ID,
+				originalMailboxId: TRASH_ID,
+				originalUid: 30,
+			},
+		} satisfies Record<string, Partial<CreateMessageInput>>)) {
+			test(`takes nothing while a second row of the mail ${name}`, async () => {
+				assert.deepEqual(await claim(second), []);
+			});
+		}
+	});
+
 	describe("the marker of a move", () => {
 		const DESTINATION_ID = "00000000-0000-0000-2222-00000000000d";
 

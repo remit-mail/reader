@@ -51,6 +51,8 @@ export type CalendarValidationCode =
 	| "NotOrganizer"
 	/** An edit that waits for the open change of an event in a connected calendar. */
 	| "ChangeOpen"
+	/** A deleted series that can't be made again without losing a date of it. */
+	| "SeriesHasChangedDates"
 	/** An answer from somebody who is not on the guest list. */
 	| "NotAGuest"
 	/** A guest that is not a mail address. */
