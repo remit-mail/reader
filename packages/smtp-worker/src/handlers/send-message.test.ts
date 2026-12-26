@@ -985,6 +985,37 @@ describe("handleSendMessage OAuth reauth/ACK contract", () => {
 		await assertBlockedOnReauth(w, a);
 	});
 
+	it("sends on a later delivery when the server takes no login right now, and leaves the account signed in", async (t) => {
+		const busy = await startFakeSmtp({
+			authResponse: "454 4.7.0 Temporary authentication failure\r\n",
+		});
+		t.after(busy.close);
+		const a = await arrange(w, { account: anyProviderAccount });
+
+		await assert.rejects(
+			() =>
+				handleSendMessage(
+					a.event,
+					{ ...w.ctx, getSocket: socketTo(busy.port) },
+					1,
+				),
+			SmtpConnectionError,
+		);
+
+		assert.deepEqual(busy.received, []);
+		assert.equal(
+			(await accountRow(w, a)).connectionState,
+			ConnectionState.Authenticated,
+		);
+		assert.equal((await outboxRow(w, a)).status, OutboxMessageStatus.queued);
+
+		await handleSendMessage(a.event, w.ctx, 2);
+		await handleSendMessage(a.event, w.ctx, 3);
+
+		assert.equal(mailsTaken(w), 1);
+		assert.equal((await outboxRow(w, a)).status, OutboxMessageStatus.sent);
+	});
+
 	it("rethrows a password account's SMTP auth refusal while resolving, leaving the account alone", async () => {
 		const a = await arrange(w);
 

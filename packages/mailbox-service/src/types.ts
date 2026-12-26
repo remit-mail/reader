@@ -26,7 +26,8 @@ export type MailConnectionErrorKind = "auth" | "network";
  * Typed error for IMAP/SMTP connection failures.
  *
  * `kind: "auth"` — authentication rejected (bad credentials / token expired).
- * `kind: "network"` — transport-level failure (ECONNREFUSED, ETIMEDOUT, etc.).
+ * `kind: "network"` — transport-level failure (ECONNREFUSED, ETIMEDOUT, etc.),
+ * or a server that takes no login right now.
  *
  * IMPORTANT: access tokens must NEVER appear in error messages or causes.
  */
@@ -37,6 +38,13 @@ export class MailConnectionError extends Error {
 		super(message, { cause });
 		this.name = "MailConnectionError";
 		this.kind = kind;
+	}
+}
+
+/** The server takes no login right now, which says nothing about the credentials. */
+export class LoginUnavailableError extends MailConnectionError {
+	constructor(message: string) {
+		super("network", message);
 	}
 }
 
