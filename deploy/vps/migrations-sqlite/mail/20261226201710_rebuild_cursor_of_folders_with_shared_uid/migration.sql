@@ -3,7 +3,6 @@
 -- The UID of a mail on its way to another folder is still one of the folder it left.
 UPDATE `mailbox` SET `cursor_state` = 'cursor_invalid'
 WHERE `cursor_state` = 'normal'
-	AND `sync_status` = 'synced'
 	AND `mailbox_id` IN (
 		SELECT CASE
 			WHEN `message`.`original_uid` = `message`.`uid`

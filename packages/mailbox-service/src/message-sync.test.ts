@@ -1159,8 +1159,29 @@ describe("a UIDVALIDITY change", () => {
 			(await store.message.listAllByMailbox(inbox.mailboxId)).map(
 				(row) => row.uid,
 			),
-			imap.uids("INBOX"),
+			[0, ...imap.uids("INBOX")],
 		);
+	});
+
+	it("keeps the row of a mail that the rebuild's list left out, and gives it its UID", async () => {
+		for (const id of ["a", "b", "c"]) {
+			imap.deliver("INBOX", eml({ "Message-ID": `<${id}@example.com>` }));
+		}
+		await settle(inbox);
+		const { messageId } = await messageAtUid(store, inbox, 2);
+		await store.mailbox.update(account.accountId, inbox.mailboxId, {
+			cursorState: MailboxCursorState.cursor_invalid,
+		});
+		const { search } = connection;
+		connection.search = async (criteria) => {
+			connection.search = search;
+			return (await search(criteria)).filter((uid) => uid !== 2);
+		};
+
+		assert.equal((await sync(inbox)).hasMore, true);
+		await settle(inbox);
+
+		assert.equal((await messageAtUid(store, inbox, 2)).messageId, messageId);
 	});
 
 	it("leaves a folder's missing rows to the rounds after the rebuild", async () => {

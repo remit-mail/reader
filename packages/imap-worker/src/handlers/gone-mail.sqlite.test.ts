@@ -10,11 +10,15 @@ import {
 	CalendarInviteMethod,
 	CalendarSuggestionSource,
 	CalendarSuggestionState,
+	MailboxCursorState,
 	MailboxSpecialUse,
 	MessageStatus,
 	MessageSyncStatus,
 	ZoneCertainty,
 } from "@remit/domain-enums";
+import { sqliteDatabasePathsFromEnv } from "@remit/drizzle-service";
+import { openSqlite } from "@remit/drizzle-service/sqlite";
+import { applyMigration } from "@remit/drizzle-service/test-sqlite";
 import { type IImapConnection, MIN_CUT_OFF } from "@remit/mailbox-service";
 import { imapError } from "@remit/mailbox-service/test-helpers/fake-imap";
 import type { ProcessContext } from "../context.js";
@@ -278,6 +282,57 @@ describe("a mail that left its folder without Remit", () => {
 		await drain();
 
 		assert.deepEqual(await placeOf(w, oldest), [inbox.mailboxId, oldest.uid]);
+	});
+
+	it("keeps its row when the update rebuilds a large folder that shows only its newest", async () => {
+		const { w, inbox, drain } = await arrange();
+		const { mailboxId } = inbox;
+		const older = [await w.message(inbox), await w.message(inbox)];
+		for (let mails = 0; mails < MIN_CUT_OFF; mails += 1) {
+			w.imap.deliver("INBOX", mail(`<${mails}@example.com>`));
+		}
+		for (let round = 0; round < 3; round += 1) await w.sync(mailboxId);
+		const [first, second] = older;
+		await w.client.message.renumberUids(mailboxId, [
+			{ messageId: first.messageId, uid: first.uid, newUid: second.uid },
+		]);
+		for (const { uid } of older) w.imap.expunge("INBOX", uid);
+		const database = openSqlite({
+			filename: sqliteDatabasePathsFromEnv().mail,
+			mode: "open",
+		});
+		applyMigration(
+			database,
+			"mail",
+			"20261226201710_rebuild_cursor_of_folders_with_shared_uid",
+		);
+		database.close();
+
+		await w.sync(mailboxId);
+		await drain();
+
+		assert.equal(
+			(await w.client.message.listAllByMailbox(mailboxId)).length,
+			MIN_CUT_OFF + older.length,
+		);
+		for (const row of older) {
+			assert.deepEqual(await placeOf(w, row), [mailboxId, 0]);
+		}
+	});
+
+	it("keeps its row in a rebuild, until every folder was asked", async () => {
+		const { w, inbox, drain } = await arrange();
+		const erased = await w.message(inbox);
+		w.imap.expunge("INBOX", erased.uid);
+		await w.client.mailbox.update(w.account.accountId, inbox.mailboxId, {
+			cursorState: MailboxCursorState.cursor_invalid,
+		});
+
+		await w.sync(inbox.mailboxId);
+		assert.deepEqual(await placeOf(w, erased), [inbox.mailboxId, 0]);
+		await drain();
+
+		assert.equal(await w.row(erased.messageId), undefined);
 	});
 
 	it("keeps its row when the account files by label and doesn't list All Mail", async () => {

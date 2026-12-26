@@ -567,7 +567,7 @@ export const handleMessageMove = async (
 				} else {
 					// `gone` lands here with `at-source`: the source pair is the set the
 					// rebuild walks, and a row it cannot match against a fresh envelope
-					// snapshot is the one thing it reconciles away.
+					// snapshot is one it has searched for.
 					await handBackToSource(
 						MessageSyncStatus.synced,
 						{ metric: "message_move_dropped_on_pause" },

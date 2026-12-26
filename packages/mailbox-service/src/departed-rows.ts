@@ -20,7 +20,8 @@ export const MIN_CUT_OFF = 500;
  * is written later can be of a mail that arrived after the server answered.
  *
  * In a large folder a mail below all that is shown may only be out of view, so it
- * is left out, unless it is `asked`, the mail that a person moved or deleted.
+ * is left out, unless it is `asked`, the mail that a person moved or deleted. So is
+ * a row for which a rebuild found no mail there: it has the UID 0.
  */
 export const departedRowsOf = async (
 	connection: Pick<IImapConnection, "search" | "fetchEnvelopeSnapshots">,
@@ -35,7 +36,8 @@ export const departedRowsOf = async (
 		for (const uid of listed) shownFrom = Math.min(shownFrom, uid);
 	}
 	const unlisted = (await messageService.listUids(mailboxId)).filter(
-		(uid) => !listed.has(uid) && (uid > shownFrom || uid === asked?.uid),
+		(uid) =>
+			!listed.has(uid) && (uid >= shownFrom || (uid > 0 && uid === asked?.uid)),
 	);
 	if (unlisted.length === 0) return [];
 	const rows = (await messageService.listByUids(mailboxId, unlisted)).filter(
@@ -43,7 +45,12 @@ export const departedRowsOf = async (
 	);
 	const uids = rows.map(({ uid }) => uid);
 	const served = new Set(
-		(await readMails(connection, uids)).map(({ uid }) => uid),
+		(
+			await readMails(
+				connection,
+				uids.filter((uid) => uid > 0),
+			)
+		).map(({ uid }) => uid),
 	);
 	return rows.filter(({ uid }) => !served.has(uid));
 };
