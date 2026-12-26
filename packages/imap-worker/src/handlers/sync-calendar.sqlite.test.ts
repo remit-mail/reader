@@ -581,6 +581,61 @@ describe("a read of a whole calendar in pages", () => {
 		assert.ok((await shown()).includes(`2026-09-02T09:00 ${daily}`));
 	});
 
+	it("stops once a newer read has overtaken it", async () => {
+		let handedOver = 0;
+		let isAlone = true;
+		provider.afterPart = async (count) => {
+			handedOver = count;
+			if (count !== 150 || !isAlone) return;
+			isAlone = false;
+			await run(job());
+		};
+
+		await assert.rejects(run(job()), CalendarOvertakenError);
+
+		assert.equal(handedOver, 200);
+		assert.notEqual((await row()).syncCursor, "");
+		assert.deepEqual(await summaries(), [...names].sort());
+	});
+
+	it("goes on to the end while a read behind it stops", async () => {
+		const behind = new MadeUpProvider();
+		for (const name of names) {
+			for (const one of [provider, behind]) {
+				one.put(name, planning(name, `SUMMARY:New ${name}`));
+			}
+		}
+		const started = Promise.withResolvers<void>();
+		const overtaken = Promise.withResolvers<void>();
+		let handedOver = 0;
+		behind.afterPart = async (count) => {
+			handedOver = count;
+			if (count !== 50) return;
+			started.resolve();
+			await overtaken.promise;
+		};
+		let look = Promise.resolve();
+		provider.afterPart = async (count) => {
+			if (count === 150) {
+				look = run(job(), contextFor({}, behind.listed()));
+				await started.promise;
+			}
+			if (count === 250) {
+				overtaken.resolve();
+				await assert.rejects(look, CalendarOvertakenError);
+			}
+		};
+
+		await run(job());
+
+		assert.equal(handedOver, 100);
+		assert.notEqual((await row()).syncCursor, "");
+		assert.deepEqual(
+			await summaries(),
+			names.map((name) => `New ${name}`).sort(),
+		);
+	});
+
 	/** Runs once the read has handled the first events, and before the first page. */
 	const whileAnswering = (write: () => Promise<void>): void => {
 		provider.beforeDone = () => {
