@@ -30,7 +30,10 @@ export interface AccountProvider {
 			refreshToken: string,
 			service: AccountServiceName,
 		): Promise<AccessToken>;
-		/** Whether two addresses are one mailbox at this provider. */
+		/**
+		 * Whether two addresses are one mailbox at this provider. Also takes the
+		 * login of an account on its mail server, which can be without a domain.
+		 */
 		sameMailbox(a: string, b: string): boolean;
 	};
 	/** Holds for every account on its mail server, also one with an app password. */
@@ -47,7 +50,10 @@ export interface AccountProvider {
 	mail?: {
 		imap: ServerAddress;
 		smtp: ServerAddress;
-		/** The server files a copy of a sent mail in Sent by itself. */
+		/**
+		 * The server files a copy of a sent mail in Sent by itself. Then remit looks
+		 * for that copy, and stores none of its own.
+		 */
 		savesSentCopy: boolean;
 	};
 	/** Speaks iCalendar, so the core never sees the provider's own format. */

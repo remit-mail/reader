@@ -35,6 +35,10 @@
       "types": "./src/service/shared-deps.ts",
       "default": "./src/service/shared-deps.ts"
     },
+    "./sign-in": {
+      "types": "./src/service/sign-in.ts",
+      "default": "./src/service/sign-in.ts"
+    },
     "./calendar-sqlite-fixture": {
       "types": "./src/handlers/calendar-sqlite-fixture.ts",
       "default": "./src/handlers/calendar-sqlite-fixture.ts"
