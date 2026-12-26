@@ -1315,27 +1315,36 @@ export class ImapFlowConnection {
 			throw new Error("No mailbox selected");
 		}
 
-		// Without MOVE, imapflow copies the range and then erases it. With an open
-		// end that takes mail along that arrived after the copy.
-		const hasMove = client.capabilities.has("MOVE");
-		const last = hasMove ? "*" : (await this.search(["ALL"])).at(-1);
+		if (client.capabilities.has("MOVE")) {
+			const moved = await client.messageMove("1:*", destination, { uid: true });
+			// As in `queryStatus`: a refusal and a lost socket give the same answer.
+			if (!moved && !client.usable) {
+				throw new MailConnectionError(
+					"network",
+					`IMAP connection lost while the mail in ${currentMailbox} was moved to ${destination}`,
+				);
+			}
+			return Boolean(moved);
+		}
+
+		// Not `messageMove`, which copies and erases too: its `false` does not tell
+		// a refused copy from a refused erase. And not an open end, which would
+		// erase mail that arrived after the copy.
+		const last = (await this.search(["ALL"])).at(-1);
 		if (last === undefined) return true;
-		const lost = (cause?: unknown) =>
-			hasMove
-				? new MailConnectionError(
-						"network",
-						`IMAP connection lost while the mail in ${currentMailbox} was moved to ${destination}`,
-						cause,
-					)
-				: new MoveBrokenOffError(currentMailbox, destination, cause);
-		const moved = await client
-			.messageMove(`1:${last}`, destination, { uid: true })
+		const range = `1:${last}`;
+		const copied = await client.messageCopy(range, destination, { uid: true });
+		if (!copied && client.usable) return false;
+		const brokenOff = (cause?: unknown) =>
+			new MoveBrokenOffError(currentMailbox, destination, cause);
+		if (!copied) throw brokenOff();
+		const erased = await client
+			.messageDelete(range, { uid: true })
 			.catch((error: unknown) => {
-				throw lost(error);
+				throw brokenOff(error);
 			});
-		// As in `queryStatus`: a refusal and a lost socket give the same answer.
-		if (!moved && !client.usable) throw lost();
-		return Boolean(moved);
+		if (!erased) throw brokenOff();
+		return true;
 	};
 
 	/**

@@ -40,6 +40,7 @@ const mailServer = async (extensions: string, marked: number[] = []) => {
 		seen,
 		afterCopy: () => {},
 		hangsUpOn: "",
+		refuses: "",
 	};
 	const inbox = folders.INBOX as Set<number>;
 	let writable = false;
@@ -117,7 +118,10 @@ const mailServer = async (extensions: string, marked: number[] = []) => {
 					socket.destroy();
 					return;
 				}
-				const lines = answer(command.toUpperCase(), args);
+				const lines =
+					command.toUpperCase() === state.refuses
+						? ["NO"]
+						: answer(command.toUpperCase(), args);
 				const isRefused = lines[0] === "NO";
 				for (const text of isRefused ? [] : lines) socket.write(`${text}\r\n`);
 				socket.write(`${tag} ${isRefused ? "NO" : "OK"} done\r\n`);
@@ -235,6 +239,20 @@ describe("leaving a folder", () => {
 				connection.moveAllMessages("Other"),
 				MoveBrokenOffError,
 			);
+		});
+	}
+
+	for (const step of ["UID STORE", "UID EXPUNGE"]) {
+		it(`says so too when the server copied the mail and refuses ${step}`, async () => {
+			const { connection, state, folders } = await mailServer("UIDPLUS");
+			state.refuses = step;
+
+			await assert.rejects(
+				connection.moveAllMessages("Other"),
+				MoveBrokenOffError,
+			);
+
+			assert.deepEqual([...(folders.Other ?? [])], [1, 2, 3]);
 		});
 	}
 
