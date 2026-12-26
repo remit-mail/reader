@@ -344,11 +344,16 @@ export class InternalServerError extends UnhandledError {
  * FIFO. Handlers use this predicate to resolve such an event terminally (ack
  * with a WARN) instead of retrying forever (issues #287, #289, #290).
  *
+ * An account that the person removed is not found either, and has a class of its
+ * own.
+ *
  * The guard is narrow on purpose: only a genuine not-found terminates. Real
  * IMAP/infra failures carry other errors and must still propagate to be retried.
  */
 export const isNotFoundError = (error: unknown): boolean =>
-	(error as { name?: string })?.name === "NotFoundError";
+	["NotFoundError", "AccountRemovedError"].includes(
+		(error as { name?: string })?.name ?? "",
+	);
 
 export class MailSyncOffError extends BadRequestError {
 	override name = "MailSyncOffError";

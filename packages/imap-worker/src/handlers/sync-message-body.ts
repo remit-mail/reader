@@ -126,6 +126,7 @@ export const syncMessageBody = async (
 
 	const storage = storageUntilRemoved(
 		files,
+		accountService,
 		stopWhenRemoved(accountService, account),
 	);
 

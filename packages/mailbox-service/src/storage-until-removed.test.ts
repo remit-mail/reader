@@ -1,56 +1,106 @@
 import assert from "node:assert/strict";
-import { describe, test } from "node:test";
+import { after, before, describe, test } from "node:test";
 import { AccountRemovedError } from "@remit/data-ports/errors";
-import type { StorageService } from "@remit/storage-service";
+import { base36uuid } from "@remit/data-ports/id";
 import { storageUntilRemoved } from "./storage-until-removed.js";
+import {
+	openStore,
+	type Store,
+	seedAccount,
+} from "./test-helpers/test-store.js";
 
-const FILE = { accountId: "account", outboxAttachmentId: "file" };
-
-/** What is stored once a file came, and its account was then checked with `check`. */
-const storedAfter = async (check: () => void) => {
-	const files = new Set<string>();
-	const storage = {
-		storeOutboxAttachment: async () => {
-			files.add("key");
-			return { storageKey: "key" };
-		},
-		deleteKeys: async (keys: string[]) => {
-			for (const key of keys) files.delete(key);
-		},
-	} as unknown as StorageService;
-	const outcome = await storageUntilRemoved(storage, async () => check())
-		.storeOutboxAttachment(FILE as never)
-		.then(
-			() => "stored",
-			(error: Error) => error.name,
-		);
-	return { outcome, files: [...files] };
-};
+const TEXT = "the text of a mail";
 
 describe("storageUntilRemoved", () => {
-	test("keeps the file of an account that is there", async () => {
-		assert.deepEqual(await storedAfter(() => {}), {
-			outcome: "stored",
-			files: ["key"],
-		});
+	let store: Store;
+
+	before(async () => {
+		store = await openStore();
 	});
 
-	test("keeps no file of an account that was removed", async () => {
-		const removed = new AccountRemovedError("account");
-		assert.deepEqual(
-			await storedAfter(() => {
-				throw removed;
-			}),
-			{ outcome: removed.name, files: [] },
+	after(async () => {
+		await store.close();
+	});
+
+	/** A mail of an account that is there, and its text in the storage. */
+	const arrange = async () => {
+		const account = await seedAccount(store);
+		const { accountId, accountConfigId } = account;
+		const messageId = base36uuid();
+		const storage = store.storage();
+		return {
+			account,
+			storage,
+			mail: {
+				accountConfigId,
+				accountId,
+				messageId,
+				content: Buffer.from(TEXT),
+			},
+			stored: async () =>
+				(
+					await storage.retrieveMessageBody(
+						accountConfigId,
+						accountId,
+						messageId,
+					)
+				)?.toString(),
+		};
+	};
+
+	test("keeps the file of an account that is there", async () => {
+		const { storage, mail, stored } = await arrange();
+
+		await storageUntilRemoved(storage, store.account).storeMessageBody(mail);
+
+		assert.equal(await stored(), TEXT);
+	});
+
+	test("keeps no file of an account that is being removed, or is gone", async () => {
+		const removals = [
+			(accountId: string) => store.account.markRemoved(accountId, Date.now()),
+			(accountId: string) => store.account.delete(accountId),
+		];
+		for (const remove of removals) {
+			const { account, storage, mail, stored } = await arrange();
+			await remove(account.accountId);
+
+			await assert.rejects(
+				storageUntilRemoved(storage, store.account).storeMessageBody(mail),
+				AccountRemovedError,
+			);
+
+			assert.equal(await stored(), undefined);
+		}
+	});
+
+	test("leaves the file that is there when a job may store nothing more", async () => {
+		const { account, storage, mail, stored } = await arrange();
+		await storage.storeMessageBody(mail);
+
+		await assert.rejects(
+			storageUntilRemoved(storage, store.account, async () => {
+				throw new AccountRemovedError(account.accountId);
+			}).storeMessageBody({ ...mail, content: Buffer.from("older") }),
+			AccountRemovedError,
 		);
+
+		assert.equal(await stored(), TEXT);
 	});
 
 	test("keeps the file when nobody can say whether the account is there", async () => {
-		assert.deepEqual(
-			await storedAfter(() => {
+		const { storage, mail, stored } = await arrange();
+		const accounts = {
+			get: async () => {
 				throw new Error("the database is away");
-			}),
-			{ outcome: "Error", files: ["key"] },
+			},
+		};
+
+		await assert.rejects(
+			storageUntilRemoved(storage, accounts).storeMessageBody(mail),
+			/the database is away/,
 		);
+
+		assert.equal(await stored(), TEXT);
 	});
 });

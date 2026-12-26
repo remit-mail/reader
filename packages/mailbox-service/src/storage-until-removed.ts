@@ -2,38 +2,31 @@ import type { IAccountRepository } from "@remit/data-ports";
 import { AccountRemovedError } from "@remit/data-ports/errors";
 import type { StorageReference, StorageService } from "@remit/storage-service";
 
-/** Throws `AccountRemovedError` when the person removed the account. */
-export const refuseRemoved =
-	(accounts: Pick<IAccountRepository, "get">) =>
-	async (accountId: string): Promise<void> => {
-		const [account] = await accounts.get([accountId]);
-		if (!account || account.deletedAt !== undefined) {
-			throw new AccountRemovedError(accountId);
-		}
-	};
-
 /**
  * The storage, with every file of a mail kept only while its account is there. A
  * removal marks the account or deletes its row before it deletes the files. So a
  * file from before that goes with the removal, and a later one is deleted here.
+ *
+ * An account that was imported again keeps its id, and its mails keep their keys.
+ * A file under such a key is that account's, so it stays. `mayStore` is where a job
+ * from before the import stops, before it writes over one.
  */
 export const storageUntilRemoved = (
 	storage: StorageService,
-	stopWhenRemoved: (accountId: string) => Promise<void>,
+	accounts: Pick<IAccountRepository, "get">,
+	mayStore: () => Promise<void> = async () => {},
 ): StorageService => {
 	const keeping =
 		<Params extends { accountId: string }>(
 			store: (params: Params) => Promise<StorageReference>,
 		) =>
 		async (params: Params): Promise<StorageReference> => {
+			await mayStore();
 			const stored = await store(params);
-			await stopWhenRemoved(params.accountId).catch(async (error: unknown) => {
-				if (error instanceof AccountRemovedError) {
-					await storage.deleteKeys([stored.storageKey]);
-				}
-				throw error;
-			});
-			return stored;
+			const [account] = await accounts.get([params.accountId]);
+			if (account && account.deletedAt === undefined) return stored;
+			await storage.deleteKeys([stored.storageKey]);
+			throw new AccountRemovedError(params.accountId);
 		};
 	return {
 		...storage,

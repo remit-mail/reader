@@ -4,6 +4,7 @@ import type { AccountItem, OutboxMessageItem } from "@remit/data-ports";
 import {
 	AccountRemovedError,
 	CalendarOvertakenError,
+	isNotFoundError,
 	NotFoundError,
 } from "@remit/data-ports/errors";
 import {
@@ -668,7 +669,11 @@ export const removedAccountSuite = (open: OpenTestStores): void => {
 					() => repos.outboxMessage.createOnce(message, randomId()),
 					() => invitationOf(accountConfigId, accountId, SECRET),
 				])
-					await assert.rejects(write(), AccountRemovedError);
+					await assert.rejects(
+						write(),
+						(error) =>
+							error instanceof AccountRemovedError && isNotFoundError(error),
+					);
 
 				assert.equal(await everything(), before);
 			});
