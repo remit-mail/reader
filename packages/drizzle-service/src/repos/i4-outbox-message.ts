@@ -18,6 +18,7 @@ import {
 	inArray,
 	isNull,
 	lt,
+	ne,
 	not,
 	notExists,
 	or,
@@ -34,6 +35,7 @@ import { outboxMessageTable } from "../schema/i4-outbox-message.js";
 import { outboxDraftKeyTable, outboxSchedulingPartTable } from "../schema.js";
 import { inList } from "./in-list.js";
 import { takeBackWhenRemoved } from "./removed-account.js";
+import { insertWhere } from "./sighted-mail.js";
 
 type DB = RepositoryDb;
 
@@ -578,7 +580,8 @@ export class OutboxMessageRepo implements IOutboxMessageRepository {
 
 	/**
 	 * A message that moved to an account that was removed meanwhile goes back, because
-	 * the account that it came from can stay.
+	 * the account that it came from can stay. The clean-up of that account can have
+	 * taken it along by then, so it is written again and not moved.
 	 */
 	async moveToAccount(
 		accountConfigId: string,
@@ -586,31 +589,54 @@ export class OutboxMessageRepo implements IOutboxMessageRepository {
 		move: OutboxMessageMove,
 		input: UpdateOutboxMessageInput,
 	): Promise<OutboxMessageItem | null> {
+		const { outboxMessageId, accountId, fromAddress, messageIdValue } = draft;
 		const held = await this.db
-			.select({
-				outboxAttachmentId: outboxAttachmentTable.outboxAttachmentId,
-				storageKey: outboxAttachmentTable.storageKey,
-			})
+			.select()
 			.from(outboxAttachmentTable)
-			.where(eq(outboxAttachmentTable.outboxMessageId, draft.outboxMessageId));
+			.where(eq(outboxAttachmentTable.outboxMessageId, outboxMessageId));
 		const moved = await this.move(accountConfigId, draft, move, input);
 		if (!moved) return null;
 		await takeBackWhenRemoved(this.app, moved.accountId, async () => {
-			const { outboxMessageId, accountId, fromAddress, messageIdValue } = draft;
-			const back = await this.move(
-				accountConfigId,
-				moved,
-				{
-					outboxMessageId,
-					accountId,
-					fromAddress,
-					messageIdValue,
-					files: held,
-				},
-				{},
+			const isMoved = eq(
+				outboxMessageTable.outboxMessageId,
+				moved.outboxMessageId,
 			);
-			const left = back ?? moved;
-			await this.takeBackWhenRemoved(left, [left.outboxMessageId]);
+			const isNotSent = notExists(
+				this.db
+					.select()
+					.from(outboxMessageTable)
+					.where(and(isMoved, ne(outboxMessageTable.status, moved.status))),
+			);
+			const kept = held.filter((file) =>
+				move.files.some(
+					({ outboxAttachmentId, storageKey }) =>
+						outboxAttachmentId === file.outboxAttachmentId && storageKey,
+				),
+			);
+			await this.batch([
+				this.db
+					.delete(outboxAttachmentTable)
+					.where(
+						eq(outboxAttachmentTable.outboxMessageId, moved.outboxMessageId),
+					),
+				insertWhere(this.db, outboxAttachmentTable, kept, isNotSent),
+				insertWhere(
+					this.db,
+					outboxMessageTable,
+					[
+						{
+							...moved,
+							outboxMessageId,
+							accountId,
+							fromAddress,
+							messageIdValue,
+						},
+					],
+					isNotSent,
+				),
+				this.db.delete(outboxMessageTable).where(isMoved),
+			]);
+			await this.takeBackWhenRemoved(draft, [outboxMessageId]);
 		});
 		return moved;
 	}

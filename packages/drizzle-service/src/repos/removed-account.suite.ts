@@ -34,6 +34,7 @@ import {
 	type CascadeEntity,
 	runDrizzleCascadeDelete,
 } from "./cascade-delete.js";
+import { OutboxMessageRepo } from "./i4-outbox-message.js";
 import { messageObjectsInMemory } from "./message-objects.js";
 import { dropSettingsOfGoneFolders } from "./removed-account.js";
 
@@ -626,8 +627,8 @@ export const removedAccountSuite = (open: OpenTestStores): void => {
 				outboxMessageId,
 				{ status },
 			);
-			const moveTo = (target: string) =>
-				repos.outboxMessage.moveToAccount(
+			const moveTo = (target: string, outbox = repos.outboxMessage) =>
+				outbox.moveToAccount(
 					accountConfigId,
 					draft,
 					{
@@ -718,6 +719,48 @@ export const removedAccountSuite = (open: OpenTestStores): void => {
 					held.map(({ storageKey }) => storageKey),
 				);
 			});
+
+		test("a message comes back when the clean-up of its new account took it along", async () => {
+			const accountConfigId = randomId();
+			const kept = await seedMailbox(accountConfigId, "kept");
+			const removed = await seedMailbox(accountConfigId, SECRET);
+			const { draft, moveTo } = await draftOf(accountConfigId, kept.accountId);
+			const files = () =>
+				repos.outboxAttachment.listByOutboxMessage(
+					accountConfigId,
+					draft.outboxMessageId,
+				);
+			const held = await files();
+			let isCleanedUp = false;
+			const outbox = new OutboxMessageRepo(
+				stores.mail.db,
+				async (items) => {
+					const written = await stores.mail.batch(items);
+					if (!isCleanedUp) {
+						isCleanedUp = true;
+						await repos.account.markRemoved(removed.accountId, Date.now());
+						await purge(removed.accountId, removed.mailboxId);
+					}
+					return written;
+				},
+				stores.mail.maxBoundParameters,
+				stores.app.db,
+			);
+
+			await assert.rejects(
+				moveTo(removed.accountId, outbox),
+				AccountRemovedError,
+			);
+
+			const { items } = await repos.outboxMessage.listByAccounts([
+				kept.accountId,
+				removed.accountId,
+			]);
+			assert.deepEqual(items, [
+				{ ...draft, subject: "Moved", updatedAt: items[0]?.updatedAt },
+			]);
+			assert.deepEqual(await files(), held);
+		});
 
 		test("a draft that moves while both its accounts are removed goes", async () => {
 			const accountConfigId = randomId();
