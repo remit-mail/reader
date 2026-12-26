@@ -1108,15 +1108,29 @@ export class MessageMoveService {
 			hasListUnsubscribe: sourceMessage.hasListUnsubscribe,
 		});
 
+		const waiting = {
+			status: MessageStatus.moving,
+			mailboxId: destinationMailboxId,
+			uid: 0,
+		};
+		// Another request stored this copy, and takes it back when it is refused
+		// below. `failed` claims the copy from it, and has the worker ask the
+		// destination first, because that request may have sent a COPY of its own.
+		const isKept =
+			copyRow.created ||
+			copyRow.item.status !== MessageStatus.moving ||
+			(await this.messageService.transitionPlacement(newMessageId, waiting, {
+				syncStatus: MessageSyncStatus.failed,
+			})) !== undefined;
+
 		// An erase of the source that was marked by now may not have seen this copy
 		// (`sourcesOfWaitingCopies`), so the copy goes and the caller hears it.
 		const [source] = await this.messageService.get([messageId]);
-		if (source?.status !== MessageStatus.active) {
+		if (!isKept || source?.status !== MessageStatus.active) {
 			if (copyRow.created) {
 				await this.messageService.deleteIfPlacement(newMessageId, {
-					status: MessageStatus.moving,
-					mailboxId: destinationMailboxId,
-					uid: 0,
+					...waiting,
+					syncStatus: MessageSyncStatus.pending,
 				});
 			}
 			this.refusePlacement(sourceMessage, accountId);
@@ -1221,6 +1235,10 @@ export class MessageMoveService {
 				this.settledPlacement(message, accountId),
 			),
 		);
+		const erased = sources.find(
+			({ status }) => status !== MessageStatus.active,
+		);
+		if (erased) this.refusePlacement(erased, accountId);
 
 		const newMessageIds: string[] = [];
 		for (const source of sources) {

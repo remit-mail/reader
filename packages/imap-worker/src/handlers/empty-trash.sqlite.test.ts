@@ -310,6 +310,38 @@ describe("Empty Trash", () => {
 			assert.equal(a.w.imap.uids("INBOX", late.messageIdHeader).length, 1);
 		});
 
+		it("keeps the copy of a request that came before the mark, when the same copy asked again is refused", async (t) => {
+			const a = await arrange(0);
+			const event = await emptyTrash(a);
+			const late = await a.w.message(a.trash);
+			const { message } = a.w.client;
+			const store = message.copyMessage.bind(message);
+			let copy: MessageCopyEvent | undefined;
+			t.mock.method(
+				message,
+				"copyMessage",
+				async (...args: Parameters<typeof store>) => {
+					const stored = await store(...args);
+					copy = await copyOut(a, late);
+					await message.transitionPlacement(
+						late.messageId,
+						{ status: MessageStatus.active },
+						{ status: MessageStatus.deleting },
+					);
+					return stored;
+				},
+				{ times: 1 },
+			);
+
+			await assert.rejects(copyOut(a, late), MessagePlacementUnsettledError);
+			await run(a, event);
+
+			assert.deepEqual(a.w.imap.uids("Trash"), [late.uid]);
+			assert.ok(copy);
+			await handleMessageCopy(copy, a.w.ctx(), 1);
+			assert.equal(a.w.imap.uids("INBOX", late.messageIdHeader).length, 1);
+		});
+
 		it("takes no copy of a mail that is being erased", async () => {
 			const a = await arrange(1);
 			const [first] = a.trashed as [SeededMessage];
