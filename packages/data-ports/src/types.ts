@@ -517,7 +517,7 @@ export type RowPlacement = Pick<
  * `Settled` leaves out the rows that a move, a delete or a search gave up on
  * (`abandoned`). `Asked` leaves out only those that nobody asked for since.
  */
-export type WhichPlacements = "All" | "Settled" | "Asked";
+export type WhichPlacements = "Settled" | "Asked";
 
 /** A row whose UID was given out by the folder a rebuild runs on, and what identifies its mail. */
 export type RowToRebuild = Pick<

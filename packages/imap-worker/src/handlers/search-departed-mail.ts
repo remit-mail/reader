@@ -20,6 +20,7 @@ import {
 	MailboxCursorPausedError,
 	type SoughtMail,
 	soughtMailsOf,
+	stillUnlistedOf,
 	unlistedRowsOf,
 } from "@remit/mailbox-service";
 import pMap from "p-map";
@@ -232,15 +233,16 @@ const search = async (
 	) {
 		await addDeparted([givenBack]);
 	}
-	const others = among ? "All" : givenBack ? "Asked" : "Settled";
 	let isMoreLeft = event.isMoreLeft ?? false;
-	for await (const some of unlistedRowsOf(
-		listed,
-		messageService,
-		mailboxId,
-		others,
-		among,
-	)) {
+	const others = among
+		? [await stillUnlistedOf(listed, messageService, mailboxId, among)]
+		: unlistedRowsOf(
+				listed,
+				messageService,
+				mailboxId,
+				givenBack ? "Asked" : "Settled",
+			);
+	for await (const some of others) {
 		if (rows.size >= MAILS_PER_SEARCH) {
 			isMoreLeft = true;
 			break;

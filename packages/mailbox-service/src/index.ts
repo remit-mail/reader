@@ -84,6 +84,7 @@ export { type DateFacet, sentDateRange } from "./date-facet.js";
 export {
 	departedOf,
 	MIN_CUT_OFF,
+	stillUnlistedOf,
 	unlistedRowsOf,
 } from "./departed-rows.js";
 export {

@@ -126,11 +126,15 @@ export interface IMessageRepository {
 	 * and a `deleted` row.
 	 */
 	listByUids(mailboxId: string, uids: number[]): Promise<MessageItem[]>;
-	/** Where the `active` rows of {@link listByUids} stand. */
+	/**
+	 * Where the `active` rows of {@link listByUids} stand. Any number of rows can
+	 * have the UID 0, so those are read a page at a time: the first `limit` after a row.
+	 */
 	listActivePlacements(
 		mailboxId: string,
 		uids: readonly number[],
 		which: WhichPlacements,
+		page?: { after?: string | undefined; limit: number },
 	): Promise<RowPlacement[]>;
 	/**
 	 * Rows of this account with one of these Date values, and the rows that hold

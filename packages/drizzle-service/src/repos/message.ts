@@ -1434,8 +1434,10 @@ export class DrizzleMessageRepository implements IMessageRepository {
 		mailboxId: string,
 		uids: readonly number[],
 		which: WhichPlacements,
+		page?: Parameters<IMessageRepository["listActivePlacements"]>[3],
 	): Promise<RowPlacement[]> {
-		return this.db
+		const row = sql`${messageTable}.rowid`;
+		const placements = this.db
 			.select({
 				messageId: messageTable.messageId,
 				mailboxId: messageTable.mailboxId,
@@ -1450,17 +1452,22 @@ export class DrizzleMessageRepository implements IMessageRepository {
 					eq(messageTable.mailboxId, mailboxId),
 					inList(messageTable.uid, uids),
 					eq(messageTable.status, "active"),
-					which === "All"
-						? undefined
-						: or(
-								ne(messageTable.syncStatus, "abandoned"),
-								which === "Asked"
-									? ne(messageTable.abandonedMutation, "none")
-									: undefined,
-							),
+					or(
+						ne(messageTable.syncStatus, "abandoned"),
+						which === "Asked"
+							? ne(messageTable.abandonedMutation, "none")
+							: undefined,
+					),
 					ownsItsUid,
+					page?.after
+						? gt(
+								row,
+								sql`(SELECT rowid FROM ${messageTable} WHERE message_id = ${page.after})`,
+							)
+						: undefined,
 				),
 			);
+		return page ? placements.orderBy(row).limit(page.limit) : placements;
 	}
 
 	async listIdentityCandidates(
