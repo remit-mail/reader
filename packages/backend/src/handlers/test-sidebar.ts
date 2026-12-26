@@ -115,7 +115,10 @@ export const sidebarSuite = (engine: string, open: OpenSidebar): void => {
 				continuationToken ? { continuationToken } : {},
 			);
 
-		const seedAccount = (accountConfigId: string): Promise<AccountItem> => {
+		const seedAccount = async (
+			accountConfigId: string,
+		): Promise<AccountItem> => {
+			await ensureAccountConfig(repos.accountConfig, accountConfigId);
 			const name = `${base36uuid()}@example.com`;
 			return repos.account.create({
 				accountConfigId,
@@ -207,10 +210,8 @@ export const sidebarSuite = (engine: string, open: OpenSidebar): void => {
 		const seedLabel = async (
 			accountConfigId: string,
 			name: string,
-		): Promise<string> => {
-			await ensureAccountConfig(repos.accountConfig, accountConfigId);
-			return (await repos.label.create({ accountConfigId, name })).labelId;
-		};
+		): Promise<string> =>
+			(await repos.label.create({ accountConfigId, name })).labelId;
 
 		const isLabel = (row: SidebarRow): row is SidebarLabelRow =>
 			row.kind === "Label";
@@ -403,6 +404,7 @@ export const sidebarSuite = (engine: string, open: OpenSidebar): void => {
 			const config = deriveAccountConfigId(sub);
 			const times = <T>(count: number, seed: (i: number) => Promise<T>) =>
 				Promise.all(Array.from({ length: count }, (_, i) => seed(i)));
+			await ensureAccountConfig(repos.accountConfig, config);
 			const labelIds = await times(501, (i) => seedLabel(config, `label ${i}`));
 			const folders = (
 				await times(2, async () => {
