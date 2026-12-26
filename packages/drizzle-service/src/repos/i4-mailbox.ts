@@ -351,6 +351,27 @@ export class MailboxRepo implements IMailboxRepository {
 			);
 	}
 
+	async markCursorInvalid(
+		accountId: string,
+		mailboxId: string,
+		comparedUidValidity: number,
+	): Promise<void> {
+		await this.db
+			.update(mailboxTable)
+			.set({
+				cursorState: MailboxCursorState.cursor_invalid,
+				updatedAt: touchedAt(Date.now()),
+			})
+			.where(
+				and(
+					eq(mailboxTable.accountId, accountId),
+					eq(mailboxTable.mailboxId, mailboxId),
+					eq(mailboxTable.uidValidity, comparedUidValidity),
+					eq(mailboxTable.cursorState, MailboxCursorState.normal),
+				),
+			);
+	}
+
 	async transition(
 		accountId: string,
 		mailboxId: string,

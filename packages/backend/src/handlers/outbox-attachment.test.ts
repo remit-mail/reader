@@ -125,17 +125,19 @@ const caller = (): HandlerContext => ({
 const mintContext = (
 	body: Record<string, unknown>,
 	outboxMessageId = draftId,
+	query = {},
 ): Context =>
 	({
-		request: { params: { outboxMessageId }, requestBody: body },
+		request: { params: { outboxMessageId }, query, requestBody: body },
 	}) as unknown as Context;
 
 const completeContext = (
 	outboxAttachmentId: string,
 	outboxMessageId = draftId,
+	query = {},
 ): Context =>
 	({
-		request: { params: { outboxMessageId, outboxAttachmentId } },
+		request: { params: { outboxMessageId, outboxAttachmentId }, query },
 	}) as unknown as Context;
 
 /** The response the browser would receive, error funnel included. */
@@ -156,18 +158,20 @@ const parse = (response: APIGatewayProxyResult): Record<string, unknown> =>
 const mint = (
 	body: Record<string, unknown>,
 	outboxMessageId = draftId,
+	query = {},
 ): Promise<APIGatewayProxyResult> =>
 	respond(() =>
-		mintOutboxAttachment(mintContext(body, outboxMessageId), caller()),
+		mintOutboxAttachment(mintContext(body, outboxMessageId, query), caller()),
 	);
 
 const complete = (
 	outboxAttachmentId: string,
 	outboxMessageId = draftId,
+	query = {},
 ): Promise<APIGatewayProxyResult> =>
 	respond(() =>
 		completeOutboxAttachment(
-			completeContext(outboxAttachmentId, outboxMessageId),
+			completeContext(outboxAttachmentId, outboxMessageId, query),
 			caller(),
 		),
 	);
@@ -618,6 +622,37 @@ describe("completing an attachment (#679)", () => {
 			),
 			null,
 		);
+	});
+});
+
+describe("a mail that may have arrived", () => {
+	it("takes a file, unless the caller says not to", async () => {
+		const { storage } = await install({ status: OutboxMessageStatus.unfiled });
+		const content = Buffer.from("%PDF the plan");
+		const file = {
+			filename: "plan.pdf",
+			contentType: "application/pdf",
+			sizeBytes: content.length,
+		};
+		const query = { mayHaveArrived: false };
+
+		const { outboxAttachmentId, uploadUrl } = mintedBody(await mint(file));
+		await putTo(storage, uploadUrl, content);
+		for (const refused of [
+			await mint(file, draftId, query),
+			await complete(outboxAttachmentId, draftId, query),
+		]) {
+			assert.equal(refused.statusCode, 409);
+			assert.match(refused.body, /may already have arrived/);
+		}
+
+		const [held, ...others] = await client.outboxAttachment.listFor(
+			ACCOUNT_CONFIG_ID,
+			draftId,
+		);
+		assert.equal(held?.state, "Pending");
+		assert.deepEqual(others, []);
+		assert.equal((await complete(outboxAttachmentId)).statusCode, 200);
 	});
 });
 

@@ -1,4 +1,5 @@
 import { mayHaveArrived, type OutboxMessageItem } from "@remit/data-ports";
+import { ConflictError } from "@remit/data-ports/errors";
 import { OutboxMessageStatus } from "@remit/domain-enums";
 
 /**
@@ -43,4 +44,30 @@ export const outboxReasonOf = (
 	return lastError === undefined
 		? EARLIER_ATTEMPT_MAY_HAVE_ARRIVED
 		: `${EARLIER_ATTEMPT_MAY_HAVE_ARRIVED} The last attempt: ${lastError}`;
+};
+
+const MAY_HAVE_ARRIVED_MESSAGE =
+	"This message may already have arrived, so it was not changed or sent again.";
+
+const ASK_THE_PERSON_MESSAGE =
+	"Ask the person it is from: they can edit and send it from the Outbox in the app. Do not write it again as a new message unless they ask for that.";
+
+/**
+ * What to do with a message that may have arrived. The app shows its reason beside
+ * the buttons that edit it and send it again. A caller that has not shown it asks
+ * for a refusal. An edit and a send decide it on the same read their write is
+ * conditional on, so a delivery that settles in between is refused too.
+ */
+export type MayHaveArrived = "Send" | "Refuse";
+
+export const refuseIfItMayHaveArrived = (
+	message: OutboxMessageItem,
+	mayHaveArrived: MayHaveArrived,
+): void => {
+	if (!canArriveTwice(message) || mayHaveArrived === "Send") return;
+	throw new ConflictError(
+		[MAY_HAVE_ARRIVED_MESSAGE, outboxReasonOf(message), ASK_THE_PERSON_MESSAGE]
+			.filter(Boolean)
+			.join(" "),
+	);
 };
