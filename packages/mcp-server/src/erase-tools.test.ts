@@ -380,6 +380,7 @@ describe("delete_account", () => {
 		for (const guess of [{}, { confirmation: email }]) {
 			const asked = await answer("delete_account", { accountId, ...guess });
 			assert.match(String(asked.question), new RegExp(`Remove ${email} `));
+			assert.doesNotMatch(JSON.stringify(asked), /calendar change/);
 			assert.equal(await isRemoved(), false);
 		}
 
