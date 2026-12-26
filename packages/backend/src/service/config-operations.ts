@@ -55,8 +55,7 @@ const toAccountConfigResponse = (
  * Returned by GET /config when no AccountConfig row exists yet for this user.
  * GET must never mutate state, so instead of creating a row we synthesize a
  * stable, empty shape the frontend can render as a "no accounts yet" state.
- * The POST account-creation flow will materialize the real row when the user
- * adds their first account.
+ * The first request that saves something makes the row.
  */
 const emptyConfigResponse = (
 	accountConfigId: string,

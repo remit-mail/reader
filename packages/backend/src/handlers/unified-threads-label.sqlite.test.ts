@@ -55,6 +55,7 @@ beforeEach(() => {
 		messageObjectsInMemory(),
 	);
 	client = {
+		accountConfig: repos.accountConfig,
 		account: repos.account,
 		accountSetting: repos.accountSetting,
 		mailbox: repos.mailbox,
