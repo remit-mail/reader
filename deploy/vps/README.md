@@ -523,7 +523,18 @@ ls .update/snapshots
 
 Go on only when `outcome` is `succeeded`, `targetVersion` is the version that runs
 now, and `runId` is in the list. You go back to `fromVersion`. You need free disk
-space for two more copies of the databases.
+space for three more copies of the databases.
+
+If `fromVersion` is `latest`, find out which release that was. It is the first
+[release](https://github.com/remit-mail/reader/releases) published after the time
+that the first command shows. The last command must show the same id twice. If it
+doesn't, or the image is gone, stay on the version you have.
+
+```bash
+docker image inspect --format '{{.Created}}' ghcr.io/remit-mail/reader/backend:latest
+docker pull ghcr.io/remit-mail/reader/backend:vX.Y.Z
+docker image inspect --format '{{.Id}}' ghcr.io/remit-mail/reader/backend:latest ghcr.io/remit-mail/reader/backend:vX.Y.Z
+```
 
 Before you start, run `remit doctor` and repair what it reports, above all an
 account that can't sign in or whose mail server doesn't answer. Pick a quiet
@@ -567,6 +578,8 @@ Then go back:
    cp -R .update/host-files/<runId>/installed ./installed
    ```
 
+   Go on only when both ended without an error. If one didn't, make room on the
+   disk, remove `snapshot` and `installed`, and run both again.
 2. Stop the stack with `remit down`.
 3. Put the databases back. This deletes nothing: the newer ones move to a folder
    `replaced-<number>` on the same volume.
@@ -583,6 +596,9 @@ Then go back:
        for c in "$from"/*; do
          f=/data/sqlite/${c##*/}
          for g in "$f" "$f-wal" "$f-shm"; do test ! -e "$g" || mv "$g" "$old"; done
+       done
+       for c in "$from"/*; do
+         f=/data/sqlite/${c##*/}
          cp "$c" "$f"
          chown 1000:1000 "$f"
        done'
@@ -594,26 +610,28 @@ Then go back:
 4. Keep the present files in `newer`, and put the older ones back:
 
    ```bash
-   mkdir newer
-   cp -R .env remit docker-compose.sqlite.yml queues.json caddy newer/
+   mkdir newer &&
+   cp -R .env remit docker-compose.sqlite.yml queues.json caddy newer/ &&
    cp -R installed/. .
    ```
 
-5. Set `REMIT_TAG` in `.env` to `fromVersion` and run `remit restart`.
-6. Once the older version works, remove the copies with `rm -r snapshot installed`.
-   They hold everybody's data, and they are in the way the next time. When you are
-   sure that you stay on this version, remove `newer` too, and the newer
-   databases:
+   If the first `cp` fails, make room, remove `newer` and run the block again. If
+   the second one fails, run only that line again.
+5. Set `REMIT_TAG` in `.env` to the version you go back to, as `vX.Y.Z`, and run
+   `remit restart`.
+6. Once the older version works, remove `snapshot` and `installed`. They hold
+   everybody's data, and they are in the way the next time. When you are sure that
+   you stay, remove `newer` and each `replaced-<number>` too:
 
    ```bash
-   docker compose -f docker-compose.sqlite.yml --env-file .env run --rm --no-deps \
-     --entrypoint rm volume-init -r /data/sqlite/replaced-<number>
+   docker compose -f docker-compose.sqlite.yml --env-file .env run --rm --no-deps --entrypoint ls volume-init /data/sqlite
+   docker compose -f docker-compose.sqlite.yml --env-file .env run --rm --no-deps --entrypoint rm volume-init -r /data/sqlite/replaced-<number>
    ```
 
 If the older version doesn't start, you can return to the newer one with
 everything in it. Run `remit down`, and then step 3 with
 `from=/data/sqlite/replaced-<number>` in place of `from=/copy`. Then run
-`cp -R newer/. .` and `remit restart`.
+`cp -R newer/. .` and `remit restart`. Once that works, clean up as in step 6.
 
 Don't go back with `remit update --tag <previous tag>`. It installs the older
 version on the updated database, which that version may not be able to read, and
@@ -628,8 +646,9 @@ never locks its own recovery out.
 
 `rollbackFailed` is the one outcome that needs you. The copies are still there, and
 the previous release's images are still pulled. Follow the steps under "Then go
-back" above, with the `runId` and `fromVersion` from `run.json`. The server is down
-then, so skip the part about the queue.
+back" above, with the `runId` and `fromVersion` from `run.json`, and see above when
+that is `latest`. The server is down then, so skip the part about the queue. There is no newer version to return to: if
+the older one doesn't start either, look at `remit logs migrate backend`.
 
 ### When the queue doesn't get empty
 
