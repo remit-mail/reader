@@ -33,6 +33,8 @@ const CONTRACT_TOOLS: readonly ToolName<"RemitImap.RemitApi">[] = [
 	"get_calendar_event",
 	"update_calendar_event",
 	"delete_calendar_event",
+	"list_open_calendar_changes",
+	"resolve_calendar_change",
 	"list_calendar_free_busy",
 	"list_calendar_tasks",
 	"create_calendar_task",
