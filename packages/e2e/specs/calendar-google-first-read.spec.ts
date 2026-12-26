@@ -3,16 +3,16 @@
  * It runs against the stand-in of `packages/fake-google`, which takes its time
  * for each answer.
  */
-import { type Calendar, waitFor } from "../src/api.js";
+import { ApiClient, type Calendar, waitFor } from "../src/api.js";
 import { expect, test } from "../src/fixtures.js";
 import {
 	addGoogleAccount,
 	eventRequests,
 	google,
-	leaveGoogle,
 	signInAtGoogle,
 } from "../src/google.js";
 import { appendMessages } from "../src/imap.js";
+import { provisionIsolatedRun } from "../src/provision.js";
 import { googleOnly } from "../src/stack.js";
 
 /** Google gives 250 of them at a time. */
@@ -22,10 +22,13 @@ const SOON = { intervalMs: 100 };
 
 test.describe("The first read of a large calendar at Google", () => {
 	googleOnly("a large calendar with slow answers");
-	test.afterEach(({ api }) => leaveGoogle(api));
+	test.afterEach(() => google.slowDown(0));
 
-	test("holds up no mail of another account", async ({ api, run }) => {
+	test("holds up no mail of another account", async () => {
 		test.setTimeout(120_000);
+
+		const run = await provisionIsolatedRun("E2E Google First Read");
+		const api = new ApiClient(run);
 
 		const email = await addGoogleAccount("large");
 		for (let made = 0; made < EVENTS; made += 1) {

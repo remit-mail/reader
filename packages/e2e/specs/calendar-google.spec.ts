@@ -6,6 +6,7 @@
  * in because Google reports it.
  */
 import {
+	ApiClient,
 	type CalendarEventInstance,
 	type ConfigAccount,
 	waitFor,
@@ -15,10 +16,10 @@ import {
 	addGoogleAccount,
 	eventWrites,
 	google,
-	leaveGoogle,
 	signInAtGoogle,
 	titlesAtGoogle,
 } from "../src/google.js";
+import { provisionIsolatedRun } from "../src/provision.js";
 import { googleOnly } from "../src/stack.js";
 
 const WINDOW = { from: "2026-11-02T00:00:00Z", to: "2026-11-09T00:00:00Z" };
@@ -30,11 +31,10 @@ const SOON = { intervalMs: 200 };
 
 test.describe("A calendar at Google", () => {
 	googleOnly("a connected calendar");
-	test.afterEach(({ api }) => leaveGoogle(api));
+	test.afterEach(() => google.slowDown(0));
 
-	test("takes changes from both sides, and gives Google only what the person did", async ({
-		api,
-	}) => {
+	test("takes changes from both sides, and gives Google only what the person did", async () => {
+		const api = new ApiClient(await provisionIsolatedRun("E2E Google"));
 		const email = await addGoogleAccount("calendar");
 		const home = { account: email };
 		const planning = await google.addEvent(home, {
