@@ -6,6 +6,7 @@ import type {
 	MessageItem,
 } from "@remit/data-ports";
 import { isVirtualCopyMailbox } from "@remit/data-ports/virtual-copy";
+import { MessageStatus } from "@remit/domain-enums";
 import {
 	isStorageNotFoundError,
 	type StorageService,
@@ -27,6 +28,7 @@ import {
 	resolveSighting,
 	type SightedMail,
 } from "./mail-identity.js";
+import { uidMailboxIdOf } from "./placement-settled.js";
 import type { IImapConnection } from "./types.js";
 
 /** A stored mail whose content can be held against that of a mail on the server. */
@@ -150,6 +152,8 @@ export type MovedRow = Pick<
 	"messageId" | "status" | "mailboxId" | "uid"
 >;
 
+type KnownRow = Pick<MessageItem, "messageId" | "status" | "bodyStorageKey">;
+
 /**
  * What each sighted UID of a batch is.
  *
@@ -162,7 +166,7 @@ export type MovedRow = Pick<
  * - `NotYet`: the UID waits for the next round.
  */
 export type SightingIdentity =
-	| { kind: "Known"; rows: MessageItem[] }
+	| { kind: "Known"; rows: KnownRow[] }
 	| { kind: "ListedElsewhere"; messageId: string }
 	| { kind: "Moved"; row: MovedRow }
 	| { kind: "NewMail"; messageId: string }
@@ -195,13 +199,21 @@ export interface IdentifiedSightings {
 	bodiesDownloaded: number;
 }
 
-const groupByUid = (rows: MessageItem[]): Map<number, MessageItem[]> => {
-	const byUid = new Map<number, MessageItem[]>();
+const groupByUid = <T extends { uid: number }>(
+	rows: readonly T[],
+): Map<number, T[]> => {
+	const byUid = new Map<number, T[]>();
 	for (const row of rows) {
 		byUid.set(row.uid, [...(byUid.get(row.uid) ?? []), row]);
 	}
 	return byUid;
 };
+
+/** Whether `listByUids` of this folder gives the row, for the UID it has. */
+const isListedIn = (mailboxId: string, row: IdentityCandidate): boolean =>
+	row.status !== MessageStatus.deleted &&
+	row.mailboxId === mailboxId &&
+	uidMailboxIdOf(row) === mailboxId;
 
 /**
  * Tell which stored mail each fetched one is, for a whole batch at once: two
@@ -239,19 +251,32 @@ export const identifySightings = async (
 
 	// Newest first, so of two equal mails the one a move just brought is taken
 	// for it.
-	const unlisted = batch
+	const unread = batch
 		.filter((mail) => !known.has(mail.uid))
 		.sort((a, b) => b.uid - a.uid);
-	if (unlisted.length === 0) return { identities, bodiesDownloaded: 0 };
+	if (unread.length === 0) return { identities, bodiesDownloaded: 0 };
 
 	const candidates = await deps.messageService.listIdentityCandidates(
 		accountConfigId,
 		accountId,
-		unlisted.map((mail) => mail.sentDate),
-		unlisted.flatMap((mail) => canonicalRowId(accountId, mail) ?? []),
+		unread.map((mail) => mail.sentDate),
+		unread.flatMap((mail) => canonicalRowId(accountId, mail) ?? []),
 	);
+	// A move that ended after the first read gave its row the folder and UID of
+	// one of these mails. That row is the mail, not another copy of it.
+	const unreadUids = new Set(unread.map((mail) => mail.uid));
+	const arrived = groupByUid(
+		candidates.filter(
+			(row) => unreadUids.has(row.uid) && isListedIn(mailboxId, row),
+		),
+	);
+	for (const [uid, rows] of arrived) {
+		identities.set(uid, { kind: "Known", rows });
+	}
+	const unlisted = unread.filter((mail) => !arrived.has(mail.uid));
+
 	const knownIds = new Set(
-		[...known.values()].flat().map((row) => row.messageId),
+		[...known.values(), ...arrived.values()].flat().map((row) => row.messageId),
 	);
 	const folder = {
 		mailboxId,
