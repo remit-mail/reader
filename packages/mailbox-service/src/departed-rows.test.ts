@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { RowPlacement } from "@remit/data-ports";
-import { departedOf, unlistedRowsOf } from "./departed-rows.js";
+import { departedOf, MIN_CUT_OFF, unlistedRowsOf } from "./departed-rows.js";
 
 const row = (uid: number) => ({ uid, status: "active" }) as RowPlacement;
 
@@ -32,4 +32,40 @@ test("a mail that a move brings while the folder is read has not left it", async
 		departed.map(({ uid }) => uid),
 		[1],
 	);
+});
+
+test("a row without a UID has left a folder that is shown whole, and the server is never asked for UID 0", async () => {
+	const asked: unknown[] = [];
+	const read = async (listed: number[]) => {
+		const connection = {
+			fetchEnvelopeSnapshots: async (uids: number[]) => {
+				asked.push(...uids);
+				return [];
+			},
+			search: async (criteria: unknown[]) => {
+				if (criteria[0] === "ALL") return listed;
+				asked.push(...criteria.flat(2));
+				return [];
+			},
+		};
+		const messageService = {
+			listUids: async () => [0, 0, 3],
+			listActivePlacements: async (_: string, uids: readonly number[]) =>
+				[row(0), row(0), row(3)].filter(({ uid }) => uids.includes(uid)),
+		};
+		const unlisted = await unlistedRowsOf(
+			connection,
+			messageService,
+			"archive",
+			{ asked: row(0), which: "All" },
+		);
+		return (await departedOf(connection, unlisted)).map(({ uid }) => uid);
+	};
+
+	assert.deepEqual(await read([1, 2]), [0, 0, 3]);
+	// The older mails of a large folder can be out of view.
+	const newest = Array.from({ length: MIN_CUT_OFF }, (_, n) => n + 10);
+	assert.deepEqual(await read(newest), []);
+	assert.ok(asked.includes(3));
+	assert.ok(!asked.includes(0));
 });
