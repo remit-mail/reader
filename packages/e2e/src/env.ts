@@ -155,6 +155,14 @@ export const peopleApiUrl =
 	peoplePort === undefined ? undefined : `http://127.0.0.1:${peoplePort}`;
 
 /**
+ * The stand-in for Google (`packages/fake-google`), which only the source-built
+ * lane runs.
+ */
+const googlePort = process.env.E2E_GOOGLE_PORT;
+export const googleOrigin =
+	googlePort === undefined ? undefined : `http://127.0.0.1:${googlePort}`;
+
+/**
  * The folder with the SQLite files of the deployment. Only the source-built
  * lane has it on this host; on the image lane it is inside a volume.
  */

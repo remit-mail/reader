@@ -319,7 +319,7 @@ retry budget; whatever fails again lands back on it. It redrives five:
 | Dead-letter queue | Why a replay is safe |
 | --- | --- |
 | `remit-body-dlq` | A stored body is skipped, and a message that has left the folder is not fetched there. |
-| `remit-flags-dlq.fifo` | The push acts on the current flag marker, and does nothing once a later flip replaced it. |
+| `remit-flags-dlq.fifo` | The push acts on the current flag marker, and does nothing once a later flip replaced it. A read of a calendar comes through here too. It starts from what is stored, and does nothing for a calendar that is gone or off. |
 | `remit-message-mgmt-dlq` | The push re-reads the move marker and drops one already settled. |
 | `remit-mailbox-mgmt-dlq` | A folder change re-reads the folder's row and does nothing once the folder no longer waits for it. |
 | `remit-mailboxes-dlq.fifo` | The same, and only the folder changes move: a create, rename or delete. |
