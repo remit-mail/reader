@@ -125,16 +125,29 @@ const askForTexts = async (
 		bodyBatchSize,
 	}: Pick<ProcessAccountExportDeps, "services" | "bodyQueue" | "bodyBatchSize">,
 ): Promise<void> => {
-	const jobs = new Map<string, { force: boolean; mails: AccountMail[] }>();
+	const jobs = new Map<
+		string,
+		Pick<AccountMail, "accountId" | "mailboxId" | "uidValidity"> & {
+			force: boolean;
+			mails: AccountMail[];
+		}
+	>();
 	for (const mail of mails) {
+		const { accountId, mailboxId, uidValidity } = mail;
 		const force = mail.bodyStorageKey !== undefined;
-		const key = JSON.stringify([mail.mailboxId, force]);
-		const job = jobs.get(key) ?? { force, mails: [] };
+		const key = JSON.stringify([mailboxId, force]);
+		const job = jobs.get(key) ?? {
+			accountId,
+			mailboxId,
+			uidValidity,
+			force,
+			mails: [],
+		};
 		job.mails.push(mail);
 		jobs.set(key, job);
 	}
-	for (const { force, mails } of jobs.values()) {
-		const [{ accountId, mailboxId, uidValidity }] = mails;
+	for (const job of jobs.values()) {
+		const { accountId, mailboxId, uidValidity, force, mails } = job;
 		for (let from = 0; from < mails.length; from += bodyBatchSize) {
 			const batch = mails.slice(from, from + bodyBatchSize);
 			const claimed = new Set(
