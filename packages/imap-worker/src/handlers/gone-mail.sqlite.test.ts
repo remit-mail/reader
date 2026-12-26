@@ -157,6 +157,33 @@ const push = (w: World, receiveCount: number, ctx = w.ctx()) =>
 		receiveCount,
 	);
 
+/** The most mails that one answer of the store held in full, while `ctx` was used. */
+const largestRead = (
+	w: World,
+): { ctx: ProcessContext; mails: () => number } => {
+	let largest = 0;
+	const message = new Proxy(w.client.message, {
+		get: (target, key) => {
+			const read = Reflect.get(target, key);
+			if (typeof read !== "function") return read;
+			return async (...args: unknown[]) => {
+				const answer = await read.apply(target, args);
+				if (Array.isArray(answer)) {
+					const inFull = answer.filter(
+						(row) => row?.internalDate !== undefined,
+					);
+					largest = Math.max(largest, inFull.length);
+				}
+				return answer;
+			};
+		},
+	});
+	return {
+		ctx: w.ctx({ client: { ...w.client, message } }),
+		mails: () => largest,
+	};
+};
+
 describe("a mail that left its folder without Remit", () => {
 	it("goes from Remit when no folder has it, and the other mail stays", async () => {
 		const { w, inbox, drain } = await arrange();
@@ -506,6 +533,34 @@ describe("a mail that left its folder without Remit", () => {
 		assert.ok(await w.row(labelled.messageId));
 	});
 
+	it("keeps its row when it lost its UID between the two looks at another mail", async () => {
+		const { w, inbox } = await arrange();
+		await w.folder("[Gmail]/All Mail", { specialUse: MailboxSpecialUse.All });
+		const projects = await w.folder("Projects");
+		const erased = await w.message(inbox);
+		const labelled = await w.message(inbox);
+		w.imap.deliver("Projects", mail(labelled.messageIdHeader));
+		await crowd(w, projects);
+		const rebuildWithout = async ({ uid }: SeededMessage) => {
+			w.imap.expunge("INBOX", uid);
+			await w.client.mailbox.update(w.account.accountId, inbox.mailboxId, {
+				cursorState: MailboxCursorState.cursor_invalid,
+			});
+			await w.sync(inbox.mailboxId);
+		};
+		const ctx = w.ctx({ pool: behind(w) });
+		await rebuildWithout(erased);
+		await secondRound(w, inbox, ctx);
+
+		await push(w, 1, ctx);
+		assert.ok(await w.row(erased.messageId));
+		await rebuildWithout(labelled);
+		await push(w, 2, ctx);
+
+		assert.equal(await w.row(erased.messageId), undefined);
+		assert.deepEqual(await placeOf(w, labelled), [inbox.mailboxId, 0]);
+	});
+
 	it("keeps its row when it came back and left again between the two looks", async () => {
 		const { w, inbox } = await arrange();
 		await w.folder("[Gmail]/All Mail", { specialUse: MailboxSpecialUse.All });
@@ -567,6 +622,27 @@ describe("a mail that left its folder without Remit", () => {
 			w.imap.log.length < 30,
 			`${w.imap.log.length} commands for 30 mails`,
 		);
+	});
+
+	it("goes together with many others, of which the store is asked for a part at a time", async () => {
+		const { w, inbox, drain } = await arrange();
+		await crowd(w, inbox);
+		const kept = await w.message(inbox);
+		for (const uid of w.imap.uids("INBOX")) {
+			if (uid !== kept.uid) w.imap.expunge("INBOX", uid);
+		}
+		const { ctx, mails } = largestRead(w);
+
+		await secondRound(w, inbox, ctx);
+		await drain(ctx);
+
+		assert.deepEqual(
+			(await w.client.message.listAllByMailbox(inbox.mailboxId)).map(
+				({ messageId }) => messageId,
+			),
+			[kept.messageId],
+		);
+		assert.ok(mails() <= 500, `${mails()} mails in one answer`);
 	});
 });
 

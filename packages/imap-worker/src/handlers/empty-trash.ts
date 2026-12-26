@@ -323,6 +323,8 @@ export const handleEmptyTrash = async (
 						connection,
 						held,
 					);
+					// Nothing is written to a held row of a spared uid. The row that
+					// spared it stands for the mail.
 					const swept = await claimForErase(
 						messageService,
 						accountId,
@@ -362,19 +364,20 @@ export const handleEmptyTrash = async (
 						"MayReturn",
 					);
 
-					// Nothing is written to a held row of a spared uid. The row that
-					// spared it stands for the mail.
-					const spared = held.filter(({ uid }) => unproven.has(uid));
-					const revertedCount = await handBackMarkedRows([
-						...notOnServer,
-						...spared,
-					]);
+					const unprovenRows = held.filter(({ uid }) => unproven.has(uid));
 					// These rows and the server don't agree. The rebuild gives each row its
-					// own uid, and the user can empty Trash again.
-					if (spared.length > 0) {
+					// own uid, and the user can empty Trash again. The folder is marked
+					// before the rows go back, so no job starts from them.
+					if (unprovenRows.length > 0) {
 						await mailboxService.update(accountId, trashMailboxId, {
 							cursorState: MailboxCursorState.cursor_invalid,
 						});
+					}
+					const revertedCount = await handBackMarkedRows([
+						...notOnServer,
+						...unprovenRows,
+					]);
+					if (unprovenRows.length > 0) {
 						await emitMailboxResync(emitFrom(ctx), {
 							accountId,
 							mailboxId: trashMailboxId,

@@ -44,7 +44,7 @@ import {
 import { emitMailboxResync } from "./message-move.js";
 
 /** Keeps an event far below what a queue takes. */
-const MAILS_PER_SECOND_LOOK = 5000;
+const MAILS_PER_SECOND_LOOK = 1000;
 
 /** What the job holds in memory at once. Each such part can read every folder. */
 const MAILS_PER_SEARCH = 20_000;
@@ -223,7 +223,13 @@ const search = async (
 			rows.set(row.messageId, row);
 		}
 	}
-	if (givenBack?.uid === 0 && (soughtBefore?.includes(0) ?? true)) {
+	if (
+		givenBack?.uid === 0 &&
+		(!soughtBefore ||
+			soughtBefore.some(
+				({ messageId, uid }) => messageId === givenBack.messageId && uid === 0,
+			))
+	) {
 		rows.set(givenBack.messageId, givenBack);
 	}
 	if (rows.size === 0) return true;
@@ -238,7 +244,7 @@ const search = async (
 		isOwn(row) ||
 		(isGivenBack(row) && row.abandonedMutation !== MessageMutation.none);
 	const found: Found[] = [];
-	const unproven: number[] = [];
+	const unproven: NonNullable<typeof soughtBefore> = [];
 	let isAnotherLookDue = false;
 	const settle = async (
 		mail: SoughtMail,
@@ -263,7 +269,7 @@ const search = async (
 			count.inDoubt += 1;
 			await keep(row);
 		} else if (!where.isCertain && !soughtBefore) {
-			unproven.push(row.uid);
+			unproven.push({ messageId: row.messageId, uid: row.uid });
 		} else if (
 			!(isErase && isOwn(row)) &&
 			((await hasLabels(ctx, row)) ||

@@ -14,8 +14,8 @@ const ROWS_PER_READ = 5000;
 export interface UnlistedRowsOptions {
 	/** The mail that a person moved or deleted. */
 	asked?: Pick<RowPlacement, "uid">;
-	/** Only the rows with one of these UIDs. */
-	among?: readonly number[];
+	/** Only these rows, and only while they still have the same UID. */
+	among?: readonly Pick<RowPlacement, "messageId" | "uid">[];
 	/** `Settled` leaves out the rows that were given back (`isGivenBack`). */
 	which: "All" | "Settled";
 }
@@ -43,7 +43,9 @@ export const unlistedRowsOf = async (
 		shownFrom = Number.POSITIVE_INFINITY;
 		for (const uid of listed) shownFrom = Math.min(shownFrom, uid);
 	}
-	const wanted = among && new Set(among);
+	const wanted = among && new Set(among.map(({ uid }) => uid));
+	const wantedAt =
+		among && new Map(among.map(({ messageId, uid }) => [messageId, uid]));
 	const unlisted = (await messageService.listUids(mailboxId)).filter(
 		(uid) =>
 			!listed.has(uid) &&
@@ -59,7 +61,7 @@ export const unlistedRowsOf = async (
 			some,
 			which,
 		)) {
-			rows.push(row);
+			if (!wantedAt || wantedAt.get(row.messageId) === row.uid) rows.push(row);
 		}
 	}
 	return rows;
