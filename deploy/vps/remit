@@ -551,23 +551,31 @@ restore_owner_mode() {
 # the fact leaves the secrets world-readable for the length of the write. The
 # original's owner and mode are then restored onto it, so the rename preserves
 # who owns .env rather than adopting the temp file's writer (reader#273).
+#
+# printf writes the file and not awk, because busybox's awk, the updater's, says
+# nothing when a disk is full.
 set_var() {
 	_k=$1
 	_v=$2
 	_own=$(owner_mode_of "$REMIT_DIR/.env")
 	rm -f "$REMIT_DIR/.env.tmp"
-	(
-		umask 077
-		# The key is written once, in place of its first line, and every later
-		# line with the same key is dropped: Compose reads the last duplicate, so
-		# a stray second line would otherwise override the value written here.
+	# The key is written once, in place of its first line, and every later
+	# line with the same key is dropped: Compose reads the last duplicate, so
+	# a stray second line would otherwise override the value written here.
+	if ! _env=$(
 		_k="$_k" _v="$_v" awk '
 			BEGIN { k = ENVIRON["_k"]; v = ENVIRON["_v"]; done = 0 }
 			index($0, k "=") == 1 { if (!done) print k "=" v; done = 1; next }
 			{ print }
 			END { if (!done) print k "=" v }
-		' "$REMIT_DIR/.env" >"$REMIT_DIR/.env.tmp"
-	)
+		' "$REMIT_DIR/.env"
+	) || ! (
+		umask 077
+		printf '%s\n' "$_env" >"$REMIT_DIR/.env.tmp"
+	); then
+		rm -f "$REMIT_DIR/.env.tmp"
+		die "$REMIT_DIR/.env could not be written, so it is as it was"
+	fi
 	restore_owner_mode "$REMIT_DIR/.env.tmp" "$_own"
 	fsync_path "$REMIT_DIR/.env.tmp"
 	mv "$REMIT_DIR/.env.tmp" "$REMIT_DIR/.env"
@@ -649,9 +657,14 @@ apply() {
 	check_migrate
 }
 
-# A command that starts services would start them in the middle of an update.
+# A command that starts services would start them in the middle of an update, so
+# it refuses while one runs, and finishes one that was cut off first.
 no_update_runs() {
-	! have flock || flock -n "$REMIT_DIR" true || die "$UPDATE_RUNNING"
+	have flock || return 0
+	flock -n "$REMIT_DIR" true || die "$UPDATE_RUNNING"
+	if cut_off_run; then
+		(lock_acquire && finish_cut_off_run)
+	fi
 }
 
 cmd_restart() {
@@ -665,10 +678,6 @@ cmd_restart() {
 		shift
 	done
 	no_update_runs
-	if have flock && cut_off_run; then
-		(lock_acquire && recover_run) || true
-		stop_when_not_back
-	fi
 	# An unscoped `up` never names a service behind a profile, so without this
 	# the line printed at the end is false for the observability containers: a
 	# raised REMIT_METRICS_RETENTION never reaches VictoriaMetrics and the
@@ -1186,7 +1195,10 @@ atomic_write() {
 	(
 		umask 077
 		cat >"$_aw_tmp"
-	)
+	) || {
+		rm -f "$_aw_tmp"
+		return 1
+	}
 	mv "$_aw_tmp" "$1"
 }
 
@@ -3052,7 +3064,12 @@ roll_back() {
 	# $RUN_FROM's wrapper, not this release's compose file driving the previous
 	# release's images. The tag goes first, so a run cut off in between never leaves
 	# this release's images under $RUN_FROM's compose file.
-	set_var REMIT_TAG "$RUN_FROM"
+	if ! (set_var REMIT_TAG "$RUN_FROM"); then
+		terminate rollbackFailed \
+			"$_why, and the previous version, $RUN_FROM, could not be put back in $REMIT_DIR/.env. Copies of the deployment's own files from before the update are at $(host_files_dir "$RUN_ID")/installed." \
+			"remit logs backend"
+		return 1
+	fi
 	REMIT_TAG=$RUN_FROM
 	export REMIT_TAG
 	if ! restore_host_files "$RUN_ID"; then
@@ -3266,7 +3283,10 @@ run_update() {
 	# Before the start, never at commit. If the updater dies and the host
 	# reboots, the restart policy has to bring up binaries that match the
 	# migrated database.
-	set_var REMIT_TAG "$_target"
+	if ! (set_var REMIT_TAG "$_target"); then
+		roll_back "$_target could not be written to $REMIT_DIR/.env"
+		return 1
+	fi
 	RUN_RESTORED=no
 	phase starting "Starting $_target." "remit logs backend"
 	if ! start_gate_set "$_target"; then
@@ -3383,11 +3403,24 @@ cut_off_run() {
 	[ "$(breadcrumb_get resumable || true)" = "yes" ]
 }
 
-# Ends the command when the version that ran did not come back, since what that
-# left needs a person. A service that something holds down doesn't end it: the
-# next release may be what repairs that.
-stop_when_not_back() {
-	[ "$(json_string "$(cat "$STATE_DIR/run.json")" outcome)" != "rollbackFailed" ] || exit 1
+# With set -e on, as `update --recover` has it: a step that fails ends the update
+# there, and its record stays for the next command. This one goes on only after
+# an outcome that needs no person, or when a service is all that something holds
+# down, because the next release may be what repairs that. While there is a
+# record, the record says so and not run.json: what it would put back later is
+# older than what this command lets people store.
+finish_cut_off_run() {
+	set +e
+	(
+		set -e
+		recover_run
+	)
+	set -e
+	case "$(breadcrumb_get phase || json_string "$(cat "$STATE_DIR/run.json")" outcome)" in
+	committing | succeeded | rolledBack | abandoned) ;;
+	rollbackFailed) exit 1 ;;
+	*) die "the update that was cut off could not be finished (see above), so nothing else was done. Run '$PROG restart' to try again." ;;
+	esac
 }
 
 # --- the command ------------------------------------------------------------
@@ -3528,8 +3561,7 @@ cmd_update() {
 	fi
 
 	if [ -z "${REMIT_UPDATE_HANDOFF:-}" ] && cut_off_run; then
-		(recover_run) || true
-		stop_when_not_back
+		finish_cut_off_run
 		do_check || true
 	fi
 

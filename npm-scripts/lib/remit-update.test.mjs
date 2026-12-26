@@ -179,6 +179,18 @@ function messageSubjects(dbPath) {
 	return rows.map((r) => r.subject);
 }
 
+// Killed with the database open, so the log is left beside it.
+function leaveInTheLog({ liveDb }, subject) {
+	spawnSync("node", [
+		"-e",
+		`const { DatabaseSync } = require("node:sqlite");
+		const db = new DatabaseSync(${JSON.stringify(liveDb)});
+		db.exec("INSERT INTO message VALUES (2, '${subject}')");
+		process.kill(process.pid, "SIGKILL");`,
+	]);
+	assert.ok(statSync(`${liveDb}-wal`).size > 0);
+}
+
 // The live database as a host reboot after the commit finds it: the release's
 // migration applied, and a message the running instance wrote afterwards.
 function applyMigrationAndWrite(dbPath, subject) {
@@ -1618,8 +1630,19 @@ describe("the restore", () => {
 		.split("--- volume script ---")
 		.find((s) => s.includes("chown -R"));
 
-	it("unlinks the WAL and shared-memory sidecars before the copy takes the database's place", () => {
-		assert.match(restore, /rm -f \$db-wal \$db-shm\n.* mv \$db\.part \$db;/);
+	it("leaves nothing of the write-ahead log that was beside the database", () => {
+		const box = sandbox({ realDb: true, scenario: { probe: "ok" } });
+		mkdirSync(join(box.state, "snapshots", "run-1"), { recursive: true });
+		copyFileSync(box.liveDb, join(box.state, "snapshots", "run-1", DB_FILE));
+		leaveInTheLog(box, "of the new version");
+		box.writeBreadcrumb({
+			runId: "run-1",
+			fromVersion: "v1.0.0",
+			restored: "no",
+			phase: "rollingBack",
+		});
+		assert.equal(box.run(["update", "--recover"]).status, 0);
+		assert.deepEqual(messageSubjects(box.liveDb), ["hello"]);
 	});
 
 	// A copy towards the live database that stops halfway.
@@ -3017,15 +3040,7 @@ describe("the copy of the databases holds everything stored until the server sto
 
 	it("takes in what is still in the write-ahead log", () => {
 		const box = sandbox({ realDb: true, scenario: { probe: "ok" } });
-		// Killed with the database open, so the log is left beside it.
-		spawnSync("node", [
-			"-e",
-			`const { DatabaseSync } = require("node:sqlite");
-			const db = new DatabaseSync(${JSON.stringify(box.liveDb)});
-			db.exec("INSERT INTO message VALUES (2, 'in the log')");
-			process.kill(process.pid, "SIGKILL");`,
-		]);
-		assert.ok(statSync(`${box.liveDb}-wal`).size > 0);
+		leaveInTheLog(box, "in the log");
 		assert.equal(box.run(["update"]).status, 0);
 		assert.deepEqual(messageSubjects(box.snapshotDb()), [
 			"hello",
@@ -3097,7 +3112,12 @@ describe("an update at a shell that was cut off", () => {
 		assert.ok(!existsSync(record(box)));
 	});
 
-	for (const command of [["restart"], ["update", "--recover"]]) {
+	for (const command of [
+		["restart"],
+		["update", "--recover"],
+		["sign-up", "on"],
+		["mcp", "enable"],
+	]) {
 		it(`is finished by remit ${command.join(" ")}`, async () => {
 			const box = await cutOffAtAShell();
 			const result = box.run(command);
@@ -3126,6 +3146,95 @@ describe("an update at a shell that was cut off", () => {
 			assert.ok(!box.log().includes("compose up"));
 		});
 	}
+
+	// A file size limit stands in for the full disk: the small files still fit.
+	// Busybox's awk, the updater's, reports no failed write.
+	for (const [command, awk] of [
+		["restart", 'exec "$awk" "$@"'],
+		["update", 'exec "$awk" "$@"'],
+		["update --recover", '"$awk" "$@" || true'],
+	]) {
+		it(`keeps .env whole when remit ${command} can't write it`, () => {
+			const box = sandbox({
+				operatorShell: true,
+				scenario: { probe: "ok" },
+				dotenv: ["#".repeat(20_000), "FAKE_KMS_DATAKEY=key"],
+			});
+			const awkPath = spawnSync("sh", ["-c", "command -v awk"], {
+				encoding: "utf8",
+			}).stdout.trim();
+			writeExecutable(
+				join(box.dir, "bin", "awk"),
+				`#!/bin/sh\nawk=${awkPath}\n${awk}\n`,
+			);
+			mkdirSync(dirname(record(box)), { recursive: true });
+			writeFileSync(
+				record(box),
+				"runId=run-1\nfromVersion=v0.9.0\nrestored=yes\nphase=rollingBack\nresumable=yes\n",
+			);
+			const env = join(box.deployment, ".env");
+			const before = readFileSync(env, "utf8");
+			const result = spawnSync(
+				"sh",
+				["-c", `trap "" XFSZ; ulimit -f 20; exec sh ${REMIT} ${command}`],
+				{ env: box.env, encoding: "utf8" },
+			);
+			assert.notEqual(result.status, 0);
+			assert.equal(readFileSync(env, "utf8"), before);
+			assert.ok(!box.log().includes("compose up"));
+		});
+	}
+
+	it("goes no further when its outcome can't be written", () => {
+		const box = sandbox({ operatorShell: true, scenario: { probe: "ok" } });
+		const update = dirname(record(box));
+		mkdirSync(update, { recursive: true });
+		const cutOff =
+			"runId=run-1\nfromVersion=v0.9.0\nrestored=yes\nphase=rollingBack\nresumable=yes\n";
+		writeFileSync(record(box), cutOff);
+		writeExecutable(
+			join(box.dir, "bin", "cat"),
+			`#!/bin/sh
+[ $# -gt 0 ] || { head -c 20; exit 1; }
+exec /bin/cat "$@"
+`,
+		);
+		assert.notEqual(box.run(["restart"]).status, 0);
+		assert.equal(readFileSync(record(box), "utf8"), cutOff);
+		assert.ok(!box.log().includes("compose up"));
+	});
+
+	it("goes no further when its record can't say that the check passed", () => {
+		const box = sandbox({ operatorShell: true, scenario: { probe: "ok" } });
+		mkdirSync(dirname(record(box)), { recursive: true });
+		writeFileSync(
+			record(box),
+			"runId=run-1\nservices=web\nrestored=no\nphase=verifying\nresumable=yes\n",
+		);
+		writeExecutable(
+			join(box.dir, "bin", "mv"),
+			`#!/bin/sh
+! grep -qs phase=committing "$1" || exit 1
+exec /bin/mv "$@"
+`,
+		);
+		assert.notEqual(box.run(["restart"]).status, 0);
+		assert.ok(!box.log().includes("--remove-orphans"));
+	});
+
+	it("lets the next release in when a service is all that is held down", () => {
+		const box = sandbox({
+			operatorShell: true,
+			scenario: { probe: "ok", up_fail: "web" },
+		});
+		mkdirSync(dirname(record(box)), { recursive: true });
+		writeFileSync(
+			record(box),
+			"runId=run-1\nservices=web\nphase=committing\nresumable=yes\n",
+		);
+		box.run(["update"]);
+		assert.equal(box.dotenv("REMIT_TAG"), "v1.5.0");
+	});
 
 	it("is left alone when its record is of an earlier release", () => {
 		const box = sandbox({ operatorShell: true, scenario: { probe: "ok" } });
