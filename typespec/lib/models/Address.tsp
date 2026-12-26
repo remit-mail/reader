@@ -212,6 +212,10 @@ model Address {
     sk: [EnvelopeAddress.envelopeAddressId],
   }
 )
+@Drizzle.indexDef(
+  "envelope_address_by_address_id",
+  [EnvelopeAddress.addressId, EnvelopeAddress.messageId]
+)
 model EnvelopeAddress {
   @doc("Primary identifier")
   @visibility(Lifecycle.Read)
