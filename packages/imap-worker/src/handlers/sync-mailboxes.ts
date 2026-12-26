@@ -125,11 +125,11 @@ export const syncMailboxes = async (
 	};
 	const binder: ConfigBinderDeps = {
 		repositories: client,
-		appointFolderRole: (configId, accountId, role, mailboxId, lastKnownPath) =>
+		appointFolderRole: (configId, owner, role, mailboxId, lastKnownPath) =>
 			writeFolderRoleAppointment(
 				client.accountSetting,
 				configId,
-				accountId,
+				owner,
 				role as CanonicalMailboxRoleValue,
 				mailboxId,
 				lastKnownPath,
@@ -256,7 +256,7 @@ const syncMailboxesForAccount = async (
 	const bound = await bindImportedFolders(
 		binder,
 		account.accountConfigId,
-		accountId,
+		account,
 	);
 	if (Object.values(bound).some((count) => count > 0)) {
 		log.info({ accountId, ...bound }, "Bound imported folder references");
