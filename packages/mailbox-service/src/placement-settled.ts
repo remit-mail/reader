@@ -1,5 +1,9 @@
 import type { MessageItem } from "@remit/data-ports";
-import { MessageMutation, MessageStatus } from "@remit/domain-enums";
+import {
+	MessageMutation,
+	MessageStatus,
+	MessageSyncStatus,
+} from "@remit/domain-enums";
 
 /**
  * Whether the message row's placement is still an unconfirmed local write
@@ -26,6 +30,17 @@ export const isPlacementUnsettled = (
 ): boolean =>
 	message.status === MessageStatus.moving ||
 	message.status === MessageStatus.deleting;
+
+/**
+ * Whether a move or delete was given up on this row. Its UID may have left the
+ * folder, and only the search of a PLACEMENT_MOVE_PUSH, which asks every folder,
+ * may say that the mail is gone.
+ */
+export const isGivenBack = (
+	message: Pick<MessageItem, "status" | "syncStatus">,
+): boolean =>
+	message.status === MessageStatus.active &&
+	message.syncStatus === MessageSyncStatus.abandoned;
 
 /**
  * Whether a permanent delete of this one message is what the row waits for.

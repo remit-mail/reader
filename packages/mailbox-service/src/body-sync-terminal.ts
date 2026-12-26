@@ -2,7 +2,11 @@ import type { IMessageRepository } from "@remit/data-ports";
 import type { StorageService } from "@remit/storage-service";
 import type { BodySyncLogger } from "./body-sync.js";
 import { isMessageGoneFromOpenMailbox } from "./message-presence.js";
-import { isPlacementUnsettled, uidMailboxIdOf } from "./placement-settled.js";
+import {
+	isGivenBack,
+	isPlacementUnsettled,
+	uidMailboxIdOf,
+} from "./placement-settled.js";
 import type { IImapConnection } from "./types.js";
 
 /**
@@ -140,15 +144,17 @@ export const resolveExhaustedBodySyncFailures = async (
 		if (await isMessageGoneFromOpenMailbox(connection, message.uid)) {
 			const removed =
 				!isPlacementUnsettled(message) &&
+				!isGivenBack(message) &&
 				(await deps.messageService.deleteIfPlacement(messageId, {
 					status: message.status,
+					syncStatus: message.syncStatus,
 					mailboxId: message.mailboxId,
 					uid: message.uid,
 				}));
 			if (!removed) {
 				deps.log.info(
 					{ accountId, mailboxId, messageId, uid: message.uid },
-					"Message left this folder, but its row changed or waits for its own move or delete; nothing removed",
+					"Message left this folder, but its row changed or waits for its own move, delete or search; nothing removed",
 				);
 				continue;
 			}

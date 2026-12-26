@@ -1,23 +1,67 @@
-import type { IMailboxRepository } from "@remit/data-ports";
+import type {
+	AccountItem,
+	IMailboxRepository,
+	MailboxItem,
+} from "@remit/data-ports";
+import { isVirtualCopyMailbox } from "@remit/data-ports/virtual-copy";
 import {
 	type FlatMailboxInfo,
 	type IImapConnection,
+	isFolderClosedUpstream,
 	isNoSelect,
 	type MailFinder,
+	parseImapAttributes,
 } from "@remit/mailbox-service";
+import type { EmitEvent } from "../emit.js";
+import type { PlacementMovePushEvent } from "../events.js";
 
 /**
- * Whether a mail that is not at its uid, or that has none, may still be in some
- * folder.
+ * Has every folder asked for the mail of a row that was given back. The push job
+ * does it, outside the account's line, so nothing else waits for the answer.
+ */
+export const requestSearch = async (
+	emit: EmitEvent,
+	{ accountId, accountConfigId }: AccountItem,
+	messageId: string,
+): Promise<void> => {
+	const event: Omit<PlacementMovePushEvent, "eventId" | "timestamp"> = {
+		type: "PLACEMENT_MOVE_PUSH",
+		accountId,
+		accountConfigId,
+		messageId,
+	};
+	await emit(event);
+};
+
+/** Puts one question to the mail server, on a connection that is free for it. */
+export type AskServer = <T>(
+	question: (connection: IImapConnection) => Promise<T>,
+) => Promise<T>;
+
+export type Whereabouts =
+	/** `mailbox` is absent for a folder that Remit has no row for yet. */
+	| { kind: "Found"; fullPath: string; mailbox?: MailboxItem }
+	/** A folder may hold the mail, or could not be asked. */
+	| { kind: "InDoubt" }
+	| { kind: "Nowhere" };
+
+interface SearchDeps {
+	mailboxService: Pick<IMailboxRepository, "listAllByAccount">;
+	findMail: MailFinder;
+}
+
+/**
+ * Which folder holds a mail that is not at its uid, or that has none. A copy
+ * that another row stands for is not this mail.
  *
- * It answers "moved or gone", never "moved here": a second copy of the mail
- * looks the same, so binding the row to a sighting is left to sync, which asks
- * the source folder first. A copy that another row stands for is not this mail.
- * Only a "no" from every folder makes the mail gone: a folder that cannot be
- * asked throws, and a mail that nothing can be recognised by may be anywhere.
+ * Only a "no" from every folder makes the mail gone. A folder that cannot be
+ * opened leaves doubt, and so does a mail that nothing can be recognised by.
+ * `onDoubt` says whether the search then goes on: a later folder can still show
+ * the mail, but a caller that only asks whether it is gone has its answer.
  *
  * The folders are the ones the server lists now, not the ones Remit has rows
- * for: another client can have made the folder it moved the mail to.
+ * for: another client can have made the folder it moved the mail to. A view such
+ * as All Mail holds a second copy, so it is asked last and a real folder wins.
  *
  * The folders are asked one after the other, so a mail can move from one that is
  * still to be asked to one that has already answered. Every answer is then
@@ -25,42 +69,72 @@ import {
  * the folder's UIDNEXT (RFC 9051 2.3.1.1), so the "no" counts only when no
  * folder got any mail between its answer and the end of the search.
  */
-export const mayStillExist = async (
-	deps: {
-		connection: IImapConnection;
-		mailboxService: Pick<IMailboxRepository, "listAllByAccount">;
-		findMail: MailFinder;
-	},
+export const whereaboutsOf = async (
+	{ ask, mailboxService, findMail }: SearchDeps & { ask: AskServer },
 	accountId: string,
-): Promise<boolean> => {
-	const { connection, findMail } = deps;
-	const known = await deps.mailboxService.listAllByAccount(accountId);
+	onDoubt: "Stop" | "GoOn",
+): Promise<Whereabouts> => {
+	const known = await mailboxService.listAllByAccount(accountId);
 	const before = new Map<string, string>();
-	for (const { fullPath } of await selectableFolders(connection)) {
-		const arrivals = await arrivalsOf(connection, fullPath);
-		if (arrivals === undefined) return true;
+	let isInDoubt = false;
+	for (const fullPath of await ask(foldersToAsk)) {
+		const mailbox = known.find((row) => row.fullPath === fullPath);
+		const { kind, arrivals } = await ask(async (connection) => {
+			const arrivals = await arrivalsOf(connection, fullPath);
+			const search = await findMail(connection, mailbox ?? { fullPath });
+			return { kind: search.kind, arrivals };
+		}).catch((error: unknown) => {
+			if (!isFolderClosedUpstream(error)) throw error;
+			return { kind: "Unclear" as const, arrivals: undefined };
+		});
+		if (kind === "Found") return { kind, fullPath, mailbox };
+		if (kind !== "Absent" || arrivals === undefined) {
+			if (onDoubt === "Stop") return { kind: "InDoubt" };
+			isInDoubt = true;
+			continue;
+		}
 		before.set(fullPath, arrivals);
-		const folder = known.find((row) => row.fullPath === fullPath);
-		const search = await findMail(connection, folder ?? { fullPath });
-		if (search.kind !== "Absent") return true;
 	}
-	const after = await selectableFolders(connection);
-	if (after.length !== before.size) return true;
-	for (const { fullPath } of after) {
-		const arrivals = await arrivalsOf(connection, fullPath);
+	if (isInDoubt) return { kind: "InDoubt" };
+
+	const after = await ask(foldersToAsk);
+	if (after.length !== before.size) return { kind: "InDoubt" };
+	for (const fullPath of after) {
+		const arrivals = await ask((connection) =>
+			arrivalsOf(connection, fullPath),
+		);
 		if (arrivals === undefined || arrivals !== before.get(fullPath)) {
-			return true;
+			return { kind: "InDoubt" };
 		}
 	}
-	return false;
+	return { kind: "Nowhere" };
 };
 
-const selectableFolders = async (
-	connection: IImapConnection,
-): Promise<FlatMailboxInfo[]> =>
-	(await connection.listMailboxes()).filter(
+/** Whether the mail may still be in some folder. It answers "moved or gone", never "moved here". */
+export const mayStillExist = async (
+	{ connection, ...deps }: SearchDeps & { connection: IImapConnection },
+	accountId: string,
+): Promise<boolean> => {
+	const ask: AskServer = (question) => question(connection);
+	const found = await whereaboutsOf({ ask, ...deps }, accountId, "Stop");
+	return found.kind !== "Nowhere";
+};
+
+/** The folders that can hold mail, views last. */
+const foldersToAsk = async (connection: IImapConnection): Promise<string[]> => {
+	const folders = (await connection.listMailboxes()).filter(
 		({ attributes }) => !isNoSelect(attributes),
 	);
+	const isView = ({ fullPath, attributes }: FlatMailboxInfo): boolean =>
+		isVirtualCopyMailbox({
+			fullPath,
+			specialUse: parseImapAttributes(attributes).specialUse,
+		});
+	return [
+		...folders.filter((folder) => !isView(folder)),
+		...folders.filter(isView),
+	].map(({ fullPath }) => fullPath);
+};
 
 /**
  * What changes when a mail arrives in the folder; none when the server does not

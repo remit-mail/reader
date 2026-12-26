@@ -170,14 +170,18 @@ export const isStoredMailAt = async (
  * already held (issue #1122). Where nothing was delivered, the highest is simply
  * the newest copy that was there before, and a caller that has not ruled that
  * case out binds itself to that one.
+ *
+ * What is known about the mail is read once, for every folder that is asked.
  */
 export const mailFinderFor = (
 	deps: FindMailDeps,
 	account: AccountScope,
 	messageId: string,
 ): MailFinder => {
+	let stored: Awaited<ReturnType<typeof storedRowOf>>;
 	return async (connection, { mailboxId, fullPath, uidValidity }) => {
-		const row = await storedRowOf(deps, account, messageId);
+		stored ??= await storedRowOf(deps, account, messageId);
+		const row = stored;
 		if (row === undefined) return { kind: "Unsearchable" };
 		const named = isValidMessageId(row.messageIdHeader);
 		if (!named && (await storedHashOf(deps, row)) === undefined) {
