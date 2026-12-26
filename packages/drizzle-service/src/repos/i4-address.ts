@@ -403,10 +403,11 @@ export class AddressRepo implements IAddressRepository {
 		roles: JunkRoleMailboxes,
 	): Promise<void> {
 		const now = Date.now();
-		const withhold = withholdSql(roles, now, JUNK_MOVE, messageId);
-		await this.db.run(boundToDrizzle(withhold.sql, withhold.params));
+		// No address fits both. In this order, one that is marked here is not read again.
 		const restore = restoreSql(roles, now, messageId);
 		await this.db.run(boundToDrizzle(restore.sql, restore.params));
+		const withhold = withholdSql(roles, now, JUNK_MOVE, messageId);
+		await this.db.run(boundToDrizzle(withhold.sql, withhold.params));
 	}
 
 	async getAddress(
