@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { after, before, describe, test } from "node:test";
-import { MailboxSyncStatus } from "@remit/domain-enums";
+import { MailboxCursorState, MailboxSyncStatus } from "@remit/domain-enums";
 import { NODE_SQLITE_LIMITS } from "../bound-parameters.js";
 import { mailboxTable } from "../schema.js";
 import { openMemorySqlite } from "../sqlite.js";
@@ -54,6 +54,84 @@ describe("MailboxRepo (sqlite)", () => {
 
 	after(async () => {
 		await close();
+	});
+
+	test("stampCounted moves up only the asked folders that are done", async () => {
+		const accountId = randomUUID();
+		const folder = async (
+			fullPath: string,
+			lastMessageSyncAt: number,
+			initialSyncCompletedAt: number | undefined,
+		) =>
+			mailboxCreated(
+				await repo.create({
+					...makeMailboxInput(accountId, fullPath),
+					lastMessageSyncAt,
+					initialSyncCompletedAt,
+				}),
+			).mailboxId;
+		const done = await folder("Done", 10, 20);
+		const halfway = await folder("Halfway", 30, 20);
+		const never = await folder("Never", 0, undefined);
+		const later = await folder("Later", 60, 60);
+		const notAsked = await folder("Not asked", 10, 20);
+
+		await repo.stampCounted(accountId, [done, halfway, never, later], 50);
+
+		const stamps = async (mailboxId: string) => {
+			const row = await repo.get(accountId, mailboxId);
+			return [row.lastMessageSyncAt, row.initialSyncCompletedAt];
+		};
+		assert.deepEqual(await stamps(done), [10, 50]);
+		assert.deepEqual(await stamps(halfway), [30, 20]);
+		assert.deepEqual(await stamps(never), [0, undefined]);
+		assert.deepEqual(await stamps(later), [60, 60]);
+		assert.deepEqual(await stamps(notAsked), [10, 20]);
+	});
+
+	test("stampCounted leaves a folder that waits for its delete the time of that delete", async (t) => {
+		t.mock.timers.enable({ apis: ["Date"], now: 1000 });
+		const accountId = randomUUID();
+		const { mailboxId } = mailboxCreated(
+			await repo.create({
+				...makeMailboxInput(accountId),
+				lastMessageSyncAt: 10,
+				initialSyncCompletedAt: 20,
+			}),
+		);
+		t.mock.timers.tick(1000);
+		await repo.transition(accountId, mailboxId, {
+			from: [MailboxSyncStatus.synced],
+			to: MailboxSyncStatus.deleting,
+		});
+		t.mock.timers.tick(1000);
+
+		await repo.stampCounted(accountId, [mailboxId], 3000);
+
+		const waiting = await repo.get(accountId, mailboxId);
+		assert.equal(waiting.syncStatus, MailboxSyncStatus.deleting);
+		assert.equal(waiting.initialSyncCompletedAt, 3000);
+		assert.equal(waiting.updatedAt, 2000);
+	});
+
+	test("markCursorInvalid leaves a folder that waits for its delete the time of that delete", async (t) => {
+		t.mock.timers.enable({ apis: ["Date"], now: 1000 });
+		const accountId = randomUUID();
+		const { mailboxId } = mailboxCreated(
+			await repo.create(makeMailboxInput(accountId)),
+		);
+		t.mock.timers.tick(1000);
+		await repo.transition(accountId, mailboxId, {
+			from: [MailboxSyncStatus.synced],
+			to: MailboxSyncStatus.deleting,
+		});
+		t.mock.timers.tick(1000);
+
+		await repo.markCursorInvalid(accountId, mailboxId, 1);
+
+		const waiting = await repo.get(accountId, mailboxId);
+		assert.equal(waiting.cursorState, MailboxCursorState.cursor_invalid);
+		assert.equal(waiting.updatedAt, 2000);
 	});
 
 	test("highestModseq round-trips a value above 2^53 without loss (reader#9)", async () => {

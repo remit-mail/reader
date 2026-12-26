@@ -14,9 +14,11 @@ import {
 import { buildFilterConfig } from "@remit/mailbox-service/filter-config";
 import { isAccountDeleted, stopWhenRemoved } from "../account-check.js";
 import type { ProcessContext } from "../context.js";
+import { emitFrom } from "../emit.js";
 import type { SyncMessageBodyEvent } from "../events.js";
 import { withOAuthLifecycle } from "../with-oauth-lifecycle.js";
 import { buildLifecycleDeps } from "../with-oauth-lifecycle-deps.js";
+import { requestSearch } from "./departed-message.js";
 
 /**
  * The ordered message ids to sync, plus a uid lookup when the event carried the
@@ -335,21 +337,22 @@ export const syncMessageBody = async (
 				// never a steady state (epic #1281 invariant 3). Settle every row
 				// that still has its UID in this folder instead of letting the record
 				// dead-letter with no diagnosis.
-				const { brokenMessageIds } = await resolveExhaustedBodySyncFailures(
-					{
-						messageService,
-						storageService: storage,
-						log,
-					},
-					{
-						accountId,
-						accountConfigId: account.accountConfigId,
-						mailboxId,
-						mailboxPath: mailbox.fullPath,
-						failedMessageIds: result.failedMessageIds,
-						getConnection: getConnectionChecked,
-					},
-				);
+				const { brokenMessageIds, departedMessageIds } =
+					await resolveExhaustedBodySyncFailures(
+						{
+							messageService,
+							storageService: storage,
+							log,
+						},
+						{
+							accountId,
+							accountConfigId: account.accountConfigId,
+							mailboxId,
+							mailboxPath: mailbox.fullPath,
+							failedMessageIds: result.failedMessageIds,
+							getConnection: getConnectionChecked,
+						},
+					);
 
 				// The handler acks a record without a fault, so the handler-outcome
 				// series does not see a broken body there.
@@ -359,6 +362,15 @@ export const syncMessageBody = async (
 						"other",
 						brokenMessageIds.length,
 					);
+				}
+
+				// One search is for all mail that left the folder. It sends a new body job
+				// for a mail that it finds.
+				const [departed] = departedMessageIds;
+				if (departed) {
+					await requestSearch(emitFrom(ctx), account, departed, {
+						departedFrom: mailboxId,
+					});
 				}
 
 				// Acked only when no mail in the batch had a fault, refused mails

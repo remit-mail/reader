@@ -23,12 +23,13 @@ import {
 	isFolderMutationInFlight,
 	isMailboxMutationInFlight,
 } from "./mailbox-presence.js";
+import { isFolderUnlistedUpstream } from "./mailbox-upstream.js";
 import { parseChangeCursor, parseModseq } from "./sync-watermarks.js";
 import type {
 	FlatMailboxInfo,
 	IImapConnection,
-	ImapMailboxStatus,
 	ImapNamespaces,
+	ImapStatusReply,
 	MailboxSyncResult,
 } from "./types.js";
 
@@ -65,7 +66,7 @@ const areSpecialUseSetsEqual = (
  */
 const isBehindServer = (
 	mailbox: MailboxItem,
-	status: ImapMailboxStatus,
+	status: ImapStatusReply,
 ): boolean => {
 	const completedAt = mailbox.initialSyncCompletedAt ?? 0;
 	return (
@@ -187,6 +188,17 @@ export class MailboxSyncService {
 		// Track which paths we've seen from remote
 		const seenPaths = new Set<string>();
 
+		// A listed folder that is gone by the time of its STATUS makes the list out
+		// of date, so the next round's list decides which rows go. INBOX can't be
+		// deleted: a server without it is failing.
+		let isListOutdated = false;
+		const leftSinceList = (error: unknown, path: string): boolean => {
+			if (path.toUpperCase() === "INBOX") return false;
+			if (!isFolderUnlistedUpstream(error)) return false;
+			isListOutdated = true;
+			return true;
+		};
+
 		// Process each remote mailbox (concurrency 3 for IMAP pipelining)
 		await pMap(
 			remoteMailboxes,
@@ -233,13 +245,13 @@ export class MailboxSyncService {
 					if (isFolderMutationInFlight(existing)) {
 						return;
 					}
-					// The folder set can change under this sweep. A delete that lands
-					// between the LIST above and this mailbox's STATUS fails on the
-					// server or on the row, and that would abort the enumeration of every
-					// other folder and the SYNC_MESSAGES fan-out behind it — on a
-					// per-account FIFO queue, for the whole visibility window (issue
-					// #339). One folder leaving is not a failed account sync. Anything
-					// else still propagates.
+					// The folder set can change under this sweep. A delete, here or in
+					// another mail program, that lands between the LIST above and this
+					// mailbox's STATUS fails on the server or on the row, and that would
+					// abort the enumeration of every other folder and the SYNC_MESSAGES
+					// fan-out behind it — on a per-account FIFO queue, for the whole
+					// visibility window (issue #339). One folder leaving is not a failed
+					// account sync. Anything else still propagates.
 					const swept = await this.updateMailbox(
 						account.accountId,
 						existing,
@@ -247,6 +259,9 @@ export class MailboxSyncService {
 						connection,
 						repairMailboxIds.has(existing.mailboxId),
 					).catch(async (error: unknown) => {
+						if (leftSinceList(error, existing.fullPath)) {
+							return { updated: false, unsynced: false };
+						}
 						// The read only classifies the failure in hand; one that cannot
 						// answer must not replace it.
 						const gone = await isMailboxMutationInFlight(
@@ -268,7 +283,10 @@ export class MailboxSyncService {
 						namespaces,
 						connection,
 						stopWhenRemoved,
-					);
+					).catch((error: unknown) => {
+						if (leftSinceList(error, mailboxInfo.fullPath)) return null;
+						throw error;
+					});
 					if (created) {
 						result.created++;
 						result.unsyncedMailboxIds.push(created.mailboxId);
@@ -277,6 +295,8 @@ export class MailboxSyncService {
 			},
 			{ concurrency: 3 },
 		);
+
+		if (isListOutdated) return result;
 
 		// Handle deleted mailboxes (exist in DB but not on server)
 		for (const existing of existingMailboxes) {
@@ -442,7 +462,8 @@ export class MailboxSyncService {
 			highestModseq: "0",
 			messageCount: status.messages,
 			unseenCount: status.unseen,
-			deletedCount: status.deletedCount,
+			// Message sync counts these, with the folder open.
+			deletedCount: 0,
 			totalSize: 0,
 			lastSyncUid: 0,
 			highWaterMarkUid: 0,
@@ -550,7 +571,6 @@ export class MailboxSyncService {
 			existing.uidValidity !== status.uidValidity ||
 			existing.messageCount !== status.messages ||
 			existing.unseenCount !== status.unseen ||
-			existing.deletedCount !== status.deletedCount ||
 			existing.statusRefused ||
 			specialUseChanged;
 		const unsynced =
@@ -577,10 +597,6 @@ export class MailboxSyncService {
 			);
 		if (existing.unseenCount !== status.unseen)
 			changes.push(`unseenCount: ${existing.unseenCount} -> ${status.unseen}`);
-		if (existing.deletedCount !== status.deletedCount)
-			changes.push(
-				`deletedCount: ${existing.deletedCount} -> ${status.deletedCount}`,
-			);
 		if (existing.statusRefused) changes.push("statusRefused: true -> false");
 		if (specialUseChanged)
 			changes.push(
@@ -605,9 +621,9 @@ export class MailboxSyncService {
 			// message sync's cursors over this mailbox's own applied changes, and
 			// overwriting them with the server's current values here would step
 			// them over every change message sync had not yet applied.
+			// `deletedCount` is absent too: only message sync counts it.
 			messageCount: status.messages,
 			unseenCount: status.unseen,
-			deletedCount: status.deletedCount,
 			specialUse: parsed.specialUse.length > 0 ? parsed.specialUse : undefined,
 			statusRefused: false,
 			...cursorTrip,

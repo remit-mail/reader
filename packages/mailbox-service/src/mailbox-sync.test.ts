@@ -172,6 +172,27 @@ describe("a folder with nothing new", () => {
 		assert.equal(after.initialSyncCompletedAt, after.lastMessageSyncAt);
 	});
 
+	it("leaves the count of mail marked as deleted to message sync", async () => {
+		imap.addFolder("INBOX");
+		imap.addFolder("Drafts");
+		imap.deliver("Drafts", eml({}), { flags: ["\\Seen", "\\Deleted"] });
+		const drafts = await seedMailbox(store, account, "Drafts", {
+			overrides: {
+				uidNext: 2,
+				messageCount: 1,
+				deletedCount: 3,
+				highestModseq: imap.highestModseq("Drafts").toString(),
+				lastMessageSyncAt: 1,
+				initialSyncCompletedAt: 1,
+			},
+		});
+
+		const { unsyncedMailboxIds } = await sweep();
+
+		assert.ok(!unsyncedMailboxIds.includes(drafts.mailboxId));
+		assert.equal((await row(drafts)).deletedCount, 3);
+	});
+
 	it("keeps what message sync saved after the server answered STATUS", async () => {
 		imap.addFolder("INBOX");
 		imap.addFolder("Empty");
@@ -357,6 +378,60 @@ describe("a folder leaving mid-sweep", () => {
 				),
 			),
 		);
+	});
+
+	for (const known of [true, false]) {
+		it(`finishes the sweep when another program deletes ${known ? "a folder" : "a new folder"} during it`, async () => {
+			imap.addFolder("Doomed");
+			imap.addFolder("INBOX");
+			if (known) await sweep();
+			const connection = imap.connection();
+			const status = connection.readMailboxStatus;
+			connection.readMailboxStatus = async (path) => {
+				if (path === "Doomed") imap.removeFolder(path);
+				return status(path);
+			};
+
+			const { unsyncedMailboxIds } = await sweep(connection);
+
+			const inbox = await byPath("INBOX");
+			assert.deepEqual(unsyncedMailboxIds, [inbox.mailboxId]);
+			await sweep();
+			assert.deepEqual(await paths(), ["INBOX"]);
+		});
+	}
+
+	it("leaves every row alone when its list turns out to be out of date", async () => {
+		imap.addFolder("INBOX");
+		imap.addFolder("Archive");
+		await sweep();
+		const archive = await byPath("Archive");
+		imap.renameFolder("Archive", "Archive 2026");
+		imap.justBefore.set("STATUS Archive 2026", () =>
+			imap.renameFolder("Archive 2026", "Archive"),
+		);
+
+		await sweep();
+		await sweep();
+
+		assert.equal((await byPath("Archive")).mailboxId, archive.mailboxId);
+	});
+
+	it("fails the sweep when the server has no INBOX", async () => {
+		imap.addFolder("INBOX");
+		imap.addFolder("Archive");
+		await sweep();
+		const connection = imap.connection();
+		connection.listMailboxes = async () => [];
+		connection.readMailboxStatus = async (path) => {
+			throw Object.assign(new Error(`Mailbox doesn't exist: ${path}`), {
+				code: "NotFound",
+			});
+		};
+
+		await assert.rejects(sweep(connection), /doesn't exist: INBOX/);
+
+		assert.deepEqual(await paths(), ["Archive", "INBOX"]);
 	});
 
 	it("fails the sweep when the folder whose STATUS failed is still live", async () => {

@@ -7,6 +7,7 @@ import {
 	isAcceptedSchemaVersion,
 	PATHLESS_MUTATION_EVENT_SCHEMA_VERSION,
 } from "@remit/data-ports/mutation-events";
+import { isGoneOnceErasedFrom } from "@remit/data-ports/virtual-copy";
 import {
 	MailboxCursorState,
 	MessageMutation,
@@ -750,6 +751,13 @@ export const handleMessageDelete = async (
 							return;
 						}
 
+						// Read before the erase: a read that fails after it would give back
+						// a mail that was erased.
+						const leavesForGood = isGoneOnceErasedFrom(
+							source.mailbox,
+							await mailboxService.listAllByAccount(accountId),
+						);
+
 						// Claimed right before the expunge (R3), with every other row of the
 						// mail: an older split left some mails two rows. Reconciles, never
 						// waits (R2): a mail that is on its way to another folder, or that a
@@ -780,19 +788,17 @@ export const handleMessageDelete = async (
 							others.push(...claim);
 						}
 
-						const isErased =
-							isConfirmedMail &&
-							(await connection
-								.deleteMessages([uid])
-								.catch(async (error: unknown) => {
-									if (error instanceof ExpungeRefusedError) {
-										eraseAnswered();
-										await giveBackOthers(others);
-									}
-									throw error;
-								})) > 0;
+						const { erased, unmarked } = await connection
+							.deleteMessages(isConfirmedMail ? [uid] : [])
+							.catch(async (error: unknown) => {
+								if (error instanceof ExpungeRefusedError) {
+									eraseAnswered();
+									await giveBackOthers(others);
+								}
+								throw error;
+							});
 						eraseAnswered();
-						if (!isErased) {
+						if (erased.length === 0) {
 							await refuseDelete(
 								"message_delete_left_folder",
 								"the message left the folder its delete was confirmed for",
@@ -802,6 +808,10 @@ export const handleMessageDelete = async (
 							return;
 						}
 
+						// A mail that was marked can be in the folder a client copied it to. An
+						// erase that is finished here may be of a mail nobody recognised.
+						const isGone =
+							isOwnMail === "Yes" && leavesForGood && unmarked.length > 0;
 						// An Empty Trash that saw the mail gone can have given the row back.
 						const localRowsRemoved = await messageService.deleteIfPlacement(
 							messageId,
@@ -810,6 +820,7 @@ export const handleMessageDelete = async (
 								mailboxId,
 								uid,
 							},
+							isGone ? "Gone" : "MayReturn",
 						);
 						log.info(
 							{ messageId, localRowsRemoved },

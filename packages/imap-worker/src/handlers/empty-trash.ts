@@ -4,6 +4,7 @@ import {
 	CONFIRMED_EMPTY_TRASH_SCHEMA_VERSION,
 	isAcceptedEmptyTrashVersion,
 } from "@remit/data-ports/mutation-events";
+import { isGoneOnceErasedFrom } from "@remit/data-ports/virtual-copy";
 import {
 	MessageMutation,
 	MessageStatus,
@@ -16,6 +17,7 @@ import {
 	isBeingErased,
 	isCursorRebuildNeeded,
 	MailboxCursorPausedError,
+	recognisedUids,
 	sourcesOfWaitingCopies,
 	uidMailboxIdOf,
 } from "@remit/mailbox-service";
@@ -275,6 +277,12 @@ export const handleEmptyTrash = async (
 						return;
 					}
 
+					// Read before the erase: a read that fails after it would leave the
+					// rows of mail that is gone.
+					const leavesForGood = isGoneOnceErasedFrom(
+						mailbox,
+						await mailboxService.listAllByAccount(accountId),
+					);
 					const onServer = new Set(await connection.search(["ALL"]));
 
 					// Reconciles, never waits (imap-mutations R2). A uid is erased only
@@ -305,6 +313,13 @@ export const handleEmptyTrash = async (
 							: await hold(message);
 						if (holding) held.push(holding);
 					}
+					// Read before the claim, so a read that fails leaves no claimed row.
+					const recognised = await recognisedUids(
+						messageService,
+						account,
+						connection,
+						held,
+					);
 					const swept = await claimForErase(
 						messageService,
 						accountId,
@@ -313,22 +328,35 @@ export const handleEmptyTrash = async (
 					);
 					const uids = [...new Set(swept.map(({ uid }) => uid))];
 
-					if (uids.length > 0) {
-						await connection.deleteMessages(uids).catch(async (error) => {
+					const { unmarked } = await connection
+						.deleteMessages(uids)
+						.catch(async (error: unknown) => {
 							if (error instanceof ExpungeRefusedError) {
 								await handBackMarkedRows(swept, NOT_DELETED);
 							}
 							throw error;
 						});
+					if (uids.length > 0) {
 						log.info(
 							{ count: uids.length, spared: onServer.size - uids.length },
 							"Deleted messages from IMAP trash",
 						);
 					}
 
+					// Another program can take a mail out of Trash after the SEARCH, or
+					// have left only a marked original here. Sync then lists the mail
+					// where it went.
+					const gone = new Set(
+						leavesForGood ? unmarked.filter((uid) => recognised.has(uid)) : [],
+					);
+					const isGone = ({ uid }: MessageItem): boolean => gone.has(uid);
+					const idsOf = (rows: MessageItem[]): string[] =>
+						rows.map(({ messageId }) => messageId);
 					const deletedCount = swept.length;
+					await messageService.deleteMany(idsOf(swept.filter(isGone)), "Gone");
 					await messageService.deleteMany(
-						swept.map((message) => message.messageId),
+						idsOf(swept.filter((message) => !isGone(message))),
+						"MayReturn",
 					);
 
 					// Nothing is written to a held row of a spared uid. The row that

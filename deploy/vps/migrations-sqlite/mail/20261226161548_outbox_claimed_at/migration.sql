@@ -1,0 +1,1 @@
+ALTER TABLE `outbox_message` ADD `claimed_at` integer;

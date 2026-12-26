@@ -7,7 +7,8 @@ the queue and a read-only look at the database, are below. It does not need the
 monorepo installed: its own `npm ci` pulls Playwright, an IMAP client and the
 generated API client from `build/remit-client`, so `make` has to have run. The
 generated client only writes the calendar seed; the specs assert the contract
-through the suite's own client in `src/api.ts`.
+through the suite's own client in `src/api.ts`. The driver of the stand-in for
+Google comes from `packages/fake-google`, which is no part of the app either.
 
 ## Two stacks, one suite
 
@@ -59,10 +60,10 @@ deployment keeps this port on the compose network.
 The source stack also tells the suite where its SQLite files are
 (`E2E_DATABASE_DIR`). What is still stored after its owner is gone is on no
 public surface, so `src/database.ts` opens the files read-only. The last test of
-`account-lifecycle.spec.ts` looks for an ID in every column of every table, and
-`config-transfer.spec.ts` reads the copy that an import keeps of its file. On the
-image stack the files are inside a volume, and a test that needs them is skipped
-by name.
+`account-lifecycle.spec.ts` and `erased-mail.spec.ts` look for an ID in every
+column of every table, and `config-transfer.spec.ts` reads the copy that an import
+keeps of its file. On the image stack the files are inside a volume, and a test
+that needs them is skipped by name.
 
 No surface can lose a file either, so `src/storage.ts` removes the stored text of a
 mail itself, for `sync-warnings.spec.ts`. It works on both stacks: the source stack
@@ -86,6 +87,13 @@ code carries the scopes the person consented to; the stand-in redeems that code
 for exactly those scopes. That is how a Microsoft sign-in runs end to end with no
 Microsoft account.
 
+The source stack also gets a stand-in for Google (`packages/fake-google`), which
+signs people in and holds their calendars. `GOOGLE_STAND_IN_ORIGIN` points the app
+at it, and `src/google.ts` drives it. That setting brings the stand-in's own client,
+and a server with a client of its own at Google refuses to start with it. Google
+reports a change only to an `https` address. So the app's address for Google is
+`https://remit.test` here, and the stand-in sends its reports to the stack.
+
 ## Running it
 
 From the repository root:
@@ -108,12 +116,13 @@ npm run e2e:test         # run the suite against whichever stack is up
 between runs, and it reads its configuration from the generated env whichever
 lane wrote it, so it needs no argument to know which one it is talking to.
 
-The source stack needs the monorepo installed and generated (`npm ci && make`). Twelve ports move it if something else is in the
+The source stack needs the monorepo installed and generated (`npm ci && make`). Thirteen ports move it if something else is in the
 way: `E2E_HTTP_PORT`, `E2E_IMAP_PORT`, `E2E_IMAP_NAMED_TRASH_PORT`,
 `E2E_SMTP_PORT`, `E2E_SMTP_HTTP_PORT`, `E2E_SMTP_REJECT_PORT`,
 `E2E_SMTP_REJECT_HTTP_PORT`, `SERVER_PORT`, `QUEUE_SIDECAR_PORT`,
-`E2E_MSOAUTH_TOKEN_PORT`, `E2E_PEOPLE_SERVER_PORT`, `E2E_MCP_PORT`. Setting
-`E2E_DEV_SLOT` instead derives all twelve from the slot name, which is how several
+`E2E_MSOAUTH_TOKEN_PORT`, `E2E_PEOPLE_SERVER_PORT`, `E2E_MCP_PORT`,
+`E2E_GOOGLE_PORT`. Setting
+`E2E_DEV_SLOT` instead derives all thirteen from the slot name, which is how several
 lanes share one host.
 
 ## Isolation

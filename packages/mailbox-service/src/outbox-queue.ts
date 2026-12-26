@@ -1,12 +1,13 @@
 import { randomUUID } from "node:crypto";
-import type {
-	CreateOutboxSchedulingPartInput,
-	IAccountRepository,
-	IOutboxMessageRepository,
-	IOutboxSchedulingPartRepository,
-	OutboxMessageItem,
-	QueueProducer,
-	UpdateOutboxMessageInput,
+import {
+	type CreateOutboxSchedulingPartInput,
+	type IAccountRepository,
+	type IOutboxMessageRepository,
+	type IOutboxSchedulingPartRepository,
+	mayHaveArrived,
+	type OutboxMessageItem,
+	type QueueProducer,
+	type UpdateOutboxMessageInput,
 } from "@remit/data-ports";
 import {
 	BadRequestError,
@@ -23,7 +24,11 @@ import { AccountService, OutboxMessageStatus } from "@remit/domain-enums";
 import { PASSWORD_NEEDED_TO_SEND } from "./account-credentials.js";
 import { inTurn } from "./in-turn.js";
 import type { OutboxAttachmentService } from "./outbox-attachment.js";
-import { isOpenForWork } from "./outbox-status.js";
+import {
+	isOpenForWork,
+	type MayHaveArrived,
+	refuseIfItMayHaveArrived,
+} from "./outbox-status.js";
 
 export interface SendMessageEvent {
 	type: "SEND_MESSAGE";
@@ -158,41 +163,11 @@ const CHANGED_SINCE_READ_MESSAGE =
 const MOVED_WHILE_CHANGING_FROM_MESSAGE =
 	"This message was changed or sent somewhere else at the same moment, so nothing was saved. Try again.";
 
-const HANDED_TO_A_SEND_MESSAGE =
-	"This message was already handed to a send from the account it was saved with, and it may still be on its way. So its From can't change. Choose that account in From again.";
+const FROM_MAY_HAVE_ARRIVED_MESSAGE =
+	"This message may already have arrived from the account it was sent with, so its From can't change. Choose that account in From again.";
 
 const CALENDAR_SENDER_MESSAGE =
 	"This is a calendar message, and it can only go out from the account it was made with. Choose that account in From again.";
-
-const MAY_HAVE_ARRIVED_MESSAGE =
-	"This message may already have arrived, so it was not changed or sent again.";
-
-const ASK_THE_PERSON_MESSAGE =
-	"Ask the person it is from: they can edit and send it from the Outbox in the app. Do not write it again as a new message unless they ask for that.";
-
-/**
- * What to do with an `unfiled` message. The app shows its reason beside the
- * buttons that edit it and send it again. A caller that has not shown it asks
- * for a refusal, decided on the same read its write is conditional on, so a
- * delivery that settles in between is refused too.
- */
-type MayHaveArrived = "Send" | "Refuse";
-
-const refuseIfItMayHaveArrived = (
-	message: OutboxMessageItem,
-	mayHaveArrived: MayHaveArrived,
-): void => {
-	if (
-		message.status !== OutboxMessageStatus.unfiled ||
-		mayHaveArrived === "Send"
-	)
-		return;
-	throw new ConflictError(
-		[MAY_HAVE_ARRIVED_MESSAGE, message.lastError, ASK_THE_PERSON_MESSAGE]
-			.filter(Boolean)
-			.join(" "),
-	);
-};
 
 const CHANGED_WHILE_SENDING_MESSAGE =
 	"This message was changed somewhere else at the same moment, so it was not sent. Send it again.";
@@ -211,14 +186,16 @@ const GONE_WHILE_SENDING_MESSAGE =
  * drops that event. `failed` says why the message did not go out, and the user
  * can edit and send it by hand (#933); a `draft` would say nothing.
  *
- * `blocked` names a cause the enqueue did not change, so a row that came from
- * there goes back to it.
+ * `blocked` names a cause the enqueue did not change, and `unfiled` says that the
+ * message may have arrived, which is still so. A row that came from there goes
+ * back to it and keeps its reason.
  */
 const settledStatusFor = (
 	priorStatus: OutboxMessageItem["status"],
 ): OutboxMessageItem["status"] =>
-	priorStatus === OutboxMessageStatus.blocked
-		? OutboxMessageStatus.blocked
+	priorStatus === OutboxMessageStatus.blocked ||
+	priorStatus === OutboxMessageStatus.unfiled
+		? priorStatus
 		: OutboxMessageStatus.failed;
 
 /**
@@ -381,8 +358,8 @@ export class OutboxQueueService {
 	 * new one. A link or an app that still holds the old id finds nothing, rather
 	 * than a message that now goes out from somewhere else.
 	 *
-	 * Only for a draft that was never handed to a send: an earlier send can still
-	 * deliver, and under a new id nothing would stop the draft from going out too.
+	 * Not for one that may have arrived: that one stays with the account it went out
+	 * from. A stored reason was about the old account, so it goes.
 	 */
 	private moveDraft = async (
 		draft: OutboxMessageItem,
@@ -393,8 +370,8 @@ export class OutboxQueueService {
 		if (await this.schedulingParts.find(draft.outboxMessageId)) {
 			throw new ConflictError(CALENDAR_SENDER_MESSAGE);
 		}
-		if (draft.lastError !== undefined) {
-			throw new ConflictError(HANDED_TO_A_SEND_MESSAGE);
+		if (mayHaveArrived(draft)) {
+			throw new ConflictError(FROM_MAY_HAVE_ARRIVED_MESSAGE);
 		}
 		const outboxMessageId = base36uuid();
 		const files = await this.outboxAttachmentService.copyFor(
@@ -411,7 +388,7 @@ export class OutboxQueueService {
 				messageIdValue: generateMessageId(extractDomain(sender.fromAddress)),
 				files,
 			},
-			edit,
+			{ ...edit, lastError: null, lastSmtpCode: null },
 		);
 		if (!moved) throw new ConflictError(MOVED_WHILE_CHANGING_FROM_MESSAGE);
 

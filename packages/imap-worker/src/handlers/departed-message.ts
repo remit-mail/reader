@@ -136,13 +136,7 @@ export const whereaboutsOf = async (
 		}
 	};
 	const first = await ask((connection) => foldersToAsk(connection, known));
-	let isAllShown = first.isAllShown;
-	const dayBefore = new Date(
-		mails.reduce(
-			(oldest, { internalDate }) => Math.min(oldest, internalDate),
-			Date.now(),
-		) - DAY_MS,
-	);
+	const outOfView = new Set<SoughtMail>();
 
 	const byReading = mails.filter(({ sentDate }) => sentDate !== undefined);
 	const askFolder = async (fullPath: string, before?: Asked): Promise<void> => {
@@ -160,13 +154,10 @@ export const whereaboutsOf = async (
 					: (await connection.search([["UID", `${uid}:*`]])).filter(
 							(arrived) => arrived >= uid,
 						);
-			// An All Mail that shows nothing older than these mails may be cut off above them.
 			if (fullPath === first.allMail && messages.total >= MIN_CUT_OFF) {
-				const older = await connection.search([
-					["SINCE", new Date(0)],
-					["BEFORE", dayBefore],
-				]);
-				if (older.length === 0) isAllShown = false;
+				for (const mail of await olderThanShown(connection, wanted)) {
+					outOfView.add(mail);
+				}
 			}
 			const opened = { uidvalidity, uidnext };
 			if (before) {
@@ -273,7 +264,7 @@ export const whereaboutsOf = async (
 				answers.set(mail.messageId, {
 					kind: "Nowhere",
 					isCertain: !uncertain.has(mail),
-					isAllShown,
+					isAllShown: first.isAllShown && !outOfView.has(mail),
 				});
 			}
 			return answers;
@@ -282,6 +273,41 @@ export const whereaboutsOf = async (
 			await askFolder(fullPath, asked.get(fullPath));
 		}
 	}
+};
+
+/** How many of its mails say how far All Mail reaches back. */
+const FIRST_MAILS = 50;
+
+/**
+ * The mails that the open folder may be cut off above. It reaches back past a mail
+ * when the first mails that it shows, by UID and so in the order in which it got
+ * them, are all older. That then holds for each newer mail as well, so a few
+ * questions are enough for many mails.
+ *
+ * IMAP compares whole days in a time zone of its own, so a day on either side
+ * counts as the same. imapflow rounds a time of day up to the next day.
+ */
+const olderThanShown = async (
+	connection: IImapConnection,
+	mails: readonly SoughtMail[],
+): Promise<SoughtMail[]> => {
+	const first = (await connection.search(["ALL"]))
+		.sort((a, b) => a - b)
+		.slice(0, FIRST_MAILS);
+	if (first.length < FIRST_MAILS) return [...mails];
+	const oldestFirst = mails.toSorted((a, b) => a.internalDate - b.internalDate);
+	let from = 0;
+	let to = oldestFirst.length;
+	for (let at = 0; from < to; at = Math.floor((from + to) / 2)) {
+		const day = Math.floor(oldestFirst[at].internalDate / DAY_MS);
+		const older = await connection.search([
+			["UID", first.join(",")],
+			["BEFORE", new Date((day - 1) * DAY_MS)],
+		]);
+		if (older.length >= FIRST_MAILS) to = at;
+		else from = at + 1;
+	}
+	return oldestFirst.slice(0, from);
 };
 
 interface FoldersToAsk {

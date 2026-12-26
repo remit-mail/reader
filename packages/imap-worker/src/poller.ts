@@ -22,8 +22,8 @@ const log = createLogger();
 // answering when this server does not.
 startMetricsServer();
 
-// The create of a folder and a change to a connected calendar settle on their
-// queue's last delivery, so the queues that carry them are not received from
+// A folder change and a change to a connected calendar settle on their queue's
+// last delivery, so the queues that carry them are not received from
 // before their limit is known.
 const readLimitOf = (queueUrl: string) => async (): Promise<void> => {
 	await deliveryLimitOf(queueNameFromEventSource(queueUrl));
@@ -43,11 +43,9 @@ await runQueuePoller({
 			handler,
 			functionName: "imap-worker-messages",
 		},
-		// Nothing sends to this queue any more. It is read for one release, together
-		// with its dead-letter queue: the sidecar keeps a queue that left
-		// `queues.json`, so jobs from an earlier version would stay there for good
-		// and `remit doctor` would report them. The queue and its settings go in the
-		// release after that.
+		// Reads of a calendar, and flag jobs that an earlier version left. Apart from
+		// the mail, because the first read of a large calendar at a slow provider can
+		// take minutes.
 		{
 			queueUrl: env.SQS_QUEUE_URL_FLAGS,
 			handler,
