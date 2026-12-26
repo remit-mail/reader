@@ -461,7 +461,7 @@ export const removedAccountSuite = (open: OpenTestStores): void => {
 				log,
 			);
 
-			assert.equal(await drop(), 3);
+			assert.equal(await drop(), 1);
 			assert.equal(await drop(), 0);
 		});
 
