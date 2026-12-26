@@ -31,6 +31,7 @@ export const partOf = (event: GoogleEvent, at: PartAddress): RemotePart => {
 				at.recurrenceId === "" && event.recurringEventId !== undefined,
 		}),
 		version: event.etag ?? "",
+		...(event.updated && { changedAt: Date.parse(event.updated) }),
 		writtenBy: writtenByOf(event),
 		original: event,
 	};

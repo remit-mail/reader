@@ -1,5 +1,10 @@
-import type { MessageItem } from "@remit/data-ports";
-import { MessageMutation, MessageStatus } from "@remit/domain-enums";
+import type { IMessageRepository, MessageItem } from "@remit/data-ports";
+import { deriveCopyMessageId } from "@remit/data-ports/id";
+import {
+	MessageMutation,
+	MessageStatus,
+	MessageSyncStatus,
+} from "@remit/domain-enums";
 
 /**
  * Whether the message row's placement is still an unconfirmed local write
@@ -26,6 +31,17 @@ export const isPlacementUnsettled = (
 ): boolean =>
 	message.status === MessageStatus.moving ||
 	message.status === MessageStatus.deleting;
+
+/**
+ * Whether a move or delete was given up on this row. Its UID may have left the
+ * folder, and only the search of a PLACEMENT_MOVE_PUSH, which asks every folder,
+ * may say that the mail is gone.
+ */
+export const isGivenBack = (
+	message: Pick<MessageItem, "status" | "syncStatus">,
+): boolean =>
+	message.status === MessageStatus.active &&
+	message.syncStatus === MessageSyncStatus.abandoned;
 
 /**
  * Whether a permanent delete of this one message is what the row waits for.
@@ -114,6 +130,40 @@ export const awaitsMoveBetween = (
 	message.mailboxId === destinationMailboxId &&
 	message.originalMailboxId === sourceMailboxId;
 
+/**
+ * Which of these messages the server still has to make a copy of, so that an
+ * erase would lose the copy. The id of a copy derives from its source and its
+ * folder, so the row of the copy says which message it is made from.
+ *
+ * An erase marks its message first and asks this after. `copyMessage` stores the
+ * copy first and looks at the mark after. So one of the two sees the other.
+ */
+export const sourcesOfWaitingCopies = async (
+	messageService: Pick<IMessageRepository, "listWaitingCopies">,
+	accountId: string,
+	messageIds: readonly string[],
+): Promise<Set<string>> => {
+	return sourcesOf(
+		await messageService.listWaitingCopies(accountId),
+		messageIds,
+	);
+};
+
+const sourcesOf = (
+	copies: readonly Pick<MessageItem, "messageId" | "mailboxId">[],
+	messageIds: readonly string[],
+): Set<string> => {
+	const copyIds = new Set(copies.map(({ messageId }) => messageId));
+	const folders = [...new Set(copies.map(({ mailboxId }) => mailboxId))];
+	return new Set(
+		messageIds.filter((messageId) =>
+			folders.some((mailboxId) =>
+				copyIds.has(deriveCopyMessageId(messageId, mailboxId)),
+			),
+		),
+	);
+};
+
 export const bindsForeignUid = (
 	message: Pick<
 		MessageItem,
@@ -145,6 +195,30 @@ export const placementBindingOf = (
 	>,
 ): PlacementBinding =>
 	bindsForeignUid(message) || lacksSource(message) ? "in_flight" : "consistent";
+
+/**
+ * Whether a move or copy into or out of this folder still has to reach the
+ * server.
+ *
+ * A folder delete marks its folder first and asks this after. A move is written
+ * only while neither of its folders has that mark, and `copyMessage` looks for
+ * the mark after it stored the copy. So one of the two sees the other.
+ */
+export const hasMailOnTheWay = async (
+	messageService: Pick<
+		IMessageRepository,
+		"hasPlacementOnTheWay" | "listWaitingCopies" | "listAllByMailbox"
+	>,
+	accountId: string,
+	mailboxId: string,
+): Promise<boolean> => {
+	if (await messageService.hasPlacementOnTheWay(mailboxId)) return true;
+	const copies = await messageService.listWaitingCopies(accountId);
+	if (copies.length === 0) return false;
+	const rows = await messageService.listAllByMailbox(mailboxId);
+	const messageIds = rows.map(({ messageId }) => messageId);
+	return sourcesOf(copies, messageIds).size > 0;
+};
 
 export interface PlacementSettleOptions {
 	timeoutMs: number;

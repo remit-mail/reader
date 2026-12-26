@@ -10,9 +10,8 @@ import {
 import { createShippedSqliteDb, sharedDatabases } from "../test-sqlite.js";
 import { messageObjectsInMemory } from "./message-objects.js";
 
-// The self-hosted migrations hold an index the shared schema does not, so a plan
-// that is right on one can be wrong on the other. A Cloudflare tenant is migrated
-// from the shared schema.
+// A Cloudflare tenant is migrated from the shared schema, and a self-hosted server
+// by the committed migrations.
 const SCHEMAS = [
 	["the shared schema", await createTestDb()],
 	["the self-hosted migrations", createShippedSqliteDb()],

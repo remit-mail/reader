@@ -1525,7 +1525,6 @@ describe("AddressRepo", () => {
 			assert.deepEqual(await offered(accountConfigId, "letters"), [ONE_OFF]);
 		});
 
-		// The schema here has no index that leads from an address to its mail.
 		test("a search reads the Sent mail once, not once for each address", async () => {
 			const plan = queryPlan(
 				sqlite,

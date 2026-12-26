@@ -1,4 +1,8 @@
-import type { IMailboxRepository, MailboxItem } from "@remit/data-ports";
+import type {
+	IMailboxRepository,
+	IMessageRepository,
+	MailboxItem,
+} from "@remit/data-ports";
 import { NotFoundError } from "@remit/data-ports/errors";
 import { rebaseMailboxPath } from "@remit/data-ports/mailbox-name";
 import { MailboxSyncStatus } from "@remit/domain-enums";
@@ -13,6 +17,7 @@ import {
 	mayBeAbsentUpstream,
 	upstreamFailureReason,
 } from "./mailbox-upstream.js";
+import { hasMailOnTheWay } from "./placement-settled.js";
 import type { FlatMailboxInfo, IImapConnection } from "./types.js";
 
 /** The folder a recorded delete names, and what the delete may do to its mail. */
@@ -164,6 +169,10 @@ export class MailboxManagementService {
 
 	constructor(
 		private mailboxService: IMailboxRepository,
+		private messageService: Pick<
+			IMessageRepository,
+			"hasPlacementOnTheWay" | "listWaitingCopies" | "listAllByMailbox"
+		>,
 		logger?: MailboxManagementLogger,
 	) {
 		this.log = logger ?? noopLogger;
@@ -793,7 +802,18 @@ export class MailboxManagementService {
 		folder: FolderDelete,
 	): Promise<string | undefined> => {
 		const { path, requireEmpty, moveMailTo, confirmedCount } = folder;
+		// Waits, never reconciles (imap-mutations R2): a delete has no later step that
+		// could repair it. Asked before the server counts, so mail that arrives in
+		// between is in the count.
+		const isWaiting = await hasMailOnTheWay(
+			this.messageService,
+			standing.accountId,
+			standing.mailboxId,
+		);
 		let found = await this.findFolder(connection, standing, folder);
+		if (found.outcome === "Present" && isWaiting) {
+			return "Mail is still on its way into or out of this folder, so it was not deleted. Try again in a moment";
+		}
 		if (found.outcome === "Present" && found.messages > 0 && moveMailTo) {
 			const moveFailure = await this.moveAllMail(
 				connection,
@@ -899,7 +919,7 @@ export class MailboxManagementService {
 	): Promise<void> => {
 		await connection.openBox(path, false);
 		await connection.moveAllMessages(destination);
-		await connection.closeBox(false);
+		await connection.closeBox();
 		this.log.info(
 			{ path, destination, intent: "delete" },
 			"Moved the folder's mail out before deleting it",

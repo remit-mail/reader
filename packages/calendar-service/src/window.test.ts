@@ -16,6 +16,7 @@ import { expandCalendar } from "./expand.js";
 import { AMSTERDAM_VTIMEZONE, ical, singleEvent } from "./fixtures.js";
 import { parseCalendar } from "./parse.js";
 import { projectCalendar } from "./project.js";
+import { waitingInvitationName } from "./waiting-invitation.js";
 import {
 	type CalendarWindowRepositories,
 	listBusySpans,
@@ -111,6 +112,13 @@ const repositories = (
 						object.calendarId === calendarId &&
 						object.calendarObjectId === calendarObjectId,
 				) ?? null,
+		listNamesByUid: async (calendarIds, icalUids) =>
+			resources
+				.map((resource) => resource.object)
+				.filter(
+					({ calendarId, icalUid }) =>
+						calendarIds.includes(calendarId) && icalUids.includes(icalUid),
+				),
 		listIncompleteExpansions: async (calendarId, instant) =>
 			resources
 				.map((resource) => resource.object)
@@ -474,6 +482,75 @@ describe("listCalendarInstances", () => {
 			instances.map((instance) => instance.icalUid),
 			["kept@example.com"],
 		);
+	});
+});
+
+describe("an event that a connected calendar holds too", () => {
+	const own = collection({ calendarId: "cal-own" });
+	const feed = collection({
+		calendarId: "cal-feed",
+		source: CalendarSource.Subscribed,
+		subscriptionEnabled: true,
+	});
+	const connected = collection({
+		calendarId: "cal-connected",
+		source: CalendarSource.Connected,
+		subscriptionEnabled: true,
+	});
+	const NOON = ["DTSTART:20260914T090000Z", "DTEND:20260914T100000Z"];
+	const WEEKLY = [...NOON, "RRULE:FREQ=WEEKLY;COUNT=2"];
+	const WINDOW = { from: "2026-09-14T00:00:00Z", to: "2026-09-30T00:00:00Z" };
+
+	const drawn = async (
+		calendars: CalendarCollectionItem[],
+		...events: [CalendarCollectionItem, string, string[]][]
+	): Promise<string[]> => {
+		const resources = await Promise.all(
+			events.map(([calendar, name, lines]) =>
+				store(calendar, name, event("one@example.com", ...lines)),
+			),
+		);
+		const instances = await listCalendarInstances(
+			repositories(resources),
+			calendars,
+			WINDOW,
+			new Set(),
+		);
+		return instances.map(
+			({ calendarId, start }) => `${calendarId} ${start.slice(8, 10)}`,
+		);
+	};
+
+	it("is drawn once, from the connected calendar", async () => {
+		const events: Parameters<typeof drawn>[1][] = [
+			[own, "one.ics", NOON],
+			[feed, "one.ics", NOON],
+			[connected, waitingInvitationName("one@example.com"), NOON],
+		];
+		const all = [own, feed, connected];
+		assert.deepEqual(await drawn(all, ...events), ["cal-connected 14"]);
+		assert.deepEqual(await drawn(all, ...events, [connected, "id", NOON]), [
+			"cal-connected 14",
+		]);
+	});
+
+	it("is drawn from the others when the connected calendar isn't shown or is off", async () => {
+		const events: Parameters<typeof drawn>[1][] = [
+			[feed, "one.ics", NOON],
+			[connected, "id", NOON],
+		];
+		assert.deepEqual(await drawn([feed], ...events), ["cal-feed 14"]);
+		const off = { ...connected, subscriptionEnabled: false };
+		assert.ok((await drawn([feed, off], ...events)).includes("cal-feed 14"));
+	});
+
+	it("keeps a series of which the connected calendar has one date", async () => {
+		const instances = await drawn(
+			[feed, connected],
+			[feed, "one.ics", WEEKLY],
+			[connected, "id", NOON],
+		);
+		assert.ok(instances.includes("cal-feed 21"));
 	});
 });
 
