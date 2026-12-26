@@ -158,6 +158,8 @@ describe("a mail that left its folder without Remit", () => {
 
 	it("is found by reading what sync has not read, when the server's search runs behind", async () => {
 		const { w, inbox, archive, drain } = await arrange();
+		await w.message(archive);
+		await w.sync(archive.mailboxId);
 		const moved = await w.message(inbox);
 		await label(w, moved);
 		w.imap.expunge("INBOX", moved.uid);
@@ -168,6 +170,21 @@ describe("a mail that left its folder without Remit", () => {
 
 		assert.deepEqual(await placeOf(w, moved), [archive.mailboxId, uid]);
 		assert.equal(await labels(w, moved), 1);
+	});
+
+	it("stays after one look while a folder was never read by sync", async () => {
+		const { w, inbox, drain } = await arrange();
+		const moved = await w.message(inbox);
+		w.imap.expunge("INBOX", moved.uid);
+		w.imap.deliver("Archive", mail(moved.messageIdHeader));
+
+		await w.sync(inbox.mailboxId);
+		await assert.rejects(
+			drain(w.ctx({ pool: behind(w) })),
+			/asking once more before its rows go/,
+		);
+
+		assert.ok(await w.row(moved.messageId));
 	});
 
 	it("keeps its row and labels when a copy has a row, also one that the search doesn't show", async () => {
