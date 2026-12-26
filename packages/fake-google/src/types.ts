@@ -183,7 +183,11 @@ export interface Controls {
 	sentMails(): SentMail[];
 
 	failNext(failure: Failure): void;
-	/** How long Google takes for each answer from now on. The next call can change it. */
+	/**
+	 * How long Google waits before it looks at a request, from now on. What waits
+	 * already goes on at once. So a test can hold Google still with a long time, and
+	 * let it go with 0.
+	 */
 	slowDown(milliseconds: number): void;
 	/** Moves Google's clock, so tokens and reports run out. */
 	passTime(seconds: number): void;

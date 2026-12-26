@@ -29,6 +29,7 @@ const SOON = { intervalMs: 200 };
 
 test.describe("A calendar at Google", () => {
 	googleOnly("a connected calendar");
+	test.afterEach(() => google.slowDown(0));
 
 	test("takes changes from both sides, and gives Google only what the person did", async ({
 		api,
@@ -86,12 +87,14 @@ test.describe("A calendar at Google", () => {
 			"Planning for spring",
 		]);
 
-		// Both sides change it, and the report of Google's change gets lost.
-		await google.loseNextReport();
+		// Both sides change it at the same moment: Google looks at nothing that the
+		// app asks until both are done.
+		await google.slowDown(60_000);
+		await rename("Planning for spring", "Planning for autumn");
 		await google.changeEvent(home, planning.id, {
 			summary: "Planning for summer",
 		});
-		await rename("Planning for spring", "Planning for autumn");
+		await google.slowDown(0);
 		const [waiting] = await waitFor(
 			() => api.listOpenCalendarChanges(),
 			(changes) => changes.length > 0,
